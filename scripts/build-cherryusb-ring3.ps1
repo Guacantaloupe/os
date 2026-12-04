@@ -78,6 +78,7 @@ $sources = @(
     'kernel/user/cherryusb_ring3_strtol.c',
     'kernel/src/string.c',
     'third_party/cherryusb/core/usbh_core.c',
+    'kernel/user/cherryusb_printer_class.c',
     'third_party/cherryusb/port/ehci/usb_hc_ehci.c',
     'third_party/cherryusb/class/hub/usbh_hub.c',
     'third_party/cherryusb/class/hid/usbh_hid.c',

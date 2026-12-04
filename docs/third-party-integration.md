@@ -677,10 +677,11 @@ releasing payload leases; asynchronous cancellation also waits for EHCI's
 async-advance handshake. If list validation or synchronization leaves device
 ownership uncertain, the HCD stops the controller and retains leases for
 deinit-time reclamation. Deinit waits for halt and controller reset before
-releasing payload and descriptor leases. This is a safer source-level transfer
-path, not a working OS USB integration: root-hub MMIO authorization, a bound
-kernel DMA provider, device enumeration, class I/O, and runtime controller
-acceptance are still absent.
+releasing payload and descriptor leases. The active HCD is integrated into the
+isolated Ring 3 CherryUSB host service with manifest-granted PCI Device, BAR,
+IRQ and DMA Broker capabilities. The AArch64 QEMU `-RequireUsbHid` path has
+enumerated virtual keyboard and mouse interfaces and delivered HID input to
+Wayland; that does not verify physical USB controllers or devices.
 The standalone user-mode stack archive can be rebuilt for either architecture
 with `scripts/build-cherryusb-posix.ps1 -Architecture x86_64` or
 `scripts/build-cherryusb-posix.ps1 -Architecture aarch64`; it uses mlibc's
@@ -954,3 +955,4 @@ The Windows driver reimplementation snapshot is vendored under `third_party/wind
 
 
 
+2026-12-04 USB Printer Class bring-up: the isolated Ring 3 CherryUSB host now links an interface-class 7/subclass 1 driver for USB Printer Class protocols 1 and 2. It selects bounded bulk endpoints and exposes IEEE-1284 device ID, class port status, soft reset, and 4 KiB-staged bulk read/write. x86-64 and AArch64 host archives and driver images compile/link. No printer device has been run; there is no print spooler, application IPC, document renderer, IPP, or vendor protocol support. Details and limits are in [USB printing status](usb-printing.md).
