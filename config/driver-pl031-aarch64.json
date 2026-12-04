@@ -1,0 +1,33 @@
+{
+  "id": 3,
+  "name": "pl031-rtc",
+  "image_module": "driver:pl031",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "platform_device",
+      "compatible": "arm,pl031",
+      "rights": ["read", "write"]
+    },
+    {
+      "type": "irq",
+      "arg0": 0,
+      "parent_resource": 0,
+      "rights": ["write"]
+    },
+    {
+      "type": "mmio_region",
+      "parent_resource": 0,
+      "arg0": 0,
+      "arg1": 0,
+      "rights": ["read", "write"]
+    },
+    {
+      "type": "endpoint_private",
+      "arg0": 1,
+      "arg1": 1,
+      "rights": ["read", "write"]
+    }
+  ]
+}

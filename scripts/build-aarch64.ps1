@@ -1,0 +1,501 @@
+$ErrorActionPreference = 'Stop'
+Set-Location (Join-Path $PSScriptRoot '..')
+
+$llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
+$clang = Join-Path $llvm 'clang.exe'
+$linker = Join-Path $llvm 'ld.lld.exe'
+$objcopy = Join-Path $llvm 'llvm-objcopy.exe'
+$archiver = Join-Path $llvm 'llvm-ar.exe'
+$aarch64CherryUsbEnabled = $env:OS_AARCH64_CHERRYUSB -eq '1'
+New-Item -ItemType Directory -Force -Path 'build/aarch64/user', 'esp_aarch64/EFI/BOOT' | Out-Null
+$qemu = if ($env:QEMU) { $env:QEMU } else { 'C:\Program Files\qemu\qemu-system-aarch64.exe' }
+$qemuDtb = 'build/aarch64/virt.dtb'
+$qemuDtbArgs = @(
+    '-machine', "virt,gic-version=2,iommu=smmuv3,dumpdtb=$qemuDtb",
+    '-cpu', 'cortex-a72', '-m', '512', '-smp', '1', '-display', 'none',
+    '-nodefaults', '-netdev', 'user,id=net0',
+    '-device', 'virtio-net-device,netdev=net0')
+if ($aarch64CherryUsbEnabled) {
+    $qemuDtbArgs += @('-device', 'usb-ehci,id=cherryusb-ehci')
+}
+& $qemu @qemuDtbArgs
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if (-not (Test-Path -LiteralPath $qemuDtb)) {
+    throw "QEMU did not generate the required AArch64 DTB at $qemuDtb"
+}
+& node 'scripts/make-fat12-image.js' 'build/aarch64/fat12-demo.img'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$userFlags = @('--target=aarch64-unknown-none', '-std=c11', '-O2', '-Wall', '-Wextra',
+    '-ffreestanding', '-fno-stack-protector', '-fno-pic', '-mcmodel=small',
+    '-nostdlib', '-Ikernel/include', '-c')
+& $clang @userFlags '-o' 'build/aarch64/user.o' 'kernel/user/user_aarch64.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $linker '-T' 'kernel/user/user_aarch64.ld' '-o' 'build/aarch64/user.elf' 'build/aarch64/user.o'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $objcopy '-O' 'binary' 'build/aarch64/user.elf' 'build/aarch64/user.bin'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @userFlags '-o' 'build/aarch64/user/supervisor.o' `
+    'kernel/user/supervisor.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $linker '-T' 'kernel/user/user_aarch64.ld' `
+    '-o' 'build/aarch64/user/supervisor.elf' `
+    'build/aarch64/user/supervisor.o'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @userFlags '-o' 'build/aarch64/user/driver_control_service.o' `
+    'kernel/user/driver_control_service.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $linker '-T' 'kernel/user/user_aarch64.ld' `
+    '-o' 'build/aarch64/user/driver_control_service.elf' `
+    'build/aarch64/user/driver_control_service.o'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+# Build the portable x86-64 guest interpreter for AArch64 hosts. The current
+# native x86-64 block emitter is disabled on AArch64; unsupported native blocks
+# remain on the software interpreter path.
+$compatDbtObject = 'build/aarch64/user/driver_compat_dbt.o'
+$compatCacheObject = 'build/aarch64/user/driver_compat_code_cache.o'
+$compatElfLoaderObject = 'build/aarch64/user/driver_compat_elf64_loader.o'
+$compatLinuxShimsObject = 'build/aarch64/user/driver_compat_linux_shims.o'
+$compatWindowsPeObject = 'build/aarch64/user/driver_compat_windows_pe.o'
+$compatWindowsShimsObject = 'build/aarch64/user/driver_compat_windows_shims.o'
+$compatWindowsModuleObject = 'build/aarch64/user/driver_compat_windows_module.o'
+$compatPeFormatObject = 'build/aarch64/user/pe_format.o'
+$compatStringObject = 'build/aarch64/user/driver_compat_string.o'
+$compatDbtArchive = 'build/aarch64/driver-compat-dbt.a'
+$compatDbtFlags = @('--target=aarch64-unknown-none', '-std=c11', '-O2',
+    '-Wall', '-Wextra', '-ffreestanding', '-fno-stack-protector', '-fno-pic',
+    '-nostdlib', '-Ikernel/include', '-c')
+& $clang @compatDbtFlags '-o' $compatDbtObject `
+    'kernel/user/driver_compat_dbt.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatCacheObject `
+    'kernel/user/driver_compat_code_cache.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatElfLoaderObject `
+    'kernel/user/driver_compat_elf64_loader.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatLinuxShimsObject `
+    'kernel/user/driver_compat_linux_shims.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatWindowsPeObject `
+    'kernel/user/driver_compat_windows_pe.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatWindowsShimsObject `
+    'kernel/user/driver_compat_windows_shims.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatWindowsModuleObject `
+    'kernel/user/driver_compat_windows_module.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatPeFormatObject `
+    'kernel/src/arch/x86_64/pe_format.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatStringObject 'kernel/src/string.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if (Test-Path -LiteralPath $compatDbtArchive) {
+    Remove-Item -LiteralPath $compatDbtArchive
+}
+& $archiver 'rcs' $compatDbtArchive $compatDbtObject $compatCacheObject `
+    $compatElfLoaderObject $compatLinuxShimsObject $compatWindowsPeObject `
+    $compatWindowsShimsObject $compatWindowsModuleObject `
+    $compatPeFormatObject $compatStringObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+Write-Output 'Built AArch64-host x86-64 guest interpreter with Linux ELF and Windows Native PE image-preparation prototypes (not boot-loaded).'
+
+& python 'scripts/osapp_package.py' pack 'examples/osapp-hello' `
+    --output 'build/osapp-hello.osapp.zip'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& python 'scripts/generate-osapp-catalog.py' `
+    --package 'build/osapp-hello.osapp.zip' `
+    --output 'kernel/include/abi/os_app_catalog_generated.h'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& python 'scripts/osapp_package.py' build 'build/osapp-hello.osapp.zip' `
+    --target-isa 'aarch64' --clang $clang --linker $linker `
+    --output 'build/aarch64/osapp-hello.elf'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang @userFlags '-o' 'build/aarch64/linux_aarch64_smoke.o' `
+    'kernel/user/linux_aarch64_smoke.S'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $linker '-T' 'kernel/user/user_aarch64.ld' `
+    '-o' 'build/aarch64/linux_aarch64_smoke.elf' `
+    'build/aarch64/linux_aarch64_smoke.o'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang @userFlags '-o' 'build/aarch64/linux_aarch64_exec_child.o' `
+    'kernel/user/linux_aarch64_exec_child.S'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $linker '-T' 'kernel/user/user_aarch64.ld' `
+    '-o' 'build/aarch64/linux_aarch64_exec_child.elf' `
+    'build/aarch64/linux_aarch64_exec_child.o'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& node 'scripts/make-ext2-image.js' 'build/aarch64/ext2-demo.img' `
+    'build/aarch64/linux_aarch64_exec_child.elf' `
+    'build/aarch64/osapp-hello.elf'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$mlibcInclude = 'build/mlibc-aarch64-shared-stage/include'
+$dpdkOSPciHeaders = Test-Path -LiteralPath "$mlibcInclude/stdio.h" -PathType Leaf
+if ($dpdkOSPciHeaders) {
+    & 'scripts/build-dpdk-os-pci.ps1' -Architecture 'aarch64'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
+$mlibcStaticDir = 'build/mlibc-aarch64-libc'
+$mlibcAarch64DynamicDir = 'build/mlibc-aarch64-shared'
+$mlibcAarch64SourceDir = 'build/mlibc-aarch64-source'
+$mlibcAarch64DynamicSysdeps = Join-Path $mlibcAarch64DynamicDir 'sysdeps/linux'
+if ((Test-Path (Join-Path $mlibcAarch64SourceDir 'options/rtld/generic/main.cpp')) -and
+    (Test-Path (Join-Path $mlibcAarch64DynamicDir 'build.ninja'))) {
+    Copy-Item 'third_party/mlibc/options/rtld/generic/main.cpp' `
+        (Join-Path $mlibcAarch64SourceDir 'options/rtld/generic/main.cpp') -Force
+    $ninja = Get-Command 'ninja.exe' -ErrorAction SilentlyContinue
+    if (-not $ninja) { throw 'ninja.exe is required to rebuild the patched AArch64 mlibc loader.' }
+    & $ninja.Source '-C' $mlibcAarch64DynamicDir 'ld.so'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
+$mlibcAarch64Dynamic = (Test-Path (Join-Path $mlibcAarch64DynamicDir 'ld.so')) -and
+    (Test-Path (Join-Path $mlibcAarch64DynamicDir 'libc.so')) -and
+    (Test-Path (Join-Path $mlibcAarch64DynamicDir 'libpthread.so')) -and
+    (Test-Path (Join-Path $mlibcAarch64DynamicDir 'libm.so')) -and
+    (Test-Path "$mlibcInclude/unistd.h")
+$libgcc = 'build/libgcc-aarch64-root/usr/lib/gcc-cross/aarch64-linux-gnu/14/libgcc.a'
+$mlibcSysdeps = Join-Path $mlibcStaticDir 'sysdeps/linux'
+$mlibcAarch64StaticSmoke = (Test-Path "$mlibcInclude/stdio.h") -and
+    (Test-Path "$mlibcStaticDir/libc.a") -and
+    (Test-Path "$mlibcSysdeps/crt1.o") -and (Test-Path $libgcc)
+if ($mlibcAarch64StaticSmoke) {
+    & $clang '--target=aarch64-unknown-linux-gnu' '-std=c11' '-O2' `
+        '-ffreestanding' '-fno-stack-protector' '-nostdinc' `
+        '-isystem' $mlibcInclude '-c' `
+        'kernel/user/linux_mlibc_aarch64_static_smoke.c' `
+        '-o' 'build/aarch64/mlibc_aarch64_static_smoke.o'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    & $clang '--target=aarch64-unknown-linux-gnu' '-fuse-ld=lld' `
+        '-nostdlib' '-static' '-Wl,-e,_start' `
+        (Join-Path $mlibcSysdeps 'crt1.o') `
+        (Join-Path $mlibcSysdeps 'crti.o') `
+        'build/aarch64/mlibc_aarch64_static_smoke.o' `
+        "-L$mlibcStaticDir" '-lc' '-lm' '-lpthread' '-ldl' '-lrt' `
+        '-lutil' '-lresolv' '-lssp_nonshared' $libgcc `
+        (Join-Path $mlibcSysdeps 'crtn.o') `
+        '-o' 'build/aarch64/mlibc_aarch64_static_smoke.elf'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    Write-Output 'built static AArch64 mlibc TLS smoke ELF'
+} else {
+    Write-Output 'AArch64 mlibc static smoke skipped (cross libc/libgcc artifacts missing)'
+}
+if ($mlibcAarch64Dynamic) {
+    & $clang '--target=aarch64-unknown-linux-gnu' '-std=c11' '-O2' `
+        '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+        '-isystem' $mlibcInclude '-c' `
+        'kernel/user/linux_mlibc_aarch64_dynamic_smoke.c' `
+        '-o' 'build/aarch64/mlibc_aarch64_dynamic_smoke.o'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    & $clang '--target=aarch64-unknown-linux-gnu' '-fuse-ld=lld' `
+        '-nostdlib' '-pie' '-Wl,-e,_start' `
+        '-Wl,--dynamic-linker,/lib/ld.so' '-Wl,-z,now' '-Wl,-rpath,/lib' `
+        (Join-Path $mlibcAarch64DynamicSysdeps 'Scrt1.o') `
+        (Join-Path $mlibcAarch64DynamicSysdeps 'crti.o') `
+        'build/aarch64/mlibc_aarch64_dynamic_smoke.o' `
+        "-L$mlibcAarch64DynamicDir" '-lc' '-lpthread' `
+        (Join-Path $mlibcAarch64DynamicSysdeps 'crtn.o') `
+        '-o' 'build/aarch64/mlibc_aarch64_dynamic_smoke.elf'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    Write-Output 'built dynamic AArch64 mlibc ELF smoke'
+}
+$mlibcAarch64NetworkSmoke = $false
+if ($mlibcAarch64Dynamic) {
+    & 'scripts/build-mlibc-linux-app.ps1' -Architecture 'aarch64' `
+        -MlibcBuildDir $mlibcAarch64DynamicDir `
+        -MlibcIncludeDir $mlibcInclude `
+        -Output 'build/aarch64/mlibc_aarch64_network_smoke.elf'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $mlibcAarch64NetworkSmoke = $true
+}
+$mlibcAarch64SdlDemo = $false
+if (Test-Path -LiteralPath "$mlibcInclude/pthread.h" -PathType Leaf) {
+    & 'scripts/build-cherryusb-posix.ps1' -Architecture 'aarch64'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    & 'scripts/build-sdl3.ps1' -Architecture 'aarch64'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    & 'scripts/build-mesa-demo.ps1' -Architecture 'aarch64' -SkipSdlBuild
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $mlibcAarch64SdlDemo = Test-Path -LiteralPath `
+        'build/sdl3-aarch64/os-sdl3-framebuffer-demo.elf' -PathType Leaf
+}
+$mesaAarch64DemoDir = 'build/mesa-demo-aarch64'
+$mesaAarch64Runtime = @(
+    (Join-Path $mesaAarch64DemoDir 'os-mesa-egl-demo.elf'),
+    (Join-Path $mesaAarch64DemoDir 'lib/libEGL.so.1'),
+    (Join-Path $mesaAarch64DemoDir 'lib/libgallium-26.3.1.so'),
+    (Join-Path $mlibcAarch64DynamicDir 'libdl.so'),
+    (Join-Path $mlibcAarch64DynamicDir 'librt.so')
+)
+$mlibcAarch64MesaDemo = $mlibcAarch64Dynamic -and
+    (($mesaAarch64Runtime | Where-Object {
+        -not (Test-Path -LiteralPath $_ -PathType Leaf)
+    }).Count -eq 0)
+$mlibcAarch64WaylandDemo = $mlibcAarch64Dynamic
+if ($mlibcAarch64WaylandDemo) {
+    $waylandStage = 'build/wayland-aarch64-stage/usr'
+    $waylandArchives = @(
+        "$waylandStage/lib/libwayland-server.a",
+        "$waylandStage/lib/libwayland-client.a",
+        "$waylandStage/lib/libwayland-cursor.a",
+        "$waylandStage/lib/libwayland-egl.a",
+        'build/libffi-aarch64-stage/usr/lib/libffi.a'
+    )
+    if (($waylandArchives | Where-Object {
+            -not (Test-Path -LiteralPath $_ -PathType Leaf)
+        }).Count -ne 0) {
+        if (-not (Test-Path -LiteralPath 'build/libffi-aarch64-stage/usr/lib/libffi.a')) {
+            & 'scripts/build-libffi.ps1' -Architecture 'aarch64'
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        }
+        & 'scripts/build-wayland-libraries.ps1' -Architecture 'aarch64'
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    }
+    & 'scripts/build-wayland-framebuffer-demo.ps1' -Architecture 'aarch64'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+} else {
+    Write-Output 'Wayland demo skipped: AArch64 mlibc shared runtime is unavailable.'
+}
+
+& $clang @userFlags '-o' 'build/aarch64/pl031_driver.o' `
+    'kernel/user/pl031_driver_aarch64.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $linker '-T' 'kernel/user/user_aarch64.ld' `
+    '-o' 'build/aarch64/pl031_driver.elf' 'build/aarch64/pl031_driver.o'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& node 'scripts/make-driver-manifest.js' '--arch' 'aarch64' `
+    'config/driver-pl031-aarch64.json' 'build/aarch64/driver-pl031.manifest'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& node 'scripts/make-driver-manifest.js' '--arch' 'aarch64' `
+    'config/driver-cherryusb-host-aarch64.json' `
+    'build/aarch64/driver-cherryusb-host.manifest'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& 'scripts/build-cherryusb-ring3.ps1' -Architecture 'aarch64'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$sources = @(
+    'kernel/src/main_aarch64.c', 'kernel/src/app_manager.c',
+    'kernel/src/stack_guard.c',
+    'kernel/src/iommu/smmuv3.c',
+    'kernel/src/display/framebuffer.c',
+    'kernel/src/input/keyboard.c',
+    'kernel/src/arch/aarch64/acpi_tables.c',
+    'kernel/src/arch/aarch64/acpica_osl.c',
+    'kernel/src/arch/aarch64/acpica_init.c',
+    'kernel/src/arch/aarch64/fdt.c',
+    'kernel/src/arch/aarch64/pci.c',
+    'kernel/src/string.c', 'kernel/src/kprintf.c',
+    'kernel/src/mm/pmm.c', 'kernel/src/mm/kmalloc.c',
+    'kernel/src/arch/aarch64/vmm.c', 'kernel/src/arch/aarch64/smp.c',
+    'kernel/src/arch/aarch64/smp_ap.S',
+    'kernel/src/arch/aarch64/serial.c', 'kernel/src/arch/aarch64/platform.c',
+    'kernel/src/time/clock.c',
+    'kernel/src/drivers/manager_aarch64.c',
+    'kernel/src/sched/sched.c', 'kernel/src/syscall/syscall.c',
+    'kernel/src/obj/cap.c', 'kernel/src/obj/endpoint.c', 'kernel/src/obj/memobj.c',
+    'kernel/src/obj/addrspace.c',
+    'kernel/src/obj/device.c', 'kernel/src/obj/mmio.c',
+    'kernel/src/storage/block.c', 'kernel/src/storage/bootdisk.c',
+    'kernel/src/storage/fatfs_diskio.c',
+    'kernel/src/storage/fatfs_mount.c', 'kernel/src/storage/fatfs_sync.c',
+    'kernel/src/storage/module_vfs.c',
+    'kernel/src/storage/null_vfs.c',
+    'kernel/src/storage/vfs.c',
+    'kernel/src/storage/storage_smp_selftest.c',
+    'kernel/src/storage/fatfs_vfs.c',
+    'kernel/src/arch/aarch64/context.S'
+)
+$objects = @()
+$libfdtDir = 'build/aarch64/libfdt'
+New-Item -ItemType Directory -Force -Path $libfdtDir | Out-Null
+$libfdtFlags = @('--target=aarch64-unknown-none', '-std=c11', '-O2', '-Wall', '-Wextra',
+    '-ffreestanding', '-fno-stack-protector', '-fno-pic', '-mgeneral-regs-only',
+    '-DLIBFDT_FREESTANDING', '-Ithird_party/libfdt', '-c')
+$libfdtObjects = @()
+foreach ($source in Get-ChildItem 'third_party/libfdt' -Filter '*.c' -File) {
+    $object = Join-Path $libfdtDir ($source.BaseName + '.o')
+    & $clang @libfdtFlags '-o' $object $source.FullName
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $libfdtObjects += $object
+}
+$libfdtArchive = 'build/aarch64/libfdt.a'
+if (Test-Path $libfdtArchive) { Remove-Item -LiteralPath $libfdtArchive }
+& $archiver 'rcs' $libfdtArchive @libfdtObjects
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$fatfsDir = 'build/aarch64/fatfs'
+New-Item -ItemType Directory -Force -Path $fatfsDir | Out-Null
+$fatfsObject = Join-Path $fatfsDir 'ff.o'
+$fatfsFlags = @('--target=aarch64-unknown-none', '-std=c11', '-O2', '-Wall', '-Wextra',
+    '-ffreestanding', '-fno-stack-protector', '-fno-pic', '-mcmodel=large',
+    '-mgeneral-regs-only', '-nostdlib', '-Ithird_party/fatfs/port/include',
+    '-Ithird_party/fatfs/include', '-c')
+& $clang @fatfsFlags '-o' $fatfsObject 'third_party/fatfs/ff.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$fatfsUnicodeObject = Join-Path $fatfsDir 'ffunicode.o'
+& $clang @fatfsFlags '-o' $fatfsUnicodeObject 'third_party/fatfs/ffunicode.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$fatfsArchive = 'build/aarch64/fatfs.a'
+if (Test-Path $fatfsArchive) { Remove-Item -LiteralPath $fatfsArchive }
+& $archiver 'rcs' $fatfsArchive $fatfsObject $fatfsUnicodeObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$lwipArchive = & 'scripts/build-lwip.ps1' -Arch 'aarch64'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$lwext4Archive = & 'scripts/build-lwext4.ps1' -Arch 'aarch64'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$cherryusbArchive = & 'scripts/build-cherryusb.ps1' -Arch 'aarch64'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$acpicaArchive = & 'scripts/build-acpica.ps1' -Arch 'aarch64'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$kernelFlags = @('--target=aarch64-unknown-none', '-std=c11', '-O2', '-g', '-Wall', '-Wextra', '-Wno-missing-braces',
+    '-ffreestanding', '-fstack-protector-strong', '-fno-pic', '-mcmodel=large',
+    '-DLIBFDT_FREESTANDING', '-Ithird_party/libfdt',
+    '-mgeneral-regs-only', '-nostdlib', '-Ikernel/include', '-Ikernel/src', '-Ithird_party/lwip/src/include',
+    '-Ikernel/src/net/lwip', '-c')
+foreach ($source in $sources) {
+    $base = [IO.Path]::GetFileNameWithoutExtension($source)
+    $object = "build/aarch64/$base.o"
+    if ($source -eq 'kernel/src/arch/aarch64/context.S') {
+        $assemblyFlags = @($kernelFlags | Where-Object { $_ -ne '-mgeneral-regs-only' })
+        $assemblyFlags += '-march=armv8-a+fp'
+        & $clang @assemblyFlags '-o' $object $source
+    } elseif ($source -eq 'kernel/src/arch/aarch64/acpica_osl.c' -or
+              $source -eq 'kernel/src/arch/aarch64/acpica_init.c') {
+        $acpicaFlags = $kernelFlags + @('-DACPI_OS_OS', '-DACPI_MACHINE_WIDTH=64',
+            '-Wno-unused-parameter',
+            '-Ithird_party/acpica/upstream/source/include')
+        & $clang @acpicaFlags '-o' $object $source
+    } else {
+        & $clang @kernelFlags '-o' $object $source
+    }
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $objects += $object
+}
+& $linker '-T' 'kernel/linker_aarch64.ld' '-o' 'esp_aarch64/kernel.elf' `
+    @objects $libfdtArchive $fatfsArchive $lwipArchive $lwext4Archive `
+    $cherryusbArchive $acpicaArchive
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+Copy-Item 'bootloader/BOOTAA64.EFI' 'esp_aarch64/EFI/BOOT/BOOTAA64.EFI' -Force
+Copy-Item 'bootloader/limine-aarch64.conf' 'esp_aarch64/limine.conf' -Force
+Copy-Item $qemuDtb 'esp_aarch64/virt.dtb' -Force
+Copy-Item 'build/aarch64/user.bin' 'esp_aarch64/root-aarch64.bin' -Force
+Copy-Item 'build/aarch64/user/supervisor.elf' `
+    'esp_aarch64/supervisor-aarch64.elf' -Force
+Copy-Item 'build/aarch64/user/driver_control_service.elf' `
+    'esp_aarch64/driver-control-service-aarch64.elf' -Force
+Copy-Item 'build/aarch64/linux_aarch64_smoke.elf' `
+    'esp_aarch64/linux-aarch64-smoke.elf' -Force
+Copy-Item 'build/aarch64/osapp-hello.elf' `
+    'esp_aarch64/osapp-hello-aarch64.elf' -Force
+if ($mlibcAarch64StaticSmoke) {
+    Copy-Item 'build/aarch64/mlibc_aarch64_static_smoke.elf' `
+        'esp_aarch64/mlibc-aarch64-static-smoke.elf' -Force
+}
+if ($mlibcAarch64Dynamic) {
+    Copy-Item (Join-Path $mlibcAarch64DynamicDir 'ld.so') `
+        'esp_aarch64/mlibc-ld-aarch64.so' -Force
+    Copy-Item (Join-Path $mlibcAarch64DynamicDir 'libc.so') `
+        'esp_aarch64/mlibc-libc-aarch64.so' -Force
+    Copy-Item (Join-Path $mlibcAarch64DynamicDir 'libpthread.so') `
+        'esp_aarch64/mlibc-libpthread-aarch64.so' -Force
+    Copy-Item (Join-Path $mlibcAarch64DynamicDir 'libm.so') `
+        'esp_aarch64/mlibc-libm-aarch64.so' -Force
+    Copy-Item 'build/aarch64/mlibc_aarch64_dynamic_smoke.elf' `
+        'esp_aarch64/mlibc-aarch64-dynamic-smoke.elf' -Force
+}
+if ($mlibcAarch64SdlDemo) {
+    Copy-Item 'build/sdl3-aarch64/os-sdl3-framebuffer-demo.elf' `
+        'esp_aarch64/os-sdl3-framebuffer-demo.elf' -Force
+}
+if ($mlibcAarch64MesaDemo) {
+    Copy-Item (Join-Path $mesaAarch64DemoDir 'os-mesa-egl-demo.elf') `
+        'esp_aarch64/os-mesa-egl-demo.elf' -Force
+    Copy-Item (Join-Path $mesaAarch64DemoDir 'lib/libEGL.so.1') `
+        'esp_aarch64/mesa-libEGL.so.1' -Force
+    Copy-Item (Join-Path $mesaAarch64DemoDir 'lib/libgallium-26.3.1.so') `
+        'esp_aarch64/mesa-libgallium-26.3.1.so' -Force
+    Copy-Item (Join-Path $mlibcAarch64DynamicDir 'libdl.so') `
+        'esp_aarch64/mlibc-libdl-aarch64.so' -Force
+    Copy-Item (Join-Path $mlibcAarch64DynamicDir 'librt.so') `
+        'esp_aarch64/mlibc-librt-aarch64.so' -Force
+}
+if ($mlibcAarch64NetworkSmoke) {
+    Copy-Item 'build/aarch64/mlibc_aarch64_network_smoke.elf' `
+        'esp_aarch64/mlibc-aarch64-network-smoke.elf' -Force
+}
+if ($mlibcAarch64WaylandDemo) {
+    Copy-Item 'build/aarch64/os-wayland-framebuffer-demo.elf' `
+        'esp_aarch64/os-wayland-framebuffer-demo.elf' -Force
+    Copy-Item 'build/aarch64/os-wayland-framebuffer-demo.elf' `
+        'esp_aarch64/os-wayland-compositor.elf' -Force
+    Copy-Item 'build/aarch64/os-wayland-welcome.elf' `
+        'esp_aarch64/os-wayland-welcome.elf' -Force
+    Copy-Item 'build/aarch64/os-wayland-input-method.elf' `
+        'esp_aarch64/os-wayland-input-method.elf' -Force
+}
+Copy-Item 'build/aarch64/fat12-demo.img' 'esp_aarch64/boot-fat12.img' -Force
+Copy-Item 'build/aarch64/ext2-demo.img' 'esp_aarch64/boot-ext2.img' -Force
+Copy-Item 'build/aarch64/pl031_driver.elf' `
+    'esp_aarch64/pl031-driver-aarch64.bin' -Force
+Copy-Item 'build/aarch64/driver-pl031.manifest' `
+    'esp_aarch64/driver-pl031.manifest' -Force
+Copy-Item 'build/cherryusb-ring3-aarch64/driver-cherryusb-host.elf' `
+    'esp_aarch64/driver-cherryusb-host-aarch64.elf' -Force
+Copy-Item 'build/aarch64/driver-cherryusb-host.manifest' `
+    'esp_aarch64/driver-cherryusb-host-aarch64.manifest' -Force
+$limineConfigInput = 'bootloader/limine-aarch64.conf'
+if ($mlibcAarch64StaticSmoke -or $mlibcAarch64Dynamic) {
+    $limineConfigInput = 'build/aarch64/limine-aarch64-mlibc.conf'
+    $configText = [IO.File]::ReadAllText('bootloader/limine-aarch64.conf')
+    if ($mlibcAarch64Dynamic) {
+        $configText += "`nmodule_path: boot():/mlibc-ld-aarch64.so`nmodule_string: lib:ld.so`n"
+        $configText += "module_path: boot():/mlibc-libc-aarch64.so`nmodule_string: lib:libc.so`n"
+        $configText += "module_path: boot():/mlibc-libpthread-aarch64.so`nmodule_string: lib:libpthread.so`n"
+        $configText += "module_path: boot():/mlibc-libm-aarch64.so`nmodule_string: lib:libm.so`n"
+        $configText += "module_path: boot():/mlibc-aarch64-dynamic-smoke.elf`nmodule_string: user:mlibc-aarch64-dynamic-smoke`n"
+    }
+    if ($mlibcAarch64MesaDemo) {
+        $configText += "module_path: boot():/mlibc-libdl-aarch64.so`nmodule_string: lib:libdl.so`n"
+        $configText += "module_path: boot():/mlibc-librt-aarch64.so`nmodule_string: lib:librt.so`n"
+        $configText += "module_path: boot():/mesa-libEGL.so.1`nmodule_string: lib:libEGL.so.1`n"
+        $configText += "module_path: boot():/mesa-libgallium-26.3.1.so`nmodule_string: lib:libgallium-26.3.1.so`n"
+        $configText += "module_path: boot():/os-mesa-egl-demo.elf`nmodule_string: user:os-mesa-demo`n"
+    }
+    if ($mlibcAarch64NetworkSmoke) {
+        $configText += "module_path: boot():/mlibc-aarch64-network-smoke.elf`nmodule_string: user:mlibc-aarch64-network-smoke`n"
+    }
+    if ($mlibcAarch64WaylandDemo) {
+        $configText += "module_path: boot():/os-wayland-framebuffer-demo.elf`nmodule_string: user:os-wayland-demo`n"
+        $configText += "module_path: boot():/os-wayland-compositor.elf`nmodule_string: user:os-wayland-compositor`n"
+        $configText += "module_path: boot():/os-wayland-welcome.elf`nmodule_string: user:os-wayland-welcome`n"
+        $configText += "module_path: boot():/os-wayland-input-method.elf`nmodule_string: user:os-wayland-input-method`n"
+    }
+    if ($mlibcAarch64SdlDemo) {
+        $configText += "module_path: boot():/os-sdl3-framebuffer-demo.elf`nmodule_string: user:os-sdl3-demo`n"
+    }
+    if ($mlibcAarch64StaticSmoke) {
+        $configText += "`nmodule_path: boot():/mlibc-aarch64-static-smoke.elf`nmodule_string: user:mlibc-aarch64-static-smoke`n"
+    }
+    [IO.File]::WriteAllText($limineConfigInput, $configText,
+        [Text.UTF8Encoding]::new($false))
+}
+if ($aarch64CherryUsbEnabled) {
+    if ($limineConfigInput -eq 'bootloader/limine-aarch64.conf') {
+        $limineConfigInput = 'build/aarch64/limine-aarch64-cherryusb.conf'
+        $configText = [IO.File]::ReadAllText('bootloader/limine-aarch64.conf')
+    }
+    $configText += "`nmodule_path: boot():/driver-cherryusb-host-aarch64.elf`nmodule_string: driver:cherryusb-host-aarch64`n"
+    $configText += "module_path: boot():/driver-cherryusb-host-aarch64.manifest`nmodule_string: manifest:driver:cherryusb-host-aarch64`n"
+    [IO.File]::WriteAllText($limineConfigInput, $configText,
+        [Text.UTF8Encoding]::new($false))
+}
+& node 'scripts/make-limine-config.js' $limineConfigInput `
+    'esp_aarch64' 'esp_aarch64/limine.conf'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+Write-Output 'esp_aarch64/ assembled'

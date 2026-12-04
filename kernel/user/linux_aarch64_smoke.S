@@ -1,0 +1,462 @@
+    .section .text
+    .global _start
+_start:
+    mov x28, #0
+    /* write(1, message, message_length) */
+    adr x1, message
+    mov x0, #1
+    mov x2, #message_length
+    mov x8, #64
+    svc #0
+    cmp x0, x2
+    b.ne fail
+
+    /* Linux AArch64 getpid and gettid must return nonzero IDs. */
+    mov x8, #172
+    svc #0
+    cbz x0, fail
+    mov x8, #178
+    svc #0
+    cbz x0, fail
+
+    /* uname, sysinfo, getrlimit(RLIMIT_DATA), and sched_yield. */
+    sub sp, sp, #400
+    mov x0, sp
+    mov x8, #160
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    ldrb w9, [sp, #260]
+    cmp w9, #97 /* machine begins with 'a' in "aarch64" */
+    b.ne fail
+    mov x0, sp
+    mov x8, #179
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    ldr w9, [sp, #104]
+    cmp w9, #4096
+    b.ne fail
+    mov x0, #2
+    mov x1, sp
+    mov x8, #163
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    ldr x9, [sp]
+    movz x10, #0x100
+    lsl x10, x10, #16
+    cmp x9, x10
+    b.ne fail
+    mov x8, #124
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    add sp, sp, #400
+    mov x28, #1
+
+    /* clock_gettime(CLOCK_MONOTONIC, &ts) */
+    sub sp, sp, #16
+    mov x0, #1
+    mov x1, sp
+    mov x8, #113
+    svc #0
+    cmp x0, #0
+    b.ne fail_stack
+    ldr x9, [sp, #8]
+    movz x10, #0xCA00
+    movk x10, #0x3B9A, lsl #16
+    cmp x9, x10
+    b.hs fail_stack
+
+    /* clock_getres(CLOCK_MONOTONIC, &ts) */
+    mov x0, #1
+    mov x1, sp
+    mov x8, #114
+    svc #0
+    cmp x0, #0
+    b.ne fail_stack
+    ldr x9, [sp]
+    cbnz x9, fail_stack
+    ldr x9, [sp, #8]
+    cbz x9, fail_stack
+    movz x10, #0xCA00
+    movk x10, #0x3B9A, lsl #16
+    cmp x9, x10
+    b.hs fail_stack
+
+    /* nanosleep for 10 ms; timer granularity is one 100 Hz tick. */
+    str xzr, [sp]
+    movz x9, #0x9680
+    movk x9, #0x0098, lsl #16
+    str x9, [sp, #8]
+    mov x0, sp
+    mov x1, #0
+    mov x8, #101
+    svc #0
+    cmp x0, #0
+    b.ne fail_stack
+    add sp, sp, #16
+    mov x28, #2
+
+    /* getrandom(buf, 16, 0) */
+    sub sp, sp, #16
+    mov x0, sp
+    mov x1, #16
+    mov x2, #0
+    mov x8, #278
+    svc #0
+    cmp x0, #16
+    b.ne fail_stack
+    ldr x9, [sp]
+    ldr x10, [sp, #8]
+    orr x9, x9, x10
+    cbz x9, fail_stack
+    add sp, sp, #16
+
+    /* Anonymous private mmap, mprotect and munmap. */
+    mov x0, #0
+    mov x1, #4096
+    mov x2, #3
+    mov x3, #0x22
+    mov x4, #-1
+    mov x5, #0
+    mov x8, #222
+    svc #0
+    mov x19, x0
+    cmp x19, #0
+    b.lt fail
+    str xzr, [x19]
+    mov x0, x19
+    mov x1, #4096
+    mov x2, #1
+    mov x8, #226
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    mov x0, x19
+    mov x1, #4096
+    mov x2, #0
+    mov x8, #226
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    mov x0, x19
+    mov x1, #4096
+    mov x8, #215
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    mov x28, #3
+
+    /* Exercise anonymous mmap accounting and release without consuming a
+     * large fraction of the physical-memory budget in this boot smoke. */
+    mov x0, #0
+    movz x1, #0x10, lsl #16
+    mov x2, #3
+    mov x3, #0x22
+    mov x4, #-1
+    mov x5, #0
+    mov x8, #222
+    svc #0
+    cmp x0, #0
+    b.lt memory_alloc_fail
+    mov x20, x0
+    mov x0, x20
+    movz x1, #0x10, lsl #16
+    mov x8, #215
+    svc #0
+    cbnz x0, memory_unmap_fail
+    mov x28, #4
+
+    /* brk growth followed by shrink to its original value. */
+    mov x0, #0
+    mov x8, #214
+    svc #0
+    mov x19, x0
+    cbz x19, fail
+    add x20, x19, #4096
+    mov x0, x20
+    mov x8, #214
+    svc #0
+    cmp x0, x20
+    b.ne fail
+    mov x0, x19
+    mov x8, #214
+    svc #0
+    cmp x0, x19
+    b.ne fail
+    mov x28, #5
+
+    /* Read the boot FAT12 file through Linux openat/read/close. */
+    adr x1, fat_path
+    mov x0, #-100
+    mov x2, #0
+    mov x8, #56
+    svc #0
+    cmp x0, #3
+    b.lt fail
+    mov x19, x0
+    sub sp, sp, #16
+    mov x0, x19
+    mov x1, sp
+    mov x2, #1
+    mov x8, #63
+    svc #0
+    cmp x0, #1
+    b.ne fail_stack
+    ldrb w9, [sp]
+    cmp w9, #84
+    b.ne fail_stack
+    mov x0, x19
+    mov x1, #0
+    mov x2, #1 /* SEEK_CUR */
+    mov x8, #62
+    svc #0
+    cmp x0, #1
+    b.ne fail_stack
+    mov x0, x19
+    mov x1, #0
+    mov x2, #0 /* SEEK_SET */
+    mov x8, #62
+    svc #0
+    cmp x0, #0
+    b.ne fail_stack
+    mov x0, x19
+    mov x1, sp
+    mov x2, #1
+    mov x8, #63
+    svc #0
+    cmp x0, #1
+    b.ne fail_stack
+    ldrb w9, [sp]
+    cmp w9, #84
+    b.ne fail_stack
+    add sp, sp, #16
+    mov x0, x19
+    mov x8, #57
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    mov x28, #6
+
+    /* Write, sync, reopen, compare, and unlink on the lwext4 RAM volume. */
+    adr x1, ext_path
+    mov x0, #-100
+    mov x2, #577 /* O_WRONLY | O_CREAT | O_TRUNC */
+    mov x3, #0
+    mov x8, #56
+    svc #0
+    cmp x0, #3
+    b.lt fail
+    mov x20, x0
+    adr x1, ext_data
+    mov x2, #ext_data_length
+    mov x0, x20
+    mov x8, #64
+    svc #0
+    mov x9, #ext_data_length
+    cmp x0, x9
+    b.ne fail
+    mov x0, x20
+    mov x8, #82 /* fsync */
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    mov x28, #7
+    mov x0, x20
+    mov x8, #57
+    svc #0
+    cmp x0, #0
+    b.ne fail
+
+    adr x1, ext_path
+    mov x0, #-100
+    mov x2, #0
+    mov x8, #56
+    svc #0
+    cmp x0, #3
+    b.lt fail
+    mov x20, x0
+    sub sp, sp, #48
+    mov x0, x20
+    mov x1, sp
+    mov x2, #ext_data_length
+    mov x8, #63
+    svc #0
+    mov x9, #ext_data_length
+    cmp x0, x9
+    b.ne fail_io_stack
+    adr x10, ext_data
+    mov x11, #0
+1:
+    ldrb w12, [sp, x11]
+    ldrb w13, [x10, x11]
+    cmp w12, w13
+    b.ne fail_io_stack
+    add x11, x11, #1
+    mov x9, #ext_data_length
+    cmp x11, x9
+    b.lo 1b
+    add sp, sp, #48
+    mov x0, x20
+    mov x8, #57
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    adr x1, ext_path
+    mov x0, #-100
+    mov x2, #0
+    mov x3, #0
+    mov x8, #35 /* unlinkat */
+    svc #0
+    cmp x0, #0
+    b.ne fail
+
+    /* Null.sys-compatible character device: consume writes, return EOF, and
+     * reject seeking with ESPIPE. */
+    mov x28, #9
+    adr x1, null_path
+    mov x0, #-100
+    mov x2, #2 /* O_RDWR */
+    mov x3, #0
+    mov x8, #56 /* openat */
+    svc #0
+    cmp x0, #3
+    b.lt fail
+    mov x19, x0
+    adr x1, null_data
+    mov x2, #null_data_length
+    mov x0, x19
+    mov x8, #64 /* write */
+    svc #0
+    mov x9, #null_data_length
+    cmp x0, x9
+    b.ne fail
+    sub sp, sp, #16
+    mov x0, x19
+    mov x1, sp
+    mov x2, #1
+    mov x8, #63 /* read */
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    mov x0, x19
+    mov x1, #0
+    mov x2, #0 /* SEEK_SET */
+    mov x8, #62 /* lseek */
+    svc #0
+    mov x9, #-29 /* -ESPIPE */
+    cmp x0, x9
+    b.ne fail
+    mov x0, x19
+    mov x8, #57 /* close */
+    svc #0
+    cmp x0, #0
+    b.ne fail
+    add sp, sp, #16
+
+    adr x1, passed
+    mov x0, #1
+    mov x2, #passed_length
+    mov x8, #64
+    svc #0
+
+    /* Replace this image and verify the new Linux initial argv/envp stack. */
+    mov x28, #8
+    adr x0, exec_path
+    adr x1, exec_argv
+    adr x2, exec_envp
+    mov x8, #221 /* execve */
+    svc #0
+    b fail
+
+fail_stack:
+    add sp, sp, #16
+    b fail
+
+fail_io_stack:
+    add sp, sp, #48
+
+memory_alloc_fail:
+    adr x1, memory_alloc_failed
+    mov x2, #memory_alloc_failed_length
+    b memory_report_fail
+memory_unmap_fail:
+    adr x1, memory_unmap_failed
+    mov x2, #memory_unmap_failed_length
+memory_report_fail:
+    mov x0, #2
+    mov x8, #64
+    svc #0
+    b fail
+
+fail:
+    adr x1, failed
+    mov x0, #2
+    mov x2, #failed_length
+    mov x8, #64
+    svc #0
+    adr x1, fail_stage_digits
+    add x1, x1, x28
+    mov x0, #2
+    mov x2, #1
+    mov x8, #64
+    svc #0
+    adr x1, fail_newline
+    mov x0, #2
+    mov x2, #1
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #94
+    svc #0
+
+    .section .rodata
+fat_path:
+    .asciz "/README.TXT"
+ext_path:
+    .asciz "/ext/.linux-a64-write-check"
+ext_data:
+    .ascii "AArch64 Linux lwext4 write PASS\n"
+.set ext_data_length, . - ext_data
+message:
+    .ascii "AArch64 Linux ABI smoke started\n"
+.set message_length, . - message
+passed:
+    .ascii "AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS\n"
+.set passed_length, . - passed
+null_path:
+    .asciz "/dev/null"
+null_data:
+    .ascii "AArch64 Null.sys sink contract"
+.set null_data_length, . - null_data
+failed:
+    .ascii "AArch64 Linux syscall subset FAIL stage="
+.set failed_length, . - failed
+fail_stage_digits:
+    .ascii "0123456789"
+fail_newline:
+    .ascii "\n"
+exec_path:
+    .asciz "/ext/linux-exec-child"
+exec_arg0:
+    .asciz "/ext/linux-exec-child"
+exec_arg1:
+    .asciz "argument-ok"
+exec_env0:
+    .asciz "EXEC_TEST=present"
+    .balign 8
+exec_argv:
+    .xword exec_arg0
+    .xword exec_arg1
+    .xword 0
+exec_envp:
+    .xword exec_env0
+    .xword 0
+memory_alloc_failed:
+    .ascii "AArch64 mmap budget allocation failed\n"
+.set memory_alloc_failed_length, . - memory_alloc_failed
+memory_unmap_failed:
+    .ascii "AArch64 mmap budget unmap failed\n"
+.set memory_unmap_failed_length, . - memory_unmap_failed

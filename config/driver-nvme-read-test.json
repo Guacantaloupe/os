@@ -1,0 +1,43 @@
+{
+  "id": 3,
+  "name": "nvme-read-test",
+  "image_module": "driver:nvme-read-test",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "pci_device",
+      "rights": ["read", "write", "dma"],
+      "arg0": 2,
+      "arg1": 0,
+      "arg2": 0
+    },
+    {
+      "type": "mmio_bar",
+      "rights": ["read", "write"],
+      "parent_resource": 0,
+      "arg0": 0,
+      "arg1": 0,
+      "arg2": 2
+    },
+    {
+      "type": "mem_broker",
+      "rights": ["write"],
+      "arg0": 512
+    },
+    {
+      "type": "endpoint_private",
+      "rights": ["read", "write"]
+    },
+    {
+      "type": "endpoint_private",
+      "rights": ["read", "write"],
+      "arg0": 1
+    },
+    {
+      "type": "block_snapshot",
+      "rights": ["write"],
+      "arg0": 2
+    }
+  ]
+}

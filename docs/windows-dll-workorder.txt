@@ -1,0 +1,145 @@
+OS Windows 兼容层 —— DLL 实现工作单
+==========================================
+生成日期: 2026-11-28
+数据来源: 本机实测 (Windows 11 build 26100.9974, C:\Windows\System32)
+基线工件: hello.exe (MinGW -static) 导入表 48 函数, 见 pj\tmp\p0a\imports.txt
+
+标注:
+  [实现] = 要写代码的真身
+  [扩展] = 已有 shim 上加导出
+  [转发] = 纯导出表数据, 脚本生成 (.def + lld-link), 指向真身 DLL
+  [按需] = 程序遇到才生成, 不提前做
+  括号内数字 = 真实 Windows DLL 的实测导出面 (全量菜单, 实现子集即可)
+
+
+P0a —— hello-world 必做 (10 个)
+--------------------------------
+ 1. kernel32.dll            [扩展]  已有 36 API, +8:
+                                    临界区 x4 (Initialize/Enter/Leave/DeleteCriticalSection)
+                                    Tls x4 (TlsAlloc/TlsGetValue/TlsSetValue/TlsFree)
+                                    VirtualProtect / VirtualQuery (唯一可能动内核: addrspace query)
+                                    SetUnhandledExceptionFilter (存值即可)
+ 2. ucrtbase.dll            [实现]  38 个 CRT 函数 (hello.exe 实测导入面), 重活包 mlibc
+ 3. api-ms-win-crt-environment-l1-1-0.dll   [转发] -> ucrtbase
+ 4. api-ms-win-crt-heap-l1-1-0.dll          [转发] -> ucrtbase
+ 5. api-ms-win-crt-math-l1-1-0.dll          [转发] -> ucrtbase
+ 6. api-ms-win-crt-private-l1-1-0.dll       [转发] -> ucrtbase
+ 7. api-ms-win-crt-runtime-l1-1-0.dll       [转发] -> ucrtbase
+ 8. api-ms-win-crt-stdio-l1-1-0.dll         [转发] -> ucrtbase
+ 9. api-ms-win-crt-string-l1-1-0.dll        [转发] -> ucrtbase
+10. api-ms-win-crt-time-l1-1-0.dll          [转发] -> ucrtbase
+
+ucrtbase 38 函数分档:
+  静态数据/访问器 (13): __p___argc __p___argv __p___wargv __p__environ __p__wenviron
+                        __p__commode __p__fmode __daylight __timezone __tzname
+                        memcpy strlen strncmp
+  小实现 (14):          malloc free calloc _exit exit abort _cexit _crt_atexit
+                        _crt_at_quick_exit _initterm _configure_narrow_argv
+                        _configure_wide_argv _initialize_narrow_environment
+                        _initialize_wide_environment _tzset
+  存值即可 (5):         _set_app_type _set_invalid_parameter_handler _set_new_mode
+                        __setusermatherr signal
+  中等 (2):             __acrt_iob_func (stdout/stderr FILE* 表 -> 串口伪句柄) fwrite
+  大件 (2):             __stdio_common_vfprintf __stdio_common_vfwprintf (移植 mlibc vfprintf)
+  桩 (1):               __C_specific_handler (x64 SEH 人格, 快乐路径不触发, 真 SEH 是 P1 门票)
+
+
+P1 —— console 程序稳健 (+24 个)
+--------------------------------
+11-17. api-ms-win-crt-{conio,convert,filesystem,locale,multibyte,process,utility}
+                         [转发] 补全 15 个 CRT 契约, 一劳永逸
+18. ntdll.dll            [实现]  (2522 导出) 语义规格书 = driver_reimpl 的 ntoskrnl 模型
+19. KernelBase.dll       [实现]  (2037) kernel32 转发的真正落点, 可与 kernel32 合并人格
+20. msvcrt.dll           [实现]  (716 KB) 老程序 CRT
+21. advapi32.dll         [实现]  (853) 注册表/服务/ACL
+22. sechost.dll          [实现]  (243) SCM/LSA 客户端
+23. ws2_32.dll           [实现]  (196) -> 内核 afd 语义 (driver_reimpl 已分析 afd)
+24. mswsock.dll          [实现]  (64)
+25. dnsapi.dll           [实现]  (353)
+26. iphlpapi.dll         [实现]  (313)
+27. bcrypt.dll           [实现]  (60)
+28. ncrypt.dll           [实现]  (220 KB)
+29. crypt32.dll          [实现]  (295) 证书/ASN.1/DPAPI
+30. dbghelp.dll          [实现]  (252)
+31. shell32.dll          [实现]  (479, 7.8 MB) ShellExecute/文件关联
+32. shlwapi.dll          [实现]  (380) 路径/字符串助手
+33. version.dll          [实现]  小, 版本资源读取
+34. psapi.dll            [实现]  小, 进程/模块枚举
+35. userenv.dll          [实现]  小, profile 目录
+36. winhttp.dll          [实现]  (92) 可推迟
+37. wininet.dll          [实现]  (2.75 MB) 老 HTTP, 可推迟
+38. netapi32.dll         [实现]  (117 KB) 可推迟
+39. vcruntime140.dll     [实现]  C++ 运行时 (常 app-local, 可推迟)
+40. msvcp140.dll         [实现]  C++ 标准库 (常 app-local, 可推迟)
+41. api-ms-win-core-* x63 [按需] 现代 MSVC 程序导入面, 遇到才生成转发器
+
+
+P2 —— GUI 程序 (+18 个)
+--------------------------------
+42. win32u.dll           [实现]  (1555 桩 = win32k ABI 面, 先从 win32u.dll 机械提取)
+43. user32.dll           [实现]  (1050) *** 大山 1: 窗口/消息/输入 ***
+44. gdi32.dll            [实现]  (995)
+45. gdi32full.dll        [实现]  (1007) *** 大山 2: DC/位图/文本 ***
+46. comctl32.dll         [实现]  (119) v6 走 SxS 清单
+47. comdlg32.dll         [实现]  (991 KB)
+48. imm32.dll            [实现]  (137)
+49. msctf.dll            [实现]  (78) 可推迟
+50. dwmapi.dll           [实现]  (195 KB) 合成可跳过
+51. uxtheme.dll          [实现]  小, 主题 (可先桩)
+52. msimg32.dll          [实现]  小, AlphaBlend 等
+53. oleacc.dll           [实现]  小, 可推迟
+54. opengl32.dll         [实现]  可对接 third_party/mesa-26.3.1
+55. dxgi.dll             [实现]  (20)
+56. d3d11.dll            [实现]  (51) mesa/lavapipe 路线
+57. d3dcompiler_47.dll   [实现]  可推迟
+58. dwrite.dll           [实现]  文本渲染
+59. windowscodecs.dll    [实现]  图片编解码
+
+
+P3 —— COM 与现代应用 (+14 个)
+--------------------------------
+60. rpcrt4.dll           [实现]  (556) *** 大山 3: NDR 封送/RPC, [MS-RPCE] 公开协议 ***
+61. combase.dll          [实现]  (466) *** 大山 4: 公寓/封送/激活 ***
+62. ole32.dll            [实现]  (549)
+63. oleaut32.dll         [实现]  (425) VARIANT/BSTR/IDispatch
+64. oleacc/oledlg.dll    [实现]  小
+65. urlmon.dll           [实现]  可推迟
+66. winmm.dll            [实现]  多媒体定时/波形
+67. setupapi.dll         [实现]  安装程序用
+68. cfgmgr32.dll         [实现]  设备配置
+69. powrprof.dll         [实现]  电源策略
+70. windows.storage.dll  [实现]  新文件 API
+71. wintypes.dll         [实现]  WinRT 基础 (边界, 可不做)
+72. secur32/sspicli.dll  [实现]  SSPI 客户端
+73. schannel 人格        [实现]  TLS 安全通道
+
+
+明确不做 / 暂缓
+--------------------------------
+- WinRT/UWP: Windows.* 元数据 200+ DLL —— 不做
+- WOW64 (32 位程序): wow64.dll / wow64win.dll / wow64cpu.dll + SysWOW64 全套 —— 暂缓
+- .NET Framework CLR —— 程序多自包含 .NET Core, 遇到再议
+
+
+总账
+--------------------------------
+  P0a  累计 10 个 DLL   真实现 2  (kernel32 扩展 + ucrtbase)
+  P1   累计 41 个       真实现 ~20
+  P2   累计 59 个       真实现 ~35
+  P3   累计 73 个       真实现 ~48
+  真正的大山 4 座: user32, gdi32full, rpcrt4, combase
+  转发器 (15 CRT + 63 core + 13 其他契约) 全部脚本生成, 不占开发轮次
+
+
+执行顺序 (P0a 六步)
+--------------------------------
+  D1  kernel32 +8 (含 addrspace query 内核侧评估)
+  D2  ucrtbase 骨架 + 静态数据档 + malloc 族 (堆代码抽共享头文件)
+  D3  CRT 启动配置档 + __acrt_iob_func + fwrite
+  D4  vfprintf mlibc 移植 + __C_specific_handler 桩
+  D5  8 个转发器 DLL + build-x86_64.ps1 集成 + limine boot module 注册
+  D6  QEMU 端到端: hello.exe -> 串口输出 -> 退出码 0
+
+验收标准 (P0a):
+  MinGW -static 编译的 hello.exe (未手工裁剪) 在 QEMU 中输出
+  "hello from os p0a (argc=1)" 到串口, 进程退出码 0.

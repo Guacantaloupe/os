@@ -1,0 +1,449 @@
+#ifndef OS_USER_DRIVER_COMPAT_DBT_H
+#define OS_USER_DRIVER_COMPAT_DBT_H
+
+#include <stdint.h>
+
+/* First-stage, software-only x86-64 compatibility guest. Guest code and its
+ * initial data are copied into this object. No device or host pointer is
+ * exposed to guest state. */
+#define DRIVER_COMPAT_X64_CODE_MAX (64U * 1024U)
+#define DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX (64U * 1024U * 1024U)
+#define DRIVER_COMPAT_X64_DATA_MAX (64U * 1024U)
+#define DRIVER_COMPAT_X64_HEAP_SIZE (2U * 1024U * 1024U)
+#define DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX 128U
+#define DRIVER_COMPAT_X64_ZERO_SIZE_PTR 16U
+#define DRIVER_COMPAT_X64_STACK_SIZE (64U * 1024U)
+#define DRIVER_COMPAT_X64_MEMORY_MAX \
+    (DRIVER_COMPAT_X64_CODE_MAX + DRIVER_COMPAT_X64_DATA_MAX + \
+     DRIVER_COMPAT_X64_HEAP_SIZE + DRIVER_COMPAT_X64_STACK_SIZE + 15U)
+#define DRIVER_COMPAT_X64_BLOCK_OP_MAX 32U
+#define DRIVER_COMPAT_X64_NATIVE_BLOCK_MAX 16384U
+#define DRIVER_COMPAT_X64_FUEL_MAX (1ULL << 32)
+#define DRIVER_COMPAT_X64_HOSTCALL_MAX 256U
+#define DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE 7U
+#define DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID UINT32_MAX
+#define DRIVER_COMPAT_X64_BOUNDARY_BYTES \
+    ((DRIVER_COMPAT_X64_CODE_MAX + 7U) / 8U)
+#define DRIVER_COMPAT_X64_MEMORY_REGION_MAX 128U
+#define DRIVER_COMPAT_X64_MMIO_REGION_MAX 8U
+#define DRIVER_COMPAT_X64_DMA_REGION_MAX 8U
+#define DRIVER_COMPAT_X64_ALIAS_REGION_MAX \
+    DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX
+#define DRIVER_COMPAT_X64_MMIO_PAGE_SIZE 4096ULL
+#define DRIVER_COMPAT_X64_CODE_RANGE_MAX 128U
+#define DRIVER_COMPAT_X64_INSTANCE_INIT {0}
+#define DRIVER_COMPAT_X64_RFLAGS_FIXED1 (1ULL << 1)
+#define DRIVER_COMPAT_X64_RFLAGS_IF (1ULL << 9)
+
+enum {
+    DRIVER_COMPAT_X64_MEMORY_READ = 1U << 0,
+    DRIVER_COMPAT_X64_MEMORY_WRITE = 1U << 1,
+    DRIVER_COMPAT_X64_MEMORY_EXECUTE = 1U << 2,
+};
+
+typedef enum {
+    DRIVER_COMPAT_X64_EMPTY = 0,
+    DRIVER_COMPAT_X64_READY,
+    DRIVER_COMPAT_X64_RUNNING,
+    DRIVER_COMPAT_X64_WAITING_HOSTCALL,
+    DRIVER_COMPAT_X64_SERVICING_HOSTCALL,
+    DRIVER_COMPAT_X64_HALTED,
+    DRIVER_COMPAT_X64_FAULTED,
+} driver_compat_x64_state_t;
+
+typedef enum {
+    DRIVER_COMPAT_X64_FAULT_NONE = 0,
+    DRIVER_COMPAT_X64_FAULT_BAD_IMAGE,
+    DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION,
+    DRIVER_COMPAT_X64_FAULT_BAD_BRANCH,
+    DRIVER_COMPAT_X64_FAULT_BAD_STATE,
+    DRIVER_COMPAT_X64_FAULT_FUEL_EXHAUSTED,
+    DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS,
+    DRIVER_COMPAT_X64_FAULT_HOSTCALL_REJECTED,
+    DRIVER_COMPAT_X64_FAULT_DIVIDE_ERROR,
+} driver_compat_x64_fault_t;
+
+typedef enum {
+    DRIVER_COMPAT_X64_STEP_BLOCK = 0,
+    DRIVER_COMPAT_X64_STEP_HALTED,
+    DRIVER_COMPAT_X64_STEP_FAULTED,
+    DRIVER_COMPAT_X64_STEP_HOSTCALL,
+    DRIVER_COMPAT_X64_STEP_BAD_STATE,
+} driver_compat_x64_step_t;
+
+/* gpr[] uses x86-64 encoding order. The Linux SysV personality reads import
+ * arguments from RDI, RSI, RDX, RCX, R8, R9; Windows x64 uses RCX, RDX, R8,
+ * R9. Integer return values use RAX in both ABIs. */
+typedef enum {
+    DRIVER_COMPAT_X64_RAX = 0,
+    DRIVER_COMPAT_X64_RCX,
+    DRIVER_COMPAT_X64_RDX,
+    DRIVER_COMPAT_X64_RBX,
+    DRIVER_COMPAT_X64_RSP,
+    DRIVER_COMPAT_X64_RBP,
+    DRIVER_COMPAT_X64_RSI,
+    DRIVER_COMPAT_X64_RDI,
+    DRIVER_COMPAT_X64_R8,
+    DRIVER_COMPAT_X64_R9,
+    DRIVER_COMPAT_X64_R10,
+    DRIVER_COMPAT_X64_R11,
+    DRIVER_COMPAT_X64_R12,
+    DRIVER_COMPAT_X64_R13,
+    DRIVER_COMPAT_X64_R14,
+    DRIVER_COMPAT_X64_R15,
+} driver_compat_x64_register_t;
+
+typedef struct {
+    uint32_t guest_offset;
+    uint32_t size;
+    uint32_t allocation_tag;
+} driver_compat_x64_heap_allocation_t;
+
+typedef struct {
+    uint32_t guest_offset;
+    uint32_t size;
+} driver_compat_x64_code_range_t;
+
+typedef struct {
+    uint32_t guest_offset;
+    uint32_t size;
+    uint8_t permissions;
+    uint8_t reserved[3];
+} driver_compat_x64_memory_region_t;
+
+/* Trusted runner metadata for one guest-visible MMIO aperture. host_base is
+ * never copied into guest memory; the interpreter dereferences it only after
+ * checking the guest address and requested width against this region. */
+typedef struct {
+    uint64_t guest_base;
+    uint64_t size;
+    volatile uint8_t *host_base;
+    uint8_t permissions;
+    uint8_t reserved[7];
+} driver_compat_x64_mmio_region_t;
+
+/* Trusted runner metadata for a capability-backed guest DMA allocation.
+ * Unlike MMIO, ordinary guest copies may access this coherent RAM range. */
+typedef struct {
+    uint64_t guest_base;
+    uint64_t size;
+    volatile uint8_t *host_base;
+    uint8_t permissions;
+    uint8_t reserved[7];
+} driver_compat_x64_dma_region_t;
+
+/* High guest virtual aliases into allocations in the private guest heap.
+ * Unlike MMIO and DMA mappings, aliases never contain host pointers and are
+ * translated back into this instance's protected guest-memory buffer. */
+typedef struct {
+    uint64_t guest_base;
+    uint64_t size;
+    uint32_t backing_offset;
+    uint8_t permissions;
+    uint8_t reserved[3];
+} driver_compat_x64_alias_region_t;
+
+typedef struct {
+    /* Guest virtual offsets address this private code/data/heap/stack image. */
+    uint8_t guest_memory[DRIVER_COMPAT_X64_MEMORY_MAX];
+    uint8_t instruction_boundaries[DRIVER_COMPAT_X64_BOUNDARY_BYTES];
+    uint64_t gpr[16];
+    /* Guest XMM state, stored as low/high 64-bit lanes. */
+    uint64_t xmm[16][2];
+    uint64_t rflags;
+    uint64_t fuel_remaining;
+    uint64_t instructions_executed;
+    uint32_t code_size;
+    uint32_t data_size;
+    /* Read-only data occupies the first data_size bytes after code. */
+    uint32_t readonly_data_size;
+    uint32_t guest_memory_size;
+    uint32_t memory_region_count;
+    driver_compat_x64_memory_region_t
+        memory_regions[DRIVER_COMPAT_X64_MEMORY_REGION_MAX];
+    uint32_t rip;
+    uint8_t state;
+    uint8_t fault;
+    uint8_t mapped_memory_layout;
+    uint8_t reserved;
+    /* Changes on every init so a JIT cache cannot survive image reuse. */
+    uint64_t image_generation;
+    /* Only imports authorized by the loader may reach the ABI dispatcher. */
+    uint32_t hostcall_ids[DRIVER_COMPAT_X64_HOSTCALL_MAX];
+    uint32_t hostcall_count;
+    uint32_t hostcall_thunk_start;
+    /* Set by a versioned ABI personality after it loads this image. */
+    uint64_t hostcall_profile_id;
+    uint32_t pending_hostcall_id;
+    uint32_t pending_hostcall_next_rip;
+    uint32_t heap_allocation_count;
+    driver_compat_x64_heap_allocation_t
+        heap_allocations[DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX];
+    /* Optional caller-owned buffers for larger mapped driver images. These
+     * fields are appended so the legacy inline image/JIT layout is stable. */
+    uint8_t *external_guest_memory;
+    uint8_t *external_instruction_boundaries;
+    uint32_t external_guest_memory_capacity;
+    uint32_t external_instruction_boundary_capacity;
+    uint32_t mmio_region_count;
+    uint8_t mmio_ever_mapped;
+    uint8_t mmio_reserved[3];
+    driver_compat_x64_mmio_region_t
+        mmio_regions[DRIVER_COMPAT_X64_MMIO_REGION_MAX];
+    uint32_t dma_region_count;
+    uint8_t external_memory_ever_mapped;
+    uint8_t dma_reserved[3];
+    driver_compat_x64_dma_region_t
+        dma_regions[DRIVER_COMPAT_X64_DMA_REGION_MAX];
+    /* Synthetic logical counter exposed by guest RDTSC. It counts guest
+     * instructions and persists across callback restarts in one image. */
+    uint64_t virtual_tsc;
+    /* Guest-local x86-64 segment bases. These are guest offsets, never host
+     * virtual addresses; KERNEL_GS_BASE is exchanged by virtual SWAPGS. */
+    uint64_t fs_base;
+    uint64_t gs_base;
+    uint64_t kernel_gs_base;
+    /* Direct-map-style guest aliases are checked and translated by the DBT.
+     * Once used, native blocks stay disabled for this image generation. */
+    uint32_t alias_region_count;
+    uint8_t alias_ever_mapped;
+    uint8_t alias_reserved[3];
+    driver_compat_x64_alias_region_t
+        alias_regions[DRIVER_COMPAT_X64_ALIAS_REGION_MAX];
+} driver_compat_x64_instance_t;
+
+typedef int (*driver_compat_x64_hostcall_handler_t)(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value);
+
+/* Create one sealed, same-ISA guest image. Initialize the instance with
+ * DRIVER_COMPAT_X64_INSTANCE_INIT and serialize this call with all instance
+ * operations. Reinitialization is rejected while running or servicing a
+ * hostcall. Input spans (code, data, and hostcall_ids) must not overlap the
+ * instance. Accepted reinitialization wipes the old private guest memory and
+ * changes image_generation. Code is read-only at runtime; data is copied into
+ * the following writable guest range, followed by a bounded 2 MiB guest heap
+ * and a private 64 KiB stack. Every code byte must decode in the supported
+ * subset; direct branches/calls and runtime indirect targets must land on
+ * instruction boundaries. */
+int driver_compat_x64_init(driver_compat_x64_instance_t *instance,
+                           const uint8_t *code, uint32_t code_size,
+                           const uint8_t *data, uint32_t data_size);
+
+/* Initialize a guest image with an immutable data prefix (for example ELF
+ * .rodata and relocated .data.rel.ro), followed by writable data. */
+int driver_compat_x64_init_protected(
+    driver_compat_x64_instance_t *instance, const uint8_t *code,
+    uint32_t code_size, const uint8_t *data, uint32_t data_size,
+    uint32_t readonly_data_size, const uint32_t *hostcall_ids,
+    uint32_t hostcall_count);
+
+/* Initialize a sparse executable image whose code and data retain one shared
+ * guest address layout (for example, a PE image indexed by RVA). This inline
+ * variant is limited to DRIVER_COMPAT_X64_CODE_MAX bytes. The image
+ * bytes cover [0,image_size); code_ranges select only decoded/executable
+ * spans, while memory_regions grant access to mapped guest ranges. Both
+ * arrays must be sorted, nonoverlapping, and wholly inside image_size.
+ * Authorized import thunks are appended after image_size and receive R|X
+ * access automatically. The bounded guest heap and stack follow the image.
+ * Guest fetches and branches remain restricted to verified instruction
+ * boundaries; a mapped image disables native JIT until it understands these
+ * region permissions. */
+int driver_compat_x64_init_mapped(
+    driver_compat_x64_instance_t *instance, const uint8_t *image,
+    uint32_t image_size, const driver_compat_x64_code_range_t *code_ranges,
+    uint32_t code_range_count,
+    const driver_compat_x64_memory_region_t *memory_regions,
+    uint32_t memory_region_count, const uint32_t *hostcall_ids,
+    uint32_t hostcall_count);
+
+/* Variant for PE-sized images larger than the inline prototype buffers. The
+ * caller owns both disjoint buffers and keeps them alive for the instance
+ * lifetime. Successful init, reinit, and destroy securely clear the buffers.
+ * Capacity must cover the full guest image (including heap/stack) and one
+ * boundary bit per code byte. Native JIT remains disabled for external storage. */
+int driver_compat_x64_init_mapped_with_storage(
+    driver_compat_x64_instance_t *instance,
+    uint8_t *guest_storage, uint32_t guest_storage_capacity,
+    uint8_t *boundary_storage, uint32_t boundary_storage_capacity,
+    const uint8_t *image, uint32_t image_size,
+    const driver_compat_x64_code_range_t *code_ranges,
+    uint32_t code_range_count,
+    const driver_compat_x64_memory_region_t *memory_regions,
+    uint32_t memory_region_count, const uint32_t *hostcall_ids,
+    uint32_t hostcall_count);
+
+/* Start at a verified function entry with a finite instruction budget. The
+ * private stack is initialized with an x86-64 ABI-aligned sentinel return. */
+int driver_compat_x64_start(driver_compat_x64_instance_t *instance,
+                            uint32_t entry_offset, uint64_t fuel);
+
+/* Start a verified Windows x64 ABI entry with RCX/RDX/R8/R9 arguments and
+ * the required 32-byte caller shadow space. Pointer arguments are guest
+ * virtual offsets; the caller must provision their objects inside guest
+ * memory before starting the instance. */
+int driver_compat_x64_start_windows_abi(
+    driver_compat_x64_instance_t *instance, uint32_t entry_offset,
+    uint64_t argument1, uint64_t argument2, uint64_t argument3,
+    uint64_t argument4, uint64_t fuel);
+
+/* Re-enter a separately verified lifecycle entry after the previous entry
+ * returned to the synthetic guest sentinel. This accepts HALTED instances
+ * only and resets all guest registers, stack state, and fuel. */
+int driver_compat_x64_restart(driver_compat_x64_instance_t *instance,
+                              uint32_t entry_offset, uint64_t fuel);
+
+/* Re-enter a Windows x64 lifecycle entry after a prior entry halted. */
+int driver_compat_x64_restart_windows_abi(
+    driver_compat_x64_instance_t *instance, uint32_t entry_offset,
+    uint64_t argument1, uint64_t argument2, uint64_t argument3,
+    uint64_t argument4, uint64_t fuel);
+
+/* Re-enter a Windows x64 entry with six arguments. The first four use RCX,
+ * RDX, R8 and R9; arguments five and six are placed after the 32-byte shadow
+ * space on the private guest stack. */
+int driver_compat_x64_restart_windows_abi6(
+    driver_compat_x64_instance_t *instance, uint32_t entry_offset,
+    uint64_t argument1, uint64_t argument2, uint64_t argument3,
+    uint64_t argument4, uint64_t argument5, uint64_t argument6,
+    uint64_t fuel);
+
+/* Return nonzero only when an address is a decoded instruction boundary in
+ * this guest's executable code. Use this before scheduling guest callbacks. */
+int driver_compat_x64_is_verified_entry(
+    const driver_compat_x64_instance_t *instance, uint64_t entry_offset);
+
+/* Set only the emulated interrupt-enable flag. Trusted ABI shims may call
+ * this while servicing a hostcall; a runner may seed it before the first
+ * guest instruction of a newly started callback. */
+int driver_compat_x64_set_virtual_irq_enabled(
+    driver_compat_x64_instance_t *instance, int enabled);
+
+/* Set guest FS/GS bases while the guest is quiescent. Nonzero bases must
+ * resolve to readable private guest RAM; host addresses are rejected. */
+int driver_compat_x64_set_segment_bases(
+    driver_compat_x64_instance_t *instance, uint64_t fs_base,
+    uint64_t gs_base, uint64_t kernel_gs_base);
+
+/* Tear down an instance and erase its private guest image/state. The caller
+ * must serialize this with any in-flight step operation. */
+void driver_compat_x64_destroy(driver_compat_x64_instance_t *instance);
+
+/* Translate one bounded basic block to internal operations and interpret
+ * those operations. Guest loads/stores are range-checked; scalar access to an
+ * installed capability-backed MMIO region is separately checked. TSC and a
+ * small FS/GS MSR set use guest-local state; other privileged instructions,
+ * native syscalls, port I/O on unsupported hosts, and unsafe MMIO fail closed.
+ * Only the synthetic, allowlisted import trap can suspend for a hostcall. */
+driver_compat_x64_step_t driver_compat_x64_step(
+    driver_compat_x64_instance_t *instance);
+
+/* Dispatch one pending import through a trusted ABI personality. The handler
+ * runs in the caller's unprivileged context and must use guest-copy helpers
+ * for guest pointers. A rejected call faults the guest. */
+int driver_compat_x64_dispatch_hostcall(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_hostcall_handler_t handler, void *context);
+
+int driver_compat_x64_guest_copy_from(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    void *destination, uint32_t length);
+int driver_compat_x64_guest_copy_to(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    const void *source, uint32_t length);
+
+/* Validate an entire guest span before a shim performs a multi-chunk copy.
+ * required_permission must be exactly MEMORY_READ or MEMORY_WRITE. */
+int driver_compat_x64_guest_range_accessible(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint32_t length, uint8_t required_permission);
+
+/* Trusted ABI-runner setup while servicing a hostcall. The guest receives the
+ * synthetic guest_base only; host_base must be a prior capability-gated OS
+ * mapping. Guest copy helpers never accept MMIO addresses. Native DBT remains
+ * disabled for the lifetime of this instance after the first mapping. */
+int driver_compat_x64_mmio_region_install(
+    driver_compat_x64_instance_t *instance, uint64_t guest_base,
+    uint64_t size, volatile void *host_base, uint8_t permissions);
+int driver_compat_x64_mmio_region_remove(
+    driver_compat_x64_instance_t *instance, uint64_t guest_base);
+
+/* Install/remove one coherent-RAM aperture after the trusted runner maps the
+ * same MemoryObject into the CPU and the device's IOMMU domain. This path
+ * permits ordinary guest copies; it remains distinct from device MMIO. */
+int driver_compat_x64_dma_region_install(
+    driver_compat_x64_instance_t *instance, uint64_t guest_base,
+    uint64_t size, volatile void *host_base, uint8_t permissions);
+int driver_compat_x64_dma_region_remove(
+    driver_compat_x64_instance_t *instance, uint64_t guest_base);
+
+/* Allocate a normal bounded heap object and return a synthetic high guest
+ * alias to it. alias_base is a guest virtual base supplied by the ABI profile;
+ * permissions must be READ plus optional WRITE. The alias maps only the exact
+ * rounded allocation, never unused heap space, and is removed by free_alias. */
+int driver_compat_x64_guest_heap_alloc_alias(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t alias_base, uint8_t permissions, uint64_t *guest_address_out);
+/* Variant for ABI allocators that require a stronger guest-address alignment.
+ * alignment must be a power of two and at least 16 bytes. */
+int driver_compat_x64_guest_heap_alloc_alias_aligned(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t alias_base, uint8_t permissions, uint32_t alignment,
+    uint64_t *guest_address_out);
+/* Allocate private guest-heap backing and map exactly `size` bytes at the
+ * caller-selected guest VA. The allocation remains owned by free_alias. */
+int driver_compat_x64_guest_heap_alloc_alias_at(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t guest_base, uint8_t permissions, uint32_t alignment,
+    uint64_t *guest_address_out);
+int driver_compat_x64_guest_heap_free_alias(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+/* Return the exact live alias size while servicing a hostcall. */
+int driver_compat_x64_guest_heap_alias_size(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint64_t *size_out);
+
+/* Bounded per-instance heap for trusted ABI hostcalls. Mutations are accepted
+ * only while servicing a hostcall. Allocations are 16-byte aligned, zeroed,
+ * and limited by the fixed heap region and allocation table. */
+int driver_compat_x64_guest_heap_alloc(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t *guest_address_out);
+/* Windows pool compatibility uses a guest-local tag checked by the matching
+ * tagged free operation. Tag zero is reserved for untagged guest allocations. */
+int driver_compat_x64_guest_heap_alloc_tagged(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint32_t allocation_tag, uint64_t *guest_address_out);
+int driver_compat_x64_guest_heap_free(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+int driver_compat_x64_guest_heap_free_tagged(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint32_t allocation_tag);
+
+/* Trusted loader staging before execution. These variants are accepted only
+ * for a READY instance, so an ABI personality can place guest-owned startup
+ * objects without opening the guest heap while guest code is running. */
+int driver_compat_x64_guest_heap_alloc_staged(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t *guest_address_out);
+int driver_compat_x64_guest_heap_free_staged(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+/* Trusted runner setup/teardown while the guest is halted between calls. */
+int driver_compat_x64_guest_heap_alloc_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t *guest_address_out);
+int driver_compat_x64_guest_heap_free_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+
+/* Emit one bounded x86-64 host-native block for the current guest RIP. Guest
+ * loads and stores use inline checked offsets into the private image; stores
+ * cannot target the code region. The emitted function has the signature
+ * `uint64_t block(driver_compat_x64_instance_t *)` under the x86-64 SysV ABI.
+ * Unsupported operations fail closed and remain executable by the
+ * interpreter. The output buffer must not overlap the instance. Output is
+ * data until copied into a W^X-sealed executable mapping. */
+int driver_compat_x64_compile_block(
+    const driver_compat_x64_instance_t *instance, uint8_t *output,
+    uint32_t output_capacity, uint32_t *output_size);
+
+#endif

@@ -1,0 +1,19 @@
+{
+  "format": "org.os.app",
+  "formatVersion": 1,
+  "id": "org.os.example.hello",
+  "version": "0.1.0",
+  "displayName": "Hello OS",
+  "runtime": "os-native",
+  "abi": "org.os.native.preview-1",
+  "build": {
+    "toolchain": "os-managed-llvm",
+    "recipe": "c17-executable-v1",
+    "entrySymbol": "main",
+    "sources": ["src/main.c"],
+    "includeDirs": [],
+    "targetISAs": ["x86_64", "aarch64"]
+  },
+  "requestedCapabilities": [],
+  "dependencies": []
+}

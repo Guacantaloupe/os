@@ -1,0 +1,106 @@
+#ifndef OS_ABI_OS_APP_CATALOG_H
+#define OS_ABI_OS_APP_CATALOG_H
+
+#include <stdint.h>
+
+/* IDs are stable within the immutable boot catalog. Adding installed apps
+ * requires a versioned package/catalog service, not new kernel privileges. */
+enum {
+    OS_APP_ENTRY_WELCOME = 1,
+    OS_APP_ENTRY_SETTINGS = 3,
+    OS_APP_ENTRY_CLIPBOARD_EXAMPLE = 4,
+};
+
+/* System services share the immutable launch catalog, but are kept out of the
+ * user-visible application list. Keep the high bit set to avoid app ID clashes. */
+#define OS_SERVICE_ENTRY_WAYLAND_INPUT_METHOD 0x8000000000000001ULL
+
+enum {
+    OS_APP_CAPABILITY_DRIVER_CONTROL = 1U << 0,
+    /* Grants catalogued OS system apps authority over desktop-session actions. */
+    OS_APP_CAPABILITY_DESKTOP_CONTROL = 1U << 1,
+    /* Grants access to the OS input-method seat and keyboard-grab protocol. */
+    OS_APP_CAPABILITY_INPUT_METHOD = 1U << 2,
+    /* Allows a Linux ABI application to initiate IPv4 connections. */
+    OS_APP_CAPABILITY_NETWORK_CONNECT = 1U << 3,
+    /* Allows a Linux ABI application to bind/listen/accept IPv4 sockets. */
+    OS_APP_CAPABILITY_NETWORK_LISTEN = 1U << 4,
+    OS_APP_CAPABILITY_USER_MANAGED_MASK =
+        OS_APP_CAPABILITY_NETWORK_CONNECT |
+        OS_APP_CAPABILITY_NETWORK_LISTEN,
+};
+
+enum {
+    OS_APP_RUNTIME_OS_NATIVE_ELF = 1,
+    OS_APP_RUNTIME_LINUX_ELF = 2,
+};
+
+typedef struct {
+    const char *id;
+    const char *label;
+} os_app_action_v1_t;
+
+typedef struct {
+    const char *name;
+    const char *scope;
+    const char *reason;
+    const char *data_type;
+} os_app_permission_request_v1_t;
+
+typedef struct {
+    uint64_t entry_id;
+    const char *application_id;
+    const char *display_name;
+    const char *module_tag;
+    /* Optional VFS image path; the kernel verifies it against module_tag. */
+    const char *image_path;
+    const char *execfn;
+    const char *thread_name;
+    uint32_t runtime;
+    /* Kernel-granted authority declared by the immutable system catalog. */
+    uint32_t capability_flags;
+    /* Declarative actions/data interfaces from app metadata; they grant no
+     * authority. Kernel capability_flags remain a separate system policy. */
+    const os_app_action_v1_t *actions;
+    uint32_t action_count;
+    const char *const *data_types;
+    uint32_t data_type_count;
+    /* Package requests are descriptive only; they do not grant capabilities. */
+    const os_app_permission_request_v1_t *requested_permissions;
+    uint32_t requested_permission_count;
+} os_builtin_app_entry_v1_t;
+
+#include "os_app_catalog_generated.h"
+
+#define OS_APP_CATALOG_GENERATION_V1 6ULL
+
+/* Keep the launch registry and the compositor's user-visible catalog derived
+ * from the same boot-verified entries. The generated package entries come
+ * from verified manifests, but remain immutable boot entries, not installs. */
+#define OS_BUILTIN_APP_CATALOG_V1(ENTRY) \
+    ENTRY(OS_APP_ENTRY_WELCOME, "org.os.system.welcome", "Welcome", \
+          "user:os-wayland-welcome", NULL, "/system/apps/welcome", \
+          "wayland-welcome-launched", OS_APP_RUNTIME_LINUX_ELF, \
+          OS_APP_CAPABILITY_DESKTOP_CONTROL, NULL, 0U, NULL, 0U, \
+          NULL, 0U) \
+    OS_GENERATED_OSAPP_CATALOG_V1(ENTRY) \
+    ENTRY(OS_APP_ENTRY_SETTINGS, "org.os.system.settings", "Settings", \
+          "user:os-wayland-welcome", NULL, "/system/apps/settings", \
+          "os-settings", OS_APP_RUNTIME_LINUX_ELF, \
+          OS_APP_CAPABILITY_DRIVER_CONTROL | \
+              OS_APP_CAPABILITY_DESKTOP_CONTROL, NULL, 0U, NULL, 0U, \
+          NULL, 0U) \
+    ENTRY(OS_APP_ENTRY_CLIPBOARD_EXAMPLE, "org.os.example.clipboard", \
+          "Clipboard Example", "user:os-wayland-welcome", NULL, \
+          "/system/apps/clipboard-example", "os-clipboard-example", \
+          OS_APP_RUNTIME_LINUX_ELF, 0, NULL, 0U, NULL, 0U, NULL, 0U)
+
+#define OS_BUILTIN_SERVICE_CATALOG_V1(ENTRY) \
+    ENTRY(OS_SERVICE_ENTRY_WAYLAND_INPUT_METHOD, \
+          "org.os.system.input-method", "System Input Method", \
+          "user:os-wayland-input-method", NULL, \
+          "/system/services/input-method", "os-wayland-input-method", \
+          OS_APP_RUNTIME_LINUX_ELF, OS_APP_CAPABILITY_INPUT_METHOD, \
+          NULL, 0U, NULL, 0U, NULL, 0U)
+
+#endif

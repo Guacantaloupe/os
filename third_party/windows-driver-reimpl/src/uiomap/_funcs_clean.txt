@@ -1,0 +1,203 @@
+﻿=== .pdata function table (78 real functions) ===
+  0x01010 .. 0x01017  (    7 bytes)
+  0x0101d .. 0x01029  (   12 bytes)
+  0x01030 .. 0x010dd  (  173 bytes)
+  0x010e4 .. 0x01184  (  160 bytes)
+  0x0118c .. 0x01237  (  171 bytes)
+  0x01240 .. 0x01382  (  322 bytes)
+  0x01388 .. 0x0150c  (  388 bytes)
+  0x01514 .. 0x01649  (  309 bytes)
+  0x01650 .. 0x017a5  (  341 bytes)
+  0x017ac .. 0x01a72  (  710 bytes)
+  0x01a78 .. 0x01af8  (  128 bytes)
+  0x01b00 .. 0x01ba4  (  164 bytes)
+  0x01bac .. 0x01cba  (  270 bytes)
+  0x01cc0 .. 0x01ccb  (   11 bytes)
+  0x01cd4 .. 0x01cf2  (   30 bytes)
+  0x01cf8 .. 0x01d97  (  159 bytes)
+  0x01da0 .. 0x01fea  (  586 bytes)
+  0x01ff0 .. 0x020d7  (  231 bytes)
+  0x020e0 .. 0x0210e  (   46 bytes)
+  0x02120 .. 0x02235  (  277 bytes)
+  0x02240 .. 0x02269  (   41 bytes)
+  0x02270 .. 0x023ea  (  378 bytes)
+  0x023f0 .. 0x02aac  ( 1724 bytes)
+  0x02ab4 .. 0x02bce  (  282 bytes)
+  0x02bd4 .. 0x02d61  (  397 bytes)
+  0x02d68 .. 0x02f76  (  526 bytes)
+  0x02f7c .. 0x03049  (  205 bytes)
+  0x03050 .. 0x031ef  (  415 bytes)
+  0x031f8 .. 0x03637  ( 1087 bytes)
+  0x03640 .. 0x0372e  (  238 bytes)
+  0x03740 .. 0x037c1  (  129 bytes)
+  0x037d0 .. 0x037d4  (    4 bytes)
+  0x037e0 .. 0x0381e  (   62 bytes)
+  0x03830 .. 0x038be  (  142 bytes)
+  0x038d0 .. 0x03a31  (  353 bytes)
+  0x03a38 .. 0x03c5f  (  551 bytes)
+  0x03c68 .. 0x03f68  (  768 bytes)
+  0x03f70 .. 0x04380  ( 1040 bytes)
+  0x04388 .. 0x044bb  (  307 bytes)
+  0x044c4 .. 0x0461d  (  345 bytes)
+  0x04630 .. 0x04685  (   85 bytes)
+  0x0468c .. 0x047cf  (  323 bytes)
+  0x047e0 .. 0x0485e  (  126 bytes)
+  0x04864 .. 0x0491e  (  186 bytes)
+  0x04924 .. 0x049d1  (  173 bytes)
+  0x049d8 .. 0x04ae6  (  270 bytes)
+  0x04af0 .. 0x04b1c  (   44 bytes)
+  0x04b24 .. 0x04ca6  (  386 bytes)
+  0x04cb0 .. 0x04cdc  (   44 bytes)
+  0x04ce4 .. 0x04e70  (  396 bytes)
+  0x04e78 .. 0x04f39  (  193 bytes)
+  0x04f48 .. 0x04f66  (   30 bytes)
+  0x04f6c .. 0x04fcc  (   96 bytes)
+  0x04fe0 .. 0x05095  (  181 bytes)
+  0x050b0 .. 0x050ce  (   30 bytes)
+  0x050f0 .. 0x050f6  (    6 bytes)
+  0x05120 .. 0x05125  (    5 bytes)
+  0x05150 .. 0x05156  (    6 bytes)
+  0x051c0 .. 0x0546a  (  682 bytes)
+  0x054c0 .. 0x055c7  (  263 bytes)
+  0x05600 .. 0x05643  (   67 bytes)
+  0x05680 .. 0x056a6  (   38 bytes)
+  0x05700 .. 0x05807  (  263 bytes)
+  0x05840 .. 0x05873  (   51 bytes)
+  0x058c0 .. 0x059b7  (  247 bytes)
+  0x0c008 .. 0x0c0b2  (  170 bytes)
+  0x0c0b8 .. 0x0c18c  (  212 bytes)
+  0x0c194 .. 0x0c2d1  (  317 bytes)
+  0x0c2e0 .. 0x0c562  (  642 bytes)
+  0x0c568 .. 0x0c677  (  271 bytes)
+  0x0c680 .. 0x0c6b0  (   48 bytes)
+  0x0c6b8 .. 0x0c7c2  (  266 bytes)
+  0x0c7d0 .. 0x0c84a  (  122 bytes)
+  0x0c850 .. 0x0c866  (   22 bytes)
+  0x0c870 .. 0x0c994  (  292 bytes)
+  0x0d008 .. 0x0d036  (   46 bytes)
+  0x0d03c .. 0x0d1c6  (  394 bytes)
+  0x0d1cc .. 0x0d33f  (  371 bytes)
+
+=== functions with assert/reference strings ===
+  func 0x01030..0x010dd (173 bytes):
+      | e...'..7
+..?..N.>4.1..!I...+.:..
+  func 0x01388..0x0150c (388 bytes):
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x01514..0x01649 (309 bytes):
+      | m_interface.AttachDeviceEx( m_domain, *Device)
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x01650..0x017a5 (341 bytes):
+      | ! device
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x017ac..0x01a72 (710 bytes):
+      | ! WI_IsAnyFlagSet(Flags, validFlags) || WI_IsAnyFlagSet(Flags, ~validFlags)
+      | ! region
+      | Flags == static_cast<ULONG>(UIOMAP_REGION_MAP_WRITE)
+      | m_interface.MapLogicalRangeEx( *this, Flags, const_cast<IOMMU_MAP_PHYSICAL_ADDRESS *>(&region->PhysicalAddress), &explicitLogicalAddress, nullptr, nullptr, &region->LogicalAddress)
+      | region->Initialize()
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x01a78..0x01af8 (128 bytes):
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x01b00..0x01ba4 (164 bytes):
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x01bac..0x01cba (270 bytes):
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x01da0..0x01fea (586 bytes):
+      | BYTE_OFFSET(m_regionBase) != 0
+      | ROUND_TO_PAGES(m_regionSize) != m_regionSize
+      | ...y...1}.....c.TargetContext
+  func 0x01ff0..0x020d7 (231 bytes):
+      | ...y...1}.....c.TargetContext
+  func 0x02270..0x023ea (378 bytes):
+      | .K+..-.0rh......D
+      | m_domain.DeviceDetach(Context.SetDeviceDetached())
+  func 0x023f0..0x02aac (1724 bytes):
+      | .K+..-.0rh......D
+      | ObReferenceObjectByHandle( attachInput->DeviceHandle, SYNCHRONIZE, *IoFileObjectType, UserMode, reinterpret_cast<PVOID *>(&fileObject), nullptr)
+      | ObReferenceObjectByHandle( attachInput->RemoveEvent, SYNCHRONIZE, *ExEventObjectType, UserMode, reinterpret_cast<PVOID *>(&eventObject), nullptr)
+      | RetrieveInput(Request, attachInput)
+      | RetrieveOutput(Request, attachOutput)
+      | WdfIoTargetCreate( WdfFileObjectGetDevice(WdfRequestGetFileObject(Request.get())), &attributes, &target)
+      | WdfIoTargetOpen(target.get(), &params)
+      | m_domain.DeviceAttach( device)
+      | m_driver.IommuDeviceCreate( target, device)
+  func 0x02ab4..0x02bce (282 bytes):
+      | .K+..-.0rh......D
+      | RetrieveInput(Request, detachInput)
+      | m_domain.DeviceDetach(GetDeviceObjectFromHandle(detachInput->AttachedDeviceHandle))
+  func 0x02bd4..0x02d61 (397 bytes):
+      | .K+..-.0rh......D
+      | RetrieveInput(Request, mapInput)
+      | RetrieveOutput(Request, mapOutput)
+      | m_domain.RegionMap( mapInput->Base, mapInput->Size, mapInput->Flags, mapOutput->LogicalAddress)
+  func 0x02d68..0x02f76 (526 bytes):
+      | .K+..-.0rh......D
+      | ! region
+      | RetrieveInput(Request, unmapInput)
+      | m_domain.RegionUnmap( unmapInput->LogicalAddress)
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x02f7c..0x03049 (205 bytes):
+      | .K+..-.0rh......D
+  func 0x03050..0x031ef (415 bytes):
+      | WdfIoQueueCreate( m_device, &ioQueueConfig, &attributes, nullptr)
+      | d...B.Y7.3..
+  func 0x031f8..0x03637 (1087 bytes):
+      | ! deviceInit
+      | WdfDeviceCreate( deviceInit.addressof(), WDF_NO_OBJECT_ATTRIBUTES, &m_device)
+      | WdfDeviceCreateSymbolicLink( m_device, &UioDosDeviceName )
+      | WdfDeviceInitAssignName( deviceInit.get(), &UioDeviceName)
+      | d...B.Y7.3..
+  func 0x03a38..0x03c5f (551 bytes):
+      | context->Initialize()
+      | d...B.Y7.3..
+      | m_interface.CreateDomainEx( DomainTypeTranslate, flags, nullptr, nullptr, &m_domain)
+      | ...T...;.....WO.BYTE_OFFSET(m_regionBase) != 0
+  func 0x03c68..0x03f68 (768 bytes):
+      | ! device
+      | device == PhysicalDeviceObject
+      | device->Initialize()
+      | d...B.Y7.3..
+      | e...'..7
+..?..N.>4.1..!I...+.:..
+      | m_interface.CreateDevice( m_pdo, nullptr, &m_device)
+  func 0x03f70..0x04380 (1040 bytes):
+      | ! information.DmaProtectionsAvailable
+      | >4.1..!I...+.:..
+      | CreateDefaultIoQueue()
+      | CreateDevice()
+      | IoGetIommuInterfaceEx( DMA_IOMMU_INTERFACE_EX_VERSION_2, 0, &m_iommuInterface)
+      | NtQuerySystemInformation( SystemVsmProtectionInformation, &information, sizeof(information), nullptr)
+      | driver->Initialize()
+      | d...B.Y7.3..
+  func 0x04388..0x044bb (307 bytes):
+      | d...B.Y7.3..
+  func 0x044c4..0x0461d (345 bytes):
+      | d...B.Y7.3..
+  func 0x04924..0x049d1 (173 bytes):
+      | :"3%
+..=..^:....K
+      | WdfDeviceEnqueueRequest(Device, Request)
+  func 0x049d8..0x04ae6 (270 bytes):
+      | FxGetNextClassBindInfo failed
+
+  func 0x04b24..0x04ca6 (386 bytes):
+      | DriverEntry failed 0x%x for driver %wZ
+
+      | .?..o=mN....l...FxStubBindClasses: invalid driver image, the address of symbol __KMDF_CLASS_BIND_START 0x%p is greater than the address of symbol __KMDF_CLASS_BIND_END 0x%p, status 0x%x
+
+  func 0x04ce4..0x04e70 (396 bytes):
+      | FxGetNextClassBindInfo failed
+
+      | FxStubBindClasses: ClientBindClass %p, WDF_CLASS_BIND_INFO 0x%p, class %S, returned status 0x%x
+
+      | FxStubBindClasses: VersionBindClass WDF_CLASS_BIND_INFO 0x%p, class %S, returned status 0x%x
+
+      | FxStubBindClasses: invalid driver image, the address of symbol __KMDF_CLASS_BIND_START 0x%p is greater than the address of symbol __KMDF_CLASS_BIND_END 0x%p, status 0x%x
+
+  func 0x04e78..0x04f39 (193 bytes):
+      | FxGetNextObjectContextTypeInfo failed
+
+      | FxStubInitTypes: invalid driver image, the address of symbol __KMDF_TYPE_INIT_START 0x%p is greater than the address of symbol __KMDF_TYPE_INIT_END 0x%p, status 0x%x
+
+

@@ -1,0 +1,910 @@
+#include <stdint.h>
+#include <stddef.h>
+
+#include "../include/abi/syscall.h"
+#include "../include/abi/win64_process.h"
+
+#define WIN32_ERROR_MOD_NOT_FOUND 126U
+#define WIN32_ERROR_PROC_NOT_FOUND 127U
+#define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
+#define WIN32_ERROR_INVALID_PARAMETER 87U
+#define WIN32_ERROR_NO_UNICODE_TRANSLATION 1113U
+#define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
+
+__declspec(dllexport) int pe_smoke_dll_export(int value) {
+    return value + 1;
+}
+
+__declspec(dllexport) void *GetStdHandle(int32_t standard_handle) {
+    uint64_t result;
+    uint64_t selector = (uint64_t)(int64_t)standard_handle;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_STD_HANDLE),
+                       "D"(selector)
+                     : "rcx", "r11", "memory");
+    return (void *)(uintptr_t)result;
+}
+
+__declspec(dllexport) int WriteFile(void *handle, const void *buffer,
+                                    uint32_t bytes_to_write,
+                                    uint32_t *bytes_written,
+                                    void *overlapped) {
+    uint64_t result;
+    register uint64_t r10 __asm__("r10") =
+        (uint64_t)(uintptr_t)bytes_written;
+    register uint64_t r8 __asm__("r8") = (uint64_t)(uintptr_t)overlapped;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_WRITE_FILE),
+                       "D"((uint64_t)(uintptr_t)handle),
+                       "S"((uint64_t)(uintptr_t)buffer),
+                       "d"((uint64_t)bytes_to_write), "r"(r10), "r"(r8)
+                     : "rcx", "r11", "memory");
+    return result != 0;
+}
+
+__declspec(dllexport) __attribute__((noreturn)) void ExitProcess(
+    uint32_t exit_code) {
+    __asm__ volatile("syscall"
+                     :
+                     : "a"((uint64_t)SYS_WIN32_EXIT_PROCESS),
+                       "D"((uint64_t)exit_code)
+                     : "rcx", "r11", "memory");
+    __builtin_unreachable();
+}
+
+__declspec(dllexport) uint32_t GetLastError(void) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_LAST_ERROR)
+                     : "rcx", "r11", "memory");
+    return (uint32_t)result;
+}
+
+__declspec(dllexport) void SetLastError(uint32_t error) {
+    uint64_t ignored;
+    __asm__ volatile("syscall"
+                     : "=a"(ignored)
+                     : "a"((uint64_t)SYS_WIN32_SET_LAST_ERROR),
+                       "D"((uint64_t)error)
+                     : "rcx", "r11", "memory");
+}
+
+__declspec(dllexport) uint32_t GetCurrentThreadId(void) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_CURRENT_THREAD_ID)
+                     : "rcx", "r11", "memory");
+    return (uint32_t)result;
+}
+
+__declspec(dllexport) uint32_t GetCurrentProcessId(void) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_CURRENT_PROCESS_ID)
+                     : "rcx", "r11", "memory");
+    return (uint32_t)result;
+}
+
+__declspec(dllexport) void *GetCurrentProcess(void) {
+    return (void *)(uintptr_t)-1;
+}
+
+__declspec(dllexport) void *GetCurrentThread(void) {
+    return (void *)(uintptr_t)-2;
+}
+
+__declspec(dllexport) uint32_t GetFileType(void *handle) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_FILE_TYPE),
+                       "D"((uint64_t)(uintptr_t)handle)
+                     : "rcx", "r11", "memory");
+    return (uint32_t)result;
+}
+
+__declspec(dllexport) void Sleep(uint32_t milliseconds) {
+    uint64_t ignored;
+    __asm__ volatile("syscall"
+                     : "=a"(ignored)
+                     : "a"((uint64_t)SYS_WIN32_SLEEP),
+                       "D"((uint64_t)milliseconds)
+                     : "rcx", "r11", "memory");
+}
+
+__declspec(dllexport) uint64_t GetTickCount64(void) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_TICK_COUNT64)
+                     : "rcx", "r11", "memory");
+    return result;
+}
+
+/* Read the normalized process parameters through the standard Win64 TEB/PEB
+ * chain. The kernel maps these structures read/write in every Win64 process. */
+static const win64_peb_prefix_t *win32_peb(void) {
+    uint64_t peb = 0;
+    __asm__ volatile("movq %%gs:0x60, %0" : "=r"(peb));
+    if (!peb) return 0;
+    return (const win64_peb_prefix_t *)(uintptr_t)peb;
+}
+
+static const win64_process_parameters_t *win32_process_parameters(void) {
+    const win64_peb_prefix_t *process = win32_peb();
+    if (!process || !process->process_parameters) return 0;
+    return (const win64_process_parameters_t *)(uintptr_t)
+        process->process_parameters;
+}
+
+static const win64_ldr_data_table_entry_t *win32_find_module(
+    uint64_t module_base);
+
+static uint16_t win32_fold_ascii(uint16_t ch) {
+    return ch >= 'A' && ch <= 'Z' ? (uint16_t)(ch + ('a' - 'A')) : ch;
+}
+
+__declspec(dllexport) void *GetModuleHandleW(const uint16_t *module_name) {
+    const win64_peb_prefix_t *peb = win32_peb();
+    if (!peb) return 0;
+    if (!module_name) return (void *)(uintptr_t)peb->image_base_address;
+
+    uint32_t name_length = 0;
+    while (name_length < 260U && module_name[name_length]) ++name_length;
+    if (!name_length || name_length == 260U) {
+        SetLastError(WIN32_ERROR_MOD_NOT_FOUND);
+        return 0;
+    }
+    uint32_t requested_base = 0;
+    for (uint32_t i = 0; i < name_length; ++i) {
+        if (module_name[i] == '/' || module_name[i] == '\\')
+            requested_base = i + 1U;
+    }
+    uint32_t requested_length = name_length - requested_base;
+    if (requested_length && peb->loader_data) {
+        const win64_ldr_data_t *loader =
+            (const win64_ldr_data_t *)(uintptr_t)peb->loader_data;
+        const win64_list_entry_t *head =
+            &loader->in_load_order_module_list;
+        uint64_t head_address = peb->loader_data +
+            offsetof(win64_ldr_data_t, in_load_order_module_list);
+        uint64_t link_address = head->flink;
+        for (uint32_t visited = 0;
+             visited < WIN64_LOADER_MODULE_LIMIT &&
+                 link_address != head_address;
+             ++visited) {
+            const win64_ldr_data_table_entry_t *entry =
+                (const win64_ldr_data_table_entry_t *)(uintptr_t)link_address;
+            const win64_unicode_string_t *base_name = &entry->base_dll_name;
+            if (base_name->buffer && !(base_name->length & 1U)) {
+                const uint16_t *candidate =
+                    (const uint16_t *)(uintptr_t)base_name->buffer;
+                uint32_t candidate_length = base_name->length / 2U;
+                uint32_t candidate_base = 0;
+                for (uint32_t i = 0; i < candidate_length; ++i) {
+                    if (candidate[i] == '/' || candidate[i] == '\\')
+                        candidate_base = i + 1U;
+                }
+                candidate_length -= candidate_base;
+                if (candidate_length == requested_length) {
+                    uint32_t i = 0;
+                    for (; i < requested_length; ++i) {
+                        if (win32_fold_ascii(
+                                module_name[requested_base + i]) !=
+                            win32_fold_ascii(candidate[candidate_base + i]))
+                            break;
+                    }
+                    if (i == requested_length)
+                        return (void *)(uintptr_t)entry->dll_base;
+                }
+            }
+            link_address = entry->in_load_order_links.flink;
+        }
+    }
+    SetLastError(WIN32_ERROR_MOD_NOT_FOUND);
+    return 0;
+}
+
+__declspec(dllexport) uint32_t GetModuleFileNameW(
+    void *module, uint16_t *filename, uint32_t size) {
+    if (!filename || !size) {
+        SetLastError(87U); /* ERROR_INVALID_PARAMETER */
+        return 0;
+    }
+    const win64_unicode_string_t *source = 0;
+    const win64_peb_prefix_t *peb = win32_peb();
+    if (!peb) {
+        SetLastError(WIN32_ERROR_MOD_NOT_FOUND);
+        return 0;
+    }
+    uint64_t requested_base = (uint64_t)(uintptr_t)module;
+    if (!requested_base || requested_base == peb->image_base_address) {
+        const win64_process_parameters_t *parameters =
+            win32_process_parameters();
+        if (parameters) source = &parameters->image_path_name;
+    } else {
+        const win64_ldr_data_table_entry_t *entry =
+            win32_find_module(requested_base);
+        if (entry) source = &entry->full_dll_name;
+    }
+    if (!source || !source->buffer || (source->length & 1U)) {
+        SetLastError(WIN32_ERROR_MOD_NOT_FOUND);
+        return 0;
+    }
+    uint32_t length = source->length / sizeof(uint16_t);
+    if (!length) {
+        SetLastError(WIN32_ERROR_MOD_NOT_FOUND);
+        return 0;
+    }
+    const uint16_t *path = (const uint16_t *)(uintptr_t)source->buffer;
+    uint32_t copied = length;
+    if (copied >= size) copied = size - 1U;
+    for (uint32_t i = 0; i < copied; ++i) filename[i] = path[i];
+    filename[copied] = 0;
+    if (length >= size) {
+        SetLastError(WIN32_ERROR_INSUFFICIENT_BUFFER);
+        return size;
+    }
+    return length;
+}
+
+static int win32_ascii_module_name_to_wide(const char *source,
+                                            uint16_t *destination,
+                                            uint32_t capacity) {
+    if (!source || !destination || !capacity) return -1;
+    for (uint32_t i = 0; i < capacity; ++i) {
+        unsigned char ch = (unsigned char)source[i];
+        if (!ch) {
+            if (!i) return -1;
+            destination[i] = 0;
+            return 0;
+        }
+        if (ch >= 0x80U) return -1;
+        destination[i] = ch;
+    }
+    return -1;
+}
+
+__declspec(dllexport) void *GetModuleHandleA(const char *module_name) {
+    if (!module_name) return GetModuleHandleW(0);
+    uint16_t wide_name[260];
+    if (win32_ascii_module_name_to_wide(
+            module_name, wide_name,
+            (uint32_t)(sizeof(wide_name) / sizeof(wide_name[0]))) != 0) {
+        SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+        return 0;
+    }
+    return GetModuleHandleW(wide_name);
+}
+
+static int win32_module_reference_adjust(
+    win64_ldr_data_table_entry_t *entry, int acquire) {
+    if (!entry) return 0;
+    uint16_t current = __atomic_load_n(&entry->load_count, __ATOMIC_ACQUIRE);
+    for (;;) {
+        if (!current || (acquire && current == UINT16_MAX)) return 0;
+        uint16_t next = acquire ? (uint16_t)(current + 1U)
+                                : (current > 1U
+                                       ? (uint16_t)(current - 1U)
+                                       : current);
+        if (next == current) return 1; /* Keep the startup graph pinned. */
+        if (__atomic_compare_exchange_n(&entry->load_count, &current, next,
+                                        0, __ATOMIC_ACQ_REL,
+                                        __ATOMIC_ACQUIRE))
+            return 1;
+    }
+}
+
+/* The boot loader maps the executable's complete import graph before entry.
+ * These APIs reference modules in that graph; they do not load a new file. */
+__declspec(dllexport) void *LoadLibraryW(const uint16_t *module_name) {
+    if (!module_name) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    void *module = GetModuleHandleW(module_name);
+    if (!module) {
+        SetLastError(WIN32_ERROR_MOD_NOT_FOUND);
+        return 0;
+    }
+    const win64_peb_prefix_t *peb = win32_peb();
+    if (peb && (uint64_t)(uintptr_t)module == peb->image_base_address) {
+        SetLastError(WIN32_ERROR_MOD_NOT_FOUND);
+        return 0;
+    }
+    win64_ldr_data_table_entry_t *entry =
+        (win64_ldr_data_table_entry_t *)win32_find_module(
+            (uint64_t)(uintptr_t)module);
+    if (!win32_module_reference_adjust(entry, 1)) {
+        SetLastError(WIN32_ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+    return module;
+}
+
+__declspec(dllexport) void *LoadLibraryA(const char *module_name) {
+    uint16_t wide_name[260];
+    if (win32_ascii_module_name_to_wide(
+            module_name, wide_name,
+            (uint32_t)(sizeof(wide_name) / sizeof(wide_name[0]))) != 0) {
+        SetLastError(module_name ? WIN32_ERROR_NO_UNICODE_TRANSLATION
+                                 : WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return LoadLibraryW(wide_name);
+}
+
+__declspec(dllexport) int FreeLibrary(void *module) {
+    if (!module) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    const win64_peb_prefix_t *peb = win32_peb();
+    uint64_t base = (uint64_t)(uintptr_t)module;
+    if (peb && base == peb->image_base_address) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    win64_ldr_data_table_entry_t *entry =
+        (win64_ldr_data_table_entry_t *)win32_find_module(base);
+    if (entry && win32_module_reference_adjust(entry, 0)) return 1;
+    SetLastError(WIN32_ERROR_MOD_NOT_FOUND);
+    return 0;
+}
+
+__declspec(dllexport) uint32_t GetModuleFileNameA(
+    void *module, char *filename, uint32_t size) {
+    enum { WIDE_PATH_CAPACITY = 1024 };
+    if (!filename || !size) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint16_t wide_path[WIDE_PATH_CAPACITY];
+    uint32_t wide_length = GetModuleFileNameW(
+        module, wide_path, WIDE_PATH_CAPACITY);
+    if (!wide_length) return 0;
+    int truncated = wide_length >= WIDE_PATH_CAPACITY;
+    if (truncated) wide_length = WIDE_PATH_CAPACITY - 1U;
+    uint32_t copied = wide_length < size - 1U ? wide_length : size - 1U;
+    if (copied < wide_length) truncated = 1;
+    for (uint32_t i = 0; i < copied; ++i) {
+        if (wide_path[i] > 0x7FU) {
+            SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+            return 0;
+        }
+    }
+    for (uint32_t i = 0; i < copied; ++i)
+        filename[i] = (char)wide_path[i];
+    filename[copied] = '\0';
+    if (truncated) {
+        SetLastError(WIN32_ERROR_INSUFFICIENT_BUFFER);
+        return size;
+    }
+    return copied;
+}
+
+static uint16_t win32_pe_u16(const uint8_t *image, uint32_t offset) {
+    return (uint16_t)image[offset] | (uint16_t)((uint16_t)image[offset + 1U] << 8);
+}
+
+static uint32_t win32_pe_u32(const uint8_t *image, uint32_t offset) {
+    return (uint32_t)image[offset] |
+           ((uint32_t)image[offset + 1U] << 8) |
+           ((uint32_t)image[offset + 2U] << 16) |
+           ((uint32_t)image[offset + 3U] << 24);
+}
+
+static int win32_pe_range(uint32_t image_size, uint32_t rva, uint64_t length) {
+    return rva <= image_size && length <= (uint64_t)image_size - rva;
+}
+
+static const win64_ldr_data_table_entry_t *win32_find_module(
+    uint64_t module_base) {
+    const win64_peb_prefix_t *peb = win32_peb();
+    if (!peb || !peb->loader_data || !module_base) return 0;
+    const win64_ldr_data_t *loader =
+        (const win64_ldr_data_t *)(uintptr_t)peb->loader_data;
+    const win64_list_entry_t *head = &loader->in_load_order_module_list;
+    uint64_t head_address = peb->loader_data +
+        offsetof(win64_ldr_data_t, in_load_order_module_list);
+    uint64_t link_address = head->flink;
+    for (uint32_t visited = 0;
+         visited < WIN64_LOADER_MODULE_LIMIT && link_address != head_address;
+         ++visited) {
+        const win64_ldr_data_table_entry_t *entry =
+            (const win64_ldr_data_table_entry_t *)(uintptr_t)link_address;
+        if (entry->dll_base == module_base) return entry;
+        link_address = entry->in_load_order_links.flink;
+    }
+    return 0;
+}
+
+static int win32_export_name_equal(const uint8_t *image, uint32_t image_size,
+                                   uint32_t rva, const char *requested) {
+    for (uint32_t i = 0; i < 512U; ++i) {
+        if (!win32_pe_range(image_size, rva, (uint64_t)i + 1U)) return 0;
+        char current = (char)image[rva + i];
+        if (current != requested[i]) return 0;
+        if (!current) return i != 0;
+    }
+    return 0;
+}
+
+static uint64_t win32_get_proc_address_depth(uint64_t module_base,
+                                             const char *name,
+                                             uint16_t ordinal,
+                                             int by_ordinal,
+                                             uint32_t depth) {
+    if (depth >= 16U) return 0;
+    const win64_ldr_data_table_entry_t *module =
+        win32_find_module(module_base);
+    if (!module || !module->size_of_image) return 0;
+    const uint8_t *image = (const uint8_t *)(uintptr_t)module_base;
+    uint32_t image_size = module->size_of_image;
+    if (!win32_pe_range(image_size, 0, 64U) ||
+        win32_pe_u16(image, 0) != 0x5A4DU) return 0;
+    uint32_t nt_offset = win32_pe_u32(image, 0x3CU);
+    if (!win32_pe_range(image_size, nt_offset, 24U) ||
+        win32_pe_u32(image, nt_offset) != 0x00004550U) return 0;
+    uint16_t optional_size = win32_pe_u16(image, nt_offset + 20U);
+    uint32_t optional = nt_offset + 24U;
+    if (!win32_pe_range(image_size, optional, optional_size) ||
+        optional_size < 120U || win32_pe_u16(image, optional) != 0x020BU ||
+        win32_pe_u32(image, optional + 56U) != image_size ||
+        win32_pe_u32(image, optional + 108U) == 0) return 0;
+
+    uint32_t export_rva = win32_pe_u32(image, optional + 112U);
+    uint32_t export_size = win32_pe_u32(image, optional + 116U);
+    if (!export_rva || export_size < 40U ||
+        !win32_pe_range(image_size, export_rva, export_size)) return 0;
+    uint32_t ordinal_base = win32_pe_u32(image, export_rva + 16U);
+    uint32_t function_count = win32_pe_u32(image, export_rva + 20U);
+    uint32_t name_count = win32_pe_u32(image, export_rva + 24U);
+    uint32_t functions_rva = win32_pe_u32(image, export_rva + 28U);
+    uint32_t names_rva = win32_pe_u32(image, export_rva + 32U);
+    uint32_t ordinals_rva = win32_pe_u32(image, export_rva + 36U);
+    if (!function_count ||
+        !win32_pe_range(image_size, functions_rva,
+                        (uint64_t)function_count * 4U)) return 0;
+
+    uint32_t function_index = UINT32_MAX;
+    if (by_ordinal) {
+        if (ordinal < ordinal_base ||
+            (uint32_t)ordinal - ordinal_base >= function_count) return 0;
+        function_index = (uint32_t)ordinal - ordinal_base;
+    } else {
+        uint32_t requested_length = 0;
+        while (requested_length < 512U && name[requested_length])
+            ++requested_length;
+        if (!requested_length || requested_length == 512U ||
+            !win32_pe_range(image_size, names_rva,
+                            (uint64_t)name_count * 4U) ||
+            !win32_pe_range(image_size, ordinals_rva,
+                            (uint64_t)name_count * 2U)) return 0;
+        for (uint32_t i = 0; i < name_count; ++i) {
+            uint32_t name_rva = win32_pe_u32(image, names_rva + i * 4U);
+            if (!win32_export_name_equal(image, image_size, name_rva,
+                                             name)) continue;
+            function_index = win32_pe_u16(image, ordinals_rva + i * 2U);
+            break;
+        }
+        if (function_index == UINT32_MAX || function_index >= function_count)
+            return 0;
+    }
+
+    uint32_t function_rva =
+        win32_pe_u32(image, functions_rva + function_index * 4U);
+    if (!function_rva || function_rva >= image_size) return 0;
+    uint64_t export_end = (uint64_t)export_rva + export_size;
+    if (function_rva >= export_rva && function_rva < export_end) {
+        char forwarder[512];
+        uint32_t length = 0;
+        while (length < sizeof(forwarder) - 1U &&
+               (uint64_t)function_rva + length < export_end &&
+               image[function_rva + length]) {
+            forwarder[length] = (char)image[function_rva + length];
+            ++length;
+        }
+        if (!length || length == sizeof(forwarder) - 1U ||
+            (uint64_t)function_rva + length >= export_end ||
+            image[function_rva + length] != 0) return 0;
+        forwarder[length] = 0;
+        uint32_t separator = UINT32_MAX;
+        for (uint32_t i = 0; i < length; ++i)
+            if (forwarder[i] == '.') separator = i;
+        if (separator == UINT32_MAX || !separator || separator + 1U >= length)
+            return 0;
+
+        uint16_t module_name[260];
+        uint32_t module_length = separator;
+        if (module_length >= 256U) return 0;
+        int has_extension = 0;
+        for (uint32_t i = 0; i < module_length; ++i) {
+            unsigned char ch = (unsigned char)forwarder[i];
+            if (ch < 0x21U || ch > 0x7EU) return 0;
+            if (ch == '.') has_extension = 1;
+            module_name[i] = ch;
+        }
+        if (!has_extension) {
+            module_name[module_length++] = '.';
+            module_name[module_length++] = 'd';
+            module_name[module_length++] = 'l';
+            module_name[module_length++] = 'l';
+        }
+        module_name[module_length] = 0;
+        void *forwarded_module = GetModuleHandleW(module_name);
+        if (!forwarded_module) return 0;
+
+        const char *forwarded_name = &forwarder[separator + 1U];
+        if (forwarded_name[0] == '#') {
+            uint32_t forwarded_ordinal = 0;
+            if (!forwarded_name[1]) return 0;
+            for (uint32_t i = 1; forwarded_name[i]; ++i) {
+                if (forwarded_name[i] < '0' || forwarded_name[i] > '9')
+                    return 0;
+                uint32_t digit = (uint32_t)(forwarded_name[i] - '0');
+                if (forwarded_ordinal > (UINT16_MAX - digit) / 10U)
+                    return 0;
+                forwarded_ordinal = forwarded_ordinal * 10U + digit;
+            }
+            return win32_get_proc_address_depth(
+                (uint64_t)(uintptr_t)forwarded_module, 0,
+                (uint16_t)forwarded_ordinal, 1, depth + 1U);
+        }
+        return win32_get_proc_address_depth(
+            (uint64_t)(uintptr_t)forwarded_module, forwarded_name, 0, 0,
+            depth + 1U);
+    }
+    if (!win32_pe_range(image_size, function_rva, 1U) ||
+        module_base > UINT64_MAX - function_rva) return 0;
+    return module_base + function_rva;
+}
+
+__declspec(dllexport) void (*GetProcAddress(void *module,
+                                             const char *name_or_ordinal))(void) {
+    uint64_t raw_name = (uint64_t)(uintptr_t)name_or_ordinal;
+    uint64_t address = 0;
+    if (module && name_or_ordinal) {
+        if ((raw_name >> 16) == 0) {
+            address = win32_get_proc_address_depth(
+                (uint64_t)(uintptr_t)module, 0, (uint16_t)raw_name, 1, 0);
+        } else {
+            address = win32_get_proc_address_depth(
+                (uint64_t)(uintptr_t)module, name_or_ordinal, 0, 0, 0);
+        }
+    }
+    if (!address) {
+        SetLastError(module ? WIN32_ERROR_PROC_NOT_FOUND
+                            : WIN32_ERROR_MOD_NOT_FOUND);
+        return 0;
+    }
+    return (void (*)(void))(uintptr_t)address;
+}
+
+__declspec(dllexport) const uint16_t *GetCommandLineW(void) {
+    const win64_process_parameters_t *parameters = win32_process_parameters();
+    if (!parameters) return 0;
+    return (const uint16_t *)(uintptr_t)parameters->command_line.buffer;
+}
+
+__declspec(dllexport) uint16_t *GetEnvironmentStringsW(void) {
+    const win64_process_parameters_t *parameters = win32_process_parameters();
+    if (!parameters) return 0;
+    return (uint16_t *)(uintptr_t)parameters->environment;
+}
+
+__declspec(dllexport) int FreeEnvironmentStringsW(uint16_t *environment) {
+    uint16_t *current = GetEnvironmentStringsW();
+    if (current && environment == current) return 1;
+    SetLastError(87U); /* ERROR_INVALID_PARAMETER */
+    return 0;
+}
+
+__declspec(dllexport) uint32_t GetFileAttributesW(const uint16_t *path) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_FILE_ATTRIBUTES_W),
+                       "D"((uint64_t)(uintptr_t)path)
+                     : "rcx", "r11", "memory");
+    return (uint32_t)result;
+}
+
+__declspec(dllexport) int DeleteFileW(const uint16_t *path) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_DELETE_FILE_W),
+                       "D"((uint64_t)(uintptr_t)path)
+                     : "rcx", "r11", "memory");
+    return result != 0;
+}
+
+__declspec(dllexport) int MoveFileW(const uint16_t *existing_path,
+                                    const uint16_t *new_path) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_MOVE_FILE_W),
+                       "D"((uint64_t)(uintptr_t)existing_path),
+                       "S"((uint64_t)(uintptr_t)new_path)
+                     : "rcx", "r11", "memory");
+    return result != 0;
+}
+
+__declspec(dllexport) void *CreateFileW(
+    const uint16_t *path, uint32_t desired_access, uint32_t share_mode,
+    void *security_attributes, uint32_t creation_disposition,
+    uint32_t flags_and_attributes, void *template_file) {
+    uint64_t result;
+    register uint64_t r10 __asm__("r10") =
+        (uint64_t)(uintptr_t)security_attributes;
+    register uint64_t r8 __asm__("r8") =
+        (uint64_t)creation_disposition;
+    register uint64_t r9 __asm__("r9") =
+        (uint64_t)flags_and_attributes |
+        (template_file ? (1ULL << 63) : 0ULL);
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_CREATE_FILE_W),
+                       "D"((uint64_t)(uintptr_t)path),
+                       "S"((uint64_t)desired_access),
+                       "d"((uint64_t)share_mode), "r"(r10), "r"(r8),
+                       "r"(r9)
+                     : "rcx", "r11", "memory");
+    return (void *)(uintptr_t)result;
+}
+
+__declspec(dllexport) int ReadFile(void *handle, void *buffer,
+                                   uint32_t bytes_to_read,
+                                   uint32_t *bytes_read, void *overlapped) {
+    uint64_t result;
+    register uint64_t r10 __asm__("r10") =
+        (uint64_t)(uintptr_t)bytes_read;
+    register uint64_t r8 __asm__("r8") = (uint64_t)(uintptr_t)overlapped;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_READ_FILE),
+                       "D"((uint64_t)(uintptr_t)handle),
+                       "S"((uint64_t)(uintptr_t)buffer),
+                       "d"((uint64_t)bytes_to_read), "r"(r10), "r"(r8)
+                     : "rcx", "r11", "memory");
+    return result != 0;
+}
+
+__declspec(dllexport) int CloseHandle(void *handle) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_CLOSE_HANDLE),
+                       "D"((uint64_t)(uintptr_t)handle)
+                     : "rcx", "r11", "memory");
+    return result != 0;
+}
+
+__declspec(dllexport) int GetFileSizeEx(void *handle, int64_t *size_out) {
+    uint64_t result = syscall2(SYS_WIN32_GET_FILE_SIZE_EX,
+                               (uint64_t)(uintptr_t)handle,
+                               (uint64_t)(uintptr_t)size_out);
+    return result != 0;
+}
+
+__declspec(dllexport) int SetFilePointerEx(void *handle,
+                                           const int64_t *distance,
+                                           int64_t *new_position,
+                                           uint32_t move_method) {
+    if (!distance) return 0;
+    uint64_t result = syscall4(SYS_WIN32_SET_FILE_POINTER_EX,
+                               (uint64_t)(uintptr_t)handle,
+                               (uint64_t)*distance,
+                               (uint64_t)(uintptr_t)new_position,
+                               (uint64_t)move_method);
+    return result != 0;
+}
+
+__declspec(dllexport) int pe_smoke_dll_export_twice(int value) {
+    return value * 2;
+}
+
+int pe_smoke_dll_export_ordinal(int value) {
+    return value + 1;
+}
+
+#define WIN32_HEAP_BYTES (4U * 1024U * 1024U)
+#define WIN32_HEAP_MAGIC 0x57494E4845415031ULL
+#define WIN32_HEAP_ZERO_MEMORY 0x00000008U
+#define WIN32_HEAP_NO_SERIALIZE 0x00000001U
+
+typedef struct __declspec(align(16)) windows_heap_block {
+    uint64_t size;
+    struct windows_heap_block *next;
+    uint64_t magic;
+    uint32_t busy;
+    uint32_t reserved;
+} windows_heap_block_t;
+
+static unsigned char windows_heap_storage[WIN32_HEAP_BYTES]
+    __attribute__((aligned(16)));
+static windows_heap_block_t *windows_heap_first;
+static uint32_t windows_heap_lock;
+
+static void windows_heap_lock_acquire(void) {
+    while (__atomic_exchange_n(&windows_heap_lock, 1U, __ATOMIC_ACQUIRE))
+        __asm__ volatile("pause");
+}
+
+static void windows_heap_lock_release(void) {
+    __atomic_store_n(&windows_heap_lock, 0U, __ATOMIC_RELEASE);
+}
+
+static void windows_heap_initialize(void) {
+    if (windows_heap_first) return;
+    windows_heap_first = (windows_heap_block_t *)windows_heap_storage;
+    *windows_heap_first = (windows_heap_block_t){
+        .size = WIN32_HEAP_BYTES - sizeof(windows_heap_block_t),
+        .magic = WIN32_HEAP_MAGIC,
+    };
+}
+
+static void *windows_heap_alloc_locked(uint64_t size, int zero) {
+    if (size == 0) size = 1;
+    if (size > UINT64_MAX - 15U) return NULL;
+    size = (size + 15U) & ~15ULL;
+    windows_heap_initialize();
+    for (windows_heap_block_t *block = windows_heap_first; block;
+         block = block->next) {
+        if (block->magic != WIN32_HEAP_MAGIC) return NULL;
+        if (block->busy || block->size < size) continue;
+        uint64_t remainder = block->size - size;
+        if (remainder >= sizeof(windows_heap_block_t) + 16U) {
+            windows_heap_block_t *split = (windows_heap_block_t *)
+                ((unsigned char *)(block + 1) + size);
+            *split = (windows_heap_block_t){
+                .size = remainder - sizeof(windows_heap_block_t),
+                .next = block->next,
+                .magic = WIN32_HEAP_MAGIC,
+            };
+            block->next = split;
+            block->size = size;
+        }
+        block->busy = 1;
+        void *result = block + 1;
+        if (zero) {
+            unsigned char *bytes = result;
+            for (uint64_t i = 0; i < block->size; ++i) bytes[i] = 0;
+        }
+        return result;
+    }
+    return NULL;
+}
+
+static windows_heap_block_t *windows_heap_find_locked(void *pointer,
+                                                       windows_heap_block_t **
+                                                           previous_out) {
+    windows_heap_block_t *previous = NULL;
+    for (windows_heap_block_t *block = windows_heap_first; block;
+         block = block->next) {
+        if (block->magic != WIN32_HEAP_MAGIC) return NULL;
+        if ((void *)(block + 1) == pointer && block->busy) {
+            if (previous_out) *previous_out = previous;
+            return block;
+        }
+        previous = block;
+    }
+    return NULL;
+}
+
+static int windows_heap_free_locked(void *pointer) {
+    windows_heap_block_t *previous = NULL;
+    windows_heap_block_t *block =
+        windows_heap_find_locked(pointer, &previous);
+    if (!block) return 0;
+    block->busy = 0;
+    if (block->next && !block->next->busy) {
+        windows_heap_block_t *next = block->next;
+        if (next->magic != WIN32_HEAP_MAGIC) return 0;
+        block->size += sizeof(*next) + next->size;
+        block->next = next->next;
+        next->magic = 0;
+    }
+    if (previous && !previous->busy) {
+        previous->size += sizeof(*block) + block->size;
+        previous->next = block->next;
+        block->magic = 0;
+    }
+    return 1;
+}
+
+__declspec(dllexport) void *GetProcessHeap(void) {
+    return (void *)(uintptr_t)1U;
+}
+
+__declspec(dllexport) void *HeapAlloc(void *heap, uint32_t flags,
+                                      uint64_t bytes) {
+    if (heap != (void *)(uintptr_t)1U ||
+        (flags & ~(WIN32_HEAP_ZERO_MEMORY | WIN32_HEAP_NO_SERIALIZE))) {
+        SetLastError(87U);
+        return NULL;
+    }
+    windows_heap_lock_acquire();
+    void *result = windows_heap_alloc_locked(
+        bytes, (flags & WIN32_HEAP_ZERO_MEMORY) != 0);
+    windows_heap_lock_release();
+    if (!result) SetLastError(8U);
+    return result;
+}
+
+__declspec(dllexport) int HeapFree(void *heap, uint32_t flags, void *memory) {
+    if (heap != (void *)(uintptr_t)1U ||
+        (flags & ~WIN32_HEAP_NO_SERIALIZE) || !memory) {
+        SetLastError(87U);
+        return 0;
+    }
+    windows_heap_lock_acquire();
+    int freed = windows_heap_free_locked(memory);
+    windows_heap_lock_release();
+    if (!freed) SetLastError(87U);
+    return freed;
+}
+
+__declspec(dllexport) void *HeapReAlloc(void *heap, uint32_t flags,
+                                        void *memory, uint64_t new_size) {
+    if (heap != (void *)(uintptr_t)1U || !memory ||
+        (flags & ~(WIN32_HEAP_ZERO_MEMORY | WIN32_HEAP_NO_SERIALIZE))) {
+        SetLastError(87U);
+        return NULL;
+    }
+    windows_heap_lock_acquire();
+    windows_heap_block_t *block =
+        windows_heap_find_locked(memory, NULL);
+    if (!block) {
+        windows_heap_lock_release();
+        SetLastError(87U);
+        return NULL;
+    }
+    if (!new_size) new_size = 1;
+    if (new_size <= block->size) {
+        windows_heap_lock_release();
+        return memory;
+    }
+    uint64_t old_size = block->size;
+    void *replacement = windows_heap_alloc_locked(
+        new_size, (flags & WIN32_HEAP_ZERO_MEMORY) != 0);
+    if (!replacement) {
+        windows_heap_lock_release();
+        SetLastError(8U);
+        return NULL;
+    }
+    unsigned char *source = memory;
+    unsigned char *destination = replacement;
+    for (uint64_t i = 0; i < old_size; ++i) destination[i] = source[i];
+    if (!windows_heap_free_locked(memory)) {
+        (void)windows_heap_free_locked(replacement);
+        windows_heap_lock_release();
+        SetLastError(87U);
+        return NULL;
+    }
+    windows_heap_lock_release();
+    return replacement;
+}
+
+__declspec(dllexport) uint64_t HeapSize(void *heap, uint32_t flags,
+                                       const void *memory) {
+    if (heap != (void *)(uintptr_t)1U ||
+        (flags & ~WIN32_HEAP_NO_SERIALIZE) || !memory) {
+        SetLastError(87U);
+        return UINT64_MAX;
+    }
+    windows_heap_lock_acquire();
+    windows_heap_block_t *block =
+        windows_heap_find_locked((void *)memory, NULL);
+    uint64_t size = block ? block->size : UINT64_MAX;
+    windows_heap_lock_release();
+    if (size == UINT64_MAX) SetLastError(87U);
+    return size;
+}

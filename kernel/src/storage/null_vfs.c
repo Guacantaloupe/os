@@ -1,0 +1,81 @@
+#include "null_vfs.h"
+
+#include "vfs.h"
+
+#include "../string.h"
+
+static int null_open(void *mount_context, const char *path, uint32_t flags,
+                     void **private_file) {
+    (void)mount_context;
+    (void)flags;
+    if (!path || strcmp(path, "/null") != 0 || !private_file) return -1;
+    *private_file = (void *)1;
+    return 0;
+}
+
+static int null_read(void *private_file, void *buffer, size_t length,
+                     size_t *bytes_read) {
+    (void)private_file;
+    if ((!buffer && length) || !bytes_read) return -1;
+    *bytes_read = 0;
+    return 0; /* EOF */
+}
+
+static int null_write(void *private_file, const void *buffer, size_t length,
+                      size_t *bytes_written) {
+    (void)private_file;
+    if ((!buffer && length) || !bytes_written) return -1;
+    *bytes_written = length; /* discard data while reporting full completion */
+    return 0;
+}
+
+static int null_seek(void *private_file, uint64_t offset) {
+    (void)private_file;
+    (void)offset;
+    return -1; /* character device: not seekable */
+}
+
+static int null_close(void *private_file) {
+    return private_file == (void *)1 ? 0 : -1;
+}
+
+static int null_stat(void *mount_context, const char *path,
+                     vfs_node_info_t *info) {
+    (void)mount_context;
+    if (!path || !info) return -1;
+    memset(info, 0, sizeof(*info));
+    if (strcmp(path, "/") == 0) {
+        info->inode = 1;
+        info->mode = 0040000U | 0555U;
+        info->flags = VFS_NODE_DIRECTORY;
+        return 0;
+    }
+    if (strcmp(path, "/null") != 0) return -1;
+    info->inode = 2;
+    info->mode = 0020000U | 0666U;
+    info->flags = VFS_NODE_CHARACTER;
+    return 0;
+}
+
+static int null_fstat(void *private_file, vfs_node_info_t *info) {
+    if (private_file != (void *)1 || !info) return -1;
+    memset(info, 0, sizeof(*info));
+    info->inode = 2;
+    info->mode = 0020000U | 0666U;
+    info->flags = VFS_NODE_CHARACTER;
+    return 0;
+}
+
+static const vfs_backend_t null_backend = {
+    .open = null_open,
+    .read = null_read,
+    .write = null_write,
+    .seek = null_seek,
+    .close = null_close,
+    .stat = null_stat,
+    .fstat = null_fstat,
+};
+
+int null_vfs_mount(void) {
+    return vfs_mount("/dev", &null_backend, 0);
+}

@@ -1,0 +1,8 @@
+{
+  "id": 100,
+  "name": "linux-compat-smoke",
+  "image_module": "driver:linux-compat-smoke",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": []
+}

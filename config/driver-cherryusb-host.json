@@ -1,0 +1,34 @@
+{
+  "id": 4,
+  "name": "cherryusb-host",
+  "image_module": "driver:cherryusb-host",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "pci_match",
+      "rights": ["read", "write", "dma", "input"],
+      "arg0": 65535,
+      "arg1": 65535,
+      "arg2": 787232
+    },
+    {
+      "type": "mmio_bar",
+      "rights": ["read", "write"],
+      "parent_resource": 0,
+      "arg0": 0,
+      "arg1": 0,
+      "arg2": 1
+    },
+    {
+      "type": "mem_broker",
+      "rights": ["write", "grant"],
+      "arg0": 1024
+    },
+    {
+      "type": "endpoint_private",
+      "rights": ["read", "write"],
+      "arg0": 0
+    }
+  ]
+}

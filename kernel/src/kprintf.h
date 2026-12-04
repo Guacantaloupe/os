@@ -1,0 +1,23 @@
+#ifndef KERNEL_KPRINTF_H
+#define KERNEL_KPRINTF_H
+
+#include <stdarg.h>
+#include "io.h"
+
+/* Minimal freestanding printf: %c %s %d %i %u %x %X %p, l/ll/z lengths. */
+void kprintf(const char *fmt, ...);
+void kvprintf(const char *fmt, va_list args);
+
+/* Disable interrupts and halt forever. */
+_Noreturn void halt(void);
+
+#define kpanic(fmt, ...) \
+    do { \
+        kprintf("!!! KERNEL PANIC at %s:%d: " fmt "\n", __FILE__, __LINE__, ##__VA_ARGS__); \
+        interrupts_disable(); \
+        for (;;) { \
+            cpu_halt(); \
+        } \
+    } while (0)
+
+#endif

@@ -1,0 +1,131 @@
+#ifndef KERNEL_STORAGE_VFS_H
+#define KERNEL_STORAGE_VFS_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+/* Kernel-internal VFS contract. Paths are absolute, canonical, slash-separated UTF-8
+ * byte strings. A backend owns each private_file until close succeeds.
+ * Mount registration is boot-only and enforced after vfs_seal_mounts().
+ * Backends and open-file cursor operations still require external
+ * serialization; the Linux syscall layer currently provides this with one
+ * scheduler-backed sleepable lock. Native callers must serialize VFS operations. */
+typedef struct vfs_file vfs_file_t;
+typedef struct vfs_dir vfs_dir_t;
+
+#define VFS_NAME_MAX 255U
+#define VFS_MEMFD_MAX_SIZE (64U * 1024U * 1024U)
+
+typedef struct {
+    uint64_t size;
+    uint64_t inode;
+    uint32_t mode;
+    uint32_t flags;
+} vfs_node_info_t;
+
+typedef struct {
+    char name[VFS_NAME_MAX + 1];
+    vfs_node_info_t node;
+} vfs_dirent_t;
+
+typedef struct {
+    uint64_t type;
+    uint64_t block_size;
+    uint64_t blocks;
+    uint64_t free_blocks;
+    uint64_t available_blocks;
+    uint64_t files;
+    uint64_t free_files;
+    int32_t fsid[2];
+    uint64_t name_max;
+    uint64_t flags;
+} vfs_fs_info_t;
+
+enum {
+    VFS_NODE_DIRECTORY = 1u << 0,
+    VFS_NODE_CHARACTER = 1u << 1
+};
+
+typedef struct vfs_backend {
+    int (*open)(void *mount_context, const char *path, uint32_t flags,
+                void **private_file);
+    int (*read)(void *private_file, void *buffer, size_t length,
+                size_t *bytes_read);
+    int (*write)(void *private_file, const void *buffer, size_t length,
+                 size_t *bytes_written);
+    int (*seek)(void *private_file, uint64_t offset);
+    int (*close)(void *private_file);
+    int (*stat)(void *mount_context, const char *path,
+                vfs_node_info_t *info);
+    int (*opendir)(void *mount_context, const char *path,
+                   void **private_dir);
+    /* Return 1 for an entry, 0 at end, and -1 for an error. */
+    int (*readdir)(void *private_dir, vfs_dirent_t *entry);
+    int (*closedir)(void *private_dir);
+    int (*mkdir)(void *mount_context, const char *path);
+    int (*unlink)(void *mount_context, const char *path);
+    int (*rename)(void *mount_context, const char *old_path,
+                  const char *new_path);
+    int (*fstat)(void *private_file, vfs_node_info_t *info);
+    int (*statfs)(void *mount_context, vfs_fs_info_t *info);
+    int (*sync)(void *private_file, int data_only);
+    int (*truncate)(void *private_file, uint64_t size);
+} vfs_backend_t;
+
+enum {
+    VFS_OPEN_READ = 1u << 0,
+    VFS_OPEN_WRITE = 1u << 1,
+    VFS_OPEN_CREATE = 1u << 2,
+    VFS_OPEN_TRUNCATE = 1u << 3,
+    VFS_OPEN_APPEND = 1u << 4
+};
+
+/* Mounts may only be added during boot before user services start. Mount
+ * points must be absolute and component-terminated ("/" or "/name"). */
+int vfs_mount(const char *mount_point, const vfs_backend_t *backend,
+              void *mount_context);
+/* Permanently reject new mounts after boot-time device discovery completes. */
+void vfs_seal_mounts(void);
+int vfs_open(const char *path, uint32_t flags, vfs_file_t **out_file);
+/* Create an anonymous, reference-counted in-memory regular file. */
+int vfs_create_memfd(uint32_t flags, vfs_file_t **out_file);
+/* Distinguish anonymous memory files from mounted filesystem files when
+ * enforcing path-write policy at Linux syscall boundaries. */
+int vfs_file_is_memfd(vfs_file_t *file);
+/* Return physical page frames for a page-aligned memfd range. Caller must
+ * serialize this with file writes/truncation and retain the file while mapped. */
+int vfs_memfd_get_pages(vfs_file_t *file, uint64_t offset, uint64_t pages,
+                        uint64_t *physical_pages);
+/* File and directory references may be retained/released concurrently. Each
+ * caller must already own a reference before using or retaining the object. */
+int vfs_file_retain(vfs_file_t *file);
+int vfs_file_get_append(vfs_file_t *file);
+int vfs_file_set_append(vfs_file_t *file, int enabled);
+int vfs_read(vfs_file_t *file, void *buffer, size_t length,
+             size_t *bytes_read);
+int vfs_write(vfs_file_t *file, const void *buffer, size_t length,
+              size_t *bytes_written);
+uint64_t vfs_tell(vfs_file_t *file);
+int vfs_seek(vfs_file_t *file, uint64_t offset);
+int vfs_close(vfs_file_t *file);
+int vfs_fstat(vfs_file_t *file, vfs_node_info_t *info);
+int vfs_fstatfs(vfs_file_t *file, vfs_fs_info_t *info);
+int vfs_sync(vfs_file_t *file, int data_only);
+int vfs_truncate(vfs_file_t *file, uint64_t size);
+int vfs_stat(const char *path, vfs_node_info_t *info);
+int vfs_statfs(const char *path, vfs_fs_info_t *info);
+int vfs_opendir(const char *path, vfs_dir_t **out_dir);
+int vfs_dir_retain(vfs_dir_t *dir);
+/* Copy the canonical path attached to an open directory descriptor. */
+int vfs_dir_path(vfs_dir_t *dir, char *buffer, size_t capacity);
+uint64_t vfs_dir_position(vfs_dir_t *dir);
+int vfs_dir_advance(vfs_dir_t *dir);
+int vfs_readdir(vfs_dir_t *dir, vfs_dirent_t *entry);
+/* Return one just-read entry to the same directory stream. */
+int vfs_unread_dirent(vfs_dir_t *dir, const vfs_dirent_t *entry);
+int vfs_closedir(vfs_dir_t *dir);
+int vfs_mkdir(const char *path);
+int vfs_unlink(const char *path);
+int vfs_rename(const char *old_path, const char *new_path);
+
+#endif

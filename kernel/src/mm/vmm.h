@@ -1,0 +1,124 @@
+#ifndef KERNEL_VMM_H
+#define KERNEL_VMM_H
+
+#include <stdint.h>
+
+/* Bound page-table memory consumed by all user address spaces together. */
+#define VMM_USER_TABLE_PAGE_LIMIT 4096U
+/* Bound user-owned pages across all address spaces together. Keep enough room
+ * for large userspace DSOs (Mesa softpipe is >17 MiB) plus process images. */
+#if defined(__x86_64__)
+#define VMM_USER_OWNED_PAGE_LIMIT 131072U
+#elif defined(__aarch64__)
+#define VMM_USER_OWNED_PAGE_LIMIT 262144U
+#else
+#define VMM_USER_OWNED_PAGE_LIMIT 8192U
+#endif
+
+#define VMM_KERNEL_STACK_SLOT_COUNT 128U
+#define VMM_KERNEL_STACK_MAX_PAGES 16U
+
+/* Minimal VMM: extends the live (Limine-provided) page tables.
+ * Device MMIO is mapped uncacheable in a dedicated virtual range. */
+
+void vmm_init(void);
+/* Enable per-CPU paging features required by shared page tables. */
+void vmm_cpu_init(void);
+/* Resolve one supervisor virtual address through the active kernel page
+ * tables. User mappings are rejected; the physical address includes the
+ * original page offset. Intended for trusted DMA setup code. */
+int vmm_kernel_virt_to_phys(uint64_t virt, uint64_t *phys_out);
+uint64_t vmm_map_mmio(uint64_t phys, uint64_t size);
+/* Bounded, cache-deduplicated device mapping. Returns zero on failure instead
+ * of panicking when the range or mapping budget cannot be supported. */
+uint64_t vmm_map_mmio_try(uint64_t phys, uint64_t size);
+
+/* Allocate a supervisor-only kernel stack with an unmapped guard page below
+ * it. The requested size must be page-aligned and fit the fixed stack arena. */
+void *vmm_kernel_stack_alloc(uint64_t size);
+void vmm_kernel_stack_free(void *base, uint64_t size);
+/* Invalidate a kernel stack mapping on the current CPU when it is not active. */
+void vmm_kernel_stack_invalidate_local(void *base, uint64_t size);
+int vmm_kernel_stack_guard_fault(void *base, uint64_t size, uint64_t address);
+
+/* Address spaces: a new PML4 sharing the kernel half of the boot address
+ * space, with an empty user half. */
+uint64_t vmm_kernel_pml4(void);
+uint64_t vmm_create_addrspace(void);
+/* Atomically validate an unmapped user range, then map contiguous frames. */
+int vmm_map_user_range(uint64_t pml4, uint64_t virt, uint64_t phys,
+                       uint64_t pages, int writable);
+/* Map externally owned, noncontiguous physical frames as user pages. */
+int vmm_map_user_pages(uint64_t pml4, uint64_t virt,
+                       const uint64_t *phys_pages, uint64_t pages,
+                       int writable, int executable);
+#if defined(__x86_64__)
+/* Map externally owned, contiguous memory with 2 MiB user page leaves. */
+int vmm_map_user_huge_range(uint64_t pml4, uint64_t virt, uint64_t phys,
+                            uint64_t pages, int writable);
+int vmm_unmap_user_huge_range(uint64_t pml4, uint64_t virt,
+                              uint64_t pages);
+#endif
+/* Map read-only user pages executable; writable+executable is never allowed. */
+int vmm_map_user_exec_range(uint64_t pml4, uint64_t virt, uint64_t phys,
+                            uint64_t pages);
+/* Map unowned physical device pages as user-accessible device memory. */
+int vmm_map_user_mmio_range(uint64_t pml4, uint64_t virt, uint64_t phys,
+                            uint64_t pages, int writable);
+/* Remove an exact user mapping range without freeing its backing frames. */
+int vmm_unmap_user_range(uint64_t pml4, uint64_t virt, uint64_t pages);
+/* Invalidate a local translation only when `root` is currently active. */
+void vmm_tlb_invalidate_local(uint64_t root, uint64_t virt, uint64_t pages);
+/* Map a page frame owned by this address space and reclaim it on destroy. */
+int vmm_map_user_owned(uint64_t pml4, uint64_t virt, uint64_t phys,
+                       int writable);
+/* Owned read-only image page that may execute in user mode. */
+int vmm_map_user_owned_code(uint64_t pml4, uint64_t virt, uint64_t phys);
+/* Map/unmap one physically contiguous, allocator-owned user range. W+X is
+ * rejected. Unmap frees the backing allocation after remote TLB revocation. */
+int vmm_map_user_owned_range(uint64_t pml4, uint64_t virt, uint64_t phys,
+                             uint64_t pages, int writable, int executable);
+#if defined(__aarch64__)
+/* Linux anonymous mappings need contiguous virtual pages but may use
+ * unrelated allocator-owned physical frames. */
+int vmm_map_user_owned_pages(uint64_t pml4, uint64_t virt,
+                             const uint64_t *phys_pages, uint64_t pages,
+                             int writable, int executable);
+/* Synchronize allocator-owned DMA bytes with a noncoherent device. The base is
+ * page-aligned; byte ranges are expanded to cache-line boundaries within the
+ * owned, page-granular DMA allocation. */
+int vmm_dma_cache_sync_range(uint64_t phys, uint64_t byte_offset,
+                             uint64_t byte_length, int device_writes,
+                             int before_device);
+/* Page-granular convenience wrapper for initial map and teardown. */
+int vmm_dma_cache_sync(uint64_t phys, uint64_t pages, int device_writes,
+                       int before_device);
+#endif
+int vmm_protect_user_owned_range(uint64_t pml4, uint64_t virt,
+                                 uint64_t pages, int writable,
+                                 int executable, int user_accessible);
+/* Kernel copy between owned mappings, including pages protected from users. */
+int vmm_copy_user_owned_bytes(uint64_t pml4, uint64_t dst, uint64_t src,
+                              uint64_t length);
+int vmm_unmap_user_owned_range(uint64_t pml4, uint64_t virt, uint64_t pages);
+/* Unmap and free any subset of owned user pages, including pages cut from a
+ * larger contiguous allocation. Used to implement Linux MAP_FIXED. */
+int vmm_unmap_user_owned_pages(uint64_t pml4, uint64_t virt,
+                               uint64_t pages);
+/* Destroy a private address space after no CPU can still run within it. */
+void vmm_destroy_addrspace(uint64_t pml4);
+
+/* Validate that [addr, addr+len) is entirely inside user space and mapped
+ * with the USER bit at every level in `pml4`. If `need_write` is set, the
+ * pages must also be writable. Syscalls must check user pointers with this
+ * before dereferencing them. */
+int vmm_user_range_ok(uint64_t pml4, uint64_t addr, uint64_t len,
+                      int need_write);
+/* True only when `addr` resolves to a user page executable at EL0/ring 3. */
+int vmm_user_exec_ok(uint64_t pml4, uint64_t addr);
+/* Resolve an owned user page, including PROT_NONE pages, for trusted kernel
+ * operations such as private Linux MADV_DONTNEED handling. */
+int vmm_user_owned_phys(uint64_t pml4, uint64_t addr, int need_write,
+                        uint64_t *phys_out);
+
+#endif

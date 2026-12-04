@@ -1,0 +1,111 @@
+#ifndef KERNEL_ABI_WIN32_SUBSET_H
+#define KERNEL_ABI_WIN32_SUBSET_H
+
+#include <stdint.h>
+
+#if defined(_WIN32) && !defined(KERNEL_WIN32_SHIM_BUILD)
+#define KERNEL_WIN32_IMPORT __declspec(dllimport)
+#else
+#define KERNEL_WIN32_IMPORT
+#endif
+
+typedef void *win32_handle_t;
+typedef int32_t win32_bool_t;
+typedef uint32_t win32_dword_t;
+typedef uint64_t win32_size_t;
+typedef int64_t win32_large_integer_t;
+
+#define WIN32_INVALID_HANDLE_VALUE ((win32_handle_t)(intptr_t)-1)
+#define WIN32_STD_INPUT_HANDLE ((win32_dword_t)-10)
+#define WIN32_STD_OUTPUT_HANDLE ((win32_dword_t)-11)
+#define WIN32_STD_ERROR_HANDLE ((win32_dword_t)-12)
+#define WIN32_GENERIC_READ 0x80000000U
+#define WIN32_GENERIC_WRITE 0x40000000U
+#define WIN32_CREATE_NEW 1U
+#define WIN32_CREATE_ALWAYS 2U
+#define WIN32_OPEN_EXISTING 3U
+#define WIN32_OPEN_ALWAYS 4U
+#define WIN32_TRUNCATE_EXISTING 5U
+#define WIN32_FILE_ATTRIBUTE_NORMAL 0x80U
+#define WIN32_FILE_BEGIN 0U
+#define WIN32_FILE_TYPE_UNKNOWN 0U
+#define WIN32_FILE_TYPE_DISK 1U
+#define WIN32_FILE_TYPE_CHAR 2U
+#define WIN32_HEAP_NO_SERIALIZE 0x00000001U
+#define WIN32_HEAP_ZERO_MEMORY 0x00000008U
+#define WIN32_ERROR_INVALID_PARAMETER 87U
+#define WIN32_ERROR_ACCESS_DENIED 5U
+#define WIN32_ERROR_FILE_NOT_FOUND 2U
+#define WIN32_ERROR_NOT_SAME_DEVICE 17U
+#define WIN32_ERROR_ALREADY_EXISTS 183U
+#define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
+#define WIN32_ERROR_MOD_NOT_FOUND 126U
+#define WIN32_ERROR_PROC_NOT_FOUND 127U
+#define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
+
+typedef void (*win32_proc_address_t)(void);
+
+KERNEL_WIN32_IMPORT win32_handle_t GetStdHandle(win32_dword_t selector);
+KERNEL_WIN32_IMPORT win32_bool_t WriteFile(
+    win32_handle_t handle, const void *buffer, win32_dword_t bytes_to_write,
+    win32_dword_t *bytes_written, void *overlapped);
+KERNEL_WIN32_IMPORT __attribute__((noreturn)) void ExitProcess(
+    win32_dword_t exit_code);
+KERNEL_WIN32_IMPORT win32_dword_t GetLastError(void);
+KERNEL_WIN32_IMPORT void SetLastError(win32_dword_t error);
+KERNEL_WIN32_IMPORT win32_dword_t GetCurrentThreadId(void);
+KERNEL_WIN32_IMPORT win32_dword_t GetCurrentProcessId(void);
+KERNEL_WIN32_IMPORT win32_handle_t GetCurrentProcess(void);
+KERNEL_WIN32_IMPORT win32_handle_t GetCurrentThread(void);
+KERNEL_WIN32_IMPORT win32_dword_t GetFileType(win32_handle_t handle);
+KERNEL_WIN32_IMPORT win32_handle_t GetModuleHandleW(const uint16_t *module_name);
+KERNEL_WIN32_IMPORT win32_handle_t GetModuleHandleA(const char *module_name);
+KERNEL_WIN32_IMPORT win32_handle_t LoadLibraryW(const uint16_t *module_name);
+KERNEL_WIN32_IMPORT win32_handle_t LoadLibraryA(const char *module_name);
+KERNEL_WIN32_IMPORT win32_bool_t FreeLibrary(win32_handle_t module);
+KERNEL_WIN32_IMPORT win32_dword_t GetModuleFileNameW(
+    win32_handle_t module, uint16_t *filename, win32_dword_t size);
+KERNEL_WIN32_IMPORT win32_dword_t GetModuleFileNameA(
+    win32_handle_t module, char *filename, win32_dword_t size);
+KERNEL_WIN32_IMPORT win32_proc_address_t GetProcAddress(
+    win32_handle_t module, const char *procedure_name_or_ordinal);
+KERNEL_WIN32_IMPORT void Sleep(win32_dword_t milliseconds);
+KERNEL_WIN32_IMPORT uint64_t GetTickCount64(void);
+KERNEL_WIN32_IMPORT const uint16_t *GetCommandLineW(void);
+KERNEL_WIN32_IMPORT uint16_t *GetEnvironmentStringsW(void);
+KERNEL_WIN32_IMPORT win32_bool_t FreeEnvironmentStringsW(uint16_t *environment);
+KERNEL_WIN32_IMPORT win32_dword_t GetFileAttributesW(const uint16_t *path);
+KERNEL_WIN32_IMPORT win32_bool_t DeleteFileW(const uint16_t *path);
+KERNEL_WIN32_IMPORT win32_bool_t MoveFileW(const uint16_t *existing_path,
+                                            const uint16_t *new_path);
+KERNEL_WIN32_IMPORT win32_handle_t CreateFileW(
+    const uint16_t *path, win32_dword_t desired_access,
+    win32_dword_t share_mode, void *security_attributes,
+    win32_dword_t creation_disposition, win32_dword_t flags_and_attributes,
+    void *template_file);
+KERNEL_WIN32_IMPORT win32_bool_t ReadFile(
+    win32_handle_t handle, void *buffer, win32_dword_t bytes_to_read,
+    win32_dword_t *bytes_read, void *overlapped);
+KERNEL_WIN32_IMPORT win32_bool_t WriteFile(
+    win32_handle_t handle, const void *buffer, win32_dword_t bytes_to_write,
+    win32_dword_t *bytes_written, void *overlapped);
+KERNEL_WIN32_IMPORT win32_bool_t CloseHandle(win32_handle_t handle);
+KERNEL_WIN32_IMPORT win32_bool_t GetFileSizeEx(
+    win32_handle_t handle, win32_large_integer_t *size_out);
+KERNEL_WIN32_IMPORT win32_bool_t SetFilePointerEx(
+    win32_handle_t handle, const win32_large_integer_t *distance,
+    win32_large_integer_t *new_position, win32_dword_t move_method);
+KERNEL_WIN32_IMPORT win32_handle_t GetProcessHeap(void);
+KERNEL_WIN32_IMPORT void *HeapAlloc(win32_handle_t heap, win32_dword_t flags,
+                                    win32_size_t bytes);
+KERNEL_WIN32_IMPORT win32_bool_t HeapFree(win32_handle_t heap,
+                                          win32_dword_t flags, void *memory);
+KERNEL_WIN32_IMPORT void *HeapReAlloc(win32_handle_t heap,
+                                      win32_dword_t flags, void *memory,
+                                      win32_size_t new_size);
+KERNEL_WIN32_IMPORT win32_size_t HeapSize(win32_handle_t heap,
+                                          win32_dword_t flags,
+                                          const void *memory);
+
+#undef KERNEL_WIN32_IMPORT
+#endif

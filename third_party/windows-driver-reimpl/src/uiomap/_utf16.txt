@@ -1,0 +1,34 @@
+﻿.rdata +08e0: D:P(A;;GA;;;HO)
+.rdata +0910: NULL
+.rdata +0920: PsGetVersion
+.rdata +0940: WmiTraceMessage
+.rdata +0960: WmiQueryTraceInformation
+.rdata +0998: EtwRegisterClassicProvider
+.rdata +09d0: EtwUnregister
+.rdata +0b30: \domain
+.rdata +0b58: \device\uiomap
+.rdata +0c20: \dosdevices\uiomap
+.rdata +0d40: KmdfLibrary
+.rsrc +0066: VS_VERSION_INFO
+.rsrc +00c2: StringFileInfo
+.rsrc +00e6: 040904B0
+.rsrc +00fe: CompanyName
+.rsrc +0118: Microsoft Corporation
+.rsrc +014a: FileDescription
+.rsrc +016c: Usermode IO Mapper Driver
+.rsrc +01a6: FileVersion
+.rsrc +01c0: 10.0.26100.9818 (WinBuild.160101.0800)
+.rsrc +0216: InternalName
+.rsrc +0230: uiomap.sys
+.rsrc +024e: LegalCopyright
+.rsrc +026e:  Microsoft Corporation. All rights reserved.
+.rsrc +02ce: OriginalFilename
+.rsrc +02f0: uiomap.sys
+.rsrc +030e: ProductName
+.rsrc +0328: Microsoft
+.rsrc +033c:  Windows
+.rsrc +034e:  Operating System
+.rsrc +037a: ProductVersion
+.rsrc +0398: 10.0.26100.9818
+.rsrc +03be: VarFileInfo
+.rsrc +03de: Translation

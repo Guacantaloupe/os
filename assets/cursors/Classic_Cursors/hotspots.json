@@ -1,0 +1,152 @@
+{
+  "name": "Classic / Monochrome",
+  "size": [
+    32,
+    32
+  ],
+  "viewBox": [
+    0,
+    0,
+    32,
+    32
+  ],
+  "hotspot_units": "pixels at 32x32; scale proportionally for other sizes",
+  "cursors": {
+    "Arrow": {
+      "file": "Arrow.svg",
+      "name_zh": "正常选择",
+      "hotspot": [
+        2,
+        2
+      ]
+    },
+    "Help": {
+      "file": "Help.svg",
+      "name_zh": "帮助选择",
+      "hotspot": [
+        2,
+        2
+      ]
+    },
+    "AppStarting": {
+      "file": "AppStarting.svg",
+      "name_zh": "后台运行",
+      "hotspot": [
+        2,
+        2
+      ]
+    },
+    "Wait": {
+      "file": "Wait.svg",
+      "name_zh": "忙碌",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "Crosshair": {
+      "file": "Crosshair.svg",
+      "name_zh": "精确选择",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "IBeam": {
+      "file": "IBeam.svg",
+      "name_zh": "文本选择",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "NWPen": {
+      "file": "NWPen.svg",
+      "name_zh": "手写",
+      "hotspot": [
+        3,
+        3
+      ]
+    },
+    "No": {
+      "file": "No.svg",
+      "name_zh": "不可用",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "SizeNS": {
+      "file": "SizeNS.svg",
+      "name_zh": "垂直调整大小",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "SizeWE": {
+      "file": "SizeWE.svg",
+      "name_zh": "水平调整大小",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "SizeNWSE": {
+      "file": "SizeNWSE.svg",
+      "name_zh": "对角线调整大小 1",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "SizeNESW": {
+      "file": "SizeNESW.svg",
+      "name_zh": "对角线调整大小 2",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "SizeAll": {
+      "file": "SizeAll.svg",
+      "name_zh": "移动",
+      "hotspot": [
+        16,
+        16
+      ]
+    },
+    "UpArrow": {
+      "file": "UpArrow.svg",
+      "name_zh": "候选选择",
+      "hotspot": [
+        16,
+        2
+      ]
+    },
+    "Hand": {
+      "file": "Hand.svg",
+      "name_zh": "链接选择",
+      "hotspot": [
+        13,
+        2
+      ]
+    },
+    "Pin": {
+      "file": "Pin.svg",
+      "name_zh": "位置选择",
+      "hotspot": [
+        2,
+        2
+      ]
+    },
+    "Person": {
+      "file": "Person.svg",
+      "name_zh": "人员选择",
+      "hotspot": [
+        2,
+        2
+      ]
+    }
+  }
+}

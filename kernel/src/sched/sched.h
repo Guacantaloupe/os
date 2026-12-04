@@ -1,0 +1,152 @@
+#ifndef KERNEL_SCHED_H
+#define KERNEL_SCHED_H
+
+#include "thread.h"
+#include "../../include/abi/win64_process.h"
+
+void sched_init(void);
+thread_t *thread_create(const char *name, void (*entry)(void *), void *arg);
+int thread_start(thread_t *t);
+/* Stop a kernel service thread by stable ID and query safe switch-out. */
+int sched_stop_kernel_thread(uint64_t id);
+int sched_kernel_thread_quiesced_locked(uint64_t id);
+/* Select the Linux x86-64 syscall-number ABI for a blocked user thread. */
+int thread_set_linux_x86_64_abi(thread_t *t);
+/* Select the initial Linux AArch64 syscall subset for a blocked user thread. */
+int thread_set_linux_aarch64_abi(thread_t *t);
+int thread_set_linux_aarch64_brk(thread_t *t, uint64_t base,
+                                 uint64_t limit);
+/* Kernel policy hooks for Linux VFS rights; set before the task starts. */
+int thread_set_linux_aarch64_vfs_rights(thread_t *t, uint8_t rights);
+/* Confine normalized VFS path operations to one canonical absolute root. */
+int thread_set_linux_aarch64_vfs_path_root(thread_t *t, const char *root);
+/* Grant the validated boot framebuffer to a Linux process before it starts. */
+int thread_set_linux_display_access(thread_t *t, int allowed);
+/* Grant raw physical input events to a trusted Linux process before start. */
+int thread_set_linux_input_access(thread_t *t, int allowed);
+/* Grant bind/connect rights to the reserved Wayland socket before start. */
+int thread_set_linux_wayland_socket_rights(thread_t *t, uint8_t rights);
+int thread_set_linux_network_rights(thread_t *t, uint8_t rights);
+/* Kernel policy hook: grant VFS authority before the Linux task starts. */
+int thread_set_linux_x86_64_vfs_rights(thread_t *t, uint8_t rights);
+/* Confine normalized VFS path operations to one canonical absolute root. */
+int thread_set_linux_x86_64_vfs_path_root(thread_t *t, const char *root);
+int thread_set_linux_x86_64_brk(thread_t *t, uint64_t base, uint64_t limit);
+
+/* Create a user thread with an optional x86 port-I/O range grant. IOPL stays 0. */
+thread_t *thread_create_user(const char *name, uint64_t user_rip,
+                             uint64_t user_rsp, uint64_t pml4,
+                             uint16_t io_port_base, uint16_t io_port_count);
+/* Create a Win64 entry context (RSP is 8 mod 16 with caller shadow space). */
+thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
+                                         uint64_t user_rsp, uint64_t pml4,
+                                         uint64_t image_base,
+                                         const char *image_path,
+                                         const win64_loaded_image_t *modules,
+                                         uint32_t module_count);
+int thread_set_windows_x64_vfs_rights(thread_t *t, uint8_t rights);
+int thread_set_windows_x64_vfs_scope(thread_t *t, const char *read_root,
+                                     const char *write_root);
+int thread_set_windows_x64_device_rights(thread_t *t, uint8_t rights);
+/* Caller holds scheduler lock. Creates a blocked Linux peer sharing process state. */
+thread_t *thread_create_linux_clone_locked(
+    thread_t *parent, const thread_linux_clone_context_t *context,
+    uint64_t user_stack, uint64_t fs_base);
+#if defined(__aarch64__)
+thread_t *thread_create_linux_aarch64_clone_locked(
+    thread_t *parent, const thread_linux_aarch64_clone_frame_t *frame,
+    uint64_t user_stack, uint64_t tls_base);
+#endif
+/* Caller holds the scheduler lock. New thread starts blocked and shares the
+ * managed address space; only explicitly transferred capabilities are given. */
+thread_t *thread_create_user_in_addrspace_locked(
+    thread_t *parent, struct addrspace *as, uint64_t user_rip,
+    uint64_t user_rsp);
+int sched_start_child_locked(thread_t *parent, uint64_t child_id);
+int sched_stop_child_locked(thread_t *parent, uint64_t child_id);
+/* Grant/clear a direct child's x86 I/O port subset before its first start. */
+int sched_grant_child_io_locked(thread_t *parent, uint64_t child_id,
+                                uint16_t first_port, uint16_t port_count);
+thread_t *sched_find_child_locked(thread_t *parent, uint64_t child_id);
+/* Resolve a live member of caller's failure/resource group. */
+thread_t *sched_find_group_member_locked(thread_t *caller, uint64_t thread_id);
+
+thread_t *sched_current(void);
+uint16_t sched_user_process_count(void);
+/* Linux task-affinity operations; return zero or a negative Linux errno. */
+int sched_linux_get_affinity(thread_t *caller, int32_t pid,
+                             uint64_t *mask_out);
+int sched_linux_set_affinity(thread_t *caller, int32_t pid,
+                             uint64_t requested_mask);
+
+void sched_yield(void);
+void sched_block_current(void);
+/* Block the current thread until at least `ticks` global timer ticks elapse. */
+void sched_sleep_ticks(uint64_t ticks);
+uint64_t sched_deadline_after(uint64_t ticks);
+void sched_wake(thread_t *t);
+/* Caller holds the scheduler lock; used by IRQ watchdog policy. */
+int sched_kill_user_thread_locked(uint64_t id);
+/* Caller holds the scheduler lock; terminate every live user thread in a
+ * shared resource/failure group, independent of parent-child relationships. */
+int sched_kill_user_group_locked(uint64_t group_id);
+/* Caller holds the scheduler lock; terminate every group member except keep. */
+int sched_kill_user_group_except_locked(uint64_t group_id, thread_t *keep);
+void lwip_sys_thread_exit_locked(thread_t *thread);
+void cherryusb_osal_thread_exit_locked(thread_t *thread);
+void acpica_os_thread_exit_locked(thread_t *thread);
+/* Caller holds the scheduler lock. True when the thread is DEAD or reaped. */
+int sched_user_thread_dead_locked(uint64_t id);
+/* True after a direct child has stopped using its user/kernel stacks. */
+int sched_user_child_quiesced_locked(thread_t *parent, uint64_t child_id);
+/* Caller holds the scheduler lock. True only when the user thread group
+ * identified by `id` has no live or switching-out threads on any CPU. */
+int sched_user_thread_quiesced_locked(uint64_t id);
+/* App Manager process completion status. These helpers require scheduler lock.
+ * Only explicitly tracked groups consume a slot, and their state is retained
+ * until the owner clears it after reaping. */
+int sched_track_user_group_exit_status_locked(uint64_t group_id);
+void sched_mark_user_group_exited_locked(uint64_t group_id);
+void sched_record_user_group_exit_status_locked(uint64_t group_id,
+                                                int32_t exit_status);
+int sched_user_group_exit_status_locked(uint64_t group_id,
+                                        int *exited_out,
+                                        int32_t *exit_status_out);
+void sched_clear_user_group_exit_status_locked(uint64_t group_id);
+void sched_reschedule_ipi(void);
+
+/* Blocking call with bounded scheduling donation: the woken `next` thread
+ * gets prompt service without allowing repeated RPCs to starve round-robin. */
+void sched_block_handoff(thread_t *next);
+
+/* Non-blocking, bounded donation: `next` may run at the next reschedule point. */
+void sched_donate(thread_t *next);
+
+_Noreturn void thread_exit(void);
+_Noreturn void thread_exit_linux(void);
+_Noreturn void thread_exit_user_self(void);
+_Noreturn void thread_exit_group(void);
+_Noreturn void thread_exit_group_with_status(int32_t exit_status);
+/* A synchronous user-mode fault terminates every thread in the caller's
+ * failure domain, including peers sharing its address space and devices. */
+_Noreturn void thread_fault_exit(void);
+
+/* Called by the timer interrupt on every CPU (preemption). */
+void sched_tick(void);
+
+/* The scheduler lock also guards IPC wait queues: blocking and waking
+ * must be atomic with respect to each other (SMP). Callers take the lock,
+ * manipulate queues and thread states, then either release it or block
+ * via schedule_locked(). */
+void sched_lock(void);
+void sched_unlock(void);
+/* Interrupt handlers must preserve the entry interrupt state instead of
+ * using sched_unlock(), which intentionally enables interrupts. */
+uint64_t sched_lock_irqsave(void);
+void sched_unlock_irqrestore(uint64_t flags);
+void schedule_locked(void); /* must hold the scheduler lock */
+void sched_wake_locked(thread_t *t);
+void sched_donate_locked(thread_t *next);
+void handoff_block_locked(thread_t *next); /* block + donate, lock held */
+
+#endif

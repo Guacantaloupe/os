@@ -1,0 +1,810 @@
+#define _GNU_SOURCE
+#define _POSIX_C_SOURCE 200809L
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/types.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <wayland-client-core.h>
+#include <wayland-client-protocol.h>
+
+#include "input-method-unstable-v2-client-header.h"
+#include "wayland_compose.h"
+
+#define OS_WAYLAND_SOCKET "/os-wayland-0"
+#define SURROUNDING_TEXT_CAPACITY 4096U
+#define KEYMAP_CAPACITY 32768U
+#define POPUP_WIDTH 128U
+#define POPUP_HEIGHT 28U
+#define POPUP_BUFFER_COUNT 3U
+
+typedef struct input_method_state input_method_state_t;
+
+typedef struct {
+    input_method_state_t *owner;
+    struct wl_buffer *proxy;
+    uint32_t *pixels;
+    size_t bytes;
+    int busy;
+} input_method_popup_buffer_t;
+
+struct input_method_state {
+    struct wl_display *display;
+    struct wl_registry *registry;
+    struct wl_compositor *compositor;
+    struct wl_shm *shm;
+    struct wl_seat *seat;
+    struct zwp_input_method_manager_v2 *manager;
+    struct zwp_input_method_v2 *input_method;
+    struct zwp_input_method_keyboard_grab_v2 *keyboard_grab;
+    struct wl_surface *popup_surface;
+    struct zwp_input_popup_surface_v2 *popup_role;
+    input_method_popup_buffer_t popup_buffers[POPUP_BUFFER_COUNT];
+    char popup_text[24];
+    uint32_t done_serial;
+    uint32_t modifiers_depressed;
+    uint32_t modifiers_latched;
+    uint32_t modifiers_locked;
+    uint32_t content_hint;
+    uint32_t content_purpose;
+    int dvorak;
+    int active;
+    uint8_t compose_stage;
+    char compose_first;
+    int surrounding_valid;
+    uint32_t surrounding_length;
+    uint32_t surrounding_cursor;
+    uint32_t surrounding_anchor;
+    uint32_t preceding_character_bytes;
+    int popup_mapped;
+    int popup_dirty;
+};
+
+static const uint8_t g_input_method_font_5x7[36][5] = {
+    {0x7e,0x11,0x11,0x11,0x7e}, {0x7f,0x49,0x49,0x49,0x36},
+    {0x3e,0x41,0x41,0x41,0x22}, {0x7f,0x41,0x41,0x22,0x1c},
+    {0x7f,0x49,0x49,0x49,0x41}, {0x7f,0x09,0x09,0x09,0x01},
+    {0x3e,0x41,0x49,0x49,0x7a}, {0x7f,0x08,0x08,0x08,0x7f},
+    {0x00,0x41,0x7f,0x41,0x00}, {0x20,0x40,0x41,0x3f,0x01},
+    {0x7f,0x08,0x14,0x22,0x41}, {0x7f,0x40,0x40,0x40,0x40},
+    {0x7f,0x02,0x0c,0x02,0x7f}, {0x7f,0x04,0x08,0x10,0x7f},
+    {0x3e,0x41,0x41,0x41,0x3e}, {0x7f,0x09,0x09,0x09,0x06},
+    {0x3e,0x41,0x51,0x21,0x5e}, {0x7f,0x09,0x19,0x29,0x46},
+    {0x46,0x49,0x49,0x49,0x31}, {0x01,0x01,0x7f,0x01,0x01},
+    {0x3f,0x40,0x40,0x40,0x3f}, {0x1f,0x20,0x40,0x20,0x1f},
+    {0x3f,0x40,0x38,0x40,0x3f}, {0x63,0x14,0x08,0x14,0x63},
+    {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43},
+    {0x3e,0x51,0x49,0x45,0x3e}, {0x00,0x42,0x7f,0x40,0x00},
+    {0x62,0x51,0x49,0x49,0x46}, {0x22,0x49,0x49,0x49,0x36},
+    {0x18,0x14,0x12,0x7f,0x10}, {0x2f,0x49,0x49,0x49,0x31},
+    {0x3e,0x49,0x49,0x49,0x32}, {0x01,0x71,0x09,0x05,0x03},
+    {0x36,0x49,0x49,0x49,0x36}, {0x26,0x49,0x49,0x49,0x3e},
+};
+
+static void input_method_popup_update(input_method_state_t *state);
+
+static const uint8_t *input_method_popup_glyph(unsigned char character,
+                                               uint8_t punctuation[5]) {
+    if (character >= 'a' && character <= 'z')
+        character -= (unsigned char)('a' - 'A');
+    if (character >= 'A' && character <= 'Z')
+        return g_input_method_font_5x7[character - 'A'];
+    if (character >= '0' && character <= '9')
+        return g_input_method_font_5x7[26U + character - '0'];
+    if (character == '-') {
+        for (uint32_t i = 0; i < 5U; ++i) punctuation[i] = 0x08;
+        return punctuation;
+    }
+    if (character == '.') {
+        punctuation[1] = punctuation[2] = 0x60;
+        return punctuation;
+    }
+    if (character == ':') {
+        punctuation[1] = punctuation[2] = 0x24;
+        return punctuation;
+    }
+    return NULL;
+}
+
+static void input_method_popup_rectangle_event(
+    void *data, struct zwp_input_popup_surface_v2 *popup,
+    int32_t x, int32_t y, int32_t width, int32_t height) {
+    (void)data;
+    (void)popup;
+    (void)x;
+    (void)y;
+    (void)width;
+    (void)height;
+}
+
+static const struct zwp_input_popup_surface_v2_listener
+    g_input_method_popup_listener = {
+        .text_input_rectangle = input_method_popup_rectangle_event,
+    };
+
+static void input_method_popup_buffer_release(void *data,
+                                              struct wl_buffer *proxy) {
+    input_method_popup_buffer_t *buffer = data;
+    if (!buffer || buffer->proxy != proxy) return;
+    buffer->busy = 0;
+    if (buffer->owner && buffer->owner->popup_dirty &&
+        buffer->owner->active && buffer->owner->popup_text[0])
+        input_method_popup_update(buffer->owner);
+}
+
+static const struct wl_buffer_listener g_input_method_popup_buffer_listener = {
+    .release = input_method_popup_buffer_release,
+};
+
+static int input_method_popup_buffer_create(input_method_state_t *state,
+                                             input_method_popup_buffer_t *buffer) {
+    if (!state || !state->shm || !buffer) return -1;
+    if (buffer->proxy && buffer->pixels) return 0;
+    const size_t bytes = (size_t)POPUP_WIDTH * POPUP_HEIGHT * sizeof(uint32_t);
+    int fd = memfd_create("os-input-method-popup", MFD_CLOEXEC);
+    if (fd < 0) return -1;
+    if (ftruncate(fd, (off_t)bytes) != 0) {
+        close(fd);
+        return -1;
+    }
+    void *pixels = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (pixels == MAP_FAILED) {
+        close(fd);
+        return -1;
+    }
+    struct wl_shm_pool *pool = wl_shm_create_pool(
+        state->shm, fd, (int32_t)bytes);
+    close(fd);
+    if (!pool) {
+        munmap(pixels, bytes);
+        return -1;
+    }
+    struct wl_buffer *proxy = wl_shm_pool_create_buffer(
+        pool, 0, POPUP_WIDTH, POPUP_HEIGHT,
+        (int32_t)(POPUP_WIDTH * sizeof(uint32_t)), WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    if (!proxy || wl_buffer_add_listener(
+            proxy, &g_input_method_popup_buffer_listener, buffer) != 0) {
+        if (proxy) wl_buffer_destroy(proxy);
+        munmap(pixels, bytes);
+        return -1;
+    }
+    buffer->owner = state;
+    buffer->proxy = proxy;
+    buffer->pixels = pixels;
+    buffer->bytes = bytes;
+    return 0;
+}
+
+static void input_method_popup_draw(input_method_popup_buffer_t *buffer,
+                                    const char *text) {
+    if (!buffer || !buffer->pixels || !text) return;
+    const uint32_t background = 0xff202938U;
+    const uint32_t border = 0xff63758cU;
+    const uint32_t foreground = 0xfff3f7fcU;
+    for (uint32_t y = 0; y < POPUP_HEIGHT; ++y) {
+        for (uint32_t x = 0; x < POPUP_WIDTH; ++x) {
+            int edge = x < 1U || y < 1U || x + 1U >= POPUP_WIDTH ||
+                       y + 1U >= POPUP_HEIGHT;
+            buffer->pixels[(size_t)y * POPUP_WIDTH + x] =
+                edge ? border : background;
+        }
+    }
+    uint32_t x = 8U;
+    const uint32_t y = 10U;
+    for (const unsigned char *cursor = (const unsigned char *)text;
+         *cursor && x + 5U < POPUP_WIDTH - 6U; ++cursor) {
+        if (*cursor == ' ') {
+            x += 6U;
+            continue;
+        }
+        uint8_t punctuation[5] = {0};
+        const uint8_t *glyph = input_method_popup_glyph(*cursor, punctuation);
+        if (glyph) {
+            for (uint32_t column = 0; column < 5U; ++column)
+                for (uint32_t row = 0; row < 7U; ++row)
+                    if (glyph[column] & (1U << row))
+                        buffer->pixels[(size_t)(y + row) * POPUP_WIDTH +
+                                       x + column] = foreground;
+        }
+        x += 6U;
+    }
+}
+
+static int input_method_popup_ensure(input_method_state_t *state) {
+    if (!state || !state->active || !state->input_method ||
+        !state->compositor || !state->shm)
+        return -1;
+    if (state->popup_surface && state->popup_role) return 0;
+    state->popup_surface = wl_compositor_create_surface(state->compositor);
+    if (!state->popup_surface) return -1;
+    state->popup_role = zwp_input_method_v2_get_input_popup_surface(
+        state->input_method, state->popup_surface);
+    if (!state->popup_role ||
+        zwp_input_popup_surface_v2_add_listener(
+            state->popup_role, &g_input_method_popup_listener, state) != 0) {
+        if (state->popup_role) {
+            zwp_input_popup_surface_v2_destroy(state->popup_role);
+            state->popup_role = NULL;
+        }
+        wl_surface_destroy(state->popup_surface);
+        state->popup_surface = NULL;
+        return -1;
+    }
+    return 0;
+}
+
+static void input_method_popup_update(input_method_state_t *state) {
+    if (!state || !state->active || !state->popup_text[0] ||
+        input_method_popup_ensure(state) != 0)
+        return;
+    input_method_popup_buffer_t *buffer = NULL;
+    for (uint32_t i = 0; i < POPUP_BUFFER_COUNT; ++i) {
+        if (!state->popup_buffers[i].busy) {
+            buffer = &state->popup_buffers[i];
+            break;
+        }
+    }
+    if (!buffer) {
+        state->popup_dirty = 1;
+        return;
+    }
+    if (input_method_popup_buffer_create(state, buffer) != 0) {
+        state->popup_dirty = 0;
+        return;
+    }
+    input_method_popup_draw(buffer, state->popup_text);
+    buffer->busy = 1;
+    state->popup_dirty = 0;
+    wl_surface_attach(state->popup_surface, buffer->proxy, 0, 0);
+    wl_surface_damage(state->popup_surface, 0, 0, POPUP_WIDTH, POPUP_HEIGHT);
+    wl_surface_commit(state->popup_surface);
+    state->popup_mapped = 1;
+}
+
+static void input_method_popup_show(input_method_state_t *state,
+                                    const char *text) {
+    if (!state || !text) return;
+    size_t length = strnlen(text, sizeof(state->popup_text));
+    if (length >= sizeof(state->popup_text))
+        length = sizeof(state->popup_text) - 1U;
+    memcpy(state->popup_text, text, length);
+    state->popup_text[length] = '\0';
+    state->popup_dirty = 1;
+    input_method_popup_update(state);
+}
+
+static void input_method_popup_hide(input_method_state_t *state) {
+    if (!state) return;
+    state->popup_text[0] = '\0';
+    state->popup_dirty = 0;
+    if (state->popup_surface && state->popup_mapped) {
+        wl_surface_attach(state->popup_surface, NULL, 0, 0);
+        wl_surface_commit(state->popup_surface);
+        state->popup_mapped = 0;
+    }
+}
+
+static void input_method_popup_cleanup(input_method_state_t *state) {
+    if (!state) return;
+    if (state->popup_role) {
+        zwp_input_popup_surface_v2_destroy(state->popup_role);
+        state->popup_role = NULL;
+    }
+    if (state->popup_surface) {
+        wl_surface_destroy(state->popup_surface);
+        state->popup_surface = NULL;
+    }
+    for (uint32_t i = 0; i < POPUP_BUFFER_COUNT; ++i) {
+        input_method_popup_buffer_t *buffer = &state->popup_buffers[i];
+        if (buffer->proxy) wl_buffer_destroy(buffer->proxy);
+        if (buffer->pixels) munmap(buffer->pixels, buffer->bytes);
+        memset(buffer, 0, sizeof(*buffer));
+    }
+}
+
+static void input_method_send_commit(input_method_state_t *state,
+                                     const char *text) {
+    if (!state || !state->active || !state->input_method) return;
+    input_method_popup_hide(state);
+    zwp_input_method_v2_set_preedit_string(state->input_method, "", 0, 0);
+    zwp_input_method_v2_commit_string(state->input_method, text);
+    zwp_input_method_v2_commit(state->input_method, state->done_serial);
+}
+
+static void input_method_send_delete(input_method_state_t *state,
+                                     uint32_t before, uint32_t after) {
+    if (!state || !state->active || !state->input_method ||
+        (!before && !after))
+        return;
+    input_method_popup_hide(state);
+    zwp_input_method_v2_delete_surrounding_text(state->input_method,
+                                                 before, after);
+    zwp_input_method_v2_set_preedit_string(state->input_method, "", 0, 0);
+    zwp_input_method_v2_commit(state->input_method, state->done_serial);
+}
+
+static void input_method_send_preedit(input_method_state_t *state,
+                                      const char *text,
+                                      int32_t cursor_begin,
+                                      int32_t cursor_end) {
+    if (!state || !state->active || !state->input_method) return;
+    zwp_input_method_v2_set_preedit_string(state->input_method, text,
+                                            cursor_begin, cursor_end);
+    zwp_input_method_v2_commit(state->input_method, state->done_serial);
+    if (!text || !text[0]) {
+        input_method_popup_hide(state);
+    } else if (state->compose_stage == 1U) {
+        input_method_popup_show(state, "COMPOSE");
+    } else if (state->compose_stage == 2U) {
+        char label[24] = "COMPOSE ";
+        char character = state->compose_first;
+        if (character >= 'a' && character <= 'z')
+            character -= (char)('a' - 'A');
+        label[8] = character;
+        label[9] = '\0';
+        input_method_popup_show(state, label);
+    }
+}
+
+static void input_method_cancel_compose(input_method_state_t *state,
+                                        int notify) {
+    int pending = state && state->compose_stage;
+    if (!state) return;
+    state->compose_stage = 0;
+    state->compose_first = '\0';
+    if (pending && notify)
+        input_method_send_preedit(state, "", 0, 0);
+}
+
+static int input_method_is_shifted(const input_method_state_t *state) {
+    int shift = ((state->modifiers_depressed | state->modifiers_latched) & 1U)
+        != 0;
+    int caps = (state->modifiers_locked & 2U) != 0;
+    return shift ^ caps;
+}
+
+static char input_method_ascii_key(const input_method_state_t *state,
+                                   uint32_t key) {
+    const int shifted = input_method_is_shifted(state);
+    char base = 0;
+    char shifted_value = 0;
+    int letter = 0;
+    if (key >= 2U && key <= 11U) {
+        static const char digits[] = "1234567890";
+        static const char symbols[] = "!@#$%^&*()";
+        base = digits[key - 2U];
+        shifted_value = symbols[key - 2U];
+    } else if (key == 57U) {
+        base = ' ';
+    } else if (!state->dvorak) {
+        switch (key) {
+        case 12: base = '-'; shifted_value = '_'; break;
+        case 13: base = '='; shifted_value = '+'; break;
+        case 16: base = 'q'; letter = 1; break;
+        case 17: base = 'w'; letter = 1; break;
+        case 18: base = 'e'; letter = 1; break;
+        case 19: base = 'r'; letter = 1; break;
+        case 20: base = 't'; letter = 1; break;
+        case 21: base = 'y'; letter = 1; break;
+        case 22: base = 'u'; letter = 1; break;
+        case 23: base = 'i'; letter = 1; break;
+        case 24: base = 'o'; letter = 1; break;
+        case 25: base = 'p'; letter = 1; break;
+        case 26: base = '['; shifted_value = '{'; break;
+        case 27: base = ']'; shifted_value = '}'; break;
+        case 30: base = 'a'; letter = 1; break;
+        case 31: base = 's'; letter = 1; break;
+        case 32: base = 'd'; letter = 1; break;
+        case 33: base = 'f'; letter = 1; break;
+        case 34: base = 'g'; letter = 1; break;
+        case 35: base = 'h'; letter = 1; break;
+        case 36: base = 'j'; letter = 1; break;
+        case 37: base = 'k'; letter = 1; break;
+        case 38: base = 'l'; letter = 1; break;
+        case 39: base = ';'; shifted_value = ':'; break;
+        case 40: base = '\''; shifted_value = '"'; break;
+        case 41: base = '`'; shifted_value = '~'; break;
+        case 43: base = '\\'; shifted_value = '|'; break;
+        case 44: base = 'z'; letter = 1; break;
+        case 45: base = 'x'; letter = 1; break;
+        case 46: base = 'c'; letter = 1; break;
+        case 47: base = 'v'; letter = 1; break;
+        case 48: base = 'b'; letter = 1; break;
+        case 49: base = 'n'; letter = 1; break;
+        case 50: base = 'm'; letter = 1; break;
+        case 51: base = ','; shifted_value = '<'; break;
+        case 52: base = '.'; shifted_value = '>'; break;
+        case 53: base = '/'; shifted_value = '?'; break;
+        default: break;
+        }
+    } else {
+        switch (key) {
+        case 12: base = '['; shifted_value = '{'; break;
+        case 13: base = ']'; shifted_value = '}'; break;
+        case 16: base = '\''; shifted_value = '"'; break;
+        case 17: base = ','; shifted_value = '<'; break;
+        case 18: base = '.'; shifted_value = '>'; break;
+        case 19: base = 'p'; letter = 1; break;
+        case 20: base = 'y'; letter = 1; break;
+        case 21: base = 'f'; letter = 1; break;
+        case 22: base = 'g'; letter = 1; break;
+        case 23: base = 'c'; letter = 1; break;
+        case 24: base = 'r'; letter = 1; break;
+        case 25: base = 'l'; letter = 1; break;
+        case 26: base = '/'; shifted_value = '?'; break;
+        case 27: base = '='; shifted_value = '+'; break;
+        case 30: base = 'a'; letter = 1; break;
+        case 31: base = 'o'; letter = 1; break;
+        case 32: base = 'e'; letter = 1; break;
+        case 33: base = 'u'; letter = 1; break;
+        case 34: base = 'i'; letter = 1; break;
+        case 35: base = 'd'; letter = 1; break;
+        case 36: base = 'h'; letter = 1; break;
+        case 37: base = 't'; letter = 1; break;
+        case 38: base = 'n'; letter = 1; break;
+        case 39: base = 's'; letter = 1; break;
+        case 40: base = '-'; shifted_value = '_'; break;
+        case 41: base = '`'; shifted_value = '~'; break;
+        case 43: base = '\\'; shifted_value = '|'; break;
+        case 44: base = ';'; shifted_value = ':'; break;
+        case 45: base = 'q'; letter = 1; break;
+        case 46: base = 'j'; letter = 1; break;
+        case 47: base = 'k'; letter = 1; break;
+        case 48: base = 'x'; letter = 1; break;
+        case 49: base = 'b'; letter = 1; break;
+        case 50: base = 'm'; letter = 1; break;
+        case 51: base = 'w'; letter = 1; break;
+        case 52: base = 'v'; letter = 1; break;
+        case 53: base = 'z'; letter = 1; break;
+        default: break;
+        }
+    }
+    if (letter) return shifted ? (char)(base - 'a' + 'A') : base;
+    return shifted && shifted_value ? shifted_value : base;
+}
+
+static void input_method_backspace(input_method_state_t *state) {
+    uint32_t before = 0;
+    uint32_t after = 0;
+    if (state->surrounding_valid &&
+        state->surrounding_cursor <= state->surrounding_length &&
+        state->surrounding_anchor <= state->surrounding_length) {
+        if (state->surrounding_anchor < state->surrounding_cursor) {
+            before = state->surrounding_cursor - state->surrounding_anchor;
+        } else if (state->surrounding_anchor > state->surrounding_cursor) {
+            after = state->surrounding_anchor - state->surrounding_cursor;
+        } else if (state->surrounding_cursor) {
+            before = state->preceding_character_bytes
+                ? state->preceding_character_bytes : 1U;
+        }
+    } else {
+        before = 1;
+    }
+    input_method_send_delete(state, before, after);
+}
+
+static void input_method_grab_keymap(
+    void *data, struct zwp_input_method_keyboard_grab_v2 *grab,
+    uint32_t format, int32_t fd, uint32_t size) {
+    (void)grab;
+    input_method_state_t *state = data;
+    state->dvorak = 0;
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && fd >= 0 &&
+        size < KEYMAP_CAPACITY) {
+        char keymap[KEYMAP_CAPACITY];
+        size_t used = 0;
+        while (used < size) {
+            ssize_t amount = read(fd, keymap + used, size - used);
+            if (amount > 0) {
+                used += (size_t)amount;
+            } else if (amount < 0 && errno == EINTR) {
+                continue;
+            } else {
+                break;
+            }
+        }
+        if (used < sizeof(keymap)) keymap[used] = '\0';
+        state->dvorak = used && strstr(keymap, "Dvorak") != NULL;
+    }
+    if (fd >= 0) close(fd);
+}
+
+static void input_method_grab_key(
+    void *data, struct zwp_input_method_keyboard_grab_v2 *grab,
+    uint32_t serial, uint32_t time, uint32_t key, uint32_t key_state) {
+    (void)grab;
+    (void)serial;
+    (void)time;
+    input_method_state_t *state = data;
+    if (!state->active || key_state != WL_KEYBOARD_KEY_STATE_PRESSED)
+        return;
+    /* System-wide shortcuts are handled by the compositor before this grab.
+     * Keep modified key chords out of text insertion. */
+    if ((state->modifiers_depressed | state->modifiers_latched |
+         state->modifiers_locked) & (4U | 8U | 64U)) {
+        input_method_cancel_compose(state, 1);
+        return;
+    }
+    if (key == 127U) {
+        puts("Wayland input method Compose key received");
+        fflush(stdout);
+        state->compose_stage = 1U;
+        state->compose_first = '\0';
+        input_method_send_preedit(state, "Compose", 7, 7);
+        return;
+    }
+    if (state->compose_stage) {
+        if (key == 1U || key == 14U) {
+            input_method_cancel_compose(state, 1);
+            return;
+        }
+        char typed = input_method_ascii_key(state, key);
+        if (!typed) {
+            input_method_cancel_compose(state, 1);
+            return;
+        }
+        if (state->compose_stage == 1U) {
+            state->compose_stage = 2U;
+            state->compose_first = typed;
+            char preedit[2] = { typed, '\0' };
+            input_method_send_preedit(state, preedit, 1, 1);
+            return;
+        }
+        char fallback[3] = { state->compose_first, typed, '\0' };
+        const char *composed = os_wayland_compose_lookup(
+            state->compose_first, typed);
+        state->compose_stage = 0;
+        state->compose_first = '\0';
+        input_method_popup_hide(state);
+        zwp_input_method_v2_commit_string(state->input_method,
+            composed ? composed : fallback);
+        zwp_input_method_v2_set_preedit_string(state->input_method, "", 0, 0);
+        zwp_input_method_v2_commit(state->input_method, state->done_serial);
+        return;
+    }
+    if (key == 14U) {
+        input_method_backspace(state);
+    } else if (key == 15U) {
+        input_method_send_commit(state, "\t");
+    } else if (key == 28U || key == 96U) {
+        if ((state->content_hint & 0x200U) || state->content_purpose == 13U)
+            input_method_send_commit(state, "\n");
+    } else {
+        char text[2] = { input_method_ascii_key(state, key), '\0' };
+        if (text[0]) input_method_send_commit(state, text);
+    }
+}
+
+static void input_method_grab_modifiers(
+    void *data, struct zwp_input_method_keyboard_grab_v2 *grab,
+    uint32_t serial, uint32_t depressed, uint32_t latched,
+    uint32_t locked, uint32_t group) {
+    (void)grab;
+    (void)serial;
+    (void)group;
+    input_method_state_t *state = data;
+    state->modifiers_depressed = depressed;
+    state->modifiers_latched = latched;
+    state->modifiers_locked = locked;
+}
+
+static void input_method_grab_repeat_info(
+    void *data, struct zwp_input_method_keyboard_grab_v2 *grab,
+    int32_t rate, int32_t delay) {
+    (void)data;
+    (void)grab;
+    (void)rate;
+    (void)delay;
+}
+
+static const struct zwp_input_method_keyboard_grab_v2_listener
+    g_keyboard_grab_listener = {
+        .keymap = input_method_grab_keymap,
+        .key = input_method_grab_key,
+        .modifiers = input_method_grab_modifiers,
+        .repeat_info = input_method_grab_repeat_info,
+    };
+
+static void input_method_activate_event(
+    void *data, struct zwp_input_method_v2 *input_method) {
+    input_method_state_t *state = data;
+    state->active = 1;
+    state->surrounding_valid = 0;
+    state->compose_stage = 0;
+    puts("Wayland input method service activated");
+    fflush(stdout);
+    if (state->keyboard_grab)
+        zwp_input_method_keyboard_grab_v2_destroy(state->keyboard_grab);
+    state->keyboard_grab =
+        zwp_input_method_v2_grab_keyboard(input_method);
+    if (state->keyboard_grab &&
+        zwp_input_method_keyboard_grab_v2_add_listener(
+            state->keyboard_grab, &g_keyboard_grab_listener, state) != 0) {
+        zwp_input_method_keyboard_grab_v2_destroy(state->keyboard_grab);
+        state->keyboard_grab = NULL;
+    }
+}
+
+static void input_method_deactivate_event(
+    void *data, struct zwp_input_method_v2 *input_method) {
+    (void)input_method;
+    input_method_state_t *state = data;
+    input_method_popup_hide(state);
+    state->active = 0;
+    state->surrounding_valid = 0;
+    state->compose_stage = 0;
+    if (state->keyboard_grab) {
+        /* The compositor destroys the server-side grab after deactivate. */
+        zwp_input_method_keyboard_grab_v2_destroy(state->keyboard_grab);
+        state->keyboard_grab = NULL;
+    }
+}
+
+static void input_method_surrounding_text_event(
+    void *data, struct zwp_input_method_v2 *input_method, const char *text,
+    uint32_t cursor, uint32_t anchor) {
+    (void)input_method;
+    input_method_state_t *state = data;
+    size_t length = text ? strnlen(text, SURROUNDING_TEXT_CAPACITY) : 0;
+    state->surrounding_valid = text &&
+        length < SURROUNDING_TEXT_CAPACITY && cursor <= length &&
+        anchor <= length;
+    if (!state->surrounding_valid) {
+        state->surrounding_length = 0;
+        state->surrounding_cursor = 0;
+        state->surrounding_anchor = 0;
+        state->preceding_character_bytes = 0;
+        return;
+    }
+    state->surrounding_length = (uint32_t)length;
+    state->surrounding_cursor = cursor;
+    state->surrounding_anchor = anchor;
+    state->preceding_character_bytes = 0;
+    if (cursor) {
+        size_t start = cursor - 1U;
+        while (start && (((uint8_t)text[start] & 0xc0U) == 0x80U))
+            --start;
+        state->preceding_character_bytes = cursor - (uint32_t)start;
+    }
+}
+
+static void input_method_content_type_event(
+    void *data, struct zwp_input_method_v2 *input_method,
+    uint32_t hint, uint32_t purpose) {
+    (void)input_method;
+    input_method_state_t *state = data;
+    state->content_hint = hint;
+    state->content_purpose = purpose;
+}
+
+static void input_method_text_change_cause_event(
+    void *data, struct zwp_input_method_v2 *input_method, uint32_t cause) {
+    (void)input_method;
+    if (cause == 1U) input_method_cancel_compose(data, 1);
+}
+
+static void input_method_done_event(
+    void *data, struct zwp_input_method_v2 *input_method) {
+    (void)input_method;
+    input_method_state_t *state = data;
+    ++state->done_serial;
+}
+
+static void input_method_unavailable_event(
+    void *data, struct zwp_input_method_v2 *input_method) {
+    input_method_state_t *state = data;
+    state->active = 0;
+    if (state->keyboard_grab) {
+        zwp_input_method_keyboard_grab_v2_destroy(state->keyboard_grab);
+        state->keyboard_grab = NULL;
+    }
+    zwp_input_method_v2_destroy(input_method);
+    state->input_method = NULL;
+}
+
+static const struct zwp_input_method_v2_listener g_input_method_listener = {
+    .activate = input_method_activate_event,
+    .deactivate = input_method_deactivate_event,
+    .surrounding_text = input_method_surrounding_text_event,
+    .text_change_cause = input_method_text_change_cause_event,
+    .content_type = input_method_content_type_event,
+    .done = input_method_done_event,
+    .unavailable = input_method_unavailable_event,
+};
+
+static void input_method_registry_global(void *data,
+                                        struct wl_registry *registry,
+                                        uint32_t name, const char *interface,
+                                        uint32_t version) {
+    input_method_state_t *state = data;
+    if (!strcmp(interface, wl_seat_interface.name) && !state->seat) {
+        uint32_t bind_version = version < 1U ? version : 1U;
+        state->seat = wl_registry_bind(registry, name, &wl_seat_interface,
+                                       bind_version);
+    } else if (!strcmp(interface, wl_compositor_interface.name) &&
+               !state->compositor) {
+        uint32_t bind_version = version < 1U ? version : 1U;
+        state->compositor = wl_registry_bind(
+            registry, name, &wl_compositor_interface, bind_version);
+    } else if (!strcmp(interface, wl_shm_interface.name) && !state->shm) {
+        uint32_t bind_version = version < 1U ? version : 1U;
+        state->shm = wl_registry_bind(registry, name, &wl_shm_interface,
+                                      bind_version);
+    } else if (!strcmp(interface,
+                       zwp_input_method_manager_v2_interface.name) &&
+               !state->manager) {
+        uint32_t bind_version = version < 1U ? version : 1U;
+        state->manager = wl_registry_bind(
+            registry, name, &zwp_input_method_manager_v2_interface,
+            bind_version);
+    }
+}
+
+static void input_method_registry_global_remove(
+    void *data, struct wl_registry *registry, uint32_t name) {
+    (void)data;
+    (void)registry;
+    (void)name;
+}
+
+static const struct wl_registry_listener g_registry_listener = {
+    .global = input_method_registry_global,
+    .global_remove = input_method_registry_global_remove,
+};
+
+static void input_method_pause(void) {
+    struct timespec pause = { .tv_sec = 0, .tv_nsec = 250000000L };
+    while (nanosleep(&pause, &pause) != 0 && errno == EINTR) { }
+}
+
+static void input_method_run_connection(void) {
+    input_method_state_t state = {0};
+    state.display = wl_display_connect(OS_WAYLAND_SOCKET);
+    if (!state.display) return;
+    state.registry = wl_display_get_registry(state.display);
+    if (!state.registry ||
+        wl_registry_add_listener(state.registry, &g_registry_listener,
+                                 &state) != 0 ||
+        wl_display_roundtrip(state.display) < 0 ||
+        !state.seat || !state.manager) {
+        goto cleanup;
+    }
+
+    state.input_method = zwp_input_method_manager_v2_get_input_method(
+        state.manager, state.seat);
+    if (!state.input_method ||
+        zwp_input_method_v2_add_listener(state.input_method,
+            &g_input_method_listener, &state) != 0 ||
+        wl_display_roundtrip(state.display) < 0)
+        goto cleanup;
+
+    while (wl_display_dispatch(state.display) >= 0) { }
+
+cleanup:
+    input_method_popup_cleanup(&state);
+    if (state.keyboard_grab)
+        zwp_input_method_keyboard_grab_v2_destroy(state.keyboard_grab);
+    if (state.input_method)
+        zwp_input_method_v2_destroy(state.input_method);
+    if (state.manager) zwp_input_method_manager_v2_destroy(state.manager);
+    if (state.seat) wl_seat_destroy(state.seat);
+    if (state.shm) wl_shm_destroy(state.shm);
+    if (state.compositor) wl_compositor_destroy(state.compositor);
+    if (state.registry) wl_registry_destroy(state.registry);
+    wl_display_disconnect(state.display);
+}
+
+int main(void) {
+    for (;;) {
+        input_method_run_connection();
+        input_method_pause();
+    }
+}

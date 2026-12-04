@@ -1,0 +1,17 @@
+# Local build output and intermediate verification artifacts
+/build/
+
+# Clang static-analysis output generated during local checks
+/*.plist
+
+# Editor and OS noise
+.DS_Store
+Thumbs.db
+Desktop.ini
+*.swp
+*.swo
+
+# Local secrets and machine-specific environment
+.env
+.env.*
+!.env.example

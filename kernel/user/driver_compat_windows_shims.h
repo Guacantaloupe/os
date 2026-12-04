@@ -1,0 +1,460 @@
+#ifndef OS_USER_DRIVER_COMPAT_WINDOWS_SHIMS_H
+#define OS_USER_DRIVER_COMPAT_WINDOWS_SHIMS_H
+
+#include <stdint.h>
+
+#include "driver_compat_windows_pe.h"
+
+#define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 24U
+#define DRIVER_COMPAT_WINDOWS_MAJOR_CREATE 0U
+#define DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE 2U
+#define DRIVER_COMPAT_WINDOWS_MAJOR_DEVICE_CONTROL 14U
+#define DRIVER_COMPAT_WINDOWS_MAJOR_CLEANUP 18U
+#define DRIVER_COMPAT_WINDOWS_MAJOR_PNP 27U
+#define DRIVER_COMPAT_WINDOWS_PNP_MINOR_START_DEVICE 0U
+#define DRIVER_COMPAT_WINDOWS_PNP_MINOR_REMOVE_DEVICE 2U
+#define DRIVER_COMPAT_WINDOWS_DO_DEVICE_INITIALIZING 0x00000080U
+#define DRIVER_COMPAT_WINDOWS_PROFILE_MINIMAL_RTL 0x4F535F4E545F3031ULL
+#define DRIVER_COMPAT_WINDOWS_PROFILE_NT_POOL_V1 0x4F535F4E545F3032ULL
+#define DRIVER_COMPAT_WINDOWS_PROFILE_NT_BASE_V1 0x4F535F4E545F3033ULL
+#define DRIVER_COMPAT_WINDOWS_PROFILE_NT_IO_DEVICE_10_0_26100_9974_V2 \
+    0x4F535F4E545F3131ULL
+#define DRIVER_COMPAT_WINDOWS_NT_IO_DEVICE_MAJOR 10U
+#define DRIVER_COMPAT_WINDOWS_NT_IO_DEVICE_MINOR 0U
+#define DRIVER_COMPAT_WINDOWS_NT_IO_DEVICE_BUILD 26100U
+#define DRIVER_COMPAT_WINDOWS_NT_IO_DEVICE_REVISION 9974U
+#define DRIVER_COMPAT_WINDOWS_SHIM_EXPORT_MAX 256U
+#define DRIVER_COMPAT_WINDOWS_SHIM_MODULE_MAX 8U
+#define DRIVER_COMPAT_WINDOWS_MMIO_MAPPING_MAX 8U
+#define DRIVER_COMPAT_WINDOWS_SPINLOCK_DEPTH_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_IRQL_DEPTH_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_DPC_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL 2U
+#define DRIVER_COMPAT_WINDOWS_HIGH_LEVEL 15U
+#define DRIVER_COMPAT_WINDOWS_MMIO_PAGE_SIZE 4096ULL
+#define DRIVER_COMPAT_WINDOWS_MMIO_HOST_BASE 0x500000000ULL
+#define DRIVER_COMPAT_WINDOWS_MMIO_GUEST_BASE 0xFFFF800000000000ULL
+#define DRIVER_COMPAT_WINDOWS_MMIO_SLOT_STRIDE (4096ULL * 4096ULL)
+#define DRIVER_COMPAT_WINDOWS_DMA_MAX_PAGES 512U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_REQUEST_MAX_BYTES (1U * 1024U * 1024U)
+#define DRIVER_COMPAT_WINDOWS_STORPORT_POOL_MAX 64U
+#define DRIVER_COMPAT_WINDOWS_DMA_HOST_BASE 0x600000000ULL
+#define DRIVER_COMPAT_WINDOWS_DMA_GUEST_BASE 0xFFFF700000000000ULL
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 13U
+#define DRIVER_COMPAT_WINDOWS_SHIM_CALL_CONTEXT_MAGIC \
+    0x4F5357494E43414CULL
+
+typedef enum {
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_INIT_UNICODE_STRING = 0x57494E01U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_INIT_UNICODE_STRING_EX = 0x57494E02U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_COPY_UNICODE_STRING = 0x57494E03U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_APPEND_UNICODE_STRING = 0x57494E04U,
+    DRIVER_COMPAT_WINDOWS_SHIM_EX_ALLOCATE_POOL2 = 0x57494E05U,
+    DRIVER_COMPAT_WINDOWS_SHIM_EX_ALLOCATE_POOL_WITH_TAG = 0x57494E06U,
+    DRIVER_COMPAT_WINDOWS_SHIM_EX_FREE_POOL_WITH_TAG = 0x57494E07U,
+    DRIVER_COMPAT_WINDOWS_SHIM_EX_FREE_POOL = 0x57494E08U,
+    DRIVER_COMPAT_WINDOWS_SHIM_EX_ALLOCATE_POOL = 0x57494E09U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_COMPARE_MEMORY = 0x57494E0AU,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_CREATE_DEVICE = 0x57494E0BU,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_DELETE_DEVICE = 0x57494E0CU,
+    DRIVER_COMPAT_WINDOWS_SHIM_IOF_COMPLETE_REQUEST = 0x57494E0DU,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_COPY_MEMORY = 0x57494E0EU,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_MOVE_MEMORY = 0x57494E0FU,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_FILL_MEMORY = 0x57494E10U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_ZERO_MEMORY = 0x57494E11U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_GET_VERSION = 0x57494E12U,
+    DRIVER_COMPAT_WINDOWS_SHIM_MM_MAP_IO_SPACE = 0x57494E13U,
+    DRIVER_COMPAT_WINDOWS_SHIM_MM_UNMAP_IO_SPACE = 0x57494E14U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_INITIALIZE_SPIN_LOCK = 0x57494E15U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_ACQUIRE_SPIN_LOCK = 0x57494E16U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_RELEASE_SPIN_LOCK = 0x57494E17U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_ACQUIRE_SPIN_LOCK_AT_DPC_LEVEL =
+        0x57494E18U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_RELEASE_SPIN_LOCK_FROM_DPC_LEVEL =
+        0x57494E19U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_ACQUIRE_SPIN_LOCK_RAISE_TO_DPC =
+        0x57494E1AU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_TRY_TO_ACQUIRE_SPIN_LOCK_AT_DPC_LEVEL =
+        0x57494E1BU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_RAISE_IRQL = 0x57494E1CU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_LOWER_IRQL = 0x57494E1DU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_RAISE_IRQL_TO_DPC_LEVEL = 0x57494E1EU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_GET_CURRENT_IRQL = 0x57494E1FU,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK =
+        0x57494E20U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_DETACH_DEVICE = 0x57494E21U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_CALL_DRIVER = 0x57494E22U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IOF_CALL_DRIVER = 0x57494E23U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_GET_BUS_DATA = 0x57494E24U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_GET_DEVICE_BASE = 0x57494E25U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_FREE_DEVICE_BASE = 0x57494E26U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_STALL_EXECUTION = 0x57494E27U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_INITIALIZE = 0x57494E28U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_GET_UNCACHED_EXTENSION =
+        0x57494E29U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_GET_PHYSICAL_ADDRESS =
+        0x57494E2AU,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_ALLOCATE_REGISTRY_BUFFER =
+        0x57494E2BU,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_FREE_REGISTRY_BUFFER =
+        0x57494E2CU,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_REGISTRY_READ = 0x57494E2DU,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_EXTENDED_FUNCTION = 0x57494E2EU,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_RECORD_FEATURE_USAGE = 0x57494E2FU,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_UNREGISTER_FEATURE_CONFIG_NOTIFICATION =
+        0x57494E30U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_UNREGISTER_FEATURE_USAGE_PROVIDER =
+        0x57494E31U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_QUERY_FEATURE_CONFIG_CHANGE_STAMP =
+        0x57494E32U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_ARM_FEATURE_USAGE_FLUSH = 0x57494E33U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_QUERY_FEATURE_CONFIGURATION =
+        0x57494E34U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_REGISTER_FEATURE_CONFIG_NOTIFICATION =
+        0x57494E35U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_REGISTER_FEATURE_USAGE_PROVIDER =
+        0x57494E36U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_NOTIFY_FEATURE_USAGE = 0x57494E37U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_NOTIFICATION = 0x57494E38U,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_QUERY_SYSTEM_TIME = 0x57494E39U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_QUERY_SYSTEM_TIME = 0x57494E3AU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_QUERY_TICK_COUNT = 0x57494E3BU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_QUERY_TIME_INCREMENT = 0x57494E3CU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_QUERY_INTERRUPT_TIME = 0x57494E3DU,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_DEVICE_BUSY = 0x57494E3EU,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_SET_DEVICE_QUEUE_DEPTH = 0x57494E3FU,
+    DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_GET_SCATTER_GATHER_LIST =
+        0x57494E40U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_INITIALIZE_DPC = 0x57494E41U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_INSERT_QUEUE_DPC = 0x57494E42U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_REMOVE_QUEUE_DPC = 0x57494E43U,
+} driver_compat_windows_builtin_shim_id_t;
+
+typedef int (*driver_compat_windows_shim_handler_t)(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context);
+
+typedef struct {
+    const char *name;
+    uint32_t name_length;
+    uint32_t shim_id;
+    driver_compat_windows_shim_handler_t handler;
+} driver_compat_windows_shim_export_t;
+
+/* Additional import modules are trusted runner code, never package data. */
+typedef struct {
+    const char *name;
+    uint32_t name_length;
+    const driver_compat_windows_shim_export_t *exports;
+    uint32_t export_count;
+} driver_compat_windows_shim_module_profile_t;
+
+/* Profiles and handlers are compiled into the trusted runner. Package data
+ * may select a registered profile, but cannot provide host code or exports. */
+typedef struct {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint64_t profile_id;
+    const driver_compat_windows_shim_export_t *exports;
+    uint32_t export_count;
+    uint32_t nt_major_version;
+    uint32_t nt_minor_version;
+    uint32_t nt_build_number;
+    uint32_t nt_update_revision;
+    const driver_compat_windows_shim_module_profile_t *modules;
+    uint32_t module_count;
+} driver_compat_windows_shim_profile_t;
+
+#define DRIVER_COMPAT_WINDOWS_IO_CONTEXT_MAGIC 0x4F534E5449525031ULL
+
+typedef struct {
+    uint64_t magic;
+    uint64_t irp_address;
+    uint64_t device_object;
+    uint64_t system_buffer;
+    uint64_t information_limit;
+    uint32_t major_function;
+    uint32_t minor_function;
+    uint32_t active;
+    uint32_t completed;
+    uint32_t completion_unsupported;
+    int32_t io_status;
+    uint64_t information;
+    uint64_t raw_resource_list;
+    uint64_t translated_resource_list;
+    uint32_t lower_call_count;
+    uint32_t reserved;
+} driver_compat_windows_io_context_t;
+
+typedef struct {
+    uint64_t requested_physical;
+    uint64_t requested_size;
+    uint64_t guest_pointer;
+    uint32_t mapped_pages;
+    uint32_t reference_count;
+    uint32_t active;
+    uint32_t reserved;
+} driver_compat_windows_mmio_mapping_t;
+
+typedef struct {
+    uint64_t guest_lock_address;
+    uint8_t old_irql;
+    uint8_t acquire_kind;
+    uint8_t reserved[6];
+} driver_compat_windows_spinlock_frame_t;
+
+/* Trusted copy of the supported x64 HW_INITIALIZATION_DATA prefix. Callback
+ * entries are invoked only through the module's verified DBT state machine. */
+typedef struct {
+    uint64_t hw_initialize;
+    uint64_t hw_start_io;
+    uint64_t hw_interrupt;
+    uint64_t hw_find_adapter;
+    uint64_t hw_reset_bus;
+    uint64_t hw_dma_started;
+    uint64_t hw_adapter_state;
+    uint64_t hw_adapter_control;
+    uint64_t miniport_context;
+    uint32_t device_extension_size;
+    uint32_t specific_lu_extension_size;
+    uint32_t srb_extension_size;
+    uint32_t number_of_access_ranges;
+    uint32_t adapter_interface_type;
+    uint32_t registered;
+    uint8_t map_buffers;
+    uint8_t need_physical_addresses;
+    uint8_t tagged_queuing;
+    uint8_t auto_request_sense;
+    uint8_t multiple_request_per_lu;
+    uint8_t receive_event;
+    uint8_t reserved_flags[2];
+} driver_compat_windows_storport_registration_t;
+
+/* One Storport uncached common buffer, backed by a MemoryObject shared only
+ * with this runner and mapped into this device's IOMMU domain. */
+typedef struct {
+    uint64_t guest_base;
+    uint64_t host_base;
+    uint64_t iova;
+    uint64_t requested_size;
+    uint64_t pages;
+    uint64_t object_cap;
+    uint32_t active;
+    uint32_t cpu_mapped;
+    uint32_t dma_mapped;
+    uint32_t region_installed;
+} driver_compat_windows_dma_allocation_t;
+
+/* Guest KDPC storage is opaque. Trusted runner metadata owns callback identity,
+ * queue state, and arguments; the device or guest cannot rewrite this state. */
+typedef struct {
+    uint64_t guest_address;
+    uint64_t deferred_routine;
+    uint64_t deferred_context;
+    uint64_t system_argument1;
+    uint64_t system_argument2;
+    uint64_t queue_order;
+    uint32_t initialized;
+    uint32_t pending;
+    uint32_t running;
+    uint32_t reserved;
+} driver_compat_windows_dpc_entry_t;
+
+/* Trusted per-runner BAR lease metadata; it never resides in guest memory. */
+typedef struct {
+    uint32_t abi_version;
+    uint32_t device_cap_handle;
+    uint32_t mmio_cap_handle;
+    uint32_t bar_index;
+    uint32_t bar_offset_pages;
+    uint32_t mmio_pages;
+    uint32_t active_mapping_count;
+    /* 0=not started, 1=started, 2=start transition, 3=remove transition,
+     * 4=removed. Values 2-4 are trusted runner/module states. */
+    uint32_t pnp_started;
+    uint8_t current_irql;
+    uint8_t spinlock_depth;
+    uint8_t irql_depth;
+    uint8_t reserved_state;
+    uint32_t reserved;
+    uint64_t physical_base;
+    uint64_t driver_object;
+    uint64_t bus_driver_object;
+    uint64_t physical_device_object;
+    uint64_t lower_device_object;
+    uint64_t attached_device_object;
+    driver_compat_windows_storport_registration_t storport;
+    driver_compat_windows_mmio_mapping_t
+        mappings[DRIVER_COMPAT_WINDOWS_MMIO_MAPPING_MAX];
+    driver_compat_windows_spinlock_frame_t
+        spinlock_stack[DRIVER_COMPAT_WINDOWS_SPINLOCK_DEPTH_MAX];
+    uint8_t irql_stack[DRIVER_COMPAT_WINDOWS_IRQL_DEPTH_MAX];
+    uint32_t dma_broker_cap_handle;
+    uint32_t dma_page_quota;
+    uint32_t dma_address_bits;
+    uint32_t dma_active_pages;
+    uint32_t storport_find_adapter_active;
+    uint32_t reserved_dma;
+    /* Trusted guest address retained only after SP_RETURN_FOUND, so later
+     * Storport callbacks can be bound to the same per-adapter extension. */
+    uint64_t storport_adapter_extension;
+    uint64_t storport_find_adapter_device_extension;
+    uint64_t storport_find_adapter_config_information;
+    /* One serialized SRB is published only while the trusted runner invokes
+     * HwStartIo. RequestComplete must name this exact guest SRB. */
+    uint64_t storport_active_srb;
+    uint32_t storport_request_active;
+    uint32_t storport_request_completed;
+    /* Request-scoped guest DMA aperture and its IOVA, published by the
+     * trusted runner only for the active SRB. The SG list lives until reply. */
+    uint64_t storport_request_data_guest;
+    uint64_t storport_request_data_iova;
+    uint64_t storport_request_sg_list;
+    uint32_t storport_request_data_length;
+    uint32_t reserved_srb;
+    uint64_t storport_registry_buffer;
+    uint32_t storport_registry_buffer_size;
+    uint32_t reserved_registry;
+    uint32_t storport_pool_allocation_count;
+    uint32_t reserved_pool;
+    uint64_t storport_pool_allocations[
+        DRIVER_COMPAT_WINDOWS_STORPORT_POOL_MAX];
+    driver_compat_windows_dma_allocation_t uncached_extension;
+    uint32_t dpc_count;
+    uint32_t dpc_reserved;
+    uint64_t dpc_queue_order;
+    driver_compat_windows_dpc_entry_t
+        dpcs[DRIVER_COMPAT_WINDOWS_DPC_MAX];
+} driver_compat_windows_driver_context_t;
+
+typedef struct {
+    uint64_t magic;
+    void *driver_context;
+    driver_compat_windows_io_context_t *operation_context;
+} driver_compat_windows_shim_call_context_t;
+
+/* Registry-validated Windows ABI personality plus a trusted transient
+ * operation context. The context is set only around a serialized hostcall. */
+typedef struct {
+    uint32_t struct_size;
+    uint32_t abi_version;
+    uint64_t profile_id;
+    const driver_compat_windows_shim_profile_t *profile;
+    /* Trusted transient context, set only while servicing one serialized IRP. */
+    driver_compat_windows_io_context_t *operation_context;
+    /* Persistent manifest capability context owned by the Ring 3 runner. */
+    driver_compat_windows_driver_context_t *driver_context;
+} driver_compat_windows_shim_binding_t;
+
+int driver_compat_windows_shim_binding_init(
+    driver_compat_windows_shim_binding_t *binding, uint64_t profile_id);
+
+int driver_compat_windows_shim_binding_validate(
+    const driver_compat_windows_shim_binding_t *binding);
+int driver_compat_windows_shim_binding_set_driver_context(
+    driver_compat_windows_shim_binding_t *binding,
+    driver_compat_windows_driver_context_t *driver_context);
+
+/* Enter/leave a serialized guest callback at DISPATCH_LEVEL or above. The
+ * base level is represented as a protected IRQL-stack frame so guest
+ * KeRaiseIrql/KeLowerIrql calls cannot escape below callback entry IRQL. */
+int driver_compat_windows_shim_enter_guest_irql(
+    driver_compat_windows_driver_context_t *driver_context,
+    uint8_t base_irql);
+int driver_compat_windows_shim_leave_guest_irql(
+    driver_compat_windows_driver_context_t *driver_context,
+    uint8_t base_irql);
+
+/* Drain one serialized guest DPC after the interrupt-level callback returns.
+ * The copied entry is trusted runner data; completion releases its running bit. */
+int driver_compat_windows_shim_dpc_take_next(
+    driver_compat_windows_driver_context_t *driver_context,
+    driver_compat_windows_dpc_entry_t *entry_out);
+int driver_compat_windows_shim_dpc_complete(
+    driver_compat_windows_driver_context_t *driver_context,
+    uint64_t guest_dpc_address);
+int driver_compat_windows_shim_dpc_has_pending(
+    const driver_compat_windows_driver_context_t *driver_context);
+
+/* Create a guest-owned synthetic PCI bus driver/PDO pair for one manifest
+ * assigned device. The objects are valid only inside this compatibility VM. */
+int driver_compat_windows_shim_prepare_physical_device(
+    driver_compat_windows_shim_binding_t *binding,
+    driver_compat_x64_instance_t *guest, uint64_t *physical_device_out);
+
+/* Build a two-stack synchronous IRP_MN_START_DEVICE with raw and translated
+ * resources limited to the manifest-authorized PCI BAR slice. The whole
+ * packet resides in one guest heap allocation beginning at irp_address. */
+int driver_compat_windows_shim_prepare_pnp_start_request(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t fdo_address,
+    uint64_t irp_address);
+
+/* Build a two-stack synchronous IRP_MN_REMOVE_DEVICE for the attached FDO. */
+int driver_compat_windows_shim_prepare_pnp_remove_request(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t fdo_address,
+    uint64_t irp_address);
+
+/* PE import allowlist for the supported ntoskrnl export subset. */
+int driver_compat_windows_shim_resolve(
+    void *context, const char *module_name, const char *symbol_name,
+    uint16_t ordinal, int by_ordinal, uint32_t *shim_id_out);
+
+/* Dispatch only when the guest was loaded with this exact ABI profile. */
+int driver_compat_windows_shim_dispatch_hostcall(
+    const driver_compat_windows_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance);
+
+/* Revoke every remaining MMIO mapping after DriverUnload has halted. This is
+ * supervisor cleanup for drivers that fail to call MmUnmapIoSpace. */
+int driver_compat_windows_shim_cleanup_mmio(
+    const driver_compat_windows_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance);
+
+/* Validate one single-stack, synchronous WDM IRP against a driver-owned
+ * DEVICE_OBJECT and FILE_OBJECT before entering guest dispatch code. */
+int driver_compat_windows_shim_validate_dispatch_request(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    uint64_t device_object, uint64_t irp_address, uint32_t major_function,
+    driver_compat_windows_io_context_t *context_out);
+
+/* Validate the exact synthetic-PDO start request prepared above. */
+int driver_compat_windows_shim_validate_pnp_start_request(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    uint64_t fdo_address, uint64_t physical_device_object,
+    uint64_t irp_address,
+    driver_compat_windows_io_context_t *context_out);
+
+/* Validate the exact synthetic-PDO remove request prepared above. */
+int driver_compat_windows_shim_validate_pnp_remove_request(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    uint64_t fdo_address, uint64_t physical_device_object,
+    uint64_t irp_address,
+    driver_compat_windows_io_context_t *context_out);
+
+/* Enumerate the validated guest DEVICE_OBJECT list produced by DriverEntry.
+ * Returns 0 when index exists, 1 when index is past the end, and -1 for a
+ * malformed list. All returned addresses remain guest offsets. */
+int driver_compat_windows_shim_device_info(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    uint32_t index, uint64_t *device_object_out, uint32_t *device_count_out,
+    uint32_t *device_type_out, uint32_t *characteristics_out,
+    uint32_t *flags_out);
+
+/* Construct guest-owned FILE_OBJECT and one contiguous IRP/stack pair for a
+ * single synchronous WDM dispatch. Addresses are checked guest offsets. */
+int driver_compat_windows_shim_prepare_file_object(
+    const driver_compat_x64_instance_t *guest, uint64_t device_object,
+    uint64_t file_object_address);
+int driver_compat_windows_shim_prepare_dispatch_irp(
+    const driver_compat_x64_instance_t *guest, uint64_t device_object,
+    uint64_t file_object, uint32_t major_function, uint32_t control_code,
+    uint32_t input_bytes, uint32_t output_bytes, uint64_t system_buffer,
+    uint64_t irp_address);
+
+#endif

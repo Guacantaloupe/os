@@ -1,0 +1,3786 @@
+#define _GNU_SOURCE
+#include <errno.h>
+#include <fcntl.h>
+#include <sched.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <wayland-client-core.h>
+#include <wayland-client-protocol.h>
+#include "xdg-shell-client-header.h"
+#include "ext-data-control-v1-client-header.h"
+#include "text-input-unstable-v3-client-header.h"
+#include "../include/abi/linux_ipc.h"
+#include "../include/abi/app_manager.h"
+#include "../include/abi/desktop_session.h"
+#include "../include/abi/driver_manager_service.h"
+
+#define WAYLAND_SOCKET_PATH "/os-wayland-0"
+#define WINDOW_WIDTH 320U
+#define WINDOW_HEIGHT 180U
+#define WINDOW_MIN_WIDTH 240U
+#define WINDOW_MIN_HEIGHT 144U
+#define WINDOW_MAX_WIDTH 2048U
+#define WINDOW_MAX_HEIGHT 1536U
+#define BUTTON_LEFT 0x110U
+#define SETTINGS_DRIVER_LIMIT 16U
+
+#define OS_APP_CATALOG_ENTRY(id_value, app_id_value, display_name_value, \
+                             module_tag_value, image_path_value, \
+                             execfn_value, \
+                             thread_name_value, runtime_value, caps_value, \
+                             actions_value, action_count_value, \
+                             data_types_value, data_type_count_value, \
+                             permissions_value, permission_count_value) \
+    { (id_value), (app_id_value), (display_name_value), (module_tag_value), \
+      (image_path_value), (execfn_value), (thread_name_value), \
+      (runtime_value), (caps_value), (actions_value), \
+      (action_count_value), (data_types_value), (data_type_count_value), \
+      (permissions_value), (permission_count_value) },
+static const os_builtin_app_entry_v1_t g_builtin_apps[] = {
+    OS_BUILTIN_APP_CATALOG_V1(OS_APP_CATALOG_ENTRY)
+};
+#undef OS_APP_CATALOG_ENTRY
+
+#define OS_BUILTIN_APP_COUNT \
+    (sizeof(g_builtin_apps) / sizeof(g_builtin_apps[0]))
+
+typedef struct welcome_app welcome_app_t;
+
+typedef struct welcome_buffer {
+    welcome_app_t *owner;
+    struct wl_buffer *proxy;
+    uint32_t *pixels;
+    size_t bytes;
+    uint32_t width;
+    uint32_t height;
+    int busy;
+    int retired;
+    struct welcome_buffer *next;
+} welcome_buffer_t;
+
+struct welcome_app {
+    struct wl_display *display;
+    struct wl_display *auxiliary_display;
+    struct wl_registry *registry;
+    struct wl_compositor *compositor;
+    struct wl_shm *shm;
+    struct wl_seat *seat;
+    struct wl_pointer *pointer;
+    struct wl_keyboard *keyboard;
+    struct zwp_text_input_manager_v3 *text_input_manager;
+    struct zwp_text_input_v3 *text_input;
+    struct wl_data_device_manager *clipboard_manager;
+    struct wl_data_device *clipboard_device;
+    struct wl_data_source *clipboard_source;
+    struct xdg_wm_base *wm_base;
+    struct ext_data_control_manager_v1 *control_manager;
+    struct ext_data_control_device_v1 *control_device;
+    struct ext_data_control_source_v1 *control_probe_source;
+    struct ext_data_control_offer_v1 *control_pending_offer;
+    struct ext_data_control_offer_v1 *control_selection_offer;
+    struct ext_data_control_offer_v1 *control_primary_offer;
+    uint32_t control_selection_events;
+    uint32_t control_primary_selection_events;
+    uint32_t control_mime_events;
+    int control_selection_available;
+    int control_primary_selection_available;
+    int control_probe_failed;
+    struct ext_data_control_source_v1 *control_test_sources[2];
+    uint32_t control_test_send_events;
+    int control_test_send_failed;
+    int control_test_requested;
+    struct wl_surface *surface;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *toplevel;
+    welcome_buffer_t *buffer;
+    welcome_buffer_t *buffers;
+    uint32_t width;
+    uint32_t height;
+    int32_t configure_width;
+    int32_t configure_height;
+    int dirty;
+    int buffer_error;
+    int configured;
+    int close_requested;
+    int maximized;
+    int dock_focus_test;
+    int dock_secondary;
+    uint32_t dock_primary_focus_enters;
+    uint32_t dock_focus_enter_count;
+    int launch_smoke;
+    int settings_mode;
+    int clipboard_provider_mode;
+    int clipboard_selection_published;
+    int clipboard_provider_privileged_global_seen;
+    int clipboard_external_pending;
+    int clipboard_external_verified;
+    int keyboard_layout_toggle_pending;
+    uint32_t keyboard_keymap_event_count;
+    uint32_t settings_page;
+    uint32_t keyboard_layout;
+    uint32_t keyboard_repeat_rate_hz;
+    uint32_t keyboard_repeat_delay_ms;
+    uint32_t pointer_speed_percent;
+    uint32_t cursor_size_percent;
+    uint32_t active_workspace;
+    uint32_t selected_app_index;
+    int desktop_endpoint_handle;
+    int driver_control_endpoint_handle;
+    uint64_t settings_catalog_generation;
+    uint32_t settings_app_count;
+    uint32_t settings_app_capabilities[OS_BUILTIN_APP_COUNT];
+    uint32_t settings_app_network_granted[OS_BUILTIN_APP_COUNT];
+    uint32_t settings_app_network_declared[OS_BUILTIN_APP_COUNT];
+    char settings_last_app_summary[40];
+    uint64_t driver_ids[SETTINGS_DRIVER_LIMIT];
+    uint32_t driver_state_flags[SETTINGS_DRIVER_LIMIT];
+    char driver_names[SETTINGS_DRIVER_LIMIT][32];
+    uint32_t driver_count;
+    uint32_t driver_selected;
+    int highlighted;
+    uint64_t desktop_generation;
+    uint64_t desktop_target_generation;
+    uint64_t desktop_target_window;
+    uint32_t desktop_window_count;
+    uint32_t desktop_target_count;
+    uint32_t desktop_selection_index;
+    uint32_t desktop_target_workspace;
+    char desktop_status[40];
+    char desktop_target_title[40];
+    int shift_down;
+    int caps_locked;
+    char typed[128];
+    size_t typed_length;
+    char preedit[64];
+    char pending_preedit[64];
+    char pending_commit[64];
+    uint32_t pending_delete_before;
+    uint32_t pending_delete_after;
+    int pending_preedit_set;
+    int pending_commit_set;
+    int pending_delete_set;
+    int text_input_entered;
+    int text_input_enabled;
+    int text_input_compose_started;
+    int32_t pointer_x;
+    int32_t pointer_y;
+};
+
+static int welcome_settings_clipboard_roundtrip_test(welcome_app_t *app);
+static int welcome_settings_receive_external_clipboard(welcome_app_t *app);
+static void welcome_present(welcome_app_t *app);
+static void welcome_text_input_send_state(welcome_app_t *app, int enabled);
+
+static size_t welcome_utf8_character_size(const unsigned char *text) {
+    if (!text || !text[0]) return 0;
+    if (text[0] < 0x80U) return 1;
+    if (text[0] >= 0xc2U && text[0] <= 0xdfU &&
+        (text[1] & 0xc0U) == 0x80U)
+        return 2;
+    if (text[0] >= 0xe0U && text[0] <= 0xefU && text[1] && text[2] &&
+        (text[1] & 0xc0U) == 0x80U && (text[2] & 0xc0U) == 0x80U &&
+        !(text[0] == 0xe0U && text[1] < 0xa0U) &&
+        !(text[0] == 0xedU && text[1] >= 0xa0U))
+        return 3;
+    if (text[0] >= 0xf0U && text[0] <= 0xf4U && text[1] && text[2] &&
+        text[3] && (text[1] & 0xc0U) == 0x80U &&
+        (text[2] & 0xc0U) == 0x80U && (text[3] & 0xc0U) == 0x80U &&
+        !(text[0] == 0xf0U && text[1] < 0x90U) &&
+        !(text[0] == 0xf4U && text[1] >= 0x90U))
+        return 4;
+    return 0;
+}
+
+static size_t welcome_utf8_prefix(const char *text, size_t limit) {
+    if (!text) return 0;
+    size_t offset = 0;
+    while (offset < limit && text[offset]) {
+        size_t length = welcome_utf8_character_size(
+            (const unsigned char *)text + offset);
+        if (!length || length > limit - offset) break;
+        offset += length;
+    }
+    return offset;
+}
+
+static const uint8_t welcome_clipboard_example_payload[] =
+    "OS unprivileged clipboard example";
+
+static void welcome_clipboard_provider_send(void *data,
+        struct wl_data_source *source, const char *mime_type, int32_t fd) {
+    welcome_app_t *app = data;
+    (void)source;
+    if (!app || fd < 0 || !mime_type ||
+        strcmp(mime_type, "text/plain;charset=utf-8") != 0) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    size_t offset = 0;
+    size_t length = sizeof(welcome_clipboard_example_payload) - 1U;
+    while (offset < length) {
+        ssize_t written = write(fd, welcome_clipboard_example_payload + offset,
+                                length - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) break;
+        offset += (size_t)written;
+    }
+    close(fd);
+    if (offset == length) {
+        puts("Clipboard Example: sent selected text to another client");
+    } else {
+        printf("Clipboard Example: text transfer failed after %zu/%zu bytes errno=%d\n",
+               offset, length, errno);
+    }
+    fflush(stdout);
+}
+
+static void welcome_clipboard_provider_target(void *data,
+        struct wl_data_source *source, const char *mime_type) {
+    (void)data; (void)source; (void)mime_type;
+}
+
+static void welcome_clipboard_provider_cancelled(void *data,
+        struct wl_data_source *source) {
+    welcome_app_t *app = data;
+    if (!app || app->clipboard_source != source) return;
+    app->clipboard_source = NULL;
+    app->clipboard_selection_published = 0;
+    wl_data_source_destroy(source);
+}
+
+static void welcome_clipboard_provider_drop_performed(void *data,
+        struct wl_data_source *source) {
+    (void)data; (void)source;
+}
+
+static void welcome_clipboard_provider_dnd_finished(void *data,
+        struct wl_data_source *source) {
+    (void)data; (void)source;
+}
+
+static void welcome_clipboard_provider_action(void *data,
+        struct wl_data_source *source, uint32_t action) {
+    (void)data; (void)source; (void)action;
+}
+
+static const struct wl_data_source_listener
+welcome_clipboard_provider_listener = {
+    .target = welcome_clipboard_provider_target,
+    .send = welcome_clipboard_provider_send,
+    .cancelled = welcome_clipboard_provider_cancelled,
+    .dnd_drop_performed = welcome_clipboard_provider_drop_performed,
+    .dnd_finished = welcome_clipboard_provider_dnd_finished,
+    .action = welcome_clipboard_provider_action,
+};
+
+static int welcome_clipboard_provider_publish(welcome_app_t *app,
+                                              uint32_t serial) {
+    if (!app || !app->clipboard_provider_mode || !serial ||
+        !app->clipboard_manager || !app->clipboard_device)
+        return -1;
+    if (app->clipboard_selection_published) return 0;
+    if (!app->clipboard_source) {
+        app->clipboard_source =
+            wl_data_device_manager_create_data_source(app->clipboard_manager);
+        if (!app->clipboard_source || wl_data_source_add_listener(
+                app->clipboard_source,
+                &welcome_clipboard_provider_listener, app) != 0) {
+            if (app->clipboard_source)
+                wl_data_source_destroy(app->clipboard_source);
+            app->clipboard_source = NULL;
+            return -1;
+        }
+        wl_data_source_offer(app->clipboard_source,
+                             "text/plain;charset=utf-8");
+    }
+    wl_data_device_set_selection(app->clipboard_device,
+                                 app->clipboard_source, serial);
+    if (wl_display_flush(app->display) < 0) return -1;
+    app->clipboard_selection_published = 1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "TEXT READY TO SHARE");
+    puts("Clipboard Example: standard wl_data_device selection offered after user input");
+    fflush(stdout);
+    welcome_present(app);
+    return 0;
+}
+
+static int welcome_parse_named_handle(const char *argument,
+                                      const char *prefix,
+                                      int *handle_out) {
+    if (!argument || !handle_out ||
+        !prefix) return 0;
+    size_t prefix_length = strlen(prefix);
+    if (strncmp(argument, prefix, prefix_length) != 0 ||
+        !argument[prefix_length]) return 0;
+    unsigned value = 0;
+    for (const char *cursor = argument + prefix_length; *cursor; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') return 0;
+        value = value * 10U + (unsigned)(*cursor - '0');
+        if (value >= OS_LINUX_CAP_HANDLE_LIMIT) return 0;
+    }
+    *handle_out = (int)value;
+    return 1;
+}
+
+static int welcome_driver_control_call(welcome_app_t *app,
+                                       ipc_msg_t *message,
+                                       uint64_t operation,
+                                       uint64_t argument,
+                                       uint64_t argument2) {
+    if (!app || !message || app->driver_control_endpoint_handle < 0)
+        return -1;
+    *message = (ipc_msg_t){0};
+    message->label = OS_DRIVER_MANAGER_REQUEST_LABEL;
+    message->data[0] = operation;
+    message->data[1] = argument;
+    message->data[2] = argument2;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->driver_control_endpoint_handle,
+                      (uintptr_t)message);
+    if (rc != 0 || message->label != OS_DRIVER_MANAGER_REPLY_LABEL ||
+        message->data[0] != operation || message->cap_flags != 0 ||
+        message->cap_handle >= 0 || message->cap_rights != 0 ||
+        message->reserved != 0)
+        return -1;
+    return 0;
+}
+
+static int welcome_driver_refresh(welcome_app_t *app) {
+    if (!app || !app->settings_mode ||
+        app->driver_control_endpoint_handle < 0) {
+        if (app) snprintf(app->desktop_status, sizeof(app->desktop_status),
+                          "DRIVER CONTROL OFFLINE");
+        return -1;
+    }
+    app->driver_count = 0;
+    for (uint32_t index = 0; index < SETTINGS_DRIVER_LIMIT; ++index) {
+        ipc_msg_t reply;
+        if (welcome_driver_control_call(app, &reply,
+                OS_DRIVER_MANAGER_OP_ENUM, index, 0) != 0) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DRIVER QUERY FAILED");
+            return -1;
+        }
+        if (!reply.data[1]) break;
+        uint32_t flags = (uint32_t)reply.data[2];
+        const uint32_t known_flags = OS_DRIVER_MANAGER_ENTRY_PRESENT |
+            OS_DRIVER_MANAGER_ENTRY_RUNNING |
+            OS_DRIVER_MANAGER_ENTRY_STARTING |
+            OS_DRIVER_MANAGER_ENTRY_STOPPING;
+        if (reply.data[2] > UINT32_MAX ||
+            (flags & ~known_flags) != 0 ||
+            !(flags & OS_DRIVER_MANAGER_ENTRY_PRESENT)) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DRIVER LIST INVALID");
+            return -1;
+        }
+        app->driver_ids[app->driver_count] = reply.data[1];
+        app->driver_state_flags[app->driver_count] = flags;
+        char *name = app->driver_names[app->driver_count];
+        memset(name, 0, sizeof(app->driver_names[app->driver_count]));
+        int name_finished = 0;
+        for (uint64_t chunk = 0; chunk < 4U && !name_finished; ++chunk) {
+            ipc_msg_t name_reply;
+            if (welcome_driver_control_call(app, &name_reply,
+                    OS_DRIVER_MANAGER_OP_NAME_CHUNK, index, chunk) != 0 ||
+                (int64_t)name_reply.data[1] != 0) {
+                snprintf(app->desktop_status,
+                         sizeof(app->desktop_status),
+                         "DRIVER NAME QUERY FAILED");
+                return -1;
+            }
+            for (uint64_t byte = 0; byte < 8U; ++byte) {
+                uint64_t offset = chunk * 8U + byte;
+                char ch = (char)(name_reply.data[2] >> (byte * 8U));
+                name[offset] = ch;
+                if (!ch) {
+                    name_finished = 1;
+                    break;
+                }
+            }
+        }
+        name[sizeof(app->driver_names[app->driver_count]) - 1U] = '\0';
+        app->driver_count++;
+    }
+    if (app->driver_selected >= app->driver_count)
+        app->driver_selected = 0;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             app->driver_count ? "DRIVER LIST UPDATED" : "NO DRIVERS FOUND");
+    return 0;
+}
+
+static int welcome_driver_lifecycle(welcome_app_t *app, uint64_t operation) {
+    if (!app || app->driver_selected >= app->driver_count) {
+        if (app) snprintf(app->desktop_status, sizeof(app->desktop_status),
+                          "SELECT A DRIVER");
+        return -1;
+    }
+    uint64_t manifest_id = app->driver_ids[app->driver_selected];
+    ipc_msg_t reply;
+    if (welcome_driver_control_call(app, &reply, operation, manifest_id, 0) != 0 ||
+        (int64_t)reply.data[1] != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 operation == OS_DRIVER_MANAGER_OP_START
+                     ? "START REQUEST FAILED" : "STOP REQUEST FAILED");
+        return -1;
+    }
+    (void)welcome_driver_refresh(app);
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             operation == OS_DRIVER_MANAGER_OP_START
+                 ? "START REQUEST ACCEPTED" : "STOP REQUEST ACCEPTED");
+    return 0;
+}
+
+static int welcome_snapshot_drop_grant(int handle) {
+    return syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)handle,
+                   OS_LINUX_CAP_GRANT) == 0;
+}
+
+static void welcome_session_query(welcome_app_t *app, uint64_t operation) {
+    if (!app || app->desktop_endpoint_handle < 0) return;
+    ipc_msg_t message = {0};
+    message.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    message.data[0] = operation;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&message);
+    if (rc != 0 || message.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        message.data[0] != OS_DESKTOP_STATUS_OK ||
+        message.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+        message.cap_handle < 0 ||
+        message.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
+        printf("Welcome: desktop session query failed\n");
+        return;
+    }
+    int snapshot_handle = message.cap_handle;
+    if (!welcome_snapshot_drop_grant(snapshot_handle)) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        return;
+    }
+    if (syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)snapshot_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle, OS_LINUX_CAP_READ);
+        return;
+    }
+    const os_desktop_snapshot_header_v2_t *header =
+        (const os_desktop_snapshot_header_v2_t *)(uintptr_t)
+            OS_LINUX_MEMOBJ_MAP_BASE;
+    uint16_t expected_kind = operation == OS_DESKTOP_OP_GET_APP_CATALOG
+        ? OS_DESKTOP_SNAPSHOT_APPLICATIONS : OS_DESKTOP_SNAPSHOT_WINDOWS;
+    int valid = header->magic == OS_DESKTOP_SNAPSHOT_MAGIC &&
+        header->version == OS_DESKTOP_SESSION_PROTOCOL_V2 &&
+        header->kind == expected_kind &&
+        header->header_size == sizeof(*header) &&
+        header->record_size != 0 && header->total_size >= sizeof(*header) &&
+        header->total_size <= 4096U &&
+        header->records_offset <= header->total_size &&
+        header->record_count <=
+            (header->total_size - header->records_offset) /
+                header->record_size &&
+        header->strings_offset <= header->total_size &&
+        header->strings_size <= header->total_size - header->strings_offset;
+    if (valid) {
+        printf("Welcome: desktop catalog returned %u entries\n",
+               header->record_count);
+    } else {
+        printf("Welcome: desktop catalog snapshot was malformed\n");
+    }
+    (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                  (uint64_t)snapshot_handle, OS_LINUX_MEMOBJ_MAP_BASE, 0);
+    (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                  (uint64_t)snapshot_handle, OS_LINUX_CAP_READ);
+}
+
+static int welcome_snapshot_string_inside(
+    const os_desktop_snapshot_header_v2_t *header,
+    uint32_t offset, uint32_t length) {
+    if (!header || !length || offset < header->strings_offset ||
+        offset > header->total_size || length > header->total_size - offset)
+        return 0;
+    uint32_t relative = offset - header->strings_offset;
+    return relative <= header->strings_size &&
+        length <= header->strings_size - relative;
+}
+
+static int welcome_app_catalog_snapshot_valid(
+    const uint8_t *bytes, const os_desktop_snapshot_header_v2_t *header) {
+    if (!bytes || !header ||
+        header->magic != OS_DESKTOP_SNAPSHOT_MAGIC ||
+        header->version != OS_DESKTOP_SESSION_PROTOCOL_V2 ||
+        header->kind != OS_DESKTOP_SNAPSHOT_APPLICATIONS ||
+        header->header_size != sizeof(*header) ||
+        header->record_size != sizeof(os_desktop_app_record_v2_t) ||
+        header->generation != OS_APP_CATALOG_GENERATION_V1 ||
+        header->record_count != OS_BUILTIN_APP_COUNT ||
+        header->total_size < sizeof(*header) || header->total_size > 4096U ||
+        header->records_offset < header->header_size ||
+        header->records_offset > header->total_size ||
+        header->record_count > (header->total_size - header->records_offset) /
+            sizeof(os_desktop_app_record_v2_t) ||
+        header->reserved != 0)
+        return 0;
+
+    uint64_t records_end = (uint64_t)header->records_offset +
+        (uint64_t)header->record_count * sizeof(os_desktop_app_record_v2_t);
+    uint64_t actions_end = (uint64_t)header->actions_offset +
+        (uint64_t)header->actions_count *
+            sizeof(os_desktop_action_record_v1_t);
+    uint64_t data_types_end = (uint64_t)header->data_types_offset +
+        (uint64_t)header->data_types_count *
+            sizeof(os_desktop_data_type_record_v1_t);
+    uint64_t permissions_end = (uint64_t)header->permissions_offset +
+        (uint64_t)header->permissions_count *
+            sizeof(os_desktop_permission_request_record_v1_t);
+    if (records_end != header->actions_offset ||
+        actions_end != header->data_types_offset ||
+        data_types_end != header->permissions_offset ||
+        permissions_end != header->strings_offset ||
+        header->strings_offset > header->total_size ||
+        header->strings_size > header->total_size - header->strings_offset ||
+        permissions_end > header->total_size)
+        return 0;
+
+    const os_desktop_app_record_v2_t *records =
+        (const os_desktop_app_record_v2_t *)(const void *)(
+            bytes + header->records_offset);
+    const os_desktop_action_record_v1_t *actions =
+        (const os_desktop_action_record_v1_t *)(const void *)(
+            bytes + header->actions_offset);
+    const os_desktop_data_type_record_v1_t *data_types =
+        (const os_desktop_data_type_record_v1_t *)(const void *)(
+            bytes + header->data_types_offset);
+    const os_desktop_permission_request_record_v1_t *permissions =
+        (const os_desktop_permission_request_record_v1_t *)(const void *)(
+            bytes + header->permissions_offset);
+    uint32_t expected_action_index = 0;
+    uint32_t expected_data_type_index = 0;
+    uint32_t expected_permission_index = 0;
+    for (uint32_t i = 0; i < header->record_count; ++i) {
+        const os_desktop_app_record_v2_t *record = &records[i];
+        const os_builtin_app_entry_v1_t *expected = &g_builtin_apps[i];
+        size_t app_id_length = strnlen(expected->application_id, 129U);
+        size_t display_name_length = strnlen(expected->display_name, 129U);
+        if (!app_id_length || app_id_length > 128U ||
+            !display_name_length || display_name_length > 128U ||
+            expected->action_count > 32U ||
+            expected->data_type_count > 128U ||
+            expected->requested_permission_count > 64U ||
+            (expected->action_count && !expected->actions) ||
+            (expected->data_type_count && !expected->data_types) ||
+            (expected->requested_permission_count &&
+             !expected->requested_permissions) ||
+            record->entry_id != expected->entry_id ||
+            record->app_id_length != app_id_length ||
+            record->display_name_length != display_name_length ||
+            record->flags != expected->capability_flags ||
+            record->reserved != 0 || record->icon_asset_offset != 0 ||
+            record->icon_asset_length != 0 || record->icon_width != 0 ||
+            record->icon_height != 0 ||
+            record->first_action != expected_action_index ||
+            record->action_count != expected->action_count ||
+            record->first_data_type != expected_data_type_index ||
+            record->data_type_count != expected->data_type_count ||
+            record->first_permission != expected_permission_index ||
+            record->permission_count !=
+                expected->requested_permission_count ||
+            !welcome_snapshot_string_inside(
+                header, record->app_id_offset, record->app_id_length) ||
+            !welcome_snapshot_string_inside(
+                header, record->display_name_offset,
+                record->display_name_length) ||
+            memcmp(bytes + record->app_id_offset,
+                   expected->application_id, app_id_length) != 0 ||
+            memcmp(bytes + record->display_name_offset,
+                   expected->display_name, display_name_length) != 0)
+            return 0;
+
+        for (uint32_t j = 0; j < expected->action_count; ++j) {
+            const os_app_action_v1_t *expected_action =
+                &expected->actions[j];
+            const os_desktop_action_record_v1_t *action =
+                &actions[expected_action_index++];
+            size_t id_length = strnlen(expected_action->id, 65U);
+            size_t label_length = strnlen(expected_action->label, 129U);
+            if (!id_length || id_length > 64U || !label_length ||
+                label_length > 128U || action->id_length != id_length ||
+                action->label_length != label_length ||
+                !welcome_snapshot_string_inside(
+                    header, action->id_offset, action->id_length) ||
+                !welcome_snapshot_string_inside(
+                    header, action->label_offset, action->label_length) ||
+                memcmp(bytes + action->id_offset,
+                       expected_action->id, id_length) != 0 ||
+                memcmp(bytes + action->label_offset,
+                       expected_action->label, label_length) != 0)
+                return 0;
+        }
+        for (uint32_t j = 0; j < expected->data_type_count; ++j) {
+            const os_desktop_data_type_record_v1_t *data_type =
+                &data_types[expected_data_type_index++];
+            size_t mime_length = strnlen(expected->data_types[j], 129U);
+            if (!mime_length || mime_length > 128U ||
+                data_type->mime_length != mime_length ||
+                !welcome_snapshot_string_inside(
+                    header, data_type->mime_offset,
+                    data_type->mime_length) ||
+                memcmp(bytes + data_type->mime_offset,
+                       expected->data_types[j], mime_length) != 0)
+                return 0;
+        }
+        for (uint32_t j = 0; j < expected->requested_permission_count; ++j) {
+            const os_app_permission_request_v1_t *permission =
+                &expected->requested_permissions[j];
+            const os_desktop_permission_request_record_v1_t *request =
+                &permissions[expected_permission_index++];
+            if (!permission->name || !permission->scope ||
+                !permission->reason)
+                return 0;
+            size_t name_length = strnlen(permission->name, 97U);
+            size_t scope_length = strnlen(permission->scope, 33U);
+            size_t reason_length = strnlen(permission->reason, 513U);
+            size_t data_type_length = permission->data_type
+                ? strnlen(permission->data_type, 129U) : 0U;
+            if (!name_length || name_length > 96U || !scope_length ||
+                scope_length > 32U || !reason_length ||
+                reason_length > 512U ||
+                (permission->data_type &&
+                 (!data_type_length || data_type_length > 128U)))
+                return 0;
+            if (request->name_length != name_length ||
+                request->scope_length != scope_length ||
+                request->reason_length != reason_length ||
+                !welcome_snapshot_string_inside(
+                    header, request->name_offset, request->name_length) ||
+                !welcome_snapshot_string_inside(
+                    header, request->scope_offset, request->scope_length) ||
+                !welcome_snapshot_string_inside(
+                    header, request->reason_offset, request->reason_length) ||
+                memcmp(bytes + request->name_offset,
+                       permission->name, name_length) != 0 ||
+                memcmp(bytes + request->scope_offset,
+                       permission->scope, scope_length) != 0 ||
+                memcmp(bytes + request->reason_offset,
+                       permission->reason, reason_length) != 0)
+                return 0;
+            if (permission->data_type) {
+                if (request->data_type_length != data_type_length ||
+                    !welcome_snapshot_string_inside(
+                        header, request->data_type_offset,
+                        request->data_type_length) ||
+                    memcmp(bytes + request->data_type_offset,
+                           permission->data_type, data_type_length) != 0)
+                    return 0;
+            } else if (request->data_type_offset != 0 ||
+                       request->data_type_length != 0) {
+                return 0;
+            }
+        }
+    }
+    return expected_action_index == header->actions_count &&
+        expected_data_type_index == header->data_types_count &&
+        expected_permission_index == header->permissions_count;
+}
+
+static int welcome_settings_permission_query(welcome_app_t *app,
+                                            uint32_t app_index,
+                                            uint32_t *granted_out,
+                                            uint32_t *declared_out) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        !app->settings_catalog_generation ||
+        app_index >= OS_BUILTIN_APP_COUNT || !granted_out || !declared_out)
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_GET_APP_PERMISSION;
+    request.data[1] = app->settings_catalog_generation;
+    request.data[2] = app_index;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK || request.cap_flags != 0 ||
+        request.cap_handle >= 0 || request.cap_rights != 0 ||
+        request.reserved != 0 || request.data[1] > UINT32_MAX ||
+        request.data[2] > UINT32_MAX ||
+        ((uint32_t)request.data[1] &
+         ~(uint32_t)OS_APP_CAPABILITY_USER_MANAGED_MASK) != 0 ||
+        ((uint32_t)request.data[2] &
+         ~(uint32_t)OS_APP_CAPABILITY_USER_MANAGED_MASK) != 0 ||
+        (((uint32_t)request.data[1] & (uint32_t)request.data[2]) !=
+         (uint32_t)request.data[1]))
+        return -1;
+    *granted_out = (uint32_t)request.data[1];
+    *declared_out = (uint32_t)request.data[2];
+    return 0;
+}
+
+static int welcome_settings_permission_set(welcome_app_t *app,
+                                           uint32_t app_index,
+                                           uint32_t granted) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        !app->settings_catalog_generation ||
+        app_index >= OS_BUILTIN_APP_COUNT ||
+        (granted & ~(uint32_t)OS_APP_CAPABILITY_USER_MANAGED_MASK) != 0 ||
+        (granted & ~app->settings_app_network_declared[app_index]) != 0)
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_SET_APP_PERMISSION;
+    request.data[1] = app->settings_catalog_generation;
+    request.data[2] = ((uint64_t)granted << 32) | app_index;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK || request.data[1] != granted ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0)
+        return -1;
+    app->settings_app_network_granted[app_index] = granted;
+    return 0;
+}
+
+static int welcome_settings_permission_toggle(welcome_app_t *app,
+                                              uint32_t permission) {
+    if (!app || app->selected_app_index >= app->settings_app_count ||
+        (permission != OS_APP_CAPABILITY_NETWORK_CONNECT &&
+         permission != OS_APP_CAPABILITY_NETWORK_LISTEN))
+        return -1;
+    uint32_t index = app->selected_app_index;
+    uint32_t declared = app->settings_app_network_declared[index];
+    if (!(declared & permission)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "APP DID NOT REQUEST THIS RIGHT");
+        return -1;
+    }
+    uint32_t granted = app->settings_app_network_granted[index] ^ permission;
+    if (welcome_settings_permission_set(app, index, granted) != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "PERMISSION CHANGE FAILED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s %s",
+             (granted & permission) ? "NETWORK RIGHT GRANTED:" :
+                                      "NETWORK RIGHT REVOKED:",
+             permission == OS_APP_CAPABILITY_NETWORK_CONNECT
+                 ? "OUTBOUND" : "LISTEN");
+    printf("Settings Permission Broker: %s %s\n",
+           g_builtin_apps[index].application_id,
+           permission == OS_APP_CAPABILITY_NETWORK_CONNECT
+               ? "network.connect" : "network.listen");
+    fflush(stdout);
+    return 0;
+}
+
+static int welcome_settings_catalog_refresh(welcome_app_t *app) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0) {
+        if (app) snprintf(app->desktop_status, sizeof(app->desktop_status),
+                          "DESKTOP CATALOG OFFLINE");
+        return -1;
+    }
+    app->settings_catalog_generation = 0;
+    app->settings_app_count = 0;
+    memset(app->settings_app_capabilities, 0,
+           sizeof(app->settings_app_capabilities));
+    memset(app->settings_app_network_granted, 0,
+           sizeof(app->settings_app_network_granted));
+    memset(app->settings_app_network_declared, 0,
+           sizeof(app->settings_app_network_declared));
+
+    ipc_msg_t catalog = {0};
+    catalog.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    catalog.data[0] = OS_DESKTOP_OP_GET_APP_CATALOG;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&catalog);
+    if (rc != 0 || catalog.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        catalog.data[0] != OS_DESKTOP_STATUS_OK ||
+        catalog.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+        catalog.cap_handle < 0 ||
+        catalog.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "APP CATALOG UNAVAILABLE");
+        return -1;
+    }
+
+    int snapshot_handle = catalog.cap_handle;
+    if (!welcome_snapshot_drop_grant(snapshot_handle)) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG AUTHORITY FAILED");
+        return -1;
+    }
+    if (syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)snapshot_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle, OS_LINUX_CAP_READ);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG MAP FAILED");
+        return -1;
+    }
+
+    const uint8_t *bytes = (const uint8_t *)(uintptr_t)
+        OS_LINUX_MEMOBJ_MAP_BASE;
+    const os_desktop_snapshot_header_v2_t *header =
+        (const os_desktop_snapshot_header_v2_t *)(const void *)bytes;
+    uint32_t capabilities[OS_BUILTIN_APP_COUNT] = {0};
+    int valid = welcome_app_catalog_snapshot_valid(bytes, header) &&
+        catalog.data[1] == header->generation &&
+        catalog.data[2] == header->record_count;
+    for (uint32_t i = 0; valid && i < header->record_count; ++i) {
+        const os_desktop_app_record_v2_t *record =
+            (const os_desktop_app_record_v2_t *)(const void *)(
+                bytes + header->records_offset +
+                i * sizeof(os_desktop_app_record_v2_t));
+        capabilities[i] = record->flags;
+    }
+    uint64_t generation = valid ? header->generation : 0;
+    (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                  (uint64_t)snapshot_handle, OS_LINUX_MEMOBJ_MAP_BASE, 0);
+    (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                  (uint64_t)snapshot_handle, OS_LINUX_CAP_READ);
+    if (!valid) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "APP CATALOG INVALID");
+        return -1;
+    }
+
+    memcpy(app->settings_app_capabilities, capabilities,
+           sizeof(capabilities));
+    app->settings_catalog_generation = generation;
+    app->settings_app_count = OS_BUILTIN_APP_COUNT;
+    for (uint32_t i = 0; i < app->settings_app_count; ++i)
+        (void)welcome_settings_permission_query(
+            app, i, &app->settings_app_network_granted[i],
+            &app->settings_app_network_declared[i]);
+    if (app->selected_app_index >= app->settings_app_count)
+        app->selected_app_index = 0;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "APP POLICY LOADED");
+    return 0;
+}
+
+static int welcome_settings_last_app_refresh(welcome_app_t *app) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0) {
+        if (app)
+            snprintf(app->settings_last_app_summary,
+                     sizeof(app->settings_last_app_summary),
+                     "APP STATUS OFFLINE");
+        return -1;
+    }
+    ipc_msg_t status = {0};
+    status.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    status.data[0] = OS_DESKTOP_OP_GET_LAST_APP_STATUS;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&status);
+    if (rc != 0 || status.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        status.cap_flags != 0 || status.cap_handle >= 0) {
+        snprintf(app->settings_last_app_summary,
+                 sizeof(app->settings_last_app_summary),
+                 "APP STATUS UNAVAILABLE");
+        return -1;
+    }
+    if (status.data[0] == OS_DESKTOP_STATUS_NOT_FOUND) {
+        snprintf(app->settings_last_app_summary,
+                 sizeof(app->settings_last_app_summary), "NO RECENT APP");
+        return 0;
+    }
+    if (status.data[0] == OS_DESKTOP_STATUS_EXPIRED) {
+        snprintf(app->settings_last_app_summary,
+                 sizeof(app->settings_last_app_summary),
+                 "APP STATUS EXPIRED");
+        return -1;
+    }
+    if (status.data[0] != OS_DESKTOP_STATUS_OK) {
+        snprintf(app->settings_last_app_summary,
+                 sizeof(app->settings_last_app_summary),
+                 "APP STATUS UNAVAILABLE");
+        return -1;
+    }
+    uint32_t app_index = OS_DESKTOP_LAST_APP_STATUS_INDEX(status.data[1]);
+    uint32_t manager_status =
+        OS_DESKTOP_LAST_APP_STATUS_MANAGER_STATUS(status.data[1]);
+    if (app_index >= OS_BUILTIN_APP_COUNT ||
+        (manager_status != OS_APP_MANAGER_STATUS_RUNNING &&
+         manager_status != OS_APP_MANAGER_STATUS_OK &&
+         manager_status != OS_APP_MANAGER_STATUS_EXITED)) {
+        snprintf(app->settings_last_app_summary,
+                 sizeof(app->settings_last_app_summary),
+                 "APP STATUS INVALID");
+        return -1;
+    }
+    const os_builtin_app_entry_v1_t *entry = &g_builtin_apps[app_index];
+    if (manager_status == OS_APP_MANAGER_STATUS_RUNNING) {
+        snprintf(app->settings_last_app_summary,
+                 sizeof(app->settings_last_app_summary),
+                 "LAST %.14s: RUNNING", entry->display_name);
+    } else if (manager_status == OS_APP_MANAGER_STATUS_OK) {
+        snprintf(app->settings_last_app_summary,
+                 sizeof(app->settings_last_app_summary),
+                 "LAST %.10s: EXIT %d", entry->display_name,
+                 (int)(int32_t)status.data[2]);
+    } else {
+        snprintf(app->settings_last_app_summary,
+                 sizeof(app->settings_last_app_summary),
+                 "LAST %.14s: EXITED", entry->display_name);
+    }
+    return 0;
+}
+
+static int welcome_session_launch(welcome_app_t *app,
+                                  uint32_t selected_index) {
+    if (!app || app->desktop_endpoint_handle < 0) return -1;
+    ipc_msg_t catalog = {0};
+    catalog.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    catalog.data[0] = OS_DESKTOP_OP_GET_APP_CATALOG;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&catalog);
+    if (rc != 0 || catalog.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        catalog.data[0] != OS_DESKTOP_STATUS_OK ||
+        catalog.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+        catalog.cap_handle < 0 ||
+        catalog.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG UNAVAILABLE");
+        return -1;
+    }
+
+    int snapshot_handle = catalog.cap_handle;
+    if (!welcome_snapshot_drop_grant(snapshot_handle)) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG AUTHORITY FAILED");
+        return -1;
+    }
+    if (syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)snapshot_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle, OS_LINUX_CAP_READ);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG MAP FAILED");
+        return -1;
+    }
+
+    const uint8_t *bytes = (const uint8_t *)(uintptr_t)
+        OS_LINUX_MEMOBJ_MAP_BASE;
+    const os_desktop_snapshot_header_v2_t *header =
+        (const os_desktop_snapshot_header_v2_t *)(const void *)bytes;
+    uint64_t generation = 0;
+    uint64_t entry_id = 0;
+    uint32_t entry_index = selected_index;
+    int valid = welcome_app_catalog_snapshot_valid(bytes, header) &&
+        selected_index < header->record_count &&
+        catalog.data[1] == header->generation &&
+        catalog.data[2] == header->record_count;
+    if (valid) {
+        generation = header->generation;
+        entry_id = g_builtin_apps[selected_index].entry_id;
+    }
+    (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                  (uint64_t)snapshot_handle, OS_LINUX_MEMOBJ_MAP_BASE, 0);
+    (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                  (uint64_t)snapshot_handle, OS_LINUX_CAP_READ);
+    if (!valid || !generation || !entry_id) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 valid ? "APP NOT INSTALLED" : "CATALOG INVALID");
+        return -1;
+    }
+
+    ipc_msg_t launch = {0};
+    launch.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    launch.data[0] = OS_DESKTOP_OP_LAUNCH_APP;
+    launch.data[1] = generation;
+    launch.data[2] = entry_index;
+    rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                 (uint64_t)app->desktop_endpoint_handle,
+                 (uintptr_t)&launch);
+    if (rc != 0 || launch.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        launch.data[0] != OS_DESKTOP_STATUS_OK || launch.cap_flags != 0 ||
+        launch.cap_handle >= 0 || !launch.data[1]) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 launch.data[0] == OS_DESKTOP_STATUS_STALE_SNAPSHOT
+                     ? "APP LIST CHANGED" : "LAUNCH FAILED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "APP STARTED");
+    printf("Desktop Session: launched application instance %llu\n",
+           (unsigned long long)launch.data[1]);
+    fflush(stdout);
+    return 0;
+}
+
+static int welcome_range_inside(uint32_t offset, uint32_t length,
+                                uint32_t total_size) {
+    return offset <= total_size && length <= total_size - offset;
+}
+
+/* action: 0 only refresh, 1 activate the first inactive window, 2 request its
+ * orderly close through the compositor's xdg_toplevel interface. */
+static int welcome_session_refresh(welcome_app_t *app, int action) {
+    if (!app || app->desktop_endpoint_handle < 0) {
+        if (app) snprintf(app->desktop_status, sizeof(app->desktop_status),
+                          "SESSION OFFLINE");
+        return -1;
+    }
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_GET_WINDOW_CATALOG;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+        request.cap_handle < 0 ||
+        request.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG UNAVAILABLE");
+        return -1;
+    }
+
+    int snapshot_handle = request.cap_handle;
+    if (!welcome_snapshot_drop_grant(snapshot_handle)) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG AUTHORITY FAILED");
+        return -1;
+    }
+    int mapped = syscall(OS_LINUX_SYS_MEMOBJ_MAP,
+                         (uint64_t)snapshot_handle,
+                         OS_LINUX_MEMOBJ_MAP_BASE, 0) == 0;
+    uint64_t generation = 0;
+    uint64_t target_window = 0;
+    uint32_t window_count = 0;
+    uint32_t target_workspace = 0;
+    char target_title[sizeof(app->desktop_target_title)] = {0};
+    int valid = 0;
+    if (mapped) {
+        const uint8_t *snapshot =
+            (const uint8_t *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE;
+        const os_desktop_snapshot_header_v2_t *header =
+            (const os_desktop_snapshot_header_v2_t *)(const void *)snapshot;
+        valid = header->magic == OS_DESKTOP_SNAPSHOT_MAGIC &&
+            header->version == OS_DESKTOP_SESSION_PROTOCOL_V2 &&
+            header->kind == OS_DESKTOP_SNAPSHOT_WINDOWS &&
+            header->header_size == sizeof(*header) &&
+            header->record_size == sizeof(os_desktop_window_record_v1_t) &&
+            header->total_size >= sizeof(*header) &&
+            header->total_size <= 4096U &&
+            header->records_offset >= sizeof(*header) &&
+            header->records_offset <= header->total_size &&
+            header->record_count <= (header->total_size -
+                header->records_offset) /
+                sizeof(os_desktop_window_record_v1_t) &&
+            welcome_range_inside(header->strings_offset,
+                header->strings_size, header->total_size);
+        if (valid) {
+            generation = header->generation;
+            window_count = header->record_count;
+            const os_desktop_window_record_v1_t *records =
+                (const os_desktop_window_record_v1_t *)(const void *)(
+                    snapshot + header->records_offset);
+            uint32_t target_count = 0;
+            for (uint32_t i = 0; i < header->record_count; ++i) {
+                uint32_t title_end = header->strings_offset +
+                                     header->strings_size;
+                if (records[i].title_offset < header->strings_offset ||
+                    records[i].title_offset > title_end ||
+                    records[i].title_length >
+                        title_end - records[i].title_offset) {
+                    valid = 0;
+                    break;
+                }
+                if (records[i].window_id &&
+                    !(records[i].state_flags & OS_DESKTOP_WINDOW_ACTIVE)) {
+                    if (target_count == app->desktop_selection_index) {
+                        target_window = records[i].window_id;
+                        target_workspace =
+                            (records[i].state_flags &
+                             OS_DESKTOP_WINDOW_WORKSPACE_MASK) >>
+                            OS_DESKTOP_WINDOW_WORKSPACE_SHIFT;
+                        size_t copy_length = records[i].title_length;
+                        if (copy_length >= sizeof(target_title))
+                            copy_length = sizeof(target_title) - 1U;
+                        memcpy(target_title,
+                               snapshot + records[i].title_offset,
+                               copy_length);
+                        target_title[copy_length] = '\0';
+                    }
+                    ++target_count;
+                }
+            }
+            if (valid && target_count &&
+                app->desktop_selection_index >= target_count) {
+                app->desktop_selection_index = 0;
+                target_window = 0;
+                memset(target_title, 0, sizeof(target_title));
+                for (uint32_t i = 0; i < header->record_count; ++i) {
+                    if (!records[i].window_id ||
+                        (records[i].state_flags & OS_DESKTOP_WINDOW_ACTIVE))
+                        continue;
+                    target_window = records[i].window_id;
+                    target_workspace =
+                        (records[i].state_flags &
+                         OS_DESKTOP_WINDOW_WORKSPACE_MASK) >>
+                        OS_DESKTOP_WINDOW_WORKSPACE_SHIFT;
+                    size_t copy_length = records[i].title_length;
+                    if (copy_length >= sizeof(target_title))
+                        copy_length = sizeof(target_title) - 1U;
+                    memcpy(target_title, snapshot + records[i].title_offset,
+                           copy_length);
+                    target_title[copy_length] = '\0';
+                    break;
+                }
+            }
+            app->desktop_target_count = target_count;
+        }
+        if (syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                    (uint64_t)snapshot_handle,
+                    OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+            valid = 0;
+    }
+    if (syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)snapshot_handle,
+                OS_LINUX_CAP_READ) != 0)
+        valid = 0;
+    if (!valid) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "BAD WINDOW CATALOG");
+        return -1;
+    }
+
+    app->desktop_generation = generation;
+    app->desktop_target_generation = generation;
+    app->desktop_target_window = target_window;
+    app->desktop_target_workspace = target_workspace;
+    app->desktop_window_count = window_count;
+    memcpy(app->desktop_target_title, target_title, sizeof(target_title));
+    if (app->settings_mode && target_window) {
+        printf("Settings Desktop: selected window %llu workspace %u\n",
+               (unsigned long long)target_window,
+               target_workspace + 1U);
+        fflush(stdout);
+    }
+    if (!target_window) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 window_count > 1U ? "NO INACTIVE WINDOW" : "ONLY ONE WINDOW");
+        return 0;
+    }
+    if (!action) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "FOCUS: %.31s", target_title);
+        return 0;
+    }
+
+    request = (ipc_msg_t){0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = action == 2 ? OS_DESKTOP_OP_CLOSE_WINDOW
+                                  : OS_DESKTOP_OP_ACTIVATE_WINDOW;
+    request.data[1] = generation;
+    request.data[2] = target_window;
+    rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                 (uint64_t)app->desktop_endpoint_handle,
+                 (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 request.data[0] == OS_DESKTOP_STATUS_STALE_SNAPSHOT
+                     ? "WINDOW LIST CHANGED"
+                     : action == 2 ? "CLOSE FAILED" : "FOCUS FAILED");
+        app->desktop_target_window = 0;
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             action == 2 ? "CLOSE SENT" : "FOCUS SENT");
+    if (action == 2) app->desktop_target_window = 0;
+    printf("Desktop Session: %s window %llu (%s)\n",
+           action == 2 ? "requested close for" : "activated",
+           (unsigned long long)target_window, target_title);
+    fflush(stdout);
+    return 0;
+}
+
+static int welcome_workspace_request(welcome_app_t *app,
+                                    uint64_t operation,
+                                    int direction,
+                                    uint64_t window_id) {
+    if (!app || !app->settings_mode ||
+        app->desktop_endpoint_handle < 0) {
+        if (app) snprintf(app->desktop_status, sizeof(app->desktop_status),
+                          "DESKTOP CONTROL OFFLINE");
+        return -1;
+    }
+
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_GET_WORKSPACE_STATE;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[2] >= OS_DESKTOP_WORKSPACE_COUNT_V1) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "WORKSPACE QUERY FAILED");
+        return -1;
+    }
+    app->desktop_generation = request.data[1];
+    app->active_workspace = (uint32_t)request.data[2];
+    if (operation == OS_DESKTOP_OP_GET_WORKSPACE_STATE) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "WORKSPACE STATE UPDATED");
+        return 0;
+    }
+    if ((operation != OS_DESKTOP_OP_SWITCH_WORKSPACE &&
+         operation != OS_DESKTOP_OP_MOVE_WINDOW_TO_NEXT_WORKSPACE) ||
+        (operation == OS_DESKTOP_OP_SWITCH_WORKSPACE && direction == 0) ||
+        (operation == OS_DESKTOP_OP_MOVE_WINDOW_TO_NEXT_WORKSPACE &&
+         !window_id)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "INVALID WORKSPACE REQUEST");
+        return -1;
+    }
+    if (operation == OS_DESKTOP_OP_MOVE_WINDOW_TO_NEXT_WORKSPACE &&
+        app->desktop_target_generation != app->desktop_generation) {
+        (void)welcome_session_refresh(app, 0);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "WINDOW LIST CHANGED");
+        return -1;
+    }
+    uint32_t workspace_id = (app->active_workspace +
+        (direction < 0 ? OS_DESKTOP_WORKSPACE_COUNT_V1 - 1U : 1U)) %
+        OS_DESKTOP_WORKSPACE_COUNT_V1;
+
+    request = (ipc_msg_t){0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    request.data[1] = app->desktop_generation;
+    request.data[2] = operation == OS_DESKTOP_OP_SWITCH_WORKSPACE
+        ? workspace_id : window_id;
+    rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                 (uint64_t)app->desktop_endpoint_handle,
+                 (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[2] >= OS_DESKTOP_WORKSPACE_COUNT_V1) {
+        if (operation == OS_DESKTOP_OP_MOVE_WINDOW_TO_NEXT_WORKSPACE) {
+            printf("Settings Desktop: move request failed status=%llu rc=%ld\n",
+                   (unsigned long long)request.data[0], rc);
+            fflush(stdout);
+        }
+        if (request.data[0] == OS_DESKTOP_STATUS_STALE_SNAPSHOT) {
+            (void)welcome_workspace_request(
+                app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "WORKSPACE LIST CHANGED");
+        } else if (request.data[0] == OS_DESKTOP_STATUS_NOT_FOUND) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "WINDOW NOT FOUND");
+        } else if (request.data[0] == OS_DESKTOP_STATUS_INVALID) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "INVALID WORKSPACE REQUEST");
+        } else {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "WORKSPACE ACTION FAILED");
+        }
+        return -1;
+    }
+    app->desktop_generation = request.data[1];
+    app->active_workspace = (uint32_t)request.data[2];
+    (void)welcome_session_refresh(app, 0);
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SWITCH_WORKSPACE
+                 ? "WORKSPACE SWITCHED" : "WINDOW MOVED TO NEXT WS");
+    if (operation == OS_DESKTOP_OP_MOVE_WINDOW_TO_NEXT_WORKSPACE) {
+        printf("Settings Desktop: move request accepted window=%llu workspace=%u\n",
+               (unsigned long long)window_id, app->active_workspace + 1U);
+        fflush(stdout);
+    }
+    return 0;
+}
+
+static int welcome_keyboard_layout_request(welcome_app_t *app,
+                                          uint32_t operation,
+                                          uint32_t layout) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_KEYBOARD_LAYOUT &&
+         operation != OS_DESKTOP_OP_SET_KEYBOARD_LAYOUT))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_KEYBOARD_LAYOUT)
+        request.data[1] = layout;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] >= OS_DESKTOP_KEYBOARD_LAYOUT_COUNT) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 request.data[0] == OS_DESKTOP_STATUS_UNAVAILABLE
+                     ? "RELEASE KEYS" : "LAYOUT FAILED");
+        return -1;
+    }
+    app->keyboard_layout = (uint32_t)request.data[1];
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_KEYBOARD_LAYOUT
+                 ? "LAYOUT UPDATED" : "LAYOUT READY");
+    return 0;
+}
+
+static int welcome_keyboard_repeat_request(welcome_app_t *app,
+                                           uint32_t operation,
+                                           uint32_t rate_hz,
+                                           uint32_t delay_ms) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_KEYBOARD_REPEAT &&
+         operation != OS_DESKTOP_OP_SET_KEYBOARD_REPEAT))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_KEYBOARD_REPEAT) {
+        request.data[1] = rate_hz;
+        request.data[2] = delay_ms;
+    }
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] > OS_DESKTOP_KEYBOARD_REPEAT_MAX_RATE_HZ ||
+        request.data[2] < OS_DESKTOP_KEYBOARD_REPEAT_MIN_DELAY_MS ||
+        request.data[2] > OS_DESKTOP_KEYBOARD_REPEAT_MAX_DELAY_MS) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "REPEAT UPDATE FAILED");
+        return -1;
+    }
+    app->keyboard_repeat_rate_hz = (uint32_t)request.data[1];
+    app->keyboard_repeat_delay_ms = (uint32_t)request.data[2];
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_KEYBOARD_REPEAT
+                 ? "REPEAT UPDATED" : "REPEAT READY");
+    return 0;
+}
+
+static int welcome_keyboard_repeat_advance(welcome_app_t *app) {
+    uint32_t rate_hz;
+    uint32_t delay_ms;
+    if (app->keyboard_repeat_rate_hz ==
+            OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_RATE_HZ &&
+        app->keyboard_repeat_delay_ms ==
+            OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_DELAY_MS) {
+        rate_hz = 40U;
+        delay_ms = 250U;
+    } else if (app->keyboard_repeat_rate_hz == 40U &&
+               app->keyboard_repeat_delay_ms == 250U) {
+        rate_hz = 15U;
+        delay_ms = 800U;
+    } else if (app->keyboard_repeat_rate_hz == 15U &&
+               app->keyboard_repeat_delay_ms == 800U) {
+        rate_hz = 0U;
+        delay_ms = OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_DELAY_MS;
+    } else {
+        rate_hz = OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_RATE_HZ;
+        delay_ms = OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_DELAY_MS;
+    }
+    return welcome_keyboard_repeat_request(
+        app, OS_DESKTOP_OP_SET_KEYBOARD_REPEAT, rate_hz, delay_ms);
+}
+
+static int welcome_pointer_speed_request(welcome_app_t *app,
+                                         uint32_t operation,
+                                         uint32_t speed_percent) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_POINTER_SPEED &&
+         operation != OS_DESKTOP_OP_SET_POINTER_SPEED))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_POINTER_SPEED)
+        request.data[1] = speed_percent;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] < OS_DESKTOP_POINTER_SPEED_MIN_PERCENT ||
+        request.data[1] > OS_DESKTOP_POINTER_SPEED_MAX_PERCENT) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "POINTER SPEED UPDATE FAILED");
+        return -1;
+    }
+    app->pointer_speed_percent = (uint32_t)request.data[1];
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_POINTER_SPEED
+                 ? "POINTER SPEED UPDATED" : "POINTER SPEED READY");
+    return 0;
+}
+
+static int welcome_pointer_speed_advance(welcome_app_t *app) {
+    static const uint32_t levels[] = {50U, 75U, 100U, 125U, 150U, 200U};
+    size_t next = 0;
+    for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+        if (app && app->pointer_speed_percent == levels[i]) {
+            next = (i + 1U) % (sizeof(levels) / sizeof(levels[0]));
+            break;
+        }
+    }
+    return welcome_pointer_speed_request(
+        app, OS_DESKTOP_OP_SET_POINTER_SPEED, levels[next]);
+}
+
+static int welcome_cursor_size_request(welcome_app_t *app,
+                                       uint32_t operation,
+                                       uint32_t size_percent) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_CURSOR_SIZE &&
+         operation != OS_DESKTOP_OP_SET_CURSOR_SIZE))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_CURSOR_SIZE)
+        request.data[1] = size_percent;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] < OS_DESKTOP_CURSOR_SIZE_MIN_PERCENT ||
+        request.data[1] > OS_DESKTOP_CURSOR_SIZE_MAX_PERCENT) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CURSOR SIZE UPDATE FAILED");
+        return -1;
+    }
+    app->cursor_size_percent = (uint32_t)request.data[1];
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_CURSOR_SIZE
+                 ? "CURSOR SIZE UPDATED" : "CURSOR SIZE READY");
+    return 0;
+}
+
+static int welcome_cursor_size_advance(welcome_app_t *app) {
+    static const uint32_t levels[] = {100U, 150U, 200U, 300U};
+    size_t next = 0;
+    for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+        if (app && app->cursor_size_percent == levels[i]) {
+            next = (i + 1U) % (sizeof(levels) / sizeof(levels[0]));
+            break;
+        }
+    }
+    return welcome_cursor_size_request(
+        app, OS_DESKTOP_OP_SET_CURSOR_SIZE, levels[next]);
+}
+
+static void welcome_settings_page_refresh(welcome_app_t *app) {
+    if (!app || !app->settings_mode) return;
+    if (app->settings_page == 0U) {
+        (void)welcome_driver_refresh(app);
+    } else if (app->settings_page == 1U) {
+        (void)welcome_settings_catalog_refresh(app);
+        (void)welcome_settings_last_app_refresh(app);
+    } else {
+        (void)welcome_session_refresh(app, 0);
+        (void)welcome_workspace_request(
+            app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
+        (void)welcome_keyboard_layout_request(
+            app, OS_DESKTOP_OP_GET_KEYBOARD_LAYOUT,
+            OS_DESKTOP_KEYBOARD_LAYOUT_US);
+        (void)welcome_keyboard_repeat_request(
+            app, OS_DESKTOP_OP_GET_KEYBOARD_REPEAT, 0, 0);
+        (void)welcome_pointer_speed_request(
+            app, OS_DESKTOP_OP_GET_POINTER_SPEED, 0);
+        (void)welcome_cursor_size_request(
+            app, OS_DESKTOP_OP_GET_CURSOR_SIZE, 0);
+    }
+}
+
+static int welcome_settings_clear_clipboard(welcome_app_t *app) {
+    if (!app || !app->settings_mode || !app->control_device) {
+        if (app)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "CLIPBOARD SERVICE OFFLINE");
+        return -1;
+    }
+    ext_data_control_device_v1_set_selection(app->control_device, NULL);
+    ext_data_control_device_v1_set_primary_selection(
+        app->control_device, NULL);
+    if (wl_display_roundtrip(app->display) < 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CLIPBOARD CLEAR FAILED");
+        return -1;
+    }
+    if (app->control_selection_offer || app->control_primary_offer) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CLIPBOARD CLEAR FAILED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "CLIPBOARD CLEARED");
+    puts("Settings Clipboard: cleared regular and primary selections without serial PASS");
+    fflush(stdout);
+    return 0;
+}
+
+static const uint8_t welcome_font_5x7[36][5] = {
+    {0x7e,0x11,0x11,0x11,0x7e}, {0x7f,0x49,0x49,0x49,0x36},
+    {0x3e,0x41,0x41,0x41,0x22}, {0x7f,0x41,0x41,0x22,0x1c},
+    {0x7f,0x49,0x49,0x49,0x41}, {0x7f,0x09,0x09,0x09,0x01},
+    {0x3e,0x41,0x49,0x49,0x7a}, {0x7f,0x08,0x08,0x08,0x7f},
+    {0x00,0x41,0x7f,0x41,0x00}, {0x20,0x40,0x41,0x3f,0x01},
+    {0x7f,0x08,0x14,0x22,0x41}, {0x7f,0x40,0x40,0x40,0x40},
+    {0x7f,0x02,0x0c,0x02,0x7f}, {0x7f,0x04,0x08,0x10,0x7f},
+    {0x3e,0x41,0x41,0x41,0x3e}, {0x7f,0x09,0x09,0x09,0x06},
+    {0x3e,0x41,0x51,0x21,0x5e}, {0x7f,0x09,0x19,0x29,0x46},
+    {0x46,0x49,0x49,0x49,0x31}, {0x01,0x01,0x7f,0x01,0x01},
+    {0x3f,0x40,0x40,0x40,0x3f}, {0x1f,0x20,0x40,0x20,0x1f},
+    {0x3f,0x40,0x38,0x40,0x3f}, {0x63,0x14,0x08,0x14,0x63},
+    {0x07,0x08,0x70,0x08,0x07}, {0x61,0x51,0x49,0x45,0x43},
+    {0x3e,0x51,0x49,0x45,0x3e}, {0x00,0x42,0x7f,0x40,0x00},
+    {0x62,0x51,0x49,0x49,0x46}, {0x22,0x49,0x49,0x49,0x36},
+    {0x18,0x14,0x12,0x7f,0x10}, {0x2f,0x49,0x49,0x49,0x31},
+    {0x3e,0x49,0x49,0x49,0x32}, {0x01,0x71,0x09,0x05,0x03},
+    {0x36,0x49,0x49,0x49,0x36}, {0x26,0x49,0x49,0x49,0x3e},
+};
+
+static uint32_t welcome_scale_x(const welcome_app_t *app, uint32_t x) {
+    return (uint32_t)(((uint64_t)x * app->width) / WINDOW_WIDTH);
+}
+
+static uint32_t welcome_scale_y(const welcome_app_t *app, uint32_t y) {
+    return (uint32_t)(((uint64_t)y * app->height) / WINDOW_HEIGHT);
+}
+
+static void welcome_draw_text(welcome_app_t *app, const char *text,
+                              uint32_t x, uint32_t y, uint32_t color) {
+    uint32_t origin_x = x;
+    uint32_t right_margin = welcome_scale_x(app, 24U);
+    uint32_t bottom_margin = welcome_scale_y(app, 26U);
+    for (const unsigned char *cursor = (const unsigned char *)text;
+         cursor && *cursor; ++cursor) {
+        unsigned char ch = *cursor;
+        uint8_t fallback[5] = {0};
+        const uint8_t *glyph = fallback;
+        if (ch == '\n' || x + 5U >= app->width - right_margin) {
+            x = origin_x;
+            y += 9U;
+            if (ch == '\n') continue;
+        }
+        if (y + 7U >= app->height - bottom_margin) break;
+        if (ch >= 'a' && ch <= 'z') ch = (unsigned char)(ch - 'a' + 'A');
+        if (ch >= 'A' && ch <= 'Z')
+            glyph = welcome_font_5x7[ch - 'A'];
+        else if (ch >= '0' && ch <= '9')
+            glyph = welcome_font_5x7[26U + ch - '0'];
+        else if (ch == '-')
+            fallback[0] = fallback[1] = fallback[2] = fallback[3] = fallback[4] = 0x08;
+        else if (ch == '.')
+            fallback[1] = fallback[2] = 0x60;
+        else if (ch == ':') {
+            fallback[1] = fallback[2] = 0x24;
+        }
+        for (uint32_t column = 0; column < 5U; ++column) {
+            for (uint32_t row = 0; row < 7U; ++row) {
+                uint32_t pixel_x = x + column;
+                uint32_t pixel_y = y + row;
+                if ((glyph[column] & (1U << row)) &&
+                    pixel_x < app->width && pixel_y < app->height)
+                    app->buffer->pixels[(size_t)pixel_y * app->width +
+                                        pixel_x] = color;
+            }
+        }
+        x += 6U;
+    }
+}
+
+static int welcome_text_input_client_mode(const welcome_app_t *app) {
+    return app && !app->settings_mode && !app->clipboard_provider_mode &&
+        !app->dock_focus_test && !app->dock_secondary;
+}
+
+static void welcome_text_input_send_state(welcome_app_t *app, int enabled) {
+    if (!app || !app->text_input) return;
+    if (enabled != app->text_input_enabled) {
+        if (enabled)
+            zwp_text_input_v3_enable(app->text_input);
+        else
+            zwp_text_input_v3_disable(app->text_input);
+        app->text_input_enabled = enabled;
+    }
+    if (enabled) {
+        zwp_text_input_v3_set_surrounding_text(app->text_input, app->typed,
+            (uint32_t)app->typed_length, (uint32_t)app->typed_length);
+        zwp_text_input_v3_set_content_type(app->text_input, 0U, 0U);
+        zwp_text_input_v3_set_cursor_rectangle(app->text_input,
+            (int32_t)welcome_scale_x(app, 34U),
+            (int32_t)welcome_scale_y(app, 116U),
+            (int32_t)welcome_scale_x(app, 252U),
+            (int32_t)welcome_scale_y(app, 12U));
+    }
+    zwp_text_input_v3_commit(app->text_input);
+}
+
+static void welcome_text_input_enter(void *data,
+        struct zwp_text_input_v3 *text_input, struct wl_surface *surface) {
+    welcome_app_t *app = data;
+    (void)text_input;
+    if (!app || surface != app->surface) return;
+    app->text_input_entered = 1;
+    welcome_text_input_send_state(app, 1);
+    puts("Welcome text-input v3 focus entered");
+    fflush(stdout);
+    welcome_present(app);
+}
+
+static void welcome_text_input_leave(void *data,
+        struct zwp_text_input_v3 *text_input, struct wl_surface *surface) {
+    welcome_app_t *app = data;
+    (void)text_input;
+    if (!app || surface != app->surface) return;
+    app->text_input_entered = 0;
+    app->preedit[0] = '\0';
+    app->text_input_compose_started = 0;
+    welcome_text_input_send_state(app, 0);
+    welcome_present(app);
+}
+
+static void welcome_text_input_preedit(void *data,
+        struct zwp_text_input_v3 *text_input, const char *text,
+        int32_t cursor_begin, int32_t cursor_end) {
+    welcome_app_t *app = data;
+    (void)text_input;
+    (void)cursor_begin;
+    (void)cursor_end;
+    if (!app) return;
+    size_t length = text ? welcome_utf8_prefix(text,
+        sizeof(app->pending_preedit) - 1U) : 0;
+    if (length) memcpy(app->pending_preedit, text, length);
+    app->pending_preedit[length] = '\0';
+    app->pending_preedit_set = 1;
+}
+
+static void welcome_text_input_commit(void *data,
+        struct zwp_text_input_v3 *text_input, const char *text) {
+    welcome_app_t *app = data;
+    (void)text_input;
+    if (!app) return;
+    size_t length = text ? welcome_utf8_prefix(text,
+        sizeof(app->pending_commit) - 1U) : 0;
+    if (length) memcpy(app->pending_commit, text, length);
+    app->pending_commit[length] = '\0';
+    app->pending_commit_set = 1;
+}
+
+static void welcome_text_input_delete(void *data,
+        struct zwp_text_input_v3 *text_input, uint32_t before_length,
+        uint32_t after_length) {
+    welcome_app_t *app = data;
+    (void)text_input;
+    if (!app) return;
+    app->pending_delete_before = before_length;
+    app->pending_delete_after = after_length;
+    app->pending_delete_set = 1;
+}
+
+static void welcome_text_input_done(void *data,
+        struct zwp_text_input_v3 *text_input, uint32_t serial) {
+    welcome_app_t *app = data;
+    (void)text_input;
+    (void)serial;
+    if (!app) return;
+    int content_changed = 0;
+    if (app->pending_delete_set && app->pending_delete_after == 0U &&
+        app->pending_delete_before <= app->typed_length) {
+        size_t start = app->typed_length - app->pending_delete_before;
+        if (start == app->typed_length ||
+            (((unsigned char)app->typed[start] & 0xc0U) != 0x80U)) {
+            memmove(app->typed + start, app->typed + app->typed_length,
+                    sizeof(app->typed) - start);
+            app->typed_length = start;
+            content_changed = 1;
+        }
+    }
+    app->pending_delete_set = 0;
+    app->pending_delete_before = 0;
+    app->pending_delete_after = 0;
+    int committed_acute_e = 0;
+    if (app->pending_commit_set) {
+        size_t available = sizeof(app->typed) - 1U - app->typed_length;
+        size_t length = welcome_utf8_prefix(app->pending_commit, available);
+        if (length) {
+            memcpy(app->typed + app->typed_length,
+                   app->pending_commit, length);
+            app->typed_length += length;
+            app->typed[app->typed_length] = '\0';
+            content_changed = 1;
+        }
+        committed_acute_e = strcmp(app->pending_commit, "\xc3\xa9") == 0;
+    }
+    app->pending_commit_set = 0;
+    app->pending_commit[0] = '\0';
+    if (app->pending_preedit_set) {
+        memcpy(app->preedit, app->pending_preedit,
+               sizeof(app->preedit));
+        app->preedit[sizeof(app->preedit) - 1U] = '\0';
+        app->pending_preedit_set = 0;
+        app->pending_preedit[0] = '\0';
+        if (strcmp(app->preedit, "Compose") == 0) {
+            app->text_input_compose_started = 1;
+            puts("Welcome text-input Compose preedit PASS");
+            fflush(stdout);
+        } else if (app->text_input_compose_started &&
+                   strcmp(app->preedit, "'") == 0) {
+            puts("Welcome text-input Compose first-key preedit PASS");
+            fflush(stdout);
+        } else if (!app->preedit[0]) {
+            app->text_input_compose_started = 0;
+        }
+    }
+    if (content_changed && app->text_input_entered &&
+        app->text_input_enabled)
+        welcome_text_input_send_state(app, 1);
+    if (committed_acute_e) {
+        puts("Welcome text-input committed UTF-8 acute-e PASS");
+        fflush(stdout);
+    }
+    welcome_present(app);
+}
+
+static const struct zwp_text_input_v3_listener welcome_text_input_listener = {
+    .enter = welcome_text_input_enter,
+    .leave = welcome_text_input_leave,
+    .preedit_string = welcome_text_input_preedit,
+    .commit_string = welcome_text_input_commit,
+    .delete_surrounding_text = welcome_text_input_delete,
+    .done = welcome_text_input_done,
+};
+
+static int welcome_text_input_start(welcome_app_t *app) {
+    if (!welcome_text_input_client_mode(app) ||
+        !app->text_input_manager || !app->seat || !app->surface)
+        return 0;
+    app->text_input = zwp_text_input_manager_v3_get_text_input(
+        app->text_input_manager, app->seat);
+    if (!app->text_input || zwp_text_input_v3_add_listener(
+            app->text_input, &welcome_text_input_listener, app) != 0 ||
+        wl_display_roundtrip(app->display) < 0) {
+        if (app->text_input) {
+            zwp_text_input_v3_destroy(app->text_input);
+            app->text_input = NULL;
+        }
+        puts("Welcome text-input v3 unavailable; keyboard fallback remains active");
+        fflush(stdout);
+        return 0;
+    }
+    puts("Welcome text-input v3 client ready");
+    fflush(stdout);
+    return 0;
+}
+
+static void welcome_paint(welcome_app_t *app) {
+    for (uint32_t y = 0; y < app->height; ++y) {
+        uint32_t design_y = (uint32_t)(((uint64_t)y * WINDOW_HEIGHT) /
+                                       app->height);
+        for (uint32_t x = 0; x < app->width; ++x) {
+            uint32_t design_x = (uint32_t)(((uint64_t)x * WINDOW_WIDTH) /
+                                           app->width);
+            uint32_t color = design_y < 38U
+                ? 0xff24364aU : 0xff18212dU;
+            if (app->settings_mode) {
+                if (design_x >= 24U && design_x < 112U &&
+                    design_y >= 30U && design_y < 45U)
+                    color = app->settings_page == 0
+                        ? 0xff31513fU : 0xff283849U;
+                else if (design_x >= 112U && design_x < 204U &&
+                         design_y >= 30U && design_y < 45U)
+                    color = app->settings_page == 1
+                        ? 0xff31513fU : 0xff283849U;
+                else if (design_x >= 204U && design_x < 296U &&
+                         design_y >= 30U && design_y < 45U)
+                    color = app->settings_page == 2
+                        ? 0xff31513fU : 0xff283849U;
+                else if (app->settings_page == 0 &&
+                         design_x >= 24U && design_x < 112U &&
+                         design_y >= 96U && design_y < 132U)
+                    color = 0xff31513fU;
+                else if (app->settings_page == 0 &&
+                         design_x >= 112U && design_x < 204U &&
+                         design_y >= 96U && design_y < 132U)
+                    color = 0xff503d45U;
+                else if (app->settings_page == 0 &&
+                         design_x >= 204U && design_x < 296U &&
+                         design_y >= 96U && design_y < 132U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 0 &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 138U && design_y < 166U)
+                    color = 0xff2869a8U;
+                else if (app->settings_page == 1 &&
+                         design_x >= 24U && design_x < 92U &&
+                         design_y >= 108U && design_y < 138U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 1 &&
+                         design_x >= 92U && design_x < 160U &&
+                         design_y >= 108U && design_y < 138U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 1 &&
+                         design_x >= 160U && design_x < 228U &&
+                         design_y >= 108U && design_y < 138U)
+                    color = 0xff503d45U;
+                else if (app->settings_page == 1 &&
+                         design_x >= 228U && design_x < 296U &&
+                         design_y >= 108U && design_y < 138U)
+                    color = 0xff2869a8U;
+                else if (app->settings_page == 2 &&
+                         design_x >= 24U && design_x < 158U &&
+                         design_y >= 82U && design_y < 106U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 2 &&
+                         design_x >= 162U && design_x < 296U &&
+                         design_y >= 82U && design_y < 106U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 2 &&
+                         design_x >= 24U && design_x < 112U &&
+                         design_y >= 108U && design_y < 138U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 2 &&
+                         design_x >= 112U && design_x < 204U &&
+                         design_y >= 108U && design_y < 138U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 2 &&
+                         design_x >= 204U && design_x < 296U &&
+                         design_y >= 108U && design_y < 138U)
+                    color = 0xff2869a8U;
+                else if (app->settings_page == 2 &&
+                         design_x >= 24U && design_x < 158U &&
+                         design_y >= 140U && design_y < 166U)
+                    color = 0xff2869a8U;
+                else if (app->settings_page == 2 &&
+                         design_x >= 162U && design_x < 296U &&
+                         design_y >= 140U && design_y < 166U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 2 &&
+                         design_x >= 24U && design_x < 158U &&
+                         design_y >= 155U && design_y < 166U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == 2 &&
+                         design_x >= 24U && design_x < 158U &&
+                         design_y >= 166U && design_y < 180U)
+                    color = 0xff2869a8U;
+                else if (app->settings_page == 2 &&
+                         design_x >= 162U && design_x < 296U &&
+                         design_y >= 166U && design_y < 180U)
+                    color = 0xff2869a8U;
+            } else {
+                if (design_x >= 24U && design_x < 296U &&
+                    design_y >= 92U && design_y < 148U)
+                    color = app->highlighted ? 0xff34a878U : 0xff2869a8U;
+                else if (design_x >= 24U && design_x < 112U &&
+                         design_y >= 46U && design_y < 86U)
+                    color = 0xff31513fU;
+                else if (design_x >= 112U && design_x < 204U &&
+                         design_y >= 46U && design_y < 86U)
+                    color = 0xff35485cU;
+                else if (design_x >= 204U && design_x < 296U &&
+                         design_y >= 46U && design_y < 86U)
+                    color = 0xff503d45U;
+            }
+            app->buffer->pixels[(size_t)y * app->width + x] = color;
+        }
+    }
+    if (app->settings_mode) {
+        welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
+                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        welcome_draw_text(app, "DRIVERS", welcome_scale_x(app, 47U),
+                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+        welcome_draw_text(app, "APPS", welcome_scale_x(app, 146U),
+                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+        welcome_draw_text(app, "DESKTOP", welcome_scale_x(app, 221U),
+                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+        if (app->settings_page == 1) {
+            char value[40];
+            if (app->settings_app_count &&
+                app->selected_app_index < app->settings_app_count) {
+                uint32_t flags = app->settings_app_capabilities[
+                    app->selected_app_index];
+                snprintf(value, sizeof(value), "APP %u OF %u - SYSTEM POLICY",
+                         app->selected_app_index + 1U,
+                         app->settings_app_count);
+                welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 54U), 0xffb8caddU);
+                welcome_draw_text(app,
+                    g_builtin_apps[app->selected_app_index].display_name,
+                    welcome_scale_x(app, 24U), welcome_scale_y(app, 67U),
+                    0xfff4f8fcU);
+                welcome_draw_text(app,
+                    g_builtin_apps[app->selected_app_index].application_id,
+                    welcome_scale_x(app, 24U), welcome_scale_y(app, 79U),
+                    0xffb8caddU);
+                const os_builtin_app_entry_v1_t *selected_app =
+                    &g_builtin_apps[app->selected_app_index];
+                if (flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
+                    welcome_draw_text(app, "DRIVER CONTROL",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                if (flags & OS_APP_CAPABILITY_DESKTOP_CONTROL)
+                    welcome_draw_text(app, "DESKTOP CONTROL",
+                        welcome_scale_x(app, 158U),
+                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                if (flags & OS_APP_CAPABILITY_INPUT_METHOD)
+                    welcome_draw_text(app, "INPUT METHOD",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                if (flags & OS_APP_CAPABILITY_NETWORK_CONNECT)
+                    welcome_draw_text(app, "NETWORK OUTBOUND",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                if (flags & OS_APP_CAPABILITY_NETWORK_LISTEN)
+                    welcome_draw_text(app, "NETWORK LISTEN",
+                        welcome_scale_x(app, 158U),
+                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                uint32_t declared = app->settings_app_network_declared[
+                    app->selected_app_index];
+                uint32_t granted = app->settings_app_network_granted[
+                    app->selected_app_index];
+                if (declared & OS_APP_CAPABILITY_NETWORK_CONNECT) {
+                    welcome_draw_text(app,
+                        (granted & OS_APP_CAPABILITY_NETWORK_CONNECT)
+                            ? "OUTBOUND IPV4: APPROVED (CLICK/G)"
+                            : "OUTBOUND IPV4: BLOCKED (CLICK/G)",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 104U), 0xffffd28aU);
+                }
+                if (declared & OS_APP_CAPABILITY_NETWORK_LISTEN) {
+                    welcome_draw_text(app,
+                        (granted & OS_APP_CAPABILITY_NETWORK_LISTEN)
+                            ? "LISTEN IPV4: APPROVED (CLICK/G)"
+                            : "LISTEN IPV4: BLOCKED (CLICK/G)",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 112U), 0xffffd28aU);
+                }
+                if (!declared && selected_app->requested_permission_count) {
+                    const os_app_permission_request_v1_t *request =
+                        &selected_app->requested_permissions[0];
+                    char request_label[48];
+                    snprintf(request_label, sizeof(request_label),
+                             "REQUEST: %.31s", request->name);
+                    welcome_draw_text(app, request_label,
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 104U), 0xffffd28aU);
+                    welcome_draw_text(app,
+                        "NO USER GRANT HANDLER FOR THIS PERMISSION",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 112U), 0xffb8caddU);
+                } else if (!declared) {
+                    welcome_draw_text(app, "NO APP PERMISSION REQUESTS",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 104U), 0xffa9c5b0U);
+                }
+                if (!flags)
+                    welcome_draw_text(app, "NO EXTRA SYSTEM RIGHTS",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 92U), 0xffa9c5b0U);
+            } else {
+                welcome_draw_text(app, "APP CATALOG UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 65U), 0xfff4f8fcU);
+            }
+            welcome_draw_text(app, "PREV", welcome_scale_x(app, 31U),
+                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+            welcome_draw_text(app, "NEXT", welcome_scale_x(app, 85U),
+                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+            welcome_draw_text(app, "CLEAR", welcome_scale_x(app, 133U),
+                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+            welcome_draw_text(app, "TEST", welcome_scale_x(app, 193U),
+                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+            welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 242U),
+                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+            snprintf(value, sizeof(value), "CLIP:%s PRI:%s C:CLEAR T:TEST",
+                     app->control_selection_available ? "SET" : "EMPTY",
+                     app->control_primary_selection_available
+                         ? "SET" : "EMPTY");
+            welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 145U), 0xffd2e3f2U);
+            welcome_draw_text(app, app->settings_last_app_summary,
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 132U), 0xffb8caddU);
+        } else if (app->settings_page == 2) {
+            char value[40];
+            snprintf(value, sizeof(value), "WORKSPACE %u OF %u",
+                     app->active_workspace + 1U,
+                     OS_DESKTOP_WORKSPACE_COUNT_V1);
+            welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 57U), 0xfff4f8fcU);
+            if (app->desktop_target_window)
+                snprintf(value, sizeof(value), "W%u: %.31s",
+                         app->desktop_target_workspace + 1U,
+                         app->desktop_target_title);
+            else
+                snprintf(value, sizeof(value), "WINDOW: NONE");
+            welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 72U), 0xffb8caddU);
+            welcome_draw_text(app, "PREV WINDOW",
+                              welcome_scale_x(app, 33U),
+                              welcome_scale_y(app, 90U), 0xffe7f0f8U);
+            welcome_draw_text(app, "NEXT WINDOW",
+                              welcome_scale_x(app, 183U),
+                              welcome_scale_y(app, 90U), 0xffe7f0f8U);
+            welcome_draw_text(app, "PREV", welcome_scale_x(app, 50U),
+                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+            welcome_draw_text(app, "NEXT", welcome_scale_x(app, 143U),
+                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+            welcome_draw_text(app, "MOVE NEXT", welcome_scale_x(app, 218U),
+                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+            welcome_draw_text(app,
+                app->keyboard_layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK
+                    ? "KEYBOARD DVORAK (L)" : "KEYBOARD US (L)",
+                welcome_scale_x(app, 27U), welcome_scale_y(app, 149U),
+                0xffe7f0f8U);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "DESKTOP CONTROL READY",
+                welcome_scale_x(app, 164U), welcome_scale_y(app, 149U),
+                0xffd2e3f2U);
+            if (app->keyboard_repeat_rate_hz) {
+                snprintf(value, sizeof(value), "REPEAT %u HZ / %u MS",
+                         app->keyboard_repeat_rate_hz,
+                         app->keyboard_repeat_delay_ms);
+            } else {
+                snprintf(value, sizeof(value), "REPEAT OFF / %u MS",
+                         app->keyboard_repeat_delay_ms);
+            }
+            welcome_draw_text(app, value, welcome_scale_x(app, 27U),
+                              welcome_scale_y(app, 158U), 0xffe7f0f8U);
+            snprintf(value, sizeof(value), "SPEED %u%% (M)",
+                     app->pointer_speed_percent);
+            welcome_draw_text(app, value, welcome_scale_x(app, 27U),
+                              welcome_scale_y(app, 168U), 0xffe7f0f8U);
+            snprintf(value, sizeof(value), "SIZE %u%% (C)",
+                     app->cursor_size_percent);
+            welcome_draw_text(app, value, welcome_scale_x(app, 165U),
+                              welcome_scale_y(app, 168U), 0xffe7f0f8U);
+        } else if (app->driver_count) {
+            char value[40];
+            snprintf(value, sizeof(value), "DRIVER %u OF %u",
+                     app->driver_selected + 1U, app->driver_count);
+            welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 46U), 0xffb8caddU);
+            welcome_draw_text(app,
+                              app->driver_names[app->driver_selected],
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 62U), 0xfff4f8fcU);
+            snprintf(value, sizeof(value), "ID %llu",
+                     (unsigned long long)
+                         app->driver_ids[app->driver_selected]);
+            welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 75U), 0xffb8caddU);
+            uint32_t flags = app->driver_state_flags[app->driver_selected];
+            const char *state = (flags & OS_DRIVER_MANAGER_ENTRY_STOPPING)
+                ? "STATE STOPPING"
+                : (flags & OS_DRIVER_MANAGER_ENTRY_STARTING)
+                    ? "STATE STARTING"
+                    : (flags & OS_DRIVER_MANAGER_ENTRY_RUNNING)
+                        ? "STATE RUNNING" : "STATE STOPPED";
+            welcome_draw_text(app, state, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 87U), 0xfff4f8fcU);
+            welcome_draw_text(app, "START", welcome_scale_x(app, 47U),
+                              welcome_scale_y(app, 110U), 0xffe7f0f8U);
+            welcome_draw_text(app, "STOP", welcome_scale_x(app, 143U),
+                              welcome_scale_y(app, 110U), 0xfff4e5e8U);
+            welcome_draw_text(app, "NEXT", welcome_scale_x(app, 235U),
+                              welcome_scale_y(app, 110U), 0xffe7f0f8U);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "DRIVER CONTROL READY",
+                welcome_scale_x(app, 34U), welcome_scale_y(app, 148U),
+                0xffd2e3f2U);
+        } else {
+            welcome_draw_text(app, "NO REGISTERED DRIVERS",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 60U), 0xfff4f8fcU);
+            welcome_draw_text(app, "START", welcome_scale_x(app, 47U),
+                              welcome_scale_y(app, 110U), 0xffe7f0f8U);
+            welcome_draw_text(app, "STOP", welcome_scale_x(app, 143U),
+                              welcome_scale_y(app, 110U), 0xfff4e5e8U);
+            welcome_draw_text(app, "NEXT", welcome_scale_x(app, 235U),
+                              welcome_scale_y(app, 110U), 0xffe7f0f8U);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "DRIVER CONTROL READY",
+                welcome_scale_x(app, 34U), welcome_scale_y(app, 148U),
+                0xffd2e3f2U);
+        }
+        if (app->settings_page == 1)
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "SYSTEM CATALOG",
+                welcome_scale_x(app, 34U), welcome_scale_y(app, 153U),
+                0xffd2e3f2U);
+        return;
+    }
+    if (app->clipboard_provider_mode) {
+        welcome_draw_text(app, "CLIPBOARD EXAMPLE",
+                          welcome_scale_x(app, 16U),
+                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        welcome_draw_text(app, "CLICK TO SHARE SAMPLE TEXT",
+                          welcome_scale_x(app, 24U),
+                          welcome_scale_y(app, 58U), 0xfff4f8fcU);
+        welcome_draw_text(app, app->desktop_status[0]
+            ? app->desktop_status : "NO EXTRA SYSTEM RIGHTS",
+            welcome_scale_x(app, 24U), welcome_scale_y(app, 92U),
+            0xffa9c5b0U);
+        welcome_draw_text(app, "ORDINARY WAYLAND SELECTION",
+                          welcome_scale_x(app, 24U),
+                          welcome_scale_y(app, 124U), 0xffb8caddU);
+        return;
+    }
+    welcome_draw_text(app, "WELCOME", welcome_scale_x(app, 16U),
+                      welcome_scale_y(app, 14U), 0xffe7f0f8U);
+    welcome_draw_text(app, "LAUNCH", welcome_scale_x(app, 50U),
+                      welcome_scale_y(app, 51U), 0xffe7f0f8U);
+    welcome_draw_text(app, "FOCUS", welcome_scale_x(app, 143U),
+                      welcome_scale_y(app, 51U), 0xffe7f0f8U);
+    welcome_draw_text(app, "CLOSE", welcome_scale_x(app, 233U),
+                      welcome_scale_y(app, 51U), 0xfff4e5e8U);
+    welcome_draw_text(app, app->desktop_status[0]
+        ? app->desktop_status : "SESSION OFFLINE",
+        welcome_scale_x(app, 34U), welcome_scale_y(app, 68U),
+        0xffb8caddU);
+    const char *selected_name = app->selected_app_index < OS_BUILTIN_APP_COUNT
+        ? g_builtin_apps[app->selected_app_index].display_name : "INVALID";
+    welcome_draw_text(app, "APP:", welcome_scale_x(app, 34U),
+                      welcome_scale_y(app, 100U), 0xffb8caddU);
+    welcome_draw_text(app, selected_name, welcome_scale_x(app, 70U),
+                      welcome_scale_y(app, 100U), 0xfff4f8fcU);
+    welcome_draw_text(app,
+        app->typed_length ? app->typed : "TYPE TO CHECK KEYBOARD",
+        welcome_scale_x(app, 34U), welcome_scale_y(app, 124U),
+        0xfff4f8fcU);
+    if (app->preedit[0]) {
+        char preedit[sizeof(app->preedit) + 10U];
+        snprintf(preedit, sizeof(preedit), "PREEDIT: %s", app->preedit);
+        welcome_draw_text(app, preedit, welcome_scale_x(app, 34U),
+                          welcome_scale_y(app, 142U), 0xffffd28aU);
+    } else if (app->text_input_enabled) {
+        welcome_draw_text(app, "OS TEXT INPUT READY",
+                          welcome_scale_x(app, 34U),
+                          welcome_scale_y(app, 142U), 0xffa9c5b0U);
+    }
+}
+
+static void welcome_buffer_unlink(welcome_app_t *app,
+                                  welcome_buffer_t *buffer) {
+    welcome_buffer_t **cursor = &app->buffers;
+    while (*cursor && *cursor != buffer) cursor = &(*cursor)->next;
+    if (*cursor == buffer) *cursor = buffer->next;
+}
+
+static void welcome_buffer_dispose(welcome_buffer_t *buffer) {
+    if (!buffer) return;
+    welcome_app_t *app = buffer->owner;
+    welcome_buffer_unlink(app, buffer);
+    if (buffer->retired) {
+        printf("Wayland welcome: retired SHM buffer reclaimed %ux%u\n",
+               buffer->width, buffer->height);
+        fflush(stdout);
+    }
+    if (buffer->proxy) wl_buffer_destroy(buffer->proxy);
+    if (buffer->pixels && buffer->pixels != MAP_FAILED)
+        munmap(buffer->pixels, buffer->bytes);
+    free(buffer);
+}
+
+static void welcome_present(welcome_app_t *app);
+
+static void welcome_buffer_release(void *data, struct wl_buffer *proxy) {
+    welcome_buffer_t *buffer = data;
+    if (!buffer || buffer->proxy != proxy) return;
+    buffer->busy = 0;
+    if (buffer->retired) {
+        welcome_buffer_dispose(buffer);
+        return;
+    }
+    if (buffer->owner->dirty) welcome_present(buffer->owner);
+}
+
+static const struct wl_buffer_listener welcome_buffer_listener = {
+    .release = welcome_buffer_release,
+};
+
+static welcome_buffer_t *welcome_buffer_create(welcome_app_t *app,
+                                                uint32_t width,
+                                                uint32_t height) {
+    if (!app || !width || !height || width > WINDOW_MAX_WIDTH ||
+        height > WINDOW_MAX_HEIGHT)
+        return NULL;
+    size_t bytes = (size_t)width * height * sizeof(uint32_t);
+    if (bytes > INT32_MAX) return NULL;
+
+    welcome_buffer_t *buffer = calloc(1, sizeof(*buffer));
+    if (!buffer) return NULL;
+    buffer->owner = app;
+    buffer->width = width;
+    buffer->height = height;
+    buffer->bytes = bytes;
+
+    int shm_fd = memfd_create("os-wayland-welcome", MFD_CLOEXEC);
+    if (shm_fd < 0) goto failed;
+    if (ftruncate(shm_fd, (off_t)bytes) != 0) {
+        close(shm_fd);
+        goto failed;
+    }
+    buffer->pixels = mmap(NULL, bytes, PROT_READ | PROT_WRITE, MAP_SHARED,
+                          shm_fd, 0);
+    if (buffer->pixels == MAP_FAILED) {
+        buffer->pixels = NULL;
+        close(shm_fd);
+        goto failed;
+    }
+    struct wl_shm_pool *pool = wl_shm_create_pool(
+        app->shm, shm_fd, (int32_t)bytes);
+    close(shm_fd);
+    if (!pool) goto failed;
+    buffer->proxy = wl_shm_pool_create_buffer(
+        pool, 0, (int32_t)width, (int32_t)height,
+        (int32_t)(width * sizeof(uint32_t)), WL_SHM_FORMAT_XRGB8888);
+    wl_shm_pool_destroy(pool);
+    if (!buffer->proxy || wl_buffer_add_listener(
+            buffer->proxy, &welcome_buffer_listener, buffer) != 0)
+        goto failed;
+    buffer->next = app->buffers;
+    app->buffers = buffer;
+    return buffer;
+
+failed:
+    if (buffer->proxy) wl_buffer_destroy(buffer->proxy);
+    if (buffer->pixels && buffer->pixels != MAP_FAILED)
+        munmap(buffer->pixels, buffer->bytes);
+    free(buffer);
+    return NULL;
+}
+
+static uint32_t welcome_clamp_dimension(int32_t value, uint32_t fallback,
+                                        uint32_t minimum, uint32_t maximum) {
+    if (value <= 0) return fallback;
+    uint32_t dimension = (uint32_t)value;
+    if (dimension < minimum) return minimum;
+    if (dimension > maximum) return maximum;
+    return dimension;
+}
+
+static int welcome_resize_buffer(welcome_app_t *app, uint32_t width,
+                                 uint32_t height) {
+    width = welcome_clamp_dimension((int32_t)width, WINDOW_WIDTH,
+                                    WINDOW_MIN_WIDTH, WINDOW_MAX_WIDTH);
+    height = welcome_clamp_dimension((int32_t)height, WINDOW_HEIGHT,
+                                     WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT);
+    if (app->buffer && app->buffer->width == width &&
+        app->buffer->height == height)
+        return 0;
+    welcome_buffer_t *replacement = welcome_buffer_create(app, width, height);
+    if (!replacement) return -1;
+    welcome_buffer_t *previous = app->buffer;
+    app->buffer = replacement;
+    app->width = width;
+    app->height = height;
+    if (previous) {
+        printf("Wayland welcome: resized SHM buffer to %ux%u\n",
+               width, height);
+        fflush(stdout);
+    }
+    if (previous) {
+        previous->retired = 1;
+        if (!previous->busy) welcome_buffer_dispose(previous);
+    }
+    if (app->configured) welcome_present(app);
+    return 0;
+}
+
+static void welcome_present(welcome_app_t *app) {
+    if (!app->surface || !app->buffer || !app->configured) return;
+    if (app->buffer->busy) {
+        app->dirty = 1;
+        return;
+    }
+    welcome_paint(app);
+    app->dirty = 0;
+    app->buffer->busy = 1;
+    wl_surface_attach(app->surface, app->buffer->proxy, 0, 0);
+    wl_surface_damage(app->surface, 0, 0, (int32_t)app->width,
+                      (int32_t)app->height);
+    wl_surface_commit(app->surface);
+    (void)wl_display_flush(app->display);
+}
+
+static void wm_ping(void *data, struct xdg_wm_base *wm_base,
+                    uint32_t serial) {
+    (void)data;
+    xdg_wm_base_pong(wm_base, serial);
+}
+
+static const struct xdg_wm_base_listener wm_listener = {
+    .ping = wm_ping,
+};
+
+static void surface_configure(void *data, struct xdg_surface *surface,
+                              uint32_t serial) {
+    welcome_app_t *app = data;
+    xdg_surface_ack_configure(surface, serial);
+    app->configured = 1;
+    uint32_t width = welcome_clamp_dimension(app->configure_width,
+        app->width ? app->width : WINDOW_WIDTH,
+        WINDOW_MIN_WIDTH, WINDOW_MAX_WIDTH);
+    uint32_t height = welcome_clamp_dimension(app->configure_height,
+        app->height ? app->height : WINDOW_HEIGHT,
+        WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT);
+    app->configure_width = 0;
+    app->configure_height = 0;
+    if (welcome_resize_buffer(app, width, height) != 0)
+        app->buffer_error = 1;
+}
+
+static const struct xdg_surface_listener xdg_surface_listener = {
+    .configure = surface_configure,
+};
+
+static void toplevel_configure(void *data, struct xdg_toplevel *toplevel,
+                               int32_t width, int32_t height,
+                               struct wl_array *states) {
+    welcome_app_t *app = data;
+    (void)toplevel;
+    int maximized = 0;
+    uint32_t *state;
+    if (states) {
+        wl_array_for_each(state, states) {
+            if (*state == XDG_TOPLEVEL_STATE_MAXIMIZED) {
+                maximized = 1;
+                break;
+            }
+        }
+    }
+    if (maximized != app->maximized) {
+        app->maximized = maximized;
+        printf("Wayland welcome: window %s\n",
+               maximized ? "maximized" : "restored");
+        fflush(stdout);
+    }
+    app->configure_width = width;
+    app->configure_height = height;
+}
+
+static void toplevel_close(void *data, struct xdg_toplevel *toplevel) {
+    welcome_app_t *app = data;
+    (void)toplevel;
+    if (app->dock_focus_test) {
+        puts(app->dock_secondary
+            ? "Wayland Dock secondary received close request"
+            : "Wayland Dock primary received close request");
+        fflush(stdout);
+    }
+    app->close_requested = 1;
+}
+
+static const struct xdg_toplevel_listener toplevel_listener = {
+    .configure = toplevel_configure,
+    .close = toplevel_close,
+};
+
+static void pointer_enter(void *data, struct wl_pointer *pointer,
+                          uint32_t serial, struct wl_surface *surface,
+                          wl_fixed_t x, wl_fixed_t y) {
+    (void)pointer;
+    (void)serial;
+    (void)surface;
+    welcome_app_t *app = data;
+    app->pointer_x = wl_fixed_to_int(x);
+    app->pointer_y = wl_fixed_to_int(y);
+}
+
+static void pointer_leave(void *data, struct wl_pointer *pointer,
+                          uint32_t serial, struct wl_surface *surface) {
+    (void)pointer;
+    (void)serial;
+    (void)surface;
+    welcome_app_t *app = data;
+    app->pointer_x = -1;
+    app->pointer_y = -1;
+}
+
+static void pointer_motion(void *data, struct wl_pointer *pointer,
+                           uint32_t time, wl_fixed_t x, wl_fixed_t y) {
+    (void)pointer;
+    (void)time;
+    welcome_app_t *app = data;
+    app->pointer_x = wl_fixed_to_int(x);
+    app->pointer_y = wl_fixed_to_int(y);
+}
+
+static void pointer_button(void *data, struct wl_pointer *pointer,
+                           uint32_t serial, uint32_t time, uint32_t button,
+                           uint32_t state) {
+    (void)pointer;
+    (void)time;
+    welcome_app_t *app = data;
+    int32_t design_x = app->width
+        ? (int32_t)(((int64_t)app->pointer_x * WINDOW_WIDTH) / app->width)
+        : app->pointer_x;
+    int32_t design_y = app->height
+        ? (int32_t)(((int64_t)app->pointer_y * WINDOW_HEIGHT) / app->height)
+        : app->pointer_y;
+    if (app->clipboard_provider_mode && button == BUTTON_LEFT &&
+        state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        printf("Clipboard Example: pointer press received x=%d y=%d serial=%u\n",
+               design_x, design_y, serial);
+        fflush(stdout);
+        if (welcome_clipboard_provider_publish(app, serial) != 0) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "CLIPBOARD SERVICE ERROR");
+            welcome_present(app);
+        }
+        return;
+    }
+    if (app->settings_mode && button == BUTTON_LEFT &&
+        state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        printf("Settings UI: pointer press page=%u x=%d y=%d\n",
+               app->settings_page, design_x, design_y);
+        fflush(stdout);
+        if (design_y >= 30 && design_y < 45 &&
+            design_x >= 24 && design_x < 296) {
+            app->settings_page = design_x < 112 ? 0U
+                : design_x < 204 ? 1U : 2U;
+            welcome_settings_page_refresh(app);
+        } else if (app->settings_page == 0 &&
+                   design_y >= 96 && design_y < 132 &&
+                   design_x >= 24 && design_x < 296) {
+            if (design_x < 112) {
+                (void)welcome_driver_lifecycle(
+                    app, OS_DRIVER_MANAGER_OP_START);
+            } else if (design_x < 204) {
+                (void)welcome_driver_lifecycle(
+                    app, OS_DRIVER_MANAGER_OP_STOP);
+            } else if (app->driver_count) {
+                app->driver_selected =
+                    (app->driver_selected + 1U) % app->driver_count;
+                snprintf(app->desktop_status,
+                         sizeof(app->desktop_status), "DRIVER SELECTED");
+            }
+        } else if (app->settings_page == 0 &&
+                   design_y >= 138 && design_y < 166 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_driver_refresh(app);
+        } else if (app->settings_page == 1 &&
+                   design_y >= 100 && design_y < 108 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_settings_permission_toggle(
+                app, OS_APP_CAPABILITY_NETWORK_CONNECT);
+        } else if (app->settings_page == 1 &&
+                   design_y >= 108 && design_y < 119 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_settings_permission_toggle(
+                app, OS_APP_CAPABILITY_NETWORK_LISTEN);
+        } else if (app->settings_page == 1 &&
+                   design_y >= 108 && design_y < 138 &&
+                   design_x >= 24 && design_x < 296) {
+            if (design_x < 78 && app->settings_app_count) {
+                uint32_t count = app->settings_app_count;
+                app->selected_app_index =
+                    (app->selected_app_index + count - 1U) % count;
+            } else if (design_x < 132 && app->settings_app_count) {
+                app->selected_app_index =
+                    (app->selected_app_index + 1U) %
+                    app->settings_app_count;
+            } else if (design_x < 186) {
+                (void)welcome_settings_clear_clipboard(app);
+            } else if (design_x < 240) {
+                app->control_test_requested = 1;
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "CLIPBOARD TEST QUEUED");
+            } else {
+                (void)welcome_settings_catalog_refresh(app);
+                (void)welcome_settings_last_app_refresh(app);
+            }
+        } else if (app->settings_page == 2 &&
+                   design_y >= 82 && design_y < 106 &&
+                   design_x >= 24 && design_x < 296) {
+            if (app->desktop_target_count) {
+                if (design_x < 158) {
+                    app->desktop_selection_index =
+                        (app->desktop_selection_index +
+                         app->desktop_target_count - 1U) %
+                        app->desktop_target_count;
+                } else {
+                    app->desktop_selection_index =
+                        (app->desktop_selection_index + 1U) %
+                        app->desktop_target_count;
+                }
+            }
+            (void)welcome_session_refresh(app, 0);
+        } else if (app->settings_page == 2 &&
+                   design_y >= 108 && design_y < 138 &&
+                   design_x >= 24 && design_x < 296) {
+            if (design_x < 112) {
+                (void)welcome_workspace_request(
+                    app, OS_DESKTOP_OP_SWITCH_WORKSPACE, -1, 0);
+            } else if (design_x < 204) {
+                (void)welcome_workspace_request(
+                    app, OS_DESKTOP_OP_SWITCH_WORKSPACE, 1, 0);
+            } else {
+                if (app->desktop_target_window) {
+                    (void)welcome_workspace_request(
+                        app,
+                        OS_DESKTOP_OP_MOVE_WINDOW_TO_NEXT_WORKSPACE, 0,
+                        app->desktop_target_window);
+                } else {
+                    snprintf(app->desktop_status,
+                             sizeof(app->desktop_status),
+                             "NO WINDOW SELECTED");
+                }
+            }
+        } else if (app->settings_page == 2 &&
+                   design_y >= 140 && design_y < 155 &&
+                   design_x >= 24 && design_x < 158) {
+            uint32_t next_layout = (app->keyboard_layout + 1U) %
+                OS_DESKTOP_KEYBOARD_LAYOUT_COUNT;
+            (void)welcome_keyboard_layout_request(
+                app, OS_DESKTOP_OP_SET_KEYBOARD_LAYOUT, next_layout);
+        } else if (app->settings_page == 2 &&
+                   design_y >= 155 && design_y < 166 &&
+                   design_x >= 24 && design_x < 158) {
+            (void)welcome_keyboard_repeat_advance(app);
+        } else if (app->settings_page == 2 &&
+                   design_y >= 166 && design_y < 180 &&
+                   design_x >= 24 && design_x < 296) {
+            if (design_x < 160)
+                (void)welcome_pointer_speed_advance(app);
+            else if (design_x >= 162)
+                (void)welcome_cursor_size_advance(app);
+        }
+        welcome_present(app);
+        return;
+    }
+    if (button == BUTTON_LEFT &&
+        state == WL_POINTER_BUTTON_STATE_PRESSED &&
+        design_x >= 24 && design_x < 296 &&
+        design_y >= 46 && design_y < 86) {
+        if (design_x < 112) {
+            (void)welcome_session_launch(app, app->selected_app_index);
+        } else {
+            (void)welcome_session_refresh(app,
+                design_x < 204 ? 1 : 2);
+        }
+        welcome_present(app);
+        return;
+    }
+    if (button != BUTTON_LEFT || state != WL_POINTER_BUTTON_STATE_PRESSED ||
+        design_x < 24 || design_x >= 296 ||
+        design_y < 92 || design_y >= 148)
+        return;
+    app->highlighted = !app->highlighted;
+    app->selected_app_index = (app->selected_app_index + 1U) %
+                              (uint32_t)OS_BUILTIN_APP_COUNT;
+    welcome_present(app);
+}
+
+static void pointer_axis(void *data, struct wl_pointer *pointer,
+                         uint32_t time, uint32_t axis, wl_fixed_t value) {
+    (void)data;
+    (void)pointer;
+    (void)time;
+    (void)axis;
+    (void)value;
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion,
+    .button = pointer_button,
+    .axis = pointer_axis,
+};
+
+static char welcome_key_character(uint32_t key, int shifted, int caps) {
+    char ch = 0;
+    switch (key) {
+    case 16: ch = 'q'; break; case 17: ch = 'w'; break;
+    case 18: ch = 'e'; break; case 19: ch = 'r'; break;
+    case 20: ch = 't'; break; case 21: ch = 'y'; break;
+    case 22: ch = 'u'; break; case 23: ch = 'i'; break;
+    case 24: ch = 'o'; break; case 25: ch = 'p'; break;
+    case 30: ch = 'a'; break; case 31: ch = 's'; break;
+    case 32: ch = 'd'; break; case 33: ch = 'f'; break;
+    case 34: ch = 'g'; break; case 35: ch = 'h'; break;
+    case 36: ch = 'j'; break; case 37: ch = 'k'; break;
+    case 38: ch = 'l'; break; case 44: ch = 'z'; break;
+    case 45: ch = 'x'; break; case 46: ch = 'c'; break;
+    case 47: ch = 'v'; break; case 48: ch = 'b'; break;
+    case 49: ch = 'n'; break; case 50: ch = 'm'; break;
+    case 2: ch = shifted ? '!' : '1'; break;
+    case 3: ch = shifted ? '@' : '2'; break;
+    case 4: ch = shifted ? '#' : '3'; break;
+    case 5: ch = shifted ? '$' : '4'; break;
+    case 6: ch = shifted ? '%' : '5'; break;
+    case 7: ch = shifted ? '^' : '6'; break;
+    case 8: ch = shifted ? '&' : '7'; break;
+    case 9: ch = shifted ? '*' : '8'; break;
+    case 10: ch = shifted ? '(' : '9'; break;
+    case 11: ch = shifted ? ')' : '0'; break;
+    case 12: ch = shifted ? '_' : '-'; break;
+    case 13: ch = shifted ? '+' : '='; break;
+    case 26: ch = shifted ? '{' : '['; break;
+    case 27: ch = shifted ? '}' : ']'; break;
+    case 39: ch = shifted ? ':' : ';'; break;
+    case 40: ch = shifted ? '"' : '\''; break;
+    case 41: ch = shifted ? '~' : '`'; break;
+    case 43: ch = shifted ? '|' : '\\'; break;
+    case 51: ch = shifted ? '<' : ','; break;
+    case 52: ch = shifted ? '>' : '.'; break;
+    case 53: ch = shifted ? '?' : '/'; break;
+    case 57: ch = ' '; break;
+    default: return 0;
+    }
+    if (ch >= 'a' && ch <= 'z' && (shifted != caps))
+        ch = (char)(ch - 'a' + 'A');
+    return ch;
+}
+
+static void keyboard_keymap(void *data, struct wl_keyboard *keyboard,
+                            uint32_t format, int32_t fd, uint32_t size) {
+    welcome_app_t *app = data;
+    (void)keyboard;
+    if (fd < 0) return;
+    if (!app || !app->settings_mode ||
+        format != WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 || size == 0 ||
+        size >= 8192U || lseek(fd, 0, SEEK_SET) < 0) {
+        close(fd);
+        return;
+    }
+    char keymap[8192];
+    size_t offset = 0;
+    while (offset < size) {
+        ssize_t amount = read(fd, keymap + offset, size - offset);
+        if (amount < 0 && errno == EINTR) continue;
+        if (amount <= 0) break;
+        offset += (size_t)amount;
+    }
+    close(fd);
+    if (offset != size) return;
+    keymap[offset] = '\0';
+    const char *layout_name = NULL;
+    if (strstr(keymap, "English (US, Dvorak)")) {
+        app->keyboard_layout = OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK;
+        layout_name = "US-Dvorak";
+    } else if (strstr(keymap, "English (US)")) {
+        app->keyboard_layout = OS_DESKTOP_KEYBOARD_LAYOUT_US;
+        layout_name = "US";
+    }
+    if (layout_name) {
+        ++app->keyboard_keymap_event_count;
+        printf("Settings Wayland XKB keymap received: %s PASS (event=%u)\n",
+               layout_name, app->keyboard_keymap_event_count);
+        fflush(stdout);
+    }
+}
+
+static void keyboard_enter(void *data, struct wl_keyboard *keyboard,
+                           uint32_t serial, struct wl_surface *surface,
+                           struct wl_array *keys) {
+    welcome_app_t *app = data;
+    (void)keyboard;
+    (void)serial;
+    (void)surface;
+    (void)keys;
+    if (app->settings_mode) {
+        puts("Settings keyboard focus entered");
+        fflush(stdout);
+    }
+    if (app->dock_focus_test) {
+        uint32_t enter_count = ++app->dock_focus_enter_count;
+        printf("Wayland task switcher client focus enter: role=%s count=%u\n",
+               app->dock_secondary ? "secondary" : "primary", enter_count);
+        fflush(stdout);
+        if (app->dock_secondary) {
+            puts("Wayland Dock secondary keyboard focus PASS");
+        } else if (++app->dock_primary_focus_enters == 1U) {
+            puts("Wayland Dock primary keyboard focus PASS");
+        } else if (app->dock_primary_focus_enters == 2U &&
+                   welcome_session_refresh(app, 0) == 0 &&
+                   app->desktop_window_count == 1U) {
+            puts("Wayland Alt+F4 close and focus restore PASS");
+        }
+        fflush(stdout);
+    }
+}
+
+static void keyboard_leave(void *data, struct wl_keyboard *keyboard,
+                           uint32_t serial, struct wl_surface *surface) {
+    welcome_app_t *app = data;
+    (void)keyboard;
+    (void)serial;
+    (void)surface;
+    app->shift_down = 0;
+    app->keyboard_layout_toggle_pending = 0;
+    if (app->settings_mode) {
+        puts("Settings keyboard focus left");
+        fflush(stdout);
+    }
+}
+
+static int welcome_settings_keyboard_action(welcome_app_t *app,
+                                           uint32_t key) {
+    if (!app || !app->settings_mode) return 0;
+    if (key == 15U) {
+        app->settings_page = (app->settings_page +
+            (app->shift_down ? 2U : 1U)) % 3U;
+        welcome_settings_page_refresh(app);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "PAGE %u OF 3", app->settings_page + 1U);
+        printf("Settings keyboard: page %u of 3\n",
+               app->settings_page + 1U);
+        return 1;
+    }
+    if (key == 19U) {
+        welcome_settings_page_refresh(app);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "SETTINGS REFRESHED");
+        printf("Settings keyboard: refreshed page %u\n",
+               app->settings_page + 1U);
+        return 1;
+    }
+    if (key == 46U) {
+        (void)welcome_settings_clear_clipboard(app);
+        puts("Settings keyboard: cleared regular and primary clipboard");
+        fflush(stdout);
+        return 1;
+    }
+    if (key == 20U) {
+        app->control_test_requested = 1;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CLIPBOARD TEST QUEUED");
+        return 1;
+    }
+    if (app->settings_page == 2U) {
+        if (key == 38U) {
+            app->keyboard_layout_toggle_pending = 1;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "LAYOUT AFTER RELEASE");
+            puts("Settings keyboard: layout change queued until key release");
+            fflush(stdout);
+            return 1;
+        }
+        if (key == 25U) {
+            (void)welcome_keyboard_repeat_advance(app);
+            puts("Settings keyboard: changed system key-repeat profile");
+            fflush(stdout);
+            return 1;
+        }
+        if (key == 50U) {
+            (void)welcome_pointer_speed_advance(app);
+            puts("Settings keyboard: changed system pointer speed");
+            fflush(stdout);
+            return 1;
+        }
+        if (key == 46U) {
+            (void)welcome_cursor_size_advance(app);
+            puts("Settings keyboard: changed system cursor size");
+            fflush(stdout);
+            return 1;
+        }
+        if (key == 103U || key == 108U) {
+            if (app->desktop_target_count) {
+                if (key == 103U) {
+                    app->desktop_selection_index =
+                        (app->desktop_selection_index +
+                         app->desktop_target_count - 1U) %
+                        app->desktop_target_count;
+                } else {
+                    app->desktop_selection_index =
+                        (app->desktop_selection_index + 1U) %
+                        app->desktop_target_count;
+                }
+                (void)welcome_session_refresh(app, 0);
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "WINDOW SELECTED");
+            } else {
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "NO WINDOW AVAILABLE");
+            }
+            printf("Settings keyboard: window selection moved %s\n",
+                   key == 103U ? "previous" : "next");
+            return 1;
+        }
+        if (key == 105U || key == 106U) {
+            (void)welcome_workspace_request(
+                app, OS_DESKTOP_OP_SWITCH_WORKSPACE,
+                key == 105U ? -1 : 1, 0);
+            printf("Settings keyboard: switched workspace %s\n",
+                   key == 105U ? "previous" : "next");
+            return 1;
+        }
+        if (key == 28U) {
+            if (app->desktop_target_window) {
+                (void)welcome_workspace_request(
+                    app, OS_DESKTOP_OP_MOVE_WINDOW_TO_NEXT_WORKSPACE, 0,
+                    app->desktop_target_window);
+            } else {
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "NO WINDOW SELECTED");
+            }
+            puts("Settings keyboard: move selected window to next workspace");
+            fflush(stdout);
+            return 1;
+        }
+    } else if (app->settings_page == 1U && key == 34U) {
+        if (app->selected_app_index < app->settings_app_count) {
+            uint32_t declared = app->settings_app_network_declared[
+                app->selected_app_index];
+            uint32_t permission =
+                (declared & OS_APP_CAPABILITY_NETWORK_CONNECT)
+                    ? OS_APP_CAPABILITY_NETWORK_CONNECT
+                    : (declared & OS_APP_CAPABILITY_NETWORK_LISTEN)
+                        ? OS_APP_CAPABILITY_NETWORK_LISTEN : 0U;
+            if (permission)
+                (void)welcome_settings_permission_toggle(app, permission);
+            else
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "APP HAS NO NETWORK REQUEST");
+        }
+        return 1;
+    } else if (app->settings_page == 1U &&
+               (key == 105U || key == 106U)) {
+        if (app->settings_app_count) {
+            uint32_t count = app->settings_app_count;
+            app->selected_app_index = key == 105U
+                ? (app->selected_app_index + count - 1U) % count
+                : (app->selected_app_index + 1U) % count;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "APP SELECTED");
+        }
+        return 1;
+    } else if (app->settings_page == 0U &&
+               (key == 105U || key == 106U)) {
+        if (app->driver_count) {
+            app->driver_selected = key == 105U
+                ? (app->driver_selected + app->driver_count - 1U) %
+                    app->driver_count
+                : (app->driver_selected + 1U) % app->driver_count;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DRIVER SELECTED");
+        }
+        return 1;
+    }
+    return key == 28U;
+}
+
+static void keyboard_key(void *data, struct wl_keyboard *keyboard,
+                         uint32_t serial, uint32_t time, uint32_t key,
+                         uint32_t key_state) {
+    welcome_app_t *app = data;
+    (void)keyboard;
+    (void)time;
+    if (app && app->settings_mode && key == 38U &&
+        key_state == WL_KEYBOARD_KEY_STATE_RELEASED &&
+        app->keyboard_layout_toggle_pending) {
+        app->keyboard_layout_toggle_pending = 0;
+        uint32_t next_layout = (app->keyboard_layout + 1U) %
+            OS_DESKTOP_KEYBOARD_LAYOUT_COUNT;
+        int rc = welcome_keyboard_layout_request(
+            app, OS_DESKTOP_OP_SET_KEYBOARD_LAYOUT, next_layout);
+        printf("Settings keyboard: layout switch after key release %s\n",
+               rc == 0 ? "PASS" : "FAILED");
+        fflush(stdout);
+        welcome_present(app);
+        return;
+    }
+    if (key_state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
+    if (app->clipboard_provider_mode) {
+        if (welcome_clipboard_provider_publish(app, serial) != 0) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "CLIPBOARD SERVICE ERROR");
+            welcome_present(app);
+        }
+        return;
+    }
+    if (app->settings_mode) {
+        if (welcome_settings_keyboard_action(app, key))
+            welcome_present(app);
+        return;
+    }
+    if (key == 1U) {
+        app->typed_length = 0;
+        app->typed[0] = '\0';
+    } else if (key == 14U) {
+        if (app->typed_length) app->typed[--app->typed_length] = '\0';
+    } else if (key == 28U) {
+        if (app->typed_length + 1U < sizeof(app->typed)) {
+            app->typed[app->typed_length++] = '\n';
+            app->typed[app->typed_length] = '\0';
+        }
+    } else {
+        char ch = welcome_key_character(key, app->shift_down,
+                                        app->caps_locked);
+        if (ch && app->typed_length + 1U < sizeof(app->typed)) {
+            app->typed[app->typed_length++] = ch;
+            app->typed[app->typed_length] = '\0';
+        }
+    }
+    welcome_present(app);
+}
+
+static void keyboard_modifiers(void *data, struct wl_keyboard *keyboard,
+                               uint32_t serial, uint32_t depressed,
+                               uint32_t latched, uint32_t locked,
+                               uint32_t group) {
+    welcome_app_t *app = data;
+    (void)keyboard;
+    (void)serial;
+    (void)latched;
+    (void)group;
+    app->shift_down = (depressed & 1U) != 0;
+    app->caps_locked = (locked & 2U) != 0;
+}
+
+static void keyboard_repeat_info(void *data, struct wl_keyboard *keyboard,
+                                 int32_t rate, int32_t delay) {
+    (void)data;
+    (void)keyboard;
+    (void)rate;
+    (void)delay;
+}
+
+static const struct wl_keyboard_listener keyboard_listener = {
+    .keymap = keyboard_keymap,
+    .enter = keyboard_enter,
+    .leave = keyboard_leave,
+    .key = keyboard_key,
+    .modifiers = keyboard_modifiers,
+    .repeat_info = keyboard_repeat_info,
+};
+
+static void seat_capabilities(void *data, struct wl_seat *seat,
+                              uint32_t capabilities) {
+    welcome_app_t *app = data;
+    if ((capabilities & WL_SEAT_CAPABILITY_POINTER) && !app->pointer) {
+        app->pointer = wl_seat_get_pointer(seat);
+        if (!app->pointer ||
+            wl_pointer_add_listener(app->pointer, &pointer_listener, app) != 0)
+            app->close_requested = 1;
+    } else if (!(capabilities & WL_SEAT_CAPABILITY_POINTER) && app->pointer) {
+        wl_pointer_destroy(app->pointer);
+        app->pointer = NULL;
+    }
+    if ((capabilities & WL_SEAT_CAPABILITY_KEYBOARD) && !app->keyboard) {
+        app->keyboard = wl_seat_get_keyboard(seat);
+        if (!app->keyboard || wl_keyboard_add_listener(
+                app->keyboard, &keyboard_listener, app) != 0)
+            app->close_requested = 1;
+    } else if (!(capabilities & WL_SEAT_CAPABILITY_KEYBOARD) &&
+               app->keyboard) {
+        wl_keyboard_destroy(app->keyboard);
+        app->keyboard = NULL;
+    }
+}
+
+static const struct wl_seat_listener seat_listener = {
+    .capabilities = seat_capabilities,
+};
+
+static void welcome_control_offer_mime(void *data,
+        struct ext_data_control_offer_v1 *offer, const char *mime_type) {
+    welcome_app_t *app = data;
+    if (app && mime_type) ++app->control_mime_events;
+    (void)offer;
+}
+
+static const struct ext_data_control_offer_v1_listener
+    welcome_control_offer_listener = {
+        .offer = welcome_control_offer_mime,
+    };
+
+static void welcome_control_offer_destroy(welcome_app_t *app,
+        struct ext_data_control_offer_v1 *offer) {
+    if (!app || !offer) return;
+    if (app->control_pending_offer == offer)
+        app->control_pending_offer = NULL;
+    if (app->control_selection_offer == offer)
+        app->control_selection_offer = NULL;
+    if (app->control_primary_offer == offer)
+        app->control_primary_offer = NULL;
+    ext_data_control_offer_v1_destroy(offer);
+}
+
+static void welcome_control_data_offer(void *data,
+        struct ext_data_control_device_v1 *device,
+        struct ext_data_control_offer_v1 *offer) {
+    welcome_app_t *app = data;
+    if (!app || !offer || app->control_pending_offer ||
+        ext_data_control_offer_v1_add_listener(
+            offer, &welcome_control_offer_listener, app) != 0) {
+        if (app) app->control_probe_failed = 1;
+        if (offer) ext_data_control_offer_v1_destroy(offer);
+        (void)device;
+        return;
+    }
+    app->control_pending_offer = offer;
+}
+
+static void welcome_control_selection(void *data,
+        struct ext_data_control_device_v1 *device,
+        struct ext_data_control_offer_v1 *offer) {
+    welcome_app_t *app = data;
+    if (!app) return;
+    ++app->control_selection_events;
+    if (app->control_selection_offer != offer)
+        welcome_control_offer_destroy(app, app->control_selection_offer);
+    if (offer && app->control_pending_offer != offer)
+        app->control_probe_failed = 1;
+    app->control_selection_offer = offer;
+    app->control_selection_available = offer != NULL;
+    if (offer && !app->clipboard_external_verified &&
+        !app->control_test_sources[0])
+        app->clipboard_external_pending = 1;
+    if (app->control_pending_offer == offer)
+        app->control_pending_offer = NULL;
+    welcome_present(app);
+    (void)device;
+}
+
+static void welcome_control_primary_selection(void *data,
+        struct ext_data_control_device_v1 *device,
+        struct ext_data_control_offer_v1 *offer) {
+    welcome_app_t *app = data;
+    if (!app) return;
+    ++app->control_primary_selection_events;
+    if (app->control_primary_offer != offer)
+        welcome_control_offer_destroy(app, app->control_primary_offer);
+    if (offer && app->control_pending_offer != offer)
+        app->control_probe_failed = 1;
+    app->control_primary_offer = offer;
+    app->control_primary_selection_available = offer != NULL;
+    if (app->control_pending_offer == offer)
+        app->control_pending_offer = NULL;
+    welcome_present(app);
+    (void)device;
+}
+
+static void welcome_control_finished(void *data,
+        struct ext_data_control_device_v1 *device) {
+    welcome_app_t *app = data;
+    if (app) app->control_probe_failed = 1;
+    (void)device;
+}
+
+static const struct ext_data_control_device_v1_listener
+    welcome_control_device_listener = {
+        .data_offer = welcome_control_data_offer,
+        .selection = welcome_control_selection,
+        .finished = welcome_control_finished,
+        .primary_selection = welcome_control_primary_selection,
+    };
+
+static const uint8_t welcome_control_test_payload[] =
+    "OS Settings clipboard roundtrip";
+
+static void welcome_control_test_source_send(void *data,
+        struct ext_data_control_source_v1 *source, const char *mime_type,
+        int32_t fd) {
+    welcome_app_t *app = data;
+    (void)source;
+    if (!app) {
+        if (fd >= 0) close(fd);
+        return;
+    }
+    ++app->control_test_send_events;
+    if (fd < 0 || !mime_type ||
+        strcmp(mime_type, "text/plain;charset=utf-8") != 0) {
+        printf("Settings clipboard diagnostic: source send has fd=%d MIME=%s\n",
+               fd, mime_type ? mime_type : "(null)");
+        app->control_test_send_failed = 1;
+        if (fd >= 0) close(fd);
+        return;
+    }
+    size_t offset = 0;
+    size_t length = sizeof(welcome_control_test_payload) - 1U;
+    while (offset < length) {
+        ssize_t written = write(fd, welcome_control_test_payload + offset,
+                                length - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) {
+            printf("Settings clipboard diagnostic: source write failed errno=%d fd=%d offset=%zu length=%zu\n",
+                   errno, fd, offset, length);
+            app->control_test_send_failed = 1;
+            break;
+        }
+        offset += (size_t)written;
+    }
+    close(fd);
+}
+
+static void welcome_control_test_source_cancelled(void *data,
+        struct ext_data_control_source_v1 *source) {
+    (void)data;
+    (void)source;
+}
+
+static const struct ext_data_control_source_v1_listener
+    welcome_control_test_source_listener = {
+        .send = welcome_control_test_source_send,
+        .cancelled = welcome_control_test_source_cancelled,
+    };
+
+static int welcome_control_test_transfer(welcome_app_t *app,
+                                         uint32_t source_index,
+                                         int primary) {
+    if (!app || source_index >= 2U || !app->control_manager ||
+        !app->control_device)
+        return -1;
+    struct ext_data_control_source_v1 *source =
+        ext_data_control_manager_v1_create_data_source(app->control_manager);
+    if (!source) {
+        puts("Settings clipboard diagnostic: data source creation failed");
+        return -1;
+    }
+    app->control_test_sources[source_index] = source;
+    if (ext_data_control_source_v1_add_listener(
+            source, &welcome_control_test_source_listener, app) != 0) {
+        puts("Settings clipboard diagnostic: source listener failed");
+        return -1;
+    }
+    uint32_t mime_before = app->control_mime_events;
+    ext_data_control_source_v1_offer(source, "text/plain;charset=utf-8");
+    if (primary)
+        ext_data_control_device_v1_set_primary_selection(
+            app->control_device, source);
+    else
+        ext_data_control_device_v1_set_selection(app->control_device, source);
+    if (wl_display_roundtrip(app->display) < 0 || app->control_probe_failed) {
+        printf("Settings clipboard diagnostic: set %s roundtrip failed errno=%d probe=%d\n",
+               primary ? "primary" : "regular", errno,
+               app->control_probe_failed);
+        return -1;
+    }
+
+    struct ext_data_control_offer_v1 *offer = primary
+        ? app->control_primary_offer : app->control_selection_offer;
+    int available = primary ? app->control_primary_selection_available
+                            : app->control_selection_available;
+    if (!available || !offer || app->control_pending_offer ||
+        app->control_probe_failed || app->control_mime_events <= mime_before) {
+        printf("Settings clipboard diagnostic: %s offer state available=%d offer=%p pending=%p mime=%u probe=%d\n",
+               primary ? "primary" : "regular", available, (void *)offer,
+               (void *)app->control_pending_offer, app->control_mime_events,
+               app->control_probe_failed);
+        return -1;
+    }
+
+    int fd = memfd_create("os-settings-clipboard-test", MFD_CLOEXEC);
+    if (fd < 0 || ftruncate(fd, 0) != 0) {
+        if (fd >= 0) close(fd);
+        printf("Settings clipboard diagnostic: memfd setup failed errno=%d\n",
+               errno);
+        return -1;
+    }
+    uint32_t sends_before = app->control_test_send_events;
+    app->control_test_send_failed = 0;
+    int transfer_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+    if (transfer_fd < 0) {
+        close(fd);
+        printf("Settings clipboard diagnostic: transfer FD duplicate failed errno=%d\n",
+               errno);
+        return -1;
+    }
+    ext_data_control_offer_v1_receive(offer, "text/plain;charset=utf-8",
+                                      transfer_fd);
+    int roundtrip_result = wl_display_roundtrip(app->display);
+    int roundtrip_errno = errno;
+    close(transfer_fd);
+    if (roundtrip_result < 0) {
+        errno = roundtrip_errno;
+        printf("Settings clipboard diagnostic: receive %s roundtrip failed errno=%d\n",
+               primary ? "primary" : "regular", errno);
+        close(fd);
+        return -1;
+    }
+    struct stat status;
+    int stat_rc = fstat(fd, &status);
+    off_t size_after_send = stat_rc == 0 ? status.st_size : -1;
+    off_t seek_after_send = lseek(fd, 0, SEEK_SET);
+    int valid = !app->control_test_send_failed &&
+        app->control_test_send_events == sends_before + 1U &&
+        stat_rc == 0 &&
+        size_after_send == (off_t)(sizeof(welcome_control_test_payload) - 1U) &&
+        seek_after_send == 0;
+    uint8_t received[sizeof(welcome_control_test_payload)];
+    size_t offset = 0;
+    while (valid && offset < sizeof(welcome_control_test_payload) - 1U) {
+        ssize_t count = read(fd, received + offset,
+                             sizeof(welcome_control_test_payload) - 1U - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) {
+            printf("Settings clipboard diagnostic: read returned %lld errno=%d position=%lld size=%lld\n",
+                   (long long)count, errno,
+                   (long long)lseek(fd, 0, SEEK_CUR),
+                   (long long)status.st_size);
+            valid = 0;
+            break;
+        }
+        offset += (size_t)count;
+    }
+    close(fd);
+    if (offset != sizeof(welcome_control_test_payload) - 1U ||
+        (offset == sizeof(welcome_control_test_payload) - 1U &&
+         memcmp(received, welcome_control_test_payload,
+                sizeof(welcome_control_test_payload) - 1U) != 0))
+        valid = 0;
+    if (!valid)
+        printf("Settings clipboard diagnostic: %s payload bytes=%zu expected=%zu sends=%u/%u MIME=%u/%u callback_failed=%d errno=%d\n",
+               primary ? "primary" : "regular", offset,
+               sizeof(welcome_control_test_payload) - 1U,
+               app->control_test_send_events - sends_before,
+               app->control_test_send_events, app->control_mime_events,
+               mime_before, app->control_test_send_failed, errno);
+    if (!valid)
+        printf("Settings clipboard diagnostic: stat_rc=%d size=%lld seek=%lld request_fd=%d\n",
+               stat_rc, (long long)size_after_send,
+               (long long)seek_after_send, transfer_fd);
+    return valid ? 0 : -1;
+}
+
+static int welcome_settings_receive_external_clipboard(welcome_app_t *app) {
+    if (!app || !app->settings_mode || !app->control_selection_available ||
+        !app->control_selection_offer)
+        return 1;
+
+    const uint32_t max_receive_attempts = 3U;
+    for (uint32_t receive_attempt = 0;
+         receive_attempt < max_receive_attempts; ++receive_attempt) {
+        struct ext_data_control_offer_v1 *offer =
+            app->control_selection_offer;
+        if (!app->control_selection_available || !offer) return 1;
+        int fd = memfd_create("os-settings-external-clipboard", MFD_CLOEXEC);
+        if (fd < 0 || ftruncate(fd, 0) != 0) {
+            if (fd >= 0) close(fd);
+            printf("Settings external clipboard: memfd setup failed errno=%d\n",
+                   errno);
+            return -1;
+        }
+        int transfer_fd = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (transfer_fd < 0) {
+            close(fd);
+            printf("Settings external clipboard: FD duplicate failed errno=%d\n",
+                   errno);
+            return -1;
+        }
+        ext_data_control_offer_v1_receive(offer,
+                                          "text/plain;charset=utf-8",
+                                          transfer_fd);
+        int roundtrip_result = wl_display_roundtrip(app->display);
+        int roundtrip_errno = errno;
+        close(transfer_fd);
+        if (roundtrip_result < 0) {
+            errno = roundtrip_errno;
+            printf("Settings external clipboard: receive roundtrip failed errno=%d\n",
+                   errno);
+            close(fd);
+            return -1;
+        }
+
+        struct stat status;
+        int stat_rc = -1;
+        const uint32_t clipboard_wait_attempts =
+#if defined(__aarch64__)
+            200U;
+#else
+            500U;
+#endif
+        for (uint32_t poll_attempt = 0;
+             poll_attempt < clipboard_wait_attempts; ++poll_attempt) {
+            stat_rc = fstat(fd, &status);
+            if (stat_rc == 0 && status.st_size > 0) break;
+            struct timespec pause = { .tv_sec = 0, .tv_nsec = 10000000L };
+            while (nanosleep(&pause, &pause) != 0 && errno == EINTR) { }
+        }
+        off_t size = stat_rc == 0 ? status.st_size : -1;
+        int valid = stat_rc == 0 &&
+            size == (off_t)(sizeof(welcome_clipboard_example_payload) - 1U) &&
+            lseek(fd, 0, SEEK_SET) == 0;
+        uint8_t received[sizeof(welcome_clipboard_example_payload)] = {0};
+        size_t offset = 0;
+        while (valid && offset < sizeof(welcome_clipboard_example_payload) - 1U) {
+            ssize_t count = read(fd, received + offset,
+                sizeof(welcome_clipboard_example_payload) - 1U - offset);
+            if (count < 0 && errno == EINTR) continue;
+            if (count <= 0) {
+                valid = 0;
+                break;
+            }
+            offset += (size_t)count;
+        }
+        close(fd);
+        if (valid && offset == sizeof(welcome_clipboard_example_payload) - 1U &&
+            memcmp(received, welcome_clipboard_example_payload,
+                   sizeof(welcome_clipboard_example_payload) - 1U) == 0) {
+            app->clipboard_external_verified = 1;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "UNPRIVILEGED CLIPBOARD PASS");
+            puts("Wayland ext_data_control_v1 Settings received ordinary clipboard data from an unprivileged Linux app PASS");
+            fflush(stdout);
+            return 0;
+        }
+        if (stat_rc == 0 && size > 0) {
+            printf("Settings external clipboard: unrecognized payload bytes=%zu size=%lld; selection preserved\n",
+                   offset, (long long)size);
+            return 1;
+        }
+        if (receive_attempt + 1U < max_receive_attempts &&
+            app->control_selection_available &&
+            app->control_selection_offer) {
+            printf("Settings external clipboard: no payload on receive attempt %u/%u; retrying current selection\n",
+                   receive_attempt + 1U, max_receive_attempts);
+            struct timespec retry_pause = {
+                .tv_sec = 0, .tv_nsec = 50000000L,
+            };
+            while (nanosleep(&retry_pause, &retry_pause) != 0 &&
+                   errno == EINTR) { }
+            continue;
+        }
+        printf("Wayland ext_data_control_v1 unprivileged clipboard receive FAIL bytes=%zu errno=%d\n",
+               offset, errno);
+        fflush(stdout);
+        return -1;
+    }
+    return -1;
+}
+
+static int welcome_settings_clipboard_roundtrip_test(welcome_app_t *app) {
+    if (!app || !app->settings_mode || !app->control_device) return -1;
+    if (app->control_selection_available ||
+        app->control_primary_selection_available) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "TEST BLOCKED: CLIPBOARD NOT EMPTY");
+        puts("Wayland ext_data_control_v1 Settings roundtrip SKIP (existing selection preserved)");
+        fflush(stdout);
+        return -1;
+    }
+
+    app->control_probe_failed = 0;
+    int result = welcome_control_test_transfer(app, 0U, 0);
+    if (result == 0) result = welcome_control_test_transfer(app, 1U, 1);
+    int clear_result = welcome_settings_clear_clipboard(app);
+    if (clear_result == 0) {
+        for (size_t i = 0; i < 2U; ++i) {
+            if (app->control_test_sources[i])
+                ext_data_control_source_v1_destroy(
+                    app->control_test_sources[i]);
+            app->control_test_sources[i] = NULL;
+        }
+        if (wl_display_roundtrip(app->display) < 0) clear_result = -1;
+    }
+    if (result == 0 && clear_result == 0 &&
+        !app->control_selection_available &&
+        !app->control_primary_selection_available &&
+        !app->control_selection_offer && !app->control_primary_offer) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CLIPBOARD ROUNDTRIP PASS");
+        puts("Wayland ext_data_control_v1 regular/primary source transfer/receive/clear PASS");
+        fflush(stdout);
+        return 0;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "CLIPBOARD ROUNDTRIP FAILED");
+    puts("Wayland ext_data_control_v1 Settings regular/primary roundtrip FAIL");
+    fflush(stdout);
+    return -1;
+}
+
+static void registry_global(void *data, struct wl_registry *registry,
+                            uint32_t name, const char *interface,
+                            uint32_t version) {
+    welcome_app_t *app = data;
+    if (strcmp(interface, wl_compositor_interface.name) == 0 &&
+        !app->compositor) {
+        app->compositor = wl_registry_bind(registry, name,
+            &wl_compositor_interface, version < 4U ? version : 4U);
+    } else if (strcmp(interface, wl_shm_interface.name) == 0 && !app->shm) {
+        app->shm = wl_registry_bind(registry, name, &wl_shm_interface, 1);
+    } else if (strcmp(interface, wl_seat_interface.name) == 0 && !app->seat) {
+        app->seat = wl_registry_bind(registry, name, &wl_seat_interface, 1);
+        if (!app->seat || wl_seat_add_listener(
+                app->seat, &seat_listener, app) != 0)
+            app->close_requested = 1;
+    } else if (strcmp(interface,
+                      zwp_text_input_manager_v3_interface.name) == 0 &&
+               welcome_text_input_client_mode(app) &&
+               !app->text_input_manager) {
+        app->text_input_manager = wl_registry_bind(registry, name,
+            &zwp_text_input_manager_v3_interface, 1U);
+    } else if (strcmp(interface, wl_data_device_manager_interface.name) == 0 &&
+               app->clipboard_provider_mode && !app->clipboard_manager) {
+        app->clipboard_manager = wl_registry_bind(
+            registry, name, &wl_data_device_manager_interface,
+            version < 3U ? version : 3U);
+        if (!app->clipboard_manager) app->close_requested = 1;
+    } else if (strcmp(interface,
+                      ext_data_control_manager_v1_interface.name) == 0 &&
+               app->clipboard_provider_mode) {
+        app->clipboard_provider_privileged_global_seen = 1;
+    } else if (strcmp(interface, xdg_wm_base_interface.name) == 0 &&
+               !app->wm_base) {
+        app->wm_base = wl_registry_bind(registry, name,
+            &xdg_wm_base_interface, 1);
+        if (!app->wm_base || xdg_wm_base_add_listener(
+                app->wm_base, &wm_listener, app) != 0)
+            app->close_requested = 1;
+    } else if (strcmp(interface,
+                      ext_data_control_manager_v1_interface.name) == 0 &&
+               app->settings_mode && !app->control_manager) {
+        app->control_manager = wl_registry_bind(registry, name,
+            &ext_data_control_manager_v1_interface, 1);
+    }
+}
+
+static void registry_global_remove(void *data, struct wl_registry *registry,
+                                   uint32_t name) {
+    (void)data;
+    (void)registry;
+    (void)name;
+}
+
+static const struct wl_registry_listener registry_listener = {
+    .global = registry_global,
+    .global_remove = registry_global_remove,
+};
+
+static int welcome_settings_control_start(welcome_app_t *app) {
+    if (!app || !app->settings_mode) return 0;
+    if (!app->control_manager || !app->seat) return -1;
+    app->control_probe_source =
+        ext_data_control_manager_v1_create_data_source(app->control_manager);
+    if (!app->control_probe_source) return -1;
+    ext_data_control_source_v1_offer(app->control_probe_source,
+                                      "text/plain;charset=utf-8");
+    app->control_device =
+        ext_data_control_manager_v1_get_data_device(
+            app->control_manager, app->seat);
+    if (!app->control_device ||
+        ext_data_control_device_v1_add_listener(
+            app->control_device, &welcome_control_device_listener, app) != 0 ||
+        wl_display_roundtrip(app->display) < 0 ||
+        app->control_probe_failed || app->control_selection_events == 0U ||
+        app->control_primary_selection_events == 0U)
+        return -1;
+    ext_data_control_source_v1_destroy(app->control_probe_source);
+    app->control_probe_source = NULL;
+    if (wl_display_roundtrip(app->display) < 0) return -1;
+    printf("Wayland ext_data_control_v1 Settings catalog capability bind/source/device/selection lifecycle PASS\n");
+    fflush(stdout);
+    return 0;
+}
+
+static int welcome_clipboard_provider_start(welcome_app_t *app) {
+    if (!app || !app->clipboard_provider_mode) return 0;
+    if (!app->clipboard_manager || !app->seat) return -1;
+    app->clipboard_device = wl_data_device_manager_get_data_device(
+        app->clipboard_manager, app->seat);
+    if (!app->clipboard_device || wl_display_roundtrip(app->display) < 0)
+        return -1;
+    if (app->clipboard_provider_privileged_global_seen) {
+        puts("Clipboard Example: privileged ext_data_control_v1 leaked to an unprivileged app FAIL");
+        fflush(stdout);
+        return -1;
+    }
+    puts("Clipboard Example: unprivileged standard Wayland data device ready");
+    puts("Clipboard Example: privileged clipboard-control global withheld PASS");
+    fflush(stdout);
+    return 0;
+}
+
+static int welcome_connect(welcome_app_t *app) {
+    for (unsigned attempt = 0; attempt < 2000U; ++attempt) {
+        app->display = wl_display_connect(WAYLAND_SOCKET_PATH);
+        if (app->display) return 0;
+        if (errno != ENOENT && errno != ECONNREFUSED && errno != EINTR)
+            return -1;
+        sched_yield();
+    }
+    return -1;
+}
+
+static int welcome_clipboard_auxiliary_connect(welcome_app_t *app) {
+    if (!app || !app->clipboard_provider_mode) return 0;
+    for (unsigned attempt = 0; attempt < 2000U; ++attempt) {
+        app->auxiliary_display = wl_display_connect(WAYLAND_SOCKET_PATH);
+        if (app->auxiliary_display) break;
+        if (errno != ENOENT && errno != ECONNREFUSED && errno != EINTR)
+            return -1;
+        sched_yield();
+    }
+    if (!app->auxiliary_display ||
+        wl_display_roundtrip(app->auxiliary_display) < 0)
+        return -1;
+    puts("Clipboard Example: secondary Wayland connection ready");
+    fflush(stdout);
+    return 0;
+}
+
+static int welcome_initialize(welcome_app_t *app) {
+    app->width = WINDOW_WIDTH;
+    app->height = WINDOW_HEIGHT;
+    app->registry = wl_display_get_registry(app->display);
+    if (!app->registry ||
+        wl_registry_add_listener(app->registry, &registry_listener, app) != 0 ||
+        wl_display_roundtrip(app->display) < 0 || !app->compositor ||
+        !app->shm || !app->seat || !app->wm_base)
+        goto registry_failed;
+    if (welcome_settings_control_start(app) != 0)
+        goto registry_failed;
+    if (welcome_clipboard_provider_start(app) != 0)
+        goto registry_failed;
+    if (app->close_requested) goto seat_failed;
+    app->surface = wl_compositor_create_surface(app->compositor);
+    if (!app->surface) goto surface_failed;
+    app->xdg_surface = xdg_wm_base_get_xdg_surface(app->wm_base, app->surface);
+    if (!app->xdg_surface || xdg_surface_add_listener(
+            app->xdg_surface, &xdg_surface_listener, app) != 0)
+        goto xdg_surface_failed;
+    app->toplevel = xdg_surface_get_toplevel(app->xdg_surface);
+    if (!app->toplevel || xdg_toplevel_add_listener(
+            app->toplevel, &toplevel_listener, app) != 0)
+        goto toplevel_failed;
+    xdg_toplevel_set_title(app->toplevel, app->settings_mode
+        ? "System Settings" : app->clipboard_provider_mode
+            ? "Clipboard Example" : app->dock_secondary
+                ? "Welcome secondary" : "Welcome to your OS");
+    xdg_toplevel_set_app_id(app->toplevel, app->settings_mode
+        ? "org.os.system.settings" : app->clipboard_provider_mode
+            ? "org.os.example.clipboard" : app->dock_secondary
+                ? "org.os.system.welcome.secondary" : "org.os.system.welcome");
+    xdg_toplevel_set_min_size(app->toplevel, (int32_t)WINDOW_MIN_WIDTH,
+                              (int32_t)WINDOW_MIN_HEIGHT);
+    xdg_toplevel_set_max_size(app->toplevel, (int32_t)WINDOW_MAX_WIDTH,
+                              (int32_t)WINDOW_MAX_HEIGHT);
+    wl_surface_commit(app->surface);
+    if (wl_display_roundtrip(app->display) < 0 || !app->configured ||
+        !app->buffer || app->buffer_error)
+        goto configure_failed;
+    if (welcome_text_input_start(app) != 0)
+        goto configure_failed;
+    welcome_present(app);
+    return 0;
+
+registry_failed:
+    printf("Wayland welcome init failed at registry errno=%d\n", errno);
+    return -1;
+seat_failed:
+    printf("Wayland welcome init failed at seat capabilities errno=%d\n",
+           errno);
+    return -1;
+surface_failed:
+    printf("Wayland welcome init failed at surface errno=%d\n", errno);
+    return -1;
+xdg_surface_failed:
+    printf("Wayland welcome init failed at xdg surface errno=%d\n", errno);
+    return -1;
+toplevel_failed:
+    printf("Wayland welcome init failed at toplevel errno=%d\n", errno);
+    return -1;
+configure_failed:
+    printf("Wayland welcome init failed at configure errno=%d configured=%d buffer=%p buffer_error=%d\n",
+           errno, app->configured, (void *)app->buffer, app->buffer_error);
+    return -1;
+}
+
+static void welcome_cleanup(welcome_app_t *app) {
+    if (app->text_input) {
+        zwp_text_input_v3_disable(app->text_input);
+        zwp_text_input_v3_commit(app->text_input);
+        zwp_text_input_v3_destroy(app->text_input);
+    }
+    if (app->text_input_manager)
+        zwp_text_input_manager_v3_destroy(app->text_input_manager);
+    if (app->clipboard_source)
+        wl_data_source_destroy(app->clipboard_source);
+    if (app->clipboard_device) wl_data_device_destroy(app->clipboard_device);
+    if (app->clipboard_manager)
+        wl_data_device_manager_destroy(app->clipboard_manager);
+    if (app->control_probe_source)
+        ext_data_control_source_v1_destroy(app->control_probe_source);
+    for (size_t i = 0; i < 2U; ++i)
+        if (app->control_test_sources[i])
+            ext_data_control_source_v1_destroy(app->control_test_sources[i]);
+    welcome_control_offer_destroy(app, app->control_pending_offer);
+    welcome_control_offer_destroy(app, app->control_selection_offer);
+    welcome_control_offer_destroy(app, app->control_primary_offer);
+    if (app->control_device)
+        ext_data_control_device_v1_destroy(app->control_device);
+    if (app->control_manager)
+        ext_data_control_manager_v1_destroy(app->control_manager);
+    if (app->pointer) wl_pointer_destroy(app->pointer);
+    if (app->keyboard) wl_keyboard_destroy(app->keyboard);
+    if (app->seat) wl_seat_destroy(app->seat);
+    for (welcome_buffer_t *buffer = app->buffers; buffer;
+         buffer = buffer->next)
+        if (buffer->proxy) wl_buffer_destroy(buffer->proxy);
+    if (app->toplevel) xdg_toplevel_destroy(app->toplevel);
+    if (app->xdg_surface) xdg_surface_destroy(app->xdg_surface);
+    if (app->surface) wl_surface_destroy(app->surface);
+    if (app->wm_base) xdg_wm_base_destroy(app->wm_base);
+    if (app->shm) wl_shm_destroy(app->shm);
+    if (app->compositor) wl_compositor_destroy(app->compositor);
+    if (app->registry) wl_registry_destroy(app->registry);
+    if (app->display) wl_display_disconnect(app->display);
+    if (app->auxiliary_display)
+        wl_display_disconnect(app->auxiliary_display);
+    while (app->buffers) {
+        welcome_buffer_t *buffer = app->buffers;
+        app->buffers = buffer->next;
+        if (buffer->pixels && buffer->pixels != MAP_FAILED)
+            munmap(buffer->pixels, buffer->bytes);
+        free(buffer);
+    }
+}
+
+int main(int argc, char **argv) {
+    welcome_app_t app = {0};
+    app.desktop_endpoint_handle = -1;
+    app.driver_control_endpoint_handle = -1;
+    app.settings_mode = argc > 0 && argv[0] &&
+                        strcmp(argv[0], "/system/apps/settings") == 0;
+    app.clipboard_provider_mode = argc > 0 && argv[0] &&
+        strcmp(argv[0], "/system/apps/clipboard-example") == 0;
+    int saw_dock_mode = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (strcmp(argv[i], "--dock-smoke-primary") == 0 &&
+            !saw_dock_mode) {
+            app.dock_focus_test = 1;
+            saw_dock_mode = 1;
+        } else if (strcmp(argv[i], "--dock-smoke-secondary") == 0 &&
+                   !saw_dock_mode) {
+            app.dock_focus_test = 1;
+            app.dock_secondary = 1;
+            saw_dock_mode = 1;
+        } else if (strcmp(argv[i], "--launch-smoke") == 0 &&
+                   !app.launch_smoke) {
+            app.launch_smoke = 1;
+        } else if (app.desktop_endpoint_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--desktop-endpoint=",
+                       &app.desktop_endpoint_handle)) {
+        } else if (app.driver_control_endpoint_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--driver-control-endpoint=",
+                       &app.driver_control_endpoint_handle)) {
+        } else {
+            printf("Wayland system app: unsupported argument\n");
+            return 2;
+        }
+    }
+    if (app.settings_mode && app.driver_control_endpoint_handle < 0) {
+        printf("Settings: driver-control capability is missing\n");
+        return 2;
+    }
+    if (app.settings_mode && app.desktop_endpoint_handle < 0) {
+        printf("Settings: desktop-session capability is missing\n");
+        return 2;
+    }
+    app.pointer_x = -1;
+    app.pointer_y = -1;
+    snprintf(app.desktop_status, sizeof(app.desktop_status),
+             "SESSION OFFLINE");
+    if (welcome_connect(&app) != 0) {
+        printf("Wayland welcome: compositor connection failed (errno=%d)\n",
+               errno);
+        return 1;
+    }
+    if (welcome_clipboard_auxiliary_connect(&app) != 0) {
+        printf("Clipboard Example: secondary Wayland connection failed (errno=%d)\n",
+               errno);
+        welcome_cleanup(&app);
+        return 1;
+    }
+    if (welcome_initialize(&app) != 0) {
+        printf("Wayland welcome: window setup failed (errno=%d)\n", errno);
+        welcome_cleanup(&app);
+        return 1;
+    }
+    if (app.settings_mode) {
+        (void)welcome_driver_refresh(&app);
+        (void)welcome_settings_catalog_refresh(&app);
+        (void)welcome_settings_last_app_refresh(&app);
+        (void)welcome_session_refresh(&app, 0);
+        (void)welcome_workspace_request(
+            &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
+    } else {
+        welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG);
+        (void)welcome_session_refresh(&app, 0);
+    }
+    if (app.launch_smoke) {
+        int passed = 1;
+        for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i) {
+            printf("Welcome: launch smoke requesting catalog index %u\n", i);
+            fflush(stdout);
+            int launch_rc = welcome_session_launch(&app, i);
+            printf("Welcome: launch smoke request index %u returned rc=%d\n",
+                   i, launch_rc);
+            fflush(stdout);
+            if (launch_rc != 0) {
+                passed = 0;
+                break;
+            }
+        }
+        if (passed) {
+            app.selected_app_index = 0;
+            printf("Welcome: application launch smoke PASS\n");
+        } else {
+            printf("Welcome: application launch smoke FAIL (%s)\n",
+                   app.desktop_status);
+        }
+        fflush(stdout);
+    }
+    welcome_present(&app);
+    printf("Wayland welcome: separate client connected; type to check the keyboard or click the panel\n");
+    fflush(stdout);
+    while (!app.close_requested) {
+        if (wl_display_dispatch(app.display) < 0) break;
+        if (app.clipboard_external_pending) {
+            app.clipboard_external_pending = 0;
+            (void)welcome_settings_receive_external_clipboard(&app);
+            welcome_present(&app);
+        }
+        if (app.control_test_requested) {
+            app.control_test_requested = 0;
+            (void)welcome_settings_clipboard_roundtrip_test(&app);
+            welcome_present(&app);
+        }
+    }
+    welcome_cleanup(&app);
+    return 0;
+}

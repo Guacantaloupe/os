@@ -1,0 +1,32 @@
+{
+  "id": 1,
+  "name": "uart-echo",
+  "image_module": "driver:uart-echo",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "io_port": {
+    "base": 760,
+    "count": 8
+  },
+  "restart": {
+    "irq": 3,
+    "limit": 3,
+    "window_ticks": 6000
+  },
+  "resources": [
+    {
+      "type": "endpoint_private",
+      "rights": ["read", "write"]
+    },
+    {
+      "type": "endpoint_service",
+      "rights": ["read", "write"],
+      "arg0": 2
+    },
+    {
+      "type": "irq",
+      "rights": ["write"],
+      "arg0": 3
+    }
+  ]
+}
