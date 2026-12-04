@@ -161,11 +161,14 @@ requests with `system-policy` scope for Linux ELF applications. Only the
 trusted Settings app can change a grant. App Manager independently checks the
 manifest declaration before applying a network right at launch; revocation
 terminates existing instances of that application. Grants currently live in
-compositor memory and reset when the desktop service restarts. Other
-capabilities remain descriptive and are not yet wired to runtime grants. The
-current fixed boot catalog contains no Linux app requesting these network
-rights, so the grant path is implemented but has no bundled app exercising it;
-general package installation is still unavailable.
+the compositor's two-slot v6 settings journal, keyed by stable app entry ID,
+and survive a compositor restart. Records are checksummed and revalidated
+against the current catalog; unknown apps, undeclared rights, and malformed
+records fail closed. `/ext` is RAM-backed, so grants reset on a full OS reboot.
+Other capabilities remain descriptive and are not yet wired to runtime grants.
+The current fixed boot catalog contains no Linux app requesting these network
+rights, so the grant path has no bundled app exercising it; general package
+installation is still unavailable.
 
 When generating the immutable boot catalog, the build also checks the
 target-specific Desktop Session snapshot budget: at most 64 application
