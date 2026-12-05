@@ -132,7 +132,7 @@ enum {
  * full structure size. New kernels may append fields; older callers can pass
  * a smaller capacity and inspect the returned size. */
 #define KERNEL_ABI_MAJOR 1U
-#define KERNEL_ABI_MINOR 33U
+#define KERNEL_ABI_MINOR 34U
 
 enum {
     KERNEL_ABI_ARCH_X86_64 = 1,
@@ -175,6 +175,7 @@ enum {
     /* SYS_THREAD_EXIT_GROUP reports the OS-native int32 main() status. */
     KERNEL_ABI_FEATURE_GROUP_EXIT = 1ULL << 30,
     KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE = 1ULL << 31,
+    KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS = 1ULL << 32,
 };
 
 typedef struct {
@@ -210,9 +211,11 @@ _Static_assert(sizeof(kernel_timespec64_t) == 16,
                "kernel timespec wire layout changed");
 
 /* SYS_DEVICE_INFO(device_cap, buffer, capacity) returns the full structure
- * size and copies a prefix when buffer is nonzero. PCI BARs were measured
- * before driver start with decode disabled, then cached; this query never
- * probes or modifies live device configuration. */
+ * size when buffer is zero. Otherwise it copies at most capacity bytes,
+ * writes the copied prefix size to the structure's size field, and returns
+ * the copied byte count. PCI BARs were measured before driver start with
+ * decode disabled, then cached; this query never probes or modifies live
+ * device configuration. */
 /* SYS_DEVICE_PCI_CONFIG_READ reads one 8/16/32-bit field from that assigned
  * device only. The separate command-update syscall changes only memory decode
  * and INTx-disable bits; arbitrary config writes/BDF enumeration stay denied. */
@@ -248,10 +251,19 @@ typedef struct {
     uint8_t header_type;
     uint32_t reserved;
     kernel_device_bar_info_t bars[6];
+    /* Tail fields added in ABI 1.34. Older callers can pass the 168-byte
+     * prefix and continue receiving a correctly sized prefix. */
+    uint16_t subsystem_vendor_id;
+    uint16_t subsystem_device_id;
+    uint32_t reserved1;
 } kernel_device_info_t;
 
-_Static_assert(sizeof(kernel_device_info_t) == 168,
+_Static_assert(sizeof(kernel_device_info_t) == 176,
                "kernel device info wire layout changed");
+#define KERNEL_DEVICE_INFO_LEGACY_SIZE 168U
+_Static_assert(__builtin_offsetof(kernel_device_info_t, subsystem_vendor_id) ==
+                   KERNEL_DEVICE_INFO_LEGACY_SIZE,
+               "kernel device info legacy prefix changed");
 
 /* MEMOBJ_MAP_HUGE requests x86-64 2 MiB leaves; the object and VA must be
  * aligned and sized in 2 MiB units. WRITE and EXEC are mutually exclusive. */

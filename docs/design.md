@@ -850,6 +850,8 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 
 2026-12-05 GPU 上游核对：Intel i915/Xe、ROCm AMDGPU 和 NVIDIA open-gpu-kernel-modules 已列入 [GPU upstream references](gpu-upstream.md)。它们都是 Linux 驱动栈/回移源码，当前 OS 未实现相应 Linux DRM/KMS 与内存 ABI，不能直接作为本机驱动加载。开发主机报告 NVIDIA RTX 4060 Laptop PCI `10DE:28A0` 和 Intel UHD PCI `8086:A7A8`；没有 AMD GPU 被枚举。当前仍无 Intel/AMD/NVIDIA 原生绑定或硬件加速。
 
+2026-12-05 PCI 设备信息 ABI 1.34：`SYS_DEVICE_INFO` 尾部增加 PCI 子系统厂商/设备 ID，并在 x86-64 与 AArch64 的设备 capability 中缓存和重验这些值；同设备/厂商 ID 但板卡子系统 ID 改变的热插拔替换不再继承旧 capability。通过 `KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS` 声明该字段；保留原 168 字节前缀，旧容量查询仍收到对应长度的新旧兼容前缀。BAR 仍由内核预先探测并由 capability 限权，驱动只读取身份元数据，不因此获得新的 MMIO 或 DMA 权限。运行验收尚待完成。
+
 2026-12-05 应用开发者侧载：Settings 增加固定路径 `/data/system/sideload.osbin` 的本机 ISA 预编译 ELF 安装、列表、启动和卸载操作；App Manager 在 Settings 确认后校验 capsule 与 ELF、重算 SHA-256、stage 后原子改名，并在恢复/启动时重新验证。它没有签名发布者认证，也不是通用 `.osapp.zip` 安装器。App Manager 与 Settings x86-64/AArch64 对象编译通过；完整 x86-64 镜像构建通过，尚未做运行时验收。开发者需从外部预置 capsule。
 
 2026-12-05 AArch64 NVMe 数据卷：新增 Ring 3 NVMe block 服务与只匹配唯一受信 GPT GUID 的 `/data` ext4 挂载；只使用已存在且有效的分区，不格式化磁盘，未满足 NVMe、FLUSH、GPT 或 ext4 条件时不挂载 `/data`。AArch64 内核对象、NVMe 服务 ELF 与启动 manifest 已编译；未做 QEMU NVMe 或实体硬件验收。

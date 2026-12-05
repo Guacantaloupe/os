@@ -41,6 +41,8 @@ typedef struct device {
     uint8_t fn;
     uint32_t pci_identity;
     uint32_t pci_class;
+    uint16_t pci_subsystem_vendor;
+    uint16_t pci_subsystem_device;
     kernel_device_bar_info_t bars[6];
     uint64_t msix_table_phys;
     uint32_t msix_table_entries;
@@ -132,8 +134,13 @@ static int device_identity_matches(const device_t *device) {
     uint32_t identity = pci_read32(device->bus, device->dev, device->fn, 0x00);
     uint32_t class_code = pci_read32(device->bus, device->dev, device->fn, 0x08);
     uint32_t header = pci_read32(device->bus, device->dev, device->fn, 0x0C);
+    uint32_t subsystem = pci_read32(device->bus, device->dev, device->fn,
+                                    0x2C);
     if (identity != device->pci_identity || class_code != device->pci_class ||
-        ((header >> 16) & 0x7FU) != 0) return 0;
+        ((header >> 16) & 0x7FU) != 0 ||
+        (uint16_t)subsystem != device->pci_subsystem_vendor ||
+        (uint16_t)(subsystem >> 16) != device->pci_subsystem_device)
+        return 0;
     /* A hotplug replacement with matching IDs must not inherit an old
      * capability if its assigned BAR locations or types changed. Read BAR
      * values without the destructive size-probe writes used at discovery. */
@@ -186,6 +193,7 @@ int device_install_pci_cap(struct thread *t, uint8_t bus, uint8_t dev,
     uint32_t identity = pci_read32(bus, dev, fn, 0x00);
     uint32_t class_code = pci_read32(bus, dev, fn, 0x08);
     uint32_t header = pci_read32(bus, dev, fn, 0x0C);
+    uint32_t subsystem = pci_read32(bus, dev, fn, 0x2C);
     if ((rights & CAP_INPUT) &&
         ((class_code >> 8) & 0xFFFFFFU) != 0x0C0320U) {
         kprintf("device: input authority rejected non-EHCI BDF %u:%u.%u\n",
@@ -212,6 +220,8 @@ int device_install_pci_cap(struct thread *t, uint8_t bus, uint8_t dev,
     device->fn = fn;
     device->pci_identity = identity;
     device->pci_class = class_code;
+    device->pci_subsystem_vendor = (uint16_t)subsystem;
+    device->pci_subsystem_device = (uint16_t)(subsystem >> 16);
     device->msix_table_phys = 0;
     device->msix_table_entries = 0;
     device->faulted = 0;
@@ -924,6 +934,9 @@ int device_get_info(struct thread *t, int device_handle,
         .base_class = (uint8_t)(class_register >> 24),
         .header_type = 0,
         .reserved = 0,
+        .subsystem_vendor_id = device->pci_subsystem_vendor,
+        .subsystem_device_id = device->pci_subsystem_device,
+        .reserved1 = 0,
     };
     for (uint8_t bar = 0; bar < 6; ++bar)
         info->bars[bar] = device->bars[bar];
@@ -1289,6 +1302,8 @@ typedef struct aarch64_pci_device {
     uint64_t owner_id;
     uint32_t pci_identity;
     uint32_t pci_class;
+    uint16_t pci_subsystem_vendor;
+    uint16_t pci_subsystem_device;
     uint32_t stream_id;
     uint32_t irq_line;
     uint8_t bus;
@@ -1419,13 +1434,18 @@ static void aarch64_pci_lease_release(aarch64_pci_device_t *device) {
 }
 
 static int aarch64_pci_identity_matches(const aarch64_pci_device_t *device) {
-    uint32_t identity, class_register;
+    uint32_t identity, class_register, subsystem;
     uint8_t header;
     if (!device || device->signature != AARCH64_PCI_DEVICE_SIGNATURE ||
         pci_aarch64_function_info(device->bus, device->dev, device->fn,
                                   &identity, &class_register, &header) != 0 ||
         identity != device->pci_identity ||
-        class_register != device->pci_class || header != 0U) return 0;
+        class_register != device->pci_class || header != 0U ||
+        pci_segment_config_read(0, device->bus, device->dev, device->fn,
+                                0x2CU, 32U, &subsystem) != 0 ||
+        (uint16_t)subsystem != device->pci_subsystem_vendor ||
+        (uint16_t)(subsystem >> 16) != device->pci_subsystem_device)
+        return 0;
     for (uint8_t bar = 0; bar < 6U; ++bar) {
         const kernel_device_bar_info_t *expected = &device->bars[bar];
         if (!pci_aarch64_bar_assignment_matches(
@@ -1640,9 +1660,12 @@ int device_install_pci_cap_with_irq(struct thread *t, uint8_t bus,
         (irq_line != UINT32_MAX &&
          (irq_line < 32U || irq_line >= 1020U))) return -1;
     uint32_t identity, class_register;
+    uint32_t subsystem;
     uint8_t header;
     if (pci_aarch64_function_info(bus, dev, fn, &identity, &class_register,
-                                  &header) != 0 || header != 0U)
+                                  &header) != 0 || header != 0U ||
+        pci_segment_config_read(0, bus, dev, fn, 0x2CU, 32U,
+                                &subsystem) != 0)
         return -1;
     if ((rights & CAP_INPUT) &&
         ((class_register >> 8U) & 0xFFFFFFU) != 0x0C0320U)
@@ -1660,6 +1683,8 @@ int device_install_pci_cap_with_irq(struct thread *t, uint8_t bus,
     device->owner_id = t->group_id ? t->group_id : t->id;
     device->pci_identity = identity;
     device->pci_class = class_register;
+    device->pci_subsystem_vendor = (uint16_t)subsystem;
+    device->pci_subsystem_device = (uint16_t)(subsystem >> 16);
     device->domain = 0;
     device->dma_mappings = 0;
     device->stream_id = 0U;
@@ -2462,6 +2487,9 @@ int device_get_info(struct thread *t, int device_handle,
         .base_class = (uint8_t)(class_register >> 24),
         .header_type = 0U,
         .reserved = 0U,
+        .subsystem_vendor_id = device->pci_subsystem_vendor,
+        .subsystem_device_id = device->pci_subsystem_device,
+        .reserved1 = 0U,
     };
     for (uint8_t bar = 0; bar < 6U; ++bar)
         info->bars[bar] = device->bars[bar];

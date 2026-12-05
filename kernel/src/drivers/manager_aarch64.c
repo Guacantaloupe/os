@@ -200,11 +200,13 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 dev = (uint8_t)r->arg1;
                 fn = (uint8_t)r->arg2;
             }
-            uint32_t identity, class_register;
+            uint32_t identity, class_register, subsystem;
             uint8_t header;
             if (pci_aarch64_function_info(bus, dev, fn, &identity,
                                           &class_register, &header) != 0 ||
-                header != 0U) return -1;
+                header != 0U ||
+                pci_segment_config_read(0, bus, dev, fn, 0x2CU, 32U,
+                                        &subsystem) != 0) return -1;
             if ((r->rights & CAP_INPUT) &&
                 ((class_register >> 8U) & 0xFFFFFFU) != 0x0C0320U)
                 return -1;
@@ -232,6 +234,9 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 .base_class = (uint8_t)(class_register >> 24),
                 .header_type = header,
                 .reserved = 0U,
+                .subsystem_vendor_id = (uint16_t)subsystem,
+                .subsystem_device_id = (uint16_t)(subsystem >> 16),
+                .reserved1 = 0U,
             };
             for (uint8_t bar = 0; bar < 6U; ++bar) {
                 kernel_device_bar_info_t *bar_info =

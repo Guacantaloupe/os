@@ -14161,6 +14161,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_INTERRUPT_ENDPOINTS |
                         KERNEL_ABI_FEATURE_X86_PORT_IO |
                         KERNEL_ABI_FEATURE_PCI_DEVICE_INFO |
+                        KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS |
                         KERNEL_ABI_FEATURE_PCI_MSI |
                         KERNEL_ABI_FEATURE_ALIGNED_MEMOBJ |
                         KERNEL_ABI_FEATURE_X86_HUGE_MEMOBJ_MAP |
@@ -14193,6 +14194,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_THREAD_GROUPS |
                         KERNEL_ABI_FEATURE_DRIVER_MANIFESTS |
                         KERNEL_ABI_FEATURE_INTERRUPT_ENDPOINTS |
+                        KERNEL_ABI_FEATURE_PCI_DEVICE_INFO |
+                        KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS |
                         KERNEL_ABI_FEATURE_ALIGNED_MEMOBJ |
                         KERNEL_ABI_FEATURE_BLOCK_ENDPOINT_SERVICE |
                         KERNEL_ABI_FEATURE_ENDPOINT_TRY_RECV |
@@ -14237,9 +14240,10 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         int rc = device_get_info(t, (int)a1, &info);
         if (rc != 0) return (uint64_t)-1;
         uint64_t copied = a3 < sizeof(info) ? a3 : sizeof(info);
+        info.size = (uint32_t)copied;
         if (copied && copy_to_user(t, a2, &info, copied) != 0)
             return (uint64_t)-1;
-        return sizeof(info);
+        return copied;
     }
     case SYS_DEVICE_PCI_CONFIG_READ: {
 #if defined(__x86_64__)

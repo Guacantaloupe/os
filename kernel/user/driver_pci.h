@@ -24,9 +24,13 @@ static inline int driver_pci_command_update(uint64_t device_cap,
 static inline int driver_pci_get_info(uint64_t device_cap,
                                       kernel_device_info_t *info) {
     if (!info) return -1;
-    uint64_t rc = syscall3(SYS_DEVICE_INFO, device_cap, (uint64_t)info,
-                           sizeof(*info));
-    return rc == sizeof(*info) && info->size == sizeof(*info) ? 0 : -1;
+    uint64_t size = syscall3(SYS_DEVICE_INFO, device_cap, 0, 0);
+    if (size < KERNEL_DEVICE_INFO_LEGACY_SIZE) return -1;
+    uint64_t capacity = size < sizeof(*info) ? size : sizeof(*info);
+    *info = (kernel_device_info_t){0};
+    uint64_t copied = syscall3(SYS_DEVICE_INFO, device_cap,
+                               (uint64_t)info, capacity);
+    return copied == capacity && info->size == capacity ? 0 : -1;
 }
 
 /* Find a conventional capability. Returns 0/found, 1/not found, or -1 for

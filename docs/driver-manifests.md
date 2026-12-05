@@ -96,18 +96,25 @@ systems without VT-d, but the kernel clears and never grants Bus Master for
 that capability. Requesting `dma` requires a successfully attached VT-d domain;
 without one the manifest is rejected.
 
-An x86-64 driver may call `SYS_DEVICE_INFO(device_cap, buffer, capacity)` on a
-read-capable PCI Device capability to retrieve the vendor/device IDs, class
-code, revision, BDF, and six standard BAR descriptors (base, size, I/O versus
-memory, prefetchable, and 64-bit flags). The kernel probes and caches BAR
-metadata before the driver starts, with I/O and memory decode disabled, and
-restores the original BAR and command values; the query itself never touches
-PCI configuration space. It returns the full structure size, copies only the
-caller-provided prefix, and revalidates that the capability still names the
-same reachable function. The metadata does not grant mapping rights: a driver
-still needs a manifest-authorized MMIO capability for each range. Device
-discovery and authorization remain the trusted manager's job. The
-`KERNEL_ABI_FEATURE_PCI_DEVICE_INFO` bit advertises this syscall on x86-64.
+An x86-64 or AArch64 driver may call `SYS_DEVICE_INFO(device_cap, buffer,
+capacity)` on a read-capable PCI Device capability to retrieve the
+vendor/device and subsystem IDs, class code, revision, BDF, and six standard
+BAR descriptors (base, size, I/O versus memory, prefetchable, and 64-bit
+flags). The kernel probes and caches BAR metadata before the driver starts,
+with I/O and memory decode disabled, and restores the original BAR and command
+values; the query itself never probes or changes PCI configuration space. A
+zero buffer address returns the full current structure size; a nonzero buffer
+copies at most its capacity, reports the copied prefix size in `size`, and
+returns the copied byte count. This keeps older 168-byte callers working while
+the ABI 1.34 tail adds the subsystem IDs. The kernel revalidates the cached
+subsystem identity along with the rest of the PCI function before returning
+the data, so a hotplug replacement with different board IDs loses the old
+capability. The metadata does not grant mapping rights: a driver still needs a
+manifest-authorized MMIO capability for each range. Device discovery and
+authorization remain the trusted manager's job. The
+`KERNEL_ABI_FEATURE_PCI_DEVICE_INFO` and
+`KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS` bits advertise the interface and
+the appended IDs.
 
 ## AArch64 platform manifests
 
