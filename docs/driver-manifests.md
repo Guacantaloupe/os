@@ -236,38 +236,37 @@ root, including through symlinks, are rejected. `scripts/verify-limine-config.js
 repeats that check on a built image before packaging. Limine documents
 that, on UEFI Secure Boot, it enforces those hashes only when the config digest
 has also been enrolled into a signed Limine EFI executable. The repository's
-checked-in EFI executables are unsigned, and the build does not enroll or sign
-the generated configuration, so this is not yet an active authenticated-boot
-guarantee. Use `scripts/package-secure-boot.js` after building to create a
-separate EFI output: it embeds the generated config digest, signs that copy
-with caller-supplied key/certificate files, verifies every configured module
-digest against the current image files, and checks the PE signature against
-that certificate with `sbverify`. The script does not create, store, or enroll private keys. The
-certificate must already be trusted by the machine firmware, and UEFI Secure
-Boot must be enabled. A manifest grants access only to the resources it names;
-DMA remains constrained by a per-device VT-d domain and approved MemoryObjects.
-For example, after building the x86 image, pass the Limine host tool, `sbsign`,
-`sbverify`, your existing private key and certificate, and a new output path:
+checked-in EFI executables remain unsigned for development. For release images,
+`scripts/package-secure-release.ps1` is the packaging entry point: it copies a
+built image to a new output directory, verifies every configured module digest,
+enrolls the generated config digest into the Limine EFI copy, signs it with
+caller-supplied key/certificate files, verifies the PE signature, and publishes
+the output directory only after all checks pass. It fails closed when tools,
+keys, certificates, hashes, or signature verification are missing or invalid.
+The script does not create, store, or enroll private keys. The certificate must
+already be trusted by the machine firmware, and UEFI Secure Boot must be
+enabled. A manifest grants access only to the resources it names; DMA remains
+constrained by a per-device VT-d domain and approved MemoryObjects. After
+building the x86 image, pass the Limine host tool, `sbsign`, `sbverify`, your
+existing private key and certificate, and a new output directory:
 
 ```sh
-node scripts/verify-limine-config.js esp
+pwsh -File scripts/package-secure-release.ps1 -Architecture x86_64 \
+  -LimineTool /path/to/limine -Sbsign /path/to/sbsign \
+  -Sbverify /path/to/sbverify -PrivateKey /secure/keys/db.key \
+  -Certificate /secure/keys/db.crt -OutputDirectory /output/os-x86_64
 ```
+
+For AArch64, package the `esp_aarch64` image with a certificate trusted by its
+firmware:
 
 ```sh
-node scripts/package-secure-boot.js x86_64 esp /path/to/limine \
-  /path/to/sbsign /path/to/sbverify /secure/keys/db.key \
-  /secure/keys/db.crt /output/BOOTX64.EFI
+pwsh -File scripts/package-secure-release.ps1 -Architecture aarch64 \
+  -LimineTool /path/to/limine -Sbsign /path/to/sbsign \
+  -Sbverify /path/to/sbverify -PrivateKey /secure/keys/db.key \
+  -Certificate /secure/keys/db.crt -OutputDirectory /output/os-aarch64
 ```
 
-For AArch64, verify and sign the `esp_aarch64` image with the same enrolled
-certificate:
-
-```sh
-node scripts/verify-limine-config.js esp_aarch64
-node scripts/package-secure-boot.js aarch64 esp_aarch64 /path/to/limine \
-  /path/to/sbsign /path/to/sbverify /secure/keys/db.key \
-  /secure/keys/db.crt /output/BOOTAA64.EFI
-```
-
-Install the resulting EFI file at the firmware's boot path only after verifying
-that its signing certificate is enrolled in UEFI `db`.
+The output directory contains a complete image copy with the signed Limine EFI
+at the architecture's normal firmware boot path. The calling system must still
+enroll the certificate in UEFI `db` before enabling Secure Boot.
