@@ -832,6 +832,8 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 
 2026-12-04 Linux 系统硬件信息 ABI：新增 `OS_LINUX_SYS_SYSTEM_INFO` v1 固定布局只读查询，返回内核 ABI 版本、目标 ISA、在线 CPU 数和 PMM RAM 总量/可用量，不授予任何硬件对象能力。Linux ABI syscall handler 在 x86-64 与 AArch64 freestanding 对象构建通过；运行时验收待完成。
 
-2026-12-04 Settings 类别目录：Settings UI 增加与 [system-settings.md](system-settings.md) 一致的 47 项类别目录，鼠标与键盘均可浏览、翻页、打开和返回。已有功能类别可继续进入对应控制页；其余类别明确显示为未实现。此目录不代表 47 类系统服务或控制功能已经完成。构建与运行时验收待完成。
+2026-12-04 Settings 类别目录：Settings UI 增加与 [system-settings.md](system-settings.md) 一致的 47 项类别目录，鼠标与键盘均可浏览、翻页、打开和返回。已有功能类别可继续进入对应控制页；其余类别明确显示为未实现。此目录不代表 47 类系统服务或控制功能已经完成。x86-64/AArch64 Wayland compositor 与 Settings 目标构建通过；未做 QEMU 运行验收。
 
 2026-12-04 壁纸设置：Desktop Session 新增仅授权给 Settings 的壁纸预设查询/修改操作；compositor 以校验和、递增 generation 的双槽记录持久化四种内建渐变预设，并立即重绘桌面。Settings 提供预览与鼠标/左右方向键切换。自定义图像读取和裁剪仍未实现。x86-64/AArch64 compositor、Settings 和输入法目标构建通过；未做 QEMU 运行验收。
+
+2026-12-04 通用数据处理入口：File Manager 获得仅一页额度的数据交接 broker 和受限 Desktop Session 能力。点击受支持的文本文件后，客户端读取 1..4096 字节到 MemoryObject，并以只读/不可委派权限转交 Desktop Session；服务根据 MIME 类型查找清单中声明 `open` 与该类型的 handler，再由 App Manager 二次验证、剥离写入和委派权限，并只把内容能力传给 Text Viewer。File Manager 仍只有 `/ext` 与 `/data` 只读路径权限，Text Viewer 不获得文件路径。当前客户端 MIME 映射只有 `text/plain`；其他 MIME、默认应用选择和大文件打开仍待实现。App Manager 与 Wayland compositor/Settings x86-64、AArch64 目标构建通过；未做 QEMU 运行验收。

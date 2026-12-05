@@ -41,6 +41,7 @@ enum {
     OS_DESKTOP_OP_GET_DISPLAY_STATE = 22,
     OS_DESKTOP_OP_GET_WALLPAPER = 23,
     OS_DESKTOP_OP_SET_WALLPAPER = 24,
+    OS_DESKTOP_OP_OPEN_DATA_HANDLER = 25,
 };
 
 enum {
@@ -49,6 +50,10 @@ enum {
     OS_DESKTOP_WALLPAPER_AURORA = 2,
     OS_DESKTOP_WALLPAPER_DUSK = 3,
     OS_DESKTOP_WALLPAPER_COUNT = 4,
+};
+
+enum {
+    OS_DESKTOP_DATA_TYPE_TEXT_PLAIN = 1,
 };
 
 enum {
@@ -257,6 +262,10 @@ enum {
  *   GET_WALLPAPER: data[1]=data[2]=0. Available to trusted Settings only.
  *   SET_WALLPAPER: data[1] = OS_DESKTOP_WALLPAPER_*, data[2] = 0.
  *                   Available to trusted Settings only.
+ *   OPEN_DATA_HANDLER: data[1] = OS_DESKTOP_DATA_TYPE_*, data[2] = exact
+ *                      payload byte length (1..4096); takes a read/grant
+ *                      MemoryObject capability with PRESENT|MOVE. Available
+ *                      to the trusted File Manager only.
  *   cap_handle is absent unless a future operation explicitly defines a
  *   capability-bearing payload.
  *
@@ -286,6 +295,7 @@ enum {
  *                      report valid capacity.
  *   GET_DISPLAY_STATE: data[1] = framebuffer width, data[2] = height.
  *   wallpaper operations: data[1] = selected wallpaper preset ID.
+ *   OPEN_DATA_HANDLER: data[1] = launched App Manager instance ID.
  *
  * Catalog snapshots use os_desktop_snapshot_header_v2_t. App record indices
  * refer to the app table; first_action and first_data_type index the matching

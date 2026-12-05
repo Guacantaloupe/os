@@ -163,13 +163,34 @@ static const os_builtin_app_entry_v1_t *app_manager_find_entry(
     return NULL;
 }
 
+static int app_manager_mime_type_valid(const char *mime_type) {
+    if (!mime_type) return 0;
+    uint32_t length = 0;
+    uint32_t slash = UINT32_MAX;
+    for (; mime_type[length]; ++length) {
+        if (length >= 127U) return 0;
+        unsigned char ch = (unsigned char)mime_type[length];
+        if (ch == '/') {
+            if (slash != UINT32_MAX || length == 0U) return 0;
+            slash = length;
+            continue;
+        }
+        if (!((ch >= 'a' && ch <= 'z') ||
+              (ch >= 'A' && ch <= 'Z') ||
+              (ch >= '0' && ch <= '9') ||
+              strchr("!#$&^_.+-", (int)ch)))
+            return 0;
+    }
+    return slash != UINT32_MAX && slash != 0U &&
+           slash + 1U < length;
+}
+
 static int app_manager_entry_handles_data(
     const os_builtin_app_entry_v1_t *app, uint32_t data_type_index) {
     if (!app || app->action_count > 32U || app->data_type_count > 32U ||
         !app->actions || !app->data_types ||
         data_type_index >= app->data_type_count ||
-        !app->data_types[data_type_index] ||
-        strcmp(app->data_types[data_type_index], "text/plain") != 0)
+        !app_manager_mime_type_valid(app->data_types[data_type_index]))
         return 0;
     for (uint32_t i = 0; i < app->action_count; ++i)
         if (app->actions[i].id &&
@@ -467,10 +488,16 @@ static int app_manager_launch_entry(app_manager_state_t *state,
            OS_APP_CAPABILITY_INPUT_METHOD |
            OS_APP_CAPABILITY_NETWORK_CONNECT |
            OS_APP_CAPABILITY_NETWORK_LISTEN |
-           OS_APP_CAPABILITY_FILE_BROWSE)) != 0 ||
+           OS_APP_CAPABILITY_FILE_BROWSE |
+           OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) != 0 ||
         ((app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) &&
          (app->entry_id != OS_APP_ENTRY_FILE_MANAGER ||
           app->runtime != OS_APP_RUNTIME_LINUX_ELF)) ||
+        ((app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF) &&
+         (app->entry_id != OS_APP_ENTRY_FILE_MANAGER ||
+          app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
+          !(app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) ||
+          !(app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL))) ||
         (app->runtime != OS_APP_RUNTIME_LINUX_ELF &&
          app->runtime != OS_APP_RUNTIME_OS_NATIVE_ELF) ||
         (((app->capability_flags | requested_app_permissions) &
@@ -510,12 +537,28 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     const char *argv[8] = { app->execfn, NULL, NULL, NULL,
                             NULL, NULL, NULL, NULL };
     uint64_t argc = 1;
+    uint32_t base_capability_count =
+        (uint32_t)((app->capability_flags &
+                    OS_APP_CAPABILITY_DRIVER_CONTROL) != 0) +
+        (uint32_t)((app->capability_flags &
+                    OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0);
     if (app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
         argv[argc++] = "--driver-control-endpoint=0";
     if (app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL)
         argv[argc++] = (app->capability_flags &
                         OS_APP_CAPABILITY_DRIVER_CONTROL)
             ? "--desktop-endpoint=1" : "--desktop-endpoint=0";
+    uint32_t file_data_broker_handle = UINT32_MAX;
+    char file_data_broker_arg[40];
+    if (app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF) {
+        file_data_broker_handle = base_capability_count++;
+        if (app_manager_format_cap_argument(
+                file_data_broker_arg, sizeof(file_data_broker_arg),
+                "--file-data-broker=", file_data_broker_handle) != 0 ||
+            argc + 1U >= sizeof(argv) / sizeof(argv[0]))
+            return -1;
+        argv[argc++] = file_data_broker_arg;
+    }
     uint32_t print_endpoint_handle = UINT32_MAX;
     uint32_t print_broker_handle = UINT32_MAX;
     char print_endpoint_arg[40];
@@ -524,11 +567,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     char data_size_arg[44];
     char data_type_arg[44];
     if (requested_app_permissions & OS_APP_CAPABILITY_PRINTER_SUBMIT) {
-        print_endpoint_handle =
-            (uint32_t)((app->capability_flags &
-                        OS_APP_CAPABILITY_DRIVER_CONTROL) != 0) +
-            (uint32_t)((app->capability_flags &
-                        OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0);
+        print_endpoint_handle = base_capability_count;
         print_broker_handle = print_endpoint_handle + 1U;
         if (app_manager_format_cap_argument(
                 print_endpoint_arg, sizeof(print_endpoint_arg),
@@ -636,6 +675,19 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             process, OBJ_ENDPOINT, state->desktop_session_endpoint,
             CAP_READ | CAP_WRITE);
         configured = desktop_handle == next_cap_handle++;
+    }
+    if (configured &&
+        (app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) {
+        struct memobj_quota *quota = memobj_broker_create(1U);
+        if (!quota) {
+            configured = 0;
+        } else {
+            int broker_handle = cap_install(
+                process, OBJ_MEM_BROKER, quota, CAP_WRITE);
+            memobj_broker_release(quota);
+            configured = broker_handle == (int)file_data_broker_handle &&
+                         broker_handle == next_cap_handle++;
+        }
     }
     if (configured &&
         (requested_app_permissions & OS_APP_CAPABILITY_PRINTER_SUBMIT)) {

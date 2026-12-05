@@ -35,6 +35,7 @@
 #define SETTINGS_DRIVER_LIMIT 16U
 #define FILE_MANAGER_ENTRY_LIMIT 256U
 #define FILE_MANAGER_VISIBLE_ENTRY_COUNT 7U
+#define FILE_MANAGER_PATH_LIMIT 256U
 
 typedef struct {
     uint64_t inode;
@@ -239,8 +240,9 @@ struct welcome_app {
     char clock_time[16];
     char clock_date[32];
     char text_viewer_document[4096];
-    char file_manager_path[256];
+    char file_manager_path[FILE_MANAGER_PATH_LIMIT];
     char file_manager_preview_name[256];
+    char file_manager_preview_path[FILE_MANAGER_PATH_LIMIT + 257U];
     welcome_file_entry_t *file_manager_entries;
     uint32_t file_manager_entry_count;
     uint32_t file_manager_page;
@@ -267,6 +269,7 @@ struct welcome_app {
     welcome_storage_volume_t storage_volumes[2];
     welcome_system_info_t system_info;
     int desktop_endpoint_handle;
+    int file_data_broker_handle;
     int driver_control_endpoint_handle;
     uint64_t settings_catalog_generation;
     uint32_t settings_app_count;
@@ -708,6 +711,8 @@ static void welcome_file_manager_open(welcome_app_t *app, uint32_t index) {
                  "FILE READ FAILED");
         return;
     }
+    snprintf(app->file_manager_preview_path,
+             sizeof(app->file_manager_preview_path), "%s", path);
     size_t output = 0;
     for (ssize_t i = 0; i < count &&
          output + 1U < sizeof(app->text_viewer_document); ++i) {
@@ -724,6 +729,143 @@ static void welcome_file_manager_open(welcome_app_t *app, uint32_t index) {
     snprintf(app->desktop_status, sizeof(app->desktop_status),
              count == (ssize_t)(sizeof(contents) - 1U)
                  ? "PREVIEW TRUNCATED TO 2 KB" : "READ ONLY PREVIEW");
+}
+
+static int welcome_file_manager_text_type_supported(const char *path) {
+    if (!path) return 0;
+    const char *base = strrchr(path, '/');
+    const char *extension = strrchr(base ? base + 1 : path, '.');
+    if (!extension || !extension[1]) return 0;
+    static const char *const supported[] = {
+        "txt", "md", "log", "ini", "conf", "c", "h",
+    };
+    for (size_t i = 0; i < sizeof(supported) / sizeof(supported[0]); ++i) {
+        const char *candidate = supported[i];
+        size_t length = strlen(candidate);
+        if (strlen(extension + 1) != length) continue;
+        size_t offset = 0;
+        for (; offset < length; ++offset) {
+            unsigned char actual = (unsigned char)extension[offset + 1U];
+            if (actual >= 'A' && actual <= 'Z')
+                actual = (unsigned char)(actual + ('a' - 'A'));
+            if (actual != (unsigned char)candidate[offset]) break;
+        }
+        if (offset == length) return 1;
+    }
+    return 0;
+}
+
+static int welcome_file_manager_open_with_default(welcome_app_t *app) {
+    if (!app || !app->file_manager_mode || !app->file_manager_preview ||
+        !app->file_manager_preview_path[0] ||
+        app->desktop_endpoint_handle < 0 ||
+        app->file_data_broker_handle < 0) {
+        if (app)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "FILE OPEN SERVICE UNAVAILABLE");
+        return -1;
+    }
+    if (!welcome_file_manager_text_type_supported(
+            app->file_manager_preview_path)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NO TEXT HANDLER FOR THIS TYPE");
+        return -1;
+    }
+
+    int fd = open(app->file_manager_preview_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "FILE CANNOT BE OPENED");
+        return -1;
+    }
+    struct stat info;
+    int failed = fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size <= 0 || info.st_size > 4096;
+    uint32_t byte_count = failed ? 0U : (uint32_t)info.st_size;
+    long raw_handle = failed ? -1 : syscall(
+        OS_LINUX_SYS_MEMOBJ_CREATE,
+        (uint64_t)app->file_data_broker_handle, 1U);
+    int cap_handle = raw_handle >= 0 &&
+                     raw_handle < OS_LINUX_CAP_HANDLE_LIMIT
+        ? (int)raw_handle : -1;
+    if (cap_handle < 0) failed = 1;
+    int mapped = 0;
+    if (!failed && syscall(OS_LINUX_SYS_MEMOBJ_MAP,
+                           (uint64_t)cap_handle,
+                           OS_LINUX_MEMOBJ_MAP_BASE,
+                           OS_LINUX_MEMOBJ_MAP_WRITE) != 0)
+        failed = 1;
+    else if (!failed)
+        mapped = 1;
+    uint32_t offset = 0;
+    while (!failed && offset < byte_count) {
+        ssize_t amount = read(
+            fd, (uint8_t *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE + offset,
+            byte_count - offset);
+        if (amount < 0 && errno == EINTR) continue;
+        if (amount <= 0) {
+            failed = 1;
+            break;
+        }
+        offset += (uint32_t)amount;
+    }
+    uint8_t trailing_byte = 0;
+    ssize_t trailing_count = 0;
+    if (!failed) {
+        do {
+            trailing_count = read(fd, &trailing_byte, sizeof(trailing_byte));
+        } while (trailing_count < 0 && errno == EINTR);
+        if (trailing_count != 0) failed = 1;
+    }
+    if (close(fd) != 0) failed = 1;
+    if (mapped && syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                          (uint64_t)cap_handle,
+                          OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+        failed = 1;
+    if (!failed && syscall(OS_LINUX_SYS_CAP_REVOKE,
+                           (uint64_t)cap_handle,
+                           OS_LINUX_CAP_WRITE) != 0)
+        failed = 1;
+    if (failed) {
+        if (cap_handle >= 0)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                          (uint64_t)cap_handle,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "FILE DATA PREPARATION FAILED");
+        return -1;
+    }
+
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_OPEN_DATA_HANDLER;
+    request.data[1] = OS_DESKTOP_DATA_TYPE_TEXT_PLAIN;
+    request.data[2] = byte_count;
+    request.cap_handle = cap_handle;
+    request.cap_rights = OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT;
+    request.cap_flags = OS_LINUX_IPC_CAP_PRESENT | OS_LINUX_IPC_CAP_MOVE;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK || !request.data[1]) {
+        if (rc != 0)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                          (uint64_t)cap_handle,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 request.data[0] == OS_DESKTOP_STATUS_NOT_FOUND
+                     ? "NO REGISTERED TEXT HANDLER"
+                     : "OPEN WITH HANDLER FAILED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "TEXT VIEWER STARTED");
+    return 0;
 }
 
 static void welcome_file_manager_parent(welcome_app_t *app) {
@@ -2671,6 +2813,11 @@ static void welcome_paint(welcome_app_t *app) {
                            design_x >= 24U && design_x < 296U &&
                            design_y >= 122U && design_y < 146U)
                     color = 0xff2869a8U;
+            } else if (app->file_manager_mode &&
+                       app->file_manager_preview &&
+                       design_x >= 96U && design_x < 224U &&
+                       design_y >= 144U && design_y < 164U) {
+                color = 0xff2869a8U;
             } else if (app->text_viewer_mode || app->clock_mode) {
                 /* A document window has no shell controls behind its text. */
             } else {
@@ -3140,6 +3287,9 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, app->text_viewer_document,
                               welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 64U), 0xfff4f8fcU);
+            welcome_draw_text(app, "OPEN WITH TEXT VIEWER",
+                              welcome_scale_x(app, 106U),
+                              welcome_scale_y(app, 150U), 0xffe7f0f8U);
         } else {
             welcome_draw_text(app, "UP", welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 47U), 0xffe7f0f8U);
@@ -3538,6 +3688,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             if (design_y >= 38 && design_y < 58 &&
                 design_x >= 20 && design_x < 72) {
                 app->file_manager_preview = 0;
+                welcome_present(app);
+            } else if (design_y >= 144 && design_y < 164 &&
+                       design_x >= 96 && design_x < 224) {
+                (void)welcome_file_manager_open_with_default(app);
                 welcome_present(app);
             }
             return;
@@ -4147,6 +4301,16 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
         if (welcome_clipboard_provider_publish(app, serial) != 0) {
             snprintf(app->desktop_status, sizeof(app->desktop_status),
                      "CLIPBOARD SERVICE ERROR");
+            welcome_present(app);
+        }
+        return;
+    }
+    if (app->file_manager_mode) {
+        if (app->file_manager_preview && key == 1U) {
+            app->file_manager_preview = 0;
+            welcome_present(app);
+        } else if (app->file_manager_preview && key == 28U) {
+            (void)welcome_file_manager_open_with_default(app);
             welcome_present(app);
         }
         return;
@@ -4900,6 +5064,7 @@ static void welcome_cleanup(welcome_app_t *app) {
 int main(int argc, char **argv) {
     welcome_app_t app = {0};
     app.desktop_endpoint_handle = -1;
+    app.file_data_broker_handle = -1;
     app.driver_control_endpoint_handle = -1;
     app.settings_mode = argc > 0 && argv[0] &&
                         strcmp(argv[0], "/system/apps/settings") == 0;
@@ -4935,6 +5100,10 @@ int main(int argc, char **argv) {
                    welcome_parse_named_handle(
                        argv[i], "--desktop-endpoint=",
                        &app.desktop_endpoint_handle)) {
+        } else if (app.file_data_broker_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--file-data-broker=",
+                       &app.file_data_broker_handle)) {
         } else if (app.driver_control_endpoint_handle < 0 &&
                    welcome_parse_named_handle(
                        argv[i], "--driver-control-endpoint=",
@@ -4962,6 +5131,12 @@ int main(int argc, char **argv) {
     }
     if (app.settings_mode && app.desktop_endpoint_handle < 0) {
         printf("Settings: desktop-session capability is missing\n");
+        return 2;
+    }
+    if (app.file_manager_mode &&
+        (app.desktop_endpoint_handle < 0 ||
+         app.file_data_broker_handle < 0)) {
+        puts("File Manager: data handler authority is missing");
         return 2;
     }
     if (app.text_viewer_mode &&

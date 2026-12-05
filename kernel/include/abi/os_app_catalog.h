@@ -32,6 +32,8 @@ enum {
     OS_APP_CAPABILITY_PRINTER_SUBMIT = 1U << 5,
     /* Grants the built-in File Manager read-only /ext and /data roots. */
     OS_APP_CAPABILITY_FILE_BROWSE = 1U << 6,
+    /* Lets File Manager hand one bounded data object to the desktop broker. */
+    OS_APP_CAPABILITY_FILE_DATA_HANDOFF = 1U << 7,
     OS_APP_CAPABILITY_USER_MANAGED_MASK =
         OS_APP_CAPABILITY_NETWORK_CONNECT |
         OS_APP_CAPABILITY_NETWORK_LISTEN |
@@ -110,7 +112,10 @@ typedef struct {
     ENTRY(OS_APP_ENTRY_FILE_MANAGER, "org.os.system.file-manager", \
           "File Manager", "user:os-wayland-welcome", NULL, \
           "/system/apps/file-manager", "os-file-manager", \
-          OS_APP_RUNTIME_LINUX_ELF, OS_APP_CAPABILITY_FILE_BROWSE, \
+          OS_APP_RUNTIME_LINUX_ELF, \
+          OS_APP_CAPABILITY_FILE_BROWSE | \
+              OS_APP_CAPABILITY_DESKTOP_CONTROL | \
+              OS_APP_CAPABILITY_FILE_DATA_HANDOFF, \
           NULL, 0U, NULL, 0U, NULL, 0U) \
     ENTRY(OS_APP_ENTRY_CLOCK, "org.os.system.clock", "Clock", \
           "user:os-wayland-welcome", NULL, "/system/apps/clock", \

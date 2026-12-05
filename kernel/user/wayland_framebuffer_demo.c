@@ -15537,6 +15537,13 @@ static int desktop_find_data_handler(
     return -1;
 }
 
+static const char *desktop_data_type_mime(uint64_t data_type) {
+    switch (data_type) {
+    case OS_DESKTOP_DATA_TYPE_TEXT_PLAIN: return "text/plain";
+    default: return NULL;
+    }
+}
+
 static int desktop_sample_text_snapshot_prepare(
     compositor_state_t *state, uint64_t *handle_out,
     uint32_t *size_out) {
@@ -15936,8 +15943,12 @@ static void desktop_session_poll(compositor_state_t *state) {
         reply.data[0] = OS_DESKTOP_STATUS_INVALID;
         uint64_t temporary_cap = UINT64_MAX;
         int have_snapshot = 0;
+        int request_cap_transferred = 0;
         if (request.label == OS_DESKTOP_SESSION_REQUEST_LABEL &&
-            request.cap_flags == 0) {
+            (request.cap_flags == 0 ||
+             (request.data[0] == OS_DESKTOP_OP_OPEN_DATA_HANDLER &&
+              request.cap_flags == OS_LINUX_IPC_CAP_PRESENT &&
+              request.cap_handle >= 0))) {
             uint64_t operation = request.data[0];
             if (operation == OS_DESKTOP_OP_GET_APP_PERMISSION ||
                 operation == OS_DESKTOP_OP_SET_APP_PERMISSION) {
@@ -16304,6 +16315,75 @@ static void desktop_session_poll(compositor_state_t *state) {
                                 OS_LINUX_CAP_GRANT);
                     }
                 }
+            } else if (operation == OS_DESKTOP_OP_OPEN_DATA_HANDLER) {
+                const char *mime_type =
+                    desktop_data_type_mime(request.data[1]);
+                if (!mime_type || !request.data[2] ||
+                    request.data[2] > 4096U || request.reserved != 0 ||
+                    request.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+                    request.cap_handle < 0 ||
+                    request.cap_rights !=
+                        (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_app(
+                               state, request.sender_group_id,
+                               OS_APP_ENTRY_FILE_MANAGER)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (state->app_launcher_endpoint_handle < 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else if (syscall(OS_LINUX_SYS_MEMOBJ_GET_PAGES,
+                                   (uint64_t)request.cap_handle, 0) != 1) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else {
+                    const os_builtin_app_entry_v1_t *handler = NULL;
+                    uint32_t handler_index = 0;
+                    uint32_t data_type_index = 0;
+                    if (desktop_find_data_handler(
+                            mime_type, &handler, &handler_index,
+                            &data_type_index) != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
+                    } else {
+                        ipc_msg_t launch = {0};
+                        launch.label = OS_APP_MANAGER_REQUEST_LABEL;
+                        launch.data[0] =
+                            OS_APP_MANAGER_OP_LAUNCH_DATA_HANDLER;
+                        launch.data[1] = handler->entry_id;
+                        launch.data[2] =
+                            ((uint64_t)data_type_index << 32) |
+                            request.data[2];
+                        launch.cap_handle = request.cap_handle;
+                        launch.cap_rights = OS_LINUX_CAP_READ |
+                                            OS_LINUX_CAP_GRANT;
+                        launch.cap_flags = OS_LINUX_IPC_CAP_PRESENT |
+                                           OS_LINUX_IPC_CAP_MOVE;
+                        long launch_rc = syscall(
+                            OS_LINUX_SYS_ENDPOINT_CALL,
+                            (uint64_t)state->app_launcher_endpoint_handle,
+                            (uintptr_t)&launch);
+                        if (launch_rc == 0) request_cap_transferred = 1;
+                        if (launch_rc == 0 &&
+                            launch.label == OS_APP_MANAGER_REPLY_LABEL &&
+                            launch.cap_flags == 0 && launch.cap_handle < 0 &&
+                            launch.data[0] == OS_APP_MANAGER_STATUS_OK &&
+                            launch.data[1] != 0) {
+                            desktop_launch_activation_enqueue(
+                                state, launch.data[1]);
+                            state->last_launched_app_instance_id =
+                                launch.data[1];
+                            state->last_launched_app_index = handler_index;
+                            reply.data[0] = OS_DESKTOP_STATUS_OK;
+                            reply.data[1] = launch.data[1];
+                        } else if (launch_rc == 0 &&
+                                   launch.label ==
+                                       OS_APP_MANAGER_REPLY_LABEL &&
+                                   launch.data[0] ==
+                                       OS_APP_MANAGER_STATUS_NOT_FOUND) {
+                            reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
+                        } else {
+                            reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                        }
+                    }
+                }
             } else if (operation == OS_DESKTOP_OP_GET_APP_CATALOG &&
                 request.data[1] == 0 && request.data[2] == 0) {
                 uint8_t *bytes = NULL;
@@ -16420,6 +16500,12 @@ static void desktop_session_poll(compositor_state_t *state) {
         if (temporary_cap != UINT64_MAX &&
             !(have_snapshot && reply_rc == 0))
             (void)syscall(OS_LINUX_SYS_CAP_REVOKE, temporary_cap,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+        if (request.cap_flags == OS_LINUX_IPC_CAP_PRESENT &&
+            request.cap_handle >= 0 && !request_cap_transferred)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                          (uint64_t)request.cap_handle,
                           OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
                               OS_LINUX_CAP_GRANT);
     }
