@@ -163,6 +163,21 @@ static const os_builtin_app_entry_v1_t *app_manager_find_entry(
     return NULL;
 }
 
+static int app_manager_entry_handles_data(
+    const os_builtin_app_entry_v1_t *app, uint32_t data_type_index) {
+    if (!app || app->action_count > 32U || app->data_type_count > 32U ||
+        !app->actions || !app->data_types ||
+        data_type_index >= app->data_type_count ||
+        !app->data_types[data_type_index] ||
+        strcmp(app->data_types[data_type_index], "text/plain") != 0)
+        return 0;
+    for (uint32_t i = 0; i < app->action_count; ++i)
+        if (app->actions[i].id &&
+            strcmp(app->actions[i].id, "open") == 0)
+            return 1;
+    return 0;
+}
+
 static uint32_t app_manager_declared_permissions(
     const os_builtin_app_entry_v1_t *app) {
     if (!app || app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
@@ -436,6 +451,9 @@ static int app_manager_terminate_app_instances(
 static int app_manager_launch_entry(app_manager_state_t *state,
                                     const os_builtin_app_entry_v1_t *app,
                                     uint32_t requested_app_permissions,
+                                    int data_cap_handle,
+                                    uint32_t data_bytes,
+                                    uint32_t data_type_index,
                                     uint64_t *instance_id_out,
                                     uint64_t *process_group_id_out) {
     if (!state || !app || !instance_id_out || !process_group_id_out ||
@@ -461,7 +479,12 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         ((app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL) != 0 &&
          !state->driver_control_endpoint) ||
         ((app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0 &&
-         !state->desktop_session_endpoint))
+         !state->desktop_session_endpoint) ||
+        (data_cap_handle >= 0 &&
+         (app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
+          app->capability_flags != 0 || requested_app_permissions != 0 ||
+          data_bytes == 0 || data_bytes > 4096U ||
+          !app_manager_entry_handles_data(app, data_type_index))))
         return -1;
     const char *trusted_image = NULL;
     uint64_t image_size = 0;
@@ -480,7 +503,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         image = vfs_image;
     }
 
-    const char *argv[5] = { app->execfn, NULL, NULL, NULL, NULL };
+    const char *argv[8] = { app->execfn, NULL, NULL, NULL,
+                            NULL, NULL, NULL, NULL };
     uint64_t argc = 1;
     if (app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
         argv[argc++] = "--driver-control-endpoint=0";
@@ -492,6 +516,9 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     uint32_t print_broker_handle = UINT32_MAX;
     char print_endpoint_arg[40];
     char print_broker_arg[44];
+    char data_cap_arg[40];
+    char data_size_arg[44];
+    char data_type_arg[44];
     if (requested_app_permissions & OS_APP_CAPABILITY_PRINTER_SUBMIT) {
         print_endpoint_handle =
             (uint32_t)((app->capability_flags &
@@ -508,6 +535,22 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             return -1;
         argv[argc++] = print_endpoint_arg;
         argv[argc++] = print_broker_arg;
+    }
+    if (data_cap_handle >= 0) {
+        if (app_manager_format_cap_argument(
+                data_cap_arg, sizeof(data_cap_arg),
+                "--os-app-data-cap=", (uint32_t)data_cap_handle) != 0 ||
+            app_manager_format_cap_argument(
+                data_size_arg, sizeof(data_size_arg),
+                "--os-app-data-size=", data_bytes) != 0 ||
+            app_manager_format_cap_argument(
+                data_type_arg, sizeof(data_type_arg),
+                "--os-app-data-type=", data_type_index) != 0 ||
+            argc + 3U >= sizeof(argv) / sizeof(argv[0]))
+            return -1;
+        argv[argc++] = data_cap_arg;
+        argv[argc++] = data_size_arg;
+        argv[argc++] = data_type_arg;
     }
     uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
 #if defined(__x86_64__)
@@ -600,6 +643,17 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             }
         }
     }
+    if (configured && data_cap_handle >= 0) {
+        thread_t *manager = sched_current();
+        /* First remove all delegation and write authority. Moving the
+         * remaining read-only root capability avoids a revoke path from the
+         * compositor's writable snapshot into the handler's capability. */
+        configured = cap_revoke(manager, data_cap_handle,
+                                CAP_WRITE | CAP_GRANT) == 0;
+        if (configured)
+            configured = cap_transfer(manager, process, data_cap_handle,
+                                      CAP_READ, 1) == 0;
+    }
     if (!configured) {
         app_manager_abort_process(process);
         return -1;
@@ -653,7 +707,48 @@ static _Noreturn void app_manager_server(void *argument) {
         reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
 
         if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
-            request.cap_flags == 0 && request.cap_rights == 0) {
+            request.data[0] == OS_APP_MANAGER_OP_LAUNCH_DATA_HANDLER) {
+            uint32_t data_type_index = (uint32_t)(request.data[2] >> 32);
+            uint32_t data_bytes = (uint32_t)request.data[2];
+            const os_builtin_app_entry_v1_t *app =
+                app_manager_find_entry(request.data[1]);
+            thread_t *manager = sched_current();
+            int valid_cap = request.cap_flags == IPC_CAP_PRESENT &&
+                request.cap_handle >= 0 &&
+                (uint32_t)request.cap_handle < CAP_HANDLE_LIMIT &&
+                request.cap_rights == (CAP_READ | CAP_GRANT) &&
+                request.reserved == 0 &&
+                cap_resolve_rights(manager, request.cap_handle, OBJ_MEMOBJ,
+                                   CAP_READ | CAP_GRANT) != NULL;
+            if (!valid_cap || !app || !data_bytes || data_bytes > 4096U ||
+                !app_manager_entry_handles_data(app, data_type_index)) {
+                reply.data[0] = app ? OS_APP_MANAGER_STATUS_INVALID
+                                    : OS_APP_MANAGER_STATUS_NOT_FOUND;
+            } else {
+                memobj_t *object = cap_resolve_rights(
+                    manager, request.cap_handle, OBJ_MEMOBJ,
+                    CAP_READ | CAP_GRANT);
+                if (!object || !object->pages || object->pages > 1U ||
+                    data_bytes > object->pages * 4096U) {
+                    reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
+                } else {
+                    uint64_t instance_id = 0;
+                    uint64_t process_group_id = 0;
+                    if (app_manager_launch_entry(
+                            state, app, 0, request.cap_handle, data_bytes,
+                            data_type_index, &instance_id,
+                            &process_group_id) == 0) {
+                        reply.data[0] = OS_APP_MANAGER_STATUS_OK;
+                        reply.data[1] = instance_id;
+                        reply.data[2] = process_group_id;
+                    } else {
+                        reply.data[0] = OS_APP_MANAGER_STATUS_UNAVAILABLE;
+                    }
+                }
+            }
+        } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
+                   request.cap_flags == 0 && request.cap_rights == 0 &&
+                   request.cap_handle < 0) {
             if (request.data[0] == OS_APP_MANAGER_OP_LAUNCH) {
                 if (request.data[2] > UINT32_MAX) {
                     reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
@@ -666,6 +761,7 @@ static _Noreturn void app_manager_server(void *argument) {
                         app_manager_find_entry(request.data[1]);
                     if (app_manager_launch_entry(state, app,
                                                  (uint32_t)request.data[2],
+                                                 -1, 0, 0,
                                                  &instance_id,
                                                  &process_group_id) == 0) {
                         reply.data[0] = OS_APP_MANAGER_STATUS_OK;
@@ -750,6 +846,10 @@ static _Noreturn void app_manager_server(void *argument) {
                 }
             }
         }
+        if ((request.cap_flags & IPC_CAP_PRESENT) && request.cap_handle >= 0)
+            (void)cap_revoke(sched_current(), request.cap_handle,
+                             CAP_READ | CAP_WRITE | CAP_GRANT |
+                                 CAP_DMA | CAP_INPUT);
         long reply_rc = endpoint_reply(sched_current(),
                                        state->server_endpoint_handle,
                                        &reply);
@@ -806,7 +906,7 @@ endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
         uint64_t instance_id = 0;
         uint64_t process_group_id = 0;
         if (app_manager_launch_entry(&g_app_manager, &g_builtin_services[i],
-                                     0,
+                                     0, -1, 0, 0,
                                      &instance_id, &process_group_id) != 0)
             kprintf("app-manager: system service %s unavailable\n",
                     g_builtin_services[i].application_id);

@@ -9,6 +9,7 @@ enum {
     OS_APP_ENTRY_WELCOME = 1,
     OS_APP_ENTRY_SETTINGS = 3,
     OS_APP_ENTRY_CLIPBOARD_EXAMPLE = 4,
+    OS_APP_ENTRY_TEXT_VIEWER = 5,
 };
 
 /* System services share the immutable launch catalog, but are kept out of the
@@ -75,7 +76,7 @@ typedef struct {
 
 #include "os_app_catalog_generated.h"
 
-#define OS_APP_CATALOG_GENERATION_V1 7ULL
+#define OS_APP_CATALOG_GENERATION_V1 8ULL
 
 /* Keep the launch registry and the compositor's user-visible catalog derived
  * from the same boot-verified entries. The generated package entries come
@@ -96,7 +97,17 @@ typedef struct {
     ENTRY(OS_APP_ENTRY_CLIPBOARD_EXAMPLE, "org.os.example.clipboard", \
           "Clipboard Example", "user:os-wayland-welcome", NULL, \
           "/system/apps/clipboard-example", "os-clipboard-example", \
-          OS_APP_RUNTIME_LINUX_ELF, 0, NULL, 0U, NULL, 0U, NULL, 0U)
+          OS_APP_RUNTIME_LINUX_ELF, 0, NULL, 0U, NULL, 0U, NULL, 0U) \
+    ENTRY(OS_APP_ENTRY_TEXT_VIEWER, "org.os.system.text-viewer", \
+          "Text Viewer", "user:os-wayland-welcome", NULL, \
+          "/system/apps/text-viewer", "os-text-viewer", \
+          OS_APP_RUNTIME_LINUX_ELF, 0, os_text_viewer_actions, 1U, \
+          os_text_viewer_data_types, 1U, NULL, 0U)
+
+static const os_app_action_v1_t os_text_viewer_actions[] = {
+    {"open", "Open"},
+};
+static const char *const os_text_viewer_data_types[] = {"text/plain"};
 
 #define OS_BUILTIN_SERVICE_CATALOG_V1(ENTRY) \
     ENTRY(OS_SERVICE_ENTRY_WAYLAND_INPUT_METHOD, \

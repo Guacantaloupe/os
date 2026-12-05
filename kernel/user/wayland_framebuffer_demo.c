@@ -3305,10 +3305,12 @@ static uint32_t desktop_app_declared_permissions(
     return declared;
 }
 
-static int desktop_requester_is_settings(compositor_state_t *state,
-                                         uint64_t process_group_id) {
+static int desktop_requester_is_app(compositor_state_t *state,
+                                    uint64_t process_group_id,
+                                    uint64_t expected_entry_id) {
     if (!state || state->app_launcher_endpoint_handle < 0 ||
-        !process_group_id || process_group_id > INT32_MAX)
+        !process_group_id || process_group_id > INT32_MAX ||
+        !expected_entry_id)
         return 0;
     ipc_msg_t identity = {0};
     identity.label = OS_APP_MANAGER_REQUEST_LABEL;
@@ -3319,9 +3321,15 @@ static int desktop_requester_is_settings(compositor_state_t *state,
                       (uintptr_t)&identity);
     return rc == 0 && identity.label == OS_APP_MANAGER_REPLY_LABEL &&
         identity.data[0] == OS_APP_MANAGER_STATUS_OK &&
-        identity.data[1] != 0 && identity.data[2] == OS_APP_ENTRY_SETTINGS &&
+        identity.data[1] != 0 && identity.data[2] == expected_entry_id &&
         identity.cap_flags == 0 && identity.cap_handle < 0 &&
         identity.cap_rights == 0 && identity.reserved == 0;
+}
+
+static int desktop_requester_is_settings(compositor_state_t *state,
+                                         uint64_t process_group_id) {
+    return desktop_requester_is_app(state, process_group_id,
+                                    OS_APP_ENTRY_SETTINGS);
 }
 
 static int desktop_terminate_app_instances(compositor_state_t *state,
@@ -15251,6 +15259,78 @@ static int desktop_snapshot_finish(uint64_t handle) {
                    OS_LINUX_CAP_WRITE) == 0 ? 0 : -1;
 }
 
+static int desktop_find_data_handler(
+    const char *data_type, const os_builtin_app_entry_v1_t **entry_out,
+    uint32_t *entry_index_out, uint32_t *data_type_index_out) {
+    if (!data_type || !entry_out || !entry_index_out ||
+        !data_type_index_out)
+        return -1;
+    *entry_out = NULL;
+    for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i) {
+        const os_builtin_app_entry_v1_t *app = &g_builtin_apps[i];
+        if (app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
+            app->action_count > 32U || app->data_type_count > 32U ||
+            (app->action_count && !app->actions) ||
+            (app->data_type_count && !app->data_types))
+            continue;
+        int supports_open = 0;
+        for (uint32_t action = 0; action < app->action_count; ++action)
+            if (app->actions[action].id &&
+                strcmp(app->actions[action].id, "open") == 0)
+                supports_open = 1;
+        if (!supports_open) continue;
+        for (uint32_t type = 0; type < app->data_type_count; ++type) {
+            if (app->data_types[type] &&
+                strcmp(app->data_types[type], data_type) == 0) {
+                *entry_out = app;
+                *entry_index_out = i;
+                *data_type_index_out = type;
+                return 0;
+            }
+        }
+    }
+    return -1;
+}
+
+static int desktop_sample_text_snapshot_prepare(
+    compositor_state_t *state, uint64_t *handle_out,
+    uint32_t *size_out) {
+    if (!state || !handle_out || !size_out) return -1;
+    *handle_out = UINT64_MAX;
+    *size_out = 0;
+    int fd = open("/ext/README.TXT", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    struct stat info;
+    int failed = fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size <= 0 || info.st_size > 4096;
+    uint64_t handle = UINT64_MAX;
+    uint8_t *bytes = NULL;
+    if (!failed && desktop_snapshot_prepare(state, &handle, &bytes) != 0)
+        failed = 1;
+    uint32_t total = failed ? 0U : (uint32_t)info.st_size;
+    uint32_t offset = 0;
+    while (!failed && offset < total) {
+        ssize_t amount = read(fd, bytes + offset, total - offset);
+        if (amount <= 0) {
+            failed = 1;
+            break;
+        }
+        offset += (uint32_t)amount;
+    }
+    if (close(fd) != 0) failed = 1;
+    if (!failed && desktop_snapshot_finish(handle) != 0) failed = 1;
+    if (failed) {
+        if (handle != UINT64_MAX)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE, handle,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+        return -1;
+    }
+    *handle_out = handle;
+    *size_out = total;
+    return 0;
+}
+
 static uint32_t desktop_window_snapshot(compositor_state_t *state,
                                         uint8_t *bytes) {
     surface_state_t *windows[WL_DEMO_MAX_SURFACES];
@@ -15836,6 +15916,74 @@ static void desktop_session_poll(compositor_state_t *state) {
                         reply.data[0] = OS_DESKTOP_STATUS_OK;
                         reply.data[1] = state->desktop_generation;
                         reply.data[2] = state->active_workspace;
+                    }
+                }
+            } else if (operation == OS_DESKTOP_OP_OPEN_SAMPLE_TEXT) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_app(
+                               state, request.sender_group_id,
+                               OS_APP_ENTRY_WELCOME)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (state->app_launcher_endpoint_handle < 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    const os_builtin_app_entry_v1_t *handler = NULL;
+                    uint32_t handler_index = 0;
+                    uint32_t data_type_index = 0;
+                    uint64_t data_cap = UINT64_MAX;
+                    uint32_t data_bytes = 0;
+                    if (desktop_find_data_handler(
+                            "text/plain", &handler, &handler_index,
+                            &data_type_index) != 0 ||
+                        desktop_sample_text_snapshot_prepare(
+                            state, &data_cap, &data_bytes) != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        ipc_msg_t launch = {0};
+                        launch.label = OS_APP_MANAGER_REQUEST_LABEL;
+                        launch.data[0] =
+                            OS_APP_MANAGER_OP_LAUNCH_DATA_HANDLER;
+                        launch.data[1] = handler->entry_id;
+                        launch.data[2] =
+                            ((uint64_t)data_type_index << 32) | data_bytes;
+                        launch.cap_handle = (int32_t)data_cap;
+                        launch.cap_rights = OS_LINUX_CAP_READ |
+                                            OS_LINUX_CAP_GRANT;
+                        launch.cap_flags = OS_LINUX_IPC_CAP_PRESENT |
+                                           OS_LINUX_IPC_CAP_MOVE;
+                        long launch_rc = syscall(
+                            OS_LINUX_SYS_ENDPOINT_CALL,
+                            (uint64_t)state->app_launcher_endpoint_handle,
+                            (uintptr_t)&launch);
+                        if (launch_rc == 0 &&
+                            launch.label == OS_APP_MANAGER_REPLY_LABEL &&
+                            launch.cap_flags == 0 && launch.cap_handle < 0 &&
+                            launch.data[0] == OS_APP_MANAGER_STATUS_OK &&
+                            launch.data[1] != 0) {
+                            desktop_launch_activation_enqueue(
+                                state, launch.data[1]);
+                            state->last_launched_app_instance_id =
+                                launch.data[1];
+                            state->last_launched_app_index = handler_index;
+                            reply.data[0] = OS_DESKTOP_STATUS_OK;
+                            reply.data[1] = launch.data[1];
+                        } else if (launch_rc == 0 &&
+                                   launch.label ==
+                                       OS_APP_MANAGER_REPLY_LABEL &&
+                                   launch.data[0] ==
+                                       OS_APP_MANAGER_STATUS_NOT_FOUND) {
+                            reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
+                        } else {
+                            reply.data[0] =
+                                OS_DESKTOP_STATUS_UNAVAILABLE;
+                        }
+                        (void)syscall(
+                            OS_LINUX_SYS_CAP_REVOKE, data_cap,
+                            OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                                OS_LINUX_CAP_GRANT);
                     }
                 }
             } else if (operation == OS_DESKTOP_OP_GET_APP_CATALOG &&

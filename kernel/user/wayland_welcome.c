@@ -117,6 +117,8 @@ struct welcome_app {
     int launch_smoke;
     int settings_mode;
     int clipboard_provider_mode;
+    int text_viewer_mode;
+    char text_viewer_document[4096];
     int clipboard_selection_published;
     int clipboard_provider_privileged_global_seen;
     int clipboard_external_pending;
@@ -323,11 +325,73 @@ static int welcome_parse_named_handle(const char *argument,
     unsigned value = 0;
     for (const char *cursor = argument + prefix_length; *cursor; ++cursor) {
         if (*cursor < '0' || *cursor > '9') return 0;
-        value = value * 10U + (unsigned)(*cursor - '0');
-        if (value >= OS_LINUX_CAP_HANDLE_LIMIT) return 0;
+        unsigned digit = (unsigned)(*cursor - '0');
+        if (digit >= OS_LINUX_CAP_HANDLE_LIMIT ||
+            value > (OS_LINUX_CAP_HANDLE_LIMIT - 1U - digit) / 10U)
+            return 0;
+        value = value * 10U + digit;
     }
     *handle_out = (int)value;
     return 1;
+}
+
+static int welcome_parse_named_u32(const char *argument, const char *prefix,
+                                   uint32_t maximum, uint32_t *value_out) {
+    if (!argument || !prefix || !value_out) return 0;
+    size_t prefix_length = strlen(prefix);
+    if (strncmp(argument, prefix, prefix_length) != 0 ||
+        !argument[prefix_length])
+        return 0;
+    uint32_t value = 0;
+    for (const char *cursor = argument + prefix_length; *cursor; ++cursor) {
+        if (*cursor < '0' || *cursor > '9') return 0;
+        uint32_t digit = (uint32_t)(*cursor - '0');
+        if (digit > maximum || value > (maximum - digit) / 10U) return 0;
+        value = value * 10U + digit;
+    }
+    *value_out = value;
+    return 1;
+}
+
+static int welcome_text_viewer_load(welcome_app_t *app, int cap_handle,
+                                    uint32_t byte_count,
+                                    uint32_t data_type_index) {
+    if (!app || cap_handle < 0 ||
+        cap_handle >= OS_LINUX_CAP_HANDLE_LIMIT || byte_count == 0 ||
+        byte_count > 4096U ||
+        data_type_index != 0)
+        return -1;
+    long pages = syscall(OS_LINUX_SYS_MEMOBJ_GET_PAGES,
+                         (uint64_t)cap_handle);
+    if (pages < 1 || (uint64_t)byte_count > (uint64_t)pages * 4096U)
+        return -1;
+    if (syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)cap_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+        return -1;
+    const unsigned char *source =
+        (const unsigned char *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE;
+    size_t output = 0;
+    for (uint32_t i = 0; i < byte_count &&
+         output + 1U < sizeof(app->text_viewer_document); ++i) {
+        unsigned char ch = source[i];
+        if (ch == '\r') continue;
+        if (ch == '\n') {
+            app->text_viewer_document[output++] = '\n';
+        } else if (ch == '\t') {
+            app->text_viewer_document[output++] = ' ';
+        } else if (ch >= 32U && ch <= 126U) {
+            app->text_viewer_document[output++] = (char)ch;
+        } else {
+            app->text_viewer_document[output++] = '?';
+        }
+    }
+    app->text_viewer_document[output] = '\0';
+    int unmapped = syscall(OS_LINUX_SYS_MEMOBJ_UNMAP, (uint64_t)cap_handle,
+                           OS_LINUX_MEMOBJ_MAP_BASE, 0) == 0;
+    (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)cap_handle,
+                  OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                      OS_LINUX_CAP_GRANT);
+    return unmapped ? 0 : -1;
 }
 
 static int welcome_driver_control_call(welcome_app_t *app,
@@ -1029,6 +1093,28 @@ static int welcome_session_launch(welcome_app_t *app,
     return 0;
 }
 
+static int welcome_session_open_sample_text(welcome_app_t *app) {
+    if (!app || app->desktop_endpoint_handle < 0) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_OPEN_SAMPLE_TEXT;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK || request.cap_flags != 0 ||
+        request.cap_handle >= 0 || request.cap_rights != 0 ||
+        request.reserved != 0 || !request.data[1]) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "OPEN TEXT FAILED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "TEXT OPENED");
+    printf("Desktop Session: opened built-in text via declared handler\n");
+    fflush(stdout);
+    return 0;
+}
+
 static int welcome_range_inside(uint32_t offset, uint32_t length,
                                 uint32_t total_size) {
     return offset <= total_size && length <= total_size - offset;
@@ -1631,6 +1717,7 @@ static void welcome_draw_text(welcome_app_t *app, const char *text,
 
 static int welcome_text_input_client_mode(const welcome_app_t *app) {
     return app && !app->settings_mode && !app->clipboard_provider_mode &&
+        !app->text_viewer_mode &&
         !app->dock_focus_test && !app->dock_secondary;
 }
 
@@ -1907,17 +1994,22 @@ static void welcome_paint(welcome_app_t *app) {
                          design_x >= 162U && design_x < 296U &&
                          design_y >= 166U && design_y < 180U)
                     color = 0xff2869a8U;
+            } else if (app->text_viewer_mode) {
+                /* A document window has no shell controls behind its text. */
             } else {
                 if (design_x >= 24U && design_x < 296U &&
                     design_y >= 92U && design_y < 148U)
                     color = app->highlighted ? 0xff34a878U : 0xff2869a8U;
-                else if (design_x >= 24U && design_x < 112U &&
+                else if (design_x >= 24U && design_x < 92U &&
                          design_y >= 46U && design_y < 86U)
                     color = 0xff31513fU;
-                else if (design_x >= 112U && design_x < 204U &&
+                else if (design_x >= 92U && design_x < 160U &&
                          design_y >= 46U && design_y < 86U)
                     color = 0xff35485cU;
-                else if (design_x >= 204U && design_x < 296U &&
+                else if (design_x >= 160U && design_x < 228U &&
+                         design_y >= 46U && design_y < 86U)
+                    color = 0xff35485cU;
+                else if (design_x >= 228U && design_x < 296U &&
                          design_y >= 46U && design_y < 86U)
                     color = 0xff503d45U;
             }
@@ -2158,6 +2250,15 @@ static void welcome_paint(welcome_app_t *app) {
                 0xffd2e3f2U);
         return;
     }
+    if (app->text_viewer_mode) {
+        welcome_draw_text(app, "TEXT VIEWER", welcome_scale_x(app, 16U),
+                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        welcome_draw_text(app, app->text_viewer_document[0]
+            ? app->text_viewer_document : "NO DOCUMENT WAS PASSED",
+            welcome_scale_x(app, 24U), welcome_scale_y(app, 48U),
+            0xfff4f8fcU);
+        return;
+    }
     if (app->clipboard_provider_mode) {
         welcome_draw_text(app, "CLIPBOARD EXAMPLE",
                           welcome_scale_x(app, 16U),
@@ -2178,9 +2279,11 @@ static void welcome_paint(welcome_app_t *app) {
                       welcome_scale_y(app, 14U), 0xffe7f0f8U);
     welcome_draw_text(app, "LAUNCH", welcome_scale_x(app, 50U),
                       welcome_scale_y(app, 51U), 0xffe7f0f8U);
-    welcome_draw_text(app, "FOCUS", welcome_scale_x(app, 143U),
+    welcome_draw_text(app, "OPEN", welcome_scale_x(app, 112U),
                       welcome_scale_y(app, 51U), 0xffe7f0f8U);
-    welcome_draw_text(app, "CLOSE", welcome_scale_x(app, 233U),
+    welcome_draw_text(app, "FOCUS", welcome_scale_x(app, 171U),
+                      welcome_scale_y(app, 51U), 0xffe7f0f8U);
+    welcome_draw_text(app, "CLOSE", welcome_scale_x(app, 237U),
                       welcome_scale_y(app, 51U), 0xfff4e5e8U);
     welcome_draw_text(app, app->desktop_status[0]
         ? app->desktop_status : "SESSION OFFLINE",
@@ -2479,6 +2582,7 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         }
         return;
     }
+    if (app->text_viewer_mode) return;
     if (app->settings_mode && button == BUTTON_LEFT &&
         state == WL_POINTER_BUTTON_STATE_PRESSED) {
         printf("Settings UI: pointer press page=%u x=%d y=%d\n",
@@ -2607,11 +2711,13 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         state == WL_POINTER_BUTTON_STATE_PRESSED &&
         design_x >= 24 && design_x < 296 &&
         design_y >= 46 && design_y < 86) {
-        if (design_x < 112) {
+        if (design_x < 92) {
             (void)welcome_session_launch(app, app->selected_app_index);
+        } else if (design_x < 160) {
+            (void)welcome_session_open_sample_text(app);
         } else {
             (void)welcome_session_refresh(app,
-                design_x < 204 ? 1 : 2);
+                design_x < 228 ? 1 : 2);
         }
         welcome_present(app);
         return;
@@ -3595,12 +3701,15 @@ static int welcome_initialize(welcome_app_t *app) {
         goto toplevel_failed;
     xdg_toplevel_set_title(app->toplevel, app->settings_mode
         ? "System Settings" : app->clipboard_provider_mode
-            ? "Clipboard Example" : app->dock_secondary
-                ? "Welcome secondary" : "Welcome to your OS");
+            ? "Clipboard Example" : app->text_viewer_mode
+                ? "Text Viewer" : app->dock_secondary
+                    ? "Welcome secondary" : "Welcome to your OS");
     xdg_toplevel_set_app_id(app->toplevel, app->settings_mode
         ? "org.os.system.settings" : app->clipboard_provider_mode
-            ? "org.os.example.clipboard" : app->dock_secondary
-                ? "org.os.system.welcome.secondary" : "org.os.system.welcome");
+            ? "org.os.example.clipboard" : app->text_viewer_mode
+                ? "org.os.system.text-viewer" : app->dock_secondary
+                    ? "org.os.system.welcome.secondary"
+                    : "org.os.system.welcome");
     xdg_toplevel_set_min_size(app->toplevel, (int32_t)WINDOW_MIN_WIDTH,
                               (int32_t)WINDOW_MIN_HEIGHT);
     xdg_toplevel_set_max_size(app->toplevel, (int32_t)WINDOW_MAX_WIDTH,
@@ -3694,6 +3803,13 @@ int main(int argc, char **argv) {
                         strcmp(argv[0], "/system/apps/settings") == 0;
     app.clipboard_provider_mode = argc > 0 && argv[0] &&
         strcmp(argv[0], "/system/apps/clipboard-example") == 0;
+    app.text_viewer_mode = argc > 0 && argv[0] &&
+        strcmp(argv[0], "/system/apps/text-viewer") == 0;
+    int data_cap_handle = -1;
+    uint32_t data_size = 0;
+    uint32_t data_type = 0;
+    int data_size_seen = 0;
+    int data_type_seen = 0;
     int saw_dock_mode = 0;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--dock-smoke-primary") == 0 &&
@@ -3716,6 +3832,18 @@ int main(int argc, char **argv) {
                    welcome_parse_named_handle(
                        argv[i], "--driver-control-endpoint=",
                        &app.driver_control_endpoint_handle)) {
+        } else if (app.text_viewer_mode && data_cap_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--os-app-data-cap=", &data_cap_handle)) {
+        } else if (app.text_viewer_mode && !data_size_seen &&
+                   welcome_parse_named_u32(
+                       argv[i], "--os-app-data-size=", 4096U,
+                       &data_size)) {
+            data_size_seen = 1;
+        } else if (app.text_viewer_mode && !data_type_seen &&
+                   welcome_parse_named_u32(
+                       argv[i], "--os-app-data-type=", 0U, &data_type)) {
+            data_type_seen = 1;
         } else {
             printf("Wayland system app: unsupported argument\n");
             return 2;
@@ -3728,6 +3856,20 @@ int main(int argc, char **argv) {
     if (app.settings_mode && app.desktop_endpoint_handle < 0) {
         printf("Settings: desktop-session capability is missing\n");
         return 2;
+    }
+    if (app.text_viewer_mode &&
+        (data_cap_handle >= 0 || data_size_seen || data_type_seen)) {
+        if (data_cap_handle < 0 || !data_size_seen || !data_type_seen ||
+            welcome_text_viewer_load(&app, data_cap_handle, data_size,
+                                     data_type) != 0) {
+            if (data_cap_handle >= 0)
+                (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                              (uint64_t)data_cap_handle,
+                              OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                                  OS_LINUX_CAP_GRANT);
+            printf("Text Viewer: invalid or unreadable data capability\n");
+            return 2;
+        }
     }
     app.pointer_x = -1;
     app.pointer_y = -1;
@@ -3756,7 +3898,7 @@ int main(int argc, char **argv) {
         (void)welcome_session_refresh(&app, 0);
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
-    } else {
+    } else if (!app.text_viewer_mode) {
         welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG);
         (void)welcome_session_refresh(&app, 0);
     }

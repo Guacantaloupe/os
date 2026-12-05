@@ -38,6 +38,14 @@ triple, OS ABI ID, and dependency versions. LLVM supplies code generation;
 the OS ABI and capability checks supply application compatibility and
 authority.
 
+`actions` and `dataTypes` are descriptive catalog declarations; they do not
+grant filesystem access or general IPC authority. The current OS runtime has
+one built-in `open`/`text/plain` path for `/ext/README.TXT`: the Desktop Session
+service resolves the declared handler, and App Manager gives it a one-page,
+read-only MemoryObject capability. A general file picker, arbitrary file
+forwarding, default-handler selection, and runtime package installation are
+not implemented.
+
 ## Archive layout
 
 ```text

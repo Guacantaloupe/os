@@ -36,6 +36,7 @@ enum {
     OS_DESKTOP_OP_SET_CURSOR_SIZE = 17,
     OS_DESKTOP_OP_GET_APP_PERMISSION = 18,
     OS_DESKTOP_OP_SET_APP_PERMISSION = 19,
+    OS_DESKTOP_OP_OPEN_SAMPLE_TEXT = 20,
 };
 
 /* GET_LAST_APP_STATUS takes data[1]=data[2]=0. On success, data[1] packs the
@@ -229,6 +230,9 @@ enum {
  *                       data[2] = zero-based app catalog index
  *   SET_APP_PERMISSION: data[1] = app catalog generation,
  *                       data[2] = (requested network mask << 32) | index
+ *   OPEN_SAMPLE_TEXT: data[1]=data[2]=0. Available to the trusted Welcome
+ *                     system app; asks the OS to resolve and open its built-in
+ *                     text/plain sample using a declared handler.
  *   cap_handle is absent unless a future operation explicitly defines a
  *   capability-bearing payload.
  *
@@ -250,6 +254,7 @@ enum {
  *   GET_APP_PERMISSION: data[1] = granted requested network mask,
  *                       data[2] = manifest-declared network request mask
  *   SET_APP_PERMISSION: data[1] = new granted requested network mask
+ *   OPEN_SAMPLE_TEXT: data[1]=launched App Manager instance ID
  *
  * Catalog snapshots use os_desktop_snapshot_header_v2_t. App record indices
  * refer to the app table; first_action and first_data_type index the matching

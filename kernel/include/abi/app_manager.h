@@ -14,6 +14,7 @@ enum {
     OS_APP_MANAGER_OP_LOOKUP_INSTANCE_APP = 4,
     OS_APP_MANAGER_OP_QUERY_EXIT_STATUS = 5,
     OS_APP_MANAGER_OP_TERMINATE_APP_INSTANCES = 6,
+    OS_APP_MANAGER_OP_LAUNCH_DATA_HANDLER = 7,
 };
 
 enum {
@@ -43,6 +44,16 @@ enum {
  *                                  of that app so revoked runtime rights take
  *                                  effect immediately; NOT_FOUND means none
  *                                  were live.
+ * LAUNCH_DATA_HANDLER request: data[1]=registered handler entry ID,
+ *                              data[2]=(data type index << 32) | byte length
+ *                                (currently limited to one 4096-byte page),
+ *                              cap_handle=readable MemoryObject capability
+ *                              with CAP_GRANT, transferred with MOVE. The
+ *                              handler must declare the "open" action and
+ *                              the exact data type at that index. App Manager
+ *                              strips grant/write rights and moves a read-only
+ *                              capability to the launched process; the
+ *                              handler keeps its normal VFS path root.
  * Reply: data[0]=status. Successful LAUNCH replies return the opaque
  * process-instance ID in data[1] and its kernel process-group PID in data[2].
  * Successful LOOKUP_INSTANCE replies return the matching instance ID in
