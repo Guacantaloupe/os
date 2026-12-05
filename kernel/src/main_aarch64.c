@@ -12,6 +12,7 @@
 #include "obj/endpoint.h"
 #include "obj/irq.h"
 #include "obj/memobj.h"
+#include "rng.h"
 #include "sched/sched.h"
 #include "serial.h"
 #include "stack_guard.h"
@@ -47,7 +48,7 @@ LIMINE_USED LIMINE_SECTION(".requests")
 static volatile struct limine_base_revision base_revision = LIMINE_BASE_REVISION_INIT;
 LIMINE_USED LIMINE_SECTION(".requests")
 static volatile struct limine_entropy_request entropy_req =
-    LIMINE_ENTROPY_REQUEST(1);
+    LIMINE_ENTROPY_REQUEST(8);
 LIMINE_USED LIMINE_SECTION(".requests")
 static volatile struct limine_memmap_request memmap_req = LIMINE_MEMMAP_REQUEST;
 LIMINE_USED LIMINE_SECTION(".requests")
@@ -176,10 +177,15 @@ static int verify_aarch64_lwext4_vfs_write(void) {
 #define BOOT_MODULE_COUNT_MAX 64
 #define BOOT_MODULE_TAG_MAX 128
 
-static uint64_t boot_entropy_value(void) {
+static void boot_entropy_values(const uint64_t **values, size_t *count) {
+    *values = 0;
+    *count = 0;
     struct limine_entropy_response *response = entropy_req.response;
-    if (!response || !response->value_count || !response->values) return 0;
-    return response->values[0];
+    if (!response || !response->value_count || !response->values) return;
+    uint64_t available = response->value_count;
+    if (available > 8U) available = 8U;
+    *values = response->values;
+    *count = (size_t)available;
 }
 
 static int boot_tag_equal(const char *a, const char *b) {
@@ -792,20 +798,17 @@ uint64_t load_elf64_aarch64_image_args(
         memcpy(stack_alias + stack_cursor, argv[i - 1U], (size_t)length);
     }
     uint8_t random_bytes[16];
-    int have_random = stack_guard_random_bytes(random_bytes,
-                                                sizeof(random_bytes)) == 0;
-    if (stack_cursor < (have_random ? sizeof(random_bytes) : 0)) {
+    int have_random = kernel_rng_bytes(random_bytes,
+                                        sizeof(random_bytes)) == 0;
+    if (!have_random || stack_cursor < sizeof(random_bytes)) {
         vmm_destroy_addrspace(root);
         return 0;
     }
     uint64_t random_user = 0;
-    if (have_random) {
-        uint64_t random_offset = stack_cursor - sizeof(random_bytes);
-        stack_cursor = random_offset;
-        random_user = stack_base + random_offset;
-        memcpy(stack_alias + random_offset, random_bytes,
-               sizeof(random_bytes));
-    }
+    uint64_t random_offset = stack_cursor - sizeof(random_bytes);
+    stack_cursor = random_offset;
+    random_user = stack_base + random_offset;
+    memcpy(stack_alias + random_offset, random_bytes, sizeof(random_bytes));
     uint64_t initial_stack[3U + 2U * 64U + 20U];
     uint64_t word_count = 0;
     initial_stack[word_count++] = argc;
@@ -895,9 +898,18 @@ static _Noreturn void echo_service(void *unused) {
 }
 
 void kmain(void) {
-    extern void stack_guard_init(uint64_t boot_entropy);
     interrupts_disable();
-    stack_guard_init(boot_entropy_value());
+    const uint64_t *entropy_values;
+    size_t entropy_count;
+    boot_entropy_values(&entropy_values, &entropy_count);
+    if (kernel_rng_init(entropy_values, entropy_count) != 0) {
+        serial_init();
+        kpanic("no boot or hardware entropy source; refusing insecure boot");
+    }
+    if (stack_guard_init() != 0) {
+        serial_init();
+        kpanic("unable to initialize stack canary");
+    }
     g_hhdm_offset = hhdm_req.response ? hhdm_req.response->offset : 0;
     if (!limine_base_revision_supported((const struct limine_base_revision *)&base_revision))
         kpanic("Limine base revision unsupported");

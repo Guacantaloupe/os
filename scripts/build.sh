@@ -69,7 +69,7 @@ python scripts/osapp_package.py build build/osapp-hello.osapp.zip \
 
 shopt -s nullglob
 # Keep architecture-specific entry points and assembly out of the wrong image.
-for src in kernel/src/main.c kernel/src/stack_guard.c \
+for src in kernel/src/main.c kernel/src/rng.c kernel/src/stack_guard.c \
            kernel/src/string.c kernel/src/kprintf.c \
            kernel/src/smp.c kernel/src/mm/*.c kernel/src/sched/*.c \
            kernel/src/storage/*.c \

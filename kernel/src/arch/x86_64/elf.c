@@ -4,7 +4,7 @@
 #include "../../mm/vmm.h"
 #include "../../mm/kmalloc.h"
 #include "../../storage/vfs.h"
-#include "../../stack_guard.h"
+#include "../../rng.h"
 #include "../../string.h"
 
 #define ELF64_USER_TOP 0x0000800000000000ULL
@@ -790,8 +790,12 @@ uint64_t load_elf64_user_image_args(
     uint64_t execfn_user = 0;
     uint64_t random_user = 0;
     uint8_t random_bytes[16];
-    int have_random = stack_guard_random_bytes(random_bytes,
-                                               sizeof(random_bytes)) == 0;
+    int have_random = kernel_rng_bytes(random_bytes,
+                                        sizeof(random_bytes)) == 0;
+    if (!have_random) {
+        vmm_destroy_addrspace(root);
+        return 0;
+    }
 
     if (elf_copy_stack_string(stack_alias, stack_base, &stack_cursor,
                               execfn, &execfn_user) != 0) {
@@ -812,16 +816,13 @@ uint64_t load_elf64_user_image_args(
             return 0;
         }
     }
-    if (have_random) {
-        if (stack_cursor < sizeof(random_bytes)) {
-            vmm_destroy_addrspace(root);
-            return 0;
-        }
-        stack_cursor -= sizeof(random_bytes);
-        random_user = stack_base + stack_cursor;
-        memcpy(stack_alias + stack_cursor, random_bytes,
-               sizeof(random_bytes));
+    if (stack_cursor < sizeof(random_bytes)) {
+        vmm_destroy_addrspace(root);
+        return 0;
     }
+    stack_cursor -= sizeof(random_bytes);
+    random_user = stack_base + stack_cursor;
+    memcpy(stack_alias + stack_cursor, random_bytes, sizeof(random_bytes));
 
     uint64_t initial_stack[3U + 2U * ELF64_MAX_ARG_COUNT + 18U];
     uint64_t word_count = 0;

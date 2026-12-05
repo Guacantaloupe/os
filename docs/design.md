@@ -190,10 +190,12 @@ Broker 配置最多 4096 页（16 MiB），避免一个驱动耗尽全局池；�
 MemoryObject capability 建立的整段映射；线程退出时也会在销毁页表后释放映射引用。
 每 CPU 启用 CR0.WP 使只读 PTE 同样约束 supervisor 写入；若 CPU 支持 SMEP，
 也会逐核启用，以阻止内核从用户页取指。
-内核 C 代码以 `-fstack-protector-strong` 编译；启动早期 x86 优先用 RDRAND，其他情况
-使用 Limine 熵响应为栈 canary 取值，AArch64 也使用该响应。Limine 熵是 best-effort，
-无法保证硬件级熵；只有两种来源都不可用时才退回固定 canary。检测到覆盖后立即进入
-内核致命处理，避免损坏的调用帧继续使用。每个调度器线程使用独立的 supervisor-only
+内核 C 代码以 `-fstack-protector-strong` 编译。启动时内核随机服务混合最多 8 个 Limine
+熵值，并在支持的平台采集 x86 RDSEED/RDRAND 或 AArch64 RNDR；SHA-256 用于种子混合，
+ChaCha20 DRBG 按块重新密钥，并每输出 1 MiB 尝试用可用硬件源重播种。Limine 熵是
+best-effort，不能保证硬件级熵；DRBG 的安全强度仍受启动熵源质量限制。所有熵源都缺失时
+内核拒绝启动，不使用固定栈 canary 或可预测随机回退。栈 canary 在 DRBG 就绪后生成，
+检测到覆盖后立即进入内核致命处理，避免损坏的调用帧继续使用。每个调度器线程使用独立的 supervisor-only
 内核栈，栈底下方保留未映射 guard page；x86 在线程切出且仍不可被其他 CPU 认领时，
 由切出 CPU 本地失效其栈 TLB，AArch64 在释放映射时广播 TLBI 后才回收帧。x86 使用专用
 IST 栈，AArch64 使用 per-CPU EL1 同步异常栈；两者都能在安全栈上识别并报告调度器线程的

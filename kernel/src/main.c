@@ -24,8 +24,10 @@
 #include "obj/endpoint.h"
 #include "obj/irq.h"
 #include "obj/memobj.h"
+#include "rng.h"
 #include "sched/sched.h"
 #include "serial.h"
+#include "stack_guard.h"
 #include "smp.h"
 #include "storage/bootdisk.h"
 #include "storage/block.h"
@@ -53,7 +55,7 @@ static volatile struct limine_base_revision base_revision = LIMINE_BASE_REVISION
 
 LIMINE_USED LIMINE_SECTION(".requests")
 static volatile struct limine_entropy_request entropy_req =
-    LIMINE_ENTROPY_REQUEST(1);
+    LIMINE_ENTROPY_REQUEST(8);
 
 LIMINE_USED LIMINE_SECTION(".requests")
 static volatile struct limine_bootloader_info_request bootloader_info_req =
@@ -328,10 +330,15 @@ static void verify_nvme_live_mount(void) {
 }
 #endif
 
-static uint64_t boot_entropy_value(void) {
+static void boot_entropy_values(const uint64_t **values, size_t *count) {
+    *values = 0;
+    *count = 0;
     struct limine_entropy_response *response = entropy_req.response;
-    if (!response || !response->value_count || !response->values) return 0;
-    return response->values[0];
+    if (!response || !response->value_count || !response->values) return;
+    uint64_t available = response->value_count;
+    if (available > 8U) available = 8U;
+    *values = response->values;
+    *count = (size_t)available;
 }
 
 int boot_module_find(const char *tag, const char **start, uint64_t *size) {
@@ -1541,9 +1548,18 @@ static _Noreturn void echo_service(void *argp) {
 }
 
 void kmain(void) {
-    extern void stack_guard_init(uint64_t boot_entropy);
     interrupts_disable(); /* no firmware interrupt before IDT/APIC setup */
-    stack_guard_init(boot_entropy_value());
+    const uint64_t *entropy_values;
+    size_t entropy_count;
+    boot_entropy_values(&entropy_values, &entropy_count);
+    if (kernel_rng_init(entropy_values, entropy_count) != 0) {
+        serial_init();
+        kpanic("no boot or hardware entropy source; refusing insecure boot");
+    }
+    if (stack_guard_init() != 0) {
+        serial_init();
+        kpanic("unable to initialize stack canary");
+    }
     smp_early_init(); /* per-CPU state + BSP GS/GDT for early exceptions */
     idt_init();
     serial_init();

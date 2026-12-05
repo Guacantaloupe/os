@@ -7,7 +7,7 @@
 #include "../../mm/kmalloc.h"
 #include "../../sync.h"
 #include "../../kprintf.h"
-#include "../../stack_guard.h"
+#include "../../rng.h"
 #include <lwip/err.h>
 #include <lwip/sys.h>
 
@@ -78,7 +78,8 @@ int *lwip_errno_location(void) {
 
 uint32_t lwip_random(void) {
     uint32_t value = 0;
-    (void)stack_guard_random_bytes(&value, sizeof(value));
+    if (kernel_rng_bytes(&value, sizeof(value)) != 0)
+        kpanic("network requested random data while kernel RNG was unavailable");
     return value;
 }
 

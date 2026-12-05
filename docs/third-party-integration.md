@@ -190,8 +190,11 @@ name in `argv[0]`/`AT_EXECFN`, empty `envp`, and `AT_PAGESZ`/`AT_ENTRY` auxiliar
 entries. The loader exposes the program-header table through `AT_PHDR`,
 `AT_PHENT`, and `AT_PHNUM`; if the table is outside a load segment, it maps a
 read-only copy above the image and reserves that page from `brk`. It places
-16 bytes of entropy-expanded data at `AT_RANDOM` when RDRAND or bootloader
-entropy is available; otherwise `AT_RANDOM` is null. The loader accepts
+16 bytes from the initialized kernel ChaCha20 DRBG at `AT_RANDOM`. The DRBG
+seed mixes up to eight Limine entropy values with x86 RDSEED/RDRAND or
+AArch64 RNDR samples when available; Limine values are best-effort and do not
+guarantee hardware-grade entropy. Boot is refused if every seed source is
+unavailable. The loader accepts
 relocation-only x86-64 `ET_DYN` static PIE images at a fixed load bias and
 applies symbol-free `R_X86_64_RELATIVE` RELA entries only to writable, NX
 `PT_LOAD` ranges. A new opt-in boot path accepts a bounded absolute `PT_INTERP`
@@ -377,7 +380,7 @@ matching private-futex waiter. An external cross-address-space supervisor
 kill cannot safely write that user pointer and skips the clear. The personality
 also implements `uname`, `sysinfo` (usable-RAM page counts and live user process-group
 count), query-only `getrlimit`/`prlimit64`, `getpid`, `gettid`, `getrandom`
-(entropy-seeded ChaCha20 stream, up to 4 KiB per call), `sched_yield`,
+(SHA-256-mixed, entropy-seeded ChaCha20 DRBG, up to 4 KiB per call), `sched_yield`,
 and Linux `sched_getaffinity`/`sched_setaffinity` on x86-64 and AArch64. Thread
 affinity masks are inherited by Linux clones and filter scheduler dispatch;
 the current kernel supports at most eight online CPUs. The affinity path has

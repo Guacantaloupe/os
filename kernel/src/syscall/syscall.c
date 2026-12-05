@@ -172,7 +172,7 @@ _Static_assert(sizeof(linux_signalfd_siginfo_t) == 128,
 #include "../smp.h"
 #include "../storage/vfs.h"
 #include "../storage/block.h"
-#include "../stack_guard.h"
+#include "../rng.h"
 #include "../string.h"
 #include "../sync.h"
 #if defined(__x86_64__)
@@ -7447,7 +7447,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         while (total < amount) {
             size_t chunk = (size_t)(amount - total);
             if (chunk > sizeof(buffer)) chunk = sizeof(buffer);
-            if (stack_guard_random_bytes(buffer, chunk) != 0)
+            if (kernel_rng_bytes(buffer, chunk) != 0)
                 return total ? total : (uint64_t)(int64_t)-5;
             if (a1 > UINT64_MAX - total ||
                 copy_to_user(t, a1 + total, buffer, chunk) != 0)
@@ -12656,7 +12656,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         while (total < amount) {
             size_t chunk = (size_t)(amount - total);
             if (chunk > sizeof(buffer)) chunk = sizeof(buffer);
-            if (stack_guard_random_bytes(buffer, chunk) != 0)
+            if (kernel_rng_bytes(buffer, chunk) != 0)
                 return total ? total : (uint64_t)(int64_t)-LINUX_EIO;
             if (a1 > UINT64_MAX - total ||
                 copy_to_user(t, a1 + total, buffer, chunk) != 0)
