@@ -16,6 +16,15 @@ the kernel mounts its RAM FAT12 and ext2-compatible volumes and byte-verifies
 `/README.TXT` and `/ext/README.TXT` through the VFS. Both architectures also
 create, write, sync, read back, and unlink a file through the lwext4 VFS. The
 ext volume is writable but RAM-backed and volatile, not physical storage.
+The x86-64 AHCI/GPT boot path now recognizes one private OS data partition type
+(`a9d5c020-317c-4d7a-9000-4f5344415441`) and can mount that unique partition as
+ext4 `/data` when the parent block service exposes write and flush callbacks.
+Every other GPT child remains read-only; missing or duplicate matching GUIDs
+leave all children read-only, and the OS never formats a partition. Settings
+and screenshot writes prefer `/data/system` and fall back to volatile
+`/ext/system`. This code has compile evidence only: no GPT AHCI disk has been
+booted to verify write/flush/reboot readback. AArch64 has no physical block
+device or persistent `/data` mount yet.
 A unique root-bus `arm,smmu-v3` register window of at least 128 KiB is reported
 during AArch64 boot diagnostics. The FDT description authorizes the device
 window only after the PMM confirms that it overlaps neither usable RAM, ACPI,

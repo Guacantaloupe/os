@@ -130,9 +130,20 @@ static int verify_lwext4_vfs_write(const char *path) {
     return ok ? 0 : -1;
 }
 
+static int prepare_data_system_directory(void) {
+    vfs_node_info_t info;
+    if (vfs_stat("/data/system", &info) != 0 &&
+        vfs_mkdir("/data/system") != 0)
+        return -1;
+    if (vfs_stat("/data/system", &info) != 0 ||
+        !(info.flags & VFS_NODE_DIRECTORY))
+        return -1;
+    return 0;
+}
+
 /* Start the isolated AHCI block service after the supervisor exists but
- * before user tasks can observe the VFS mount table. Keep discovered media
- * read-only until the block-service path has runtime acceptance coverage. */
+ * before user tasks can observe the VFS mount table. GPT partitions stay
+ * read-only except for one explicitly typed OS data partition. */
 static void start_ahci_readonly_mount(void) {
     if (driver_manager_start_manifest(DRIVER_MANIFEST_AHCI_BLOCK) != 0) {
         kprintf("storage: AHCI block driver unavailable; skipping /sata\n");
@@ -155,14 +166,32 @@ static void start_ahci_readonly_mount(void) {
     static const char *const ext_partition_mounts[] = {
         "/sata1", "/sata2", "/sata3", "/sata4", "/sata5", "/sata6",
     };
+    /* Raw GPT GUID bytes for a9d5c020-317c-4d7a-9000-4f5344415441.
+     * This private OS data type is never inferred from filesystem contents. */
+    static const uint8_t os_data_type_guid[16] = {
+        0x20, 0xC0, 0xD5, 0xA9, 0x7C, 0x31, 0x7A, 0x4D,
+        0x90, 0x00, 0x4F, 0x53, 0x44, 0x41, 0x54, 0x41,
+    };
     uint32_t partition_ids[6];
+    uint32_t data_partition_id = 0;
     int partition_count = block_device_discover_gpt(
-        3U, 4U, 6U, 1, partition_ids);
+        3U, 4U, 6U, 0, os_data_type_guid, &data_partition_id,
+        partition_ids);
     if (partition_count > 0) {
         for (int i = 0; i < partition_count; ++i) {
             uint32_t id = partition_ids[i];
             const block_device_t *partition = block_device_get(id);
             if (!partition) continue;
+            if (id == data_partition_id && partition->write &&
+                partition->flush &&
+                lwext4_vfs_mount(id, 0, partition->sector_count, "/data",
+                                 false) == 0) {
+                if (prepare_data_system_directory() == 0)
+                    kprintf("storage: dedicated OS data partition mounted writable at /data\n");
+                else
+                    kprintf("storage: /data mounted, but /data/system is unavailable; settings will use volatile storage\n");
+                continue;
+            }
             if (id < 10U && fatfs_mount_drive((uint8_t)id) == FR_OK) {
                 if (fatfs_vfs_register_drive_readonly(
                         (uint8_t)id, fat_partition_mounts[i]) == 0) {

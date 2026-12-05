@@ -11313,25 +11313,61 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
 }
 
 #define WL_DEMO_DESKTOP_SETTINGS_SLOT_A_PATH \
+    "/data/system/.desktop-settings-v4a"
+#define WL_DEMO_DESKTOP_SETTINGS_SLOT_A_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v4a"
 #define WL_DEMO_DESKTOP_SETTINGS_SLOT_B_PATH \
+    "/data/system/.desktop-settings-v4b"
+#define WL_DEMO_DESKTOP_SETTINGS_SLOT_B_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v4b"
 #define WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_A_PATH \
+    "/data/system/.desktop-settings-v5a"
+#define WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_A_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v5a"
 #define WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_B_PATH \
+    "/data/system/.desktop-settings-v5b"
+#define WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_B_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v5b"
 #define WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_PATH \
+    "/data/system/.desktop-settings-v6a"
+#define WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v6a"
 #define WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_PATH \
+    "/data/system/.desktop-settings-v6b"
+#define WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v6b"
 #define WL_DEMO_MAX_SAVED_APP_PERMISSIONS 64U
 #define WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V3_PATH \
+    "/data/system/.desktop-settings-v3"
+#define WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V3_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v3"
 #define WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V2_PATH \
+    "/data/system/.keyboard-settings-v2"
+#define WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V2_FALLBACK_PATH \
     "/ext/system/.keyboard-settings-v2"
 #define WL_DEMO_KEYBOARD_REPEAT_CONFIG_LEGACY_PATH \
+    "/data/system/.keyboard-repeat-v1"
+#define WL_DEMO_KEYBOARD_REPEAT_CONFIG_FALLBACK_PATH \
     "/ext/system/.keyboard-repeat-v1"
 #define WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC 0x31534b4fU /* OKS1 */
+
+static const char *desktop_settings_storage_path(const char *persistent_path,
+                                                 const char *fallback_path) {
+    struct stat info;
+    return persistent_path && fallback_path &&
+                   stat("/data/system", &info) == 0 && S_ISDIR(info.st_mode)
+               ? persistent_path : fallback_path;
+}
+
+static const char *desktop_settings_read_path(const char *persistent_path,
+                                              const char *fallback_path) {
+    struct stat info;
+    if (persistent_path && stat(persistent_path, &info) == 0)
+        return persistent_path;
+    if (fallback_path && stat(fallback_path, &info) == 0)
+        return fallback_path;
+    return persistent_path ? persistent_path : fallback_path;
+}
 
 typedef struct {
     uint32_t magic;
@@ -11615,9 +11651,13 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     wayland_desktop_settings_config_v6_t slot_v6_a = {0};
     wayland_desktop_settings_config_v6_t slot_v6_b = {0};
     int slot_v6_a_status = desktop_settings_v6_slot_read(
-        WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_PATH, &slot_v6_a);
+        desktop_settings_read_path(
+            WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_PATH,
+            WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_FALLBACK_PATH), &slot_v6_a);
     int slot_v6_b_status = desktop_settings_v6_slot_read(
-        WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_PATH, &slot_v6_b);
+        desktop_settings_read_path(
+            WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_PATH,
+            WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_FALLBACK_PATH), &slot_v6_b);
     if (slot_v6_a_status > 0 || slot_v6_b_status > 0) {
         uint32_t active_slot = slot_v6_b_status > 0 &&
             (slot_v6_a_status <= 0 ||
@@ -11637,9 +11677,13 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     wayland_desktop_settings_config_v5_t slot_v5_a = {0};
     wayland_desktop_settings_config_v5_t slot_v5_b = {0};
     int slot_v5_a_status = desktop_settings_v5_slot_read(
-        WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_A_PATH, &slot_v5_a);
+        desktop_settings_read_path(
+            WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_A_PATH,
+            WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_A_FALLBACK_PATH), &slot_v5_a);
     int slot_v5_b_status = desktop_settings_v5_slot_read(
-        WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_B_PATH, &slot_v5_b);
+        desktop_settings_read_path(
+            WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_B_PATH,
+            WL_DEMO_DESKTOP_SETTINGS_V5_SLOT_B_FALLBACK_PATH), &slot_v5_b);
     if (slot_v5_a_status > 0 || slot_v5_b_status > 0) {
         uint32_t active_slot = slot_v5_b_status > 0 &&
             (slot_v5_a_status <= 0 ||
@@ -11658,9 +11702,13 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     wayland_desktop_settings_config_v4_t slot_a = {0};
     wayland_desktop_settings_config_v4_t slot_b = {0};
     int slot_a_status = desktop_settings_slot_read(
-        WL_DEMO_DESKTOP_SETTINGS_SLOT_A_PATH, &slot_a);
+        desktop_settings_read_path(
+            WL_DEMO_DESKTOP_SETTINGS_SLOT_A_PATH,
+            WL_DEMO_DESKTOP_SETTINGS_SLOT_A_FALLBACK_PATH), &slot_a);
     int slot_b_status = desktop_settings_slot_read(
-        WL_DEMO_DESKTOP_SETTINGS_SLOT_B_PATH, &slot_b);
+        desktop_settings_read_path(
+            WL_DEMO_DESKTOP_SETTINGS_SLOT_B_PATH,
+            WL_DEMO_DESKTOP_SETTINGS_SLOT_B_FALLBACK_PATH), &slot_b);
     if (slot_a_status > 0 || slot_b_status > 0) {
         uint32_t active_slot = slot_b_status > 0 &&
             (slot_a_status <= 0 ||
@@ -11677,7 +11725,9 @@ static int desktop_settings_config_load(compositor_state_t *state) {
         return 4;
     }
 
-    int fd = open(WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V3_PATH,
+    int fd = open(desktop_settings_read_path(
+                      WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V3_PATH,
+                      WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V3_FALLBACK_PATH),
                   O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
         wayland_desktop_settings_config_v3_t config = {0};
@@ -11708,7 +11758,9 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     }
     if (errno != ENOENT) return -1;
 
-    fd = open(WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V2_PATH,
+    fd = open(desktop_settings_read_path(
+                  WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V2_PATH,
+                  WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V2_FALLBACK_PATH),
               O_RDONLY | O_CLOEXEC);
     if (fd >= 0) {
         wayland_keyboard_settings_config_v2_t legacy = {0};
@@ -11736,7 +11788,9 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     }
     if (errno != ENOENT) return -1;
 
-    fd = open(WL_DEMO_KEYBOARD_REPEAT_CONFIG_LEGACY_PATH,
+    fd = open(desktop_settings_read_path(
+                  WL_DEMO_KEYBOARD_REPEAT_CONFIG_LEGACY_PATH,
+                  WL_DEMO_KEYBOARD_REPEAT_CONFIG_FALLBACK_PATH),
               O_RDONLY | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? 0 : -1;
     wayland_keyboard_repeat_config_v1_t legacy = {0};
@@ -11807,9 +11861,11 @@ static int desktop_settings_store(compositor_state_t *state,
         record->granted_mask = granted;
     }
     config.checksum = desktop_settings_v6_checksum(&config);
-    const char *path = target_slot
+    const char *path = desktop_settings_storage_path(target_slot
         ? WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_PATH
-        : WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_PATH;
+        : WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_PATH,
+        target_slot ? WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_FALLBACK_PATH
+                    : WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_FALLBACK_PATH);
     int fd = open(path,
                   O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
@@ -13163,8 +13219,14 @@ static uint32_t set1_to_evdev(uint32_t scan) {
     }
 }
 
-#define WL_DEMO_SCREENSHOT_PATH "/ext/system/last-screenshot.bmp"
+#define WL_DEMO_SCREENSHOT_PATH "/data/system/last-screenshot.bmp"
+#define WL_DEMO_SCREENSHOT_FALLBACK_PATH "/ext/system/last-screenshot.bmp"
 #define WL_DEMO_SCREENSHOT_MAX_BYTES (64U * 1024U * 1024U)
+
+static const char *desktop_screenshot_path(void) {
+    return desktop_settings_storage_path(WL_DEMO_SCREENSHOT_PATH,
+                                        WL_DEMO_SCREENSHOT_FALLBACK_PATH);
+}
 
 static void screenshot_store_le16(uint8_t *out, uint16_t value) {
     out[0] = (uint8_t)value;
@@ -13222,7 +13284,8 @@ static int desktop_screenshot_capture(const compositor_state_t *state) {
 
     uint8_t *row = malloc((size_t)row_stride);
     if (!row) return -1;
-    int fd = open(WL_DEMO_SCREENSHOT_PATH,
+    const char *path = desktop_screenshot_path();
+    int fd = open(path,
                   O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) {
         free(row);
@@ -13248,7 +13311,7 @@ static int desktop_screenshot_capture(const compositor_state_t *state) {
     if (close(fd) != 0) failed = 1;
     free(row);
     if (failed) {
-        (void)unlink(WL_DEMO_SCREENSHOT_PATH);
+        (void)unlink(path);
         return -1;
     }
     return 0;
@@ -13263,7 +13326,7 @@ static void keyboard_deliver(compositor_state_t *state,
             if (event->value == 1U) {
                 if (desktop_screenshot_capture(state) == 0)
                     printf("OS screenshot saved to %s\n",
-                           WL_DEMO_SCREENSHOT_PATH);
+                           desktop_screenshot_path());
                 else
                     printf("OS screenshot failed: errno=%d\n", errno);
                 fflush(stdout);

@@ -14,7 +14,7 @@ has its own complete user-facing workflow.
 | Terminal | Missing. | Terminal emulator, PTY/device-control ABI, and OS-managed shell. |
 | Notification Center | Missing. | Notification service, per-app permission, and desktop history/actions. |
 | Login and Lock Screen | Missing. | User/account model, authentication, session startup, and secure lock flow. |
-| Screenshot Tool | Partial: PrintScreen captures the composed desktop to `/ext/system/last-screenshot.bmp`. | User-facing capture window, region selection, preview, and save workflow. |
+| Screenshot Tool | Partial: PrintScreen writes to `/data/system/last-screenshot.bmp` when a usable persistent data root exists, otherwise to volatile `/ext/system/last-screenshot.bmp`. Build evidence only; no persistent-volume runtime acceptance. | User-facing capture window, region selection, preview, and save workflow. |
 | Archive Manager | Missing as a desktop app. Host `.osapp.zip` tooling is packaging infrastructure, not an in-OS archive manager. | Browse and extract common archive formats with safe path handling. |
 | Clock | Catalogued Wayland app displays the kernel realtime clock in UTC and refreshes once per second. | Timezone selection, 12/24-hour preference, alarms, and runtime acceptance. |
 | Recorder | Missing. | Audio capture/playback services, permissions, and recorder UI. |

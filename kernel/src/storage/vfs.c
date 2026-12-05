@@ -5,7 +5,7 @@
 #include "../string.h"
 #include "../sync.h"
 
-#define VFS_MOUNT_LIMIT 8
+#define VFS_MOUNT_LIMIT 12
 
 typedef struct {
     char path[64];

@@ -41,9 +41,14 @@ int block_device_flush(uint32_t id);
 /* Discover a protective-MBR GPT and register bounded child block devices for
  * its non-empty partitions. Child IDs are assigned consecutively beginning
  * at first_child_id. Returns the number registered, zero for no GPT, or -1
- * for a malformed/unsupported table. Slices can be made read-only. */
+ * for a malformed/unsupported table. Partitions are read-only by default.
+ * Exactly one partition with writable_type_guid may be writable, and only if
+ * force_read_only is false and the parent has write and flush callbacks.
+ * writable_child_id is set to zero unless that partition was registered. */
 int block_device_discover_gpt(uint32_t parent_id, uint32_t first_child_id,
-                              uint32_t max_children, int read_only,
+                              uint32_t max_children, int force_read_only,
+                              const uint8_t *writable_type_guid,
+                              uint32_t *writable_child_id,
                               uint32_t *child_ids);
 
 /* Copy a caller-readable MemoryObject into a kernel-owned, immutable

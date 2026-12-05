@@ -286,8 +286,11 @@ int block_device_flush(uint32_t id) {
 }
 
 int block_device_discover_gpt(uint32_t parent_id, uint32_t first_child_id,
-                              uint32_t max_children, int read_only,
+                              uint32_t max_children, int force_read_only,
+                              const uint8_t *writable_type_guid,
+                              uint32_t *writable_child_id,
                               uint32_t *child_ids) {
+    if (writable_child_id) *writable_child_id = 0;
     const block_device_t *parent = block_device_get(parent_id);
     if (!parent || !parent->read || !child_ids ||
         !max_children ||
@@ -404,6 +407,8 @@ int block_device_discover_gpt(uint32_t parent_id, uint32_t first_child_id,
     uint64_t starts[GPT_MAX_ENTRIES];
     uint64_t ends[GPT_MAX_ENTRIES];
     uint32_t used = 0;
+    uint32_t writable_match_count = 0;
+    uint32_t writable_match_index = UINT32_MAX;
     for (uint32_t i = 0; i < entry_count; ++i) {
         const uint8_t *entry = table + (size_t)i * entry_size;
         uint8_t type_nonzero = 0;
@@ -419,6 +424,11 @@ int block_device_discover_gpt(uint32_t parent_id, uint32_t first_child_id,
         starts[used] = first;
         ends[used] = last;
         ++used;
+        if (writable_type_guid &&
+            memcmp(entry, writable_type_guid, 16U) == 0) {
+            ++writable_match_count;
+            writable_match_index = i;
+        }
     }
     /* A valid protective MBR must never make an empty or unusable GPT look
      * like a superfloppy, which would allow the caller's whole-disk fallback. */
@@ -438,12 +448,15 @@ int block_device_discover_gpt(uint32_t parent_id, uint32_t first_child_id,
             rc = registered ? (int)registered : -1;
             break;
         }
+        int writable = !force_read_only && writable_child_id &&
+            writable_type_guid && writable_match_count == 1U &&
+            writable_match_index == i && parent->write && parent->flush;
         block_partition_t *partition = &partitions[id];
         *partition = (block_partition_t){
             .parent_id = parent_id,
             .first_sector = first,
             .sector_count = last - first + 1U,
-            .read_only = read_only != 0,
+            .read_only = !writable,
             .active = 1,
         };
         block_device_t child = {
@@ -461,6 +474,7 @@ int block_device_discover_gpt(uint32_t parent_id, uint32_t first_child_id,
             break;
         }
         child_ids[registered++] = id;
+        if (writable) *writable_child_id = id;
     }
     if (rc == 0) rc = (int)registered;
 out:

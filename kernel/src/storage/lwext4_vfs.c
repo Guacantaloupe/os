@@ -14,12 +14,13 @@
 #include <ext4_super.h>
 
 #define LWEXT4_MOUNT_PATH_MAX 63U
-#define LWEXT4_MOUNT_MAX 8U
+#define LWEXT4_MOUNT_MAX 12U
 #define LWEXT4_MAX_TRUNCATE_EXTEND (16ULL * 1024 * 1024)
 
 static const char *const lwext4_device_names[LWEXT4_MOUNT_MAX] = {
     "kernelblk0", "kernelblk1", "kernelblk2", "kernelblk3",
-    "kernelblk4", "kernelblk5", "kernelblk6", "kernelblk7"
+    "kernelblk4", "kernelblk5", "kernelblk6", "kernelblk7",
+    "kernelblk8", "kernelblk9", "kernelblk10", "kernelblk11"
 };
 
 typedef struct {
