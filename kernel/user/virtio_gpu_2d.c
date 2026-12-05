@@ -8,9 +8,9 @@
  * packed XRGB frame. The driver copies that frame into a bounded DMA surface,
  * transfers it to the host resource, flushes it, then selects the scanout.
  *
- * This binary is an opt-in development artifact. No boot manifest currently
- * delegates its private endpoint to the compositor, so it must not be added to
- * the normal boot path yet.
+ * This binary is an opt-in development artifact. The Wayland QEMU runner can
+ * add its manifest and delegate the private endpoint to the compositor; the
+ * normal boot catalog does not start it by default.
  */
 
 #include "../include/abi/syscall.h"
@@ -196,6 +196,7 @@ typedef struct {
     driver_dma_region_t frame_region;
     driver_mmio_mapping_t mmio;
     u32 device_started;
+    u32 queue_faulted;
     u32 resource_created;
     u32 backing_attached;
     u32 scanout_selected;
@@ -496,7 +497,8 @@ static int virtio_notify_control_queue(void) {
 static int virtio_command(const void *command, u32 command_length,
                           void *response, u32 response_capacity,
                           u32 *response_length) {
-    if (!gpu.common || !command || command_length < sizeof(gpu_ctrl_header_t) ||
+    if (gpu.queue_faulted || !gpu.common || !command ||
+        command_length < sizeof(gpu_ctrl_header_t) ||
         command_length > 2048U || !response || !response_capacity ||
         response_capacity > 2048U || gpu.queue_size < 2U)
         return -1;
@@ -515,13 +517,17 @@ static int virtio_command(const void *command, u32 command_length,
                                   command_length, &command_iova) != 0 ||
         driver_dma_iova_for_range(&gpu.dma.backing,
                                   command_page + GPU_PAGE_SIZE / 2U,
-                                  response_capacity, &response_iova) != 0)
+                                  response_capacity, &response_iova) != 0) {
+        gpu.queue_faulted = 1U;
         return -1;
+    }
     if (gpu_dma_sync_range(command_page, command_length,
                            DMA_SYNC_FOR_DEVICE) != 0 ||
         gpu_dma_sync_range(command_page + GPU_PAGE_SIZE / 2U,
-                           response_capacity, DMA_SYNC_FOR_DEVICE) != 0)
+                           response_capacity, DMA_SYNC_FOR_DEVICE) != 0) {
+        gpu.queue_faulted = 1U;
         return -1;
+    }
 
     gpu.descriptors[0] = (virtq_desc_t){
         .address = command_iova,
@@ -541,8 +547,10 @@ static int virtio_command(const void *command, u32 command_length,
                            DMA_SYNC_FOR_DEVICE) != 0 ||
         gpu_dma_sync_range(gpu.available,
                            4U + sizeof(u16) * gpu.queue_size,
-                           DMA_SYNC_FOR_DEVICE) != 0)
+                           DMA_SYNC_FOR_DEVICE) != 0) {
+        gpu.queue_faulted = 1U;
         return -1;
+    }
     u16 new_available = (u16)(gpu.available->index + 1U);
     gpu.available->ring[gpu.available->index % gpu.queue_size] = 0U;
     gpu_fence();
@@ -550,15 +558,23 @@ static int virtio_command(const void *command, u32 command_length,
     gpu_fence();
     if (gpu_dma_sync_range(gpu.available,
                            4U + sizeof(u16) * gpu.queue_size,
-                           DMA_SYNC_FOR_DEVICE) != 0)
+                           DMA_SYNC_FOR_DEVICE) != 0) {
+        gpu.queue_faulted = 1U;
         return -1;
-    if (virtio_notify_control_queue() != 0) return -1;
+    }
+    if (virtio_notify_control_queue() != 0) {
+        gpu.queue_faulted = 1U;
+        return -1;
+    }
     u16 expected_used = (u16)(gpu.last_used + 1U);
     if (virtio_wait_completion(expected_used, response_capacity,
                                &response_bytes) != 0 ||
         gpu_dma_sync_range(command_page + GPU_PAGE_SIZE / 2U,
-                           response_capacity, DMA_SYNC_FOR_CPU) != 0)
+                           response_capacity, DMA_SYNC_FOR_CPU) != 0) {
+        /* The device may still own this chain. Never reuse its DMA slots. */
+        gpu.queue_faulted = 1U;
         return -1;
+    }
     for (u32 i = 0; i < response_capacity; ++i)
         ((u8 *)response)[i] = command_page[GPU_PAGE_SIZE / 2U + i];
     if (response_length) *response_length = response_bytes;
@@ -806,7 +822,8 @@ static int virtio_gpu_start(void) {
     return 0;
 }
 
-static void gpu_shutdown(void) {
+static int gpu_shutdown(void) {
+    int reset_confirmed = gpu.common == 0;
     if (gpu.common) {
         /* Reset before revoking DMA so the device stops consuming the queue. */
         mmio_write8((volatile u8 *)gpu.common + 20U, 0U);
@@ -814,14 +831,33 @@ static void gpu_shutdown(void) {
         while (mmio_read8((volatile u8 *)gpu.common + 20U) != 0U &&
                gpu_ticks() < deadline)
             syscall1(SYS_YIELD, 0);
+        reset_confirmed = mmio_read8((volatile u8 *)gpu.common + 20U) == 0U;
     }
     if (gpu.device_started) {
-        (void)syscall2(SYS_DEVICE_BUS_MASTER, GPU_DEVICE_CAP, 0U);
-        gpu.device_started = 0;
+        if (syscall2(SYS_DEVICE_BUS_MASTER, GPU_DEVICE_CAP, 0U) == 0)
+            gpu.device_started = 0U;
     }
-    if (gpu.dma.backing.object_cap != UINT64_MAX)
-        (void)driver_dma_pool_destroy(GPU_DEVICE_CAP, &gpu.dma);
-    if (gpu.mmio.mapped) (void)driver_mmio_mapping_destroy(&gpu.mmio);
+    if (!reset_confirmed || gpu.device_started) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: retaining DMA after failed quiescence", 0U);
+        return -1;
+    }
+    if (gpu.dma.backing.object_cap != UINT64_MAX &&
+        driver_dma_pool_destroy(GPU_DEVICE_CAP, &gpu.dma) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: DMA pool revoke failed; retaining MMIO", 0U);
+        return -1;
+    }
+    if (gpu.mmio.mapped && driver_mmio_mapping_destroy(&gpu.mmio) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: MMIO unmap failed; retaining mapping", 0U);
+        return -1;
+    }
+    gpu.common = 0;
+    gpu.notify = 0;
+    gpu.notify_length = 0;
+    gpu.notify_multiplier = 0;
+    return 0;
 }
 
 void _start(void) {
@@ -848,6 +884,10 @@ void _start(void) {
             request.data[2] == 0U;
         int status = query ? (gpu_ready ? 0 : -1) :
             (gpu_ready ? gpu_present_request(&request) : -1);
+        if (gpu_ready && gpu.queue_faulted) {
+            gpu_ready = 0;
+            (void)gpu_shutdown();
+        }
         if (request.cap_handle >= 0)
             (void)syscall2(SYS_CAP_REVOKE,
                            (u64)(u32)request.cap_handle,
