@@ -185,6 +185,35 @@ _Static_assert(sizeof(linux_signalfd_siginfo_t) == 128,
 #include "../../include/abi/linux_aarch64.h"
 #endif
 
+static int linux_system_info_snapshot(os_linux_system_info_t *info) {
+    if (!info) return -1;
+    uint64_t used_pages = 0;
+    uint64_t total_pages = 0;
+    pmm_stats(&used_pages, &total_pages);
+    int cpu_count = smp_cpu_count();
+    if (cpu_count <= 0 || total_pages > UINT64_MAX / PAGE_SIZE)
+        return -1;
+    uint64_t available_pages = total_pages > used_pages
+        ? total_pages - used_pages : 0;
+    *info = (os_linux_system_info_t){
+        .size = sizeof(*info),
+        .version = OS_LINUX_SYSTEM_INFO_VERSION,
+        .kernel_abi_major = KERNEL_ABI_MAJOR,
+        .kernel_abi_minor = KERNEL_ABI_MINOR,
+#if defined(__x86_64__)
+        .architecture = OS_LINUX_SYSTEM_ARCH_X86_64,
+#elif defined(__aarch64__)
+        .architecture = OS_LINUX_SYSTEM_ARCH_AARCH64,
+#else
+#error Unsupported Linux system information architecture
+#endif
+        .online_cpu_count = (uint32_t)cpu_count,
+        .total_ram_bytes = total_pages * PAGE_SIZE,
+        .available_ram_bytes = available_pages * PAGE_SIZE,
+    };
+    return 0;
+}
+
 static int linux_vfs_path_matches_root(const char *root, const char *path) {
     if (!root || !path) return 0;
     size_t root_length = 0;
@@ -4148,6 +4177,18 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         if (a1 > 2 || (a4 & ~supported) || !(a4 & (2U | 4U | 8U)))
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         return (uint64_t)(int64_t)-LINUX_A64_ECHILD;
+    }
+    case OS_LINUX_SYS_SYSTEM_INFO: {
+        if (!t || !t->linux_process)
+            return (uint64_t)(int64_t)-LINUX_A64_EPERM;
+        if (a2 < sizeof(uint32_t) * 2U)
+            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        os_linux_system_info_t info;
+        if (linux_system_info_snapshot(&info) != 0)
+            return (uint64_t)(int64_t)-LINUX_EOVERFLOW;
+        size_t bytes = a2 < sizeof(info) ? (size_t)a2 : sizeof(info);
+        return copy_to_user(t, a1, &info, bytes) == 0
+            ? sizeof(info) : (uint64_t)(int64_t)-LINUX_A64_EFAULT;
     }
     case OS_LINUX_SYS_INPUT_READ: {
         if (!t || !t->linux_process)
@@ -9425,6 +9466,18 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         return (uint64_t)linux_timerfd_settime(t, a1, (uint32_t)a2, a3, a4);
     case LINUX_X86_64_SYS_TIMERFD_GETTIME:
         return (uint64_t)linux_timerfd_gettime(t, a1, a2);
+    case OS_LINUX_SYS_SYSTEM_INFO: {
+        if (!t || !t->linux_process)
+            return (uint64_t)(int64_t)-LINUX_EPERM;
+        if (a2 < sizeof(uint32_t) * 2U)
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        os_linux_system_info_t info;
+        if (linux_system_info_snapshot(&info) != 0)
+            return (uint64_t)(int64_t)-LINUX_EOVERFLOW;
+        size_t bytes = a2 < sizeof(info) ? (size_t)a2 : sizeof(info);
+        return copy_to_user(t, a1, &info, bytes) == 0
+            ? sizeof(info) : (uint64_t)(int64_t)-LINUX_EFAULT;
+    }
     case OS_LINUX_SYS_INPUT_READ: {
         if (!t || !t->linux_process)
             return (uint64_t)(int64_t)-LINUX_EPERM;

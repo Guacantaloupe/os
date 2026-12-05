@@ -9,7 +9,31 @@
 #define OS_LINUX_SYS_DISPLAY_UNMAP 0x7fff0003UL
 #define OS_LINUX_SYS_DISPLAY_PRESENT 0x7fff0004UL
 #define OS_LINUX_SYS_INPUT_READ 0x7fff0005UL
+/* SYSTEM_INFO(buffer, capacity) writes a versioned prefix and returns the full
+ * structure size. The first 8 bytes contain the size and version fields. */
+#define OS_LINUX_SYS_SYSTEM_INFO 0x7fff0006UL
 #define OS_LINUX_DISPLAY_MAP_BASE 0x0000004000000000ULL
+
+#define OS_LINUX_SYSTEM_INFO_VERSION 1U
+
+enum {
+    OS_LINUX_SYSTEM_ARCH_X86_64 = 1,
+    OS_LINUX_SYSTEM_ARCH_AARCH64 = 2,
+};
+
+typedef struct {
+    uint32_t size;
+    uint32_t version;
+    uint32_t kernel_abi_major;
+    uint32_t kernel_abi_minor;
+    uint32_t architecture;
+    uint32_t online_cpu_count;
+    uint64_t total_ram_bytes;
+    uint64_t available_ram_bytes;
+} os_linux_system_info_t;
+
+_Static_assert(sizeof(os_linux_system_info_t) == 40,
+               "OS system info ABI layout changed");
 
 #define OS_LINUX_INPUT_EVENT_KEY 1U
 #define OS_LINUX_INPUT_EVENT_MOUSE_MOTION 2U
