@@ -837,3 +837,5 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 2026-12-04 壁纸设置：Desktop Session 新增仅授权给 Settings 的壁纸预设查询/修改操作；compositor 以校验和、递增 generation 的双槽记录持久化四种内建渐变预设，并立即重绘桌面。Settings 提供预览与鼠标/左右方向键切换。自定义图像读取和裁剪仍未实现。x86-64/AArch64 compositor、Settings 和输入法目标构建通过；未做 QEMU 运行验收。
 
 2026-12-04 通用数据处理入口：File Manager 获得仅一页额度的数据交接 broker 和受限 Desktop Session 能力。点击受支持的文本文件后，客户端读取 1..4096 字节到 MemoryObject，并以只读/不可委派权限转交 Desktop Session；服务根据 MIME 类型查找清单中声明 `open` 与该类型的 handler，再由 App Manager 二次验证、剥离写入和委派权限，并只把内容能力传给 Text Viewer。File Manager 仍只有 `/ext` 与 `/data` 只读路径权限，Text Viewer 不获得文件路径。当前客户端 MIME 映射只有 `text/plain`；其他 MIME、默认应用选择和大文件打开仍待实现。App Manager 与 Wayland compositor/Settings x86-64、AArch64 目标构建通过；未做 QEMU 运行验收。
+
+2026-12-04 Dock 设置：Settings 的 TASKBAR 类别现在提供受信任的显示/隐藏控制。Desktop Session 校验 Settings 身份后更新 Dock、刷新最大化窗口工作区尺寸，并把状态写入桌面设置双槽 journal。设置记录升至 v7，保留读取 v6 及更早格式；写入报告失败时会回滚当前会话中的 Dock 状态。隐藏 Dock 后 Meta+Space 仍可打开应用菜单。x86-64 与 AArch64 Wayland compositor、Settings 和输入法目标构建通过；尚未做运行验收。Dock 位置、自动隐藏与固定应用仍未实现。

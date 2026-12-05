@@ -79,6 +79,7 @@ enum {
     SETTINGS_PAGE_STORAGE = 3,
     SETTINGS_PAGE_SYSTEM_INFO = 4,
     SETTINGS_PAGE_WALLPAPER = 5,
+    SETTINGS_PAGE_DOCK = 6,
     SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
     SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
 };
@@ -100,7 +101,7 @@ static const welcome_settings_category_t g_settings_categories[] = {
     {"WALLPAPER", "Choose a built-in background; custom image import is unavailable.", SETTINGS_PAGE_WALLPAPER},
     {"COLOR", "Set accent, contrast and color preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"WINDOW BEHAVIOR", "Switch workspaces and move windows; broader rules are unavailable.", SETTINGS_PAGE_DESKTOP},
-    {"TASKBAR", "Configure dock placement, pinned apps and visibility.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"TASKBAR", "Control dock visibility; placement, auto-hide and pins are unavailable.", SETTINGS_PAGE_DOCK},
     {"NOTIFICATIONS", "View notifications, permissions, history and actions.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"CLIPBOARD", "Clear selections and check the service; history and retention are unavailable.", SETTINGS_PAGE_APPS},
     {"AUDIO", "Select audio devices, volume, routing and app permissions.", SETTINGS_PAGE_UNIMPLEMENTED},
@@ -264,6 +265,8 @@ struct welcome_app {
     uint32_t pointer_speed_percent;
     uint32_t cursor_size_percent;
     uint32_t wallpaper_id;
+    uint32_t dock_visible;
+    int dock_visibility_known;
     uint32_t active_workspace;
     uint32_t selected_app_index;
     welcome_storage_volume_t storage_volumes[2];
@@ -2153,6 +2156,53 @@ static int welcome_wallpaper_advance(welcome_app_t *app, int direction) {
         app, OS_DESKTOP_OP_SET_WALLPAPER, next);
 }
 
+static int welcome_dock_visibility_request(welcome_app_t *app,
+                                          uint32_t operation,
+                                          uint32_t visible) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_DOCK_VISIBILITY &&
+         operation != OS_DESKTOP_OP_SET_DOCK_VISIBILITY) ||
+        (operation == OS_DESKTOP_OP_SET_DOCK_VISIBILITY && visible > 1U))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_DOCK_VISIBILITY)
+        request.data[1] = visible;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] > 1U || request.data[2] != 0 ||
+        (operation == OS_DESKTOP_OP_SET_DOCK_VISIBILITY &&
+         request.data[1] != visible)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DOCK VISIBILITY UPDATE FAILED");
+        return -1;
+    }
+    app->dock_visible = (uint32_t)request.data[1];
+    app->dock_visibility_known = 1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_DOCK_VISIBILITY
+                 ? "DOCK VISIBILITY SAVED" : "DOCK VISIBILITY READY");
+    return 0;
+}
+
+static int welcome_dock_visibility_toggle(welcome_app_t *app) {
+    if (!app || !app->dock_visibility_known) {
+        if (app)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DOCK VISIBILITY UNAVAILABLE");
+        return -1;
+    }
+    return welcome_dock_visibility_request(
+        app, OS_DESKTOP_OP_SET_DOCK_VISIBILITY,
+        app->dock_visible ? 0U : 1U);
+}
+
 static uint32_t welcome_wallpaper_preview_color(uint32_t wallpaper_id,
                                                uint32_t offset_y) {
     static const uint32_t top_colors[OS_DESKTOP_WALLPAPER_COUNT] = {
@@ -2313,6 +2363,9 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
     } else if (app->settings_page == SETTINGS_PAGE_WALLPAPER) {
         (void)welcome_wallpaper_request(
             app, OS_DESKTOP_OP_GET_WALLPAPER, 0);
+    } else if (app->settings_page == SETTINGS_PAGE_DOCK) {
+        (void)welcome_dock_visibility_request(
+            app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
     }
 }
 
@@ -2813,6 +2866,12 @@ static void welcome_paint(welcome_app_t *app) {
                            design_x >= 24U && design_x < 296U &&
                            design_y >= 122U && design_y < 146U)
                     color = 0xff2869a8U;
+                else if (app->settings_page == SETTINGS_PAGE_DOCK &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 94U && design_y < 124U)
+                    color = app->dock_visibility_known
+                        ? (app->dock_visible ? 0xff31513fU : 0xff503d45U)
+                        : 0xff35485cU;
             } else if (app->file_manager_mode &&
                        app->file_manager_preview &&
                        design_x >= 96U && design_x < 224U &&
@@ -3215,6 +3274,27 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "CUSTOM IMAGE IMPORT UNAVAILABLE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 169U),
+                0xffd2e3f2U);
+        } else if (app->settings_page == SETTINGS_PAGE_DOCK) {
+            welcome_draw_text(app, "TASKBAR / DOCK",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 55U), 0xffb8caddU);
+            welcome_draw_text(app,
+                !app->dock_visibility_known ? "VISIBILITY UNAVAILABLE"
+                : app->dock_visible ? "DOCK IS VISIBLE" : "DOCK IS HIDDEN",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 76U),
+                app->dock_visibility_known ? 0xfff4f8fcU : 0xffffd28aU);
+            welcome_draw_text(app,
+                !app->dock_visibility_known ? "REFRESH DOCK STATE"
+                : app->dock_visible ? "HIDE DOCK" : "SHOW DOCK",
+                welcome_scale_x(app, 112U), welcome_scale_y(app, 111U),
+                0xffe7f0f8U);
+            welcome_draw_text(app, "META + SPACE OPENS APP LAUNCHER",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 139U), 0xffb8caddU);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "POSITION AND PINNING UNAVAILABLE",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 162U),
                 0xffd2e3f2U);
         } else if (app->driver_count) {
             char value[40];
@@ -3906,6 +3986,14 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                    design_y >= 122 && design_y < 146 &&
                    design_x >= 24 && design_x < 296) {
             (void)welcome_wallpaper_advance(app, 1);
+        } else if (app->settings_page == SETTINGS_PAGE_DOCK &&
+                   design_y >= 94 && design_y < 124 &&
+                   design_x >= 24 && design_x < 296) {
+            if (app->dock_visibility_known)
+                (void)welcome_dock_visibility_toggle(app);
+            else
+                (void)welcome_dock_visibility_request(
+                    app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
         }
         welcome_present(app);
         return;
@@ -4160,6 +4248,15 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
             return 1;
         }
         return 0;
+    }
+    if (app->settings_page == SETTINGS_PAGE_DOCK &&
+        (key == 28U || key == 57U)) {
+        if (app->dock_visibility_known)
+            (void)welcome_dock_visibility_toggle(app);
+        else
+            (void)welcome_dock_visibility_request(
+                app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
+        return 1;
     }
     if (app->settings_page == 2U) {
         if (key == 38U) {

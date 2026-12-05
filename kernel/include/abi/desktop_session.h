@@ -42,6 +42,8 @@ enum {
     OS_DESKTOP_OP_GET_WALLPAPER = 23,
     OS_DESKTOP_OP_SET_WALLPAPER = 24,
     OS_DESKTOP_OP_OPEN_DATA_HANDLER = 25,
+    OS_DESKTOP_OP_GET_DOCK_VISIBILITY = 26,
+    OS_DESKTOP_OP_SET_DOCK_VISIBILITY = 27,
 };
 
 enum {
@@ -262,6 +264,9 @@ enum {
  *   GET_WALLPAPER: data[1]=data[2]=0. Available to trusted Settings only.
  *   SET_WALLPAPER: data[1] = OS_DESKTOP_WALLPAPER_*, data[2] = 0.
  *                   Available to trusted Settings only.
+ *   GET_DOCK_VISIBILITY: data[1]=data[2]=0. Available to trusted Settings.
+ *   SET_DOCK_VISIBILITY: data[1]=0 (hidden) or 1 (visible), data[2]=0.
+ *                        Available to trusted Settings only.
  *   OPEN_DATA_HANDLER: data[1] = OS_DESKTOP_DATA_TYPE_*, data[2] = exact
  *                      payload byte length (1..4096); takes a read/grant
  *                      MemoryObject capability with PRESENT|MOVE. Available
@@ -271,6 +276,7 @@ enum {
  *
  * Reply fields:
  *   label   = OS_DESKTOP_SESSION_REPLY_LABEL
+ *   GET/SET_DOCK_VISIBILITY: data[1] = 0 (hidden) or 1 (visible).
  *   data[0] = OS_DESKTOP_STATUS_*
  *   GET_*_CATALOG: data[1] = generation, data[2] = entry count, and a
  *                  read-only MemoryObject snapshot capability

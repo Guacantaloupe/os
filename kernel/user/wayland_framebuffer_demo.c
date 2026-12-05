@@ -670,6 +670,7 @@ struct compositor_state {
     int pointer_settings_smoke_reported;
     uint64_t desktop_settings_generation;
     uint32_t desktop_settings_active_slot;
+    int desktop_settings_persistence_enabled;
     uint32_t wallpaper_id;
     uint64_t wallpaper_generation;
     uint32_t wallpaper_active_slot;
@@ -11340,7 +11341,8 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
     }
 
     state->keyboard_layout = layout;
-    if (state->show_dock && desktop_settings_store(
+    if (state->desktop_settings_persistence_enabled &&
+        desktop_settings_store(
             state, layout, state->keyboard_repeat_rate_hz,
             state->keyboard_repeat_delay_ms,
             state->pointer_speed_percent,
@@ -11405,6 +11407,14 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
     "/data/system/.desktop-settings-v6b"
 #define WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v6b"
+#define WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_A_PATH \
+    "/data/system/.desktop-settings-v7a"
+#define WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_A_FALLBACK_PATH \
+    "/ext/system/.desktop-settings-v7a"
+#define WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_B_PATH \
+    "/data/system/.desktop-settings-v7b"
+#define WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_B_FALLBACK_PATH \
+    "/ext/system/.desktop-settings-v7b"
 #define WL_DEMO_WALLPAPER_SLOT_A_PATH \
     "/data/system/.wallpaper-settings-v1a"
 #define WL_DEMO_WALLPAPER_SLOT_A_FALLBACK_PATH \
@@ -11493,7 +11503,7 @@ typedef struct {
     uint64_t entry_id;
     uint32_t granted_mask;
     uint32_t reserved;
-} wayland_desktop_app_permission_record_v6_t;
+} wayland_desktop_app_permission_record_t;
 
 typedef struct {
     uint32_t magic;
@@ -11505,11 +11515,27 @@ typedef struct {
     uint32_t pointer_speed_percent;
     uint32_t cursor_size_percent;
     uint32_t permission_count;
-    wayland_desktop_app_permission_record_v6_t
+    wayland_desktop_app_permission_record_t
         permissions[WL_DEMO_MAX_SAVED_APP_PERMISSIONS];
     uint32_t checksum;
     uint32_t reserved;
 } wayland_desktop_settings_config_v6_t;
+
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t generation;
+    uint32_t layout;
+    uint32_t rate_hz;
+    uint32_t delay_ms;
+    uint32_t pointer_speed_percent;
+    uint32_t cursor_size_percent;
+    uint32_t permission_count;
+    wayland_desktop_app_permission_record_t
+        permissions[WL_DEMO_MAX_SAVED_APP_PERMISSIONS];
+    uint32_t dock_visible;
+    uint32_t checksum;
+} wayland_desktop_settings_config_v7_t;
 
 typedef struct {
     uint32_t magic;
@@ -11535,10 +11561,12 @@ _Static_assert(sizeof(wayland_desktop_settings_config_v4_t) == 40U,
                "desktop settings journal layout changed");
 _Static_assert(sizeof(wayland_desktop_settings_config_v5_t) == 40U,
                "desktop settings v5 journal layout changed");
-_Static_assert(sizeof(wayland_desktop_app_permission_record_v6_t) == 16U,
+_Static_assert(sizeof(wayland_desktop_app_permission_record_t) == 16U,
                "desktop app permission v6 record layout changed");
 _Static_assert(sizeof(wayland_desktop_settings_config_v6_t) == 1072U,
                "desktop settings v6 journal layout changed");
+_Static_assert(sizeof(wayland_desktop_settings_config_v7_t) == 1072U,
+               "desktop settings v7 journal layout changed");
 _Static_assert(sizeof(wayland_keyboard_repeat_config_v1_t) == 20U,
                "legacy keyboard-repeat config layout changed");
 _Static_assert(sizeof(wayland_wallpaper_settings_config_v1_t) == 24U,
@@ -11590,6 +11618,18 @@ static uint32_t desktop_settings_v6_checksum(
     uint32_t checksum = 2166136261U;
     for (size_t i = 0;
          i < offsetof(wayland_desktop_settings_config_v6_t, checksum); ++i) {
+        checksum = (checksum ^ bytes[i]) * 16777619U;
+    }
+    return checksum;
+}
+
+static uint32_t desktop_settings_v7_checksum(
+    const wayland_desktop_settings_config_v7_t *config) {
+    if (!config) return 0;
+    const uint8_t *bytes = (const uint8_t *)config;
+    uint32_t checksum = 2166136261U;
+    for (size_t i = 0;
+         i < offsetof(wayland_desktop_settings_config_v7_t, checksum); ++i) {
         checksum = (checksum ^ bytes[i]) * 16777619U;
     }
     return checksum;
@@ -11776,7 +11816,7 @@ static int desktop_settings_v6_slot_read(
         config->reserved == 0;
     for (uint32_t i = 0; valid &&
          i < WL_DEMO_MAX_SAVED_APP_PERMISSIONS; ++i) {
-        const wayland_desktop_app_permission_record_v6_t *record =
+        const wayland_desktop_app_permission_record_t *record =
             &config->permissions[i];
         if (i < config->permission_count) {
             if (!record->entry_id || !record->granted_mask ||
@@ -11802,15 +11842,68 @@ static int desktop_settings_v6_slot_read(
     return valid && close_status == 0 ? 1 : -1;
 }
 
-static void desktop_settings_v6_apply_permissions(
+static int desktop_settings_v7_slot_read(
+    const char *path, wayland_desktop_settings_config_v7_t *config) {
+    if (!path || !config) return -1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    int valid = keyboard_settings_read_exact(fd, config, sizeof(*config)) == 0 &&
+        keyboard_settings_file_has_exact_size(fd) == 0 &&
+        config->magic == WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC &&
+        config->version == 7U && config->generation != 0 &&
+        config->checksum == desktop_settings_v7_checksum(config) &&
+        config->layout < OS_DESKTOP_KEYBOARD_LAYOUT_COUNT &&
+        config->rate_hz <= OS_DESKTOP_KEYBOARD_REPEAT_MAX_RATE_HZ &&
+        config->delay_ms >= OS_DESKTOP_KEYBOARD_REPEAT_MIN_DELAY_MS &&
+        config->delay_ms <= OS_DESKTOP_KEYBOARD_REPEAT_MAX_DELAY_MS &&
+        config->pointer_speed_percent >=
+            OS_DESKTOP_POINTER_SPEED_MIN_PERCENT &&
+        config->pointer_speed_percent <=
+            OS_DESKTOP_POINTER_SPEED_MAX_PERCENT &&
+        config->cursor_size_percent >= OS_DESKTOP_CURSOR_SIZE_MIN_PERCENT &&
+        config->cursor_size_percent <= OS_DESKTOP_CURSOR_SIZE_MAX_PERCENT &&
+        config->permission_count <= WL_DEMO_MAX_SAVED_APP_PERMISSIONS &&
+        config->dock_visible <= 1U;
+    for (uint32_t i = 0; valid &&
+         i < WL_DEMO_MAX_SAVED_APP_PERMISSIONS; ++i) {
+        const wayland_desktop_app_permission_record_t *record =
+            &config->permissions[i];
+        if (i < config->permission_count) {
+            if (!record->entry_id || !record->granted_mask ||
+                (record->granted_mask &
+                 ~OS_APP_CAPABILITY_USER_MANAGED_MASK) != 0 ||
+                record->reserved != 0) {
+                valid = 0;
+                break;
+            }
+            for (uint32_t previous = 0; previous < i; ++previous) {
+                if (config->permissions[previous].entry_id ==
+                    record->entry_id) {
+                    valid = 0;
+                    break;
+                }
+            }
+        } else if (record->entry_id || record->granted_mask ||
+                   record->reserved) {
+            valid = 0;
+        }
+    }
+    int close_status = close(fd);
+    return valid && close_status == 0 ? 1 : -1;
+}
+
+static void desktop_settings_apply_permissions(
     compositor_state_t *state,
-    const wayland_desktop_settings_config_v6_t *config) {
-    if (!state || !config) return;
+    const wayland_desktop_app_permission_record_t *permissions,
+    uint32_t permission_count) {
+    if (!state || permission_count > WL_DEMO_MAX_SAVED_APP_PERMISSIONS ||
+        (permission_count && !permissions))
+        return;
     memset(state->app_network_permissions, 0,
            sizeof(state->app_network_permissions));
-    for (uint32_t i = 0; i < config->permission_count; ++i) {
-        const wayland_desktop_app_permission_record_v6_t *record =
-            &config->permissions[i];
+    for (uint32_t i = 0; i < permission_count; ++i) {
+        const wayland_desktop_app_permission_record_t *record =
+            &permissions[i];
         for (uint32_t app_index = 0; app_index < OS_BUILTIN_APP_COUNT;
              ++app_index) {
             const os_builtin_app_entry_v1_t *app =
@@ -11830,6 +11923,34 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     if (!state) return -1;
     memset(state->app_network_permissions, 0,
            sizeof(state->app_network_permissions));
+    wayland_desktop_settings_config_v7_t slot_v7_a = {0};
+    wayland_desktop_settings_config_v7_t slot_v7_b = {0};
+    int slot_v7_a_status = desktop_settings_v7_slot_read(
+        desktop_settings_read_path(
+            WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_A_PATH,
+            WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_A_FALLBACK_PATH), &slot_v7_a);
+    int slot_v7_b_status = desktop_settings_v7_slot_read(
+        desktop_settings_read_path(
+            WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_B_PATH,
+            WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_B_FALLBACK_PATH), &slot_v7_b);
+    if (slot_v7_a_status > 0 || slot_v7_b_status > 0) {
+        uint32_t active_slot = slot_v7_b_status > 0 &&
+            (slot_v7_a_status <= 0 ||
+             slot_v7_b.generation > slot_v7_a.generation) ? 1U : 0U;
+        const wayland_desktop_settings_config_v7_t *selected =
+            active_slot ? &slot_v7_b : &slot_v7_a;
+        state->keyboard_layout = selected->layout;
+        state->keyboard_repeat_rate_hz = selected->rate_hz;
+        state->keyboard_repeat_delay_ms = selected->delay_ms;
+        state->pointer_speed_percent = selected->pointer_speed_percent;
+        state->cursor_size_percent = selected->cursor_size_percent;
+        state->show_dock = (int)selected->dock_visible;
+        state->desktop_settings_generation = selected->generation;
+        state->desktop_settings_active_slot = active_slot;
+        desktop_settings_apply_permissions(
+            state, selected->permissions, selected->permission_count);
+        return 7;
+    }
     wayland_desktop_settings_config_v6_t slot_v6_a = {0};
     wayland_desktop_settings_config_v6_t slot_v6_b = {0};
     int slot_v6_a_status = desktop_settings_v6_slot_read(
@@ -11853,7 +11974,8 @@ static int desktop_settings_config_load(compositor_state_t *state) {
         state->cursor_size_percent = selected->cursor_size_percent;
         state->desktop_settings_generation = selected->generation;
         state->desktop_settings_active_slot = active_slot;
-        desktop_settings_v6_apply_permissions(state, selected);
+        desktop_settings_apply_permissions(
+            state, selected->permissions, selected->permission_count);
         return 6;
     }
     wayland_desktop_settings_config_v5_t slot_v5_a = {0};
@@ -12017,15 +12139,16 @@ static int desktop_settings_store(compositor_state_t *state,
     uint32_t target_slot = state->desktop_settings_active_slot ^ 1U;
     uint64_t generation = state->desktop_settings_generation + 1U;
     if (OS_BUILTIN_APP_COUNT > WL_DEMO_MAX_SAVED_APP_PERMISSIONS) return -1;
-    wayland_desktop_settings_config_v6_t config = {
+    wayland_desktop_settings_config_v7_t config = {
         .magic = WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC,
-        .version = 6U,
+        .version = 7U,
         .generation = generation,
         .layout = layout,
         .rate_hz = rate_hz,
         .delay_ms = delay_ms,
         .pointer_speed_percent = pointer_speed_percent,
         .cursor_size_percent = cursor_size_percent,
+        .dock_visible = state->show_dock ? 1U : 0U,
     };
     for (uint32_t app_index = 0; app_index < OS_BUILTIN_APP_COUNT;
          ++app_index) {
@@ -12037,17 +12160,17 @@ static int desktop_settings_store(compositor_state_t *state,
             (granted & ~declared) != 0 || !app->entry_id ||
             config.permission_count >= WL_DEMO_MAX_SAVED_APP_PERMISSIONS)
             return -1;
-        wayland_desktop_app_permission_record_v6_t *record =
+        wayland_desktop_app_permission_record_t *record =
             &config.permissions[config.permission_count++];
         record->entry_id = app->entry_id;
         record->granted_mask = granted;
     }
-    config.checksum = desktop_settings_v6_checksum(&config);
+    config.checksum = desktop_settings_v7_checksum(&config);
     const char *path = desktop_settings_storage_path(target_slot
-        ? WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_PATH
-        : WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_PATH,
-        target_slot ? WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_FALLBACK_PATH
-                    : WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_A_FALLBACK_PATH);
+        ? WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_B_PATH
+        : WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_A_PATH,
+        target_slot ? WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_B_FALLBACK_PATH
+                    : WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_A_FALLBACK_PATH);
     int fd = open(path,
                   O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
     if (fd < 0) return -1;
@@ -12077,7 +12200,7 @@ static int keyboard_repeat_apply(compositor_state_t *state, uint32_t rate_hz,
         delay_ms < OS_DESKTOP_KEYBOARD_REPEAT_MIN_DELAY_MS ||
         delay_ms > OS_DESKTOP_KEYBOARD_REPEAT_MAX_DELAY_MS)
         return -1;
-    int persistence_status = state->show_dock
+    int persistence_status = state->desktop_settings_persistence_enabled
         ? desktop_settings_store(state, state->keyboard_layout, rate_hz,
                                   delay_ms, state->pointer_speed_percent,
                                   state->cursor_size_percent) : 0;
@@ -12109,7 +12232,7 @@ static int pointer_speed_apply(compositor_state_t *state,
     if (!state || speed_percent < OS_DESKTOP_POINTER_SPEED_MIN_PERCENT ||
         speed_percent > OS_DESKTOP_POINTER_SPEED_MAX_PERCENT)
         return -1;
-    int persistence_status = state->show_dock
+    int persistence_status = state->desktop_settings_persistence_enabled
         ? desktop_settings_store(state, state->keyboard_layout,
                                   state->keyboard_repeat_rate_hz,
                                   state->keyboard_repeat_delay_ms,
@@ -12130,7 +12253,7 @@ static int cursor_size_apply(compositor_state_t *state,
     if (!state || size_percent < OS_DESKTOP_CURSOR_SIZE_MIN_PERCENT ||
         size_percent > OS_DESKTOP_CURSOR_SIZE_MAX_PERCENT)
         return -1;
-    int persistence_status = state->show_dock
+    int persistence_status = state->desktop_settings_persistence_enabled
         ? desktop_settings_store(state, state->keyboard_layout,
                                   state->keyboard_repeat_rate_hz,
                                   state->keyboard_repeat_delay_ms,
@@ -13601,14 +13724,15 @@ static void keyboard_deliver(compositor_state_t *state,
             }
             return;
         }
-        if (state->show_dock && (code == 125U || code == 126U)) {
+        if (state->desktop_settings_persistence_enabled &&
+            (code == 125U || code == 126U)) {
             if (event->value)
                 state->wm_meta_down = code;
             else if (state->wm_meta_down == code)
                 state->wm_meta_down = 0;
             return;
         }
-        if (state->show_dock && code == 57U &&
+        if (state->desktop_settings_persistence_enabled && code == 57U &&
             dock_launcher_modifier_down(state)) {
             if (event->value) {
                 if (!state->wm_suppress_space_release) {
@@ -13624,7 +13748,7 @@ static void keyboard_deliver(compositor_state_t *state,
             }
             return;
         }
-        if (state->show_dock && code == 57U &&
+        if (state->desktop_settings_persistence_enabled && code == 57U &&
             state->wm_suppress_space_release) {
             if (!event->value) state->wm_suppress_space_release = 0;
             return;
@@ -16090,6 +16214,74 @@ static void desktop_session_poll(compositor_state_t *state) {
                     render_scene(state);
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = state->wallpaper_id;
+                }
+            } else if (operation ==
+                       OS_DESKTOP_OP_GET_DOCK_VISIBILITY) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->show_dock ? 1U : 0U;
+                }
+            } else if (operation ==
+                       OS_DESKTOP_OP_SET_DOCK_VISIBILITY) {
+                if (request.data[1] > 1U || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (!state->desktop_settings_persistence_enabled) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    int previous = state->show_dock;
+                    int requested = request.data[1] != 0;
+                    if (requested != previous) {
+                        state->show_dock = requested;
+                        if (desktop_settings_store(
+                                state, state->keyboard_layout,
+                                state->keyboard_repeat_rate_hz,
+                                state->keyboard_repeat_delay_ms,
+                                state->pointer_speed_percent,
+                                state->cursor_size_percent) != 0) {
+                            state->show_dock = previous;
+                            reply.data[0] =
+                                OS_DESKTOP_STATUS_UNAVAILABLE;
+                        } else {
+                            if (!requested) {
+                                state->dock_launcher_open = 0;
+                                state->dock_launcher_hover_row = -1;
+                            }
+                            for (uint32_t i = 0;
+                                 i < state->surface_count; ++i) {
+                                surface_state_t *surface =
+                                    state->surfaces[i];
+                                if (!surface ||
+                                    !surface->xdg_toplevel_resource)
+                                    continue;
+                                if (surface->maximized &&
+                                    !surface->fullscreen)
+                                    xdg_toplevel_send_state_configure(surface);
+                                else
+                                    xdg_toplevel_send_preconfigure_events(
+                                        surface);
+                            }
+                            render_scene(state);
+                            printf("Settings: Dock visibility %s\n",
+                                   requested ? "enabled" : "hidden");
+                            fflush(stdout);
+                        }
+                    }
+                    if (state->show_dock == requested) {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = requested ? 1U : 0U;
+                    }
                 }
             } else if (operation == OS_DESKTOP_OP_GET_WORKSPACE_STATE &&
                 request.data[1] == 0 && request.data[2] == 0) {
@@ -27364,10 +27556,11 @@ int main(int argc, char **argv) {
         OS_DESKTOP_CURSOR_SIZE_DEFAULT_PERCENT;
     g_compositor.pointer_settings_smoke_enabled = pointer_settings_smoke;
     g_compositor.show_dock = standalone;
+    g_compositor.desktop_settings_persistence_enabled = standalone;
     if (standalone) {
         int config_status = desktop_settings_config_load(&g_compositor);
         if (config_status > 0) {
-            printf("Wayland desktop settings restored from /ext (format %d)\n",
+            printf("Wayland desktop settings restored (format %d)\n",
                    config_status);
         } else if (config_status < 0) {
             printf("Wayland desktop settings invalid; using defaults\n");
