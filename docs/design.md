@@ -825,3 +825,5 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 2026-12-04 系统应用与调度器基础：新增只读 File Manager catalog app，使用独立 `FILE_BROWSE` 策略，在 `/lib` 动态运行库访问之外增加 `/ext` 只读数据路径根，且额外根不能用于 `execve`；界面支持分页浏览最多 256 项/目录，并预览普通文件前 2 KiB。应用与 compositor/client 已通过 x86-64、AArch64 Wayland 构建；尚无 QEMU 运行验收。调度器线程表改为从 64 项按需扩容，硬上限 1024 项；用户线程上限为 1016，VMM guarded kernel-stack 槽同步扩展。调度器、App Manager、VMM 与 SMP 相关内核对象在 x86-64/AArch64 编译通过，未运行测试或整机启动验收。完整系统程序状态见 [`system-apps.md`](system-apps.md)。
 
 2026-12-04 File Manager 数据卷访问：Linux 进程路径授权新增两个有界只读数据根；仅目录中的 `FILE_BROWSE` 系统应用可同时浏览 `/ext` 与 `/data`，读权限继续只限文件读取，`execve` 仍只使用主 `/lib` 根。`execve` 创建新 Linux 进程状态时会保留这些受限根。File Manager 在 `/data/system` 可用时默认打开 `/data`，并提供 `VOL` 控件切换 `/ext` 与 `/data`；无数据卷时继续打开 `/ext`。x86-64/AArch64 的 App Manager、调度器、Linux syscall 内核目标及 Wayland 系统应用均编译通过；尚无 QEMU 运行验收。
+
+2026-12-04 Settings 存储页面：Desktop Session 增加只读 `GET_STORAGE_STATE` 操作，服务端只允许受信任的 Settings 查询 `/data` 持久卷与 `/ext` RAM 卷总量/可用量；只有 `/data` 的文件系统标识与根卷不同且容量字段有效时才报告为已挂载。Settings 不获得额外 VFS 路径权限，页面可手动刷新并区分未挂载的数据卷。x86-64 与 AArch64 的 Wayland compositor、Settings 客户端及输入法目标构建通过；未做 QEMU 运行验收。

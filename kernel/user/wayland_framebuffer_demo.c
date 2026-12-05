@@ -19,6 +19,7 @@
 #include <sys/signalfd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/types.h>
 #include <sys/un.h>
 #include <time.h>
@@ -3330,6 +3331,35 @@ static int desktop_requester_is_settings(compositor_state_t *state,
                                          uint64_t process_group_id) {
     return desktop_requester_is_app(state, process_group_id,
                                     OS_APP_ENTRY_SETTINGS);
+}
+
+static int desktop_storage_capacity(const char *path, uint64_t *total_bytes,
+                                    uint64_t *available_bytes) {
+    if (!path || !total_bytes || !available_bytes) return -1;
+    struct statvfs volume;
+    if (statvfs(path, &volume) != 0) return -1;
+    uint64_t unit = volume.f_frsize ? volume.f_frsize : volume.f_bsize;
+    if (!unit || !volume.f_blocks || volume.f_bavail > volume.f_blocks ||
+        volume.f_blocks > UINT64_MAX / unit)
+        return -1;
+    uint64_t total = (uint64_t)volume.f_blocks * unit;
+    uint64_t available = (uint64_t)volume.f_bavail * unit;
+    if (available > total) return -1;
+    *total_bytes = total;
+    *available_bytes = available;
+    return 0;
+}
+
+static int desktop_data_volume_capacity(uint64_t *total_bytes,
+                                       uint64_t *available_bytes) {
+    if (!total_bytes || !available_bytes) return -1;
+    struct statvfs data_volume;
+    struct statvfs root_volume;
+    if (statvfs("/data", &data_volume) != 0 ||
+        statvfs("/", &root_volume) != 0 ||
+        data_volume.f_fsid == root_volume.f_fsid)
+        return -1;
+    return desktop_storage_capacity("/data", total_bytes, available_bytes);
 }
 
 static int desktop_terminate_app_instances(compositor_state_t *state,
@@ -15824,6 +15854,31 @@ static void desktop_session_poll(compositor_state_t *state) {
                                 fflush(stdout);
                             }
                         }
+                    }
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_STORAGE_STATE) {
+                if (request.data[1] > OS_DESKTOP_STORAGE_VOLUME_DATA ||
+                    request.data[2] != 0 || request.cap_handle >= 0 ||
+                    request.cap_rights != 0 || request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    uint64_t total_bytes = 0;
+                    uint64_t available_bytes = 0;
+                    int capacity_rc =
+                        request.data[1] == OS_DESKTOP_STORAGE_VOLUME_DATA
+                            ? desktop_data_volume_capacity(
+                                  &total_bytes, &available_bytes)
+                            : desktop_storage_capacity(
+                                  "/ext", &total_bytes, &available_bytes);
+                    if (capacity_rc != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = total_bytes;
+                        reply.data[2] = available_bytes;
                     }
                 }
             } else if (operation == OS_DESKTOP_OP_GET_WORKSPACE_STATE &&

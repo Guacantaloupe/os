@@ -7,7 +7,7 @@ has its own complete user-facing workflow.
 | Program | Current state | Remaining work |
 | --- | --- | --- |
 | File Manager | Read-only browser for volatile `/ext` and persistent `/data` when its system directory is available; starts at `/data` when mounted and has a volume switch. It enters directories, pages through up to 256 entries, and previews up to 2 KiB of a regular file. Extra roots cannot be used by `execve`. Build evidence only; no runtime acceptance yet. | Handling directories with more than 256 entries, file operations, and opening files through the generic handler broker. |
-| System Settings | Partial Settings mode in the shared Wayland system-app ELF; controls selected keyboard, pointer, desktop, app-permission, and driver settings. | Broader settings coverage, account/security settings, and full runtime acceptance. |
+| System Settings | Partial Settings mode in the shared Wayland system-app ELF; controls selected keyboard, pointer, desktop, app-permission, and driver settings, and reads persistent `/data` plus volatile `/ext` capacity through Desktop Session. | Broader settings coverage, account/security settings, storage usage/cleanup, and full runtime acceptance. |
 | Desktop Manager / Window Manager | Partial compositor and Desktop Session service; manages windows and workspaces. | More complete session lifecycle and configuration UI. |
 | Taskbar / Dock | Partial compositor-owned dock, app menu, and window controls. | Polished interaction and accessibility coverage. |
 | Task Manager | Window menu can force-quit app groups; Settings shows the last app result. | Process/resource table, CPU and memory reporting, suspend/resume, and priority controls. |

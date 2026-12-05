@@ -37,6 +37,12 @@ enum {
     OS_DESKTOP_OP_GET_APP_PERMISSION = 18,
     OS_DESKTOP_OP_SET_APP_PERMISSION = 19,
     OS_DESKTOP_OP_OPEN_SAMPLE_TEXT = 20,
+    OS_DESKTOP_OP_GET_STORAGE_STATE = 21,
+};
+
+enum {
+    OS_DESKTOP_STORAGE_VOLUME_EXT = 0,
+    OS_DESKTOP_STORAGE_VOLUME_DATA = 1,
 };
 
 /* GET_LAST_APP_STATUS takes data[1]=data[2]=0. On success, data[1] packs the
@@ -234,6 +240,8 @@ enum {
  *   OPEN_SAMPLE_TEXT: data[1]=data[2]=0. Available to the trusted Welcome
  *                     system app; asks the OS to resolve and open its built-in
  *                     text/plain sample using a declared handler.
+ *   GET_STORAGE_STATE: data[1] = OS_DESKTOP_STORAGE_VOLUME_*, data[2] = 0.
+ *                      Available to the trusted Settings app only.
  *   cap_handle is absent unless a future operation explicitly defines a
  *   capability-bearing payload.
  *
@@ -258,6 +266,9 @@ enum {
  *                                 and bounded printer.submit.
  *   SET_APP_PERMISSION: data[1] = new granted user-managed permission mask
  *   OPEN_SAMPLE_TEXT: data[1]=launched App Manager instance ID
+ *   GET_STORAGE_STATE: data[1] = total bytes, data[2] = available bytes;
+ *                      UNAVAILABLE means the volume is not mounted or cannot
+ *                      report valid capacity.
  *
  * Catalog snapshots use os_desktop_snapshot_header_v2_t. App record indices
  * refer to the app table; first_action and first_data_type index the matching

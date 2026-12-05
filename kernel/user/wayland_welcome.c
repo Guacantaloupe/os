@@ -50,6 +50,12 @@ typedef struct {
     uint8_t type;
 } welcome_file_entry_t;
 
+typedef struct {
+    uint64_t total_bytes;
+    uint64_t available_bytes;
+    int available;
+} welcome_storage_volume_t;
+
 #define OS_APP_CATALOG_ENTRY(id_value, app_id_value, display_name_value, \
                              module_tag_value, image_path_value, \
                              execfn_value, \
@@ -166,6 +172,7 @@ struct welcome_app {
     uint32_t cursor_size_percent;
     uint32_t active_workspace;
     uint32_t selected_app_index;
+    welcome_storage_volume_t storage_volumes[2];
     int desktop_endpoint_handle;
     int driver_control_endpoint_handle;
     uint64_t settings_catalog_generation;
@@ -1869,6 +1876,54 @@ static int welcome_cursor_size_advance(welcome_app_t *app) {
         app, OS_DESKTOP_OP_SET_CURSOR_SIZE, levels[next]);
 }
 
+static int welcome_settings_storage_query(welcome_app_t *app,
+                                         uint32_t volume_id) {
+    if (!app || !app->settings_mode ||
+        app->desktop_endpoint_handle < 0 ||
+        volume_id > OS_DESKTOP_STORAGE_VOLUME_DATA)
+        return -1;
+    welcome_storage_volume_t *volume = &app->storage_volumes[volume_id];
+    memset(volume, 0, sizeof(*volume));
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_GET_STORAGE_STATE;
+    request.data[1] = volume_id;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "STORAGE QUERY FAILED");
+        return -1;
+    }
+    if (request.data[0] == OS_DESKTOP_STATUS_UNAVAILABLE &&
+        request.data[1] == 0 && request.data[2] == 0)
+        return 0;
+    if (request.data[0] != OS_DESKTOP_STATUS_OK ||
+        !request.data[1] || request.data[2] > request.data[1]) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "STORAGE REPLY INVALID");
+        return -1;
+    }
+    volume->total_bytes = request.data[1];
+    volume->available_bytes = request.data[2];
+    volume->available = 1;
+    return 0;
+}
+
+static int welcome_settings_storage_refresh(welcome_app_t *app) {
+    if (welcome_settings_storage_query(
+            app, OS_DESKTOP_STORAGE_VOLUME_DATA) != 0 ||
+        welcome_settings_storage_query(
+            app, OS_DESKTOP_STORAGE_VOLUME_EXT) != 0)
+        return -1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "STORAGE STATE UPDATED");
+    return 0;
+}
+
 static void welcome_settings_page_refresh(welcome_app_t *app) {
     if (!app || !app->settings_mode) return;
     if (app->settings_page == 0U) {
@@ -1876,7 +1931,7 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
     } else if (app->settings_page == 1U) {
         (void)welcome_settings_catalog_refresh(app);
         (void)welcome_settings_last_app_refresh(app);
-    } else {
+    } else if (app->settings_page == 2U) {
         (void)welcome_session_refresh(app, 0);
         (void)welcome_workspace_request(
             app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
@@ -1889,6 +1944,8 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
             app, OS_DESKTOP_OP_GET_POINTER_SPEED, 0);
         (void)welcome_cursor_size_request(
             app, OS_DESKTOP_OP_GET_CURSOR_SIZE, 0);
+    } else if (app->settings_page == 3U) {
+        (void)welcome_settings_storage_refresh(app);
     }
 }
 
@@ -2185,17 +2242,21 @@ static void welcome_paint(welcome_app_t *app) {
             uint32_t color = design_y < 38U
                 ? 0xff24364aU : 0xff18212dU;
             if (app->settings_mode) {
-                if (design_x >= 24U && design_x < 112U &&
+                if (design_x >= 24U && design_x < 92U &&
                     design_y >= 30U && design_y < 45U)
                     color = app->settings_page == 0
                         ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 112U && design_x < 204U &&
+                else if (design_x >= 92U && design_x < 160U &&
                          design_y >= 30U && design_y < 45U)
                     color = app->settings_page == 1
                         ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 204U && design_x < 296U &&
+                else if (design_x >= 160U && design_x < 228U &&
                          design_y >= 30U && design_y < 45U)
                     color = app->settings_page == 2
+                        ? 0xff31513fU : 0xff283849U;
+                else if (design_x >= 228U && design_x < 296U &&
+                         design_y >= 30U && design_y < 45U)
+                    color = app->settings_page == 3
                         ? 0xff31513fU : 0xff283849U;
                 else if (app->settings_page == 0 &&
                          design_x >= 24U && design_x < 112U &&
@@ -2269,6 +2330,10 @@ static void welcome_paint(welcome_app_t *app) {
                          design_x >= 162U && design_x < 296U &&
                          design_y >= 166U && design_y < 180U)
                     color = 0xff2869a8U;
+                else if (app->settings_page == 3 &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 120U && design_y < 144U)
+                    color = 0xff2869a8U;
             } else if (app->text_viewer_mode || app->clock_mode) {
                 /* A document window has no shell controls behind its text. */
             } else {
@@ -2294,11 +2359,13 @@ static void welcome_paint(welcome_app_t *app) {
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), 0xffe7f0f8U);
-        welcome_draw_text(app, "DRIVERS", welcome_scale_x(app, 47U),
+        welcome_draw_text(app, "DRVR", welcome_scale_x(app, 44U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "APPS", welcome_scale_x(app, 146U),
+        welcome_draw_text(app, "APPS", welcome_scale_x(app, 112U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "DESKTOP", welcome_scale_x(app, 221U),
+        welcome_draw_text(app, "DESK", welcome_scale_x(app, 180U),
+                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+        welcome_draw_text(app, "DATA", welcome_scale_x(app, 248U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
         if (app->settings_page == 1) {
             char value[40];
@@ -2469,6 +2536,47 @@ static void welcome_paint(welcome_app_t *app) {
                      app->cursor_size_percent);
             welcome_draw_text(app, value, welcome_scale_x(app, 165U),
                               welcome_scale_y(app, 168U), 0xffe7f0f8U);
+        } else if (app->settings_page == 3) {
+            const welcome_storage_volume_t *data =
+                &app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_DATA];
+            const welcome_storage_volume_t *ext =
+                &app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_EXT];
+            char value[64];
+            welcome_draw_text(app, "DATA (PERSISTENT)",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 54U), 0xfff4f8fcU);
+            if (data->available) {
+                snprintf(value, sizeof(value), "FREE %llu MB / %llu MB TOTAL",
+                         (unsigned long long)(data->available_bytes >> 20),
+                         (unsigned long long)(data->total_bytes >> 20));
+                welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 68U), 0xffb8caddU);
+            } else {
+                welcome_draw_text(app, "VOLUME NOT MOUNTED",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 68U), 0xffffd28aU);
+            }
+            welcome_draw_text(app, "EXT (VOLATILE RAM)",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 87U), 0xfff4f8fcU);
+            if (ext->available) {
+                snprintf(value, sizeof(value), "FREE %llu MB / %llu MB TOTAL",
+                         (unsigned long long)(ext->available_bytes >> 20),
+                         (unsigned long long)(ext->total_bytes >> 20));
+                welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 101U), 0xffb8caddU);
+            } else {
+                welcome_draw_text(app, "CAPACITY UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 101U), 0xffffd28aU);
+            }
+            welcome_draw_text(app, "REFRESH STORAGE",
+                              welcome_scale_x(app, 102U),
+                              welcome_scale_y(app, 129U), 0xffe7f0f8U);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "STORAGE STATUS",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 146U),
+                0xffd2e3f2U);
         } else if (app->driver_count) {
             char value[40];
             snprintf(value, sizeof(value), "DRIVER %u OF %u",
@@ -2981,8 +3089,9 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         fflush(stdout);
         if (design_y >= 30 && design_y < 45 &&
             design_x >= 24 && design_x < 296) {
-            app->settings_page = design_x < 112 ? 0U
-                : design_x < 204 ? 1U : 2U;
+            app->settings_page = design_x < 92 ? 0U
+                : design_x < 160 ? 1U
+                : design_x < 228 ? 2U : 3U;
             welcome_settings_page_refresh(app);
         } else if (app->settings_page == 0 &&
                    design_y >= 96 && design_y < 132 &&
@@ -3106,6 +3215,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                 (void)welcome_pointer_speed_advance(app);
             else if (design_x >= 162)
                 (void)welcome_cursor_size_advance(app);
+        } else if (app->settings_page == 3 &&
+                   design_y >= 120 && design_y < 144 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_settings_storage_refresh(app);
         }
         welcome_present(app);
         return;
@@ -3284,11 +3397,11 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
     if (!app || !app->settings_mode) return 0;
     if (key == 15U) {
         app->settings_page = (app->settings_page +
-            (app->shift_down ? 2U : 1U)) % 3U;
+            (app->shift_down ? 3U : 1U)) % 4U;
         welcome_settings_page_refresh(app);
         snprintf(app->desktop_status, sizeof(app->desktop_status),
-                 "PAGE %u OF 3", app->settings_page + 1U);
-        printf("Settings keyboard: page %u of 3\n",
+                 "PAGE %u OF 4", app->settings_page + 1U);
+        printf("Settings keyboard: page %u of 4\n",
                app->settings_page + 1U);
         return 1;
     }
