@@ -18,7 +18,10 @@
 #include "../include/abi/linux_ipc.h"
 #include "../include/abi/usb_printer.h"
 
-#define APP_MANAGER_INSTANCE_LIMIT 64U
+/* One live manager record per possible user thread group. The scheduler is
+ * still the final authority and may reject launches sooner when other user
+ * threads consume its bounded table. */
+#define APP_MANAGER_INSTANCE_LIMIT THREAD_USER_TABLE_LIMIT
 #define APP_MANAGER_COMPLETED_LIMIT 64U
 #define APP_MANAGER_INTERNAL_GROUP_EXIT_LABEL 0x4F53415050455831ULL
 

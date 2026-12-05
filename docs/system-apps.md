@@ -32,8 +32,11 @@ root authorizes `execve`; executable images still need the primary `/lib` root.
 
 The scheduler's thread table grows from 64 entries on demand up to 1024 total
 threads. User threads remain capped at 1016 to reserve capacity for kernel
-threads, subject to memory and guarded-stack allocation. This is a bounded
-kernel resource limit, not a promise that a machine can run that many threads.
+threads, subject to memory and guarded-stack allocation. The App Manager live
+instance table now uses the same 1016-entry ceiling instead of imposing a
+separate 64-instance limit; completed exit-status history remains a bounded
+64-entry ring. These are bounded kernel resource limits, not promises that a
+machine can run that many threads or applications.
 
 The complete Settings category requirements and their implementation status
 are tracked in [system-settings.md](system-settings.md).
