@@ -336,15 +336,22 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                 resource->arg2)
                 return -1;
             if (resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE) {
+                const uint64_t lifecycle_flags =
+                    DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
+                    DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
                 if (resource->arg0 >= DRIVER_MANIFEST_RESOURCE_MAX ||
                     (resource->arg1 &
-                     ~(DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
-                       DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY)) ||
-                    (resource->arg1 &&
+                     ~(lifecycle_flags |
+                       DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT)) ||
+                    ((resource->arg1 & lifecycle_flags) &&
                      (resource->arg0 !=
                           DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
                       (resource->rights & (CAP_READ | CAP_WRITE)) !=
                           (CAP_READ | CAP_WRITE))))
+                    return -1;
+                if ((resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) &&
+                    (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                        (CAP_READ | CAP_WRITE))
                     return -1;
                 for (uint32_t j = 0; j < i; ++j)
                     if (manifest->resources[j].type ==
@@ -1136,6 +1143,70 @@ int driver_manager_install_manifest_endpoint(
     int handle = target->state == THREAD_DEAD ? -1 :
         cap_install(target, OBJ_ENDPOINT,
                     state->private_endpoints[endpoint_slot], rights);
+    sched_unlock();
+    return handle;
+}
+
+int driver_manager_find_service_endpoint(uint64_t service_flag,
+                                         uint64_t *manifest_id_out,
+                                         uint64_t *endpoint_slot_out) {
+    if (!manager_initialized ||
+        service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT ||
+        !manifest_id_out || !endpoint_slot_out)
+        return -1;
+    uint32_t matches = 0;
+    uint64_t manifest_id = 0;
+    uint64_t endpoint_slot = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const driver_manifest_t *manifest = manifest_states[i].manifest;
+        if (!manifest) continue;
+        for (uint32_t r = 0; r < manifest->resource_count; ++r) {
+            const manifest_resource_t *resource = &manifest->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & service_flag) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            manifest_id = manifest->id;
+            endpoint_slot = resource->arg0;
+            if (++matches > 1U) return -1;
+        }
+    }
+    if (matches != 1U) return -1;
+    *manifest_id_out = manifest_id;
+    *endpoint_slot_out = endpoint_slot;
+    return 0;
+}
+
+int driver_manager_install_service_endpoint(
+    struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
+    uint64_t service_flag, uint8_t rights) {
+    if (!manager_initialized || !target || !target->user_rip ||
+        !target->linux_process || endpoint_slot >= DRIVER_MANIFEST_RESOURCE_MAX ||
+        service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT ||
+        !rights || (rights & (uint8_t)~(CAP_READ | CAP_WRITE)))
+        return -1;
+    manifest_state_t *state = manifest_find(manifest_id);
+    if (!state) return -1;
+    int handle = -1;
+    sched_lock();
+    if (state->started && !state->launching && !state->stopping &&
+        state->private_endpoints[endpoint_slot] &&
+        target->state != THREAD_DEAD) {
+        for (uint32_t i = 0; i < state->manifest->resource_count; ++i) {
+            const manifest_resource_t *resource =
+                &state->manifest->resources[i];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                resource->arg0 != endpoint_slot ||
+                !(resource->arg1 & service_flag) ||
+                (resource->rights & rights) != rights)
+                continue;
+            handle = cap_install(target, OBJ_ENDPOINT,
+                                 state->private_endpoints[endpoint_slot],
+                                 rights);
+            break;
+        }
+    }
     sched_unlock();
     return handle;
 }

@@ -13,9 +13,10 @@
 #define DRIVER_MANIFEST_RESOURCE_MAX 32
 /* Reserved private endpoint slot used by managed driver request services. */
 #define DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID 1ULL
-/* endpoint_private.arg1 opt-ins for kernel-owned runner events. */
+/* endpoint_private.arg1 opt-ins for managed lifecycle actions and services. */
 #define DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP 1ULL
 #define DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY 2ULL
+#define DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT 4ULL
 #define DRIVER_PCI_MATCH_ANY_ID 0xFFFFULL
 #define DRIVER_PCI_MATCH_ANY_CLASS 0xFFFFFFFFULL
 

@@ -42,7 +42,9 @@ also reports Intel UHD Graphics (PCI `8086:A7A8`); no AMD GPU was enumerated.
 ## Use in this OS
 
 The OS records PCI display devices and has an optional x86-64 VirtIO-GPU 2D
-frame-presentation path. It does not import or execute the Linux kernel modules
+frame-presentation path. The x86-64 compositor discovers the unique GPU-output
+provider through a manifest role flag rather than a hard-coded VirtIO driver
+ID or module name. It does not import or execute the Linux kernel modules
 listed above. Native Intel, AMD, and NVIDIA support still needs device-specific
 initialization, firmware handling, GPU memory management, command submission,
 and a userspace ABI. Future native drivers should use the OS's isolated Ring 3

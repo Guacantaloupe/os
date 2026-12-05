@@ -10,7 +10,6 @@ struct os_driver_manager_entry_info;
 #define DRIVER_MANIFEST_UART 1ULL
 #define DRIVER_MANIFEST_AHCI_BLOCK 2ULL
 #define DRIVER_MANIFEST_NVME_TEST 3ULL
-#define DRIVER_MANIFEST_VIRTIO_GPU 12ULL
 
 /* Install the restricted manager capability and register validated manifests. */
 int driver_manager_install(struct thread *supervisor,
@@ -33,6 +32,16 @@ int driver_manager_start_manifest(uint64_t manifest_id);
 int driver_manager_install_manifest_endpoint(
     struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
     uint8_t rights);
+/* Find the unique registered manifest endpoint advertising a kernel-known
+ * service role. Returns -1 when absent or ambiguous. */
+int driver_manager_find_service_endpoint(uint64_t service_flag,
+                                         uint64_t *manifest_id_out,
+                                         uint64_t *endpoint_slot_out);
+/* Install an endpoint only when its manifest still owns the selected role
+ * and is running and not stopping. */
+int driver_manager_install_service_endpoint(
+    struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
+    uint64_t service_flag, uint8_t rights);
 /* Start a stopped or not-yet-running manifest through the manager capability.
  * A stopped driver must be fully quiesced before its endpoint is reopened. */
 int driver_manager_start_authorized(struct thread *caller, int manager_handle,

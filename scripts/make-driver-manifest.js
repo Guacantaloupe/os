@@ -27,6 +27,7 @@ const UINT32_MAX = 0xffffffff;
 const MAX_MEM_BROKER_PAGES = 32768;
 const DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP = 1;
 const DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY = 2;
+const DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT = 4;
 
 function fail(message) {
   throw new Error(message);
@@ -150,13 +151,18 @@ function validateResourceShape(resource, index, resources, rights,
 
   switch (resource.type) {
     case "endpoint_private":
+      const lifecycleFlags = DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
+        DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
       if (arg0 >= 32 ||
-          (arg1 & ~(DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
-                    DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY)) ||
+          (arg1 & ~(lifecycleFlags | DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT)) ||
           arg2 || parent ||
-          (arg1 && (arg0 !== 1 ||
-                    (rights & (RIGHTS.read | RIGHTS.write)) !==
-                      (RIGHTS.read | RIGHTS.write)))) {
+          ((arg1 & lifecycleFlags) &&
+           (arg0 !== 1 ||
+            (rights & (RIGHTS.read | RIGHTS.write)) !==
+              (RIGHTS.read | RIGHTS.write))) ||
+          ((arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) &&
+           (rights & (RIGHTS.read | RIGHTS.write)) !==
+             (RIGHTS.read | RIGHTS.write))) {
         fail(`resource ${index} private endpoint has an invalid id, stop flag, or field`);
       }
       break;

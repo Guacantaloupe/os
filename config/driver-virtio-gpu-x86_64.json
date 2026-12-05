@@ -28,7 +28,8 @@
     {
       "type": "endpoint_private",
       "rights": ["read", "write"],
-      "arg0": 0
+      "arg0": 0,
+      "arg1": 4
     }
   ]
 }

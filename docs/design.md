@@ -846,7 +846,7 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 
 2026-12-04 Dock 设置：Settings 的 TASKBAR 类别现在提供受信任的显示/隐藏控制。Desktop Session 校验 Settings 身份后更新 Dock、刷新最大化窗口工作区尺寸，并把状态写入桌面设置双槽 journal。设置记录升至 v7，保留读取 v6 及更早格式；写入报告失败时会回滚当前会话中的 Dock 状态。隐藏 Dock 后 Meta+Space 仍可打开应用菜单。x86-64 与 AArch64 Wayland compositor、Settings 和输入法目标构建通过；尚未做运行验收。Dock 位置、自动隐藏与固定应用仍未实现。
 
-2026-12-05 VirtIO-GPU 2D 路径增量：x86-64 Wayland session 可选启动 Ring 3 VirtIO-GPU 服务，通过限权私有 endpoint 向 compositor 提供查询和帧呈现 RPC；超时 IPC 会撤销服务侧派生能力，映射/呈现失败会撤销 compositor 帧缓冲能力。`scripts/run-wayland-qemu.ps1 -VirtioGpu` 可选择加入该服务与 `virtio-gpu-pci`。x86-64 全量镜像构建、AArch64 compositor 目标构建通过；尚未做 QEMU guest 验收。此路径只提交 CPU 绘制的 2D 帧，不提供 Intel/NVIDIA 原生驱动或 3D 加速。
+2026-12-05 VirtIO-GPU 2D 路径增量：x86-64 Wayland session 可选启动 Ring 3 VirtIO-GPU 服务，通过限权私有 endpoint 向 compositor 提供查询和帧呈现 RPC；超时 IPC 会撤销服务侧派生能力，映射/呈现失败会撤销 compositor 帧缓冲能力。GPU 服务通过 manifest 的 `GPU_OUTPUT` 角色发现，不再由内核写死 VirtIO manifest ID 和模块名；该角色当前要求系统中恰有一个 provider，歧义时回退固件 framebuffer。`scripts/run-wayland-qemu.ps1 -VirtioGpu` 可选择加入该服务与 `virtio-gpu-pci`。x86-64 全量镜像构建、AArch64 compositor 目标构建通过；尚未做 QEMU guest 验收。此路径只提交 CPU 绘制的 2D 帧，不提供 Intel/NVIDIA 原生驱动或 3D 加速。
 
 2026-12-05 GPU 上游核对：Intel i915/Xe、ROCm AMDGPU 和 NVIDIA open-gpu-kernel-modules 已列入 [GPU upstream references](gpu-upstream.md)。它们都是 Linux 驱动栈/回移源码，当前 OS 未实现相应 Linux DRM/KMS 与内存 ABI，不能直接作为本机驱动加载。开发主机报告 NVIDIA RTX 4060 Laptop PCI `10DE:28A0` 和 Intel UHD PCI `8086:A7A8`；没有 AMD GPU 被枚举。当前仍无 Intel/AMD/NVIDIA 原生绑定或硬件加速。
 

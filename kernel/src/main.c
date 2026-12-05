@@ -11,6 +11,7 @@
 #include "arch/x86_64/pe.h"
 #include "arch/x86_64/rtc.h"
 #include "drivers/manager.h"
+#include "drivers/manifest.h"
 #include "display/framebuffer.h"
 #include "input/keyboard.h"
 #include "io.h"
@@ -2158,16 +2159,13 @@ void kmain(void) {
             (uintptr_t)wayland_image > UINTPTR_MAX - wayland_image_size ||
             !framebuffer_get_surface())
             kpanic("Wayland framebuffer boot module is invalid");
-        int virtio_gpu_optin = 0;
-        uint64_t virtio_gpu_broker_pages = 0;
+        int gpu_output_optin = 0;
+        uint64_t gpu_output_manifest_id = 0;
+        uint64_t gpu_output_endpoint_slot = 0;
+        uint64_t gpu_output_broker_pages = 0;
         if (wayland_session_mode) {
-            const char *gpu_manifest_image = 0;
-            uint64_t gpu_manifest_size = 0;
             const framebuffer_surface_t *surface = framebuffer_get_surface();
-            if (boot_module_find("manifest:driver:virtio-gpu-2d-x86_64",
-                                 &gpu_manifest_image,
-                                 &gpu_manifest_size) == 0 &&
-                gpu_manifest_image && gpu_manifest_size && surface &&
+            if (surface &&
                 surface->width && surface->height &&
                 surface->width <= UINT32_MAX / 4U &&
                 surface->height <= UINT64_MAX /
@@ -2177,13 +2175,19 @@ void kmain(void) {
                     ? (bytes + 4095U) / 4096U : 0U;
                 if (bytes && bytes <= 16U * 1024U * 1024U &&
                     pages && pages <= 4096U &&
+                    driver_manager_find_service_endpoint(
+                        DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT,
+                        &gpu_output_manifest_id,
+                        &gpu_output_endpoint_slot) == 0 &&
                     driver_manager_start_manifest(
-                        DRIVER_MANIFEST_VIRTIO_GPU) == 0) {
-                    virtio_gpu_optin = 1;
-                    virtio_gpu_broker_pages = pages;
-                    kprintf("virtio-gpu: opt-in driver manifest started; compositor handoff enabled\n");
+                        gpu_output_manifest_id) == 0) {
+                    gpu_output_optin = 1;
+                    gpu_output_broker_pages = pages;
+                    kprintf("gpu-output: discovered and started provider manifest %lu slot %lu; compositor handoff enabled\n",
+                            gpu_output_manifest_id,
+                            gpu_output_endpoint_slot);
                 } else {
-                    kprintf("virtio-gpu: opt-in package unavailable or unsupported; retaining firmware framebuffer\n");
+                    kprintf("gpu-output: no unique compatible provider or unsupported framebuffer size; retaining firmware framebuffer\n");
                 }
             }
         }
@@ -2198,7 +2202,7 @@ void kmain(void) {
             wayland_argv[wayland_argc++] = "--desktop-endpoint=1";
             wayland_argv[wayland_argc++] = "--memobj-broker=0";
             wayland_argv[wayland_argc++] = "--app-launcher-endpoint=2";
-            if (virtio_gpu_optin) {
+            if (gpu_output_optin) {
                 wayland_argv[wayland_argc++] = "--gpu-output-endpoint=3";
                 wayland_argv[wayland_argc++] = "--gpu-output-broker=4";
             }
@@ -2300,14 +2304,16 @@ void kmain(void) {
                 kpanic("failed to provision desktop app manager capability");
             endpoint_release(wayland_app_manager_endpoint);
             wayland_app_manager_endpoint = 0;
-            if (virtio_gpu_optin) {
+            if (gpu_output_optin) {
                 int gpu_endpoint_handle =
-                    driver_manager_install_manifest_endpoint(
-                        wayland_demo, DRIVER_MANIFEST_VIRTIO_GPU, 0,
+                    driver_manager_install_service_endpoint(
+                        wayland_demo, gpu_output_manifest_id,
+                        gpu_output_endpoint_slot,
+                        DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT,
                         CAP_READ | CAP_WRITE);
                 if (gpu_endpoint_handle == 3) {
                     int gpu_broker_handle = memobj_broker_install(
-                        wayland_demo, virtio_gpu_broker_pages);
+                        wayland_demo, gpu_output_broker_pages);
                     if (gpu_broker_handle != 4) {
                         if (gpu_broker_handle >= 0) {
                             sched_lock();
@@ -2315,13 +2321,13 @@ void kmain(void) {
                                              gpu_broker_handle, CAP_WRITE);
                             sched_unlock();
                         }
-                        kprintf("virtio-gpu: compositor frame broker setup failed; retaining firmware framebuffer\n");
+                        kprintf("gpu-output: compositor frame broker setup failed; retaining firmware framebuffer\n");
                     }
                 } else {
                     if (gpu_endpoint_handle >= 0)
                         (void)cap_revoke(wayland_demo, gpu_endpoint_handle,
                                          CAP_READ | CAP_WRITE);
-                    kprintf("virtio-gpu: compositor endpoint setup failed; retaining firmware framebuffer\n");
+                    kprintf("gpu-output: compositor endpoint setup failed; retaining firmware framebuffer\n");
                 }
             }
             endpoint_release(driver_control_endpoint);

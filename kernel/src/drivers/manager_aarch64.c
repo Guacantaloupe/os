@@ -135,6 +135,36 @@ static a64_manifest_state_t *manifest_find(uint64_t id) {
     return 0;
 }
 
+int driver_manager_find_service_endpoint_aarch64(
+    uint64_t service_flag, uint64_t *manifest_id_out,
+    uint64_t *endpoint_slot_out) {
+    if (!manager_prepared ||
+        service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT ||
+        !manifest_id_out || !endpoint_slot_out)
+        return -1;
+    uint32_t matches = 0;
+    uint64_t manifest_id = 0;
+    uint64_t endpoint_slot = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const a64_manifest_state_t *state = &manifests[i];
+        for (uint32_t r = 0; r < state->wire.resource_count; ++r) {
+            const driver_manifest_resource_t *resource = &state->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & service_flag) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            manifest_id = state->wire.id;
+            endpoint_slot = resource->arg0;
+            if (++matches > 1U) return -1;
+        }
+    }
+    if (matches != 1U) return -1;
+    *manifest_id_out = manifest_id;
+    *endpoint_slot_out = endpoint_slot;
+    return 0;
+}
+
 static int manifest_owns_rw_endpoint(const a64_manifest_state_t *state,
                                      uint64_t slot) {
     if (!state || slot >= DRIVER_MANIFEST_RESOURCE_MAX) return 0;
@@ -413,16 +443,22 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                     return -1;
             }
         } else if (r->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE) {
+            const uint64_t lifecycle_flags =
+                DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
+                DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
             if (!(r->rights & CAP_READ) ||
-                (r->rights & (CAP_GRANT | CAP_DMA)) || r->reserved ||
+                (r->rights & (CAP_GRANT | CAP_DMA | CAP_INPUT)) || r->reserved ||
                 r->parent_resource ||
                 r->arg0 >= DRIVER_MANIFEST_RESOURCE_MAX ||
-                (r->arg1 & ~(DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
-                             DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY)) ||
-                (r->arg1 &&
+                (r->arg1 & ~(lifecycle_flags |
+                             DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT)) ||
+                ((r->arg1 & lifecycle_flags) &&
                  (r->arg0 != DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
                   (r->rights & (CAP_READ | CAP_WRITE)) !=
                       (CAP_READ | CAP_WRITE))) ||
+                ((r->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) &&
+                 (r->rights & (CAP_READ | CAP_WRITE)) !=
+                     (CAP_READ | CAP_WRITE)) ||
                 r->arg2)
                 return -1;
             for (uint32_t j = 0; j < i; ++j)
@@ -501,6 +537,39 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
     }
     if (irq_resource_count != required_irq_count) return -1;
     return 0;
+}
+
+int driver_manager_install_service_endpoint_aarch64(
+    struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
+    uint64_t service_flag, uint8_t rights) {
+    if (!manager_prepared || !manager_started || !target ||
+        !target->user_rip || endpoint_slot >= DRIVER_MANIFEST_RESOURCE_MAX ||
+        service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT || !rights ||
+        (rights & (uint8_t)~(CAP_READ | CAP_WRITE)))
+        return -1;
+    a64_manifest_state_t *state = manifest_find(manifest_id);
+    if (!state) return -1;
+    int handle = -1;
+    sched_lock();
+    if (manager_started && state->started && !state->launching &&
+        !state->stopping && state->private_endpoints[endpoint_slot] &&
+        target->state != THREAD_DEAD) {
+        for (uint32_t i = 0; i < state->wire.resource_count; ++i) {
+            const driver_manifest_resource_t *resource =
+                &state->resources[i];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                resource->arg0 != endpoint_slot ||
+                !(resource->arg1 & service_flag) ||
+                (resource->rights & rights) != rights)
+                continue;
+            handle = cap_install(target, OBJ_ENDPOINT,
+                                 state->private_endpoints[endpoint_slot],
+                                 rights);
+            break;
+        }
+    }
+    sched_unlock();
+    return handle;
 }
 
 static int aarch64_pci_info_matches_snapshot(

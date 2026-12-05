@@ -31,6 +31,15 @@ void driver_manager_start_aarch64(void);
 int driver_manager_start_manifest_aarch64(struct thread *caller,
                                           int manager_handle,
                                           uint64_t manifest_id);
+/* Find the unique registered manifest endpoint advertising a kernel-known
+ * service role. Returns -1 when absent or ambiguous. */
+int driver_manager_find_service_endpoint_aarch64(
+    uint64_t service_flag, uint64_t *manifest_id_out,
+    uint64_t *endpoint_slot_out);
+/* Install a live, role-matched private service endpoint into a user thread. */
+int driver_manager_install_service_endpoint_aarch64(
+    struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
+    uint64_t service_flag, uint8_t rights);
 /* Restart a quarantined manifest after the old driver group is quiesced. */
 int driver_manager_restart_irq_aarch64(struct thread *caller,
                                        int manager_handle,
