@@ -64,3 +64,13 @@ The VirtIO-VGA option remains a firmware-framebuffer path. The separate
 VirtIO-GPU option exercises a 2D driver path when enabled, but neither is native
 Intel/NVIDIA support or 3D acceleration. Vendor source references are listed
 in [GPU upstream references](gpu-upstream.md).
+
+Opt-in x86-64 PCI probes can bind read-only Device capabilities to Intel UHD
+(`8086:A7A8`) and NVIDIA RTX 4060 Laptop (`10DE:28A0`) functions. They report
+kernel-cached PCI identity and BAR descriptors from Ring 3. Each has only
+`CAP_READ`: no PCI write, BAR/MMIO, IRQ, Memory Broker, or DMA authority. They
+do not initialize the GPU and keep the firmware framebuffer active. Build and
+include the optional manifests by setting `OS_GPU_PCI_PROBES=1` for
+`scripts/build-x86_64.ps1`; the default image does not start them. QEMU's
+VirtIO profile cannot validate the host's physical Intel/NVIDIA identity, so
+hardware evidence still needs a physical boot.

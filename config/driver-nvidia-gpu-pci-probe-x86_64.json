@@ -1,0 +1,16 @@
+{
+  "id": 21,
+  "name": "nvidia-gpu-pci-probe",
+  "image_module": "driver:nvidia-gpu-pci-probe-x86_64",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "pci_match",
+      "rights": ["read"],
+      "arg0": 4318,
+      "arg1": 10400,
+      "arg2": 4294967295
+    }
+  ]
+}

@@ -7,12 +7,29 @@ $linker = Join-Path $llvm 'ld.lld.exe'
 $objcopy = Join-Path $llvm 'llvm-objcopy.exe'
 $archiver = Join-Path $llvm 'llvm-ar.exe'
 $out = 'build/x86_64'
+$gpuPciProbes = $env:OS_GPU_PCI_PROBES -eq '1'
 $baseLimineConfig = Get-Content 'bootloader/limine.conf' -Raw
 if ($env:OS_NVME_QEMU_TEST -eq '1') {
     $baseLimineConfig = [regex]::Replace(
         $baseLimineConfig,
         '(?m)^\s*module_path: boot\(\):/driver-ahci-dma-test\.bin\r?\n\s*module_string: driver:ahci-dma-test\r?\n\s*module_path: boot\(\):/driver-ahci-dma-test\.manifest\r?\n\s*module_string: manifest:driver:ahci-dma-test\r?\n',
         '')
+}
+if ($gpuPciProbes) {
+    & 'scripts/build-gpu-pci-probes.ps1'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $gpuPciProbeModuleText = @'
+    module_path: boot():/intel-gpu-pci-probe.bin
+    module_string: driver:intel-gpu-pci-probe-x86_64
+    module_path: boot():/intel-gpu-pci-probe.manifest
+    module_string: manifest:driver:intel-gpu-pci-probe-x86_64
+    module_path: boot():/nvidia-gpu-pci-probe.bin
+    module_string: driver:nvidia-gpu-pci-probe-x86_64
+    module_path: boot():/nvidia-gpu-pci-probe.manifest
+    module_string: manifest:driver:nvidia-gpu-pci-probe-x86_64
+'@
+    $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + `
+        $gpuPciProbeModuleText.Trim()
 }
 New-Item -ItemType Directory -Force -Path "$out/user", 'esp/EFI/BOOT' | Out-Null
 & node 'scripts/make-fat12-image.js' 'build/fat12-demo.img'
@@ -316,6 +333,16 @@ Copy-Item 'build/cherryusb-ring3-x86_64/driver-cherryusb-host.elf' `
     'esp/driver-cherryusb-host.elf' -Force
 Copy-Item 'build/driver-cherryusb-host.manifest' `
     'esp/driver-cherryusb-host.manifest' -Force
+if ($gpuPciProbes) {
+    Copy-Item 'build/gpu-pci-probes-x86_64/intel-gpu-pci-probe.bin' `
+        'esp/intel-gpu-pci-probe.bin' -Force
+    Copy-Item 'build/gpu-pci-probes-x86_64/intel-gpu-pci-probe.manifest' `
+        'esp/intel-gpu-pci-probe.manifest' -Force
+    Copy-Item 'build/gpu-pci-probes-x86_64/nvidia-gpu-pci-probe.bin' `
+        'esp/nvidia-gpu-pci-probe.bin' -Force
+    Copy-Item 'build/gpu-pci-probes-x86_64/nvidia-gpu-pci-probe.manifest' `
+        'esp/nvidia-gpu-pci-probe.manifest' -Force
+}
 if ($nvmeQemuTest) {
     Copy-Item "$out/user/nvme_read_test.elf" 'esp/driver-nvme-read-test.bin' -Force
     Copy-Item 'build/driver-nvme-read-test.manifest' `

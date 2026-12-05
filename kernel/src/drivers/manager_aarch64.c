@@ -200,9 +200,9 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
             uint8_t bus, dev, fn;
             const uint8_t pci_rights = CAP_READ | CAP_WRITE | CAP_DMA |
                                        CAP_INPUT;
-            if ((r->rights & (CAP_READ | CAP_WRITE)) !=
-                    (CAP_READ | CAP_WRITE) ||
+            if (!(r->rights & CAP_READ) ||
                 (r->rights & (uint8_t)~pci_rights) || r->reserved ||
+                ((r->rights & CAP_DMA) && !(r->rights & CAP_WRITE)) ||
                 r->parent_resource ||
                 (r->type == DRIVER_RESOURCE_PCI_DEVICE &&
                  (r->arg0 > UINT8_MAX || r->arg1 >= 32U || r->arg2 >= 8U)) ||
@@ -523,15 +523,29 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
         }
         return 0;
     }
-    if (!mmio_count) return -1;
+    if (!mmio_count) {
+        for (uint32_t i = 0; i < state->wire.resource_count; ++i) {
+            uint8_t type = state->resources[i].type;
+            if (platform_device_resource_type(type) ||
+                (type == DRIVER_RESOURCE_PCI_DEVICE &&
+                 (state->resources[i].rights & CAP_WRITE)))
+                return -1;
+        }
+    }
     uint32_t required_irq_count = 0;
     for (uint32_t i = 0; i < state->wire.resource_count; ++i) {
         uint8_t type = state->resources[i].type;
         if (platform_device_resource_type(type) &&
             (device_irq_caps[i] != 1U || !device_mmio_caps[i])) return -1;
         if (platform_device_resource_type(type)) required_irq_count++;
-        if (type == DRIVER_RESOURCE_PCI_DEVICE &&
-            (device_irq_caps[i] > 1U || !device_mmio_caps[i])) return -1;
+        if (type == DRIVER_RESOURCE_PCI_DEVICE) {
+            if (state->resources[i].rights & CAP_WRITE) {
+                if (device_irq_caps[i] > 1U || !device_mmio_caps[i])
+                    return -1;
+            } else if (device_irq_caps[i] || device_mmio_caps[i]) {
+                return -1;
+            }
+        }
         if (type == DRIVER_RESOURCE_PCI_DEVICE && device_irq_caps[i])
             required_irq_count++;
     }
@@ -820,10 +834,12 @@ static int install_resource(thread_t *driver,
         if (!device->is_pci || r->arg0 != device->pci_info.bus ||
             r->arg1 != device->pci_info.device ||
             r->arg2 != device->pci_info.function) return -1;
+        uint8_t rights = r->rights;
+        if (rights & CAP_WRITE) rights |= CAP_GRANT;
         int handle = device_install_pci_cap_with_irq(
             driver, device->pci_info.bus, device->pci_info.device,
             device->pci_info.function, device->irq_line,
-            r->rights | CAP_GRANT);
+            rights);
         if (handle < 0) return handle;
         kernel_device_info_t actual = {0};
         if (device_get_info(driver, handle, &actual) != 0) return -1;

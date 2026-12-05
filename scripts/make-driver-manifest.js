@@ -95,14 +95,15 @@ function validateResourceRights(type, rights, index) {
       }
       break;
     case "pci_match":
-      if (!(rights & RIGHTS.write) || (rights & RIGHTS.grant)) {
-        fail(`resource ${index} PCI match rights must include write and exclude grant`);
+      if (!(rights & RIGHTS.read) || (rights & RIGHTS.grant) ||
+          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write))) {
+        fail(`resource ${index} PCI match rights must include read, exclude grant, and require write for dma`);
       }
       break;
     case "pci_match_subsystem":
-      if ((rights & (RIGHTS.read | RIGHTS.write)) !==
-            (RIGHTS.read | RIGHTS.write) || (rights & RIGHTS.grant)) {
-        fail(`resource ${index} subsystem PCI match rights must include read/write and exclude grant`);
+      if (!(rights & RIGHTS.read) || (rights & RIGHTS.grant) ||
+          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write))) {
+        fail(`resource ${index} subsystem PCI match rights must include read, exclude grant, and require write for dma`);
       }
       break;
     case "mmio_region":
@@ -237,7 +238,9 @@ function validateResourceShape(resource, index, resources, rights,
       }
       break;
     case "pci_match":
-      if ((arg0 !== 0xffff && arg0 > 0xffff) ||
+      if (!(rights & RIGHTS.read) ||
+          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write)) ||
+          (arg0 !== 0xffff && arg0 > 0xffff) ||
           (arg1 !== 0xffff && arg1 > 0xffff) ||
           (arg2 !== 0xffffffff && arg2 > 0xffffff) || parent ||
           ((rights & RIGHTS.input) && arg2 !== 0x0c0320) ||
@@ -246,7 +249,9 @@ function validateResourceShape(resource, index, resources, rights,
       }
       break;
     case "pci_match_subsystem":
-      if (resource.arg2 !== undefined || arg0 === 0 || arg0 >= 0xffff ||
+      if (!(rights & RIGHTS.read) ||
+          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write)) ||
+          resource.arg2 !== undefined || arg0 === 0 || arg0 >= 0xffff ||
           arg1 >= 0xffff || subsystemVendorId === 0 ||
           subsystemVendorId >= 0xffff || subsystemDeviceId >= 0xffff ||
           parent || (rights & RIGHTS.input)) {

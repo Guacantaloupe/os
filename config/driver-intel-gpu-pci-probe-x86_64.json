@@ -1,0 +1,16 @@
+{
+  "id": 20,
+  "name": "intel-gpu-pci-probe",
+  "image_module": "driver:intel-gpu-pci-probe-x86_64",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "pci_match",
+      "rights": ["read"],
+      "arg0": 32902,
+      "arg1": 42920,
+      "arg2": 4294967295
+    }
+  ]
+}

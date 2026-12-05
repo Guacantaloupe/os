@@ -416,8 +416,10 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                 resource->arg1 >= 32 || resource->arg2 >= 8) return -1;
             break;
         case DRIVER_RESOURCE_PCI_MATCH:
-            if (!(resource->rights & CAP_WRITE) || resource->reserved ||
+            if (!(resource->rights & CAP_READ) || resource->reserved ||
                 (resource->rights & CAP_GRANT) ||
+                ((resource->rights & CAP_DMA) &&
+                 !(resource->rights & CAP_WRITE)) ||
                 resource->parent_resource ||
                 (resource->arg0 != DRIVER_PCI_MATCH_ANY_ID &&
                  resource->arg0 > UINT16_MAX) ||
@@ -432,9 +434,10 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                  resource->arg2 != 0x0C0320U)) return -1;
             break;
         case DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM:
-            if ((resource->rights & (CAP_READ | CAP_WRITE)) !=
-                    (CAP_READ | CAP_WRITE) || resource->reserved ||
+            if (!(resource->rights & CAP_READ) || resource->reserved ||
                 (resource->rights & (CAP_GRANT | CAP_INPUT)) ||
+                ((resource->rights & CAP_DMA) &&
+                 !(resource->rights & CAP_WRITE)) ||
                 resource->parent_resource || resource->arg0 == 0 ||
                 resource->arg0 >= UINT16_MAX ||
                 resource->arg1 >= UINT16_MAX ||
@@ -748,13 +751,15 @@ static int install_manifest_resource(thread_t *driver,
                                       rights);
     }
     case DRIVER_RESOURCE_PCI_MATCH: {
-        uint8_t rights = resource->rights | CAP_GRANT;
+        uint8_t rights = resource->rights;
+        if (rights & CAP_WRITE) rights |= CAP_GRANT;
         return device_install_pci_match_cap(
             driver, (uint16_t)resource->arg0, (uint16_t)resource->arg1,
             (uint32_t)resource->arg2, rights);
     }
     case DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM: {
-        uint8_t rights = resource->rights | CAP_GRANT;
+        uint8_t rights = resource->rights;
+        if (rights & CAP_WRITE) rights |= CAP_GRANT;
         return device_install_pci_match_subsystem_cap(
             driver, (uint16_t)resource->arg0, (uint16_t)resource->arg1,
             (uint16_t)(resource->arg2 >> 16), (uint16_t)resource->arg2,
