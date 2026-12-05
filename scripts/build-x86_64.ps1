@@ -120,20 +120,16 @@ if (Test-Path -LiteralPath $compatDbtArchive) {
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Host 'Built x86-64 driver DBT/SFI, Linux ELF and Windows Native PE image-preparation prototype archive (not boot-loaded).'
 
-& python 'scripts/osapp_package.py' pack 'examples/osapp-hello' `
-    --output 'build/osapp-hello.osapp.zip'
+$appSetPath = 'build/osapp-image-set-x86_64.json'
+& python 'scripts/build-osapp-set.py' --target-isa 'x86_64' `
+    --clang $clang --linker $linker --output-dir "$out/user" `
+    --catalog 'kernel/include/abi/os_app_catalog_generated.h' `
+    --set $appSetPath
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& python 'scripts/generate-osapp-catalog.py' `
-    --package 'build/osapp-hello.osapp.zip' `
-    --output 'kernel/include/abi/os_app_catalog_generated.h'
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& python 'scripts/osapp_package.py' build 'build/osapp-hello.osapp.zip' `
-    --target-isa 'x86_64' --clang $clang --linker $linker `
-    --output "$out/user/osapp-hello.elf"
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$appSet = Get-Content -LiteralPath $appSetPath -Raw | ConvertFrom-Json
 
 & node 'scripts/make-ext2-image.js' 'build/ext2-demo.img' `
-    "$out/user/linux_exec_child.elf" "$out/user/osapp-hello.elf"
+    "$out/user/linux_exec_child.elf" --app-set $appSetPath
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $peTarget = '--target=x86_64-pc-windows-msvc'
@@ -299,7 +295,10 @@ Copy-Item "$out/user/supervisor.elf" 'esp/supervisor.elf' -Force
 Copy-Item "$out/user/driver_control_service.elf" `
     'esp/driver-control-service.elf' -Force
 Copy-Item "$out/user/linux_smoke.elf" 'esp/linux-smoke.elf' -Force
-Copy-Item "$out/user/osapp-hello.elf" 'esp/osapp-hello.elf' -Force
+foreach ($app in $appSet.applications) {
+    Copy-Item -LiteralPath $app.elfPath `
+        -Destination (Join-Path 'esp' $app.bootFilename) -Force
+}
 Copy-Item 'build/fat12-demo.img' 'esp/boot-fat12.img' -Force
 Copy-Item 'build/ext2-demo.img' 'esp/boot-ext2.img' -Force
 Copy-Item $peSmokeImage 'esp/windows-pe-smoke.exe' -Force
@@ -322,7 +321,9 @@ if ($nvmeQemuTest) {
     Copy-Item 'build/driver-nvme-read-test.manifest' `
         'esp/driver-nvme-read-test.manifest' -Force
 }
-$limineTemplate = 'bootloader/limine.conf'
+$limineTemplate = 'build/limine-x86_64-base.conf'
+$baseLimineConfig.TrimEnd() + "`n" |
+    Set-Content -LiteralPath $limineTemplate -Encoding ascii
 $mlibcBuild = 'build/mlibc-x86_64-shared'
 $mlibcInclude = 'build/mlibc-x86_64-shared-stage/include'
 $mlibcArtifacts = @(
@@ -506,7 +507,11 @@ if ($nvmeQemuTest) {
 (Get-Content -LiteralPath $limineTemplate -Raw).TrimEnd() +
     "`n$peRuntimeModule`n$nvmeRuntimeModule`n" |
     Set-Content -LiteralPath $peLimineTemplate -Encoding ascii
-& node 'scripts/make-limine-config.js' $peLimineTemplate 'esp' `
+$appLimineTemplate = 'build/limine-x86_64-osapps.conf'
+& node 'scripts/make-osapp-limine-template.js' $peLimineTemplate `
+    $appSetPath $appLimineTemplate
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& node 'scripts/make-limine-config.js' $appLimineTemplate 'esp' `
     'esp/limine.conf'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Output 'esp/ assembled from the complete x86-64 build.'

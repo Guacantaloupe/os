@@ -122,12 +122,11 @@ finishes. App Manager exposes a bounded completion query for the most recent
 and ABI header live in `kernel/user/os_app_start_*.S` and
 `kernel/include/abi/os_app.h`. The built-in Hello example is compiled for both
 ISAs, booted as an ELF module, and launched through the native thread ABI. The
-architecture build scripts package its source as
-`build/osapp-hello.osapp.zip`, then use the host tool's fixed `build` command
-to generate the boot ELF from that ZIP. The running system still boots the ELF
-directly; the package is not installed by the OS. The OS installer/compiler
-service does not yet build packages or link startup objects automatically.
-This remains an experimental ABI, not a stable runtime. The package cannot
+The image build scripts package its source as a `.osapp.zip` and use the host
+tool's fixed `build` command to generate the target boot ELF. The running
+system still boots the ELF directly; the package is not installed by the OS.
+The OS has no runtime installer/compiler service. This remains an experimental
+ABI, not a stable runtime. The package cannot
 supply compiler flags, linker scripts, plugins, environment variables, shell
 commands, or post-install hooks. Include directories must be explicit and stay
 inside the package. Native output is generated separately for each declared
@@ -140,6 +139,17 @@ it is not copied to another ISA. An OS ABI change that breaks compatibility
 requires a new ABI ID and a rebuild. Cache records include the compiler's
 immutable build ID so a same-named but different LLVM binary cannot reuse an
 old output.
+
+The x86-64 and AArch64 image scripts now call
+[`build-osapp-set.py`](../scripts/build-osapp-set.py). It always builds the
+Hello example and discovers additional source projects in
+`applications/<project>/app.json`. For the selected ISA, it packages and builds
+each compatible project, generates one catalog, records the resulting ELF and
+boot-module names, adds each ELF as a hashed Limine module, and provisions a
+copy under `/system/apps/<id-suffix>.elf` in the demo ext2 image. These apps
+are boot-catalog entries compiled into that image; this is not runtime
+installation. The current demo ext2 builder has an 8 MiB image and a 274,432
+byte per-file limit, so larger application images fail image assembly.
 
 ## Capability requests and trust
 
@@ -283,8 +293,10 @@ selects the machine-specific build outputs. `requestedCapabilities` remains a
 request list in both the source manifest and emitted package. A minimal source
 project is in [`examples/osapp-hello`](../examples/osapp-hello); it describes
 an ABI-preview C entry point. Boot-time ELF launch and host-side `.osapp.zip`
-compilation are connected for this example. In-OS installation, isolated
-compilation, capability approval, and general application discovery are not
+compilation are connected. Projects placed directly under `applications/` are
+included in the immutable boot catalog when their target ISA matches. In-OS
+installation, isolated compilation, dynamic registration, publisher trust,
+capability approval for installed apps, and package updates are not
 implemented.
 
 ## Explicit non-goals for v1

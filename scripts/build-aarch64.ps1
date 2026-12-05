@@ -102,17 +102,13 @@ if (Test-Path -LiteralPath $compatDbtArchive) {
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Output 'Built AArch64-host x86-64 guest interpreter with Linux ELF and Windows Native PE image-preparation prototypes (not boot-loaded).'
 
-& python 'scripts/osapp_package.py' pack 'examples/osapp-hello' `
-    --output 'build/osapp-hello.osapp.zip'
+$appSetPath = 'build/osapp-image-set-aarch64.json'
+& python 'scripts/build-osapp-set.py' --target-isa 'aarch64' `
+    --clang $clang --linker $linker --output-dir 'build/aarch64' `
+    --catalog 'kernel/include/abi/os_app_catalog_generated.h' `
+    --set $appSetPath
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& python 'scripts/generate-osapp-catalog.py' `
-    --package 'build/osapp-hello.osapp.zip' `
-    --output 'kernel/include/abi/os_app_catalog_generated.h'
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
-& python 'scripts/osapp_package.py' build 'build/osapp-hello.osapp.zip' `
-    --target-isa 'aarch64' --clang $clang --linker $linker `
-    --output 'build/aarch64/osapp-hello.elf'
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$appSet = Get-Content -LiteralPath $appSetPath -Raw | ConvertFrom-Json
 
 & $clang @userFlags '-o' 'build/aarch64/linux_aarch64_smoke.o' `
     'kernel/user/linux_aarch64_smoke.S'
@@ -131,7 +127,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & node 'scripts/make-ext2-image.js' 'build/aarch64/ext2-demo.img' `
     'build/aarch64/linux_aarch64_exec_child.elf' `
-    'build/aarch64/osapp-hello.elf'
+    --app-set $appSetPath
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $mlibcInclude = 'build/mlibc-aarch64-shared-stage/include'
@@ -391,8 +387,10 @@ Copy-Item 'build/aarch64/user/driver_control_service.elf' `
     'esp_aarch64/driver-control-service-aarch64.elf' -Force
 Copy-Item 'build/aarch64/linux_aarch64_smoke.elf' `
     'esp_aarch64/linux-aarch64-smoke.elf' -Force
-Copy-Item 'build/aarch64/osapp-hello.elf' `
-    'esp_aarch64/osapp-hello-aarch64.elf' -Force
+foreach ($app in $appSet.applications) {
+    Copy-Item -LiteralPath $app.elfPath `
+        -Destination (Join-Path 'esp_aarch64' $app.bootFilename) -Force
+}
 if ($mlibcAarch64StaticSmoke) {
     Copy-Item 'build/aarch64/mlibc_aarch64_static_smoke.elf' `
         'esp_aarch64/mlibc-aarch64-static-smoke.elf' -Force
@@ -449,10 +447,14 @@ Copy-Item 'build/cherryusb-ring3-aarch64/driver-cherryusb-host.elf' `
     'esp_aarch64/driver-cherryusb-host-aarch64.elf' -Force
 Copy-Item 'build/aarch64/driver-cherryusb-host.manifest' `
     'esp_aarch64/driver-cherryusb-host-aarch64.manifest' -Force
-$limineConfigInput = 'bootloader/limine-aarch64.conf'
+$aarch64BaseLimineConfig = 'build/aarch64/limine-aarch64-osapps.conf'
+& node 'scripts/make-osapp-limine-template.js' `
+    'bootloader/limine-aarch64.conf' $appSetPath $aarch64BaseLimineConfig
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$limineConfigInput = $aarch64BaseLimineConfig
 if ($mlibcAarch64StaticSmoke -or $mlibcAarch64Dynamic) {
     $limineConfigInput = 'build/aarch64/limine-aarch64-mlibc.conf'
-    $configText = [IO.File]::ReadAllText('bootloader/limine-aarch64.conf')
+    $configText = [IO.File]::ReadAllText($aarch64BaseLimineConfig)
     if ($mlibcAarch64Dynamic) {
         $configText += "`nmodule_path: boot():/mlibc-ld-aarch64.so`nmodule_string: lib:ld.so`n"
         $configText += "module_path: boot():/mlibc-libc-aarch64.so`nmodule_string: lib:libc.so`n"
@@ -486,9 +488,9 @@ if ($mlibcAarch64StaticSmoke -or $mlibcAarch64Dynamic) {
         [Text.UTF8Encoding]::new($false))
 }
 if ($aarch64CherryUsbEnabled) {
-    if ($limineConfigInput -eq 'bootloader/limine-aarch64.conf') {
+    if ($limineConfigInput -eq $aarch64BaseLimineConfig) {
         $limineConfigInput = 'build/aarch64/limine-aarch64-cherryusb.conf'
-        $configText = [IO.File]::ReadAllText('bootloader/limine-aarch64.conf')
+        $configText = [IO.File]::ReadAllText($aarch64BaseLimineConfig)
     }
     $configText += "`nmodule_path: boot():/driver-cherryusb-host-aarch64.elf`nmodule_string: driver:cherryusb-host-aarch64`n"
     $configText += "module_path: boot():/driver-cherryusb-host-aarch64.manifest`nmodule_string: manifest:driver:cherryusb-host-aarch64`n"

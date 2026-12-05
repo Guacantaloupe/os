@@ -491,6 +491,8 @@ Wayland compositor 将 Print Screen 作为 OS 桌面动作拦截，并把当前�
 
 2026-12-04 OS-native 应用目录补充：启动镜像构建会先验证 `.osapp.zip`，再从包清单生成 `kernel/include/abi/os_app_catalog_generated.h`。Hello OS 的应用 ID、显示名、模块标记、镜像路径、execfn 和启动目录 ID 由清单派生；App Manager 与桌面目录使用同一条生成记录。生成器按目标 ISA 筛选包，派生的应用 ID 使用应用 ID 的 SHA-256 前 63 位，并拒绝保留值或目录内碰撞。包的 `requestedCapabilities` 会作为待审核说明写入 Desktop Session v2 的只读快照并由 Settings 校验、显示；它们不会设置 `capability_flags`，也不会授予应用访问权。应用声明的 `actions` 与 `dataTypes` 同样随 Desktop Session 目录发布，与系统授予的 capability flags 分离；OS 还没有按这些声明执行动作派发或授权。目录生成器按每个目标 ISA 核算 UTF-8 字节数和 ABI 记录大小，拒绝超出 4 KiB 快照或 64 个应用项的包集合，避免运行时才发现 Settings 目录不可用。当前 Hello OS 包没有声明权限申请，因此 Settings 显示无申请。此改动只生成随启动镜像内置的不可变目录，尚无运行时安装、卸载、签名信任 UI、权限审核/授权流程或动态目录；当前打包链仍只接入 Hello OS。
 
+2026-12-04 多应用镜像构建：x86-64 与 AArch64 构建入口现在通过 `scripts/build-osapp-set.py` 自动打包 Hello 和 `applications/*/app.json` 项目，为每个目标 ISA 编译兼容 ELF，并生成共同目录和 app-set 清单。构建把 ELF 注册为带摘要的 Limine 启动模块，同时复制到 ext2 演示卷 `/system/apps/<slug>.elf`；Dock、Settings 与 App Manager 因此能使用同一份多应用启动目录。这个目录仍在构建时固定，`/ext` 还是易失演示卷；OS 内 `.osapp.zip` 安装、持久注册、签名信任、LLVM 隔离编译和动态卸载仍未实现。
+
 2026-12-01 Wayland 补充：compositor 新增 `wp_fractional_scale_manager_v1` v1，与 `wp_viewporter` 配合。每个 surface 最多一个 scale object，全局最多 64 个、每客户端 8 个；surface 销毁时回收对象。当前 framebuffer 输出固定为 1x，因此创建对象时发送 `preferred_scale=120`；尚未支持非整数显示缩放或运行时协议验收。
 
 2026-12-01 Wayland 补充：compositor 新增 `zwp_text_input_manager_v3` v1，按键盘焦点发送 enter/leave；启用的 text input 在固定 US 布局下收到 ASCII `commit_string`，退格收到 `delete_surrounding_text`，多行/终端回车提交换行。Shift/Caps Lock 生效，Ctrl/Alt/Super 组合留给快捷键。客户端 surrounding-text 字符串不保留，只记录退格所需的选区字节范围或前一 UTF-8 字符长度。当前没有预编辑/组合输入、候选窗、布局切换或非 ASCII 输入；x86-64 与 AArch64 compositor 构建通过，尚无运行时验收。
