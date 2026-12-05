@@ -7,7 +7,7 @@ has its own complete user-facing workflow.
 | Program | Current state | Remaining work |
 | --- | --- | --- |
 | File Manager | Read-only browser for volatile `/ext` and persistent `/data` when its system directory is available; starts at `/data` when mounted and has a volume switch. It enters directories, pages through up to 256 entries, and previews up to 2 KiB of a regular file. Extra roots cannot be used by `execve`. Build evidence only; no runtime acceptance yet. | Handling directories with more than 256 entries, file operations, and opening files through the generic handler broker. |
-| System Settings | Partial Settings mode in the shared Wayland system-app ELF; its 47-category directory covers the requested settings areas and marks each as partial or unimplemented. Existing controls cover selected keyboard, pointer, desktop, app-permission, and driver settings, `/data` and `/ext` capacity, and kernel ABI, architecture, online CPU count, RAM, and framebuffer resolution. | Implement category-specific services and controls, add product version and CPU/firmware identity sources, storage usage/cleanup, and complete runtime acceptance. |
+| System Settings | Partial Settings mode in the shared Wayland system-app ELF; its 47-category directory covers the requested settings areas and marks each as partial or unimplemented. Existing controls cover selected keyboard, pointer, desktop, app-permission, driver, and built-in wallpaper settings, `/data` and `/ext` capacity, and kernel ABI, architecture, online CPU count, RAM, and framebuffer resolution. | Implement category-specific services and controls, add product version and CPU/firmware identity sources, storage usage/cleanup, and complete runtime acceptance. |
 | Desktop Manager / Window Manager | Partial compositor and Desktop Session service; manages windows and workspaces. | More complete session lifecycle and configuration UI. |
 | Taskbar / Dock | Partial compositor-owned dock, app menu, and window controls. | Polished interaction and accessibility coverage. |
 | Task Manager | Window menu can force-quit app groups; Settings shows the last app result. | Process/resource table, CPU and memory reporting, suspend/resume, and priority controls. |
@@ -21,7 +21,7 @@ has its own complete user-facing workflow.
 | Camera | Missing. | Camera device stack, capture service, permissions, and UI. |
 | Image Viewer | Missing. Text Viewer is a separate text-only handler. | Image decoding, zoom/navigation, and generic open-handler routing. |
 | VLC Media Player | Missing. VLC is not integrated. | VLC build/runtime integration, media device and codec support, and player UI. |
-| Wallpaper | Only a compositor default background exists. | Wallpaper selection, safe image loading, persistence, and preview. |
+| Wallpaper | Settings can preview and select four built-in compositor gradient presets, persisted in a checksummed two-slot record. x86-64/AArch64 build evidence only; no runtime acceptance. | User image import, safe image decoding, crop/fit modes, and thumbnail preview. |
 
 The File Manager is a read-only browser over `/ext` and, when mounted, `/data`.
 `/ext` is copied into RAM at boot; `/data` is the dedicated GPT volume described

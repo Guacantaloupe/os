@@ -77,6 +77,7 @@ enum {
     SETTINGS_PAGE_DESKTOP = 2,
     SETTINGS_PAGE_STORAGE = 3,
     SETTINGS_PAGE_SYSTEM_INFO = 4,
+    SETTINGS_PAGE_WALLPAPER = 5,
     SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
     SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
 };
@@ -95,7 +96,7 @@ static const welcome_settings_category_t g_settings_categories[] = {
     {"RESOLUTION RATE", "Inspect and apply supported resolution and refresh choices.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"FONTS", "Install and select fonts, families and rendering preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"THEME", "Choose shared light or dark style and control appearance.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"WALLPAPER", "Select, preview and persist desktop background images.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"WALLPAPER", "Choose a built-in background; custom image import is unavailable.", SETTINGS_PAGE_WALLPAPER},
     {"COLOR", "Set accent, contrast and color preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"WINDOW BEHAVIOR", "Switch workspaces and move windows; broader rules are unavailable.", SETTINGS_PAGE_DESKTOP},
     {"TASKBAR", "Configure dock placement, pinned apps and visibility.", SETTINGS_PAGE_UNIMPLEMENTED},
@@ -260,6 +261,7 @@ struct welcome_app {
     uint32_t keyboard_repeat_delay_ms;
     uint32_t pointer_speed_percent;
     uint32_t cursor_size_percent;
+    uint32_t wallpaper_id;
     uint32_t active_workspace;
     uint32_t selected_app_index;
     welcome_storage_volume_t storage_volumes[2];
@@ -1967,6 +1969,72 @@ static int welcome_cursor_size_advance(welcome_app_t *app) {
         app, OS_DESKTOP_OP_SET_CURSOR_SIZE, levels[next]);
 }
 
+static int welcome_wallpaper_request(welcome_app_t *app, uint32_t operation,
+                                     uint32_t wallpaper_id) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_WALLPAPER &&
+         operation != OS_DESKTOP_OP_SET_WALLPAPER))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_WALLPAPER)
+        request.data[1] = wallpaper_id;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] >= OS_DESKTOP_WALLPAPER_COUNT ||
+        (operation == OS_DESKTOP_OP_GET_WALLPAPER &&
+         request.data[2] != OS_DESKTOP_WALLPAPER_COUNT)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "WALLPAPER UPDATE FAILED");
+        return -1;
+    }
+    app->wallpaper_id = (uint32_t)request.data[1];
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_WALLPAPER
+                 ? "WALLPAPER UPDATED" : "WALLPAPER READY");
+    return 0;
+}
+
+static int welcome_wallpaper_advance(welcome_app_t *app, int direction) {
+    if (!app || direction == 0) return -1;
+    uint32_t next = direction < 0
+        ? (app->wallpaper_id + OS_DESKTOP_WALLPAPER_COUNT - 1U) %
+              OS_DESKTOP_WALLPAPER_COUNT
+        : (app->wallpaper_id + 1U) % OS_DESKTOP_WALLPAPER_COUNT;
+    return welcome_wallpaper_request(
+        app, OS_DESKTOP_OP_SET_WALLPAPER, next);
+}
+
+static uint32_t welcome_wallpaper_preview_color(uint32_t wallpaper_id,
+                                               uint32_t offset_y) {
+    static const uint32_t top_colors[OS_DESKTOP_WALLPAPER_COUNT] = {
+        0xff101018U, 0xff0c2038U, 0xff10182bU, 0xff20192dU,
+    };
+    static const uint32_t bottom_colors[OS_DESKTOP_WALLPAPER_COUNT] = {
+        0xff101018U, 0xff287daaU, 0xff405c89U, 0xffa64b45U,
+    };
+    if (wallpaper_id >= OS_DESKTOP_WALLPAPER_COUNT)
+        wallpaper_id = OS_DESKTOP_WALLPAPER_DEFAULT;
+    const uint32_t top = top_colors[wallpaper_id];
+    const uint32_t bottom = bottom_colors[wallpaper_id];
+    const uint32_t extent = 47U;
+    if (offset_y > extent) offset_y = extent;
+    uint32_t inverse = extent - offset_y;
+    uint32_t red = ((((top >> 16) & 0xffU) * inverse) +
+                    (((bottom >> 16) & 0xffU) * offset_y)) / extent;
+    uint32_t green = ((((top >> 8) & 0xffU) * inverse) +
+                      (((bottom >> 8) & 0xffU) * offset_y)) / extent;
+    uint32_t blue = (((top & 0xffU) * inverse) +
+                     ((bottom & 0xffU) * offset_y)) / extent;
+    return 0xff000000U | (red << 16) | (green << 8) | blue;
+}
+
 static int welcome_settings_storage_query(welcome_app_t *app,
                                          uint32_t volume_id) {
     if (!app || !app->settings_mode ||
@@ -2100,6 +2168,9 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
         (void)welcome_settings_storage_refresh(app);
     } else if (app->settings_page == 4U) {
         (void)welcome_settings_system_info_refresh(app);
+    } else if (app->settings_page == SETTINGS_PAGE_WALLPAPER) {
+        (void)welcome_wallpaper_request(
+            app, OS_DESKTOP_OP_GET_WALLPAPER, 0);
     }
 }
 
@@ -2591,6 +2662,15 @@ static void welcome_paint(welcome_app_t *app) {
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 126U && design_y < 144U)
                     color = 0xff2869a8U;
+                else if (app->settings_page == SETTINGS_PAGE_WALLPAPER &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 68U && design_y < 116U) {
+                    color = welcome_wallpaper_preview_color(
+                        app->wallpaper_id, design_y - 68U);
+                } else if (app->settings_page == SETTINGS_PAGE_WALLPAPER &&
+                           design_x >= 24U && design_x < 296U &&
+                           design_y >= 122U && design_y < 146U)
+                    color = 0xff2869a8U;
             } else if (app->text_viewer_mode || app->clock_mode) {
                 /* A document window has no shell controls behind its text. */
             } else {
@@ -2967,6 +3047,27 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "SYSTEM INFO",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 146U),
+                0xffd2e3f2U);
+        } else if (app->settings_page == SETTINGS_PAGE_WALLPAPER) {
+            static const char *const names[OS_DESKTOP_WALLPAPER_COUNT] = {
+                "DEFAULT", "BLUE HORIZON", "AURORA", "DUSK",
+            };
+            uint32_t id = app->wallpaper_id < OS_DESKTOP_WALLPAPER_COUNT
+                ? app->wallpaper_id : OS_DESKTOP_WALLPAPER_DEFAULT;
+            welcome_draw_text(app, "BUILT-IN GRADIENT PRESET",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 53U), 0xffb8caddU);
+            welcome_draw_text(app, names[id], welcome_scale_x(app, 30U),
+                              welcome_scale_y(app, 88U), 0xffffffffU);
+            welcome_draw_text(app, "NEXT PRESET (CLICK / RIGHT)",
+                              welcome_scale_x(app, 53U),
+                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
+            welcome_draw_text(app, "LEFT / RIGHT TO CHANGE",
+                              welcome_scale_x(app, 73U),
+                              welcome_scale_y(app, 151U), 0xffb8caddU);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "CUSTOM IMAGE IMPORT UNAVAILABLE",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 169U),
                 0xffd2e3f2U);
         } else if (app->driver_count) {
             char value[40];
@@ -3647,6 +3748,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                    design_y >= 126 && design_y < 144 &&
                    design_x >= 24 && design_x < 296) {
             (void)welcome_settings_system_info_refresh(app);
+        } else if (app->settings_page == SETTINGS_PAGE_WALLPAPER &&
+                   design_y >= 122 && design_y < 146 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_wallpaper_advance(app, 1);
         }
         welcome_present(app);
         return;
@@ -3894,6 +3999,13 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  "CLIPBOARD TEST QUEUED");
         return 1;
+    }
+    if (app->settings_page == SETTINGS_PAGE_WALLPAPER) {
+        if (key == 105U || key == 106U) {
+            (void)welcome_wallpaper_advance(app, key == 105U ? -1 : 1);
+            return 1;
+        }
+        return 0;
     }
     if (app->settings_page == 2U) {
         if (key == 38U) {

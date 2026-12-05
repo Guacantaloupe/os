@@ -670,6 +670,9 @@ struct compositor_state {
     int pointer_settings_smoke_reported;
     uint64_t desktop_settings_generation;
     uint32_t desktop_settings_active_slot;
+    uint32_t wallpaper_id;
+    uint64_t wallpaper_generation;
+    uint32_t wallpaper_active_slot;
     int wm_suppress_tab_release;
     int wm_suppress_f4_release;
     int wm_task_switcher_visible;
@@ -3913,6 +3916,40 @@ static int cursor_draw_classic_shape(compositor_state_t *state,
     return 1;
 }
 
+static uint32_t wallpaper_interpolate_color(uint32_t top, uint32_t bottom,
+                                            uint32_t y, uint32_t height) {
+    if (height <= 1U) return top;
+    uint32_t extent = height - 1U;
+    if (y > extent) y = extent;
+    uint32_t inverse = extent - y;
+    uint32_t red = ((((top >> 16) & 0xffU) * inverse) +
+                    (((bottom >> 16) & 0xffU) * y)) / extent;
+    uint32_t green = ((((top >> 8) & 0xffU) * inverse) +
+                      (((bottom >> 8) & 0xffU) * y)) / extent;
+    uint32_t blue = (((top & 0xffU) * inverse) +
+                     ((bottom & 0xffU) * y)) / extent;
+    return 0xff000000U | (red << 16) | (green << 8) | blue;
+}
+
+static uint32_t wallpaper_row_color(const compositor_state_t *state,
+                                    uint32_t y, uint32_t height) {
+    if (!state) return 0xff101018U;
+    switch (state->wallpaper_id) {
+    case OS_DESKTOP_WALLPAPER_BLUE_HORIZON:
+        return wallpaper_interpolate_color(0xff0c2038U, 0xff287daaU,
+                                           y, height);
+    case OS_DESKTOP_WALLPAPER_AURORA:
+        return wallpaper_interpolate_color(0xff10182bU, 0xff405c89U,
+                                           y, height);
+    case OS_DESKTOP_WALLPAPER_DUSK:
+        return wallpaper_interpolate_color(0xff20192dU, 0xffa64b45U,
+                                           y, height);
+    case OS_DESKTOP_WALLPAPER_DEFAULT:
+    default:
+        return 0xff101018U;
+    }
+}
+
 static void render_scene(compositor_state_t *state) {
     if (!state || !state->framebuffer || !state->scene_pixels ||
         !state->screen.width || !state->screen.height) return;
@@ -3921,9 +3958,11 @@ static void render_scene(compositor_state_t *state) {
     uint32_t height = (uint32_t)state->screen.height;
     for (uint32_t i = 0; i < state->surface_count; ++i)
         surface_output_membership_update(state, state->surfaces[i]);
-    size_t count = (size_t)width * height;
-    for (size_t i = 0; i < count; ++i)
-        state->scene_pixels[i] = 0xff101018U;
+    for (uint32_t y = 0; y < height; ++y) {
+        uint32_t color = wallpaper_row_color(state, y, height);
+        uint32_t *row = state->scene_pixels + (size_t)y * width;
+        for (uint32_t x = 0; x < width; ++x) row[x] = color;
+    }
 
     for (uint32_t pass = 0; pass < 2U; ++pass) {
         for (uint32_t n = 0; n < state->surface_count; ++n) {
@@ -11366,6 +11405,15 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
     "/data/system/.desktop-settings-v6b"
 #define WL_DEMO_DESKTOP_SETTINGS_V6_SLOT_B_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v6b"
+#define WL_DEMO_WALLPAPER_SLOT_A_PATH \
+    "/data/system/.wallpaper-settings-v1a"
+#define WL_DEMO_WALLPAPER_SLOT_A_FALLBACK_PATH \
+    "/ext/system/.wallpaper-settings-v1a"
+#define WL_DEMO_WALLPAPER_SLOT_B_PATH \
+    "/data/system/.wallpaper-settings-v1b"
+#define WL_DEMO_WALLPAPER_SLOT_B_FALLBACK_PATH \
+    "/ext/system/.wallpaper-settings-v1b"
+#define WL_DEMO_WALLPAPER_CONFIG_MAGIC 0x31504c57U /* WLP1 */
 #define WL_DEMO_MAX_SAVED_APP_PERMISSIONS 64U
 #define WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V3_PATH \
     "/data/system/.desktop-settings-v3"
@@ -11471,6 +11519,14 @@ typedef struct {
     uint32_t checksum;
 } wayland_keyboard_repeat_config_v1_t;
 
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t generation;
+    uint32_t wallpaper_id;
+    uint32_t checksum;
+} wayland_wallpaper_settings_config_v1_t;
+
 _Static_assert(sizeof(wayland_keyboard_settings_config_v2_t) == 24U,
                "legacy keyboard settings config layout changed");
 _Static_assert(sizeof(wayland_desktop_settings_config_v3_t) == 28U,
@@ -11485,6 +11541,8 @@ _Static_assert(sizeof(wayland_desktop_settings_config_v6_t) == 1072U,
                "desktop settings v6 journal layout changed");
 _Static_assert(sizeof(wayland_keyboard_repeat_config_v1_t) == 20U,
                "legacy keyboard-repeat config layout changed");
+_Static_assert(sizeof(wayland_wallpaper_settings_config_v1_t) == 24U,
+               "wallpaper settings journal layout changed");
 
 static uint32_t keyboard_repeat_config_checksum(
     const wayland_keyboard_repeat_config_v1_t *config) {
@@ -11552,6 +11610,100 @@ static int keyboard_settings_file_has_exact_size(int fd) {
     uint8_t trailing_byte;
     ssize_t trailing_count = read(fd, &trailing_byte, sizeof(trailing_byte));
     return trailing_count == 0 ? 0 : -1;
+}
+
+static uint32_t desktop_wallpaper_config_checksum(
+    const wayland_wallpaper_settings_config_v1_t *config) {
+    if (!config) return 0;
+    const uint8_t *bytes = (const uint8_t *)config;
+    uint32_t checksum = 2166136261U;
+    for (size_t i = 0;
+         i < offsetof(wayland_wallpaper_settings_config_v1_t, checksum); ++i)
+        checksum = (checksum ^ bytes[i]) * 16777619U;
+    return checksum;
+}
+
+static int desktop_wallpaper_slot_read(
+    const char *path, wayland_wallpaper_settings_config_v1_t *config) {
+    if (!path || !config) return -1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    int valid = keyboard_settings_read_exact(fd, config, sizeof(*config)) == 0 &&
+        keyboard_settings_file_has_exact_size(fd) == 0 &&
+        config->magic == WL_DEMO_WALLPAPER_CONFIG_MAGIC &&
+        config->version == 1U && config->generation != 0 &&
+        config->wallpaper_id < OS_DESKTOP_WALLPAPER_COUNT &&
+        config->checksum == desktop_wallpaper_config_checksum(config);
+    int close_status = close(fd);
+    return valid && close_status == 0 ? 1 : -1;
+}
+
+static int desktop_wallpaper_config_load(compositor_state_t *state) {
+    if (!state) return -1;
+    wayland_wallpaper_settings_config_v1_t slot_a = {0};
+    wayland_wallpaper_settings_config_v1_t slot_b = {0};
+    int status_a = desktop_wallpaper_slot_read(
+        desktop_settings_read_path(WL_DEMO_WALLPAPER_SLOT_A_PATH,
+                                   WL_DEMO_WALLPAPER_SLOT_A_FALLBACK_PATH),
+        &slot_a);
+    int status_b = desktop_wallpaper_slot_read(
+        desktop_settings_read_path(WL_DEMO_WALLPAPER_SLOT_B_PATH,
+                                   WL_DEMO_WALLPAPER_SLOT_B_FALLBACK_PATH),
+        &slot_b);
+    if (status_a <= 0 && status_b <= 0) {
+        state->wallpaper_id = OS_DESKTOP_WALLPAPER_DEFAULT;
+        state->wallpaper_generation = 0;
+        state->wallpaper_active_slot = 0;
+        return status_a == 0 && status_b == 0 ? 0 : -1;
+    }
+    uint32_t active_slot = status_b > 0 &&
+        (status_a <= 0 || slot_b.generation > slot_a.generation) ? 1U : 0U;
+    const wayland_wallpaper_settings_config_v1_t *selected =
+        active_slot ? &slot_b : &slot_a;
+    state->wallpaper_id = selected->wallpaper_id;
+    state->wallpaper_generation = selected->generation;
+    state->wallpaper_active_slot = active_slot;
+    return 1;
+}
+
+static int desktop_wallpaper_store(compositor_state_t *state,
+                                  uint32_t wallpaper_id) {
+    if (!state || wallpaper_id >= OS_DESKTOP_WALLPAPER_COUNT ||
+        state->wallpaper_generation == UINT64_MAX)
+        return -1;
+    uint32_t target_slot = state->wallpaper_active_slot ^ 1U;
+    wayland_wallpaper_settings_config_v1_t config = {
+        .magic = WL_DEMO_WALLPAPER_CONFIG_MAGIC,
+        .version = 1U,
+        .generation = state->wallpaper_generation + 1U,
+        .wallpaper_id = wallpaper_id,
+    };
+    config.checksum = desktop_wallpaper_config_checksum(&config);
+    const char *path = desktop_settings_storage_path(target_slot
+        ? WL_DEMO_WALLPAPER_SLOT_B_PATH
+        : WL_DEMO_WALLPAPER_SLOT_A_PATH,
+        target_slot ? WL_DEMO_WALLPAPER_SLOT_B_FALLBACK_PATH
+                    : WL_DEMO_WALLPAPER_SLOT_A_FALLBACK_PATH);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    size_t offset = 0;
+    while (offset < sizeof(config)) {
+        ssize_t count = write(fd, (const uint8_t *)&config + offset,
+                              sizeof(config) - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) {
+            (void)close(fd);
+            return -1;
+        }
+        offset += (size_t)count;
+    }
+    int sync_status = fsync(fd);
+    int close_status = close(fd);
+    if (sync_status != 0 || close_status != 0) return -1;
+    state->wallpaper_id = wallpaper_id;
+    state->wallpaper_generation = config.generation;
+    state->wallpaper_active_slot = target_slot;
+    return 0;
 }
 
 static int desktop_settings_slot_read(
@@ -15897,6 +16049,36 @@ static void desktop_session_poll(compositor_state_t *state) {
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = state->screen.width;
                     reply.data[2] = state->screen.height;
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_WALLPAPER) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->wallpaper_id;
+                    reply.data[2] = OS_DESKTOP_WALLPAPER_COUNT;
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_WALLPAPER) {
+                if (request.data[1] >= OS_DESKTOP_WALLPAPER_COUNT ||
+                    request.data[2] != 0 || request.cap_handle >= 0 ||
+                    request.cap_rights != 0 || request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if ((uint32_t)request.data[1] != state->wallpaper_id &&
+                           desktop_wallpaper_store(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    render_scene(state);
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->wallpaper_id;
                 }
             } else if (operation == OS_DESKTOP_OP_GET_WORKSPACE_STATE &&
                 request.data[1] == 0 && request.data[2] == 0) {
@@ -27103,6 +27285,13 @@ int main(int argc, char **argv) {
                    config_status);
         } else if (config_status < 0) {
             printf("Wayland desktop settings invalid; using defaults\n");
+        }
+        int wallpaper_status = desktop_wallpaper_config_load(&g_compositor);
+        if (wallpaper_status > 0) {
+            printf("Wayland wallpaper preset %u restored\n",
+                   g_compositor.wallpaper_id);
+        } else if (wallpaper_status < 0) {
+            puts("Wayland wallpaper settings invalid; using default");
         }
     }
     g_compositor.keyboard_available = !pointer_smoke;

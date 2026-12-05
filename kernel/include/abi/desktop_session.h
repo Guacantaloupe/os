@@ -39,6 +39,16 @@ enum {
     OS_DESKTOP_OP_OPEN_SAMPLE_TEXT = 20,
     OS_DESKTOP_OP_GET_STORAGE_STATE = 21,
     OS_DESKTOP_OP_GET_DISPLAY_STATE = 22,
+    OS_DESKTOP_OP_GET_WALLPAPER = 23,
+    OS_DESKTOP_OP_SET_WALLPAPER = 24,
+};
+
+enum {
+    OS_DESKTOP_WALLPAPER_DEFAULT = 0,
+    OS_DESKTOP_WALLPAPER_BLUE_HORIZON = 1,
+    OS_DESKTOP_WALLPAPER_AURORA = 2,
+    OS_DESKTOP_WALLPAPER_DUSK = 3,
+    OS_DESKTOP_WALLPAPER_COUNT = 4,
 };
 
 enum {
@@ -244,6 +254,9 @@ enum {
  *   GET_STORAGE_STATE: data[1] = OS_DESKTOP_STORAGE_VOLUME_*, data[2] = 0.
  *                      Available to the trusted Settings app only.
  *   GET_DISPLAY_STATE: data[1]=data[2]=0. Available to trusted Settings only.
+ *   GET_WALLPAPER: data[1]=data[2]=0. Available to trusted Settings only.
+ *   SET_WALLPAPER: data[1] = OS_DESKTOP_WALLPAPER_*, data[2] = 0.
+ *                   Available to trusted Settings only.
  *   cap_handle is absent unless a future operation explicitly defines a
  *   capability-bearing payload.
  *
@@ -272,6 +285,7 @@ enum {
  *                      UNAVAILABLE means the volume is not mounted or cannot
  *                      report valid capacity.
  *   GET_DISPLAY_STATE: data[1] = framebuffer width, data[2] = height.
+ *   wallpaper operations: data[1] = selected wallpaper preset ID.
  *
  * Catalog snapshots use os_desktop_snapshot_header_v2_t. App record indices
  * refer to the app table; first_action and first_data_type index the matching
