@@ -5,6 +5,18 @@
 
 #define PCI_MSI_VECTOR_BASE 0x60U
 #define PCI_MSI_VECTOR_COUNT 8U
+#define PCI_DISPLAY_DEVICE_SNAPSHOT_MAX 16U
+
+typedef struct {
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint8_t bus;
+    uint8_t device;
+    uint8_t function;
+    uint8_t base_class;
+    uint8_t subclass;
+    uint8_t programming_interface;
+} pci_display_device_info_t;
 
 /* Minimal PCI config space access (legacy 0xCF8/0xCFC mechanism). */
 
@@ -61,6 +73,12 @@ int pci_quiesce_all_devices(uint32_t *bus_master_count,
 int pci_find_unique_match(uint16_t vendor_id, uint16_t device_id,
                           uint32_t class_code, uint8_t *bus, uint8_t *dev,
                           uint8_t *fn);
+/* Read-only snapshot of reachable PCI display-class functions (base class
+ * 0x03). Returns the total count; copies at most capacity entries. Requires
+ * the boot-validated PCI topology and never changes device configuration. */
+int pci_enumerate_display_devices(pci_display_device_info_t *devices,
+                                  uint32_t capacity,
+                                  uint32_t *count_out);
 /* Revalidate that the function still lies on its boot-validated bridge path. */
 int pci_function_reachable(uint8_t bus, uint8_t dev, uint8_t fn);
 /* Resolve and validate an ACPI DMAR PCI device path. bridge_scope is true for

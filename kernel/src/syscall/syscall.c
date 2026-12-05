@@ -78,6 +78,9 @@
 #define LINUX_SIGNAL_STANDARD_MAX 31U
 #define LINUX_SIGKILL 9U
 #define LINUX_SIGSTOP 19U
+#define LINUX_SIGINT 2U
+#define LINUX_SIGABRT 6U
+#define LINUX_SIGTERM 15U
 #define LINUX_TFD_NONBLOCK 04000U
 #define LINUX_TFD_CLOEXEC 02000000U
 #define LINUX_TFD_TIMER_ABSTIME 1U
@@ -474,8 +477,24 @@ static int linux_signal_queue(thread_t *thread, int64_t pid,
     if (!signal_number) return 0;
     if (signal_number > LINUX_SIGNAL_STANDARD_MAX)
         return -LINUX_EOPNOTSUPP;
+
+    /* The Linux ABI currently supports blocked standard signals through
+     * signalfd, but not rt_sigaction handler frames. For the common fatal
+     * signals below, apply their default action when they are unblocked.
+     * Exit statuses use the shell convention 128 + signal. SIGKILL is
+     * unmaskable even if state was inherited or otherwise corrupted. */
+    if (signal_number == LINUX_SIGKILL)
+        thread_exit_group_with_status((int32_t)(128U + signal_number));
+
     uint64_t bit = 1ULL << (signal_number - 1U);
-    if (!(thread->linux_signal_mask & bit)) return -LINUX_EOPNOTSUPP;
+    if (!(thread->linux_signal_mask & bit)) {
+        if (signal_number == LINUX_SIGINT ||
+            signal_number == LINUX_SIGABRT ||
+            signal_number == LINUX_SIGTERM)
+            thread_exit_group_with_status(
+                (int32_t)(128U + signal_number));
+        return -LINUX_EOPNOTSUPP;
+    }
 
     uint32_t sender = (uint32_t)tgid;
     thread_linux_process_t *process = thread->linux_process;

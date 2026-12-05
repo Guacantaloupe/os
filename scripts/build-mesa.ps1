@@ -1,11 +1,23 @@
 param(
     [ValidateSet('x86_64', 'aarch64')]
     [string]$Architecture = 'x86_64',
-    [switch]$EnableEgl
+    [switch]$EnableEgl,
+    [switch]$EnableHardwareDrivers
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
+
+if ($EnableHardwareDrivers -and $Architecture -ne 'x86_64') {
+    throw 'Mesa hardware Gallium drivers are currently enabled only for x86_64.'
+}
+if ($EnableHardwareDrivers -and $EnableEgl) {
+    throw 'The opt-in hardware driver-object build cannot be combined with -EnableEgl yet.'
+}
+
+$mesaClc = Get-Command 'mesa_clc' -ErrorAction SilentlyContinue | Select-Object -First 1
+$vtnBindgen2 = Get-Command 'vtn_bindgen2' -ErrorAction SilentlyContinue | Select-Object -First 1
+$enableIris = $EnableHardwareDrivers -and $mesaClc -and $vtnBindgen2
 
 $source = 'third_party/mesa-26.3.1'
 $mlibcBuild = "build/mlibc-$Architecture-shared"
@@ -16,7 +28,11 @@ $uapiInclude = if ($Architecture -eq 'aarch64') {
 } else {
     'build/linux-uapi-clean/usr/include'
 }
-$output = "build/mesa-$Architecture"
+$output = if ($EnableHardwareDrivers) {
+    "build/mesa-$Architecture-hardware-drivers"
+} else {
+    "build/mesa-$Architecture"
+}
 $crossFile = "build/mesa-$Architecture.cross"
 $nativeFile = 'build/mesa-native.ini'
 $pythonDeps = 'build/mesa-python-deps'
@@ -96,10 +112,10 @@ $nativeFileChanged = -not (Test-Path -LiteralPath $nativeFile -PathType Leaf) -o
 if ($nativeFileChanged) {
     $nativeContents | Set-Content -LiteralPath $nativeFile -Encoding ascii
 }
-if ($EnableEgl) {
+if ($EnableEgl -or $EnableHardwareDrivers) {
     $libdrmArchive = 'third_party/mesa-26.3.1/subprojects/packagecache/libdrm-2.4.133.tar.xz'
     if (-not (Test-Path -LiteralPath $libdrmArchive -PathType Leaf)) {
-        throw "The pinned libdrm source archive is required for EGL: $libdrmArchive"
+        throw "The pinned libdrm source archive is required for this Mesa profile: $libdrmArchive"
     }
     $libdrmHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $libdrmArchive).Hash
     if ($libdrmHash -ne 'FC68F9D0BA2EA63C9432A299E14FEA09FAD7A8A66E8039FCD7802CA59F77B4F5') {
@@ -159,19 +175,26 @@ $env:PATH = @(
     $env:PATH
 ) -join ';'
 
+$galliumDrivers = if ($EnableHardwareDrivers) {
+    if ($enableIris) { 'softpipe,iris,nouveau,radeonsi' } else { 'softpipe,nouveau,radeonsi' }
+} else {
+    'softpipe'
+}
 $mesonArgs = @(
     '--cross-file', $crossFile,
     '--native-file', $nativeFile,
     '--wrap-mode=nodownload',
     '-Dplatforms=',
-    '-Dgallium-drivers=softpipe',
+    "-Dgallium-drivers=$galliumDrivers",
     '-Dvulkan-drivers=',
     '-Dglx=disabled',
     "-Degl=$(if ($EnableEgl) { 'enabled' } else { 'disabled' })",
-    '-Dgbm=disabled',
+    "-Dgbm=$(if ($EnableHardwareDrivers) { 'enabled' } else { 'disabled' })",
     '-Dllvm=disabled',
+    "-Dmesa-clc=$(if ($enableIris) { 'system' } else { 'auto' })",
     '-Dgles1=disabled',
     '-Dgles2=disabled',
+    "-Dopengl=$(if ($EnableHardwareDrivers) { 'false' } else { 'true' })",
     '-Dbuild-tests=false',
     '-Dlibdrm:tests=false',
     '-Dlibdrm:install-test-programs=false',
@@ -183,11 +206,10 @@ $mesonArgs = @(
     '-Dzstd=disabled',
     '-Dshader-cache=disabled',
     '-Ddefault_library=static',
-    '-Dopengl=true',
     '-Dbuildtype=release',
     '-Dcpp_std=c++23'
 )
-$mesonArgs += if ($EnableEgl) {
+$mesonArgs += if ($EnableEgl -or $EnableHardwareDrivers) {
     '-Dallow-fallback-for=libdrm'
 } else {
     # Meson preserves prior options across --reconfigure, so explicitly clear
@@ -208,13 +230,42 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $meson compile -C $output
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-foreach ($archive in @(
-    "$output/src/gallium/drivers/softpipe/libsoftpipe.a",
-    "$output/src/mesa/glapi/shared-glapi/libglapi.a"
-)) {
+$expectedArchives = if ($EnableHardwareDrivers) {
+    $archives = @(
+        "$output/src/gallium/drivers/softpipe/libsoftpipe.a",
+        "$output/src/gallium/drivers/nouveau/libnouveau.a",
+        "$output/src/gallium/winsys/nouveau/drm/libnouveauwinsys.a",
+        "$output/src/gallium/drivers/radeonsi/libradeonsi.a",
+        "$output/src/gallium/winsys/radeon/drm/libradeonwinsys.a",
+        "$output/src/gallium/winsys/amdgpu/drm/libamdgpuwinsys.a"
+    )
+    if ($enableIris) {
+        $archives += @(
+            "$output/src/gallium/drivers/iris/libiris.a",
+            "$output/src/gallium/winsys/iris/drm/libiriswinsys.a"
+        )
+    }
+    $archives
+} else {
+    @(
+        "$output/src/gallium/drivers/softpipe/libsoftpipe.a",
+        "$output/src/mesa/glapi/shared-glapi/libglapi.a"
+    )
+}
+foreach ($archive in $expectedArchives) {
     if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
         throw "Mesa build did not produce the expected archive: $archive"
     }
 }
 $eglStatus = if ($EnableEgl) { 'EGL enabled' } else { 'EGL disabled' }
-Write-Output "Built Mesa 26.3.1 Gallium softpipe and GL API dispatch archives for $Architecture ($eglStatus)."
+if ($EnableHardwareDrivers) {
+    Write-Output 'Built opt-in Mesa x86-64 Gallium driver objects: Nouveau and RadeonSI, plus softpipe.'
+    if ($enableIris) {
+        Write-Output 'Iris was included using the system mesa_clc and vtn_bindgen2 tools.'
+    } else {
+        Write-Output 'Iris was gated off: install native mesa_clc and vtn_bindgen2 tools to build Intel Iris objects.'
+    }
+    Write-Output 'These archives are not packaged or runtime-usable yet: the OS has no DRM/KMS device ABI or GPU driver backend.'
+} else {
+    Write-Output "Built Mesa 26.3.1 Gallium softpipe and GL API dispatch archives for $Architecture ($eglStatus)."
+}

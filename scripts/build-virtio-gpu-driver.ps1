@@ -1,0 +1,32 @@
+$ErrorActionPreference = 'Stop'
+Set-Location (Join-Path $PSScriptRoot '..')
+
+$llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
+$clang = Join-Path $llvm 'clang.exe'
+$linker = Join-Path $llvm 'ld.lld.exe'
+$objcopy = Join-Path $llvm 'llvm-objcopy.exe'
+$out = 'build/virtio-gpu-x86_64'
+New-Item -ItemType Directory -Force -Path $out | Out-Null
+
+$flags = @(
+    '--target=x86_64-unknown-none', '-std=c11', '-O2', '-g',
+    '-Wall', '-Wextra', '-Werror', '-ffreestanding',
+    '-fno-stack-protector', '-fno-pic', '-mcmodel=small', '-mno-red-zone',
+    '-mno-mmx', '-mno-avx', '-nostdlib', '-Ikernel/include', '-c'
+)
+$object = Join-Path $out 'virtio_gpu_2d.o'
+$elf = Join-Path $out 'virtio-gpu-2d.elf'
+$binary = Join-Path $out 'virtio-gpu-2d.bin'
+$manifest = Join-Path $out 'virtio-gpu-2d.manifest'
+
+& $clang @flags '-o' $object 'kernel/user/virtio_gpu_2d.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $linker '-T' 'kernel/user/user.ld' '-o' $elf $object
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $objcopy '-O' 'binary' $elf $binary
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& node 'scripts/make-driver-manifest.js' `
+    'config/driver-virtio-gpu-x86_64.json' $manifest
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+Write-Output "Built opt-in VirtIO-GPU 2D driver artifacts under $out."

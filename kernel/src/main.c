@@ -45,6 +45,15 @@
 
 static memobj_t *boot_display_memobj;
 
+static const char *display_vendor_name(uint16_t vendor_id) {
+    switch (vendor_id) {
+    case 0x8086U: return "Intel";
+    case 0x1002U: return "AMD";
+    case 0x10DEU: return "NVIDIA";
+    default: return "other";
+    }
+}
+
 /* ---- Limine requests ---- */
 
 LIMINE_USED LIMINE_SECTION(".requests_start")
@@ -1656,6 +1665,40 @@ void kmain(void) {
     if (pci_topology_ready && pci_quiesce_extended_dma_features() != 0) {
         kprintf("pci: could not clear ATS/PRI/PASID; PCI DMA remains disabled\n");
         pci_ecam_ready = 0;
+    }
+    if (pci_topology_ready && pci_ecam_ready) {
+        pci_display_device_info_t displays[
+            PCI_DISPLAY_DEVICE_SNAPSHOT_MAX] = {0};
+        uint32_t display_count = 0;
+        if (pci_enumerate_display_devices(
+                displays, PCI_DISPLAY_DEVICE_SNAPSHOT_MAX,
+                &display_count) == 0) {
+            if (!display_count) {
+                kprintf("gpu: no reachable PCI display controllers found\n");
+            } else {
+                uint32_t reported = display_count <
+                        PCI_DISPLAY_DEVICE_SNAPSHOT_MAX
+                    ? display_count : PCI_DISPLAY_DEVICE_SNAPSHOT_MAX;
+                for (uint32_t i = 0; i < reported; ++i) {
+                    const pci_display_device_info_t *display = &displays[i];
+                    kprintf("gpu: discovered %s PCI %02x:%02x.%x %04x:%04x class=%02x%02x%02x (no native driver binding)\n",
+                            display_vendor_name(display->vendor_id),
+                            (unsigned)display->bus,
+                            (unsigned)display->device,
+                            (unsigned)display->function,
+                            (unsigned)display->vendor_id,
+                            (unsigned)display->device_id,
+                            (unsigned)display->base_class,
+                            (unsigned)display->subclass,
+                            (unsigned)display->programming_interface);
+                }
+                if (display_count > reported)
+                    kprintf("gpu: display inventory truncated (%lu total)\n",
+                            (unsigned long)display_count);
+            }
+        } else {
+            kprintf("gpu: PCI display inventory unavailable\n");
+        }
     }
     /* Attempt default-deny translation even after a PCI enumeration error so
      * a device that ignored the Bus Master clear cannot DMA during the fatal

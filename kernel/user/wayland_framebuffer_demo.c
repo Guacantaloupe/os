@@ -552,7 +552,8 @@ struct compositor_state {
     volatile uint64_t frame_checksum;
     volatile uint32_t last_pixel;
     os_display_info_t screen;
-    volatile uint32_t *framebuffer;
+    uint32_t *present_pixels;
+    volatile int display_presented;
     uint32_t buffer_width;
     uint32_t buffer_height;
     uint64_t expected_checksum;
@@ -3976,7 +3977,7 @@ static uint32_t wallpaper_row_color(const compositor_state_t *state,
 }
 
 static void render_scene(compositor_state_t *state) {
-    if (!state || !state->framebuffer || !state->scene_pixels ||
+    if (!state || !state->present_pixels || !state->scene_pixels ||
         !state->screen.width || !state->screen.height) return;
     input_popup_reposition_all(state);
     uint32_t width = (uint32_t)state->screen.width;
@@ -4092,13 +4093,16 @@ static void render_scene(compositor_state_t *state) {
     }
 
     for (uint32_t y = 0; y < height; ++y) {
-        volatile uint32_t *dst = (volatile uint32_t *)
-            ((volatile uint8_t *)state->framebuffer +
-             (uint64_t)y * state->screen.pitch_bytes);
+        uint32_t *dst = state->present_pixels + (size_t)y * width;
         const uint32_t *src = state->scene_pixels + (size_t)y * width;
         for (uint32_t x = 0; x < width; ++x)
             dst[x] = framebuffer_pack(state, src[x]);
     }
+    state->display_presented = 0;
+    state->display_presented =
+        syscall(OS_LINUX_SYS_DISPLAY_PRESENT,
+                (uint64_t)(uintptr_t)state->present_pixels,
+                (uint64_t)width * sizeof(uint32_t), width, height) == 0;
 
     uint32_t center_x = width / 2U;
     uint32_t center_y = height / 2U;
@@ -24741,7 +24745,7 @@ static int xdg_toplevel_icon_smoke_dock_center_pixel(
         compositor_state_t *compositor, surface_state_t *target,
         uint32_t *pixel_out) {
     if (!compositor || !target || !pixel_out || !compositor->show_dock ||
-        !compositor->framebuffer || !compositor->scene_pixels ||
+        !compositor->present_pixels || !compositor->scene_pixels ||
         !compositor->screen.width || !compositor->screen.height)
         return -1;
     uint32_t width = (uint32_t)compositor->screen.width;
@@ -24772,11 +24776,10 @@ static int xdg_toplevel_icon_smoke_dock_center_pixel(
 
     render_scene(compositor);
     *pixel_out = compositor->scene_pixels[(size_t)icon_y * width + icon_x];
-    const volatile uint32_t *framebuffer_pixel = (const volatile uint32_t *)
-        ((const volatile uint8_t *)compositor->framebuffer +
-         (uint64_t)icon_y * compositor->screen.pitch_bytes +
-         (uint64_t)icon_x * sizeof(uint32_t));
-    return *framebuffer_pixel == framebuffer_pack(compositor, *pixel_out)
+    uint32_t presented_pixel = compositor->present_pixels[
+        (size_t)icon_y * width + icon_x];
+    return compositor->display_presented &&
+           presented_pixel == framebuffer_pack(compositor, *pixel_out)
         ? 0 : -1;
 }
 
@@ -27826,39 +27829,39 @@ int main(int argc, char **argv) {
     }
     g_compositor.scene_pixels = calloc((size_t)scene_pixel_count,
                                        sizeof(uint32_t));
-    if (!g_compositor.scene_pixels || syscall(OS_LINUX_SYS_DISPLAY_MAP) != 0) {
-        printf("Wayland framebuffer scene allocation/map failed: errno=%d\n",
+    g_compositor.present_pixels = malloc(
+        (size_t)scene_pixel_count * sizeof(uint32_t));
+    if (!g_compositor.scene_pixels || !g_compositor.present_pixels) {
+        printf("Wayland display scene allocation failed: errno=%d\n",
                errno);
         free(g_compositor.scene_pixels);
+        free(g_compositor.present_pixels);
         return 1;
     }
-    printf(standalone ? "Wayland compositor service: framebuffer mapped\n"
-                      : "Wayland demo: framebuffer mapped\n");
+    printf(standalone ? "Wayland compositor service: display present ready\n"
+                      : "Wayland demo: display present ready\n");
     fflush(stdout);
-    g_compositor.framebuffer = (volatile uint32_t *)(uintptr_t)(
-        screen->mapping_base + screen->mapping_offset);
     g_compositor.buffer_width = screen->width < WL_DEMO_MAX_WIDTH
         ? (uint32_t)screen->width : WL_DEMO_MAX_WIDTH;
     g_compositor.buffer_height = screen->height < WL_DEMO_MAX_HEIGHT
         ? (uint32_t)screen->height : WL_DEMO_MAX_HEIGHT;
     if (!standalone && (run_wayland_epoll_mode_smoke() != 0 ||
                         run_wayland_signal_source_smoke() != 0)) {
-        (void)syscall(OS_LINUX_SYS_DISPLAY_UNMAP);
         free(g_compositor.scene_pixels);
+        free(g_compositor.present_pixels);
         return 1;
     }
     if (standalone && desktop_endpoint_handle >= 0) {
         (void)compositor_thread(&g_compositor);
-        if (syscall(OS_LINUX_SYS_DISPLAY_UNMAP) != 0)
-            printf("Wayland framebuffer unmap failed: errno=%d\n", errno);
         free(g_compositor.scene_pixels);
+        free(g_compositor.present_pixels);
         return __atomic_load_n(&g_compositor.failed, __ATOMIC_ACQUIRE)
             ? 1 : 0;
     }
     if (pthread_create(&server, NULL, compositor_thread, &g_compositor) != 0) {
         printf("Wayland compositor thread creation failed\n");
-        (void)syscall(OS_LINUX_SYS_DISPLAY_UNMAP);
         free(g_compositor.scene_pixels);
+        free(g_compositor.present_pixels);
         return 1;
     }
     printf(standalone ? "Wayland compositor service: thread created\n"
@@ -27869,15 +27872,14 @@ int main(int argc, char **argv) {
     if (__atomic_load_n(&g_compositor.failed, __ATOMIC_ACQUIRE)) {
         printf("Wayland server initialization failed: errno=%d\n", errno);
         (void)pthread_join(server, NULL);
-        (void)syscall(OS_LINUX_SYS_DISPLAY_UNMAP);
         free(g_compositor.scene_pixels);
+        free(g_compositor.present_pixels);
         return 1;
     }
     if (standalone) {
         int join_result = pthread_join(server, NULL);
-        if (syscall(OS_LINUX_SYS_DISPLAY_UNMAP) != 0)
-            printf("Wayland framebuffer unmap failed: errno=%d\n", errno);
         free(g_compositor.scene_pixels);
+        free(g_compositor.present_pixels);
         return join_result == 0 ? 0 : 1;
     }
     printf("Wayland demo: server ready; connecting test client\n");
@@ -27916,8 +27918,7 @@ int main(int argc, char **argv) {
         result = run_xdg_minimized_smoke(&g_compositor);
     wl_display_terminate(g_compositor.display);
     (void)pthread_join(server, NULL);
-    if (syscall(OS_LINUX_SYS_DISPLAY_UNMAP) != 0)
-        printf("Wayland framebuffer unmap failed: errno=%d\n", errno);
     free(g_compositor.scene_pixels);
+    free(g_compositor.present_pixels);
     return result;
 }

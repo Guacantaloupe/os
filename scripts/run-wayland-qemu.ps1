@@ -19,9 +19,15 @@ param(
     [switch]$CherryUsbOnly,
     [switch]$MesaOnly,
     [switch]$SdlOnly,
+    [switch]$VirtioGpu,
+    [switch]$VirtioVgaFramebuffer,
+    [switch]$ShowDisplay,
     [switch]$DebugFaultCpu
 )
 $ErrorActionPreference = 'Stop'
+if ($VirtioGpu -and $VirtioVgaFramebuffer) {
+    throw '-VirtioGpu and -VirtioVgaFramebuffer use the same PCIe root port; choose one.'
+}
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $repoRoot
 $appCatalogHeader = Join-Path $repoRoot 'kernel/include/abi/os_app_catalog.h'
@@ -252,8 +258,33 @@ $arguments = @(
     '-drive', "if=pflash,format=raw,readonly=on,file=$ovmf",
     '-drive', "format=raw,file=fat:rw:$bootRoot",
     '-qmp', "tcp:127.0.0.1:$qmpPort,server=on,wait=off",
-    '-serial', "file:$log", '-serial', 'null', '-display', 'none',
+    '-serial', "file:$log", '-serial', 'null',
     '-no-reboot', '-no-shutdown')
+if ($ShowDisplay) {
+    $arguments += @('-display', 'gtk')
+} else {
+    $arguments += @('-display', 'none')
+}
+if ($VirtioVgaFramebuffer) {
+    # Use VirtIO VGA as the firmware-selected primary display. The OS continues
+    # through its existing Limine framebuffer ABI; this is a scanout path, not
+    # a guest VirtIO-GPU command-queue or 3D acceleration driver.
+    $arguments += @(
+        '-vga', 'none',
+        '-device', 'pcie-root-port,id=rp3,chassis=3,slot=3',
+        '-device', 'virtio-vga,bus=rp3'
+    )
+}
+if ($VirtioGpu) {
+    # Keep the GPU behind its own root port so PCI requester isolation can be
+    # checked independently from the NIC and AHCI endpoint. Until the guest
+    # VirtIO-GPU driver is packaged, Limine's framebuffer remains the display
+    # path and this option only exposes the device for driver development.
+    $arguments += @(
+        '-device', 'pcie-root-port,id=rp3,chassis=3,slot=3',
+        '-device', 'virtio-gpu-pci,bus=rp3,iommu_platform=on'
+    )
+}
 if ($DebugFaultCpu) {
     $arguments += @(
         '-d', 'cpu',

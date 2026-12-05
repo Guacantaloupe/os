@@ -1604,6 +1604,59 @@ int pci_find_unique_match(uint16_t vendor_id, uint16_t device_id,
     return 0;
 }
 
+int pci_enumerate_display_devices(pci_display_device_info_t *devices,
+                                  uint32_t capacity,
+                                  uint32_t *count_out) {
+    if (!count_out || (capacity && !devices) || !pci_topology_valid)
+        return -1;
+
+    uint32_t count = 0;
+    for (uint16_t bus_number = 0; bus_number < 256; ++bus_number) {
+        if (!pci_reachable_buses[bus_number]) continue;
+        uint8_t bus = (uint8_t)bus_number;
+        for (uint8_t device = 0; device < 32; ++device) {
+            uint32_t id0 = pci_read32(bus, device, 0, 0x00);
+            uint16_t vendor0 = (uint16_t)id0;
+            if (id0 == UINT32_MAX || vendor0 == 0) continue;
+
+            uint8_t header =
+                (uint8_t)(pci_read32(bus, device, 0, 0x0C) >> 16);
+            uint8_t function_count = (header & 0x80U) ? 8U : 1U;
+            for (uint8_t function = 0; function < function_count;
+                 ++function) {
+                uint32_t identity = function == 0
+                    ? id0 : pci_read32(bus, device, function, 0x00);
+                uint16_t vendor = (uint16_t)identity;
+                if (identity == UINT32_MAX || vendor == 0) continue;
+
+                uint32_t class_register =
+                    pci_read32(bus, device, function, 0x08);
+                if ((uint8_t)(class_register >> 24) != 0x03U ||
+                    !pci_function_reachable(bus, device, function))
+                    continue;
+                if (count < capacity) {
+                    devices[count] = (pci_display_device_info_t){
+                        .vendor_id = vendor,
+                        .device_id = (uint16_t)(identity >> 16),
+                        .bus = bus,
+                        .device = device,
+                        .function = function,
+                        .base_class = (uint8_t)(class_register >> 24),
+                        .subclass = (uint8_t)(class_register >> 16),
+                        .programming_interface =
+                            (uint8_t)(class_register >> 8),
+                    };
+                }
+                if (count == UINT32_MAX) return -1;
+                ++count;
+            }
+        }
+    }
+
+    *count_out = count;
+    return 0;
+}
+
 int pci_mmio_range_is_bar(uint8_t bus, uint8_t dev, uint8_t fn,
                           uint64_t phys, uint64_t pages) {
     if (dev >= 32 || fn >= 8 || !pages ||

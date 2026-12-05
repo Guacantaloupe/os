@@ -221,13 +221,15 @@ domain was available. AArch64 QEMU now accepts and starts the isolated PL031 man
 only static `ET_EXEC`, not PIE or dynamically linked images.
 
 Opt-in x86-64 and AArch64 Linux syscall personalities are available for isolated
-user threads. Blocked standard signals now support per-thread `rt_sigprocmask`,
-self-process `kill`/`tgkill`, and `signalfd4` with `poll` and 128-byte `read`
+user threads. Blocked standard signals support per-thread `rt_sigprocmask`,
+same-task `kill`/`tgkill`, and `signalfd4` with `poll` and 128-byte `read`
 records. Standard signals coalesce; `SIGKILL` and `SIGSTOP` cannot be blocked.
-Dynamic mlibc signal smokes passed on x86-64 and AArch64 QEMU. Full AArch64
-Wayland pointer and x86-64 Wayland QEMU acceptance also passed. Signal delivery
-to other processes, asynchronous handlers/default actions, real-time signal
-queues, and `ppoll` temporary masks remain unsupported.
+The 2026-12-05 update applies default termination for self-targeted, unblocked
+`SIGKILL`, `SIGINT`, `SIGABRT`, and `SIGTERM`, recording `128 + signal` as the
+thread-group exit status. The new fatal-action path has x86-64 and AArch64
+kernel-object compile evidence only; no runtime signal-termination acceptance
+has been run. Cross-process delivery, `rt_sigaction` handlers, real-time signal
+queues, job control, and `ppoll` temporary masks remain unsupported.
 
 The ABI also implements `read`, `write`, `pread64`/`pwrite64` (bounded to 64 KiB,
 with the shared open-file offset restored after each call), `readv`/`writev` (up to 32 vectors and
