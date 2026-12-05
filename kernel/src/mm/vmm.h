@@ -15,7 +15,7 @@
 #define VMM_USER_OWNED_PAGE_LIMIT 8192U
 #endif
 
-#define VMM_KERNEL_STACK_SLOT_COUNT 128U
+#define VMM_KERNEL_STACK_SLOT_COUNT 1056U
 #define VMM_KERNEL_STACK_MAX_PAGES 16U
 
 /* Minimal VMM: extends the live (Limine-provided) page tables.

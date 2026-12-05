@@ -41,8 +41,14 @@ extern uint64_t apic_ticks(void);
 #define USER_CS 0x23 /* GDT ucode | RPL3 */
 #define USER_SS 0x1B /* GDT udata | RPL3 */
 
-static thread_t *threads[MAX_THREADS];
+static thread_t *initial_threads[THREAD_TABLE_INITIAL_CAPACITY];
+static thread_t **threads = initial_threads;
+static uint32_t thread_capacity = THREAD_TABLE_INITIAL_CAPACITY;
 static int thread_count;
+/* Scratch is shared only while scheduler_lock is held. Avoid placing a
+ * THREAD_TABLE_LIMIT-sized process table on the small kernel stack. */
+static uint64_t user_group_scratch[THREAD_TABLE_LIMIT];
+static uint64_t user_tree_id_scratch[THREAD_TABLE_LIMIT];
 static uint64_t next_id = 1; /* Zero is reserved as an invalid thread ID. */
 static thread_t *handoff_target;
 static uint32_t consecutive_donated_switches;
@@ -93,6 +99,31 @@ uint64_t sched_lock_irqsave(void) {
 
 void sched_unlock_irqrestore(uint64_t flags) {
     spin_unlock_irqrestore(&scheduler_lock, flags);
+}
+
+/* Caller holds scheduler_lock. The table grows geometrically to a hard limit;
+ * retaining the current allocation avoids moving it while readers iterate. */
+static int thread_table_reserve_locked(void) {
+    if ((uint32_t)thread_count < thread_capacity) return 0;
+    if (thread_count < 0 || (uint32_t)thread_count >= MAX_THREADS) return -1;
+    uint32_t next_capacity = thread_capacity;
+    if (!next_capacity) next_capacity = THREAD_TABLE_INITIAL_CAPACITY;
+    while (next_capacity <= (uint32_t)thread_count &&
+           next_capacity < MAX_THREADS) {
+        if (next_capacity > MAX_THREADS / 2U) {
+            next_capacity = MAX_THREADS;
+            break;
+        }
+        next_capacity *= 2U;
+    }
+    if (next_capacity <= (uint32_t)thread_count) return -1;
+    thread_t **grown = kmalloc((size_t)next_capacity * sizeof(*grown));
+    if (!grown) return -1;
+    memcpy(grown, threads, (size_t)thread_count * sizeof(*grown));
+    if (threads != initial_threads) kfree(threads);
+    threads = grown;
+    thread_capacity = next_capacity;
+    return 0;
 }
 
 static _Noreturn void idle_loop(void *arg) {
@@ -164,6 +195,7 @@ void sched_init(void) {
     thread_t *t0 = thread_alloc("boot");
     if (!t0) kpanic("sched: cannot allocate boot thread");
     t0->state = THREAD_RUNNING;
+    /* The bootstrap array has room before APs or reaper scheduling begin. */
     threads[thread_count++] = t0;
     pc->current = t0;
     pc->kstack = 0;
@@ -190,7 +222,6 @@ thread_t *sched_current(void) {
 }
 
 uint16_t sched_user_process_count(void) {
-    uint64_t groups[THREAD_TABLE_LIMIT];
     uint32_t count = 0;
     sched_lock();
     for (int i = 0; i < thread_count; ++i) {
@@ -198,9 +229,9 @@ uint16_t sched_user_process_count(void) {
         if (!thread->user_rip || thread->state == THREAD_DEAD) continue;
         uint64_t group = thread->group_id ? thread->group_id : thread->id;
         uint32_t slot = 0;
-        while (slot < count && groups[slot] != group) ++slot;
+        while (slot < count && user_group_scratch[slot] != group) ++slot;
         if (slot == count && count < THREAD_TABLE_LIMIT)
-            groups[count++] = group;
+            user_group_scratch[count++] = group;
     }
     sched_unlock();
     return count > UINT16_MAX ? UINT16_MAX : (uint16_t)count;
@@ -286,7 +317,7 @@ int sched_linux_set_affinity(thread_t *caller, int32_t pid,
 
 thread_t *thread_create(const char *name, void (*entry)(void *), void *arg) {
     sched_lock();
-    if (thread_count >= MAX_THREADS) {
+    if (thread_table_reserve_locked() != 0) {
         sched_unlock();
         return NULL;
     }
@@ -484,6 +515,24 @@ int thread_set_linux_x86_64_vfs_path_root(thread_t *t, const char *root) {
     (void)root;
     return -1;
 #endif
+}
+
+int thread_set_linux_vfs_path_root_extra(thread_t *t, const char *root) {
+    size_t length = 0;
+    if (!t || sched_linux_vfs_root_length(root, &length) != 0) return -1;
+    sched_lock();
+    if (!t->user_rip || t->state != THREAD_BLOCKED || t->on_cpu ||
+        !t->linux_process ||
+        (t->syscall_personality != THREAD_SYSCALL_LINUX_X86_64 &&
+         t->syscall_personality != THREAD_SYSCALL_LINUX_AARCH64)) {
+        sched_unlock();
+        return -1;
+    }
+    memset(t->linux_process->vfs_path_root_extra, 0,
+           sizeof(t->linux_process->vfs_path_root_extra));
+    memcpy(t->linux_process->vfs_path_root_extra, root, length);
+    sched_unlock();
+    return 0;
 }
 
 int thread_set_linux_aarch64_vfs_rights(thread_t *t, uint8_t rights) {
@@ -738,7 +787,16 @@ static thread_t *thread_create_user_with_personality(
         sched_unlock();
         return NULL;
     }
-    if (thread_count >= MAX_THREADS) {
+    uint32_t user_slots = 0;
+    for (int i = 0; i < thread_count; ++i) {
+        if (threads[i]->user_rip && threads[i]->state != THREAD_DEAD)
+            ++user_slots;
+    }
+    if (user_slots >= THREAD_USER_TABLE_LIMIT) {
+        sched_unlock();
+        return NULL;
+    }
+    if (thread_table_reserve_locked() != 0) {
         sched_unlock();
         return NULL;
     }
@@ -1235,7 +1293,7 @@ thread_t *thread_create_linux_clone_locked(
     if (!parent || !context || !parent->linux_process ||
         parent->address_space || !user_stack || (user_stack & 15U) != 0 ||
         parent->linux_process->refs == UINT32_MAX ||
-        thread_count >= MAX_THREADS ||
+        thread_table_reserve_locked() != 0 ||
         !vmm_user_exec_ok(parent->pml4, context->rip) ||
         !vmm_user_range_ok(parent->pml4, user_stack - 1, 1, 1)) return 0;
     uint32_t user_slots = 0;
@@ -1282,7 +1340,8 @@ thread_t *thread_create_linux_aarch64_clone_locked(
     if (!parent || !frame || !parent->linux_process || parent->address_space ||
         !user_stack || (user_stack & 15U) ||
         parent->linux_process->refs == UINT32_MAX ||
-        thread_count >= MAX_THREADS || frame->elr >= (1ULL << 48) ||
+        thread_table_reserve_locked() != 0 ||
+        frame->elr >= (1ULL << 48) ||
         !vmm_user_exec_ok(parent->pml4, frame->elr) ||
         !vmm_user_range_ok(parent->pml4, user_stack - 1, 1, 1) ||
         (tls_base && !vmm_user_range_ok(parent->pml4, tls_base, 1, 1)))
@@ -1325,7 +1384,8 @@ thread_t *thread_create_user_in_addrspace_locked(
     thread_t *parent, struct addrspace *as, uint64_t user_rip,
     uint64_t user_rsp) {
     if (!parent || !as || !user_rip || !user_rsp ||
-        ((user_rsp & 15u) != 0) || thread_count >= MAX_THREADS ||
+        ((user_rsp & 15u) != 0) ||
+        thread_table_reserve_locked() != 0 ||
         as->root == vmm_kernel_pml4() ||
         !vmm_user_exec_ok(as->root, user_rip) ||
         !vmm_user_range_ok(as->root, user_rsp - 1, 1, 1)) return 0;
@@ -1768,7 +1828,7 @@ static void terminate_user_thread_locked(thread_t *target) {
 /* User children are part of their creator's failure domain. Drivers may not
  * leave worker threads alive after the manager quarantines or restarts them. */
 static void terminate_user_tree_locked(thread_t *root) {
-    uint64_t ids[MAX_THREADS];
+    uint64_t *ids = user_tree_id_scratch;
     int id_count = 1;
     ids[0] = root->id;
     for (int i = 0; i < thread_count; ++i) {
@@ -1781,7 +1841,7 @@ static void terminate_user_tree_locked(thread_t *root) {
         for (int i = 0; i < thread_count; ++i) {
             thread_t *candidate = threads[i];
             if (!candidate->user_rip || candidate->state == THREAD_DEAD ||
-                id_count >= MAX_THREADS) continue;
+                (uint32_t)id_count >= MAX_THREADS) continue;
             for (int p = 0; p < id_count; ++p) {
                 if (candidate->parent_id == ids[p]) {
                     terminate_user_thread_locked(candidate);

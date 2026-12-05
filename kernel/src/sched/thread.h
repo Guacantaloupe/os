@@ -8,7 +8,8 @@
 #include "../sync.h"
 #include "../../include/abi/ipc.h"
 
-#define THREAD_TABLE_LIMIT 64
+#define THREAD_TABLE_LIMIT 1024U
+#define THREAD_TABLE_INITIAL_CAPACITY 64U
 #define THREAD_KERNEL_THREAD_RESERVE 8
 #define THREAD_USER_TABLE_LIMIT \
     (THREAD_TABLE_LIMIT - THREAD_KERNEL_THREAD_RESERVE)
@@ -178,9 +179,10 @@ typedef struct thread_linux_process {
     uint32_t linux_pending_signal_sender[65];
     char cwd[4096];
     /* Empty means unrestricted VFS path access for explicitly trusted boot
-     * tasks. App Manager launched Linux apps are confined to /lib for their
-     * dynamic runtime files until a file capability broker exists. */
+     * tasks. App Manager launches are confined to /lib plus an optional
+     * catalogued data root. */
     char vfs_path_root[THREAD_LINUX_VFS_ROOT_MAX];
+    char vfs_path_root_extra[THREAD_LINUX_VFS_ROOT_MAX];
     uint8_t stdio_open_mask;
     uint8_t vfs_rights;
     uint8_t network_rights;

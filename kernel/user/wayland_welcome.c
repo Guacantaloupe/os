@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <sched.h>
 #include <stdint.h>
@@ -30,6 +31,23 @@
 #define WINDOW_MAX_HEIGHT 1536U
 #define BUTTON_LEFT 0x110U
 #define SETTINGS_DRIVER_LIMIT 16U
+#define FILE_MANAGER_ENTRY_LIMIT 256U
+#define FILE_MANAGER_VISIBLE_ENTRY_COUNT 7U
+
+typedef struct {
+    uint64_t inode;
+    int64_t offset;
+    uint16_t record_length;
+    uint8_t type;
+    char name[];
+} __attribute__((packed)) welcome_linux_dirent64_t;
+
+typedef struct {
+    char name[256];
+    char display_name[256];
+    uint8_t is_directory;
+    uint8_t type;
+} welcome_file_entry_t;
 
 #define OS_APP_CATALOG_ENTRY(id_value, app_id_value, display_name_value, \
                              module_tag_value, image_path_value, \
@@ -118,7 +136,15 @@ struct welcome_app {
     int settings_mode;
     int clipboard_provider_mode;
     int text_viewer_mode;
+    int file_manager_mode;
     char text_viewer_document[4096];
+    char file_manager_path[256];
+    char file_manager_preview_name[256];
+    welcome_file_entry_t *file_manager_entries;
+    uint32_t file_manager_entry_count;
+    uint32_t file_manager_page;
+    int file_manager_more_entries;
+    int file_manager_preview;
     int clipboard_selection_published;
     int clipboard_provider_privileged_global_seen;
     int clipboard_external_pending;
@@ -392,6 +418,184 @@ static int welcome_text_viewer_load(welcome_app_t *app, int cap_handle,
                   OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
                       OS_LINUX_CAP_GRANT);
     return unmapped ? 0 : -1;
+}
+
+static int welcome_file_manager_refresh(welcome_app_t *app) {
+    if (!app || !app->file_manager_path[0] ||
+        !app->file_manager_entries) return -1;
+    app->file_manager_entry_count = 0;
+    app->file_manager_more_entries = 0;
+    app->file_manager_preview = 0;
+    app->file_manager_page = 0;
+    int fd = open(app->file_manager_path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DIRECTORY UNAVAILABLE");
+        return -1;
+    }
+    uint64_t records[512];
+    int parse_error = 0;
+    for (;;) {
+        ssize_t byte_count = getdents64(fd, records, sizeof(records));
+        if (byte_count < 0 || (uint64_t)byte_count > sizeof(records)) {
+            app->file_manager_entry_count = 0;
+            app->file_manager_more_entries = 0;
+            (void)close(fd);
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DIRECTORY READ FAILED");
+            return -1;
+        }
+        if (!byte_count) break;
+        size_t offset = 0;
+        while (offset < (size_t)byte_count) {
+            const welcome_linux_dirent64_t *entry =
+                (const welcome_linux_dirent64_t *)((const uint8_t *)records +
+                                                    offset);
+            size_t minimum = offsetof(welcome_linux_dirent64_t, name) + 1U;
+            if (entry->record_length < minimum ||
+                entry->record_length > (size_t)byte_count - offset) {
+                parse_error = 1;
+                break;
+            }
+            size_t name_capacity = entry->record_length -
+                offsetof(welcome_linux_dirent64_t, name);
+            size_t name_length = 0;
+            while (name_length < name_capacity && entry->name[name_length])
+                ++name_length;
+            if (name_length == name_capacity) {
+                parse_error = 1;
+                break;
+            }
+            if (!((name_length == 1U && entry->name[0] == '.') ||
+                  (name_length == 2U && entry->name[0] == '.' &&
+                   entry->name[1] == '.'))) {
+                if (app->file_manager_entry_count ==
+                    FILE_MANAGER_ENTRY_LIMIT) {
+                    app->file_manager_more_entries = 1;
+                    offset = (size_t)byte_count;
+                    break;
+                }
+                welcome_file_entry_t *target = &app->file_manager_entries[
+                    app->file_manager_entry_count++];
+                memcpy(target->name, entry->name, name_length);
+                target->name[name_length] = '\0';
+                for (size_t i = 0; i < name_length; ++i) {
+                    unsigned char ch = (unsigned char)entry->name[i];
+                    target->display_name[i] = ch >= 32U && ch <= 126U
+                        ? (char)ch : '?';
+                }
+                target->display_name[name_length] = '\0';
+                target->type = entry->type;
+                target->is_directory = entry->type == 4U;
+            }
+            offset += entry->record_length;
+        }
+        if (app->file_manager_entry_count == FILE_MANAGER_ENTRY_LIMIT &&
+            app->file_manager_more_entries) {
+            break;
+        }
+        if (parse_error) break;
+        if (offset < (size_t)byte_count) break;
+    }
+    int close_result = close(fd);
+    if (close_result != 0) {
+        app->file_manager_entry_count = 0;
+        app->file_manager_more_entries = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DIRECTORY CLOSE FAILED");
+        return -1;
+    }
+    if (parse_error) {
+        app->file_manager_entry_count = 0;
+        app->file_manager_more_entries = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DIRECTORY ENTRY INVALID");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             app->file_manager_more_entries ? "FIRST %u ITEMS (MORE HIDDEN)"
+                                           : "%u ITEMS",
+             app->file_manager_entry_count);
+    return 0;
+}
+
+static void welcome_file_manager_open(welcome_app_t *app, uint32_t index) {
+    if (!app || index >= app->file_manager_entry_count) return;
+    const welcome_file_entry_t *entry = &app->file_manager_entries[index];
+    size_t path_length = strlen(app->file_manager_path);
+    size_t name_length = strlen(entry->name);
+    if (entry->is_directory) {
+        if (path_length + name_length + 2U >=
+            sizeof(app->file_manager_path)) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "PATH IS TOO LONG");
+            return;
+        }
+        if (path_length > 0 && app->file_manager_path[path_length - 1U] == '/')
+            app->file_manager_path[path_length - 1U] = '\0';
+        path_length = strlen(app->file_manager_path);
+        app->file_manager_path[path_length++] = '/';
+        memcpy(app->file_manager_path + path_length, entry->name,
+               name_length + 1U);
+        (void)welcome_file_manager_refresh(app);
+        return;
+    }
+    if (entry->type != 8U) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "UNSUPPORTED FILE TYPE");
+        return;
+    }
+
+    char path[sizeof(app->file_manager_path) + 257U];
+    if (path_length + name_length + 2U > sizeof(path)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "PATH IS TOO LONG");
+        return;
+    }
+    snprintf(path, sizeof(path), "%s/%s", app->file_manager_path,
+             entry->name);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "FILE CANNOT BE OPENED");
+        return;
+    }
+    char contents[2048];
+    ssize_t count = read(fd, contents, sizeof(contents) - 1U);
+    int close_result = close(fd);
+    if (count < 0 || close_result != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "FILE READ FAILED");
+        return;
+    }
+    size_t output = 0;
+    for (ssize_t i = 0; i < count &&
+         output + 1U < sizeof(app->text_viewer_document); ++i) {
+        unsigned char ch = (unsigned char)contents[i];
+        if (ch == '\r') continue;
+        app->text_viewer_document[output++] =
+            (ch == '\n' || ch == '\t' || (ch >= 32U && ch <= 126U))
+                ? (char)(ch == '\t' ? ' ' : ch) : '?';
+    }
+    app->text_viewer_document[output] = '\0';
+    memcpy(app->file_manager_preview_name, entry->display_name,
+           strlen(entry->display_name) + 1U);
+    app->file_manager_preview = 1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             count == (ssize_t)(sizeof(contents) - 1U)
+                 ? "PREVIEW TRUNCATED TO 2 KB" : "READ ONLY PREVIEW");
+}
+
+static void welcome_file_manager_parent(welcome_app_t *app) {
+    if (!app || strcmp(app->file_manager_path, "/ext") == 0) return;
+    char *slash = strrchr(app->file_manager_path, '/');
+    if (!slash || slash <= app->file_manager_path + 3U) {
+        snprintf(app->file_manager_path, sizeof(app->file_manager_path),
+                 "/ext");
+    } else {
+        *slash = '\0';
+    }
+    (void)welcome_file_manager_refresh(app);
 }
 
 static int welcome_driver_control_call(welcome_app_t *app,
@@ -2250,6 +2454,64 @@ static void welcome_paint(welcome_app_t *app) {
                 0xffd2e3f2U);
         return;
     }
+    if (app->file_manager_mode) {
+        welcome_draw_text(app, "FILE MANAGER", welcome_scale_x(app, 16U),
+                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        welcome_draw_text(app, app->file_manager_path,
+                          welcome_scale_x(app, 24U),
+                          welcome_scale_y(app, 31U), 0xffb8caddU);
+        if (app->file_manager_preview) {
+            welcome_draw_text(app, "BACK", welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            welcome_draw_text(app, app->file_manager_preview_name,
+                              welcome_scale_x(app, 82U),
+                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            welcome_draw_text(app, app->text_viewer_document,
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 64U), 0xfff4f8fcU);
+        } else {
+            welcome_draw_text(app, "UP", welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 84U),
+                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            uint32_t page_count = (app->file_manager_entry_count +
+                FILE_MANAGER_VISIBLE_ENTRY_COUNT - 1U) /
+                FILE_MANAGER_VISIBLE_ENTRY_COUNT;
+            if (!page_count) page_count = 1U;
+            welcome_draw_text(app, "PREV", welcome_scale_x(app, 164U),
+                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            welcome_draw_text(app, "NEXT", welcome_scale_x(app, 224U),
+                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            char page_label[32];
+            snprintf(page_label, sizeof(page_label), "%u/%u",
+                     app->file_manager_page + 1U, page_count);
+            welcome_draw_text(app, page_label, welcome_scale_x(app, 270U),
+                              welcome_scale_y(app, 47U), 0xffb8caddU);
+            uint32_t first = app->file_manager_page *
+                             FILE_MANAGER_VISIBLE_ENTRY_COUNT;
+            uint32_t visible = app->file_manager_entry_count > first
+                ? app->file_manager_entry_count - first : 0U;
+            if (visible > FILE_MANAGER_VISIBLE_ENTRY_COUNT)
+                visible = FILE_MANAGER_VISIBLE_ENTRY_COUNT;
+            for (uint32_t row = 0; row < visible; ++row) {
+                uint32_t i = first + row;
+                char label[272];
+                snprintf(label, sizeof(label), "%s%s",
+                         app->file_manager_entries[i].is_directory
+                             ? "[DIR] " : "      ",
+                         app->file_manager_entries[i].display_name);
+                welcome_draw_text(app, label, welcome_scale_x(app, 24U),
+                    welcome_scale_y(app, 63U + row * 13U),
+                    app->file_manager_entries[i].is_directory
+                        ? 0xffa9c5b0U : 0xfff4f8fcU);
+            }
+        }
+        welcome_draw_text(app, app->desktop_status[0]
+            ? app->desktop_status : "READ ONLY SYSTEM VOLUME",
+            welcome_scale_x(app, 24U), welcome_scale_y(app, 168U),
+            0xffa9c5b0U);
+        return;
+    }
     if (app->text_viewer_mode) {
         welcome_draw_text(app, "TEXT VIEWER", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), 0xffe7f0f8U);
@@ -2580,6 +2842,44 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                      "CLIPBOARD SERVICE ERROR");
             welcome_present(app);
         }
+        return;
+    }
+    if (app->file_manager_mode && button == BUTTON_LEFT &&
+        state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        if (app->file_manager_preview) {
+            if (design_y >= 38 && design_y < 58 &&
+                design_x >= 20 && design_x < 72) {
+                app->file_manager_preview = 0;
+                welcome_present(app);
+            }
+            return;
+        }
+        if (design_y >= 38 && design_y < 58 &&
+            design_x >= 20 && design_x < 74) {
+            welcome_file_manager_parent(app);
+        } else if (design_y >= 38 && design_y < 58 &&
+                   design_x >= 76 && design_x < 154) {
+            (void)welcome_file_manager_refresh(app);
+        } else if (design_y >= 38 && design_y < 58 &&
+                   design_x >= 156 && design_x < 210) {
+            if (app->file_manager_page) --app->file_manager_page;
+        } else if (design_y >= 38 && design_y < 58 &&
+                   design_x >= 212 && design_x < 264) {
+            uint32_t page_count = (app->file_manager_entry_count +
+                FILE_MANAGER_VISIBLE_ENTRY_COUNT - 1U) /
+                FILE_MANAGER_VISIBLE_ENTRY_COUNT;
+            if (page_count && app->file_manager_page + 1U < page_count)
+                ++app->file_manager_page;
+        } else if (design_y >= 60 && design_y < 151 &&
+                   design_x >= 20 && design_x < 300) {
+            uint32_t index = app->file_manager_page *
+                FILE_MANAGER_VISIBLE_ENTRY_COUNT +
+                (uint32_t)(design_y - 60) / 13U;
+            welcome_file_manager_open(app, index);
+        } else {
+            return;
+        }
+        welcome_present(app);
         return;
     }
     if (app->text_viewer_mode) return;
@@ -3702,14 +4002,16 @@ static int welcome_initialize(welcome_app_t *app) {
     xdg_toplevel_set_title(app->toplevel, app->settings_mode
         ? "System Settings" : app->clipboard_provider_mode
             ? "Clipboard Example" : app->text_viewer_mode
-                ? "Text Viewer" : app->dock_secondary
-                    ? "Welcome secondary" : "Welcome to your OS");
+                ? "Text Viewer" : app->file_manager_mode
+                    ? "File Manager" : app->dock_secondary
+                        ? "Welcome secondary" : "Welcome to your OS");
     xdg_toplevel_set_app_id(app->toplevel, app->settings_mode
         ? "org.os.system.settings" : app->clipboard_provider_mode
             ? "org.os.example.clipboard" : app->text_viewer_mode
-                ? "org.os.system.text-viewer" : app->dock_secondary
-                    ? "org.os.system.welcome.secondary"
-                    : "org.os.system.welcome");
+                ? "org.os.system.text-viewer" : app->file_manager_mode
+                    ? "org.os.system.file-manager" : app->dock_secondary
+                        ? "org.os.system.welcome.secondary"
+                        : "org.os.system.welcome");
     xdg_toplevel_set_min_size(app->toplevel, (int32_t)WINDOW_MIN_WIDTH,
                               (int32_t)WINDOW_MIN_HEIGHT);
     xdg_toplevel_set_max_size(app->toplevel, (int32_t)WINDOW_MAX_WIDTH,
@@ -3805,6 +4107,8 @@ int main(int argc, char **argv) {
         strcmp(argv[0], "/system/apps/clipboard-example") == 0;
     app.text_viewer_mode = argc > 0 && argv[0] &&
         strcmp(argv[0], "/system/apps/text-viewer") == 0;
+    app.file_manager_mode = argc > 0 && argv[0] &&
+        strcmp(argv[0], "/system/apps/file-manager") == 0;
     int data_cap_handle = -1;
     uint32_t data_size = 0;
     uint32_t data_type = 0;
@@ -3871,6 +4175,17 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    if (app.file_manager_mode) {
+        snprintf(app.file_manager_path, sizeof(app.file_manager_path),
+                 "/ext");
+        app.file_manager_entries = calloc(
+            FILE_MANAGER_ENTRY_LIMIT, sizeof(*app.file_manager_entries));
+        if (!app.file_manager_entries) {
+            printf("File Manager: entry table allocation failed\n");
+            return 1;
+        }
+        (void)welcome_file_manager_refresh(&app);
+    }
     app.pointer_x = -1;
     app.pointer_y = -1;
     snprintf(app.desktop_status, sizeof(app.desktop_status),
@@ -3878,17 +4193,20 @@ int main(int argc, char **argv) {
     if (welcome_connect(&app) != 0) {
         printf("Wayland welcome: compositor connection failed (errno=%d)\n",
                errno);
+        free(app.file_manager_entries);
         return 1;
     }
     if (welcome_clipboard_auxiliary_connect(&app) != 0) {
         printf("Clipboard Example: secondary Wayland connection failed (errno=%d)\n",
                errno);
         welcome_cleanup(&app);
+        free(app.file_manager_entries);
         return 1;
     }
     if (welcome_initialize(&app) != 0) {
         printf("Wayland welcome: window setup failed (errno=%d)\n", errno);
         welcome_cleanup(&app);
+        free(app.file_manager_entries);
         return 1;
     }
     if (app.settings_mode) {
@@ -3898,7 +4216,7 @@ int main(int argc, char **argv) {
         (void)welcome_session_refresh(&app, 0);
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
-    } else if (!app.text_viewer_mode) {
+    } else if (!app.text_viewer_mode && !app.file_manager_mode) {
         welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG);
         (void)welcome_session_refresh(&app, 0);
     }
@@ -3942,5 +4260,6 @@ int main(int argc, char **argv) {
         }
     }
     welcome_cleanup(&app);
+    free(app.file_manager_entries);
     return 0;
 }

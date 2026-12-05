@@ -31,6 +31,8 @@ int thread_set_linux_network_rights(thread_t *t, uint8_t rights);
 int thread_set_linux_x86_64_vfs_rights(thread_t *t, uint8_t rights);
 /* Confine normalized VFS path operations to one canonical absolute root. */
 int thread_set_linux_x86_64_vfs_path_root(thread_t *t, const char *root);
+/* Add one canonical data path root before start; it does not authorize exec. */
+int thread_set_linux_vfs_path_root_extra(thread_t *t, const char *root);
 int thread_set_linux_x86_64_brk(thread_t *t, uint64_t base, uint64_t limit);
 
 /* Create a user thread with an optional x86 port-I/O range grant. IOPL stays 0. */

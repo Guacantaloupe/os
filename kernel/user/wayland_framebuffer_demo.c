@@ -15492,7 +15492,8 @@ static int desktop_app_snapshot(uint8_t *bytes) {
                OS_APP_CAPABILITY_INPUT_METHOD |
                OS_APP_CAPABILITY_NETWORK_CONNECT |
                OS_APP_CAPABILITY_NETWORK_LISTEN |
-               OS_APP_CAPABILITY_PRINTER_SUBMIT)) != 0 ||
+               OS_APP_CAPABILITY_PRINTER_SUBMIT |
+               OS_APP_CAPABILITY_FILE_BROWSE)) != 0 ||
             desktop_app_snapshot_append_string(
                 bytes, &used, app->application_id, 128U,
                 &record->app_id_offset, &record->app_id_length) != 0 ||

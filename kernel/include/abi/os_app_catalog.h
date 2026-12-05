@@ -10,6 +10,7 @@ enum {
     OS_APP_ENTRY_SETTINGS = 3,
     OS_APP_ENTRY_CLIPBOARD_EXAMPLE = 4,
     OS_APP_ENTRY_TEXT_VIEWER = 5,
+    OS_APP_ENTRY_FILE_MANAGER = 6,
 };
 
 /* System services share the immutable launch catalog, but are kept out of the
@@ -28,6 +29,8 @@ enum {
     OS_APP_CAPABILITY_NETWORK_LISTEN = 1U << 4,
     /* Allows bounded print-job submission to the OS printing service. */
     OS_APP_CAPABILITY_PRINTER_SUBMIT = 1U << 5,
+    /* Grants the built-in file manager a read-only /ext root alongside /lib. */
+    OS_APP_CAPABILITY_FILE_BROWSE = 1U << 6,
     OS_APP_CAPABILITY_USER_MANAGED_MASK =
         OS_APP_CAPABILITY_NETWORK_CONNECT |
         OS_APP_CAPABILITY_NETWORK_LISTEN |
@@ -76,7 +79,7 @@ typedef struct {
 
 #include "os_app_catalog_generated.h"
 
-#define OS_APP_CATALOG_GENERATION_V1 8ULL
+#define OS_APP_CATALOG_GENERATION_V1 9ULL
 
 /* Keep the launch registry and the compositor's user-visible catalog derived
  * from the same boot-verified entries. The generated package entries come
@@ -102,7 +105,12 @@ typedef struct {
           "Text Viewer", "user:os-wayland-welcome", NULL, \
           "/system/apps/text-viewer", "os-text-viewer", \
           OS_APP_RUNTIME_LINUX_ELF, 0, os_text_viewer_actions, 1U, \
-          os_text_viewer_data_types, 1U, NULL, 0U)
+          os_text_viewer_data_types, 1U, NULL, 0U) \
+    ENTRY(OS_APP_ENTRY_FILE_MANAGER, "org.os.system.file-manager", \
+          "File Manager", "user:os-wayland-welcome", NULL, \
+          "/system/apps/file-manager", "os-file-manager", \
+          OS_APP_RUNTIME_LINUX_ELF, OS_APP_CAPABILITY_FILE_BROWSE, \
+          NULL, 0U, NULL, 0U, NULL, 0U)
 
 static const os_app_action_v1_t os_text_viewer_actions[] = {
     {"open", "Open"},

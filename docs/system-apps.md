@@ -1,0 +1,35 @@
+# System application inventory
+
+This inventory tracks the system programs requested for the OS desktop. A
+component inside the compositor counts as a partial implementation until it
+has its own complete user-facing workflow.
+
+| Program | Current state | Remaining work |
+| --- | --- | --- |
+| File Manager | Read-only `/ext` browser; enters directories, pages through up to 256 entries, and previews up to 2 KiB of a regular file. The extra data root cannot be used by `execve`. | Handling directories with more than 256 entries, file operations, user-data storage, and opening files through the generic handler broker. Build evidence only; no runtime acceptance yet. |
+| System Settings | Partial Settings mode in the shared Wayland system-app ELF; controls selected keyboard, pointer, desktop, app-permission, and driver settings. | Broader settings coverage, account/security settings, and full runtime acceptance. |
+| Desktop Manager / Window Manager | Partial compositor and Desktop Session service; manages windows and workspaces. | More complete session lifecycle and configuration UI. |
+| Taskbar / Dock | Partial compositor-owned dock, app menu, and window controls. | Polished interaction and accessibility coverage. |
+| Task Manager | Window menu can force-quit app groups; Settings shows the last app result. | Process/resource table, CPU and memory reporting, suspend/resume, and priority controls. |
+| Terminal | Missing. | Terminal emulator, PTY/device-control ABI, and OS-managed shell. |
+| Notification Center | Missing. | Notification service, per-app permission, and desktop history/actions. |
+| Login and Lock Screen | Missing. | User/account model, authentication, session startup, and secure lock flow. |
+| Screenshot Tool | Partial: PrintScreen captures the composed desktop to `/ext/system/last-screenshot.bmp`. | User-facing capture window, region selection, preview, and save workflow. |
+| Archive Manager | Missing as a desktop app. Host `.osapp.zip` tooling is packaging infrastructure, not an in-OS archive manager. | Browse and extract common archive formats with safe path handling. |
+| Clock | RTC/timekeeping components exist; no clock app. | Desktop clock, timezone handling, and user controls. |
+| Recorder | Missing. | Audio capture/playback services, permissions, and recorder UI. |
+| Camera | Missing. | Camera device stack, capture service, permissions, and UI. |
+| Image Viewer | Missing. Text Viewer is a separate text-only handler. | Image decoding, zoom/navigation, and generic open-handler routing. |
+| VLC Media Player | Missing. VLC is not integrated. | VLC build/runtime integration, media device and codec support, and player UI. |
+| Wallpaper | Only a compositor default background exists. | Wallpaper selection, safe image loading, persistence, and preview. |
+
+The File Manager is a first read-only slice over the current `/ext` mount. That
+mount is copied into RAM at boot, so it is not persistent user storage. It shows
+seven entries per page and retains at most 256 directory entries. It does not
+write, delete, rename, or install files. These limits are intentional until a
+persistent user-data volume and the generic file-handler broker are in place.
+
+The scheduler's thread table grows from 64 entries on demand up to 1024 total
+threads. User threads remain capped at 1016 to reserve capacity for kernel
+threads, subject to memory and guarded-stack allocation. This is a bounded
+kernel resource limit, not a promise that a machine can run that many threads.

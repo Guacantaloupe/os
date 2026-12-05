@@ -68,6 +68,8 @@ static void device_dma_mapping_release(memobj_t *object,
  * last Device capability is released. */
 static spinlock_t device_lease_lock = SPINLOCK_INIT;
 static device_t *active_devices;
+/* device_quarantine_all() is serialized by the scheduler lock. */
+static uint64_t device_quarantine_owner_scratch[THREAD_TABLE_LIMIT];
 /* Scheduler/capability locks serialize revocation callbacks. Keep the largest
  * supported domain batch off the small per-thread kernel stack. */
 static vtd_unmap_range_t device_dma_unmap_ranges[
@@ -1047,7 +1049,7 @@ void device_quarantine_owner(uint64_t owner_id) {
 }
 
 void device_quarantine_all(void) {
-    uint64_t owners[THREAD_TABLE_LIMIT];
+    uint64_t *owners = device_quarantine_owner_scratch;
     uint32_t owner_count = 0;
     uint64_t flags = spin_lock_irqsave(&device_lease_lock);
     for (device_t *device = active_devices; device;

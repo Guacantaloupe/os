@@ -466,7 +466,11 @@ static int app_manager_launch_entry(app_manager_state_t *state,
            OS_APP_CAPABILITY_DESKTOP_CONTROL |
            OS_APP_CAPABILITY_INPUT_METHOD |
            OS_APP_CAPABILITY_NETWORK_CONNECT |
-           OS_APP_CAPABILITY_NETWORK_LISTEN)) != 0 ||
+           OS_APP_CAPABILITY_NETWORK_LISTEN |
+           OS_APP_CAPABILITY_FILE_BROWSE)) != 0 ||
+        ((app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) &&
+         (app->entry_id != OS_APP_ENTRY_FILE_MANAGER ||
+          app->runtime != OS_APP_RUNTIME_LINUX_ELF)) ||
         (app->runtime != OS_APP_RUNTIME_LINUX_ELF &&
          app->runtime != OS_APP_RUNTIME_OS_NATIVE_ELF) ||
         (((app->capability_flags | requested_app_permissions) &
@@ -580,7 +584,10 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     int configured = 1;
     if (app->runtime == OS_APP_RUNTIME_LINUX_ELF) {
         /* App Manager children need dynamic runtime files, not broad VFS
-         * path access. User-selected files will be passed as descriptors. */
+         * path access. Only the built-in File Manager receives a second,
+         * read-only /ext root for browsing; other files are passed as caps. */
+        int file_browse = app->entry_id == OS_APP_ENTRY_FILE_MANAGER &&
+            (app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) != 0;
 #if defined(__x86_64__)
         configured = configured &&
             thread_set_linux_x86_64_abi(process) == 0 &&
@@ -596,6 +603,9 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             thread_set_linux_aarch64_vfs_rights(
                 process, THREAD_LINUX_VFS_READ) == 0;
 #endif
+        if (configured && file_browse)
+            configured = thread_set_linux_vfs_path_root_extra(
+                process, "/ext") == 0;
         configured = configured &&
             thread_set_linux_wayland_socket_rights(
                 process, THREAD_LINUX_WAYLAND_CONNECT) == 0;

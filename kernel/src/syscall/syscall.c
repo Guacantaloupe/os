@@ -185,19 +185,35 @@ _Static_assert(sizeof(linux_signalfd_siginfo_t) == 128,
 #include "../../include/abi/linux_aarch64.h"
 #endif
 
-static int linux_vfs_path_allowed(const thread_linux_process_t *process,
-                                  const char *path) {
-    if (!process || !path) return 0;
-    const char *root = process->vfs_path_root;
+static int linux_vfs_path_matches_root(const char *root, const char *path) {
+    if (!root || !path) return 0;
     size_t root_length = 0;
     while (root_length < THREAD_LINUX_VFS_ROOT_MAX && root[root_length])
         ++root_length;
-    if (!root_length) return 1;
+    if (!root_length) return 0;
     if (root_length >= THREAD_LINUX_VFS_ROOT_MAX ||
         strlen(path) < root_length ||
         memcmp(path, root, root_length) != 0)
         return 0;
     return path[root_length] == '\0' || path[root_length] == '/';
+}
+
+static int linux_vfs_path_allowed(const thread_linux_process_t *process,
+                                  const char *path) {
+    if (!process || !path) return 0;
+    if (!process->vfs_path_root[0] &&
+        !process->vfs_path_root_extra[0]) return 1;
+    return linux_vfs_path_matches_root(process->vfs_path_root, path) ||
+           linux_vfs_path_matches_root(process->vfs_path_root_extra, path);
+}
+
+/* Extra roots are data-browse grants; they do not authorize code loading. */
+static int linux_vfs_exec_path_allowed(
+    const thread_linux_process_t *process, const char *path) {
+    if (!process || !path) return 0;
+    if (!process->vfs_path_root[0] &&
+        !process->vfs_path_root_extra[0]) return 1;
+    return linux_vfs_path_matches_root(process->vfs_path_root, path);
 }
 
 static int copy_to_user(thread_t *t, uint64_t dest, const void *source,
@@ -3299,6 +3315,10 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
         result = (uint64_t)(int64_t)path_rc;
         goto cleanup;
     }
+    if (!linux_vfs_exec_path_allowed(old_process, path)) {
+        result = (uint64_t)(int64_t)-EXEC_EACCES;
+        goto cleanup;
+    }
     uint64_t argc = 0, envc = 0, argument_bytes = 0;
     int vector_rc = linux_aarch64_copy_exec_vector(
         thread, user_argv, argv, &argc, argument_arena, &argument_bytes);
@@ -3416,6 +3436,9 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     memcpy(new_process->cwd, old_process->cwd, sizeof(new_process->cwd));
     memcpy(new_process->vfs_path_root, old_process->vfs_path_root,
            sizeof(new_process->vfs_path_root));
+    memcpy(new_process->vfs_path_root_extra,
+           old_process->vfs_path_root_extra,
+           sizeof(new_process->vfs_path_root_extra));
     new_process->vfs_rights = old_process->vfs_rights;
     new_process->network_rights = old_process->network_rights;
     new_process->stdio_open_mask = old_process->stdio_open_mask;
@@ -8510,6 +8533,10 @@ static uint64_t linux_x86_64_execve(
         result = (uint64_t)(int64_t)path_rc;
         goto cleanup_arguments;
     }
+    if (!linux_vfs_exec_path_allowed(old_process, path)) {
+        result = (uint64_t)(int64_t)-LINUX_EACCES;
+        goto cleanup_arguments;
+    }
     uint64_t argc = 0, envc = 0, argument_bytes = 0;
     int vector_rc = linux_copy_exec_vector(
         t, user_argv, argv, &argc, argument_arena, &argument_bytes);
@@ -8624,6 +8651,9 @@ static uint64_t linux_x86_64_execve(
     memcpy(new_process->cwd, old_process->cwd, sizeof(new_process->cwd));
     memcpy(new_process->vfs_path_root, old_process->vfs_path_root,
            sizeof(new_process->vfs_path_root));
+    memcpy(new_process->vfs_path_root_extra,
+           old_process->vfs_path_root_extra,
+           sizeof(new_process->vfs_path_root_extra));
     new_process->vfs_rights = old_process->vfs_rights;
     new_process->network_rights = old_process->network_rights;
     new_process->stdio_open_mask = old_process->stdio_open_mask;
