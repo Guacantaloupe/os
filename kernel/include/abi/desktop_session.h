@@ -229,7 +229,8 @@ enum {
  *   GET_APP_PERMISSION: data[1] = app catalog generation,
  *                       data[2] = zero-based app catalog index
  *   SET_APP_PERMISSION: data[1] = app catalog generation,
- *                       data[2] = (requested network mask << 32) | index
+ *                       data[2] = (granted user-managed permission mask <<
+ *                                  32) | zero-based app catalog index
  *   OPEN_SAMPLE_TEXT: data[1]=data[2]=0. Available to the trusted Welcome
  *                     system app; asks the OS to resolve and open its built-in
  *                     text/plain sample using a declared handler.
@@ -251,9 +252,11 @@ enum {
  *                               data[2] = initial delay in milliseconds
  *   pointer speed operations: data[1] = pointer motion scale in percent
  *   cursor size operations: data[1] = compositor-owned cursor size in percent
- *   GET_APP_PERMISSION: data[1] = granted requested network mask,
- *                       data[2] = manifest-declared network request mask
- *   SET_APP_PERMISSION: data[1] = new granted requested network mask
+ *   GET_APP_PERMISSION: data[1] = granted user-managed permission mask,
+ *                       data[2] = manifest-declared user-managed permission
+ *                                 mask. Current bits are IPv4 connect/listen
+ *                                 and bounded printer.submit.
+ *   SET_APP_PERMISSION: data[1] = new granted user-managed permission mask
  *   OPEN_SAMPLE_TEXT: data[1]=launched App Manager instance ID
  *
  * Catalog snapshots use os_desktop_snapshot_header_v2_t. App record indices
@@ -270,7 +273,9 @@ enum {
  * MOVE_WINDOW_TO_NEXT_WORKSPACE moves the identified toplevel and its
  * transient group to the next workspace after the window's current one.
  * App permission operations are restricted to the trusted Settings app;
- * only manifest-declared IPv4 network permissions can be changed. Revoking a
- * permission terminates existing instances of that app before returning. */
+ * only manifest-declared user-managed permissions can be changed. Current
+ * permissions are IPv4 network connect/listen and bounded printer.submit.
+ * Revoking a permission terminates existing instances of that app before
+ * returning. */
 
 #endif

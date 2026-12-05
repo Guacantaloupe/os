@@ -2184,19 +2184,19 @@ static void welcome_paint(welcome_app_t *app) {
                     color = 0xff2869a8U;
                 else if (app->settings_page == 1 &&
                          design_x >= 24U && design_x < 92U &&
-                         design_y >= 108U && design_y < 138U)
+                         design_y >= 116U && design_y < 130U)
                     color = 0xff35485cU;
                 else if (app->settings_page == 1 &&
                          design_x >= 92U && design_x < 160U &&
-                         design_y >= 108U && design_y < 138U)
+                         design_y >= 116U && design_y < 130U)
                     color = 0xff35485cU;
                 else if (app->settings_page == 1 &&
                          design_x >= 160U && design_x < 228U &&
-                         design_y >= 108U && design_y < 138U)
+                         design_y >= 116U && design_y < 130U)
                     color = 0xff503d45U;
                 else if (app->settings_page == 1 &&
                          design_x >= 228U && design_x < 296U &&
-                         design_y >= 108U && design_y < 138U)
+                         design_y >= 116U && design_y < 130U)
                     color = 0xff2869a8U;
                 else if (app->settings_page == 2 &&
                          design_x >= 24U && design_x < 158U &&
@@ -2293,23 +2293,23 @@ static void welcome_paint(welcome_app_t *app) {
                 if (flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
                     welcome_draw_text(app, "DRIVER CONTROL",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                        welcome_scale_y(app, 88U), 0xffffd28aU);
                 if (flags & OS_APP_CAPABILITY_DESKTOP_CONTROL)
                     welcome_draw_text(app, "DESKTOP CONTROL",
                         welcome_scale_x(app, 158U),
-                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                        welcome_scale_y(app, 88U), 0xffffd28aU);
                 if (flags & OS_APP_CAPABILITY_INPUT_METHOD)
                     welcome_draw_text(app, "INPUT METHOD",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                        welcome_scale_y(app, 88U), 0xffffd28aU);
                 if (flags & OS_APP_CAPABILITY_NETWORK_CONNECT)
                     welcome_draw_text(app, "NETWORK OUTBOUND",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                        welcome_scale_y(app, 88U), 0xffffd28aU);
                 if (flags & OS_APP_CAPABILITY_NETWORK_LISTEN)
                     welcome_draw_text(app, "NETWORK LISTEN",
                         welcome_scale_x(app, 158U),
-                        welcome_scale_y(app, 92U), 0xffffd28aU);
+                        welcome_scale_y(app, 88U), 0xffffd28aU);
                 uint32_t declared = app->settings_app_network_declared[
                     app->selected_app_index];
                 uint32_t granted = app->settings_app_network_granted[
@@ -2320,7 +2320,7 @@ static void welcome_paint(welcome_app_t *app) {
                             ? "OUTBOUND IPV4: APPROVED (CLICK/G)"
                             : "OUTBOUND IPV4: BLOCKED (CLICK/G)",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 104U), 0xffffd28aU);
+                        welcome_scale_y(app, 96U), 0xffffd28aU);
                 }
                 if (declared & OS_APP_CAPABILITY_NETWORK_LISTEN) {
                     welcome_draw_text(app,
@@ -2328,7 +2328,7 @@ static void welcome_paint(welcome_app_t *app) {
                             ? "LISTEN IPV4: APPROVED (CLICK/G)"
                             : "LISTEN IPV4: BLOCKED (CLICK/G)",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 112U), 0xffffd28aU);
+                        welcome_scale_y(app, 104U), 0xffffd28aU);
                 }
                 if (declared & OS_APP_CAPABILITY_PRINTER_SUBMIT) {
                     welcome_draw_text(app,
@@ -2336,7 +2336,7 @@ static void welcome_paint(welcome_app_t *app) {
                             ? "PRINT JOBS: APPROVED (CLICK/G)"
                             : "PRINT JOBS: BLOCKED (CLICK/G)",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 120U), 0xffffd28aU);
+                        welcome_scale_y(app, 112U), 0xffffd28aU);
                 }
                 if (!declared && selected_app->requested_permission_count) {
                     const os_app_permission_request_v1_t *request =
@@ -2346,20 +2346,20 @@ static void welcome_paint(welcome_app_t *app) {
                              "REQUEST: %.31s", request->name);
                     welcome_draw_text(app, request_label,
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 104U), 0xffffd28aU);
+                        welcome_scale_y(app, 96U), 0xffffd28aU);
                     welcome_draw_text(app,
                         "NO USER GRANT HANDLER FOR THIS PERMISSION",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 112U), 0xffb8caddU);
+                        welcome_scale_y(app, 104U), 0xffb8caddU);
                 } else if (!declared) {
                     welcome_draw_text(app, "NO APP PERMISSION REQUESTS",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 104U), 0xffa9c5b0U);
+                        welcome_scale_y(app, 96U), 0xffa9c5b0U);
                 }
                 if (!flags)
                     welcome_draw_text(app, "NO EXTRA SYSTEM RIGHTS",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 92U), 0xffa9c5b0U);
+                        welcome_scale_y(app, 88U), 0xffa9c5b0U);
             } else {
                 welcome_draw_text(app, "APP CATALOG UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
@@ -2968,22 +2968,34 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                    design_x >= 24 && design_x < 296) {
             (void)welcome_driver_refresh(app);
         } else if (app->settings_page == 1 &&
-                   design_y >= 100 && design_y < 108 &&
-                   design_x >= 24 && design_x < 296) {
+                   design_y >= 96 && design_y < 104 &&
+                   design_x >= 24 && design_x < 296 &&
+                   app->selected_app_index < app->settings_app_count &&
+                   (app->settings_app_network_declared[
+                        app->selected_app_index] &
+                    OS_APP_CAPABILITY_NETWORK_CONNECT)) {
             (void)welcome_settings_permission_toggle(
                 app, OS_APP_CAPABILITY_NETWORK_CONNECT);
         } else if (app->settings_page == 1 &&
-                   design_y >= 108 && design_y < 119 &&
-                   design_x >= 24 && design_x < 296) {
+                   design_y >= 104 && design_y < 112 &&
+                   design_x >= 24 && design_x < 296 &&
+                   app->selected_app_index < app->settings_app_count &&
+                   (app->settings_app_network_declared[
+                        app->selected_app_index] &
+                    OS_APP_CAPABILITY_NETWORK_LISTEN)) {
             (void)welcome_settings_permission_toggle(
                 app, OS_APP_CAPABILITY_NETWORK_LISTEN);
         } else if (app->settings_page == 1 &&
-                   design_y >= 119 && design_y < 130 &&
-                   design_x >= 24 && design_x < 296) {
+                   design_y >= 112 && design_y < 119 &&
+                   design_x >= 24 && design_x < 296 &&
+                   app->selected_app_index < app->settings_app_count &&
+                   (app->settings_app_network_declared[
+                        app->selected_app_index] &
+                    OS_APP_CAPABILITY_PRINTER_SUBMIT)) {
             (void)welcome_settings_permission_toggle(
                 app, OS_APP_CAPABILITY_PRINTER_SUBMIT);
         } else if (app->settings_page == 1 &&
-                   design_y >= 108 && design_y < 138 &&
+                   design_y >= 119 && design_y < 130 &&
                    design_x >= 24 && design_x < 296) {
             if (design_x < 78 && app->settings_app_count) {
                 uint32_t count = app->settings_app_count;
