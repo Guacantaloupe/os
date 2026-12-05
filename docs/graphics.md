@@ -38,8 +38,9 @@ has not yet been run for guest acceptance.
 
 - Native Intel, AMD, or NVIDIA GPU drivers. The development host reports an
   NVIDIA RTX 4060 Laptop GPU (`10DE:28A0`) and Intel UHD Graphics (`8086:A7A8`),
-  but the boot path only discovers/logs PCI display devices; it does not bind
-  or initialize those GPUs.
+  but the boot path only discovers/logs PCI display devices; the inventory now
+  includes revision, subsystem IDs, and firmware-assigned BAR bases for driver
+  matching. It does not bind, size BARs, map, or initialize those GPUs.
 - Mesa hardware userspace integration. The opt-in x86-64 profile builds static
   Nouveau and RadeonSI driver/winsys objects plus softpipe. Intel Iris is gated
   off until native `mesa_clc` and `vtn_bindgen2` tools are available. These

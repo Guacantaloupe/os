@@ -6,16 +6,31 @@
 #define PCI_MSI_VECTOR_BASE 0x60U
 #define PCI_MSI_VECTOR_COUNT 8U
 #define PCI_DISPLAY_DEVICE_SNAPSHOT_MAX 16U
+#define PCI_DISPLAY_BAR_SLOTS 6U
+
+enum {
+    PCI_DISPLAY_BAR_ASSIGNED = 1U << 0,
+    PCI_DISPLAY_BAR_IO = 1U << 1,
+    PCI_DISPLAY_BAR_PREFETCHABLE = 1U << 2,
+    PCI_DISPLAY_BAR_64BIT = 1U << 3,
+    PCI_DISPLAY_BAR_UPPER_64BIT = 1U << 4,
+};
 
 typedef struct {
     uint16_t vendor_id;
     uint16_t device_id;
+    uint16_t subsystem_vendor_id;
+    uint16_t subsystem_device_id;
     uint8_t bus;
     uint8_t device;
     uint8_t function;
     uint8_t base_class;
     uint8_t subclass;
     uint8_t programming_interface;
+    uint8_t revision_id;
+    uint8_t header_type;
+    uint64_t bar_base[PCI_DISPLAY_BAR_SLOTS];
+    uint32_t bar_flags[PCI_DISPLAY_BAR_SLOTS];
 } pci_display_device_info_t;
 
 /* Minimal PCI config space access (legacy 0xCF8/0xCFC mechanism). */
@@ -74,8 +89,10 @@ int pci_find_unique_match(uint16_t vendor_id, uint16_t device_id,
                           uint32_t class_code, uint8_t *bus, uint8_t *dev,
                           uint8_t *fn);
 /* Read-only snapshot of reachable PCI display-class functions (base class
- * 0x03). Returns the total count; copies at most capacity entries. Requires
- * the boot-validated PCI topology and never changes device configuration. */
+ * 0x03). Includes revision/subsystem identity and firmware-assigned BAR bases
+ * from config-space reads only; it does not size BARs, toggle decode, map MMIO,
+ * or change device configuration. Returns total count and copies at most
+ * capacity entries. Requires the boot-validated PCI topology. */
 int pci_enumerate_display_devices(pci_display_device_info_t *devices,
                                   uint32_t capacity,
                                   uint32_t *count_out);

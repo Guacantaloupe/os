@@ -1681,16 +1681,38 @@ void kmain(void) {
                     ? display_count : PCI_DISPLAY_DEVICE_SNAPSHOT_MAX;
                 for (uint32_t i = 0; i < reported; ++i) {
                     const pci_display_device_info_t *display = &displays[i];
-                    kprintf("gpu: discovered %s PCI %02x:%02x.%x %04x:%04x class=%02x%02x%02x (no native driver binding)\n",
+                    kprintf("gpu: discovered %s PCI %02x:%02x.%x %04x:%04x sub=%04x:%04x class=%02x%02x%02x rev=%02x hdr=%02x (no native driver binding)\n",
                             display_vendor_name(display->vendor_id),
                             (unsigned)display->bus,
                             (unsigned)display->device,
                             (unsigned)display->function,
                             (unsigned)display->vendor_id,
                             (unsigned)display->device_id,
+                            (unsigned)display->subsystem_vendor_id,
+                            (unsigned)display->subsystem_device_id,
                             (unsigned)display->base_class,
                             (unsigned)display->subclass,
-                            (unsigned)display->programming_interface);
+                            (unsigned)display->programming_interface,
+                            (unsigned)display->revision_id,
+                            (unsigned)display->header_type);
+                    for (uint32_t bar = 0;
+                         bar < PCI_DISPLAY_BAR_SLOTS; ++bar) {
+                        uint32_t flags = display->bar_flags[bar];
+                        if (flags & PCI_DISPLAY_BAR_UPPER_64BIT) {
+                            kprintf("gpu:   BAR%lu continues the preceding 64-bit BAR\n",
+                                    (unsigned long)bar);
+                        } else if (flags & PCI_DISPLAY_BAR_ASSIGNED) {
+                            const char *kind = (flags & PCI_DISPLAY_BAR_IO)
+                                ? "I/O" : "MMIO";
+                            kprintf("gpu:   firmware BAR%lu %s 0x%lx%s%s\n",
+                                    (unsigned long)bar, kind,
+                                    (unsigned long)display->bar_base[bar],
+                                    (flags & PCI_DISPLAY_BAR_64BIT)
+                                        ? " 64-bit" : "",
+                                    (flags & PCI_DISPLAY_BAR_PREFETCHABLE)
+                                        ? " prefetchable" : "");
+                        }
+                    }
                 }
                 if (display_count > reported)
                     kprintf("gpu: display inventory truncated (%lu total)\n",

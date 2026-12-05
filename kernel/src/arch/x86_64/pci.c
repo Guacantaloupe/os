@@ -1635,9 +1635,17 @@ int pci_enumerate_display_devices(pci_display_device_info_t *devices,
                     !pci_function_reachable(bus, device, function))
                     continue;
                 if (count < capacity) {
-                    devices[count] = (pci_display_device_info_t){
+                    pci_display_device_info_t *info = &devices[count];
+                    uint8_t header_type = (uint8_t)(
+                        (pci_read32(bus, device, function, 0x0C) >> 16) &
+                        0x7FU);
+                    uint32_t subsystem = header_type == 0
+                        ? pci_read32(bus, device, function, 0x2C) : 0;
+                    *info = (pci_display_device_info_t){
                         .vendor_id = vendor,
                         .device_id = (uint16_t)(identity >> 16),
+                        .subsystem_vendor_id = (uint16_t)subsystem,
+                        .subsystem_device_id = (uint16_t)(subsystem >> 16),
                         .bus = bus,
                         .device = device,
                         .function = function,
@@ -1645,7 +1653,48 @@ int pci_enumerate_display_devices(pci_display_device_info_t *devices,
                         .subclass = (uint8_t)(class_register >> 16),
                         .programming_interface =
                             (uint8_t)(class_register >> 8),
+                        .revision_id = (uint8_t)class_register,
+                        .header_type = header_type,
                     };
+
+                    /* Preserve the firmware's current BAR assignment for
+                     * device matching and diagnostics. This intentionally
+                     * avoids destructive BAR sizing or decode changes. */
+                    uint8_t bar_count = header_type == 0 ? 6U :
+                                        header_type == 1 ? 2U : 0U;
+                    for (uint8_t bar = 0; bar < bar_count; ++bar) {
+                        uint8_t offset = (uint8_t)(0x10U + bar * 4U);
+                        uint32_t low = pci_read32(bus, device, function,
+                                                  offset);
+                        if (!low) continue;
+                        if (low & 1U) {
+                            info->bar_base[bar] = low & ~3ULL;
+                            info->bar_flags[bar] = PCI_DISPLAY_BAR_ASSIGNED |
+                                                   PCI_DISPLAY_BAR_IO;
+                            continue;
+                        }
+
+                        uint32_t type = (low >> 1) & 3U;
+                        if (type == 0U) {
+                            info->bar_base[bar] = low & ~0xFULL;
+                            info->bar_flags[bar] = PCI_DISPLAY_BAR_ASSIGNED |
+                                ((low & 8U) ?
+                                    PCI_DISPLAY_BAR_PREFETCHABLE : 0U);
+                        } else if (type == 2U && bar + 1U < bar_count) {
+                            uint32_t high = pci_read32(
+                                bus, device, function,
+                                (uint8_t)(offset + 4U));
+                            info->bar_base[bar] = ((uint64_t)high << 32) |
+                                                  (low & ~0xFULL);
+                            info->bar_flags[bar] = PCI_DISPLAY_BAR_ASSIGNED |
+                                PCI_DISPLAY_BAR_64BIT |
+                                ((low & 8U) ?
+                                    PCI_DISPLAY_BAR_PREFETCHABLE : 0U);
+                            info->bar_flags[bar + 1U] =
+                                PCI_DISPLAY_BAR_UPPER_64BIT;
+                            ++bar;
+                        }
+                    }
                 }
                 if (count == UINT32_MAX) return -1;
                 ++count;
