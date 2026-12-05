@@ -15881,6 +15881,23 @@ static void desktop_session_poll(compositor_state_t *state) {
                         reply.data[2] = available_bytes;
                     }
                 }
+            } else if (operation == OS_DESKTOP_OP_GET_DISPLAY_STATE) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (!state->screen.width || !state->screen.height ||
+                           state->screen.width > 8192U ||
+                           state->screen.height > 8192U) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->screen.width;
+                    reply.data[2] = state->screen.height;
+                }
             } else if (operation == OS_DESKTOP_OP_GET_WORKSPACE_STATE &&
                 request.data[1] == 0 && request.data[2] == 0) {
                 reply.data[0] = OS_DESKTOP_STATUS_OK;

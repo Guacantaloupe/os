@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysinfo.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -55,6 +56,15 @@ typedef struct {
     uint64_t available_bytes;
     int available;
 } welcome_storage_volume_t;
+
+typedef struct {
+    uint64_t total_memory_bytes;
+    uint64_t available_memory_bytes;
+    uint64_t display_width;
+    uint64_t display_height;
+    int memory_available;
+    int display_available;
+} welcome_system_info_t;
 
 #define OS_APP_CATALOG_ENTRY(id_value, app_id_value, display_name_value, \
                              module_tag_value, image_path_value, \
@@ -173,6 +183,7 @@ struct welcome_app {
     uint32_t active_workspace;
     uint32_t selected_app_index;
     welcome_storage_volume_t storage_volumes[2];
+    welcome_system_info_t system_info;
     int desktop_endpoint_handle;
     int driver_control_endpoint_handle;
     uint64_t settings_catalog_generation;
@@ -1924,6 +1935,56 @@ static int welcome_settings_storage_refresh(welcome_app_t *app) {
     return 0;
 }
 
+static int welcome_settings_system_info_refresh(welcome_app_t *app) {
+    if (!app || !app->settings_mode ||
+        app->desktop_endpoint_handle < 0)
+        return -1;
+    memset(&app->system_info, 0, sizeof(app->system_info));
+    struct sysinfo memory = {0};
+    if (sysinfo(&memory) == 0 && memory.mem_unit != 0 &&
+        memory.totalram <= UINT64_MAX / memory.mem_unit &&
+        memory.freeram <= UINT64_MAX / memory.mem_unit) {
+        uint64_t total_bytes =
+            (uint64_t)memory.totalram * memory.mem_unit;
+        uint64_t free_bytes =
+            (uint64_t)memory.freeram * memory.mem_unit;
+        if (free_bytes <= total_bytes) {
+            app->system_info.total_memory_bytes = total_bytes;
+            app->system_info.available_memory_bytes = free_bytes;
+            app->system_info.memory_available = 1;
+        }
+    }
+
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_GET_DISPLAY_STATE;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DISPLAY INFO QUERY FAILED");
+        return -1;
+    }
+    if (request.data[0] == OS_DESKTOP_STATUS_OK &&
+        request.data[1] > 0 && request.data[1] <= 8192U &&
+        request.data[2] > 0 && request.data[2] <= 8192U) {
+        app->system_info.display_width = request.data[1];
+        app->system_info.display_height = request.data[2];
+        app->system_info.display_available = 1;
+    } else if (request.data[0] != OS_DESKTOP_STATUS_UNAVAILABLE ||
+               request.data[1] != 0 || request.data[2] != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DISPLAY INFO REPLY INVALID");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "SYSTEM INFO UPDATED");
+    return 0;
+}
+
 static void welcome_settings_page_refresh(welcome_app_t *app) {
     if (!app || !app->settings_mode) return;
     if (app->settings_page == 0U) {
@@ -1946,6 +2007,8 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
             app, OS_DESKTOP_OP_GET_CURSOR_SIZE, 0);
     } else if (app->settings_page == 3U) {
         (void)welcome_settings_storage_refresh(app);
+    } else if (app->settings_page == 4U) {
+        (void)welcome_settings_system_info_refresh(app);
     }
 }
 
@@ -2242,21 +2305,25 @@ static void welcome_paint(welcome_app_t *app) {
             uint32_t color = design_y < 38U
                 ? 0xff24364aU : 0xff18212dU;
             if (app->settings_mode) {
-                if (design_x >= 24U && design_x < 92U &&
+                if (design_x >= 24U && design_x < 78U &&
                     design_y >= 30U && design_y < 45U)
                     color = app->settings_page == 0
                         ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 92U && design_x < 160U &&
+                else if (design_x >= 78U && design_x < 132U &&
                          design_y >= 30U && design_y < 45U)
                     color = app->settings_page == 1
                         ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 160U && design_x < 228U &&
+                else if (design_x >= 132U && design_x < 186U &&
                          design_y >= 30U && design_y < 45U)
                     color = app->settings_page == 2
                         ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 228U && design_x < 296U &&
+                else if (design_x >= 186U && design_x < 240U &&
                          design_y >= 30U && design_y < 45U)
                     color = app->settings_page == 3
+                        ? 0xff31513fU : 0xff283849U;
+                else if (design_x >= 240U && design_x < 296U &&
+                         design_y >= 30U && design_y < 45U)
+                    color = app->settings_page == 4
                         ? 0xff31513fU : 0xff283849U;
                 else if (app->settings_page == 0 &&
                          design_x >= 24U && design_x < 112U &&
@@ -2334,6 +2401,10 @@ static void welcome_paint(welcome_app_t *app) {
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 120U && design_y < 144U)
                     color = 0xff2869a8U;
+                else if (app->settings_page == 4 &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 126U && design_y < 144U)
+                    color = 0xff2869a8U;
             } else if (app->text_viewer_mode || app->clock_mode) {
                 /* A document window has no shell controls behind its text. */
             } else {
@@ -2359,13 +2430,15 @@ static void welcome_paint(welcome_app_t *app) {
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), 0xffe7f0f8U);
-        welcome_draw_text(app, "DRVR", welcome_scale_x(app, 44U),
+        welcome_draw_text(app, "DRV", welcome_scale_x(app, 41U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "APPS", welcome_scale_x(app, 112U),
+        welcome_draw_text(app, "APP", welcome_scale_x(app, 94U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "DESK", welcome_scale_x(app, 180U),
+        welcome_draw_text(app, "DESK", welcome_scale_x(app, 146U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "DATA", welcome_scale_x(app, 248U),
+        welcome_draw_text(app, "DATA", welcome_scale_x(app, 201U),
+                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+        welcome_draw_text(app, "INFO", welcome_scale_x(app, 256U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
         if (app->settings_page == 1) {
             char value[40];
@@ -2575,6 +2648,60 @@ static void welcome_paint(welcome_app_t *app) {
                               welcome_scale_y(app, 129U), 0xffe7f0f8U);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "STORAGE STATUS",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 146U),
+                0xffd2e3f2U);
+        } else if (app->settings_page == 4) {
+            char value[64];
+#if defined(__x86_64__)
+            const char *architecture = "X86_64";
+#elif defined(__aarch64__)
+            const char *architecture = "AARCH64";
+#else
+            const char *architecture = "UNKNOWN";
+#endif
+            welcome_draw_text(app, "PRODUCT: OS",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 53U), 0xfff4f8fcU);
+            welcome_draw_text(app, "PRODUCT VERSION: UNSET",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 67U), 0xffffd28aU);
+            snprintf(value, sizeof(value), "ARCHITECTURE: %s", architecture);
+            welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 81U), 0xffb8caddU);
+            if (app->system_info.memory_available) {
+                snprintf(value, sizeof(value), "RAM %llu MB FREE / %llu MB",
+                         (unsigned long long)(
+                             app->system_info.available_memory_bytes >> 20),
+                         (unsigned long long)(
+                             app->system_info.total_memory_bytes >> 20));
+                welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 95U), 0xffb8caddU);
+            } else {
+                welcome_draw_text(app, "RAM CAPACITY UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 95U), 0xffffd28aU);
+            }
+            if (app->system_info.display_available) {
+                snprintf(value, sizeof(value), "FRAMEBUFFER %llu X %llu",
+                         (unsigned long long)
+                             app->system_info.display_width,
+                         (unsigned long long)
+                             app->system_info.display_height);
+                welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 105U), 0xffb8caddU);
+            } else {
+                welcome_draw_text(app, "DISPLAY INFO UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 105U), 0xffffd28aU);
+            }
+            welcome_draw_text(app, "CPU MODEL: NOT EXPOSED",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 115U), 0xffb8caddU);
+            welcome_draw_text(app, "REFRESH INFO",
+                              welcome_scale_x(app, 126U),
+                              welcome_scale_y(app, 132U), 0xffe7f0f8U);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "SYSTEM INFO",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 146U),
                 0xffd2e3f2U);
         } else if (app->driver_count) {
@@ -3089,9 +3216,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         fflush(stdout);
         if (design_y >= 30 && design_y < 45 &&
             design_x >= 24 && design_x < 296) {
-            app->settings_page = design_x < 92 ? 0U
-                : design_x < 160 ? 1U
-                : design_x < 228 ? 2U : 3U;
+            app->settings_page = design_x < 78 ? 0U
+                : design_x < 132 ? 1U
+                : design_x < 186 ? 2U
+                : design_x < 240 ? 3U : 4U;
             welcome_settings_page_refresh(app);
         } else if (app->settings_page == 0 &&
                    design_y >= 96 && design_y < 132 &&
@@ -3219,6 +3347,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                    design_y >= 120 && design_y < 144 &&
                    design_x >= 24 && design_x < 296) {
             (void)welcome_settings_storage_refresh(app);
+        } else if (app->settings_page == 4 &&
+                   design_y >= 126 && design_y < 144 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_settings_system_info_refresh(app);
         }
         welcome_present(app);
         return;
@@ -3397,11 +3529,11 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
     if (!app || !app->settings_mode) return 0;
     if (key == 15U) {
         app->settings_page = (app->settings_page +
-            (app->shift_down ? 3U : 1U)) % 4U;
+            (app->shift_down ? 4U : 1U)) % 5U;
         welcome_settings_page_refresh(app);
         snprintf(app->desktop_status, sizeof(app->desktop_status),
-                 "PAGE %u OF 4", app->settings_page + 1U);
-        printf("Settings keyboard: page %u of 4\n",
+                 "PAGE %u OF 5", app->settings_page + 1U);
+        printf("Settings keyboard: page %u of 5\n",
                app->settings_page + 1U);
         return 1;
     }

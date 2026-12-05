@@ -827,3 +827,5 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 2026-12-04 File Manager 数据卷访问：Linux 进程路径授权新增两个有界只读数据根；仅目录中的 `FILE_BROWSE` 系统应用可同时浏览 `/ext` 与 `/data`，读权限继续只限文件读取，`execve` 仍只使用主 `/lib` 根。`execve` 创建新 Linux 进程状态时会保留这些受限根。File Manager 在 `/data/system` 可用时默认打开 `/data`，并提供 `VOL` 控件切换 `/ext` 与 `/data`；无数据卷时继续打开 `/ext`。x86-64/AArch64 的 App Manager、调度器、Linux syscall 内核目标及 Wayland 系统应用均编译通过；尚无 QEMU 运行验收。
 
 2026-12-04 Settings 存储页面：Desktop Session 增加只读 `GET_STORAGE_STATE` 操作，服务端只允许受信任的 Settings 查询 `/data` 持久卷与 `/ext` RAM 卷总量/可用量；只有 `/data` 的文件系统标识与根卷不同且容量字段有效时才报告为已挂载。Settings 不获得额外 VFS 路径权限，页面可手动刷新并区分未挂载的数据卷。x86-64 与 AArch64 的 Wayland compositor、Settings 客户端及输入法目标构建通过；未做 QEMU 运行验收。
+
+2026-12-04 Settings 系统信息页：Desktop Session 新增仅授权给 Settings 的只读 `GET_DISPLAY_STATE` 操作，返回 compositor 已缓存的 framebuffer 尺寸；Settings 用 Linux `sysinfo` 读取内核 PMM 提供的 RAM 总量/可用量，并显示目标 ISA。产品版本尚未定义，页面明确标为未设置；CPU 型号和固件身份没有安全的统一来源，显示为未提供。x86-64 与 AArch64 的 Wayland compositor、Settings 客户端及输入法目标构建通过；未做 QEMU 运行验收。

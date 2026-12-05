@@ -38,6 +38,7 @@ enum {
     OS_DESKTOP_OP_SET_APP_PERMISSION = 19,
     OS_DESKTOP_OP_OPEN_SAMPLE_TEXT = 20,
     OS_DESKTOP_OP_GET_STORAGE_STATE = 21,
+    OS_DESKTOP_OP_GET_DISPLAY_STATE = 22,
 };
 
 enum {
@@ -242,6 +243,7 @@ enum {
  *                     text/plain sample using a declared handler.
  *   GET_STORAGE_STATE: data[1] = OS_DESKTOP_STORAGE_VOLUME_*, data[2] = 0.
  *                      Available to the trusted Settings app only.
+ *   GET_DISPLAY_STATE: data[1]=data[2]=0. Available to trusted Settings only.
  *   cap_handle is absent unless a future operation explicitly defines a
  *   capability-bearing payload.
  *
@@ -269,6 +271,7 @@ enum {
  *   GET_STORAGE_STATE: data[1] = total bytes, data[2] = available bytes;
  *                      UNAVAILABLE means the volume is not mounted or cannot
  *                      report valid capacity.
+ *   GET_DISPLAY_STATE: data[1] = framebuffer width, data[2] = height.
  *
  * Catalog snapshots use os_desktop_snapshot_header_v2_t. App record indices
  * refer to the app table; first_action and first_data_type index the matching
