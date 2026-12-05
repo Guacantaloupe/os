@@ -65,7 +65,7 @@
 #include "classic_cursor_assets.h"
 #include "../include/abi/linux_display.h"
 #include "../include/abi/linux_ipc.h"
-#include "../include/abi/virtio_gpu_2d.h"
+#include "../include/abi/gpu_output.h"
 #include "../include/abi/app_manager.h"
 #include "../include/abi/desktop_session.h"
 #include "wayland_keymap.h"
@@ -566,12 +566,13 @@ struct compositor_state {
     int desktop_endpoint_handle;
     int app_launcher_endpoint_handle;
     int memobj_broker_handle;
-    int virtio_gpu_endpoint_handle;
-    int virtio_gpu_broker_handle;
-    int virtio_gpu_frame_memobj_handle;
-    uint8_t *virtio_gpu_frame_mapping;
-    uint64_t virtio_gpu_frame_bytes;
-    int virtio_gpu_ready;
+    int gpu_output_endpoint_handle;
+    int gpu_output_broker_handle;
+    int gpu_output_frame_memobj_handle;
+    uint8_t *gpu_output_frame_mapping;
+    uint64_t gpu_output_frame_bytes;
+    uint64_t gpu_output_sequence;
+    int gpu_output_ready;
     uint64_t last_launched_app_instance_id;
     uint32_t last_launched_app_index;
     uint32_t app_network_permissions[OS_BUILTIN_APP_COUNT];
@@ -3983,29 +3984,30 @@ static uint32_t wallpaper_row_color(const compositor_state_t *state,
     }
 }
 
-static void compositor_virtio_gpu_disable(compositor_state_t *state) {
+static void compositor_gpu_output_disable(compositor_state_t *state) {
     if (!state) return;
-    if (state->virtio_gpu_frame_mapping &&
-        state->virtio_gpu_frame_memobj_handle >= 0) {
+    if (state->gpu_output_frame_mapping &&
+        state->gpu_output_frame_memobj_handle >= 0) {
         (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
-                      (uint64_t)state->virtio_gpu_frame_memobj_handle,
+                      (uint64_t)state->gpu_output_frame_memobj_handle,
                       OS_LINUX_MEMOBJ_MAP_BASE, 0);
     }
-    state->virtio_gpu_frame_mapping = NULL;
-    if (state->virtio_gpu_frame_memobj_handle >= 0) {
+    state->gpu_output_frame_mapping = NULL;
+    if (state->gpu_output_frame_memobj_handle >= 0) {
         (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
-                      (uint64_t)state->virtio_gpu_frame_memobj_handle,
+                      (uint64_t)state->gpu_output_frame_memobj_handle,
                       OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
                           OS_LINUX_CAP_GRANT);
     }
-    state->virtio_gpu_frame_memobj_handle = -1;
-    state->virtio_gpu_frame_bytes = 0;
-    state->virtio_gpu_ready = 0;
+    state->gpu_output_frame_memobj_handle = -1;
+    state->gpu_output_frame_bytes = 0;
+    state->gpu_output_sequence = 0;
+    state->gpu_output_ready = 0;
 }
 
-static int compositor_virtio_gpu_init(compositor_state_t *state) {
-    if (!state || state->virtio_gpu_endpoint_handle < 0 ||
-        state->virtio_gpu_broker_handle < 0 || !state->screen.width ||
+static int compositor_gpu_output_init(compositor_state_t *state) {
+    if (!state || state->gpu_output_endpoint_handle < 0 ||
+        state->gpu_output_broker_handle < 0 || !state->screen.width ||
         !state->screen.height || state->screen.width > UINT32_MAX / 4U ||
         state->screen.height > UINT32_MAX /
                                    (state->screen.width * 4U))
@@ -4018,71 +4020,88 @@ static int compositor_virtio_gpu_init(compositor_state_t *state) {
     if (!pages || pages > 4096U) return -1;
 
     long memobj = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
-                          (uint64_t)state->virtio_gpu_broker_handle, pages);
+                          (uint64_t)state->gpu_output_broker_handle, pages);
     if (memobj < 0) return -1;
 
     ipc_msg_t query = {0};
-    query.label = OS_VIRTIO_GPU_QUERY_REQUEST_LABEL;
+    query.label = OS_GPU_OUTPUT_QUERY_REQUEST_LABEL;
+    query.data[0] = os_gpu_output_query_request_data();
     query.cap_handle = -1;
     if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
-                (uint64_t)state->virtio_gpu_endpoint_handle,
+                (uint64_t)state->gpu_output_endpoint_handle,
                 (uint64_t)(uintptr_t)&query,
-                OS_VIRTIO_GPU_CALL_TIMEOUT_TICKS) != 0 ||
-        query.label != OS_VIRTIO_GPU_QUERY_REPLY_LABEL ||
-        query.data[0] != 0U || query.data[1] != state->screen.width ||
-        query.data[2] != state->screen.height) {
+                OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+        query.label != OS_GPU_OUTPUT_QUERY_REPLY_LABEL ||
+        os_gpu_output_status_version(query.data[0]) !=
+            OS_GPU_OUTPUT_ABI_VERSION ||
+        os_gpu_output_status_value(query.data[0]) != 0 ||
+        os_gpu_output_width(query.data[1]) != state->screen.width ||
+        os_gpu_output_height(query.data[1]) != state->screen.height ||
+        os_gpu_output_format(query.data[2]) !=
+            OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888 ||
+        frame_bytes > os_gpu_output_max_frame_bytes(query.data[2])) {
         (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)memobj,
                       OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
                           OS_LINUX_CAP_GRANT);
         return -1;
     }
-    state->virtio_gpu_frame_memobj_handle = (int)memobj;
-    state->virtio_gpu_frame_mapping = NULL;
-    state->virtio_gpu_frame_bytes = frame_bytes;
-    state->virtio_gpu_ready = 1;
+    state->gpu_output_frame_memobj_handle = (int)memobj;
+    state->gpu_output_frame_mapping = NULL;
+    state->gpu_output_frame_bytes = frame_bytes;
+    state->gpu_output_sequence = 0;
+    state->gpu_output_ready = 1;
     return 0;
 }
 
-static int compositor_virtio_gpu_present(compositor_state_t *state) {
-    if (!state || !state->virtio_gpu_ready || !state->present_pixels ||
-        state->virtio_gpu_frame_memobj_handle < 0)
+static int compositor_gpu_output_present(compositor_state_t *state) {
+    if (!state || !state->gpu_output_ready || !state->scene_pixels ||
+        state->gpu_output_frame_memobj_handle < 0)
         return -1;
     if (syscall(OS_LINUX_SYS_MEMOBJ_MAP,
-                (uint64_t)state->virtio_gpu_frame_memobj_handle,
+                (uint64_t)state->gpu_output_frame_memobj_handle,
                 OS_LINUX_MEMOBJ_MAP_BASE,
                 OS_LINUX_MEMOBJ_MAP_WRITE) != 0) {
-        compositor_virtio_gpu_disable(state);
+        compositor_gpu_output_disable(state);
         return -1;
     }
-    state->virtio_gpu_frame_mapping =
+    state->gpu_output_frame_mapping =
         (uint8_t *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE;
-    memcpy(state->virtio_gpu_frame_mapping, state->present_pixels,
-           (size_t)state->virtio_gpu_frame_bytes);
+    /* scene_pixels stays in canonical XRGB8888. present_pixels is separately
+     * packed for the firmware framebuffer's channel masks. */
+    memcpy(state->gpu_output_frame_mapping, state->scene_pixels,
+           (size_t)state->gpu_output_frame_bytes);
     int unmap_rc = (int)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
-                                (uint64_t)state->virtio_gpu_frame_memobj_handle,
+                                (uint64_t)state->gpu_output_frame_memobj_handle,
                                 OS_LINUX_MEMOBJ_MAP_BASE, 0);
     if (unmap_rc != 0) {
-        compositor_virtio_gpu_disable(state);
+        compositor_gpu_output_disable(state);
         return -1;
     }
-    state->virtio_gpu_frame_mapping = NULL;
+    state->gpu_output_frame_mapping = NULL;
+
+    uint64_t sequence = state->gpu_output_sequence + 1U;
+    if (!sequence || sequence > OS_GPU_OUTPUT_SEQUENCE_MASK) sequence = 1U;
+    state->gpu_output_sequence = sequence;
     ipc_msg_t request = {0};
-    request.label = OS_VIRTIO_GPU_PRESENT_REQUEST_LABEL;
-    request.data[0] = state->screen.width;
-    request.data[1] = state->screen.height;
-    request.data[2] = state->screen.width * sizeof(uint32_t);
-    request.cap_handle = state->virtio_gpu_frame_memobj_handle;
+    request.label = OS_GPU_OUTPUT_PRESENT_REQUEST_LABEL;
+    request.data[0] = os_gpu_output_pack_dimensions(
+        (uint32_t)state->screen.width, (uint32_t)state->screen.height);
+    request.data[1] = state->screen.width * sizeof(uint32_t);
+    request.data[2] = os_gpu_output_pack_present_meta(
+        OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888, 0U, sequence);
+    request.cap_handle = state->gpu_output_frame_memobj_handle;
     request.cap_rights = OS_LINUX_CAP_READ;
     request.cap_flags = OS_LINUX_IPC_CAP_PRESENT;
     if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
-                (uint64_t)state->virtio_gpu_endpoint_handle,
+                (uint64_t)state->gpu_output_endpoint_handle,
                 (uint64_t)(uintptr_t)&request,
-                OS_VIRTIO_GPU_CALL_TIMEOUT_TICKS) != 0 ||
-        request.label != OS_VIRTIO_GPU_PRESENT_REPLY_LABEL ||
-        request.data[0] != 0U ||
-        request.data[1] != state->screen.width ||
-        request.data[2] != state->screen.height) {
-        compositor_virtio_gpu_disable(state);
+                OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+        request.label != OS_GPU_OUTPUT_PRESENT_REPLY_LABEL ||
+        os_gpu_output_status_version(request.data[0]) !=
+            OS_GPU_OUTPUT_ABI_VERSION ||
+        os_gpu_output_status_value(request.data[0]) != 0 ||
+        request.data[1] != sequence || request.data[2] != 0U) {
+        compositor_gpu_output_disable(state);
         return -1;
     }
     return 0;
@@ -4211,7 +4230,7 @@ static void render_scene(compositor_state_t *state) {
             dst[x] = framebuffer_pack(state, src[x]);
     }
     state->display_presented =
-        compositor_virtio_gpu_present(state) == 0 ||
+        compositor_gpu_output_present(state) == 0 ||
         syscall(OS_LINUX_SYS_DISPLAY_PRESENT,
                 (uint64_t)(uintptr_t)state->present_pixels,
                 (uint64_t)width * sizeof(uint32_t), width, height) == 0;
@@ -27825,8 +27844,8 @@ int main(int argc, char **argv) {
     int desktop_endpoint_handle = -1;
     int app_launcher_endpoint_handle = -1;
     int memobj_broker_handle = -1;
-    int virtio_gpu_endpoint_handle = -1;
-    int virtio_gpu_broker_handle = -1;
+    int gpu_output_endpoint_handle = -1;
+    int gpu_output_broker_handle = -1;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--server") == 0 && !standalone) {
             standalone = 1;
@@ -27863,18 +27882,18 @@ int main(int argc, char **argv) {
                 printf("Usage: os-wayland-framebuffer-demo [--server|--input-smoke|--pointer-smoke] [--desktop-endpoint=N] [--memobj-broker=N] [--app-launcher-endpoint=N]\n");
                 return 2;
             }
-        } else if (strncmp(argv[i], "--virtio-gpu-endpoint=", 22) == 0) {
-            if (virtio_gpu_endpoint_handle >= 0 ||
-                !parse_handle_argument(argv[i], "--virtio-gpu-endpoint=",
-                                       &virtio_gpu_endpoint_handle)) {
-                printf("Usage: os-wayland-compositor [--virtio-gpu-endpoint=N] [--virtio-gpu-broker=N]\n");
+        } else if (strncmp(argv[i], "--gpu-output-endpoint=", 22) == 0) {
+            if (gpu_output_endpoint_handle >= 0 ||
+                !parse_handle_argument(argv[i], "--gpu-output-endpoint=",
+                                       &gpu_output_endpoint_handle)) {
+                printf("Usage: os-wayland-compositor [--gpu-output-endpoint=N] [--gpu-output-broker=N]\n");
                 return 2;
             }
-        } else if (strncmp(argv[i], "--virtio-gpu-broker=", 20) == 0) {
-            if (virtio_gpu_broker_handle >= 0 ||
-                !parse_handle_argument(argv[i], "--virtio-gpu-broker=",
-                                       &virtio_gpu_broker_handle)) {
-                printf("Usage: os-wayland-compositor [--virtio-gpu-endpoint=N] [--virtio-gpu-broker=N]\n");
+        } else if (strncmp(argv[i], "--gpu-output-broker=", 20) == 0) {
+            if (gpu_output_broker_handle >= 0 ||
+                !parse_handle_argument(argv[i], "--gpu-output-broker=",
+                                       &gpu_output_broker_handle)) {
+                printf("Usage: os-wayland-compositor [--gpu-output-endpoint=N] [--gpu-output-broker=N]\n");
                 return 2;
             }
         } else {
@@ -27890,9 +27909,9 @@ int main(int argc, char **argv) {
           app_launcher_endpoint_handle >= 0) &&
          (!standalone || desktop_endpoint_handle < 0 ||
           memobj_broker_handle < 0 || app_launcher_endpoint_handle < 0)) ||
-        ((virtio_gpu_endpoint_handle >= 0 || virtio_gpu_broker_handle >= 0) &&
-         (!standalone || virtio_gpu_endpoint_handle < 0 ||
-          virtio_gpu_broker_handle < 0))) {
+        ((gpu_output_endpoint_handle >= 0 || gpu_output_broker_handle >= 0) &&
+         (!standalone || gpu_output_endpoint_handle < 0 ||
+          gpu_output_broker_handle < 0))) {
         printf("Usage: os-wayland-framebuffer-demo [--server|--input-smoke|--pointer-smoke] [--desktop-endpoint=N] [--memobj-broker=N] [--app-launcher-endpoint=N]\n");
         return 2;
     }
@@ -27901,9 +27920,9 @@ int main(int argc, char **argv) {
     g_compositor.desktop_endpoint_handle = desktop_endpoint_handle;
     g_compositor.app_launcher_endpoint_handle = app_launcher_endpoint_handle;
     g_compositor.memobj_broker_handle = memobj_broker_handle;
-    g_compositor.virtio_gpu_endpoint_handle = virtio_gpu_endpoint_handle;
-    g_compositor.virtio_gpu_broker_handle = virtio_gpu_broker_handle;
-    g_compositor.virtio_gpu_frame_memobj_handle = -1;
+    g_compositor.gpu_output_endpoint_handle = gpu_output_endpoint_handle;
+    g_compositor.gpu_output_broker_handle = gpu_output_broker_handle;
+    g_compositor.gpu_output_frame_memobj_handle = -1;
     g_compositor.desktop_generation = 1;
     g_compositor.keyboard_repeat_rate_hz =
         OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_RATE_HZ;
@@ -27972,13 +27991,13 @@ int main(int argc, char **argv) {
         free(g_compositor.present_pixels);
         return 1;
     }
-    if (virtio_gpu_endpoint_handle >= 0) {
-        if (compositor_virtio_gpu_init(&g_compositor) == 0) {
-            printf("Wayland compositor service: VirtIO-GPU present enabled (%lux%lu)\n",
+    if (gpu_output_endpoint_handle >= 0) {
+        if (compositor_gpu_output_init(&g_compositor) == 0) {
+            printf("Wayland compositor service: GPU output endpoint active (%lux%lu)\n",
                    (unsigned long)screen->width,
                    (unsigned long)screen->height);
         } else {
-            printf("Wayland compositor service: VirtIO-GPU unavailable; using firmware framebuffer\n");
+            printf("Wayland compositor service: GPU output endpoint unavailable; using firmware framebuffer\n");
         }
         fflush(stdout);
     }

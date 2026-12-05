@@ -12,6 +12,16 @@ VirtIO-GPU 2D service. The compositor still renders on the CPU; the driver
 uploads and presents those frames. This is 2D presentation support, not 3D
 hardware acceleration. The guest path has not yet had QEMU runtime acceptance.
 
+The compositor and driver communicate through the vendor-neutral GPU Output
+ABI v1 in `kernel/include/abi/gpu_output.h`. Query negotiates dimensions,
+XRGB8888 format, and a maximum frame size. Present transfers a read-only
+MemoryObject capability and a sequence number; PCI, MMIO, DMA, and firmware
+authority stay inside the driver. The current endpoint implementation is still
+VirtIO-GPU-specific and x86-64-only; no Intel, AMD, or NVIDIA driver currently
+implements this contract. ABI v1 is one fixed output mode matching the firmware
+framebuffer dimensions; it does not enumerate modes or outputs, handle hotplug,
+or set display modes.
+
 To try an x86-64 QEMU session with VirtIO-VGA as the only display device, run:
 
 ```powershell

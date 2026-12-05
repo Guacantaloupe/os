@@ -2199,8 +2199,8 @@ void kmain(void) {
             wayland_argv[wayland_argc++] = "--memobj-broker=0";
             wayland_argv[wayland_argc++] = "--app-launcher-endpoint=2";
             if (virtio_gpu_optin) {
-                wayland_argv[wayland_argc++] = "--virtio-gpu-endpoint=3";
-                wayland_argv[wayland_argc++] = "--virtio-gpu-broker=4";
+                wayland_argv[wayland_argc++] = "--gpu-output-endpoint=3";
+                wayland_argv[wayland_argc++] = "--gpu-output-broker=4";
             }
         }
         uint64_t pml4 = load_elf64_user_image_args(

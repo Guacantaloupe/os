@@ -859,3 +859,5 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 2026-12-05 AArch64 NVMe 数据卷：新增 Ring 3 NVMe block 服务与只匹配唯一受信 GPT GUID 的 `/data` ext4 挂载；只使用已存在且有效的分区，不格式化磁盘，未满足 NVMe、FLUSH、GPT 或 ext4 条件时不挂载 `/data`。AArch64 内核对象、NVMe 服务 ELF 与启动 manifest 已编译；未做 QEMU NVMe 或实体硬件验收。
 
 2026-12-05 VirtIO-GPU 故障隔离：控制 virtqueue 在通知、DMA 同步或完成项异常后永久进入故障态，服务停止复用描述符并关闭后续呈现。关停必须确认设备复位和内核 Bus Master 禁用成功后才能释放 DMA pool 与 MMIO；任一条件失败时保留映射并仅返回呈现错误。VirtIO-GPU Ring 3 服务构建通过；未做 QEMU 运行验收。
+
+2026-12-05 GPU 输出 ABI v1：新增 vendor-neutral compositor/driver endpoint contract，协商 ABI 版本、尺寸、XRGB8888 格式与最大帧字节数；present 请求携带只读帧 MemoryObject 和序号。Wayland compositor 只持有输出 endpoint 与内存 broker，不接触 PCI/MMIO/DMA capability；VirtIO 传输仍封装在独立 Ring 3 driver。x86-64 VirtIO 驱动、x86-64/AArch64 compositor 全量构建通过；未做 QEMU/硬件运行验收，Intel/AMD/NVIDIA 原生驱动尚未实现该协议。

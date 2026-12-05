@@ -14,7 +14,7 @@
  */
 
 #include "../include/abi/syscall.h"
-#include "../include/abi/virtio_gpu_2d.h"
+#include "../include/abi/gpu_output.h"
 #include "driver_dma_pool.h"
 #include "driver_mmio.h"
 #include "driver_pci.h"
@@ -704,19 +704,26 @@ static int virtio_transfer_and_flush(void) {
 }
 
 static int gpu_present_request(ipc_msg_t *request) {
-    if (!request || request->label !=
-                        OS_VIRTIO_GPU_PRESENT_REQUEST_LABEL ||
+    if (!request) return -1;
+    uint64_t dimensions = request->data[0];
+    uint64_t metadata = request->data[2];
+    uint32_t width = os_gpu_output_width(dimensions);
+    uint32_t height = os_gpu_output_height(dimensions);
+    uint64_t stride = request->data[1];
+    if (request->label != OS_GPU_OUTPUT_PRESENT_REQUEST_LABEL ||
         request->sender_group_id == 0 || request->cap_flags != IPC_CAP_PRESENT ||
         request->cap_handle < 0 ||
         request->cap_rights != CAP_READ || request->reserved ||
-        request->data[0] != gpu.width || request->data[1] != gpu.height ||
-        request->data[0] > UINT32_MAX / 4U ||
-        gpu.pitch < request->data[0] * 4U ||
-        request->data[2] < request->data[0] * 4U ||
-        request->data[2] > UINT32_MAX ||
-        request->data[1] > UINT64_MAX / request->data[2])
+        width != gpu.width || height != gpu.height ||
+        os_gpu_output_present_format(metadata) !=
+            OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888 ||
+        os_gpu_output_present_flags(metadata) != 0U ||
+        !os_gpu_output_present_sequence(metadata) ||
+        width > UINT32_MAX / 4U || stride > UINT32_MAX ||
+        gpu.pitch < width * 4U || stride < width * 4U ||
+        height > UINT64_MAX / stride)
         return -1;
-    u64 source_bytes = request->data[1] * request->data[2];
+    u64 source_bytes = (u64)height * stride;
     u64 pages = syscall1(SYS_MEMOBJ_GET_PAGES,
                          (u64)(u32)request->cap_handle);
     if (pages == UINT64_MAX || pages > UINT64_MAX / GPU_PAGE_SIZE ||
@@ -726,9 +733,9 @@ static int gpu_present_request(ipc_msg_t *request) {
         return -1;
     const u8 *source = (const u8 *)(uintptr_t)GPU_FRAME_SOURCE_VIRT;
     u8 *destination = (u8 *)gpu.frame_region.cpu_address;
-    u32 row_bytes = gpu.width * 4U;
+    u32 row_bytes = width * 4U;
     for (u32 y = 0; y < gpu.height; ++y) {
-        const u8 *source_row = source + (u64)y * request->data[2];
+        const u8 *source_row = source + (u64)y * stride;
         u8 *destination_row = destination + (u64)y * gpu.pitch;
         for (u32 x = 0; x < row_bytes; ++x)
             destination_row[x] = source_row[x];
@@ -877,12 +884,14 @@ void _start(void) {
             continue;
         }
         u64 request_label = request.label;
-        int query = request_label == OS_VIRTIO_GPU_QUERY_REQUEST_LABEL &&
+        int query_opcode = request_label ==
+            OS_GPU_OUTPUT_QUERY_REQUEST_LABEL;
+        int query = query_opcode &&
             request.cap_handle == -1 && request.cap_flags == 0U &&
             request.cap_rights == 0U && request.reserved == 0U &&
-            request.data[0] == 0U && request.data[1] == 0U &&
-            request.data[2] == 0U;
-        int status = query ? (gpu_ready ? 0 : -1) :
+            request.data[0] == os_gpu_output_query_request_data() &&
+            request.data[1] == 0U && request.data[2] == 0U;
+        int status = query_opcode ? (query && gpu_ready ? 0 : -1) :
             (gpu_ready ? gpu_present_request(&request) : -1);
         if (gpu_ready && gpu.queue_faulted) {
             gpu_ready = 0;
@@ -892,12 +901,21 @@ void _start(void) {
             (void)syscall2(SYS_CAP_REVOKE,
                            (u64)(u32)request.cap_handle,
                            GPU_CAP_REVOKE_MASK);
-        request.label = request_label == OS_VIRTIO_GPU_QUERY_REQUEST_LABEL
-            ? OS_VIRTIO_GPU_QUERY_REPLY_LABEL
-            : OS_VIRTIO_GPU_PRESENT_REPLY_LABEL;
-        request.data[0] = status == 0 ? 0U : 1U;
-        request.data[1] = gpu_ready ? gpu.width : 0U;
-        request.data[2] = gpu_ready ? gpu.height : 0U;
+        request.label = query_opcode ? OS_GPU_OUTPUT_QUERY_REPLY_LABEL
+                                     : OS_GPU_OUTPUT_PRESENT_REPLY_LABEL;
+        request.data[0] = os_gpu_output_pack_status(status);
+        if (query_opcode) {
+            request.data[1] = status == 0
+                ? os_gpu_output_pack_dimensions(gpu.width, gpu.height) : 0U;
+            request.data[2] = status == 0
+                ? os_gpu_output_pack_format_limit(
+                      OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888,
+                      gpu.dma.capacity_bytes - 2U * GPU_PAGE_SIZE)
+                : 0U;
+        } else {
+            request.data[1] = os_gpu_output_present_sequence(request.data[2]);
+            request.data[2] = 0U;
+        }
         request.cap_handle = -1;
         request.cap_rights = 0;
         request.cap_flags = 0;
