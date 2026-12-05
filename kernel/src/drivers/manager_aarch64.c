@@ -120,7 +120,8 @@ static int platform_device_resource_type(uint8_t type) {
 
 static int pci_device_resource_type(uint8_t type) {
     return type == DRIVER_RESOURCE_PCI_DEVICE ||
-           type == DRIVER_RESOURCE_PCI_MATCH;
+           type == DRIVER_RESOURCE_PCI_MATCH ||
+           type == DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM;
 }
 
 static int device_resource_type(uint8_t type) {
@@ -185,12 +186,25 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                   (r->arg0 == DRIVER_PCI_MATCH_ANY_ID &&
                    r->arg1 == DRIVER_PCI_MATCH_ANY_ID &&
                    r->arg2 == DRIVER_PCI_MATCH_ANY_CLASS))) ||
+                (r->type == DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM &&
+                 ((r->rights & CAP_INPUT) || r->arg0 == 0U ||
+                  r->arg0 >= UINT16_MAX ||
+                  r->arg1 >= UINT16_MAX || r->arg2 > UINT32_MAX ||
+                  (uint16_t)(r->arg2 >> 16) == 0U ||
+                  (uint16_t)(r->arg2 >> 16) == UINT16_MAX ||
+                  (uint16_t)r->arg2 == UINT16_MAX)) ||
                 r->arg2 > UINT32_MAX) return -1;
-            if (r->type == DRIVER_RESOURCE_PCI_MATCH) {
-                if (pci_aarch64_find_unique_match(
+            if (r->type == DRIVER_RESOURCE_PCI_MATCH ||
+                r->type == DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM) {
+                int match_rc = r->type == DRIVER_RESOURCE_PCI_MATCH
+                    ? pci_aarch64_find_unique_match(
                         (uint16_t)r->arg0, (uint16_t)r->arg1,
-                        (uint32_t)r->arg2, &bus, &dev, &fn) != 0)
-                    return -1;
+                        (uint32_t)r->arg2, &bus, &dev, &fn)
+                    : pci_aarch64_find_unique_subsystem_match(
+                        (uint16_t)r->arg0, (uint16_t)r->arg1,
+                        (uint16_t)(r->arg2 >> 16), (uint16_t)r->arg2,
+                        &bus, &dev, &fn);
+                if (match_rc != 0) return -1;
                 r->type = DRIVER_RESOURCE_PCI_DEVICE;
                 r->arg0 = bus;
                 r->arg1 = dev;
@@ -489,6 +503,33 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
     return 0;
 }
 
+static int aarch64_pci_info_matches_snapshot(
+    const kernel_device_info_t *expected,
+    const kernel_device_info_t *actual) {
+    if (!expected || !actual || expected->size != sizeof(*expected) ||
+        actual->size != sizeof(*actual) ||
+        expected->vendor_id != actual->vendor_id ||
+        expected->device_id != actual->device_id ||
+        expected->subsystem_vendor_id != actual->subsystem_vendor_id ||
+        expected->subsystem_device_id != actual->subsystem_device_id ||
+        expected->class_code != actual->class_code ||
+        expected->bus != actual->bus ||
+        expected->device != actual->device ||
+        expected->function != actual->function ||
+        expected->revision != actual->revision ||
+        expected->programming_interface != actual->programming_interface ||
+        expected->subclass != actual->subclass ||
+        expected->base_class != actual->base_class ||
+        expected->header_type != actual->header_type) return 0;
+    for (uint32_t bar = 0; bar < 6U; ++bar) {
+        if (expected->bars[bar].base != actual->bars[bar].base ||
+            expected->bars[bar].size != actual->bars[bar].size ||
+            expected->bars[bar].flags != actual->bars[bar].flags)
+            return 0;
+    }
+    return 1;
+}
+
 static int manifest_parse(const char *blob, uint64_t size,
                           a64_manifest_state_t *state) {
     if (!blob || !state || size < sizeof(driver_manifest_wire_t) ||
@@ -710,10 +751,21 @@ static int install_resource(thread_t *driver,
         if (!device->is_pci || r->arg0 != device->pci_info.bus ||
             r->arg1 != device->pci_info.device ||
             r->arg2 != device->pci_info.function) return -1;
-        return device_install_pci_cap_with_irq(
+        int handle = device_install_pci_cap_with_irq(
             driver, device->pci_info.bus, device->pci_info.device,
             device->pci_info.function, device->irq_line,
             r->rights | CAP_GRANT);
+        if (handle < 0) return handle;
+        kernel_device_info_t actual = {0};
+        if (device_get_info(driver, handle, &actual) != 0) return -1;
+        if (aarch64_pci_info_matches_snapshot(&device->pci_info, &actual))
+            return handle;
+        sched_lock();
+        (void)cap_revoke(driver, handle,
+                         CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA |
+                             CAP_INPUT);
+        sched_unlock();
+        return -1;
     }
     if (r->type == DRIVER_RESOURCE_IRQ) {
         uint32_t parent = r->parent_resource - 1U;

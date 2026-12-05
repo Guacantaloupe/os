@@ -34,6 +34,9 @@ enum {
     DRIVER_RESOURCE_BLOCK_SNAPSHOT,
     /* Grant a manifest a private endpoint owned by another manifest. */
     DRIVER_RESOURCE_ENDPOINT_MANIFEST,
+    /* Resolve an exact PCI vendor/device/subsystem-vendor/subsystem-device
+     * tuple to one reachable endpoint. arg2 packs the two subsystem IDs. */
+    DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM,
 };
 
 enum {

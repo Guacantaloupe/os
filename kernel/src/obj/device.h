@@ -19,6 +19,10 @@ int device_install_pci_cap_with_irq(struct thread *t, uint8_t bus,
 int device_install_pci_match_cap(struct thread *t, uint16_t vendor_id,
                                  uint16_t device_id, uint32_t class_code,
                                  uint8_t rights);
+int device_install_pci_match_subsystem_cap(
+    struct thread *t, uint16_t vendor_id, uint16_t device_id,
+    uint16_t subsystem_vendor_id, uint16_t subsystem_device_id,
+    uint8_t rights);
 /* Confirm that this thread group has the narrow input-source authority for an
  * assigned EHCI controller and that the PCI function still matches identity. */
 int device_input_cap_authorized(struct thread *t, int device_handle);

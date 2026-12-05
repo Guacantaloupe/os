@@ -1604,6 +1604,56 @@ int pci_find_unique_match(uint16_t vendor_id, uint16_t device_id,
     return 0;
 }
 
+int pci_find_unique_subsystem_match(uint16_t vendor_id, uint16_t device_id,
+                                    uint16_t subsystem_vendor_id,
+                                    uint16_t subsystem_device_id,
+                                    uint8_t *bus_out, uint8_t *dev_out,
+                                    uint8_t *fn_out) {
+    if (!bus_out || !dev_out || !fn_out || !pci_topology_valid ||
+        vendor_id == 0 || vendor_id == UINT16_MAX ||
+        device_id == UINT16_MAX || subsystem_vendor_id == 0 ||
+        subsystem_vendor_id == UINT16_MAX ||
+        subsystem_device_id == UINT16_MAX) return -1;
+
+    int found = 0;
+    uint8_t match_bus = 0, match_dev = 0, match_fn = 0;
+    for (uint16_t bus_number = 0; bus_number < 256; ++bus_number) {
+        if (!pci_reachable_buses[bus_number]) continue;
+        uint8_t bus = (uint8_t)bus_number;
+        for (uint8_t dev = 0; dev < 32; ++dev) {
+            uint32_t id0 = pci_read32(bus, dev, 0, 0x00);
+            uint16_t vendor0 = (uint16_t)id0;
+            if (id0 == UINT32_MAX || vendor0 == 0) continue;
+            uint8_t header = (uint8_t)(pci_read32(bus, dev, 0, 0x0C) >> 16);
+            uint8_t functions = (header & 0x80U) ? 8U : 1U;
+            for (uint8_t fn = 0; fn < functions; ++fn) {
+                uint32_t identity = fn == 0 ? id0 :
+                    pci_read32(bus, dev, fn, 0x00);
+                if (identity == UINT32_MAX || (uint16_t)identity != vendor_id ||
+                    (uint16_t)(identity >> 16) != device_id)
+                    continue;
+                uint8_t function_header = (uint8_t)(
+                    (pci_read32(bus, dev, fn, 0x0C) >> 16) & 0x7FU);
+                if (function_header != 0U) continue;
+                uint32_t subsystem = pci_read32(bus, dev, fn, 0x2C);
+                if ((uint16_t)subsystem != subsystem_vendor_id ||
+                    (uint16_t)(subsystem >> 16) != subsystem_device_id ||
+                    !pci_function_reachable(bus, dev, fn)) continue;
+                if (found) return -1;
+                found = 1;
+                match_bus = bus;
+                match_dev = dev;
+                match_fn = fn;
+            }
+        }
+    }
+    if (!found) return -1;
+    *bus_out = match_bus;
+    *dev_out = match_dev;
+    *fn_out = match_fn;
+    return 0;
+}
+
 int pci_enumerate_display_devices(pci_display_device_info_t *devices,
                                   uint32_t capacity,
                                   uint32_t *count_out) {

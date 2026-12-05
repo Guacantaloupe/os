@@ -88,6 +88,11 @@ int pci_quiesce_all_devices(uint32_t *bus_master_count,
 int pci_find_unique_match(uint16_t vendor_id, uint16_t device_id,
                           uint32_t class_code, uint8_t *bus, uint8_t *dev,
                           uint8_t *fn);
+/* Match one reachable type-0 PCI function by all four exact hardware IDs. */
+int pci_find_unique_subsystem_match(uint16_t vendor_id, uint16_t device_id,
+                                    uint16_t subsystem_vendor_id,
+                                    uint16_t subsystem_device_id,
+                                    uint8_t *bus, uint8_t *dev, uint8_t *fn);
 /* Read-only snapshot of reachable PCI display-class functions (base class
  * 0x03). Includes revision/subsystem identity and firmware-assigned BAR bases
  * from config-space reads only; it does not size BARs, toggle decode, map MMIO,

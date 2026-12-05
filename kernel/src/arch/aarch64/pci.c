@@ -753,7 +753,7 @@ int pci_aarch64_find_unique_match(uint16_t vendor_id, uint16_t device_id,
          class_code == UINT32_MAX)) return -1;
     uint16_t first_bus, last_bus;
     uint64_t flags = spin_lock_irqsave(&pci_config_lock);
-    if (!pci_ecam_ready) {
+    if (!pci_ecam_ready || !pci_topology_valid) {
         spin_unlock_irqrestore(&pci_config_lock, flags);
         return -1;
     }
@@ -765,6 +765,10 @@ int pci_aarch64_find_unique_match(uint16_t vendor_id, uint16_t device_id,
     uint8_t found_bus = 0, found_device = 0, found_function = 0;
     for (uint16_t bus = first_bus; bus <= last_bus; ++bus) {
         flags = spin_lock_irqsave(&pci_config_lock);
+        if (!pci_topology_valid || !pci_reachable_buses[bus]) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            continue;
+        }
         uint64_t mapping = pci_ecam_bus_locked((uint8_t)bus);
         if (!mapping) {
             spin_unlock_irqrestore(&pci_config_lock, flags);
@@ -788,6 +792,75 @@ int pci_aarch64_find_unique_match(uint16_t vendor_id, uint16_t device_id,
                     (device_id != UINT16_MAX && product != device_id) ||
                     (class_code != UINT32_MAX &&
                      (class_register >> 8) != class_code)) continue;
+                if (found) {
+                    spin_unlock_irqrestore(&pci_config_lock, flags);
+                    return -1;
+                }
+                found = 1;
+                found_bus = (uint8_t)bus;
+                found_device = device;
+                found_function = function;
+            }
+        }
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+    }
+    if (!found) return -1;
+    *bus_out = found_bus;
+    *device_out = found_device;
+    *function_out = found_function;
+    return 0;
+}
+
+int pci_aarch64_find_unique_subsystem_match(
+    uint16_t vendor_id, uint16_t device_id, uint16_t subsystem_vendor_id,
+    uint16_t subsystem_device_id, uint8_t *bus_out, uint8_t *device_out,
+    uint8_t *function_out) {
+    if (!bus_out || !device_out || !function_out || vendor_id == 0U ||
+        vendor_id == UINT16_MAX || device_id == UINT16_MAX ||
+        subsystem_vendor_id == 0U || subsystem_vendor_id == UINT16_MAX ||
+        subsystem_device_id == UINT16_MAX) return -1;
+
+    uint16_t first_bus, last_bus;
+    uint64_t flags = spin_lock_irqsave(&pci_config_lock);
+    if (!pci_ecam_ready || !pci_topology_valid) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -1;
+    }
+    first_bus = pci_ecam.start_bus;
+    last_bus = pci_ecam.end_bus;
+    spin_unlock_irqrestore(&pci_config_lock, flags);
+
+    int found = 0;
+    uint8_t found_bus = 0, found_device = 0, found_function = 0;
+    for (uint16_t bus = first_bus; bus <= last_bus; ++bus) {
+        flags = spin_lock_irqsave(&pci_config_lock);
+        if (!pci_topology_valid || !pci_reachable_buses[bus]) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            continue;
+        }
+        uint64_t mapping = pci_ecam_bus_locked((uint8_t)bus);
+        if (!mapping) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            return -1;
+        }
+        for (uint8_t device = 0; device < 32U; ++device) {
+            volatile uint8_t *function0 = (volatile uint8_t *)(mapping +
+                ((uint64_t)device << 15));
+            for (uint8_t function = 0; function < 8U; ++function) {
+                volatile uint8_t *config = function0 +
+                    ((uint64_t)function << 12);
+                uint32_t id, class_register, subsystem;
+                uint8_t header;
+                if (pci_function_info_locked(config, &id, &class_register,
+                                             &header) != 0 || header != 0U)
+                    continue;
+                (void)class_register;
+                if ((uint16_t)id != vendor_id ||
+                    (uint16_t)(id >> 16) != device_id) continue;
+                subsystem = *(volatile uint32_t *)(config + 0x2CU);
+                if ((uint16_t)subsystem != subsystem_vendor_id ||
+                    (uint16_t)(subsystem >> 16) != subsystem_device_id)
+                    continue;
                 if (found) {
                     spin_unlock_irqrestore(&pci_config_lock, flags);
                     return -1;

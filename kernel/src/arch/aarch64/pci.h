@@ -36,6 +36,11 @@ int pci_aarch64_set_intx_enabled(uint8_t bus, uint8_t device,
 int pci_aarch64_find_unique_match(uint16_t vendor_id, uint16_t device_id,
                                   uint32_t class_code, uint8_t *bus,
                                   uint8_t *device, uint8_t *function);
+/* Match one reachable type-0 PCI function by all four exact hardware IDs. */
+int pci_aarch64_find_unique_subsystem_match(
+    uint16_t vendor_id, uint16_t device_id, uint16_t subsystem_vendor_id,
+    uint16_t subsystem_device_id, uint8_t *bus, uint8_t *device,
+    uint8_t *function);
 int pci_aarch64_bar_info(uint8_t bus, uint8_t device, uint8_t function,
                          uint8_t bar, uint64_t *base, uint64_t *size,
                          uint32_t *flags);

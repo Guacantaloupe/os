@@ -345,6 +345,32 @@ int device_install_pci_match_cap(struct thread *t, uint16_t vendor_id,
     return handle;
 }
 
+int device_install_pci_match_subsystem_cap(
+    struct thread *t, uint16_t vendor_id, uint16_t device_id,
+    uint16_t subsystem_vendor_id, uint16_t subsystem_device_id,
+    uint8_t rights) {
+    uint8_t bus = 0, dev = 0, fn = 0;
+    if (pci_find_unique_subsystem_match(
+            vendor_id, device_id, subsystem_vendor_id,
+            subsystem_device_id, &bus, &dev, &fn) != 0) return -1;
+    int handle = device_install_pci_cap(t, bus, dev, fn, rights);
+    if (handle < 0) return handle;
+    device_t *device = cap_resolve(t, handle, OBJ_DEVICE);
+    if (!device || !device_identity_matches(device) ||
+        (uint16_t)device->pci_identity != vendor_id ||
+        (uint16_t)(device->pci_identity >> 16) != device_id ||
+        device->pci_subsystem_vendor != subsystem_vendor_id ||
+        device->pci_subsystem_device != subsystem_device_id) {
+        sched_lock();
+        (void)cap_revoke(t, handle,
+                         CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA |
+                             CAP_INPUT);
+        sched_unlock();
+        return -1;
+    }
+    return handle;
+}
+
 int device_input_cap_authorized(struct thread *t, int device_handle) {
     if (!t || device_handle < 0 ||
         (uint32_t)device_handle >= CAP_TABLE_SIZE) return -1;
@@ -1759,6 +1785,33 @@ int device_install_pci_match_cap(struct thread *t, uint16_t vendor_id,
     if (pci_aarch64_find_unique_match(vendor_id, device_id, class_code,
                                       &bus, &dev, &fn) != 0) return -1;
     return device_install_pci_cap(t, bus, dev, fn, rights);
+}
+
+int device_install_pci_match_subsystem_cap(
+    struct thread *t, uint16_t vendor_id, uint16_t device_id,
+    uint16_t subsystem_vendor_id, uint16_t subsystem_device_id,
+    uint8_t rights) {
+    uint8_t bus, dev, fn;
+    if (pci_aarch64_find_unique_subsystem_match(
+            vendor_id, device_id, subsystem_vendor_id,
+            subsystem_device_id, &bus, &dev, &fn) != 0) return -1;
+    int handle = device_install_pci_cap(t, bus, dev, fn, rights);
+    if (handle < 0) return handle;
+    aarch64_pci_device_t *device = cap_resolve(t, handle, OBJ_DEVICE);
+    if (!device || device->signature != AARCH64_PCI_DEVICE_SIGNATURE ||
+        !aarch64_pci_identity_matches(device) ||
+        (uint16_t)device->pci_identity != vendor_id ||
+        (uint16_t)(device->pci_identity >> 16) != device_id ||
+        device->pci_subsystem_vendor != subsystem_vendor_id ||
+        device->pci_subsystem_device != subsystem_device_id) {
+        sched_lock();
+        (void)cap_revoke(t, handle,
+                         CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA |
+                             CAP_INPUT);
+        sched_unlock();
+        return -1;
+    }
+    return handle;
 }
 
 int device_input_cap_authorized(struct thread *t, int device_handle) {

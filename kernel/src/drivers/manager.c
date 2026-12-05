@@ -253,7 +253,8 @@ static uint32_t manifest_snapshot_device_id(const driver_manifest_t *manifest) {
 
 static int manifest_resource_is_pci_device(uint8_t type) {
     return type == DRIVER_RESOURCE_PCI_DEVICE ||
-           type == DRIVER_RESOURCE_PCI_MATCH;
+           type == DRIVER_RESOURCE_PCI_MATCH ||
+           type == DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM;
 }
 
 static int manifest_mmio_rights_allowed(uint8_t child, uint8_t parent) {
@@ -423,6 +424,18 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                 ((resource->rights & CAP_INPUT) &&
                  resource->arg2 != 0x0C0320U)) return -1;
             break;
+        case DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM:
+            if ((resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE) || resource->reserved ||
+                (resource->rights & (CAP_GRANT | CAP_INPUT)) ||
+                resource->parent_resource || resource->arg0 == 0 ||
+                resource->arg0 >= UINT16_MAX ||
+                resource->arg1 >= UINT16_MAX ||
+                resource->arg2 > UINT32_MAX ||
+                (uint16_t)(resource->arg2 >> 16) == 0 ||
+                (uint16_t)(resource->arg2 >> 16) == UINT16_MAX ||
+                (uint16_t)resource->arg2 == UINT16_MAX) return -1;
+            break;
         case DRIVER_RESOURCE_MMIO_REGION:
             if (resource->parent_resource >= i ||
                 (resource->rights & (CAP_GRANT | CAP_DMA | CAP_INPUT)) ||
@@ -531,6 +544,11 @@ static int manifest_pci_resource_target(const manifest_resource_t *resource,
         *fn = (uint8_t)resource->arg2;
         return 1;
     }
+    if (resource->type == DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM)
+        return pci_find_unique_subsystem_match(
+            (uint16_t)resource->arg0, (uint16_t)resource->arg1,
+            (uint16_t)(resource->arg2 >> 16), (uint16_t)resource->arg2,
+            bus, dev, fn) == 0;
     if (resource->type != DRIVER_RESOURCE_PCI_MATCH) return 0;
     return pci_find_unique_match((uint16_t)resource->arg0,
                                  (uint16_t)resource->arg1,
@@ -727,6 +745,13 @@ static int install_manifest_resource(thread_t *driver,
         return device_install_pci_match_cap(
             driver, (uint16_t)resource->arg0, (uint16_t)resource->arg1,
             (uint32_t)resource->arg2, rights);
+    }
+    case DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM: {
+        uint8_t rights = resource->rights | CAP_GRANT;
+        return device_install_pci_match_subsystem_cap(
+            driver, (uint16_t)resource->arg0, (uint16_t)resource->arg1,
+            (uint16_t)(resource->arg2 >> 16), (uint16_t)resource->arg2,
+            rights);
     }
     case DRIVER_RESOURCE_MMIO_REGION:
         if (resource->parent_resource >= index) return -1;

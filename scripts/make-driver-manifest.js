@@ -19,6 +19,7 @@ const RESOURCE_TYPES = {
   platform_device: 9,
   block_snapshot: 10,
   endpoint_manifest: 11,
+  pci_match_subsystem: 12,
 };
 const AARCH64_PLATFORM_MATCHES = { "arm,pl011": 1, "arm,pl031": 2 };
 const RIGHTS = { read: 1, write: 2, grant: 4, dma: 8, input: 16 };
@@ -29,6 +30,11 @@ const DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY = 2;
 
 function fail(message) {
   throw new Error(message);
+}
+
+function isPciSelector(type) {
+  return type === "pci_device" || type === "pci_match" ||
+         type === "pci_match_subsystem";
 }
 
 function unsigned(value, bits, field) {
@@ -92,6 +98,12 @@ function validateResourceRights(type, rights, index) {
         fail(`resource ${index} PCI match rights must include write and exclude grant`);
       }
       break;
+    case "pci_match_subsystem":
+      if ((rights & (RIGHTS.read | RIGHTS.write)) !==
+            (RIGHTS.read | RIGHTS.write) || (rights & RIGHTS.grant)) {
+        fail(`resource ${index} subsystem PCI match rights must include read/write and exclude grant`);
+      }
+      break;
     case "mmio_region":
     case "mmio_bar":
       if (!(rights & RIGHTS.read) || (rights & forbiddenGrantDmaOrInput)) {
@@ -121,7 +133,15 @@ function validateResourceShape(resource, index, resources, rights,
                                ioBase, ioCount, arch, manifestId) {
   const arg0 = unsigned(resource.arg0 ?? 0, 64, `resource ${index} arg0`);
   const arg1 = unsigned(resource.arg1 ?? 0, 64, `resource ${index} arg1`);
-  const arg2 = unsigned(resource.arg2 ?? 0, 64, `resource ${index} arg2`);
+  const subsystemVendorId = resource.type === "pci_match_subsystem"
+    ? unsigned(resource.subsystem_vendor_id, 16,
+               `resource ${index} subsystem_vendor_id`) : 0;
+  const subsystemDeviceId = resource.type === "pci_match_subsystem"
+    ? unsigned(resource.subsystem_device_id, 16,
+               `resource ${index} subsystem_device_id`) : 0;
+  const arg2 = resource.type === "pci_match_subsystem"
+    ? subsystemVendorId * 0x10000 + subsystemDeviceId
+    : unsigned(resource.arg2 ?? 0, 64, `resource ${index} arg2`);
   const parent = unsigned(resource.parent_resource ?? 0, 32,
                           `resource ${index} parent_resource`);
   const reserved = unsigned(resource.reserved ?? 0, 16,
@@ -168,8 +188,7 @@ function validateResourceShape(resource, index, resources, rights,
         const parentResource = resources[parent];
         if (!parentResource ||
             (parentResource.type !== "platform_device" &&
-             parentResource.type !== "pci_device" &&
-             parentResource.type !== "pci_match") ||
+             !isPciSelector(parentResource.type)) ||
             (rightsMask(parentResource.rights) &
              (RIGHTS.read | RIGHTS.write)) !==
               (RIGHTS.read | RIGHTS.write)) {
@@ -180,8 +199,7 @@ function validateResourceShape(resource, index, resources, rights,
           fail(`resource ${index} PCI IRQ must use an Interrupt Line below 16`);
         }
         const parentResource = resources[parent];
-        if (!parentResource || (parentResource.type !== "pci_device" &&
-                                parentResource.type !== "pci_match")) {
+        if (!parentResource || !isPciSelector(parentResource.type)) {
           fail(`resource ${index} IRQ parent must be an earlier PCI resource`);
         }
         const parentRights = rightsMask(parentResource.rights);
@@ -221,6 +239,14 @@ function validateResourceShape(resource, index, resources, rights,
         fail(`resource ${index} PCI match must select valid fields`);
       }
       break;
+    case "pci_match_subsystem":
+      if (resource.arg2 !== undefined || arg0 === 0 || arg0 >= 0xffff ||
+          arg1 >= 0xffff || subsystemVendorId === 0 ||
+          subsystemVendorId >= 0xffff || subsystemDeviceId >= 0xffff ||
+          parent || (rights & RIGHTS.input)) {
+        fail(`resource ${index} subsystem PCI match requires exact vendor, device, and subsystem IDs`);
+      }
+      break;
     case "mmio_region":
       if (parent >= index ||
           (arg1 === 0 && !(arch === "aarch64" && arg0 === 0)) ||
@@ -252,8 +278,7 @@ function validateResourceShape(resource, index, resources, rights,
 function validateMmioParent(resource, index, resources, rights, arch) {
   const parentIndex = resource.parent_resource ?? 0;
   const parent = resources[parentIndex];
-  const pciParent = parent &&
-    (parent.type === "pci_device" || parent.type === "pci_match");
+  const pciParent = parent && isPciSelector(parent.type);
   const supportedParent = resource.type === "mmio_bar"
     ? pciParent
     : arch === "aarch64"
@@ -334,7 +359,8 @@ function compile(config, arch = "x86_64") {
       .map((resource, index) => ({ resource, index }))
       .filter(({ resource }) => resource &&
         (resource.type === "platform_device" ||
-         resource.type === "pci_match"));
+         resource.type === "pci_match" ||
+         resource.type === "pci_match_subsystem"));
     if (!devices.length) {
       const brokers = resources.filter((resource) => resource &&
         resource.type === "mem_broker");
@@ -443,6 +469,12 @@ function compile(config, arch = "x86_64") {
         value = field === "arg1"
           ? AARCH64_PLATFORM_MATCHES[resource.compatible]
           : 0;
+      } else if (resource.type === "pci_match_subsystem" &&
+                 field === "arg2") {
+        value = unsigned(resource.subsystem_vendor_id, 16,
+                         `resource ${index} subsystem_vendor_id`) * 0x10000 +
+                unsigned(resource.subsystem_device_id, 16,
+                         `resource ${index} subsystem_device_id`);
       }
       record.writeBigUInt64LE(BigInt(unsigned(value, 64,
                                               `resource ${index} ${field}`)), offset);
