@@ -29,6 +29,12 @@ extern uint64_t apic_ticks(void);
 #include "../syscall/syscall.h"
 
 #define MAX_THREADS THREAD_TABLE_LIMIT
+
+_Static_assert(THREAD_TABLE_LIMIT == 64U,
+               "the system thread table is capped at 64 entries");
+_Static_assert(THREAD_USER_TABLE_LIMIT + THREAD_KERNEL_THREAD_RESERVE ==
+                   THREAD_TABLE_LIMIT,
+               "user thread quota must preserve kernel reserve slots");
 #if defined(__aarch64__)
 #define KERNEL_STACK_SIZE (64 * 1024)
 #else
@@ -41,9 +47,7 @@ extern uint64_t apic_ticks(void);
 #define USER_CS 0x23 /* GDT ucode | RPL3 */
 #define USER_SS 0x1B /* GDT udata | RPL3 */
 
-static thread_t *initial_threads[THREAD_TABLE_INITIAL_CAPACITY];
-static thread_t **threads = initial_threads;
-static uint32_t thread_capacity = THREAD_TABLE_INITIAL_CAPACITY;
+static thread_t *threads[THREAD_TABLE_LIMIT];
 static int thread_count;
 /* Scratch is shared only while scheduler_lock is held. Avoid placing a
  * THREAD_TABLE_LIMIT-sized process table on the small kernel stack. */
@@ -101,29 +105,10 @@ void sched_unlock_irqrestore(uint64_t flags) {
     spin_unlock_irqrestore(&scheduler_lock, flags);
 }
 
-/* Caller holds scheduler_lock. The table grows geometrically to a hard limit;
- * retaining the current allocation avoids moving it while readers iterate. */
-static int thread_table_reserve_locked(void) {
-    if ((uint32_t)thread_count < thread_capacity) return 0;
-    if (thread_count < 0 || (uint32_t)thread_count >= MAX_THREADS) return -1;
-    uint32_t next_capacity = thread_capacity;
-    if (!next_capacity) next_capacity = THREAD_TABLE_INITIAL_CAPACITY;
-    while (next_capacity <= (uint32_t)thread_count &&
-           next_capacity < MAX_THREADS) {
-        if (next_capacity > MAX_THREADS / 2U) {
-            next_capacity = MAX_THREADS;
-            break;
-        }
-        next_capacity *= 2U;
-    }
-    if (next_capacity <= (uint32_t)thread_count) return -1;
-    thread_t **grown = kmalloc((size_t)next_capacity * sizeof(*grown));
-    if (!grown) return -1;
-    memcpy(grown, threads, (size_t)thread_count * sizeof(*grown));
-    if (threads != initial_threads) kfree(threads);
-    threads = grown;
-    thread_capacity = next_capacity;
-    return 0;
+/* Caller holds scheduler_lock. The fixed table never reallocates. */
+static int thread_table_slot_available_locked(void) {
+    return thread_count >= 0 && (uint32_t)thread_count < THREAD_TABLE_LIMIT
+               ? 0 : -1;
 }
 
 static _Noreturn void idle_loop(void *arg) {
@@ -317,7 +302,7 @@ int sched_linux_set_affinity(thread_t *caller, int32_t pid,
 
 thread_t *thread_create(const char *name, void (*entry)(void *), void *arg) {
     sched_lock();
-    if (thread_table_reserve_locked() != 0) {
+    if (thread_table_slot_available_locked() != 0) {
         sched_unlock();
         return NULL;
     }
@@ -799,7 +784,7 @@ static thread_t *thread_create_user_with_personality(
         sched_unlock();
         return NULL;
     }
-    if (thread_table_reserve_locked() != 0) {
+    if (thread_table_slot_available_locked() != 0) {
         sched_unlock();
         return NULL;
     }
@@ -1296,7 +1281,7 @@ thread_t *thread_create_linux_clone_locked(
     if (!parent || !context || !parent->linux_process ||
         parent->address_space || !user_stack || (user_stack & 15U) != 0 ||
         parent->linux_process->refs == UINT32_MAX ||
-        thread_table_reserve_locked() != 0 ||
+        thread_table_slot_available_locked() != 0 ||
         !vmm_user_exec_ok(parent->pml4, context->rip) ||
         !vmm_user_range_ok(parent->pml4, user_stack - 1, 1, 1)) return 0;
     uint32_t user_slots = 0;
@@ -1343,7 +1328,7 @@ thread_t *thread_create_linux_aarch64_clone_locked(
     if (!parent || !frame || !parent->linux_process || parent->address_space ||
         !user_stack || (user_stack & 15U) ||
         parent->linux_process->refs == UINT32_MAX ||
-        thread_table_reserve_locked() != 0 ||
+        thread_table_slot_available_locked() != 0 ||
         frame->elr >= (1ULL << 48) ||
         !vmm_user_exec_ok(parent->pml4, frame->elr) ||
         !vmm_user_range_ok(parent->pml4, user_stack - 1, 1, 1) ||
@@ -1388,7 +1373,7 @@ thread_t *thread_create_user_in_addrspace_locked(
     uint64_t user_rsp) {
     if (!parent || !as || !user_rip || !user_rsp ||
         ((user_rsp & 15u) != 0) ||
-        thread_table_reserve_locked() != 0 ||
+        thread_table_slot_available_locked() != 0 ||
         as->root == vmm_kernel_pml4() ||
         !vmm_user_exec_ok(as->root, user_rip) ||
         !vmm_user_range_ok(as->root, user_rsp - 1, 1, 1)) return 0;

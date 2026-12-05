@@ -30,13 +30,17 @@ retains at most 256 directory entries. It does not write, delete, rename, or
 install files. The File Manager has read-only VFS rights, and neither extra
 root authorizes `execve`; executable images still need the primary `/lib` root.
 
-The scheduler's thread table grows from 64 entries on demand up to 1024 total
-threads. User threads remain capped at 1016 to reserve capacity for kernel
-threads, subject to memory and guarded-stack allocation. The App Manager live
-instance table now uses the same 1016-entry ceiling instead of imposing a
-separate 64-instance limit; completed exit-status history remains a bounded
-64-entry ring. These are bounded kernel resource limits, not promises that a
-machine can run that many threads or applications.
+The global scheduler thread table has a hard limit of 64 entries and starts at
+that capacity without growing. User-created threads are capped at 56 entries,
+leaving up to eight slots for kernel threads; global pressure, memory, and
+guarded-stack allocation can reduce the available user slots further. Each
+user process group remains capped at 16 active threads. The per-CPU idle
+contexts are embedded in CPU state and are not entries in this scheduler
+table. The App Manager live instance table uses the same 56-entry ceiling;
+completed exit-status history remains a separate bounded 64-entry ring. When
+the table is full, thread creation fails until the reaper removes a dead thread
+entry. These limits describe table capacity, not a promise that a machine can
+run that many threads or applications.
 
 The complete Settings category requirements and their implementation status
 are tracked in [system-settings.md](system-settings.md).
