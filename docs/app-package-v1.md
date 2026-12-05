@@ -156,18 +156,24 @@ V1 recognizes only this capability vocabulary; the packer and archive verifier
 reject unknown names and scope combinations. `dataType`, when present, is a
 lower-case MIME type and is only valid for filesystem requests. These values
 describe requests; the package request itself never grants access. The
-Permission Broker currently wires `network.connect` and `network.listen`
-requests with `system-policy` scope for Linux ELF applications. Only the
-trusted Settings app can change a grant. App Manager independently checks the
-manifest declaration before applying a network right at launch; revocation
-terminates existing instances of that application. Grants currently live in
-the compositor's two-slot v6 settings journal, keyed by stable app entry ID,
-and survive a compositor restart. Records are checksummed and revalidated
+Permission Broker wires `network.connect`, `network.listen`, and
+`printer.submit` requests with `system-policy` scope for Linux ELF entries in
+the boot catalog. These runtime-specific requests are not available in the
+OS-native `.osapp` v1 format; its schema rejects `printer.submit` until the
+OS-native ABI exposes a print API. Only the trusted Settings app can change a
+grant. App Manager independently checks the catalog declaration before
+applying a right at launch; revocation terminates existing instances of that
+application. Network rights are applied to Linux socket syscalls. A print
+grant supplies a write-only printer-service endpoint and a 4 MiB Memory Broker
+quota. USB print-job request handling is implemented in the Ring 3 host
+service, though no bundled app exercises it. Grants currently live
+in the compositor's two-slot v6 settings journal, keyed by stable app entry
+ID, and survive a compositor restart. Records are checksummed and revalidated
 against the current catalog; unknown apps, undeclared rights, and malformed
 records fail closed. `/ext` is RAM-backed, so grants reset on a full OS reboot.
 Other capabilities remain descriptive and are not yet wired to runtime grants.
-The current fixed boot catalog contains no Linux app requesting these network
-rights, so the grant path has no bundled app exercising it; general package
+The current fixed boot catalog contains no Linux app requesting these rights,
+so the grant path has no bundled app exercising it; general package
 installation is still unavailable.
 
 When generating the immutable boot catalog, the build also checks the

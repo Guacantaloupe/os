@@ -25,9 +25,12 @@ enum {
     OS_APP_CAPABILITY_NETWORK_CONNECT = 1U << 3,
     /* Allows a Linux ABI application to bind/listen/accept IPv4 sockets. */
     OS_APP_CAPABILITY_NETWORK_LISTEN = 1U << 4,
+    /* Allows bounded print-job submission to the OS printing service. */
+    OS_APP_CAPABILITY_PRINTER_SUBMIT = 1U << 5,
     OS_APP_CAPABILITY_USER_MANAGED_MASK =
         OS_APP_CAPABILITY_NETWORK_CONNECT |
-        OS_APP_CAPABILITY_NETWORK_LISTEN,
+        OS_APP_CAPABILITY_NETWORK_LISTEN |
+        OS_APP_CAPABILITY_PRINTER_SUBMIT,
 };
 
 enum {
@@ -72,7 +75,7 @@ typedef struct {
 
 #include "os_app_catalog_generated.h"
 
-#define OS_APP_CATALOG_GENERATION_V1 6ULL
+#define OS_APP_CATALOG_GENERATION_V1 7ULL
 
 /* Keep the launch registry and the compositor's user-visible catalog derived
  * from the same boot-verified entries. The generated package entries come

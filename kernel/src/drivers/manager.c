@@ -72,6 +72,7 @@ static manifest_state_t manifest_states[DRIVER_MANIFEST_MAX];
 static uint32_t manifest_count;
 static uint8_t manager_object;
 static endpoint_t *echo_endpoint;
+static endpoint_t *printer_service_endpoint;
 static int manager_initialized;
 
 typedef struct {
@@ -350,8 +351,15 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                         manifest->resources[j].arg0 == resource->arg0)
                         return -1;
             } else if (resource->arg1) return -1;
-            if (resource->type == DRIVER_RESOURCE_ENDPOINT_SERVICE &&
-                resource->arg0 != DRIVER_SERVICE_ECHO) return -1;
+            if (resource->type == DRIVER_RESOURCE_ENDPOINT_SERVICE) {
+                if (resource->arg0 != DRIVER_SERVICE_ECHO &&
+                    resource->arg0 != DRIVER_SERVICE_PRINTER)
+                    return -1;
+                if (resource->arg0 == DRIVER_SERVICE_PRINTER &&
+                    (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                        (CAP_READ | CAP_WRITE))
+                    return -1;
+            }
             break;
         case DRIVER_RESOURCE_ENDPOINT_MANIFEST:
             if (resource->rights != (CAP_READ | CAP_WRITE) ||
@@ -664,6 +672,10 @@ static int install_manifest_resource(thread_t *driver,
         if (resource->arg0 == DRIVER_SERVICE_ECHO && echo_endpoint)
             return cap_install(driver, OBJ_ENDPOINT, echo_endpoint,
                                resource->rights);
+        if (resource->arg0 == DRIVER_SERVICE_PRINTER &&
+            printer_service_endpoint)
+            return cap_install(driver, OBJ_ENDPOINT,
+                               printer_service_endpoint, resource->rights);
         return -1;
     case DRIVER_RESOURCE_ENDPOINT_MANIFEST: {
         manifest_state_t *target = manifest_find(resource->arg0);
@@ -874,8 +886,10 @@ static int launch_manifest(manifest_state_t *state) {
 }
 
 int driver_manager_install(struct thread *supervisor,
-                           struct endpoint *echo_ep) {
-    if (!supervisor || !echo_ep || manager_initialized) return -1;
+                           struct endpoint *echo_ep,
+                           struct endpoint *printer_ep) {
+    if (!supervisor || !echo_ep || !printer_ep || manager_initialized)
+        return -1;
     manifest_count = 0;
 
     uint64_t module_count = 0;
@@ -930,6 +944,7 @@ int driver_manager_install(struct thread *supervisor,
     }
 
     echo_endpoint = echo_ep;
+    printer_service_endpoint = printer_ep;
     for (uint32_t i = 0; i < manifest_count; ++i) {
         const driver_manifest_t *manifest = manifest_states[i].manifest;
         for (uint32_t r = 0; r < manifest->resource_count; ++r) {

@@ -38,6 +38,7 @@ enum {
 
 enum {
     DRIVER_SERVICE_ECHO = 2,
+    DRIVER_SERVICE_PRINTER = 3,
 };
 
 /* AArch64 platform_device selector IDs used only when arg0 is zero.

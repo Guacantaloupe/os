@@ -35,6 +35,11 @@
       "type": "endpoint_private",
       "rights": ["read", "write"],
       "arg0": 0
+    },
+    {
+      "type": "endpoint_service",
+      "rights": ["read", "write"],
+      "arg0": 3
     }
   ]
 }

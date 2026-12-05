@@ -17,7 +17,8 @@ int driver_manager_prepare_aarch64(const fdt_view_t *dtb,
  * the IRQ event endpoint. Returns the manager capability handle. */
 int driver_manager_install_aarch64(struct thread *supervisor,
                                    struct endpoint *fault_endpoint,
-                                   struct endpoint *echo_endpoint);
+                                   struct endpoint *echo_endpoint,
+                                   struct endpoint *printer_service_endpoint);
 /* Install a restricted manager capability in a trusted user service. */
 int driver_manager_install_service_cap_aarch64(struct thread *service);
 /* Enumerate immutable registered-manifest order and current lifecycle state. */

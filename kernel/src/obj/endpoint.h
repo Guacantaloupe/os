@@ -74,6 +74,8 @@ int endpoint_reopen_locked(endpoint_t *ep);
  * this receiver (t->caller). With a waiting receiver, the CPU is donated
  * to it immediately (scheduling handoff). */
 int endpoint_call(thread_t *t, int handle, ipc_msg_t *msg);
+/* WRITE-only RPC for capability-scoped request services. */
+int endpoint_call_write(thread_t *t, int handle, ipc_msg_t *msg);
 /* Kernel service path for an endpoint whose lifetime is held by the caller.
  * Uses the same blocking rendezvous and reply tracking as endpoint_call. */
 int endpoint_call_object(thread_t *t, endpoint_t *ep, ipc_msg_t *msg);

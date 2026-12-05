@@ -1290,6 +1290,9 @@ void kmain(void) {
         kprintf("network: lwIP core initialization failed\n");
     endpoint_t *ep = endpoint_create();
     if (!ep) kpanic("endpoint allocation failed");
+    endpoint_t *printer_service_ep = endpoint_create();
+    if (!printer_service_ep)
+        kpanic("printer service endpoint allocation failed");
     endpoint_t *fault_ep = endpoint_create();
     if (!fault_ep) kpanic("driver supervisor endpoint allocation failed");
     thread_t *svc = thread_create("echo", echo_service, 0);
@@ -1321,7 +1324,7 @@ void kmain(void) {
     if (fault_handle != 0)
         kpanic("AArch64: unexpected supervisor event handle %d", fault_handle);
     int manager_handle = driver_manager_install_aarch64(
-        driver_supervisor, fault_ep, ep);
+        driver_supervisor, fault_ep, ep, printer_service_ep);
     if (manager_handle != 1)
         kpanic("AArch64: unexpected driver-manager handle %d", manager_handle);
     if (thread_start(driver_supervisor) != 0)
@@ -1696,7 +1699,8 @@ void kmain(void) {
 
                 wayland_app_manager_endpoint =
                     app_manager_start(driver_control_endpoint,
-                                      wayland_desktop_endpoint);
+                                      wayland_desktop_endpoint,
+                                      printer_service_ep);
                 int app_manager_handle = wayland_app_manager_endpoint
                     ? cap_install(wayland_demo, OBJ_ENDPOINT,
                                   wayland_app_manager_endpoint,

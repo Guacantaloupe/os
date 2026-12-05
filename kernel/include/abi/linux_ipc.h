@@ -12,10 +12,12 @@
 #define OS_LINUX_SYS_ENDPOINT_TRY_RECV  0x7fff0013UL
 #define OS_LINUX_SYS_ENDPOINT_CALL      0x7fff0014UL
 #define OS_LINUX_SYS_ENDPOINT_REPLY     0x7fff0015UL
+#define OS_LINUX_SYS_ENDPOINT_CALL_WRITE 0x7fff0016UL
 #define OS_LINUX_SYS_MEMOBJ_CREATE      0x7fff0020UL
 #define OS_LINUX_SYS_MEMOBJ_MAP         0x7fff0021UL
 #define OS_LINUX_SYS_MEMOBJ_UNMAP       0x7fff0022UL
 #define OS_LINUX_SYS_CAP_REVOKE         0x7fff0023UL
+#define OS_LINUX_SYS_MEMOBJ_GET_PAGES   0x7fff0024UL
 #define OS_LINUX_MEMOBJ_MAP_BASE        0x0000700000000000ULL
 
 enum {
@@ -30,10 +32,11 @@ enum {
 
 /* ENDPOINT_CREATE() -> endpoint capability handle.
  * SEND/RECV/TRY_RECV/CALL/REPLY(endpoint_handle, ipc_msg_t *).
- * SEND needs CAP_WRITE; RECV/TRY_RECV need CAP_READ; CALL needs both because
+ * SEND and CALL_WRITE need CAP_WRITE; RECV/TRY_RECV need CAP_READ; CALL needs both because
  * the caller receives a reply; REPLY needs CAP_WRITE.
  * MEMOBJ_CREATE(broker_handle, pages) -> MemoryObject capability handle.
  * MEMOBJ_MAP/UNMAP(memobj_handle, OS_LINUX_MEMOBJ_MAP_BASE[, map_flags]).
+ * MEMOBJ_GET_PAGES(memobj_handle) returns the authorized object's page count.
  * CAP_REVOKE(handle, rights) revokes rights from a local capability.
  * TRY_RECV returns -EAGAIN when the endpoint has no pending message. */
 

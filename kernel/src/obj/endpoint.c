@@ -774,6 +774,19 @@ int endpoint_call(thread_t *t, int handle, ipc_msg_t *msg) {
     return endpoint_call_locked(t, ep, handle, msg, 0);
 }
 
+int endpoint_call_write(thread_t *t, int handle, ipc_msg_t *msg) {
+    if (!msg || (msg->cap_flags != 0 &&
+                 msg->cap_flags != (IPC_CAP_PRESENT | IPC_CAP_MOVE)))
+        return -1;
+    sched_lock();
+    endpoint_t *ep = cap_resolve_rights(t, handle, OBJ_ENDPOINT, CAP_WRITE);
+    if (!ep) {
+        sched_unlock();
+        return -1;
+    }
+    return endpoint_call_locked(t, ep, handle, msg, 0);
+}
+
 int endpoint_call_object(thread_t *t, endpoint_t *ep, ipc_msg_t *msg) {
     if (!t || !ep || !msg) return -1;
     sched_lock();

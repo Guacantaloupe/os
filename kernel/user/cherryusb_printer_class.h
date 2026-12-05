@@ -14,7 +14,8 @@ struct usbh_printer;
 
 /* USB Printer Class 1.0 raw transport. The returned device-ID bytes are the
  * IEEE 1284 ID string without the two-byte length prefix or a trailing NUL. */
-struct usbh_printer *usbh_printer_find(uint8_t instance);
+struct usbh_printer *usbh_printer_acquire(uint8_t instance);
+void usbh_printer_release(struct usbh_printer *printer);
 int usbh_printer_get_device_id(struct usbh_printer *printer,
                                char *buffer, size_t capacity);
 int usbh_printer_get_port_status(struct usbh_printer *printer,

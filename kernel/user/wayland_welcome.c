@@ -755,7 +755,8 @@ static int welcome_settings_permission_toggle(welcome_app_t *app,
                                               uint32_t permission) {
     if (!app || app->selected_app_index >= app->settings_app_count ||
         (permission != OS_APP_CAPABILITY_NETWORK_CONNECT &&
-         permission != OS_APP_CAPABILITY_NETWORK_LISTEN))
+         permission != OS_APP_CAPABILITY_NETWORK_LISTEN &&
+         permission != OS_APP_CAPABILITY_PRINTER_SUBMIT))
         return -1;
     uint32_t index = app->selected_app_index;
     uint32_t declared = app->settings_app_network_declared[index];
@@ -770,15 +771,17 @@ static int welcome_settings_permission_toggle(welcome_app_t *app,
                  "PERMISSION CHANGE FAILED");
         return -1;
     }
+    const char *permission_name =
+        permission == OS_APP_CAPABILITY_NETWORK_CONNECT
+            ? "network.connect"
+        : permission == OS_APP_CAPABILITY_NETWORK_LISTEN
+            ? "network.listen" : "printer.submit";
     snprintf(app->desktop_status, sizeof(app->desktop_status), "%s %s",
-             (granted & permission) ? "NETWORK RIGHT GRANTED:" :
-                                      "NETWORK RIGHT REVOKED:",
-             permission == OS_APP_CAPABILITY_NETWORK_CONNECT
-                 ? "OUTBOUND" : "LISTEN");
+             (granted & permission) ? "RIGHT GRANTED:" : "RIGHT REVOKED:",
+             permission_name);
     printf("Settings Permission Broker: %s %s\n",
            g_builtin_apps[index].application_id,
-           permission == OS_APP_CAPABILITY_NETWORK_CONNECT
-               ? "network.connect" : "network.listen");
+           permission_name);
     fflush(stdout);
     return 0;
 }
@@ -1991,6 +1994,14 @@ static void welcome_paint(welcome_app_t *app) {
                         welcome_scale_x(app, 24U),
                         welcome_scale_y(app, 112U), 0xffffd28aU);
                 }
+                if (declared & OS_APP_CAPABILITY_PRINTER_SUBMIT) {
+                    welcome_draw_text(app,
+                        (granted & OS_APP_CAPABILITY_PRINTER_SUBMIT)
+                            ? "PRINT JOBS: APPROVED (CLICK/G)"
+                            : "PRINT JOBS: BLOCKED (CLICK/G)",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 120U), 0xffffd28aU);
+                }
                 if (!declared && selected_app->requested_permission_count) {
                     const os_app_permission_request_v1_t *request =
                         &selected_app->requested_permissions[0];
@@ -2508,6 +2519,11 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             (void)welcome_settings_permission_toggle(
                 app, OS_APP_CAPABILITY_NETWORK_LISTEN);
         } else if (app->settings_page == 1 &&
+                   design_y >= 119 && design_y < 130 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_settings_permission_toggle(
+                app, OS_APP_CAPABILITY_PRINTER_SUBMIT);
+        } else if (app->settings_page == 1 &&
                    design_y >= 108 && design_y < 138 &&
                    design_x >= 24 && design_x < 296) {
             if (design_x < 78 && app->settings_app_count) {
@@ -2866,12 +2882,14 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
                 (declared & OS_APP_CAPABILITY_NETWORK_CONNECT)
                     ? OS_APP_CAPABILITY_NETWORK_CONNECT
                     : (declared & OS_APP_CAPABILITY_NETWORK_LISTEN)
-                        ? OS_APP_CAPABILITY_NETWORK_LISTEN : 0U;
+                        ? OS_APP_CAPABILITY_NETWORK_LISTEN
+                        : (declared & OS_APP_CAPABILITY_PRINTER_SUBMIT)
+                            ? OS_APP_CAPABILITY_PRINTER_SUBMIT : 0U;
             if (permission)
                 (void)welcome_settings_permission_toggle(app, permission);
             else
                 snprintf(app->desktop_status, sizeof(app->desktop_status),
-                         "APP HAS NO NETWORK REQUEST");
+                         "APP HAS NO USER-MANAGED REQUEST");
         }
         return 1;
     } else if (app->settings_page == 1U &&

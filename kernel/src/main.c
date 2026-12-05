@@ -1814,10 +1814,11 @@ void kmain(void) {
     if (!user_pml4) kpanic("could not load root task module");
 
     endpoint_t *ep_echo = endpoint_create();
+    endpoint_t *ep_printer = endpoint_create();
     endpoint_t *ep_irq = endpoint_create();
     endpoint_t *ep_supervisor = endpoint_create();
     memobj_t *mo = memobj_create(1);
-    if (!ep_echo || !ep_irq || !ep_supervisor || !mo) {
+    if (!ep_echo || !ep_printer || !ep_irq || !ep_supervisor || !mo) {
         kpanic("M6 object creation failed");
     }
     g_memobj = mo;
@@ -1843,7 +1844,7 @@ void kmain(void) {
                     CAP_READ | CAP_WRITE) != 0) {
         kpanic("failed to install supervisor endpoint");
     }
-    if (driver_manager_install(supervisor, ep_echo) != 1) {
+    if (driver_manager_install(supervisor, ep_echo, ep_printer) != 1) {
         kpanic("failed to install driver-manager capability");
     }
     irq_set_supervisor(ep_supervisor);
@@ -2140,7 +2141,8 @@ void kmain(void) {
 
             wayland_app_manager_endpoint =
                 app_manager_start(driver_control_endpoint,
-                                  wayland_desktop_endpoint);
+                                  wayland_desktop_endpoint,
+                                  ep_printer);
             int app_manager_handle = wayland_app_manager_endpoint
                 ? cap_install(wayland_demo, OBJ_ENDPOINT,
                               wayland_app_manager_endpoint,

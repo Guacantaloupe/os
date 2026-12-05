@@ -6,7 +6,7 @@ $clang = Join-Path $llvm 'clang.exe'
 $linker = Join-Path $llvm 'ld.lld.exe'
 $objcopy = Join-Path $llvm 'llvm-objcopy.exe'
 $archiver = Join-Path $llvm 'llvm-ar.exe'
-$aarch64CherryUsbEnabled = $env:OS_AARCH64_CHERRYUSB -eq '1'
+$aarch64CherryUsbEnabled = $env:OS_AARCH64_CHERRYUSB -ne '0'
 New-Item -ItemType Directory -Force -Path 'build/aarch64/user', 'esp_aarch64/EFI/BOOT' | Out-Null
 $qemu = if ($env:QEMU) { $env:QEMU } else { 'C:\Program Files\qemu\qemu-system-aarch64.exe' }
 $qemuDtb = 'build/aarch64/virt.dtb'

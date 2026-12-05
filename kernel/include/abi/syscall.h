@@ -117,6 +117,8 @@ enum {
     /* Revoke a MemoryObject capability owned by a live same-group thread:
      * (owner_thread_id, object_handle, rights). */
     SYS_GROUP_MEMOBJ_REVOKE = 74,
+    /* RPC using only CAP_WRITE on the caller's request endpoint. */
+    SYS_EP_CALL_WRITE = 76,
 };
 
 #define KERNEL_CLOCK_STALL_MAX_US 100U
@@ -130,7 +132,7 @@ enum {
  * full structure size. New kernels may append fields; older callers can pass
  * a smaller capacity and inspect the returned size. */
 #define KERNEL_ABI_MAJOR 1U
-#define KERNEL_ABI_MINOR 32U
+#define KERNEL_ABI_MINOR 33U
 
 enum {
     KERNEL_ABI_ARCH_X86_64 = 1,
@@ -172,6 +174,7 @@ enum {
     KERNEL_ABI_FEATURE_GROUP_MEMOBJ_REVOKE = 1ULL << 29,
     /* SYS_THREAD_EXIT_GROUP reports the OS-native int32 main() status. */
     KERNEL_ABI_FEATURE_GROUP_EXIT = 1ULL << 30,
+    KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE = 1ULL << 31,
 };
 
 typedef struct {

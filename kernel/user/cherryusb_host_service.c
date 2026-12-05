@@ -1,16 +1,20 @@
 /* Isolated native CherryUSB EHCI host service. */
 #include <stdbool.h>
 #include <stdint.h>
+#include <string.h>
 
 #include "../include/abi/syscall.h"
 #include "../include/abi/linux_display.h"
+#include "../include/abi/usb_printer.h"
 #include "cherryusb_ehci_dma.h"
 #include "cherryusb_ring3_osal.h"
+#include "cherryusb_printer_class.h"
 #include "driver_mmio.h"
 #include "driver_pci.h"
 #include "../../third_party/cherryusb/core/usbh_core.h"
 #include "../../third_party/cherryusb/class/hid/usbh_hid.h"
 #include "../../third_party/cherryusb/port/ehci/usb_hc_ehci.h"
+#include "../../third_party/cherryusb/common/usb_osal.h"
 
 #define USB_DEVICE_CAP 0U
 #if defined(__aarch64__)
@@ -19,10 +23,12 @@
 #define USB_MMIO_CAP 2U
 #define USB_MEMORY_BROKER_CAP 3U
 #define USB_IRQ_ENDPOINT_CAP 4U
+#define USB_PRINTER_SERVICE_ENDPOINT_CAP 5U
 #else
 #define USB_MMIO_CAP 1U
 #define USB_MEMORY_BROKER_CAP 2U
 #define USB_IRQ_ENDPOINT_CAP 3U
+#define USB_PRINTER_SERVICE_ENDPOINT_CAP 4U
 #endif
 #define USB_MMIO_BASE 0x60000000ULL
 #define USB_BUS_ID 0U
@@ -32,6 +38,8 @@
 #define USB_HID_USAGE_MAX 32U
 #define USB_HID_GLOBAL_STACK_MAX 8U
 #define USB_HID_COLLECTION_STACK_MAX 16U
+#define USB_PRINTER_RECEIVED_CAP_RIGHTS \
+    (CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA | CAP_INPUT)
 
 enum {
     USB_HID_MODE_BOOT_KEYBOARD = 1,
@@ -99,6 +107,21 @@ typedef struct {
 static usb_hid_input_state_t usb_hid_input_states[
     CONFIG_USBHOST_MAX_HID_CLASS];
 static uint8_t usb_hid_descriptor[USB_HID_DESCRIPTOR_MAX];
+
+#define USB_PRINTER_MEMOBJ_MAP_BASE 0x0000500000000000ULL
+typedef struct {
+    struct usbh_printer *printer;
+    uint64_t printer_id;
+    uint64_t transferred;
+    int32_t result;
+    volatile uint32_t active;
+    volatile uint32_t done;
+    uint32_t length;
+} usb_printer_job_t;
+
+static usb_printer_job_t usb_printer_job;
+_Alignas(64) static uint8_t usb_printer_job_buffer[
+    OS_PRINTER_MAX_JOB_BYTES];
 
 extern void usbh_ehci_irq_handler(uint8_t busid);
 extern struct usbh_hc_driver ehci_hc_driver;
@@ -1285,6 +1308,140 @@ static void usb_event_handler(uint8_t busid, uint8_t hub_index,
     }
 }
 
+static void usb_printer_job_worker(void *argument) {
+    usb_printer_job_t *job = (usb_printer_job_t *)argument;
+    size_t transferred = 0;
+    int result = job && job->printer
+        ? usbh_printer_write(job->printer, usb_printer_job_buffer,
+                             job->length, 600000U, &transferred)
+        : -1;
+    __atomic_store_n(&job->transferred, transferred, __ATOMIC_RELAXED);
+    __atomic_store_n(&job->result, result, __ATOMIC_RELAXED);
+    __atomic_store_n(&job->done, 1U, __ATOMIC_RELEASE);
+}
+
+static void usb_printer_reply(uint64_t status, uint64_t transferred,
+                              uint64_t printer_id) {
+    ipc_msg_t reply = {0};
+    reply.label = OS_PRINTER_REPLY_LABEL;
+    reply.data[0] = status;
+    reply.data[1] = transferred;
+    reply.data[2] = printer_id;
+    reply.cap_handle = -1;
+    (void)syscall2(SYS_EP_REPLY, USB_PRINTER_SERVICE_ENDPOINT_CAP,
+                   (uint64_t)(uintptr_t)&reply);
+}
+
+static void usb_printer_drop_memobj_cap(int32_t handle) {
+    if (handle >= 0)
+        (void)syscall2(SYS_CAP_REVOKE, (uint64_t)handle,
+                       USB_PRINTER_RECEIVED_CAP_RIGHTS);
+}
+
+static void usb_printer_service_poll(void) {
+    if (usb_printer_job.active) {
+        if (!__atomic_load_n(&usb_printer_job.done, __ATOMIC_ACQUIRE))
+            return;
+        int32_t result = __atomic_load_n(&usb_printer_job.result,
+                                         __ATOMIC_RELAXED);
+        uint64_t transferred = __atomic_load_n(
+            &usb_printer_job.transferred, __ATOMIC_RELAXED);
+        uint64_t printer_id = usb_printer_job.printer_id;
+        uint64_t status = result == 0 ? OS_PRINTER_STATUS_OK
+                                      : OS_PRINTER_STATUS_IO_ERROR;
+        usbh_printer_release(usb_printer_job.printer);
+        usb_printer_job.printer = NULL;
+        usb_printer_job.active = 0U;
+        usb_printer_job.done = 0U;
+        usb_printer_reply(status, transferred, printer_id);
+        return;
+    }
+
+    ipc_msg_t request = {0};
+    uint64_t receive_status = syscall2(
+        SYS_EP_TRY_RECV, USB_PRINTER_SERVICE_ENDPOINT_CAP,
+        (uint64_t)(uintptr_t)&request);
+    if ((int64_t)receive_status == -2) return;
+    if (receive_status != 0)
+        usb_service_exit("CherryUSB printer service endpoint failed",
+                         receive_status);
+
+    uint64_t status = OS_PRINTER_STATUS_INVALID;
+    uint64_t printer_id = request.data[1];
+    int32_t memobj_handle = request.cap_handle;
+    uint64_t length = request.data[2];
+    int valid = request.label == OS_PRINTER_REQUEST_LABEL &&
+        request.data[0] == OS_PRINTER_OP_SUBMIT_JOB &&
+        request.reserved == 0 && request.sender_group_id != 0 &&
+        request.cap_flags == IPC_CAP_PRESENT &&
+        request.cap_rights == CAP_READ && memobj_handle >= 0 &&
+        printer_id < CONFIG_USBHOST_MAX_PRINTER_CLASS && length != 0;
+    struct usbh_printer *printer = NULL;
+    if (!valid) {
+        usb_printer_drop_memobj_cap(memobj_handle);
+        usb_printer_reply(status, 0, printer_id);
+        return;
+    }
+    if (length > OS_PRINTER_MAX_JOB_BYTES) {
+        status = OS_PRINTER_STATUS_TOO_LARGE;
+        goto reject_job;
+    }
+    printer = usbh_printer_acquire((uint8_t)printer_id);
+    if (!printer) {
+        status = OS_PRINTER_STATUS_NO_DEVICE;
+        goto reject_job;
+    }
+
+    uint64_t pages = syscall1(SYS_MEMOBJ_GET_PAGES,
+                              (uint64_t)memobj_handle);
+    if (!pages || pages == UINT64_MAX ||
+        pages > OS_PRINTER_MEMORY_QUOTA_PAGES ||
+        length > pages * 4096U) {
+        status = OS_PRINTER_STATUS_TOO_LARGE;
+        usbh_printer_release(printer);
+        printer = NULL;
+        goto reject_job;
+    }
+    if (syscall3(SYS_MEMOBJ_MAP, (uint64_t)memobj_handle,
+                 USB_PRINTER_MEMOBJ_MAP_BASE, 0) != 0) {
+        status = OS_PRINTER_STATUS_IO_ERROR;
+        usbh_printer_release(printer);
+        printer = NULL;
+        goto reject_job;
+    }
+    memcpy(usb_printer_job_buffer,
+           (const void *)(uintptr_t)USB_PRINTER_MEMOBJ_MAP_BASE,
+           (size_t)length);
+    if (syscall3(SYS_MEMOBJ_UNMAP, (uint64_t)memobj_handle,
+                 USB_PRINTER_MEMOBJ_MAP_BASE, 0) != 0) {
+        usb_service_exit("CherryUSB could not unmap submitted print job",
+                         printer_id);
+    }
+    usb_printer_drop_memobj_cap(memobj_handle);
+
+    usb_printer_job.printer = printer;
+    usb_printer_job.printer_id = printer_id;
+    usb_printer_job.length = (uint32_t)length;
+    usb_printer_job.transferred = 0;
+    usb_printer_job.result = 0;
+    usb_printer_job.done = 0;
+    usb_printer_job.active = 1U;
+    if (!usb_osal_thread_create("usb-print-job", 0, 0,
+                                usb_printer_job_worker,
+                                &usb_printer_job)) {
+        usb_printer_job.active = 0U;
+        usb_printer_job.printer = NULL;
+        usbh_printer_release(printer);
+        status = OS_PRINTER_STATUS_BUSY;
+        usb_printer_reply(status, 0, printer_id);
+    }
+    return;
+
+reject_job:
+    usb_printer_drop_memobj_cap(memobj_handle);
+    usb_printer_reply(status, 0, printer_id);
+}
+
 _Noreturn void cherryusb_host_main(void) {
     usb_log("CherryUSB service entering main");
     kernel_device_info_t device_info = {0};
@@ -1356,6 +1513,7 @@ _Noreturn void cherryusb_host_main(void) {
     usb_log("CherryUSB EHCI service started");
     uint32_t irq_debug_count = 0;
     for (;;) {
+        usb_printer_service_poll();
         ipc_msg_t event = {0};
         uint64_t receive_status = syscall2(
             SYS_EP_TRY_RECV, USB_IRQ_ENDPOINT_CAP,

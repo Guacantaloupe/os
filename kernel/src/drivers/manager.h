@@ -13,7 +13,8 @@ struct os_driver_manager_entry_info;
 
 /* Install the restricted manager capability and register validated manifests. */
 int driver_manager_install(struct thread *supervisor,
-                           struct endpoint *echo_endpoint);
+                           struct endpoint *echo_endpoint,
+                           struct endpoint *printer_service_endpoint);
 /* Install a restricted manager capability in a trusted user service. */
 int driver_manager_install_service_cap(struct thread *service);
 /* Enumerate immutable registered-manifest order and current lifecycle state. */

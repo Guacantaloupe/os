@@ -7,6 +7,7 @@
 #include "mm/kmalloc.h"
 #include "mm/vmm.h"
 #include "obj/cap.h"
+#include "obj/memobj.h"
 #include "sched/sched.h"
 #include "storage/vfs.h"
 #include "syscall/syscall.h"
@@ -15,6 +16,7 @@
 #include "../include/abi/os_app_catalog.h"
 #include "../include/abi/desktop_session.h"
 #include "../include/abi/linux_ipc.h"
+#include "../include/abi/usb_printer.h"
 
 #define APP_MANAGER_INSTANCE_LIMIT 64U
 #define APP_MANAGER_COMPLETED_LIMIT 64U
@@ -39,6 +41,7 @@ typedef struct {
     endpoint_t *server_endpoint;
     endpoint_t *driver_control_endpoint;
     endpoint_t *desktop_session_endpoint;
+    endpoint_t *printer_service_endpoint;
     app_manager_instance_t instances[APP_MANAGER_INSTANCE_LIMIT];
     app_manager_completed_instance_t completed[APP_MANAGER_COMPLETED_LIMIT];
     uint32_t completed_cursor;
@@ -160,7 +163,7 @@ static const os_builtin_app_entry_v1_t *app_manager_find_entry(
     return NULL;
 }
 
-static uint32_t app_manager_declared_network_permissions(
+static uint32_t app_manager_declared_permissions(
     const os_builtin_app_entry_v1_t *app) {
     if (!app || app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
         app->requested_permission_count > 64U ||
@@ -177,8 +180,31 @@ static uint32_t app_manager_declared_network_permissions(
         else if (strcmp(request->name, "network.listen") == 0 &&
                  strcmp(request->scope, "system-policy") == 0)
             declared |= OS_APP_CAPABILITY_NETWORK_LISTEN;
+        else if (strcmp(request->name, "printer.submit") == 0 &&
+                 strcmp(request->scope, "system-policy") == 0)
+            declared |= OS_APP_CAPABILITY_PRINTER_SUBMIT;
     }
     return declared;
+}
+
+static int app_manager_format_cap_argument(char *buffer, size_t capacity,
+                                           const char *prefix,
+                                           uint32_t handle) {
+    if (!buffer || !capacity || !prefix) return -1;
+    size_t prefix_length = strlen(prefix);
+    if (prefix_length >= capacity) return -1;
+    char digits[10];
+    size_t digit_count = 0;
+    do {
+        digits[digit_count++] = (char)('0' + handle % 10U);
+        handle /= 10U;
+    } while (handle && digit_count < sizeof(digits));
+    if (handle || digit_count > capacity - prefix_length - 1U) return -1;
+    memcpy(buffer, prefix, prefix_length);
+    for (size_t i = 0; i < digit_count; ++i)
+        buffer[prefix_length + i] = digits[digit_count - i - 1U];
+    buffer[prefix_length + digit_count] = '\0';
+    return 0;
 }
 
 static void app_manager_prune_instances_locked(app_manager_state_t *state) {
@@ -409,16 +435,14 @@ static int app_manager_terminate_app_instances(
 
 static int app_manager_launch_entry(app_manager_state_t *state,
                                     const os_builtin_app_entry_v1_t *app,
-                                    uint32_t requested_network_permissions,
+                                    uint32_t requested_app_permissions,
                                     uint64_t *instance_id_out,
                                     uint64_t *process_group_id_out) {
-    const uint32_t network_permissions =
-        OS_APP_CAPABILITY_NETWORK_CONNECT |
-        OS_APP_CAPABILITY_NETWORK_LISTEN;
     if (!state || !app || !instance_id_out || !process_group_id_out ||
-        (requested_network_permissions & ~network_permissions) != 0 ||
-        (requested_network_permissions &
-         ~app_manager_declared_network_permissions(app)) != 0 ||
+        (requested_app_permissions &
+         ~OS_APP_CAPABILITY_USER_MANAGED_MASK) != 0 ||
+        (requested_app_permissions &
+         ~app_manager_declared_permissions(app)) != 0 ||
         (app->capability_flags &
          ~(OS_APP_CAPABILITY_DRIVER_CONTROL |
            OS_APP_CAPABILITY_DESKTOP_CONTROL |
@@ -427,10 +451,13 @@ static int app_manager_launch_entry(app_manager_state_t *state,
            OS_APP_CAPABILITY_NETWORK_LISTEN)) != 0 ||
         (app->runtime != OS_APP_RUNTIME_LINUX_ELF &&
          app->runtime != OS_APP_RUNTIME_OS_NATIVE_ELF) ||
-        (((app->capability_flags | requested_network_permissions) &
+        (((app->capability_flags | requested_app_permissions) &
           (OS_APP_CAPABILITY_NETWORK_CONNECT |
            OS_APP_CAPABILITY_NETWORK_LISTEN)) &&
          app->runtime != OS_APP_RUNTIME_LINUX_ELF) ||
+        ((requested_app_permissions & OS_APP_CAPABILITY_PRINTER_SUBMIT) &&
+         (app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
+          !state->printer_service_endpoint)) ||
         ((app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL) != 0 &&
          !state->driver_control_endpoint) ||
         ((app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0 &&
@@ -453,7 +480,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         image = vfs_image;
     }
 
-    const char *argv[3] = { app->execfn, NULL, NULL };
+    const char *argv[5] = { app->execfn, NULL, NULL, NULL, NULL };
     uint64_t argc = 1;
     if (app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
         argv[argc++] = "--driver-control-endpoint=0";
@@ -461,6 +488,27 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         argv[argc++] = (app->capability_flags &
                         OS_APP_CAPABILITY_DRIVER_CONTROL)
             ? "--desktop-endpoint=1" : "--desktop-endpoint=0";
+    uint32_t print_endpoint_handle = UINT32_MAX;
+    uint32_t print_broker_handle = UINT32_MAX;
+    char print_endpoint_arg[40];
+    char print_broker_arg[44];
+    if (requested_app_permissions & OS_APP_CAPABILITY_PRINTER_SUBMIT) {
+        print_endpoint_handle =
+            (uint32_t)((app->capability_flags &
+                        OS_APP_CAPABILITY_DRIVER_CONTROL) != 0) +
+            (uint32_t)((app->capability_flags &
+                        OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0);
+        print_broker_handle = print_endpoint_handle + 1U;
+        if (app_manager_format_cap_argument(
+                print_endpoint_arg, sizeof(print_endpoint_arg),
+                "--printer-endpoint=", print_endpoint_handle) != 0 ||
+            app_manager_format_cap_argument(
+                print_broker_arg, sizeof(print_broker_arg),
+                "--printer-memory-broker=", print_broker_handle) != 0)
+            return -1;
+        argv[argc++] = print_endpoint_arg;
+        argv[argc++] = print_broker_arg;
+    }
     uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
 #if defined(__x86_64__)
     uint64_t address_space = load_elf64_user_image_args(
@@ -509,7 +557,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             thread_set_linux_wayland_socket_rights(
                 process, THREAD_LINUX_WAYLAND_CONNECT) == 0;
         uint32_t effective_flags =
-            app->capability_flags | requested_network_permissions;
+            app->capability_flags | requested_app_permissions;
         uint8_t network_rights = 0;
         if (effective_flags & OS_APP_CAPABILITY_NETWORK_CONNECT)
             network_rights |= THREAD_LINUX_NETWORK_CONNECT;
@@ -533,6 +581,24 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             process, OBJ_ENDPOINT, state->desktop_session_endpoint,
             CAP_READ | CAP_WRITE);
         configured = desktop_handle == next_cap_handle++;
+    }
+    if (configured &&
+        (requested_app_permissions & OS_APP_CAPABILITY_PRINTER_SUBMIT)) {
+        int endpoint_handle = cap_install(
+            process, OBJ_ENDPOINT, state->printer_service_endpoint, CAP_WRITE);
+        configured = endpoint_handle == (int)print_endpoint_handle;
+        if (configured) {
+            struct memobj_quota *quota = memobj_broker_create(
+                OS_PRINTER_MEMORY_QUOTA_PAGES);
+            if (!quota) {
+                configured = 0;
+            } else {
+                int broker_handle = cap_install(
+                    process, OBJ_MEM_BROKER, quota, CAP_WRITE);
+                memobj_broker_release(quota);
+                configured = broker_handle == (int)print_broker_handle;
+            }
+        }
     }
     if (!configured) {
         app_manager_abort_process(process);
@@ -695,8 +761,10 @@ static _Noreturn void app_manager_server(void *argument) {
 }
 
 endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
-                              endpoint_t *desktop_session_endpoint) {
-    if (!driver_control_endpoint || !desktop_session_endpoint) return NULL;
+                              endpoint_t *desktop_session_endpoint,
+                              endpoint_t *printer_service_endpoint) {
+    if (!driver_control_endpoint || !desktop_session_endpoint ||
+        !printer_service_endpoint) return NULL;
     endpoint_t *manager_endpoint = endpoint_create();
     if (!manager_endpoint) return NULL;
 
@@ -706,6 +774,7 @@ endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
     g_app_manager.server_endpoint = manager_endpoint;
     g_app_manager.driver_control_endpoint = driver_control_endpoint;
     g_app_manager.desktop_session_endpoint = desktop_session_endpoint;
+    g_app_manager.printer_service_endpoint = printer_service_endpoint;
 
     thread_t *server = thread_create("os-app-manager", app_manager_server,
                                      &g_app_manager);
@@ -722,9 +791,13 @@ endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
     int desktop_endpoint_handle = cap_install(
         server, OBJ_ENDPOINT, desktop_session_endpoint,
         CAP_READ | CAP_WRITE);
+    int printer_endpoint_handle = cap_install(
+        server, OBJ_ENDPOINT, printer_service_endpoint,
+        CAP_READ | CAP_WRITE);
     if (g_app_manager.server_endpoint_handle != 0 ||
         control_endpoint_handle != 1 ||
         desktop_endpoint_handle != 2 ||
+        printer_endpoint_handle != 3 ||
         thread_start(server) != 0) {
         endpoint_release(manager_endpoint);
         return NULL;

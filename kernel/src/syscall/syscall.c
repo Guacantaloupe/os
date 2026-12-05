@@ -2666,6 +2666,21 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
         return 1;
     }
 
+    if (number == OS_LINUX_SYS_MEMOBJ_GET_PAGES) {
+        if (!t || !t->linux_process || a1 >= CAP_TABLE_SIZE) {
+            *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EINVAL;
+            return 1;
+        }
+        sched_lock();
+        memobj_t *object = cap_resolve_rights(
+            t, (int)a1, OBJ_MEMOBJ, CAP_READ);
+        uint64_t pages = object ? object->pages : 0;
+        sched_unlock();
+        *result = pages
+            ? pages : (uint64_t)(int64_t)-LINUX_OS_IPC_EBADF;
+        return 1;
+    }
+
     if (number == OS_LINUX_SYS_MEMOBJ_MAP ||
         number == OS_LINUX_SYS_MEMOBJ_UNMAP) {
         if (!t || !t->linux_process || a1 >= CAP_TABLE_SIZE ||
@@ -2715,6 +2730,7 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
                     number == OS_LINUX_SYS_ENDPOINT_TRY_RECV;
     int sending = number == OS_LINUX_SYS_ENDPOINT_SEND ||
                   number == OS_LINUX_SYS_ENDPOINT_CALL ||
+                  number == OS_LINUX_SYS_ENDPOINT_CALL_WRITE ||
                   number == OS_LINUX_SYS_ENDPOINT_REPLY;
     if (!receiving && !sending) return 0;
     if (!t || !t->linux_process) {
@@ -2727,7 +2743,8 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
     }
     if (!user_message ||
         !user_range(t, user_message, sizeof(ipc_msg_t), 0) ||
-        ((receiving || number == OS_LINUX_SYS_ENDPOINT_CALL) &&
+        ((receiving || number == OS_LINUX_SYS_ENDPOINT_CALL ||
+          number == OS_LINUX_SYS_ENDPOINT_CALL_WRITE) &&
          !user_range(t, user_message, sizeof(ipc_msg_t), 1))) {
         *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EFAULT;
         return 1;
@@ -2762,6 +2779,8 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
         rc = endpoint_try_recv(t, (int)endpoint_handle, &message);
     } else if (number == OS_LINUX_SYS_ENDPOINT_CALL) {
         rc = endpoint_call(t, (int)endpoint_handle, &message);
+    } else if (number == OS_LINUX_SYS_ENDPOINT_CALL_WRITE) {
+        rc = endpoint_call_write(t, (int)endpoint_handle, &message);
     } else {
         rc = endpoint_reply(t, (int)endpoint_handle, &message);
     }
@@ -2774,7 +2793,8 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
         *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EBADF;
         return 1;
     }
-    if (receiving || number == OS_LINUX_SYS_ENDPOINT_CALL) {
+    if (receiving || number == OS_LINUX_SYS_ENDPOINT_CALL ||
+        number == OS_LINUX_SYS_ENDPOINT_CALL_WRITE) {
         if (copy_to_user(t, user_message, &message, sizeof(message)) != 0) {
             *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EFAULT;
             return 1;
@@ -13718,6 +13738,19 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             return copy_to_user(t, a2, &msg, sizeof(msg)) == 0
                        ? 0 : (uint64_t)-1;
         }
+    case SYS_EP_CALL_WRITE:
+        {
+            if (a1 >= CAP_TABLE_SIZE || !a2 ||
+                !user_range(t, a2, sizeof(ipc_msg_t), 1))
+                return (uint64_t)-1;
+            ipc_msg_t msg;
+            if (copy_from_user(t, a2, &msg, sizeof(msg)) != 0)
+                return (uint64_t)-1;
+            int rc = endpoint_call_write(t, (int)a1, &msg);
+            if (rc != 0) return (uint64_t)rc;
+            return copy_to_user(t, a2, &msg, sizeof(msg)) == 0
+                       ? 0 : (uint64_t)-1;
+        }
     case SYS_EP_REPLY:
         {
             if (a1 >= CAP_TABLE_SIZE) return (uint64_t)-1;
@@ -14024,7 +14057,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_CAPABILITY_INPUT |
                         KERNEL_ABI_FEATURE_THREAD_ID_SELF |
                         KERNEL_ABI_FEATURE_GROUP_MEMOBJ_REVOKE |
-                        KERNEL_ABI_FEATURE_GROUP_EXIT,
+                        KERNEL_ABI_FEATURE_GROUP_EXIT |
+                        KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE,
 #elif defined(__aarch64__)
             .architecture = KERNEL_ABI_ARCH_AARCH64,
             .features = KERNEL_ABI_FEATURE_CAPABILITIES |
@@ -14045,7 +14079,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_CLOCK_REALTIME |
                         KERNEL_ABI_FEATURE_THREAD_ID_SELF |
                         KERNEL_ABI_FEATURE_GROUP_MEMOBJ_REVOKE |
-                        KERNEL_ABI_FEATURE_GROUP_EXIT,
+                        KERNEL_ABI_FEATURE_GROUP_EXIT |
+                        KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE,
 #endif
             .reserved = 0,
         };

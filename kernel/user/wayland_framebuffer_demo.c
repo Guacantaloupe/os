@@ -3282,7 +3282,7 @@ static int desktop_app_terminate_instance(compositor_state_t *state,
     return 0;
 }
 
-static uint32_t desktop_app_declared_network_permissions(
+static uint32_t desktop_app_declared_permissions(
     const os_builtin_app_entry_v1_t *app) {
     if (!app || app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
         app->requested_permission_count > 64U ||
@@ -3299,6 +3299,8 @@ static uint32_t desktop_app_declared_network_permissions(
             declared |= OS_APP_CAPABILITY_NETWORK_CONNECT;
         else if (strcmp(request->name, "network.listen") == 0)
             declared |= OS_APP_CAPABILITY_NETWORK_LISTEN;
+        else if (strcmp(request->name, "printer.submit") == 0)
+            declared |= OS_APP_CAPABILITY_PRINTER_SUBMIT;
     }
     return declared;
 }
@@ -11589,7 +11591,7 @@ static void desktop_settings_v6_apply_permissions(
                 &g_builtin_apps[app_index];
             if (app->entry_id != record->entry_id) continue;
             uint32_t declared =
-                desktop_app_declared_network_permissions(app);
+                desktop_app_declared_permissions(app);
             if ((record->granted_mask & ~declared) == 0)
                 state->app_network_permissions[app_index] =
                     record->granted_mask;
@@ -11786,7 +11788,7 @@ static int desktop_settings_store(compositor_state_t *state,
         uint32_t granted = state->app_network_permissions[app_index];
         if (!granted) continue;
         const os_builtin_app_entry_v1_t *app = &g_builtin_apps[app_index];
-        uint32_t declared = desktop_app_declared_network_permissions(app);
+        uint32_t declared = desktop_app_declared_permissions(app);
         if ((granted & ~OS_APP_CAPABILITY_USER_MANAGED_MASK) != 0 ||
             (granted & ~declared) != 0 || !app->entry_id ||
             config.permission_count >= WL_DEMO_MAX_SAVED_APP_PERMISSIONS)
@@ -15409,7 +15411,8 @@ static int desktop_app_snapshot(uint8_t *bytes) {
                OS_APP_CAPABILITY_DESKTOP_CONTROL |
                OS_APP_CAPABILITY_INPUT_METHOD |
                OS_APP_CAPABILITY_NETWORK_CONNECT |
-               OS_APP_CAPABILITY_NETWORK_LISTEN)) != 0 ||
+               OS_APP_CAPABILITY_NETWORK_LISTEN |
+               OS_APP_CAPABILITY_PRINTER_SUBMIT)) != 0 ||
             desktop_app_snapshot_append_string(
                 bytes, &used, app->application_id, 128U,
                 &record->app_id_offset, &record->app_id_length) != 0 ||
@@ -15637,7 +15640,7 @@ static void desktop_session_poll(compositor_state_t *state) {
                     const os_builtin_app_entry_v1_t *app =
                         &g_builtin_apps[app_index];
                     uint32_t declared =
-                        desktop_app_declared_network_permissions(app);
+                        desktop_app_declared_permissions(app);
                     if (operation == OS_DESKTOP_OP_GET_APP_PERMISSION) {
                         reply.data[0] = OS_DESKTOP_STATUS_OK;
                         reply.data[1] =

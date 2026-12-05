@@ -141,8 +141,13 @@ function validateResourceShape(resource, index, resources, rights,
       }
       break;
     case "endpoint_service":
-      if (arg0 !== 2 || arg1 || arg2 || parent) {
-        fail(`resource ${index} service endpoint requires echo service 2`);
+      if ((arg0 !== 2 && arg0 !== 3) || arg1 || arg2 || parent) {
+        fail(`resource ${index} service endpoint requires a known service ID`);
+      }
+      if (arg0 === 3 &&
+          (rights & (RIGHTS.read | RIGHTS.write)) !==
+            (RIGHTS.read | RIGHTS.write)) {
+        fail(`resource ${index} printer service endpoint requires read/write rights`);
       }
       break;
     case "endpoint_manifest":

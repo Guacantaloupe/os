@@ -62,6 +62,7 @@ static fdt_gicv2_regs_t boot_gic;
 static fdt_mmio_region_t kernel_uart;
 static uint32_t kernel_uart_irq;
 static endpoint_t *shared_echo_endpoint;
+static endpoint_t *shared_printer_service_endpoint;
 
 extern int aarch64_platform_authorize_spi(uint32_t line);
 extern int aarch64_platform_spi_supported(uint32_t line);
@@ -430,10 +431,15 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 !broker_count || ++snapshot_count > 1U)
                 return -1;
         } else if (r->type == DRIVER_RESOURCE_ENDPOINT_SERVICE) {
-            if (r->arg0 != DRIVER_SERVICE_ECHO ||
+            if ((r->arg0 != DRIVER_SERVICE_ECHO &&
+                 r->arg0 != DRIVER_SERVICE_PRINTER) ||
                 !(r->rights & CAP_READ) ||
                 (r->rights & (CAP_GRANT | CAP_DMA)) || r->reserved ||
                 r->parent_resource || r->arg1 || r->arg2)
+                return -1;
+            if (r->arg0 == DRIVER_SERVICE_PRINTER &&
+                (r->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
                 return -1;
         } else {
             /* PIO and direct DMA mappings remain outside the manifest
@@ -754,6 +760,10 @@ static int install_resource(thread_t *driver,
         return r->arg0 == DRIVER_SERVICE_ECHO && shared_echo_endpoint
                    ? cap_install(driver, OBJ_ENDPOINT, shared_echo_endpoint,
                                  r->rights)
+               : r->arg0 == DRIVER_SERVICE_PRINTER &&
+                         shared_printer_service_endpoint
+                   ? cap_install(driver, OBJ_ENDPOINT,
+                                 shared_printer_service_endpoint, r->rights)
                    : -1;
     if (r->type == DRIVER_RESOURCE_ENDPOINT_MANIFEST) {
         a64_manifest_state_t *target = manifest_find(r->arg0);
@@ -872,15 +882,17 @@ static int launch_manifest(a64_manifest_state_t *state,
 
 int driver_manager_install_aarch64(struct thread *supervisor,
                                    struct endpoint *events,
-                                   struct endpoint *echo_endpoint) {
+                                   struct endpoint *echo_endpoint,
+                                   struct endpoint *printer_endpoint) {
     if (!manager_prepared || manager_started || !supervisor || !events ||
-        !echo_endpoint ||
+        !echo_endpoint || !printer_endpoint ||
         !supervisor->user_rip || supervisor->group_id != supervisor->id)
         return -1;
     int manager_handle = cap_install(supervisor, OBJ_DRIVER_MANAGER,
                                      &manager_object, CAP_WRITE);
     if (manager_handle < 0) return manager_handle;
     shared_echo_endpoint = echo_endpoint;
+    shared_printer_service_endpoint = printer_endpoint;
     irq_set_supervisor(events);
     manager_started = 1;
     return manager_handle;
