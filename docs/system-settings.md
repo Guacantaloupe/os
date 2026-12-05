@@ -78,6 +78,8 @@
 
 ## 当前实现边界
 
-现有 Settings 界面集中在五个页面：驱动控制、应用权限与剪贴板、桌面/键盘/指针设置、存储空间、系统信息。存储页只接收 Desktop Session 返回的容量数值；查询仅授权给受信任的 Settings，服务端检查 `/data` 文件系统标识与根卷不同后才报告其已挂载，不向 Settings 授予 VFS 路径权限。系统信息页组合 Linux ABI 的只读 RAM 统计与受信任 Desktop Session 返回的 framebuffer 分辨率；产品版本未设置，CPU 型号和固件标识未提供。应用权限页可以管理清单声明的 IPv4 connect/listen 和有界 `printer.submit` 权限；它不提供网卡、打印机或扫描仪的设备配置。其实现位于 `kernel/user/wayland_welcome.c`，设置服务协议位于 `kernel/include/abi/desktop_session.h`，受信任系统应用目录位于 `kernel/include/abi/os_app_catalog.h`。增加新页面时，应通过系统服务提供受限读写操作，不应向 Settings 客户端授予任意设备或内核访问权。
+Settings 现在提供覆盖本清单 47 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明，不伪装成可用的系统控制。已有功能通过对应类别进入，包括驱动控制、应用权限与剪贴板、桌面/键盘/指针设置、存储空间和系统信息。该目录只是统一入口，不代表这些类别已经全部实现。
+
+存储页只接收 Desktop Session 返回的容量数值；查询仅授权给受信任的 Settings，服务端检查 `/data` 文件系统标识与根卷不同后才报告其已挂载，不向 Settings 授予 VFS 路径权限。系统信息页通过只读 Linux ABI 查询显示内核 ABI 版本、目标 ISA、在线 CPU 数和 PMM RAM 总量/可用量，并从受信任 Desktop Session 读取 framebuffer 分辨率；产品版本、CPU 型号和固件标识尚无可靠来源。应用权限页可以管理清单声明的 IPv4 connect/listen 和有界 `printer.submit` 权限；它不提供网卡、打印机或扫描仪的设备配置。其实现位于 `kernel/user/wayland_welcome.c`，设置服务协议位于 `kernel/include/abi/desktop_session.h`，受信任系统应用目录位于 `kernel/include/abi/os_app_catalog.h`。增加新页面时，应通过系统服务提供受限读写操作，不应向 Settings 客户端授予任意设备或内核访问权。
 
 桌面偏好和截图现在优先写到 `/data/system`；数据卷不存在或目录不可用时，仍回退到启动镜像复制进 RAM 的 `/ext/system`。x86-64 启动代码只把唯一 GPT 类型 GUID `a9d5c020-317c-4d7a-9000-4f5344415441` 指定的分区尝试以 ext4 可写方式挂到 `/data`；其他分区保持只读，缺失、重复或不支持写入/flush 时不会选择可写分区，也不会自动格式化。该路径目前只有编译证据，没有 QEMU 或实体磁盘写入、同步和重启读回验收。AArch64 仍没有持久块设备驱动与 `/data` 挂载，因此使用易失回退路径。持久卷后续也将用于壁纸、应用偏好、文件管理和备份。

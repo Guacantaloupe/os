@@ -8,7 +8,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/sysinfo.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -20,6 +19,7 @@
 #include "ext-data-control-v1-client-header.h"
 #include "text-input-unstable-v3-client-header.h"
 #include "../include/abi/linux_ipc.h"
+#include "../include/abi/linux_display.h"
 #include "../include/abi/app_manager.h"
 #include "../include/abi/desktop_session.h"
 #include "../include/abi/driver_manager_service.h"
@@ -62,9 +62,86 @@ typedef struct {
     uint64_t available_memory_bytes;
     uint64_t display_width;
     uint64_t display_height;
+    uint32_t kernel_abi_major;
+    uint32_t kernel_abi_minor;
+    uint32_t architecture;
+    uint32_t online_cpu_count;
     int memory_available;
     int display_available;
+    int abi_available;
 } welcome_system_info_t;
+
+enum {
+    SETTINGS_PAGE_DRIVERS = 0,
+    SETTINGS_PAGE_APPS = 1,
+    SETTINGS_PAGE_DESKTOP = 2,
+    SETTINGS_PAGE_STORAGE = 3,
+    SETTINGS_PAGE_SYSTEM_INFO = 4,
+    SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
+    SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
+};
+
+typedef struct {
+    const char *name;
+    const char *description;
+    uint8_t page;
+} welcome_settings_category_t;
+
+/* Mirrors every category in docs/system-settings.md. A page mapping means
+ * limited controls exist; it never claims the whole category is complete. */
+static const welcome_settings_category_t g_settings_categories[] = {
+    {"DISPLAY", "Choose display outputs, mode, scaling and orientation.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"MULTI DISPLAY", "Arrange screens, select a primary output and handle hotplug.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"RESOLUTION RATE", "Inspect and apply supported resolution and refresh choices.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"FONTS", "Install and select fonts, families and rendering preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"THEME", "Choose shared light or dark style and control appearance.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"WALLPAPER", "Select, preview and persist desktop background images.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"COLOR", "Set accent, contrast and color preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"WINDOW BEHAVIOR", "Switch workspaces and move windows; broader rules are unavailable.", SETTINGS_PAGE_DESKTOP},
+    {"TASKBAR", "Configure dock placement, pinned apps and visibility.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"NOTIFICATIONS", "View notifications, permissions, history and actions.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"CLIPBOARD", "Clear selections and check the service; history and retention are unavailable.", SETTINGS_PAGE_APPS},
+    {"AUDIO", "Select audio devices, volume, routing and app permissions.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"NETWORK", "Manage selected app network permissions; connection setup is unavailable.", SETTINGS_PAGE_APPS},
+    {"WI FI", "Scan for wireless networks, manage credentials and connect.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"ETHERNET", "View wired link, address and route settings.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"BLUETOOTH", "Pair Bluetooth devices and manage their permissions.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"VPN", "Configure VPN connections and protect stored credentials.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"PROXY", "Set system proxy endpoints and app policy.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"DNS", "Configure resolver addresses, search domains and policy.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"FIREWALL", "Review and change system traffic rules.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"ACCOUNT PERMISSIONS", "Review app permissions; user accounts and roles are unavailable.", SETTINGS_PAGE_APPS},
+    {"MOUSE", "Adjust pointer speed and cursor size; button mapping is unavailable.", SETTINGS_PAGE_DESKTOP},
+    {"KEYBOARD", "Choose US or Dvorak and key repeat; device settings are unavailable.", SETTINGS_PAGE_DESKTOP},
+    {"TOUCHPAD", "Configure touchpad gestures, speed, click and palm rejection.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"TOUCHSCREEN", "Calibrate touch input and configure orientation.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"STYLUS", "Configure pen buttons, pressure, tilt and palm rejection.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"INPUT METHOD", "Choose input methods, dictionaries and candidate behavior.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"LANGUAGE REGION", "Choose interface language, locale and regional formats.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"DATE TIME", "Set time zone, clock format and synchronization source.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"ON-SCREEN KEYBOARD", "Configure the system keyboard shown on screen.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"POWER", "Choose system power policy and device power behavior.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"BATTERY", "View battery charge, capacity, health and charging state.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"SLEEP", "Configure sleep behavior, wake sources and session restore.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"STORAGE", "View /data and /ext capacity; cleanup and folder use are unavailable.", SETTINGS_PAGE_STORAGE},
+    {"PRINTER SCANNER", "Review app print permission; device setup and scanning are unavailable.", SETTINGS_PAGE_APPS},
+    {"EXTERNAL DEVICES", "View connected devices and safe-removal controls.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"DRIVERS", "View and start or stop drivers; matching and device details are unavailable.", SETTINGS_PAGE_DRIVERS},
+    {"APP INSTALL REMOVE", "Install, verify, update and remove applications.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"DEFAULT APPS", "Choose authorized applications for common data types.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"FILE ASSOCIATIONS", "Choose handlers for file types and open actions.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"STARTUP APPS", "Review and manage applications launched at sign-in.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"BACKGROUND APPS", "Review running apps and manage their background activity.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"SYSTEM UPDATES", "Review, install, verify and roll back system updates.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"ACCESSIBILITY", "Change cursor size; screen reader and display aids are unavailable.", SETTINGS_PAGE_DESKTOP},
+    {"SYSTEM BACKUP", "Choose backup targets and verify saved user data.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"SYSTEM RECOVERY", "Manage restore points and recovery after boot failure.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"SYSTEM HARDWARE INFO", "Show ABI, architecture, CPU cores, RAM and framebuffer; product release and CPU model are unavailable.", SETTINGS_PAGE_SYSTEM_INFO},
+};
+
+#define SETTINGS_CATEGORY_COUNT \
+    ((uint32_t)(sizeof(g_settings_categories) / \
+                sizeof(g_settings_categories[0])))
 
 #define OS_APP_CATALOG_ENTRY(id_value, app_id_value, display_name_value, \
                              module_tag_value, image_path_value, \
@@ -175,6 +252,9 @@ struct welcome_app {
     int keyboard_layout_toggle_pending;
     uint32_t keyboard_keymap_event_count;
     uint32_t settings_page;
+    uint32_t settings_selected_category;
+    int settings_category_directory;
+    int settings_category_controls;
     uint32_t keyboard_layout;
     uint32_t keyboard_repeat_rate_hz;
     uint32_t keyboard_repeat_delay_ms;
@@ -1940,19 +2020,30 @@ static int welcome_settings_system_info_refresh(welcome_app_t *app) {
         app->desktop_endpoint_handle < 0)
         return -1;
     memset(&app->system_info, 0, sizeof(app->system_info));
-    struct sysinfo memory = {0};
-    if (sysinfo(&memory) == 0 && memory.mem_unit != 0 &&
-        memory.totalram <= UINT64_MAX / memory.mem_unit &&
-        memory.freeram <= UINT64_MAX / memory.mem_unit) {
-        uint64_t total_bytes =
-            (uint64_t)memory.totalram * memory.mem_unit;
-        uint64_t free_bytes =
-            (uint64_t)memory.freeram * memory.mem_unit;
-        if (free_bytes <= total_bytes) {
-            app->system_info.total_memory_bytes = total_bytes;
-            app->system_info.available_memory_bytes = free_bytes;
-            app->system_info.memory_available = 1;
-        }
+    os_linux_system_info_t kernel_info = {
+        .size = sizeof(kernel_info),
+        .version = OS_LINUX_SYSTEM_INFO_VERSION,
+    };
+    long system_info_rc = syscall(OS_LINUX_SYS_SYSTEM_INFO,
+                                  (uintptr_t)&kernel_info,
+                                  sizeof(kernel_info));
+    if (system_info_rc == (long)sizeof(kernel_info) &&
+        kernel_info.size == sizeof(kernel_info) &&
+        kernel_info.version == OS_LINUX_SYSTEM_INFO_VERSION &&
+        kernel_info.online_cpu_count != 0 &&
+        kernel_info.total_ram_bytes != 0 &&
+        kernel_info.available_ram_bytes <= kernel_info.total_ram_bytes &&
+        (kernel_info.architecture == OS_LINUX_SYSTEM_ARCH_X86_64 ||
+         kernel_info.architecture == OS_LINUX_SYSTEM_ARCH_AARCH64)) {
+        app->system_info.kernel_abi_major = kernel_info.kernel_abi_major;
+        app->system_info.kernel_abi_minor = kernel_info.kernel_abi_minor;
+        app->system_info.architecture = kernel_info.architecture;
+        app->system_info.online_cpu_count = kernel_info.online_cpu_count;
+        app->system_info.total_memory_bytes = kernel_info.total_ram_bytes;
+        app->system_info.available_memory_bytes =
+            kernel_info.available_ram_bytes;
+        app->system_info.memory_available = 1;
+        app->system_info.abi_available = 1;
     }
 
     ipc_msg_t request = {0};
@@ -2009,6 +2100,90 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
         (void)welcome_settings_storage_refresh(app);
     } else if (app->settings_page == 4U) {
         (void)welcome_settings_system_info_refresh(app);
+    }
+}
+
+static uint32_t welcome_settings_category_page_count(void) {
+    return (SETTINGS_CATEGORY_COUNT +
+            SETTINGS_CATEGORY_VISIBLE_COUNT - 1U) /
+        SETTINGS_CATEGORY_VISIBLE_COUNT;
+}
+
+static uint32_t welcome_settings_category_list_page(
+        const welcome_app_t *app) {
+    if (!app || !SETTINGS_CATEGORY_COUNT) return 0;
+    uint32_t selected = app->settings_selected_category;
+    if (selected >= SETTINGS_CATEGORY_COUNT)
+        selected = SETTINGS_CATEGORY_COUNT - 1U;
+    return selected / SETTINGS_CATEGORY_VISIBLE_COUNT;
+}
+
+static void welcome_settings_category_move(welcome_app_t *app, int direction) {
+    if (!app || !SETTINGS_CATEGORY_COUNT || direction == 0) return;
+    if (app->settings_selected_category >= SETTINGS_CATEGORY_COUNT)
+        app->settings_selected_category = 0;
+    if (direction < 0) {
+        app->settings_selected_category =
+            app->settings_selected_category == 0
+                ? SETTINGS_CATEGORY_COUNT - 1U
+                : app->settings_selected_category - 1U;
+    } else {
+        app->settings_selected_category =
+            app->settings_selected_category + 1U == SETTINGS_CATEGORY_COUNT
+                ? 0U : app->settings_selected_category + 1U;
+    }
+}
+
+static void welcome_settings_category_page_move(welcome_app_t *app,
+                                                int direction) {
+    if (!app || direction == 0) return;
+    uint32_t page_count = welcome_settings_category_page_count();
+    if (!page_count) return;
+    uint32_t page = welcome_settings_category_list_page(app);
+    if (direction < 0) {
+        if (page == 0) return;
+        --page;
+    } else {
+        if (page + 1U >= page_count) return;
+        ++page;
+    }
+    app->settings_selected_category =
+        page * SETTINGS_CATEGORY_VISIBLE_COUNT;
+}
+
+static void welcome_settings_category_open(welcome_app_t *app) {
+    if (!app || !app->settings_mode) return;
+    if (app->settings_selected_category >= SETTINGS_CATEGORY_COUNT)
+        app->settings_selected_category = 0;
+    const welcome_settings_category_t *category =
+        &g_settings_categories[app->settings_selected_category];
+    app->settings_page = category->page;
+    app->settings_category_directory = 0;
+    app->settings_category_controls = 0;
+    if (category->page == SETTINGS_PAGE_UNIMPLEMENTED) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NOT IMPLEMENTED");
+    } else {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "PARTIAL SETTINGS");
+    }
+}
+
+static void welcome_settings_open_controls(welcome_app_t *app) {
+    if (!app || app->settings_category_directory ||
+        app->settings_page >= SETTINGS_PAGE_UNIMPLEMENTED)
+        return;
+    app->settings_category_controls = 1;
+    welcome_settings_page_refresh(app);
+}
+
+static void welcome_settings_go_back(welcome_app_t *app) {
+    if (!app || !app->settings_mode) return;
+    if (app->settings_category_directory) return;
+    if (app->settings_category_controls) {
+        app->settings_category_controls = 0;
+    } else {
+        app->settings_category_directory = 1;
     }
 }
 
@@ -2296,6 +2471,8 @@ static int welcome_text_input_start(welcome_app_t *app) {
 }
 
 static void welcome_paint(welcome_app_t *app) {
+    uint32_t settings_list_page =
+        welcome_settings_category_list_page(app);
     for (uint32_t y = 0; y < app->height; ++y) {
         uint32_t design_y = (uint32_t)(((uint64_t)y * WINDOW_HEIGHT) /
                                        app->height);
@@ -2304,27 +2481,36 @@ static void welcome_paint(welcome_app_t *app) {
                                            app->width);
             uint32_t color = design_y < 38U
                 ? 0xff24364aU : 0xff18212dU;
-            if (app->settings_mode) {
-                if (design_x >= 24U && design_x < 78U &&
+            if (app->settings_mode && app->settings_category_directory) {
+                if (design_y >= 30U && design_y < 45U &&
+                    ((design_x >= 24U && design_x < 80U) ||
+                     (design_x >= 240U && design_x < 296U)))
+                    color = 0xff35485cU;
+                else if (design_y >= 48U && design_y < 146U &&
+                         design_x >= 24U && design_x < 296U) {
+                    uint32_t row = (design_y - 48U) / 14U;
+                    uint32_t visible_category =
+                        settings_list_page * SETTINGS_CATEGORY_VISIBLE_COUNT +
+                        row;
+                    if (row < SETTINGS_CATEGORY_VISIBLE_COUNT &&
+                        visible_category ==
+                            app->settings_selected_category)
+                        color = 0xff31513fU;
+                }
+            } else if (app->settings_mode &&
+                       !app->settings_category_controls) {
+                if (design_x >= 24U && design_x < 80U &&
                     design_y >= 30U && design_y < 45U)
-                    color = app->settings_page == 0
-                        ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 78U && design_x < 132U &&
-                         design_y >= 30U && design_y < 45U)
-                    color = app->settings_page == 1
-                        ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 132U && design_x < 186U &&
-                         design_y >= 30U && design_y < 45U)
-                    color = app->settings_page == 2
-                        ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 186U && design_x < 240U &&
-                         design_y >= 30U && design_y < 45U)
-                    color = app->settings_page == 3
-                        ? 0xff31513fU : 0xff283849U;
-                else if (design_x >= 240U && design_x < 296U &&
-                         design_y >= 30U && design_y < 45U)
-                    color = app->settings_page == 4
-                        ? 0xff31513fU : 0xff283849U;
+                    color = 0xff35485cU;
+                else if (app->settings_page !=
+                             SETTINGS_PAGE_UNIMPLEMENTED &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 118U && design_y < 142U)
+                    color = 0xff2869a8U;
+            } else if (app->settings_mode) {
+                if (design_x >= 24U && design_x < 80U &&
+                    design_y >= 30U && design_y < 45U)
+                    color = 0xff35485cU;
                 else if (app->settings_page == 0 &&
                          design_x >= 24U && design_x < 112U &&
                          design_y >= 96U && design_y < 132U)
@@ -2430,16 +2616,77 @@ static void welcome_paint(welcome_app_t *app) {
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), 0xffe7f0f8U);
-        welcome_draw_text(app, "DRV", welcome_scale_x(app, 41U),
+        if (app->settings_category_directory) {
+            uint32_t page = welcome_settings_category_list_page(app);
+            uint32_t page_count = welcome_settings_category_page_count();
+            uint32_t first = page * SETTINGS_CATEGORY_VISIBLE_COUNT;
+            char page_label[32];
+            welcome_draw_text(app, "PREV", welcome_scale_x(app, 34U),
+                              welcome_scale_y(app, 34U), 0xffe7f0f8U);
+            snprintf(page_label, sizeof(page_label), "PAGE %u OF %u",
+                     page + 1U, page_count);
+            welcome_draw_text(app, page_label, welcome_scale_x(app, 111U),
+                              welcome_scale_y(app, 34U), 0xffb8caddU);
+            welcome_draw_text(app, "NEXT", welcome_scale_x(app, 250U),
+                              welcome_scale_y(app, 34U), 0xffe7f0f8U);
+            for (uint32_t row = 0;
+                 row < SETTINGS_CATEGORY_VISIBLE_COUNT; ++row) {
+                uint32_t index = first + row;
+                if (index >= SETTINGS_CATEGORY_COUNT) break;
+                const welcome_settings_category_t *category =
+                    &g_settings_categories[index];
+                const char *state = category->page ==
+                        SETTINGS_PAGE_UNIMPLEMENTED
+                    ? "UNIMPLEMENTED" : "PARTIAL";
+                uint32_t y = 50U + row * 14U;
+                welcome_draw_text(app, category->name,
+                                  welcome_scale_x(app, 34U),
+                                  welcome_scale_y(app, y),
+                                  0xfff4f8fcU);
+                welcome_draw_text(app, state, welcome_scale_x(app, 218U),
+                                  welcome_scale_y(app, y),
+                                  category->page ==
+                                          SETTINGS_PAGE_UNIMPLEMENTED
+                                      ? 0xffffd28aU : 0xffa9c5b0U);
+            }
+            welcome_draw_text(app, "UP/DOWN SELECT  ENTER OPEN",
+                              welcome_scale_x(app, 31U),
+                              welcome_scale_y(app, 146U), 0xffb8caddU);
+            return;
+        }
+
+        if (app->settings_selected_category >= SETTINGS_CATEGORY_COUNT)
+            app->settings_selected_category = 0;
+        const welcome_settings_category_t *category =
+            &g_settings_categories[app->settings_selected_category];
+        welcome_draw_text(app, "BACK", welcome_scale_x(app, 35U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "APP", welcome_scale_x(app, 94U),
+        welcome_draw_text(app, category->name, welcome_scale_x(app, 91U),
                           welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "DESK", welcome_scale_x(app, 146U),
-                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "DATA", welcome_scale_x(app, 201U),
-                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
-        welcome_draw_text(app, "INFO", welcome_scale_x(app, 256U),
-                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+        if (!app->settings_category_controls) {
+            welcome_draw_text(app,
+                category->page == SETTINGS_PAGE_UNIMPLEMENTED
+                    ? "NOT IMPLEMENTED" : "PARTIAL",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 55U),
+                category->page == SETTINGS_PAGE_UNIMPLEMENTED
+                    ? 0xffffd28aU : 0xffa9c5b0U);
+            welcome_draw_text(app, category->description,
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 72U), 0xffd2e3f2U);
+            if (category->page == SETTINGS_PAGE_UNIMPLEMENTED) {
+                welcome_draw_text(app, "NO CONTROLS ARE AVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 119U), 0xffb8caddU);
+            } else {
+                welcome_draw_text(app, "OPEN AVAILABLE CONTROLS",
+                                  welcome_scale_x(app, 64U),
+                                  welcome_scale_y(app, 126U), 0xffe7f0f8U);
+            }
+            welcome_draw_text(app, "ESC TO RETURN TO CATEGORIES",
+                              welcome_scale_x(app, 31U),
+                              welcome_scale_y(app, 146U), 0xffb8caddU);
+            return;
+        }
         if (app->settings_page == 1) {
             char value[40];
             if (app->settings_app_count &&
@@ -2652,22 +2899,39 @@ static void welcome_paint(welcome_app_t *app) {
                 0xffd2e3f2U);
         } else if (app->settings_page == 4) {
             char value[64];
-#if defined(__x86_64__)
-            const char *architecture = "X86_64";
-#elif defined(__aarch64__)
-            const char *architecture = "AARCH64";
-#else
-            const char *architecture = "UNKNOWN";
-#endif
+            const char *architecture =
+                app->system_info.architecture == OS_LINUX_SYSTEM_ARCH_X86_64
+                    ? "X86_64"
+                    : app->system_info.architecture ==
+                              OS_LINUX_SYSTEM_ARCH_AARCH64
+                        ? "AARCH64" : "UNAVAILABLE";
             welcome_draw_text(app, "PRODUCT: OS",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 53U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 52U), 0xfff4f8fcU);
             welcome_draw_text(app, "PRODUCT VERSION: UNSET",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 67U), 0xffffd28aU);
+                              welcome_scale_y(app, 61U), 0xffffd28aU);
             snprintf(value, sizeof(value), "ARCHITECTURE: %s", architecture);
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 81U), 0xffb8caddU);
+                              welcome_scale_y(app, 70U), 0xffb8caddU);
+            if (app->system_info.abi_available) {
+                snprintf(value, sizeof(value), "KERNEL ABI %u.%u",
+                         app->system_info.kernel_abi_major,
+                         app->system_info.kernel_abi_minor);
+                welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 79U), 0xffb8caddU);
+                snprintf(value, sizeof(value), "ONLINE CPU CORES: %u",
+                         app->system_info.online_cpu_count);
+                welcome_draw_text(app, value, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 88U), 0xffb8caddU);
+            } else {
+                welcome_draw_text(app, "KERNEL ABI: UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 79U), 0xffffd28aU);
+                welcome_draw_text(app, "CPU CORES: UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 88U), 0xffffd28aU);
+            }
             if (app->system_info.memory_available) {
                 snprintf(value, sizeof(value), "RAM %llu MB FREE / %llu MB",
                          (unsigned long long)(
@@ -2675,11 +2939,11 @@ static void welcome_paint(welcome_app_t *app) {
                          (unsigned long long)(
                              app->system_info.total_memory_bytes >> 20));
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 95U), 0xffb8caddU);
+                                  welcome_scale_y(app, 99U), 0xffb8caddU);
             } else {
                 welcome_draw_text(app, "RAM CAPACITY UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 95U), 0xffffd28aU);
+                                  welcome_scale_y(app, 99U), 0xffffd28aU);
             }
             if (app->system_info.display_available) {
                 snprintf(value, sizeof(value), "FRAMEBUFFER %llu X %llu",
@@ -2688,15 +2952,15 @@ static void welcome_paint(welcome_app_t *app) {
                          (unsigned long long)
                              app->system_info.display_height);
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 105U), 0xffb8caddU);
+                                  welcome_scale_y(app, 109U), 0xffb8caddU);
             } else {
                 welcome_draw_text(app, "DISPLAY INFO UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 105U), 0xffffd28aU);
+                                  welcome_scale_y(app, 109U), 0xffffd28aU);
             }
             welcome_draw_text(app, "CPU MODEL: NOT EXPOSED",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 115U), 0xffb8caddU);
+                              welcome_scale_y(app, 119U), 0xffb8caddU);
             welcome_draw_text(app, "REFRESH INFO",
                               welcome_scale_x(app, 126U),
                               welcome_scale_y(app, 132U), 0xffe7f0f8U);
@@ -3214,13 +3478,45 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         printf("Settings UI: pointer press page=%u x=%d y=%d\n",
                app->settings_page, design_x, design_y);
         fflush(stdout);
+        if (app->settings_category_directory) {
+            if (design_y >= 30 && design_y < 45 &&
+                design_x >= 24 && design_x < 80) {
+                welcome_settings_category_page_move(app, -1);
+            } else if (design_y >= 30 && design_y < 45 &&
+                       design_x >= 240 && design_x < 296) {
+                welcome_settings_category_page_move(app, 1);
+            } else if (design_y >= 48 && design_y < 146 &&
+                       design_x >= 24 && design_x < 296) {
+                uint32_t row = (uint32_t)(design_y - 48) / 14U;
+                uint32_t first =
+                    welcome_settings_category_list_page(app) *
+                    SETTINGS_CATEGORY_VISIBLE_COUNT;
+                uint32_t index = first + row;
+                if (row < SETTINGS_CATEGORY_VISIBLE_COUNT &&
+                    index < SETTINGS_CATEGORY_COUNT) {
+                    app->settings_selected_category = index;
+                    welcome_settings_category_open(app);
+                }
+            }
+            welcome_present(app);
+            return;
+        }
         if (design_y >= 30 && design_y < 45 &&
-            design_x >= 24 && design_x < 296) {
-            app->settings_page = design_x < 78 ? 0U
-                : design_x < 132 ? 1U
-                : design_x < 186 ? 2U
-                : design_x < 240 ? 3U : 4U;
-            welcome_settings_page_refresh(app);
+            design_x >= 24 && design_x < 80) {
+            if (app->settings_category_controls)
+                app->settings_category_controls = 0;
+            else
+                app->settings_category_directory = 1;
+            welcome_present(app);
+            return;
+        }
+        if (!app->settings_category_controls) {
+            if (app->settings_page != SETTINGS_PAGE_UNIMPLEMENTED &&
+                design_y >= 118 && design_y < 142 &&
+                design_x >= 24 && design_x < 296)
+                welcome_settings_open_controls(app);
+            welcome_present(app);
+            return;
         } else if (app->settings_page == 0 &&
                    design_y >= 96 && design_y < 132 &&
                    design_x >= 24 && design_x < 296) {
@@ -3527,31 +3823,73 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard,
 static int welcome_settings_keyboard_action(welcome_app_t *app,
                                            uint32_t key) {
     if (!app || !app->settings_mode) return 0;
-    if (key == 15U) {
-        app->settings_page = (app->settings_page +
-            (app->shift_down ? 4U : 1U)) % 5U;
-        welcome_settings_page_refresh(app);
-        snprintf(app->desktop_status, sizeof(app->desktop_status),
-                 "PAGE %u OF 5", app->settings_page + 1U);
-        printf("Settings keyboard: page %u of 5\n",
-               app->settings_page + 1U);
+    if (key == 1U) {
+        welcome_settings_go_back(app);
         return 1;
+    }
+    if (key == 15U) {
+        if (app->settings_category_directory) {
+            welcome_settings_category_move(
+                app, app->shift_down ? -1 : 1);
+        } else if (app->settings_category_controls) {
+            app->settings_category_controls = 0;
+        } else {
+            app->settings_category_directory = 1;
+        }
+        return 1;
+    }
+    if (app->settings_category_directory) {
+        if (key == 103U || key == 105U) {
+            welcome_settings_category_move(app, -1);
+            return 1;
+        }
+        if (key == 108U || key == 106U) {
+            welcome_settings_category_move(app, 1);
+            return 1;
+        }
+        if (key == 104U) {
+            welcome_settings_category_page_move(app, -1);
+            return 1;
+        }
+        if (key == 109U) {
+            welcome_settings_category_page_move(app, 1);
+            return 1;
+        }
+        if (key == 102U) {
+            app->settings_selected_category = 0;
+            return 1;
+        }
+        if (key == 107U) {
+            app->settings_selected_category = SETTINGS_CATEGORY_COUNT - 1U;
+            return 1;
+        }
+        if (key == 28U) {
+            welcome_settings_category_open(app);
+            return 1;
+        }
+        return key == 19U;
+    }
+    if (!app->settings_category_controls) {
+        if (key == 28U &&
+            app->settings_page != SETTINGS_PAGE_UNIMPLEMENTED)
+            welcome_settings_open_controls(app);
+        return key == 19U || key == 28U;
     }
     if (key == 19U) {
         welcome_settings_page_refresh(app);
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  "SETTINGS REFRESHED");
-        printf("Settings keyboard: refreshed page %u\n",
-               app->settings_page + 1U);
+        printf("Settings keyboard: refreshed category %u\n",
+               app->settings_selected_category + 1U);
         return 1;
     }
-    if (key == 46U) {
+    if (app->settings_page == SETTINGS_PAGE_APPS && key == 46U) {
         (void)welcome_settings_clear_clipboard(app);
         puts("Settings keyboard: cleared regular and primary clipboard");
         fflush(stdout);
         return 1;
     }
-    if (key == 20U) {
+    if (app->settings_page == SETTINGS_PAGE_APPS && key == 20U) {
         app->control_test_requested = 1;
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  "CLIPBOARD TEST QUEUED");
@@ -4453,6 +4791,7 @@ int main(int argc, char **argv) {
     app.driver_control_endpoint_handle = -1;
     app.settings_mode = argc > 0 && argv[0] &&
                         strcmp(argv[0], "/system/apps/settings") == 0;
+    app.settings_category_directory = app.settings_mode;
     app.clock_mode = argc > 0 && argv[0] &&
                      strcmp(argv[0], "/system/apps/clock") == 0;
     app.clipboard_provider_mode = argc > 0 && argv[0] &&
