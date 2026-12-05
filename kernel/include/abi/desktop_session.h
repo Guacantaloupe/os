@@ -47,6 +47,14 @@ enum {
     OS_DESKTOP_OP_SET_DOCK_VISIBILITY = 27,
     /* Restricted to the immutable Task Manager system app. */
     OS_DESKTOP_OP_TERMINATE_APP_INSTANCE = 28,
+    OS_DESKTOP_OP_GET_TIME_FORMAT = 29,
+    OS_DESKTOP_OP_SET_TIME_FORMAT = 30,
+};
+
+enum {
+    OS_DESKTOP_TIME_FORMAT_24_HOUR = 0,
+    OS_DESKTOP_TIME_FORMAT_12_HOUR = 1,
+    OS_DESKTOP_TIME_FORMAT_COUNT = 2,
 };
 
 enum {

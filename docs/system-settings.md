@@ -46,7 +46,7 @@
 | 手写笔 | 未实现 | 按键、压力、倾斜和掌触策略 |
 | 输入法 | 未实现 | 有操作系统输入法服务和 Wayland text-input 集成；Settings 没有输入法、词典和候选偏好页面 |
 | 语言与区域 | 未实现 | US/Dvorak 是键盘布局选项；界面语言、格式和区域偏好未实现 |
-| 日期与时间 | 未实现 | Clock 应用显示内核实时时钟的 UTC 时间；Settings 没有时区、时间格式或校时源页面 |
+| 日期与时间 | 部分 | Settings 可选择全系统 12/24 小时 UTC 显示格式，Clock 与 Terminal 读取该偏好；时区、网络校时、RTC 管理和本地化日期格式未实现 |
 | 屏幕键盘 | 未实现 | OS 管理的屏幕键盘及显示/输入偏好 |
 
 ## 电源、存储与外设
@@ -78,7 +78,7 @@
 
 ## 当前实现边界
 
-Settings 现在提供覆盖本清单 47 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明，不伪装成可用的系统控制。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示开关、驱动控制、应用权限与剪贴板、桌面/键盘/指针设置、存储空间和系统信息。壁纸仅支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 四种渐变预设；Dock 显示状态与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。设置格式 v7 保留并读取 v6 及更早格式；该目录和现有控制不代表 47 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
+Settings 现在提供覆盖本清单 47 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明，不伪装成可用的系统控制。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示开关、驱动控制、应用权限与剪贴板、桌面/键盘/指针设置、12/24 小时 UTC 显示格式、存储空间和系统信息。壁纸仅支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 四种渐变预设；Dock 显示状态与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。桌面偏好格式 v7 保留并读取 v6 及更早格式；UTC 时间格式单独保存在带校验和的双槽记录中。该目录和现有控制不代表 47 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
 
 存储页只接收 Desktop Session 返回的容量数值；查询仅授权给受信任的 Settings，服务端检查 `/data` 文件系统标识与根卷不同后才报告其已挂载，不向 Settings 授予 VFS 路径权限。系统信息页通过只读 Linux ABI 查询显示内核 ABI 版本、目标 ISA、在线 CPU 数和 PMM RAM 总量/可用量，并从受信任 Desktop Session 读取 framebuffer 分辨率；产品版本、CPU 型号和固件标识尚无可靠来源。应用权限页可以管理清单声明的 IPv4 connect/listen 和有界 `printer.submit` 权限；它不提供网卡、打印机或扫描仪的设备配置。其实现位于 `kernel/user/wayland_welcome.c`，设置服务协议位于 `kernel/include/abi/desktop_session.h`，受信任系统应用目录位于 `kernel/include/abi/os_app_catalog.h`。增加新页面时，应通过系统服务提供受限读写操作，不应向 Settings 客户端授予任意设备或内核访问权。
 

@@ -671,6 +671,9 @@ struct compositor_state {
     uint64_t desktop_settings_generation;
     uint32_t desktop_settings_active_slot;
     int desktop_settings_persistence_enabled;
+    uint32_t time_format;
+    uint64_t time_format_generation;
+    uint32_t time_format_active_slot;
     uint32_t wallpaper_id;
     uint64_t wallpaper_generation;
     uint32_t wallpaper_active_slot;
@@ -3347,6 +3350,15 @@ static int desktop_requester_is_settings(compositor_state_t *state,
                                          uint64_t process_group_id) {
     return desktop_requester_is_app(state, process_group_id,
                                     OS_APP_ENTRY_SETTINGS);
+}
+
+static int desktop_requester_can_read_time_format(
+        compositor_state_t *state, uint64_t process_group_id) {
+    return desktop_requester_is_settings(state, process_group_id) ||
+        desktop_requester_is_app(state, process_group_id,
+                                 OS_APP_ENTRY_CLOCK) ||
+        desktop_requester_is_app(state, process_group_id,
+                                 OS_APP_ENTRY_TERMINAL);
 }
 
 static int desktop_storage_capacity(const char *path, uint64_t *total_bytes,
@@ -11427,6 +11439,15 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
     "/data/system/.desktop-settings-v7b"
 #define WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_B_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v7b"
+#define WL_DEMO_TIME_FORMAT_SLOT_A_PATH \
+    "/data/system/.time-format-v1a"
+#define WL_DEMO_TIME_FORMAT_SLOT_A_FALLBACK_PATH \
+    "/ext/system/.time-format-v1a"
+#define WL_DEMO_TIME_FORMAT_SLOT_B_PATH \
+    "/data/system/.time-format-v1b"
+#define WL_DEMO_TIME_FORMAT_SLOT_B_FALLBACK_PATH \
+    "/ext/system/.time-format-v1b"
+#define WL_DEMO_TIME_FORMAT_CONFIG_MAGIC 0x314d4654U /* TFM1 */
 #define WL_DEMO_WALLPAPER_SLOT_A_PATH \
     "/data/system/.wallpaper-settings-v1a"
 #define WL_DEMO_WALLPAPER_SLOT_A_FALLBACK_PATH \
@@ -11565,6 +11586,14 @@ typedef struct {
     uint32_t checksum;
 } wayland_wallpaper_settings_config_v1_t;
 
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t generation;
+    uint32_t format;
+    uint32_t checksum;
+} wayland_time_format_config_v1_t;
+
 _Static_assert(sizeof(wayland_keyboard_settings_config_v2_t) == 24U,
                "legacy keyboard settings config layout changed");
 _Static_assert(sizeof(wayland_desktop_settings_config_v3_t) == 28U,
@@ -11583,6 +11612,8 @@ _Static_assert(sizeof(wayland_keyboard_repeat_config_v1_t) == 20U,
                "legacy keyboard-repeat config layout changed");
 _Static_assert(sizeof(wayland_wallpaper_settings_config_v1_t) == 24U,
                "wallpaper settings journal layout changed");
+_Static_assert(sizeof(wayland_time_format_config_v1_t) == 24U,
+               "time format settings journal layout changed");
 
 static uint32_t keyboard_repeat_config_checksum(
     const wayland_keyboard_repeat_config_v1_t *config) {
@@ -11686,6 +11717,32 @@ static int desktop_wallpaper_slot_read(
         config->version == 1U && config->generation != 0 &&
         config->wallpaper_id < OS_DESKTOP_WALLPAPER_COUNT &&
         config->checksum == desktop_wallpaper_config_checksum(config);
+    int close_status = close(fd);
+    return valid && close_status == 0 ? 1 : -1;
+}
+
+static uint32_t desktop_time_format_config_checksum(
+        const wayland_time_format_config_v1_t *config) {
+    if (!config) return 0;
+    const uint8_t *bytes = (const uint8_t *)config;
+    uint32_t checksum = 2166136261U;
+    for (size_t i = 0;
+         i < offsetof(wayland_time_format_config_v1_t, checksum); ++i)
+        checksum = (checksum ^ bytes[i]) * 16777619U;
+    return checksum;
+}
+
+static int desktop_time_format_slot_read(
+        const char *path, wayland_time_format_config_v1_t *config) {
+    if (!path || !config) return -1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    int valid = keyboard_settings_read_exact(fd, config, sizeof(*config)) == 0 &&
+        keyboard_settings_file_has_exact_size(fd) == 0 &&
+        config->magic == WL_DEMO_TIME_FORMAT_CONFIG_MAGIC &&
+        config->version == 1U && config->generation != 0 &&
+        config->format < OS_DESKTOP_TIME_FORMAT_COUNT &&
+        config->checksum == desktop_time_format_config_checksum(config);
     int close_status = close(fd);
     return valid && close_status == 0 ? 1 : -1;
 }
@@ -12129,6 +12186,70 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     state->desktop_settings_generation = 0;
     state->desktop_settings_active_slot = 0;
     return 3;
+}
+
+static int desktop_time_format_config_load(compositor_state_t *state) {
+    if (!state) return -1;
+    wayland_time_format_config_v1_t slot_a = {0};
+    wayland_time_format_config_v1_t slot_b = {0};
+    int status_a = desktop_time_format_slot_read(
+        desktop_settings_read_path(WL_DEMO_TIME_FORMAT_SLOT_A_PATH,
+                                   WL_DEMO_TIME_FORMAT_SLOT_A_FALLBACK_PATH),
+        &slot_a);
+    int status_b = desktop_time_format_slot_read(
+        desktop_settings_read_path(WL_DEMO_TIME_FORMAT_SLOT_B_PATH,
+                                   WL_DEMO_TIME_FORMAT_SLOT_B_FALLBACK_PATH),
+        &slot_b);
+    if (status_a <= 0 && status_b <= 0)
+        return status_a == 0 && status_b == 0 ? 0 : -1;
+    uint32_t active_slot = status_b > 0 &&
+        (status_a <= 0 || slot_b.generation > slot_a.generation) ? 1U : 0U;
+    const wayland_time_format_config_v1_t *selected =
+        active_slot ? &slot_b : &slot_a;
+    state->time_format = selected->format;
+    state->time_format_generation = selected->generation;
+    state->time_format_active_slot = active_slot;
+    return 1;
+}
+
+static int desktop_time_format_store(compositor_state_t *state,
+                                     uint32_t format) {
+    if (!state || format >= OS_DESKTOP_TIME_FORMAT_COUNT ||
+        state->time_format_generation == UINT64_MAX)
+        return -1;
+    uint32_t target_slot = state->time_format_active_slot ^ 1U;
+    wayland_time_format_config_v1_t config = {
+        .magic = WL_DEMO_TIME_FORMAT_CONFIG_MAGIC,
+        .version = 1U,
+        .generation = state->time_format_generation + 1U,
+        .format = format,
+    };
+    config.checksum = desktop_time_format_config_checksum(&config);
+    const char *path = desktop_settings_storage_path(
+        target_slot ? WL_DEMO_TIME_FORMAT_SLOT_B_PATH
+                    : WL_DEMO_TIME_FORMAT_SLOT_A_PATH,
+        target_slot ? WL_DEMO_TIME_FORMAT_SLOT_B_FALLBACK_PATH
+                    : WL_DEMO_TIME_FORMAT_SLOT_A_FALLBACK_PATH);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    size_t offset = 0;
+    while (offset < sizeof(config)) {
+        ssize_t count = write(fd, (const uint8_t *)&config + offset,
+                              sizeof(config) - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) {
+            (void)close(fd);
+            return -1;
+        }
+        offset += (size_t)count;
+    }
+    int sync_status = fsync(fd);
+    int close_status = close(fd);
+    if (sync_status != 0 || close_status != 0) return -1;
+    state->time_format = format;
+    state->time_format_generation = config.generation;
+    state->time_format_active_slot = target_slot;
+    return 0;
 }
 
 /* The trusted compositor owns a checksummed two-slot settings journal.
@@ -15882,7 +16003,8 @@ static int desktop_app_snapshot(uint8_t *bytes) {
                OS_APP_CAPABILITY_NETWORK_LISTEN |
                OS_APP_CAPABILITY_PRINTER_SUBMIT |
                OS_APP_CAPABILITY_FILE_BROWSE |
-               OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) != 0 ||
+               OS_APP_CAPABILITY_FILE_DATA_HANDOFF |
+               OS_APP_CAPABILITY_TIME_FORMAT_READ)) != 0 ||
             desktop_app_snapshot_append_string(
                 bytes, &used, app->application_id, 128U,
                 &record->app_id_offset, &record->app_id_length) != 0 ||
@@ -16087,7 +16209,11 @@ static void desktop_session_poll(compositor_state_t *state) {
               request.cap_flags == OS_LINUX_IPC_CAP_PRESENT &&
               request.cap_handle >= 0))) {
             uint64_t operation = request.data[0];
-            if (operation == OS_DESKTOP_OP_GET_APP_PERMISSION ||
+            if (desktop_requester_is_app(
+                    state, request.sender_group_id, OS_APP_ENTRY_CLOCK) &&
+                operation != OS_DESKTOP_OP_GET_TIME_FORMAT) {
+                reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+            } else if (operation == OS_DESKTOP_OP_GET_APP_PERMISSION ||
                 operation == OS_DESKTOP_OP_SET_APP_PERMISSION) {
                 uint32_t app_index = operation ==
                         OS_DESKTOP_OP_GET_APP_PERMISSION
@@ -16295,6 +16421,36 @@ static void desktop_session_poll(compositor_state_t *state) {
                         reply.data[0] = OS_DESKTOP_STATUS_OK;
                         reply.data[1] = requested ? 1U : 0U;
                     }
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_TIME_FORMAT) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_can_read_time_format(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->time_format;
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_TIME_FORMAT) {
+                if (request.data[1] >= OS_DESKTOP_TIME_FORMAT_COUNT ||
+                    request.data[2] != 0 || request.cap_handle >= 0 ||
+                    request.cap_rights != 0 || request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (!state->desktop_settings_persistence_enabled) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else if ((uint32_t)request.data[1] != state->time_format &&
+                           desktop_time_format_store(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->time_format;
                 }
             } else if (operation == OS_DESKTOP_OP_GET_WORKSPACE_STATE &&
                 request.data[1] == 0 && request.data[2] == 0) {
@@ -27620,6 +27776,7 @@ int main(int argc, char **argv) {
         OS_DESKTOP_POINTER_SPEED_DEFAULT_PERCENT;
     g_compositor.cursor_size_percent =
         OS_DESKTOP_CURSOR_SIZE_DEFAULT_PERCENT;
+    g_compositor.time_format = OS_DESKTOP_TIME_FORMAT_24_HOUR;
     g_compositor.pointer_settings_smoke_enabled = pointer_settings_smoke;
     g_compositor.show_dock = standalone;
     g_compositor.desktop_settings_persistence_enabled = standalone;
@@ -27632,6 +27789,15 @@ int main(int argc, char **argv) {
             printf("Wayland desktop settings invalid; using defaults\n");
         }
         int wallpaper_status = desktop_wallpaper_config_load(&g_compositor);
+        int time_format_status =
+            desktop_time_format_config_load(&g_compositor);
+        if (time_format_status > 0) {
+            printf("Wayland time format preference restored (%s-hour UTC)\n",
+                   g_compositor.time_format ==
+                       OS_DESKTOP_TIME_FORMAT_12_HOUR ? "12" : "24");
+        } else if (time_format_status < 0) {
+            puts("Wayland time format settings invalid; using 24-hour UTC");
+        }
         if (wallpaper_status > 0) {
             printf("Wayland wallpaper preset %u restored\n",
                    g_compositor.wallpaper_id);

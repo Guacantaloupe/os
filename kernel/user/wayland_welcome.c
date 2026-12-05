@@ -38,6 +38,9 @@
 #define FILE_MANAGER_PATH_LIMIT 256U
 #define TASK_MANAGER_ENTRY_LIMIT 48U
 #define TASK_MANAGER_VISIBLE_ENTRY_COUNT 6U
+#define TERMINAL_LINE_LIMIT 12U
+#define TERMINAL_VISIBLE_LINES 8U
+#define TERMINAL_LINE_LENGTH 64U
 
 typedef struct {
     uint64_t inode;
@@ -89,6 +92,7 @@ enum {
     SETTINGS_PAGE_SYSTEM_INFO = 4,
     SETTINGS_PAGE_WALLPAPER = 5,
     SETTINGS_PAGE_DOCK = 6,
+    SETTINGS_PAGE_DATE_TIME = 7,
     SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
     SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
 };
@@ -130,7 +134,7 @@ static const welcome_settings_category_t g_settings_categories[] = {
     {"STYLUS", "Configure pen buttons, pressure, tilt and palm rejection.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"INPUT METHOD", "Choose input methods, dictionaries and candidate behavior.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"LANGUAGE REGION", "Choose interface language, locale and regional formats.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"DATE TIME", "Set time zone, clock format and synchronization source.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"DATE TIME", "Choose 12 or 24 hour UTC display; time zones and clock sync are unavailable.", SETTINGS_PAGE_DATE_TIME},
     {"ON-SCREEN KEYBOARD", "Configure the system keyboard shown on screen.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"POWER", "Choose system power policy and device power behavior.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"BATTERY", "View battery charge, capacity, health and charging state.", SETTINGS_PAGE_UNIMPLEMENTED},
@@ -245,6 +249,7 @@ struct welcome_app {
     int file_manager_mode;
     int clock_mode;
     int task_manager_mode;
+    int terminal_mode;
     int clock_time_valid;
     int clock_unavailable;
     time_t clock_second;
@@ -277,11 +282,14 @@ struct welcome_app {
     uint32_t wallpaper_id;
     uint32_t dock_visible;
     int dock_visibility_known;
+    uint32_t time_format;
+    int time_format_known;
     uint32_t active_workspace;
     uint32_t selected_app_index;
     welcome_storage_volume_t storage_volumes[2];
     welcome_system_info_t system_info;
     int desktop_endpoint_handle;
+    int time_format_endpoint_handle;
     int file_data_broker_handle;
     int driver_control_endpoint_handle;
     uint64_t settings_catalog_generation;
@@ -305,6 +313,9 @@ struct welcome_app {
     uint32_t task_record_count;
     uint32_t task_selected;
     uint64_t task_confirm_instance_id;
+    char terminal_lines[TERMINAL_LINE_LIMIT][TERMINAL_LINE_LENGTH];
+    uint32_t terminal_line_count;
+    uint32_t terminal_scroll_offset;
     uint32_t desktop_target_count;
     uint32_t desktop_selection_index;
     uint32_t desktop_target_workspace;
@@ -334,8 +345,69 @@ static int welcome_settings_receive_external_clipboard(welcome_app_t *app);
 static void welcome_present(welcome_app_t *app);
 static void welcome_text_input_send_state(welcome_app_t *app, int enabled);
 
+static int welcome_time_format_request(welcome_app_t *app,
+                                       uint32_t operation,
+                                       uint32_t time_format) {
+    if (!app ||
+        (operation != OS_DESKTOP_OP_GET_TIME_FORMAT &&
+         operation != OS_DESKTOP_OP_SET_TIME_FORMAT) ||
+        (operation == OS_DESKTOP_OP_SET_TIME_FORMAT &&
+         (!app->settings_mode ||
+          time_format >= OS_DESKTOP_TIME_FORMAT_COUNT)))
+        return -1;
+    int endpoint_handle = app->clock_mode
+        ? app->time_format_endpoint_handle : app->desktop_endpoint_handle;
+    if (endpoint_handle < 0) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_TIME_FORMAT)
+        request.data[1] = time_format;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] >= OS_DESKTOP_TIME_FORMAT_COUNT ||
+        request.data[2] != 0) {
+        app->time_format_known = 0;
+        if (app->settings_mode)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "TIME FORMAT UNAVAILABLE");
+        return -1;
+    }
+    app->time_format = (uint32_t)request.data[1];
+    app->time_format_known = 1;
+    if (app->settings_mode)
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 operation == OS_DESKTOP_OP_SET_TIME_FORMAT
+                     ? "TIME FORMAT UPDATED" : "TIME FORMAT READY");
+    return 0;
+}
+
+static int welcome_time_format_toggle(welcome_app_t *app) {
+    if (!app || !app->time_format_known) {
+        if (app)
+            (void)welcome_time_format_request(
+                app, OS_DESKTOP_OP_GET_TIME_FORMAT, 0);
+        return -1;
+    }
+    uint32_t next = app->time_format == OS_DESKTOP_TIME_FORMAT_24_HOUR
+        ? OS_DESKTOP_TIME_FORMAT_12_HOUR
+        : OS_DESKTOP_TIME_FORMAT_24_HOUR;
+    return welcome_time_format_request(
+        app, OS_DESKTOP_OP_SET_TIME_FORMAT, next);
+}
+
 static int welcome_clock_refresh(welcome_app_t *app) {
     if (!app || !app->clock_mode) return 0;
+    uint32_t previous_format = app->time_format;
+    int format_known = welcome_time_format_request(
+        app, OS_DESKTOP_OP_GET_TIME_FORMAT, 0) == 0;
+    int format_changed = format_known &&
+        (!app->clock_time_valid || previous_format != app->time_format);
     struct timespec now;
     struct tm utc;
     if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
@@ -346,11 +418,14 @@ static int welcome_clock_refresh(welcome_app_t *app) {
         app->clock_unavailable = 1;
         return 1;
     }
-    if (app->clock_time_valid && !app->clock_unavailable &&
+    if (!format_changed && app->clock_time_valid && !app->clock_unavailable &&
         app->clock_second == now.tv_sec)
         return 0;
+    const char *time_pattern = app->time_format ==
+            OS_DESKTOP_TIME_FORMAT_12_HOUR
+        ? "%I:%M:%S %p" : "%H:%M:%S";
     if (!gmtime_r(&now.tv_sec, &utc) ||
-        !strftime(app->clock_time, sizeof(app->clock_time), "%H:%M:%S",
+        !strftime(app->clock_time, sizeof(app->clock_time), time_pattern,
                   &utc) ||
         !strftime(app->clock_date, sizeof(app->clock_date), "%Y-%m-%d",
                   &utc)) {
@@ -1842,6 +1917,115 @@ static int welcome_session_refresh(welcome_app_t *app, int action) {
     return 0;
 }
 
+static void welcome_terminal_append(welcome_app_t *app, const char *line) {
+    if (!app || !app->terminal_mode || !line) return;
+    if (app->terminal_line_count == TERMINAL_LINE_LIMIT) {
+        memmove(app->terminal_lines[0], app->terminal_lines[1],
+                (TERMINAL_LINE_LIMIT - 1U) *
+                    sizeof(app->terminal_lines[0]));
+        --app->terminal_line_count;
+    }
+    snprintf(app->terminal_lines[app->terminal_line_count],
+             sizeof(app->terminal_lines[0]), "%s", line);
+    ++app->terminal_line_count;
+    app->terminal_scroll_offset = 0;
+}
+
+static void welcome_terminal_execute(welcome_app_t *app) {
+    if (!app || !app->terminal_mode) return;
+    char command[sizeof(app->typed)];
+    while (app->typed_length &&
+           (app->typed[app->typed_length - 1U] == '\n' ||
+            app->typed[app->typed_length - 1U] == '\r' ||
+            app->typed[app->typed_length - 1U] == ' '))
+        app->typed[--app->typed_length] = '\0';
+    snprintf(command, sizeof(command), "%s", app->typed);
+    app->typed_length = 0;
+    app->typed[0] = '\0';
+    if (!command[0]) return;
+
+    char echoed[TERMINAL_LINE_LENGTH];
+    snprintf(echoed, sizeof(echoed), "os> %.58s", command);
+    welcome_terminal_append(app, echoed);
+    if (strcmp(command, "help") == 0) {
+        welcome_terminal_append(app, "help  apps  launch <number>");
+        welcome_terminal_append(app, "windows  focus  close  time");
+        welcome_terminal_append(app, "clear  echo <text>  exit");
+        welcome_terminal_append(app, "App/window actions use Desktop Session.");
+    } else if (strcmp(command, "apps") == 0) {
+        char line[TERMINAL_LINE_LENGTH];
+        welcome_terminal_append(app, "Boot-catalog applications:");
+        for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i) {
+            snprintf(line, sizeof(line), "%u  %.54s", i + 1U,
+                     g_builtin_apps[i].display_name);
+            welcome_terminal_append(app, line);
+        }
+    } else if (strncmp(command, "launch ", 7U) == 0) {
+        char *end = NULL;
+        unsigned long number = strtoul(command + 7U, &end, 10);
+        if (end == command + 7U || !end || *end || number == 0 ||
+            number > OS_BUILTIN_APP_COUNT) {
+            welcome_terminal_append(app, "usage: launch <app number>");
+        } else if (welcome_session_launch(app, (uint32_t)number - 1U) == 0) {
+            char line[TERMINAL_LINE_LENGTH];
+            snprintf(line, sizeof(line), "Started: %.52s",
+                     g_builtin_apps[number - 1U].display_name);
+            welcome_terminal_append(app, line);
+        } else {
+            welcome_terminal_append(app, app->desktop_status[0]
+                ? app->desktop_status : "Launch failed");
+        }
+    } else if (strcmp(command, "windows") == 0) {
+        (void)welcome_session_refresh(app, 0);
+        char line[TERMINAL_LINE_LENGTH];
+        snprintf(line, sizeof(line), "Visible windows: %u",
+                 app->desktop_window_count);
+        welcome_terminal_append(app, line);
+        if (app->desktop_target_window) {
+            snprintf(line, sizeof(line), "Selected: %.53s",
+                     app->desktop_target_title);
+            welcome_terminal_append(app, line);
+        } else {
+            welcome_terminal_append(app, app->desktop_status);
+        }
+    } else if (strcmp(command, "focus") == 0) {
+        (void)welcome_session_refresh(app, 1);
+        welcome_terminal_append(app, app->desktop_status[0]
+            ? app->desktop_status : "Focus request finished");
+    } else if (strcmp(command, "close") == 0) {
+        (void)welcome_session_refresh(app, 2);
+        welcome_terminal_append(app, app->desktop_status[0]
+            ? app->desktop_status : "Close request finished");
+    } else if (strcmp(command, "time") == 0) {
+        struct timespec now;
+        struct tm utc;
+        char time_text[24];
+        (void)welcome_time_format_request(
+            app, OS_DESKTOP_OP_GET_TIME_FORMAT, 0);
+        const char *time_pattern = app->time_format ==
+                OS_DESKTOP_TIME_FORMAT_12_HOUR
+            ? "%Y-%m-%d %I:%M:%S %p UTC"
+            : "%Y-%m-%d %H:%M:%S UTC";
+        if (clock_gettime(CLOCK_REALTIME, &now) == 0 &&
+            gmtime_r(&now.tv_sec, &utc) &&
+            strftime(time_text, sizeof(time_text), time_pattern, &utc)) {
+            welcome_terminal_append(app, time_text);
+        } else {
+            welcome_terminal_append(app, "System clock unavailable");
+        }
+    } else if (strncmp(command, "echo ", 5U) == 0) {
+        welcome_terminal_append(app, command + 5U);
+    } else if (strcmp(command, "clear") == 0) {
+        app->terminal_line_count = 0;
+        app->terminal_scroll_offset = 0;
+    } else if (strcmp(command, "exit") == 0) {
+        app->close_requested = 1;
+    } else {
+        welcome_terminal_append(app,
+            "Unknown command; try help (no external shell yet).");
+    }
+}
+
 static int welcome_task_manager_refresh(welcome_app_t *app) {
     if (!app || !app->task_manager_mode ||
         app->desktop_endpoint_handle < 0) {
@@ -2635,6 +2819,9 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
     } else if (app->settings_page == SETTINGS_PAGE_DOCK) {
         (void)welcome_dock_visibility_request(
             app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
+    } else if (app->settings_page == SETTINGS_PAGE_DATE_TIME) {
+        (void)welcome_time_format_request(
+            app, OS_DESKTOP_OP_GET_TIME_FORMAT, 0);
     }
 }
 
@@ -2823,7 +3010,7 @@ static void welcome_draw_text(welcome_app_t *app, const char *text,
 static int welcome_text_input_client_mode(const welcome_app_t *app) {
     return app && !app->settings_mode && !app->clipboard_provider_mode &&
         !app->text_viewer_mode && !app->clock_mode &&
-        !app->task_manager_mode &&
+        !app->task_manager_mode && !app->terminal_mode &&
         !app->dock_focus_test && !app->dock_secondary;
 }
 
@@ -3142,6 +3329,15 @@ static void welcome_paint(welcome_app_t *app) {
                     color = app->dock_visibility_known
                         ? (app->dock_visible ? 0xff31513fU : 0xff503d45U)
                         : 0xff35485cU;
+                else if (app->settings_page == SETTINGS_PAGE_DATE_TIME &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 102U && design_y < 128U)
+                    color = app->time_format_known
+                        ? 0xff2869a8U : 0xff35485cU;
+            } else if (app->terminal_mode) {
+                if (design_y >= 144U && design_y < 166U &&
+                    design_x >= 16U && design_x < 304U)
+                    color = 0xff24364aU;
             } else if (app->task_manager_mode) {
                 if (design_y >= 30U && design_y < 47U &&
                     design_x >= 24U && design_x < 92U)
@@ -3587,6 +3783,29 @@ static void welcome_paint(welcome_app_t *app) {
                 ? app->desktop_status : "POSITION AND PINNING UNAVAILABLE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 162U),
                 0xffd2e3f2U);
+        } else if (app->settings_page == SETTINGS_PAGE_DATE_TIME) {
+            welcome_draw_text(app, "TIME ZONE: UTC (FIXED)",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 58U), 0xffb8caddU);
+            welcome_draw_text(app, "CLOCK FORMAT",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 78U), 0xffb8caddU);
+            welcome_draw_text(app,
+                !app->time_format_known ? "FORMAT UNAVAILABLE"
+                : app->time_format == OS_DESKTOP_TIME_FORMAT_12_HOUR
+                    ? "12 HOUR" : "24 HOUR",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 94U),
+                app->time_format_known ? 0xfff4f8fcU : 0xffffd28aU);
+            welcome_draw_text(app, "TOGGLE FORMAT (CLICK / ENTER)",
+                              welcome_scale_x(app, 38U),
+                              welcome_scale_y(app, 113U), 0xffe7f0f8U);
+            welcome_draw_text(app, "NETWORK TIME SYNC UNAVAILABLE",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 139U), 0xffffd28aU);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "SYSTEM TIME PREFERENCE",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 162U),
+                0xffd2e3f2U);
         } else if (app->driver_count) {
             char value[40];
             snprintf(value, sizeof(value), "DRIVER %u OF %u",
@@ -3641,6 +3860,30 @@ static void welcome_paint(welcome_app_t *app) {
                 ? app->desktop_status : "SYSTEM CATALOG",
                 welcome_scale_x(app, 34U), welcome_scale_y(app, 153U),
                 0xffd2e3f2U);
+        return;
+    }
+    if (app->terminal_mode) {
+        welcome_draw_text(app, "OS TERMINAL",
+                          welcome_scale_x(app, 16U),
+                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        uint32_t end = app->terminal_line_count >
+                app->terminal_scroll_offset
+            ? app->terminal_line_count - app->terminal_scroll_offset : 0U;
+        uint32_t first = end > TERMINAL_VISIBLE_LINES
+            ? end - TERMINAL_VISIBLE_LINES : 0U;
+        for (uint32_t row = 0; row < end - first; ++row) {
+            welcome_draw_text(app, app->terminal_lines[first + row],
+                welcome_scale_x(app, 18U),
+                welcome_scale_y(app, 32U + row * 13U),
+                0xffd2e3f2U);
+        }
+        char prompt[sizeof(app->typed) + 8U];
+        snprintf(prompt, sizeof(prompt), "os> %.120s", app->typed);
+        welcome_draw_text(app, prompt, welcome_scale_x(app, 22U),
+                          welcome_scale_y(app, 151U), 0xfff4f8fcU);
+        welcome_draw_text(app, "OS COMMANDS ONLY",
+                          welcome_scale_x(app, 18U),
+                          welcome_scale_y(app, 170U), 0xffa9c5b0U);
         return;
     }
     if (app->task_manager_mode) {
@@ -4116,6 +4359,7 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         welcome_present(app);
         return;
     }
+    if (app->terminal_mode) return;
     if (app->file_manager_mode && button == BUTTON_LEFT &&
         state == WL_POINTER_BUTTON_STATE_PRESSED) {
         if (app->file_manager_preview) {
@@ -4348,6 +4592,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             else
                 (void)welcome_dock_visibility_request(
                     app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
+        } else if (app->settings_page == SETTINGS_PAGE_DATE_TIME &&
+                   design_y >= 102 && design_y < 128 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_time_format_toggle(app);
         }
         welcome_present(app);
         return;
@@ -4612,6 +4860,11 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
                 app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
         return 1;
     }
+    if (app->settings_page == SETTINGS_PAGE_DATE_TIME &&
+        (key == 28U || key == 57U)) {
+        (void)welcome_time_format_toggle(app);
+        return 1;
+    }
     if (app->settings_page == 2U) {
         if (key == 38U) {
             app->keyboard_layout_toggle_pending = 1;
@@ -4770,6 +5023,35 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
             (void)welcome_task_manager_force_quit(app);
         } else if (key == 63U) {
             (void)welcome_task_manager_refresh(app);
+        }
+        welcome_present(app);
+        return;
+    }
+    if (app->terminal_mode) {
+        if (!app->typed_length && key == 103U) {
+            uint32_t max_scroll = app->terminal_line_count >
+                    TERMINAL_VISIBLE_LINES
+                ? app->terminal_line_count - TERMINAL_VISIBLE_LINES : 0U;
+            if (app->terminal_scroll_offset < max_scroll)
+                ++app->terminal_scroll_offset;
+        } else if (!app->typed_length && key == 108U) {
+            if (app->terminal_scroll_offset)
+                --app->terminal_scroll_offset;
+        } else if (key == 1U) {
+            app->typed_length = 0;
+            app->typed[0] = '\0';
+        } else if (key == 14U) {
+            if (app->typed_length)
+                app->typed[--app->typed_length] = '\0';
+        } else if (key == 28U) {
+            welcome_terminal_execute(app);
+        } else {
+            char ch = welcome_key_character(key, app->shift_down,
+                                            app->caps_locked);
+            if (ch && app->typed_length + 1U < sizeof(app->typed)) {
+                app->typed[app->typed_length++] = ch;
+                app->typed[app->typed_length] = '\0';
+            }
         }
         welcome_present(app);
         return;
@@ -5436,9 +5718,10 @@ static int welcome_initialize(welcome_app_t *app) {
                 ? "Text Viewer" : app->file_manager_mode
                     ? "File Manager" : app->clock_mode
                         ? "Clock" : app->task_manager_mode
-                            ? "Task Manager" : app->dock_secondary
-                                ? "Welcome secondary"
-                                : "Welcome to your OS");
+                            ? "Task Manager" : app->terminal_mode
+                                ? "Terminal" : app->dock_secondary
+                                    ? "Welcome secondary"
+                                    : "Welcome to your OS");
     xdg_toplevel_set_app_id(app->toplevel, app->settings_mode
         ? "org.os.system.settings" : app->clipboard_provider_mode
             ? "org.os.example.clipboard" : app->text_viewer_mode
@@ -5446,9 +5729,11 @@ static int welcome_initialize(welcome_app_t *app) {
                     ? "org.os.system.file-manager" : app->clock_mode
                         ? "org.os.system.clock" : app->task_manager_mode
                             ? "org.os.system.task-manager"
-                            : app->dock_secondary
-                                ? "org.os.system.welcome.secondary"
-                                : "org.os.system.welcome");
+                            : app->terminal_mode
+                                ? "org.os.system.terminal"
+                                : app->dock_secondary
+                                    ? "org.os.system.welcome.secondary"
+                                    : "org.os.system.welcome");
     xdg_toplevel_set_min_size(app->toplevel, (int32_t)WINDOW_MIN_WIDTH,
                               (int32_t)WINDOW_MIN_HEIGHT);
     xdg_toplevel_set_max_size(app->toplevel, (int32_t)WINDOW_MAX_WIDTH,
@@ -5537,6 +5822,7 @@ static void welcome_cleanup(welcome_app_t *app) {
 int main(int argc, char **argv) {
     welcome_app_t app = {0};
     app.desktop_endpoint_handle = -1;
+    app.time_format_endpoint_handle = -1;
     app.file_data_broker_handle = -1;
     app.driver_control_endpoint_handle = -1;
     app.settings_mode = argc > 0 && argv[0] &&
@@ -5552,6 +5838,8 @@ int main(int argc, char **argv) {
         strcmp(argv[0], "/system/apps/file-manager") == 0;
     app.task_manager_mode = argc > 0 && argv[0] &&
         strcmp(argv[0], "/system/apps/task-manager") == 0;
+    app.terminal_mode = argc > 0 && argv[0] &&
+        strcmp(argv[0], "/system/apps/terminal") == 0;
     int data_cap_handle = -1;
     uint32_t data_size = 0;
     uint32_t data_type = 0;
@@ -5575,6 +5863,10 @@ int main(int argc, char **argv) {
                    welcome_parse_named_handle(
                        argv[i], "--desktop-endpoint=",
                        &app.desktop_endpoint_handle)) {
+        } else if (app.time_format_endpoint_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--time-format-endpoint=",
+                       &app.time_format_endpoint_handle)) {
         } else if (app.file_data_broker_handle < 0 &&
                    welcome_parse_named_handle(
                        argv[i], "--file-data-broker=",
@@ -5616,6 +5908,10 @@ int main(int argc, char **argv) {
     }
     if (app.task_manager_mode && app.desktop_endpoint_handle < 0) {
         puts("Task Manager: desktop-session capability is missing");
+        return 2;
+    }
+    if (app.terminal_mode && app.desktop_endpoint_handle < 0) {
+        puts("Terminal: desktop-session capability is missing");
         return 2;
     }
     if (app.text_viewer_mode &&
@@ -5677,6 +5973,9 @@ int main(int argc, char **argv) {
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
     } else if (app.task_manager_mode) {
         (void)welcome_task_manager_refresh(&app);
+    } else if (app.terminal_mode) {
+        welcome_terminal_append(&app, "OS Terminal ready.");
+        welcome_terminal_append(&app, "Type help for available commands.");
     } else if (!app.text_viewer_mode && !app.file_manager_mode &&
                !app.clock_mode) {
         welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG);

@@ -492,7 +492,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
            OS_APP_CAPABILITY_NETWORK_CONNECT |
            OS_APP_CAPABILITY_NETWORK_LISTEN |
            OS_APP_CAPABILITY_FILE_BROWSE |
-           OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) != 0 ||
+           OS_APP_CAPABILITY_FILE_DATA_HANDOFF |
+           OS_APP_CAPABILITY_TIME_FORMAT_READ)) != 0 ||
         ((app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) &&
          (app->entry_id != OS_APP_ENTRY_FILE_MANAGER ||
           app->runtime != OS_APP_RUNTIME_LINUX_ELF)) ||
@@ -501,6 +502,10 @@ static int app_manager_launch_entry(app_manager_state_t *state,
           app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
           !(app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) ||
           !(app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL))) ||
+        ((app->capability_flags & OS_APP_CAPABILITY_TIME_FORMAT_READ) &&
+         (app->entry_id != OS_APP_ENTRY_CLOCK ||
+          app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
+          app->capability_flags != OS_APP_CAPABILITY_TIME_FORMAT_READ)) ||
         (app->runtime != OS_APP_RUNTIME_LINUX_ELF &&
          app->runtime != OS_APP_RUNTIME_OS_NATIVE_ELF) ||
         (((app->capability_flags | requested_app_permissions) &
@@ -512,7 +517,9 @@ static int app_manager_launch_entry(app_manager_state_t *state,
           !state->printer_service_endpoint)) ||
         ((app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL) != 0 &&
          !state->driver_control_endpoint) ||
-        ((app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0 &&
+        ((app->capability_flags &
+          (OS_APP_CAPABILITY_DESKTOP_CONTROL |
+           OS_APP_CAPABILITY_TIME_FORMAT_READ)) != 0 &&
          !state->desktop_session_endpoint) ||
         (data_cap_handle >= 0 &&
          (app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
@@ -544,13 +551,17 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         (uint32_t)((app->capability_flags &
                     OS_APP_CAPABILITY_DRIVER_CONTROL) != 0) +
         (uint32_t)((app->capability_flags &
-                    OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0);
+                    OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0) +
+        (uint32_t)((app->capability_flags &
+                    OS_APP_CAPABILITY_TIME_FORMAT_READ) != 0);
     if (app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
         argv[argc++] = "--driver-control-endpoint=0";
     if (app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL)
         argv[argc++] = (app->capability_flags &
                         OS_APP_CAPABILITY_DRIVER_CONTROL)
             ? "--desktop-endpoint=1" : "--desktop-endpoint=0";
+    if (app->capability_flags & OS_APP_CAPABILITY_TIME_FORMAT_READ)
+        argv[argc++] = "--time-format-endpoint=0";
     uint32_t file_data_broker_handle = UINT32_MAX;
     char file_data_broker_arg[40];
     if (app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF) {
@@ -678,6 +689,13 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             process, OBJ_ENDPOINT, state->desktop_session_endpoint,
             CAP_READ | CAP_WRITE);
         configured = desktop_handle == next_cap_handle++;
+    }
+    if (configured &&
+        (app->capability_flags & OS_APP_CAPABILITY_TIME_FORMAT_READ)) {
+        int time_format_handle = cap_install(
+            process, OBJ_ENDPOINT, state->desktop_session_endpoint,
+            CAP_READ | CAP_WRITE);
+        configured = time_format_handle == next_cap_handle++;
     }
     if (configured &&
         (app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) {
