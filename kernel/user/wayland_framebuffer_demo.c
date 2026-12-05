@@ -3310,12 +3310,13 @@ static uint32_t desktop_app_declared_permissions(
     return declared;
 }
 
-static int desktop_requester_is_app(compositor_state_t *state,
-                                    uint64_t process_group_id,
-                                    uint64_t expected_entry_id) {
+static int desktop_requester_instance_id(compositor_state_t *state,
+                                         uint64_t process_group_id,
+                                         uint64_t expected_entry_id,
+                                         uint64_t *instance_id_out) {
     if (!state || state->app_launcher_endpoint_handle < 0 ||
         !process_group_id || process_group_id > INT32_MAX ||
-        !expected_entry_id)
+        !expected_entry_id || !instance_id_out)
         return 0;
     ipc_msg_t identity = {0};
     identity.label = OS_APP_MANAGER_REQUEST_LABEL;
@@ -3324,11 +3325,22 @@ static int desktop_requester_is_app(compositor_state_t *state,
     long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
                       (uint64_t)state->app_launcher_endpoint_handle,
                       (uintptr_t)&identity);
-    return rc == 0 && identity.label == OS_APP_MANAGER_REPLY_LABEL &&
+    int valid = rc == 0 && identity.label == OS_APP_MANAGER_REPLY_LABEL &&
         identity.data[0] == OS_APP_MANAGER_STATUS_OK &&
         identity.data[1] != 0 && identity.data[2] == expected_entry_id &&
         identity.cap_flags == 0 && identity.cap_handle < 0 &&
         identity.cap_rights == 0 && identity.reserved == 0;
+    if (valid) *instance_id_out = identity.data[1];
+    return valid;
+}
+
+static int desktop_requester_is_app(compositor_state_t *state,
+                                    uint64_t process_group_id,
+                                    uint64_t expected_entry_id) {
+    uint64_t ignored_instance_id = 0;
+    return desktop_requester_instance_id(state, process_group_id,
+                                         expected_entry_id,
+                                         &ignored_instance_id);
 }
 
 static int desktop_requester_is_settings(compositor_state_t *state,
@@ -15869,7 +15881,8 @@ static int desktop_app_snapshot(uint8_t *bytes) {
                OS_APP_CAPABILITY_NETWORK_CONNECT |
                OS_APP_CAPABILITY_NETWORK_LISTEN |
                OS_APP_CAPABILITY_PRINTER_SUBMIT |
-               OS_APP_CAPABILITY_FILE_BROWSE)) != 0 ||
+               OS_APP_CAPABILITY_FILE_BROWSE |
+               OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) != 0 ||
             desktop_app_snapshot_append_string(
                 bytes, &used, app->application_id, 128U,
                 &record->app_id_offset, &record->app_id_length) != 0 ||
@@ -16613,6 +16626,59 @@ static void desktop_session_poll(compositor_state_t *state) {
                         }
                     } else {
                         reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    }
+                }
+            } else if (operation ==
+                       OS_DESKTOP_OP_TERMINATE_APP_INSTANCE) {
+                uint64_t caller_instance_id = 0;
+                if (!request.data[2] || request.cap_handle >= 0 ||
+                    request.cap_flags != 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_instance_id(
+                               state, request.sender_group_id,
+                               OS_APP_ENTRY_TASK_MANAGER,
+                               &caller_instance_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (request.data[1] != state->desktop_generation) {
+                    reply.data[0] = OS_DESKTOP_STATUS_STALE_SNAPSHOT;
+                } else if (request.data[2] == caller_instance_id) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (state->app_launcher_endpoint_handle < 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    uint64_t target_instance_id = request.data[2];
+                    int target_has_window = 0;
+                    for (uint32_t i = 0; i < state->surface_count; ++i) {
+                        surface_state_t *surface = state->surfaces[i];
+                        if (surface && surface->wl_surface_resource &&
+                            surface->app_instance_id == target_instance_id) {
+                            target_has_window = 1;
+                            break;
+                        }
+                    }
+                    if (!target_has_window) {
+                        reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
+                    } else {
+                        struct wl_client *clients[
+                            WL_DEMO_MAX_FORCE_QUIT_CLIENTS] = {0};
+                        uint32_t client_count = 0;
+                        if (desktop_force_quit_collect_clients(
+                                state, target_instance_id, clients,
+                                WL_DEMO_MAX_FORCE_QUIT_CLIENTS,
+                                &client_count) != 0) {
+                            reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                        } else if (desktop_app_terminate_instance(
+                                       state, target_instance_id) != 0) {
+                            reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                        } else {
+                            desktop_force_quit_destroy_clients(
+                                clients, client_count);
+                            render_scene(state);
+                            reply.data[0] = OS_DESKTOP_STATUS_OK;
+                            reply.data[1] = target_instance_id;
+                            reply.data[2] = state->desktop_generation;
+                        }
                     }
                 }
             } else if (operation == OS_DESKTOP_OP_LAUNCH_APP) {

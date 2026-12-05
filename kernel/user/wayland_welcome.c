@@ -36,6 +36,8 @@
 #define FILE_MANAGER_ENTRY_LIMIT 256U
 #define FILE_MANAGER_VISIBLE_ENTRY_COUNT 7U
 #define FILE_MANAGER_PATH_LIMIT 256U
+#define TASK_MANAGER_ENTRY_LIMIT 48U
+#define TASK_MANAGER_VISIBLE_ENTRY_COUNT 6U
 
 typedef struct {
     uint64_t inode;
@@ -51,6 +53,13 @@ typedef struct {
     uint8_t is_directory;
     uint8_t type;
 } welcome_file_entry_t;
+
+typedef struct {
+    uint64_t instance_id;
+    uint64_t window_id;
+    uint32_t state_flags;
+    char title[48];
+} welcome_task_record_t;
 
 typedef struct {
     uint64_t total_bytes;
@@ -235,6 +244,7 @@ struct welcome_app {
     int text_viewer_mode;
     int file_manager_mode;
     int clock_mode;
+    int task_manager_mode;
     int clock_time_valid;
     int clock_unavailable;
     time_t clock_second;
@@ -289,7 +299,12 @@ struct welcome_app {
     uint64_t desktop_generation;
     uint64_t desktop_target_generation;
     uint64_t desktop_target_window;
+    uint64_t desktop_target_instance_id;
     uint32_t desktop_window_count;
+    welcome_task_record_t task_records[TASK_MANAGER_ENTRY_LIMIT];
+    uint32_t task_record_count;
+    uint32_t task_selected;
+    uint64_t task_confirm_instance_id;
     uint32_t desktop_target_count;
     uint32_t desktop_selection_index;
     uint32_t desktop_target_workspace;
@@ -1827,6 +1842,260 @@ static int welcome_session_refresh(welcome_app_t *app, int action) {
     return 0;
 }
 
+static int welcome_task_manager_refresh(welcome_app_t *app) {
+    if (!app || !app->task_manager_mode ||
+        app->desktop_endpoint_handle < 0) {
+        if (app) snprintf(app->desktop_status, sizeof(app->desktop_status),
+                          "SESSION OFFLINE");
+        return -1;
+    }
+    uint64_t previous_selection = app->task_record_count &&
+        app->task_selected < app->task_record_count
+        ? app->task_records[app->task_selected].instance_id : 0;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_GET_WINDOW_CATALOG;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+        request.cap_handle < 0 ||
+        request.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG UNAVAILABLE");
+        return -1;
+    }
+
+    int snapshot_handle = request.cap_handle;
+    if (!welcome_snapshot_drop_grant(snapshot_handle)) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CATALOG AUTHORITY FAILED");
+        return -1;
+    }
+    int mapped = syscall(OS_LINUX_SYS_MEMOBJ_MAP,
+                         (uint64_t)snapshot_handle,
+                         OS_LINUX_MEMOBJ_MAP_BASE, 0) == 0;
+    welcome_task_record_t records[TASK_MANAGER_ENTRY_LIMIT] = {0};
+    uint32_t record_count = 0;
+    uint64_t generation = 0;
+    int truncated = 0;
+    int valid = 0;
+    if (mapped) {
+        const uint8_t *snapshot =
+            (const uint8_t *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE;
+        const os_desktop_snapshot_header_v2_t *header =
+            (const os_desktop_snapshot_header_v2_t *)(const void *)snapshot;
+        valid = header->magic == OS_DESKTOP_SNAPSHOT_MAGIC &&
+            header->version == OS_DESKTOP_SESSION_PROTOCOL_V2 &&
+            header->kind == OS_DESKTOP_SNAPSHOT_WINDOWS &&
+            header->header_size == sizeof(*header) &&
+            header->record_size == sizeof(os_desktop_window_record_v1_t) &&
+            header->total_size >= sizeof(*header) &&
+            header->total_size <= 4096U &&
+            header->records_offset >= sizeof(*header) &&
+            header->records_offset <= header->total_size &&
+            header->record_count <= (header->total_size -
+                header->records_offset) /
+                sizeof(os_desktop_window_record_v1_t) &&
+            welcome_range_inside(header->strings_offset,
+                header->strings_size, header->total_size);
+        if (valid) {
+            generation = header->generation;
+            uint32_t title_end = header->strings_offset +
+                                 header->strings_size;
+            const os_desktop_window_record_v1_t *source =
+                (const os_desktop_window_record_v1_t *)(const void *)(
+                    snapshot + header->records_offset);
+            for (uint32_t i = 0; i < header->record_count; ++i) {
+                if (source[i].title_offset < header->strings_offset ||
+                    source[i].title_offset > title_end ||
+                    source[i].title_length >
+                        title_end - source[i].title_offset) {
+                    valid = 0;
+                    break;
+                }
+                if (!source[i].window_id || !source[i].app_instance_id)
+                    continue;
+                uint32_t existing = 0;
+                while (existing < record_count &&
+                       records[existing].instance_id !=
+                           source[i].app_instance_id)
+                    ++existing;
+                if (existing < record_count) {
+                    if (source[i].state_flags & OS_DESKTOP_WINDOW_ACTIVE) {
+                        records[existing].state_flags |=
+                            OS_DESKTOP_WINDOW_ACTIVE;
+                        records[existing].window_id = source[i].window_id;
+                    }
+                    continue;
+                }
+                if (record_count == TASK_MANAGER_ENTRY_LIMIT) {
+                    truncated = 1;
+                    continue;
+                }
+                welcome_task_record_t *record = &records[record_count++];
+                record->instance_id = source[i].app_instance_id;
+                record->window_id = source[i].window_id;
+                record->state_flags = source[i].state_flags;
+                size_t title_length = source[i].title_length;
+                if (title_length >= sizeof(record->title))
+                    title_length = sizeof(record->title) - 1U;
+                memcpy(record->title,
+                       snapshot + source[i].title_offset, title_length);
+                record->title[title_length] = '\0';
+                if (!record->title[0])
+                    snprintf(record->title, sizeof(record->title),
+                             "UNTITLED APP");
+            }
+        }
+        if (syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                    (uint64_t)snapshot_handle,
+                    OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+            valid = 0;
+    }
+    if (syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)snapshot_handle,
+                OS_LINUX_CAP_READ) != 0)
+        valid = 0;
+    if (!valid) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "BAD WINDOW CATALOG");
+        return -1;
+    }
+
+    memset(app->task_records, 0, sizeof(app->task_records));
+    memcpy(app->task_records, records,
+           (size_t)record_count * sizeof(records[0]));
+    app->task_record_count = record_count;
+    app->task_selected = 0;
+    int selection_restored = 0;
+    for (uint32_t i = 0; i < record_count; ++i) {
+        if (records[i].instance_id == previous_selection) {
+            app->task_selected = i;
+            selection_restored = 1;
+            break;
+        }
+    }
+    if (!selection_restored) {
+        for (uint32_t i = 0; i < record_count; ++i) {
+            if (!(records[i].state_flags & OS_DESKTOP_WINDOW_ACTIVE)) {
+                app->task_selected = i;
+                break;
+            }
+        }
+    }
+    app->desktop_generation = generation;
+    app->desktop_target_generation = generation;
+    app->desktop_window_count = request.data[2] > UINT32_MAX
+        ? UINT32_MAX : (uint32_t)request.data[2];
+    app->task_confirm_instance_id = 0;
+    if (record_count) {
+        const welcome_task_record_t *selected =
+            &app->task_records[app->task_selected];
+        app->desktop_target_window = selected->window_id;
+        app->desktop_target_instance_id = selected->instance_id;
+        app->desktop_target_workspace = 0;
+        memcpy(app->desktop_target_title, selected->title,
+               sizeof(app->desktop_target_title));
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 truncated ? "LIST TRUNCATED (%u+)" : "GUI APPS: %u",
+                 record_count);
+    } else {
+        app->desktop_target_window = 0;
+        app->desktop_target_instance_id = 0;
+        app->desktop_target_title[0] = '\0';
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NO GUI APPLICATIONS");
+    }
+    return 0;
+}
+
+static void welcome_task_manager_select(welcome_app_t *app,
+                                       uint32_t index) {
+    if (!app || index >= app->task_record_count) return;
+    app->task_selected = index;
+    app->task_confirm_instance_id = 0;
+    const welcome_task_record_t *record = &app->task_records[index];
+    app->desktop_target_window = record->window_id;
+    app->desktop_target_instance_id = record->instance_id;
+    app->desktop_target_generation = app->desktop_generation;
+    app->desktop_target_workspace = 0;
+    snprintf(app->desktop_target_title, sizeof(app->desktop_target_title),
+             "%s", record->title);
+}
+
+static int welcome_task_manager_activate(welcome_app_t *app) {
+    if (!app || !app->task_manager_mode ||
+        app->task_selected >= app->task_record_count ||
+        app->desktop_endpoint_handle < 0)
+        return -1;
+    const welcome_task_record_t *record =
+        &app->task_records[app->task_selected];
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_ACTIVATE_WINDOW;
+    request.data[1] = app->desktop_target_generation;
+    request.data[2] = record->window_id;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 request.data[0] == OS_DESKTOP_STATUS_STALE_SNAPSHOT
+                     ? "LIST CHANGED - REFRESH" : "ACTIVATE FAILED");
+        (void)welcome_task_manager_refresh(app);
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "ACTIVATED: %.24s", record->title);
+    return 0;
+}
+
+static int welcome_task_manager_force_quit(welcome_app_t *app) {
+    if (!app || !app->task_manager_mode ||
+        app->task_selected >= app->task_record_count ||
+        app->desktop_endpoint_handle < 0)
+        return -1;
+    const welcome_task_record_t *record =
+        &app->task_records[app->task_selected];
+    if (app->task_confirm_instance_id != record->instance_id) {
+        app->task_confirm_instance_id = record->instance_id;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "PRESS AGAIN TO END APP");
+        return 0;
+    }
+
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_TERMINATE_APP_INSTANCE;
+    request.data[1] = app->desktop_target_generation;
+    request.data[2] = record->instance_id;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    app->task_confirm_instance_id = 0;
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK) {
+        uint64_t status = request.data[0];
+        (void)welcome_task_manager_refresh(app);
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 status == OS_DESKTOP_STATUS_STALE_SNAPSHOT
+                     ? "LIST CHANGED - SELECT AGAIN"
+                     : status == OS_DESKTOP_STATUS_NOT_AUTHORIZED
+                         ? "SYSTEM APP PROTECTED" : "END APP FAILED");
+        return -1;
+    }
+    (void)welcome_task_manager_refresh(app);
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "APP FORCE QUIT");
+    return 0;
+}
+
 static int welcome_workspace_request(welcome_app_t *app,
                                     uint64_t operation,
                                     int direction,
@@ -2554,6 +2823,7 @@ static void welcome_draw_text(welcome_app_t *app, const char *text,
 static int welcome_text_input_client_mode(const welcome_app_t *app) {
     return app && !app->settings_mode && !app->clipboard_provider_mode &&
         !app->text_viewer_mode && !app->clock_mode &&
+        !app->task_manager_mode &&
         !app->dock_focus_test && !app->dock_secondary;
 }
 
@@ -2872,6 +3142,27 @@ static void welcome_paint(welcome_app_t *app) {
                     color = app->dock_visibility_known
                         ? (app->dock_visible ? 0xff31513fU : 0xff503d45U)
                         : 0xff35485cU;
+            } else if (app->task_manager_mode) {
+                if (design_y >= 30U && design_y < 47U &&
+                    design_x >= 24U && design_x < 92U)
+                    color = 0xff35485cU;
+                else if (design_y >= 52U && design_y < 138U &&
+                         design_x >= 24U && design_x < 296U) {
+                    uint32_t row = (design_y - 52U) / 14U;
+                    if (row < TASK_MANAGER_VISIBLE_ENTRY_COUNT &&
+                        row + (app->task_selected >=
+                                   TASK_MANAGER_VISIBLE_ENTRY_COUNT
+                                   ? app->task_selected -
+                                         TASK_MANAGER_VISIBLE_ENTRY_COUNT + 1U
+                                   : 0U) == app->task_selected)
+                        color = 0xff31513fU;
+                } else if (design_y >= 144U && design_y < 166U &&
+                           design_x >= 24U && design_x < 154U)
+                    color = 0xff2869a8U;
+                else if (design_y >= 144U && design_y < 166U &&
+                         design_x >= 160U && design_x < 296U)
+                    color = app->task_confirm_instance_id
+                        ? 0xff7b3038U : 0xff503d45U;
             } else if (app->file_manager_mode &&
                        app->file_manager_preview &&
                        design_x >= 96U && design_x < 224U &&
@@ -3352,6 +3643,46 @@ static void welcome_paint(welcome_app_t *app) {
                 0xffd2e3f2U);
         return;
     }
+    if (app->task_manager_mode) {
+        welcome_draw_text(app, "TASK MANAGER", welcome_scale_x(app, 16U),
+                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 34U),
+                          welcome_scale_y(app, 35U), 0xffe7f0f8U);
+        welcome_draw_text(app, "GUI APPLICATIONS",
+                          welcome_scale_x(app, 112U),
+                          welcome_scale_y(app, 35U), 0xffb8caddU);
+        uint32_t first = app->task_selected >=
+                TASK_MANAGER_VISIBLE_ENTRY_COUNT
+            ? app->task_selected - TASK_MANAGER_VISIBLE_ENTRY_COUNT + 1U
+            : 0U;
+        uint32_t visible = app->task_record_count > first
+            ? app->task_record_count - first : 0U;
+        if (visible > TASK_MANAGER_VISIBLE_ENTRY_COUNT)
+            visible = TASK_MANAGER_VISIBLE_ENTRY_COUNT;
+        for (uint32_t row = 0; row < visible; ++row) {
+            uint32_t index = first + row;
+            char label[64];
+            snprintf(label, sizeof(label), "%c %02u  %.38s",
+                     app->task_records[index].state_flags &
+                             OS_DESKTOP_WINDOW_ACTIVE ? '*' : ' ',
+                     index + 1U, app->task_records[index].title);
+            welcome_draw_text(app, label, welcome_scale_x(app, 30U),
+                welcome_scale_y(app, 55U + row * 14U),
+                index == app->task_selected
+                    ? 0xfff4f8fcU : 0xffb8caddU);
+        }
+        welcome_draw_text(app, "ACTIVATE", welcome_scale_x(app, 56U),
+                          welcome_scale_y(app, 151U), 0xfff4f8fcU);
+        welcome_draw_text(app, app->task_confirm_instance_id
+                ? "CONFIRM END" : "END APP",
+            welcome_scale_x(app, 195U), welcome_scale_y(app, 151U),
+            0xfff4f8fcU);
+        welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "GUI TASKS ONLY",
+            welcome_scale_x(app, 24U), welcome_scale_y(app, 168U),
+            0xffa9c5b0U);
+        return;
+    }
     if (app->file_manager_mode) {
         welcome_draw_text(app, "FILE MANAGER", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), 0xffe7f0f8U);
@@ -3760,6 +4091,29 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                      "CLIPBOARD SERVICE ERROR");
             welcome_present(app);
         }
+        return;
+    }
+    if (app->task_manager_mode && button == BUTTON_LEFT &&
+        state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        if (design_y >= 30 && design_y < 47 &&
+            design_x >= 24 && design_x < 92) {
+            (void)welcome_task_manager_refresh(app);
+        } else if (design_y >= 52 && design_y < 138 &&
+                   design_x >= 24 && design_x < 296) {
+            uint32_t first = app->task_selected >=
+                    TASK_MANAGER_VISIBLE_ENTRY_COUNT
+                ? app->task_selected - TASK_MANAGER_VISIBLE_ENTRY_COUNT + 1U
+                : 0U;
+            uint32_t selected = first + (uint32_t)(design_y - 52) / 14U;
+            if (selected < app->task_record_count)
+                welcome_task_manager_select(app, selected);
+        } else if (design_y >= 144 && design_y < 166) {
+            if (design_x >= 24 && design_x < 154)
+                (void)welcome_task_manager_activate(app);
+            else if (design_x >= 160 && design_x < 296)
+                (void)welcome_task_manager_force_quit(app);
+        }
+        welcome_present(app);
         return;
     }
     if (app->file_manager_mode && button == BUTTON_LEFT &&
@@ -4400,6 +4754,24 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
                      "CLIPBOARD SERVICE ERROR");
             welcome_present(app);
         }
+        return;
+    }
+    if (app->task_manager_mode) {
+        if (app->task_record_count && (key == 103U || key == 108U)) {
+            uint32_t next = app->task_selected;
+            if (key == 103U)
+                next = next ? next - 1U : app->task_record_count - 1U;
+            else
+                next = (next + 1U) % app->task_record_count;
+            welcome_task_manager_select(app, next);
+        } else if (key == 28U) {
+            (void)welcome_task_manager_activate(app);
+        } else if (key == 111U) {
+            (void)welcome_task_manager_force_quit(app);
+        } else if (key == 63U) {
+            (void)welcome_task_manager_refresh(app);
+        }
+        welcome_present(app);
         return;
     }
     if (app->file_manager_mode) {
@@ -5063,16 +5435,20 @@ static int welcome_initialize(welcome_app_t *app) {
             ? "Clipboard Example" : app->text_viewer_mode
                 ? "Text Viewer" : app->file_manager_mode
                     ? "File Manager" : app->clock_mode
-                        ? "Clock" : app->dock_secondary
-                            ? "Welcome secondary" : "Welcome to your OS");
+                        ? "Clock" : app->task_manager_mode
+                            ? "Task Manager" : app->dock_secondary
+                                ? "Welcome secondary"
+                                : "Welcome to your OS");
     xdg_toplevel_set_app_id(app->toplevel, app->settings_mode
         ? "org.os.system.settings" : app->clipboard_provider_mode
             ? "org.os.example.clipboard" : app->text_viewer_mode
                 ? "org.os.system.text-viewer" : app->file_manager_mode
                     ? "org.os.system.file-manager" : app->clock_mode
-                        ? "org.os.system.clock" : app->dock_secondary
-                            ? "org.os.system.welcome.secondary"
-                            : "org.os.system.welcome");
+                        ? "org.os.system.clock" : app->task_manager_mode
+                            ? "org.os.system.task-manager"
+                            : app->dock_secondary
+                                ? "org.os.system.welcome.secondary"
+                                : "org.os.system.welcome");
     xdg_toplevel_set_min_size(app->toplevel, (int32_t)WINDOW_MIN_WIDTH,
                               (int32_t)WINDOW_MIN_HEIGHT);
     xdg_toplevel_set_max_size(app->toplevel, (int32_t)WINDOW_MAX_WIDTH,
@@ -5174,6 +5550,8 @@ int main(int argc, char **argv) {
         strcmp(argv[0], "/system/apps/text-viewer") == 0;
     app.file_manager_mode = argc > 0 && argv[0] &&
         strcmp(argv[0], "/system/apps/file-manager") == 0;
+    app.task_manager_mode = argc > 0 && argv[0] &&
+        strcmp(argv[0], "/system/apps/task-manager") == 0;
     int data_cap_handle = -1;
     uint32_t data_size = 0;
     uint32_t data_type = 0;
@@ -5236,6 +5614,10 @@ int main(int argc, char **argv) {
         puts("File Manager: data handler authority is missing");
         return 2;
     }
+    if (app.task_manager_mode && app.desktop_endpoint_handle < 0) {
+        puts("Task Manager: desktop-session capability is missing");
+        return 2;
+    }
     if (app.text_viewer_mode &&
         (data_cap_handle >= 0 || data_size_seen || data_type_seen)) {
         if (data_cap_handle < 0 || !data_size_seen || !data_type_seen ||
@@ -5293,6 +5675,8 @@ int main(int argc, char **argv) {
         (void)welcome_session_refresh(&app, 0);
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
+    } else if (app.task_manager_mode) {
+        (void)welcome_task_manager_refresh(&app);
     } else if (!app.text_viewer_mode && !app.file_manager_mode &&
                !app.clock_mode) {
         welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG);

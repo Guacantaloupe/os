@@ -7,10 +7,11 @@
 
 /* Desktop Session is a user-space IPC service, not a syscall interface.
  * Possession of a service endpoint is the authority to request its operations.
- * The service must give shell/global rights only to trusted OS system
- * applications named in the immutable boot catalog (currently Welcome and
- * Settings), and must give ordinary applications endpoints restricted to
- * their own windows. */
+ * The service must give shell/global rights only to catalogued OS system
+ * applications that declare the matching immutable capability; each
+ * operation still authenticates the caller's catalog identity. Ordinary
+ * applications receive only the endpoint and operations restricted to their
+ * own windows. */
 #define OS_DESKTOP_SESSION_PROTOCOL_V2 2U
 #define OS_DESKTOP_SESSION_REQUEST_LABEL 0x4F53445352513121ULL /* OSDSRQ1! */
 #define OS_DESKTOP_SESSION_REPLY_LABEL   0x4F53445352503121ULL /* OSDSRP1! */
@@ -44,6 +45,8 @@ enum {
     OS_DESKTOP_OP_OPEN_DATA_HANDLER = 25,
     OS_DESKTOP_OP_GET_DOCK_VISIBILITY = 26,
     OS_DESKTOP_OP_SET_DOCK_VISIBILITY = 27,
+    /* Restricted to the immutable Task Manager system app. */
+    OS_DESKTOP_OP_TERMINATE_APP_INSTANCE = 28,
 };
 
 enum {
@@ -233,7 +236,11 @@ enum {
  *   data[0] = OS_DESKTOP_OP_*
  *   GET_APP_CATALOG: no remaining arguments
  *   LAUNCH_APP: data[1] = catalog generation, data[2] = entry index
- *   GET_WINDOW_CATALOG: data[1] = application instance ID (0 means all)
+ *   GET_WINDOW_CATALOG: data[1]=data[2]=0 to request all compositor windows.
+ *   TERMINATE_APP_INSTANCE: data[1] = window catalog generation,
+ *                           data[2] = app instance ID. This force-terminates
+ *                           one tracked app-manager instance and is available
+ *                           only to the immutable Task Manager system app.
  *   ACTIVATE_WINDOW/CLOSE_WINDOW: data[1] = catalog generation,
  *                                 data[2] = opaque window ID
  *   GET_WORKSPACE_STATE: no remaining arguments
