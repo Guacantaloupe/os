@@ -517,9 +517,12 @@ int thread_set_linux_x86_64_vfs_path_root(thread_t *t, const char *root) {
 #endif
 }
 
-int thread_set_linux_vfs_path_root_extra(thread_t *t, const char *root) {
+int thread_set_linux_vfs_data_root(thread_t *t, uint32_t slot,
+                                   const char *root) {
     size_t length = 0;
-    if (!t || sched_linux_vfs_root_length(root, &length) != 0) return -1;
+    if (!t || slot >= THREAD_LINUX_VFS_DATA_ROOT_COUNT ||
+        sched_linux_vfs_root_length(root, &length) != 0)
+        return -1;
     sched_lock();
     if (!t->user_rip || t->state != THREAD_BLOCKED || t->on_cpu ||
         !t->linux_process ||
@@ -528,9 +531,9 @@ int thread_set_linux_vfs_path_root_extra(thread_t *t, const char *root) {
         sched_unlock();
         return -1;
     }
-    memset(t->linux_process->vfs_path_root_extra, 0,
-           sizeof(t->linux_process->vfs_path_root_extra));
-    memcpy(t->linux_process->vfs_path_root_extra, root, length);
+    memset(t->linux_process->vfs_path_data_roots[slot], 0,
+           sizeof(t->linux_process->vfs_path_data_roots[slot]));
+    memcpy(t->linux_process->vfs_path_data_roots[slot], root, length);
     sched_unlock();
     return 0;
 }

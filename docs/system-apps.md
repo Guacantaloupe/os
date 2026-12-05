@@ -6,7 +6,7 @@ has its own complete user-facing workflow.
 
 | Program | Current state | Remaining work |
 | --- | --- | --- |
-| File Manager | Read-only `/ext` browser; enters directories, pages through up to 256 entries, and previews up to 2 KiB of a regular file. The extra data root cannot be used by `execve`. | Handling directories with more than 256 entries, file operations, user-data storage, and opening files through the generic handler broker. Build evidence only; no runtime acceptance yet. |
+| File Manager | Read-only browser for volatile `/ext` and persistent `/data` when its system directory is available; starts at `/data` when mounted and has a volume switch. It enters directories, pages through up to 256 entries, and previews up to 2 KiB of a regular file. Extra roots cannot be used by `execve`. Build evidence only; no runtime acceptance yet. | Handling directories with more than 256 entries, file operations, and opening files through the generic handler broker. |
 | System Settings | Partial Settings mode in the shared Wayland system-app ELF; controls selected keyboard, pointer, desktop, app-permission, and driver settings. | Broader settings coverage, account/security settings, and full runtime acceptance. |
 | Desktop Manager / Window Manager | Partial compositor and Desktop Session service; manages windows and workspaces. | More complete session lifecycle and configuration UI. |
 | Taskbar / Dock | Partial compositor-owned dock, app menu, and window controls. | Polished interaction and accessibility coverage. |
@@ -23,11 +23,12 @@ has its own complete user-facing workflow.
 | VLC Media Player | Missing. VLC is not integrated. | VLC build/runtime integration, media device and codec support, and player UI. |
 | Wallpaper | Only a compositor default background exists. | Wallpaper selection, safe image loading, persistence, and preview. |
 
-The File Manager is a first read-only slice over the current `/ext` mount. That
-mount is copied into RAM at boot, so it is not persistent user storage. It shows
-seven entries per page and retains at most 256 directory entries. It does not
-write, delete, rename, or install files. These limits are intentional until a
-persistent user-data volume and the generic file-handler broker are in place.
+The File Manager is a read-only browser over `/ext` and, when mounted, `/data`.
+`/ext` is copied into RAM at boot; `/data` is the dedicated GPT volume described
+in [system settings](system-settings.md). It shows seven entries per page and
+retains at most 256 directory entries. It does not write, delete, rename, or
+install files. The File Manager has read-only VFS rights, and neither extra
+root authorizes `execve`; executable images still need the primary `/lib` root.
 
 The scheduler's thread table grows from 64 entries on demand up to 1024 total
 threads. User threads remain capped at 1016 to reserve capacity for kernel

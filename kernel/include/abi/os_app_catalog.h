@@ -30,7 +30,7 @@ enum {
     OS_APP_CAPABILITY_NETWORK_LISTEN = 1U << 4,
     /* Allows bounded print-job submission to the OS printing service. */
     OS_APP_CAPABILITY_PRINTER_SUBMIT = 1U << 5,
-    /* Grants the built-in file manager a read-only /ext root alongside /lib. */
+    /* Grants the built-in File Manager read-only /ext and /data roots. */
     OS_APP_CAPABILITY_FILE_BROWSE = 1U << 6,
     OS_APP_CAPABILITY_USER_MANAGED_MASK =
         OS_APP_CAPABILITY_NETWORK_CONNECT |

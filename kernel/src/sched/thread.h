@@ -20,6 +20,7 @@
 #define THREAD_LINUX_FD_PASS_LIMIT 16U
 #define THREAD_LINUX_EPOLL_EVENT_LIMIT 32U
 #define THREAD_LINUX_VFS_ROOT_MAX 256U
+#define THREAD_LINUX_VFS_DATA_ROOT_COUNT 2U
 
 enum {
     THREAD_LINUX_VFS_READ = 1U << 0,
@@ -179,10 +180,11 @@ typedef struct thread_linux_process {
     uint32_t linux_pending_signal_sender[65];
     char cwd[4096];
     /* Empty means unrestricted VFS path access for explicitly trusted boot
-     * tasks. App Manager launches are confined to /lib plus an optional
-     * catalogued data root. */
+     * tasks. App Manager launches are confined to /lib plus optional
+     * catalogued data roots. Extra roots never authorize execve. */
     char vfs_path_root[THREAD_LINUX_VFS_ROOT_MAX];
-    char vfs_path_root_extra[THREAD_LINUX_VFS_ROOT_MAX];
+    char vfs_path_data_roots[THREAD_LINUX_VFS_DATA_ROOT_COUNT]
+                            [THREAD_LINUX_VFS_ROOT_MAX];
     uint8_t stdio_open_mask;
     uint8_t vfs_rights;
     uint8_t network_rights;

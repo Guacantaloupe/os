@@ -584,8 +584,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     int configured = 1;
     if (app->runtime == OS_APP_RUNTIME_LINUX_ELF) {
         /* App Manager children need dynamic runtime files, not broad VFS
-         * path access. Only the built-in File Manager receives a second,
-         * read-only /ext root for browsing; other files are passed as caps. */
+         * path access. Only the built-in File Manager receives read-only
+         * /ext and /data roots for browsing; other files are passed as caps. */
         int file_browse = app->entry_id == OS_APP_ENTRY_FILE_MANAGER &&
             (app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) != 0;
 #if defined(__x86_64__)
@@ -604,8 +604,10 @@ static int app_manager_launch_entry(app_manager_state_t *state,
                 process, THREAD_LINUX_VFS_READ) == 0;
 #endif
         if (configured && file_browse)
-            configured = thread_set_linux_vfs_path_root_extra(
-                process, "/ext") == 0;
+            configured = thread_set_linux_vfs_data_root(
+                process, 0, "/ext") == 0 &&
+                thread_set_linux_vfs_data_root(
+                    process, 1, "/data") == 0;
         configured = configured &&
             thread_set_linux_wayland_socket_rights(
                 process, THREAD_LINUX_WAYLAND_CONNECT) == 0;

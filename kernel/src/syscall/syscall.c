@@ -198,21 +198,31 @@ static int linux_vfs_path_matches_root(const char *root, const char *path) {
     return path[root_length] == '\0' || path[root_length] == '/';
 }
 
+static int linux_vfs_path_scope_empty(
+    const thread_linux_process_t *process) {
+    if (!process || process->vfs_path_root[0]) return 0;
+    for (uint32_t i = 0; i < THREAD_LINUX_VFS_DATA_ROOT_COUNT; ++i)
+        if (process->vfs_path_data_roots[i][0]) return 0;
+    return 1;
+}
+
 static int linux_vfs_path_allowed(const thread_linux_process_t *process,
                                   const char *path) {
     if (!process || !path) return 0;
-    if (!process->vfs_path_root[0] &&
-        !process->vfs_path_root_extra[0]) return 1;
-    return linux_vfs_path_matches_root(process->vfs_path_root, path) ||
-           linux_vfs_path_matches_root(process->vfs_path_root_extra, path);
+    if (linux_vfs_path_scope_empty(process)) return 1;
+    if (linux_vfs_path_matches_root(process->vfs_path_root, path))
+        return 1;
+    for (uint32_t i = 0; i < THREAD_LINUX_VFS_DATA_ROOT_COUNT; ++i)
+        if (linux_vfs_path_matches_root(process->vfs_path_data_roots[i], path))
+            return 1;
+    return 0;
 }
 
 /* Extra roots are data-browse grants; they do not authorize code loading. */
 static int linux_vfs_exec_path_allowed(
     const thread_linux_process_t *process, const char *path) {
     if (!process || !path) return 0;
-    if (!process->vfs_path_root[0] &&
-        !process->vfs_path_root_extra[0]) return 1;
+    if (linux_vfs_path_scope_empty(process)) return 1;
     return linux_vfs_path_matches_root(process->vfs_path_root, path);
 }
 
@@ -3436,9 +3446,9 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     memcpy(new_process->cwd, old_process->cwd, sizeof(new_process->cwd));
     memcpy(new_process->vfs_path_root, old_process->vfs_path_root,
            sizeof(new_process->vfs_path_root));
-    memcpy(new_process->vfs_path_root_extra,
-           old_process->vfs_path_root_extra,
-           sizeof(new_process->vfs_path_root_extra));
+    memcpy(new_process->vfs_path_data_roots,
+           old_process->vfs_path_data_roots,
+           sizeof(new_process->vfs_path_data_roots));
     new_process->vfs_rights = old_process->vfs_rights;
     new_process->network_rights = old_process->network_rights;
     new_process->stdio_open_mask = old_process->stdio_open_mask;
@@ -8651,9 +8661,9 @@ static uint64_t linux_x86_64_execve(
     memcpy(new_process->cwd, old_process->cwd, sizeof(new_process->cwd));
     memcpy(new_process->vfs_path_root, old_process->vfs_path_root,
            sizeof(new_process->vfs_path_root));
-    memcpy(new_process->vfs_path_root_extra,
-           old_process->vfs_path_root_extra,
-           sizeof(new_process->vfs_path_root_extra));
+    memcpy(new_process->vfs_path_data_roots,
+           old_process->vfs_path_data_roots,
+           sizeof(new_process->vfs_path_data_roots));
     new_process->vfs_rights = old_process->vfs_rights;
     new_process->network_rights = old_process->network_rights;
     new_process->stdio_open_mask = old_process->stdio_open_mask;

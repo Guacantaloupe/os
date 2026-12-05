@@ -627,13 +627,44 @@ static void welcome_file_manager_open(welcome_app_t *app, uint32_t index) {
 }
 
 static void welcome_file_manager_parent(welcome_app_t *app) {
-    if (!app || strcmp(app->file_manager_path, "/ext") == 0) return;
+    if (!app || !app->file_manager_path[0]) return;
+    const int data_root =
+        strncmp(app->file_manager_path, "/data", 5U) == 0 &&
+        (app->file_manager_path[5] == '\0' ||
+         app->file_manager_path[5] == '/');
+    const char *root = data_root ? "/data" : "/ext";
+    if (strcmp(app->file_manager_path, root) == 0) return;
     char *slash = strrchr(app->file_manager_path, '/');
-    if (!slash || slash <= app->file_manager_path + 3U) {
+    if (!slash || slash <= app->file_manager_path + strlen(root)) {
         snprintf(app->file_manager_path, sizeof(app->file_manager_path),
-                 "/ext");
+                 "%s", root);
     } else {
         *slash = '\0';
+    }
+    (void)welcome_file_manager_refresh(app);
+}
+
+static int welcome_file_manager_data_available(void) {
+    struct stat info;
+    return stat("/data/system", &info) == 0 && S_ISDIR(info.st_mode);
+}
+
+static void welcome_file_manager_switch_volume(welcome_app_t *app) {
+    if (!app) return;
+    const int on_data =
+        strncmp(app->file_manager_path, "/data", 5U) == 0 &&
+        (app->file_manager_path[5] == '\0' ||
+         app->file_manager_path[5] == '/');
+    if (on_data) {
+        snprintf(app->file_manager_path, sizeof(app->file_manager_path),
+                 "/ext");
+    } else if (welcome_file_manager_data_available()) {
+        snprintf(app->file_manager_path, sizeof(app->file_manager_path),
+                 "/data");
+    } else {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DATA VOLUME NOT AVAILABLE");
+        return;
     }
     (void)welcome_file_manager_refresh(app);
 }
@@ -2514,6 +2545,8 @@ static void welcome_paint(welcome_app_t *app) {
                               welcome_scale_y(app, 47U), 0xffe7f0f8U);
             welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 84U),
                               welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            welcome_draw_text(app, "VOL", welcome_scale_x(app, 132U),
+                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
             uint32_t page_count = (app->file_manager_entry_count +
                 FILE_MANAGER_VISIBLE_ENTRY_COUNT - 1U) /
                 FILE_MANAGER_VISIBLE_ENTRY_COUNT;
@@ -2913,8 +2946,11 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             design_x >= 20 && design_x < 74) {
             welcome_file_manager_parent(app);
         } else if (design_y >= 38 && design_y < 58 &&
-                   design_x >= 76 && design_x < 154) {
+                   design_x >= 76 && design_x < 130) {
             (void)welcome_file_manager_refresh(app);
+        } else if (design_y >= 38 && design_y < 58 &&
+                   design_x >= 130 && design_x < 154) {
+            welcome_file_manager_switch_volume(app);
         } else if (design_y >= 38 && design_y < 58 &&
                    design_x >= 156 && design_x < 210) {
             if (app->file_manager_page) --app->file_manager_page;
@@ -4248,7 +4284,8 @@ int main(int argc, char **argv) {
     }
     if (app.file_manager_mode) {
         snprintf(app.file_manager_path, sizeof(app.file_manager_path),
-                 "/ext");
+                 "%s", welcome_file_manager_data_available()
+                     ? "/data" : "/ext");
         app.file_manager_entries = calloc(
             FILE_MANAGER_ENTRY_LIMIT, sizeof(*app.file_manager_entries));
         if (!app.file_manager_entries) {
