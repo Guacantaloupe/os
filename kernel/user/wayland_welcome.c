@@ -2,6 +2,7 @@
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <sched.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -137,6 +138,12 @@ struct welcome_app {
     int clipboard_provider_mode;
     int text_viewer_mode;
     int file_manager_mode;
+    int clock_mode;
+    int clock_time_valid;
+    int clock_unavailable;
+    time_t clock_second;
+    char clock_time[16];
+    char clock_date[32];
     char text_viewer_document[4096];
     char file_manager_path[256];
     char file_manager_preview_name[256];
@@ -205,6 +212,39 @@ static int welcome_settings_clipboard_roundtrip_test(welcome_app_t *app);
 static int welcome_settings_receive_external_clipboard(welcome_app_t *app);
 static void welcome_present(welcome_app_t *app);
 static void welcome_text_input_send_state(welcome_app_t *app, int enabled);
+
+static int welcome_clock_refresh(welcome_app_t *app) {
+    if (!app || !app->clock_mode) return 0;
+    struct timespec now;
+    struct tm utc;
+    if (clock_gettime(CLOCK_REALTIME, &now) != 0) {
+        if (app->clock_unavailable) return 0;
+        snprintf(app->clock_time, sizeof(app->clock_time), "--:--:--");
+        snprintf(app->clock_date, sizeof(app->clock_date), "TIME UNAVAILABLE");
+        app->clock_time_valid = 0;
+        app->clock_unavailable = 1;
+        return 1;
+    }
+    if (app->clock_time_valid && !app->clock_unavailable &&
+        app->clock_second == now.tv_sec)
+        return 0;
+    if (!gmtime_r(&now.tv_sec, &utc) ||
+        !strftime(app->clock_time, sizeof(app->clock_time), "%H:%M:%S",
+                  &utc) ||
+        !strftime(app->clock_date, sizeof(app->clock_date), "%Y-%m-%d",
+                  &utc)) {
+        if (app->clock_unavailable) return 0;
+        snprintf(app->clock_time, sizeof(app->clock_time), "--:--:--");
+        snprintf(app->clock_date, sizeof(app->clock_date), "TIME UNAVAILABLE");
+        app->clock_time_valid = 0;
+        app->clock_unavailable = 1;
+        return 1;
+    }
+    app->clock_second = now.tv_sec;
+    app->clock_time_valid = 1;
+    app->clock_unavailable = 0;
+    return 1;
+}
 
 static size_t welcome_utf8_character_size(const unsigned char *text) {
     if (!text || !text[0]) return 0;
@@ -1921,7 +1961,7 @@ static void welcome_draw_text(welcome_app_t *app, const char *text,
 
 static int welcome_text_input_client_mode(const welcome_app_t *app) {
     return app && !app->settings_mode && !app->clipboard_provider_mode &&
-        !app->text_viewer_mode &&
+        !app->text_viewer_mode && !app->clock_mode &&
         !app->dock_focus_test && !app->dock_secondary;
 }
 
@@ -2198,7 +2238,7 @@ static void welcome_paint(welcome_app_t *app) {
                          design_x >= 162U && design_x < 296U &&
                          design_y >= 166U && design_y < 180U)
                     color = 0xff2869a8U;
-            } else if (app->text_viewer_mode) {
+            } else if (app->text_viewer_mode || app->clock_mode) {
                 /* A document window has no shell controls behind its text. */
             } else {
                 if (design_x >= 24U && design_x < 296U &&
@@ -2519,6 +2559,21 @@ static void welcome_paint(welcome_app_t *app) {
             ? app->text_viewer_document : "NO DOCUMENT WAS PASSED",
             welcome_scale_x(app, 24U), welcome_scale_y(app, 48U),
             0xfff4f8fcU);
+        return;
+    }
+    if (app->clock_mode) {
+        welcome_draw_text(app, "CLOCK", welcome_scale_x(app, 16U),
+                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        welcome_draw_text(app, app->clock_time[0]
+            ? app->clock_time : "--:--:--",
+            welcome_scale_x(app, 102U), welcome_scale_y(app, 68U),
+            0xfff4f8fcU);
+        welcome_draw_text(app, app->clock_date[0]
+            ? app->clock_date : "TIME UNAVAILABLE",
+            welcome_scale_x(app, 112U), welcome_scale_y(app, 92U),
+            0xffb8caddU);
+        welcome_draw_text(app, "UTC", welcome_scale_x(app, 146U),
+                          welcome_scale_y(app, 122U), 0xffffd28aU);
         return;
     }
     if (app->clipboard_provider_mode) {
@@ -2882,7 +2937,7 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         welcome_present(app);
         return;
     }
-    if (app->text_viewer_mode) return;
+    if (app->text_viewer_mode || app->clock_mode) return;
     if (app->settings_mode && button == BUTTON_LEFT &&
         state == WL_POINTER_BUTTON_STATE_PRESSED) {
         printf("Settings UI: pointer press page=%u x=%d y=%d\n",
@@ -4003,15 +4058,17 @@ static int welcome_initialize(welcome_app_t *app) {
         ? "System Settings" : app->clipboard_provider_mode
             ? "Clipboard Example" : app->text_viewer_mode
                 ? "Text Viewer" : app->file_manager_mode
-                    ? "File Manager" : app->dock_secondary
-                        ? "Welcome secondary" : "Welcome to your OS");
+                    ? "File Manager" : app->clock_mode
+                        ? "Clock" : app->dock_secondary
+                            ? "Welcome secondary" : "Welcome to your OS");
     xdg_toplevel_set_app_id(app->toplevel, app->settings_mode
         ? "org.os.system.settings" : app->clipboard_provider_mode
             ? "org.os.example.clipboard" : app->text_viewer_mode
                 ? "org.os.system.text-viewer" : app->file_manager_mode
-                    ? "org.os.system.file-manager" : app->dock_secondary
-                        ? "org.os.system.welcome.secondary"
-                        : "org.os.system.welcome");
+                    ? "org.os.system.file-manager" : app->clock_mode
+                        ? "org.os.system.clock" : app->dock_secondary
+                            ? "org.os.system.welcome.secondary"
+                            : "org.os.system.welcome");
     xdg_toplevel_set_min_size(app->toplevel, (int32_t)WINDOW_MIN_WIDTH,
                               (int32_t)WINDOW_MIN_HEIGHT);
     xdg_toplevel_set_max_size(app->toplevel, (int32_t)WINDOW_MAX_WIDTH,
@@ -4103,6 +4160,8 @@ int main(int argc, char **argv) {
     app.driver_control_endpoint_handle = -1;
     app.settings_mode = argc > 0 && argv[0] &&
                         strcmp(argv[0], "/system/apps/settings") == 0;
+    app.clock_mode = argc > 0 && argv[0] &&
+                     strcmp(argv[0], "/system/apps/clock") == 0;
     app.clipboard_provider_mode = argc > 0 && argv[0] &&
         strcmp(argv[0], "/system/apps/clipboard-example") == 0;
     app.text_viewer_mode = argc > 0 && argv[0] &&
@@ -4203,6 +4262,7 @@ int main(int argc, char **argv) {
         free(app.file_manager_entries);
         return 1;
     }
+    if (app.clock_mode) (void)welcome_clock_refresh(&app);
     if (welcome_initialize(&app) != 0) {
         printf("Wayland welcome: window setup failed (errno=%d)\n", errno);
         welcome_cleanup(&app);
@@ -4216,7 +4276,8 @@ int main(int argc, char **argv) {
         (void)welcome_session_refresh(&app, 0);
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
-    } else if (!app.text_viewer_mode && !app.file_manager_mode) {
+    } else if (!app.text_viewer_mode && !app.file_manager_mode &&
+               !app.clock_mode) {
         welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG);
         (void)welcome_session_refresh(&app, 0);
     }
@@ -4247,6 +4308,30 @@ int main(int argc, char **argv) {
     printf("Wayland welcome: separate client connected; type to check the keyboard or click the panel\n");
     fflush(stdout);
     while (!app.close_requested) {
+        if (app.clock_mode) {
+            if (wl_display_dispatch_pending(app.display) < 0) break;
+            if (app.close_requested) break;
+            int display_fd = wl_display_get_fd(app.display);
+            if (display_fd < 0) break;
+            (void)wl_display_flush(app.display);
+            struct pollfd display_poll = {
+                .fd = display_fd,
+                .events = POLLIN,
+            };
+            int ready;
+            do {
+                ready = poll(&display_poll, 1, 1000);
+            } while (ready < 0 && errno == EINTR);
+            if (ready < 0 ||
+                (ready > 0 && (display_poll.revents &
+                    (POLLERR | POLLHUP | POLLNVAL))))
+                break;
+            if (ready > 0 && (display_poll.revents & POLLIN) &&
+                wl_display_dispatch(app.display) < 0)
+                break;
+            if (welcome_clock_refresh(&app)) welcome_present(&app);
+            continue;
+        }
         if (wl_display_dispatch(app.display) < 0) break;
         if (app.clipboard_external_pending) {
             app.clipboard_external_pending = 0;

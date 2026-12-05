@@ -11,6 +11,7 @@ enum {
     OS_APP_ENTRY_CLIPBOARD_EXAMPLE = 4,
     OS_APP_ENTRY_TEXT_VIEWER = 5,
     OS_APP_ENTRY_FILE_MANAGER = 6,
+    OS_APP_ENTRY_CLOCK = 7,
 };
 
 /* System services share the immutable launch catalog, but are kept out of the
@@ -79,7 +80,7 @@ typedef struct {
 
 #include "os_app_catalog_generated.h"
 
-#define OS_APP_CATALOG_GENERATION_V1 9ULL
+#define OS_APP_CATALOG_GENERATION_V1 10ULL
 
 /* Keep the launch registry and the compositor's user-visible catalog derived
  * from the same boot-verified entries. The generated package entries come
@@ -110,7 +111,11 @@ typedef struct {
           "File Manager", "user:os-wayland-welcome", NULL, \
           "/system/apps/file-manager", "os-file-manager", \
           OS_APP_RUNTIME_LINUX_ELF, OS_APP_CAPABILITY_FILE_BROWSE, \
-          NULL, 0U, NULL, 0U, NULL, 0U)
+          NULL, 0U, NULL, 0U, NULL, 0U) \
+    ENTRY(OS_APP_ENTRY_CLOCK, "org.os.system.clock", "Clock", \
+          "user:os-wayland-welcome", NULL, "/system/apps/clock", \
+          "os-clock", OS_APP_RUNTIME_LINUX_ELF, 0, NULL, 0U, NULL, 0U, \
+          NULL, 0U)
 
 static const os_app_action_v1_t os_text_viewer_actions[] = {
     {"open", "Open"},

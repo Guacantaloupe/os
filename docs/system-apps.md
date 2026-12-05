@@ -16,7 +16,7 @@ has its own complete user-facing workflow.
 | Login and Lock Screen | Missing. | User/account model, authentication, session startup, and secure lock flow. |
 | Screenshot Tool | Partial: PrintScreen captures the composed desktop to `/ext/system/last-screenshot.bmp`. | User-facing capture window, region selection, preview, and save workflow. |
 | Archive Manager | Missing as a desktop app. Host `.osapp.zip` tooling is packaging infrastructure, not an in-OS archive manager. | Browse and extract common archive formats with safe path handling. |
-| Clock | RTC/timekeeping components exist; no clock app. | Desktop clock, timezone handling, and user controls. |
+| Clock | Catalogued Wayland app displays the kernel realtime clock in UTC and refreshes once per second. | Timezone selection, 12/24-hour preference, alarms, and runtime acceptance. |
 | Recorder | Missing. | Audio capture/playback services, permissions, and recorder UI. |
 | Camera | Missing. | Camera device stack, capture service, permissions, and UI. |
 | Image Viewer | Missing. Text Viewer is a separate text-only handler. | Image decoding, zoom/navigation, and generic open-handler routing. |
@@ -33,3 +33,6 @@ The scheduler's thread table grows from 64 entries on demand up to 1024 total
 threads. User threads remain capped at 1016 to reserve capacity for kernel
 threads, subject to memory and guarded-stack allocation. This is a bounded
 kernel resource limit, not a promise that a machine can run that many threads.
+
+The complete Settings category requirements and their implementation status
+are tracked in [system-settings.md](system-settings.md).
