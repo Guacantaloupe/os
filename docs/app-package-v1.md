@@ -5,9 +5,12 @@ packages. It is a design contract. The host packer, structural verifier, fixed
 recipe builder, and multi-ISA `build-all` command are implemented; the Hello
 sample package has been built for x86-64 and AArch64. Host-side Ed25519
 signing and signature verification with an explicitly supplied trusted-key
-set are implemented. The in-OS archive installer, compiler sandbox,
+set are implemented. The in-OS `.osapp.zip` installer, compiler sandbox,
 OS-managed publisher/revocation trust store, capability broker, and runtime
-signature verifier are not implemented yet. The machine-readable manifest schema is
+signature verifier are not implemented yet. A separate Settings-only
+developer sideload accepts a precompiled current-ISA OS-native ELF after local
+confirmation. It does not authenticate the publisher, compile source, install
+`.osapp.zip`, or provide signing/verification services. The machine-readable manifest schema is
 [`config/os-app-package-v1.schema.json`](../config/os-app-package-v1.schema.json).
 
 ## Goals and boundary
@@ -43,8 +46,8 @@ grant filesystem access or general IPC authority. The current OS runtime has
 one built-in `open`/`text/plain` path for `/ext/README.TXT`: the Desktop Session
 service resolves the declared handler, and App Manager gives it a one-page,
 read-only MemoryObject capability. A general file picker, arbitrary file
-forwarding, default-handler selection, and runtime package installation are
-not implemented.
+forwarding, default-handler selection, and runtime `.osapp.zip` installation
+are not implemented; the separate developer ELF sideload is described below.
 
 ## Archive layout
 
@@ -133,7 +136,7 @@ ISAs, booted as an ELF module, and launched through the native thread ABI. The
 The image build scripts package its source as a `.osapp.zip` and use the host
 tool's fixed `build` command to generate the target boot ELF. The running
 system still boots the ELF directly; the package is not installed by the OS.
-The OS has no runtime installer/compiler service. This remains an experimental
+The OS has no runtime `.osapp.zip` installer/compiler service. This remains an experimental
 ABI, not a stable runtime. The package cannot
 supply compiler flags, linker scripts, plugins, environment variables, shell
 commands, or post-install hooks. Include directories must be explicit and stay
@@ -191,8 +194,9 @@ against the current catalog; unknown apps, undeclared rights, and malformed
 records fail closed. `/ext` is RAM-backed, so grants reset on a full OS reboot.
 Other capabilities remain descriptive and are not yet wired to runtime grants.
 The current fixed boot catalog contains no Linux app requesting these rights,
-so the grant path has no bundled app exercising it; general package
-installation is still unavailable.
+so the grant path has no bundled app exercising it; `.osapp.zip` runtime
+installation is still unavailable. The distinct local developer ELF sideload
+described below cannot request capabilities.
 
 When generating the immutable boot catalog, the build also checks the
 target-specific Desktop Session snapshot budget: at most 64 application
@@ -294,6 +298,25 @@ developer input; they do not install applications, run the output, isolate
 LLVM, or grant capabilities. A signed package is built only after its
 signature verifies against a caller-supplied trusted key.
 
+`scripts/osapp_package.py sideload-elf APP.elf --id org.example.app
+--display-name "Example App" --isa x86_64 --output APP.osbin` wraps an already
+compiled ELF in the local Settings capsule. It checks the ELF64 machine type
+and preview ABI startup marker, but it does not compile, sign, authenticate a
+publisher, or install the image. A developer must copy the resulting file to
+`/data/system/sideload.osbin` on a provisioned `/data` volume; Settings reads
+only that fixed staging path and requires a review click/Enter followed by a
+separate confirmation. The kernel recomputes the ELF SHA-256, validates the
+ELF loader for the running ISA, atomically renames the staged directory into
+`/data/system/apps/<id>/`, persists a receipt, and dynamically registers it.
+The receipt checksum detects accidental corruption; it is unkeyed and is not
+publisher authentication or protection against offline edits to the data
+volume. The capsule is limited to 16 MiB total, including its fixed header.
+Settings can enumerate, launch, and uninstall these entries, but they
+are not in the Desktop Session catalog or launcher. This is a developer
+sideload, not a general app store. It does not enable `.osapp.zip` installs,
+source compilation at runtime, signing issuance, trusted publisher installs,
+or multiple ISA execution in one system.
+
 An authoring `app.json` uses the fields shown by the schema except `files`.
 The required `build.sources` list names C17 `.c` source members below `src/`;
 `build.targetISAs`
@@ -302,14 +325,15 @@ request list in both the source manifest and emitted package. A minimal source
 project is in [`examples/osapp-hello`](../examples/osapp-hello); it describes
 an ABI-preview C entry point. Boot-time ELF launch and host-side `.osapp.zip`
 compilation are connected. Projects placed directly under `applications/` are
-included in the immutable boot catalog when their target ISA matches. In-OS
-installation, isolated compilation, dynamic registration, publisher trust,
+included in the immutable boot catalog when their target ISA matches. The
+separate local ELF sideload has dynamic registration and launch without
+app-specific capability grants; `.osapp.zip` installation/compiler integration, publisher trust,
 capability approval for installed apps, and package updates are not
 implemented.
 
 ## Explicit non-goals for v1
 
-V1 does not define a stable OS-native ABI, an in-OS installer UI, a permission
+V1 does not define a stable OS-native ABI, an `.osapp.zip` installer UI, a permission
 prompt flow, a shared-library ABI, package update/rollback, dependency
 resolution, a publisher trust store, revocation, or a reproducible-build
 attestation service. The format and schema are ready for implementation work;

@@ -266,6 +266,18 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & node 'scripts/make-driver-manifest.js' '--arch' 'aarch64' `
     'config/driver-pl031-aarch64.json' 'build/aarch64/driver-pl031.manifest'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @userFlags '-mgeneral-regs-only' `
+    '-o' 'build/aarch64/nvme_block_aarch64.o' `
+    'kernel/user/nvme_block_aarch64.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $linker '-T' 'kernel/user/user_aarch64.ld' `
+    '-o' 'build/aarch64/nvme_block_aarch64.elf' `
+    'build/aarch64/nvme_block_aarch64.o'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& node 'scripts/make-driver-manifest.js' '--arch' 'aarch64' `
+    'config/driver-nvme-block-aarch64.json' `
+    'build/aarch64/driver-nvme-block-aarch64.manifest'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & node 'scripts/make-driver-manifest.js' '--arch' 'aarch64' `
     'config/driver-cherryusb-host-aarch64.json' `
     'build/aarch64/driver-cherryusb-host.manifest'
@@ -443,6 +455,10 @@ Copy-Item 'build/aarch64/pl031_driver.elf' `
     'esp_aarch64/pl031-driver-aarch64.bin' -Force
 Copy-Item 'build/aarch64/driver-pl031.manifest' `
     'esp_aarch64/driver-pl031.manifest' -Force
+Copy-Item 'build/aarch64/nvme_block_aarch64.elf' `
+    'esp_aarch64/nvme-block-aarch64.elf' -Force
+Copy-Item 'build/aarch64/driver-nvme-block-aarch64.manifest' `
+    'esp_aarch64/driver-nvme-block-aarch64.manifest' -Force
 Copy-Item 'build/cherryusb-ring3-aarch64/driver-cherryusb-host.elf' `
     'esp_aarch64/driver-cherryusb-host-aarch64.elf' -Force
 Copy-Item 'build/aarch64/driver-cherryusb-host.manifest' `

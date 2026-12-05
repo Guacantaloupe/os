@@ -2,12 +2,15 @@
 
 ## Current display path
 
-The desktop compositor builds its scene in CPU memory and submits each packed
-frame through `OS_LINUX_SYS_DISPLAY_PRESENT`. The kernel currently copies the
-rows into the linear framebuffer that Limine receives from UEFI. Mesa uses the
-`softpipe` software renderer. Firmware may have initialized a virtual or
-physical display device, but the OS does not yet initialize a vendor GPU or
-accelerate rendering itself.
+The desktop compositor renders its scene in CPU memory. The default path sends
+each packed frame through `OS_LINUX_SYS_DISPLAY_PRESENT`, and the kernel copies
+the rows into Limine's linear firmware framebuffer. Mesa uses the `softpipe`
+software renderer.
+
+An opt-in x86-64 Wayland path can submit compositor frames to a Ring 3
+VirtIO-GPU 2D service. The compositor still renders on the CPU; the driver
+uploads and presents those frames. This is 2D presentation support, not 3D
+hardware acceleration. The guest path has not yet had QEMU runtime acceptance.
 
 To try an x86-64 QEMU session with VirtIO-VGA as the only display device, run:
 
@@ -16,41 +19,37 @@ scripts/run-wayland-qemu.ps1 -VirtioVgaFramebuffer -ShowDisplay
 ```
 
 `-VirtioVgaFramebuffer` disables QEMU's default VGA adapter and adds VirtIO-VGA
-as the only VGA display behind a dedicated PCIe root port. The intended path is
-for UEFI GOP to provide the framebuffer Limine passes to the OS. This profile
-has not yet had a guest boot/runtime acceptance. `-ShowDisplay` opens QEMU's
-GTK window; without it the profile stays headless for serial-driven acceptance.
+as the only VGA display behind a dedicated PCIe root port. UEFI GOP supplies
+the framebuffer Limine passes to the OS. This firmware framebuffer profile has
+not yet had guest boot/runtime acceptance. `-ShowDisplay` opens QEMU's GTK
+window; without it the profile stays headless for serial-driven acceptance.
 
-For PCI/device development without changing the firmware framebuffer device,
-`-VirtioGpu` adds a separate `virtio-gpu-pci` device behind the same dedicated
-root port. The current guest does not bind a VirtIO-GPU driver to it, so this
-option is only device exposure for future driver work.
+For the separate VirtIO-GPU path, run:
+
+```powershell
+scripts/run-wayland-qemu.ps1 -VirtioGpu -ShowDisplay
+```
+
+This stages the optional driver and manifest, enables the Wayland compositor
+endpoint handoff, and adds `virtio-gpu-pci`. It has compile/build evidence but
+has not yet been run for guest acceptance.
 
 ## Not implemented yet
 
-- A compositor-to-GPU handoff. The x86-64 Ring 3 VirtIO-GPU 2D service now has
-  source and a compiled opt-in artifact for modern PCI transport, a control
-  virtqueue, 2D resource setup, and frame transfer/flush. It is not included
-  in the boot catalog, has not been run in a guest, and has no compositor
-  endpoint wired to it. The normal display-present syscall still writes to
-  the firmware framebuffer.
-- Native Intel, AMD, or NVIDIA device drivers. The current boot path only
-  discovers reachable display-class PCI devices and logs their IDs; it does
-  not bind, initialize, or accelerate them.
-- Mesa hardware userspace integration. The opt-in x86-64 profile builds
-  static Nouveau and RadeonSI driver/winsys objects plus softpipe. Intel Iris
-  is gated off until native `mesa_clc` and `vtn_bindgen2` tools are available.
-  None of these archives are linked into a runtime library or packaged, and
-  they cannot talk to a GPU until the OS provides a DRM/KMS-style device ABI
-  and matching kernel backends.
+- Native Intel, AMD, or NVIDIA GPU drivers. The development host reports an
+  NVIDIA RTX 4060 Laptop GPU (`10DE:28A0`) and Intel UHD Graphics (`8086:A7A8`),
+  but the boot path only discovers/logs PCI display devices; it does not bind
+  or initialize those GPUs.
+- Mesa hardware userspace integration. The opt-in x86-64 profile builds static
+  Nouveau and RadeonSI driver/winsys objects plus softpipe. Intel Iris is gated
+  off until native `mesa_clc` and `vtn_bindgen2` tools are available. These
+  archives are not linked into a runtime library or packaged, and cannot talk
+  to hardware without a matching device ABI and kernel backend.
 - DRM/KMS mode setting, hardware cursor, GPU memory management, 3D command
-  submission, Mesa virgl, or native Intel/AMD/NVIDIA kernel drivers.
-- AArch64 VirtIO-GPU DMA: per-device SMMU isolation is not enabled there.
+  submission, Mesa virgl, and hardware-accelerated rendering.
+- AArch64 VirtIO-GPU DMA; per-device SMMU isolation is not enabled there.
 
-The VirtIO-VGA option is therefore a firmware-framebuffer output path, not a
-VirtIO-GPU driver or hardware-acceleration claim. A Ring 3 driver remains the
-intended device-driver boundary; it needs an explicit safe frame-presentation
-service before it can replace the compositor's direct framebuffer mapping.
-
-The vendor repositories supplied as references, and their role in a future
-native driver effort, are listed in [GPU upstream references](gpu-upstream.md).
+The VirtIO-VGA option remains a firmware-framebuffer path. The separate
+VirtIO-GPU option exercises a 2D driver path when enabled, but neither is native
+Intel/NVIDIA support or 3D acceleration. Vendor source references are listed
+in [GPU upstream references](gpu-upstream.md).

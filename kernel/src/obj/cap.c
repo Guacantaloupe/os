@@ -37,6 +37,8 @@ typedef struct {
  * serializes this scratch storage with every revoke/drop operation. */
 #define CAP_REVOKE_STACK_CAPACITY (THREAD_TABLE_LIMIT * CAP_TABLE_SIZE)
 static cap_revoke_frame_t cap_revoke_stack[CAP_REVOKE_STACK_CAPACITY];
+static uint32_t cap_revoke_stack_depth;
+static uint8_t cap_revoke_active;
 
 static int cap_install_locked(struct thread *t, obj_type_t type, void *obj,
                               uint8_t rights) {
@@ -82,10 +84,19 @@ static void cap_clear_locked(cap_t *c) {
 }
 
 static void cap_revoke_tree_locked(cap_t *root, uint8_t rights) {
-    uint32_t depth = 0;
-    cap_revoke_stack[depth++] = (cap_revoke_frame_t){ root, rights };
-    while (depth) {
-        cap_revoke_frame_t frame = cap_revoke_stack[--depth];
+    if (!root) return;
+    if (cap_revoke_stack_depth >= CAP_REVOKE_STACK_CAPACITY)
+        kpanic("capability revoke traversal exceeds table bound");
+    cap_revoke_stack[cap_revoke_stack_depth++] =
+        (cap_revoke_frame_t){ root, rights };
+    /* Endpoint revoke hooks can revoke a request cap while this traversal is
+     * active. Queue that root for the outer loop instead of reusing the shared
+     * scratch stack recursively. */
+    if (cap_revoke_active) return;
+    cap_revoke_active = 1U;
+    while (cap_revoke_stack_depth) {
+        cap_revoke_frame_t frame =
+            cap_revoke_stack[--cap_revoke_stack_depth];
         cap_t *c = frame.cap;
         uint8_t removed = c->rights & frame.rights;
         /* DMA and system-input authority depend on writable Device control.
@@ -96,9 +107,9 @@ static void cap_revoke_tree_locked(cap_t *root, uint8_t rights) {
 
         for (cap_t *child = c->first_child; child;
              child = child->next_sibling) {
-            if (depth >= CAP_REVOKE_STACK_CAPACITY)
+            if (cap_revoke_stack_depth >= CAP_REVOKE_STACK_CAPACITY)
                 kpanic("capability revoke traversal exceeds table bound");
-            cap_revoke_stack[depth++] =
+            cap_revoke_stack[cap_revoke_stack_depth++] =
                 (cap_revoke_frame_t){ child, removed };
         }
 
@@ -121,6 +132,7 @@ static void cap_revoke_tree_locked(cap_t *root, uint8_t rights) {
             cap_clear_locked(c);
         }
     }
+    cap_revoke_active = 0U;
 }
 
 int cap_install(struct thread *t, obj_type_t type, void *obj, uint8_t rights) {
@@ -219,6 +231,40 @@ int cap_revoke(struct thread *t, int handle, uint8_t rights) {
     cap_revoke_tree_locked(c, rights);
     spin_unlock_irqrestore(&cap_lock, flags);
     return 0;
+}
+
+static int cap_revoke_derived_locked_impl(struct thread *source,
+                                          int source_handle,
+                                          struct thread *target,
+                                          int target_handle,
+                                          uint8_t rights) {
+    if (!source || !target || source_handle < 0 || target_handle < 0 ||
+        (uint32_t)source_handle >= CAP_TABLE_SIZE ||
+        (uint32_t)target_handle >= CAP_TABLE_SIZE || !rights ||
+        (rights & (uint8_t)~CAP_RIGHTS_ALL))
+        return -1;
+    cap_t *parent = &source->caps[source_handle];
+    cap_t *child = &target->caps[target_handle];
+    int matches = child->type != OBJ_NONE && child->parent == parent;
+    if (matches) cap_revoke_tree_locked(child, rights);
+    return matches ? 0 : -1;
+}
+
+int cap_revoke_derived(struct thread *source, int source_handle,
+                       struct thread *target, int target_handle,
+                       uint8_t rights) {
+    uint64_t flags = spin_lock_irqsave(&cap_lock);
+    int result = cap_revoke_derived_locked_impl(
+        source, source_handle, target, target_handle, rights);
+    spin_unlock_irqrestore(&cap_lock, flags);
+    return result;
+}
+
+int cap_revoke_derived_locked(struct thread *source, int source_handle,
+                              struct thread *target, int target_handle,
+                              uint8_t rights) {
+    return cap_revoke_derived_locked_impl(source, source_handle, target,
+                                          target_handle, rights);
 }
 
 void cap_drop_all(struct thread *t) {

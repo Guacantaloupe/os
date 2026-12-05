@@ -10,6 +10,7 @@ struct os_driver_manager_entry_info;
 #define DRIVER_MANIFEST_UART 1ULL
 #define DRIVER_MANIFEST_AHCI_BLOCK 2ULL
 #define DRIVER_MANIFEST_NVME_TEST 3ULL
+#define DRIVER_MANIFEST_VIRTIO_GPU 12ULL
 
 /* Install the restricted manager capability and register validated manifests. */
 int driver_manager_install(struct thread *supervisor,
@@ -27,6 +28,11 @@ void driver_manager_start_external_manifests(void);
 
 /* Launch a registered driver manifest at boot. */
 int driver_manager_start_manifest(uint64_t manifest_id);
+/* Install a declared private endpoint into a trusted user service after its
+ * manifest has started. Rights may only be reduced from the manifest grant. */
+int driver_manager_install_manifest_endpoint(
+    struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
+    uint8_t rights);
 /* Start a stopped or not-yet-running manifest through the manager capability.
  * A stopped driver must be fully quiesced before its endpoint is reopened. */
 int driver_manager_start_authorized(struct thread *caller, int manager_handle,

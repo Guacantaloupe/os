@@ -13,12 +13,14 @@
 #define OS_LINUX_SYS_ENDPOINT_CALL      0x7fff0014UL
 #define OS_LINUX_SYS_ENDPOINT_REPLY     0x7fff0015UL
 #define OS_LINUX_SYS_ENDPOINT_CALL_WRITE 0x7fff0016UL
+#define OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT 0x7fff0017UL
 #define OS_LINUX_SYS_MEMOBJ_CREATE      0x7fff0020UL
 #define OS_LINUX_SYS_MEMOBJ_MAP         0x7fff0021UL
 #define OS_LINUX_SYS_MEMOBJ_UNMAP       0x7fff0022UL
 #define OS_LINUX_SYS_CAP_REVOKE         0x7fff0023UL
 #define OS_LINUX_SYS_MEMOBJ_GET_PAGES   0x7fff0024UL
 #define OS_LINUX_MEMOBJ_MAP_BASE        0x0000700000000000ULL
+#define OS_LINUX_ENDPOINT_CALL_TIMEOUT_MAX_TICKS 6000ULL
 
 enum {
     OS_LINUX_CAP_READ = 1,
@@ -32,8 +34,9 @@ enum {
 
 /* ENDPOINT_CREATE() -> endpoint capability handle.
  * SEND/RECV/TRY_RECV/CALL/REPLY(endpoint_handle, ipc_msg_t *).
- * SEND and CALL_WRITE need CAP_WRITE; RECV/TRY_RECV need CAP_READ; CALL needs both because
- * the caller receives a reply; REPLY needs CAP_WRITE.
+ * SEND and CALL_WRITE need CAP_WRITE; RECV/TRY_RECV need CAP_READ; CALL and
+ * CALL_TIMEOUT need both because the caller receives a reply. CALL_TIMEOUT
+ * takes a finite tick deadline as its third argument.
  * MEMOBJ_CREATE(broker_handle, pages) -> MemoryObject capability handle.
  * MEMOBJ_MAP/UNMAP(memobj_handle, OS_LINUX_MEMOBJ_MAP_BASE[, map_flags]).
  * MEMOBJ_GET_PAGES(memobj_handle) returns the authorized object's page count.

@@ -56,6 +56,15 @@ void *cap_resolve_rights(struct thread *t, int handle, obj_type_t expect,
 /* Caller holds the scheduler lock. Drop authority from this handle and
  * propagate the same rights revocation to every derived capability. */
 int cap_revoke(struct thread *t, int handle, uint8_t rights);
+/* Revoke a non-moved IPC descendant only when it still derives from the
+ * supplied source capability. Caller holds the scheduler lock. */
+int cap_revoke_derived(struct thread *source, int source_handle,
+                       struct thread *target, int target_handle,
+                       uint8_t rights);
+/* Variant for endpoint revocation hooks that already hold both locks. */
+int cap_revoke_derived_locked(struct thread *source, int source_handle,
+                              struct thread *target, int target_handle,
+                              uint8_t rights);
 /* Caller holds the scheduler lock. Revoke all handles owned by a thread
  * before its storage is reclaimed. */
 void cap_drop_all(struct thread *t);

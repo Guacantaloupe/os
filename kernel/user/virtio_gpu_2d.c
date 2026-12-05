@@ -14,6 +14,7 @@
  */
 
 #include "../include/abi/syscall.h"
+#include "../include/abi/virtio_gpu_2d.h"
 #include "driver_dma_pool.h"
 #include "driver_mmio.h"
 #include "driver_pci.h"
@@ -67,9 +68,6 @@ typedef unsigned long u64;
 #define GPU_RESP_OK_DISPLAY_INFO 0x1101U
 
 #define GPU_FORMAT_B8G8R8X8_UNORM 2U
-
-#define GPU_PRESENT_REQUEST_LABEL 0x4453504C41590001ULL
-#define GPU_PRESENT_REPLY_LABEL 0x4453504C41590002ULL
 
 enum {
     VQ_DESC_NEXT = 1U,
@@ -690,12 +688,14 @@ static int virtio_transfer_and_flush(void) {
 }
 
 static int gpu_present_request(ipc_msg_t *request) {
-    if (!request || request->label != GPU_PRESENT_REQUEST_LABEL ||
+    if (!request || request->label !=
+                        OS_VIRTIO_GPU_PRESENT_REQUEST_LABEL ||
         request->sender_group_id == 0 || request->cap_flags != IPC_CAP_PRESENT ||
         request->cap_handle < 0 ||
         request->cap_rights != CAP_READ || request->reserved ||
         request->data[0] != gpu.width || request->data[1] != gpu.height ||
         request->data[0] > UINT32_MAX / 4U ||
+        gpu.pitch < request->data[0] * 4U ||
         request->data[2] < request->data[0] * 4U ||
         request->data[2] > UINT32_MAX ||
         request->data[1] > UINT64_MAX / request->data[2])
@@ -710,11 +710,14 @@ static int gpu_present_request(ipc_msg_t *request) {
         return -1;
     const u8 *source = (const u8 *)(uintptr_t)GPU_FRAME_SOURCE_VIRT;
     u8 *destination = (u8 *)gpu.frame_region.cpu_address;
+    u32 row_bytes = gpu.width * 4U;
     for (u32 y = 0; y < gpu.height; ++y) {
         const u8 *source_row = source + (u64)y * request->data[2];
         u8 *destination_row = destination + (u64)y * gpu.pitch;
-        for (u32 x = 0; x < gpu.pitch; ++x)
+        for (u32 x = 0; x < row_bytes; ++x)
             destination_row[x] = source_row[x];
+        for (u32 x = row_bytes; x < gpu.pitch; ++x)
+            destination_row[x] = 0U;
     }
     int unmap_rc = (int)syscall2(SYS_MEMOBJ_UNMAP,
                                  (u64)(u32)request->cap_handle,
@@ -821,16 +824,13 @@ static void gpu_shutdown(void) {
     if (gpu.mmio.mapped) (void)driver_mmio_mapping_destroy(&gpu.mmio);
 }
 
-static _Noreturn void gpu_fail(const char *message, u64 value) {
-    syscall2(SYS_DEBUG_U64, (u64)message, value);
-    gpu_shutdown();
-    syscall1(SYS_THREAD_EXIT, 1U);
-    for (;;) __asm__ volatile("pause");
-}
-
 void _start(void) {
-    if (virtio_gpu_start() != 0)
-        gpu_fail("virtio-gpu: initialization rejected", 0U);
+    int gpu_ready = virtio_gpu_start() == 0;
+    if (!gpu_ready) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: initialization rejected",
+                 0U);
+        gpu_shutdown();
+    }
 
     for (;;) {
         ipc_msg_t request = {0};
@@ -840,15 +840,24 @@ void _start(void) {
             syscall1(SYS_YIELD, 0U);
             continue;
         }
-        int status = gpu_present_request(&request);
+        u64 request_label = request.label;
+        int query = request_label == OS_VIRTIO_GPU_QUERY_REQUEST_LABEL &&
+            request.cap_handle == -1 && request.cap_flags == 0U &&
+            request.cap_rights == 0U && request.reserved == 0U &&
+            request.data[0] == 0U && request.data[1] == 0U &&
+            request.data[2] == 0U;
+        int status = query ? (gpu_ready ? 0 : -1) :
+            (gpu_ready ? gpu_present_request(&request) : -1);
         if (request.cap_handle >= 0)
             (void)syscall2(SYS_CAP_REVOKE,
                            (u64)(u32)request.cap_handle,
                            GPU_CAP_REVOKE_MASK);
-        request.label = GPU_PRESENT_REPLY_LABEL;
+        request.label = request_label == OS_VIRTIO_GPU_QUERY_REQUEST_LABEL
+            ? OS_VIRTIO_GPU_QUERY_REPLY_LABEL
+            : OS_VIRTIO_GPU_PRESENT_REPLY_LABEL;
         request.data[0] = status == 0 ? 0U : 1U;
-        request.data[1] = gpu.width;
-        request.data[2] = gpu.height;
+        request.data[1] = gpu_ready ? gpu.width : 0U;
+        request.data[2] = gpu_ready ? gpu.height : 0U;
         request.cap_handle = -1;
         request.cap_rights = 0;
         request.cap_flags = 0;

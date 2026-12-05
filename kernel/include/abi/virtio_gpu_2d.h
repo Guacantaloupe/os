@@ -1,0 +1,12 @@
+#ifndef OS_ABI_VIRTIO_GPU_2D_H
+#define OS_ABI_VIRTIO_GPU_2D_H
+
+/* Private endpoint protocol between the x86-64 VirtIO-GPU 2D driver and the
+ * trusted compositor. Present requests carry a read-only MemoryObject cap. */
+#define OS_VIRTIO_GPU_QUERY_REQUEST_LABEL 0x4453504C41590010ULL
+#define OS_VIRTIO_GPU_QUERY_REPLY_LABEL   0x4453504C41590011ULL
+#define OS_VIRTIO_GPU_PRESENT_REQUEST_LABEL 0x4453504C41590001ULL
+#define OS_VIRTIO_GPU_PRESENT_REPLY_LABEL   0x4453504C41590002ULL
+#define OS_VIRTIO_GPU_CALL_TIMEOUT_TICKS 1200ULL
+
+#endif

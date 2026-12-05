@@ -21,6 +21,7 @@
 #include "syscall/syscall.h"
 #include "iommu/smmuv3.h"
 #include "storage/bootdisk.h"
+#include "storage/block.h"
 #include "storage/fatfs_mount.h"
 #include "storage/lwext4_vfs.h"
 #include "storage/module_vfs.h"
@@ -170,6 +171,72 @@ static int verify_aarch64_lwext4_vfs_write(void) {
     }
     if (vfs_unlink(path) != 0) ok = 0;
     return ok ? 0 : -1;
+}
+
+static int prepare_aarch64_data_system_directory(void) {
+    vfs_node_info_t info;
+    if (vfs_stat("/data/system", &info) != 0 &&
+        vfs_mkdir("/data/system") != 0)
+        return -1;
+    if (vfs_stat("/data/system", &info) != 0 ||
+        !(info.flags & VFS_NODE_DIRECTORY))
+        return -1;
+    return 0;
+}
+
+#define AARCH64_NVME_BLOCK_MANIFEST_ID 5ULL
+
+static void mount_aarch64_persistent_data(void) {
+    uint64_t deadline = apic_ticks() + 1000U;
+    const block_device_t *device = 0;
+    while (!(device = block_device_get(2U)) && apic_ticks() < deadline)
+        sched_yield();
+    if (!device) {
+        kprintf("storage: AArch64 NVMe block service unavailable; skipping /data\n");
+        return;
+    }
+    if (device->sector_size != 512U || !device->sector_count ||
+        !device->read || !device->write || !device->flush) {
+        kprintf("storage: AArch64 block geometry/write/flush unsupported; refusing writable /data\n");
+        return;
+    }
+    if (block_device_flush(2U) != 0) {
+        kprintf("storage: AArch64 NVMe flush probe failed; refusing writable /data\n");
+        return;
+    }
+
+    static const uint8_t os_data_type_guid[16] = {
+        0x20, 0xC0, 0xD5, 0xA9, 0x7C, 0x31, 0x7A, 0x4D,
+        0x90, 0x00, 0x4F, 0x53, 0x44, 0x41, 0x54, 0x41,
+    };
+    uint32_t partition_ids[6];
+    uint32_t data_partition_id = 0;
+    int partition_count = block_device_discover_gpt(
+        2U, 4U, 6U, 0, os_data_type_guid, &data_partition_id,
+        partition_ids);
+    if (partition_count <= 0) {
+        kprintf(partition_count == 0
+                    ? "storage: no supported GPT data partition; skipping /data\n"
+                    : "storage: malformed/unsupported NVMe GPT; refusing writable /data\n");
+        return;
+    }
+    if (!data_partition_id) {
+        kprintf("storage: no unique recognized GPT data partition; refusing writable /data\n");
+        return;
+    }
+    const block_device_t *partition = block_device_get(data_partition_id);
+    if (!partition || partition->sector_size != 512U ||
+        !partition->sector_count || !partition->read ||
+        !partition->write || !partition->flush ||
+        lwext4_vfs_mount(data_partition_id, 0, partition->sector_count,
+                         "/data", false) != 0) {
+        kprintf("storage: recognized GPT data partition could not mount ext4 at /data\n");
+        return;
+    }
+    if (prepare_aarch64_data_system_directory() == 0)
+        kprintf("storage: unique OS data partition mounted writable at /data\n");
+    else
+        kprintf("storage: /data mounted; /data/system unavailable, using volatile settings fallback\n");
 }
 
 #define USER_IMAGE_MAX_SIZE (16ULL * 1024 * 1024)
@@ -1286,8 +1353,6 @@ void kmain(void) {
         kprintf("storage: AArch64 immutable mlibc runtime mounted at /lib\n");
     if (null_vfs_mount() != 0)
         kpanic("AArch64 failed to mount /dev/null compatibility device");
-    vfs_seal_mounts();
-    kprintf("storage: AArch64 VFS mount table sealed before user services\n");
     smp_start_aps();
     int storage_check = storage_smp_selftest();
     if (storage_check == 0)
@@ -1341,6 +1406,14 @@ void kmain(void) {
         kpanic("AArch64: unexpected driver-manager handle %d", manager_handle);
     if (thread_start(driver_supervisor) != 0)
         kpanic("AArch64: user driver supervisor start failed");
+    interrupts_enable();
+    if (driver_manager_start_manifest_aarch64(
+            driver_supervisor, manager_handle,
+            AARCH64_NVME_BLOCK_MANIFEST_ID) != 0)
+        kprintf("storage: AArch64 NVMe manifest unavailable; skipping /data\n");
+    mount_aarch64_persistent_data();
+    vfs_seal_mounts();
+    kprintf("storage: AArch64 VFS mount table sealed after boot storage discovery\n");
     thread_t *spin = thread_create("spinner", spinner, 0);
     if (!spin || thread_start(spin) != 0) kpanic("spinner allocation failed");
 
@@ -1830,7 +1903,6 @@ void kmain(void) {
         }
     }
     driver_manager_start_aarch64();
-    interrupts_enable();
     if (g_acpi_rsdp_physical) {
         uint32_t acpi_status = acpica_init_aarch64();
         if (acpi_status != 0)

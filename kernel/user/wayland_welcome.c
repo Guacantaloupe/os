@@ -41,6 +41,8 @@
 #define TERMINAL_LINE_LIMIT 12U
 #define TERMINAL_VISIBLE_LINES 8U
 #define TERMINAL_LINE_LENGTH 64U
+#define SETTINGS_INSTALLED_APP_LIMIT 32U
+#define SETTINGS_SIDELOAD_PATH "/data/system/sideload.osbin"
 
 typedef struct {
     uint64_t inode;
@@ -93,6 +95,7 @@ enum {
     SETTINGS_PAGE_WALLPAPER = 5,
     SETTINGS_PAGE_DOCK = 6,
     SETTINGS_PAGE_DATE_TIME = 7,
+    SETTINGS_PAGE_SIDELOAD = 8,
     SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
     SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
 };
@@ -143,7 +146,7 @@ static const welcome_settings_category_t g_settings_categories[] = {
     {"PRINTER SCANNER", "Review app print permission; device setup and scanning are unavailable.", SETTINGS_PAGE_APPS},
     {"EXTERNAL DEVICES", "View connected devices and safe-removal controls.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"DRIVERS", "View and start or stop drivers; matching and device details are unavailable.", SETTINGS_PAGE_DRIVERS},
-    {"APP INSTALL REMOVE", "Install, verify, update and remove applications.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"APP INSTALL REMOVE", "Developer sideload from the fixed /data/system/sideload.osbin path. Publisher authenticity is not verified.", SETTINGS_PAGE_SIDELOAD},
     {"DEFAULT APPS", "Choose authorized applications for common data types.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"FILE ASSOCIATIONS", "Choose handlers for file types and open actions.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"STARTUP APPS", "Review and manage applications launched at sign-in.", SETTINGS_PAGE_UNIMPLEMENTED},
@@ -292,6 +295,21 @@ struct welcome_app {
     int time_format_endpoint_handle;
     int file_data_broker_handle;
     int driver_control_endpoint_handle;
+    int app_manager_endpoint_handle;
+    int app_install_broker_handle;
+    int sideload_ready;
+    int sideload_confirm_pending;
+    int sideload_installed;
+    int installed_remove_pending;
+    uint64_t sideload_entry_id;
+    uint64_t sideload_elf_size;
+    uint8_t sideload_elf_sha256[32];
+    char sideload_application_id[129];
+    char sideload_display_name[129];
+    uint64_t installed_entry_ids[SETTINGS_INSTALLED_APP_LIMIT];
+    char installed_application_ids[SETTINGS_INSTALLED_APP_LIMIT][129];
+    uint32_t installed_app_count;
+    uint32_t installed_selected;
     uint64_t settings_catalog_generation;
     uint32_t settings_app_count;
     uint32_t settings_app_capabilities[OS_BUILTIN_APP_COUNT];
@@ -1458,6 +1476,424 @@ static int welcome_settings_permission_toggle(welcome_app_t *app,
            permission_name);
     fflush(stdout);
     return 0;
+}
+
+static int welcome_settings_app_id_valid(const char *text) {
+    if (!text) return 0;
+    size_t length = strnlen(text, 129U);
+    if (length < 3U || length > 128U) return 0;
+    size_t label_length = 0;
+    uint32_t labels = 0;
+    char previous = '.';
+    for (size_t i = 0; i <= length; ++i) {
+        char ch = i == length ? '.' : text[i];
+        if (ch == '.') {
+            if (!label_length || label_length > 63U || previous == '-')
+                return 0;
+            ++labels;
+            label_length = 0;
+            previous = '.';
+        } else {
+            if (!((ch >= 'a' && ch <= 'z') ||
+                  (ch >= '0' && ch <= '9') || ch == '-') ||
+                (!label_length && ch == '-'))
+                return 0;
+            ++label_length;
+            previous = ch;
+        }
+    }
+    return labels >= 2U;
+}
+
+static int welcome_settings_display_name_valid(const char *text) {
+    if (!text) return 0;
+    size_t length = strnlen(text, 129U);
+    if (!length || length > 128U) return 0;
+    for (size_t i = 0; i < length; ++i)
+        if ((unsigned char)text[i] < 0x20U ||
+            (unsigned char)text[i] > 0x7eU)
+            return 0;
+    return 1;
+}
+
+static int welcome_settings_fixed_field_valid(const char *text,
+                                             size_t capacity) {
+    if (!text || !capacity) return 0;
+    const char *terminator = memchr(text, '\0', capacity);
+    if (!terminator) return 0;
+    size_t length = (size_t)(terminator - text);
+    if (!length) return 0;
+    for (size_t i = length + 1U; i < capacity; ++i)
+        if (text[i] != '\0') return 0;
+    return 1;
+}
+
+static uint64_t welcome_settings_installed_entry_id(const char *application_id) {
+    uint64_t hash = 14695981039346656037ULL;
+    for (const unsigned char *cursor =
+             (const unsigned char *)application_id; *cursor; ++cursor) {
+        hash ^= *cursor;
+        hash *= 1099511628211ULL;
+    }
+    hash &= 0x3fffffffffffffffULL;
+    if (!hash) hash = 1U;
+    return OS_APP_MANAGER_INSTALLED_ENTRY_BASE | hash;
+}
+
+static int welcome_settings_app_manager_rpc(welcome_app_t *app,
+                                           ipc_msg_t *request) {
+    if (!app || !request || !app->settings_mode ||
+        app->app_manager_endpoint_handle < 0)
+        return -1;
+    request->label = OS_APP_MANAGER_REQUEST_LABEL;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->app_manager_endpoint_handle,
+                      (uintptr_t)request);
+    if (rc != 0 || request->label != OS_APP_MANAGER_REPLY_LABEL ||
+        request->cap_flags != 0 || request->cap_handle >= 0 ||
+        request->cap_rights != 0 || request->reserved != 0)
+        return -1;
+    return 0;
+}
+
+static int welcome_settings_query_installed(welcome_app_t *app,
+                                            uint64_t entry_id,
+                                            uint64_t *size_out) {
+    if (!app || !entry_id || !size_out) return -1;
+    *size_out = 0;
+    ipc_msg_t request = {0};
+    request.data[0] = OS_APP_MANAGER_OP_QUERY_INSTALLED;
+    request.data[1] = entry_id;
+    request.cap_handle = -1;
+    if (welcome_settings_app_manager_rpc(app, &request) != 0) return -1;
+    if (request.data[0] == OS_APP_MANAGER_STATUS_NOT_FOUND) return 0;
+    if (request.data[0] != OS_APP_MANAGER_STATUS_OK ||
+        request.data[1] != entry_id || !request.data[2])
+        return -1;
+    *size_out = request.data[2];
+    return 1;
+}
+
+static void welcome_settings_installed_refresh(welcome_app_t *app) {
+    if (!app || !app->settings_mode) return;
+    char selected_id[129] = {0};
+    if (app->installed_selected < app->installed_app_count)
+        snprintf(selected_id, sizeof(selected_id), "%s",
+                 app->installed_application_ids[app->installed_selected]);
+    app->installed_app_count = 0;
+    app->installed_selected = 0;
+    DIR *directory = opendir("/data/system/apps");
+    if (!directory) return;
+    struct dirent *item;
+    while ((item = readdir(directory)) != NULL &&
+           app->installed_app_count < SETTINGS_INSTALLED_APP_LIMIT) {
+        if (!welcome_settings_app_id_valid(item->d_name)) continue;
+        char path[320];
+        int length = snprintf(path, sizeof(path), "/data/system/apps/%s",
+                              item->d_name);
+        if (length <= 0 || (size_t)length >= sizeof(path)) continue;
+        struct stat info;
+        if (stat(path, &info) != 0 || !S_ISDIR(info.st_mode)) continue;
+        uint64_t entry_id =
+            welcome_settings_installed_entry_id(item->d_name);
+        uint64_t elf_size = 0;
+        int installed = welcome_settings_query_installed(
+            app, entry_id, &elf_size);
+        if (installed != 1) continue;
+        uint32_t index = app->installed_app_count++;
+        snprintf(app->installed_application_ids[index],
+                 sizeof(app->installed_application_ids[index]), "%s",
+                 item->d_name);
+        app->installed_entry_ids[index] = entry_id;
+        if (selected_id[0] && strcmp(selected_id, item->d_name) == 0)
+            app->installed_selected = index;
+    }
+    closedir(directory);
+}
+
+static void welcome_settings_sideload_refresh(welcome_app_t *app) {
+    if (!app || !app->settings_mode) return;
+    app->sideload_ready = 0;
+    app->sideload_installed = 0;
+    app->sideload_confirm_pending = 0;
+    app->sideload_entry_id = 0;
+    app->sideload_elf_size = 0;
+    memset(app->sideload_elf_sha256, 0,
+           sizeof(app->sideload_elf_sha256));
+    memset(app->sideload_application_id, 0,
+           sizeof(app->sideload_application_id));
+    memset(app->sideload_display_name, 0,
+           sizeof(app->sideload_display_name));
+    int fd = open(SETTINGS_SIDELOAD_PATH, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NO CAPSULE AT /DATA/SYSTEM/SIDELOAD.OSBIN");
+        return;
+    }
+    struct stat info;
+    os_app_manager_sideload_v1_t header;
+    int failed = fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size < (off_t)sizeof(header) ||
+        (uint64_t)info.st_size > sizeof(header) +
+            OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES;
+    ssize_t received = failed ? -1 : read(fd, &header, sizeof(header));
+    if (received != (ssize_t)sizeof(header)) failed = 1;
+    if (close(fd) != 0) failed = 1;
+    if (!failed && (header.magic != OS_APP_MANAGER_SIDELOAD_MAGIC ||
+        header.version != 1U || header.header_size != sizeof(header) ||
+        header.total_size != (uint64_t)info.st_size ||
+        header.elf_size == 0 ||
+        header.elf_size > OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES ||
+        header.total_size != sizeof(header) + header.elf_size ||
+        !welcome_settings_fixed_field_valid(header.application_id,
+                                            sizeof(header.application_id)) ||
+        !welcome_settings_fixed_field_valid(header.display_name,
+                                            sizeof(header.display_name)) ||
+        !welcome_settings_app_id_valid(header.application_id) ||
+        !welcome_settings_display_name_valid(header.display_name)))
+        failed = 1;
+    if (failed) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "SIDELOAD CAPSULE INVALID");
+        return;
+    }
+    snprintf(app->sideload_application_id,
+             sizeof(app->sideload_application_id), "%s",
+             header.application_id);
+    snprintf(app->sideload_display_name,
+             sizeof(app->sideload_display_name), "%s",
+             header.display_name);
+    app->sideload_elf_size = header.elf_size;
+    memcpy(app->sideload_elf_sha256, header.elf_sha256,
+           sizeof(app->sideload_elf_sha256));
+    app->sideload_entry_id = welcome_settings_installed_entry_id(
+        app->sideload_application_id);
+    uint64_t installed_size = 0;
+    int installed = welcome_settings_query_installed(
+        app, app->sideload_entry_id, &installed_size);
+    if (installed < 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "APP MANAGER QUERY FAILED");
+        return;
+    }
+    app->sideload_installed = installed == 1;
+    app->sideload_ready = 1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "PUBLISHER NOT VERIFIED; NO EXTRA APP CAPS");
+}
+
+static int welcome_settings_sideload_call(welcome_app_t *app) {
+    if (!app || !app->sideload_ready ||
+        app->app_manager_endpoint_handle < 0 ||
+        app->app_install_broker_handle < 0)
+        return -1;
+    int fd = open(SETTINGS_SIDELOAD_PATH, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) goto failed;
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size != (off_t)(sizeof(os_app_manager_sideload_v1_t) +
+                                app->sideload_elf_size) ||
+        (uint64_t)info.st_size > sizeof(os_app_manager_sideload_v1_t) +
+            OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES) {
+        close(fd);
+        goto failed;
+    }
+    uint64_t payload_bytes = (uint64_t)info.st_size;
+    os_app_manager_sideload_v1_t header;
+    ssize_t header_read = read(fd, &header, sizeof(header));
+    if (header_read != (ssize_t)sizeof(header) ||
+        header.magic != OS_APP_MANAGER_SIDELOAD_MAGIC ||
+        header.version != 1U || header.header_size != sizeof(header) ||
+        header.total_size != payload_bytes ||
+        header.elf_size != app->sideload_elf_size ||
+        !welcome_settings_fixed_field_valid(header.application_id,
+                                             sizeof(header.application_id)) ||
+        !welcome_settings_fixed_field_valid(header.display_name,
+                                             sizeof(header.display_name)) ||
+        strcmp(header.application_id, app->sideload_application_id) != 0 ||
+        strcmp(header.display_name, app->sideload_display_name) != 0 ||
+        memcmp(header.elf_sha256, app->sideload_elf_sha256,
+               sizeof(app->sideload_elf_sha256)) != 0 ||
+        lseek(fd, 0, SEEK_SET) != 0) {
+        close(fd);
+        goto failed;
+    }
+    uint64_t pages = payload_bytes / 4096U +
+                     (payload_bytes % 4096U != 0U);
+    if (!pages || pages > OS_APP_MANAGER_INSTALL_MAX_PAGES) {
+        close(fd);
+        goto failed;
+    }
+    long raw_handle = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
+                              (uint64_t)app->app_install_broker_handle,
+                              pages);
+    int cap_handle = raw_handle >= 0 &&
+                     raw_handle < OS_LINUX_CAP_HANDLE_LIMIT
+        ? (int)raw_handle : -1;
+    if (cap_handle < 0) {
+        close(fd);
+        goto failed;
+    }
+    if (syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)cap_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE,
+                OS_LINUX_MEMOBJ_MAP_WRITE) != 0) {
+        close(fd);
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)cap_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        goto failed;
+    }
+    uint64_t offset = 0;
+    int failed_read = 0;
+    while (offset < payload_bytes) {
+        ssize_t amount = read(
+            fd, (uint8_t *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE + offset,
+            (size_t)(payload_bytes - offset));
+        if (amount < 0 && errno == EINTR) continue;
+        if (amount <= 0) {
+            failed_read = 1;
+            break;
+        }
+        offset += (uint64_t)amount;
+    }
+    uint8_t trailing = 0;
+    ssize_t trailing_count = 0;
+    if (!failed_read) {
+        do {
+            trailing_count = read(fd, &trailing, sizeof(trailing));
+        } while (trailing_count < 0 && errno == EINTR);
+        if (trailing_count != 0) failed_read = 1;
+    }
+    if (close(fd) != 0) failed_read = 1;
+    if (syscall(OS_LINUX_SYS_MEMOBJ_UNMAP, (uint64_t)cap_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+        failed_read = 1;
+    if (!failed_read && syscall(OS_LINUX_SYS_CAP_REVOKE,
+            (uint64_t)cap_handle, OS_LINUX_CAP_WRITE) != 0)
+        failed_read = 1;
+    if (failed_read) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)cap_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        goto failed;
+    }
+    ipc_msg_t request = {0};
+    request.data[0] = OS_APP_MANAGER_OP_INSTALL_PACKAGE;
+    request.data[1] = payload_bytes;
+    request.data[2] = OS_APP_MANAGER_INSTALL_USER_CONFIRMED;
+    request.cap_handle = cap_handle;
+    request.cap_rights = OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT;
+    request.cap_flags = OS_LINUX_IPC_CAP_PRESENT | OS_LINUX_IPC_CAP_MOVE;
+    if (welcome_settings_app_manager_rpc(app, &request) != 0) {
+        /* A failed call can occur before the MOVE is consumed. If the local
+         * handle still exists, drop every right so retries do not leak it. */
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)cap_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "APP MANAGER INSTALL RPC FAILED");
+        return -1;
+    }
+    if (request.data[0] != OS_APP_MANAGER_STATUS_OK ||
+        request.data[1] != app->sideload_entry_id) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "SIDELOAD REJECTED OR STORAGE UNAVAILABLE");
+        return -1;
+    }
+    app->sideload_installed = 1;
+    app->sideload_confirm_pending = 0;
+    welcome_settings_installed_refresh(app);
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "INSTALLED; PUBLISHER UNVERIFIED; NO EXTRA CAPS");
+    return 0;
+
+failed:
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "SIDELOAD FILE OR MEMORY PREP FAILED");
+    return -1;
+}
+
+static int welcome_settings_sideload_launch(welcome_app_t *app) {
+    if (!app || !app->installed_app_count ||
+        app->installed_selected >= app->installed_app_count)
+        return -1;
+    ipc_msg_t request = {0};
+    request.data[0] = OS_APP_MANAGER_OP_LAUNCH;
+    request.data[1] = app->installed_entry_ids[app->installed_selected];
+    request.cap_handle = -1;
+    if (welcome_settings_app_manager_rpc(app, &request) != 0 ||
+        request.data[0] != OS_APP_MANAGER_STATUS_OK) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "INSTALLED APP LAUNCH FAILED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "STARTED SIDELOAD INSTANCE %llu",
+             (unsigned long long)request.data[1]);
+    return 0;
+}
+
+static int welcome_settings_sideload_uninstall(welcome_app_t *app) {
+    if (!app || !app->installed_app_count ||
+        app->installed_selected >= app->installed_app_count)
+        return -1;
+    uint64_t entry_id = app->installed_entry_ids[app->installed_selected];
+    ipc_msg_t request = {0};
+    request.data[0] = OS_APP_MANAGER_OP_UNINSTALL_PACKAGE;
+    request.data[1] = entry_id;
+    request.cap_handle = -1;
+    if (welcome_settings_app_manager_rpc(app, &request) != 0 ||
+        request.data[0] != OS_APP_MANAGER_STATUS_OK) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "REMOVE REJECTED OR INSTANCE STILL ACTIVE");
+        return -1;
+    }
+    app->installed_remove_pending = 0;
+    welcome_settings_installed_refresh(app);
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "APPLICATION REMOVED");
+    return 0;
+}
+
+static void welcome_settings_sideload_install_action(welcome_app_t *app) {
+    if (!app || !app->sideload_ready) {
+        if (app)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "NO VALID CAPSULE AT STAGING PATH");
+        return;
+    }
+    if (app->sideload_installed) {
+        app->sideload_confirm_pending = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "APP ID ALREADY INSTALLED; REMOVE FIRST");
+        return;
+    }
+    if (!app->sideload_confirm_pending) {
+        app->sideload_confirm_pending = 1;
+        app->installed_remove_pending = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "REVIEW HASH THEN CONFIRM INSTALL");
+        return;
+    }
+    (void)welcome_settings_sideload_call(app);
+}
+
+static void welcome_settings_sideload_remove_action(welcome_app_t *app) {
+    if (!app || !app->installed_app_count ||
+        app->installed_selected >= app->installed_app_count) {
+        if (app)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "NO INSTALLED APP SELECTED");
+        return;
+    }
+    app->sideload_confirm_pending = 0;
+    if (!app->installed_remove_pending) {
+        app->installed_remove_pending = 1;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CLICK REMOVE AGAIN TO CONFIRM");
+        return;
+    }
+    (void)welcome_settings_sideload_uninstall(app);
 }
 
 static int welcome_settings_catalog_refresh(welcome_app_t *app) {
@@ -2822,6 +3258,9 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
     } else if (app->settings_page == SETTINGS_PAGE_DATE_TIME) {
         (void)welcome_time_format_request(
             app, OS_DESKTOP_OP_GET_TIME_FORMAT, 0);
+    } else if (app->settings_page == SETTINGS_PAGE_SIDELOAD) {
+        welcome_settings_sideload_refresh(app);
+        welcome_settings_installed_refresh(app);
     }
 }
 
@@ -2901,6 +3340,8 @@ static void welcome_settings_open_controls(welcome_app_t *app) {
 
 static void welcome_settings_go_back(welcome_app_t *app) {
     if (!app || !app->settings_mode) return;
+    app->sideload_confirm_pending = 0;
+    app->installed_remove_pending = 0;
     if (app->settings_category_directory) return;
     if (app->settings_category_controls) {
         app->settings_category_controls = 0;
@@ -3334,6 +3775,22 @@ static void welcome_paint(welcome_app_t *app) {
                          design_y >= 102U && design_y < 128U)
                     color = app->time_format_known
                         ? 0xff2869a8U : 0xff35485cU;
+                else if (app->settings_page == SETTINGS_PAGE_SIDELOAD &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 107U && design_y < 123U)
+                    color = app->sideload_confirm_pending
+                        ? 0xff805a22U : 0xff31513fU;
+                else if (app->settings_page == SETTINGS_PAGE_SIDELOAD &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 124U && design_y < 143U)
+                    color = 0xff24364aU;
+                else if (app->settings_page == SETTINGS_PAGE_SIDELOAD &&
+                         design_y >= 145U && design_y < 163U &&
+                         design_x >= 24U && design_x < 296U)
+                    color = design_x < 88U ||
+                            (design_x >= 88U && design_x < 152U)
+                        ? 0xff35485cU
+                        : design_x < 224U ? 0xff2869a8U : 0xff503d45U;
             } else if (app->terminal_mode) {
                 if (design_y >= 144U && design_y < 166U &&
                     design_x >= 16U && design_x < 304U)
@@ -3805,6 +4262,77 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "SYSTEM TIME PREFERENCE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 162U),
+                0xffd2e3f2U);
+        } else if (app->settings_page == SETTINGS_PAGE_SIDELOAD) {
+            char line[72];
+            char digest[65];
+            for (size_t i = 0; i < sizeof(app->sideload_elf_sha256); ++i)
+                snprintf(digest + i * 2U, sizeof(digest) - i * 2U,
+                         "%02X", app->sideload_elf_sha256[i]);
+            digest[sizeof(digest) - 1U] = '\0';
+            welcome_draw_text(app,
+                "PRECOMPILED ELF; PUBLISHER NOT VERIFIED",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 49U),
+                0xffffd28aU);
+            welcome_draw_text(app,
+                "DEV COPY TO /DATA/SYSTEM/SIDELOAD.OSBIN",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 58U),
+                0xffb8caddU);
+            snprintf(line, sizeof(line), "APP: %.34s",
+                     app->sideload_application_id[0]
+                         ? app->sideload_application_id : "NO VALID CAPSULE");
+            welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 68U), 0xfff4f8fcU);
+            snprintf(line, sizeof(line), "NAME: %.34s",
+                     app->sideload_display_name[0]
+                         ? app->sideload_display_name : "-" );
+            welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 77U), 0xffb8caddU);
+            welcome_draw_text(app,
+                "PACKAGE CLAIM SHA256; MANAGER REHASHES",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 83U),
+                0xffb8caddU);
+            snprintf(line, sizeof(line), "%.32s", digest);
+            welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 91U), 0xffb8caddU);
+            snprintf(line, sizeof(line), "%.32s", digest + 32U);
+            welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 99U), 0xffb8caddU);
+            welcome_draw_text(app,
+                app->sideload_installed ? "ID ALREADY INSTALLED"
+                : app->sideload_confirm_pending ? "CONFIRM INSTALL (CLICK / ENTER)"
+                : "REVIEW INSTALL (CLICK / ENTER)",
+                welcome_scale_x(app, 55U), welcome_scale_y(app, 118U),
+                0xfff4f8fcU);
+            if (app->installed_app_count) {
+                snprintf(line, sizeof(line), "INSTALLED %u OF %u",
+                         app->installed_selected + 1U,
+                         app->installed_app_count);
+                welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 126U), 0xffb8caddU);
+                snprintf(line, sizeof(line), "%.42s",
+                         app->installed_application_ids[
+                             app->installed_selected]);
+                welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 138U), 0xfff4f8fcU);
+            } else {
+                welcome_draw_text(app, "NO REGISTERED LOCAL APPS",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 131U), 0xffb8caddU);
+            }
+            welcome_draw_text(app, "PREV", welcome_scale_x(app, 40U),
+                              welcome_scale_y(app, 157U), 0xffe7f0f8U);
+            welcome_draw_text(app, "NEXT", welcome_scale_x(app, 103U),
+                              welcome_scale_y(app, 157U), 0xffe7f0f8U);
+            welcome_draw_text(app, "LAUNCH", welcome_scale_x(app, 165U),
+                              welcome_scale_y(app, 157U), 0xffe7f0f8U);
+            welcome_draw_text(app,
+                app->installed_remove_pending ? "CONFIRM REMOVE" : "REMOVE",
+                welcome_scale_x(app, 229U), welcome_scale_y(app, 157U),
+                0xfff4e5e8U);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "ARROWS SELECT; L LAUNCH; DEL REMOVE",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 171U),
                 0xffd2e3f2U);
         } else if (app->driver_count) {
             char value[40];
@@ -4437,7 +4965,7 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         if (design_y >= 30 && design_y < 45 &&
             design_x >= 24 && design_x < 80) {
             if (app->settings_category_controls)
-                app->settings_category_controls = 0;
+                welcome_settings_go_back(app);
             else
                 app->settings_category_directory = 1;
             welcome_present(app);
@@ -4450,6 +4978,32 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                 welcome_settings_open_controls(app);
             welcome_present(app);
             return;
+        } else if (app->settings_page == SETTINGS_PAGE_SIDELOAD) {
+            if (design_y >= 107 && design_y < 123 &&
+                design_x >= 24 && design_x < 296) {
+                welcome_settings_sideload_install_action(app);
+            } else if (design_y >= 145 && design_y < 163 &&
+                       design_x >= 24 && design_x < 296) {
+                app->sideload_confirm_pending = 0;
+                if (design_x < 88 ||
+                    (design_x >= 88 && design_x < 152)) {
+                    app->installed_remove_pending = 0;
+                    if (app->installed_app_count) {
+                        uint32_t count = app->installed_app_count;
+                        app->installed_selected = design_x < 88
+                            ? (app->installed_selected + count - 1U) % count
+                            : (app->installed_selected + 1U) % count;
+                        snprintf(app->desktop_status,
+                                 sizeof(app->desktop_status),
+                                 "INSTALLED APP SELECTED");
+                    }
+                } else if (design_x < 224) {
+                    app->installed_remove_pending = 0;
+                    (void)welcome_settings_sideload_launch(app);
+                } else {
+                    welcome_settings_sideload_remove_action(app);
+                }
+            }
         } else if (app->settings_page == 0 &&
                    design_y >= 96 && design_y < 132 &&
                    design_x >= 24 && design_x < 296) {
@@ -4831,6 +5385,34 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
         printf("Settings keyboard: refreshed category %u\n",
                app->settings_selected_category + 1U);
         return 1;
+    }
+    if (app->settings_page == SETTINGS_PAGE_SIDELOAD) {
+        if (key == 28U || key == 57U) {
+            welcome_settings_sideload_install_action(app);
+            return 1;
+        }
+        if (key == 105U || key == 106U) {
+            app->sideload_confirm_pending = 0;
+            app->installed_remove_pending = 0;
+            if (app->installed_app_count) {
+                uint32_t count = app->installed_app_count;
+                app->installed_selected = key == 105U
+                    ? (app->installed_selected + count - 1U) % count
+                    : (app->installed_selected + 1U) % count;
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "INSTALLED APP SELECTED");
+            }
+            return 1;
+        }
+        if (key == 38U) {
+            (void)welcome_settings_sideload_launch(app);
+            return 1;
+        }
+        if (key == 111U) {
+            welcome_settings_sideload_remove_action(app);
+            return 1;
+        }
+        return 0;
     }
     if (app->settings_page == SETTINGS_PAGE_APPS && key == 46U) {
         (void)welcome_settings_clear_clipboard(app);
@@ -5825,6 +6407,8 @@ int main(int argc, char **argv) {
     app.time_format_endpoint_handle = -1;
     app.file_data_broker_handle = -1;
     app.driver_control_endpoint_handle = -1;
+    app.app_manager_endpoint_handle = -1;
+    app.app_install_broker_handle = -1;
     app.settings_mode = argc > 0 && argv[0] &&
                         strcmp(argv[0], "/system/apps/settings") == 0;
     app.settings_category_directory = app.settings_mode;
@@ -5875,6 +6459,14 @@ int main(int argc, char **argv) {
                    welcome_parse_named_handle(
                        argv[i], "--driver-control-endpoint=",
                        &app.driver_control_endpoint_handle)) {
+        } else if (app.app_manager_endpoint_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--app-manager-endpoint=",
+                       &app.app_manager_endpoint_handle)) {
+        } else if (app.app_install_broker_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--app-install-broker=",
+                       &app.app_install_broker_handle)) {
         } else if (app.text_viewer_mode && data_cap_handle < 0 &&
                    welcome_parse_named_handle(
                        argv[i], "--os-app-data-cap=", &data_cap_handle)) {
@@ -5898,6 +6490,12 @@ int main(int argc, char **argv) {
     }
     if (app.settings_mode && app.desktop_endpoint_handle < 0) {
         printf("Settings: desktop-session capability is missing\n");
+        return 2;
+    }
+    if (app.settings_mode &&
+        (app.app_manager_endpoint_handle < 0 ||
+         app.app_install_broker_handle < 0)) {
+        printf("Settings: app installation service is missing\n");
         return 2;
     }
     if (app.file_manager_mode &&
@@ -5968,6 +6566,7 @@ int main(int argc, char **argv) {
         (void)welcome_driver_refresh(&app);
         (void)welcome_settings_catalog_refresh(&app);
         (void)welcome_settings_last_app_refresh(&app);
+        (void)welcome_settings_installed_refresh(&app);
         (void)welcome_session_refresh(&app, 0);
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);

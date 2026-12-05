@@ -5,9 +5,11 @@
 #include "drivers/manager.h"
 #include "kprintf.h"
 #include "mm/kmalloc.h"
+#include "mm/pmm.h"
 #include "mm/vmm.h"
 #include "obj/cap.h"
 #include "obj/memobj.h"
+#include "rng.h"
 #include "sched/sched.h"
 #include "storage/vfs.h"
 #include "syscall/syscall.h"
@@ -23,7 +25,15 @@
  * threads consume its bounded table. */
 #define APP_MANAGER_INSTANCE_LIMIT THREAD_USER_TABLE_LIMIT
 #define APP_MANAGER_COMPLETED_LIMIT 64U
+#define APP_MANAGER_INSTALLED_LIMIT 32U
 #define APP_MANAGER_INTERNAL_GROUP_EXIT_LABEL 0x4F53415050455831ULL
+#define APP_MANAGER_INSTALL_ROOT "/data/system/apps"
+#define APP_MANAGER_INSTALL_STAGING_ROOT "/data/system/apps/.staging"
+#define APP_MANAGER_INSTALL_RECEIPT "receipt.v1"
+#define APP_MANAGER_INSTALL_ELF "app.elf"
+#define APP_MANAGER_INSTALL_RECORD_MAGIC 0x3152564e4953414fULL
+#define APP_MANAGER_INSTALL_RECORD_VERSION 1U
+#define APP_MANAGER_INSTALL_TRUST_USER_APPROVED 1U
 
 typedef struct {
     uint64_t instance_id;
@@ -39,6 +49,32 @@ typedef struct {
 } app_manager_completed_instance_t;
 
 typedef struct {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t record_size;
+    uint64_t entry_id;
+    uint64_t elf_size;
+    uint8_t elf_sha256[32];
+    char application_id[129];
+    char display_name[129];
+    uint8_t trust_class;
+    uint8_t reserved[7];
+    uint8_t record_sha256[32];
+} app_manager_install_record_t;
+
+typedef struct {
+    uint8_t active;
+    char application_id[129];
+    char display_name[129];
+    char image_path[256];
+    char execfn[256];
+    char thread_name[64];
+    uint64_t elf_size;
+    uint8_t elf_sha256[32];
+    os_builtin_app_entry_v1_t entry;
+} app_manager_installed_app_t;
+
+typedef struct {
     uint64_t next_instance_id;
     int server_endpoint_handle;
     endpoint_t *server_endpoint;
@@ -47,9 +83,16 @@ typedef struct {
     endpoint_t *printer_service_endpoint;
     app_manager_instance_t instances[APP_MANAGER_INSTANCE_LIMIT];
     app_manager_completed_instance_t completed[APP_MANAGER_COMPLETED_LIMIT];
+    app_manager_installed_app_t installed[APP_MANAGER_INSTALLED_LIMIT];
     uint32_t completed_cursor;
     uint8_t exit_wakeup_pending;
 } app_manager_state_t;
+
+_Static_assert(sizeof(app_manager_install_record_t) == 368,
+               "installed app receipt layout changed");
+
+static int app_manager_terminate_app_instances(
+    app_manager_state_t *state, uint64_t app_entry_id);
 
 static app_manager_state_t g_app_manager;
 
@@ -163,7 +206,629 @@ static const os_builtin_app_entry_v1_t *app_manager_find_entry(
     for (uint32_t i = 0; i < OS_BUILTIN_SERVICE_COUNT; ++i)
         if (g_builtin_services[i].entry_id == entry_id)
             return &g_builtin_services[i];
+    for (uint32_t i = 0; i < APP_MANAGER_INSTALLED_LIMIT; ++i)
+        if (g_app_manager.installed[i].active &&
+            g_app_manager.installed[i].entry.entry_id == entry_id)
+            return &g_app_manager.installed[i].entry;
     return NULL;
+}
+
+static app_manager_installed_app_t *app_manager_find_installed_entry(
+    app_manager_state_t *state, uint64_t entry_id) {
+    if (!state || !entry_id) return NULL;
+    for (uint32_t i = 0; i < APP_MANAGER_INSTALLED_LIMIT; ++i)
+        if (state->installed[i].active &&
+            state->installed[i].entry.entry_id == entry_id)
+            return &state->installed[i];
+    return NULL;
+}
+
+static int app_manager_application_id_valid(const char *text) {
+    if (!text) return 0;
+    size_t length = strlen(text);
+    if (length < 3U || length > 128U) return 0;
+    size_t label_length = 0;
+    uint32_t labels = 0;
+    char previous = '.';
+    for (size_t i = 0; i <= length; ++i) {
+        char ch = i == length ? '.' : text[i];
+        if (ch == '.') {
+            if (label_length == 0U || label_length > 63U ||
+                previous == '-') return 0;
+            ++labels;
+            label_length = 0;
+            previous = '.';
+            continue;
+        }
+        if (!((ch >= 'a' && ch <= 'z') ||
+              (ch >= '0' && ch <= '9') || ch == '-'))
+            return 0;
+        if (label_length == 0U && ch == '-') return 0;
+        ++label_length;
+        previous = ch;
+    }
+    return labels >= 2U;
+}
+
+static int app_manager_fixed_string_valid(const char *text, size_t capacity) {
+    if (!text || !capacity) return 0;
+    size_t length = 0;
+    while (length < capacity && text[length] != '\0') ++length;
+    if (length == capacity) return 0;
+    for (size_t i = length + 1U; i < capacity; ++i)
+        if (text[i] != '\0') return 0;
+    return length != 0;
+}
+
+static int app_manager_display_name_valid(const char *text) {
+    if (!text) return 0;
+    size_t length = strlen(text);
+    if (!length || length > 128U) return 0;
+    for (size_t i = 0; i < length; ++i) {
+        unsigned char ch = (unsigned char)text[i];
+        if (ch < 0x20U || ch > 0x7eU) return 0;
+    }
+    return 1;
+}
+
+static uint64_t app_manager_installed_entry_id(const char *application_id) {
+    uint64_t hash = 14695981039346656037ULL;
+    if (!application_id) return 0;
+    for (const unsigned char *cursor =
+             (const unsigned char *)application_id; *cursor; ++cursor) {
+        hash ^= *cursor;
+        hash *= 1099511628211ULL;
+    }
+    hash &= 0x3fffffffffffffffULL;
+    if (!hash) hash = 1U;
+    return OS_APP_MANAGER_INSTALLED_ENTRY_BASE | hash;
+}
+
+static int app_manager_sender_is_settings(app_manager_state_t *state,
+                                          uint64_t sender_group_id) {
+    if (!state || !sender_group_id) return 0;
+    int allowed = 0;
+    sched_lock();
+    for (uint32_t i = 0; i < APP_MANAGER_INSTANCE_LIMIT; ++i)
+        if (state->instances[i].process_group_id == sender_group_id &&
+            state->instances[i].app_entry_id == OS_APP_ENTRY_SETTINGS) {
+            allowed = 1;
+            break;
+        }
+    sched_unlock();
+    return allowed;
+}
+
+static int app_manager_path_join(char *output, size_t capacity,
+                                 const char *root, const char *id,
+                                 const char *leaf) {
+    if (!output || !capacity || !root || !id || !leaf) return -1;
+    size_t root_length = strlen(root);
+    size_t id_length = strlen(id);
+    size_t leaf_length = strlen(leaf);
+    if (root_length + 1U + id_length + 1U + leaf_length + 1U > capacity)
+        return -1;
+    memcpy(output, root, root_length);
+    output[root_length] = '/';
+    memcpy(output + root_length + 1U, id, id_length);
+    output[root_length + 1U + id_length] = '/';
+    memcpy(output + root_length + id_length + 2U, leaf, leaf_length);
+    output[root_length + id_length + leaf_length + 2U] = '\0';
+    return 0;
+}
+
+static int app_manager_single_path(char *output, size_t capacity,
+                                   const char *root, const char *leaf) {
+    if (!output || !capacity || !root || !leaf) return -1;
+    size_t root_length = strlen(root);
+    size_t leaf_length = strlen(leaf);
+    if (root_length + 1U + leaf_length + 1U > capacity) return -1;
+    memcpy(output, root, root_length);
+    output[root_length] = '/';
+    memcpy(output + root_length + 1U, leaf, leaf_length);
+    output[root_length + leaf_length + 1U] = '\0';
+    return 0;
+}
+
+static int app_manager_ensure_directory(const char *path) {
+    vfs_node_info_t info;
+    if (vfs_stat(path, &info) == 0)
+        return (info.flags & VFS_NODE_DIRECTORY) ? 0 : -1;
+    if (vfs_mkdir(path) != 0 || vfs_stat(path, &info) != 0 ||
+        !(info.flags & VFS_NODE_DIRECTORY))
+        return -1;
+    return 0;
+}
+
+static int app_manager_read_file(const char *path, uint64_t maximum_size,
+                                 uint64_t exact_size, void **bytes_out,
+                                 uint64_t *size_out) {
+    if (!path || !bytes_out || !size_out || !maximum_size ||
+        maximum_size > SIZE_MAX)
+        return -1;
+    *bytes_out = NULL;
+    *size_out = 0;
+    vfs_file_t *file = NULL;
+    vfs_node_info_t info;
+    int failed = vfs_open(path, VFS_OPEN_READ, &file) != 0 || !file;
+    if (!failed && (vfs_fstat(file, &info) != 0 ||
+                    (info.flags & (VFS_NODE_DIRECTORY |
+                                   VFS_NODE_CHARACTER)) != 0 ||
+                    !info.size || info.size > maximum_size ||
+                    (exact_size && info.size != exact_size)))
+        failed = 1;
+    void *bytes = NULL;
+    if (!failed) {
+        bytes = kmalloc((size_t)info.size);
+        if (!bytes) failed = 1;
+    }
+    uint64_t offset = 0;
+    while (!failed && offset < info.size) {
+        size_t amount = (size_t)(info.size - offset);
+        if (amount > 4096U) amount = 4096U;
+        size_t received = 0;
+        if (vfs_read(file, (uint8_t *)bytes + (size_t)offset,
+                     amount, &received) != 0 || received != amount) {
+            failed = 1;
+            break;
+        }
+        offset += received;
+    }
+    if (file && vfs_close(file) != 0) failed = 1;
+    if (failed) {
+        if (bytes) kfree(bytes);
+        return -1;
+    }
+    *bytes_out = bytes;
+    *size_out = info.size;
+    return 0;
+}
+
+static int app_manager_write_file(const char *path, const void *bytes,
+                                  uint64_t size) {
+    if (!path || (!bytes && size) || !size || size > SIZE_MAX) return -1;
+    vfs_file_t *file = NULL;
+    if (vfs_open(path, VFS_OPEN_WRITE | VFS_OPEN_CREATE |
+                       VFS_OPEN_TRUNCATE, &file) != 0 || !file)
+        return -1;
+    uint64_t offset = 0;
+    int failed = 0;
+    while (offset < size) {
+        size_t amount = (size_t)(size - offset);
+        if (amount > 4096U) amount = 4096U;
+        size_t written = 0;
+        if (vfs_write(file, (const uint8_t *)bytes + (size_t)offset,
+                      amount, &written) != 0 || written != amount) {
+            failed = 1;
+            break;
+        }
+        offset += written;
+    }
+    if (!failed && vfs_sync(file, 0) != 0) failed = 1;
+    if (vfs_close(file) != 0) failed = 1;
+    return failed ? -1 : 0;
+}
+
+static int app_manager_remove_known_tree(const char *directory) {
+    if (!directory) return -1;
+    vfs_node_info_t info;
+    if (vfs_stat(directory, &info) != 0) return 0;
+    if (!(info.flags & VFS_NODE_DIRECTORY)) return -1;
+    char path[512];
+    const char *leaves[] = {APP_MANAGER_INSTALL_RECEIPT,
+                            APP_MANAGER_INSTALL_ELF};
+    for (uint32_t i = 0; i < sizeof(leaves) / sizeof(leaves[0]); ++i) {
+        if (app_manager_single_path(path, sizeof(path), directory,
+                                    leaves[i]) != 0)
+            return -1;
+        if (vfs_unlink(path) != 0 && vfs_stat(path, &info) == 0)
+            return -1;
+    }
+    return vfs_unlink(directory);
+}
+
+static void app_manager_record_checksum(
+    app_manager_install_record_t *record, uint8_t output[32]) {
+    memset(record->record_sha256, 0, sizeof(record->record_sha256));
+    (void)kernel_sha256_digest(record, sizeof(*record), output);
+}
+
+static int app_manager_record_valid(app_manager_install_record_t *record) {
+    if (!record || record->magic != APP_MANAGER_INSTALL_RECORD_MAGIC ||
+        record->version != APP_MANAGER_INSTALL_RECORD_VERSION ||
+        record->record_size != sizeof(*record) ||
+        record->trust_class != APP_MANAGER_INSTALL_TRUST_USER_APPROVED ||
+        !record->elf_size ||
+        record->elf_size > OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES ||
+        !app_manager_fixed_string_valid(record->application_id,
+                                        sizeof(record->application_id)) ||
+        !app_manager_fixed_string_valid(record->display_name,
+                                        sizeof(record->display_name)) ||
+        !app_manager_application_id_valid(record->application_id) ||
+        !app_manager_display_name_valid(record->display_name))
+        return 0;
+    for (uint32_t i = 0; i < sizeof(record->reserved); ++i)
+        if (record->reserved[i]) return 0;
+    uint8_t expected[32];
+    memcpy(expected, record->record_sha256, sizeof(expected));
+    uint8_t computed[32];
+    app_manager_record_checksum(record, computed);
+    int matches = memcmp(expected, computed, sizeof(expected)) == 0;
+    memcpy(record->record_sha256, expected, sizeof(expected));
+    return matches;
+}
+
+static int app_manager_entry_id_conflicts(app_manager_state_t *state,
+                                          uint64_t entry_id) {
+    for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i)
+        if (g_builtin_apps[i].entry_id == entry_id) return 1;
+    for (uint32_t i = 0; i < OS_BUILTIN_SERVICE_COUNT; ++i)
+        if (g_builtin_services[i].entry_id == entry_id) return 1;
+    return app_manager_find_installed_entry(state, entry_id) != NULL;
+}
+
+static int app_manager_make_installed_entry(
+    app_manager_state_t *state, const app_manager_install_record_t *record,
+    app_manager_installed_app_t **installed_out) {
+    if (!state || !record || !installed_out) return -1;
+    *installed_out = NULL;
+    uint64_t entry_id = app_manager_installed_entry_id(record->application_id);
+    if ((entry_id & 0xC000000000000000ULL) !=
+            OS_APP_MANAGER_INSTALLED_ENTRY_BASE ||
+        app_manager_entry_id_conflicts(state, entry_id))
+        return -1;
+    app_manager_installed_app_t *slot = NULL;
+    for (uint32_t i = 0; i < APP_MANAGER_INSTALLED_LIMIT; ++i)
+        if (!state->installed[i].active) {
+            slot = &state->installed[i];
+            break;
+        }
+    if (!slot) return -1;
+    memset(slot, 0, sizeof(*slot));
+    memcpy(slot->application_id, record->application_id,
+           sizeof(slot->application_id));
+    memcpy(slot->display_name, record->display_name,
+           sizeof(slot->display_name));
+    if (app_manager_path_join(slot->image_path, sizeof(slot->image_path),
+                              APP_MANAGER_INSTALL_ROOT,
+                              slot->application_id,
+                              APP_MANAGER_INSTALL_ELF) != 0)
+        return -1;
+    size_t exec_length = strlen("/apps/") +
+                         strlen(slot->application_id);
+    if (exec_length >= sizeof(slot->execfn)) return -1;
+    memcpy(slot->execfn, "/apps/", strlen("/apps/"));
+    memcpy(slot->execfn + strlen("/apps/"), slot->application_id,
+           strlen(slot->application_id) + 1U);
+    size_t thread_length = strlen("app-") +
+                           strlen(slot->application_id);
+    if (thread_length >= sizeof(slot->thread_name)) return -1;
+    memcpy(slot->thread_name, "app-", strlen("app-"));
+    memcpy(slot->thread_name + strlen("app-"), slot->application_id,
+           strlen(slot->application_id) + 1U);
+    slot->elf_size = record->elf_size;
+    memcpy(slot->elf_sha256, record->elf_sha256,
+           sizeof(slot->elf_sha256));
+    slot->entry = (os_builtin_app_entry_v1_t){
+        .entry_id = entry_id,
+        .application_id = slot->application_id,
+        .display_name = slot->display_name,
+        .module_tag = NULL,
+        .image_path = slot->image_path,
+        .execfn = slot->execfn,
+        .thread_name = slot->thread_name,
+        .runtime = OS_APP_RUNTIME_OS_NATIVE_ELF,
+        .capability_flags = 0,
+        .actions = NULL,
+        .action_count = 0,
+        .data_types = NULL,
+        .data_type_count = 0,
+        .requested_permissions = NULL,
+        .requested_permission_count = 0,
+    };
+    slot->active = 1;
+    *installed_out = slot;
+    return 0;
+}
+
+static void app_manager_rebind_installed_entry(
+    app_manager_installed_app_t *installed) {
+    if (!installed) return;
+    installed->entry.application_id = installed->application_id;
+    installed->entry.display_name = installed->display_name;
+    installed->entry.image_path = installed->image_path;
+    installed->entry.execfn = installed->execfn;
+    installed->entry.thread_name = installed->thread_name;
+}
+
+static int app_manager_validate_sideload_elf(
+    const void *image, uint64_t image_size, const char *execfn) {
+    if (!image || !image_size || !execfn) return -1;
+    static const char abi_marker[] = "org.os.native.preview-1";
+    int marker_found = 0;
+    if (image_size >= sizeof(abi_marker)) {
+        const uint8_t *bytes = image;
+        for (uint64_t i = 0; i <= image_size - sizeof(abi_marker); ++i)
+            if (memcmp(bytes + i, abi_marker, sizeof(abi_marker)) == 0) {
+                marker_found = 1;
+                break;
+            }
+    }
+    if (!marker_found) return -1;
+    const char *argv[] = {execfn, NULL};
+    uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
+#if defined(__x86_64__)
+    uint64_t address_space = load_elf64_user_image_args(
+        image, image_size, execfn, argv, 1U, NULL, 0,
+        &entry, &stack, &brk_base, &brk_limit);
+#elif defined(__aarch64__)
+    uint64_t address_space = load_elf64_aarch64_image_args(
+        image, image_size, execfn, argv, 1U, NULL, 0,
+        AARCH64_ELF_LOAD_PROCESS_STACK,
+        &entry, &stack, &brk_base, &brk_limit);
+#else
+    return -1;
+#endif
+    if (!address_space) return -1;
+    vmm_destroy_addrspace(address_space);
+    return 0;
+}
+
+static int app_manager_verify_installed_image(
+    app_manager_installed_app_t *installed, void **image_out) {
+    if (!installed || !installed->active || !image_out) return -1;
+    *image_out = NULL;
+    if (syscall_vfs_lock_acquire_kernel() != 0) return -1;
+    void *image = NULL;
+    uint64_t size = 0;
+    int failed = app_manager_read_file(
+        installed->image_path, OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES,
+        installed->elf_size, &image, &size) != 0;
+    syscall_vfs_lock_release_kernel();
+    uint8_t digest[32];
+    if (!failed && (size != installed->elf_size ||
+        kernel_sha256_digest(image, (size_t)size, digest) != 0 ||
+        memcmp(digest, installed->elf_sha256, sizeof(digest)) != 0 ||
+        app_manager_validate_sideload_elf(
+            image, size, installed->execfn) != 0))
+        failed = 1;
+    if (failed) {
+        if (image) kfree(image);
+        return -1;
+    }
+    *image_out = image;
+    return 0;
+}
+
+static int app_manager_restore_installed_apps(app_manager_state_t *state) {
+    if (!state) return -1;
+    if (syscall_vfs_lock_acquire_kernel() != 0) return -1;
+    vfs_node_info_t root_info;
+    if (vfs_stat(APP_MANAGER_INSTALL_ROOT, &root_info) != 0 ||
+        !(root_info.flags & VFS_NODE_DIRECTORY)) {
+        syscall_vfs_lock_release_kernel();
+        return 0; /* /data is optional; a later install reports unavailable. */
+    }
+    vfs_dir_t *directory = NULL;
+    if (vfs_opendir(APP_MANAGER_INSTALL_ROOT, &directory) != 0 || !directory) {
+        syscall_vfs_lock_release_kernel();
+        return -1;
+    }
+    int restored = 0;
+    int scan_failed = 0;
+    for (;;) {
+        vfs_dirent_t entry;
+        int next = vfs_readdir(directory, &entry);
+        if (next < 0) {
+            scan_failed = 1;
+            break;
+        }
+        if (next == 0) break;
+        if (!app_manager_fixed_string_valid(entry.name,
+                                            sizeof(entry.name)) ||
+            entry.name[0] == '.' ||
+            !app_manager_application_id_valid(entry.name) ||
+            !(entry.node.flags & VFS_NODE_DIRECTORY))
+            continue;
+        char receipt_path[512];
+        if (app_manager_path_join(receipt_path, sizeof(receipt_path),
+                                  APP_MANAGER_INSTALL_ROOT, entry.name,
+                                  APP_MANAGER_INSTALL_RECEIPT) != 0)
+            continue;
+        void *bytes = NULL;
+        uint64_t size = 0;
+        if (app_manager_read_file(receipt_path, sizeof(app_manager_install_record_t),
+                                  sizeof(app_manager_install_record_t),
+                                  &bytes, &size) != 0)
+            continue;
+        app_manager_install_record_t record;
+        memcpy(&record, bytes, sizeof(record));
+        kfree(bytes);
+        if (!app_manager_record_valid(&record) ||
+            strcmp(record.application_id, entry.name) != 0 ||
+            record.entry_id != app_manager_installed_entry_id(
+                                   record.application_id) ||
+            app_manager_entry_id_conflicts(
+                state, record.entry_id))
+            continue;
+        app_manager_installed_app_t *installed = NULL;
+        if (app_manager_make_installed_entry(state, &record,
+                                             &installed) != 0)
+            continue;
+        syscall_vfs_lock_release_kernel();
+        void *verified = NULL;
+        int valid_image = app_manager_verify_installed_image(
+            installed, &verified) == 0;
+        if (verified) kfree(verified);
+        if (!valid_image) memset(installed, 0, sizeof(*installed));
+        else ++restored;
+        if (syscall_vfs_lock_acquire_kernel() != 0) {
+            (void)vfs_closedir(directory);
+            return -1;
+        }
+    }
+    if (vfs_closedir(directory) != 0) scan_failed = 1;
+    syscall_vfs_lock_release_kernel();
+    if (scan_failed) return -1;
+    if (restored)
+        kprintf("app-manager: restored %u user-approved sideload(s) with no extra app capabilities\n",
+                (uint64_t)restored);
+    return 0;
+}
+
+static int app_manager_install_sideload(
+    app_manager_state_t *state, const void *payload, uint64_t payload_size,
+    uint64_t *entry_id_out) {
+    if (!state || !payload || !entry_id_out ||
+        payload_size < sizeof(os_app_manager_sideload_v1_t) ||
+        payload_size > sizeof(os_app_manager_sideload_v1_t) +
+                           OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES)
+        return OS_APP_MANAGER_STATUS_INVALID;
+    os_app_manager_sideload_v1_t header;
+    memcpy(&header, payload, sizeof(header));
+    if (header.magic != OS_APP_MANAGER_SIDELOAD_MAGIC ||
+        header.version != 1U || header.header_size != sizeof(header) ||
+        header.total_size != payload_size || !header.elf_size ||
+        header.elf_size > OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES ||
+        header.total_size != sizeof(header) + header.elf_size ||
+        !app_manager_fixed_string_valid(header.application_id,
+                                        sizeof(header.application_id)) ||
+        !app_manager_fixed_string_valid(header.display_name,
+                                        sizeof(header.display_name)) ||
+        !app_manager_application_id_valid(header.application_id) ||
+        !app_manager_display_name_valid(header.display_name))
+        return OS_APP_MANAGER_STATUS_INVALID;
+    const uint8_t *image = (const uint8_t *)payload + sizeof(header);
+    uint8_t digest[32];
+    if (kernel_sha256_digest(image, (size_t)header.elf_size, digest) != 0 ||
+        memcmp(digest, header.elf_sha256, sizeof(digest)) != 0)
+        return OS_APP_MANAGER_STATUS_INVALID;
+    uint64_t entry_id = app_manager_installed_entry_id(header.application_id);
+    if (app_manager_entry_id_conflicts(state, entry_id))
+        return OS_APP_MANAGER_STATUS_INVALID;
+    app_manager_install_record_t record;
+    memset(&record, 0, sizeof(record));
+    record.magic = APP_MANAGER_INSTALL_RECORD_MAGIC;
+    record.version = APP_MANAGER_INSTALL_RECORD_VERSION;
+    record.record_size = sizeof(record);
+    record.entry_id = entry_id;
+    record.elf_size = header.elf_size;
+    memcpy(record.elf_sha256, digest, sizeof(digest));
+    memcpy(record.application_id, header.application_id,
+           sizeof(record.application_id));
+    memcpy(record.display_name, header.display_name,
+           sizeof(record.display_name));
+    record.trust_class = APP_MANAGER_INSTALL_TRUST_USER_APPROVED;
+    app_manager_record_checksum(&record, record.record_sha256);
+    app_manager_installed_app_t candidate;
+    memset(&candidate, 0, sizeof(candidate));
+    app_manager_state_t temporary_state;
+    memset(&temporary_state, 0, sizeof(temporary_state));
+    app_manager_installed_app_t *candidate_slot = NULL;
+    if (app_manager_make_installed_entry(&temporary_state, &record,
+                                         &candidate_slot) != 0)
+        return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    candidate = *candidate_slot;
+    if (app_manager_validate_sideload_elf(
+            image, header.elf_size, candidate.execfn) != 0)
+        return OS_APP_MANAGER_STATUS_INVALID;
+    app_manager_installed_app_t *free_slot = NULL;
+    for (uint32_t i = 0; i < APP_MANAGER_INSTALLED_LIMIT; ++i)
+        if (!state->installed[i].active) {
+            free_slot = &state->installed[i];
+            break;
+        }
+    if (!free_slot) return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    if (syscall_vfs_lock_acquire_kernel() != 0)
+        return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    int storage_ready = app_manager_ensure_directory("/data/system") == 0 &&
+        app_manager_ensure_directory(APP_MANAGER_INSTALL_ROOT) == 0;
+    char final_directory[256];
+    int path_valid = app_manager_single_path(
+        final_directory, sizeof(final_directory), APP_MANAGER_INSTALL_ROOT,
+        header.application_id) == 0;
+    vfs_node_info_t info;
+    if (!storage_ready || !path_valid ||
+        vfs_stat(final_directory, &info) == 0) {
+        syscall_vfs_lock_release_kernel();
+        return storage_ready && path_valid
+            ? OS_APP_MANAGER_STATUS_INVALID
+            : OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    }
+    (void)app_manager_remove_known_tree(APP_MANAGER_INSTALL_STAGING_ROOT);
+    if (vfs_mkdir(APP_MANAGER_INSTALL_STAGING_ROOT) != 0 ||
+        vfs_stat(APP_MANAGER_INSTALL_STAGING_ROOT, &info) != 0 ||
+        !(info.flags & VFS_NODE_DIRECTORY)) {
+        syscall_vfs_lock_release_kernel();
+        return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    }
+    char receipt_path[512], image_path[512];
+    int staged_paths_valid = app_manager_single_path(
+        receipt_path, sizeof(receipt_path), APP_MANAGER_INSTALL_STAGING_ROOT,
+        APP_MANAGER_INSTALL_RECEIPT) == 0 &&
+        app_manager_single_path(image_path, sizeof(image_path),
+                                APP_MANAGER_INSTALL_STAGING_ROOT,
+                                APP_MANAGER_INSTALL_ELF) == 0;
+    int failed = !staged_paths_valid ||
+        app_manager_write_file(receipt_path, &record, sizeof(record)) != 0 ||
+        app_manager_write_file(image_path, image, header.elf_size) != 0 ||
+        vfs_rename(APP_MANAGER_INSTALL_STAGING_ROOT, final_directory) != 0;
+    if (failed) {
+        (void)app_manager_remove_known_tree(APP_MANAGER_INSTALL_STAGING_ROOT);
+        syscall_vfs_lock_release_kernel();
+        return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    }
+    syscall_vfs_lock_release_kernel();
+    *free_slot = candidate;
+    app_manager_rebind_installed_entry(free_slot);
+    free_slot->active = 1;
+    *entry_id_out = entry_id;
+    return OS_APP_MANAGER_STATUS_OK;
+}
+
+static int app_manager_uninstall_sideload(app_manager_state_t *state,
+                                          uint64_t entry_id) {
+    app_manager_installed_app_t *installed =
+        app_manager_find_installed_entry(state, entry_id);
+    if (!installed ||
+        (entry_id & 0xC000000000000000ULL) !=
+            OS_APP_MANAGER_INSTALLED_ENTRY_BASE)
+        return OS_APP_MANAGER_STATUS_NOT_FOUND;
+    int terminated = app_manager_terminate_app_instances(state, entry_id);
+    if (terminated == OS_APP_MANAGER_STATUS_UNAVAILABLE)
+        return terminated;
+    if (syscall_vfs_lock_acquire_kernel() != 0)
+        return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    char final_directory[256], removed_directory[256];
+    char removed_leaf[145];
+    size_t id_length = strlen(installed->application_id);
+    if (id_length + strlen(".removed-") + 1U > sizeof(removed_leaf)) {
+        syscall_vfs_lock_release_kernel();
+        return OS_APP_MANAGER_STATUS_INVALID;
+    }
+    memcpy(removed_leaf, ".removed-", strlen(".removed-"));
+    memcpy(removed_leaf + strlen(".removed-"), installed->application_id,
+           id_length + 1U);
+    if (app_manager_single_path(final_directory, sizeof(final_directory),
+                                APP_MANAGER_INSTALL_ROOT,
+                                installed->application_id) != 0 ||
+        app_manager_single_path(removed_directory, sizeof(removed_directory),
+                                APP_MANAGER_INSTALL_ROOT,
+                                removed_leaf) != 0 ||
+        vfs_rename(final_directory, removed_directory) != 0) {
+        syscall_vfs_lock_release_kernel();
+        return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    }
+    if (app_manager_remove_known_tree(removed_directory) != 0) {
+        /* Keep the registry entry reachable so cleanup can be retried. */
+        if (vfs_rename(removed_directory, final_directory) != 0)
+            memset(installed, 0, sizeof(*installed));
+        syscall_vfs_lock_release_kernel();
+        return OS_APP_MANAGER_STATUS_UNAVAILABLE;
+    }
+    memset(installed, 0, sizeof(*installed));
+    syscall_vfs_lock_release_kernel();
+    return OS_APP_MANAGER_STATUS_OK;
 }
 
 static int app_manager_mime_type_valid(const char *mime_type) {
@@ -529,13 +1194,25 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         return -1;
     const char *trusted_image = NULL;
     uint64_t image_size = 0;
-    if (boot_module_find(app->module_tag, &trusted_image,
-                         &image_size) != 0 || !trusted_image || !image_size ||
-        (uintptr_t)trusted_image > UINTPTR_MAX - image_size)
-        return -1;
-    const char *image = trusted_image;
+    const void *image = NULL;
     void *vfs_image = NULL;
-    if (app->image_path) {
+    if (!app->module_tag) {
+        app_manager_installed_app_t *installed =
+            app_manager_find_installed_entry(state, app->entry_id);
+        if (!installed || app->runtime != OS_APP_RUNTIME_OS_NATIVE_ELF ||
+            app_manager_verify_installed_image(installed, &vfs_image) != 0)
+            return -1;
+        image = vfs_image;
+        image_size = installed->elf_size;
+    } else {
+        if (boot_module_find(app->module_tag, &trusted_image,
+                             &image_size) != 0 || !trusted_image ||
+            !image_size ||
+            (uintptr_t)trusted_image > UINTPTR_MAX - image_size)
+            return -1;
+        image = trusted_image;
+    }
+    if (app->module_tag && app->image_path) {
         if (app->runtime != OS_APP_RUNTIME_OS_NATIVE_ELF ||
             app_manager_read_verified_vfs_image(
                 app->image_path, trusted_image, image_size,
@@ -547,6 +1224,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     const char *argv[8] = { app->execfn, NULL, NULL, NULL,
                             NULL, NULL, NULL, NULL };
     uint64_t argc = 1;
+    int settings_installer = app->entry_id == OS_APP_ENTRY_SETTINGS &&
+        app->runtime == OS_APP_RUNTIME_LINUX_ELF;
     uint32_t base_capability_count =
         (uint32_t)((app->capability_flags &
                     OS_APP_CAPABILITY_DRIVER_CONTROL) != 0) +
@@ -562,6 +1241,24 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             ? "--desktop-endpoint=1" : "--desktop-endpoint=0";
     if (app->capability_flags & OS_APP_CAPABILITY_TIME_FORMAT_READ)
         argv[argc++] = "--time-format-endpoint=0";
+    uint32_t settings_manager_handle = UINT32_MAX;
+    uint32_t settings_install_broker_handle = UINT32_MAX;
+    char settings_manager_arg[48];
+    char settings_broker_arg[48];
+    if (settings_installer) {
+        settings_manager_handle = base_capability_count++;
+        settings_install_broker_handle = base_capability_count++;
+        if (app_manager_format_cap_argument(
+                settings_manager_arg, sizeof(settings_manager_arg),
+                "--app-manager-endpoint=", settings_manager_handle) != 0 ||
+            app_manager_format_cap_argument(
+                settings_broker_arg, sizeof(settings_broker_arg),
+                "--app-install-broker=", settings_install_broker_handle) != 0 ||
+            argc + 2U >= sizeof(argv) / sizeof(argv[0]))
+            return -1;
+        argv[argc++] = settings_manager_arg;
+        argv[argc++] = settings_broker_arg;
+    }
     uint32_t file_data_broker_handle = UINT32_MAX;
     char file_data_broker_arg[40];
     if (app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF) {
@@ -661,6 +1358,9 @@ static int app_manager_launch_entry(app_manager_state_t *state,
                 process, 0, "/ext") == 0 &&
                 thread_set_linux_vfs_data_root(
                     process, 1, "/data") == 0;
+        else if (configured && settings_installer)
+            configured = thread_set_linux_vfs_data_root(
+                process, 0, "/data") == 0;
         configured = configured &&
             thread_set_linux_wayland_socket_rights(
                 process, THREAD_LINUX_WAYLAND_CONNECT) == 0;
@@ -696,6 +1396,27 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             process, OBJ_ENDPOINT, state->desktop_session_endpoint,
             CAP_READ | CAP_WRITE);
         configured = time_format_handle == next_cap_handle++;
+    }
+    if (configured && settings_installer) {
+        int manager_handle = cap_install(
+            process, OBJ_ENDPOINT, state->server_endpoint,
+            CAP_READ | CAP_WRITE);
+        configured = manager_handle == (int)settings_manager_handle &&
+                     manager_handle == next_cap_handle++;
+        if (configured) {
+            struct memobj_quota *quota = memobj_broker_create(
+                MEMOBJ_MAX_OBJECT_PAGES);
+            if (!quota) {
+                configured = 0;
+            } else {
+                int broker_handle = cap_install(
+                    process, OBJ_MEM_BROKER, quota, CAP_WRITE);
+                memobj_broker_release(quota);
+                configured = broker_handle ==
+                                 (int)settings_install_broker_handle &&
+                             broker_handle == next_cap_handle++;
+            }
+        }
     }
     if (configured &&
         (app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) {
@@ -832,6 +1553,82 @@ static _Noreturn void app_manager_server(void *argument) {
                 }
             }
         } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
+                   request.data[0] == OS_APP_MANAGER_OP_INSTALL_PACKAGE) {
+            thread_t *manager = sched_current();
+            memobj_t *package = NULL;
+            int valid_cap = request.cap_flags == IPC_CAP_PRESENT &&
+                request.cap_handle >= 0 &&
+                (uint32_t)request.cap_handle < CAP_HANDLE_LIMIT &&
+                request.cap_rights == (CAP_READ | CAP_GRANT) &&
+                request.reserved == 0 &&
+                request.data[1] >= sizeof(os_app_manager_sideload_v1_t) &&
+                request.data[1] <= sizeof(os_app_manager_sideload_v1_t) +
+                    OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES &&
+                request.data[2] ==
+                    OS_APP_MANAGER_INSTALL_USER_CONFIRMED &&
+                app_manager_sender_is_settings(
+                    state, request.sender_group_id);
+            if (valid_cap)
+                package = cap_resolve_rights(
+                    manager, request.cap_handle, OBJ_MEMOBJ,
+                    CAP_READ | CAP_GRANT);
+            if (!valid_cap || !package || package->external_pages ||
+                package->writable_mappings || package->dma_mappings ||
+                package->pages == 0 ||
+                package->pages > MEMOBJ_MAX_OBJECT_PAGES ||
+                request.data[1] > package->pages * PAGE_SIZE) {
+                reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
+            } else {
+                size_t payload_size = (size_t)request.data[1];
+                void *snapshot = kmalloc(payload_size);
+                if (!snapshot) {
+                    reply.data[0] = OS_APP_MANAGER_STATUS_UNAVAILABLE;
+                } else {
+                    memcpy(snapshot,
+                           (const void *)pmm_phys_to_virt(package->phys),
+                           payload_size);
+                    uint64_t entry_id = 0;
+                    reply.data[0] = app_manager_install_sideload(
+                        state, snapshot, payload_size, &entry_id);
+                    if (reply.data[0] == OS_APP_MANAGER_STATUS_OK)
+                        reply.data[1] = entry_id;
+                    kfree(snapshot);
+                }
+            }
+        } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
+                   request.data[0] ==
+                       OS_APP_MANAGER_OP_UNINSTALL_PACKAGE) {
+            if (request.cap_flags != 0 || request.cap_rights != 0 ||
+                request.cap_handle >= 0 || request.reserved != 0 ||
+                request.data[1] == 0 || request.data[2] != 0 ||
+                !app_manager_sender_is_settings(
+                    state, request.sender_group_id)) {
+                reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
+            } else {
+                reply.data[0] = app_manager_uninstall_sideload(
+                    state, request.data[1]);
+                if (reply.data[0] == OS_APP_MANAGER_STATUS_OK)
+                    reply.data[1] = request.data[1];
+            }
+        } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
+                   request.data[0] ==
+                       OS_APP_MANAGER_OP_QUERY_INSTALLED) {
+            app_manager_installed_app_t *installed =
+                app_manager_find_installed_entry(state, request.data[1]);
+            if (request.cap_flags != 0 || request.cap_rights != 0 ||
+                request.cap_handle >= 0 || request.reserved != 0 ||
+                request.data[1] == 0 || request.data[2] != 0 ||
+                !app_manager_sender_is_settings(
+                    state, request.sender_group_id)) {
+                reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
+            } else if (!installed) {
+                reply.data[0] = OS_APP_MANAGER_STATUS_NOT_FOUND;
+            } else {
+                reply.data[0] = OS_APP_MANAGER_STATUS_OK;
+                reply.data[1] = installed->entry.entry_id;
+                reply.data[2] = installed->elf_size;
+            }
+        } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
                    request.cap_flags == 0 && request.cap_rights == 0 &&
                    request.cap_handle < 0) {
             if (request.data[0] == OS_APP_MANAGER_OP_LAUNCH) {
@@ -960,6 +1757,8 @@ endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
     g_app_manager.driver_control_endpoint = driver_control_endpoint;
     g_app_manager.desktop_session_endpoint = desktop_session_endpoint;
     g_app_manager.printer_service_endpoint = printer_service_endpoint;
+    if (app_manager_restore_installed_apps(&g_app_manager) != 0)
+        kprintf("app-manager: installed app registry could not be restored\n");
 
     thread_t *server = thread_create("os-app-manager", app_manager_server,
                                      &g_app_manager);

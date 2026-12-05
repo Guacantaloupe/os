@@ -15,3 +15,8 @@ _os_app_start:
     svc #0
     brk #0
     .size _os_app_start, .-_os_app_start
+
+    /* Runtime-personality marker consumed by the local sideload gate. It is
+     * descriptive metadata, not publisher authentication. */
+    .section .rodata.os_app_abi,"a",%progbits
+    .asciz "org.os.native.preview-1"

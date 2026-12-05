@@ -2693,6 +2693,7 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
         LINUX_OS_IPC_EINVAL = 22,
         LINUX_OS_IPC_EAGAIN = 11,
         LINUX_OS_IPC_ENOMEM = 12,
+        LINUX_OS_IPC_ETIMEDOUT = 110,
     };
     if (!result) return 0;
 
@@ -2804,8 +2805,10 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
                     number == OS_LINUX_SYS_ENDPOINT_TRY_RECV;
     int sending = number == OS_LINUX_SYS_ENDPOINT_SEND ||
                   number == OS_LINUX_SYS_ENDPOINT_CALL ||
+                  number == OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT ||
                   number == OS_LINUX_SYS_ENDPOINT_CALL_WRITE ||
                   number == OS_LINUX_SYS_ENDPOINT_REPLY;
+    int timed_call = number == OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT;
     if (!receiving && !sending) return 0;
     if (!t || !t->linux_process) {
         *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EPERM;
@@ -2817,7 +2820,7 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
     }
     if (!user_message ||
         !user_range(t, user_message, sizeof(ipc_msg_t), 0) ||
-        ((receiving || number == OS_LINUX_SYS_ENDPOINT_CALL ||
+        ((receiving || number == OS_LINUX_SYS_ENDPOINT_CALL || timed_call ||
           number == OS_LINUX_SYS_ENDPOINT_CALL_WRITE) &&
          !user_range(t, user_message, sizeof(ipc_msg_t), 1))) {
         *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EFAULT;
@@ -2834,10 +2837,16 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
         *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EINVAL;
         return 1;
     }
+    if (timed_call &&
+        (!a3 || a3 > OS_LINUX_ENDPOINT_CALL_TIMEOUT_MAX_TICKS)) {
+        *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EINVAL;
+        return 1;
+    }
     if (sending &&
         ((message.cap_flags & ~(IPC_CAP_PRESENT | IPC_CAP_MOVE)) != 0 ||
          ((message.cap_flags & IPC_CAP_MOVE) != 0 &&
           (message.cap_flags & IPC_CAP_PRESENT) == 0) ||
+         (timed_call && (message.cap_flags & IPC_CAP_MOVE) != 0) ||
          ((message.cap_flags & IPC_CAP_PRESENT) != 0 &&
           message.cap_handle < 0))) {
         *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EINVAL;
@@ -2853,6 +2862,8 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
         rc = endpoint_try_recv(t, (int)endpoint_handle, &message);
     } else if (number == OS_LINUX_SYS_ENDPOINT_CALL) {
         rc = endpoint_call(t, (int)endpoint_handle, &message);
+    } else if (timed_call) {
+        rc = endpoint_call_timeout(t, (int)endpoint_handle, &message, a3);
     } else if (number == OS_LINUX_SYS_ENDPOINT_CALL_WRITE) {
         rc = endpoint_call_write(t, (int)endpoint_handle, &message);
     } else {
@@ -2863,11 +2874,15 @@ static int linux_os_ipc_syscall(thread_t *t, uint64_t number,
         *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EAGAIN;
         return 1;
     }
+    if (rc == -2 && timed_call) {
+        *result = (uint64_t)(int64_t)-LINUX_OS_IPC_ETIMEDOUT;
+        return 1;
+    }
     if (rc != 0) {
         *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EBADF;
         return 1;
     }
-    if (receiving || number == OS_LINUX_SYS_ENDPOINT_CALL ||
+    if (receiving || number == OS_LINUX_SYS_ENDPOINT_CALL || timed_call ||
         number == OS_LINUX_SYS_ENDPOINT_CALL_WRITE) {
         if (copy_to_user(t, user_message, &message, sizeof(message)) != 0) {
             *result = (uint64_t)(int64_t)-LINUX_OS_IPC_EFAULT;

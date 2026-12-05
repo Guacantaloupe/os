@@ -1085,6 +1085,36 @@ int driver_manager_start_manifest(uint64_t manifest_id) {
     return driver_manager_start_manifest_internal(0, -1, manifest_id, 0);
 }
 
+int driver_manager_install_manifest_endpoint(
+    struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
+    uint8_t rights) {
+    if (!manager_initialized || !target || !target->user_rip ||
+        !target->linux_process || endpoint_slot >= DRIVER_MANIFEST_RESOURCE_MAX ||
+        !rights || (rights & (uint8_t)~(CAP_READ | CAP_WRITE)))
+        return -1;
+    manifest_state_t *state = manifest_find(manifest_id);
+    if (!state || !state->started || state->launching ||
+        !state->private_endpoints[endpoint_slot])
+        return -1;
+    int declared = 0;
+    for (uint32_t i = 0; i < state->manifest->resource_count; ++i) {
+        const manifest_resource_t *resource = &state->manifest->resources[i];
+        if (resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
+            resource->arg0 == endpoint_slot &&
+            (resource->rights & rights) == rights) {
+            declared = 1;
+            break;
+        }
+    }
+    if (!declared) return -1;
+    sched_lock();
+    int handle = target->state == THREAD_DEAD ? -1 :
+        cap_install(target, OBJ_ENDPOINT,
+                    state->private_endpoints[endpoint_slot], rights);
+    sched_unlock();
+    return handle;
+}
+
 int driver_manager_start_authorized(struct thread *caller, int manager_handle,
                                     uint64_t manifest_id) {
     return driver_manager_start_manifest_internal(caller, manager_handle,

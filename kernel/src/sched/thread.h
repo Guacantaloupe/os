@@ -388,6 +388,9 @@ typedef struct thread {
     struct endpoint *reply_endpoint;
     int32_t reply_endpoint_cap_handle;
     int awaiting_reply;    /* sender side: blocked inside ep_call */
+    /* A timed RPC may revoke its non-moved request cap if it times out. */
+    int32_t reply_source_cap_handle;
+    int32_t reply_received_cap_handle;
 
     /* MemoryObject mappings pin their backing frames until this address
      * space is destroyed. Bounded to prevent page-table and pinning abuse. */

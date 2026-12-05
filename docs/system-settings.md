@@ -56,7 +56,7 @@
 | 电源 | 未实现 | 电源策略和设备电源状态 |
 | 电池 | 未实现 | 电池状态、容量、充电和健康信息 |
 | 睡眠 | 未实现 | 睡眠策略、唤醒源和恢复会话 |
-| 存储空间 | 部分（容量页已接入，尚无运行时验收） | Settings 通过只读 Desktop Session 操作查看 `/data` 持久卷是否挂载及其总量/可用量，并查看 `/ext` RAM 卷容量；没有逐目录用量、清理或 AArch64 持久卷支持 |
+| 存储空间 | 部分（容量页与双架构挂载路径已接入，尚无运行时验收） | Settings 通过只读 Desktop Session 操作查看 `/data` 持久卷是否挂载及其总量/可用量，并查看 `/ext` RAM 卷容量；没有逐目录用量或清理 |
 | 打印机与扫描仪 | 部分 | 有 USB 打印提交路径和打印权限；没有 Settings 设备管理页，也没有扫描仪支持 |
 | 外部设备 | 未实现 | 设备清单、连接状态、安全移除和用户偏好 |
 | 驱动程序 | 部分 | Settings 可查看受管理驱动并请求启动/停止；硬件匹配和完整设备属性未实现 |
@@ -65,7 +65,7 @@
 
 | 设置项 | 当前状态 | 后续工作 |
 | --- | --- | --- |
-| 应用安装与卸载 | 未实现 | 目前仅在构建时打包应用进入启动镜像；没有 Settings 页面或运行时安装、卸载和签名更新 |
+| 应用安装与卸载 | 部分 | Settings 可从开发者预置的 `/data/system/sideload.osbin` 安装已编译、本机 ISA 的 OS-native ELF，二次确认后登记、启动和卸载；发布者未验证，不支持 `.osapp.zip`、源码构建、签名发行或应用商店 |
 | 默认应用 | 未实现 | 为数据类型选择受授权的系统处理程序 |
 | 文件关联 | 部分 | Welcome 的内建 text/plain 示例和 File Manager 的有限文本文件打开流程会按目录声明调用 Text Viewer；没有用户可配置的默认处理程序或完整 MIME 注册表 |
 | 开机启动项 | 未实现 | 用户可管理的启动服务及授权展示 |
@@ -80,6 +80,8 @@
 
 Settings 现在提供覆盖本清单 47 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明，不伪装成可用的系统控制。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示开关、驱动控制、应用权限与剪贴板、桌面/键盘/指针设置、12/24 小时 UTC 显示格式、存储空间和系统信息。壁纸仅支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 四种渐变预设；Dock 显示状态与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。桌面偏好格式 v7 保留并读取 v6 及更早格式；UTC 时间格式单独保存在带校验和的双槽记录中。该目录和现有控制不代表 47 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
 
+“应用安装与卸载”是独立的开发者 sideload 页面，不是 `.osapp.zip` 安装器或文件选择器。开发者需从外部把由 `scripts/osapp_package.py sideload-elf` 生成的胶囊预置到固定路径 `/data/system/sideload.osbin`；Settings 会显示声明的应用 ID、名称和 capsule 声称的 ELF SHA-256，App Manager 安装时重新计算并校验该摘要、本机 ISA ELF 加载性和 OS-native ABI 标记。安装要求先 review 再单独确认；发布者身份没有经过验证。App Manager 将 ELF 与用户批准类别的 receipt 持久保存到 `/data/system/apps/<id>/`，启动前及重启恢复时都重新校验文件 hash 和可加载性。该 receipt 的校验和没有密钥，不抵御对数据卷的离线篡改。动态条目可在此页枚举、启动和卸载，未接入 Desktop Session 应用目录或启动器；不支持源码包编译、签名发行、可信发布者验证、权限提升或多 ISA 执行。
+
 存储页只接收 Desktop Session 返回的容量数值；查询仅授权给受信任的 Settings，服务端检查 `/data` 文件系统标识与根卷不同后才报告其已挂载，不向 Settings 授予 VFS 路径权限。系统信息页通过只读 Linux ABI 查询显示内核 ABI 版本、目标 ISA、在线 CPU 数和 PMM RAM 总量/可用量，并从受信任 Desktop Session 读取 framebuffer 分辨率；产品版本、CPU 型号和固件标识尚无可靠来源。应用权限页可以管理清单声明的 IPv4 connect/listen 和有界 `printer.submit` 权限；它不提供网卡、打印机或扫描仪的设备配置。其实现位于 `kernel/user/wayland_welcome.c`，设置服务协议位于 `kernel/include/abi/desktop_session.h`，受信任系统应用目录位于 `kernel/include/abi/os_app_catalog.h`。增加新页面时，应通过系统服务提供受限读写操作，不应向 Settings 客户端授予任意设备或内核访问权。
 
-桌面偏好和截图现在优先写到 `/data/system`；数据卷不存在或目录不可用时，仍回退到启动镜像复制进 RAM 的 `/ext/system`。x86-64 启动代码只把唯一 GPT 类型 GUID `a9d5c020-317c-4d7a-9000-4f5344415441` 指定的分区尝试以 ext4 可写方式挂到 `/data`；其他分区保持只读，缺失、重复或不支持写入/flush 时不会选择可写分区，也不会自动格式化。该路径目前只有编译证据，没有 QEMU 或实体磁盘写入、同步和重启读回验收。AArch64 仍没有持久块设备驱动与 `/data` 挂载，因此使用易失回退路径。持久卷后续也将用于壁纸、应用偏好、文件管理和备份。
+桌面偏好和截图现在优先写到 `/data/system`；数据卷不存在或目录不可用时，仍回退到启动镜像复制进 RAM 的 `/ext/system`。x86-64 启动代码只把唯一 GPT 类型 GUID `a9d5c020-317c-4d7a-9000-4f5344415441` 指定的分区尝试以 ext4 可写方式挂到 `/data`。AArch64 构建现包含隔离的 Ring 3 轮询式 NVMe block service，并在封存 VFS 前按同一 GUID 查找 ext4 数据分区；只有 block 服务提供读、写、flush 且 flush 探测成功时，GPT 解析器才会把唯一匹配分区标为可写并挂载。缺失设备、GPT 异常、GUID 缺失或重复、几何/flush 不支持以及挂载失败都会跳过 `/data`；其他 GPT 分区不会被可写挂载，也不会自动格式化。该路径目前只有代码与交叉构建证据，没有 QEMU 或实体磁盘写入、同步和重启读回验收。持久卷后续也将用于壁纸、应用偏好、文件管理和备份。

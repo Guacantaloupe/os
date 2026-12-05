@@ -945,6 +945,7 @@ void driver_manager_start_aarch64(void) {
     if (!manager_prepared || !manager_started) return;
     for (uint32_t i = 0; i < manifest_count; ++i) {
         a64_manifest_state_t *state = &manifests[i];
+        if (state->started) continue;
         int supported = 1;
         for (uint32_t r = 0; r < state->wire.resource_count; ++r) {
             if (state->resources[r].type == DRIVER_RESOURCE_IRQ &&

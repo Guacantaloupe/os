@@ -15,6 +15,12 @@ enum {
     OS_APP_MANAGER_OP_QUERY_EXIT_STATUS = 5,
     OS_APP_MANAGER_OP_TERMINATE_APP_INSTANCES = 6,
     OS_APP_MANAGER_OP_LAUNCH_DATA_HANDLER = 7,
+    /* User-approved, publisher-unverified native ELF sideload. */
+    OS_APP_MANAGER_OP_INSTALL_PACKAGE = 8,
+    /* Remove an installed sideload by stable app entry ID. */
+    OS_APP_MANAGER_OP_UNINSTALL_PACKAGE = 9,
+    /* Query a stable entry ID without granting any process authority. */
+    OS_APP_MANAGER_OP_QUERY_INSTALLED = 10,
 };
 
 enum {
@@ -25,6 +31,38 @@ enum {
     OS_APP_MANAGER_STATUS_RUNNING = 4,
     OS_APP_MANAGER_STATUS_EXITED = 5,
 };
+
+#define OS_APP_MANAGER_SIDELOAD_MAGIC 0x314544495341534FULL /* OSASIDE1 */
+#define OS_APP_MANAGER_INSTALL_USER_CONFIRMED 0x554e434f4e464952ULL
+#define OS_APP_MANAGER_INSTALL_MAX_CAPSULE_BYTES (16ULL * 1024ULL * 1024ULL)
+#define OS_APP_MANAGER_INSTALL_MAX_PAGES 4096U
+#define OS_APP_MANAGER_INSTALLED_ENTRY_BASE 0x4000000000000000ULL
+
+/* Fixed-format developer sideload capsule. Bytes immediately following this
+ * header are the ELF image. The Settings flow must display the app ID/name,
+ * state that publisher authenticity is unverified, and obtain a separate
+ * local confirmation before requesting installation. The kernel recomputes
+ * elf_sha256, validates the ELF for the running ISA, persists a receipt, and
+ * launches without optional app capability grants. This is not an .osapp.zip
+ * or publisher signature verification format. */
+#pragma pack(push, 1)
+typedef struct {
+    uint64_t magic;
+    uint32_t version;
+    uint32_t header_size;
+    uint64_t total_size;
+    uint64_t elf_size;
+    char application_id[129];
+    char display_name[129];
+    uint8_t elf_sha256[32];
+} os_app_manager_sideload_v1_t;
+#pragma pack(pop)
+
+_Static_assert(sizeof(os_app_manager_sideload_v1_t) == 322,
+               "sideload capsule header layout changed");
+#define OS_APP_MANAGER_INSTALL_MAX_ELF_BYTES \
+    (OS_APP_MANAGER_INSTALL_MAX_CAPSULE_BYTES - \
+     sizeof(os_app_manager_sideload_v1_t))
 
 /* LAUNCH request: data[1]=registered application entry ID,
  *                  data[2]=user-approved requested network capability mask.
@@ -54,6 +92,23 @@ enum {
  *                              strips grant/write rights and moves a read-only
  *                              capability to the launched process; the
  *                              handler keeps its normal VFS path root.
+ * INSTALL_PACKAGE request: data[1]=exact sideload capsule byte length,
+ *                          data[2]=OS_APP_MANAGER_INSTALL_USER_CONFIRMED,
+ *                          cap_handle=readable MemoryObject capability with
+ *                          CAP_GRANT, transferred with MOVE. Only the
+ *                          trusted Settings process may call this operation.
+ *                          The capsule format is
+ *                          os_app_manager_sideload_v1_t followed by ELF bytes.
+ *                          The returned entry ID is in reply.data[1].
+ * UNINSTALL_PACKAGE request: data[1]=stable application entry ID,
+ *                            data[2]=0, no capability. This operation is
+ *                            restricted to the trusted Settings process.
+ *                          It stops live instances, unregisters the app with
+ *                          an atomic rename, and removes its files.
+ * QUERY_INSTALLED request: data[1]=stable application entry ID, data[2]=0,
+ *                          no capability. It returns OK with entry ID and
+ *                          ELF size for a registered sideload, NOT_FOUND when
+ *                          absent, and no process control authority.
  * Reply: data[0]=status. Successful LAUNCH replies return the opaque
  * process-instance ID in data[1] and its kernel process-group PID in data[2].
  * Successful LOOKUP_INSTANCE replies return the matching instance ID in

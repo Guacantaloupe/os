@@ -21,3 +21,8 @@ _os_app_start:
     .size _os_app_start, .-_os_app_start
 
     .section .note.GNU-stack,"",@progbits
+
+    /* Runtime-personality marker consumed by the local sideload gate. It is
+     * descriptive metadata, not publisher authentication. */
+    .section .rodata.os_app_abi,"a",@progbits
+    .ascii "org.os.native.preview-1\0"

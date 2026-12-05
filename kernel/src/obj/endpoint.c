@@ -218,6 +218,10 @@ int endpoint_recv(thread_t *t, int handle, ipc_msg_t *out) {
                 sender->reply_server = 0;
                 sender->reply_endpoint = 0;
                 sender->reply_endpoint_cap_handle = -1;
+                sender->reply_source_cap_handle = -1;
+                sender->reply_received_cap_handle = -1;
+                sender->msg_buf.cap_handle = -1;
+                sender->msg_buf.cap_rights = sender->msg_buf.cap_flags = 0;
             }
             sched_wake_locked(sender);
             sched_unlock();
@@ -231,6 +235,9 @@ int endpoint_recv(thread_t *t, int handle, ipc_msg_t *out) {
             t->caller_endpoint = ep;
             t->caller_endpoint_cap_handle = handle;
             sender->reply_server = t;
+            sender->reply_received_cap_handle =
+                (delivered.cap_flags & IPC_CAP_PRESENT)
+                    ? delivered.cap_handle : -1;
         } else {
             sender->ipc_result = 0;
             sched_wake_locked(sender);
@@ -301,6 +308,10 @@ int endpoint_try_recv(thread_t *t, int handle, ipc_msg_t *out) {
                 sender->reply_server = 0;
                 sender->reply_endpoint = 0;
                 sender->reply_endpoint_cap_handle = -1;
+                sender->reply_source_cap_handle = -1;
+                sender->reply_received_cap_handle = -1;
+                sender->msg_buf.cap_handle = -1;
+                sender->msg_buf.cap_rights = sender->msg_buf.cap_flags = 0;
             }
             sched_wake_locked(sender);
             sched_unlock();
@@ -313,6 +324,9 @@ int endpoint_try_recv(thread_t *t, int handle, ipc_msg_t *out) {
             t->caller_endpoint = ep;
             t->caller_endpoint_cap_handle = handle;
             sender->reply_server = t;
+            sender->reply_received_cap_handle =
+                (delivered.cap_flags & IPC_CAP_PRESENT)
+                    ? delivered.cap_handle : -1;
         } else {
             sender->ipc_result = 0;
             sched_wake_locked(sender);
@@ -479,9 +493,33 @@ static void endpoint_remove_waiter_locked(endpoint_t *ep, thread_t *t) {
     t->wait_kind = 0;
 }
 
+static void endpoint_revoke_pending_rpc_cap_locked(thread_t *caller,
+                                                   thread_t *server,
+                                                   int cap_lock_held) {
+    if (!caller || !server || caller->reply_source_cap_handle < 0 ||
+        caller->reply_received_cap_handle < 0)
+        return;
+    int handle = caller->reply_received_cap_handle;
+    int revoke_rc = cap_lock_held
+        ? cap_revoke_derived_locked(
+              caller, caller->reply_source_cap_handle, server, handle,
+              CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA | CAP_INPUT)
+        : cap_revoke_derived(
+              caller, caller->reply_source_cap_handle, server, handle,
+              CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA | CAP_INPUT);
+    if (revoke_rc == 0 &&
+        server->msg_buf.cap_handle == handle &&
+        (server->msg_buf.cap_flags & IPC_CAP_PRESENT)) {
+        server->msg_buf.cap_handle = -1;
+        server->msg_buf.cap_rights = 0;
+        server->msg_buf.cap_flags = 0;
+    }
+}
+
 static void endpoint_cancel_caller_locked(thread_t *caller) {
     if (!caller) return;
     thread_t *server = caller->reply_server;
+    endpoint_revoke_pending_rpc_cap_locked(caller, server, 1);
     if (server && server->caller == caller) {
         server->caller = 0;
         server->caller_endpoint = 0;
@@ -490,6 +528,10 @@ static void endpoint_cancel_caller_locked(thread_t *caller) {
     caller->reply_server = 0;
     caller->reply_endpoint = 0;
     caller->reply_endpoint_cap_handle = -1;
+    caller->reply_source_cap_handle = -1;
+    caller->reply_received_cap_handle = -1;
+    caller->msg_buf.cap_handle = -1;
+    caller->msg_buf.cap_rights = caller->msg_buf.cap_flags = 0;
     if (!caller->awaiting_reply) return;
     caller->awaiting_reply = 0;
     caller->wake_deadline_tick = 0;
@@ -521,6 +563,10 @@ int endpoint_shutdown_locked(endpoint_t *ep, const ipc_msg_t *msg) {
             sender->reply_endpoint = 0;
             sender->reply_endpoint_cap_handle = -1;
             sender->wake_deadline_tick = 0;
+            sender->reply_source_cap_handle = -1;
+            sender->reply_received_cap_handle = -1;
+            sender->msg_buf.cap_handle = -1;
+            sender->msg_buf.cap_rights = sender->msg_buf.cap_flags = 0;
         }
         sender->ipc_result = -1;
         sched_wake_locked(sender);
@@ -630,11 +676,16 @@ void endpoint_timeout_locked(thread_t *t) {
         server->caller_endpoint = 0;
         server->caller_endpoint_cap_handle = -1;
     }
+    endpoint_revoke_pending_rpc_cap_locked(t, server, 0);
     t->reply_server = 0;
     t->reply_endpoint = 0;
     t->reply_endpoint_cap_handle = -1;
+    t->reply_source_cap_handle = -1;
+    t->reply_received_cap_handle = -1;
     t->awaiting_reply = 0;
-    t->ipc_result = -1;
+    t->msg_buf.cap_handle = -1;
+    t->msg_buf.cap_rights = t->msg_buf.cap_flags = 0;
+    t->ipc_result = -2;
 }
 
 void endpoint_close_locked(endpoint_t *ep) {
@@ -647,6 +698,10 @@ void endpoint_close_locked(endpoint_t *ep) {
         t->reply_endpoint = 0;
         t->reply_endpoint_cap_handle = -1;
         t->wake_deadline_tick = 0;
+        t->reply_source_cap_handle = -1;
+        t->reply_received_cap_handle = -1;
+        t->msg_buf.cap_handle = -1;
+        t->msg_buf.cap_rights = t->msg_buf.cap_flags = 0;
         t->ipc_result = -1;
         sched_wake_locked(t);
     }
@@ -681,6 +736,10 @@ void endpoint_thread_exit_locked(thread_t *t) {
         caller->reply_server = 0;
         caller->reply_endpoint = 0;
         caller->reply_endpoint_cap_handle = -1;
+        caller->reply_source_cap_handle = -1;
+        caller->reply_received_cap_handle = -1;
+        caller->msg_buf.cap_handle = -1;
+        caller->msg_buf.cap_rights = caller->msg_buf.cap_flags = 0;
         if (caller->awaiting_reply) {
             caller->awaiting_reply = 0;
             caller->wake_deadline_tick = 0;
@@ -690,6 +749,7 @@ void endpoint_thread_exit_locked(thread_t *t) {
     }
     if (t->reply_server) {
         thread_t *server = t->reply_server;
+        endpoint_revoke_pending_rpc_cap_locked(t, server, 0);
         t->reply_server = 0;
         if (server->caller == t) {
             server->caller = 0;
@@ -699,6 +759,10 @@ void endpoint_thread_exit_locked(thread_t *t) {
     }
     t->reply_endpoint = 0;
     t->reply_endpoint_cap_handle = -1;
+    t->reply_source_cap_handle = -1;
+    t->reply_received_cap_handle = -1;
+    t->msg_buf.cap_handle = -1;
+    t->msg_buf.cap_rights = t->msg_buf.cap_flags = 0;
     t->awaiting_reply = 0;
     t->caller_endpoint = 0;
     t->caller_endpoint_cap_handle = -1;
@@ -714,6 +778,11 @@ static int endpoint_call_locked(thread_t *t, endpoint_t *ep, int cap_handle,
     t->awaiting_reply = 1;
     t->reply_endpoint = ep;
     t->reply_endpoint_cap_handle = cap_handle;
+    t->reply_source_cap_handle =
+        (msg->cap_flags & IPC_CAP_PRESENT) &&
+                !(msg->cap_flags & IPC_CAP_MOVE)
+            ? msg->cap_handle : -1;
+    t->reply_received_cap_handle = -1;
     t->ipc_result = 0;
     t->wake_deadline_tick = timeout_ticks
         ? sched_deadline_after(timeout_ticks) : 0;
@@ -726,6 +795,10 @@ static int endpoint_call_locked(thread_t *t, endpoint_t *ep, int cap_handle,
             t->awaiting_reply = 0;
             t->reply_endpoint = 0;
             t->reply_endpoint_cap_handle = -1;
+            t->reply_source_cap_handle = -1;
+            t->reply_received_cap_handle = -1;
+            t->msg_buf.cap_handle = -1;
+            t->msg_buf.cap_rights = t->msg_buf.cap_flags = 0;
             t->wake_deadline_tick = 0;
             sched_unlock();
             return -1;
@@ -736,6 +809,9 @@ static int endpoint_call_locked(thread_t *t, endpoint_t *ep, int cap_handle,
         receiver->caller_endpoint = ep;
         receiver->caller_endpoint_cap_handle = receiver_cap_handle;
         t->reply_server = receiver;
+        t->reply_received_cap_handle =
+            (delivered.cap_flags & IPC_CAP_PRESENT)
+                ? delivered.cap_handle : -1;
         receiver->ipc_result = 0;
         sched_wake_locked(receiver);
         t->state = THREAD_BLOCKED;
@@ -751,6 +827,10 @@ static int endpoint_call_locked(thread_t *t, endpoint_t *ep, int cap_handle,
         t->reply_endpoint = 0;
         t->reply_endpoint_cap_handle = -1;
         t->wake_deadline_tick = 0;
+        t->reply_source_cap_handle = -1;
+        t->reply_received_cap_handle = -1;
+        t->msg_buf.cap_handle = -1;
+        t->msg_buf.cap_rights = t->msg_buf.cap_flags = 0;
         return t->ipc_result;
     }
 
@@ -760,6 +840,10 @@ static int endpoint_call_locked(thread_t *t, endpoint_t *ep, int cap_handle,
     t->reply_endpoint = 0;
     t->reply_endpoint_cap_handle = -1;
     t->wake_deadline_tick = 0;
+    t->reply_source_cap_handle = -1;
+    t->reply_received_cap_handle = -1;
+    t->msg_buf.cap_handle = -1;
+    t->msg_buf.cap_rights = t->msg_buf.cap_flags = 0;
     return 0;
 }
 
@@ -772,6 +856,21 @@ int endpoint_call(thread_t *t, int handle, ipc_msg_t *msg) {
         return -1;
     }
     return endpoint_call_locked(t, ep, handle, msg, 0);
+}
+
+int endpoint_call_timeout(thread_t *t, int handle, ipc_msg_t *msg,
+                          uint64_t timeout_ticks) {
+    if (!t || !msg || !timeout_ticks ||
+        (msg->cap_flags & IPC_CAP_MOVE) != 0)
+        return -1;
+    sched_lock();
+    endpoint_t *ep = cap_resolve_rights(t, handle, OBJ_ENDPOINT,
+                                       CAP_READ | CAP_WRITE);
+    if (!ep) {
+        sched_unlock();
+        return -1;
+    }
+    return endpoint_call_locked(t, ep, handle, msg, timeout_ticks);
 }
 
 int endpoint_call_write(thread_t *t, int handle, ipc_msg_t *msg) {
@@ -824,6 +923,8 @@ int endpoint_reply(thread_t *t, int handle, const ipc_msg_t *msg) {
     t->caller_endpoint = 0;
     t->caller_endpoint_cap_handle = -1;
     caller->reply_server = 0;
+    caller->reply_source_cap_handle = -1;
+    caller->reply_received_cap_handle = -1;
     caller->msg_buf = delivered;
     caller->ipc_result = 0;
     caller->wake_deadline_tick = 0;

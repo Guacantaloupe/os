@@ -843,3 +843,11 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 2026-12-04 通用数据处理入口：File Manager 获得仅一页额度的数据交接 broker 和受限 Desktop Session 能力。点击受支持的文本文件后，客户端读取 1..4096 字节到 MemoryObject，并以只读/不可委派权限转交 Desktop Session；服务根据 MIME 类型查找清单中声明 `open` 与该类型的 handler，再由 App Manager 二次验证、剥离写入和委派权限，并只把内容能力传给 Text Viewer。File Manager 仍只有 `/ext` 与 `/data` 只读路径权限，Text Viewer 不获得文件路径。当前客户端 MIME 映射只有 `text/plain`；其他 MIME、默认应用选择和大文件打开仍待实现。App Manager 与 Wayland compositor/Settings x86-64、AArch64 目标构建通过；未做 QEMU 运行验收。
 
 2026-12-04 Dock 设置：Settings 的 TASKBAR 类别现在提供受信任的显示/隐藏控制。Desktop Session 校验 Settings 身份后更新 Dock、刷新最大化窗口工作区尺寸，并把状态写入桌面设置双槽 journal。设置记录升至 v7，保留读取 v6 及更早格式；写入报告失败时会回滚当前会话中的 Dock 状态。隐藏 Dock 后 Meta+Space 仍可打开应用菜单。x86-64 与 AArch64 Wayland compositor、Settings 和输入法目标构建通过；尚未做运行验收。Dock 位置、自动隐藏与固定应用仍未实现。
+
+2026-12-05 VirtIO-GPU 2D 路径增量：x86-64 Wayland session 可选启动 Ring 3 VirtIO-GPU 服务，通过限权私有 endpoint 向 compositor 提供查询和帧呈现 RPC；超时 IPC 会撤销服务侧派生能力，映射/呈现失败会撤销 compositor 帧缓冲能力。`scripts/run-wayland-qemu.ps1 -VirtioGpu` 可选择加入该服务与 `virtio-gpu-pci`。x86-64 全量镜像构建、AArch64 compositor 目标构建通过；尚未做 QEMU guest 验收。此路径只提交 CPU 绘制的 2D 帧，不提供 Intel/NVIDIA 原生驱动或 3D 加速。
+
+2026-12-05 GPU 上游核对：Intel i915/Xe、ROCm AMDGPU 和 NVIDIA open-gpu-kernel-modules 已列入 [GPU upstream references](gpu-upstream.md)。它们都是 Linux 驱动栈/回移源码，当前 OS 未实现相应 Linux DRM/KMS 与内存 ABI，不能直接作为本机驱动加载。开发主机报告 NVIDIA RTX 4060 Laptop PCI `10DE:28A0` 和 Intel UHD PCI `8086:A7A8`；没有 AMD GPU 被枚举。当前仍无 Intel/AMD/NVIDIA 原生绑定或硬件加速。
+
+2026-12-05 应用开发者侧载：Settings 增加固定路径 `/data/system/sideload.osbin` 的本机 ISA 预编译 ELF 安装、列表、启动和卸载操作；App Manager 在 Settings 确认后校验 capsule 与 ELF、重算 SHA-256、stage 后原子改名，并在恢复/启动时重新验证。它没有签名发布者认证，也不是通用 `.osapp.zip` 安装器。App Manager 与 Settings x86-64/AArch64 对象编译通过；完整 x86-64 镜像构建通过，尚未做运行时验收。开发者需从外部预置 capsule。
+
+2026-12-05 AArch64 NVMe 数据卷：新增 Ring 3 NVMe block 服务与只匹配唯一受信 GPT GUID 的 `/data` ext4 挂载；只使用已存在且有效的分区，不格式化磁盘，未满足 NVMe、FLUSH、GPT 或 ext4 条件时不挂载 `/data`。AArch64 内核对象、NVMe 服务 ELF 与启动 manifest 已编译；未做 QEMU NVMe 或实体硬件验收。

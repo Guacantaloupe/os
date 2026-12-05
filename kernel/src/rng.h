@@ -11,4 +11,8 @@ int kernel_rng_init(const uint64_t *boot_entropy, size_t boot_entropy_count);
 /* Cryptographic random bytes from the kernel DRBG; fails closed when unready. */
 int kernel_rng_bytes(void *output, size_t length);
 
+/* SHA-256 for persistent kernel-generated validation receipts. */
+int kernel_sha256_digest(const void *input, size_t length,
+                         uint8_t output[32]);
+
 #endif

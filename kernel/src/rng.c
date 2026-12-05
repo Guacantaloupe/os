@@ -162,6 +162,17 @@ static NO_STACK_PROTECTOR void sha256_final(sha256_ctx_t *ctx,
     secure_zero(ctx, sizeof(*ctx));
 }
 
+NO_STACK_PROTECTOR int kernel_sha256_digest(const void *input, size_t length,
+                                            uint8_t output[32]) {
+    if ((!input && length) || !output) return -1;
+    sha256_ctx_t ctx;
+    sha256_init(&ctx);
+    if (length) sha256_update(&ctx, input, length);
+    sha256_final(&ctx, output);
+    secure_zero(&ctx, sizeof(ctx));
+    return 0;
+}
+
 #if defined(__x86_64__)
 static NO_STACK_PROTECTOR int x86_rdseed64(uint64_t *value) {
     unsigned char ready;

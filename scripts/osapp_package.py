@@ -36,6 +36,11 @@ MAX_COMPRESSION_RATIO = 200
 MAX_JSON_INTEGER_DIGITS = 20
 MAX_JSON_NESTING = 64
 CHUNK_SIZE = 64 * 1024
+SIDELOAD_MAGIC = 0x314544495341534F
+SIDELOAD_HEADER = struct.Struct("<QIIQQ129s129s32s")
+SIDELOAD_MAX_CAPSULE_BYTES = 16 * 1024 * 1024
+SIDELOAD_MAX_ELF_BYTES = SIDELOAD_MAX_CAPSULE_BYTES - SIDELOAD_HEADER.size
+OS_NATIVE_ABI_MARKER = b"org.os.native.preview-1\0"
 
 APP_ID_RE = re.compile(
     r"^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
@@ -1457,6 +1462,78 @@ def build_package_all(package_path: Path, output_dir: Path, clang: Path,
         print("Trust: unsigned developer input; this command does not install or authorize it")
 
 
+def create_sideload_capsule(elf_path: Path, application_id: str,
+                            display_name: str, target_isa: str,
+                            output: Path) -> None:
+    """Wrap an already-built OS-native ELF for the local Settings sideload."""
+    if not APP_ID_RE.fullmatch(application_id):
+        fail("id must be a lower-case reverse-DNS application ID")
+    _string(display_name, "display-name", maximum=128)
+    if any(ord(character) < 0x20 or ord(character) > 0x7E
+           for character in display_name):
+        fail("display-name must use printable ASCII")
+    if target_isa not in TARGET_ISAS:
+        fail("isa must be x86_64 or aarch64")
+    try:
+        source_info = elf_path.lstat()
+    except OSError as exc:
+        fail(f"cannot inspect ELF input: {exc}")
+    if stat.S_ISLNK(source_info.st_mode) or not stat.S_ISREG(source_info.st_mode):
+        fail("ELF input must be a regular, non-symlink file")
+    if not 64 <= source_info.st_size <= SIDELOAD_MAX_ELF_BYTES:
+        fail(f"ELF input must be 64..{SIDELOAD_MAX_ELF_BYTES} bytes")
+    try:
+        with elf_path.open("rb") as source:
+            opened_info = os.fstat(source.fileno())
+            if not stat.S_ISREG(opened_info.st_mode):
+                fail("opened ELF input is not a regular file")
+            image = source.read(SIDELOAD_MAX_ELF_BYTES + 1)
+    except OSError as exc:
+        fail(f"cannot read ELF input: {exc}")
+    if len(image) != source_info.st_size or len(image) > SIDELOAD_MAX_ELF_BYTES:
+        fail("ELF input changed while it was read or exceeds the size limit")
+    if (image[:4] != b"\x7fELF" or len(image) < 64 or
+            image[4] != 2 or image[5] != 1 or image[6] != 1):
+        fail("ELF input must be a little-endian ELF64 image")
+    expected_machine = {"x86_64": 62, "aarch64": 183}[target_isa]
+    if struct.unpack_from("<H", image, 18)[0] != expected_machine:
+        fail(f"ELF machine does not match requested {target_isa} ISA")
+    if OS_NATIVE_ABI_MARKER not in image:
+        fail("ELF does not contain the OS-native preview ABI startup marker")
+
+    app_id_field = (application_id.encode("ascii") + b"\0").ljust(129, b"\0")
+    display_field = (display_name.encode("ascii") + b"\0").ljust(129, b"\0")
+    digest = hashlib.sha256(image).digest()
+    total_size = SIDELOAD_HEADER.size + len(image)
+    header = SIDELOAD_HEADER.pack(
+        SIDELOAD_MAGIC, 1, SIDELOAD_HEADER.size, total_size, len(image),
+        app_id_field, display_field, digest,
+    )
+    if output.suffix.casefold() != ".osbin":
+        fail("sideload capsule output must use the .osbin extension")
+    output.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary_name = tempfile.mkstemp(
+        prefix=output.name + ".", suffix=".tmp", dir=output.parent
+    )
+    temporary = Path(temporary_name)
+    try:
+        with os.fdopen(fd, "wb") as destination:
+            destination.write(header)
+            destination.write(image)
+            destination.flush()
+            os.fsync(destination.fileno())
+        os.replace(temporary, output)
+    finally:
+        try:
+            temporary.unlink()
+        except FileNotFoundError:
+            pass
+    print(f"Created local developer sideload capsule: {output}")
+    print(f"Application: {application_id} ({display_name})")
+    print(f"ISA: {target_isa}; ELF bytes: {len(image)}; SHA-256: {digest.hex()}")
+    print("Publisher authenticity is not verified; this does not sign or install the image")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1501,6 +1578,15 @@ def main(argv: list[str] | None = None) -> int:
         "--trusted-key", action="append", default=[], metavar="KEY_ID=PUBLIC_KEY_PEM",
         help="trusted Ed25519 public key; required when building a signed package",
     )
+    sideload_parser = commands.add_parser(
+        "sideload-elf",
+        help="wrap a precompiled OS-native ELF for the local unverified Settings sideload",
+    )
+    sideload_parser.add_argument("elf", type=Path)
+    sideload_parser.add_argument("--id", required=True)
+    sideload_parser.add_argument("--display-name", required=True)
+    sideload_parser.add_argument("--isa", choices=sorted(TARGET_ISAS), required=True)
+    sideload_parser.add_argument("--output", required=True, type=Path)
     args = parser.parse_args(argv)
     try:
         if args.command == "pack":
@@ -1514,10 +1600,13 @@ def main(argv: list[str] | None = None) -> int:
             trusted_keys = _load_trusted_keys(args.trusted_key)
             build_package(args.package, args.output, args.target_isa,
                           args.clang, args.linker, trusted_keys=trusted_keys)
-        else:
+        elif args.command == "build-all":
             trusted_keys = _load_trusted_keys(args.trusted_key)
             build_package_all(args.package, args.output_dir, args.clang,
                               args.linker, trusted_keys=trusted_keys)
+        else:
+            create_sideload_capsule(args.elf, args.id, args.display_name,
+                                    args.isa, args.output)
     except (PackageError, OSError, zipfile.BadZipFile, zlib.error,
             subprocess.CalledProcessError) as exc:
         if isinstance(exc, subprocess.CalledProcessError):

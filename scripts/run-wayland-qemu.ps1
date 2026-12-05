@@ -195,6 +195,28 @@ if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
         $templateLines += "module_string: $($module.Id)"
     }
 }
+if ($VirtioGpu) {
+    & 'scripts/build-virtio-gpu-driver.ps1'
+    if ($LASTEXITCODE) { throw 'Could not build the opt-in VirtIO-GPU driver.' }
+    foreach ($artifact in @(
+        @{ Source = 'build/virtio-gpu-x86_64/virtio-gpu-2d.bin'; File = 'driver-virtio-gpu-2d.bin' },
+        @{ Source = 'build/virtio-gpu-x86_64/virtio-gpu-2d.manifest'; File = 'driver-virtio-gpu-2d.manifest' }
+    )) {
+        if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
+            throw "VirtIO-GPU build did not produce $($artifact.Source)."
+        }
+        Copy-Item -LiteralPath $artifact.Source `
+            -Destination (Join-Path $bootRoot $artifact.File) -Force
+    }
+    foreach ($module in @(
+        @{ File = 'driver-virtio-gpu-2d.bin'; Id = 'driver:virtio-gpu-2d-x86_64' },
+        @{ File = 'driver-virtio-gpu-2d.manifest'; Id = 'manifest:driver:virtio-gpu-2d-x86_64' }
+    )) {
+        if ($templateLines -contains "module_string: $($module.Id)") { continue }
+        $templateLines += "module_path: boot():/$($module.File)"
+        $templateLines += "module_string: $($module.Id)"
+    }
+}
 if ($DockOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $KeyboardMoveOnly) {
     $templateLines += 'module_path: boot():/os-wayland-welcome.elf'
     $templateLines += 'module_string: user:os-wayland-welcome-dock-secondary'
@@ -276,10 +298,8 @@ if ($VirtioVgaFramebuffer) {
     )
 }
 if ($VirtioGpu) {
-    # Keep the GPU behind its own root port so PCI requester isolation can be
-    # checked independently from the NIC and AHCI endpoint. Until the guest
-    # VirtIO-GPU driver is packaged, Limine's framebuffer remains the display
-    # path and this option only exposes the device for driver development.
+    # This is the explicit opt-in path: stage the isolated driver and manifest
+    # above, then expose the VirtIO function behind its own IOMMU root port.
     $arguments += @(
         '-device', 'pcie-root-port,id=rp3,chassis=3,slot=3',
         '-device', 'virtio-gpu-pci,bus=rp3,iommu_platform=on'
