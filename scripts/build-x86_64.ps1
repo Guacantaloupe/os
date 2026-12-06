@@ -1,3 +1,7 @@
+param(
+    [switch]$VirtioSound
+)
+
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
@@ -8,6 +12,7 @@ $objcopy = Join-Path $llvm 'llvm-objcopy.exe'
 $archiver = Join-Path $llvm 'llvm-ar.exe'
 $out = 'build/x86_64'
 $gpuPciProbes = $env:OS_GPU_PCI_PROBES -eq '1'
+$nvmeQemuTest = $env:OS_NVME_QEMU_TEST -eq '1'
 $baseLimineConfig = Get-Content 'bootloader/limine.conf' -Raw
 if ($env:OS_NVME_QEMU_TEST -eq '1') {
     $baseLimineConfig = [regex]::Replace(
@@ -31,6 +36,1147 @@ if ($gpuPciProbes) {
     $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + `
         $gpuPciProbeModuleText.Trim()
 }
+if ($VirtioSound) {
+    & 'scripts/build-virtio-sound-driver.ps1'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($baseLimineConfig -match '(?m)^\s*module_string:\s*driver:virtio-sound-output-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_string:\s*manifest:driver:virtio-sound-output-x86_64\s*$') {
+        throw 'VirtIO-Sound Limine module tags are already present in the base config.'
+    }
+    $virtioSoundModuleText = @'
+    module_path: boot():/driver-virtio-sound-output.bin
+    module_string: driver:virtio-sound-output-x86_64
+    module_path: boot():/driver-virtio-sound-output.manifest
+    module_string: manifest:driver:virtio-sound-output-x86_64
+'@
+    $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + `
+        $virtioSoundModuleText.Trim()
+}
+$firmwareIds = [System.Collections.Generic.HashSet[uint32]]::new()
+foreach ($firmwareTag in [regex]::Matches(
+    $baseLimineConfig,
+    '(?m)^\s*module_string:\s*firmware:([^\s]+)\s*$')) {
+    if ($firmwareTag.Groups[1].Value -cnotmatch '^([0-9a-f]{8}):([0-9a-f]{64})$') {
+        throw "Base Limine config has a malformed firmware module tag: $($firmwareTag.Value.Trim())"
+    }
+    $firmwareId = [Convert]::ToUInt32($firmwareTag.Groups[1].Value, 16)
+    if (-not $firmwareIds.Add($firmwareId)) {
+        throw ('Base Limine config reuses global firmware ID 0x{0:x8}.' -f $firmwareId)
+    }
+}
+$driverModuleIds = [System.Collections.Generic.HashSet[uint32]]::new()
+$driverModuleTags = [System.Collections.Generic.HashSet[string]]::new(
+    [System.StringComparer]::Ordinal)
+$driverModuleTagFiles = @{}
+function Get-StagedDriverModuleImage {
+    param(
+        [string]$Directory,
+        [object]$Staging,
+        [string]$Label
+    )
+    $moduleImage = $Staging.module_image
+    if (-not $moduleImage) {
+        throw "$Label staging descriptor is missing module_image."
+    }
+    try {
+        $moduleId = [Convert]::ToUInt32($moduleImage.module_id)
+        $driverId = [Convert]::ToUInt32($Staging.driver_id)
+        $moduleSize = [Convert]::ToUInt64($moduleImage.size)
+    } catch {
+        throw "$Label staging descriptor has an invalid module ID or size."
+    }
+    $sha256 = [string]$moduleImage.sha256
+    $extension = [IO.Path]::GetExtension([string]$moduleImage.file)
+    if ($extension -ceq '.kog') {
+        throw "$Label staged Linux module-group image is rejected: .kog packaging is disabled until shared guest address-space and ownership-scoped accounting exist."
+    }
+    if ($extension -cne '.ko' -and $extension -cne '.sys') {
+        throw "$Label staging descriptor has an unsupported module image extension."
+    }
+    $expectedFile = 'driver-module-{0:x8}-{1}{2}' -f $moduleId, $sha256, $extension
+    $expectedTag = 'driver-module:{0:x8}:{1}' -f $moduleId, $sha256
+    if ($moduleId -eq 0 -or $moduleId -ne $driverId -or
+        $moduleSize -lt 64 -or $moduleSize -gt 64MB -or
+        $sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        [string]$moduleImage.file -cne $expectedFile -or
+        [string]$Staging.module_image_tag -cne $expectedTag) {
+        throw "$Label staging descriptor has an invalid module image identity."
+    }
+    $modulePath = Join-Path $Directory $expectedFile
+    if (-not (Test-Path -LiteralPath $modulePath -PathType Leaf)) {
+        throw "Staged $Label driver module image is missing: $modulePath"
+    }
+    $actualSize = (Get-Item -LiteralPath $modulePath).Length
+    $actualDigest = (Get-FileHash -LiteralPath $modulePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actualSize -ne $moduleSize -or $actualDigest -cne $sha256) {
+        throw "Staged $Label driver module image size or digest mismatch: $modulePath"
+    }
+    [pscustomobject]@{
+        Path = $modulePath
+        File = $expectedFile
+        Tag = $expectedTag
+        ModuleId = $moduleId
+        Size = $moduleSize
+        Sha256 = $sha256
+    }
+}
+
+function Resolve-StagedDriverArtifact {
+    param(
+        [string]$Directory,
+        [string]$RelativePath,
+        [string]$Label,
+        [string]$BaseDirectory = $Directory
+    )
+    if ([string]::IsNullOrWhiteSpace($RelativePath) -or
+        [IO.Path]::IsPathRooted($RelativePath)) {
+        throw "$Label staging descriptor has an empty or rooted artifact path."
+    }
+    $directoryPath = [IO.Path]::GetFullPath($Directory).TrimEnd([char[]]@('\', '/'))
+    $basePath = [IO.Path]::GetFullPath($BaseDirectory).TrimEnd([char[]]@('\', '/'))
+    $artifactPath = [IO.Path]::GetFullPath((Join-Path $basePath $RelativePath))
+    $directoryPrefix = $directoryPath + [IO.Path]::DirectorySeparatorChar
+    if (-not $artifactPath.StartsWith(
+            $directoryPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "$Label artifact path escapes its staging directory: $RelativePath"
+    }
+    if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
+        throw "$Label staged artifact is missing: $artifactPath"
+    }
+    Assert-NoReparsePointsThroughStagePath `
+        -Path $artifactPath -StopDirectory $directoryPath -Label $Label
+    return $artifactPath
+}
+
+function Assert-NoReparsePointsThroughStagePath {
+    param(
+        [string]$Path,
+        [string]$StopDirectory,
+        [string]$Label
+    )
+    $stopPath = [IO.Path]::GetFullPath($StopDirectory).TrimEnd([char[]]@('\', '/'))
+    $currentPath = [IO.Path]::GetFullPath($Path).TrimEnd([char[]]@('\', '/'))
+    $stopPrefix = $stopPath + [IO.Path]::DirectorySeparatorChar
+    if ($currentPath -cne $stopPath -and
+        -not $currentPath.StartsWith($stopPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "$Label path is outside its required staging boundary: $Path"
+    }
+    while ($true) {
+        if (-not (Test-Path -LiteralPath $currentPath)) {
+            throw "$Label staging path disappeared during validation: $currentPath"
+        }
+        $item = Get-Item -LiteralPath $currentPath -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "$Label staging path contains a reparse point: $currentPath"
+        }
+        if ($currentPath.Equals($stopPath, [StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        $parentPath = Split-Path -Parent $currentPath
+        if ([string]::IsNullOrEmpty($parentPath) -or $parentPath -ceq $currentPath) {
+            throw "$Label staging path does not reach its required boundary: $currentPath"
+        }
+        $currentPath = [IO.Path]::GetFullPath($parentPath).TrimEnd([char[]]@('\', '/'))
+    }
+}
+
+function Assert-StagedManifestMatchesConfig {
+    param(
+        [string]$Directory,
+        [string]$ConfigPath,
+        [string]$ManifestFile,
+        [string]$Label,
+        [object]$Staging = $null
+    )
+    if ([string]::IsNullOrWhiteSpace($ManifestFile) -or
+        [IO.Path]::IsPathRooted($ManifestFile)) {
+        throw "$Label staging descriptor has an invalid manifest file."
+    }
+    $manifestPath = Join-Path $Directory $ManifestFile
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        throw "$Label staged manifest is missing: $manifestPath"
+    }
+    $recompiled = Join-Path 'build' `
+        ('.manifest-recompile-' + [guid]::NewGuid().ToString('N') + '.bin')
+    try {
+        & node 'scripts/make-driver-manifest.js' $ConfigPath $recompiled
+        if ($LASTEXITCODE) {
+            throw "$Label staged manifest config failed to recompile (exit $LASTEXITCODE)."
+        }
+        if (-not (Test-Path -LiteralPath $recompiled -PathType Leaf)) {
+            throw "$Label staged manifest config recompiled without an output manifest."
+        }
+        $configDigest = (Get-FileHash -LiteralPath $recompiled `
+            -Algorithm SHA256).Hash.ToLowerInvariant()
+        $stagedDigest = (Get-FileHash -LiteralPath $manifestPath `
+            -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($configDigest -cne $stagedDigest) {
+            throw "$Label staged manifest does not match its manifest config: $manifestPath"
+        }
+    } finally {
+        if (Test-Path -LiteralPath $recompiled) {
+            Remove-Item -LiteralPath $recompiled -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+function Assert-StagedGpuIrqDescriptor {
+    param(
+        [object]$Staging,
+        [string]$Label
+    )
+    if ([string]$Staging.schema -ceq 'os-i915-linux-driver-staging-v2' -or
+        [string]$Staging.schema -ceq 'os-nvidia-linux-driver-staging-v2') {
+        return $null
+    }
+    $irq = $Staging.irq
+    if (-not $irq) {
+        throw "$Label staging descriptor is missing its IRQ mode."
+    }
+    $mode = [string]$irq.mode
+    if (($mode -cne 'legacy_intx' -and $mode -cne 'optional') -or
+        [int]$irq.cap_slot -ne 2) {
+        throw "$Label staging descriptor has an invalid IRQ mode or capability slot."
+    }
+    if ($mode -ceq 'legacy_intx') {
+        try {
+            $irqLine = [Convert]::ToUInt32($irq.pci_irq_line)
+            $irqNumber = [Convert]::ToUInt32($irq.linux_irq_number)
+        } catch {
+            throw "$Label staging descriptor has an invalid legacy IRQ mapping."
+        }
+        if ($irqLine -lt 1 -or $irqLine -gt 15 -or
+            $irqNumber -gt 0x7fffffff) {
+            throw "$Label staging descriptor has an invalid legacy IRQ mapping."
+        }
+    } elseif ($null -ne $irq.pci_irq_line -or
+              $null -ne $irq.linux_irq_number) {
+        throw "$Label optional-IRQ staging descriptor must not name an IRQ line or number."
+    }
+    return $irq
+}
+$i915StageDirectory = 'build/i915-linux-compat-x86_64'
+$i915StageDescriptor = Join-Path $i915StageDirectory 'staging.json'
+$i915Staging = $null
+$i915ModuleImage = $null
+$i915Irq = $null
+$i915FirmwareFiles = @()
+if (Test-Path -LiteralPath $i915StageDirectory -PathType Container) {
+    if (-not (Test-Path -LiteralPath $i915StageDescriptor -PathType Leaf)) {
+        throw "i915 staging directory exists without staging.json: $i915StageDirectory"
+    }
+    try {
+        $i915Staging = Get-Content -LiteralPath $i915StageDescriptor -Raw |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Cannot read i915 staging descriptor: $($_.Exception.Message)"
+    }
+    if ($i915Staging.schema -notin @(
+            'os-i915-linux-driver-staging-v2',
+            'os-i915-linux-driver-staging-v3') -or
+        $i915Staging.driver_name -ne 'i915-linux-compat' -or
+        $i915Staging.module_tag -ne 'driver:i915-linux-compat-x86_64' -or
+        $i915Staging.manifest_tag -ne 'manifest:driver:i915-linux-compat-x86_64' -or
+        $i915Staging.runner_file -ne 'i915-linux-compat.elf' -or
+        $i915Staging.manifest_file -ne 'i915-linux-compat.manifest' -or
+        $i915Staging.input_module_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $i915Staging.runner_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $i915Staging.manifest_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        -not $i915Staging.firmware -or $i915Staging.firmware.Count -eq 0 -or
+        $i915Staging.firmware.Count -gt 16) {
+        throw 'i915 staging descriptor has an unsupported schema or module set.'
+    }
+    $i915Irq = Assert-StagedGpuIrqDescriptor -Staging $i915Staging -Label 'i915'
+    $i915Pci = $i915Staging.pci
+    if (-not $i915Pci) {
+        throw 'i915 staging descriptor is missing its selected PCI identity.'
+    }
+    try {
+        $i915PciVendor = [Convert]::ToUInt32($i915Pci.vendor_id)
+        $i915PciDevice = [Convert]::ToUInt32($i915Pci.device_id)
+        $i915PciBus = [Convert]::ToUInt32($i915Pci.bus)
+        $i915PciDeviceNumber = [Convert]::ToUInt32($i915Pci.device)
+        $i915PciFunction = [Convert]::ToUInt32($i915Pci.function)
+    } catch {
+        throw 'i915 staging descriptor has an invalid PCI identity.'
+    }
+    if ($i915PciVendor -ne 0x8086 -or
+        $i915PciDevice -lt 1 -or $i915PciDevice -ge 0xffff -or
+        $i915PciBus -gt 255 -or $i915PciDeviceNumber -gt 31 -or
+        $i915PciFunction -ne 0) {
+        throw 'i915 staging descriptor PCI identity is not a valid Intel display function 0.'
+    }
+    $i915ModuleImage = Get-StagedDriverModuleImage `
+        -Directory $i915StageDirectory -Staging $i915Staging -Label 'i915'
+    if ([IO.Path]::GetExtension($i915ModuleImage.File) -cne '.ko') {
+        throw 'i915 staging descriptor must reference a .ko module image.'
+    }
+    if ($i915Staging.input_module_sha256 -cne $i915ModuleImage.Sha256) {
+        throw 'i915 staging descriptor module hash does not match module_image.'
+    }
+    foreach ($artifact in @(
+        [pscustomobject]@{ File = $i915Staging.runner_file; Digest = $i915Staging.runner_sha256 },
+        [pscustomobject]@{ File = $i915Staging.manifest_file; Digest = $i915Staging.manifest_sha256 }
+    )) {
+        $artifactPath = Join-Path $i915StageDirectory $artifact.File
+        if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
+            throw "Staged i915 artifact is missing: $artifactPath"
+        }
+        $artifactDigest = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($artifactDigest -cne $artifact.Digest) {
+            throw "Staged i915 artifact digest mismatch: $artifactPath"
+        }
+    }
+    $i915FirmwareTotal = 0
+    foreach ($firmware in $i915Staging.firmware) {
+        try {
+            $firmwareId = [Convert]::ToUInt32($firmware.id)
+            $firmwareSize = [Convert]::ToUInt64($firmware.size)
+        } catch {
+            throw 'i915 staging descriptor contains an invalid firmware identity.'
+        }
+        if ($firmwareId -lt 0x49000000 -or $firmwareId -gt 0x49ffffff -or
+            -not $firmwareIds.Add($firmwareId) -or
+            $firmware.name -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,126}$' -or
+            $firmware.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            $firmwareSize -lt 1 -or $firmwareSize -gt 16MB -or
+            $firmware.file -cne ('firmware-{0:x8}-{1}.bin' -f $firmwareId, $firmware.sha256)) {
+            throw 'i915 staging descriptor contains an invalid firmware identity.'
+        }
+        $firmwarePath = Join-Path $i915StageDirectory $firmware.file
+        if (-not (Test-Path -LiteralPath $firmwarePath -PathType Leaf)) {
+            throw "Staged i915 firmware file is missing: $firmwarePath"
+        }
+        $actualFirmwareSize = (Get-Item -LiteralPath $firmwarePath).Length
+        if ($actualFirmwareSize -ne $firmwareSize) {
+            throw "Staged i915 firmware size mismatch: $firmwarePath"
+        }
+        $firmwareDigest = (Get-FileHash -LiteralPath $firmwarePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($firmwareDigest -cne $firmware.sha256) {
+            throw "Staged i915 firmware digest mismatch: $firmwarePath"
+        }
+        $i915FirmwareTotal += $firmwareSize
+        $i915FirmwareFiles += [pscustomobject]@{
+            Path = $firmwarePath
+            File = $firmware.file
+            Tag = ('firmware:{0:x8}:{1}' -f $firmwareId, $firmware.sha256)
+        }
+    }
+    if ($i915FirmwareTotal -gt 16MB) {
+        throw 'i915 staging descriptor combined firmware exceeds 16 MiB.'
+    }
+    if ($baseLimineConfig -match '(?m)^\s*module_string:\s*driver:i915-linux-compat-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_string:\s*manifest:driver:i915-linux-compat-x86_64\s*$') {
+        throw 'i915 Limine module tags are already present in the base config.'
+    }
+    $i915ModuleLines = @(
+        '    module_path: boot():/i915-linux-compat.elf',
+        '    module_string: driver:i915-linux-compat-x86_64',
+        '    module_path: boot():/i915-linux-compat.manifest',
+        '    module_string: manifest:driver:i915-linux-compat-x86_64',
+        "    module_path: boot():/$($i915ModuleImage.File)",
+        "    module_string: $($i915ModuleImage.Tag)"
+    )
+    foreach ($firmware in $i915FirmwareFiles) {
+        $i915ModuleLines += "    module_path: boot():/$($firmware.File)"
+        $i915ModuleLines += "    module_string: $($firmware.Tag)"
+    }
+    $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + ($i915ModuleLines -join "`n")
+}
+$nvidiaStageDirectory = 'build/nvidia-linux-compat-x86_64'
+$nvidiaStageDescriptor = Join-Path $nvidiaStageDirectory 'staging.json'
+$nvidiaStaging = $null
+$nvidiaModuleImage = $null
+$nvidiaIrq = $null
+$nvidiaFirmwareFiles = @()
+if (Test-Path -LiteralPath $nvidiaStageDirectory -PathType Container) {
+    $nvidiaAdaDeviceTablePath = 'config/nvidia-ada-pci-device-ids.json'
+    try {
+        $nvidiaAdaDeviceTable = Get-Content -LiteralPath $nvidiaAdaDeviceTablePath -Raw |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Cannot read NVIDIA Ada PCI ID table: $($_.Exception.Message)"
+    }
+    if ($nvidiaAdaDeviceTable.schema -cne 'os-nvidia-ada-pci-device-ids-v1' -or
+        -not $nvidiaAdaDeviceTable.device_ids -or
+        $nvidiaAdaDeviceTable.source -cne 'https://github.com/NVIDIA/open-gpu-kernel-modules' -or
+        $nvidiaAdaDeviceTable.source_release -cne '620.85.02') {
+        throw 'NVIDIA Ada PCI ID table has unsupported provenance or schema.'
+    }
+    $nvidiaAdaDeviceIds = [System.Collections.Generic.HashSet[uint32]]::new()
+    foreach ($deviceIdText in $nvidiaAdaDeviceTable.device_ids) {
+        if ([string]$deviceIdText -cnotmatch '^0x[0-9a-f]{4}$') {
+            throw "NVIDIA Ada PCI ID table contains an invalid ID: $deviceIdText"
+        }
+        $adaDeviceId = [Convert]::ToUInt32(([string]$deviceIdText).Substring(2), 16)
+        if ($adaDeviceId -eq 0 -or -not $nvidiaAdaDeviceIds.Add($adaDeviceId)) {
+            throw "NVIDIA Ada PCI ID table contains a duplicate or zero ID: $deviceIdText"
+        }
+    }
+    if (-not (Test-Path -LiteralPath $nvidiaStageDescriptor -PathType Leaf)) {
+        throw "NVIDIA staging directory exists without staging.json: $nvidiaStageDirectory"
+    }
+    try {
+        $nvidiaStaging = Get-Content -LiteralPath $nvidiaStageDescriptor -Raw |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Cannot read NVIDIA staging descriptor: $($_.Exception.Message)"
+    }
+    try {
+        $nvidiaDeviceId = [Convert]::ToUInt32($nvidiaStaging.pci.device_id)
+        $nvidiaPciBus = [Convert]::ToUInt32($nvidiaStaging.pci.bus)
+        $nvidiaPciDeviceNumber = [Convert]::ToUInt32($nvidiaStaging.pci.device)
+        $nvidiaPciFunction = [Convert]::ToUInt32($nvidiaStaging.pci.function)
+    } catch {
+        throw 'NVIDIA staging descriptor has an invalid PCI identity.'
+    }
+    if ($nvidiaStaging.schema -notin @(
+            'os-nvidia-linux-driver-staging-v2',
+            'os-nvidia-linux-driver-staging-v3') -or
+        $nvidiaStaging.driver_name -ne 'nvidia-linux-compat' -or
+        $nvidiaStaging.module_tag -ne 'driver:nvidia-linux-compat-x86_64' -or
+        $nvidiaStaging.manifest_tag -ne 'manifest:driver:nvidia-linux-compat-x86_64' -or
+        $nvidiaStaging.runner_file -ne 'nvidia-linux-compat.elf' -or
+        $nvidiaStaging.manifest_file -ne 'nvidia-linux-compat.manifest' -or
+        $nvidiaStaging.nvidia_release -notmatch '^[0-9]+\.[0-9]+(\.[0-9]+){0,2}$' -or
+        $nvidiaStaging.firmware_release -ne $nvidiaStaging.nvidia_release -or
+        $nvidiaStaging.input_module_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $nvidiaStaging.runner_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $nvidiaStaging.manifest_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $nvidiaStaging.pci.vendor_id -ne 0x10de -or
+        $nvidiaPciBus -gt 255 -or $nvidiaPciDeviceNumber -gt 31 -or
+        $nvidiaPciFunction -gt 7 -or
+        -not $nvidiaAdaDeviceIds.Contains($nvidiaDeviceId) -or
+        -not $nvidiaStaging.firmware -or $nvidiaStaging.firmware.Count -eq 0 -or
+        $nvidiaStaging.firmware.Count -gt 16) {
+        throw 'NVIDIA staging descriptor has an unsupported schema, target, or module release.'
+    }
+    $nvidiaIrq = Assert-StagedGpuIrqDescriptor -Staging $nvidiaStaging -Label 'NVIDIA'
+    $nvidiaModuleImage = Get-StagedDriverModuleImage `
+        -Directory $nvidiaStageDirectory -Staging $nvidiaStaging -Label 'NVIDIA'
+    $nvidiaModuleExtension = [IO.Path]::GetExtension($nvidiaModuleImage.File)
+    if ($nvidiaModuleExtension -ceq '.kog') {
+        throw 'NVIDIA .kog module-group staging is rejected: Linux .ko module groups are disabled until shared guest address-space and ownership-scoped accounting exist.'
+    }
+    if ($nvidiaStaging.module_group) {
+        throw 'NVIDIA module-group staging metadata is rejected: Linux .ko module groups are disabled; stage a single .ko image.'
+    }
+    if ($nvidiaModuleExtension -cne '.ko') {
+        throw 'NVIDIA staging descriptor must reference a single .ko module image.'
+    }
+    if ($nvidiaStaging.input_module_sha256 -cne $nvidiaModuleImage.Sha256) {
+        throw 'NVIDIA staging descriptor module hash does not match module_image.'
+    }
+    foreach ($artifact in @(
+        [pscustomobject]@{ File = $nvidiaStaging.runner_file; Digest = $nvidiaStaging.runner_sha256 },
+        [pscustomobject]@{ File = $nvidiaStaging.manifest_file; Digest = $nvidiaStaging.manifest_sha256 },
+        [pscustomobject]@{ File = $nvidiaModuleImage.File; Digest = $nvidiaModuleImage.Sha256 }
+    )) {
+        $artifactPath = Join-Path $nvidiaStageDirectory $artifact.File
+        if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
+            throw "Staged NVIDIA artifact is missing: $artifactPath"
+        }
+        $artifactDigest = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($artifactDigest -cne $artifact.Digest) {
+            throw "Staged NVIDIA artifact digest mismatch: $artifactPath"
+        }
+    }
+    $nvidiaGspName = "nvidia/$($nvidiaStaging.nvidia_release)/gsp_ad10x.bin"
+    $nvidiaFirmwareTotal = 0
+    foreach ($firmware in $nvidiaStaging.firmware) {
+        try {
+            $firmwareId = [Convert]::ToUInt32($firmware.id)
+            $firmwareSize = [Convert]::ToUInt64($firmware.size)
+        } catch {
+            throw 'NVIDIA staging descriptor contains an invalid firmware identity.'
+        }
+        if ($firmwareId -lt 0x4e000000 -or $firmwareId -gt 0x4effffff -or
+            -not $firmwareIds.Add($firmwareId) -or
+            $firmware.name -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,126}$' -or
+            $firmware.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            $firmwareSize -lt 1 -or $firmwareSize -gt 64MB -or
+            $firmware.file -cne ('firmware-{0:x8}-{1}.bin' -f $firmwareId, $firmware.sha256)) {
+            throw 'NVIDIA staging descriptor contains an invalid firmware identity.'
+        }
+        $firmwarePath = Join-Path $nvidiaStageDirectory $firmware.file
+        if (-not (Test-Path -LiteralPath $firmwarePath -PathType Leaf)) {
+            throw "Staged NVIDIA firmware file is missing: $firmwarePath"
+        }
+        $actualFirmwareSize = (Get-Item -LiteralPath $firmwarePath).Length
+        if ($actualFirmwareSize -ne $firmwareSize) {
+            throw "Staged NVIDIA firmware size mismatch: $firmwarePath"
+        }
+        $firmwareDigest = (Get-FileHash -LiteralPath $firmwarePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($firmwareDigest -cne $firmware.sha256) {
+            throw "Staged NVIDIA firmware digest mismatch: $firmwarePath"
+        }
+        $nvidiaFirmwareTotal += $firmwareSize
+        $nvidiaFirmwareFiles += [pscustomobject]@{
+            Path = $firmwarePath
+            File = $firmware.file
+            Tag = ('firmware:{0:x8}:{1}' -f $firmwareId, $firmware.sha256)
+            Name = $firmware.name
+        }
+    }
+    if ($nvidiaFirmwareTotal -gt 64MB) {
+        throw 'NVIDIA staging descriptor combined firmware exceeds 64 MiB.'
+    }
+    if (-not ($nvidiaFirmwareFiles | Where-Object { $_.Name -eq $nvidiaGspName })) {
+        throw "NVIDIA Ada staging bundle is missing exact GSP firmware $nvidiaGspName"
+    }
+    if ($baseLimineConfig -match '(?m)^\s*module_string:\s*driver:nvidia-linux-compat-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_string:\s*manifest:driver:nvidia-linux-compat-x86_64\s*$') {
+        throw 'NVIDIA Limine module tags are already present in the base config.'
+    }
+    $nvidiaModuleLines = @(
+        '    module_path: boot():/nvidia-linux-compat.elf',
+        '    module_string: driver:nvidia-linux-compat-x86_64',
+        '    module_path: boot():/nvidia-linux-compat.manifest',
+        '    module_string: manifest:driver:nvidia-linux-compat-x86_64',
+        "    module_path: boot():/$($nvidiaModuleImage.File)",
+        "    module_string: $($nvidiaModuleImage.Tag)"
+    )
+    foreach ($firmware in $nvidiaFirmwareFiles) {
+        $nvidiaModuleLines += "    module_path: boot():/$($firmware.File)"
+        $nvidiaModuleLines += "    module_string: $($firmware.Tag)"
+    }
+    $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + ($nvidiaModuleLines -join "`n")
+}
+
+$windowsStageWorkspaceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$windowsNativeStageRoot = 'build/windows-native-drivers-x86_64'
+$windowsDriverStages = @()
+$windowsDriverIds = [System.Collections.Generic.HashSet[uint32]]::new()
+$windowsEspFileNames = [System.Collections.Generic.HashSet[string]]::new(
+    [System.StringComparer]::OrdinalIgnoreCase)
+foreach ($modulePathMatch in [regex]::Matches(
+    $baseLimineConfig,
+    '(?m)^\s*module_path:\s*boot\(\):/([^\s]+)\s*$')) {
+    $null = $windowsEspFileNames.Add([IO.Path]::GetFileName($modulePathMatch.Groups[1].Value))
+}
+if (Test-Path -LiteralPath $windowsNativeStageRoot -PathType Container) {
+    $windowsStageWorkspaceFull = $windowsStageWorkspaceRoot.TrimEnd([char[]]@('\', '/'))
+    $windowsStageRootItem = Get-Item -LiteralPath $windowsNativeStageRoot -Force
+    if (($windowsStageRootItem.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw "Windows driver stage root cannot be a reparse point: $windowsNativeStageRoot"
+    }
+    $windowsStageRootFull = [IO.Path]::GetFullPath($windowsNativeStageRoot).TrimEnd([char[]]@('\', '/'))
+    Assert-NoReparsePointsThroughStagePath `
+        -Path $windowsStageRootFull -StopDirectory $windowsStageWorkspaceFull `
+        -Label 'Windows driver stage root'
+    $windowsStageDescriptors = @(
+        Get-ChildItem -LiteralPath $windowsNativeStageRoot `
+            -Filter '*.staging.json' -File -Recurse
+    )
+    foreach ($descriptor in $windowsStageDescriptors) {
+        $stageDirectory = [IO.Path]::GetFullPath($descriptor.DirectoryName).TrimEnd([char[]]@('\', '/'))
+        $stageRootPrefix = $windowsStageRootFull + [IO.Path]::DirectorySeparatorChar
+        if (-not $stageDirectory.StartsWith(
+                $stageRootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Windows driver staging descriptor is outside its stage root: $($descriptor.FullName)"
+        }
+        $stageLabel = "Windows driver $($descriptor.BaseName)"
+        Assert-NoReparsePointsThroughStagePath `
+            -Path $stageDirectory -StopDirectory $windowsStageRootFull `
+            -Label "$stageLabel descriptor directory"
+        Assert-NoReparsePointsThroughStagePath `
+            -Path $descriptor.FullName -StopDirectory $stageDirectory `
+            -Label "$stageLabel descriptor"
+        try {
+            $staging = Get-Content -LiteralPath $descriptor.FullName -Raw |
+                ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            throw "Cannot read $stageLabel descriptor: $($_.Exception.Message)"
+        }
+        if ($staging.schema -cne 'os-windows-native-driver-staging-v1') {
+            throw "$stageLabel descriptor has an unsupported schema."
+        }
+        if ($staging.target_isa -ceq 'aarch64') { continue }
+        if ($staging.target_isa -cne 'x86_64') {
+            throw "$stageLabel descriptor has a missing or unsupported target ISA."
+        }
+        try {
+            $driverId = [Convert]::ToUInt32($staging.driver_id)
+            $moduleId = [Convert]::ToUInt32($staging.module_image.module_id)
+            $moduleSize = [Convert]::ToUInt64($staging.module_image.size)
+        } catch {
+            throw "$stageLabel descriptor has an invalid driver ID or module image size."
+        }
+        $moduleImage = $staging.module_image
+        $moduleSha256 = [string]$moduleImage.sha256
+        $moduleFile = [string]$moduleImage.file
+        $moduleImageTag = 'driver-module:{0:x8}:{1}' -f $moduleId, $moduleSha256
+        $expectedModuleFile = 'driver-module-{0:x8}-{1}.sys' -f $moduleId, $moduleSha256
+        $moduleTag = [string]$staging.module_tag
+        $manifestTag = [string]$staging.manifest_tag
+        if ($driverId -eq 0 -or $moduleId -ne $driverId -or
+            -not $windowsDriverIds.Add($driverId) -or
+            $moduleSize -lt 256 -or $moduleSize -gt 64MB -or
+            $moduleSha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            $moduleFile -cne $expectedModuleFile -or
+            [string]$staging.module_image_tag -cne $moduleImageTag -or
+            $moduleTag -cnotmatch '^driver:[A-Za-z0-9._-]{1,56}$' -or
+            $manifestTag -cne "manifest:$moduleTag") {
+            throw "$stageLabel descriptor has an invalid or duplicate driver/module identity."
+        }
+        foreach ($tag in @($moduleTag, $manifestTag, $moduleImageTag)) {
+            $escapedTag = [regex]::Escape($tag)
+            if ($baseLimineConfig -match "(?m)^\s*module_string:\s*$escapedTag\s*$") {
+                throw "$stageLabel reuses a Limine tag already present in the active config: $tag"
+            }
+        }
+        foreach ($existingModuleTag in [regex]::Matches(
+            $baseLimineConfig,
+            '(?m)^\s*module_string:\s*driver-module:([0-9a-f]{8}):[0-9a-f]{64}\s*$')) {
+            if ([Convert]::ToUInt32($existingModuleTag.Groups[1].Value, 16) -eq $moduleId) {
+                throw "$stageLabel reuses driver module ID 0x$('{0:x8}' -f $moduleId) already in the active config."
+            }
+        }
+
+        $runnerPath = Resolve-StagedDriverArtifact `
+            -Directory $stageDirectory -RelativePath ([string]$staging.runner_file) `
+            -Label "$stageLabel runner"
+        $manifestPath = Resolve-StagedDriverArtifact `
+            -Directory $stageDirectory -RelativePath ([string]$staging.manifest_file) `
+            -Label "$stageLabel manifest"
+        $manifestConfigPath = Resolve-StagedDriverArtifact `
+            -Directory $stageDirectory -RelativePath ([string]$staging.manifest_config_file) `
+            -Label "$stageLabel manifest config"
+        $modulePath = Resolve-StagedDriverArtifact `
+            -Directory $stageDirectory -RelativePath $moduleFile -Label "$stageLabel module image"
+        $moduleImage = Get-StagedDriverModuleImage `
+            -Directory $stageDirectory -Staging $staging -Label $stageLabel
+        if ([IO.Path]::GetFullPath($moduleImage.Path) -cne $modulePath) {
+            throw "$stageLabel module image path is inconsistent with its staging descriptor."
+        }
+        $stagingModulePath = Resolve-StagedDriverArtifact `
+            -Directory $stageDirectory -RelativePath ([string]$staging.module_image_source) `
+            -Label "$stageLabel staging module source"
+        if ([IO.Path]::GetFullPath($stagingModulePath) -cne $modulePath) {
+            throw "$stageLabel staging module source does not match its .sys artifact."
+        }
+        foreach ($artifact in @(
+            [pscustomobject]@{
+                Path = $runnerPath
+                Digest = [string]$staging.runner_sha256
+                Label = 'runner'
+            },
+            [pscustomobject]@{
+                Path = $manifestPath
+                Digest = [string]$staging.manifest_sha256
+                Label = 'manifest'
+            },
+            [pscustomobject]@{
+                Path = $manifestConfigPath
+                Digest = [string]$staging.manifest_config_sha256
+                Label = 'manifest config'
+            }
+        )) {
+            if ($artifact.Digest -cnotmatch '^[0-9a-f]{64}$') {
+                throw "$stageLabel $($artifact.Label) digest is missing or malformed."
+            }
+            $actualDigest = (Get-FileHash -LiteralPath $artifact.Path `
+                -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($actualDigest -cne $artifact.Digest) {
+                throw "$stageLabel $($artifact.Label) digest mismatch: $($artifact.Path)"
+            }
+        }
+        try {
+            $manifestConfig = Get-Content -LiteralPath $manifestConfigPath -Raw |
+                ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            throw "Cannot read $stageLabel manifest config: $($_.Exception.Message)"
+        }
+        $configModuleSource = [string]$manifestConfig.module_image_source
+        $configModulePath = Resolve-StagedDriverArtifact `
+            -Directory $stageDirectory -BaseDirectory (Split-Path -Parent $manifestConfigPath) `
+            -RelativePath $configModuleSource -Label "$stageLabel manifest module source"
+        if ([IO.Path]::GetFullPath($configModulePath) -cne $modulePath -or
+            [string]$manifestConfig.module_image_tag -cne $moduleImageTag -or
+            [Convert]::ToUInt32($manifestConfig.id) -ne $driverId -or
+            [string]$manifestConfig.image_module -cne $moduleTag) {
+            throw "$stageLabel manifest config does not match its staged module identity."
+        }
+        $moduleResources = @($manifestConfig.resources | Where-Object {
+            $_.type -eq 'driver_module_image'
+        })
+        if ($moduleResources.Count -ne 1 -or
+            @($moduleResources[0].rights).Count -ne 1 -or
+            [string]$moduleResources[0].rights[0] -cne 'read' -or
+            [Convert]::ToUInt32($moduleResources[0].module_id) -ne $driverId -or
+            [Convert]::ToUInt64($moduleResources[0].size) -ne $moduleSize -or
+            [string]$moduleResources[0].sha256 -cne $moduleSha256 -or
+            [string]$moduleResources[0].file -cne $moduleFile) {
+            throw "$stageLabel manifest resource does not match its external .sys module."
+        }
+        $runnerFileName = [IO.Path]::GetFileName([string]$staging.runner_file)
+        $manifestFileName = [IO.Path]::GetFileName([string]$staging.manifest_file)
+        foreach ($fileName in @($runnerFileName, $manifestFileName, $moduleFile)) {
+            if ($fileName -cnotmatch '^[A-Za-z0-9._-]+$' -or
+                $fileName -in @('.', '..') -or
+                -not $windowsEspFileNames.Add($fileName)) {
+                throw "$stageLabel contains an invalid or colliding ESP filename: $fileName"
+            }
+        }
+        $moduleLines = @(
+            "    module_path: boot():/$runnerFileName",
+            "    module_string: $moduleTag",
+            "    module_path: boot():/$manifestFileName",
+            "    module_string: $manifestTag",
+            "    module_path: boot():/$moduleFile",
+            "    module_string: $moduleImageTag"
+        )
+        $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + ($moduleLines -join "`n")
+        $windowsDriverStages += [pscustomobject]@{
+            Id = $driverId
+            ModuleTag = $moduleTag
+            ManifestTag = $manifestTag
+            ModuleImageTag = $moduleImageTag
+            RunnerPath = $runnerPath
+            RunnerFileName = $runnerFileName
+            ManifestPath = $manifestPath
+            ManifestFileName = $manifestFileName
+            ManifestConfigPath = $manifestConfigPath
+            ManifestConfig = $manifestConfig
+            ModulePath = $modulePath
+            ModuleFileName = $moduleFile
+            ModuleImage = $moduleImage
+        }
+    }
+}
+
+$manifestConfigByImageModule = @{}
+$i915ManifestPci = $null
+$i915ManifestFirmware = $null
+if ($i915Staging) {
+    $i915ManifestPci = $i915Staging.pci
+    $i915ManifestFirmware = $i915Staging.firmware
+}
+$nvidiaManifestPci = $null
+$nvidiaManifestFirmware = $null
+if ($nvidiaStaging) {
+    $nvidiaManifestPci = $nvidiaStaging.pci
+    $nvidiaManifestFirmware = $nvidiaStaging.firmware
+}
+foreach ($configPath in Get-ChildItem -LiteralPath 'config' -Filter 'driver-*.json' -File) {
+    try {
+        $manifestConfig = Get-Content -LiteralPath $configPath.FullName -Raw |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Cannot read driver manifest config $($configPath.FullName): $($_.Exception.Message)"
+    }
+    if (-not $manifestConfig.image_module -or
+        $manifestConfigByImageModule.ContainsKey($manifestConfig.image_module)) {
+        throw "Driver manifest config has a missing or duplicate image_module: $($configPath.FullName)"
+    }
+    $manifestConfigByImageModule[$manifestConfig.image_module] = $manifestConfig
+}
+foreach ($staged in @(
+    [pscustomobject]@{
+        Directory = $i915StageDirectory
+        Staging = $i915Staging
+        ConfigFile = 'i915-linux-compat.manifest.json'
+        Label = 'i915'
+        Pci = $i915ManifestPci
+        Firmware = $i915ManifestFirmware
+        Irq = $i915Irq
+    },
+    [pscustomobject]@{
+        Directory = $nvidiaStageDirectory
+        Staging = $nvidiaStaging
+        ConfigFile = 'nvidia-linux-compat.manifest.json'
+        Label = 'NVIDIA'
+        Pci = $nvidiaManifestPci
+        Firmware = $nvidiaManifestFirmware
+        Irq = $nvidiaIrq
+    }
+)) {
+    if (-not $staged.Staging) { continue }
+    $stageConfigPath = Join-Path $staged.Directory $staged.ConfigFile
+    if (-not (Test-Path -LiteralPath $stageConfigPath -PathType Leaf)) {
+        throw "Staged manifest configuration is missing: $stageConfigPath"
+    }
+    try {
+        $manifestConfig = Get-Content -LiteralPath $stageConfigPath -Raw |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Cannot read staged manifest config: $($_.Exception.Message)"
+    }
+    Assert-StagedManifestMatchesConfig `
+        -Directory $staged.Directory `
+        -ConfigPath $stageConfigPath `
+        -ManifestFile ([string]$staged.Staging.manifest_file) `
+        -Label $staged.Label `
+        -Staging $staged.Staging
+    if ($manifestConfig.id -ne $staged.Staging.driver_id -or
+        $manifestConfig.image_module -ne $staged.Staging.module_tag -or
+        $manifestConfigByImageModule.ContainsKey($manifestConfig.image_module)) {
+        throw "Staged manifest ID/image tag conflicts with another source: $stageConfigPath"
+    }
+    $moduleResources = @($manifestConfig.resources | Where-Object {
+        $_.type -eq 'driver_module_image'
+    })
+    if ($moduleResources.Count -ne 1 -or
+        [Convert]::ToUInt32($moduleResources[0].module_id) -ne
+            [Convert]::ToUInt32($staged.Staging.module_image.module_id) -or
+        [Convert]::ToUInt64($moduleResources[0].size) -ne
+            [Convert]::ToUInt64($staged.Staging.module_image.size) -or
+        [string]$moduleResources[0].sha256 -cne
+            [string]$staged.Staging.module_image.sha256 -or
+        [string]$moduleResources[0].file -cne
+            [string]$staged.Staging.module_image.file) {
+        throw "Staged manifest/module image mismatch: $stageConfigPath"
+    }
+    if (-not $staged.Pci) {
+        throw "$($staged.Label) staged descriptor is missing its PCI identity: $stageConfigPath"
+    }
+    $pciResources = @($manifestConfig.resources | Where-Object {
+        $_.type -eq 'pci_match'
+    })
+    $pciRights = @()
+    if ($pciResources.Count -eq 1) {
+        $pciRights = @($pciResources[0].rights)
+    }
+    if ($pciResources.Count -ne 1 -or
+        [Convert]::ToUInt32($pciResources[0].arg0) -ne
+            [Convert]::ToUInt32($staged.Pci.vendor_id) -or
+        [Convert]::ToUInt32($pciResources[0].arg1) -ne
+            [Convert]::ToUInt32($staged.Pci.device_id) -or
+        [Convert]::ToUInt32($pciResources[0].arg2) -ne 0x030000 -or
+        $pciRights.Count -ne 3 -or
+        $pciRights -cnotcontains 'read' -or
+        $pciRights -cnotcontains 'write' -or
+        $pciRights -cnotcontains 'dma') {
+        throw "$($staged.Label) staged manifest does not match its selected PCI display device: $stageConfigPath"
+    }
+    $manifestResources = @($manifestConfig.resources)
+    $manifestFirmwareResources = @($manifestResources | Where-Object {
+        $_.type -eq 'firmware_blob'
+    })
+    $stagedFirmware = @($staged.Firmware)
+    $stagedGrants = @()
+    if ($null -ne $Staging -and $null -ne $Staging.mmio_grants) {
+        $stagedGrants = @($Staging.mmio_grants)
+    }
+    if ($stagedGrants.Count -gt 6) {
+        throw "$($staged.Label) staging descriptor declares more than six MMIO grants: $stageConfigPath"
+    }
+    $grantSlots = [System.Collections.Generic.HashSet[int]]::new()
+    $grantBarOffsets = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::Ordinal)
+    $grantRanges = @()
+    $grantBarRanges = @()
+    $grantBarBases = @{}
+    for ($grantIndex = 0; $grantIndex -lt $stagedGrants.Count; $grantIndex++) {
+        $grant = $stagedGrants[$grantIndex]
+        try {
+            $grantSlot = [int]$grant.slot
+            $grantBar = [int]$grant.bar_index
+            $grantOffset = [Convert]::ToUInt64($grant.bar_offset_pages)
+            $grantBase = [Convert]::ToUInt64($grant.physical_base)
+            $grantPages = [Convert]::ToUInt64($grant.pages)
+        } catch {
+            throw "$($staged.Label) staging descriptor has an invalid MMIO grant identity: $stageConfigPath"
+        }
+        $grantBarKey = "$grantBar`:$grantOffset"
+        if ($grantSlot -lt 0 -or $grantSlot -ge 32 -or
+            $grantBar -lt 0 -or $grantBar -gt 5 -or
+            $grantOffset -gt ([UInt64]::MaxValue / 4096) -or
+            $grantOffset -gt ([UInt64]::MaxValue - $grantPages) -or
+            $grantPages -lt 1 -or $grantPages -gt 4096 -or
+            ($grantBase -band 4095) -ne 0 -or
+            $grantBase -lt ($grantOffset * 4096) -or
+            $grantBase -gt ([UInt64]::MaxValue - $grantPages * 4096) -or
+            -not $grantSlots.Add($grantSlot) -or
+            -not $grantBarOffsets.Add($grantBarKey)) {
+            throw "$($staged.Label) staging descriptor MMIO grants are invalid, duplicate, or aliased: $stageConfigPath"
+        }
+        $grantBarBase = $grantBase - $grantOffset * 4096
+        if ($grantBarBases.ContainsKey($grantBar) -and
+            $grantBarBases[$grantBar] -ne $grantBarBase) {
+            throw "$($staged.Label) staging descriptor grants for one BAR disagree on the absolute BAR base: $stageConfigPath"
+        }
+        $grantBarBases[$grantBar] = $grantBarBase
+        $grantEnd = $grantBase + $grantPages * 4096
+        foreach ($previousRange in $grantRanges) {
+            if ($grantBase -lt $previousRange.End -and
+                $previousRange.Start -lt $grantEnd) {
+                throw "$($staged.Label) staging descriptor MMIO grants overlap: $stageConfigPath"
+            }
+        }
+        $grantBarEnd = $grantOffset + $grantPages
+        foreach ($previousBarRange in $grantBarRanges) {
+            if ($previousBarRange.Bar -eq $grantBar -and
+                $grantOffset -lt $previousBarRange.End -and
+                $previousBarRange.Start -lt $grantBarEnd) {
+                throw "$($staged.Label) staging descriptor grants for one BAR overlap: $stageConfigPath"
+            }
+        }
+        $grantRanges += [pscustomobject]@{
+            Start = $grantBase
+            End = $grantEnd
+        }
+        $grantBarRanges += [pscustomobject]@{
+            Bar = $grantBar
+            Start = $grantOffset
+            End = $grantBarEnd
+        }
+    }
+    $extraGrantCount = [Math]::Max(0, $stagedGrants.Count - 1)
+    for ($grantIndex = 0; $grantIndex -lt $stagedGrants.Count; $grantIndex++) {
+        $expectedGrantSlot = if ($grantIndex -eq 0) { 1 } else {
+            6 + $stagedFirmware.Count + ($grantIndex - 1)
+        }
+        if ([int]$stagedGrants[$grantIndex].slot -ne $expectedGrantSlot) {
+            throw "$($staged.Label) staging descriptor MMIO grant slots do not match the manifest layout: $stageConfigPath"
+        }
+    }
+    # The runner imports fixed resource indices 0..5, firmware starting at 6,
+    # and optional additional MMIO grants after the firmware resources. Slot 2
+    # is either a legacy INTx capability or an irq_optional no-cap sentinel;
+    # both preserve the later capability indices.
+    $fixedResourceTypes = @(
+        'pci_match',
+        'mmio_bar',
+        $null,
+        'mem_broker',
+        'endpoint_private',
+        'driver_module_image'
+    )
+    if ($manifestResources.Count -ne
+            (6 + $stagedFirmware.Count + $extraGrantCount)) {
+        throw "$($staged.Label) staged manifest must contain six fixed resource slots, one firmware_blob per staged image, and one mmio_bar per additional grant: $stageConfigPath"
+    }
+    for ($resourceIndex = 0; $resourceIndex -lt $fixedResourceTypes.Count; $resourceIndex++) {
+        if ($resourceIndex -eq 2) {
+            if ($manifestResources[$resourceIndex].type -notin @(
+                    'irq', 'irq_optional')) {
+                throw "$($staged.Label) staged manifest resource slot 2 must be irq or irq_optional: $stageConfigPath"
+            }
+            continue
+        }
+        if ($manifestResources[$resourceIndex].type -cne $fixedResourceTypes[$resourceIndex]) {
+            throw "$($staged.Label) staged manifest resource slot $resourceIndex must be $($fixedResourceTypes[$resourceIndex]): $stageConfigPath"
+        }
+    }
+    $fixedResourceRights = @(
+        @('read', 'write', 'dma'),
+        @('read', 'write'),
+        $null,
+        @('write'),
+        @('read', 'write'),
+        @('read')
+    )
+    for ($resourceIndex = 0; $resourceIndex -lt $fixedResourceRights.Count; $resourceIndex++) {
+        if ($resourceIndex -eq 2) { continue }
+        $actualRights = (@($manifestResources[$resourceIndex].rights) |
+            Sort-Object) -join ','
+        $expectedRights = (@($fixedResourceRights[$resourceIndex]) |
+            Sort-Object) -join ','
+        if ($actualRights -cne $expectedRights) {
+            throw "$($staged.Label) staged manifest resource slot $resourceIndex has unexpected rights: $stageConfigPath"
+        }
+    }
+    $irqResource = $manifestResources[2]
+    $irqResourceType = [string]$irqResource.type
+    if ($staged.Irq) {
+        $expectedIrqType = if ([string]$staged.Irq.mode -ceq 'legacy_intx') {
+            'irq'
+        } else {
+            'irq_optional'
+        }
+        if ($irqResourceType -cne $expectedIrqType) {
+            throw "$($staged.Label) staging IRQ mode does not match manifest resource slot 2: $stageConfigPath"
+        }
+    }
+    if ($irqResourceType -ceq 'irq_optional') {
+        $optionalIrqRights = @($irqResource.rights)
+        if (($null -ne $irqResource.rights -and
+             $optionalIrqRights.Count -ne 0) -or
+            [Convert]::ToUInt32($irqResource.parent_resource) -ne 0 -or
+            [Convert]::ToUInt64($irqResource.arg0) -ne 0 -or
+            [Convert]::ToUInt64($irqResource.arg1) -ne 0 -or
+            [Convert]::ToUInt64($irqResource.arg2) -ne 0) {
+            throw "$($staged.Label) optional IRQ slot must have zero rights, arguments, and parent: $stageConfigPath"
+        }
+    } else {
+        $actualIrqRights = (@($irqResource.rights) | Sort-Object) -join ','
+        if ($actualIrqRights -cne 'write' -or
+            [Convert]::ToUInt32($irqResource.parent_resource) -ne 0 -or
+            [Convert]::ToUInt64($irqResource.arg1) -ne 0 -or
+            [Convert]::ToUInt64($irqResource.arg2) -ne 0) {
+            throw "$($staged.Label) legacy IRQ slot has unexpected rights or fields: $stageConfigPath"
+        }
+        if ($staged.Irq) {
+            if ([Convert]::ToUInt32($irqResource.arg0) -ne
+                    [Convert]::ToUInt32($staged.Irq.pci_irq_line)) {
+                throw "$($staged.Label) staged legacy IRQ line does not match manifest resource slot 2: $stageConfigPath"
+            }
+        }
+    }
+    $endpointResource = $manifestResources[4]
+    if ([Convert]::ToUInt32($endpointResource.arg0) -ne 1 -or
+        [Convert]::ToUInt32($endpointResource.arg1) -ne 3) {
+        throw "$($staged.Label) staged manifest endpoint slot must be the orderly-stop/group-exit endpoint: $stageConfigPath"
+    }
+    if ($stagedGrants.Count -gt 0) {
+        $primaryGrant = $stagedGrants[0]
+        if ([int]$primaryGrant.slot -ne 1 -or
+            [Convert]::ToUInt32($manifestResources[1].arg0) -ne
+                [Convert]::ToUInt32($primaryGrant.bar_index) -or
+            [Convert]::ToUInt64($manifestResources[1].arg1) -ne
+                [Convert]::ToUInt64($primaryGrant.bar_offset_pages) -or
+            [Convert]::ToUInt64($manifestResources[1].arg2) -ne
+                [Convert]::ToUInt64($primaryGrant.pages)) {
+            throw "$($staged.Label) primary MMIO grant does not match manifest slot 1: $stageConfigPath"
+        }
+    }
+    # The staged firmware rows and the manifest's firmware_blob slots must
+    # describe the same capability indices; otherwise a stale descriptor can
+    # deliver a different payload than the one the runner was built to name.
+    if ($stagedFirmware.Count -ne $manifestFirmwareResources.Count) {
+        throw "$($staged.Label) staged firmware count does not match the manifest: $stageConfigPath"
+    }
+    # GPU profiles start firmware capability handles at slot 6. The staged
+    # rows must name those exact handles, not merely any firmware_blob
+    # resource index, so a stale descriptor cannot silently shift the binding.
+    $firmwareSlots = [System.Collections.Generic.HashSet[int]]::new()
+    $firmwareIndex = 0
+    foreach ($firmware in $stagedFirmware) {
+        try {
+            $slot = [int]$firmware.slot
+            $firmwareId = [Convert]::ToUInt32($firmware.id)
+            $firmwareSize = [Convert]::ToUInt64($firmware.size)
+        } catch {
+            throw "$($staged.Label) staged firmware descriptor has an invalid slot, ID, or size."
+        }
+        if ($slot -lt 0 -or $slot -ge $manifestResources.Count -or
+            $slot -ne (6 + $firmwareIndex) -or
+            -not $firmwareSlots.Add($slot)) {
+            throw "$($staged.Label) staged firmware slot is out of range, duplicated, or not its manifest resource slot: $stageConfigPath"
+        }
+        $resource = $manifestResources[$slot]
+        if ($resource.type -ne 'firmware_blob' -or
+            [Convert]::ToUInt32($resource.firmware_id) -ne $firmwareId -or
+            [Convert]::ToUInt64($resource.size_bytes) -ne $firmwareSize) {
+            throw "$($staged.Label) staged firmware does not match manifest resource slot ${slot}: $stageConfigPath"
+        }
+        $firmwareIndex += 1
+    }
+    for ($extraIndex = 0; $extraIndex -lt $extraGrantCount; $extraIndex++) {
+        $grant = $stagedGrants[1 + $extraIndex]
+        $resourceIndex = 6 + $stagedFirmware.Count + $extraIndex
+        $resource = $manifestResources[$resourceIndex]
+        $actualRights = (@($resource.rights) | Sort-Object) -join ','
+        if ($resource.type -ne 'mmio_bar' -or
+            [Convert]::ToUInt32($resource.parent_resource) -ne 0 -or
+            $actualRights -cne 'read,write' -or
+            [Convert]::ToUInt32($resource.arg0) -ne
+                [Convert]::ToUInt32($grant.bar_index) -or
+            [Convert]::ToUInt64($resource.arg1) -ne
+                [Convert]::ToUInt64($grant.bar_offset_pages) -or
+            [Convert]::ToUInt64($resource.arg2) -ne
+                [Convert]::ToUInt64($grant.pages)) {
+            throw "$($staged.Label) additional MMIO grant does not match manifest slot ${resourceIndex}: $stageConfigPath"
+        }
+    }
+    $manifestConfigByImageModule[$manifestConfig.image_module] = $manifestConfig
+}
+foreach ($windowsStage in $windowsDriverStages) {
+    $manifestConfig = $windowsStage.ManifestConfig
+    if ($manifestConfigByImageModule.ContainsKey($windowsStage.ModuleTag)) {
+        throw "Windows driver manifest tag conflicts with another source: $($windowsStage.ModuleTag)"
+    }
+    $manifestConfigByImageModule[$windowsStage.ModuleTag] = $manifestConfig
+}
+$driverModuleTagMatches = [regex]::Matches(
+    $baseLimineConfig,
+    '(?m)^\s*module_string:\s*(driver-module:[^\s]+)\s*$')
+foreach ($moduleTagMatch in $driverModuleTagMatches) {
+    $moduleTag = $moduleTagMatch.Groups[1].Value
+    $parsedModuleTag = [regex]::Match(
+        $moduleTag, '^driver-module:([0-9a-f]{8}):([0-9a-f]{64})$')
+    if (-not $parsedModuleTag.Success) {
+        throw "Limine config has a malformed driver module tag: $moduleTag"
+    }
+    $moduleId = [Convert]::ToUInt32($parsedModuleTag.Groups[1].Value, 16)
+    if ($moduleId -eq 0 -or -not $driverModuleIds.Add($moduleId) -or
+        -not $driverModuleTags.Add($moduleTag)) {
+        throw "Limine config reuses a driver module ID or tag: $moduleTag"
+    }
+}
+foreach ($modulePathMatch in [regex]::Matches(
+    $baseLimineConfig,
+    '(?m)^\s*module_path:\s*boot\(\):/([^\s]+)\s*\r?\n\s*module_string:\s*(driver-module:[^\s]+)\s*$')) {
+    $moduleFile = $modulePathMatch.Groups[1].Value
+    $moduleTag = $modulePathMatch.Groups[2].Value
+    if ($driverModuleTagFiles.ContainsKey($moduleTag)) {
+        throw "Limine config repeats driver module path tag $moduleTag"
+    }
+    $driverModuleTagFiles[$moduleTag] = $moduleFile
+}
+if ($driverModuleTagFiles.Count -ne $driverModuleTags.Count) {
+    throw 'Every driver-module tag must have exactly one preceding module_path.'
+}
+$manifestIds = [System.Collections.Generic.HashSet[uint64]]::new()
+$activeDriverModuleIds = [System.Collections.Generic.HashSet[uint32]]::new()
+$activeFirmwareResourceIds = [System.Collections.Generic.HashSet[uint32]]::new()
+$activeManifestTags = [System.Collections.Generic.HashSet[string]]::new(
+    [System.StringComparer]::Ordinal)
+$manifestConfigScanText = $baseLimineConfig
+if ($nvmeQemuTest) {
+    $manifestConfigScanText += "`n    module_string: manifest:driver:nvme-read-test`n"
+}
+foreach ($manifestTag in [regex]::Matches(
+    $manifestConfigScanText,
+    '(?m)^\s*module_string:\s*manifest:(driver:[A-Za-z0-9._-]{1,56})\s*$')) {
+    $imageModule = $manifestTag.Groups[1].Value
+    if (-not $activeManifestTags.Add($imageModule)) {
+        throw "Limine config repeats driver manifest tag $imageModule"
+    }
+    if (-not $manifestConfigByImageModule.ContainsKey($imageModule)) {
+        throw "No config/staging record provides manifest identity for $imageModule"
+    }
+    $manifestConfig = $manifestConfigByImageModule[$imageModule]
+    $manifestId = [Convert]::ToUInt64($manifestConfig.id)
+    if ($manifestId -eq 0 -or -not $manifestIds.Add($manifestId)) {
+        throw ('Active driver manifests reuse or invalidate global ID {0} ({1}).' -f $manifestId, $imageModule)
+    }
+    $moduleResources = @($manifestConfig.resources | Where-Object {
+        $_.type -eq 'driver_module_image'
+    })
+    if ($moduleResources.Count -gt 1) {
+        throw "Manifest $imageModule contains multiple driver module image resources."
+    }
+    foreach ($moduleResource in $moduleResources) {
+        $moduleId = [Convert]::ToUInt32($moduleResource.module_id)
+        $moduleSize = [Convert]::ToUInt64($moduleResource.size)
+        $moduleSha256 = [string]$moduleResource.sha256
+        $moduleFile = [string]$moduleResource.file
+        $expectedModuleTag = 'driver-module:{0:x8}:{1}' -f $moduleId, $moduleSha256
+        $expectedModuleStem = 'driver-module-{0:x8}-{1}' -f $moduleId, $moduleSha256
+        if ($moduleId -eq 0 -or $moduleId -ne $manifestId -or
+            -not $activeDriverModuleIds.Add($moduleId) -or
+            $moduleSize -lt 64 -or $moduleSize -gt 64MB -or
+            $moduleSha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            ($moduleFile -cne ($expectedModuleStem + '.ko') -and
+             $moduleFile -cne ($expectedModuleStem + '.sys')) -or
+            -not $driverModuleTags.Contains($expectedModuleTag) -or
+            -not $driverModuleTagFiles.ContainsKey($expectedModuleTag) -or
+            [string]$driverModuleTagFiles[$expectedModuleTag] -cne $moduleFile) {
+            throw "Manifest $imageModule references an invalid or missing driver-module artifact."
+        }
+    }
+    foreach ($resource in $manifestConfig.resources) {
+        if ($resource.type -ne 'firmware_blob') { continue }
+        $firmwareId = [Convert]::ToUInt32($resource.firmware_id)
+        if (-not $activeFirmwareResourceIds.Add($firmwareId)) {
+            throw ('Active driver manifests reuse global firmware resource ID 0x{0:x8} ({1}).' -f $firmwareId, $imageModule)
+        }
+        if (-not $firmwareIds.Contains($firmwareId)) {
+            throw ('Manifest {0} requests firmware ID 0x{1:x8} absent from the boot module set.' -f $imageModule, $firmwareId)
+        }
+    }
+}
 New-Item -ItemType Directory -Force -Path "$out/user", 'esp/EFI/BOOT' | Out-Null
 & node 'scripts/make-fat12-image.js' 'build/fat12-demo.img'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -45,7 +1191,6 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & 'scripts/build-cherryusb-ring3.ps1'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
-$nvmeQemuTest = $env:OS_NVME_QEMU_TEST -eq '1'
 if ($nvmeQemuTest) {
     & node 'scripts/make-driver-manifest.js' 'config/driver-nvme-read-test.json' `
         'build/driver-nvme-read-test.manifest'
@@ -91,6 +1236,7 @@ $compatDbtObject = "$out/user/driver_compat_dbt.o"
 $compatCacheObject = "$out/user/driver_compat_code_cache.o"
 $compatElfLoaderObject = "$out/user/driver_compat_elf64_loader.o"
 $compatLinuxShimsObject = "$out/user/driver_compat_linux_shims.o"
+$compatLinuxGroupObject = "$out/user/driver_compat_linux_group.o"
 $compatWindowsPeObject = "$out/user/driver_compat_windows_pe.o"
 $compatWindowsShimsObject = "$out/user/driver_compat_windows_shims.o"
 $compatWindowsModuleObject = "$out/user/driver_compat_windows_module.o"
@@ -113,6 +1259,9 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $clang @compatDbtFlags '-o' $compatLinuxShimsObject `
     'kernel/user/driver_compat_linux_shims.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatLinuxGroupObject `
+    'kernel/user/driver_compat_linux_group.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $clang @compatDbtFlags '-o' $compatWindowsPeObject `
     'kernel/user/driver_compat_windows_pe.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -131,9 +1280,9 @@ if (Test-Path -LiteralPath $compatDbtArchive) {
     Remove-Item -LiteralPath $compatDbtArchive
 }
 & $archiver 'rcs' $compatDbtArchive $compatDbtObject $compatCacheObject `
-    $compatElfLoaderObject $compatLinuxShimsObject $compatWindowsPeObject `
-    $compatWindowsShimsObject $compatWindowsModuleObject `
-    $compatPeFormatObject $compatStringObject
+    $compatElfLoaderObject $compatLinuxShimsObject $compatLinuxGroupObject `
+    $compatWindowsPeObject $compatWindowsShimsObject `
+    $compatWindowsModuleObject $compatPeFormatObject $compatStringObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Host 'Built x86-64 driver DBT/SFI, Linux ELF and Windows Native PE image-preparation prototype archive (not boot-loaded).'
 
@@ -342,6 +1491,44 @@ if ($gpuPciProbes) {
         'esp/nvidia-gpu-pci-probe.bin' -Force
     Copy-Item 'build/gpu-pci-probes-x86_64/nvidia-gpu-pci-probe.manifest' `
         'esp/nvidia-gpu-pci-probe.manifest' -Force
+}
+if ($VirtioSound) {
+    Copy-Item 'build/virtio-sound-x86_64/virtio-sound-output.bin' `
+        'esp/driver-virtio-sound-output.bin' -Force
+    Copy-Item 'build/virtio-sound-x86_64/virtio-sound-output.manifest' `
+        'esp/driver-virtio-sound-output.manifest' -Force
+}
+if ($i915Staging) {
+    Copy-Item -LiteralPath (Join-Path $i915StageDirectory $i915Staging.runner_file) `
+        -Destination 'esp/i915-linux-compat.elf' -Force
+    Copy-Item -LiteralPath (Join-Path $i915StageDirectory $i915Staging.manifest_file) `
+        -Destination 'esp/i915-linux-compat.manifest' -Force
+    Copy-Item -LiteralPath $i915ModuleImage.Path `
+        -Destination (Join-Path 'esp' $i915ModuleImage.File) -Force
+    foreach ($firmware in $i915FirmwareFiles) {
+        Copy-Item -LiteralPath $firmware.Path `
+            -Destination (Join-Path 'esp' $firmware.File) -Force
+    }
+}
+if ($nvidiaStaging) {
+    Copy-Item -LiteralPath (Join-Path $nvidiaStageDirectory $nvidiaStaging.runner_file) `
+        -Destination 'esp/nvidia-linux-compat.elf' -Force
+    Copy-Item -LiteralPath (Join-Path $nvidiaStageDirectory $nvidiaStaging.manifest_file) `
+        -Destination 'esp/nvidia-linux-compat.manifest' -Force
+    Copy-Item -LiteralPath $nvidiaModuleImage.Path `
+        -Destination (Join-Path 'esp' $nvidiaModuleImage.File) -Force
+    foreach ($firmware in $nvidiaFirmwareFiles) {
+        Copy-Item -LiteralPath $firmware.Path `
+            -Destination (Join-Path 'esp' $firmware.File) -Force
+    }
+}
+foreach ($windowsStage in $windowsDriverStages) {
+    Copy-Item -LiteralPath $windowsStage.RunnerPath `
+        -Destination (Join-Path 'esp' $windowsStage.RunnerFileName) -Force
+    Copy-Item -LiteralPath $windowsStage.ManifestPath `
+        -Destination (Join-Path 'esp' $windowsStage.ManifestFileName) -Force
+    Copy-Item -LiteralPath $windowsStage.ModulePath `
+        -Destination (Join-Path 'esp' $windowsStage.ModuleFileName) -Force
 }
 if ($nvmeQemuTest) {
     Copy-Item "$out/user/nvme_read_test.elf" 'esp/driver-nvme-read-test.bin' -Force

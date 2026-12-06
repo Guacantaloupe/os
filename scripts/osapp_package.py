@@ -1534,6 +1534,70 @@ def create_sideload_capsule(elf_path: Path, application_id: str,
     print("Publisher authenticity is not verified; this does not sign or install the image")
 
 
+def prepare_sideload_from_package(package_path: Path, target_isa: str,
+                                  clang: Path, linker: Path,
+                                  output: Path,
+                                  trusted_keys: dict[str, object]) -> None:
+    """Build a trusted signed package for one ISA and wrap it for local review.
+
+    This is a host-side bridge to the existing user-confirmed developer
+    sideload, not an OS publisher installation: the capsule format does not
+    carry the package signature or publisher key identity.
+    """
+    if target_isa not in TARGET_ISAS:
+        fail("target-isa must be x86_64 or aarch64")
+    if not trusted_keys:
+        fail("prepare-sideload requires at least one explicit trusted Ed25519 key")
+    output = output.absolute()
+    try:
+        output.lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        fail("sideload output must not already exist")
+    if output.suffix.casefold() != ".osbin":
+        fail("output must use the .osbin extension")
+
+    signature_status: list[str | None] = []
+    manifest = verify_package(
+        package_path, announce=False, trusted_keys=trusted_keys,
+        signature_status=signature_status,
+    )
+    if not signature_status or signature_status[0] is None:
+        fail("prepare-sideload requires a package signed by an explicit trusted key")
+    if target_isa not in manifest["build"]["targetISAs"]:
+        fail(f"package does not declare target ISA {target_isa}")
+    display_name = manifest["displayName"]
+    if any(ord(character) < 0x20 or ord(character) > 0x7E
+           for character in display_name):
+        fail("current local sideload metadata requires printable ASCII displayName")
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+            prefix=".osapp-sideload-", dir=output.parent) as temporary:
+        staging = Path(temporary)
+        elf_path = staging / "application.elf"
+        build_package(
+            package_path, elf_path, target_isa, clang, linker,
+            announce=False, trusted_keys=trusted_keys,
+        )
+        staged_capsule = staging / "application.osbin"
+        create_sideload_capsule(
+            elf_path, manifest["id"], display_name, target_isa,
+            staged_capsule)
+        try:
+            # The temporary directory is a sibling on the same volume. A hard
+            # link publishes atomically and fails if output appeared after the
+            # earlier existence check, so this helper never replaces a file.
+            os.link(staged_capsule, output)
+        except FileExistsError:
+            fail("sideload output appeared during preparation; refusing to overwrite it")
+
+    print(f"Source package signature was verified with trusted key {signature_status[0]}.")
+    print("The OS sideload remains publisher-unverified: it receives a local .osbin capsule, not the signed .osapp.zip.")
+    print("Copy the capsule to /data/system/sideload.osbin and approve it in Settings to install with no optional capabilities.")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -1587,6 +1651,22 @@ def main(argv: list[str] | None = None) -> int:
     sideload_parser.add_argument("--display-name", required=True)
     sideload_parser.add_argument("--isa", choices=sorted(TARGET_ISAS), required=True)
     sideload_parser.add_argument("--output", required=True, type=Path)
+    prepare_sideload_parser = commands.add_parser(
+        "prepare-sideload",
+        help=("verify a signed package, build one ISA, and prepare the "
+              "existing local .osbin sideload capsule"),
+    )
+    prepare_sideload_parser.add_argument("package", type=Path)
+    prepare_sideload_parser.add_argument(
+        "--target-isa", choices=sorted(TARGET_ISAS), required=True)
+    prepare_sideload_parser.add_argument("--clang", type=Path, required=True)
+    prepare_sideload_parser.add_argument("--linker", type=Path, required=True)
+    prepare_sideload_parser.add_argument("--output", type=Path, required=True)
+    prepare_sideload_parser.add_argument(
+        "--trusted-key", action="append", required=True,
+        metavar="KEY_ID=PUBLIC_KEY_PEM",
+        help="trusted Ed25519 public key; repeat for a local trust set",
+    )
     args = parser.parse_args(argv)
     try:
         if args.command == "pack":
@@ -1604,9 +1684,14 @@ def main(argv: list[str] | None = None) -> int:
             trusted_keys = _load_trusted_keys(args.trusted_key)
             build_package_all(args.package, args.output_dir, args.clang,
                               args.linker, trusted_keys=trusted_keys)
-        else:
+        elif args.command == "sideload-elf":
             create_sideload_capsule(args.elf, args.id, args.display_name,
                                     args.isa, args.output)
+        else:
+            trusted_keys = _load_trusted_keys(args.trusted_key)
+            prepare_sideload_from_package(
+                args.package, args.target_isa, args.clang, args.linker,
+                args.output, trusted_keys)
     except (PackageError, OSError, zipfile.BadZipFile, zlib.error,
             subprocess.CalledProcessError) as exc:
         if isinstance(exc, subprocess.CalledProcessError):

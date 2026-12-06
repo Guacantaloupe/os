@@ -8,23 +8,23 @@
 
 | 设置项 | 当前状态 | 后续工作 |
 | --- | --- | --- |
-| 显示设置 | 未实现 | 显示设备、输出模式和缩放控制 |
+| 显示设置 | 部分（单输出模式页已接入，尚无运行时验收） | Settings 可列出 GPU Output ABI v2 提供的模式并请求应用；多显示器排列、缩放和持久化未实现 |
 | 多显示器管理 | 未实现 | 枚举输出、排列位置、主显示器和热插拔 |
-| 分辨率与刷新率 | 未实现 | 枚举显示模式并安全应用、回退 |
+| 分辨率与刷新率 | 部分（ABI v2 modeset 流程已接入，尚无运行时验收） | 仅支持提供 ABI v2 MODESET 的当前输出；未知刷新率会标为未知，切换失败保留原桌面，尚无多显示器和持久化 |
 | 字体 | 未实现 | 字体安装、选择和渲染偏好 |
 | 主题 | 未实现 | 统一颜色、控件与系统应用主题 |
-| 壁纸 | 部分（双架构构建通过，尚无运行验收） | Settings 可选择并预览四种内建渐变背景；自定义图片导入、裁剪/适配模式和缩略图预览未实现 |
+| 壁纸 | 部分（BMP 导入、持久保存和桌面渲染已接入；尚无运行验收） | File Manager 可将选中的 24 位未压缩 BMP（最大 8 MiB）设为壁纸；画面按屏幕比例居中裁切并使用双槽记录恢复。裁剪位置/适配模式选择、其他图片格式和缩略图预览未实现 |
 | 颜色 | 未实现 | 强调色、明暗模式和色彩偏好 |
 | 窗口行为 | 部分 | Settings 能查看工作区/选中窗口并切换工作区、移动窗口；没有完整行为偏好 |
 | 任务栏 | 部分 | Settings 可隐藏/显示 Dock，隐藏时仍可用 Meta+Space 打开应用菜单；位置、自动隐藏和固定应用设置未实现 |
-| 通知 | 未实现 | 通知服务、应用授权、历史记录和操作 |
+| 通知 | 部分 | Settings 的“通知”类别进入应用权限页；选中声明 `notifications.send` 的内建 Linux 应用后，页面显示 `NOTIFICATIONS: APPROVED` 或 `NOTIFICATIONS: BLOCKED`，可点击该行或按 G 授权、撤销通知提交。授权或撤销都会终止该应用现有实例；变更后需重新启动应用才能取得或失去提交通道。Notification Center 可查看最多 8 条 compositor 内存历史、关闭单条或清空全部；目前没有实时横幅、托盘计数、持久历史或运行时验收 |
 | 剪贴板 | 部分 | Settings 有清除和剪贴板服务检查入口；没有完整历史与保留策略 |
 
 ## 音频、网络与连接
 
 | 设置项 | 当前状态 | 后续工作 |
 | --- | --- | --- |
-| 音频设置 | 未实现 | 音频设备、音量、路由和应用级访问权限 |
+| 音频设置 | 部分（Audio 页面已接入 Desktop Session 操作，尚无运行时验收） | Settings 可显示输出设备状态和 48 kHz stereo S16LE 格式是否可用、保存主音量偏好并播放测试音；当前偏好只缩放测试音，普通应用混音/系统输出音量控制、设备选择、路由、录音和运行时验收未完成 |
 | 网络设置 | 部分 | Settings 可管理应用的 IPv4 连接/监听授权；没有连接状态和接口配置 |
 | Wi-Fi | 未实现 | 无线设备、扫描、凭据和连接管理 |
 | 以太网 | 未实现 | 有线接口、链路状态、地址和路由配置 |
@@ -38,7 +38,7 @@
 
 | 设置项 | 当前状态 | 后续工作 |
 | --- | --- | --- |
-| 用户账户与权限 | 部分 | Settings 可调整应用声明的 IPv4 connect/listen 与有界 `printer.submit` 权限；没有用户账户、登录身份或通用权限管理 |
+| 用户账户与权限 | 部分 | Settings 可调整应用声明的 IPv4 connect/listen、有界 `printer.submit` 和 `notifications.send` 权限；没有用户账户、登录身份或通用权限管理 |
 | 鼠标 | 部分 | 可调指针速度和光标尺寸；设备选择、按键映射等未实现 |
 | 键盘 | 部分 | 可选择 US/Dvorak 布局和设置按键重复；设备与快捷键配置未实现 |
 | 触控板 | 未实现 | 手势、速度、点击和掌托设置 |
@@ -65,7 +65,7 @@
 
 | 设置项 | 当前状态 | 后续工作 |
 | --- | --- | --- |
-| 应用安装与卸载 | 部分 | Settings 可从开发者预置的 `/data/system/sideload.osbin` 安装已编译、本机 ISA 的 OS-native ELF，二次确认后登记、启动和卸载；发布者未验证，不支持 `.osapp.zip`、源码构建、签名发行或应用商店 |
+| 应用安装与卸载 | 部分 | Settings 可从开发者预置的 `/data/system/sideload.osbin` 安装已编译、本机 ISA 的 OS-native ELF，二次确认后登记、启动和卸载；已安装条目进入 Desktop Session 应用目录和系统启动器；发布者未验证，不支持 `.osapp.zip`、源码构建、签名发行或应用商店 |
 | 默认应用 | 未实现 | 为数据类型选择受授权的系统处理程序 |
 | 文件关联 | 部分 | Welcome 的内建 text/plain 示例和 File Manager 的有限文本文件打开流程会按目录声明调用 Text Viewer；没有用户可配置的默认处理程序或完整 MIME 注册表 |
 | 开机启动项 | 未实现 | 用户可管理的启动服务及授权展示 |
@@ -78,10 +78,18 @@
 
 ## 当前实现边界
 
-Settings 现在提供覆盖本清单 47 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明，不伪装成可用的系统控制。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示开关、驱动控制、应用权限与剪贴板、桌面/键盘/指针设置、12/24 小时 UTC 显示格式、存储空间和系统信息。壁纸仅支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 四种渐变预设；Dock 显示状态与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。桌面偏好格式 v7 保留并读取 v6 及更早格式；UTC 时间格式单独保存在带校验和的双槽记录中。该目录和现有控制不代表 47 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
+显示模式页位于 Settings 的“显示设置”和“分辨率与刷新率”类别，可用左右方向键或鼠标选择，由 Enter 或 Apply 请求应用。服务仅向受信任 Settings 暴露有界的 Desktop Session 模式列表；compositor 保留 GPU Output ABI v2 provider capability。切换前分配新场景与 present 缓冲，失败时保留当前逻辑尺寸；成功后如 GPU present 失效，compositor 会把场景缩放到最初的 firmware framebuffer 尺寸继续显示。当前仅有单输出模式控制，没有多显示器管理、缩放设置或跨重启的模式保存；实现尚无运行时验收。
 
-“应用安装与卸载”是独立的开发者 sideload 页面，不是 `.osapp.zip` 安装器或文件选择器。开发者需从外部把由 `scripts/osapp_package.py sideload-elf` 生成的胶囊预置到固定路径 `/data/system/sideload.osbin`；Settings 会显示声明的应用 ID、名称和 capsule 声称的 ELF SHA-256，App Manager 安装时重新计算并校验该摘要、本机 ISA ELF 加载性和 OS-native ABI 标记。安装要求先 review 再单独确认；发布者身份没有经过验证。App Manager 将 ELF 与用户批准类别的 receipt 持久保存到 `/data/system/apps/<id>/`，启动前及重启恢复时都重新校验文件 hash 和可加载性。该 receipt 的校验和没有密钥，不抵御对数据卷的离线篡改。动态条目可在此页枚举、启动和卸载，未接入 Desktop Session 应用目录或启动器；不支持源码包编译、签名发行、可信发布者验证、权限提升或多 ISA 执行。
+Audio 页面通过不携带 capability 的 Desktop Session 操作读取输出就绪状态与持久主音量偏好，可用左右方向键或鼠标按 5% 步进调节偏好，并用 Enter、空格或按钮请求播放测试音。当前音量偏好只应用于这个测试音；普通应用音频混音和系统音量路由还未接入。页面只把匹配的 48 kHz、双声道、S16LE 输出格式显示为可用；输出未就绪或格式不匹配时显示不可用，并在状态栏显示 IPC 或服务错误。该页面和后端路径尚无运行时验收；设备选择、应用级控制与录音也未实现。
 
-存储页只接收 Desktop Session 返回的容量数值；查询仅授权给受信任的 Settings，服务端检查 `/data` 文件系统标识与根卷不同后才报告其已挂载，不向 Settings 授予 VFS 路径权限。系统信息页通过只读 Linux ABI 查询显示内核 ABI 版本、目标 ISA、在线 CPU 数和 PMM RAM 总量/可用量，并从受信任 Desktop Session 读取 framebuffer 分辨率；产品版本、CPU 型号和固件标识尚无可靠来源。应用权限页可以管理清单声明的 IPv4 connect/listen 和有界 `printer.submit` 权限；它不提供网卡、打印机或扫描仪的设备配置。其实现位于 `kernel/user/wayland_welcome.c`，设置服务协议位于 `kernel/include/abi/desktop_session.h`，受信任系统应用目录位于 `kernel/include/abi/os_app_catalog.h`。增加新页面时，应通过系统服务提供受限读写操作，不应向 Settings 客户端授予任意设备或内核访问权。
+Settings 现在提供覆盖本清单 47 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明，不伪装成可用的系统控制。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示开关、驱动控制、应用权限与剪贴板、音频主音量和测试音、桌面/键盘/指针设置、12/24 小时 UTC 显示格式、存储空间和系统信息。壁纸支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 渐变预设；File Manager 也可把用户选择的 24 位未压缩 BMP（最大 8 MiB）交给 Desktop Session，服务校验并解码后按双槽记录持久保存，桌面以居中裁切方式渲染。非 BMP 格式、裁剪位置/适配方式选择和缩略图预览未实现；Desktop Session 只收到图片字节 MemoryObject，不接收用户文件路径。Dock 显示状态与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。桌面偏好格式 v7 保留并读取 v6 及更早格式；UTC 时间格式单独保存在带校验和的双槽记录中。该目录和现有控制不代表 47 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
 
-桌面偏好和截图现在优先写到 `/data/system`；数据卷不存在或目录不可用时，仍回退到启动镜像复制进 RAM 的 `/ext/system`。x86-64 启动代码只把唯一 GPT 类型 GUID `a9d5c020-317c-4d7a-9000-4f5344415441` 指定的分区尝试以 ext4 可写方式挂到 `/data`。AArch64 构建现包含隔离的 Ring 3 轮询式 NVMe block service，并在封存 VFS 前按同一 GUID 查找 ext4 数据分区；只有 block 服务提供读、写、flush 且 flush 探测成功时，GPT 解析器才会把唯一匹配分区标为可写并挂载。缺失设备、GPT 异常、GUID 缺失或重复、几何/flush 不支持以及挂载失败都会跳过 `/data`；其他 GPT 分区不会被可写挂载，也不会自动格式化。该路径目前只有代码与交叉构建证据，没有 QEMU 或实体磁盘写入、同步和重启读回验收。持久卷后续也将用于壁纸、应用偏好、文件管理和备份。
+“应用安装与卸载”是独立的开发者 sideload 页面，不是 `.osapp.zip` 安装器或文件选择器。开发者需从外部把由 `scripts/osapp_package.py sideload-elf` 生成的胶囊预置到固定路径 `/data/system/sideload.osbin`；Settings 会显示声明的应用 ID、名称和 capsule 声称的 ELF SHA-256，App Manager 安装时重新计算并校验该摘要、本机 ISA ELF 加载性和 OS-native ABI 标记。安装要求先 review 再单独确认；发布者身份没有经过验证。App Manager 将 ELF 与用户批准类别的 receipt 持久保存到 `/data/system/apps/<id>/`，启动前及重启恢复时都重新校验文件 hash 和可加载性。该 receipt 的校验和没有密钥，不抵御对数据卷的离线篡改。动态条目可在此页枚举、启动和卸载；已安装条目通过只读 App Manager 快照进入 Desktop Session 应用目录，并可从系统启动器启动，启动时不授予可选能力。运行时尚无验收；不支持源码包编译、签名发行、可信发布者验证、权限提升或多 ISA 执行。
+
+存储页只接收 Desktop Session 返回的容量数值；查询仅授权给受信任的 Settings，服务端检查 `/data` 文件系统标识与根卷不同后才报告其已挂载，不向 Settings 授予 VFS 路径权限。系统信息页通过只读 Linux ABI 查询显示内核 ABI 版本、目标 ISA、在线 CPU 数和 PMM RAM 总量/可用量，并从受信任 Desktop Session 读取 framebuffer 分辨率；产品版本、CPU 型号和固件标识尚无可靠来源。应用权限页可以管理清单声明的 IPv4 connect/listen、有界 `printer.submit` 和 `notifications.send` 权限；它不提供网卡、打印机或扫描仪的设备配置。通知历史由 compositor 限制为 8 条、每个获准应用每秒最多提交一条，且重启后丢失；通知发送方虽会取得共享 Desktop Session endpoint，但 compositor 以 App Manager 返回的不可变应用身份将其操作限制为提交通知。其实现位于 `kernel/user/wayland_welcome.c` 和 `kernel/user/wayland_framebuffer_demo.c`，设置服务协议位于 `kernel/include/abi/desktop_session.h`，受信任系统应用目录位于 `kernel/include/abi/os_app_catalog.h`。增加新页面时，应通过系统服务提供受限读写操作，不应向 Settings 客户端授予任意设备或内核访问权。
+
+桌面偏好、截图和导入壁纸现在优先写到 `/data/system`；数据卷不可用时，截图与壁纸仍回退到启动镜像复制进 RAM 的 `/ext/system`。PrintScreen 会进入屏幕区域选择，拖动后松开鼠标左键保存裁剪 BMP；Enter 保存全屏，Escape 或右键取消。Ctrl+PrintScreen 直接保存全屏，compositor 显示保存结果。截图仍覆盖固定的 `last-screenshot.bmp`，没有预览窗口或另存位置选择。自定义壁纸数据按同一双槽设置记录选取文件，导入到非活动槽后再更新校验和记录，崩溃时仍由上一活动槽恢复。x86-64 启动代码只把唯一 GPT 类型 GUID `a9d5c020-317c-4d7a-9000-4f5344415441` 指定的分区尝试以 ext4 可写方式挂到 `/data`。AArch64 构建现包含隔离的 Ring 3 轮询式 NVMe block service，并在封存 VFS 前按同一 GUID 查找 ext4 数据分区；只有 block 服务提供读、写、flush 且 flush 探测成功时，GPT 解析器才会把唯一匹配分区标为可写并挂载。缺失设备、GPT 异常、GUID 缺失或重复、几何/flush 不支持以及挂载失败都会跳过 `/data`；其他 GPT 分区不会被可写挂载，也不会自动格式化。该路径目前只有代码与交叉构建证据，没有 QEMU 或实体磁盘写入、同步和重启读回验收。持久卷后续也将用于应用偏好、文件管理和备份。
+
+AArch64 可用 `scripts/run-aarch64-persistent-data-qemu.ps1` 启动带 NVMe 的独立 QEMU 配置。首次运行仅在 `build/aarch64/os-data-nvme.img` 不存在时生成 128 MiB ext4 分区和 GPT；之后原样复用该数据盘，不会覆盖或自动格式化已有镜像。x86-64 可用 `scripts/run-x86_64-persistent-data-qemu.ps1` 启动独立 AHCI/QEMU 配置，首次运行也只在数据盘路径不存在时创建 GPT 与 ext4 分区，后续原样复用；两个脚本都可用 `-DataDisk` 指定镜像、`-SizeMiB` 设置首次创建的分区容量。运行时写入、flush 和重启读回尚未验收。
+
+持久 `/data` 只接受带 ext4 journal 且成功完成日志恢复的文件系统；缺少 journal 或恢复失败时拒绝可写挂载，设置和壁纸回退到易失性 `/ext/system`。其他 ext4 卷仍可按各自 mount policy 只读访问。

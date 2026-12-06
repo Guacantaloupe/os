@@ -16,6 +16,9 @@
 #define OS_DESKTOP_SESSION_REQUEST_LABEL 0x4F53445352513121ULL /* OSDSRQ1! */
 #define OS_DESKTOP_SESSION_REPLY_LABEL   0x4F53445352503121ULL /* OSDSRP1! */
 #define OS_DESKTOP_WORKSPACE_COUNT_V1 4U
+/* One page was sufficient for the immutable boot catalog. Installed app
+ * names extend the same snapshot, which is bounded to 16 KiB (four pages). */
+#define OS_DESKTOP_APP_CATALOG_MAX_BYTES 16384U
 
 enum {
     OS_DESKTOP_OP_GET_APP_CATALOG = 1,
@@ -49,7 +52,103 @@ enum {
     OS_DESKTOP_OP_TERMINATE_APP_INSTANCE = 28,
     OS_DESKTOP_OP_GET_TIME_FORMAT = 29,
     OS_DESKTOP_OP_SET_TIME_FORMAT = 30,
+    OS_DESKTOP_OP_GET_DISPLAY_MODE_INFO = 31,
+    OS_DESKTOP_OP_GET_DISPLAY_MODE = 32,
+    OS_DESKTOP_OP_SET_DISPLAY_MODE = 33,
+    OS_DESKTOP_OP_GET_AUDIO_STATE = 34,
+    OS_DESKTOP_OP_SET_AUDIO_VOLUME = 35,
+    OS_DESKTOP_OP_TEST_AUDIO_OUTPUT = 36,
+    OS_DESKTOP_OP_IMPORT_WALLPAPER_BMP = 37,
+    /* Notification send is a user-managed, per-app right. The center-only
+     * read/dismiss/clear operations authenticate the immutable system app. */
+    OS_DESKTOP_OP_POST_NOTIFICATION = 38,
+    OS_DESKTOP_OP_GET_NOTIFICATION_SNAPSHOT = 39,
+    OS_DESKTOP_OP_DISMISS_NOTIFICATION = 40,
+    OS_DESKTOP_OP_CLEAR_NOTIFICATION_HISTORY = 41,
 };
+
+#define OS_DESKTOP_NOTIFICATION_MAGIC 0x314E534FU /* OSN1 */
+#define OS_DESKTOP_NOTIFICATION_HISTORY_MAX 8U
+#define OS_DESKTOP_NOTIFICATION_TITLE_MAX 64U
+#define OS_DESKTOP_NOTIFICATION_BODY_MAX 192U
+
+/* POST_NOTIFICATION passes one read-only, one-page MemoryObject. Strings are
+ * printable ASCII, length excludes the required NUL, and trailing bytes must
+ * be zero. The compositor copies the content and never retains sender caps. */
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t size;
+    uint16_t title_length;
+    uint16_t body_length;
+    uint32_t reserved;
+    char title[OS_DESKTOP_NOTIFICATION_TITLE_MAX];
+    char body[OS_DESKTOP_NOTIFICATION_BODY_MAX];
+} os_desktop_notification_request_v1_t;
+
+typedef struct __attribute__((packed)) {
+    uint64_t id;
+    uint64_t app_entry_id;
+    uint64_t created_ticks;
+    uint16_t title_length;
+    uint16_t body_length;
+    uint32_t flags;
+    char title[OS_DESKTOP_NOTIFICATION_TITLE_MAX];
+    char body[OS_DESKTOP_NOTIFICATION_BODY_MAX];
+} os_desktop_notification_record_v1_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t header_size;
+    uint32_t total_size;
+    uint32_t record_count;
+    uint64_t generation;
+    uint64_t reserved;
+} os_desktop_notification_snapshot_v1_t;
+
+_Static_assert(sizeof(os_desktop_notification_request_v1_t) == 272,
+               "notification request layout changed");
+_Static_assert(sizeof(os_desktop_notification_record_v1_t) == 288,
+               "notification record layout changed");
+_Static_assert(sizeof(os_desktop_notification_snapshot_v1_t) == 32,
+               "notification snapshot layout changed");
+
+#define OS_DESKTOP_AUDIO_VOLUME_MAX 100U
+
+#define OS_DESKTOP_DISPLAY_MODE_MAX 256U
+#define OS_DESKTOP_DISPLAY_MODE_INFO_COUNT(value) ((uint32_t)((value) >> 32))
+#define OS_DESKTOP_DISPLAY_MODE_INFO_CURRENT_INDEX(value) ((uint32_t)(value))
+
+/* Display-mode operations use the existing fixed-size Desktop Session IPC
+ * message. They are authorized only for the trusted Settings catalog entry;
+ * callers never receive the private GPU Output provider capability.
+ *
+ * GET_DISPLAY_MODE_INFO takes data[1]=data[2]=0. On success, data[1] is the
+ * provider-scoped output reference and data[2] packs mode_count in its upper
+ * 32 bits and current_mode_index in its lower 32 bits. The service bounds the
+ * list to OS_DESKTOP_DISPLAY_MODE_MAX entries.
+ *
+ * GET_DISPLAY_MODE and SET_DISPLAY_MODE take data[1]=output_ref and
+ * data[2]=zero-based mode index. GET replies pack width/height in data[1] and
+ * refresh millihertz/mode flags in data[2]; zero refresh means unknown. SET
+ * replies with the new output_ref in data[1] and active mode index in data[2].
+ * STALE_SNAPSHOT means the output generation changed and callers must reload
+ * the list. UNSUPPORTED providers return UNAVAILABLE. Requests carry no
+ * capabilities; the compositor privately brokers the corresponding GPU
+ * Output ABI v2 calls and retains firmware-framebuffer presentation as a
+ * fallback if applying or presenting a mode fails. */
+
+/* Audio settings are restricted to the trusted Settings catalog identity.
+ * GET_AUDIO_STATE requires zero inputs and returns the persisted master
+ * volume in data[1]. data[2] is the output driver's packed rate/channels/frame
+ * bytes (as returned by OS_AUDIO_OUTPUT_OP_INFO), or zero when no output
+ * device is ready. SET_AUDIO_VOLUME takes data[1] in [0, 100], data[2]=0;
+ * it atomically persists the value and replies with the selected volume.
+ * TEST_AUDIO_OUTPUT takes zero inputs and asks the compositor's trusted audio
+ * path to play a short test tone using the current master volume. Requests
+ * carry no capabilities; device and Memory Broker capabilities remain private
+ * to the compositor. */
 
 enum {
     OS_DESKTOP_TIME_FORMAT_24_HOUR = 0,
@@ -242,8 +341,11 @@ enum {
 /* ipc_msg_t request fields:
  *   label   = OS_DESKTOP_SESSION_REQUEST_LABEL
  *   data[0] = OS_DESKTOP_OP_*
- *   GET_APP_CATALOG: no remaining arguments
- *   LAUNCH_APP: data[1] = catalog generation, data[2] = entry index
+ *   GET_APP_CATALOG: no remaining arguments. The directory contains the
+ *                    immutable boot rows followed by persisted OS-native
+ *                    installed rows; callers must validate the generation.
+ *   LAUNCH_APP: data[1] = catalog generation, data[2] = entry index. Installed
+ *               rows launch with zero optional capabilities.
  *   GET_WINDOW_CATALOG: data[1]=data[2]=0 to request all compositor windows.
  *   TERMINATE_APP_INSTANCE: data[1] = window catalog generation,
  *                           data[2] = app instance ID. This force-terminates
@@ -276,9 +378,21 @@ enum {
  *   GET_STORAGE_STATE: data[1] = OS_DESKTOP_STORAGE_VOLUME_*, data[2] = 0.
  *                      Available to the trusted Settings app only.
  *   GET_DISPLAY_STATE: data[1]=data[2]=0. Available to trusted Settings only.
+ *   GET_DISPLAY_MODE_INFO: data[1]=data[2]=0. Available to trusted Settings
+ *                          only; requires a live ABI v2 output provider.
+ *   GET_DISPLAY_MODE: data[1]=output_id/output_generation, data[2]=mode index.
+ *                     Available to trusted Settings only.
+ *   SET_DISPLAY_MODE: data[1]=output_id/output_generation, data[2]=mode index.
+ *                     Available to trusted Settings only. A stale output
+ *                     generation returns STALE_SNAPSHOT for re-enumeration.
  *   GET_WALLPAPER: data[1]=data[2]=0. Available to trusted Settings only.
  *   SET_WALLPAPER: data[1] = OS_DESKTOP_WALLPAPER_*, data[2] = 0.
  *                   Available to trusted Settings only.
+ *   IMPORT_WALLPAPER_BMP: data[1] = exact payload byte length (54..8 MiB),
+ *                         data[2] = 0, and a read/grant MemoryObject
+ *                         capability with PRESENT (not MOVE). Accepts only
+ *                         bounded, uncompressed 24-bit BMP. Available to
+ *                         the trusted File Manager only.
  *   GET_DOCK_VISIBILITY: data[1]=data[2]=0. Available to trusted Settings.
  *   SET_DOCK_VISIBILITY: data[1]=0 (hidden) or 1 (visible), data[2]=0.
  *                        Available to trusted Settings only.
@@ -315,10 +429,31 @@ enum {
  *                      UNAVAILABLE means the volume is not mounted or cannot
  *                      report valid capacity.
  *   GET_DISPLAY_STATE: data[1] = framebuffer width, data[2] = height.
- *   wallpaper operations: data[1] = selected wallpaper preset ID.
+ *   GET_DISPLAY_MODE_INFO: data[1]=output_id/output_generation;
+ *                          data[2]=mode count in bits 63..32 and current
+ *                          mode index in bits 31..0.
+ *   GET_DISPLAY_MODE: data[1]=width in bits 63..32 and height in bits 31..0;
+ *                     data[2]=refresh millihertz in bits 63..32 and mode
+ *                     flags in bits 31..0. Zero refresh means unknown.
+ *   SET_DISPLAY_MODE: data[1]=new output_id/output_generation;
+ *                     data[2]=active mode index.
+ *   wallpaper operations: data[1] = selected wallpaper preset ID;
+ *                         GET_WALLPAPER data[2] packs wallpaper count in the
+ *                         low 32 bits and custom-image-active (0 or 1) in
+ *                         the high 32 bits.
+ *   IMPORT_WALLPAPER_BMP: data[1] = current built-in preset ID,
+ *                         data[2] = 1 after the custom image is activated.
  *   OPEN_DATA_HANDLER: data[1] = launched App Manager instance ID.
  *
- * Catalog snapshots use os_desktop_snapshot_header_v2_t. App record indices
+ * App catalog generation is the immutable boot-catalog generation in its high
+ * 32 bits and the App Manager installed-registry generation in its low 32
+ * bits. A catalog without an App Manager uses the legacy boot generation.
+ * App catalog snapshots are bounded to OS_DESKTOP_APP_CATALOG_MAX_BYTES.
+ * The first OS_BUILTIN_APP_COUNT records are immutable boot entries; remaining
+ * rows contain installed entry ID, app ID, and display name only, with flags,
+ * actions, data types, and permission requests all zero. Installed metadata
+ * does not grant capabilities. Catalog snapshots use
+ * os_desktop_snapshot_header_v2_t. App record indices
  * refer to the app table; first_action and first_data_type index the matching
  * header tables. Window IDs and app instance IDs are opaque, generation-scoped
  * identifiers, not process handles. app_instance_id is zero when the

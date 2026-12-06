@@ -9171,6 +9171,47 @@ static void linux_socket_rights_close_installed(
     }
 }
 
+/* Linux and lwIP use different sockaddr_in layouts: lwIP has an SA_LEN byte
+ * before the family. Message-name buffers must also be sized for the Linux
+ * ABI, not lwIP's 16-byte sockaddr_storage (IPv6 is disabled here). */
+typedef struct {
+    uint16_t family;
+    uint16_t port;
+    uint32_t address;
+    uint8_t zero[8];
+} linux_socket_sockaddr_in_t;
+
+static int linux_socket_name_to_lwip(const uint8_t *input, uint32_t length,
+                                     struct sockaddr_in *output) {
+    if (!input || !output || length < sizeof(linux_socket_sockaddr_in_t))
+        return -LINUX_EINVAL;
+    uint16_t family;
+    memcpy(&family, input, sizeof(family));
+    if (family != AF_INET) return -97;
+    memset(output, 0, sizeof(*output));
+    output->sin_len = sizeof(*output);
+    output->sin_family = AF_INET;
+    memcpy(&output->sin_port, input + 2, sizeof(output->sin_port));
+    memcpy(&output->sin_addr, input + 4, sizeof(output->sin_addr));
+    return 0;
+}
+
+static int linux_socket_name_from_lwip(const struct sockaddr_storage *input,
+                                       socklen_t length,
+                                       linux_socket_sockaddr_in_t *output) {
+    if (!input || !output || length < sizeof(struct sockaddr_in))
+        return -LINUX_EIO;
+    const struct sockaddr_in *ipv4 =
+        (const struct sockaddr_in *)(const void *)input;
+    if (ipv4->sin_family != AF_INET)
+        return -97;
+    memset(output, 0, sizeof(*output));
+    output->family = AF_INET;
+    memcpy(&output->port, &ipv4->sin_port, sizeof(output->port));
+    memcpy(&output->address, &ipv4->sin_addr, sizeof(output->address));
+    return 0;
+}
+
 static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                                      uint64_t user_header,
                                      uint64_t message_flags,
@@ -9249,14 +9290,33 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
         }
     }
     struct sockaddr_storage address;
-    socklen_t address_length = header.name_length;
-    struct sockaddr *address_pointer = header.name && header.name_length
-        ? (struct sockaddr *)&address : NULL;
-    if (!receiving && address_pointer &&
-        copy_from_user(t, header.name, &address, header.name_length) != 0) {
-        kfree(buffer);
-        if (send_control) kfree(send_control);
-        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    struct sockaddr_in destination;
+    uint8_t raw_name[128];
+    socklen_t address_length = 0;
+    struct sockaddr *address_pointer = NULL;
+    memset(&address, 0, sizeof(address));
+    if (header.name && header.name_length) {
+        if (!receiving) {
+            if (header.name_length > sizeof(raw_name) ||
+                copy_from_user(t, header.name, raw_name,
+                               header.name_length) != 0) {
+                kfree(buffer);
+                if (send_control) kfree(send_control);
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+            }
+            int address_rc = linux_socket_name_to_lwip(
+                raw_name, (uint32_t)header.name_length, &destination);
+            if (address_rc != 0) {
+                kfree(buffer);
+                if (send_control) kfree(send_control);
+                return (uint64_t)(int64_t)address_rc;
+            }
+            address_pointer = (struct sockaddr *)&destination;
+            address_length = sizeof(destination);
+        } else {
+            address_pointer = (struct sockaddr *)&address;
+            address_length = sizeof(address);
+        }
     }
 #if defined(__aarch64__)
     thread_linux_socket_t *socket = linux_aarch64_socket_acquire(t, fd);
@@ -9366,16 +9426,27 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
             remaining -= amount;
         }
         if (header.name && address_pointer) {
-            uint32_t copy_length = address_length < header.name_length
-                ? address_length : header.name_length;
+            linux_socket_sockaddr_in_t linux_address;
+            int address_rc = linux_socket_name_from_lwip(
+                &address, address_length, &linux_address);
+            if (address_rc != 0) {
+                if (received_rights)
+                    linux_local_fd_batches_release(received_rights);
+                kfree(buffer);
+                return (uint64_t)(int64_t)address_rc;
+            }
+            uint32_t copy_length = header.name_length < sizeof(linux_address)
+                ? (uint32_t)header.name_length
+                : (uint32_t)sizeof(linux_address);
             if (copy_length &&
-                copy_to_user(t, header.name, &address, copy_length) != 0) {
+                copy_to_user(t, header.name, &linux_address,
+                             copy_length) != 0) {
                 if (received_rights)
                     linux_local_fd_batches_release(received_rights);
                 kfree(buffer);
                 return (uint64_t)(int64_t)-LINUX_EFAULT;
             }
-            header.name_length = address_length;
+            header.name_length = sizeof(linux_address);
         }
         uint32_t received_fds[THREAD_LINUX_FD_LIMIT];
         vfs_file_t *received_files[THREAD_LINUX_FD_LIMIT];
@@ -14319,9 +14390,10 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         return (uint64_t)irq_bind(t, (int)a1, (int)a2);
     case SYS_IRQ_MSI:
 #if defined(__x86_64__)
-        if (a1 >= CAP_TABLE_SIZE) return (uint64_t)-1;
+        if (a1 >= CAP_TABLE_SIZE || a2 > OS_IRQ_MSI_MODE_MSIX)
+            return (uint64_t)-1;
         return (uint64_t)irq_msi_cap_install_for_device(
-            t, (int)a1, CAP_READ | CAP_WRITE);
+            t, (int)a1, CAP_READ | CAP_WRITE, (uint32_t)a2);
 #else
         return (uint64_t)-1;
 #endif

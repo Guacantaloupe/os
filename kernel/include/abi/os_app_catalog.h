@@ -14,6 +14,7 @@ enum {
     OS_APP_ENTRY_CLOCK = 7,
     OS_APP_ENTRY_TASK_MANAGER = 8,
     OS_APP_ENTRY_TERMINAL = 9,
+    OS_APP_ENTRY_NOTIFICATION_CENTER = 10,
 };
 
 /* System services share the immutable launch catalog, but are kept out of the
@@ -38,10 +39,13 @@ enum {
     OS_APP_CAPABILITY_FILE_DATA_HANDOFF = 1U << 7,
     /* Lets the built-in Clock read the system time display preference only. */
     OS_APP_CAPABILITY_TIME_FORMAT_READ = 1U << 8,
+    /* Allows a Linux ABI application to post bounded desktop notifications. */
+    OS_APP_CAPABILITY_NOTIFICATION_SEND = 1U << 9,
     OS_APP_CAPABILITY_USER_MANAGED_MASK =
         OS_APP_CAPABILITY_NETWORK_CONNECT |
         OS_APP_CAPABILITY_NETWORK_LISTEN |
-        OS_APP_CAPABILITY_PRINTER_SUBMIT,
+        OS_APP_CAPABILITY_PRINTER_SUBMIT |
+        OS_APP_CAPABILITY_NOTIFICATION_SEND,
 };
 
 enum {
@@ -86,7 +90,7 @@ typedef struct {
 
 #include "os_app_catalog_generated.h"
 
-#define OS_APP_CATALOG_GENERATION_V1 13ULL
+#define OS_APP_CATALOG_GENERATION_V1 14ULL
 
 /* Keep the launch registry and the compositor's user-visible catalog derived
  * from the same boot-verified entries. The generated package entries come
@@ -107,7 +111,8 @@ typedef struct {
     ENTRY(OS_APP_ENTRY_CLIPBOARD_EXAMPLE, "org.os.example.clipboard", \
           "Clipboard Example", "user:os-wayland-welcome", NULL, \
           "/system/apps/clipboard-example", "os-clipboard-example", \
-          OS_APP_RUNTIME_LINUX_ELF, 0, NULL, 0U, NULL, 0U, NULL, 0U) \
+          OS_APP_RUNTIME_LINUX_ELF, 0, NULL, 0U, NULL, 0U, \
+          os_clipboard_example_permissions, 1U) \
     ENTRY(OS_APP_ENTRY_TEXT_VIEWER, "org.os.system.text-viewer", \
           "Text Viewer", "user:os-wayland-welcome", NULL, \
           "/system/apps/text-viewer", "os-text-viewer", \
@@ -135,12 +140,23 @@ typedef struct {
           "user:os-wayland-welcome", NULL, "/system/apps/terminal", \
           "os-terminal", OS_APP_RUNTIME_LINUX_ELF, \
           OS_APP_CAPABILITY_DESKTOP_CONTROL, NULL, 0U, NULL, 0U, \
-          NULL, 0U)
+          NULL, 0U) \
+    ENTRY(OS_APP_ENTRY_NOTIFICATION_CENTER, \
+          "org.os.system.notification-center", "Notification Center", \
+          "user:os-wayland-welcome", NULL, \
+          "/system/apps/notification-center", "os-notification-center", \
+          OS_APP_RUNTIME_LINUX_ELF, OS_APP_CAPABILITY_DESKTOP_CONTROL, \
+          NULL, 0U, NULL, 0U, NULL, 0U)
 
 static const os_app_action_v1_t os_text_viewer_actions[] = {
     {"open", "Open"},
 };
 static const char *const os_text_viewer_data_types[] = {"text/plain"};
+static const os_app_permission_request_v1_t
+    os_clipboard_example_permissions[] = {
+        {"notifications.send", "system-policy",
+         "Show notification messages", NULL},
+    };
 
 #define OS_BUILTIN_SERVICE_CATALOG_V1(ENTRY) \
     ENTRY(OS_SERVICE_ENTRY_WAYLAND_INPUT_METHOD, \

@@ -7,4 +7,10 @@
  * data[2]. Drivers can distinguish the message from unrelated IPC traffic. */
 #define OS_ABI_IRQ_EVENT_TAG UINT64_C(0x49525145564E5431)
 
+enum {
+    OS_IRQ_MSI_MODE_AUTO = 0U,
+    OS_IRQ_MSI_MODE_MSI = 1U,
+    OS_IRQ_MSI_MODE_MSIX = 2U,
+};
+
 #endif

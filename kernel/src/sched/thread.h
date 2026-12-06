@@ -9,10 +9,10 @@
 #include "../../include/abi/ipc.h"
 
 #define THREAD_TABLE_LIMIT 64U
-#define THREAD_KERNEL_THREAD_RESERVE 8
+#define THREAD_KERNEL_THREAD_RESERVE 16U
 #define THREAD_USER_TABLE_LIMIT \
     (THREAD_TABLE_LIMIT - THREAD_KERNEL_THREAD_RESERVE)
-#define THREAD_USER_GROUP_LIMIT 16
+#define THREAD_USER_GROUP_LIMIT THREAD_USER_TABLE_LIMIT
 #define THREAD_LINUX_MMAP_LIMIT 1024U
 #define THREAD_LINUX_MEMORY_PAGE_LIMIT 131072U /* 512 MiB per process */
 #define THREAD_LINUX_FD_LIMIT 64U
@@ -408,6 +408,8 @@ typedef struct thread {
     uint32_t mmio_mapped_pages;
     struct mmio_mapping *mmio_maps[THREAD_MMIO_MAP_LIMIT];
 
+    /* Handle indices reserved for no-authority manifest slots. */
+    uint32_t cap_reserved_mask;
     cap_t caps[CAP_TABLE_SIZE];
 
     /* A user thread cannot consume another driver's entire debug-log quota. */

@@ -1,5 +1,14 @@
 #include "driver_compat_elf64_loader.h"
 
+#ifndef OS_LINUX_DRIVER_MODULE_IMAGE_MAX
+#define OS_LINUX_DRIVER_MODULE_IMAGE_MAX DRIVER_COMPAT_X64_CODE_MAX
+#endif
+#if OS_LINUX_DRIVER_MODULE_IMAGE_MAX < DRIVER_COMPAT_X64_CODE_MAX || \
+    OS_LINUX_DRIVER_MODULE_IMAGE_MAX > \
+        DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX
+#error "Linux module image limit is outside the supported range"
+#endif
+
 #define ELF64_HEADER_SIZE 64U
 #define ELF64_SECTION_SIZE 64U
 #define ELF64_SYMBOL_SIZE 24U
@@ -237,14 +246,20 @@ static int parse_module_metadata(const uint8_t *file, uint64_t file_size,
     static const char modinfo_name[] = ".modinfo";
     static const char vermagic_key[] = "vermagic=";
     static const char license_key[] = "license=";
+    static const char version_key[] = "version=";
     static const char import_ns_key[] = "import_ns=";
     static const char module_ns_prefix[] = "module:";
     int found_vermagic = 0;
     int found_license = 0;
+    int found_version = 0;
     int gpl_compatible = 1;
     if (!metadata) return -1;
     metadata->gpl_compatible = 0;
     metadata->imported_namespace_count = 0;
+    metadata->module_version = 0;
+    metadata->module_version_length = 0;
+    metadata->has_module_version = 0;
+    metadata->reserved = 0;
     for (uint16_t i = 0; i < section_count; ++i) {
         elf64_section_t section;
         const uint8_t *name;
@@ -299,6 +314,24 @@ static int parse_module_metadata(const uint8_t *file, uint64_t file_size,
                         value, (uint32_t)value_length))
                     gpl_compatible = 0;
                 found_license = 1;
+            } else if (field_length >= sizeof(version_key) - 1U &&
+                       bytes_equal(&contents[cursor], version_key,
+                                   sizeof(version_key) - 1U)) {
+                uint64_t value_length = field_length -
+                    (sizeof(version_key) - 1U);
+                const uint8_t *value =
+                    &contents[cursor + sizeof(version_key) - 1U];
+                if (found_version || value_length == 0 ||
+                    value_length >= DRIVER_COMPAT_ELF64_MODULE_VERSION_MAX ||
+                    value_length > UINT32_MAX)
+                    return -1;
+                for (uint64_t j = 0; j < value_length; ++j)
+                    if (value[j] < 0x20U || value[j] > 0x7EU)
+                        return -1;
+                metadata->module_version = (const char *)value;
+                metadata->module_version_length = (uint32_t)value_length;
+                metadata->has_module_version = 1U;
+                found_version = 1;
             } else if (field_length >= sizeof(import_ns_key) - 1U &&
                        bytes_equal(&contents[cursor], import_ns_key,
                                    sizeof(import_ns_key) - 1U)) {
@@ -1190,13 +1223,124 @@ static int ranges_overlap(const void *a, uint64_t a_size,
            b_start < a_start + (uintptr_t)a_size;
 }
 
-int driver_compat_elf64_load_linux_x86_64(
+static int collect_defined_exports(
+    const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
+    uint16_t section_count, const uint32_t *section_offsets,
+    const uint8_t *section_regions, uint32_t code_size, uint32_t data_size,
+    uint32_t percpu_base_offset,
+    driver_compat_elf64_export_filter_t export_filter,
+    void *export_filter_context,
+    driver_compat_elf64_image_info_t *image_info) {
+    uint32_t export_count = 0;
+    if (!file || !section_offsets || !section_regions || !image_info)
+        return -1;
+    for (uint16_t table_index = 0; table_index < section_count; ++table_index) {
+        elf64_section_t table;
+        elf64_section_t strings;
+        uint64_t symbol_count;
+        if (read_section(file, file_size, section_table_offset,
+                         section_count, table_index, &table) != 0)
+            return -1;
+        if (table.type != ELF_SHT_SYMTAB && table.type != ELF_SHT_DYNSYM)
+            continue;
+        if (table.entry_size != ELF64_SYMBOL_SIZE ||
+            table.size % ELF64_SYMBOL_SIZE != 0 ||
+            table.link >= section_count ||
+            read_section(file, file_size, section_table_offset,
+                         section_count, (uint16_t)table.link, &strings) != 0 ||
+            strings.type != ELF_SHT_STRTAB)
+            return -1;
+        symbol_count = table.size / ELF64_SYMBOL_SIZE;
+        for (uint64_t i = 1; i < symbol_count; ++i) {
+            uint64_t symbol_offset = table.offset + i * ELF64_SYMBOL_SIZE;
+            const uint8_t *symbol;
+            uint32_t name_offset;
+            uint32_t name_length;
+            uint16_t target_index;
+            uint8_t binding;
+            uint8_t symbol_type;
+            uint64_t symbol_size;
+            uint64_t address;
+            uint32_t filtered;
+            if (symbol_offset > file_size ||
+                ELF64_SYMBOL_SIZE > file_size - symbol_offset)
+                return -1;
+            symbol = &file[symbol_offset];
+            binding = (uint8_t)(symbol[4] >> 4);
+            symbol_type = (uint8_t)(symbol[4] & 0x0FU);
+            target_index = read_u16_le(symbol + 6);
+            if (binding != ELF_STB_GLOBAL && binding != ELF_STB_WEAK)
+                continue;
+            if (symbol_type != ELF_STT_FUNC && symbol_type != ELF_STT_OBJECT)
+                continue;
+            if (target_index == ELF_SHN_UNDEF || target_index == ELF_SHN_ABS ||
+                target_index >= section_count ||
+                section_regions[target_index] == ELF_REGION_NONE)
+                continue;
+            name_offset = read_u32_le(symbol);
+            if (byte_string_length(&file[strings.offset], strings.size,
+                                   name_offset, &name_length) != 0 ||
+                name_length == 0 ||
+                name_length >= DRIVER_COMPAT_ELF64_SYMBOL_NAME_MAX)
+                return -1;
+            if (!export_filter) continue;
+            filtered = (uint32_t)export_filter(
+                export_filter_context,
+                (const char *)&file[strings.offset + name_offset],
+                name_length);
+            if (filtered > 1U) return -1;
+            if (!filtered) continue;
+            if (symbol_guest_address(
+                    file, file_size, section_table_offset, section_count,
+                    section_offsets, section_regions, code_size, data_size,
+                    percpu_base_offset, 0U, 0, 0U, (uint16_t)table_index,
+                    (uint32_t)i, 0, 0, 0, 0, 0U, 0, 0, 0, 0, 0,
+                    0, &address) != 0 ||
+                address > UINT32_MAX)
+                return -1;
+            symbol_size = read_u64_le(symbol + 16);
+            if (symbol_size > UINT32_MAX) return -1;
+            for (uint32_t j = 0; j < export_count; ++j) {
+                driver_compat_elf64_export_t *previous =
+                    &image_info->exports[j];
+                if (previous->name_length == name_length &&
+                    bytes_equal((const uint8_t *)previous->name,
+                                (const char *)&file[strings.offset +
+                                                   name_offset],
+                                name_length)) {
+                    if (previous->symbol_type != symbol_type ||
+                        previous->guest_offset != (uint32_t)address)
+                        return -1;
+                    filtered = 0U;
+                    break;
+                }
+            }
+            if (!filtered) continue;
+            if (export_count >= DRIVER_COMPAT_ELF64_EXPORT_MAX) return -1;
+            image_info->exports[export_count] =
+                (driver_compat_elf64_export_t){
+                    .name = (const char *)&file[strings.offset + name_offset],
+                    .name_length = name_length,
+                    .symbol_type = symbol_type,
+                    .guest_offset = (uint32_t)address,
+                    .symbol_size = (uint32_t)symbol_size,
+                };
+            ++export_count;
+        }
+    }
+    image_info->export_count = export_count;
+    return 0;
+}
+
+int driver_compat_elf64_load_linux_x86_64_filtered(
     const uint8_t *file, uint64_t file_size, const char *expected_vermagic,
     driver_compat_elf64_import_resolver_t resolve_import,
     driver_compat_elf64_percpu_resolver_t resolve_percpu,
     driver_compat_elf64_kernel_data_resolver_t resolve_kernel_data,
     uint32_t kernel_percpu_size,
     driver_compat_elf64_symbol_crc_validator_t validate_symbol_crc,
+    driver_compat_elf64_export_filter_t export_filter,
+    void *export_filter_context,
     void *resolver_context, uint8_t *code_output, uint32_t code_capacity,
     uint8_t *data_output, uint32_t data_capacity,
     driver_compat_elf64_image_info_t *image_info) {
@@ -1220,6 +1364,7 @@ int driver_compat_elf64_load_linux_x86_64(
     uint32_t kernel_data_mask = 0U;
     uint32_t kernel_data_slot_offsets[
         DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] = {UINT32_MAX,
+                                                       UINT32_MAX,
                                                        UINT32_MAX};
     uint64_t kernel_data_values[
         DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] = {0};
@@ -1253,17 +1398,24 @@ int driver_compat_elf64_load_linux_x86_64(
     image_info->hostcall_count = 0;
     image_info->percpu_offset = 0;
     image_info->percpu_size = 0;
+    image_info->module_version_length = 0;
+    image_info->export_count = 0;
+    image_info->reserved = 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_MODULE_VERSION_MAX; ++i)
+        image_info->module_version[i] = 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_EXPORT_MAX; ++i)
+        image_info->exports[i] = (driver_compat_elf64_export_t){0};
     for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_IMPORT_MAX; ++i)
         image_info->hostcall_ids[i] = 0;
     if (!file || !code_output ||
-        kernel_percpu_size > DRIVER_COMPAT_X64_DATA_MAX ||
+        kernel_percpu_size > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX ||
         (kernel_percpu_size && !resolve_percpu) ||
         file_size < ELF64_HEADER_SIZE ||
         file_size > DRIVER_COMPAT_ELF64_FILE_MAX ||
         (data_capacity && !data_output) ||
         file_size > UINTPTR_MAX ||
-        code_capacity > DRIVER_COMPAT_X64_CODE_MAX ||
-        data_capacity > DRIVER_COMPAT_X64_DATA_MAX ||
+        code_capacity > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX ||
+        data_capacity > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX ||
         expected_vermagic_length(expected_vermagic, &expected_length) != 0 ||
         ranges_overlap(file, file_size, code_output, code_capacity) ||
         ranges_overlap(file, file_size, data_output, data_capacity) ||
@@ -1384,8 +1536,9 @@ int driver_compat_elf64_load_linux_x86_64(
         if (!(section.flags & ELF_SHF_EXECINSTR)) continue;
         if (section.type != ELF_SHT_PROGBITS || section.size > UINT32_MAX ||
             add_aligned(0, code_size, section.alignment,
-                        DRIVER_COMPAT_X64_CODE_MAX, &aligned) != 0 ||
-            section.size > DRIVER_COMPAT_X64_CODE_MAX - aligned)
+                        DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
+                        &aligned) != 0 ||
+            section.size > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - aligned)
             goto cleanup;
         section_offsets[i] = aligned;
         section_regions[i] = ELF_REGION_CODE;
@@ -1407,7 +1560,7 @@ int driver_compat_elf64_load_linux_x86_64(
                              &got_relocation_count,
                              &kernel_data_mask, kernel_data_values) != 0 ||
         hostcall_count >
-            (DRIVER_COMPAT_X64_CODE_MAX - module_code_size) /
+            (DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - module_code_size) /
                 ELF_HOSTCALL_THUNK_SIZE)
         goto cleanup;
     code_size = module_code_size +
@@ -1442,8 +1595,10 @@ int driver_compat_elf64_load_linux_x86_64(
                           is_relro_section_name(name, name_length);
             if ((pass == 0) != (is_readonly != 0)) continue;
             if (add_aligned(code_size, data_size, section.alignment,
-                            DRIVER_COMPAT_X64_DATA_MAX, &aligned) != 0 ||
-                section.size > DRIVER_COMPAT_X64_DATA_MAX - aligned)
+                            DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
+                            &aligned) != 0 ||
+                section.size >
+                    DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - aligned)
                 goto cleanup;
             section_offsets[i] = aligned;
             section_regions[i] = is_readonly ? ELF_REGION_READONLY
@@ -1455,8 +1610,10 @@ int driver_compat_elf64_load_linux_x86_64(
                 uint32_t aligned;
                 uint64_t got_size = (uint64_t)got_relocation_count * 8U;
                 if (add_aligned(0, data_size, 8U,
-                                DRIVER_COMPAT_X64_DATA_MAX, &aligned) != 0 ||
-                    got_size > DRIVER_COMPAT_X64_DATA_MAX - aligned)
+                                DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
+                                &aligned) != 0 ||
+                    got_size >
+                        DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - aligned)
                     goto cleanup;
                 got_slot_base = aligned;
                 data_size = aligned + (uint32_t)got_size;
@@ -1466,8 +1623,10 @@ int driver_compat_elf64_load_linux_x86_64(
                 uint32_t aligned;
                 if (!(kernel_data_mask & (1U << slot))) continue;
                 if (add_aligned(0, data_size, 8U,
-                                DRIVER_COMPAT_X64_DATA_MAX, &aligned) != 0 ||
-                    sizeof(uint64_t) > DRIVER_COMPAT_X64_DATA_MAX - aligned)
+                                DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
+                                &aligned) != 0 ||
+                    sizeof(uint64_t) >
+                        DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - aligned)
                     goto cleanup;
                 kernel_data_slot_offsets[slot] = aligned;
                 data_size = aligned + sizeof(uint64_t);
@@ -1493,14 +1652,17 @@ int driver_compat_elf64_load_linux_x86_64(
         base_alignment = module_alignment > 4096U
             ? 4096U : module_alignment;
         if (add_aligned(0, data_size, base_alignment,
-                        DRIVER_COMPAT_X64_DATA_MAX, &aligned) != 0 ||
-            kernel_percpu_size > DRIVER_COMPAT_X64_DATA_MAX - aligned)
+                        DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
+                        &aligned) != 0 ||
+            kernel_percpu_size >
+                DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - aligned)
             goto cleanup;
         percpu_offset = aligned;
         if (add_aligned(percpu_offset, kernel_percpu_size,
-                        module_alignment, DRIVER_COMPAT_X64_DATA_MAX,
+                        module_alignment,
+                        DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
                         &module_percpu_offset) != 0 ||
-            section.size > DRIVER_COMPAT_X64_DATA_MAX -
+            section.size > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX -
                                module_percpu_offset)
             goto cleanup;
         if (percpu_section_index) {
@@ -1511,6 +1673,8 @@ int driver_compat_elf64_load_linux_x86_64(
         percpu_size = data_size - percpu_offset;
     }
     if (code_capacity < code_size || data_capacity < data_size ||
+        (uint64_t)code_size + data_size >
+            OS_LINUX_DRIVER_MODULE_IMAGE_MAX ||
         (data_size && !data_output))
         goto cleanup;
     for (uint32_t i = 0; i < code_size; ++i) code_output[i] = 0x90U;
@@ -1717,6 +1881,28 @@ int driver_compat_elf64_load_linux_x86_64(
         (exit_offset != DRIVER_COMPAT_ELF64_ENTRY_ABSENT &&
          exit_offset >= code_size))
         goto cleanup;
+    if (collect_defined_exports(
+            file, file_size, section_table_offset, section_count,
+            section_offsets, section_regions, code_size, data_size,
+            percpu_offset, export_filter, export_filter_context,
+            image_info) != 0)
+        goto cleanup;
+    if (module_metadata.has_module_version) {
+        if (!module_metadata.module_version ||
+            module_metadata.module_version_length == 0 ||
+            module_metadata.module_version_length >=
+                DRIVER_COMPAT_ELF64_MODULE_VERSION_MAX)
+            goto cleanup;
+        for (uint32_t i = 0; i < module_metadata.module_version_length; ++i)
+            image_info->module_version[i] =
+                module_metadata.module_version[i];
+        image_info->module_version[
+            module_metadata.module_version_length] = '\0';
+        image_info->module_version_length =
+            module_metadata.module_version_length;
+    } else {
+        image_info->module_version_length = 0;
+    }
 
     image_info->code_size = code_size;
     image_info->readonly_data_size = readonly_data_size;
@@ -1733,10 +1919,12 @@ int driver_compat_elf64_load_linux_x86_64(
 
 cleanup:
     if (result != 0) {
-        if (code_output && code_capacity <= DRIVER_COMPAT_X64_CODE_MAX)
+        if (code_output &&
+            code_capacity <= DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX)
             for (uint32_t i = 0; i < code_capacity; ++i)
                 code_output[i] = 0;
-        if (data_output && data_capacity <= DRIVER_COMPAT_X64_DATA_MAX)
+        if (data_output &&
+            data_capacity <= DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX)
             for (uint32_t i = 0; i < data_capacity; ++i)
                 data_output[i] = 0;
         image_info->code_size = 0;
@@ -1748,10 +1936,33 @@ cleanup:
         image_info->hostcall_count = 0;
         image_info->percpu_offset = 0;
         image_info->percpu_size = 0;
+        image_info->module_version_length = 0;
+        image_info->export_count = 0;
+        for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_MODULE_VERSION_MAX; ++i)
+            image_info->module_version[i] = 0;
+        for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_EXPORT_MAX; ++i)
+            image_info->exports[i] = (driver_compat_elf64_export_t){0};
         for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_IMPORT_MAX; ++i)
             image_info->hostcall_ids[i] = 0;
     }
     return result;
+}
+
+int driver_compat_elf64_load_linux_x86_64(
+    const uint8_t *file, uint64_t file_size, const char *expected_vermagic,
+    driver_compat_elf64_import_resolver_t resolve_import,
+    driver_compat_elf64_percpu_resolver_t resolve_percpu,
+    driver_compat_elf64_kernel_data_resolver_t resolve_kernel_data,
+    uint32_t kernel_percpu_size,
+    driver_compat_elf64_symbol_crc_validator_t validate_symbol_crc,
+    void *resolver_context, uint8_t *code_output, uint32_t code_capacity,
+    uint8_t *data_output, uint32_t data_capacity,
+    driver_compat_elf64_image_info_t *image_info) {
+    return driver_compat_elf64_load_linux_x86_64_filtered(
+        file, file_size, expected_vermagic, resolve_import, resolve_percpu,
+        resolve_kernel_data, kernel_percpu_size, validate_symbol_crc, 0, 0,
+        resolver_context, code_output, code_capacity, data_output,
+        data_capacity, image_info);
 }
 
 static void erase_bytes(uint8_t *bytes, uint32_t size) {
@@ -1771,18 +1982,33 @@ static void clear_image_info(driver_compat_elf64_image_info_t *image_info) {
     image_info->hostcall_count = 0;
     image_info->percpu_offset = 0;
     image_info->percpu_size = 0;
+    image_info->module_version_length = 0;
+    image_info->export_count = 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_MODULE_VERSION_MAX; ++i)
+        image_info->module_version[i] = 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_EXPORT_MAX; ++i)
+        image_info->exports[i] = (driver_compat_elf64_export_t){0};
     for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_IMPORT_MAX; ++i)
         image_info->hostcall_ids[i] = 0;
 }
 
 static int guest_instruction_boundary(
     const driver_compat_x64_instance_t *instance, uint32_t offset) {
+    const uint8_t *boundaries;
+    uint32_t capacity;
     if (!instance || offset >= instance->code_size) return 0;
-    return (instance->instruction_boundaries[offset >> 3] &
+    boundaries = instance->external_instruction_boundaries
+        ? instance->external_instruction_boundaries
+        : instance->instruction_boundaries;
+    capacity = instance->external_instruction_boundaries
+        ? instance->external_instruction_boundary_capacity
+        : DRIVER_COMPAT_X64_BOUNDARY_BYTES;
+    if ((offset >> 3) >= capacity) return 0;
+    return (boundaries[offset >> 3] &
             (uint8_t)(1U << (offset & 7U))) != 0;
 }
 
-int driver_compat_elf64_load_linux_x86_64_instance(
+int driver_compat_elf64_load_linux_x86_64_instance_filtered(
     driver_compat_x64_instance_t *instance, const uint8_t *file,
     uint64_t file_size, const char *expected_vermagic,
     driver_compat_elf64_import_resolver_t resolve_import,
@@ -1790,6 +2016,8 @@ int driver_compat_elf64_load_linux_x86_64_instance(
     driver_compat_elf64_kernel_data_resolver_t resolve_kernel_data,
     uint32_t kernel_percpu_size,
     driver_compat_elf64_symbol_crc_validator_t validate_symbol_crc,
+    driver_compat_elf64_export_filter_t export_filter,
+    void *export_filter_context,
     void *resolver_context, uint8_t *code_scratch, uint32_t code_capacity,
     uint8_t *data_scratch, uint32_t data_capacity,
     driver_compat_elf64_image_info_t *image_info) {
@@ -1797,8 +2025,8 @@ int driver_compat_elf64_load_linux_x86_64_instance(
     if (!instance || !image_info || !file || !code_scratch ||
         (data_capacity && !data_scratch) ||
         instance->state != DRIVER_COMPAT_X64_EMPTY ||
-        code_capacity > DRIVER_COMPAT_X64_CODE_MAX ||
-        data_capacity > DRIVER_COMPAT_X64_DATA_MAX ||
+        code_capacity > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX ||
+        data_capacity > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX ||
         ranges_overlap(image_info, sizeof(*image_info), instance,
                        sizeof(*instance)) ||
         ranges_overlap(image_info, sizeof(*image_info), file, file_size) ||
@@ -1817,10 +2045,10 @@ int driver_compat_elf64_load_linux_x86_64_instance(
                        data_capacity))
         return -1;
 
-    if (driver_compat_elf64_load_linux_x86_64(
+    if (driver_compat_elf64_load_linux_x86_64_filtered(
             file, file_size, expected_vermagic, resolve_import,
             resolve_percpu, resolve_kernel_data, kernel_percpu_size,
-            validate_symbol_crc,
+            validate_symbol_crc, export_filter, export_filter_context,
             resolver_context, code_scratch, code_capacity,
             data_scratch, data_capacity, image_info) != 0) {
         erase_bytes(code_scratch, code_capacity);
@@ -1851,4 +2079,22 @@ int driver_compat_elf64_load_linux_x86_64_instance(
     erase_bytes(code_scratch, code_capacity);
     erase_bytes(data_scratch, data_capacity);
     return 0;
+}
+
+int driver_compat_elf64_load_linux_x86_64_instance(
+    driver_compat_x64_instance_t *instance, const uint8_t *file,
+    uint64_t file_size, const char *expected_vermagic,
+    driver_compat_elf64_import_resolver_t resolve_import,
+    driver_compat_elf64_percpu_resolver_t resolve_percpu,
+    driver_compat_elf64_kernel_data_resolver_t resolve_kernel_data,
+    uint32_t kernel_percpu_size,
+    driver_compat_elf64_symbol_crc_validator_t validate_symbol_crc,
+    void *resolver_context, uint8_t *code_scratch, uint32_t code_capacity,
+    uint8_t *data_scratch, uint32_t data_capacity,
+    driver_compat_elf64_image_info_t *image_info) {
+    return driver_compat_elf64_load_linux_x86_64_instance_filtered(
+        instance, file, file_size, expected_vermagic, resolve_import,
+        resolve_percpu, resolve_kernel_data, kernel_percpu_size,
+        validate_symbol_crc, 0, 0, resolver_context, code_scratch,
+        code_capacity, data_scratch, data_capacity, image_info);
 }

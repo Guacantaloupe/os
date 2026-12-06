@@ -269,3 +269,40 @@ const SE_HOST_EXPORT g_sechostExports[] = {
 };
 
 const int g_sechostExportCount = (int)(sizeof(g_sechostExports) / sizeof(g_sechostExports[0]));
+
+/* Bounded operator-token lookup helpers retained from the measured model. */
+static const unsigned char g_SeOperatorCode[24] = {
+    0x87, 0x8D, 0x80, 0x85, 0x81, 0x83, 0xA0, 0xA1,
+    0xA3, 0x82, 0x84, 0x86, 0x8E, 0x88, 0x8F, 0xA2,
+    0x89, 0x90, 0x8A, 0x91, 0x8B, 0x92, 0x8C, 0x93
+};
+
+unsigned int
+SeGetOperatorCodeAtIndex(int Index)
+{
+    if (Index < 0 || Index >= 24) {
+        return 0;
+    }
+    return (unsigned int)g_SeOperatorCode[Index];
+}
+
+unsigned int
+SeGetOperatorIndexByToken(unsigned int Token)
+{
+    int i;
+    for (i = 0; i < 24; i++) {
+        if ((unsigned int)g_SeOperatorCode[i] == Token) {
+            return (unsigned int)i;
+        }
+    }
+    return 0xFFFFFFFFu;
+}
+
+int
+SeGetOperatorUnaryAtIndex(int Index)
+{
+    if (Index < 0 || Index >= 24) {
+        return 0;
+    }
+    return (Index <= 1 || Index >= 15) ? 1 : 0;
+}

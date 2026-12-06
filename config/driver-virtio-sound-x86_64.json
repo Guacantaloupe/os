@@ -1,0 +1,35 @@
+{
+  "id": 22,
+  "name": "virtio-sound-output-x86_64",
+  "image_module": "driver:virtio-sound-output-x86_64",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "pci_match",
+      "rights": ["read", "write", "dma"],
+      "arg0": 6900,
+      "arg1": 4185,
+      "arg2": 262400
+    },
+    {
+      "type": "mmio_bar",
+      "rights": ["read", "write"],
+      "parent_resource": 0,
+      "arg0": 0,
+      "arg1": 0,
+      "arg2": 4
+    },
+    {
+      "type": "mem_broker",
+      "rights": ["write"],
+      "arg0": 16
+    },
+    {
+      "type": "endpoint_private",
+      "rights": ["read", "write"],
+      "arg0": 0,
+      "arg1": 8
+    }
+  ]
+}

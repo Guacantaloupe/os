@@ -1,0 +1,118 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://os.invalid/schemas/nvidia-linux-module-group-v1.json",
+  "title": "Reserved NVIDIA Linux open-module group profile (disabled)",
+  "description": "Reserved profile for a future NVIDIA Linux module group. Group packaging and loading are currently disabled: the runtime has no shared guest address space and no ownership-scoped guest-memory/resource accounting, so cross-module pointers and teardown are unsafe. package-nvidia-linux-driver.py rejects --group-profile; use one nvidia.ko only. The first module must eventually be nvidia.ko, followed by nvidia-modeset.ko and nvidia-drm.ko, with optional nvidia-uvm.ko. Every cross-module import must be listed in exports with the CRC from the matching group Module.symvers.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "group_id", "modules", "exports"],
+  "properties": {
+    "schema": {
+      "const": "os-linux-module-group-v1"
+    },
+    "group_id": {
+      "oneOf": [
+        {"type": "integer", "minimum": 1, "maximum": 18446744073709551615},
+        {"type": "string", "pattern": "^0[xX][0-9A-Fa-f]+$"}
+      ]
+    },
+    "modules": {
+      "type": "array",
+      "minItems": 3,
+      "maxItems": 4,
+      "prefixItems": [
+        {"$ref": "#/$defs/nvidiaModule"},
+        {"$ref": "#/$defs/modesetModule"},
+        {"$ref": "#/$defs/drmModule"}
+      ],
+      "items": {"$ref": "#/$defs/uvmModule"}
+    },
+    "exports": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {"$ref": "#/$defs/export"}
+    }
+  },
+  "$defs": {
+    "module": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["role", "file", "image_max", "version"],
+      "properties": {
+        "role": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$"
+        },
+        "file": {
+          "type": "string",
+          "minLength": 1
+        },
+        "image_max": {
+          "type": "integer",
+          "minimum": 65536,
+          "maximum": 33554432,
+          "multipleOf": 4096
+        },
+        "version": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^([0-9A-Za-z][0-9A-Za-z._+-]{0,62})?$"
+        }
+      }
+    },
+    "nvidiaModule": {
+      "allOf": [
+        {"$ref": "#/$defs/module"},
+        {"properties": {"role": {"const": "nvidia"}}}
+      ]
+    },
+    "modesetModule": {
+      "allOf": [
+        {"$ref": "#/$defs/module"},
+        {"properties": {"role": {"const": "nvidia-modeset"}}}
+      ]
+    },
+    "drmModule": {
+      "allOf": [
+        {"$ref": "#/$defs/module"},
+        {"properties": {"role": {"const": "nvidia-drm"}}}
+      ]
+    },
+    "uvmModule": {
+      "allOf": [
+        {"$ref": "#/$defs/module"},
+        {"properties": {"role": {"const": "nvidia-uvm"}}}
+      ]
+    },
+    "export": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "provider", "crc", "gpl_only", "namespace"],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z_][A-Za-z0-9_]{0,62}$"
+        },
+        "provider": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 3
+        },
+        "crc": {
+          "oneOf": [
+            {"type": "integer", "minimum": 0, "maximum": 4294967295},
+            {"type": "string", "pattern": "^0[xX][0-9A-Fa-f]{1,8}$"}
+          ]
+        },
+        "gpl_only": {
+          "type": "boolean"
+        },
+        "namespace": {
+          "type": "string",
+          "maxLength": 63,
+          "pattern": "^[!-~]{0,63}$"
+        }
+      }
+    }
+  }
+}

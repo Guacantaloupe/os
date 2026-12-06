@@ -7,10 +7,18 @@
   "resources": [
     {
       "type": "pci_match",
-      "rights": ["read"],
+      "rights": ["read", "write"],
       "arg0": 4318,
       "arg1": 10400,
-      "arg2": 4294967295
+      "arg2": 196608
+    },
+    {
+      "type": "mmio_bar",
+      "rights": ["read"],
+      "parent_resource": 0,
+      "arg0": 0,
+      "arg1": 0,
+      "arg2": 1
     }
   ]
 }

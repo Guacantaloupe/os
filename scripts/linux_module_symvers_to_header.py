@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 from pathlib import Path
 import re
 import sys
@@ -34,6 +35,57 @@ PAGE_LAYOUT_IMPORTS = {
 STRUCT_PAGE_FIELD_IMPORTS = {
     "alloc_pages", "alloc_pages_noprof", "__free_pages",
 }
+WORKQUEUE_LAYOUT_IMPORTS = {
+    "__alloc_workqueue_key", "alloc_workqueue", "destroy_workqueue",
+    "queue_work_on", "cancel_work_sync", "work_busy",
+    "system_percpu_wq", "system_wq",
+}
+PCI_LAYOUT_SCHEMA = "os-linux-pci-layout-v1"
+PCI_LAYOUT_FIELDS = {
+    "pci_device_id": {
+        "vendor": (4, 4), "device": (4, 4),
+        "subvendor": (4, 4), "subdevice": (4, 4),
+        "class": (4, 4), "class_mask": (4, 4),
+        "driver_data": (8, 8),
+        "override_only": (4, 4),
+    },
+    "pci_driver": {
+        "name": (8, 8), "id_table": (8, 8),
+        "probe": (8, 8), "remove": (8, 8),
+    },
+    "pci_dev": {
+        "dev": (0, 8), "bus": (8, 8), "devfn": (4, 4),
+        "vendor": (2, 2), "device": (2, 2),
+        "subsystem_vendor": (2, 2), "subsystem_device": (2, 2),
+        "class": (4, 4), "revision": (1, 1), "irq": (4, 4),
+        "resource": (0, 8),
+    },
+    "device": {"driver_data": (8, 8)},
+    "pci_bus": {"number": (1, 1)},
+    "resource": {"start": (8, 8), "end": (8, 8), "flags": (8, 8)},
+}
+PCI_LAYOUT_C_FIELDS = {
+    "pci_device_id": {
+        "class": "class_code",
+    },
+    "pci_driver": {},
+    "pci_dev": {"class": "class_code"},
+    "device": {},
+    "pci_bus": {},
+    "resource": {},
+}
+
+try:
+    from linux_btf_pci_layout import (
+        Btf, BtfError, elf_btf_section, extract_layout,
+        extract_work_struct_layout,
+    )
+except ModuleNotFoundError:
+    # Also allow this script to be imported as scripts.linux_module_symvers_to_header.
+    from scripts.linux_btf_pci_layout import (
+        Btf, BtfError, elf_btf_section, extract_layout,
+        extract_work_struct_layout,
+    )
 
 
 class SymversError(Exception):
@@ -198,7 +250,8 @@ def parse_system_map(path: Path, rows: list[tuple[str, int, int, str, int]],
     return mapped_rows, guest_percpu_size, hashlib.sha256(raw_data).hexdigest()
 
 
-def parse_kernel_config(path: Path) -> tuple[bool, bool, bool, bool, str]:
+def parse_kernel_config(
+        path: Path) -> tuple[bool, bool, bool, bool, int, str]:
     try:
         raw_data = path.read_bytes()
         lines = raw_data.decode("ascii").splitlines()
@@ -210,8 +263,23 @@ def parse_kernel_config(path: Path) -> tuple[bool, bool, bool, bool, str]:
     need_sg_dma_length = "CONFIG_NEED_SG_DMA_LENGTH=y" in lines
     need_sg_dma_flags = "CONFIG_NEED_SG_DMA_FLAGS=y" in lines
     arch_no_sg_chain = "CONFIG_ARCH_NO_SG_CHAIN=y" in lines
+    nr_cpus_values = [line.partition("=")[2] for line in lines
+                      if line.startswith("CONFIG_NR_CPUS=")]
+    if len(nr_cpus_values) > 1:
+        fail("target kernel config repeats CONFIG_NR_CPUS")
+    # include/linux/threads.h falls back to CONFIG_NR_CPUS=1 when the
+    # architecture config does not define it. Preserve that target ABI
+    # default instead of leaving WORK_CPU_UNBOUND unpinned.
+    nr_cpus = 1
+    if nr_cpus_values:
+        try:
+            nr_cpus = int(nr_cpus_values[0], 10)
+        except ValueError:
+            fail("target kernel CONFIG_NR_CPUS is not an integer")
+        if nr_cpus <= 0 or nr_cpus > 0x7FFFFFFF:
+            fail("target kernel CONFIG_NR_CPUS is out of range")
     return (vmemmap, need_sg_dma_length, need_sg_dma_flags,
-            arch_no_sg_chain,
+            arch_no_sg_chain, nr_cpus,
             hashlib.sha256(raw_data).hexdigest())
 
 
@@ -230,6 +298,154 @@ def canonical_x64(value: int) -> bool:
     return canonical48 or canonical57
 
 
+def parse_pci_layout(path: Path | None, btf_path: Path | None,
+                     vermagic: str, profile_id: int
+                     ) -> tuple[dict[str, object] | None,
+                                dict[str, int] | None, str]:
+    if btf_path is None:
+        if path is not None:
+            fail("--pci-layout-json requires --kernel-btf")
+        return None, None, ""
+    try:
+        btf_bytes = btf_path.read_bytes()
+        actual_digest = hashlib.sha256(btf_bytes).hexdigest()
+        parsed_btf = Btf(elf_btf_section(btf_bytes), 8)
+        actual_structs = extract_layout(parsed_btf)
+        work_struct_layout = extract_work_struct_layout(parsed_btf)
+    except OSError as error:
+        fail(f"cannot read target kernel BTF {btf_path}: {error}")
+    except BtfError as error:
+        fail(f"cannot extract required layouts from target kernel BTF: {error}")
+    if path is None:
+        return {"btf_sha256": actual_digest, "structs": actual_structs}, \
+            work_struct_layout, actual_digest
+    try:
+        raw = path.read_text(encoding="utf-8")
+        document = json.loads(raw)
+    except OSError as error:
+        fail(f"cannot read PCI layout {path}: {error}")
+    except (UnicodeDecodeError, json.JSONDecodeError) as error:
+        fail(f"PCI layout is not valid UTF-8 JSON: {error}")
+    if not isinstance(document, dict) or set(document) != {
+            "schema", "profile_id", "vermagic", "source_btf_sha256",
+            "structs"}:
+        fail("PCI layout must contain exactly schema, profile_id, vermagic, "
+             "source_btf_sha256, and structs")
+    if document["schema"] != PCI_LAYOUT_SCHEMA:
+        fail(f"PCI layout schema must be {PCI_LAYOUT_SCHEMA!r}")
+    try:
+        layout_profile_id = int(document["profile_id"], 0) \
+            if isinstance(document["profile_id"], str) else \
+            document["profile_id"]
+    except (TypeError, ValueError):
+        fail("PCI layout profile_id must be an integer")
+    if (isinstance(layout_profile_id, bool) or
+            not isinstance(layout_profile_id, int) or
+            layout_profile_id != profile_id or
+            document["vermagic"] != vermagic):
+        fail("PCI layout profile_id and vermagic must match this profile")
+    source_digest = document["source_btf_sha256"]
+    if not isinstance(source_digest, str) or not re.fullmatch(
+            r"[0-9a-f]{64}", source_digest):
+        fail("PCI layout source_btf_sha256 must be 64 lowercase hex digits")
+    if actual_digest != source_digest:
+        fail("PCI layout BTF digest does not match --kernel-btf")
+
+    structs = document["structs"]
+    if not isinstance(structs, dict) or set(structs) != set(PCI_LAYOUT_FIELDS):
+        fail("PCI layout structs must define pci_device_id, pci_driver, "
+             "pci_dev, device, pci_bus, and resource")
+    normalized: dict[str, object] = {}
+    for struct_name, required_fields in PCI_LAYOUT_FIELDS.items():
+        item = structs[struct_name]
+        if not isinstance(item, dict) or set(item) != {"size", "fields"}:
+            fail(f"PCI layout {struct_name} must contain size and fields")
+        size, fields = item["size"], item["fields"]
+        if isinstance(size, bool) or not isinstance(size, int) or \
+                not 1 <= size <= 4096:
+            fail(f"PCI layout {struct_name}.size must be in 1..4096")
+        if not isinstance(fields, dict) or set(fields) != set(required_fields):
+            fail(f"PCI layout {struct_name}.fields must define exactly: "
+                 + ", ".join(required_fields))
+        spans: list[tuple[int, int, str]] = []
+        clean_fields: dict[str, int] = {}
+        for field_name, (width, alignment) in required_fields.items():
+            offset = fields[field_name]
+            if (struct_name == "pci_device_id" and
+                    field_name == "override_only" and
+                    offset == 0xFFFFFFFF):
+                clean_fields[field_name] = offset
+                continue
+            if isinstance(offset, bool) or not isinstance(offset, int) or \
+                    offset < 0 or offset > size - width or \
+                    (alignment > 1 and offset % alignment):
+                fail(f"PCI layout {struct_name}.{field_name} is unaligned "
+                     "or outside its struct")
+            spans.append((offset, offset + width, field_name))
+            clean_fields[field_name] = offset
+        spans.sort()
+        for left, right in zip(spans, spans[1:]):
+            if left[1] > right[0]:
+                fail(f"PCI layout {struct_name}.{left[2]} overlaps "
+                     f"{right[2]}")
+        normalized[struct_name] = {"size": size, "fields": clean_fields}
+
+    pci_dev = normalized["pci_dev"]
+    resource = normalized["resource"]
+    device = normalized["device"]
+    assert isinstance(pci_dev, dict) and isinstance(resource, dict)
+    assert isinstance(device, dict)
+    dev_offset = pci_dev["fields"]["dev"]
+    resource_offset = pci_dev["fields"]["resource"]
+    if dev_offset + device["size"] > pci_dev["size"]:
+        fail("embedded struct device does not fit inside struct pci_dev")
+    if resource_offset + 6 * resource["size"] > pci_dev["size"]:
+        fail("six struct resource entries do not fit inside struct pci_dev")
+    if (dev_offset < resource_offset + 6 * resource["size"] and
+            resource_offset < dev_offset + device["size"]):
+        fail("embedded struct device overlaps the PCI BAR resource array")
+    for name, start, end in (
+            ("dev", dev_offset, dev_offset + device["size"]),
+            ("resource", resource_offset,
+             resource_offset + 6 * resource["size"])):
+        for field_name, (width, _alignment) in PCI_LAYOUT_FIELDS["pci_dev"].items():
+            if field_name in ("dev", "resource"):
+                continue
+            offset = pci_dev["fields"][field_name]
+            if start < offset + width and offset < end:
+                fail(f"struct pci_dev {name} overlaps field {field_name}")
+
+    if normalized != actual_structs:
+        fail("PCI layout JSON fields do not match offsets extracted from "
+             "--kernel-btf")
+
+    return ({"btf_sha256": source_digest, "structs": normalized},
+            work_struct_layout, actual_digest)
+
+
+def render_pci_layout_initializer(layout: dict[str, object] | None) -> str:
+    if layout is None:
+        return "{0}"
+    structs = layout["structs"]
+    assert isinstance(structs, dict)
+    entries = [".version = 1U", ".reserved = 0U"]
+    digest = str(layout["btf_sha256"])
+    bytes_text = ", ".join(
+        f"0x{digest[index:index + 2]}U" for index in range(0, 64, 2))
+    entries.append(f".source_btf_sha256 = {{{bytes_text}}}")
+    for struct_name, values in structs.items():
+        assert isinstance(values, dict)
+        assert isinstance(values["fields"], dict)
+        fields = values["fields"]
+        initializer = [f".size = {values['size']}U"]
+        for field_name, offset in fields.items():
+            c_field_name = PCI_LAYOUT_C_FIELDS[struct_name].get(
+                field_name, field_name)
+            initializer.append(f".{c_field_name} = {offset}U")
+        entries.append(f".{struct_name} = {{" + ", ".join(initializer) + "}")
+    return "{ " + ", ".join(entries) + " }"
+
+
 def render_header(rows: list[tuple[str, int, int, str, int]], prefix: str,
                   profile_id: int, vermagic: str,
                   source_sha256: str, kernel_percpu_size: int,
@@ -241,7 +457,10 @@ def render_header(rows: list[tuple[str, int, int, str, int]], prefix: str,
                   kernel_struct_page_refcount_offset: int,
                   kernel_scatterlist_size: int,
                   kernel_sg_dma_length_offset: int,
-                  kernel_sg_chain_enabled: bool) -> str:
+                  kernel_sg_chain_enabled: bool,
+                  kernel_workqueue_nr_cpus: int,
+                  pci_layout: dict[str, object] | None,
+                  work_struct_layout: dict[str, int] | None) -> str:
     guard = f"GENERATED_{prefix.upper()}_H"
     canonical = bytearray(vermagic.encode("utf-8"))
     canonical.append(0)
@@ -255,6 +474,24 @@ def render_header(rows: list[tuple[str, int, int, str, int]], prefix: str,
     canonical.extend(kernel_scatterlist_size.to_bytes(4, "little"))
     canonical.extend(kernel_sg_dma_length_offset.to_bytes(4, "little"))
     canonical.append(int(kernel_sg_chain_enabled))
+    work_struct_size = (work_struct_layout["size"]
+                        if work_struct_layout else 0)
+    work_struct_data_offset = (work_struct_layout["data_offset"]
+                               if work_struct_layout else 0xFFFFFFFF)
+    work_struct_func_offset = (work_struct_layout["func_offset"]
+                               if work_struct_layout else 0xFFFFFFFF)
+    canonical.extend(work_struct_size.to_bytes(4, "little"))
+    canonical.extend(work_struct_data_offset.to_bytes(4, "little"))
+    canonical.extend(work_struct_func_offset.to_bytes(4, "little"))
+    canonical.extend(kernel_workqueue_nr_cpus.to_bytes(4, "little"))
+    if pci_layout is None:
+        canonical.append(0)
+    else:
+        canonical.append(1)
+        canonical.extend(bytes.fromhex(str(pci_layout["btf_sha256"])))
+        canonical.extend(json.dumps(
+            pci_layout["structs"], sort_keys=True,
+            separators=(",", ":")).encode("ascii"))
     for name, crc, flags, namespace, percpu_offset in rows:
         canonical.extend(name.encode("ascii"))
         canonical.append(0)
@@ -268,7 +505,7 @@ def render_header(rows: list[tuple[str, int, int, str, int]], prefix: str,
     output = [
         "/* Generated from a target kernel Module.symvers file.",
         f" * Source SHA-256: {source_sha256}",
-        f" * Profile fingerprint (vermagic, policy, and memory layout): "
+        f" * Profile fingerprint (vermagic, policy, and kernel layouts): "
         f"{fingerprint}",
         " * Keep this table sorted by symbol name. */",
         f"#ifndef {guard}",
@@ -301,6 +538,16 @@ def render_header(rows: list[tuple[str, int, int, str, int]], prefix: str,
         f"{kernel_sg_dma_length_offset}U",
         f"#define {prefix.upper()}_SG_CHAINING_ENABLED "
         f"{int(kernel_sg_chain_enabled)}U",
+        f"#define {prefix.upper()}_WORK_STRUCT_SIZE "
+        f"{work_struct_size}U",
+        f"#define {prefix.upper()}_WORK_STRUCT_DATA_OFFSET "
+        f"{work_struct_data_offset}U",
+        f"#define {prefix.upper()}_WORK_STRUCT_FUNC_OFFSET "
+        f"{work_struct_func_offset}U",
+        f"#define {prefix.upper()}_WORKQUEUE_NR_CPUS "
+        f"{kernel_workqueue_nr_cpus}U",
+        f"#define {prefix.upper()}_PCI_LAYOUT_INITIALIZER "
+        f"{render_pci_layout_initializer(pci_layout)}",
         f"static const driver_compat_linux_kernel_symbol_crc_t {prefix}[] = {{",
     ]
     for name, crc, flags, namespace, percpu_offset in rows:
@@ -356,7 +603,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="exact target struct page._refcount offset")
     parser.add_argument("--kernel-config", type=Path,
                         help=("exact target kernel .config; required to "
-                              "enable vmemmap page handles and DMA"))
+                              "enable vmemmap page handles/DMA and pin "
+                              "CONFIG_NR_CPUS for workqueues"))
+    parser.add_argument("--pci-layout-json", type=Path,
+                        help=("exact struct pci_dev/pci_driver layout JSON "
+                              "derived from the target kernel BTF"))
+    parser.add_argument("--kernel-btf", type=Path,
+                        help=("complete BTF from the exact target x86-64 "
+                              "kernel; derives PCI and work_struct.data/func "
+                              "layouts and checks an optional "
+                              "--pci-layout-json"))
     parser.add_argument("--prefix", default="os_linux_kernel_symbols",
                         help="C identifier prefix for generated names")
     arguments = parser.parse_args(argv)
@@ -424,12 +680,31 @@ def main(argv: list[str] | None = None) -> int:
         if any(not 0x20 <= byte <= 0x7E for byte in vermagic_bytes):
             fail("--vermagic must contain printable ASCII characters")
 
+        pci_layout, work_struct_layout, pci_layout_source_sha256 = parse_pci_layout(
+            arguments.pci_layout_json, arguments.kernel_btf,
+            arguments.vermagic, profile_id)
+
         selected = read_allowlist(arguments.allowlist)
         percpu_names = read_allowlist(arguments.percpu_allowlist)
         if percpu_names is not None and arguments.system_map is None:
             fail("--percpu-allowlist requires --system-map")
         rows, source_sha256 = parse_symvers(arguments.module_symvers, selected)
+        if pci_layout is not None:
+            source_sha256 = hashlib.sha256(
+                bytes.fromhex(source_sha256) +
+                bytes.fromhex(pci_layout_source_sha256)
+            ).hexdigest()
         selected_symbols = {row[0] for row in rows}
+        # `selected` is None when the caller requests every Module.symvers
+        # export. Decide from the rows actually emitted, or a broad profile
+        # could contain workqueue imports without the metadata needed to
+        # validate WORK_CPU_UNBOUND and struct work_struct.
+        workqueue_profile_requested = bool(
+            selected_symbols & WORKQUEUE_LAYOUT_IMPORTS)
+        if workqueue_profile_requested and not arguments.kernel_config:
+            fail("workqueue imports require the exact --kernel-config")
+        if workqueue_profile_requested and not work_struct_layout:
+            fail("workqueue imports require --kernel-btf with work_struct")
         layout_imports = selected_symbols & SG_LAYOUT_IMPORTS
         if layout_imports and arguments.kernel_config is None:
             fail("scatterlist imports require the exact --kernel-config")
@@ -445,10 +720,13 @@ def main(argv: list[str] | None = None) -> int:
         kernel_scatterlist_size = 0
         kernel_sg_dma_length_offset = 0
         kernel_sg_chain_enabled = False
+        kernel_workqueue_nr_cpus = 0
         if arguments.kernel_config is not None:
             (vmemmap_enabled, need_sg_dma_length, need_sg_dma_flags,
-             arch_no_sg_chain, config_sha256) = parse_kernel_config(
+             arch_no_sg_chain, target_nr_cpus, config_sha256) = parse_kernel_config(
                  arguments.kernel_config)
+            if work_struct_layout:
+                kernel_workqueue_nr_cpus = target_nr_cpus
             kernel_sg_chain_enabled = not arch_no_sg_chain
             if arguments.struct_page_size and not vmemmap_enabled:
                 fail("page handles and DMA require "
@@ -487,7 +765,9 @@ def main(argv: list[str] | None = None) -> int:
                                 else 0xFFFFFFFF),
                                kernel_scatterlist_size,
                                kernel_sg_dma_length_offset,
-                               kernel_sg_chain_enabled)
+                               kernel_sg_chain_enabled,
+                               kernel_workqueue_nr_cpus,
+                               pci_layout, work_struct_layout)
         try:
             arguments.output.parent.mkdir(parents=True, exist_ok=True)
             arguments.output.write_text(header, encoding="utf-8", newline="\n")

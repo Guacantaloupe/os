@@ -66,6 +66,7 @@
 #include "../include/abi/linux_display.h"
 #include "../include/abi/linux_ipc.h"
 #include "../include/abi/gpu_output.h"
+#include "../include/abi/audio_output.h"
 #include "../include/abi/app_manager.h"
 #include "../include/abi/desktop_session.h"
 #include "wayland_keymap.h"
@@ -87,6 +88,8 @@
 #define WL_DEMO_APP_MENU_WIDTH 208U
 #define WL_DEMO_APP_MENU_HEADER_HEIGHT 24U
 #define WL_DEMO_APP_MENU_ROW_HEIGHT 24U
+#define WL_DEMO_MAX_DESKTOP_APPS \
+    (OS_BUILTIN_APP_COUNT + OS_APP_MANAGER_INSTALLED_LIMIT)
 #define WL_DEMO_MAX_SURFACES 16U
 #define WL_DEMO_MAX_FORCE_QUIT_CLIENTS 64U
 #define WL_DEMO_WORKSPACE_COUNT OS_DESKTOP_WORKSPACE_COUNT_V1
@@ -171,6 +174,12 @@ static const os_builtin_app_entry_v1_t g_builtin_services[] = {
     (sizeof(g_builtin_apps) / sizeof(g_builtin_apps[0]))
 #define OS_BUILTIN_SERVICE_COUNT \
     (sizeof(g_builtin_services) / sizeof(g_builtin_services[0]))
+
+typedef struct {
+    uint64_t entry_id;
+    char application_id[129];
+    char display_name[129];
+} desktop_installed_app_t;
 
 typedef struct {
     uint64_t instance_id;
@@ -474,6 +483,12 @@ typedef struct {
 } touch_point_state_t;
 
 #define WL_DEMO_TOUCH_SMOKE_MAX_EVENTS 16U
+#define WL_DEMO_MAX_GPU_OUTPUT_PROVIDERS 4U
+typedef struct {
+    int endpoint_handle;
+    int broker_handle;
+} gpu_output_provider_t;
+
 typedef struct {
     os_linux_input_event_t events[WL_DEMO_TOUCH_SMOKE_MAX_EVENTS];
     uint32_t count;
@@ -557,6 +572,9 @@ struct compositor_state {
     volatile int display_presented;
     uint32_t buffer_width;
     uint32_t buffer_height;
+    uint32_t firmware_width;
+    uint32_t firmware_height;
+    uint32_t *firmware_fallback_pixels;
     uint64_t expected_checksum;
     uint32_t next_configure_serial;
     surface_state_t *surfaces[WL_DEMO_MAX_SURFACES];
@@ -566,16 +584,43 @@ struct compositor_state {
     int desktop_endpoint_handle;
     int app_launcher_endpoint_handle;
     int memobj_broker_handle;
+    gpu_output_provider_t gpu_output_providers[
+        WL_DEMO_MAX_GPU_OUTPUT_PROVIDERS];
+    uint32_t gpu_output_provider_count;
     int gpu_output_endpoint_handle;
     int gpu_output_broker_handle;
     int gpu_output_frame_memobj_handle;
     uint8_t *gpu_output_frame_mapping;
     uint64_t gpu_output_frame_bytes;
     uint64_t gpu_output_sequence;
+    uint64_t gpu_output_topology_generation;
+    uint32_t gpu_output_id;
+    uint32_t gpu_output_generation;
+    uint32_t gpu_output_provider_flags;
+    uint32_t gpu_output_mode_count;
+    uint32_t gpu_output_mode_index;
+    uint32_t gpu_output_mode_refresh_millihz;
+    uint32_t gpu_output_mode_flags;
+    uint32_t gpu_output_abi_version;
     int gpu_output_ready;
     uint64_t last_launched_app_instance_id;
+    uint64_t last_launched_app_entry_id;
     uint32_t last_launched_app_index;
     uint32_t app_network_permissions[OS_BUILTIN_APP_COUNT];
+    os_desktop_notification_record_v1_t notifications[
+        OS_DESKTOP_NOTIFICATION_HISTORY_MAX];
+    uint32_t notification_count;
+    os_desktop_notification_record_v1_t notification_banner;
+    uint32_t notification_banner_ticks_remaining;
+    uint32_t notification_unread_count;
+    uint64_t notification_generation;
+    uint64_t next_notification_id;
+    uint64_t notification_last_post_ticks[OS_BUILTIN_APP_COUNT];
+    desktop_installed_app_t installed_apps[OS_APP_MANAGER_INSTALLED_LIMIT];
+    uint32_t installed_app_count;
+    uint32_t installed_catalog_generation;
+    uint64_t app_catalog_generation;
+    uint64_t dock_launcher_catalog_generation;
     uint64_t desktop_generation;
     uint64_t next_window_id;
     desktop_launch_activation_t pending_launch_activations[
@@ -663,6 +708,14 @@ struct compositor_state {
     uint32_t wm_suppress_workspace_key_release_mask;
     int32_t pointer_x;
     int32_t pointer_y;
+    int screenshot_select_mode;
+    int screenshot_select_dragging;
+    int screenshot_restore_cursor_hidden;
+    int32_t screenshot_select_x0;
+    int32_t screenshot_select_y0;
+    int32_t screenshot_select_x1;
+    int32_t screenshot_select_y1;
+    uint32_t screenshot_feedback;
     uint32_t pressed_keys[32];
     uint32_t pressed_key_count;
     uint32_t input_method_grab_pressed_keys[8];
@@ -683,7 +736,17 @@ struct compositor_state {
     uint32_t time_format;
     uint64_t time_format_generation;
     uint32_t time_format_active_slot;
+    int audio_output_endpoint_handle;
+    int audio_memory_broker_handle;
+    uint32_t audio_master_volume_percent;
+    uint64_t audio_settings_generation;
+    uint32_t audio_settings_active_slot;
     uint32_t wallpaper_id;
+    uint32_t *wallpaper_pixels;
+    uint32_t wallpaper_image_width;
+    uint32_t wallpaper_image_height;
+    int wallpaper_custom;
+    int wallpaper_storage_persistent;
     uint64_t wallpaper_generation;
     uint32_t wallpaper_active_slot;
     int wm_suppress_tab_release;
@@ -2613,6 +2676,44 @@ static uint32_t framebuffer_pack(const compositor_state_t *state,
     return pixel;
 }
 
+static int compositor_firmware_framebuffer_present(
+    compositor_state_t *state, uint32_t logical_width,
+    uint32_t logical_height) {
+    if (!state || !state->scene_pixels || !state->firmware_width ||
+        !state->firmware_height || !logical_width || !logical_height)
+        return -1;
+    uint32_t *target = state->firmware_fallback_pixels;
+    if (!target && logical_width == state->firmware_width &&
+        logical_height == state->firmware_height)
+        target = state->present_pixels;
+    if (!target || state->firmware_width > UINT32_MAX / 4U ||
+        (uint64_t)state->firmware_width * state->firmware_height >
+            SIZE_MAX / sizeof(uint32_t))
+        return -1;
+    if (logical_width != state->firmware_width ||
+        logical_height != state->firmware_height ||
+        target != state->present_pixels) {
+        for (uint32_t y = 0; y < state->firmware_height; ++y) {
+            uint32_t source_y = (uint32_t)(
+                ((uint64_t)y * logical_height) / state->firmware_height);
+            if (source_y >= logical_height) source_y = logical_height - 1U;
+            for (uint32_t x = 0; x < state->firmware_width; ++x) {
+                uint32_t source_x = (uint32_t)(
+                    ((uint64_t)x * logical_width) / state->firmware_width);
+                if (source_x >= logical_width) source_x = logical_width - 1U;
+                uint32_t pixel = state->scene_pixels[
+                    (size_t)source_y * logical_width + source_x];
+                target[(size_t)y * state->firmware_width + x] =
+                    framebuffer_pack(state, pixel);
+            }
+        }
+    }
+    return (int)syscall(OS_LINUX_SYS_DISPLAY_PRESENT,
+        (uint64_t)(uintptr_t)target,
+        (uint64_t)state->firmware_width * sizeof(uint32_t),
+        state->firmware_width, state->firmware_height);
+}
+
 static void render_surface_pixels(compositor_state_t *state,
                                   surface_state_t *surface,
                                   uint32_t width, uint32_t height) {
@@ -3095,6 +3196,226 @@ static uint32_t dock_launcher_button_x(uint32_t screen_width) {
         screen_width >= 48U ? 4U : 0U;
 }
 
+static uint64_t desktop_installed_entry_id(const char *application_id,
+                                           size_t length) {
+    uint64_t hash = 14695981039346656037ULL;
+    if (!application_id) return 0;
+    for (size_t i = 0; i < length; ++i) {
+        hash ^= (uint8_t)application_id[i];
+        hash *= 1099511628211ULL;
+    }
+    hash &= 0x3fffffffffffffffULL;
+    if (!hash) hash = 1U;
+    return OS_APP_MANAGER_INSTALLED_ENTRY_BASE | hash;
+}
+
+static int desktop_installed_app_id_valid(const char *text, size_t length) {
+    if (!text || length < 3U || length > 128U) return 0;
+    size_t label_length = 0;
+    uint32_t labels = 0;
+    char previous = '.';
+    for (size_t i = 0; i <= length; ++i) {
+        char ch = i == length ? '.' : text[i];
+        if (ch == '.') {
+            if (!label_length || label_length > 63U || previous == '-')
+                return 0;
+            ++labels;
+            label_length = 0;
+            previous = '.';
+        } else {
+            if (!((ch >= 'a' && ch <= 'z') ||
+                  (ch >= '0' && ch <= '9') || ch == '-') ||
+                (!label_length && ch == '-'))
+                return 0;
+            ++label_length;
+            previous = ch;
+        }
+    }
+    return labels >= 2U;
+}
+
+static int desktop_installed_catalog_refresh(compositor_state_t *state) {
+    if (!state) return -1;
+    if (state->app_launcher_endpoint_handle < 0) {
+        state->installed_app_count = 0;
+        state->installed_catalog_generation = 0;
+        state->app_catalog_generation = OS_APP_CATALOG_GENERATION_V1;
+        return 0;
+    }
+    ipc_msg_t request = {0};
+    request.label = OS_APP_MANAGER_REQUEST_LABEL;
+    request.data[0] = OS_APP_MANAGER_OP_ENUMERATE_INSTALLED;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)state->app_launcher_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_APP_MANAGER_REPLY_LABEL ||
+        request.data[0] != OS_APP_MANAGER_STATUS_OK ||
+        request.data[1] == 0 || request.data[1] > UINT32_MAX ||
+        request.data[2] > OS_APP_MANAGER_INSTALLED_LIMIT ||
+        request.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+        request.cap_handle < 0 ||
+        request.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT) ||
+        request.reserved != 0) {
+        return -1;
+    }
+
+    int snapshot_handle = request.cap_handle;
+    if (syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)snapshot_handle,
+                OS_LINUX_CAP_GRANT) != 0) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        return -1;
+    }
+    if (syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)snapshot_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)snapshot_handle, OS_LINUX_CAP_READ);
+        return -1;
+    }
+
+    const uint8_t *bytes = (const uint8_t *)(uintptr_t)
+        OS_LINUX_MEMOBJ_MAP_BASE;
+    const os_app_manager_installed_snapshot_v1_t *header =
+        (const os_app_manager_installed_snapshot_v1_t *)(const void *)bytes;
+    desktop_installed_app_t next[OS_APP_MANAGER_INSTALLED_LIMIT] = {{0}};
+    uint64_t records_end = (uint64_t)header->records_offset +
+        (uint64_t)header->record_count *
+            sizeof(os_app_manager_installed_record_v1_t);
+    int valid = header->magic ==
+            OS_APP_MANAGER_INSTALLED_SNAPSHOT_MAGIC &&
+        header->version == 1U &&
+        header->header_size == sizeof(*header) &&
+        header->total_size >= sizeof(*header) &&
+        header->total_size <= OS_APP_MANAGER_INSTALLED_SNAPSHOT_PAGES * 4096U &&
+        header->record_count <= OS_APP_MANAGER_INSTALLED_LIMIT &&
+        header->generation == request.data[1] &&
+        header->record_count == request.data[2] &&
+        header->records_offset == sizeof(*header) &&
+        records_end == header->strings_offset &&
+        header->strings_offset <= header->total_size &&
+        header->strings_size == header->total_size - header->strings_offset &&
+        header->reserved == 0;
+    const os_app_manager_installed_record_v1_t *records = valid
+        ? (const os_app_manager_installed_record_v1_t *)(const void *)(
+              bytes + header->records_offset)
+        : NULL;
+    for (uint32_t i = 0; valid && i < header->record_count; ++i) {
+        const os_app_manager_installed_record_v1_t *record = &records[i];
+        if ((record->entry_id & 0xC000000000000000ULL) !=
+                OS_APP_MANAGER_INSTALLED_ENTRY_BASE ||
+            record->application_id_length < 3U ||
+            record->application_id_length > 128U ||
+            record->display_name_length == 0 ||
+            record->display_name_length > 128U ||
+            record->application_id_offset < header->strings_offset ||
+            record->display_name_offset < header->strings_offset ||
+            record->application_id_offset > header->total_size ||
+            record->display_name_offset > header->total_size ||
+            record->application_id_length >
+                header->total_size - record->application_id_offset ||
+            record->display_name_length >
+                header->total_size - record->display_name_offset) {
+            valid = 0;
+            break;
+        }
+        const char *application_id =
+            (const char *)bytes + record->application_id_offset;
+        const char *display_name =
+            (const char *)bytes + record->display_name_offset;
+        if (!desktop_installed_app_id_valid(
+                application_id, record->application_id_length) ||
+            desktop_installed_entry_id(
+                application_id, record->application_id_length) !=
+                record->entry_id) {
+            valid = 0;
+            break;
+        }
+        for (uint32_t j = 0; j < record->display_name_length; ++j)
+            if ((uint8_t)display_name[j] < 0x20U ||
+                (uint8_t)display_name[j] > 0x7eU)
+                valid = 0;
+        for (uint32_t j = 0; valid && j < i; ++j)
+            if (next[j].entry_id == record->entry_id ||
+                strlen(next[j].application_id) ==
+                    record->application_id_length &&
+                memcmp(next[j].application_id, application_id,
+                       record->application_id_length) == 0)
+                valid = 0;
+        if (!valid) break;
+        next[i].entry_id = record->entry_id;
+        memcpy(next[i].application_id, application_id,
+               record->application_id_length);
+        next[i].application_id[record->application_id_length] = '\0';
+        memcpy(next[i].display_name, display_name,
+               record->display_name_length);
+        next[i].display_name[record->display_name_length] = '\0';
+    }
+    uint32_t installed_count = valid ? header->record_count : 0U;
+    uint32_t installed_generation = valid
+        ? (uint32_t)header->generation : 0U;
+    int unmap_status = syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                               (uint64_t)snapshot_handle,
+                               OS_LINUX_MEMOBJ_MAP_BASE, 0);
+    int revoke_status = syscall(OS_LINUX_SYS_CAP_REVOKE,
+                                (uint64_t)snapshot_handle,
+                                OS_LINUX_CAP_READ);
+    if (!valid || unmap_status != 0 || revoke_status != 0) return -1;
+
+    memcpy(state->installed_apps, next, sizeof(next));
+    state->installed_app_count = installed_count;
+    state->installed_catalog_generation = installed_generation;
+    state->app_catalog_generation =
+        ((uint64_t)(uint32_t)OS_APP_CATALOG_GENERATION_V1 << 32) |
+        state->installed_catalog_generation;
+    return 0;
+}
+
+static uint32_t desktop_application_count(const compositor_state_t *state) {
+    uint32_t installed = state ? state->installed_app_count : 0U;
+    if (installed > OS_APP_MANAGER_INSTALLED_LIMIT)
+        installed = OS_APP_MANAGER_INSTALLED_LIMIT;
+    return (uint32_t)OS_BUILTIN_APP_COUNT + installed;
+}
+
+static const char *desktop_application_name(
+    const compositor_state_t *state, uint32_t index) {
+    if (index < OS_BUILTIN_APP_COUNT)
+        return g_builtin_apps[index].display_name;
+    index -= (uint32_t)OS_BUILTIN_APP_COUNT;
+    return state && index < state->installed_app_count
+        ? state->installed_apps[index].display_name : "Application";
+}
+
+static const char *desktop_application_id(
+    const compositor_state_t *state, uint32_t index) {
+    if (index < OS_BUILTIN_APP_COUNT)
+        return g_builtin_apps[index].application_id;
+    index -= (uint32_t)OS_BUILTIN_APP_COUNT;
+    return state && index < state->installed_app_count
+        ? state->installed_apps[index].application_id : "";
+}
+
+static uint64_t desktop_application_entry_id(
+    const compositor_state_t *state, uint32_t index) {
+    if (index < OS_BUILTIN_APP_COUNT)
+        return g_builtin_apps[index].entry_id;
+    index -= (uint32_t)OS_BUILTIN_APP_COUNT;
+    return state && index < state->installed_app_count
+        ? state->installed_apps[index].entry_id : 0;
+}
+
+static void dock_launcher_open(compositor_state_t *state) {
+    if (!state) return;
+    if (desktop_installed_catalog_refresh(state) == 0)
+        state->dock_launcher_catalog_generation =
+            state->app_catalog_generation;
+    else
+        state->dock_launcher_catalog_generation = 0;
+    state->dock_launcher_open = 1;
+    state->dock_launcher_hover_row = -1;
+}
+
 static int dock_workspace_indicator_at(const compositor_state_t *state,
                                        int32_t x, int32_t y) {
     if (!state || !state->show_dock || state->screen.width < 320U ||
@@ -3133,7 +3454,7 @@ static void dock_launcher_geometry(const compositor_state_t *state,
     uint32_t menu_width = screen_width < WL_DEMO_APP_MENU_WIDTH
         ? screen_width : WL_DEMO_APP_MENU_WIDTH;
     uint32_t menu_height = 4U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
-        (uint32_t)OS_BUILTIN_APP_COUNT * WL_DEMO_APP_MENU_ROW_HEIGHT;
+        desktop_application_count(state) * WL_DEMO_APP_MENU_ROW_HEIGHT;
     uint32_t x = screen_width > menu_width + 16U ? 8U : 0U;
     uint32_t y = dock_top > menu_height + 4U
         ? dock_top - menu_height - 4U : 0U;
@@ -3154,7 +3475,7 @@ static int dock_launcher_row_at(const compositor_state_t *state,
         x >= (int32_t)(menu_x + menu_width) ||
         y < (int32_t)(menu_y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT) ||
         y >= (int32_t)(menu_y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
-            (uint32_t)OS_BUILTIN_APP_COUNT * WL_DEMO_APP_MENU_ROW_HEIGHT))
+            desktop_application_count(state) * WL_DEMO_APP_MENU_ROW_HEIGHT))
         return -1;
     return (y - (int32_t)menu_y - 2 -
             (int32_t)WL_DEMO_APP_MENU_HEADER_HEIGHT) /
@@ -3179,7 +3500,7 @@ static void render_dock_launcher(compositor_state_t *state,
     dock_draw_text(state, screen_width, screen_height, "APPLICATIONS",
                    x + 10U, y + 9U, width > 20U ? width - 20U : 0U,
                    0xff9eacbdU);
-    for (uint32_t row = 0; row < OS_BUILTIN_APP_COUNT; ++row) {
+    for (uint32_t row = 0; row < desktop_application_count(state); ++row) {
         uint32_t row_y = y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
             row * WL_DEMO_APP_MENU_ROW_HEIGHT;
         if ((int32_t)row == state->dock_launcher_hover_row)
@@ -3187,21 +3508,30 @@ static void render_dock_launcher(compositor_state_t *state,
                            row_y, width > 6U ? width - 6U : 0U,
                            WL_DEMO_APP_MENU_ROW_HEIGHT, 0xff385a78U);
         dock_draw_text(state, screen_width, screen_height,
-                       g_builtin_apps[row].display_name,
+                       desktop_application_name(state, row),
                        x + 10U, row_y + 8U,
                        width > 20U ? width - 20U : 0U, 0xffedf4fbU);
     }
 }
 
 static int dock_launcher_launch(compositor_state_t *state, uint32_t index) {
-    if (!state || index >= OS_BUILTIN_APP_COUNT ||
+    if (!state || index >= desktop_application_count(state) ||
         state->app_launcher_endpoint_handle < 0)
         return -1;
+    uint64_t displayed_generation = state->dock_launcher_catalog_generation;
+    if (!displayed_generation ||
+        desktop_installed_catalog_refresh(state) != 0 ||
+        displayed_generation != state->app_catalog_generation ||
+        index >= desktop_application_count(state))
+        return -1;
+    uint64_t entry_id = desktop_application_entry_id(state, index);
+    if (!entry_id) return -1;
     ipc_msg_t request = {0};
     request.label = OS_APP_MANAGER_REQUEST_LABEL;
     request.data[0] = OS_APP_MANAGER_OP_LAUNCH;
-    request.data[1] = g_builtin_apps[index].entry_id;
-    request.data[2] = state->app_network_permissions[index];
+    request.data[1] = entry_id;
+    request.data[2] = index < OS_BUILTIN_APP_COUNT
+        ? state->app_network_permissions[index] : 0U;
     long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
                       (uint64_t)state->app_launcher_endpoint_handle,
                       (uintptr_t)&request);
@@ -3211,13 +3541,13 @@ static int dock_launcher_launch(compositor_state_t *state, uint32_t index) {
         request.data[1] != 0) {
         desktop_launch_activation_enqueue(state, request.data[1]);
         printf("Wayland Dock launched %s instance %llu\n",
-               g_builtin_apps[index].application_id,
+               desktop_application_id(state, index),
                (unsigned long long)request.data[1]);
         fflush(stdout);
         return 0;
     }
     printf("Wayland Dock launch failed for %s (rc=%ld status=%llu)\n",
-           g_builtin_apps[index].application_id, rc,
+           desktop_application_id(state, index), rc,
            (unsigned long long)request.data[0]);
     fflush(stdout);
     return -1;
@@ -3318,6 +3648,8 @@ static uint32_t desktop_app_declared_permissions(
             declared |= OS_APP_CAPABILITY_NETWORK_LISTEN;
         else if (strcmp(request->name, "printer.submit") == 0)
             declared |= OS_APP_CAPABILITY_PRINTER_SUBMIT;
+        else if (strcmp(request->name, "notifications.send") == 0)
+            declared |= OS_APP_CAPABILITY_NOTIFICATION_SEND;
     }
     return declared;
 }
@@ -3346,6 +3678,47 @@ static int desktop_requester_instance_id(compositor_state_t *state,
     return valid;
 }
 
+static uint64_t desktop_requester_entry_id(compositor_state_t *state,
+                                           uint64_t process_group_id) {
+    if (!state || state->app_launcher_endpoint_handle < 0 ||
+        !process_group_id || process_group_id > INT32_MAX)
+        return 0;
+    ipc_msg_t identity = {0};
+    identity.label = OS_APP_MANAGER_REQUEST_LABEL;
+    identity.data[0] = OS_APP_MANAGER_OP_LOOKUP_INSTANCE_APP;
+    identity.data[1] = process_group_id;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)state->app_launcher_endpoint_handle,
+                      (uintptr_t)&identity);
+    if (rc != 0 || identity.label != OS_APP_MANAGER_REPLY_LABEL ||
+        identity.data[0] != OS_APP_MANAGER_STATUS_OK ||
+        !identity.data[1] || !identity.data[2] || identity.cap_flags != 0 ||
+        identity.cap_handle >= 0 || identity.cap_rights != 0 ||
+        identity.reserved != 0)
+        return 0;
+    return identity.data[2];
+}
+
+static void desktop_notification_generation_advance(
+    compositor_state_t *state) {
+    if (state && ++state->notification_generation == 0)
+        state->notification_generation = 1;
+}
+
+static int desktop_notification_text_valid(const char *text,
+                                             uint32_t capacity,
+                                             uint16_t length) {
+    if (!text || !length || length >= capacity || text[length] != '\0')
+        return 0;
+    for (uint32_t i = 0; i < length; ++i) {
+        unsigned char ch = (unsigned char)text[i];
+        if (ch < 0x20U || ch > 0x7eU) return 0;
+    }
+    for (uint32_t i = (uint32_t)length + 1U; i < capacity; ++i)
+        if (text[i] != '\0') return 0;
+    return 1;
+}
+
 static int desktop_requester_is_app(compositor_state_t *state,
                                     uint64_t process_group_id,
                                     uint64_t expected_entry_id) {
@@ -3353,6 +3726,19 @@ static int desktop_requester_is_app(compositor_state_t *state,
     return desktop_requester_instance_id(state, process_group_id,
                                          expected_entry_id,
                                          &ignored_instance_id);
+}
+
+/* The kernel launches the initial Welcome client directly from the boot image,
+ * before any App Manager instance exists. It holds the kernel-installed
+ * Desktop Session endpoint but cannot provide an App Manager identity. Keep
+ * only its legacy session operations available; identity-bound operations
+ * still resolve the caller through the App Manager and reject this client. */
+static int desktop_bootstrap_operation(uint64_t operation) {
+    return operation == OS_DESKTOP_OP_GET_APP_CATALOG ||
+        operation == OS_DESKTOP_OP_GET_WINDOW_CATALOG ||
+        operation == OS_DESKTOP_OP_LAUNCH_APP ||
+        operation == OS_DESKTOP_OP_ACTIVATE_WINDOW ||
+        operation == OS_DESKTOP_OP_CLOSE_WINDOW;
 }
 
 static int desktop_requester_is_settings(compositor_state_t *state,
@@ -3489,6 +3875,22 @@ static void render_dock(compositor_state_t *state, uint32_t width,
                        ? (launcher_width - label_width) / 2U : 0U),
                    top + (bar_height > 7U ? (bar_height - 7U) / 2U : 0U),
                    launcher_width, 0xffdce8f4U);
+    if (state->notification_unread_count && launcher_width >= 32U &&
+        bar_height >= 36U) {
+        uint32_t badge_count = state->notification_unread_count;
+        if (badge_count > OS_DESKTOP_NOTIFICATION_HISTORY_MAX)
+            badge_count = OS_DESKTOP_NOTIFICATION_HISTORY_MAX;
+        char badge[2] = {(char)('0' + badge_count), '\0'};
+        uint32_t badge_size = bar_height >= 44U ? 12U : 10U;
+        uint32_t badge_x = launcher_x + launcher_width - badge_size - 2U;
+        uint32_t badge_y = top + 2U;
+        dock_fill_rect(state, width, height, badge_x, badge_y,
+                       badge_size, badge_size, 0xffc73545U);
+        dock_draw_text(state, width, height, badge,
+                       badge_x + (badge_size - 6U) / 2U,
+                       badge_y + (badge_size - 7U) / 2U,
+                       badge_size - 2U, 0xffffffffU);
+    }
     if (width >= 320U) {
         char workspace_label[8];
         (void)snprintf(workspace_label, sizeof(workspace_label), "%u/4",
@@ -3984,6 +4386,51 @@ static uint32_t wallpaper_row_color(const compositor_state_t *state,
     }
 }
 
+static void wallpaper_render_background(compositor_state_t *state,
+                                        uint32_t width, uint32_t height) {
+    if (!state || !state->scene_pixels || !width || !height) return;
+    uint32_t *source_pixels = state->wallpaper_pixels;
+    uint32_t source_width = state->wallpaper_image_width;
+    uint32_t source_height = state->wallpaper_image_height;
+    if (state->wallpaper_custom && source_pixels && source_width &&
+        source_height) {
+        uint32_t crop_x = 0;
+        uint32_t crop_y = 0;
+        uint32_t crop_width = source_width;
+        uint32_t crop_height = source_height;
+        uint64_t source_scaled_width = (uint64_t)source_width * height;
+        uint64_t source_scaled_height = (uint64_t)source_height * width;
+        if (source_scaled_width > source_scaled_height) {
+            crop_width = (uint32_t)(source_scaled_height / height);
+            if (!crop_width) crop_width = 1U;
+            crop_x = (source_width - crop_width) / 2U;
+        } else if (source_scaled_width < source_scaled_height) {
+            crop_height = (uint32_t)(source_scaled_width / width);
+            if (!crop_height) crop_height = 1U;
+            crop_y = (source_height - crop_height) / 2U;
+        }
+        for (uint32_t y = 0; y < height; ++y) {
+            uint32_t source_y = crop_y + (uint32_t)(
+                (uint64_t)y * crop_height / height);
+            uint32_t *target = state->scene_pixels + (size_t)y * width;
+            const uint32_t *source = source_pixels +
+                (size_t)source_y * source_width;
+            for (uint32_t x = 0; x < width; ++x) {
+                uint32_t source_x = crop_x + (uint32_t)(
+                    (uint64_t)x * crop_width / width);
+                target[x] = 0xff000000U |
+                            (source[source_x] & 0x00ffffffU);
+            }
+        }
+        return;
+    }
+    for (uint32_t y = 0; y < height; ++y) {
+        uint32_t color = wallpaper_row_color(state, y, height);
+        uint32_t *row = state->scene_pixels + (size_t)y * width;
+        for (uint32_t x = 0; x < width; ++x) row[x] = color;
+    }
+}
+
 static void compositor_gpu_output_disable(compositor_state_t *state) {
     if (!state) return;
     if (state->gpu_output_frame_mapping &&
@@ -4002,12 +4449,169 @@ static void compositor_gpu_output_disable(compositor_state_t *state) {
     state->gpu_output_frame_memobj_handle = -1;
     state->gpu_output_frame_bytes = 0;
     state->gpu_output_sequence = 0;
+    state->gpu_output_topology_generation = 0;
+    state->gpu_output_id = 0;
+    state->gpu_output_generation = 0;
+    state->gpu_output_provider_flags = 0;
+    state->gpu_output_mode_count = 0;
+    state->gpu_output_mode_index = 0;
+    state->gpu_output_mode_refresh_millihz = 0;
+    state->gpu_output_mode_flags = 0;
+    state->gpu_output_abi_version = 0;
     state->gpu_output_ready = 0;
 }
 
+static int compositor_gpu_output_v2_select(compositor_state_t *state) {
+    if (!state) return -1;
+    for (uint32_t attempt = 0; attempt < 3U; ++attempt) {
+        ipc_msg_t request = {0};
+        request.label = OS_GPU_OUTPUT_V2_INFO_REQUEST_LABEL;
+        request.data[0] = os_gpu_output_v2_info_request_data();
+        request.cap_handle = -1;
+        if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                    (uint64_t)state->gpu_output_endpoint_handle,
+                    (uint64_t)(uintptr_t)&request,
+                    OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+            request.label != OS_GPU_OUTPUT_V2_INFO_REPLY_LABEL ||
+            os_gpu_output_v2_status_version(request.data[0]) !=
+                OS_GPU_OUTPUT_ABI_V2_VERSION ||
+            os_gpu_output_v2_status_value(request.data[0]) !=
+                OS_GPU_OUTPUT_V2_STATUS_OK ||
+            request.cap_handle != -1 || request.cap_rights ||
+            request.cap_flags || request.reserved)
+            return -1;
+
+        uint64_t topology_generation = request.data[1];
+        uint32_t output_count =
+            os_gpu_output_v2_info_output_count(request.data[2]);
+        uint32_t provider_flags =
+            os_gpu_output_v2_info_provider_flags(request.data[2]);
+        if (!topology_generation || !output_count ||
+            output_count > OS_GPU_OUTPUT_V2_MAX_OUTPUTS ||
+            (provider_flags & ~(OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG |
+                                OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET)))
+            return -1;
+
+        uint64_t candidate_output_ref = 0;
+        int candidate_is_primary = 0;
+        uint32_t candidate_mode_count = 0;
+        uint32_t candidate_current_index = 0;
+        uint32_t candidate_current_refresh = 0;
+        uint32_t candidate_current_flags = 0;
+        int stale = 0;
+        for (uint32_t ordinal = 0; ordinal < output_count; ++ordinal) {
+            request = (ipc_msg_t){0};
+            request.label = OS_GPU_OUTPUT_V2_OUTPUT_AT_REQUEST_LABEL;
+            request.data[0] = topology_generation;
+            request.data[1] = ordinal;
+            request.cap_handle = -1;
+            if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                        (uint64_t)state->gpu_output_endpoint_handle,
+                        (uint64_t)(uintptr_t)&request,
+                        OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+                request.label != OS_GPU_OUTPUT_V2_OUTPUT_AT_REPLY_LABEL ||
+                os_gpu_output_v2_status_version(request.data[0]) !=
+                    OS_GPU_OUTPUT_ABI_V2_VERSION ||
+                request.cap_handle != -1 || request.cap_rights ||
+                request.cap_flags || request.reserved)
+                return -1;
+            int32_t status = os_gpu_output_v2_status_value(request.data[0]);
+            if (status == OS_GPU_OUTPUT_V2_STATUS_STALE) {
+                stale = 1;
+                break;
+            }
+            if (status != OS_GPU_OUTPUT_V2_STATUS_OK) return -1;
+            uint64_t output_ref = request.data[1];
+            uint32_t output_generation =
+                os_gpu_output_v2_output_generation(output_ref);
+            uint32_t mode_count =
+                os_gpu_output_v2_output_mode_count(request.data[2]);
+            uint32_t output_flags =
+                os_gpu_output_v2_output_flags(request.data[2]);
+            if (!output_generation || !mode_count ||
+                mode_count > OS_GPU_OUTPUT_V2_MAX_MODES ||
+                !(output_flags & OS_GPU_OUTPUT_V2_OUTPUT_FLAG_CONNECTED) ||
+                (output_flags & ~(OS_GPU_OUTPUT_V2_OUTPUT_FLAG_CONNECTED |
+                                  OS_GPU_OUTPUT_V2_OUTPUT_FLAG_PRIMARY)))
+                continue;
+
+            for (uint32_t mode_index = 0; mode_index < mode_count;
+                 ++mode_index) {
+                request = (ipc_msg_t){0};
+                request.label = OS_GPU_OUTPUT_V2_MODE_AT_REQUEST_LABEL;
+                request.data[0] = output_ref;
+                request.data[1] = mode_index;
+                request.cap_handle = -1;
+                if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                            (uint64_t)state->gpu_output_endpoint_handle,
+                            (uint64_t)(uintptr_t)&request,
+                            OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+                    request.label != OS_GPU_OUTPUT_V2_MODE_AT_REPLY_LABEL ||
+                    os_gpu_output_v2_status_version(request.data[0]) !=
+                        OS_GPU_OUTPUT_ABI_V2_VERSION ||
+                    request.cap_handle != -1 || request.cap_rights ||
+                    request.cap_flags || request.reserved)
+                    return -1;
+                int32_t status = os_gpu_output_v2_status_value(request.data[0]);
+                if (status == OS_GPU_OUTPUT_V2_STATUS_STALE) {
+                    stale = 1;
+                    break;
+                }
+                if (status != OS_GPU_OUTPUT_V2_STATUS_OK) return -1;
+                uint32_t mode_flags =
+                    os_gpu_output_v2_mode_flags(request.data[2]);
+                if (mode_flags &
+                    ~(OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT |
+                      OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED |
+                      OS_GPU_OUTPUT_V2_MODE_FLAG_INTERLACED))
+                    return -1;
+                if (!(mode_flags & OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT) ||
+                    os_gpu_output_width(request.data[1]) !=
+                        state->screen.width ||
+                    os_gpu_output_height(request.data[1]) !=
+                        state->screen.height)
+                    continue;
+                int is_primary =
+                    (output_flags & OS_GPU_OUTPUT_V2_OUTPUT_FLAG_PRIMARY) != 0;
+                if (!candidate_output_ref || is_primary) {
+                    candidate_output_ref = output_ref;
+                    candidate_is_primary = is_primary;
+                    candidate_mode_count = mode_count;
+                    candidate_current_index = mode_index;
+                    candidate_current_refresh =
+                        os_gpu_output_v2_mode_refresh_millihz(
+                            request.data[2]);
+                    candidate_current_flags = mode_flags;
+                }
+                break;
+            }
+            if (stale || candidate_is_primary) break;
+        }
+        if (stale) continue;
+        if (candidate_output_ref) {
+            state->gpu_output_topology_generation = topology_generation;
+            state->gpu_output_id =
+                os_gpu_output_v2_output_id(candidate_output_ref);
+            state->gpu_output_generation =
+                os_gpu_output_v2_output_generation(candidate_output_ref);
+            state->gpu_output_provider_flags = provider_flags;
+            state->gpu_output_mode_count = candidate_mode_count;
+            state->gpu_output_mode_index = candidate_current_index;
+            state->gpu_output_mode_refresh_millihz =
+                candidate_current_refresh;
+            state->gpu_output_mode_flags = candidate_current_flags;
+            state->gpu_output_abi_version = OS_GPU_OUTPUT_ABI_V2_VERSION;
+            return 0;
+        }
+        return -1;
+    }
+    return -1;
+}
+
 static int compositor_gpu_output_init(compositor_state_t *state) {
-    if (!state || state->gpu_output_endpoint_handle < 0 ||
-        state->gpu_output_broker_handle < 0 || !state->screen.width ||
+    if (!state || !state->gpu_output_provider_count ||
+        state->gpu_output_provider_count >
+            WL_DEMO_MAX_GPU_OUTPUT_PROVIDERS || !state->screen.width ||
         !state->screen.height || state->screen.width > UINT32_MAX / 4U ||
         state->screen.height > UINT32_MAX /
                                    (state->screen.width * 4U))
@@ -4019,38 +4623,64 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
     uint64_t pages = (frame_bytes + 4095U) / 4096U;
     if (!pages || pages > 4096U) return -1;
 
-    long memobj = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
-                          (uint64_t)state->gpu_output_broker_handle, pages);
-    if (memobj < 0) return -1;
+    for (uint32_t provider_index = 0;
+         provider_index < state->gpu_output_provider_count;
+         ++provider_index) {
+        const gpu_output_provider_t *provider =
+            &state->gpu_output_providers[provider_index];
+        if (provider->endpoint_handle < 0 || provider->broker_handle < 0)
+            continue;
+        state->gpu_output_endpoint_handle = provider->endpoint_handle;
+        state->gpu_output_broker_handle = provider->broker_handle;
+        state->gpu_output_abi_version = 0;
+        state->gpu_output_topology_generation = 0;
+        state->gpu_output_id = 0;
+        state->gpu_output_generation = 0;
 
-    ipc_msg_t query = {0};
-    query.label = OS_GPU_OUTPUT_QUERY_REQUEST_LABEL;
-    query.data[0] = os_gpu_output_query_request_data();
-    query.cap_handle = -1;
-    if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
-                (uint64_t)state->gpu_output_endpoint_handle,
-                (uint64_t)(uintptr_t)&query,
-                OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
-        query.label != OS_GPU_OUTPUT_QUERY_REPLY_LABEL ||
-        os_gpu_output_status_version(query.data[0]) !=
-            OS_GPU_OUTPUT_ABI_VERSION ||
-        os_gpu_output_status_value(query.data[0]) != 0 ||
-        os_gpu_output_width(query.data[1]) != state->screen.width ||
-        os_gpu_output_height(query.data[1]) != state->screen.height ||
-        os_gpu_output_format(query.data[2]) !=
-            OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888 ||
-        frame_bytes > os_gpu_output_max_frame_bytes(query.data[2])) {
-        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)memobj,
-                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
-                          OS_LINUX_CAP_GRANT);
-        return -1;
+        int abi_v2 = compositor_gpu_output_v2_select(state) == 0;
+        if (!abi_v2) {
+            ipc_msg_t query = {0};
+            query.label = OS_GPU_OUTPUT_QUERY_REQUEST_LABEL;
+            query.data[0] = os_gpu_output_query_request_data();
+            query.cap_handle = -1;
+            if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                        (uint64_t)state->gpu_output_endpoint_handle,
+                        (uint64_t)(uintptr_t)&query,
+                        OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+                query.label != OS_GPU_OUTPUT_QUERY_REPLY_LABEL ||
+                os_gpu_output_status_version(query.data[0]) !=
+                    OS_GPU_OUTPUT_ABI_VERSION ||
+                os_gpu_output_status_value(query.data[0]) != 0 ||
+                os_gpu_output_width(query.data[1]) != state->screen.width ||
+                os_gpu_output_height(query.data[1]) != state->screen.height ||
+                os_gpu_output_format(query.data[2]) !=
+                    OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888 ||
+                frame_bytes >
+                    os_gpu_output_max_frame_bytes(query.data[2]) ||
+                query.cap_handle != -1 || query.cap_rights ||
+                query.cap_flags || query.reserved)
+                continue;
+            state->gpu_output_abi_version = OS_GPU_OUTPUT_ABI_VERSION;
+            state->gpu_output_topology_generation = 0;
+            state->gpu_output_id = 0;
+            state->gpu_output_generation = 0;
+        }
+
+        long memobj = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
+                              (uint64_t)state->gpu_output_broker_handle,
+                              pages);
+        if (memobj < 0) continue;
+        state->gpu_output_frame_memobj_handle = (int)memobj;
+        state->gpu_output_frame_mapping = NULL;
+        state->gpu_output_frame_bytes = frame_bytes;
+        state->gpu_output_sequence = 0;
+        state->gpu_output_ready = 1;
+        return 0;
     }
-    state->gpu_output_frame_memobj_handle = (int)memobj;
-    state->gpu_output_frame_mapping = NULL;
-    state->gpu_output_frame_bytes = frame_bytes;
-    state->gpu_output_sequence = 0;
-    state->gpu_output_ready = 1;
-    return 0;
+    state->gpu_output_endpoint_handle = -1;
+    state->gpu_output_broker_handle = -1;
+    state->gpu_output_abi_version = 0;
+    return -1;
 }
 
 static int compositor_gpu_output_present(compositor_state_t *state) {
@@ -4083,9 +4713,16 @@ static int compositor_gpu_output_present(compositor_state_t *state) {
     if (!sequence || sequence > OS_GPU_OUTPUT_SEQUENCE_MASK) sequence = 1U;
     state->gpu_output_sequence = sequence;
     ipc_msg_t request = {0};
-    request.label = OS_GPU_OUTPUT_PRESENT_REQUEST_LABEL;
-    request.data[0] = os_gpu_output_pack_dimensions(
-        (uint32_t)state->screen.width, (uint32_t)state->screen.height);
+    int gpu_output_v2 = state->gpu_output_abi_version ==
+                        OS_GPU_OUTPUT_ABI_V2_VERSION;
+    request.label = gpu_output_v2
+        ? OS_GPU_OUTPUT_V2_PRESENT_REQUEST_LABEL
+        : OS_GPU_OUTPUT_PRESENT_REQUEST_LABEL;
+    request.data[0] = gpu_output_v2
+        ? os_gpu_output_v2_pack_output_ref(state->gpu_output_id,
+                                            state->gpu_output_generation)
+        : os_gpu_output_pack_dimensions((uint32_t)state->screen.width,
+                                         (uint32_t)state->screen.height);
     request.data[1] = state->screen.width * sizeof(uint32_t);
     request.data[2] = os_gpu_output_pack_present_meta(
         OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888, 0U, sequence);
@@ -4096,15 +4733,531 @@ static int compositor_gpu_output_present(compositor_state_t *state) {
                 (uint64_t)state->gpu_output_endpoint_handle,
                 (uint64_t)(uintptr_t)&request,
                 OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
-        request.label != OS_GPU_OUTPUT_PRESENT_REPLY_LABEL ||
-        os_gpu_output_status_version(request.data[0]) !=
-            OS_GPU_OUTPUT_ABI_VERSION ||
-        os_gpu_output_status_value(request.data[0]) != 0 ||
+        request.label != (gpu_output_v2
+            ? OS_GPU_OUTPUT_V2_PRESENT_REPLY_LABEL
+            : OS_GPU_OUTPUT_PRESENT_REPLY_LABEL) ||
+        (gpu_output_v2
+            ? (os_gpu_output_v2_status_version(request.data[0]) !=
+                   OS_GPU_OUTPUT_ABI_V2_VERSION ||
+               os_gpu_output_v2_status_value(request.data[0]) !=
+                   OS_GPU_OUTPUT_V2_STATUS_OK)
+            : (os_gpu_output_status_version(request.data[0]) !=
+                   OS_GPU_OUTPUT_ABI_VERSION ||
+               os_gpu_output_status_value(request.data[0]) != 0)) ||
         request.data[1] != sequence || request.data[2] != 0U) {
         compositor_gpu_output_disable(state);
         return -1;
     }
     return 0;
+}
+
+typedef struct {
+    uint32_t width;
+    uint32_t height;
+    uint32_t refresh_millihz;
+    uint32_t flags;
+} compositor_gpu_mode_t;
+
+static int compositor_gpu_output_v2_mode_at(
+    compositor_state_t *state, uint64_t output_ref, uint32_t mode_index,
+    compositor_gpu_mode_t *mode_out) {
+    if (!state || !mode_out || !state->gpu_output_ready ||
+        state->gpu_output_abi_version != OS_GPU_OUTPUT_ABI_V2_VERSION ||
+        mode_index >= state->gpu_output_mode_count)
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    ipc_msg_t request = {0};
+    request.label = OS_GPU_OUTPUT_V2_MODE_AT_REQUEST_LABEL;
+    request.data[0] = output_ref;
+    request.data[1] = mode_index;
+    request.cap_handle = -1;
+    if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                (uint64_t)state->gpu_output_endpoint_handle,
+                (uint64_t)(uintptr_t)&request,
+                OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+        request.label != OS_GPU_OUTPUT_V2_MODE_AT_REPLY_LABEL ||
+        os_gpu_output_v2_status_version(request.data[0]) !=
+            OS_GPU_OUTPUT_ABI_V2_VERSION ||
+        request.cap_handle != -1 || request.cap_rights || request.cap_flags ||
+        request.reserved)
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    int32_t status = os_gpu_output_v2_status_value(request.data[0]);
+    if (status != OS_GPU_OUTPUT_V2_STATUS_OK &&
+        (request.data[1] != 0 || request.data[2] != 0))
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    if (status == OS_GPU_OUTPUT_V2_STATUS_STALE)
+        return OS_DESKTOP_STATUS_STALE_SNAPSHOT;
+    if (status == OS_GPU_OUTPUT_V2_STATUS_NOT_FOUND)
+        return OS_DESKTOP_STATUS_NOT_FOUND;
+    if (status != OS_GPU_OUTPUT_V2_STATUS_OK)
+        return status == OS_GPU_OUTPUT_V2_STATUS_INVALID
+            ? OS_DESKTOP_STATUS_INVALID : OS_DESKTOP_STATUS_UNAVAILABLE;
+    uint32_t width = os_gpu_output_width(request.data[1]);
+    uint32_t height = os_gpu_output_height(request.data[1]);
+    uint32_t refresh = os_gpu_output_v2_mode_refresh_millihz(request.data[2]);
+    uint32_t flags = os_gpu_output_v2_mode_flags(request.data[2]);
+    if (!width || !height || width > 8192U || height > 8192U ||
+        refresh > 1000000U ||
+        (flags & ~(OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT |
+                   OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED |
+                   OS_GPU_OUTPUT_V2_MODE_FLAG_INTERLACED)))
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    mode_out->width = width;
+    mode_out->height = height;
+    mode_out->refresh_millihz = refresh;
+    mode_out->flags = flags;
+    return OS_DESKTOP_STATUS_OK;
+}
+
+static int compositor_gpu_frame_create(compositor_state_t *state,
+                                       uint32_t width, uint32_t height,
+                                       int *handle_out,
+                                       uint64_t *bytes_out) {
+    if (!state || !handle_out || !bytes_out ||
+        state->gpu_output_broker_handle < 0 || !width || !height ||
+        width > 8192U || height > 8192U || width > UINT32_MAX / 4U ||
+        height > UINT32_MAX / (width * 4U))
+        return -1;
+    uint64_t bytes = (uint64_t)width * height * 4U;
+    uint64_t pixels = (uint64_t)width * height;
+    if (!bytes || bytes > 16U * 1024U * 1024U ||
+        pixels > WL_DEMO_MAX_SCENE_PIXELS || bytes > UINT64_MAX - 4095U)
+        return -1;
+    uint64_t pages = (bytes + 4095U) / 4096U;
+    if (!pages || pages > 4096U) return -1;
+    long handle = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
+                          (uint64_t)state->gpu_output_broker_handle, pages);
+    if (handle < 0) return -1;
+    if (handle > INT32_MAX) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        return -1;
+    }
+    *handle_out = (int)handle;
+    *bytes_out = bytes;
+    return 0;
+}
+
+static int compositor_audio_output_get_info(compositor_state_t *state,
+                                            uint32_t *max_frames_out,
+                                            uint64_t *format_out) {
+    if (!state || !max_frames_out || !format_out ||
+        state->audio_output_endpoint_handle < 0 ||
+        state->audio_memory_broker_handle < 0)
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    ipc_msg_t request = {0};
+    request.label = OS_AUDIO_OUTPUT_REQUEST_LABEL;
+    request.data[0] = OS_AUDIO_OUTPUT_OP_INFO;
+    request.cap_handle = -1;
+    if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                (uint64_t)state->audio_output_endpoint_handle,
+                (uint64_t)(uintptr_t)&request,
+                OS_AUDIO_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+        request.label != OS_AUDIO_OUTPUT_REPLY_LABEL ||
+        request.cap_handle != -1 || request.cap_rights ||
+        request.cap_flags || request.reserved ||
+        (int64_t)request.data[0] != OS_AUDIO_OUTPUT_STATUS_OK ||
+        request.data[1] == 0 ||
+        request.data[1] > OS_AUDIO_OUTPUT_MAX_FRAMES ||
+        request.data[2] != (((uint64_t)OS_AUDIO_OUTPUT_RATE_HZ << 32) |
+                            ((uint64_t)OS_AUDIO_OUTPUT_CHANNELS << 16) |
+                            OS_AUDIO_OUTPUT_FRAME_BYTES))
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    *max_frames_out = (uint32_t)request.data[1];
+    *format_out = request.data[2];
+    return OS_DESKTOP_STATUS_OK;
+}
+
+static int compositor_audio_output_write(compositor_state_t *state,
+                                         const uint8_t *pcm,
+                                         uint32_t frame_count,
+                                         uint64_t sequence) {
+    if (!state || !pcm || !frame_count ||
+        frame_count > OS_AUDIO_OUTPUT_MAX_FRAMES || !sequence ||
+        state->audio_output_endpoint_handle < 0 ||
+        state->audio_memory_broker_handle < 0)
+        return OS_DESKTOP_STATUS_INVALID;
+    uint64_t byte_count = (uint64_t)frame_count *
+                          OS_AUDIO_OUTPUT_FRAME_BYTES;
+    uint64_t pages = (byte_count + 4095U) / 4096U;
+    if (!pages || pages > 4U) return OS_DESKTOP_STATUS_INVALID;
+    long object = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
+                          (uint64_t)state->audio_memory_broker_handle, pages);
+    if (object < 0 || object >= OS_LINUX_CAP_HANDLE_LIMIT) {
+        if (object >= 0)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)object,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    }
+    int mapped = syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)object,
+                         OS_LINUX_MEMOBJ_MAP_BASE,
+                         OS_LINUX_MEMOBJ_MAP_WRITE) == 0;
+    if (!mapped) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)object,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    }
+    memcpy((void *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE, pcm,
+           (size_t)byte_count);
+    int unmap_ok = syscall(OS_LINUX_SYS_MEMOBJ_UNMAP, (uint64_t)object,
+                           OS_LINUX_MEMOBJ_MAP_BASE, 0) == 0;
+    int revoke_write_ok = syscall(OS_LINUX_SYS_CAP_REVOKE,
+                                  (uint64_t)object,
+                                  OS_LINUX_CAP_WRITE |
+                                      OS_LINUX_CAP_GRANT) == 0;
+    if (!unmap_ok || !revoke_write_ok) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)object,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    }
+    ipc_msg_t request = {0};
+    request.label = OS_AUDIO_OUTPUT_REQUEST_LABEL;
+    request.data[0] = OS_AUDIO_OUTPUT_OP_WRITE_PCM;
+    request.data[1] = frame_count;
+    request.data[2] = sequence;
+    request.cap_handle = (int32_t)object;
+    request.cap_rights = OS_LINUX_CAP_READ;
+    request.cap_flags = OS_LINUX_IPC_CAP_PRESENT;
+    int call_ok = syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                          (uint64_t)state->audio_output_endpoint_handle,
+                          (uint64_t)(uintptr_t)&request,
+                          OS_AUDIO_OUTPUT_CALL_TIMEOUT_TICKS) == 0 &&
+        request.label == OS_AUDIO_OUTPUT_REPLY_LABEL &&
+        request.cap_handle == -1 && request.cap_rights == 0 &&
+        request.cap_flags == 0 &&
+        request.reserved == 0 &&
+        (int64_t)request.data[0] == OS_AUDIO_OUTPUT_STATUS_OK &&
+        request.data[1] == frame_count && request.data[2] == sequence;
+    int revoke_read_ok = syscall(OS_LINUX_SYS_CAP_REVOKE,
+                                 (uint64_t)object,
+                                 OS_LINUX_CAP_READ) == 0;
+    return call_ok && revoke_read_ok
+        ? OS_DESKTOP_STATUS_OK : OS_DESKTOP_STATUS_UNAVAILABLE;
+}
+
+static int compositor_audio_output_test_tone(compositor_state_t *state) {
+    uint32_t max_frames = 0;
+    uint64_t format = 0;
+    if (compositor_audio_output_get_info(state, &max_frames, &format) !=
+        OS_DESKTOP_STATUS_OK)
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    (void)format;
+    const uint32_t total_frames = 12000U; /* 250 ms at 48 kHz */
+    int32_t amplitude = (int32_t)(12000U *
+        state->audio_master_volume_percent / OS_DESKTOP_AUDIO_VOLUME_MAX);
+    uint32_t phase = 0;
+    uint32_t offset = 0;
+    uint64_t sequence = 1;
+    uint8_t pcm[OS_AUDIO_OUTPUT_MAX_FRAMES *
+                OS_AUDIO_OUTPUT_FRAME_BYTES];
+    while (offset < total_frames) {
+        uint32_t count = total_frames - offset;
+        if (count > max_frames) count = max_frames;
+        for (uint32_t frame = 0; frame < count; ++frame) {
+            phase += 440U;
+            if (phase >= OS_AUDIO_OUTPUT_RATE_HZ)
+                phase -= OS_AUDIO_OUTPUT_RATE_HZ;
+            int16_t sample = phase < (OS_AUDIO_OUTPUT_RATE_HZ / 2U)
+                ? (int16_t)amplitude : (int16_t)-amplitude;
+            uint16_t bits = (uint16_t)sample;
+            uint32_t sample_offset = frame * OS_AUDIO_OUTPUT_FRAME_BYTES;
+            pcm[sample_offset] = (uint8_t)bits;
+            pcm[sample_offset + 1U] = (uint8_t)(bits >> 8);
+            pcm[sample_offset + 2U] = (uint8_t)bits;
+            pcm[sample_offset + 3U] = (uint8_t)(bits >> 8);
+        }
+        if (compositor_audio_output_write(state, pcm, count, sequence++) !=
+            OS_DESKTOP_STATUS_OK)
+            return OS_DESKTOP_STATUS_UNAVAILABLE;
+        offset += count;
+    }
+    return OS_DESKTOP_STATUS_OK;
+}
+
+static int compositor_gpu_output_v2_set_mode(
+    compositor_state_t *state, uint64_t output_ref, uint32_t mode_index,
+    uint64_t *new_output_ref_out, uint32_t *active_index_out) {
+    if (!state || !new_output_ref_out || !active_index_out ||
+        !state->gpu_output_ready ||
+        state->gpu_output_abi_version != OS_GPU_OUTPUT_ABI_V2_VERSION ||
+        !(state->gpu_output_provider_flags &
+          OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET) ||
+        mode_index >= state->gpu_output_mode_count)
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    ipc_msg_t request = {0};
+    request.label = OS_GPU_OUTPUT_V2_SET_MODE_REQUEST_LABEL;
+    request.data[0] = output_ref;
+    request.data[1] = mode_index;
+    request.cap_handle = -1;
+    if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                (uint64_t)state->gpu_output_endpoint_handle,
+                (uint64_t)(uintptr_t)&request,
+                OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+        request.label != OS_GPU_OUTPUT_V2_SET_MODE_REPLY_LABEL ||
+        os_gpu_output_v2_status_version(request.data[0]) !=
+            OS_GPU_OUTPUT_ABI_V2_VERSION ||
+        request.cap_handle != -1 || request.cap_rights || request.cap_flags ||
+        request.reserved)
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    int32_t status = os_gpu_output_v2_status_value(request.data[0]);
+    if (status != OS_GPU_OUTPUT_V2_STATUS_OK &&
+        (request.data[1] != 0 || request.data[2] != 0))
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    if (status == OS_GPU_OUTPUT_V2_STATUS_STALE)
+        return OS_DESKTOP_STATUS_STALE_SNAPSHOT;
+    if (status == OS_GPU_OUTPUT_V2_STATUS_NOT_FOUND)
+        return OS_DESKTOP_STATUS_NOT_FOUND;
+    if (status != OS_GPU_OUTPUT_V2_STATUS_OK)
+        return status == OS_GPU_OUTPUT_V2_STATUS_INVALID
+            ? OS_DESKTOP_STATUS_INVALID : OS_DESKTOP_STATUS_UNAVAILABLE;
+    uint32_t new_generation = (uint32_t)request.data[1];
+    uint32_t active_index = (uint32_t)request.data[2];
+    if ((request.data[1] >> 32) || (request.data[2] >> 32) ||
+        !new_generation ||
+        active_index != mode_index ||
+        (mode_index != state->gpu_output_mode_index &&
+         new_generation == state->gpu_output_generation))
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    *new_output_ref_out = os_gpu_output_v2_pack_output_ref(
+        state->gpu_output_id, new_generation);
+    *active_index_out = active_index;
+    return OS_DESKTOP_STATUS_OK;
+}
+
+static void compositor_display_output_notify(compositor_state_t *state) {
+    if (!state) return;
+    uint32_t wl_flags = WL_OUTPUT_MODE_CURRENT;
+    if (state->gpu_output_mode_flags &
+        OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED)
+        wl_flags |= WL_OUTPUT_MODE_PREFERRED;
+    for (size_t i = 0; i < WL_DEMO_MAX_OUTPUT_RESOURCES; ++i) {
+        struct wl_resource *output = state->output_resources[i];
+        if (!output) continue;
+        wl_output_send_mode(output, wl_flags,
+            (int32_t)state->screen.width, (int32_t)state->screen.height,
+            (int32_t)state->gpu_output_mode_refresh_millihz);
+    }
+    for (size_t i = 0; i < WL_DEMO_MAX_OUTPUT_RESOURCES; ++i) {
+        struct wl_resource *xdg_resource = state->xdg_output_resources[i];
+        if (!xdg_resource) continue;
+        xdg_output_state_t *xdg = wl_resource_get_user_data(xdg_resource);
+        if (!xdg) continue;
+        zxdg_output_v1_send_logical_size(
+            xdg_resource, (int32_t)state->screen.width,
+            (int32_t)state->screen.height);
+        if (wl_resource_get_version(xdg_resource) < 3)
+            zxdg_output_v1_send_done(xdg_resource);
+    }
+    for (size_t i = 0; i < WL_DEMO_MAX_OUTPUT_RESOURCES; ++i) {
+        struct wl_resource *output = state->output_resources[i];
+        if (output && wl_resource_get_version(output) >= 2)
+            wl_output_send_done(output);
+    }
+    for (uint32_t i = 0; i < state->surface_count; ++i)
+        xdg_toplevel_send_state_configure(state->surfaces[i]);
+}
+
+static int compositor_display_mode_apply(compositor_state_t *state,
+                                          uint64_t output_ref,
+                                          uint32_t mode_index,
+                                          int *status_out,
+                                          uint64_t *new_output_ref_out,
+                                          uint32_t *active_index_out) {
+    if (!state || !status_out || !new_output_ref_out ||
+        !active_index_out)
+        return -1;
+    *status_out = OS_DESKTOP_STATUS_UNAVAILABLE;
+    if (state->gpu_output_abi_version != OS_GPU_OUTPUT_ABI_V2_VERSION ||
+        !state->gpu_output_ready ||
+        !(state->gpu_output_provider_flags &
+          OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET) ||
+        output_ref != os_gpu_output_v2_pack_output_ref(
+            state->gpu_output_id, state->gpu_output_generation))
+        return -1;
+    compositor_gpu_mode_t mode;
+    int status = compositor_gpu_output_v2_mode_at(
+        state, output_ref, mode_index, &mode);
+    if (status != OS_DESKTOP_STATUS_OK) {
+        *status_out = status;
+        return -1;
+    }
+    uint64_t pixel_count = (uint64_t)mode.width * mode.height;
+    if (pixel_count > WL_DEMO_MAX_SCENE_PIXELS ||
+        pixel_count > SIZE_MAX / sizeof(uint32_t)) {
+        *status_out = OS_DESKTOP_STATUS_UNAVAILABLE;
+        return -1;
+    }
+    uint32_t *new_scene = calloc((size_t)pixel_count, sizeof(uint32_t));
+    uint32_t *new_present = malloc((size_t)pixel_count * sizeof(uint32_t));
+    int new_memobj = -1;
+    uint64_t new_frame_bytes = 0;
+    if (!new_scene || !new_present ||
+        compositor_gpu_frame_create(state, mode.width, mode.height,
+                                    &new_memobj, &new_frame_bytes) != 0) {
+        free(new_scene);
+        free(new_present);
+        if (new_memobj >= 0)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                          (uint64_t)new_memobj,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+        *status_out = OS_DESKTOP_STATUS_UNAVAILABLE;
+        return -1;
+    }
+    uint64_t new_ref = 0;
+    uint32_t active_index = 0;
+    status = compositor_gpu_output_v2_set_mode(
+        state, output_ref, mode_index, &new_ref, &active_index);
+    if (status != OS_DESKTOP_STATUS_OK) {
+        free(new_scene);
+        free(new_present);
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)new_memobj,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        *status_out = status;
+        return -1;
+    }
+    uint32_t *old_scene = state->scene_pixels;
+    uint32_t *old_present = state->present_pixels;
+    int old_memobj = state->gpu_output_frame_memobj_handle;
+    if (!state->firmware_fallback_pixels && old_present)
+        state->firmware_fallback_pixels = old_present;
+    state->scene_pixels = new_scene;
+    state->present_pixels = new_present;
+    state->screen.width = mode.width;
+    state->screen.height = mode.height;
+    state->screen.pitch_bytes = mode.width * sizeof(uint32_t);
+    state->buffer_width = mode.width < WL_DEMO_MAX_WIDTH
+        ? mode.width : WL_DEMO_MAX_WIDTH;
+    state->buffer_height = mode.height < WL_DEMO_MAX_HEIGHT
+        ? mode.height : WL_DEMO_MAX_HEIGHT;
+    state->gpu_output_generation = os_gpu_output_v2_output_generation(new_ref);
+    state->gpu_output_mode_index = active_index;
+    state->gpu_output_mode_refresh_millihz = mode.refresh_millihz;
+    state->gpu_output_mode_flags = mode.flags;
+    state->gpu_output_frame_memobj_handle = new_memobj;
+    state->gpu_output_frame_mapping = NULL;
+    state->gpu_output_frame_bytes = new_frame_bytes;
+    state->gpu_output_sequence = 0;
+    *new_output_ref_out = new_ref;
+    *active_index_out = active_index;
+    free(old_scene);
+    if (old_present && old_present != state->firmware_fallback_pixels)
+        free(old_present);
+    if (old_memobj >= 0)
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)old_memobj,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+    compositor_display_output_notify(state);
+    render_scene(state);
+    *status_out = OS_DESKTOP_STATUS_OK;
+    return 0;
+}
+
+static void screenshot_draw_overlay(compositor_state_t *state,
+                                    uint32_t width, uint32_t height) {
+    if (!state || !state->scene_pixels || !width || !height) return;
+    const char *label = NULL;
+    uint32_t text_color = 0xfff4f8ffU;
+    if (state->screenshot_select_mode) {
+        label = "DRAG TO SELECT - ENTER FULL - ESC CANCEL";
+    } else if (state->screenshot_feedback == 1U) {
+        label = "SCREENSHOT SAVED - FILE MANAGER";
+        text_color = 0xffb7f7c7U;
+    } else if (state->screenshot_feedback == 2U) {
+        label = "SCREENSHOT FAILED - CHECK STORAGE";
+        text_color = 0xffffb8a8U;
+    } else if (state->screenshot_feedback == 3U) {
+        label = "AREA TOO SMALL - TRY AGAIN";
+        text_color = 0xffffdf9eU;
+    }
+    if (!label) return;
+    uint32_t banner_width = width > 16U ? width - 16U : width;
+    if (banner_width > 520U) banner_width = 520U;
+    uint32_t banner_x = width > banner_width
+        ? (width - banner_width) / 2U : 0U;
+    dock_fill_rect(state, width, height, banner_x, 8U, banner_width, 23U,
+                   0xff172538U);
+    if (banner_width > 16U)
+        dock_draw_text(state, width, height, label, banner_x + 8U, 16U,
+                       banner_width - 16U, text_color);
+
+    if (!state->screenshot_select_mode ||
+        !state->screenshot_select_dragging)
+        return;
+    int32_t left = state->screenshot_select_x0 < state->screenshot_select_x1
+        ? state->screenshot_select_x0 : state->screenshot_select_x1;
+    int32_t top = state->screenshot_select_y0 < state->screenshot_select_y1
+        ? state->screenshot_select_y0 : state->screenshot_select_y1;
+    int32_t right = state->screenshot_select_x0 > state->screenshot_select_x1
+        ? state->screenshot_select_x0 : state->screenshot_select_x1;
+    int32_t bottom = state->screenshot_select_y0 > state->screenshot_select_y1
+        ? state->screenshot_select_y0 : state->screenshot_select_y1;
+    uint32_t rect_width = (uint32_t)(right - left) + 1U;
+    uint32_t rect_height = (uint32_t)(bottom - top) + 1U;
+    const uint32_t border = 2U;
+    const uint32_t color = 0xff27d8ffU;
+    dock_fill_rect(state, width, height, left, top, rect_width, border, color);
+    if (rect_height > border)
+        dock_fill_rect(state, width, height, left, bottom - 1,
+                       rect_width, border, color);
+    dock_fill_rect(state, width, height, left, top, border, rect_height, color);
+    if (rect_width > border)
+        dock_fill_rect(state, width, height, right - 1, top,
+                       border, rect_height, color);
+}
+
+static void notification_format_banner_text(char *output, size_t capacity,
+                                            const char *text,
+                                            uint16_t length) {
+    if (!output || !capacity) return;
+    size_t copy_length = length;
+    if (copy_length >= capacity) copy_length = capacity - 1U;
+    for (size_t i = 0; i < copy_length; ++i) {
+        unsigned char ch = (unsigned char)text[i];
+        int supported = (ch >= 'A' && ch <= 'Z') ||
+            (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') ||
+            ch == ' ' || ch == '-' || ch == '.' || ch == ':';
+        output[i] = supported ? (char)ch : '.';
+    }
+    output[copy_length] = '\0';
+}
+
+static void notification_draw_banner(compositor_state_t *state,
+                                     uint32_t width, uint32_t height) {
+    if (!state || !state->notification_banner.id ||
+        !state->notification_banner_ticks_remaining ||
+        width < 96U || height < 112U)
+        return;
+    uint32_t panel_width = width - 16U;
+    if (panel_width > 360U) panel_width = 360U;
+    const uint32_t panel_height = 40U;
+    const uint32_t panel_y = 40U;
+    uint32_t dock_top = height - dock_height(height);
+    if (panel_y + panel_height + 4U > dock_top) return;
+    uint32_t panel_x = (width - panel_width) / 2U;
+    dock_fill_rect(state, width, height, panel_x + 2U, panel_y + 2U,
+                   panel_width, panel_height, 0xff080b10U);
+    dock_fill_rect(state, width, height, panel_x, panel_y,
+                   panel_width, panel_height, 0xff718196U);
+    dock_fill_rect(state, width, height, panel_x + 1U, panel_y + 1U,
+                   panel_width - 2U, panel_height - 2U, 0xff172538U);
+
+    char title[OS_DESKTOP_NOTIFICATION_TITLE_MAX];
+    char body[OS_DESKTOP_NOTIFICATION_BODY_MAX];
+    notification_format_banner_text(title, sizeof(title),
+        state->notification_banner.title,
+        state->notification_banner.title_length);
+    notification_format_banner_text(body, sizeof(body),
+        state->notification_banner.body,
+        state->notification_banner.body_length);
+    dock_draw_text(state, width, height, title, panel_x + 8U,
+                   panel_y + 6U, panel_width - 16U, 0xfff4f8ffU);
+    dock_draw_text(state, width, height, body, panel_x + 8U,
+                   panel_y + 22U, panel_width - 16U, 0xffb8c7d8U);
 }
 
 static void render_scene(compositor_state_t *state) {
@@ -4115,11 +5268,7 @@ static void render_scene(compositor_state_t *state) {
     uint32_t height = (uint32_t)state->screen.height;
     for (uint32_t i = 0; i < state->surface_count; ++i)
         surface_output_membership_update(state, state->surfaces[i]);
-    for (uint32_t y = 0; y < height; ++y) {
-        uint32_t color = wallpaper_row_color(state, y, height);
-        uint32_t *row = state->scene_pixels + (size_t)y * width;
-        for (uint32_t x = 0; x < width; ++x) row[x] = color;
-    }
+    wallpaper_render_background(state, width, height);
 
     for (uint32_t pass = 0; pass < 2U; ++pass) {
         for (uint32_t n = 0; n < state->surface_count; ++n) {
@@ -4223,17 +5372,19 @@ static void render_scene(compositor_state_t *state) {
         render_surface_pixels(state, drag_icon, width, height);
     }
 
+    screenshot_draw_overlay(state, width, height);
+    notification_draw_banner(state, width, height);
+
     for (uint32_t y = 0; y < height; ++y) {
         uint32_t *dst = state->present_pixels + (size_t)y * width;
         const uint32_t *src = state->scene_pixels + (size_t)y * width;
         for (uint32_t x = 0; x < width; ++x)
             dst[x] = framebuffer_pack(state, src[x]);
     }
-    state->display_presented =
-        compositor_gpu_output_present(state) == 0 ||
-        syscall(OS_LINUX_SYS_DISPLAY_PRESENT,
-                (uint64_t)(uintptr_t)state->present_pixels,
-                (uint64_t)width * sizeof(uint32_t), width, height) == 0;
+    int gpu_presented = compositor_gpu_output_present(state) == 0;
+    int firmware_presented = gpu_presented ? -1
+        : compositor_firmware_framebuffer_present(state, width, height);
+    state->display_presented = gpu_presented || firmware_presented == 0;
 
     uint32_t center_x = width / 2U;
     uint32_t center_y = height / 2U;
@@ -5376,9 +6527,19 @@ static void bind_output(struct wl_client *client, void *data,
                                    output_resource_destroy);
     wl_output_send_geometry(resource, 0, 0, 0, 0, WL_OUTPUT_SUBPIXEL_UNKNOWN,
                             "OS", "Framebuffer", WL_OUTPUT_TRANSFORM_NORMAL);
-    wl_output_send_mode(resource,
-        WL_OUTPUT_MODE_CURRENT | WL_OUTPUT_MODE_PREFERRED,
-        (int32_t)state->screen.width, (int32_t)state->screen.height, 60000);
+    uint32_t output_mode_flags = WL_OUTPUT_MODE_CURRENT;
+    int32_t output_refresh = 60000;
+    if (state->gpu_output_abi_version == OS_GPU_OUTPUT_ABI_V2_VERSION) {
+        if (state->gpu_output_mode_flags &
+            OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED)
+            output_mode_flags |= WL_OUTPUT_MODE_PREFERRED;
+        output_refresh = (int32_t)state->gpu_output_mode_refresh_millihz;
+    } else {
+        output_mode_flags |= WL_OUTPUT_MODE_PREFERRED;
+    }
+    wl_output_send_mode(resource, output_mode_flags,
+        (int32_t)state->screen.width, (int32_t)state->screen.height,
+        output_refresh);
     if (wl_resource_get_version(resource) >= 2) {
         wl_output_send_scale(resource, 1);
     }
@@ -11583,6 +12744,15 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
 #define WL_DEMO_TIME_FORMAT_SLOT_B_FALLBACK_PATH \
     "/ext/system/.time-format-v1b"
 #define WL_DEMO_TIME_FORMAT_CONFIG_MAGIC 0x314d4654U /* TFM1 */
+#define WL_DEMO_AUDIO_SETTINGS_SLOT_A_PATH \
+    "/data/system/.audio-settings-v1a"
+#define WL_DEMO_AUDIO_SETTINGS_SLOT_A_FALLBACK_PATH \
+    "/ext/system/.audio-settings-v1a"
+#define WL_DEMO_AUDIO_SETTINGS_SLOT_B_PATH \
+    "/data/system/.audio-settings-v1b"
+#define WL_DEMO_AUDIO_SETTINGS_SLOT_B_FALLBACK_PATH \
+    "/ext/system/.audio-settings-v1b"
+#define WL_DEMO_AUDIO_SETTINGS_CONFIG_MAGIC 0x31445541U /* AUD1 */
 #define WL_DEMO_WALLPAPER_SLOT_A_PATH \
     "/data/system/.wallpaper-settings-v1a"
 #define WL_DEMO_WALLPAPER_SLOT_A_FALLBACK_PATH \
@@ -11591,6 +12761,16 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
     "/data/system/.wallpaper-settings-v1b"
 #define WL_DEMO_WALLPAPER_SLOT_B_FALLBACK_PATH \
     "/ext/system/.wallpaper-settings-v1b"
+#define WL_DEMO_WALLPAPER_IMAGE_A_PATH \
+    "/data/system/.wallpaper-image-v1a.bmp"
+#define WL_DEMO_WALLPAPER_IMAGE_A_FALLBACK_PATH \
+    "/ext/system/.wallpaper-image-v1a.bmp"
+#define WL_DEMO_WALLPAPER_IMAGE_B_PATH \
+    "/data/system/.wallpaper-image-v1b.bmp"
+#define WL_DEMO_WALLPAPER_IMAGE_B_FALLBACK_PATH \
+    "/ext/system/.wallpaper-image-v1b.bmp"
+#define WL_DEMO_WALLPAPER_IMAGE_MAX_BYTES (8U * 1024U * 1024U)
+#define WL_DEMO_WALLPAPER_IMAGE_MAX_PIXELS (2U * 1024U * 1024U)
 #define WL_DEMO_WALLPAPER_CONFIG_MAGIC 0x31504c57U /* WLP1 */
 #define WL_DEMO_MAX_SAVED_APP_PERMISSIONS 64U
 #define WL_DEMO_KEYBOARD_SETTINGS_CONFIG_V3_PATH \
@@ -11729,6 +12909,14 @@ typedef struct {
     uint32_t checksum;
 } wayland_time_format_config_v1_t;
 
+typedef struct {
+    uint32_t magic;
+    uint32_t version;
+    uint64_t generation;
+    uint32_t master_volume_percent;
+    uint32_t checksum;
+} wayland_audio_settings_config_v1_t;
+
 _Static_assert(sizeof(wayland_keyboard_settings_config_v2_t) == 24U,
                "legacy keyboard settings config layout changed");
 _Static_assert(sizeof(wayland_desktop_settings_config_v3_t) == 28U,
@@ -11749,6 +12937,8 @@ _Static_assert(sizeof(wayland_wallpaper_settings_config_v1_t) == 24U,
                "wallpaper settings journal layout changed");
 _Static_assert(sizeof(wayland_time_format_config_v1_t) == 24U,
                "time format settings journal layout changed");
+_Static_assert(sizeof(wayland_audio_settings_config_v1_t) == 24U,
+               "audio settings journal layout changed");
 
 static uint32_t keyboard_repeat_config_checksum(
     const wayland_keyboard_repeat_config_v1_t *config) {
@@ -11841,6 +13031,170 @@ static uint32_t desktop_wallpaper_config_checksum(
     return checksum;
 }
 
+static uint16_t desktop_wallpaper_load_le16(const uint8_t *bytes) {
+    return (uint16_t)bytes[0] | (uint16_t)((uint16_t)bytes[1] << 8U);
+}
+
+static uint32_t desktop_wallpaper_load_le32(const uint8_t *bytes) {
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8U) |
+           ((uint32_t)bytes[2] << 16U) | ((uint32_t)bytes[3] << 24U);
+}
+
+static int desktop_wallpaper_bmp_decode(const uint8_t *bytes,
+                                        uint32_t byte_count,
+                                        uint32_t **pixels_out,
+                                        uint32_t *width_out,
+                                        uint32_t *height_out) {
+    if (!bytes || !pixels_out || !width_out || !height_out ||
+        byte_count < 54U || byte_count > WL_DEMO_WALLPAPER_IMAGE_MAX_BYTES ||
+        bytes[0] != 'B' || bytes[1] != 'M' ||
+        desktop_wallpaper_load_le32(bytes + 2U) != byte_count)
+        return -1;
+    uint32_t pixel_offset = desktop_wallpaper_load_le32(bytes + 10U);
+    uint32_t dib_size = desktop_wallpaper_load_le32(bytes + 14U);
+    uint32_t raw_width = desktop_wallpaper_load_le32(bytes + 18U);
+    uint32_t raw_height = desktop_wallpaper_load_le32(bytes + 22U);
+    int64_t signed_height = raw_height & 0x80000000U
+        ? (int64_t)raw_height - 0x100000000LL : (int64_t)raw_height;
+    if (dib_size < 40U || (uint64_t)14U + dib_size > pixel_offset ||
+        pixel_offset > byte_count || raw_width == 0 ||
+        raw_width > 8192U || !signed_height ||
+        signed_height < -8192 || signed_height > 8192 ||
+        desktop_wallpaper_load_le16(bytes + 26U) != 1U ||
+        desktop_wallpaper_load_le16(bytes + 28U) != 24U ||
+        desktop_wallpaper_load_le32(bytes + 30U) != 0U)
+        return -1;
+
+    uint32_t width = raw_width;
+    uint32_t height = (uint32_t)(signed_height < 0
+        ? -signed_height : signed_height);
+    uint64_t pixel_count = (uint64_t)width * height;
+    uint64_t row_bytes = (uint64_t)width * 3U;
+    uint64_t row_stride = (row_bytes + 3U) & ~3ULL;
+    uint64_t pixel_bytes = row_stride * height;
+    if (!pixel_count || pixel_count > WL_DEMO_WALLPAPER_IMAGE_MAX_PIXELS ||
+        pixel_count > SIZE_MAX / sizeof(uint32_t) ||
+        pixel_bytes > byte_count - pixel_offset)
+        return -1;
+
+    uint32_t *pixels = malloc((size_t)pixel_count * sizeof(*pixels));
+    if (!pixels) return -1;
+    for (uint32_t source_row = 0; source_row < height; ++source_row) {
+        uint32_t target_y = signed_height > 0
+            ? height - 1U - source_row : source_row;
+        const uint8_t *source = bytes + pixel_offset +
+            (size_t)source_row * (size_t)row_stride;
+        uint32_t *target = pixels + (size_t)target_y * width;
+        for (uint32_t x = 0; x < width; ++x) {
+            const uint8_t *bgr = source + (size_t)x * 3U;
+            target[x] = 0xff000000U | ((uint32_t)bgr[2] << 16U) |
+                        ((uint32_t)bgr[1] << 8U) | bgr[0];
+        }
+    }
+    *pixels_out = pixels;
+    *width_out = width;
+    *height_out = height;
+    return 0;
+}
+
+static const char *desktop_wallpaper_image_path(uint32_t slot) {
+    return desktop_settings_storage_path(
+        slot ? WL_DEMO_WALLPAPER_IMAGE_B_PATH
+             : WL_DEMO_WALLPAPER_IMAGE_A_PATH,
+        slot ? WL_DEMO_WALLPAPER_IMAGE_B_FALLBACK_PATH
+             : WL_DEMO_WALLPAPER_IMAGE_A_FALLBACK_PATH);
+}
+
+static const char *desktop_wallpaper_image_read_path(uint32_t slot,
+                                                      int persistent) {
+    if (persistent)
+        return slot ? WL_DEMO_WALLPAPER_IMAGE_B_PATH
+                    : WL_DEMO_WALLPAPER_IMAGE_A_PATH;
+    return slot ? WL_DEMO_WALLPAPER_IMAGE_B_FALLBACK_PATH
+                : WL_DEMO_WALLPAPER_IMAGE_A_FALLBACK_PATH;
+}
+
+static int desktop_wallpaper_write_all(int fd, const uint8_t *bytes,
+                                       uint32_t byte_count) {
+    uint32_t offset = 0;
+    while (offset < byte_count) {
+        ssize_t written = write(fd, bytes + offset, byte_count - offset);
+        if (written < 0 && errno == EINTR) continue;
+        if (written <= 0) return -1;
+        offset += (uint32_t)written;
+    }
+    return 0;
+}
+
+static int desktop_wallpaper_image_store(uint32_t slot,
+                                         const uint8_t *bytes,
+                                         uint32_t byte_count) {
+    if (!bytes || byte_count < 54U ||
+        byte_count > WL_DEMO_WALLPAPER_IMAGE_MAX_BYTES)
+        return -1;
+    const char *path = desktop_wallpaper_image_path(slot);
+    char temporary_path[160];
+    int fd = -1;
+    for (unsigned int attempt = 0; attempt < 16U; ++attempt) {
+        int length = snprintf(temporary_path, sizeof(temporary_path),
+                              "%s.tmp.%ld.%u", path, (long)getpid(),
+                              attempt);
+        if (length < 0 || (size_t)length >= sizeof(temporary_path))
+            return -1;
+        fd = open(temporary_path,
+                  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
+    if (fd < 0) return -1;
+    int failed = desktop_wallpaper_write_all(fd, bytes, byte_count) != 0;
+    if (fsync(fd) != 0) failed = 1;
+    if (close(fd) != 0) failed = 1;
+    if (failed || renameat(AT_FDCWD, temporary_path,
+                           AT_FDCWD, path) != 0) {
+        (void)unlink(temporary_path);
+        return -1;
+    }
+    return 0;
+}
+
+static int desktop_wallpaper_image_load(compositor_state_t *state) {
+    if (!state) return -1;
+    const char *path = desktop_wallpaper_image_read_path(
+        state->wallpaper_active_slot,
+        state->wallpaper_storage_persistent);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat info;
+    int failed = fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size < 54 ||
+        (uint64_t)info.st_size > WL_DEMO_WALLPAPER_IMAGE_MAX_BYTES;
+    uint32_t byte_count = failed ? 0U : (uint32_t)info.st_size;
+    uint8_t *bytes = failed ? NULL : malloc(byte_count);
+    if (!bytes) failed = 1;
+    if (!failed && keyboard_settings_read_exact(
+            fd, bytes, byte_count) != 0)
+        failed = 1;
+    uint8_t trailing = 0;
+    if (!failed && read(fd, &trailing, sizeof(trailing)) != 0) failed = 1;
+    if (close(fd) != 0) failed = 1;
+    uint32_t *pixels = NULL;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    if (!failed && desktop_wallpaper_bmp_decode(
+            bytes, byte_count, &pixels, &width, &height) != 0)
+        failed = 1;
+    free(bytes);
+    if (failed) {
+        free(pixels);
+        return -1;
+    }
+    state->wallpaper_pixels = pixels;
+    state->wallpaper_image_width = width;
+    state->wallpaper_image_height = height;
+    state->wallpaper_custom = 1;
+    return 1;
+}
+
 static int desktop_wallpaper_slot_read(
     const char *path, wayland_wallpaper_settings_config_v1_t *config) {
     if (!path || !config) return -1;
@@ -11886,14 +13240,14 @@ static int desktop_wallpaper_config_load(compositor_state_t *state) {
     if (!state) return -1;
     wayland_wallpaper_settings_config_v1_t slot_a = {0};
     wayland_wallpaper_settings_config_v1_t slot_b = {0};
-    int status_a = desktop_wallpaper_slot_read(
-        desktop_settings_read_path(WL_DEMO_WALLPAPER_SLOT_A_PATH,
-                                   WL_DEMO_WALLPAPER_SLOT_A_FALLBACK_PATH),
-        &slot_a);
-    int status_b = desktop_wallpaper_slot_read(
-        desktop_settings_read_path(WL_DEMO_WALLPAPER_SLOT_B_PATH,
-                                   WL_DEMO_WALLPAPER_SLOT_B_FALLBACK_PATH),
-        &slot_b);
+    const char *path_a = desktop_settings_read_path(
+        WL_DEMO_WALLPAPER_SLOT_A_PATH,
+        WL_DEMO_WALLPAPER_SLOT_A_FALLBACK_PATH);
+    const char *path_b = desktop_settings_read_path(
+        WL_DEMO_WALLPAPER_SLOT_B_PATH,
+        WL_DEMO_WALLPAPER_SLOT_B_FALLBACK_PATH);
+    int status_a = desktop_wallpaper_slot_read(path_a, &slot_a);
+    int status_b = desktop_wallpaper_slot_read(path_b, &slot_b);
     if (status_a <= 0 && status_b <= 0) {
         state->wallpaper_id = OS_DESKTOP_WALLPAPER_DEFAULT;
         state->wallpaper_generation = 0;
@@ -11907,11 +13261,21 @@ static int desktop_wallpaper_config_load(compositor_state_t *state) {
     state->wallpaper_id = selected->wallpaper_id;
     state->wallpaper_generation = selected->generation;
     state->wallpaper_active_slot = active_slot;
+    const char *active_config_path = active_slot ? path_b : path_a;
+    const char *active_persistent_path = active_slot
+        ? WL_DEMO_WALLPAPER_SLOT_B_PATH : WL_DEMO_WALLPAPER_SLOT_A_PATH;
+    state->wallpaper_storage_persistent =
+        strcmp(active_config_path, active_persistent_path) == 0;
+    if (desktop_wallpaper_image_load(state) < 0) {
+        state->wallpaper_custom = 0;
+        puts("Wayland custom wallpaper is invalid; using the saved preset");
+    }
     return 1;
 }
 
 static int desktop_wallpaper_store(compositor_state_t *state,
-                                  uint32_t wallpaper_id) {
+                                  uint32_t wallpaper_id,
+                                  int keep_custom_image) {
     if (!state || wallpaper_id >= OS_DESKTOP_WALLPAPER_COUNT ||
         state->wallpaper_generation == UINT64_MAX)
         return -1;
@@ -11923,6 +13287,15 @@ static int desktop_wallpaper_store(compositor_state_t *state,
         .wallpaper_id = wallpaper_id,
     };
     config.checksum = desktop_wallpaper_config_checksum(&config);
+    const char *image_path = desktop_wallpaper_image_path(target_slot);
+    if (keep_custom_image) {
+        struct stat image_info;
+        if (stat(image_path, &image_info) != 0 ||
+            !S_ISREG(image_info.st_mode))
+            return -1;
+    } else if (unlink(image_path) != 0 && errno != ENOENT) {
+        return -1;
+    }
     const char *path = desktop_settings_storage_path(target_slot
         ? WL_DEMO_WALLPAPER_SLOT_B_PATH
         : WL_DEMO_WALLPAPER_SLOT_A_PATH,
@@ -11945,9 +13318,72 @@ static int desktop_wallpaper_store(compositor_state_t *state,
     int close_status = close(fd);
     if (sync_status != 0 || close_status != 0) return -1;
     state->wallpaper_id = wallpaper_id;
+    state->wallpaper_custom = keep_custom_image != 0;
     state->wallpaper_generation = config.generation;
     state->wallpaper_active_slot = target_slot;
+    state->wallpaper_storage_persistent =
+        strcmp(path, target_slot ? WL_DEMO_WALLPAPER_SLOT_B_PATH
+                                 : WL_DEMO_WALLPAPER_SLOT_A_PATH) == 0;
+    if (!keep_custom_image) {
+        free(state->wallpaper_pixels);
+        state->wallpaper_pixels = NULL;
+        state->wallpaper_image_width = 0;
+        state->wallpaper_image_height = 0;
+    }
     return 0;
+}
+
+static uint64_t desktop_wallpaper_import_memory_object(
+    compositor_state_t *state, int cap_handle, uint32_t byte_count) {
+    if (!state || cap_handle < 0 || byte_count < 54U ||
+        byte_count > WL_DEMO_WALLPAPER_IMAGE_MAX_BYTES)
+        return OS_DESKTOP_STATUS_INVALID;
+    uint32_t expected_pages = (byte_count + 4095U) / 4096U;
+    long object_pages = syscall(OS_LINUX_SYS_MEMOBJ_GET_PAGES,
+                                (uint64_t)cap_handle, 0);
+    if (object_pages < 0 || (uint64_t)object_pages != expected_pages)
+        return OS_DESKTOP_STATUS_INVALID;
+    if (syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)cap_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+
+    uint8_t *bytes = malloc(byte_count);
+    if (!bytes) {
+        (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP, (uint64_t)cap_handle,
+                      OS_LINUX_MEMOBJ_MAP_BASE, 0);
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    }
+    memcpy(bytes, (const void *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE,
+           byte_count);
+    if (syscall(OS_LINUX_SYS_MEMOBJ_UNMAP, (uint64_t)cap_handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0) {
+        free(bytes);
+        return OS_DESKTOP_STATUS_UNAVAILABLE;
+    }
+    uint32_t *pixels = NULL;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    int decoded = desktop_wallpaper_bmp_decode(
+        bytes, byte_count, &pixels, &width, &height) == 0;
+    int stored = 0;
+    if (decoded) {
+        uint32_t target_slot = state->wallpaper_active_slot ^ 1U;
+        if (desktop_wallpaper_image_store(target_slot, bytes, byte_count) == 0 &&
+            desktop_wallpaper_store(state, state->wallpaper_id, 1) == 0) {
+            free(state->wallpaper_pixels);
+            state->wallpaper_pixels = pixels;
+            state->wallpaper_image_width = width;
+            state->wallpaper_image_height = height;
+            state->wallpaper_custom = 1;
+            pixels = NULL;
+            stored = 1;
+            render_scene(state);
+        }
+    }
+    free(pixels);
+    free(bytes);
+    if (!decoded) return OS_DESKTOP_STATUS_INVALID;
+    return stored ? OS_DESKTOP_STATUS_OK : OS_DESKTOP_STATUS_UNAVAILABLE;
 }
 
 static int desktop_settings_slot_read(
@@ -12384,6 +13820,100 @@ static int desktop_time_format_store(compositor_state_t *state,
     state->time_format = format;
     state->time_format_generation = config.generation;
     state->time_format_active_slot = target_slot;
+    return 0;
+}
+
+static uint32_t desktop_audio_settings_config_checksum(
+        const wayland_audio_settings_config_v1_t *config) {
+    if (!config) return 0;
+    const uint8_t *bytes = (const uint8_t *)config;
+    uint32_t checksum = 2166136261U;
+    for (size_t i = 0;
+         i < offsetof(wayland_audio_settings_config_v1_t, checksum); ++i)
+        checksum = (checksum ^ bytes[i]) * 16777619U;
+    return checksum;
+}
+
+static int desktop_audio_settings_slot_read(
+        const char *path, wayland_audio_settings_config_v1_t *config) {
+    if (!path || !config) return -1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    int valid = keyboard_settings_read_exact(fd, config, sizeof(*config)) == 0 &&
+        keyboard_settings_file_has_exact_size(fd) == 0 &&
+        config->magic == WL_DEMO_AUDIO_SETTINGS_CONFIG_MAGIC &&
+        config->version == 1U && config->generation != 0 &&
+        config->master_volume_percent <= OS_DESKTOP_AUDIO_VOLUME_MAX &&
+        config->checksum == desktop_audio_settings_config_checksum(config);
+    int close_status = close(fd);
+    return valid && close_status == 0 ? 1 : -1;
+}
+
+static int desktop_audio_settings_config_load(compositor_state_t *state) {
+    if (!state) return -1;
+    wayland_audio_settings_config_v1_t slot_a = {0};
+    wayland_audio_settings_config_v1_t slot_b = {0};
+    int status_a = desktop_audio_settings_slot_read(
+        desktop_settings_read_path(WL_DEMO_AUDIO_SETTINGS_SLOT_A_PATH,
+                                   WL_DEMO_AUDIO_SETTINGS_SLOT_A_FALLBACK_PATH),
+        &slot_a);
+    int status_b = desktop_audio_settings_slot_read(
+        desktop_settings_read_path(WL_DEMO_AUDIO_SETTINGS_SLOT_B_PATH,
+                                   WL_DEMO_AUDIO_SETTINGS_SLOT_B_FALLBACK_PATH),
+        &slot_b);
+    if (status_a <= 0 && status_b <= 0) {
+        state->audio_master_volume_percent = OS_DESKTOP_AUDIO_VOLUME_MAX;
+        state->audio_settings_generation = 0;
+        state->audio_settings_active_slot = 0;
+        return status_a == 0 && status_b == 0 ? 0 : -1;
+    }
+    uint32_t active_slot = status_b > 0 &&
+        (status_a <= 0 || slot_b.generation > slot_a.generation) ? 1U : 0U;
+    const wayland_audio_settings_config_v1_t *selected =
+        active_slot ? &slot_b : &slot_a;
+    state->audio_master_volume_percent = selected->master_volume_percent;
+    state->audio_settings_generation = selected->generation;
+    state->audio_settings_active_slot = active_slot;
+    return 1;
+}
+
+static int desktop_audio_settings_store(compositor_state_t *state,
+                                        uint32_t volume_percent) {
+    if (!state || volume_percent > OS_DESKTOP_AUDIO_VOLUME_MAX ||
+        state->audio_settings_generation == UINT64_MAX)
+        return -1;
+    uint32_t target_slot = state->audio_settings_active_slot ^ 1U;
+    wayland_audio_settings_config_v1_t config = {
+        .magic = WL_DEMO_AUDIO_SETTINGS_CONFIG_MAGIC,
+        .version = 1U,
+        .generation = state->audio_settings_generation + 1U,
+        .master_volume_percent = volume_percent,
+    };
+    config.checksum = desktop_audio_settings_config_checksum(&config);
+    const char *path = desktop_settings_storage_path(
+        target_slot ? WL_DEMO_AUDIO_SETTINGS_SLOT_B_PATH
+                    : WL_DEMO_AUDIO_SETTINGS_SLOT_A_PATH,
+        target_slot ? WL_DEMO_AUDIO_SETTINGS_SLOT_B_FALLBACK_PATH
+                    : WL_DEMO_AUDIO_SETTINGS_SLOT_A_FALLBACK_PATH);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    size_t offset = 0;
+    while (offset < sizeof(config)) {
+        ssize_t count = write(fd, (const uint8_t *)&config + offset,
+                              sizeof(config) - offset);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) {
+            (void)close(fd);
+            return -1;
+        }
+        offset += (size_t)count;
+    }
+    int sync_status = fsync(fd);
+    int close_status = close(fd);
+    if (sync_status != 0 || close_status != 0) return -1;
+    state->audio_master_volume_percent = volume_percent;
+    state->audio_settings_generation = config.generation;
+    state->audio_settings_active_slot = target_slot;
     return 0;
 }
 
@@ -13824,15 +15354,27 @@ static int screenshot_write_all(int fd, const uint8_t *data, size_t length) {
     return 0;
 }
 
-static int desktop_screenshot_capture(const compositor_state_t *state) {
+static void desktop_screenshot_refresh_pointer(compositor_state_t *state) {
+    if (!state) return;
+    os_linux_input_event_t event = {
+        .type = OS_LINUX_INPUT_EVENT_MOUSE_MOTION,
+    };
+    pointer_deliver(state, &event);
+}
+
+static int desktop_screenshot_capture(const compositor_state_t *state,
+                                      uint32_t x, uint32_t y,
+                                      uint32_t width, uint32_t height) {
     if (!state || !state->scene_pixels || !state->screen.width ||
         !state->screen.height || state->screen.width > INT32_MAX ||
-        state->screen.height > INT32_MAX)
+        state->screen.height > INT32_MAX || !width || !height ||
+        x >= state->screen.width || y >= state->screen.height ||
+        width > state->screen.width - x ||
+        height > state->screen.height - y)
         return -1;
 
-    uint64_t width = state->screen.width;
-    uint64_t height = state->screen.height;
-    uint64_t row_bytes = width * 3U;
+    uint64_t screen_width = state->screen.width;
+    uint64_t row_bytes = (uint64_t)width * 3U;
     if (row_bytes > UINT64_MAX - 3U) return -1;
     uint64_t row_stride = (row_bytes + 3U) & ~3ULL;
     if (height && row_stride > (UINT32_MAX - 54U) / height) return -1;
@@ -13858,21 +15400,33 @@ static int desktop_screenshot_capture(const compositor_state_t *state) {
     uint8_t *row = malloc((size_t)row_stride);
     if (!row) return -1;
     const char *path = desktop_screenshot_path();
-    int fd = open(path,
-                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    char temporary_path[128];
+    int fd = -1;
+    for (unsigned int attempt = 0; attempt < 16U; ++attempt) {
+        int length = snprintf(temporary_path, sizeof(temporary_path),
+                              "%s.tmp.%ld.%u", path, (long)getpid(),
+                              attempt);
+        if (length < 0 || (size_t)length >= sizeof(temporary_path)) {
+            free(row);
+            return -1;
+        }
+        fd = open(temporary_path,
+                  O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0600);
+        if (fd >= 0 || errno != EEXIST) break;
+    }
     if (fd < 0) {
         free(row);
         return -1;
     }
 
     int failed = screenshot_write_all(fd, header, sizeof(header)) != 0;
-    for (uint32_t y = (uint32_t)height; !failed && y > 0; --y) {
+    for (uint32_t row_index = height; !failed && row_index > 0; --row_index) {
         memset(row, 0, (size_t)row_stride);
         const uint32_t *source = state->scene_pixels +
-            (size_t)(y - 1U) * (size_t)width;
-        for (uint32_t x = 0; x < (uint32_t)width; ++x) {
-            uint32_t pixel = source[x];
-            size_t offset = (size_t)x * 3U;
+            (size_t)(y + row_index - 1U) * (size_t)screen_width + x;
+        for (uint32_t column = 0; column < width; ++column) {
+            uint32_t pixel = source[column];
+            size_t offset = (size_t)column * 3U;
             row[offset] = (uint8_t)pixel;
             row[offset + 1U] = (uint8_t)(pixel >> 8U);
             row[offset + 2U] = (uint8_t)(pixel >> 16U);
@@ -13884,10 +15438,92 @@ static int desktop_screenshot_capture(const compositor_state_t *state) {
     if (close(fd) != 0) failed = 1;
     free(row);
     if (failed) {
-        (void)unlink(path);
+        (void)unlink(temporary_path);
+        return -1;
+    }
+    if (renameat(AT_FDCWD, temporary_path, AT_FDCWD, path) != 0) {
+        (void)unlink(temporary_path);
         return -1;
     }
     return 0;
+}
+
+static void desktop_screenshot_feedback(compositor_state_t *state,
+                                        int saved) {
+    if (!state) return;
+    if (state->screenshot_select_mode)
+        state->cursor_hidden = state->screenshot_restore_cursor_hidden;
+    state->screenshot_select_mode = 0;
+    state->screenshot_select_dragging = 0;
+    state->screenshot_feedback = saved ? 1U : 2U;
+    if (saved)
+        printf("OS screenshot saved to %s\n", desktop_screenshot_path());
+    else
+        printf("OS screenshot failed: errno=%d\n", errno);
+    fflush(stdout);
+    render_scene(state);
+}
+
+static void desktop_screenshot_capture_region(compositor_state_t *state,
+                                              uint32_t x, uint32_t y,
+                                              uint32_t width,
+                                              uint32_t height) {
+    if (!state) return;
+    if (state->screenshot_select_mode)
+        state->cursor_hidden = state->screenshot_restore_cursor_hidden;
+    state->screenshot_select_mode = 0;
+    state->screenshot_select_dragging = 0;
+    state->screenshot_feedback = 0U;
+    desktop_screenshot_refresh_pointer(state);
+    /* Rebuild the clean scene without the selection outline before saving. */
+    render_scene(state);
+    desktop_screenshot_feedback(state,
+        desktop_screenshot_capture(state, x, y, width, height) == 0);
+}
+
+static void desktop_screenshot_cancel(compositor_state_t *state) {
+    if (!state) return;
+    state->cursor_hidden = state->screenshot_restore_cursor_hidden;
+    state->screenshot_select_mode = 0;
+    state->screenshot_select_dragging = 0;
+    state->screenshot_feedback = 0U;
+    desktop_screenshot_refresh_pointer(state);
+    render_scene(state);
+}
+
+static void desktop_screenshot_begin_selection(compositor_state_t *state) {
+    if (!state || !state->screen.width || !state->screen.height ||
+        state->screen.width > INT32_MAX ||
+        state->screen.height > INT32_MAX || state->pointer_buttons_down ||
+        state->drag_active || state->interactive_move_surface ||
+        state->interactive_resize_surface) {
+        if (state) desktop_screenshot_feedback(state, 0);
+        return;
+    }
+    if (state->active_pointer_constraint)
+        pointer_constraint_deactivate(state,
+            state->active_pointer_constraint, 1, 1);
+    state->screenshot_feedback = 0U;
+    state->screenshot_restore_cursor_hidden = state->cursor_hidden;
+    state->cursor_hidden = 0;
+    state->screenshot_select_mode = 1;
+    state->screenshot_select_dragging = 0;
+    state->screenshot_select_x0 = state->pointer_x;
+    state->screenshot_select_y0 = state->pointer_y;
+    state->screenshot_select_x1 = state->pointer_x;
+    state->screenshot_select_y1 = state->pointer_y;
+    render_scene(state);
+}
+
+static void desktop_screenshot_capture_full(compositor_state_t *state) {
+    if (!state || !state->screen.width || !state->screen.height ||
+        state->screen.width > INT32_MAX ||
+        state->screen.height > INT32_MAX) {
+        if (state) desktop_screenshot_feedback(state, 0);
+        return;
+    }
+    desktop_screenshot_capture_region(state, 0U, 0U,
+        (uint32_t)state->screen.width, (uint32_t)state->screen.height);
 }
 
 static void keyboard_deliver(compositor_state_t *state,
@@ -13895,14 +15531,23 @@ static void keyboard_deliver(compositor_state_t *state,
     if (event->type == OS_LINUX_INPUT_EVENT_KEY) {
         uint32_t code = set1_to_evdev(event->code);
         if (!code) return;
+        if (state->screenshot_select_mode) {
+            if (event->value == 1U && code == 1U)
+                desktop_screenshot_cancel(state);
+            else if (event->value == 1U && code == 28U)
+                desktop_screenshot_capture_full(state);
+            return;
+        }
+        if (state->screenshot_feedback && event->value == 1U) {
+            state->screenshot_feedback = 0U;
+            render_scene(state);
+        }
         if (code == 99U) { /* Print Screen is an OS-owned desktop action. */
             if (event->value == 1U) {
-                if (desktop_screenshot_capture(state) == 0)
-                    printf("OS screenshot saved to %s\n",
-                           desktop_screenshot_path());
+                if (key_is_pressed(state, 29U) || key_is_pressed(state, 97U))
+                    desktop_screenshot_capture_full(state);
                 else
-                    printf("OS screenshot failed: errno=%d\n", errno);
-                fflush(stdout);
+                    desktop_screenshot_begin_selection(state);
             }
             return;
         }
@@ -14006,9 +15651,12 @@ static void keyboard_deliver(compositor_state_t *state,
                 if (!state->wm_suppress_space_release) {
                     state->wm_suppress_space_release = 1;
                     window_menu_clear(state);
-                    state->dock_launcher_open =
-                        !state->dock_launcher_open;
-                    state->dock_launcher_hover_row = -1;
+                    if (state->dock_launcher_open) {
+                        state->dock_launcher_open = 0;
+                        state->dock_launcher_hover_row = -1;
+                    } else {
+                        dock_launcher_open(state);
+                    }
                     render_scene(state);
                 }
             } else {
@@ -14055,19 +15703,19 @@ static void keyboard_deliver(compositor_state_t *state,
                 render_scene(state);
             } else if (code == 103U || code == 108U) {
                 int32_t row = state->dock_launcher_hover_row;
-                if (row < 0) row = code == 108U ? 0 :
-                    (int32_t)OS_BUILTIN_APP_COUNT - 1;
+                int32_t app_count =
+                    (int32_t)desktop_application_count(state);
+                if (row < 0) row = code == 108U ? 0 : app_count - 1;
                 else if (code == 108U)
-                    row = (row + 1) % (int32_t)OS_BUILTIN_APP_COUNT;
+                    row = (row + 1) % app_count;
                 else
-                    row = (row + (int32_t)OS_BUILTIN_APP_COUNT - 1) %
-                        (int32_t)OS_BUILTIN_APP_COUNT;
+                    row = (row + app_count - 1) % app_count;
                 state->dock_launcher_hover_row = row;
                 render_scene(state);
             } else if (code == 28U || code == 96U) {
                 int32_t row = state->dock_launcher_hover_row < 0
                     ? 0 : state->dock_launcher_hover_row;
-                if (row < (int32_t)OS_BUILTIN_APP_COUNT &&
+                if (row < (int32_t)desktop_application_count(state) &&
                     dock_launcher_launch(state, (uint32_t)row) == 0) {
                     printf("Wayland Dock keyboard activation handled\n");
                     fflush(stdout);
@@ -14804,7 +16452,7 @@ static int touch_shell_down(compositor_state_t *state,
     if (state->dock_launcher_open) {
         int32_t row = dock_launcher_row_at(state, x, y);
         int valid_row = row >= 0 &&
-            row < (int32_t)OS_BUILTIN_APP_COUNT;
+            row < (int32_t)desktop_application_count(state);
         touch_shell_point_begin(point, id,
             valid_row ? TOUCH_SHELL_ACTION_LAUNCHER_ROW
                       : TOUCH_SHELL_ACTION_NONE,
@@ -14820,8 +16468,7 @@ static int touch_shell_down(compositor_state_t *state,
                                 NULL);
         window_menu_clear(state);
         keyboard_shortcuts_force_release(state);
-        state->dock_launcher_open = 1;
-        state->dock_launcher_hover_row = -1;
+        dock_launcher_open(state);
         render_scene(state);
         return 1;
     }
@@ -14920,7 +16567,8 @@ static void touch_shell_motion(compositor_state_t *state,
     if (point->shell_action == TOUCH_SHELL_ACTION_LAUNCHER_ROW) {
         int32_t row = state->dock_launcher_open
             ? dock_launcher_row_at(state, x, y) : -1;
-        if (row < 0 || row >= (int32_t)OS_BUILTIN_APP_COUNT) row = -1;
+        if (row < 0 || row >= (int32_t)desktop_application_count(state))
+            row = -1;
         if (row != state->dock_launcher_hover_row) {
             state->dock_launcher_hover_row = row;
             render_scene(state);
@@ -14947,7 +16595,7 @@ static void touch_shell_up(compositor_state_t *state,
         state->dock_launcher_open = 0;
         state->dock_launcher_hover_row = -1;
         if (activate_row >= 0 &&
-            activate_row < (int32_t)OS_BUILTIN_APP_COUNT)
+            activate_row < (int32_t)desktop_application_count(state))
             (void)dock_launcher_launch(state, (uint32_t)activate_row);
         render_scene(state);
     } else if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MENU_ROW) {
@@ -15090,6 +16738,83 @@ static void data_drag_drop(compositor_state_t *state) {
 static void pointer_deliver(compositor_state_t *state,
                             const os_linux_input_event_t *event) {
     uint32_t now = input_time_milliseconds();
+    if (state->screenshot_select_mode) {
+        if (event->type == OS_LINUX_INPUT_EVENT_MOUSE_MOTION) {
+            int32_t dx = pointer_scale_delta(
+                state, event->x, &state->pointer_speed_remainder_x);
+            int32_t dy = pointer_scale_delta(
+                state, event->y, &state->pointer_speed_remainder_y);
+            int64_t x = (int64_t)state->pointer_x + dx;
+            int64_t y = (int64_t)state->pointer_y + dy;
+            if (x < 0) x = 0;
+            if (y < 0) y = 0;
+            if (x >= (int64_t)state->screen.width)
+                x = state->screen.width - 1U;
+            if (y >= (int64_t)state->screen.height)
+                y = state->screen.height - 1U;
+            state->pointer_x = (int32_t)x;
+            state->pointer_y = (int32_t)y;
+            if (state->screenshot_select_dragging) {
+                state->screenshot_select_x1 = state->pointer_x;
+                state->screenshot_select_y1 = state->pointer_y;
+            }
+            render_scene(state);
+            return;
+        }
+        if (event->type == OS_LINUX_INPUT_EVENT_MOUSE_BUTTON) {
+            if (event->code == OS_LINUX_MOUSE_BUTTON_RIGHT && !event->value) {
+                desktop_screenshot_cancel(state);
+                return;
+            }
+            if (event->code != OS_LINUX_MOUSE_BUTTON_LEFT) return;
+            if (event->value) {
+                if (!state->screenshot_select_dragging) {
+                    state->screenshot_select_dragging = 1;
+                    state->screenshot_select_x0 = state->pointer_x;
+                    state->screenshot_select_y0 = state->pointer_y;
+                    state->screenshot_select_x1 = state->pointer_x;
+                    state->screenshot_select_y1 = state->pointer_y;
+                    render_scene(state);
+                }
+                return;
+            }
+            if (!state->screenshot_select_dragging) return;
+            state->screenshot_select_x1 = state->pointer_x;
+            state->screenshot_select_y1 = state->pointer_y;
+            int32_t left = state->screenshot_select_x0 <
+                                   state->screenshot_select_x1
+                ? state->screenshot_select_x0 : state->screenshot_select_x1;
+            int32_t top = state->screenshot_select_y0 <
+                                  state->screenshot_select_y1
+                ? state->screenshot_select_y0 : state->screenshot_select_y1;
+            int32_t right = state->screenshot_select_x0 >
+                                    state->screenshot_select_x1
+                ? state->screenshot_select_x0 : state->screenshot_select_x1;
+            int32_t bottom = state->screenshot_select_y0 >
+                                     state->screenshot_select_y1
+                ? state->screenshot_select_y0 : state->screenshot_select_y1;
+            uint32_t width = (uint32_t)(right - left) + 1U;
+            uint32_t height = (uint32_t)(bottom - top) + 1U;
+            if (width < 2U || height < 2U) {
+                state->cursor_hidden =
+                    state->screenshot_restore_cursor_hidden;
+                state->screenshot_select_mode = 0;
+                state->screenshot_select_dragging = 0;
+                desktop_screenshot_refresh_pointer(state);
+                state->screenshot_feedback = 3U;
+                render_scene(state);
+                return;
+            }
+            desktop_screenshot_capture_region(state, (uint32_t)left,
+                (uint32_t)top, width, height);
+            return;
+        }
+        return;
+    }
+    if (state->screenshot_feedback) {
+        state->screenshot_feedback = 0U;
+        render_scene(state);
+    }
     if (event->type == OS_LINUX_INPUT_EVENT_MOUSE_MOTION) {
         int32_t dx = pointer_scale_delta(
             state, event->x, &state->pointer_speed_remainder_x);
@@ -15432,7 +17157,8 @@ static void pointer_deliver(compositor_state_t *state,
                 if (button_bit) state->pointer_buttons_down |= button_bit;
                 int32_t row = dock_launcher_row_at(
                     state, state->pointer_x, state->pointer_y);
-                if (row >= 0 && row < (int32_t)OS_BUILTIN_APP_COUNT)
+                if (row >= 0 &&
+                    row < (int32_t)desktop_application_count(state))
                     (void)dock_launcher_launch(state, (uint32_t)row);
                 state->dock_launcher_open = 0;
                 state->dock_launcher_hover_row = -1;
@@ -15447,7 +17173,7 @@ static void pointer_deliver(compositor_state_t *state,
             if (button_bit) state->pointer_buttons_down |= button_bit;
             window_menu_clear(state);
             keyboard_shortcuts_force_release(state);
-            state->dock_launcher_open = 1;
+            dock_launcher_open(state);
             state->dock_launcher_hover_row = dock_launcher_row_at(
                 state, state->pointer_x, state->pointer_y);
             state->dock_pointer_grab = 1;
@@ -15817,6 +17543,13 @@ static void pointer_deliver(compositor_state_t *state,
 static int input_timer_callback(void *data) {
     compositor_state_t *state = data;
     os_linux_input_event_t events[32];
+    int notification_banner_expired = 0;
+    if (state->notification_banner_ticks_remaining &&
+        --state->notification_banner_ticks_remaining == 0) {
+        memset(&state->notification_banner, 0,
+               sizeof(state->notification_banner));
+        notification_banner_expired = 1;
+    }
     long count = syscall(OS_LINUX_SYS_INPUT_READ, events, 32);
     if (count > 0 && count <= 32)
         for (long i = 0; i < count; ++i) {
@@ -15845,6 +17578,9 @@ static int input_timer_callback(void *data) {
                          __ATOMIC_RELEASE);
     }
     desktop_session_poll(state);
+    if (notification_banner_expired &&
+        !state->notification_banner_ticks_remaining)
+        render_scene(state);
     (void)wl_event_source_timer_update(state->input_timer, 10);
     return 0;
 }
@@ -15865,13 +17601,16 @@ static void desktop_generation_advance(compositor_state_t *state) {
     if (++state->desktop_generation == 0) state->desktop_generation = 1;
 }
 
-static int desktop_snapshot_prepare(compositor_state_t *state,
-                                   uint64_t *handle_out,
-                                   uint8_t **bytes_out) {
+static int desktop_snapshot_prepare_pages(compositor_state_t *state,
+                                          uint64_t pages,
+                                          uint64_t *handle_out,
+                                          uint8_t **bytes_out) {
     if (!state || state->memobj_broker_handle < 0 || !handle_out ||
-        !bytes_out) return -1;
+        !bytes_out || !pages ||
+        pages > OS_DESKTOP_APP_CATALOG_MAX_BYTES / 4096U)
+        return -1;
     long handle = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
-                          (uint64_t)state->memobj_broker_handle, 1);
+                          (uint64_t)state->memobj_broker_handle, pages);
     if (handle < 0) return -1;
     if (syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)handle,
                 OS_LINUX_MEMOBJ_MAP_BASE,
@@ -15883,8 +17622,14 @@ static int desktop_snapshot_prepare(compositor_state_t *state,
     }
     *handle_out = (uint64_t)handle;
     *bytes_out = (uint8_t *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE;
-    memset(*bytes_out, 0, 4096);
+    memset(*bytes_out, 0, (size_t)pages * 4096U);
     return 0;
+}
+
+static int desktop_snapshot_prepare(compositor_state_t *state,
+                                   uint64_t *handle_out,
+                                   uint8_t **bytes_out) {
+    return desktop_snapshot_prepare_pages(state, 1U, handle_out, bytes_out);
 }
 
 static int desktop_snapshot_finish(uint64_t handle) {
@@ -16041,8 +17786,9 @@ static int desktop_app_snapshot_append_string(
         maximum_length == SIZE_MAX)
         return -1;
     size_t length = strnlen(value, maximum_length + 1U);
-    if (!length || length > maximum_length || *used > 4096U ||
-        length > 4096U - *used)
+    if (!length || length > maximum_length ||
+        *used > OS_DESKTOP_APP_CATALOG_MAX_BYTES ||
+        length > OS_DESKTOP_APP_CATALOG_MAX_BYTES - *used)
         return -1;
     *offset_out = *used;
     *length_out = (uint32_t)length;
@@ -16051,8 +17797,9 @@ static int desktop_app_snapshot_append_string(
     return 0;
 }
 
-static int desktop_app_snapshot(uint8_t *bytes) {
-    if (!bytes || OS_BUILTIN_APP_COUNT == 0 || OS_BUILTIN_APP_COUNT > 64U)
+static int desktop_app_snapshot(compositor_state_t *state, uint8_t *bytes) {
+    uint32_t app_count = desktop_application_count(state);
+    if (!state || !bytes || OS_BUILTIN_APP_COUNT == 0 || app_count > 64U)
         return -1;
 
     uint64_t action_count_wide = 0;
@@ -16074,7 +17821,7 @@ static int desktop_app_snapshot(uint8_t *bytes) {
 
     uint32_t records_offset = sizeof(os_desktop_snapshot_header_v2_t);
     uint64_t actions_offset_wide = (uint64_t)records_offset +
-        (uint64_t)OS_BUILTIN_APP_COUNT *
+        (uint64_t)app_count *
             sizeof(os_desktop_app_record_v2_t);
     uint64_t data_types_offset_wide = actions_offset_wide +
         action_count_wide * sizeof(os_desktop_action_record_v1_t);
@@ -16085,7 +17832,7 @@ static int desktop_app_snapshot(uint8_t *bytes) {
             sizeof(os_desktop_permission_request_record_v1_t);
     if (action_count_wide > UINT32_MAX || data_type_count_wide > UINT32_MAX ||
         permission_count_wide > UINT32_MAX ||
-        strings_offset_wide > 4096U)
+        strings_offset_wide > OS_DESKTOP_APP_CATALOG_MAX_BYTES)
         return -1;
 
     uint32_t actions_offset = (uint32_t)actions_offset_wide;
@@ -16095,7 +17842,7 @@ static int desktop_app_snapshot(uint8_t *bytes) {
     uint32_t used = strings_offset;
     uint32_t action_cursor = 0;
     uint32_t data_type_cursor = 0;
-    memset(bytes, 0, 4096U);
+    memset(bytes, 0, OS_DESKTOP_APP_CATALOG_MAX_BYTES);
 
     os_desktop_snapshot_header_v2_t *header =
         (os_desktop_snapshot_header_v2_t *)(void *)bytes;
@@ -16114,8 +17861,8 @@ static int desktop_app_snapshot(uint8_t *bytes) {
     header->kind = OS_DESKTOP_SNAPSHOT_APPLICATIONS;
     header->header_size = sizeof(*header);
     header->record_size = sizeof(*records);
-    header->generation = OS_APP_CATALOG_GENERATION_V1;
-    header->record_count = OS_BUILTIN_APP_COUNT;
+    header->generation = state->app_catalog_generation;
+    header->record_count = app_count;
     header->records_offset = records_offset;
     header->actions_count = (uint32_t)action_count_wide;
     header->actions_offset = actions_offset;
@@ -16204,9 +17951,34 @@ static int desktop_app_snapshot(uint8_t *bytes) {
                 return -1;
         }
     }
+    for (uint32_t i = 0; i < state->installed_app_count; ++i) {
+        const desktop_installed_app_t *app = &state->installed_apps[i];
+        os_desktop_app_record_v2_t *record =
+            &records[OS_BUILTIN_APP_COUNT + i];
+        size_t application_id_length =
+            strnlen(app->application_id, sizeof(app->application_id));
+        size_t display_name_length =
+            strnlen(app->display_name, sizeof(app->display_name));
+        if (!app->entry_id || application_id_length == 0 ||
+            application_id_length >= sizeof(app->application_id) ||
+            display_name_length == 0 ||
+            display_name_length >= sizeof(app->display_name) ||
+            desktop_app_snapshot_append_string(
+                bytes, &used, app->application_id, 128U,
+                &record->app_id_offset, &record->app_id_length) != 0 ||
+            desktop_app_snapshot_append_string(
+                bytes, &used, app->display_name, 128U,
+                &record->display_name_offset,
+                &record->display_name_length) != 0)
+            return -1;
+        record->entry_id = app->entry_id;
+        record->first_action = action_cursor;
+        record->first_data_type = data_type_cursor;
+        record->first_permission = permission_cursor;
+    }
     header->strings_size = used - strings_offset;
     header->total_size = used;
-    return (int)OS_BUILTIN_APP_COUNT;
+    return (int)app_count;
 }
 
 static int parse_handle_argument(const char *argument, const char *prefix,
@@ -16223,6 +17995,64 @@ static int parse_handle_argument(const char *argument, const char *prefix,
     }
     *handle_out = (int)value;
     return 1;
+}
+
+static int parse_gpu_output_provider_list(
+    const char *argument,
+    gpu_output_provider_t providers[WL_DEMO_MAX_GPU_OUTPUT_PROVIDERS],
+    uint32_t *provider_count_out) {
+    static const char prefix[] = "--gpu-output-providers=";
+    if (!argument || !providers || !provider_count_out ||
+        strncmp(argument, prefix, sizeof(prefix) - 1U) != 0)
+        return 0;
+    *provider_count_out = 0;
+    const char *cursor = argument + sizeof(prefix) - 1U;
+    if (!*cursor) return 0;
+    while (*cursor) {
+        if (*provider_count_out >= WL_DEMO_MAX_GPU_OUTPUT_PROVIDERS)
+            return 0;
+        unsigned endpoint = 0;
+        const char *field = cursor;
+        while (*cursor >= '0' && *cursor <= '9') {
+            unsigned digit = (unsigned)(*cursor - '0');
+            if (digit >= OS_LINUX_CAP_HANDLE_LIMIT ||
+                endpoint > (OS_LINUX_CAP_HANDLE_LIMIT - 1U - digit) / 10U)
+                return 0;
+            endpoint = endpoint * 10U + digit;
+            ++cursor;
+        }
+        if (cursor == field || *cursor++ != ':') return 0;
+        unsigned broker = 0;
+        field = cursor;
+        while (*cursor >= '0' && *cursor <= '9') {
+            unsigned digit = (unsigned)(*cursor - '0');
+            if (digit >= OS_LINUX_CAP_HANDLE_LIMIT ||
+                broker > (OS_LINUX_CAP_HANDLE_LIMIT - 1U - digit) / 10U)
+                return 0;
+            broker = broker * 10U + digit;
+            ++cursor;
+        }
+        if (cursor == field || endpoint == broker) return 0;
+        if (*cursor && *cursor != ',') return 0;
+        gpu_output_provider_t candidate = {
+            .endpoint_handle = (int)endpoint,
+            .broker_handle = (int)broker,
+        };
+        for (uint32_t i = 0; i < *provider_count_out; ++i) {
+            const gpu_output_provider_t *previous = &providers[i];
+            if (candidate.endpoint_handle == previous->endpoint_handle ||
+                candidate.endpoint_handle == previous->broker_handle ||
+                candidate.broker_handle == previous->endpoint_handle ||
+                candidate.broker_handle == previous->broker_handle)
+                return 0;
+        }
+        providers[(*provider_count_out)++] = candidate;
+        if (*cursor == ',') {
+            ++cursor;
+            if (!*cursor) return 0;
+        }
+    }
+    return *provider_count_out != 0;
 }
 
 static surface_state_t *desktop_window_find(compositor_state_t *state,
@@ -16338,16 +18168,248 @@ static void desktop_session_poll(compositor_state_t *state) {
         uint64_t temporary_cap = UINT64_MAX;
         int have_snapshot = 0;
         int request_cap_transferred = 0;
+        uint64_t requester_entry_id =
+            request.label == OS_DESKTOP_SESSION_REQUEST_LABEL
+                ? desktop_requester_entry_id(state,
+                                              request.sender_group_id)
+                : 0;
+        int notification_endpoint_only = 0;
+        for (uint32_t i = 0; requester_entry_id &&
+             i < OS_BUILTIN_APP_COUNT; ++i) {
+            const os_builtin_app_entry_v1_t *entry = &g_builtin_apps[i];
+            if (entry->entry_id == requester_entry_id &&
+                !(entry->capability_flags &
+                  OS_APP_CAPABILITY_DESKTOP_CONTROL) &&
+                (desktop_app_declared_permissions(entry) &
+                 OS_APP_CAPABILITY_NOTIFICATION_SEND)) {
+                notification_endpoint_only = 1;
+                break;
+            }
+        }
         if (request.label == OS_DESKTOP_SESSION_REQUEST_LABEL &&
             (request.cap_flags == 0 ||
-             (request.data[0] == OS_DESKTOP_OP_OPEN_DATA_HANDLER &&
+             ((request.data[0] == OS_DESKTOP_OP_OPEN_DATA_HANDLER ||
+               request.data[0] == OS_DESKTOP_OP_IMPORT_WALLPAPER_BMP ||
+               request.data[0] == OS_DESKTOP_OP_POST_NOTIFICATION) &&
               request.cap_flags == OS_LINUX_IPC_CAP_PRESENT &&
               request.cap_handle >= 0))) {
             uint64_t operation = request.data[0];
-            if (desktop_requester_is_app(
+            if (!requester_entry_id &&
+                !desktop_bootstrap_operation(operation)) {
+                reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+            } else if (notification_endpoint_only &&
+                operation != OS_DESKTOP_OP_POST_NOTIFICATION) {
+                reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+            } else if (desktop_requester_is_app(
                     state, request.sender_group_id, OS_APP_ENTRY_CLOCK) &&
                 operation != OS_DESKTOP_OP_GET_TIME_FORMAT) {
                 reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+            } else if (operation == OS_DESKTOP_OP_POST_NOTIFICATION) {
+                uint32_t app_index = OS_BUILTIN_APP_COUNT;
+                for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i)
+                    if (g_builtin_apps[i].entry_id == requester_entry_id) {
+                        app_index = i;
+                        break;
+                    }
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.reserved != 0 ||
+                    request.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+                    request.cap_handle < 0 ||
+                    request.cap_rights !=
+                        (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (app_index >= OS_BUILTIN_APP_COUNT ||
+                    !(desktop_app_declared_permissions(
+                          &g_builtin_apps[app_index]) &
+                      OS_APP_CAPABILITY_NOTIFICATION_SEND) ||
+                    !(state->app_network_permissions[app_index] &
+                      OS_APP_CAPABILITY_NOTIFICATION_SEND)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (syscall(OS_LINUX_SYS_MEMOBJ_GET_PAGES,
+                                   (uint64_t)request.cap_handle, 0) != 1) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (syscall(OS_LINUX_SYS_MEMOBJ_MAP,
+                                   (uint64_t)request.cap_handle,
+                                   OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    os_desktop_notification_request_v1_t payload;
+                    memcpy(&payload,
+                           (const void *)(uintptr_t)
+                               OS_LINUX_MEMOBJ_MAP_BASE,
+                           sizeof(payload));
+                    int unmapped = syscall(
+                        OS_LINUX_SYS_MEMOBJ_UNMAP,
+                        (uint64_t)request.cap_handle,
+                        OS_LINUX_MEMOBJ_MAP_BASE, 0) == 0;
+                    if (!unmapped) {
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else if (payload.magic !=
+                                   OS_DESKTOP_NOTIFICATION_MAGIC ||
+                        payload.version != 1U ||
+                        payload.size != sizeof(payload) ||
+                        payload.reserved != 0 ||
+                        !desktop_notification_text_valid(
+                            payload.title, sizeof(payload.title),
+                            payload.title_length) ||
+                        !desktop_notification_text_valid(
+                            payload.body, sizeof(payload.body),
+                            payload.body_length)) {
+                        reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                    } else {
+                        uint64_t ticks = (uint64_t)syscall(
+                            OS_LINUX_SYS_CLOCK_TICKS, 0);
+                        uint64_t last =
+                            state->notification_last_post_ticks[app_index];
+                        if (last && ticks >= last && ticks - last < 100U) {
+                            reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                        } else {
+                            if (!state->notification_generation)
+                                state->notification_generation = 1U;
+                            if (!state->next_notification_id)
+                                state->next_notification_id = 1U;
+                            if (state->notification_count >=
+                                OS_DESKTOP_NOTIFICATION_HISTORY_MAX) {
+                                memmove(&state->notifications[0],
+                                    &state->notifications[1],
+                                    (OS_DESKTOP_NOTIFICATION_HISTORY_MAX - 1U) *
+                                        sizeof(state->notifications[0]));
+                                --state->notification_count;
+                            }
+                            os_desktop_notification_record_v1_t *record =
+                                &state->notifications[
+                                    state->notification_count++];
+                            memset(record, 0, sizeof(*record));
+                            record->id = state->next_notification_id++;
+                            if (!record->id) record->id =
+                                state->next_notification_id++;
+                            record->app_entry_id = requester_entry_id;
+                            record->created_ticks = ticks;
+                            record->title_length = payload.title_length;
+                            record->body_length = payload.body_length;
+                            memcpy(record->title, payload.title,
+                                   sizeof(record->title));
+                            memcpy(record->body, payload.body,
+                                   sizeof(record->body));
+                            state->notification_last_post_ticks[app_index] =
+                                ticks;
+                            state->notification_banner = *record;
+                            state->notification_banner_ticks_remaining =
+                                500U;
+                            if (state->notification_unread_count <
+                                OS_DESKTOP_NOTIFICATION_HISTORY_MAX)
+                                ++state->notification_unread_count;
+                            desktop_notification_generation_advance(state);
+                            reply.data[0] = OS_DESKTOP_STATUS_OK;
+                            reply.data[1] = record->id;
+                            render_scene(state);
+                        }
+                    }
+                }
+            } else if (operation ==
+                       OS_DESKTOP_OP_GET_NOTIFICATION_SNAPSHOT) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_app(
+                               state, request.sender_group_id,
+                               OS_APP_ENTRY_NOTIFICATION_CENTER)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    uint8_t *bytes = NULL;
+                    if (!state->notification_generation)
+                        state->notification_generation = 1U;
+                    if (desktop_snapshot_prepare(state, &temporary_cap,
+                                                 &bytes) != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        os_desktop_notification_snapshot_v1_t header = {0};
+                        header.magic = OS_DESKTOP_NOTIFICATION_MAGIC;
+                        header.version = 1U;
+                        header.header_size = sizeof(header);
+                        header.record_count = state->notification_count;
+                        header.generation =
+                            state->notification_generation;
+                        header.total_size = (uint32_t)sizeof(header) +
+                            state->notification_count *
+                                (uint32_t)sizeof(state->notifications[0]);
+                        memcpy(bytes, &header, sizeof(header));
+                        memcpy(bytes + sizeof(header), state->notifications,
+                            state->notification_count *
+                                sizeof(state->notifications[0]));
+                        if (desktop_snapshot_finish(temporary_cap) == 0) {
+                            state->notification_unread_count = 0;
+                            state->notification_banner_ticks_remaining = 0;
+                            memset(&state->notification_banner, 0,
+                                   sizeof(state->notification_banner));
+                            reply.data[0] = OS_DESKTOP_STATUS_OK;
+                            reply.data[1] = header.generation;
+                            reply.data[2] = header.record_count;
+                            have_snapshot = 1;
+                            render_scene(state);
+                        } else {
+                            reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                        }
+                    }
+                }
+            } else if (operation == OS_DESKTOP_OP_DISMISS_NOTIFICATION) {
+                if (!request.data[1] || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_app(
+                               state, request.sender_group_id,
+                               OS_APP_ENTRY_NOTIFICATION_CENTER)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    uint32_t i = 0;
+                    while (i < state->notification_count &&
+                           state->notifications[i].id != request.data[1])
+                        ++i;
+                    if (i == state->notification_count) {
+                        reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
+                    } else {
+                        if (i + 1U < state->notification_count)
+                            memmove(&state->notifications[i],
+                                    &state->notifications[i + 1U],
+                                    (state->notification_count - i - 1U) *
+                                        sizeof(state->notifications[0]));
+                        memset(&state->notifications[
+                                   --state->notification_count], 0,
+                               sizeof(state->notifications[0]));
+                        if (state->notification_banner.id == request.data[1]) {
+                            state->notification_banner_ticks_remaining = 0;
+                            memset(&state->notification_banner, 0,
+                                   sizeof(state->notification_banner));
+                            render_scene(state);
+                        }
+                        desktop_notification_generation_advance(state);
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    }
+                }
+            } else if (operation ==
+                       OS_DESKTOP_OP_CLEAR_NOTIFICATION_HISTORY) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_app(
+                               state, request.sender_group_id,
+                               OS_APP_ENTRY_NOTIFICATION_CENTER)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    memset(state->notifications, 0,
+                           sizeof(state->notifications));
+                    state->notification_count = 0;
+                    state->notification_unread_count = 0;
+                    state->notification_banner_ticks_remaining = 0;
+                    memset(&state->notification_banner, 0,
+                           sizeof(state->notification_banner));
+                    desktop_notification_generation_advance(state);
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    render_scene(state);
+                }
             } else if (operation == OS_DESKTOP_OP_GET_APP_PERMISSION ||
                 operation == OS_DESKTOP_OP_SET_APP_PERMISSION) {
                 uint32_t app_index = operation ==
@@ -16387,7 +18449,7 @@ static void desktop_session_poll(compositor_state_t *state) {
                         uint32_t previous =
                             state->app_network_permissions[app_index];
                         uint32_t revoked = previous & ~requested_mask;
-                        if (revoked &&
+                        if (requested_mask != previous &&
                             desktop_terminate_app_instances(
                                 state, app->entry_id) != 0) {
                             reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
@@ -16442,6 +18504,111 @@ static void desktop_session_poll(compositor_state_t *state) {
                         reply.data[2] = available_bytes;
                     }
                 }
+            } else if (operation ==
+                       OS_DESKTOP_OP_GET_DISPLAY_MODE_INFO) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (!state->gpu_output_ready ||
+                           state->gpu_output_abi_version !=
+                               OS_GPU_OUTPUT_ABI_V2_VERSION ||
+                           !(state->gpu_output_provider_flags &
+                             OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    uint64_t output_ref = os_gpu_output_v2_pack_output_ref(
+                        state->gpu_output_id,
+                        state->gpu_output_generation);
+                    compositor_gpu_mode_t current_mode;
+                    int mode_status = compositor_gpu_output_v2_mode_at(
+                        state, output_ref, state->gpu_output_mode_index,
+                        &current_mode);
+                    if (mode_status == OS_DESKTOP_STATUS_STALE_SNAPSHOT &&
+                        compositor_gpu_output_v2_select(state) == 0) {
+                        output_ref = os_gpu_output_v2_pack_output_ref(
+                            state->gpu_output_id,
+                            state->gpu_output_generation);
+                        mode_status = compositor_gpu_output_v2_mode_at(
+                            state, output_ref, state->gpu_output_mode_index,
+                            &current_mode);
+                    }
+                    if (mode_status != OS_DESKTOP_STATUS_OK ||
+                        !(current_mode.flags &
+                          OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT) ||
+                        current_mode.width != state->screen.width ||
+                        current_mode.height != state->screen.height ||
+                        !(state->gpu_output_provider_flags &
+                          OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET) ||
+                        !state->gpu_output_mode_count ||
+                        state->gpu_output_mode_count >
+                            OS_DESKTOP_DISPLAY_MODE_MAX ||
+                        state->gpu_output_mode_index >=
+                            state->gpu_output_mode_count) {
+                        reply.data[0] = mode_status ==
+                                OS_DESKTOP_STATUS_UNAVAILABLE ||
+                                !(state->gpu_output_provider_flags &
+                                  OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET)
+                            ? OS_DESKTOP_STATUS_UNAVAILABLE
+                            : OS_DESKTOP_STATUS_STALE_SNAPSHOT;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = output_ref;
+                        reply.data[2] =
+                            ((uint64_t)state->gpu_output_mode_count << 32) |
+                            state->gpu_output_mode_index;
+                    }
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_DISPLAY_MODE ||
+                       operation == OS_DESKTOP_OP_SET_DISPLAY_MODE) {
+                uint64_t output_ref = request.data[1];
+                uint32_t mode_index = (uint32_t)request.data[2];
+                if (!output_ref || (request.data[2] >> 32) ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (!state->gpu_output_ready ||
+                           state->gpu_output_abi_version !=
+                               OS_GPU_OUTPUT_ABI_V2_VERSION ||
+                           !(state->gpu_output_provider_flags &
+                             OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else if (output_ref != os_gpu_output_v2_pack_output_ref(
+                               state->gpu_output_id,
+                               state->gpu_output_generation)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_STALE_SNAPSHOT;
+                } else if (mode_index >= state->gpu_output_mode_count) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
+                } else if (operation == OS_DESKTOP_OP_GET_DISPLAY_MODE) {
+                    compositor_gpu_mode_t mode;
+                    reply.data[0] = compositor_gpu_output_v2_mode_at(
+                        state, output_ref, mode_index, &mode);
+                    if (reply.data[0] == OS_DESKTOP_STATUS_OK) {
+                        reply.data[1] = os_gpu_output_pack_dimensions(
+                            mode.width, mode.height);
+                        reply.data[2] =
+                            ((uint64_t)mode.refresh_millihz << 32) |
+                            mode.flags;
+                    }
+                } else {
+                    int mode_status = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    uint64_t new_output_ref = 0;
+                    uint32_t active_mode_index = 0;
+                    (void)compositor_display_mode_apply(
+                        state, output_ref, mode_index, &mode_status,
+                        &new_output_ref, &active_mode_index);
+                    reply.data[0] = (uint64_t)mode_status;
+                    if (mode_status == OS_DESKTOP_STATUS_OK) {
+                        reply.data[1] = new_output_ref;
+                        reply.data[2] = active_mode_index;
+                    }
+                }
             } else if (operation == OS_DESKTOP_OP_GET_DISPLAY_STATE) {
                 if (request.data[1] != 0 || request.data[2] != 0 ||
                     request.cap_handle >= 0 || request.cap_rights != 0 ||
@@ -16470,7 +18637,9 @@ static void desktop_session_poll(compositor_state_t *state) {
                 } else {
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = state->wallpaper_id;
-                    reply.data[2] = OS_DESKTOP_WALLPAPER_COUNT;
+                    reply.data[2] =
+                        ((uint64_t)(state->wallpaper_custom ? 1U : 0U) << 32U) |
+                        OS_DESKTOP_WALLPAPER_COUNT;
                 }
             } else if (operation == OS_DESKTOP_OP_SET_WALLPAPER) {
                 if (request.data[1] >= OS_DESKTOP_WALLPAPER_COUNT ||
@@ -16480,14 +18649,38 @@ static void desktop_session_poll(compositor_state_t *state) {
                 } else if (!desktop_requester_is_settings(
                                state, request.sender_group_id)) {
                     reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
-                } else if ((uint32_t)request.data[1] != state->wallpaper_id &&
+                } else if (((uint32_t)request.data[1] != state->wallpaper_id ||
+                            state->wallpaper_custom) &&
                            desktop_wallpaper_store(
-                               state, (uint32_t)request.data[1]) != 0) {
+                               state, (uint32_t)request.data[1], 0) != 0) {
                     reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
                 } else {
                     render_scene(state);
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = state->wallpaper_id;
+                }
+            } else if (operation ==
+                       OS_DESKTOP_OP_IMPORT_WALLPAPER_BMP) {
+                if (!request.data[1] || request.data[2] != 0 ||
+                    request.data[1] > WL_DEMO_WALLPAPER_IMAGE_MAX_BYTES ||
+                    request.reserved != 0 ||
+                    request.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+                    request.cap_handle < 0 ||
+                    request.cap_rights !=
+                        (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_app(
+                               state, request.sender_group_id,
+                               OS_APP_ENTRY_FILE_MANAGER)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    reply.data[0] = desktop_wallpaper_import_memory_object(
+                        state, request.cap_handle,
+                        (uint32_t)request.data[1]);
+                    if (reply.data[0] == OS_DESKTOP_STATUS_OK) {
+                        reply.data[1] = state->wallpaper_id;
+                        reply.data[2] = 1U;
+                    }
                 }
             } else if (operation ==
                        OS_DESKTOP_OP_GET_DOCK_VISIBILITY) {
@@ -16587,6 +18780,54 @@ static void desktop_session_poll(compositor_state_t *state) {
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = state->time_format;
                 }
+            } else if (operation == OS_DESKTOP_OP_GET_AUDIO_STATE) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->audio_master_volume_percent;
+                    uint32_t max_frames = 0;
+                    uint64_t format = 0;
+                    if (compositor_audio_output_get_info(
+                            state, &max_frames, &format) ==
+                        OS_DESKTOP_STATUS_OK)
+                        reply.data[2] = format;
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_AUDIO_VOLUME) {
+                if (request.data[1] > OS_DESKTOP_AUDIO_VOLUME_MAX ||
+                    request.data[2] != 0 || request.cap_handle >= 0 ||
+                    request.cap_rights != 0 || request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (!state->desktop_settings_persistence_enabled) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else if ((uint32_t)request.data[1] !=
+                               state->audio_master_volume_percent &&
+                           desktop_audio_settings_store(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->audio_master_volume_percent;
+                }
+            } else if (operation == OS_DESKTOP_OP_TEST_AUDIO_OUTPUT) {
+                if (request.data[1] != 0 || request.data[2] != 0 ||
+                    request.cap_handle >= 0 || request.cap_rights != 0 ||
+                    request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    reply.data[0] = compositor_audio_output_test_tone(state);
+                }
             } else if (operation == OS_DESKTOP_OP_GET_WORKSPACE_STATE &&
                 request.data[1] == 0 && request.data[2] == 0) {
                 reply.data[0] = OS_DESKTOP_STATUS_OK;
@@ -16658,10 +18899,9 @@ static void desktop_session_poll(compositor_state_t *state) {
                         (status.data[0] == OS_APP_MANAGER_STATUS_RUNNING ||
                          status.data[0] == OS_APP_MANAGER_STATUS_OK ||
                          status.data[0] == OS_APP_MANAGER_STATUS_EXITED) &&
-                        state->last_launched_app_index <
-                            OS_BUILTIN_APP_COUNT &&
-                        status.data[2] == g_builtin_apps[
-                            state->last_launched_app_index].entry_id) {
+                        state->last_launched_app_entry_id != 0 &&
+                        status.data[2] ==
+                            state->last_launched_app_entry_id) {
                         reply.data[0] = OS_DESKTOP_STATUS_OK;
                         reply.data[1] = OS_DESKTOP_LAST_APP_STATUS_PACK(
                             state->last_launched_app_index, status.data[0]);
@@ -16792,6 +19032,8 @@ static void desktop_session_poll(compositor_state_t *state) {
                                 state, launch.data[1]);
                             state->last_launched_app_instance_id =
                                 launch.data[1];
+                            state->last_launched_app_entry_id =
+                                handler->entry_id;
                             state->last_launched_app_index = handler_index;
                             reply.data[0] = OS_DESKTOP_STATUS_OK;
                             reply.data[1] = launch.data[1];
@@ -16866,6 +19108,8 @@ static void desktop_session_poll(compositor_state_t *state) {
                                 state, launch.data[1]);
                             state->last_launched_app_instance_id =
                                 launch.data[1];
+                            state->last_launched_app_entry_id =
+                                handler->entry_id;
                             state->last_launched_app_index = handler_index;
                             reply.data[0] = OS_DESKTOP_STATUS_OK;
                             reply.data[1] = launch.data[1];
@@ -16883,14 +19127,16 @@ static void desktop_session_poll(compositor_state_t *state) {
             } else if (operation == OS_DESKTOP_OP_GET_APP_CATALOG &&
                 request.data[1] == 0 && request.data[2] == 0) {
                 uint8_t *bytes = NULL;
-                if (desktop_snapshot_prepare(state, &temporary_cap,
-                                             &bytes) == 0) {
-                    int app_count = desktop_app_snapshot(bytes);
+                if (desktop_installed_catalog_refresh(state) == 0 &&
+                    desktop_snapshot_prepare_pages(
+                        state, OS_DESKTOP_APP_CATALOG_MAX_BYTES / 4096U,
+                        &temporary_cap, &bytes) == 0) {
+                    int app_count = desktop_app_snapshot(state, bytes);
                     int snapshot_finished =
                         desktop_snapshot_finish(temporary_cap) == 0;
                     if (app_count > 0 && snapshot_finished) {
                         reply.data[0] = OS_DESKTOP_STATUS_OK;
-                        reply.data[1] = OS_APP_CATALOG_GENERATION_V1;
+                        reply.data[1] = state->app_catalog_generation;
                         reply.data[2] = (uint64_t)app_count;
                         have_snapshot = 1;
                     } else {
@@ -16973,20 +19219,31 @@ static void desktop_session_poll(compositor_state_t *state) {
                     }
                 }
             } else if (operation == OS_DESKTOP_OP_LAUNCH_APP) {
-                if (request.data[1] != OS_APP_CATALOG_GENERATION_V1) {
+                if (request.data[1] != state->app_catalog_generation) {
                     reply.data[0] = OS_DESKTOP_STATUS_STALE_SNAPSHOT;
-                } else if (request.data[2] >= OS_BUILTIN_APP_COUNT) {
-                    reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
                 } else if (state->app_launcher_endpoint_handle < 0) {
                     reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else if (desktop_installed_catalog_refresh(state) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else if (request.data[1] != state->app_catalog_generation) {
+                    reply.data[0] = OS_DESKTOP_STATUS_STALE_SNAPSHOT;
+                } else if (request.data[2] >=
+                           desktop_application_count(state)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
                 } else {
+                    uint32_t app_index = (uint32_t)request.data[2];
+                    uint64_t entry_id =
+                        desktop_application_entry_id(state, app_index);
+                    if (!entry_id) {
+                        reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
+                        goto desktop_launch_app_done;
+                    }
                     ipc_msg_t launch = {0};
                     launch.label = OS_APP_MANAGER_REQUEST_LABEL;
                     launch.data[0] = OS_APP_MANAGER_OP_LAUNCH;
-                    launch.data[1] =
-                        g_builtin_apps[request.data[2]].entry_id;
-                    launch.data[2] = state->app_network_permissions[
-                        request.data[2]];
+                    launch.data[1] = entry_id;
+                    launch.data[2] = app_index < OS_BUILTIN_APP_COUNT
+                        ? state->app_network_permissions[app_index] : 0U;
                     long launch_rc = syscall(
                         OS_LINUX_SYS_ENDPOINT_CALL,
                         (uint64_t)state->app_launcher_endpoint_handle,
@@ -16998,8 +19255,8 @@ static void desktop_session_poll(compositor_state_t *state) {
                         desktop_launch_activation_enqueue(state,
                                                           launch.data[1]);
                         state->last_launched_app_instance_id = launch.data[1];
-                        state->last_launched_app_index =
-                            (uint32_t)request.data[2];
+                        state->last_launched_app_entry_id = entry_id;
+                        state->last_launched_app_index = app_index;
                         reply.data[0] = OS_DESKTOP_STATUS_OK;
                         reply.data[1] = launch.data[1];
                     } else if (launch_rc == 0 &&
@@ -17010,6 +19267,8 @@ static void desktop_session_poll(compositor_state_t *state) {
                     } else {
                         reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
                     }
+desktop_launch_app_done:
+                    ;
                 }
             } else if (operation == OS_DESKTOP_OP_ACTIVATE_WINDOW ||
                        operation == OS_DESKTOP_OP_CLOSE_WINDOW) {
@@ -27846,6 +30105,12 @@ int main(int argc, char **argv) {
     int memobj_broker_handle = -1;
     int gpu_output_endpoint_handle = -1;
     int gpu_output_broker_handle = -1;
+    int audio_output_endpoint_handle = -1;
+    int audio_memory_broker_handle = -1;
+    gpu_output_provider_t gpu_output_providers[
+        WL_DEMO_MAX_GPU_OUTPUT_PROVIDERS] = {{0}};
+    uint32_t gpu_output_provider_count = 0;
+    int gpu_output_provider_argument_seen = 0;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--server") == 0 && !standalone) {
             standalone = 1;
@@ -27896,6 +30161,31 @@ int main(int argc, char **argv) {
                 printf("Usage: os-wayland-compositor [--gpu-output-endpoint=N] [--gpu-output-broker=N]\n");
                 return 2;
             }
+        } else if (strncmp(argv[i], "--gpu-output-providers=", 23) == 0) {
+            if (gpu_output_provider_argument_seen ||
+                gpu_output_endpoint_handle >= 0 ||
+                gpu_output_broker_handle >= 0 ||
+                !parse_gpu_output_provider_list(
+                    argv[i], gpu_output_providers,
+                    &gpu_output_provider_count)) {
+                printf("Usage: os-wayland-compositor [--gpu-output-providers=endpoint:broker,...]\n");
+                return 2;
+            }
+            gpu_output_provider_argument_seen = 1;
+        } else if (strncmp(argv[i], "--audio-output-endpoint=", 24) == 0) {
+            if (audio_output_endpoint_handle >= 0 ||
+                !parse_handle_argument(argv[i], "--audio-output-endpoint=",
+                                       &audio_output_endpoint_handle)) {
+                printf("Usage: os-wayland-compositor [--audio-output-endpoint=N] [--audio-memory-broker=N]\n");
+                return 2;
+            }
+        } else if (strncmp(argv[i], "--audio-memory-broker=", 22) == 0) {
+            if (audio_memory_broker_handle >= 0 ||
+                !parse_handle_argument(argv[i], "--audio-memory-broker=",
+                                       &audio_memory_broker_handle)) {
+                printf("Usage: os-wayland-compositor [--audio-output-endpoint=N] [--audio-memory-broker=N]\n");
+                return 2;
+            }
         } else {
             printf("Usage: os-wayland-framebuffer-demo [--server|--input-smoke|--pointer-smoke] [--desktop-endpoint=N] [--memobj-broker=N] [--app-launcher-endpoint=N]\n");
             return 2;
@@ -27911,18 +30201,34 @@ int main(int argc, char **argv) {
           memobj_broker_handle < 0 || app_launcher_endpoint_handle < 0)) ||
         ((gpu_output_endpoint_handle >= 0 || gpu_output_broker_handle >= 0) &&
          (!standalone || gpu_output_endpoint_handle < 0 ||
-          gpu_output_broker_handle < 0))) {
+          gpu_output_broker_handle < 0 || gpu_output_provider_count)) ||
+        ((audio_output_endpoint_handle >= 0 || audio_memory_broker_handle >= 0) &&
+         (!standalone || audio_output_endpoint_handle < 0 ||
+          audio_memory_broker_handle < 0)) ||
+        (gpu_output_provider_count && !standalone)) {
         printf("Usage: os-wayland-framebuffer-demo [--server|--input-smoke|--pointer-smoke] [--desktop-endpoint=N] [--memobj-broker=N] [--app-launcher-endpoint=N]\n");
         return 2;
+    }
+    if (gpu_output_endpoint_handle >= 0 && gpu_output_broker_handle >= 0) {
+        gpu_output_providers[0] = (gpu_output_provider_t){
+            .endpoint_handle = gpu_output_endpoint_handle,
+            .broker_handle = gpu_output_broker_handle,
+        };
+        gpu_output_provider_count = 1U;
     }
     os_display_info_t *screen = &g_compositor.screen;
     memset(&g_compositor, 0, sizeof(g_compositor));
     g_compositor.desktop_endpoint_handle = desktop_endpoint_handle;
     g_compositor.app_launcher_endpoint_handle = app_launcher_endpoint_handle;
     g_compositor.memobj_broker_handle = memobj_broker_handle;
-    g_compositor.gpu_output_endpoint_handle = gpu_output_endpoint_handle;
-    g_compositor.gpu_output_broker_handle = gpu_output_broker_handle;
+    memcpy(g_compositor.gpu_output_providers, gpu_output_providers,
+           sizeof(gpu_output_providers));
+    g_compositor.gpu_output_provider_count = gpu_output_provider_count;
+    g_compositor.gpu_output_endpoint_handle = -1;
+    g_compositor.gpu_output_broker_handle = -1;
     g_compositor.gpu_output_frame_memobj_handle = -1;
+    g_compositor.audio_output_endpoint_handle = audio_output_endpoint_handle;
+    g_compositor.audio_memory_broker_handle = audio_memory_broker_handle;
     g_compositor.desktop_generation = 1;
     g_compositor.keyboard_repeat_rate_hz =
         OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_RATE_HZ;
@@ -27947,12 +30253,20 @@ int main(int argc, char **argv) {
         int wallpaper_status = desktop_wallpaper_config_load(&g_compositor);
         int time_format_status =
             desktop_time_format_config_load(&g_compositor);
+        int audio_settings_status =
+            desktop_audio_settings_config_load(&g_compositor);
         if (time_format_status > 0) {
             printf("Wayland time format preference restored (%s-hour UTC)\n",
                    g_compositor.time_format ==
                        OS_DESKTOP_TIME_FORMAT_12_HOUR ? "12" : "24");
         } else if (time_format_status < 0) {
             puts("Wayland time format settings invalid; using 24-hour UTC");
+        }
+        if (audio_settings_status > 0) {
+            printf("Wayland audio volume preference restored (%u%%)\n",
+                   g_compositor.audio_master_volume_percent);
+        } else if (audio_settings_status < 0) {
+            puts("Wayland audio settings invalid; using 100% volume");
         }
         if (wallpaper_status > 0) {
             printf("Wayland wallpaper preset %u restored\n",
@@ -27974,6 +30288,8 @@ int main(int argc, char **argv) {
                errno);
         return 1;
     }
+    g_compositor.firmware_width = (uint32_t)screen->width;
+    g_compositor.firmware_height = (uint32_t)screen->height;
     uint64_t scene_pixel_count = screen->width * screen->height;
     if (scene_pixel_count > WL_DEMO_MAX_SCENE_PIXELS ||
         scene_pixel_count > SIZE_MAX / sizeof(uint32_t)) {
@@ -27991,7 +30307,7 @@ int main(int argc, char **argv) {
         free(g_compositor.present_pixels);
         return 1;
     }
-    if (gpu_output_endpoint_handle >= 0) {
+    if (g_compositor.gpu_output_provider_count) {
         if (compositor_gpu_output_init(&g_compositor) == 0) {
             printf("Wayland compositor service: GPU output endpoint active (%lux%lu)\n",
                    (unsigned long)screen->width,

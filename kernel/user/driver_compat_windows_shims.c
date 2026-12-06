@@ -61,6 +61,7 @@
 #define WINDOWS_STORPORT_REGISTRY_BUFFER_MAX (64U * 1024U)
 #define WINDOWS_STORPORT_REGISTRY_VALUE_NAME_MAX 256U
 #define WINDOWS_STATUS_SUCCESS 0x00000000U
+#define WINDOWS_STATUS_PENDING 0x00000103U
 #define WINDOWS_STATUS_INVALID_PARAMETER 0xC000000DU
 #define WINDOWS_STATUS_INSUFFICIENT_RESOURCES 0xC000009AU
 #define WINDOWS_STATUS_NOT_SUPPORTED 0xC00000BBU
@@ -1845,7 +1846,14 @@ static int shim_io_complete_request(
             io_status, sizeof(io_status)) != 0)
         return -1;
 
-    context->io_status = (int32_t)read_u32(io_status);
+    uint32_t completion_status = read_u32(io_status);
+    /* This profile only models synchronous completion. STATUS_PENDING means
+     * the driver retained the IRP for a later IofCompleteRequest, but the
+     * runner drops the IRP/stack and its buffers as soon as dispatch returns.
+     * Accepting it here would report a completed request to the host while the
+     * guest can still reference released memory. Fail closed instead. */
+    if (completion_status == WINDOWS_STATUS_PENDING) return -1;
+    context->io_status = (int32_t)completion_status;
     context->information = read_u64(io_status + 8U);
     if (context->information > context->information_limit) return -1;
     context->completed = 1U;
@@ -1966,11 +1974,6 @@ static int shim_io_call_driver(
         lower_stack[WINDOWS_IO_STACK_CONTROL_OFFSET] != 0U) {
         io->completion_unsupported = 1U;
         return -1;
-    }
-    for (uint32_t i = 0; i < WINDOWS_CM_RESOURCE_LIST_SIZE; ++i) {
-        if (raw[i] != expected_raw[i] ||
-            translated[i] != expected_translated[i])
-            return -1;
     }
     /* The compatibility bus answers this one PnP request synchronously. */
     uint8_t io_status[16] = {0};

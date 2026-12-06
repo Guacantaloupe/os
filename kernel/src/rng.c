@@ -6,6 +6,10 @@
 
 #define NO_STACK_PROTECTOR __attribute__((no_stack_protector))
 #define BOOT_ENTROPY_MAX_WORDS 8U
+/* Input-size floor, not an entropy measurement. Four 64-bit words are the
+ * minimum needed to fill the 256-bit DRBG key without claiming that the
+ * bootloader values are uniform or independent. */
+#define BOOT_ENTROPY_MIN_WORDS 4U
 #define RNG_RESEED_BYTES (1024U * 1024U)
 #define RNG_MAX_REQUEST (1024U * 1024U)
 #define HW_SAMPLE_WORDS 4U
@@ -21,9 +25,13 @@ typedef struct {
 typedef struct {
     uint64_t rdseed[HW_SAMPLE_WORDS];
     uint64_t rdrand[HW_SAMPLE_WORDS];
+    uint64_t rndrrs[HW_SAMPLE_WORDS];
     uint64_t rndr[HW_SAMPLE_WORDS];
+    /* RDSEED is the x86 entropy source. RDRAND, RNDRRS and RNDR are hardware
+     * DRBG outputs, so they are seed material rather than measured entropy. */
     int have_rdseed;
     int have_rdrand;
+    int have_rndrrs;
     int have_rndr;
 } hardware_samples_t;
 
@@ -77,6 +85,31 @@ static NO_STACK_PROTECTOR void store_le64(uint8_t *p, uint64_t value) {
 static NO_STACK_PROTECTOR void secure_zero(void *buffer, size_t length) {
     volatile uint8_t *p = (volatile uint8_t *)buffer;
     while (length--) *p++ = 0;
+}
+
+/* This is structural hygiene, not an entropy measurement. It rejects an
+ * all-zero sample and any repeated word, including a two-cycle stuck source
+ * such as {a, b, a, b} that an adjacent-only comparison would accept. */
+static NO_STACK_PROTECTOR int words_are_plausible(const uint64_t *words,
+                                                   size_t count) {
+    int any_nonzero = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (words[i]) any_nonzero = 1;
+        for (size_t j = 0; j < i; ++j)
+            if (words[i] == words[j]) return 0;
+    }
+    return any_nonzero;
+}
+
+/* words_are_plausible() has already rejected duplicates, so these are distinct
+ * inputs. A zero word is treated as absent padding rather than as 64 bits of
+ * seed material. */
+static NO_STACK_PROTECTOR size_t nonzero_word_count(const uint64_t *words,
+                                                    size_t count) {
+    size_t nonzero = 0;
+    for (size_t i = 0; i < count; ++i)
+        if (words[i]) ++nonzero;
+    return nonzero;
 }
 
 static NO_STACK_PROTECTOR void sha256_compress(sha256_ctx_t *ctx,
@@ -188,8 +221,10 @@ static NO_STACK_PROTECTOR int x86_rdrand64(uint64_t *value) {
     return ready != 0;
 }
 
-static NO_STACK_PROTECTOR int x86_collect_source(int use_rdseed,
-                                                  uint64_t words[4]) {
+/* RDSEED samples the CPU entropy source; RDRAND samples a hardware DRBG.
+ * Both are bounded-retry and fail closed for this individual source. */
+static NO_STACK_PROTECTOR int x86_collect_source(
+    int use_rdseed, uint64_t words[HW_SAMPLE_WORDS]) {
     uint32_t eax = 0, ebx, ecx, edx;
     __asm__ volatile("cpuid" : "+a"(eax), "=b"(ebx), "=c"(ecx),
                      "=d"(edx) : : "memory");
@@ -218,40 +253,69 @@ static NO_STACK_PROTECTOR int x86_collect_source(int use_rdseed,
             if (ready) break;
             __asm__ volatile("pause");
         }
-        if (!ready || (i && words[i] == words[i - 1])) {
+        if (!ready) {
             secure_zero(words, sizeof(uint64_t) * HW_SAMPLE_WORDS);
             return 0;
         }
     }
+    if (!words_are_plausible(words, HW_SAMPLE_WORDS)) {
+        secure_zero(words, sizeof(uint64_t) * HW_SAMPLE_WORDS);
+        return 0;
+    }
     return 1;
 }
 #elif defined(__aarch64__)
+static NO_STACK_PROTECTOR int arm_has_rng(void) {
+    uint64_t isar0;
+    __asm__ volatile("mrs %0, ID_AA64ISAR0_EL1" : "=r"(isar0));
+    /* ID_AA64ISAR0_EL1.RNDR[63:60] is zero when neither RNDR nor RNDRRS is
+     * implemented. Both instructions are covered by this one feature field. */
+    return ((isar0 >> 60) & 0xfU) != 0;
+}
+
+/* Reads of RNDR/RNDRRS set Z when no value is available. Both instructions
+ * return a hardware DRBG output; RNDRRS reseeds that DRBG for each use, so it
+ * is the preferred seed source on this architecture. The "cc" clobber is
+ * required because the read changes PSTATE.NZCV. */
 static NO_STACK_PROTECTOR int arm_rndr64(uint64_t *value) {
     uint64_t candidate, nzcv;
     __asm__ volatile("mrs %0, S3_3_C2_C4_0\n\t"
                      "mrs %1, NZCV"
-                     : "=r"(candidate), "=r"(nzcv) : : "memory");
-    /* RNDR reports success with Z clear; Z set means no value was available. */
+                     : "=r"(candidate), "=r"(nzcv) : : "memory", "cc");
     if (nzcv & (1ULL << 30)) return 0;
     *value = candidate;
     return 1;
 }
 
-static NO_STACK_PROTECTOR int arm_collect_rndr(uint64_t words[4]) {
-    uint64_t isar0;
-    __asm__ volatile("mrs %0, ID_AA64ISAR0_EL1" : "=r"(isar0));
-    if (((isar0 >> 60) & 0xfU) == 0) return 0;
+static NO_STACK_PROTECTOR int arm_rndrrs64(uint64_t *value) {
+    uint64_t candidate, nzcv;
+    __asm__ volatile("mrs %0, S3_3_C2_C4_1\n\t"
+                     "mrs %1, NZCV"
+                     : "=r"(candidate), "=r"(nzcv) : : "memory", "cc");
+    if (nzcv & (1ULL << 30)) return 0;
+    *value = candidate;
+    return 1;
+}
+
+static NO_STACK_PROTECTOR int arm_collect_source(
+    int use_rndrrs, uint64_t words[HW_SAMPLE_WORDS]) {
+    if (!arm_has_rng()) return 0;
     for (unsigned int i = 0; i < HW_SAMPLE_WORDS; ++i) {
         int ready = 0;
         for (unsigned int retry = 0; retry < HW_RETRIES; ++retry) {
-            ready = arm_rndr64(&words[i]);
+            ready = use_rndrrs ? arm_rndrrs64(&words[i]) :
+                                 arm_rndr64(&words[i]);
             if (ready) break;
             __asm__ volatile("yield");
         }
-        if (!ready || (i && words[i] == words[i - 1])) {
+        if (!ready) {
             secure_zero(words, sizeof(uint64_t) * HW_SAMPLE_WORDS);
             return 0;
         }
+    }
+    if (!words_are_plausible(words, HW_SAMPLE_WORDS)) {
+        secure_zero(words, sizeof(uint64_t) * HW_SAMPLE_WORDS);
+        return 0;
     }
     return 1;
 }
@@ -263,28 +327,28 @@ static NO_STACK_PROTECTOR void collect_hardware(hardware_samples_t *samples) {
     samples->have_rdseed = x86_collect_source(1, samples->rdseed);
     samples->have_rdrand = x86_collect_source(0, samples->rdrand);
 #elif defined(__aarch64__)
-    samples->have_rndr = arm_collect_rndr(samples->rndr);
+    samples->have_rndrrs = arm_collect_source(1, samples->rndrrs);
+    samples->have_rndr = arm_collect_source(0, samples->rndr);
 #endif
 }
 
-static NO_STACK_PROTECTOR int boot_entropy_healthy(const uint64_t *words,
-                                                    size_t count) {
+/* Structural check only; this is not a statistical entropy test. */
+static NO_STACK_PROTECTOR int boot_entropy_plausible(const uint64_t *words,
+                                                      size_t count) {
     if (!words || !count) return 0;
-    int any_nonzero = 0;
-    for (size_t i = 0; i < count; ++i) {
-        if (words[i]) any_nonzero = 1;
-        if (i && words[i] == words[i - 1]) return 0;
-    }
-    return any_nonzero;
+    return words_are_plausible(words, count);
 }
 
 static NO_STACK_PROTECTOR void sha256_add_words(sha256_ctx_t *ctx,
                                                  const char *label,
+                                                 size_t label_length,
                                                  const uint64_t *words,
                                                  size_t count) {
     uint8_t encoded_count[8];
     store_le64(encoded_count, count);
-    sha256_update(ctx, label, 8);
+    /* Hash the exact label length. A fixed eight-byte label would silently
+     * collide "ARM RNDR" and "ARM RNDRRS" in the mixing transcript. */
+    sha256_update(ctx, label, label_length);
     sha256_update(ctx, encoded_count, sizeof(encoded_count));
     for (size_t i = 0; i < count; ++i) {
         uint8_t encoded[8];
@@ -299,15 +363,23 @@ static NO_STACK_PROTECTOR int add_hardware_samples(sha256_ctx_t *ctx,
                                                     const hardware_samples_t *s) {
     int have = 0;
     if (s->have_rdseed) {
-        sha256_add_words(ctx, "RDSEEDv1", s->rdseed, HW_SAMPLE_WORDS);
+        sha256_add_words(ctx, "RDSEEDv1", sizeof("RDSEEDv1") - 1U,
+                         s->rdseed, HW_SAMPLE_WORDS);
+        have = 1;
+    }
+    if (s->have_rndrrs) {
+        sha256_add_words(ctx, "ARM RNDRRS", sizeof("ARM RNDRRS") - 1U,
+                         s->rndrrs, HW_SAMPLE_WORDS);
         have = 1;
     }
     if (s->have_rdrand) {
-        sha256_add_words(ctx, "RDRANDv1", s->rdrand, HW_SAMPLE_WORDS);
+        sha256_add_words(ctx, "RDRANDv1", sizeof("RDRANDv1") - 1U,
+                         s->rdrand, HW_SAMPLE_WORDS);
         have = 1;
     }
     if (s->have_rndr) {
-        sha256_add_words(ctx, "ARM RNDR", s->rndr, HW_SAMPLE_WORDS);
+        sha256_add_words(ctx, "ARM RNDR", sizeof("ARM RNDR") - 1U,
+                         s->rndr, HW_SAMPLE_WORDS);
         have = 1;
     }
     return have;
@@ -323,12 +395,17 @@ NO_STACK_PROTECTOR int kernel_rng_init(const uint64_t *boot_entropy,
     sha256_ctx_t hash;
     hardware_samples_t samples;
     uint8_t encoded_count[8];
-    int have_source = 0;
+    /* These flags record which sources contributed to the SHA-256 transcript.
+     * They are not an entropy measurement: RDRAND, RNDR and RNDRRS are
+     * hardware DRBG outputs, and even Limine values are only trusted boot
+     * input. */
+    int have_boot_entropy = 0;
+    int have_hardware_seed = 0;
     sha256_init(&hash);
     sha256_update(&hash, domain, sizeof(domain));
-    if (boot_entropy_healthy(boot_entropy, boot_entropy_count)) {
+    if (boot_entropy_plausible(boot_entropy, boot_entropy_count)) {
         store_le64(encoded_count, boot_entropy_count);
-        sha256_update(&hash, "LIMINEv1", 8);
+        sha256_update(&hash, "LIMINEv1", sizeof("LIMINEv1") - 1U);
         sha256_update(&hash, encoded_count, sizeof(encoded_count));
         for (size_t i = 0; i < boot_entropy_count; ++i) {
             uint8_t encoded[8];
@@ -336,13 +413,20 @@ NO_STACK_PROTECTOR int kernel_rng_init(const uint64_t *boot_entropy,
             sha256_update(&hash, encoded, sizeof(encoded));
             secure_zero(encoded, sizeof(encoded));
         }
-        have_source = 1;
+        have_boot_entropy = 1;
     }
     collect_hardware(&samples);
-    if (add_hardware_samples(&hash, &samples)) have_source = 1;
+    have_hardware_seed = add_hardware_samples(&hash, &samples);
     secure_zero(&samples, sizeof(samples));
     secure_zero(encoded_count, sizeof(encoded_count));
-    if (!have_source) {
+    /* A hardware seed source satisfies the input floor by itself. Without one,
+     * a short bootloader value must not be accepted as the sole seed for a
+     * 256-bit DRBG: a single 64-bit word leaves at most 64 bits of input
+     * uncertainty. This is a size floor, not proof of entropy quality. */
+    if (!have_hardware_seed &&
+        (!have_boot_entropy ||
+         nonzero_word_count(boot_entropy, boot_entropy_count) <
+             BOOT_ENTROPY_MIN_WORDS)) {
         secure_zero(&hash, sizeof(hash));
         secure_zero(rng_key, sizeof(rng_key));
         rng_ready = 0;
@@ -416,19 +500,24 @@ static NO_STACK_PROTECTOR void reseed_locked(void) {
     hardware_samples_t samples;
     sha256_ctx_t hash;
     collect_hardware(&samples);
-    if (samples.have_rdseed || samples.have_rdrand || samples.have_rndr) {
+    if (samples.have_rdseed || samples.have_rdrand ||
+        samples.have_rndrrs || samples.have_rndr) {
         sha256_init(&hash);
         sha256_update(&hash, domain, sizeof(domain));
         sha256_update(&hash, rng_key, sizeof(rng_key));
-        if (samples.have_rdseed || samples.have_rdrand || samples.have_rndr)
-            (void)add_hardware_samples(&hash, &samples);
+        (void)add_hardware_samples(&hash, &samples);
         sha256_final(&hash, rng_key);
         rng_counter = 0;
     }
+    /* If no sample was available, retain the current 256-bit DRBG state and
+     * retry after another RNG_RESEED_BYTES. Do not disable the DRBG merely
+     * because an optional hardware reseed is temporarily unavailable. */
     rng_bytes_since_reseed = 0;
     secure_zero(&samples, sizeof(samples));
 }
 
+/* Cryptographic DRBG output, not raw hardware entropy. The spinlock
+ * serializes key replacement and counter use across CPUs. */
 int kernel_rng_bytes(void *output, size_t length) {
     if (!output && length) return -1;
     if (!length) return 0;
@@ -459,7 +548,8 @@ int kernel_rng_bytes(void *output, size_t length) {
         bytes += amount;
         remaining -= amount;
     }
-    if (length >= RNG_RESEED_BYTES - rng_bytes_since_reseed)
+    if (rng_bytes_since_reseed >= RNG_RESEED_BYTES ||
+        length >= RNG_RESEED_BYTES - rng_bytes_since_reseed)
         reseed_locked();
     else
         rng_bytes_since_reseed += length;

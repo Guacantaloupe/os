@@ -1,0 +1,122 @@
+/*
+ * omadmapi.c - the whole export structure, read from the PE export directory.
+ *
+ * Every named row is either a FORWARDER (the export RVA lands inside the export section, so it is a
+ * "DLL.Function" string) or LOCAL CODE in this image. Slots that carry no name are ORDINAL-ONLY and are
+ * verified by ordinal range instead, which is why the slot count below can exceed the named count.
+ *
+ * exports 99, forwarders 0, EAT slots 172, ordinal-only 73
+ */
+
+typedef struct _OMADMAPI_EXPORT {
+    const char* Name;
+    const char* ForwardTarget;
+} OMADMAPI_EXPORT;
+
+const char* const g_OMADMAPI_ModuleName = "omadmapi.dll";
+const int g_OMADMAPI_NamedCount = 99;
+const int g_OMADMAPI_SlotCount = 172;
+
+const OMADMAPI_EXPORT g_OMADMAPI_Exports[] = {
+    { "AcquireConfigRefreshMutex", 0 },
+    { "AcquireOmaDmClientMutex", 0 },
+    { "Base64StringToHexString", 0 },
+    { "CalcHash", 0 },
+    { "DmCreateSecurityAccount", 0 },
+    { "DmGetHighestTemplateGroup", 0 },
+    { "DmSecGroupSIDToRole", 0 },
+    { "DmSecRoleToGroupSID", 0 },
+    { "DmSecurityAccountInGroup", 0 },
+    { "DmSecurityRoleFromAccountName", 0 },
+    { "FindEndOfHeader", 0 },
+    { "FindHeaderValue", 0 },
+    { "FreeCommandLineOptions", 0 },
+    { "GetStructFromRegistry", 0 },
+    { "HashCert", 0 },
+    { "HexStringToBase64String", 0 },
+    { "IsConfigRefreshSemaphoreSignaled", 0 },
+    { "MdmSendAlert", 0 },
+    { "OmaDmAbortSession", 0 },
+    { "OmaDmAbortSession_Impl", 0 },
+    { "OmaDmCalcTriggerDigest", 0 },
+    { "OmaDmClearAcctInfo", 0 },
+    { "OmaDmClearAcctInfoValues", 0 },
+    { "OmaDmCloseSession", 0 },
+    { "OmaDmCloseSession_Impl", 0 },
+    { "OmaDmCreateInternalAcctID", 0 },
+    { "OmaDmCreateSecurityAccount", 0 },
+    { "OmaDmCreateSessionPolicy", 0 },
+    { "OmaDmDeleteAcctInfo", 0 },
+    { "OmaDmDeleteAcctInfoWaitForCompletion", 0 },
+    { "OmaDmDeleteAcctInfo_Impl", 0 },
+    { "OmaDmDeleteSecurityAccount", 0 },
+    { "OmaDmDeleteSessionPolicy", 0 },
+    { "OmaDmDeleteUserInfo", 0 },
+    { "OmaDmEnumerateAccounts", 0 },
+    { "OmaDmEnumerateInitiationInfo", 0 },
+    { "OmaDmEnumerateSessions", 0 },
+    { "OmaDmFindAppAuthIndex", 0 },
+    { "OmaDmFreeAcctInfo", 0 },
+    { "OmaDmFreeAlertInfo", 0 },
+    { "OmaDmFreeInitiationInfo", 0 },
+    { "OmaDmFreeUserInfo", 0 },
+    { "OmaDmGetAcctIDFromAcctUID", 0 },
+    { "OmaDmGetAcctInfo", 0 },
+    { "OmaDmGetAcctInfoFromKey", 0 },
+    { "OmaDmGetAcctMemberInfo", 0 },
+    { "OmaDmGetAllAcctInfo", 0 },
+    { "OmaDmGetDefaultAcctUID", 0 },
+    { "OmaDmGetFirstMatchingAccountID", 0 },
+    { "OmaDmGetInitiationInfo", 0 },
+    { "OmaDmGetInternalAcctID", 0 },
+    { "OmaDmGetInternalAcctSID", 0 },
+    { "OmaDmGetNextSessionIDToUse", 0 },
+    { "OmaDmGetUserInfo", 0 },
+    { "OmaDmGetValueFromStruct", 0 },
+    { "OmaDmInitiateSession", 0 },
+    { "OmaDmInitiateSessionAsDevice", 0 },
+    { "OmaDmInitiateSessionAsUser", 0 },
+    { "OmaDmInitiateSessionEx", 0 },
+    { "OmaDmInitiateSessionFullSync", 0 },
+    { "OmaDmInitiateSessionWithSessionID", 0 },
+    { "OmaDmInitiateSession_Impl", 0 },
+    { "OmaDmIsInformativeServerSessionActive", 0 },
+    { "OmaDmIsNodePresent", 0 },
+    { "OmaDmIsNodeValuePresent", 0 },
+    { "OmaDmSaveAcctInfoToKey", 0 },
+    { "OmaDmSendAlertNotification", 0 },
+    { "OmaDmSendAlertNotification3", 0 },
+    { "OmaDmSendAlertNotificationEx", 0 },
+    { "OmaDmSetAcctInfo", 0 },
+    { "OmaDmSetAcctInfoAllowed_Impl", 0 },
+    { "OmaDmSetAcctInfoEx", 0 },
+    { "OmaDmSetAcctInfo_Impl", 0 },
+    { "OmaDmSetInitiationInfo", 0 },
+    { "OmaDmSetNodePresence", 0 },
+    { "OmaDmSetNodeValuePresence", 0 },
+    { "OmaDmSetUserInfo", 0 },
+    { "OmaDmSetUserInfoNodeValuePresence", 0 },
+    { "OmaDmSetUserInfoValueInStruct", 0 },
+    { "OmaDmSetValueInStruct", 0 },
+    { "OmaDmUnsetNodePresence", 0 },
+    { "OmaDmValidateSslCertCriteria", 0 },
+    { "OmaDmWaitForAllSessionsCompletion", 0 },
+    { "ProcessCommandLine", 0 },
+    { "ProcessCommandLineOption", 0 },
+    { "ReadBSTRFromStream", 0 },
+    { "ReadStringFromStream", 0 },
+    { "ReadVariantFromStream", 0 },
+    { "ReleaseConfigRefreshMutex", 0 },
+    { "ReleaseOmaDmClientMutex", 0 },
+    { "SaveStructInRegistry", 0 },
+    { "SyncDmGroupMembershipToPolicy", 0 },
+    { "Trim", 0 },
+    { "TruncateTextToLength", 0 },
+    { "URIEncodeSegment", 0 },
+    { "ValidateStringAsFloat", 0 },
+    { "WriteBSTRToStream", 0 },
+    { "WriteStringToStream", 0 },
+    { "WriteVariantToStream", 0 },
+};
+
+const int g_OMADMAPI_ExportCount = 99;

@@ -229,7 +229,7 @@ static void mount_aarch64_persistent_data(void) {
         !partition->sector_count || !partition->read ||
         !partition->write || !partition->flush ||
         lwext4_vfs_mount(data_partition_id, 0, partition->sector_count,
-                         "/data", false) != 0) {
+                         "/data", false, true) != 0) {
         kprintf("storage: recognized GPT data partition could not mount ext4 at /data\n");
         return;
     }
@@ -1329,7 +1329,8 @@ void kmain(void) {
     if (boot_module_find("fs:ext-demo", &ext_image, &ext_size) == 0 &&
         bootdisk_register_module("fs:ext-demo", 1) == 0 &&
         (ext_size % 512U) == 0 &&
-        lwext4_vfs_mount(1, 0, ext_size / 512U, "/ext", false) == 0) {
+        lwext4_vfs_mount(1, 0, ext_size / 512U, "/ext", false,
+                         false) == 0) {
         kprintf("storage: AArch64 lwext4 ext volume mounted read-write on RAM at /ext\n");
         if (verify_aarch64_lwext4_vfs_read() == 0)
             kprintf("storage: AArch64 VFS read/compare /ext/README.TXT PASS\n");
@@ -1785,7 +1786,8 @@ void kmain(void) {
                 wayland_app_manager_endpoint =
                     app_manager_start(driver_control_endpoint,
                                       wayland_desktop_endpoint,
-                                      printer_service_ep);
+                                      printer_service_ep,
+                                      wayland_demo->group_id);
                 int app_manager_handle = wayland_app_manager_endpoint
                     ? cap_install(wayland_demo, OBJ_ENDPOINT,
                                   wayland_app_manager_endpoint,

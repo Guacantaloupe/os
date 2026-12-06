@@ -21,18 +21,22 @@ typedef struct memobj {
     uint32_t executable_mappings;
     uint32_t user_mappings;
     uint32_t dma_mappings;
+    uint32_t readonly_snapshot_leases;
     uint64_t dma_owner_group_id;
     struct memobj_quota *quota;
     uint8_t external_pages;
+    /* Kernel-created input blobs can be permanently data-only. */
+    uint8_t executable_allowed;
 } memobj_t;
 
-#define MEMOBJ_MAX_OBJECT_PAGES 4096U /* 16 MiB per contiguous object */
+#define MEMOBJ_MAX_OBJECT_PAGES 16384U /* 64 MiB per contiguous object */
 #define MEMOBJ_MAX_SYSTEM_PAGES 32768U /* 128 MiB shared broker budget */
 #define MEMOBJ_DEFAULT_BROKER_PAGES 1024U
 #define MEMOBJ_MAX_BROKER_PAGES 32768U /* explicit per-broker upper bound */
 #define MEMOBJ_MAX_ALIGNMENT_PAGES 512U
 
 memobj_t *memobj_create(uint64_t pages);
+memobj_t *memobj_create_data_only(uint64_t pages);
 memobj_t *memobj_create_from_broker(struct memobj_quota *quota,
                                     uint64_t pages);
 memobj_t *memobj_create_from_broker_aligned(struct memobj_quota *quota,
@@ -54,6 +58,13 @@ void memobj_mapping_release(memobj_t *mo, int writable, int executable);
 int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
                               int device_writes, int allow_existing);
 void memobj_dma_mapping_release(memobj_t *mo, int device_writes);
+/* Pin an object's frames for a read-only content snapshot. Acquisition
+ * succeeds only when no writable CPU or DMA mapping exists, and it blocks
+ * new writable CPU mappings and all new DMA mappings until the matching
+ * release. Existing read-only CPU mappings and additional snapshot leases
+ * may coexist. */
+int memobj_readonly_snapshot_acquire(memobj_t *mo);
+void memobj_readonly_snapshot_release(memobj_t *mo);
 void memobj_cap_acquire(uint8_t type, void *object);
 void memobj_cap_release(uint8_t type, void *object);
 void memobj_cap_revoke(struct cap *authority, uint8_t rights);

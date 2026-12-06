@@ -72,6 +72,16 @@ void irq_dispatch(uint32_t line) {
     }
     irq_obj_t *irq = &irq_table[line];
     uint64_t irq_flags = sched_lock_irqsave();
+    if (irq->route_failed) {
+        int repeated = irq_note_event_locked(irq, apic_ticks());
+        uint32_t vector = irq->vector;
+        sched_unlock_irqrestore(irq_flags);
+        apic_eoi();
+        if (repeated)
+            kpanic("quarantined IRQ route %u vector %u still firing",
+                   line, vector);
+        return;
+    }
     if (irq->in_use && irq->ep &&
         irq_note_event_locked(irq, apic_ticks())) {
         uint64_t owner_id = irq->owner_id;
@@ -225,6 +235,10 @@ void irq_watchdog_tick(uint64_t now) {
             irq->device_quarantine_pending = 0;
             device_quarantine_owner(irq->owner_id);
         }
+        if (irq->route_failed_kill_pending) {
+            irq->route_failed_kill_pending = 0;
+            (void)sched_kill_user_group_locked(irq->owner_id);
+        }
         if (irq->start_pending && !irq->in_use &&
             now >= irq->start_deadline) {
             irq->start_pending = 0;
@@ -299,7 +313,7 @@ int irq_cap_install(struct thread *t, uint32_t line, uint8_t rights) {
         (rights & CAP_WRITE) == 0) return -1;
     sched_lock();
     irq_obj_t *irq = &irq_table[line];
-    if (irq->in_use || irq->cap_refs) {
+    if (irq->in_use || irq->cap_refs || irq->route_failed) {
         sched_unlock();
         return -1;
     }
@@ -320,6 +334,7 @@ int irq_cap_install(struct thread *t, uint32_t line, uint8_t rights) {
         irq->storm_count = 0;
         irq->storm_window_tick = apic_ticks();
         irq->device_quarantine_pending = 0;
+        irq->route_failed_kill_pending = 0;
     }
     sched_unlock();
     return handle;
@@ -333,7 +348,7 @@ int irq_cap_install_for_device(struct thread *t, int device_handle,
         device_irq_line_authorized(t, device_handle, line) != 0) return -1;
     sched_lock();
     irq_obj_t *irq = &irq_table[line];
-    if (irq->in_use || irq->cap_refs) {
+    if (irq->in_use || irq->cap_refs || irq->route_failed) {
         sched_unlock();
         return -1;
     }
@@ -356,25 +371,32 @@ int irq_cap_install_for_device(struct thread *t, int device_handle,
         irq->storm_count = 0;
         irq->storm_window_tick = apic_ticks();
         irq->device_quarantine_pending = 0;
+        irq->route_failed_kill_pending = 0;
     }
     sched_unlock();
     return handle;
 }
 
 int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
-                                   uint8_t rights) {
+                                   uint8_t rights, uint32_t mode) {
     uint64_t group_id = t && t->group_id ? t->group_id : (t ? t->id : 0);
     uint8_t bus, dev, fn;
     uint32_t identity;
     uint64_t msix_table_phys = 0;
     uint32_t msix_table_entries = 0;
     if (!t || group_id != t->id || !(rights & CAP_WRITE) ||
+        mode > OS_IRQ_MSI_MODE_MSIX ||
         device_msi_authorized(t, device_handle, &bus, &dev, &fn,
                               &identity, &msix_table_phys,
                               &msix_table_entries) != 0) return -1;
-    if (!msix_table_entries &&
-        pci_msi_set_enabled(bus, dev, fn, identity,
-                            PCI_MSI_VECTOR_BASE, 0) != 0) return -1;
+    if (mode == OS_IRQ_MSI_MODE_AUTO)
+        mode = msix_table_entries ? OS_IRQ_MSI_MODE_MSIX
+                                  : OS_IRQ_MSI_MODE_MSI;
+    if (mode == OS_IRQ_MSI_MODE_MSIX && !msix_table_entries) return -1;
+    if (mode == OS_IRQ_MSI_MODE_MSI) {
+        msix_table_phys = 0;
+        msix_table_entries = 0;
+    }
     sched_lock();
     uint32_t slot = IRQ_SLOT_COUNT;
     uint32_t table_index = UINT32_MAX;
@@ -386,6 +408,10 @@ int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
         int same_device = candidate->msi && candidate->pci_bus == bus &&
             candidate->pci_dev == dev && candidate->pci_fn == fn;
         if (same_device) {
+            if (candidate->route_failed) {
+                sched_unlock();
+                return -1;
+            }
             if (!msix_table_entries || !candidate->msix) {
                 if (candidate->in_use || candidate->cap_refs ||
                     !sched_user_thread_quiesced_locked(candidate->owner_id) ||
@@ -408,6 +434,7 @@ int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
                 used_table_indices[candidate->msix_table_index] = 1;
         }
         if (!candidate->in_use && !candidate->cap_refs &&
+            !candidate->route_failed &&
             (!candidate->quarantined ||
              (sched_user_thread_quiesced_locked(candidate->owner_id) &&
               !candidate->exit_report_pending &&
@@ -422,6 +449,7 @@ int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
         for (uint32_t i = IRQ_GSI_SLOT_COUNT; i < IRQ_SLOT_COUNT; ++i) {
             irq_obj_t *candidate = &irq_table[i];
             if (!candidate->in_use && !candidate->cap_refs &&
+                !candidate->route_failed &&
                 (!candidate->quarantined ||
                  (sched_user_thread_quiesced_locked(candidate->owner_id) &&
                   !candidate->exit_report_pending &&
@@ -446,6 +474,16 @@ int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
         sched_unlock();
         return -1;
     }
+    /* Do not touch a live device's interrupt configuration until this
+     * request has passed the same-device and global IRQ-slot checks above.
+     * In particular, a second MSI request must not disable the first live
+     * one before it is rejected. */
+    if (mode == OS_IRQ_MSI_MODE_MSI &&
+        pci_msi_set_enabled(bus, dev, fn, identity,
+                            PCI_MSI_VECTOR_BASE, 0) != 0) {
+        sched_unlock();
+        return -1;
+    }
     irq_obj_t *irq = &irq_table[slot];
     irq->quarantined = 0;
     irq->in_use = 0;
@@ -461,6 +499,7 @@ int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
     irq->exit_report_pending = 0;
     irq->exit_owner_id = 0;
     irq->device_quarantine_pending = 0;
+    irq->route_failed_kill_pending = 0;
     irq->line = slot;
     irq->vector = PCI_MSI_VECTOR_BASE + (slot - IRQ_GSI_SLOT_COUNT);
     irq->msi = 1;
@@ -492,6 +531,7 @@ int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
         irq->storm_count = 0;
         irq->storm_window_tick = apic_ticks();
         irq->device_quarantine_pending = 0;
+        irq->route_failed_kill_pending = 0;
     } else {
         *irq = (irq_obj_t){ .line = slot };
     }
@@ -503,7 +543,8 @@ int irq_driver_starting(struct thread *t, int irq_handle) {
     if (!t) return -1;
     sched_lock();
     irq_obj_t *irq = cap_resolve_rights(t, irq_handle, OBJ_IRQ, CAP_WRITE);
-    if (!irq || irq->owner_id != t->id || irq->in_use || irq->quarantined) {
+    if (!irq || irq->owner_id != t->id || irq->in_use || irq->quarantined ||
+        irq->route_failed) {
         sched_unlock();
         return -1;
     }
@@ -574,8 +615,24 @@ int irq_bind(struct thread *t, int irq_handle, int ep_handle) {
     irq->in_use = 1;
     idt_set_gate(irq->vector, (void *)irq_stub_table[line], 0);
     if (irq_route_set(irq, 1) != 0) {
+        /* A failed enable can still have reached the device/APIC. Verify a
+         * best-effort mask before detaching the endpoint. If masking fails,
+         * quarantine the route and defer owner teardown until no capability
+         * revoke traversal can be active. */
+        int mask_failed = irq_route_set(irq, 0) != 0;
+        if (mask_failed) {
+            irq->route_failed = 1;
+            irq->quarantined = 1;
+            irq->device_quarantine_pending = 1;
+            if (!sched_user_thread_quiesced_locked(irq->owner_id))
+                irq->route_failed_kill_pending = 1;
+        }
         irq->ep = 0;
         irq->in_use = 0;
+        irq->backpressure_masked = 1;
+        irq->pending = 0;
+        irq->pending_since = 0;
+        irq->delivered = 0;
         ep->irq = 0;
         endpoint_release(ep);
         sched_unlock();
@@ -630,6 +687,9 @@ int irq_unbind(struct thread *t, int irq_handle) {
         return -1;
     }
     if (irq_route_set(irq, 0) != 0) {
+        irq->route_failed = 1;
+        irq->device_quarantine_pending = 1;
+        irq->quarantined = 1;
         uint64_t owner_id = irq->owner_id;
         irq_cap_revoke(OBJ_IRQ, irq, CAP_WRITE);
         (void)sched_kill_user_group_locked(owner_id);
@@ -664,7 +724,15 @@ void irq_cap_revoke(uint8_t type, void *object, uint8_t rights) {
         if (irq->restart_pending || startup_exit) {
             irq->quarantined = 1;
             if (startup_exit) {
-                (void)irq_route_set(irq, 0);
+                if (irq_route_set(irq, 0) != 0) {
+                    irq->route_failed = 1;
+                    irq->device_quarantine_pending = 1;
+                    /* The root can be dead while a worker is still running.
+                     * A failed mask must stop the whole group, but defer that
+                     * teardown until the capability revoke walk has ended. */
+                    if (!sched_user_thread_quiesced_locked(irq->owner_id))
+                        irq->route_failed_kill_pending = 1;
+                }
                 irq->backpressure_masked = 1;
             }
             irq->restart_pending = 0;
@@ -690,7 +758,10 @@ void irq_cap_revoke(uint8_t type, void *object, uint8_t rights) {
                       !irq->storm_report_pending;
     uint64_t owner_id = irq->owner_id;
     irq->quarantined = 1;
-    (void)irq_route_set(irq, 0);
+    if (irq_route_set(irq, 0) != 0) {
+        irq->route_failed = 1;
+        irq->device_quarantine_pending = 1;
+    }
     endpoint_irq_unbind_locked(irq->ep, irq);
     irq->ep = 0;
     irq->pending = 0;
@@ -699,6 +770,13 @@ void irq_cap_revoke(uint8_t type, void *object, uint8_t rights) {
     if (!irq->timeout_report_pending) irq->timeout_notified = 0;
     irq->backpressure_masked = 1;
     irq->in_use = 0;
+    /* Never kill a group from a capability revoke hook. A revoke traversal
+     * may already be walking the same group's capability roots; recursively
+     * dropping those roots can overfill its bounded work stack. Defer the
+     * stop to the IRQ watchdog, after this traversal has returned. */
+    if (irq->route_failed &&
+        !sched_user_thread_quiesced_locked(owner_id))
+        irq->route_failed_kill_pending = 1;
     if (report_exit) {
         irq->exit_owner_id = owner_id;
         irq->exit_report_pending = 1;
@@ -717,14 +795,14 @@ void irq_cap_release(uint8_t type, void *object) {
 int irq_restart_ready_locked(uint32_t line) {
     if (line >= MAX_IRQ_LINES) return 0;
     const irq_obj_t *irq = &irq_table[line];
-    return irq->quarantined && !irq->in_use && !irq->ep &&
+    return irq->quarantined && !irq->route_failed && !irq->in_use && !irq->ep &&
            sched_user_thread_quiesced_locked(irq->owner_id);
 }
 
 void irq_restart_failed_locked(uint32_t line) {
     if (line >= MAX_IRQ_LINES) return;
     irq_obj_t *irq = &irq_table[line];
-    if (!irq->quarantined || irq->in_use || irq->ep) return;
+    if (!irq->quarantined || irq->route_failed || irq->in_use || irq->ep) return;
     irq->exit_owner_id = irq->owner_id;
     irq->exit_report_pending = 1;
 }

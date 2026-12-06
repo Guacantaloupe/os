@@ -770,7 +770,11 @@ void endpoint_thread_exit_locked(thread_t *t) {
 
 static int endpoint_call_locked(thread_t *t, endpoint_t *ep, int cap_handle,
                                 ipc_msg_t *msg, uint64_t timeout_ticks) {
-    if (!t || !ep || !msg || ep->closed) {
+    if (!t || !ep || !msg || ep->closed ||
+        (timeout_ticks &&
+         ((msg->cap_flags & IPC_CAP_MOVE) ||
+          ((msg->cap_flags & IPC_CAP_PRESENT) &&
+           (msg->cap_rights & CAP_GRANT))))) {
         sched_unlock();
         return -1;
     }

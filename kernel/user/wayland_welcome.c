@@ -22,7 +22,9 @@
 #include "../include/abi/linux_display.h"
 #include "../include/abi/app_manager.h"
 #include "../include/abi/desktop_session.h"
+#include "../include/abi/audio_output.h"
 #include "../include/abi/driver_manager_service.h"
+#include "../include/abi/gpu_output.h"
 
 #define WAYLAND_SOCKET_PATH "/os-wayland-0"
 #define WINDOW_WIDTH 320U
@@ -36,6 +38,7 @@
 #define FILE_MANAGER_ENTRY_LIMIT 256U
 #define FILE_MANAGER_VISIBLE_ENTRY_COUNT 7U
 #define FILE_MANAGER_PATH_LIMIT 256U
+#define FILE_MANAGER_WALLPAPER_MAX_BYTES (8U * 1024U * 1024U)
 #define TASK_MANAGER_ENTRY_LIMIT 48U
 #define TASK_MANAGER_VISIBLE_ENTRY_COUNT 6U
 #define TERMINAL_LINE_LIMIT 12U
@@ -57,6 +60,8 @@ typedef struct {
     char display_name[256];
     uint8_t is_directory;
     uint8_t type;
+    uint16_t archive_method;
+    uint32_t archive_uncompressed_size;
 } welcome_file_entry_t;
 
 typedef struct {
@@ -96,6 +101,8 @@ enum {
     SETTINGS_PAGE_DOCK = 6,
     SETTINGS_PAGE_DATE_TIME = 7,
     SETTINGS_PAGE_SIDELOAD = 8,
+    SETTINGS_PAGE_DISPLAY = 9,
+    SETTINGS_PAGE_AUDIO = 10,
     SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
     SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
 };
@@ -109,18 +116,18 @@ typedef struct {
 /* Mirrors every category in docs/system-settings.md. A page mapping means
  * limited controls exist; it never claims the whole category is complete. */
 static const welcome_settings_category_t g_settings_categories[] = {
-    {"DISPLAY", "Choose display outputs, mode, scaling and orientation.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"DISPLAY", "Choose a mode on the active display output.", SETTINGS_PAGE_DISPLAY},
     {"MULTI DISPLAY", "Arrange screens, select a primary output and handle hotplug.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"RESOLUTION RATE", "Inspect and apply supported resolution and refresh choices.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"RESOLUTION RATE", "Inspect and apply supported resolution and refresh choices.", SETTINGS_PAGE_DISPLAY},
     {"FONTS", "Install and select fonts, families and rendering preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"THEME", "Choose shared light or dark style and control appearance.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"WALLPAPER", "Choose a built-in background; custom image import is unavailable.", SETTINGS_PAGE_WALLPAPER},
     {"COLOR", "Set accent, contrast and color preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"WINDOW BEHAVIOR", "Switch workspaces and move windows; broader rules are unavailable.", SETTINGS_PAGE_DESKTOP},
     {"TASKBAR", "Control dock visibility; placement, auto-hide and pins are unavailable.", SETTINGS_PAGE_DOCK},
-    {"NOTIFICATIONS", "View notifications, permissions, history and actions.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"NOTIFICATIONS", "Review notification history in Notification Center; app posting rights are managed under app permissions.", SETTINGS_PAGE_APPS},
     {"CLIPBOARD", "Clear selections and check the service; history and retention are unavailable.", SETTINGS_PAGE_APPS},
-    {"AUDIO", "Select audio devices, volume, routing and app permissions.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"AUDIO", "Set master volume and test the available output device.", SETTINGS_PAGE_AUDIO},
     {"NETWORK", "Manage selected app network permissions; connection setup is unavailable.", SETTINGS_PAGE_APPS},
     {"WI FI", "Scan for wireless networks, manage credentials and connect.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"ETHERNET", "View wired link, address and route settings.", SETTINGS_PAGE_UNIMPLEMENTED},
@@ -181,6 +188,8 @@ static const os_builtin_app_entry_v1_t g_builtin_apps[] = {
 
 #define OS_BUILTIN_APP_COUNT \
     (sizeof(g_builtin_apps) / sizeof(g_builtin_apps[0]))
+#define WELCOME_APP_DIRECTORY_LIMIT \
+    (OS_BUILTIN_APP_COUNT + OS_APP_MANAGER_INSTALLED_LIMIT)
 
 typedef struct welcome_app welcome_app_t;
 
@@ -248,6 +257,7 @@ struct welcome_app {
     int launch_smoke;
     int settings_mode;
     int clipboard_provider_mode;
+    int notification_center_mode;
     int text_viewer_mode;
     int file_manager_mode;
     int clock_mode;
@@ -262,11 +272,13 @@ struct welcome_app {
     char file_manager_path[FILE_MANAGER_PATH_LIMIT];
     char file_manager_preview_name[256];
     char file_manager_preview_path[FILE_MANAGER_PATH_LIMIT + 257U];
+    char archive_path[FILE_MANAGER_PATH_LIMIT + 257U];
     welcome_file_entry_t *file_manager_entries;
     uint32_t file_manager_entry_count;
     uint32_t file_manager_page;
     int file_manager_more_entries;
     int file_manager_preview;
+    int archive_mode;
     int clipboard_selection_published;
     int clipboard_provider_privileged_global_seen;
     int clipboard_external_pending;
@@ -283,17 +295,37 @@ struct welcome_app {
     uint32_t pointer_speed_percent;
     uint32_t cursor_size_percent;
     uint32_t wallpaper_id;
+    uint32_t wallpaper_custom;
     uint32_t dock_visible;
     int dock_visibility_known;
     uint32_t time_format;
     int time_format_known;
+    uint64_t display_output_ref;
+    uint32_t display_mode_count;
+    uint32_t display_current_mode_index;
+    uint32_t display_selected_mode_index;
+    uint32_t display_mode_width;
+    uint32_t display_mode_height;
+    uint32_t display_mode_refresh_millihz;
+    uint32_t display_mode_flags;
+    int display_mode_known;
+    uint32_t audio_volume;
+    uint64_t audio_output_format;
+    int audio_volume_known;
+    int audio_state_known;
     uint32_t active_workspace;
     uint32_t selected_app_index;
+    uint32_t app_directory_count;
+    uint64_t app_directory_generation;
+    uint64_t app_directory_entry_ids[WELCOME_APP_DIRECTORY_LIMIT];
+    char app_directory_names[WELCOME_APP_DIRECTORY_LIMIT][129];
     welcome_storage_volume_t storage_volumes[2];
     welcome_system_info_t system_info;
     int desktop_endpoint_handle;
     int time_format_endpoint_handle;
     int file_data_broker_handle;
+    int notification_endpoint_handle;
+    int notification_broker_handle;
     int driver_control_endpoint_handle;
     int app_manager_endpoint_handle;
     int app_install_broker_handle;
@@ -315,6 +347,11 @@ struct welcome_app {
     uint32_t settings_app_capabilities[OS_BUILTIN_APP_COUNT];
     uint32_t settings_app_network_granted[OS_BUILTIN_APP_COUNT];
     uint32_t settings_app_network_declared[OS_BUILTIN_APP_COUNT];
+    os_desktop_notification_record_v1_t notification_records[
+        OS_DESKTOP_NOTIFICATION_HISTORY_MAX];
+    uint32_t notification_record_count;
+    uint32_t notification_selected;
+    uint64_t notification_generation;
     char settings_last_app_summary[40];
     uint64_t driver_ids[SETTINGS_DRIVER_LIMIT];
     uint32_t driver_state_flags[SETTINGS_DRIVER_LIMIT];
@@ -773,6 +810,268 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
     return 0;
 }
 
+static uint16_t welcome_zip_u16(const uint8_t *bytes) {
+    return (uint16_t)((uint16_t)bytes[0] | ((uint16_t)bytes[1] << 8));
+}
+
+static uint32_t welcome_zip_u32(const uint8_t *bytes) {
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+           ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static int welcome_zip_read_at(int fd, uint64_t offset, void *destination,
+                               size_t length) {
+    if (!destination || offset > INT64_MAX ||
+        lseek(fd, (off_t)offset, SEEK_SET) != (off_t)offset)
+        return -1;
+    uint8_t *bytes = (uint8_t *)destination;
+    size_t completed = 0;
+    while (completed < length) {
+        ssize_t amount = read(fd, bytes + completed, length - completed);
+        if (amount < 0 && errno == EINTR) continue;
+        if (amount <= 0) return -1;
+        completed += (size_t)amount;
+    }
+    return 0;
+}
+
+/* Archive member names are never used as filesystem paths by this viewer.
+ * Still reject ambiguous and traversal names so a future extraction action
+ * cannot accidentally inherit an unsafe entry table. */
+static int welcome_zip_member_path_safe(const uint8_t *name, size_t length) {
+    if (!name || !length || length > 255U || name[0] == '/' ||
+        name[0] == '\\' || (length >= 2U && name[1] == ':'))
+        return 0;
+    size_t component = 0;
+    for (size_t i = 0; i < length; ++i) {
+        uint8_t ch = name[i];
+        if (ch < 0x20U || ch == 0x7fU || ch == '\\' || ch == 0)
+            return 0;
+        if (ch == '/') {
+            size_t component_length = i - component;
+            if (!component_length) return 0;
+            if ((component_length == 1U && name[component] == '.') ||
+                (component_length == 2U && name[component] == '.' &&
+                 name[component + 1U] == '.'))
+                return 0;
+            component = i + 1U;
+        }
+    }
+    size_t component_length = length - component;
+    if (!component_length) return 1; /* a single trailing slash */
+    return !((component_length == 1U && name[component] == '.') ||
+             (component_length == 2U && name[component] == '.' &&
+              name[component + 1U] == '.'));
+}
+
+static int welcome_file_manager_open_zip(welcome_app_t *app,
+                                         const char *path) {
+    if (!app || !path || !app->file_manager_entries) return -1;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "ARCHIVE CANNOT BE OPENED");
+        return -1;
+    }
+    struct stat info;
+    if (fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size < 22 || (uint64_t)info.st_size > UINT32_MAX) {
+        (void)close(fd);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "UNSUPPORTED ZIP SIZE OR TYPE");
+        return -1;
+    }
+    welcome_file_entry_t *entries = (welcome_file_entry_t *)calloc(
+        FILE_MANAGER_ENTRY_LIMIT, sizeof(*entries));
+    if (!entries) {
+        (void)close(fd);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "ARCHIVE MEMORY UNAVAILABLE");
+        return -1;
+    }
+
+    uint64_t file_size = (uint64_t)info.st_size;
+    size_t tail_size = file_size < 65557U ? (size_t)file_size : 65557U;
+    uint8_t *tail = (uint8_t *)malloc(tail_size);
+    if (!tail || welcome_zip_read_at(fd, file_size - tail_size, tail,
+                                     tail_size) != 0) {
+        free(tail);
+        free(entries);
+        (void)close(fd);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "ARCHIVE READ FAILED");
+        return -1;
+    }
+
+    size_t eocd_index = SIZE_MAX;
+    for (size_t i = tail_size - 22U;; --i) {
+        if (welcome_zip_u32(tail + i) == 0x06054b50U &&
+            (uint64_t)i + 22U + welcome_zip_u16(tail + i + 20U) ==
+                tail_size) {
+            eocd_index = i;
+            break;
+        }
+        if (!i) break;
+    }
+    if (eocd_index == SIZE_MAX) {
+        free(tail);
+        free(entries);
+        (void)close(fd);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "INVALID OR UNSUPPORTED ZIP");
+        return -1;
+    }
+    const uint8_t *eocd = tail + eocd_index;
+    uint64_t eocd_offset = file_size - tail_size + eocd_index;
+    uint16_t disk_number = welcome_zip_u16(eocd + 4U);
+    uint16_t directory_disk = welcome_zip_u16(eocd + 6U);
+    uint16_t entries_on_disk = welcome_zip_u16(eocd + 8U);
+    uint16_t entry_count = welcome_zip_u16(eocd + 10U);
+    uint32_t directory_size = welcome_zip_u32(eocd + 12U);
+    uint32_t directory_offset = welcome_zip_u32(eocd + 16U);
+    free(tail);
+
+    uint64_t directory_end = (uint64_t)directory_offset + directory_size;
+    if (disk_number || directory_disk || entries_on_disk != entry_count ||
+        entry_count > FILE_MANAGER_ENTRY_LIMIT ||
+        directory_size > 1024U * 1024U || directory_end != eocd_offset) {
+        free(entries);
+        (void)close(fd);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "MULTI-DISK/ZIP64/LARGE ZIP N/A");
+        return -1;
+    }
+
+    uint64_t cursor = directory_offset;
+    for (uint32_t i = 0; i < entry_count; ++i) {
+        uint8_t header[46];
+        if (cursor + sizeof(header) > directory_end ||
+            welcome_zip_read_at(fd, cursor, header, sizeof(header)) != 0 ||
+            welcome_zip_u32(header) != 0x02014b50U) {
+            free(entries);
+            (void)close(fd);
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "INVALID ZIP DIRECTORY");
+            return -1;
+        }
+        uint16_t made_by = welcome_zip_u16(header + 4U);
+        uint16_t flags = welcome_zip_u16(header + 8U);
+        uint16_t method = welcome_zip_u16(header + 10U);
+        uint32_t compressed_size = welcome_zip_u32(header + 20U);
+        uint32_t expanded_size = welcome_zip_u32(header + 24U);
+        uint16_t name_length = welcome_zip_u16(header + 28U);
+        uint16_t extra_length = welcome_zip_u16(header + 30U);
+        uint16_t comment_length = welcome_zip_u16(header + 32U);
+        uint16_t start_disk = welcome_zip_u16(header + 34U);
+        uint32_t external_attributes = welcome_zip_u32(header + 38U);
+        uint32_t local_header_offset = welcome_zip_u32(header + 42U);
+        uint64_t record_size = sizeof(header) + (uint64_t)name_length +
+                               extra_length + comment_length;
+        uint16_t allowed_flags = (uint16_t)(0x0008U | 0x0800U |
+            (method == 8U ? 0x0006U : 0U));
+        if (!name_length || name_length > 255U ||
+            record_size > directory_end - cursor || start_disk ||
+            (flags & (uint16_t)~allowed_flags) ||
+            (method != 0U && method != 8U) ||
+            compressed_size == UINT32_MAX || expanded_size == UINT32_MAX ||
+            local_header_offset >= file_size) {
+            free(entries);
+            (void)close(fd);
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "UNSUPPORTED ZIP ENTRY");
+            return -1;
+        }
+        uint8_t member_name[256];
+        if (welcome_zip_read_at(fd, cursor + sizeof(header), member_name,
+                                name_length) != 0 ||
+            !welcome_zip_member_path_safe(member_name, name_length)) {
+            free(entries);
+            (void)close(fd);
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "UNSAFE OR INVALID ARCHIVE PATH");
+            return -1;
+        }
+        int is_directory = member_name[name_length - 1U] == '/';
+        uint16_t unix_mode = (uint16_t)(external_attributes >> 16);
+        uint16_t unix_type = (uint16_t)(unix_mode & 0170000U);
+        if ((made_by >> 8U) == 3U && unix_type &&
+            !((is_directory && unix_type == 0040000U) ||
+              (!is_directory && unix_type == 0100000U))) {
+            free(entries);
+            (void)close(fd);
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "SPECIAL ARCHIVE ENTRY REJECTED");
+            return -1;
+        }
+        welcome_file_entry_t *entry = &entries[i];
+        memset(entry, 0, sizeof(*entry));
+        memcpy(entry->name, member_name, name_length);
+        entry->name[name_length] = '\0';
+        for (uint32_t n = 0; n < name_length; ++n) {
+            uint8_t ch = member_name[n];
+            entry->display_name[n] = ch >= 32U && ch <= 126U
+                ? (char)ch : '?';
+        }
+        entry->display_name[name_length] = '\0';
+        entry->is_directory = (uint8_t)is_directory;
+        entry->type = is_directory ? 4U : 8U;
+        entry->archive_method = method;
+        entry->archive_uncompressed_size = expanded_size;
+        cursor += record_size;
+    }
+    int close_result = close(fd);
+    if (close_result != 0 || cursor != directory_end ||
+        strlen(path) >= sizeof(app->archive_path)) {
+        free(entries);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "ZIP DIRECTORY CHECK FAILED");
+        return -1;
+    }
+    memcpy(app->file_manager_entries, entries,
+           (size_t)entry_count * sizeof(*entries));
+    free(entries);
+    app->file_manager_entry_count = entry_count;
+    app->file_manager_more_entries = 0;
+    app->file_manager_page = 0;
+    memcpy(app->archive_path, path, strlen(path) + 1U);
+    app->archive_mode = 1;
+    app->file_manager_preview = 0;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "ZIP: %u ITEMS; SIZE META",
+             app->file_manager_entry_count);
+    return 0;
+}
+
+static void welcome_file_manager_close_zip(welcome_app_t *app) {
+    if (!app || !app->archive_mode) return;
+    app->archive_mode = 0;
+    app->archive_path[0] = '\0';
+    app->file_manager_page = 0;
+    (void)welcome_file_manager_refresh(app);
+}
+
+static int welcome_file_manager_is_zip_path(const char *path) {
+    if (!path) return 0;
+    const char *base = strrchr(path, '/');
+    const char *extension = strrchr(base ? base + 1U : path, '.');
+    if (!extension || strlen(extension) != 4U || extension[0] != '.')
+        return 0;
+    return (extension[1] == 'z' || extension[1] == 'Z') &&
+           (extension[2] == 'i' || extension[2] == 'I') &&
+           (extension[3] == 'p' || extension[3] == 'P');
+}
+
+static int welcome_file_manager_is_bmp_path(const char *path) {
+    if (!path) return 0;
+    const char *base = strrchr(path, '/');
+    const char *extension = strrchr(base ? base + 1U : path, '.');
+    if (!extension || strlen(extension) != 4U || extension[0] != '.')
+        return 0;
+    return (extension[1] == 'b' || extension[1] == 'B') &&
+           (extension[2] == 'm' || extension[2] == 'M') &&
+           (extension[3] == 'p' || extension[3] == 'P');
+}
+
 static void welcome_file_manager_open(welcome_app_t *app, uint32_t index) {
     if (!app || index >= app->file_manager_entry_count) return;
     const welcome_file_entry_t *entry = &app->file_manager_entries[index];
@@ -808,6 +1107,10 @@ static void welcome_file_manager_open(welcome_app_t *app, uint32_t index) {
     }
     snprintf(path, sizeof(path), "%s/%s", app->file_manager_path,
              entry->name);
+    if (welcome_file_manager_is_zip_path(path)) {
+        (void)welcome_file_manager_open_zip(app, path);
+        return;
+    }
     int fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         snprintf(app->desktop_status, sizeof(app->desktop_status),
@@ -824,16 +1127,23 @@ static void welcome_file_manager_open(welcome_app_t *app, uint32_t index) {
     }
     snprintf(app->file_manager_preview_path,
              sizeof(app->file_manager_preview_path), "%s", path);
-    size_t output = 0;
-    for (ssize_t i = 0; i < count &&
-         output + 1U < sizeof(app->text_viewer_document); ++i) {
-        unsigned char ch = (unsigned char)contents[i];
-        if (ch == '\r') continue;
-        app->text_viewer_document[output++] =
-            (ch == '\n' || ch == '\t' || (ch >= 32U && ch <= 126U))
-                ? (char)(ch == '\t' ? ' ' : ch) : '?';
+    if (welcome_file_manager_is_bmp_path(path)) {
+        snprintf(app->text_viewer_document,
+                 sizeof(app->text_viewer_document),
+                 "BMP WALLPAPER\n24-BIT UNCOMPRESSED ONLY\nMAXIMUM 8 MB");
+    } else {
+        size_t output = 0;
+        for (ssize_t i = 0; i < count &&
+             output + 1U < sizeof(app->text_viewer_document); ++i) {
+            unsigned char ch = (unsigned char)contents[i];
+            if (ch == '\r') continue;
+            app->text_viewer_document[output++] =
+                (ch == '\n' || ch == '\t' ||
+                 (ch >= 32U && ch <= 126U))
+                    ? (char)(ch == '\t' ? ' ' : ch) : '?';
+        }
+        app->text_viewer_document[output] = '\0';
     }
-    app->text_viewer_document[output] = '\0';
     memcpy(app->file_manager_preview_name, entry->display_name,
            strlen(entry->display_name) + 1U);
     app->file_manager_preview = 1;
@@ -976,6 +1286,112 @@ static int welcome_file_manager_open_with_default(welcome_app_t *app) {
     }
     snprintf(app->desktop_status, sizeof(app->desktop_status),
              "TEXT VIEWER STARTED");
+    return 0;
+}
+
+static int welcome_file_manager_set_wallpaper(welcome_app_t *app) {
+    if (!app || !app->file_manager_mode || !app->file_manager_preview ||
+        !welcome_file_manager_is_bmp_path(app->file_manager_preview_path) ||
+        app->desktop_endpoint_handle < 0 ||
+        app->file_data_broker_handle < 0) {
+        if (app)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "SELECT A BMP IMAGE FIRST");
+        return -1;
+    }
+
+    int fd = open(app->file_manager_preview_path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "IMAGE CANNOT BE OPENED");
+        return -1;
+    }
+    struct stat info;
+    int failed = fstat(fd, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_size < 54 ||
+        (uint64_t)info.st_size > FILE_MANAGER_WALLPAPER_MAX_BYTES;
+    uint32_t byte_count = failed ? 0U : (uint32_t)info.st_size;
+    uint32_t page_count = failed ? 0U : (byte_count + 4095U) / 4096U;
+    long raw_handle = failed ? -1 : syscall(
+        OS_LINUX_SYS_MEMOBJ_CREATE,
+        (uint64_t)app->file_data_broker_handle, page_count);
+    int cap_handle = raw_handle >= 0 &&
+                     raw_handle < OS_LINUX_CAP_HANDLE_LIMIT
+        ? (int)raw_handle : -1;
+    if (cap_handle < 0) failed = 1;
+    int mapped = 0;
+    if (!failed && syscall(OS_LINUX_SYS_MEMOBJ_MAP,
+                           (uint64_t)cap_handle,
+                           OS_LINUX_MEMOBJ_MAP_BASE,
+                           OS_LINUX_MEMOBJ_MAP_WRITE) != 0)
+        failed = 1;
+    else if (!failed)
+        mapped = 1;
+    uint32_t offset = 0;
+    while (!failed && offset < byte_count) {
+        ssize_t amount = read(
+            fd, (uint8_t *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE + offset,
+            byte_count - offset);
+        if (amount < 0 && errno == EINTR) continue;
+        if (amount <= 0) {
+            failed = 1;
+            break;
+        }
+        offset += (uint32_t)amount;
+    }
+    uint8_t trailing_byte = 0;
+    ssize_t trailing_count = 0;
+    if (!failed) {
+        do {
+            trailing_count = read(fd, &trailing_byte, sizeof(trailing_byte));
+        } while (trailing_count < 0 && errno == EINTR);
+        if (trailing_count != 0) failed = 1;
+    }
+    if (close(fd) != 0) failed = 1;
+    if (mapped && syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                          (uint64_t)cap_handle,
+                          OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+        failed = 1;
+    if (!failed && syscall(OS_LINUX_SYS_CAP_REVOKE,
+                           (uint64_t)cap_handle,
+                           OS_LINUX_CAP_WRITE) != 0)
+        failed = 1;
+    if (failed) {
+        if (cap_handle >= 0)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                          (uint64_t)cap_handle,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "IMAGE READ FAILED OR EXCEEDS 8 MB");
+        return -1;
+    }
+
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_IMPORT_WALLPAPER_BMP;
+    request.data[1] = byte_count;
+    request.cap_handle = cap_handle;
+    request.cap_rights = OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT;
+    request.cap_flags = OS_LINUX_IPC_CAP_PRESENT;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)cap_handle,
+                  OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                      OS_LINUX_CAP_GRANT);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+            request.data[0] == OS_DESKTOP_STATUS_INVALID
+                ? "UNSUPPORTED OR INVALID BMP"
+                : "WALLPAPER IMPORT FAILED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "CUSTOM WALLPAPER APPLIED");
     return 0;
 }
 
@@ -1136,6 +1552,12 @@ static int welcome_snapshot_drop_grant(int handle) {
                    OS_LINUX_CAP_GRANT) == 0;
 }
 
+static int welcome_app_catalog_snapshot_valid(
+    const uint8_t *bytes, const os_desktop_snapshot_header_v2_t *header);
+static int welcome_app_directory_store(
+    welcome_app_t *app, const uint8_t *bytes,
+    const os_desktop_snapshot_header_v2_t *header);
+
 static void welcome_session_query(welcome_app_t *app, uint64_t operation) {
     if (!app || app->desktop_endpoint_handle < 0) return;
     ipc_msg_t message = {0};
@@ -1175,13 +1597,22 @@ static void welcome_session_query(welcome_app_t *app, uint64_t operation) {
         header->kind == expected_kind &&
         header->header_size == sizeof(*header) &&
         header->record_size != 0 && header->total_size >= sizeof(*header) &&
-        header->total_size <= 4096U &&
+        header->total_size <=
+            (operation == OS_DESKTOP_OP_GET_APP_CATALOG
+                ? OS_DESKTOP_APP_CATALOG_MAX_BYTES : 4096U) &&
         header->records_offset <= header->total_size &&
         header->record_count <=
             (header->total_size - header->records_offset) /
                 header->record_size &&
         header->strings_offset <= header->total_size &&
         header->strings_size <= header->total_size - header->strings_offset;
+    if (valid && operation == OS_DESKTOP_OP_GET_APP_CATALOG) {
+        const uint8_t *bytes = (const uint8_t *)(const void *)header;
+        valid = message.data[1] == header->generation &&
+            message.data[2] == header->record_count &&
+            welcome_app_catalog_snapshot_valid(bytes, header) &&
+            welcome_app_directory_store(app, bytes, header) == 0;
+    }
     if (valid) {
         printf("Welcome: desktop catalog returned %u entries\n",
                header->record_count);
@@ -1213,9 +1644,14 @@ static int welcome_app_catalog_snapshot_valid(
         header->kind != OS_DESKTOP_SNAPSHOT_APPLICATIONS ||
         header->header_size != sizeof(*header) ||
         header->record_size != sizeof(os_desktop_app_record_v2_t) ||
-        header->generation != OS_APP_CATALOG_GENERATION_V1 ||
-        header->record_count != OS_BUILTIN_APP_COUNT ||
-        header->total_size < sizeof(*header) || header->total_size > 4096U ||
+        (header->generation != OS_APP_CATALOG_GENERATION_V1 &&
+         ((uint32_t)(header->generation >> 32) !=
+              (uint32_t)OS_APP_CATALOG_GENERATION_V1 ||
+          (uint32_t)header->generation == 0)) ||
+        header->record_count < OS_BUILTIN_APP_COUNT ||
+        header->record_count > WELCOME_APP_DIRECTORY_LIMIT ||
+        header->total_size < sizeof(*header) ||
+        header->total_size > OS_DESKTOP_APP_CATALOG_MAX_BYTES ||
         header->records_offset < header->header_size ||
         header->records_offset > header->total_size ||
         header->record_count > (header->total_size - header->records_offset) /
@@ -1260,6 +1696,38 @@ static int welcome_app_catalog_snapshot_valid(
     uint32_t expected_permission_index = 0;
     for (uint32_t i = 0; i < header->record_count; ++i) {
         const os_desktop_app_record_v2_t *record = &records[i];
+        if (i >= OS_BUILTIN_APP_COUNT) {
+            if ((record->entry_id & 0xC000000000000000ULL) !=
+                    OS_APP_MANAGER_INSTALLED_ENTRY_BASE ||
+                record->flags != 0 || record->reserved != 0 ||
+                record->icon_asset_offset != 0 ||
+                record->icon_asset_length != 0 || record->icon_width != 0 ||
+                record->icon_height != 0 ||
+                record->first_action != expected_action_index ||
+                record->action_count != 0 ||
+                record->first_data_type != expected_data_type_index ||
+                record->data_type_count != 0 ||
+                record->first_permission != expected_permission_index ||
+                record->permission_count != 0 ||
+                record->app_id_length < 3U ||
+                record->app_id_length > 128U ||
+                record->display_name_length == 0 ||
+                record->display_name_length > 128U ||
+                !welcome_snapshot_string_inside(
+                    header, record->app_id_offset, record->app_id_length) ||
+                !welcome_snapshot_string_inside(
+                    header, record->display_name_offset,
+                    record->display_name_length))
+                return 0;
+            for (uint32_t j = 0; j < record->display_name_length; ++j) {
+                uint8_t ch = bytes[record->display_name_offset + j];
+                if (ch < 0x20U || ch > 0x7eU) return 0;
+            }
+            for (uint32_t j = 0; j < i; ++j)
+                if (records[j].entry_id == record->entry_id)
+                    return 0;
+            continue;
+        }
         const os_builtin_app_entry_v1_t *expected = &g_builtin_apps[i];
         size_t app_id_length = strnlen(expected->application_id, 129U);
         size_t display_name_length = strnlen(expected->display_name, 129U);
@@ -1384,6 +1852,34 @@ static int welcome_app_catalog_snapshot_valid(
         expected_permission_index == header->permissions_count;
 }
 
+static int welcome_app_directory_store(
+    welcome_app_t *app, const uint8_t *bytes,
+    const os_desktop_snapshot_header_v2_t *header) {
+    if (!app || !bytes || !header ||
+        header->record_count > WELCOME_APP_DIRECTORY_LIMIT)
+        return -1;
+    const os_desktop_app_record_v2_t *records =
+        (const os_desktop_app_record_v2_t *)(const void *)(
+            bytes + header->records_offset);
+    memset(app->app_directory_entry_ids, 0,
+           sizeof(app->app_directory_entry_ids));
+    memset(app->app_directory_names, 0,
+           sizeof(app->app_directory_names));
+    for (uint32_t i = 0; i < header->record_count; ++i) {
+        const os_desktop_app_record_v2_t *record = &records[i];
+        memcpy(app->app_directory_names[i],
+               bytes + record->display_name_offset,
+               record->display_name_length);
+        app->app_directory_names[i][record->display_name_length] = '\0';
+        app->app_directory_entry_ids[i] = record->entry_id;
+    }
+    app->app_directory_count = header->record_count;
+    app->app_directory_generation = header->generation;
+    if (app->selected_app_index >= app->app_directory_count)
+        app->selected_app_index = 0;
+    return 0;
+}
+
 static int welcome_settings_permission_query(welcome_app_t *app,
                                             uint32_t app_index,
                                             uint32_t *granted_out,
@@ -1448,7 +1944,8 @@ static int welcome_settings_permission_toggle(welcome_app_t *app,
     if (!app || app->selected_app_index >= app->settings_app_count ||
         (permission != OS_APP_CAPABILITY_NETWORK_CONNECT &&
          permission != OS_APP_CAPABILITY_NETWORK_LISTEN &&
-         permission != OS_APP_CAPABILITY_PRINTER_SUBMIT))
+         permission != OS_APP_CAPABILITY_PRINTER_SUBMIT &&
+         permission != OS_APP_CAPABILITY_NOTIFICATION_SEND))
         return -1;
     uint32_t index = app->selected_app_index;
     uint32_t declared = app->settings_app_network_declared[index];
@@ -1467,7 +1964,9 @@ static int welcome_settings_permission_toggle(welcome_app_t *app,
         permission == OS_APP_CAPABILITY_NETWORK_CONNECT
             ? "network.connect"
         : permission == OS_APP_CAPABILITY_NETWORK_LISTEN
-            ? "network.listen" : "printer.submit";
+            ? "network.listen"
+        : permission == OS_APP_CAPABILITY_PRINTER_SUBMIT
+            ? "printer.submit" : "notifications.send";
     snprintf(app->desktop_status, sizeof(app->desktop_status), "%s %s",
              (granted & permission) ? "RIGHT GRANTED:" : "RIGHT REVOKED:",
              permission_name);
@@ -1475,6 +1974,215 @@ static int welcome_settings_permission_toggle(welcome_app_t *app,
            g_builtin_apps[index].application_id,
            permission_name);
     fflush(stdout);
+    return 0;
+}
+
+static int welcome_notification_fixed_text_valid(const char *text,
+                                                 uint32_t capacity,
+                                                 uint16_t length) {
+    if (!text || !length || length >= capacity || text[length] != '\0')
+        return 0;
+    for (uint32_t i = 0; i < length; ++i) {
+        unsigned char ch = (unsigned char)text[i];
+        if (ch < 0x20U || ch > 0x7eU) return 0;
+    }
+    for (uint32_t i = (uint32_t)length + 1U; i < capacity; ++i)
+        if (text[i] != '\0') return 0;
+    return 1;
+}
+
+static int welcome_notification_center_refresh(welcome_app_t *app) {
+    if (!app || !app->notification_center_mode ||
+        app->desktop_endpoint_handle < 0)
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_GET_NOTIFICATION_SNAPSHOT;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+        request.cap_handle < 0 ||
+        request.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT) ||
+        request.reserved != 0 || request.data[2] >
+            OS_DESKTOP_NOTIFICATION_HISTORY_MAX) {
+        if (request.cap_flags == OS_LINUX_IPC_CAP_PRESENT &&
+            request.cap_handle >= 0)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                          (uint64_t)request.cap_handle,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NOTIFICATION HISTORY UNAVAILABLE");
+        return -1;
+    }
+    int handle = request.cap_handle;
+    if (!welcome_snapshot_drop_grant(handle) ||
+        syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NOTIFICATION SNAPSHOT MAP FAILED");
+        return -1;
+    }
+    const uint8_t *bytes = (const uint8_t *)(uintptr_t)
+        OS_LINUX_MEMOBJ_MAP_BASE;
+    os_desktop_notification_snapshot_v1_t header;
+    memcpy(&header, bytes, sizeof(header));
+    uint32_t count = header.record_count;
+    uint32_t expected_size = (uint32_t)sizeof(header) + count *
+        (uint32_t)sizeof(os_desktop_notification_record_v1_t);
+    int valid = header.magic == OS_DESKTOP_NOTIFICATION_MAGIC &&
+        header.version == 1U && header.header_size == sizeof(header) &&
+        header.reserved == 0 && count <=
+            OS_DESKTOP_NOTIFICATION_HISTORY_MAX &&
+        header.total_size == expected_size && expected_size <= 4096U &&
+        request.data[1] == header.generation &&
+        request.data[2] == header.record_count;
+    os_desktop_notification_record_v1_t records[
+        OS_DESKTOP_NOTIFICATION_HISTORY_MAX] = {0};
+    for (uint32_t i = 0; valid && i < count; ++i) {
+        memcpy(&records[i], bytes + sizeof(header) + i * sizeof(records[i]),
+               sizeof(records[i]));
+        int known_app = 0;
+        for (uint32_t app_index = 0; app_index < OS_BUILTIN_APP_COUNT;
+             ++app_index)
+            if (records[i].app_entry_id ==
+                g_builtin_apps[app_index].entry_id) {
+                known_app = 1;
+                break;
+            }
+        if (!records[i].id || !known_app || records[i].flags != 0 ||
+            !welcome_notification_fixed_text_valid(
+                records[i].title, sizeof(records[i].title),
+                records[i].title_length) ||
+            !welcome_notification_fixed_text_valid(
+                records[i].body, sizeof(records[i].body),
+                records[i].body_length))
+            valid = 0;
+    }
+    int unmap_ok = syscall(OS_LINUX_SYS_MEMOBJ_UNMAP, (uint64_t)handle,
+                           OS_LINUX_MEMOBJ_MAP_BASE, 0) == 0;
+    (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)handle,
+                  OS_LINUX_CAP_READ);
+    if (!valid || !unmap_ok) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NOTIFICATION SNAPSHOT INVALID");
+        return -1;
+    }
+    memcpy(app->notification_records, records, sizeof(records));
+    app->notification_record_count = count;
+    app->notification_generation = header.generation;
+    if (app->notification_selected >= count)
+        app->notification_selected = count ? count - 1U : 0U;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "NOTIFICATIONS: %u", count);
+    return 0;
+}
+
+static int welcome_notification_center_action(welcome_app_t *app,
+                                               uint32_t operation,
+                                               uint64_t notification_id) {
+    if (!app || !app->notification_center_mode ||
+        app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_DISMISS_NOTIFICATION &&
+         operation != OS_DESKTOP_OP_CLEAR_NOTIFICATION_HISTORY) ||
+        (operation == OS_DESKTOP_OP_DISMISS_NOTIFICATION &&
+         !notification_id))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    request.data[1] = operation == OS_DESKTOP_OP_DISMISS_NOTIFICATION
+        ? notification_id : 0U;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK) {
+        const char *failure = request.data[0] == OS_DESKTOP_STATUS_NOT_FOUND
+            ? "NOTIFICATION EXPIRED" : "NOTIFICATION ACTION FAILED";
+        (void)welcome_notification_center_refresh(app);
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 failure);
+        return -1;
+    }
+    app->notification_selected = 0;
+    return welcome_notification_center_refresh(app);
+}
+
+static int welcome_notification_post_sample(welcome_app_t *app) {
+    if (!app || !app->clipboard_provider_mode ||
+        app->notification_endpoint_handle < 0 ||
+        app->notification_broker_handle < 0) {
+        if (app) snprintf(app->desktop_status, sizeof(app->desktop_status),
+                          "GRANT IN SETTINGS, THEN RELAUNCH");
+        return -1;
+    }
+    long handle = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
+                          (uint64_t)app->notification_broker_handle, 1U);
+    if (handle < 0 || syscall(OS_LINUX_SYS_MEMOBJ_MAP, (uint64_t)handle,
+            OS_LINUX_MEMOBJ_MAP_BASE, OS_LINUX_MEMOBJ_MAP_WRITE) != 0) {
+        if (handle >= 0)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)handle,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NOTIFICATION BUFFER UNAVAILABLE");
+        return -1;
+    }
+    os_desktop_notification_request_v1_t payload = {0};
+    static const char title[] = "Clipboard Example";
+    static const char body[] = "A notification from an approved app.";
+    payload.magic = OS_DESKTOP_NOTIFICATION_MAGIC;
+    payload.version = 1U;
+    payload.size = sizeof(payload);
+    payload.title_length = sizeof(title) - 1U;
+    payload.body_length = sizeof(body) - 1U;
+    memcpy(payload.title, title, sizeof(title));
+    memcpy(payload.body, body, sizeof(body));
+    memcpy((void *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE, &payload,
+           sizeof(payload));
+    if (syscall(OS_LINUX_SYS_MEMOBJ_UNMAP, (uint64_t)handle,
+                OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0 ||
+        syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)handle,
+                OS_LINUX_CAP_WRITE) != 0) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NOTIFICATION BUFFER FINALIZE FAILED");
+        return -1;
+    }
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = OS_DESKTOP_OP_POST_NOTIFICATION;
+    request.cap_handle = (int32_t)handle;
+    request.cap_rights = OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT;
+    request.cap_flags = OS_LINUX_IPC_CAP_PRESENT | OS_LINUX_IPC_CAP_MOVE;
+    /* App Manager installs this shared endpoint with CAP_WRITE only. */
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL_WRITE,
+                      (uint64_t)app->notification_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 request.data[0] == OS_DESKTOP_STATUS_NOT_AUTHORIZED
+                    ? "GRANT IN SETTINGS, THEN RELAUNCH"
+                    : "NOTIFICATION POST FAILED");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "NOTIFICATION POSTED (%llu)",
+             (unsigned long long)request.data[1]);
     return 0;
 }
 
@@ -1952,15 +2660,15 @@ static int welcome_settings_catalog_refresh(welcome_app_t *app) {
     uint32_t capabilities[OS_BUILTIN_APP_COUNT] = {0};
     int valid = welcome_app_catalog_snapshot_valid(bytes, header) &&
         catalog.data[1] == header->generation &&
-        catalog.data[2] == header->record_count;
-    for (uint32_t i = 0; valid && i < header->record_count; ++i) {
+        catalog.data[2] == header->record_count &&
+        welcome_app_directory_store(app, bytes, header) == 0;
+    for (uint32_t i = 0; valid && i < OS_BUILTIN_APP_COUNT; ++i) {
         const os_desktop_app_record_v2_t *record =
             (const os_desktop_app_record_v2_t *)(const void *)(
                 bytes + header->records_offset +
                 i * sizeof(os_desktop_app_record_v2_t));
         capabilities[i] = record->flags;
     }
-    uint64_t generation = valid ? header->generation : 0;
     (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
                   (uint64_t)snapshot_handle, OS_LINUX_MEMOBJ_MAP_BASE, 0);
     (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
@@ -1973,7 +2681,7 @@ static int welcome_settings_catalog_refresh(welcome_app_t *app) {
 
     memcpy(app->settings_app_capabilities, capabilities,
            sizeof(capabilities));
-    app->settings_catalog_generation = generation;
+    app->settings_catalog_generation = OS_APP_CATALOG_GENERATION_V1;
     app->settings_app_count = OS_BUILTIN_APP_COUNT;
     for (uint32_t i = 0; i < app->settings_app_count; ++i)
         (void)welcome_settings_permission_query(
@@ -2027,7 +2735,7 @@ static int welcome_settings_last_app_refresh(welcome_app_t *app) {
     uint32_t app_index = OS_DESKTOP_LAST_APP_STATUS_INDEX(status.data[1]);
     uint32_t manager_status =
         OS_DESKTOP_LAST_APP_STATUS_MANAGER_STATUS(status.data[1]);
-    if (app_index >= OS_BUILTIN_APP_COUNT ||
+    if (app_index >= app->app_directory_count ||
         (manager_status != OS_APP_MANAGER_STATUS_RUNNING &&
          manager_status != OS_APP_MANAGER_STATUS_OK &&
          manager_status != OS_APP_MANAGER_STATUS_EXITED)) {
@@ -2036,20 +2744,22 @@ static int welcome_settings_last_app_refresh(welcome_app_t *app) {
                  "APP STATUS INVALID");
         return -1;
     }
-    const os_builtin_app_entry_v1_t *entry = &g_builtin_apps[app_index];
+    const char *display_name = app_index < OS_BUILTIN_APP_COUNT
+        ? g_builtin_apps[app_index].display_name
+        : app->app_directory_names[app_index];
     if (manager_status == OS_APP_MANAGER_STATUS_RUNNING) {
         snprintf(app->settings_last_app_summary,
                  sizeof(app->settings_last_app_summary),
-                 "LAST %.14s: RUNNING", entry->display_name);
+                 "LAST %.14s: RUNNING", display_name);
     } else if (manager_status == OS_APP_MANAGER_STATUS_OK) {
         snprintf(app->settings_last_app_summary,
                  sizeof(app->settings_last_app_summary),
-                 "LAST %.10s: EXIT %d", entry->display_name,
+                 "LAST %.10s: EXIT %d", display_name,
                  (int)(int32_t)status.data[2]);
     } else {
         snprintf(app->settings_last_app_summary,
                  sizeof(app->settings_last_app_summary),
-                 "LAST %.14s: EXITED", entry->display_name);
+                 "LAST %.14s: EXITED", display_name);
     }
     return 0;
 }
@@ -2104,7 +2814,11 @@ static int welcome_session_launch(welcome_app_t *app,
         catalog.data[2] == header->record_count;
     if (valid) {
         generation = header->generation;
-        entry_id = g_builtin_apps[selected_index].entry_id;
+        const os_desktop_app_record_v2_t *records =
+            (const os_desktop_app_record_v2_t *)(const void *)(
+                bytes + header->records_offset);
+        entry_id = records[selected_index].entry_id;
+        (void)welcome_app_directory_store(app, bytes, header);
     }
     (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
                   (uint64_t)snapshot_handle, OS_LINUX_MEMOBJ_MAP_BASE, 0);
@@ -2390,22 +3104,29 @@ static void welcome_terminal_execute(welcome_app_t *app) {
         welcome_terminal_append(app, "App/window actions use Desktop Session.");
     } else if (strcmp(command, "apps") == 0) {
         char line[TERMINAL_LINE_LENGTH];
-        welcome_terminal_append(app, "Boot-catalog applications:");
-        for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i) {
+        welcome_terminal_append(app, "Desktop application directory:");
+        uint32_t app_count = app->app_directory_count
+            ? app->app_directory_count : (uint32_t)OS_BUILTIN_APP_COUNT;
+        for (uint32_t i = 0; i < app_count; ++i) {
             snprintf(line, sizeof(line), "%u  %.54s", i + 1U,
-                     g_builtin_apps[i].display_name);
+                     app->app_directory_count
+                         ? app->app_directory_names[i]
+                         : g_builtin_apps[i].display_name);
             welcome_terminal_append(app, line);
         }
     } else if (strncmp(command, "launch ", 7U) == 0) {
         char *end = NULL;
         unsigned long number = strtoul(command + 7U, &end, 10);
         if (end == command + 7U || !end || *end || number == 0 ||
-            number > OS_BUILTIN_APP_COUNT) {
+            number > (app->app_directory_count
+                ? app->app_directory_count : OS_BUILTIN_APP_COUNT)) {
             welcome_terminal_append(app, "usage: launch <app number>");
         } else if (welcome_session_launch(app, (uint32_t)number - 1U) == 0) {
             char line[TERMINAL_LINE_LENGTH];
             snprintf(line, sizeof(line), "Started: %.52s",
-                     g_builtin_apps[number - 1U].display_name);
+                     app->app_directory_count
+                         ? app->app_directory_names[number - 1U]
+                         : g_builtin_apps[number - 1U].display_name);
             welcome_terminal_append(app, line);
         } else {
             welcome_terminal_append(app, app->desktop_status[0]
@@ -3023,15 +3744,20 @@ static int welcome_wallpaper_request(welcome_app_t *app, uint32_t operation,
         request.data[0] != OS_DESKTOP_STATUS_OK ||
         request.data[1] >= OS_DESKTOP_WALLPAPER_COUNT ||
         (operation == OS_DESKTOP_OP_GET_WALLPAPER &&
-         request.data[2] != OS_DESKTOP_WALLPAPER_COUNT)) {
+         ((request.data[2] >> 32U) > 1U ||
+          (uint32_t)request.data[2] != OS_DESKTOP_WALLPAPER_COUNT))) {
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  "WALLPAPER UPDATE FAILED");
         return -1;
     }
     app->wallpaper_id = (uint32_t)request.data[1];
+    app->wallpaper_custom = operation == OS_DESKTOP_OP_GET_WALLPAPER
+        ? (uint32_t)(request.data[2] >> 32U) : 0U;
     snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
              operation == OS_DESKTOP_OP_SET_WALLPAPER
-                 ? "WALLPAPER UPDATED" : "WALLPAPER READY");
+                 ? "WALLPAPER UPDATED"
+                 : app->wallpaper_custom
+                     ? "CUSTOM IMAGE ACTIVE" : "WALLPAPER READY");
     return 0;
 }
 
@@ -3090,6 +3816,304 @@ static int welcome_dock_visibility_toggle(welcome_app_t *app) {
     return welcome_dock_visibility_request(
         app, OS_DESKTOP_OP_SET_DOCK_VISIBILITY,
         app->dock_visible ? 0U : 1U);
+}
+
+static int welcome_audio_ipc_call(welcome_app_t *app, uint32_t operation,
+                                  uint32_t volume, ipc_msg_t *reply) {
+    if (!app || !reply || !app->settings_mode ||
+        app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_AUDIO_STATE &&
+         operation != OS_DESKTOP_OP_SET_AUDIO_VOLUME &&
+         operation != OS_DESKTOP_OP_TEST_AUDIO_OUTPUT) ||
+        (operation == OS_DESKTOP_OP_SET_AUDIO_VOLUME &&
+         volume > OS_DESKTOP_AUDIO_VOLUME_MAX) ||
+        (operation != OS_DESKTOP_OP_SET_AUDIO_VOLUME && volume != 0U)) {
+        if (app)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "AUDIO SETTINGS UNAVAILABLE");
+        return -1;
+    }
+
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_AUDIO_VOLUME)
+        request.data[1] = volume;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "AUDIO IPC CALL FAILED");
+        return -1;
+    }
+    if (request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "AUDIO IPC REPLY INVALID");
+        return -1;
+    }
+    if (request.data[0] != OS_DESKTOP_STATUS_OK) {
+        switch (request.data[0]) {
+        case OS_DESKTOP_STATUS_UNAVAILABLE:
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "AUDIO SERVICE UNAVAILABLE");
+            break;
+        case OS_DESKTOP_STATUS_NOT_AUTHORIZED:
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "AUDIO ACCESS DENIED");
+            break;
+        case OS_DESKTOP_STATUS_INVALID:
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "AUDIO REQUEST REJECTED");
+            break;
+        default:
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "AUDIO IPC STATUS %llu",
+                     (unsigned long long)request.data[0]);
+            break;
+        }
+        return -1;
+    }
+    *reply = request;
+    return 0;
+}
+
+static int welcome_audio_state_refresh(welcome_app_t *app) {
+    if (!app) return -1;
+    app->audio_state_known = 0;
+    app->audio_volume_known = 0;
+    ipc_msg_t reply;
+    if (welcome_audio_ipc_call(app, OS_DESKTOP_OP_GET_AUDIO_STATE, 0,
+                               &reply) != 0)
+        return -1;
+    if (reply.data[1] > OS_DESKTOP_AUDIO_VOLUME_MAX) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "AUDIO STATE REPLY INVALID");
+        return -1;
+    }
+    app->audio_volume = (uint32_t)reply.data[1];
+    app->audio_output_format = reply.data[2];
+    app->audio_volume_known = 1;
+    app->audio_state_known = 1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             app->audio_output_format
+                 ? "AUDIO OUTPUT READY" : "AUDIO OUTPUT UNAVAILABLE");
+    return 0;
+}
+
+static int welcome_audio_volume_set(welcome_app_t *app, uint32_t volume) {
+    if (!app) return -1;
+    ipc_msg_t reply;
+    if (welcome_audio_ipc_call(app, OS_DESKTOP_OP_SET_AUDIO_VOLUME,
+                               volume, &reply) != 0) {
+        app->audio_volume_known = 0;
+        return -1;
+    }
+    if (reply.data[1] != volume || reply.data[2] != 0) {
+        app->audio_volume_known = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "AUDIO VOLUME REPLY INVALID");
+        return -1;
+    }
+    app->audio_volume = volume;
+    app->audio_volume_known = 1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "AUDIO VOLUME SAVED");
+    return 0;
+}
+
+static int welcome_audio_volume_adjust(welcome_app_t *app, int direction) {
+    if (!app || !direction) return -1;
+    if (!app->audio_volume_known) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "AUDIO VOLUME UNAVAILABLE");
+        return -1;
+    }
+    uint32_t volume = app->audio_volume;
+    if (direction < 0)
+        volume = volume > 5U ? volume - 5U : 0U;
+    else
+        volume = volume <= OS_DESKTOP_AUDIO_VOLUME_MAX - 5U
+            ? volume + 5U : OS_DESKTOP_AUDIO_VOLUME_MAX;
+    if (volume == app->audio_volume) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "AUDIO VOLUME AT LIMIT");
+        return 0;
+    }
+    return welcome_audio_volume_set(app, volume);
+}
+
+static int welcome_audio_test_output(welcome_app_t *app) {
+    ipc_msg_t reply;
+    if (welcome_audio_ipc_call(app, OS_DESKTOP_OP_TEST_AUDIO_OUTPUT, 0,
+                               &reply) != 0)
+        return -1;
+    if (reply.data[1] != 0 || reply.data[2] != 0) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "AUDIO TEST REPLY INVALID");
+        return -1;
+    }
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "AUDIO TEST TONE PLAYED");
+    return 0;
+}
+
+static int welcome_display_mode_request(welcome_app_t *app,
+                                       uint32_t operation,
+                                       uint32_t mode_index) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_DISPLAY_MODE_INFO &&
+         operation != OS_DESKTOP_OP_GET_DISPLAY_MODE &&
+         operation != OS_DESKTOP_OP_SET_DISPLAY_MODE))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation != OS_DESKTOP_OP_GET_DISPLAY_MODE_INFO) {
+        if (!app->display_output_ref ||
+            mode_index >= app->display_mode_count) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DISPLAY MODES UNAVAILABLE");
+            return -1;
+        }
+        request.data[1] = app->display_output_ref;
+        request.data[2] = mode_index;
+    }
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0) {
+        app->display_mode_known = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DISPLAY MODE SERVICE FAILED");
+        return -1;
+    }
+    if (request.data[0] != OS_DESKTOP_STATUS_OK) {
+        if (request.data[0] == OS_DESKTOP_STATUS_STALE_SNAPSHOT) {
+            app->display_mode_known = 0;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DISPLAY CHANGED - REFRESH");
+        } else if (request.data[0] == OS_DESKTOP_STATUS_UNAVAILABLE) {
+            app->display_mode_known = 0;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DISPLAY MODE SETTING UNAVAILABLE");
+        } else if (request.data[0] == OS_DESKTOP_STATUS_NOT_FOUND) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DISPLAY MODE NOT FOUND");
+        } else {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DISPLAY MODE REQUEST REJECTED");
+        }
+        return -1;
+    }
+    if (operation == OS_DESKTOP_OP_GET_DISPLAY_MODE_INFO) {
+        uint64_t output_ref = request.data[1];
+        uint32_t mode_count = OS_DESKTOP_DISPLAY_MODE_INFO_COUNT(
+            request.data[2]);
+        uint32_t current_index =
+            OS_DESKTOP_DISPLAY_MODE_INFO_CURRENT_INDEX(request.data[2]);
+        if (!output_ref ||
+            !os_gpu_output_v2_output_generation(output_ref) ||
+            !mode_count || mode_count > OS_DESKTOP_DISPLAY_MODE_MAX ||
+            current_index >= mode_count) {
+            app->display_mode_known = 0;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DISPLAY MODE INFO INVALID");
+            return -1;
+        }
+        app->display_output_ref = output_ref;
+        app->display_mode_count = mode_count;
+        app->display_current_mode_index = current_index;
+        if (operation == OS_DESKTOP_OP_GET_DISPLAY_MODE_INFO)
+            app->display_selected_mode_index = current_index;
+    } else if (operation == OS_DESKTOP_OP_GET_DISPLAY_MODE) {
+        uint32_t width = os_gpu_output_width(request.data[1]);
+        uint32_t height = os_gpu_output_height(request.data[1]);
+        uint32_t refresh = os_gpu_output_v2_mode_refresh_millihz(
+            request.data[2]);
+        uint32_t flags = os_gpu_output_v2_mode_flags(request.data[2]);
+        if (!width || !height || width > 8192U || height > 8192U ||
+            (flags & ~(OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT |
+                       OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED |
+                       OS_GPU_OUTPUT_V2_MODE_FLAG_INTERLACED))) {
+            app->display_mode_known = 0;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DISPLAY MODE DATA INVALID");
+            return -1;
+        }
+        app->display_selected_mode_index = mode_index;
+        app->display_mode_width = width;
+        app->display_mode_height = height;
+        app->display_mode_refresh_millihz = refresh;
+        app->display_mode_flags = flags;
+        app->display_mode_known = 1;
+    } else {
+        uint64_t output_ref = request.data[1];
+        uint32_t active_index = (uint32_t)request.data[2];
+        if (!output_ref ||
+            !os_gpu_output_v2_output_generation(output_ref) ||
+            (request.data[2] >> 32) || active_index >= app->display_mode_count) {
+            app->display_mode_known = 0;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DISPLAY MODE REPLY INVALID");
+            return -1;
+        }
+        app->display_output_ref = output_ref;
+        app->display_current_mode_index = active_index;
+        app->display_selected_mode_index = active_index;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DISPLAY MODE APPLIED");
+    }
+    return 0;
+}
+
+static int welcome_display_mode_get_selected(welcome_app_t *app) {
+    if (!app || !app->display_mode_count) return -1;
+    return welcome_display_mode_request(
+        app, OS_DESKTOP_OP_GET_DISPLAY_MODE,
+        app->display_selected_mode_index);
+}
+
+static int welcome_display_mode_refresh(welcome_app_t *app) {
+    if (!app || welcome_display_mode_request(
+            app, OS_DESKTOP_OP_GET_DISPLAY_MODE_INFO, 0U) != 0)
+        return -1;
+    if (welcome_display_mode_get_selected(app) != 0) return -1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "DISPLAY MODES READY");
+    return 0;
+}
+
+static int welcome_display_mode_select(welcome_app_t *app, int direction) {
+    if (!app || !app->display_mode_known || !app->display_mode_count ||
+        !direction)
+        return -1;
+    uint32_t index = app->display_selected_mode_index;
+    index = direction < 0
+        ? (index + app->display_mode_count - 1U) % app->display_mode_count
+        : (index + 1U) % app->display_mode_count;
+    return welcome_display_mode_request(
+        app, OS_DESKTOP_OP_GET_DISPLAY_MODE, index);
+}
+
+static int welcome_display_mode_apply(welcome_app_t *app) {
+    if (!app || !app->display_mode_known ||
+        app->display_selected_mode_index == app->display_current_mode_index) {
+        if (app) snprintf(app->desktop_status, sizeof(app->desktop_status),
+                          "SELECT A DIFFERENT DISPLAY MODE");
+        return -1;
+    }
+    int rc = welcome_display_mode_request(
+        app, OS_DESKTOP_OP_SET_DISPLAY_MODE,
+        app->display_selected_mode_index);
+    if (rc == 0 && welcome_display_mode_get_selected(app) == 0)
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "DISPLAY MODE APPLIED");
+    return rc;
 }
 
 static uint32_t welcome_wallpaper_preview_color(uint32_t wallpaper_id,
@@ -3261,6 +4285,10 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
     } else if (app->settings_page == SETTINGS_PAGE_SIDELOAD) {
         welcome_settings_sideload_refresh(app);
         welcome_settings_installed_refresh(app);
+    } else if (app->settings_page == SETTINGS_PAGE_DISPLAY) {
+        (void)welcome_display_mode_refresh(app);
+    } else if (app->settings_page == SETTINGS_PAGE_AUDIO) {
+        (void)welcome_audio_state_refresh(app);
     }
 }
 
@@ -3693,19 +4721,19 @@ static void welcome_paint(welcome_app_t *app) {
                     color = 0xff2869a8U;
                 else if (app->settings_page == 1 &&
                          design_x >= 24U && design_x < 92U &&
-                         design_y >= 116U && design_y < 130U)
+                         design_y >= 130U && design_y < 143U)
                     color = 0xff35485cU;
                 else if (app->settings_page == 1 &&
                          design_x >= 92U && design_x < 160U &&
-                         design_y >= 116U && design_y < 130U)
+                         design_y >= 130U && design_y < 143U)
                     color = 0xff35485cU;
                 else if (app->settings_page == 1 &&
                          design_x >= 160U && design_x < 228U &&
-                         design_y >= 116U && design_y < 130U)
+                         design_y >= 130U && design_y < 143U)
                     color = 0xff503d45U;
                 else if (app->settings_page == 1 &&
                          design_x >= 228U && design_x < 296U &&
-                         design_y >= 116U && design_y < 130U)
+                         design_y >= 130U && design_y < 143U)
                     color = 0xff2869a8U;
                 else if (app->settings_page == 2 &&
                          design_x >= 24U && design_x < 158U &&
@@ -3754,6 +4782,32 @@ static void welcome_paint(welcome_app_t *app) {
                 else if (app->settings_page == 4 &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 126U && design_y < 144U)
+                    color = 0xff2869a8U;
+                else if (app->settings_page == SETTINGS_PAGE_DISPLAY &&
+                         design_x >= 24U && design_x < 144U &&
+                         design_y >= 110U && design_y < 132U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == SETTINGS_PAGE_DISPLAY &&
+                         design_x >= 160U && design_x < 296U &&
+                         design_y >= 110U && design_y < 132U)
+                    color = 0xff35485cU;
+                else if (app->settings_page == SETTINGS_PAGE_DISPLAY &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 136U && design_y < 156U)
+                    color = 0xff2869a8U;
+                else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
+                         design_x >= 24U && design_x < 96U &&
+                         design_y >= 108U && design_y < 132U)
+                    color = app->audio_volume_known
+                        ? 0xff35485cU : 0xff29333dU;
+                else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
+                         design_x >= 100U && design_x < 172U &&
+                         design_y >= 108U && design_y < 132U)
+                    color = app->audio_volume_known
+                        ? 0xff35485cU : 0xff29333dU;
+                else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
+                         design_x >= 24U && design_x < 296U &&
+                         design_y >= 136U && design_y < 156U)
                     color = 0xff2869a8U;
                 else if (app->settings_page == SETTINGS_PAGE_WALLPAPER &&
                          design_x >= 24U && design_x < 296U &&
@@ -3986,6 +5040,14 @@ static void welcome_paint(welcome_app_t *app) {
                         welcome_scale_x(app, 24U),
                         welcome_scale_y(app, 112U), 0xffffd28aU);
                 }
+                if (declared & OS_APP_CAPABILITY_NOTIFICATION_SEND) {
+                    welcome_draw_text(app,
+                        (granted & OS_APP_CAPABILITY_NOTIFICATION_SEND)
+                            ? "NOTIFICATIONS: APPROVED (CLICK/G)"
+                            : "NOTIFICATIONS: BLOCKED (CLICK/G)",
+                        welcome_scale_x(app, 24U),
+                        welcome_scale_y(app, 120U), 0xffffd28aU);
+                }
                 if (!declared && selected_app->requested_permission_count) {
                     const os_app_permission_request_v1_t *request =
                         &selected_app->requested_permissions[0];
@@ -4014,24 +5076,24 @@ static void welcome_paint(welcome_app_t *app) {
                                   welcome_scale_y(app, 65U), 0xfff4f8fcU);
             }
             welcome_draw_text(app, "PREV", welcome_scale_x(app, 31U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
             welcome_draw_text(app, "NEXT", welcome_scale_x(app, 85U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
             welcome_draw_text(app, "CLEAR", welcome_scale_x(app, 133U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
             welcome_draw_text(app, "TEST", welcome_scale_x(app, 193U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
             welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 242U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
             snprintf(value, sizeof(value), "CLIP:%s PRI:%s C:CLEAR T:TEST",
                      app->control_selection_available ? "SET" : "EMPTY",
                      app->control_primary_selection_available
                          ? "SET" : "EMPTY");
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 145U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 158U), 0xffd2e3f2U);
             welcome_draw_text(app, app->settings_last_app_summary,
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 132U), 0xffb8caddU);
+                              welcome_scale_y(app, 145U), 0xffb8caddU);
         } else if (app->settings_page == 2) {
             char value[40];
             snprintf(value, sizeof(value), "WORKSPACE %u OF %u",
@@ -4198,21 +5260,140 @@ static void welcome_paint(welcome_app_t *app) {
                 ? app->desktop_status : "SYSTEM INFO",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 146U),
                 0xffd2e3f2U);
+        } else if (app->settings_page == SETTINGS_PAGE_DISPLAY) {
+            char mode_text[64];
+            if (!app->display_mode_known || !app->display_mode_count) {
+                welcome_draw_text(app, "DISPLAY MODE SERVICE UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 60U), 0xffffd28aU);
+            } else {
+                snprintf(mode_text, sizeof(mode_text), "MODE %u OF %u",
+                         app->display_selected_mode_index + 1U,
+                         app->display_mode_count);
+                welcome_draw_text(app, mode_text,
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 51U), 0xffb8caddU);
+                snprintf(mode_text, sizeof(mode_text), "%ux%u",
+                         app->display_mode_width,
+                         app->display_mode_height);
+                welcome_draw_text(app, mode_text,
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 68U), 0xfff4f8fcU);
+                if (app->display_mode_refresh_millihz) {
+                    uint32_t hz_whole =
+                        app->display_mode_refresh_millihz / 1000U;
+                    uint32_t hz_fraction =
+                        (app->display_mode_refresh_millihz % 1000U) / 10U;
+                    snprintf(mode_text, sizeof(mode_text),
+                             "REFRESH %u.%02u HZ",
+                             hz_whole, hz_fraction);
+                } else {
+                    snprintf(mode_text, sizeof(mode_text),
+                             "REFRESH RATE UNKNOWN");
+                }
+                welcome_draw_text(app, mode_text,
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 84U), 0xffb8caddU);
+                welcome_draw_text(app,
+                    app->display_selected_mode_index ==
+                            app->display_current_mode_index
+                        ? "CURRENT MODE"
+                        : (app->display_mode_flags &
+                               OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED)
+                            ? "PREFERRED MODE" : "SUPPORTED MODE",
+                    welcome_scale_x(app, 24U),
+                    welcome_scale_y(app, 98U), 0xffb8caddU);
+                welcome_draw_text(app, "PREVIOUS",
+                                  welcome_scale_x(app, 42U),
+                                  welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                welcome_draw_text(app, "NEXT",
+                                  welcome_scale_x(app, 213U),
+                                  welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                welcome_draw_text(app, "APPLY DISPLAY MODE",
+                                  welcome_scale_x(app, 82U),
+                                  welcome_scale_y(app, 143U), 0xffe7f0f8U);
+            }
+            welcome_draw_text(app, "LEFT/RIGHT SELECT  ENTER APPLY",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 158U), 0xffb8caddU);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "MODE APPLIES TO THIS OUTPUT",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 173U),
+                0xffd2e3f2U);
+        } else if (app->settings_page == SETTINGS_PAGE_AUDIO) {
+            const uint64_t expected_format =
+                ((uint64_t)OS_AUDIO_OUTPUT_RATE_HZ << 32) |
+                ((uint64_t)OS_AUDIO_OUTPUT_CHANNELS << 16) |
+                OS_AUDIO_OUTPUT_FRAME_BYTES;
+            welcome_draw_text(app,
+                app->audio_state_known && app->audio_output_format
+                    ? "OUTPUT DEVICE READY"
+                    : "OUTPUT DEVICE UNAVAILABLE",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 53U),
+                app->audio_state_known && app->audio_output_format
+                    ? 0xfff4f8fcU : 0xffffd28aU);
+            welcome_draw_text(app,
+                app->audio_state_known &&
+                        app->audio_output_format == expected_format
+                    ? "48 KHZ STEREO S16LE" : "FORMAT UNAVAILABLE",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 69U),
+                app->audio_state_known &&
+                        app->audio_output_format == expected_format
+                    ? 0xffb8caddU : 0xffffd28aU);
+            if (app->audio_volume_known) {
+                snprintf(value, sizeof(value), "MASTER VOLUME %u%%",
+                         app->audio_volume);
+                welcome_draw_text(app, value,
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 88U), 0xfff4f8fcU);
+            } else {
+                welcome_draw_text(app, "MASTER VOLUME UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 88U), 0xffffd28aU);
+            }
+            welcome_draw_text(app, "- 5%",
+                              welcome_scale_x(app, 47U),
+                              welcome_scale_y(app, 123U), 0xffe7f0f8U);
+            welcome_draw_text(app, "+ 5%",
+                              welcome_scale_x(app, 121U),
+                              welcome_scale_y(app, 123U), 0xffe7f0f8U);
+            welcome_draw_text(app, "TEST OUTPUT",
+                              welcome_scale_x(app, 115U),
+                              welcome_scale_y(app, 151U), 0xffe7f0f8U);
+            welcome_draw_text(app, "LEFT / RIGHT VOLUME  ENTER TEST",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 165U), 0xffb8caddU);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "AUDIO SETTINGS",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 173U),
+                0xffd2e3f2U);
         } else if (app->settings_page == SETTINGS_PAGE_WALLPAPER) {
             static const char *const names[OS_DESKTOP_WALLPAPER_COUNT] = {
                 "DEFAULT", "BLUE HORIZON", "AURORA", "DUSK",
             };
             uint32_t id = app->wallpaper_id < OS_DESKTOP_WALLPAPER_COUNT
                 ? app->wallpaper_id : OS_DESKTOP_WALLPAPER_DEFAULT;
-            welcome_draw_text(app, "BUILT-IN GRADIENT PRESET",
+            welcome_draw_text(app,
+                              app->wallpaper_custom
+                                  ? "CUSTOM WALLPAPER ACTIVE"
+                                  : "BUILT-IN GRADIENT PRESET",
                               welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 53U), 0xffb8caddU);
-            welcome_draw_text(app, names[id], welcome_scale_x(app, 30U),
+            welcome_draw_text(app,
+                              app->wallpaper_custom
+                                  ? "CUSTOM BMP IMAGE" : names[id],
+                              welcome_scale_x(app, 30U),
                               welcome_scale_y(app, 88U), 0xffffffffU);
-            welcome_draw_text(app, "NEXT PRESET (CLICK / RIGHT)",
+            welcome_draw_text(app,
+                              app->wallpaper_custom
+                                  ? "CHOOSE A PRESET TO REPLACE"
+                                  : "NEXT PRESET (CLICK / RIGHT)",
                               welcome_scale_x(app, 53U),
                               welcome_scale_y(app, 130U), 0xffe7f0f8U);
-            welcome_draw_text(app, "LEFT / RIGHT TO CHANGE",
+            welcome_draw_text(app,
+                              app->wallpaper_custom
+                                  ? "IMPORT BMP IN FILE MANAGER"
+                                  : "LEFT / RIGHT TO CHANGE",
                               welcome_scale_x(app, 73U),
                               welcome_scale_y(app, 151U), 0xffb8caddU);
             welcome_draw_text(app, app->desktop_status[0]
@@ -4454,13 +5635,60 @@ static void welcome_paint(welcome_app_t *app) {
             0xffa9c5b0U);
         return;
     }
-    if (app->file_manager_mode) {
-        welcome_draw_text(app, "FILE MANAGER", welcome_scale_x(app, 16U),
+    if (app->notification_center_mode) {
+        welcome_draw_text(app, "NOTIFICATION CENTER",
+                          welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), 0xffe7f0f8U);
-        welcome_draw_text(app, app->file_manager_path,
+        welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 24U),
+                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+        for (uint32_t i = 0; i < app->notification_record_count; ++i) {
+            const os_desktop_notification_record_v1_t *record =
+                &app->notification_records[i];
+            const char *sender = "Application";
+            for (uint32_t app_index = 0; app_index < OS_BUILTIN_APP_COUNT;
+                 ++app_index)
+                if (g_builtin_apps[app_index].entry_id ==
+                    record->app_entry_id) {
+                    sender = g_builtin_apps[app_index].display_name;
+                    break;
+                }
+            uint32_t y = 48U + i * 14U;
+            char line[64];
+            snprintf(line, sizeof(line), "%c %.18s: %.27s",
+                     i == app->notification_selected ? '>' : ' ', sender,
+                     record->title);
+            welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, y),
+                              i == app->notification_selected
+                                  ? 0xfff4f8fcU : 0xffb8caddU);
+            snprintf(line, sizeof(line), "  %.48s", record->body);
+            welcome_draw_text(app, line, welcome_scale_x(app, 30U),
+                              welcome_scale_y(app, y + 8U), 0xff9eb3c6U);
+        }
+        if (!app->notification_record_count)
+            welcome_draw_text(app, "NO NOTIFICATIONS",
+                              welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 66U), 0xffb8caddU);
+        welcome_draw_text(app, "DISMISS", welcome_scale_x(app, 45U),
+                          welcome_scale_y(app, 163U), 0xffe7f0f8U);
+        welcome_draw_text(app, "CLEAR ALL", welcome_scale_x(app, 188U),
+                          welcome_scale_y(app, 163U), 0xfff4e5e8U);
+        welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "ARROWS SELECT / DEL DISMISS",
+            welcome_scale_x(app, 24U), welcome_scale_y(app, 174U),
+            0xffd2e3f2U);
+        return;
+    }
+    if (app->file_manager_mode) {
+        welcome_draw_text(app, app->archive_mode ? "ARCHIVE MANAGER"
+                                                : "FILE MANAGER",
+                          welcome_scale_x(app, 16U),
+                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        welcome_draw_text(app, app->archive_mode ? app->archive_path
+                                                  : app->file_manager_path,
                           welcome_scale_x(app, 24U),
                           welcome_scale_y(app, 31U), 0xffb8caddU);
-        if (app->file_manager_preview) {
+        if (app->file_manager_preview && !app->archive_mode) {
             welcome_draw_text(app, "BACK", welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 47U), 0xffe7f0f8U);
             welcome_draw_text(app, app->file_manager_preview_name,
@@ -4469,16 +5697,26 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, app->text_viewer_document,
                               welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 64U), 0xfff4f8fcU);
-            welcome_draw_text(app, "OPEN WITH TEXT VIEWER",
+            welcome_draw_text(app,
+                              welcome_file_manager_is_bmp_path(
+                                  app->file_manager_preview_path)
+                                  ? "SET AS WALLPAPER"
+                                  : "OPEN WITH TEXT VIEWER",
                               welcome_scale_x(app, 106U),
                               welcome_scale_y(app, 150U), 0xffe7f0f8U);
         } else {
-            welcome_draw_text(app, "UP", welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
-            welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 84U),
-                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
-            welcome_draw_text(app, "VOL", welcome_scale_x(app, 132U),
-                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            if (app->archive_mode) {
+                welcome_draw_text(app, "BACK TO FOLDER",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            } else {
+                welcome_draw_text(app, "UP", welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 84U),
+                                  welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                welcome_draw_text(app, "VOL", welcome_scale_x(app, 132U),
+                                  welcome_scale_y(app, 47U), 0xffe7f0f8U);
+            }
             uint32_t page_count = (app->file_manager_entry_count +
                 FILE_MANAGER_VISIBLE_ENTRY_COUNT - 1U) /
                 FILE_MANAGER_VISIBLE_ENTRY_COUNT;
@@ -4500,14 +5738,24 @@ static void welcome_paint(welcome_app_t *app) {
                 visible = FILE_MANAGER_VISIBLE_ENTRY_COUNT;
             for (uint32_t row = 0; row < visible; ++row) {
                 uint32_t i = first + row;
-                char label[272];
-                snprintf(label, sizeof(label), "%s%s",
-                         app->file_manager_entries[i].is_directory
-                             ? "[DIR] " : "      ",
-                         app->file_manager_entries[i].display_name);
+                char label[288];
+                const welcome_file_entry_t *entry =
+                    &app->file_manager_entries[i];
+                if (app->archive_mode) {
+                    snprintf(label, sizeof(label), "%sM %uB %.220s",
+                             entry->is_directory ? "[DIR]" :
+                                 (entry->archive_method == 0U
+                                     ? "[STO]" : "[DEF]"),
+                             entry->archive_uncompressed_size,
+                             entry->display_name);
+                } else {
+                    snprintf(label, sizeof(label), "%s%s",
+                             entry->is_directory ? "[DIR] " : "      ",
+                             entry->display_name);
+                }
                 welcome_draw_text(app, label, welcome_scale_x(app, 24U),
                     welcome_scale_y(app, 63U + row * 13U),
-                    app->file_manager_entries[i].is_directory
+                    entry->is_directory
                         ? 0xffa9c5b0U : 0xfff4f8fcU);
             }
         }
@@ -4548,6 +5796,9 @@ static void welcome_paint(welcome_app_t *app) {
         welcome_draw_text(app, "CLICK TO SHARE SAMPLE TEXT",
                           welcome_scale_x(app, 24U),
                           welcome_scale_y(app, 58U), 0xfff4f8fcU);
+        welcome_draw_text(app, "POST NOTIFICATION (CLICK / N)",
+                          welcome_scale_x(app, 24U),
+                          welcome_scale_y(app, 82U), 0xffffd28aU);
         welcome_draw_text(app, app->desktop_status[0]
             ? app->desktop_status : "NO EXTRA SYSTEM RIGHTS",
             welcome_scale_x(app, 24U), welcome_scale_y(app, 92U),
@@ -4571,8 +5822,12 @@ static void welcome_paint(welcome_app_t *app) {
         ? app->desktop_status : "SESSION OFFLINE",
         welcome_scale_x(app, 34U), welcome_scale_y(app, 68U),
         0xffb8caddU);
-    const char *selected_name = app->selected_app_index < OS_BUILTIN_APP_COUNT
-        ? g_builtin_apps[app->selected_app_index].display_name : "INVALID";
+    const char *selected_name = app->app_directory_count
+        ? (app->selected_app_index < app->app_directory_count
+            ? app->app_directory_names[app->selected_app_index] : "INVALID")
+        : (app->selected_app_index < OS_BUILTIN_APP_COUNT
+            ? g_builtin_apps[app->selected_app_index].display_name
+            : "INVALID");
     welcome_draw_text(app, "APP:", welcome_scale_x(app, 34U),
                       welcome_scale_y(app, 100U), 0xffb8caddU);
     welcome_draw_text(app, selected_name, welcome_scale_x(app, 70U),
@@ -4857,9 +6112,39 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         printf("Clipboard Example: pointer press received x=%d y=%d serial=%u\n",
                design_x, design_y, serial);
         fflush(stdout);
-        if (welcome_clipboard_provider_publish(app, serial) != 0) {
+        if (design_y >= 78 && design_y < 104) {
+            (void)welcome_notification_post_sample(app);
+            welcome_present(app);
+        } else if (welcome_clipboard_provider_publish(app, serial) != 0) {
             snprintf(app->desktop_status, sizeof(app->desktop_status),
                      "CLIPBOARD SERVICE ERROR");
+            welcome_present(app);
+        }
+        return;
+    }
+    if (app->notification_center_mode) {
+        if (button == BUTTON_LEFT &&
+            state == WL_POINTER_BUTTON_STATE_PRESSED) {
+            if (design_y >= 28 && design_y < 44 &&
+                design_x >= 20 && design_x < 100) {
+                (void)welcome_notification_center_refresh(app);
+            } else if (design_y >= 48 && design_y < 160 &&
+                       design_x >= 20 && design_x < 300) {
+                uint32_t selected = (uint32_t)(design_y - 48) / 14U;
+                if (selected < app->notification_record_count)
+                    app->notification_selected = selected;
+            } else if (design_y >= 160 && design_y < 176) {
+                if (design_x < 160 && app->notification_record_count &&
+                    app->notification_selected <
+                        app->notification_record_count)
+                    (void)welcome_notification_center_action(
+                        app, OS_DESKTOP_OP_DISMISS_NOTIFICATION,
+                        app->notification_records[
+                            app->notification_selected].id);
+                else if (design_x >= 160)
+                    (void)welcome_notification_center_action(
+                        app, OS_DESKTOP_OP_CLEAR_NOTIFICATION_HISTORY, 0);
+            }
             welcome_present(app);
         }
         return;
@@ -4890,16 +6175,60 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
     if (app->terminal_mode) return;
     if (app->file_manager_mode && button == BUTTON_LEFT &&
         state == WL_POINTER_BUTTON_STATE_PRESSED) {
-        if (app->file_manager_preview) {
+        if (app->file_manager_preview && !app->archive_mode) {
             if (design_y >= 38 && design_y < 58 &&
                 design_x >= 20 && design_x < 72) {
                 app->file_manager_preview = 0;
                 welcome_present(app);
             } else if (design_y >= 144 && design_y < 164 &&
                        design_x >= 96 && design_x < 224) {
-                (void)welcome_file_manager_open_with_default(app);
+                if (welcome_file_manager_is_bmp_path(
+                        app->file_manager_preview_path))
+                    (void)welcome_file_manager_set_wallpaper(app);
+                else
+                    (void)welcome_file_manager_open_with_default(app);
                 welcome_present(app);
             }
+            return;
+        }
+        if (app->archive_mode) {
+            if (design_y >= 38 && design_y < 58 &&
+                design_x >= 20 && design_x < 154) {
+                welcome_file_manager_close_zip(app);
+            } else if (design_y >= 38 && design_y < 58 &&
+                       design_x >= 156 && design_x < 210) {
+                if (app->file_manager_page) --app->file_manager_page;
+            } else if (design_y >= 38 && design_y < 58 &&
+                       design_x >= 212 && design_x < 264) {
+                uint32_t page_count = (app->file_manager_entry_count +
+                    FILE_MANAGER_VISIBLE_ENTRY_COUNT - 1U) /
+                    FILE_MANAGER_VISIBLE_ENTRY_COUNT;
+                if (page_count && app->file_manager_page + 1U < page_count)
+                    ++app->file_manager_page;
+            } else if (design_y >= 60 && design_y < 151 &&
+                       design_x >= 20 && design_x < 300) {
+                uint32_t index = app->file_manager_page *
+                    FILE_MANAGER_VISIBLE_ENTRY_COUNT +
+                    (uint32_t)(design_y - 60) / 13U;
+                if (index < app->file_manager_entry_count) {
+                    const welcome_file_entry_t *entry =
+                        &app->file_manager_entries[index];
+                    if (entry->is_directory)
+                        snprintf(app->desktop_status,
+                                 sizeof(app->desktop_status),
+                                 "DIRECTORY; NESTED VIEW N/A");
+                    else
+                        snprintf(app->desktop_status,
+                                 sizeof(app->desktop_status),
+                                 "%s META %uB; NO EXTRACT",
+                                 entry->archive_method == 0U
+                                     ? "STORED" : "DEFLATE",
+                                 entry->archive_uncompressed_size);
+                }
+            } else {
+                return;
+            }
+            welcome_present(app);
             return;
         }
         if (design_y >= 38 && design_y < 58 &&
@@ -5004,6 +6333,27 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                     welcome_settings_sideload_remove_action(app);
                 }
             }
+        } else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
+                   design_y >= 108 && design_y < 132 &&
+                   design_x >= 24 && design_x < 96) {
+            (void)welcome_audio_volume_adjust(app, -1);
+        } else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
+                   design_y >= 108 && design_y < 132 &&
+                   design_x >= 100 && design_x < 172) {
+            (void)welcome_audio_volume_adjust(app, 1);
+        } else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
+                   design_y >= 136 && design_y < 156 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_audio_test_output(app);
+        } else if (app->settings_page == SETTINGS_PAGE_DISPLAY &&
+                   design_y >= 110 && design_y < 132 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_display_mode_select(
+                app, design_x < 160 ? -1 : 1);
+        } else if (app->settings_page == SETTINGS_PAGE_DISPLAY &&
+                   design_y >= 136 && design_y < 156 &&
+                   design_x >= 24 && design_x < 296) {
+            (void)welcome_display_mode_apply(app);
         } else if (app->settings_page == 0 &&
                    design_y >= 96 && design_y < 132 &&
                    design_x >= 24 && design_x < 296) {
@@ -5051,7 +6401,16 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             (void)welcome_settings_permission_toggle(
                 app, OS_APP_CAPABILITY_PRINTER_SUBMIT);
         } else if (app->settings_page == 1 &&
-                   design_y >= 119 && design_y < 130 &&
+                   design_y >= 119 && design_y < 128 &&
+                   design_x >= 24 && design_x < 296 &&
+                   app->selected_app_index < app->settings_app_count &&
+                   (app->settings_app_network_declared[
+                        app->selected_app_index] &
+                    OS_APP_CAPABILITY_NOTIFICATION_SEND)) {
+            (void)welcome_settings_permission_toggle(
+                app, OS_APP_CAPABILITY_NOTIFICATION_SEND);
+        } else if (app->settings_page == 1 &&
+                   design_y >= 130 && design_y < 143 &&
                    design_x >= 24 && design_x < 296) {
             if (design_x < 78 && app->settings_app_count) {
                 uint32_t count = app->settings_app_count;
@@ -5174,8 +6533,9 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         design_y < 92 || design_y >= 148)
         return;
     app->highlighted = !app->highlighted;
-    app->selected_app_index = (app->selected_app_index + 1U) %
-                              (uint32_t)OS_BUILTIN_APP_COUNT;
+    uint32_t app_count = app->app_directory_count
+        ? app->app_directory_count : (uint32_t)OS_BUILTIN_APP_COUNT;
+    app->selected_app_index = (app->selected_app_index + 1U) % app_count;
     welcome_present(app);
 }
 
@@ -5426,6 +6786,30 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
                  "CLIPBOARD TEST QUEUED");
         return 1;
     }
+    if (app->settings_page == SETTINGS_PAGE_AUDIO) {
+        if (key == 105U || key == 106U) {
+            (void)welcome_audio_volume_adjust(app,
+                                               key == 105U ? -1 : 1);
+            return 1;
+        }
+        if (key == 28U || key == 57U) {
+            (void)welcome_audio_test_output(app);
+            return 1;
+        }
+        return 0;
+    }
+    if (app->settings_page == SETTINGS_PAGE_DISPLAY) {
+        if (key == 105U || key == 106U) {
+            (void)welcome_display_mode_select(app,
+                                               key == 105U ? -1 : 1);
+            return 1;
+        }
+        if (key == 28U || key == 57U) {
+            (void)welcome_display_mode_apply(app);
+            return 1;
+        }
+        return 0;
+    }
     if (app->settings_page == SETTINGS_PAGE_WALLPAPER) {
         if (key == 105U || key == 106U) {
             (void)welcome_wallpaper_advance(app, key == 105U ? -1 : 1);
@@ -5529,6 +6913,9 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
                         ? OS_APP_CAPABILITY_NETWORK_LISTEN
                         : (declared & OS_APP_CAPABILITY_PRINTER_SUBMIT)
                             ? OS_APP_CAPABILITY_PRINTER_SUBMIT : 0U;
+            if (!permission &&
+                (declared & OS_APP_CAPABILITY_NOTIFICATION_SEND))
+                permission = OS_APP_CAPABILITY_NOTIFICATION_SEND;
             if (permission)
                 (void)welcome_settings_permission_toggle(app, permission);
             else
@@ -5584,11 +6971,46 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
     }
     if (key_state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
     if (app->clipboard_provider_mode) {
-        if (welcome_clipboard_provider_publish(app, serial) != 0) {
+        if (key == 49U) {
+            (void)welcome_notification_post_sample(app);
+            welcome_present(app);
+        } else if (welcome_clipboard_provider_publish(app, serial) != 0) {
             snprintf(app->desktop_status, sizeof(app->desktop_status),
                      "CLIPBOARD SERVICE ERROR");
             welcome_present(app);
         }
+        return;
+    }
+    if (app->notification_center_mode) {
+        if (app->notification_record_count &&
+            (key == 103U || key == 108U)) {
+            if (key == 103U)
+                app->notification_selected = app->notification_selected
+                    ? app->notification_selected - 1U
+                    : app->notification_record_count - 1U;
+            else
+                app->notification_selected =
+                    (app->notification_selected + 1U) %
+                    app->notification_record_count;
+        } else if (key == 111U && app->notification_record_count &&
+                   app->notification_selected <
+                       app->notification_record_count) {
+            (void)welcome_notification_center_action(
+                app, OS_DESKTOP_OP_DISMISS_NOTIFICATION,
+                app->notification_records[app->notification_selected].id);
+        } else if (key == 46U) {
+            (void)welcome_notification_center_action(
+                app, OS_DESKTOP_OP_CLEAR_NOTIFICATION_HISTORY, 0);
+        } else if (key == 63U) {
+            (void)welcome_notification_center_refresh(app);
+        } else if (key == 28U && app->notification_record_count &&
+                   app->notification_selected <
+                       app->notification_record_count) {
+            (void)welcome_notification_center_action(
+                app, OS_DESKTOP_OP_DISMISS_NOTIFICATION,
+                app->notification_records[app->notification_selected].id);
+        }
+        welcome_present(app);
         return;
     }
     if (app->task_manager_mode) {
@@ -5639,11 +7061,18 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
         return;
     }
     if (app->file_manager_mode) {
-        if (app->file_manager_preview && key == 1U) {
+        if (app->archive_mode && key == 1U) {
+            welcome_file_manager_close_zip(app);
+            welcome_present(app);
+        } else if (app->file_manager_preview && key == 1U) {
             app->file_manager_preview = 0;
             welcome_present(app);
         } else if (app->file_manager_preview && key == 28U) {
-            (void)welcome_file_manager_open_with_default(app);
+            if (welcome_file_manager_is_bmp_path(
+                    app->file_manager_preview_path))
+                (void)welcome_file_manager_set_wallpaper(app);
+            else
+                (void)welcome_file_manager_open_with_default(app);
             welcome_present(app);
         }
         return;
@@ -6295,7 +7724,8 @@ static int welcome_initialize(welcome_app_t *app) {
             app->toplevel, &toplevel_listener, app) != 0)
         goto toplevel_failed;
     xdg_toplevel_set_title(app->toplevel, app->settings_mode
-        ? "System Settings" : app->clipboard_provider_mode
+        ? "System Settings" : app->notification_center_mode
+            ? "Notification Center" : app->clipboard_provider_mode
             ? "Clipboard Example" : app->text_viewer_mode
                 ? "Text Viewer" : app->file_manager_mode
                     ? "File Manager" : app->clock_mode
@@ -6305,7 +7735,9 @@ static int welcome_initialize(welcome_app_t *app) {
                                     ? "Welcome secondary"
                                     : "Welcome to your OS");
     xdg_toplevel_set_app_id(app->toplevel, app->settings_mode
-        ? "org.os.system.settings" : app->clipboard_provider_mode
+        ? "org.os.system.settings" : app->notification_center_mode
+            ? "org.os.system.notification-center"
+            : app->clipboard_provider_mode
             ? "org.os.example.clipboard" : app->text_viewer_mode
                 ? "org.os.system.text-viewer" : app->file_manager_mode
                     ? "org.os.system.file-manager" : app->clock_mode
@@ -6406,6 +7838,8 @@ int main(int argc, char **argv) {
     app.desktop_endpoint_handle = -1;
     app.time_format_endpoint_handle = -1;
     app.file_data_broker_handle = -1;
+    app.notification_endpoint_handle = -1;
+    app.notification_broker_handle = -1;
     app.driver_control_endpoint_handle = -1;
     app.app_manager_endpoint_handle = -1;
     app.app_install_broker_handle = -1;
@@ -6424,6 +7858,8 @@ int main(int argc, char **argv) {
         strcmp(argv[0], "/system/apps/task-manager") == 0;
     app.terminal_mode = argc > 0 && argv[0] &&
         strcmp(argv[0], "/system/apps/terminal") == 0;
+    app.notification_center_mode = argc > 0 && argv[0] &&
+        strcmp(argv[0], "/system/apps/notification-center") == 0;
     int data_cap_handle = -1;
     uint32_t data_size = 0;
     uint32_t data_type = 0;
@@ -6455,6 +7891,14 @@ int main(int argc, char **argv) {
                    welcome_parse_named_handle(
                        argv[i], "--file-data-broker=",
                        &app.file_data_broker_handle)) {
+        } else if (app.notification_endpoint_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--notification-endpoint=",
+                       &app.notification_endpoint_handle)) {
+        } else if (app.notification_broker_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--notification-broker=",
+                       &app.notification_broker_handle)) {
         } else if (app.driver_control_endpoint_handle < 0 &&
                    welcome_parse_named_handle(
                        argv[i], "--driver-control-endpoint=",
@@ -6510,6 +7954,18 @@ int main(int argc, char **argv) {
     }
     if (app.terminal_mode && app.desktop_endpoint_handle < 0) {
         puts("Terminal: desktop-session capability is missing");
+        return 2;
+    }
+    if (app.notification_center_mode &&
+        app.desktop_endpoint_handle < 0) {
+        puts("Notification Center: desktop-session capability is missing");
+        return 2;
+    }
+    if ((app.notification_endpoint_handle >= 0) !=
+        (app.notification_broker_handle >= 0) ||
+        ((app.notification_endpoint_handle >= 0) &&
+         !app.clipboard_provider_mode)) {
+        puts("Clipboard Example: incomplete notification capability");
         return 2;
     }
     if (app.text_viewer_mode &&
@@ -6572,7 +8028,10 @@ int main(int argc, char **argv) {
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
     } else if (app.task_manager_mode) {
         (void)welcome_task_manager_refresh(&app);
+    } else if (app.notification_center_mode) {
+        (void)welcome_notification_center_refresh(&app);
     } else if (app.terminal_mode) {
+        welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG);
         welcome_terminal_append(&app, "OS Terminal ready.");
         welcome_terminal_append(&app, "Type help for available commands.");
     } else if (!app.text_viewer_mode && !app.file_manager_mode &&

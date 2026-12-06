@@ -9,8 +9,10 @@ files.
 
 ## What the source tree contains
 
-- The vendored snapshot contains 471 C files: 409 per-driver sources, the
-  separate `ntoskrnl.c`, and 61 Win32 sources across 57 user-mode components.
+- The vendored snapshot contains 582 C files: 409 per-driver sources, the
+  separate `ntoskrnl.c`, and 172 Win32 sources across 168 user-mode component
+  directories. These are source-tree counts, not a measure of behavioral or
+  API completeness.
 - The external Downloads README is stale: it reports 232/425, while the
   vendored `STATUS.md` and workspace integration record report 409 driver
   sources and 38 work-order entries remaining. Treat those as project-reported

@@ -5,11 +5,15 @@
 #include "driver_compat_code_cache.h"
 #include "driver_compat_elf64_loader.h"
 
-#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 29U
+#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 41U
 #define DRIVER_COMPAT_LINUX_SHIM_EXPORT_MAX 256U
 #define DRIVER_COMPAT_LINUX_MUTEX_MAX 64U
 #define DRIVER_COMPAT_LINUX_SPINLOCK_MAX 64U
 #define DRIVER_COMPAT_LINUX_RWLOCK_MAX 64U
+#define DRIVER_COMPAT_LINUX_WORKQUEUE_MAX 16U
+#define DRIVER_COMPAT_LINUX_WORK_ITEM_MAX 128U
+#define DRIVER_COMPAT_LINUX_SYSTEM_PERCPU_WQ_HANDLE \
+    UINT64_C(0xFFFFF00000000001)
 #define DRIVER_COMPAT_LINUX_SHIM_NAME_MAX \
     DRIVER_COMPAT_ELF64_SYMBOL_NAME_MAX
 #define DRIVER_COMPAT_LINUX_KERNEL_SYMBOL_MAX (1U << 16)
@@ -143,13 +147,30 @@ typedef enum {
     DRIVER_COMPAT_LINUX_SHIM_FREE_PAGE = 0x4C58007AU,
     DRIVER_COMPAT_LINUX_SHIM_ALLOC_PAGES = 0x4C58007BU,
     DRIVER_COMPAT_LINUX_SHIM_FREE_PAGES_STRUCT = 0x4C58007CU,
+    DRIVER_COMPAT_LINUX_SHIM_REQUEST_FIRMWARE = 0x4C58007DU,
+    DRIVER_COMPAT_LINUX_SHIM_RELEASE_FIRMWARE = 0x4C58007EU,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_REGISTER_DRIVER = 0x4C58007FU,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_UNREGISTER_DRIVER = 0x4C580080U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_ALLOC_IRQ_VECTORS = 0x4C580081U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_IRQ_VECTOR = 0x4C580082U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_FREE_IRQ_VECTORS = 0x4C580083U,
+    DRIVER_COMPAT_LINUX_SHIM_ALLOC_WORKQUEUE_KEY = 0x4C580084U,
+    DRIVER_COMPAT_LINUX_SHIM_DESTROY_WORKQUEUE = 0x4C580085U,
+    DRIVER_COMPAT_LINUX_SHIM_QUEUE_WORK_ON = 0x4C580086U,
+    DRIVER_COMPAT_LINUX_SHIM_CANCEL_WORK_SYNC = 0x4C580087U,
+    DRIVER_COMPAT_LINUX_SHIM_WORK_BUSY = 0x4C580088U,
+    DRIVER_COMPAT_LINUX_SHIM_DMA_SET_MAX_SEG_SIZE = 0x4C580089U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_ENABLE_MSI = 0x4C58008AU,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_DISABLE_MSI = 0x4C58008BU,
+    DRIVER_COMPAT_LINUX_SHIM_FLUSH_WORKQUEUE = 0x4C58008CU,
 } driver_compat_linux_builtin_shim_id_t;
 
-#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 25U
+#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 34U
 #define DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE 4096ULL
 #define DRIVER_COMPAT_LINUX_MMIO_HOST_BASE 0x500000000ULL
 #define DRIVER_COMPAT_LINUX_MMIO_GUEST_BASE 0xFFFF800000000000ULL
 #define DRIVER_COMPAT_LINUX_GUEST_DIRECT_MAP_BASE 0xFFFF888000000000ULL
+#define DRIVER_COMPAT_LINUX_MMIO_GRANT_MAX 6U
 #define DRIVER_COMPAT_LINUX_MMIO_MAPPING_MAX 8U
 #define DRIVER_COMPAT_LINUX_MMIO_SLOT_STRIDE \
     (4096ULL * DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE)
@@ -162,6 +183,30 @@ typedef enum {
      DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE)
 #define DRIVER_COMPAT_LINUX_SG_TABLE_ALLOCATION_MAX 128U
 #define DRIVER_COMPAT_LINUX_PAGE_ALLOCATION_MAX 128U
+#define DRIVER_COMPAT_LINUX_FIRMWARE_MAP_MAX 16U
+#define DRIVER_COMPAT_LINUX_FIRMWARE_REQUEST_MAX 16U
+#define DRIVER_COMPAT_LINUX_FIRMWARE_NAME_MAX 127U
+#define DRIVER_COMPAT_LINUX_FIRMWARE_HOST_BASE 0x700000000ULL
+#define DRIVER_COMPAT_LINUX_FIRMWARE_SLOT_STRIDE (16ULL * 1024ULL * 1024ULL)
+#define DRIVER_COMPAT_LINUX_IRQ_VECTOR_MAX 8U
+#define DRIVER_COMPAT_LINUX_IRQ_NUMBER_BASE 0x70000000U
+#define DRIVER_COMPAT_LINUX_PCI_IRQ_MODE_NONE 0U
+#define DRIVER_COMPAT_LINUX_PCI_IRQ_MODE_MSI 1U
+#define DRIVER_COMPAT_LINUX_PCI_IRQ_MODE_MSIX 2U
+#define DRIVER_COMPAT_LINUX_PCI_IRQ_MODE_INTX 3U
+
+typedef struct {
+    uint32_t irq_cap_handle;
+    uint32_t linux_irq_number;
+    int32_t endpoint_cap_handle;
+    uint32_t handler_offset;
+    uint32_t thread_handler_offset;
+    uint32_t allocated;
+    uint32_t registered;
+    uint32_t callback_active;
+    uint32_t reserved;
+    uint64_t dev_id;
+} driver_compat_linux_irq_vector_t;
 typedef struct {
     uint64_t guest_address;
     uint32_t locked;
@@ -192,10 +237,47 @@ typedef struct {
 } driver_compat_linux_page_allocation_t;
 
 typedef struct {
+    const char *name;
+    uint32_t name_length;
+    uint32_t cap_handle;
+    uint64_t size;
+    uint64_t mapping_base;
+    uint32_t mapped;
+    uint32_t reserved;
+} driver_compat_linux_firmware_map_t;
+
+typedef struct {
+    uint64_t firmware_struct;
+    uint64_t firmware_data;
+    uint32_t map_index;
+    uint32_t active;
+} driver_compat_linux_firmware_request_t;
+
+struct driver_compat_linux_shim_binding;
+struct driver_compat_linux_group_export;
+
+/* Reserved hostcall-ID window used only by coordinated group exports. */
+#define DRIVER_COMPAT_LINUX_GROUP_SHIM_ID_BASE 0x4C5A0000U
+#define DRIVER_COMPAT_LINUX_GROUP_SHIM_ID_MAX 64U
+
+typedef struct {
     uint64_t guest_address;
     uint32_t reader_count;
     uint32_t writer_locked;
 } driver_compat_linux_rwlock_state_t;
+
+#define DRIVER_COMPAT_LINUX_MMIO_GRANT_NO_BAR UINT32_MAX
+
+/* One independent manifest MMIO capability and its complete physical range.
+ * BAR-backed grants also bind the exact BAR slot and BAR-relative page offset.
+ * A legacy direct grant uses DRIVER_COMPAT_LINUX_MMIO_GRANT_NO_BAR. */
+typedef struct {
+    uint64_t physical_base;
+    uint32_t cap_handle;
+    uint32_t pages;
+    uint32_t bar_index;
+    uint64_t bar_offset_pages;
+} driver_compat_linux_mmio_grant_t;
 
 typedef struct {
     uint64_t requested_physical;
@@ -204,8 +286,29 @@ typedef struct {
     uint32_t mapped_pages;
     uint32_t reference_count;
     uint32_t state;
-    uint32_t reserved;
+    uint32_t grant_index;
 } driver_compat_linux_mmio_mapping_t;
+
+typedef struct {
+    uint64_t guest_handle;
+    uint32_t flags;
+    uint32_t active;
+} driver_compat_linux_workqueue_t;
+
+typedef struct {
+    uint64_t guest_work_address;
+    uint64_t sequence;
+    uint32_t callback_entry;
+    uint32_t queue_index;
+    uint32_t state;
+    uint32_t rerun;
+    uint32_t rerun_callback_entry;
+    uint32_t rerun_queue_index;
+} driver_compat_linux_work_item_t;
+
+#define DRIVER_COMPAT_LINUX_WORK_ITEM_IDLE 0U
+#define DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING 1U
+#define DRIVER_COMPAT_LINUX_WORK_ITEM_RUNNING 2U
 
 typedef struct {
     uint64_t guest_base;
@@ -223,6 +326,11 @@ typedef struct {
     uint32_t direction;
 } driver_compat_linux_dma_allocation_t;
 
+/* Single-guest-instance runner state.  PCI/MMIO/DMA/IRQ/work/lock/page/
+ * firmware entries are keyed by guest address or have single-owner fields and
+ * have no member/instance ownership tag.  Do not share this context between
+ * multiple guest instances: Linux .ko module groups are disabled for exactly
+ * that reason and the shim binding validator rejects group bindings. */
 typedef struct {
     uint32_t abi_version;
     uint32_t irq_cap_handle;
@@ -235,19 +343,53 @@ typedef struct {
     uint32_t registered;
     uint32_t callback_active;
     uint64_t dev_id;
-    uint32_t mmio_cap_handle;
-    uint32_t mmio_pages;
-    uint64_t mmio_physical_base;
+    uint32_t mmio_grant_count;
+    uint32_t mmio_reserved2;
+    driver_compat_linux_mmio_grant_t mmio_grants[
+        DRIVER_COMPAT_LINUX_MMIO_GRANT_MAX];
     driver_compat_linux_mmio_mapping_t mmio_mappings[
         DRIVER_COMPAT_LINUX_MMIO_MAPPING_MAX];
     uint32_t mmio_device_cap_handle;
-    uint32_t mmio_reserved2;
+    uint32_t mmio_reserved3;
     uint32_t pci_enable_references;
     uint32_t pci_memory_decode_enabled;
     uint64_t pci_guest_device;
     uint32_t pci_requested_bars;
     uint32_t pci_resource_reserved;
     uint64_t pci_resource_guest_device;
+    uint64_t pci_synthetic_device;
+    uint64_t pci_synthetic_bus;
+    uint64_t pci_driver_guest_address;
+    uint64_t pci_id_table_guest_address;
+    uint64_t pci_probe_entry;
+    uint64_t pci_remove_entry;
+    uint64_t pci_matched_id_guest_address;
+    uint32_t pci_driver_registered;
+    uint32_t pci_device_bound;
+    uint32_t pci_irq_vector_count;
+    uint32_t pci_irq_vector_mode;
+    uint32_t pci_callback_active;
+    uint32_t pci_dispatch_depth;
+    uint32_t pci_layout_version;
+    uint32_t pci_state_reserved;
+    uint32_t pci_legacy_msi_enabled;
+    uint32_t pci_legacy_msi_original_irq;
+    uint64_t pci_legacy_msi_device;
+    uint32_t work_struct_size;
+    uint32_t work_struct_data_offset;
+    uint32_t work_struct_func_offset;
+    uint32_t workqueue_nr_cpus;
+    uint32_t workqueue_reserved;
+    driver_compat_linux_workqueue_t workqueues[
+        DRIVER_COMPAT_LINUX_WORKQUEUE_MAX];
+    driver_compat_linux_work_item_t work_items[
+        DRIVER_COMPAT_LINUX_WORK_ITEM_MAX];
+    uint64_t work_sequence_next;
+    uint64_t workqueue_handle_next;
+    uint64_t active_work_address;
+    driver_compat_linux_irq_vector_t pci_irq_vectors[
+        DRIVER_COMPAT_LINUX_IRQ_VECTOR_MAX];
+    const struct driver_compat_linux_shim_binding *active_binding;
     uint32_t virtual_irq_enabled;
     uint32_t spinlock_reserved;
     driver_compat_linux_mutex_state_t mutexes[
@@ -261,6 +403,7 @@ typedef struct {
     uint32_t dma_max_address_bits;
     uint32_t dma_streaming_address_bits;
     uint32_t dma_coherent_address_bits;
+    uint32_t dma_max_segment_size;
     uint32_t dma_active_count;
     uint32_t dma_bus_master_requested;
     uint32_t dma_bus_master_enabled;
@@ -281,6 +424,12 @@ typedef struct {
         DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX];
     driver_compat_linux_page_allocation_t page_allocations[
         DRIVER_COMPAT_LINUX_PAGE_ALLOCATION_MAX];
+    uint32_t firmware_map_count;
+    uint32_t firmware_request_count;
+    driver_compat_linux_firmware_map_t firmware_maps[
+        DRIVER_COMPAT_LINUX_FIRMWARE_MAP_MAX];
+    driver_compat_linux_firmware_request_t firmware_requests[
+        DRIVER_COMPAT_LINUX_FIRMWARE_REQUEST_MAX];
 } driver_compat_linux_runner_context_t;
 
 typedef struct {
@@ -300,6 +449,74 @@ typedef struct {
     /* Offset from the target kernel's __per_cpu_start, or NOT_PERCPU. */
     uint32_t percpu_offset;
 } driver_compat_linux_kernel_symbol_crc_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t vendor;
+    uint32_t device;
+    uint32_t subvendor;
+    uint32_t subdevice;
+    uint32_t class_code;
+    uint32_t class_mask;
+    uint32_t driver_data;
+    /* UINT32_MAX when this field is absent in the pinned target kernel. */
+    uint32_t override_only;
+} driver_compat_linux_pci_device_id_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t name;
+    uint32_t id_table;
+    uint32_t probe;
+    uint32_t remove;
+} driver_compat_linux_pci_driver_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t dev;
+    uint32_t bus;
+    uint32_t devfn;
+    uint32_t vendor;
+    uint32_t device;
+    uint32_t subsystem_vendor;
+    uint32_t subsystem_device;
+    uint32_t class_code;
+    uint32_t revision;
+    uint32_t irq;
+    uint32_t resource;
+} driver_compat_linux_pci_dev_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t driver_data;
+} driver_compat_linux_device_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t number;
+} driver_compat_linux_pci_bus_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t start;
+    uint32_t end;
+    uint32_t flags;
+} driver_compat_linux_resource_layout_t;
+
+/* Profile-pinned offsets attributed to one target vmlinux BTF digest. The
+ * optional PCI registration shim accepts synthetic guest objects only when
+ * every required layout is validated against this exact profile. */
+typedef struct {
+    uint32_t version;
+    uint32_t reserved;
+    uint8_t source_btf_sha256[32];
+    driver_compat_linux_pci_device_id_layout_t pci_device_id;
+    driver_compat_linux_pci_driver_layout_t pci_driver;
+    driver_compat_linux_pci_dev_layout_t pci_dev;
+    driver_compat_linux_device_layout_t device;
+    driver_compat_linux_pci_bus_layout_t pci_bus;
+    driver_compat_linux_resource_layout_t resource;
+} driver_compat_linux_pci_layout_t;
 
 /* One immutable import personality for one exact Linux module build profile.
  * Built-in bounded memory and guest-heap helpers are always present.
@@ -333,15 +550,30 @@ typedef struct {
     uint32_t kernel_scatterlist_size;
     uint32_t kernel_sg_dma_length_offset;
     uint32_t kernel_sg_chain_enabled;
+    driver_compat_linux_pci_layout_t kernel_pci_layout;
+    /* Exact target configuration and BTF data for bounded workqueue support. */
+    uint32_t kernel_workqueue_nr_cpus;
+    uint32_t kernel_work_struct_size;
+    uint32_t kernel_work_struct_data_offset;
+    uint32_t kernel_work_struct_func_offset;
 } driver_compat_linux_shim_profile_t;
 
 /* Keep one binding per driver. The profile and its export table must remain
  * immutable and alive until the guest is stopped and destroyed. */
-typedef struct {
+typedef struct driver_compat_linux_shim_binding {
     const driver_compat_linux_shim_profile_t *profile;
     void *driver_context;
     uint64_t profile_id;
     uint32_t registry_abi_version;
+    /* Optional coordinated module-group binding. A normal single-module
+     * binding leaves every field below zero. */
+    uint32_t group_module_index;
+    uint32_t group_module_count;
+    const struct driver_compat_linux_group_export *group_exports;
+    uint32_t group_export_count;
+    uint32_t group_reserved;
+    driver_compat_x64_hostcall_handler_t group_export_handler;
+    void *group_export_context;
 } driver_compat_linux_shim_binding_t;
 
 typedef enum {
@@ -378,6 +610,7 @@ typedef struct {
     uint64_t callback_status;
     uint32_t callback_result_ready;
     uint32_t reserved;
+    driver_compat_elf64_image_info_t image_info;
 } driver_compat_linux_module_t;
 
 int driver_compat_linux_shim_binding_init(
@@ -446,6 +679,17 @@ int driver_compat_linux_module_invoke_callback(
 /* Consume the return value after STEP_CALLBACK_COMPLETE. */
 int driver_compat_linux_module_take_callback_result(
     driver_compat_linux_module_t *module, uint64_t *result_out);
+
+/* Serialize one trusted work_struct callback from the host tracked FIFO. */
+int driver_compat_linux_shim_take_work(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t *work_address_out,
+    uint32_t *callback_entry_out);
+int driver_compat_linux_shim_complete_work(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t work_address);
+int driver_compat_linux_shim_workqueues_quiescent(
+    const driver_compat_linux_shim_binding_t *binding);
 
 /* x86-64 hosts may execute translator-generated blocks from the current
  * address space. Unsupported blocks fall back to the checked interpreter. */

@@ -67,7 +67,8 @@ The generator and kernel both validate rights by resource type. In particular,
 IRQ resources require `write`, endpoints require `read`, MMIO requires `read`,
 and Memory Broker rights require `write` with optional `grant`; `grant` permits
 the driver to transfer that same quota capability to child threads in its own
-isolated group. The kernel rejects transfer to a different driver group even
+isolated group. The optional-IRQ placeholder is the exception: it requires
+zero rights. The kernel rejects transfer to a different driver group even
 when `grant` is present. It is absent by default and no other Memory Broker
 rights are accepted. Invalid combinations fail before a driver is started. The
 generator also rejects malformed resource arguments (including invalid PCI
@@ -82,15 +83,88 @@ module cannot rely on the generator's validation.
 
 | Type | Fields | Limits |
 |---|---|---|
-| Private endpoint | `arg0 = endpoint ID`; `arg1 = role flags` | Creates a driver-private IPC endpoint. IDs range from 0 to 31 and each slot may be declared once per manifest. `arg1` bit 0 opts into orderly stop, bit 1 opts into application-group exit notification, and bit 2 (`DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT`) advertises the versioned GPU query/present service. GPU-output endpoints require read/write rights. The x86-64 compositor discovers the unique advertised provider through the driver manager; zero or multiple providers leave the firmware framebuffer path active. AArch64 validates the role and exposes manager lookup/installation helpers, but its compositor handoff is not wired yet. Lifecycle opt-ins remain limited to slot 1. |
+| Private endpoint | `arg0 = endpoint ID`; `arg1 = role flags` | Creates a driver-private IPC endpoint. IDs range from 0 to 31 and each slot may be declared once per manifest. `arg1` bit 0 opts into orderly stop, bit 1 opts into application-group exit notification, and bit 2 (`DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT`) advertises the versioned GPU query/present service. GPU-output endpoints require read/write rights. The x86-64 compositor discovers up to four advertised providers through the driver manager, in manifest/resource order, and passes each a separate endpoint and frame broker capability. It selects one usable provider for presentation; it does not yet compose multiple displays. No usable provider leaves the firmware framebuffer path active. AArch64 validates the role and exposes manager enumeration/installation helpers, but its compositor handoff is not wired yet. Lifecycle opt-ins remain limited to slot 1. |
 | Service endpoint | `arg0 = DRIVER_SERVICE_ECHO` | Connects to the existing echo service. |
 | IRQ | `arg0 = line`; optional `parent_resource = earlier PCI index` | Requires write rights and explicit acknowledgements. PCI IRQs use an Interrupt Line below 16, must name a prior PCI resource, and the kernel verifies the function's Interrupt Pin and Interrupt Line. An unparented IRQ is accepted only for IRQ3 with a COM2 port range; COM1 is reserved for the kernel console. |
+| Optional IRQ slot | no fields; `rights` must be empty | Reserves the handle index without installing a capability, stores `UINT32_MAX` for that resource in the manager's handle array, and preserves later manifest slots and capability handles for MSI/MSI-X-only devices. `arg0`, `arg1`, `arg2`, and `parent_resource` must all be zero, and no IRQ or MMIO resource may name this slot as its parent. |
 | PCI device | `arg0 = bus`, `arg1 = device`, `arg2 = function` | Requires `read`; add `write` only for device control. Bus/device/function are range-checked. A PCI resource used as an IRQ or MMIO parent must also include `write`. Add `dma` only when this driver must map DMA buffers and enable Bus Master; DMA requires `write` and an isolated IOMMU domain. |
 | PCI match | `arg0 = vendor ID`, `arg1 = device ID`, `arg2 = class code` | `65535` vendor/device and `4294967295` class are wildcards. Requires `read` and at least one exact selector; it may be read-only for safe identity probes. Add `write` only for PCI control, IRQ, or MMIO use. Only a unique match on a reachable segment-0 bus is authorized. Add `dma` only with `write` and an isolated IOMMU domain. |
 | PCI subsystem match | `arg0 = vendor ID`, `arg1 = device ID`, plus exact `subsystem_vendor_id` and `subsystem_device_id` | Requires `read` and resolves only a unique type-0 function with all four IDs equal; `write` is optional for identity probes and required for device control. The generator packs subsystem vendor in the high 16 bits and subsystem device in the low 16 bits of the wire `arg2`. Useful for board-specific GPU drivers; `dma` requires `write` and an isolated IOMMU domain. |
 | MMIO region | `parent_resource = earlier PCI device`, `arg0 = physical base`, `arg1 = pages` | Up to 4096 pages; the complete range must fit a memory BAR and reserved physical memory. Rights must be a subset of the parent Device capability. |
-| MMIO BAR range | `parent_resource = earlier PCI device`, `arg0 = BAR slot`, `arg1 = offset pages`, `arg2 = pages` | Resolves the BAR address at boot; range must fit the BAR. At most 4096 pages. Rights must be a subset of the parent Device capability. |
-| Memory Broker | `arg0 = page quota` (0 selects the 1024-page default) | Requires `write`; optionally add `grant` to delegate the same quota to child threads within the driver group. Quota is at most 32768 pages and remains charged while any allocated MemoryObject is alive. Each MemoryObject is at most 4096 pages; a larger guest mapping can use adjacent objects. The system-wide MemoryObject budget is 32768 pages. The manager retains the per-manifest quota across restarts, so exported objects remain charged to the same limit. |
+| MMIO BAR range | `parent_resource = earlier PCI device`, `arg0 = BAR slot`, `arg1 = offset pages`, `arg2 = pages` | Resolves the BAR address at boot; range must fit the BAR. At most 4096 pages per grant. Rights must be a subset of the parent Device capability. Linux `.ko` profiles may declare up to six independent grants; each grant is bound to a BAR slot and explicit BAR-relative page offset. A mapping must fit exactly one grant, and a full-BAR `pci_iomap` requires one grant covering the whole BAR. Resource claiming is separate from mapping authority. Duplicate/overlapping grants and aliased capability handles fail closed. |
+| Memory Broker | `arg0 = page quota` (0 selects the 1024-page default) | Requires `write`; optionally add `grant` to delegate the same quota to child threads within the driver group. Quota is at most 32768 pages and remains charged while any allocated MemoryObject is alive. Each MemoryObject is at most 16384 pages (64 MiB); a larger guest mapping can use adjacent objects. The system-wide MemoryObject budget is 32768 pages. The manager retains the per-manifest quota across restarts, so exported objects remain charged to the same limit. |
+| Firmware blob | `firmware_id` and exact `size_bytes` in the JSON manifest | Requires exactly `read`; IDs must be unique across all accepted boot manifests and each blob is limited to 64 MiB. The boot module tag must be `firmware:<8 lowercase hex ID>:<64 lowercase SHA-256 hex digits>`. The manager rejects cross-manifest ID reuse before firmware validation/cache lookup, then checks the exact size and digest, copies the bytes into a new zero-padded MemoryObject, and gives the driver only a read capability. The driver cannot enumerate or read other boot modules through this capability. |
+
+Create the firmware module tag from a payload with
+`python scripts/firmware_module_tag.py 1 path/to/firmware.bin`. Use its tag as
+the Limine `module_string`, and put the returned byte count in a manifest
+resource such as:
+
+```json
+{"type":"firmware_blob","rights":["read"],"firmware_id":1,"size_bytes":123456}
+```
+
+GPU Linux compatibility manifests can provide the original `.ko` as a separate
+read-only boot artifact rather than embedding it in the runner ELF:
+
+```json
+{"type":"driver_module_image","rights":["read"],"module_id":23,"size":25165824,"sha256":"<64 lowercase hex digits>","file":"driver-module-00000017-<sha256>.ko"}
+```
+
+`module_id` must be a nonzero 32-bit value equal to the manifest's driver ID;
+`size` is limited to 64 MiB; and `sha256` and `file` must agree with the
+Limine tag `driver-module:<8 lowercase hex digits>:<sha256>`. The image builder
+checks the staged file size and digest, validates global ID uniqueness, and
+requires each active resource to match exactly one boot module path/tag pair.
+The runner receives the read-only module-image capability in resource slot 5;
+for the GPU profile, firmware resource handles start at slot 6.
+
+The SHA-256 tag detects a mismatched boot payload; it does not authenticate a
+boot configuration by itself. Firmware authenticity still depends on the
+trusted boot chain and, for release images, Secure Boot policy.
+
+The GPU packagers reserve `0x49xxxxxx` for i915 firmware IDs and
+`0x4exxxxxx` for NVIDIA firmware IDs. The x86-64 image builder validates these
+ranges and rejects any reused firmware ID across the built-in module list and
+both vendor staging bundles. It also resolves every active `manifest:driver:`
+tag to its checked-in config or staged descriptor and rejects duplicate
+driver-manifest IDs, duplicate active firmware references, or references
+without a matching boot module.
+Other drivers must also allocate IDs globally; the kernel driver manager
+repeats the firmware cross-manifest check for every ISA.
+
+The Linux `.ko` Ring 3 runner can expose selected firmware through repeated
+`--firmware-map NAME=HANDLE:SIZE` package options. Each entry must name a
+`firmware_blob` capability declared in that driver's manifest, using the
+capability handle installed in the runner and the exact manifest byte size.
+Names are exact normalized relative paths (for example,
+`i915/skl_dmc_ver1_27.bin`); there is no host filesystem lookup or fallback.
+The package profile permits at most 16 names and 64 MiB total firmware per
+runner. Firmware mappings also require a writable Memory Broker capability
+to allocate external DBT guest memory. Pass it with
+`--guest-memory-broker-cap-handle`; the package may reuse the configured DMA
+or native-DBT broker. Its quota must cover the runner's guest memory plus the
+driver's other allocations. A profile using the full firmware allowance needs
+at least 66 MiB of guest heap plus separate source mappings before other guest
+allocations; the runner's page-footprint estimator rejects profiles whose
+aggregate exceeds the 32768-page system budget. Large contiguous firmware
+MemoryObjects can fail allocation when physical RAM is fragmented. Synchronous
+`request_firmware`, `firmware_request_nowarn`, `request_firmware_direct`,
+`devm_request_firmware`, and `release_firmware` are supported for these explicit
+mappings. `request_firmware_nowait` and other unimplemented firmware APIs
+remain unavailable and cause module import resolution to fail closed.
+The original capability is mapped read-only; requested bytes are copied into
+the driver's private bounded DBT heap, which resides in broker-allocated
+external guest memory so large firmware blobs do not inflate the runner ELF.
+The guest receives read-only direct-map aliases, never host pointers or
+firmware belonging to another driver.
+
+For example, if the manifest installs firmware capability handle 3 with a
+payload size of 123456 bytes:
+
+```text
+--guest-memory-broker-cap-handle 4 --firmware-map i915/skl_dmc_ver1_27.bin=3:123456
+```
 
 A PCI Device resource without `dma` may authorize control, BAR, or PIO access on
 systems without VT-d, but the kernel clears and never grants Bus Master for
@@ -116,6 +190,26 @@ authorization remain the trusted manager's job. The
 `KERNEL_ABI_FEATURE_PCI_DEVICE_INFO` and
 `KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS` bits advertise the interface and
 the appended IDs.
+
+The Linux `.ko` runner accepts at most six independent MMIO BAR grants per
+runner. Each grant binds an explicit capability handle, BAR slot, BAR-relative
+page offset, page-aligned absolute physical base, and page count. Multiple
+disjoint subranges of the same BAR may use distinct capability handles, but
+duplicate or overlapping BAR-relative ranges, repeated handles, physical
+overlaps, overflow, and cross-grant requests fail closed. Every `ioremap` and
+`pci_iomap_range` request must fall wholly inside exactly one grant and, for a
+BAR-backed request, inside that exact BAR. A full-BAR `pci_iomap` succeeds only
+when one grant covers the entire BAR; it is never silently truncated to a
+granted subrange. `pci_request_region(s)` only models Linux resource claiming
+and does not grant mapping authority, so it may claim an exact device memory BAR
+whose MMIO grant covers only a subrange. The legacy single
+`--mmio-cap-handle`/`--mmio-physical-base`/`--mmio-pages` profile and offset-zero
+BAR forms remain supported. Repeated `--mmio-grant` entries accept
+`HANDLE:BASE:PAGES`, `HANDLE:BAR_INDEX:BASE:PAGES`, or
+`HANDLE:BAR_INDEX:OFFSET_PAGES:BASE:PAGES`. This represents separate BAR0/BAR1
+windows and bounded subranges for NVIDIA and multi-BAR Intel devices, but it is
+plumbing only: it does not initialize a GPU, boot firmware, submit commands, or
+constitute Intel/NVIDIA hardware support.
 
 ## AArch64 platform manifests
 
@@ -248,8 +342,12 @@ checked-in EFI executables remain unsigned for development. For release images,
 `scripts/package-secure-release.ps1` is the packaging entry point: it copies a
 built image to a new output directory, verifies every configured module digest,
 enrolls the generated config digest into the Limine EFI copy, signs it with
-caller-supplied key/certificate files, verifies the PE signature, and publishes
-the output directory only after all checks pass. It fails closed when tools,
+caller-supplied key/certificate files, verifies the PE signature, and checks
+the signed image itself for exactly one `++CONFIG_B2SUM_SIGNATURE++` marker
+followed by the expected 128-character BLAKE2b-512 digest of `limine.conf`.
+Missing, duplicate, reset-to-zero, malformed, or mismatched enrollment aborts
+packaging. The output directory is published only after all checks pass. It
+fails closed when tools,
 keys, certificates, hashes, or signature verification are missing or invalid.
 The script does not create, store, or enroll private keys. The certificate must
 already be trusted by the machine firmware, and UEFI Secure Boot must be

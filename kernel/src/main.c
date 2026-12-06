@@ -197,7 +197,7 @@ static void start_ahci_readonly_mount(void) {
             if (id == data_partition_id && partition->write &&
                 partition->flush &&
                 lwext4_vfs_mount(id, 0, partition->sector_count, "/data",
-                                 false) == 0) {
+                                 false, true) == 0) {
                 if (prepare_data_system_directory() == 0)
                     kprintf("storage: dedicated OS data partition mounted writable at /data\n");
                 else
@@ -214,7 +214,7 @@ static void start_ahci_readonly_mount(void) {
                 fatfs_unmount_drive((uint8_t)id);
             }
             if (lwext4_vfs_mount(id, 0, partition->sector_count,
-                                 ext_partition_mounts[i], true) == 0)
+                                 ext_partition_mounts[i], true, false) == 0)
                 kprintf("storage: read-only GPT ext partition mounted at %s\n",
                         ext_partition_mounts[i]);
         }
@@ -232,7 +232,8 @@ static void start_ahci_readonly_mount(void) {
         }
         fatfs_unmount_drive(3U);
     }
-    if (lwext4_vfs_mount(3U, 0, device->sector_count, "/sata", true) != 0) {
+    if (lwext4_vfs_mount(3U, 0, device->sector_count, "/sata", true,
+                         false) != 0) {
         kprintf("storage: AHCI volume is not a supported ext filesystem\n");
         return;
     }
@@ -265,7 +266,8 @@ static void verify_nvme_live_mount(void) {
     if (!device || device->sector_size != 512U ||
         device->sector_count != 2048U || !device->write || !device->flush)
         kpanic("NVMe test did not register expected live block service");
-    if (lwext4_vfs_mount(2U, 0, device->sector_count, "/nvme", false) != 0)
+    if (lwext4_vfs_mount(2U, 0, device->sector_count, "/nvme", false,
+                         false) != 0)
         kpanic("NVMe read-write ext2 mount failed");
     static const char expected[] =
         "This file is served from the ext filesystem through lwext4 and VFS.\r\n";
@@ -1843,7 +1845,8 @@ void kmain(void) {
     if (boot_module_find("fs:ext-demo", &ext_image, &ext_size) == 0 &&
         bootdisk_register_module("fs:ext-demo", 1) == 0 &&
         (ext_size % 512U) == 0 &&
-        lwext4_vfs_mount(1, 0, ext_size / 512U, "/ext", false) == 0) {
+        lwext4_vfs_mount(1, 0, ext_size / 512U, "/ext", false,
+                         false) == 0) {
         kprintf("storage: lwext4 ext volume mounted read-write on RAM at /ext\n");
         if (verify_lwext4_vfs_write("/ext/.lwext4-write-check") == 0)
             kprintf("storage: lwext4 VFS create/write/sync/read/unlink PASS\n");
@@ -2159,10 +2162,16 @@ void kmain(void) {
             (uintptr_t)wayland_image > UINTPTR_MAX - wayland_image_size ||
             !framebuffer_get_surface())
             kpanic("Wayland framebuffer boot module is invalid");
+        uint32_t gpu_output_provider_count = 0;
+        uint64_t gpu_output_manifest_ids[
+            DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX] = {0};
+        uint64_t gpu_output_endpoint_slots[
+            DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX] = {0};
         int gpu_output_optin = 0;
-        uint64_t gpu_output_manifest_id = 0;
-        uint64_t gpu_output_endpoint_slot = 0;
         uint64_t gpu_output_broker_pages = 0;
+        uint64_t audio_output_manifest_id = 0;
+        uint64_t audio_output_endpoint_slot = 0;
+        int audio_output_optin = 0;
         if (wayland_session_mode) {
             const framebuffer_surface_t *surface = framebuffer_get_surface();
             if (surface &&
@@ -2173,38 +2182,137 @@ void kmain(void) {
                 uint64_t bytes = surface->width * surface->height * 4U;
                 uint64_t pages = bytes <= UINT64_MAX - 4095U
                     ? (bytes + 4095U) / 4096U : 0U;
+                uint32_t registered_count = 0;
                 if (bytes && bytes <= 16U * 1024U * 1024U &&
                     pages && pages <= 4096U &&
-                    driver_manager_find_service_endpoint(
-                        DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT,
-                        &gpu_output_manifest_id,
-                        &gpu_output_endpoint_slot) == 0 &&
-                    driver_manager_start_manifest(
-                        gpu_output_manifest_id) == 0) {
-                    gpu_output_optin = 1;
-                    gpu_output_broker_pages = pages;
-                    kprintf("gpu-output: discovered and started provider manifest %lu slot %lu; compositor handoff enabled\n",
-                            gpu_output_manifest_id,
-                            gpu_output_endpoint_slot);
+                    driver_manager_gpu_output_provider_count(
+                        &registered_count) == 0) {
+                    int enumeration_failed = 0;
+                    if (registered_count >
+                        DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX) {
+                        enumeration_failed = 1;
+                    }
+                    for (uint32_t i = 0;
+                         !enumeration_failed && i < registered_count; ++i) {
+                        uint64_t manifest_id = 0;
+                        uint64_t endpoint_slot = 0;
+                        if (driver_manager_gpu_output_provider_at(
+                                i, &manifest_id, &endpoint_slot) != 0) {
+                            kprintf("gpu-output: provider enumeration failed at index %u\n",
+                                    i);
+                            enumeration_failed = 1;
+                            break;
+                        }
+                        if (driver_manager_start_manifest(manifest_id) != 0) {
+                            kprintf("gpu-output: provider start failed manifest=%lu slot=%lu\n",
+                                    manifest_id, endpoint_slot);
+                            continue;
+                        }
+                        uint32_t active = gpu_output_provider_count++;
+                        gpu_output_manifest_ids[active] = manifest_id;
+                        gpu_output_endpoint_slots[active] = endpoint_slot;
+                        kprintf("gpu-output: started provider manifest=%lu slot=%lu\n",
+                                manifest_id, endpoint_slot);
+                    }
+                    if (enumeration_failed) {
+                        gpu_output_provider_count = 0;
+                        memset(gpu_output_manifest_ids, 0,
+                               sizeof(gpu_output_manifest_ids));
+                        memset(gpu_output_endpoint_slots, 0,
+                               sizeof(gpu_output_endpoint_slots));
+                        kprintf("gpu-output: provider list unavailable; retaining firmware framebuffer\n");
+                    } else if (gpu_output_provider_count) {
+                        gpu_output_optin = 1;
+                        gpu_output_broker_pages = pages;
+                    } else {
+                        kprintf("gpu-output: no registered provider started; retaining firmware framebuffer\n");
+                    }
                 } else {
-                    kprintf("gpu-output: no unique compatible provider or unsupported framebuffer size; retaining firmware framebuffer\n");
+                    kprintf("gpu-output: provider discovery unavailable or unsupported framebuffer size; retaining firmware framebuffer\n");
                 }
+            }
+        }
+
+        /* Audio output is a compositor-private service. Its manifest role is
+         * resolved uniquely, then only the trusted compositor receives the
+         * endpoint and a separate small broker for read-only PCM submissions. */
+        if (wayland_session_mode &&
+            driver_manager_find_service_endpoint(
+                DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT,
+                &audio_output_manifest_id,
+                &audio_output_endpoint_slot) == 0) {
+            if (driver_manager_start_manifest(audio_output_manifest_id) == 0) {
+                audio_output_optin = 1;
+                kprintf("audio-output: started provider manifest=%lu slot=%lu\n",
+                        audio_output_manifest_id,
+                        audio_output_endpoint_slot);
+            } else {
+                kprintf("audio-output: provider start failed; continuing without hardware audio\n");
+            }
+        }
+
+        char gpu_output_providers_arg[64] = {0};
+        if (gpu_output_optin) {
+            static const char prefix[] = "--gpu-output-providers=";
+            static const char *const capability_pairs[] = {
+                "3:4", "5:6", "7:8", "9:10"
+            };
+            size_t arg_size = sizeof(prefix) - 1U;
+            memcpy(gpu_output_providers_arg, prefix, arg_size);
+            for (uint32_t i = 0; i < gpu_output_provider_count; ++i) {
+                if (i) gpu_output_providers_arg[arg_size++] = ',';
+                const char *pair = capability_pairs[i];
+                while (*pair) gpu_output_providers_arg[arg_size++] = *pair++;
+            }
+            gpu_output_providers_arg[arg_size] = '\0';
+        }
+        char audio_output_endpoint_arg[40] = {0};
+        char audio_memory_broker_arg[40] = {0};
+        if (audio_output_optin) {
+            static const char prefix[] = "--audio-output-endpoint=";
+            static const char broker_prefix[] = "--audio-memory-broker=";
+            static const char *const endpoint_handles[] = {
+                "3", "5", "7", "9", "11"
+            };
+            static const char *const broker_handles[] = {
+                "4", "6", "8", "10", "12"
+            };
+            if (gpu_output_provider_count > DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX) {
+                audio_output_optin = 0;
+                kprintf("audio-output: invalid GPU capability count; disabling audio handoff\n");
+            } else {
+                const char *endpoint = endpoint_handles[gpu_output_provider_count];
+                const char *broker = broker_handles[gpu_output_provider_count];
+                size_t prefix_size = sizeof(prefix) - 1U;
+                size_t broker_prefix_size = sizeof(broker_prefix) - 1U;
+                memcpy(audio_output_endpoint_arg, prefix, prefix_size);
+                memcpy(audio_memory_broker_arg, broker_prefix,
+                       broker_prefix_size);
+                size_t endpoint_size = 0, broker_size = 0;
+                while (endpoint[endpoint_size]) ++endpoint_size;
+                while (broker[broker_size]) ++broker_size;
+                memcpy(audio_output_endpoint_arg + prefix_size, endpoint,
+                       endpoint_size + 1U);
+                memcpy(audio_memory_broker_arg + broker_prefix_size, broker,
+                       broker_size + 1U);
             }
         }
         uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
         const char *wayland_execfn = wayland_session_mode
             ? "/bin/os-wayland-compositor"
             : "/bin/os-wayland-framebuffer-demo";
-        const char *wayland_argv[8] = {wayland_execfn};
+        const char *wayland_argv[9] = {wayland_execfn};
         uint64_t wayland_argc = 1U;
         if (wayland_session_mode) {
             wayland_argv[wayland_argc++] = "--server";
             wayland_argv[wayland_argc++] = "--desktop-endpoint=1";
             wayland_argv[wayland_argc++] = "--memobj-broker=0";
             wayland_argv[wayland_argc++] = "--app-launcher-endpoint=2";
-            if (gpu_output_optin) {
-                wayland_argv[wayland_argc++] = "--gpu-output-endpoint=3";
-                wayland_argv[wayland_argc++] = "--gpu-output-broker=4";
+            if (gpu_output_optin)
+                wayland_argv[wayland_argc++] = gpu_output_providers_arg;
+            if (audio_output_optin) {
+                wayland_argv[wayland_argc++] = audio_output_endpoint_arg;
+                wayland_argv[wayland_argc++] = audio_memory_broker_arg;
             }
         }
         uint64_t pml4 = load_elf64_user_image_args(
@@ -2294,7 +2402,8 @@ void kmain(void) {
             wayland_app_manager_endpoint =
                 app_manager_start(driver_control_endpoint,
                                   wayland_desktop_endpoint,
-                                  ep_printer);
+                                  ep_printer,
+                                  wayland_demo->group_id);
             int app_manager_handle = wayland_app_manager_endpoint
                 ? cap_install(wayland_demo, OBJ_ENDPOINT,
                               wayland_app_manager_endpoint,
@@ -2305,29 +2414,98 @@ void kmain(void) {
             endpoint_release(wayland_app_manager_endpoint);
             wayland_app_manager_endpoint = 0;
             if (gpu_output_optin) {
-                int gpu_endpoint_handle =
-                    driver_manager_install_service_endpoint(
-                        wayland_demo, gpu_output_manifest_id,
-                        gpu_output_endpoint_slot,
-                        DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT,
-                        CAP_READ | CAP_WRITE);
-                if (gpu_endpoint_handle == 3) {
-                    int gpu_broker_handle = memobj_broker_install(
-                        wayland_demo, gpu_output_broker_pages);
-                    if (gpu_broker_handle != 4) {
-                        if (gpu_broker_handle >= 0) {
-                            sched_lock();
-                            (void)cap_revoke(wayland_demo,
-                                             gpu_broker_handle, CAP_WRITE);
-                            sched_unlock();
-                        }
-                        kprintf("gpu-output: compositor frame broker setup failed; retaining firmware framebuffer\n");
+                int endpoint_handles[
+                    DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX];
+                int broker_handles[
+                    DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX];
+                for (uint32_t i = 0;
+                     i < DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX; ++i) {
+                    endpoint_handles[i] = -1;
+                    broker_handles[i] = -1;
+                }
+                int setup_ok = 1;
+                for (uint32_t i = 0; i < gpu_output_provider_count; ++i) {
+                    int expected_endpoint = 3 + (int)(i * 2U);
+                    int expected_broker = expected_endpoint + 1;
+                    int endpoint_handle =
+                        driver_manager_install_service_endpoint(
+                            wayland_demo, gpu_output_manifest_ids[i],
+                            gpu_output_endpoint_slots[i],
+                            DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT,
+                            CAP_READ | CAP_WRITE);
+                    if (endpoint_handle >= 0)
+                        endpoint_handles[i] = endpoint_handle;
+                    if (endpoint_handle != expected_endpoint) {
+                        kprintf("gpu-output: endpoint install failed provider=%u manifest=%lu slot=%lu got=%d expected=%d\n",
+                                i, gpu_output_manifest_ids[i],
+                                gpu_output_endpoint_slots[i], endpoint_handle,
+                                expected_endpoint);
+                        setup_ok = 0;
+                        break;
                     }
+                    int broker_handle = memobj_broker_install(
+                        wayland_demo, gpu_output_broker_pages);
+                    if (broker_handle >= 0) broker_handles[i] = broker_handle;
+                    if (broker_handle != expected_broker) {
+                        kprintf("gpu-output: frame broker install failed provider=%u got=%d expected=%d\n",
+                                i, broker_handle, expected_broker);
+                        setup_ok = 0;
+                        break;
+                    }
+                }
+                if (!setup_ok) {
+                    sched_lock();
+                    for (uint32_t i = gpu_output_provider_count; i > 0; --i) {
+                        uint32_t index = i - 1U;
+                        if (broker_handles[index] >= 0 &&
+                            cap_revoke(wayland_demo,
+                                       broker_handles[index],
+                                       CAP_WRITE) != 0)
+                            kprintf("gpu-output: broker rollback failed provider=%u\n",
+                                    index);
+                        if (endpoint_handles[index] >= 0 &&
+                            cap_revoke(wayland_demo,
+                                       endpoint_handles[index],
+                                       CAP_READ | CAP_WRITE) != 0)
+                            kprintf("gpu-output: endpoint rollback failed provider=%u\n",
+                                    index);
+                    }
+                    sched_unlock();
+                    gpu_output_optin = 0;
+                    kprintf("gpu-output: handoff rolled back; retaining firmware framebuffer\n");
                 } else {
-                    if (gpu_endpoint_handle >= 0)
-                        (void)cap_revoke(wayland_demo, gpu_endpoint_handle,
-                                         CAP_READ | CAP_WRITE);
-                    kprintf("gpu-output: compositor endpoint setup failed; retaining firmware framebuffer\n");
+                    kprintf("gpu-output: compositor received %u providers\n",
+                            gpu_output_provider_count);
+                }
+            }
+            if (audio_output_optin) {
+                const int expected_endpoint = 3 +
+                    (int)(gpu_output_provider_count * 2U);
+                const int expected_broker = expected_endpoint + 1;
+                int endpoint_handle = driver_manager_install_service_endpoint(
+                    wayland_demo, audio_output_manifest_id,
+                    audio_output_endpoint_slot,
+                    DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT,
+                    CAP_READ | CAP_WRITE);
+                int broker_handle = endpoint_handle >= 0
+                    ? memobj_broker_install(wayland_demo, 32U)
+                    : -1;
+                if (endpoint_handle != expected_endpoint ||
+                    broker_handle != expected_broker) {
+                    sched_lock();
+                    if (broker_handle >= 0 &&
+                        cap_revoke(wayland_demo, broker_handle, CAP_WRITE) != 0)
+                        kprintf("audio-output: broker rollback failed\n");
+                    if (endpoint_handle >= 0 &&
+                        cap_revoke(wayland_demo, endpoint_handle,
+                                   CAP_READ | CAP_WRITE) != 0)
+                        kprintf("audio-output: endpoint rollback failed\n");
+                    sched_unlock();
+                    audio_output_optin = 0;
+                    kprintf("audio-output: handoff failed; hardware audio disabled\n");
+                } else {
+                    kprintf("audio-output: compositor received private endpoint=%d and 32-page PCM broker=%d\n",
+                            endpoint_handle, broker_handle);
                 }
             }
             endpoint_release(driver_control_endpoint);

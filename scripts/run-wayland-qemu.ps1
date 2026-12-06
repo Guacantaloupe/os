@@ -20,6 +20,9 @@ param(
     [switch]$MesaOnly,
     [switch]$SdlOnly,
     [switch]$VirtioGpu,
+    [switch]$VirtioSound,
+    [ValidateSet('none', 'dsound', 'sdl', 'alsa', 'pa', 'pipewire', 'coreaudio')]
+    [string]$AudioBackend = 'none',
     [switch]$VirtioVgaFramebuffer,
     [switch]$ShowDisplay,
     [switch]$DebugFaultCpu
@@ -217,6 +220,28 @@ if ($VirtioGpu) {
         $templateLines += "module_string: $($module.Id)"
     }
 }
+if ($VirtioSound) {
+    & 'scripts/build-virtio-sound-driver.ps1'
+    if ($LASTEXITCODE) { throw 'Could not build the opt-in VirtIO-Sound driver.' }
+    foreach ($artifact in @(
+        @{ Source = 'build/virtio-sound-x86_64/virtio-sound-output.bin'; File = 'driver-virtio-sound-output.bin' },
+        @{ Source = 'build/virtio-sound-x86_64/virtio-sound-output.manifest'; File = 'driver-virtio-sound-output.manifest' }
+    )) {
+        if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
+            throw "VirtIO-Sound build did not produce $($artifact.Source)."
+        }
+        Copy-Item -LiteralPath $artifact.Source `
+            -Destination (Join-Path $bootRoot $artifact.File) -Force
+    }
+    foreach ($module in @(
+        @{ File = 'driver-virtio-sound-output.bin'; Id = 'driver:virtio-sound-output-x86_64' },
+        @{ File = 'driver-virtio-sound-output.manifest'; Id = 'manifest:driver:virtio-sound-output-x86_64' }
+    )) {
+        if ($templateLines -contains "module_string: $($module.Id)") { continue }
+        $templateLines += "module_path: boot():/$($module.File)"
+        $templateLines += "module_string: $($module.Id)"
+    }
+}
 if ($DockOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $KeyboardMoveOnly) {
     $templateLines += 'module_path: boot():/os-wayland-welcome.elf'
     $templateLines += 'module_string: user:os-wayland-welcome-dock-secondary'
@@ -303,6 +328,15 @@ if ($VirtioGpu) {
     $arguments += @(
         '-device', 'pcie-root-port,id=rp3,chassis=3,slot=3',
         '-device', 'virtio-gpu-pci,bus=rp3,iommu_platform=on'
+    )
+}
+if ($VirtioSound) {
+    # The null backend is portable and still exercises device-to-backend PCM
+    # consumption. Choose a host-supported QEMU backend for audible output.
+    $arguments += @(
+        '-audiodev', "$AudioBackend,id=os_audio",
+        '-device', 'pcie-root-port,id=rp4,chassis=4,slot=4',
+        '-device', 'virtio-sound-pci,audiodev=os_audio,bus=rp4,iommu_platform=on'
     )
 }
 if ($DebugFaultCpu) {

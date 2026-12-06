@@ -1,4 +1,5 @@
 #include "driver_compat_windows_module.h"
+#include "driver_compat_windows_shims.h"
 #include "generated_windows_driver_profile.h"
 
 #include "../include/abi/windows_driver_io.h"
@@ -8,6 +9,24 @@
 #include "../include/abi/syscall.h"
 #include "driver_dma.h"
 #include "driver_pci.h"
+
+#ifndef OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE
+#define OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE UINT32_MAX
+#endif
+#ifndef OS_WINDOWS_DRIVER_MODULE_IMAGE_SIZE
+#define OS_WINDOWS_DRIVER_MODULE_IMAGE_SIZE 0ULL
+#endif
+#if OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE != 0xffffffffU
+#if OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE >= CAP_HANDLE_LIMIT
+#error "Windows driver module image capability handle must be in 0..31"
+#endif
+#if OS_WINDOWS_DRIVER_MODULE_IMAGE_SIZE < 0x100ULL || \
+    OS_WINDOWS_DRIVER_MODULE_IMAGE_SIZE > (64ULL * 1024ULL * 1024ULL)
+#error "external Windows driver module image must be in 256 bytes..64 MiB"
+#endif
+#elif OS_WINDOWS_DRIVER_MODULE_IMAGE_SIZE != 0ULL
+#error "module image size requires a module image capability"
+#endif
 
 #if OS_WINDOWS_DRIVER_TARGET_NT_MAJOR != \
         DRIVER_COMPAT_WINDOWS_NT_IO_DEVICE_MAJOR || \
@@ -33,6 +52,8 @@
 #define DRIVER_COMPAT_RUNNER_REQUEST_BASE 0x200000000ULL
 #define DRIVER_COMPAT_RUNNER_NATIVE_STAGING 0x300000000ULL
 #define DRIVER_COMPAT_RUNNER_NATIVE_CODE 0x300100000ULL
+#define DRIVER_COMPAT_RUNNER_MODULE_IMAGE_BASE 0x400000000ULL
+#define DRIVER_COMPAT_RUNNER_USER_VA_LIMIT 0x0000800000000000ULL
 #define DRIVER_COMPAT_RUNNER_SESSION_MAX 32U
 #define DRIVER_COMPAT_RUNNER_FILE_OBJECT_BYTES 0xD8U
 #define DRIVER_COMPAT_RUNNER_IRP_STACK_BYTES 0x118U
@@ -93,8 +114,13 @@ _Static_assert(DRIVER_COMPAT_RUNNER_STORPORT_SRB_CDB_OFFSET + 16U ==
 #define OS_WINDOWS_DRIVER_BLOCK_AUTHORITY_CAP UINT32_MAX
 #endif
 
+#if OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE == 0xffffffffU
 extern const uint8_t driver_compat_embedded_module_start[];
 extern const uint8_t driver_compat_embedded_module_end[];
+#else
+static uint64_t runner_module_image_mapping_base;
+static uint32_t runner_module_image_mapped;
+#endif
 
 static driver_compat_x64_instance_t guest =
     DRIVER_COMPAT_X64_INSTANCE_INIT;
@@ -318,7 +344,75 @@ static int runner_dma_cleanup(void) {
     return result;
 }
 
+static int runner_map_module_image(const void **image_out,
+                                  uint64_t *size_out) {
+    if (!image_out || !size_out) return -1;
+    *image_out = 0;
+    *size_out = 0U;
+#if OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE != 0xffffffffU
+    const uint64_t image_size = OS_WINDOWS_DRIVER_MODULE_IMAGE_SIZE;
+    const uint64_t expected_pages = (image_size + 4095U) / 4096U;
+    const uint64_t mapping_bytes = expected_pages * 4096U;
+    const uint64_t mapping_base =
+        DRIVER_COMPAT_RUNNER_MODULE_IMAGE_BASE;
+    const uint64_t mapping_end = mapping_base + mapping_bytes;
+    if (runner_module_image_mapped || runner_module_image_mapping_base ||
+        image_size != OS_WINDOWS_DRIVER_MODULE_MAX_BYTES ||
+        image_size < 0x100U ||
+        image_size > (64ULL * 1024ULL * 1024ULL) ||
+        !expected_pages || mapping_end <= mapping_base ||
+        mapping_end > DRIVER_COMPAT_RUNNER_USER_VA_LIMIT ||
+        mapping_base <= DRIVER_COMPAT_RUNNER_NATIVE_CODE +
+                            (64ULL * 1024ULL * 1024ULL) ||
+        mapping_end > DRIVER_COMPAT_WINDOWS_MMIO_HOST_BASE)
+        return -1;
+    /* Keep the image inside the dedicated gap after the native DBT cache and
+     * before the first hardware mapping window. The 64 MiB guard also covers
+     * the runner's entire configured DBT cache range. */
+    if (syscall1(SYS_MEMOBJ_GET_PAGES,
+                 OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE) != expected_pages ||
+        (int64_t)syscall3(SYS_MEMOBJ_MAP,
+                          OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE,
+                          mapping_base, 0U) != 0)
+        return -1;
+    runner_module_image_mapping_base = mapping_base;
+    runner_module_image_mapped = 1U;
+    *image_out = (const void *)(uintptr_t)mapping_base;
+    *size_out = image_size;
+    return 0;
+#else
+    const uint64_t module_start = (uint64_t)(uintptr_t)
+        driver_compat_embedded_module_start;
+    const uint64_t module_end = (uint64_t)(uintptr_t)
+        driver_compat_embedded_module_end;
+    if (module_end <= module_start ||
+        module_end - module_start > OS_WINDOWS_DRIVER_MODULE_MAX_BYTES)
+        return -1;
+    *image_out = driver_compat_embedded_module_start;
+    *size_out = module_end - module_start;
+    return 0;
+#endif
+}
+
+static int runner_unmap_module_image(void) {
+#if OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE != 0xffffffffU
+    if (!runner_module_image_mapped)
+        return runner_module_image_mapping_base ? -1 : 0;
+    if (runner_module_image_mapped != 1U ||
+        runner_module_image_mapping_base !=
+            DRIVER_COMPAT_RUNNER_MODULE_IMAGE_BASE ||
+        (int64_t)syscall2(SYS_MEMOBJ_UNMAP,
+                          OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE,
+                          runner_module_image_mapping_base) != 0)
+        return -1;
+    runner_module_image_mapping_base = 0;
+    runner_module_image_mapped = 0U;
+#endif
+    return 0;
+}
+
 static __attribute__((noreturn)) void runner_exit(uint64_t status) {
+    if (runner_unmap_module_image() != 0 && status == 0U) status = 24U;
     int cache_cleanup_failed = runner_destroy_native_cache() != 0;
     int resource_cleanup_failed = 0;
     if (cache_cleanup_failed) status = 19U;
@@ -1973,14 +2067,11 @@ static __attribute__((noreturn)) void runner_serve_requests(void) {
 }
 
 __attribute__((noreturn)) void _start(void) {
-    uint64_t module_start =
-        (uint64_t)(uintptr_t)driver_compat_embedded_module_start;
-    uint64_t module_end =
-        (uint64_t)(uintptr_t)driver_compat_embedded_module_end;
+    const void *driver_image = 0;
+    uint64_t driver_image_size = 0U;
 
-    if (module_end <= module_start ||
-        module_end - module_start > OS_WINDOWS_DRIVER_MODULE_MAX_BYTES) {
-        runner_log("windows-driver-compat: invalid embedded PE image");
+    if (runner_map_module_image(&driver_image, &driver_image_size) != 0) {
+        runner_log("windows-driver-compat: module image capability rejected");
         runner_exit(2);
     }
     if (map_guest_storage() != 0) {
@@ -2006,10 +2097,14 @@ __attribute__((noreturn)) void _start(void) {
             (uint8_t *)(uintptr_t)DRIVER_COMPAT_RUNNER_GUEST_BASE,
             OS_WINDOWS_DRIVER_GUEST_STORAGE_CAPACITY,
             boundary_storage, sizeof(boundary_storage),
-            driver_compat_embedded_module_start,
-            module_end - module_start) != 0) {
+            driver_image, driver_image_size) != 0) {
         runner_log("windows-driver-compat: Native PE guest rejected");
         runner_exit(7);
+    }
+    if (runner_unmap_module_image() != 0) {
+        runner_log("windows-driver-compat: module image unmap failed");
+        (void)runner_abort_module();
+        runner_exit(24);
     }
     if (driver_compat_windows_module_start(
             &module, service_name,

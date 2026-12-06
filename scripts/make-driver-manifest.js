@@ -20,14 +20,20 @@ const RESOURCE_TYPES = {
   block_snapshot: 10,
   endpoint_manifest: 11,
   pci_match_subsystem: 12,
+  firmware_blob: 13,
+  driver_module_image: 14,
+  irq_optional: 15,
 };
 const AARCH64_PLATFORM_MATCHES = { "arm,pl011": 1, "arm,pl031": 2 };
 const RIGHTS = { read: 1, write: 2, grant: 4, dma: 8, input: 16 };
 const UINT32_MAX = 0xffffffff;
 const MAX_MEM_BROKER_PAGES = 32768;
+const MAX_FIRMWARE_BYTES = 64 * 1024 * 1024;
+const MAX_DRIVER_MODULE_IMAGE_BYTES = 64 * 1024 * 1024;
 const DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP = 1;
 const DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY = 2;
 const DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT = 4;
+const DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT = 8;
 
 function fail(message) {
   throw new Error(message);
@@ -56,8 +62,8 @@ function fixedString(value, size, field) {
   return result;
 }
 
-function rightsMask(value) {
-  if (!Array.isArray(value) || value.length === 0) {
+function rightsMask(value, allowEmpty = false) {
+  if (!Array.isArray(value) || (value.length === 0 && !allowEmpty)) {
     fail("resource rights must be a nonempty array");
   }
   let rights = 0;
@@ -72,6 +78,11 @@ function validateResourceRights(type, rights, index) {
   const forbiddenGrantDmaOrInput =
     RIGHTS.grant | RIGHTS.dma | RIGHTS.input;
   switch (type) {
+    case "irq_optional":
+      if (rights !== 0) {
+        fail(`resource ${index} optional IRQ must have no rights`);
+      }
+      break;
     case "endpoint_private":
     case "endpoint_service":
       if (!(rights & RIGHTS.read) || (rights & forbiddenGrantDmaOrInput)) {
@@ -123,6 +134,16 @@ function validateResourceRights(type, rights, index) {
         fail(`resource ${index} block snapshot rights must be exactly write`);
       }
       break;
+    case "driver_module_image":
+      if (rights !== RIGHTS.read) {
+        fail(`resource ${index} driver module image rights must be exactly read`);
+      }
+      break;
+    case "firmware_blob":
+      if (rights !== RIGHTS.read) {
+        fail(`resource ${index} firmware blob rights must be exactly read`);
+      }
+      break;
     case "platform_device":
       if (rights !== (RIGHTS.read | RIGHTS.write)) {
         fail(`resource ${index} platform device rights must be exactly read/write`);
@@ -154,8 +175,11 @@ function validateResourceShape(resource, index, resources, rights,
     case "endpoint_private":
       const lifecycleFlags = DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
         DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
+      const serviceFlags = DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+        DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT;
       if (arg0 >= 32 ||
-          (arg1 & ~(lifecycleFlags | DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT)) ||
+          (arg1 & ~(lifecycleFlags | serviceFlags)) ||
+          ((arg1 & serviceFlags) === serviceFlags) ||
           arg2 || parent ||
           ((arg1 & lifecycleFlags) &&
            (arg0 !== 1 ||
@@ -163,8 +187,11 @@ function validateResourceShape(resource, index, resources, rights,
               (RIGHTS.read | RIGHTS.write))) ||
           ((arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) &&
            (rights & (RIGHTS.read | RIGHTS.write)) !==
+             (RIGHTS.read | RIGHTS.write)) ||
+          ((arg1 & DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) &&
+           (rights & (RIGHTS.read | RIGHTS.write)) !==
              (RIGHTS.read | RIGHTS.write))) {
-        fail(`resource ${index} private endpoint has an invalid id, stop flag, or field`);
+        fail(`resource ${index} private endpoint has an invalid id, role flags, rights, or field`);
       }
       break;
     case "endpoint_service":
@@ -217,6 +244,11 @@ function validateResourceShape(resource, index, resources, rights,
       } else if (arg0 === 0 || arg0 >= 24 || arg0 !== 3 ||
                  !(ioBase >= 0x2f8 && ioBase + ioCount <= 0x300)) {
         fail(`resource ${index} unparented IRQ is reserved for matching COM I/O`);
+      }
+      break;
+    case "irq_optional":
+      if (arg0 || arg1 || arg2 || parent) {
+        fail(`resource ${index} optional IRQ must have zero arguments and parent`);
       }
       break;
     case "platform_device":
@@ -283,6 +315,42 @@ function validateResourceShape(resource, index, resources, rights,
         fail(`resource ${index} block snapshot ID or arguments are invalid`);
       }
       break;
+    case "firmware_blob": {
+      const firmwareId = unsigned(resource.firmware_id, 32,
+                                  `resource ${index} firmware_id`);
+      const sizeBytes = unsigned(resource.size_bytes, 32,
+                                 `resource ${index} size_bytes`);
+      if (arg0 || arg1 || arg2 || parent || !sizeBytes ||
+          sizeBytes > MAX_FIRMWARE_BYTES ||
+          resources.slice(0, index).some((previous) => previous &&
+            previous.type === "firmware_blob" &&
+            previous.firmware_id === firmwareId)) {
+        fail(`resource ${index} firmware blob ID, size, or fields are invalid`);
+      }
+      break;
+    }
+    case "driver_module_image": {
+      const moduleId = unsigned(resource.module_id, 32,
+                                `resource ${index} module_id`);
+      const manifestId32 = unsigned(manifestId, 32,
+                                    `manifest ${index} ID for module image`);
+      const sizeBytes = unsigned(resource.size, 32,
+                                 `resource ${index} module image size`);
+      if (!moduleId || moduleId !== manifestId32 ||
+          !sizeBytes || sizeBytes > MAX_DRIVER_MODULE_IMAGE_BYTES ||
+          typeof resource.sha256 !== "string" ||
+          !/^[0-9a-f]{64}$/.test(resource.sha256) ||
+          typeof resource.file !== "string" ||
+          ![`driver-module-${moduleId.toString(16).padStart(8, "0")}-${resource.sha256}.ko`,
+            `driver-module-${moduleId.toString(16).padStart(8, "0")}-${resource.sha256}.sys`]
+            .includes(resource.file) ||
+          arg0 || arg1 || arg2 || parent ||
+          resources.slice(0, index).some((previous) => previous &&
+            previous.type === "driver_module_image")) {
+        fail(`resource ${index} driver module image ID, size, digest, file, or fields are invalid`);
+      }
+      break;
+    }
   }
 }
 
@@ -453,7 +521,8 @@ function compile(config, arch = "x86_64") {
       fail(`resource ${index} has an unknown type`);
     }
     const record = Buffer.alloc(RESOURCE_SIZE);
-    const rights = rightsMask(resource.rights);
+    const rights = rightsMask(resource.rights ?? [],
+                              resource.type === "irq_optional");
     validateResourceRights(resource.type, rights, index);
     validateResourceShape(resource, index, resources, rights, ioBase, ioCount,
                           arch, config.id);
@@ -475,7 +544,10 @@ function compile(config, arch = "x86_64") {
                                   `resource ${index} encoded parent_resource`), 4);
     for (const [field, offset] of [["arg0", 8], ["arg1", 16], ["arg2", 24]]) {
       let value = resource[field] ?? 0;
-      if (resource.type === "platform_device" &&
+      if (resource.type === "driver_module_image") {
+        value = field === "arg0" ? resource.module_id :
+          field === "arg1" ? resource.size : 0;
+      } else if (resource.type === "platform_device" &&
           resource.compatible !== undefined) {
         value = field === "arg1"
           ? AARCH64_PLATFORM_MATCHES[resource.compatible]
@@ -486,6 +558,9 @@ function compile(config, arch = "x86_64") {
                          `resource ${index} subsystem_vendor_id`) * 0x10000 +
                 unsigned(resource.subsystem_device_id, 16,
                          `resource ${index} subsystem_device_id`);
+      } else if (resource.type === "firmware_blob") {
+        value = field === "arg0" ? resource.firmware_id
+          : field === "arg1" ? resource.size_bytes : 0;
       }
       record.writeBigUInt64LE(BigInt(unsigned(value, 64,
                                               `resource ${index} ${field}`)), offset);

@@ -7,6 +7,282 @@ $linker = Join-Path $llvm 'ld.lld.exe'
 $objcopy = Join-Path $llvm 'llvm-objcopy.exe'
 $archiver = Join-Path $llvm 'llvm-ar.exe'
 $aarch64CherryUsbEnabled = $env:OS_AARCH64_CHERRYUSB -ne '0'
+$windowsStageWorkspaceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
+$windowsNativeStageRoot = [IO.Path]::GetFullPath(
+    'build/windows-native-drivers-x86_64')
+$windowsNativeStages = @()
+$windowsStageDriverIds = [System.Collections.Generic.HashSet[uint32]]::new()
+$windowsStageModuleTags = [System.Collections.Generic.HashSet[string]]::new(
+    [System.StringComparer]::Ordinal)
+$windowsStageManifestTags = [System.Collections.Generic.HashSet[string]]::new(
+    [System.StringComparer]::Ordinal)
+$windowsStageOutputNames = [System.Collections.Generic.HashSet[string]]::new(
+    [System.StringComparer]::OrdinalIgnoreCase)
+
+function Resolve-WindowsStageFile {
+    param(
+        [string]$RootDirectory,
+        [string]$RelativeToDirectory,
+        [string]$RelativePath,
+        [string]$Field
+    )
+    if ([string]::IsNullOrWhiteSpace($RelativePath) -or
+        [IO.Path]::IsPathRooted($RelativePath)) {
+        throw "Windows driver staging $Field must be a non-empty relative path."
+    }
+    $trimSeparators = [char[]]@([IO.Path]::DirectorySeparatorChar,
+        [IO.Path]::AltDirectorySeparatorChar)
+    $rootPath = [IO.Path]::GetFullPath($RootDirectory)
+    $rootPath = $rootPath.TrimEnd($trimSeparators)
+    $basePath = [IO.Path]::GetFullPath($RelativeToDirectory)
+    $candidate = [IO.Path]::GetFullPath((Join-Path $basePath $RelativePath))
+    $rootPrefix = $rootPath + [IO.Path]::DirectorySeparatorChar
+    if (-not $candidate.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Windows driver staging $Field escapes its staging directory."
+    }
+    if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) {
+        throw "Windows driver staging $Field is missing: $candidate"
+    }
+    Assert-WindowsStageNoReparse -RootDirectory $rootPath -Path $candidate
+    $candidate
+}
+
+function Assert-WindowsStageNoReparse {
+    param([string]$RootDirectory, [string]$Path)
+    $trimSeparators = [char[]]@([IO.Path]::DirectorySeparatorChar,
+        [IO.Path]::AltDirectorySeparatorChar)
+    $rootPath = [IO.Path]::GetFullPath($RootDirectory).TrimEnd($trimSeparators)
+    $currentPath = [IO.Path]::GetFullPath($Path)
+    $rootPrefix = $rootPath + [IO.Path]::DirectorySeparatorChar
+    if (-not $currentPath.Equals($rootPath, [StringComparison]::OrdinalIgnoreCase) -and
+        -not $currentPath.StartsWith($rootPrefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Windows driver staging path is outside the expected directory: $currentPath"
+    }
+    while ($true) {
+        $item = Get-Item -LiteralPath $currentPath -Force
+        if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "Windows driver staging refuses a symlink or junction: $currentPath"
+        }
+        if ($currentPath.Equals($rootPath, [StringComparison]::OrdinalIgnoreCase)) {
+            break
+        }
+        $currentPath = [IO.Path]::GetDirectoryName($currentPath)
+        if ([string]::IsNullOrEmpty($currentPath)) {
+            throw "Windows driver staging path did not reach its expected directory: $Path"
+        }
+    }
+}
+
+function Assert-WindowsStageDigest {
+    param([string]$Path, [string]$Digest, [string]$Field)
+    if ($Digest -cnotmatch '^[0-9a-f]{64}$') {
+        throw "Windows driver staging $Field has an invalid SHA-256."
+    }
+    $actual = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($actual -cne $Digest) {
+        throw "Windows driver staging $Field SHA-256 mismatch: $Path"
+    }
+}
+
+function Assert-Aarch64StageRunner {
+    param([string]$Path)
+    $stream = [IO.File]::OpenRead($Path)
+    try {
+        $header = New-Object byte[] 20
+        if ($stream.Read($header, 0, $header.Length) -ne $header.Length -or
+            $header[0] -ne 0x7f -or $header[1] -ne 0x45 -or
+            $header[2] -ne 0x4c -or $header[3] -ne 0x46 -or
+            $header[4] -ne 2 -or $header[5] -ne 1 -or
+            ([uint16]$header[18] + ([uint16]$header[19] -shl 8)) -ne 183) {
+            throw "Windows compatibility runner is not an AArch64 ELF: $Path"
+        }
+    } finally {
+        $stream.Dispose()
+    }
+}
+
+function Copy-VerifiedWindowsStageArtifact {
+    param([string]$Source, [string]$FileName, [string]$Digest)
+    Assert-WindowsStageDigest -Path $Source -Digest $Digest -Field 'artifact before ESP copy'
+    $destination = Join-Path 'esp_aarch64' $FileName
+    if (Test-Path -LiteralPath $destination) {
+        if (-not (Test-Path -LiteralPath $destination -PathType Leaf)) {
+            throw "Windows driver ESP destination is not a file: $destination"
+        }
+        $existingDigest = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($existingDigest -cne $Digest) {
+            throw "Windows driver ESP destination already exists with different content: $destination"
+        }
+        return
+    }
+    Copy-Item -LiteralPath $Source -Destination $destination
+}
+
+if (Test-Path -LiteralPath $windowsNativeStageRoot -PathType Container) {
+    Assert-WindowsStageNoReparse -RootDirectory $windowsStageWorkspaceRoot `
+        -Path $windowsNativeStageRoot
+    $trimSeparators = [char[]]@([IO.Path]::DirectorySeparatorChar,
+        [IO.Path]::AltDirectorySeparatorChar)
+    $stageRootPath = $windowsNativeStageRoot.TrimEnd($trimSeparators)
+    $stageRootPrefix = $stageRootPath +
+        [IO.Path]::DirectorySeparatorChar
+    foreach ($descriptorFile in Get-ChildItem -LiteralPath $windowsNativeStageRoot `
+                 -Filter '*.staging.json' -File -Recurse) {
+        $stageDirectory = [IO.Path]::GetFullPath($descriptorFile.DirectoryName)
+        if (-not $stageDirectory.StartsWith($stageRootPrefix,
+                [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Windows driver staging descriptor is outside the staging root: $($descriptorFile.FullName)"
+        }
+        Assert-WindowsStageNoReparse -RootDirectory $windowsNativeStageRoot `
+            -Path $stageDirectory
+        Assert-WindowsStageNoReparse -RootDirectory $windowsStageWorkspaceRoot `
+            -Path $descriptorFile.FullName
+        try {
+            $staging = Get-Content -LiteralPath $descriptorFile.FullName -Raw |
+                ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            throw "Cannot read Windows driver staging descriptor $($descriptorFile.FullName): $($_.Exception.Message)"
+        }
+        if ($staging.schema -ne 'os-windows-native-driver-staging-v1') {
+            throw "Windows driver staging descriptor has an unsupported schema: $($descriptorFile.FullName)"
+        }
+        if ($staging.target_isa -notin @('x86_64', 'aarch64')) {
+            throw "Windows driver staging descriptor has an invalid target_isa: $($descriptorFile.FullName)"
+        }
+        if ($staging.target_isa -ne 'aarch64') { continue }
+
+        try {
+            $driverId = [Convert]::ToUInt32($staging.driver_id)
+            $moduleId = [Convert]::ToUInt32($staging.module_image.module_id)
+            $moduleSize = [Convert]::ToUInt64($staging.module_image.size)
+        } catch {
+            throw "Windows driver staging descriptor has an invalid driver ID or module size: $($descriptorFile.FullName)"
+        }
+        $driverName = [string]$staging.driver_name
+        $moduleTag = [string]$staging.module_tag
+        $manifestTag = [string]$staging.manifest_tag
+        $runnerLeaf = [IO.Path]::GetFileName([string]$staging.runner_file)
+        $manifestLeaf = [IO.Path]::GetFileName([string]$staging.manifest_file)
+        $configLeaf = [IO.Path]::GetFileName([string]$staging.manifest_config_file)
+        $moduleSha = [string]$staging.module_image.sha256
+        $moduleFile = [string]$staging.module_image.file
+        $expectedModuleFile = 'driver-module-{0:x8}-{1}.sys' -f $moduleId, $moduleSha
+        $expectedModuleTag = 'driver-module:{0:x8}:{1}' -f $moduleId, $moduleSha
+        if ($driverId -eq 0 -or $moduleId -ne $driverId -or
+            $moduleSize -lt 256 -or $moduleSize -gt 64MB -or
+            [string]::IsNullOrWhiteSpace($driverName) -or
+            [Text.Encoding]::UTF8.GetByteCount($driverName) -ge 32 -or
+            $moduleSha -cnotmatch '^[0-9a-f]{64}$' -or
+            $moduleFile -cne $expectedModuleFile -or
+            [string]$staging.module_image_tag -cne $expectedModuleTag -or
+            $moduleTag -cnotmatch '^driver:[A-Za-z0-9._-]{1,56}$' -or
+            $manifestTag -cne "manifest:$moduleTag" -or
+            $runnerLeaf -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.elf$' -or
+            $manifestLeaf -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]*\.manifest$' -or
+            $configLeaf -cne ($manifestLeaf + '.json')) {
+            throw "Windows driver staging descriptor has an invalid identity: $($descriptorFile.FullName)"
+        }
+
+        $runnerPath = Resolve-WindowsStageFile -RootDirectory $stageDirectory `
+            -RelativeToDirectory $stageDirectory -RelativePath ([string]$staging.runner_file) `
+            -Field 'runner_file'
+        $manifestPath = Resolve-WindowsStageFile -RootDirectory $stageDirectory `
+            -RelativeToDirectory $stageDirectory -RelativePath ([string]$staging.manifest_file) `
+            -Field 'manifest_file'
+        $configPath = Resolve-WindowsStageFile -RootDirectory $stageDirectory `
+            -RelativeToDirectory $stageDirectory -RelativePath ([string]$staging.manifest_config_file) `
+            -Field 'manifest_config_file'
+        $modulePath = Resolve-WindowsStageFile -RootDirectory $stageDirectory `
+            -RelativeToDirectory $stageDirectory -RelativePath ([string]$staging.module_image_source) `
+            -Field 'module_image_source'
+        if ([IO.Path]::GetFileName($modulePath) -cne $expectedModuleFile) {
+            throw "Windows driver staging module image path does not match its filename: $modulePath"
+        }
+        Assert-WindowsStageDigest -Path $modulePath -Digest $moduleSha -Field 'module image'
+        if ((Get-Item -LiteralPath $modulePath).Length -ne $moduleSize) {
+            throw "Windows driver staging module image size mismatch: $modulePath"
+        }
+
+        $runnerSha = [string]$staging.runner_sha256
+        $manifestSha = [string]$staging.manifest_sha256
+        $configSha = [string]$staging.manifest_config_sha256
+        Assert-WindowsStageDigest -Path $runnerPath -Digest $runnerSha -Field 'runner'
+        Assert-WindowsStageDigest -Path $manifestPath -Digest $manifestSha -Field 'manifest'
+        Assert-WindowsStageDigest -Path $configPath -Digest $configSha -Field 'manifest config'
+        Assert-Aarch64StageRunner -Path $runnerPath
+        if ((Get-Item -LiteralPath $runnerPath).Length -lt 64 -or
+            (Get-Item -LiteralPath $runnerPath).Length -gt 16MB -or
+            (Get-Item -LiteralPath $manifestPath).Length -eq 0 -or
+            (Get-Item -LiteralPath $manifestPath).Length -gt 1MB -or
+            (Get-Item -LiteralPath $configPath).Length -gt 1MB) {
+            throw "Windows driver staging runner, manifest, or config size is invalid: $($descriptorFile.FullName)"
+        }
+        try {
+            $manifestConfig = Get-Content -LiteralPath $configPath -Raw |
+                ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            throw "Cannot read staged Windows driver manifest config $configPath: $($_.Exception.Message)"
+        }
+        if ([Convert]::ToUInt32($manifestConfig.id) -ne $driverId -or
+            [string]$manifestConfig.name -cne $driverName -or
+            [string]$manifestConfig.image_module -cne $moduleTag -or
+            [string]$manifestConfig.module_image_tag -cne $expectedModuleTag) {
+            throw "Windows driver manifest config does not match its staging descriptor: $configPath"
+        }
+        $configModulePath = Resolve-WindowsStageFile -RootDirectory $stageDirectory `
+            -RelativeToDirectory ([IO.Path]::GetDirectoryName($configPath)) `
+            -RelativePath ([string]$manifestConfig.module_image_source) `
+            -Field 'manifest config module_image_source'
+        if ($configModulePath -cne $modulePath) {
+            throw "Windows driver manifest config points to a different module image: $configPath"
+        }
+        $moduleResources = @($manifestConfig.resources | Where-Object {
+            $_.type -eq 'driver_module_image'
+        })
+        if ($moduleResources.Count -ne 1 -or
+            [Convert]::ToUInt32($moduleResources[0].module_id) -ne $moduleId -or
+            [Convert]::ToUInt64($moduleResources[0].size) -ne $moduleSize -or
+            [string]$moduleResources[0].sha256 -cne $moduleSha -or
+            [string]$moduleResources[0].file -cne $expectedModuleFile -or
+            @($moduleResources[0].rights).Count -ne 1 -or
+            [string]$moduleResources[0].rights[0] -cne 'read') {
+            throw "Windows driver manifest module resource does not match its staging descriptor: $configPath"
+        }
+
+        foreach ($outputFile in @($runnerPath, $manifestPath, $modulePath)) {
+            $outputName = [IO.Path]::GetFileName($outputFile)
+            if ($outputName -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$' -or
+                -not $windowsStageOutputNames.Add($outputName)) {
+                throw "Windows driver staging has an unsafe or duplicate ESP filename: $outputName"
+            }
+        }
+        if (-not $windowsStageDriverIds.Add($driverId) -or
+            -not $windowsStageModuleTags.Add($moduleTag) -or
+            -not $windowsStageManifestTags.Add($manifestTag)) {
+            throw "Windows driver staging reuses a driver ID or boot tag: $($descriptorFile.FullName)"
+        }
+        $windowsNativeStages += [pscustomobject]@{
+            DriverId = $driverId
+            StageDirectory = $stageDirectory
+            DriverName = $driverName
+            ModuleTag = $moduleTag
+            ManifestTag = $manifestTag
+            ModuleImageTag = $expectedModuleTag
+            RunnerPath = $runnerPath
+            RunnerFile = [IO.Path]::GetFileName($runnerPath)
+            ManifestPath = $manifestPath
+            ManifestFile = [IO.Path]::GetFileName($manifestPath)
+            ConfigPath = $configPath
+            ModulePath = $modulePath
+            ModuleFile = $expectedModuleFile
+            RunnerSha256 = $runnerSha
+            ManifestSha256 = $manifestSha
+            ConfigSha256 = $configSha
+            ModuleSha256 = $moduleSha
+            ManifestConfig = $manifestConfig
+        }
+    }
+}
 New-Item -ItemType Directory -Force -Path 'build/aarch64/user', 'esp_aarch64/EFI/BOOT' | Out-Null
 $qemu = if ($env:QEMU) { $env:QEMU } else { 'C:\Program Files\qemu\qemu-system-aarch64.exe' }
 $qemuDtb = 'build/aarch64/virt.dtb'
@@ -57,6 +333,7 @@ $compatDbtObject = 'build/aarch64/user/driver_compat_dbt.o'
 $compatCacheObject = 'build/aarch64/user/driver_compat_code_cache.o'
 $compatElfLoaderObject = 'build/aarch64/user/driver_compat_elf64_loader.o'
 $compatLinuxShimsObject = 'build/aarch64/user/driver_compat_linux_shims.o'
+$compatLinuxGroupObject = 'build/aarch64/user/driver_compat_linux_group.o'
 $compatWindowsPeObject = 'build/aarch64/user/driver_compat_windows_pe.o'
 $compatWindowsShimsObject = 'build/aarch64/user/driver_compat_windows_shims.o'
 $compatWindowsModuleObject = 'build/aarch64/user/driver_compat_windows_module.o'
@@ -78,6 +355,9 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $clang @compatDbtFlags '-o' $compatLinuxShimsObject `
     'kernel/user/driver_compat_linux_shims.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatLinuxGroupObject `
+    'kernel/user/driver_compat_linux_group.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $clang @compatDbtFlags '-o' $compatWindowsPeObject `
     'kernel/user/driver_compat_windows_pe.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -96,9 +376,9 @@ if (Test-Path -LiteralPath $compatDbtArchive) {
     Remove-Item -LiteralPath $compatDbtArchive
 }
 & $archiver 'rcs' $compatDbtArchive $compatDbtObject $compatCacheObject `
-    $compatElfLoaderObject $compatLinuxShimsObject $compatWindowsPeObject `
-    $compatWindowsShimsObject $compatWindowsModuleObject `
-    $compatPeFormatObject $compatStringObject
+    $compatElfLoaderObject $compatLinuxShimsObject $compatLinuxGroupObject `
+    $compatWindowsPeObject $compatWindowsShimsObject `
+    $compatWindowsModuleObject $compatPeFormatObject $compatStringObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 Write-Output 'Built AArch64-host x86-64 guest interpreter with Linux ELF and Windows Native PE image-preparation prototypes (not boot-loaded).'
 
@@ -302,6 +582,7 @@ $sources = @(
     'kernel/src/arch/aarch64/smp_ap.S',
     'kernel/src/arch/aarch64/serial.c', 'kernel/src/arch/aarch64/platform.c',
     'kernel/src/time/clock.c',
+    'kernel/src/drivers/firmware.c',
     'kernel/src/drivers/manager_aarch64.c',
     'kernel/src/sched/sched.c', 'kernel/src/syscall/syscall.c',
     'kernel/src/obj/cap.c', 'kernel/src/obj/endpoint.c', 'kernel/src/obj/memobj.c',
@@ -512,6 +793,131 @@ if ($aarch64CherryUsbEnabled) {
     $configText += "module_path: boot():/driver-cherryusb-host-aarch64.manifest`nmodule_string: manifest:driver:cherryusb-host-aarch64`n"
     [IO.File]::WriteAllText($limineConfigInput, $configText,
         [Text.UTF8Encoding]::new($false))
+}
+if ($windowsNativeStages.Count -gt 0) {
+    $assembledConfig = [IO.File]::ReadAllText($limineConfigInput)
+    $existingDriverTags = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::Ordinal)
+    $existingManifestTags = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::Ordinal)
+    $existingModuleIds = [System.Collections.Generic.HashSet[uint32]]::new()
+    $existingManifestIds = [System.Collections.Generic.HashSet[uint64]]::new()
+    $existingEspNames = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::OrdinalIgnoreCase)
+
+    foreach ($match in [regex]::Matches(
+        $assembledConfig,
+        '(?m)^\s*module_string:\s*(driver:[A-Za-z0-9._-]+)\s*$')) {
+        if (-not $existingDriverTags.Add($match.Groups[1].Value)) {
+            throw "AArch64 Limine configuration repeats driver tag $($match.Groups[1].Value)"
+        }
+    }
+    foreach ($match in [regex]::Matches(
+        $assembledConfig,
+        '(?m)^\s*module_string:\s*(manifest:driver:[A-Za-z0-9._-]+)\s*$')) {
+        if (-not $existingManifestTags.Add($match.Groups[1].Value)) {
+            throw "AArch64 Limine configuration repeats driver manifest tag $($match.Groups[1].Value)"
+        }
+    }
+    foreach ($match in [regex]::Matches(
+        $assembledConfig,
+        '(?m)^\s*module_string:\s*driver-module:([0-9a-f]{8}):([0-9a-f]{64})\s*$')) {
+        $existingModuleId = [Convert]::ToUInt32($match.Groups[1].Value, 16)
+        if ($existingModuleId -eq 0 -or -not $existingModuleIds.Add($existingModuleId)) {
+            throw ('AArch64 Limine configuration reuses driver module ID 0x{0:x8}.' -f $existingModuleId)
+        }
+    }
+    foreach ($match in [regex]::Matches(
+        $assembledConfig,
+        '(?m)^\s*module_path:\s*boot\(\):/([^\s]+)\s*$')) {
+        [void]$existingEspNames.Add([IO.Path]::GetFileName($match.Groups[1].Value))
+    }
+
+    $activeManifestModules = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::Ordinal)
+    $validatedManifestModules = [System.Collections.Generic.HashSet[string]]::new(
+        [System.StringComparer]::Ordinal)
+    foreach ($match in [regex]::Matches(
+        $assembledConfig,
+        '(?m)^\s*module_string:\s*manifest:(driver:[A-Za-z0-9._-]+)\s*$')) {
+        [void]$activeManifestModules.Add($match.Groups[1].Value)
+    }
+    foreach ($configFile in Get-ChildItem -LiteralPath 'config' `
+                 -Filter 'driver-*.json' -File) {
+        try {
+            $knownConfig = Get-Content -LiteralPath $configFile.FullName -Raw |
+                ConvertFrom-Json -ErrorAction Stop
+            if (-not $knownConfig.image_module -or
+                -not $activeManifestModules.Contains([string]$knownConfig.image_module)) {
+                continue
+            }
+            [void]$validatedManifestModules.Add([string]$knownConfig.image_module)
+            $knownId = [Convert]::ToUInt64($knownConfig.id)
+            if ($knownId -eq 0 -or -not $existingManifestIds.Add($knownId)) {
+                throw "Existing AArch64 driver manifests reuse or invalidate ID $knownId."
+            }
+            foreach ($resource in $knownConfig.resources) {
+                if ($resource.type -ne 'driver_module_image') { continue }
+                $knownModuleId = [Convert]::ToUInt32($resource.module_id)
+                if ($knownModuleId -eq 0 -or
+                    -not $existingModuleIds.Add($knownModuleId)) {
+                    throw ('Existing AArch64 driver manifests reuse module ID 0x{0:x8}.' -f $knownModuleId)
+                }
+            }
+        } catch {
+            throw "Cannot validate active AArch64 manifest config $($configFile.FullName): $($_.Exception.Message)"
+        }
+    }
+    foreach ($activeModule in $activeManifestModules) {
+        if (-not $validatedManifestModules.Contains($activeModule)) {
+            throw "No source config is available to validate active AArch64 driver manifest $activeModule"
+        }
+    }
+
+    $windowsModuleLines = @()
+    foreach ($stage in $windowsNativeStages) {
+        if ($existingDriverTags.Contains($stage.ModuleTag) -or
+            $existingManifestTags.Contains($stage.ManifestTag) -or
+            $existingModuleIds.Contains([uint32]$stage.DriverId) -or
+            $existingManifestIds.Contains([uint64]$stage.DriverId)) {
+            throw ('Staged Windows driver ID/tag conflicts with the active AArch64 Limine configuration (ID 0x{0:x8}, {1}).' -f
+                $stage.DriverId, $stage.ModuleTag)
+        }
+        foreach ($name in @($stage.RunnerFile, $stage.ManifestFile, $stage.ModuleFile)) {
+            if (-not $existingEspNames.Add($name)) {
+                throw "Staged Windows driver ESP filename conflicts with an existing boot module: $name"
+            }
+        }
+        [void]$existingDriverTags.Add($stage.ModuleTag)
+        [void]$existingManifestTags.Add($stage.ManifestTag)
+        [void]$existingModuleIds.Add([uint32]$stage.DriverId)
+        [void]$existingManifestIds.Add([uint64]$stage.DriverId)
+        $windowsModuleLines += "module_path: boot():/$($stage.RunnerFile)"
+        $windowsModuleLines += "module_string: $($stage.ModuleTag)"
+        $windowsModuleLines += "module_path: boot():/$($stage.ManifestFile)"
+        $windowsModuleLines += "module_string: $($stage.ManifestTag)"
+        $windowsModuleLines += "module_path: boot():/$($stage.ModuleFile)"
+        $windowsModuleLines += "module_string: $($stage.ModuleImageTag)"
+    }
+
+    foreach ($stage in $windowsNativeStages) {
+        Assert-WindowsStageDigest -Path $stage.ConfigPath `
+            -Digest $stage.ConfigSha256 -Field 'manifest config before ESP copy'
+    }
+    foreach ($stage in $windowsNativeStages) {
+        Copy-VerifiedWindowsStageArtifact -Source $stage.RunnerPath `
+            -FileName $stage.RunnerFile -Digest $stage.RunnerSha256
+        Copy-VerifiedWindowsStageArtifact -Source $stage.ManifestPath `
+            -FileName $stage.ManifestFile -Digest $stage.ManifestSha256
+        Copy-VerifiedWindowsStageArtifact -Source $stage.ModulePath `
+            -FileName $stage.ModuleFile -Digest $stage.ModuleSha256
+    }
+    $windowsConfigPath = 'build/aarch64/limine-aarch64-windows-drivers.conf'
+    $assembledConfig = $assembledConfig.TrimEnd() + "`n" +
+        ($windowsModuleLines -join "`n") + "`n"
+    [IO.File]::WriteAllText($windowsConfigPath, $assembledConfig,
+        [Text.UTF8Encoding]::new($false))
+    $limineConfigInput = $windowsConfigPath
 }
 & node 'scripts/make-limine-config.js' $limineConfigInput `
     'esp_aarch64' 'esp_aarch64/limine.conf'

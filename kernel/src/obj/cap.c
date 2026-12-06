@@ -43,6 +43,7 @@ static uint8_t cap_revoke_active;
 static int cap_install_locked(struct thread *t, obj_type_t type, void *obj,
                               uint8_t rights) {
     for (uint32_t i = 0; i < CAP_TABLE_SIZE; i++) {
+        if (t->cap_reserved_mask & (1U << i)) continue;
         if (t->caps[i].type == OBJ_NONE) {
             t->caps[i].type = (uint8_t)type;
             t->caps[i].rights = rights;
@@ -58,6 +59,22 @@ static int cap_install_locked(struct thread *t, obj_type_t type, void *obj,
         }
     }
     return -1;
+}
+
+int cap_reserve(struct thread *t) {
+    if (!t) return -1;
+    uint64_t flags = spin_lock_irqsave(&cap_lock);
+    int handle = -1;
+    for (uint32_t i = 0; i < CAP_TABLE_SIZE; i++) {
+        uint32_t bit = 1U << i;
+        if ((t->cap_reserved_mask & bit) || t->caps[i].type != OBJ_NONE)
+            continue;
+        t->cap_reserved_mask |= bit;
+        handle = (int)i;
+        break;
+    }
+    spin_unlock_irqrestore(&cap_lock, flags);
+    return handle;
 }
 
 static void cap_unlink_locked(cap_t *c) {

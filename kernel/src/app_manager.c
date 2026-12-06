@@ -25,7 +25,7 @@
  * threads consume its bounded table. */
 #define APP_MANAGER_INSTANCE_LIMIT THREAD_USER_TABLE_LIMIT
 #define APP_MANAGER_COMPLETED_LIMIT 64U
-#define APP_MANAGER_INSTALLED_LIMIT 32U
+#define APP_MANAGER_INSTALLED_LIMIT OS_APP_MANAGER_INSTALLED_LIMIT
 #define APP_MANAGER_INTERNAL_GROUP_EXIT_LABEL 0x4F53415050455831ULL
 #define APP_MANAGER_INSTALL_ROOT "/data/system/apps"
 #define APP_MANAGER_INSTALL_STAGING_ROOT "/data/system/apps/.staging"
@@ -84,9 +84,78 @@ typedef struct {
     app_manager_instance_t instances[APP_MANAGER_INSTANCE_LIMIT];
     app_manager_completed_instance_t completed[APP_MANAGER_COMPLETED_LIMIT];
     app_manager_installed_app_t installed[APP_MANAGER_INSTALLED_LIMIT];
+    uint64_t desktop_launcher_group_id;
+    uint32_t installed_catalog_generation;
     uint32_t completed_cursor;
     uint8_t exit_wakeup_pending;
 } app_manager_state_t;
+
+/* Request caps are copied descendants of sender-held capabilities. All
+ * user-visible capability mutation (cap_revoke/cap_transfer/thread exit) is
+ * serialized by sched_lock, including the endpoint waiter hooks. Resolve and
+ * retain the MemoryObject while that lock excludes a parent revoke; the
+ * retained reference then keeps the object and its frames alive while the
+ * server drops sched_lock for VFS, ELF loading, and IPC. Package installation
+ * additionally takes a read-only content lease that refuses existing writable
+ * CPU/DMA mappings and blocks new ones while the package is validated/written. */
+typedef struct {
+    memobj_t *object;
+    uint64_t phys;
+    uint64_t pages;
+    uint8_t external_pages;
+    uint8_t readonly_snapshot;
+    uint32_t writable_mappings;
+    uint32_t dma_mappings;
+} app_manager_memobj_snapshot_t;
+
+static int app_manager_memobj_snapshot(thread_t *manager, int handle,
+                                       uint8_t required_rights,
+                                       int readonly_contents,
+                                       app_manager_memobj_snapshot_t *out) {
+    if (!manager || !out || handle < 0) return -1;
+    memset(out, 0, sizeof(*out));
+    sched_lock();
+    memobj_t *object = cap_resolve_rights(
+        manager, handle, OBJ_MEMOBJ, required_rights);
+    int result = -1;
+    if (object) {
+        memobj_retain(object);
+        out->object = object;
+        if (!readonly_contents ||
+            memobj_readonly_snapshot_acquire(object) == 0) {
+            out->readonly_snapshot = (uint8_t)(readonly_contents != 0);
+            out->phys = object->phys;
+            out->pages = object->pages;
+            out->external_pages = object->external_pages;
+            out->writable_mappings = object->writable_mappings;
+            out->dma_mappings = object->dma_mappings;
+            result = 0;
+        }
+    }
+    sched_unlock();
+    return result;
+}
+
+static void app_manager_memobj_snapshot_release(
+    app_manager_memobj_snapshot_t *snapshot) {
+    if (!snapshot) return;
+    memobj_t *object = snapshot->object;
+    if (object && snapshot->readonly_snapshot)
+        memobj_readonly_snapshot_release(object);
+    snapshot->object = NULL;
+    snapshot->readonly_snapshot = 0;
+    if (object) memobj_release(object);
+}
+
+/* Endpoint capability hooks mutate scheduler wait/caller lists, so a revoke
+ * must be serialized with blocking and wakeup via the scheduler lock. */
+static void app_manager_revoke_cap(thread_t *owner, int handle,
+                                   uint8_t rights) {
+    if (!owner || handle < 0) return;
+    sched_lock();
+    (void)cap_revoke(owner, handle, rights);
+    sched_unlock();
+}
 
 _Static_assert(sizeof(app_manager_install_record_t) == 368,
                "installed app receipt layout changed");
@@ -271,6 +340,103 @@ static int app_manager_display_name_valid(const char *text) {
     return 1;
 }
 
+static int app_manager_installed_snapshot_create(
+    app_manager_state_t *state, thread_t *manager, ipc_msg_t *reply) {
+    if (!state || !manager || !reply ||
+        !state->installed_catalog_generation)
+        return -1;
+    uint32_t count = 0;
+    uint64_t strings_size = 0;
+    for (uint32_t i = 0; i < APP_MANAGER_INSTALLED_LIMIT; ++i) {
+        const app_manager_installed_app_t *installed = &state->installed[i];
+        if (!installed->active) continue;
+        if (!app_manager_fixed_string_valid(installed->application_id,
+                                            sizeof(installed->application_id)) ||
+            !app_manager_fixed_string_valid(installed->display_name,
+                                            sizeof(installed->display_name)) ||
+            !app_manager_application_id_valid(installed->application_id) ||
+            !app_manager_display_name_valid(installed->display_name) ||
+            (installed->entry.entry_id & 0xC000000000000000ULL) !=
+                OS_APP_MANAGER_INSTALLED_ENTRY_BASE ||
+            installed->entry.capability_flags != 0 ||
+            installed->entry.application_id != installed->application_id ||
+            installed->entry.display_name != installed->display_name)
+            return -1;
+        uint64_t app_id_length = strlen(installed->application_id);
+        uint64_t name_length = strlen(installed->display_name);
+        if (strings_size > UINT32_MAX - app_id_length - name_length)
+            return -1;
+        strings_size += app_id_length + name_length;
+        ++count;
+    }
+    uint64_t records_offset =
+        sizeof(os_app_manager_installed_snapshot_v1_t);
+    uint64_t strings_offset = records_offset + (uint64_t)count *
+        sizeof(os_app_manager_installed_record_v1_t);
+    uint64_t total_size = strings_offset + strings_size;
+    uint64_t object_bytes =
+        (uint64_t)OS_APP_MANAGER_INSTALLED_SNAPSHOT_PAGES * PAGE_SIZE;
+    if (total_size > object_bytes || total_size > UINT32_MAX ||
+        strings_offset > UINT32_MAX || strings_size > UINT32_MAX)
+        return -1;
+
+    memobj_t *object = memobj_create(
+        OS_APP_MANAGER_INSTALLED_SNAPSHOT_PAGES);
+    if (!object) return -1;
+    uint8_t *bytes = (uint8_t *)pmm_phys_to_virt(object->phys);
+    if (!bytes) {
+        memobj_release(object);
+        return -1;
+    }
+    memset(bytes, 0, (size_t)object_bytes);
+    os_app_manager_installed_snapshot_v1_t *header =
+        (os_app_manager_installed_snapshot_v1_t *)(void *)bytes;
+    os_app_manager_installed_record_v1_t *records =
+        (os_app_manager_installed_record_v1_t *)(void *)(
+            bytes + records_offset);
+    header->magic = OS_APP_MANAGER_INSTALLED_SNAPSHOT_MAGIC;
+    header->version = 1U;
+    header->header_size = sizeof(*header);
+    header->total_size = (uint32_t)total_size;
+    header->record_count = count;
+    header->generation = state->installed_catalog_generation;
+    header->records_offset = (uint32_t)records_offset;
+    header->strings_offset = (uint32_t)strings_offset;
+    header->strings_size = (uint32_t)strings_size;
+
+    uint32_t cursor = (uint32_t)strings_offset;
+    uint32_t record_index = 0;
+    for (uint32_t i = 0; i < APP_MANAGER_INSTALLED_LIMIT; ++i) {
+        const app_manager_installed_app_t *installed = &state->installed[i];
+        if (!installed->active) continue;
+        os_app_manager_installed_record_v1_t *record =
+            &records[record_index++];
+        size_t app_id_length = strlen(installed->application_id);
+        size_t name_length = strlen(installed->display_name);
+        record->entry_id = installed->entry.entry_id;
+        record->application_id_offset = cursor;
+        record->application_id_length = (uint32_t)app_id_length;
+        memcpy(bytes + cursor, installed->application_id, app_id_length);
+        cursor += (uint32_t)app_id_length;
+        record->display_name_offset = cursor;
+        record->display_name_length = (uint32_t)name_length;
+        memcpy(bytes + cursor, installed->display_name, name_length);
+        cursor += (uint32_t)name_length;
+    }
+
+    int handle = cap_install(manager, OBJ_MEMOBJ, object,
+                             CAP_READ | CAP_GRANT);
+    memobj_release(object);
+    if (handle < 0) return -1;
+    reply->data[0] = OS_APP_MANAGER_STATUS_OK;
+    reply->data[1] = state->installed_catalog_generation;
+    reply->data[2] = count;
+    reply->cap_handle = handle;
+    reply->cap_rights = CAP_READ | CAP_GRANT;
+    reply->cap_flags = IPC_CAP_PRESENT | IPC_CAP_MOVE;
+    return 0;
+}
+
 static uint64_t app_manager_installed_entry_id(const char *application_id) {
     uint64_t hash = 14695981039346656037ULL;
     if (!application_id) return 0;
@@ -297,6 +463,19 @@ static int app_manager_sender_is_settings(app_manager_state_t *state,
         }
     sched_unlock();
     return allowed;
+}
+
+static int app_manager_sender_is_desktop_launcher(
+    const app_manager_state_t *state, uint64_t sender_group_id) {
+    return state && state->desktop_launcher_group_id != 0 &&
+        sender_group_id == state->desktop_launcher_group_id;
+}
+
+static void app_manager_installed_catalog_changed(
+    app_manager_state_t *state) {
+    if (!state) return;
+    if (++state->installed_catalog_generation == 0)
+        state->installed_catalog_generation = 1U;
 }
 
 static int app_manager_path_join(char *output, size_t capacity,
@@ -821,12 +1000,15 @@ static int app_manager_uninstall_sideload(app_manager_state_t *state,
     }
     if (app_manager_remove_known_tree(removed_directory) != 0) {
         /* Keep the registry entry reachable so cleanup can be retried. */
-        if (vfs_rename(removed_directory, final_directory) != 0)
+        if (vfs_rename(removed_directory, final_directory) != 0) {
             memset(installed, 0, sizeof(*installed));
+            app_manager_installed_catalog_changed(state);
+        }
         syscall_vfs_lock_release_kernel();
         return OS_APP_MANAGER_STATUS_UNAVAILABLE;
     }
     memset(installed, 0, sizeof(*installed));
+    app_manager_installed_catalog_changed(state);
     syscall_vfs_lock_release_kernel();
     return OS_APP_MANAGER_STATUS_OK;
 }
@@ -887,6 +1069,9 @@ static uint32_t app_manager_declared_permissions(
         else if (strcmp(request->name, "printer.submit") == 0 &&
                  strcmp(request->scope, "system-policy") == 0)
             declared |= OS_APP_CAPABILITY_PRINTER_SUBMIT;
+        else if (strcmp(request->name, "notifications.send") == 0 &&
+                 strcmp(request->scope, "system-policy") == 0)
+            declared |= OS_APP_CAPABILITY_NOTIFICATION_SEND;
     }
     return declared;
 }
@@ -1141,6 +1326,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
                                     const os_builtin_app_entry_v1_t *app,
                                     uint32_t requested_app_permissions,
                                     int data_cap_handle,
+                                    memobj_t *data_object,
                                     uint32_t data_bytes,
                                     uint32_t data_type_index,
                                     uint64_t *instance_id_out,
@@ -1187,7 +1373,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
            OS_APP_CAPABILITY_TIME_FORMAT_READ)) != 0 &&
          !state->desktop_session_endpoint) ||
         (data_cap_handle >= 0 &&
-         (app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
+         (!data_object ||
+          app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
           app->capability_flags != 0 || requested_app_permissions != 0 ||
           data_bytes == 0 || data_bytes > 4096U ||
           !app_manager_entry_handles_data(app, data_type_index))))
@@ -1269,6 +1456,28 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             argc + 1U >= sizeof(argv) / sizeof(argv[0]))
             return -1;
         argv[argc++] = file_data_broker_arg;
+    }
+    uint32_t notification_endpoint_handle = UINT32_MAX;
+    uint32_t notification_broker_handle = UINT32_MAX;
+    char notification_endpoint_arg[48];
+    char notification_broker_arg[48];
+    if (requested_app_permissions & OS_APP_CAPABILITY_NOTIFICATION_SEND) {
+        if (app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
+            !state->desktop_session_endpoint)
+            return -1;
+        notification_endpoint_handle = base_capability_count++;
+        notification_broker_handle = base_capability_count++;
+        if (app_manager_format_cap_argument(
+                notification_endpoint_arg, sizeof(notification_endpoint_arg),
+                "--notification-endpoint=",
+                notification_endpoint_handle) != 0 ||
+            app_manager_format_cap_argument(
+                notification_broker_arg, sizeof(notification_broker_arg),
+                "--notification-broker=", notification_broker_handle) != 0 ||
+            argc + 2U >= sizeof(argv) / sizeof(argv[0]))
+            return -1;
+        argv[argc++] = notification_endpoint_arg;
+        argv[argc++] = notification_broker_arg;
     }
     uint32_t print_endpoint_handle = UINT32_MAX;
     uint32_t print_broker_handle = UINT32_MAX;
@@ -1420,7 +1629,10 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     }
     if (configured &&
         (app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) {
-        struct memobj_quota *quota = memobj_broker_create(1U);
+        /* The trusted File Manager uses this broker for bounded text handoff
+         * and for importing up to 8 MiB of a validated wallpaper BMP. The
+         * Desktop Session service still enforces the exact import limit. */
+        struct memobj_quota *quota = memobj_broker_create(2048U);
         if (!quota) {
             configured = 0;
         } else {
@@ -1429,6 +1641,28 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             memobj_broker_release(quota);
             configured = broker_handle == (int)file_data_broker_handle &&
                          broker_handle == next_cap_handle++;
+        }
+    }
+    if (configured &&
+        (requested_app_permissions & OS_APP_CAPABILITY_NOTIFICATION_SEND)) {
+        int endpoint_handle = cap_install(
+            process, OBJ_ENDPOINT, state->desktop_session_endpoint,
+            CAP_WRITE);
+        configured = endpoint_handle ==
+                         (int)notification_endpoint_handle &&
+                     endpoint_handle == next_cap_handle++;
+        if (configured) {
+            struct memobj_quota *quota = memobj_broker_create(1U);
+            if (!quota) {
+                configured = 0;
+            } else {
+                int broker_handle = cap_install(
+                    process, OBJ_MEM_BROKER, quota, CAP_WRITE);
+                memobj_broker_release(quota);
+                configured = broker_handle ==
+                                 (int)notification_broker_handle &&
+                             broker_handle == next_cap_handle++;
+            }
         }
     }
     if (configured &&
@@ -1451,14 +1685,23 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     }
     if (configured && data_cap_handle >= 0) {
         thread_t *manager = sched_current();
+        /* Keep the resolve/revoke/transfer transaction atomic against a
+         * concurrent parent revoke. The caller's retained data_object pins
+         * the frames across this function's earlier unlocked VFS/ELF work. */
+        sched_lock();
+        memobj_t *current = cap_resolve_rights(
+            manager, data_cap_handle, OBJ_MEMOBJ, CAP_READ | CAP_GRANT);
+        configured = current == data_object;
         /* First remove all delegation and write authority. Moving the
          * remaining read-only root capability avoids a revoke path from the
          * compositor's writable snapshot into the handler's capability. */
-        configured = cap_revoke(manager, data_cap_handle,
-                                CAP_WRITE | CAP_GRANT) == 0;
+        if (configured)
+            configured = cap_revoke(manager, data_cap_handle,
+                                    CAP_WRITE | CAP_GRANT) == 0;
         if (configured)
             configured = cap_transfer(manager, process, data_cap_handle,
                                       CAP_READ, 1) == 0;
+        sched_unlock();
     }
     if (!configured) {
         app_manager_abort_process(process);
@@ -1519,43 +1762,42 @@ static _Noreturn void app_manager_server(void *argument) {
             const os_builtin_app_entry_v1_t *app =
                 app_manager_find_entry(request.data[1]);
             thread_t *manager = sched_current();
+            app_manager_memobj_snapshot_t data_snapshot = {0};
             int valid_cap = request.cap_flags == IPC_CAP_PRESENT &&
                 request.cap_handle >= 0 &&
                 (uint32_t)request.cap_handle < CAP_HANDLE_LIMIT &&
                 request.cap_rights == (CAP_READ | CAP_GRANT) &&
-                request.reserved == 0 &&
-                cap_resolve_rights(manager, request.cap_handle, OBJ_MEMOBJ,
-                                   CAP_READ | CAP_GRANT) != NULL;
+                request.reserved == 0;
+            if (valid_cap)
+                valid_cap = app_manager_memobj_snapshot(
+                    manager, request.cap_handle, CAP_READ | CAP_GRANT, 0,
+                    &data_snapshot) == 0;
             if (!valid_cap || !app || !data_bytes || data_bytes > 4096U ||
                 !app_manager_entry_handles_data(app, data_type_index)) {
                 reply.data[0] = app ? OS_APP_MANAGER_STATUS_INVALID
                                     : OS_APP_MANAGER_STATUS_NOT_FOUND;
+            } else if (!data_snapshot.pages || data_snapshot.pages > 1U ||
+                       data_bytes > data_snapshot.pages * 4096U) {
+                reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
             } else {
-                memobj_t *object = cap_resolve_rights(
-                    manager, request.cap_handle, OBJ_MEMOBJ,
-                    CAP_READ | CAP_GRANT);
-                if (!object || !object->pages || object->pages > 1U ||
-                    data_bytes > object->pages * 4096U) {
-                    reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
+                uint64_t instance_id = 0;
+                uint64_t process_group_id = 0;
+                if (app_manager_launch_entry(
+                        state, app, 0, request.cap_handle,
+                        data_snapshot.object, data_bytes, data_type_index,
+                        &instance_id, &process_group_id) == 0) {
+                    reply.data[0] = OS_APP_MANAGER_STATUS_OK;
+                    reply.data[1] = instance_id;
+                    reply.data[2] = process_group_id;
                 } else {
-                    uint64_t instance_id = 0;
-                    uint64_t process_group_id = 0;
-                    if (app_manager_launch_entry(
-                            state, app, 0, request.cap_handle, data_bytes,
-                            data_type_index, &instance_id,
-                            &process_group_id) == 0) {
-                        reply.data[0] = OS_APP_MANAGER_STATUS_OK;
-                        reply.data[1] = instance_id;
-                        reply.data[2] = process_group_id;
-                    } else {
-                        reply.data[0] = OS_APP_MANAGER_STATUS_UNAVAILABLE;
-                    }
+                    reply.data[0] = OS_APP_MANAGER_STATUS_UNAVAILABLE;
                 }
             }
+            app_manager_memobj_snapshot_release(&data_snapshot);
         } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
                    request.data[0] == OS_APP_MANAGER_OP_INSTALL_PACKAGE) {
             thread_t *manager = sched_current();
-            memobj_t *package = NULL;
+            app_manager_memobj_snapshot_t package_snapshot = {0};
             int valid_cap = request.cap_flags == IPC_CAP_PRESENT &&
                 request.cap_handle >= 0 &&
                 (uint32_t)request.cap_handle < CAP_HANDLE_LIMIT &&
@@ -1569,32 +1811,30 @@ static _Noreturn void app_manager_server(void *argument) {
                 app_manager_sender_is_settings(
                     state, request.sender_group_id);
             if (valid_cap)
-                package = cap_resolve_rights(
-                    manager, request.cap_handle, OBJ_MEMOBJ,
-                    CAP_READ | CAP_GRANT);
-            if (!valid_cap || !package || package->external_pages ||
-                package->writable_mappings || package->dma_mappings ||
-                package->pages == 0 ||
-                package->pages > MEMOBJ_MAX_OBJECT_PAGES ||
-                request.data[1] > package->pages * PAGE_SIZE) {
+                valid_cap = app_manager_memobj_snapshot(
+                    manager, request.cap_handle, CAP_READ | CAP_GRANT, 1,
+                    &package_snapshot) == 0;
+            if (!valid_cap || !package_snapshot.object ||
+                package_snapshot.external_pages ||
+                package_snapshot.writable_mappings ||
+                package_snapshot.dma_mappings ||
+                package_snapshot.pages == 0 ||
+                package_snapshot.pages > MEMOBJ_MAX_OBJECT_PAGES ||
+                request.data[1] > package_snapshot.pages * PAGE_SIZE) {
                 reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
             } else {
                 size_t payload_size = (size_t)request.data[1];
-                void *snapshot = kmalloc(payload_size);
-                if (!snapshot) {
-                    reply.data[0] = OS_APP_MANAGER_STATUS_UNAVAILABLE;
-                } else {
-                    memcpy(snapshot,
-                           (const void *)pmm_phys_to_virt(package->phys),
-                           payload_size);
-                    uint64_t entry_id = 0;
-                    reply.data[0] = app_manager_install_sideload(
-                        state, snapshot, payload_size, &entry_id);
-                    if (reply.data[0] == OS_APP_MANAGER_STATUS_OK)
-                        reply.data[1] = entry_id;
-                    kfree(snapshot);
+                const void *payload = (const void *)pmm_phys_to_virt(
+                    package_snapshot.phys);
+                uint64_t entry_id = 0;
+                reply.data[0] = app_manager_install_sideload(
+                    state, payload, payload_size, &entry_id);
+                if (reply.data[0] == OS_APP_MANAGER_STATUS_OK) {
+                    app_manager_installed_catalog_changed(state);
+                    reply.data[1] = entry_id;
                 }
             }
+            app_manager_memobj_snapshot_release(&package_snapshot);
         } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
                    request.data[0] ==
                        OS_APP_MANAGER_OP_UNINSTALL_PACKAGE) {
@@ -1607,8 +1847,22 @@ static _Noreturn void app_manager_server(void *argument) {
             } else {
                 reply.data[0] = app_manager_uninstall_sideload(
                     state, request.data[1]);
-                if (reply.data[0] == OS_APP_MANAGER_STATUS_OK)
+                if (reply.data[0] == OS_APP_MANAGER_STATUS_OK) {
                     reply.data[1] = request.data[1];
+                }
+            }
+        } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
+                   request.data[0] ==
+                       OS_APP_MANAGER_OP_ENUMERATE_INSTALLED) {
+            if (request.cap_flags != 0 || request.cap_rights != 0 ||
+                request.cap_handle >= 0 || request.reserved != 0 ||
+                request.data[1] != 0 || request.data[2] != 0 ||
+                !app_manager_sender_is_desktop_launcher(
+                    state, request.sender_group_id)) {
+                reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
+            } else if (app_manager_installed_snapshot_create(
+                           state, sched_current(), &reply) != 0) {
+                reply.data[0] = OS_APP_MANAGER_STATUS_UNAVAILABLE;
             }
         } else if (request.label == OS_APP_MANAGER_REQUEST_LABEL &&
                    request.data[0] ==
@@ -1643,7 +1897,7 @@ static _Noreturn void app_manager_server(void *argument) {
                         app_manager_find_entry(request.data[1]);
                     if (app_manager_launch_entry(state, app,
                                                  (uint32_t)request.data[2],
-                                                 -1, 0, 0,
+                                                 -1, NULL, 0, 0,
                                                  &instance_id,
                                                  &process_group_id) == 0) {
                         reply.data[0] = OS_APP_MANAGER_STATUS_OK;
@@ -1729,13 +1983,17 @@ static _Noreturn void app_manager_server(void *argument) {
             }
         }
         if ((request.cap_flags & IPC_CAP_PRESENT) && request.cap_handle >= 0)
-            (void)cap_revoke(sched_current(), request.cap_handle,
-                             CAP_READ | CAP_WRITE | CAP_GRANT |
-                                 CAP_DMA | CAP_INPUT);
+            app_manager_revoke_cap(sched_current(), request.cap_handle,
+                                   CAP_READ | CAP_WRITE | CAP_GRANT |
+                                       CAP_DMA | CAP_INPUT);
         long reply_rc = endpoint_reply(sched_current(),
                                        state->server_endpoint_handle,
                                        &reply);
         if (reply_rc != 0) {
+            if ((reply.cap_flags & IPC_CAP_PRESENT) &&
+                reply.cap_handle >= 0)
+                app_manager_revoke_cap(sched_current(), reply.cap_handle,
+                                       CAP_READ | CAP_GRANT);
             kprintf("app-manager: endpoint reply failed op=%lu status=%lu rc=%ld\n",
                     request.data[0], reply.data[0], reply_rc);
         }
@@ -1744,9 +2002,11 @@ static _Noreturn void app_manager_server(void *argument) {
 
 endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
                               endpoint_t *desktop_session_endpoint,
-                              endpoint_t *printer_service_endpoint) {
+                              endpoint_t *printer_service_endpoint,
+                              uint64_t desktop_launcher_group_id) {
     if (!driver_control_endpoint || !desktop_session_endpoint ||
-        !printer_service_endpoint) return NULL;
+        !printer_service_endpoint || !desktop_launcher_group_id)
+        return NULL;
     endpoint_t *manager_endpoint = endpoint_create();
     if (!manager_endpoint) return NULL;
 
@@ -1757,6 +2017,8 @@ endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
     g_app_manager.driver_control_endpoint = driver_control_endpoint;
     g_app_manager.desktop_session_endpoint = desktop_session_endpoint;
     g_app_manager.printer_service_endpoint = printer_service_endpoint;
+    g_app_manager.desktop_launcher_group_id = desktop_launcher_group_id;
+    g_app_manager.installed_catalog_generation = 1U;
     if (app_manager_restore_installed_apps(&g_app_manager) != 0)
         kprintf("app-manager: installed app registry could not be restored\n");
 
@@ -1790,7 +2052,7 @@ endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
         uint64_t instance_id = 0;
         uint64_t process_group_id = 0;
         if (app_manager_launch_entry(&g_app_manager, &g_builtin_services[i],
-                                     0, -1, 0, 0,
+                                     0, -1, NULL, 0, 0,
                                      &instance_id, &process_group_id) != 0)
             kprintf("app-manager: system service %s unavailable\n",
                     g_builtin_services[i].application_id);

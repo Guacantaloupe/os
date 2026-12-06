@@ -5,7 +5,11 @@
 #include "ipc.h"
 
 /* Capability-gated OS print service carried over the app's write-only
- * printer-service endpoint. Bulk data moves in a read-only MemoryObject. */
+ * printer-service endpoint. Bulk data moves in a read-only MemoryObject.
+ *
+ * This is a raw, bounded Printer Class bulk submit path, not a spooler:
+ * there is no multi-job queue, cancellation/retry IPC, document/PDF
+ * conversion, or Windows print-stack compatibility at this interface. */
 #define OS_PRINTER_REQUEST_LABEL 0x4F5350524E513031ULL /* OSPRNQ01 */
 #define OS_PRINTER_REPLY_LABEL   0x4F5350524E523031ULL /* OSPRN R01 */
 

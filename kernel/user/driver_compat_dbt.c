@@ -2,6 +2,8 @@
 
 #include <stddef.h>
 
+#include "../include/abi/syscall.h"
+
 #define X64_RFLAGS_CF (1ULL << 0)
 #define X64_RFLAGS_PF (1ULL << 2)
 #define X64_RFLAGS_AF (1ULL << 4)
@@ -1833,8 +1835,14 @@ static uint32_t guest_heap_base(const driver_compat_x64_instance_t *instance) {
         ? DRIVER_COMPAT_X64_ZERO_SIZE_PTR + 16U : aligned;
 }
 
+static uint32_t guest_heap_capacity(
+    const driver_compat_x64_instance_t *instance) {
+    return instance && instance->guest_heap_size
+        ? instance->guest_heap_size : DRIVER_COMPAT_X64_HEAP_SIZE;
+}
+
 static uint32_t guest_stack_base(const driver_compat_x64_instance_t *instance) {
-    return guest_heap_base(instance) + DRIVER_COMPAT_X64_HEAP_SIZE;
+    return guest_heap_base(instance) + guest_heap_capacity(instance);
 }
 
 static int hostcall_id_allowed(const driver_compat_x64_instance_t *instance,
@@ -1928,6 +1936,10 @@ int driver_compat_x64_init_protected(
     uint64_t heap_base;
     uint64_t stack_base;
     uint64_t memory_size;
+    uint32_t heap_size;
+    uint32_t max_code_size;
+    uint32_t max_data_size;
+    int external_storage;
     if (!instance) return -1;
     if ((code && code_size &&
          host_buffer_overlaps_instance(instance, code, code_size)) ||
@@ -1937,11 +1949,37 @@ int driver_compat_x64_init_protected(
          host_buffer_overlaps_instance(instance, hostcall_ids,
              (uint64_t)hostcall_count * sizeof(*hostcall_ids))))
         return -1;
-    if (reset_for_image_init(instance) != 0) return -1;
+    external_storage = instance->external_guest_memory != NULL;
+    if (external_storage &&
+        (instance->external_guest_memory_capacity >
+             DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX +
+                 DRIVER_COMPAT_X64_HEAP_MAX +
+                 DRIVER_COMPAT_X64_STACK_SIZE + 32U ||
+         instance->external_instruction_boundary_capacity >
+             DRIVER_COMPAT_X64_MAPPED_BOUNDARY_MAX))
+        return -1;
+    max_code_size = external_storage ? DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX
+                                     : DRIVER_COMPAT_X64_CODE_MAX;
+    max_data_size = external_storage ? DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX
+                                     : DRIVER_COMPAT_X64_DATA_MAX;
+    heap_size = guest_heap_capacity(instance);
+    if (heap_size < DRIVER_COMPAT_X64_HEAP_SIZE ||
+        heap_size > DRIVER_COMPAT_X64_HEAP_MAX ||
+        reset_for_image_init(instance) != 0)
+        return -1;
+    instance->guest_heap_size = heap_size;
     if (!code || code_size == 0 ||
-        code_size > DRIVER_COMPAT_X64_CODE_MAX ||
-        data_size > DRIVER_COMPAT_X64_DATA_MAX ||
+        code_size > max_code_size || data_size > max_data_size ||
         readonly_data_size > data_size ||
+        (uint64_t)code_size + data_size >
+            (external_storage ? DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX
+                               : (uint64_t)DRIVER_COMPAT_X64_CODE_MAX +
+                                     DRIVER_COMPAT_X64_DATA_MAX) ||
+        (external_storage && code_size > DRIVER_COMPAT_X64_CODE_MAX &&
+         (!instance->external_instruction_boundaries ||
+          boundary_capacity(instance) >
+              DRIVER_COMPAT_X64_MAPPED_BOUNDARY_MAX ||
+          (code_size + 7U) / 8U > boundary_capacity(instance))) ||
         hostcall_count > DRIVER_COMPAT_X64_HOSTCALL_MAX ||
         hostcall_count > code_size /
                              DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE ||
@@ -1974,7 +2012,7 @@ int driver_compat_x64_init_protected(
     heap_base = (data_end + 15U) & ~15ULL;
     if (heap_base <= DRIVER_COMPAT_X64_ZERO_SIZE_PTR)
         heap_base = DRIVER_COMPAT_X64_ZERO_SIZE_PTR + 16U;
-    stack_base = heap_base + DRIVER_COMPAT_X64_HEAP_SIZE;
+    stack_base = heap_base + heap_size;
     memory_size = stack_base + DRIVER_COMPAT_X64_STACK_SIZE;
     if (memory_size > guest_memory_capacity(instance)) {
         instance->fault = DRIVER_COMPAT_X64_FAULT_BAD_IMAGE;
@@ -2046,6 +2084,21 @@ int driver_compat_x64_init_protected(
     return 0;
 }
 
+int driver_compat_x64_set_guest_heap_size(
+    driver_compat_x64_instance_t *instance, uint32_t heap_size) {
+    uint64_t minimum_capacity = (uint64_t)DRIVER_COMPAT_X64_CODE_MAX +
+        DRIVER_COMPAT_X64_DATA_MAX + heap_size +
+        DRIVER_COMPAT_X64_STACK_SIZE + 15U;
+    if (!instance || instance->state != DRIVER_COMPAT_X64_EMPTY ||
+        !instance->external_guest_memory ||
+        heap_size < DRIVER_COMPAT_X64_HEAP_SIZE ||
+        heap_size > DRIVER_COMPAT_X64_HEAP_MAX ||
+        minimum_capacity > instance->external_guest_memory_capacity)
+        return -1;
+    instance->guest_heap_size = heap_size;
+    return 0;
+}
+
 static int mapped_regions_cover(
     const driver_compat_x64_memory_region_t *regions, uint32_t region_count,
     uint32_t start, uint32_t size, uint8_t required_permissions) {
@@ -2096,6 +2149,7 @@ static int driver_compat_x64_init_mapped_internal(
     uint64_t stack_base;
     uint64_t memory_size;
     uint32_t code_size;
+    uint32_t heap_size;
     uint32_t region_count;
     int image_is_guest_storage = guest_storage && image == guest_storage &&
         image_size <= guest_storage_capacity;
@@ -2109,7 +2163,7 @@ static int driver_compat_x64_init_mapped_internal(
         ((guest_storage != NULL) != (guest_storage_capacity != 0)) ||
         ((boundary_storage != NULL) != (boundary_storage_capacity != 0)) ||
         guest_storage_capacity > DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX +
-                                     DRIVER_COMPAT_X64_HEAP_SIZE +
+                                     DRIVER_COMPAT_X64_HEAP_MAX +
                                      DRIVER_COMPAT_X64_STACK_SIZE + 32U ||
         boundary_storage_capacity >
             (DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX + 7U) / 8U)
@@ -2164,7 +2218,12 @@ static int driver_compat_x64_init_mapped_internal(
                                (uint64_t)hostcall_count *
                                    sizeof(*hostcall_ids)))))))
         return -1;
-    if (reset_for_image_init(instance) != 0) return -1;
+    heap_size = guest_heap_capacity(instance);
+    if (heap_size < DRIVER_COMPAT_X64_HEAP_SIZE ||
+        heap_size > DRIVER_COMPAT_X64_HEAP_MAX ||
+        reset_for_image_init(instance) != 0)
+        return -1;
+    instance->guest_heap_size = heap_size;
 
     instance->external_guest_memory = guest_storage;
     instance->external_instruction_boundaries = boundary_storage;
@@ -2243,7 +2302,7 @@ static int driver_compat_x64_init_mapped_internal(
     heap_base = (code_size64 + 15U) & ~15ULL;
     if (heap_base <= DRIVER_COMPAT_X64_ZERO_SIZE_PTR)
         heap_base = DRIVER_COMPAT_X64_ZERO_SIZE_PTR + 16U;
-    stack_base = heap_base + DRIVER_COMPAT_X64_HEAP_SIZE;
+    stack_base = heap_base + heap_size;
     memory_size = stack_base + DRIVER_COMPAT_X64_STACK_SIZE;
     if (memory_size > UINT32_MAX ||
         (guest_storage &&
@@ -2270,6 +2329,7 @@ static int driver_compat_x64_init_mapped_internal(
     instance->data_size = 0;
     instance->readonly_data_size = 0;
     instance->guest_memory_size = (uint32_t)memory_size;
+    instance->guest_heap_size = heap_size;
     instance->mapped_memory_layout = 1;
     instance->memory_region_count = 0;
     for (uint32_t i = 0; i < memory_region_count; ++i)
@@ -2287,7 +2347,7 @@ static int driver_compat_x64_init_mapped_internal(
     instance->memory_regions[instance->memory_region_count++] =
         (driver_compat_x64_memory_region_t){
             .guest_offset = (uint32_t)heap_base,
-            .size = DRIVER_COMPAT_X64_HEAP_SIZE,
+            .size = heap_size,
             .permissions = DRIVER_COMPAT_X64_MEMORY_READ |
                            DRIVER_COMPAT_X64_MEMORY_WRITE,
         };
@@ -2604,6 +2664,7 @@ void driver_compat_x64_destroy(driver_compat_x64_instance_t *instance) {
     instance->external_instruction_boundaries = NULL;
     instance->external_guest_memory_capacity = 0;
     instance->external_instruction_boundary_capacity = 0;
+    instance->guest_heap_size = 0;
 }
 
 static uint64_t read_register(const driver_compat_x64_instance_t *instance,
@@ -3783,13 +3844,28 @@ static int guest_heap_state_valid(
     uint32_t heap_start;
     uint32_t heap_end;
     uint32_t previous_end;
-    if (!instance ||
-        instance->state != required_state ||
+    uint32_t max_code_size;
+    uint32_t max_data_size;
+    uint64_t image_size;
+    if (!instance) return 0;
+    max_code_size =
+        (instance->mapped_memory_layout || instance->external_guest_memory)
+            ? DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX
+            : DRIVER_COMPAT_X64_CODE_MAX;
+    max_data_size = instance->external_guest_memory
+        ? DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX
+        : DRIVER_COMPAT_X64_DATA_MAX;
+    image_size = (uint64_t)instance->code_size + instance->data_size;
+    if (instance->state != required_state ||
         instance->code_size == 0 ||
-        (instance->mapped_memory_layout
-             ? instance->code_size > DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX
-             : instance->code_size > DRIVER_COMPAT_X64_CODE_MAX) ||
-        instance->data_size > DRIVER_COMPAT_X64_DATA_MAX ||
+        instance->code_size > max_code_size ||
+        instance->data_size > max_data_size ||
+        image_size >
+            ((instance->mapped_memory_layout ||
+              instance->external_guest_memory)
+                 ? DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX
+                 : (uint64_t)DRIVER_COMPAT_X64_CODE_MAX +
+                       DRIVER_COMPAT_X64_DATA_MAX) ||
         instance->readonly_data_size > instance->data_size ||
         instance->mmio_region_count > DRIVER_COMPAT_X64_MMIO_REGION_MAX ||
         instance->dma_region_count > DRIVER_COMPAT_X64_DMA_REGION_MAX ||
@@ -3799,7 +3875,7 @@ static int guest_heap_state_valid(
     heap_start = guest_heap_base(instance);
     heap_end = guest_stack_base(instance);
     if (heap_end < heap_start ||
-        heap_end - heap_start != DRIVER_COMPAT_X64_HEAP_SIZE ||
+        heap_end - heap_start != guest_heap_capacity(instance) ||
         instance->guest_memory_size !=
             heap_end + DRIVER_COMPAT_X64_STACK_SIZE ||
         instance->alias_region_count > DRIVER_COMPAT_X64_ALIAS_REGION_MAX)
@@ -3868,7 +3944,7 @@ static int guest_heap_alloc_for_state(
     uint32_t position;
     uint32_t insertion_index;
     if (!instance || !guest_address_out || alignment < 16U ||
-        alignment > DRIVER_COMPAT_X64_HEAP_SIZE ||
+        alignment > guest_heap_capacity(instance) ||
         (alignment & (alignment - 1U)) != 0 ||
         host_buffer_overlaps_instance(instance, guest_address_out,
                                       sizeof(*guest_address_out)) ||
@@ -3880,7 +3956,7 @@ static int guest_heap_alloc_for_state(
     }
     if (size > UINT64_MAX - 15U) return 1;
     rounded_size = (size + 15U) & ~15ULL;
-    if (rounded_size > DRIVER_COMPAT_X64_HEAP_SIZE ||
+    if (rounded_size > guest_heap_capacity(instance) ||
         instance->heap_allocation_count >=
             DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
         return 1;
@@ -4163,6 +4239,16 @@ int driver_compat_x64_guest_heap_free_alias(
     return guest_heap_free_for_state(
         instance, guest_address, 0U, 0,
         DRIVER_COMPAT_X64_SERVICING_HOSTCALL);
+}
+
+int driver_compat_x64_guest_heap_free_alias_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address) {
+    if (!guest_address || guest_address == DRIVER_COMPAT_X64_ZERO_SIZE_PTR)
+        return guest_heap_free_for_state(
+            instance, guest_address, 0U, 0, DRIVER_COMPAT_X64_HALTED);
+    if (guest_address <= UINT32_MAX) return -1;
+    return guest_heap_free_for_state(
+        instance, guest_address, 0U, 0, DRIVER_COMPAT_X64_HALTED);
 }
 
 int driver_compat_x64_guest_heap_free_tagged(
@@ -5160,6 +5246,7 @@ bad_msr_base:
             instance, DRIVER_COMPAT_X64_RAX, op->width);
         const driver_compat_x64_mmio_region_t *mmio;
         const driver_compat_x64_dma_region_t *dma;
+        const driver_compat_x64_alias_region_t *alias;
         if (instance->rflags & X64_RFLAGS_DF) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
@@ -5193,11 +5280,15 @@ bad_msr_base:
             instance, address, (uint32_t)byte_count, 1);
         dma = dma_region_for_access(
             instance, address, (uint32_t)byte_count, 1);
-        if (!mmio && !dma &&
+        alias = alias_region_for_access(
+            instance, address, (uint32_t)byte_count, 1);
+        if (!mmio && !dma && !alias &&
             (guest_range_overlaps_mmio(instance, address,
                                        (uint32_t)byte_count) ||
              guest_range_overlaps_dma(instance, address,
                                       (uint32_t)byte_count) ||
+             guest_range_overlaps_alias(instance, address,
+                                        (uint32_t)byte_count) ||
              !guest_memory_range_ok(instance, address,
                                     (uint32_t)byte_count, 1))) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
@@ -5219,6 +5310,19 @@ bad_msr_base:
         } else if (dma) {
             volatile uint8_t *bytes = dma->host_base +
                                       (address - dma->guest_base);
+            for (uint64_t offset = 0; offset < byte_count;
+                 offset += element_bytes) {
+                for (uint32_t byte = 0; byte < element_bytes; ++byte)
+                    bytes[offset + byte] =
+                        (uint8_t)(value >> (byte * 8U));
+            }
+        } else if (alias) {
+            /* Aliases are high guest virtual addresses whose bytes live at
+             * backing_offset in the private guest image; translate them instead
+             * of indexing the image with the guest-visible address. */
+            uint8_t *bytes = guest_memory_bytes(instance) +
+                             alias->backing_offset +
+                             (address - alias->guest_base);
             for (uint64_t offset = 0; offset < byte_count;
                  offset += element_bytes) {
                 for (uint32_t byte = 0; byte < element_bytes; ++byte)
@@ -6381,6 +6485,168 @@ int driver_compat_x64_dispatch_hostcall(
     instance->pending_hostcall_id = DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID;
     instance->pending_hostcall_next_rip = 0;
     instance->state = DRIVER_COMPAT_X64_RUNNING;
+    return 0;
+}
+
+int driver_compat_x64_call_nested(
+    driver_compat_x64_instance_t *instance, uint32_t entry_offset,
+    const uint64_t arguments[6], uint32_t stack_guest_base,
+    uint32_t stack_size, uint64_t fuel, uint64_t deadline_ticks,
+    driver_compat_x64_hostcall_handler_t handler, void *context,
+    uint64_t *return_value_out) {
+    static const uint8_t argument_registers[6] = {
+        DRIVER_COMPAT_X64_RDI, DRIVER_COMPAT_X64_RSI,
+        DRIVER_COMPAT_X64_RDX, DRIVER_COMPAT_X64_RCX,
+        DRIVER_COMPAT_X64_R8, DRIVER_COMPAT_X64_R9,
+    };
+    struct {
+        uint64_t gpr[16];
+        uint64_t xmm[16][2];
+        uint64_t rip;
+        uint64_t rflags;
+        uint64_t fuel_remaining;
+        uint64_t instructions_executed;
+        uint64_t fs_base;
+        uint64_t gs_base;
+        uint64_t kernel_gs_base;
+        uint64_t image_generation;
+        uint32_t pending_hostcall_id;
+        uint32_t pending_hostcall_next_rip;
+        uint8_t state;
+        uint8_t fault;
+    } saved;
+    uint64_t callback_result = 0;
+    uint32_t heap_start, heap_end, return_slot;
+    uint32_t blocks_since_yield = 0;
+    int callback_succeeded = 0;
+    if (!instance || !handler || !return_value_out || !fuel ||
+        fuel > DRIVER_COMPAT_X64_FUEL_MAX ||
+        instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL ||
+        instance->pending_hostcall_id ==
+            DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID ||
+        !driver_compat_x64_is_verified_entry(instance, entry_offset) ||
+        (instance->hostcall_count &&
+         entry_offset >= instance->hostcall_thunk_start) ||
+        stack_size < 4096U || (stack_guest_base & 15U) ||
+        (stack_size & 15U) || stack_guest_base > UINT32_MAX - stack_size ||
+        host_buffer_overlaps_instance(instance, return_value_out,
+                                      sizeof(*return_value_out)))
+        return -1;
+
+    heap_start = guest_heap_base(instance);
+    heap_end = guest_stack_base(instance);
+    if (stack_guest_base < heap_start ||
+        stack_guest_base + stack_size > heap_end ||
+        !guest_memory_range_ok(instance, stack_guest_base, stack_size, 1) ||
+        guest_range_overlaps_dma(instance, stack_guest_base, stack_size) ||
+        guest_range_overlaps_mmio(instance, stack_guest_base, stack_size) ||
+        guest_range_overlaps_alias(instance, stack_guest_base, stack_size))
+        return -1;
+    return_slot = stack_guest_base + stack_size - 8U;
+    if ((return_slot & 15U) != 8U) return -1;
+
+    for (uint32_t i = 0; i < 16U; ++i) {
+        saved.gpr[i] = instance->gpr[i];
+        saved.xmm[i][0] = instance->xmm[i][0];
+        saved.xmm[i][1] = instance->xmm[i][1];
+    }
+    saved.rip = instance->rip;
+    saved.rflags = instance->rflags;
+    saved.fuel_remaining = instance->fuel_remaining;
+    saved.instructions_executed = instance->instructions_executed;
+    saved.fs_base = instance->fs_base;
+    saved.gs_base = instance->gs_base;
+    saved.kernel_gs_base = instance->kernel_gs_base;
+    saved.image_generation = instance->image_generation;
+    saved.pending_hostcall_id = instance->pending_hostcall_id;
+    saved.pending_hostcall_next_rip = instance->pending_hostcall_next_rip;
+    saved.state = instance->state;
+    saved.fault = instance->fault;
+
+    uint8_t *memory = guest_memory_bytes(instance);
+    for (uint32_t i = 0; i < stack_size; ++i)
+        memory[stack_guest_base + i] = 0;
+    uint64_t return_sentinel = instance->code_size;
+    for (uint32_t i = 0; i < sizeof(return_sentinel); ++i)
+        memory[return_slot + i] =
+            (uint8_t)(return_sentinel >> (i * 8U));
+    for (uint32_t i = 0; i < 16U; ++i) {
+        instance->gpr[i] = 0;
+        instance->xmm[i][0] = 0;
+        instance->xmm[i][1] = 0;
+    }
+    instance->gpr[DRIVER_COMPAT_X64_RSP] = return_slot;
+    if (arguments)
+        for (uint32_t i = 0; i < 6U; ++i)
+            instance->gpr[argument_registers[i]] = arguments[i];
+    instance->rip = entry_offset;
+    instance->rflags = X64_RFLAGS_FIXED1 | X64_RFLAGS_IF;
+    instance->fuel_remaining = fuel;
+    instance->instructions_executed = 0;
+    instance->pending_hostcall_id = DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID;
+    instance->pending_hostcall_next_rip = 0;
+    instance->fault = DRIVER_COMPAT_X64_FAULT_NONE;
+    instance->state = DRIVER_COMPAT_X64_RUNNING;
+
+    if (deadline_ticks &&
+        syscall1(SYS_CLOCK_TICKS, 0U) >= deadline_ticks)
+        goto nested_callback_done;
+    for (;;) {
+        driver_compat_x64_step_t step = driver_compat_x64_step(instance);
+        if (step == DRIVER_COMPAT_X64_STEP_BLOCK) {
+            if (deadline_ticks && ++blocks_since_yield >= 32U) {
+                blocks_since_yield = 0;
+                if (syscall1(SYS_CLOCK_TICKS, 0U) >= deadline_ticks)
+                    break;
+                (void)syscall1(SYS_YIELD, 0U);
+                if (syscall1(SYS_CLOCK_TICKS, 0U) >= deadline_ticks)
+                    break;
+            }
+            continue;
+        }
+        if (step == DRIVER_COMPAT_X64_STEP_HOSTCALL) {
+            if (deadline_ticks &&
+                syscall1(SYS_CLOCK_TICKS, 0U) >= deadline_ticks)
+                break;
+            if (driver_compat_x64_dispatch_hostcall(
+                    instance, handler, context) != 0)
+                break;
+            if (deadline_ticks &&
+                syscall1(SYS_CLOCK_TICKS, 0U) >= deadline_ticks)
+                break;
+            continue;
+        }
+        if (step == DRIVER_COMPAT_X64_STEP_HALTED) {
+            if (deadline_ticks &&
+                syscall1(SYS_CLOCK_TICKS, 0U) >= deadline_ticks)
+                break;
+            callback_result = instance->gpr[DRIVER_COMPAT_X64_RAX];
+            callback_succeeded = 1;
+        }
+        break;
+    }
+
+nested_callback_done:
+    if (instance->image_generation != saved.image_generation)
+        callback_succeeded = 0;
+    for (uint32_t i = 0; i < 16U; ++i) {
+        instance->gpr[i] = saved.gpr[i];
+        instance->xmm[i][0] = saved.xmm[i][0];
+        instance->xmm[i][1] = saved.xmm[i][1];
+    }
+    instance->rip = (uint32_t)saved.rip;
+    instance->rflags = saved.rflags;
+    instance->fuel_remaining = saved.fuel_remaining;
+    instance->instructions_executed = saved.instructions_executed;
+    instance->fs_base = saved.fs_base;
+    instance->gs_base = saved.gs_base;
+    instance->kernel_gs_base = saved.kernel_gs_base;
+    instance->pending_hostcall_id = saved.pending_hostcall_id;
+    instance->pending_hostcall_next_rip = saved.pending_hostcall_next_rip;
+    instance->state = saved.state;
+    instance->fault = saved.fault;
+    if (!callback_succeeded) return -1;
+    *return_value_out = callback_result;
     return 0;
 }
 

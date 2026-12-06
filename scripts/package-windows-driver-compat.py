@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
-"""Build one isolated Ring 3 DBT runner with an embedded AMD64 Native .sys."""
+"""Build one isolated Ring 3 DBT runner for an external AMD64 Native .sys."""
 
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import re
 import shutil
 import struct
 import subprocess
@@ -17,7 +19,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parent.parent
 PAGE_SIZE = 4096
-MAX_INPUT_BYTES = 16 * 1024 * 1024
+MAX_INPUT_BYTES = 64 * 1024 * 1024
 MAX_IMAGE_SIZE = 64 * 1024 * 1024
 MAX_BROKER_PAGES = 32768
 MAX_OBJECT_PAGES = 4096
@@ -58,7 +60,7 @@ def run(command: list[str], cwd: Path) -> None:
 def inspect_native_driver(path: Path) -> tuple[int, int]:
     size = path.stat().st_size
     if size < 0x100 or size > MAX_INPUT_BYTES:
-        raise RuntimeError(".sys file must be between 256 bytes and 16 MiB")
+        raise RuntimeError(".sys file must be between 256 bytes and 64 MiB")
     data = path.read_bytes()
     if data[:2] != b"MZ":
         raise RuntimeError("input is not a PE image")
@@ -106,6 +108,14 @@ def parse_unsigned(value: str, field: str, maximum: int) -> int:
     if parsed < 0 or parsed > maximum:
         raise RuntimeError(f"{field} is out of range")
     return parsed
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as source:
+        while chunk := source.read(1024 * 1024):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def inspect_runner_elf(path: Path, expected_machine: int) -> int:
@@ -196,8 +206,10 @@ def main() -> int:
         output_path = arguments.output.resolve()
         manifest_output = arguments.manifest_output.resolve()
         config_path = manifest_output.with_name(manifest_output.name + ".json")
-        if len({output_path, manifest_output, config_path}) != 3:
-            raise RuntimeError("runner, manifest, and manifest-config paths must be distinct")
+        staging_path = output_path.with_name(output_path.stem + ".staging.json")
+        if len({output_path, manifest_output, config_path, staging_path}) != 4:
+            raise RuntimeError(
+                "runner, manifest, manifest-config, and staging paths must be distinct")
         driver_bytes, image_size = inspect_native_driver(driver_path)
         service_units, _ = utf16_service_name(arguments.service_name)
         pci_arguments = (
@@ -266,12 +278,24 @@ def main() -> int:
             raise RuntimeError("native DBT execution currently requires an x86_64 host")
         nt_profile = NT_KERNEL_PROFILES[arguments.target_nt_version]
         nt_major, nt_minor, nt_build, nt_revision = nt_profile["version"]
-        driver_id = parse_unsigned(arguments.driver_id, "driver ID", (1 << 53) - 1)
+        driver_id = parse_unsigned(arguments.driver_id, "driver ID", 0xFFFFFFFF)
         if not arguments.driver_name or len(arguments.driver_name.encode("utf-8")) >= 32:
             raise RuntimeError("driver name must be shorter than 32 UTF-8 bytes")
         module_tag = arguments.module_tag or f"driver:windows-compat-{driver_id:x}"
-        if not module_tag or len(module_tag.encode("utf-8")) >= 64:
-            raise RuntimeError("module tag must be shorter than 64 UTF-8 bytes")
+        if (len(module_tag.encode("utf-8")) >= 64 or
+                not re.fullmatch(r"driver:[A-Za-z0-9._-]{1,56}", module_tag)):
+            raise RuntimeError(
+                "module tag must be driver:<1..56 ASCII letters, digits, dot, "
+                "underscore, or hyphen>")
+        module_image_sha256 = sha256_file(driver_path)
+        module_image_file = (
+            f"driver-module-{driver_id:08x}-{module_image_sha256}.sys")
+        module_image_tag = (
+            f"driver-module:{driver_id:08x}:{module_image_sha256}")
+        module_image_path = output_path.with_name(module_image_file)
+        if module_image_path in {output_path, manifest_output, config_path,
+                                 staging_path}:
+            raise RuntimeError("driver module image path conflicts with another output")
 
         guest_storage_capacity = image_size + GUEST_HEAP_BYTES + GUEST_STACK_BYTES + 32
         guest_pages = math.ceil(guest_storage_capacity / PAGE_SIZE)
@@ -282,9 +306,10 @@ def main() -> int:
             raise RuntimeError("guest memory and native DBT cache exceed the manifest broker quota")
         # Manifest resources, the manager's address-space cap, guest
         # MemoryObjects, and one in-flight IPC buffer cap share one table.
-        manifest_resource_count = (2 + (1 if has_pci else 0) +
-                                   (1 if has_mmio else 0) +
-                                   (1 if has_block else 0))
+        module_image_cap_handle = (
+            2 + (1 if has_pci else 0) + (1 if has_mmio else 0) +
+            (1 if has_block else 0))
+        manifest_resource_count = module_image_cap_handle + 1
         if (manifest_resource_count + 2 + memory_object_count +
                 (1 if arguments.native_dbt else 0) +
                 (1 if has_dma else 0) +
@@ -304,9 +329,6 @@ def main() -> int:
         manifest_output.parent.mkdir(parents=True, exist_ok=True)
         with tempfile.TemporaryDirectory(prefix="os-windows-driver-compat-") as name:
             work = Path(name)
-            embedded_driver = work / "driver_module.bin"
-            shutil.copyfile(driver_path, embedded_driver)
-
             unit_initializer = ", ".join(f"0x{unit:04X}U" for unit in service_units)
             generated_header = work / "generated_windows_driver_profile.h"
             generated_header.write_text(
@@ -319,6 +341,8 @@ def main() -> int:
                 f"#define OS_WINDOWS_DRIVER_TARGET_NT_BUILD {nt_build}U\n"
                 f"#define OS_WINDOWS_DRIVER_TARGET_NT_REVISION {nt_revision}U\n"
                 f"#define OS_WINDOWS_DRIVER_MODULE_MAX_BYTES {driver_bytes}ULL\n"
+                f"#define OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE {module_image_cap_handle}U\n"
+                f"#define OS_WINDOWS_DRIVER_MODULE_IMAGE_SIZE {driver_bytes}ULL\n"
                 f"#define OS_WINDOWS_DRIVER_GUEST_STORAGE_CAPACITY {guest_storage_capacity}U\n"
                 f"#define OS_WINDOWS_DRIVER_GUEST_PAGE_COUNT {guest_pages}U\n"
                 f"#define OS_WINDOWS_DRIVER_GUEST_MEMOBJ_COUNT {memory_object_count}U\n"
@@ -338,21 +362,6 @@ def main() -> int:
                 f"#define OS_WINDOWS_DRIVER_SERVICE_NAME_CHARS {len(service_units)}U\n"
                 f"#define OS_WINDOWS_DRIVER_SERVICE_NAME_UTF16 {{{unit_initializer}}}\n"
                 "#endif\n",
-                encoding="ascii",
-                newline="\n",
-            )
-
-            section_type = "@progbits" if arguments.target_isa == "x86_64" else "%progbits"
-            module_assembly = work / "embedded_driver.S"
-            module_assembly.write_text(
-                ".section .rodata.driver_compat_module,\"a\","
-                f"{section_type}\n"
-                ".balign 16\n"
-                ".globl driver_compat_embedded_module_start\n"
-                "driver_compat_embedded_module_start:\n"
-                '.incbin "driver_module.bin"\n'
-                ".globl driver_compat_embedded_module_end\n"
-                "driver_compat_embedded_module_end:\n",
                 encoding="ascii",
                 newline="\n",
             )
@@ -384,10 +393,6 @@ def main() -> int:
                 object_path = work / f"compat_{index}.o"
                 run([clang, *flags, "-o", str(object_path), str(source)], ROOT)
                 objects.append(object_path)
-            assembly_object = work / "embedded_driver.o"
-            run([clang, f"--target={target}", "-c", "-o",
-                 str(assembly_object), module_assembly], work)
-            objects.append(assembly_object)
             run([linker, "-T", str(ROOT / linker_script), "-o",
                  str(output_path), *(str(path) for path in objects)], ROOT)
 
@@ -428,14 +433,27 @@ def main() -> int:
                 {"type": "block_snapshot", "rights": ["write"],
                  "arg0": arguments.block_device_id},
             )
+        resources.append(
+            {"type": "driver_module_image", "rights": ["read"],
+             "module_id": driver_id,
+             "size": driver_bytes,
+             "sha256": module_image_sha256,
+             "file": module_image_file},
+        )
+        module_image_source = os.path.relpath(
+            module_image_path, config_path.parent).replace(os.sep, "/")
         manifest = {
             "id": driver_id,
             "name": arguments.driver_name,
             "image_module": module_tag,
+            "module_image_tag": module_image_tag,
+            "module_image_source": module_image_source,
             "entry": 4194304,
             "user_stack": 2147483648,
             "resources": resources,
         }
+        if driver_path != module_image_path:
+            shutil.copyfile(driver_path, module_image_path)
         config_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
                                encoding="utf-8")
         command = [node, str(ROOT / "scripts/make-driver-manifest.js")]
@@ -443,9 +461,40 @@ def main() -> int:
             command.extend(("--arch", "aarch64"))
         command.extend((str(config_path), str(manifest_output)))
         run(command, ROOT)
+        staging = {
+            "schema": "os-windows-native-driver-staging-v1",
+            "target_isa": arguments.target_isa,
+            "driver_id": driver_id,
+            "driver_name": arguments.driver_name,
+            "module_tag": module_tag,
+            "manifest_tag": f"manifest:{module_tag}",
+            "runner_file": os.path.relpath(
+                output_path, staging_path.parent).replace(os.sep, "/"),
+            "manifest_file": os.path.relpath(
+                manifest_output, staging_path.parent).replace(os.sep, "/"),
+            "manifest_config_file": os.path.relpath(
+                config_path, staging_path.parent).replace(os.sep, "/"),
+            "module_image": {
+                "module_id": driver_id,
+                "size": driver_bytes,
+                "sha256": module_image_sha256,
+                "file": module_image_file,
+            },
+            "module_image_tag": module_image_tag,
+            "module_image_source": os.path.relpath(
+                module_image_path, staging_path.parent).replace(os.sep, "/"),
+            "runner_sha256": sha256_file(output_path),
+            "manifest_sha256": sha256_file(manifest_output),
+            "manifest_config_sha256": sha256_file(config_path),
+        }
+        staging_path.write_text(
+            json.dumps(staging, ensure_ascii=False, indent=2) + "\n",
+            encoding="utf-8")
         print(f"Built Windows NT ABI guest: {arguments.target_nt_version}")
         print(f"Built per-driver Windows DBT runner: {output_path}")
         print(f"Built bounded driver manifest: {manifest_output}")
+        print(f"Staged external .sys module image: {module_image_path}")
+        print(f"Staging metadata: {staging_path}")
         print(f"Runner loadable memory: {runner_memory_bytes} bytes")
         if arguments.native_dbt:
             print("Reserved 16 Memory Broker pages and one capability slot for the DBT code cache.")

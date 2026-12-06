@@ -17,6 +17,7 @@
 #define DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP 1ULL
 #define DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY 2ULL
 #define DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT 4ULL
+#define DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT 8ULL
 #define DRIVER_PCI_MATCH_ANY_ID 0xFFFFULL
 #define DRIVER_PCI_MATCH_ANY_CLASS 0xFFFFFFFFULL
 
@@ -38,6 +39,14 @@ enum {
     /* Resolve an exact PCI vendor/device/subsystem-vendor/subsystem-device
      * tuple to one reachable endpoint. arg2 packs the two subsystem IDs. */
     DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM,
+    /* Read-only, size-bounded firmware image selected by an opaque ID. */
+    DRIVER_RESOURCE_FIRMWARE_BLOB,
+    /* Read-only driver binary image selected by driver ID and boot digest. */
+    DRIVER_RESOURCE_DRIVER_MODULE_IMAGE,
+    /* Fixed manifest slot with no capability. Drivers that only use
+     * device-scoped MSI/MSI-X keep this placeholder so later resource
+     * indices (firmware and additional MMIO grants) remain stable. */
+    DRIVER_RESOURCE_IRQ_OPTIONAL,
 };
 
 enum {

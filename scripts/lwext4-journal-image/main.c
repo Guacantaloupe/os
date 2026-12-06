@@ -6,8 +6,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <stdint.h>
+#include <limits.h>
 
-#define IMAGE_BYTES (2u * 1024u * 1024u)
+#define IMAGE_BYTES (2ULL * 1024ULL * 1024ULL)
+#define IMAGE_BYTES_MAX (1024ULL * 1024ULL * 1024ULL)
 #define DEVICE_NAME "journal_demo"
 #define MOUNT_PATH "/mp/"
 
@@ -18,10 +21,24 @@ static void fail(const char *operation, int error) {
     exit(EXIT_FAILURE);
 }
 
-static void create_image_file(const char *path) {
+static void create_image_file(const char *path, uint64_t image_bytes) {
+    if (image_bytes < IMAGE_BYTES || image_bytes > IMAGE_BYTES_MAX ||
+        image_bytes - 1U > LONG_MAX) {
+        fprintf(stderr, "image size must be 2..1024 MiB and supported by fseek\n");
+        exit(EXIT_FAILURE);
+    }
     FILE *file = fopen(path, "wb");
-    if (!file || fseek(file, IMAGE_BYTES - 1, SEEK_SET) != 0 ||
-        fputc(0, file) == EOF || fclose(file) != 0) {
+    if (!file) {
+        perror(path);
+        exit(EXIT_FAILURE);
+    }
+    if (fseek(file, (long)(image_bytes - 1U), SEEK_SET) != 0 ||
+        fputc(0, file) == EOF) {
+        perror(path);
+        fclose(file);
+        exit(EXIT_FAILURE);
+    }
+    if (fclose(file) != 0) {
         perror(path);
         exit(EXIT_FAILURE);
     }
@@ -61,12 +78,35 @@ static void add_exec_child(const char *source_path) {
 int main(int argc, char **argv) {
     static const char readme[] =
         "This file is served from the ext filesystem through lwext4 and VFS.\r\n";
-    if (argc != 2 && argc != 3) {
-        fprintf(stderr, "usage: %s <output-image> [exec-child-elf]\n", argv[0]);
+    const char *exec_child = NULL;
+    uint64_t image_bytes = IMAGE_BYTES;
+    for (int index = 2; index < argc; ++index) {
+        if (strcmp(argv[index], "--size-mib") == 0) {
+            if (index + 1 >= argc) {
+                fprintf(stderr, "--size-mib requires an integer\n");
+                return EXIT_FAILURE;
+            }
+            char *end = NULL;
+            unsigned long long size_mib = strtoull(argv[++index], &end, 10);
+            if (!end || *end || size_mib < 2U || size_mib > 1024U) {
+                fprintf(stderr, "--size-mib must be in 2..1024\n");
+                return EXIT_FAILURE;
+            }
+            image_bytes = (uint64_t)size_mib * 1024ULL * 1024ULL;
+        } else if (!exec_child) {
+            exec_child = argv[index];
+        } else {
+            fprintf(stderr, "unexpected argument: %s\n", argv[index]);
+            return EXIT_FAILURE;
+        }
+    }
+    if (argc < 2) {
+        fprintf(stderr, "usage: %s <output-image> [exec-child-elf] [--size-mib N]\n",
+                argv[0]);
         return EXIT_FAILURE;
     }
 
-    create_image_file(argv[1]);
+    create_image_file(argv[1], image_bytes);
     file_dev_name_set(argv[1]);
     struct ext4_blockdev *device = file_dev_get();
     if (!device) fail("file_dev_get", -1);
@@ -95,11 +135,11 @@ int main(int argc, char **argv) {
         fail("ext4_fwrite", rc == EOK ? -1 : rc);
     rc = ext4_fclose(&file);
     if (rc != EOK) fail("ext4_fclose", rc);
-    if (argc == 3) add_exec_child(argv[2]);
+    if (exec_child) add_exec_child(exec_child);
 
     /* Leave the journal enabled and the mount unclean. The kernel boot path
      * must replay/recover it before mounting this image for normal use. */
-    printf("created %s with active ext4 journal; clean unmount omitted\n",
-           argv[1]);
+    printf("created %s (%llu MiB) with active ext4 journal; clean unmount omitted\n",
+           argv[1], (unsigned long long)(image_bytes / (1024ULL * 1024ULL)));
     return EXIT_SUCCESS;
 }

@@ -41,6 +41,9 @@ typedef struct cap {
 
 /* Install a capability into a thread's table. Returns handle or -1. */
 int cap_install(struct thread *t, obj_type_t type, void *obj, uint8_t rights);
+/* Reserve the next free handle index without installing authority. Later
+ * cap_install calls skip reserved indices. Returns the reserved index or -1. */
+int cap_reserve(struct thread *t);
 /* Trusted kernel-only cross-type resource delegation. `parent_handle` must
  * carry GRANT; revoking it cascades into the installed child capability. */
 int cap_install_derived(struct thread *t, int parent_handle, obj_type_t type,
@@ -48,7 +51,11 @@ int cap_install_derived(struct thread *t, int parent_handle, obj_type_t type,
                         obj_type_t required_parent_type,
                         uint8_t required_parent_rights);
 
-/* Resolve a handle, checking the expected object type. NULL on failure. */
+/* Resolve a handle, checking the expected object type. NULL on failure.
+ * The result is a borrowed object pointer: it is safe only while the caller
+ * holds the scheduler lock to exclude capability revocation/transfer, or
+ * after retaining the object through its type-specific retain operation
+ * before dropping that lock. */
 void *cap_resolve(struct thread *t, int handle, obj_type_t expect);
 void *cap_resolve_rights(struct thread *t, int handle, obj_type_t expect,
                          uint8_t required_rights);
@@ -70,7 +77,9 @@ int cap_revoke_derived_locked(struct thread *source, int source_handle,
 void cap_drop_all(struct thread *t);
 
 /* Transfer a grantable capability to another thread with a rights subset.
- * `move` consumes the source handle; returns the destination handle. */
+ * `move` consumes the source handle; returns the destination handle. Caller
+ * holds the scheduler lock so the source cannot be revoked concurrently and
+ * endpoint waiter/caller state remains in the same serialization domain. */
 int cap_transfer(struct thread *src, struct thread *dst, int handle,
                  uint8_t rights, int move);
 

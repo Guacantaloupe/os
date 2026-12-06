@@ -75,7 +75,9 @@ int endpoint_reopen_locked(endpoint_t *ep);
  * to it immediately (scheduling handoff). */
 int endpoint_call(thread_t *t, int handle, ipc_msg_t *msg);
 /* Bounded capability-aware RPC. Non-moved caps are revoked from the receiver
- * if the call times out before a reply arrives. */
+ * if the call times out before a reply arrives. Timed calls reject moved caps
+ * and received CAP_GRANT so the receiver cannot move a timed capability away
+ * from the tracked handle before timeout revocation. */
 int endpoint_call_timeout(thread_t *t, int handle, ipc_msg_t *msg,
                           uint64_t timeout_ticks);
 /* WRITE-only RPC for capability-scoped request services. */
@@ -83,7 +85,8 @@ int endpoint_call_write(thread_t *t, int handle, ipc_msg_t *msg);
 /* Kernel service path for an endpoint whose lifetime is held by the caller.
  * Uses the same blocking rendezvous and reply tracking as endpoint_call. */
 int endpoint_call_object(thread_t *t, endpoint_t *ep, ipc_msg_t *msg);
-/* Bounded kernel-service RPC. Timeout is in global scheduler ticks. */
+/* Bounded kernel-service RPC. Timeout is in global scheduler ticks. It has
+ * the same non-moved/non-delegable capability restrictions as timed calls. */
 int endpoint_call_object_timeout(thread_t *t, endpoint_t *ep, ipc_msg_t *msg,
                                  uint64_t timeout_ticks);
 /* Scheduler timeout hook. Caller holds the scheduler lock. */

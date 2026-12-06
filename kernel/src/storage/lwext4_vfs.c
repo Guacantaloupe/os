@@ -508,8 +508,8 @@ static const vfs_backend_t lwext4_vfs_backend = {
 
 int lwext4_vfs_mount(uint32_t device_id, uint64_t first_sector,
                      uint64_t sector_count, const char *mount_point,
-                     bool read_only) {
-    if (!mount_point) return -1;
+                     bool read_only, bool require_journal) {
+    if (!mount_point || (require_journal && read_only)) return -1;
     uint32_t slot = LWEXT4_MOUNT_MAX;
     for (uint32_t i = 0; i < LWEXT4_MOUNT_MAX; ++i) {
         if (!mounts[i].active) {
@@ -565,6 +565,13 @@ int lwext4_vfs_mount(uint32_t device_id, uint64_t first_sector,
             return -1;
         }
         has_journal = ext4_sb_feature_com(superblock, EXT4_FCOM_HAS_JOURNAL);
+        if (require_journal && !has_journal) {
+            kprintf("lwext4: refusing writable mount without ext4 journal\n");
+            (void)ext4_umount(mount->ext4_mount_path);
+            (void)ext4_device_unregister(device_name);
+            (void)lwext4_blockdev_fini(&mount->bdev);
+            return -1;
+        }
         if (has_journal && ext4_recover(mount->ext4_mount_path) != 0) {
             kprintf("lwext4: journal recovery failed\n");
             (void)ext4_umount(mount->ext4_mount_path);

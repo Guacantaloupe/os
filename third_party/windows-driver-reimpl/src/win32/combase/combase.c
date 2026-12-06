@@ -598,7 +598,7 @@ CbWindowsCompareStringOrdinal(const void* Left, const void* Right, int* Result)
     unsigned long shorter;
 
     if (Result == 0) {
-        return 0x80004003ul;   /* E_POINTER */
+        return 0x80070057ul;   /* E_INVALIDARG */
     }
     la = (a == 0) ? 0 : a->Length;
     lb = (b == 0) ? 0 : b->Length;

@@ -2,6 +2,7 @@
 
 #include "manager_aarch64.h"
 #include "manifest.h"
+#include "firmware.h"
 
 #include "../boot.h"
 #include "../app_manager.h"
@@ -129,22 +130,94 @@ static int device_resource_type(uint8_t type) {
            pci_device_resource_type(type);
 }
 
+static int optional_irq_resource_type(uint8_t type) {
+    return type == DRIVER_RESOURCE_IRQ_OPTIONAL;
+}
+
+static int resource_parent_is_optional_irq(
+    const a64_manifest_state_t *state,
+    const driver_manifest_resource_t *resource) {
+    uint32_t parent;
+    if (resource->type == DRIVER_RESOURCE_IRQ) {
+        if (!resource->parent_resource) return 0;
+        parent = resource->parent_resource - 1U;
+    } else if (resource->type == DRIVER_RESOURCE_MMIO_REGION ||
+               resource->type == DRIVER_RESOURCE_MMIO_BAR) {
+        parent = resource->parent_resource;
+    } else {
+        return 0;
+    }
+    return parent < state->wire.resource_count &&
+           optional_irq_resource_type(state->resources[parent].type);
+}
+
 static a64_manifest_state_t *manifest_find(uint64_t id) {
     for (uint32_t i = 0; i < manifest_count; ++i)
         if (manifests[i].wire.id == id) return &manifests[i];
     return 0;
 }
 
+int driver_manager_gpu_output_provider_count_aarch64(uint32_t *count_out) {
+    if (!count_out) return -1;
+    *count_out = 0;
+    if (!manager_prepared || !manager_started) return -1;
+
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const a64_manifest_state_t *state = &manifests[i];
+        for (uint32_t r = 0; r < state->wire.resource_count; ++r) {
+            const driver_manifest_resource_t *resource = &state->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            if (++count > DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX) return -2;
+        }
+    }
+    *count_out = count;
+    return 0;
+}
+
+int driver_manager_gpu_output_provider_at_aarch64(
+    uint32_t index, uint64_t *manifest_id_out, uint64_t *endpoint_slot_out) {
+    if (!manifest_id_out || !endpoint_slot_out) return -1;
+    *manifest_id_out = 0;
+    *endpoint_slot_out = 0;
+    uint32_t count = 0;
+    int rc = driver_manager_gpu_output_provider_count_aarch64(&count);
+    if (rc != 0) return rc;
+    if (index >= count) return -2;
+
+    uint32_t current = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const a64_manifest_state_t *state = &manifests[i];
+        for (uint32_t r = 0; r < state->wire.resource_count; ++r) {
+            const driver_manifest_resource_t *resource = &state->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            if (current++ != index) continue;
+            *manifest_id_out = state->wire.id;
+            *endpoint_slot_out = resource->arg0;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int driver_manager_find_service_endpoint_aarch64(
     uint64_t service_flag, uint64_t *manifest_id_out,
     uint64_t *endpoint_slot_out) {
-    if (!manager_prepared ||
-        service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT ||
+    if ((service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT &&
+         service_flag != DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) ||
         !manifest_id_out || !endpoint_slot_out)
         return -1;
-    uint32_t matches = 0;
-    uint64_t manifest_id = 0;
-    uint64_t endpoint_slot = 0;
+    if (!manager_prepared || !manager_started) return -1;
+    uint32_t count = 0;
+    uint64_t manifest_id = 0, endpoint_slot = 0;
     for (uint32_t i = 0; i < manifest_count; ++i) {
         const a64_manifest_state_t *state = &manifests[i];
         for (uint32_t r = 0; r < state->wire.resource_count; ++r) {
@@ -154,12 +227,12 @@ int driver_manager_find_service_endpoint_aarch64(
                 (resource->rights & (CAP_READ | CAP_WRITE)) !=
                     (CAP_READ | CAP_WRITE))
                 continue;
+            if (++count > 1U) return -1;
             manifest_id = state->wire.id;
             endpoint_slot = resource->arg0;
-            if (++matches > 1U) return -1;
         }
     }
-    if (matches != 1U) return -1;
+    if (count != 1U) return -1;
     *manifest_id_out = manifest_id;
     *endpoint_slot_out = endpoint_slot;
     return 0;
@@ -193,7 +266,8 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
     uint32_t device_count = 0;
     uint32_t mmio_count = 0;
     uint32_t irq_resource_count = 0;
-    uint32_t broker_count = 0, snapshot_count = 0;
+    uint32_t broker_count = 0, snapshot_count = 0, firmware_count = 0;
+    uint32_t driver_module_image_count = 0;
     for (uint32_t i = 0; i < state->wire.resource_count; ++i) {
         driver_manifest_resource_t *r = &state->resources[i];
         if (pci_device_resource_type(r->type)) {
@@ -343,7 +417,11 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
     for (uint32_t i = 0; i < state->wire.resource_count; ++i) {
         driver_manifest_resource_t *r = &state->resources[i];
         if (device_resource_type(r->type)) continue;
-        if (r->type == DRIVER_RESOURCE_IRQ) {
+        if (resource_parent_is_optional_irq(state, r)) return -1;
+        if (r->type == DRIVER_RESOURCE_IRQ_OPTIONAL) {
+            if (r->rights || r->reserved || r->parent_resource ||
+                r->arg0 || r->arg1 || r->arg2) return -1;
+        } else if (r->type == DRIVER_RESOURCE_IRQ) {
             irq_resource_count++;
             if (!(r->rights & CAP_WRITE) ||
                 (r->rights & (CAP_GRANT | CAP_DMA)) || r->reserved ||
@@ -446,17 +524,23 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
             const uint64_t lifecycle_flags =
                 DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
                 DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
+            const uint64_t service_flags =
+                DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT;
             if (!(r->rights & CAP_READ) ||
                 (r->rights & (CAP_GRANT | CAP_DMA | CAP_INPUT)) || r->reserved ||
                 r->parent_resource ||
                 r->arg0 >= DRIVER_MANIFEST_RESOURCE_MAX ||
-                (r->arg1 & ~(lifecycle_flags |
-                             DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT)) ||
+                (r->arg1 & ~(lifecycle_flags | service_flags)) ||
+                ((r->arg1 & service_flags) == service_flags) ||
                 ((r->arg1 & lifecycle_flags) &&
                  (r->arg0 != DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
                   (r->rights & (CAP_READ | CAP_WRITE)) !=
                       (CAP_READ | CAP_WRITE))) ||
                 ((r->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) &&
+                 (r->rights & (CAP_READ | CAP_WRITE)) !=
+                     (CAP_READ | CAP_WRITE)) ||
+                ((r->arg1 & DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) &&
                  (r->rights & (CAP_READ | CAP_WRITE)) !=
                      (CAP_READ | CAP_WRITE)) ||
                 r->arg2)
@@ -484,6 +568,26 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 r->parent_resource || r->arg0 < 2U ||
                 r->arg0 >= BLOCK_DEVICE_MAX || r->arg1 || r->arg2 ||
                 !broker_count || ++snapshot_count > 1U)
+                return -1;
+        } else if (r->type == DRIVER_RESOURCE_FIRMWARE_BLOB) {
+            if (r->rights != CAP_READ || r->reserved ||
+                r->parent_resource || r->arg0 > UINT32_MAX || !r->arg1 ||
+                r->arg1 > DRIVER_FIRMWARE_MAX_BYTES || r->arg2 ||
+                driver_firmware_blob_validate(r->arg0, r->arg1) != 0 ||
+                ++firmware_count > DRIVER_MANIFEST_RESOURCE_MAX)
+                return -1;
+            for (uint32_t j = 0; j < i; ++j)
+                if (state->resources[j].type ==
+                        DRIVER_RESOURCE_FIRMWARE_BLOB &&
+                    state->resources[j].arg0 == r->arg0)
+                    return -1;
+        } else if (r->type == DRIVER_RESOURCE_DRIVER_MODULE_IMAGE) {
+            if (r->rights != CAP_READ || r->reserved ||
+                r->parent_resource || !r->arg0 || r->arg0 > UINT32_MAX ||
+                r->arg0 != state->wire.id || !r->arg1 ||
+                r->arg1 > DRIVER_MODULE_IMAGE_MAX_BYTES || r->arg2 ||
+                ++driver_module_image_count > 1U ||
+                driver_module_image_validate(r->arg0, r->arg1) != 0)
                 return -1;
         } else if (r->type == DRIVER_RESOURCE_ENDPOINT_SERVICE) {
             if ((r->arg0 != DRIVER_SERVICE_ECHO &&
@@ -519,7 +623,10 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
             if (type != DRIVER_RESOURCE_MEM_BROKER &&
                 type != DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
                 type != DRIVER_RESOURCE_ENDPOINT_SERVICE &&
-                type != DRIVER_RESOURCE_ENDPOINT_MANIFEST) return -1;
+                type != DRIVER_RESOURCE_ENDPOINT_MANIFEST &&
+                type != DRIVER_RESOURCE_FIRMWARE_BLOB &&
+                type != DRIVER_RESOURCE_DRIVER_MODULE_IMAGE &&
+                !optional_irq_resource_type(type)) return -1;
         }
         return 0;
     }
@@ -558,7 +665,8 @@ int driver_manager_install_service_endpoint_aarch64(
     uint64_t service_flag, uint8_t rights) {
     if (!manager_prepared || !manager_started || !target ||
         !target->user_rip || endpoint_slot >= DRIVER_MANIFEST_RESOURCE_MAX ||
-        service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT || !rights ||
+        (service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT &&
+         service_flag != DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) || !rights ||
         (rights & (uint8_t)~(CAP_READ | CAP_WRITE)))
         return -1;
     a64_manifest_state_t *state = manifest_find(manifest_id);
@@ -736,6 +844,46 @@ static int manifest_conflicts(const a64_manifest_state_t *candidate) {
     return 0;
 }
 
+static int manifest_firmware_ids_conflict(
+    const a64_manifest_state_t *candidate) {
+    if (!candidate) return 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const a64_manifest_state_t *active = &manifests[i];
+        for (uint32_t a = 0; a < candidate->wire.resource_count; ++a) {
+            const driver_manifest_resource_t *left =
+                &candidate->resources[a];
+            if (left->type != DRIVER_RESOURCE_FIRMWARE_BLOB) continue;
+            for (uint32_t b = 0; b < active->wire.resource_count; ++b) {
+                const driver_manifest_resource_t *right =
+                    &active->resources[b];
+                if (right->type == DRIVER_RESOURCE_FIRMWARE_BLOB &&
+                    left->arg0 == right->arg0) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static int manifest_driver_module_ids_conflict(
+    const a64_manifest_state_t *candidate) {
+    if (!candidate) return 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const a64_manifest_state_t *active = &manifests[i];
+        for (uint32_t a = 0; a < candidate->wire.resource_count; ++a) {
+            const driver_manifest_resource_t *left =
+                &candidate->resources[a];
+            if (left->type != DRIVER_RESOURCE_DRIVER_MODULE_IMAGE) continue;
+            for (uint32_t b = 0; b < active->wire.resource_count; ++b) {
+                const driver_manifest_resource_t *right =
+                    &active->resources[b];
+                if (right->type == DRIVER_RESOURCE_DRIVER_MODULE_IMAGE &&
+                    left->arg0 == right->arg0) return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 int driver_manager_prepare_aarch64(const fdt_view_t *dtb,
                                    const fdt_gicv2_regs_t *gic,
                                    const fdt_mmio_region_t *uart,
@@ -764,6 +912,11 @@ int driver_manager_prepare_aarch64(const fdt_view_t *dtb,
         }
         a64_manifest_state_t candidate;
         int valid = manifest_parse(blob, size, &candidate) == 0;
+        /* Reject a global firmware ID collision before device resolution
+         * hashes/caches the candidate's firmware payloads. */
+        if (valid && (manifest_firmware_ids_conflict(&candidate) ||
+                      manifest_driver_module_ids_conflict(&candidate)))
+            valid = 0;
         if (valid) {
             const char *image = 0;
             uint64_t image_size = 0;
@@ -854,14 +1007,14 @@ static int install_resource(thread_t *driver,
     }
     if (r->type == DRIVER_RESOURCE_IRQ) {
         uint32_t parent = r->parent_resource - 1U;
-        if (parent >= index) return -1;
+        if (parent >= index || handles[parent] == (int)UINT32_MAX) return -1;
         return irq_cap_install_for_device(driver, handles[parent],
                                           state->devices[parent].irq_line,
                                           r->rights);
     }
     if (r->type == DRIVER_RESOURCE_MMIO_REGION) {
         uint32_t parent = r->parent_resource;
-        if (parent >= index ||
+        if (parent >= index || handles[parent] == (int)UINT32_MAX ||
             device_mmio_range_authorized(driver, handles[parent], r->arg0,
                                          r->arg1) != 0) return -1;
         if (state->resources[parent].type ==
@@ -876,7 +1029,7 @@ static int install_resource(thread_t *driver,
     if (r->type == DRIVER_RESOURCE_MMIO_BAR) {
         uint32_t parent = r->parent_resource;
         uint64_t phys;
-        if (parent >= index ||
+        if (parent >= index || handles[parent] == (int)UINT32_MAX ||
             device_mmio_bar_range_authorized(
                 driver, handles[parent], (uint8_t)r->arg0, r->arg1, r->arg2,
                 &phys) != 0) return -1;
@@ -932,6 +1085,10 @@ static int install_resource(thread_t *driver,
         return cap_install(driver, OBJ_BLOCK_SNAPSHOT,
                            &state->block_snapshot_authority, CAP_WRITE);
     }
+    if (r->type == DRIVER_RESOURCE_FIRMWARE_BLOB)
+        return driver_firmware_blob_install(driver, r->arg0, r->arg1);
+    if (r->type == DRIVER_RESOURCE_DRIVER_MODULE_IMAGE)
+        return driver_module_image_install(driver, r->arg0, r->arg1);
     return -1;
 }
 
@@ -979,6 +1136,19 @@ static int launch_manifest(a64_manifest_state_t *state,
     for (uint32_t i = 0; i < state->wire.resource_count; ++i) {
         kprintf("a64-driver-manager: installing resource %s index=%u type=%u\n",
                 state->name, i, state->resources[i].type);
+        if (optional_irq_resource_type(state->resources[i].type)) {
+            /* Preserve later resource and capability indices without granting
+             * authority. Parent validation already rejects this no-cap slot. */
+            int reserved = cap_reserve(driver);
+            if (reserved < 0 || reserved != (int)i) {
+                kill_unstarted_driver(driver);
+                if (failure_stage)
+                    *failure_stage = "optional IRQ slot reservation";
+                return -1;
+            }
+            handles[i] = (int)UINT32_MAX;
+            continue;
+        }
         int handle = install_resource(driver, state, &state->resources[i],
                                       &state->devices[i], handles, i);
         if (handle < 0) {

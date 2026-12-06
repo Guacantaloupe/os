@@ -3,6 +3,7 @@
 
 #include <stdint.h>
 #include "ipc.h"
+#include "irq.h"
 #include <abi/syscall_numbers.h>
 
 /* Stable syscall numbers shared by the kernel and freestanding user programs.
@@ -47,8 +48,8 @@ enum {
     SYS_THREAD_EXIT_GROUP = OS_ABI_SYS_THREAD_EXIT_GROUP,
     SYS_THREAD_WAIT_QUIESCED = 33,
     SYS_DEVICE_INFO = 34,
-    /* SYS_IRQ_MSI(device_cap) returns a Device-derived MSI-X vector when
-     * available, or single-vector MSI otherwise; bind/ack as for INTx. */
+    /* SYS_IRQ_MSI(device_cap, mode) returns a Device-derived IRQ capability.
+     * Modes: 0 auto (MSI-X preferred), 1 MSI, 2 MSI-X. Bind/ack as for INTx. */
     SYS_IRQ_MSI = 35,
     /* SYS_MEMOBJ_CREATE_ALIGNED(broker_cap, pages, alignment_pages). */
     SYS_MEMOBJ_CREATE_ALIGNED = 36,
@@ -132,7 +133,7 @@ enum {
  * full structure size. New kernels may append fields; older callers can pass
  * a smaller capacity and inspect the returned size. */
 #define KERNEL_ABI_MAJOR 1U
-#define KERNEL_ABI_MINOR 34U
+#define KERNEL_ABI_MINOR 35U
 
 enum {
     KERNEL_ABI_ARCH_X86_64 = 1,

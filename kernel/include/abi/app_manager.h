@@ -21,6 +21,9 @@ enum {
     OS_APP_MANAGER_OP_UNINSTALL_PACKAGE = 9,
     /* Query a stable entry ID without granting any process authority. */
     OS_APP_MANAGER_OP_QUERY_INSTALLED = 10,
+    /* Read-only installed-app directory snapshot for the kernel-designated
+     * Desktop Session compositor group. */
+    OS_APP_MANAGER_OP_ENUMERATE_INSTALLED = 11,
 };
 
 enum {
@@ -37,6 +40,40 @@ enum {
 #define OS_APP_MANAGER_INSTALL_MAX_CAPSULE_BYTES (16ULL * 1024ULL * 1024ULL)
 #define OS_APP_MANAGER_INSTALL_MAX_PAGES 4096U
 #define OS_APP_MANAGER_INSTALLED_ENTRY_BASE 0x4000000000000000ULL
+#define OS_APP_MANAGER_INSTALLED_LIMIT 32U
+#define OS_APP_MANAGER_INSTALLED_SNAPSHOT_MAGIC 0x314C5341U /* ASL1 */
+#define OS_APP_MANAGER_INSTALLED_SNAPSHOT_PAGES 3U
+
+/* Read-only bulk metadata returned by ENUMERATE_INSTALLED. It deliberately
+ * contains no capability declarations, executable bytes, or launch rights.
+ * String offsets are bounded by total_size and lengths exclude terminators. */
+#pragma pack(push, 1)
+typedef struct {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t header_size;
+    uint32_t total_size;
+    uint32_t record_count;
+    uint64_t generation;
+    uint32_t records_offset;
+    uint32_t strings_offset;
+    uint32_t strings_size;
+    uint32_t reserved;
+} os_app_manager_installed_snapshot_v1_t;
+
+typedef struct {
+    uint64_t entry_id;
+    uint32_t application_id_offset;
+    uint32_t application_id_length;
+    uint32_t display_name_offset;
+    uint32_t display_name_length;
+} os_app_manager_installed_record_v1_t;
+#pragma pack(pop)
+
+_Static_assert(sizeof(os_app_manager_installed_snapshot_v1_t) == 40,
+               "installed app snapshot header layout changed");
+_Static_assert(sizeof(os_app_manager_installed_record_v1_t) == 24,
+               "installed app snapshot record layout changed");
 
 /* Fixed-format developer sideload capsule. Bytes immediately following this
  * header are the ELF image. The Settings flow must display the app ID/name,
@@ -109,6 +146,17 @@ _Static_assert(sizeof(os_app_manager_sideload_v1_t) == 322,
  *                          no capability. It returns OK with entry ID and
  *                          ELF size for a registered sideload, NOT_FOUND when
  *                          absent, and no process control authority.
+ * ENUMERATE_INSTALLED request: data[1]=data[2]=0, no capability. Restricted
+ *                          to the kernel-designated Desktop Session
+ *                          compositor process group. It returns an immutable
+ *                          read-only MemoryObject snapshot; the capability
+ *                          grants metadata access only, not app authority.
+ *                          Snapshot rows contain stable entry IDs, app IDs,
+ *                          and display names, with no declared capabilities.
+ *                          Reply data[1]=registry generation, data[2]=row
+ *                          count; the header and row offsets are defined by
+ *                          os_app_manager_installed_snapshot_v1_t and
+ *                          os_app_manager_installed_record_v1_t.
  * Reply: data[0]=status. Successful LAUNCH replies return the opaque
  * process-instance ID in data[1] and its kernel process-group PID in data[2].
  * Successful LOOKUP_INSTANCE replies return the matching instance ID in

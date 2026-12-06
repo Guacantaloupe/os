@@ -38,6 +38,11 @@ typedef unsigned long u64;
 #define GPU_QUEUE_MAX 16U
 #define GPU_RESOURCE_ID 1U
 #define GPU_MAX_SCANOUTS 16U
+#define GPU_MAX_MODES 64U
+#define GPU_EDID_BLOCK_BYTES 128U
+#define GPU_EDID_MAX_BYTES 1024U
+#define GPU_MODE_MAX_WIDTH 8192U
+#define GPU_MODE_MAX_HEIGHT 8192U
 #define GPU_COMMAND_TIMEOUT_TICKS 300U
 #define GPU_SYNC_CHUNK_BYTES KERNEL_DMA_SYNC_MAX_BYTES
 #define GPU_CAP_REVOKE_MASK \
@@ -53,9 +58,11 @@ typedef unsigned long u64;
 #define VIRTIO_STATUS_DRIVER_OK 4U
 #define VIRTIO_STATUS_FEATURES_OK 8U
 #define VIRTIO_STATUS_FAILED 128U
+#define VIRTIO_GPU_FLAG_FENCE 1U
 
 #define VIRTIO_F_VERSION_1 32U
 #define VIRTIO_F_ACCESS_PLATFORM 33U
+#define VIRTIO_GPU_F_EDID 1U
 
 #define GPU_CMD_GET_DISPLAY_INFO 0x0100U
 #define GPU_CMD_RESOURCE_CREATE_2D 0x0101U
@@ -64,8 +71,10 @@ typedef unsigned long u64;
 #define GPU_CMD_RESOURCE_FLUSH 0x0104U
 #define GPU_CMD_TRANSFER_TO_HOST_2D 0x0105U
 #define GPU_CMD_RESOURCE_ATTACH_BACKING 0x0106U
+#define GPU_CMD_GET_EDID 0x010AU
 #define GPU_RESP_OK_NODATA 0x1100U
 #define GPU_RESP_OK_DISPLAY_INFO 0x1101U
+#define GPU_RESP_OK_EDID 0x1104U
 
 #define GPU_FORMAT_B8G8R8X8_UNORM 2U
 
@@ -110,6 +119,25 @@ typedef struct {
     u32 width;
     u32 height;
 } gpu_resource_create_2d_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 scanout;
+    u32 padding;
+} gpu_get_edid_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 size;
+    u32 padding;
+    u8 edid[GPU_EDID_MAX_BYTES];
+} gpu_edid_response_t;
+
+typedef struct {
+    u32 width;
+    u32 height;
+    u32 flags;
+} gpu_mode_t;
 
 typedef struct {
     gpu_ctrl_header_t header;
@@ -197,14 +225,24 @@ typedef struct {
     driver_mmio_mapping_t mmio;
     u32 device_started;
     u32 queue_faulted;
+    u32 provider_failed;
+    u32 edid_enabled;
+    u64 next_fence_id;
     u32 resource_created;
     u32 backing_attached;
     u32 scanout_selected;
+    u32 current_resource_id;
+    u32 next_resource_id;
     u32 scanout_id;
     u32 width;
     u32 height;
     u32 pitch;
     u64 frame_bytes;
+    u64 max_frame_bytes;
+    u32 output_generation;
+    u32 current_mode_index;
+    u32 mode_count;
+    gpu_mode_t modes[GPU_MAX_MODES];
 } gpu_state_t;
 
 static gpu_state_t gpu = {
@@ -428,10 +466,23 @@ static int virtqueue_init(void) {
     /* Select control queue 0; cursor queue 1 is optional and not used. */
     mmio_write16((volatile u16 *)(common + 22U), 0U);
     u16 device_queue_size = mmio_read16((volatile u16 *)(common + 24U));
-    if (device_queue_size < 2U) return -1;
-    gpu.queue_size = device_queue_size < GPU_QUEUE_MAX
+    if (device_queue_size < 2U ||
+        (device_queue_size & (u16)(device_queue_size - 1U)) != 0U)
+        return -1;
+    u16 requested_queue_size = device_queue_size < GPU_QUEUE_MAX
         ? device_queue_size : GPU_QUEUE_MAX;
-    mmio_write16((volatile u16 *)(common + 24U), gpu.queue_size);
+    mmio_write16((volatile u16 *)(common + 24U), requested_queue_size);
+    /* queue_size is read/write and the device may report a smaller usable
+     * queue. Every descriptor/ring index and sync length must use the
+     * negotiated value; a value larger than the driver requested (or a
+     * non-power-of-two size) means the queue layout cannot be trusted. */
+    u16 negotiated_queue_size = mmio_read16((volatile u16 *)(common + 24U));
+    if (negotiated_queue_size < 2U ||
+        negotiated_queue_size > requested_queue_size ||
+        (negotiated_queue_size &
+         (u16)(negotiated_queue_size - 1U)) != 0U)
+        return -1;
+    gpu.queue_size = negotiated_queue_size;
     mmio_write16((volatile u16 *)(common + 26U), UINT16_MAX);
     gpu.queue_notify_offset = mmio_read16((volatile u16 *)(common + 30U));
 
@@ -497,10 +548,18 @@ static int virtio_notify_control_queue(void) {
 static int virtio_command(const void *command, u32 command_length,
                           void *response, u32 response_capacity,
                           u32 *response_length) {
+    u64 fence_id = gpu.next_fence_id;
     if (gpu.queue_faulted || !gpu.common || !command ||
         command_length < sizeof(gpu_ctrl_header_t) ||
         command_length > 2048U || !response || !response_capacity ||
-        response_capacity > 2048U || gpu.queue_size < 2U)
+        response_capacity < sizeof(gpu_ctrl_header_t) ||
+        response_capacity > 2048U || gpu.queue_size < 2U ||
+        !fence_id || fence_id == UINT64_MAX)
+        return -1;
+    const gpu_ctrl_header_t *input_header =
+        (const gpu_ctrl_header_t *)command;
+    if (input_header->flags || input_header->fence_id ||
+        input_header->context_id || input_header->padding)
         return -1;
     u8 *command_page = (u8 *)gpu.command_region.cpu_address;
     if (!command_page ||
@@ -509,6 +568,11 @@ static int virtio_command(const void *command, u32 command_length,
         return -1;
     for (u32 i = 0; i < command_length; ++i)
         command_page[i] = ((const u8 *)command)[i];
+    gpu_ctrl_header_t *submitted_header =
+        (gpu_ctrl_header_t *)command_page;
+    submitted_header->flags |= VIRTIO_GPU_FLAG_FENCE;
+    submitted_header->fence_id = fence_id;
+    gpu.next_fence_id = fence_id + 1U;
     for (u32 i = 0; i < response_capacity; ++i)
         command_page[GPU_PAGE_SIZE / 2U + i] = 0;
 
@@ -577,7 +641,236 @@ static int virtio_command(const void *command, u32 command_length,
     }
     for (u32 i = 0; i < response_capacity; ++i)
         ((u8 *)response)[i] = command_page[GPU_PAGE_SIZE / 2U + i];
+    const gpu_ctrl_header_t *reply_header =
+        (const gpu_ctrl_header_t *)response;
+    if (response_bytes < sizeof(*reply_header) ||
+        reply_header->flags != VIRTIO_GPU_FLAG_FENCE ||
+        reply_header->fence_id != fence_id) {
+        gpu.queue_faulted = 1U;
+        return -1;
+    }
     if (response_length) *response_length = response_bytes;
+    return 0;
+}
+
+static int gpu_mode_add(u32 width, u32 height, u32 flags) {
+    if (width < 320U || height < 200U ||
+        width > GPU_MODE_MAX_WIDTH || height > GPU_MODE_MAX_HEIGHT ||
+        width > UINT32_MAX / 4U)
+        return -1;
+    u64 bytes = (u64)width * height * 4U;
+    if (!gpu.max_frame_bytes || bytes > gpu.max_frame_bytes)
+        return -1;
+    for (u32 i = 0; i < gpu.mode_count; ++i) {
+        if (gpu.modes[i].width == width && gpu.modes[i].height == height) {
+            gpu.modes[i].flags |= flags;
+            return (int)i;
+        }
+    }
+    if (gpu.mode_count >= GPU_MAX_MODES) return -1;
+    u32 index = gpu.mode_count++;
+    gpu.modes[index] = (gpu_mode_t){
+        .width = width,
+        .height = height,
+        .flags = flags,
+    };
+    return (int)index;
+}
+
+static int gpu_edid_checksum_valid(const u8 *block) {
+    if (!block) return 0;
+    u32 sum = 0;
+    for (u32 i = 0; i < GPU_EDID_BLOCK_BYTES; ++i)
+        sum = (sum + block[i]) & 0xFFU;
+    return sum == 0U;
+}
+
+static int gpu_edid_timing_add(const u8 *descriptor, u32 preferred) {
+    if (!descriptor) return -1;
+    u32 clock_10khz = (u32)descriptor[0] |
+                      ((u32)descriptor[1] << 8);
+    if (!clock_10khz || (descriptor[17] & 0x80U)) return 0;
+    u32 h_active = (u32)descriptor[2] |
+                   (((u32)descriptor[4] & 0xF0U) << 4);
+    u32 h_blank = (u32)descriptor[3] |
+                  (((u32)descriptor[4] & 0x0FU) << 8);
+    u32 v_active = (u32)descriptor[5] |
+                   (((u32)descriptor[7] & 0xF0U) << 4);
+    u32 v_blank = (u32)descriptor[6] |
+                  (((u32)descriptor[7] & 0x0FU) << 8);
+    if (!h_active || !h_blank || !v_active || !v_blank ||
+        h_active > UINT32_MAX - h_blank ||
+        v_active > UINT32_MAX - v_blank)
+        return 0;
+    return gpu_mode_add(h_active, v_active,
+        preferred ? OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED : 0U);
+}
+
+static int gpu_edid_cta_vic_add(u32 vic, u32 preferred) {
+    u32 width = 0U, height = 0U;
+    switch (vic) {
+    case 1U: width = 640U; height = 480U; break;
+    case 2U: case 3U: width = 720U; height = 480U; break;
+    case 4U: case 19U: width = 1280U; height = 720U; break;
+    case 16U: case 31U: case 32U: case 33U: case 34U:
+        width = 1920U; height = 1080U; break;
+    case 17U: case 18U: width = 720U; height = 576U; break;
+    default:
+        /* Interlaced formats, ultrawide/4K timings, and unknown VICs are
+         * excluded from this bounded 2D framebuffer profile. */
+        return 0;
+    }
+    return gpu_mode_add(width, height,
+        preferred ? OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED : 0U);
+}
+
+static int gpu_edid_cta_parse_modes(const u8 *extension) {
+    if (!extension || extension[0] != 0x02U) return -1;
+    u32 dtd_offset = extension[2];
+    if (dtd_offset && (dtd_offset < 4U || dtd_offset > 127U)) return -1;
+    u32 data_end = dtd_offset ? dtd_offset : 127U;
+    u32 cursor = 4U;
+    while (cursor < data_end) {
+        u32 block_header = extension[cursor++];
+        u32 tag = block_header >> 5;
+        u32 length = block_header & 0x1FU;
+        if (length > data_end - cursor) return -1;
+        if (tag == 2U) {
+            for (u32 i = 0; i < length; ++i) {
+                u32 svd = extension[cursor + i];
+                u32 vic = svd & 0x7FU;
+                (void)gpu_edid_cta_vic_add(vic, svd >> 7);
+            }
+        }
+        cursor += length;
+    }
+    if (dtd_offset) {
+        for (u32 offset = dtd_offset; offset + 18U <= 127U;
+             offset += 18U)
+            (void)gpu_edid_timing_add(extension + offset, 0U);
+    }
+    return 0;
+}
+
+static int gpu_edid_parse_modes(const u8 *edid, u32 edid_bytes) {
+    static const u8 header[8] = {0x00U, 0xFFU, 0xFFU, 0xFFU,
+                                 0xFFU, 0xFFU, 0xFFU, 0x00U};
+    if (!edid || edid_bytes < GPU_EDID_BLOCK_BYTES ||
+        edid_bytes > GPU_EDID_MAX_BYTES ||
+        (edid_bytes % GPU_EDID_BLOCK_BYTES))
+        return -1;
+    for (u32 i = 0; i < sizeof(header); ++i)
+        if (edid[i] != header[i]) return -1;
+    if (edid[18] != 1U || edid[19] > 4U) return -1;
+
+    u32 block_count = 1U + edid[126];
+    if (block_count > GPU_EDID_MAX_BYTES / GPU_EDID_BLOCK_BYTES ||
+        edid_bytes != block_count * GPU_EDID_BLOCK_BYTES)
+        return -1;
+    for (u32 block = 0; block < block_count; ++block)
+        if (!gpu_edid_checksum_valid(
+                edid + block * GPU_EDID_BLOCK_BYTES))
+            return -1;
+
+    u32 first_dtd_preferred = edid[19] >= 3U && (edid[24] & 0x02U);
+    for (u32 offset = 54U; offset + 18U <= 126U; offset += 18U) {
+        int rc = gpu_edid_timing_add(edid + offset,
+                                     offset == 54U && first_dtd_preferred);
+        if (rc < 0 && gpu.mode_count >= GPU_MAX_MODES) break;
+    }
+
+    static const struct {
+        u8 byte_offset;
+        u8 mask;
+        u16 width;
+        u16 height;
+    } established[] = {
+        {35U, 0x80U, 720U, 400U}, {35U, 0x20U, 640U, 480U},
+        {35U, 0x10U, 640U, 480U}, {35U, 0x08U, 640U, 480U},
+        {35U, 0x04U, 640U, 480U}, {35U, 0x02U, 800U, 600U},
+        {35U, 0x01U, 800U, 600U}, {36U, 0x80U, 800U, 600U},
+        {36U, 0x40U, 800U, 600U}, {36U, 0x20U, 832U, 624U},
+        {36U, 0x08U, 1024U, 768U}, {36U, 0x04U, 1024U, 768U},
+        {36U, 0x02U, 1024U, 768U}, {36U, 0x01U, 1280U, 1024U},
+        {37U, 0x80U, 1152U, 870U},
+    };
+    for (u32 i = 0; i < sizeof(established) / sizeof(established[0]); ++i)
+        if (edid[established[i].byte_offset] & established[i].mask)
+            (void)gpu_mode_add(established[i].width,
+                               established[i].height, 0U);
+
+    for (u32 i = 38U; i + 1U < 54U; i += 2U) {
+        u32 encoded_width = edid[i];
+        u32 encoded_aspect = (u32)edid[i + 1U] >> 6;
+        u32 width, height;
+        if ((encoded_width == 0x01U && edid[i + 1U] == 0x01U) ||
+            encoded_width < 7U)
+            continue;
+        width = (encoded_width + 31U) * 8U;
+        switch (encoded_aspect) {
+        case 0U:
+            height = edid[19] >= 3U ? width * 10U / 16U : width;
+            break;
+        case 1U: height = width * 3U / 4U; break;
+        case 2U: height = width * 4U / 5U; break;
+        default: height = width * 9U / 16U; break;
+        }
+        (void)gpu_mode_add(width, height, 0U);
+    }
+
+    for (u32 block = 1U; block < block_count; ++block) {
+        const u8 *extension = edid + block * GPU_EDID_BLOCK_BYTES;
+        if (extension[0] != 0x02U) continue;
+        if (gpu_edid_cta_parse_modes(extension) != 0) return -1;
+    }
+    return 0;
+}
+
+static int virtio_read_edid_modes(void) {
+    gpu.mode_count = 0U;
+    if (gpu.edid_enabled) {
+        gpu_get_edid_t request = {
+            .header.type = GPU_CMD_GET_EDID,
+            .scanout = gpu.scanout_id,
+        };
+        gpu_edid_response_t response = {0};
+        u32 response_bytes = 0U;
+        if (virtio_command(&request, sizeof(request), &response,
+                           sizeof(response), &response_bytes) == 0 &&
+            response.header.type == GPU_RESP_OK_EDID && !response.padding &&
+            response.size >= GPU_EDID_BLOCK_BYTES &&
+            response.size <= GPU_EDID_MAX_BYTES &&
+            response_bytes >= sizeof(gpu_ctrl_header_t) + 2U * sizeof(u32) &&
+            response.size <= response_bytes -
+                (u32)sizeof(gpu_ctrl_header_t) - 2U * sizeof(u32)) {
+            if (gpu_edid_parse_modes(response.edid, response.size) != 0)
+                gpu.mode_count = 0U;
+        } else if (gpu.queue_faulted) {
+            return -1;
+        }
+    }
+
+    int current = -1;
+    for (u32 i = 0; i < gpu.mode_count; ++i) {
+        if (gpu.modes[i].width == gpu.width &&
+            gpu.modes[i].height == gpu.height) {
+            current = (int)i;
+            break;
+        }
+    }
+    if (current < 0) {
+        current = gpu_mode_add(gpu.width, gpu.height,
+            OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED);
+        if (current < 0) return -1;
+    }
+    gpu.current_mode_index = (u32)current;
+    gpu.modes[current].flags |= OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT;
+    u32 has_preferred = 0U;
+    for (u32 i = 0; i < gpu.mode_count; ++i)
+        has_preferred |= (gpu.modes[i].flags &
+                          OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED) != 0U;
+    if (!has_preferred)
+        gpu.modes[current].flags |= OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED;
     return 0;
 }
 
@@ -600,8 +893,12 @@ static int virtio_read_display(void) {
             scanout->height > UINT32_MAX / (scanout->width * 4U))
             continue;
         u64 frame_bytes = (u64)scanout->width * scanout->height * 4U;
-        if (frame_bytes > gpu.dma.capacity_bytes - 2U * GPU_PAGE_SIZE)
+        if (gpu.dma.capacity_bytes <= 2U * GPU_PAGE_SIZE ||
+            frame_bytes > gpu.dma.capacity_bytes - 2U * GPU_PAGE_SIZE)
             continue;
+        gpu.max_frame_bytes = gpu.dma.capacity_bytes -
+                             2U * GPU_PAGE_SIZE;
+        gpu.output_generation = 1U;
         gpu.scanout_id = i;
         gpu.width = scanout->width;
         gpu.height = scanout->height;
@@ -612,13 +909,18 @@ static int virtio_read_display(void) {
     return -1;
 }
 
-static int virtio_create_surface(void) {
+static int virtio_resource_create(u32 resource_id, u32 width, u32 height,
+                                 u32 frame_bytes, int *created_out) {
+    if (!resource_id || !width || !height || !frame_bytes || !created_out ||
+        frame_bytes > gpu.frame_region.length)
+        return -1;
+    *created_out = 0;
     gpu_resource_create_2d_t create = {
         .header.type = GPU_CMD_RESOURCE_CREATE_2D,
-        .resource_id = GPU_RESOURCE_ID,
+        .resource_id = resource_id,
         .format = GPU_FORMAT_B8G8R8X8_UNORM,
-        .width = gpu.width,
-        .height = gpu.height,
+        .width = width,
+        .height = height,
     };
     gpu_ctrl_header_t response = {0};
     u32 response_bytes = 0;
@@ -627,20 +929,14 @@ static int virtio_create_surface(void) {
         response_bytes < sizeof(response) ||
         response.type != GPU_RESP_OK_NODATA)
         return -1;
-    gpu.resource_created = 1;
-    if (driver_dma_pool_alloc(&gpu.dma, gpu.frame_bytes, GPU_PAGE_SIZE,
-                              &gpu.frame_region) != 0)
-        return -1;
-    u64 frame_iova = 0;
-    if (driver_dma_iova_for_range(&gpu.dma.backing, gpu.frame_region.cpu_address,
-                                  gpu.frame_bytes, &frame_iova) != 0)
-        return -1;
+    *created_out = 1;
+    if (frame_bytes > UINT32_MAX) return -1;
     gpu_resource_attach_backing_t attach = {
         .header.type = GPU_CMD_RESOURCE_ATTACH_BACKING,
-        .resource_id = GPU_RESOURCE_ID,
+        .resource_id = resource_id,
         .entries = 1,
-        .address = frame_iova,
-        .length = (u32)gpu.frame_bytes,
+        .address = gpu.frame_region.iova,
+        .length = frame_bytes,
     };
     response = (gpu_ctrl_header_t){0};
     if (virtio_command(&attach, sizeof(attach), &response, sizeof(response),
@@ -648,16 +944,60 @@ static int virtio_create_surface(void) {
         response_bytes < sizeof(response) ||
         response.type != GPU_RESP_OK_NODATA)
         return -1;
-    gpu.backing_attached = 1;
     return 0;
 }
 
-static int virtio_select_scanout(void) {
+static int virtio_resource_unref(u32 resource_id) {
+    if (!resource_id) return -1;
+    struct {
+        gpu_ctrl_header_t header;
+        u32 resource_id;
+        u32 padding;
+    } request = {
+        .header.type = GPU_CMD_RESOURCE_UNREF,
+        .resource_id = resource_id,
+    };
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&request, sizeof(request), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA)
+        return -1;
+    return 0;
+}
+
+static void virtio_discard_resource(u32 resource_id, int created) {
+    if (!created) return;
+    if (gpu.queue_faulted || virtio_resource_unref(resource_id) != 0)
+        gpu.provider_failed = 1U;
+}
+
+static int virtio_create_surface(void) {
+    int created = 0;
+    if (!gpu.max_frame_bytes || gpu.max_frame_bytes > UINT32_MAX ||
+        driver_dma_pool_alloc(&gpu.dma, gpu.max_frame_bytes, GPU_PAGE_SIZE,
+                              &gpu.frame_region) != 0)
+        return -1;
+    if (virtio_resource_create(GPU_RESOURCE_ID, gpu.width, gpu.height,
+                               (u32)gpu.frame_bytes,
+                               &created) != 0) {
+        virtio_discard_resource(GPU_RESOURCE_ID, created);
+        return -1;
+    }
+    gpu.resource_created = 1U;
+    gpu.backing_attached = 1U;
+    gpu.current_resource_id = GPU_RESOURCE_ID;
+    gpu.next_resource_id = GPU_RESOURCE_ID + 1U;
+    return 0;
+}
+
+static int virtio_select_scanout(u32 resource_id, u32 width, u32 height) {
     gpu_set_scanout_t request = {
         .header.type = GPU_CMD_SET_SCANOUT,
-        .rect = {.x = 0, .y = 0, .width = gpu.width, .height = gpu.height},
+        .rect = {.x = 0, .y = 0, .width = width, .height = height},
         .scanout_id = gpu.scanout_id,
-        .resource_id = GPU_RESOURCE_ID,
+        .resource_id = resource_id,
     };
     gpu_ctrl_header_t response = {0};
     u32 response_bytes = 0;
@@ -670,18 +1010,20 @@ static int virtio_select_scanout(void) {
     return 0;
 }
 
-static int virtio_transfer_and_flush(void) {
-    gpu_rect_t full = {.x = 0, .y = 0, .width = gpu.width,
-                       .height = gpu.height};
+static int virtio_transfer_and_flush(u32 resource_id, u32 width, u32 height,
+                                    u32 pitch, u64 frame_bytes) {
+    gpu_rect_t full = {.x = 0, .y = 0, .width = width,
+                       .height = height};
     gpu_transfer_2d_t transfer = {
         .header.type = GPU_CMD_TRANSFER_TO_HOST_2D,
         .rect = full,
         .offset = 0,
-        .resource_id = GPU_RESOURCE_ID,
+        .resource_id = resource_id,
     };
     gpu_ctrl_header_t response = {0};
     u32 response_bytes = 0;
-    if (gpu_dma_sync_range(gpu.frame_region.cpu_address, gpu.frame_bytes,
+    if (frame_bytes > gpu.frame_region.length || pitch < width * 4U ||
+        gpu_dma_sync_range(gpu.frame_region.cpu_address, frame_bytes,
                            DMA_SYNC_FOR_DEVICE) != 0 ||
         virtio_command(&transfer, sizeof(transfer), &response,
                        sizeof(response), &response_bytes) != 0 ||
@@ -691,7 +1033,7 @@ static int virtio_transfer_and_flush(void) {
     gpu_resource_flush_t flush = {
         .header.type = GPU_CMD_RESOURCE_FLUSH,
         .rect = full,
-        .resource_id = GPU_RESOURCE_ID,
+        .resource_id = resource_id,
     };
     response = (gpu_ctrl_header_t){0};
     if (virtio_command(&flush, sizeof(flush), &response, sizeof(response),
@@ -699,8 +1041,60 @@ static int virtio_transfer_and_flush(void) {
         response_bytes < sizeof(response) ||
         response.type != GPU_RESP_OK_NODATA)
         return -1;
-    if (!gpu.scanout_selected && virtio_select_scanout() != 0) return -1;
     return 0;
+}
+
+static int virtio_set_mode(u32 mode_index) {
+    if (mode_index >= gpu.mode_count)
+        return -1;
+    const gpu_mode_t *mode = &gpu.modes[mode_index];
+    u32 width = mode->width;
+    u32 height = mode->height;
+    u64 frame_bytes = (u64)width * height * 4U;
+    if (!width || !height || frame_bytes > gpu.max_frame_bytes ||
+        frame_bytes > gpu.frame_region.length)
+        return -1;
+    if (width == gpu.width && height == gpu.height) {
+        gpu.current_mode_index = mode_index;
+        for (u32 i = 0; i < gpu.mode_count; ++i)
+            gpu.modes[i].flags &= ~OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT;
+        gpu.modes[mode_index].flags |= OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT;
+        return 0;
+    }
+    if (!gpu.next_resource_id || gpu.output_generation == UINT32_MAX)
+        return -1;
+
+    u32 new_resource_id = gpu.next_resource_id++;
+    int created = 0;
+    if (virtio_resource_create(new_resource_id, width, height,
+                               (u32)frame_bytes, &created) != 0) {
+        virtio_discard_resource(new_resource_id, created);
+        return -1;
+    }
+    u8 *frame = (u8 *)gpu.frame_region.cpu_address;
+    for (u64 i = 0; i < frame_bytes; ++i) frame[i] = 0U;
+    if (virtio_transfer_and_flush(new_resource_id, width, height,
+                                 width * 4U, frame_bytes) != 0 ||
+        virtio_select_scanout(new_resource_id, width, height) != 0) {
+        virtio_discard_resource(new_resource_id, created);
+        return -1;
+    }
+
+    u32 old_resource_id = gpu.current_resource_id;
+    gpu.current_resource_id = new_resource_id;
+    gpu.current_mode_index = mode_index;
+    gpu.width = width;
+    gpu.height = height;
+    gpu.pitch = width * 4U;
+    gpu.frame_bytes = frame_bytes;
+    gpu.output_generation++;
+    gpu.scanout_selected = 1U;
+    for (u32 i = 0; i < gpu.mode_count; ++i)
+        gpu.modes[i].flags &= ~OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT;
+    gpu.modes[mode_index].flags |= OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT;
+    if (virtio_resource_unref(old_resource_id) != 0)
+        gpu.provider_failed = 1U;
+    return gpu.provider_failed ? -1 : 0;
 }
 
 static int gpu_present_request(ipc_msg_t *request) {
@@ -746,7 +1140,98 @@ static int gpu_present_request(ipc_msg_t *request) {
                                  (u64)(u32)request->cap_handle,
                                  GPU_FRAME_SOURCE_VIRT);
     if (unmap_rc != 0) return -1;
-    return virtio_transfer_and_flush();
+    if (virtio_transfer_and_flush(gpu.current_resource_id, gpu.width,
+                                  gpu.height, gpu.pitch,
+                                  gpu.frame_bytes) != 0)
+        return -1;
+    if (!gpu.scanout_selected &&
+        virtio_select_scanout(gpu.current_resource_id, gpu.width,
+                              gpu.height) != 0)
+        return -1;
+    return 0;
+}
+
+static int gpu_v2_control_request(ipc_msg_t *request, int gpu_ready) {
+    if (!request || request->cap_handle != -1 || request->cap_rights ||
+        request->cap_flags || request->reserved)
+        return OS_GPU_OUTPUT_V2_STATUS_INVALID;
+    if (!gpu_ready) return OS_GPU_OUTPUT_V2_STATUS_ERROR;
+
+    if (request->label == OS_GPU_OUTPUT_V2_INFO_REQUEST_LABEL) {
+        if (request->data[0] != os_gpu_output_v2_info_request_data() ||
+            request->data[1] || request->data[2])
+            return OS_GPU_OUTPUT_V2_STATUS_INVALID;
+        request->data[1] = 1U; /* static topology; no hotplug polling yet */
+        request->data[2] = os_gpu_output_v2_pack_info_metadata(
+            1U, gpu.mode_count > 1U
+                ? OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET : 0U);
+        return OS_GPU_OUTPUT_V2_STATUS_OK;
+    }
+
+    if (request->label == OS_GPU_OUTPUT_V2_OUTPUT_AT_REQUEST_LABEL) {
+        if (request->data[1] > UINT32_MAX || request->data[2])
+            return OS_GPU_OUTPUT_V2_STATUS_INVALID;
+        if (request->data[0] != 1U)
+            return OS_GPU_OUTPUT_V2_STATUS_STALE;
+        if (request->data[1] != 0U)
+            return OS_GPU_OUTPUT_V2_STATUS_NOT_FOUND;
+        request->data[1] = os_gpu_output_v2_pack_output_ref(
+            gpu.scanout_id, gpu.output_generation);
+        u32 output_flags = OS_GPU_OUTPUT_V2_OUTPUT_FLAG_CONNECTED |
+                           OS_GPU_OUTPUT_V2_OUTPUT_FLAG_PRIMARY;
+        request->data[2] = os_gpu_output_v2_pack_output_info(
+            gpu.mode_count, output_flags);
+        return OS_GPU_OUTPUT_V2_STATUS_OK;
+    }
+
+    if (request->label == OS_GPU_OUTPUT_V2_MODE_AT_REQUEST_LABEL ||
+        request->label == OS_GPU_OUTPUT_V2_SET_MODE_REQUEST_LABEL) {
+        uint64_t output_ref = request->data[0];
+        uint32_t mode_index = (uint32_t)request->data[1];
+        if ((request->data[1] >> 32) || request->data[2])
+            return OS_GPU_OUTPUT_V2_STATUS_INVALID;
+        if (os_gpu_output_v2_output_id(output_ref) != gpu.scanout_id)
+            return OS_GPU_OUTPUT_V2_STATUS_NOT_FOUND;
+        if (os_gpu_output_v2_output_generation(output_ref) !=
+            gpu.output_generation)
+            return OS_GPU_OUTPUT_V2_STATUS_STALE;
+        if (mode_index >= gpu.mode_count)
+            return OS_GPU_OUTPUT_V2_STATUS_NOT_FOUND;
+        if (request->label == OS_GPU_OUTPUT_V2_MODE_AT_REQUEST_LABEL) {
+            request->data[1] = os_gpu_output_pack_dimensions(
+                gpu.modes[mode_index].width, gpu.modes[mode_index].height);
+            request->data[2] = os_gpu_output_v2_pack_mode_info(
+                0U, gpu.modes[mode_index].flags);
+        } else {
+            if (virtio_set_mode(mode_index) != 0)
+                return gpu.provider_failed || gpu.queue_faulted
+                    ? OS_GPU_OUTPUT_V2_STATUS_ERROR
+                    : OS_GPU_OUTPUT_V2_STATUS_UNSUPPORTED;
+            request->data[1] = gpu.output_generation;
+            request->data[2] = mode_index;
+        }
+        return OS_GPU_OUTPUT_V2_STATUS_OK;
+    }
+
+    return OS_GPU_OUTPUT_V2_STATUS_INVALID;
+}
+
+static int gpu_v2_present_request(ipc_msg_t *request) {
+    if (!request || request->label !=
+                        OS_GPU_OUTPUT_V2_PRESENT_REQUEST_LABEL ||
+        os_gpu_output_v2_output_id(request->data[0]) != gpu.scanout_id)
+        return OS_GPU_OUTPUT_V2_STATUS_NOT_FOUND;
+    if (os_gpu_output_v2_output_generation(request->data[0]) !=
+        gpu.output_generation)
+        return OS_GPU_OUTPUT_V2_STATUS_STALE;
+
+    ipc_msg_t v1_request = *request;
+    v1_request.label = OS_GPU_OUTPUT_PRESENT_REQUEST_LABEL;
+    v1_request.data[0] = os_gpu_output_pack_dimensions(gpu.width,
+                                                        gpu.height);
+    v1_request.data[1] = request->data[1];
+    return gpu_present_request(&v1_request) == 0
+        ? OS_GPU_OUTPUT_V2_STATUS_OK : OS_GPU_OUTPUT_V2_STATUS_ERROR;
 }
 
 static int virtio_enable_device(void) {
@@ -766,13 +1251,18 @@ static int virtio_enable_device(void) {
     u32 features_low = mmio_read32((volatile u32 *)(common + 4U));
     mmio_write32((volatile u32 *)(common + 0U), 1U);
     u32 features_high = mmio_read32((volatile u32 *)(common + 4U));
-    (void)features_low;
     if (!(features_high & (1U << (VIRTIO_F_VERSION_1 - 32U))) ||
         !(features_high & (1U << (VIRTIO_F_ACCESS_PLATFORM - 32U))))
         return -1;
 
+    u32 selected_features_low = 0U;
+    if (features_low & (1U << VIRTIO_GPU_F_EDID)) {
+        selected_features_low |= 1U << VIRTIO_GPU_F_EDID;
+        gpu.edid_enabled = 1U;
+    }
+
     mmio_write32((volatile u32 *)(common + 8U), 0U);
-    mmio_write32((volatile u32 *)(common + 12U), 0U);
+    mmio_write32((volatile u32 *)(common + 12U), selected_features_low);
     mmio_write32((volatile u32 *)(common + 8U), 1U);
     mmio_write32((volatile u32 *)(common + 12U),
                  (1U << (VIRTIO_F_VERSION_1 - 32U)) |
@@ -808,6 +1298,7 @@ static int virtio_gpu_start(void) {
                                GPU_DMA_VIRT, GPU_DMA_PAGES, 512U,
                                DRIVER_DMA_BIDIRECTIONAL, 48U) != 0)
         return -1;
+    gpu.next_fence_id = 1U;
     if (virtio_enable_device() != 0 || virtqueue_init() != 0)
         return -1;
     if (syscall2(SYS_DEVICE_BUS_MASTER, GPU_DEVICE_CAP, 1U) != 0)
@@ -822,7 +1313,8 @@ static int virtio_gpu_start(void) {
 
     if (driver_dma_pool_alloc(&gpu.dma, GPU_PAGE_SIZE, GPU_PAGE_SIZE,
                               &gpu.command_region) != 0 ||
-        virtio_read_display() != 0 || virtio_create_surface() != 0)
+        virtio_read_display() != 0 || virtio_read_edid_modes() != 0 ||
+        virtio_create_surface() != 0)
         return -1;
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 2D control queue ready",
              ((u64)gpu.width << 32) | gpu.height);
@@ -886,14 +1378,37 @@ void _start(void) {
         u64 request_label = request.label;
         int query_opcode = request_label ==
             OS_GPU_OUTPUT_QUERY_REQUEST_LABEL;
+        int present_opcode = request_label ==
+            OS_GPU_OUTPUT_PRESENT_REQUEST_LABEL;
+        int v2_info_opcode = request_label ==
+            OS_GPU_OUTPUT_V2_INFO_REQUEST_LABEL;
+        int v2_output_opcode = request_label ==
+            OS_GPU_OUTPUT_V2_OUTPUT_AT_REQUEST_LABEL;
+        int v2_mode_opcode = request_label ==
+            OS_GPU_OUTPUT_V2_MODE_AT_REQUEST_LABEL;
+        int v2_set_mode_opcode = request_label ==
+            OS_GPU_OUTPUT_V2_SET_MODE_REQUEST_LABEL;
+        int v2_present_opcode = request_label ==
+            OS_GPU_OUTPUT_V2_PRESENT_REQUEST_LABEL;
+        int v2_control_opcode = v2_info_opcode || v2_output_opcode ||
+            v2_mode_opcode || v2_set_mode_opcode;
         int query = query_opcode &&
             request.cap_handle == -1 && request.cap_flags == 0U &&
             request.cap_rights == 0U && request.reserved == 0U &&
             request.data[0] == os_gpu_output_query_request_data() &&
             request.data[1] == 0U && request.data[2] == 0U;
-        int status = query_opcode ? (query && gpu_ready ? 0 : -1) :
-            (gpu_ready ? gpu_present_request(&request) : -1);
-        if (gpu_ready && gpu.queue_faulted) {
+        int status = OS_GPU_OUTPUT_V2_STATUS_INVALID;
+        if (query_opcode) {
+            status = query && gpu_ready ? 0 : -1;
+        } else if (present_opcode) {
+            status = gpu_ready ? gpu_present_request(&request) : -1;
+        } else if (v2_control_opcode) {
+            status = gpu_v2_control_request(&request, gpu_ready);
+        } else if (v2_present_opcode) {
+            status = gpu_ready ? gpu_v2_present_request(&request)
+                               : OS_GPU_OUTPUT_V2_STATUS_ERROR;
+        }
+        if (gpu_ready && (gpu.queue_faulted || gpu.provider_failed)) {
             gpu_ready = 0;
             (void)gpu_shutdown();
         }
@@ -901,9 +1416,24 @@ void _start(void) {
             (void)syscall2(SYS_CAP_REVOKE,
                            (u64)(u32)request.cap_handle,
                            GPU_CAP_REVOKE_MASK);
-        request.label = query_opcode ? OS_GPU_OUTPUT_QUERY_REPLY_LABEL
-                                     : OS_GPU_OUTPUT_PRESENT_REPLY_LABEL;
-        request.data[0] = os_gpu_output_pack_status(status);
+        if (query_opcode) {
+            request.label = OS_GPU_OUTPUT_QUERY_REPLY_LABEL;
+        } else if (present_opcode) {
+            request.label = OS_GPU_OUTPUT_PRESENT_REPLY_LABEL;
+        } else if (v2_info_opcode) {
+            request.label = OS_GPU_OUTPUT_V2_INFO_REPLY_LABEL;
+        } else if (v2_output_opcode) {
+            request.label = OS_GPU_OUTPUT_V2_OUTPUT_AT_REPLY_LABEL;
+        } else if (v2_mode_opcode) {
+            request.label = OS_GPU_OUTPUT_V2_MODE_AT_REPLY_LABEL;
+        } else if (v2_set_mode_opcode) {
+            request.label = OS_GPU_OUTPUT_V2_SET_MODE_REPLY_LABEL;
+        } else if (v2_present_opcode) {
+            request.label = OS_GPU_OUTPUT_V2_PRESENT_REPLY_LABEL;
+        }
+        request.data[0] = v2_control_opcode || v2_present_opcode
+            ? os_gpu_output_v2_pack_status(status)
+            : os_gpu_output_pack_status(status);
         if (query_opcode) {
             request.data[1] = status == 0
                 ? os_gpu_output_pack_dimensions(gpu.width, gpu.height) : 0U;
@@ -912,8 +1442,25 @@ void _start(void) {
                       OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888,
                       gpu.dma.capacity_bytes - 2U * GPU_PAGE_SIZE)
                 : 0U;
-        } else {
+        } else if (present_opcode) {
             request.data[1] = os_gpu_output_present_sequence(request.data[2]);
+            request.data[2] = 0U;
+        } else if (v2_present_opcode) {
+            request.data[1] = os_gpu_output_present_sequence(request.data[2]);
+            request.data[2] = 0U;
+        } else if (v2_info_opcode && status == OS_GPU_OUTPUT_V2_STATUS_OK) {
+            /* data[1..2] were populated by gpu_v2_control_request(). */
+        } else if (v2_output_opcode &&
+                   status == OS_GPU_OUTPUT_V2_STATUS_OK) {
+            /* data[1..2] were populated by gpu_v2_control_request(). */
+        } else if ((v2_mode_opcode || v2_set_mode_opcode) &&
+                   status == OS_GPU_OUTPUT_V2_STATUS_OK) {
+            /* data[1..2] were populated by gpu_v2_control_request(). */
+        } else if (v2_control_opcode) {
+            request.data[1] = 0U;
+            request.data[2] = 0U;
+        } else if (!query_opcode) {
+            request.data[1] = 0U;
             request.data[2] = 0U;
         }
         request.cap_handle = -1;
@@ -928,6 +1475,14 @@ void _start(void) {
 
 _Static_assert(sizeof(gpu_ctrl_header_t) == 24,
                "VirtIO-GPU control header layout changed");
+_Static_assert(sizeof(gpu_mode_t) == 12,
+               "VirtIO-GPU mode table layout changed");
+_Static_assert(GPU_MAX_MODES <= OS_GPU_OUTPUT_V2_MAX_MODES,
+               "VirtIO-GPU mode count exceeds GPU Output ABI v2");
+_Static_assert(sizeof(gpu_get_edid_t) == 32,
+               "VirtIO-GPU EDID request layout changed");
+_Static_assert(sizeof(gpu_edid_response_t) == 1056,
+               "VirtIO-GPU EDID response layout changed");
 _Static_assert(sizeof(gpu_display_one_t) == 24,
                "VirtIO-GPU scanout descriptor layout changed");
 _Static_assert(sizeof(virtq_desc_t) == 16,

@@ -8,8 +8,11 @@
  * exposed to guest state. */
 #define DRIVER_COMPAT_X64_CODE_MAX (64U * 1024U)
 #define DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX (64U * 1024U * 1024U)
+#define DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX (32U * 1024U * 1024U)
 #define DRIVER_COMPAT_X64_DATA_MAX (64U * 1024U)
 #define DRIVER_COMPAT_X64_HEAP_SIZE (2U * 1024U * 1024U)
+#define DRIVER_COMPAT_X64_HEAP_MAX \
+    (DRIVER_COMPAT_X64_HEAP_SIZE + 16U * 1024U * 1024U + 64U * 1024U)
 #define DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX 128U
 #define DRIVER_COMPAT_X64_ZERO_SIZE_PTR 16U
 #define DRIVER_COMPAT_X64_STACK_SIZE (64U * 1024U)
@@ -24,6 +27,8 @@
 #define DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID UINT32_MAX
 #define DRIVER_COMPAT_X64_BOUNDARY_BYTES \
     ((DRIVER_COMPAT_X64_CODE_MAX + 7U) / 8U)
+#define DRIVER_COMPAT_X64_MAPPED_BOUNDARY_MAX \
+    ((DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX + 7U) / 8U)
 #define DRIVER_COMPAT_X64_MEMORY_REGION_MAX 128U
 #define DRIVER_COMPAT_X64_MMIO_REGION_MAX 8U
 #define DRIVER_COMPAT_X64_DMA_REGION_MAX 8U
@@ -210,6 +215,9 @@ typedef struct {
     uint8_t alias_reserved[3];
     driver_compat_x64_alias_region_t
         alias_regions[DRIVER_COMPAT_X64_ALIAS_REGION_MAX];
+    /* Zero selects the default heap; isolated driver runners may reserve a
+     * larger heap in external guest memory for bounded firmware copies. */
+    uint32_t guest_heap_size;
 } driver_compat_x64_instance_t;
 
 typedef int (*driver_compat_x64_hostcall_handler_t)(
@@ -237,6 +245,8 @@ int driver_compat_x64_init_protected(
     uint32_t code_size, const uint8_t *data, uint32_t data_size,
     uint32_t readonly_data_size, const uint32_t *hostcall_ids,
     uint32_t hostcall_count);
+int driver_compat_x64_set_guest_heap_size(
+    driver_compat_x64_instance_t *instance, uint32_t heap_size);
 
 /* Initialize a sparse executable image whose code and data retain one shared
  * guest address layout (for example, a PE image indexed by RVA). This inline
@@ -345,6 +355,19 @@ int driver_compat_x64_dispatch_hostcall(
     driver_compat_x64_instance_t *instance,
     driver_compat_x64_hostcall_handler_t handler, void *context);
 
+/* Run a synchronous nested guest callback while an outer import is being
+ * serviced. The callback gets a caller-provided writable stack inside the
+ * guest heap; all CPU state and the outer pending hostcall are restored on
+ * return, while callback memory and broker side effects remain visible.
+ * deadline_ticks is an absolute SYS_CLOCK_TICKS deadline; zero disables the
+ * wall-clock limit. Bounded calls periodically yield the runner thread. */
+int driver_compat_x64_call_nested(
+    driver_compat_x64_instance_t *instance, uint32_t entry_offset,
+    const uint64_t arguments[6], uint32_t stack_guest_base,
+    uint32_t stack_size, uint64_t fuel, uint64_t deadline_ticks,
+    driver_compat_x64_hostcall_handler_t handler, void *context,
+    uint64_t *return_value_out);
+
 int driver_compat_x64_guest_copy_from(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     void *destination, uint32_t length);
@@ -397,6 +420,9 @@ int driver_compat_x64_guest_heap_alloc_alias_at(
     uint64_t guest_base, uint8_t permissions, uint32_t alignment,
     uint64_t *guest_address_out);
 int driver_compat_x64_guest_heap_free_alias(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+/* Runner teardown may release an alias after its guest has halted. */
+int driver_compat_x64_guest_heap_free_alias_quiescent(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address);
 /* Return the exact live alias size while servicing a hostcall. */
 int driver_compat_x64_guest_heap_alias_size(

@@ -1,0 +1,122 @@
+/*
+ * wdscore.c - the whole export structure, read from the PE export directory.
+ *
+ * Every named row is either a FORWARDER (the export RVA lands inside the export section, so it is a
+ * "DLL.Function" string) or LOCAL CODE in this image. Slots that carry no name are ORDINAL-ONLY and are
+ * verified by ordinal range instead, which is why the slot count below can exceed the named count.
+ *
+ * exports 99, forwarders 0, EAT slots 99, ordinal-only 0
+ */
+
+typedef struct _WDSCORE_EXPORT {
+    const char* Name;
+    const char* ForwardTarget;
+} WDSCORE_EXPORT;
+
+const char* const g_WDSCORE_ModuleName = "wdscore.dll";
+const int g_WDSCORE_NamedCount = 99;
+const int g_WDSCORE_SlotCount = 99;
+
+const WDSCORE_EXPORT g_WDSCORE_Exports[] = {
+    { "ConstructPartialMsgIfA", 0 },
+    { "ConstructPartialMsgIfW", 0 },
+    { "ConstructPartialMsgVA", 0 },
+    { "ConstructPartialMsgVW", 0 },
+    { "CurrentIP", 0 },
+    { "DecrementPartialMsgIndent", 0 },
+    { "DestructPartialMsg", 0 },
+    { "EndMajorTask", 0 },
+    { "EndMinorTask", 0 },
+    { "GetMajorTask", 0 },
+    { "GetMajorTaskA", 0 },
+    { "GetMinorTask", 0 },
+    { "GetMinorTaskA", 0 },
+    { "GetPartialMsgIndent", 0 },
+    { "IncrementPartialMsgIndent", 0 },
+    { "StartMajorTask", 0 },
+    { "StartMinorTask", 0 },
+    { "WdsAbortBlackboardItemEnum", 0 },
+    { "WdsAddModule", 0 },
+    { "WdsAddUsmtLogStack", 0 },
+    { "WdsAllocCollection", 0 },
+    { "WdsCollectionAddValue", 0 },
+    { "WdsCollectionGetValue", 0 },
+    { "WdsCopyBlackboardItems", 0 },
+    { "WdsCopyBlackboardItemsEx", 0 },
+    { "WdsCreateBlackboard", 0 },
+    { "WdsDeleteBlackboardValue", 0 },
+    { "WdsDeleteEvent", 0 },
+    { "WdsDestroyBlackboard", 0 },
+    { "WdsDuplicateData", 0 },
+    { "WdsEnableDiagnosticMode", 0 },
+    { "WdsEnableExit", 0 },
+    { "WdsEnableExitEx", 0 },
+    { "WdsEnumFirstBlackboardItem", 0 },
+    { "WdsEnumFirstCollectionValue", 0 },
+    { "WdsEnumNextBlackboardItem", 0 },
+    { "WdsEnumNextCollectionValue", 0 },
+    { "WdsExecuteWorkQueue", 0 },
+    { "WdsExecuteWorkQueue2", 0 },
+    { "WdsExecuteWorkQueueEx", 0 },
+    { "WdsExitImmediately", 0 },
+    { "WdsExitImmediatelyEx", 0 },
+    { "WdsFreeCollection", 0 },
+    { "WdsFreeData", 0 },
+    { "WdsGenericSetupLogInit", 0 },
+    { "WdsGetAssertFlags", 0 },
+    { "WdsGetBlackboardBinaryData", 0 },
+    { "WdsGetBlackboardStringA", 0 },
+    { "WdsGetBlackboardStringW", 0 },
+    { "WdsGetBlackboardUintPtr", 0 },
+    { "WdsGetBlackboardValue", 0 },
+    { "WdsGetCurrentExecutionGroup", 0 },
+    { "WdsGetPointer", 0 },
+    { "WdsGetSetupLog", 0 },
+    { "WdsGetTempDir", 0 },
+    { "WdsInitialize", 0 },
+    { "WdsInitializeCallbackArray", 0 },
+    { "WdsInitializeDataBinary", 0 },
+    { "WdsInitializeDataStringA", 0 },
+    { "WdsInitializeDataStringW", 0 },
+    { "WdsInitializeDataUInt32", 0 },
+    { "WdsInitializeDataUInt64", 0 },
+    { "WdsIsDiagnosticModeEnabled", 0 },
+    { "WdsIterateOfflineQueue", 0 },
+    { "WdsIterateQueue", 0 },
+    { "WdsLockBlackboardValue", 0 },
+    { "WdsLockExecutionGroup", 0 },
+    { "WdsLogCreate", 0 },
+    { "WdsLogDestroy", 0 },
+    { "WdsLogRegStockProviders", 0 },
+    { "WdsLogRegisterProvider", 0 },
+    { "WdsLogStructuredException", 0 },
+    { "WdsLogUnRegStockProviders", 0 },
+    { "WdsLogUnRegisterProvider", 0 },
+    { "WdsPackCollection", 0 },
+    { "WdsPublish", 0 },
+    { "WdsPublishEx", 0 },
+    { "WdsPublishImmediateAsync", 0 },
+    { "WdsPublishImmediateEx", 0 },
+    { "WdsPublishOffline", 0 },
+    { "WdsSeqAlloc", 0 },
+    { "WdsSeqFree", 0 },
+    { "WdsSetAssertFlags", 0 },
+    { "WdsSetBlackboardValue", 0 },
+    { "WdsSetNextExecutionGroup", 0 },
+    { "WdsSetUILanguage", 0 },
+    { "WdsSetupLogDestroy", 0 },
+    { "WdsSetupLogInit", 0 },
+    { "WdsSetupLogMessageA", 0 },
+    { "WdsSetupLogMessageW", 0 },
+    { "WdsSubscribeEx", 0 },
+    { "WdsTerminate", 0 },
+    { "WdsUnlockExecutionGroup", 0 },
+    { "WdsUnpackCollection", 0 },
+    { "WdsUnsubscribe", 0 },
+    { "WdsUnsubscribeEx", 0 },
+    { "WdsValidBlackboard", 0 },
+    { "g_Kernel32", 0 },
+    { "g_bEnableDiagnosticMode", 0 },
+};
+
+const int g_WDSCORE_ExportCount = 99;

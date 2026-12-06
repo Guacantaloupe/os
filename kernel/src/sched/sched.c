@@ -31,10 +31,15 @@ extern uint64_t apic_ticks(void);
 #define MAX_THREADS THREAD_TABLE_LIMIT
 
 _Static_assert(THREAD_TABLE_LIMIT == 64U,
-               "the system thread table is capped at 64 entries");
+               "the bounded system thread table capacity changed");
 _Static_assert(THREAD_USER_TABLE_LIMIT + THREAD_KERNEL_THREAD_RESERVE ==
                    THREAD_TABLE_LIMIT,
                "user thread quota must preserve kernel reserve slots");
+_Static_assert(THREAD_KERNEL_THREAD_RESERVE > 0U &&
+                   THREAD_KERNEL_THREAD_RESERVE < THREAD_TABLE_LIMIT,
+               "kernel thread reserve must leave user capacity");
+_Static_assert(THREAD_USER_GROUP_LIMIT <= THREAD_USER_TABLE_LIMIT,
+               "per-process thread quota cannot exceed system user quota");
 #if defined(__aarch64__)
 #define KERNEL_STACK_SIZE (64 * 1024)
 #else
@@ -42,7 +47,7 @@ _Static_assert(THREAD_USER_TABLE_LIMIT + THREAD_KERNEL_THREAD_RESERVE ==
 #endif
 #define QUANTUM_TICKS 5 /* 50 ms at 100 Hz */
 #define MAX_CONSECUTIVE_DONATIONS 1
-#define USER_GROUP_EXIT_TRACK_LIMIT 128U
+#define USER_GROUP_EXIT_TRACK_LIMIT THREAD_USER_TABLE_LIMIT
 
 #define USER_CS 0x23 /* GDT ucode | RPL3 */
 #define USER_SS 0x1B /* GDT udata | RPL3 */
@@ -1379,7 +1384,8 @@ thread_t *thread_create_user_in_addrspace_locked(
         !vmm_user_range_ok(as->root, user_rsp - 1, 1, 1)) return 0;
     uint32_t user_slots = 0;
     for (int i = 0; i < thread_count; ++i)
-        if (threads[i]->user_rip) user_slots++;
+        if (threads[i]->user_rip && threads[i]->state != THREAD_DEAD)
+            user_slots++;
     if (user_slots >= THREAD_USER_TABLE_LIMIT) return 0;
     uint64_t group_id = parent->group_id ? parent->group_id : parent->id;
     uint32_t group_threads = 0;
@@ -1557,12 +1563,6 @@ static _Noreturn void reaper_loop(void *arg) {
         thread_t *dead = zombies;
         zombies = dead->reap_next;
         dead->reap_next = 0;
-        for (int i = 0; i < thread_count; ++i) {
-            if (threads[i] == dead) {
-                threads[i] = threads[--thread_count];
-                break;
-            }
-        }
         int linux_process_release = 0;
         if (!dead->reap_prepared) {
             linux_process_release =
@@ -1592,6 +1592,21 @@ static _Noreturn void reaper_loop(void *arg) {
         }
 
         sched_lock();
+        /* Keep deferred-cleanup zombies in the bounded thread table until
+         * their address space and kernel stack are actually reclaimed. If a
+         * live VFS owner delays this worker, removing entries here would let
+         * user processes create an unbounded queue of unreaped thread stacks
+         * outside THREAD_TABLE_LIMIT. */
+        int table_index = -1;
+        for (int i = 0; i < thread_count; ++i) {
+            if (threads[i] == dead) {
+                table_index = i;
+                break;
+            }
+        }
+        if (table_index < 0)
+            kpanic("thread reaper: dead thread missing from scheduler table");
+        threads[table_index] = threads[--thread_count];
         memobj_release_thread_mappings(dead);
         mmio_release_thread_mappings(dead);
         if (dead->address_space) {

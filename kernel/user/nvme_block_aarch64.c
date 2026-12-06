@@ -28,6 +28,12 @@ typedef unsigned char u8;
 #define BLOCK_MAX_SECTORS 2048U
 #define NVME_PRP_LIST_PAGE 6U
 
+/* READ/WRITE requests carry a derived MemoryObject grant. Revoke every right
+ * the block protocol can transfer so the receiver's reference (and any mapping
+ * or DMA lease derived from it) is released before the reply is sent. */
+#define BLOCK_RECEIVED_CAP_REVOKE_MASK \
+    (CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA | CAP_INPUT)
+
 #define NVME_REG_CAP 0x0000U
 #define NVME_REG_VS 0x0008U
 #define NVME_REG_CC 0x0014U
@@ -270,8 +276,20 @@ static int serve_block_request(ipc_msg_t *message, u64 namespace_blocks,
                    (CAP_READ | CAP_WRITE) && message->cap_handle >= 0) {
         u32 map_flags = operation == BLOCK_DRIVER_READ
                             ? MEMOBJ_MAP_WRITE : 0;
-        if (syscall3(SYS_MEMOBJ_MAP, (u64)message->cap_handle,
-                     BLOCK_IO_VIRT, map_flags) == 0) {
+        /* The RPC object has no explicit length in the message. Validate its
+         * authorized size before the fixed-address CPU mapping is used for
+         * count64 sectors, so a short object cannot make the copy run past the
+         * end of its mapping. */
+        u64 object_pages = syscall1(SYS_MEMOBJ_GET_PAGES,
+                                    (u64)message->cap_handle);
+        u64 needed_pages = (count64 * 512U + PAGE_BYTES - 1U) /
+                           PAGE_BYTES;
+        if (object_pages == UINT64_MAX || needed_pages > object_pages) {
+            syscall2(SYS_DEBUG_U64,
+                     (u64)"NVMe block MemoryObject too small",
+                     (object_pages << 32) | needed_pages);
+        } else if (syscall3(SYS_MEMOBJ_MAP, (u64)message->cap_handle,
+                            BLOCK_IO_VIRT, map_flags) == 0) {
             u8 *request_data = (u8 *)BLOCK_IO_VIRT;
             u64 completed_sectors = 0;
             status = 0;
@@ -353,6 +371,15 @@ static int serve_block_request(ipc_msg_t *message, u64 namespace_blocks,
         }
     }
 
+    /* The CPU alias was removed above only after the last DMA command
+     * completed (or was abandoned). Drop the receiver's capability reference
+     * now, before replying: for a moved grant the sender can no longer revoke
+     * it, and even for a borrowed grant this prevents the pages from staying
+     * pinned in the driver if the caller times out or exits. */
+    if (message->cap_flags == IPC_CAP_PRESENT && message->cap_handle >= 0)
+        (void)syscall2(SYS_CAP_REVOKE, (u64)message->cap_handle,
+                       BLOCK_RECEIVED_CAP_REVOKE_MASK);
+
     message->label = BLOCK_DRIVER_REPLY_LABEL;
     message->data[0] = status == 0 ? 0U : 1U;
     message->data[1] = 0;
@@ -390,7 +417,9 @@ void _start(void) {
     rc = (u64)driver_dma_buffer_create_direction_ex(
         MEMORY_BROKER_CAP, DEVICE_CAP, 0x200000ULL,
         DMA_OBJECT_PAGES, DMA_OBJECT_PAGES, 0, DMA_ACTIVE_PAGES,
-        MEMOBJ_MAP_WRITE | MEMOBJ_MAP_HUGE,
+        /* MEMOBJ_MAP_HUGE is an x86-64-only 2 MiB leaf hint; AArch64
+         * rejects it, so map the DMA arena with ordinary 4 KiB leaves. */
+        MEMOBJ_MAP_WRITE,
         DRIVER_DMA_BIDIRECTIONAL, 48, &dma_buffer);
     if ((long)rc != 0) fail("NVMe block service: queue DMA mapping failed", rc);
     u8 *memory = (u8 *)dma_buffer.virtual_base;

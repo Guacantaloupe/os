@@ -681,6 +681,10 @@ void irq_watchdog_tick(uint64_t now) {
     uint64_t irq_flags = sched_lock_irqsave();
     for (uint32_t i = 32; i < gic_irq_limit; ++i) {
         irq_obj_t *irq = &irq_table[i];
+        if (irq->route_failed_kill_pending) {
+            irq->route_failed_kill_pending = 0;
+            (void)sched_kill_user_group_locked(irq->owner_id);
+        }
         if (irq->start_pending && !irq->in_use &&
             now >= irq->start_deadline) {
             irq->start_pending = 0;

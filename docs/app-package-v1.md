@@ -177,9 +177,13 @@ V1 recognizes only this capability vocabulary; the packer and archive verifier
 reject unknown names and scope combinations. `dataType`, when present, is a
 lower-case MIME type and is only valid for filesystem requests. These values
 describe requests; the package request itself never grants access. The
-Permission Broker wires `network.connect`, `network.listen`, and
-`printer.submit` requests with `system-policy` scope for Linux ELF entries in
-the boot catalog. These runtime-specific requests are not available in the
+Permission Broker wires `network.connect`, `network.listen`,
+`printer.submit`, and `notifications.send` requests with `system-policy` scope
+for Linux ELF entries in the boot catalog. Notification send grants provide a
+write-only Desktop Session endpoint and a one-page Memory Broker; the
+compositor verifies the immutable App Manager identity, accepts bounded title
+and body text, and retains at most eight in-memory history records. These
+runtime-specific requests are not available in the
 OS-native `.osapp` v1 format; its schema rejects `printer.submit` until the
 OS-native ABI exposes a print API. Only the trusted Settings app can change a
 grant. App Manager independently checks the catalog declaration before
@@ -193,10 +197,10 @@ ID, and survive a compositor restart. Records are checksummed and revalidated
 against the current catalog; unknown apps, undeclared rights, and malformed
 records fail closed. `/ext` is RAM-backed, so grants reset on a full OS reboot.
 Other capabilities remain descriptive and are not yet wired to runtime grants.
-The current fixed boot catalog contains no Linux app requesting these rights,
-so the grant path has no bundled app exercising it; `.osapp.zip` runtime
-installation is still unavailable. The distinct local developer ELF sideload
-described below cannot request capabilities.
+The built-in Clipboard Example requests `notifications.send` as a sample
+application; the boot catalog still has no bundled network or print client.
+`.osapp.zip` runtime installation is still unavailable. The distinct local
+developer ELF sideload described below cannot request capabilities.
 
 When generating the immutable boot catalog, the build also checks the
 target-specific Desktop Session snapshot budget: at most 64 application
@@ -298,6 +302,18 @@ developer input; they do not install applications, run the output, isolate
 LLVM, or grant capabilities. A signed package is built only after its
 signature verifies against a caller-supplied trusted key.
 
+`prepare-sideload PACKAGE.osapp.zip --target-isa x86_64 --clang CLANG
+--linker LD_LLD --trusted-key KEY_ID=PUBLIC_KEY_PEM --output APP.osbin` is a
+host-side bridge for preparing a signed package for the existing local Settings
+sideload. It requires the package signature to verify against an explicit
+trusted Ed25519 key, compiles only the selected declared ISA using the fixed
+recipe, and writes the same bounded `.osbin` capsule as `sideload-elf`. The
+capsule format does not preserve the source package signature or publisher key
+identity. The OS therefore still treats it as publisher-unverified local
+developer input, requires the user confirmation flow, and grants no optional
+package capabilities. This command does not add runtime ZIP installation or
+OS-side publisher verification.
+
 `scripts/osapp_package.py sideload-elf APP.elf --id org.example.app
 --display-name "Example App" --isa x86_64 --output APP.osbin` wraps an already
 compiled ELF in the local Settings capsule. It checks the ELF64 machine type
@@ -311,9 +327,10 @@ ELF loader for the running ISA, atomically renames the staged directory into
 The receipt checksum detects accidental corruption; it is unkeyed and is not
 publisher authentication or protection against offline edits to the data
 volume. The capsule is limited to 16 MiB total, including its fixed header.
-Settings can enumerate, launch, and uninstall these entries, but they
-are not in the Desktop Session catalog or launcher. This is a developer
-sideload, not a general app store. It does not enable `.osapp.zip` installs,
+Settings can enumerate, launch, and uninstall these entries. Persisted entries
+also appear in the read-only Desktop Session catalog and system launchers; launching
+them grants no optional capabilities. This path has no runtime acceptance yet.
+This is a developer sideload, not a general app store. It does not enable `.osapp.zip` installs,
 source compilation at runtime, signing issuance, trusted publisher installs,
 or multiple ISA execution in one system.
 

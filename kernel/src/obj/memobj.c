@@ -135,10 +135,18 @@ static memobj_t *memobj_create_internal(memobj_quota_t *quota,
     mo->executable_mappings = 0;
     mo->user_mappings = 0;
     mo->dma_mappings = 0;
+    mo->readonly_snapshot_leases = 0;
     mo->dma_owner_group_id = 0;
     mo->quota = (struct memobj_quota *)quota;
     mo->external_pages = 0;
+    mo->executable_allowed = 1;
     return mo;
+}
+
+memobj_t *memobj_create_data_only(uint64_t pages) {
+    memobj_t *object = memobj_create(pages);
+    if (object) object->executable_allowed = 0;
+    return object;
 }
 
 memobj_t *memobj_wrap_framebuffer(uint64_t phys, uint64_t pages) {
@@ -155,9 +163,11 @@ memobj_t *memobj_wrap_framebuffer(uint64_t phys, uint64_t pages) {
     mo->executable_mappings = 0;
     mo->user_mappings = 0;
     mo->dma_mappings = 0;
+    mo->readonly_snapshot_leases = 0;
     mo->dma_owner_group_id = 0;
     mo->quota = 0;
     mo->external_pages = 1;
+    mo->executable_allowed = 0;
     return mo;
 }
 
@@ -238,9 +248,14 @@ void memobj_retain(memobj_t *mo) {
 
 static void memobj_release_internal(memobj_t *mo, int writable,
                                     int executable, int cpu_mapping,
-                                    int dma_mapping) {
+                                    int dma_mapping, int readonly_snapshot) {
     if (!mo) return;
     uint64_t flags = spin_lock_irqsave(&memobj_lock);
+    if (readonly_snapshot) {
+        if (!mo->readonly_snapshot_leases)
+            kpanic("memobj read-only snapshot accounting underflow");
+        mo->readonly_snapshot_leases--;
+    }
     if (writable) {
         if (!mo->writable_mappings)
             kpanic("memobj writable-mapping accounting underflow");
@@ -268,7 +283,8 @@ static void memobj_release_internal(memobj_t *mo, int writable,
     memobj_quota_t *quota = (memobj_quota_t *)mo->quota;
     if (destroy) {
         if (mo->writable_mappings || mo->executable_mappings ||
-            mo->user_mappings || mo->dma_mappings)
+            mo->user_mappings || mo->dma_mappings ||
+            mo->readonly_snapshot_leases)
             kpanic("memobj destroyed with active mapping leases");
         if (!mo->external_pages) {
             if (memobj_system_pages < mo->pages)
@@ -292,7 +308,7 @@ static void memobj_release_internal(memobj_t *mo, int writable,
 }
 
 void memobj_release(memobj_t *mo) {
-    memobj_release_internal(mo, 0, 0, 0, 0);
+    memobj_release_internal(mo, 0, 0, 0, 0, 0);
 }
 
 int memobj_mapping_acquire(memobj_t *mo, uint64_t group_id,
@@ -303,7 +319,8 @@ int memobj_mapping_acquire(memobj_t *mo, uint64_t group_id,
         (mo->dma_mappings &&
          (!group_id || group_id != mo->dma_owner_group_id || executable)) ||
         mo->user_mappings == UINT32_MAX ||
-        (writable && mo->executable_mappings) ||
+        (writable && (mo->executable_mappings ||
+                      mo->readonly_snapshot_leases)) ||
         (executable && mo->writable_mappings) ||
         (writable && mo->writable_mappings == UINT32_MAX) ||
         (executable && mo->executable_mappings == UINT32_MAX) ||
@@ -320,7 +337,7 @@ int memobj_mapping_acquire(memobj_t *mo, uint64_t group_id,
 }
 
 void memobj_mapping_release(memobj_t *mo, int writable, int executable) {
-    memobj_release_internal(mo, writable, executable, 1, 0);
+    memobj_release_internal(mo, writable, executable, 1, 0, 0);
 }
 
 int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
@@ -329,7 +346,7 @@ int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
         (device_writes != 0 && device_writes != 1) ||
         (allow_existing != 0 && allow_existing != 1)) return -1;
     uint64_t flags = spin_lock_irqsave(&memobj_lock);
-    if (!mo->refs || mo->user_mappings ||
+    if (!mo->refs || mo->readonly_snapshot_leases || mo->user_mappings ||
         (mo->dma_mappings &&
          (!allow_existing || mo->dma_owner_group_id != owner_group_id)) ||
         (device_writes && mo->executable_mappings) ||
@@ -349,7 +366,26 @@ int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
 }
 
 void memobj_dma_mapping_release(memobj_t *mo, int device_writes) {
-    memobj_release_internal(mo, device_writes, 0, 0, 1);
+    memobj_release_internal(mo, device_writes, 0, 0, 1, 0);
+}
+
+int memobj_readonly_snapshot_acquire(memobj_t *mo) {
+    if (!mo) return -1;
+    uint64_t flags = spin_lock_irqsave(&memobj_lock);
+    if (!mo->refs || mo->writable_mappings || mo->dma_mappings ||
+        mo->readonly_snapshot_leases == UINT32_MAX ||
+        mo->refs == UINT32_MAX) {
+        spin_unlock_irqrestore(&memobj_lock, flags);
+        return -1;
+    }
+    mo->readonly_snapshot_leases++;
+    mo->refs++;
+    spin_unlock_irqrestore(&memobj_lock, flags);
+    return 0;
+}
+
+void memobj_readonly_snapshot_release(memobj_t *mo) {
+    memobj_release_internal(mo, 0, 0, 0, 0, 1);
 }
 
 void memobj_cap_acquire(uint8_t type, void *object) {
@@ -398,7 +434,8 @@ int memobj_map_into(struct thread *t, memobj_t *mo, uint64_t virt,
         !authority || authority->type != OBJ_MEMOBJ || authority->obj != mo ||
         !(authority->rights & CAP_READ) ||
         (writable && !(authority->rights & CAP_WRITE)) ||
-        (executable && ((authority->rights & CAP_WRITE) || mo->external_pages)) ||
+        (executable && ((authority->rights & CAP_WRITE) || mo->external_pages ||
+                        !mo->executable_allowed)) ||
         t->memobj_map_count >= THREAD_MEMOBJ_MAP_LIMIT ||
         t->memobj_mapped_pages > THREAD_MEMOBJ_PAGE_LIMIT ||
         mo->pages > THREAD_MEMOBJ_PAGE_LIMIT - t->memobj_mapped_pages ||
@@ -502,7 +539,7 @@ int memobj_map_into_addrspace(struct addrspace *raw_as,
                  mo->pages % 512 || (virt & ((1ULL << 21) - 1)))) return -1;
     addrspace_t *as = (addrspace_t *)raw_as;
     if (!as || !mo || !mo->pages || !as_authority ||
-        (mo->external_pages && executable) ||
+        (executable && (mo->external_pages || !mo->executable_allowed)) ||
         as_authority->type != OBJ_ADDRSPACE || as_authority->obj != as ||
         !(as_authority->rights & CAP_WRITE) || !authority ||
         authority->type != OBJ_MEMOBJ || authority->obj != mo ||

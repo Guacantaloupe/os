@@ -1,5 +1,6 @@
 #include "manager.h"
 #include "manifest.h"
+#include "firmware.h"
 
 #include "../boot.h"
 #include "../app_manager.h"
@@ -257,6 +258,30 @@ static int manifest_resource_is_pci_device(uint8_t type) {
            type == DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM;
 }
 
+static int manifest_resource_is_optional_irq(uint8_t type) {
+    return type == DRIVER_RESOURCE_IRQ_OPTIONAL;
+}
+
+/* Optional-IRQ slots intentionally own no capability. They must never be
+ * accepted as an IRQ or MMIO parent, because the encoded parent is a resource
+ * index, not a capability handle. */
+static int manifest_parent_is_optional_irq(
+    const driver_manifest_t *manifest, const manifest_resource_t *resource) {
+    uint32_t parent;
+    if (resource->type == DRIVER_RESOURCE_IRQ) {
+        if (!resource->parent_resource) return 0;
+        parent = resource->parent_resource - 1;
+    } else if (resource->type == DRIVER_RESOURCE_MMIO_REGION ||
+               resource->type == DRIVER_RESOURCE_MMIO_BAR) {
+        parent = resource->parent_resource;
+    } else {
+        return 0;
+    }
+    return parent < manifest->resource_count &&
+           manifest_resource_is_optional_irq(
+               manifest->resources[parent].type);
+}
+
 static int manifest_mmio_rights_allowed(uint8_t child, uint8_t parent) {
     const uint8_t data_rights = CAP_READ | CAP_WRITE;
     return (child & CAP_READ) &&
@@ -321,12 +346,21 @@ static int manifest_validate(const driver_manifest_t *manifest) {
         return -1;
 
     int restart_irq_found = manifest->restart_irq == UINT32_MAX;
+    uint32_t module_image_count = 0;
     for (uint32_t i = 0; i < manifest->resource_count; ++i) {
         const manifest_resource_t *resource = &manifest->resources[i];
-        if (resource->rights == 0 || (resource->rights & ~valid_rights))
+        if ((resource->rights == 0 &&
+             !manifest_resource_is_optional_irq(resource->type)) ||
+            (resource->rights & ~valid_rights))
             return -1;
+        if (manifest_parent_is_optional_irq(manifest, resource)) return -1;
         if (manifest_has_overlapping_mmio(manifest, i)) return -1;
         switch (resource->type) {
+        case DRIVER_RESOURCE_IRQ_OPTIONAL:
+            if (resource->rights || resource->reserved ||
+                resource->parent_resource || resource->arg0 ||
+                resource->arg1 || resource->arg2) return -1;
+            break;
         case DRIVER_RESOURCE_ENDPOINT_PRIVATE:
         case DRIVER_RESOURCE_ENDPOINT_SERVICE:
             if (!(resource->rights & CAP_READ) ||
@@ -339,10 +373,12 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                 const uint64_t lifecycle_flags =
                     DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
                     DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
+                const uint64_t service_flags =
+                    DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                    DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT;
                 if (resource->arg0 >= DRIVER_MANIFEST_RESOURCE_MAX ||
-                    (resource->arg1 &
-                     ~(lifecycle_flags |
-                       DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT)) ||
+                    (resource->arg1 & ~(lifecycle_flags | service_flags)) ||
+                    ((resource->arg1 & service_flags) == service_flags) ||
                     ((resource->arg1 & lifecycle_flags) &&
                      (resource->arg0 !=
                           DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
@@ -350,6 +386,10 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                           (CAP_READ | CAP_WRITE))))
                     return -1;
                 if ((resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) &&
+                    (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                        (CAP_READ | CAP_WRITE))
+                    return -1;
+                if ((resource->arg1 & DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) &&
                     (resource->rights & (CAP_READ | CAP_WRITE)) !=
                         (CAP_READ | CAP_WRITE))
                     return -1;
@@ -501,6 +541,32 @@ static int manifest_validate(const driver_manifest_t *manifest) {
             if (!has_broker) return -1;
             break;
         }
+        case DRIVER_RESOURCE_FIRMWARE_BLOB:
+            if (resource->rights != CAP_READ || resource->reserved ||
+                resource->parent_resource || resource->arg0 > UINT32_MAX ||
+                !resource->arg1 ||
+                resource->arg1 > DRIVER_FIRMWARE_MAX_BYTES ||
+                resource->arg2 ||
+                driver_firmware_blob_validate(resource->arg0,
+                                              resource->arg1) != 0)
+                return -1;
+            for (uint32_t j = 0; j < i; ++j)
+                if (manifest->resources[j].type ==
+                        DRIVER_RESOURCE_FIRMWARE_BLOB &&
+                    manifest->resources[j].arg0 == resource->arg0)
+                    return -1;
+            break;
+        case DRIVER_RESOURCE_DRIVER_MODULE_IMAGE:
+            if (resource->rights != CAP_READ || resource->reserved ||
+                resource->parent_resource || resource->arg2 ||
+                manifest->id > UINT32_MAX ||
+                resource->arg0 != manifest->id || !resource->arg1 ||
+                resource->arg1 > DRIVER_MODULE_IMAGE_MAX_BYTES ||
+                ++module_image_count != 1U ||
+                driver_module_image_validate(resource->arg0,
+                                             resource->arg1) != 0)
+                return -1;
+            break;
         default:
             return -1;
         }
@@ -659,6 +725,21 @@ static int manifests_share_mmio(const driver_manifest_t *a,
     return 0;
 }
 
+static int manifests_share_firmware_id(const driver_manifest_t *a,
+                                       const driver_manifest_t *b) {
+    if (!a || !b) return 0;
+    for (uint32_t i = 0; i < a->resource_count; ++i) {
+        const manifest_resource_t *left = &a->resources[i];
+        if (left->type != DRIVER_RESOURCE_FIRMWARE_BLOB) continue;
+        for (uint32_t j = 0; j < b->resource_count; ++j) {
+            const manifest_resource_t *right = &b->resources[j];
+            if (right->type == DRIVER_RESOURCE_FIRMWARE_BLOB &&
+                left->arg0 == right->arg0) return 1;
+        }
+    }
+    return 0;
+}
+
 static int manifest_mmio_runtime_overlaps(
     thread_t *driver, const manifest_state_t *state, const int *handles,
     uint32_t index, uint64_t base, uint64_t size) {
@@ -732,7 +813,8 @@ static int install_manifest_resource(thread_t *driver,
     case DRIVER_RESOURCE_IRQ:
         if (resource->parent_resource) {
             uint32_t parent = resource->parent_resource - 1;
-            if (parent >= index) return -1;
+            if (parent >= index ||
+                handles[parent] == (int)UINT32_MAX) return -1;
             return irq_cap_install_for_device(
                 driver, handles[parent], (uint32_t)resource->arg0,
                 resource->rights);
@@ -767,6 +849,7 @@ static int install_manifest_resource(thread_t *driver,
     }
     case DRIVER_RESOURCE_MMIO_REGION:
         if (resource->parent_resource >= index) return -1;
+        if (handles[resource->parent_resource] == (int)UINT32_MAX) return -1;
         if (device_mmio_range_authorized(
                 driver, handles[resource->parent_resource], resource->arg0,
                 resource->arg1) != 0) return -1;
@@ -778,6 +861,7 @@ static int install_manifest_resource(thread_t *driver,
             resource->arg1, resource->rights | CAP_GRANT);
     case DRIVER_RESOURCE_MMIO_BAR: {
         if (resource->parent_resource >= index) return -1;
+        if (handles[resource->parent_resource] == (int)UINT32_MAX) return -1;
         uint64_t phys = 0;
         if (device_mmio_bar_range_authorized(
                 driver, handles[resource->parent_resource],
@@ -814,6 +898,12 @@ static int install_manifest_resource(thread_t *driver,
             (uint32_t)resource->arg0;
         return cap_install(driver, OBJ_BLOCK_SNAPSHOT,
                            &state->block_snapshot_authority, CAP_WRITE);
+    case DRIVER_RESOURCE_FIRMWARE_BLOB:
+        return driver_firmware_blob_install(driver, resource->arg0,
+                                            resource->arg1);
+    case DRIVER_RESOURCE_DRIVER_MODULE_IMAGE:
+        return driver_module_image_install(driver, resource->arg0,
+                                           resource->arg1);
     default:
         return -1;
     }
@@ -862,6 +952,20 @@ static int launch_manifest(manifest_state_t *state) {
 
     int handles[CAP_TABLE_SIZE];
     for (uint32_t i = 0; i < manifest->resource_count; ++i) {
+        if (manifest_resource_is_optional_irq(
+                manifest->resources[i].type)) {
+            /* Keep the manifest layout fixed without installing a capability.
+             * Reserve the handle index so later firmware/MMIO handles stay
+             * aligned with their manifest resource slots. Parent validation
+             * already rejects references to this no-cap slot. */
+            int reserved = cap_reserve(driver);
+            if (reserved < 0 || reserved != (int)i) {
+                kill_unstarted_driver(driver);
+                return -1;
+            }
+            handles[i] = (int)UINT32_MAX;
+            continue;
+        }
         int handle = install_manifest_resource(driver, state,
                                                &manifest->resources[i],
                                                handles, i);
@@ -948,8 +1052,17 @@ int driver_manager_install(struct thread *supervisor,
             continue;
         }
         external_manifest_t *external = &external_manifests[manifest_count];
-        int valid = manifest_parse_external(blob, blob_size, external) == 0 &&
-                    manifest_validate(&external->manifest) == 0;
+        int valid = manifest_parse_external(blob, blob_size, external) == 0;
+        /* Firmware IDs identify boot blobs globally, not just within one
+         * manifest. Check against already accepted policies before manifest
+         * validation can populate the ID-keyed immutable-blob cache. */
+        for (uint32_t j = 0; valid && j < manifest_count; ++j) {
+            if (manifests_share_firmware_id(
+                    manifest_states[j].manifest, &external->manifest))
+                valid = 0;
+        }
+        if (valid && manifest_validate(&external->manifest) != 0)
+            valid = 0;
         if (valid && manifest_has_duplicate_pci_target(&external->manifest))
             valid = 0;
         uint32_t snapshot_id = valid
@@ -1152,16 +1265,70 @@ int driver_manager_install_manifest_endpoint(
     return handle;
 }
 
+int driver_manager_gpu_output_provider_count(uint32_t *count_out) {
+    if (!count_out) return -1;
+    *count_out = 0;
+    if (!manager_initialized) return -1;
+
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const driver_manifest_t *manifest = manifest_states[i].manifest;
+        if (!manifest) continue;
+        for (uint32_t r = 0; r < manifest->resource_count; ++r) {
+            const manifest_resource_t *resource = &manifest->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            if (++count > DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX) return -2;
+        }
+    }
+    *count_out = count;
+    return 0;
+}
+
+int driver_manager_gpu_output_provider_at(uint32_t index,
+                                          uint64_t *manifest_id_out,
+                                          uint64_t *endpoint_slot_out) {
+    if (!manifest_id_out || !endpoint_slot_out) return -1;
+    *manifest_id_out = 0;
+    *endpoint_slot_out = 0;
+    uint32_t count = 0;
+    int rc = driver_manager_gpu_output_provider_count(&count);
+    if (rc != 0) return rc;
+    if (index >= count) return -2;
+
+    uint32_t current = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const driver_manifest_t *manifest = manifest_states[i].manifest;
+        if (!manifest) continue;
+        for (uint32_t r = 0; r < manifest->resource_count; ++r) {
+            const manifest_resource_t *resource = &manifest->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            if (current++ != index) continue;
+            *manifest_id_out = manifest->id;
+            *endpoint_slot_out = resource->arg0;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 int driver_manager_find_service_endpoint(uint64_t service_flag,
                                          uint64_t *manifest_id_out,
                                          uint64_t *endpoint_slot_out) {
-    if (!manager_initialized ||
-        service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT ||
+    if ((service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT &&
+         service_flag != DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) ||
         !manifest_id_out || !endpoint_slot_out)
         return -1;
-    uint32_t matches = 0;
-    uint64_t manifest_id = 0;
-    uint64_t endpoint_slot = 0;
+    if (!manager_initialized) return -1;
+    uint32_t count = 0;
+    uint64_t manifest_id = 0, endpoint_slot = 0;
     for (uint32_t i = 0; i < manifest_count; ++i) {
         const driver_manifest_t *manifest = manifest_states[i].manifest;
         if (!manifest) continue;
@@ -1172,12 +1339,12 @@ int driver_manager_find_service_endpoint(uint64_t service_flag,
                 (resource->rights & (CAP_READ | CAP_WRITE)) !=
                     (CAP_READ | CAP_WRITE))
                 continue;
+            if (++count > 1U) return -1;
             manifest_id = manifest->id;
             endpoint_slot = resource->arg0;
-            if (++matches > 1U) return -1;
         }
     }
-    if (matches != 1U) return -1;
+    if (count != 1U) return -1;
     *manifest_id_out = manifest_id;
     *endpoint_slot_out = endpoint_slot;
     return 0;
@@ -1188,7 +1355,8 @@ int driver_manager_install_service_endpoint(
     uint64_t service_flag, uint8_t rights) {
     if (!manager_initialized || !target || !target->user_rip ||
         !target->linux_process || endpoint_slot >= DRIVER_MANIFEST_RESOURCE_MAX ||
-        service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT ||
+        (service_flag != DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT &&
+         service_flag != DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) ||
         !rights || (rights & (uint8_t)~(CAP_READ | CAP_WRITE)))
         return -1;
     manifest_state_t *state = manifest_find(manifest_id);

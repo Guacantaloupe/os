@@ -7,6 +7,13 @@ const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 const { verifyLimineConfig } = require("./limine-config.js");
 
+// Limine 12.11.1 stores the enrolled BLAKE2b-512 config digest as 128 ASCII
+// hexadecimal characters immediately after this marker in the EFI image.
+const CONFIG_HASH_MARKER = "++CONFIG_B2SUM_SIGNATURE++";
+const CONFIG_HASH_LENGTH = 128;
+const CONFIG_HASH_HEX = /^[0-9a-f]{128}$/i;
+const CONFIG_HASH_RESET = /^0{128}$/;
+
 function fail(message) {
   throw new Error(message);
 }
@@ -18,6 +25,41 @@ function run(executable, args) {
     fail(`${path.basename(executable)} failed (${result.status}): ` +
          (result.stderr || result.stdout || "no diagnostic output").trim());
   }
+}
+
+function verifyEnrolledConfigHash(efiPath, expectedHash) {
+  if (!CONFIG_HASH_HEX.test(expectedHash) ||
+      CONFIG_HASH_RESET.test(expectedHash)) {
+    fail("expected Limine config digest is not an active 128-character hexadecimal value");
+  }
+
+  const image = fs.readFileSync(efiPath);
+  const marker = Buffer.from(CONFIG_HASH_MARKER, "ascii");
+  const markerOffset = image.indexOf(marker);
+  if (markerOffset < 0) {
+    fail(`Limine config-hash marker is missing from ${efiPath}`);
+  }
+  if (image.indexOf(marker, markerOffset + 1) >= 0) {
+    fail(`Limine config-hash marker is not unique in ${efiPath}`);
+  }
+
+  const digestOffset = markerOffset + marker.length;
+  if (digestOffset + CONFIG_HASH_LENGTH > image.length) {
+    fail(`Limine config-hash marker is truncated in ${efiPath}`);
+  }
+  const enrolled = image
+    .subarray(digestOffset, digestOffset + CONFIG_HASH_LENGTH)
+    .toString("ascii");
+  if (!CONFIG_HASH_HEX.test(enrolled)) {
+    fail("enrolled Limine config digest is not 128 hexadecimal characters");
+  }
+  if (CONFIG_HASH_RESET.test(enrolled)) {
+    fail("Limine config digest is in the reset/disabled state");
+  }
+  if (enrolled.toLowerCase() !== expectedHash.toLowerCase()) {
+    fail("enrolled Limine config digest does not match limine.conf");
+  }
+  return enrolled;
 }
 
 function main() {
@@ -59,6 +101,7 @@ function main() {
     run(limineTool, ["enroll-config", enrolled, configHash]);
     run(sbsign, ["--key", key, "--cert", cert, "--output", signed, enrolled]);
     run(sbverify, ["--cert", cert, signed]);
+    verifyEnrolledConfigHash(signed, configHash);
     fs.renameSync(signed, output);
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });

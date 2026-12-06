@@ -36,6 +36,7 @@ typedef struct irq_obj {
     uint8_t route_flags; /* IOAPIC polarity/trigger mode on x86 */
     uint8_t msi;
     uint8_t msix;
+    uint8_t route_failed; /* hardware could not be safely masked */
     uint8_t pci_bus, pci_dev, pci_fn;
     uint32_t pci_identity;
     uint32_t msix_table_index;
@@ -64,6 +65,7 @@ typedef struct irq_obj {
     uint32_t storm_count;
     int start_pending;
     int device_quarantine_pending;
+    int route_failed_kill_pending;
 } irq_obj_t;
 
 /* Caller holds the scheduler lock. One tick is 10 ms on both current ports. */
@@ -85,7 +87,7 @@ int irq_cap_install_for_device(struct thread *t, int device_handle,
                                uint32_t line, uint8_t rights);
 /* Allocate one of the bounded kernel MSI vectors as a child of the PCI cap. */
 int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
-                                   uint8_t rights);
+                                   uint8_t rights, uint32_t mode);
 /* Arm/cancel the bounded startup interval before starting a driver thread. */
 int irq_driver_starting(struct thread *t, int irq_handle);
 void irq_driver_start_cancel(struct thread *t, int irq_handle);
