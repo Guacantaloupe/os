@@ -23,6 +23,7 @@
 #define ELF_SHT_SYMTAB 2U
 #define ELF_SHT_STRTAB 3U
 #define ELF_SHT_RELA 4U
+#define ELF_SHT_NOTE 7U
 #define ELF_SHT_NOBITS 8U
 #define ELF_SHT_REL 9U
 #define ELF_SHT_DYNSYM 11U
@@ -43,10 +44,22 @@
 #define ELF_STT_NOTYPE 0U
 #define ELF_STT_OBJECT 1U
 #define ELF_STT_FUNC 2U
+#define ELF_STT_SECTION 3U
 #define ELF_STT_TLS 6U
 #define ELF_STT_GNU_IFUNC 10U
+#define ELF_FTRACE_DISABLED 1U
 
 #define ELF_HOSTCALL_THUNK_SIZE DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE
+#define ELF_ALLOC_NOTE_MAX_SIZE 4096U
+#define ELF_KMALLOC_CACHE_TABLE_BYTES \
+    (DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TYPES * \
+     DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS * sizeof(uint64_t))
+#define ELF_KMALLOC_CACHE_TOKEN_BYTES \
+    (DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TYPES * \
+     DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS * \
+     DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TOKEN_SIZE)
+#define ELF_KMALLOC_CACHE_DATA_BYTES \
+    (ELF_KMALLOC_CACHE_TABLE_BYTES + ELF_KMALLOC_CACHE_TOKEN_BYTES)
 
 #define ELF_R_X86_64_64 1U
 #define ELF_R_X86_64_PC32 2U
@@ -71,6 +84,10 @@ enum {
     ELF_IMPORT_HOSTCALL,
     ELF_IMPORT_PERCPU,
     ELF_IMPORT_KERNEL_DATA,
+    ELF_IMPORT_SHARED_DATA,
+    ELF_IMPORT_GUEST_RET,
+    ELF_IMPORT_GUEST_INDIRECT,
+    ELF_IMPORT_UNRESOLVED_WEAK,
 };
 
 typedef struct {
@@ -177,6 +194,116 @@ static int byte_string_length(const uint8_t *bytes, uint64_t size,
     return -1;
 }
 
+static int bytes_equal(const uint8_t *a, const char *b, uint32_t length);
+
+/* The pinned Ubuntu e1000 object has exactly one kernel per-CPU access:
+ * softnet_data.xmit.more, encoded as a GS-relative MOV byte load.  For
+ * R_X86_64_PC32, RIP points past the four-byte displacement, so the ELF
+ * addend 0x76 selects byte +0x7a. Keep all other per-CPU PC32/data accesses
+ * unsupported. The caller's exact module hash/profile gate binds the site. */
+static int softnet_data_gs_byte_read_valid(
+    const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
+    uint16_t section_count, uint32_t symbol_table_index,
+    uint32_t symbol_index, const elf64_section_t *target,
+    uint64_t field_offset, uint32_t relocation_type, int64_t addend) {
+    elf64_section_t symbols, strings;
+    const uint8_t *symbol, *instruction;
+    uint32_t name_offset, name_length;
+    uint8_t symbol_type;
+    if (!file || !target || relocation_type != ELF_R_X86_64_PC32 ||
+        !(target->flags & ELF_SHF_EXECINSTR) || field_offset != 0x357dU ||
+        addend != 0x76 || field_offset < 3U ||
+        field_offset > target->size || 4U > target->size - field_offset ||
+        read_section(file, file_size, section_table_offset, section_count,
+                     (uint16_t)symbol_table_index, &symbols) != 0 ||
+        (symbols.type != ELF_SHT_SYMTAB && symbols.type != ELF_SHT_DYNSYM) ||
+        symbols.entry_size != ELF64_SYMBOL_SIZE ||
+        symbols.size % ELF64_SYMBOL_SIZE != 0U ||
+        symbol_index >= symbols.size / ELF64_SYMBOL_SIZE ||
+        symbols.link >= section_count ||
+        read_section(file, file_size, section_table_offset, section_count,
+                     (uint16_t)symbols.link, &strings) != 0 ||
+        strings.type != ELF_SHT_STRTAB)
+        return 0;
+    symbol = &file[symbols.offset +
+                   (uint64_t)symbol_index * ELF64_SYMBOL_SIZE];
+    name_offset = read_u32_le(symbol);
+    symbol_type = (uint8_t)(symbol[4] & 0x0fU);
+    if (symbol_type != ELF_STT_NOTYPE ||
+        byte_string_length(&file[strings.offset], strings.size,
+                           name_offset, &name_length) != 0 ||
+        name_length != sizeof("softnet_data") - 1U ||
+        !bytes_equal(&file[strings.offset + name_offset],
+                     "softnet_data", name_length))
+        return 0;
+    instruction = &file[target->offset + field_offset - 3U];
+    return instruction[0] == 0x65U && instruction[1] == 0x8aU &&
+           instruction[2] == 0x05U &&
+           read_u32_le(instruction + 3U) == 0U &&
+           (uint64_t)(addend + 4) == 0x7aU;
+}
+
+/* The pinned Ubuntu e1000 has exactly two pcpu_hot accesses in e1000_down:
+ * local_bh_disable's `GS addl $0x200` at .text+0x7202 addresses
+ * preempt_count@8, then a `GS movl` at .text+0x720d reads cpu_number@12.
+ * The PC32 field is not the final RIP: instruction length adds 8/4 bytes.
+ * Keep this narrowly instruction/site-bound; arbitrary GS-relative accesses
+ * remain rejected by the loader. */
+static int pcpu_hot_e1000_relocation_valid(
+    const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
+    uint16_t section_count, uint32_t symbol_table_index,
+    uint32_t symbol_index, const elf64_section_t *target,
+    uint64_t field_offset, uint32_t relocation_type, int64_t addend,
+    uint32_t *access_kind_out) {
+    elf64_section_t symbols, strings;
+    const uint8_t *symbol, *instruction;
+    uint32_t name_offset, name_length;
+    uint8_t symbol_type;
+    uint32_t kind;
+    if (!file || !target || !access_kind_out ||
+        relocation_type != ELF_R_X86_64_PC32 ||
+        !(target->flags & ELF_SHF_EXECINSTR) ||
+        field_offset < 3U || field_offset > target->size ||
+        4U > target->size - field_offset ||
+        read_section(file, file_size, section_table_offset, section_count,
+                     (uint16_t)symbol_table_index, &symbols) != 0 ||
+        (symbols.type != ELF_SHT_SYMTAB && symbols.type != ELF_SHT_DYNSYM) ||
+        symbols.entry_size != ELF64_SYMBOL_SIZE ||
+        symbols.size % ELF64_SYMBOL_SIZE != 0U ||
+        symbol_index >= symbols.size / ELF64_SYMBOL_SIZE ||
+        symbols.link >= section_count ||
+        read_section(file, file_size, section_table_offset, section_count,
+                     (uint16_t)symbols.link, &strings) != 0 ||
+        strings.type != ELF_SHT_STRTAB)
+        return 0;
+    symbol = &file[symbols.offset +
+                   (uint64_t)symbol_index * ELF64_SYMBOL_SIZE];
+    name_offset = read_u32_le(symbol);
+    symbol_type = (uint8_t)(symbol[4] & 0x0fU);
+    if (symbol_type != ELF_STT_NOTYPE ||
+        byte_string_length(&file[strings.offset], strings.size,
+                           name_offset, &name_length) != 0 ||
+        name_length != sizeof("pcpu_hot") - 1U ||
+        !bytes_equal(&file[strings.offset + name_offset],
+                     "pcpu_hot", name_length))
+        return 0;
+    instruction = &file[target->offset + field_offset - 3U];
+    if (field_offset == 0x7202U && addend == 0 &&
+        instruction[0] == 0x65U && instruction[1] == 0x81U &&
+        instruction[2] == 0x05U &&
+        read_u32_le(instruction + 7U) == 0x200U) {
+        kind = 1U;
+    } else if (field_offset == 0x720dU && addend == 8 &&
+               instruction[0] == 0x65U && instruction[1] == 0x8bU &&
+               instruction[2] == 0x05U) {
+        kind = 2U;
+    } else {
+        return 0;
+    }
+    *access_kind_out = kind;
+    return 1;
+}
+
 static int section_name(const uint8_t *file, uint64_t file_size,
                         uint64_t table_offset, uint16_t section_count,
                         uint16_t string_index, uint16_t index,
@@ -196,10 +323,145 @@ static int section_name(const uint8_t *file, uint64_t file_size,
     return 0;
 }
 
+static int bytes_equal(const uint8_t *a, const char *b, uint32_t length);
+
+static int bounded_alloc_note_metadata(
+    const uint8_t *file, uint64_t file_size, uint64_t table_offset,
+    uint16_t section_count, uint16_t names_index, uint16_t index) {
+    static const char note_prefix[] = ".note.";
+    elf64_section_t section;
+    const uint8_t *name;
+    uint32_t name_length;
+    const uint8_t *payload;
+    uint64_t cursor = 0;
+    uint32_t records = 0;
+    if (read_section(file, file_size, table_offset, section_count,
+                     index, &section) != 0 ||
+        section.type != ELF_SHT_NOTE || section.flags != ELF_SHF_ALLOC ||
+        section.alignment != 4U || section.size < 16U ||
+        section.size > ELF_ALLOC_NOTE_MAX_SIZE ||
+        section_name(file, file_size, table_offset, section_count,
+                     names_index, index, &name, &name_length) != 0 ||
+        name_length <= sizeof(note_prefix) - 1U ||
+        !bytes_equal(name, note_prefix, sizeof(note_prefix) - 1U))
+        return -1;
+    payload = &file[section.offset];
+    while (cursor < section.size) {
+        uint32_t namesz;
+        uint32_t descsz;
+        uint64_t name_end;
+        uint64_t desc_start;
+        uint64_t desc_end;
+        uint64_t note_end;
+        if (section.size - cursor < 12U || records >= 64U) return -1;
+        namesz = read_u32_le(payload + cursor);
+        descsz = read_u32_le(payload + cursor + 4U);
+        name_end = cursor + 12U + namesz;
+        desc_start = (name_end + 3U) & ~3ULL;
+        desc_end = desc_start + descsz;
+        note_end = (desc_end + 3U) & ~3ULL;
+        if (namesz < 2U || namesz > 64U || descsz > 1024U ||
+            name_end > section.size || desc_start > section.size ||
+            desc_end > section.size || note_end > section.size ||
+            payload[name_end - 1U] != 0)
+            return -1;
+        for (uint64_t i = cursor + 12U; i + 1U < name_end; ++i)
+            if (payload[i] < 0x21U || payload[i] > 0x7EU) return -1;
+        for (uint64_t i = name_end; i < desc_start; ++i)
+            if (payload[i] != 0) return -1;
+        for (uint64_t i = desc_end; i < note_end; ++i)
+            if (payload[i] != 0) return -1;
+        cursor = note_end;
+        ++records;
+    }
+    return records != 0U && cursor == section.size ? 0 : -1;
+}
+
+/* Allocated note metadata may be dropped only when neither a relocation
+ * target nor an ELF symbol refers to it. It is never copied into guest memory. */
+static int validate_unreferenced_alloc_notes(
+    const uint8_t *file, uint64_t file_size, uint64_t table_offset,
+    uint16_t section_count, uint16_t names_index) {
+    for (uint16_t i = 0; i < section_count; ++i) {
+        elf64_section_t section;
+        if (read_section(file, file_size, table_offset, section_count,
+                         i, &section) != 0)
+            return -1;
+        if ((section.flags & ELF_SHF_ALLOC) &&
+            section.type == ELF_SHT_NOTE &&
+            bounded_alloc_note_metadata(
+                file, file_size, table_offset, section_count,
+                names_index, i) != 0)
+            return -1;
+        if (section.type == ELF_SHT_REL || section.type == ELF_SHT_RELA) {
+            elf64_section_t target;
+            if (section.info >= section_count ||
+                read_section(file, file_size, table_offset, section_count,
+                             (uint16_t)section.info, &target) != 0)
+                return -1;
+            if ((target.flags & ELF_SHF_ALLOC) &&
+                target.type == ELF_SHT_NOTE)
+                return -1;
+            if (section.type == ELF_SHT_RELA &&
+                (target.flags & ELF_SHF_ALLOC)) {
+                elf64_section_t symbols;
+                uint64_t symbol_count;
+                if (section.entry_size != ELF64_RELA_SIZE ||
+                    section.size % ELF64_RELA_SIZE != 0 ||
+                    section.link >= section_count ||
+                    read_section(file, file_size, table_offset,
+                                 section_count, (uint16_t)section.link,
+                                 &symbols) != 0 ||
+                    (symbols.type != ELF_SHT_SYMTAB &&
+                     symbols.type != ELF_SHT_DYNSYM) ||
+                    symbols.entry_size != ELF64_SYMBOL_SIZE ||
+                    symbols.size % ELF64_SYMBOL_SIZE != 0)
+                    return -1;
+                symbol_count = symbols.size / ELF64_SYMBOL_SIZE;
+                /* A symbol-table definition alone is not a reference. Only
+                 * symbols selected by an active relocation are considered;
+                 * this permits unreferenced STT_SECTION symbols in notes. */
+                for (uint64_t offset = 0; offset < section.size;
+                     offset += ELF64_RELA_SIZE) {
+                    uint32_t symbol_index = (uint32_t)(
+                        read_u64_le(&file[section.offset + offset + 8U]) >> 32);
+                    uint16_t symbol_section;
+                    elf64_section_t referenced;
+                    if (symbol_index >= symbol_count) return -1;
+                    symbol_section = read_u16_le(
+                        &file[symbols.offset +
+                              (uint64_t)symbol_index * ELF64_SYMBOL_SIZE + 6U]);
+                    if (symbol_section == ELF_SHN_UNDEF ||
+                        symbol_section >= section_count ||
+                        read_section(file, file_size, table_offset,
+                                     section_count, symbol_section,
+                                     &referenced) != 0)
+                        continue;
+                    if ((referenced.flags & ELF_SHF_ALLOC) &&
+                        referenced.type == ELF_SHT_NOTE)
+                        return -1;
+                }
+            }
+        }
+    }
+    return 0;
+}
+
 static int bytes_equal(const uint8_t *a, const char *b, uint32_t length) {
     for (uint32_t i = 0; i < length; ++i)
         if (a[i] != (uint8_t)b[i]) return 0;
     return 1;
+}
+
+static int is_ftrace_consumer_symbol(const uint8_t *name, uint32_t length) {
+    return (length >= sizeof("ftrace_") - 1U &&
+            bytes_equal(name, "ftrace_", sizeof("ftrace_") - 1U)) ||
+           (length >= sizeof("register_ftrace") - 1U &&
+            bytes_equal(name, "register_ftrace",
+                        sizeof("register_ftrace") - 1U)) ||
+           (length >= sizeof("unregister_ftrace") - 1U &&
+            bytes_equal(name, "unregister_ftrace",
+                        sizeof("unregister_ftrace") - 1U));
 }
 
 static int expected_vermagic_length(const char *vermagic,
@@ -464,6 +726,61 @@ static int validate_versioned_symbol_crc(
                                module_crc);
 }
 
+static int collect_asm_module_symbol_versions(
+    const uint8_t *file, const elf64_section_t *section,
+    module_symbol_version_t *versions, uint32_t *version_count) {
+    uint64_t cursor = 0;
+    uint32_t initial_count;
+    if (!file || !section || !versions || !version_count ||
+        section->type != ELF_SHT_PROGBITS || section->size == 0 ||
+        section->alignment > 32U)
+        return -1;
+    initial_count = *version_count;
+    while (cursor < section->size) {
+        uint32_t record_size;
+        uint32_t crc;
+        uint32_t name_length;
+        uint64_t name_start;
+        uint64_t name_end;
+        uint64_t record_end;
+        if (section->size - cursor < section->alignment &&
+            section->size - cursor != 0U) {
+            int zero_padding = 1;
+            for (uint64_t i = cursor; i < section->size; ++i)
+                if (file[section->offset + i] != 0) zero_padding = 0;
+            if (zero_padding) {
+                cursor = section->size;
+                break;
+            }
+        }
+        if (section->size - cursor < 12U ||
+            *version_count >= DRIVER_COMPAT_ELF64_VERSION_MAX)
+            return -1;
+        record_size = read_u32_le(&file[section->offset + cursor]);
+        crc = read_u32_le(&file[section->offset + cursor + 4U]);
+        record_end = cursor + record_size;
+        name_start = cursor + 8U;
+        if (record_size < 12U || (record_size & 3U) != 0U ||
+            record_end > section->size ||
+            byte_string_length(&file[section->offset], record_end,
+                               (uint32_t)name_start, &name_length) != 0 ||
+            name_length == 0U ||
+            name_length >= DRIVER_COMPAT_ELF64_SYMBOL_NAME_MAX)
+            return -1;
+        name_end = name_start + name_length + 1U;
+        if (((name_end + 3U) & ~3ULL) != record_end) return -1;
+        for (uint64_t i = name_end; i < record_end; ++i)
+            if (file[section->offset + i] != 0) return -1;
+        if (append_module_symbol_version(
+                versions, version_count,
+                (const char *)&file[section->offset + name_start],
+                name_length, crc) != 0)
+            return -1;
+        cursor = record_end;
+    }
+    return cursor == section->size && *version_count > initial_count ? 0 : -1;
+}
+
 static int collect_module_symbol_versions(
     const uint8_t *file, uint64_t file_size,
     uint64_t section_table_offset, uint16_t section_count,
@@ -528,32 +845,48 @@ static int collect_module_symbol_versions(
         return -1;
 
     if (has_basic) {
-        uint64_t count;
-        if (basic.type != ELF_SHT_PROGBITS ||
-            basic.size % ELF64_BASIC_VERSION_ENTRY_SIZE != 0)
-            return -1;
-        count = basic.size / ELF64_BASIC_VERSION_ENTRY_SIZE;
-        if (count == 0 || count > DRIVER_COMPAT_ELF64_VERSION_MAX)
-            return -1;
-        for (uint32_t i = 0; i < (uint32_t)count; ++i) {
-            uint64_t offset = basic.offset +
-                (uint64_t)i * ELF64_BASIC_VERSION_ENTRY_SIZE;
-            uint64_t wide_crc = read_u64_le(&file[offset]);
-            const uint8_t *name = &file[offset + 8U];
-            uint32_t name_length;
-            if (wide_crc > UINT32_MAX ||
-                byte_string_length(name, ELF64_BASIC_VERSION_NAME_SIZE,
-                                   0, &name_length) != 0 ||
-                name_length == 0)
-                return -1;
-            for (uint32_t padding = name_length + 1U;
-                 padding < ELF64_BASIC_VERSION_NAME_SIZE; ++padding)
-                if (name[padding] != 0) return -1;
-            if (append_module_symbol_version(
-                    versions, &version_count, (const char *)name,
-                    name_length, (uint32_t)wide_crc) != 0)
-                return -1;
+        int basic_valid = basic.type == ELF_SHT_PROGBITS &&
+            basic.size % ELF64_BASIC_VERSION_ENTRY_SIZE == 0;
+        uint32_t basic_count = basic_valid
+            ? (uint32_t)(basic.size / ELF64_BASIC_VERSION_ENTRY_SIZE) : 0U;
+        if (basic_count == 0U ||
+            basic_count > DRIVER_COMPAT_ELF64_VERSION_MAX)
+            basic_valid = 0;
+        if (basic_valid) {
+            module_symbol_version_t basic_versions[
+                DRIVER_COMPAT_ELF64_VERSION_MAX];
+            uint32_t parsed_count = 0U;
+            for (uint32_t i = 0; i < basic_count; ++i) {
+                uint64_t offset = basic.offset +
+                    (uint64_t)i * ELF64_BASIC_VERSION_ENTRY_SIZE;
+                uint64_t wide_crc = read_u64_le(&file[offset]);
+                const uint8_t *name = &file[offset + 8U];
+                uint32_t name_length;
+                if (wide_crc > UINT32_MAX ||
+                    byte_string_length(name, ELF64_BASIC_VERSION_NAME_SIZE,
+                                       0, &name_length) != 0 ||
+                    name_length == 0U) {
+                    basic_valid = 0;
+                    break;
+                }
+                for (uint32_t padding = name_length + 1U;
+                     padding < ELF64_BASIC_VERSION_NAME_SIZE; ++padding)
+                    if (name[padding] != 0) basic_valid = 0;
+                if (!basic_valid || append_module_symbol_version(
+                        basic_versions, &parsed_count, (const char *)name,
+                        name_length, (uint32_t)wide_crc) != 0) {
+                    basic_valid = 0;
+                    break;
+                }
+            }
+            if (basic_valid) {
+                for (uint32_t i = 0; i < parsed_count; ++i)
+                    versions[version_count++] = basic_versions[i];
+            }
         }
+        if (!basic_valid && collect_asm_module_symbol_versions(
+                file, &basic, versions, &version_count) != 0)
+            return -1;
     } else {
         uint64_t crc_count;
         uint64_t name_cursor = 0;
@@ -689,6 +1022,8 @@ static int resolve_undefined_symbol(
     uint8_t binding;
     uint8_t type;
     uint32_t shim_id = DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID;
+    int resolver_result = -1;
+    int resolver_denied = 0;
     if (!shim_id_out || !percpu_offset_out || !kernel_data_slot_out ||
         !kernel_data_value_out || !resolution_kind_out ||
         !module_metadata ||
@@ -721,6 +1056,11 @@ static int resolve_undefined_symbol(
     *resolution_kind_out = ELF_IMPORT_UNRESOLVED;
     if (symbol_index == 0 || section_index != ELF_SHN_UNDEF) return 0;
 
+    /* Undefined ELF symbols are resolved from the kernel/shim export surface.
+     * Hidden, protected, and internal visibility cannot bind to an external
+     * provider; resolving one by name would silently change ELF semantics. */
+    if ((symbol[5] & 0x03U) != 0U) return -1;
+
     type = (uint8_t)(symbol[4] & 0x0FU);
     binding = (uint8_t)(symbol[4] >> 4);
     if (binding != ELF_STB_GLOBAL && binding != ELF_STB_WEAK) return -1;
@@ -732,30 +1072,129 @@ static int resolve_undefined_symbol(
                            name_offset, &name_length) != 0)
         return -1;
     if (!name_length) return -1;
-    if (type != ELF_STT_OBJECT && resolver &&
-        resolver(resolver_context,
-                 (const char *)&file[strings.offset + name_offset],
-                 name_length, module_metadata, &shim_id) == 0) {
-        if (shim_id == DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID) return -1;
-        *resolution_kind_out = ELF_IMPORT_HOSTCALL;
-    } else if (type != ELF_STT_FUNC && resolve_percpu &&
-               resolve_percpu(
-                   resolver_context,
-                   (const char *)&file[strings.offset + name_offset],
-                   name_length, module_metadata,
-                   percpu_offset_out) == 0) {
-        *resolution_kind_out = ELF_IMPORT_PERCPU;
-    } else if ((type == ELF_STT_OBJECT || type == ELF_STT_NOTYPE) &&
-               resolve_kernel_data &&
-               resolve_kernel_data(
-                   resolver_context,
-                   (const char *)&file[strings.offset + name_offset],
-                   name_length, module_metadata, kernel_data_slot_out,
-                   kernel_data_value_out) == 0 &&
-               *kernel_data_slot_out <
-                   DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT) {
-        *resolution_kind_out = ELF_IMPORT_KERNEL_DATA;
-    } else {
+    if ((type == ELF_STT_FUNC || type == ELF_STT_NOTYPE) &&
+        ((name_length == sizeof("__x86_indirect_thunk_rax") - 1U &&
+          bytes_equal(&file[strings.offset + name_offset],
+                      "__x86_indirect_thunk_rax", name_length)) ||
+         (name_length == sizeof("__x86_indirect_thunk_rcx") - 1U &&
+          bytes_equal(&file[strings.offset + name_offset],
+                      "__x86_indirect_thunk_rcx", name_length)) ||
+         (name_length == sizeof("__x86_indirect_thunk_r8") - 1U &&
+          bytes_equal(&file[strings.offset + name_offset],
+                      "__x86_indirect_thunk_r8", name_length)))) {
+        uint32_t thunk_register =
+            name_length == sizeof("__x86_indirect_thunk_rax") - 1U
+                ? 0U
+                : (name_length == sizeof("__x86_indirect_thunk_rcx") - 1U
+                       ? 1U : 2U);
+        if (requires_module_versions && validate_versioned_symbol_crc(
+                validate_symbol_crc, resolver_context, module_versions,
+                module_version_count,
+                (const char *)&file[strings.offset + name_offset],
+                name_length) != 0)
+            return -1;
+        *shim_id_out = thunk_register;
+        *resolution_kind_out = ELF_IMPORT_GUEST_INDIRECT;
+        return 0;
+    }
+    /* This OS has no ftrace callback service. Never let a future Module.symvers
+     * allowlist turn tracer registration into an ordinary guest hostcall. */
+    if (is_ftrace_consumer_symbol(&file[strings.offset + name_offset],
+                                  name_length))
+        return -1;
+    if ((type == ELF_STT_FUNC || type == ELF_STT_NOTYPE) &&
+        ((name_length == sizeof("__x86_return_thunk") - 1U &&
+          bytes_equal(&file[strings.offset + name_offset],
+                      "__x86_return_thunk", name_length)) ||
+         (name_length == sizeof("__fentry__") - 1U &&
+          bytes_equal(&file[strings.offset + name_offset],
+                      "__fentry__", name_length)))) {
+        int is_fentry = name_length == sizeof("__fentry__") - 1U;
+        /* Linux's x86 return thunk is a compiler ABI intrinsic. For a
+         * explicit no-consumer runner profile, __fentry__ also maps to this
+         * guest RET: no tracing callback exists in this OS, and synthetic
+         * guest CPUID does not expose X86_FEATURE_CALL_DEPTH. The profile is
+         * opt-in at build time, and both imports still require the exact
+         * Module.symvers CRC. */
+#if !defined(OS_LINUX_DRIVER_FENTRY_NO_CONSUMER) || \
+    OS_LINUX_DRIVER_FENTRY_NO_CONSUMER != ELF_FTRACE_DISABLED
+        if (is_fentry) return -1;
+#endif
+        if (is_fentry && !requires_module_versions) return -1;
+        if (requires_module_versions && validate_versioned_symbol_crc(
+                validate_symbol_crc, resolver_context, module_versions,
+                module_version_count,
+                (const char *)&file[strings.offset + name_offset],
+                name_length) != 0)
+            return -1;
+        *resolution_kind_out = ELF_IMPORT_GUEST_RET;
+        return 0;
+    }
+    if (type != ELF_STT_OBJECT && resolver) {
+        resolver_result = resolver(
+            resolver_context,
+            (const char *)&file[strings.offset + name_offset],
+            name_length, module_metadata, &shim_id);
+        if (resolver_result == 0) {
+            if (shim_id == DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID) return -1;
+            *resolution_kind_out = ELF_IMPORT_HOSTCALL;
+        } else if (resolver_result == DRIVER_COMPAT_ELF64_RESOLVE_ABSENT) {
+            if (binding != ELF_STB_WEAK) return -1;
+            *resolution_kind_out = ELF_IMPORT_UNRESOLVED_WEAK;
+            return 0;
+        } else if (resolver_result > 0) {
+            return -1;
+        } else {
+            resolver_denied = 1;
+        }
+    }
+    if (*resolution_kind_out == ELF_IMPORT_UNRESOLVED &&
+        type != ELF_STT_FUNC && resolve_percpu) {
+        int percpu_result = resolve_percpu(
+            resolver_context,
+            (const char *)&file[strings.offset + name_offset],
+            name_length, module_metadata, percpu_offset_out);
+        if (percpu_result == 0) {
+            *resolution_kind_out = ELF_IMPORT_PERCPU;
+        } else if (percpu_result == DRIVER_COMPAT_ELF64_RESOLVE_ABSENT) {
+            if (binding != ELF_STB_WEAK || resolver_denied) return -1;
+            *resolution_kind_out = ELF_IMPORT_UNRESOLVED_WEAK;
+            return 0;
+        } else if (percpu_result > 0) {
+            return -1;
+        } else {
+            resolver_denied = 1;
+        }
+    }
+    if (*resolution_kind_out == ELF_IMPORT_UNRESOLVED &&
+        (type == ELF_STT_OBJECT || type == ELF_STT_NOTYPE) &&
+        resolve_kernel_data) {
+        int data_result = resolve_kernel_data(
+            resolver_context,
+            (const char *)&file[strings.offset + name_offset],
+            name_length, module_metadata, kernel_data_slot_out,
+            kernel_data_value_out);
+        if (data_result == DRIVER_COMPAT_ELF64_RESOLVE_ABSENT) {
+            if (binding != ELF_STB_WEAK || resolver_denied) return -1;
+            *resolution_kind_out = ELF_IMPORT_UNRESOLVED_WEAK;
+            return 0;
+        }
+        if (data_result != 0) {
+            if (data_result > 0) return -1;
+            resolver_denied = 1;
+        } else {
+            if (*kernel_data_slot_out ==
+                DRIVER_COMPAT_ELF64_KERNEL_DATA_SHARED_ADDRESS &&
+                type == ELF_STT_OBJECT && *kernel_data_value_out != 0U)
+                *resolution_kind_out = ELF_IMPORT_SHARED_DATA;
+            else if (*kernel_data_slot_out <
+                     DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT)
+                *resolution_kind_out = ELF_IMPORT_KERNEL_DATA;
+            else
+                return -1;
+        }
+    }
+    if (*resolution_kind_out == ELF_IMPORT_UNRESOLVED) {
         return -1;
     }
     if (requires_module_versions && validate_versioned_symbol_crc(
@@ -779,6 +1218,98 @@ static int append_hostcall_id(uint32_t *ids, uint32_t *count,
     return 0;
 }
 
+static int kernel_param_ops_symbol(
+    const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
+    uint16_t section_count, uint16_t symbol_table_index,
+    uint32_t symbol_index) {
+    elf64_section_t symbols, strings;
+    uint64_t count, offset;
+    uint32_t name_index, name_length;
+    const uint8_t *name;
+    static const char int_name[] = "param_ops_int";
+    static const char uint_name[] = "param_ops_uint";
+    static const char array_name[] = "param_array_ops";
+    if (read_section(file, file_size, section_table_offset, section_count,
+                     symbol_table_index, &symbols) != 0 ||
+        (symbols.type != ELF_SHT_SYMTAB && symbols.type != ELF_SHT_DYNSYM) ||
+        symbols.entry_size != ELF64_SYMBOL_SIZE ||
+        symbols.size % ELF64_SYMBOL_SIZE != 0 ||
+        symbols.link >= section_count ||
+        read_section(file, file_size, section_table_offset, section_count,
+                     (uint16_t)symbols.link, &strings) != 0 ||
+        strings.type != ELF_SHT_STRTAB)
+        return -1;
+    count = symbols.size / ELF64_SYMBOL_SIZE;
+    if (symbol_index >= count ||
+        symbol_index > (UINT64_MAX - symbols.offset) / ELF64_SYMBOL_SIZE)
+        return -1;
+    offset = symbols.offset + (uint64_t)symbol_index * ELF64_SYMBOL_SIZE;
+    if (!file_range_ok(file_size, offset, ELF64_SYMBOL_SIZE)) return -1;
+    name_index = read_u32_le(&file[offset]);
+    if (byte_string_length(&file[strings.offset], strings.size,
+                           name_index, &name_length) != 0)
+        return -1;
+    name = &file[strings.offset + name_index];
+    return (name_length == sizeof(int_name) - 1U &&
+            bytes_equal(name, int_name, name_length)) ||
+           (name_length == sizeof(uint_name) - 1U &&
+            bytes_equal(name, uint_name, name_length)) ||
+           (name_length == sizeof(array_name) - 1U &&
+            bytes_equal(name, array_name, name_length));
+}
+
+static int kernel_static_key_symbol(
+    const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
+    uint16_t section_count, uint16_t symbol_table_index,
+    uint32_t symbol_index) {
+    elf64_section_t symbols, strings;
+    uint64_t count, offset;
+    uint32_t name_index, name_length;
+    const uint8_t *name;
+    static const char hugetlb_name[] = "hugetlb_optimize_vmemmap_key";
+    static const char devmap_name[] = "devmap_managed_key";
+    if (read_section(file, file_size, section_table_offset, section_count,
+                     symbol_table_index, &symbols) != 0 ||
+        (symbols.type != ELF_SHT_SYMTAB && symbols.type != ELF_SHT_DYNSYM) ||
+        symbols.entry_size != ELF64_SYMBOL_SIZE ||
+        symbols.size % ELF64_SYMBOL_SIZE != 0 ||
+        symbols.link >= section_count ||
+        read_section(file, file_size, section_table_offset, section_count,
+                     (uint16_t)symbols.link, &strings) != 0 ||
+        strings.type != ELF_SHT_STRTAB)
+        return -1;
+    count = symbols.size / ELF64_SYMBOL_SIZE;
+    if (symbol_index >= count ||
+        symbol_index > (UINT64_MAX - symbols.offset) / ELF64_SYMBOL_SIZE)
+        return -1;
+    offset = symbols.offset + (uint64_t)symbol_index * ELF64_SYMBOL_SIZE;
+    if (!file_range_ok(file_size, offset, ELF64_SYMBOL_SIZE)) return -1;
+    name_index = read_u32_le(&file[offset]);
+    if (byte_string_length(&file[strings.offset], strings.size,
+                           name_index, &name_length) != 0)
+        return -1;
+    name = &file[strings.offset + name_index];
+    return (name_length == sizeof(hugetlb_name) - 1U &&
+            bytes_equal(name, hugetlb_name, name_length)) ||
+           (name_length == sizeof(devmap_name) - 1U &&
+            bytes_equal(name, devmap_name, name_length));
+}
+
+static int target_is_jump_table(
+    const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
+    uint16_t section_count, uint16_t section_index) {
+    const uint8_t *name;
+    uint32_t name_length;
+    static const char expected_name[] = "__jump_table";
+    if (file_size < 64U ||
+        section_name(file, file_size, section_table_offset, section_count,
+                     read_u16_le(file + 62U), section_index,
+                     &name, &name_length) != 0)
+        return -1;
+    return name_length == sizeof(expected_name) - 1U &&
+           bytes_equal(name, expected_name, name_length);
+}
+
 static int collect_hostcall_ids(
     const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
     uint16_t section_count, driver_compat_elf64_import_resolver_t resolver,
@@ -791,12 +1322,17 @@ static int collect_hostcall_ids(
     uint32_t *hostcall_ids,
     uint32_t *hostcall_count_out, uint64_t *relocation_count_out,
     uint32_t *got_relocation_count_out, uint32_t *kernel_data_mask_out,
+    uint32_t *return_thunk_required_out,
     uint64_t kernel_data_values_out[
         DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT]) {
     uint32_t hostcall_count = 0;
     uint32_t got_relocation_count = 0;
     uint64_t relocation_count = 0;
     uint32_t kernel_data_mask = 0U;
+    uint32_t return_thunk_required = 0U;
+    uint32_t softnet_data_relocation_count = 0U;
+    uint32_t pcpu_hot_preempt_count = 0U;
+    uint32_t pcpu_hot_cpu_number_count = 0U;
     uint64_t kernel_data_values[DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] =
         {0};
     for (uint16_t i = 0; i < section_count; ++i) {
@@ -834,12 +1370,15 @@ static int collect_hostcall_ids(
             uint32_t symbol_index = (uint32_t)(relocation_info >> 32);
             uint32_t type = (uint32_t)relocation_info;
             uint64_t field_offset = read_u64_le(rela);
+            int64_t addend = signed_u64(read_u64_le(rela + 16));
             uint32_t width;
             uint32_t shim_id;
             uint32_t percpu_offset;
             uint32_t kernel_data_slot;
             uint64_t kernel_data_value;
             uint32_t resolution_kind;
+            int is_param_ops;
+            int is_static_key;
             if (type == 0) continue;
             if (type == ELF_R_X86_64_64 ||
                 type == ELF_R_X86_64_PC64)
@@ -871,14 +1410,77 @@ static int collect_hostcall_ids(
                     &shim_id, &percpu_offset, &kernel_data_slot,
                     &kernel_data_value, &resolution_kind) != 0)
                 return -1;
-            if (resolution_kind == ELF_IMPORT_PERCPU &&
-                (type != ELF_R_X86_64_32S ||
-                 !(target.flags & ELF_SHF_EXECINSTR)))
+            is_param_ops = kernel_param_ops_symbol(
+                file, file_size, section_table_offset, section_count,
+                (uint16_t)relocations.link, symbol_index);
+            if (is_param_ops < 0) return -1;
+            if (is_param_ops &&
+                (resolution_kind != ELF_IMPORT_KERNEL_DATA ||
+                 type != ELF_R_X86_64_64 || addend != 0 ||
+                 !(target.flags & ELF_SHF_ALLOC) ||
+                 (target.flags & (ELF_SHF_WRITE | ELF_SHF_EXECINSTR))))
                 return -1;
+            is_static_key = kernel_static_key_symbol(
+                file, file_size, section_table_offset, section_count,
+                (uint16_t)relocations.link, symbol_index);
+            if (is_static_key < 0) return -1;
+            if (is_static_key &&
+                (resolution_kind != ELF_IMPORT_KERNEL_DATA ||
+                 type != ELF_R_X86_64_PC64 || addend != 2 ||
+                 target.flags != (ELF_SHF_ALLOC | ELF_SHF_WRITE) ||
+                 target_is_jump_table(file, file_size,
+                                      section_table_offset, section_count,
+                                      (uint16_t)relocations.info) != 1)) {
+                return -1;
+            }
+            /* An absolute weak symbol has S=0. These PC-relative forms need
+             * the final nonzero guest base in P, but this offline image
+             * layout has only image-relative addresses. GOT-relative forms
+             * remain valid because both the GOT slot and P share that base,
+             * and the slot itself contains the null value. */
+            if (resolution_kind == ELF_IMPORT_UNRESOLVED_WEAK &&
+                (type == ELF_R_X86_64_PC32 ||
+                 type == ELF_R_X86_64_PLT32 ||
+                 type == ELF_R_X86_64_PC64))
+                return -1;
+            if (resolution_kind == ELF_IMPORT_PERCPU) {
+                if (type == ELF_R_X86_64_32S &&
+                    (target.flags & ELF_SHF_EXECINSTR)) {
+                    /* Existing module-local absolute per-CPU references. */
+                } else if (softnet_data_relocation_count == 0U &&
+                           softnet_data_gs_byte_read_valid(
+                               file, file_size, section_table_offset,
+                               section_count, relocations.link, symbol_index,
+                               &target, field_offset, type, addend)) {
+                    ++softnet_data_relocation_count;
+                } else {
+                    uint32_t access_kind = 0U;
+                    if (!pcpu_hot_e1000_relocation_valid(
+                            file, file_size, section_table_offset,
+                            section_count, relocations.link, symbol_index,
+                            &target, field_offset, type, addend,
+                            &access_kind))
+                        return -1;
+                    if (access_kind == 1U) {
+                        if (pcpu_hot_preempt_count++) return -1;
+                    } else if (access_kind == 2U) {
+                        if (pcpu_hot_cpu_number_count++) return -1;
+                    } else {
+                        return -1;
+                    }
+                }
+            }
             if (resolution_kind == ELF_IMPORT_HOSTCALL &&
                 append_hostcall_id(hostcall_ids, &hostcall_count,
                                    shim_id) != 0)
                 return -1;
+            if (resolution_kind == ELF_IMPORT_GUEST_INDIRECT &&
+                (!(target.flags & ELF_SHF_EXECINSTR) ||
+                 (type != ELF_R_X86_64_PC32 &&
+                  type != ELF_R_X86_64_PLT32)))
+                return -1;
+            if (resolution_kind == ELF_IMPORT_GUEST_RET)
+                return_thunk_required = 1U;
             if (resolution_kind == ELF_IMPORT_KERNEL_DATA) {
                 uint32_t bit = 1U << kernel_data_slot;
                 if ((kernel_data_mask & bit) &&
@@ -890,10 +1492,15 @@ static int collect_hostcall_ids(
             }
         }
     }
+    if (softnet_data_relocation_count > 1U) return -1;
+    if ((pcpu_hot_preempt_count || pcpu_hot_cpu_number_count) &&
+        (pcpu_hot_preempt_count != 1U || pcpu_hot_cpu_number_count != 1U))
+        return -1;
     *hostcall_count_out = hostcall_count;
     *relocation_count_out = relocation_count;
     *got_relocation_count_out = got_relocation_count;
     *kernel_data_mask_out = kernel_data_mask;
+    *return_thunk_required_out = return_thunk_required;
     for (uint32_t i = 0;
          i < DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT; ++i)
         kernel_data_values_out[i] = kernel_data_values[i];
@@ -906,7 +1513,8 @@ static int symbol_guest_address(
     const uint8_t *section_regions, uint32_t code_size, uint32_t data_size,
     uint32_t percpu_base_offset,
     uint32_t hostcall_thunk_start, const uint32_t *hostcall_ids,
-    uint32_t hostcall_count,
+    uint32_t hostcall_count, uint32_t return_thunk_offset,
+    uint32_t return_thunk_required,
     uint16_t symbol_table_index, uint32_t symbol_index,
     driver_compat_elf64_import_resolver_t resolver,
     driver_compat_elf64_percpu_resolver_t resolve_percpu,
@@ -919,7 +1527,7 @@ static int symbol_guest_address(
     const module_symbol_version_t *module_versions,
     uint32_t module_version_count, int requires_module_versions,
     const driver_compat_elf64_module_metadata_t *module_metadata,
-    uint64_t *address_out) {
+    uint8_t *shared_data_address_out, uint64_t *address_out) {
     elf64_section_t symbol_table;
     elf64_section_t strings;
     uint64_t symbol_count;
@@ -940,6 +1548,7 @@ static int symbol_guest_address(
                      (uint16_t)symbol_table.link, &strings) != 0 ||
         strings.type != ELF_SHT_STRTAB)
         return -1;
+    if (shared_data_address_out) *shared_data_address_out = 0U;
     symbol_count = symbol_table.size / ELF64_SYMBOL_SIZE;
     if (symbol_index >= symbol_count ||
         symbol_index > (UINT64_MAX - symbol_table.offset) /
@@ -953,6 +1562,12 @@ static int symbol_guest_address(
     symbol_type = (uint8_t)(symbol[4] & 0x0FU);
     section_index = read_u16_le(symbol + 6);
     value = read_u64_le(symbol + 8);
+    /* Relocation semantics are implemented only for ordinary symbols and
+     * section-base symbols. In particular, do not reinterpret TLS or IFUNC
+     * symbols as a plain address in the backing section. */
+    if (symbol_type != ELF_STT_NOTYPE && symbol_type != ELF_STT_OBJECT &&
+        symbol_type != ELF_STT_FUNC && symbol_type != ELF_STT_SECTION)
+        return -1;
     if (symbol_index == 0) {
         *address_out = 0;
         return 0;
@@ -978,6 +1593,10 @@ static int symbol_guest_address(
             *address_out = percpu_offset;
             return 0;
         }
+        if (resolution_kind == ELF_IMPORT_UNRESOLVED_WEAK) {
+            *address_out = 0U;
+            return 0;
+        }
         if (resolution_kind == ELF_IMPORT_KERNEL_DATA) {
             uint32_t slot_offset;
             if (kernel_data_slot >=
@@ -985,9 +1604,36 @@ static int symbol_guest_address(
                 !kernel_data_slot_offsets ||
                 (slot_offset = kernel_data_slot_offsets[
                      kernel_data_slot]) == UINT32_MAX ||
-                (uint64_t)slot_offset + sizeof(uint64_t) > data_size)
+                (uint64_t)slot_offset + sizeof(uint64_t) > data_size) {
                 return -1;
+            }
             *address_out = (uint64_t)code_size + slot_offset;
+            return 0;
+        }
+        if (resolution_kind == ELF_IMPORT_SHARED_DATA) {
+            if (kernel_data_value == 0U ||
+                kernel_data_value > UINT32_MAX)
+                return -1;
+            if (shared_data_address_out) *shared_data_address_out = 1U;
+            *address_out = kernel_data_value;
+            return 0;
+        }
+        if (resolution_kind == ELF_IMPORT_GUEST_RET) {
+            if (!return_thunk_required || return_thunk_offset >= code_size)
+                return -1;
+            *address_out = return_thunk_offset;
+            return 0;
+        }
+        if (resolution_kind == ELF_IMPORT_GUEST_INDIRECT) {
+            static const uint8_t thunk_offsets[] = {0U, 2U, 4U};
+            uint64_t thunk_offset = (uint64_t)hostcall_thunk_start +
+                (uint64_t)hostcall_count * ELF_HOSTCALL_THUNK_SIZE +
+                (shim_id < sizeof(thunk_offsets)
+                    ? thunk_offsets[shim_id] : UINT8_MAX);
+            if (shim_id >= sizeof(thunk_offsets) ||
+                thunk_offset >= code_size)
+                return -1;
+            *address_out = thunk_offset;
             return 0;
         }
         if (resolution_kind != ELF_IMPORT_HOSTCALL) return -1;
@@ -1026,6 +1672,24 @@ static int symbol_guest_address(
         : (uint64_t)section_guest_base(
               section_regions[section_index], section_offsets[section_index],
               code_size, percpu_base_offset) + value;
+    if (symbol_type == ELF_STT_OBJECT && resolve_kernel_data) {
+        uint32_t name_length;
+        uint32_t name_offset = read_u32_le(symbol);
+        uint32_t data_slot = UINT32_MAX;
+        uint64_t shared_address = 0;
+        if (byte_string_length(&file[strings.offset], strings.size,
+                               name_offset, &name_length) == 0 &&
+            resolve_kernel_data(
+                resolver_context,
+                (const char *)&file[strings.offset + name_offset],
+                name_length, module_metadata, &data_slot,
+                &shared_address) == 0 &&
+            data_slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_SHARED_ADDRESS) {
+            if (!shared_address || shared_address > UINT32_MAX) return -1;
+            if (shared_data_address_out) *shared_data_address_out = 1U;
+            *address_out = shared_address;
+        }
+    }
     if (*address_out >= (uint64_t)code_size + data_size &&
         symbol_type == ELF_STT_FUNC)
         return -1;
@@ -1085,7 +1749,7 @@ static int validate_gotpcrel_mov(const uint8_t *target,
 static int patch_relocation(
     uint8_t *target, uint32_t target_size, uint32_t target_offset,
     uint32_t type, uint64_t symbol_value, int64_t addend,
-    uint64_t place, uint64_t guest_size) {
+    uint64_t place, uint64_t guest_size, int shared_data_symbol) {
     uint32_t width;
     int64_t value;
     int64_t relocated;
@@ -1120,7 +1784,11 @@ static int patch_relocation(
         return 0;
     }
     if (type == ELF_R_X86_64_64) {
-        if (value < 0 || (uint64_t)value > guest_size) return -1;
+        if (value < 0 ||
+            (shared_data_symbol
+                 ? ((uint64_t)value == 0U || (uint64_t)value > UINT32_MAX)
+                 : ((uint64_t)value > guest_size)))
+            return -1;
         for (uint32_t i = 0; i < 8; ++i)
             target[target_offset + i] = (uint8_t)((uint64_t)value >> (i * 8U));
         return 0;
@@ -1146,8 +1814,10 @@ static int find_entry_symbols(
     uint32_t *init_offset_out, uint32_t *exit_offset_out) {
     static const char init_name[] = "init_module";
     static const char exit_name[] = "cleanup_module";
+    static const char module_descriptor_name[] = "__this_module";
     int init_found = 0;
     int exit_found = 0;
+    int module_descriptor_found = 0;
     for (uint16_t table_index = 0; table_index < section_count; ++table_index) {
         elf64_section_t table;
         elf64_section_t strings;
@@ -1179,6 +1849,25 @@ static int find_entry_symbols(
                                    name_index, &name_length) != 0)
                 return -1;
             name = &file[strings.offset + name_index];
+            if (name_length == sizeof(module_descriptor_name) - 1U &&
+                bytes_equal(name, module_descriptor_name, name_length)) {
+                elf64_section_t descriptor_section;
+                uint64_t value = read_u64_le(symbol + 8U);
+                uint64_t size = read_u64_le(symbol + 16U);
+                if (symbol_type != ELF_STT_OBJECT ||
+                    target_index >= section_count ||
+                    section_regions[target_index] != ELF_REGION_WRITABLE ||
+                    read_section(file, file_size, section_table_offset,
+                                 section_count, target_index,
+                                 &descriptor_section) != 0 ||
+                    !(descriptor_section.flags & ELF_SHF_ALLOC) ||
+                    !(descriptor_section.flags & ELF_SHF_WRITE) ||
+                    (descriptor_section.flags & ELF_SHF_EXECINSTR) ||
+                    value >= descriptor_section.size || size == 0U)
+                    return -1;
+                module_descriptor_found = 1;
+                continue;
+            }
             if (name_length == sizeof(init_name) - 1U &&
                 bytes_equal(name, init_name, name_length)) {
                 entry_out = init_offset_out;
@@ -1209,7 +1898,7 @@ static int find_entry_symbols(
             *found_out = 1;
         }
     }
-    return init_found ? 0 : -1;
+    return (init_found || module_descriptor_found) ? 0 : -1;
 }
 
 static int ranges_overlap(const void *a, uint64_t a_size,
@@ -1293,9 +1982,10 @@ static int collect_defined_exports(
             if (symbol_guest_address(
                     file, file_size, section_table_offset, section_count,
                     section_offsets, section_regions, code_size, data_size,
-                    percpu_base_offset, 0U, 0, 0U, (uint16_t)table_index,
+                    percpu_base_offset, 0U, 0, 0U, 0U, 0U,
+                    (uint16_t)table_index,
                     (uint32_t)i, 0, 0, 0, 0, 0U, 0, 0, 0, 0, 0,
-                    0, &address) != 0 ||
+                    0, 0, &address) != 0 ||
                 address > UINT32_MAX)
                 return -1;
             symbol_size = read_u64_le(symbol + 16);
@@ -1353,17 +2043,29 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
     uint32_t expected_length;
     uint32_t code_size = 0;
     uint32_t module_code_size = 0;
+    uint32_t indirect_thunk_start = 0U;
     uint32_t data_size = 0;
     uint32_t readonly_data_size = 0;
     uint32_t percpu_offset = 0;
     uint32_t percpu_size = 0;
     uint32_t module_percpu_offset = 0;
+    uint32_t return_thunk_required = 0U;
+    uint32_t return_thunk_offset = 0U;
     uint32_t got_relocation_count = 0;
     uint32_t got_slot_base = 0;
     uint32_t got_slot_cursor = 0;
     uint32_t kernel_data_mask = 0U;
     uint32_t kernel_data_slot_offsets[
         DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] = {UINT32_MAX,
+                                                       UINT32_MAX,
+                                                       UINT32_MAX,
+                                                       UINT32_MAX,
+                                                       UINT32_MAX,
+                                                       UINT32_MAX,
+                                                       UINT32_MAX,
+                                                       UINT32_MAX,
+                                                       UINT32_MAX,
+                                                       UINT32_MAX,
                                                        UINT32_MAX,
                                                        UINT32_MAX};
     uint64_t kernel_data_values[
@@ -1398,6 +2100,8 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
     image_info->hostcall_count = 0;
     image_info->percpu_offset = 0;
     image_info->percpu_size = 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT; ++i)
+        image_info->kernel_data_slot_offsets[i] = UINT32_MAX;
     image_info->module_version_length = 0;
     image_info->export_count = 0;
     image_info->reserved = 0;
@@ -1455,6 +2159,10 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
         read_section(file, file_size, section_table_offset, section_count,
                      section_names_index, &section_names) != 0 ||
         section_names.type != ELF_SHT_STRTAB)
+        goto cleanup;
+    if (validate_unreferenced_alloc_notes(
+            file, file_size, section_table_offset, section_count,
+            section_names_index) != 0)
         goto cleanup;
 
     if (parse_module_metadata(file, file_size, section_table_offset,
@@ -1516,6 +2224,7 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                          section_count, section_names_index, i,
                          &name, &name_length) != 0)
             goto cleanup;
+        if (section.type == ELF_SHT_NOTE) continue;
         int percpu_kind = linux_percpu_section_name_kind(name, name_length);
         if (percpu_kind < 0) goto cleanup;
         if (percpu_kind > 0) {
@@ -1558,13 +2267,25 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                              &hostcall_count,
                              &total_relocation_count,
                              &got_relocation_count,
-                             &kernel_data_mask, kernel_data_values) != 0 ||
+                             &kernel_data_mask, &return_thunk_required,
+                             kernel_data_values) != 0 ||
+        module_code_size > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - 7U ||
         hostcall_count >
-            (DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - module_code_size) /
-                ELF_HOSTCALL_THUNK_SIZE)
+            (DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - module_code_size -
+             7U) / ELF_HOSTCALL_THUNK_SIZE)
+    {
         goto cleanup;
+    }
     code_size = module_code_size +
                 hostcall_count * ELF_HOSTCALL_THUNK_SIZE;
+    indirect_thunk_start = code_size;
+    code_size += 7U;
+    return_thunk_offset = code_size;
+    if (return_thunk_required) {
+        if (code_size >= DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX)
+            goto cleanup;
+        ++code_size;
+    }
 
     /* Place immutable data and generated GOT slots before writable state.
      * .data.rel.ro and the GOT are sealed after relocation. */
@@ -1581,6 +2302,7 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
             if (!(section.flags & ELF_SHF_ALLOC) ||
                 (section.flags & ELF_SHF_EXECINSTR))
                 continue;
+            if (section.type == ELF_SHT_NOTE) continue;
             if (i == percpu_section_index) continue;
             if (section.flags & (ELF_SHF_TLS | ELF_SHF_GROUP |
                                  ELF_SHF_COMPRESSED | ELF_SHF_EXCLUDE))
@@ -1621,15 +2343,35 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
             for (uint32_t slot = 0;
                  slot < DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT; ++slot) {
                 uint32_t aligned;
+                uint32_t slot_bytes;
                 if (!(kernel_data_mask & (1U << slot))) continue;
+                slot_bytes = slot ==
+                        DRIVER_COMPAT_ELF64_KERNEL_DATA_KMALLOC_CACHES
+                    ? ELF_KMALLOC_CACHE_DATA_BYTES
+                    : slot ==
+                        DRIVER_COMPAT_ELF64_KERNEL_DATA_SYSTEM_STATE
+                    ? (uint32_t)sizeof(uint32_t)
+                    : (slot ==
+                           DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_INT ||
+                       slot ==
+                           DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_UINT ||
+                       slot ==
+                           DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_ARRAY_OPS)
+                    ? 32U
+                    : slot ==
+                          DRIVER_COMPAT_ELF64_KERNEL_DATA_HUGETLB_STATIC_KEY
+                          || slot ==
+                             DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY
+                    ? 16U
+                    : (uint32_t)sizeof(uint64_t);
                 if (add_aligned(0, data_size, 8U,
                                 DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
                                 &aligned) != 0 ||
-                    sizeof(uint64_t) >
+                    slot_bytes >
                         DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - aligned)
                     goto cleanup;
                 kernel_data_slot_offsets[slot] = aligned;
-                data_size = aligned + sizeof(uint64_t);
+                data_size = aligned + slot_bytes;
             }
             readonly_data_size = data_size;
         }
@@ -1683,8 +2425,21 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
          slot < DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT; ++slot) {
         uint32_t offset = kernel_data_slot_offsets[slot];
         if (offset == UINT32_MAX) continue;
-        if ((uint64_t)offset + sizeof(uint64_t) > data_size) goto cleanup;
-        for (uint32_t byte = 0; byte < sizeof(uint64_t); ++byte)
+        if (slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_KMALLOC_CACHES ||
+            slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_INT ||
+            slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_UINT ||
+            slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_ARRAY_OPS ||
+            slot ==
+                DRIVER_COMPAT_ELF64_KERNEL_DATA_HUGETLB_STATIC_KEY ||
+            slot ==
+                DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY)
+            continue;
+        uint32_t slot_bytes = slot ==
+                DRIVER_COMPAT_ELF64_KERNEL_DATA_SYSTEM_STATE
+            ? (uint32_t)sizeof(uint32_t)
+            : (uint32_t)sizeof(uint64_t);
+        if ((uint64_t)offset + slot_bytes > data_size) goto cleanup;
+        for (uint32_t byte = 0; byte < slot_bytes; ++byte)
             data_output[offset + byte] =
                 (uint8_t)(kernel_data_values[slot] >> (byte * 8U));
     }
@@ -1704,6 +2459,47 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
             destination[j] = file[section.offset + j];
     }
 
+    /* Keep the pinned kmalloc cache pointer table and opaque cache tokens in
+     * immutable guest read-only data. Tokens are guest addresses, never host
+     * pointers, and only the profile-gated kmalloc_trace shim may consume
+     * them. */
+    if (kernel_data_slot_offsets[
+            DRIVER_COMPAT_ELF64_KERNEL_DATA_KMALLOC_CACHES] != UINT32_MAX) {
+        uint32_t base = kernel_data_slot_offsets[
+            DRIVER_COMPAT_ELF64_KERNEL_DATA_KMALLOC_CACHES];
+        uint64_t guest_tokens = (uint64_t)code_size + base +
+                                ELF_KMALLOC_CACHE_TABLE_BYTES;
+        if ((uint64_t)base + ELF_KMALLOC_CACHE_DATA_BYTES > data_size ||
+            guest_tokens > UINT32_MAX)
+            goto cleanup;
+        for (uint32_t type = 0;
+             type < DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TYPES; ++type) {
+            for (uint32_t bucket = 0;
+                 bucket < DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS;
+                 ++bucket) {
+                uint32_t index = type *
+                    DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS + bucket;
+                uint64_t token = guest_tokens +
+                    (uint64_t)index *
+                        DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TOKEN_SIZE;
+                uint32_t table_offset = base + index * sizeof(uint64_t);
+                uint32_t token_offset = base +
+                    (uint32_t)ELF_KMALLOC_CACHE_TABLE_BYTES +
+                    index * DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TOKEN_SIZE;
+                for (uint32_t byte = 0; byte < sizeof(uint64_t); ++byte)
+                    data_output[table_offset + byte] =
+                        (uint8_t)(token >> (byte * 8U));
+                data_output[token_offset] = 0x4BU;
+                data_output[token_offset + 1U] = 0x4DU;
+                data_output[token_offset + 2U] = 0x43U;
+                data_output[token_offset + 3U] = 0x48U;
+                for (uint32_t byte = 0; byte < sizeof(uint32_t); ++byte)
+                    data_output[token_offset + 8U + byte] =
+                        (uint8_t)(index >> (byte * 8U));
+            }
+        }
+    }
+
     /* Imported functions resolve only to these guest thunks. The DBT
      * recognizes UD2 + shim ID as a broker trap and resumes at the RET. */
     for (uint32_t i = 0; i < hostcall_count; ++i) {
@@ -1716,6 +2512,15 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                 (uint8_t)(hostcall_ids[i] >> (byte * 8U));
         code_output[offset + 6U] = 0xC3U;
     }
+    code_output[indirect_thunk_start] = 0xFFU;
+    code_output[indirect_thunk_start + 1U] = 0xE0U; /* jmp *%rax */
+    code_output[indirect_thunk_start + 2U] = 0xFFU;
+    code_output[indirect_thunk_start + 3U] = 0xE1U; /* jmp *%rcx */
+    code_output[indirect_thunk_start + 4U] = 0x41U;
+    code_output[indirect_thunk_start + 5U] = 0xFFU;
+    code_output[indirect_thunk_start + 6U] = 0xE0U; /* jmp *%r8 */
+    if (return_thunk_required)
+        code_output[return_thunk_offset] = 0xC3U;
 
     /* Apply only bounded x86-64 module relocations. GOT references use
      * per-relocation immutable guest slots; TLS and unknown forms fail. */
@@ -1760,6 +2565,7 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
             uint32_t target_output_size;
             uint32_t target_base;
             uint8_t *target;
+            uint8_t shared_data_symbol = 0U;
             if (relocation_type == 0) continue;
             if (relocation_type == ELF_R_X86_64_64 ||
                 relocation_type == ELF_R_X86_64_PC64)
@@ -1825,12 +2631,14 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                         section_offsets, section_regions, code_size, data_size,
                         percpu_offset,
                         hostcall_thunk_start, hostcall_ids, hostcall_count,
+                        return_thunk_offset, return_thunk_required,
                         (uint16_t)relocation_section.link, symbol_index,
                         resolve_import, resolve_percpu, resolve_kernel_data,
                         kernel_data_slot_offsets, kernel_percpu_size,
                         validate_symbol_crc, resolver_context,
                         module_versions, module_version_count,
                         requires_module_versions, &module_metadata,
+                        &shared_data_symbol,
                         &symbol_value) != 0 || symbol_value > UINT32_MAX)
                     goto cleanup;
                 got_offset = got_slot_base + got_slot_cursor * 8U;
@@ -1850,14 +2658,17 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                         section_offsets, section_regions, code_size, data_size,
                         percpu_offset,
                         hostcall_thunk_start, hostcall_ids, hostcall_count,
+                        return_thunk_offset, return_thunk_required,
                         (uint16_t)relocation_section.link, symbol_index,
                         resolve_import, resolve_percpu, resolve_kernel_data,
                         kernel_data_slot_offsets, kernel_percpu_size,
                         validate_symbol_crc, resolver_context,
                         module_versions, module_version_count,
                         requires_module_versions, &module_metadata,
-                        &symbol_value) != 0)
+                        &shared_data_symbol,
+                        &symbol_value) != 0) {
                     goto cleanup;
+                }
                 relocation_symbol_value = symbol_value;
             }
             if (patch_relocation(
@@ -1867,17 +2678,21 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                     effective_relocation_type, relocation_symbol_value,
                     addend,
                     (uint64_t)target_base + relocation_offset,
-                    (uint64_t)code_size + data_size) != 0)
+                    (uint64_t)code_size + data_size,
+                    shared_data_symbol) != 0) {
                 goto cleanup;
+            }
         }
     }
     if (got_slot_cursor != got_relocation_count) goto cleanup;
 
     if (find_entry_symbols(file, file_size, section_table_offset,
                            section_count, section_offsets, section_regions,
-                           code_size, &init_offset, &exit_offset) != 0)
+                           code_size, &init_offset, &exit_offset) != 0) {
         goto cleanup;
-    if (init_offset >= code_size ||
+    }
+    if ((init_offset != DRIVER_COMPAT_ELF64_ENTRY_ABSENT &&
+         init_offset >= code_size) ||
         (exit_offset != DRIVER_COMPAT_ELF64_ENTRY_ABSENT &&
          exit_offset >= code_size))
         goto cleanup;
@@ -1885,8 +2700,9 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
             file, file_size, section_table_offset, section_count,
             section_offsets, section_regions, code_size, data_size,
             percpu_offset, export_filter, export_filter_context,
-            image_info) != 0)
+            image_info) != 0) {
         goto cleanup;
+    }
     if (module_metadata.has_module_version) {
         if (!module_metadata.module_version ||
             module_metadata.module_version_length == 0 ||
@@ -1913,6 +2729,9 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
     image_info->hostcall_count = hostcall_count;
     image_info->percpu_offset = percpu_offset;
     image_info->percpu_size = percpu_size;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT; ++i)
+        image_info->kernel_data_slot_offsets[i] =
+            kernel_data_slot_offsets[i];
     for (uint32_t i = 0; i < hostcall_count; ++i)
         image_info->hostcall_ids[i] = hostcall_ids[i];
     result = 0;
@@ -1936,6 +2755,9 @@ cleanup:
         image_info->hostcall_count = 0;
         image_info->percpu_offset = 0;
         image_info->percpu_size = 0;
+        for (uint32_t i = 0;
+             i < DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT; ++i)
+            image_info->kernel_data_slot_offsets[i] = UINT32_MAX;
         image_info->module_version_length = 0;
         image_info->export_count = 0;
         for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_MODULE_VERSION_MAX; ++i)
@@ -1982,6 +2804,8 @@ static void clear_image_info(driver_compat_elf64_image_info_t *image_info) {
     image_info->hostcall_count = 0;
     image_info->percpu_offset = 0;
     image_info->percpu_size = 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT; ++i)
+        image_info->kernel_data_slot_offsets[i] = UINT32_MAX;
     image_info->module_version_length = 0;
     image_info->export_count = 0;
     for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_MODULE_VERSION_MAX; ++i)
@@ -2066,7 +2890,8 @@ int driver_compat_elf64_load_linux_x86_64_instance_filtered(
             image_info->hostcall_count) != 0 ||
         driver_compat_x64_set_segment_bases(
             instance, 0U, guest_gs_base, 0U) != 0 ||
-        !guest_instruction_boundary(instance, image_info->init_offset) ||
+        (image_info->init_offset != DRIVER_COMPAT_ELF64_ENTRY_ABSENT &&
+         !guest_instruction_boundary(instance, image_info->init_offset)) ||
         (image_info->exit_offset != DRIVER_COMPAT_ELF64_ENTRY_ABSENT &&
          !guest_instruction_boundary(instance, image_info->exit_offset))) {
         driver_compat_x64_destroy(instance);

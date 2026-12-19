@@ -33,6 +33,25 @@ typedef struct {
     uint32_t bar_flags[PCI_DISPLAY_BAR_SLOTS];
 } pci_display_device_info_t;
 
+enum {
+    PCI_FRAMEBUFFER_BAR_MATCH_UNKNOWN = 0,
+    PCI_FRAMEBUFFER_BAR_MATCH_UNIQUE = 1,
+};
+
+typedef struct {
+    uint32_t state;
+    uint32_t match_count;
+    uint32_t scan_complete;
+    uint8_t bus;
+    uint8_t device;
+    uint8_t function;
+    uint8_t bar;
+    uint64_t framebuffer_phys;
+    uint64_t framebuffer_bytes;
+    uint64_t bar_base;
+    uint64_t bar_bytes;
+} pci_framebuffer_bar_match_t;
+
 /* Minimal PCI config space access (legacy 0xCF8/0xCFC mechanism). */
 
 /* Initialize optional segment-0 ECAM access from the validated ACPI MCFG. */
@@ -66,6 +85,11 @@ int pci_config_write(uint8_t bus, uint8_t dev, uint8_t fn, uint16_t off,
  * bits. Bus Master and all other command bits remain kernel-controlled. */
 int pci_command_update(uint8_t bus, uint8_t dev, uint8_t fn,
                        uint16_t set, uint16_t clear);
+/* Narrow, serialized PCI Command MWI-bit update; preserves every other bit. */
+int pci_mwi_update(uint8_t bus, uint8_t dev, uint8_t fn, int enable);
+int pci_pcix_mmrbc_update(uint8_t bus, uint8_t dev, uint8_t fn,
+                          uint32_t identity, uint32_t class_register,
+                          uint32_t requested_bytes);
 /* Segment-aware PCI configuration access through validated MCFG ECAM.
  * Segment 0 may also use legacy mechanism 1. Other segments are read-only
  * until their devices have a driver and IOMMU isolation path. */
@@ -101,6 +125,16 @@ int pci_find_unique_subsystem_match(uint16_t vendor_id, uint16_t device_id,
 int pci_enumerate_display_devices(pci_display_device_info_t *devices,
                                   uint32_t capacity,
                                   uint32_t *count_out);
+/* Scan the boot-validated segment-0 topology for assigned memory BARs whose
+ * sized ranges completely contain [framebuffer_phys, framebuffer_phys+bytes).
+ * Only a complete scan with exactly one match reports UNIQUE; no match,
+ * ambiguity, unsupported coverage, or a failed BAR restore reports UNKNOWN.
+ * BAR sizing may briefly disable PCI I/O/memory decode on candidate functions;
+ * original config state is restored before returning. A match is aperture
+ * evidence, not proof that the function currently drives scanout. */
+int pci_find_unique_framebuffer_bar_match(
+    uint64_t framebuffer_phys, uint64_t framebuffer_bytes,
+    pci_framebuffer_bar_match_t *match_out);
 /* Revalidate that the function still lies on its boot-validated bridge path. */
 int pci_function_reachable(uint8_t bus, uint8_t dev, uint8_t fn);
 /* Resolve and validate an ACPI DMAR PCI device path. bridge_scope is true for
@@ -158,13 +192,14 @@ int pci_msi_set_enabled(uint8_t bus, uint8_t dev, uint8_t fn,
  * 1 means available, and -1 means malformed or inaccessible. */
 int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
                      uint32_t identity, uint64_t *table_phys,
-                     uint32_t *table_entries);
+                     uint32_t *table_entries, uint64_t *pba_phys,
+                     uint64_t *pba_bytes);
 /* Mask/unmask one kernel-owned MSI-X table entry. */
 int pci_msix_set_enabled(uint8_t bus, uint8_t dev, uint8_t fn,
                          uint32_t identity, uint64_t table_phys,
                          uint32_t table_entries, uint32_t table_index,
                          uint8_t vector, int enabled);
-/* Only succeeds when VT-d has an active context and verified ACS path. */
+/* Only succeeds when an IOMMU has an active context and verified ACS path. */
 int pci_enable_bus_master(uint8_t bus, uint8_t dev, uint8_t fn);
 
 #endif

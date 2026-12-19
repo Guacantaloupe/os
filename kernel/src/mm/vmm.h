@@ -15,8 +15,9 @@
 #define VMM_USER_OWNED_PAGE_LIMIT 8192U
 #endif
 
-/* 64 scheduler threads plus four guarded stacks per possible x86 CPU. */
-#define VMM_KERNEL_STACK_SLOT_COUNT 96U
+/* Virtual slot metadata for 4096 scheduler stacks plus per-CPU stacks.
+ * Physical stack pages are allocated lazily as threads are created. */
+#define VMM_KERNEL_STACK_SLOT_COUNT 4128U
 #define VMM_KERNEL_STACK_MAX_PAGES 16U
 
 /* Minimal VMM: extends the live (Limine-provided) page tables.
@@ -33,6 +34,11 @@ uint64_t vmm_map_mmio(uint64_t phys, uint64_t size);
 /* Bounded, cache-deduplicated device mapping. Returns zero on failure instead
  * of panicking when the range or mapping budget cannot be supported. */
 uint64_t vmm_map_mmio_try(uint64_t phys, uint64_t size);
+#if defined(__x86_64__)
+/* Map device MMIO with supervisor read-only leaf PTEs. This is intended for
+ * fixed hardware snapshots such as a live GGTT scan; x86 CR0.WP is enabled. */
+uint64_t vmm_map_mmio_readonly_try(uint64_t phys, uint64_t size);
+#endif
 
 /* Allocate a supervisor-only kernel stack with an unmapped guard page below
  * it. The requested size must be page-aligned and fit the fixed stack arena. */

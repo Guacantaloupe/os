@@ -23,18 +23,22 @@ typedef struct memobj_quota {
 typedef struct memobj_mapping {
     memobj_t *object;
     struct thread *thread;
+    struct thread_linux_process *linux_process;
     addrspace_t *addrspace;
     addrspace_t *accounting_addrspace;
     struct cap *authority;
     struct cap *addrspace_authority;
+    struct memobj_mapping *next_object;
     struct memobj_mapping *next_authority;
     struct memobj_mapping *next_addrspace_authority;
     struct memobj_mapping *next_thread_as_mapping;
+    uint64_t root;
     uint64_t virt;
     uint32_t pages;
     uint8_t writable;
     uint8_t executable;
     uint8_t huge;
+    uint8_t linux_framebuffer;
 } memobj_mapping_t;
 
 static int memobj_unmap_record(memobj_mapping_t *mapping);
@@ -58,6 +62,27 @@ static int memobj_unmap_vmm(uint64_t root, uint64_t virt, uint64_t pages,
     if (huge) return -1;
 #endif
     return vmm_unmap_user_range(root, virt, pages);
+}
+
+/* Mapping records follow the same scheduler-lock lifetime as their owning
+ * thread/address-space and capability lists. This makes a global revoke a
+ * stable traversal without taking cap_lock or a per-process lock. */
+static void memobj_mapping_link_object(memobj_mapping_t *mapping) {
+    if (!mapping || !mapping->object) kpanic("invalid memobj map record");
+    mapping->next_object =
+        (memobj_mapping_t *)mapping->object->mapping_records;
+    mapping->object->mapping_records = (struct memobj_mapping *)mapping;
+}
+
+static void memobj_mapping_unlink_object(memobj_mapping_t *mapping) {
+    if (!mapping || !mapping->object) kpanic("invalid memobj map record");
+    struct memobj_mapping **link = &mapping->object->mapping_records;
+    while (*link && *link != (struct memobj_mapping *)mapping)
+        link = &((memobj_mapping_t *)*link)->next_object;
+    if (*link != (struct memobj_mapping *)mapping)
+        kpanic("memobj mapping missing from object reverse list");
+    *link = mapping->next_object;
+    mapping->next_object = 0;
 }
 
 static void memobj_quota_release_locked(memobj_quota_t *quota) {
@@ -137,9 +162,16 @@ static memobj_t *memobj_create_internal(memobj_quota_t *quota,
     mo->dma_mappings = 0;
     mo->readonly_snapshot_leases = 0;
     mo->dma_owner_group_id = 0;
+    mo->mapping_records = 0;
     mo->quota = (struct memobj_quota *)quota;
     mo->external_pages = 0;
+    mo->writes_sealed = 0;
     mo->executable_allowed = 1;
+    mo->user_mappings_blocked = 0;
+    mo->firmware_metadata_valid = 0;
+    mo->firmware_id = 0;
+    mo->firmware_size_bytes = 0;
+    memset(mo->firmware_sha256, 0, sizeof(mo->firmware_sha256));
     return mo;
 }
 
@@ -165,9 +197,16 @@ memobj_t *memobj_wrap_framebuffer(uint64_t phys, uint64_t pages) {
     mo->dma_mappings = 0;
     mo->readonly_snapshot_leases = 0;
     mo->dma_owner_group_id = 0;
+    mo->mapping_records = 0;
     mo->quota = 0;
     mo->external_pages = 1;
+    mo->writes_sealed = 0;
     mo->executable_allowed = 0;
+    mo->user_mappings_blocked = 0;
+    mo->firmware_metadata_valid = 0;
+    mo->firmware_id = 0;
+    mo->firmware_size_bytes = 0;
+    memset(mo->firmware_sha256, 0, sizeof(mo->firmware_sha256));
     return mo;
 }
 
@@ -284,7 +323,7 @@ static void memobj_release_internal(memobj_t *mo, int writable,
     if (destroy) {
         if (mo->writable_mappings || mo->executable_mappings ||
             mo->user_mappings || mo->dma_mappings ||
-            mo->readonly_snapshot_leases)
+            mo->readonly_snapshot_leases || mo->mapping_records)
             kpanic("memobj destroyed with active mapping leases");
         if (!mo->external_pages) {
             if (memobj_system_pages < mo->pages)
@@ -315,11 +354,11 @@ int memobj_mapping_acquire(memobj_t *mo, uint64_t group_id,
                            int writable, int executable) {
     if (!mo || (writable && executable)) return -1;
     uint64_t flags = spin_lock_irqsave(&memobj_lock);
-    if (!mo->refs ||
+    if (!mo->refs || mo->user_mappings_blocked ||
         (mo->dma_mappings &&
          (!group_id || group_id != mo->dma_owner_group_id || executable)) ||
         mo->user_mappings == UINT32_MAX ||
-        (writable && (mo->executable_mappings ||
+        (writable && (mo->writes_sealed || mo->executable_mappings ||
                       mo->readonly_snapshot_leases)) ||
         (executable && mo->writable_mappings) ||
         (writable && mo->writable_mappings == UINT32_MAX) ||
@@ -340,6 +379,32 @@ void memobj_mapping_release(memobj_t *mo, int writable, int executable) {
     memobj_release_internal(mo, writable, executable, 1, 0, 0);
 }
 
+int memobj_block_user_mappings(memobj_t *mo) {
+    if (!mo) return -1;
+    uint64_t flags = spin_lock_irqsave(&memobj_lock);
+    if (!mo->refs) {
+        spin_unlock_irqrestore(&memobj_lock, flags);
+        return -1;
+    }
+    mo->user_mappings_blocked = 1U;
+    spin_unlock_irqrestore(&memobj_lock, flags);
+    return 0;
+}
+
+int memobj_unblock_user_mappings(memobj_t *mo) {
+    if (!mo) return -1;
+    uint64_t flags = spin_lock_irqsave(&memobj_lock);
+    /* Caller holds sched_lock, which serializes the reverse-list check with
+     * every map/unmap operation. Never reopen a partially revoked object. */
+    if (!mo->refs || mo->mapping_records || mo->user_mappings) {
+        spin_unlock_irqrestore(&memobj_lock, flags);
+        return -1;
+    }
+    mo->user_mappings_blocked = 0U;
+    spin_unlock_irqrestore(&memobj_lock, flags);
+    return 0;
+}
+
 int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
                                int device_writes, int allow_existing) {
     if (!mo || !owner_group_id ||
@@ -347,6 +412,7 @@ int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
         (allow_existing != 0 && allow_existing != 1)) return -1;
     uint64_t flags = spin_lock_irqsave(&memobj_lock);
     if (!mo->refs || mo->readonly_snapshot_leases || mo->user_mappings ||
+        (device_writes && mo->writes_sealed) ||
         (mo->dma_mappings &&
          (!allow_existing || mo->dma_owner_group_id != owner_group_id)) ||
         (device_writes && mo->executable_mappings) ||
@@ -367,6 +433,20 @@ int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
 
 void memobj_dma_mapping_release(memobj_t *mo, int device_writes) {
     memobj_release_internal(mo, device_writes, 0, 0, 1, 0);
+}
+
+int memobj_seal_writes(memobj_t *mo, uint64_t owner_group_id) {
+    if (!mo || !owner_group_id) return -1;
+    uint64_t flags = spin_lock_irqsave(&memobj_lock);
+    if (!mo->refs || !mo->quota || mo->external_pages ||
+        !mo->dma_mappings || mo->dma_owner_group_id != owner_group_id ||
+        mo->writable_mappings) {
+        spin_unlock_irqrestore(&memobj_lock, flags);
+        return -1;
+    }
+    mo->writes_sealed = 1U;
+    spin_unlock_irqrestore(&memobj_lock, flags);
+    return 0;
 }
 
 int memobj_readonly_snapshot_acquire(memobj_t *mo) {
@@ -471,10 +551,13 @@ int memobj_map_into(struct thread *t, memobj_t *mo, uint64_t virt,
     }
     mapping->object = mo;
     mapping->thread = t;
+    mapping->linux_process = 0;
     mapping->addrspace = 0;
     mapping->accounting_addrspace = accounting_as;
     mapping->authority = authority;
     mapping->addrspace_authority = 0;
+    mapping->root = t->pml4;
+    mapping->linux_framebuffer = 0;
     mapping->next_authority = authority->memobj_mappings;
     mapping->next_addrspace_authority = 0;
     mapping->next_thread_as_mapping = accounting_as
@@ -484,6 +567,7 @@ int memobj_map_into(struct thread *t, memobj_t *mo, uint64_t virt,
     mapping->writable = (uint8_t)(writable != 0);
     mapping->executable = (uint8_t)(executable != 0);
     mapping->huge = (uint8_t)(huge != 0);
+    memobj_mapping_link_object(mapping);
     authority->memobj_mappings = (struct memobj_mapping *)mapping;
     t->memobj_maps[t->memobj_map_count++] = (struct memobj_mapping *)mapping;
     t->memobj_mapped_pages += (uint32_t)mo->pages;
@@ -495,17 +579,34 @@ int memobj_map_into(struct thread *t, memobj_t *mo, uint64_t virt,
     return 0;
 }
 
-int memobj_map_framebuffer_user(uint64_t root, memobj_t *mo, uint64_t virt) {
+int memobj_map_framebuffer_user(uint64_t root, memobj_t *mo, uint64_t virt,
+                               struct thread_linux_process *process) {
     if (!root || !mo || !mo->external_pages || !mo->pages ||
         mo->pages > MEMOBJ_MAX_OBJECT_PAGES ||
         (virt & (PAGE_SIZE - 1U)) ||
-        !pmm_phys_range_is_framebuffer(mo->phys, mo->pages) ||
-        memobj_mapping_acquire(mo, 0, 1, 0) != 0)
+        !pmm_phys_range_is_framebuffer(mo->phys, mo->pages))
         return -1;
-    if (memobj_map_vmm(root, virt, mo->phys, mo->pages, 1, 0) != 0) {
-        memobj_mapping_release(mo, 1, 0);
+    memobj_mapping_t *mapping = kmalloc(sizeof(*mapping));
+    if (!mapping) return -1;
+    if (memobj_mapping_acquire(mo, 0, 1, 0) != 0) {
+        kfree(mapping);
         return -1;
     }
+    if (memobj_map_vmm(root, virt, mo->phys, mo->pages, 1, 0) != 0) {
+        memobj_mapping_release(mo, 1, 0);
+        kfree(mapping);
+        return -1;
+    }
+    *mapping = (memobj_mapping_t){
+        .object = mo,
+        .linux_process = process,
+        .root = root,
+        .virt = virt,
+        .pages = (uint32_t)mo->pages,
+        .writable = 1U,
+        .linux_framebuffer = 1U,
+    };
+    memobj_mapping_link_object(mapping);
     return 0;
 }
 
@@ -514,9 +615,16 @@ int memobj_unmap_framebuffer_user(uint64_t root, memobj_t *mo,
     if (!root || !mo || !mo->external_pages || !mo->pages ||
         (virt & (PAGE_SIZE - 1U)) ||
         !pmm_phys_range_is_framebuffer(mo->phys, mo->pages)) return -1;
-    if (memobj_unmap_vmm(root, virt, mo->pages, 0) != 0) return -1;
-    memobj_mapping_release(mo, 1, 0);
-    return 0;
+    for (memobj_mapping_t *mapping = (memobj_mapping_t *)mo->mapping_records;
+         mapping; mapping = mapping->next_object) {
+        if (mapping->linux_framebuffer && mapping->root == root &&
+            mapping->virt == virt)
+            return memobj_unmap_record(mapping);
+    }
+    uint64_t flags = spin_lock_irqsave(&memobj_lock);
+    int already_revoked = mo->user_mappings_blocked;
+    spin_unlock_irqrestore(&memobj_lock, flags);
+    return already_revoked ? 0 : -1;
 }
 
 int memobj_map_into_addrspace(struct addrspace *raw_as,
@@ -585,10 +693,13 @@ int memobj_map_into_addrspace(struct addrspace *raw_as,
     }
     mapping->object = mo;
     mapping->thread = 0;
+    mapping->linux_process = 0;
     mapping->addrspace = as;
     mapping->accounting_addrspace = as;
     mapping->authority = authority;
     mapping->addrspace_authority = as_authority;
+    mapping->root = as->root;
+    mapping->linux_framebuffer = 0;
     mapping->next_authority = authority->memobj_mappings;
     mapping->next_addrspace_authority = as_authority->addrspace_mappings;
     mapping->next_thread_as_mapping = 0;
@@ -597,6 +708,7 @@ int memobj_map_into_addrspace(struct addrspace *raw_as,
     mapping->writable = (uint8_t)(writable != 0);
     mapping->executable = (uint8_t)(executable != 0);
     mapping->huge = (uint8_t)(huge != 0);
+    memobj_mapping_link_object(mapping);
     authority->memobj_mappings = (struct memobj_mapping *)mapping;
     as_authority->addrspace_mappings = (struct memobj_mapping *)mapping;
     as->maps[as->map_count++] = (struct memobj_mapping *)mapping;
@@ -623,18 +735,22 @@ int memobj_unmap_from_addrspace(struct addrspace *raw_as,
 
 static int memobj_unmap_record(memobj_mapping_t *mapping) {
     struct thread *t = mapping->thread;
-    uint64_t root = t ? t->pml4 : mapping->addrspace->root;
+    struct memobj_mapping **link;
+    uint64_t root = mapping->root;
+    if (!root) return -1;
     int rc = memobj_unmap_vmm(root, mapping->virt, mapping->pages,
                               mapping->huge);
     if (rc != 0)
         return -1;
 
-    struct memobj_mapping **link = &mapping->authority->memobj_mappings;
-    while (*link && *link != (struct memobj_mapping *)mapping)
-        link = &(*link)->next_authority;
-    if (*link != (struct memobj_mapping *)mapping)
-        kpanic("memobj mapping missing from authority list");
-    *link = mapping->next_authority;
+    if (mapping->authority) {
+        link = &mapping->authority->memobj_mappings;
+        while (*link && *link != (struct memobj_mapping *)mapping)
+            link = &(*link)->next_authority;
+        if (*link != (struct memobj_mapping *)mapping)
+            kpanic("memobj mapping missing from authority list");
+        *link = mapping->next_authority;
+    }
 
     if (mapping->addrspace_authority) {
         link = (struct memobj_mapping **)&mapping->addrspace_authority->addrspace_mappings;
@@ -668,7 +784,7 @@ static int memobj_unmap_record(memobj_mapping_t *mapping) {
                 kpanic("memobj mapping missing from shared address space");
             *as_link = mapping->next_thread_as_mapping;
         }
-    } else {
+    } else if (mapping->addrspace) {
         addrspace_t *as = mapping->addrspace;
         uint32_t slot = as->map_count;
         for (uint32_t i = 0; i < as->map_count; ++i) {
@@ -683,6 +799,8 @@ static int memobj_unmap_record(memobj_mapping_t *mapping) {
         for (uint32_t j = slot + 1; j < as->map_count; ++j)
             as->maps[j - 1] = as->maps[j];
         as->maps[--as->map_count] = 0;
+    } else if (!mapping->linux_framebuffer) {
+        kpanic("memobj mapping has no page-table owner");
     }
     if (mapping->accounting_addrspace) {
         addrspace_t *as = mapping->accounting_addrspace;
@@ -691,10 +809,33 @@ static int memobj_unmap_record(memobj_mapping_t *mapping) {
         as->active_map_count--;
         as->active_mapped_pages -= mapping->pages;
     }
+    memobj_mapping_unlink_object(mapping);
+    if (mapping->linux_process) {
+        __atomic_store_n(&mapping->linux_process->display_mapped, 0U,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&mapping->linux_process->display_mapping_base, 0U,
+                         __ATOMIC_RELEASE);
+    }
     memobj_mapping_release(mapping->object, mapping->writable,
                            mapping->executable);
     kfree(mapping);
     return 0;
+}
+
+/* Caller holds sched_lock. The framebuffer remains blocked on partial
+ * failure; a later task-context retry can continue from the remaining list. */
+int memobj_revoke_all_user_mappings_locked(memobj_t *mo) {
+    if (!mo || !mo->external_pages || !mo->pages ||
+        !pmm_phys_range_is_framebuffer(mo->phys, mo->pages)) return -1;
+    while (mo->mapping_records) {
+        memobj_mapping_t *mapping =
+            (memobj_mapping_t *)mo->mapping_records;
+        if (memobj_unmap_record(mapping) != 0) return -1;
+    }
+    uint64_t flags = spin_lock_irqsave(&memobj_lock);
+    int drained = mo->user_mappings == 0;
+    spin_unlock_irqrestore(&memobj_lock, flags);
+    return drained ? 0 : -1;
 }
 
 int memobj_unmap_from(struct thread *t, memobj_t *mo, uint64_t virt,
@@ -767,27 +908,10 @@ void memobj_release_addrspace_mappings(struct addrspace *raw_as) {
 
 void memobj_release_thread_mappings(struct thread *t) {
     if (!t) return;
-    if (t->address_space) {
-        while (t->memobj_map_count) {
-            memobj_mapping_t *mapping =
-                (memobj_mapping_t *)t->memobj_maps[0];
-            if (memobj_unmap_record(mapping) != 0)
-                kpanic("failed to release shared-address-space mapping");
-        }
-        return;
+    while (t->memobj_map_count) {
+        memobj_mapping_t *mapping =
+            (memobj_mapping_t *)t->memobj_maps[0];
+        if (memobj_unmap_record(mapping) != 0)
+            kpanic("failed to release thread MemoryObject mapping");
     }
-    for (uint32_t i = 0; i < t->memobj_map_count; ++i) {
-        memobj_mapping_t *mapping = (memobj_mapping_t *)t->memobj_maps[i];
-        struct memobj_mapping **link = &mapping->authority->memobj_mappings;
-        while (*link && *link != (struct memobj_mapping *)mapping)
-            link = &(*link)->next_authority;
-        if (*link == (struct memobj_mapping *)mapping)
-            *link = mapping->next_authority;
-        memobj_mapping_release(mapping->object, mapping->writable,
-                               mapping->executable);
-        kfree(mapping);
-        t->memobj_maps[i] = 0;
-    }
-    t->memobj_map_count = 0;
-    t->memobj_mapped_pages = 0;
 }

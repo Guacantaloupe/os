@@ -3,9 +3,9 @@
  * provide DRM/KMS/3D services.
  * The manifest grants the limited PCI command-control authority needed by the
  * manager to enable memory decode, plus a read-only, single-page BAR0 cap.
- * The NVIDIA build reads only PMC_BOOT_0 at BAR0+0, a read-only chip revision
- * register, and rejects an unresponsive PMC or an architecture that does not
- * match the bound model; the Intel build only maps and unmaps BAR0. Neither
+ * The NVIDIA build reads PMC_BOOT_0 and PMC_BOOT_42 at BAR0+0/0xA00 through
+ * the read-only mapping, and rejects a chip identity that does not match the
+ * bound AD107 model; the Intel build only maps and unmaps BAR0. Neither
  * build writes a GPU register or receives interrupt, Memory Broker, or DMA
  * authority. */
 
@@ -24,6 +24,11 @@
 #endif
 #if GPU_PROBE_EXPECTED_VENDOR == 0x10DE && GPU_PROBE_EXPECTED_ARCH == 0
 #error GPU_PROBE_EXPECTED_ARCH must be supplied for the NVIDIA probe build
+#endif
+#if GPU_PROBE_EXPECTED_VENDOR == 0x10DE && GPU_PROBE_EXPECTED_DEVICE == 0x28A0
+#define GPU_PROBE_EXPECTED_CHIP_ID 0x197U /* AD107 */
+#elif GPU_PROBE_EXPECTED_VENDOR == 0x10DE
+#error GPU_PROBE_EXPECTED_CHIP_ID must be defined for this NVIDIA model
 #endif
 
 #define GPU_PROBE_MMIO_CAP_HANDLE 1U
@@ -227,10 +232,10 @@ void _start(void) {
     log_value("gpu-pci-probe: BAR0 read-only page mapping established",
               GPU_PROBE_BAR_PAGES);
 #if GPU_PROBE_EXPECTED_VENDOR == 0x10DE
-    /* NVIDIA's PMC_BOOT_0 is at BAR0+0 and reports basic chip revision and
-     * architecture fields. The architecture MSB is bit 8 and bits 28:24 hold
-     * its low five bits (per NVIDIA's published reference). Keep this probe
-     * read-only; the open module uses PMC boot values to select the GPU HAL. */
+    /* PMC_BOOT_0 carries NVIDIA's stable architecture/revision fields.
+     * PMC_BOOT_42 gives the precise chipset and stepping for Turing and later;
+     * the open NVIDIA module uses it to select a chipset HAL. Both registers
+     * are read-only, and this probe does not run any engine or submit work. */
     uint32_t pmc_boot_0 = *(volatile const uint32_t *)(uintptr_t)
         (GPU_PROBE_MMIO_VIRT + 0U);
     uint32_t architecture = (((pmc_boot_0 >> 8) & 1U) << 5) |
@@ -262,6 +267,38 @@ void _start(void) {
     }
     log_value("gpu-pci-probe: NVIDIA PMC_BOOT_0 matches the bound architecture",
               architecture);
+    uint32_t pmc_boot_42 = *(volatile const uint32_t *)(uintptr_t)
+        (GPU_PROBE_MMIO_VIRT + 0xA00U);
+    uint32_t boot_42_architecture = (pmc_boot_42 >> 24) & 0x3FU;
+    uint32_t chip_id = (pmc_boot_42 >> 20) & 0x3FFU;
+    uint32_t chip_implementation = (pmc_boot_42 >> 20) & 0x0FU;
+    uint32_t chip_major_revision = (pmc_boot_42 >> 16) & 0x0FU;
+    uint32_t chip_minor_revision = (pmc_boot_42 >> 12) & 0x0FU;
+    log_value("gpu-pci-probe: NVIDIA PMC_BOOT_42 raw", pmc_boot_42);
+    log_value("gpu-pci-probe: NVIDIA PMC_BOOT_42 architecture/chip ID",
+              ((uint64_t)boot_42_architecture << 32) | chip_id);
+    log_value("gpu-pci-probe: NVIDIA AD107 implementation/major/minor",
+              ((uint64_t)chip_implementation << 32) |
+                  ((uint64_t)chip_major_revision << 16) |
+                  chip_minor_revision);
+    if (pmc_boot_42 == 0U || pmc_boot_42 == UINT32_MAX) {
+        (void)syscall1(
+            SYS_DEBUG_LOG,
+            U64("gpu-pci-probe: NVIDIA PMC_BOOT_42 is not responsive"));
+        stop_probe();
+    }
+    if (boot_42_architecture != (uint32_t)GPU_PROBE_EXPECTED_ARCH ||
+        chip_id != (uint32_t)GPU_PROBE_EXPECTED_CHIP_ID) {
+        log_value(
+            "gpu-pci-probe: NVIDIA chipset mismatch (actual architecture|chip ID)",
+            ((uint64_t)boot_42_architecture << 32) | chip_id);
+        log_value(
+            "gpu-pci-probe: NVIDIA chipset expected (architecture|chip ID)",
+            ((uint64_t)GPU_PROBE_EXPECTED_ARCH << 32) |
+                (uint64_t)GPU_PROBE_EXPECTED_CHIP_ID);
+        stop_probe();
+    }
+    log_value("gpu-pci-probe: NVIDIA AD107 identity verified", chip_id);
 #else
     /* The Intel probe does not access a BAR register. */
 #endif
@@ -273,7 +310,7 @@ void _start(void) {
     }
 #if GPU_PROBE_EXPECTED_VENDOR == 0x10DE
     (void)syscall1(SYS_DEBUG_LOG,
-        U64("gpu-pci-probe: read-only PMC_BOOT_0 access and BAR mapping completed; no writes or DMA"));
+        U64("gpu-pci-probe: read-only PMC_BOOT_0/42 chipset identity verified; no writes or DMA"));
 #else
     (void)syscall1(SYS_DEBUG_LOG,
         U64("gpu-pci-probe: identity and read-only BAR mapping verified; no register access or DMA"));

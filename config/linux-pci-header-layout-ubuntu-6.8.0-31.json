@@ -1,0 +1,119 @@
+{
+  "schema": "os-linux-pci-headers-layout-v1",
+  "profile_id": 6815793,
+  "target": {
+    "distribution": "Ubuntu 24.04",
+    "kernel_release": "6.8.0-31-generic",
+    "architecture": "x86_64",
+    "vermagic": "6.8.0-31-generic SMP preempt mod_unload modversions ",
+    "config_sha256": "8992e8fa18ce928434108a9caef58812199c0a15a291341e041229bfb107f1a1",
+    "module_symvers_sha256": "3b9b363198a8f0dd4e5aa430f3c321f1c134a3c8c1e1b048239b0c222eaf4d57"
+  },
+  "inputs": {
+    "generic_headers_package": {
+      "filename": "linux-headers-6.8.0-31-generic_6.8.0-31.31_amd64.deb",
+      "sha256": "dae8b1c95ad3a07d6a280c505cde6fa214bbc08db9e8ff75f58bbfab7ac991ae"
+    },
+    "common_headers_package": {
+      "filename": "linux-headers-6.8.0-31_6.8.0-31.31_all.deb",
+      "sha256": "b332a7edf4ea4b5124c52496b5a18d0c1858dd85b1d91fd4dba6f1e2978b3548"
+    },
+    "compiled_header_dependencies_sha256": "6846c8f4a32cf41de9f8fb00f4ff6fd1e69cc4601088f34a979dd2d711b0693f",
+    "compiled_header_dependency_count": 594,
+    "probe_source_sha256": "1010dfdfbc9d11024af345900522940492a027d0aedb30f8adc9466f75442349"
+  },
+  "measurement": {
+    "method": "freestanding clang compile; llvm-nm symbol size minus one",
+    "compiler": "clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)",
+    "target": "x86_64-linux-gnu",
+    "structs": {
+      "pci_device_id": {
+        "size": 40,
+        "fields": {
+          "vendor": 0,
+          "device": 4,
+          "subvendor": 8,
+          "subdevice": 12,
+          "class": 16,
+          "class_mask": 20,
+          "driver_data": 24,
+          "override_only": 32
+        }
+      },
+      "pci_driver": {
+        "size": 280,
+        "fields": {
+          "name": 0,
+          "id_table": 8,
+          "probe": 16,
+          "remove": 24
+        }
+      },
+      "pci_dev": {
+        "size": 2656,
+        "fields": {
+          "dev": 192,
+          "bus": 16,
+          "devfn": 56,
+          "vendor": 60,
+          "device": 62,
+          "subsystem_vendor": 64,
+          "subsystem_device": 66,
+          "class": 68,
+          "revision": 72,
+          "irq": 964,
+          "resource": 968
+        }
+      },
+      "device": {
+        "size": 768,
+        "fields": {
+          "parent": 64,
+          "bus": 96,
+          "driver": 104,
+          "driver_data": 120,
+          "class": 712
+        }
+      },
+      "device_driver": {
+        "size": 144,
+        "fields": {
+          "name": 0,
+          "bus": 8
+        }
+      },
+      "bus_type": {
+        "size": 160,
+        "fields": {
+          "name": 0
+        }
+      },
+      "class": {
+        "size": 96,
+        "fields": {
+          "name": 0
+        }
+      },
+      "pci_bus": {
+        "size": 1072,
+        "fields": {
+          "number": 216
+        }
+      },
+      "resource": {
+        "size": 64,
+        "fields": {
+          "start": 0,
+          "end": 8,
+          "flags": 24
+        }
+      }
+    }
+  },
+  "btf_cross_check": {
+    "authority": "corroboration_only",
+    "vmlinux_sha256": "b284b0b6173886e87ea23bfcc296f73f455f8c953f327558488be90dc9dd0a51",
+    "match": true,
+    "differences": {}
+  }
+}

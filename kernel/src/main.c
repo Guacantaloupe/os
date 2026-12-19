@@ -15,7 +15,8 @@
 #include "display/framebuffer.h"
 #include "input/keyboard.h"
 #include "io.h"
-#include "iommu/vtd.h"
+#include "iommu/amdvi.h"
+#include "iommu/dma.h"
 #include "kprintf.h"
 #include "net/lwip_port.h"
 #include "mm/kmalloc.h"
@@ -100,7 +101,7 @@ static const uint64_t requests_end[2] = LIMINE_REQUESTS_END_MARKER;
 /* ---- globals other modules need ---- */
 
 uint64_t g_hhdm_offset;
-static int vtd_available;
+static int iommu_available_state;
 
 #define BOOT_MODULE_COUNT_MAX 64
 #define BOOT_MODULE_TAG_MAX 128
@@ -254,6 +255,57 @@ static void start_ahci_readonly_mount(void) {
     else
         kprintf("storage: AHCI service mounted, but ext file verification failed\n");
 }
+
+#if defined(OS_WINDOWS_STORAHCI_QEMU_TEST)
+static _Noreturn void verify_windows_storahci_sector_read(void *unused) {
+    (void)unused;
+    uint64_t deadline = apic_ticks() + 180000U;
+    const block_device_t *device = 0;
+    while (!(device = block_device_get(2U)) && apic_ticks() < deadline)
+        sched_sleep_ticks(100U);
+    if (!device || device->sector_size != 512U || !device->sector_count ||
+        !device->read)
+        kpanic("Windows StorAHCI QEMU read test: block device unavailable");
+    uint8_t *sector = kmalloc(512U);
+    if (!sector)
+        kpanic("Windows StorAHCI QEMU read test: buffer allocation failed");
+    int read_result = block_device_read(2U, 2U, 1U, sector);
+    int ext2_magic_valid = read_result == 0 &&
+        sector[56U] == 0x53U && sector[57U] == 0xEFU;
+    kprintf("storage: Windows StorAHCI sector 2 read rc=%d magic_hi=%u magic_lo=%u\n",
+            read_result, sector[57U], sector[56U]);
+    kfree(sector);
+    if (!ext2_magic_valid)
+        kpanic("Windows StorAHCI QEMU READ(16) sector 2 failed");
+    kprintf("storage: Windows StorAHCI READ(16) sector 2 ext2 magic PASS\n");
+#if defined(OS_WINDOWS_STORAHCI_QEMU_RW_TEST)
+    if (!device->write)
+        kpanic("Windows StorAHCI QEMU write test: endpoint is read-only");
+    uint8_t write_pattern[512U];
+    uint8_t readback[512U];
+    for (uint32_t i = 0U; i < sizeof(write_pattern); ++i)
+        write_pattern[i] = (uint8_t)(0xA5U ^ (i * 37U) ^ (i >> 2U));
+    /* LBA 4095 is the final sector of the 2 MiB test image. Its containing
+     * ext2 block is free in the generated fixture; QEMU receives a private
+     * copy so this WRITE(16) cannot alter the source image. */
+    if (block_device_write(2U, 4095U, 1U, write_pattern) != 0)
+        kpanic("Windows StorAHCI QEMU WRITE(16) LBA 4095 failed");
+    kprintf("storage: Windows StorAHCI WRITE(16) completion captured; pausing before readback\n");
+    sched_sleep_ticks(500U);
+    if (block_device_read(2U, 4095U, 1U, readback) != 0)
+        kpanic("Windows StorAHCI QEMU WRITE(16) readback failed");
+    for (uint32_t i = 0U; i < sizeof(write_pattern); ++i) {
+        if (readback[i] != write_pattern[i]) {
+            kprintf("storage: Windows StorAHCI write mismatch offset=%u expected=%u actual=%u\n",
+                    i, write_pattern[i], readback[i]);
+            kpanic("Windows StorAHCI QEMU WRITE(16) data mismatch");
+        }
+    }
+    kprintf("storage: Windows StorAHCI WRITE(16) LBA 4095 readback PASS\n");
+#endif
+    thread_exit();
+}
+#endif
 
 #if defined(OS_NVME_QEMU_TEST)
 static void verify_nvme_live_mount(void) {
@@ -1669,6 +1721,34 @@ void kmain(void) {
         kprintf("pci: could not clear ATS/PRI/PASID; PCI DMA remains disabled\n");
         pci_ecam_ready = 0;
     }
+    uint64_t framebuffer_phys = 0U, framebuffer_bytes = 0U;
+    pci_framebuffer_bar_match_t framebuffer_bar_match = {0};
+    int framebuffer_range_status = framebuffer_get_physical_range(
+        &framebuffer_phys, &framebuffer_bytes);
+    int framebuffer_bar_scan_status =
+        framebuffer_range_status == 0 && pci_topology_ready && pci_ecam_ready
+            ? pci_find_unique_framebuffer_bar_match(
+                  framebuffer_phys, framebuffer_bytes,
+                  &framebuffer_bar_match)
+            : -1;
+    if (framebuffer_bar_scan_status == 0 &&
+        framebuffer_bar_match.state == PCI_FRAMEBUFFER_BAR_MATCH_UNIQUE) {
+        kprintf("display: framebuffer range %lx+%lu is uniquely contained by PCI %02x:%02x.%x BAR%lu range %lx+%lu; this does not prove active scanout ownership\n",
+                framebuffer_bar_match.framebuffer_phys,
+                framebuffer_bar_match.framebuffer_bytes,
+                (unsigned)framebuffer_bar_match.bus,
+                (unsigned)framebuffer_bar_match.device,
+                (unsigned)framebuffer_bar_match.function,
+                (unsigned long)framebuffer_bar_match.bar,
+                framebuffer_bar_match.bar_base,
+                framebuffer_bar_match.bar_bytes);
+    } else {
+        kprintf("display: framebuffer PCI BAR association UNKNOWN (range_status=%ld scan_status=%ld matches=%lu scan_complete=%lu); UNKNOWN does not mean the display is not GPU-driven\n",
+                (long)framebuffer_range_status,
+                (long)framebuffer_bar_scan_status,
+                (uint64_t)framebuffer_bar_match.match_count,
+                (uint64_t)framebuffer_bar_match.scan_complete);
+    }
     if (pci_topology_ready && pci_ecam_ready) {
         pci_display_device_info_t displays[
             PCI_DISPLAY_DEVICE_SNAPSHOT_MAX] = {0};
@@ -1728,9 +1808,35 @@ void kmain(void) {
     /* Attempt default-deny translation even after a PCI enumeration error so
      * a device that ignored the Bus Master clear cannot DMA during the fatal
      * path. No PCI capability is issued unless the validated scan succeeded. */
-    vtd_available = vtd_init(g_hhdm_offset) == 0;
-    if (!vtd_available)
-        kprintf("vtd: unavailable; PCI bus mastering will remain disabled\n");
+    amdvi_ivrs_info_t amdvi_info;
+    int amdvi_discovery = amdvi_ivrs_discover(g_hhdm_offset, &amdvi_info);
+    if (amdvi_discovery == AMDVI_DISCOVERY_PARSED ||
+        amdvi_discovery == AMDVI_DISCOVERY_PARSED_WITH_UNSUPPORTED) {
+        kprintf("amdvi: IVRS discovery units=%u segment0=%u unsupported=%x topology_reject=%x candidate=%u; hardware probe and backend initialization follow\n",
+                amdvi_info.iommu_unit_count,
+                amdvi_info.segment0_unit_count,
+                amdvi_info.unsupported_reasons,
+                amdvi_info.dma_topology_reasons,
+                (unsigned)amdvi_info.dma_topology_candidate);
+        if (amdvi_info.dma_topology_candidate && pci_topology_ready &&
+            pci_ecam_ready) {
+            amdvi_hardware_info_t amdvi_hardware;
+            if (amdvi_hardware_probe(&amdvi_info, &amdvi_hardware) == 0) {
+                kprintf("amdvi: read-only PCI/MMIO capability match validated; efr=%u translation_pre_enabled=%u; backend initialization pending\n",
+                        (unsigned)amdvi_hardware.efr_valid,
+                        (unsigned)amdvi_hardware.translation_was_enabled);
+            } else {
+                kprintf("amdvi: hardware capability probe rejected; no AMD-Vi registers were written and DMA remains unavailable\n");
+            }
+        }
+    } else if (amdvi_discovery == AMDVI_DISCOVERY_MALFORMED) {
+        kprintf("amdvi: IVRS is malformed; no AMD-Vi DMA backend\n");
+    }
+    iommu_available_state = iommu_init(g_hhdm_offset) == 0;
+    if (!iommu_available_state)
+        kprintf("iommu: unavailable; PCI bus mastering will remain disabled\n");
+    else
+        kprintf("iommu: DMA translation backend initialized\n");
     if (!pci_ecam_ready || !pci_topology_ready)
         kpanic("PCI startup validation failed; refusing device access");
 
@@ -1961,6 +2067,7 @@ void kmain(void) {
     if (driver_manager_install(supervisor, ep_echo, ep_printer) != 1) {
         kpanic("failed to install driver-manager capability");
     }
+    lwip_native_nic_policy_ready();
     irq_set_supervisor(ep_supervisor);
     if (thread_start(supervisor) != 0)
         kpanic("failed to start IRQ supervisor");
@@ -2003,6 +2110,14 @@ void kmain(void) {
         if (h5 != 5) kpanic("unexpected display capability handle %d", h5);
     }
     if (thread_start(root) != 0) kpanic("failed to start root task");
+
+#if defined(OS_WINDOWS_STORAHCI_QEMU_TEST)
+    thread_t *storahci_read_check = thread_create(
+        "windows-storahci-read-check",
+        verify_windows_storahci_sector_read, 0);
+    if (!storahci_read_check || thread_start(storahci_read_check) != 0)
+        kpanic("failed to start Windows StorAHCI QEMU read test");
+#endif
 
     const char *osapp_image = 0;
     uint64_t osapp_image_size = 0;

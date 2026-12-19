@@ -41,11 +41,14 @@ enum {
     OS_APP_CAPABILITY_TIME_FORMAT_READ = 1U << 8,
     /* Allows a Linux ABI application to post bounded desktop notifications. */
     OS_APP_CAPABILITY_NOTIFICATION_SEND = 1U << 9,
+    /* Allows bounded raw transfers to unbound USB interfaces. */
+    OS_APP_CAPABILITY_USB_ACCESS = 1U << 10,
     OS_APP_CAPABILITY_USER_MANAGED_MASK =
         OS_APP_CAPABILITY_NETWORK_CONNECT |
         OS_APP_CAPABILITY_NETWORK_LISTEN |
         OS_APP_CAPABILITY_PRINTER_SUBMIT |
-        OS_APP_CAPABILITY_NOTIFICATION_SEND,
+        OS_APP_CAPABILITY_NOTIFICATION_SEND |
+        OS_APP_CAPABILITY_USB_ACCESS,
 };
 
 enum {
@@ -64,6 +67,12 @@ typedef struct {
     const char *reason;
     const char *data_type;
 } os_app_permission_request_v1_t;
+
+static const os_app_permission_request_v1_t os_usb_access_permissions[] = {
+    {"usb.device-access", "all-connected-unbound-interfaces",
+     "Enumerate USB devices and transfer data through unbound interfaces",
+     NULL},
+};
 
 typedef struct {
     uint64_t entry_id;
@@ -91,6 +100,34 @@ typedef struct {
 #include "os_app_catalog_generated.h"
 
 #define OS_APP_CATALOG_GENERATION_V1 14ULL
+
+/* Optional immutable launch policy associated with a boot-catalog entry.
+ * Keeping it in a separate catalog preserves the V1 entry macro ABI used by
+ * user-space catalog consumers. A policy only affects boot-verified entries;
+ * installed package records cannot supply these fields. */
+#define OS_APP_LAUNCH_ARG_COUNT_MAX 16U
+#define OS_APP_LAUNCH_ENV_COUNT_MAX 16U
+#define OS_APP_LAUNCH_STRING_MAX 256U
+#define OS_APP_LAUNCH_TOTAL_BYTES_MAX 4096U
+#define OS_APP_LAUNCH_VFS_ROOT_COUNT_MAX 8U
+
+typedef struct {
+    uint64_t entry_id;
+    const char *const *extra_argv;
+    uint32_t extra_argc;
+    const char *const *extra_envp;
+    uint32_t extra_envc;
+    const char *const *read_roots;
+    uint32_t read_root_count;
+    const char *const *exec_roots;
+    uint32_t exec_root_count;
+    const char *const *write_roots;
+    uint32_t write_root_count;
+} os_builtin_app_launch_policy_v1_t;
+
+/* Add only trusted, built-in applications here. The zero sentinel keeps an
+ * empty policy catalog valid C and grants no additional arguments or roots. */
+#define OS_BUILTIN_APP_LAUNCH_POLICY_CATALOG_V1(ENTRY)
 
 /* Keep the launch registry and the compositor's user-visible catalog derived
  * from the same boot-verified entries. The generated package entries come

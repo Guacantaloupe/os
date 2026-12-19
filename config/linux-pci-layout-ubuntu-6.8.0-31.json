@@ -1,0 +1,89 @@
+{
+  "schema": "os-linux-pci-layout-v1",
+  "profile_id": 6815793,
+  "vermagic": "6.8.0-31-generic SMP preempt mod_unload modversions ",
+  "source_btf_sha256": "b284b0b6173886e87ea23bfcc296f73f455f8c953f327558488be90dc9dd0a51",
+  "structs": {
+    "pci_device_id": {
+      "size": 40,
+      "fields": {
+        "vendor": 0,
+        "device": 4,
+        "subvendor": 8,
+        "subdevice": 12,
+        "class": 16,
+        "class_mask": 20,
+        "driver_data": 24,
+        "override_only": 32
+      }
+    },
+    "pci_driver": {
+      "size": 280,
+      "fields": {
+        "name": 0,
+        "id_table": 8,
+        "probe": 16,
+        "remove": 24
+      }
+    },
+    "pci_dev": {
+      "size": 2656,
+      "fields": {
+        "dev": 192,
+        "bus": 16,
+        "devfn": 56,
+        "vendor": 60,
+        "device": 62,
+        "subsystem_vendor": 64,
+        "subsystem_device": 66,
+        "class": 68,
+        "revision": 72,
+        "irq": 964,
+        "resource": 968
+      }
+    },
+    "device": {
+      "size": 768,
+      "fields": {
+        "parent": 64,
+        "bus": 96,
+        "driver": 104,
+        "driver_data": 120,
+        "class": 712
+      }
+    },
+    "device_driver": {
+      "size": 144,
+      "fields": {
+        "name": 0,
+        "bus": 8
+      }
+    },
+    "bus_type": {
+      "size": 160,
+      "fields": {
+        "name": 0
+      }
+    },
+    "class": {
+      "size": 96,
+      "fields": {
+        "name": 0
+      }
+    },
+    "pci_bus": {
+      "size": 1072,
+      "fields": {
+        "number": 216
+      }
+    },
+    "resource": {
+      "size": 64,
+      "fields": {
+        "start": 0,
+        "end": 8,
+        "flags": 24
+      }
+    }
+  }
+}

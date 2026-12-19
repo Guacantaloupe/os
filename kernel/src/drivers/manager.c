@@ -22,6 +22,7 @@
 #include "../sched/sched.h"
 #include "../sched/thread.h"
 #include "../storage/block.h"
+#include "../net/netdev_endpoint.h"
 #include "../string.h"
 
 #if defined(__x86_64__)
@@ -375,15 +376,26 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                     DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
                 const uint64_t service_flags =
                     DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
-                    DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT;
+                    DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
+                    DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL;
                 if (resource->arg0 >= DRIVER_MANIFEST_RESOURCE_MAX ||
                     (resource->arg1 & ~(lifecycle_flags | service_flags)) ||
-                    ((resource->arg1 & service_flags) == service_flags) ||
+                    ((resource->arg1 &
+                      (DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                       DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT)) ==
+                     (DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                      DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT)) ||
                     ((resource->arg1 & lifecycle_flags) &&
                      (resource->arg0 !=
                           DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
                       (resource->rights & (CAP_READ | CAP_WRITE)) !=
                           (CAP_READ | CAP_WRITE))))
+                    return -1;
+                if ((resource->arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
+                    (resource->arg0 !=
+                         DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
+                     (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                         (CAP_READ | CAP_WRITE)))
                     return -1;
                 if ((resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT) &&
                     (resource->rights & (CAP_READ | CAP_WRITE)) !=
@@ -401,9 +413,11 @@ static int manifest_validate(const driver_manifest_t *manifest) {
             } else if (resource->arg1) return -1;
             if (resource->type == DRIVER_RESOURCE_ENDPOINT_SERVICE) {
                 if (resource->arg0 != DRIVER_SERVICE_ECHO &&
-                    resource->arg0 != DRIVER_SERVICE_PRINTER)
+                    resource->arg0 != DRIVER_SERVICE_PRINTER &&
+                    resource->arg0 != DRIVER_SERVICE_USB_HOST)
                     return -1;
-                if (resource->arg0 == DRIVER_SERVICE_PRINTER &&
+                if ((resource->arg0 == DRIVER_SERVICE_PRINTER ||
+                     resource->arg0 == DRIVER_SERVICE_USB_HOST) &&
                     (resource->rights & (CAP_READ | CAP_WRITE)) !=
                         (CAP_READ | CAP_WRITE))
                     return -1;
@@ -449,8 +463,6 @@ static int manifest_validate(const driver_manifest_t *manifest) {
         case DRIVER_RESOURCE_PCI_DEVICE:
             if (!(resource->rights & CAP_READ) ||
                 (resource->rights & (CAP_GRANT | CAP_INPUT)) ||
-                ((resource->rights & CAP_DMA) &&
-                 !(resource->rights & CAP_WRITE)) ||
                 resource->reserved || resource->parent_resource ||
                 resource->arg0 > UINT8_MAX ||
                 resource->arg1 >= 32 || resource->arg2 >= 8) return -1;
@@ -458,7 +470,7 @@ static int manifest_validate(const driver_manifest_t *manifest) {
         case DRIVER_RESOURCE_PCI_MATCH:
             if (!(resource->rights & CAP_READ) || resource->reserved ||
                 (resource->rights & CAP_GRANT) ||
-                ((resource->rights & CAP_DMA) &&
+                ((resource->rights & CAP_INPUT) &&
                  !(resource->rights & CAP_WRITE)) ||
                 resource->parent_resource ||
                 (resource->arg0 != DRIVER_PCI_MATCH_ANY_ID &&
@@ -476,8 +488,6 @@ static int manifest_validate(const driver_manifest_t *manifest) {
         case DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM:
             if (!(resource->rights & CAP_READ) || resource->reserved ||
                 (resource->rights & (CAP_GRANT | CAP_INPUT)) ||
-                ((resource->rights & CAP_DMA) &&
-                 !(resource->rights & CAP_WRITE)) ||
                 resource->parent_resource || resource->arg0 == 0 ||
                 resource->arg0 >= UINT16_MAX ||
                 resource->arg1 >= UINT16_MAX ||
@@ -711,15 +721,28 @@ static int manifests_share_mmio(const driver_manifest_t *a,
         uint64_t a_base, a_size;
         int a_result = manifest_mmio_physical_range(
             a, &a->resources[i], &a_base, &a_size);
-        if (a_result < 0) return 1;
+        if (a_result < 0) {
+            kprintf("driver-manager: invalid MMIO range in %s resource %u\n",
+                    a->name, i);
+            return 1;
+        }
         if (!a_result) continue;
         for (uint32_t j = 0; j < b->resource_count; ++j) {
             uint64_t b_base, b_size;
             int b_result = manifest_mmio_physical_range(
                 b, &b->resources[j], &b_base, &b_size);
-            if (b_result < 0) return 1;
+            if (b_result < 0) {
+                kprintf("driver-manager: invalid MMIO range in %s resource %u\n",
+                        b->name, j);
+                return 1;
+            }
             if (b_result && manifest_ranges_overlap(
-                    a_base, a_size, b_base, b_size)) return 1;
+                    a_base, a_size, b_base, b_size)) {
+                kprintf("driver-manager: MMIO overlap %s[%u]=%lx+%lx %s[%u]=%lx+%lx\n",
+                        a->name, i, a_base, a_size,
+                        b->name, j, b_base, b_size);
+                return 1;
+            }
         }
     }
     return 0;
@@ -782,6 +805,10 @@ static int install_manifest_resource(thread_t *driver,
             return cap_install(driver, OBJ_ENDPOINT, echo_endpoint,
                                resource->rights);
         if (resource->arg0 == DRIVER_SERVICE_PRINTER &&
+            printer_service_endpoint)
+            return cap_install(driver, OBJ_ENDPOINT,
+                               printer_service_endpoint, resource->rights);
+        if (resource->arg0 == DRIVER_SERVICE_USB_HOST &&
             printer_service_endpoint)
             return cap_install(driver, OBJ_ENDPOINT,
                                printer_service_endpoint, resource->rights);
@@ -1014,15 +1041,19 @@ static int launch_manifest(manifest_state_t *state) {
             return -1;
         }
     }
+    /* Publish the group identity before the runnable thread can execute. A
+     * managed service capability (such as netdev control) may be validated
+     * during its first syscall on another CPU. */
+    state->driver_group_id = driver->group_id;
+    state->stopping = 0;
     if (thread_start(driver) != 0) {
         for (uint32_t i = 0; i < manifest->resource_count; ++i)
             if (manifest->resources[i].type == DRIVER_RESOURCE_IRQ)
                 irq_driver_start_cancel(driver, handles[i]);
+        state->driver_group_id = 0U;
         kill_unstarted_driver(driver);
         return -1;
     }
-    state->driver_group_id = driver->group_id;
-    state->stopping = 0;
     return 0;
 }
 
@@ -1053,39 +1084,58 @@ int driver_manager_install(struct thread *supervisor,
         }
         external_manifest_t *external = &external_manifests[manifest_count];
         int valid = manifest_parse_external(blob, blob_size, external) == 0;
+        const char *reject_reason = valid ? NULL : "wire parse";
         /* Firmware IDs identify boot blobs globally, not just within one
          * manifest. Check against already accepted policies before manifest
          * validation can populate the ID-keyed immutable-blob cache. */
         for (uint32_t j = 0; valid && j < manifest_count; ++j) {
             if (manifests_share_firmware_id(
-                    manifest_states[j].manifest, &external->manifest))
+                    manifest_states[j].manifest, &external->manifest)) {
                 valid = 0;
+                reject_reason = "firmware ID collision";
+            }
         }
-        if (valid && manifest_validate(&external->manifest) != 0)
+        if (valid && manifest_validate(&external->manifest) != 0) {
             valid = 0;
-        if (valid && manifest_has_duplicate_pci_target(&external->manifest))
+            reject_reason = "policy validation";
+        }
+        if (valid && manifest_has_duplicate_pci_target(&external->manifest)) {
             valid = 0;
+            reject_reason = "duplicate PCI target in manifest";
+        }
         uint32_t snapshot_id = valid
             ? manifest_snapshot_device_id(&external->manifest) : UINT32_MAX;
         for (uint32_t j = 0; valid && j < manifest_count; ++j) {
             uint32_t existing_snapshot_id = manifest_snapshot_device_id(
                 manifest_states[j].manifest);
-            if (manifest_states[j].manifest->id == external->manifest.id ||
-                manifests_share_irq(manifest_states[j].manifest,
-                                    &external->manifest) ||
-                manifests_share_io_ports(manifest_states[j].manifest,
-                                         &external->manifest) ||
-                manifests_share_pci_target(manifest_states[j].manifest,
-                                           &external->manifest) ||
-                manifests_share_mmio(manifest_states[j].manifest,
-                                     &external->manifest) ||
-                (snapshot_id != UINT32_MAX &&
-                 existing_snapshot_id == snapshot_id))
+            const char *conflict = NULL;
+            if (manifest_states[j].manifest->id == external->manifest.id) {
+                conflict = "manifest ID collision";
+            } else if (manifests_share_irq(manifest_states[j].manifest,
+                                           &external->manifest)) {
+                conflict = "overlapping IRQ";
+            } else if (manifests_share_io_ports(manifest_states[j].manifest,
+                                                &external->manifest)) {
+                conflict = "overlapping I/O ports";
+            } else if (manifests_share_pci_target(
+                           manifest_states[j].manifest,
+                           &external->manifest)) {
+                conflict = "overlapping PCI target";
+            } else if (manifests_share_mmio(manifest_states[j].manifest,
+                                            &external->manifest)) {
+                conflict = "overlapping or invalid MMIO range";
+            } else if (snapshot_id != UINT32_MAX &&
+                       existing_snapshot_id == snapshot_id) {
+                conflict = "block snapshot ID collision";
+            }
+            if (conflict) {
                 valid = 0;
+                reject_reason = conflict;
+            }
         }
         if (!valid) {
-            kprintf("driver-manager: rejecting invalid manifest module %s\n",
-                    tag);
+            kprintf("driver-manager: rejecting manifest module %s (%s)\n",
+                    tag, reject_reason ? reject_reason : "unknown reason");
             continue;
         }
         manifest_states[manifest_count++].manifest = &external->manifest;
@@ -1115,6 +1165,42 @@ int driver_manager_install(struct thread *supervisor,
     manager_initialized = 1;
 
     return handle;
+}
+
+int driver_manager_pci_bdf_reserved(uint8_t bus, uint8_t device,
+                                    uint8_t function) {
+    if (!manager_initialized) return -1;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const driver_manifest_t *manifest = manifest_states[i].manifest;
+        if (!manifest) continue;
+        for (uint32_t r = 0; r < manifest->resource_count; ++r) {
+            uint8_t target_bus, target_device, target_function;
+            if (manifest_pci_resource_target(&manifest->resources[r],
+                                             &target_bus, &target_device,
+                                             &target_function) &&
+                target_bus == bus && target_device == device &&
+                target_function == function)
+                return 1;
+        }
+    }
+    return 0;
+}
+
+int driver_manager_pci_slot_reserved(uint8_t bus, uint8_t device) {
+    if (!manager_initialized) return -1;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const driver_manifest_t *manifest = manifest_states[i].manifest;
+        if (!manifest) continue;
+        for (uint32_t r = 0; r < manifest->resource_count; ++r) {
+            uint8_t target_bus, target_device, target_function;
+            if (manifest_pci_resource_target(&manifest->resources[r],
+                                             &target_bus, &target_device,
+                                             &target_function) &&
+                target_bus == bus && target_device == device)
+                return 1;
+        }
+    }
+    return 0;
 }
 
 int driver_manager_install_service_cap(struct thread *service) {
@@ -1263,6 +1349,32 @@ int driver_manager_install_manifest_endpoint(
                     state->private_endpoints[endpoint_slot], rights);
     sched_unlock();
     return handle;
+}
+
+int driver_manager_authorize_netdev_control_endpoint_locked(
+    uint64_t group_id, struct endpoint *endpoint) {
+    if (!manager_initialized || !group_id || !endpoint) return -1;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        manifest_state_t *state = &manifest_states[i];
+        if ((!state->started && !state->launching) || state->stopping ||
+            state->driver_group_id != group_id ||
+            state->private_endpoints[
+                DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID] != endpoint)
+            continue;
+        for (uint32_t r = 0; r < state->manifest->resource_count; ++r) {
+            const manifest_resource_t *resource =
+                &state->manifest->resources[r];
+            if (resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
+                resource->arg0 ==
+                    DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID &&
+                (resource->arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
+                (resource->rights & (CAP_READ | CAP_WRITE)) ==
+                    (CAP_READ | CAP_WRITE))
+                return 0;
+        }
+        return -1;
+    }
+    return -1;
 }
 
 int driver_manager_gpu_output_provider_count(uint32_t *count_out) {
@@ -1463,6 +1575,7 @@ int driver_manager_request_stop(struct thread *caller, int manager_handle,
     endpoint_t *service_endpoint = state->private_endpoints[
         DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID];
     int stop_supported = 0;
+    int netdev_control_supported = 0;
     for (uint32_t i = 0; i < state->manifest->resource_count; ++i) {
         const manifest_resource_t *resource =
             &state->manifest->resources[i];
@@ -1472,15 +1585,19 @@ int driver_manager_request_stop(struct thread *caller, int manager_handle,
             (resource->rights & (CAP_READ | CAP_WRITE)) ==
                 (CAP_READ | CAP_WRITE)) {
             stop_supported = 1;
-            break;
         }
+        if (resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
+            resource->arg0 == DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID &&
+            (resource->arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
+            (resource->rights & (CAP_READ | CAP_WRITE)) ==
+                (CAP_READ | CAP_WRITE))
+            netdev_control_supported = 1;
     }
     if (!stop_supported || !service_endpoint || !state->driver_group_id)
         return -1;
 
     ipc_msg_t control = {0};
     control.label = OS_DRIVER_CONTROL_LABEL;
-    control.data[0] = OS_DRIVER_CONTROL_ORDERLY_STOP;
     control.data[1] = manifest_id;
     control.cap_handle = -1;
 
@@ -1491,7 +1608,24 @@ int driver_manager_request_stop(struct thread *caller, int manager_handle,
         sched_unlock();
         return -1;
     }
+    uint64_t netdev_identity = 0U;
+    int netdev_down = 0;
+    if (netdev_control_supported) {
+        netdev_down = netdev_endpoint_admin_down_group_locked(
+            state->driver_group_id, service_endpoint, &netdev_identity);
+        if (netdev_down < 0) {
+            sched_unlock();
+            return -1;
+        }
+    }
+    control.data[0] = netdev_down
+        ? OS_DRIVER_CONTROL_NETDEV_ADMIN_DOWN_AND_STOP
+        : OS_DRIVER_CONTROL_ORDERLY_STOP;
+    control.data[2] = netdev_down ? netdev_identity : 0U;
     if (endpoint_shutdown_locked(service_endpoint, &control) != 0) {
+        if (netdev_down > 0)
+            netdev_endpoint_admin_rollback_down_group_locked(
+                state->driver_group_id, netdev_identity);
         sched_unlock();
         return -1;
     }

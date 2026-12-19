@@ -40,6 +40,11 @@
       "type": "endpoint_service",
       "rights": ["read", "write"],
       "arg0": 3
+    },
+    {
+      "type": "endpoint_service",
+      "rights": ["read", "write"],
+      "arg0": 4
     }
   ]
 }

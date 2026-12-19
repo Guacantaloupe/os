@@ -120,9 +120,35 @@ static int group_profile_valid(const driver_compat_linux_group_profile_t *p) {
                                 DRIVER_COMPAT_LINUX_GROUP_NAME_MAX - 1U) ||
             entry->provider_index >= p->module_count ||
             (entry->flags & ~DRIVER_COMPAT_LINUX_GROUP_EXPORT_GPL_ONLY) ||
-            entry->reserved ||
+            (entry->symbol_type != DRIVER_COMPAT_LINUX_GROUP_SYMBOL_OBJECT &&
+             entry->symbol_type !=
+                DRIVER_COMPAT_LINUX_GROUP_SYMBOL_FUNCTION) ||
             !group_namespace_valid(entry->name_space,
                                    entry->namespace_length))
+            return 0;
+        if (entry->symbol_type ==
+                DRIVER_COMPAT_LINUX_GROUP_SYMBOL_FUNCTION) {
+            if (entry->symbol_size || entry->shared_data_offset ||
+                entry->shared_data_permissions ||
+                entry->shared_data_alignment)
+                return 0;
+        } else if (!entry->symbol_size ||
+                   !entry->shared_data_alignment ||
+                   entry->shared_data_alignment > LINUX_GROUP_PAGE_SIZE ||
+                   (entry->shared_data_alignment &
+                    (entry->shared_data_alignment - 1U)) ||
+                   (entry->shared_data_offset &
+                    (entry->shared_data_alignment - 1U)) ||
+                   (entry->shared_data_permissions !=
+                        DRIVER_COMPAT_X64_MEMORY_READ &&
+                    entry->shared_data_permissions !=
+                        (DRIVER_COMPAT_X64_MEMORY_READ |
+                         DRIVER_COMPAT_X64_MEMORY_WRITE)) ||
+                   entry->shared_data_offset >
+                       DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_MAX_BYTES ||
+                   entry->symbol_size >
+                       DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_MAX_BYTES -
+                           entry->shared_data_offset)
             return 0;
         if ((entry->name_length == sizeof("init_module") - 1U &&
              group_bytes_equal(entry->name, "init_module",
@@ -132,9 +158,18 @@ static int group_profile_valid(const driver_compat_linux_group_profile_t *p) {
                                entry->name_length)))
             return 0;
         for (uint32_t j = 0; j < i; ++j)
-            if (p->exports[j].name_length == entry->name_length &&
-                group_bytes_equal(p->exports[j].name, entry->name,
-                                  entry->name_length))
+            if ((p->exports[j].name_length == entry->name_length &&
+                 group_bytes_equal(p->exports[j].name, entry->name,
+                                   entry->name_length)) ||
+                (entry->symbol_type ==
+                     DRIVER_COMPAT_LINUX_GROUP_SYMBOL_OBJECT &&
+                 p->exports[j].symbol_type ==
+                     DRIVER_COMPAT_LINUX_GROUP_SYMBOL_OBJECT &&
+                 entry->shared_data_offset <
+                     p->exports[j].shared_data_offset +
+                         p->exports[j].symbol_size &&
+                 p->exports[j].shared_data_offset <
+                     entry->shared_data_offset + entry->symbol_size))
                 return 0;
     }
     return 1;
@@ -193,10 +228,40 @@ static int group_export_resolve(
                 !group_bytes_equal(symbol->name, profile->name,
                                    profile->name_length))
                 continue;
-            if (symbol->symbol_type != 2U ||
-                symbol->guest_offset >= module->instance->code_size)
-                return -1;
-            runtime->guest_offset = symbol->guest_offset;
+            if (symbol->symbol_type != profile->symbol_type) return -1;
+            if (symbol->symbol_type ==
+                    DRIVER_COMPAT_LINUX_GROUP_SYMBOL_FUNCTION) {
+                if (symbol->guest_offset >= module->instance->code_size)
+                    return -1;
+                runtime->guest_offset = symbol->guest_offset;
+            } else {
+                uint64_t image_end = (uint64_t)module->instance->code_size +
+                                     module->instance->data_size;
+                if (!group->shared_data ||
+                    symbol->symbol_size != profile->symbol_size ||
+                    symbol->guest_offset < module->instance->code_size ||
+                    (symbol->guest_offset &
+                     (profile->shared_data_alignment - 1U)) ||
+                    symbol->guest_offset > image_end ||
+                    symbol->symbol_size > image_end - symbol->guest_offset ||
+                    profile->shared_data_offset >
+                        group->shared_data_capacity ||
+                    profile->symbol_size > group->shared_data_capacity -
+                        profile->shared_data_offset ||
+                    driver_compat_x64_guest_copy_from(
+                        module->instance, symbol->guest_offset,
+                        group->shared_data + profile->shared_data_offset,
+                        profile->symbol_size) != 0)
+                    return -1;
+                runtime->shared_data_offset =
+                    profile->shared_data_offset;
+                runtime->shared_guest_address =
+                    DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_GUEST_BASE +
+                    profile->shared_data_offset;
+                runtime->symbol_size = profile->symbol_size;
+                runtime->shared_data_permissions =
+                    profile->shared_data_permissions;
+            }
             runtime->symbol_type = symbol->symbol_type;
             runtime->resolved = 1U;
             ++matches;
@@ -334,6 +399,50 @@ static int group_allocate_guest_memory(driver_compat_linux_group_t *group) {
         return -1;
     group->scratch_data = group->scratch_code + max_image_capacity;
     group->scratch_capacity = max_image_capacity;
+    uint32_t shared_data_bytes = 0U;
+    for (uint32_t i = 0; i < group->profile->export_count; ++i) {
+        const driver_compat_linux_group_export_profile_t *entry =
+            &group->profile->exports[i];
+        if (entry->symbol_type !=
+            DRIVER_COMPAT_LINUX_GROUP_SYMBOL_OBJECT)
+            continue;
+        uint32_t end = entry->shared_data_offset + entry->symbol_size;
+        if (end > shared_data_bytes) shared_data_bytes = end;
+    }
+    if (shared_data_bytes) {
+        if (shared_data_bytes > DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_MAX_BYTES ||
+            group_map_range(group, shared_data_bytes, &group->shared_data) != 0)
+            return -1;
+        group->shared_data_capacity = shared_data_bytes;
+        group->shared_data_guest_base =
+            (uint32_t)DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_GUEST_BASE;
+        for (uint32_t i = 0; i < shared_data_bytes; ++i)
+            group->shared_data[i] = 0U;
+    }
+    return 0;
+}
+
+static int group_install_shared_aliases(
+    driver_compat_linux_group_t *group,
+    driver_compat_linux_group_member_t *member) {
+    if (!group || !member || !member->loaded) return -1;
+    for (uint32_t i = 0; i < group->profile->export_count; ++i) {
+        const driver_compat_linux_group_export_profile_t *entry =
+            &group->profile->exports[i];
+        if (entry->symbol_type !=
+            DRIVER_COMPAT_LINUX_GROUP_SYMBOL_OBJECT)
+            continue;
+        if (!group->shared_data ||
+            driver_compat_x64_shared_data_region_install(
+                &member->instance,
+                DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_GUEST_BASE +
+                    entry->shared_data_offset,
+                entry->symbol_size,
+                group->shared_data + entry->shared_data_offset,
+                (uint8_t)entry->shared_data_permissions) != 0)
+            return -1;
+        group->shared_data_alias_count++;
+    }
     return 0;
 }
 
@@ -369,6 +478,10 @@ static int group_release_memory(driver_compat_linux_group_t *group) {
     group->scratch_code = 0;
     group->scratch_data = 0;
     group->scratch_capacity = 0;
+    group->shared_data = 0;
+    group->shared_data_capacity = 0;
+    group->shared_data_guest_base = 0;
+    group->shared_data_alias_count = 0;
     uint32_t member_count = group->profile
         ? group->profile->module_count : 0U;
     for (uint32_t i = 0; i < member_count; ++i) {
@@ -411,6 +524,8 @@ static int group_export_dispatch(void *context, uint32_t shim_id,
         target_module->state != DRIVER_COMPAT_LINUX_MODULE_ACTIVE ||
         target_module->instance != &target->instance ||
         target->instance.state != DRIVER_COMPAT_X64_HALTED ||
+        export_entry->symbol_type !=
+            DRIVER_COMPAT_LINUX_GROUP_SYMBOL_FUNCTION ||
         !export_entry->guest_offset)
         return -1;
     arguments[0] = guest->gpr[DRIVER_COMPAT_X64_RDI];
@@ -524,6 +639,19 @@ int driver_compat_linux_group_prepare(
             .name_space = profile->exports[i].name_space,
             .namespace_length = profile->exports[i].namespace_length,
             .shim_id = DRIVER_COMPAT_LINUX_GROUP_SHIM_ID_BASE + i,
+            .symbol_type = profile->exports[i].symbol_type,
+            .symbol_size = profile->exports[i].symbol_size,
+            .shared_data_alignment =
+                profile->exports[i].shared_data_alignment,
+            .shared_data_offset = profile->exports[i].shared_data_offset,
+            .shared_data_permissions =
+                profile->exports[i].shared_data_permissions,
+            .shared_guest_address =
+                profile->exports[i].symbol_type ==
+                    DRIVER_COMPAT_LINUX_GROUP_SYMBOL_OBJECT
+                    ? DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_GUEST_BASE +
+                          profile->exports[i].shared_data_offset
+                    : 0U,
         };
     }
     binding->group_module_count = profile->module_count;
@@ -554,7 +682,8 @@ int driver_compat_linux_group_prepare(
             goto fail;
         member->loaded = 1U;
         group->loaded_count++;
-        if (member->module.image_info.code_size >
+        if (group_install_shared_aliases(group, member) != 0 ||
+            member->module.image_info.code_size >
                 member->image_capacity ||
             member->module.image_info.data_size >
                 member->image_capacity ||

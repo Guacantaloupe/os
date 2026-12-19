@@ -147,6 +147,8 @@ capability rights 建立 RW/NX 映射。外部 framebuffer 页不进入 PMM RAM 
 显示服务器、输入/呈现同步、EGL/WSI 或 Mesa；AArch64 的页尾不能完整分类时，内核仅映射
 给内核并通过 Linux DISPLAY_PRESENT syscall 逐行复制可见像素，不把页尾暴露给用户进程。
 SDL3 使用直接映射或此呈现回退；AArch64 通过行呈现回退完成 QEMU framebuffer 绘制与 present 验收，见 `scripts/run-aarch64-sdl3-qemu.ps1`。
+
+Framebuffer 还提供 generation 绑定的写入 quiesce：begin 同时关闭已知内核写入口、Linux `DISPLAY_PRESENT` 和新的用户映射；status 只报告在途 writer 是否排空；task-context complete 撤销由 Linux `DISPLAY_MAP`、`SYS_MEMOBJ_MAP` 与 addrspace mapping 建立的登记映射，并执行 VMM TLB shootdown。只有 complete 成功且登记映射计数归零后才能 resume；部分失败保持关闭。该机制不阻止内核绕过接口直接写 raw `surface.pixels`，也不证明固件 display engine 已停止 scanout，因此不代表 GPU 显示所有权已移交。
 调度器按线程组累计所有 CPU 上的实际运行 tick，优先选择累计运行量较少的就绪组，
 组内再按线程轮转；因此一个驱动增加工作线程不会按线程数放大 CPU 份额。
 用户映像代码页只读且可执行；栈和普通 MemoryObject 映射不可执行。
@@ -542,13 +544,15 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
    传统配置端口扫描 segment 0 并关闭 Bus Master；发现设备却无法清除时立即停止启动。
    中断保持关闭，直到 APIC 和路由完成初始化。
    完成 PMM、BSP 异常表和 ACPI 最小初始化后，再以 MCFG/ECAM 对全部声明 segment
-   执行完整的 DMA/中断静默（含 ATS/PRI/PASID）并启用 VT-d 默认拒绝，早于完整内存映射
+   执行完整的 DMA/中断静默（含 ATS/PRI/PASID）并启用默认拒绝的 IOMMU translation：按
+   DMAR/IVRS 选择 VT-d 或受限 AMD-Vi 后端；一旦所选后端初始化失败就拒绝 DMA，不切换到
+   另一个可能已被部分改写的硬件单元；早于完整内存映射
    串口输出和分配器自检；扩展功能同样覆盖拓扑不可达和暂不支持 segment 的设备。
    传统扫描只是尽早降低风险，ECAM 完整扫描才是启动是否继续的判据。
    未完成 PCI 设备到 IRQ endpoint 的受控路由前，PCI 函数的 INTx 保持禁用。中断能力链损坏或
    活动中断无法关闭时拒绝继续启动；未识别外部向量有默认 EOI 入口。
    在 AP 和用户任务
-   启动前启用 VT-d 默认拒绝 translation。VT-d 初始化校验 48-bit 页表能力、硬件
+   启动前必须有默认拒绝的 IOMMU translation；VT-d 初始化会校验 48-bit 页表能力、硬件
    Domain-ID 上限和撤销所需的 DMA drain；Domain ID 只在旧 context/IOTLB 失效后释放复用，
    避免驱动重启累计耗尽有限的硬件 ID；VT-d 主版本 5 及以下使用寄存器式失效，
    主版本 6 及以上要求硬件支持队列式失效并通过完成状态确认，否则拒绝启用 DMA。
@@ -669,11 +673,12 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
    启用 DMA。每次 IOTLB 失效都请求排空已翻译的读写，完成后才解 pin
    或回收页表。缺少任一排空能力时不开放 PCI DMA，所有设备保持 Bus Master 关闭。部分 DMA
    map 失败时先回滚页表并完成失效/排空；DMA unmap 完成失效/排空后回收空二级页表，避免设备
-   缓存临时翻译后访问已解 pin 的帧，也避免驱动通过 map/unmap churn 持续消耗页表页。每个 VT-d
-   设备域最多映射 4096 个 DMA 页（16 MiB）和 256 个活动二级页表页，所有设备域合计最多
-   4096 页（16 MiB）二级页表，阻止多个独立驱动累计耗尽内核物理页。驱动 DMA 租约按 IOVA
-   排序，区间覆盖检查为线性扫描，避免在全局调度锁内对大量小映射执行二次查找；所有设备域的
-   活动 DMA 映射总量另限 65536 页（256 MiB），限制多域累积的映射和撤销工作量。
+   缓存临时翻译后访问已解 pin 的帧，也避免驱动通过 map/unmap churn 持续消耗页表页。每个
+   VT-d/AMD-Vi 设备域最多映射 32768 个 DMA 页（128 MiB）和 256 个活动二级页表页，所有设备域
+   合计最多 4096 页（16 MiB）二级页表，阻止多个独立驱动累计耗尽内核物理页。驱动 DMA 租约按
+   IOVA 排序，区间覆盖检查为线性扫描，避免在全局调度锁内对大量小映射执行二次查找；所有设备域
+   的活动 DMA 映射总量另限 65536 页（256 MiB）。每个设备另限 4096 个 DMA 映射记录；解绑/撤销
+   批处理数组和自动 IOVA 重试使用这一独立记录上限，不随 32768 页容量增长。
    PCI 已加入 segment-0 MCFG/ECAM 扩展配置空间读取，缺失或非法 MCFG 时 PCI DMA 关闭；开启
    发放 DMA capability 和开启 Bus Master 前都会沿扫描到的上游 PCI bridge 路径验证并启用
    ACS Source Validation、P2P Request/Completion Redirect 与 Upstream Forwarding，任一路径
@@ -753,6 +758,17 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
   条目均不重叠的范围，并立即登记为内核保护 MMIO。四核 QEMU 把 e1000e 放在
   ACS root port 后时，VT-d、收发帧和 DHCP lease 均已运行；内建 AHCI 仍因 bus 0
   无法证明 ACS 隔离而不授予 bus mastering。AHCI 单扇区命令与映射撤销路径已有 QEMU 证据；独立诊断脚本也验证了未映射 IOVA 触发 VT-d fault 后，watchdog 隔离 requester 并终止所属驱动组。该故障探针只编入诊断镜像，脚本结束会恢复普通启动镜像；物理控制器和更广泛的存储命令覆盖仍待验证。
+
+  AMD-Vi 现在是按 IVRS 选择的窄 x86 后端：只接受单个 segment-0
+  IVHD 0x11、零 flags、单一零 flags DEV_ALL、无 IVMD/未知路由且 EFR2=0；启动时还校验
+  PCI capability 链、IVHD 与 PCI capability 编程的 MMIO base 完全匹配、EFR 与 ACPI 镜像一致，
+  并拒绝任何已启用 translation、已编程表/队列或非空队列状态。后端映射标准 16KiB 寄存器窗口，
+  预先写入 65,536 个 `V=1, TV=0` 的默认拒绝 DTE，再启动有界 512 项 command/event ring；
+  每个 requester 使用独立 DID 和四级 SLPT，映射撤销通过 requester/DID invalidation 与
+  completion-wait store 排空后才回收页表。Bus Master 无法确认关闭时会保持 DTE deny 并保留域、
+  DID 与 backing。该 AMD-Vi 路径只完成 x86_64 编译和整核临时链接检查，没有 QEMU 或实体 AMD
+  平台运行验证；它是 DMA 隔离后端，不是 AMDGPU 图形驱动或渲染支持。VT-d 仍优先，AMD-Vi
+  不支持的拓扑/能力继续拒绝 DMA。
 
 - M11 AArch64 基础移植：独立 Limine/ELF 构建；EL1 启动栈与异常向量；
   TTBR1 内核映射、TTBR0 用户地址空间；EL0 `svc` 系统调用；AAPCS64
@@ -856,7 +872,7 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 
 2026-12-05 VirtIO-GPU 2D 路径增量：x86-64 Wayland session 可选启动 Ring 3 VirtIO-GPU 服务，通过限权私有 endpoint 向 compositor 提供查询和帧呈现 RPC；超时 IPC 会撤销服务侧派生能力，映射/呈现失败会撤销 compositor 帧缓冲能力。GPU 服务通过 manifest 的 `GPU_OUTPUT` 角色发现，不再由内核写死 VirtIO manifest ID 和模块名；该角色当前要求系统中恰有一个 provider，歧义时回退固件 framebuffer。`scripts/run-wayland-qemu.ps1 -VirtioGpu` 可选择加入该服务与 `virtio-gpu-pci`。x86-64 全量镜像构建、AArch64 compositor 目标构建通过；尚未做 QEMU guest 验收。此路径只提交 CPU 绘制的 2D 帧，不提供 Intel/NVIDIA 原生驱动或 3D 加速。
 
-2026-12-05 GPU 上游核对：Intel i915/Xe、ROCm AMDGPU 和 NVIDIA open-gpu-kernel-modules 已列入 [GPU upstream references](gpu-upstream.md)。它们都是 Linux 驱动栈/回移源码，当前 OS 未实现相应 Linux DRM/KMS 与内存 ABI，不能直接作为本机驱动加载。开发主机报告 NVIDIA RTX 4060 Laptop PCI `10DE:28A0` 和 Intel UHD PCI `8086:A7A8`；没有 AMD GPU 被枚举。当前仍无 Intel/AMD/NVIDIA 原生绑定或硬件加速。
+2026-12-05 GPU 上游核对：Intel i915/Xe、ROCm AMDGPU 和 NVIDIA open-gpu-kernel-modules 已列入 [GPU upstream references](gpu-upstream.md)。它们都是 Linux 驱动栈/回移源码，当前 OS 未实现相应 Linux DRM/KMS 与内存 ABI，不能直接作为本机驱动加载。该记录中的 Intel `8086:A7A8` 主机枚举信息已由 12-06 的复查纠正：当前 Windows `Win32_VideoController` 只列出 NVIDIA RTX 4060 Laptop PCI `10DE:28A0`，Intel/AMD 显卡不在当前枚举中。当前仍无 Intel/AMD/NVIDIA 原生绑定或硬件加速。
 
 2026-12-05 PCI 设备信息 ABI 1.34：`SYS_DEVICE_INFO` 尾部增加 PCI 子系统厂商/设备 ID，并在 x86-64 与 AArch64 的设备 capability 中缓存和重验这些值；同设备/厂商 ID 但板卡子系统 ID 改变的热插拔替换不再继承旧 capability。通过 `KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS` 声明该字段；保留原 168 字节前缀，旧容量查询仍收到对应长度的新旧兼容前缀。BAR 仍由内核预先探测并由 capability 限权，驱动只读取身份元数据，不因此获得新的 MMIO 或 DMA 权限。运行验收尚待完成。
 
@@ -882,3 +898,11 @@ DBT/SFI 只负责翻译指令并约束 CPU 侧内存和控制流，不能替代 
 2026-12-05 Linux BTF PCI 布局提取：新增 `scripts/linux_btf_pci_layout.py`，可读取 x86-64 ELF `vmlinux` 的 `.BTF` section 或原始 BTF，解析基础/扩展 BTF kinds、修饰符、成员、指针和数组，核验 PCI 注册路径所需的目标结构、字段类型与大小，并输出 profile generator 接受的 digest-bound JSON。解析拒绝非 x86-64 ELF、非 little-endian、冲突 struct 定义、bitfield 关键字段、非法资源数组和不完整 BTF。修正 `pci_dev.devfn` 为上游实际的 32-bit `unsigned int`，同步更新 schema/合成器。Python AST/CLI 帮助和启用 MMIO/DMA/firmware 的 x86-64 shim 编译检查通过；当前没有目标 `vmlinux` BTF 供真实布局提取/交叉核验，也没有真实 `.ko` 或 GPU 运行验收。
 
 2026-12-05 VirtIO-GPU EDID 与分辨率切换：Ring 3 2D provider 在设备提供时协商 EDID，校验头、块数、每个 128 字节块校验和及 CTA 数据边界；有界解析渐进式 base/CTA 分辨率，并拒绝超出 DMA 帧预算的模式。`SET_MODE` 为新尺寸创建独立 host resource、复用驱动私有的大帧 DMA backing、清屏并上传，在 fenced `SET_SCANOUT` 完成后才更新活动模式和 output generation，再释放旧 resource；所有 control queue 请求现在使用唯一 fence ID 并核对响应回显，模糊完成会关闭 provider 并走设备复位/Bus Master 关闭路径。EDID 不可用或无效时只暴露当前分辨率；刷新率仍未知，compositor 和 Settings 尚未连接分辨率选择，且无多显示器、热插拔、QEMU guest 或实体设备运行验收。此能力属于 VirtIO 2D 输出，不是 Intel/AMD/NVIDIA 原生驱动或 3D 加速。
+
+2026-12-06 Intel i915 FORCEWAKE 权限收紧：撤销 A7A8 Ring 3 服务对 BAR0 页 10 的可写映射，新增 ABI 1.36 `SYS_I915_FORCEWAKE_UPDATE`，内核只接受已绑定 `8086:A7A8` 显示设备 BAR0+`0xA278` 上的 bit 0 或 bit 15 掩码写。释放失败时服务保留 ACK/status 映射及 PCI 解码状态，并在收到后续状态或停止请求时重试清理。服务和 manifest 构建通过，x86-64 内核源码编译与链接通过；完整镜像构建随后在 Mesa 配置阶段因主机 Python 缺少 PyYAML 中断。没有实体 Intel GPU 运行验收；此改动只收紧并加固 forcewake 状态探针，不提供 GPU 加速、显示或命令提交。
+
+2026-12-06 framebuffer 映射撤销与写入静默：generation 绑定的 quiesce 关闭已登记 writer 和新用户映射；task-context complete 使用反向映射表撤销 Linux `DISPLAY_MAP`、native MemoryObject 和 addrspace 映射，并等待 VMM TLB shootdown。部分撤销失败保持关闭；只有登记映射和计数归零后才可 resume。x86-64 与 AArch64 全量内核源码编译、链接通过；未做 QEMU 或实体 GPU 验收。内核绕过写入口直接访问 raw `surface.pixels` 仍不受管理，Limine handoff 也未证明 scanout 所有权，因此该切片只是 GPU 执行前置安全原语，不构成 Intel GPU 支持。
+
+2026-12-06 MemoryObject 单调写封存：新增 ABI 1.38 `SYS_MEMOBJ_SEAL_WRITES` 与 feature bit，在 `memobj_lock` 下仅允许 broker-backed、非 external 对象在调用组拥有活动 DMA lease 且 `writable_mappings == 0` 时封存。封存位不可清除；后续任何 capability 的 writable CPU mapping 和 device-write DMA mapping 都失败，read-only CPU alias、`DMA_DEVICE_READ` lease 与显式 unmap 不受影响。NVIDIA GSP staging 的五个 payload 与 Radix3 表在去除可写 alias 后先封存，再做最终 DMA sync，避免别的 capability 在 sync 与 seal 之间写入。x86-64/AArch64 各 12 个受影响内核对象编译通过，620.85.02 v12 service 编译、链接和转换通过；完整 x86 镜像构建因耗时被中止，未运行测试套件、QEMU 或 GPU。
+
+2026-12-06 GPU 固件启动准备：Intel `SYS_I915_GUC_PLAN` 现在从内核 DMA 台账验证同一设备上的完整 sealed `DMA_DEVICE_READ` lease，并返回实际 IOMMU IOVA；GT 所有权、GGTT 保留区和硬件 PTE 写入器仍阻止 GuC 上传。AMD Navi 31 PSP 规划器在观察到 SOS 已启动时跳过 bootloader-ready 等待，并把 mailbox 报告的 SOS 版本与已校验 firmware descriptor 比较；不发送 PSP 命令。NVIDIA ABI 1.43 `SYS_DEVICE_NVIDIA_WPR_HW_STATE` 仅对精确 AD107 设备读取 FB 容量、display fuse 和 VGA workspace 寄存器；内核检查 sealed read-only DMA lease、BAR0/MSI-X 范围和 Bus Master，最多设置 MSE，并按 AD107 上游 HAL 报告无 MMU-lock 区间。NVIDIA 服务将这些内核观测绑定到后续 WPR 快照；完整 RM/启动策略 provider 仍不可用。若将来 provider 给出完整快照，服务才会创建封写且仅 device-read 的 WPR metadata DMA 页。Intel、AMD、NVIDIA 服务和受影响内核对象有编译证据；未做测试套件、QEMU、实体 GPU 或固件启动验收，当前仍无原生厂商 GPU 渲染支持。

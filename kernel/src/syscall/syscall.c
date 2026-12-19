@@ -159,6 +159,7 @@ _Static_assert(sizeof(linux_signalfd_siginfo_t) == 128,
 #include "../mm/vmm.h"
 #include "../obj/cap.h"
 #include "../obj/device.h"
+#include "../net/netdev_endpoint.h"
 #include "../drivers/manager.h"
 #if defined(__aarch64__)
 #include "../drivers/manager_aarch64.h"
@@ -232,6 +233,7 @@ static int linux_vfs_path_matches_root(const char *root, const char *path) {
 
 static int linux_vfs_path_scope_empty(
     const thread_linux_process_t *process) {
+    if (process && process->vfs_scoped_roots_enabled) return 0;
     if (!process || process->vfs_path_root[0]) return 0;
     for (uint32_t i = 0; i < THREAD_LINUX_VFS_DATA_ROOT_COUNT; ++i)
         if (process->vfs_path_data_roots[i][0]) return 0;
@@ -241,6 +243,13 @@ static int linux_vfs_path_scope_empty(
 static int linux_vfs_path_allowed(const thread_linux_process_t *process,
                                   const char *path) {
     if (!process || !path) return 0;
+    if (process->vfs_scoped_roots_enabled) {
+        for (uint32_t i = 0; i < process->vfs_read_root_count; ++i)
+            if (linux_vfs_path_matches_root(process->vfs_read_roots[i],
+                                            path))
+                return 1;
+        return 0;
+    }
     if (linux_vfs_path_scope_empty(process)) return 1;
     if (linux_vfs_path_matches_root(process->vfs_path_root, path))
         return 1;
@@ -254,8 +263,28 @@ static int linux_vfs_path_allowed(const thread_linux_process_t *process,
 static int linux_vfs_exec_path_allowed(
     const thread_linux_process_t *process, const char *path) {
     if (!process || !path) return 0;
+    if (process->vfs_scoped_roots_enabled) {
+        for (uint32_t i = 0; i < process->vfs_exec_root_count; ++i)
+            if (linux_vfs_path_matches_root(process->vfs_exec_roots[i],
+                                            path))
+                return 1;
+        return 0;
+    }
     if (linux_vfs_path_scope_empty(process)) return 1;
     return linux_vfs_path_matches_root(process->vfs_path_root, path);
+}
+
+static int linux_vfs_write_path_allowed(
+    const thread_linux_process_t *process, const char *path) {
+    if (!process || !path ||
+        !(process->vfs_rights & THREAD_LINUX_VFS_WRITE))
+        return 0;
+    if (!process->vfs_scoped_roots_enabled)
+        return linux_vfs_path_allowed(process, path);
+    for (uint32_t i = 0; i < process->vfs_write_root_count; ++i)
+        if (linux_vfs_path_matches_root(process->vfs_write_roots[i], path))
+            return 1;
+    return 0;
 }
 
 static int copy_to_user(thread_t *t, uint64_t dest, const void *source,
@@ -1213,18 +1242,44 @@ static void linux_display_process_unlock(thread_linux_process_t *process,
 #endif
 }
 
-static void linux_display_process_cleanup(thread_linux_process_t *process) {
-    if (!process || !process->display_mapped) return;
-    memobj_t *mo = framebuffer_get_memobj();
-    if (!mo) kpanic("mapped Linux framebuffer object disappeared");
-    if (memobj_unmap_framebuffer_user(process->pml4, mo,
-                                      process->display_mapping_base) != 0) {
-        /* The page table is about to be destroyed on exec/last-thread exit. */
-        kprintf("display: releasing stale Linux framebuffer mapping lease\n");
-        memobj_mapping_release(mo, 1, 0);
+static int linux_display_process_cleanup(thread_linux_process_t *process) {
+    if (!process) return 1;
+    sched_lock();
+    if (!__atomic_load_n(&process->display_mapped, __ATOMIC_ACQUIRE)) {
+        sched_unlock();
+        return 1;
     }
-    process->display_mapped = 0;
-    process->display_mapping_base = 0;
+    memobj_t *mo = framebuffer_get_memobj();
+    uint64_t virt = __atomic_load_n(&process->display_mapping_base,
+                                    __ATOMIC_ACQUIRE);
+    if (!mo || memobj_unmap_framebuffer_user(process->pml4, mo, virt) != 0) {
+        /* Keep the process, mapping record, and page table alive for retry. */
+        sched_unlock();
+        return 0;
+    }
+    __atomic_store_n(&process->display_mapped, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&process->display_mapping_base, 0U, __ATOMIC_RELEASE);
+    sched_unlock();
+    return 1;
+}
+
+/* Architecture syscall wrappers retry old address-space cleanup until the
+ * framebuffer mapping is gone. Keeping these fields set on failure retains
+ * the process record and page table instead of losing the retry handle. */
+static void linux_retry_exec_reap(thread_t *thread) {
+    if (!thread || !thread->linux_exec_reap_process) return;
+    thread_linux_process_t *retired = thread->linux_exec_reap_process;
+    uint64_t retired_pml4 = thread->linux_exec_reap_pml4;
+    if (!linux_display_process_cleanup(retired)) {
+        kprintf("display: retaining retired Linux process page table for retry after framebuffer unmap failure\n");
+        return;
+    }
+    sched_lock();
+    thread->linux_exec_reap_process = 0;
+    thread->linux_exec_reap_pml4 = 0;
+    vmm_destroy_addrspace(retired_pml4);
+    sched_unlock();
+    kfree(retired);
 }
 
 /* Linux and lwIP intentionally use different SOL_SOCKET and SO_* numbers.
@@ -1463,13 +1518,27 @@ static unsigned user_log_count;
 
 #define LINUX_FUTEX_WAIT 0U
 #define LINUX_FUTEX_WAKE 1U
+#define LINUX_FUTEX_WAIT_BITSET 9U
+#define LINUX_FUTEX_WAKE_BITSET 10U
 #define LINUX_FUTEX_PRIVATE_FLAG 128U
+#define LINUX_FUTEX_CLOCK_REALTIME 256U
 #define LINUX_FUTEX_CMD_MASK 127U
+#define LINUX_FUTEX_BITSET_MATCH_ANY 0xFFFFFFFFU
 #define LINUX_FUTEX_BUCKETS 64U
+enum {
+    LINUX_FUTEX_EAGAIN = 11,
+    LINUX_FUTEX_EFAULT = 14,
+    LINUX_FUTEX_EINVAL = 22,
+    LINUX_FUTEX_ENOSYS = 38,
+    LINUX_FUTEX_ETIMEDOUT = 110,
+};
 static thread_t *linux_futex_queues[LINUX_FUTEX_BUCKETS];
 static uint32_t linux_futex_bucket(uint64_t pml4, uint64_t address);
 static void linux_futex_remove_locked(thread_t *thread);
 static void linux_futex_wake_one_locked(uint64_t pml4, uint64_t address);
+static uint64_t linux_futex_syscall(thread_t *thread, uint64_t user_address,
+                                    uint64_t operation, uint64_t value,
+                                    uint64_t timeout_ptr, uint64_t bitset);
 
 static int user_log_admit_locked(thread_t *thread, uint64_t now) {
     if (!thread) return 0;
@@ -2938,18 +3007,30 @@ static int linux_display_present_user(thread_t *t, uint64_t source,
                                       uint64_t height) {
     enum { DISPLAY_EFAULT = 14, DISPLAY_EINVAL = 22,
            DISPLAY_ENOMEM = 12, DISPLAY_MAX_SOURCE_PITCH = 256 * 1024 * 1024 };
+    if (framebuffer_writer_enter() != 0) return 16; /* EBUSY */
+    int result = 0;
+    uint32_t *row = 0;
     const framebuffer_surface_t *surface = framebuffer_get_surface();
-    if (!surface || !surface->pixels) return 19; /* ENODEV */
+    if (!surface || !surface->pixels) {
+        result = 19; /* ENODEV */
+        goto done;
+    }
     if (!source || !width || !height || width > surface->width ||
-        height > surface->height || width > UINT64_MAX / sizeof(uint32_t))
-        return DISPLAY_EINVAL;
+        height > surface->height || width > UINT64_MAX / sizeof(uint32_t)) {
+        result = DISPLAY_EINVAL;
+        goto done;
+    }
     uint64_t row_bytes = width * sizeof(uint32_t);
     if (source_pitch < row_bytes ||
-        source_pitch > DISPLAY_MAX_SOURCE_PITCH)
-        return DISPLAY_EINVAL;
-    uint32_t *row = kmalloc((size_t)row_bytes);
-    if (!row) return DISPLAY_ENOMEM;
-    int result = 0;
+        source_pitch > DISPLAY_MAX_SOURCE_PITCH) {
+        result = DISPLAY_EINVAL;
+        goto done;
+    }
+    row = kmalloc((size_t)row_bytes);
+    if (!row) {
+        result = DISPLAY_ENOMEM;
+        goto done;
+    }
     for (uint64_t y = 0; y < height; ++y) {
         if (y && source_pitch > (UINT64_MAX - source) / y) {
             result = DISPLAY_EFAULT;
@@ -2959,12 +3040,14 @@ static int linux_display_present_user(thread_t *t, uint64_t source,
             result = DISPLAY_EFAULT;
             break;
         }
-        if (framebuffer_present_row(y, row, width)) {
+        if (framebuffer_present_row_held(y, row, width)) {
             result = DISPLAY_EINVAL;
             break;
         }
     }
-    kfree(row);
+done:
+    if (row) kfree(row);
+    framebuffer_writer_leave();
     return result;
 }
 
@@ -3363,6 +3446,14 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
            EXEC_E2BIG = 7, EXEC_ENOEXEC = 8, EXEC_EAGAIN = 11 };
     if (!thread || !thread->linux_process)
         return (uint64_t)(int64_t)-EXEC_EINVAL;
+    /* Do not overwrite the sole retained old-root handle if an earlier
+     * framebuffer unmap failed. Retry it first, then fail this exec while the
+     * old process and page table still need safe reclamation. */
+    if (thread->linux_exec_reap_process) {
+        linux_retry_exec_reap(thread);
+        if (thread->linux_exec_reap_process)
+            return (uint64_t)(int64_t)-EXEC_EAGAIN;
+    }
     thread_linux_process_t *old_process = thread->linux_process;
     if (!(old_process->vfs_rights & THREAD_LINUX_VFS_READ))
         return (uint64_t)(int64_t)-EXEC_EACCES;
@@ -3512,6 +3603,17 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     memcpy(new_process->vfs_path_data_roots,
            old_process->vfs_path_data_roots,
            sizeof(new_process->vfs_path_data_roots));
+    memcpy(new_process->vfs_read_roots, old_process->vfs_read_roots,
+           sizeof(new_process->vfs_read_roots));
+    memcpy(new_process->vfs_exec_roots, old_process->vfs_exec_roots,
+           sizeof(new_process->vfs_exec_roots));
+    memcpy(new_process->vfs_write_roots, old_process->vfs_write_roots,
+           sizeof(new_process->vfs_write_roots));
+    new_process->vfs_read_root_count = old_process->vfs_read_root_count;
+    new_process->vfs_exec_root_count = old_process->vfs_exec_root_count;
+    new_process->vfs_write_root_count = old_process->vfs_write_root_count;
+    new_process->vfs_scoped_roots_enabled =
+        old_process->vfs_scoped_roots_enabled;
     new_process->vfs_rights = old_process->vfs_rights;
     new_process->network_rights = old_process->network_rights;
     new_process->stdio_open_mask = old_process->stdio_open_mask;
@@ -3594,6 +3696,7 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     if (sched_current() != thread || thread->linux_process != old_process ||
         !old_process->refs)
         kpanic("AArch64 execve process changed while installing image");
+    memobj_release_thread_mappings(thread);
     --old_process->refs;
     thread->linux_process = new_process;
     thread->pml4 = new_pml4;
@@ -3605,15 +3708,13 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     thread->linux_aarch64_exec_resume = 1;
     memset(thread->fp_state, 0, sizeof(thread->fp_state));
     arch_set_address_space(new_pml4);
-    uint64_t retired_pml4 = old_process->refs == 0 ? old_process->pml4 : 0;
-    thread_linux_process_t *retired_process = old_process->refs == 0
-        ? old_process : NULL;
+    if (old_process->refs == 0) {
+        thread->linux_exec_reap_process = old_process;
+        thread->linux_exec_reap_pml4 = old_process->pml4;
+    }
     sched_unlock();
     for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd)
         if (retired[fd]) linux_aarch64_socket_close_deferred(retired[fd]);
-    if (retired_process) linux_display_process_cleanup(retired_process);
-    if (retired_pml4) vmm_destroy_addrspace(retired_pml4);
-    if (retired_process) kfree(retired_process);
     result = 0;
 
 cleanup:
@@ -4286,31 +4387,45 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                 linux_display_process_unlock(process, flags);
                 return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
             }
-            if (process->display_mapped) {
+            if (__atomic_load_n(&process->display_mapped,
+                                __ATOMIC_ACQUIRE)) {
                 linux_display_process_unlock(process, flags);
                 return (uint64_t)(int64_t)-16;
             }
+            sched_lock();
             int rc = memobj_map_framebuffer_user(
-                process->pml4, mo, OS_LINUX_DISPLAY_MAP_BASE);
+                process->pml4, mo, OS_LINUX_DISPLAY_MAP_BASE, process);
             if (rc == 0) {
-                process->display_mapped = 1;
-                process->display_mapping_base = OS_LINUX_DISPLAY_MAP_BASE;
+                __atomic_store_n(&process->display_mapped, 1U,
+                                 __ATOMIC_RELEASE);
+                __atomic_store_n(&process->display_mapping_base,
+                                 OS_LINUX_DISPLAY_MAP_BASE,
+                                 __ATOMIC_RELEASE);
             }
+            sched_unlock();
             linux_display_process_unlock(process, flags);
             return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         }
-        if (!process->display_mapped ||
-            !mo ||
-            process->display_mapping_base != OS_LINUX_DISPLAY_MAP_BASE) {
+        if (!__atomic_load_n(&process->display_mapped, __ATOMIC_ACQUIRE)) {
+            linux_display_process_unlock(process, flags);
+            return 0;
+        }
+        uint64_t display_base = __atomic_load_n(
+            &process->display_mapping_base, __ATOMIC_ACQUIRE);
+        if (!mo || display_base != OS_LINUX_DISPLAY_MAP_BASE) {
             linux_display_process_unlock(process, flags);
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         }
+        sched_lock();
         int rc = memobj_unmap_framebuffer_user(
-            process->pml4, mo, process->display_mapping_base);
+            process->pml4, mo, display_base);
         if (rc == 0) {
-            process->display_mapped = 0;
-            process->display_mapping_base = 0;
+            __atomic_store_n(&process->display_mapped, 0U,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&process->display_mapping_base, 0U,
+                             __ATOMIC_RELEASE);
         }
+        sched_unlock();
         linux_display_process_unlock(process, flags);
         return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_A64_EINVAL;
     }
@@ -5152,99 +5267,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         return tid;
     }
     case LINUX_AARCH64_SYS_FUTEX: {
-        uint32_t operation = (uint32_t)a2;
-        uint32_t command = operation & LINUX_FUTEX_CMD_MASK;
-        if ((operation & ~(LINUX_FUTEX_PRIVATE_FLAG |
-                           LINUX_FUTEX_CMD_MASK)) ||
-            (command != LINUX_FUTEX_WAIT && command != LINUX_FUTEX_WAKE))
-            return (uint64_t)(int64_t)-LINUX_A64_ENOSYS;
-        if ((a1 & 3U) || !user_range(t, a1, sizeof(uint32_t), 0))
-            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
-        if (command == LINUX_FUTEX_WAIT) {
-            uint64_t wait_deadline = 0;
-            int immediate_timeout = 0;
-            if (a4) {
-                linux_aarch64_timespec_t timeout;
-                if (copy_from_user(t, a4, &timeout, sizeof(timeout)) != 0)
-                    return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
-                if (timeout.tv_sec < 0 || timeout.tv_nsec < 0 ||
-                    timeout.tv_nsec >= 1000000000 ||
-                    (uint64_t)timeout.tv_sec >
-                        UINT64_MAX / KERNEL_CLOCK_TICK_HZ)
-                    return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-                uint64_t ticks = (uint64_t)timeout.tv_sec *
-                                 KERNEL_CLOCK_TICK_HZ;
-                uint64_t fractional =
-                    ((uint64_t)timeout.tv_nsec * KERNEL_CLOCK_TICK_HZ +
-                     999999999U) /
-                    1000000000U;
-                if (ticks > UINT64_MAX - fractional)
-                    return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-                ticks += fractional;
-                if (!ticks) immediate_timeout = 1;
-                else {
-                    uint64_t now = apic_ticks();
-                    wait_deadline = ticks > UINT64_MAX - now
-                        ? UINT64_MAX : now + ticks;
-                }
-            }
-            sched_lock();
-            if (!user_range(t, a1, sizeof(uint32_t), 0)) {
-                sched_unlock();
-                return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
-            }
-            user_access_begin();
-            uint32_t observed = __atomic_load_n((const uint32_t *)a1,
-                                                __ATOMIC_SEQ_CST);
-            user_access_end();
-            if (observed != (uint32_t)a3) {
-                sched_unlock();
-                return (uint64_t)(int64_t)-11; /* EAGAIN */
-            }
-            if (immediate_timeout) {
-                sched_unlock();
-                return (uint64_t)(int64_t)-110; /* ETIMEDOUT */
-            }
-            uint32_t bucket = linux_futex_bucket(t->pml4, a1);
-            t->linux_futex_address = a1;
-            t->linux_futex_pml4 = t->pml4;
-            t->linux_futex_next = linux_futex_queues[bucket];
-            t->linux_futex_waiting = 1;
-            t->linux_futex_timed_out = 0;
-            linux_futex_queues[bucket] = t;
-            t->wake_deadline_tick = wait_deadline;
-            t->state = THREAD_BLOCKED;
-            schedule_locked();
-            sched_lock();
-            linux_futex_remove_locked(t);
-            int timed_out = t->linux_futex_timed_out;
-            t->linux_futex_timed_out = 0;
-            sched_unlock();
-            return timed_out ? (uint64_t)(int64_t)-110 : 0;
-        }
-        if (a3 > INT32_MAX)
-            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-        uint32_t bucket = linux_futex_bucket(t->pml4, a1);
-        uint64_t woken = 0;
-        sched_lock();
-        thread_t **link = &linux_futex_queues[bucket];
-        while (*link && woken < a3) {
-            thread_t *waiter = *link;
-            if (waiter->linux_futex_pml4 != t->pml4 ||
-                waiter->linux_futex_address != a1) {
-                link = &waiter->linux_futex_next;
-                continue;
-            }
-            *link = waiter->linux_futex_next;
-            waiter->linux_futex_next = 0;
-            waiter->linux_futex_waiting = 0;
-            if (waiter->state == THREAD_BLOCKED) {
-                sched_wake_locked(waiter);
-                ++woken;
-            }
-        }
-        sched_unlock();
-        return woken;
+        return linux_futex_syscall(t, a1, a2, a3, a4, a6);
     }
     case LINUX_AARCH64_SYS_GETCWD: {
         if (!t->linux_process || !a2)
@@ -5393,6 +5416,9 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         char path[4096];
         int path_rc = linux_aarch64_copy_path_at(t, a1, a2, path);
         if (path_rc) return (uint64_t)(int64_t)path_rc;
+        if ((required & THREAD_LINUX_VFS_WRITE) &&
+            !linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_A64_EACCES;
         vfs_file_t *file = NULL;
         vfs_dir_t *directory = NULL;
         int directory_open = (a3 & LINUX_AARCH64_O_DIRECTORY) != 0;
@@ -6137,6 +6163,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         char path[4096];
         int path_rc = linux_aarch64_copy_path_at(t, a1, a2, path);
         if (path_rc) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_A64_EACCES;
         uint64_t vfs_flags = linux_vfs_lock_acquire();
         vfs_node_info_t info;
         int rc = vfs_stat(path, &info);
@@ -6337,6 +6365,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         char path[4096];
         int path_rc = linux_aarch64_copy_path_at(t, a1, a2, path);
         if (path_rc) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_A64_EACCES;
         uint64_t vfs_flags = linux_vfs_lock_acquire();
         int rc = vfs_mkdir(path);
         linux_vfs_lock_release(vfs_flags);
@@ -6363,6 +6393,11 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         if (new_rc) {
             kfree(paths);
             return (uint64_t)(int64_t)new_rc;
+        }
+        if (!linux_vfs_write_path_allowed(t->linux_process, old_path) ||
+            !linux_vfs_write_path_allowed(t->linux_process, new_path)) {
+            kfree(paths);
+            return (uint64_t)(int64_t)-LINUX_A64_EACCES;
         }
         uint64_t vfs_flags = linux_vfs_lock_acquire();
         int rc = vfs_rename(old_path, new_path);
@@ -6431,6 +6466,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         int path_rc = linux_aarch64_copy_path_at(
             t, LINUX_AARCH64_AT_FDCWD, a1, path);
         if (path_rc) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_A64_EACCES;
         vfs_file_t *file = NULL;
         uint64_t vfs_flags = linux_vfs_lock_acquire();
         vfs_node_info_t info;
@@ -8314,27 +8351,212 @@ static void linux_futex_remove_locked(thread_t *thread) {
     while (*link && *link != thread) link = &(*link)->linux_futex_next;
     if (*link == thread) *link = thread->linux_futex_next;
     thread->linux_futex_next = 0;
+    thread->linux_futex_bitset = 0U;
     thread->linux_futex_waiting = 0;
 }
 
-static void linux_futex_wake_one_locked(uint64_t pml4, uint64_t address) {
+/* Caller holds the scheduler lock. `bitset` is nonzero for WAIT_BITSET
+ * waiters, and `maximum` is the Linux futex wake count. */
+static uint32_t linux_futex_wake_locked(uint64_t pml4, uint64_t address,
+                                        uint32_t maximum, uint32_t bitset) {
     uint32_t bucket = linux_futex_bucket(pml4, address);
     thread_t **link = &linux_futex_queues[bucket];
-    while (*link) {
+    uint32_t woken = 0U;
+    while (*link && woken < maximum) {
         thread_t *waiter = *link;
         if (waiter->linux_futex_pml4 != pml4 ||
-            waiter->linux_futex_address != address) {
+            waiter->linux_futex_address != address ||
+            !(waiter->linux_futex_bitset & bitset)) {
             link = &waiter->linux_futex_next;
             continue;
         }
         *link = waiter->linux_futex_next;
         waiter->linux_futex_next = 0;
+        waiter->linux_futex_bitset = 0U;
         waiter->linux_futex_waiting = 0;
         if (waiter->state == THREAD_BLOCKED) {
             sched_wake_locked(waiter);
-            return;
+            ++woken;
         }
     }
+    return woken;
+}
+
+static void linux_futex_wake_one_locked(uint64_t pml4, uint64_t address) {
+    (void)linux_futex_wake_locked(pml4, address, 1U,
+                                  LINUX_FUTEX_BITSET_MATCH_ANY);
+}
+
+static int linux_futex_timespec_to_ticks(const linux_timespec64_t *timeout,
+                                         uint64_t *ticks_out) {
+    if (!timeout || !ticks_out || timeout->tv_sec < 0 ||
+        timeout->tv_nsec < 0 || timeout->tv_nsec >= 1000000000LL ||
+        (uint64_t)timeout->tv_sec > UINT64_MAX / KERNEL_CLOCK_TICK_HZ)
+        return -LINUX_FUTEX_EINVAL;
+    uint64_t ticks = (uint64_t)timeout->tv_sec * KERNEL_CLOCK_TICK_HZ;
+    uint64_t fractional =
+        ((uint64_t)timeout->tv_nsec * KERNEL_CLOCK_TICK_HZ + 999999999ULL) /
+        1000000000ULL;
+    if (ticks > UINT64_MAX - fractional)
+        return -LINUX_FUTEX_EINVAL;
+    *ticks_out = ticks + fractional;
+    return 0;
+}
+
+static int linux_futex_wait_deadline(
+    thread_t *thread, uint32_t command, int clock_realtime,
+    uint64_t timeout_ptr, uint64_t *deadline_out, int *immediate_timeout) {
+    *deadline_out = 0U;
+    *immediate_timeout = 0;
+    if (!timeout_ptr) return 0;
+
+    linux_timespec64_t timeout;
+    if (copy_from_user(thread, timeout_ptr, &timeout, sizeof(timeout)) != 0)
+        return -LINUX_FUTEX_EFAULT;
+    uint64_t ticks = 0U;
+    if (linux_futex_timespec_to_ticks(&timeout, &ticks) != 0)
+        return -LINUX_FUTEX_EINVAL;
+
+    uint64_t now = apic_ticks();
+    if (command == LINUX_FUTEX_WAIT) {
+        if (!ticks) {
+            *immediate_timeout = 1;
+            return 0;
+        }
+        *deadline_out = ticks > UINT64_MAX - now ? UINT64_MAX : now + ticks;
+        return 0;
+    }
+
+    /* WAIT_BITSET uses an absolute deadline. CLOCK_REALTIME converts that
+     * deadline to a monotonic scheduler tick; the kernel timer queue itself
+     * never depends on wall-clock changes. */
+    if (clock_realtime) {
+        kernel_timespec64_t realtime_now;
+        if (kernel_clock_get_realtime(now, &realtime_now) != 0)
+            return -LINUX_FUTEX_EINVAL;
+        if (timeout.tv_sec < realtime_now.tv_sec ||
+            (timeout.tv_sec == realtime_now.tv_sec &&
+             timeout.tv_nsec <= realtime_now.tv_nsec)) {
+            *immediate_timeout = 1;
+            return 0;
+        }
+
+        linux_timespec64_t remaining = {0};
+        remaining.tv_sec = timeout.tv_sec - realtime_now.tv_sec;
+        remaining.tv_nsec = timeout.tv_nsec - realtime_now.tv_nsec;
+        if (remaining.tv_nsec < 0) {
+            --remaining.tv_sec;
+            remaining.tv_nsec += 1000000000LL;
+        }
+        if (linux_futex_timespec_to_ticks(&remaining, &ticks) != 0)
+            return -LINUX_FUTEX_EINVAL;
+        *deadline_out = ticks > UINT64_MAX - now ? UINT64_MAX : now + ticks;
+        return 0;
+    }
+
+    /* CLOCK_MONOTONIC is expressed in the same tick epoch returned by the
+     * Linux monotonic clock ABI. */
+    if (ticks <= now) {
+        *immediate_timeout = 1;
+        return 0;
+    }
+    *deadline_out = ticks;
+    return 0;
+}
+
+static uint64_t linux_futex_syscall(thread_t *thread, uint64_t user_address,
+                                    uint64_t operation, uint64_t value,
+                                    uint64_t timeout_ptr, uint64_t bitset_arg) {
+    uint32_t op = (uint32_t)operation;
+    uint32_t command = op & LINUX_FUTEX_CMD_MASK;
+    uint32_t operation_flags = op & ~LINUX_FUTEX_CMD_MASK;
+    int is_wait = command == LINUX_FUTEX_WAIT ||
+                  command == LINUX_FUTEX_WAIT_BITSET;
+    int is_bitset = command == LINUX_FUTEX_WAIT_BITSET ||
+                    command == LINUX_FUTEX_WAKE_BITSET;
+    int clock_realtime =
+        (operation_flags & LINUX_FUTEX_CLOCK_REALTIME) != 0U;
+    uint32_t bitset = is_bitset ? (uint32_t)bitset_arg
+                                : LINUX_FUTEX_BITSET_MATCH_ANY;
+
+    /* Shared-key futexes are not implemented; unflagged calls retain the
+     * current private address-space key. CLOCK_REALTIME is valid only for
+     * the absolute WAIT_BITSET operation in this supported subset. */
+    if (!thread ||
+        (operation_flags & ~(LINUX_FUTEX_PRIVATE_FLAG |
+                             LINUX_FUTEX_CLOCK_REALTIME)) ||
+        (command != LINUX_FUTEX_WAIT && command != LINUX_FUTEX_WAKE &&
+         command != LINUX_FUTEX_WAIT_BITSET &&
+         command != LINUX_FUTEX_WAKE_BITSET) ||
+        (clock_realtime && command != LINUX_FUTEX_WAIT_BITSET))
+        return (uint64_t)(int64_t)-LINUX_FUTEX_ENOSYS;
+    if ((is_bitset && !bitset) || (user_address & 3U))
+        return (uint64_t)(int64_t)-LINUX_FUTEX_EINVAL;
+    if (!user_range(thread, user_address, sizeof(uint32_t), 0))
+        return (uint64_t)(int64_t)-LINUX_FUTEX_EFAULT;
+
+    if (is_wait) {
+        uint64_t wait_deadline = 0U;
+        int immediate_timeout = 0;
+        int deadline_rc = linux_futex_wait_deadline(
+            thread, command, clock_realtime, timeout_ptr, &wait_deadline,
+            &immediate_timeout);
+        if (deadline_rc != 0)
+            return (uint64_t)(int64_t)deadline_rc;
+
+        sched_lock();
+        if (!user_range(thread, user_address, sizeof(uint32_t), 0)) {
+            sched_unlock();
+            return (uint64_t)(int64_t)-LINUX_FUTEX_EFAULT;
+        }
+        user_access_begin();
+        uint32_t observed = __atomic_load_n(
+            (const uint32_t *)user_address, __ATOMIC_SEQ_CST);
+        user_access_end();
+        if (observed != (uint32_t)value) {
+            sched_unlock();
+            return (uint64_t)(int64_t)-LINUX_FUTEX_EAGAIN;
+        }
+        if (immediate_timeout) {
+            sched_unlock();
+            return (uint64_t)(int64_t)-LINUX_FUTEX_ETIMEDOUT;
+        }
+        if (thread->linux_futex_waiting) {
+            sched_unlock();
+            return (uint64_t)(int64_t)-LINUX_FUTEX_EINVAL;
+        }
+
+        uint32_t bucket = linux_futex_bucket(thread->pml4, user_address);
+        thread->linux_futex_address = user_address;
+        thread->linux_futex_pml4 = thread->pml4;
+        thread->linux_futex_bitset = bitset;
+        thread->linux_futex_next = linux_futex_queues[bucket];
+        thread->linux_futex_waiting = 1U;
+        thread->linux_futex_timed_out = 0U;
+        linux_futex_queues[bucket] = thread;
+        thread->wake_deadline_tick = wait_deadline;
+        thread->state = THREAD_BLOCKED;
+        schedule_locked();
+        sched_lock();
+        linux_futex_remove_locked(thread);
+        int timed_out = thread->linux_futex_timed_out;
+        thread->linux_futex_timed_out = 0U;
+        sched_unlock();
+        return timed_out
+            ? (uint64_t)(int64_t)-LINUX_FUTEX_ETIMEDOUT : 0U;
+    }
+
+    if (value > INT32_MAX)
+        return (uint64_t)(int64_t)-LINUX_FUTEX_EINVAL;
+    sched_lock();
+    if (!user_range(thread, user_address, sizeof(uint32_t), 0)) {
+        sched_unlock();
+        return (uint64_t)(int64_t)-LINUX_FUTEX_EFAULT;
+    }
+    uint32_t woken = linux_futex_wake_locked(
+        thread->pml4, user_address, (uint32_t)value, bitset);
+    sched_unlock();
+    return woken;
 }
 
 void syscall_futex_timeout_locked(struct thread *opaque_thread) {
@@ -8347,6 +8569,12 @@ void syscall_futex_timeout_locked(struct thread *opaque_thread) {
 void syscall_thread_exit_locked(struct thread *opaque_thread) {
     thread_t *thread = (thread_t *)opaque_thread;
     if (!thread) return;
+    /* A killed or otherwise exited waiter must never remain linked in a
+     * futex bucket for reuse of this thread structure to wake later. */
+    linux_futex_remove_locked(thread);
+    thread->linux_futex_bitset = 0U;
+    thread->linux_futex_timed_out = 0U;
+    thread->wake_deadline_tick = 0U;
     linux_vfs_lock_thread_exit_locked(thread);
 #if defined(__x86_64__)
     thread_linux_socket_t *local_socket =
@@ -8593,6 +8821,12 @@ static uint64_t linux_x86_64_execve(
     uint64_t user_path, uint64_t user_argv, uint64_t user_envp) {
     if (!t || !t->linux_process || !saved_regs)
         return (uint64_t)(int64_t)-LINUX_EINVAL;
+    /* Preserve the only pending retired-root handle across repeated execve. */
+    if (t->linux_exec_reap_process) {
+        linux_retry_exec_reap(t);
+        if (t->linux_exec_reap_process)
+            return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    }
     thread_linux_process_t *old_process = t->linux_process;
     if (!(old_process->vfs_rights & THREAD_LINUX_VFS_READ))
         return (uint64_t)(int64_t)-LINUX_EACCES;
@@ -8739,6 +8973,17 @@ static uint64_t linux_x86_64_execve(
     memcpy(new_process->vfs_path_data_roots,
            old_process->vfs_path_data_roots,
            sizeof(new_process->vfs_path_data_roots));
+    memcpy(new_process->vfs_read_roots, old_process->vfs_read_roots,
+           sizeof(new_process->vfs_read_roots));
+    memcpy(new_process->vfs_exec_roots, old_process->vfs_exec_roots,
+           sizeof(new_process->vfs_exec_roots));
+    memcpy(new_process->vfs_write_roots, old_process->vfs_write_roots,
+           sizeof(new_process->vfs_write_roots));
+    new_process->vfs_read_root_count = old_process->vfs_read_root_count;
+    new_process->vfs_exec_root_count = old_process->vfs_exec_root_count;
+    new_process->vfs_write_root_count = old_process->vfs_write_root_count;
+    new_process->vfs_scoped_roots_enabled =
+        old_process->vfs_scoped_roots_enabled;
     new_process->vfs_rights = old_process->vfs_rights;
     new_process->network_rights = old_process->network_rights;
     new_process->stdio_open_mask = old_process->stdio_open_mask;
@@ -8778,6 +9023,7 @@ static uint64_t linux_x86_64_execve(
     if (sched_current() != t || t->linux_process != old_process ||
         !old_process->refs)
         kpanic("Linux exec process changed during image replacement");
+    memobj_release_thread_mappings(t);
     old_process->refs--;
     t->linux_process = new_process;
     t->pml4 = new_pml4;
@@ -9652,31 +9898,45 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 linux_display_process_unlock(process, flags);
                 return (uint64_t)(int64_t)-LINUX_EINVAL;
             }
-            if (process->display_mapped) {
+            if (__atomic_load_n(&process->display_mapped,
+                                __ATOMIC_ACQUIRE)) {
                 linux_display_process_unlock(process, flags);
                 return (uint64_t)(int64_t)-LINUX_EAGAIN;
             }
+            sched_lock();
             int rc = memobj_map_framebuffer_user(
-                process->pml4, mo, OS_LINUX_DISPLAY_MAP_BASE);
+                process->pml4, mo, OS_LINUX_DISPLAY_MAP_BASE, process);
             if (rc == 0) {
-                process->display_mapped = 1;
-                process->display_mapping_base = OS_LINUX_DISPLAY_MAP_BASE;
+                __atomic_store_n(&process->display_mapped, 1U,
+                                 __ATOMIC_RELEASE);
+                __atomic_store_n(&process->display_mapping_base,
+                                 OS_LINUX_DISPLAY_MAP_BASE,
+                                 __ATOMIC_RELEASE);
             }
+            sched_unlock();
             linux_display_process_unlock(process, flags);
             return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_EINVAL;
         }
-        if (!process->display_mapped ||
-            !mo ||
-            process->display_mapping_base != OS_LINUX_DISPLAY_MAP_BASE) {
+        if (!__atomic_load_n(&process->display_mapped, __ATOMIC_ACQUIRE)) {
+            linux_display_process_unlock(process, flags);
+            return 0;
+        }
+        uint64_t display_base = __atomic_load_n(
+            &process->display_mapping_base, __ATOMIC_ACQUIRE);
+        if (!mo || display_base != OS_LINUX_DISPLAY_MAP_BASE) {
             linux_display_process_unlock(process, flags);
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         }
+        sched_lock();
         int rc = memobj_unmap_framebuffer_user(
-            process->pml4, mo, process->display_mapping_base);
+            process->pml4, mo, display_base);
         if (rc == 0) {
-            process->display_mapped = 0;
-            process->display_mapping_base = 0;
+            __atomic_store_n(&process->display_mapped, 0U,
+                             __ATOMIC_RELEASE);
+            __atomic_store_n(&process->display_mapping_base, 0U,
+                             __ATOMIC_RELEASE);
         }
+        sched_unlock();
         linux_display_process_unlock(process, flags);
         return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_EINVAL;
     }
@@ -10530,6 +10790,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         char path[4096];
         int path_rc = linux_copy_path_at(t, dirfd, path_address, path);
         if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_EACCES;
         uint64_t lock_flags = linux_vfs_lock_acquire();
         int rc = vfs_mkdir(path);
         linux_vfs_lock_release(lock_flags);
@@ -10557,6 +10819,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         char path[4096];
         int path_rc = linux_copy_path_at(t, dirfd, path_address, path);
         if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_EACCES;
         vfs_node_info_t info;
         uint64_t lock_flags = linux_vfs_lock_acquire();
         int stat_rc = vfs_stat(path, &info);
@@ -10606,6 +10870,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (new_rc != 0) {
             kfree(paths);
             return (uint64_t)(int64_t)new_rc;
+        }
+        if (!linux_vfs_write_path_allowed(t->linux_process, old_path) ||
+            !linux_vfs_write_path_allowed(t->linux_process, new_path)) {
+            kfree(paths);
+            return (uint64_t)(int64_t)-LINUX_EACCES;
         }
         uint64_t lock_flags = linux_vfs_lock_acquire();
         int rc = vfs_rename(old_path, new_path);
@@ -10996,6 +11265,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             kfree(path);
             return (uint64_t)(int64_t)path_rc;
         }
+        if ((required_rights & THREAD_LINUX_VFS_WRITE) &&
+            !linux_vfs_write_path_allowed(t->linux_process, path)) {
+            kfree(path);
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        }
         vfs_file_t *file = 0;
         vfs_dir_t *directory = 0;
         uint64_t lock_flags = linux_vfs_lock_acquire();
@@ -11352,6 +11626,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         int path_rc = linux_copy_path_at(
             t, (uint64_t)(int64_t)LINUX_X86_64_AT_FDCWD, a1, path);
         if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_EACCES;
         uint64_t lock_flags = linux_vfs_lock_acquire();
         vfs_node_info_t node;
         int rc = vfs_stat(path, &node);
@@ -12654,102 +12930,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         return 0;
     }
     case LINUX_X86_64_SYS_FUTEX: {
-        uint32_t operation = (uint32_t)a2;
-        uint32_t command = operation & LINUX_FUTEX_CMD_MASK;
-        /* Shared mappings do not exist yet, so Linux's unflagged WAIT/WAKE
-         * and explicit PRIVATE variants both use the address-space key. */
-        if ((operation & ~(LINUX_FUTEX_PRIVATE_FLAG |
-                           LINUX_FUTEX_CMD_MASK)) != 0)
-            return (uint64_t)(int64_t)-LINUX_ENOSYS;
-        if (command != LINUX_FUTEX_WAIT && command != LINUX_FUTEX_WAKE)
-            return (uint64_t)(int64_t)-LINUX_ENOSYS;
-        /* WAIT and WAKE inspect the futex word but never modify it. Requiring
-         * a writable mapping here rejects valid Linux waits on read-only
-         * shared state (for example, a process-shared synchronization word). */
-        if ((a1 & 3U) != 0 || !user_range(t, a1, sizeof(uint32_t), 0))
-            return (uint64_t)(int64_t)-LINUX_EFAULT;
-        if (command == LINUX_FUTEX_WAIT) {
-            uint64_t wait_deadline = 0;
-            int immediate_timeout = 0;
-            if (a4) {
-                linux_x86_64_timespec_t timeout;
-                if (copy_from_user(t, a4, &timeout, sizeof(timeout)) != 0)
-                    return (uint64_t)(int64_t)-LINUX_EFAULT;
-                if (timeout.tv_sec < 0 || timeout.tv_nsec < 0 ||
-                    timeout.tv_nsec >= 1000000000LL ||
-                    (uint64_t)timeout.tv_sec > UINT64_MAX / APIC_TIMER_HZ)
-                    return (uint64_t)(int64_t)-LINUX_EINVAL;
-                uint64_t ticks = (uint64_t)timeout.tv_sec * APIC_TIMER_HZ;
-                uint64_t fractional_ticks =
-                    ((uint64_t)timeout.tv_nsec * APIC_TIMER_HZ +
-                     999999999ULL) / 1000000000ULL;
-                if (ticks > UINT64_MAX - fractional_ticks)
-                    return (uint64_t)(int64_t)-LINUX_EINVAL;
-                ticks += fractional_ticks;
-                if (!ticks) {
-                    immediate_timeout = 1;
-                } else {
-                    uint64_t now = apic_ticks();
-                    wait_deadline = ticks > UINT64_MAX - now
-                        ? UINT64_MAX : now + ticks;
-                }
-            }
-            sched_lock();
-            if (!user_range(t, a1, sizeof(uint32_t), 0)) {
-                sched_unlock();
-                return (uint64_t)(int64_t)-LINUX_EFAULT;
-            }
-            user_access_begin();
-            uint32_t observed = __atomic_load_n((const uint32_t *)a1,
-                                                __ATOMIC_SEQ_CST);
-            user_access_end();
-            if (observed != (uint32_t)a3) {
-                sched_unlock();
-                return (uint64_t)(int64_t)-LINUX_EAGAIN;
-            }
-            if (immediate_timeout) {
-                sched_unlock();
-                return (uint64_t)(int64_t)-LINUX_ETIMEDOUT;
-            }
-            uint32_t bucket = linux_futex_bucket(t->pml4, a1);
-            t->linux_futex_address = a1;
-            t->linux_futex_pml4 = t->pml4;
-            t->linux_futex_next = linux_futex_queues[bucket];
-            t->linux_futex_waiting = 1;
-            t->linux_futex_timed_out = 0;
-            linux_futex_queues[bucket] = t;
-            t->wake_deadline_tick = wait_deadline;
-            t->state = THREAD_BLOCKED;
-            schedule_locked();
-            sched_lock();
-            linux_futex_remove_locked(t);
-            int timed_out = t->linux_futex_timed_out;
-            t->linux_futex_timed_out = 0;
-            sched_unlock();
-            return timed_out ? (uint64_t)(int64_t)-LINUX_ETIMEDOUT : 0;
-        }
-        if (a3 > INT32_MAX) return (uint64_t)(int64_t)-LINUX_EINVAL;
-        uint32_t bucket = linux_futex_bucket(t->pml4, a1);
-        uint64_t woken = 0;
-        sched_lock();
-        thread_t **link = &linux_futex_queues[bucket];
-        while (*link && woken < a3) {
-            thread_t *waiter = *link;
-            if (waiter->linux_futex_pml4 != t->pml4 ||
-                waiter->linux_futex_address != a1) {
-                link = &waiter->linux_futex_next;
-                continue;
-            }
-            *link = waiter->linux_futex_next;
-            waiter->linux_futex_next = 0;
-            waiter->linux_futex_waiting = 0;
-            if (waiter->state == THREAD_BLOCKED) {
-                sched_wake_locked(waiter);
-                ++woken;
-            }
-        }
-        sched_unlock();
-        return woken;
+        return linux_futex_syscall(t, a1, a2, a3, a4, a6);
     }
     case LINUX_X86_64_SYS_GETRANDOM: {
         const uint64_t valid_flags = 1U | 2U | 4U; /* NONBLOCK/RANDOM/INSECURE */
@@ -13002,7 +13183,11 @@ int syscall_cleanup_thread_vfs_resources(struct thread *opaque_thread) {
     }
 #endif
     thread_linux_process_t *process = thread->reap_linux_process;
-    if (!process && !has_windows_resources) return 1;
+    if (!process && !has_windows_resources) {
+        if (!thread->linux_exec_reap_process) return 1;
+        linux_retry_exec_reap(thread);
+        return thread->linux_exec_reap_process ? 0 : 1;
+    }
     uint64_t flags = 0;
     int lock_result = linux_vfs_lock_try_acquire_reaper(&flags);
     if (lock_result <= 0) return lock_result;
@@ -13064,16 +13249,27 @@ int syscall_cleanup_thread_vfs_resources(struct thread *opaque_thread) {
     if (process) process->stdio_open_mask = 0;
     linux_vfs_lock_release(flags);
     if (process) {
-        linux_display_process_cleanup(process);
+        if (!linux_display_process_cleanup(process)) {
+            thread->reap_linux_process = process;
+            return 0;
+        }
         kfree(process);
+    }
+    if (thread->linux_exec_reap_process) {
+        linux_retry_exec_reap(thread);
+        if (thread->linux_exec_reap_process) return 0;
     }
     return 1;
 }
 
 void syscall_abandon_thread_vfs_resources(struct thread *opaque_thread) {
     thread_t *thread = (thread_t *)opaque_thread;
-    if (!thread || !thread->reap_linux_process) return;
+    if (!thread) return;
     thread_linux_process_t *process = thread->reap_linux_process;
+    if (!process) {
+        linux_retry_exec_reap(thread);
+        return;
+    }
     thread->reap_linux_process = 0;
     for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd) {
         /* Do not call VFS close on a backend whose operation may be partial. */
@@ -13102,8 +13298,12 @@ void syscall_abandon_thread_vfs_resources(struct thread *opaque_thread) {
         }
     }
     process->stdio_open_mask = 0;
-    linux_display_process_cleanup(process);
+    if (!linux_display_process_cleanup(process)) {
+        thread->reap_linux_process = process;
+        return;
+    }
     kfree(process);
+    linux_retry_exec_reap(thread);
 }
 
 #if defined(__x86_64__)
@@ -13244,13 +13444,19 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
     (void)a6;
     thread_t *t = sched_current();
 #if defined(__x86_64__)
-    if (t && t->syscall_personality == THREAD_SYSCALL_LINUX_X86_64)
-        return linux_x86_64_syscall_dispatch(t, num, a1, a2, a3, a4, a5,
-                                             a6, 0);
+    if (t && t->syscall_personality == THREAD_SYSCALL_LINUX_X86_64) {
+        uint64_t result = linux_x86_64_syscall_dispatch(
+            t, num, a1, a2, a3, a4, a5, a6, 0);
+        linux_retry_exec_reap(t);
+        return result;
+    }
 #elif defined(__aarch64__)
-    if (t && t->syscall_personality == THREAD_SYSCALL_LINUX_AARCH64)
-        return linux_aarch64_syscall_dispatch(t, num, a1, a2, a3, a4, a5,
-                                              a6);
+    if (t && t->syscall_personality == THREAD_SYSCALL_LINUX_AARCH64) {
+        uint64_t result = linux_aarch64_syscall_dispatch(
+            t, num, a1, a2, a3, a4, a5, a6);
+        linux_retry_exec_reap(t);
+        return result;
+    }
 #endif
 #if defined(__x86_64__)
     if (t && t->syscall_personality == THREAD_SYSCALL_WINDOWS_X64 &&
@@ -13991,6 +14197,16 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         }
     case SYS_CLOCK_TICKS:
         return apic_ticks();
+    case SYS_SLEEP_TICKS:
+        if (!t || t->syscall_personality != THREAD_SYSCALL_NATIVE ||
+            a1 > KERNEL_SLEEP_TICKS_MAX)
+            return UINT64_MAX;
+        if (!a1) {
+            sched_yield();
+            return 0;
+        }
+        sched_sleep_ticks(a1);
+        return 0;
     case SYS_CLOCK_GET_REALTIME: {
         if (!a1) return (uint64_t)-1;
         kernel_timespec64_t value;
@@ -13998,6 +14214,24 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             return (uint64_t)-1;
         return copy_to_user(t, a1, &value, sizeof(value)) == 0
                    ? 0 : (uint64_t)-1;
+    }
+    case SYS_RANDOM_BYTES: {
+        uint8_t bytes[256];
+        if (a2 > sizeof(bytes) || (a2 && !a1))
+            return (uint64_t)-1;
+        if (!a2) return 0;
+        if (kernel_rng_bytes(bytes, (size_t)a2) != 0) {
+            /* The DRBG may have filled a prefix before detecting an
+             * exhausted/faulted state. Do not leave that partial output on
+             * the kernel stack when the syscall fails. */
+            volatile uint8_t *wipe = bytes;
+            for (size_t i = 0; i < sizeof(bytes); ++i) wipe[i] = 0;
+            return (uint64_t)-1;
+        }
+        int copy_result = copy_to_user(t, a1, bytes, (size_t)a2);
+        volatile uint8_t *wipe = bytes;
+        for (size_t i = 0; i < sizeof(bytes); ++i) wipe[i] = 0;
+        return copy_result == 0 ? a2 : (uint64_t)-1;
     }
     case SYS_CLOCK_STALL_US:
         if (a1 > KERNEL_CLOCK_STALL_MAX_US) return (uint64_t)-1;
@@ -14103,6 +14337,41 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         uint64_t pages = mo ? mo->pages : UINT64_MAX;
         sched_unlock();
         return pages;
+    }
+    case SYS_MEMOBJ_SEAL_WRITES: {
+        if (a1 >= CAP_TABLE_SIZE) return (uint64_t)-1;
+        sched_lock();
+        memobj_t *mo = cap_resolve_rights(
+            t, (int)a1, OBJ_MEMOBJ, CAP_READ | CAP_WRITE);
+        uint64_t owner_group_id = t->group_id ? t->group_id : t->id;
+        int rc = mo ? memobj_seal_writes(mo, owner_group_id) : -1;
+        sched_unlock();
+        return (uint64_t)rc;
+    }
+    case SYS_FIRMWARE_BLOB_INFO: {
+        if (!t || a1 >= CAP_TABLE_SIZE || !a2 ||
+            a3 < KERNEL_FIRMWARE_BLOB_INFO_V1_SIZE)
+            return (uint64_t)-1;
+        kernel_firmware_blob_info_t info = {0};
+        int valid = 0;
+        sched_lock();
+        memobj_t *mo = cap_resolve_rights(t, (int)a1, OBJ_MEMOBJ, CAP_READ);
+        if (mo && mo->firmware_metadata_valid == 1U && mo->pages &&
+            mo->firmware_size_bytes > (mo->pages - 1U) * PAGE_SIZE &&
+            mo->firmware_size_bytes <= mo->pages * PAGE_SIZE) {
+            info.size = sizeof(info);
+            info.version = 1U;
+            info.firmware_id = mo->firmware_id;
+            info.byte_size = mo->firmware_size_bytes;
+            memcpy(info.sha256, mo->firmware_sha256, sizeof(info.sha256));
+            valid = 1;
+        }
+        sched_unlock();
+        uint64_t copied = a3 < sizeof(info) ? a3 : sizeof(info);
+        info.size = (uint32_t)copied;
+        if (!valid || copy_to_user(t, a2, &info, copied) != 0)
+            return (uint64_t)-1;
+        return copied;
     }
     case SYS_ADDRSPACE_CREATE: {
         sched_lock();
@@ -14240,6 +14509,11 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_DMA_IOVA_ALIGNMENT |
                         KERNEL_ABI_FEATURE_PCI_CONFIG_READ |
                         KERNEL_ABI_FEATURE_PCI_COMMAND_UPDATE |
+                        KERNEL_ABI_FEATURE_PCI_MWI_UPDATE |
+                        KERNEL_ABI_FEATURE_PCIX_MMRBC_UPDATE |
+                        KERNEL_ABI_FEATURE_NETDEV_ENDPOINT_BINDING |
+                        KERNEL_ABI_FEATURE_NETDEV_TX_QUEUE |
+                        KERNEL_ABI_FEATURE_NETDEV_RX_SUBMIT |
                         KERNEL_ABI_FEATURE_BLOCK_MEMOBJ_SNAPSHOT |
                         KERNEL_ABI_FEATURE_BLOCK_ENDPOINT_SERVICE |
                         KERNEL_ABI_FEATURE_ENDPOINT_TRY_RECV |
@@ -14257,7 +14531,21 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_THREAD_ID_SELF |
                         KERNEL_ABI_FEATURE_GROUP_MEMOBJ_REVOKE |
                         KERNEL_ABI_FEATURE_GROUP_EXIT |
-                        KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE,
+                        KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE |
+                        KERNEL_ABI_FEATURE_FIRMWARE_BLOB_METADATA |
+                        KERNEL_ABI_FEATURE_MEMOBJ_WRITE_SEAL |
+                        KERNEL_ABI_FEATURE_READ_ONLY_DEVICE_DMA |
+                        KERNEL_ABI_FEATURE_I915_GUC_PLAN |
+                        KERNEL_ABI_FEATURE_I915_GUC_HW_STATE |
+                        KERNEL_ABI_FEATURE_I915_GUC_GGTT_SCAN_RESERVE |
+                        KERNEL_ABI_FEATURE_I915_GUC_GGTT_PTE_UPDATE |
+                        KERNEL_ABI_FEATURE_CSPRNG |
+                        KERNEL_ABI_FEATURE_DEVICE_DMA_VERIFY |
+                        KERNEL_ABI_FEATURE_AMD_PSP_MAILBOX_READ |
+                        KERNEL_ABI_FEATURE_AMD_GART_GEOMETRY |
+                        KERNEL_ABI_FEATURE_AMD_IP_DISCOVERY_TMR_READ |
+                        KERNEL_ABI_FEATURE_SEC2_UCODE_FUSE_VERSION |
+                        KERNEL_ABI_FEATURE_NVIDIA_WPR_HW_STATE,
 #elif defined(__aarch64__)
             .architecture = KERNEL_ABI_ARCH_AARCH64,
             .features = KERNEL_ABI_FEATURE_CAPABILITIES |
@@ -14281,7 +14569,16 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_THREAD_ID_SELF |
                         KERNEL_ABI_FEATURE_GROUP_MEMOBJ_REVOKE |
                         KERNEL_ABI_FEATURE_GROUP_EXIT |
-                        KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE,
+                        KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE |
+                        KERNEL_ABI_FEATURE_FIRMWARE_BLOB_METADATA |
+                        KERNEL_ABI_FEATURE_MEMOBJ_WRITE_SEAL |
+                        KERNEL_ABI_FEATURE_READ_ONLY_DEVICE_DMA |
+                        KERNEL_ABI_FEATURE_CSPRNG |
+                        KERNEL_ABI_FEATURE_PCI_MWI_UPDATE |
+                        KERNEL_ABI_FEATURE_PCIX_MMRBC_UPDATE |
+                        KERNEL_ABI_FEATURE_NETDEV_ENDPOINT_BINDING |
+                        KERNEL_ABI_FEATURE_NETDEV_TX_QUEUE |
+                        KERNEL_ABI_FEATURE_NETDEV_RX_SUBMIT,
 #endif
             .reserved = 0,
         };
@@ -14343,6 +14640,193 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         return (uint64_t)-1;
 #endif
     }
+    case SYS_DEVICE_PCI_MWI_UPDATE: {
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 > 1U)
+            return (uint64_t)-1;
+        return (uint64_t)(int64_t)device_pci_mwi_update(
+            t, (int)a1, (int)a2);
+    }
+    case SYS_DEVICE_PCIX_MMRBC_UPDATE: {
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 > UINT32_MAX)
+            return (uint64_t)-1;
+        return (uint64_t)(int64_t)device_pci_pcix_mmrbc_update(
+            t, (int)a1, (uint32_t)a2);
+    }
+    case SYS_I915_FORCEWAKE_UPDATE: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 > UINT32_MAX ||
+            a3 > UINT32_MAX)
+            return (uint64_t)-1;
+        return device_i915_forcewake_update(
+                   t, (int)a1, (uint32_t)a2, (uint32_t)a3) == 0
+            ? 0 : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_I915_GUC_PLAN: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE || !a3 ||
+            a4 < KERNEL_INTEL_I915_GUC_PLAN_V1_SIZE)
+            return (uint64_t)-1;
+        kernel_intel_i915_guc_plan_t plan = {0};
+        if (device_i915_guc_plan(t, (int)a1, (int)a2, &plan) != 0)
+            return (uint64_t)-1;
+        uint64_t copied = a4 < sizeof(plan) ? a4 : sizeof(plan);
+        plan.size = (uint32_t)copied;
+        return copy_to_user(t, a3, &plan, copied) == 0
+            ? copied : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_I915_GUC_HW_STATE: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE || !a3 ||
+            a4 < KERNEL_INTEL_I915_GUC_HW_STATE_V1_SIZE)
+            return (uint64_t)-1;
+        kernel_intel_i915_guc_hw_state_v1_t state = {0};
+        if (device_i915_guc_hw_state(t, (int)a1, (int)a2, &state) != 0)
+            return (uint64_t)-1;
+        uint64_t copied = a4 < sizeof(state) ? a4 : sizeof(state);
+        state.size = (uint32_t)copied;
+        return copy_to_user(t, a3, &state, copied) == 0
+            ? copied : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_I915_GUC_GGTT_SCAN_RESERVE: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE || !a3 ||
+            a4 < KERNEL_INTEL_I915_GUC_GGTT_SCAN_V1_SIZE)
+            return (uint64_t)-1;
+        kernel_intel_i915_guc_ggtt_scan_v1_t scan = {0};
+        if (device_i915_guc_ggtt_scan_reserve(
+                t, (int)a1, (int)a2, &scan) != 0)
+            return (uint64_t)-1;
+        uint64_t copied = a4 < sizeof(scan) ? a4 : sizeof(scan);
+        scan.size = (uint32_t)copied;
+        return copy_to_user(t, a3, &scan, copied) == 0
+            ? copied : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_I915_GUC_GGTT_PTE_UPDATE: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE ||
+            a4 > UINT32_MAX || !a5 ||
+            a6 < KERNEL_INTEL_I915_GUC_GGTT_PTE_V1_SIZE ||
+            (a4 != OS_INTEL_I915_GUC_GGTT_PTE_ACTION_INSTALL &&
+             a4 != OS_INTEL_I915_GUC_GGTT_PTE_ACTION_REMOVE))
+            return (uint64_t)-1;
+        kernel_intel_i915_guc_ggtt_pte_v1_t pte = {0};
+        if (device_i915_guc_ggtt_pte_update(
+                t, (int)a1, (int)a2, a3, (uint32_t)a4, &pte) != 0)
+            return (uint64_t)-1;
+        uint64_t copied = a6 < sizeof(pte) ? a6 : sizeof(pte);
+        pte.size = (uint32_t)copied;
+        return copy_to_user(t, a5, &pte, copied) == 0
+            ? copied : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_DEVICE_DMA_VERIFY: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE ||
+            a5 > UINT8_MAX)
+            return (uint64_t)-1;
+        return device_dma_verify(t, (int)a1, (int)a2, a3, a4,
+                                 (uint8_t)a5) == 0
+            ? 0 : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_AMD_PSP_MAILBOX_READ: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 > UINT32_MAX || !a3)
+            return (uint64_t)-1;
+        uint32_t value = 0;
+        if (device_amd_navi31_psp_mailbox_read(
+                t, (int)a1, (uint32_t)a2, &value) != 0)
+            return (uint64_t)-1;
+        return copy_to_user(t, a3, &value, sizeof(value)) == 0
+            ? 0 : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_AMD_GART_GEOMETRY: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE || !a5 ||
+            a6 < sizeof(kernel_amd_gart_geometry_v1_t))
+            return (uint64_t)-1;
+        kernel_amd_gart_geometry_v1_t query = {0};
+        if (device_amd_gart_geometry_query(
+                t, (int)a1, (int)a2, a3, a4, &query) != 0)
+            return (uint64_t)-1;
+        return copy_to_user(t, a5, &query, sizeof(query)) == 0
+            ? sizeof(query) : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_AMD_IP_DISCOVERY_TMR_READ: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE || !a5 ||
+            a6 < sizeof(kernel_amd_ip_discovery_tmr_v1_t))
+            return (uint64_t)-1;
+        kernel_amd_ip_discovery_tmr_v1_t *snapshot =
+            kmalloc(sizeof(*snapshot));
+        if (!snapshot) return (uint64_t)-1;
+        int read_rc = device_amd_navi31_ip_discovery_tmr_read(
+            t, (int)a1, (int)a2, a3, a4, snapshot);
+        if (read_rc != 0) {
+            kfree(snapshot);
+            return (uint64_t)-1;
+        }
+        const uint64_t copied =
+            snapshot->status == KERNEL_AMD_IP_DISCOVERY_TMR_RETRY
+                ? KERNEL_AMD_IP_DISCOVERY_TMR_HEADER_SIZE
+                : sizeof(*snapshot);
+        const int copy_rc = copy_to_user(t, a5, snapshot, copied);
+        kfree(snapshot);
+        return copy_rc == 0 ? copied : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_DEVICE_SEC2_UCODE_FUSE_VERSION: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 > UINT32_MAX || !a3)
+            return (uint64_t)-1;
+        uint32_t version = 0;
+        if (device_sec2_ucode_fuse_version_read(
+                t, (int)a1, (uint32_t)a2, &version) != 0)
+            return (uint64_t)-1;
+        return copy_to_user(t, a3, &version, sizeof(version)) == 0
+            ? 0 : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
+    case SYS_DEVICE_NVIDIA_WPR_HW_STATE: {
+#if defined(__x86_64__)
+        if (!t || a1 >= CAP_TABLE_SIZE || !a2 ||
+            a3 < sizeof(kernel_nvidia_wpr_hw_state_v1_t))
+            return (uint64_t)-1;
+        kernel_nvidia_wpr_hw_state_v1_t state = {0};
+        if (device_nvidia_wpr_hw_state_read(t, (int)a1, &state) != 0)
+            return (uint64_t)-1;
+        return copy_to_user(t, a2, &state, sizeof(state)) == 0
+            ? sizeof(state) : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
     case SYS_BLOCK_REGISTER_MEMOBJ: {
         if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE ||
             a3 > UINT32_MAX)
@@ -14362,6 +14846,53 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             return (uint64_t)-1;
         return (uint64_t)block_device_register_endpoint(
             t, (int)a1, (int)a2, (uint32_t)a3, a4);
+    case SYS_NETDEV_REGISTER_ENDPOINT:
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE || !a3)
+            return (uint64_t)-1;
+        {
+            uint8_t mac[6];
+            if (copy_from_user(t, a3, mac, sizeof(mac)) != 0)
+                return (uint64_t)-14;
+            return (uint64_t)(int64_t)netdev_endpoint_register(
+                t, (int)a1, (int)a2, -1, 0U, mac);
+        }
+    case SYS_NETDEV_UNREGISTER_ENDPOINT:
+        if (!t || a1 >= CAP_TABLE_SIZE) return (uint64_t)-1;
+        return (uint64_t)netdev_endpoint_unregister(t, (int)a1);
+    case SYS_NETDEV_TX_DEQUEUE:
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE ||
+            a4 > UINT32_MAX)
+            return (uint64_t)-1;
+        return (uint64_t)(int64_t)netdev_endpoint_tx_dequeue(
+            t, (int)a1, (int)a2, a3, (uint32_t)a4, a5,
+            copy_to_user_sched_locked);
+    case SYS_NETDEV_TX_ACK:
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE || !a3)
+            return (uint64_t)-1;
+        return (uint64_t)(int64_t)netdev_endpoint_tx_ack(
+            t, (int)a1, (int)a2, a3);
+    case SYS_NETDEV_RX_SUBMIT:
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE ||
+            a4 > UINT32_MAX)
+            return (uint64_t)-1;
+        return (uint64_t)(int64_t)netdev_endpoint_rx_submit(
+            t, (int)a1, (int)a2, a3, (uint32_t)a4, copy_from_user);
+    case SYS_NETDEV_SET_LINK_STATE:
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE || a3 > 1U)
+            return (uint64_t)-1;
+        return (uint64_t)(int64_t)netdev_endpoint_set_link_state(
+            t, (int)a1, (int)a2, (uint32_t)a3);
+    case SYS_NETDEV_REGISTER_ENDPOINT_V2:
+        if (!t || a1 >= CAP_TABLE_SIZE || a2 >= CAP_TABLE_SIZE ||
+            a3 >= CAP_TABLE_SIZE || !a4 || !a5)
+            return (uint64_t)-1;
+        {
+            uint8_t mac[6];
+            if (copy_from_user(t, a5, mac, sizeof(mac)) != 0)
+                return (uint64_t)-14;
+            return (uint64_t)(int64_t)netdev_endpoint_register(
+                t, (int)a1, (int)a2, (int)a3, a4, mac);
+        }
     case SYS_MMIO_MAP: {
         if (a1 >= CAP_TABLE_SIZE || a5 > MMIO_MAP_WRITE)
             return (uint64_t)-1;
@@ -14563,6 +15094,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
                 ((int64_t)result < 0 || result < LINUX_MMAP_BASE))
                 kprintf("linux mmap suspicious result: tid=%lu nr=%lu args=%lx/%lx/%lx/%lx/%lx/%lx ret=%lx\n",
                         thread->id, num, a1, a2, a3, a4, a5, a6, result);
+            linux_retry_exec_reap(thread);
             return result;
         }
         thread_linux_process_t *locked_process = thread->linux_process;
@@ -14570,16 +15102,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
         uint64_t result = linux_x86_64_syscall_dispatch(
             thread, num, a1, a2, a3, a4, a5, a6, saved_regs);
         spin_unlock_irqrestore(&locked_process->lock, lock_flags);
-        if (thread->linux_exec_reap_process) {
-            thread_linux_process_t *retired =
-                thread->linux_exec_reap_process;
-            uint64_t retired_pml4 = thread->linux_exec_reap_pml4;
-            thread->linux_exec_reap_process = 0;
-            thread->linux_exec_reap_pml4 = 0;
-            linux_display_process_cleanup(retired);
-            vmm_destroy_addrspace(retired_pml4);
-            kfree(retired);
-        }
+        linux_retry_exec_reap(thread);
         return result;
     }
 #else

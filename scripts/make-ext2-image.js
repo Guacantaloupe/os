@@ -5,7 +5,10 @@ const fs = require("node:fs");
 const path = require("node:path");
 
 const BLOCK_SIZE = 1024;
-const BLOCK_COUNT = 8192;
+// The boot-provisioned RAM disk is copied by the bounded bootdisk service.
+// Keep the image at 2 MiB; the previous 8 MiB container exceeded that service's
+// 4 MiB limit even when almost all blocks were free.
+const BLOCK_COUNT = 2048;
 const INODE_COUNT = 128;
 const INODE_SIZE = 128;
 const INODE_TABLE_BLOCKS = INODE_COUNT * INODE_SIZE / BLOCK_SIZE;
@@ -472,6 +475,10 @@ for (let block = 1; block <= lastAllocatedBlock; ++block) {
   const bit = block - 1; // bitmap bit zero describes first_data_block (1)
   image[BLOCK_BITMAP * BLOCK_SIZE + (bit >> 3)] |= 1 << (bit & 7);
 }
+// The ext2 bitmap is one full block even when the final filesystem group is
+// smaller; mark bits beyond s_blocks_count as unavailable.
+for (let bit = BLOCK_COUNT - 1; bit < BLOCK_SIZE * 8; ++bit)
+  image[BLOCK_BITMAP * BLOCK_SIZE + (bit >> 3)] |= 1 << (bit & 7);
 function markInode(number) {
   if (!Number.isInteger(number) || number < 1 || number > INODE_COUNT)
     fail(`cannot mark out-of-range ext2 inode ${number}`);

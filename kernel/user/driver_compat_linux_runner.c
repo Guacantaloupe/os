@@ -7,6 +7,7 @@
 #endif
 
 #include "../include/abi/driver_control.h"
+#include "../include/abi/netdev.h"
 #include "../include/abi/syscall.h"
 #include "../include/abi/irq.h"
 #include "../src/drivers/firmware.h"
@@ -151,6 +152,7 @@ static uint32_t runner_module_image_mapped;
 static driver_compat_x64_instance_t guest =
     DRIVER_COMPAT_X64_INSTANCE_INIT;
 static driver_compat_linux_shim_binding_t binding = {0};
+static driver_compat_linux_shim_profile_t profile;
 static driver_compat_linux_module_t module =
     DRIVER_COMPAT_LINUX_MODULE_INIT;
 #ifdef OS_LINUX_DRIVER_GROUP
@@ -412,6 +414,56 @@ static int runner_module_scratch_buffers(uint8_t **code_out,
     return 0;
 }
 
+/* The pinned e1000 relocation profile is the only Linux module currently
+ * permitted to touch kernel pcpu_hot. Seed its private, Ring 3 GS shadow as
+ * a single virtual CPU: PREEMPT_ENABLED and cpu 0. The loader separately
+ * validates the two exact instructions (local_bh_disable and cpu_number
+ * read); current_task and every other pcpu_hot byte remain inaccessible. */
+static int runner_init_e1000_pcpu_hot_shadow(
+    driver_compat_linux_module_t *loaded,
+    driver_compat_x64_instance_t *instance) {
+    const driver_compat_linux_kernel_symbol_crc_t *symbol = 0;
+    uint32_t matches = 0U;
+    uint32_t preempt_enabled = UINT32_C(0x80000000);
+    uint32_t cpu_number = 0U;
+    uint64_t guest_address;
+    if (!loaded || !instance || loaded->instance != instance ||
+        loaded->image_info.percpu_offset > instance->data_size ||
+        loaded->image_info.percpu_size > instance->data_size -
+            loaded->image_info.percpu_offset)
+        return -1;
+    for (uint32_t i = 0; i < profile.kernel_symbol_crc_count; ++i) {
+        const driver_compat_linux_kernel_symbol_crc_t *entry =
+            &profile.kernel_symbol_crcs[i];
+        if (entry->name_length == sizeof("pcpu_hot") - 1U && entry->name &&
+            entry->name[0] == 'p' && entry->name[1] == 'c' &&
+            entry->name[2] == 'p' && entry->name[3] == 'u' &&
+            entry->name[4] == '_' && entry->name[5] == 'h' &&
+            entry->name[6] == 'o' && entry->name[7] == 't') {
+            symbol = entry;
+            matches++;
+        }
+    }
+    if (matches == 0U) return 0;
+    if (matches != 1U || !symbol || symbol->crc == 0U ||
+        loaded->image_info.percpu_size == 0U ||
+        profile.kernel_percpu_size != UINT32_C(0x38000) ||
+        symbol->percpu_offset != UINT32_C(0x34340) ||
+        (uint64_t)symbol->percpu_offset + 16U >
+            profile.kernel_percpu_size)
+        return -1;
+    guest_address = (uint64_t)loaded->image_info.code_size +
+        loaded->image_info.percpu_offset + symbol->percpu_offset;
+    if (driver_compat_x64_guest_copy_to(
+            instance, guest_address + 8U, &preempt_enabled,
+            sizeof(preempt_enabled)) != 0 ||
+        driver_compat_x64_guest_copy_to(
+            instance, guest_address + 12U, &cpu_number,
+            sizeof(cpu_number)) != 0)
+        return -1;
+    return 0;
+}
+
 static int runner_unmap_guest_memory(void) {
     int failed = 0;
     if (runner_guest_memory_segment_count >
@@ -508,6 +560,27 @@ static driver_compat_linux_module_step_result_t runner_group_step_member(
     void *context, driver_compat_linux_module_t *member);
 #endif
 
+static int runner_update_jiffies(
+    const driver_compat_linux_module_t *module,
+    const driver_compat_x64_instance_t *instance) {
+    uint32_t slot_offset;
+    uint64_t ticks, hz, jiffies;
+    if (!module || !instance ||
+        !OS_LINUX_KERNEL_SYMBOLS_KERNEL_HZ) return -1;
+    slot_offset = module->image_info.kernel_data_slot_offsets[
+        DRIVER_COMPAT_ELF64_KERNEL_DATA_JIFFIES];
+    if (slot_offset == UINT32_MAX) return 0;
+    ticks = syscall1(SYS_CLOCK_TICKS, 0U);
+    runner_context.monotonic_ticks = ticks;
+    hz = OS_LINUX_KERNEL_SYMBOLS_KERNEL_HZ;
+    uint64_t whole = ticks / KERNEL_CLOCK_TICK_HZ;
+    uint64_t remainder = ticks % KERNEL_CLOCK_TICK_HZ;
+    jiffies = UINT64_C(4294667296) + whole * hz +
+        (remainder * hz) / KERNEL_CLOCK_TICK_HZ;
+    return driver_compat_x64_guest_update_readonly_data(
+        instance, slot_offset, &jiffies, sizeof(jiffies));
+}
+
 #ifdef OS_LINUX_DRIVER_NATIVE_DBT_BROKER_CAP
 static driver_compat_code_cache_t native_cache =
     DRIVER_COMPAT_CODE_CACHE_INIT;
@@ -515,8 +588,19 @@ static uint8_t native_code_buffer[DRIVER_COMPAT_CODE_CACHE_MAX_BYTES];
 
 static driver_compat_linux_module_step_result_t runner_module_step(void) {
 #ifdef OS_LINUX_DRIVER_GROUP
+    if (runner_update_jiffies(runner_active_module,
+                              runner_active_guest) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
+    if (driver_compat_linux_shim_service_timers(
+            &binding, runner_active_guest) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
     return runner_group_step_member(0, runner_active_module);
 #else
+    if (runner_update_jiffies(&module, &guest) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
+    if (driver_compat_linux_shim_service_timers(
+            &binding, &guest) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
     driver_compat_linux_module_step_result_t result =
         driver_compat_linux_module_step_native(
         &module, &native_cache, native_code_buffer,
@@ -532,8 +616,19 @@ static driver_compat_linux_module_step_result_t runner_module_step(void) {
 #else
 static driver_compat_linux_module_step_result_t runner_module_step(void) {
 #ifdef OS_LINUX_DRIVER_GROUP
+    if (runner_update_jiffies(runner_active_module,
+                              runner_active_guest) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
+    if (driver_compat_linux_shim_service_timers(
+            &binding, runner_active_guest) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
     return runner_group_step_member(0, runner_active_module);
 #else
+    if (runner_update_jiffies(&module, &guest) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
+    if (driver_compat_linux_shim_service_timers(
+            &binding, &guest) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
     driver_compat_linux_module_step_result_t result =
         driver_compat_linux_module_step(&module);
     runner_context.virtual_irq_enabled =
@@ -557,6 +652,8 @@ static driver_compat_linux_module_step_result_t runner_group_step_member(
     (void)context;
     if (!member || !member->instance) return
         DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
+    if (runner_update_jiffies(member, member->instance) != 0)
+        return DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR;
 #ifdef OS_LINUX_DRIVER_NATIVE_DBT_BROKER_CAP
     driver_compat_linux_module_step_result_t result =
         driver_compat_linux_module_step_native(
@@ -597,6 +694,12 @@ static driver_compat_linux_shim_profile_t profile = {
     .export_count = 0,
     .kernel_symbol_crcs = os_linux_kernel_symbols,
     .kernel_symbol_crc_count = OS_LINUX_KERNEL_SYMBOLS_KERNEL_SYMBOL_CRC_COUNT,
+    .module_image_sha256 = OS_LINUX_DRIVER_MODULE_SHA256_INITIALIZER,
+    .module_symvers_sha256 =
+        OS_LINUX_DRIVER_MODULE_SYMVERS_SHA256_INITIALIZER,
+    .weak_absent_symbols = os_linux_driver_weak_absent_symbols,
+    .weak_absent_symbol_count =
+        OS_LINUX_DRIVER_WEAK_ABSENT_SYMBOL_COUNT,
     .kernel_percpu_size = OS_LINUX_KERNEL_SYMBOLS_KERNEL_PERCPU_SIZE,
     .kernel_page_offset_base =
         OS_LINUX_KERNEL_SYMBOLS_PAGE_OFFSET_BASE,
@@ -624,6 +727,189 @@ static driver_compat_linux_shim_profile_t profile = {
         OS_LINUX_KERNEL_SYMBOLS_WORK_STRUCT_FUNC_OFFSET,
     .kernel_workqueue_nr_cpus =
         OS_LINUX_KERNEL_SYMBOLS_WORKQUEUE_NR_CPUS,
+    .kernel_hz = OS_LINUX_KERNEL_SYMBOLS_KERNEL_HZ,
+    .kernel_delayed_work_size = OS_LINUX_KERNEL_SYMBOLS_DELAYED_WORK_SIZE,
+    .kernel_delayed_work_work_offset =
+        OS_LINUX_KERNEL_SYMBOLS_DELAYED_WORK_WORK_OFFSET,
+    .kernel_delayed_work_timer_offset =
+        OS_LINUX_KERNEL_SYMBOLS_DELAYED_WORK_TIMER_OFFSET,
+    .kernel_delayed_work_wq_offset =
+        OS_LINUX_KERNEL_SYMBOLS_DELAYED_WORK_WQ_OFFSET,
+    .kernel_delayed_work_cpu_offset =
+        OS_LINUX_KERNEL_SYMBOLS_DELAYED_WORK_CPU_OFFSET,
+    .kernel_timer_list_size = OS_LINUX_KERNEL_SYMBOLS_TIMER_LIST_SIZE,
+    .kernel_timer_list_entry_offset =
+        OS_LINUX_KERNEL_SYMBOLS_TIMER_LIST_ENTRY_OFFSET,
+    .kernel_timer_list_expires_offset =
+        OS_LINUX_KERNEL_SYMBOLS_TIMER_LIST_EXPIRES_OFFSET,
+    .kernel_timer_list_function_offset =
+        OS_LINUX_KERNEL_SYMBOLS_TIMER_LIST_FUNCTION_OFFSET,
+    .kernel_timer_list_flags_offset =
+        OS_LINUX_KERNEL_SYMBOLS_TIMER_LIST_FLAGS_OFFSET,
+    .kernel_hlist_node_size = OS_LINUX_KERNEL_SYMBOLS_HLIST_NODE_SIZE,
+    .kernel_hlist_node_next_offset =
+        OS_LINUX_KERNEL_SYMBOLS_HLIST_NODE_NEXT_OFFSET,
+    .kernel_hlist_node_pprev_offset =
+        OS_LINUX_KERNEL_SYMBOLS_HLIST_NODE_PPREV_OFFSET,
+    .kernel_ethtool_link_mode_mask_nbits =
+        OS_LINUX_ETHTOOL_LINK_MODE_MASK_NBITS,
+    .kernel_phys_base = DRIVER_COMPAT_LINUX_SYNTHETIC_PHYS_BASE,
+#ifdef OS_LINUX_DRIVER_SKB_SIZE
+    .kernel_skb_layout = {
+        .skb_size = OS_LINUX_DRIVER_SKB_SIZE,
+        .skb_next_offset = OS_LINUX_DRIVER_SKB_NEXT_OFFSET,
+        .skb_dev_offset = OS_LINUX_DRIVER_SKB_DEV_OFFSET,
+        .skb_sk_offset = OS_LINUX_DRIVER_SKB_SK_OFFSET,
+        .skb_protocol_offset = OS_LINUX_DRIVER_SKB_PROTOCOL_OFFSET,
+        .skb_mac_header_offset = OS_LINUX_DRIVER_SKB_MAC_HEADER_OFFSET,
+        .skb_pkt_type_offset = OS_LINUX_DRIVER_SKB_PKT_TYPE_OFFSET,
+        .skb_len_offset = OS_LINUX_DRIVER_SKB_LEN_OFFSET,
+        .skb_data_len_offset = OS_LINUX_DRIVER_SKB_DATA_LEN_OFFSET,
+        .skb_truesize_offset = OS_LINUX_DRIVER_SKB_TRUESIZE_OFFSET,
+        .skb_tail_offset = OS_LINUX_DRIVER_SKB_TAIL_OFFSET,
+        .skb_end_offset = OS_LINUX_DRIVER_SKB_END_OFFSET,
+        .skb_head_offset = OS_LINUX_DRIVER_SKB_HEAD_OFFSET,
+        .skb_data_offset = OS_LINUX_DRIVER_SKB_DATA_OFFSET,
+        .skb_users_offset = OS_LINUX_DRIVER_SKB_USERS_OFFSET,
+        .skb_destructor_offset = OS_LINUX_DRIVER_SKB_DESTRUCTOR_OFFSET,
+        .skb_refdst_offset = OS_LINUX_DRIVER_SKB_REFDST_OFFSET,
+        .skb_nfct_offset = OS_LINUX_DRIVER_SKB_NFCT_OFFSET,
+        .skb_active_extensions_offset =
+            OS_LINUX_DRIVER_SKB_ACTIVE_EXTENSIONS_OFFSET,
+        .skb_cloned_flags_offset =
+            OS_LINUX_DRIVER_SKB_CLONED_FLAGS_OFFSET,
+        .shared_info_size = OS_LINUX_DRIVER_SKB_SHARED_INFO_SIZE,
+        .shared_info_flags_offset =
+            OS_LINUX_DRIVER_SKB_SHARED_INFO_FLAGS_OFFSET,
+        .shared_info_nr_frags_offset =
+            OS_LINUX_DRIVER_SKB_SHARED_INFO_NR_FRAGS_OFFSET,
+        .shared_info_frag_list_offset =
+            OS_LINUX_DRIVER_SKB_SHARED_INFO_FRAG_LIST_OFFSET,
+        .shared_info_dataref_offset =
+            OS_LINUX_DRIVER_SKB_SHARED_INFO_DATAREF_OFFSET,
+        .shared_info_destructor_arg_offset =
+            OS_LINUX_DRIVER_SKB_SHARED_INFO_DESTRUCTOR_ARG_OFFSET,
+        .shared_info_frags_offset =
+            OS_LINUX_DRIVER_SKB_SHARED_INFO_FRAGS_OFFSET,
+        .skb_frag_size = OS_LINUX_DRIVER_SKB_FRAG_SIZE,
+        .skb_frag_page_offset = OS_LINUX_DRIVER_SKB_FRAG_PAGE_OFFSET,
+        .skb_frag_len_offset = OS_LINUX_DRIVER_SKB_FRAG_LEN_OFFSET,
+        .skb_frag_offset_offset = OS_LINUX_DRIVER_SKB_FRAG_OFFSET_OFFSET,
+        .max_skb_frags = OS_LINUX_DRIVER_MAX_SKB_FRAGS,
+        .skb_napi_id_offset = OS_LINUX_DRIVER_SKB_NAPI_ID_OFFSET,
+        .napi_size = OS_LINUX_DRIVER_NAPI_SIZE,
+        .napi_dev_offset = OS_LINUX_DRIVER_NAPI_DEV_OFFSET,
+        .net_device_size = OS_LINUX_DRIVER_NET_DEVICE_SIZE,
+        .net_device_dev_offset = OS_LINUX_DRIVER_NET_DEVICE_DEV_OFFSET,
+        .net_device_phydev_offset = OS_LINUX_DRIVER_NET_DEVICE_PHYDEV_OFFSET,
+        .net_device_dev_addr_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_DEV_ADDR_OFFSET,
+        .net_device_dev_addr_shadow_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_DEV_ADDR_SHADOW_OFFSET,
+        .net_device_dev_addrs_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_DEV_ADDRS_OFFSET,
+        .net_device_broadcast_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_BROADCAST_OFFSET,
+        .net_device_addr_len_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_ADDR_LEN_OFFSET,
+        .netdev_hw_addr_size = OS_LINUX_DRIVER_NETDEV_HW_ADDR_SIZE,
+        .netdev_hw_addr_node_offset =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_NODE_OFFSET,
+        .netdev_hw_addr_list_offset =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_LIST_OFFSET,
+        .netdev_hw_addr_addr_offset =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_ADDR_OFFSET,
+        .netdev_hw_addr_addr_size =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_ADDR_SIZE,
+        .netdev_hw_addr_type_offset =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_TYPE_OFFSET,
+        .netdev_hw_addr_refcount_offset =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_REFCOUNT_OFFSET,
+        .netdev_hw_addr_list_size =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_LIST_SIZE,
+        .netdev_hw_addr_list_count_offset =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_LIST_COUNT_OFFSET,
+        .netdev_hw_addr_list_tree_offset =
+            OS_LINUX_DRIVER_NETDEV_HW_ADDR_LIST_TREE_OFFSET,
+        .rb_node_size = OS_LINUX_DRIVER_RB_NODE_SIZE,
+        .rb_node_parent_color_offset =
+            OS_LINUX_DRIVER_RB_NODE_PARENT_COLOR_OFFSET,
+        .rb_node_right_offset = OS_LINUX_DRIVER_RB_NODE_RIGHT_OFFSET,
+        .rb_node_left_offset = OS_LINUX_DRIVER_RB_NODE_LEFT_OFFSET,
+        .net_skb_pad = OS_LINUX_DRIVER_NET_SKB_PAD,
+        .net_ip_align = OS_LINUX_DRIVER_NET_IP_ALIGN,
+        .l1_cache_bytes = OS_LINUX_DRIVER_L1_CACHE_BYTES,
+    },
+#endif
+#ifdef OS_LINUX_DRIVER_DQL_SIZE
+    .kernel_dql_layout = {
+        .size = OS_LINUX_DRIVER_DQL_SIZE,
+        .num_queued_offset = OS_LINUX_DRIVER_DQL_NUM_QUEUED_OFFSET,
+        .adj_limit_offset = OS_LINUX_DRIVER_DQL_ADJ_LIMIT_OFFSET,
+        .last_obj_cnt_offset = OS_LINUX_DRIVER_DQL_LAST_OBJ_CNT_OFFSET,
+        .limit_offset = OS_LINUX_DRIVER_DQL_LIMIT_OFFSET,
+        .num_completed_offset = OS_LINUX_DRIVER_DQL_NUM_COMPLETED_OFFSET,
+        .prev_ovlimit_offset = OS_LINUX_DRIVER_DQL_PREV_OVLIMIT_OFFSET,
+        .prev_num_queued_offset =
+            OS_LINUX_DRIVER_DQL_PREV_NUM_QUEUED_OFFSET,
+        .prev_last_obj_cnt_offset =
+            OS_LINUX_DRIVER_DQL_PREV_LAST_OBJ_CNT_OFFSET,
+        .lowest_slack_offset = OS_LINUX_DRIVER_DQL_LOWEST_SLACK_OFFSET,
+        .slack_start_time_offset =
+            OS_LINUX_DRIVER_DQL_SLACK_START_TIME_OFFSET,
+        .max_limit_offset = OS_LINUX_DRIVER_DQL_MAX_LIMIT_OFFSET,
+        .min_limit_offset = OS_LINUX_DRIVER_DQL_MIN_LIMIT_OFFSET,
+        .slack_hold_time_offset =
+            OS_LINUX_DRIVER_DQL_SLACK_HOLD_TIME_OFFSET,
+    },
+#endif
+#ifdef OS_LINUX_DRIVER_QDISC_SIZE
+    .kernel_qdisc_layout = {
+        .qdisc_size = OS_LINUX_DRIVER_QDISC_SIZE,
+        .qdisc_state_offset = OS_LINUX_DRIVER_QDISC_STATE_OFFSET,
+        .qdisc_next_sched_offset = OS_LINUX_DRIVER_QDISC_NEXT_SCHED_OFFSET,
+        .qdisc_dequeue_offset = OS_LINUX_DRIVER_QDISC_DEQUEUE_OFFSET,
+        .netdev_queue_size = OS_LINUX_DRIVER_QDISC_NETDEV_QUEUE_SIZE,
+        .netdev_queue_state_offset =
+            OS_LINUX_DRIVER_QDISC_NETDEV_QUEUE_STATE_OFFSET,
+        .netdev_queue_qdisc_offset =
+            OS_LINUX_DRIVER_QDISC_NETDEV_QUEUE_QDISC_OFFSET,
+        .qdisc_scheduled_bit = OS_LINUX_DRIVER_QDISC_SCHEDULED_BIT,
+        .xmit_stopped_mask = OS_LINUX_DRIVER_QDISC_XMIT_STOPPED_MASK,
+    },
+#endif
+#ifdef OS_LINUX_DRIVER_NAPI_STATE_SCHED_MASK
+    .kernel_napi_layout = {
+        .napi_size = OS_LINUX_DRIVER_NAPI_SIZE,
+        .napi_poll_list_offset = OS_LINUX_DRIVER_NAPI_POLL_LIST_OFFSET,
+        .napi_state_offset = OS_LINUX_DRIVER_NAPI_STATE_OFFSET,
+        .napi_defer_hard_irqs_count_offset =
+            OS_LINUX_DRIVER_NAPI_DEFER_HARD_IRQS_OFFSET,
+        .napi_gro_bitmask_offset = OS_LINUX_DRIVER_NAPI_GRO_BITMASK_OFFSET,
+        .napi_list_owner_offset = OS_LINUX_DRIVER_NAPI_LIST_OWNER_OFFSET,
+        .napi_dev_offset = OS_LINUX_DRIVER_NAPI_DEV_OFFSET,
+        .napi_rx_list_offset = OS_LINUX_DRIVER_NAPI_RX_LIST_OFFSET,
+        .napi_rx_count_offset = OS_LINUX_DRIVER_NAPI_RX_COUNT_OFFSET,
+        .napi_skb_offset = OS_LINUX_DRIVER_NAPI_SKB_OFFSET,
+        .napi_id_offset = OS_LINUX_DRIVER_NAPI_NAPI_ID_OFFSET,
+        .gro_max_head = OS_LINUX_DRIVER_GRO_MAX_HEAD,
+        .net_device_size = OS_LINUX_DRIVER_NET_DEVICE_SIZE,
+        .net_device_state_offset = OS_LINUX_DRIVER_NET_DEVICE_STATE_OFFSET,
+        .net_device_carrier_up_count_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_CARRIER_UP_COUNT_OFFSET,
+        .net_device_carrier_down_count_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_CARRIER_DOWN_COUNT_OFFSET,
+        .net_device_napi_defer_hard_irqs_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_NAPI_DEFER_HARD_IRQS_OFFSET,
+        .net_device_gro_flush_timeout_offset =
+            OS_LINUX_DRIVER_NET_DEVICE_GRO_FLUSH_TIMEOUT_OFFSET,
+        .state_sched_mask = OS_LINUX_DRIVER_NAPI_STATE_SCHED_MASK,
+        .state_missed_mask = OS_LINUX_DRIVER_NAPI_STATE_MISSED_MASK,
+        .state_early_return_mask =
+            OS_LINUX_DRIVER_NAPI_STATE_EARLY_RETURN_MASK,
+        .state_clear_mask = OS_LINUX_DRIVER_NAPI_STATE_CLEAR_MASK,
+    },
+#endif
 };
 
 __attribute__((weak)) const driver_compat_linux_shim_export_t *
@@ -661,31 +947,40 @@ static int runner_run_irq_callback(uint32_t handler_offset,
     uint64_t arguments[6] = {0};
     uint64_t deadline_ticks = runner_deadline_after_ticks(
         DRIVER_COMPAT_RUNNER_IRQ_CALLBACK_MAX_TICKS);
-    if (!handler_offset || !callback_result_out) return -1;
+    int status = -1;
+    if (!handler_offset || !callback_result_out ||
+        runner_context.irq_dispatch_depth != 0U)
+        return -1;
+    runner_context.irq_dispatch_depth = 1U;
+    runner_context.irq_dispatch_number = linux_irq_number;
     arguments[0] = linux_irq_number;
     arguments[1] = dev_id;
     if (driver_compat_linux_module_invoke_callback(
             runner_active_module, handler_offset, arguments,
             DRIVER_COMPAT_RUNNER_FUEL) != 0)
-        return -1;
+        goto out;
     if (driver_compat_x64_set_virtual_irq_enabled(
             runner_active_guest,
             (int)runner_context.virtual_irq_enabled) != 0)
-        return -1;
+        goto out;
     for (;;) {
-        if (runner_deadline_expired(deadline_ticks)) return -1;
+        if (runner_deadline_expired(deadline_ticks)) goto out;
         driver_compat_linux_module_step_result_t result =
             runner_module_step();
-        if (runner_deadline_expired(deadline_ticks)) return -1;
+        if (runner_deadline_expired(deadline_ticks)) goto out;
         if (result == DRIVER_COMPAT_LINUX_MODULE_STEP_CALLBACK_COMPLETE)
             break;
         if (result == DRIVER_COMPAT_LINUX_MODULE_STEP_FAILED ||
             result == DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR)
-            return -1;
+            goto out;
         (void)syscall1(SYS_YIELD, 0);
     }
-    return driver_compat_linux_module_take_callback_result(
-        &module, callback_result_out);
+    status = driver_compat_linux_module_take_callback_result(
+        runner_active_module, callback_result_out);
+out:
+    runner_context.irq_dispatch_depth = 0U;
+    runner_context.irq_dispatch_number = 0U;
+    return status;
 }
 
 static int runner_locks_quiescent(void);
@@ -746,6 +1041,78 @@ static int runner_service_one_work(void) {
     }
     runner_context.callback_active = 0U;
     return 1;
+}
+
+/* Linux queues __napi_schedule() for softirq processing. This single-runner
+ * subset invokes one verified NAPI callback only after the IRQ callback has
+ * returned, serializes it through the module callback API, and requeues a
+ * full-budget poll exactly as the kernel does. */
+static int runner_service_one_napi(void) {
+    uint64_t napi_address = 0U, callback_result = 0U;
+    uint64_t arguments[6] = {0};
+    uint64_t deadline_ticks;
+    uint32_t poll_entry = 0U, budget = 0U;
+    int take_result = driver_compat_linux_shim_take_napi(
+        &binding, runner_active_guest, &napi_address, &poll_entry, &budget);
+    if (take_result <= 0) return take_result;
+    if (!napi_address || !poll_entry || !budget || budget > 64U)
+        return -1;
+    deadline_ticks = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_WORK_CALLBACK_MAX_TICKS);
+    arguments[0] = napi_address;
+    arguments[1] = budget;
+    runner_context.callback_active = 1U;
+    runner_context.virtual_irq_enabled = 1U;
+    if (driver_compat_linux_module_invoke_callback(
+            runner_active_module, poll_entry, arguments,
+            DRIVER_COMPAT_RUNNER_FUEL) != 0 ||
+        driver_compat_x64_set_virtual_irq_enabled(
+            runner_active_guest, 1) != 0) {
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    for (;;) {
+        if (runner_deadline_expired(deadline_ticks)) {
+            runner_context.callback_active = 0U;
+            return -1;
+        }
+        driver_compat_linux_module_step_result_t result = runner_module_step();
+        if (runner_deadline_expired(deadline_ticks)) {
+            runner_context.callback_active = 0U;
+            return -1;
+        }
+        if (result == DRIVER_COMPAT_LINUX_MODULE_STEP_CALLBACK_COMPLETE)
+            break;
+        if (result == DRIVER_COMPAT_LINUX_MODULE_STEP_FAILED ||
+            result == DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR) {
+            runner_context.callback_active = 0U;
+            return -1;
+        }
+        (void)syscall1(SYS_YIELD, 0);
+    }
+    if (driver_compat_linux_module_take_callback_result(
+            runner_active_module, &callback_result) != 0 ||
+        callback_result > budget || !runner_locks_quiescent() ||
+        runner_context.virtual_irq_enabled != 1U ||
+        driver_compat_linux_shim_complete_napi(
+            &binding, runner_active_guest, napi_address,
+            (uint32_t)callback_result) != 0) {
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    runner_context.callback_active = 0U;
+    return 1;
+}
+
+static int runner_drain_napi_before_stop(void) {
+    uint64_t deadline_ticks = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_LIFECYCLE_MAX_TICKS);
+    for (;;) {
+        if (runner_deadline_expired(deadline_ticks)) return -1;
+        int result = runner_service_one_napi();
+        if (result < 0) return -1;
+        if (result == 0) return 0;
+    }
 }
 
 static int runner_drain_work_before_stop(void) {
@@ -888,6 +1255,65 @@ static int runner_service_irq(void) {
     return 0;
 }
 
+static int runner_invoke_netdev_admin_callback(uint32_t up) {
+    driver_compat_linux_netdev_bridge_t *bridge =
+        &runner_context.netdev_bridge;
+    driver_compat_x64_instance_t *guest = runner_active_guest;
+    uint64_t netdev, ops, entry = 0U, callback_result = UINT64_MAX;
+    uint64_t arguments[6] = {0};
+    uint64_t deadline_ticks;
+    if (!guest || !runner_active_module || up > 1U ||
+        bridge->state != DRIVER_COMPAT_LINUX_NETDEV_BRIDGE_REGISTERED ||
+        !(netdev = bridge->netdev_identity) || (netdev & 7U) ||
+        driver_compat_x64_guest_copy_from(
+            guest, netdev + 8U, &ops, sizeof(ops)) != 0 ||
+        !ops || (ops & 7U) ||
+        ops > UINT64_MAX - (up ? 16U : 24U) ||
+        driver_compat_x64_guest_copy_from(
+            guest, ops + (up ? 16U : 24U), &entry, sizeof(entry)) != 0 ||
+        !entry || entry > UINT32_MAX ||
+        !driver_compat_x64_is_verified_entry(guest, entry) ||
+        (guest->hostcall_count && entry >= guest->hostcall_thunk_start))
+        return -1;
+
+    arguments[0] = netdev;
+    deadline_ticks = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_LIFECYCLE_MAX_TICKS);
+    runner_context.callback_active = 1U;
+    runner_context.virtual_irq_enabled = 1U;
+    if (driver_compat_linux_module_invoke_callback(
+            runner_active_module, (uint32_t)entry, arguments,
+            DRIVER_COMPAT_RUNNER_FUEL) != 0 ||
+        driver_compat_x64_set_virtual_irq_enabled(guest, 1) != 0) {
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    for (;;) {
+        if (runner_deadline_expired(deadline_ticks)) {
+            runner_context.callback_active = 0U;
+            return -1;
+        }
+        driver_compat_linux_module_step_result_t step = runner_module_step();
+        if (runner_deadline_expired(deadline_ticks)) {
+            runner_context.callback_active = 0U;
+            return -1;
+        }
+        if (step == DRIVER_COMPAT_LINUX_MODULE_STEP_CALLBACK_COMPLETE) break;
+        if (step == DRIVER_COMPAT_LINUX_MODULE_STEP_FAILED ||
+            step == DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR) {
+            runner_context.callback_active = 0U;
+            return -1;
+        }
+        (void)syscall1(SYS_YIELD, 0U);
+    }
+    int result = driver_compat_linux_module_take_callback_result(
+        runner_active_module, &callback_result);
+    runner_context.callback_active = 0U;
+    return result == 0 && callback_result == 0U &&
+           runner_locks_quiescent() &&
+           runner_context.virtual_irq_enabled == 1U ? 0 : -1;
+}
+
 static int runner_poll_driver_control(void) {
     ipc_msg_t control = {0};
     int64_t receive_result;
@@ -899,11 +1325,36 @@ static int runner_poll_driver_control(void) {
         (uint64_t)(uintptr_t)&control);
     if (receive_result == -2) return 0;
     if (receive_result != 0 ||
-        control.label != OS_DRIVER_CONTROL_LABEL ||
-        control.data[0] != OS_DRIVER_CONTROL_ORDERLY_STOP ||
-        !control.data[1] || control.data[2] ||
         control.cap_handle != -1 || control.cap_rights ||
         control.cap_flags || control.reserved || control.sender_group_id)
+        return -1;
+    if (control.label == OS_NETDEV_ADMIN_EVENT_LABEL) {
+        if (driver_compat_linux_netdev_bridge_accept_admin_up(
+                &runner_context.netdev_bridge, &control) != 0 ||
+            runner_invoke_netdev_admin_callback(1U) != 0) {
+            (void)syscall1(SYS_DEBUG_LOG,
+                (uint64_t)"driver-compat: netdev admin-up failed");
+            return -1;
+        }
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)"driver-compat: netdev admin-up completed");
+        return 0;
+    }
+    if (control.label != OS_DRIVER_CONTROL_LABEL || !control.data[1])
+        return -1;
+    if (control.data[0] ==
+        OS_DRIVER_CONTROL_NETDEV_ADMIN_DOWN_AND_STOP) {
+        int stop_callback = driver_compat_linux_netdev_bridge_accept_admin_down(
+            &runner_context.netdev_bridge, &control);
+        if (stop_callback < 0 ||
+            (stop_callback && runner_invoke_netdev_admin_callback(0U) != 0)) {
+            (void)syscall1(SYS_DEBUG_LOG,
+                (uint64_t)"driver-compat: netdev admin-down failed");
+            return -1;
+        }
+        return 1;
+    }
+    if (control.data[0] != OS_DRIVER_CONTROL_ORDERLY_STOP || control.data[2])
         return -1;
     return 1;
 }
@@ -1086,6 +1537,8 @@ static int runner_cleanup_shared_resources(
     int cleanup_failed = 0;
     if (runner_cleanup_firmware_requests(instance) != 0)
         cleanup_failed = 1;
+    if (driver_compat_linux_shim_cleanup_devm(&binding, instance) != 0)
+        cleanup_failed = 1;
     if (runner_release_irq() != 0) cleanup_failed = 1;
     if (driver_compat_linux_shim_cleanup_dma(&binding, instance) != 0)
         cleanup_failed = 1;
@@ -1096,11 +1549,27 @@ static int runner_cleanup_shared_resources(
     return cleanup_failed ? -1 : 0;
 }
 
-static __attribute__((noreturn)) void runner_orderly_stop(void) {
+static __attribute__((noreturn)) void runner_orderly_stop(
+    uint32_t manager_requested) {
     uint64_t deadline_ticks;
     (void)syscall1(SYS_DEBUG_LOG,
-                   (uint64_t)"driver-compat: manager requested stop");
-    if (runner_drain_work_before_stop() != 0) {
+        (uint64_t)(manager_requested
+            ? "driver-compat: manager requested stop"
+            : "driver-compat: test requested orderly stop"));
+    if (runner_context.netdev_bridge.state ==
+            DRIVER_COMPAT_LINUX_NETDEV_BRIDGE_REGISTERED &&
+        runner_context.netdev_bridge.admin_state == OS_NETDEV_ADMIN_UP) {
+        int down = driver_compat_linux_netdev_bridge_mark_local_down(
+            &runner_context.netdev_bridge);
+        if (down != 1 || runner_invoke_netdev_admin_callback(0U) != 0) {
+            (void)runner_abort_module();
+            runner_exit(28);
+        }
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)"driver-compat: netdev admin-down completed");
+    }
+    if (runner_drain_napi_before_stop() != 0 ||
+        runner_drain_work_before_stop() != 0) {
         (void)runner_abort_module();
         runner_exit(22);
     }
@@ -1161,7 +1630,8 @@ static __attribute__((noreturn)) void runner_group_orderly_stop(void) {
     driver_compat_x64_instance_t *root_instance;
     (void)syscall1(SYS_DEBUG_LOG,
                    (uint64_t)"driver-compat: manager requested group stop");
-    if (runner_drain_work_before_stop() != 0) {
+    if (runner_drain_napi_before_stop() != 0 ||
+        runner_drain_work_before_stop() != 0) {
         (void)runner_abort_group();
         runner_exit(22);
     }
@@ -1248,6 +1718,9 @@ static __attribute__((noreturn)) void runner_start_group(void) {
     }
     profile.exports = exports;
     profile.export_count = export_count;
+    driver_compat_linux_netdev_bridge_init(
+        &runner_context.netdev_bridge, OS_LINUX_DRIVER_DMA_DEVICE_CAP_HANDLE,
+        OS_LINUX_DRIVER_SERVICE_ENDPOINT_CAP_HANDLE);
     if (driver_compat_linux_shim_binding_init(
             &binding, &profile, &runner_context) != 0) {
         (void)syscall1(SYS_DEBUG_LOG,
@@ -1290,18 +1763,35 @@ static __attribute__((noreturn)) void runner_start_group(void) {
     for (;;) {
         int irq_result = runner_service_irq();
         if (irq_result < 0) runner_group_fail_cleanup(8);
+        int napi_result = runner_service_one_napi();
+        if (napi_result < 0) runner_group_fail_cleanup(25);
         int work_result = runner_service_one_work();
         if (work_result < 0) runner_group_fail_cleanup(23);
         int control_result = runner_poll_driver_control();
         if (control_result < 0) runner_group_fail_cleanup(13);
         if (control_result > 0) runner_group_orderly_stop();
-        if (!irq_result && !work_result)
+        if (!irq_result && !napi_result && !work_result)
             (void)syscall1(SYS_YIELD, 0);
     }
 }
 #endif
 
-__attribute__((noreturn)) void _start(void) {
+#if defined(__x86_64__)
+__attribute__((noreturn, force_align_arg_pointer))
+#else
+__attribute__((noreturn))
+#endif
+void _start(void) {
+    uint64_t kmalloc_seed = 0U;
+    int64_t random_bytes_result = (int64_t)syscall2(
+        SYS_RANDOM_BYTES, (uint64_t)(uintptr_t)&kmalloc_seed,
+        sizeof(kmalloc_seed));
+    if (driver_compat_linux_shim_set_kmalloc_seed(
+            &runner_context, kmalloc_seed, random_bytes_result) != 0) {
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)"driver-compat: CSPRNG seed unavailable");
+        runner_exit(26);
+    }
 #ifdef OS_LINUX_DRIVER_GROUP
     runner_start_group();
 #else
@@ -1311,6 +1801,9 @@ __attribute__((noreturn)) void _start(void) {
     uint8_t *module_code_scratch = 0;
     uint8_t *module_data_scratch = 0;
     uint64_t init_deadline_ticks;
+#if defined(OS_LINUX_DRIVER_TEST_AUTO_STOP_AFTER_TICKS)
+    uint64_t test_stop_deadline_ticks;
+#endif
     const uint8_t *driver_module_image = 0;
     uint64_t driver_module_image_size = 0U;
     const driver_compat_linux_shim_export_t *exports =
@@ -1344,6 +1837,9 @@ __attribute__((noreturn)) void _start(void) {
 
     profile.exports = exports;
     profile.export_count = export_count;
+    driver_compat_linux_netdev_bridge_init(
+        &runner_context.netdev_bridge, OS_LINUX_DRIVER_DMA_DEVICE_CAP_HANDLE,
+        OS_LINUX_DRIVER_SERVICE_ENDPOINT_CAP_HANDLE);
     if (driver_compat_linux_shim_binding_init(
             &binding, &profile, &runner_context) != 0) {
         (void)syscall1(SYS_DEBUG_LOG,
@@ -1359,6 +1855,12 @@ __attribute__((noreturn)) void _start(void) {
         (void)syscall1(SYS_DEBUG_LOG,
                        (uint64_t)"driver-compat: module rejected");
         runner_exit(4);
+    }
+    if (runner_init_e1000_pcpu_hot_shadow(&module, &guest) != 0) {
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)"driver-compat: per-CPU hot profile rejected");
+        (void)runner_abort_module();
+        runner_exit(25);
     }
     if (runner_unmap_module_image() != 0) {
         (void)runner_abort_module();
@@ -1397,15 +1899,25 @@ __attribute__((noreturn)) void _start(void) {
 
     (void)syscall1(SYS_DEBUG_LOG,
                    (uint64_t)"driver-compat: guest init completed");
+#if defined(OS_LINUX_DRIVER_TEST_AUTO_STOP_AFTER_TICKS)
+    test_stop_deadline_ticks = runner_deadline_after_ticks(
+        OS_LINUX_DRIVER_TEST_AUTO_STOP_AFTER_TICKS);
+#endif
     for (;;) {
         int irq_result = runner_service_irq();
         if (irq_result < 0) runner_exit(8);
+        int napi_result = runner_service_one_napi();
+        if (napi_result < 0) runner_exit(25);
         int work_result = runner_service_one_work();
         if (work_result < 0) runner_exit(23);
         int control_result = runner_poll_driver_control();
         if (control_result < 0) runner_exit(13);
-        if (control_result > 0) runner_orderly_stop();
-        if (!irq_result && !work_result)
+        if (control_result > 0) runner_orderly_stop(1U);
+#if defined(OS_LINUX_DRIVER_TEST_AUTO_STOP_AFTER_TICKS)
+        if (runner_deadline_expired(test_stop_deadline_ticks))
+            runner_orderly_stop(0U);
+#endif
+        if (!irq_result && !napi_result && !work_result)
             (void)syscall1(SYS_YIELD, 0);
     }
 #endif

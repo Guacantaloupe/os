@@ -8,11 +8,14 @@
 #include "../sync.h"
 #include "../../include/abi/ipc.h"
 
-#define THREAD_TABLE_LIMIT 64U
+/* Scheduler pointer storage grows from this initial allocation; the limit is
+ * a resource bound, not eagerly allocated thread or stack storage. */
+#define THREAD_TABLE_INITIAL_CAPACITY 64U
+#define THREAD_TABLE_LIMIT 4096U
 #define THREAD_KERNEL_THREAD_RESERVE 16U
 #define THREAD_USER_TABLE_LIMIT \
     (THREAD_TABLE_LIMIT - THREAD_KERNEL_THREAD_RESERVE)
-#define THREAD_USER_GROUP_LIMIT THREAD_USER_TABLE_LIMIT
+#define THREAD_USER_GROUP_LIMIT 256U
 #define THREAD_LINUX_MMAP_LIMIT 1024U
 #define THREAD_LINUX_MEMORY_PAGE_LIMIT 131072U /* 512 MiB per process */
 #define THREAD_LINUX_FD_LIMIT 64U
@@ -20,6 +23,7 @@
 #define THREAD_LINUX_EPOLL_EVENT_LIMIT 32U
 #define THREAD_LINUX_VFS_ROOT_MAX 256U
 #define THREAD_LINUX_VFS_DATA_ROOT_COUNT 2U
+#define THREAD_LINUX_VFS_SCOPED_ROOT_COUNT 8U
 
 enum {
     THREAD_LINUX_VFS_READ = 1U << 0,
@@ -184,6 +188,18 @@ typedef struct thread_linux_process {
     char vfs_path_root[THREAD_LINUX_VFS_ROOT_MAX];
     char vfs_path_data_roots[THREAD_LINUX_VFS_DATA_ROOT_COUNT]
                             [THREAD_LINUX_VFS_ROOT_MAX];
+    /* When enabled, these three root lists replace the legacy path-root
+     * policy above. Exec and write roots are constrained to read roots. */
+    char vfs_read_roots[THREAD_LINUX_VFS_SCOPED_ROOT_COUNT]
+                       [THREAD_LINUX_VFS_ROOT_MAX];
+    char vfs_exec_roots[THREAD_LINUX_VFS_SCOPED_ROOT_COUNT]
+                       [THREAD_LINUX_VFS_ROOT_MAX];
+    char vfs_write_roots[THREAD_LINUX_VFS_SCOPED_ROOT_COUNT]
+                        [THREAD_LINUX_VFS_ROOT_MAX];
+    uint8_t vfs_read_root_count;
+    uint8_t vfs_exec_root_count;
+    uint8_t vfs_write_root_count;
+    uint8_t vfs_scoped_roots_enabled;
     uint8_t stdio_open_mask;
     uint8_t vfs_rights;
     uint8_t network_rights;
@@ -197,6 +213,15 @@ typedef struct thread_linux_process {
     uint64_t brk_limit;
     uint64_t brk_pages;
 } thread_linux_process_t;
+
+struct thread;
+
+/* Install a bounded, canonical Linux VFS scope before the process is made
+ * runnable. Empty lists are valid and deny path access in that category. */
+int thread_set_linux_vfs_scoped_roots(
+    struct thread *t, const char *const *read_roots, uint32_t read_count,
+    const char *const *exec_roots, uint32_t exec_count,
+    const char *const *write_roots, uint32_t write_count);
 
 struct windows_vfs_open_path;
 
@@ -331,6 +356,7 @@ typedef struct thread {
     struct thread *linux_futex_next;
     uint64_t linux_futex_address;
     uint64_t linux_futex_pml4;
+    uint32_t linux_futex_bitset;
     uint8_t linux_futex_waiting;
     uint8_t linux_futex_timed_out;
     uint64_t linux_clear_tid_address;

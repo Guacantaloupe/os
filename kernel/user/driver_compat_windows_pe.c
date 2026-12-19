@@ -10,6 +10,12 @@
 #define WINDOWS_PE_SECTION_EXECUTE 0x20000000U
 #define WINDOWS_PE_FILE_EXECUTABLE 0x0002U
 #define WINDOWS_PE_RELOC_DIR64 10U
+#define WINDOWS_PE_LOAD_CONFIG_DIRECTORY 10U
+#define WINDOWS_PE_LOAD_CONFIG_SECURITY_COOKIE_OFFSET 0x58U
+#define WINDOWS_PE_LOAD_CONFIG_SECURITY_COOKIE_END 0x60U
+#define WINDOWS_PE_LOAD_CONFIG_SIZE_FIELD_END 4U
+#define WINDOWS_PE_SECURITY_COOKIE_DEFAULT 0x00002B992DDFA232ULL
+#define WINDOWS_PE_SECURITY_COOKIE_MASK 0x0000FFFFFFFFFFFFULL
 #define WINDOWS_PE_DRIVER_OBJECT_TYPE 4U
 #define WINDOWS_PE_DRIVER_OBJECT_SIZE 0x150U
 #define WINDOWS_PE_DRIVER_EXTENSION_PREFIX_SIZE 0x10U
@@ -107,6 +113,11 @@ static uint64_t windows_pe_read_u64(const uint8_t *bytes) {
     for (uint32_t i = 0; i < 8U; ++i)
         value |= (uint64_t)bytes[i] << (i * 8U);
     return value;
+}
+
+static uint32_t windows_pe_read_u32(const uint8_t *bytes) {
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8U) |
+        ((uint32_t)bytes[2] << 16U) | ((uint32_t)bytes[3] << 24U);
 }
 
 static uint16_t windows_pe_read_u16(const uint8_t *bytes) {
@@ -431,10 +442,12 @@ int driver_compat_windows_pe_prepare(
                 };
         }
         if (permissions & DRIVER_COMPAT_X64_MEMORY_EXECUTE) {
+            uint32_t executable_size = section->virtual_size
+                ? section->virtual_size : section->raw_size;
             if (code_count >= code_range_capacity) goto fail;
             code_ranges[code_count++] = (driver_compat_x64_code_range_t){
                 .guest_offset = section->virtual_address,
-                .size = section_size,
+                .size = executable_size,
             };
         }
     }
@@ -481,6 +494,126 @@ fail:
     *hostcall_count_out = 0;
     *entry_rva_out = 0;
     return -1;
+}
+
+int driver_compat_windows_pe_initialize_security_cookie(
+    driver_compat_x64_instance_t *instance, const void *file_image,
+    uint64_t file_size, uint64_t cookie) {
+    pe64_image_info_t info;
+    uint8_t load_config[WINDOWS_PE_LOAD_CONFIG_SECURITY_COOKIE_END] = {0};
+    uint8_t cookie_bytes[sizeof(cookie)] = {0};
+    uint32_t directory_rva;
+    uint32_t directory_size;
+    uint32_t load_config_size;
+    uint64_t cookie_va;
+    uint64_t cookie_rva;
+    int result = -1;
+
+    if (!instance || instance->state != DRIVER_COMPAT_X64_READY ||
+        !instance->mapped_memory_layout || !file_image || !file_size)
+        return -1;
+    /* MSVC x64 /GS reserves the high word as zero. Besides matching the
+     * runtime's check, this preserves its protection against NUL-terminated
+     * string overruns. The kernel CSPRNG still supplies 48 bits of entropy. */
+    cookie &= WINDOWS_PE_SECURITY_COOKIE_MASK;
+    if (!cookie || cookie == WINDOWS_PE_SECURITY_COOKIE_DEFAULT) return -1;
+    if (pe64_inspect_image(file_image, file_size, &info) != 0) return -2;
+
+    directory_rva = info.directories[WINDOWS_PE_LOAD_CONFIG_DIRECTORY].rva;
+    directory_size = info.directories[WINDOWS_PE_LOAD_CONFIG_DIRECTORY].size;
+    if (!directory_rva && !directory_size) return 0;
+    if (!directory_rva) {
+        result = -3;
+        goto done;
+    }
+    if (directory_rva > info.image_size ||
+        directory_size < WINDOWS_PE_LOAD_CONFIG_SIZE_FIELD_END ||
+        WINDOWS_PE_LOAD_CONFIG_SIZE_FIELD_END >
+            info.image_size - directory_rva) {
+        result = -3;
+        goto done;
+    }
+    if (driver_compat_x64_guest_copy_from(
+            instance, directory_rva, load_config,
+            WINDOWS_PE_LOAD_CONFIG_SIZE_FIELD_END) != 0) {
+        result = -4;
+        goto done;
+    }
+
+    load_config_size = windows_pe_read_u32(load_config);
+    if (load_config_size < WINDOWS_PE_LOAD_CONFIG_SIZE_FIELD_END ||
+        load_config_size > directory_size) {
+        result = -5;
+        goto done;
+    }
+    /* Size is a versioned prefix. Older AMD64 load-config structures which
+     * stop before SecurityCookie are valid and have no cookie to seed. */
+    if (load_config_size < WINDOWS_PE_LOAD_CONFIG_SECURITY_COOKIE_END) {
+        result = 0;
+        goto done;
+    }
+    if (directory_size < sizeof(load_config) ||
+        sizeof(load_config) > info.image_size - directory_rva) {
+        result = -3;
+        goto done;
+    }
+    if (driver_compat_x64_guest_copy_from(
+            instance, directory_rva, load_config,
+            sizeof(load_config)) != 0) {
+        result = -4;
+        goto done;
+    }
+
+    cookie_va = windows_pe_read_u64(
+        load_config + WINDOWS_PE_LOAD_CONFIG_SECURITY_COOKIE_OFFSET);
+    if (!cookie_va) {
+        result = 0;
+        goto done;
+    }
+    /* driver_compat_windows_pe_load rebases DIR64 image pointers to RVAs.
+     * Prefer that in-image form first: with a low ImageBase, a valid RVA may
+     * also compare greater than ImageBase and must not be subtracted again. */
+    if (cookie_va < info.image_size) {
+        cookie_rva = cookie_va;
+    } else if (cookie_va >= info.preferred_base &&
+               cookie_va - info.preferred_base < info.image_size) {
+        cookie_rva = cookie_va - info.preferred_base;
+    } else {
+        result = -6;
+        goto done;
+    }
+    if ((cookie_rva & (sizeof(cookie) - 1U)) != 0U ||
+        cookie_rva > info.image_size ||
+        sizeof(cookie) > info.image_size - cookie_rva) {
+        result = -6;
+        goto done;
+    }
+    if (cookie_rva < (uint64_t)directory_rva + directory_size &&
+        directory_rva < cookie_rva + sizeof(cookie)) {
+        /* A cookie pointer must not alias its own load-config metadata. */
+        result = -6;
+        goto done;
+    }
+    if (driver_compat_x64_guest_range_accessible(
+            instance, cookie_rva, sizeof(cookie),
+            DRIVER_COMPAT_X64_MEMORY_WRITE) == 0) {
+        result = -7;
+        goto done;
+    }
+
+    windows_pe_write_u64(cookie_bytes, cookie);
+    if (driver_compat_x64_guest_copy_to(
+            instance, cookie_rva, cookie_bytes,
+            sizeof(cookie_bytes)) != 0) {
+        result = -8;
+        goto done;
+    }
+    result = 1;
+
+done:
+    windows_pe_wipe(load_config, sizeof(load_config));
+    windows_pe_wipe(cookie_bytes, sizeof(cookie_bytes));
+    return result;
 }
 
 int driver_compat_windows_pe_load(

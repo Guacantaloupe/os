@@ -18,6 +18,11 @@
 #define DRIVER_COMPAT_ELF64_EXPORT_MAX 64U
 #define DRIVER_COMPAT_ELF64_ENTRY_ABSENT UINT32_MAX
 
+/* Resolver results: 0 means resolved, RESOLVE_ABSENT means the symbol is
+ * genuinely absent from the target ABI, and negative values mean denial or
+ * unsupported ABI. Do not report policy rejection as ABSENT. */
+#define DRIVER_COMPAT_ELF64_RESOLVE_ABSENT 1
+
 typedef struct {
     const char *name;
     uint32_t name_length;
@@ -44,11 +49,17 @@ typedef struct {
     uint32_t reserved;
 } driver_compat_elf64_export_t;
 
+/* Return 0 and a valid shim ID when resolved, RESOLVE_ABSENT only when the
+ * target ABI has no provider for this name, or a negative error for denied/
+ * unsupported imports. The loader uses ABSENT only for weak ELF imports. */
 typedef int (*driver_compat_elf64_import_resolver_t)(
     void *context, const char *symbol_name, uint32_t symbol_name_length,
     const driver_compat_elf64_module_metadata_t *module_metadata,
     uint32_t *shim_id);
 
+/* The per-CPU and kernel-data resolvers use the same result convention:
+ * 0 resolves the requested ABI object, RESOLVE_ABSENT means no provider exists
+ * in the target ABI, and negative values reject/deny the reference. */
 typedef int (*driver_compat_elf64_percpu_resolver_t)(
     void *context, const char *symbol_name, uint32_t symbol_name_length,
     const driver_compat_elf64_module_metadata_t *module_metadata,
@@ -57,7 +68,23 @@ typedef int (*driver_compat_elf64_percpu_resolver_t)(
 #define DRIVER_COMPAT_ELF64_KERNEL_DATA_PAGE_OFFSET_BASE 0U
 #define DRIVER_COMPAT_ELF64_KERNEL_DATA_VMEMMAP_BASE 1U
 #define DRIVER_COMPAT_ELF64_KERNEL_DATA_SYSTEM_PERCPU_WQ 2U
-#define DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT 3U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_JIFFIES 3U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_PHYS_BASE 4U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_RANDOM_KMALLOC_SEED 5U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_KMALLOC_CACHES 6U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_SYSTEM_STATE 7U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_INT 8U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_UINT 9U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_ARRAY_OPS 10U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_HUGETLB_STATIC_KEY 11U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY 12U
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT 13U
+#define DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TYPES 16U
+#define DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS 14U
+#define DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TOKEN_SIZE 16U
+/* Group-only kernel-data resolver result: value_out is the address of a
+ * profile-validated shared STT_OBJECT mapping, not a local data-slot index. */
+#define DRIVER_COMPAT_ELF64_KERNEL_DATA_SHARED_ADDRESS UINT32_MAX
 
 typedef int (*driver_compat_elf64_kernel_data_resolver_t)(
     void *context, const char *symbol_name, uint32_t symbol_name_length,
@@ -85,6 +112,9 @@ typedef struct {
     /* Guest data offset and size of the GS_BASE-relative per-CPU image. */
     uint32_t percpu_offset;
     uint32_t percpu_size;
+    /* Read-only guest data offsets for resolved kernel data slots. */
+    uint32_t kernel_data_slot_offsets[
+        DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT];
     /* Exact .modinfo version= value; zero length when absent. */
     char module_version[DRIVER_COMPAT_ELF64_MODULE_VERSION_MAX];
     uint32_t module_version_length;

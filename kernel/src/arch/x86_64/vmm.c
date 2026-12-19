@@ -37,6 +37,7 @@ typedef struct {
     uint64_t phys_base;
     uint64_t span;
     uint64_t virt_base;
+    uint8_t writable;
 } mmio_mapping_t;
 
 static uint64_t pml4_phys;
@@ -253,7 +254,8 @@ static void free_reclaimed_user_tables(void) {
     user_table_reclaim_count = 0;
 }
 
-uint64_t vmm_map_mmio_try(uint64_t phys, uint64_t size) {
+static uint64_t vmm_map_mmio_try_mode(uint64_t phys, uint64_t size,
+                                      int writable) {
     uint64_t phys_base = phys & ~(PAGE_SIZE - 1);
     uint64_t offset = phys - phys_base;
     const uint64_t phys_top = ADDR_MASK + PAGE_SIZE;
@@ -266,7 +268,14 @@ uint64_t vmm_map_mmio_try(uint64_t phys, uint64_t size) {
     uint64_t flags = spin_lock_irqsave(&vmm_lock);
     for (uint32_t i = 0; i < mmio_mapping_count; ++i) {
         mmio_mapping_t *mapping = &mmio_mappings[i];
-        if (mapping->phys_base == phys_base && mapping->span == span) {
+        if (mapping->writable != (uint8_t)writable &&
+            phys_base < mapping->phys_base + mapping->span &&
+            mapping->phys_base < phys_base + span) {
+            spin_unlock_irqrestore(&vmm_lock, flags);
+            return 0;
+        }
+        if (mapping->phys_base == phys_base && mapping->span == span &&
+            mapping->writable == (uint8_t)writable) {
             uint64_t virt = mapping->virt_base + offset;
             spin_unlock_irqrestore(&vmm_lock, flags);
             return virt;
@@ -283,8 +292,8 @@ uint64_t vmm_map_mmio_try(uint64_t phys, uint64_t size) {
     for (; i < pages; ++i) {
         if (map_page_in(pml4_phys, virt + i * PAGE_SIZE,
                         phys_base + i * PAGE_SIZE,
-                        ENTRY_WRITABLE | ENTRY_WRITE_THROUGH |
-                            ENTRY_CACHE_DISABLE |
+                        (writable ? ENTRY_WRITABLE : 0U) |
+                            ENTRY_WRITE_THROUGH | ENTRY_CACHE_DISABLE |
                             ENTRY_NO_EXECUTE, 0) != 0) {
             for (uint64_t rollback = 0; rollback < i; ++rollback)
                 unmap_page_in(pml4_phys,
@@ -298,9 +307,18 @@ uint64_t vmm_map_mmio_try(uint64_t phys, uint64_t size) {
         .phys_base = phys_base,
         .span = span,
         .virt_base = virt,
+        .writable = (uint8_t)writable,
     };
     spin_unlock_irqrestore(&vmm_lock, flags);
     return virt + offset;
+}
+
+uint64_t vmm_map_mmio_try(uint64_t phys, uint64_t size) {
+    return vmm_map_mmio_try_mode(phys, size, 1);
+}
+
+uint64_t vmm_map_mmio_readonly_try(uint64_t phys, uint64_t size) {
+    return vmm_map_mmio_try_mode(phys, size, 0);
 }
 
 uint64_t vmm_map_mmio(uint64_t phys, uint64_t size) {

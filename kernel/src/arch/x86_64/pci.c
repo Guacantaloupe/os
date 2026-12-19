@@ -3,7 +3,7 @@
 #include "acpi.h"
 #include "apic.h"
 #include "../../io.h"
-#include "../../iommu/vtd.h"
+#include "../../iommu/dma.h"
 #include "../../mm/pmm.h"
 #include "../../mm/vmm.h"
 #include "../../obj/mmio.h"
@@ -56,6 +56,8 @@ typedef struct {
     uint32_t identity;
     uint32_t entries;
     uint64_t phys;
+    uint64_t pba_phys;
+    uint64_t pba_bytes;
     volatile uint32_t *table;
 } pci_msix_state_t;
 
@@ -75,7 +77,9 @@ static void pci_write16_locked(uint8_t bus, uint8_t dev, uint8_t fn,
 static int pci_msix_cap_info_locked(uint8_t bus, uint8_t dev, uint8_t fn,
                                     uint8_t *cap_out, uint8_t *bir_out,
                                     uint32_t *offset_out,
-                                    uint32_t *entries_out) {
+                                    uint32_t *entries_out,
+                                    uint8_t *pba_bir_out,
+                                    uint32_t *pba_offset_out) {
     if (!(pci_read16_locked(bus, dev, fn, 0x06) & (1U << 4))) return 0;
     uint8_t pointer = (uint8_t)pci_read16_locked(bus, dev, fn, 0x34);
     uint64_t visited = 0;
@@ -87,12 +91,18 @@ static int pci_msix_cap_info_locked(uint8_t bus, uint8_t dev, uint8_t fn,
         visited |= bit;
         uint16_t capability = pci_read16_locked(bus, dev, fn, pointer);
         if ((uint8_t)capability == 0x11) {
+            /* MSI-X is 12 bytes long; keep the PBA dword wholly inside the
+             * 256-byte PCI configuration space. */
+            if (pointer > 0xF4U) return -1;
             uint16_t control = pci_read16_locked(bus, dev, fn, pointer + 2);
             uint32_t table = pci_read32_locked(bus, dev, fn, pointer + 4);
+            uint32_t pba = pci_read32_locked(bus, dev, fn, pointer + 8);
             *cap_out = pointer;
             *bir_out = (uint8_t)(table & 7U);
             *offset_out = table & ~7U;
             *entries_out = (uint32_t)(control & 0x7FFU) + 1U;
+            *pba_bir_out = (uint8_t)(pba & 7U);
+            *pba_offset_out = pba & ~7U;
             return 1;
         }
         pointer = (uint8_t)(capability >> 8);
@@ -555,6 +565,15 @@ static void pci_write16_locked(uint8_t bus, uint8_t dev, uint8_t fn,
     outw((uint16_t)(PCI_DATA_PORT + (off & 2)), value);
 }
 
+static void pci_write8_locked(uint8_t bus, uint8_t dev, uint8_t fn,
+                              uint8_t off, uint8_t value) {
+    uint32_t addr = 0x80000000U | ((uint32_t)bus << 16) |
+                    ((uint32_t)dev << 11) | ((uint32_t)fn << 8) |
+                    (off & 0xFCU);
+    outl(PCI_ADDR_PORT, addr);
+    outb((uint16_t)(PCI_DATA_PORT + (off & 3U)), value);
+}
+
 uint32_t pci_read32(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t off) {
     uint64_t flags = spin_lock_irqsave(&pci_config_lock);
     uint32_t value = pci_read32_locked(bus, dev, fn, off);
@@ -937,6 +956,194 @@ int pci_command_update(uint8_t bus, uint8_t dev, uint8_t fn,
                               (uint16_t)(set | clear), expected);
 }
 
+static int pci_mwi_host_cacheline_dwords(void) {
+    uint32_t eax = 0U, ebx = 0U, ecx = 0U, edx = 0U;
+    __asm__ volatile("cpuid"
+                     : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(0U), "c"(0U));
+    if (eax < 1U) return -95;
+    __asm__ volatile("cpuid"
+                     : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx)
+                     : "a"(1U), "c"(0U));
+    uint32_t clflush_units_8_bytes = (ebx >> 8) & 0xFFU;
+    if (!(edx & (1U << 19)) || !clflush_units_8_bytes) return -95;
+    uint32_t dwords = clflush_units_8_bytes * 2U;
+    if (dwords > UINT8_MAX || (dwords & (dwords - 1U))) return -95;
+    return (int)dwords;
+}
+
+static int pci_mwi_conventional_locked(uint8_t bus, uint8_t dev,
+                                       uint8_t fn) {
+    uint32_t header = pci_read32_locked(bus, dev, fn, 0x0CU);
+    uint16_t status = pci_read16_locked(bus, dev, fn, 0x06U);
+    if (((header >> 16) & 0x7FU) != 0U) return -95;
+    if (!(status & (1U << 4))) return 0;
+    uint8_t pointer = (uint8_t)(pci_read32_locked(bus, dev, fn, 0x34U) &
+                                0xFCU);
+    uint64_t visited = 0U;
+    for (uint32_t count = 0U; pointer && count < 48U; ++count) {
+        if (pointer < 0x40U || pointer > 0xFCU || (pointer & 3U))
+            return -22;
+        uint32_t bit = pointer >> 2;
+        if (visited & (UINT64_C(1) << bit)) return -22;
+        visited |= UINT64_C(1) << bit;
+        uint16_t capability = pci_read16_locked(bus, dev, fn, pointer);
+        if ((capability & 0xFFU) == 0x10U) return -95;
+        pointer = (uint8_t)((capability >> 8) & 0xFCU);
+    }
+    return pointer ? -22 : 0;
+}
+
+int pci_mwi_update(uint8_t bus, uint8_t dev, uint8_t fn, int enable) {
+    const uint16_t mwi = 1U << 4;
+    int host_dwords = 0;
+    int rc = 0;
+    if (dev >= 32U || fn >= 8U || (enable != 0 && enable != 1)) return -22;
+    if (enable && (host_dwords = pci_mwi_host_cacheline_dwords()) < 1)
+        return host_dwords;
+    uint64_t flags = spin_lock_irqsave(&pci_config_lock);
+    uint32_t identity = pci_read32_locked(bus, dev, fn, 0x00U);
+    uint32_t class_register = pci_read32_locked(bus, dev, fn, 0x08U);
+    if (identity == UINT32_MAX || (uint16_t)identity == 0U ||
+        (uint16_t)identity == UINT16_MAX) {
+        rc = -19;
+        goto out;
+    }
+    if (enable) {
+        rc = pci_mwi_conventional_locked(bus, dev, fn);
+        if (rc != 0) goto out;
+        uint32_t header = pci_read32_locked(bus, dev, fn, 0x0CU);
+        uint8_t cacheline = (uint8_t)header;
+        if (cacheline < (uint8_t)host_dwords ||
+            (cacheline % (uint8_t)host_dwords) != 0U) {
+            pci_write8_locked(bus, dev, fn, 0x0CU, (uint8_t)host_dwords);
+            if (pci_read32_locked(bus, dev, fn, 0x00U) != identity ||
+                pci_read32_locked(bus, dev, fn, 0x08U) != class_register) {
+                rc = -19;
+                goto out;
+            }
+            cacheline = (uint8_t)pci_read32_locked(bus, dev, fn, 0x0CU);
+            if (cacheline != (uint8_t)host_dwords) {
+                rc = -22;
+                goto out;
+            }
+        }
+    }
+    uint16_t before = pci_read16_locked(bus, dev, fn, 0x04U);
+    uint16_t updated = enable ? (uint16_t)(before | mwi)
+                              : (uint16_t)(before & (uint16_t)~mwi);
+    pci_write16_locked(bus, dev, fn, 0x04U, updated);
+    uint16_t actual = pci_read16_locked(bus, dev, fn, 0x04U);
+    if (actual != updated ||
+        pci_read32_locked(bus, dev, fn, 0x00U) != identity ||
+        pci_read32_locked(bus, dev, fn, 0x08U) != class_register) {
+        if (actual & mwi)
+            pci_write16_locked(bus, dev, fn, 0x04U,
+                               (uint16_t)(actual & (uint16_t)~mwi));
+        rc = -5;
+    }
+out:
+    spin_unlock_irqrestore(&pci_config_lock, flags);
+    return rc;
+}
+
+int pci_pcix_mmrbc_update(uint8_t bus, uint8_t dev, uint8_t fn,
+                          uint32_t identity, uint32_t class_register,
+                          uint32_t requested_bytes) {
+    uint32_t requested_code = 0U;
+    if (dev >= 32U || fn >= 8U) return -22;
+    if (requested_bytes) {
+        switch (requested_bytes) {
+        case 512U: requested_code = 0U; break;
+        case 1024U: requested_code = 1U; break;
+        case 2048U: requested_code = 2U; break;
+        case 4096U: requested_code = 3U; break;
+        default: return -22;
+        }
+    }
+    uint64_t flags = spin_lock_irqsave(&pci_config_lock);
+    if (pci_read32_locked(bus, dev, fn, 0x00U) != identity ||
+        pci_read32_locked(bus, dev, fn, 0x08U) != class_register) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -19;
+    }
+    if (((pci_read32_locked(bus, dev, fn, 0x0CU) >> 16) & 0x7FU) != 0U) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -95;
+    }
+    if (!(pci_read16_locked(bus, dev, fn, 0x06U) & (1U << 4))) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -22;
+    }
+    uint8_t pointer = (uint8_t)(pci_read32_locked(bus, dev, fn, 0x34U) &
+                                0xFCU);
+    uint64_t visited = 0U;
+    uint32_t capability_position = 0U;
+    for (uint32_t count = 0U; pointer && count < 48U; ++count) {
+        if (pointer < 0x40U || pointer > 0xFCU || (pointer & 3U)) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            return -22;
+        }
+        uint32_t bit = pointer >> 2;
+        if (visited & (UINT64_C(1) << bit)) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            return -22;
+        }
+        visited |= UINT64_C(1) << bit;
+        uint16_t header = pci_read16_locked(bus, dev, fn, pointer);
+        if ((header & 0xFFU) == 0x07U) {
+            if (pointer > 0xF8U) {
+                spin_unlock_irqrestore(&pci_config_lock, flags);
+                return -22;
+            }
+            capability_position = pointer;
+            break;
+        }
+        pointer = (uint8_t)((header >> 8) & 0xFCU);
+    }
+    if (!capability_position) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -22; /* -EINVAL: no valid PCI-X endpoint capability. */
+    }
+    uint32_t status = pci_read32_locked(
+        bus, dev, fn, (uint8_t)(capability_position + 4U));
+    uint16_t command = pci_read16_locked(
+        bus, dev, fn, (uint8_t)(capability_position + 2U));
+    uint32_t maximum_code = (status >> 21) & 3U;
+    uint32_t current_code = (command >> 2) & 3U;
+    if (!requested_bytes) {
+        int result = (int)(512U << current_code);
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return result;
+    }
+    if (requested_code > maximum_code) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -7; /* -E2BIG */
+    }
+    /* The Linux bridge NO_MMRBC quirk is not represented in this profile.
+     * Permit only equal or lower settings; never increase bus transactions. */
+    if (requested_code > current_code) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -5; /* -EIO */
+    }
+    if (requested_code != current_code) {
+        uint16_t updated = (uint16_t)((command & (uint16_t)~0x000CU) |
+                                      (uint16_t)(requested_code << 2));
+        pci_write16_locked(bus, dev, fn,
+                           (uint8_t)(capability_position + 2U), updated);
+        uint16_t actual = pci_read16_locked(
+            bus, dev, fn, (uint8_t)(capability_position + 2U));
+        if ((actual & 0x000CU) != (updated & 0x000CU) ||
+            pci_read32_locked(bus, dev, fn, 0x00U) != identity ||
+            pci_read32_locked(bus, dev, fn, 0x08U) != class_register) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            return -5;
+        }
+    }
+    spin_unlock_irqrestore(&pci_config_lock, flags);
+    return 0;
+}
+
 static int pci_enable_decode_checked(uint8_t bus, uint8_t dev, uint8_t fn,
                                      uint32_t identity,
                                      uint32_t class_register,
@@ -1159,13 +1366,19 @@ int pci_msi_set_enabled(uint8_t bus, uint8_t dev, uint8_t fn,
 
 int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
                      uint32_t identity, uint64_t *table_phys_out,
-                     uint32_t *table_entries_out) {
-    if (!table_phys_out || !table_entries_out || dev >= 32 || fn >= 8 ||
+                     uint32_t *table_entries_out, uint64_t *pba_phys_out,
+                     uint64_t *pba_bytes_out) {
+    if (!table_phys_out || !table_entries_out || !pba_phys_out ||
+        !pba_bytes_out || dev >= 32 || fn >= 8 ||
         identity == UINT32_MAX || !pci_function_reachable(bus, dev, fn))
         return -1;
 
-    uint8_t cap = 0, bir = 0;
-    uint32_t offset = 0, entries = 0;
+    *table_phys_out = 0U;
+    *table_entries_out = 0U;
+    *pba_phys_out = 0U;
+    *pba_bytes_out = 0U;
+    uint8_t cap = 0, bir = 0, pba_bir = 0;
+    uint32_t offset = 0, entries = 0, pba_offset = 0;
     uint64_t flags = spin_lock_irqsave(&pci_config_lock);
     if (pci_read32_locked(bus, dev, fn, 0x00) != identity ||
         (pci_read16_locked(bus, dev, fn, 0x0E) & 0x7FU) != 0) {
@@ -1173,7 +1386,8 @@ int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
         return -1;
     }
     int found = pci_msix_cap_info_locked(bus, dev, fn, &cap, &bir,
-                                         &offset, &entries);
+                                         &offset, &entries, &pba_bir,
+                                         &pba_offset);
     spin_unlock_irqrestore(&pci_config_lock, flags);
     if (found <= 0) {
         if (found < 0)
@@ -1181,8 +1395,9 @@ int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
                     bus, dev, fn);
         return found;
     }
-    if (bir >= 6 || !entries || entries > 2048 ||
-        entries > UINT32_MAX / 16U) {
+    if (bir >= 6 || pba_bir >= 6 || !entries || entries > 2048 ||
+        entries > UINT32_MAX / 16U || (offset & 7U) ||
+        (pba_offset & 7U)) {
         kprintf("pci: invalid MSI-X table geometry at %u:%u.%u bir %u entries %u\n",
                 bus, dev, fn, bir, entries);
         return -1;
@@ -1193,7 +1408,8 @@ int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
     if (pci_bar_info(bus, dev, fn, bir, &bar_base, &bar_size,
                      &bar_flags) != 0 ||
         !(bar_flags & PCI_BAR_PRESENT) || (bar_flags & PCI_BAR_IO) ||
-        (offset & 7U) || offset > bar_size ||
+        bar_base > UINT64_MAX - bar_size ||
+        offset > bar_size ||
         (uint64_t)entries * 16U > bar_size - offset ||
         bar_base > UINT64_MAX - offset) {
         kprintf("pci: MSI-X table outside BAR at %u:%u.%u bir %u off %x entries %u base %lx size %lx flags %x\n",
@@ -1201,19 +1417,42 @@ int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
                 bar_flags);
         return -1;
     }
+    uint64_t phys = bar_base + offset;
+    uint64_t bytes = (uint64_t)entries * 16U;
+    uint64_t pba_base = 0U, pba_bar_size = 0U;
+    uint32_t pba_bar_flags = 0U;
+    const uint64_t pba_bytes = (((uint64_t)entries + 63U) / 64U) * 8U;
+    if (pci_bar_info(bus, dev, fn, pba_bir, &pba_base, &pba_bar_size,
+                     &pba_bar_flags) != 0 ||
+        !(pba_bar_flags & PCI_BAR_PRESENT) ||
+        (pba_bar_flags & PCI_BAR_IO) ||
+        pba_base > UINT64_MAX - pba_bar_size ||
+        pba_offset > pba_bar_size ||
+        pba_bytes > pba_bar_size - pba_offset ||
+        pba_base > UINT64_MAX - pba_offset) {
+        kprintf("pci: MSI-X PBA outside BAR at %u:%u.%u bir %u off %x bytes %lu base %lx size %lx flags %x\n",
+                bus, dev, fn, pba_bir, pba_offset, pba_bytes, pba_base,
+                pba_bar_size, pba_bar_flags);
+        return -1;
+    }
+    const uint64_t pba_phys = pba_base + pba_offset;
+    if (!pmm_phys_range_is_device_mmio(phys & ~0xFFFULL,
+            ((phys & 0xFFFULL) + bytes + 0xFFFULL) / 0x1000ULL)) {
+        kprintf("pci: MSI-X table BAR overlaps non-MMIO memory at %u:%u.%u phys %lx bytes %lx\n",
+                bus, dev, fn, phys, bytes);
+        return -1;
+    }
+    if (!pmm_phys_range_is_device_mmio(pba_phys & ~0xFFFULL,
+            ((pba_phys & 0xFFFULL) + pba_bytes + 0xFFFULL) / 0x1000ULL)) {
+        kprintf("pci: MSI-X PBA BAR overlaps non-MMIO memory at %u:%u.%u phys %lx bytes %lx\n",
+                bus, dev, fn, pba_phys, pba_bytes);
+        return -1;
+    }
     uint32_t class_register = pci_read32(bus, dev, fn, 0x08);
     if (pci_enable_memory_space_checked(bus, dev, fn, identity,
                                         class_register) != 0) {
         kprintf("pci: MSI-X BAR memory decode failed at %u:%u.%u\n",
                 bus, dev, fn);
-        return -1;
-    }
-    uint64_t phys = bar_base + offset;
-    uint64_t bytes = (uint64_t)entries * 16U;
-    if (!pmm_phys_range_is_device_mmio(phys & ~0xFFFULL,
-            ((phys & 0xFFFULL) + bytes + 0xFFFULL) / 0x1000ULL)) {
-        kprintf("pci: MSI-X table BAR overlaps non-MMIO memory at %u:%u.%u phys %lx bytes %lx\n",
-                bus, dev, fn, phys, bytes);
         return -1;
     }
 
@@ -1226,6 +1465,8 @@ int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
             int same = candidate->valid == 1 &&
                 candidate->identity == identity &&
                 candidate->phys == phys && candidate->entries == entries &&
+                candidate->pba_phys == pba_phys &&
+                candidate->pba_bytes == pba_bytes &&
                 candidate->cap_offset == cap && candidate->table;
             if (!same) {
                 kprintf("pci: changed MSI-X table metadata at %u:%u.%u\n",
@@ -1263,6 +1504,8 @@ int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
             }
             *table_phys_out = phys;
             *table_entries_out = entries;
+            *pba_phys_out = pba_phys;
+            *pba_bytes_out = pba_bytes;
             spin_unlock_irqrestore(&pci_msix_state_lock, state_flags);
             return 1;
         }
@@ -1281,19 +1524,23 @@ int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
         .identity = identity,
         .entries = entries,
         .phys = phys,
+        .pba_phys = pba_phys,
+        .pba_bytes = pba_bytes,
     };
 
     /* All device vectors are disabled while the table is mapped and every
      * table entry is masked. A driver never receives a mapping of this page. */
     uint64_t config_flags = spin_lock_irqsave(&pci_config_lock);
     uint32_t disabled_count = 0;
-    uint8_t check_cap = 0, check_bir = 0;
-    uint32_t check_offset = 0, check_entries = 0;
+    uint8_t check_cap = 0, check_bir = 0, check_pba_bir = 0;
+    uint32_t check_offset = 0, check_entries = 0, check_pba_offset = 0;
     int still_same = pci_read32_locked(bus, dev, fn, 0x00) == identity &&
         pci_msix_cap_info_locked(bus, dev, fn, &check_cap, &check_bir,
-                                 &check_offset, &check_entries) == 1 &&
+                                 &check_offset, &check_entries,
+                                 &check_pba_bir, &check_pba_offset) == 1 &&
         check_cap == cap && check_bir == bir && check_offset == offset &&
-        check_entries == entries &&
+        check_entries == entries && check_pba_bir == pba_bir &&
+        check_pba_offset == pba_offset &&
         pci_quiesce_function_interrupts_locked(bus, dev, fn,
                                                &disabled_count) == 0;
     if (!still_same) {
@@ -1346,6 +1593,8 @@ int pci_msix_prepare(uint8_t bus, uint8_t dev, uint8_t fn,
     state->valid = 1;
     *table_phys_out = phys;
     *table_entries_out = entries;
+    *pba_phys_out = pba_phys;
+    *pba_bytes_out = pba_bytes;
     spin_unlock_irqrestore(&pci_msix_state_lock, state_flags);
     return 1;
 }
@@ -1756,6 +2005,162 @@ int pci_enumerate_display_devices(pci_display_device_info_t *devices,
     return 0;
 }
 
+int pci_find_unique_framebuffer_bar_match(
+    uint64_t framebuffer_phys, uint64_t framebuffer_bytes,
+    pci_framebuffer_bar_match_t *match_out) {
+    if (!match_out) return -1;
+    *match_out = (pci_framebuffer_bar_match_t){
+        .state = PCI_FRAMEBUFFER_BAR_MATCH_UNKNOWN,
+        .framebuffer_phys = framebuffer_phys,
+        .framebuffer_bytes = framebuffer_bytes,
+    };
+    if (!ecam_initialized || !pci_topology_valid || !framebuffer_bytes ||
+        framebuffer_phys > UINT64_MAX - framebuffer_bytes)
+        return -1;
+
+    /* Segment 0 is the validated/reachable topology. The current kernel does
+     * not establish bridge reachability or size BARs for nonzero ECAM
+     * segments, so their presence prevents a global uniqueness claim. */
+    int scan_complete = 1;
+    for (uint32_t region = 0; region < ecam_region_count; ++region) {
+        if (ecam_regions[region].segment != 0U) scan_complete = 0;
+    }
+
+    uint64_t framebuffer_end = framebuffer_phys + framebuffer_bytes;
+    uint32_t match_count = 0U;
+    pci_framebuffer_bar_match_t unique = {0};
+
+    for (uint16_t bus_number = 0; bus_number < 256; ++bus_number) {
+        if (!pci_reachable_buses[bus_number]) continue;
+        uint8_t bus = (uint8_t)bus_number;
+        for (uint8_t device = 0; device < 32; ++device) {
+            uint32_t id0 = pci_read32(bus, device, 0, 0x00);
+            if (id0 == UINT32_MAX || (uint16_t)id0 == 0U) continue;
+
+            uint32_t header_reg = pci_read32(bus, device, 0, 0x0C);
+            uint8_t header0 = (uint8_t)(header_reg >> 16);
+            uint8_t function_count = (header0 & 0x80U) ? 8U : 1U;
+            for (uint8_t function = 0; function < function_count;
+                 ++function) {
+                uint32_t identity = function == 0U
+                    ? id0 : pci_read32(bus, device, function, 0x00);
+                if (identity == UINT32_MAX || (uint16_t)identity == 0U)
+                    continue;
+                if (!pci_function_reachable(bus, device, function)) {
+                    scan_complete = 0;
+                    continue;
+                }
+
+                uint8_t header_type = (uint8_t)(
+                    pci_read32(bus, device, function, 0x0C) >> 16) & 0x7FU;
+                uint8_t bar_count = header_type == 0U ? 6U :
+                                    header_type == 1U ? 2U : 0U;
+                if (!bar_count) {
+                    /* Unhandled PCI header types may expose other BAR
+                     * layouts; they cannot be silently excluded. */
+                    scan_complete = 0;
+                    continue;
+                }
+
+                for (uint8_t bar = 0; bar < bar_count; ++bar) {
+                    uint8_t offset = (uint8_t)(0x10U + bar * 4U);
+                    uint32_t low = pci_read32(bus, device, function, offset);
+                    if (low & 1U) continue; /* I/O BAR */
+
+                    uint32_t type = (low >> 1) & 3U;
+                    if (type == 1U || type == 3U) {
+                        scan_complete = 0;
+                        continue;
+                    }
+                    int is_64 = type == 2U;
+                    if (is_64 && bar + 1U >= bar_count) {
+                        scan_complete = 0;
+                        continue;
+                    }
+
+                    uint64_t assigned_base = (uint64_t)(low & ~0xFU);
+                    if (is_64) {
+                        uint32_t high = pci_read32(bus, device, function,
+                                                   (uint8_t)(offset + 4U));
+                        assigned_base |= (uint64_t)high << 32;
+                    }
+
+                    /* A BAR starting above the framebuffer cannot contain
+                     * the complete range. Avoid sizing unrelated BARs. */
+                    if (assigned_base > framebuffer_phys) {
+                        if (is_64) ++bar;
+                        continue;
+                    }
+
+                    uint64_t probed_base = 0U;
+                    uint64_t probed_bytes = 0U;
+                    uint32_t flags = 0U;
+                    if (pci_bar_info(bus, device, function, bar,
+                                     &probed_base, &probed_bytes,
+                                     &flags) != 0) {
+                        scan_complete = 0;
+                        kprintf("pci: framebuffer BAR size/restore failed %02x:%02x.%x BAR%lu; framebuffer association UNKNOWN\n",
+                                (unsigned)bus, (unsigned)device,
+                                (unsigned)function, (unsigned long)bar);
+                        if (is_64) ++bar;
+                        continue;
+                    }
+
+                    if (!(flags & PCI_BAR_PRESENT) ||
+                        (flags & PCI_BAR_IO) || !probed_bytes ||
+                        probed_base != assigned_base ||
+                        probed_base > UINT64_MAX - probed_bytes) {
+                        /* An unassigned zero-base BAR could still decode a
+                         * range starting at zero; do not use it to certify
+                         * uniqueness when it could cover this framebuffer. */
+                        if (assigned_base == 0U && probed_bytes &&
+                            probed_bytes >= framebuffer_end) {
+                            scan_complete = 0;
+                        }
+                        if ((flags & PCI_BAR_PRESENT) &&
+                            !(flags & PCI_BAR_IO) && probed_bytes &&
+                            (probed_base != assigned_base ||
+                             probed_base > UINT64_MAX - probed_bytes))
+                            scan_complete = 0;
+                        if (is_64) ++bar;
+                        continue;
+                    }
+
+                    uint64_t bar_end = probed_base + probed_bytes;
+                    if (probed_base <= framebuffer_phys &&
+                        framebuffer_end <= bar_end) {
+                        if (assigned_base == 0U) {
+                            scan_complete = 0;
+                        } else {
+                            if (match_count != UINT32_MAX) ++match_count;
+                            unique = (pci_framebuffer_bar_match_t){
+                                .state = PCI_FRAMEBUFFER_BAR_MATCH_UNIQUE,
+                                .match_count = 1U,
+                                .scan_complete = 1U,
+                                .bus = bus,
+                                .device = device,
+                                .function = function,
+                                .bar = bar,
+                                .framebuffer_phys = framebuffer_phys,
+                                .framebuffer_bytes = framebuffer_bytes,
+                                .bar_base = probed_base,
+                                .bar_bytes = probed_bytes,
+                            };
+                        }
+                    }
+                    if (is_64) ++bar;
+                }
+            }
+        }
+    }
+
+    match_out->scan_complete = scan_complete ? 1U : 0U;
+    match_out->match_count = match_count;
+    if (!scan_complete || match_count != 1U) return 0;
+    *match_out = unique;
+    return 0;
+}
+
 int pci_mmio_range_is_bar(uint8_t bus, uint8_t dev, uint8_t fn,
                           uint64_t phys, uint64_t pages) {
     if (dev >= 32 || fn >= 8 || !pages ||
@@ -1969,7 +2374,13 @@ int pci_bar_info(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t bar,
     pci_write16_locked(bus, dev, fn, 0x04, (uint16_t)(command & ~3U));
     if (pci_read16_locked(bus, dev, fn, 0x04) & 3U) {
         pci_write16_locked(bus, dev, fn, 0x04, command);
+        int command_restored =
+            pci_read16_locked(bus, dev, fn, 0x04) == command;
         spin_unlock_irqrestore(&pci_config_lock, lock_flags);
+        if (!command_restored)
+            kprintf("pci: BAR sizing could not restore PCI command %02x:%02x.%x BAR%u; ownership scan must remain UNKNOWN\n",
+                    (unsigned)bus, (unsigned)dev, (unsigned)fn,
+                    (unsigned)bar);
         return -1;
     }
 
@@ -1995,7 +2406,13 @@ int pci_bar_info(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t bar,
             (uint8_t)(pci_read32_locked(bus, dev, fn, 0x0C) >> 16) == header &&
             pci_read16_locked(bus, dev, fn, 0x04) == command;
         spin_unlock_irqrestore(&pci_config_lock, lock_flags);
-        return restored_empty && same_device ? 0 : -1;
+        if (!restored_empty || !same_device) {
+            kprintf("pci: empty BAR sizing restore failed %02x:%02x.%x BAR%u; ownership scan must remain UNKNOWN\n",
+                    (unsigned)bus, (unsigned)dev, (unsigned)fn,
+                    (unsigned)bar);
+            return -1;
+        }
+        return 0;
     }
 
     int restored = pci_read32_locked(bus, dev, fn, offset) == low_original &&
@@ -2030,7 +2447,12 @@ int pci_bar_info(uint8_t bus, uint8_t dev, uint8_t fn, uint8_t bar,
         (uint8_t)(pci_read32_locked(bus, dev, fn, 0x0C) >> 16) == header &&
         pci_read16_locked(bus, dev, fn, 0x04) == command;
     spin_unlock_irqrestore(&pci_config_lock, lock_flags);
-    if (!restored || !same_device) return -1;
+    if (!restored || !same_device) {
+        kprintf("pci: BAR sizing restore verification failed %02x:%02x.%x BAR%u (bar=%u command/device=%u); ownership scan must remain UNKNOWN\n",
+                (unsigned)bus, (unsigned)dev, (unsigned)fn,
+                (unsigned)bar, (unsigned)restored, (unsigned)same_device);
+        return -1;
+    }
 
     *base_out = base;
     *size_out = size;
@@ -2182,7 +2604,7 @@ int pci_disable_io_space(uint8_t bus, uint8_t dev, uint8_t fn) {
 }
 
 int pci_enable_bus_master(uint8_t bus, uint8_t dev, uint8_t fn) {
-    if (!vtd_device_translation_ready(bus, dev, fn) ||
+    if (!iommu_device_translation_ready(bus, dev, fn) ||
         !pci_requester_dma_isolation_ready(bus, dev, fn)) return -1;
     return pci_update_command(bus, dev, fn, (1U << 1) | (1U << 2), 0,
                               1U << 2, 1U << 2);

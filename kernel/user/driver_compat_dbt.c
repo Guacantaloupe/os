@@ -44,6 +44,7 @@ typedef enum {
     DBT_OP_DIV,
     DBT_OP_IDIV,
     DBT_OP_MUL,
+    DBT_OP_IMUL_ONE,
     DBT_OP_PAUSE,
     DBT_OP_LFENCE,
     DBT_OP_SFENCE,
@@ -58,11 +59,14 @@ typedef enum {
     DBT_OP_XGETBV,
     DBT_OP_REP_MOVS,
     DBT_OP_REP_STOS,
+    DBT_OP_REP_SCAS,
     DBT_OP_GUEST_TRAP,
     DBT_OP_PUSH_FLAGS,
     DBT_OP_POP_FLAGS,
     DBT_OP_CLI,
     DBT_OP_STI,
+    DBT_OP_CLD,
+    DBT_OP_STD,
     DBT_OP_IN_PORT,
     DBT_OP_OUT_PORT,
     DBT_OP_BT,
@@ -144,6 +148,8 @@ enum {
     DBT_XMM_PCMPEQ_D,
     DBT_XMM_PSRLD,
     DBT_XMM_PSRLDQ,
+    DBT_XMM_PSLLQ,
+    DBT_XMM_PSLLD,
     DBT_XMM_PSHUFD,
     DBT_XMM_PXOR,
     DBT_XMM_POR,
@@ -425,12 +431,25 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
             legacy_prefix_count == 1U && operand_size_override &&
             !lock_prefix &&
             !segment_override && !rep_prefix && !repne_prefix &&
-            (opcode == 0x01 || opcode == 0x03 || opcode == 0x09 ||
-             opcode == 0x0B || opcode == 0x11 || opcode == 0x13 ||
-             opcode == 0x19 || opcode == 0x1B || opcode == 0x21 ||
-             opcode == 0x23 || opcode == 0x29 || opcode == 0x2B ||
+            (opcode == 0x00 || opcode == 0x01 || opcode == 0x02 ||
+             opcode == 0x03 || opcode == 0x08 || opcode == 0x09 ||
+             opcode == 0x0A || opcode == 0x0B || opcode == 0x10 ||
+             opcode == 0x11 || opcode == 0x12 || opcode == 0x13 ||
+             opcode == 0x18 || opcode == 0x19 || opcode == 0x1A ||
+             opcode == 0x1B || opcode == 0x20 || opcode == 0x21 ||
+             opcode == 0x22 || opcode == 0x23 || opcode == 0x28 ||
+             opcode == 0x29 || opcode == 0x2A || opcode == 0x2B ||
              opcode == 0x31 || opcode == 0x33 || opcode == 0x80 || opcode == 0x81 ||
              opcode == 0x83 || opcode == 0x89 || opcode == 0x8B ||
+             opcode == 0x04 || opcode == 0x05 ||
+             opcode == 0x0C || opcode == 0x0D ||
+             opcode == 0x14 || opcode == 0x15 ||
+             opcode == 0x1C || opcode == 0x1D ||
+             opcode == 0x24 || opcode == 0x25 ||
+             opcode == 0x2C || opcode == 0x2D ||
+             opcode == 0x34 || opcode == 0x35 ||
+             opcode == 0x3C || opcode == 0x3D ||
+             opcode == 0xA8 || opcode == 0xA9 ||
              opcode == 0x86 || opcode == 0x87 || opcode == 0xC7 ||
              opcode == 0xFF || opcode == 0x98 || opcode == 0x99 ||
              opcode == 0xC1 || opcode == 0xD1 || opcode == 0xD3 ||
@@ -441,7 +460,8 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
              opcode == 0x85 || opcode == 0xE5 || opcode == 0xE7 ||
              opcode == 0xED || opcode == 0xEF ||
              (opcode == 0x0F &&
-              (extended_opcode == 0xA3 || extended_opcode == 0xAF ||
+              ((extended_opcode >= 0x40 && extended_opcode <= 0x4F) ||
+               extended_opcode == 0xA3 || extended_opcode == 0xAF ||
                extended_opcode == 0xBC || extended_opcode == 0xBD ||
                extended_opcode == 0xAB || extended_opcode == 0xB1 ||
                extended_opcode == 0xB3 || extended_opcode == 0xBA ||
@@ -475,6 +495,10 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
             !lock_prefix && !segment_override && !repne_prefix &&
             ((opcode == 0xAAU && !operand_size_override) ||
              opcode == 0xABU);
+        uint8_t is_supported_rep_scas =
+            legacy_prefix_count == 1U && !lock_prefix &&
+            !operand_size_override && !segment_override && rex == 0U &&
+            opcode == 0xAEU && (rep_prefix != repne_prefix);
         uint8_t is_supported_rep_movs = rep_prefix &&
             legacy_prefix_count == 1U + (uint8_t)operand_size_override &&
             !lock_prefix && !segment_override && !repne_prefix &&
@@ -502,7 +526,8 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
             !is_supported_width_override &&
             !is_supported_sse_66 && !is_supported_sse_f3 &&
             !is_supported_sse_f2 && !is_supported_rep_stos &&
-            !is_supported_rep_movs && !is_supported_segment_override &&
+            !is_supported_rep_movs && !is_supported_rep_scas &&
+            !is_supported_segment_override &&
             !is_supported_lock_prefix)
             return -1;
     }
@@ -523,6 +548,33 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
         if (opcode == 0xA4U) op.width = 8U;
         goto decoded;
     }
+    if (opcode == 0xA8U || opcode == 0xA9U) {
+        uint32_t immediate_size;
+        if (opcode == 0xA8U) {
+            op.width = 8U;
+            immediate_size = 1U;
+        } else {
+            op.width = rex_w ? 64U :
+                (operand_size_override ? 16U : 32U);
+            immediate_size = op.width == 16U ? 2U : 4U;
+        }
+        if (immediate_size > code_size - cursor) return -1;
+        op.opcode = DBT_OP_TEST;
+        op.dst = DRIVER_COMPAT_X64_RAX;
+        op.src = DRIVER_COMPAT_X64_RAX;
+        op.immediate_source = 1U;
+        if (immediate_size == 1U)
+            op.immediate = code[cursor];
+        else if (immediate_size == 2U)
+            op.immediate = read_u16_le(&code[cursor]);
+        else {
+            uint32_t immediate = read_u32_le(&code[cursor]);
+            op.immediate = rex_w ? (uint64_t)sign_extend_32(immediate)
+                                 : immediate;
+        }
+        cursor += immediate_size;
+        goto decoded;
+    }
     if (opcode == 0xAAU || opcode == 0xABU) {
         if (!rep_prefix ||
             legacy_prefix_count != 1U + (uint8_t)operand_size_override ||
@@ -530,6 +582,17 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
             return -1;
         op.opcode = DBT_OP_REP_STOS;
         if (opcode == 0xAAU) op.width = 8U;
+        goto decoded;
+    }
+    if (opcode == 0xAEU) {
+        if (legacy_prefix_count != 1U || lock_prefix ||
+            operand_size_override || segment_override || rex != 0U ||
+            (rep_prefix == repne_prefix))
+            return -1;
+        op.opcode = DBT_OP_REP_SCAS;
+        op.width = 8U;
+        /* F2 means REPNE (continue while ZF=0); F3 means REPE (ZF=1). */
+        op.immediate = repne_prefix ? 1U : 0U;
         goto decoded;
     }
     if (opcode == 0xCCU || opcode == 0xCDU) {
@@ -573,6 +636,10 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
     } else if ((opcode == 0xFAU || opcode == 0xFBU) && rex == 0) {
         /* CLI/STI change virtual guest IF; the host CPU never executes them. */
         op.opcode = opcode == 0xFAU ? DBT_OP_CLI : DBT_OP_STI;
+    } else if ((opcode == 0xFCU || opcode == 0xFDU) && rex == 0 &&
+               legacy_prefix_count == 0U) {
+        /* Model the guest direction flag; never change the host DF. */
+        op.opcode = opcode == 0xFCU ? DBT_OP_CLD : DBT_OP_STD;
     } else if ((opcode & 0xF8U) == 0xB0U) {
         uint8_t register_code = (uint8_t)(opcode & 7U);
         if (cursor >= code_size) return -1;
@@ -657,6 +724,43 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
                 ? read_u16_le(&code[cursor]) : read_u32_le(&code[cursor]);
             op.immediate = rex_w ? (uint64_t)sign_extend_32(immediate)
                 : (op.width == 16 ? (uint16_t)immediate : immediate);
+        }
+        cursor += immediate_size;
+    } else if (opcode == 0x04 || opcode == 0x05 ||
+               opcode == 0x0C || opcode == 0x0D ||
+               opcode == 0x14 || opcode == 0x15 ||
+               opcode == 0x1C || opcode == 0x1D ||
+               opcode == 0x24 || opcode == 0x25 ||
+               opcode == 0x2C || opcode == 0x2D ||
+               opcode == 0x34 || opcode == 0x35 ||
+               opcode == 0x3C || opcode == 0x3D) {
+        uint8_t is_byte = (opcode & 1U) == 0;
+        uint32_t immediate_size = is_byte ? 1U :
+            (!rex_w && operand_size_override ? 2U : 4U);
+        uint32_t immediate;
+        switch (opcode) {
+        case 0x04: case 0x05: op.opcode = DBT_OP_ADD_IMM; break;
+        case 0x0C: case 0x0D: op.opcode = DBT_OP_OR_IMM; break;
+        case 0x14: case 0x15: op.opcode = DBT_OP_ADC_IMM; break;
+        case 0x1C: case 0x1D: op.opcode = DBT_OP_SBB_IMM; break;
+        case 0x24: case 0x25: op.opcode = DBT_OP_AND_IMM; break;
+        case 0x2C: case 0x2D: op.opcode = DBT_OP_SUB_IMM; break;
+        case 0x34: case 0x35: op.opcode = DBT_OP_XOR_IMM; break;
+        case 0x3C: case 0x3D: op.opcode = DBT_OP_CMP_IMM; break;
+        default: return -1;
+        }
+        op.width = is_byte ? 8U :
+            (rex_w ? 64U : (operand_size_override ? 16U : 32U));
+        op.dst = DRIVER_COMPAT_X64_RAX;
+        op.immediate_source = 1U;
+        if (immediate_size > code_size - cursor) return -1;
+        if (immediate_size == 1U)
+            op.immediate = code[cursor];
+        else {
+            immediate = immediate_size == 2U
+                ? read_u16_le(&code[cursor]) : read_u32_le(&code[cursor]);
+            op.immediate = rex_w ? (uint64_t)sign_extend_32(immediate)
+                : (op.width == 16U ? (uint16_t)immediate : immediate);
         }
         cursor += immediate_size;
     } else if (opcode == 0x69 || opcode == 0x6B) {
@@ -754,6 +858,7 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
         group = (uint8_t)((modrm >> 3) & 7U);
         if ((rex & 0x04U) ||
             (group != 0 && group != 2 && group != 3 && group != 4 &&
+             !(group == 5 && opcode == 0xF7 && rex_w && mod == 3U) &&
              !(group == 6 && opcode == 0xF7) && group != 7))
             return -1;
         op.width = opcode == 0xF6 ? 8 :
@@ -762,6 +867,7 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
                     group == 2 ? DBT_OP_NOT :
                     group == 3 ? DBT_OP_NEG :
                     group == 4 ? DBT_OP_MUL :
+                    group == 5 ? DBT_OP_IMUL_ONE :
                     group == 7 ? DBT_OP_IDIV : DBT_OP_DIV;
         if (group == 0) op.immediate_source = 1;
         rm_code = (uint8_t)(modrm & 7U);
@@ -804,7 +910,9 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
         group = (uint8_t)((modrm >> 3) & 7U);
         /* The first implementation handles register destinations only. */
         if ((modrm >> 6) != 3) return -1;
-        if (byte_width && group != 2U && group != 3U) return -1;
+        if (byte_width && group != 2U && group != 3U && group != 4U &&
+            group != 5U && group != 7U)
+            return -1;
         switch (group) {
         case 0: op.opcode = DBT_OP_ROL; break;
         case 1: op.opcode = DBT_OP_ROR; break;
@@ -831,6 +939,9 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
             if (cursor >= code_size) return -1;
             op.immediate = code[cursor++];
         }
+        /* Immediate and CL shift counts are masked by the execution-width
+         * rule below; counts at or beyond a narrow operand's width are valid
+         * x86 instructions and must not be rejected by the decoder. */
     } else if (opcode == 0xFE || opcode == 0xFF) {
         uint8_t modrm;
         uint8_t group;
@@ -914,7 +1025,13 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
                 return -1;
             op.memory_is_lhs = 1;
         }
-    } else if (opcode == 0x88 || opcode == 0x89 || opcode == 0x8A ||
+    } else if (opcode == 0x00 || opcode == 0x02 ||
+               opcode == 0x08 || opcode == 0x0A ||
+               opcode == 0x10 || opcode == 0x12 ||
+               opcode == 0x18 || opcode == 0x1A ||
+               opcode == 0x20 || opcode == 0x22 ||
+               opcode == 0x28 || opcode == 0x2A ||
+               opcode == 0x88 || opcode == 0x89 || opcode == 0x8A ||
                opcode == 0x8B || opcode == 0x8D ||
                opcode == 0x09 || opcode == 0x0B ||
                opcode == 0x11 || opcode == 0x13 ||
@@ -923,6 +1040,7 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
                opcode == 0x01 || opcode == 0x03 ||
                opcode == 0x29 || opcode == 0x2B ||
                opcode == 0x31 || opcode == 0x33 ||
+               opcode == 0x30 || opcode == 0x32 ||
                opcode == 0x38 || opcode == 0x39 || opcode == 0x3A ||
                opcode == 0x3B || opcode == 0x84 || opcode == 0x85) {
         uint8_t modrm;
@@ -995,11 +1113,25 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
                                    ((rex & 0x01U) ? 8U : 0U));
             uint8_t reg_high_byte = 0;
             uint8_t rm_high_byte = 0;
-            uint8_t is_byte = opcode == 0x38 || opcode == 0x3A ||
+            uint8_t is_byte = opcode == 0x00 || opcode == 0x02 ||
+                              opcode == 0x08 || opcode == 0x0A ||
+                              opcode == 0x10 || opcode == 0x12 ||
+                              opcode == 0x18 || opcode == 0x1A ||
+                              opcode == 0x20 || opcode == 0x22 ||
+                              opcode == 0x28 || opcode == 0x2A ||
+                              opcode == 0x30 || opcode == 0x32 ||
+                              opcode == 0x38 || opcode == 0x3A ||
                               opcode == 0x84;
             uint8_t is_compare = opcode == 0x38 || opcode == 0x39 ||
                                  opcode == 0x3A || opcode == 0x3B;
-            uint8_t reg_is_lhs = opcode == 0x3A || opcode == 0x3B;
+            uint8_t reg_is_lhs = opcode == 0x02 || opcode == 0x03 ||
+                                 opcode == 0x0A || opcode == 0x0B ||
+                                 opcode == 0x12 || opcode == 0x13 ||
+                                 opcode == 0x1A || opcode == 0x1B ||
+                                 opcode == 0x22 || opcode == 0x23 ||
+                                 opcode == 0x2A || opcode == 0x2B ||
+                                 opcode == 0x32 || opcode == 0x33 ||
+                                 opcode == 0x3A || opcode == 0x3B;
             if (is_byte && rex == 0 && reg_code >= 4U) {
                 reg = (uint8_t)(reg_code - 4U);
                 reg_high_byte = 1;
@@ -1031,28 +1163,47 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
                 }
                 goto decoded;
             }
+            op.width = is_byte ? 8U :
+                (rex_w ? 64U : (operand_size_override ? 16U : 32U));
             if (mod != 3) {
                 if (decode_memory_address(code, code_size, &cursor,
                                           modrm, rex, &op) != 0)
                     return -1;
-                op.memory_is_lhs = opcode == 0x01 || opcode == 0x09 ||
-                                   opcode == 0x11 || opcode == 0x19 ||
-                                   opcode == 0x21 || opcode == 0x29 ||
-                                   opcode == 0x31;
+                op.memory_is_lhs = opcode == 0x00 || opcode == 0x01 ||
+                                   opcode == 0x08 || opcode == 0x09 ||
+                                   opcode == 0x10 || opcode == 0x11 ||
+                                   opcode == 0x18 || opcode == 0x19 ||
+                                   opcode == 0x20 || opcode == 0x21 ||
+                                   opcode == 0x28 || opcode == 0x29 ||
+                                   opcode == 0x30 || opcode == 0x31;
             }
             switch (opcode) {
+            case 0x00: op.opcode = DBT_OP_ADD; op.dst = rm; op.src = reg; break;
+            case 0x02: op.opcode = DBT_OP_ADD; op.dst = reg; op.src = rm; break;
             case 0x01: op.opcode = DBT_OP_ADD; op.dst = rm; op.src = reg; break;
             case 0x03: op.opcode = DBT_OP_ADD; op.dst = reg; op.src = rm; break;
+            case 0x08: op.opcode = DBT_OP_OR; op.dst = rm; op.src = reg; break;
+            case 0x0A: op.opcode = DBT_OP_OR; op.dst = reg; op.src = rm; break;
             case 0x09: op.opcode = DBT_OP_OR; op.dst = rm; op.src = reg; break;
             case 0x0B: op.opcode = DBT_OP_OR; op.dst = reg; op.src = rm; break;
+            case 0x10: op.opcode = DBT_OP_ADC; op.dst = rm; op.src = reg; break;
+            case 0x12: op.opcode = DBT_OP_ADC; op.dst = reg; op.src = rm; break;
             case 0x11: op.opcode = DBT_OP_ADC; op.dst = rm; op.src = reg; break;
             case 0x13: op.opcode = DBT_OP_ADC; op.dst = reg; op.src = rm; break;
+            case 0x18: op.opcode = DBT_OP_SBB; op.dst = rm; op.src = reg; break;
+            case 0x1A: op.opcode = DBT_OP_SBB; op.dst = reg; op.src = rm; break;
             case 0x19: op.opcode = DBT_OP_SBB; op.dst = rm; op.src = reg; break;
             case 0x1B: op.opcode = DBT_OP_SBB; op.dst = reg; op.src = rm; break;
+            case 0x20: op.opcode = DBT_OP_AND; op.dst = rm; op.src = reg; break;
+            case 0x22: op.opcode = DBT_OP_AND; op.dst = reg; op.src = rm; break;
             case 0x21: op.opcode = DBT_OP_AND; op.dst = rm; op.src = reg; break;
             case 0x23: op.opcode = DBT_OP_AND; op.dst = reg; op.src = rm; break;
+            case 0x28: op.opcode = DBT_OP_SUB; op.dst = rm; op.src = reg; break;
+            case 0x2A: op.opcode = DBT_OP_SUB; op.dst = reg; op.src = rm; break;
             case 0x29: op.opcode = DBT_OP_SUB; op.dst = rm; op.src = reg; break;
             case 0x2B: op.opcode = DBT_OP_SUB; op.dst = reg; op.src = rm; break;
+            case 0x30: op.opcode = DBT_OP_XOR; op.dst = rm; op.src = reg; break;
+            case 0x32: op.opcode = DBT_OP_XOR; op.dst = reg; op.src = rm; break;
             case 0x31: op.opcode = DBT_OP_XOR; op.dst = rm; op.src = reg; break;
             case 0x33: op.opcode = DBT_OP_XOR; op.dst = reg; op.src = rm; break;
             case 0x39: op.opcode = DBT_OP_CMP; op.dst = rm; op.src = reg; break;
@@ -1465,18 +1616,23 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
                 !operand_size_override)
                 return -1;
             if (extended_opcode == 0x72 || extended_opcode == 0x73) {
-                uint8_t required_group = extended_opcode == 0x72 ? 2U : 3U;
+                uint8_t group;
                 if (cursor >= code_size) return -1;
                 modrm = code[cursor++];
-                if ((modrm >> 6) != 3 ||
-                    ((modrm >> 3) & 7U) != required_group ||
-                    (rex & 0x04U) || cursor >= code_size)
+                group = (uint8_t)((modrm >> 3) & 7U);
+                if ((modrm >> 6) != 3U || (rex & 0x04U) ||
+                    cursor >= code_size ||
+                    (extended_opcode == 0x72U && group != 2U &&
+                     group != 6U) ||
+                    (extended_opcode == 0x73U && group != 3U &&
+                     group != 6U))
                     return -1;
                 op.opcode = DBT_OP_XMM_ALU;
                 op.dst = (uint8_t)((modrm & 7U) |
                                    ((rex & 0x01U) ? 8U : 0U));
-                op.vector_operation = extended_opcode == 0x72
-                    ? DBT_XMM_PSRLD : DBT_XMM_PSRLDQ;
+                op.vector_operation = extended_opcode == 0x72U
+                    ? (group == 2U ? DBT_XMM_PSRLD : DBT_XMM_PSLLD)
+                    : (group == 3U ? DBT_XMM_PSRLDQ : DBT_XMM_PSLLQ);
                 op.immediate_source = 1;
                 op.immediate = code[cursor++];
                 goto decoded;
@@ -1711,8 +1867,13 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
         if (branch_target(next, displacement, code_size,
                           &op.target_offset) != 0) return -1;
         op.opcode = DBT_OP_CALL;
-    } else if (opcode == 0xC3) {
+    } else if (opcode == 0xC2 || opcode == 0xC3) {
         op.opcode = DBT_OP_RET;
+        if (opcode == 0xC2) {
+            if (code_size - cursor < 2U) return -1;
+            op.immediate = read_u16_le(&code[cursor]);
+            cursor += 2U;
+        }
     } else {
         return -1;
     }
@@ -2099,6 +2260,40 @@ int driver_compat_x64_set_guest_heap_size(
     return 0;
 }
 
+int driver_compat_x64_set_mmio_write_sync_hook(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_mmio_write_sync_hook_t hook, void *context) {
+    if (!instance ||
+        (instance->state != DRIVER_COMPAT_X64_READY &&
+         instance->state != DRIVER_COMPAT_X64_HALTED) ||
+        (hook == 0 && context != 0))
+        return -1;
+    instance->mmio_write_sync_hook = hook;
+    instance->mmio_write_sync_context = context;
+    return 0;
+}
+
+int driver_compat_x64_debug_guest_write_trace_configure(
+    driver_compat_x64_instance_t *instance,
+    uint64_t first_address, uint32_t first_length,
+    uint64_t second_address, uint32_t second_length) {
+    if (!instance ||
+        (first_length && (!first_address ||
+                          first_address > UINT64_MAX - first_length)) ||
+        (second_length && (!second_address ||
+                           second_address > UINT64_MAX - second_length)))
+        return -1;
+    instance->debug_guest_write_trace_filter_address[0] = first_address;
+    instance->debug_guest_write_trace_filter_length[0] = first_length;
+    instance->debug_guest_write_trace_filter_address[1] = second_address;
+    instance->debug_guest_write_trace_filter_length[1] = second_length;
+    instance->debug_guest_write_trace_count = 0U;
+    instance->debug_guest_write_trace_dropped = 0U;
+    instance->debug_guest_write_trace_overflow = 0U;
+    instance->debug_guest_write_trace_hostcall_id = 0U;
+    return 0;
+}
+
 static int mapped_regions_cover(
     const driver_compat_x64_memory_region_t *regions, uint32_t region_count,
     uint32_t start, uint32_t size, uint8_t required_permissions) {
@@ -2378,9 +2573,12 @@ static int driver_compat_x64_init_mapped_internal(
                 if (decode_one(instance, guest_memory_bytes(instance), code_size,
                                offset, &op) != 0 ||
                     op.next_offset <= offset || op.next_offset > end)
+                {
+                    instance->rip = offset;
                     return mapped_image_fail(
                         instance,
                         DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION);
+                }
                 if (op.opcode == DBT_OP_HOSTCALL &&
                     (op.immediate > UINT32_MAX ||
                      !hostcall_id_allowed(instance,
@@ -2984,27 +3182,33 @@ static int effective_guest_address(
     if ((op->address_flags & DBT_ADDRESS_SEGMENT_FS) &&
         (op->address_flags & DBT_ADDRESS_SEGMENT_GS))
         return -1;
+    /* LEA is arithmetic, not a memory access. Its effective offset wraps at
+     * the operand width, and FS/GS prefixes do not add a segment base. */
+    if (op->opcode == DBT_OP_LEA) {
+        if (op->address_flags & DBT_ADDRESS_RIP_RELATIVE)
+            address = op->next_offset;
+        else if (op->address_flags & DBT_ADDRESS_HAS_BASE)
+            address = instance->gpr[op->address_base];
+        if (op->address_flags & DBT_ADDRESS_HAS_INDEX) {
+            if (op->address_scale >= 64U) return -1;
+            address += instance->gpr[op->address_index] <<
+                       op->address_scale;
+        }
+        address += (uint64_t)op->displacement;
+        *address_out = address;
+        return 0;
+    }
     if (op->address_flags & DBT_ADDRESS_RIP_RELATIVE)
         address = op->next_offset;
     else if (op->address_flags & DBT_ADDRESS_HAS_BASE)
         address = instance->gpr[op->address_base];
     if (op->address_flags & DBT_ADDRESS_HAS_INDEX) {
         uint64_t index = instance->gpr[op->address_index];
-        if (op->address_scale &&
-            index > (UINT64_MAX >> op->address_scale)) return -1;
+        if (op->address_scale >= 64U) return -1;
         index <<= op->address_scale;
-        if (address > UINT64_MAX - index) return -1;
         address += index;
     }
-    if (op->displacement < 0) {
-        uint64_t magnitude = (uint64_t)(-(op->displacement + 1)) + 1U;
-        if (address < magnitude) return -1;
-        address -= magnitude;
-    } else {
-        uint64_t displacement = (uint64_t)op->displacement;
-        if (address > UINT64_MAX - displacement) return -1;
-        address += displacement;
-    }
+    address += (uint64_t)op->displacement;
     /* LEA computes the effective offset and ignores FS/GS bases. For actual
      * memory operands, keep the segment base inside the guest address space. */
     if (op->opcode != DBT_OP_LEA) {
@@ -3012,7 +3216,6 @@ static int effective_guest_address(
             segment_base = instance->fs_base;
         else if (op->address_flags & DBT_ADDRESS_SEGMENT_GS)
             segment_base = instance->gs_base;
-        if (address > UINT64_MAX - segment_base) return -1;
         address += segment_base;
     }
     *address_out = address;
@@ -3124,6 +3327,15 @@ static const driver_compat_x64_dma_region_t *dma_region_for_access(
     return NULL;
 }
 
+static volatile uint8_t *alias_backing_bytes(
+    const driver_compat_x64_instance_t *instance,
+    const driver_compat_x64_alias_region_t *alias) {
+    if (!instance || !alias) return NULL;
+    if (alias->shared_host_base)
+        return (volatile uint8_t *)alias->shared_host_base;
+    return guest_memory_bytes(instance) + alias->backing_offset;
+}
+
 static int guest_range_overlaps_dma(
     const driver_compat_x64_instance_t *instance, uint64_t address,
     uint32_t length) {
@@ -3174,6 +3386,25 @@ static int guest_range_overlaps_alias(
             &instance->alias_regions[i];
         uint64_t region_end = region->guest_base + region->size;
         if (address < region_end && region->guest_base < end) return 1;
+    }
+    return 0;
+}
+
+static int guest_range_overlaps_shared_alias(
+    const driver_compat_x64_instance_t *instance, uint64_t address,
+    uint32_t length) {
+    uint64_t end;
+    if (!instance || !length || address > UINT64_MAX - length ||
+        instance->alias_region_count > DRIVER_COMPAT_X64_ALIAS_REGION_MAX)
+        return 0;
+    end = address + length;
+    for (uint32_t i = 0; i < instance->alias_region_count; ++i) {
+        const driver_compat_x64_alias_region_t *region =
+            &instance->alias_regions[i];
+        uint64_t region_end = region->guest_base + region->size;
+        if (region->shared_host_base && address < region_end &&
+            region->guest_base < end)
+            return 1;
     }
     return 0;
 }
@@ -3247,6 +3478,68 @@ static int guest_heap_alias_remove(
     instance->alias_regions[instance->alias_region_count] =
         (driver_compat_x64_alias_region_t){0};
     return 0;
+}
+
+int driver_compat_x64_shared_data_region_install(
+    driver_compat_x64_instance_t *instance, uint64_t guest_base,
+    uint64_t size, volatile void *host_base, uint8_t permissions) {
+    uint64_t end;
+    uintptr_t host_start = (uintptr_t)host_base;
+    if (!instance ||
+        (instance->state != DRIVER_COMPAT_X64_READY &&
+         instance->state != DRIVER_COMPAT_X64_HALTED &&
+         instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL) ||
+        instance->alias_region_count > DRIVER_COMPAT_X64_ALIAS_REGION_MAX ||
+        instance->alias_region_count >= DRIVER_COMPAT_X64_ALIAS_REGION_MAX ||
+        !host_base || !size || size > UINT32_MAX ||
+        guest_base < instance->guest_memory_size ||
+        guest_base > UINT64_MAX - size ||
+        host_start > UINTPTR_MAX - size ||
+        host_buffer_overlaps_instance(
+            instance, (const void *)host_start, size) ||
+        (permissions & ~(DRIVER_COMPAT_X64_MEMORY_READ |
+                         DRIVER_COMPAT_X64_MEMORY_WRITE)) ||
+        !(permissions & DRIVER_COMPAT_X64_MEMORY_READ))
+        return -1;
+    end = guest_base + size;
+    if (!guest_address_canonical_x64(guest_base) ||
+        !guest_address_canonical_x64(end - 1U) ||
+        guest_range_overlaps_mmio(instance, guest_base, (uint32_t)size) ||
+        guest_range_overlaps_dma(instance, guest_base, (uint32_t)size) ||
+        guest_range_overlaps_alias(instance, guest_base, (uint32_t)size) ||
+        guest_memory_range_ok(instance, guest_base, (uint32_t)size, 0))
+        return -1;
+    instance->alias_regions[instance->alias_region_count++] =
+        (driver_compat_x64_alias_region_t){
+            .guest_base = guest_base,
+            .size = size,
+            .permissions = permissions,
+            .shared_host_base = host_start,
+        };
+    instance->alias_ever_mapped = 1U;
+    return 0;
+}
+
+int driver_compat_x64_shared_data_region_remove(
+    driver_compat_x64_instance_t *instance, uint64_t guest_base) {
+    if (!instance ||
+        (instance->state != DRIVER_COMPAT_X64_READY &&
+         instance->state != DRIVER_COMPAT_X64_HALTED &&
+         instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL) ||
+        instance->alias_region_count > DRIVER_COMPAT_X64_ALIAS_REGION_MAX)
+        return -1;
+    for (uint32_t i = 0; i < instance->alias_region_count; ++i) {
+        if (instance->alias_regions[i].guest_base != guest_base ||
+            !instance->alias_regions[i].shared_host_base)
+            continue;
+        for (uint32_t j = i + 1U; j < instance->alias_region_count; ++j)
+            instance->alias_regions[j - 1U] = instance->alias_regions[j];
+        instance->alias_region_count--;
+        instance->alias_regions[instance->alias_region_count] =
+            (driver_compat_x64_alias_region_t){0};
+        return 0;
+    }
+    return -1;
 }
 
 int driver_compat_x64_mmio_region_install(
@@ -3334,7 +3627,8 @@ int driver_compat_x64_mmio_region_remove(
 
 int driver_compat_x64_dma_region_install(
     driver_compat_x64_instance_t *instance, uint64_t guest_base,
-    uint64_t size, volatile void *host_base, uint8_t permissions) {
+    uint64_t device_base, uint64_t size, volatile void *host_base,
+    uint8_t permissions) {
     uintptr_t host_start = (uintptr_t)host_base;
     if (!instance ||
         (instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL &&
@@ -3344,13 +3638,13 @@ int driver_compat_x64_dma_region_install(
         instance->mmio_region_count > DRIVER_COMPAT_X64_MMIO_REGION_MAX ||
         instance->alias_region_count > DRIVER_COMPAT_X64_ALIAS_REGION_MAX ||
         !size || !host_base || guest_base > UINT64_MAX - size ||
+        device_base > UINT64_MAX - size ||
         size > UINTPTR_MAX - host_start ||
         ((guest_base | (uint64_t)host_start | size) &
          (DRIVER_COMPAT_X64_MMIO_PAGE_SIZE - 1U)) ||
         (permissions & ~(DRIVER_COMPAT_X64_MEMORY_READ |
                          DRIVER_COMPAT_X64_MEMORY_WRITE)) ||
         !(permissions & DRIVER_COMPAT_X64_MEMORY_READ) ||
-        !(permissions & DRIVER_COMPAT_X64_MEMORY_WRITE) ||
         guest_base < instance->guest_memory_size ||
         host_buffer_overlaps_instance(instance, (const void *)host_start,
                                       size))
@@ -3391,6 +3685,7 @@ int driver_compat_x64_dma_region_install(
             .guest_base = guest_base,
             .size = size,
             .host_base = (volatile uint8_t *)host_base,
+            .device_base = device_base,
             .permissions = permissions,
         };
     instance->external_memory_ever_mapped = 1U;
@@ -3437,13 +3732,193 @@ static uint64_t mmio_read_value(
     return value;
 }
 
-static void mmio_write_value(
+static uint64_t dbt_debug_read_le64(volatile const uint8_t *bytes) {
+    uint64_t value = 0U;
+    for (uint32_t i = 0U; i < 8U; ++i)
+        value |= (uint64_t)bytes[i] << (i * 8U);
+    return value;
+}
+
+static uint32_t dbt_debug_read_le32(volatile const uint8_t *bytes) {
+    return (uint32_t)bytes[0] |
+        ((uint32_t)bytes[1] << 8U) |
+        ((uint32_t)bytes[2] << 16U) |
+        ((uint32_t)bytes[3] << 24U);
+}
+
+/* Record the submitted command before the MMIO write notifies the device.
+ * This diagnostic is intentionally passive: it reads only the caller's
+ * already-mapped MMIO and DMA ranges and never changes guest/device state. */
+static void dbt_debug_trace_ahci_submission(
+    driver_compat_x64_instance_t *instance,
+    const driver_compat_x64_mmio_region_t *mmio,
+    uint64_t address, uint8_t width, uint64_t value) {
+    if (!instance || !mmio || width != 32U || value == 0U ||
+        address < mmio->guest_base || !mmio->host_base)
+        return;
+    uint64_t offset = address - mmio->guest_base;
+    uint64_t port64 = 0U;
+    if (offset >= 0x138U && ((offset - 0x138U) % 0x80U) == 0U) {
+        /* BAR base maps include the AHCI global registers before port 0. */
+        port64 = (offset - 0x138U) / 0x80U;
+    } else if (offset >= 0x38U &&
+               ((offset - 0x38U) % 0x80U) == 0U) {
+        /* StorPort may map the port-register resource as a sub-aperture. */
+        port64 = (offset - 0x38U) / 0x80U;
+    } else {
+        return;
+    }
+    if (port64 >= 32U) return;
+    if (instance->debug_ahci_submission_candidates != UINT32_MAX)
+        instance->debug_ahci_submission_candidates++;
+    uint64_t port_base = offset - 0x38U;
+    if (port_base > mmio->size || 0x40U > mmio->size - port_base)
+        return;
+
+    volatile const uint8_t *registers = mmio->host_base + port_base;
+    /* AHCI command list base is 1 KiB aligned. The high half is read as a
+     * separate little-endian dword to avoid unaligned volatile accesses. */
+    uint64_t clb = (uint32_t)(registers[0] |
+            ((uint32_t)registers[1] << 8U) |
+            ((uint32_t)registers[2] << 16U) |
+            ((uint32_t)registers[3] << 24U)) |
+        ((uint64_t)(uint32_t)(registers[4] |
+            ((uint32_t)registers[5] << 8U) |
+            ((uint32_t)registers[6] << 16U) |
+            ((uint32_t)registers[7] << 24U)) << 32U);
+    for (uint32_t slot = 0U; slot < 32U; ++slot) {
+        if (!(value & (1ULL << slot))) continue;
+        if (clb > UINT64_MAX - (uint64_t)slot * 32U) continue;
+        uint64_t header_iova = clb + (uint64_t)slot * 32U;
+        const driver_compat_x64_dma_region_t *dma = NULL;
+        for (uint32_t i = 0U; i < instance->dma_region_count &&
+                                i < DRIVER_COMPAT_X64_DMA_REGION_MAX; ++i) {
+            const driver_compat_x64_dma_region_t *candidate =
+                &instance->dma_regions[i];
+            if (!candidate->host_base ||
+                header_iova < candidate->device_base ||
+                header_iova - candidate->device_base > candidate->size ||
+                32U > candidate->size -
+                          (header_iova - candidate->device_base))
+                continue;
+            dma = candidate;
+            break;
+        }
+        if (!dma) {
+            if (instance->debug_ahci_dma_lookup_misses != UINT32_MAX)
+                instance->debug_ahci_dma_lookup_misses++;
+            continue;
+        }
+        volatile const uint8_t *header = dma->host_base +
+            (header_iova - dma->device_base);
+        uint64_t table_iova = dbt_debug_read_le64(header + 8U);
+        uint8_t cfis[16] = {0};
+        uint16_t prdt_count = (uint16_t)header[2] |
+                              ((uint16_t)header[3] << 8U);
+        const driver_compat_x64_dma_region_t *table_dma = NULL;
+        for (uint32_t region_index = 0U;
+             region_index < instance->dma_region_count &&
+             region_index < DRIVER_COMPAT_X64_DMA_REGION_MAX;
+             ++region_index) {
+            const driver_compat_x64_dma_region_t *candidate =
+                &instance->dma_regions[region_index];
+            if (!candidate->host_base || table_iova < candidate->device_base ||
+                table_iova - candidate->device_base > candidate->size ||
+                0x80U > candidate->size -
+                            (table_iova - candidate->device_base))
+                continue;
+            table_dma = candidate;
+            break;
+        }
+        uint64_t table_offset = table_dma
+            ? table_iova - table_dma->device_base : 0U;
+        if (table_dma) {
+            volatile const uint8_t *table = table_dma->host_base +
+                table_offset;
+            for (uint32_t i = 0U; i < sizeof(cfis); ++i)
+                cfis[i] = table[i];
+        }
+        uint32_t index = instance->debug_ahci_trace_next %
+                         DRIVER_COMPAT_X64_DEBUG_AHCI_TRACE_MAX;
+        driver_compat_x64_ahci_trace_t *trace =
+            &instance->debug_ahci_trace[index];
+        trace->mmio_address = address;
+        trace->command_table_iova = table_iova;
+        trace->first_prdt_iova = 0U;
+        trace->first_prdt_byte_count = 0U;
+        trace->command_table_available = table_dma ? 1U : 0U;
+        trace->first_prdt_available = 0U;
+        for (uint32_t i = 0U; i < sizeof(trace->reserved); ++i)
+            trace->reserved[i] = 0U;
+        trace->guest_rip = instance->rip;
+        trace->ci_value = (uint32_t)value;
+        trace->command_header_flags = (uint32_t)header[0] |
+            ((uint32_t)header[1] << 8U) |
+            ((uint32_t)header[2] << 16U) |
+            ((uint32_t)header[3] << 24U);
+        trace->hba_ghc = port_base >= 0x100U && mmio->size >= 8U
+            ? dbt_debug_read_le32(mmio->host_base + 4U) : UINT32_MAX;
+        trace->port_command = dbt_debug_read_le32(registers + 0x18U);
+        trace->port_irq_status = dbt_debug_read_le32(registers + 0x10U);
+        trace->port_irq_mask = dbt_debug_read_le32(registers + 0x14U);
+        trace->port_task_file = dbt_debug_read_le32(registers + 0x20U);
+        trace->port_signature = dbt_debug_read_le32(registers + 0x24U);
+        trace->port_sstatus = dbt_debug_read_le32(registers + 0x28U);
+        trace->port_command_issue_before =
+            dbt_debug_read_le32(registers + 0x38U);
+        trace->prdt_count = prdt_count;
+        if (table_dma && prdt_count) {
+            uint64_t prdt_offset = table_offset + 0x80U;
+            if (prdt_offset >= table_offset &&
+                prdt_offset <= table_dma->size &&
+                16U <= table_dma->size - prdt_offset) {
+                volatile const uint8_t *prdt =
+                    table_dma->host_base + prdt_offset;
+                trace->first_prdt_iova = dbt_debug_read_le64(prdt);
+                trace->first_prdt_byte_count =
+                    (dbt_debug_read_le32(prdt + 12U) & 0x003FFFFFU) + 1U;
+                trace->first_prdt_available = 1U;
+            }
+        }
+        trace->port = (uint8_t)port64;
+        trace->slot = (uint8_t)slot;
+        for (uint32_t i = 0U; i < sizeof(trace->cfis); ++i)
+            trace->cfis[i] = cfis[i];
+        instance->debug_ahci_trace_next =
+            (index + 1U) % DRIVER_COMPAT_X64_DEBUG_AHCI_TRACE_MAX;
+        if (instance->debug_ahci_trace_count <
+                DRIVER_COMPAT_X64_DEBUG_AHCI_TRACE_MAX)
+            instance->debug_ahci_trace_count++;
+    }
+}
+
+static int mmio_write_value(
+    driver_compat_x64_instance_t *instance,
     const driver_compat_x64_mmio_region_t *region, uint64_t address,
     uint8_t width, uint64_t value) {
     volatile uint8_t *bytes =
         region->host_base + (address - region->guest_base);
+    if (instance->mmio_write_sync_hook &&
+        instance->mmio_write_sync_hook(
+            instance->mmio_write_sync_context, region->guest_base,
+            address, width, value) != 0)
+        return -1;
     /* Complete prior descriptor/data writes before notifying the device and
      * prevent subsequent guest memory operations from passing this MMIO. */
+    uint32_t trace_index = instance->debug_mmio_write_trace_next %
+        DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX;
+    driver_compat_x64_mmio_write_trace_t *trace =
+        &instance->debug_mmio_write_trace[trace_index];
+    trace->address = address;
+    trace->region_guest_base = region->guest_base;
+    trace->value = value;
+    trace->width = width;
+    instance->debug_mmio_write_trace_next =
+        (trace_index + 1U) % DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX;
+    if (instance->debug_mmio_write_trace_count <
+            DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX)
+        instance->debug_mmio_write_trace_count++;
+    dbt_debug_trace_ahci_submission(instance, region, address, width, value);
     guest_full_fence();
     switch (width) {
     case 8: *bytes = (uint8_t)value; break;
@@ -3453,6 +3928,17 @@ static void mmio_write_value(
     default: break;
     }
     guest_full_fence();
+    return 0;
+}
+
+static void guest_memory_fault_record(
+    driver_compat_x64_instance_t *instance, uint64_t address,
+    uint8_t width, uint8_t write_access) {
+    if (!instance) return;
+    instance->debug_memory_fault_address = address;
+    instance->debug_memory_fault_width = width;
+    instance->debug_memory_fault_write = write_access;
+    instance->debug_memory_fault_reason = 0U;
 }
 
 static int guest_memory_read(const driver_compat_x64_instance_t *instance,
@@ -3467,15 +3953,45 @@ static int guest_memory_read(const driver_compat_x64_instance_t *instance,
         !value_out) return -1;
     mmio = mmio_region_for_access(instance, address, length, 0);
     if (mmio) {
+        driver_compat_x64_instance_t *mutable_instance =
+            (driver_compat_x64_instance_t *)(uintptr_t)instance;
         if (instance->state != DRIVER_COMPAT_X64_RUNNING ||
-            (address & (length - 1U)) != 0)
+            (address & (length - 1U)) != 0) {
+            guest_memory_fault_record(
+                (driver_compat_x64_instance_t *)(uintptr_t)instance,
+                address, width, 0U);
             return -1;
+        }
         *value_out = mmio_read_value(mmio, address, width);
+        if (mutable_instance->debug_mmio_read_count != UINT64_MAX)
+            mutable_instance->debug_mmio_read_count++;
+        uint32_t trace_index = mutable_instance->debug_mmio_trace_next;
+        mutable_instance->debug_mmio_trace_address[trace_index] = address;
+        mutable_instance->debug_mmio_trace_value[trace_index] = *value_out;
+        mutable_instance->debug_mmio_trace_width[trace_index] = width;
+        mutable_instance->debug_mmio_trace_next =
+            (trace_index + 1U) % DRIVER_COMPAT_X64_DEBUG_MMIO_TRACE_MAX;
+        if (mutable_instance->debug_mmio_trace_count <
+                DRIVER_COMPAT_X64_DEBUG_MMIO_TRACE_MAX)
+            mutable_instance->debug_mmio_trace_count++;
+        if (!mutable_instance->debug_mmio_first_width) {
+            mutable_instance->debug_mmio_first_address = address;
+            mutable_instance->debug_mmio_first_value = *value_out;
+            mutable_instance->debug_mmio_first_width = width;
+        }
+        mutable_instance->debug_mmio_last_address = address;
+        mutable_instance->debug_mmio_last_value = *value_out;
+        mutable_instance->debug_mmio_last_width = width;
         return 0;
     }
     dma = dma_region_for_access(instance, address, length, 0);
     if (dma) {
-        if (instance->state != DRIVER_COMPAT_X64_RUNNING) return -1;
+        if (instance->state != DRIVER_COMPAT_X64_RUNNING) {
+            guest_memory_fault_record(
+                (driver_compat_x64_instance_t *)(uintptr_t)instance,
+                address, width, 0U);
+            return -1;
+        }
         volatile uint8_t *bytes =
             dma->host_base + (address - dma->guest_base);
         for (uint32_t i = 0; i < length; ++i)
@@ -3485,23 +4001,113 @@ static int guest_memory_read(const driver_compat_x64_instance_t *instance,
     }
     alias = alias_region_for_access(instance, address, length, 0);
     if (alias) {
-        uint64_t backing = alias->backing_offset +
-                           (address - alias->guest_base);
+        volatile uint8_t *backing = alias_backing_bytes(instance, alias) +
+                                    (address - alias->guest_base);
         for (uint32_t i = 0; i < length; ++i)
-            value |= (uint64_t)guest_memory_bytes(instance)[backing + i]
-                     << (i * 8U);
+            value |= (uint64_t)backing[i] << (i * 8U);
         *value_out = value;
         return 0;
     }
     if (guest_range_overlaps_mmio(instance, address, length) ||
         guest_range_overlaps_dma(instance, address, length) ||
         guest_range_overlaps_alias(instance, address, length) ||
-        !guest_memory_range_ok(instance, address, length, 0))
+        !guest_memory_range_ok(instance, address, length, 0)) {
+        guest_memory_fault_record(
+            (driver_compat_x64_instance_t *)(uintptr_t)instance,
+            address, width, 0U);
         return -1;
+    }
     for (uint32_t i = 0; i < length; ++i)
         value |= (uint64_t)guest_memory_bytes(instance)[address + i] << (i * 8U);
     *value_out = value;
     return 0;
+}
+
+enum {
+    GUEST_WRITE_TRACE_SOURCE_DBT = 1U,
+    GUEST_WRITE_TRACE_SOURCE_HOST_COPY = 2U,
+};
+
+static void debug_guest_write_trace_value(
+    driver_compat_x64_instance_t *instance, uint64_t address,
+    uint8_t width_bytes, uint64_t new_value, uint8_t source) {
+    if (!instance || !width_bytes || width_bytes > 8U ||
+        address > UINT64_MAX - width_bytes)
+        return;
+    uint64_t write_end = address + width_bytes;
+    for (uint32_t i = 0U; i < 2U; ++i) {
+        uint64_t filter_start =
+            instance->debug_guest_write_trace_filter_address[i];
+        uint32_t filter_length =
+            instance->debug_guest_write_trace_filter_length[i];
+        if (!filter_start || !filter_length ||
+            filter_start > UINT64_MAX - filter_length)
+            continue;
+        uint64_t overlap_start = address > filter_start
+            ? address : filter_start;
+        uint64_t filter_end = filter_start + filter_length;
+        uint64_t overlap_end = write_end < filter_end
+            ? write_end : filter_end;
+        if (overlap_start >= overlap_end) continue;
+        uint8_t captured_bytes = (uint8_t)(overlap_end - overlap_start);
+        if (captured_bytes > 8U) captured_bytes = 8U;
+        uint64_t old_value = 0U;
+        uint64_t shifted_new = new_value >>
+            ((uint32_t)(overlap_start - address) * 8U);
+        for (uint32_t byte = 0U; byte < captured_bytes; ++byte) {
+            uint64_t old_byte = 0U;
+            if (guest_memory_read(instance, overlap_start + byte, 8U,
+                                  &old_byte) != 0) {
+                old_value = 0U;
+                break;
+            }
+            old_value |= old_byte << (byte * 8U);
+        }
+        if (instance->debug_guest_write_trace_count >=
+            DRIVER_COMPAT_X64_DEBUG_GUEST_WRITE_TRACE_MAX) {
+            instance->debug_guest_write_trace_overflow = 1U;
+            if (instance->debug_guest_write_trace_dropped != UINT32_MAX)
+                instance->debug_guest_write_trace_dropped++;
+            continue;
+        }
+        driver_compat_x64_guest_write_trace_t *trace =
+            &instance->debug_guest_write_trace[
+                instance->debug_guest_write_trace_count++];
+        uint64_t guest_return_address = 0U;
+        if (source == GUEST_WRITE_TRACE_SOURCE_DBT) {
+            (void)guest_memory_read(
+                instance,
+                instance->gpr[DRIVER_COMPAT_X64_RSP],
+                64U, &guest_return_address);
+        }
+        *trace = (driver_compat_x64_guest_write_trace_t){
+            .address = overlap_start,
+            .old_value = old_value,
+            .new_value = shifted_new,
+            .guest_rip = instance->rip,
+            .guest_return_address = guest_return_address,
+            .hostcall_id = source == GUEST_WRITE_TRACE_SOURCE_HOST_COPY
+                ? instance->debug_guest_write_trace_hostcall_id : 0U,
+            .width_bytes = captured_bytes,
+            .source = source,
+        };
+    }
+}
+
+static void debug_guest_write_trace_bytes(
+    driver_compat_x64_instance_t *instance, uint64_t address,
+    const uint8_t *bytes, uint32_t length, uint8_t source) {
+    if (!instance || !bytes || !length) return;
+    for (uint32_t offset = 0U; offset < length;) {
+        uint32_t remaining = length - offset;
+        uint8_t chunk = (uint8_t)(remaining > 8U ? 8U : remaining);
+        uint64_t value = 0U;
+        for (uint32_t i = 0U; i < chunk; ++i)
+            value |= (uint64_t)bytes[offset + i] << (i * 8U);
+        debug_guest_write_trace_value(instance, address + offset, chunk,
+                                      value, source);
+        offset += chunk;
+    }
 }
 
 static int guest_memory_write(driver_compat_x64_instance_t *instance,
@@ -3516,34 +4122,95 @@ static int guest_memory_write(driver_compat_x64_instance_t *instance,
     mmio = mmio_region_for_access(instance, address, length, 1);
     if (mmio) {
         if (instance->state != DRIVER_COMPAT_X64_RUNNING ||
-            (address & (length - 1U)) != 0)
+            (address & (length - 1U)) != 0) {
+            guest_memory_fault_record(instance, address, width, 1U);
             return -1;
-        mmio_write_value(mmio, address, width, value);
+        }
+        if (mmio_write_value(instance, mmio, address, width, value) != 0) {
+            guest_memory_fault_record(instance, address, width, 1U);
+            instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
+            instance->state = DRIVER_COMPAT_X64_FAULTED;
+            return -1;
+        }
         return 0;
     }
     dma = dma_region_for_access(instance, address, length, 1);
     if (dma) {
-        if (instance->state != DRIVER_COMPAT_X64_RUNNING) return -1;
+        if (instance->state != DRIVER_COMPAT_X64_RUNNING) {
+            guest_memory_fault_record(instance, address, width, 1U);
+            return -1;
+        }
         volatile uint8_t *bytes =
             dma->host_base + (address - dma->guest_base);
+        uint64_t watch = instance->debug_dma_write_watch_guest_address;
+        if (watch && dma->size >= sizeof(uint64_t) &&
+            watch >= dma->guest_base &&
+            watch - dma->guest_base <= dma->size - sizeof(uint64_t) &&
+            watch <= UINT64_MAX - sizeof(uint64_t) &&
+            address < watch + sizeof(uint64_t) &&
+            address <= UINT64_MAX - length &&
+            address + length > watch) {
+            uint64_t before = 0U;
+            uint64_t after = 0U;
+            const volatile uint8_t *watched = dma->host_base +
+                (watch - dma->guest_base);
+            for (uint32_t i = 0U; i < sizeof(uint64_t); ++i)
+                before |= (uint64_t)watched[i] << (i * 8U);
+            debug_guest_write_trace_value(
+                instance, address, (uint8_t)length, value,
+                GUEST_WRITE_TRACE_SOURCE_DBT);
+            for (uint32_t i = 0U; i < length; ++i)
+                bytes[i] = (uint8_t)(value >> (i * 8U));
+            for (uint32_t i = 0U; i < sizeof(uint64_t); ++i)
+                after |= (uint64_t)watched[i] << (i * 8U);
+            uint32_t event = ++instance->debug_dma_write_watch_count;
+            if (event <= 8U) {
+                uint64_t info = ((uint64_t)event << 32U) | width;
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"StorAHCI slot1 CTBA store event/width", info);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"StorAHCI slot1 CTBA store guest VA", address);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"StorAHCI slot1 CTBA store guest RIP", instance->rip);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"StorAHCI slot1 CTBA store guest IOVA",
+                    instance->debug_dma_write_watch_iova);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"StorAHCI slot1 CTBA bytes before", before);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"StorAHCI slot1 CTBA operand", value);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"StorAHCI slot1 CTBA bytes after", after);
+            }
+            return 0;
+        }
+        debug_guest_write_trace_value(instance, address,
+                                      (uint8_t)length, value,
+                                      GUEST_WRITE_TRACE_SOURCE_DBT);
         for (uint32_t i = 0; i < length; ++i)
             bytes[i] = (uint8_t)(value >> (i * 8U));
         return 0;
     }
     alias = alias_region_for_access(instance, address, length, 1);
     if (alias) {
-        uint64_t backing = alias->backing_offset +
-                           (address - alias->guest_base);
+        volatile uint8_t *backing = alias_backing_bytes(instance, alias) +
+                                    (address - alias->guest_base);
+        debug_guest_write_trace_value(instance, address,
+                                      (uint8_t)length, value,
+                                      GUEST_WRITE_TRACE_SOURCE_DBT);
         for (uint32_t i = 0; i < length; ++i)
-            guest_memory_bytes(instance)[backing + i] =
-                (uint8_t)(value >> (i * 8U));
+            backing[i] = (uint8_t)(value >> (i * 8U));
         return 0;
     }
     if (guest_range_overlaps_mmio(instance, address, length) ||
         guest_range_overlaps_dma(instance, address, length) ||
         guest_range_overlaps_alias(instance, address, length) ||
-        !guest_memory_range_ok(instance, address, length, 1))
+        !guest_memory_range_ok(instance, address, length, 1)) {
+        guest_memory_fault_record(instance, address, width, 1U);
         return -1;
+    }
+    debug_guest_write_trace_value(instance, address, (uint8_t)length, value,
+                                  GUEST_WRITE_TRACE_SOURCE_DBT);
     for (uint32_t i = 0; i < length; ++i)
         guest_memory_bytes(instance)[address + i] = (uint8_t)(value >> (i * 8U));
     return 0;
@@ -3577,6 +4244,7 @@ static int guest_atomic_memory_range_ok(
     return instance && length && address <= UINT64_MAX - length &&
         !guest_range_overlaps_mmio(instance, address, length) &&
         !guest_range_overlaps_dma(instance, address, length) &&
+        !guest_range_overlaps_shared_alias(instance, address, length) &&
         guest_memory_range_ok(instance, address, length, 0) &&
         guest_memory_range_ok(instance, address, length, 1);
 }
@@ -3660,13 +4328,35 @@ static int read_xmm_operand(const driver_compat_x64_instance_t *instance,
         return 0;
     }
     uint64_t address;
-    if (effective_guest_address(instance, op, &address) != 0 ||
-        (op->vector_alignment && (address & 15U) != 0) ||
-        !guest_memory_range_ok(instance, address, 16U, 0) ||
-        guest_memory_read(instance, address, 64, &value_out->lane[0]) != 0 ||
-        guest_memory_read(instance, address + 8U, 64,
-                          &value_out->lane[1]) != 0)
+    driver_compat_x64_instance_t *mutable_instance =
+        (driver_compat_x64_instance_t *)(uintptr_t)instance;
+    if (effective_guest_address(instance, op, &address) != 0) {
+        guest_memory_fault_record(mutable_instance,
+            instance->gpr[DRIVER_COMPAT_X64_RSP], 128U, 0U);
+        mutable_instance->debug_memory_fault_reason = 1U;
         return -1;
+    }
+    if (op->vector_alignment && (address & 15U) != 0) {
+        guest_memory_fault_record(mutable_instance, address, 128U, 0U);
+        mutable_instance->debug_memory_fault_reason = 2U;
+        return -1;
+    }
+    if (!guest_span_accessible(instance, address, 16U, 0)) {
+        guest_memory_fault_record(mutable_instance, address, 128U, 0U);
+        mutable_instance->debug_memory_fault_reason = 3U;
+        return -1;
+    }
+    if (guest_memory_read(instance, address, 64, &value_out->lane[0]) != 0) {
+        mutable_instance->debug_memory_fault_width = 128U;
+        mutable_instance->debug_memory_fault_reason = 4U;
+        return -1;
+    }
+    if (guest_memory_read(instance, address + 8U, 64,
+                          &value_out->lane[1]) != 0) {
+        mutable_instance->debug_memory_fault_width = 128U;
+        mutable_instance->debug_memory_fault_reason = 5U;
+        return -1;
+    }
     return 0;
 }
 
@@ -3674,14 +4364,34 @@ static int write_xmm_memory(driver_compat_x64_instance_t *instance,
                             const dbt_op_t *op,
                             const dbt_xmm_value_t *value) {
     uint64_t address;
-    if (!instance || !op || !value || !op->has_memory ||
-        effective_guest_address(instance, op, &address) != 0 ||
-        (op->vector_alignment && (address & 15U) != 0) ||
-        !guest_memory_range_ok(instance, address, 16U, 1) ||
-        guest_memory_write(instance, address, 64, value->lane[0]) != 0 ||
-        guest_memory_write(instance, address + 8U, 64,
-                           value->lane[1]) != 0)
+    if (!instance || !op || !value || !op->has_memory) return -1;
+    if (effective_guest_address(instance, op, &address) != 0) {
+        guest_memory_fault_record(instance,
+            instance->gpr[DRIVER_COMPAT_X64_RSP], 128U, 1U);
+        instance->debug_memory_fault_reason = 1U;
         return -1;
+    }
+    if (op->vector_alignment && (address & 15U) != 0) {
+        guest_memory_fault_record(instance, address, 128U, 1U);
+        instance->debug_memory_fault_reason = 2U;
+        return -1;
+    }
+    if (!guest_span_accessible(instance, address, 16U, 1)) {
+        guest_memory_fault_record(instance, address, 128U, 1U);
+        instance->debug_memory_fault_reason = 3U;
+        return -1;
+    }
+    if (guest_memory_write(instance, address, 64, value->lane[0]) != 0) {
+        instance->debug_memory_fault_width = 128U;
+        instance->debug_memory_fault_reason = 4U;
+        return -1;
+    }
+    if (guest_memory_write(instance, address + 8U, 64,
+                           value->lane[1]) != 0) {
+        instance->debug_memory_fault_width = 128U;
+        instance->debug_memory_fault_reason = 5U;
+        return -1;
+    }
     return 0;
 }
 
@@ -3746,8 +4456,7 @@ int driver_compat_x64_guest_copy_from(
         return 0;
     }
     if (alias) {
-        const volatile uint8_t *input = guest_memory_bytes(instance) +
-            alias->backing_offset +
+        const volatile uint8_t *input = alias_backing_bytes(instance, alias) +
             (guest_address - alias->guest_base);
         for (uint32_t i = 0; i < length; ++i) output[i] = input[i];
         return 0;
@@ -3771,6 +4480,8 @@ int driver_compat_x64_guest_copy_to(
         !guest_memory_range_ok(instance, guest_address, length, 1))
         return -1;
     const uint8_t *input = (const uint8_t *)source;
+    driver_compat_x64_instance_t *mutable_instance =
+        (driver_compat_x64_instance_t *)(uintptr_t)instance;
     const driver_compat_x64_dma_region_t *dma = dma_region_for_access(
         instance, guest_address, length, 1);
     const driver_compat_x64_alias_region_t *alias = alias_region_for_access(
@@ -3778,13 +4489,18 @@ int driver_compat_x64_guest_copy_to(
     if (dma) {
         volatile uint8_t *output =
             dma->host_base + (guest_address - dma->guest_base);
+        debug_guest_write_trace_bytes(
+            mutable_instance, guest_address, input, length,
+            GUEST_WRITE_TRACE_SOURCE_HOST_COPY);
         for (uint32_t i = 0; i < length; ++i) output[i] = input[i];
         return 0;
     }
     if (alias) {
-        volatile uint8_t *output = guest_memory_bytes(instance) +
-            alias->backing_offset +
+        volatile uint8_t *output = alias_backing_bytes(instance, alias) +
             (guest_address - alias->guest_base);
+        debug_guest_write_trace_bytes(
+            mutable_instance, guest_address, input, length,
+            GUEST_WRITE_TRACE_SOURCE_HOST_COPY);
         for (uint32_t i = 0; i < length; ++i) output[i] = input[i];
         return 0;
     }
@@ -3792,9 +4508,34 @@ int driver_compat_x64_guest_copy_to(
         guest_range_overlaps_mmio(instance, guest_address, length) ||
         guest_range_overlaps_alias(instance, guest_address, length))
         return -1;
+    debug_guest_write_trace_bytes(
+        mutable_instance, guest_address, input, length,
+        GUEST_WRITE_TRACE_SOURCE_HOST_COPY);
     uint8_t *guest_memory = (uint8_t *)(void *)guest_memory_bytes(instance);
     for (uint32_t i = 0; i < length; ++i)
         guest_memory[guest_address + i] = input[i];
+    return 0;
+}
+
+int driver_compat_x64_guest_update_readonly_data(
+    const driver_compat_x64_instance_t *instance, uint32_t data_offset,
+    const void *source, uint32_t length) {
+    uint64_t guest_address;
+    if (!instance || !source || !length ||
+        data_offset > instance->readonly_data_size ||
+        length > instance->readonly_data_size - data_offset ||
+        (uint64_t)instance->code_size + data_offset > UINT32_MAX)
+        return -1;
+    guest_address = (uint64_t)instance->code_size + data_offset;
+    if (!guest_memory_range_ok(instance, guest_address, length, 0) ||
+        guest_range_overlaps_dma(instance, guest_address, length) ||
+        guest_range_overlaps_mmio(instance, guest_address, length) ||
+        guest_range_overlaps_alias(instance, guest_address, length))
+        return -1;
+    uint8_t *memory = (uint8_t *)(void *)guest_memory_bytes(instance);
+    const uint8_t *input = (const uint8_t *)source;
+    for (uint32_t i = 0; i < length; ++i)
+        memory[guest_address + i] = input[i];
     return 0;
 }
 
@@ -3897,7 +4638,8 @@ static int guest_heap_state_valid(
             &instance->alias_regions[i];
         uint64_t alias_end;
         int allocation_found = 0;
-        if (!alias->size || alias->guest_base <= UINT32_MAX ||
+        if (!alias->size ||
+            (!alias->shared_host_base && alias->guest_base <= UINT32_MAX) ||
             alias->guest_base < instance->guest_memory_size ||
             alias->guest_base > UINT64_MAX - alias->size ||
             !guest_address_canonical_x64(alias->guest_base) ||
@@ -3907,16 +4649,25 @@ static int guest_heap_state_valid(
             !(alias->permissions & DRIVER_COMPAT_X64_MEMORY_READ))
             return 0;
         alias_end = alias->guest_base + alias->size;
-        for (uint32_t j = 0; j < instance->heap_allocation_count; ++j) {
-            const driver_compat_x64_heap_allocation_t *allocation =
-                &instance->heap_allocations[j];
-            if (allocation->guest_offset == alias->backing_offset &&
-                alias->size <= allocation->size) {
-                allocation_found = 1;
-                break;
+        if (alias->shared_host_base) {
+            uintptr_t shared_base = alias->shared_host_base;
+            if (alias->backing_offset != 0U ||
+                alias->size > UINTPTR_MAX - shared_base ||
+                host_buffer_overlaps_instance(
+                    instance, (const void *)shared_base, alias->size))
+                return 0;
+        } else {
+            for (uint32_t j = 0; j < instance->heap_allocation_count; ++j) {
+                const driver_compat_x64_heap_allocation_t *allocation =
+                    &instance->heap_allocations[j];
+                if (allocation->guest_offset == alias->backing_offset &&
+                    alias->size <= allocation->size) {
+                    allocation_found = 1;
+                    break;
+                }
             }
         }
-        if (!allocation_found ||
+        if ((!alias->shared_host_base && !allocation_found) ||
             guest_range_overlaps_mmio(instance, alias->guest_base,
                                       (uint32_t)alias->size) ||
             guest_range_overlaps_dma(instance, alias->guest_base,
@@ -4173,19 +4924,20 @@ static int guest_heap_free_for_state(
     if (guest_address == DRIVER_COMPAT_X64_ZERO_SIZE_PTR)
         return require_tag ? -1 : 0;
     mutable_instance = (driver_compat_x64_instance_t *)(uintptr_t)instance;
-    if (guest_address > UINT32_MAX) {
-        if (mutable_instance->alias_region_count >
-            DRIVER_COMPAT_X64_ALIAS_REGION_MAX)
+    if (mutable_instance->alias_region_count >
+        DRIVER_COMPAT_X64_ALIAS_REGION_MAX)
+        return -1;
+    for (uint32_t i = 0; i < mutable_instance->alias_region_count; ++i) {
+        if (mutable_instance->alias_regions[i].guest_base != guest_address)
+            continue;
+        if (mutable_instance->alias_regions[i].shared_host_base)
             return -1;
-        for (uint32_t i = 0; i < mutable_instance->alias_region_count; ++i) {
-            if (mutable_instance->alias_regions[i].guest_base !=
-                guest_address)
-                continue;
-            alias_index = i;
-            backing_address =
-                mutable_instance->alias_regions[i].backing_offset;
-            break;
-        }
+        if (guest_address <= UINT32_MAX) return -1;
+        alias_index = i;
+        backing_address = mutable_instance->alias_regions[i].backing_offset;
+        break;
+    }
+    if (guest_address > UINT32_MAX) {
         if (alias_index == UINT32_MAX) return -1;
     } else {
         for (uint32_t i = 0; i < mutable_instance->alias_region_count; ++i)
@@ -4341,7 +5093,8 @@ static int translate_block(const driver_compat_x64_instance_t *instance,
         if (is_branch(op->opcode) || op->opcode == DBT_OP_RET ||
             op->opcode == DBT_OP_HOSTCALL ||
             op->opcode == DBT_OP_REP_MOVS ||
-            op->opcode == DBT_OP_REP_STOS)
+            op->opcode == DBT_OP_REP_STOS ||
+            op->opcode == DBT_OP_REP_SCAS)
             break;
     }
     block->next_offset = offset;
@@ -4505,7 +5258,7 @@ static void execute_op(driver_compat_x64_instance_t *instance,
         if (effective_guest_address(instance, op, &address) == 0 &&
             length && length <= 8U &&
             guest_range_overlaps_mmio(instance, address, length) &&
-            op->opcode != DBT_OP_NOP &&
+            op->opcode != DBT_OP_NOP && op->opcode != DBT_OP_LEA &&
             !mmio_opcode_allowed(op->opcode)) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
@@ -4769,6 +5522,10 @@ static void execute_op(driver_compat_x64_instance_t *instance,
         if (op->vector_operation != DBT_XMM_PSRLDQ &&
             !(op->vector_operation == DBT_XMM_PSRLD &&
               op->immediate_source) &&
+            !(op->vector_operation == DBT_XMM_PSLLQ &&
+              op->immediate_source) &&
+            !(op->vector_operation == DBT_XMM_PSLLD &&
+              op->immediate_source) &&
             read_xmm_operand(instance, op, op->src, &source) != 0) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
@@ -4834,6 +5591,15 @@ static void execute_op(driver_compat_x64_instance_t *instance,
             destination.lane[1] = (uint64_t)result_dwords[2] |
                 ((uint64_t)result_dwords[3] << 32);
             break;
+        case DBT_XMM_PSLLD:
+            for (uint32_t i = 0; i < 4U; ++i)
+                result_dwords[i] = count >= 32U ? 0U :
+                    (destination_dwords[i] << count);
+            destination.lane[0] = (uint64_t)result_dwords[0] |
+                ((uint64_t)result_dwords[1] << 32);
+            destination.lane[1] = (uint64_t)result_dwords[2] |
+                ((uint64_t)result_dwords[3] << 32);
+            break;
         case DBT_XMM_PSRLDQ:
             if (count >= 16U) {
                 destination.lane[0] = 0;
@@ -4850,6 +5616,15 @@ static void execute_op(driver_compat_x64_instance_t *instance,
                         destination.lane[1] >> (shift - 64U);
                     destination.lane[1] = 0;
                 }
+            }
+            break;
+        case DBT_XMM_PSLLQ:
+            if (count >= 64U) {
+                destination.lane[0] = 0;
+                destination.lane[1] = 0;
+            } else if (count != 0U) {
+                destination.lane[0] <<= count;
+                destination.lane[1] <<= count;
             }
             break;
         case DBT_XMM_PSHUFD:
@@ -4928,6 +5703,24 @@ static void execute_op(driver_compat_x64_instance_t *instance,
          * their prior values instead of inventing host-dependent results. */
         instance->rflags &= ~(X64_RFLAGS_CF | X64_RFLAGS_OF);
         if (high != 0)
+            instance->rflags |= X64_RFLAGS_CF | X64_RFLAGS_OF;
+        instance->rip = op->next_offset;
+        break;
+    }
+    case DBT_OP_IMUL_ONE: {
+        uint64_t operand = op->has_memory
+            ? 0U : read_register(instance, op->src, 64U);
+        int64_t signed_lhs = (int64_t)instance->gpr[DRIVER_COMPAT_X64_RAX];
+        int64_t signed_rhs = (int64_t)operand;
+        __int128 product = (__int128)signed_lhs * (__int128)signed_rhs;
+        unsigned __int128 product_bits = (unsigned __int128)product;
+        uint64_t low = (uint64_t)product_bits;
+        uint64_t high = (uint64_t)(product_bits >> 64U);
+        uint64_t expected_high = (low & (1ULL << 63U)) ? UINT64_MAX : 0U;
+        write_register(instance, DRIVER_COMPAT_X64_RAX, 64U, low);
+        write_register(instance, DRIVER_COMPAT_X64_RDX, 64U, high);
+        instance->rflags &= ~(X64_RFLAGS_CF | X64_RFLAGS_OF);
+        if (high != expected_high)
             instance->rflags |= X64_RFLAGS_CF | X64_RFLAGS_OF;
         instance->rip = op->next_offset;
         break;
@@ -5172,13 +5965,10 @@ bad_msr_base:
         uint64_t count = instance->gpr[DRIVER_COMPAT_X64_RCX];
         uint64_t source = instance->gpr[DRIVER_COMPAT_X64_RSI];
         uint64_t destination = instance->gpr[DRIVER_COMPAT_X64_RDI];
+        uint64_t source_start, destination_start;
         uint32_t element_bytes = op->width / 8U;
+        uint8_t backward = (instance->rflags & X64_RFLAGS_DF) != 0U;
         uint64_t byte_count;
-        if (instance->rflags & X64_RFLAGS_DF) {
-            instance->fault = DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION;
-            instance->state = DRIVER_COMPAT_X64_FAULTED;
-            break;
-        }
         if (!count) {
             instance->rip = op->next_offset;
             break;
@@ -5198,32 +5988,50 @@ bad_msr_base:
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;
         }
-        if (source > UINT64_MAX - byte_count ||
-            destination > UINT64_MAX - byte_count ||
-            !guest_span_accessible(instance, source,
+        source_start = source;
+        destination_start = destination;
+        if (backward) {
+            uint64_t retreat = byte_count - element_bytes;
+            if (source < retreat || destination < retreat) {
+                instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
+                instance->state = DRIVER_COMPAT_X64_FAULTED;
+                break;
+            }
+            source_start -= retreat;
+            destination_start -= retreat;
+        } else if (source > UINT64_MAX - byte_count ||
+                   destination > UINT64_MAX - byte_count) {
+            instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
+            instance->state = DRIVER_COMPAT_X64_FAULTED;
+            break;
+        }
+        if (!guest_span_accessible(instance, source_start,
                                    (uint32_t)byte_count, 0) ||
-            !guest_span_accessible(instance, destination,
+            !guest_span_accessible(instance, destination_start,
                                    (uint32_t)byte_count, 1) ||
             (element_bytes > 1U &&
-             ((guest_range_overlaps_mmio(instance, source,
+             ((guest_range_overlaps_mmio(instance, source_start,
                                          (uint32_t)byte_count) &&
                (source & (element_bytes - 1U))) ||
-              (guest_range_overlaps_mmio(instance, destination,
+              (guest_range_overlaps_mmio(instance, destination_start,
                                          (uint32_t)byte_count) &&
                (destination & (element_bytes - 1U)))))) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;
         }
-        /* REP MOVS is copied element by element, preserving forward overlap
-         * semantics. Validate both complete spans before the first write. */
+        /* Validate both complete spans before the first write, then copy in
+         * the architectural DF-selected order so overlap behavior matches
+         * individual MOVS iterations. */
         instance->fuel_remaining -= byte_count;
-        for (uint64_t offset = 0; offset < byte_count;
-             offset += element_bytes) {
+        for (uint64_t done = 0; done < byte_count;
+             done += element_bytes) {
+            uint64_t offset = backward
+                ? byte_count - element_bytes - done : done;
             uint64_t value;
-            if (guest_memory_read(instance, source + offset, op->width,
+            if (guest_memory_read(instance, source_start + offset, op->width,
                                   &value) != 0 ||
-                guest_memory_write(instance, destination + offset,
+                guest_memory_write(instance, destination_start + offset,
                                    op->width, value) != 0) {
                 instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
                 instance->state = DRIVER_COMPAT_X64_FAULTED;
@@ -5231,8 +6039,10 @@ bad_msr_base:
             }
         }
         if (instance->state == DRIVER_COMPAT_X64_FAULTED) break;
-        instance->gpr[DRIVER_COMPAT_X64_RSI] = source + byte_count;
-        instance->gpr[DRIVER_COMPAT_X64_RDI] = destination + byte_count;
+        instance->gpr[DRIVER_COMPAT_X64_RSI] = backward
+            ? source - byte_count : source + byte_count;
+        instance->gpr[DRIVER_COMPAT_X64_RDI] = backward
+            ? destination - byte_count : destination + byte_count;
         instance->gpr[DRIVER_COMPAT_X64_RCX] = 0U;
         instance->rip = op->next_offset;
         break;
@@ -5240,18 +6050,15 @@ bad_msr_base:
     case DBT_OP_REP_STOS: {
         uint64_t count = instance->gpr[DRIVER_COMPAT_X64_RCX];
         uint64_t address = instance->gpr[DRIVER_COMPAT_X64_RDI];
+        uint64_t range_start;
         uint32_t element_bytes = op->width / 8U;
+        uint8_t backward = (instance->rflags & X64_RFLAGS_DF) != 0U;
         uint64_t byte_count;
         uint64_t value = read_register(
             instance, DRIVER_COMPAT_X64_RAX, op->width);
         const driver_compat_x64_mmio_region_t *mmio;
         const driver_compat_x64_dma_region_t *dma;
         const driver_compat_x64_alias_region_t *alias;
-        if (instance->rflags & X64_RFLAGS_DF) {
-            instance->fault = DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION;
-            instance->state = DRIVER_COMPAT_X64_FAULTED;
-            break;
-        }
         if (!count) {
             instance->rip = op->next_offset;
             break;
@@ -5271,25 +6078,34 @@ bad_msr_base:
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;
         }
-        if (address > UINT64_MAX - byte_count) {
+        range_start = address;
+        if (backward) {
+            uint64_t retreat = byte_count - element_bytes;
+            if (address < retreat) {
+                instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
+                instance->state = DRIVER_COMPAT_X64_FAULTED;
+                break;
+            }
+            range_start -= retreat;
+        } else if (address > UINT64_MAX - byte_count) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;
         }
         mmio = mmio_region_for_access(
-            instance, address, (uint32_t)byte_count, 1);
+            instance, range_start, (uint32_t)byte_count, 1);
         dma = dma_region_for_access(
-            instance, address, (uint32_t)byte_count, 1);
+            instance, range_start, (uint32_t)byte_count, 1);
         alias = alias_region_for_access(
-            instance, address, (uint32_t)byte_count, 1);
+            instance, range_start, (uint32_t)byte_count, 1);
         if (!mmio && !dma && !alias &&
-            (guest_range_overlaps_mmio(instance, address,
+            (guest_range_overlaps_mmio(instance, range_start,
                                        (uint32_t)byte_count) ||
-             guest_range_overlaps_dma(instance, address,
+             guest_range_overlaps_dma(instance, range_start,
                                       (uint32_t)byte_count) ||
-             guest_range_overlaps_alias(instance, address,
+             guest_range_overlaps_alias(instance, range_start,
                                         (uint32_t)byte_count) ||
-             !guest_memory_range_ok(instance, address,
+             !guest_memory_range_ok(instance, range_start,
                                     (uint32_t)byte_count, 1))) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
@@ -5304,14 +6120,27 @@ bad_msr_base:
          * range is validated in full before the first externally visible byte. */
         instance->fuel_remaining -= byte_count;
         if (mmio) {
-            for (uint64_t offset = 0; offset < byte_count;
-                 offset += element_bytes)
-                mmio_write_value(mmio, address + offset, op->width, value);
+            for (uint64_t done = 0; done < byte_count;
+                 done += element_bytes) {
+                uint64_t offset = backward
+                    ? byte_count - element_bytes - done : done;
+                if (mmio_write_value(instance, mmio, range_start + offset,
+                                     op->width, value) != 0) {
+                    guest_memory_fault_record(
+                        instance, range_start + offset, op->width, 1U);
+                    instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
+                    instance->state = DRIVER_COMPAT_X64_FAULTED;
+                    break;
+                }
+            }
+            if (instance->state == DRIVER_COMPAT_X64_FAULTED) break;
         } else if (dma) {
             volatile uint8_t *bytes = dma->host_base +
-                                      (address - dma->guest_base);
-            for (uint64_t offset = 0; offset < byte_count;
-                 offset += element_bytes) {
+                                      (range_start - dma->guest_base);
+            for (uint64_t done = 0; done < byte_count;
+                 done += element_bytes) {
+                uint64_t offset = backward
+                    ? byte_count - element_bytes - done : done;
                 for (uint32_t byte = 0; byte < element_bytes; ++byte)
                     bytes[offset + byte] =
                         (uint8_t)(value >> (byte * 8U));
@@ -5320,26 +6149,78 @@ bad_msr_base:
             /* Aliases are high guest virtual addresses whose bytes live at
              * backing_offset in the private guest image; translate them instead
              * of indexing the image with the guest-visible address. */
-            uint8_t *bytes = guest_memory_bytes(instance) +
-                             alias->backing_offset +
-                             (address - alias->guest_base);
-            for (uint64_t offset = 0; offset < byte_count;
-                 offset += element_bytes) {
+            volatile uint8_t *bytes = alias_backing_bytes(instance, alias) +
+                                      (range_start - alias->guest_base);
+            for (uint64_t done = 0; done < byte_count;
+                 done += element_bytes) {
+                uint64_t offset = backward
+                    ? byte_count - element_bytes - done : done;
                 for (uint32_t byte = 0; byte < element_bytes; ++byte)
                     bytes[offset + byte] =
                         (uint8_t)(value >> (byte * 8U));
             }
         } else {
             uint8_t *bytes = guest_memory_bytes(instance);
-            for (uint64_t offset = 0; offset < byte_count;
-                 offset += element_bytes) {
+            for (uint64_t done = 0; done < byte_count;
+                 done += element_bytes) {
+                uint64_t offset = backward
+                    ? byte_count - element_bytes - done : done;
                 for (uint32_t byte = 0; byte < element_bytes; ++byte)
-                    bytes[address + offset + byte] =
+                    bytes[range_start + offset + byte] =
                         (uint8_t)(value >> (byte * 8U));
             }
         }
-        instance->gpr[DRIVER_COMPAT_X64_RDI] = address + byte_count;
+        instance->gpr[DRIVER_COMPAT_X64_RDI] = backward
+            ? address - byte_count : address + byte_count;
         instance->gpr[DRIVER_COMPAT_X64_RCX] = 0U;
+        instance->rip = op->next_offset;
+        break;
+    }
+    case DBT_OP_REP_SCAS: {
+        uint64_t count = instance->gpr[DRIVER_COMPAT_X64_RCX];
+        uint64_t address = instance->gpr[DRIVER_COMPAT_X64_RDI];
+        uint8_t backward = (instance->rflags & X64_RFLAGS_DF) != 0U;
+        uint32_t iterations = 0U;
+        if (op->width != 8U || op->immediate > 1U) {
+            instance->fault = DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION;
+            instance->state = DRIVER_COMPAT_X64_FAULTED;
+            break;
+        }
+        while (count != 0U) {
+            uint64_t memory_value;
+            uint64_t accumulator;
+            uint64_t result;
+            uint8_t zero;
+            if (iterations >= DRIVER_COMPAT_X64_STRING_WORK_MAX ||
+                instance->fuel_remaining == 0U) {
+                instance->fault = DRIVER_COMPAT_X64_FAULT_FUEL_EXHAUSTED;
+                instance->state = DRIVER_COMPAT_X64_FAULTED;
+                break;
+            }
+            if (!guest_span_accessible(instance, address, 1U, 0) ||
+                guest_memory_read(instance, address, 8U,
+                                  &memory_value) != 0) {
+                guest_memory_fault_record(instance, address, 8U, 0U);
+                instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
+                instance->state = DRIVER_COMPAT_X64_FAULTED;
+                break;
+            }
+            accumulator = read_register(instance, DRIVER_COMPAT_X64_RAX, 8U);
+            result = (accumulator - (memory_value & 0xFFU)) & 0xFFU;
+            write_arithmetic_flags(instance, accumulator, memory_value,
+                                   result, 8U, 1);
+            address = backward ? address - 1U : address + 1U;
+            count--;
+            iterations++;
+            instance->fuel_remaining--;
+            instance->gpr[DRIVER_COMPAT_X64_RDI] = address;
+            instance->gpr[DRIVER_COMPAT_X64_RCX] = count;
+            zero = (uint8_t)((instance->rflags & X64_RFLAGS_ZF) != 0U);
+            if ((op->immediate == 0U && !zero) ||
+                (op->immediate == 1U && zero))
+                break;
+        }
+        if (instance->state == DRIVER_COMPAT_X64_FAULTED) break;
         instance->rip = op->next_offset;
         break;
     }
@@ -5350,7 +6231,8 @@ bad_msr_base:
         break;
     case DBT_OP_PUSH_FLAGS: {
         uint64_t guest_flags =
-            (instance->rflags & (X64_RFLAGS_ARITH_MASK | X64_RFLAGS_IF)) |
+            (instance->rflags &
+             (X64_RFLAGS_ARITH_MASK | X64_RFLAGS_IF | X64_RFLAGS_DF)) |
             X64_RFLAGS_FIXED1;
         if (guest_stack_push(instance, guest_flags) != 0) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
@@ -5362,14 +6244,15 @@ bad_msr_base:
     }
     case DBT_OP_POP_FLAGS: {
         uint64_t guest_flags;
-        uint64_t writable_flags = X64_RFLAGS_ARITH_MASK | X64_RFLAGS_IF;
+        uint64_t writable_flags =
+            X64_RFLAGS_ARITH_MASK | X64_RFLAGS_IF | X64_RFLAGS_DF;
         if (guest_stack_pop(instance, &guest_flags) != 0) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;
         }
-        /* Guest CPL0 may restore virtual IF and arithmetic flags. IOPL, VM,
-         * RF, and every unmodeled/reserved bit remain inaccessible. */
+        /* Guest CPL0 may restore virtual IF, DF, and arithmetic flags. IOPL,
+         * VM, RF, and every unmodeled/reserved bit remain inaccessible. */
         instance->rflags = (instance->rflags & ~writable_flags) |
                            (guest_flags & writable_flags) |
                            X64_RFLAGS_FIXED1;
@@ -5382,6 +6265,14 @@ bad_msr_base:
         break;
     case DBT_OP_STI:
         instance->rflags |= X64_RFLAGS_IF | X64_RFLAGS_FIXED1;
+        instance->rip = op->next_offset;
+        break;
+    case DBT_OP_CLD:
+        instance->rflags &= ~X64_RFLAGS_DF;
+        instance->rip = op->next_offset;
+        break;
+    case DBT_OP_STD:
+        instance->rflags |= X64_RFLAGS_DF;
         instance->rip = op->next_offset;
         break;
     case DBT_OP_BT:
@@ -5777,38 +6668,42 @@ bad_msr_base:
     case DBT_OP_ROL:
     case DBT_OP_ROR: {
         uint32_t count_mask = op->width == 64 ? 0x3FU : 0x1FU;
-        uint32_t count = (uint32_t)(op->count_from_cl
+        uint32_t masked_count = (uint32_t)(op->count_from_cl
             ? instance->gpr[DRIVER_COMPAT_X64_RCX] : op->immediate) &
             count_mask;
+        uint32_t count;
         uint64_t width_mask = x64_mask_for_width(op->width);
         uint64_t flags_mask = X64_RFLAGS_CF;
         uint64_t flags;
-        if (!width_mask) {
+        if (!width_mask || (op->width != 8U && op->width != 16U &&
+                            op->width != 32U && op->width != 64U)) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;
         }
-        if (count == 0) {
+        if (masked_count == 0U) {
             instance->rip = op->next_offset;
             break;
         }
-        count %= op->width;
-        if (count == 0) {
-            instance->rip = op->next_offset;
-            break;
-        }
+        count = masked_count % op->width;
         lhs &= width_mask;
-        if (op->opcode == DBT_OP_ROL) {
+        if (count == 0U) {
+            /* A nonzero masked count can rotate by an exact number of bits.
+             * The destination is unchanged, but the architecturally updated
+             * CF still reflects its low bit (ROL) or high bit (ROR). */
+            result = lhs;
+        } else if (op->opcode == DBT_OP_ROL) {
             result = ((lhs << count) | (lhs >> (op->width - count))) &
                      width_mask;
-            flags = (result & 1U) ? X64_RFLAGS_CF : 0;
         } else {
             result = ((lhs >> count) | (lhs << (op->width - count))) &
                      width_mask;
-            flags = (result & (1ULL << (op->width - 1U)))
-                ? X64_RFLAGS_CF : 0;
         }
-        if (count == 1U) {
+        flags = (op->opcode == DBT_OP_ROL
+            ? (result & 1U)
+            : (result & (1ULL << (op->width - 1U))))
+            ? X64_RFLAGS_CF : 0U;
+        if (masked_count == 1U) {
             uint64_t msb = result >> (op->width - 1U);
             flags_mask |= X64_RFLAGS_OF;
             uint64_t next_bit = op->opcode == DBT_OP_ROL
@@ -5888,7 +6783,7 @@ bad_msr_base:
         uint32_t count = (uint32_t)(op->count_from_cl
             ? instance->gpr[DRIVER_COMPAT_X64_RCX] : op->immediate) &
             count_mask;
-        uint64_t width_mask = op->width == 32 ? UINT32_MAX : UINT64_MAX;
+        uint64_t width_mask = x64_mask_for_width(op->width);
         uint64_t sign_bit = 1ULL << (op->width - 1U);
         uint64_t flags_mask = X64_RFLAGS_CF | X64_RFLAGS_PF |
                               X64_RFLAGS_ZF | X64_RFLAGS_SF;
@@ -5900,7 +6795,32 @@ bad_msr_base:
             instance->rip = op->next_offset;
             break;
         }
+        if (!width_mask) {
+            instance->fault = DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION;
+            instance->state = DRIVER_COMPAT_X64_FAULTED;
+            break;
+        }
         lhs &= width_mask;
+        if (count >= op->width) {
+            /* The count is masked by x86 before this point. For shifts at or
+             * beyond the operand width, SHL/SHR produce zero and have an
+             * undefined CF; preserve that guest bit. SAR sign-fills and its
+             * final shifted-out bit is the original sign bit. OF is
+             * undefined here, so preserve it for every operation. */
+            result = op->opcode == DBT_OP_SAR && (lhs & sign_bit)
+                ? width_mask : 0U;
+            flags = logic_flags(result, op->width);
+            flags_mask = X64_RFLAGS_PF | X64_RFLAGS_ZF | X64_RFLAGS_SF;
+            if (op->opcode == DBT_OP_SAR) {
+                flags_mask |= X64_RFLAGS_CF;
+                if (lhs & sign_bit) flags |= X64_RFLAGS_CF;
+            }
+            instance->rflags = (instance->rflags & ~flags_mask) |
+                               (flags & flags_mask);
+            write_register(instance, op->dst, op->width, result);
+            instance->rip = op->next_offset;
+            break;
+        }
         if (op->opcode == DBT_OP_SHL) {
             carry = (lhs >> (op->width - count)) & 1U;
             result = (lhs << count) & width_mask;
@@ -6367,6 +7287,13 @@ bad_msr_base:
                 instance->state = DRIVER_COMPAT_X64_FAULTED;
                 break;
             }
+            if (op->immediate >
+                instance->guest_memory_size - instance->gpr[4]) {
+                instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
+                instance->state = DRIVER_COMPAT_X64_FAULTED;
+                break;
+            }
+            instance->gpr[4] += op->immediate;
             instance->rip = (uint32_t)return_address;
             if (return_address == instance->code_size)
                 instance->state = DRIVER_COMPAT_X64_HALTED;
@@ -6377,6 +7304,34 @@ bad_msr_base:
         instance->state = DRIVER_COMPAT_X64_FAULTED;
         break;
     }
+}
+
+static void guest_memory_fault_instruction_record(
+    driver_compat_x64_instance_t *instance, const dbt_op_t *op) {
+    uint64_t address;
+    if (!instance || !op ||
+        instance->fault != DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS)
+        return;
+    instance->debug_faulting_instruction_offset = (uint32_t)instance->rip;
+    instance->debug_faulting_opcode = (uint32_t)op->opcode;
+    instance->debug_faulting_address_flags = op->address_flags;
+    instance->debug_faulting_address_scale = op->address_scale;
+    instance->debug_faulting_address_base = op->address_base;
+    instance->debug_faulting_address_index = op->address_index;
+    instance->debug_faulting_base_value =
+        (op->address_flags & DBT_ADDRESS_HAS_BASE)
+            ? instance->gpr[op->address_base] : 0U;
+    instance->debug_faulting_index_value =
+        (op->address_flags & DBT_ADDRESS_HAS_INDEX)
+            ? instance->gpr[op->address_index] : 0U;
+    instance->debug_faulting_displacement = op->displacement;
+    if (op->has_memory && effective_guest_address(instance, op, &address) == 0)
+        instance->debug_memory_fault_address = address;
+    else
+        instance->debug_memory_fault_address =
+            instance->gpr[DRIVER_COMPAT_X64_RSP];
+    if (!instance->debug_memory_fault_width)
+        instance->debug_memory_fault_width = op->width;
 }
 
 driver_compat_x64_step_t driver_compat_x64_step(
@@ -6407,13 +7362,17 @@ driver_compat_x64_step_t driver_compat_x64_step(
             !guest_atomic_memory_operand_ok(instance, &block.ops[i])) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
+            guest_memory_fault_instruction_record(instance, &block.ops[i]);
             break;
         }
         execute_op(instance, &block.ops[i]);
+        if (instance->state == DRIVER_COMPAT_X64_FAULTED)
+            guest_memory_fault_instruction_record(instance, &block.ops[i]);
         if (instance->state != DRIVER_COMPAT_X64_RUNNING) break;
         if (is_branch(block.ops[i].opcode) ||
             block.ops[i].opcode == DBT_OP_REP_MOVS ||
-            block.ops[i].opcode == DBT_OP_REP_STOS)
+            block.ops[i].opcode == DBT_OP_REP_STOS ||
+            block.ops[i].opcode == DBT_OP_REP_SCAS)
             break;
     }
     if (instance->state == DRIVER_COMPAT_X64_FAULTED)

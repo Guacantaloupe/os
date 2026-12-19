@@ -21,6 +21,21 @@ static inline int driver_pci_command_update(uint64_t device_cap,
                     clear_mask) == 0 ? 0 : -1;
 }
 
+/* Change only PCI Command Memory Write and Invalidate (bit 4) on the exact
+ * Device capability. The kernel keeps Bus Master Enable out of this API. */
+static inline int driver_pci_mwi_update(uint64_t device_cap, int enable) {
+    if (enable != 0 && enable != 1) return -1;
+    return (int64_t)syscall2(SYS_DEVICE_PCI_MWI_UPDATE, device_cap,
+                             (uint64_t)enable);
+}
+
+/* Query PCI-X MMRBC with requested_bytes=0, or request a safe reduction. */
+static inline int driver_pci_pcix_mmrbc(uint64_t device_cap,
+                                        uint32_t requested_bytes) {
+    return (int64_t)syscall2(SYS_DEVICE_PCIX_MMRBC_UPDATE, device_cap,
+                             requested_bytes);
+}
+
 static inline int driver_pci_get_info(uint64_t device_cap,
                                       kernel_device_info_t *info) {
     if (!info) return -1;

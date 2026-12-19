@@ -1,9 +1,10 @@
 /*
  * Capability-isolated x86-64 VirtIO-GPU 2D service.
  *
- * The driver owns only one uniquely matched VirtIO-GPU PCI function, the
- * first four pages of BAR0, one Memory Broker, and one private endpoint. It
- * uses the device's modern PCI transport and the control queue only. Rendering
+ * The driver owns one uniquely matched VirtIO-GPU PCI function and its
+ * four-page 64-bit BAR4, plus one Memory Broker and one private endpoint.
+ * It uses the modern PCI capability table to locate control, notify, and
+ * device-config subregions; only its control queue is exposed to users.
  * remains CPU-side: callers hand over a read-only MemoryObject containing one
  * packed XRGB frame. The driver copies that frame into a bounded DMA surface,
  * transfers it to the host resource, flushes it, then selects the scanout.
@@ -24,8 +25,16 @@ typedef unsigned short u16;
 typedef unsigned int u32;
 typedef unsigned long u64;
 
+/* This freestanding service has no libc. LLVM may lower large aggregate
+ * zero-initializers (such as the bounded EDID response) to this ABI routine. */
+void *memset(void *destination, int value, u64 length) {
+    volatile u8 *cursor = (volatile u8 *)destination;
+    for (u64 i = 0; i < length; ++i) cursor[i] = (u8)value;
+    return destination;
+}
+
 #define GPU_DEVICE_CAP 0U
-#define GPU_MMIO_CAP 1U
+#define GPU_CONTROL_MMIO_CAP 1U
 #define GPU_BROKER_CAP 2U
 #define GPU_ENDPOINT_CAP 3U
 
@@ -34,6 +43,7 @@ typedef unsigned long u64;
 #define GPU_FRAME_SOURCE_VIRT 0x30000000ULL
 #define GPU_PAGE_SIZE 4096ULL
 #define GPU_MMIO_PAGES 4ULL
+#define GPU_CONTROL_BAR 4U
 #define GPU_DMA_PAGES 4096ULL
 #define GPU_QUEUE_MAX 16U
 #define GPU_RESOURCE_ID 1U
@@ -242,6 +252,7 @@ typedef struct {
     u32 output_generation;
     u32 current_mode_index;
     u32 mode_count;
+    u32 first_present_logged;
     gpu_mode_t modes[GPU_MAX_MODES];
 } gpu_state_t;
 
@@ -329,15 +340,22 @@ static int virtio_cap_read(u8 capability, u8 capability_length,
                            u8 *bar_out, u32 *offset_out,
                            u32 *length_out, u32 *extra_out) {
     u32 bar = 0, offset = 0, length = 0, extra = 0;
-    if (capability_length < 16U ||
-        driver_pci_config_read(GPU_DEVICE_CAP, capability + 4U, 8U,
-                               &bar) != 0 ||
-        driver_pci_config_read(GPU_DEVICE_CAP, capability + 8U, 32U,
-                               &offset) != 0 ||
-        driver_pci_config_read(GPU_DEVICE_CAP, capability + 12U, 32U,
-                               &length) != 0 ||
-        !length || offset > UINT32_MAX - length)
+    int bar_rc = driver_pci_config_read(GPU_DEVICE_CAP, capability + 4U,
+                                        8U, &bar);
+    int offset_rc = driver_pci_config_read(GPU_DEVICE_CAP, capability + 8U,
+                                           32U, &offset);
+    int length_rc = driver_pci_config_read(GPU_DEVICE_CAP, capability + 12U,
+                                           32U, &length);
+    if (capability_length < 16U || bar_rc != 0 || offset_rc != 0 ||
+        length_rc != 0 || !length || offset > UINT32_MAX - length) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: cap field status",
+                 ((u64)(u32)bar_rc << 32) | ((u32)offset_rc << 16) |
+                 ((u32)length_rc << 8) | capability_length);
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: cap bar/offset",
+                 ((u64)bar << 32) | offset);
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: cap length", length);
         return -1;
+    }
     if (capability_length >= 20U &&
         driver_pci_config_read(GPU_DEVICE_CAP, capability + 16U, 32U,
                                &extra) != 0)
@@ -355,33 +373,66 @@ static int virtio_find_caps(virtio_caps_t *caps) {
     u8 pointer = 0;
     int found = driver_pci_find_capability(
         GPU_DEVICE_CAP, PCI_CAP_VENDOR_SPECIFIC, &pointer);
-    if (found != 0) return -1;
+    if (found != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: vendor cap search failed",
+                 (u64)(u32)found);
+        return -1;
+    }
     u8 visited[32] = {0};
     for (u32 count = 0; pointer && count < 48U; ++count) {
-        if (pointer < 0x40U || pointer > 0xFCU || (pointer & 3U))
+        if (pointer < 0x40U || pointer > 0xFCU || (pointer & 3U)) {
+            syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: invalid PCI cap pointer",
+                     pointer);
             return -1;
+        }
         u32 slot = (pointer - 0x40U) / 4U;
         u8 mask = (u8)(1U << (slot & 7U));
-        if (visited[slot >> 3] & mask) return -1;
+        if (visited[slot >> 3] & mask) {
+            syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: PCI cap loop", pointer);
+            return -1;
+        }
         visited[slot >> 3] |= mask;
 
-        u32 id = 0, next = 0, capability_length = 0, type = 0;
+        u32 id = 0, next = 0;
         if (driver_pci_config_read(GPU_DEVICE_CAP, pointer, 8U, &id) != 0 ||
             driver_pci_config_read(GPU_DEVICE_CAP, pointer + 1U, 8U,
-                                   &next) != 0 ||
-            driver_pci_config_read(GPU_DEVICE_CAP, pointer + 2U, 8U,
+                                   &next) != 0) {
+            syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: invalid vendor cap header",
+                     ((u64)pointer << 32) | ((u64)id << 16) | next);
+            return -1;
+        }
+        if (id != PCI_CAP_VENDOR_SPECIFIC) {
+            pointer = (u8)next;
+            continue;
+        }
+        u32 capability_length = 0, type = 0;
+        if (driver_pci_config_read(GPU_DEVICE_CAP, pointer + 2U, 8U,
                                    &capability_length) != 0 ||
             driver_pci_config_read(GPU_DEVICE_CAP, pointer + 3U, 8U,
-                                   &type) != 0)
+                                   &type) != 0 ||
+            capability_length < 3U ||
+            pointer + capability_length > 0x100U) {
+            syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: invalid vendor cap header",
+                     ((u64)pointer << 32) | ((u64)type << 24) |
+                     ((u64)capability_length << 16) | id);
             return -1;
-        if (id != PCI_CAP_VENDOR_SPECIFIC || capability_length < 16U ||
-            pointer + capability_length > 0x100U)
+        }
+        if (type != VIRTIO_PCI_CAP_COMMON &&
+            type != VIRTIO_PCI_CAP_NOTIFY &&
+            type != VIRTIO_PCI_CAP_DEVICE) {
+            pointer = (u8)next;
+            continue;
+        }
+        if (capability_length < (type == VIRTIO_PCI_CAP_NOTIFY ? 20U : 16U))
             return -1;
         u8 bar = 0;
         u32 offset = 0, length = 0, extra = 0;
         if (virtio_cap_read(pointer, (u8)capability_length, &bar, &offset,
-                            &length, &extra) != 0)
+                            &length, &extra) != 0) {
+            syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: PCI cap data read failed",
+                     pointer);
             return -1;
+        }
         switch (type) {
         case VIRTIO_PCI_CAP_COMMON:
             if (caps->common_length) return -1;
@@ -409,43 +460,61 @@ static int virtio_find_caps(virtio_caps_t *caps) {
         pointer = (u8)next;
     }
     if (pointer || !caps->common_length || !caps->notify_length ||
-        !caps->device_length)
+        !caps->device_length) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: incomplete PCI cap set",
+                 ((u64)caps->common_length << 32) |
+                 ((u64)caps->notify_length << 16) | caps->device_length);
         return -1;
+    }
     return 0;
 }
 
-static int virtio_cap_in_grant(u8 bar, u32 offset, u32 length,
-                               const kernel_device_info_t *device) {
+static int virtio_cap_in_bar(u8 bar, u32 offset, u32 length,
+                             const kernel_device_info_t *device) {
     if (!device || bar >= 6U || !length ||
         !(device->bars[bar].flags & KERNEL_DEVICE_BAR_PRESENT) ||
         (device->bars[bar].flags & KERNEL_DEVICE_BAR_IO) ||
         offset > device->bars[bar].size ||
         length > device->bars[bar].size - offset)
         return 0;
-    if (bar != 0U || offset > GPU_MMIO_PAGES * GPU_PAGE_SIZE ||
-        length > GPU_MMIO_PAGES * GPU_PAGE_SIZE - offset)
+    return 1;
+}
+
+static int virtio_cap_in_grant(u8 bar, u32 offset, u32 length,
+                               const kernel_device_info_t *device,
+                               u8 granted_bar, u64 granted_pages) {
+    if (!virtio_cap_in_bar(bar, offset, length, device) ||
+        bar != granted_bar ||
+        granted_pages > UINT64_MAX / GPU_PAGE_SIZE ||
+        offset > granted_pages * GPU_PAGE_SIZE ||
+        length > granted_pages * GPU_PAGE_SIZE - offset)
         return 0;
     return 1;
 }
 
 static int virtio_map_caps(const virtio_caps_t *caps,
                            const kernel_device_info_t *device) {
-    if (!caps || !device || caps->common_bar != 0U ||
-        caps->notify_bar != 0U || caps->device_bar != 0U ||
+    if (!caps || !device || caps->common_bar != GPU_CONTROL_BAR ||
+        caps->notify_bar != GPU_CONTROL_BAR ||
+        caps->device_bar != GPU_CONTROL_BAR ||
         !virtio_cap_in_grant(caps->common_bar, caps->common_offset,
-                             caps->common_length, device) ||
+                             caps->common_length, device,
+                             GPU_CONTROL_BAR, GPU_MMIO_PAGES) ||
         !virtio_cap_in_grant(caps->notify_bar, caps->notify_offset,
-                             caps->notify_length, device) ||
+                             caps->notify_length, device,
+                             GPU_CONTROL_BAR, GPU_MMIO_PAGES) ||
         !virtio_cap_in_grant(caps->device_bar, caps->device_offset,
-                             caps->device_length, device))
+                             caps->device_length, device,
+                             GPU_CONTROL_BAR, GPU_MMIO_PAGES))
         return -1;
-    if (driver_mmio_mapping_create(GPU_MMIO_CAP, GPU_MMIO_VIRT, 0,
+    if (driver_mmio_mapping_create(GPU_CONTROL_MMIO_CAP, GPU_MMIO_VIRT, 0,
                                    GPU_MMIO_PAGES, MMIO_MAP_WRITE,
                                    &gpu.mmio) != 0)
         return -1;
-    volatile u8 *base = (volatile u8 *)(uintptr_t)GPU_MMIO_VIRT;
-    gpu.common = (u8 *)(uintptr_t)(base + caps->common_offset);
-    gpu.notify = (u8 *)(uintptr_t)(base + caps->notify_offset);
+    volatile u8 *control_base =
+        (volatile u8 *)(uintptr_t)GPU_MMIO_VIRT;
+    gpu.common = (u8 *)(uintptr_t)(control_base + caps->common_offset);
+    gpu.notify = (u8 *)(uintptr_t)(control_base + caps->notify_offset);
     gpu.notify_length = caps->notify_length;
     gpu.notify_multiplier = caps->notify_multiplier;
     return 0;
@@ -1148,6 +1217,12 @@ static int gpu_present_request(ipc_msg_t *request) {
         virtio_select_scanout(gpu.current_resource_id, gpu.width,
                               gpu.height) != 0)
         return -1;
+    if (!gpu.first_present_logged) {
+        gpu.first_present_logged = 1U;
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: first frame presented",
+                 ((u64)gpu.width << 32) | gpu.height);
+    }
     return 0;
 }
 
@@ -1279,30 +1354,50 @@ static int virtio_gpu_start(void) {
     kernel_device_info_t info = {0};
     if (driver_pci_get_info(GPU_DEVICE_CAP, &info) != 0 ||
         info.vendor_id != 0x1AF4U || info.device_id != 0x1050U ||
-        info.class_code >> 16 != 0x03U ||
-        !(info.bars[0].flags & KERNEL_DEVICE_BAR_PRESENT) ||
-        (info.bars[0].flags & KERNEL_DEVICE_BAR_IO) ||
-        info.bars[0].size < GPU_MMIO_PAGES * GPU_PAGE_SIZE)
+        info.class_code >> 16 != 0x03U) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: PCI identity rejected", 0U);
         return -1;
+    }
 
     /* Disable legacy INTx; all queue completions are polled in Ring 3. */
-    if (driver_pci_command_update(GPU_DEVICE_CAP, 1U << 10U, 0U) != 0)
+    if (driver_pci_command_update(GPU_DEVICE_CAP, 1U << 10U, 0U) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: PCI command update failed", 0U);
         return -1;
+    }
     virtio_caps_t caps = {0};
-    if (virtio_find_caps(&caps) != 0 ||
-        virtio_map_caps(&caps, &info) != 0)
+    if (virtio_find_caps(&caps) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: PCI capabilities rejected", 0U);
         return -1;
-    if (caps.common_length < 56U) return -1;
+    }
+    if (virtio_map_caps(&caps, &info) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capability mapping rejected", 0U);
+        return -1;
+    }
+    if (caps.common_length < 56U) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: common cap too short",
+                 caps.common_length);
+        return -1;
+    }
 
     if (driver_dma_pool_create(&gpu.dma, GPU_BROKER_CAP, GPU_DEVICE_CAP,
                                GPU_DMA_VIRT, GPU_DMA_PAGES, 512U,
-                               DRIVER_DMA_BIDIRECTIONAL, 48U) != 0)
+                               DRIVER_DMA_BIDIRECTIONAL, 48U) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: DMA pool setup failed", 0U);
         return -1;
+    }
     gpu.next_fence_id = 1U;
-    if (virtio_enable_device() != 0 || virtqueue_init() != 0)
+    if (virtio_enable_device() != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: feature negotiation failed", 0U);
         return -1;
-    if (syscall2(SYS_DEVICE_BUS_MASTER, GPU_DEVICE_CAP, 1U) != 0)
+    }
+    if (virtqueue_init() != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: queue setup failed", 0U);
         return -1;
+    }
+    if (syscall2(SYS_DEVICE_BUS_MASTER, GPU_DEVICE_CAP, 1U) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: bus mastering denied", 0U);
+        return -1;
+    }
     gpu.device_started = 1;
     mmio_write8((volatile u8 *)gpu.common + 20U,
                 VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER |
@@ -1312,10 +1407,22 @@ static int virtio_gpu_start(void) {
         return -1;
 
     if (driver_dma_pool_alloc(&gpu.dma, GPU_PAGE_SIZE, GPU_PAGE_SIZE,
-                              &gpu.command_region) != 0 ||
-        virtio_read_display() != 0 || virtio_read_edid_modes() != 0 ||
-        virtio_create_surface() != 0)
+                              &gpu.command_region) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: command buffer allocation failed", 0U);
         return -1;
+    }
+    if (virtio_read_display() != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: display info request failed", 0U);
+        return -1;
+    }
+    if (virtio_read_edid_modes() != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: EDID mode request failed", 0U);
+        return -1;
+    }
+    if (virtio_create_surface() != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: surface setup failed", 0U);
+        return -1;
+    }
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 2D control queue ready",
              ((u64)gpu.width << 32) | gpu.height);
     return 0;

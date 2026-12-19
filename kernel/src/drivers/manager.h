@@ -28,6 +28,13 @@ int driver_manager_query(struct thread *caller, int manager_handle,
 
 /* Launch validated external boot manifests after supervisor/services are ready. */
 void driver_manager_start_external_manifests(void);
+/* Return 1 when an accepted boot manifest reserves any function in this PCI
+ * slot, 0 when no accepted manifest claims it, or -1 before registration. */
+int driver_manager_pci_slot_reserved(uint8_t bus, uint8_t device);
+/* Return 1 when an accepted boot manifest reserves this exact PCI function,
+ * 0 when no accepted manifest claims it, or -1 before manifest registration. */
+int driver_manager_pci_bdf_reserved(uint8_t bus, uint8_t device,
+                                    uint8_t function);
 
 /* Launch a registered driver manifest at boot. */
 int driver_manager_start_manifest(uint64_t manifest_id);
@@ -36,6 +43,10 @@ int driver_manager_start_manifest(uint64_t manifest_id);
 int driver_manager_install_manifest_endpoint(
     struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
     uint8_t rights);
+/* Caller holds scheduler lock. Authorize the exact manifest-private service
+ * endpoint only when the running group declared NETDEV_CONTROL. */
+int driver_manager_authorize_netdev_control_endpoint_locked(
+    uint64_t group_id, struct endpoint *endpoint);
 /* Find the unique registered manifest endpoint advertising a kernel-known
  * GPU or audio service role. Returns -1 when absent or ambiguous. */
 int driver_manager_find_service_endpoint(uint64_t service_flag,

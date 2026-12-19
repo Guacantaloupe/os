@@ -15,3 +15,8 @@ Desktop.ini
 .env
 .env.*
 !.env.example
+
+# Local Windows driver binaries and Python bytecode
+/esp/driver-module-*.sys
+__pycache__/
+*.py[cod]

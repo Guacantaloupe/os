@@ -23,8 +23,10 @@ static int cap_rights_valid(obj_type_t type, uint8_t rights) {
            (!(type == OBJ_IRQ && (rights & CAP_GRANT))) &&
            (!(rights & CAP_INPUT) ||
             (type == OBJ_DEVICE && (rights & CAP_WRITE))) &&
+           (!(type == OBJ_DEVICE && (rights & CAP_GRANT)) ||
+            (rights & CAP_WRITE)) &&
            (!(rights & CAP_DMA) ||
-            (type == OBJ_DEVICE && (rights & CAP_WRITE)));
+            (type == OBJ_DEVICE && (rights & CAP_READ)));
 }
 
 typedef struct {
@@ -116,10 +118,13 @@ static void cap_revoke_tree_locked(cap_t *root, uint8_t rights) {
             cap_revoke_stack[--cap_revoke_stack_depth];
         cap_t *c = frame.cap;
         uint8_t removed = c->rights & frame.rights;
-        /* DMA and system-input authority depend on writable Device control.
-         * Never leave either right behind when CAP_WRITE is revoked. */
+        /* DMA authority is independent, but a Device capability cannot keep
+         * delegation/input rights after writable control is revoked, or keep
+         * DMA after its required read authority is revoked. */
         if (c->type == OBJ_DEVICE && (removed & CAP_WRITE))
-            removed |= c->rights & (CAP_DMA | CAP_INPUT);
+            removed |= c->rights & (CAP_GRANT | CAP_INPUT);
+        if (c->type == OBJ_DEVICE && (removed & CAP_READ))
+            removed |= c->rights & CAP_DMA;
         if (!removed) continue;
 
         for (cap_t *child = c->first_child; child;
@@ -220,7 +225,8 @@ void *cap_resolve(struct thread *t, int handle, obj_type_t expect) {
 void *cap_resolve_rights(struct thread *t, int handle, obj_type_t expect,
                          uint8_t required_rights) {
     if ((required_rights & (uint8_t)~CAP_RIGHTS_ALL) ||
-        ((required_rights & (CAP_DMA | CAP_INPUT)) &&
+        ((required_rights & CAP_DMA) && expect != OBJ_DEVICE) ||
+        ((required_rights & CAP_INPUT) &&
          (expect != OBJ_DEVICE || !(required_rights & CAP_WRITE)))) {
         return 0;
     }

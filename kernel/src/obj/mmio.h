@@ -30,5 +30,12 @@ int mmio_map_into(struct thread *t, void *object, struct cap *authority,
                   int writable);
 int mmio_unmap_from(struct thread *t, void *object, struct cap *authority,
                     uint64_t virt);
+/* Caller may hold scheduler lock; this helper takes only mmio_lock. */
+int mmio_device_has_writable_mappings(void *device_owner);
+/* Kernel-only persistent supervisor map for a page inside a validated PCI
+ * BAR. The pin applies protected-range and PMM RAM/firmware checks and blocks
+ * user capabilities; only fixed kernel callers can receive the RW mapping. */
+uint64_t mmio_kernel_map_device_bar_page(void *device_owner,
+                                         uint64_t phys_page, int writable);
 
 #endif

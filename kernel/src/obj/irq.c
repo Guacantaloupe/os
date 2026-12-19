@@ -9,7 +9,7 @@
 #include "cap.h"
 #include "device.h"
 #include "endpoint.h"
-#include "../iommu/vtd.h"
+#include "../iommu/dma.h"
 #include "../arch/x86_64/pci.h"
 
 #define IRQ_BASE_VECTOR 48 /* 0x30 */
@@ -62,9 +62,18 @@ static int irq_route_set(irq_obj_t *irq, int enabled) {
 
 void irq_dispatch(uint32_t line) {
     static int announced;
+    static int announced_msi;
     if (!announced) {
         announced = 1;
         kprintf("irq_dispatch: first interrupt on line %lu\n", (uint64_t)line);
+    }
+    if (line >= IRQ_GSI_SLOT_COUNT && line < MAX_IRQ_LINES &&
+        !announced_msi) {
+        announced_msi = 1;
+        irq_obj_t *msi_irq = &irq_table[line];
+        kprintf("irq_dispatch: first MSI line %lu vector %lu in_use %u ep %p\n",
+                (uint64_t)line, (uint64_t)msi_irq->vector,
+                (uint64_t)msi_irq->in_use, (void *)msi_irq->ep);
     }
     if (line >= MAX_IRQ_LINES) {
         apic_eoi();
@@ -142,21 +151,21 @@ static void iommu_fault_watchdog_locked(void) {
 
     /* Overflow means the requester identity of one or more faults was lost.
      * Retire every active domain and permanently reject new DMA domains. */
-    if (vtd_fault_overflow_pending() && !iommu_fault_overflow_quarantined) {
+    if (iommu_fault_overflow_pending() && !iommu_fault_overflow_quarantined) {
         device_quarantine_all();
         iommu_fault_overflow_quarantined = 1;
         iommu_fault_overflow_report_pending = 1;
-        vtd_fault_overflow_clear();
+        iommu_fault_overflow_clear();
     }
 
-    /* Preserve details through supervisor backpressure. The VT-d fault table
-     * has at most 256 records; do not clear another record if our queue is full. */
+    /* Preserve details through supervisor backpressure. Never clear a pending
+     * backend record if the local event queue cannot retain it. */
     if (iommu_fault_count == IOMMU_FAULT_QUEUE_CAPACITY) {
         uint64_t address;
         uint32_t reason;
         uint16_t source_id;
         uint32_t record_index;
-        if (vtd_fault_pending(&address, &reason, &source_id,
+        if (iommu_fault_pending(&address, &reason, &source_id,
                               &record_index)) {
             uint64_t owner_id = device_quarantine_requester(
                 (uint8_t)(source_id >> 8),
@@ -176,7 +185,7 @@ static void iommu_fault_watchdog_locked(void) {
         uint32_t reason;
         uint16_t source_id;
         uint32_t record_index;
-        if (!vtd_fault_pending(&address, &reason, &source_id,
+        if (!iommu_fault_pending(&address, &reason, &source_id,
                                &record_index)) break;
 
         uint8_t bus = (uint8_t)(source_id >> 8);
@@ -194,7 +203,7 @@ static void iommu_fault_watchdog_locked(void) {
         iommu_fault_queue[tail].reason = reason;
         iommu_fault_queue[tail].source_id = source_id;
         iommu_fault_count++;
-        vtd_fault_clear(record_index);
+        iommu_fault_clear(record_index);
     }
 
     if (iommu_fault_overflow_report_pending &&

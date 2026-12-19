@@ -25,7 +25,7 @@
 #include <stdint.h>
 #include "driver_compat_linux_shims.h"
 
-#define DRIVER_COMPAT_LINUX_GROUP_PROFILE_ABI_VERSION 1U
+#define DRIVER_COMPAT_LINUX_GROUP_PROFILE_ABI_VERSION 2U
 #define DRIVER_COMPAT_LINUX_GROUP_MODULE_MAX 4U
 #define DRIVER_COMPAT_LINUX_GROUP_EXPORT_MAX \
     DRIVER_COMPAT_LINUX_GROUP_SHIM_ID_MAX
@@ -40,6 +40,10 @@
 #define DRIVER_COMPAT_LINUX_GROUP_CALLBACK_MAX_DEPTH 8U
 #define DRIVER_COMPAT_LINUX_GROUP_EXPORT_GPL_ONLY 0x1U
 #define DRIVER_COMPAT_LINUX_GROUP_MODULE_REQUIRED 0x1U
+#define DRIVER_COMPAT_LINUX_GROUP_SYMBOL_OBJECT 1U
+#define DRIVER_COMPAT_LINUX_GROUP_SYMBOL_FUNCTION 2U
+#define DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_GUEST_BASE 0x20000000ULL
+#define DRIVER_COMPAT_LINUX_GROUP_SHARED_DATA_MAX_BYTES (16U * 1024U * 1024U)
 
 typedef struct {
     const char *role;
@@ -61,7 +65,11 @@ typedef struct {
     uint32_t flags;
     const char *name_space;
     uint32_t namespace_length;
-    uint32_t reserved;
+    uint32_t symbol_type;
+    uint32_t symbol_size;
+    uint32_t shared_data_alignment;
+    uint32_t shared_data_offset;
+    uint32_t shared_data_permissions;
 } driver_compat_linux_group_export_profile_t;
 
 typedef struct {
@@ -88,6 +96,12 @@ typedef struct driver_compat_linux_group_export {
     uint32_t guest_offset;
     uint32_t symbol_type;
     uint32_t resolved;
+    uint32_t symbol_size;
+    uint32_t shared_data_alignment;
+    uint32_t shared_data_offset;
+    uint32_t shared_data_permissions;
+    uint32_t reserved;
+    uint64_t shared_guest_address;
 } driver_compat_linux_group_export_t;
 
 typedef struct {
@@ -152,6 +166,11 @@ typedef struct {
     uint8_t *scratch_data;
     uint32_t scratch_capacity;
     uint32_t reserved3;
+    uint8_t *shared_data;
+    uint32_t shared_data_capacity;
+    uint32_t shared_data_guest_base;
+    uint32_t shared_data_alias_count;
+    uint32_t reserved4;
     driver_compat_linux_group_step_fn_t step;
     void *step_context;
 } driver_compat_linux_group_t;

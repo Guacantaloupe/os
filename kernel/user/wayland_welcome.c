@@ -5321,6 +5321,7 @@ static void welcome_paint(welcome_app_t *app) {
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 173U),
                 0xffd2e3f2U);
         } else if (app->settings_page == SETTINGS_PAGE_AUDIO) {
+            char value[40];
             const uint64_t expected_format =
                 ((uint64_t)OS_AUDIO_OUTPUT_RATE_HZ << 32) |
                 ((uint64_t)OS_AUDIO_OUTPUT_CHANNELS << 16) |

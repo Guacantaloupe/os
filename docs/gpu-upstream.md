@@ -7,20 +7,25 @@ interfaces that this OS does not implement.
 
 ## Intel
 
-The [Intel GPU organization](https://github.com/intel-gpu/) publishes distinct
-projects. The [i915 backports](https://github.com/intel-gpu/intel-gpu-i915-backports)
-are Linux out-of-tree driver snapshots and include a compatible DRM subsystem;
-they also depend on Intel GPU firmware and other kernel drivers. The newer
-[Xe KMD backports](https://github.com/intel-gpu/xekmd-backports) are organized
-around Linux kernel backport branches, and their README says the DKMS release
-branch does not support display. These sources can help map device generations,
-firmware requests, initialization sequences, and the KMD/userspace boundary;
-they are not OS-independent driver libraries.
+The [Intel GPU organization](https://github.com/intel-gpu/) contains several
+different projects. In particular, [`intel-gpu/kernel`](https://github.com/intel-gpu/kernel)
+is an archived Linux kernel fork (archived January 6, 2023) for the Iris Xe MAX
+adapter; it is not a current general Intel GPU driver baseline. The
+[i915 backports](https://github.com/intel-gpu/intel-gpu-i915-backports) and
+[Xe KMD backports](https://github.com/intel-gpu/xekmd-backports) are Linux
+out-of-tree/backport trees. They depend on the Linux DRM subsystem, firmware,
+and other kernel interfaces; they are not OS-independent driver libraries.
+For current native-driver work, use the active Linux mainline
+[i915](https://github.com/torvalds/linux/tree/master/drivers/gpu/drm/i915)
+and [Xe](https://github.com/torvalds/linux/tree/master/drivers/gpu/drm/xe)
+implementations as implementation references. The Intel repos can still help
+map their particular backport branches and firmware packaging, but are not a
+replacement for those mainline references.
 
-The current i915 backports README focuses on Arc Alchemist, Data Center Flex,
-and Max devices; it says the Alchemist backport path is without display and
-recommends upstream i915 for normal use. It should not be treated as a ready
-driver for the detected integrated Raptor Lake-P UHD device (`8086:A7A8`).
+The i915 backports README focuses on Arc Alchemist, Data Center Flex, and Max
+devices; it says the Alchemist backport path is without display and recommends
+upstream i915 for normal use. Neither it nor the archived Xe MAX kernel fork
+should be treated as a ready driver for this OS.
 
 Intel's [`drm-uapi-helper`](https://github.com/intel-gpu/drm-uapi-helper)
 publishes synchronized i915/Xe UAPI headers for user-space consumers. Those
@@ -45,10 +50,12 @@ large Linux kernel tree rather than a standalone driver library.
 [`NVIDIA/open-gpu-kernel-modules`](https://github.com/NVIDIA/open-gpu-kernel-modules)
 publishes NVIDIA's Linux open kernel modules. The repository documents support
 for Turing and later GPUs and requires matching-version GSP firmware and NVIDIA
-userspace components. Windows PnP on the current development host reports an
-RTX 4060 Laptop GPU (PCI `10DE:28A0`), which is within the documented generation
-range, but this does not mean the Linux module can load in this OS. The host
-also reports Intel UHD Graphics (PCI `8086:A7A8`); no AMD GPU was enumerated.
+userspace components. The current Windows `Win32_VideoController` inventory on
+the development host reports an RTX 4060 Laptop GPU (PCI `10DE:28A0`), which is
+within the documented generation range, but this does not mean the Linux
+module can load in this OS. Intel (`8086:A7A8`) and AMD GPUs are not present in
+this inventory; the Intel identity remains a code profile only, and AMD cannot
+be hardware-validated on this host.
 
 ## Use in this OS
 
@@ -59,28 +66,74 @@ ID or module name; it currently selects one output provider for the desktop.
 It does not import or execute the Linux kernel modules listed above. Native
 Intel, AMD, and NVIDIA support still needs device-specific initialization,
 firmware handling, GPU memory management, command submission, and a userspace
-ABI. Future native drivers should use the OS's isolated Ring 3 driver boundary,
-retain kernel control of DMA/IOMMU policy, and expose a DRM-like contract that
-Mesa can target. Review each source file's license and firmware copyright terms
-before copying code or redistributing binaries.
+ABI. In particular, Mesa Iris cannot run on the current OS: there is no DRM/KMS
+render-device ABI for GEM buffer allocation/mapping, command submission, or
+synchronization, and there is no native Intel GPU backend implementing it. UAPI
+headers only define request layouts; they do not provide the corresponding
+kernel objects, security checks, or DMA isolation. Any Intel submit path must
+first be backed by a validated IOMMU/DMA boundary and command validation. Future
+native drivers should use the OS's isolated Ring 3 driver boundary, retain
+kernel control of DMA/IOMMU policy, and expose a DRM-like contract that Mesa can
+target. Review each source file's license and firmware copyright terms before
+copying code or redistributing binaries.
+
+The opt-in `scripts/build-mesa.ps1 -EnableHardwareDrivers` profile has compiled
+Mesa 26.3.1 Iris, Nouveau, RadeonSI, softpipe, and the corresponding winsys
+objects on the current x86-64 toolchain. The pinned `mesa_clc` and
+`vtn_bindgen2` native tools are built by
+[`scripts/build-mesa-host-tools.ps1`](../scripts/build-mesa-host-tools.ps1).
+The Windows SPIR-V text-mode corruption is fixed, and the full target build
+completed. `libiris.a` is a thin archive referencing object files in the build
+tree, as do the Nouveau, RadeonSI, softpipe, and winsys archives. They are not
+standalone distributable libraries. These outputs are build artifacts only:
+the image builder does not package or link them, and the OS does not yet
+implement the DRM/KMS device ABI, GPU memory objects, context/command submission,
+or GPU reset paths they expect. A successful archive build therefore does not
+mean any Intel, AMD, or NVIDIA GPU can accelerate applications in this OS.
 
 The opt-in Intel and NVIDIA inventory probes are scoped to exact PCI display
 controller class `0x030000`; their manifests do not treat class as a wildcard.
 The Intel probe currently enumerates PCI identity and creates only a read-only
 BAR0 mapping. It does not initialize i915, enable DMA, handle interrupts, set
-display modes, or render. The NVIDIA probe reads the PMC boot register but does
-not initialize the GPU, handle interrupts, or submit commands.
+display modes, or render. The NVIDIA probe validates PMC_BOOT_0 architecture
+and PMC_BOOT_42 chipset/revision identity (AD107 for `10DE:28A0`) through its
+read-only BAR0 mapping. This is the chip/HAL identification stage only: it does
+not initialize engines, load GSP firmware, handle interrupts, or submit work.
 
 ## First hardware targets and the binding gap
 
-The first practical Intel target is the development host's `8086:A7A8` GPU.
-Linux mainline lists Raptor Lake-P IDs in i915's PCI table, so the first
-reference should be mainline i915 rather than treating the Xe KMD backport as
-a drop-in display driver. The detected NVIDIA `10DE:28A0` is a separate target:
+The Intel code profile targets `8086:A7A8`, but that device is absent from the
+current host inventory, so its probe/service cannot receive physical-hardware
+validation here. Linux mainline lists Raptor Lake-P IDs in i915's PCI table, so
+the first reference should be mainline i915 rather than the archived Iris Xe
+MAX kernel fork or a Xe KMD backport as a drop-in display driver. The detected
+NVIDIA `10DE:28A0` is a separate target:
 NVIDIA's open kernel modules still pair with version-matched GSP firmware and
 NVIDIA user-space components. No AMD GPU is currently available for hardware
 validation, so ROCm/amdgpu can guide a later port but cannot be runtime-checked
-on this host.
+on this host. The opt-in [Navi 31 PSP boot-stage planner](amd-navi31-psp-boot.md)
+now proves its live read-only DMA lease in the kernel, observes only the pinned
+PSP `C2PMSG_35/36/58/81` status dwords, and records the exact upstream
+SysDrv-then-SOS command sequence and wait bounds. Its execution gate remains
+closed: the IOMMU IOVA is not a proven PSP-visible GPU MC firmware-primary
+address, and Navi 31 device ownership/reset and Bus Master transition
+authority are absent. That is source and profile work, not a firmware boot.
+The separate opt-in [Intel ADLP GuC read-only DMA staging](intel-guc-dma-staging.md)
+service uses the same exact `8086:A7A8` identity and pinned 341,696-byte ADLP
+GuC 70.44.1 profile. Its manifest grants PCI `read,dma` only and no BAR/MMIO
+resource; it copies and re-hashes the CSS+uKernel image, maps only
+`DMA_DEVICE_READ`, seals the MemoryObject, proves the exact live IOVA/object
+lease with `SYS_DEVICE_DMA_VERIFY`, and exports `CAP_READ`. It does not write
+arbitrary GGTT PTEs, program WOPCM or GPU MMIO, enable Bus Master, upload/start
+GuC, or render. A separate capability-gated syscall installs then removes only
+the exact reserved 84 PTEs for that sealed object, with the upstream Gen12 GuC
+TLB invalidation register; the service leaves no PTE installed. This staging
+lease is not an i915 driver, is not part of the default image, and does not
+satisfy the execution ownership gate; its IOMMU IOVA is not a GGTT/WOPCM
+address.
+Before any i915 command submission, follow the boot-display and
+GPU execution ownership gate in
+[`intel-i915-execution-ownership.md`](intel-i915-execution-ownership.md).
 
 The Linux ET_REL package path can opt into a relocated module image up to
 32 MiB, using an explicitly assigned Memory Broker for guest storage,

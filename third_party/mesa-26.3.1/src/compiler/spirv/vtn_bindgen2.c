@@ -122,6 +122,10 @@ compile(void *memctx, const uint32_t *spirv, size_t spirv_size)
    nir_shader *nir =
       spirv_to_nir(spirv, spirv_size / 4, NULL, MESA_SHADER_KERNEL,
                    "library", &spirv_options, nir_options);
+   if (!nir) {
+      fprintf(stderr, "SPIR-V to NIR conversion failed\n");
+      return NULL;
+   }
    nir_validate_shader(nir, "after spirv_to_nir");
    ralloc_steal(memctx, nir);
 
@@ -297,8 +301,18 @@ main(int argc, char **argv)
    }
 
    fseek(fin, 0L, SEEK_END);
-   size_t len = ftell(fin);
+   long file_size = ftell(fin);
    rewind(fin);
+
+   if (file_size <= 0 || file_size % sizeof(uint32_t) != 0) {
+      fprintf(stderr,
+              "Invalid SPIR-V input %s: size %ld is not a positive multiple of %zu bytes\n",
+              infile, file_size, sizeof(uint32_t));
+      fclose(fin);
+      ralloc_free(mem_ctx);
+      return 1;
+   }
+   size_t len = (size_t)file_size;
 
    uint32_t *map = malloc(ALIGN_POT(len, 4));
    if (!map) {
@@ -357,6 +371,16 @@ main(int argc, char **argv)
    }
 
    nir_shader *nir = compile(mem_ctx, map, len);
+   if (!nir) {
+      fprintf(stderr, "Failed to compile SPIR-V input %s to NIR\n", infile);
+      u_printf_singleton_decref();
+      glsl_type_singleton_decref();
+      fclose(fp_c);
+      fclose(fp_h);
+      free(map);
+      ralloc_free(mem_ctx);
+      return 1;
+   }
 
    nir_foreach_function(libfunc, nir) {
       bool returns = libfunc->pass_flags;

@@ -31,6 +31,10 @@
     ((DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX + 7U) / 8U)
 #define DRIVER_COMPAT_X64_MEMORY_REGION_MAX 128U
 #define DRIVER_COMPAT_X64_MMIO_REGION_MAX 8U
+#define DRIVER_COMPAT_X64_DEBUG_MMIO_TRACE_MAX 128U
+#define DRIVER_COMPAT_X64_DEBUG_AHCI_TRACE_MAX 32U
+#define DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX 32U
+#define DRIVER_COMPAT_X64_DEBUG_GUEST_WRITE_TRACE_MAX 128U
 #define DRIVER_COMPAT_X64_DMA_REGION_MAX 8U
 #define DRIVER_COMPAT_X64_ALIAS_REGION_MAX \
     DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX
@@ -133,6 +137,7 @@ typedef struct {
     uint64_t guest_base;
     uint64_t size;
     volatile uint8_t *host_base;
+    uint64_t device_base;
     uint8_t permissions;
     uint8_t reserved[7];
 } driver_compat_x64_dma_region_t;
@@ -146,7 +151,61 @@ typedef struct {
     uint32_t backing_offset;
     uint8_t permissions;
     uint8_t reserved[3];
+    /* Trusted runner backing for a cross-instance shared data segment. Zero
+     * keeps the existing private-heap alias behavior. Never guest-visible. */
+    uintptr_t shared_host_base;
 } driver_compat_x64_alias_region_t;
+
+typedef int (*driver_compat_x64_mmio_write_sync_hook_t)(
+    void *context, uint64_t region_guest_base, uint64_t address,
+    uint8_t width, uint64_t value);
+
+/* Host-only trace captured when guest code submits AHCI commands through
+ * PxCI. This diagnostic state is never visible inside guest memory. */
+typedef struct {
+    uint64_t mmio_address;
+    uint64_t command_table_iova;
+    uint64_t first_prdt_iova;
+    uint32_t guest_rip;
+    uint32_t ci_value;
+    uint32_t command_header_flags;
+    uint32_t hba_ghc;
+    uint32_t port_command;
+    uint32_t port_irq_status;
+    uint32_t port_irq_mask;
+    uint32_t port_task_file;
+    uint32_t port_signature;
+    uint32_t port_sstatus;
+    uint32_t port_command_issue_before;
+    uint32_t first_prdt_byte_count;
+    uint16_t prdt_count;
+    uint8_t port;
+    uint8_t slot;
+    uint8_t command_table_available;
+    uint8_t first_prdt_available;
+    uint8_t reserved[2];
+    uint8_t cfis[16];
+} driver_compat_x64_ahci_trace_t;
+
+typedef struct {
+    uint64_t address;
+    uint64_t region_guest_base;
+    uint64_t value;
+    uint8_t width;
+    uint8_t reserved[7];
+} driver_compat_x64_mmio_write_trace_t;
+
+typedef struct {
+    uint64_t address;
+    uint64_t old_value;
+    uint64_t new_value;
+    uint64_t guest_rip;
+    uint64_t guest_return_address;
+    uint32_t hostcall_id;
+    uint8_t width_bytes;
+    uint8_t source;
+    uint8_t reserved[2];
+} driver_compat_x64_guest_write_trace_t;
 
 typedef struct {
     /* Guest virtual offsets address this private code/data/heap/stack image. */
@@ -218,6 +277,64 @@ typedef struct {
     /* Zero selects the default heap; isolated driver runners may reserve a
      * larger heap in external guest memory for bounded firmware copies. */
     uint32_t guest_heap_size;
+    /* Bounded MMIO read trace for isolated driver diagnostics. The guest has
+     * no direct access to these host-side observations. */
+    uint64_t debug_mmio_read_count;
+    uint64_t debug_mmio_first_address;
+    uint64_t debug_mmio_first_value;
+    uint64_t debug_mmio_last_address;
+    uint64_t debug_mmio_last_value;
+    uint8_t debug_mmio_first_width;
+    uint8_t debug_mmio_last_width;
+    uint8_t debug_mmio_reserved[2];
+    uint32_t debug_mmio_trace_count;
+    uint32_t debug_mmio_trace_next;
+    uint64_t debug_mmio_trace_address[DRIVER_COMPAT_X64_DEBUG_MMIO_TRACE_MAX];
+    uint64_t debug_mmio_trace_value[DRIVER_COMPAT_X64_DEBUG_MMIO_TRACE_MAX];
+    uint8_t debug_mmio_trace_width[DRIVER_COMPAT_X64_DEBUG_MMIO_TRACE_MAX];
+    uint8_t debug_mmio_trace_reserved[DRIVER_COMPAT_X64_DEBUG_MMIO_TRACE_MAX * 7U];
+    uint32_t debug_ahci_trace_count;
+    uint32_t debug_ahci_trace_next;
+    uint32_t debug_ahci_submission_candidates;
+    uint32_t debug_ahci_dma_lookup_misses;
+    driver_compat_x64_ahci_trace_t
+        debug_ahci_trace[DRIVER_COMPAT_X64_DEBUG_AHCI_TRACE_MAX];
+    uint32_t debug_mmio_write_trace_count;
+    uint32_t debug_mmio_write_trace_next;
+    driver_compat_x64_mmio_write_trace_t
+        debug_mmio_write_trace[DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX];
+    /* Optional bounded exact-address guest RAM write trace. Source 1 is a
+     * DBT guest instruction; source 2 is a trusted host-side guest copy. */
+    uint64_t debug_guest_write_trace_filter_address[2];
+    uint32_t debug_guest_write_trace_filter_length[2];
+    uint32_t debug_guest_write_trace_count;
+    uint32_t debug_guest_write_trace_dropped;
+    uint32_t debug_guest_write_trace_overflow;
+    uint32_t debug_guest_write_trace_hostcall_id;
+    driver_compat_x64_guest_write_trace_t
+        debug_guest_write_trace[DRIVER_COMPAT_X64_DEBUG_GUEST_WRITE_TRACE_MAX];
+    uint64_t debug_memory_fault_address;
+    uint8_t debug_memory_fault_width;
+    uint8_t debug_memory_fault_write;
+    uint8_t debug_memory_fault_reason;
+    uint8_t debug_memory_fault_reserved[5];
+    uint32_t debug_faulting_instruction_offset;
+    uint32_t debug_faulting_opcode;
+    uint64_t debug_faulting_base_value;
+    uint64_t debug_faulting_index_value;
+    int64_t debug_faulting_displacement;
+    uint8_t debug_faulting_address_flags;
+    uint8_t debug_faulting_address_scale;
+    uint8_t debug_faulting_address_base;
+    uint8_t debug_faulting_address_index;
+    driver_compat_x64_mmio_write_sync_hook_t mmio_write_sync_hook;
+    void *mmio_write_sync_context;
+    /* Optional single-address DMA descriptor store watch, configured only by
+     * a trusted driver compatibility runner. */
+    uint64_t debug_dma_write_watch_guest_address;
+    uint64_t debug_dma_write_watch_iova;
+    uint32_t debug_dma_write_watch_count;
+    uint32_t debug_dma_write_watch_reserved;
 } driver_compat_x64_instance_t;
 
 typedef int (*driver_compat_x64_hostcall_handler_t)(
@@ -247,6 +364,13 @@ int driver_compat_x64_init_protected(
     uint32_t hostcall_count);
 int driver_compat_x64_set_guest_heap_size(
     driver_compat_x64_instance_t *instance, uint32_t heap_size);
+int driver_compat_x64_set_mmio_write_sync_hook(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_mmio_write_sync_hook_t hook, void *context);
+int driver_compat_x64_debug_guest_write_trace_configure(
+    driver_compat_x64_instance_t *instance,
+    uint64_t first_address, uint32_t first_length,
+    uint64_t second_address, uint32_t second_length);
 
 /* Initialize a sparse executable image whose code and data retain one shared
  * guest address layout (for example, a PE image indexed by RVA). This inline
@@ -374,12 +498,29 @@ int driver_compat_x64_guest_copy_from(
 int driver_compat_x64_guest_copy_to(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     const void *source, uint32_t length);
+/* Host-owned updates for profile-resolved kernel globals placed in guest
+ * read-only data. The guest never receives write permission to this region. */
+int driver_compat_x64_guest_update_readonly_data(
+    const driver_compat_x64_instance_t *instance, uint32_t data_offset,
+    const void *source, uint32_t length);
 
 /* Validate an entire guest span before a shim performs a multi-chunk copy.
  * required_permission must be exactly MEMORY_READ or MEMORY_WRITE. */
 int driver_compat_x64_guest_range_accessible(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     uint32_t length, uint8_t required_permission);
+
+/* Map a bounded shared data segment into a quiescent DBT instance. A group
+ * runner can install the same trusted backing at the same guest VA in each
+ * member, preserving pointer identity for imported/exported data symbols.
+ * This does not expose executable memory or enable module groups by itself.
+ * Guest LOCK/XCHG operations on shared aliases fault until the interpreter has
+ * cross-instance atomic primitives; ordinary reads/writes do not replace them. */
+int driver_compat_x64_shared_data_region_install(
+    driver_compat_x64_instance_t *instance, uint64_t guest_base,
+    uint64_t size, volatile void *host_base, uint8_t permissions);
+int driver_compat_x64_shared_data_region_remove(
+    driver_compat_x64_instance_t *instance, uint64_t guest_base);
 
 /* Trusted ABI-runner setup while servicing a hostcall. The guest receives the
  * synthetic guest_base only; host_base must be a prior capability-gated OS
@@ -396,7 +537,8 @@ int driver_compat_x64_mmio_region_remove(
  * permits ordinary guest copies; it remains distinct from device MMIO. */
 int driver_compat_x64_dma_region_install(
     driver_compat_x64_instance_t *instance, uint64_t guest_base,
-    uint64_t size, volatile void *host_base, uint8_t permissions);
+    uint64_t device_base, uint64_t size, volatile void *host_base,
+    uint8_t permissions);
 int driver_compat_x64_dma_region_remove(
     driver_compat_x64_instance_t *instance, uint64_t guest_base);
 

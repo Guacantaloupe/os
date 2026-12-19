@@ -324,6 +324,13 @@ class Btf:
         if item.kind in (BTF_KIND_INT, BTF_KIND_STRUCT, BTF_KIND_UNION,
                          BTF_KIND_ENUM, BTF_KIND_FLOAT, BTF_KIND_ENUM64):
             if not item.size_or_type:
+                # GCC may emit empty architecture-private structs (for
+                # example dev_archdata) as zero-sized members in BTF. Their
+                # size is valid when describing an enclosing struct layout;
+                # Btf.struct() separately rejects zero-sized top-level
+                # structs used as required ABI layouts.
+                if item.kind in (BTF_KIND_STRUCT, BTF_KIND_UNION):
+                    return 0
                 raise BtfError(f"BTF type {item.name!r} has zero size")
             return item.size_or_type
         raise BtfError(f"cannot determine size for BTF kind {item.kind}")
@@ -410,6 +417,9 @@ def extract_layout(btf: Btf) -> dict[str, object]:
     driver_struct = btf.struct("pci_driver")
     pdev_struct = btf.struct("pci_dev")
     device_struct = btf.struct("device")
+    device_driver_struct = btf.struct("device_driver")
+    bus_type_struct = btf.struct("bus_type")
+    class_struct = btf.struct("class")
     bus_struct = btf.struct("pci_bus")
     resource_struct = btf.struct("resource")
 
@@ -466,7 +476,14 @@ def extract_layout(btf: Btf) -> dict[str, object]:
     pdev_fields["resource"] = resource_offset
 
     btf.pointer_field(device_struct, "driver_data")
-    device_fields = {"driver_data": btf.field(device_struct, "driver_data", 8)[0]}
+    device_fields = {name: btf.pointer_field(device_struct, name)
+                     for name in ("parent", "bus", "driver", "driver_data", "class")}
+    device_driver_fields = {
+        "name": btf.pointer_field(device_driver_struct, "name"),
+        "bus": btf.pointer_field(device_driver_struct, "bus"),
+    }
+    bus_type_fields = {"name": btf.pointer_field(bus_type_struct, "name")}
+    class_fields = {"name": btf.pointer_field(class_struct, "name")}
     bus_fields = {"number": btf.integer_field(bus_struct, "number", 1)}
     resource_fields = {
         name: btf.integer_field(resource_struct, name, 8)
@@ -481,6 +498,12 @@ def extract_layout(btf: Btf) -> dict[str, object]:
                     "fields": pdev_fields},
         "device": {"size": device_struct.size_or_type,
                    "fields": device_fields},
+        "device_driver": {"size": device_driver_struct.size_or_type,
+                          "fields": device_driver_fields},
+        "bus_type": {"size": bus_type_struct.size_or_type,
+                     "fields": bus_type_fields},
+        "class": {"size": class_struct.size_or_type,
+                  "fields": class_fields},
         "pci_bus": {"size": bus_struct.size_or_type, "fields": bus_fields},
         "resource": {"size": resource_struct.size_or_type,
                      "fields": resource_fields},

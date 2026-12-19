@@ -18,6 +18,7 @@
 typedef struct {
     uint64_t size;
     const char *blob;
+    uint8_t sha256[32];
     uint32_t id;
 } firmware_cache_entry_t;
 
@@ -137,13 +138,18 @@ static int driver_module_image_find(uint64_t module_id,
  * firmware image up to 64 MiB. Returns 0 for a hit, 1 for a miss, -1 when a
  * previously verified ID is requested with a conflicting length. */
 static int firmware_cache_lookup(uint32_t id, uint64_t size,
-                                 const char **blob_out) {
+                                 const char **blob_out,
+                                 uint8_t digest_out[32]) {
+    if (!blob_out || !digest_out) return -1;
     uint64_t flags = spin_lock_irqsave(&firmware_cache_lock);
     for (uint32_t i = 0; i < firmware_cache_count; ++i) {
         const firmware_cache_entry_t *entry = &firmware_cache[i];
         if (entry->id != id) continue;
         int result = entry->size == size ? 0 : -1;
-        if (result == 0) *blob_out = entry->blob;
+        if (result == 0) {
+            *blob_out = entry->blob;
+            memcpy(digest_out, entry->sha256, sizeof(entry->sha256));
+        }
         spin_unlock_irqrestore(&firmware_cache_lock, flags);
         return result;
     }
@@ -152,7 +158,9 @@ static int firmware_cache_lookup(uint32_t id, uint64_t size,
 }
 
 static void firmware_cache_insert(uint32_t id, uint64_t size,
-                                  const char *blob) {
+                                  const char *blob,
+                                  const uint8_t digest[32]) {
+    if (!digest) return;
     uint64_t flags = spin_lock_irqsave(&firmware_cache_lock);
     for (uint32_t i = 0; i < firmware_cache_count; ++i) {
         if (firmware_cache[i].id == id) {
@@ -164,25 +172,29 @@ static void firmware_cache_insert(uint32_t id, uint64_t size,
         firmware_cache[firmware_cache_count++] = (firmware_cache_entry_t){
             .size = size,
             .blob = blob,
+            .sha256 = {0},
             .id = id,
         };
+        memcpy(firmware_cache[firmware_cache_count - 1U].sha256, digest, 32U);
     }
     spin_unlock_irqrestore(&firmware_cache_lock, flags);
 }
 
 static int firmware_blob_find(uint64_t firmware_id,
                               uint64_t expected_size,
-                              const char **blob_out) {
+                              const char **blob_out,
+                              uint8_t digest_out[32]) {
     if (firmware_id > UINT32_MAX || expected_size == 0 ||
-        expected_size > DRIVER_FIRMWARE_MAX_BYTES || !blob_out)
+        expected_size > DRIVER_FIRMWARE_MAX_BYTES || !blob_out || !digest_out)
         return -1;
     int cache_rc = firmware_cache_lookup((uint32_t)firmware_id,
-                                         expected_size, blob_out);
+                                         expected_size, blob_out, digest_out);
     if (cache_rc <= 0) return cache_rc;
 
     uint64_t module_count = 0;
     if (boot_module_list_count(&module_count) != 0) return -1;
     const char *found_blob = 0;
+    uint8_t found_digest[32] = {0};
     uint32_t found_count = 0;
     uint8_t expected_digest[32];
     for (uint64_t i = 0; i < module_count; ++i) {
@@ -205,17 +217,21 @@ static int firmware_blob_find(uint64_t firmware_id,
             memcmp(expected_digest, tag_digest, sizeof(expected_digest)) != 0)
             return -1;
         found_blob = blob;
+        memcpy(found_digest, tag_digest, sizeof(found_digest));
     }
     if (found_count != 1U || !found_blob) return -1;
-    firmware_cache_insert((uint32_t)firmware_id, expected_size, found_blob);
+    firmware_cache_insert((uint32_t)firmware_id, expected_size, found_blob,
+                          found_digest);
     *blob_out = found_blob;
+    memcpy(digest_out, found_digest, sizeof(found_digest));
     return 0;
 }
 
 int driver_firmware_blob_validate(uint64_t firmware_id,
                                   uint64_t expected_size) {
     const char *blob = 0;
-    return firmware_blob_find(firmware_id, expected_size, &blob);
+    uint8_t digest[32];
+    return firmware_blob_find(firmware_id, expected_size, &blob, digest);
 }
 
 int driver_firmware_blob_install(struct thread *driver,
@@ -223,7 +239,9 @@ int driver_firmware_blob_install(struct thread *driver,
                                  uint64_t expected_size) {
     if (!driver) return -1;
     const char *blob = 0;
-    if (firmware_blob_find(firmware_id, expected_size, &blob) != 0)
+    uint8_t digest[32];
+    if (firmware_id > UINT32_MAX ||
+        firmware_blob_find(firmware_id, expected_size, &blob, digest) != 0)
         return -1;
 
     uint64_t pages = (expected_size + PAGE_SIZE - 1U) / PAGE_SIZE;
@@ -235,6 +253,17 @@ int driver_firmware_blob_install(struct thread *driver,
         return -1;
     }
     memcpy(destination, blob, (size_t)expected_size);
+    uint8_t copied_digest[32];
+    if (kernel_sha256_digest(destination, (size_t)expected_size,
+                             copied_digest) != 0 ||
+        memcmp(copied_digest, digest, sizeof(copied_digest)) != 0) {
+        memobj_release(object);
+        return -1;
+    }
+    object->firmware_id = (uint32_t)firmware_id;
+    object->firmware_size_bytes = expected_size;
+    memcpy(object->firmware_sha256, digest, sizeof(object->firmware_sha256));
+    object->firmware_metadata_valid = 1U;
     int handle = cap_install(driver, OBJ_MEMOBJ, object, CAP_READ);
     memobj_release(object);
     return handle;

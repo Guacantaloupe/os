@@ -19,9 +19,13 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_MODULE_REMOVE_DEVICE_RUNNING,
     DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_FIND_ADAPTER_RUNNING,
     DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_INITIALIZE_RUNNING,
+    DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING,
+    DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_TIMER_RUNNING,
     DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_INTERRUPT_RUNNING,
     DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_START_IO_RUNNING,
+    DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_BUILD_IO_RUNNING,
     DRIVER_COMPAT_WINDOWS_MODULE_DPC_RUNNING,
+    DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_CONTROL_RUNNING,
     DRIVER_COMPAT_WINDOWS_MODULE_STOPPED,
     DRIVER_COMPAT_WINDOWS_MODULE_FAILED,
 } driver_compat_windows_module_state_t;
@@ -41,6 +45,9 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_INTERRUPT_COMPLETE = 10,
     DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_START_IO_COMPLETE = 11,
     DRIVER_COMPAT_WINDOWS_MODULE_STEP_DPC_COMPLETE = 12,
+    DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_PASSIVE_INITIALIZE_COMPLETE = 13,
+    DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_TIMER_COMPLETE = 14,
+    DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_CONTROL_COMPLETE = 15,
 } driver_compat_windows_module_step_result_t;
 
 typedef struct {
@@ -80,12 +87,21 @@ typedef struct {
     uint32_t storport_initialize_status;
     uint32_t storport_initialize_result_ready;
     uint32_t storport_initialize_irql;
+    uint32_t storport_passive_initialize_status;
+    uint32_t storport_passive_initialize_result_ready;
+    uint32_t storport_timer_index;
     uint32_t storport_interrupt_status;
     uint32_t storport_interrupt_result_ready;
     uint32_t storport_interrupt_irql;
+    uint32_t storport_control_status;
+    uint32_t storport_control_result_ready;
     uint32_t storport_start_io_status;
     uint32_t storport_start_io_result_ready;
     uint32_t storport_start_io_irql;
+    /* Per-SRB callback trace; UINT32_MAX means the callback was not run. */
+    uint32_t storport_build_io_return;
+    uint32_t storport_hw_start_io_return;
+    uint32_t storport_hw_start_io_invoked;
 } driver_compat_windows_module_t;
 
 /* module and instance must use their *_INIT macros. Load one AMD64 Native PE
@@ -166,6 +182,15 @@ int driver_compat_windows_module_storport_initialize(
 int driver_compat_windows_module_take_storport_initialize_result(
     driver_compat_windows_module_t *module, uint8_t *initialized_out);
 
+/* Run Storport's registered HwPassiveInitialize callback at PASSIVE_LEVEL. */
+int driver_compat_windows_module_storport_passive_initialize(
+    driver_compat_windows_module_t *module, uint64_t fuel);
+int driver_compat_windows_module_take_storport_passive_initialize_result(
+    driver_compat_windows_module_t *module, uint8_t *initialized_out);
+int driver_compat_windows_module_storport_timer(
+    driver_compat_windows_module_t *module, uint32_t timer_index,
+    uint64_t fuel);
+
 /* Start the registered HwInterrupt callback for one delivered device IRQ. */
 int driver_compat_windows_module_storport_interrupt(
     driver_compat_windows_module_t *module, uint8_t device_irql,
@@ -174,6 +199,15 @@ int driver_compat_windows_module_storport_interrupt(
 /* Consume BOOLEAN HwInterrupt result after STEP_STORPORT_INTERRUPT_COMPLETE. */
 int driver_compat_windows_module_take_storport_interrupt_result(
     driver_compat_windows_module_t *module, uint8_t *handled_out);
+
+/* Run the registered Storport HwUnitControl callback at PASSIVE_LEVEL with a
+ * caller-owned, range-checked guest parameter buffer. */
+int driver_compat_windows_module_storport_control(
+    driver_compat_windows_module_t *module, uint8_t unit_control,
+    uint32_t control_type, uint64_t parameters,
+    uint32_t parameters_size, uint64_t fuel);
+int driver_compat_windows_module_take_storport_control_result(
+    driver_compat_windows_module_t *module, uint32_t *status_out);
 
 /* Run one initialized CustomDpc callback at serialized DISPATCH_LEVEL. */
 int driver_compat_windows_module_invoke_dpc(

@@ -1,0 +1,3 @@
+# Exported kernel per-CPU symbols referenced by the pinned e1000.ko.
+softnet_data
+pcpu_hot

@@ -1,0 +1,19 @@
+{
+  "schema": "os-amdgpu-linux-profile-v1",
+  "profile_id": "amdgpu-navi31-1002-744c-v1",
+  "upstream": "https://github.com/ROCm/amdgpu",
+  "pci": {
+    "vendor_id": "0x1002",
+    "device_id": "0x744c",
+    "class_code": "0x030000"
+  },
+  "rmmio_bar_index": 5,
+  "firmware_id_range": ["0x4a000000", "0x4affffff"],
+  "max_firmware_images": 16,
+  "max_firmware_bytes": 67108864,
+  "max_mmio_grants": 6,
+  "max_mmio_grant_pages": 4096,
+  "dma_address_bits": [32, 48],
+  "dma_broker_pages": [1, 32768],
+  "max_msi_vectors": 8
+}

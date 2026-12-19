@@ -2,6 +2,7 @@
 #define KERNEL_VTD_H
 
 #include <stdint.h>
+#include "dma_types.h"
 
 /* Intel VT-d: DMA isolation. Every requester covered by the active DRHD gets
  * a context; absent contexts are denied by translation. Requesters outside a
@@ -19,10 +20,7 @@ typedef struct vtd_domain {
     uint64_t iova_cursor;
 } vtd_domain_t;
 
-typedef struct {
-    uint64_t iova;
-    uint64_t pages;
-} vtd_unmap_range_t;
+typedef iommu_unmap_range_t vtd_unmap_range_t;
 
 typedef struct {
     vtd_domain_t *domain;
@@ -33,8 +31,8 @@ typedef struct {
     uint8_t permissions;
 } vtd_dma_buffer_t;
 
-#define VTD_DOMAIN_MAX_MAPPED_PAGES 4096U /* 16 MiB per device domain */
-#define VTD_DOMAIN_MAX_TABLE_PAGES 256U /* Includes the root page */
+#define VTD_DOMAIN_MAX_MAPPED_PAGES IOMMU_DOMAIN_MAX_MAPPED_PAGES /* 128 MiB */
+#define VTD_DOMAIN_MAX_TABLE_PAGES 256U /* Includes root; 128 MiB needs ~67 */
 #define VTD_MAX_TABLE_PAGES_TOTAL 4096U /* 16 MiB across all device domains */
 #define VTD_MAX_MAPPED_PAGES_TOTAL 65536U /* 256 MiB across all device domains */
 
@@ -55,8 +53,9 @@ int vtd_init(uint64_t hhdm);
 vtd_domain_t *vtd_domain_create(uint8_t bus, uint8_t dev, uint8_t fn);
 /* True only when a present context entry is attached to this requester. */
 int vtd_device_translation_ready(uint8_t bus, uint8_t dev, uint8_t fn);
-/* Permanently block new DMA contexts and detach every requester. */
-void vtd_fail_closed(void);
+/* Permanently block new DMA contexts and detach every requester. Returns zero
+ * only after the global invalidation/drain completes. */
+int vtd_fail_closed(void);
 
 /* Map `pages` physical frames at `iova` using explicit device permissions.
  * This function disables PCI Bus Master. The caller must complete
@@ -91,9 +90,10 @@ int vtd_dma_buffer_resolve(const vtd_dma_buffer_t *buffer, uint64_t iova,
 int vtd_dma_unmap_batch(vtd_domain_t *dom,
                         const vtd_unmap_range_t *ranges, uint32_t count);
 /* Detach a device from translation and drain translated reads/writes before
- * backing pages or page tables can be reclaimed. The domain cannot reactivate. */
-void vtd_domain_disable(vtd_domain_t *dom);
-void vtd_domain_destroy(vtd_domain_t *dom);
+ * backing pages or page tables can be reclaimed. The domain cannot reactivate.
+ * Returns -1 with all state retained while DMA buffer references remain. */
+int vtd_domain_disable(vtd_domain_t *dom);
+int vtd_domain_destroy(vtd_domain_t *dom);
 
 /* Invalidate context cache + IOTLB (global). Call after a batch of
  * domain/mapping changes; QEMU replays pending DMAs on invalidation,

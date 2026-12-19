@@ -51,6 +51,8 @@
 #include "primary-selection-unstable-v1-server-header.h"
 #include "primary-selection-unstable-v1-client-header.h"
 #include "ext-data-control-v1-server-header.h"
+#include "single-pixel-buffer-v1-server-header.h"
+#include "presentation-time-server-header.h"
 #include "relative-pointer-unstable-v1-server-header.h"
 #include "relative-pointer-unstable-v1-client-header.h"
 #include "pointer-constraints-unstable-v1-server-header.h"
@@ -78,9 +80,12 @@
 #define WL_DEMO_MAX_HEIGHT 480U
 #define WL_DEMO_MAX_BUFFER_WIDTH (WL_DEMO_MAX_WIDTH * 4U)
 #define WL_DEMO_MAX_BUFFER_HEIGHT (WL_DEMO_MAX_HEIGHT * 4U)
-#define WL_DEMO_DECORATION_TITLEBAR_HEIGHT 24U
+#define WL_DEMO_MAX_SINGLE_PIXEL_BUFFERS 128U
+#define WL_DEMO_DECORATION_TITLEBAR_HEIGHT 40U
 #define WL_DEMO_DECORATION_BORDER 4U
-#define WL_DEMO_DECORATION_CLOSE_SIZE 14U
+#define WL_DEMO_DECORATION_BUTTON_WIDTH 40U
+/* Legacy smoke probes use this name for the rightmost control's bounds. */
+#define WL_DEMO_DECORATION_CLOSE_SIZE WL_DEMO_DECORATION_BUTTON_WIDTH
 #define WL_DEMO_WINDOW_MENU_WIDTH 136U
 #define WL_DEMO_WINDOW_MENU_ROW_HEIGHT 20U
 #define WL_DEMO_WINDOW_MENU_HEIGHT 88U
@@ -117,6 +122,7 @@
 #define WL_DEMO_RECENT_INPUT_SERIALS 32U
 #define WL_DEMO_MAX_RELEASE_CALLBACKS 16U
 #define WL_DEMO_MAX_FRAME_CALLBACKS 16U
+#define WL_DEMO_MAX_PRESENTATION_FEEDBACKS 16U
 #define WL_DEMO_MAX_OUTPUT_RESOURCES 16U
 #define WL_DEMO_MAX_XDG_OUTPUTS_PER_CLIENT 8U
 #define WL_DEMO_MAX_RELATIVE_POINTERS 64U
@@ -201,11 +207,21 @@ static const os_builtin_app_entry_v1_t *desktop_app_by_entry_id(
 typedef struct surface_state surface_state_t;
 typedef struct viewport_state viewport_state_t;
 typedef struct fractional_scale_state fractional_scale_state_t;
+
+typedef struct {
+    surface_state_t *window;
+    uint64_t app_entry_id;
+    uint32_t window_count;
+    int active;
+    int representative_priority;
+} dock_item_t;
 typedef struct text_input_state text_input_state_t;
 typedef struct input_method_state input_method_state_t;
 typedef struct xdg_foreign_exported_state xdg_foreign_exported_state_t;
 typedef struct xdg_foreign_imported_state xdg_foreign_imported_state_t;
 typedef struct compositor_state compositor_state_t;
+typedef struct single_pixel_buffer_state single_pixel_buffer_state_t;
+typedef struct presentation_feedback_state presentation_feedback_state_t;
 typedef struct relative_pointer_state relative_pointer_state_t;
 typedef struct pointer_constraint_state pointer_constraint_state_t;
 typedef struct keyboard_shortcuts_inhibitor_state
@@ -219,6 +235,11 @@ typedef struct xdg_output_state xdg_output_state_t;
 typedef struct xdg_wm_base_state xdg_wm_base_state_t;
 typedef struct release_callback_state release_callback_state_t;
 typedef struct frame_callback_state frame_callback_state_t;
+
+struct single_pixel_buffer_state {
+    compositor_state_t *compositor;
+    uint32_t argb_pixel;
+};
 
 struct xdg_output_state {
     compositor_state_t *compositor;
@@ -470,6 +491,8 @@ typedef struct {
     int32_t shell_row;
     int32_t shell_start_x;
     int32_t shell_start_y;
+    int32_t shell_current_x;
+    int32_t shell_current_y;
     int32_t shell_initial_window_x;
     int32_t shell_initial_window_y;
     int32_t shell_initial_width;
@@ -530,6 +553,23 @@ enum {
     TOUCH_SHELL_ACTION_WINDOW_MOVE = 3,
     TOUCH_SHELL_ACTION_WINDOW_RESIZE = 4,
     TOUCH_SHELL_ACTION_WINDOW_CLOSE = 5,
+    TOUCH_SHELL_ACTION_WINDOW_MINIMIZE = 6,
+    TOUCH_SHELL_ACTION_WINDOW_MAXIMIZE = 7,
+};
+
+enum {
+    WINDOW_DECORATION_HIT_NONE = 0,
+    WINDOW_DECORATION_HIT_TITLE = 1,
+    WINDOW_DECORATION_HIT_CLOSE = 2,
+    WINDOW_DECORATION_HIT_RESIZE = 3,
+    WINDOW_DECORATION_HIT_MINIMIZE = 4,
+    WINDOW_DECORATION_HIT_MAXIMIZE = 5,
+};
+
+enum {
+    WINDOW_TILE_NONE = 0,
+    WINDOW_TILE_LEFT = 1,
+    WINDOW_TILE_RIGHT = 2,
 };
 
 struct compositor_state {
@@ -537,6 +577,8 @@ struct compositor_state {
     struct wl_global *compositor_global;
     struct wl_global *subcompositor_global;
     struct wl_global *viewporter_global;
+    struct wl_global *single_pixel_buffer_manager_global;
+    struct wl_global *presentation_global;
     struct wl_global *fractional_scale_global;
     struct wl_global *text_input_manager_global;
     struct wl_global *input_method_manager_global;
@@ -579,6 +621,7 @@ struct compositor_state {
     uint32_t next_configure_serial;
     surface_state_t *surfaces[WL_DEMO_MAX_SURFACES];
     uint32_t surface_count;
+    uint32_t single_pixel_buffer_count;
     uint32_t *scene_pixels;
     uint64_t retained_surface_pixels;
     int desktop_endpoint_handle;
@@ -599,6 +642,8 @@ struct compositor_state {
     uint32_t gpu_output_provider_flags;
     uint32_t gpu_output_mode_count;
     uint32_t gpu_output_mode_index;
+    uint32_t gpu_output_mode_width;
+    uint32_t gpu_output_mode_height;
     uint32_t gpu_output_mode_refresh_millihz;
     uint32_t gpu_output_mode_flags;
     uint32_t gpu_output_abi_version;
@@ -651,7 +696,11 @@ struct compositor_state {
     int cursor_hidden;
     volatile uint32_t cursor_probe_pixel;
     surface_state_t *interactive_move_surface;
+    uint32_t interactive_move_button;
     surface_state_t *interactive_resize_surface;
+    surface_state_t *window_decoration_press_surface;
+    uint32_t window_decoration_press_action;
+    uint32_t window_decoration_press_button;
     surface_state_t *window_menu_surface;
     int32_t window_menu_x;
     int32_t window_menu_y;
@@ -706,6 +755,7 @@ struct compositor_state {
     surface_state_t *workspace_focus[WL_DEMO_WORKSPACE_COUNT];
     uint32_t active_workspace;
     uint32_t wm_suppress_workspace_key_release_mask;
+    uint32_t wm_suppress_tiling_key_release_mask;
     int32_t pointer_x;
     int32_t pointer_y;
     int screenshot_select_mode;
@@ -847,6 +897,9 @@ struct surface_state {
     struct wl_resource *entered_output;
     frame_callback_state_t *frame_callbacks[WL_DEMO_MAX_FRAME_CALLBACKS];
     uint32_t frame_callback_count;
+    presentation_feedback_state_t *presentation_feedbacks[
+        WL_DEMO_MAX_PRESENTATION_FEEDBACKS];
+    uint32_t presentation_feedback_count;
     release_callback_state_t *pending_release_callbacks[
         WL_DEMO_MAX_RELEASE_CALLBACKS];
     uint32_t pending_release_count;
@@ -941,6 +994,7 @@ struct surface_state {
     int pending_decoration_destroy;
     int maximized;
     int fullscreen;
+    uint32_t tiled_edge;
     int popup_configure_sent;
     int is_popup;
     int input_popup_role;
@@ -996,6 +1050,11 @@ struct release_callback_state {
 };
 
 struct frame_callback_state {
+    surface_state_t *surface;
+    struct wl_resource *resource;
+};
+
+struct presentation_feedback_state {
     surface_state_t *surface;
     struct wl_resource *resource;
 };
@@ -1248,6 +1307,8 @@ static void surface_window_geometry_get(surface_state_t *surface,
                                         int32_t *width, int32_t *height);
 static void surface_pixels_release(compositor_state_t *state,
                                    surface_state_t *surface);
+static single_pixel_buffer_state_t *single_pixel_buffer_from_resource(
+    struct wl_resource *resource);
 static surface_state_t *window_surface_root(surface_state_t *surface);
 static surface_state_t *modal_dialog_for_surface(
     compositor_state_t *state, surface_state_t *surface);
@@ -1256,10 +1317,15 @@ static void window_raise(compositor_state_t *state,
                          surface_state_t *root);
 static uint32_t window_collect(compositor_state_t *state,
                               surface_state_t **windows);
+static uint32_t dock_item_collect(compositor_state_t *state,
+                                 dock_item_t *items);
 static void render_dock(compositor_state_t *state, uint32_t width,
                         uint32_t height);
 static uint32_t dock_height(uint32_t screen_height);
+static int32_t surface_offset_position(int32_t position, int64_t offset);
 static void subsurface_resource_destroy(struct wl_resource *resource);
+static void surface_presentation_feedback_finish(surface_state_t *surface,
+                                                int presented);
 static void xdg_toplevel_parent_unmapped(surface_state_t *surface);
 static void xdg_foreign_parent_relation_clear(surface_state_t *surface);
 static void xdg_foreign_exports_surface_destroy(
@@ -1267,6 +1333,15 @@ static void xdg_foreign_exports_surface_destroy(
 static int activation_token_generate(
     char token[WL_DEMO_ACTIVATION_TOKEN_CHARS + 1U]);
 static int surface_hidden_by_minimize(surface_state_t *surface);
+static int window_has_server_caption(const surface_state_t *surface);
+static uint32_t window_decoration_control_width(uint32_t window_width);
+static int window_decoration_hit_test(compositor_state_t *state,
+                                      int32_t x, int32_t y,
+                                      surface_state_t **window_out,
+                                      uint32_t *resize_edges_out);
+static uint32_t window_decoration_pressed_action(
+    compositor_state_t *state, surface_state_t *surface);
+static void window_decoration_press_clear(compositor_state_t *state);
 static void window_menu_clear(compositor_state_t *state);
 static int window_menu_row_at(const compositor_state_t *state,
                               int32_t x, int32_t y);
@@ -1328,6 +1403,8 @@ static void keyboard_shortcuts_inhibitors_surface_destroy(
 static void keyboard_shortcuts_force_release(compositor_state_t *state);
 static void keyboard_deliver(compositor_state_t *state,
                              const os_linux_input_event_t *event);
+static void server_xdg_toplevel_set_maximized(struct wl_client *client,
+                                               struct wl_resource *resource);
 
 static void window_menu_clear(compositor_state_t *state) {
     if (!state) return;
@@ -1571,6 +1648,10 @@ static int xdg_toplevel_build_state_array(surface_state_t *surface,
         values[count++] = XDG_TOPLEVEL_STATE_MAXIMIZED;
     if (surface->fullscreen)
         values[count++] = XDG_TOPLEVEL_STATE_FULLSCREEN;
+    if (surface->tiled_edge == WINDOW_TILE_LEFT && version >= 2U)
+        values[count++] = XDG_TOPLEVEL_STATE_TILED_LEFT;
+    else if (surface->tiled_edge == WINDOW_TILE_RIGHT && version >= 2U)
+        values[count++] = XDG_TOPLEVEL_STATE_TILED_RIGHT;
     if (window_surface_root(state->keyboard_focus) == surface)
         values[count++] = XDG_TOPLEVEL_STATE_ACTIVATED;
     if (surface->minimized && version >= 6U)
@@ -1593,11 +1674,118 @@ static int xdg_toplevel_build_state_array(surface_state_t *surface,
     return 0;
 }
 
+static int window_tile_dimensions(const surface_state_t *surface,
+                                 uint32_t *width, uint32_t *height) {
+    const compositor_state_t *state = surface ? surface->compositor : NULL;
+    if (!surface || !state || !width || !height ||
+        (surface->tiled_edge != WINDOW_TILE_LEFT &&
+         surface->tiled_edge != WINDOW_TILE_RIGHT) ||
+        !surface->xdg_toplevel_resource ||
+        wl_resource_get_version(surface->xdg_toplevel_resource) < 2 ||
+        !state->screen.width || !state->screen.height ||
+        state->screen.width > INT32_MAX ||
+        state->screen.height > INT32_MAX)
+        return -1;
+
+    uint32_t screen_width = (uint32_t)state->screen.width;
+    uint32_t screen_height = (uint32_t)state->screen.height;
+    uint32_t left_width = screen_width / 2U;
+    uint32_t tile_width = surface->tiled_edge == WINDOW_TILE_LEFT
+        ? left_width : screen_width - left_width;
+    uint32_t tile_height = screen_height;
+    if (state->show_dock) {
+        uint32_t reserved = dock_height(screen_height);
+        tile_height = reserved > tile_height ? 0U : tile_height - reserved;
+    }
+    if (!tile_width || !tile_height ||
+        tile_width > WL_DEMO_MAX_BUFFER_WIDTH ||
+        tile_height > WL_DEMO_MAX_BUFFER_HEIGHT ||
+        (surface->min_width > 0 &&
+         tile_width < (uint32_t)surface->min_width) ||
+        (surface->min_height > 0 &&
+         tile_height < (uint32_t)surface->min_height))
+        return -1;
+
+    if (surface->max_width > 0 &&
+        tile_width > (uint32_t)surface->max_width)
+        tile_width = (uint32_t)surface->max_width;
+    if (surface->max_height > 0 &&
+        tile_height > (uint32_t)surface->max_height)
+        tile_height = (uint32_t)surface->max_height;
+    if (!tile_width || !tile_height) return -1;
+    *width = tile_width;
+    *height = tile_height;
+    return 0;
+}
+
+static void window_tile_position_apply(surface_state_t *surface,
+                                      uint32_t width) {
+    compositor_state_t *state = surface ? surface->compositor : NULL;
+    if (!surface || !state || !width) return;
+    int32_t geometry_x = 0, geometry_y = 0;
+    surface_window_geometry_get(surface, &geometry_x, &geometry_y,
+                                NULL, NULL);
+    int64_t previous_window_x = (int64_t)surface->x + geometry_x;
+    int64_t previous_window_y = (int64_t)surface->y + geometry_y;
+    int64_t tile_x = surface->tiled_edge == WINDOW_TILE_RIGHT
+        ? (int64_t)state->screen.width - width : 0;
+    surface->x = surface_offset_position(0, tile_x - geometry_x);
+    surface->y = surface_offset_position(0, -(int64_t)geometry_y);
+    int64_t current_window_x = (int64_t)surface->x + geometry_x;
+    int64_t current_window_y = (int64_t)surface->y + geometry_y;
+    if (current_window_x != previous_window_x ||
+        current_window_y != previous_window_y)
+        popup_parent_geometry_changed(state, surface,
+            current_window_x - previous_window_x,
+            current_window_y - previous_window_y, 0);
+}
+
+static void window_popup_position_changed(surface_state_t *surface,
+                                          int64_t previous_window_x,
+                                          int64_t previous_window_y) {
+    compositor_state_t *state = surface ? surface->compositor : NULL;
+    if (!surface || !state) return;
+    int32_t geometry_x = 0, geometry_y = 0;
+    surface_window_geometry_get(surface, &geometry_x, &geometry_y,
+                                NULL, NULL);
+    int64_t current_window_x = (int64_t)surface->x + geometry_x;
+    int64_t current_window_y = (int64_t)surface->y + geometry_y;
+    if (current_window_x != previous_window_x ||
+        current_window_y != previous_window_y)
+        popup_parent_geometry_changed(state, surface,
+            current_window_x - previous_window_x,
+            current_window_y - previous_window_y, 0);
+}
+
+static void window_tile_restore_geometry(surface_state_t *surface) {
+    compositor_state_t *state = surface ? surface->compositor : NULL;
+    if (!surface || !state) return;
+    int32_t geometry_x = 0, geometry_y = 0;
+    surface_window_geometry_get(surface, &geometry_x, &geometry_y,
+                                NULL, NULL);
+    int64_t previous_window_x = (int64_t)surface->x + geometry_x;
+    int64_t previous_window_y = (int64_t)surface->y + geometry_y;
+    if (surface->normal_geometry_valid) {
+        surface->x = surface->normal_x;
+        surface->y = surface->normal_y;
+    }
+    window_popup_position_changed(surface, previous_window_x,
+                                  previous_window_y);
+}
+
 static void xdg_toplevel_send_state_configure(surface_state_t *surface) {
     if (!surface || !surface->xdg_toplevel_resource ||
         !surface->xdg_surface_resource) return;
     if (xdg_toplevel_send_preconfigure_events(surface) != 0) return;
     compositor_state_t *state = surface->compositor;
+    if (surface->tiled_edge != WINDOW_TILE_NONE) {
+        uint32_t tile_width = 0, tile_height = 0;
+        if (window_tile_dimensions(surface, &tile_width, &tile_height) != 0) {
+            surface->tiled_edge = WINDOW_TILE_NONE;
+            window_tile_restore_geometry(surface);
+            desktop_generation_advance(state);
+        }
+    }
     struct wl_array states;
     wl_array_init(&states);
     if (xdg_toplevel_build_state_array(surface, &states) != 0) {
@@ -1615,6 +1803,13 @@ static void xdg_toplevel_send_state_configure(surface_state_t *surface) {
         if (state->show_dock) {
             uint32_t reserved = dock_height((uint32_t)height);
             height = reserved > height ? 0 : height - reserved;
+        }
+    } else if (surface->tiled_edge != WINDOW_TILE_NONE) {
+        uint32_t tile_width = 0, tile_height = 0;
+        if (window_tile_dimensions(surface, &tile_width, &tile_height) == 0) {
+            width = tile_width;
+            height = tile_height;
+            window_tile_position_apply(surface, tile_width);
         }
     } else if (surface->normal_geometry_valid) {
         width = surface->normal_width;
@@ -1647,8 +1842,12 @@ static void xdg_toplevel_send_state_configure(surface_state_t *surface) {
 static void window_minimized_set(surface_state_t *surface, int minimized) {
     if (!surface || surface->minimized == (minimized != 0)) return;
     surface->minimized = minimized != 0;
-    if (surface->minimized && surface->compositor)
+    if (surface->minimized && surface->compositor) {
+        compositor_state_t *state = surface->compositor;
+        if (state->window_decoration_press_surface == surface)
+            window_decoration_press_clear(state);
         touch_cancel_surface(surface->compositor, surface);
+    }
     desktop_generation_advance(surface->compositor);
     if (surface->initial_configure_sent)
         xdg_toplevel_send_state_configure(surface);
@@ -1812,6 +2011,7 @@ static void surface_resource_destroy(struct wl_resource *resource) {
     surface_state_t *surface = wl_resource_get_user_data(resource);
     if (!surface) return;
     compositor_state_t *state = surface->compositor;
+    surface_presentation_feedback_finish(surface, 0);
     if (surface->input_popup_resource)
         wl_resource_destroy(surface->input_popup_resource);
     if (state) {
@@ -2967,7 +3167,9 @@ static void render_window_menu(compositor_state_t *state,
                    WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 0xff1c232dU);
 
     const char *labels[WL_DEMO_WINDOW_MENU_ROWS] = {
-        surface->maximized || surface->fullscreen ? "RESTORE" : "MAXIMIZE",
+        surface->maximized || surface->fullscreen ||
+            surface->tiled_edge != WINDOW_TILE_NONE
+            ? "RESTORE" : "MAXIMIZE",
         "MINIMIZE",
         "CLOSE",
         surface->app_instance_id ? "FORCE QUIT" : "NOT AVAILABLE",
@@ -3095,20 +3297,77 @@ static void render_keyboard_interaction_hint(compositor_state_t *state,
 }
 
 static int window_uses_server_decoration(const surface_state_t *surface) {
+    return window_has_server_caption(surface) && !surface->maximized &&
+        surface->tiled_edge == WINDOW_TILE_NONE;
+}
+
+static int window_has_server_caption(const surface_state_t *surface) {
     return surface && surface->xdg_toplevel_resource &&
         (surface->decoration_resource ||
          surface->pending_decoration_destroy) &&
         surface->decoration_mode ==
             ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE &&
         !surface_hidden_by_minimize((surface_state_t *)surface) &&
-        !surface->maximized && !surface->fullscreen;
+        !surface->fullscreen;
+}
+
+static uint32_t window_decoration_control_width(uint32_t window_width) {
+    if (window_width >= 3U * WL_DEMO_DECORATION_BUTTON_WIDTH)
+        return WL_DEMO_DECORATION_BUTTON_WIDTH;
+    uint32_t width = window_width / 3U;
+    return width ? width : 1U;
+}
+
+static uint32_t window_decoration_pressed_action(
+    compositor_state_t *state, surface_state_t *surface) {
+    if (!state || !surface) return WINDOW_DECORATION_HIT_NONE;
+    surface_state_t *hit_window = NULL;
+    uint32_t resize_edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+    if (state->window_decoration_press_surface == surface) {
+        int hit = window_decoration_hit_test(
+            state, state->pointer_x, state->pointer_y,
+            &hit_window, &resize_edges);
+        if (hit_window == surface &&
+            (hit == WINDOW_DECORATION_HIT_MINIMIZE ||
+             hit == WINDOW_DECORATION_HIT_MAXIMIZE ||
+             hit == WINDOW_DECORATION_HIT_CLOSE))
+            return (uint32_t)hit;
+    }
+    for (size_t i = 0; i < sizeof(state->touch_points) /
+                            sizeof(state->touch_points[0]); ++i) {
+        const touch_point_state_t *point = &state->touch_points[i];
+        uint32_t action = WINDOW_DECORATION_HIT_NONE;
+        if (!point->active || !point->shell_handled ||
+            point->shell_surface != surface)
+            continue;
+        if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MINIMIZE)
+            action = WINDOW_DECORATION_HIT_MINIMIZE;
+        else if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MAXIMIZE)
+            action = WINDOW_DECORATION_HIT_MAXIMIZE;
+        else if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_CLOSE)
+            action = WINDOW_DECORATION_HIT_CLOSE;
+        if (!action) continue;
+        hit_window = NULL;
+        int hit = window_decoration_hit_test(
+            state, point->shell_current_x, point->shell_current_y,
+            &hit_window, &resize_edges);
+        if (hit == (int)action && hit_window == surface) return action;
+    }
+    return WINDOW_DECORATION_HIT_NONE;
+}
+
+static void window_decoration_press_clear(compositor_state_t *state) {
+    if (!state) return;
+    state->window_decoration_press_surface = NULL;
+    state->window_decoration_press_action = WINDOW_DECORATION_HIT_NONE;
+    state->window_decoration_press_button = 0;
 }
 
 static void render_window_decoration(compositor_state_t *state,
                                      surface_state_t *surface,
                                      uint32_t width, uint32_t height) {
     if (!state || !surface || !surface->pixels || !surface->width ||
-        !surface->height || !window_uses_server_decoration(surface))
+        !surface->height || !window_has_server_caption(surface))
         return;
     int32_t geometry_x = 0, geometry_y = 0;
     int32_t geometry_width = 0, geometry_height = 0;
@@ -3118,30 +3377,92 @@ static void render_window_decoration(compositor_state_t *state,
     if (geometry_height <= 0) geometry_height = (int32_t)surface->height;
     int64_t window_x = (int64_t)surface->x + geometry_x;
     int64_t window_y = (int64_t)surface->y + geometry_y;
+    int maximized = (surface->maximized ||
+                     surface->tiled_edge != WINDOW_TILE_NONE) &&
+                    !surface->fullscreen;
     int active = window_surface_root(state->keyboard_focus) == surface;
-    int64_t frame_x = window_x - WL_DEMO_DECORATION_BORDER;
-    int64_t frame_y = window_y -
-                      WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
-    uint32_t frame_width = (uint32_t)geometry_width +
-                           2U * WL_DEMO_DECORATION_BORDER;
-    uint32_t frame_height = (uint32_t)geometry_height +
-        WL_DEMO_DECORATION_TITLEBAR_HEIGHT + WL_DEMO_DECORATION_BORDER;
-    dock_fill_rect(state, width, height, frame_x, frame_y,
-                   frame_width, frame_height,
-                   active ? 0xff4d8eb8U : 0xff344354U);
-    dock_fill_rect(state, width, height,
-                   frame_x + WL_DEMO_DECORATION_BORDER,
-                   frame_y + WL_DEMO_DECORATION_BORDER,
-                   (uint32_t)geometry_width,
-                   WL_DEMO_DECORATION_TITLEBAR_HEIGHT -
-                       WL_DEMO_DECORATION_BORDER,
+    int64_t caption_top = maximized ? window_y : window_y -
+                          WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
+    uint32_t inset = maximized ? 0U : WL_DEMO_DECORATION_BORDER;
+    uint32_t caption_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT - inset;
+    if (!maximized) {
+        int64_t frame_x = window_x - WL_DEMO_DECORATION_BORDER;
+        int64_t frame_y = caption_top;
+        uint32_t frame_width = (uint32_t)geometry_width +
+                               2U * WL_DEMO_DECORATION_BORDER;
+        uint32_t frame_height = (uint32_t)geometry_height +
+            WL_DEMO_DECORATION_TITLEBAR_HEIGHT + WL_DEMO_DECORATION_BORDER;
+        dock_fill_rect(state, width, height, frame_x, frame_y,
+                       frame_width, frame_height,
+                       active ? 0xff4d8eb8U : 0xff344354U);
+    }
+    dock_fill_rect(state, width, height, window_x, caption_top + inset,
+                   (uint32_t)geometry_width, caption_height,
                    active ? 0xff29465fU : 0xff29333fU);
-    int64_t close_x = window_x + geometry_width - 19;
-    int64_t close_y = window_y - 18;
-    dock_fill_rect(state, width, height, close_x, close_y,
-                   WL_DEMO_DECORATION_CLOSE_SIZE,
-                   WL_DEMO_DECORATION_CLOSE_SIZE,
-                   0xff8b3e49U);
+
+    uint32_t button_width = window_decoration_control_width(
+        (uint32_t)geometry_width);
+    uint32_t icon_width = button_width >= 20U ? 12U :
+        button_width > 4U ? button_width - 4U : 1U;
+    uint32_t icon_height = icon_width;
+    uint32_t pressed_action = window_decoration_pressed_action(state,
+                                                                surface);
+    int64_t button_top = caption_top + inset;
+    int64_t buttons_left = window_x + geometry_width -
+                           3U * button_width;
+    for (uint32_t index = 0; index < 3U; ++index) {
+        uint32_t action = index == 0U
+            ? WINDOW_DECORATION_HIT_MINIMIZE
+            : index == 1U ? WINDOW_DECORATION_HIT_MAXIMIZE
+                          : WINDOW_DECORATION_HIT_CLOSE;
+        int64_t button_x = buttons_left + (int64_t)index * button_width;
+        uint32_t background = active ? 0xff29465fU : 0xff29333fU;
+        if (pressed_action == action)
+            background = action == WINDOW_DECORATION_HIT_CLOSE
+                ? 0xffa52b38U : 0xff526b82U;
+        dock_fill_rect(state, width, height, button_x, button_top,
+                       button_width, caption_height, background);
+        uint32_t icon_x = button_x >= 0
+            ? (uint32_t)button_x + (button_width - icon_width) / 2U : 0U;
+        uint32_t icon_y = button_top >= 0
+            ? (uint32_t)button_top + (caption_height - icon_height) / 2U : 0U;
+        if (action == WINDOW_DECORATION_HIT_MINIMIZE) {
+            dock_fill_rect(state, width, height, icon_x,
+                           (int64_t)icon_y + icon_height - 2U,
+                           icon_width, 2U, 0xfff2f6faU);
+        } else if (action == WINDOW_DECORATION_HIT_MAXIMIZE) {
+            if (!surface->maximized) {
+                dock_fill_rect(state, width, height, icon_x, icon_y,
+                               icon_width, 2U, 0xfff2f6faU);
+                dock_fill_rect(state, width, height, icon_x,
+                               (int64_t)icon_y + icon_height - 2U,
+                               icon_width, 2U, 0xfff2f6faU);
+                dock_fill_rect(state, width, height, icon_x, icon_y,
+                               2U, icon_height, 0xfff2f6faU);
+                dock_fill_rect(state, width, height,
+                               (int64_t)icon_x + icon_width - 2U, icon_y,
+                               2U, icon_height, 0xfff2f6faU);
+            } else {
+                dock_fill_rect(state, width, height,
+                               (int64_t)icon_x + 3U, icon_y,
+                               icon_width - 3U, 2U, 0xfff2f6faU);
+                dock_fill_rect(state, width, height,
+                               (int64_t)icon_x + icon_width - 2U, icon_y,
+                               2U, icon_height - 3U, 0xfff2f6faU);
+                dock_fill_rect(state, width, height, icon_x,
+                               (int64_t)icon_y + 3U, 2U,
+                               icon_height - 3U, 0xfff2f6faU);
+                dock_fill_rect(state, width, height, icon_x,
+                               (int64_t)icon_y + 3U, icon_width - 3U,
+                               2U, 0xfff2f6faU);
+            }
+        } else {
+            dock_draw_text(state, width, height, "X",
+                           icon_x + (icon_width > 7U ? 2U : 0U),
+                           icon_y + (icon_height > 7U ? 2U : 0U),
+                           icon_width, 0xfff2f6faU);
+        }
+    }
     const os_builtin_app_entry_v1_t *application =
         desktop_app_by_entry_id(surface->app_entry_id);
     const char *title = surface->title[0] ? surface->title :
@@ -3149,16 +3470,16 @@ static void render_window_decoration(compositor_state_t *state,
         surface->app_id[0] ? surface->app_id : "WINDOW";
     uint32_t title_x = window_x >= 0
         ? (uint32_t)window_x + 5U : 5U;
-    uint32_t title_width = geometry_width > 32
-        ? (uint32_t)geometry_width - 32U : 0U;
-    if (window_y >= 15)
+    uint32_t reserved = 3U * button_width + 10U;
+    uint32_t title_width = geometry_width > (int32_t)(reserved + 5U)
+        ? (uint32_t)geometry_width - reserved - 5U : 0U;
+    if (caption_top + inset >= 0)
         dock_draw_text(state, width, height, title, title_x,
-                       (uint32_t)window_y - 15U, title_width,
+                       (uint32_t)(caption_top + inset +
+                                  (caption_height > 8U
+                                      ? (caption_height - 8U) / 2U : 0U)),
+                       title_width,
                        0xffedf4fbU);
-    dock_draw_text(state, width, height, "X",
-                   close_x >= 0 ? (uint32_t)close_x + 4U : 0U,
-                   close_y >= 0 ? (uint32_t)close_y + 3U : 0U,
-                   7U, 0xffffffffU);
 }
 
 static void dock_layout(uint32_t screen_width, uint32_t screen_height,
@@ -3852,8 +4173,8 @@ static uint32_t desktop_force_quit_remaining_surfaces(
 static void render_dock(compositor_state_t *state, uint32_t width,
                         uint32_t height) {
     if (!state || !state->show_dock || !width || !height) return;
-    surface_state_t *windows[WL_DEMO_MAX_SURFACES];
-    uint32_t count = window_collect(state, windows);
+    dock_item_t items[WL_DEMO_MAX_SURFACES];
+    uint32_t count = dock_item_collect(state, items);
     uint32_t top, start_x, button_width, gap;
     uint32_t bar_height = dock_height(height);
     dock_layout(width, height, count, &top, &start_x, &button_width, &gap);
@@ -3915,28 +4236,29 @@ static void render_dock(compositor_state_t *state, uint32_t width,
     uint32_t button_h = bar_height > 30U ? bar_height - 12U : bar_height - 4U;
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t x = start_x + i * (button_width + gap);
-        int active = windows[i] == focused;
+        surface_state_t *window = items[i].window;
+        int active = items[i].active || window == focused;
         dock_fill_rect(state, width, height, x, button_y,
                        button_width, button_h,
                        active ? 0xff355d7cU :
-                       windows[i]->minimized ? 0xff20252eU :
-                       windows[i]->workspace_id != state->active_workspace
+                       window->minimized ? 0xff20252eU :
+                       window->workspace_id != state->active_workspace
                            ? 0xff202a37U : 0xff283342U);
         if (active)
             dock_fill_rect(state, width, height, x, button_y,
                            button_width, 2U, 0xff74c7f3U);
         char fallback[24];
         const os_builtin_app_entry_v1_t *application =
-            desktop_app_by_entry_id(windows[i]->app_entry_id);
+            desktop_app_by_entry_id(items[i].app_entry_id);
         const char *label = application ? application->display_name :
-            windows[i]->title[0] ? windows[i]->title :
-            windows[i]->app_id[0] ? windows[i]->app_id : NULL;
+            window->title[0] ? window->title :
+            window->app_id[0] ? window->app_id : NULL;
         if (!label) {
             (void)snprintf(fallback, sizeof(fallback), "WINDOW %u", i + 1U);
             label = fallback;
         }
         uint32_t icon_size = 0;
-        if (windows[i]->toplevel_icon_pixels && button_h > 8U &&
+        if (window->toplevel_icon_pixels && button_h > 8U &&
             button_width >= 40U) {
             icon_size = button_h - 8U;
             if (icon_size > 24U) icon_size = 24U;
@@ -3946,7 +4268,7 @@ static void render_dock(compositor_state_t *state, uint32_t width,
         uint32_t text_width = button_width > 8U ? button_width - 8U : 0U;
         if (icon_size) {
             uint32_t icon_y = button_y + (button_h - icon_size) / 2U;
-            dock_draw_icon(state, width, height, windows[i], x + 4U,
+            dock_draw_icon(state, width, height, window, x + 4U,
                            icon_y, icon_size);
             text_x = x + icon_size + 12U;
             uint32_t text_end = x + button_width - 4U;
@@ -3959,6 +4281,23 @@ static void render_dock(compositor_state_t *state, uint32_t width,
             ? (button_h - 7U) / 2U : 0U);
         dock_draw_text(state, width, height, label, text_x, text_y,
                        text_width, 0xffedf4fbU);
+        if (items[i].window_count > 1U && button_width >= 28U &&
+            button_h >= 20U) {
+            char count_badge[4];
+            (void)snprintf(count_badge, sizeof(count_badge), "%u",
+                           items[i].window_count);
+            uint32_t badge_width = items[i].window_count >= 10U ? 16U : 12U;
+            uint32_t badge_height = 11U;
+            uint32_t badge_x = x + button_width - badge_width - 1U;
+            uint32_t badge_y = button_y + 1U;
+            dock_fill_rect(state, width, height, badge_x, badge_y,
+                           badge_width, badge_height, 0xffd44c57U);
+            dock_draw_text(state, width, height, count_badge,
+                           badge_x + (badge_width > 6U
+                               ? (badge_width - 6U) / 2U : 0U),
+                           badge_y + 2U, badge_width - 2U,
+                           0xffffffffU);
+        }
     }
 }
 
@@ -4455,6 +4794,8 @@ static void compositor_gpu_output_disable(compositor_state_t *state) {
     state->gpu_output_provider_flags = 0;
     state->gpu_output_mode_count = 0;
     state->gpu_output_mode_index = 0;
+    state->gpu_output_mode_width = 0;
+    state->gpu_output_mode_height = 0;
     state->gpu_output_mode_refresh_millihz = 0;
     state->gpu_output_mode_flags = 0;
     state->gpu_output_abi_version = 0;
@@ -4496,6 +4837,8 @@ static int compositor_gpu_output_v2_select(compositor_state_t *state) {
         int candidate_is_primary = 0;
         uint32_t candidate_mode_count = 0;
         uint32_t candidate_current_index = 0;
+        uint32_t candidate_current_width = 0;
+        uint32_t candidate_current_height = 0;
         uint32_t candidate_current_refresh = 0;
         uint32_t candidate_current_flags = 0;
         int stale = 0;
@@ -4535,6 +4878,16 @@ static int compositor_gpu_output_v2_select(compositor_state_t *state) {
                                   OS_GPU_OUTPUT_V2_OUTPUT_FLAG_PRIMARY)))
                 continue;
 
+            uint32_t output_current_count = 0;
+            uint32_t output_current_index = 0;
+            uint32_t output_current_width = 0;
+            uint32_t output_current_height = 0;
+            uint32_t output_current_refresh = 0;
+            uint32_t output_current_flags = 0;
+            int output_current_invalid = 0;
+            /* Adopt the provider's committed mode. The frame capability is
+             * allocated to this exact geometry below; do not assume the
+             * firmware framebuffer and GPU scanout have matching sizes. */
             for (uint32_t mode_index = 0; mode_index < mode_count;
                  ++mode_index) {
                 request = (ipc_msg_t){0};
@@ -4565,27 +4918,48 @@ static int compositor_gpu_output_v2_select(compositor_state_t *state) {
                       OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED |
                       OS_GPU_OUTPUT_V2_MODE_FLAG_INTERLACED))
                     return -1;
-                if (!(mode_flags & OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT) ||
-                    os_gpu_output_width(request.data[1]) !=
-                        state->screen.width ||
-                    os_gpu_output_height(request.data[1]) !=
-                        state->screen.height)
+                if (!(mode_flags & OS_GPU_OUTPUT_V2_MODE_FLAG_CURRENT))
                     continue;
-                int is_primary =
-                    (output_flags & OS_GPU_OUTPUT_V2_OUTPUT_FLAG_PRIMARY) != 0;
-                if (!candidate_output_ref || is_primary) {
-                    candidate_output_ref = output_ref;
-                    candidate_is_primary = is_primary;
-                    candidate_mode_count = mode_count;
-                    candidate_current_index = mode_index;
-                    candidate_current_refresh =
-                        os_gpu_output_v2_mode_refresh_millihz(
-                            request.data[2]);
-                    candidate_current_flags = mode_flags;
+                if (++output_current_count != 1U) {
+                    output_current_invalid = 1;
+                    break;
                 }
-                break;
+                uint32_t width = os_gpu_output_width(request.data[1]);
+                uint32_t height = os_gpu_output_height(request.data[1]);
+                uint32_t refresh =
+                    os_gpu_output_v2_mode_refresh_millihz(request.data[2]);
+                uint64_t pixels = (uint64_t)width * height;
+                uint64_t frame_bytes = pixels * sizeof(uint32_t);
+                if (!width || !height || width > 8192U || height > 8192U ||
+                    refresh > 1000000U ||
+                    pixels > WL_DEMO_MAX_SCENE_PIXELS ||
+                    pixels > SIZE_MAX / sizeof(uint32_t) ||
+                    !frame_bytes || frame_bytes > 16U * 1024U * 1024U) {
+                    output_current_invalid = 1;
+                    break;
+                }
+                output_current_index = mode_index;
+                output_current_width = width;
+                output_current_height = height;
+                output_current_refresh = refresh;
+                output_current_flags = mode_flags;
             }
-            if (stale || candidate_is_primary) break;
+            if (stale) break;
+            if (output_current_invalid || output_current_count != 1U)
+                continue;
+            int is_primary =
+                (output_flags & OS_GPU_OUTPUT_V2_OUTPUT_FLAG_PRIMARY) != 0;
+            if (!candidate_output_ref || is_primary) {
+                candidate_output_ref = output_ref;
+                candidate_is_primary = is_primary;
+                candidate_mode_count = mode_count;
+                candidate_current_index = output_current_index;
+                candidate_current_width = output_current_width;
+                candidate_current_height = output_current_height;
+                candidate_current_refresh = output_current_refresh;
+                candidate_current_flags = output_current_flags;
+            }
+            if (candidate_is_primary) break;
         }
         if (stale) continue;
         if (candidate_output_ref) {
@@ -4597,6 +4971,8 @@ static int compositor_gpu_output_v2_select(compositor_state_t *state) {
             state->gpu_output_provider_flags = provider_flags;
             state->gpu_output_mode_count = candidate_mode_count;
             state->gpu_output_mode_index = candidate_current_index;
+            state->gpu_output_mode_width = candidate_current_width;
+            state->gpu_output_mode_height = candidate_current_height;
             state->gpu_output_mode_refresh_millihz =
                 candidate_current_refresh;
             state->gpu_output_mode_flags = candidate_current_flags;
@@ -4614,14 +4990,9 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
             WL_DEMO_MAX_GPU_OUTPUT_PROVIDERS || !state->screen.width ||
         !state->screen.height || state->screen.width > UINT32_MAX / 4U ||
         state->screen.height > UINT32_MAX /
-                                   (state->screen.width * 4U))
+                                   (state->screen.width * 4U) ||
+        state->screen.width > 8192U || state->screen.height > 8192U)
         return -1;
-    uint64_t frame_bytes = state->screen.width * state->screen.height * 4U;
-    if (!frame_bytes || frame_bytes > 16U * 1024U * 1024U ||
-        frame_bytes > UINT64_MAX - 4095U)
-        return -1;
-    uint64_t pages = (frame_bytes + 4095U) / 4096U;
-    if (!pages || pages > 4096U) return -1;
 
     for (uint32_t provider_index = 0;
          provider_index < state->gpu_output_provider_count;
@@ -4636,8 +5007,33 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
         state->gpu_output_topology_generation = 0;
         state->gpu_output_id = 0;
         state->gpu_output_generation = 0;
+        state->gpu_output_provider_flags = 0;
+        state->gpu_output_mode_count = 0;
+        state->gpu_output_mode_index = 0;
+        state->gpu_output_mode_width = 0;
+        state->gpu_output_mode_height = 0;
+        state->gpu_output_mode_refresh_millihz = 0;
+        state->gpu_output_mode_flags = 0;
 
         int abi_v2 = compositor_gpu_output_v2_select(state) == 0;
+        uint32_t target_width = abi_v2
+            ? state->gpu_output_mode_width : (uint32_t)state->screen.width;
+        uint32_t target_height = abi_v2
+            ? state->gpu_output_mode_height : (uint32_t)state->screen.height;
+        if (!target_width || !target_height || target_width > 8192U ||
+            target_height > 8192U || target_width > UINT32_MAX / 4U ||
+            target_height > UINT32_MAX / (target_width * 4U))
+            continue;
+        uint64_t pixels = (uint64_t)target_width * target_height;
+        uint64_t frame_bytes = pixels * sizeof(uint32_t);
+        if (!frame_bytes || pixels > WL_DEMO_MAX_SCENE_PIXELS ||
+            pixels > SIZE_MAX / sizeof(uint32_t) ||
+            frame_bytes > 16U * 1024U * 1024U ||
+            frame_bytes > UINT64_MAX - 4095U)
+            continue;
+        uint64_t pages = (frame_bytes + 4095U) / 4096U;
+        if (!pages || pages > 4096U) continue;
+
         if (!abi_v2) {
             ipc_msg_t query = {0};
             query.label = OS_GPU_OUTPUT_QUERY_REQUEST_LABEL;
@@ -4666,15 +5062,55 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
             state->gpu_output_generation = 0;
         }
 
+        int resize_scene = target_width != state->screen.width ||
+                           target_height != state->screen.height;
+        uint32_t *new_scene = NULL;
+        uint32_t *new_present = NULL;
+        if (resize_scene) {
+            if (!state->scene_pixels || !state->present_pixels ||
+                pixels > SIZE_MAX / sizeof(uint32_t))
+                continue;
+            new_scene = calloc((size_t)pixels, sizeof(uint32_t));
+            new_present = calloc((size_t)pixels, sizeof(uint32_t));
+            if (!new_scene || !new_present) {
+                free(new_scene);
+                free(new_present);
+                continue;
+            }
+        }
+
         long memobj = syscall(OS_LINUX_SYS_MEMOBJ_CREATE,
                               (uint64_t)state->gpu_output_broker_handle,
                               pages);
-        if (memobj < 0) continue;
+        if (memobj < 0 || memobj > INT32_MAX) {
+            if (memobj >= 0)
+                (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)memobj,
+                              OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                                  OS_LINUX_CAP_GRANT);
+            free(new_scene);
+            free(new_present);
+            continue;
+        }
         state->gpu_output_frame_memobj_handle = (int)memobj;
         state->gpu_output_frame_mapping = NULL;
         state->gpu_output_frame_bytes = frame_bytes;
         state->gpu_output_sequence = 0;
         state->gpu_output_ready = 1;
+        if (resize_scene) {
+            uint32_t *old_scene = state->scene_pixels;
+            uint32_t *old_present = state->present_pixels;
+            if (!state->firmware_fallback_pixels)
+                state->firmware_fallback_pixels = old_present;
+            state->scene_pixels = new_scene;
+            state->present_pixels = new_present;
+            state->screen.width = target_width;
+            state->screen.height = target_height;
+            state->screen.pitch_bytes =
+                (uint64_t)target_width * sizeof(uint32_t);
+            free(old_scene);
+            if (old_present != state->firmware_fallback_pixels)
+                free(old_present);
+        }
         return 0;
     }
     state->gpu_output_endpoint_handle = -1;
@@ -5516,23 +5952,24 @@ static void surface_commit_apply(struct wl_client *client,
         } else {
             struct wl_shm_buffer *buffer = wl_shm_buffer_get(buffer_resource);
             if (buffer) {
-            int32_t width = wl_shm_buffer_get_width(buffer);
-            int32_t height = wl_shm_buffer_get_height(buffer);
-            int32_t stride = wl_shm_buffer_get_stride(buffer);
-            uint32_t format = wl_shm_buffer_get_format(buffer);
-            const uint32_t *pixels;
-            uint64_t checksum = 1469598103934665603ULL;
-            if (width > (int32_t)WL_DEMO_MAX_BUFFER_WIDTH ||
-                height > (int32_t)WL_DEMO_MAX_BUFFER_HEIGHT) {
-                wl_resource_post_error(surface->wl_surface_resource,
-                    WL_SURFACE_ERROR_INVALID_SIZE,
-                    "buffer dimensions exceed compositor limits");
-                wl_buffer_send_release(buffer_resource);
-                goto frame_done;
-            }
-            if (width > 0 && height > 0 && stride >= width * 4 &&
-                (format == WL_SHM_FORMAT_XRGB8888 ||
-                 format == WL_SHM_FORMAT_ARGB8888)) {
+                int32_t width = wl_shm_buffer_get_width(buffer);
+                int32_t height = wl_shm_buffer_get_height(buffer);
+                int32_t stride = wl_shm_buffer_get_stride(buffer);
+                uint32_t format = wl_shm_buffer_get_format(buffer);
+                const uint32_t *pixels;
+                uint64_t checksum = 1469598103934665603ULL;
+                if (width <= 0 || height <= 0 ||
+                    width > (int32_t)WL_DEMO_MAX_BUFFER_WIDTH ||
+                    height > (int32_t)WL_DEMO_MAX_BUFFER_HEIGHT ||
+                    stride < width * 4 ||
+                    (format != WL_SHM_FORMAT_XRGB8888 &&
+                     format != WL_SHM_FORMAT_ARGB8888)) {
+                    wl_resource_post_error(surface->wl_surface_resource,
+                        WL_SURFACE_ERROR_INVALID_SIZE,
+                        "unsupported or oversized wl_shm buffer");
+                    wl_buffer_send_release(buffer_resource);
+                    goto frame_done;
+                }
                 uint64_t new_pixel_count =
                     (uint64_t)(uint32_t)width * (uint32_t)height;
                 uint64_t old_pixel_count =
@@ -5580,7 +6017,50 @@ static void surface_commit_apply(struct wl_client *client,
                 surface->format = format;
                 state->frame_checksum = checksum;
                 __atomic_add_fetch(&state->commits, 1, __ATOMIC_RELEASE);
-            }
+            } else {
+                single_pixel_buffer_state_t *single_pixel =
+                    single_pixel_buffer_from_resource(buffer_resource);
+                if (!single_pixel || !single_pixel->compositor ||
+                    single_pixel->compositor != state) {
+                    wl_resource_post_error(surface->wl_surface_resource,
+                        WL_SURFACE_ERROR_INVALID_SIZE,
+                        "unsupported wl_buffer type");
+                    wl_buffer_send_release(buffer_resource);
+                    goto frame_done;
+                }
+
+                uint64_t old_pixel_count =
+                    surface_retained_pixel_count(surface);
+                uint64_t retained_without_surface =
+                    state->retained_surface_pixels >= old_pixel_count
+                        ? state->retained_surface_pixels - old_pixel_count : 0;
+                if (retained_without_surface >=
+                    WL_DEMO_MAX_RETAINED_SURFACE_PIXELS) {
+                    wl_resource_post_error(surface->wl_surface_resource,
+                        WL_SURFACE_ERROR_INVALID_SIZE,
+                        "compositor retained surface pixel budget exceeded");
+                    wl_buffer_send_release(buffer_resource);
+                    goto frame_done;
+                }
+                uint32_t *snapshot = malloc(sizeof(*snapshot));
+                if (!snapshot) {
+                    wl_client_post_no_memory(client);
+                    wl_buffer_send_release(buffer_resource);
+                    goto frame_done;
+                }
+                *snapshot = single_pixel->argb_pixel;
+                surface_pixels_release(state, surface);
+                surface->pixels = snapshot;
+                surface->buffer_width = 1;
+                surface->buffer_height = 1;
+                surface->width = 1;
+                surface->height = 1;
+                surface->format = WL_SHM_FORMAT_ARGB8888;
+                ++state->retained_surface_pixels;
+                state->frame_checksum =
+                    (1469598103934665603ULL ^ *snapshot) *
+                    1099511628211ULL;
+                __atomic_add_fetch(&state->commits, 1, __ATOMIC_RELEASE);
             }
             wl_buffer_send_release(buffer_resource);
             surface_finish_release_callbacks(surface);
@@ -5633,6 +6113,7 @@ static void surface_commit_apply(struct wl_client *client,
     (void)activation_pending_apply(state, surface);
     desktop_launch_activation_apply(state, surface);
     render_scene(state);
+    surface_presentation_feedback_finish(surface, 1);
     if (surface->input_popup_role && surface->input_popup_visible &&
         surface->input_popup_anchor && surface->input_popup_rectangle_valid &&
         surface->pixels && surface->width > 14U && surface->height > 12U &&
@@ -5736,8 +6217,8 @@ frame_done:
         surface_window_geometry_commit(geometry_root, client) != 0)
         return;
     if (surface->xdg_toplevel_resource && !surface->maximized &&
-        !surface->fullscreen && surface->pixels && surface->width &&
-        surface->height) {
+        !surface->fullscreen && surface->tiled_edge == WINDOW_TILE_NONE &&
+        surface->pixels && surface->width && surface->height) {
         surface->normal_x = surface->x;
         surface->normal_y = surface->y;
         surface->normal_width = surface->width;
@@ -6035,6 +6516,217 @@ static void bind_viewporter(struct wl_client *client, void *data,
         return;
     }
     wl_resource_set_implementation(resource, &g_viewporter_impl, data, NULL);
+}
+
+static uint8_t single_pixel_component_u8(uint32_t component) {
+    return (uint8_t)(((uint64_t)component * 255U + UINT32_MAX / 2U) /
+                     UINT32_MAX);
+}
+
+static uint32_t single_pixel_pack_argb(uint32_t red, uint32_t green,
+                                       uint32_t blue, uint32_t alpha) {
+    uint32_t a = single_pixel_component_u8(alpha);
+    uint32_t r = single_pixel_component_u8(red);
+    uint32_t g = single_pixel_component_u8(green);
+    uint32_t b = single_pixel_component_u8(blue);
+    return (a << 24) | (r << 16) | (g << 8) | b;
+}
+
+static void single_pixel_buffer_resource_destroy(
+    struct wl_resource *resource) {
+    single_pixel_buffer_state_t *buffer = wl_resource_get_user_data(resource);
+    if (!buffer) return;
+    if (buffer->compositor && buffer->compositor->single_pixel_buffer_count)
+        --buffer->compositor->single_pixel_buffer_count;
+    free(buffer);
+}
+
+static void single_pixel_buffer_destroy(struct wl_client *client,
+                                        struct wl_resource *resource) {
+    (void)client;
+    wl_resource_destroy(resource);
+}
+
+static const struct wl_buffer_interface g_single_pixel_buffer_impl = {
+    .destroy = single_pixel_buffer_destroy,
+};
+
+static single_pixel_buffer_state_t *single_pixel_buffer_from_resource(
+    struct wl_resource *resource) {
+    if (!resource || !wl_resource_instance_of(
+            resource, &wl_buffer_interface, &g_single_pixel_buffer_impl))
+        return NULL;
+    return wl_resource_get_user_data(resource);
+}
+
+static void single_pixel_buffer_manager_destroy(
+    struct wl_client *client, struct wl_resource *resource) {
+    (void)client;
+    wl_resource_destroy(resource);
+}
+
+static void single_pixel_buffer_manager_create_u32_rgba_buffer(
+    struct wl_client *client, struct wl_resource *manager_resource,
+    uint32_t id, uint32_t red, uint32_t green, uint32_t blue,
+    uint32_t alpha) {
+    compositor_state_t *state = wl_resource_get_user_data(manager_resource);
+    if (!state || state->single_pixel_buffer_count >=
+                      WL_DEMO_MAX_SINGLE_PIXEL_BUFFERS) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+
+    struct wl_resource *buffer_resource = wl_resource_create(
+        client, &wl_buffer_interface, 1, id);
+    single_pixel_buffer_state_t *buffer =
+        buffer_resource ? calloc(1, sizeof(*buffer)) : NULL;
+    if (!buffer_resource || !buffer) {
+        if (buffer_resource) wl_resource_destroy(buffer_resource);
+        free(buffer);
+        wl_client_post_no_memory(client);
+        return;
+    }
+
+    buffer->compositor = state;
+    buffer->argb_pixel = single_pixel_pack_argb(red, green, blue, alpha);
+    ++state->single_pixel_buffer_count;
+    wl_resource_set_implementation(buffer_resource,
+                                   &g_single_pixel_buffer_impl, buffer,
+                                   single_pixel_buffer_resource_destroy);
+}
+
+static const struct wp_single_pixel_buffer_manager_v1_interface
+    g_single_pixel_buffer_manager_impl = {
+        .destroy = single_pixel_buffer_manager_destroy,
+        .create_u32_rgba_buffer =
+            single_pixel_buffer_manager_create_u32_rgba_buffer,
+    };
+
+static void bind_single_pixel_buffer_manager(
+    struct wl_client *client, void *data, uint32_t version, uint32_t id) {
+    struct wl_resource *resource = wl_resource_create(
+        client, &wp_single_pixel_buffer_manager_v1_interface,
+        version > 1 ? 1 : version, id);
+    if (!resource) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(resource,
+                                   &g_single_pixel_buffer_manager_impl,
+                                   data, NULL);
+}
+
+static void presentation_feedback_resource_destroy(
+    struct wl_resource *resource) {
+    presentation_feedback_state_t *feedback =
+        wl_resource_get_user_data(resource);
+    if (!feedback) return;
+    surface_state_t *surface = feedback->surface;
+    if (surface) {
+        for (uint32_t i = 0; i < surface->presentation_feedback_count; ++i) {
+            if (surface->presentation_feedbacks[i] != feedback) continue;
+            for (uint32_t j = i + 1U;
+                 j < surface->presentation_feedback_count; ++j)
+                surface->presentation_feedbacks[j - 1U] =
+                    surface->presentation_feedbacks[j];
+            surface->presentation_feedbacks[
+                --surface->presentation_feedback_count] = NULL;
+            break;
+        }
+    }
+    free(feedback);
+}
+
+static void surface_presentation_feedback_finish(surface_state_t *surface,
+                                                int presented) {
+    if (!surface) return;
+    while (surface->presentation_feedback_count) {
+        uint32_t index = --surface->presentation_feedback_count;
+        presentation_feedback_state_t *feedback =
+            surface->presentation_feedbacks[index];
+        surface->presentation_feedbacks[index] = NULL;
+        if (!feedback) continue;
+        feedback->surface = NULL;
+        struct wl_resource *resource = feedback->resource;
+        feedback->resource = NULL;
+        if (!resource) {
+            free(feedback);
+            continue;
+        }
+        struct timespec now = {0};
+        if (presented && clock_gettime(CLOCK_MONOTONIC, &now) == 0 &&
+            now.tv_sec >= 0 && now.tv_nsec >= 0 &&
+            now.tv_nsec < 1000000000L) {
+            uint64_t seconds = (uint64_t)now.tv_sec;
+            wp_presentation_feedback_send_presented(
+                resource, (uint32_t)(seconds >> 32), (uint32_t)seconds,
+                (uint32_t)now.tv_nsec, 0, 0, 0, 0);
+        } else {
+            wp_presentation_feedback_send_discarded(resource);
+        }
+        wl_resource_destroy(resource);
+    }
+}
+
+static void presentation_destroy(struct wl_client *client,
+                                 struct wl_resource *resource) {
+    (void)client;
+    wl_resource_destroy(resource);
+}
+
+static void presentation_feedback(struct wl_client *client,
+                                  struct wl_resource *resource,
+                                  struct wl_resource *surface_resource,
+                                  uint32_t id) {
+    surface_state_t *surface = surface_resource
+        ? wl_resource_get_user_data(surface_resource) : NULL;
+    if (!surface || surface->wl_surface_resource != surface_resource ||
+        wl_resource_get_client(surface_resource) != client) {
+        wl_resource_post_error(resource, WL_DISPLAY_ERROR_INVALID_OBJECT,
+                               "presentation feedback needs a wl_surface");
+        return;
+    }
+    if (surface->presentation_feedback_count >=
+        WL_DEMO_MAX_PRESENTATION_FEEDBACKS) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    presentation_feedback_state_t *feedback = calloc(1, sizeof(*feedback));
+    if (!feedback) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    struct wl_resource *feedback_resource = wl_resource_create(
+        client, &wp_presentation_feedback_interface,
+        wl_resource_get_version(resource), id);
+    if (!feedback_resource) {
+        free(feedback);
+        wl_client_post_no_memory(client);
+        return;
+    }
+    feedback->surface = surface;
+    feedback->resource = feedback_resource;
+    surface->presentation_feedbacks[
+        surface->presentation_feedback_count++] = feedback;
+    wl_resource_set_implementation(feedback_resource, NULL, feedback,
+                                   presentation_feedback_resource_destroy);
+}
+
+static const struct wp_presentation_interface g_presentation_impl = {
+    .destroy = presentation_destroy,
+    .feedback = presentation_feedback,
+};
+
+static void bind_presentation(struct wl_client *client, void *data,
+                              uint32_t version, uint32_t id) {
+    struct wl_resource *resource = wl_resource_create(
+        client, &wp_presentation_interface, version > 2 ? 2 : version, id);
+    if (!resource) {
+        wl_client_post_no_memory(client);
+        return;
+    }
+    wl_resource_set_implementation(resource, &g_presentation_impl, data, NULL);
+    wp_presentation_send_clock_id(resource, (uint32_t)CLOCK_MONOTONIC);
 }
 
 static void fractional_scale_resource_destroy(struct wl_resource *resource) {
@@ -7426,6 +8118,10 @@ static void server_xdg_toplevel_move(struct wl_client *client,
     surface_state_t *surface = wl_resource_get_user_data(resource);
     compositor_state_t *state = surface ? surface->compositor : NULL;
     if (!surface || !state || !seat) return;
+    /* Keep the button paired with the serial that authorizes this move.
+     * window_raise/render_scene below may run other compositor work before
+     * the interactive move state is installed. */
+    uint32_t initiating_button = state->last_pointer_press_button;
     if (!surface->xdg_surface_resource ||
         wl_resource_get_client(resource) != client ||
         wl_resource_get_client(seat) != client ||
@@ -7436,9 +8132,17 @@ static void server_xdg_toplevel_move(struct wl_client *client,
         surface->maximized ||
         surface->fullscreen || surface->is_popup)
         return;
+    if (surface->tiled_edge != WINDOW_TILE_NONE) {
+        surface->tiled_edge = WINDOW_TILE_NONE;
+        window_tile_restore_geometry(surface);
+        desktop_generation_advance(state);
+        if (surface->initial_configure_sent)
+            xdg_toplevel_send_state_configure(surface);
+    }
     window_raise(state, window_surface_root(surface));
     render_scene(state);
     state->interactive_move_surface = surface;
+    state->interactive_move_button = initiating_button;
     state->interactive_pointer_x = state->pointer_x;
     state->interactive_pointer_y = state->pointer_y;
     int32_t geometry_x = 0, geometry_y = 0;
@@ -7511,6 +8215,9 @@ static void server_xdg_toplevel_set_max_size(struct wl_client *client,
     }
     surface->max_width = width;
     surface->max_height = height;
+    if (surface->tiled_edge != WINDOW_TILE_NONE &&
+        surface->initial_configure_sent)
+        xdg_toplevel_send_state_configure(surface);
     (void)client;
 }
 
@@ -7528,6 +8235,9 @@ static void server_xdg_toplevel_set_min_size(struct wl_client *client,
     }
     surface->min_width = width;
     surface->min_height = height;
+    if (surface->tiled_edge != WINDOW_TILE_NONE &&
+        surface->initial_configure_sent)
+        xdg_toplevel_send_state_configure(surface);
     (void)client;
 }
 
@@ -7535,7 +8245,13 @@ static void server_xdg_toplevel_set_maximized(struct wl_client *client,
                                                struct wl_resource *resource) {
     surface_state_t *surface = wl_resource_get_user_data(resource);
     if (surface) {
+        int32_t geometry_x = 0, geometry_y = 0;
+        surface_window_geometry_get(surface, &geometry_x, &geometry_y,
+                                    NULL, NULL);
+        int64_t previous_window_x = (int64_t)surface->x + geometry_x;
+        int64_t previous_window_y = (int64_t)surface->y + geometry_y;
         if (!surface->maximized && !surface->fullscreen &&
+            surface->tiled_edge == WINDOW_TILE_NONE &&
             surface->pixels && surface->width && surface->height) {
             surface->normal_x = surface->x;
             surface->normal_y = surface->y;
@@ -7547,11 +8263,11 @@ static void server_xdg_toplevel_set_maximized(struct wl_client *client,
             desktop_generation_advance(surface->compositor);
         surface->maximized = 1;
         surface->fullscreen = 0;
-        int32_t geometry_x = 0, geometry_y = 0;
-        surface_window_geometry_get(surface, &geometry_x, &geometry_y,
-                                    NULL, NULL);
+        surface->tiled_edge = WINDOW_TILE_NONE;
         surface->x = surface_offset_position(0, -(int64_t)geometry_x);
         surface->y = surface_offset_position(0, -(int64_t)geometry_y);
+        window_popup_position_changed(surface, previous_window_x,
+                                      previous_window_y);
         if (surface->initial_configure_sent)
             xdg_toplevel_send_state_configure(surface);
     }
@@ -7562,6 +8278,11 @@ static void server_xdg_toplevel_unset_maximized(struct wl_client *client,
                                                  struct wl_resource *resource) {
     surface_state_t *surface = wl_resource_get_user_data(resource);
     if (surface) {
+        int32_t geometry_x = 0, geometry_y = 0;
+        surface_window_geometry_get(surface, &geometry_x, &geometry_y,
+                                    NULL, NULL);
+        int64_t previous_window_x = (int64_t)surface->x + geometry_x;
+        int64_t previous_window_y = (int64_t)surface->y + geometry_y;
         if (surface->maximized)
             desktop_generation_advance(surface->compositor);
         surface->maximized = 0;
@@ -7569,6 +8290,8 @@ static void server_xdg_toplevel_unset_maximized(struct wl_client *client,
             surface->x = surface->normal_x;
             surface->y = surface->normal_y;
         }
+        window_popup_position_changed(surface, previous_window_x,
+                                      previous_window_y);
         if (surface->initial_configure_sent)
             xdg_toplevel_send_state_configure(surface);
     }
@@ -7580,6 +8303,11 @@ static void server_xdg_toplevel_unset_fullscreen(struct wl_client *client,
     struct wl_resource *surface_resource = resource;
     surface_state_t *surface = wl_resource_get_user_data(surface_resource);
     if (surface) {
+        int32_t geometry_x = 0, geometry_y = 0;
+        surface_window_geometry_get(surface, &geometry_x, &geometry_y,
+                                    NULL, NULL);
+        int64_t previous_window_x = (int64_t)surface->x + geometry_x;
+        int64_t previous_window_y = (int64_t)surface->y + geometry_y;
         if (surface->fullscreen)
             desktop_generation_advance(surface->compositor);
         surface->fullscreen = 0;
@@ -7587,6 +8315,8 @@ static void server_xdg_toplevel_unset_fullscreen(struct wl_client *client,
             surface->x = surface->normal_x;
             surface->y = surface->normal_y;
         }
+        window_popup_position_changed(surface, previous_window_x,
+                                      previous_window_y);
         if (surface->initial_configure_sent)
             xdg_toplevel_send_state_configure(surface);
     }
@@ -7660,7 +8390,13 @@ static void window_menu_activate(compositor_state_t *state, int32_t row) {
             server_xdg_toplevel_unset_fullscreen(client, toplevel);
         else if (surface->maximized)
             server_xdg_toplevel_unset_maximized(client, toplevel);
-        else
+        else if (surface->tiled_edge != WINDOW_TILE_NONE) {
+            surface->tiled_edge = WINDOW_TILE_NONE;
+            window_tile_restore_geometry(surface);
+            desktop_generation_advance(state);
+            if (surface->initial_configure_sent)
+                xdg_toplevel_send_state_configure(surface);
+        } else
             server_xdg_toplevel_set_maximized(client, toplevel);
         window_raise(state, surface);
         render_scene(state);
@@ -7696,6 +8432,31 @@ static void window_menu_activate(compositor_state_t *state, int32_t row) {
     } else {
         render_scene(state);
     }
+}
+
+static void window_decoration_button_activate(compositor_state_t *state,
+                                               surface_state_t *surface,
+                                               uint32_t action) {
+    if (!state || !surface || !surface->xdg_toplevel_resource ||
+        surface_hidden_by_minimize(surface))
+        return;
+    struct wl_resource *toplevel = surface->xdg_toplevel_resource;
+    struct wl_client *client = wl_resource_get_client(toplevel);
+    if (action == WINDOW_DECORATION_HIT_MINIMIZE) {
+        server_xdg_toplevel_set_minimized(client, toplevel);
+    } else if (action == WINDOW_DECORATION_HIT_MAXIMIZE) {
+        if (surface->fullscreen)
+            server_xdg_toplevel_unset_fullscreen(client, toplevel);
+        else if (surface->maximized)
+            server_xdg_toplevel_unset_maximized(client, toplevel);
+        else
+            server_xdg_toplevel_set_maximized(client, toplevel);
+        window_raise(state, surface);
+        keyboard_focus_set(state, surface);
+    } else if (action == WINDOW_DECORATION_HIT_CLOSE) {
+        xdg_toplevel_send_close(toplevel);
+    }
+    render_scene(state);
 }
 
 static void xdg_toplevel_decoration_apply(surface_state_t *surface,
@@ -7829,15 +8590,30 @@ static void server_xdg_toplevel_set_fullscreen(struct wl_client *client,
                                         struct wl_resource *output) {
     surface_state_t *surface = wl_resource_get_user_data(resource);
     if (surface) {
-        if (!surface->fullscreen || surface->maximized)
-            desktop_generation_advance(surface->compositor);
-        surface->fullscreen = 1;
-        surface->maximized = 0;
         int32_t geometry_x = 0, geometry_y = 0;
         surface_window_geometry_get(surface, &geometry_x, &geometry_y,
                                     NULL, NULL);
+        int64_t previous_window_x = (int64_t)surface->x + geometry_x;
+        int64_t previous_window_y = (int64_t)surface->y + geometry_y;
+        if (!surface->fullscreen || surface->maximized)
+            desktop_generation_advance(surface->compositor);
+        if (!surface->fullscreen && !surface->maximized &&
+            surface->tiled_edge == WINDOW_TILE_NONE &&
+            !surface->normal_geometry_valid && surface->pixels &&
+            surface->width && surface->height) {
+            surface->normal_x = surface->x;
+            surface->normal_y = surface->y;
+            surface->normal_width = surface->width;
+            surface->normal_height = surface->height;
+            surface->normal_geometry_valid = 1;
+        }
+        surface->fullscreen = 1;
+        surface->maximized = 0;
+        surface->tiled_edge = WINDOW_TILE_NONE;
         surface->x = surface_offset_position(0, -(int64_t)geometry_x);
         surface->y = surface_offset_position(0, -(int64_t)geometry_y);
+        window_popup_position_changed(surface, previous_window_x,
+                                      previous_window_y);
         if (surface->initial_configure_sent)
             xdg_toplevel_send_state_configure(surface);
     }
@@ -14116,6 +14892,26 @@ static void keyboard_focus_set(compositor_state_t *state,
     surface_state_t *old_surface = state->keyboard_focus;
     surface_state_t *old_window = window_surface_root(old_surface);
     surface_state_t *new_window = window_surface_root(surface);
+    int decoration_press_canceled = 0;
+    if (old_window != new_window && old_window) {
+        if (state->window_decoration_press_surface == old_window) {
+            window_decoration_press_clear(state);
+            decoration_press_canceled = 1;
+        }
+        for (size_t i = 0; i < sizeof(state->touch_points) /
+                                sizeof(state->touch_points[0]); ++i) {
+            touch_point_state_t *point = &state->touch_points[i];
+            if (!point->active || !point->shell_handled ||
+                point->shell_surface != old_window)
+                continue;
+            if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MINIMIZE ||
+                point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MAXIMIZE ||
+                point->shell_action == TOUCH_SHELL_ACTION_WINDOW_CLOSE) {
+                point->shell_action = TOUCH_SHELL_ACTION_NONE;
+                decoration_press_canceled = 1;
+            }
+        }
+    }
     if (old_window && old_window->xdg_toplevel_resource &&
         old_window->workspace_id < WL_DEMO_WORKSPACE_COUNT)
         state->workspace_focus[old_window->workspace_id] = old_window;
@@ -14181,6 +14977,7 @@ static void keyboard_focus_set(compositor_state_t *state,
     if (!surface) {
         text_input_focus_update(state, old_surface, NULL);
         keyboard_shortcuts_inhibitors_focus_update(state, NULL);
+        if (decoration_press_canceled) render_scene(state);
         return;
     }
     struct wl_client *client = new_client;
@@ -14207,6 +15004,8 @@ static void keyboard_focus_set(compositor_state_t *state,
             .type = OS_LINUX_INPUT_EVENT_MOUSE_MOTION,
         };
         pointer_deliver(state, &reevaluate);
+        render_scene(state);
+    } else if (decoration_press_canceled) {
         render_scene(state);
     }
 }
@@ -14534,6 +15333,58 @@ static uint32_t window_collect(compositor_state_t *state,
     return count;
 }
 
+static uint32_t dock_item_collect(compositor_state_t *state,
+                                 dock_item_t *items) {
+    if (!state || !items) return 0;
+    surface_state_t *windows[WL_DEMO_MAX_SURFACES];
+    uint32_t window_count = window_collect(state, windows);
+    surface_state_t *focused = window_surface_root(state->keyboard_focus);
+    uint32_t item_count = 0;
+    for (uint32_t i = 0; i < window_count; ++i) {
+        surface_state_t *window = windows[i];
+        /* Only App Manager identities that still resolve to an OS catalog
+         * entry are groupable. Client-provided app_id/title never keys a task. */
+        uint64_t entry_id = window->app_entry_id &&
+            desktop_app_by_entry_id(window->app_entry_id)
+                ? window->app_entry_id : 0;
+        int is_focused = window == focused;
+        int priority = is_focused ? 4 :
+            !window->minimized &&
+                window->workspace_id == state->active_workspace ? 3 :
+            !window->minimized ? 2 :
+            window->workspace_id == state->active_workspace ? 1 : 0;
+        uint32_t item_index = item_count;
+        if (entry_id) {
+            for (uint32_t j = 0; j < item_count; ++j) {
+                if (items[j].app_entry_id == entry_id) {
+                    item_index = j;
+                    break;
+                }
+            }
+        }
+        if (item_index == item_count) {
+            if (item_count >= WL_DEMO_MAX_SURFACES) break;
+            items[item_index].window = window;
+            items[item_index].app_entry_id = entry_id;
+            items[item_index].window_count = 1U;
+            items[item_index].active = is_focused;
+            items[item_index].representative_priority = priority;
+            ++item_count;
+            continue;
+        }
+
+        dock_item_t *item = &items[item_index];
+        if (item->window_count < UINT32_MAX) ++item->window_count;
+        if (is_focused || (!item->active &&
+                           priority >= item->representative_priority)) {
+            item->window = window;
+            item->active = is_focused;
+            item->representative_priority = priority;
+        }
+    }
+    return item_count;
+}
+
 static surface_state_t *workspace_window_pick(
     compositor_state_t *state, uint32_t workspace_id,
     surface_state_t *exclude) {
@@ -14699,9 +15550,9 @@ static int workspace_move_focused(compositor_state_t *state,
 
 static surface_state_t *dock_window_at(compositor_state_t *state,
                                        int32_t x, int32_t y) {
-    surface_state_t *windows[WL_DEMO_MAX_SURFACES];
+    dock_item_t items[WL_DEMO_MAX_SURFACES];
     if (!state) return NULL;
-    uint32_t count = window_collect(state, windows);
+    uint32_t count = dock_item_collect(state, items);
     uint32_t top, start_x, button_width, gap;
     dock_layout((uint32_t)state->screen.width,
                 (uint32_t)state->screen.height, count,
@@ -14711,9 +15562,41 @@ static surface_state_t *dock_window_at(compositor_state_t *state,
         uint32_t left = start_x + i * (button_width + gap);
         if (x >= (int32_t)left &&
             x < (int32_t)(left + button_width))
-            return windows[i];
+            return items[i].window;
     }
     return NULL;
+}
+
+static void dock_window_activate(compositor_state_t *state,
+                                 surface_state_t *target) {
+    if (!state || !target) return;
+    target = window_surface_root(target);
+    if (!target || !target->xdg_toplevel_resource || !target->pixels ||
+        !target->width || !target->height ||
+        target->workspace_id >= WL_DEMO_WORKSPACE_COUNT)
+        return;
+
+    surface_state_t *focused = window_surface_root(state->keyboard_focus);
+    if (!target->minimized &&
+        target->workspace_id == state->active_workspace &&
+        focused == target) {
+        window_minimized_set(target, 1);
+        surface_state_t *fallback = workspace_window_pick(
+            state, state->active_workspace, target);
+        if (fallback) {
+            window_raise(state, fallback);
+            keyboard_focus_set(state, fallback);
+        } else {
+            keyboard_focus_set(state, NULL);
+        }
+        return;
+    }
+
+    if (target->workspace_id != state->active_workspace)
+        (void)workspace_switch(state, target->workspace_id);
+    window_minimized_set(target, 0);
+    window_raise(state, target);
+    keyboard_focus_set(state, target);
 }
 
 static void window_raise(compositor_state_t *state, surface_state_t *root) {
@@ -14960,6 +15843,61 @@ static int dock_launcher_modifier_down(const compositor_state_t *state) {
         key_is_pressed(state, 100U));
 }
 
+static int window_tile_toggle(compositor_state_t *state,
+                              surface_state_t *window,
+                              uint32_t tiled_edge) {
+    if (!state || !window ||
+        (tiled_edge != WINDOW_TILE_LEFT &&
+         tiled_edge != WINDOW_TILE_RIGHT))
+        return 0;
+    window = window_surface_root(window);
+    if (!window || !window->xdg_toplevel_resource || !window->pixels ||
+        !window->width || !window->height ||
+        window->workspace_id != state->active_workspace ||
+        wl_resource_get_version(window->xdg_toplevel_resource) < 2)
+        return 0;
+
+    if (window->tiled_edge == tiled_edge) {
+        window->tiled_edge = WINDOW_TILE_NONE;
+        window_tile_restore_geometry(window);
+        desktop_generation_advance(state);
+        if (window->initial_configure_sent)
+            xdg_toplevel_send_state_configure(window);
+        render_scene(state);
+        return 1;
+    }
+
+    uint32_t previous_edge = window->tiled_edge;
+    int previous_maximized = window->maximized;
+    int previous_fullscreen = window->fullscreen;
+    if (!window->normal_geometry_valid && !previous_edge &&
+        !previous_maximized && !previous_fullscreen) {
+        window->normal_x = window->x;
+        window->normal_y = window->y;
+        window->normal_width = window->width;
+        window->normal_height = window->height;
+        window->normal_geometry_valid = 1;
+    }
+    window->tiled_edge = tiled_edge;
+    uint32_t tile_width = 0, tile_height = 0;
+    if (window_tile_dimensions(window, &tile_width, &tile_height) != 0) {
+        window->tiled_edge = previous_edge;
+        return 0;
+    }
+
+    window->maximized = 0;
+    window->fullscreen = 0;
+    window_minimized_set(window, 0);
+    window_tile_position_apply(window, tile_width);
+    desktop_generation_advance(state);
+    window_raise(state, window);
+    keyboard_focus_set(state, window);
+    if (window->initial_configure_sent)
+        xdg_toplevel_send_state_configure(window);
+    render_scene(state);
+    return 1;
+}
+
 static int window_cycle_focus(compositor_state_t *state) {
     surface_state_t *windows[WL_DEMO_MAX_SURFACES];
     if (!state) return 0;
@@ -15054,6 +15992,14 @@ static int window_keyboard_move_begin(compositor_state_t *state) {
         state->drag_active || state->interactive_move_surface ||
         state->interactive_resize_surface || state->pointer_buttons_down)
         return -1;
+
+    if (window->tiled_edge != WINDOW_TILE_NONE) {
+        window->tiled_edge = WINDOW_TILE_NONE;
+        window_tile_restore_geometry(window);
+        desktop_generation_advance(state);
+        if (window->initial_configure_sent)
+            xdg_toplevel_send_state_configure(window);
+    }
 
     if (state->window_menu_surface) window_menu_clear(state);
     state->wm_task_switcher_visible = 0;
@@ -15161,6 +16107,14 @@ static int window_keyboard_resize_begin(compositor_state_t *state) {
         state->drag_active || state->interactive_move_surface ||
         state->interactive_resize_surface || state->pointer_buttons_down)
         return -1;
+
+    if (window->tiled_edge != WINDOW_TILE_NONE) {
+        window->tiled_edge = WINDOW_TILE_NONE;
+        window_tile_restore_geometry(window);
+        desktop_generation_advance(state);
+        if (window->initial_configure_sent)
+            xdg_toplevel_send_state_configure(window);
+    }
 
     int32_t width = 0, height = 0;
     surface_window_geometry_get(window, NULL, NULL, &width, &height);
@@ -15563,6 +16517,21 @@ static void keyboard_deliver(compositor_state_t *state,
         shortcuts_inhibited = keyboard_shortcuts_inhibited(state);
         if (event->value == 2U &&
             ((code == 105U &&
+              (state->wm_suppress_tiling_key_release_mask & 1U)) ||
+             (code == 106U &&
+              (state->wm_suppress_tiling_key_release_mask & 2U))))
+            return;
+        if (!event->value &&
+            ((code == 105U &&
+              (state->wm_suppress_tiling_key_release_mask & 1U)) ||
+             (code == 106U &&
+              (state->wm_suppress_tiling_key_release_mask & 2U)))) {
+            state->wm_suppress_tiling_key_release_mask &=
+                code == 105U ? ~1U : ~2U;
+            return;
+        }
+        if (event->value == 2U &&
+            ((code == 105U &&
               (state->wm_suppress_workspace_key_release_mask & 1U)) ||
              (code == 106U &&
               (state->wm_suppress_workspace_key_release_mask & 2U))))
@@ -15749,6 +16718,18 @@ static void keyboard_deliver(compositor_state_t *state,
             }
             return;
         }
+        if (event->value == 1U && (code == 105U || code == 106U) &&
+            (state->wm_meta_down == 125U || state->wm_meta_down == 126U ||
+             key_is_pressed(state, 125U) || key_is_pressed(state, 126U))) {
+            uint32_t direction = code == 105U ? 1U : 2U;
+            state->wm_suppress_tiling_key_release_mask |= direction;
+            surface_state_t *window =
+                window_surface_root(state->keyboard_focus);
+            if (window && !window->minimized)
+                (void)window_tile_toggle(state, window,
+                    code == 105U ? WINDOW_TILE_LEFT : WINDOW_TILE_RIGHT);
+            return;
+        }
         if ((event->value == 1U || event->value == 2U) &&
             (code == 105U || code == 106U) &&
             (key_is_pressed(state, 29U) || key_is_pressed(state, 97U)) &&
@@ -15898,6 +16879,7 @@ deliver_key:
         state->wm_suppress_tab_release = 0;
         state->wm_suppress_f4_release = 0;
         state->wm_suppress_workspace_key_release_mask = 0;
+        state->wm_suppress_tiling_key_release_mask = 0;
         state->wm_suppress_f10_release = 0;
         state->wm_suppress_f3_release = 0;
         state->wm_suppress_f7_release = 0;
@@ -16200,13 +17182,6 @@ static void touch_deliver(compositor_state_t *state,
     }
 }
 
-enum {
-    WINDOW_DECORATION_HIT_NONE = 0,
-    WINDOW_DECORATION_HIT_TITLE = 1,
-    WINDOW_DECORATION_HIT_CLOSE = 2,
-    WINDOW_DECORATION_HIT_RESIZE = 3,
-};
-
 static int window_decoration_hit_test(compositor_state_t *state,
                                       int32_t x, int32_t y,
                                       surface_state_t **window_out,
@@ -16233,12 +17208,16 @@ static int window_decoration_hit_test(compositor_state_t *state,
     }
     for (uint32_t i = count; i > 0; --i) {
         surface_state_t *window = windows[i - 1U];
-        if (window == client_root ||
-            (client_root_index >= 0 &&
-             client_root_index > (int32_t)(i - 1U)))
+        int maximized = window &&
+            (window->maximized || window->tiled_edge != WINDOW_TILE_NONE) &&
+            !window->fullscreen;
+        if (window == client_root &&
+            !(maximized && window_has_server_caption(window)))
             return WINDOW_DECORATION_HIT_NONE;
-        if (surface_hidden_by_minimize(window)) continue;
-        if (!window_uses_server_decoration(window)) continue;
+        if (window != client_root && client_root_index >= 0 &&
+            client_root_index > (int32_t)(i - 1U))
+            return WINDOW_DECORATION_HIT_NONE;
+        if (!window_has_server_caption(window)) continue;
         int32_t geometry_x = 0, geometry_y = 0;
         int32_t geometry_width = 0, geometry_height = 0;
         surface_window_geometry_get(window, &geometry_x, &geometry_y,
@@ -16249,22 +17228,46 @@ static int window_decoration_hit_test(compositor_state_t *state,
         int64_t window_y = (int64_t)window->y + geometry_y;
         int64_t left = window_x;
         int64_t right = window_x + geometry_width;
-        int64_t top = window_y -
-                      WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
+        int64_t caption_top = maximized ? window_y : window_y -
+                              WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
         int64_t bottom = window_y + geometry_height;
-        int64_t frame_left = left - WL_DEMO_DECORATION_BORDER;
-        int64_t frame_right = right + WL_DEMO_DECORATION_BORDER;
-        int64_t frame_top = top;
-        int64_t frame_bottom = bottom + WL_DEMO_DECORATION_BORDER;
+        int64_t frame_left = maximized ? left
+            : left - WL_DEMO_DECORATION_BORDER;
+        int64_t frame_right = maximized ? right
+            : right + WL_DEMO_DECORATION_BORDER;
+        int64_t frame_top = caption_top;
+        int64_t frame_bottom = maximized ? bottom
+            : bottom + WL_DEMO_DECORATION_BORDER;
         if ((int64_t)x < frame_left || (int64_t)x >= frame_right ||
             (int64_t)y < frame_top || (int64_t)y >= frame_bottom)
             continue;
         if (window_out) *window_out = window;
 
+        uint32_t button_width = window_decoration_control_width(
+            (uint32_t)geometry_width);
+        int64_t buttons_left = right - 3U * button_width;
+        if ((int64_t)y >= caption_top &&
+            (int64_t)y < caption_top + WL_DEMO_DECORATION_TITLEBAR_HEIGHT &&
+            (int64_t)x >= buttons_left && (int64_t)x < right) {
+            uint32_t button_index = (uint32_t)(((int64_t)x - buttons_left) /
+                                               button_width);
+            if (button_index == 0U)
+                return WINDOW_DECORATION_HIT_MINIMIZE;
+            if (button_index == 1U)
+                return WINDOW_DECORATION_HIT_MAXIMIZE;
+            return WINDOW_DECORATION_HIT_CLOSE;
+        }
+        if (maximized) {
+            if ((int64_t)y >= caption_top &&
+                (int64_t)y < caption_top + WL_DEMO_DECORATION_TITLEBAR_HEIGHT)
+                return WINDOW_DECORATION_HIT_TITLE;
+            return WINDOW_DECORATION_HIT_NONE;
+        }
+
         uint32_t edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
         int near_left = (int64_t)x < left;
         int near_right = (int64_t)x >= right;
-        int near_top = (int64_t)y < top + WL_DEMO_DECORATION_BORDER;
+        int near_top = (int64_t)y < caption_top + WL_DEMO_DECORATION_BORDER;
         int near_bottom = (int64_t)y >= bottom;
         if (near_left) edges |= XDG_TOPLEVEL_RESIZE_EDGE_LEFT;
         if (near_right) edges |= XDG_TOPLEVEL_RESIZE_EDGE_RIGHT;
@@ -16274,11 +17277,6 @@ static int window_decoration_hit_test(compositor_state_t *state,
             if (resize_edges_out) *resize_edges_out = edges;
             return WINDOW_DECORATION_HIT_RESIZE;
         }
-
-        int64_t close_left = right - 21;
-        int64_t close_top = window_y - 21;
-        if ((int64_t)x >= close_left && (int64_t)y >= close_top)
-            return WINDOW_DECORATION_HIT_CLOSE;
         return WINDOW_DECORATION_HIT_TITLE;
     }
     return WINDOW_DECORATION_HIT_NONE;
@@ -16508,9 +17506,7 @@ static int touch_shell_down(compositor_state_t *state,
                                 NULL);
         surface_state_t *target = dock_window_at(state, x, y);
         if (target) {
-            window_minimized_set(target, 0);
-            window_raise(state, target);
-            keyboard_focus_set(state, target);
+            dock_window_activate(state, target);
             render_scene(state);
         }
         return 1;
@@ -16534,9 +17530,18 @@ static int touch_shell_down(compositor_state_t *state,
         }
         window_raise(state, decorated_window);
         keyboard_focus_set(state, decorated_window);
-        if (decoration_hit == WINDOW_DECORATION_HIT_CLOSE) {
-            /* Treat touch as a click: validate the release location first. */
+        if (decoration_hit == WINDOW_DECORATION_HIT_MINIMIZE) {
+            point->shell_action = TOUCH_SHELL_ACTION_WINDOW_MINIMIZE;
+            point->shell_current_x = x;
+            point->shell_current_y = y;
+        } else if (decoration_hit == WINDOW_DECORATION_HIT_MAXIMIZE) {
+            point->shell_action = TOUCH_SHELL_ACTION_WINDOW_MAXIMIZE;
+            point->shell_current_x = x;
+            point->shell_current_y = y;
+        } else if (decoration_hit == WINDOW_DECORATION_HIT_CLOSE) {
             point->shell_action = TOUCH_SHELL_ACTION_WINDOW_CLOSE;
+            point->shell_current_x = x;
+            point->shell_current_y = y;
         } else if (decoration_hit == WINDOW_DECORATION_HIT_RESIZE) {
             point->shell_action = TOUCH_SHELL_ACTION_WINDOW_RESIZE;
             touch_shell_window_capture(point, decorated_window, x, y,
@@ -16544,6 +17549,13 @@ static int touch_shell_down(compositor_state_t *state,
         } else if (decoration_hit == WINDOW_DECORATION_HIT_TITLE &&
                    !decorated_window->maximized &&
                    !decorated_window->fullscreen) {
+            if (decorated_window->tiled_edge != WINDOW_TILE_NONE) {
+                decorated_window->tiled_edge = WINDOW_TILE_NONE;
+                window_tile_restore_geometry(decorated_window);
+                desktop_generation_advance(state);
+                if (decorated_window->initial_configure_sent)
+                    xdg_toplevel_send_state_configure(decorated_window);
+            }
             point->shell_action = TOUCH_SHELL_ACTION_WINDOW_MOVE;
             touch_shell_window_capture(point, decorated_window, x, y,
                                        XDG_TOPLEVEL_RESIZE_EDGE_NONE);
@@ -16559,6 +17571,31 @@ static void touch_shell_motion(compositor_state_t *state,
                                touch_point_state_t *point,
                                int32_t x, int32_t y) {
     if (!state || !point || !point->shell_handled) return;
+    if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MINIMIZE ||
+        point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MAXIMIZE ||
+        point->shell_action == TOUCH_SHELL_ACTION_WINDOW_CLOSE) {
+        uint32_t action = point->shell_action ==
+                TOUCH_SHELL_ACTION_WINDOW_MINIMIZE
+            ? WINDOW_DECORATION_HIT_MINIMIZE
+            : point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MAXIMIZE
+                ? WINDOW_DECORATION_HIT_MAXIMIZE
+                : WINDOW_DECORATION_HIT_CLOSE;
+        surface_state_t *hit_window = NULL;
+        uint32_t resize_edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+        int hit = window_decoration_hit_test(state, x, y, &hit_window,
+                                             &resize_edges);
+        if (hit != (int)action || hit_window != point->shell_surface) {
+            point->shell_action = TOUCH_SHELL_ACTION_NONE;
+            render_scene(state);
+            return;
+        }
+        if (point->shell_current_x != x || point->shell_current_y != y) {
+            point->shell_current_x = x;
+            point->shell_current_y = y;
+            render_scene(state);
+        }
+        return;
+    }
     if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MOVE ||
         point->shell_action == TOUCH_SHELL_ACTION_WINDOW_RESIZE) {
         touch_shell_window_motion(state, point, x, y);
@@ -16609,16 +17646,27 @@ static void touch_shell_up(compositor_state_t *state,
             window_menu_activate(state, activate_row);
         else
             render_scene(state);
-    } else if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_CLOSE) {
-        /* A contact moved off the close target must cancel the action. */
+    } else if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_CLOSE ||
+               point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MINIMIZE ||
+               point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MAXIMIZE) {
+        uint32_t action = point->shell_action ==
+                TOUCH_SHELL_ACTION_WINDOW_MINIMIZE
+            ? WINDOW_DECORATION_HIT_MINIMIZE
+            : point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MAXIMIZE
+                ? WINDOW_DECORATION_HIT_MAXIMIZE
+                : WINDOW_DECORATION_HIT_CLOSE;
         surface_state_t *hit_window = NULL;
         uint32_t resize_edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
         int hit = window_decoration_hit_test(state, x, y, &hit_window,
                                              &resize_edges);
         surface_state_t *window = point->shell_surface;
-        if (window && hit == WINDOW_DECORATION_HIT_CLOSE &&
-            hit_window == window && window->xdg_toplevel_resource)
-            xdg_toplevel_send_close(window->xdg_toplevel_resource);
+        int focused = window && window_surface_root(state->keyboard_focus) ==
+                                  window;
+        point->shell_action = TOUCH_SHELL_ACTION_NONE;
+        if (window && focused && hit == (int)action && hit_window == window)
+            window_decoration_button_activate(state, window, action);
+        else
+            render_scene(state);
     }
 }
 
@@ -17027,6 +18075,18 @@ static void pointer_deliver(compositor_state_t *state,
             }
             render_scene(state);
         }
+        if (state->window_decoration_press_surface) {
+            surface_state_t *hit_window = NULL;
+            uint32_t resize_edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+            int hit = window_decoration_hit_test(
+                state, state->pointer_x, state->pointer_y,
+                &hit_window, &resize_edges);
+            if (hit_window != state->window_decoration_press_surface ||
+                hit != (int)state->window_decoration_press_action) {
+                window_decoration_press_clear(state);
+                render_scene(state);
+            }
+        }
         if (state->pointer_buttons_down && state->pointer_grab_surface) {
             struct wl_client *owner = state->pointer_grab_client;
             if (owner) {
@@ -17265,6 +18325,26 @@ static void pointer_deliver(compositor_state_t *state,
                 state->dock_pointer_grab = 0;
             return;
         }
+        if (!event->value && state->window_decoration_press_surface &&
+            event->code == state->window_decoration_press_button) {
+            surface_state_t *pressed_surface =
+                state->window_decoration_press_surface;
+            uint32_t pressed_action = state->window_decoration_press_action;
+            surface_state_t *hit_window = NULL;
+            uint32_t resize_edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+            int hit = window_decoration_hit_test(
+                state, state->pointer_x, state->pointer_y,
+                &hit_window, &resize_edges);
+            int activate = is_left_button && hit_window == pressed_surface &&
+                hit == (int)pressed_action &&
+                window_surface_root(state->keyboard_focus) == pressed_surface;
+            window_decoration_press_clear(state);
+            if (activate)
+                window_decoration_button_activate(
+                    state, pressed_surface, pressed_action);
+            render_scene(state);
+            return;
+        }
         if (is_left_button && event->value && state->show_dock &&
             state->pointer_y >= (int32_t)(state->screen.height -
                 dock_height((uint32_t)state->screen.height))) {
@@ -17273,12 +18353,16 @@ static void pointer_deliver(compositor_state_t *state,
                 state, state->pointer_x, state->pointer_y);
             if (target) {
                 int restored_minimized = target->minimized;
-                window_minimized_set(target, 0);
-                window_raise(state, target);
-                keyboard_focus_set(state, target);
+                int toggled_active = !target->minimized &&
+                    target->workspace_id == state->active_workspace &&
+                    window_surface_root(state->keyboard_focus) == target;
+                dock_window_activate(state, target);
                 render_scene(state);
                 if (restored_minimized) {
                     printf("Wayland Dock restored minimized window and focus\n");
+                    fflush(stdout);
+                } else if (toggled_active) {
+                    printf("Wayland Dock minimized active window\n");
                     fflush(stdout);
                 }
                 if (!state->dock_activation_logged) {
@@ -17317,10 +18401,15 @@ static void pointer_deliver(compositor_state_t *state,
                 }
                 window_raise(state, decorated_window);
                 keyboard_focus_set(state, decorated_window);
-                if (decoration_hit == WINDOW_DECORATION_HIT_CLOSE) {
-                    if (decorated_window->xdg_toplevel_resource)
-                        xdg_toplevel_send_close(
-                            decorated_window->xdg_toplevel_resource);
+                if (decoration_hit == WINDOW_DECORATION_HIT_MINIMIZE ||
+                    decoration_hit == WINDOW_DECORATION_HIT_MAXIMIZE ||
+                    decoration_hit == WINDOW_DECORATION_HIT_CLOSE) {
+                    state->window_decoration_press_surface = decorated_window;
+                    state->window_decoration_press_action =
+                        (uint32_t)decoration_hit;
+                    state->window_decoration_press_button = event->code;
+                    state->interactive_move_surface = NULL;
+                    state->interactive_resize_surface = NULL;
                 } else if (decoration_hit == WINDOW_DECORATION_HIT_RESIZE) {
                     state->interactive_move_surface = NULL;
                     state->interactive_resize_surface = decorated_window;
@@ -17348,6 +18437,15 @@ static void pointer_deliver(compositor_state_t *state,
                            !decorated_window->fullscreen) {
                     state->interactive_resize_surface = NULL;
                     state->interactive_move_surface = decorated_window;
+                    state->interactive_move_button = event->code;
+                    if (decorated_window->tiled_edge != WINDOW_TILE_NONE) {
+                        decorated_window->tiled_edge = WINDOW_TILE_NONE;
+                        window_tile_restore_geometry(decorated_window);
+                        desktop_generation_advance(state);
+                        if (decorated_window->initial_configure_sent)
+                            xdg_toplevel_send_state_configure(
+                                decorated_window);
+                    }
                     state->interactive_pointer_x = state->pointer_x;
                     state->interactive_pointer_y = state->pointer_y;
                     int32_t geometry_x = 0, geometry_y = 0;
@@ -17368,10 +18466,73 @@ static void pointer_deliver(compositor_state_t *state,
             state->pointer_grab_client = wl_resource_get_client(
                 state->pointer_focus->wl_surface_resource);
         }
-        if (!event->value &&
-            is_left_button &&
-            state->interactive_move_surface)
+        if (!event->value && is_left_button &&
+            state->interactive_move_surface) {
+            surface_state_t *moving = state->interactive_move_surface;
+            uint32_t move_button = state->interactive_move_button;
+            int64_t moved_x = (int64_t)state->pointer_x -
+                state->interactive_pointer_x;
+            int64_t moved_y = (int64_t)state->pointer_y -
+                state->interactive_pointer_y;
+            if (moved_x < 0) moved_x = -moved_x;
+            if (moved_y < 0) moved_y = -moved_y;
+            int snap_eligible = move_button == OS_LINUX_MOUSE_BUTTON_LEFT &&
+                !state->pointer_buttons_down && moved_x + moved_y >= 8 &&
+                state->screen.width >= 320U &&
+                state->screen.width <= INT32_MAX &&
+                state->screen.height >= 240U &&
+                moving->xdg_toplevel_resource && !moving->is_popup &&
+                window_surface_root(moving) == moving &&
+                moving->workspace_id == state->active_workspace &&
+                !moving->minimized && !moving->maximized &&
+                !moving->fullscreen &&
+                moving->tiled_edge == WINDOW_TILE_NONE;
+            /* Prefer top-edge maximize at the corners, as on desktop shells
+             * that reserve the top edge for maximize previews. */
+            int snap_to_maximize = snap_eligible && state->pointer_y <= 12;
+            uint32_t snap_to_tile = WINDOW_TILE_NONE;
+            if (snap_eligible && !snap_to_maximize &&
+                state->pointer_x <= 12)
+                snap_to_tile = WINDOW_TILE_LEFT;
+            else if (snap_eligible && !snap_to_maximize &&
+                     state->pointer_x >=
+                        (int32_t)state->screen.width - 13)
+                snap_to_tile = WINDOW_TILE_RIGHT;
             state->interactive_move_surface = NULL;
+            state->interactive_move_button = 0;
+            if (snap_to_maximize || snap_to_tile != WINDOW_TILE_NONE) {
+                /* Drag motion updates the live position but does not require
+                 * a client buffer commit. Preserve that final position so
+                 * unmaximizing/untile restores where the user dropped it. */
+                if (moving->normal_geometry_valid) {
+                    moving->normal_x = moving->x;
+                    moving->normal_y = moving->y;
+                    moving->normal_width = moving->width;
+                    moving->normal_height = moving->height;
+                }
+            }
+            if (snap_to_maximize) {
+                int32_t geometry_x = 0, geometry_y = 0;
+                surface_window_geometry_get(moving, &geometry_x,
+                                            &geometry_y, NULL, NULL);
+                int64_t old_window_x = (int64_t)moving->x + geometry_x;
+                int64_t old_window_y = (int64_t)moving->y + geometry_y;
+                struct wl_client *owner = wl_resource_get_client(
+                    moving->xdg_toplevel_resource);
+                server_xdg_toplevel_set_maximized(
+                    owner, moving->xdg_toplevel_resource);
+                int64_t new_window_x = (int64_t)moving->x + geometry_x;
+                int64_t new_window_y = (int64_t)moving->y + geometry_y;
+                if (old_window_x != new_window_x ||
+                    old_window_y != new_window_y)
+                    popup_parent_geometry_changed(state, moving,
+                        new_window_x - old_window_x,
+                        new_window_y - old_window_y, 0);
+                render_scene(state);
+            } else if (snap_to_tile != WINDOW_TILE_NONE) {
+                (void)window_tile_toggle(state, moving, snap_to_tile);
+            }
+        }
         if (!event->value &&
             is_left_button &&
             state->interactive_resize_surface)
@@ -17512,6 +18673,7 @@ static void pointer_deliver(compositor_state_t *state,
         if (state->drag_active || state->drag_dropped)
             data_drag_cancel(state, 1);
         if (state->window_menu_surface) window_menu_clear(state);
+        window_decoration_press_clear(state);
         state->window_menu_swallow_release_mask = 0;
         state->pointer_swallow_release_mask = 0;
         state->pointer_buttons_down = 0;
@@ -18258,7 +19420,7 @@ static void desktop_session_poll(compositor_state_t *state) {
                         reply.data[0] = OS_DESKTOP_STATUS_INVALID;
                     } else {
                         uint64_t ticks = (uint64_t)syscall(
-                            OS_LINUX_SYS_CLOCK_TICKS, 0);
+                            SYS_CLOCK_TICKS, 0);
                         uint64_t last =
                             state->notification_last_post_ticks[app_index];
                         if (last && ticks >= last && ticks - last < 100U) {
@@ -18732,8 +19894,9 @@ static void desktop_session_poll(compositor_state_t *state) {
                                 if (!surface ||
                                     !surface->xdg_toplevel_resource)
                                     continue;
-                                if (surface->maximized &&
-                                    !surface->fullscreen)
+                                if ((surface->maximized &&
+                                     !surface->fullscreen) ||
+                                    surface->tiled_edge != WINDOW_TILE_NONE)
                                     xdg_toplevel_send_state_configure(surface);
                                 else
                                     xdg_toplevel_send_preconfigure_events(
@@ -19341,6 +20504,14 @@ static void *compositor_thread(void *argument) {
     state->viewporter_global = wl_global_create(
         state->display, &wp_viewporter_interface, 1, state, bind_viewporter);
     if (!state->viewporter_global) { printf("Wayland viewporter global creation failed: errno=%d\n", errno); goto failed; }
+    state->single_pixel_buffer_manager_global = wl_global_create(
+        state->display, &wp_single_pixel_buffer_manager_v1_interface, 1,
+        state, bind_single_pixel_buffer_manager);
+    if (!state->single_pixel_buffer_manager_global) { printf("Wayland single-pixel buffer manager global creation failed: errno=%d\n", errno); goto failed; }
+    state->presentation_global = wl_global_create(
+        state->display, &wp_presentation_interface, 2, state,
+        bind_presentation);
+    if (!state->presentation_global) { printf("Wayland presentation global creation failed: errno=%d\n", errno); goto failed; }
     state->fractional_scale_global = wl_global_create(
         state->display, &wp_fractional_scale_manager_v1_interface, 1, state,
         bind_fractional_scale_manager);
@@ -26532,7 +27703,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
         close_y, &hit_window, &resize_edges);
     if (geometry_width != (int32_t)buffer_width ||
         geometry_height != (int32_t)buffer_height ||
-        close_pixel != 0xff8b3e49U ||
+        close_pixel != 0xff29465fU ||
         close_hit != WINDOW_DECORATION_HIT_CLOSE ||
         hit_window != server_surface) {
         printf("Wayland xdg decoration rendering/hit-test failed: mode=%u window=%d,%d %dx%d close=%08x hit=%d owns=%d\n",
@@ -26693,7 +27864,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
             ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE ||
         xdg_decoration_scene_color_count(compositor, close_x - 2,
             close_y - 2, WL_DEMO_DECORATION_CLOSE_SIZE,
-            WL_DEMO_DECORATION_CLOSE_SIZE, 0xff8b3e49U) == 0) {
+            WL_DEMO_DECORATION_CLOSE_SIZE, 0xff29465fU) == 0) {
         printf("Wayland xdg decoration server-side restore failed: applied=%u expected=%u close=%08x at=%d,%d window=%d,%d size=%dx%d errno=%d\n",
                server_surface->decoration_mode,
                ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE,
@@ -26916,7 +28087,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
     uint32_t close_pixels_before_destroy =
         xdg_decoration_scene_color_count(compositor, close_probe_x,
             close_probe_y, WL_DEMO_DECORATION_CLOSE_SIZE,
-            WL_DEMO_DECORATION_CLOSE_SIZE, 0xff8b3e49U);
+            WL_DEMO_DECORATION_CLOSE_SIZE, 0xff29465fU);
     printf("Wayland touch decoration move/resize configure PASS\n");
     fflush(stdout);
     phase = "decoration destruction commit";
@@ -26952,7 +28123,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
         server_surface->decoration_mode != 0 ||
         xdg_decoration_scene_color_count(compositor, close_probe_x,
             close_probe_y, WL_DEMO_DECORATION_CLOSE_SIZE,
-            WL_DEMO_DECORATION_CLOSE_SIZE, 0xff8b3e49U) != 0 ||
+            WL_DEMO_DECORATION_CLOSE_SIZE, 0xff29465fU) != 0 ||
         window_uses_server_decoration(server_surface))
         goto cleanup;
 

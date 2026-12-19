@@ -120,10 +120,109 @@ enum {
     SYS_GROUP_MEMOBJ_REVOKE = 74,
     /* RPC using only CAP_WRITE on the caller's request endpoint. */
     SYS_EP_CALL_WRITE = 76,
+    /* Kernel-mediated masked FORCEWAKE write for the exact Intel A7A8 GT
+     * service: (device_cap, one_allowed_bit, value_subset_of_bit). */
+    SYS_I915_FORCEWAKE_UPDATE = 77,
+    /* SYS_FIRMWARE_BLOB_INFO(firmware_cap, writable_info_ptr, capacity). */
+    SYS_FIRMWARE_BLOB_INFO = 78,
+    /* Irreversibly disable CPU/device writes to a broker-backed MemoryObject:
+     * (memobj_cap). Requires an active DMA lease owned by the caller's group
+     * and no current writable CPU or device mapping. */
+    SYS_MEMOBJ_SEAL_WRITES = 79,
+    /* Read-only, fail-closed Intel ADLP GuC profile/geometry plan (no PTE
+     * binding or upload):
+     * (device_cap, staged_memobj_cap, output_ptr, output_capacity). */
+    SYS_I915_GUC_PLAN = 80,
+    /* Confirm that a live IOMMU mapping for the exact device maps the named
+     * MemoryObject read-only over the exact IOVA/page range:
+     * (device_cap, memobj_cap, iova, pages, permissions). */
+    SYS_DEVICE_DMA_VERIFY = 81,
+    /* Read one exact Navi 31 PSP mailbox/status dword through the kernel's
+     * narrow BAR5 allowlist: (device_cap, selector, value_ptr). */
+    SYS_AMD_PSP_MAILBOX_READ = 82,
+    /* Return only the derived SEC2 ucode fuse version for the exact AD107
+     * device: (device_cap, ucode_id 1..16, value_ptr). The kernel reads one
+     * pinned BAR0 dword and converts it exactly as NVIDIA's GA100 HAL does.
+     * After exact BAR0/MSI-X bounds checks and a Bus Master check, the kernel
+     * may set only Memory Space Enable if it is clear; the caller does not
+     * need CAP_WRITE and receives no PCI-write or MMIO API. */
+    SYS_DEVICE_SEC2_UCODE_FUSE_VERSION = 83,
+    /* Copy the exact AD107 WPR hardware observation into a versioned
+     * structure: (device_cap, writable_state_ptr, capacity). The kernel reads
+     * only pinned BAR0 registers for usable FB size and display/VGA workspace.
+     * AD107's pinned RM HAL reports the MMU-lock query complete but absent,
+     * without reading the GA100 lock registers. The kernel may enable PCI MSE
+     * only; it never enables BME, writes GPU registers, or starts DMA. */
+    SYS_DEVICE_NVIDIA_WPR_HW_STATE = 84,
+    /* Read-only AMD Navi 31 runtime observation. Requires an exact live
+     * sealed read-only DMA lease; may read the two fixed BAR5 identification
+     * registers when MSE is already on and BME is off. GMC/GART geometry stays
+     * blocked because this kernel has no GMC/GART owner:
+     * (device_cap, memobj_cap, iova, pages, output_ptr, output_capacity). */
+    SYS_AMD_GART_GEOMETRY = 86,
+    /* Read decoded GuC/WOPCM state for the exact Intel A7A8 function. Requires
+     * its sealed read-only staging DMA lease; the kernel takes and releases
+     * only the Gen12 GT forcewake request and never starts DMA:
+     * (device_cap, staged_memobj_cap, output_ptr, output_capacity). */
+    SYS_I915_GUC_HW_STATE = 85,
+    /* Read-only scan and persistent software reservation of an exact live
+     * all-zero 84-page ADLP GGTT range:
+     * (device_cap, staged_memobj_cap, output_ptr, output_capacity). */
+    SYS_I915_GUC_GGTT_SCAN_RESERVE = 87,
+    /* Read the fixed Navi 31 IP Discovery TMR from VRAM through the bounded
+     * BAR5 MM_INDEX aperture. Requires an exact sealed read-only DMA lease;
+     * the kernel writes only MM_INDEX/MM_INDEX_HI selectors and never enables
+     * BME or writes MM_DATA:
+     * (device_cap, memobj_cap, iova, pages, output_ptr, output_capacity). */
+    SYS_AMD_IP_DISCOVERY_TMR_READ = 88,
+    /* Reversibly install or remove the exact 84 reserved ADLP GuC GGTT PTEs:
+     * (device_cap, staged_memobj_cap, reservation_cookie, action,
+     *  output_ptr, output_capacity). The kernel revalidates the exact PCI
+     * profile, live sealed read-only DMA lease, and per-device zero-range
+     * reservation. It writes only those 84 PTEs and the upstream Gen12 GuC
+     * TLB invalidation register. Bus Master stays off; GuC is not uploaded,
+     * started, reset, or commanded. */
+    SYS_I915_GUC_GGTT_PTE_UPDATE = 89,
+    /* SYS_RANDOM_BYTES(output, length<=256) fills a user buffer from the
+     * kernel CSPRNG and returns the number of bytes written. */
+    SYS_RANDOM_BYTES = 90,
+    /* SYS_DEVICE_PCI_MWI_UPDATE(device_cap, enable) updates the assigned
+     * conventional PCI device's Cache Line Size when enabling MWI, then
+     * changes only PCI Command Memory Write and Invalidate bit 4. */
+    SYS_DEVICE_PCI_MWI_UPDATE = 91,
+    /* SYS_DEVICE_PCIX_MMRBC_UPDATE(device_cap, requested_bytes): zero queries;
+     * nonzero accepts only 512, 1024, 2048, or 4096. */
+    SYS_DEVICE_PCIX_MMRBC_UPDATE = 92,
+    /* Legacy netif binding: (device_cap, endpoint_cap, user_mac_ptr[6]). */
+    SYS_NETDEV_REGISTER_ENDPOINT = 93,
+    /* Tear down the calling group's endpoint binding for a Device cap. */
+    SYS_NETDEV_UNREGISTER_ENDPOINT = 94,
+    /* Copy the next queued Ethernet frame to user memory and lease it to this
+     * thread until TX_ACK: (device_cap, endpoint_cap, frame_ptr, capacity,
+     * sequence_ptr). */
+    SYS_NETDEV_TX_DEQUEUE = 95,
+    /* Release a successfully handled dequeue lease:
+     * (device_cap, endpoint_cap, sequence). */
+    SYS_NETDEV_TX_ACK = 96,
+    /* Submit one received Ethernet frame to the bound lwIP netif:
+     * (device_cap, endpoint_cap, user_frame_ptr, frame_length). */
+    SYS_NETDEV_RX_SUBMIT = 97,
+    /* Block the calling native Ring 3 thread for a bounded number of kernel
+     * timer ticks; zero yields. Linux/Windows personalities use their own
+     * sleep ABI instead. */
+    SYS_SLEEP_TICKS = 98,
+    /* Set the link-layer state of the calling group's bound endpoint:
+     * (device_cap, endpoint_cap, link_up). */
+    SYS_NETDEV_SET_LINK_STATE = 99,
+    /* Bind a PCI Ethernet Device to data + manifest-private control endpoints:
+     * (device_cap, data_ep_cap, control_ep_cap, guest_netdev_identity,
+     * user_mac_ptr[6]). Control endpoint must declare NETDEV_CONTROL. */
+    SYS_NETDEV_REGISTER_ENDPOINT_V2 = 100,
 };
 
 #define KERNEL_CLOCK_STALL_MAX_US 100U
 #define KERNEL_CLOCK_TICK_HZ 100U
+#define KERNEL_SLEEP_TICKS_MAX (60U * KERNEL_CLOCK_TICK_HZ)
 #define KERNEL_CLOCK_TICK_INCREMENT_100NS \
     (10000000U / KERNEL_CLOCK_TICK_HZ)
 #define KERNEL_CLOCK_TICK_INCREMENT_NS \
@@ -133,7 +232,7 @@ enum {
  * full structure size. New kernels may append fields; older callers can pass
  * a smaller capacity and inspect the returned size. */
 #define KERNEL_ABI_MAJOR 1U
-#define KERNEL_ABI_MINOR 35U
+#define KERNEL_ABI_MINOR 55U
 
 enum {
     KERNEL_ABI_ARCH_X86_64 = 1,
@@ -177,7 +276,175 @@ enum {
     KERNEL_ABI_FEATURE_GROUP_EXIT = 1ULL << 30,
     KERNEL_ABI_FEATURE_ENDPOINT_CALL_WRITE = 1ULL << 31,
     KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS = 1ULL << 32,
+    KERNEL_ABI_FEATURE_FIRMWARE_BLOB_METADATA = 1ULL << 33,
+    KERNEL_ABI_FEATURE_MEMOBJ_WRITE_SEAL = 1ULL << 34,
+    /* PCI CAP_READ|CAP_DMA can map device-read-only DMA. Device writes,
+     * PCI writes and Bus Master enable still require CAP_WRITE. */
+    KERNEL_ABI_FEATURE_READ_ONLY_DEVICE_DMA = 1ULL << 35,
+    KERNEL_ABI_FEATURE_I915_GUC_PLAN = 1ULL << 36,
+    /* SYS_DEVICE_DMA_VERIFY can prove an exact live read-only lease. */
+    KERNEL_ABI_FEATURE_DEVICE_DMA_VERIFY = 1ULL << 37,
+    /* SYS_AMD_PSP_MAILBOX_READ exposes only the exact Navi 31 PSP status
+     * dwords; it has no MMIO write or Bus Master authority. */
+    KERNEL_ABI_FEATURE_AMD_PSP_MAILBOX_READ = 1ULL << 38,
+    /* SYS_DEVICE_SEC2_UCODE_FUSE_VERSION derives only the exact AD107 SEC2
+     * ucode fuse version; it exposes no raw MMIO and no caller write authority.
+     * The kernel may set only MSE inside the exact accessor if needed. */
+    KERNEL_ABI_FEATURE_SEC2_UCODE_FUSE_VERSION = 1ULL << 39,
+    KERNEL_ABI_FEATURE_NVIDIA_WPR_HW_STATE = 1ULL << 40,
+    /* Exact Navi 31 query validates the live DMA lease and may read two fixed
+     * BAR5 identification registers; GMC/GART fields remain blocked until the
+     * kernel owns and initializes that hardware. */
+    KERNEL_ABI_FEATURE_AMD_GART_GEOMETRY = 1ULL << 42,
+    /* SYS_I915_GUC_HW_STATE reports decoded GuC/WOPCM state after a bounded,
+     * kernel-owned GT forcewake interval; it does not authorize upload. */
+    KERNEL_ABI_FEATURE_I915_GUC_HW_STATE = 1ULL << 41,
+    /* SYS_I915_GUC_GGTT_SCAN_RESERVE observes zero PTEs through a supervisor
+     * read-only GSM mapping and records a software-only reservation. */
+    KERNEL_ABI_FEATURE_I915_GUC_GGTT_SCAN_RESERVE = 1ULL << 43,
+    /* SYS_AMD_IP_DISCOVERY_TMR_READ returns the validated fixed 10 KiB Navi 31
+     * table after a kernel-owned MM_INDEX read under a sealed read-only lease. */
+    KERNEL_ABI_FEATURE_AMD_IP_DISCOVERY_TMR_READ = 1ULL << 44,
+    /* SYS_I915_GUC_GGTT_PTE_UPDATE installs/removes only the exact reserved
+     * 84 ADLP GuC stage PTEs and performs the Gen12 GuC TLB invalidation. */
+    KERNEL_ABI_FEATURE_I915_GUC_GGTT_PTE_UPDATE = 1ULL << 45,
+    KERNEL_ABI_FEATURE_CSPRNG = 1ULL << 46,
+    /* SYS_DEVICE_PCI_MWI_UPDATE may set the Cache Line Size byte when
+     * enabling, and changes only Command bit 4; it cannot enable bus master. */
+    KERNEL_ABI_FEATURE_PCI_MWI_UPDATE = 1ULL << 47,
+    /* Capability-scoped PCI-X maximum memory-read count query/reduction. */
+    KERNEL_ABI_FEATURE_PCIX_MMRBC_UPDATE = 1ULL << 48,
+    /* Manifest capability-bound lifetime-managed netdev IPC endpoint. */
+    KERNEL_ABI_FEATURE_NETDEV_ENDPOINT_BINDING = 1ULL << 49,
+    /* Bounded packet-copy TX queue with per-thread dequeue lease and ACK. */
+    KERNEL_ABI_FEATURE_NETDEV_TX_QUEUE = 1ULL << 50,
+    /* Bounded capability-scoped RX frame copy into a registered lwIP netif. */
+    KERNEL_ABI_FEATURE_NETDEV_RX_SUBMIT = 1ULL << 51,
+    KERNEL_ABI_FEATURE_NETDEV_LINK_STATE = 1ULL << 52,
 };
+
+/* SYS_AMD_PSP_MAILBOX_READ selectors. The kernel translates each selector to
+ * the pinned MP0 SMN C2PMSG dword in BAR5; callers cannot name an arbitrary
+ * register or offset. */
+enum {
+    KERNEL_AMD_PSP_MAILBOX_C2PMSG_35 = 0,
+    KERNEL_AMD_PSP_MAILBOX_C2PMSG_36 = 1,
+    KERNEL_AMD_PSP_MAILBOX_C2PMSG_58 = 2,
+    KERNEL_AMD_PSP_MAILBOX_C2PMSG_81 = 3,
+};
+
+enum {
+    KERNEL_AMD_GART_QUERY_READY = 0U,
+    KERNEL_AMD_GART_QUERY_BLOCKED = 1U,
+    KERNEL_AMD_GART_VALID_EXACT_DEVICE = 1U << 0,
+    KERNEL_AMD_GART_VALID_LIVE_SEALED_READ_LEASE = 1U << 1,
+    KERNEL_AMD_GART_VALID_PCI_COMMAND = 1U << 2,
+    KERNEL_AMD_GART_VALID_BME_OFF = 1U << 3,
+    KERNEL_AMD_GART_VALID_IP_DISCOVERY_VERSION = 1U << 4,
+    KERNEL_AMD_GART_VALID_RCC_CONFIG_MEMSIZE = 1U << 5,
+    KERNEL_AMD_GART_VALID_GC_IP_REVISION = 1U << 6,
+    KERNEL_AMD_GART_VALID_GART_APERTURE = 1U << 7,
+    KERNEL_AMD_GART_VALID_MC_FRAMEBUFFER_RANGE = 1U << 8,
+    KERNEL_AMD_GART_VALID_GART_RANGE_RESERVATION = 1U << 9,
+    KERNEL_AMD_GART_VALID_CACHE_POLICY = 1U << 10,
+    KERNEL_AMD_GART_BLOCKED_NO_KERNEL_GMC_OWNER = 1U << 0,
+    KERNEL_AMD_GART_BLOCKED_NO_GC_IP_DISCOVERY = 1U << 1,
+    KERNEL_AMD_GART_BLOCKED_NO_LIVE_APERTURE = 1U << 2,
+    KERNEL_AMD_GART_BLOCKED_NO_GART_TABLE_OWNER = 1U << 3,
+    KERNEL_AMD_GART_BLOCKED_NO_CACHE_POLICY = 1U << 4,
+    KERNEL_AMD_GART_BLOCKED_NO_ENABLE_OR_FLUSH_PATH = 1U << 5,
+    KERNEL_AMD_GART_BLOCKED_BME_NOT_OFF = 1U << 6,
+    KERNEL_AMD_GART_BLOCKED_MSE_NOT_ON = 1U << 7,
+    KERNEL_AMD_GART_BLOCKED_BAR5_UNAVAILABLE = 1U << 8,
+    KERNEL_AMD_GART_BLOCKED_MSIX_OVERLAP = 1U << 9,
+    KERNEL_AMD_GART_BLOCKED_MMIO_READ_FAILED = 1U << 10,
+    KERNEL_AMD_GART_CACHE_UNKNOWN = 0U,
+};
+
+/* SYS_AMD_GART_GEOMETRY returns this typed, fail-closed snapshot. A zero
+ * geometry field without its valid_fields bit is unknown, not a default. It
+ * may read only BAR5+0x5A800 (IP discovery protocol version) and BAR5+0x378C
+ * (RCC memory-size register), after fixed-range/MSI-X checks and only when
+ * MSE is already on and BME is off. GC IP topology, GART and cache fields stay
+ * unknown until a kernel owner can prove them. */
+typedef struct {
+    uint32_t size;
+    uint32_t version;
+    uint32_t status;
+    uint32_t blockers;
+    uint32_t valid_fields;
+    uint32_t bar_mmio_reads;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint32_t pci_command;
+    uint32_t gc_ip_major;
+    uint32_t gc_ip_minor;
+    uint32_t gc_ip_revision;
+    uint32_t cache_policy;
+    uint64_t gart_gpu_va_base;
+    uint64_t gart_aperture_bytes;
+    uint64_t lease_iova;
+    uint64_t lease_pages;
+    uint32_t reserved[2];
+    uint32_t ip_discovery_version;
+    uint32_t rcc_config_memsize;
+    uint64_t mc_address_mask;
+    uint64_t framebuffer_start;
+    uint64_t framebuffer_end;
+    uint64_t gart_reserved_offset;
+} kernel_amd_gart_geometry_v1_t;
+
+_Static_assert(sizeof(kernel_amd_gart_geometry_v1_t) == 128,
+               "AMD GART geometry query v1 wire layout changed");
+
+#define KERNEL_AMD_IP_DISCOVERY_TMR_MAX_BYTES 10240U
+#define KERNEL_AMD_IP_DISCOVERY_TMR_HEADER_SIZE 64U
+enum {
+    KERNEL_AMD_IP_DISCOVERY_TMR_READY = 0U,
+    KERNEL_AMD_IP_DISCOVERY_TMR_RETRY = 1U,
+    KERNEL_AMD_IP_DISCOVERY_TMR_BLOCKED_C2PMSG_NOT_READY = 1U << 0,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_EXACT_DEVICE = 1U << 0,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_SEALED_READ_LEASE = 1U << 1,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_PCI_COMMAND = 1U << 2,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_MSE_ON = 1U << 3,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_BME_OFF = 1U << 4,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_C2PMSG_READY = 1U << 5,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_VRAM_CAPACITY = 1U << 6,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_DEFAULT_RANGE = 1U << 7,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_BINARY_HEADER = 1U << 8,
+    KERNEL_AMD_IP_DISCOVERY_TMR_VALID_BINARY_CHECKSUM = 1U << 9,
+};
+
+/* SYS_AMD_IP_DISCOVERY_TMR_READ is fixed to `VRAM bytes - 64 KiB`, 10 KiB.
+ * MM_INDEX selector writes are a kernel-only controlled MMIO operation; the
+ * reader never writes MM_DATA, enables BME, or starts firmware. If status is
+ * RETRY, C2PMSG_33 bit 31 was clear and no TMR bytes were read. */
+typedef struct {
+    uint32_t size;
+    uint32_t version;
+    uint32_t status;
+    uint32_t blockers;
+    uint32_t valid_fields;
+    uint32_t table_bytes;
+    uint32_t binary_size_bytes;
+    uint32_t c2pmsg_33;
+    uint32_t rcc_config_memsize_mb;
+    uint32_t pci_command;
+    uint16_t vendor_id;
+    uint16_t device_id;
+    uint32_t reserved0;
+    uint64_t tmr_offset_bytes;
+    uint32_t tmr_size_bytes;
+    uint32_t protocol_version;
+    uint8_t table[KERNEL_AMD_IP_DISCOVERY_TMR_MAX_BYTES];
+} kernel_amd_ip_discovery_tmr_v1_t;
+
+_Static_assert(sizeof(kernel_amd_ip_discovery_tmr_v1_t) == 10304U,
+               "AMD IP Discovery TMR query v1 wire layout changed");
+_Static_assert(sizeof(kernel_amd_ip_discovery_tmr_v1_t) -
+                   KERNEL_AMD_IP_DISCOVERY_TMR_MAX_BYTES ==
+                   KERNEL_AMD_IP_DISCOVERY_TMR_HEADER_SIZE,
+               "AMD IP Discovery TMR query v1 header size changed");
 
 typedef struct {
     uint32_t size;       /* Full structure size known by the kernel. */
@@ -192,6 +459,20 @@ typedef struct {
     int64_t tv_sec;
     int64_t tv_nsec;
 } kernel_timespec64_t;
+
+/* SYS_FIRMWARE_BLOB_INFO copies the largest prefix that fits in `capacity`.
+ * `size` is the copied prefix size; version 1 contains exact byte size and the
+ * SHA-256 digest of the manifest-installed firmware bytes. */
+typedef struct {
+    uint32_t size;
+    uint16_t version;
+    uint16_t reserved;
+    uint32_t firmware_id;
+    uint32_t reserved1;
+    uint64_t byte_size;
+    uint8_t sha256[32];
+} kernel_firmware_blob_info_t;
+#define KERNEL_FIRMWARE_BLOB_INFO_V1_SIZE 56U
 
 typedef struct {
     uint32_t size;
@@ -210,6 +491,11 @@ _Static_assert(sizeof(kernel_abi_info_t) == 24,
                "kernel ABI info wire layout changed");
 _Static_assert(sizeof(kernel_timespec64_t) == 16,
                "kernel timespec wire layout changed");
+_Static_assert(sizeof(kernel_firmware_blob_info_t) == 56,
+               "firmware blob info wire layout changed");
+_Static_assert(sizeof(kernel_firmware_blob_info_t) ==
+                   KERNEL_FIRMWARE_BLOB_INFO_V1_SIZE,
+               "firmware blob info v1 prefix changed");
 
 /* SYS_DEVICE_INFO(device_cap, buffer, capacity) returns the full structure
  * size when buffer is zero. Otherwise it copies at most capacity bytes,
@@ -266,6 +552,31 @@ _Static_assert(__builtin_offsetof(kernel_device_info_t, subsystem_vendor_id) ==
                    KERNEL_DEVICE_INFO_LEGACY_SIZE,
                "kernel device info legacy prefix changed");
 
+enum {
+    KERNEL_NVIDIA_WPR_HW_FB_SIZE_VALID = 1U << 0,
+    KERNEL_NVIDIA_WPR_HW_VGA_OFFSET_VALID = 1U << 1,
+    KERNEL_NVIDIA_WPR_HW_MMU_LOCK_QUERY_VALID = 1U << 2,
+    KERNEL_NVIDIA_WPR_HW_DISPLAY_SUPPORTED = 1U << 0,
+    KERNEL_NVIDIA_WPR_HW_VGA_REGISTER_VALID = 1U << 1,
+    KERNEL_NVIDIA_WPR_HW_MMU_LOCK_VALID = 1U << 2,
+};
+
+typedef struct {
+    uint32_t size;
+    uint32_t version;
+    uint32_t present_fields;
+    uint32_t state_flags;
+    uint64_t usable_fb_bytes;
+    uint64_t vga_workspace_offset;
+    /* AD107's selected upstream MMU-lock HAL reports no range; these remain
+     * zero and KERNEL_NVIDIA_WPR_HW_MMU_LOCK_VALID stays clear. */
+    uint64_t mmu_lock_low;
+    uint64_t mmu_lock_high;
+} kernel_nvidia_wpr_hw_state_v1_t;
+
+_Static_assert(sizeof(kernel_nvidia_wpr_hw_state_v1_t) == 48,
+               "NVIDIA WPR hardware state v1 wire layout changed");
+
 /* MEMOBJ_MAP_HUGE requests x86-64 2 MiB leaves; the object and VA must be
  * aligned and sized in 2 MiB units. WRITE and EXEC are mutually exclusive. */
 enum { MEMOBJ_MAP_WRITE = 1, MEMOBJ_MAP_HUGE = 2, MEMOBJ_MAP_EXEC = 4 };
@@ -282,6 +593,8 @@ enum { DMA_SYNC_FOR_CPU = 0, DMA_SYNC_FOR_DEVICE = 1 };
  * Returns the IOVA directly or UINT64_MAX on failure. */
 /* SYS_DMA_MAP_AUTO_ALIGNED has the same arguments; its final argument packs
  * address_bits in bits 0..7 and log2(alignment_pages) (0..9) in bits 8..11. */
+/* CAP_READ|CAP_DMA on a Device authorizes only DMA_DEVICE_READ mappings and
+ * their sync/unmap. Device-write DMA and Bus Master enable need CAP_WRITE. */
 enum {
     CAP_READ = 1,
     CAP_WRITE = 2,

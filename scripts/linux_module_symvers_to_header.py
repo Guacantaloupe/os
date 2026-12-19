@@ -10,11 +10,13 @@ from pathlib import Path
 import re
 import sys
 
+import linux_netdev_layout_profile
+
 
 MAX_PROFILE_SYMBOLS = 1 << 16
 MAX_SYMBOL_NAME_BYTES = 255
 MAX_NAMESPACE_NAME_BYTES = 127
-MAX_GUEST_PERCPU_SIZE = 64 * 1024
+MAX_GUEST_PERCPU_SIZE = 256 * 1024
 EXPORT_SYMBOL = "EXPORT_SYMBOL"
 EXPORT_SYMBOL_GPL = "EXPORT_SYMBOL_GPL"
 IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
@@ -39,6 +41,8 @@ WORKQUEUE_LAYOUT_IMPORTS = {
     "__alloc_workqueue_key", "alloc_workqueue", "destroy_workqueue",
     "queue_work_on", "cancel_work_sync", "work_busy",
     "system_percpu_wq", "system_wq",
+    "init_timer_key", "delayed_work_timer_fn", "queue_delayed_work_on",
+    "cancel_delayed_work_sync", "mod_delayed_work_on", "jiffies",
 }
 PCI_LAYOUT_SCHEMA = "os-linux-pci-layout-v1"
 PCI_LAYOUT_FIELDS = {
@@ -60,7 +64,11 @@ PCI_LAYOUT_FIELDS = {
         "class": (4, 4), "revision": (1, 1), "irq": (4, 4),
         "resource": (0, 8),
     },
-    "device": {"driver_data": (8, 8)},
+    "device": {"parent": (8, 8), "bus": (8, 8), "driver": (8, 8),
+               "driver_data": (8, 8), "class": (8, 8)},
+    "device_driver": {"name": (8, 8), "bus": (8, 8)},
+    "bus_type": {"name": (8, 8)},
+    "class": {"name": (8, 8)},
     "pci_bus": {"number": (1, 1)},
     "resource": {"start": (8, 8), "end": (8, 8), "flags": (8, 8)},
 }
@@ -71,6 +79,9 @@ PCI_LAYOUT_C_FIELDS = {
     "pci_driver": {},
     "pci_dev": {"class": "class_code"},
     "device": {},
+    "device_driver": {},
+    "bus_type": {},
+    "class": {},
     "pci_bus": {},
     "resource": {},
 }
@@ -209,6 +220,7 @@ def parse_system_map(path: Path, rows: list[tuple[str, int, int, str, int]],
         fail(f"System.map is not ASCII: {error}")
 
     symbols: dict[str, int] = {}
+    conflicting_symbols: set[str] = set()
     for line_number, line in enumerate(lines, 1):
         fields = line.split()
         if not fields:
@@ -219,8 +231,15 @@ def parse_system_map(path: Path, rows: list[tuple[str, int, int, str, int]],
         address = int(fields[0], 16)
         name = fields[2]
         if name in symbols and symbols[name] != address:
-            fail(f"{path}:{line_number}: duplicate symbol {name!r}")
+            conflicting_symbols.add(name)
+            continue
         symbols[name] = address
+    percpu_names = percpu_names or set()
+    ambiguous_required = conflicting_symbols & (percpu_names | {
+        "__per_cpu_start", "__per_cpu_end"})
+    if ambiguous_required:
+        fail("System.map has conflicting addresses for required per-CPU "
+             "symbols: " + ", ".join(sorted(ambiguous_required)))
     if "__per_cpu_start" not in symbols or "__per_cpu_end" not in symbols:
         fail("System.map must contain __per_cpu_start and __per_cpu_end")
     start = symbols["__per_cpu_start"]
@@ -229,9 +248,8 @@ def parse_system_map(path: Path, rows: list[tuple[str, int, int, str, int]],
         fail("System.map has an invalid or oversized per-CPU range")
 
     selected_rows = {name for name, *_rest in rows}
-    percpu_names = percpu_names or set()
     if percpu_names and end - start > MAX_GUEST_PERCPU_SIZE:
-        fail("target per-CPU range exceeds the guest's 64 KiB data limit")
+        fail("target per-CPU range exceeds the guest's bounded data limit")
     missing_exports = sorted(percpu_names - selected_rows)
     if missing_exports:
         fail("per-CPU allowlist symbols must also be in the export allowlist: "
@@ -460,7 +478,12 @@ def render_header(rows: list[tuple[str, int, int, str, int]], prefix: str,
                   kernel_sg_chain_enabled: bool,
                   kernel_workqueue_nr_cpus: int,
                   pci_layout: dict[str, object] | None,
-                  work_struct_layout: dict[str, int] | None) -> str:
+                  work_struct_layout: dict[str, int] | None,
+                  delayed_work_layout: dict[str, int] | None,
+                  timer_list_layout: dict[str, int] | None,
+                  hlist_node_layout: dict[str, int] | None,
+                  kernel_hz: int,
+                  ethtool_link_mode_mask_nbits: int) -> str:
     guard = f"GENERATED_{prefix.upper()}_H"
     canonical = bytearray(vermagic.encode("utf-8"))
     canonical.append(0)
@@ -484,6 +507,20 @@ def render_header(rows: list[tuple[str, int, int, str, int]], prefix: str,
     canonical.extend(work_struct_data_offset.to_bytes(4, "little"))
     canonical.extend(work_struct_func_offset.to_bytes(4, "little"))
     canonical.extend(kernel_workqueue_nr_cpus.to_bytes(4, "little"))
+    timer_values = []
+    for values, keys in (
+        (delayed_work_layout, ("size", "work_offset", "timer_offset",
+                               "wq_offset", "cpu_offset")),
+        (timer_list_layout, ("size", "entry_offset", "expires_offset",
+                             "function_offset", "flags_offset")),
+        (hlist_node_layout, ("size", "next_offset", "pprev_offset")),
+    ):
+        timer_values.extend(
+            int(values[key]) if values else 0xFFFFFFFF for key in keys)
+    for value in timer_values:
+        canonical.extend(value.to_bytes(4, "little"))
+    canonical.extend(kernel_hz.to_bytes(4, "little"))
+    canonical.extend(ethtool_link_mode_mask_nbits.to_bytes(4, "little"))
     if pci_layout is None:
         canonical.append(0)
     else:
@@ -546,6 +583,37 @@ def render_header(rows: list[tuple[str, int, int, str, int]], prefix: str,
         f"{work_struct_func_offset}U",
         f"#define {prefix.upper()}_WORKQUEUE_NR_CPUS "
         f"{kernel_workqueue_nr_cpus}U",
+        f"#define {prefix.upper()}_WORK_CPU_UNBOUND "
+        f"{kernel_workqueue_nr_cpus}U",
+        f"#define {prefix.upper()}_KERNEL_HZ {kernel_hz}U",
+        f"#define {prefix.upper()}_DELAYED_WORK_SIZE "
+        f"{delayed_work_layout['size'] if delayed_work_layout else 0}U",
+        f"#define {prefix.upper()}_DELAYED_WORK_WORK_OFFSET "
+        f"{delayed_work_layout['work_offset'] if delayed_work_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_DELAYED_WORK_TIMER_OFFSET "
+        f"{delayed_work_layout['timer_offset'] if delayed_work_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_DELAYED_WORK_WQ_OFFSET "
+        f"{delayed_work_layout['wq_offset'] if delayed_work_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_DELAYED_WORK_CPU_OFFSET "
+        f"{delayed_work_layout['cpu_offset'] if delayed_work_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_TIMER_LIST_SIZE "
+        f"{timer_list_layout['size'] if timer_list_layout else 0}U",
+        f"#define {prefix.upper()}_TIMER_LIST_ENTRY_OFFSET "
+        f"{timer_list_layout['entry_offset'] if timer_list_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_TIMER_LIST_EXPIRES_OFFSET "
+        f"{timer_list_layout['expires_offset'] if timer_list_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_TIMER_LIST_FUNCTION_OFFSET "
+        f"{timer_list_layout['function_offset'] if timer_list_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_TIMER_LIST_FLAGS_OFFSET "
+        f"{timer_list_layout['flags_offset'] if timer_list_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_HLIST_NODE_SIZE "
+        f"{hlist_node_layout['size'] if hlist_node_layout else 0}U",
+        f"#define {prefix.upper()}_HLIST_NODE_NEXT_OFFSET "
+        f"{hlist_node_layout['next_offset'] if hlist_node_layout else 0xFFFFFFFF}U",
+        f"#define {prefix.upper()}_HLIST_NODE_PPREV_OFFSET "
+        f"{hlist_node_layout['pprev_offset'] if hlist_node_layout else 0xFFFFFFFF}U",
+        f"#define OS_LINUX_ETHTOOL_LINK_MODE_MASK_NBITS "
+        f"{ethtool_link_mode_mask_nbits}U",
         f"#define {prefix.upper()}_PCI_LAYOUT_INITIALIZER "
         f"{render_pci_layout_initializer(pci_layout)}",
         f"static const driver_compat_linux_kernel_symbol_crc_t {prefix}[] = {{",
@@ -613,6 +681,16 @@ def main(argv: list[str] | None = None) -> int:
                               "kernel; derives PCI and work_struct.data/func "
                               "layouts and checks an optional "
                               "--pci-layout-json"))
+    parser.add_argument("--netdev-layout-json", type=Path,
+                        help=("pinned compiled headers profile for target "
+                              "work_struct, struct page, and ethtool layouts"))
+    parser.add_argument("--target-module", type=Path,
+                        help=("exact .ko whose hash is bound by "
+                              "--netdev-layout-json"))
+    parser.add_argument("--generic-headers-package", type=Path,
+                        help="exact generic Linux headers .deb bound by the netdev profile")
+    parser.add_argument("--common-headers-package", type=Path,
+                        help="exact common Linux headers .deb bound by the netdev profile")
     parser.add_argument("--prefix", default="os_linux_kernel_symbols",
                         help="C identifier prefix for generated names")
     arguments = parser.parse_args(argv)
@@ -680,15 +758,116 @@ def main(argv: list[str] | None = None) -> int:
         if any(not 0x20 <= byte <= 0x7E for byte in vermagic_bytes):
             fail("--vermagic must contain printable ASCII characters")
 
+        netdev_layout_document = None
+        if ((arguments.netdev_layout_json is None) !=
+                (arguments.target_module is None)):
+            fail("--netdev-layout-json and --target-module must be supplied together")
+        if ((arguments.generic_headers_package is None) !=
+                (arguments.common_headers_package is None)):
+            fail("both --generic-headers-package and --common-headers-package are required together")
+        if (arguments.netdev_layout_json is None and
+                (arguments.generic_headers_package is not None or
+                 arguments.common_headers_package is not None)):
+            fail("headers packages require --netdev-layout-json")
+        if arguments.netdev_layout_json is not None:
+            if not arguments.kernel_config:
+                fail("--netdev-layout-json requires --kernel-config")
+            if (arguments.generic_headers_package is None or
+                    arguments.common_headers_package is None):
+                fail("--netdev-layout-json requires --generic-headers-package "
+                     "and --common-headers-package")
+            if (arguments.struct_page_size != 0 or
+                    any(value is not None for value in page_offsets)):
+                fail("pinned layout values cannot be mixed with caller-supplied "
+                     "struct page numbers")
+            try:
+                netdev_layout_document = \
+                    linux_netdev_layout_profile.validate_profile(
+                        arguments.netdev_layout_json.resolve(strict=True),
+                        arguments.target_module.resolve(strict=True),
+                        arguments.module_symvers.resolve(strict=True),
+                        arguments.kernel_config.resolve(strict=True),
+                        arguments.vermagic,
+                        arguments.generic_headers_package.resolve(strict=True),
+                        arguments.common_headers_package.resolve(strict=True))
+            except (OSError, ValueError) as error:
+                fail(f"invalid pinned netdev layout profile: {error}")
+            page_layout = netdev_layout_document["layout"].get("struct_page")
+            if not isinstance(page_layout, dict):
+                fail("pinned layout profile has no compiled struct page measurements")
+            try:
+                arguments.struct_page_size = int(page_layout["size"])
+                arguments.struct_page_flags_offset = int(page_layout["flags_offset"])
+                arguments.struct_page_mapcount_offset = int(page_layout["mapcount_offset"])
+                arguments.struct_page_refcount_offset = int(page_layout["refcount_offset"])
+            except (KeyError, TypeError, ValueError):
+                fail("pinned struct page measurements are malformed")
+            page_offsets = (
+                arguments.struct_page_flags_offset,
+                arguments.struct_page_mapcount_offset,
+                arguments.struct_page_refcount_offset,
+            )
+
         pci_layout, work_struct_layout, pci_layout_source_sha256 = parse_pci_layout(
             arguments.pci_layout_json, arguments.kernel_btf,
             arguments.vermagic, profile_id)
+        delayed_work_layout = None
+        timer_list_layout = None
+        hlist_node_layout = None
+        kernel_hz = 0
+        if netdev_layout_document is not None:
+            pinned_work_struct = netdev_layout_document["layout"].get(
+                "work_struct")
+            if not isinstance(pinned_work_struct, dict):
+                fail("pinned layout profile has no compiled work_struct measurements")
+            try:
+                measured_work_struct = {
+                    "size": int(pinned_work_struct["size"]),
+                    "data_offset": int(pinned_work_struct["data_offset"]),
+                    "func_offset": int(pinned_work_struct["func_offset"]),
+                }
+            except (KeyError, TypeError, ValueError):
+                fail("pinned work_struct measurements are malformed")
+            if (work_struct_layout is not None and
+                    work_struct_layout != measured_work_struct):
+                fail("compiled headers work_struct disagrees with kernel BTF")
+            work_struct_layout = measured_work_struct
+            pinned_delayed_work = netdev_layout_document["layout"].get(
+                "delayed_work")
+            pinned_timer_list = netdev_layout_document["layout"].get(
+                "timer_list")
+            pinned_hlist_node = netdev_layout_document["layout"].get(
+                "hlist_node")
+            try:
+                delayed_work_layout = {
+                    key: int(pinned_delayed_work[key])
+                    for key in ("size", "work_offset", "timer_offset",
+                                "wq_offset", "cpu_offset")
+                }
+                timer_list_layout = {
+                    key: int(pinned_timer_list[key])
+                    for key in ("size", "entry_offset", "expires_offset",
+                                "function_offset", "flags_offset")
+                }
+                hlist_node_layout = {
+                    key: int(pinned_hlist_node[key])
+                    for key in ("size", "next_offset", "pprev_offset")
+                }
+                kernel_hz = int(netdev_layout_document["target"]["kernel_hz"])
+            except (KeyError, TypeError, ValueError):
+                fail("pinned delayed-work timer measurements are malformed")
 
         selected = read_allowlist(arguments.allowlist)
         percpu_names = read_allowlist(arguments.percpu_allowlist)
         if percpu_names is not None and arguments.system_map is None:
             fail("--percpu-allowlist requires --system-map")
         rows, source_sha256 = parse_symvers(arguments.module_symvers, selected)
+        if netdev_layout_document is not None:
+            module_sha256 = linux_netdev_layout_profile.sha256_file(
+                arguments.target_module)
+            source_sha256 = hashlib.sha256(
+                bytes.fromhex(source_sha256) + bytes.fromhex(module_sha256)
+            ).hexdigest()
         if pci_layout is not None:
             source_sha256 = hashlib.sha256(
                 bytes.fromhex(source_sha256) +
@@ -705,6 +884,12 @@ def main(argv: list[str] | None = None) -> int:
             fail("workqueue imports require the exact --kernel-config")
         if workqueue_profile_requested and not work_struct_layout:
             fail("workqueue imports require --kernel-btf with work_struct")
+        delayed_work_symbols = {
+            "init_timer_key", "delayed_work_timer_fn", "queue_delayed_work_on",
+            "cancel_delayed_work_sync", "mod_delayed_work_on", "jiffies",
+        }
+        if selected_symbols & delayed_work_symbols and not delayed_work_layout:
+            fail("delayed-work imports require the pinned --netdev-layout-json timer profile")
         layout_imports = selected_symbols & SG_LAYOUT_IMPORTS
         if layout_imports and arguments.kernel_config is None:
             fail("scatterlist imports require the exact --kernel-config")
@@ -767,7 +952,12 @@ def main(argv: list[str] | None = None) -> int:
                                kernel_sg_dma_length_offset,
                                kernel_sg_chain_enabled,
                                kernel_workqueue_nr_cpus,
-                               pci_layout, work_struct_layout)
+                               pci_layout, work_struct_layout,
+                               delayed_work_layout, timer_list_layout,
+                               hlist_node_layout, kernel_hz,
+                               (netdev_layout_document["layout"][
+                                   "ethtool_link_mode_mask_nbits"]
+                                if netdev_layout_document else 0))
         try:
             arguments.output.parent.mkdir(parents=True, exist_ok=True)
             arguments.output.write_text(header, encoding="utf-8", newline="\n")

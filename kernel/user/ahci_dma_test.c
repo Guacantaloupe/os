@@ -165,6 +165,55 @@ static int issue_read(volatile u32 *hba, volatile u32 *port,
     return syscall1(SYS_IRQ_ACK, interrupt_cap) == 0 ? 0 : -1;
 }
 
+/* Reuse the already-running AHCI command engine after the first read. This
+ * verifies that a device sees CPU updates to a live command-list DMA mapping,
+ * the lifecycle used by miniports that keep PxCMD.ST set between requests. */
+static int issue_ata_running(volatile u32 *hba, volatile u32 *port,
+                             u32 port_number, u32 interrupt_cap,
+                             u8 *command_page, u64 command_iova,
+                             u64 data_iova, u8 command) {
+    if (!hba || !port || !command_page || !command_iova || !data_iova ||
+        (port[PXCMD / 4] & (PXCMD_ST | PXCMD_FRE)) !=
+            (PXCMD_ST | PXCMD_FRE) || (port[PXCI / 4] & 1U))
+        return -1;
+
+    for (u32 i = 0; i < PAGE_BYTES; ++i) command_page[i] = 0;
+    u32 *header = (u32 *)command_page;
+    header[0] = 5U | (1U << 16);
+    /* Match StorAHCI's command-table offset within its shared extension. */
+    u64 table_iova = command_iova + 0x500U;
+    header[2] = (u32)table_iova;
+    header[3] = (u32)(table_iova >> 32);
+    u8 *fis = command_page + 0x500U;
+    fis[0] = 0x27U;
+    fis[1] = 0x80U;
+    fis[2] = command;
+    if (command == ATA_CMD_IDENTIFY) fis[12] = 1U;
+    u32 *prdt = (u32 *)(command_page + 0x580U);
+    prdt[0] = (u32)data_iova;
+    prdt[1] = (u32)(data_iova >> 32);
+    prdt[3] = 511U;
+
+    port[PXIS / 4] = 0xFFFFFFFFU;
+    port[PXSERR / 4] = 0xFFFFFFFFU;
+    hba[HBA_IS / 4] = 1U << port_number;
+    __asm__ volatile("mfence" ::: "memory");
+    port[PXCI / 4] = 1U;
+    ipc_msg_t event = {0};
+    if (syscall2(SYS_EP_RECV, IRQ_ENDPOINT_CAP, (u64)&event) != 0)
+        return -1;
+    u32 port_status = port[PXIS / 4];
+    u32 global_status = hba[HBA_IS / 4];
+    if (!(port_status & 1U) || (port_status & PXIS_TFES) ||
+        !(global_status & (1U << port_number)) ||
+        (port[PXCI / 4] & 1U))
+        return -1;
+    port[PXIS / 4] = port_status;
+    hba[HBA_IS / 4] = 1U << port_number;
+    __asm__ volatile("mfence" ::: "memory");
+    return syscall1(SYS_IRQ_ACK, interrupt_cap) == 0 ? 0 : -1;
+}
+
 /* Execute one LBA48 command using polling. RPC requests and IRQ messages share
  * an endpoint, so the long device wait must not consume an unrelated call. */
 static int issue_ata_poll(volatile u32 *hba, volatile u32 *port,
@@ -363,14 +412,15 @@ void _start(void) {
         HBA_MMIO_CAP, SYS_MMIO_MAP_VIRT, 0, 1, MMIO_MAP_WRITE, &hba_mmio);
     if ((long)rc != 0) fail("AHCI DMA test: MMIO map failed", rc);
 
-    /* The first page holds AHCI command structures. The remaining pages let
-     * each bounded block request map its capability-backed data buffer. */
+    /* Match StorAHCI's 64-page common-buffer mapping exactly: 256 KiB
+     * alignment and extent. This keeps the native AHCI control-path probe
+     * comparable with the Windows miniport's low IOVA layout. */
     rc = (u64)driver_dma_pool_create(
-        &dma_pool, MEMORY_BROKER_CAP, DEVICE_CAP, 0x200000ULL, 512, 512,
+        &dma_pool, MEMORY_BROKER_CAP, DEVICE_CAP, 0x200000ULL, 64, 64,
         DRIVER_DMA_BIDIRECTIONAL, 32);
     if ((long)rc != 0) fail("AHCI DMA test: pool allocation/map failed", rc);
-    if (driver_dma_pool_alloc(&dma_pool, 512U * PAGE_BYTES,
-                              512U * PAGE_BYTES, &dma_arena) != 0 ||
+    if (driver_dma_pool_alloc(&dma_pool, 64U * PAGE_BYTES,
+                              64U * PAGE_BYTES, &dma_arena) != 0 ||
         driver_dma_pool_iova_for_range(
             &dma_pool, dma_arena.cpu_address, PAGE_BYTES,
             &command_dma_iova) != 0 ||
@@ -378,6 +428,8 @@ void _start(void) {
             &dma_pool, (const u8 *)dma_arena.cpu_address + PAGE_BYTES,
             PAGE_BYTES, &data_dma_iova) != 0)
         fail("AHCI DMA test: control buffer outside mapped IOVA range", 0);
+    syscall2(SYS_DEBUG_U64, (u64)"AHCI aligned DMA IOVA",
+             command_dma_iova);
     volatile u8 *data = (volatile u8 *)dma_arena.cpu_address + PAGE_BYTES;
     for (u32 i = 0; i < 512; ++i) data[i] = 0xA5;
 
@@ -428,6 +480,18 @@ void _start(void) {
         fail("AHCI DMA test: data payload mismatch", ext2_magic);
     syscall2(SYS_DEBUG_U64,
              (u64)"AHCI DMA read verified ext2 superblock", ext2_magic);
+
+    if (issue_ata_running(hba, port, port_number, irq_cap,
+                          (u8 *)dma_arena.cpu_address, command_dma_iova,
+                          data_dma_iova, ATA_CMD_IDENTIFY) != 0)
+        fail("AHCI live command-list DMA update failed", port[PXTFD / 4]);
+    volatile u16 *live_identify =
+        (volatile u16 *)((u8 *)dma_arena.cpu_address + PAGE_BYTES);
+    if (live_identify[0] != 0x0040U)
+        fail("AHCI live command-list data mismatch", live_identify[0]);
+    syscall2(SYS_DEBUG_U64,
+             (u64)"AHCI running-engine command update verified",
+             live_identify[0]);
 
 #if defined(AHCI_DMA_FAULT_PROBE) && AHCI_DMA_FAULT_PROBE
     /* Diagnostic-only fault injection. The runner builds this image only for

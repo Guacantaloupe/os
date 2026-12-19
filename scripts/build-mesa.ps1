@@ -15,9 +15,24 @@ if ($EnableHardwareDrivers -and $EnableEgl) {
     throw 'The opt-in hardware driver-object build cannot be combined with -EnableEgl yet.'
 }
 
-$mesaClc = Get-Command 'mesa_clc' -ErrorAction SilentlyContinue | Select-Object -First 1
-$vtnBindgen2 = Get-Command 'vtn_bindgen2' -ErrorAction SilentlyContinue | Select-Object -First 1
-$enableIris = $EnableHardwareDrivers -and $mesaClc -and $vtnBindgen2
+$mesaHostToolsRoot = 'build/mesa-host-tools-x86_64/mesa-native'
+$mesaClcDir = Join-Path $mesaHostToolsRoot 'src/compiler/clc'
+$vtnBindgen2Dir = Join-Path $mesaHostToolsRoot 'src/compiler/spirv'
+$mesaHostToolPaths = @($mesaClcDir, $vtnBindgen2Dir) | ForEach-Object {
+    [IO.Path]::GetFullPath($_)
+}
+$mesaClc = Join-Path $mesaClcDir 'mesa_clc.exe'
+$vtnBindgen2 = Join-Path $vtnBindgen2Dir 'vtn_bindgen2.exe'
+if ($EnableHardwareDrivers) {
+    & 'scripts/build-mesa-host-tools.ps1'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    foreach ($tool in @($mesaClc, $vtnBindgen2)) {
+        if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
+            throw "Pinned Mesa host-tool build did not produce the required tool: $tool"
+        }
+    }
+}
+$enableIris = $EnableHardwareDrivers
 
 $source = 'third_party/mesa-26.3.1'
 $mlibcBuild = "build/mlibc-$Architecture-shared"
@@ -37,6 +52,25 @@ $crossFile = "build/mesa-$Architecture.cross"
 $nativeFile = 'build/mesa-native.ini'
 $pythonDeps = 'build/mesa-python-deps'
 $generatorPath = 'build/mesa-tools'
+$msysGeneratorPath = 'C:\msys64\usr\bin'
+$msysFlexPath = Join-Path $msysGeneratorPath 'flex.exe'
+$msysBisonPath = Join-Path $msysGeneratorPath 'bison.exe'
+$useMsysGenerators = (Test-Path -LiteralPath $msysFlexPath -PathType Leaf) -and
+    (Test-Path -LiteralPath $msysBisonPath -PathType Leaf)
+$generatorProfile = if ($useMsysGenerators) { 'msys2' } else { 'bundled-windows' }
+$generatorSearchPaths = @()
+if ($useMsysGenerators) { $generatorSearchPaths += $msysGeneratorPath }
+$generatorSearchPaths += $generatorPath
+$flexPath = if ($useMsysGenerators) {
+    $msysFlexPath
+} else {
+    Join-Path $generatorPath 'flex.exe'
+}
+$bisonPath = if ($useMsysGenerators) {
+    $msysBisonPath
+} else {
+    Join-Path $generatorPath 'bison.exe'
+}
 $cxxRuntimeBuild = "build/libcxx-$Architecture-target"
 $cxxAbiBuild = "build/libcxxabi-$Architecture-port"
 $gccRuntime = if ($Architecture -eq 'aarch64') {
@@ -74,8 +108,8 @@ foreach ($required in @(
     (Join-Path $uapiInclude 'linux/sockios.h'),
     (Join-Path $pythonDeps 'mako'),
     (Join-Path $pythonDeps 'yaml'),
-    (Join-Path $generatorPath 'win_flex.exe'),
-    (Join-Path $generatorPath 'win_bison.exe'),
+    $flexPath,
+    $bisonPath,
     'C:\msys64\mingw64\bin\python.exe',
     'C:\msys64\mingw64\bin\ninja.exe',
     (Join-Path $llvm 'clang.exe'),
@@ -89,16 +123,19 @@ foreach ($required in @(
     }
 }
 
-# The bundled generators are Windows executables. Expose target-neutral names
-# so Mesa's Linux cross-build path selects POSIX scanner generation.
-$flexPath = Join-Path $generatorPath 'flex.exe'
-$bisonPath = Join-Path $generatorPath 'bison.exe'
-Copy-Item -LiteralPath (Join-Path $generatorPath 'win_flex.exe') -Destination $flexPath -Force
-Copy-Item -LiteralPath (Join-Path $generatorPath 'win_bison.exe') -Destination $bisonPath -Force
+# Prefer MSYS2's POSIX flex/bison for the cross build. Keep the bundled
+# Windows-native generators as a fallback on machines without those tools.
+if (-not $useMsysGenerators) {
+    Copy-Item -LiteralPath (Join-Path $generatorPath 'win_flex.exe') `
+        -Destination $flexPath -Force
+    Copy-Item -LiteralPath (Join-Path $generatorPath 'win_bison.exe') `
+        -Destination $bisonPath -Force
+}
 
 $nativeTools = 'C:\msys64\clang64\bin'
 $nativeToolsIni = [IO.Path]::GetFullPath($nativeTools).Replace('\', '\\')
 $nativeContents = @"
+# OS_MESA_GENERATOR_PROFILE=$generatorProfile
 [binaries]
 c = '$nativeToolsIni\\clang.exe'
 cpp = '$nativeToolsIni\\clang++.exe'
@@ -168,15 +205,17 @@ if ($crossFileChanged) {
 $pythonRoot = 'C:\msys64\mingw64\bin'
 $nativeTools = 'C:\msys64\clang64\bin'
 $env:PYTHONPATH = [IO.Path]::GetFullPath($pythonDeps)
-$env:PATH = @(
-    [IO.Path]::GetFullPath($generatorPath),
+$mesaPathEntries = @(
     $nativeTools,
-    $pythonRoot,
-    $env:PATH
-) -join ';'
+    $pythonRoot
+)
+if ($EnableHardwareDrivers) { $mesaPathEntries += $mesaHostToolPaths }
+$mesaPathEntries += $generatorSearchPaths
+$mesaPathEntries += $env:PATH
+$env:PATH = $mesaPathEntries -join ';'
 
 $galliumDrivers = if ($EnableHardwareDrivers) {
-    if ($enableIris) { 'softpipe,iris,nouveau,radeonsi' } else { 'softpipe,nouveau,radeonsi' }
+    'softpipe,iris,nouveau,radeonsi'
 } else {
     'softpipe'
 }
@@ -261,9 +300,7 @@ $eglStatus = if ($EnableEgl) { 'EGL enabled' } else { 'EGL disabled' }
 if ($EnableHardwareDrivers) {
     Write-Output 'Built opt-in Mesa x86-64 Gallium driver objects: Nouveau and RadeonSI, plus softpipe.'
     if ($enableIris) {
-        Write-Output 'Iris was included using the system mesa_clc and vtn_bindgen2 tools.'
-    } else {
-        Write-Output 'Iris was gated off: install native mesa_clc and vtn_bindgen2 tools to build Intel Iris objects.'
+        Write-Output 'Iris was included using locally source-built mesa_clc and vtn_bindgen2 tools.'
     }
     Write-Output 'These archives are not packaged or runtime-usable yet: the OS has no DRM/KMS device ABI or GPU driver backend.'
 } else {

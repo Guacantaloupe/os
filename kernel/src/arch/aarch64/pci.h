@@ -63,6 +63,13 @@ int pci_aarch64_command_update(uint8_t bus, uint8_t device,
                                uint8_t function, uint32_t identity,
                                uint32_t class_register, uint16_t set,
                                uint16_t clear);
+int pci_aarch64_mwi_update(uint8_t bus, uint8_t device, uint8_t function,
+                           uint32_t identity, uint32_t class_register,
+                           int enable);
+int pci_aarch64_pcix_mmrbc_update(uint8_t bus, uint8_t device,
+                                  uint8_t function, uint32_t identity,
+                                  uint32_t class_register,
+                                  uint32_t requested_bytes);
 
 /* Resolve BDF to the SMMUv3 stream ID assigned by the PCI host's iommu-map.
  * Rejects a provider phandle that does not match the unique SMMUv3 controller

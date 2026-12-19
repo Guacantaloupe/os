@@ -12,6 +12,7 @@
 #define PE64_DIRECTORY_OFFSET 112U
 #define PE64_IMPORT_DIRECTORY 1U
 #define PE64_EXPORT_DIRECTORY 0U
+#define PE64_SECURITY_DIRECTORY 4U
 #define PE64_ORDINAL_FLAG (1ULL << 63)
 #define PE64_IMPORT_DESCRIPTOR_SIZE 20U
 #define PE64_IMPORT_MODULE_NAME_MAX 260U
@@ -191,11 +192,24 @@ int pe64_inspect_image(const void *image, uint64_t image_size,
         uint64_t offset = optional + PE64_DIRECTORY_OFFSET + (uint64_t)i * 8U;
         info->directories[i].rva = pe64_u32(bytes, offset);
         info->directories[i].size = pe64_u32(bytes, offset + 4U);
-        if ((!info->directories[i].rva) != (!info->directories[i].size) ||
-            (info->directories[i].rva &&
-             !pe64_range_inside(info->directories[i].rva,
-                                info->directories[i].size,
-                                info->image_size))) return -1;
+        if ((!info->directories[i].rva) != (!info->directories[i].size))
+            return -1;
+        if (info->directories[i].rva) {
+            /* IMAGE_DIRECTORY_ENTRY_SECURITY is a file offset, unlike the
+             * other PE data directories which contain an RVA. Authenticode
+             * bytes are metadata and are not mapped into the guest image. */
+            if (i == PE64_SECURITY_DIRECTORY) {
+                if ((info->directories[i].rva & 7U) ||
+                    !pe64_range_inside(info->directories[i].rva,
+                                       info->directories[i].size,
+                                       image_size))
+                    return -1;
+            } else if (!pe64_range_inside(info->directories[i].rva,
+                                          info->directories[i].size,
+                                          info->image_size)) {
+                return -1;
+            }
+        }
     }
 
     uint64_t section_table = optional + optional_size;

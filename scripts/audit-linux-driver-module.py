@@ -31,6 +31,7 @@ SHT_PROGBITS = 1
 SHT_SYMTAB = 2
 SHT_STRTAB = 3
 SHT_RELA = 4
+SHT_NOTE = 7
 SHT_NOBITS = 8
 SHT_REL = 9
 SHT_DYNSYM = 11
@@ -41,7 +42,28 @@ STB_WEAK = 2
 STT_NOTYPE = 0
 STT_OBJECT = 1
 STT_FUNC = 2
+STT_SECTION = 3
+SUPPORTED_RELOCATION_SYMBOL_TYPES = {
+    STT_NOTYPE, STT_OBJECT, STT_FUNC, STT_SECTION,
+}
 SHN_UNDEF = 0
+ALLOC_NOTE_MAX_SIZE = 4096
+ALLOC_NOTE_MAX_RECORDS = 64
+GUEST_RET_THUNK = "__x86_return_thunk"
+GUEST_FENTRY = "__fentry__"
+GUEST_INDIRECT_THUNKS = {
+    "__x86_indirect_thunk_rax",
+    "__x86_indirect_thunk_rcx",
+    "__x86_indirect_thunk_r8",
+}
+FENTRY_NO_CONSUMER_CONFIG = {
+    "CONFIG_FTRACE=y",
+    "CONFIG_FUNCTION_TRACER=y",
+    "CONFIG_DYNAMIC_FTRACE=y",
+    "CONFIG_FTRACE_MCOUNT_RECORD=y",
+    "CONFIG_FTRACE_MCOUNT_USE_CC=y",
+    "CONFIG_CALL_DEPTH_TRACKING=y",
+}
 
 RELOCATION_NAMES = {
     0: "R_X86_64_NONE",
@@ -73,6 +95,20 @@ class ModuleError(Exception):
     """A malformed or unsupported input that prevents meaningful analysis."""
 
 
+def validate_fentry_no_consumer_config(path: Path) -> None:
+    try:
+        lines = set(path.read_text(encoding="ascii").splitlines())
+    except OSError as error:
+        raise ModuleError(f"cannot read target kernel config {path}: {error}") from error
+    except UnicodeDecodeError as error:
+        raise ModuleError(f"target kernel config {path} is not ASCII") from error
+    missing = sorted(FENTRY_NO_CONSUMER_CONFIG - lines)
+    if missing:
+        raise ModuleError(
+            "no-consumer __fentry__ mapping requires exact kernel config "
+            "options: " + ", ".join(missing))
+
+
 @dataclass(frozen=True)
 class Section:
     index: int
@@ -96,6 +132,7 @@ class Symbol:
     section_index: int
     value: int
     size: int
+    visibility: int = 0
 
 
 def checked_span(data: bytes, offset: int, size: int, label: str) -> bytes:
@@ -121,6 +158,37 @@ def section_data(data: bytes, section: Section) -> bytes:
         return b""
     return checked_span(data, section.offset, section.size,
                         f"section {section.name or section.index}")
+
+
+def is_bounded_alloc_note(data: bytes, section: Section) -> bool:
+    """Accept bounded, well-formed allocated note metadata for discard."""
+    if (not section.name.startswith(".note.") or
+            section.section_type != SHT_NOTE or
+            section.flags != SHF_ALLOC or section.alignment != 4 or
+            not 16 <= section.size <= ALLOC_NOTE_MAX_SIZE):
+        return False
+    payload = section_data(data, section)
+    cursor = 0
+    records = 0
+    while cursor < len(payload):
+        if len(payload) - cursor < 12 or records >= ALLOC_NOTE_MAX_RECORDS:
+            return False
+        namesz, descsz, _note_type = struct.unpack_from("<III", payload, cursor)
+        name_start = cursor + 12
+        name_end = name_start + namesz
+        desc_start = (name_end + 3) & ~3
+        desc_end = desc_start + descsz
+        note_end = (desc_end + 3) & ~3
+        if (namesz < 2 or namesz > 64 or descsz > 1024 or
+                name_end > len(payload) or desc_start > len(payload) or
+                desc_end > len(payload) or note_end > len(payload) or
+                payload[name_end - 1:name_end] != b"\0" or
+                any(payload[name_end:desc_start]) or
+                any(payload[desc_end:note_end])):
+            return False
+        cursor = note_end
+        records += 1
+    return records > 0 and cursor == len(payload)
 
 
 def parse_elf(data: bytes) -> tuple[list[Section], dict[int, list[Symbol]]]:
@@ -168,6 +236,7 @@ def parse_elf(data: bytes) -> tuple[list[Section], dict[int, list[Symbol]]]:
 
     forbidden_alloc_flags = 0x400 | 0x200 | 0x800 | 0x80000000
     percpu_sections = 0
+    allocated_note_sections: set[int] = set()
     for section in named_sections:
         if not section.flags & SHF_ALLOC:
             continue
@@ -176,7 +245,12 @@ def parse_elf(data: bytes) -> tuple[list[Section], dict[int, list[Symbol]]]:
                 f"allocated section {section.name} uses a loader-rejected flag")
         if section.name.startswith(".data..percpu."):
             raise ModuleError("vendor-specific per-CPU section name is unsupported")
-        if section.name == ".data..percpu":
+        if section.section_type == SHT_NOTE:
+            if not is_bounded_alloc_note(data, section):
+                raise ModuleError(
+                    f"allocated note section {section.name} is not bounded well-formed metadata")
+            allocated_note_sections.add(section.index)
+        elif section.name == ".data..percpu":
             percpu_sections += 1
             if (not section.flags & 0x1 or
                     section.flags & SHF_EXECINSTR or
@@ -209,13 +283,42 @@ def parse_elf(data: bytes) -> tuple[list[Section], dict[int, list[Symbol]]]:
         symbols: list[Symbol] = []
         table_data = section_data(data, section)
         for index in range(count):
-            name_offset, info, _other, symbol_section, value, size = \
+            name_offset, info, other, symbol_section, value, size = \
                 ELF_SYMBOL.unpack_from(table_data, index * ELF_SYMBOL.size)
             name = c_string(strings, name_offset,
                             f"symbol {index} in {section.name}")
             symbols.append(Symbol(name, info >> 4, info & 0xF,
-                                  symbol_section, value, size))
+                                  symbol_section, value, size, other & 0x3))
         symbol_tables[section.index] = symbols
+    for section in named_sections:
+        if section.section_type not in (SHT_REL, SHT_RELA):
+            continue
+        if section.info >= len(named_sections):
+            raise ModuleError(f"{section.name}: invalid target section")
+        target = named_sections[section.info]
+        if target.index in allocated_note_sections:
+            raise ModuleError(
+                "allocated note metadata is targeted by a relocation section")
+        if not target.flags & SHF_ALLOC:
+            continue
+        if section.section_type == SHT_REL:
+            continue  # The active REL path is rejected by the loader audit below.
+        if (section.link not in symbol_tables or
+                section.entry_size != ELF_RELA.size or
+                section.size % ELF_RELA.size):
+            continue  # Existing relocation validation reports malformed layout.
+        payload = section_data(data, section)
+        symbols = symbol_tables[section.link]
+        # A symbol-table definition is not itself a reference. Check only
+        # symbols selected by active relocations, so an unused STT_SECTION
+        # entry in discarded note metadata remains harmless.
+        for offset in range(0, len(payload), ELF_RELA.size):
+            _relocation_offset, info, _addend = ELF_RELA.unpack_from(payload, offset)
+            symbol_index = info >> 32
+            if (symbol_index < len(symbols) and
+                    symbols[symbol_index].section_index in allocated_note_sections):
+                raise ModuleError(
+                    "allocated note metadata is referenced by a relocation symbol")
     return named_sections, symbol_tables
 
 
@@ -268,28 +371,75 @@ def parse_versions(data: bytes, sections: list[Section]
     if not basic and bool(ext_names) != bool(ext_crcs):
         return versions, ["module has only one extended version section"]
     if basic:
-        if basic.section_type != SHT_PROGBITS or basic.size % 64:
-            return versions, ["__versions section has invalid layout"]
-        count = basic.size // 64
-        if count == 0 or count > MAX_VERSIONS:
-            return versions, ["__versions count is outside loader limits"]
         payload = section_data(data, basic)
-        for index in range(count):
-            entry = payload[index * 64:(index + 1) * 64]
-            crc64 = struct.unpack_from("<Q", entry)[0]
-            name_field = entry[8:]
-            end = name_field.find(b"\0")
-            if crc64 > 0xFFFFFFFF or end <= 0 or any(name_field[end + 1:]):
-                errors.append(f"__versions entry {index} is malformed")
-                continue
-            try:
-                name = name_field[:end].decode("ascii")
-            except UnicodeDecodeError:
-                errors.append(f"__versions entry {index} has a non-ASCII name")
-                continue
-            if name in versions:
-                errors.append(f"duplicate version record: {name}")
-            versions[name] = crc64
+        if basic.section_type != SHT_PROGBITS:
+            return versions, ["__versions section is not PROGBITS"]
+        if basic.size % 64 == 0:
+            count = basic.size // 64
+            if count == 0 or count > MAX_VERSIONS:
+                return versions, ["__versions count is outside loader limits"]
+            basic_versions: dict[str, int] = {}
+            basic_valid = True
+            for index in range(count):
+                entry = payload[index * 64:(index + 1) * 64]
+                crc64 = struct.unpack_from("<Q", entry)[0]
+                name_field = entry[8:]
+                end = name_field.find(b"\0")
+                if crc64 > 0xFFFFFFFF or end <= 0 or any(name_field[end + 1:]):
+                    basic_valid = False
+                    break
+                try:
+                    name = name_field[:end].decode("ascii")
+                except UnicodeDecodeError:
+                    basic_valid = False
+                    break
+                if name in basic_versions:
+                    basic_valid = False
+                    break
+                basic_versions[name] = crc64
+            if basic_valid:
+                versions.update(basic_versions)
+            else:
+                versions.clear()
+        if not versions:
+            cursor = 0
+            while cursor < len(payload):
+                tail = payload[cursor:]
+                if (len(tail) < basic.alignment <= 32 and
+                        not any(tail)):
+                    cursor = len(payload)
+                    break
+                if len(payload) - cursor < 12 or len(versions) >= MAX_VERSIONS:
+                    errors.append("__versions assembler records exceed loader limits")
+                    break
+                record_size, crc = struct.unpack_from("<II", payload, cursor)
+                record_end = cursor + record_size
+                name_start = cursor + 8
+                if (record_size < 12 or record_size % 4 or
+                        record_end > len(payload)):
+                    errors.append("__versions assembler record has invalid size")
+                    break
+                end = payload.find(b"\0", name_start, record_end)
+                if end <= name_start or end - name_start >= 256:
+                    errors.append("__versions assembler record has invalid name")
+                    break
+                name_end = end + 1
+                expected_end = (name_end + 3) & ~3
+                if expected_end != record_end or any(payload[name_end:record_end]):
+                    errors.append("__versions assembler record has invalid padding")
+                    break
+                try:
+                    name = payload[name_start:end].decode("ascii")
+                except UnicodeDecodeError:
+                    errors.append("__versions assembler record has a non-ASCII name")
+                    break
+                if name in versions:
+                    errors.append(f"duplicate version record: {name}")
+                    break
+                versions[name] = crc
+                cursor = record_end
+            if cursor != len(payload) and not errors:
+                errors.append("__versions assembler records have trailing bytes")
     elif ext_names and ext_crcs:
         if (ext_names.section_type != SHT_PROGBITS or
                 ext_crcs.section_type != SHT_PROGBITS or
@@ -422,7 +572,17 @@ def extract_imports(data: bytes, sections: list[Section],
             if symbol_index == 0:
                 continue
             symbol = symbols[symbol_index]
+            if symbol.symbol_type not in SUPPORTED_RELOCATION_SYMBOL_TYPES:
+                errors.append(
+                    f"{relocation_section.name}: relocation references "
+                    f"unsupported ELF symbol type {symbol.symbol_type} "
+                    f"for {symbol.name or '<anonymous>'}")
+                continue
             if symbol.section_index != SHN_UNDEF:
+                continue
+            if symbol.visibility != 0:
+                errors.append(
+                    f"undefined symbol {symbol.name} has non-default visibility")
                 continue
             if symbol.binding not in (STB_GLOBAL, STB_WEAK):
                 errors.append(f"undefined symbol {symbol.name} has unsupported binding")
@@ -450,8 +610,24 @@ def find_entries(sections: list[Section],
                  symbol_tables: dict[int, list[Symbol]]) -> tuple[dict[str, str], list[str]]:
     entries: dict[str, str] = {}
     errors: list[str] = []
+    module_descriptor_found = False
     for symbols in symbol_tables.values():
         for symbol in symbols:
+            if symbol.name == "__this_module":
+                if (symbol.symbol_type != STT_OBJECT or
+                        symbol.section_index == SHN_UNDEF or
+                        symbol.section_index >= len(sections)):
+                    errors.append("__this_module is not a defined module descriptor")
+                    continue
+                descriptor = sections[symbol.section_index]
+                if (not descriptor.flags & SHF_ALLOC or
+                        not descriptor.flags & 0x1 or
+                        descriptor.flags & SHF_EXECINSTR or
+                        symbol.value >= descriptor.size or symbol.size == 0):
+                    errors.append("__this_module is outside writable module data")
+                    continue
+                module_descriptor_found = True
+                continue
             if symbol.name not in ("init_module", "cleanup_module"):
                 continue
             if (symbol.section_index == SHN_UNDEF or
@@ -469,8 +645,9 @@ def find_entries(sections: list[Section],
             if symbol.name in entries and entries[symbol.name] != location:
                 errors.append(f"multiple distinct {symbol.name} definitions")
             entries[symbol.name] = location
-    if "init_module" not in entries:
-        errors.append("required init_module function is missing")
+    if "init_module" not in entries and not module_descriptor_found:
+        errors.append(
+            "module has neither an init_module function nor a valid __this_module descriptor")
     return entries, errors
 
 
@@ -555,14 +732,34 @@ def estimate_image_lower_bound(
         module_percpu_offset = align_layout(
             percpu_offset + kernel_percpu_size, module_alignment)
         data_size = module_percpu_offset + section_size
+    # The loader always reserves three guest-only indirect-jump stubs after
+    # hostcall thunks. They remain part of the lower bound even when this
+    # module does not import them.
+    code_size += 7
+    if GUEST_RET_THUNK in imports or GUEST_FENTRY in imports:
+        code_size += 1  # Dedicated one-byte guest RET intrinsic.
     return code_size, data_size
 
 
 GROUP_SCHEMA = "os-linux-module-group-v1"
 MAX_GROUP_MODULES = 4
 MAX_GROUP_EXPORTS = 64
+MAX_GROUP_SHARED_DATA_BYTES = 16 * 1024 * 1024
+MAX_GROUP_SHARED_DATA_ALIGNMENT = 4096
 GROUP_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 GROUP_CRC_RE = re.compile(r"^0[xX][0-9A-Fa-f]{1,8}$")
+
+
+def read_group_uint(value: object, label: str, maximum: int) -> int:
+    if isinstance(value, str):
+        try:
+            value = int(value, 0)
+        except ValueError as error:
+            raise ModuleError(f"{label} is not an integer") from error
+    if (isinstance(value, bool) or not isinstance(value, int) or
+            not 0 <= value <= maximum):
+        raise ModuleError(f"{label} must be in 0..{maximum}")
+    return value
 
 
 def read_group_profile(path: Path, module_index: int
@@ -584,12 +781,26 @@ def read_group_profile(path: Path, module_index: int
     if not isinstance(module_index, int) or not 0 <= module_index < len(modules):
         raise ModuleError("--module-index is outside the group profile")
     result: dict[str, dict[str, object]] = {}
+    shared_ranges: list[tuple[int, int, str]] = []
     for index, entry in enumerate(exports):
-        if (not isinstance(entry, dict) or
-                set(entry) != {"name", "provider", "crc", "gpl_only", "namespace"}):
+        base_keys = {"name", "provider", "crc", "gpl_only", "namespace"}
+        object_keys = base_keys | {
+            "type", "size", "shared_data_offset", "shared_data_alignment",
+            "permissions",
+        }
+        if not isinstance(entry, dict):
+            raise ModuleError(f"group export {index} must be an object")
+        if set(entry) == base_keys or (
+                set(entry) == base_keys | {"type"} and
+                entry.get("type") == "function"):
+            export_type = "function"
+        elif set(entry) == object_keys and entry.get("type") == "object":
+            export_type = "object"
+        else:
             raise ModuleError(
-                "group exports must contain exactly name, provider, crc, "
-                "gpl_only, namespace")
+                f"group export {index} must be a legacy function record or "
+                "an object record with type, size, shared_data_offset, "
+                "shared_data_alignment, and permissions")
         name = entry["name"]
         if not isinstance(name, str) or not GROUP_NAME_RE.fullmatch(name):
             raise ModuleError(f"group export {index} has an invalid name")
@@ -621,13 +832,109 @@ def read_group_profile(path: Path, module_index: int
                     for character in namespace) or
                 namespace.startswith("module:")):
             raise ModuleError(f"group export {name!r} namespace is invalid")
+        if export_type == "function":
+            symbol_type = STT_FUNC
+            symbol_size = 0
+            shared_data_offset = 0
+            shared_data_alignment = 0
+            shared_data_permissions = 0
+        else:
+            symbol_type = STT_OBJECT
+            symbol_size = read_group_uint(
+                entry["size"], f"group object export {name!r} size",
+                MAX_GROUP_SHARED_DATA_BYTES)
+            shared_data_offset = read_group_uint(
+                entry["shared_data_offset"],
+                f"group object export {name!r} shared_data_offset",
+                MAX_GROUP_SHARED_DATA_BYTES)
+            shared_data_alignment = read_group_uint(
+                entry["shared_data_alignment"],
+                f"group object export {name!r} shared_data_alignment",
+                MAX_GROUP_SHARED_DATA_ALIGNMENT)
+            permissions = entry["permissions"]
+            if permissions not in ("ro", "rw"):
+                raise ModuleError(
+                    f"group object export {name!r} permissions must be 'ro' or 'rw'")
+            if (symbol_size == 0 or shared_data_alignment == 0 or
+                    shared_data_alignment & (shared_data_alignment - 1)):
+                raise ModuleError(
+                    f"group object export {name!r} requires positive size and "
+                    "a power-of-two alignment in 1..4096")
+            if shared_data_offset % shared_data_alignment:
+                raise ModuleError(
+                    f"group object export {name!r} shared_data_offset is not aligned")
+            if shared_data_offset > MAX_GROUP_SHARED_DATA_BYTES - symbol_size:
+                raise ModuleError(
+                    f"group object export {name!r} exceeds the 16 MiB shared-data limit")
+            shared_data_permissions = 1 if permissions == "ro" else 3
+            shared_ranges.append((shared_data_offset,
+                                  shared_data_offset + symbol_size, name))
         result[name] = {
             "provider": provider,
             "crc": crc,
             "gpl_only": entry["gpl_only"],
             "namespace": namespace,
+            "type": export_type,
+            "symbol_type": symbol_type,
+            "symbol_size": symbol_size,
+            "shared_data_offset": shared_data_offset,
+            "shared_data_alignment": shared_data_alignment,
+            "shared_data_permissions": shared_data_permissions,
         }
+    shared_ranges.sort()
+    for previous, current in zip(shared_ranges, shared_ranges[1:]):
+        if previous[1] > current[0]:
+            raise ModuleError(
+                f"group object exports {previous[2]!r} and {current[2]!r} "
+                "overlap in shared-data layout")
     return result, len(modules)
+
+
+def validate_group_provider_exports(
+        group_exports: dict[str, dict[str, object]], module_index: int,
+        sections: list[Section],
+        symbol_tables: dict[int, list[Symbol]]) -> None:
+    """Check exports provided by the module currently being audited."""
+    for name, row in group_exports.items():
+        if int(row["provider"]) != module_index:
+            continue
+        expected_type = int(row["symbol_type"])
+        matches: list[tuple[Symbol, Section]] = []
+        for symbols in symbol_tables.values():
+            for symbol in symbols:
+                if (symbol.name != name or symbol.binding not in
+                        (STB_GLOBAL, STB_WEAK) or
+                        symbol.symbol_type != expected_type or
+                        symbol.section_index == SHN_UNDEF or
+                        symbol.section_index >= len(sections)):
+                    continue
+                matches.append((symbol, sections[symbol.section_index]))
+        if len(matches) != 1:
+            raise ModuleError(
+                f"group export {name!r} must name exactly one defined global "
+                f"symbol of the declared ELF type in this provider module")
+        symbol, section = matches[0]
+        if expected_type == STT_FUNC:
+            if (not section.flags & SHF_ALLOC or
+                    not section.flags & SHF_EXECINSTR or
+                    symbol.value >= section.size):
+                raise ModuleError(
+                    f"group function export {name!r} is not in allocated executable code")
+            continue
+        symbol_size = int(row["symbol_size"])
+        alignment = int(row["shared_data_alignment"])
+        if (symbol.size != symbol_size or symbol.size == 0 or
+                not section.flags & SHF_ALLOC or
+                section.flags & SHF_EXECINSTR or
+                section.section_type not in (SHT_PROGBITS, SHT_NOBITS) or
+                max(1, section.alignment) < alignment or
+                max(1, section.alignment) % alignment != 0 or
+                symbol.value % alignment != 0 or
+                symbol.value > section.size or
+                symbol_size > section.size - symbol.value):
+            raise ModuleError(
+                f"group object export {name!r} does not match its allocated, "
+                "non-executable provider symbol layout or alignment")
 
 
 def main() -> int:
@@ -640,6 +947,12 @@ def main() -> int:
                         help="same exported-symbol allowlist used by the packager")
     parser.add_argument("--vermagic", required=True,
                         help="exact vermagic configured for the driver profile")
+    parser.add_argument("--kernel-config", type=Path,
+                        help="exact target kernel .config for specialized profile checks")
+    parser.add_argument("--fentry-no-consumer", action="store_true",
+                        help=("opt in to the guest RET __fentry__ intrinsic "
+                              "only when this OS profile provides no ftrace "
+                              "consumer; requires the exact target .config"))
     parser.add_argument("--module-image-max", type=lambda value: int(value, 0),
                         default=64 * 1024,
                         help="same combined loader image limit as the packager")
@@ -657,6 +970,11 @@ def main() -> int:
     args = parser.parse_args()
 
     try:
+        if args.fentry_no_consumer:
+            if args.kernel_config is None:
+                raise ModuleError("--fentry-no-consumer requires --kernel-config")
+            validate_fentry_no_consumer_config(
+                args.kernel_config.resolve(strict=True))
         module_path = args.module.resolve(strict=True)
         symvers_path = args.module_symvers.resolve(strict=True)
         allowlist_path = args.allowlist.resolve(strict=True)
@@ -706,6 +1024,8 @@ def main() -> int:
         if args.group_profile is not None:
             group_exports, group_module_count = read_group_profile(
                 args.group_profile.resolve(strict=True), args.module_index)
+            validate_group_provider_exports(
+                group_exports, args.module_index, sections, symbol_tables)
         builtin_shim_path = (Path(__file__).resolve().parent.parent /
                              "kernel/user/driver_compat_linux_shims.c")
         shim_paths = [builtin_shim_path]
@@ -772,6 +1092,84 @@ def main() -> int:
         imported_rows: list[tuple[str, str, str]] = []
         resolution_review: list[str] = []
         for name, item in sorted(imports.items()):
+            if (name.startswith("ftrace_") or name.startswith(
+                    ("register_ftrace", "unregister_ftrace"))):
+                blockers.append(
+                    f"import {name}: ftrace consumer APIs are forbidden "
+                    "in the no-consumer profile")
+            if name in GUEST_INDIRECT_THUNKS:
+                if int(item["type"]) not in (STT_NOTYPE, STT_FUNC):
+                    blockers.append(
+                        f"import {name}: guest indirect thunk has unsupported ELF type")
+                unsupported_relocations = sorted(
+                    set(item["relocations"]) - {
+                        "R_X86_64_PC32", "R_X86_64_PLT32"})
+                if unsupported_relocations or not item["relocations"]:
+                    blockers.append(
+                        f"import {name}: guest indirect thunk requires only "
+                        "R_X86_64_PC32/R_X86_64_PLT32 relocations")
+                thunk_profile = profile.get(name)
+                if thunk_profile is None:
+                    blockers.append(
+                        f"import {name}: absent from the selected Module.symvers profile allowlist")
+                    kernel_status = "not in selected Module.symvers profile"
+                else:
+                    kernel_status = "profile export present"
+                if requires_versions:
+                    module_crc = versions.get(name)
+                    if module_crc is None:
+                        blockers.append(f"import {name}: module has no CRC record")
+                        kernel_status += "; CRC missing"
+                    elif (thunk_profile is not None and
+                          module_crc != int(thunk_profile["crc"])):
+                        blockers.append(
+                            f"import {name}: CRC mismatch module=0x{module_crc:08x}, "
+                            f"profile=0x{int(thunk_profile['crc']):08x}")
+                        kernel_status += "; CRC mismatch"
+                    else:
+                        kernel_status += f"; CRC 0x{module_crc:08x} matches"
+                imported_rows.append((
+                    name, kernel_status,
+                    "profile-verified guest indirect jump; targets stay in "
+                    "validated guest code"))
+                continue
+            if name in (GUEST_RET_THUNK, GUEST_FENTRY):
+                if int(item["type"]) not in (STT_NOTYPE, STT_FUNC):
+                    blockers.append(
+                        f"import {name}: guest RET intrinsic has unsupported ELF type")
+                if name == GUEST_FENTRY and not args.fentry_no_consumer:
+                    blockers.append(
+                        "import __fentry__: no-consumer profile was not "
+                        "selected (--fentry-no-consumer with exact .config required)")
+                thunk_profile = profile.get(name)
+                if thunk_profile is None:
+                    blockers.append(
+                        f"import {name}: absent from the selected Module.symvers profile allowlist")
+                    kernel_status = "not in selected Module.symvers profile"
+                else:
+                    kernel_status = "profile export present"
+                if requires_versions:
+                    module_crc = versions.get(name)
+                    if module_crc is None:
+                        blockers.append(
+                            f"import {name}: module has no CRC record")
+                        kernel_status += "; CRC missing"
+                    elif (thunk_profile is not None and
+                          module_crc != int(thunk_profile["crc"])):
+                        blockers.append(
+                            f"import {name}: CRC mismatch module=0x{module_crc:08x}, "
+                            f"profile=0x{int(thunk_profile['crc']):08x}")
+                        kernel_status += "; CRC mismatch"
+                    else:
+                        kernel_status += f"; CRC 0x{module_crc:08x} matches"
+                imported_rows.append((
+                    name, kernel_status,
+                    ("profile-verified no-consumer ftrace hook mapped to guest RET"
+                     if name == GUEST_FENTRY and args.fentry_no_consumer else
+                     "requires explicit no-consumer profile; unresolved"
+                     if name == GUEST_FENTRY else
+                     "profile-verified compiler intrinsic mapped to guest RET")))
+                continue
             row = profile.get(name)
             group_row = group_exports.get(name)
             group_resolved = False
@@ -829,9 +1227,15 @@ def main() -> int:
                     kernel_status += f"; CRC 0x{module_crc:08x} matches"
             symbol_type = int(item["type"])
             if group_resolved:
-                if symbol_type == STT_OBJECT:
+                expected_group_type = int(group_row["symbol_type"])
+                if (expected_group_type == STT_OBJECT and
+                        symbol_type != STT_OBJECT):
                     blockers.append(
-                        f"group export {name}: only function exports are supported")
+                        f"group object export {name}: consumer import is not STT_OBJECT")
+                elif (expected_group_type == STT_FUNC and
+                      symbol_type == STT_OBJECT):
+                    blockers.append(
+                        f"group function export {name}: consumer import is STT_OBJECT")
                 resolution = (
                     f"group export from provider module "
                     f"{int(group_row['provider'])}")

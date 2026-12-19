@@ -1,0 +1,111 @@
+# Windows and Linux compatibility stack
+
+This plan separates Windows application compatibility, graphics translation,
+filesystem access, development tools, managed runtimes, and kernel-driver
+compatibility. The machine-readable component inventory is
+[`config/windows-compatibility-stack.json`](../config/windows-compatibility-stack.json).
+
+## Current repository state
+
+- The OS has a custom, limited AMD64 PE/Win32 path: PE loading, a small set of
+  DLL shims, selected file APIs, and hand-written compatibility code. This is
+  not Wine and does not imply general Windows application compatibility.
+- Wine and Proton sources are not vendored or built. The Linux ELF ABI is still
+  a limited slice, so it does not yet provide the process, signal, threading,
+  filesystem, and POSIX services needed by a broad Wine port.
+- DXVK, WineD3D, VKD3D, and VKD3D-Proton are not integrated. Mesa software
+  rendering does not provide the Vulkan device/WSI contract needed by DXVK or
+  VKD3D-Proton; the real Intel/AMD/NVIDIA GPU paths are not complete.
+- FAudio, Wine Mono, and Microsoft's .NET runtime are not packaged. Wine Mono
+  serves .NET Framework-era apps through Wine's managed-runtime hooks; modern
+  .NET is a separate runtime profile.
+- NTFS-3G is not vendored. The repository has no general FUSE kernel ABI or
+  FUSE broker to run it safely as a userspace filesystem service.
+- `msitools` is not vendored. Its inspection/extraction tools do not themselves
+  implement Windows Installer execution; an MSI install still needs a working
+  Wine `msiexec` path.
+- MinGW-w64 is available as a host development tool and is used by the existing
+  driver-source compile flow, but it is not an OS runtime package or a
+  reproducible toolchain bundle yet.
+- `third_party/windows-driver-reimpl/src/wdf01000/wdf01000.c` contains a partial
+  clean-room WDF implementation. It is not a complete KMDF runtime, and there
+  is no end-to-end acceptance with a real WDF `.sys` driver.
+
+## Runtime layers
+
+```text
+Windows PE application
+  -> Wine Win32/NT user-mode compatibility
+       -> WineD3D -> OpenGL path (fallback)
+       -> DXVK -> Vulkan (D3D 9/10/11)
+       -> VKD3D / VKD3D-Proton -> Vulkan (D3D 12)
+       -> FAudio, Wine Mono, and selected modern .NET profiles
+
+Windows game package
+  -> Proton profile (a curated Wine-based stack with pinned components)
+
+NTFS volume
+  -> volume capability -> FUSE broker -> NTFS-3G userspace service
+
+Unmodified Windows .sys
+  -> per-driver compatibility guest -> DBT + software sandbox
+       -> versioned NT/WDF APIs and narrowly brokered device capabilities
+```
+
+Proton, Wine, and their helper libraries should be packaged as coherent,
+versioned profiles. Proton already selects coordinated Wine and graphics/audio
+components; do not install a second uncoordinated DXVK or WineD3D over that
+profile. For an individual app, select WineD3D when using OpenGL, DXVK for
+D3D9/10/11 through Vulkan, or VKD3D-Proton for D3D12 through Vulkan. The
+upstream Proton repository and its submodules define the selected versions;
+record immutable commits and source checksums before creating OS packages.
+
+NTFS-3G belongs to the Linux compatibility/filesystem path, not the Windows
+application runtime. It must receive access to one explicitly assigned block
+device and mount namespace through the FUSE broker. It must not be given raw
+host device access.
+
+MinGW-w64 and `msitools` are tooling/import paths, not substitutes for the
+runtime. `msitools` can inspect or unpack installer packages; Wine's Installer
+service is required to execute install actions. WDF is a driver ABI/runtime
+component and remains isolated from both the regular Linux process ABI and the
+host kernel.
+
+## Implementation order
+
+1. Finish Linux userspace prerequisites for Wine: process creation, signals,
+   futex behavior, broad `mmap`, Unix sockets, `/proc`-style information,
+   shared memory, and loader/runtime filesystem layout.
+2. Establish a pinned Wine source profile and build it against the OS Linux
+   personality. Start with console/CRT and one simple GUI application; add the
+   registry, services, installer, audio, and broader Win32 coverage by measured
+   application needs.
+3. Complete the native graphics contract: Vulkan loader, WSI, memory/sync
+   interfaces, and real GPU drivers. Then build coordinated WineD3D, DXVK, and
+   VKD3D profiles. Software-renderer success is not GPU acceleration evidence.
+4. Integrate FAudio and Wine Mono as Wine-linked packages. Define separate
+   modern .NET runtime profiles and validate framework-dependent versus
+   self-contained apps.
+5. Implement the kernel FUSE ABI and a capability-gated FUSE broker, then build
+   NTFS-3G as a userspace service. Add recovery rules, clean-unmount handling,
+   metadata mapping, and read-only fallback for unsafe/dirty volumes.
+6. Bundle MinGW-w64 as a reproducible host toolchain. Add `msitools` for MSI
+   inspection/extraction, then implement/validate Wine Installer separately.
+7. Continue WDF work per framework version in the isolated `.sys` guest. A
+   source compile or an API name list is not driver compatibility; acceptance
+   requires a real unmodified driver, brokered device I/O, and negative tests
+   showing that guest code cannot bypass MMIO, IRQ, DMA, or memory bounds.
+
+The inventory deliberately has no guessed source pins. Each component must get
+an immutable upstream commit/tag and checksum before its build recipe is marked
+ready. The upstream project pages identify Wine/Proton and their graphics
+dependencies, NTFS-3G, msitools, FAudio, Wine Mono, MinGW-w64, and .NET Runtime:
+[Wine](https://source.winehq.org/),
+[Proton](https://github.com/ValveSoftware/Proton),
+[DXVK](https://github.com/ValveSoftware/dxvk),
+[NTFS-3G](https://github.com/tuxera/ntfs-3g),
+[msitools](https://gitlab.gnome.org/GNOME/msitools),
+[FAudio](https://github.com/FNA-XNA/FAudio),
+[Wine Mono](https://gitlab.winehq.org/mono/wine-mono),
+[MinGW-w64 source](https://www.mingw-w64.org/source/), and
+[.NET Runtime](https://github.com/dotnet/runtime).

@@ -10,6 +10,9 @@
 typedef enum {
     OS_DRIVER_CONTROL_ORDERLY_STOP = 1,
     OS_DRIVER_CONTROL_USER_GROUP_EXIT = 2,
+    /* The managed Linux netdev has already received ADMIN_DOWN on its private
+     * service endpoint. Stop the guest module only after ndo_stop succeeds. */
+    OS_DRIVER_CONTROL_NETDEV_ADMIN_DOWN_AND_STOP = 3,
 } os_driver_control_operation_t;
 
 #endif

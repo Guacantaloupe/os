@@ -26,12 +26,29 @@ typedef struct mmio_object {
     uint64_t phys;
     uint64_t pages;
     uint32_t refs;
+    uint32_t writable_mappings;
     void *device_owner;
     struct mmio_object *next;
 } mmio_object_t;
 
 static spinlock_t mmio_lock = SPINLOCK_INIT;
 static mmio_object_t *mmio_objects;
+
+#define MMIO_KERNEL_BAR_PAGE_PIN_LIMIT 64U
+typedef struct {
+    uint64_t phys;
+    uint64_t virt;
+    void *device_owner;
+    mmio_object_t *pin;
+    uint8_t writable;
+} mmio_kernel_bar_page_pin_t;
+
+/* vmm_map_mmio_try() installs permanent supervisor kernel mappings. Keep the
+ * corresponding MMIO-object pin for the lifetime of those mappings so a later
+ * protected-range registration cannot race or invalidate their classification. */
+static mmio_kernel_bar_page_pin_t
+    mmio_kernel_bar_page_pins[MMIO_KERNEL_BAR_PAGE_PIN_LIMIT];
+static spinlock_t mmio_kernel_bar_page_lock = SPINLOCK_INIT;
 
 int mmio_protect_phys_range(uint64_t phys, uint64_t pages) {
     if (!pages || (phys & (PAGE_SIZE - 1)) ||
@@ -164,6 +181,7 @@ static mmio_object_t *mmio_create(uint64_t phys, uint64_t pages,
     object->phys = phys;
     object->pages = pages;
     object->refs = 1;
+    object->writable_mappings = 0U;
     object->device_owner = device_owner;
     object->next = 0;
 
@@ -201,6 +219,74 @@ static mmio_object_t *mmio_create(uint64_t phys, uint64_t pages,
     spin_unlock_irqrestore(&mmio_lock, flags);
     spin_unlock_irqrestore(&protected_range_lock, protected_flags);
     return object;
+}
+
+uint64_t mmio_kernel_map_device_bar_page(void *device_owner,
+                                         uint64_t phys_page, int writable) {
+    if (!device_owner || phys_page < 0x100000ULL ||
+        (phys_page & (PAGE_SIZE - 1U)) ||
+        phys_page > UINT64_MAX - PAGE_SIZE ||
+        (writable != 0 && writable != 1))
+        return 0U;
+
+    uint64_t flags = spin_lock_irqsave(&mmio_kernel_bar_page_lock);
+    uint32_t free_slot = MMIO_KERNEL_BAR_PAGE_PIN_LIMIT;
+    for (uint32_t i = 0U; i < MMIO_KERNEL_BAR_PAGE_PIN_LIMIT; ++i) {
+        mmio_kernel_bar_page_pin_t *pin = &mmio_kernel_bar_page_pins[i];
+        if (!pin->pin) {
+            if (free_slot == MMIO_KERNEL_BAR_PAGE_PIN_LIMIT) free_slot = i;
+            continue;
+        }
+        const uint64_t pin_end = pin->phys + PAGE_SIZE;
+        const uint64_t page_end = phys_page + PAGE_SIZE;
+        if (phys_page < pin_end && pin->phys < page_end) {
+            if (pin->phys == phys_page &&
+                pin->device_owner == device_owner &&
+                pin->writable == (uint8_t)writable) {
+                const uint64_t virt = pin->virt;
+                spin_unlock_irqrestore(&mmio_kernel_bar_page_lock, flags);
+                return virt;
+            }
+            spin_unlock_irqrestore(&mmio_kernel_bar_page_lock, flags);
+            return 0U;
+        }
+    }
+    if (free_slot == MMIO_KERNEL_BAR_PAGE_PIN_LIMIT) {
+        spin_unlock_irqrestore(&mmio_kernel_bar_page_lock, flags);
+        return 0U;
+    }
+
+    /* mmio_create() atomically checks the PMM map and protected MMIO ranges,
+     * then publishes a pin that prevents a later protected-range race. */
+    mmio_object_t *pin = mmio_create(phys_page, 1U, CAP_READ,
+                                     device_owner, 0);
+    if (!pin) {
+        spin_unlock_irqrestore(&mmio_kernel_bar_page_lock, flags);
+        return 0U;
+    }
+#if defined(__x86_64__)
+    const uint64_t virt = writable
+        ? vmm_map_mmio_try(phys_page, PAGE_SIZE)
+        : vmm_map_mmio_readonly_try(phys_page, PAGE_SIZE);
+#else
+    /* AArch64 currently has no read-only kernel-MMIO mapper. The mapping
+     * remains supervisor-only and is never exposed through a user cap. */
+    const uint64_t virt = vmm_map_mmio_try(phys_page, PAGE_SIZE);
+#endif
+    if (!virt) {
+        mmio_release(pin);
+        spin_unlock_irqrestore(&mmio_kernel_bar_page_lock, flags);
+        return 0U;
+    }
+    mmio_kernel_bar_page_pins[free_slot] = (mmio_kernel_bar_page_pin_t){
+        .phys = phys_page,
+        .virt = virt,
+        .device_owner = device_owner,
+        .pin = pin,
+        .writable = (uint8_t)writable,
+    };
+    spin_unlock_irqrestore(&mmio_kernel_bar_page_lock, flags);
+    return virt;
 }
 
 static int mmio_cap_install_internal(struct thread *t, int device_handle,
@@ -308,9 +394,32 @@ static int mmio_unmap_record(mmio_mapping_t *mapping) {
         as->active_map_count--;
         as->active_mapped_pages -= mapping->pages;
     }
+    if (mapping->writable) {
+        uint64_t flags = spin_lock_irqsave(&mmio_lock);
+        if (!mapping->object->writable_mappings)
+            kpanic("MMIO writable mapping count underflow");
+        mapping->object->writable_mappings--;
+        spin_unlock_irqrestore(&mmio_lock, flags);
+    }
     mmio_release(mapping->object);
     kfree(mapping);
     return 0;
+}
+
+int mmio_device_has_writable_mappings(void *device_owner) {
+    if (!device_owner) return 1;
+    int found = 0;
+    uint64_t flags = spin_lock_irqsave(&mmio_lock);
+    for (mmio_object_t *object = mmio_objects; object;
+         object = object->next) {
+        if (object->device_owner == device_owner &&
+            object->writable_mappings) {
+            found = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&mmio_lock, flags);
+    return found;
 }
 
 int mmio_map_into(struct thread *t, void *raw_object, struct cap *authority,
@@ -322,6 +431,7 @@ int mmio_map_into(struct thread *t, void *raw_object, struct cap *authority,
         authority->obj != object || !(authority->rights & CAP_READ) ||
         !device_cap_transfer_allowed(object->device_owner, t->group_id,
                                      t->group_id) ||
+        !device_mmio_user_mapping_allowed(object->device_owner, writable) ||
         (writable && !(authority->rights & CAP_WRITE)) || !pages ||
         offset_pages > object->pages || pages > object->pages - offset_pages ||
         pages > UINT32_MAX || t->mmio_map_count >= THREAD_MMIO_MAP_LIMIT ||
@@ -351,6 +461,17 @@ int mmio_map_into(struct thread *t, void *raw_object, struct cap *authority,
     mapping->offset_pages = offset_pages;
     mapping->pages = (uint32_t)pages;
     mapping->writable = (uint8_t)(writable != 0);
+    if (mapping->writable) {
+        uint64_t flags = spin_lock_irqsave(&mmio_lock);
+        if (object->writable_mappings == UINT32_MAX) {
+            spin_unlock_irqrestore(&mmio_lock, flags);
+            (void)vmm_unmap_user_range(t->pml4, virt, pages);
+            kfree(mapping);
+            return -1;
+        }
+        object->writable_mappings++;
+        spin_unlock_irqrestore(&mmio_lock, flags);
+    }
     authority->mmio_mappings = (struct mmio_mapping *)mapping;
     mmio_retain(object);
     t->mmio_maps[t->mmio_map_count++] = (struct mmio_mapping *)mapping;
@@ -416,6 +537,13 @@ void mmio_release_thread_mappings(struct thread *t) {
             link = &(*link)->next_authority;
         if (*link == (struct mmio_mapping *)mapping)
             *link = mapping->next_authority;
+        if (mapping->writable) {
+            uint64_t flags = spin_lock_irqsave(&mmio_lock);
+            if (!mapping->object->writable_mappings)
+                kpanic("MMIO writable mapping count underflow");
+            mapping->object->writable_mappings--;
+            spin_unlock_irqrestore(&mmio_lock, flags);
+        }
         mmio_release(mapping->object);
         kfree(mapping);
         t->mmio_maps[i] = 0;

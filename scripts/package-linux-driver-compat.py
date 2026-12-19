@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import os
 from pathlib import Path
 import re
@@ -13,6 +14,8 @@ import sys
 import tempfile
 
 import linux_module_group_profile
+import linux_weak_absence_manifest
+import linux_netdev_layout_profile
 
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -33,6 +36,26 @@ RUNNER_DATA_MAX = 64 * 1024
 RUNNER_HEAP_SIZE = 2 * 1024 * 1024
 RUNNER_STACK_SIZE = 64 * 1024
 FIRMWARE_NAME_PATTERN = re.compile(r"[A-Za-z0-9][A-Za-z0-9._/-]{0,126}\Z")
+FENTRY_NO_CONSUMER_CONFIG = {
+    "CONFIG_FTRACE=y",
+    "CONFIG_FUNCTION_TRACER=y",
+    "CONFIG_DYNAMIC_FTRACE=y",
+    "CONFIG_FTRACE_MCOUNT_RECORD=y",
+    "CONFIG_FTRACE_MCOUNT_USE_CC=y",
+    "CONFIG_CALL_DEPTH_TRACKING=y",
+}
+def validate_fentry_no_consumer_config(path: Path) -> None:
+    try:
+        lines = set(path.read_text(encoding="ascii").splitlines())
+    except OSError as error:
+        raise RuntimeError(f"cannot read target kernel config {path}: {error}") from error
+    except UnicodeDecodeError as error:
+        raise RuntimeError(f"target kernel config {path} is not ASCII") from error
+    missing = sorted(FENTRY_NO_CONSUMER_CONFIG - lines)
+    if missing:
+        raise RuntimeError(
+            "no-consumer __fentry__ mapping requires exact kernel config "
+            "options: " + ", ".join(missing))
 
 
 def tool_path(explicit: str | None, name: str) -> str:
@@ -252,6 +275,10 @@ def main() -> int:
                               "external .ko image (0..31); omits embedded module data"))
     parser.add_argument("--allowlist", required=True, type=Path,
                         help="symbols allowed in the target ABI profile")
+    parser.add_argument("--weak-absence-manifest", type=Path,
+                        help=("optional proof manifest for genuinely absent "
+                              "weak imports; bound to this .ko and full "
+                              "Module.symvers"))
     parser.add_argument("--system-map", type=Path,
                         help="exact target kernel System.map for per-CPU layout")
     parser.add_argument("--percpu-allowlist", type=Path,
@@ -278,6 +305,10 @@ def main() -> int:
     parser.add_argument("--kernel-config", type=Path,
                         help=("exact target kernel .config; required for "
                               "scatterlist imports and vmemmap page DMA"))
+    parser.add_argument("--fentry-no-consumer", action="store_true",
+                        help=("compile the explicit no-ftrace-consumer "
+                              "__fentry__ guest RET profile; requires the "
+                              "exact target .config"))
     parser.add_argument("--pci-layout-json", type=Path,
                         help=("exact Linux PCI structure offsets from the "
                               "target kernel BTF"))
@@ -285,6 +316,13 @@ def main() -> int:
                         help=("exact target vmlinux/BTF file; automatically "
                               "extracts PCI/work_struct layouts, and verifies "
                               "an optional --pci-layout-json"))
+    parser.add_argument("--netdev-layout-json", type=Path,
+                        help=("pinned compiled netdev/UAPI layout profile; "
+                              "required for ethtool link-mode conversion imports"))
+    parser.add_argument("--generic-headers-package", type=Path,
+                        help="exact generic Linux headers .deb bound by the netdev profile")
+    parser.add_argument("--common-headers-package", type=Path,
+                        help="exact common Linux headers .deb bound by the netdev profile")
     parser.add_argument("--vermagic", required=True,
                         help="exact vermagic string from the target kernel")
     parser.add_argument("--profile-id", required=True,
@@ -305,6 +343,9 @@ def main() -> int:
                         type=lambda value: int(value, 0),
                         help=("manifest resource slot for the driver's private "
                               "orderly-stop service endpoint (0..31)"))
+    parser.add_argument("--test-auto-stop-after-ticks", type=int,
+                        help=("test-only: request the runner's orderly unload "
+                              "this many kernel clock ticks after init"))
     parser.add_argument("--dma-device-cap-handle", type=lambda value: int(value, 0),
                         help=("manifest PCI_DEVICE slot carrying CAP_DMA for "
                               "the driver's coherent DMA allocations (0..31)"))
@@ -384,6 +425,12 @@ def main() -> int:
         if arguments.module_symvers is None:
             raise RuntimeError("Module.symvers path is required")
         symvers_path = arguments.module_symvers.resolve(strict=True)
+        kernel_config_path = (arguments.kernel_config.resolve(strict=True)
+                              if arguments.kernel_config else None)
+        if arguments.fentry_no_consumer:
+            if kernel_config_path is None:
+                raise RuntimeError("--fentry-no-consumer requires --kernel-config")
+            validate_fentry_no_consumer_config(kernel_config_path)
         group_header = None
         group_modules: list[dict] = []
         module_path = None
@@ -413,10 +460,91 @@ def main() -> int:
             if arguments.percpu_allowlist else None)
         pci_layout_path = (arguments.pci_layout_json.resolve(strict=True)
                            if arguments.pci_layout_json else None)
+        netdev_layout_path = (
+            arguments.netdev_layout_json.resolve(strict=True)
+            if arguments.netdev_layout_json else None)
+        generic_headers_package_path = (
+            arguments.generic_headers_package.resolve(strict=True)
+            if arguments.generic_headers_package else None)
+        common_headers_package_path = (
+            arguments.common_headers_package.resolve(strict=True)
+            if arguments.common_headers_package else None)
+        if ((generic_headers_package_path is None) !=
+                (common_headers_package_path is None)):
+            raise RuntimeError(
+                "--generic-headers-package and --common-headers-package "
+                "must be supplied together")
+        if (netdev_layout_path is None and
+                generic_headers_package_path is not None):
+            raise RuntimeError(
+                "headers package options require --netdev-layout-json")
         kernel_btf_path = (arguments.kernel_btf.resolve(strict=True)
                            if arguments.kernel_btf else None)
         if pci_layout_path is not None and kernel_btf_path is None:
             raise RuntimeError("--pci-layout-json requires --kernel-btf")
+        ethtool_mask_nbits = 0
+        netdev_layout_document = None
+        ethtool_import_names = (
+            b"ethtool_convert_legacy_u32_to_link_mode",
+            b"ethtool_convert_link_mode_to_legacy_u32",
+        )
+        module_data = module_path.read_bytes() if module_path else b""
+        symvers_data = symvers_path.read_bytes()
+        weak_absence_document = {
+            "schema": "os.linux-weak-absence.v1",
+            "module_sha256": "00" * 32,
+            "module_symvers_sha256": "00" * 32,
+            "absent_weak_symbols": [],
+        }
+        if module_path is not None:
+            weak_imports, all_target_exports = (
+                linux_weak_absence_manifest._parse_inputs(
+                    module_data, symvers_data))
+            weak_absence_document = linux_weak_absence_manifest.create_manifest(
+                module_data, symvers_data, weak_imports, all_target_exports)
+        if arguments.weak_absence_manifest is not None:
+            if module_path is None:
+                raise RuntimeError(
+                    "--weak-absence-manifest requires a single original .ko")
+            weak_absence_path = arguments.weak_absence_manifest.resolve(
+                strict=True)
+            try:
+                supplied_absence_document = json.loads(
+                    weak_absence_path.read_text(encoding="utf-8"))
+                linux_weak_absence_manifest.verify_manifest(
+                    supplied_absence_document, module_data, symvers_data)
+            except (OSError, json.JSONDecodeError, ValueError) as error:
+                raise RuntimeError(
+                    f"weak import absence manifest rejected: {error}") from error
+            if supplied_absence_document != weak_absence_document:
+                raise RuntimeError(
+                    "weak import absence manifest differs from generated evidence")
+        has_ethtool_import = any(name in module_data
+                                 for name in ethtool_import_names)
+        if has_ethtool_import and netdev_layout_path is None:
+            raise RuntimeError(
+                "ethtool link-mode imports require --netdev-layout-json")
+        if netdev_layout_path is not None:
+            if module_path is None:
+                raise RuntimeError(
+                    "--netdev-layout-json requires a single original .ko")
+            if (generic_headers_package_path is None or
+                    common_headers_package_path is None):
+                raise RuntimeError(
+                    "--netdev-layout-json requires --generic-headers-package "
+                    "and --common-headers-package")
+            try:
+                netdev_layout_document = \
+                    linux_netdev_layout_profile.validate_profile(
+                        netdev_layout_path, module_path, symvers_path,
+                        kernel_config_path, arguments.vermagic,
+                        generic_headers_package_path,
+                        common_headers_package_path)
+            except ValueError as error:
+                raise RuntimeError(
+                    f"invalid pinned netdev layout profile: {error}") from error
+            ethtool_mask_nbits = netdev_layout_document["layout"][
+                "ethtool_link_mode_mask_nbits"]
         if percpu_allowlist_path and not system_map_path:
             raise RuntimeError("--percpu-allowlist requires --system-map")
         shim_path = (arguments.shim_source.resolve(strict=True)
@@ -736,6 +864,15 @@ def main() -> int:
                 "--vmemmap-base", hex(arguments.vmemmap_base),
                 "--struct-page-size", str(arguments.struct_page_size),
             ]
+            if netdev_layout_path is not None:
+                profile_command.extend((
+                    "--netdev-layout-json", str(netdev_layout_path),
+                    "--target-module", str(module_path),
+                    "--generic-headers-package",
+                    str(generic_headers_package_path),
+                    "--common-headers-package",
+                    str(common_headers_package_path),
+                ))
             page_field_offsets = (
                 arguments.struct_page_flags_offset,
                 arguments.struct_page_mapcount_offset,
@@ -753,9 +890,9 @@ def main() -> int:
                     "--struct-page-refcount-offset",
                     str(arguments.struct_page_refcount_offset),
                 ))
-            if arguments.kernel_config:
+            if kernel_config_path:
                 profile_command.extend(("--kernel-config",
-                                        str(arguments.kernel_config)))
+                                        str(kernel_config_path)))
             if kernel_btf_path:
                 profile_command.extend(("--kernel-btf", str(kernel_btf_path)))
                 if pci_layout_path:
@@ -767,7 +904,234 @@ def main() -> int:
                 profile_command.extend(("--percpu-allowlist",
                                         str(percpu_allowlist_path)))
             run(profile_command, ROOT)
+            profile_header_text = profile_header.read_text(encoding="utf-8")
+            expected_mask_define = (
+                "#define OS_LINUX_ETHTOOL_LINK_MODE_MASK_NBITS "
+                f"{ethtool_mask_nbits}U")
+            if profile_header_text.count(expected_mask_define) != 1:
+                raise RuntimeError(
+                    "generated Linux profile did not retain the validated "
+                    "ethtool mask width")
             generated_defines = []
+            generated_defines.extend(
+                linux_weak_absence_manifest.render_profile_defines(
+                    weak_absence_document))
+            if netdev_layout_document is not None:
+                skb_layout = netdev_layout_document["layout"]["struct sk_buff"]
+                skb_fields = skb_layout["fields"]
+                shared_layout = netdev_layout_document["layout"][
+                    "struct skb_shared_info"]
+                shared_fields = shared_layout["fields"]
+                skb_frag_layout = netdev_layout_document["layout"][
+                    "typedef skb_frag_t"]
+                skb_frag_fields = skb_frag_layout["fields"]
+                pinned_skb_values = {
+                    "SKB_SIZE": skb_layout["size"],
+                    "SKB_NEXT_OFFSET": skb_fields["next"],
+                    "SKB_DEV_OFFSET": skb_fields["dev"],
+                    "SKB_SK_OFFSET": skb_fields["sk"],
+                    "SKB_PROTOCOL_OFFSET": skb_fields["protocol"],
+                    "SKB_MAC_HEADER_OFFSET": skb_fields["mac_header"],
+                    "SKB_PKT_TYPE_OFFSET": skb_fields["pkt_type"],
+                    "SKB_LEN_OFFSET": skb_fields["len"],
+                    "SKB_DATA_LEN_OFFSET": skb_fields["data_len"],
+                    "SKB_TRUESIZE_OFFSET": skb_fields["truesize"],
+                    "SKB_TAIL_OFFSET": skb_fields["tail"],
+                    "SKB_END_OFFSET": skb_fields["end"],
+                    "SKB_HEAD_OFFSET": skb_fields["head"],
+                    "SKB_DATA_OFFSET": skb_fields["data"],
+                    "SKB_USERS_OFFSET": skb_fields["users"],
+                    "SKB_DESTRUCTOR_OFFSET": skb_fields["destructor"],
+                    "SKB_REFDST_OFFSET": skb_fields["_skb_refdst"],
+                    "SKB_NFCT_OFFSET": skb_fields["_nfct"],
+                    "SKB_ACTIVE_EXTENSIONS_OFFSET": skb_fields[
+                        "active_extensions"],
+                    "SKB_CLONED_FLAGS_OFFSET": skb_fields[
+                        "__cloned_offset"],
+                    "SKB_SHARED_INFO_SIZE": shared_layout["size"],
+                    "SKB_SHARED_INFO_FLAGS_OFFSET": shared_fields["flags"],
+                    "SKB_SHARED_INFO_NR_FRAGS_OFFSET": shared_fields[
+                        "nr_frags"],
+                    "SKB_SHARED_INFO_FRAG_LIST_OFFSET": shared_fields[
+                        "frag_list"],
+                    "SKB_SHARED_INFO_DATAREF_OFFSET": shared_fields[
+                        "dataref"],
+                    "SKB_SHARED_INFO_DESTRUCTOR_ARG_OFFSET": shared_fields[
+                        "destructor_arg"],
+                    "SKB_SHARED_INFO_FRAGS_OFFSET": shared_fields["frags"],
+                    "SKB_FRAG_SIZE": skb_frag_layout["size"],
+                    "SKB_FRAG_PAGE_OFFSET": skb_frag_fields["bv_page"],
+                    "SKB_FRAG_LEN_OFFSET": skb_frag_fields["bv_len"],
+                    "SKB_FRAG_OFFSET_OFFSET": skb_frag_fields["bv_offset"],
+                    "MAX_SKB_FRAGS": netdev_layout_document["layout"][
+                        "max_skb_frags"],
+                    "SKB_NAPI_ID_OFFSET": skb_fields["napi_id"],
+                    "NAPI_SIZE": netdev_layout_document["layout"][
+                        "struct napi_struct"]["size"],
+                    "NAPI_DEV_OFFSET": netdev_layout_document["layout"][
+                        "struct napi_struct"]["fields"]["dev"],
+                    "NAPI_POLL_LIST_OFFSET": netdev_layout_document[
+                        "layout"]["struct napi_struct"]["fields"]["poll_list"],
+                    "NAPI_STATE_OFFSET": netdev_layout_document["layout"][
+                        "struct napi_struct"]["fields"]["state"],
+                    "NAPI_DEFER_HARD_IRQS_OFFSET": netdev_layout_document[
+                        "layout"]["struct napi_struct"]["fields"][
+                            "defer_hard_irqs_count"],
+                    "NAPI_GRO_BITMASK_OFFSET": netdev_layout_document[
+                        "layout"]["struct napi_struct"]["fields"][
+                            "gro_bitmask"],
+                    "NAPI_LIST_OWNER_OFFSET": netdev_layout_document[
+                        "layout"]["struct napi_struct"]["fields"][
+                            "list_owner"],
+                    "NAPI_RX_LIST_OFFSET": netdev_layout_document[
+                        "layout"]["struct napi_struct"]["fields"]["rx_list"],
+                    "NAPI_RX_COUNT_OFFSET": netdev_layout_document[
+                        "layout"]["struct napi_struct"]["fields"]["rx_count"],
+                    "NAPI_SKB_OFFSET": netdev_layout_document["layout"][
+                        "struct napi_struct"]["fields"]["skb"],
+                    "NAPI_NAPI_ID_OFFSET": netdev_layout_document["layout"][
+                        "struct napi_struct"]["fields"]["napi_id"],
+                    "GRO_MAX_HEAD": netdev_layout_document["layout"][
+                        "gro_max_head"],
+                    "NAPI_STATE_SCHED_MASK": netdev_layout_document[
+                        "layout"]["napi_complete_semantics"][
+                            "state_sched_mask"],
+                    "NAPI_STATE_MISSED_MASK": netdev_layout_document[
+                        "layout"]["napi_complete_semantics"][
+                            "state_missed_mask"],
+                    "NAPI_STATE_EARLY_RETURN_MASK": netdev_layout_document[
+                        "layout"]["napi_complete_semantics"][
+                            "state_early_return_mask"],
+                    "NAPI_STATE_CLEAR_MASK": netdev_layout_document[
+                        "layout"]["napi_complete_semantics"][
+                            "state_clear_mask"],
+                    "NET_DEVICE_SIZE": netdev_layout_document["layout"][
+                        "struct net_device"]["size"],
+                    "NET_DEVICE_STATE_OFFSET": netdev_layout_document[
+                        "layout"]["allocation_registration"][
+                            "struct net_device"]["fields"]["state"],
+                    "NET_DEVICE_CARRIER_DOWN_COUNT_OFFSET":
+                        netdev_layout_document["layout"][
+                            "allocation_registration"]["struct net_device"][
+                                "fields"]["carrier_down_count"],
+                    "NET_DEVICE_CARRIER_UP_COUNT_OFFSET":
+                        netdev_layout_document["layout"][
+                            "allocation_registration"]["struct net_device"][
+                                "fields"]["carrier_up_count"],
+                    "NET_DEVICE_DEV_OFFSET": netdev_layout_document[
+                        "layout"]["struct net_device"]["fields"]["dev"],
+                    "NET_DEVICE_PHYDEV_OFFSET": netdev_layout_document[
+                        "layout"]["struct net_device"]["fields"]["phydev"],
+                    "NET_DEVICE_DEV_ADDR_OFFSET": netdev_layout_document[
+                        "layout"]["struct net_device"]["fields"]["dev_addr"],
+                    "NET_DEVICE_DEV_ADDR_SHADOW_OFFSET": netdev_layout_document[
+                        "layout"]["allocation_registration"]["struct net_device"][
+                            "fields"]["dev_addr_shadow"],
+                    "NET_DEVICE_DEV_ADDRS_OFFSET": netdev_layout_document[
+                        "layout"]["allocation_registration"]["struct net_device"][
+                            "fields"]["dev_addrs"],
+                    "NETDEV_HW_ADDR_SIZE": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct netdev_hw_addr"]["size"],
+                    "NETDEV_HW_ADDR_NODE_OFFSET": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct netdev_hw_addr"][
+                            "fields"]["node"],
+                    "NETDEV_HW_ADDR_LIST_OFFSET": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct netdev_hw_addr"][
+                            "fields"]["list"],
+                    "NETDEV_HW_ADDR_ADDR_OFFSET": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct netdev_hw_addr"][
+                            "fields"]["addr"],
+                    "NETDEV_HW_ADDR_ADDR_SIZE": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct netdev_hw_addr"][
+                            "fields"]["addr_size"],
+                    "NETDEV_HW_ADDR_TYPE_OFFSET": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct netdev_hw_addr"][
+                            "fields"]["type"],
+                    "NETDEV_HW_ADDR_REFCOUNT_OFFSET": netdev_layout_document[
+                        "layout"]["allocation_registration"]["struct netdev_hw_addr"][
+                            "fields"]["refcount"],
+                    "NETDEV_HW_ADDR_LIST_SIZE": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct netdev_hw_addr_list"]["size"],
+                    "NETDEV_HW_ADDR_LIST_COUNT_OFFSET": netdev_layout_document[
+                        "layout"]["allocation_registration"]["struct netdev_hw_addr_list"][
+                            "fields"]["count"],
+                    "NETDEV_HW_ADDR_LIST_TREE_OFFSET": netdev_layout_document[
+                        "layout"]["allocation_registration"]["struct netdev_hw_addr_list"][
+                            "fields"]["tree"],
+                    "RB_NODE_SIZE": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct rb_node"]["size"],
+                    "RB_NODE_PARENT_COLOR_OFFSET": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct rb_node"]["fields"][
+                            "parent_color"],
+                    "RB_NODE_RIGHT_OFFSET": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct rb_node"]["fields"]["right"],
+                    "RB_NODE_LEFT_OFFSET": netdev_layout_document["layout"][
+                        "allocation_registration"]["struct rb_node"]["fields"]["left"],
+                    "NET_DEVICE_BROADCAST_OFFSET": netdev_layout_document[
+                        "layout"]["struct net_device"]["fields"]["broadcast"],
+                    "NET_DEVICE_ADDR_LEN_OFFSET": netdev_layout_document[
+                        "layout"]["struct net_device"]["fields"]["addr_len"],
+                    "NET_DEVICE_NAPI_DEFER_HARD_IRQS_OFFSET":
+                        netdev_layout_document["layout"][
+                            "allocation_registration"]["struct net_device"][
+                                "fields"]["napi_defer_hard_irqs"],
+                    "NET_DEVICE_GRO_FLUSH_TIMEOUT_OFFSET":
+                        netdev_layout_document["layout"][
+                            "allocation_registration"]["struct net_device"][
+                                "fields"]["gro_flush_timeout"],
+                    "NET_SKB_PAD": netdev_layout_document["layout"][
+                        "skb_allocation_constants"]["net_skb_pad"],
+                    "NET_IP_ALIGN": netdev_layout_document["layout"][
+                        "skb_allocation_constants"]["net_ip_align"],
+                    "L1_CACHE_BYTES": netdev_layout_document["layout"][
+                        "skb_allocation_constants"]["l1_cache_bytes"],
+                }
+                generated_defines.extend(
+                    f"#define OS_LINUX_DRIVER_{name} {value}U"
+                    for name, value in pinned_skb_values.items())
+                dql_layout = netdev_layout_document["layout"]["dql"]
+                dql_fields = dql_layout["fields"]
+                generated_defines.extend(
+                    f"#define OS_LINUX_DRIVER_DQL_{name} {value}U"
+                    for name, value in {
+                        "SIZE": dql_layout["size"],
+                        "NUM_QUEUED_OFFSET": dql_fields["num_queued"],
+                        "ADJ_LIMIT_OFFSET": dql_fields["adj_limit"],
+                        "LAST_OBJ_CNT_OFFSET": dql_fields["last_obj_cnt"],
+                        "LIMIT_OFFSET": dql_fields["limit"],
+                        "NUM_COMPLETED_OFFSET": dql_fields["num_completed"],
+                        "PREV_OVLIMIT_OFFSET": dql_fields["prev_ovlimit"],
+                        "PREV_NUM_QUEUED_OFFSET": dql_fields["prev_num_queued"],
+                        "PREV_LAST_OBJ_CNT_OFFSET": dql_fields["prev_last_obj_cnt"],
+                        "LOWEST_SLACK_OFFSET": dql_fields["lowest_slack"],
+                        "SLACK_START_TIME_OFFSET": dql_fields["slack_start_time"],
+                        "MAX_LIMIT_OFFSET": dql_fields["max_limit"],
+                        "MIN_LIMIT_OFFSET": dql_fields["min_limit"],
+                        "SLACK_HOLD_TIME_OFFSET": dql_fields["slack_hold_time"],
+                    }.items())
+                qdisc_layout = netdev_layout_document["layout"]["qdisc"]
+                queue_layout = netdev_layout_document["layout"][
+                    "struct netdev_queue"]
+                generated_defines.extend(
+                    f"#define OS_LINUX_DRIVER_QDISC_{name} {value}U"
+                    for name, value in {
+                        "SIZE": qdisc_layout["size"],
+                        "STATE_OFFSET": qdisc_layout["state_offset"],
+                        "NEXT_SCHED_OFFSET": qdisc_layout[
+                            "next_sched_offset"],
+                        "DEQUEUE_OFFSET": qdisc_layout["dequeue_offset"],
+                        "SCHEDULED_BIT": qdisc_layout["scheduled_bit"],
+                        "XMIT_STOPPED_MASK": qdisc_layout[
+                            "xmit_stopped_mask"],
+                        "NETDEV_QUEUE_SIZE": queue_layout["size"],
+                        "NETDEV_QUEUE_STATE_OFFSET": queue_layout[
+                            "fields"]["state"],
+                        "NETDEV_QUEUE_QDISC_OFFSET": queue_layout[
+                            "fields"]["qdisc"],
+                    }.items())
+            if arguments.fentry_no_consumer:
+                generated_defines.append(
+                    "#define OS_LINUX_DRIVER_FENTRY_NO_CONSUMER 1U")
             if guest_memory_broker is not None:
                 generated_defines.append(
                     "#define OS_LINUX_DRIVER_GUEST_MEMORY_BROKER_CAP_HANDLE "
@@ -786,6 +1150,13 @@ def main() -> int:
                 generated_defines.append(
                     "#define OS_LINUX_DRIVER_SERVICE_ENDPOINT_CAP_HANDLE "
                     f"{arguments.service_endpoint_cap_handle}U")
+            if arguments.test_auto_stop_after_ticks is not None:
+                if not 1 <= arguments.test_auto_stop_after_ticks <= 60000:
+                    raise RuntimeError(
+                        "--test-auto-stop-after-ticks must be between 1 and 60000")
+                generated_defines.append(
+                    "#define OS_LINUX_DRIVER_TEST_AUTO_STOP_AFTER_TICKS "
+                    f"{arguments.test_auto_stop_after_ticks}U")
             if arguments.native_dbt_broker_cap is not None:
                 generated_defines.append(
                     "#define OS_LINUX_DRIVER_NATIVE_DBT_BROKER_CAP "
@@ -888,6 +1259,8 @@ def main() -> int:
                 f"-DOS_LINUX_DRIVER_MODULE_IMAGE_MAX="
                 f"{arguments.module_image_max}U",
             ]
+            if arguments.fentry_no_consumer:
+                flags.append("-DOS_LINUX_DRIVER_FENTRY_NO_CONSUMER=1U")
             if group_mode:
                 # Unreachable while the early group rejection above is in place.
                 # Retained for the future implementation; the group header guard
@@ -910,10 +1283,13 @@ def main() -> int:
 
             sources = [
                 ROOT / "kernel/user/driver_compat_linux_runner.c",
+                ROOT / "kernel/user/driver_compat_linux_netdev_bridge.c",
                 ROOT / "kernel/user/driver_compat_dbt.c",
                 ROOT / "kernel/user/driver_compat_code_cache.c",
                 ROOT / "kernel/user/driver_compat_elf64_loader.c",
                 ROOT / "kernel/user/driver_compat_linux_shims.c",
+                ROOT / "kernel/user/driver_compat_linux_weak_absence.c",
+                ROOT / "kernel/user/driver_compat_sha256.c",
                 ROOT / "kernel/src/string.c",
             ]
             if group_mode:

@@ -10,8 +10,9 @@ New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 $flags = @(
     '--target=x86_64-unknown-none', '-std=c11', '-O2', '-g',
-    '-Wall', '-Wextra', '-Werror', '-ffreestanding',
+    '-Wall', '-Wextra', '-Werror', '-ffreestanding', '-fno-builtin',
     '-fno-stack-protector', '-fno-pic', '-mcmodel=small', '-mno-red-zone',
+    '-mstackrealign',
     '-mno-mmx', '-mno-avx', '-nostdlib', '-Ikernel/include', '-c'
 )
 $object = Join-Path $out 'virtio_gpu_2d.o'
@@ -23,10 +24,27 @@ $manifest = Join-Path $out 'virtio-gpu-2d.manifest'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $linker '-T' 'kernel/user/user.ld' '-o' $elf $object
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+$elfHeader = [IO.File]::ReadAllBytes($elf)
+if ($elfHeader.Length -lt 64 -or
+    $elfHeader[0] -ne 0x7f -or $elfHeader[1] -ne 0x45 -or
+    $elfHeader[2] -ne 0x4c -or $elfHeader[3] -ne 0x46 -or
+    $elfHeader[4] -ne 2 -or $elfHeader[5] -ne 1) {
+    throw 'VirtIO-GPU linker output is not a little-endian ELF64 image.'
+}
+$elfEntry = [BitConverter]::ToUInt64($elfHeader, 24)
+if ($elfEntry -lt [uint64]4194304 -or $elfEntry -ge [uint64]2147483648) {
+    throw ('VirtIO-GPU ELF entry is outside its driver image range: 0x{0:X}' -f $elfEntry)
+}
+$generatedConfig = Join-Path $out 'driver-virtio-gpu-x86_64.generated.json'
+$manifestConfig = Get-Content 'config/driver-virtio-gpu-x86_64.json' -Raw |
+    ConvertFrom-Json
+$manifestConfig.entry = [long]$elfEntry
+$manifestConfig | ConvertTo-Json -Depth 16 |
+    Set-Content -LiteralPath $generatedConfig -Encoding ascii
 & $objcopy '-O' 'binary' $elf $binary
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & node 'scripts/make-driver-manifest.js' `
-    'config/driver-virtio-gpu-x86_64.json' $manifest
+    $generatedConfig $manifest
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
-Write-Output "Built opt-in VirtIO-GPU 2D driver artifacts under $out."
+Write-Output ('Built opt-in VirtIO-GPU 2D driver artifacts under {0} (entry=0x{1:X}).' -f $out, $elfEntry)

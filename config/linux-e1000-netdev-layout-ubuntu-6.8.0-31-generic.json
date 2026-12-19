@@ -1,0 +1,480 @@
+{
+  "schema": "os-linux-netdev-layout-profile-v1",
+  "profile_id": "ubuntu-6.8.0-31-generic-x86_64-e1000-netdev-layout-v1",
+  "scope": "layout_metadata_only",
+  "e1000_binding_supported": false,
+  "target": {
+    "kernel_release": "6.8.0-31-generic",
+    "package_version": "6.8.0-31.31",
+    "architecture": "x86_64",
+    "kernel_hz": 1000,
+    "vermagic": "6.8.0-31-generic SMP preempt mod_unload modversions ",
+    "config_sha256": "8992e8fa18ce928434108a9caef58812199c0a15a291341e041229bfb107f1a1",
+    "boot_config_sha256": "8992e8fa18ce928434108a9caef58812199c0a15a291341e041229bfb107f1a1",
+    "config_options": {
+      "CONFIG_DEBUG_INFO_BTF": "y",
+      "CONFIG_DEBUG_INFO_BTF_MODULES": "y",
+      "CONFIG_RANDSTRUCT_NONE": "y",
+      "CONFIG_HZ": "1000"
+    },
+    "kernel_build_compiler": "x86_64-linux-gnu-gcc-13 (Ubuntu 13.2.0-23ubuntu4) 13.2.0"
+  },
+  "inputs": {
+    "generic_headers_package": {
+      "filename": "linux-headers-6.8.0-31-generic_6.8.0-31.31_amd64.deb",
+      "sha256": "dae8b1c95ad3a07d6a280c505cde6fa214bbc08db9e8ff75f58bbfab7ac991ae",
+      "sha256_source": "https://packages.ubuntu.com/noble/amd64/linux-headers-6.8.0-31-generic/download"
+    },
+    "common_headers_package": {
+      "filename": "linux-headers-6.8.0-31-common_6.8.0-31.31_all.deb",
+      "sha256": "b332a7edf4ea4b5124c52496b5a18d0c1858dd85b1d91fd4dba6f1e2978b3548",
+      "sha256_source": "https://packages.ubuntu.com/noble/all/linux-headers-6.8.0-31/download"
+    },
+    "module_symvers_sha256": "3b9b363198a8f0dd4e5aa430f3c321f1c134a3c8c1e1b048239b0c222eaf4d57",
+    "e1000_module_package_sha256": "0813875de3c704c4c192980a2a67e7d4d9d7c24e67d38f4c378f382cc0b8ea66",
+    "e1000_module_sha256": "15b2f6816e6de7fe9b6061235d24522807a202101ecb3c4dec191de06e648f1c",
+    "e1000_split_btf_sha256": "02d66def71c3d72fcf0476ded10466797de54e12d333091c4ed50fb160ab65a7",
+    "probe_source": "C:/Users/scree/Desktop/os/scripts/linux_netdev_layout_probe.c",
+    "probe_source_sha256": "6bc1c41f08e7095b930a17d7bc1d13c3adf796391a2e33b65be4788375d660e5",
+    "allocation_probe_source": "C:/Users/scree/Desktop/os/scripts/linux_netdev_alloc_layout_probe.c",
+    "allocation_probe_source_sha256": "93f3b5c520e8a42c1dbab262711ad66b543fd1939b905449ce5e4a98ed84f831"
+  },
+  "probe": {
+    "compiler": "clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)",
+    "target": "x86_64-linux-gnu",
+    "flags": [
+      "-m64",
+      "-D__KERNEL__",
+      "-ffreestanding",
+      "-fno-pic",
+      "-fno-pie",
+      "-nostdinc",
+      "-include include/generated/autoconf.h",
+      "-include include/linux/kconfig.h"
+    ],
+    "result": "compiled; llvm-nm symbol sizes minus one encode each measured value",
+    "allocation_probe": {
+      "source": "C:/Users/scree/Desktop/os/scripts/linux_netdev_alloc_layout_probe.c",
+      "source_sha256": "93f3b5c520e8a42c1dbab262711ad66b543fd1939b905449ce5e4a98ed84f831",
+      "compiler": "clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)",
+      "target": "x86_64-linux-gnu",
+      "flags": [
+        "-m64",
+        "-D__KERNEL__",
+        "-ffreestanding",
+        "-fno-pic",
+        "-fno-pie",
+        "-nostdinc",
+        "-include include/generated/autoconf.h",
+        "-include include/linux/kconfig.h"
+      ],
+      "input_headers_package_sha256": {
+        "generic": "dae8b1c95ad3a07d6a280c505cde6fa214bbc08db9e8ff75f58bbfab7ac991ae",
+        "common": "b332a7edf4ea4b5124c52496b5a18d0c1858dd85b1d91fd4dba6f1e2978b3548"
+      },
+      "measurement_command_template": [
+        "clang --target=x86_64-linux-gnu -m64 -D__KERNEL__ -ffreestanding -fno-pic -fno-pie -nostdinc -I <common>/arch/x86/include -I <generic>/arch/x86/include/generated -I <common>/include -I <generic>/include -I <common>/arch/x86/include/uapi -I <generic>/arch/x86/include/generated/uapi -I <common>/include/uapi -I <generic>/include/generated/uapi -include <generic>/include/generated/autoconf.h -include <common>/include/linux/kconfig.h -c <allocation_probe_source> -o <object>",
+        "llvm-nm -S --size-sort <object>; measured value = symbol_size - 1"
+      ],
+      "result": "compiled independently; llvm-nm symbol sizes minus one encode each measured value"
+    }
+  },
+  "validation": {
+    "module_vermagic_matches_target": true,
+    "module_modversion_records": 155,
+    "module_modversion_crc_mismatches": 0,
+    "module_symbols_missing_from_module_symvers": 0,
+    "compiled_layout_matches_pinned_expected_values": true,
+    "compiled_allocation_layout_matches_pinned_expected_values": true,
+    "candidate_base_btf_used_as_profile_authority": false
+  },
+  "e1000_probe_field_accesses": {
+    "direct_or_helper_initialized_fields": [
+      "priv_flags",
+      "netdev_ops",
+      "features",
+      "hw_features",
+      "vlan_features",
+      "min_mtu",
+      "name",
+      "watchdog_timeo",
+      "dev_addr",
+      "ethtool_ops",
+      "addr_len",
+      "dev"
+    ],
+    "private_data_offset": 2528
+  },
+  "layout": {
+    "allocation_registration": {
+      "struct net_device": {
+        "size": 2512,
+        "alignment": 8,
+        "fields": {
+          "priv_flags": 0,
+          "netdev_ops": 8,
+          "_tx": 24,
+          "real_num_tx_queues": 40,
+          "ifindex": 216,
+          "real_num_rx_queues": 220,
+          "_rx": 224,
+          "name": 296,
+          "gro_flush_timeout": 232,
+          "napi_defer_hard_irqs": 240,
+          "state": 352,
+          "carrier_up_count": 752,
+          "carrier_down_count": 756,
+          "dev_list": 360,
+          "napi_list": 376,
+          "ethtool_ops": 776,
+          "perm_addr": 820,
+          "addr_assign_type": 852,
+          "addr_len": 853,
+          "dev_addr": 1072,
+          "dev_addr_shadow": 2448,
+          "dev_addrs": 936,
+          "num_rx_queues": 1080,
+          "ingress_queue": 1088,
+          "num_tx_queues": 1160,
+          "tx_queue_len": 1176,
+          "pcpu_refcnt": 1384,
+          "refcnt_tracker": 1392,
+          "needs_free_netdev": 1412,
+          "priv_destructor": 1416,
+          "ml_priv": 1424,
+          "dev": 1464
+        },
+        "bitfields_not_measured": [
+          "reg_state"
+        ]
+      },
+      "struct device": {
+        "size": 768,
+        "alignment": 8,
+        "fields": {
+          "kobj": 0,
+          "parent": 64,
+          "bus": 96,
+          "type": 88,
+          "class": 712,
+          "groups": 720,
+          "release": 728,
+          "devt": 684
+        }
+      },
+      "struct kobject": {
+        "size": 64,
+        "alignment": 8,
+        "fields": {
+          "name": 0,
+          "parent": 24,
+          "sd": 48
+        },
+        "bitfields_not_measured": [
+          "state_initialized"
+        ]
+      },
+      "struct netdev_queue": {
+        "size": 384,
+        "alignment": 64,
+        "fields": {
+          "dev": 0,
+          "qdisc": 8,
+          "_xmit_lock": 192,
+          "state": 208
+        }
+      },
+      "struct netdev_rx_queue": {
+        "size": 192,
+        "alignment": 64,
+        "fields": {
+          "dev": 144,
+          "napi": 160
+        }
+      },
+      "struct netdev_hw_addr": {
+        "size": 104,
+        "fields": {
+          "node": 16,
+          "list": 0,
+          "addr": 40,
+          "addr_size": 32,
+          "type": 72,
+          "refcount": 80,
+          "sync_cnt": 76,
+          "global_use": 73,
+          "synced": 84
+        }
+      },
+      "struct netdev_hw_addr_list": {
+        "size": 32,
+        "fields": {
+          "list": 0,
+          "count": 16,
+          "tree": 24
+        }
+      },
+      "struct rb_node": {
+        "size": 24,
+        "fields": {
+          "parent_color": 0,
+          "right": 8,
+          "left": 16
+        }
+      },
+      "napi_registration": {
+        "struct_size": 400,
+        "alignment": 8,
+        "fields": {
+          "poll_list": 0,
+          "state": 16,
+          "weight": 24,
+          "poll": 40,
+          "dev": 56,
+          "napi_id": 284,
+          "dev_list": 360
+        }
+      }
+    },
+    "work_struct": {
+      "size": 32,
+      "data_offset": 0,
+      "func_offset": 24
+    },
+    "delayed_work": {
+      "size": 88,
+      "work_offset": 0,
+      "timer_offset": 32,
+      "wq_offset": 72,
+      "cpu_offset": 80
+    },
+    "timer_list": {
+      "size": 40,
+      "entry_offset": 0,
+      "expires_offset": 16,
+      "function_offset": 24,
+      "flags_offset": 32
+    },
+    "hlist_node": {
+      "size": 16,
+      "next_offset": 0,
+      "pprev_offset": 8
+    },
+    "dql": {
+      "size": 128,
+      "fields": {
+        "num_queued": 0,
+        "adj_limit": 4,
+        "last_obj_cnt": 8,
+        "limit": 64,
+        "num_completed": 68,
+        "prev_ovlimit": 72,
+        "prev_num_queued": 76,
+        "prev_last_obj_cnt": 80,
+        "lowest_slack": 84,
+        "slack_start_time": 88,
+        "max_limit": 96,
+        "min_limit": 100,
+        "slack_hold_time": 104
+      }
+    },
+    "qdisc": {
+      "size": 384,
+      "state_offset": 216,
+      "next_sched_offset": 232,
+      "dequeue_offset": 8,
+      "scheduled_bit": 1,
+      "xmit_stopped_mask": 3
+    },
+    "napi_complete_semantics": {
+      "state_sched_mask": 1,
+      "state_missed_mask": 2,
+      "state_early_return_mask": 72,
+      "state_clear_mask": 643,
+      "scope": "Ubuntu 6.8.0-31 enum NAPIF_STATE_* values"
+    },
+    "skb_allocation_constants": {
+      "net_skb_pad": 64,
+      "net_ip_align": 0,
+      "l1_cache_bytes": 64
+    },
+    "timer_profile": {
+      "kernel_hz": 1000,
+      "clock_mapping": "monotonic ticks converted with ceiling; never early",
+      "cpu_policy": "single serialized guest executor; WORK_CPU_UNBOUND or CPU 0"
+    },
+    "struct_page": {
+      "size": 64,
+      "flags_offset": 0,
+      "mapcount_offset": 48,
+      "refcount_offset": 52
+    },
+    "struct net_device": {
+      "size": 2512,
+      "fields": {
+        "priv_flags": 0,
+        "netdev_ops": 8,
+        "mtu": 56,
+        "flags": 168,
+        "features": 176,
+        "hw_features": 504,
+        "vlan_features": 520,
+        "ethtool_ops": 776,
+        "name": 296,
+        "tx_queue_len": 1176,
+        "dev_addr": 1072,
+        "broadcast": 1104,
+        "addr_len": 853,
+        "watchdog_timeo": 1360,
+        "min_mtu": 544,
+        "max_mtu": 548,
+        "dev": 1464,
+        "phydev": 2328
+      },
+      "private_data": {
+        "alignment": 32,
+        "offset": 2528
+      }
+    },
+    "struct net_device_ops": {
+      "size": 736,
+      "callbacks": {
+        "ndo_init": 0,
+        "ndo_uninit": 8,
+        "ndo_open": 16,
+        "ndo_stop": 24,
+        "ndo_start_xmit": 32,
+        "ndo_do_ioctl": 88,
+        "ndo_set_rx_mode": 64,
+        "ndo_set_mac_address": 72,
+        "ndo_validate_addr": 80,
+        "ndo_vlan_rx_add_vid": 192,
+        "ndo_vlan_rx_kill_vid": 200,
+        "ndo_poll_controller": 208,
+        "ndo_change_mtu": 136,
+        "ndo_tx_timeout": 152,
+        "ndo_get_stats": 184,
+        "ndo_set_features": 448,
+        "ndo_fix_features": 440,
+        "ndo_features_check": 40,
+        "ndo_select_queue": 48
+      },
+      "e1000_installed_callbacks": [
+        "ndo_open",
+        "ndo_stop",
+        "ndo_start_xmit",
+        "ndo_set_rx_mode",
+        "ndo_set_mac_address",
+        "ndo_validate_addr",
+        "ndo_do_ioctl",
+        "ndo_change_mtu",
+        "ndo_tx_timeout",
+        "ndo_vlan_rx_add_vid",
+        "ndo_vlan_rx_kill_vid",
+        "ndo_poll_controller",
+        "ndo_fix_features",
+        "ndo_set_features"
+      ]
+    },
+    "struct napi_struct": {
+      "size": 400,
+      "fields": {
+        "poll_list": 0,
+        "state": 16,
+        "weight": 24,
+        "defer_hard_irqs_count": 28,
+        "gro_bitmask": 32,
+        "poll": 40,
+        "list_owner": 52,
+        "dev": 56,
+        "gro_hash": 64,
+        "skb": 256,
+        "rx_list": 264,
+        "rx_count": 280,
+        "napi_id": 284,
+        "thread": 352,
+        "dev_list": 360,
+        "irq": 392
+      }
+    },
+    "gro_max_head": 304,
+    "struct sk_buff": {
+      "size": 232,
+      "fields": {
+        "next": 0,
+        "dev": 16,
+        "sk": 24,
+        "protocol": 180,
+        "mac_header": 186,
+        "pkt_type": 128,
+        "len": 112,
+        "data_len": 116,
+        "queue_mapping": 124,
+        "truesize": 216,
+        "tail": 188,
+        "end": 192,
+        "head": 200,
+        "data": 208,
+        "users": 220,
+        "destructor": 96,
+        "_skb_refdst": 88,
+        "_nfct": 104,
+        "active_extensions": 127,
+        "__cloned_offset": 126,
+        "napi_id": 160
+      }
+    },
+    "struct skb_shared_info": {
+      "size": 320,
+      "fields": {
+        "flags": 0,
+        "nr_frags": 2,
+        "gso_size": 4,
+        "gso_segs": 6,
+        "frag_list": 8,
+        "dataref": 32,
+        "destructor_arg": 40,
+        "frags": 48
+      }
+    },
+    "typedef skb_frag_t": {
+      "size": 16,
+      "fields": {
+        "bv_page": 0,
+        "bv_len": 8,
+        "bv_offset": 12
+      }
+    },
+    "max_skb_frags": 17,
+    "struct netdev_queue": {
+      "size": 384,
+      "fields": {
+        "dev": 0,
+        "qdisc": 8,
+        "tx_maxrate": 96,
+        "napi": 128,
+        "_xmit_lock": 192,
+        "trans_start": 200,
+        "state": 208
+      }
+    },
+    "struct netdev_rx_queue": {
+      "size": 192,
+      "fields": {
+        "dev": 144,
+        "napi": 160
+      }
+    },
+    "ethtool_link_mode_mask_nbits": 102,
+    "ethtool_link_mode_mask_nbits_provenance": {
+      "macro": "__ETHTOOL_LINK_MODE_MASK_NBITS",
+      "header": "include/uapi/linux/ethtool.h",
+      "measurement": "compiled from the pinned target headers and read from the probe object's llvm-nm symbol size minus one"
+    }
+  },
+  "limitations": [
+    "This profile describes compile-time ABI layout only.",
+    "It does not implement alloc_etherdev_mqs, register_netdev, NAPI, SKB, DMA, IRQ, or an OS network-service endpoint.",
+    "It does not establish that the e1000 module can probe, register, transmit, or receive packets."
+  ]
+}

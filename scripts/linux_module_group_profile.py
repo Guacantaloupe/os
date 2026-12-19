@@ -46,6 +46,14 @@ MAX_IMAGE_BYTES = 32 * 1024 * 1024
 MIN_IMAGE_BYTES = 64 * 1024
 MAX_FILE_BYTES = 64 * 1024 * 1024
 PAGE_SIZE = 4096
+MAX_SHARED_DATA_BYTES = 16 * 1024 * 1024
+MAX_SHARED_DATA_ALIGNMENT = 4096
+SHF_ALLOC = 0x2
+SHF_EXECINSTR = 0x4
+STB_GLOBAL = 1
+STB_WEAK = 2
+STT_FUNC = 2
+STT_OBJECT = 1
 ROLE_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$")
 NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]{0,62}$")
 VERSION_RE = re.compile(r"^[0-9A-Za-z][0-9A-Za-z._+-]{0,62}$")
@@ -70,6 +78,18 @@ def _ascii(value: object, label: str, pattern: re.Pattern[str],
     if not value and allow_empty:
         return value
     _require(bool(pattern.fullmatch(value)), f"{label} has an invalid form")
+    return value
+
+
+def _profile_uint(value: object, label: str, maximum: int) -> int:
+    if isinstance(value, str):
+        try:
+            value = int(value, 0)
+        except ValueError as error:
+            raise GroupProfileError(f"{label} must be an integer") from error
+    _require(isinstance(value, int) and not isinstance(value, bool) and
+             0 <= value <= maximum,
+             f"{label} must be in 0..{maximum}")
     return value
 
 
@@ -192,12 +212,25 @@ def resolve_modules(document: dict, profile_path: Path) -> list[dict]:
 def resolve_exports(document: dict, modules: list[dict]) -> list[dict]:
     exports: list[dict] = []
     names: set[str] = set()
+    shared_ranges: list[tuple[int, int, str]] = []
     for index, item in enumerate(document["exports"]):
         _require(isinstance(item, dict), f"export {index} must be an object")
-        _require(set(item) == {
-            "name", "provider", "crc", "gpl_only", "namespace",
-        }, f"export {index} must contain exactly name, provider, crc, "
-           "gpl_only, namespace")
+        base_keys = {"name", "provider", "crc", "gpl_only", "namespace"}
+        object_keys = base_keys | {
+            "type", "size", "shared_data_offset", "shared_data_alignment",
+            "permissions",
+        }
+        if set(item) == base_keys:
+            export_type = "function"
+        elif set(item) == base_keys | {"type"} and item.get("type") == "function":
+            export_type = "function"
+        elif set(item) == object_keys and item.get("type") == "object":
+            export_type = "object"
+        else:
+            raise GroupProfileError(
+                f"export {index} must be a legacy function record or an "
+                "object record with type, size, shared_data_offset, "
+                "shared_data_alignment, and permissions")
         name = _ascii(item["name"], f"export {index} name", NAME_RE)
         _require(name not in RESERVED_EXPORTS,
                  f"export {name!r} uses a reserved entry name")
@@ -231,27 +264,93 @@ def resolve_exports(document: dict, modules: list[dict]) -> list[dict]:
         _require(not namespace.startswith("module:"),
                  f"export {name!r} namespace is private")
         provider_module = modules[provider]
-        matches = 0
+        matches = []
         for symbols in provider_module["symbol_tables"].values():
             for symbol in symbols:
                 if (symbol.name != name or symbol.section_index == 0 or
                         symbol.section_index >= len(provider_module["sections"]) or
-                        symbol.binding not in (1, 2) or
-                        (symbol.symbol_type & 0xF) != 2):
+                        symbol.binding not in (STB_GLOBAL, STB_WEAK)):
                     continue
                 section = provider_module["sections"][symbol.section_index]
-                if section.flags & 0x2 and section.flags & 0x4:
-                    matches += 1
-        _require(matches == 1,
+                matches.append((symbol, section))
+        expected_symbol_type = STT_FUNC if export_type == "function" else STT_OBJECT
+        typed_matches = [
+            (symbol, section) for symbol, section in matches
+            if (symbol.symbol_type & 0xF) == expected_symbol_type
+        ]
+        _require(len(typed_matches) == 1,
                  f"export {name!r} must name exactly one defined global "
-                 f"function in provider module {provider_module['role']!r}")
+                 f"{export_type} in provider module {provider_module['role']!r}")
+        symbol, section = typed_matches[0]
+        if export_type == "function":
+            _require(section.flags & SHF_ALLOC and
+                     section.flags & SHF_EXECINSTR and
+                     symbol.value < section.size,
+                     f"function export {name!r} must reside in allocated "
+                     "executable code")
+            symbol_size = 0
+            shared_data_offset = 0
+            shared_data_alignment = 0
+            shared_data_permissions = 0
+        else:
+            symbol_size = _profile_uint(
+                item["size"], f"object export {name!r} size", MAX_SHARED_DATA_BYTES)
+            shared_data_offset = _profile_uint(
+                item["shared_data_offset"],
+                f"object export {name!r} shared_data_offset",
+                MAX_SHARED_DATA_BYTES)
+            shared_data_alignment = _profile_uint(
+                item["shared_data_alignment"],
+                f"object export {name!r} shared_data_alignment",
+                MAX_SHARED_DATA_ALIGNMENT)
+            _require(shared_data_alignment != 0 and
+                     shared_data_alignment & (shared_data_alignment - 1) == 0,
+                     f"object export {name!r} shared_data_alignment must be "
+                     "a power of two in 1..4096")
+            _require(shared_data_offset % shared_data_alignment == 0,
+                     f"object export {name!r} shared_data_offset is not aligned")
+            _require(item["permissions"] in ("ro", "rw"),
+                     f"object export {name!r} permissions must be 'ro' or 'rw'")
+            _require(symbol_size > 0 and symbol_size == symbol.size,
+                     f"object export {name!r} size must exactly match its "
+                     f"provider ELF symbol size {symbol.size}")
+            _require(section.flags & SHF_ALLOC and
+                     not section.flags & SHF_EXECINSTR,
+                     f"object export {name!r} must reside in an allocated "
+                     "non-executable section")
+            section_alignment = max(1, section.alignment)
+            _require(section_alignment >= shared_data_alignment and
+                     section_alignment % shared_data_alignment == 0 and
+                     symbol.value % shared_data_alignment == 0,
+                     f"object export {name!r} provider symbol offset and "
+                     "section layout do not satisfy shared_data_alignment")
+            _require(symbol.value <= section.size and
+                     symbol_size <= section.size - symbol.value,
+                     f"object export {name!r} extends beyond its provider section")
+            _require(shared_data_offset <=
+                     MAX_SHARED_DATA_BYTES - symbol_size,
+                     f"object export {name!r} exceeds the 16 MiB shared-data limit")
+            shared_data_permissions = 1 if item["permissions"] == "ro" else 3
+            shared_ranges.append((shared_data_offset,
+                                  shared_data_offset + symbol_size, name))
         exports.append({
             "name": name,
             "provider": provider,
             "crc": crc,
             "gpl_only": gpl_only,
             "namespace": namespace,
+            "type": export_type,
+            "symbol_type": expected_symbol_type,
+            "symbol_size": symbol_size,
+            "shared_data_offset": shared_data_offset,
+            "shared_data_alignment": shared_data_alignment,
+            "shared_data_permissions": shared_data_permissions,
         })
+    shared_ranges.sort()
+    for previous, current in zip(shared_ranges, shared_ranges[1:]):
+        _require(previous[1] <= current[0],
+                 f"object exports {previous[2]!r} and {current[2]!r} "
+                 "overlap in shared-data layout")
     return exports
 
 
@@ -307,14 +406,29 @@ def render_header(document: dict, modules: list[dict],
     for export in exports:
         flags = ("DRIVER_COMPAT_LINUX_GROUP_EXPORT_GPL_ONLY"
                  if export["gpl_only"] else "0U")
+        if export["type"] == "function":
+            symbol_type = "DRIVER_COMPAT_LINUX_GROUP_SYMBOL_FUNCTION"
+        else:
+            symbol_type = "DRIVER_COMPAT_LINUX_GROUP_SYMBOL_OBJECT"
+        permissions = {
+            0: "0U",
+            1: "DRIVER_COMPAT_X64_MEMORY_READ",
+            3: "(DRIVER_COMPAT_X64_MEMORY_READ | "
+               "DRIVER_COMPAT_X64_MEMORY_WRITE)",
+        }[int(export["shared_data_permissions"])]
         lines.append(
             "    {"
             f"{c_string(export['name'])}, {len(export['name'])}U, "
             f"{export['provider']}U, 0x{export['crc']:08X}U, {flags}, "
-            f"{c_string(export['namespace'])}, {len(export['namespace'])}U, 0U"
+            f"{c_string(export['namespace'])}, {len(export['namespace'])}U, "
+            f"{symbol_type}, {int(export['symbol_size'])}U, "
+            f"{int(export['shared_data_alignment'])}U, "
+            f"{int(export['shared_data_offset'])}U, {permissions}"
             "},")
     if not exports:
-        lines.append("    {0, 0U, 0U, 0U, 0U, 0, 0U, 0U},")
+        lines.append(
+            "    {0, 0U, 0U, 0U, 0U, 0, 0U, "
+            "DRIVER_COMPAT_LINUX_GROUP_SYMBOL_FUNCTION, 0U, 0U, 0U, 0U},")
     lines.extend([
         "};",
         "",

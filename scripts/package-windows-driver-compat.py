@@ -26,6 +26,8 @@ MAX_OBJECT_PAGES = 4096
 MAX_CAP_HANDLES = 32
 GUEST_HEAP_BYTES = 2 * 1024 * 1024
 GUEST_STACK_BYTES = 64 * 1024
+GUEST_HOSTCALL_THUNK_MAX_BYTES = 256 * 7
+GUEST_IMAGE_ALIGNMENT_BYTES = 15
 USER_ELF_MAX_BYTES = 16 * 1024 * 1024
 NT_KERNEL_PROFILES = {
     "10.0.26100.9974": {
@@ -297,7 +299,14 @@ def main() -> int:
                                  staging_path}:
             raise RuntimeError("driver module image path conflicts with another output")
 
-        guest_storage_capacity = image_size + GUEST_HEAP_BYTES + GUEST_STACK_BYTES + 32
+        guest_storage_capacity = (
+            image_size + GUEST_HOSTCALL_THUNK_MAX_BYTES +
+            GUEST_HEAP_BYTES + GUEST_STACK_BYTES + 32 +
+            GUEST_IMAGE_ALIGNMENT_BYTES)
+        guest_boundary_capacity = math.ceil(
+            (image_size + GUEST_HOSTCALL_THUNK_MAX_BYTES) / 8)
+        if guest_boundary_capacity > (64 * 1024 * 1024 + 7) // 8:
+            raise RuntimeError("Windows guest boundary bitmap exceeds the mapped-image limit")
         guest_pages = math.ceil(guest_storage_capacity / PAGE_SIZE)
         native_dbt_pages = 16 if arguments.native_dbt else 0
         broker_pages = guest_pages + native_dbt_pages + dma_pages
@@ -344,6 +353,7 @@ def main() -> int:
                 f"#define OS_WINDOWS_DRIVER_MODULE_IMAGE_CAP_HANDLE {module_image_cap_handle}U\n"
                 f"#define OS_WINDOWS_DRIVER_MODULE_IMAGE_SIZE {driver_bytes}ULL\n"
                 f"#define OS_WINDOWS_DRIVER_GUEST_STORAGE_CAPACITY {guest_storage_capacity}U\n"
+                f"#define OS_WINDOWS_DRIVER_BOUNDARY_STORAGE_CAPACITY {guest_boundary_capacity}U\n"
                 f"#define OS_WINDOWS_DRIVER_GUEST_PAGE_COUNT {guest_pages}U\n"
                 f"#define OS_WINDOWS_DRIVER_GUEST_MEMOBJ_COUNT {memory_object_count}U\n"
                 "#define OS_WINDOWS_DRIVER_MEMORY_BROKER_CAP 0U\n"

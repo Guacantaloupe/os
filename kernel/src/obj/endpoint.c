@@ -250,7 +250,8 @@ int endpoint_recv(thread_t *t, int handle, ipc_msg_t *out) {
     if (!ep->closed && ep->irq && ep->irq->pending > 0) {
         ep->irq->delivered = 1;
         out->label = ep->irq->line;
-        out->data[0] = out->data[1] = out->data[2] = 0;
+        out->data[0] = out->data[1] = 0;
+        out->data[2] = IRQ_MSG_EVENT_TAG;
         out->cap_handle = -1;
         out->cap_rights = out->cap_flags = 0;
         out->reserved = 0;
@@ -337,7 +338,8 @@ int endpoint_try_recv(thread_t *t, int handle, ipc_msg_t *out) {
     if (!ep->closed && ep->irq && ep->irq->pending > 0) {
         ep->irq->delivered = 1;
         out->label = ep->irq->line;
-        out->data[0] = out->data[1] = out->data[2] = 0;
+        out->data[0] = out->data[1] = 0;
+        out->data[2] = IRQ_MSG_EVENT_TAG;
         out->cap_handle = -1;
         out->cap_rights = out->cap_flags = 0;
         out->reserved = 0;

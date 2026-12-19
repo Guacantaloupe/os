@@ -6,6 +6,7 @@
 #include "../include/abi/syscall.h"
 #include "../include/abi/linux_display.h"
 #include "../include/abi/usb_printer.h"
+#include "../include/abi/usb_host.h"
 #include "cherryusb_ehci_dma.h"
 #include "cherryusb_ring3_osal.h"
 #include "cherryusb_printer_class.h"
@@ -38,6 +39,9 @@
 #define USB_HID_USAGE_MAX 32U
 #define USB_HID_GLOBAL_STACK_MAX 8U
 #define USB_HID_COLLECTION_STACK_MAX 16U
+#define USB_HOST_SESSION_MAX 64U
+#define USB_HOST_TRANSFER_BUFFER_MAX OS_USB_HOST_MAX_TRANSFER_BYTES
+#define USB_HOST_MEMOBJ_MAP_BASE 0x00004F0000000000ULL
 #define USB_PRINTER_RECEIVED_CAP_RIGHTS \
     (CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA | CAP_INPUT)
 
@@ -119,9 +123,49 @@ typedef struct {
     uint32_t length;
 } usb_printer_job_t;
 
+typedef struct {
+    uint64_t session_id;
+    uint8_t hub_index;
+    uint8_t hub_port;
+    uint8_t device_address;
+    uint8_t active;
+    uint16_t config_length;
+} usb_host_session_t;
+
+typedef struct {
+    uint64_t session_id;
+    uint64_t owner_group_id;
+    uint8_t interface_number;
+    uint8_t active;
+} usb_host_claim_t;
+
+typedef struct {
+    volatile uint32_t active;
+    volatile uint32_t done;
+    uint32_t operation;
+    uint32_t buffer_length;
+    uint32_t timeout_ms;
+    uint32_t transferred;
+    uint32_t interface_number;
+    uint32_t endpoint_address;
+    uint64_t session_id;
+    uint64_t owner_group_id;
+    int32_t memobj_handle;
+    int32_t result;
+    struct usb_setup_packet setup;
+} usb_host_job_t;
+
 static usb_printer_job_t usb_printer_job;
 _Alignas(64) static uint8_t usb_printer_job_buffer[
     OS_PRINTER_MAX_JOB_BYTES];
+static usb_host_session_t usb_host_sessions[USB_HOST_SESSION_MAX];
+static usb_host_claim_t usb_host_claims[OS_USB_HOST_MAX_CLAIMS];
+static uint64_t usb_host_next_session_id = 1U;
+static uint8_t usb_host_config_cache[USB_HOST_SESSION_MAX]
+                                    [OS_USB_HOST_MAX_CONFIG_DESCRIPTOR];
+static usb_host_job_t usb_host_job;
+_Alignas(64) static uint8_t usb_host_transfer_buffer[
+    USB_HOST_TRANSFER_BUFFER_MAX + sizeof(struct usb_setup_packet)];
 
 extern void usbh_ehci_irq_handler(uint8_t busid);
 extern struct usbh_hc_driver ehci_hc_driver;
@@ -1283,19 +1327,64 @@ static _Noreturn void usb_service_exit(const char *reason, uint64_t detail) {
     for (;;) (void)syscall0(SYS_YIELD);
 }
 
+static uint64_t usb_host_session_for_port(struct usbh_hubport *hport);
+
+/* CherryUSB frees raw_config_desc as soon as this configured callback
+ * returns. Keep a bounded copy per session for libusb descriptor queries. */
+static void usb_host_cache_configured_device(uint8_t busid,
+                                             uint8_t hub_index,
+                                             uint8_t hub_port) {
+    if (busid != USB_BUS_ID) return;
+    struct usbh_hubport *hport = usbh_find_hubport(busid, hub_index, hub_port);
+    if (!hport || !hport->connected || !hport->raw_config_desc) return;
+    uint32_t length = hport->config.config_desc.wTotalLength;
+    if (!length || length > OS_USB_HOST_MAX_CONFIG_DESCRIPTOR) return;
+
+    size_t flags = usb_osal_enter_critical_section();
+    uint64_t session_id = usb_host_session_for_port(hport);
+    for (uint32_t i = 0; session_id && i < USB_HOST_SESSION_MAX; ++i) {
+        usb_host_session_t *session = &usb_host_sessions[i];
+        if (!session->active || session->session_id != session_id) continue;
+        memcpy(usb_host_config_cache[i], hport->raw_config_desc, length);
+        session->config_length = (uint16_t)length;
+        break;
+    }
+    usb_osal_leave_critical_section(flags);
+}
+
 static void usb_event_handler(uint8_t busid, uint8_t hub_index,
                               uint8_t hub_port, uint8_t interface_number,
                               uint8_t event) {
-    (void)busid;
-    (void)hub_index;
-    (void)hub_port;
     (void)interface_number;
     switch (event) {
     case USBH_EVENT_DEVICE_CONNECTED:
         /* usbh_hub_events emits the detailed port/speed connection record. */
         break;
     case USBH_EVENT_DEVICE_DISCONNECTED:
+    {
+        size_t flags = usb_osal_enter_critical_section();
+        for (uint32_t i = 0; i < USB_HOST_SESSION_MAX; ++i) {
+            usb_host_session_t *session = &usb_host_sessions[i];
+            if (!session->active || session->hub_index != hub_index ||
+                session->hub_port != hub_port)
+                continue;
+            uint64_t old_session_id = session->session_id;
+            session->active = 0U;
+            session->config_length = 0U;
+            memset(usb_host_config_cache[i], 0,
+                   sizeof(usb_host_config_cache[i]));
+            for (uint32_t claim_index = 0;
+                 claim_index < OS_USB_HOST_MAX_CLAIMS; ++claim_index)
+                if (usb_host_claims[claim_index].active &&
+                    usb_host_claims[claim_index].session_id == old_session_id)
+                    usb_host_claims[claim_index].active = 0U;
+        }
+        usb_osal_leave_critical_section(flags);
         usb_log("CherryUSB device disconnected");
+        break;
+    }
+    case USBH_EVENT_DEVICE_CONFIGURED:
+        usb_host_cache_configured_device(busid, hub_index, hub_port);
         break;
     case USBH_EVENT_INTERFACE_START:
         usb_log("CherryUSB interface started");
@@ -1332,6 +1421,607 @@ static void usb_printer_reply(uint64_t status, uint64_t transferred,
                    (uint64_t)(uintptr_t)&reply);
 }
 
+static void usb_host_reply(uint64_t status, uint64_t transferred,
+                           uint64_t value) {
+    ipc_msg_t reply = {0};
+    reply.label = OS_USB_HOST_REPLY_LABEL;
+    reply.data[0] = status;
+    reply.data[1] = transferred;
+    reply.data[2] = value;
+    reply.cap_handle = -1;
+    (void)syscall2(SYS_EP_REPLY, USB_PRINTER_SERVICE_ENDPOINT_CAP,
+                   (uint64_t)(uintptr_t)&reply);
+}
+
+static uint64_t usb_host_session_for_port(struct usbh_hubport *hport) {
+    if (!hport || !hport->connected || !hport->parent ||
+        !hport->parent->index || !hport->port || !hport->dev_addr)
+        return 0;
+    uint8_t hub_index = hport->parent->index;
+    uint8_t hub_port = hport->port;
+    usb_host_session_t *free_slot = NULL;
+    for (uint32_t i = 0; i < USB_HOST_SESSION_MAX; ++i) {
+        usb_host_session_t *entry = &usb_host_sessions[i];
+        if (entry->active && entry->hub_index == hub_index &&
+            entry->hub_port == hub_port &&
+            entry->device_address == hport->dev_addr)
+            return entry->session_id;
+        if (!entry->active && !free_slot) free_slot = entry;
+    }
+    if (!free_slot) return 0;
+    uint64_t session_id = usb_host_next_session_id++;
+    if (!session_id || session_id == UINT64_MAX) {
+        usb_host_next_session_id = 2U;
+        session_id = 1U;
+    }
+    *free_slot = (usb_host_session_t){
+        .session_id = session_id,
+        .hub_index = hub_index,
+        .hub_port = hub_port,
+        .device_address = hport->dev_addr,
+        .active = 1U,
+    };
+    memset(usb_host_config_cache[(uint32_t)(free_slot - usb_host_sessions)],
+           0, OS_USB_HOST_MAX_CONFIG_DESCRIPTOR);
+    return session_id;
+}
+
+static struct usbh_hubport *usb_host_find_session(uint64_t session_id) {
+    if (!session_id) return NULL;
+    struct usbh_hubport *result = NULL;
+    size_t flags = usb_osal_enter_critical_section();
+    for (uint32_t i = 0; i < USB_HOST_SESSION_MAX; ++i) {
+        usb_host_session_t *entry = &usb_host_sessions[i];
+        if (!entry->active || entry->session_id != session_id) continue;
+        struct usbh_hubport *hport = usbh_find_hubport(
+            USB_BUS_ID, entry->hub_index, entry->hub_port);
+        if (!hport || !hport->connected ||
+            hport->dev_addr != entry->device_address) {
+            entry->active = 0U;
+            entry->config_length = 0U;
+            memset(usb_host_config_cache[i], 0,
+                   sizeof(usb_host_config_cache[i]));
+            break;
+        }
+        result = hport;
+        break;
+    }
+    usb_osal_leave_critical_section(flags);
+    return result;
+}
+
+static void usb_host_snapshot_hub(
+    struct usbh_hub *hub, os_usb_host_device_v1_t *records,
+    uint32_t capacity, uint32_t *count) {
+    if (!hub || !records || !count) return;
+    uint8_t port_count = hub->nports;
+    if (port_count > CONFIG_USBHOST_MAX_EHPORTS)
+        port_count = CONFIG_USBHOST_MAX_EHPORTS;
+    for (uint32_t i = 0; i < port_count; ++i) {
+        struct usbh_hubport *hport = &hub->child[i];
+        if (!hport->connected || !hport->dev_addr) continue;
+        if (*count < capacity) {
+            uint64_t session_id = usb_host_session_for_port(hport);
+            if (session_id) {
+                os_usb_host_device_v1_t *record = &records[*count];
+                uint16_t config_length = 0;
+                for (uint32_t session_index = 0;
+                     session_index < USB_HOST_SESSION_MAX; ++session_index)
+                    if (usb_host_sessions[session_index].active &&
+                        usb_host_sessions[session_index].session_id ==
+                            session_id) {
+                        config_length =
+                            usb_host_sessions[session_index].config_length;
+                        break;
+                    }
+                memset(record, 0, sizeof(*record));
+                record->session_id = session_id;
+                record->vendor_id = hport->device_desc.idVendor;
+                record->product_id = hport->device_desc.idProduct;
+                record->bcd_device = hport->device_desc.bcdDevice;
+                record->bus_number = USB_BUS_ID;
+                record->device_address = hport->dev_addr;
+                record->speed = hport->speed;
+                record->hub_index = hub->index;
+                record->hub_port = hport->port;
+                record->device_class = hport->device_desc.bDeviceClass;
+                record->device_subclass = hport->device_desc.bDeviceSubClass;
+                record->device_protocol = hport->device_desc.bDeviceProtocol;
+                record->configuration_count =
+                    hport->device_desc.bNumConfigurations;
+                record->config_descriptor_length = config_length;
+                memcpy(record->device_descriptor, &hport->device_desc,
+                       sizeof(hport->device_desc));
+                ++*count;
+            }
+        }
+        if (hport->self && hport->self->connected)
+            usb_host_snapshot_hub(hport->self, records, capacity, count);
+    }
+}
+
+static int usb_host_map_memobj(int32_t handle, uint64_t required_bytes,
+                               uint32_t map_flags, uint64_t *mapped_bytes) {
+    if (handle < 0 || !mapped_bytes) return -1;
+    uint64_t pages = syscall1(SYS_MEMOBJ_GET_PAGES, (uint64_t)handle);
+    if (!pages || pages == UINT64_MAX ||
+        pages > OS_USB_HOST_MEMORY_QUOTA_PAGES ||
+        required_bytes > pages * 4096U)
+        return -1;
+    if (syscall3(SYS_MEMOBJ_MAP, (uint64_t)handle,
+                 USB_HOST_MEMOBJ_MAP_BASE, map_flags) != 0)
+        return -1;
+    *mapped_bytes = pages * 4096U;
+    return 0;
+}
+
+static void usb_host_unmap_memobj(int32_t handle) {
+    if (handle >= 0)
+        (void)syscall3(SYS_MEMOBJ_UNMAP, (uint64_t)handle,
+                       USB_HOST_MEMOBJ_MAP_BASE, 0);
+}
+
+static void usb_host_drop_memobj_cap(int32_t handle) {
+    if (handle >= 0)
+        (void)syscall2(SYS_CAP_REVOKE, (uint64_t)handle,
+                       CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA);
+}
+
+static int usb_host_interface_is_claimable(struct usbh_hubport *hport,
+                                           uint8_t interface_number) {
+    if (!hport || !hport->connected ||
+        interface_number >= hport->config.config_desc.bNumInterfaces ||
+        hport->config.intf[interface_number].class_driver)
+        return 0;
+    return 1;
+}
+
+static int usb_host_claim_owned(uint64_t session_id, uint8_t interface_number,
+                                uint64_t group_id) {
+    int found = 0;
+    size_t flags = usb_osal_enter_critical_section();
+    for (uint32_t i = 0; i < OS_USB_HOST_MAX_CLAIMS; ++i) {
+        const usb_host_claim_t *claim = &usb_host_claims[i];
+        if (claim->active && claim->session_id == session_id &&
+            claim->interface_number == interface_number &&
+            claim->owner_group_id == group_id) {
+            found = 1;
+            break;
+        }
+    }
+    usb_osal_leave_critical_section(flags);
+    return found;
+}
+
+static uint64_t usb_host_claim_interface(uint64_t session_id,
+                                         uint8_t interface_number,
+                                         uint64_t group_id) {
+    struct usbh_hubport *hport = usb_host_find_session(session_id);
+    if (!group_id || !usb_host_interface_is_claimable(hport,
+                                                       interface_number))
+        return OS_USB_HOST_STATUS_NOT_SUPPORTED;
+    size_t flags = usb_osal_enter_critical_section();
+    usb_host_claim_t *free_slot = NULL;
+    for (uint32_t i = 0; i < OS_USB_HOST_MAX_CLAIMS; ++i) {
+        usb_host_claim_t *claim = &usb_host_claims[i];
+        if (claim->active && claim->session_id == session_id &&
+            claim->interface_number == interface_number) {
+            uint64_t status = claim->owner_group_id == group_id
+                ? OS_USB_HOST_STATUS_OK : OS_USB_HOST_STATUS_BUSY;
+            usb_osal_leave_critical_section(flags);
+            return status;
+        }
+        if (!claim->active && !free_slot) free_slot = claim;
+    }
+    if (!free_slot) {
+        usb_osal_leave_critical_section(flags);
+        return OS_USB_HOST_STATUS_BUSY;
+    }
+    *free_slot = (usb_host_claim_t){session_id, group_id,
+                                    interface_number, 1U};
+    usb_osal_leave_critical_section(flags);
+    return OS_USB_HOST_STATUS_OK;
+}
+
+static uint64_t usb_host_release_interface(uint64_t session_id,
+                                           uint8_t interface_number,
+                                           uint64_t group_id) {
+    if (!group_id) return OS_USB_HOST_STATUS_INVALID;
+    size_t flags = usb_osal_enter_critical_section();
+    for (uint32_t i = 0; i < OS_USB_HOST_MAX_CLAIMS; ++i) {
+        usb_host_claim_t *claim = &usb_host_claims[i];
+        if (!claim->active || claim->session_id != session_id ||
+            claim->interface_number != interface_number)
+            continue;
+        if (claim->owner_group_id != group_id)
+        {
+            usb_osal_leave_critical_section(flags);
+            return OS_USB_HOST_STATUS_INVALID;
+        }
+        claim->active = 0U;
+        usb_osal_leave_critical_section(flags);
+        return OS_USB_HOST_STATUS_OK;
+    }
+    usb_osal_leave_critical_section(flags);
+    return OS_USB_HOST_STATUS_INVALID;
+}
+
+static int usb_host_find_endpoint(struct usbh_hubport *hport,
+                                  uint8_t interface_number,
+                                  uint8_t endpoint_address,
+                                  uint8_t transfer_type,
+                                  struct usb_endpoint_descriptor **endpoint) {
+    if (!endpoint || !usb_host_interface_is_claimable(hport,
+                                                       interface_number))
+        return -1;
+    struct usbh_interface *interface = &hport->config.intf[interface_number];
+    if (!interface->altsetting_num) return -1;
+    struct usbh_interface_altsetting *alt = &interface->altsetting[0];
+    uint8_t endpoint_count = alt->intf_desc.bNumEndpoints;
+    if (endpoint_count > CONFIG_USBHOST_MAX_ENDPOINTS)
+        endpoint_count = CONFIG_USBHOST_MAX_ENDPOINTS;
+    for (uint32_t i = 0; i < endpoint_count; ++i) {
+        struct usb_endpoint_descriptor *candidate = &alt->ep[i].ep_desc;
+        if (candidate->bEndpointAddress != endpoint_address ||
+            (candidate->bmAttributes & 3U) != transfer_type)
+            continue;
+        *endpoint = candidate;
+        return 0;
+    }
+    return -1;
+}
+
+static void usb_host_transfer_worker(void *argument) {
+    usb_host_job_t *job = (usb_host_job_t *)argument;
+    int result = -1;
+    uint32_t transferred = 0;
+    if (!job) return;
+    struct usbh_hubport *hport = usb_host_find_session(job->session_id);
+    if (job->operation == OS_USB_HOST_OP_CONTROL_READ) {
+        if (hport && job->buffer_length >= sizeof(struct usb_setup_packet) &&
+            job->buffer_length >= sizeof(struct usb_setup_packet) +
+                                      job->setup.wLength) {
+            result = usbh_control_transfer(
+                hport, &job->setup,
+                job->setup.wLength
+                    ? &usb_host_transfer_buffer[
+                          sizeof(struct usb_setup_packet)]
+                    : NULL);
+            if (result >= 0) transferred = (uint32_t)result;
+        }
+    } else if (job->operation == OS_USB_HOST_OP_TRANSFER && hport &&
+               usb_host_claim_owned(job->session_id,
+                                    (uint8_t)job->interface_number,
+                                    job->owner_group_id)) {
+        uint8_t type = (uint8_t)(job->endpoint_address >> 8);
+        uint8_t endpoint_address = (uint8_t)job->endpoint_address;
+        struct usb_endpoint_descriptor *endpoint = NULL;
+        if (usb_host_find_endpoint(hport, (uint8_t)job->interface_number,
+                                   endpoint_address, type, &endpoint) == 0 &&
+            job->buffer_length <= USB_HOST_TRANSFER_BUFFER_MAX) {
+            struct usbh_urb urb = {0};
+            if (type == USB_ENDPOINT_TYPE_BULK) {
+                usbh_bulk_urb_fill(&urb, hport, endpoint,
+                                   usb_host_transfer_buffer,
+                                   job->buffer_length, job->timeout_ms,
+                                   NULL, NULL);
+            } else {
+                usbh_int_urb_fill(&urb, hport, endpoint,
+                                  usb_host_transfer_buffer,
+                                  job->buffer_length, job->timeout_ms,
+                                  NULL, NULL);
+            }
+            result = usbh_submit_urb(&urb);
+            if (result == 0) transferred = urb.actual_length;
+        }
+    }
+    __atomic_store_n(&job->transferred, transferred, __ATOMIC_RELAXED);
+    __atomic_store_n(&job->result, result, __ATOMIC_RELAXED);
+    __atomic_store_n(&job->done, 1U, __ATOMIC_RELEASE);
+}
+
+static void usb_host_finish_job(void) {
+    int32_t result = __atomic_load_n(&usb_host_job.result, __ATOMIC_RELAXED);
+    uint32_t transferred = __atomic_load_n(&usb_host_job.transferred,
+                                           __ATOMIC_RELAXED);
+    uint64_t status = result >= 0 ? OS_USB_HOST_STATUS_OK
+                                  : OS_USB_HOST_STATUS_IO_ERROR;
+    if (usb_host_job.operation == OS_USB_HOST_OP_CONTROL_READ &&
+        result >= 0 && (uint32_t)result > usb_host_job.setup.wLength)
+        status = OS_USB_HOST_STATUS_IO_ERROR;
+    if (usb_host_job.operation == OS_USB_HOST_OP_TRANSFER &&
+        result >= 0 && transferred > usb_host_job.buffer_length)
+        status = OS_USB_HOST_STATUS_IO_ERROR;
+    if (status == OS_USB_HOST_STATUS_OK &&
+        (usb_host_job.operation == OS_USB_HOST_OP_CONTROL_READ ||
+         (usb_host_job.endpoint_address & 0x80U))) {
+        uint64_t mapped_bytes = 0;
+        if (usb_host_map_memobj(usb_host_job.memobj_handle,
+                                usb_host_job.buffer_length,
+                                MEMOBJ_MAP_WRITE, &mapped_bytes) != 0) {
+            status = OS_USB_HOST_STATUS_IO_ERROR;
+        } else {
+            uint8_t *destination = (uint8_t *)(uintptr_t)
+                USB_HOST_MEMOBJ_MAP_BASE;
+            if (usb_host_job.operation == OS_USB_HOST_OP_CONTROL_READ) {
+                memcpy(destination + sizeof(struct usb_setup_packet),
+                       usb_host_transfer_buffer +
+                           sizeof(struct usb_setup_packet),
+                       usb_host_job.setup.wLength);
+            } else {
+                memcpy(destination, usb_host_transfer_buffer,
+                       usb_host_job.buffer_length);
+            }
+            usb_host_unmap_memobj(usb_host_job.memobj_handle);
+        }
+    }
+    usb_host_drop_memobj_cap(usb_host_job.memobj_handle);
+    usb_host_job.active = 0U;
+    usb_host_job.done = 0U;
+    usb_host_reply(status, status == OS_USB_HOST_STATUS_OK ? transferred : 0,
+                   usb_host_job.session_id);
+}
+
+static void usb_host_start_transfer(ipc_msg_t *request) {
+    uint64_t packed = request->data[2];
+    uint32_t interface_number = (uint32_t)(packed & 0xFFU);
+    uint32_t endpoint_address = (uint32_t)((packed >> 8) & 0xFFU);
+    uint32_t length = (uint32_t)((packed >> 16) & 0xFFFFU);
+    uint32_t timeout_ms = (uint32_t)((packed >> 32) & 0xFFFFU);
+    uint8_t endpoint_type = (uint8_t)((packed >> 48) & 0x03U);
+    int32_t memobj_handle = request->cap_handle;
+    struct usbh_hubport *hport = usb_host_find_session(request->data[1]);
+    uint64_t status = OS_USB_HOST_STATUS_INVALID;
+    if (request->cap_flags != IPC_CAP_PRESENT ||
+        request->cap_rights != (CAP_READ | CAP_WRITE) ||
+        memobj_handle < 0 || request->sender_group_id == 0 || !length ||
+        length > OS_USB_HOST_MAX_TRANSFER_BYTES || !timeout_ms ||
+        timeout_ms > OS_USB_HOST_MAX_TIMEOUT_MS ||
+        (endpoint_type != USB_ENDPOINT_TYPE_BULK &&
+         endpoint_type != USB_ENDPOINT_TYPE_INTERRUPT)) {
+        status = length > OS_USB_HOST_MAX_TRANSFER_BYTES
+            ? OS_USB_HOST_STATUS_TOO_LARGE : OS_USB_HOST_STATUS_INVALID;
+        goto reject;
+    }
+    if (!hport) {
+        status = OS_USB_HOST_STATUS_NO_DEVICE;
+        goto reject;
+    }
+    if (!usb_host_claim_owned(request->data[1], (uint8_t)interface_number,
+                              request->sender_group_id)) {
+        status = OS_USB_HOST_STATUS_BUSY;
+        goto reject;
+    }
+    struct usb_endpoint_descriptor *endpoint = NULL;
+    if (usb_host_find_endpoint(hport, (uint8_t)interface_number,
+                               (uint8_t)endpoint_address, endpoint_type,
+                               &endpoint) != 0) {
+        status = OS_USB_HOST_STATUS_NOT_SUPPORTED;
+        goto reject;
+    }
+    uint64_t mapped_bytes = 0;
+    if (usb_host_map_memobj(memobj_handle, length, 0, &mapped_bytes) != 0) {
+        status = OS_USB_HOST_STATUS_TOO_LARGE;
+        goto reject;
+    }
+    if (mapped_bytes < length) {
+        usb_host_unmap_memobj(memobj_handle);
+        status = OS_USB_HOST_STATUS_TOO_LARGE;
+        goto reject;
+    }
+    memset(&usb_host_job, 0, sizeof(usb_host_job));
+    usb_host_job.operation = OS_USB_HOST_OP_TRANSFER;
+    usb_host_job.buffer_length = length;
+    usb_host_job.timeout_ms = timeout_ms;
+    usb_host_job.interface_number = interface_number;
+    usb_host_job.endpoint_address =
+        (endpoint_type << 8) | (uint8_t)endpoint_address;
+    usb_host_job.session_id = request->data[1];
+    usb_host_job.owner_group_id = request->sender_group_id;
+    usb_host_job.memobj_handle = memobj_handle;
+    if (endpoint_address & 0x80U)
+        memset(usb_host_transfer_buffer, 0, length);
+    else
+        memcpy(usb_host_transfer_buffer,
+               (const void *)(uintptr_t)USB_HOST_MEMOBJ_MAP_BASE, length);
+    usb_host_unmap_memobj(memobj_handle);
+    usb_host_job.active = 1U;
+    if (!usb_osal_thread_create("usb-client-transfer", 0, 0,
+                                usb_host_transfer_worker, &usb_host_job)) {
+        usb_host_job.active = 0U;
+        status = OS_USB_HOST_STATUS_BUSY;
+        goto reject;
+    }
+    return;
+
+reject:
+    usb_host_drop_memobj_cap(memobj_handle);
+    usb_host_reply(status, 0, request->data[1]);
+}
+
+static void usb_host_start_control_read(ipc_msg_t *request) {
+    int32_t memobj_handle = request->cap_handle;
+    uint64_t status = OS_USB_HOST_STATUS_INVALID;
+    if (request->cap_flags != IPC_CAP_PRESENT ||
+        request->cap_rights != (CAP_READ | CAP_WRITE) ||
+        memobj_handle < 0 || !request->sender_group_id) goto reject;
+    uint64_t mapped_bytes = 0;
+    if (usb_host_map_memobj(memobj_handle,
+                            sizeof(struct usb_setup_packet), 0,
+                            &mapped_bytes) != 0) {
+        status = OS_USB_HOST_STATUS_TOO_LARGE;
+        goto reject;
+    }
+    struct usb_setup_packet setup;
+    memcpy(&setup, (const void *)(uintptr_t)USB_HOST_MEMOBJ_MAP_BASE,
+           sizeof(setup));
+    usb_host_unmap_memobj(memobj_handle);
+    if ((setup.bmRequestType & 0x80U) == 0 ||
+        (setup.bmRequestType & 0x60U) != 0 ||
+        (setup.bRequest != USB_REQUEST_GET_DESCRIPTOR &&
+         setup.bRequest != USB_REQUEST_GET_STATUS) ||
+        (setup.bRequest == USB_REQUEST_GET_STATUS && setup.wLength != 2U)) {
+        status = OS_USB_HOST_STATUS_NOT_SUPPORTED;
+        goto reject;
+    }
+    if (!usb_host_find_session(request->data[1])) {
+        status = OS_USB_HOST_STATUS_NO_DEVICE;
+        goto reject;
+    }
+    uint64_t required_bytes = sizeof(struct usb_setup_packet) +
+                              setup.wLength;
+    if (usb_host_map_memobj(memobj_handle, required_bytes, 0,
+                            &mapped_bytes) != 0 ||
+        mapped_bytes < required_bytes) {
+        if (mapped_bytes) usb_host_unmap_memobj(memobj_handle);
+        status = OS_USB_HOST_STATUS_TOO_LARGE;
+        goto reject;
+    }
+    memcpy(usb_host_transfer_buffer,
+           (const void *)(uintptr_t)USB_HOST_MEMOBJ_MAP_BASE,
+           sizeof(struct usb_setup_packet));
+    memset(usb_host_transfer_buffer + sizeof(struct usb_setup_packet), 0,
+           setup.wLength);
+    usb_host_unmap_memobj(memobj_handle);
+    memset(&usb_host_job, 0, sizeof(usb_host_job));
+    usb_host_job.operation = OS_USB_HOST_OP_CONTROL_READ;
+    usb_host_job.buffer_length = (uint32_t)required_bytes;
+    usb_host_job.setup = setup;
+    usb_host_job.session_id = request->data[1];
+    usb_host_job.memobj_handle = memobj_handle;
+    usb_host_job.active = 1U;
+    if (!usb_osal_thread_create("usb-client-control", 0, 0,
+                                usb_host_transfer_worker, &usb_host_job)) {
+        usb_host_job.active = 0U;
+        status = OS_USB_HOST_STATUS_BUSY;
+        goto reject;
+    }
+    return;
+
+reject:
+    usb_host_drop_memobj_cap(memobj_handle);
+    usb_host_reply(status, 0, request->data[1]);
+}
+
+static void usb_host_service_request(ipc_msg_t *request) {
+    if (!request) return;
+    if (usb_host_job.active) {
+        if (__atomic_load_n(&usb_host_job.done, __ATOMIC_ACQUIRE))
+            usb_host_finish_job();
+        return;
+    }
+    uint64_t status = OS_USB_HOST_STATUS_INVALID;
+    uint64_t value = request->data[1];
+    int32_t memobj_handle = request->cap_handle;
+    if (request->label != OS_USB_HOST_REQUEST_LABEL ||
+        request->reserved != 0 || request->sender_group_id == 0) {
+        usb_host_drop_memobj_cap(memobj_handle);
+        usb_host_reply(status, 0, value);
+        return;
+    }
+    switch (request->data[0]) {
+    case OS_USB_HOST_OP_ENUMERATE: {
+        uint32_t capacity = (uint32_t)request->data[1];
+        if (!capacity || capacity > OS_USB_HOST_MAX_DEVICES ||
+            request->cap_flags != IPC_CAP_PRESENT ||
+            request->cap_rights != CAP_WRITE || memobj_handle < 0) {
+            usb_host_drop_memobj_cap(memobj_handle);
+            usb_host_reply(OS_USB_HOST_STATUS_INVALID, 0, 0);
+            return;
+        }
+        uint64_t required = (uint64_t)capacity *
+                            sizeof(os_usb_host_device_v1_t);
+        uint64_t mapped_bytes = 0;
+        if (usb_host_map_memobj(memobj_handle, required, MEMOBJ_MAP_WRITE,
+                                &mapped_bytes) != 0) {
+            usb_host_drop_memobj_cap(memobj_handle);
+            usb_host_reply(OS_USB_HOST_STATUS_TOO_LARGE, 0, 0);
+            return;
+        }
+        os_usb_host_device_v1_t records[OS_USB_HOST_MAX_DEVICES];
+        memset(records, 0, sizeof(records));
+        uint32_t count = 0;
+        size_t flags = usb_osal_enter_critical_section();
+        usb_host_snapshot_hub(&g_usbhost_bus[USB_BUS_ID].hcd.roothub,
+                              records, capacity, &count);
+        usb_osal_leave_critical_section(flags);
+        memcpy((void *)(uintptr_t)USB_HOST_MEMOBJ_MAP_BASE, records,
+               (size_t)count * sizeof(records[0]));
+        usb_host_unmap_memobj(memobj_handle);
+        usb_host_drop_memobj_cap(memobj_handle);
+        usb_host_reply(OS_USB_HOST_STATUS_OK,
+                       count * sizeof(records[0]), count);
+        return;
+    }
+    case OS_USB_HOST_OP_GET_CONFIG_DESCRIPTOR: {
+        uint64_t session_id = request->data[1];
+        uint64_t capacity = request->data[2];
+        if (request->cap_flags != IPC_CAP_PRESENT ||
+            request->cap_rights != CAP_WRITE || memobj_handle < 0 ||
+            !capacity || capacity > OS_USB_HOST_MAX_CONFIG_DESCRIPTOR) {
+            status = capacity > OS_USB_HOST_MAX_CONFIG_DESCRIPTOR
+                ? OS_USB_HOST_STATUS_TOO_LARGE : OS_USB_HOST_STATUS_INVALID;
+            break;
+        }
+        uint64_t mapped_bytes = 0;
+        if (usb_host_map_memobj(memobj_handle, capacity,
+                                MEMOBJ_MAP_WRITE, &mapped_bytes) != 0) {
+            status = OS_USB_HOST_STATUS_TOO_LARGE;
+            break;
+        }
+        uint32_t descriptor_length = 0;
+        size_t flags = usb_osal_enter_critical_section();
+        for (uint32_t i = 0; i < USB_HOST_SESSION_MAX; ++i) {
+            usb_host_session_t *session = &usb_host_sessions[i];
+            if (!session->active || session->session_id != session_id)
+                continue;
+            descriptor_length = session->config_length;
+            if (descriptor_length && capacity >= descriptor_length &&
+                mapped_bytes >= descriptor_length) {
+                memcpy((void *)(uintptr_t)USB_HOST_MEMOBJ_MAP_BASE,
+                       usb_host_config_cache[i], descriptor_length);
+                status = OS_USB_HOST_STATUS_OK;
+            } else if (descriptor_length) {
+                status = OS_USB_HOST_STATUS_TOO_LARGE;
+            } else {
+                status = OS_USB_HOST_STATUS_NOT_SUPPORTED;
+            }
+            break;
+        }
+        if (status == OS_USB_HOST_STATUS_INVALID)
+            status = OS_USB_HOST_STATUS_NO_DEVICE;
+        usb_osal_leave_critical_section(flags);
+        usb_host_unmap_memobj(memobj_handle);
+        usb_host_drop_memobj_cap(memobj_handle);
+        usb_host_reply(status,
+                       status == OS_USB_HOST_STATUS_OK
+                           ? descriptor_length : 0,
+                       session_id);
+        return;
+    }
+    case OS_USB_HOST_OP_CLAIM_INTERFACE:
+        status = usb_host_claim_interface(
+            request->data[1], (uint8_t)request->data[2],
+            request->sender_group_id);
+        break;
+    case OS_USB_HOST_OP_RELEASE_INTERFACE:
+        status = usb_host_release_interface(
+            request->data[1], (uint8_t)request->data[2],
+            request->sender_group_id);
+        break;
+    case OS_USB_HOST_OP_CONTROL_READ:
+        usb_host_start_control_read(request);
+        return;
+    case OS_USB_HOST_OP_TRANSFER:
+        usb_host_start_transfer(request);
+        return;
+    default:
+        break;
+    }
+    usb_host_drop_memobj_cap(memobj_handle);
+    usb_host_reply(status, 0, value);
+}
+
 static void usb_printer_drop_memobj_cap(int32_t handle) {
     if (handle >= 0)
         (void)syscall2(SYS_CAP_REVOKE, (uint64_t)handle,
@@ -1339,6 +2029,11 @@ static void usb_printer_drop_memobj_cap(int32_t handle) {
 }
 
 static void usb_printer_service_poll(void) {
+    if (usb_host_job.active) {
+        if (__atomic_load_n(&usb_host_job.done, __ATOMIC_ACQUIRE))
+            usb_host_finish_job();
+        return;
+    }
     if (usb_printer_job.active) {
         if (!__atomic_load_n(&usb_printer_job.done, __ATOMIC_ACQUIRE))
             return;
@@ -1365,6 +2060,11 @@ static void usb_printer_service_poll(void) {
     if (receive_status != 0)
         usb_service_exit("CherryUSB printer service endpoint failed",
                          receive_status);
+
+    if (request.label == OS_USB_HOST_REQUEST_LABEL) {
+        usb_host_service_request(&request);
+        return;
+    }
 
     uint64_t status = OS_PRINTER_STATUS_INVALID;
     uint64_t printer_id = request.data[1];

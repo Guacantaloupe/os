@@ -1,0 +1,38 @@
+{
+  "id": 23,
+  "name": "intel-i915-gt-service-x86_64",
+  "image_module": "driver:intel-i915-gt-service-x86_64",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "pci_match",
+      "rights": ["read", "write"],
+      "arg0": 32902,
+      "arg1": 42920,
+      "arg2": 196608
+    },
+    {
+      "type": "mmio_bar",
+      "rights": ["read"],
+      "parent_resource": 0,
+      "arg0": 0,
+      "arg1": 0,
+      "arg2": 1
+    },
+    {
+      "type": "mmio_bar",
+      "rights": ["read"],
+      "parent_resource": 0,
+      "arg0": 0,
+      "arg1": 2,
+      "arg2": 1
+    },
+    {
+      "type": "endpoint_private",
+      "rights": ["read", "write"],
+      "arg0": 1,
+      "arg1": 1
+    }
+  ]
+}

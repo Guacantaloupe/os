@@ -12,8 +12,52 @@ $objcopy = Join-Path $llvm 'llvm-objcopy.exe'
 $archiver = Join-Path $llvm 'llvm-ar.exe'
 $out = 'build/x86_64'
 $gpuPciProbes = $env:OS_GPU_PCI_PROBES -eq '1'
+$amdGpuLease = $env:OS_AMD_GPU_LEASE -eq '1'
+$intelI915GtService = $env:OS_INTEL_I915_GT_SERVICE -eq '1'
+$intelI915GtServiceManifestId = 23
+$intelI915GtServiceStageDirectory = 'build/intel-i915-gt-service-x86_64'
+$intelI915GtServiceElf = Join-Path $intelI915GtServiceStageDirectory `
+    'intel-i915-gt-service.elf'
+$intelI915GtServiceBinary = Join-Path $intelI915GtServiceStageDirectory `
+    'intel-i915-gt-service.bin'
+$intelI915GtServiceManifestFile = 'intel-i915-gt-service.manifest'
+$intelI915GtServiceManifestPath = Join-Path `
+    $intelI915GtServiceStageDirectory $intelI915GtServiceManifestFile
+$intelI915GtServiceConfigPath = `
+    'config/driver-intel-i915-gt-service-x86_64.json'
+$intelI915GtServiceManifestConfig = $null
+$amdGpuLeaseManifestId = 24
+$amdGpuLeaseStageDirectory = 'build/amd-gpu-lease-x86_64'
+$amdGpuLeaseBinary = Join-Path $amdGpuLeaseStageDirectory 'amd-gpu-lease.bin'
+$amdGpuLeaseManifestFile = 'amd-gpu-lease.manifest'
+$amdGpuLeaseManifestPath = Join-Path $amdGpuLeaseStageDirectory $amdGpuLeaseManifestFile
+$amdGpuLeaseConfigPath = Join-Path $amdGpuLeaseStageDirectory 'amd-gpu-lease.json'
+$amdGpuLeaseManifestConfig = $null
 $nvmeQemuTest = $env:OS_NVME_QEMU_TEST -eq '1'
+$windowsStorAhciQemuTest = $env:OS_WINDOWS_STORAHCI_QEMU_TEST -eq '1'
+$windowsStorAhciQemuRwTest = $env:OS_WINDOWS_STORAHCI_QEMU_RW_TEST -eq '1'
+$preserveExt2DemoImage = $env:OS_PRESERVE_EXT2_DEMO_IMAGE -eq '1'
 $baseLimineConfig = Get-Content 'bootloader/limine.conf' -Raw
+if ($windowsStorAhciQemuTest) {
+    if ($nvmeQemuTest) {
+        throw 'Windows StorAHCI and NVMe QEMU test profiles cannot share a boot image.'
+    }
+    $withoutNativeAhciTest = [regex]::Replace(
+        $baseLimineConfig,
+        '(?m)^\s*module_path:\s*boot\(\):/driver-ahci-dma-test\.bin\r?\n\s*module_string:\s*driver:ahci-dma-test\r?\n\s*module_path:\s*boot\(\):/driver-ahci-dma-test\.manifest\r?\n\s*module_string:\s*manifest:driver:ahci-dma-test\r?\n',
+        '')
+    if ($withoutNativeAhciTest -ceq $baseLimineConfig) {
+        throw 'Windows StorAHCI QEMU profile could not find the native AHCI test entries to remove.'
+    }
+    $withoutUsbHost = [regex]::Replace(
+        $withoutNativeAhciTest,
+        '(?m)^\s*module_path:\s*boot\(\):/driver-cherryusb-host\.elf\r?\n\s*module_string:\s*driver:cherryusb-host\r?\n\s*module_path:\s*boot\(\):/driver-cherryusb-host\.manifest\r?\n\s*module_string:\s*manifest:driver:cherryusb-host\r?\n',
+        '')
+    if ($withoutUsbHost -ceq $withoutNativeAhciTest) {
+        throw 'Windows StorAHCI QEMU profile could not find the optional CherryUSB host entries to remove.'
+    }
+    $baseLimineConfig = $withoutUsbHost
+}
 if ($env:OS_NVME_QEMU_TEST -eq '1') {
     $baseLimineConfig = [regex]::Replace(
         $baseLimineConfig,
@@ -35,6 +79,56 @@ if ($gpuPciProbes) {
 '@
     $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + `
         $gpuPciProbeModuleText.Trim()
+}
+if ($amdGpuLease) {
+    if ($baseLimineConfig -match '(?m)^\s*module_string:\s*driver:amd-gpu-lease-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_string:\s*manifest:driver:amd-gpu-lease-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_path:\s*boot\(\):/amd-gpu-lease\.(bin|manifest)\s*$') {
+        throw 'AMD GPU lease Limine module tags or paths are already present in the base config.'
+    }
+    & 'scripts/build-amd-gpu-lease.ps1' -ManifestId $amdGpuLeaseManifestId
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    foreach ($artifact in @($amdGpuLeaseBinary, $amdGpuLeaseManifestPath,
+                           $amdGpuLeaseConfigPath)) {
+        if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or
+            (Get-Item -LiteralPath $artifact).Length -le 0) {
+            throw "AMD GPU lease build did not produce a nonempty artifact: $artifact"
+        }
+    }
+    $amdGpuLeaseModuleLines = @(
+        '    module_path: boot():/amd-gpu-lease.bin',
+        '    module_string: driver:amd-gpu-lease-x86_64',
+        '    module_path: boot():/amd-gpu-lease.manifest',
+        '    module_string: manifest:driver:amd-gpu-lease-x86_64'
+    )
+    $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + `
+        ($amdGpuLeaseModuleLines -join "`n")
+}
+if ($intelI915GtService) {
+    if ($baseLimineConfig -match '(?m)^\s*module_string:\s*driver:intel-i915-gt-service-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_string:\s*manifest:driver:intel-i915-gt-service-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_path:\s*boot\(\):/intel-i915-gt-service\.(elf|bin|manifest)\s*$') {
+        throw 'Intel i915 GT service Limine tags or paths are already present in the base config.'
+    }
+    & 'scripts/build-intel-i915-gt-service.ps1'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    foreach ($artifact in @($intelI915GtServiceElf,
+                            $intelI915GtServiceBinary,
+                            $intelI915GtServiceManifestPath,
+                            $intelI915GtServiceConfigPath)) {
+        if (-not (Test-Path -LiteralPath $artifact -PathType Leaf) -or
+            (Get-Item -LiteralPath $artifact).Length -le 0) {
+            throw "Intel i915 GT service build did not produce a nonempty artifact: $artifact"
+        }
+    }
+    $intelI915GtServiceModuleLines = @(
+        '    module_path: boot():/intel-i915-gt-service.bin',
+        '    module_string: driver:intel-i915-gt-service-x86_64',
+        '    module_path: boot():/intel-i915-gt-service.manifest',
+        '    module_string: manifest:driver:intel-i915-gt-service-x86_64'
+    )
+    $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + `
+        ($intelI915GtServiceModuleLines -join "`n")
 }
 if ($VirtioSound) {
     & 'scripts/build-virtio-sound-driver.ps1'
@@ -233,7 +327,8 @@ function Assert-StagedGpuIrqDescriptor {
         throw "$Label staging descriptor is missing its IRQ mode."
     }
     $mode = [string]$irq.mode
-    if (($mode -cne 'legacy_intx' -and $mode -cne 'optional') -or
+    if (($mode -cne 'legacy_intx' -and $mode -cne 'optional' -and
+         $mode -cne 'optional_msi_msi_x') -or
         [int]$irq.cap_slot -ne 2) {
         throw "$Label staging descriptor has an invalid IRQ mode or capability slot."
     }
@@ -480,7 +575,8 @@ if (Test-Path -LiteralPath $nvidiaStageDirectory -PathType Container) {
             throw "Staged NVIDIA artifact digest mismatch: $artifactPath"
         }
     }
-    $nvidiaGspName = "nvidia/$($nvidiaStaging.nvidia_release)/gsp_ad10x.bin"
+    $nvidiaGspName = "nvidia/$($nvidiaStaging.nvidia_release)/gsp_ga10x.bin"
+    $nvidiaUcodesName = "nvidia/$($nvidiaStaging.nvidia_release)/ucodes_ga10x.bin"
     $nvidiaFirmwareTotal = 0
     foreach ($firmware in $nvidiaStaging.firmware) {
         try {
@@ -520,8 +616,19 @@ if (Test-Path -LiteralPath $nvidiaStageDirectory -PathType Container) {
     if ($nvidiaFirmwareTotal -gt 64MB) {
         throw 'NVIDIA staging descriptor combined firmware exceeds 64 MiB.'
     }
-    if (-not ($nvidiaFirmwareFiles | Where-Object { $_.Name -eq $nvidiaGspName })) {
+    if (-not ($nvidiaFirmwareFiles | Where-Object { $_.Name -ceq $nvidiaGspName })) {
         throw "NVIDIA Ada staging bundle is missing exact GSP firmware $nvidiaGspName"
+    }
+    if (-not ($nvidiaFirmwareFiles | Where-Object { $_.Name -ceq $nvidiaUcodesName })) {
+        throw "NVIDIA Ada staging bundle is missing exact UCODES firmware $nvidiaUcodesName"
+    }
+    $nvidiaGspFirmware = $nvidiaFirmwareFiles |
+        Where-Object { $_.Name -ceq $nvidiaGspName } |
+        Select-Object -First 1
+    & python 'scripts/validate-nvidia-gsp-firmware.py' $nvidiaGspFirmware.Path `
+        --release $nvidiaStaging.nvidia_release
+    if ($LASTEXITCODE -ne 0) {
+        throw 'Staged NVIDIA Ada GSP firmware failed structural validation.'
     }
     if ($baseLimineConfig -match '(?m)^\s*module_string:\s*driver:nvidia-linux-compat-x86_64\s*$' -or
         $baseLimineConfig -match '(?m)^\s*module_string:\s*manifest:driver:nvidia-linux-compat-x86_64\s*$') {
@@ -540,6 +647,163 @@ if (Test-Path -LiteralPath $nvidiaStageDirectory -PathType Container) {
         $nvidiaModuleLines += "    module_string: $($firmware.Tag)"
     }
     $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + ($nvidiaModuleLines -join "`n")
+}
+$amdStageDirectory = 'build/amdgpu-linux-compat-x86_64'
+$amdStageDescriptor = Join-Path $amdStageDirectory 'staging.json'
+$amdStaging = $null
+$amdModuleImage = $null
+$amdIrq = $null
+$amdFirmwareFiles = @()
+if (Test-Path -LiteralPath $amdStageDirectory -PathType Container) {
+    if (-not (Test-Path -LiteralPath $amdStageDescriptor -PathType Leaf)) {
+        throw "AMD staging directory exists without staging.json: $amdStageDirectory"
+    }
+    try {
+        $amdStaging = Get-Content -LiteralPath $amdStageDescriptor -Raw |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Cannot read AMD staging descriptor: $($_.Exception.Message)"
+    }
+    if ($amdStaging.schema -cne 'os-amdgpu-linux-driver-staging-v1' -or
+        $amdStaging.profile -cne 'amdgpu-navi31-1002-744c-v1' -or
+        $amdStaging.driver_name -cne 'amdgpu-linux-compat' -or
+        $amdStaging.module_tag -cne 'driver:amdgpu-linux-compat-x86_64' -or
+        $amdStaging.manifest_tag -cne 'manifest:driver:amdgpu-linux-compat-x86_64' -or
+        $amdStaging.runner_file -cne 'amdgpu-linux-compat.elf' -or
+        $amdStaging.manifest_file -cne 'amdgpu-linux-compat.manifest' -or
+        $amdStaging.profile_file -cne 'amdgpu-navi31-linux-profile.json' -or
+        $amdStaging.profile_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $amdStaging.input_module_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $amdStaging.runner_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        $amdStaging.manifest_sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+        -not $amdStaging.firmware -or $amdStaging.firmware.Count -eq 0 -or
+        $amdStaging.firmware.Count -gt 16 -or
+        -not $amdStaging.mmio_grants -or $amdStaging.mmio_grants.Count -eq 0 -or
+        $amdStaging.mmio_grants.Count -gt 6) {
+        throw 'AMD staging descriptor has an unsupported schema or module set.'
+    }
+    $amdIrq = Assert-StagedGpuIrqDescriptor -Staging $amdStaging -Label 'AMD'
+    $amdPci = $amdStaging.pci
+    if (-not $amdPci) {
+        throw 'AMD staging descriptor is missing its selected PCI identity.'
+    }
+    try {
+        $amdPciVendor = [Convert]::ToUInt32($amdPci.vendor_id)
+        $amdPciDevice = [Convert]::ToUInt32($amdPci.device_id)
+        $amdPciClass = [Convert]::ToUInt32($amdPci.class_code)
+        $amdPciBus = [Convert]::ToUInt32($amdPci.bus)
+        $amdPciDeviceNumber = [Convert]::ToUInt32($amdPci.device)
+        $amdPciFunction = [Convert]::ToUInt32($amdPci.function)
+    } catch {
+        throw 'AMD staging descriptor has an invalid PCI identity.'
+    }
+    if ($amdPciVendor -ne 0x1002 -or $amdPciDevice -ne 0x744c -or
+        $amdPciClass -ne 0x030000 -or
+        $amdPciBus -gt 255 -or $amdPciDeviceNumber -gt 31 -or
+        $amdPciFunction -gt 7) {
+        throw 'AMD staging descriptor PCI identity is not the exact Navi31 1002:744c display function.'
+    }
+    $amdPrimaryGrant = $amdStaging.mmio_grants[0]
+    try {
+        $amdPrimaryGrantSlot = [int]$amdPrimaryGrant.slot
+        $amdPrimaryGrantBar = [int]$amdPrimaryGrant.bar_index
+        $amdPrimaryGrantPages = [Convert]::ToUInt64($amdPrimaryGrant.pages)
+    } catch {
+        throw 'AMD staging descriptor has an invalid primary MMIO grant.'
+    }
+    if ($amdPrimaryGrantSlot -ne 1 -or $amdPrimaryGrantBar -ne 5 -or
+        $amdPrimaryGrantPages -lt 1 -or $amdPrimaryGrantPages -gt 4096) {
+        throw 'AMD staging descriptor must use capability slot 1 for a BAR5 primary MMIO grant.'
+    }
+    $amdModuleImage = Get-StagedDriverModuleImage `
+        -Directory $amdStageDirectory -Staging $amdStaging -Label 'AMD'
+    if ([IO.Path]::GetExtension($amdModuleImage.File) -cne '.ko') {
+        throw 'AMD staging descriptor must reference a .ko module image.'
+    }
+    if ($amdStaging.input_module_sha256 -cne $amdModuleImage.Sha256) {
+        throw 'AMD staging descriptor module hash does not match module_image.'
+    }
+    foreach ($artifact in @(
+        [pscustomobject]@{ File = $amdStaging.runner_file; Digest = $amdStaging.runner_sha256 },
+        [pscustomobject]@{ File = $amdStaging.manifest_file; Digest = $amdStaging.manifest_sha256 },
+        [pscustomobject]@{ File = $amdStaging.profile_file; Digest = $amdStaging.profile_sha256 }
+    )) {
+        $artifactPath = Join-Path $amdStageDirectory $artifact.File
+        if (-not (Test-Path -LiteralPath $artifactPath -PathType Leaf)) {
+            throw "Staged AMD artifact is missing: $artifactPath"
+        }
+        $artifactDigest = (Get-FileHash -LiteralPath $artifactPath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($artifactDigest -cne $artifact.Digest) {
+            throw "Staged AMD artifact digest mismatch: $artifactPath"
+        }
+    }
+    $amdDeclaredFirmware = @($amdStaging.declared_firmware_names)
+    if ($amdDeclaredFirmware.Count -ne $amdStaging.firmware.Count) {
+        throw 'AMD staging descriptor firmware inventory does not match declared_firmware_names.'
+    }
+    $amdFirmwareTotal = 0
+    for ($amdFirmwareIndex = 0;
+         $amdFirmwareIndex -lt $amdStaging.firmware.Count;
+         $amdFirmwareIndex++) {
+        $firmware = $amdStaging.firmware[$amdFirmwareIndex]
+        try {
+            $firmwareId = [Convert]::ToUInt32($firmware.id)
+            $firmwareSize = [Convert]::ToUInt64($firmware.size)
+            $firmwareSlot = [int]$firmware.slot
+        } catch {
+            throw 'AMD staging descriptor contains an invalid firmware identity.'
+        }
+        if ($firmwareId -lt 0x4a000000 -or $firmwareId -gt 0x4affffff -or
+            -not $firmwareIds.Add($firmwareId) -or
+            [string]$amdDeclaredFirmware[$amdFirmwareIndex] -cne [string]$firmware.name -or
+            $firmware.name -notmatch '^[A-Za-z0-9][A-Za-z0-9._/-]{0,126}$' -or
+            $firmware.sha256 -cnotmatch '^[0-9a-f]{64}$' -or
+            $firmwareSize -lt 1 -or $firmwareSize -gt 64MB -or
+            $firmwareSlot -ne (6 + $amdFirmwareIndex) -or
+            $firmware.file -cne ('firmware-{0:x8}-{1}.bin' -f $firmwareId, $firmware.sha256)) {
+            throw 'AMD staging descriptor contains an invalid, duplicate, or misordered firmware identity.'
+        }
+        $firmwarePath = Join-Path $amdStageDirectory $firmware.file
+        if (-not (Test-Path -LiteralPath $firmwarePath -PathType Leaf)) {
+            throw "Staged AMD firmware file is missing: $firmwarePath"
+        }
+        $actualFirmwareSize = (Get-Item -LiteralPath $firmwarePath).Length
+        if ($actualFirmwareSize -ne $firmwareSize) {
+            throw "Staged AMD firmware size mismatch: $firmwarePath"
+        }
+        $firmwareDigest = (Get-FileHash -LiteralPath $firmwarePath -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($firmwareDigest -cne $firmware.sha256) {
+            throw "Staged AMD firmware digest mismatch: $firmwarePath"
+        }
+        $amdFirmwareTotal += $firmwareSize
+        $amdFirmwareFiles += [pscustomobject]@{
+            Path = $firmwarePath
+            File = $firmware.file
+            Tag = ('firmware:{0:x8}:{1}' -f $firmwareId, $firmware.sha256)
+            Name = $firmware.name
+            Slot = $firmwareSlot
+        }
+    }
+    if ($amdFirmwareTotal -gt 64MB) {
+        throw 'AMD staging descriptor combined firmware exceeds 64 MiB.'
+    }
+    if ($baseLimineConfig -match '(?m)^\s*module_string:\s*driver:amdgpu-linux-compat-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_string:\s*manifest:driver:amdgpu-linux-compat-x86_64\s*$') {
+        throw 'AMD Limine module tags are already present in the base config.'
+    }
+    $amdModuleLines = @(
+        '    module_path: boot():/amdgpu-linux-compat.elf',
+        '    module_string: driver:amdgpu-linux-compat-x86_64',
+        '    module_path: boot():/amdgpu-linux-compat.manifest',
+        '    module_string: manifest:driver:amdgpu-linux-compat-x86_64',
+        "    module_path: boot():/$($amdModuleImage.File)",
+        "    module_string: $($amdModuleImage.Tag)"
+    )
+    foreach ($firmware in $amdFirmwareFiles) {
+        $amdModuleLines += "    module_path: boot():/$($firmware.File)"
+        $amdModuleLines += "    module_string: $($firmware.Tag)"
+    }
+    $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + ($amdModuleLines -join "`n")
 }
 
 $windowsStageWorkspaceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
@@ -757,6 +1021,12 @@ if ($nvidiaStaging) {
     $nvidiaManifestPci = $nvidiaStaging.pci
     $nvidiaManifestFirmware = $nvidiaStaging.firmware
 }
+$amdManifestPci = $null
+$amdManifestFirmware = $null
+if ($amdStaging) {
+    $amdManifestPci = $amdStaging.pci
+    $amdManifestFirmware = $amdStaging.firmware
+}
 foreach ($configPath in Get-ChildItem -LiteralPath 'config' -Filter 'driver-*.json' -File) {
     try {
         $manifestConfig = Get-Content -LiteralPath $configPath.FullName -Raw |
@@ -769,6 +1039,134 @@ foreach ($configPath in Get-ChildItem -LiteralPath 'config' -Filter 'driver-*.js
         throw "Driver manifest config has a missing or duplicate image_module: $($configPath.FullName)"
     }
     $manifestConfigByImageModule[$manifestConfig.image_module] = $manifestConfig
+}
+if ($amdGpuLease) {
+    try {
+        $amdGpuLeaseManifestConfig = Get-Content -LiteralPath $amdGpuLeaseConfigPath -Raw |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Cannot read AMD GPU lease manifest config: $($_.Exception.Message)"
+    }
+    $amdResources = @($amdGpuLeaseManifestConfig.resources)
+    if ($amdResources.Count -ne 4) {
+        throw 'AMD GPU lease manifest does not contain exactly four resources.'
+    }
+    $amdPciRights = (@($amdResources[0].rights) | Sort-Object) -join ','
+    $amdIpMmioRights = (@($amdResources[1].rights) | Sort-Object) -join ','
+    $amdRccMmioRights = (@($amdResources[2].rights) | Sort-Object) -join ','
+    $amdBrokerRights = (@($amdResources[3].rights) | Sort-Object) -join ','
+    if ([Convert]::ToUInt64($amdGpuLeaseManifestConfig.id) -ne
+            [uint64]$amdGpuLeaseManifestId -or
+        [string]$amdGpuLeaseManifestConfig.name -cne 'amd-gpu-lease' -or
+        [string]$amdGpuLeaseManifestConfig.image_module -cne
+            'driver:amd-gpu-lease-x86_64' -or
+        [Convert]::ToUInt64($amdGpuLeaseManifestConfig.entry) -ne 4194304 -or
+        [Convert]::ToUInt64($amdGpuLeaseManifestConfig.user_stack) -ne 2147483648 -or
+        [string]$amdResources[0].type -cne 'pci_match' -or
+        $amdPciRights -cne 'dma,read,write' -or
+        [Convert]::ToUInt32($amdResources[0].arg0) -ne 0x1002 -or
+        ([Convert]::ToUInt32($amdResources[0].arg1) -ne 0x73BF -and
+         [Convert]::ToUInt32($amdResources[0].arg1) -ne 0x744C) -or
+        [Convert]::ToUInt32($amdResources[0].arg2) -ne 0x030000 -or
+        [string]$amdResources[1].type -cne 'mmio_bar' -or
+        $amdIpMmioRights -cne 'read' -or
+        [Convert]::ToUInt32($amdResources[1].parent_resource) -ne 0 -or
+        [Convert]::ToUInt32($amdResources[1].arg0) -ne 5 -or
+        [Convert]::ToUInt64($amdResources[1].arg1) -ne 0x5A -or
+        [Convert]::ToUInt64($amdResources[1].arg2) -ne 1 -or
+        [string]$amdResources[2].type -cne 'mmio_bar' -or
+        $amdRccMmioRights -cne 'read' -or
+        [Convert]::ToUInt32($amdResources[2].parent_resource) -ne 0 -or
+        [Convert]::ToUInt32($amdResources[2].arg0) -ne 5 -or
+        [Convert]::ToUInt64($amdResources[2].arg1) -ne 0x3 -or
+        [Convert]::ToUInt64($amdResources[2].arg2) -ne 1 -or
+        [string]$amdResources[3].type -cne 'mem_broker' -or
+        $amdBrokerRights -cne 'write' -or
+        [Convert]::ToUInt32($amdResources[3].arg0) -lt 1 -or
+        [Convert]::ToUInt32($amdResources[3].arg0) -gt 32768) {
+        throw 'AMD GPU lease manifest does not match the audited lease resource shape.'
+    }
+    Assert-StagedManifestMatchesConfig `
+        -Directory $amdGpuLeaseStageDirectory `
+        -ConfigPath $amdGpuLeaseConfigPath `
+        -ManifestFile $amdGpuLeaseManifestFile `
+        -Label 'AMD GPU lease'
+    if ($manifestConfigByImageModule.ContainsKey(
+            [string]$amdGpuLeaseManifestConfig.image_module)) {
+        throw 'AMD GPU lease image_module conflicts with another manifest config.'
+    }
+    $manifestConfigByImageModule[
+        [string]$amdGpuLeaseManifestConfig.image_module] =
+        $amdGpuLeaseManifestConfig
+}
+if ($intelI915GtService) {
+    try {
+        $intelI915GtServiceManifestConfig = Get-Content `
+            -LiteralPath $intelI915GtServiceConfigPath -Raw |
+            ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        throw "Cannot read Intel i915 GT service manifest config: $($_.Exception.Message)"
+    }
+    $intelResources = @($intelI915GtServiceManifestConfig.resources)
+    if ($intelResources.Count -ne 4) {
+        throw 'Intel i915 GT service manifest must contain exactly four resource slots.'
+    }
+    $intelPciRights = (@($intelResources[0].rights) | Sort-Object) -join ','
+    $intelAckRights = (@($intelResources[1].rights) | Sort-Object) -join ','
+    $intelStatusRights = (@($intelResources[2].rights) | Sort-Object) -join ','
+    $intelEndpointRights = (@($intelResources[3].rights) | Sort-Object) -join ','
+    if ([Convert]::ToUInt64($intelI915GtServiceManifestConfig.id) -ne
+            [uint64]$intelI915GtServiceManifestId -or
+        [string]$intelI915GtServiceManifestConfig.name -cne
+            'intel-i915-gt-service-x86_64' -or
+        [string]$intelI915GtServiceManifestConfig.image_module -cne
+            'driver:intel-i915-gt-service-x86_64' -or
+        [Convert]::ToUInt64($intelI915GtServiceManifestConfig.entry) -ne 4194304 -or
+        [Convert]::ToUInt64($intelI915GtServiceManifestConfig.user_stack) -ne 2147483648 -or
+        [string]$intelResources[0].type -cne 'pci_match' -or
+        $intelPciRights -cne 'read,write' -or
+        [Convert]::ToUInt32($intelResources[0].arg0) -ne 0x8086 -or
+        [Convert]::ToUInt32($intelResources[0].arg1) -ne 0xA7A8 -or
+        [Convert]::ToUInt32($intelResources[0].arg2) -ne 0x030000 -or
+        [string]$intelResources[1].type -cne 'mmio_bar' -or
+        $intelAckRights -cne 'read' -or
+        [Convert]::ToUInt32($intelResources[1].parent_resource) -ne 0 -or
+        [Convert]::ToUInt32($intelResources[1].arg0) -ne 0 -or
+        [Convert]::ToUInt64($intelResources[1].arg1) -ne 0 -or
+        [Convert]::ToUInt64($intelResources[1].arg2) -ne 1 -or
+        [string]$intelResources[2].type -cne 'mmio_bar' -or
+        $intelStatusRights -cne 'read' -or
+        [Convert]::ToUInt32($intelResources[2].parent_resource) -ne 0 -or
+        [Convert]::ToUInt32($intelResources[2].arg0) -ne 0 -or
+        [Convert]::ToUInt64($intelResources[2].arg1) -ne 2 -or
+        [Convert]::ToUInt64($intelResources[2].arg2) -ne 1 -or
+        [string]$intelResources[3].type -cne 'endpoint_private' -or
+        $intelEndpointRights -cne 'read,write' -or
+        [Convert]::ToUInt32($intelResources[3].arg0) -ne 1 -or
+        [Convert]::ToUInt32($intelResources[3].arg1) -ne 1) {
+        throw 'Intel i915 GT service manifest does not match the exact A7A8 identity, BAR0 page grants, rights, or capability slots.'
+    }
+    Assert-StagedManifestMatchesConfig `
+        -Directory $intelI915GtServiceStageDirectory `
+        -ConfigPath $intelI915GtServiceConfigPath `
+        -ManifestFile $intelI915GtServiceManifestFile `
+        -Label 'Intel i915 GT service'
+    if (-not $manifestConfigByImageModule.ContainsKey(
+            [string]$intelI915GtServiceManifestConfig.image_module)) {
+        throw 'Intel i915 GT service manifest config was not included in the image manifest inventory.'
+    }
+    foreach ($existingManifest in $manifestConfigByImageModule.Values) {
+        if ([string]$existingManifest.image_module -ceq
+                [string]$intelI915GtServiceManifestConfig.image_module) {
+            continue
+        }
+        if ([Convert]::ToUInt64($existingManifest.id) -eq
+                [uint64]$intelI915GtServiceManifestId) {
+            throw ('Intel i915 GT service manifest ID {0} is already used by {1}.' -f
+                $intelI915GtServiceManifestId,
+                [string]$existingManifest.image_module)
+        }
+    }
 }
 foreach ($staged in @(
     [pscustomobject]@{
@@ -788,6 +1186,15 @@ foreach ($staged in @(
         Pci = $nvidiaManifestPci
         Firmware = $nvidiaManifestFirmware
         Irq = $nvidiaIrq
+    },
+    [pscustomobject]@{
+        Directory = $amdStageDirectory
+        Staging = $amdStaging
+        ConfigFile = 'amdgpu-linux-compat.manifest.json'
+        Label = 'AMD'
+        Pci = $amdManifestPci
+        Firmware = $amdManifestFirmware
+        Irq = $amdIrq
     }
 )) {
     if (-not $staged.Staging) { continue }
@@ -854,8 +1261,8 @@ foreach ($staged in @(
     })
     $stagedFirmware = @($staged.Firmware)
     $stagedGrants = @()
-    if ($null -ne $Staging -and $null -ne $Staging.mmio_grants) {
-        $stagedGrants = @($Staging.mmio_grants)
+    if ($null -ne $staged.Staging -and $null -ne $staged.Staging.mmio_grants) {
+        $stagedGrants = @($staged.Staging.mmio_grants)
     }
     if ($stagedGrants.Count -gt 6) {
         throw "$($staged.Label) staging descriptor declares more than six MMIO grants: $stageConfigPath"
@@ -1117,6 +1524,19 @@ foreach ($modulePathMatch in [regex]::Matches(
 if ($driverModuleTagFiles.Count -ne $driverModuleTags.Count) {
     throw 'Every driver-module tag must have exactly one preceding module_path.'
 }
+if ($amdGpuLease) {
+    $amdManifestId = [Convert]::ToUInt64($amdGpuLeaseManifestConfig.id)
+    foreach ($existingManifest in $manifestConfigByImageModule.Values) {
+        if ([string]$existingManifest.image_module -ceq
+                [string]$amdGpuLeaseManifestConfig.image_module) {
+            continue
+        }
+        if ([Convert]::ToUInt64($existingManifest.id) -eq $amdManifestId) {
+            throw ('AMD GPU lease manifest ID {0} is already used by {1}.' -f
+                $amdManifestId, [string]$existingManifest.image_module)
+        }
+    }
+}
 $manifestIds = [System.Collections.Generic.HashSet[uint64]]::new()
 $activeDriverModuleIds = [System.Collections.Generic.HashSet[uint32]]::new()
 $activeFirmwareResourceIds = [System.Collections.Generic.HashSet[uint32]]::new()
@@ -1236,6 +1656,8 @@ $compatDbtObject = "$out/user/driver_compat_dbt.o"
 $compatCacheObject = "$out/user/driver_compat_code_cache.o"
 $compatElfLoaderObject = "$out/user/driver_compat_elf64_loader.o"
 $compatLinuxShimsObject = "$out/user/driver_compat_linux_shims.o"
+$compatLinuxWeakAbsenceObject = "$out/user/driver_compat_linux_weak_absence.o"
+$compatSha256Object = "$out/user/driver_compat_sha256.o"
 $compatLinuxGroupObject = "$out/user/driver_compat_linux_group.o"
 $compatWindowsPeObject = "$out/user/driver_compat_windows_pe.o"
 $compatWindowsShimsObject = "$out/user/driver_compat_windows_shims.o"
@@ -1259,6 +1681,12 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $clang @compatDbtFlags '-o' $compatLinuxShimsObject `
     'kernel/user/driver_compat_linux_shims.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatLinuxWeakAbsenceObject `
+    'kernel/user/driver_compat_linux_weak_absence.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatSha256Object `
+    'kernel/user/driver_compat_sha256.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $clang @compatDbtFlags '-o' $compatLinuxGroupObject `
     'kernel/user/driver_compat_linux_group.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -1280,7 +1708,8 @@ if (Test-Path -LiteralPath $compatDbtArchive) {
     Remove-Item -LiteralPath $compatDbtArchive
 }
 & $archiver 'rcs' $compatDbtArchive $compatDbtObject $compatCacheObject `
-    $compatElfLoaderObject $compatLinuxShimsObject $compatLinuxGroupObject `
+    $compatElfLoaderObject $compatLinuxShimsObject `
+    $compatLinuxWeakAbsenceObject $compatSha256Object $compatLinuxGroupObject `
     $compatWindowsPeObject $compatWindowsShimsObject `
     $compatWindowsModuleObject $compatPeFormatObject $compatStringObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -1294,9 +1723,16 @@ $appSetPath = 'build/osapp-image-set-x86_64.json'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $appSet = Get-Content -LiteralPath $appSetPath -Raw | ConvertFrom-Json
 
-& node 'scripts/make-ext2-image.js' 'build/ext2-demo.img' `
-    "$out/user/linux_exec_child.elf" --app-set $appSetPath
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if ($preserveExt2DemoImage) {
+    if (-not (Test-Path -LiteralPath 'build/ext2-demo.img' -PathType Leaf)) {
+        throw 'OS_PRESERVE_EXT2_DEMO_IMAGE requires an existing source image.'
+    }
+    Write-Host 'Reusing build/ext2-demo.img without rewriting the source image.'
+} else {
+    & node 'scripts/make-ext2-image.js' 'build/ext2-demo.img' `
+        "$out/user/linux_exec_child.elf" --app-set $appSetPath
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
 
 $peTarget = '--target=x86_64-pc-windows-msvc'
 $peSmokeObject = "$out/user/windows_pe_exe_smoke.obj"
@@ -1374,6 +1810,7 @@ foreach ($directory in @('mm', 'sched', 'storage', 'syscall', 'obj', 'iommu',
                              $_.Name -eq 'smmuv3.c') } |
         ForEach-Object FullName
 }
+$sources += 'kernel/src/net/netdev_endpoint.c'
 
 $kernelObjects = @()
 foreach ($source in $sources) {
@@ -1395,6 +1832,14 @@ foreach ($source in $sources) {
     }
     if ($relative -eq 'main.c' -and $nvmeQemuTest) {
         $flags += '-DOS_NVME_QEMU_TEST=1'
+    }
+    if (($relative -eq 'main.c' -or $relative -eq 'obj/device.c' -or
+         $relative -eq 'iommu/vtd.c') -and
+        $windowsStorAhciQemuTest) {
+        $flags += '-DOS_WINDOWS_STORAHCI_QEMU_TEST=1'
+    }
+    if ($relative -eq 'main.c' -and $windowsStorAhciQemuRwTest) {
+        $flags += '-DOS_WINDOWS_STORAHCI_QEMU_RW_TEST=1'
     }
     & $clang @flags '-o' $object $source
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -1492,6 +1937,20 @@ if ($gpuPciProbes) {
     Copy-Item 'build/gpu-pci-probes-x86_64/nvidia-gpu-pci-probe.manifest' `
         'esp/nvidia-gpu-pci-probe.manifest' -Force
 }
+if ($amdGpuLease) {
+    Copy-Item -LiteralPath $amdGpuLeaseBinary `
+        -Destination 'esp/amd-gpu-lease.bin' -Force
+    Copy-Item -LiteralPath $amdGpuLeaseManifestPath `
+        -Destination 'esp/amd-gpu-lease.manifest' -Force
+}
+if ($intelI915GtService) {
+    Copy-Item -LiteralPath $intelI915GtServiceElf `
+        -Destination 'esp/intel-i915-gt-service.elf' -Force
+    Copy-Item -LiteralPath $intelI915GtServiceBinary `
+        -Destination 'esp/intel-i915-gt-service.bin' -Force
+    Copy-Item -LiteralPath $intelI915GtServiceManifestPath `
+        -Destination 'esp/intel-i915-gt-service.manifest' -Force
+}
 if ($VirtioSound) {
     Copy-Item 'build/virtio-sound-x86_64/virtio-sound-output.bin' `
         'esp/driver-virtio-sound-output.bin' -Force
@@ -1518,6 +1977,18 @@ if ($nvidiaStaging) {
     Copy-Item -LiteralPath $nvidiaModuleImage.Path `
         -Destination (Join-Path 'esp' $nvidiaModuleImage.File) -Force
     foreach ($firmware in $nvidiaFirmwareFiles) {
+        Copy-Item -LiteralPath $firmware.Path `
+            -Destination (Join-Path 'esp' $firmware.File) -Force
+    }
+}
+if ($amdStaging) {
+    Copy-Item -LiteralPath (Join-Path $amdStageDirectory $amdStaging.runner_file) `
+        -Destination 'esp/amdgpu-linux-compat.elf' -Force
+    Copy-Item -LiteralPath (Join-Path $amdStageDirectory $amdStaging.manifest_file) `
+        -Destination 'esp/amdgpu-linux-compat.manifest' -Force
+    Copy-Item -LiteralPath $amdModuleImage.Path `
+        -Destination (Join-Path 'esp' $amdModuleImage.File) -Force
+    foreach ($firmware in $amdFirmwareFiles) {
         Copy-Item -LiteralPath $firmware.Path `
             -Destination (Join-Path 'esp' $firmware.File) -Force
     }
@@ -1604,7 +2075,7 @@ if (Test-Path -LiteralPath "$mlibcInclude/stdio.h" -PathType Leaf) {
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     & 'scripts/build-sdl3.ps1' -Architecture 'x86_64'
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
-    if ($env:OS_DPDK_EAL_QEMU_TEST -ne '1') {
+    if ($env:OS_DPDK_EAL_QEMU_TEST -ne '1' -and -not $windowsStorAhciQemuTest) {
         & 'scripts/build-mesa-demo.ps1' -Architecture 'x86_64' -SkipSdlBuild
         if ($LASTEXITCODE) { exit $LASTEXITCODE }
     }
@@ -1617,7 +2088,7 @@ if (Test-Path -LiteralPath "$mlibcInclude/stdio.h" -PathType Leaf) {
 '@ -Encoding ascii
     }
 }
-if ($env:OS_DPDK_EAL_QEMU_TEST -ne '1') {
+if ($env:OS_DPDK_EAL_QEMU_TEST -ne '1' -and -not $windowsStorAhciQemuTest) {
     $mesaDemoDir = 'build/mesa-demo-x86_64'
     $mesaDemo = Join-Path $mesaDemoDir 'os-mesa-egl-demo.elf'
     $mesaRuntimeArtifacts = @(

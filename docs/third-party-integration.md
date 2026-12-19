@@ -4,6 +4,8 @@ This file tracks integration into this OS, not whether an upstream project is
 complete. A component counts as integrated only when its pinned source builds
 for a supported target, its OS adapter is connected to real kernel/user
 services, and a functional boot/runtime path has been verified. The Windows
+and Linux compatibility roadmap, package relationships, and current repository
+inventory are tracked in [the compatibility stack plan](windows-compatibility-stack.md).
 PowerShell x86-64 and AArch64 builds compile and link the kernel, ACPICA,
 libfdt, FatFs, and user images; they also produce lwIP and lwext4 freestanding
 archives and pass them as link inputs. Both boot paths reference the lwext4
@@ -145,6 +147,10 @@ mlibc `main()` functions, validates TLS, and continues without the earlier
 cross-address-space EL0 fault. AArch64 Linux `clone` now supports the shared
 thread flags used by mlibc, per-thread TLS, child TID publication/clear, and
 the private futex `WAIT`/`WAKE` operations used by thread startup and join.
+The x86-64 and AArch64 syscall branches now share the same futex queue and
+wake-selection path, including `WAIT_BITSET`/`WAKE_BITSET` masks and waiter
+removal on timeout or thread exit. The bitset operations have compile evidence
+only; no QEMU or physical-runtime acceptance has been run for this extension.
 `mprotect` accepts page subranges inside tracked mmap reservations for guarded
 thread stacks. QEMU's dynamic mlibc smoke creates and joins a pthread, verifies
 separate thread-local storage, and reports PASS. Process creation/fork,
@@ -527,13 +533,19 @@ after partial `mprotect`, fixed relocation, and `MREMAP_DONTUNMAP` are
 unsupported. `mmap` and `mprotect` support `PROT_NONE` by removing user-mode
 page access while retaining the owned backing pages; `mprotect` can restore
 access later. `mprotect` within one tracked mapping and exact-region `munmap`
-are supported with W^X enforcement. `futex` supports `WAIT` (including relative timeouts)
-and counted `WAKE`; both unflagged operations and explicit `PRIVATE` variants
-use the current address-space key. Cross-process shared futexes remain
+are supported with W^X enforcement. `futex` supports `WAIT` with relative
+timeouts, counted `WAKE`, `WAIT_BITSET`, and `WAKE_BITSET`; both unflagged
+operations and explicit `PRIVATE` variants use the current address-space key.
+`WAIT_BITSET` uses an absolute `CLOCK_MONOTONIC` deadline by default and
+supports `FUTEX_CLOCK_REALTIME` for absolute realtime deadlines. Bitset waits
+and wakes require a nonzero mask and match waiters when the masks intersect.
+Futex words are validated as aligned, readable 32-bit user memory, and a
+waiter's bitset is cleared on wake, timeout, or thread exit. Timeouts round up
+to the 100 Hz scheduler tick. Cross-process shared futexes remain
 unimplemented because process creation and shared file-backed mappings are not
-available.
-Timeout precision is one 100 Hz timer tick. PI and bitset operations are
-unsupported. `madvise` accepts `MADV_NORMAL`, `MADV_RANDOM`,
+available. PI, requeue, and other futex operations remain unsupported; this
+futex slice does not imply that Wine or Proton can run. `madvise` accepts
+`MADV_NORMAL`, `MADV_RANDOM`,
 `MADV_SEQUENTIAL`, and `MADV_WILLNEED` as no-op hints after validating the
 mapped user range on x86-64 and AArch64. `MADV_DONTNEED` clears pages in a
 tracked private anonymous mapping subrange; for `MAP_SHARED | MAP_ANONYMOUS`,

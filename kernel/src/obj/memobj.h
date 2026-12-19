@@ -6,7 +6,9 @@
 struct thread;
 struct cap;
 struct addrspace;
+struct memobj_mapping;
 struct memobj_quota;
+struct thread_linux_process;
 
 /* MemoryObject: a bundle of physical frames that can be mapped into
  * address spaces. The zero-copy primitive (docs/design.md §5): bulk data
@@ -23,10 +25,24 @@ typedef struct memobj {
     uint32_t dma_mappings;
     uint32_t readonly_snapshot_leases;
     uint64_t dma_owner_group_id;
+    /* User mappings are reverse-indexed for system-wide revocation. The list
+     * is mutated only while holding the scheduler lock. */
+    struct memobj_mapping *mapping_records;
     struct memobj_quota *quota;
     uint8_t external_pages;
+    /* Monotonic object-wide write seal. Writable CPU aliases and device-write
+     * DMA mappings are permanently rejected once set. */
+    uint8_t writes_sealed;
     /* Kernel-created input blobs can be permanently data-only. */
     uint8_t executable_allowed;
+    uint8_t user_mappings_blocked;
+    /* Present only on immutable manifest-installed firmware_blob objects.
+     * Metadata is stored with the MemoryObject so it follows valid capability
+     * moves and disappears with the final object reference. */
+    uint8_t firmware_metadata_valid;
+    uint32_t firmware_id;
+    uint64_t firmware_size_bytes;
+    uint8_t firmware_sha256[32];
 } memobj_t;
 
 #define MEMOBJ_MAX_OBJECT_PAGES 16384U /* 64 MiB per contiguous object */
@@ -58,6 +74,9 @@ void memobj_mapping_release(memobj_t *mo, int writable, int executable);
 int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
                               int device_writes, int allow_existing);
 void memobj_dma_mapping_release(memobj_t *mo, int device_writes);
+/* Permanently seal a broker-backed MemoryObject after its owning driver group
+ * has installed a DMA lease and removed every writable mapping. */
+int memobj_seal_writes(memobj_t *mo, uint64_t owner_group_id);
 /* Pin an object's frames for a read-only content snapshot. Acquisition
  * succeeds only when no writable CPU or DMA mapping exists, and it blocks
  * new writable CPU mappings and all new DMA mappings until the matching
@@ -92,8 +111,15 @@ int memobj_unmap_from(struct thread *t, memobj_t *mo, uint64_t virt,
 /* Kernel-brokered Linux mapping for the single validated boot framebuffer.
  * These helpers never accept ordinary MemoryObjects or arbitrary physical
  * ranges and are paired with the Linux process lifetime. */
-int memobj_map_framebuffer_user(uint64_t root, memobj_t *mo, uint64_t virt);
+int memobj_map_framebuffer_user(uint64_t root, memobj_t *mo, uint64_t virt,
+                               struct thread_linux_process *process);
 int memobj_unmap_framebuffer_user(uint64_t root, memobj_t *mo, uint64_t virt);
+/* Block/re-enable future CPU mappings. The framebuffer handoff path first
+ * blocks maps, waits for writers, then calls the revoke function with the
+ * scheduler lock held so mapping and page-table lifetimes stay serialized. */
+int memobj_block_user_mappings(memobj_t *mo);
+int memobj_unblock_user_mappings(memobj_t *mo);
+int memobj_revoke_all_user_mappings_locked(memobj_t *mo);
 int memobj_map_into_addrspace(struct addrspace *as, struct cap *as_authority,
                               memobj_t *mo, struct cap *memobj_authority,
                               uint64_t virt, uint32_t map_flags);

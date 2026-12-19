@@ -221,7 +221,7 @@ if (Test-Path -LiteralPath $windowsNativeStageRoot -PathType Container) {
             $manifestConfig = Get-Content -LiteralPath $configPath -Raw |
                 ConvertFrom-Json -ErrorAction Stop
         } catch {
-            throw "Cannot read staged Windows driver manifest config $configPath: $($_.Exception.Message)"
+            throw "Cannot read staged Windows driver manifest config ${configPath}: $($_.Exception.Message)"
         }
         if ([Convert]::ToUInt32($manifestConfig.id) -ne $driverId -or
             [string]$manifestConfig.name -cne $driverName -or
@@ -333,6 +333,8 @@ $compatDbtObject = 'build/aarch64/user/driver_compat_dbt.o'
 $compatCacheObject = 'build/aarch64/user/driver_compat_code_cache.o'
 $compatElfLoaderObject = 'build/aarch64/user/driver_compat_elf64_loader.o'
 $compatLinuxShimsObject = 'build/aarch64/user/driver_compat_linux_shims.o'
+$compatLinuxWeakAbsenceObject = 'build/aarch64/user/driver_compat_linux_weak_absence.o'
+$compatSha256Object = 'build/aarch64/user/driver_compat_sha256.o'
 $compatLinuxGroupObject = 'build/aarch64/user/driver_compat_linux_group.o'
 $compatWindowsPeObject = 'build/aarch64/user/driver_compat_windows_pe.o'
 $compatWindowsShimsObject = 'build/aarch64/user/driver_compat_windows_shims.o'
@@ -355,6 +357,12 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $clang @compatDbtFlags '-o' $compatLinuxShimsObject `
     'kernel/user/driver_compat_linux_shims.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatLinuxWeakAbsenceObject `
+    'kernel/user/driver_compat_linux_weak_absence.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+& $clang @compatDbtFlags '-o' $compatSha256Object `
+    'kernel/user/driver_compat_sha256.c'
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & $clang @compatDbtFlags '-o' $compatLinuxGroupObject `
     'kernel/user/driver_compat_linux_group.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -376,7 +384,8 @@ if (Test-Path -LiteralPath $compatDbtArchive) {
     Remove-Item -LiteralPath $compatDbtArchive
 }
 & $archiver 'rcs' $compatDbtArchive $compatDbtObject $compatCacheObject `
-    $compatElfLoaderObject $compatLinuxShimsObject $compatLinuxGroupObject `
+    $compatElfLoaderObject $compatLinuxShimsObject `
+    $compatLinuxWeakAbsenceObject $compatSha256Object $compatLinuxGroupObject `
     $compatWindowsPeObject $compatWindowsShimsObject `
     $compatWindowsModuleObject $compatPeFormatObject $compatStringObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -596,6 +605,7 @@ $sources = @(
     'kernel/src/storage/vfs.c',
     'kernel/src/storage/storage_smp_selftest.c',
     'kernel/src/storage/fatfs_vfs.c',
+    'kernel/src/net/netdev_endpoint.c',
     'kernel/src/arch/aarch64/context.S'
 )
 $objects = @()

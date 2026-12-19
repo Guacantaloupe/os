@@ -34,6 +34,7 @@ const DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP = 1;
 const DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY = 2;
 const DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT = 4;
 const DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT = 8;
+const DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL = 16;
 
 function fail(message) {
   throw new Error(message);
@@ -100,21 +101,20 @@ function validateResourceRights(type, rights, index) {
       }
       break;
     case "pci_device":
-      if (!(rights & RIGHTS.read) || (rights & (RIGHTS.grant | RIGHTS.input)) ||
-          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write))) {
-        fail(`resource ${index} PCI device rights must include read, exclude grant, and require write for dma`);
+      if (!(rights & RIGHTS.read) || (rights & (RIGHTS.grant | RIGHTS.input))) {
+        fail(`resource ${index} PCI device rights must include read and exclude grant/input`);
       }
       break;
     case "pci_match":
       if (!(rights & RIGHTS.read) || (rights & RIGHTS.grant) ||
-          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write))) {
-        fail(`resource ${index} PCI match rights must include read, exclude grant, and require write for dma`);
+          ((rights & RIGHTS.input) && !(rights & RIGHTS.write))) {
+        fail(`resource ${index} PCI match rights must include read, exclude grant, and require write for input`);
       }
       break;
     case "pci_match_subsystem":
-      if (!(rights & RIGHTS.read) || (rights & RIGHTS.grant) ||
-          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write))) {
-        fail(`resource ${index} subsystem PCI match rights must include read, exclude grant, and require write for dma`);
+      if (!(rights & RIGHTS.read) ||
+          (rights & (RIGHTS.grant | RIGHTS.input))) {
+        fail(`resource ${index} subsystem PCI match rights must include read, exclude grant, and require write for input`);
       }
       break;
     case "mmio_region":
@@ -176,10 +176,14 @@ function validateResourceShape(resource, index, resources, rights,
       const lifecycleFlags = DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP |
         DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
       const serviceFlags = DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
-        DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT;
+        DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
+        DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL;
       if (arg0 >= 32 ||
           (arg1 & ~(lifecycleFlags | serviceFlags)) ||
-          ((arg1 & serviceFlags) === serviceFlags) ||
+          ((arg1 & (DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                    DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT)) ===
+           (DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+            DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT)) ||
           arg2 || parent ||
           ((arg1 & lifecycleFlags) &&
            (arg0 !== 1 ||
@@ -190,15 +194,19 @@ function validateResourceShape(resource, index, resources, rights,
              (RIGHTS.read | RIGHTS.write)) ||
           ((arg1 & DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) &&
            (rights & (RIGHTS.read | RIGHTS.write)) !==
-             (RIGHTS.read | RIGHTS.write))) {
+             (RIGHTS.read | RIGHTS.write)) ||
+          ((arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
+           (arg0 !== 1 ||
+            (rights & (RIGHTS.read | RIGHTS.write)) !==
+              (RIGHTS.read | RIGHTS.write)))) {
         fail(`resource ${index} private endpoint has an invalid id, role flags, rights, or field`);
       }
       break;
     case "endpoint_service":
-      if ((arg0 !== 2 && arg0 !== 3) || arg1 || arg2 || parent) {
+      if ((arg0 !== 2 && arg0 !== 3 && arg0 !== 4) || arg1 || arg2 || parent) {
         fail(`resource ${index} service endpoint requires a known service ID`);
       }
-      if (arg0 === 3 &&
+      if ((arg0 === 3 || arg0 === 4) &&
           (rights & (RIGHTS.read | RIGHTS.write)) !==
             (RIGHTS.read | RIGHTS.write)) {
         fail(`resource ${index} printer service endpoint requires read/write rights`);
@@ -271,7 +279,6 @@ function validateResourceShape(resource, index, resources, rights,
       break;
     case "pci_match":
       if (!(rights & RIGHTS.read) ||
-          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write)) ||
           (arg0 !== 0xffff && arg0 > 0xffff) ||
           (arg1 !== 0xffff && arg1 > 0xffff) ||
           (arg2 !== 0xffffffff && arg2 > 0xffffff) || parent ||
@@ -282,7 +289,6 @@ function validateResourceShape(resource, index, resources, rights,
       break;
     case "pci_match_subsystem":
       if (!(rights & RIGHTS.read) ||
-          ((rights & RIGHTS.dma) && !(rights & RIGHTS.write)) ||
           resource.arg2 !== undefined || arg0 === 0 || arg0 >= 0xffff ||
           arg1 >= 0xffff || subsystemVendorId === 0 ||
           subsystemVendorId >= 0xffff || subsystemDeviceId >= 0xffff ||

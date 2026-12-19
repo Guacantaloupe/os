@@ -11,6 +11,11 @@
 #include "../string.h"
 #include "../sync.h"
 
+_Static_assert(VTD_DOMAIN_MAX_MAPPED_PAGES <= VTD_MAX_MAPPED_PAGES_TOTAL,
+               "VT-d domain page cap exceeds its global mapped-page budget");
+_Static_assert(VTD_DOMAIN_MAX_TABLE_PAGES <= VTD_MAX_TABLE_PAGES_TOTAL,
+               "VT-d domain table-page cap exceeds its global table budget");
+
 #define VTD_DMA_AUTO_IOVA_BASE  0x10000000ULL
 #define VTD_DMA_AUTO_IOVA_LIMIT 0x100000000ULL
 
@@ -25,6 +30,7 @@
 #define REG_FSTS 0x34
 #define REG_IQT 0x88
 #define REG_IQA 0x90
+#define REG_IOTLB_COMMAND 0x08 /* IOTLB_REG follows the IVA register at IRO. */
 
 #define GCMD_TE (1U << 31)
 #define GCMD_SRTP (1U << 30)
@@ -64,6 +70,7 @@ static uint64_t context_tables[256]; /* per-bus context table phys, 0=none */
 static uint32_t max_domain_count;
 static uint32_t vtd_table_pages_total;
 static uint32_t vtd_mapped_pages_total;
+static uint32_t storahci_pte_trace_count;
 #define VTD_DID_BITMAP_WORDS 1024U /* 65536 possible 16-bit domain IDs */
 static uint64_t did_bitmap[VTD_DID_BITMAP_WORDS];
 static uint32_t iotlb_reg_offset;
@@ -305,10 +312,10 @@ static void qi_global_invalidate(void) {
     qi_tail = (qi_tail + 16) % QI_QUEUE_BYTES;
 
     *status = ~sequence;
-    queue[qi_tail / 16].qw0 = qi_status_phys;
-    queue[qi_tail / 16].qw1 = ((uint64_t)sequence << 32) |
+    queue[qi_tail / 16].qw0 = ((uint64_t)sequence << 32) |
                                QI_IWD_STATUS_WRITE | QI_IWD_FENCE |
                                QI_IWD_TYPE;
+    queue[qi_tail / 16].qw1 = qi_status_phys;
     qi_tail = (qi_tail + 16) % QI_QUEUE_BYTES;
 
     __sync_synchronize();
@@ -485,7 +492,7 @@ int vtd_init(uint64_t hhdm) {
     iotlb_reg_offset = (uint32_t)((ecap >> 8) & 0x3FF) * 16;
     if (major < 6 &&
         (iotlb_reg_offset < REG_FSTS + sizeof(uint32_t) ||
-         iotlb_reg_offset + 8 > 0x5000)) {
+         iotlb_reg_offset > 0x5000U - REG_IOTLB_COMMAND - sizeof(uint64_t))) {
         kprintf("vtd: refusing invalid IOTLB register offset %x\n",
                 iotlb_reg_offset);
         return -1;
@@ -797,6 +804,32 @@ int vtd_dma_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
             return -1;
         }
     }
+#if defined(OS_WINDOWS_STORAHCI_QEMU_TEST)
+    if (dom->bus == 2U && dom->dev == 0U && dom->fn == 0U &&
+        iova == 0x1000U && pages == 1U && storahci_pte_trace_count < 16U) {
+        uint64_t *leaf_table = table_at(dom->slpt_root);
+        for (int shift = 39; shift >= 21; shift -= 9) {
+            uint64_t path = leaf_table[(iova >> shift) & 0x1FFU];
+            if (!(path & ENTRY_PRESENT)) {
+                leaf_table = 0;
+                break;
+            }
+            leaf_table = table_at(path & ENTRY_ADDR_MASK);
+        }
+        if (leaf_table) {
+            uint64_t *leaf = &leaf_table[(iova >> 12) & 0x1FFU];
+            uint64_t leaf_phys = 0U;
+            if (pmm_hhdm_virt_to_phys((uint64_t)(uintptr_t)leaf,
+                                      sizeof(*leaf), &leaf_phys) == 0) {
+                storahci_pte_trace_count++;
+                kprintf("vtd: StorAHCI map PTE bdf=2:0.0 iova=%lx phys=%lx permissions=%u leaf_gpa=%lx value=%lx R=%u W=%u\n",
+                        iova, phys, (uint64_t)permissions, leaf_phys, *leaf,
+                        (uint64_t)((*leaf & ENTRY_PRESENT) != 0U),
+                        (uint64_t)((*leaf & ENTRY_WRITABLE) != 0U));
+            }
+        }
+    }
+#endif
     dom->mapped_pages += (uint32_t)pages;
     vtd_mapped_pages_total += (uint32_t)pages;
     spin_unlock_irqrestore(&vtd_lock, flags);
@@ -806,7 +839,8 @@ int vtd_dma_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
 int vtd_dma_unmap_batch(vtd_domain_t *dom,
                         const vtd_unmap_range_t *ranges, uint32_t count) {
     const uint64_t iova_limit = 1ULL << 48;
-    if (!dom || !ranges || !count || count > VTD_DOMAIN_MAX_MAPPED_PAGES)
+    if (!dom || !ranges || !count ||
+        count > IOMMU_DOMAIN_MAX_MAPPING_RECORDS)
         return -1;
 
     uint64_t flags = spin_lock_irqsave(&vtd_lock);
@@ -934,8 +968,9 @@ int vtd_dma_buffer_alloc_auto(vtd_domain_t *dom, uint64_t pages,
         return -1;
 
     uint64_t span = pages * PAGE_SIZE;
+    /* Bound collision retries by the mapping-record cap, not the page cap. */
     for (uint32_t attempt = 0;
-         attempt <= VTD_DOMAIN_MAX_MAPPED_PAGES; ++attempt) {
+         attempt < IOMMU_DOMAIN_MAX_MAPPING_RECORDS; ++attempt) {
         uint64_t flags = spin_lock_irqsave(&vtd_lock);
         if (!vtd_ready || !dom->active || vtd_dma_blocked) {
             spin_unlock_irqrestore(&vtd_lock, flags);
@@ -1081,15 +1116,16 @@ static uint32_t slpt_free_tree(uint64_t frame, unsigned level) {
     return freed_pages;
 }
 
-void vtd_domain_disable(vtd_domain_t *dom) {
-    if (!dom || !vtd_ready) return;
+int vtd_domain_disable(vtd_domain_t *dom) {
+    if (!dom) return 0;
+    if (!vtd_ready) return -1;
     /* Stop new requester traffic before detaching and invalidating its domain. */
     (void)pci_disable_bus_master(dom->bus, dom->dev, dom->fn);
     (void)pci_disable_memory_space(dom->bus, dom->dev, dom->fn);
     uint64_t flags = spin_lock_irqsave(&vtd_lock);
     if (dom->dma_buffers) {
         spin_unlock_irqrestore(&vtd_lock, flags);
-        kpanic("vtd: domain teardown with live DMA buffers");
+        return -1;
     }
     int flush_needed = !vtd_dma_blocked;
     if (dom->active) {
@@ -1129,10 +1165,11 @@ void vtd_domain_disable(vtd_domain_t *dom) {
         dom->table_pages = 0;
     }
     spin_unlock_irqrestore(&vtd_lock, flags);
+    return 0;
 }
 
-void vtd_fail_closed(void) {
-    if (!vtd_ready) return;
+int vtd_fail_closed(void) {
+    if (!vtd_ready) return -1;
     uint64_t flags = spin_lock_irqsave(&vtd_lock);
     if (!vtd_dma_blocked) {
         vtd_dma_blocked = 1;
@@ -1149,12 +1186,14 @@ void vtd_fail_closed(void) {
         vtd_invalidate_caches_locked();
     }
     spin_unlock_irqrestore(&vtd_lock, flags);
+    return 0;
 }
 
-void vtd_domain_destroy(vtd_domain_t *dom) {
-    if (!dom) return;
-    vtd_domain_disable(dom);
+int vtd_domain_destroy(vtd_domain_t *dom) {
+    if (!dom) return 0;
+    if (vtd_domain_disable(dom) != 0) return -1;
     kfree(dom);
+    return 0;
 }
 
 static void vtd_invalidate_caches_locked(void) {
@@ -1174,11 +1213,14 @@ static void vtd_invalidate_caches_locked(void) {
     if (!context_done) {
         kpanic("vtd: context-cache invalidation timed out");
     }
-    reg_write64(iotlb_reg_offset,
+    /* ECAP.IRO points to the IVA register; the IOTLB command is at IRO+8. */
+    const uint32_t iotlb_command_offset =
+        iotlb_reg_offset + REG_IOTLB_COMMAND;
+    reg_write64(iotlb_command_offset,
                 TLB_IVT | TLB_GLOBAL_FLUSH | iotlb_drain_flags);
     int iotlb_done = 0;
     for (uint32_t i = 0; i < 1000000; ++i) {
-        if ((reg_read64(iotlb_reg_offset) & TLB_IVT) == 0) {
+        if ((reg_read64(iotlb_command_offset) & TLB_IVT) == 0) {
             iotlb_done = 1;
             break;
         }

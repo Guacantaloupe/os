@@ -16,7 +16,7 @@
       "type": "mmio_bar",
       "rights": ["read", "write"],
       "parent_resource": 0,
-      "arg0": 0,
+      "arg0": 4,
       "arg1": 0,
       "arg2": 4
     },

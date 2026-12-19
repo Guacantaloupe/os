@@ -1182,3 +1182,199 @@ int pci_aarch64_command_update(uint8_t bus, uint8_t device,
     spin_unlock_irqrestore(&pci_config_lock, flags);
     return rc;
 }
+
+int pci_aarch64_mwi_update(uint8_t bus, uint8_t device, uint8_t function,
+                           uint32_t expected_identity,
+                           uint32_t expected_class, int enable) {
+    const uint16_t mwi = 1U << 4;
+    if (device >= 32U || function >= 8U ||
+        (enable != 0 && enable != 1)) return -22;
+    uint32_t host_dwords = 0U;
+    if (enable) {
+        uint64_t ctr;
+        __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
+        uint32_t dminline = (uint32_t)((ctr >> 16) & 0xFU);
+        if (dminline < 2U || dminline > 7U) return -95;
+        host_dwords = 1U << dminline;
+    }
+    uint64_t flags = spin_lock_irqsave(&pci_config_lock);
+    volatile uint8_t *config = pci_function_config_locked(bus, device,
+                                                          function);
+    uint32_t identity;
+    uint32_t class_register;
+    uint8_t header;
+    if (pci_function_info_locked(config, &identity, &class_register,
+                                 &header) != 0 ||
+        identity != expected_identity || class_register != expected_class ||
+        header != 0U) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -19;
+    }
+    if (enable) {
+        if (header != 0U) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            return -95;
+        }
+        uint16_t status = *(volatile uint16_t *)(config + 0x06U);
+        if (status & (1U << 4)) {
+            uint8_t pointer = config[0x34U] & 0xFCU;
+            uint64_t visited = 0U;
+            uint32_t count = 0U;
+            while (pointer && count < 48U) {
+                if (pointer < 0x40U || pointer > 0xFCU || (pointer & 3U)) {
+                    spin_unlock_irqrestore(&pci_config_lock, flags);
+                    return -22;
+                }
+                uint32_t bit = pointer >> 2;
+                if (visited & (UINT64_C(1) << bit)) {
+                    spin_unlock_irqrestore(&pci_config_lock, flags);
+                    return -22;
+                }
+                visited |= UINT64_C(1) << bit;
+                uint16_t capability =
+                    *(volatile uint16_t *)(config + pointer);
+                if ((capability & 0xFFU) == 0x10U) {
+                    spin_unlock_irqrestore(&pci_config_lock, flags);
+                    return -95;
+                }
+                pointer = (uint8_t)((capability >> 8) & 0xFCU);
+                count++;
+            }
+            if (pointer) {
+                spin_unlock_irqrestore(&pci_config_lock, flags);
+                return -22;
+            }
+        }
+        uint8_t cacheline = config[0x0CU];
+        if (cacheline < host_dwords || (cacheline % host_dwords) != 0U) {
+            config[0x0CU] = (uint8_t)host_dwords;
+            __asm__ volatile("dsb sy" ::: "memory");
+            cacheline = config[0x0CU];
+            if (*(volatile uint32_t *)(config + 0x00U) !=
+                    expected_identity ||
+                *(volatile uint32_t *)(config + 0x08U) != expected_class) {
+                spin_unlock_irqrestore(&pci_config_lock, flags);
+                return -19;
+            }
+            if (cacheline != (uint8_t)host_dwords) {
+                spin_unlock_irqrestore(&pci_config_lock, flags);
+                return -22;
+            }
+        }
+    }
+    volatile uint16_t *command = (volatile uint16_t *)(config + 0x04U);
+    uint16_t before = *command;
+    uint16_t updated = enable ? (uint16_t)(before | mwi)
+                              : (uint16_t)(before & (uint16_t)~mwi);
+    *command = updated;
+    __asm__ volatile("dsb sy" ::: "memory");
+    uint16_t actual = *command;
+    int rc = actual == updated &&
+        *(volatile uint32_t *)(config + 0x00U) == expected_identity &&
+        *(volatile uint32_t *)(config + 0x08U) == expected_class ? 0 : -1;
+    if (rc != 0 && (actual & mwi)) {
+        *command = (uint16_t)(actual & (uint16_t)~mwi);
+        __asm__ volatile("dsb sy" ::: "memory");
+    }
+    spin_unlock_irqrestore(&pci_config_lock, flags);
+    return rc == 0 ? 0 : -5;
+}
+
+int pci_aarch64_pcix_mmrbc_update(uint8_t bus, uint8_t device,
+                                  uint8_t function, uint32_t expected_identity,
+                                  uint32_t expected_class,
+                                  uint32_t requested_bytes) {
+    uint32_t requested_code = 0U;
+    if (device >= 32U || function >= 8U) return -22;
+    if (requested_bytes) {
+        switch (requested_bytes) {
+        case 512U: requested_code = 0U; break;
+        case 1024U: requested_code = 1U; break;
+        case 2048U: requested_code = 2U; break;
+        case 4096U: requested_code = 3U; break;
+        default: return -22;
+        }
+    }
+    uint64_t flags = spin_lock_irqsave(&pci_config_lock);
+    volatile uint8_t *config = pci_function_config_locked(bus, device,
+                                                          function);
+    uint32_t identity, class_register;
+    uint8_t header_type;
+    if (pci_function_info_locked(config, &identity, &class_register,
+                                 &header_type) != 0 ||
+        identity != expected_identity || class_register != expected_class) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -19;
+    }
+    if (header_type != 0U) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -95;
+    }
+    if (!(*(volatile uint16_t *)(config + 0x06U) & (1U << 4))) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -22;
+    }
+    uint8_t pointer = config[0x34U] & 0xFCU;
+    uint64_t visited = 0U;
+    uint32_t capability_position = 0U;
+    for (uint32_t count = 0U; pointer && count < 48U; ++count) {
+        if (pointer < 0x40U || pointer > 0xFCU || (pointer & 3U)) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            return -22;
+        }
+        uint32_t bit = pointer >> 2;
+        if (visited & (UINT64_C(1) << bit)) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            return -22;
+        }
+        visited |= UINT64_C(1) << bit;
+        uint16_t capability = *(volatile uint16_t *)(config + pointer);
+        if ((capability & 0xFFU) == 0x07U) {
+            if (pointer > 0xF8U) {
+                spin_unlock_irqrestore(&pci_config_lock, flags);
+                return -22;
+            }
+            capability_position = pointer;
+            break;
+        }
+        pointer = (uint8_t)((capability >> 8) & 0xFCU);
+    }
+    if (!capability_position) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -22;
+    }
+    uint32_t status = *(volatile uint32_t *)(config + capability_position + 4U);
+    volatile uint16_t *command =
+        (volatile uint16_t *)(config + capability_position + 2U);
+    uint32_t maximum_code = (status >> 21) & 3U;
+    uint32_t current_code = (*command >> 2) & 3U;
+    if (!requested_bytes) {
+        int result = (int)(512U << current_code);
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return result;
+    }
+    if (requested_code > maximum_code) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -7;
+    }
+    if (requested_code > current_code) {
+        spin_unlock_irqrestore(&pci_config_lock, flags);
+        return -5;
+    }
+    if (requested_code != current_code) {
+        uint16_t old = *command;
+        uint16_t updated = (uint16_t)((old & (uint16_t)~0x000CU) |
+                                      (uint16_t)(requested_code << 2));
+        *command = updated;
+        __asm__ volatile("dsb sy" ::: "memory");
+        uint16_t actual = *command;
+        if ((actual & 0x000CU) != (updated & 0x000CU) ||
+            *(volatile uint32_t *)(config + 0x00U) != expected_identity ||
+            *(volatile uint32_t *)(config + 0x08U) != expected_class) {
+            spin_unlock_irqrestore(&pci_config_lock, flags);
+            return -5;
+        }
+    }
+    spin_unlock_irqrestore(&pci_config_lock, flags);
+    return 0;
+}

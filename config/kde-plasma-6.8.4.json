@@ -1,0 +1,203 @@
+{
+  "release": "KDE Plasma 6.8.4",
+  "branch": "Plasma/6.8",
+  "qt": {
+    "version": "6.12.1",
+    "minimum": "6.11.0",
+    "stage": "build/qt6-x86_64-stage/usr"
+  },
+  "frameworksMinimum": "6.30.0",
+  "target": "x86_64-unknown-linux-gnu",
+  "dbusStage": "build/dbus-x86_64-stage/usr",
+  "sessionBusAddress": "unix:path=/run/dbus/session.sock",
+  "outerWaylandSocket": "/os-wayland-0",
+  "repositories": {
+    "kwin": {
+      "url": "https://invent.kde.org/plasma/kwin.git",
+      "commit": "bf63669ecdf1bfde87d8b566d937fa40b310fa93",
+      "source": "build/kde-src/kwin"
+    },
+    "plasma-workspace": {
+      "url": "https://invent.kde.org/plasma/plasma-workspace.git",
+      "commit": "688a382c9bc8e97e5e63c38bffca3ef1e9ed8f57",
+      "source": "build/kde-src/plasma-workspace"
+    },
+    "portal-kde": {
+      "url": "https://invent.kde.org/plasma/xdg-desktop-portal-kde.git",
+      "commit": "bae8b8dad645186473939906c56e83ec40ffd98d",
+      "source": "build/kde-src/xdg-desktop-portal-kde"
+    },
+    "portal-core": {
+      "url": "https://github.com/flatpak/xdg-desktop-portal.git",
+      "commit": "f5aec228c9eb0c9a70eadd6424d92c0ca8a78247",
+      "source": "build/kde-src/xdg-desktop-portal"
+    },
+    "xwayland": {
+      "url": "https://gitlab.freedesktop.org/xorg/xserver.git",
+      "commit": "65acc54b7079ad4c01c35ebdde34b3ff9ebd0d2a",
+      "source": "build/kde-src/xserver"
+    },
+    "meson": {
+      "url": "https://github.com/mesonbuild/meson.git",
+      "commit": "98a2951c9bea3094a1b541530b68286fc0119173",
+      "source": "build/kde-src/meson"
+    },
+    "kwayland": {
+      "url": "https://invent.kde.org/frameworks/kwayland.git",
+      "commit": "c47174f3322a29d787b418d032f2f1ae21a08f8f",
+      "source": "build/kde-src/kwayland"
+    },
+    "knighttime": {
+      "url": "https://invent.kde.org/plasma/knighttime.git",
+      "commit": "76adde2ae35a57717c341714405ef6fac3c8b2e6",
+      "source": "build/kde-src/knighttime"
+    }
+  },
+  "kwinFrameworkModules": [
+    {"name":"extra-cmake-modules","commit":"68483132b87f4d7b953aec94ef51d1234d41f937"},
+    {"name":"kcoreaddons","commit":"d89bd6cba6b6e8c7eb476960948e9fbbbc304c46"},
+    {"name":"ki18n","commit":"dd9a8bed3ca7770d8a92815f83abebeaf6fc54d3"},
+    {"name":"kconfig","commit":"624b0d10f30c8e9315c36ffcfde27bb2f0213cf9"},
+    {"name":"karchive","commit":"cc014d0d9078ebabef6778fbb9c7c03903dd30ad"},
+    {"name":"kservice","commit":"430ee0c981446550f6a3996f1fecee6240824942"},
+    {"name":"kdbusaddons","commit":"d46ff2a9ac59ed8a2212aee3b79cb90b78ec368c"},
+    {"name":"kguiaddons","commit":"7c766f6f99238c13acb8c50d8391600e964f3b8a"},
+    {"name":"kwidgetsaddons","commit":"759d687197173e4da56f7fab2bebdd9e9f3de0bb"},
+    {"name":"kwindowsystem","commit":"802629c63985e29f8288256b225e97419423c7a6"},
+    {"name":"ksvg","commit":"276ae435ec02ecf383d5dd3449ff6ac880b72ccc"},
+    {"name":"kcolorscheme","commit":"27066d471c93629efee8459d9f69490caa92b7c4"},
+    {"name":"kcrash","commit":"bafdadc4aafe104aac970edd93ce364f9e14ac74"},
+    {"name":"kauth","commit":"6755319d08f378d6ced1ee559ac6780716e19c0b"},
+    {"name":"kidletime","commit":"df4769c946ef412ffa0e28e658f86ba40511c967"},
+    {"name":"kglobalaccel","commit":"e778fb63bc6cdfa8527c6c4bfa916368f56b89ad"},
+    {"name":"kpackage","commit":"369789b7f36f4685fcbaf995531acd68583cfb2c"}
+  ],
+  "kwinFrameworksRequired": [
+    "ECM",
+    "KF6Auth",
+    "KF6ColorScheme",
+    "KF6Config",
+    "KF6CoreAddons",
+    "KF6Crash",
+    "KF6DBusAddons",
+    "KF6GlobalAccel",
+    "KF6GuiAddons",
+    "KF6I18n",
+    "KF6IdleTime",
+    "KF6Package",
+    "KF6Service",
+    "KF6Svg",
+    "KF6WidgetsAddons",
+    "KF6WindowSystem",
+    "KWayland",
+    "KNightTime",
+    "Libcap"
+  ],
+  "plasmaWorkspaceRequired": [
+    "KF6Archive",
+    "KF6Auth",
+    "KF6CoreAddons",
+    "KF6Crash",
+    "KF6DBusAddons",
+    "KF6Declarative",
+    "KF6GlobalAccel",
+    "KF6GuiAddons",
+    "KF6Holidays",
+    "KF6I18n",
+    "KF6IconThemes",
+    "KF6IdleTime",
+    "KF6ItemModels",
+    "KF6KCMUtils",
+    "KF6KDED",
+    "KF6KIO",
+    "KF6NewStuff",
+    "KF6Notifications",
+    "KF6Package",
+    "KF6Parts",
+    "KF6Prison",
+    "KF6Runner",
+    "KF6StatusNotifierItem",
+    "KF6Svg",
+    "KF6TextEditor",
+    "KF6TextWidgets",
+    "KF6Wallet",
+    "KF6ColorScheme",
+    "Plasma",
+    "PlasmaQuick",
+    "PlasmaActivities",
+    "PlasmaActivitiesStats",
+    "KF6Screen",
+    "LayerShellQt",
+    "QCoro6",
+    "PlasmaWaylandProtocols",
+    "DBus",
+    "Canberra",
+    "ZLIB",
+    "UDev",
+    "KNightTime",
+    "Union"
+  ],
+  "xwaylandVersion": {
+    "version": "24.1.9",
+    "minimumForKWin": "24.1.0"
+  },
+  "xdgDesktopPortal": {
+    "version": "1.20.4",
+    "backend": "6.8 branch"
+  },
+  "installPrefix": "/usr",
+  "stage": "build/kde-x86_64-stage/usr",
+  "kwinFrameworkStage": "build/kf6-kwin-x86_64-stage/usr",
+  "plasmaFrameworkStage": "build/kf6-plasma-x86_64-stage/usr",
+  "protocols": {
+    "parentWayland": [
+      "wl_compositor@4",
+      "wl_subcompositor@1",
+      "wl_shm@1",
+      "xdg_wm_base@1",
+      "wp_single_pixel_buffer_manager_v1@1",
+      "wp_viewporter@1",
+      "wl_seat@1",
+      "zwp_pointer_constraints_v1@1",
+      "wp_presentation@1"
+    ]
+  },
+  "runtime": {
+    "kwinBackend": "nested-wayland",
+    "dbusArguments": [
+      "--nofork",
+      "--config-file=/usr/share/dbus-1/session.conf"
+    ],
+    "dbusRuntimeDirectory": "/run/dbus",
+    "dbusActivation": "prestart through the OS app manager; do not use dbus-run-session",
+    "kwinArguments": [
+      "--wayland-display",
+      "/os-wayland-0",
+      "--socket",
+      "wayland-kde",
+      "--width",
+      "1024",
+      "--height",
+      "768",
+      "--no-lockscreen",
+      "--no-global-shortcuts"
+    ],
+    "kwinEnvironment": {
+      "WAYLAND_DISPLAY": "/os-wayland-0",
+      "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/dbus/session.sock"
+    },
+    "plasmaAndPortalEnvironment": {
+      "WAYLAND_DISPLAY": "wayland-kde",
+      "DBUS_SESSION_BUS_ADDRESS": "unix:path=/run/dbus/session.sock",
+      "QT_QPA_PLATFORM": "wayland"
+    },
+    "startAsSeparateOsManagedModules": [
+      "dbus-daemon --nofork",
+      "kwin_wayland",
+      "plasmashell",
+      "xdg-desktop-portal",
+      "xdg-desktop-portal-kde"
+    ],
+    "requiresForkExecSupport": true
+  }
+}

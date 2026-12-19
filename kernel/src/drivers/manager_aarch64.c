@@ -22,6 +22,7 @@
 #include "../sched/sched.h"
 #include "../sched/thread.h"
 #include "../storage/block.h"
+#include "../net/netdev_endpoint.h"
 #include "../string.h"
 
 #define A64_DRIVER_MANIFEST_MAX 16U
@@ -179,6 +180,20 @@ int driver_manager_gpu_output_provider_count_aarch64(uint32_t *count_out) {
     return 0;
 }
 
+int driver_manager_pci_slot_reserved(uint8_t bus, uint8_t device) {
+    if (!manager_prepared || !manager_started) return -1;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const a64_manifest_state_t *state = &manifests[i];
+        for (uint32_t r = 0; r < state->wire.resource_count; ++r) {
+            const a64_platform_device_t *target = &state->devices[r];
+            if (target->is_pci && target->pci_info.bus == bus &&
+                target->pci_info.device == device)
+                return 1;
+        }
+    }
+    return 0;
+}
+
 int driver_manager_gpu_output_provider_at_aarch64(
     uint32_t index, uint64_t *manifest_id_out, uint64_t *endpoint_slot_out) {
     if (!manifest_id_out || !endpoint_slot_out) return -1;
@@ -276,7 +291,7 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                                        CAP_INPUT;
             if (!(r->rights & CAP_READ) ||
                 (r->rights & (uint8_t)~pci_rights) || r->reserved ||
-                ((r->rights & CAP_DMA) && !(r->rights & CAP_WRITE)) ||
+                ((r->rights & CAP_INPUT) && !(r->rights & CAP_WRITE)) ||
                 r->parent_resource ||
                 (r->type == DRIVER_RESOURCE_PCI_DEVICE &&
                  (r->arg0 > UINT8_MAX || r->arg1 >= 32U || r->arg2 >= 8U)) ||
@@ -526,13 +541,18 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
             const uint64_t service_flags =
                 DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
-                DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT;
+                DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
+                DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL;
             if (!(r->rights & CAP_READ) ||
                 (r->rights & (CAP_GRANT | CAP_DMA | CAP_INPUT)) || r->reserved ||
                 r->parent_resource ||
                 r->arg0 >= DRIVER_MANIFEST_RESOURCE_MAX ||
                 (r->arg1 & ~(lifecycle_flags | service_flags)) ||
-                ((r->arg1 & service_flags) == service_flags) ||
+                ((r->arg1 &
+                  (DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                   DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT)) ==
+                 (DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                  DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT)) ||
                 ((r->arg1 & lifecycle_flags) &&
                  (r->arg0 != DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
                   (r->rights & (CAP_READ | CAP_WRITE)) !=
@@ -543,6 +563,11 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 ((r->arg1 & DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT) &&
                  (r->rights & (CAP_READ | CAP_WRITE)) !=
                      (CAP_READ | CAP_WRITE)) ||
+                ((r->arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
+                 (r->arg0 !=
+                      DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
+                  (r->rights & (CAP_READ | CAP_WRITE)) !=
+                      (CAP_READ | CAP_WRITE))) ||
                 r->arg2)
                 return -1;
             for (uint32_t j = 0; j < i; ++j)
@@ -591,12 +616,14 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 return -1;
         } else if (r->type == DRIVER_RESOURCE_ENDPOINT_SERVICE) {
             if ((r->arg0 != DRIVER_SERVICE_ECHO &&
-                 r->arg0 != DRIVER_SERVICE_PRINTER) ||
+                 r->arg0 != DRIVER_SERVICE_PRINTER &&
+                 r->arg0 != DRIVER_SERVICE_USB_HOST) ||
                 !(r->rights & CAP_READ) ||
                 (r->rights & (CAP_GRANT | CAP_DMA)) || r->reserved ||
                 r->parent_resource || r->arg1 || r->arg2)
                 return -1;
-            if (r->arg0 == DRIVER_SERVICE_PRINTER &&
+            if ((r->arg0 == DRIVER_SERVICE_PRINTER ||
+                 r->arg0 == DRIVER_SERVICE_USB_HOST) &&
                 (r->rights & (CAP_READ | CAP_WRITE)) !=
                     (CAP_READ | CAP_WRITE))
                 return -1;
@@ -692,6 +719,32 @@ int driver_manager_install_service_endpoint_aarch64(
     }
     sched_unlock();
     return handle;
+}
+
+int driver_manager_authorize_netdev_control_endpoint_locked(
+    uint64_t group_id, struct endpoint *endpoint) {
+    if (!manager_started || !group_id || !endpoint) return -1;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        a64_manifest_state_t *state = &manifests[i];
+        if ((!state->started && !state->launching) || state->stopping ||
+            state->driver_group_id != group_id ||
+            state->private_endpoints[
+                DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID] != endpoint)
+            continue;
+        for (uint32_t r = 0; r < state->wire.resource_count; ++r) {
+            const driver_manifest_resource_t *resource =
+                &state->resources[r];
+            if (resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
+                resource->arg0 ==
+                    DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID &&
+                (resource->arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
+                (resource->rights & (CAP_READ | CAP_WRITE)) ==
+                    (CAP_READ | CAP_WRITE))
+                return 0;
+        }
+        return -1;
+    }
+    return -1;
 }
 
 static int aarch64_pci_info_matches_snapshot(
@@ -1059,6 +1112,10 @@ static int install_resource(thread_t *driver,
                          shared_printer_service_endpoint
                    ? cap_install(driver, OBJ_ENDPOINT,
                                  shared_printer_service_endpoint, r->rights)
+               : r->arg0 == DRIVER_SERVICE_USB_HOST &&
+                         shared_printer_service_endpoint
+                   ? cap_install(driver, OBJ_ENDPOINT,
+                                 shared_printer_service_endpoint, r->rights)
                    : -1;
     if (r->type == DRIVER_RESOURCE_ENDPOINT_MANIFEST) {
         a64_manifest_state_t *target = manifest_find(r->arg0);
@@ -1177,18 +1234,21 @@ static int launch_manifest(a64_manifest_state_t *state,
             return -1;
         }
     }
+    /* Install the group identity before the thread can issue its first
+     * syscall on another CPU (private service authorization reads it). */
+    state->driver_group_id = driver->group_id;
+    state->stopping = 0;
     if (thread_start(driver) != 0) {
         for (uint32_t i = 0; i < state->wire.resource_count; ++i)
             if (state->resources[i].type == DRIVER_RESOURCE_IRQ)
                 irq_driver_start_cancel(driver, handles[i]);
+        state->driver_group_id = 0U;
         kill_unstarted_driver(driver);
         if (failure_stage) *failure_stage = "thread start";
         return -1;
     }
     kprintf("a64-driver-manager: started driver thread %s tid=%lu group=%lu\n",
             state->name, driver->id, driver->group_id);
-    state->driver_group_id = driver->group_id;
-    state->stopping = 0;
     return 0;
 }
 
@@ -1417,6 +1477,7 @@ int driver_manager_request_stop_aarch64(struct thread *caller,
     if (!caller || !state || !manifest_id) return -1;
 
     int stop_supported = 0;
+    int netdev_control_supported = 0;
     for (uint32_t i = 0; i < state->wire.resource_count; ++i) {
         const driver_manifest_resource_t *resource = &state->resources[i];
         if (resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
@@ -1425,8 +1486,13 @@ int driver_manager_request_stop_aarch64(struct thread *caller,
             (resource->rights & (CAP_READ | CAP_WRITE)) ==
                 (CAP_READ | CAP_WRITE)) {
             stop_supported = 1;
-            break;
         }
+        if (resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
+            resource->arg0 == DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID &&
+            (resource->arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
+            (resource->rights & (CAP_READ | CAP_WRITE)) ==
+                (CAP_READ | CAP_WRITE))
+            netdev_control_supported = 1;
     }
     endpoint_t *service_endpoint = state->private_endpoints[
         DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID];
@@ -1435,7 +1501,6 @@ int driver_manager_request_stop_aarch64(struct thread *caller,
 
     ipc_msg_t control = {0};
     control.label = OS_DRIVER_CONTROL_LABEL;
-    control.data[0] = OS_DRIVER_CONTROL_ORDERLY_STOP;
     control.data[1] = manifest_id;
     control.cap_handle = -1;
 
@@ -1447,8 +1512,25 @@ int driver_manager_request_stop_aarch64(struct thread *caller,
         sched_unlock();
         return -1;
     }
+    uint64_t netdev_identity = 0U;
+    int netdev_down = 0;
+    if (netdev_control_supported) {
+        netdev_down = netdev_endpoint_admin_down_group_locked(
+            state->driver_group_id, service_endpoint, &netdev_identity);
+        if (netdev_down < 0) {
+            sched_unlock();
+            return -1;
+        }
+    }
+    control.data[0] = netdev_down
+        ? OS_DRIVER_CONTROL_NETDEV_ADMIN_DOWN_AND_STOP
+        : OS_DRIVER_CONTROL_ORDERLY_STOP;
+    control.data[2] = netdev_down ? netdev_identity : 0U;
     state->stopping = 1;
     if (endpoint_shutdown_locked(service_endpoint, &control) != 0) {
+        if (netdev_down > 0)
+            netdev_endpoint_admin_rollback_down_group_locked(
+                state->driver_group_id, netdev_identity);
         state->stopping = 0;
         sched_unlock();
         return -1;

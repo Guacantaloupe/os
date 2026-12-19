@@ -1,0 +1,133 @@
+{
+  "schemaVersion": 1,
+  "target": "windows-linux-compatibility",
+  "policy": "A component is integrated only after a pinned source build, OS adapter, packaged artifact, and runtime acceptance are all present.",
+  "architectures": [
+    "x86_64"
+  ],
+  "components": [
+    {
+      "id": "wine",
+      "class": "windows-user-runtime",
+      "upstream": "https://gitlab.winehq.org/wine/wine.git",
+      "repoState": "not-vendored",
+      "role": "Windows API and runtime compatibility layer for PE applications.",
+      "requires": ["linux-abi-process-runtime", "posix-threads", "signals", "mmap", "unix-sockets", "vfs", "application-package-runtime"],
+      "acceptance": "Run an unmodified PE GUI application through a Wine prefix, including DLL loading, process creation, files, registry, synchronization, and clean exit."
+    },
+    {
+      "id": "proton",
+      "class": "windows-game-compatibility-distribution",
+      "upstream": "https://github.com/ValveSoftware/Proton",
+      "repoState": "not-vendored",
+      "role": "Curated Wine-based game runtime and integration layer; package one coherent Proton profile rather than duplicate its bundled components.",
+      "requires": ["wine", "dxvk", "vkd3d-proton", "vulkan-loader", "audio-runtime", "game-input-runtime"],
+      "acceptance": "Launch a selected unmodified Windows game through the OS app launcher with a per-app prefix and declared device capabilities."
+    },
+    {
+      "id": "dxvk",
+      "class": "direct3d-translation",
+      "upstream": "https://github.com/ValveSoftware/dxvk",
+      "repoState": "not-vendored",
+      "role": "Translate Direct3D 9/10/11 to Vulkan. Keep one selected source revision per Wine/Proton profile; duplicate mention collapsed.",
+      "requires": ["wine", "vulkan-loader", "vulkan-wsi", "working-vulkan-device-driver"],
+      "acceptance": "Run selected D3D9, D3D10, and D3D11 samples and report the actual Vulkan device and presentation path."
+    },
+    {
+      "id": "wined3d",
+      "class": "direct3d-translation",
+      "upstream": "https://gitlab.winehq.org/wine/wine",
+      "repoState": "not-vendored",
+      "role": "Wine's OpenGL-based Direct3D implementation and fallback path; source is part of Wine, not a second standalone project.",
+      "requires": ["wine", "opengl-runtime", "window-system-integration"],
+      "acceptance": "Run selected D3D9/10/11 samples with DXVK explicitly disabled and verify the OpenGL renderer."
+    },
+    {
+      "id": "vkd3d",
+      "class": "direct3d-translation",
+      "upstream": "https://gitlab.winehq.org/wine/vkd3d",
+      "repoState": "not-vendored",
+      "role": "Upstream Direct3D 12 implementation for Wine; track separately from Valve's Proton-oriented fork.",
+      "requires": ["wine", "vulkan-loader", "vulkan-wsi", "working-vulkan-device-driver"],
+      "acceptance": "Run selected D3D12 conformance samples on the upstream Wine path."
+    },
+    {
+      "id": "vkd3d-proton",
+      "class": "direct3d-translation",
+      "upstream": "https://github.com/HansKristian-Work/vkd3d-proton",
+      "repoState": "not-vendored",
+      "role": "Proton-oriented Direct3D 12 to Vulkan implementation.",
+      "requires": ["proton", "vulkan-loader", "vulkan-wsi", "working-vulkan-device-driver"],
+      "acceptance": "Run selected D3D12 game/rendering samples and check required Vulkan features against the chosen GPU driver."
+    },
+    {
+      "id": "ntfs-3g",
+      "class": "linux-userspace-filesystem",
+      "upstream": "https://github.com/tuxera/ntfs-3g",
+      "repoState": "not-vendored",
+      "role": "Userspace NTFS read/write filesystem service; not a Windows API runtime or a kernel NTFS driver.",
+      "requires": ["linux-abi-process-runtime", "fuse-kernel-abi", "fuse-broker", "block-device-capability", "filesystem-mount-policy"],
+      "acceptance": "Mount an NTFS image through the FUSE broker; verify read/write, metadata, unmount, and deny access without the assigned volume capability."
+    },
+    {
+      "id": "msitools",
+      "class": "windows-installer-tools",
+      "upstream": "https://gitlab.gnome.org/GNOME/msitools",
+      "repoState": "not-vendored",
+      "role": "MSI inspection, extraction, and package authoring tools. MSI execution still requires Wine's Windows Installer behavior.",
+      "requires": ["linux-abi-process-runtime", "libgsf", "wine-msiexec-for-execution"],
+      "acceptance": "Inspect and extract a known MSI, then install a selected MSI through Wine and validate rollback/uninstall behavior."
+    },
+    {
+      "id": "mingw-w64",
+      "class": "host-build-toolchain",
+      "upstream": "https://git.code.sf.net/p/mingw-w64/mingw-w64",
+      "repoState": "host-toolchain-present-not-vendored",
+      "role": "Build-time Windows headers/runtime/toolchain support; not a Windows application runtime component.",
+      "requires": ["llvm-or-gcc-cross-toolchain", "reproducible-toolchain-package"],
+      "acceptance": "Reproducibly build a PE application and a test WDM/KMDF driver from a clean documented toolchain package."
+    },
+    {
+      "id": "windows-driver-frameworks",
+      "class": "isolated-windows-driver-runtime",
+      "upstream": "https://learn.microsoft.com/windows-hardware/drivers/wdf/",
+      "repoState": "partial-clean-room-wdf01000-source",
+      "localSource": "third_party/windows-driver-reimpl/src/wdf01000/wdf01000.c",
+      "role": "KMDF/WDF ABI for selected unmodified .sys drivers, running inside a per-driver compatibility guest with DBT and a software sandbox.",
+      "requires": ["windows-native-pe-runner", "nt-kernel-api-profile", "wdf-version-profile", "device-broker", "guest-memory-isolation", "bounded-interrupt-and-dma-broker"],
+      "acceptance": "Run a real, version-matched WDF driver in its guest; prove denied host memory/MMIO/DMA access and brokered device operation."
+    },
+    {
+      "id": "faudio",
+      "class": "windows-audio-runtime",
+      "upstream": "https://github.com/FNA-XNA/FAudio",
+      "repoState": "not-vendored",
+      "role": "XAudio/X3DAudio/XAPO/XACT compatibility runtime for applications using those APIs.",
+      "requires": ["wine", "sdl3-or-os-audio-backend", "audio-device-service"],
+      "acceptance": "Run an XAudio sample and verify stream lifecycle, format conversion, and output through the OS audio service."
+    },
+    {
+      "id": "wine-mono",
+      "class": "windows-managed-runtime",
+      "upstream": "https://gitlab.winehq.org/mono/wine-mono.git",
+      "repoState": "not-vendored",
+      "role": "Wine-integrated replacement for .NET Framework-era managed applications; coupled to Wine's mscoree implementation.",
+      "requires": ["wine", "wine-mscoree", "mono-package-profile"],
+      "acceptance": "Run a selected .NET Framework application through Wine's managed-runtime activation path."
+    },
+    {
+      "id": "dotnet-runtime",
+      "class": "managed-runtime",
+      "upstream": "https://github.com/dotnet/runtime",
+      "repoState": "not-vendored",
+      "role": "Modern .NET runtime for explicitly supported profiles; Windows-targeted apps need the matching Windows runtime hosted through Wine. A Linux-hosted runtime covers only cross-platform ELF apps.",
+      "requires": ["wine-for-windows-targets", "windows-coreclr-host", "windows-api-coverage", "declared-framework-profile"],
+      "acceptance": "Run a Windows-targeted self-contained and framework-dependent .NET sample through Wine, with declared runtime version and native-library requirements."
+    }
+  ],
+  "sharedPrerequisites": {
+    "linux-abi-process-runtime": "Linux ELF loader, process creation/fork semantics, signals, futexes, mmap, file descriptors, proc-like services, and broad libc support.",
+    "graphics-runtime": "Native Vulkan loader/WSI/device drivers for DXVK and VKD3D; WineD3D needs a working OpenGL path.",
+    "driver-security": "Third-party .sys drivers never run directly in host Ring 0; isolate each compatibility guest and expose only brokered device, MMIO, IRQ, and DMA capabilities."
+  }
+}

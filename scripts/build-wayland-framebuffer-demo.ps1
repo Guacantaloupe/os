@@ -27,6 +27,8 @@ $xdgOutputXml = 'third_party/sdl3/wayland-protocols/xdg-output-unstable-v1.xml'
 $activationXml = 'third_party/sdl3/wayland-protocols/xdg-activation-v1.xml'
 $primarySelectionXml = 'third_party/sdl3/wayland-protocols/primary-selection-unstable-v1.xml'
 $dataControlXml = 'third_party/wayland-protocols/staging/ext-data-control/ext-data-control-v1.xml'
+$singlePixelBufferXml = 'third_party/wayland-protocols/staging/single-pixel-buffer/single-pixel-buffer-v1.xml'
+$presentationTimeXml = 'third_party/wayland-protocols/stable/presentation-time/presentation-time.xml'
 $relativePointerXml = 'third_party/sdl3/wayland-protocols/relative-pointer-unstable-v1.xml'
 $pointerConstraintsXml = 'third_party/sdl3/wayland-protocols/pointer-constraints-unstable-v1.xml'
 $keyboardShortcutsInhibitXml = 'third_party/sdl3/wayland-protocols/keyboard-shortcuts-inhibit-unstable-v1.xml'
@@ -47,6 +49,8 @@ $primarySelectionProtocolSource = Join-Path $xdgGenerated 'primary-selection-uns
 $dataControlServerHeader = Join-Path $xdgGenerated 'ext-data-control-v1-server-header.h'
 $dataControlClientHeader = Join-Path $xdgGenerated 'ext-data-control-v1-client-header.h'
 $dataControlProtocolSource = Join-Path $xdgGenerated 'ext-data-control-v1-private-code.c'
+$singlePixelBufferServerHeader = Join-Path $xdgGenerated 'single-pixel-buffer-v1-server-header.h'
+$singlePixelBufferProtocolSource = Join-Path $xdgGenerated 'single-pixel-buffer-v1-private-code.c'
 $relativePointerServerHeader = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-server-header.h'
 $relativePointerClientHeader = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-client-header.h'
 $relativePointerProtocolSource = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-private-code.c'
@@ -94,6 +98,10 @@ $primarySelectionProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-primary-selection-protocol.o')
 $dataControlProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-data-control-protocol.o')
+$singlePixelBufferProtocolObject = [IO.Path]::ChangeExtension(
+    $output, '-single-pixel-buffer-protocol.o')
+$presentationTimeProtocolObject = [IO.Path]::ChangeExtension(
+    $output, '-presentation-time-protocol.o')
 $relativePointerProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-relative-pointer-protocol.o')
 $pointerConstraintsProtocolObject = [IO.Path]::ChangeExtension(
@@ -148,6 +156,8 @@ foreach ($required in @(
     $activationXml,
     $primarySelectionXml,
     $dataControlXml,
+    $singlePixelBufferXml,
+    $presentationTimeXml,
     $relativePointerXml,
     $pointerConstraintsXml,
     $keyboardShortcutsInhibitXml,
@@ -208,6 +218,10 @@ foreach ($generation in @(
     @{ Mode = 'server-header'; Output = $dataControlServerHeader; Xml = $dataControlXml },
     @{ Mode = 'client-header'; Output = $dataControlClientHeader; Xml = $dataControlXml },
     @{ Mode = 'private-code'; Output = $dataControlProtocolSource; Xml = $dataControlXml },
+    @{ Mode = 'server-header'; Output = $singlePixelBufferServerHeader; Xml = $singlePixelBufferXml },
+    @{ Mode = 'private-code'; Output = $singlePixelBufferProtocolSource; Xml = $singlePixelBufferXml },
+    @{ Mode = 'server-header'; Output = (Join-Path $xdgGenerated 'presentation-time-server-header.h'); Xml = $presentationTimeXml },
+    @{ Mode = 'private-code'; Output = (Join-Path $xdgGenerated 'presentation-time-private-code.c'); Xml = $presentationTimeXml },
     @{ Mode = 'server-header'; Output = $relativePointerServerHeader; Xml = $relativePointerXml },
     @{ Mode = 'client-header'; Output = $relativePointerClientHeader; Xml = $relativePointerXml },
     @{ Mode = 'private-code'; Output = $relativePointerProtocolSource; Xml = $relativePointerXml },
@@ -235,14 +249,14 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) |
     Out-Null
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' 'kernel/user/wayland_framebuffer_demo.c' '-o' $object
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' (Join-Path $xdgGenerated 'xdg-decoration-private-code.c') `
     '-o' $decorationProtocolObject
@@ -250,14 +264,14 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $xdgProtocolSource '-o' $protocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' (Join-Path $xdgGenerated 'viewporter-private-code.c') `
     '-o' $viewportProtocolObject
@@ -265,7 +279,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' (Join-Path $xdgGenerated 'fractional-scale-v1-private-code.c') `
     '-o' $fractionalScaleProtocolObject
@@ -273,7 +287,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' (Join-Path $xdgGenerated 'text-input-unstable-v3-private-code.c') `
     '-o' $textInputProtocolObject
@@ -281,7 +295,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' (Join-Path $xdgGenerated 'input-method-unstable-v2-private-code.c') `
     '-o' $inputMethodV2ProtocolObject
@@ -289,7 +303,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' (Join-Path $xdgGenerated 'xdg-foreign-unstable-v2-private-code.c') `
     '-o' $xdgForeignProtocolObject
@@ -297,14 +311,14 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $xdgDialogProtocolSource '-o' $xdgDialogProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' (Join-Path $xdgGenerated 'xdg-output-unstable-v1-private-code.c') `
     '-o' $xdgOutputProtocolObject
@@ -312,42 +326,57 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $activationProtocolSource '-o' $activationProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $primarySelectionProtocolSource '-o' $primarySelectionProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $dataControlProtocolSource '-o' $dataControlProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
+    '-I' "$waylandStage/include" '-I' $xdgGenerated `
+    '-c' $singlePixelBufferProtocolSource '-o' $singlePixelBufferProtocolObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
+    '-I' "$waylandStage/include" '-I' $xdgGenerated `
+    '-c' (Join-Path $xdgGenerated 'presentation-time-private-code.c') `
+    '-o' $presentationTimeProtocolObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $relativePointerProtocolSource '-o' $relativePointerProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $pointerConstraintsProtocolSource '-o' $pointerConstraintsProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $keyboardShortcutsInhibitProtocolSource `
     '-o' $keyboardShortcutsInhibitProtocolObject
@@ -355,21 +384,21 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $xdgToplevelIconProtocolSource '-o' $xdgToplevelIconProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $cursorShapeProtocolSource '-o' $cursorShapeProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $tabletV2ProtocolSource '-o' $tabletV2ProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -386,7 +415,9 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     $decorationProtocolObject `
     $xdgOutputProtocolObject `
     $activationProtocolObject $primarySelectionProtocolObject `
-    $dataControlProtocolObject $relativePointerProtocolObject `
+    $dataControlProtocolObject $singlePixelBufferProtocolObject `
+    $presentationTimeProtocolObject `
+    $relativePointerProtocolObject `
     $pointerConstraintsProtocolObject `
     $keyboardShortcutsInhibitProtocolObject `
     $xdgToplevelIconProtocolObject `
@@ -402,21 +433,21 @@ Write-Output "Built ${Architecture} Wayland framebuffer compositor/client: $outp
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' 'kernel/user/wayland_welcome.c' '-o' $welcomeObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $xdgProtocolSource '-o' $welcomeProtocolObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' (Join-Path $xdgGenerated 'text-input-unstable-v3-private-code.c') `
     '-o' $welcomeTextInputProtocolObject
@@ -438,7 +469,7 @@ Write-Output "Built ${Architecture} standalone Wayland welcome client: $welcomeO
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' 'kernel/user/wayland_input_method.c' '-o' $inputMethodObject
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

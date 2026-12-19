@@ -64,6 +64,14 @@ int driver_compat_windows_pe_load(
     driver_compat_windows_import_resolver_t import_resolver,
     void *resolver_context, uint32_t *entry_rva_out);
 
+/* Initialize an AMD64 PE load-config security cookie before guest entry.
+ * `cookie` must come from the kernel CSPRNG; the helper applies the MSVC x64
+ * 48-bit cookie representation and rejects zero/default results. Images
+ * without this field return 0 unchanged; a seeded cookie returns 1. */
+int driver_compat_windows_pe_initialize_security_cookie(
+    driver_compat_x64_instance_t *instance, const void *file_image,
+    uint64_t file_size, uint64_t cookie);
+
 /* Construct bounded guest-owned x64 DRIVER_OBJECT, DRIVER_EXTENSION,
  * UNICODE_STRING and path data from a UTF-16 service name, then invoke the
  * verified DriverEntry using the Windows x64 ABI. The instance must be READY

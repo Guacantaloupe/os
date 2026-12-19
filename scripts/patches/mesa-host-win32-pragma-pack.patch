@@ -1,0 +1,37 @@
+diff --git a/meson.build b/meson.build
+index 99c1812..81282f5 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1488,7 +1488,5 @@
+     '-Werror=implicit-fallthrough',
+     '-Werror=int-conversion',
+     '-Werror=missing-prototypes',
+-    '-Werror=pragma-pack',
+-    '-Werror=pragma-pack-suspicious-include',
+     '-Werror=sizeof-array-div',
+     '-Werror=string-plus-int',
+@@ -1500,8 +1498,6 @@
+     '-Werror=gnu-alignof-expression',
+     '-Werror=ignored-qualifiers',
+     '-Werror=implicit-fallthrough',
+-    '-Werror=pragma-pack',
+-    '-Werror=pragma-pack-suspicious-include',
+     '-Werror=sizeof-array-div',
+     '-Werror=string-plus-int',
+     '-Werror=unreachable-code-loop-increment',
+@@ -1508,6 +1504,15 @@
+   else
+     _trial_soong_cpp += '-Werror=missing-prototypes'
+   endif
++  # MinGW Windows SDK headers intentionally change packing while including
++  # nested platform headers; Clang diagnoses these patterns even though the
++  # push/pop scopes are balanced. Keep Mesa's strict checks on other hosts.
++  if not (cc.get_id() == 'clang' and host_machine.system() == 'windows')
++    _trial_soong_c += '-Werror=pragma-pack'
++    _trial_soong_c += '-Werror=pragma-pack-suspicious-include'
++    _trial_soong_cpp += '-Werror=pragma-pack'
++    _trial_soong_cpp += '-Werror=pragma-pack-suspicious-include'
++  endif
+   soong_compat_c_args += cc.get_supported_arguments(_trial_soong_c)
+   soong_compat_cpp_args += cpp.get_supported_arguments(_trial_soong_cpp)
+ endif

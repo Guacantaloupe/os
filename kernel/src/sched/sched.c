@@ -1,4 +1,5 @@
 #include "sched.h"
+#include "../net/netdev_endpoint.h"
 
 #include "../app_manager.h"
 #include "../../include/abi/win64_process.h"
@@ -28,10 +29,8 @@ extern uint64_t apic_ticks(void);
 #endif
 #include "../syscall/syscall.h"
 
-#define MAX_THREADS THREAD_TABLE_LIMIT
-
-_Static_assert(THREAD_TABLE_LIMIT == 64U,
-               "the bounded system thread table capacity changed");
+_Static_assert(THREAD_TABLE_INITIAL_CAPACITY <= THREAD_TABLE_LIMIT,
+               "initial thread table must fit the maximum capacity");
 _Static_assert(THREAD_USER_TABLE_LIMIT + THREAD_KERNEL_THREAD_RESERVE ==
                    THREAD_TABLE_LIMIT,
                "user thread quota must preserve kernel reserve slots");
@@ -52,10 +51,11 @@ _Static_assert(THREAD_USER_GROUP_LIMIT <= THREAD_USER_TABLE_LIMIT,
 #define USER_CS 0x23 /* GDT ucode | RPL3 */
 #define USER_SS 0x1B /* GDT udata | RPL3 */
 
-static thread_t *threads[THREAD_TABLE_LIMIT];
+static thread_t **threads;
+static uint32_t thread_table_capacity;
 static int thread_count;
 /* Scratch is shared only while scheduler_lock is held. Avoid placing a
- * THREAD_TABLE_LIMIT-sized process table on the small kernel stack. */
+ * thread-table-sized process list on the small kernel stack. */
 static uint64_t user_group_scratch[THREAD_TABLE_LIMIT];
 static uint64_t user_tree_id_scratch[THREAD_TABLE_LIMIT];
 static uint64_t next_id = 1; /* Zero is reserved as an invalid thread ID. */
@@ -110,10 +110,40 @@ void sched_unlock_irqrestore(uint64_t flags) {
     spin_unlock_irqrestore(&scheduler_lock, flags);
 }
 
-/* Caller holds scheduler_lock. The fixed table never reallocates. */
+/* Caller holds scheduler_lock. The array grows geometrically and never moves
+ * after a slot is handed out in a way visible outside the scheduler lock. */
+static int thread_table_reserve_locked(uint32_t needed) {
+    if (needed > THREAD_TABLE_LIMIT) return -1;
+    if (needed <= thread_table_capacity) return 0;
+
+    uint32_t capacity = thread_table_capacity
+        ? thread_table_capacity : THREAD_TABLE_INITIAL_CAPACITY;
+    while (capacity < needed) {
+        if (capacity > THREAD_TABLE_LIMIT / 2U) {
+            capacity = THREAD_TABLE_LIMIT;
+            break;
+        }
+        capacity *= 2U;
+    }
+    if ((uint64_t)capacity > UINT64_MAX / sizeof(*threads)) return -1;
+    thread_t **replacement = kmalloc((size_t)capacity * sizeof(*threads));
+    if (!replacement) return -1;
+    if (thread_count > 0)
+        memcpy(replacement, threads,
+               (size_t)thread_count * sizeof(*threads));
+    thread_t **previous = threads;
+    threads = replacement;
+    thread_table_capacity = capacity;
+    if (previous) kfree(previous);
+    return 0;
+}
+
+/* Caller holds scheduler_lock. Memory exhaustion is reported as lack of a
+ * slot; the thread allocator has not run yet in the creation paths. */
 static int thread_table_slot_available_locked(void) {
-    return thread_count >= 0 && (uint32_t)thread_count < THREAD_TABLE_LIMIT
-               ? 0 : -1;
+    if (thread_count < 0 || (uint32_t)thread_count >= THREAD_TABLE_LIMIT)
+        return -1;
+    return thread_table_reserve_locked((uint32_t)thread_count + 1U);
 }
 
 static _Noreturn void idle_loop(void *arg) {
@@ -182,6 +212,8 @@ void sched_init(void) {
     percpu_t *pc = percpu_self();
 
     /* Adopt the boot context as thread 0. */
+    if (thread_table_reserve_locked(1) != 0)
+        kpanic("sched: cannot allocate initial thread table");
     thread_t *t0 = thread_alloc("boot");
     if (!t0) kpanic("sched: cannot allocate boot thread");
     t0->state = THREAD_RUNNING;
@@ -446,6 +478,10 @@ static int sched_linux_vfs_root_length(const char *root,
 
     size_t component_start = 1U;
     for (size_t index = 1U; index <= length; ++index) {
+        if (index < length &&
+            ((unsigned char)root[index] == (unsigned char)'\\' ||
+             (unsigned char)root[index] < 0x20U))
+            return -1;
         if (index != length && root[index] != '/') continue;
         size_t component_length = index - component_start;
         if (!component_length ||
@@ -456,6 +492,90 @@ static int sched_linux_vfs_root_length(const char *root,
         component_start = index + 1U;
     }
     *length_out = length;
+    return 0;
+}
+
+static int sched_linux_vfs_root_within(const char *root,
+                                       const char *parent) {
+    if (!root || !parent) return 0;
+    size_t root_length = 0, parent_length = 0;
+    if (sched_linux_vfs_root_length(root, &root_length) != 0 ||
+        sched_linux_vfs_root_length(parent, &parent_length) != 0 ||
+        root_length < parent_length ||
+        memcmp(root, parent, parent_length) != 0)
+        return 0;
+    return root_length == parent_length || root[parent_length] == '/';
+}
+
+static int sched_linux_vfs_root_list_valid(
+    const char *const *roots, uint32_t count) {
+    if (count > THREAD_LINUX_VFS_SCOPED_ROOT_COUNT || (count && !roots))
+        return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        size_t ignored = 0;
+        if (sched_linux_vfs_root_length(roots[i], &ignored) != 0) return 0;
+        for (uint32_t j = 0; j < i; ++j)
+            if (strcmp(roots[i], roots[j]) == 0) return 0;
+    }
+    return 1;
+}
+
+static int sched_linux_vfs_roots_contained(
+    const char *const *roots, uint32_t count,
+    const char *const *read_roots, uint32_t read_count) {
+    for (uint32_t i = 0; i < count; ++i) {
+        int contained = 0;
+        for (uint32_t j = 0; j < read_count; ++j)
+            if (sched_linux_vfs_root_within(roots[i], read_roots[j])) {
+                contained = 1;
+                break;
+            }
+        if (!contained) return 0;
+    }
+    return 1;
+}
+
+int thread_set_linux_vfs_scoped_roots(
+    thread_t *t, const char *const *read_roots, uint32_t read_count,
+    const char *const *exec_roots, uint32_t exec_count,
+    const char *const *write_roots, uint32_t write_count) {
+    if (!t || !sched_linux_vfs_root_list_valid(read_roots, read_count) ||
+        !sched_linux_vfs_root_list_valid(exec_roots, exec_count) ||
+        !sched_linux_vfs_root_list_valid(write_roots, write_count) ||
+        !sched_linux_vfs_roots_contained(exec_roots, exec_count,
+                                         read_roots, read_count) ||
+        !sched_linux_vfs_roots_contained(write_roots, write_count,
+                                         read_roots, read_count))
+        return -1;
+
+    sched_lock();
+    if (!t->user_rip || t->state != THREAD_BLOCKED || t->on_cpu ||
+        !t->linux_process ||
+        (t->syscall_personality != THREAD_SYSCALL_LINUX_X86_64 &&
+         t->syscall_personality != THREAD_SYSCALL_LINUX_AARCH64)) {
+        sched_unlock();
+        return -1;
+    }
+    thread_linux_process_t *process = t->linux_process;
+    memset(process->vfs_read_roots, 0, sizeof(process->vfs_read_roots));
+    memset(process->vfs_exec_roots, 0, sizeof(process->vfs_exec_roots));
+    memset(process->vfs_write_roots, 0, sizeof(process->vfs_write_roots));
+    for (uint32_t i = 0; i < read_count; ++i)
+        memcpy(process->vfs_read_roots[i], read_roots[i],
+               strlen(read_roots[i]) + 1U);
+    for (uint32_t i = 0; i < exec_count; ++i)
+        memcpy(process->vfs_exec_roots[i], exec_roots[i],
+               strlen(exec_roots[i]) + 1U);
+    for (uint32_t i = 0; i < write_count; ++i)
+        memcpy(process->vfs_write_roots[i], write_roots[i],
+               strlen(write_roots[i]) + 1U);
+    process->vfs_read_root_count = (uint8_t)read_count;
+    process->vfs_exec_root_count = (uint8_t)exec_count;
+    process->vfs_write_root_count = (uint8_t)write_count;
+    process->vfs_scoped_roots_enabled = 1U;
+    process->vfs_rights = read_count ? THREAD_LINUX_VFS_READ : 0U;
+    if (write_count) process->vfs_rights |= THREAD_LINUX_VFS_WRITE;
+    sched_unlock();
     return 0;
 }
 
@@ -1578,9 +1698,12 @@ static _Noreturn void reaper_loop(void *arg) {
         int vfs_cleanup = syscall_cleanup_thread_vfs_resources(dead);
         if (vfs_cleanup < 0) {
             /* Keep the damaged filesystem closed, but reclaim the dead
-             * thread's address space and non-VFS resources. */
+             * thread's address space and non-VFS resources. A retained Linux
+             * process here means its framebuffer mapping could not be safely
+             * detached yet; keep the page table alive and retry later. */
             syscall_abandon_thread_vfs_resources(dead);
-            vfs_cleanup = 1;
+            vfs_cleanup = (dead->reap_linux_process ||
+                           dead->linux_exec_reap_process) ? 0 : 1;
         }
         if (vfs_cleanup <= 0) {
             sched_lock();
@@ -1805,6 +1928,7 @@ void sched_wake_locked(thread_t *t) {
 
 static void terminate_user_thread_locked(thread_t *target) {
     block_device_thread_exit_locked(target);
+    netdev_endpoint_thread_exit_locked(target);
     lwip_sys_thread_exit_locked(target);
     cherryusb_osal_thread_exit_locked(target);
     acpica_os_thread_exit_locked(target);
@@ -1844,7 +1968,7 @@ static void terminate_user_tree_locked(thread_t *root) {
         for (int i = 0; i < thread_count; ++i) {
             thread_t *candidate = threads[i];
             if (!candidate->user_rip || candidate->state == THREAD_DEAD ||
-                (uint32_t)id_count >= MAX_THREADS) continue;
+                (uint32_t)id_count >= THREAD_TABLE_LIMIT) continue;
             for (int p = 0; p < id_count; ++p) {
                 if (candidate->parent_id == ids[p]) {
                     terminate_user_thread_locked(candidate);
@@ -1892,6 +2016,7 @@ int sched_stop_kernel_thread(uint64_t id) {
     lwext4_vfs_thread_exit_locked(target);
     fatfs_mutex_thread_exit_locked(target);
     block_device_thread_exit_locked(target);
+    netdev_endpoint_thread_exit_locked(target);
     target->state = THREAD_DEAD;
     if (handoff_target == target) handoff_target = 0;
     endpoint_thread_exit_locked(target);
@@ -2099,6 +2224,7 @@ _Noreturn void thread_exit(void) {
         terminate_user_tree_locked(current);
     } else {
         block_device_thread_exit_locked(current);
+        netdev_endpoint_thread_exit_locked(current);
         lwip_sys_thread_exit_locked(current);
         cherryusb_osal_thread_exit_locked(current);
         acpica_os_thread_exit_locked(current);

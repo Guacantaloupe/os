@@ -4,8 +4,9 @@
 #include <stdint.h>
 #include "driver_compat_code_cache.h"
 #include "driver_compat_elf64_loader.h"
+#include "driver_compat_linux_netdev_bridge.h"
 
-#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 41U
+#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 56U
 #define DRIVER_COMPAT_LINUX_SHIM_EXPORT_MAX 256U
 #define DRIVER_COMPAT_LINUX_MUTEX_MAX 64U
 #define DRIVER_COMPAT_LINUX_SPINLOCK_MAX 64U
@@ -163,13 +164,106 @@ typedef enum {
     DRIVER_COMPAT_LINUX_SHIM_PCI_ENABLE_MSI = 0x4C58008AU,
     DRIVER_COMPAT_LINUX_SHIM_PCI_DISABLE_MSI = 0x4C58008BU,
     DRIVER_COMPAT_LINUX_SHIM_FLUSH_WORKQUEUE = 0x4C58008CU,
+    DRIVER_COMPAT_LINUX_SHIM_DEVM_KMALLOC = 0x4C58008DU,
+    DRIVER_COMPAT_LINUX_SHIM_DEVM_KMALLOC_ARRAY = 0x4C58008EU,
+    DRIVER_COMPAT_LINUX_SHIM_DEVM_KFREE = 0x4C58008FU,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_SELECT_BARS = 0x4C580090U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_IOREMAP_BAR = 0x4C580091U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_SET_MWI = 0x4C580092U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_CLEAR_MWI = 0x4C580093U,
+    DRIVER_COMPAT_LINUX_SHIM_PCIX_GET_MMRBC = 0x4C580094U,
+    DRIVER_COMPAT_LINUX_SHIM_PCIX_SET_MMRBC = 0x4C580095U,
+    DRIVER_COMPAT_LINUX_SHIM_CSUM_IPV6_MAGIC = 0x4C580096U,
+    DRIVER_COMPAT_LINUX_SHIM_FIND_NEXT_BIT = 0x4C580097U,
+    DRIVER_COMPAT_LINUX_SHIM_COMPILER_FAIL_STOP = 0x4C580098U,
+    DRIVER_COMPAT_LINUX_SHIM_MSLEEP = 0x4C580099U,
+    DRIVER_COMPAT_LINUX_SHIM_MSLEEP_INTERRUPTIBLE = 0x4C58009AU,
+    DRIVER_COMPAT_LINUX_SHIM_USLEEP_RANGE_STATE = 0x4C58009BU,
+    DRIVER_COMPAT_LINUX_SHIM_UDELAY = 0x4C58009CU,
+    DRIVER_COMPAT_LINUX_SHIM_CONST_UDELAY = 0x4C58009DU,
+    DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_LEGACY_U32_TO_LINK_MODE =
+        0x4C58009EU,
+    DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_LINK_MODE_TO_LEGACY_U32 =
+        0x4C58009FU,
+    DRIVER_COMPAT_LINUX_SHIM_NETDEV_DIAGNOSTIC = 0x4C5800A0U,
+    DRIVER_COMPAT_LINUX_SHIM_INIT_TIMER_KEY = 0x4C5800A1U,
+    DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN = 0x4C5800A2U,
+    DRIVER_COMPAT_LINUX_SHIM_QUEUE_DELAYED_WORK_ON = 0x4C5800A3U,
+    DRIVER_COMPAT_LINUX_SHIM_CANCEL_DELAYED_WORK_SYNC = 0x4C5800A4U,
+    DRIVER_COMPAT_LINUX_SHIM_MOD_DELAYED_WORK_ON = 0x4C5800A5U,
+    DRIVER_COMPAT_LINUX_SHIM_ALLOC_SKB = 0x4C5800A6U,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_ALLOC_SKB = 0x4C5800A7U,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_CONSUME_SKB = 0x4C5800A8U,
+    DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB = 0x4C5800A9U,
+    DRIVER_COMPAT_LINUX_SHIM_DQL_RESET = 0x4C5800AAU,
+    DRIVER_COMPAT_LINUX_SHIM_PRINT_HEX_DUMP = 0x4C5800ABU,
+    DRIVER_COMPAT_LINUX_SHIM_PSKB_EXPAND_HEAD = 0x4C5800ACU,
+    DRIVER_COMPAT_LINUX_SHIM_DQL_COMPLETED = 0x4C5800ADU,
+    DRIVER_COMPAT_LINUX_SHIM_NETIF_SCHEDULE_QUEUE = 0x4C5800AEU,
+    DRIVER_COMPAT_LINUX_SHIM_NETIF_TX_WAKE_QUEUE = 0x4C5800AFU,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_COMPLETE_DONE = 0x4C5800B0U,
+    DRIVER_COMPAT_LINUX_SHIM_SKB_PUT = 0x4C5800B1U,
+    DRIVER_COMPAT_LINUX_SHIM_UNREGISTER_NETDEV = 0x4C5800B2U,
+    DRIVER_COMPAT_LINUX_SHIM_FREE_NETDEV = 0x4C5800B3U,
+    DRIVER_COMPAT_LINUX_SHIM_SKB_TRIM = 0x4C5800B4U,
+    DRIVER_COMPAT_LINUX_SHIM_ETH_TYPE_TRANS = 0x4C5800B5U,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_GRO_RECEIVE = 0x4C5800B6U,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_BUILD_SKB = 0x4C5800B7U,
+    DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_FRAG_ALIGN = 0x4C5800B8U,
+    DRIVER_COMPAT_LINUX_SHIM_PAGE_FRAG_FREE = 0x4C5800B9U,
+    DRIVER_COMPAT_LINUX_SHIM_DYNAMIC_NETDEV_DBG = 0x4C5800BAU,
+    DRIVER_COMPAT_LINUX_SHIM_IS_VMALLOC_ADDR = 0x4C5800BBU,
+    DRIVER_COMPAT_LINUX_SHIM_DEV_ERR = 0x4C5800BCU,
+    DRIVER_COMPAT_LINUX_SHIM_DEV_DRIVER_STRING = 0x4C5800BDU,
+    DRIVER_COMPAT_LINUX_SHIM_WARN_PRINTK = 0x4C5800BEU,
+    DRIVER_COMPAT_LINUX_SHIM_SKB_CLONE_TX_TIMESTAMP = 0x4C5800BFU,
+    DRIVER_COMPAT_LINUX_SHIM_SKB_PAD = 0x4C5800C0U,
+    DRIVER_COMPAT_LINUX_SHIM_SKB_COPY_BITS = 0x4C5800C1U,
+    DRIVER_COMPAT_LINUX_SHIM_PSKB_PULL_TAIL = 0x4C5800C2U,
+    DRIVER_COMPAT_LINUX_SHIM_SKB_TSTAMP_TX = 0x4C5800C3U,
+    DRIVER_COMPAT_LINUX_SHIM_NET_RATELIMIT = 0x4C5800C4U,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_GET_FRAGS = 0x4C5800C5U,
+    DRIVER_COMPAT_LINUX_SHIM_REGISTER_NETDEV = 0x4C5800C6U,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_GRO_FRAGS = 0x4C5800C7U,
+    DRIVER_COMPAT_LINUX_SHIM_DEV_ADDR_MOD = 0x4C5800D2U,
+    DRIVER_COMPAT_LINUX_SHIM_SYNCHRONIZE_IRQ = 0x4C5800D3U,
+    DRIVER_COMPAT_LINUX_SHIM_VZALLOC = 0x4C5800D4U,
+    DRIVER_COMPAT_LINUX_SHIM_VFREE = 0x4C5800D5U,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_ENABLE = 0x4C5800D6U,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_DISABLE = 0x4C5800D7U,
+    DRIVER_COMPAT_LINUX_SHIM_NETIF_DEVICE_ATTACH = 0x4C5800D8U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_ENABLE_WAKE = 0x4C5800D9U,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_SAVE_STATE = 0x4C5800DAU,
+    DRIVER_COMPAT_LINUX_SHIM_DEVICE_SET_WAKEUP_ENABLE = 0x4C5800DBU,
+    DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_OFF = 0x4C5800DCU,
+    DRIVER_COMPAT_LINUX_SHIM_LOCAL_BH_ENABLE_IP = 0x4C5800DDU,
+    DRIVER_COMPAT_LINUX_SHIM_NETIF_DEVICE_DETACH = 0x4C5800DEU,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_WAKE_FROM_D3 = 0x4C5800DFU,
+    DRIVER_COMPAT_LINUX_SHIM_PCI_SET_POWER_STATE = 0x4C5800E0U,
+    DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_ON = 0x4C5800E1U,
+    DRIVER_COMPAT_LINUX_SHIM_COND_RESCHED_STATIC_CALL = 0x4C5800E2U,
+    DRIVER_COMPAT_LINUX_SHIM_IOWRITE16_REP_DENIED = 0x4C5800E3U,
+    DRIVER_COMPAT_LINUX_SHIM_IOREAD16_REP_DENIED = 0x4C5800E4U,
+    DRIVER_COMPAT_LINUX_SHIM_ETH_VALIDATE_ADDR = 0x4C5800E5U,
+    DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_GET_TS_INFO = 0x4C5800E6U,
+    DRIVER_COMPAT_LINUX_SHIM_PSKB_TRIM = 0x4C5800C8U,
+    DRIVER_COMPAT_LINUX_SHIM_ALLOC_ETHERDEV_MQS = 0x4C5800C9U,
+    DRIVER_COMPAT_LINUX_SHIM_NETIF_NAPI_ADD_WEIGHT = 0x4C5800CAU,
+    DRIVER_COMPAT_LINUX_SHIM_NAPI_SCHEDULE_PREP = 0x4C5800CBU,
+    DRIVER_COMPAT_LINUX_SHIM___NAPI_SCHEDULE = 0x4C5800CCU,
+    DRIVER_COMPAT_LINUX_SHIM_DISABLE_HARDIRQ = 0x4C5800CDU,
+    DRIVER_COMPAT_LINUX_SHIM_ENABLE_IRQ = 0x4C5800CEU,
+    DRIVER_COMPAT_LINUX_SHIM_PUT_DEVMAP_PAGE_REFS = 0x4C5800CFU,
+    DRIVER_COMPAT_LINUX_SHIM_FOLIO_PUT = 0x4C5800D0U,
+    DRIVER_COMPAT_LINUX_SHIM_KMALLOC_TRACE = 0x4C5800D1U,
 } driver_compat_linux_builtin_shim_id_t;
 
-#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 34U
+#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 53U
 #define DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE 4096ULL
 #define DRIVER_COMPAT_LINUX_MMIO_HOST_BASE 0x500000000ULL
 #define DRIVER_COMPAT_LINUX_MMIO_GUEST_BASE 0xFFFF800000000000ULL
 #define DRIVER_COMPAT_LINUX_GUEST_DIRECT_MAP_BASE 0xFFFF888000000000ULL
+#define DRIVER_COMPAT_LINUX_SYNTHETIC_PHYS_BASE UINT64_C(0x100000000)
 #define DRIVER_COMPAT_LINUX_MMIO_GRANT_MAX 6U
 #define DRIVER_COMPAT_LINUX_MMIO_MAPPING_MAX 8U
 #define DRIVER_COMPAT_LINUX_MMIO_SLOT_STRIDE \
@@ -183,8 +277,49 @@ typedef enum {
      DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE)
 #define DRIVER_COMPAT_LINUX_SG_TABLE_ALLOCATION_MAX 128U
 #define DRIVER_COMPAT_LINUX_PAGE_ALLOCATION_MAX 128U
+#define DRIVER_COMPAT_LINUX_PAGE_FRAG_MAX 64U
+#define DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX 128U
+#define DRIVER_COMPAT_LINUX_QDISC_SCHEDULE_MAX 64U
+#define DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_UNAVAILABLE 0U
+#define DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_ALLOCATED 1U
+#define DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED 2U
+#define DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_UNREGISTERING 3U
+#define DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_MAX 4U
+#define DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX 8U
+
+typedef struct {
+    uint64_t netdev_address;
+    uint32_t state;
+    uint32_t active;
+    uint32_t reserved;
+    uint32_t reserved2;
+    uint64_t allocation_address;
+    uint64_t tx_queue_address;
+    uint64_t rx_queue_address;
+    uint64_t dev_addr_address;
+    uint64_t napi_address;
+    uint64_t napi_poll_address;
+    uint32_t allocation_size;
+    uint32_t private_size;
+    uint32_t tx_queue_count;
+    uint32_t rx_queue_count;
+    uint32_t napi_weight;
+    uint32_t owner_reserved;
+    /* 0=idle, 1=queued for poll, 2=poll callback executing. */
+    uint32_t napi_queue_state;
+    uint32_t napi_queue_reserved;
+} driver_compat_linux_netdev_lifecycle_t;
+typedef struct {
+    uint64_t guest_address;
+    uint64_t requested_size;
+    uint64_t mapped_size;
+    uint64_t netdev_address;
+    uint32_t active;
+    uint32_t reserved;
+} driver_compat_linux_vmalloc_allocation_t;
 #define DRIVER_COMPAT_LINUX_FIRMWARE_MAP_MAX 16U
 #define DRIVER_COMPAT_LINUX_FIRMWARE_REQUEST_MAX 16U
+#define DRIVER_COMPAT_LINUX_DEVM_ALLOCATION_MAX 128U
 #define DRIVER_COMPAT_LINUX_FIRMWARE_NAME_MAX 127U
 #define DRIVER_COMPAT_LINUX_FIRMWARE_HOST_BASE 0x700000000ULL
 #define DRIVER_COMPAT_LINUX_FIRMWARE_SLOT_STRIDE (16ULL * 1024ULL * 1024ULL)
@@ -232,9 +367,43 @@ typedef struct {
     /* Synthetic vmemmap address backed by this driver's private guest heap. */
     uint64_t guest_page_handle;
     uint64_t size;
+    uint64_t dma_iova;
+    uint32_t dma_offset;
+    uint32_t dma_size;
+    uint32_t dma_direction;
+    uint32_t dma_state;
+    uint32_t skb_frag_refs;
     uint32_t order;
     uint32_t active;
 } driver_compat_linux_page_allocation_t;
+
+#define DRIVER_COMPAT_LINUX_PAGE_FRAG_FREE 0U
+#define DRIVER_COMPAT_LINUX_PAGE_FRAG_ALLOCATED 1U
+#define DRIVER_COMPAT_LINUX_PAGE_FRAG_DMA_DEVICE 2U
+#define DRIVER_COMPAT_LINUX_PAGE_FRAG_SKB_PENDING_DMA 3U
+#define DRIVER_COMPAT_LINUX_PAGE_FRAG_CPU_OWNED 4U
+#define DRIVER_COMPAT_LINUX_PAGE_FRAG_SKB_CPU_OWNED 5U
+#define DRIVER_COMPAT_LINUX_PAGE_FRAG_SKB_RELEASED 6U
+#define DRIVER_COMPAT_LINUX_SKB_OWNER_PRIVATE 0U
+#define DRIVER_COMPAT_LINUX_SKB_OWNER_PAGE_FRAG 1U
+
+typedef struct {
+    uint64_t base_address;
+    uint64_t page_handle;
+    uint64_t dma_address;
+    uint32_t fragment_size;
+    uint32_t dma_offset;
+    uint32_t dma_size;
+    uint32_t dma_attrs;
+    uint32_t dma_direction;
+    uint32_t reference_count;
+    uint32_t state;
+    uint32_t page_allocation_slot;
+    uint32_t skb_allocation_slot;
+    uint32_t active;
+    uint32_t reserved;
+} driver_compat_linux_page_frag_t;
+
 
 typedef struct {
     const char *name;
@@ -252,6 +421,150 @@ typedef struct {
     uint32_t map_index;
     uint32_t active;
 } driver_compat_linux_firmware_request_t;
+
+typedef struct {
+    uint64_t device_address;
+    uint64_t guest_address;
+    uint64_t size;
+    uint32_t active;
+    uint32_t reserved;
+} driver_compat_linux_devm_allocation_t;
+
+typedef struct {
+    uint64_t skb_address;
+    uint64_t head_address;
+    uint64_t dev_address;
+    uint32_t head_allocation_size;
+    uint32_t headroom;
+    uint32_t active;
+    uint32_t owner_kind;
+    uint32_t page_frag_slot;
+    uint32_t reserved;
+} driver_compat_linux_skb_allocation_t;
+
+typedef struct {
+    uint32_t skb_size;
+    uint32_t skb_next_offset;
+    uint32_t skb_dev_offset;
+    uint32_t skb_sk_offset;
+    uint32_t skb_protocol_offset;
+    uint32_t skb_mac_header_offset;
+    uint32_t skb_pkt_type_offset;
+    uint32_t skb_len_offset;
+    uint32_t skb_data_len_offset;
+    uint32_t skb_truesize_offset;
+    uint32_t skb_tail_offset;
+    uint32_t skb_end_offset;
+    uint32_t skb_head_offset;
+    uint32_t skb_data_offset;
+    uint32_t skb_users_offset;
+    uint32_t skb_destructor_offset;
+    uint32_t skb_refdst_offset;
+    uint32_t skb_nfct_offset;
+    uint32_t skb_active_extensions_offset;
+    uint32_t skb_cloned_flags_offset;
+    uint32_t shared_info_size;
+    uint32_t shared_info_flags_offset;
+    uint32_t shared_info_nr_frags_offset;
+    uint32_t shared_info_frag_list_offset;
+    uint32_t shared_info_dataref_offset;
+    uint32_t shared_info_destructor_arg_offset;
+    uint32_t shared_info_frags_offset;
+    uint32_t skb_frag_size;
+    uint32_t skb_frag_page_offset;
+    uint32_t skb_frag_len_offset;
+    uint32_t skb_frag_offset_offset;
+    uint32_t max_skb_frags;
+    uint32_t skb_napi_id_offset;
+    uint32_t napi_size;
+    uint32_t napi_dev_offset;
+    uint32_t net_device_size;
+    uint32_t net_device_dev_offset;
+    uint32_t net_device_phydev_offset;
+    uint32_t net_device_dev_addr_offset;
+    uint32_t net_device_dev_addr_shadow_offset;
+    uint32_t net_device_dev_addrs_offset;
+    uint32_t net_device_broadcast_offset;
+    uint32_t net_device_addr_len_offset;
+    uint32_t netdev_hw_addr_size;
+    uint32_t netdev_hw_addr_node_offset;
+    uint32_t netdev_hw_addr_list_offset;
+    uint32_t netdev_hw_addr_addr_offset;
+    uint32_t netdev_hw_addr_addr_size;
+    uint32_t netdev_hw_addr_type_offset;
+    uint32_t netdev_hw_addr_refcount_offset;
+    uint32_t netdev_hw_addr_list_size;
+    uint32_t netdev_hw_addr_list_count_offset;
+    uint32_t netdev_hw_addr_list_tree_offset;
+    uint32_t rb_node_size;
+    uint32_t rb_node_parent_color_offset;
+    uint32_t rb_node_right_offset;
+    uint32_t rb_node_left_offset;
+    uint32_t net_skb_pad;
+    uint32_t net_ip_align;
+    uint32_t l1_cache_bytes;
+} driver_compat_linux_skb_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t num_queued_offset;
+    uint32_t adj_limit_offset;
+    uint32_t last_obj_cnt_offset;
+    uint32_t limit_offset;
+    uint32_t num_completed_offset;
+    uint32_t prev_ovlimit_offset;
+    uint32_t prev_num_queued_offset;
+    uint32_t prev_last_obj_cnt_offset;
+    uint32_t lowest_slack_offset;
+    uint32_t slack_start_time_offset;
+    uint32_t max_limit_offset;
+    uint32_t min_limit_offset;
+    uint32_t slack_hold_time_offset;
+} driver_compat_linux_dql_layout_t;
+
+typedef struct {
+    uint32_t napi_size;
+    uint32_t napi_poll_list_offset;
+    uint32_t napi_state_offset;
+    uint32_t napi_defer_hard_irqs_count_offset;
+    uint32_t napi_gro_bitmask_offset;
+    uint32_t napi_list_owner_offset;
+    uint32_t napi_dev_offset;
+    uint32_t napi_rx_list_offset;
+    uint32_t napi_rx_count_offset;
+    uint32_t napi_skb_offset;
+    uint32_t napi_id_offset;
+    uint32_t gro_max_head;
+    uint32_t net_device_size;
+    uint32_t net_device_state_offset;
+    uint32_t net_device_carrier_up_count_offset;
+    uint32_t net_device_carrier_down_count_offset;
+    uint32_t net_device_napi_defer_hard_irqs_offset;
+    uint32_t net_device_gro_flush_timeout_offset;
+    uint32_t state_sched_mask;
+    uint32_t state_missed_mask;
+    uint32_t state_early_return_mask;
+    uint32_t state_clear_mask;
+} driver_compat_linux_napi_layout_t;
+
+typedef struct {
+    uint32_t qdisc_size;
+    uint32_t qdisc_state_offset;
+    uint32_t qdisc_next_sched_offset;
+    uint32_t qdisc_dequeue_offset;
+    uint32_t netdev_queue_size;
+    uint32_t netdev_queue_state_offset;
+    uint32_t netdev_queue_qdisc_offset;
+    uint32_t qdisc_scheduled_bit;
+    uint32_t xmit_stopped_mask;
+} driver_compat_linux_qdisc_layout_t;
+
+typedef struct {
+    uint64_t txq_address;
+    uint64_t qdisc_address;
+    uint32_t active;
+    uint32_t reserved;
+} driver_compat_linux_qdisc_schedule_t;
 
 struct driver_compat_linux_shim_binding;
 struct driver_compat_linux_group_export;
@@ -298,17 +611,22 @@ typedef struct {
 typedef struct {
     uint64_t guest_work_address;
     uint64_t sequence;
+    uint64_t deadline_ticks;
+    uint64_t delayed_work_address;
     uint32_t callback_entry;
     uint32_t queue_index;
     uint32_t state;
     uint32_t rerun;
     uint32_t rerun_callback_entry;
     uint32_t rerun_queue_index;
+    uint32_t delayed;
+    uint32_t reserved;
 } driver_compat_linux_work_item_t;
 
 #define DRIVER_COMPAT_LINUX_WORK_ITEM_IDLE 0U
 #define DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING 1U
 #define DRIVER_COMPAT_LINUX_WORK_ITEM_RUNNING 2U
+#define DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED 3U
 
 typedef struct {
     uint64_t guest_base;
@@ -324,6 +642,7 @@ typedef struct {
     uint32_t region_installed;
     uint32_t mapping_kind;
     uint32_t direction;
+    uint32_t ownership_state;
 } driver_compat_linux_dma_allocation_t;
 
 /* Single-guest-instance runner state.  PCI/MMIO/DMA/IRQ/work/lock/page/
@@ -342,6 +661,9 @@ typedef struct {
     uint32_t thread_handler_offset;
     uint32_t registered;
     uint32_t callback_active;
+    /* Nonzero only while a guest IRQ action/thread handler is executing. */
+    uint32_t irq_dispatch_depth;
+    uint32_t irq_dispatch_number;
     uint64_t dev_id;
     uint32_t mmio_grant_count;
     uint32_t mmio_reserved2;
@@ -366,6 +688,16 @@ typedef struct {
     uint64_t pci_matched_id_guest_address;
     uint32_t pci_driver_registered;
     uint32_t pci_device_bound;
+    /* The e1000 import profile only contains pci_enable_wake(..., false)
+     * callsites. No wake enable or platform PM callback is modeled. */
+    uint32_t pci_wakeup_prepared;
+    uint32_t pci_wakeup_enabled;
+    uint32_t pci_saved_config_valid;
+    uint64_t pci_saved_config_device;
+    uint32_t pci_saved_config_space[16];
+#ifdef DRIVER_COMPAT_LINUX_HOST_TEST
+    uint32_t pci_test_config_space[16];
+#endif
     uint32_t pci_irq_vector_count;
     uint32_t pci_irq_vector_mode;
     uint32_t pci_callback_active;
@@ -375,11 +707,39 @@ typedef struct {
     uint32_t pci_legacy_msi_enabled;
     uint32_t pci_legacy_msi_original_irq;
     uint64_t pci_legacy_msi_device;
+    uint64_t vmalloc_next_address;
+    uint32_t vmalloc_allocation_count;
+    uint32_t vmalloc_reserved;
+    driver_compat_linux_vmalloc_allocation_t vmalloc_allocations[
+        DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX];
     uint32_t work_struct_size;
     uint32_t work_struct_data_offset;
     uint32_t work_struct_func_offset;
     uint32_t workqueue_nr_cpus;
     uint32_t workqueue_reserved;
+    uint32_t kernel_hz;
+    uint32_t delayed_work_size;
+    uint32_t delayed_work_work_offset;
+    uint32_t delayed_work_timer_offset;
+    uint32_t delayed_work_wq_offset;
+    uint32_t delayed_work_cpu_offset;
+    uint32_t timer_list_size;
+    uint32_t timer_list_entry_offset;
+    uint32_t timer_list_expires_offset;
+    uint32_t timer_list_function_offset;
+    uint32_t timer_list_flags_offset;
+    uint32_t hlist_node_size;
+    uint32_t hlist_node_next_offset;
+    uint32_t hlist_node_pprev_offset;
+    uint32_t delayed_work_reserved;
+    uint64_t monotonic_ticks;
+    uint64_t net_ratelimit_begin;
+    uint32_t net_ratelimit_remaining;
+    uint32_t net_ratelimit_initialized;
+    uint64_t guest_timer_list_head;
+    uint64_t delayed_work_sequence_next;
+    uint32_t delayed_work_count;
+    uint32_t delayed_work_runtime_active;
     driver_compat_linux_workqueue_t workqueues[
         DRIVER_COMPAT_LINUX_WORKQUEUE_MAX];
     driver_compat_linux_work_item_t work_items[
@@ -410,6 +770,15 @@ typedef struct {
     uint64_t dma_guest_device;
     uint64_t guest_page_offset_base;
     uint64_t guest_vmemmap_base;
+    /* This DBT profile has no guest Linux kernel image mapping. phys_base is
+     * therefore the synthetic zero base; direct-map page conversion uses the
+     * pinned PAGE_OFFSET branch, while unknown image pages fail via DMA owner. */
+    uint64_t guest_phys_base;
+    /* Linux 6.8 randomized kmalloc-cache selector. Seed is read once from
+     * SYS_RANDOM_BYTES before module loading and is immutable for this runner. */
+    uint64_t random_kmalloc_seed;
+    uint32_t random_kmalloc_seed_ready;
+    uint32_t random_kmalloc_seed_reserved;
     uint32_t guest_page_size;
     uint32_t guest_struct_page_size;
     uint32_t guest_struct_page_flags_offset;
@@ -418,19 +787,63 @@ typedef struct {
     uint32_t guest_scatterlist_size;
     uint32_t guest_sg_dma_length_offset;
     uint32_t guest_sg_chain_enabled;
+    uint32_t guest_ethtool_link_mode_mask_nbits;
     driver_compat_linux_sg_table_allocation_t sg_table_allocations[
         DRIVER_COMPAT_LINUX_SG_TABLE_ALLOCATION_MAX];
     driver_compat_linux_dma_allocation_t dma_allocations[
         DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX];
     driver_compat_linux_page_allocation_t page_allocations[
         DRIVER_COMPAT_LINUX_PAGE_ALLOCATION_MAX];
+    uint32_t page_frag_count;
+    uint32_t page_frag_reserved;
+    driver_compat_linux_page_frag_t page_frags[
+        DRIVER_COMPAT_LINUX_PAGE_FRAG_MAX];
+    driver_compat_linux_skb_layout_t guest_skb_layout;
+    driver_compat_linux_dql_layout_t guest_dql_layout;
+    driver_compat_linux_qdisc_layout_t guest_qdisc_layout;
+    driver_compat_linux_napi_layout_t guest_napi_layout;
+    uint32_t qdisc_schedule_count;
+    uint32_t qdisc_schedule_reserved;
+    driver_compat_linux_qdisc_schedule_t qdisc_schedules[
+        DRIVER_COMPAT_LINUX_QDISC_SCHEDULE_MAX];
+    uint32_t netdev_lifecycle_state;
+    uint32_t netdev_lifecycle_reserved;
+    uint32_t netdev_lifecycle_count;
+    uint32_t netdev_lifecycle_table_reserved;
+    uint64_t dev_driver_string_empty;
+    driver_compat_linux_netdev_lifecycle_t netdev_lifecycles[
+        DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_MAX];
+    uint32_t skb_allocation_count;
+    uint32_t skb_reserved;
+    driver_compat_linux_skb_allocation_t skb_allocations[
+        DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX];
     uint32_t firmware_map_count;
     uint32_t firmware_request_count;
     driver_compat_linux_firmware_map_t firmware_maps[
         DRIVER_COMPAT_LINUX_FIRMWARE_MAP_MAX];
     driver_compat_linux_firmware_request_t firmware_requests[
         DRIVER_COMPAT_LINUX_FIRMWARE_REQUEST_MAX];
+    uint32_t devm_allocation_count;
+    uint32_t devm_reserved;
+    driver_compat_linux_devm_allocation_t devm_allocations[
+        DRIVER_COMPAT_LINUX_DEVM_ALLOCATION_MAX];
+    driver_compat_linux_netdev_bridge_t netdev_bridge;
 } driver_compat_linux_runner_context_t;
+
+/* State record helpers are public so host tests can exercise constructor and
+ * destructor invariants independently of guest-memory allocation. */
+int driver_compat_linux_page_frag_record_create(
+    driver_compat_linux_runner_context_t *runner, uint64_t base_address,
+    uint64_t page_handle, uint32_t fragment_size,
+    uint32_t page_allocation_slot);
+int driver_compat_linux_page_frag_record_destroy(
+    driver_compat_linux_runner_context_t *runner, uint64_t base_address);
+int driver_compat_linux_page_frag_dma_map(
+    driver_compat_linux_runner_context_t *runner, uint64_t base_address,
+    uint64_t dma_address, uint32_t offset, uint32_t size,
+    uint32_t direction, uint32_t attrs);
+int driver_compat_linux_page_frag_dma_unmap(
+    driver_compat_linux_runner_context_t *runner, uint64_t dma_address);
 
 typedef struct {
     const char *name;
@@ -438,6 +851,11 @@ typedef struct {
     uint32_t shim_id;
     driver_compat_x64_hostcall_handler_t handler;
 } driver_compat_linux_shim_export_t;
+
+typedef struct {
+    const char *name;
+    uint32_t name_length;
+} driver_compat_linux_weak_absent_symbol_t;
 
 typedef struct {
     const char *name;
@@ -488,8 +906,28 @@ typedef struct {
 
 typedef struct {
     uint32_t size;
+    uint32_t parent;
+    uint32_t bus;
+    uint32_t driver;
     uint32_t driver_data;
+    uint32_t class;
 } driver_compat_linux_device_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t name;
+    uint32_t bus;
+} driver_compat_linux_device_driver_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t name;
+} driver_compat_linux_bus_type_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t name;
+} driver_compat_linux_class_layout_t;
 
 typedef struct {
     uint32_t size;
@@ -514,6 +952,9 @@ typedef struct {
     driver_compat_linux_pci_driver_layout_t pci_driver;
     driver_compat_linux_pci_dev_layout_t pci_dev;
     driver_compat_linux_device_layout_t device;
+    driver_compat_linux_device_driver_layout_t device_driver;
+    driver_compat_linux_bus_type_layout_t bus_type;
+    driver_compat_linux_class_layout_t class;
     driver_compat_linux_pci_bus_layout_t pci_bus;
     driver_compat_linux_resource_layout_t resource;
 } driver_compat_linux_pci_layout_t;
@@ -533,11 +974,19 @@ typedef struct {
      * version record in admitted modules, including export policy metadata. */
     const driver_compat_linux_kernel_symbol_crc_t *kernel_symbol_crcs;
     uint32_t kernel_symbol_crc_count;
+    /* Hashes and sorted weak-absence entries generated together from the
+     * exact module and complete target Module.symvers. The loader verifies
+     * the actual module digest before allowing this evidence to resolve. */
+    uint8_t module_image_sha256[32];
+    uint8_t module_symvers_sha256[32];
+    const driver_compat_linux_weak_absent_symbol_t *weak_absent_symbols;
+    uint32_t weak_absent_symbol_count;
     /* Exact __per_cpu_end - __per_cpu_start from the target System.map. */
     uint32_t kernel_percpu_size;
     /* Exact target x86-64 page_offset_base and vmemmap_base values. */
     uint64_t kernel_page_offset_base;
     uint64_t kernel_vmemmap_base;
+    uint64_t kernel_phys_base;
     /* Exact target sizeof(struct page); zero disables page-based DMA. */
     uint32_t kernel_struct_page_size;
     /* Exact target offsets; UINT32_MAX disables alloc_pages descriptors. */
@@ -556,6 +1005,26 @@ typedef struct {
     uint32_t kernel_work_struct_size;
     uint32_t kernel_work_struct_data_offset;
     uint32_t kernel_work_struct_func_offset;
+    uint32_t kernel_hz;
+    uint32_t kernel_delayed_work_size;
+    uint32_t kernel_delayed_work_work_offset;
+    uint32_t kernel_delayed_work_timer_offset;
+    uint32_t kernel_delayed_work_wq_offset;
+    uint32_t kernel_delayed_work_cpu_offset;
+    uint32_t kernel_timer_list_size;
+    uint32_t kernel_timer_list_entry_offset;
+    uint32_t kernel_timer_list_expires_offset;
+    uint32_t kernel_timer_list_function_offset;
+    uint32_t kernel_timer_list_flags_offset;
+    uint32_t kernel_hlist_node_size;
+    uint32_t kernel_hlist_node_next_offset;
+    uint32_t kernel_hlist_node_pprev_offset;
+    /* Exact __ETHTOOL_LINK_MODE_MASK_NBITS from this target's compiled UAPI. */
+    uint32_t kernel_ethtool_link_mode_mask_nbits;
+    driver_compat_linux_skb_layout_t kernel_skb_layout;
+    driver_compat_linux_dql_layout_t kernel_dql_layout;
+    driver_compat_linux_qdisc_layout_t kernel_qdisc_layout;
+    driver_compat_linux_napi_layout_t kernel_napi_layout;
 } driver_compat_linux_shim_profile_t;
 
 /* Keep one binding per driver. The profile and its export table must remain
@@ -617,9 +1086,16 @@ int driver_compat_linux_shim_binding_init(
     driver_compat_linux_shim_binding_t *binding,
     const driver_compat_linux_shim_profile_t *profile,
     void *driver_context);
+/* Bind exactly one 64-bit seed returned by SYS_RANDOM_BYTES. Any short or
+ * failed CSPRNG read fails closed; seed value zero remains a valid random draw. */
+int driver_compat_linux_shim_set_kmalloc_seed(
+    driver_compat_linux_runner_context_t *runner, uint64_t seed,
+    int64_t bytes_received);
 
 /* Load only modules whose exact .modinfo vermagic matches the bound profile.
- * Unknown imports, including unresolved weak imports, fail during loading. */
+ * A weak unresolved import is allowed only when a packaged absence manifest
+ * names it, its exact module bytes pass the generated SHA-256 check, and the
+ * ELF loader confirms STB_WEAK. Other unknown/policy-denied imports fail. */
 int driver_compat_linux_shim_load_instance(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance, const uint8_t *file,
@@ -648,6 +1124,13 @@ int driver_compat_linux_shim_cleanup_pci(
 /* Disable DMA before revoking every remaining coherent allocation at orderly
  * driver exit. Failed cleanup leaves the runner to fail closed and exit. */
 int driver_compat_linux_shim_cleanup_dma(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance);
+
+/* Release all remaining device-managed guest heap allocations after the
+ * driver's exit callback. Device-scoped PCI unbind normally releases them
+ * earlier; this final pass fails closed on corrupt accounting. */
+int driver_compat_linux_shim_cleanup_devm(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance);
 
@@ -688,6 +1171,21 @@ int driver_compat_linux_shim_take_work(
 int driver_compat_linux_shim_complete_work(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance, uint64_t work_address);
+int driver_compat_linux_shim_service_timers(
+    const driver_compat_linux_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *instance);
+int driver_compat_linux_shim_service_timers_at(
+    const driver_compat_linux_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *instance, uint64_t now_ticks);
+/* Service the bounded, serialized NAPI queue created by __napi_schedule. */
+int driver_compat_linux_shim_take_napi(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t *napi_address_out,
+    uint32_t *poll_entry_out, uint32_t *budget_out);
+int driver_compat_linux_shim_complete_napi(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t napi_address,
+    uint32_t work_done);
 int driver_compat_linux_shim_workqueues_quiescent(
     const driver_compat_linux_shim_binding_t *binding);
 

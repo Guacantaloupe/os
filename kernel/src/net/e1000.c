@@ -2,13 +2,15 @@
 #include <stddef.h>
 
 #include "../arch/x86_64/pci.h"
-#include "../iommu/vtd.h"
+#include "../iommu/dma.h"
 #include "../mm/kmalloc.h"
 #include "../mm/pmm.h"
 #include "../mm/vmm.h"
 #include "../sched/sched.h"
 #include "../sync.h"
 #include "../kprintf.h"
+#include "netdev_endpoint.h"
+#include "../drivers/manager.h"
 #include <lwip/err.h>
 #include <lwip/dhcp.h>
 #include <lwip/etharp.h>
@@ -88,10 +90,10 @@ _Static_assert(sizeof(e1000_tx_desc_t) == 16, "bad e1000 TX descriptor size");
 static volatile uint32_t *e1000_regs;
 static e1000_rx_desc_t *e1000_rx_ring;
 static e1000_tx_desc_t *e1000_tx_ring;
-static vtd_domain_t *e1000_domain;
-static vtd_dma_buffer_t e1000_dma_ring;
-static vtd_dma_buffer_t e1000_dma_rx;
-static vtd_dma_buffer_t e1000_dma_tx;
+static iommu_domain_t *e1000_domain;
+static iommu_dma_buffer_t e1000_dma_ring;
+static iommu_dma_buffer_t e1000_dma_rx;
+static iommu_dma_buffer_t e1000_dma_tx;
 static struct netif e1000_netif;
 static spinlock_t e1000_tx_lock = SPINLOCK_INIT;
 static uint32_t e1000_rx_head;
@@ -132,6 +134,10 @@ static inline void e1000_write(uint32_t reg, uint32_t value) {
 
 static err_t e1000_linkoutput(struct netif *netif, struct pbuf *packet) {
     (void)netif;
+    int netdev_result = netdev_endpoint_tx_enqueue_pbuf(
+        e1000_bus, e1000_dev, e1000_fn, packet);
+    if (netdev_result == 0) return ERR_OK;
+    if (netdev_result < 0) return netdev_result == -1 ? ERR_MEM : ERR_BUF;
     if (!e1000_live || !packet || packet->tot_len > E1000_TX_BUFFER_SIZE)
         return ERR_BUF;
     uint64_t flags = spin_lock_irqsave(&e1000_tx_lock);
@@ -233,14 +239,14 @@ static void e1000_quiesce_and_free(void) {
         if (pci_disable_bus_master(e1000_bus, e1000_dev, e1000_fn) != 0)
             kpanic("e1000: cannot stop bus mastering before DMA teardown");
         if ((e1000_dma_ring.pages &&
-             vtd_dma_buffer_free(e1000_domain, &e1000_dma_ring) != 0) ||
+             iommu_dma_buffer_free(e1000_domain, &e1000_dma_ring) != 0) ||
             (e1000_dma_rx.pages &&
-             vtd_dma_buffer_free(e1000_domain, &e1000_dma_rx) != 0) ||
+             iommu_dma_buffer_free(e1000_domain, &e1000_dma_rx) != 0) ||
             (e1000_dma_tx.pages &&
-             vtd_dma_buffer_free(e1000_domain, &e1000_dma_tx) != 0))
+             iommu_dma_buffer_free(e1000_domain, &e1000_dma_tx) != 0))
             kpanic("e1000: cannot revoke DMA buffer before teardown");
-        vtd_domain_disable(e1000_domain);
-        vtd_domain_destroy(e1000_domain);
+        if (iommu_domain_destroy(e1000_domain) != 0)
+            kpanic("e1000: IOMMU domain destroy failed; retaining domain");
         e1000_domain = NULL;
     }
     (void)pci_disable_memory_space(e1000_bus, e1000_dev, e1000_fn);
@@ -248,56 +254,85 @@ static void e1000_quiesce_and_free(void) {
     e1000_tx_ring = NULL;
 }
 
-static void e1000_dma_buffer_selftest(vtd_domain_t *domain) {
-    vtd_dma_buffer_t buffer = {0};
-    if (vtd_dma_buffer_alloc_auto(domain, 1,
-                                  VTD_DMA_READ | VTD_DMA_WRITE,
+static void e1000_dma_buffer_selftest(iommu_domain_t *domain) {
+    iommu_dma_buffer_t buffer = {0};
+    if (iommu_dma_buffer_alloc_auto(domain, 1,
+                                  IOMMU_DMA_READ | IOMMU_DMA_WRITE,
                                   &buffer) != 0)
-        kpanic("e1000: VT-d DMA buffer allocation self-check failed");
+        kpanic("e1000: IOMMU DMA buffer allocation self-check failed");
     uint64_t iova = buffer.iova;
     volatile uint8_t *bytes = buffer.virtual_address;
     uint64_t translated = 0;
     void *resolved = NULL;
-    if (vtd_dma_buffer_iova(&buffer, (const void *)(bytes + 128), 16,
+    if (iommu_dma_buffer_iova(&buffer, (const void *)(bytes + 128), 16,
                             &translated) != 0 ||
         translated != iova + 128 ||
-        vtd_dma_buffer_resolve(&buffer, translated, 16, &resolved) != 0 ||
+        iommu_dma_buffer_resolve(&buffer, translated, 16, &resolved) != 0 ||
         resolved != (void *)(bytes + 128) ||
-        vtd_dma_buffer_iova(&buffer,
+        iommu_dma_buffer_iova(&buffer,
                             (const void *)(bytes + PAGE_SIZE - 1), 2,
                             &translated) == 0 ||
-        vtd_dma_buffer_resolve(&buffer, iova + PAGE_SIZE - 1, 2,
+        iommu_dma_buffer_resolve(&buffer, iova + PAGE_SIZE - 1, 2,
                                &resolved) == 0)
-        kpanic("e1000: VT-d DMA address translation self-check failed");
+        kpanic("e1000: IOMMU DMA address translation self-check failed");
     bytes[0] = 0xA5;
-    if (bytes[0] != 0xA5 || vtd_dma_buffer_free(domain, &buffer) != 0)
-        kpanic("e1000: VT-d DMA buffer revoke self-check failed");
+    if (bytes[0] != 0xA5 || iommu_dma_buffer_free(domain, &buffer) != 0)
+        kpanic("e1000: IOMMU DMA buffer revoke self-check failed");
 
     /* Reusing the exact IOVA proves unmap completed before the buffer lost
      * its domain reference and backing frames returned to the allocator. */
-    if (vtd_dma_buffer_alloc(domain, iova, 1,
-                             VTD_DMA_READ | VTD_DMA_WRITE,
+    if (iommu_dma_buffer_alloc(domain, iova, 1,
+                             IOMMU_DMA_READ | IOMMU_DMA_WRITE,
                              &buffer) != 0 ||
-        vtd_dma_buffer_free(domain, &buffer) != 0)
-        kpanic("e1000: VT-d DMA IOVA reuse self-check failed");
-    kprintf("e1000: VT-d DMA buffer allocation/revocation PASS\n");
+        iommu_dma_buffer_free(domain, &buffer) != 0)
+        kpanic("e1000: IOMMU DMA IOVA reuse self-check failed");
+    kprintf("e1000: IOMMU DMA buffer allocation/revocation PASS\n");
 }
 
 int e1000_service_start(void) {
     if (e1000_live) return 0;
-    if (pci_find_unique_match(E1000_VENDOR_ID,
-                              E1000_82540EM_DEVICE_ID, UINT32_MAX,
-                              &e1000_bus, &e1000_dev, &e1000_fn) != 0 ||
-        !pci_requester_dma_isolation_ready(e1000_bus, e1000_dev, e1000_fn)) {
-        if (pci_find_unique_match(E1000_VENDOR_ID,
-                                  E1000_82574L_DEVICE_ID, UINT32_MAX,
-                                  &e1000_bus, &e1000_dev, &e1000_fn) != 0 ||
-            !pci_requester_dma_isolation_ready(e1000_bus, e1000_dev,
-                                               e1000_fn))
-            return -1;
+    int selected = 0;
+    for (uint16_t bus_number = 0; bus_number < 256 && !selected;
+         ++bus_number) {
+        uint8_t bus = (uint8_t)bus_number;
+        for (uint8_t device = 0; device < 32 && !selected; ++device) {
+            for (uint8_t function = 0; function < 8; ++function) {
+                uint32_t identity = pci_read32(bus, device, function, 0x00);
+                uint16_t vendor = (uint16_t)identity;
+                uint16_t device_id = (uint16_t)(identity >> 16);
+                if (identity == UINT32_MAX || vendor != E1000_VENDOR_ID ||
+                    (device_id != E1000_82540EM_DEVICE_ID &&
+                     device_id != E1000_82574L_DEVICE_ID) ||
+                    !pci_function_reachable(bus, device, function))
+                    continue;
+
+                /* Registered manifest ownership is authoritative even before
+                 * its runner starts. Unknown manager state fails closed. */
+                int reserved = driver_manager_pci_slot_reserved(bus, device);
+                if (reserved != 0) continue;
+                if (!pci_requester_dma_isolation_ready(bus, device, function))
+                    continue;
+
+                /* Claim before touching BARs or allocating/programming DMA.
+                 * A failed later setup keeps this requester reserved for the
+                 * rest of boot, preventing unsafe native/guest handoff. */
+                if (netdev_endpoint_native_pci_claim(bus, device,
+                                                     function) != 0)
+                    continue;
+                e1000_bus = bus;
+                e1000_dev = device;
+                e1000_fn = function;
+                selected = 1;
+                break;
+            }
+        }
+    }
+    if (!selected) {
+        kprintf("e1000: no supported, isolated, unreserved adapter\n");
+        return -1;
     }
     /* Never inherit firmware bus mastering. DMA remains stopped until the
-     * requester has an isolated VT-d domain and its buffers are mapped. */
+     * requester has an isolated IOMMU domain and its buffers are mapped. */
     if (pci_disable_bus_master(e1000_bus, e1000_dev, e1000_fn) != 0)
         return -1;
     uint32_t identity = pci_read32(e1000_bus, e1000_dev, e1000_fn, 0x00);
@@ -312,16 +347,16 @@ int e1000_service_start(void) {
         bar_phys, (uint64_t)E1000_BAR_PAGES * PAGE_SIZE);
     if (!e1000_regs) goto fail;
 
-    e1000_domain = vtd_domain_create(e1000_bus, e1000_dev, e1000_fn);
+    e1000_domain = iommu_domain_create(e1000_bus, e1000_dev, e1000_fn);
     if (!e1000_domain) goto fail;
     e1000_dma_buffer_selftest(e1000_domain);
-    if (vtd_dma_buffer_alloc_auto(e1000_domain, E1000_DMA_RING_PAGES,
-                                  VTD_DMA_READ | VTD_DMA_WRITE,
+    if (iommu_dma_buffer_alloc_auto(e1000_domain, E1000_DMA_RING_PAGES,
+                                  IOMMU_DMA_READ | IOMMU_DMA_WRITE,
                                   &e1000_dma_ring) != 0 ||
-        vtd_dma_buffer_alloc_auto(e1000_domain, E1000_DMA_RX_PAGES,
-                                  VTD_DMA_WRITE, &e1000_dma_rx) != 0 ||
-        vtd_dma_buffer_alloc_auto(e1000_domain, E1000_DMA_TX_PAGES,
-                                  VTD_DMA_READ, &e1000_dma_tx) != 0)
+        iommu_dma_buffer_alloc_auto(e1000_domain, E1000_DMA_RX_PAGES,
+                                  IOMMU_DMA_WRITE, &e1000_dma_rx) != 0 ||
+        iommu_dma_buffer_alloc_auto(e1000_domain, E1000_DMA_TX_PAGES,
+                                  IOMMU_DMA_READ, &e1000_dma_tx) != 0)
         goto fail;
 
     e1000_rx_ring = (e1000_rx_desc_t *)e1000_dma_ring.virtual_address;

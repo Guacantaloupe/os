@@ -1,12 +1,122 @@
 # 原始内核驱动二进制兼容沙箱
 
+## Linux PCI BAR selection slice (2026-12-07)
+
+The single-module shim registry ABI 43 adds `pci_select_bars()` for a
+profile-verified synthetic `struct pci_dev`. It reads the six BAR resource
+flags from the pinned Linux PCI layout and returns only BARs carrying the
+requested resource flags. Those resource entries are synthesized from the
+manifest-granted physical device and BAR capabilities, so an ungranted or
+absent BAR remains unselectable. This fills one exact e1000 import; it does
+not provide e1000's network-device, skb, NAPI, or ethtool stack, and does not
+make `e1000.ko` loadable or hardware-validated.
+
+## e1000 Ring 3 load trace (2026-12-07)
+
+`scripts/run-e1000-ko-qemu.ps1 -WaitSeconds 120` builds a dedicated runner
+from the pinned Ubuntu 6.8.0-31 `e1000.ko`, grants its guest-memory broker
+1024 pages, and boots it in a QEMU image with an emulated Intel e1000 NIC. The
+first run reached the runner but failed guest-memory allocation because the
+manifest lacked that broker; adding the explicit resource allowed module
+loading to start. The next trace identified `netdev_err` as the first
+unimplemented import. Shim registry ABI 53 now resolves the three diagnostic
+imports `netdev_err`, `netdev_info`, and `netdev_warn` by explicitly discarding
+their variadic log arguments without dereferencing guest pointers; this OS
+does not yet provide a Linux kernel log sink. The latest QEMU run then stopped
+at the next unresolved import, `cancel_delayed_work_sync`, with module-load
+rejection (runner exit 4). No module init, PCI probe, netdev registration, or
+packet I/O occurred. This trace narrows the next work to real delayed-work
+semantics and the broader missing netdev/SKB/NAPI/PCI services; it does not
+claim e1000 support.
+
+## Linux IPv6 checksum import (2026-12-07)
+
+The single-module Linux shim registry ABI 48 adds two bounded guest-memory
+helpers. `csum_ipv6_magic()` reads both 16-byte guest IPv6 addresses, adds the
+x86-64 Linux partial checksum with the network-order IPv6 pseudo-header, and
+returns the folded checksum. `_find_next_bit()` implements the pinned x86-64
+64-bit bitmap search and fails closed for malformed ranges or scans above the
+runner's 16 MiB bitmap bound. Both helpers are CPU-only and available to
+dependency-group secondary modules. Both resolve imports in the pinned
+Ubuntu 6.8 e1000 module. The real e1000 path remains blocked by
+missing `net_device` registration/lifetime,
+`ndo_start_xmit` callback dispatch, skb ownership, NAPI/RX delivery, and
+additional PCI power, timer, work, logging, and page-fragment APIs. This is
+not evidence that `e1000.ko` can load, bind hardware, or pass traffic.
+
+## Linux compiler failure imports (2026-12-07)
+
+The single-module shim registry ABI 49 resolves five exact imports observed in
+the pinned Ubuntu 6.8.0-31 `e1000.ko`: `__stack_chk_fail`, three UBSAN failure
+handlers, and `fortify_panic`. Each handler rejects its hostcall, which faults
+the guest module and stops the runner; it never returns success to a detected
+stack, bounds, shift, invalid-value, or fortify violation. Ubuntu's UBSAN trap
+mode is disabled; this sandbox deliberately uses fail-stop behavior on a
+reported violation rather than returning to the affected guest operation.
+
+The config extracted from the matching Ubuntu `linux-buildinfo-6.8.0-31-generic`
+package hashes to the profile's pinned SHA-256 and confirms
+`CONFIG_STACKPROTECTOR_STRONG=y`, `CONFIG_UBSAN=y`, and `CONFIG_UBSAN_TRAP` is
+unset. It also has `CONFIG_FTRACE=y` and `CONFIG_FUNCTION_TRACER=y`; therefore
+`__fentry__` is accepted only with the explicit `--fentry-no-consumer` profile.
+This profile means the OS provides no ftrace consumer or tracer registration
+API; the audit rejects imports such as `register_ftrace_function` and
+`ftrace_set_filter_ip`. The DBT synthetic CPUID exposes only basic leaf 1 and
+does not expose `X86_FEATURE_CALL_DEPTH`, so the guest cannot select Linux's
+runtime `CALL_DEPTH_ACCOUNT` alternative. If a future guest CPU profile exposes
+that feature, the guest RET intrinsic must be disabled or replaced with a
+matching call-depth implementation. This profile does not claim Linux ftrace
+support. Without the explicit opt-in, the loader's existing
+CRC-checked `__x86_return_thunk` guest-RET resolution remains available. The
+loader also resolves the exact `__x86_indirect_thunk_{r8,rax,rcx}` imports to
+guest-only `jmp *reg` stubs: it requires matching symbol CRCs and PC32/PLT32
+relocations into executable module sections, while DBT accepts each dynamic
+target only at a validated guest instruction boundary. This preserves the
+caller-pushed guest return address without executing a host indirect branch.
+Other indirect thunk registers remain unresolved. This import slice does not
+make e1000 loadable and provides no probe, TX, skb, NAPI, RX, DMA, or hardware
+evidence.
+
+## Linux bounded delay calls (2026-12-07)
+
+The runner exposes `SYS_SLEEP_TICKS` only to native Ring 3 threads, with a
+60-second per-call bound; Linux and Windows process personalities continue to
+use their own syscall ABIs. Linux shim registry ABI 51 maps `msleep()` and
+`msleep_interruptible()` to that blocking sleep, rounds up to the 100 Hz
+kernel tick, and has no signal-interruption model (so the interruptible form
+returns zero after completing the full delay). `usleep_range_state()` is
+accepted only for `TASK_UNINTERRUPTIBLE` ranges representable by whole 10 ms
+ticks; it can wake late under scheduler load. `__udelay()` uses the existing
+100 us bounded stall syscall in slices and rejects calls above 10 ms.
+`__const_udelay()` converts Linux's fixed-point input to microseconds with
+overflow checks, then uses the same bounded stall path; the pinned e1000 has
+30 constant call sites up to 5 ms. These five imports now have source-visible
+shim candidates in the pinned e1000 audit, but other missing netdev, skb,
+NAPI, timer, and PCI APIs still prevent claiming that module loads or operates
+a NIC.
+
+## Linux device-managed allocation progress (2026-12-06)
+
+The single-module Linux registry ABI 42 and runner-context ABI 35 add
+`devm_kmalloc`/`__devm_kmalloc`, `devm_kmalloc_array`, `devm_kcalloc`, and
+`devm_kfree`. Allocations are bounded records owned by the runner's one
+synthetic PCI `struct device` and use checked aliases into that module's
+private guest heap. A failed probe releases allocations for that device;
+`pci_unregister_driver()` releases them after a successful remove callback;
+HALTED runner teardown attempts to release any remaining records. DMA-zone GFP
+requests fail allocation rather than silently returning ordinary memory. This
+does not implement the general Linux devres resource framework or make
+multi-module groups available. The x86-64 and AArch64 runner/shim objects
+compile with `-Wall -Wextra -Werror`; no real `.ko`, exact target BTF, or
+`Module.symvers` was available for runtime validation.
+
 ## Linux page allocation and handle progress (2026-12-03)
 
 The built-in Linux registry covers `__get_free_pages`, Linux 6.12's `get_free_pages_noprof`, `get_zeroed_page`/`get_zeroed_page_noprof`, `free_pages`, `free_page`, `alloc_pages`/`alloc_pages_noprof`, and `__free_pages` (registry ABI 29, runner-context ABI 25). Returned backing memory is a page-aligned, zeroed alias over the driver's private guest heap; the trusted runner records exact address, `struct page` handle, order, and size. For order-zero `alloc_pages`, the handle maps a private guest descriptor at the profile-pinned `vmemmap_base + PFN * sizeof(struct page)` address. The profile must pin exact offsets for `flags`, `_mapcount`, and `_refcount`; the runner initializes them to zero, -1, and 1 respectively. Other `struct page` fields and list links remain zeroed but do not implement Linux allocator, folio, reclaim, or arbitrary vmemmap semantics. Higher-order `alloc_pages` requests return NULL until compound-page head/tail encoding is implemented. The handle can be used by pointer-arithmetic helpers such as `page_to_pfn`/`page_address` and the checked `dma_map_page_attrs` path. The profile generator requires the exact target `.config` and nonzero `--struct-page-size` for imports that need page handles, and exact field offsets for `alloc_pages` imports; offsets must come from the exact target kernel's type layout (for example, its BTF). The current guest is 4 KiB-page and the 2 MiB heap bounds the largest otherwise-empty raw page allocation to order 9. `GFP_DMA`/other zone requests return allocation failure. No real `.ko` execution or DMA hardware validation is claimed.
 
 ## Linux scatter-gather DMA progress (2026-12-03)
 
-Linux registry ABI 26 and runner-context ABI 22 add `sg_init_table`, `sg_init_one`, `sg_alloc_table`, `sg_free_table`, `sg_next`, `sg_nents`, `sg_nents_for_len`, and `sg_last` plus the `dma_map_sg_attrs`/`dma_unmap_sg_attrs` path. SG traversal follows guest chain markers with a 2048-entry cap, matching Linux's usual chained-segment maximum. `sg_alloc_table` follows the target kernel's `CONFIG_ARCH_NO_SG_CHAIN` setting: chain-enabled targets get Linux-style chained chunks in one bounded guest-heap allocation, including a reserved chain entry at each full chunk boundary; no-chain targets reject oversized tables. Up to 128 allocated tables are tracked per runner, while the guest heap limits total bytes and allocations. DMA mapping can follow chained links and handles up to 32 data entries per call, bounded by the runner's 32-slot capability table; a real runner may have fewer slots available because other capabilities occupy handles. Each entry goes through the driver's bounce-buffer/IOMMU path without coalescing, with `attrs=0`; the kernel IOMMU independently enforces its 4096-page per-domain mapping limit. Bus Master is held off while a list is assembled and its DMA fields are written; a partial failure clears the output fields and releases mappings created by that call, failing closed if revocation itself fails. `__dma_sync_sg_for_cpu/device` imports validate the whole mapped list and reuse the checked single-buffer ownership sync for each entry. `sg_init_one` and SG DMA still require exact vmemmap/page-size profile values and only admit pages backed by that driver's bounded guest heap aliases. Arbitrary page allocation, arbitrary `.ko` execution, and hardware compatibility remain unsupported. The profile generator requires the exact target `.config` for SG imports and folds its hash plus the layout into profile identity.
+Linux registry ABI 26 and runner-context ABI 22 add `sg_init_table`, `sg_init_one`, `sg_alloc_table`, `sg_free_table`, `sg_next`, `sg_nents`, `sg_nents_for_len`, and `sg_last` plus the `dma_map_sg_attrs`/`dma_unmap_sg_attrs` path. SG traversal follows guest chain markers with a 2048-entry cap, matching Linux's usual chained-segment maximum. `sg_alloc_table` follows the target kernel's `CONFIG_ARCH_NO_SG_CHAIN` setting: chain-enabled targets get Linux-style chained chunks in one bounded guest-heap allocation, including a reserved chain entry at each full chunk boundary; no-chain targets reject oversized tables. Up to 128 allocated tables are tracked per runner, while the guest heap limits total bytes and allocations. DMA mapping can follow chained links and handles up to 32 data entries per call, bounded by the runner's 32-slot capability table; a real runner may have fewer slots available because other capabilities occupy handles. Each entry goes through the driver's bounce-buffer/IOMMU path without coalescing, with `attrs=0`; the kernel IOMMU independently enforces its 32,768-page per-domain mapping limit, with a separate 4,096 mapping-record cleanup cap. Bus Master is held off while a list is assembled and its DMA fields are written; a partial failure clears the output fields and releases mappings created by that call, failing closed if revocation itself fails. `__dma_sync_sg_for_cpu/device` imports validate the whole mapped list and reuse the checked single-buffer ownership sync for each entry. `sg_init_one` and SG DMA still require exact vmemmap/page-size profile values and only admit pages backed by that driver's bounded guest heap aliases. Arbitrary page allocation, arbitrary `.ko` execution, and hardware compatibility remain unsupported. The profile generator requires the exact target `.config` for SG imports and folds its hash plus the layout into profile identity.
 
 ## Linux guest direct-map alias progress (2026-12-03)
 
@@ -35,6 +145,14 @@ DBT 会在运行时翻译驱动指令；输入驱动文件保持原样，但处�
 正常卸载时，runner 在 `.exit`/`DriverUnload` 返回后主动撤销该 guest 仍登记的 MMIO 映射；Windows guest 销毁还要求映射表为空。若有序清理失败，runner 终止，内核按线程所有权回收剩余 MMIO 映射。详见[驱动兼容 MMIO 生命周期](windows-driver-reimpl-integration.md#mmio-lease-teardown)。
 
 guest 访问宿主内核服务、MMIO 设备寄存器、中断或 DMA 时必须经过宿主 capability broker。x86-64 宿主的标量端口 I/O 可由 DBT 解码后在 Ring 3 runner 中执行；CPU 的 TSS I/O bitmap 按 runner manifest 限制端口范围，未授权访问触发 `#GP` 并终止该驱动进程组。manifest 校验排除系统保留端口，PCI 端口范围必须属于该设备获授权的 I/O BAR。PCI Bus Master 默认关闭；只有持有 DMA 权限、隔离域和有效 DMA 映射的设备才能通过内核接口开启。AArch64 宿主目前没有端口 I/O 后端，遇到这类指令会拒绝加载。SFI 检查 guest 代码流与内存边界，但它不能阻止设备绕过 CPU 发起 DMA；AArch64 当前只允许通过 SMMUv3 StreamID 唯一性、PCI bridge ACS 和 capability 检查的 DMA，并在异常 SMMU event 时全局停止翻译且保留 backing pins。实现虽已接入内核对象生命周期，但尚无硬件运行验收。驱动超时或故障时，宿主终止该实例、撤销其资源能力，并清理私有 guest 状态。IRQ 能力对象还跟踪仍存活的 capability 数量：`irq_unbind` 会屏蔽中断、清除端点绑定和残留事件；原驱动可继续用自己的能力重新绑定，但在最后一个旧能力撤销前，内核不会把同一静态 IRQ 槽分配给其他驱动，避免旧句柄的撤销回调影响新所有者。
+
+## Linux `.ko` 与 Windows `.sys` 共用一块 GPU
+
+同一 PCI GPU function 在任意时刻只能有一个直接硬件所有者。当前宿主的 PCI Device capability 以 BDF 建立独占租约；另一驱动组再次申请同一 function 会被拒绝，租约保留到最后一个 Device capability 释放。设备同一 PCI slot 的其他 function 也不能交给不同 owner，因为设备内部 peer traffic 未必经过 IOMMU。Linux `.ko` 和 Windows `.sys` 因而不能同时获得同一 GPU 的原始 BAR、IRQ、DMA 和 Bus Master 权限；DBT/软件沙箱隔离 CPU 访存，不会替两套驱动仲裁寄存器、固件、引擎队列或 GPU reset。
+
+要让两类应用同时使用这块 GPU，后续应由一个宿主 GPU provider 独占 PCI capability，并实现统一的命令、内存、同步和显示服务；Linux/NT 兼容 guest 通过各自的 ABI 适配层向该 provider 提交受校验的请求，不能把原厂 `.ko`/`.sys` 当成可同时直通的两份硬件驱动。现有 GPU Output ABI 只传递合成器帧和输出模式，不提供 3D 命令提交、显存管理或 Linux DRM/WDDM 的完整语义，所以还不能承担该 broker。
+
+若坚持运行原始厂商 `.ko` 或 `.sys` 并让它直接访问 GPU，策略必须是互斥租用：一次只启动一个兼容 guest；停止它后，屏蔽 IRQ、关闭 Bus Master、撤销 IOMMU 映射、复位/重新初始化设备，再将独占租约交给另一 guest。只有硬件明确支持并隔离的 SR-IOV/vGPU 分区，才可考虑同时直通多个 guest；普通 GPU 的 BAR 切片或单纯增加一个兼容小虚拟机都不构成安全的多驱动共享。
 
 2026-12-02，AArch64 SMMUv3 启动路径新增显式的全局隔离翻译启用阶段：只有在 PCI ECAM 扫描成功并先关闭所有已发现 PCI function 的 Bus Master、SMMUv3 EVTQ/GERROR IRQ handler 已安装且队列已启用、没有活动 DMA domain、GBPA 仍为 abort 时，才会清理配置缓存与所有非安全 translation cache 并设置 `SMMUEN`。未分配的 StreamID 保持无效 STE。事件队列出现任何意外 DMA fault 时，当前实现排空并记录事件后关闭 SMMU 翻译，GBPA abort 保持生效；由于尚无按 StreamID 延迟隔离并通知驱动的完整恢复路径，设备 DMA backing pins 保持占用。翻译缓存清理和启用顺序依据 [Arm SMMUv3 Architecture Specification](https://documentation-service.arm.com/static/5f900e9ef86e16515cdc0907)。
 
@@ -117,6 +235,12 @@ Linux registry ABI v6 新增 `strscpy`/`sized_strscpy` 有界 guest 字符串复
 `driver_compat_linux_module_invoke_callback()` 允许 ACTIVE 且已 HALTED 的实例进入串行回调；入口必须是验证过的驱动代码指令边界，拒绝 synthetic hostcall thunk；SysV 六个整型参数写入 RDI/RSI/RDX/RCX/R8/R9，回调使用独立 fuel 和重置后的私有栈，同时保留 guest 全局数据与 heap。回调完成后模块回到 ACTIVE，返回值只能通过一次性的 `take_callback_result()` 读取。Linux runner 可将 manifest IRQ capability 绑定到私有 endpoint，也可在 PCI 注册回调中调用 `pci_alloc_irq_vectors()` 动态派生每设备 IRQ capability：MSI-X 最多 8 个向量，MSI 限 1 个向量，INTx 回退使用显式 manifest IRQ capability。`pci_irq_vector()` 返回 runner 内部的 Linux IRQ 编号；每个动态向量使用独立 endpoint，capability 不会传给 guest。IRQ 服务轮询这些 endpoint，并串行调用对应 handler，只有 primary 返回 `IRQ_WAKE_THREAD` 时才调用 `thread_fn`，两者完成后再执行 `SYS_IRQ_ACK`。`request_irq` 通常只接受 flags=0；`IRQF_SHARED` 仅在独占 MSI/MSI-X 向量上作为兼容标志接受，且仍只允许一个已验证 handler，不提供实际共享分发。`request_threaded_irq` 支持一个 primary 加一个 `thread_fn`，或 NULL primary 的默认唤醒行为；带 primary 与 thread_fn 时必须请求 `IRQF_ONESHOT`。回调以 Ring 3 guest 中的串行生命周期调用模拟，不是宿主硬 IRQ 上下文或真正独立的 Linux 调度线程；共享 IRQ 和 IRQ affinity 未实现。管理器停止端点可触发 `module_exit`；退出后 runner 解绑并撤销未释放的向量，再销毁 guest。若 IRQ 仍有待确认事件，解绑会失败关闭，进程退出时由内核撤销并隔离该 IRQ。当前只有有限串行 workqueue，延迟/取消/flush 与并发 guest worker 仍未实现；真实 `.ko` 与硬件回调尚未运行验收。
 
 ## Windows `.sys` 生命周期原型
+
+### NT dispatcher-event slice (2026-12-06)
+
+The exact-build NT profile registers `KeInitializeEvent`, `KeSetEvent`, `KeClearEvent`, and `KeWaitForSingleObject`. The guest owns the 0x18-byte x64 `KEVENT` memory; initialization writes the notification/synchronization type, signal state, header size, and self-linked wait-list head. Each later operation validates the object shape and guest-memory bounds. Set/clear return the previous signal state; a signaled synchronization event is consumed by a successful wait, while a notification event stays signaled. A zero-time poll on an unsignaled event returns `STATUS_TIMEOUT`.
+
+The runner has one serialized guest CPU and no NT dispatcher wait queue. An unsignaled wait with an infinite or nonzero timeout returns `STATUS_NOT_SUPPORTED`; user-mode, alertable, non-Executive waits and waits above APC_LEVEL are rejected. The shim retains no host pointer or wait object, and guest event storage is erased with the guest. This adds static import coverage but does not provide worker threads, APC delivery, timers, or blocking event semantics. A static audit of installed Wdf01000.sys, USBXHCI.SYS, and ACPI.sys now recognizes these four imports; that is dependency evidence only and does not demonstrate those drivers can execute.
 
 `driver_compat_windows_module_t` 把 Windows PE 加载、`DriverEntry`、逐块执行、hostcall 分发、`DriverUnload` 和 guest 擦除连接为单驱动状态机。`load` 绑定一个只读注册表中的版本化 shim profile 并只用该 profile 的 NT import allowlist 解析导入；profile 与 handler 编译进可信 runner，包只能选择已注册 profile，不能注入宿主 handler。注册表有 `MINIMAL_RTL`（四个 Unicode 字符串函数）、`NT_POOL_V1`（再加五个受限 pool API）、`NT_BASE_V1`（在 pool profile 上增加 guest-bounded `RtlCompareMemory`、`RtlCopyMemory`、`RtlMoveMemory`、`RtlFillMemory`、`RtlZeroMemory`）和 `NT_IO_DEVICE_10_0_26100_9974_V1`（在 base profile 上增加 `RtlGetVersion`、guest 私有 `IoCreateDevice`/`IoDeleteDevice`，且只针对 NT `10.0.26100.9974` 对象布局）；打包器要求显式传入 `--target-nt-version 10.0.26100.9974`，其他 build 当前拒绝。`IoCreateDevice` 只支持未命名设备对象，拒绝非空 `DeviceName`；创建时最多分配一个 guest 私有对象及其尾随扩展，并链接到传入的 guest `DRIVER_OBJECT`。`IoDeleteDevice` 只会从该对象的 guest 设备链摘除且释放有正确内部 tag 的对象。这两个对象 API 不提供命名空间或真实设备会话；当前 PnP 原型另行生成一个 guest 合成 bus PDO，并在 AddDevice 中最多附加一个 FDO。x64 设备对象使用项目 `ntoskrnl` PDB 参考的 `0x150` 字节布局，来源目标版本为 `10.0.26100.9974`；MinGW DDK 头文件的 `sizeof(DEVICE_OBJECT)` 为 `0x148`。profile 注册表和 runner 编译期会校验目标主/次版本、build 和 revision，其他 NT 版本不得复用此结构；当前仍无真实 `.sys` 验证。内存 Rtl shim 先校验完整 guest 源/目的范围，不暴露宿主指针，单次操作限制为 16 MiB；Copy/Move 使用同一重叠安全实现。池内存仅来自每 guest 2 MiB 的私有堆，最多 128 个分配、分配/释放都清零并保持 RW/NX；tag 保存在 guest 分配元数据中，`ExFreePoolWithTag` 必须匹配原 tag。Paged/nonpaged 请求映射到同一常驻 guest heap，因此当前不会模拟分页或 IRQL 限制。只接受有界 pool 子集，不支持 quota、可执行页、raise-on-failure 或不支持的必需 flags/types；可选高位 flags 暂时忽略。未知 profile、未知导入、按序号导入以及 profile 表中的重复 ID/名称都拒绝。`start` 以 guest 地址构造有限的 `DRIVER_OBJECT`/`DRIVER_EXTENSION` 后启动 `DriverEntry`；每次 `step` 最多运行一个 DBT 基本块或处理一个绑定 profile 的 hostcall。`DriverEntry` 返回 NT_SUCCESS 状态且回调表校验通过后进入 ACTIVE；失败状态进入 FAILED，不调用 `DriverUnload`。`stop` 仅对 ACTIVE 实例运行已验证的 unload 回调，缺少回调时直接停止；`destroy` 拒绝运行中的 guest，`abort` 要求调用方先停止调度并串行化。状态和返回值规则参照 [Microsoft DriverEntry 返回值](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/driverentry-return-values)、[NTSTATUS 分类](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-ntstatus-values) 及 [DRIVER_OBJECT 回调字段](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/driver-entry-points-in-driver-objects)。池 API 的清零、tag 和 flag 约束参考 [ExAllocatePool2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepool2)、[POOL_FLAGS](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/pool_flags) 与 [ExFreePoolWithTag](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-exfreepoolwithtag)。`RtlCompareMemory` 的停止位置与返回值遵循[微软定义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlcomparememory)。
 
@@ -437,3 +561,110 @@ SFI 只能约束 CPU 执行路径，不能单独约束设备发起的 DMA，也�
 2026-12-05，Linux IRQ shim 对独立 MSI/MSI-X 向量接受 `IRQF_SHARED` 兼容标志（要求非空 `dev_id` 和实际 primary handler），包括 `request_threaded_irq(handler, NULL, IRQF_SHARED, ...)`；但一个向量仍只注册一个 handler；IRQ fan-out、共享 INTx 与 affinity 仍未实现，`PCI_IRQ_AFFINITY` 会被拒绝。这样可让采用共享声明、但获分配独立 MSI/MSI-X 向量的驱动继续初始化。多向量 free 先整体预检；单项 capability revoke 中途失败时保留仍有效的 endpoint/IRQ handle 状态供重试。若父 Device capability 已级联撤销句柄，则无法安全复用无 generation 的旧 handle；runner 按失败关闭退出并由内核回收整个线程组 capability。硬件 route 启用失败会再次尝试屏蔽；无法验证屏蔽时永久隔离 IRQ slot、隔离设备 owner，并延后终止到能力撤权遍历返回之后，避免递归遍历 capability roots。若隔离路由仍持续触发，内核在风暴阈值处 fail-stop。`IRQF_SHARED` 的兼容需求参考 [upstream i915 IRQ setup](https://gbmc.googlesource.com/linux/%2B/7c1a9408ce5f34ded5a85db81cf80e0975901685/drivers/gpu/drm/i915/i915_irq.c)。没有真实 `.ko` 或硬件验收。
 
 2026-12-06，Linux `.ko` DBT runner 将单一的 manifest MMIO capability 扩展为每个 runner 最多六个独立的 capability-scoped BAR subrange grant；runner context ABI 升至 v34。每个 grant 显式保存 capability handle、BAR 索引、BAR 相对页偏移、页对齐绝对物理基址和页数，因此大于 16 MiB 的 NVIDIA BAR1 或 Intel/AMD aperture 只授予有界子区间，而不是整个 BAR。`ioremap` 与 `pci_iomap_range`/`pcim_iomap_range` 必须完整落在恰好一个 grant 内，BAR grant 还必须匹配该 BAR 的索引、偏移与绝对基址；完整 BAR 的 `pci_iomap` 只有在一个 grant 覆盖整个 BAR 时才成功，不会静默截断为已授予子区间。`pci_request_region(s)` 只模拟 Linux resource claiming，可按精确设备匹配声明 BAR，但不因此获得映射权限。重复/重叠 grant、重复 capability handle（包括与其他 runner 资源别名）、BAR 区间或物理区间重叠、偏移溢出、部分页越出 grant、跨 grant 映射和未映射 BAR 都失败关闭。现有单个 `--mmio-cap-handle/--mmio-physical-base/--mmio-pages` 以及 offset-zero BAR 形式保持兼容；通用打包器新增可重复的 `--mmio-grant`，其中 BAR 形式可携带 BAR 索引和偏移。NVIDIA 与 i915 打包器均支持 `--bar-offset-pages` 和重复 `--mmio-grant HANDLE:BAR_INDEX:OFFSET_PAGES:BASE:PAGES`，把额外 `mmio_bar` 资源放在 firmware capability 之后的连续槽位，并在 staging 中记录 handle、BAR、偏移、绝对基址和页数；构建脚本校验槽位、BAR、偏移、页数、read/write 权限及资源布局。该切片仍没有新增 GPU 初始化、GSP 固件执行、命令提交、显示或 3D 路径，因此不构成 Intel/NVIDIA 硬件支持声明。未运行构建、模块或硬件验收。
+
+同日，Windows/Linux DBT runner 共用的 Linux `.ko` workqueue 空闲轮询修正：目标 ABI profile 未提供 `struct work_struct`/workqueue CPU 布局时（size=0、data/func offset=`UINT32_MAX`、CPU count=0），这表示该 runner 未开放 workqueue shim，空队列轮询应返回“无待处理 work”，不能在模块 init 成功后把普通 idle 状态当成兼容性故障。任何部分填写或损坏的布局仍拒绝。`scripts/test-linux-work-layout-host.ps1` 覆盖完整缺省、部分字段和损坏结构三种情况，均通过。另以固定 Ubuntu `6.8.0-31-generic` profile 将真实 `libcurve25519.ko` 打包进 Ring 3 DBT runner，并通过 `scripts/run-linux-ko-qemu.ps1 -WaitSeconds 120` 在 OS 的 QEMU 启动镜像中实际运行：串口看到 `M10 driver isolation active` 与 `[user:linux-ko-libcurve25519] driver-compat: guest init completed`，runner 至少保持活动 2 秒且未报 runner 退出；脚本在验收后终止其 QEMU 进程并保留日志。此证据仅覆盖这个精确 Linux 6.8 模块的 `module_init` 与 runner idle/liveness；没有通过该 OS runner 调用 `module_exit`，也没有验证硬件、IRQ/DMA 或任意 `.ko`/内核 ABI 兼容。
+
+2026-12-07，StorAHCI QEMU 失败采集曾按 runner 报告的 CTBA 读取对应 GPA，并将串口与 guest physical dump 保存到 `build/windows-storahci-qemu/ahci-failure-snapshot.txt`。快照中的 CPU alias 与 GPA `0x02140000` 都含有看似有效的 command header/CFIS，但后续检查发现本轮 SCSI INQUIRY 没有进入 `HwStartIo`，也没有产生 SG list、physical mapping 或对应 IRQ。因此，不能把这段共享 DMA 区内容或同期 QEMU AHCI trace 归因于 StorAHCI 的 INQUIRY 请求；它们不足以证明该请求到达 AHCI，也不能定位 command table DMA 问题。Windows `.sys` 存储路径仍未通过块设备注册验收。
+
+2026-12-07，失败快照中的早期 `PxSIG=0xffffffff`/`PxTFD=0x7f` 不是稳定状态；后续 MMIO 读取记录 `PxSIG=0x101`、`PxTFD=0x50`、`PxSSTS=0x113`。但是同期 QEMU trace 的 ATA READ DMA/PACKET 命令尚未与本 runner 的 SCSI 请求建立因果对应，不能用来声称 StorAHCI 驱动已向该磁盘提交 DMA。runner 的 INQUIRY 为 `HwBuildIo=FALSE`，`HwStartIo` 未调用，无 IRQ/SG/physical mapping；响应缓冲区字节因此是未由 miniport 请求路径填充的陈旧数据。后续 READ CAPACITY 返回 `SRB_STATUS_NO_DEVICE`。当前有效阻塞是 runner/Storport 合成请求没有把 INQUIRY 送进 miniport 的 `HwStartIo`，而不是已证实的设备链路或 DMA 故障。
+
+同日，Windows runner 向目标 miniport 发出 `ScsiUnitPoFxPowerInfo`（type 4），按 x64 `STOR_POWER_CONTROL_HEADER` + `STOR_POFX_UNIT_POWER_INFO` 构造参数，`Version=1`、总 `Size=24`、BTL8 地址指针有效，`IdlePowerEnabled=FALSE`。QEMU 中回调返回成功，但此时不注册 PoFx 是预期行为。先前对 StorAHCI RVA `0xF2E5` 的解释已更正：该指令写入 PoFx 设备缓冲区中第一个组件的 `Version=2`，不是 target kind。TRUE 分支的 RVA `0xF470` 调用 Storport 扩展函数 48 注册 PoFx 设备；失败时释放缓冲区并清空 unit 的 PoFx 指针，不会把 target kind 设为 2。若将来开放 idle power，必须实现受校验的 PoFx 服务及对应 PowerActive/PowerSetFState 控制语义，不能伪造成功。参考 [STOR_POFX_DEVICE_V3](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/ns-storport-_stor_pofx_device_v3)、[STOR_POFX_COMPONENT](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/ns-storport-_stor_pofx_component)、[StorPortInitializePoFxPower](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nf-storport-storportinitializepofxpower)。当前 StorAHCI 的实际阻塞是 INQUIRY 数据无效且没有进入 `HwStartIo`，尚未验证真实 SCSI 数据传输。
+
+Linux `.ko` 方面，本轮静态检查 Ubuntu 6.8.0-31 `e1000.ko`：无模块依赖，有 154 个活动导入；当前源码扫描有 49 个同名 shim 候选，另有 104 个导入无源码 shim 候选（其中 `__fentry__` 还要求明确的 trace-disabled profile）。`__stack_chk_fail`、UBSAN 与 fortify 五个错误处理导入现已走 fail-stop hostcall；新增的 `csum_ipv6_magic` 与 `_find_next_bit` 也能匹配该模块导入，但导入匹配本身不代表模块可加载或运行。未解析数据符号 `devmap_managed_key` 仍没有经过 ABI/layout 验证的导出策略；明显缺失函数 `alloc_etherdev_mqs` 也不是 `kmalloc` 可替代的接口。后续还有 netdev、sk_buff、NAPI、ethtool、定时器及 PCI 电源/资源 API 缺口。现有 QEMU 成功证据仍只覆盖无硬件路径的 `libcurve25519.ko` init/exit；不能宣称真实网卡 `.ko` 或任意 `.ko` 已支持。
+2026-12-07 补记：StorAHCI runner/manifest 重新编译打包成功，loadable memory 为 2,611,562 字节。随后通过 `scripts/run-windows-storahci-qemu.ps1 -ReuseBootImage -WaitSeconds 90` 启动隔离 guest；INQUIRY SRB 报 status success、transfer length 36，但 `HwBuildIo=FALSE`、`HwStartIo` 未调用、无 SG/physical mapping/IRQ，且其 DMA 页面清零后仍未形成有效的直接访问设备 INQUIRY 数据（校验值 0）。runner 因此停在 probe stage 12，不再把陈旧/零填充响应当磁盘，也没有尝试 READ CAPACITY 或注册块设备；QEMU 以 `windows-driver-compat: block device probe/registration failed` 退出。验证证明防止了错误登记，不证明 StorAHCI 已可用。
+2026-12-07 补记：StorAHCI 静态反汇编确认 kind=0 的标准 INQUIRY 由 `HwBuildIo` 软件完成：`E900 -> 4300 -> 5BC0 -> 5E1A -> 2440 -> 1010`，最终将合成 60-byte 标准响应复制到 SRBEX `DataBuffer` (`SRB+0x40`)，并更新传输长度 (`SRB+0x3C`)；因此该命令不应触发 `HwStartIo`、SG、物理地址映射、IRQ 或 AHCI DMA。本 runner 的 SRBEX 数据区偏移与该二进制实际访问相符。修正探测顺序后（先 `ScsiUnitStart`，再 INQUIRY），QEMU 中清零的响应缓冲区变成 `peripheral type=0`、`AdditionalLength=55`、vendor 全空格、product 字段 NUL，证明 guest 响应复制已写入共享 DMA alias，但 miniport 的单位身份数据不完整；runner 因此仍拒绝注册设备。此次 `ScsiUnitStart` 提交的 ATA FIS opcode 为 `0xEF`（SET FEATURES），没有改变 target kind（仍为 0），不能视为设备识别或容量探测。下一步需定位 StorAHCI 何时设置 target kind 与单位 vendor/product 身份字段，并为真实设备发现路径提供相应 Storport 行为；不应在 runner 中伪造这些字段。参考该次 `build/windows-storahci-qemu/ahci-failure-snapshot.txt` 与本机 `storahci.sys` 的 RVA 静态反汇编。
+同日补充一个比 e1000 更小的 Linux 设备驱动候选：Ubuntu 6.8.0-31 `virtio-rng.ko`（无模块依赖、21 个未定义导入）仍需要 `register_virtio_driver`/`unregister_virtio_driver`、virtqueue 提交/回收、`hwrng_register`/`hwrng_unregister` 及完成等待等运行时；这些接口在本 OS 兼容 shim 中缺失。当前 VirtIO GPU/音频是各自独立的 Ring 3 PCI 驱动，没有共享 VirtIO bus/device/virtqueue 服务，因此不能拿它们冒充 Linux virtio 总线 ABI。`virtio-rng` 与 e1000 一样，需要先实现并验证真实框架语义，不适合用返回成功的空 shim 冒进。
+
+2026-12-07 最新 StorAHCI 追踪：本机 `storahci.sys` 的 `HwInitialize`、`ScsiUnitStart` 和初始化 MSI 已通过；后续有效 REPORT LUNS SRB 进入 `HwBuildIo`。静态反汇编表明 kind=0 接受该控制请求，但它不会启动 ATA IDENTIFY，也不会填充 target kind/型号字段，因此不能把 REPORT LUNS 的成功当作磁盘发现。QEMU 中与本轮能因果对应的 AHCI 命令仍只有 UnitStart 的 ATA `SET FEATURES (0xEF)`，其 MSI 已送达；当前失败快照随后记录 IOMMU requester `0x0200` 对页地址 0 的 reason 6 fault，内核隔离设备并终止 runner。现有快照没有包含 fault 前后的 BuildIo 返回值、StartIo 入口或 PRDT，尚不能确定零地址 DMA 的具体来源，也未证明 REPORT LUNS 发出了 ATA DMA。StorAHCI QEMU 脚本的超时信息已改为报告真实阶段（初始化、HwInitialize 后块发现、或块注册后），避免把初始化后的阻塞错误地写成 HwInitialize 超时。当前没有块设备注册成功，也不构成完整 `.sys` 或任意驱动支持。
+
+更正（2026-12-07，当时的状态）：后续反汇编追踪确认，REPORT LUNS 的 kind=0 路径会建立状态 0x101 的内部操作并挂接 RVA 0x10480 完成回调；真正 ATA 命令应由后续 HwStartIo 队列路径发出。因此上一段“REPORT LUNS 不启动 IDENTIFY”的说法不准确。当时的 trace 尚未证实对应 HwStartIo/ATA IDENTIFY 已运行。后续 120 秒 QEMU 追踪已证明 ATA IDENTIFY、MSI、中断和 Storport DPC 确实运行；当前阻塞转为该 DPC/helper 路径未发出 SRB 完成通知，详见 [Windows 驱动集成追踪](windows-driver-reimpl-integration.md#storahci-post-identify-callback-trace-2026-12-07)。因此该旧快照中的零地址 IOMMU fault 不能再当作最新失败原因，也仍未定位到具体 CLB/CTBA/PRDT 来源。
+2026-12-07 Linux e1000 固定 profile 扩展：对 Ubuntu `6.8.0-31-generic` 的固定 generic/common header 包，用 LLVM 编译两个布局探针并从对象符号大小读取 `net_device`、`device`、`kobject`、TX/RX queue、NAPI、`work_struct` 和 `struct page` 的尺寸/偏移；验证同时绑定 exact `.config`、`Module.symvers`、原始 `e1000.ko` 与头文件包 SHA-256。profile SHA-256 为 `d492e6384e7b927aaea935d595dbe109d7874a2576b149bdc2b2875cfc2c4671`，仍标记 `layout_metadata_only` 且 `e1000_binding_supported=false`；C bitfield `net_device.reg_state` 与 `kobject.state_initialized` 没有伪造偏移。固定布局还为 `work_struct` 测得 `{size:32,data:0,func:24}`，为 `struct page` 测得 `{size:64,flags:0,mapcount:48,refcount:52}`。基于已校验 profile，真实 Ubuntu e1000 模块通过打包器并生成包含 155 个符号 CRC 的 Ring 3 runner；静态预检没有发现硬 blocker，但 154 个活动导入中仍有 91 个没有可见 shim/数据布局候选、50 个需要核对条件 profile，报告要求人工解析。runner 尚未在 QEMU 或真实 NIC 上初始化、绑定、收发；生成成功不表示网卡驱动已可用。
+2026-12-07 StorAHCI 后续修正：最新 stage 7/8 trace 证实 REPORT LUNS 的 `RequestComplete` 已被 module 消费（completion=0），随后 runner 在 stage 8 返回 reason 20。根因是完成消费会清零 request-context 中的扩展 DMA IOVA/长度，而 runner 之后仍从该 context 读取这两个值做 CPU 同步。runner 现保存请求扩展 IOVA 的局部副本，并在同步前验证 DMA object、device capability、CPU/DMA mapping、页数与范围；这保留原 DMA lease 和同步顺序。修复已通过 x86_64/AArch64 host 编译与 `git diff --check`；完整镜像重建完成后将复跑 QEMU，尚无修复后运行结果。
+
+2026-12-07 最新修复后 QEMU 追踪：REPORT LUNS 已完成，StorAHCI 的 36-byte 标准 INQUIRY 响应也已复制到共享 DMA 区；状态成功、SCSI 状态 0、transfer length=36，响应为 `00 00 00 02 37 00 00 02 51 45 4D 55 20 20 20 20 48 41 52 44 44 49 53 4B 00 20 20 20 20 20 20 20 32 2E 35 2B`。固定宽度产品字段的 offset 24 为 NUL；verifier 仍按 ASCII 字段拒绝该身份，停在 probe stage 13，没有注册块设备。后续 guest write trace 与返回地址映射证明所有响应写来自 StorAHCI 的 memmove helper：helper 源是 miniport 自己的本地 60-byte INQUIRY 缓冲区，该缓冲区先由 guest 清零，再在 RVA `0x1D720` 构造，所以 offset 24 的 NUL 是 miniport 构造的数据，不是 DMA 同步/runner ABI 的预置残留。尚需对照构造完成时的本地缓冲区与 target identity 字段，找出空值来源；不能通过放宽校验或 runner 填充名称绕过。新日志为 `build/windows-storahci-qemu/return-address.log`。因此 Windows `.sys` 进展仍是单一驱动的部分 QEMU 路径，不是完整 StorAHCI 块 I/O，更不是任意 `.sys` 兼容。
+
+身份字段后续追踪证实 miniport 读取的 target source 是 `QEMU HARDDISK\0`；NUL 恰好是 8 字节 ATA product 字符串的终止符，miniport 把它复制进 16 字节 SCSI Product Identification 字段。为兼容这一真实 Windows 驱动响应，runner 现按 Linux SCSI 扫描器 [`scsi_sanitize_inquiry_string`](https://code.googlesource.com/linux/torvalds/linux/%2B/c9049984f0e470af865c497c7f785fe895e5da9c/drivers/scsi/scsi_scan.c) 规则解释固定宽度字段：允许可打印 ASCII 前缀后的 NUL 作为字符串终止符，并将后续字节视为空格；NUL 前的非法控制/非 ASCII 字节仍拒绝。改动后 QEMU 块注册/读路径验收待完成；当前不声称 StorAHCI 已可用。
+
+verifier 改动后的 StorAHCI QEMU 结果：识别到 Product Identification offset 24 的 NUL terminator 后校验通过；REPORT LUNS、INQUIRY 和 READ CAPACITY(16) 均返回成功，READ CAPACITY 传回 32 字节，随后 Storport block endpoint 注册且 request service 启动。尚未对注册端点提交 READ(16) 数据 SRB，因此只能证明枚举/容量探测和端点创建，不证明块读写已可用。
+
+StorAHCI 测试 profile 现有内核测试线程会在端点注册前每秒睡眠，避免早先忙 `sched_yield` 轮询扰乱 miniport 初始化；重新构建后 `HwInitialize`、INQUIRY、READ CAPACITY 与 endpoint 注册再次通过。测试线程随后真实调用 `block_device_read(device=2,lba=2,count=1)`，但 ext2 magic 检查失败；目前串口尚未记录对应的 READ(16) SRB completion，阻塞在 endpoint request IPC/数据路径的具体层仍待诊断。不能把 endpoint 注册当作块读成功。
+
+2026-12-08 StorAHCI READ(16) 首次端到端通过：runner 在建立 `DMA_DEVICE_WRITE` lease 前先撤掉请求对象的可写 CPU 映射，lease 建立后只恢复同组只读 alias；DBT guest DMA aperture 对 `SRB_FLAGS_DATA_IN` 只授予读权限，并按 WDK `srb.h`（Flags offset `0x0C`、DATA_IN=`0x40`、DATA_OUT=`0x80`）分别校验 SRB 方向。内核 DMA lease invariant 未放宽。StorAHCI 专用 QEMU profile 对 block device 2 的 LBA 2 发出 CDB `0x88`，完成状态为 SRB success、SCSI status 0、transfer length 512；block RPC 返回成功，内核收到 bytes 56..57=`53 EF`（ext2 magic `0xEF53`）。日志 `build/qemu-x86-windows-storahci.log` 含 `windows StorAHCI block SRB result = 0`、`sector 2 read rc=0` 与 `READ(16) sector 2 ext2 magic PASS`；QEMU 脚本等到该 PASS marker 后退出，QEMU 已停止。成功路径按 guest aperture remove → `SYS_DMA_UNMAP` → `SYS_MEMOBJ_UNMAP` → revoke request capability → endpoint reply 清理；kernel read 成功及 magic 校验证明本轮 cleanup 和回复完成。超时/负 completion 路径仍 fail-stop runner，避免设备可能仍 DMA 时释放 backing；须由 runner group/device teardown 撤销资源。此项只验证当前 StorAHCI x86-64/QEMU 单命令路径，不代表写入、任意设备或任意 `.sys` 兼容。
+
+2026-12-07 e1000 的 Ubuntu `6.8.0-31-generic` QEMU runner 已实际启动，但 `driver_compat_linux_module_load` 返回错误，runner 记录 `module rejected`、退出码 4；因此 `.ko` 尚未进入 `module_init`，也未绑定到模拟网卡或进行收发。首次精确诊断给出缺少已实现 shim 的导入 `netdev_err`；尚未确认它之后还有哪些加载/初始化阻塞。串口证据：`build/e1000-qemu/os-qemu/serial.log`。已启动针对该导入和重现 harness 的修复工作，不能把已打包/已启动误报为 e1000 可运行。
+
+同日 e1000 加载器诊断推进：`netdev_err`、`netdev_info`、`netdev_warn` 已作为仅诊断用途的日志接口解析；本 OS 还没有 Linux 内核日志级别/设备日志 sink，当前明确丢弃这些 variadic 日志且不解引用 guest 参数。下一轮同镜像加载推进到下一个缺失导入 `cancel_delayed_work_sync`，仍未进入模块 init。反汇编跟踪确认它位于 `e1000_down_and_stop`/`e1000_remove` 清理链，`ndo_stop` 的 `e1000_close` 会进入该路径，因此它不是可忽略的未调用导入；Ubuntu 目标 profile 目前仅测得 `work_struct`，没有 `delayed_work`、`timer_list` 布局或定时器语义。必须先实现精确 ABI 与同步取消生命周期，不能用空成功返回替代。QEMU 源 harness 已补入 1024-page memory broker manifest 资源，越过此前 runner exit 17 的资源配置失败并实际到达模块加载阶段。
+
+同日测量 Ubuntu 6.8.0-31 `delayed_work` 与 `timer_list`：经 SHA 校验的目标 headers 包编译布局探针得到 `sizeof(delayed_work)=88`（`work@0`,`timer@32`）以及 `sizeof(timer_list)=40`（`entry@0`,`expires@16`,`function@24`,`flags@32`）。此布局测量尚未并入已绑定校验的 profile，也未实现 Linux timer queue、延迟 work 调度和同步取消，故 `cancel_delayed_work_sync` 仍须拒绝，e1000 还不能加载。
+
+后续 e1000 workqueue 开发已把该 Ubuntu delayed-work/timer/hlist 布局纳入固定 profile，增加了有界 guest timer list、延迟 work 排队/改期/取消和每次 runner step 的到期处理；`WORK_CPU_UNBOUND=8192` 明确按单一串行 guest executor 处理。QEMU 最初又被 `_raw_spin_lock_irqsave` profile gate 拦住；启用经核对的 qspinlock ABI profile 后，加载器前进到 `dma_unmap_page_attrs`。该 API 在通用 shim 中已有映射校验和撤权/copyback handler，但 e1000 QEMU manifest 尚无对应 PCI-device/DMA broker capability，所以本 runner 构建刻意不导出它；模块还没进入 `module_init`。这既不是 shim 符号缺代码，也不能靠补一个成功返回解决：下一步要给 e1000 配上真实 PCI BDF/BAR、IOMMU requester 和 DMA lease/profile，再验证映射与撤销；timer 路径本身也仍缺针对性 host 行为测试。
+
+2026-12-08 延迟 work 的 host 行为测试已新增并通过：覆盖精确目标结构与 timer flags/callback、1-jiffy deadline 前不触发/到期转 work queue、重复排队、改期、零延迟转换、延迟与 pending work 取消，以及正在执行的 self-cancel 失败关闭；`jiffies` 现在按目标 `INITIAL_JIFFIES=4294667296` 与 host monotonic ticks 动态更新。延迟 timer 的测试和 AArch64 runner 编译通过，但 e1000 QEMU 仍在有真实引用的 `dma_unmap_page_attrs` 导入处失败关闭；该 profile/manifest 尚未授予 PCI BAR 与 DMA broker，因此没有 `.ko` init 或 NIC I/O 证据。
+
+2026-12-08 delayed-work 进展校正：shim profile 现在只接受经目标 header 编译探针确认的 exact 6.8.0-31 布局（32-byte `work_struct`、88-byte `delayed_work`、40-byte `timer_list`、16-byte `hlist_node`、HZ=1000、WORK_CPU_UNBOUND=8192）；每 guest 的有界 hlist 跟踪实际 timer 节点，queue/mod/cancel 与到期转换共用串行 work-item 表。宿主在每条 guest 指令前按单调时钟更新到期状态；Linux 1-jiffy 延迟向上换算到本 OS 的 100 Hz tick（最短 10 ms），因此不会提前触发。导入的 `jiffies` 使用专门的只读数据槽，由 runner 在进入 guest 前以宿主权限更新；guest 仍不能写该槽。Host 验证覆盖 exact profile 接受与字段偏移漂移拒绝，并通过 Linux work-layout 与 DBT 两组测试；尚未有 queue/cancel/mod 的端到端行为测试。当前源 harness 重新构建成功并复现模块加载首拒绝为 `dma_unmap_page_attrs`、runner exit 4；该符号确实调用现有 DMA unmap/copyback/lease-revoke handler，但当前 manifest 只有 1024-page guest-memory broker，没有 PCI DMA capability、DMA broker 或 struct-page layout，因此不启用此导入。`.ko` 尚未进入 init，也没有 NIC I/O 验收。
+
+随后增加 `scripts/test-linux-delayed-work-host.ps1`，通过 DBT hostcalls 实际验证 `init_timer_key`、`queue_delayed_work_on`、`mod_delayed_work_on` 与 `cancel_delayed_work_sync`：one-jiffy timer 在 deadline 前仍为延迟状态，deadline 到达后转成 pending；重复 queue 返回 false；重新设长/短 deadline、零延迟转 pending、到期前取消、到期后取消及运行中同步自取消 fail-closed 均通过。测试中修正了 timer flags 的 32-bit 读取和 work FIFO 初始序号。`jiffies` slot 现在每条 guest step 从 OS 单调 tick 动态换算为目标 HZ，并从 `INITIAL_JIFFIES=4294667296` 起算，保留 unsigned wrap；guest 只读。x86 host 测试、DBT host 测试和 AArch64 runner 打包编译通过。QEMU 的最新实际解析仍停在 `dma_unmap_page_attrs`；尚未实际观测 guest 中的 jiffies 递增，因为模块未能加载到 init。
+
+2026-12-08 e1000 DMA 授权与 PCIe 拓扑复验：QEMU monitor 确认原始 e1000 位于 bus 0，内核按 `pci_requester_dma_isolation_ready()` 对 bus-0 requester 明确 fail closed，因此没有放宽隔离校验。源码 harness 现把 e1000 放到 QEMU PCIe root port 后；monitor 复验实际拓扑为 root port `00:02.0`、e1000 `01:00.0`（8086:100e），BAR0=`0x81000000..0x8101ffff`。manifest 明确授予该 BDF 的 read/write/DMA、BAR0 的 32 页 MMIO 与 1024 页 broker；runner profile 同时绑定 Ubuntu 6.8.0-31 PCI BTF/header layout、DMA capability、`struct page` 与 MMIO grant。QEMU 已接受 DMA isolation capability 与 BAR0 grant，loader 越过 `dma_unmap_page_attrs`，当前首个真实拒绝导入为 `napi_consume_skb`，runner exit 4；模块仍未进入 `module_init`，也没有网卡 probe、注册或收发证据。`napi_consume_skb` 承担 skb 引用计数及缓冲区释放，不能用空 shim 代替；仍需实现并验证精确 skb 分配/所有权/释放 ABI 后，才能继续追踪加载器与 probe。
+
+2026-12-08 e1000 Linux `.ko` 运行追踪更新：Ubuntu `6.8.0-31-generic` header/layout profile SHA-256=`2d442b193153ea4972811c98291be6cc1e7dc2a7f479be29e6fa97ec18fecd06`（源文件 `config/linux-e1000-netdev-layout-ubuntu-6.8.0-31-generic.json`）。该 profile 将 NAPI 关键布局固定为 `napi_struct=400`、`state@16`、`defer_hard_irqs_count@28`、`gro_bitmask@32`、`list_owner@52`、`dev@56`、`skb@256`、`rx_list@264`、`rx_count@280`；`net_device` 的 `gro_flush_timeout@232`、`napi_defer_hard_irqs@240`，并记录 Ubuntu 6.8 NAPI 状态掩码。
+
+精确 shim 增补 `netif_schedule_queue`/`netif_tx_wake_queue` 的有界 qdisc 状态与去重队列、受限 `napi_complete_done` 和 allocator-owned 线性 skb 的 `skb_put`。`skb_put` 只对 runner 跟踪且元数据、线性范围和 `skb_shared_info` 均通过校验的缓冲区扩展 `tail/len` 并返回原 tail；越界、非线性、非空 GRO/list、missed NAPI 重排及不支持的外部 skb 所有权都失败关闭。DMA sync 导入也接入现有 device/IOVA/方向/范围能力检查：streaming map 从 device-owned 开始，CPU/device sync 在 guest 与设备可见 backing 之间按方向同步内存并转换 owner；重复同方向同步不重拷贝，coherent mapping 目前不接受 streaming sync API，撤映射只在设备仍拥有 FROM/BIDIRECTIONAL 缓冲时 copyback。
+
+宿主 DBT 行为测试通过，涵盖 qdisc scheduling/XOFF/wake、受限 NAPI completion 及 RX `skb_put(128)` 的 headroom、tail、length 和 packet bytes。最新新鲜 QEMU 串口时间 `2026-12-08 03:33:48`（`build/e1000-qemu/os-qemu/serial.log`）已越过上述导入，首个真实加载拒绝为 `unregister_netdev`，runner exit 4；因此该模块仍未进入 `module_init`，没有成功 probe、netdev 注册、IRQ/DMA 收发或 NIC 网络服务证据。`napi_build_skb` 建立的外部 RX page ownership 和 Linux netdev 注册/注销生命周期仍未实现；本次结果只表示加载器追踪推进到下一个缺口，不表示可用的 `.ko` 驱动支持。
+2026-12-08 Windows Storport/VT-d 修复与隔离写入验收：Intel VT-d 的 ECAP.IRO 指向 IVA/IOTLB 寄存器对的基址；IOTLB_REG 位于基址 +0x8。此前寄存器失效写入/轮询错误地访问 IVA 地址，可能遗留相同 IOVA 的旧设备 TLB 权限。内核现保留 IRO 基址用于 IVA，并对 IOTLB_REG 的 +0x8 地址写入和等待 IVT 清除，且检查寄存器窗口边界。独立 QEMU StorAHCI profile 重新构建后运行原始 Windows 11 storahci.sys：日志观察到 IOTLB 命令写入 0xf8，DMA READ 路径权限为设备写，DMA WRITE 路径权限为设备读且映射/刷新成功；miniport 完成真实 WRITE(16) 到 LBA 4095（512 字节，QEMU NCQ/backend 写成功），随后真实 READ(16) 回读并通过固定 pattern 比较。此前的 READ(16) sector 2 ext2 magic 53 EF 也在同一运行中通过。脚本显式要求成功 marker、正常 QEMU 退出和原镜像哈希保持不变；原始 build/ext2-demo.img SHA-256 仍为 D8E6DECA9756F77AA9ACE32BEF3FDBC6A5EA1AA629E1EA9C9AC6AA6B5DE0F1CB。可写测试只落在独立副本 build/windows-storahci-qemu/storahci-write-test-20261208-084136.img，该验证证明当前 QEMU StorAHCI profile 的受限 I/O 路径，不代表任意 .sys、真实主机硬件或所有 VT-d 实现均兼容。详细串口与 QEMU trace：build/qemu-x86-windows-storahci.log、build/windows-storahci-qemu/ahci-trace.log。
+
+2026-12-08 e1000 最新新鲜 runner（SHA-256 `6FC84B5D2A7D587FC2A8138C75E548080F390EE00D9FE0F7797B6231A95C7BA2`）已通过 `___pskb_trim` 的符号解析；该 shim 仅实现匹配 Ubuntu 6.8 e1000 jumbo-RX 中删去最后分片末尾 4 字节 FCS 的路径，并要求 skb、DMA 方向/解除映射及每个 page-frag 所有权均通过校验。Linux delayed-work host suite 加入了该分片裁剪正向用例和无效状态拒绝用例，最新执行通过。QEMU 随后在 `napi_schedule_prep` 导入处 fail-closed，runner exit 4；串口 `build/e1000-qemu/os-qemu/serial.log`。因此 `.ko` 仍未进入 `module_init`，也未验证 NAPI 中断调度或网卡收发。`napi_schedule_prep`、`netif_napi_add_weight` 和 `alloc_etherdev_mqs` 的目标 ABI/调用点已测量，runner 侧 NAPI 与 `net_device` 生命周期尚在实现；不能把这次导入推进描述为真实网卡驱动已启动。
+
+同日后续 fresh QEMU runner（构建时间 17:04:50，SHA-256 `1141498A0A40FA1ABEF1EFDE607E6FEA2673C000A92173A0A6683822F175B942`）与 17:05:32 串口日志已越过 `napi_schedule_prep`，新的当前阻塞是 `__napi_schedule`（`linux-ko import rejected`，runner exit 4）。配套 Linux host 套件当前 41 个用例通过，包含精确 e1000 net_device owner、NAPI 初始化/调度状态和此前 FCS fragment trim；QEMU 仍未证明模块初始化成功、`register_netdev` 完成或网卡收发。下一步实现受限的 NAPI poll scheduling 并按 fresh QEMU 结果继续处理导入/运行边界。
+
+17:13 后续 runner（SHA-256 `263B8B6DBE385E800BC081117214E75697BAF842B66C7358ACE201D7EAAE1901`）已加入受限 `__napi_schedule` 队列、IRQ 返回后串行 poll callback、full-budget requeue 和 stop drain；对应 host 场景通过。fresh QEMU 在 `disable_hardirq` 导入处 fail-closed（serial 17:13:36，runner exit 4），仍未进入模块初始化。精确反汇编将该导入定位到 e1000 的 `e1000_netpoll`：它读取 PCI IRQ，调用 `disable_hardirq`，未被处理时再调用同样尚未实现的 `enable_irq`。这两个 IRQ 屏蔽接口需要配对的状态语义；不能用空成功返回替代。
+
+
+2026-12-08 17:25 e1000 fresh-run checkpoint: runner ELF `build/e1000-qemu/e1000-os-runner.elf` SHA-256=`6FA184503E98B5D4BB67B7768850F3B722EBA16BC1FC6279FEEDF180ED53B2D9`; embedded Ubuntu `6.8.0-31` e1000 module SHA-256=`15B2F6816E6DE7FE9B6061235D24522807A202101ECB3C4DEC191DE06E648F1C`. Fresh serial `build/e1000-qemu/os-qemu/serial.log` (17:25:07) advanced past `__folio_put`; the loader now fails closed on undefined kernel data import `random_kmalloc_seed`, runner exit 4. `__put_devmap_managed_page_refs` remains unsupported on invocation because this synthetic runner has no dev_pagemap/device-page ownership; ordinary tracked order-0 RAM is handled by `__folio_put` and has host coverage. The module still has not entered `module_init`; no probe, registration, or NIC I/O is evidenced.
+
+Pinned target config confirms `CONFIG_RANDOM_KMALLOC_CACHES=y`. Ubuntu's Linux 6.8 ABI defines `random_kmalloc_seed` as `unsigned long __ro_after_init`, initialized from `get_random_u64()` while constructing kmalloc caches. The three e1000 relocations at `.text+0x4965`, `0x4ede`, and `0x14537` feed the seed into the callsite hash used to select a randomized kmalloc cache partition; the resulting cache pointer is passed to `kmalloc_trace`. This is allocator hardening behavior, not a disposable constant. Do not resolve it to zero or another fixed seed. Next implementation boundary: source the value from this OS's CSPRNG per runner/load and provide a profile-pinned synthetic cache table plus exact `kmalloc_trace` allocation validation, or keep loading fail-closed until that allocator contract exists. Linux 6.8 source references: [`slab_common.c`](https://github.com/torvalds/linux/blob/v6.8/mm/slab_common.c) and [`slab.h`](https://github.com/torvalds/linux/blob/v6.8/include/linux/slab.h).
+
+2026-12-08 18:01 fresh e1000 loader checkpoint: runner ELF SHA-256=`B4DE263AFAF31313A63CDBA56986CCBB0C1EA1A510C27560830E838C93FB1FB0`; serial `build/e1000-qemu/os-qemu/serial.log` timestamp `18:01:02`. The runner now resolves the pinned module's randomized slab imports using a per-runner `SYS_RANDOM_BYTES` seed, a guest read-only synthetic kmalloc cache-token table, and exact `kmalloc_trace` tuple checks; profile-pinned `__kmalloc` accepts only the measured flag subset and tracked allocations. The next loader rejection is `synchronize_irq` (runner exit 4). `dev_addr_mod` is also resolved through a narrow Ubuntu 6.8 singleton address-list model: `netdev_hw_addr` is a tracked allocation with a black RB root and one list node; only e1000's `(offset=0,len=6)` call is accepted, and the handler mirrors address bytes into `dev_addr_shadow`. Exact header probe/profile values are anchored in the validator (canonical layout hash `851178fe364f170dfa572c190b828e6cc8c8ae60e6005ffba958b90f7a1076af`; complete JSON SHA-256 `1d844b9d842733e554760c5e80dccd98c77aa7a638b8978e7cba4cde9e7e56e5`). Linux delayed-work host suite passes including positive address update, invalid offset, shadow/tree invariants and kmalloc token/exhaustion cases. This remains ELF import preflight: the e1000 module has not entered `module_init`, registered a NIC, or transferred network packets.
+
+
+2026-12-08 18:12 fresh e1000 QEMU checkpoint: runner ELF SHA-256=2435DAA7D550D9ECF8A07B1D5168FFD1F5ECDD4276C764C113D6FA1135A77190; serial build/e1000-qemu/os-qemu/serial.log timestamp 18:12:21. The pinned Ubuntu 6.8 e1000 import pass now resolves vzalloc/vfree using only the measured 10,240-byte TX and 4,096-byte RX metadata allocations. Each allocation is zeroed, page-rounded, placed in a separate guest VMALLOC interval with a guard page, recorded against the active netdev owner, and freed only by exact alias; the host suite passes exact-size, zeroing, range, unsupported-size, vfree, and double-free cases. QEMU advances to the next fail-closed import, napi_enable (runner exit 4). No module_init, successful probe, netdev registration, IRQ/DMA operation, or packet I/O has occurred. This is progress in one pinned module's import preflight, not general .ko support.
+
+
+2026-12-08 18:17 fresh e1000 QEMU checkpoint: runner ELF SHA-256=16BD7B6F99C886581313A912261D93C1CE250327DCCC9663D799B1AEF484E3E7; serial build/e1000-qemu/os-qemu/serial.log timestamp 18:17:49. Profile-pinned napi_enable/napi_disable now enforce the measured NAPI state transitions (25→16 and 16→25), unique registered netdev/NAPI ownership, weight, list links, idle poll queue, and no active IRQ dispatch; host suite passes both valid transitions and invalid-state cases. Fresh QEMU passes these imports and now stops at netif_device_attach (runner exit 4). This remains pre-module_init: no successful e1000 initialization, probe, registration, or packet I/O has been demonstrated.
+
+
+2026-12-08 Windows .sys host-side correctness fix: IoDeleteDevice now checks that its target is an exact IoCreateDevice-tagged heap allocation with at least the profile's DEVICE_OBJECT size, and preflights the device-chain link for write access before freeing/unlinking. A forged/staged device object is rejected without changing DRIVER_OBJECT.DeviceObject; regression coverage is in 	ests/windows_device_stack_host_test.c. The Windows host suites passed. This hardens one shim refusal path; it adds no new driver callback or QEMU compatibility evidence. stornvme.sys remains blocked at StorPortInitialize because its reported feature bits require unmodeled MFND/SRB and teardown behavior.
+
+
+2026-12-08 18:23 fresh e1000 QEMU checkpoint: runner ELF SHA-256=267BCFCD893D2662243EB392D938CBB9625D7E1130E4B9906C059DDE9D9A701C; serial timestamp 18:23:22. Added exact netif_device_attach semantics for the pinned Ubuntu 6.8 net_device.state@352: on the one registered netdev, set PRESENT idempotently when stopped; reject a detached device with START set because TX queue wake/watchdog behavior is not modeled. Host coverage passes the attach, idempotence, and unsupported running-device cases. Fresh QEMU now rejects the next import, pci_enable_wake (runner exit 4). The module has still not reached module_init; this is import-preflight progress only.
+
+
+2026-12-08 Windows .sys host-side IRQL contract fix: IoGetAttachedDeviceReference and ObfDereferenceObject now reject calls above DISPATCH_LEVEL, before changing the tracked device reference ledger. Regression cases cover PASSIVE/DISPATCH success and above-DISPATCH rejection with unchanged ledger; the Windows host suite passed. This enforces the modeled API contract and has no new QEMU driver-path evidence.
+
+
+2026-12-08 18:28 fresh e1000 QEMU checkpoint: runner ELF SHA-256=27C2C79D5F673FE5B8786814DDE8F9F668A7A5F2DE25AEB20F43D2D91EC2985B; serial timestamp 18:28:30. The pinned pci_enable_wake shim accepts only the exact bound PCI device, D3hot/D3cold, enable=false, and runner wakeup-prepared=false; it rejects enable=true, other states, wrong devices, or pre-prepared wake state. Host suite passes the bounded cases. QEMU advances to pci_save_state and stops there (exit 4); module initialization has not started.
+
+
+2026-12-08 18:32 fresh e1000 QEMU checkpoint: runner ELF SHA-256=CBFF5C4D2637DE0DD0A2C26F1626346590F1C5DE498D98CF4A735C5D416D3A84; serial timestamp 18:32:27. pci_save_state is now profile-bound to the exact assigned PCI device and snapshots the 16 standard configuration DWORDs through the device-capability config-read syscall; read failure reports -EIO without replacing the previous snapshot. Host cases pass. Optional PCIe/PCI-X/LTR/AER state and generic suspend/restore are not implemented. QEMU advances to device_set_wakeup_enable (exit 4). A bounded shim has host coverage now: only the embedded device in the exact PCI object and enable=false is accepted; enable=true returns -EOPNOTSUPP; fresh QEMU confirmation is pending.
+
+
+2026-12-08 18:35 fresh e1000 QEMU checkpoint: runner ELF SHA-256=4218C56E15B38FCE95D2CAD28FB63F6D5612BF4A78AECDED0E621E7605F20F99; serial timestamp 18:35:16. device_set_wakeup_enable now accepts only the pinned PCI device's embedded device object and enable=false; enabling wake returns -EOPNOTSUPP, because wake-on-LAN/system wake is not modeled. Host suite passes. The e1000 object has one pci_save_state call at probe and no pci_restore_state import; that shim remains a single-call-site runner-private snapshot, not a general Linux PM implementation. Fresh QEMU advances to netif_carrier_off (exit 4), still before module_init.
+
+
+2026-12-08 18:52 fresh e1000 QEMU checkpoint: runner ELF SHA-256=456660719895583859839C8128196D5865A2B23C358C8ED239053154D39E2279; serial timestamp 18:52:23. The profile now measures Linux carrier counters (carrier_up_count@752, carrier_down_count@756). Added the existing reserved SYS_NETDEV_SET_LINK_STATE=99 path: it requires the caller's Device and Endpoint capabilities and matching owner group, then queues a coalesced lwIP link-state callback; teardown/inactive endpoints reject changes. netif_carrier_off changes the pinned NOCARRIER bit and increments the down counter only after the endpoint accepts the state change, with host coverage for transition, idempotence, and rejection. Fresh QEMU resolves this import and rejects the next import pcpu_hot (exit 4). The handler has not run; the module remains before module_init.
+
+
+2026-12-08 Linux ELF loader weak-import semantics: an explicit DRIVER_COMPAT_ELF64_RESOLVE_ABSENT result now allows weak undefined symbols to resolve as zero for R_X86_64_64, R_X86_64_32, R_X86_64_32S, GOTPCREL, GOTPCRELX, and REX_GOTPCRELX; strong unresolved and any negative/denied result remain rejected. Weak PC32, PLT32, and PC64 are still rejected because the offline loader lacks the final guest base for their relocation values. scripts/test-linux-weak-import-loader.ps1 passes its synthetic ET_REL cases. Runtime integration is pending: the packaged Module.symvers set is allowlist-filtered, so a profile miss cannot safely prove a symbol is absent from the target kernel.
+
+
+2026-12-08 e1000 compatibility scope audit: the pinned Ubuntu 6.8.0-31-generic e1000.ko is 365,801 bytes and its audited object has 154 active imports; the fresh runner currently fails preflight at pcpu_hot, before any driver callback. pcpu_hot has two exact PC32 relocations in e1000_down (.text+0x7202, .text+0x720d) that use GS-relative preempt_count@8 and cpu_number@12 from the pinned 64-byte pcpu_hot layout. A constrained local GS/per-CPU instance is needed; a constant/host pointer is not equivalent. After import resolution, the probe needs exact PCI match and resource unwind. Bringing the NIC online additionally requires a network admin-up path invoking ndo_open, then DMA ring ownership, IRQ/NAPI, skb/GRO, packet service, and teardown. Existing netdev endpoint registration by itself does not start e1000_open. Artifacts: build/e1000-import-audit-pinned.txt, build/e1000-driver-disasm.txt, build/e1000-ubuntu-6.8.0-31.ko. No real .ko initialization or packet I/O is yet proven.
+
+
+2026-12-08 19:00 fresh e1000 QEMU checkpoint: runner ELF SHA-256=36EEF9687CDB83E471B02B6AED5E73361EA4E43FEF1EF7563C15744AB393582A; serial timestamp 19:00:53. pcpu_hot is now explicitly admitted by the Ubuntu 6.8 profile at System.map offset 0x34340 (64-byte structure inside the 0x38000 kernel per-CPU region). The loader accepts only the two measured e1000_down GS-relative PC32 relocations; the runner seeds per-runner GS shadow preempt_count=0x80000000 and cpu_number=0, leaving other fields zero. Host suite passes and fresh QEMU resolves pcpu_hot; the next import blocker is __local_bh_enable_ip at e1000_down+0xd9 with the paired ip and 0x200 arguments. Still pre-module_init; no driver callback or packet traffic has run.
+
+
+2026-12-08 19:11 fresh e1000 QEMU checkpoint: runner ELF SHA-256=AFF85CE3D0E32ABDFECCA4BA26B04939EC8D59E04CEC198EB42B0B694A2A49DB; serial timestamp 19:11:34. __local_bh_enable_ip now accepts only the pinned e1000_down+0xd9 callsite, cnt=0x200, CPU 0, no IRQ/NAPI work pending, and preempt-count exactly 0x80000200, then restores PREEMPT_ENABLED=0x80000000; the Linux delayed-work host suite passes valid and fail-closed cases. Fresh QEMU resolves it and stops at netif_device_detach (exit 4), still before module initialization.
+
+
+2026-12-08 19:19 fresh e1000 QEMU checkpoint: runner ELF SHA-256=B083CE44003076ED3542159BB3CFAACCCC687FC2856109EE8EAB4A5B7648F5A4; serial timestamp 19:19:09. For the correct pinned e1000.ko (SHA-256 15B2F681…), netif_device_detach has two measured callsites in e1000_io_error_detected and __e1000_shutdown. The constrained shim validates the registered tracked netdev and its single TX queue; it clears PRESENT, and when START is set applies the Linux DRV_XOFF queue transition. Repeated detach is idempotent; host suite passes. Fresh QEMU resolves the import and reaches system_state (exit 4), still before module_init.

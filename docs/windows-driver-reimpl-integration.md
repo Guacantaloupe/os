@@ -151,19 +151,125 @@ endpoint, serializes each delivered interrupt through the verified
 returns with a valid BOOLEAN result. Orderly stop drains and unbinds that route,
 keeps PCI bus mastering disabled, then permits `DriverUnload`. This route is
 x86-only; it does not model a hardware-derived Windows IRQL, shared or threaded
-interrupts, DPCs, or concurrent callbacks. `StorPortNotification` supports
-`QueryTickCount` and a one-active-SRB `RequestComplete` check; other
-notification types fail closed. The runner now builds one checked SRB at a
+interrupts, or concurrent callbacks. It serializes the configured Storport DPC
+and spin-lock paths. `StorPortNotification` supports `QueryTickCount`, the
+required DPC/spin-lock operations, and a one-active-SRB `RequestComplete`
+check; other notification types fail closed. The runner now builds one checked SRB at a
 time and passes it through `HwStartIo`; it probes capacity, registers the
 manifest-authorized block endpoint, and maps each request object only into the
 guest DMA aperture and the selected device's IOMMU domain. Supported commands
 are READ(16), WRITE(16), and SYNCHRONIZE CACHE(10), with one SG element and a
 ten-second completion deadline. It closes the endpoint before orderly device
-teardown. The path still lacks Storport queues, DPCs, shared/threaded IRQs,
+teardown. The path supports a bounded serialized DPC queue and one active
+SRB; it still lacks Storport's general request queues, shared/threaded IRQs,
 concurrent callbacks, and general SCSI command coverage. Although all 24
 `storahci.sys` import names resolve in the static profile, that is not evidence
-that this driver initializes or runs on hardware. No real `.sys`, guest
-callback, QEMU, or hardware run has validated this path.
+of working storage I/O. A QEMU run now executes the unmodified Windows
+`storahci.sys` through `HwFindAdapter`, `HwInitialize`, `HwBuildIo`, and into
+the `HwStartIo` request path on a QEMU AHCI controller with a present SATA
+link (`PxSSTS=0x113`, DET=3). It does not yet discover a device or complete a
+SCSI request.
+
+### StorAHCI command-table failure trace (historical)
+
+The current QEMU snapshot records `PxCLB=0x40000` and `PxCI=0x2`, so the
+miniport issues command slot 1. The command-list DMA snapshot shows slot 1's
+header flags/PRDTL (`DW0=0x00010005`) but a zero CTBA at header offsets `+8`
+and `+12`; the slot-0 CTBA is `0x40500`. QEMU then reports VT-d reads from
+IOVA `0x0..0x7c` and an all-zero command FIS. The fault is therefore before
+ATA IDENTIFY; this trace contains no IDENTIFY command and does not demonstrate
+disk access.
+
+Runtime diagnostics also confirm that StorAHCI calls
+`StorPortGetPhysicalAddress` for SRB-null pointers inside the allocated
+uncached common-buffer window. The shim returns the corresponding contiguous
+IOVA (`0x40000 + offset`) and the remaining mapped length, with bounds and
+read/write mapping checks. This corrects the common-buffer API lifetime so
+the exact owned allocation can be queried during FindAdapter or later adapter
+callbacks; it does not explain the missing slot-1 CTBA, which remains
+unresolved in that earlier run. Subsequent tracing found that the table lives
+in a per-SRB extension DMA allocation, separate from the common command-list
+allocation; the old debug reader incorrectly assumed both shared one DMA
+region. Do not use the old zero-FIS report as evidence about the newer run.
+
+### Latest StorAHCI QEMU trace (2026-12-07)
+
+The runner now gives the active SRB's 10,784-byte miniport extension a separate
+device-visible DMA backing. The checked `StorPortGetPhysicalAddress` call for
+the miniport extension returns IOVA `0x2100`; StorAHCI writes that value into
+slot 1 CTBA. The passive AHCI trace was corrected to find command tables by
+IOVA across all currently installed DMA regions and to report unavailable
+tables/PRDTs explicitly. It now reads the actual slot-1 FIS as
+`27 80 EC 00 00 00 00 A0 ...` (Register H2D, ATA IDENTIFY DEVICE) and the first
+PRDT as IOVA `0x45000`, 512 bytes.
+
+QEMU confirms the command-table IOVA is translated (`0x2000 -> GPA 0x2008000`),
+prepares the 512-byte PRDT, completes the ATA command, raises PSS/DHRS, and
+delivers MSI vector 96. The guest receives the IRQ and runs the Storport DPC;
+the target record reaches kind 1. The original REPORT LUNS SRB remains active,
+however: completion count is zero, and the probe times out at stage 12 with
+SRB stage 8. The last Storport notification in the failed run is
+`ReleaseSpinLock` (`0x1004`); no `RequestComplete` was observed. Therefore the
+notification trace for the active SRB is exactly
+`AcquireSpinLock`, `ReleaseSpinLock`, `AcquireSpinLock`, `ReleaseSpinLock`,
+`IssueDpc` (`0x1002`); it contains neither `NextRequest` (`1`) nor
+`RequestComplete` (`0`). The runner was updated to drain the bounded serialized
+DPC queue (up to 32 callbacks with per-callback fuel/deadline checks) after an
+interrupt. A repeat QEMU run still timed out at the same stage with the same
+five notifications, one serviced IRQ, and zero SRB completions. This rules out
+a queued follow-up DPC being stranded by the one-callback service path. The
+remaining blocker is a StorAHCI post-IDENTIFY state/callback condition; do not
+re-dispatch or complete the original SRB in the runner without a guest-issued
+Storport signal. The trace still does not establish successful SCSI discovery
+or a registered block device.
+
+### StorAHCI post-IDENTIFY callback trace (2026-12-07)
+
+The last bounded diagnostic run used
+`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-windows-storahci-qemu.ps1 -ReuseBootImage -TraceAhci -WaitSeconds 120`.
+It timed out at probe stage 12 / SRB stage 8 with target kind 1 and zero SRB
+completions. Temporary interpreter-only tracing of the StorAHCI helper showed
+the active SRB at `0x77cf0`, target extension at `0x39810`, and its aligned
+miniport context changing from flags `0x101`, state code `0xff`, callback
+`0x10480` to flags `0`, state code `0xec`, and callback `0` during DPC work.
+At RVA `0x4a21`, the target state record points to guest address
+`0xffff800000000100`; RVA `0x4a30` observes `EBP=0x101` after the equality
+check, and the target reaches kind 1 at `+0x18`. The same DPC then enters
+StorAHCI RVA `0x10480` with RCX=`0x39810`, RDX=`0x77cf0`, R8=`0x248de8`; it
+returns and the runner drains the DPC queue, but the active SRB remains
+uncompleted.
+
+Static analysis shows RVA `0x10480` is a StorAHCI SRB/SRBEX parser and state
+helper, not an OS completion callback. Its direct call sites are RVAs
+`0x17fe6`, `0x1981a`, and `0x277e2`; callers continue with their own state
+checks. The routine's imported calls resolve to `StorPortGetUncachedExtension`
+and `StorPortExtendedFunction`, not `StorPortNotification`. StorAHCI's direct
+`RequestComplete` call is at RVA `0x66db` (notification type 0), guarded by
+the SRB extension's `+0x1104` bit `0x400`, callback field `+0x2968`, and
+special built-in state-slot exclusions. The observed path had a nonzero
+callback and instead queued an `IssueDpc` (type `0x1002`); no type-0
+`RequestComplete` or type-1 `NextRequest` appeared in the five-entry
+notification trace. `StorPortCompleteRequest` is not imported. The run does not
+support adding a synthetic completion or changing the DPC ABI; the next
+unresolved point is the driver's post-callback queue/state transition that
+should produce a Storport completion signal.
+
+A follow-up read-only runner snapshot was added at the precise boundary after
+the StorAHCI ISR returns and before the queued DPC starts, then repeated after
+the DPC drains. For the active REPORT LUNS SRB, the aligned miniport context
+before DPC had `+0x1100=0x101`, `+0x1104=0x2`, `+0x110e=0xec`, and
+`+0x2968=0x10480`; its operation buffer was `0xffff700000005900`, length 512,
+and target slot 1. The selected target was already kind 1, with `+0x24=0`.
+After DPC, `+0x1100` was cleared to 0, `+0x1104` remained 2, `+0x110e` remained
+`0xec`, and the callback pointer was cleared; the target remained kind 1 and
+its `+0x24` state changed to `0x200`. The selected queue entry changed from
+zeroed fields to signature `0x53494444` with its following three qwords equal
+to `0x2020202020202020`; the six adapter queue-state words were
+`[0, 234816, 0, 1, 4, 0]` both before and after. These observations show the
+driver callback and DPC state transition ran, but they do not explain the
+queue-entry signature's semantics or produce an SRB completion. The same run
+still timed out at block-probe stage 12 / SRB stage 8 with zero completions;
+the runner did not synthesize a completion or write guest state.
 
 The kernel block registry keeps an endpoint-backed device slot after its
 service thread exits, closes the old endpoint, fails queued calls, and marks
@@ -193,10 +299,74 @@ The ten-second deadline covers `HwStartIo`,
 the ISR callback, and completion waiting; expiry fail-stops the runner so the
 device cannot retain access to released pages.
 
-This is still a narrow x86-64 PCI/MSI Storport path: one active SRB, one SG
+This remains a narrow x86-64 PCI/MSI Storport path: one active SRB, one SG
 element, no Storport queue, no DPC or threaded/shared IRQ support, and no
-general SCSI command set. Neither this path nor arbitrary `.sys` compatibility
-has been validated by a build, guest run, QEMU, or hardware run.
+general SCSI command set. The earlier QEMU trace failed before real block I/O;
+the 2026-12-08 result below supersedes that specific failure but does not
+establish arbitrary `.sys` compatibility.
+
+### StorAHCI READ(16) QEMU validation (2026-12-08)
+
+The StorAHCI-only profile now issues one real `block_device_read(2, 2, 1)` and
+waits for the guest-side test result instead of stopping at DriverEntry. The
+runner removes the request MemoryObject's writable CPU mapping before creating
+the `DMA_DEVICE_WRITE` lease, then restores a read-only alias for the owning
+runner group. The DBT DMA aperture permits a read-only region, and the SRB
+`DATA_IN`/`DATA_OUT` flags drive separate access checks; the kernel's existing
+DMA lease exclusion was not weakened. Local WDK `srb.h` confirms the x64 SRB
+Flags field at offset `0x0C` and `SRB_FLAGS_DATA_IN=0x40`,
+`SRB_FLAGS_DATA_OUT=0x80`.
+
+The isolated QEMU run completed READ(16) CDB `0x88` for 512 bytes with SRB
+success, SCSI status 0, and exact transfer length 512. The block endpoint
+replied success; the kernel verified LBA2 bytes 56..57 as `53 EF` (ext2 magic
+`0xEF53`). Evidence is in
+[`build/qemu-x86-windows-storahci.log`](../build/qemu-x86-windows-storahci.log):
+`windows StorAHCI block SRB result = 0`, `sector 2 read rc=0`, and
+`READ(16) sector 2 ext2 magic PASS`. The success path removed the guest DMA
+aperture, unmapped the IOMMU lease and CPU alias, revoked the transferred
+capability, then replied to the kernel. Timeout/failure remains fail-stop so
+potentially active DMA backing is retained until runner group teardown. This
+validates one read on the configured QEMU StorAHCI path only. A separate
+WRITE(16) diagnostic is recorded below; other controllers and arbitrary `.sys`
+drivers remain unverified.
+
+### StorAHCI WRITE(16) payload diagnostic (2026-12-08)
+
+An isolated QEMU run wrote LBA 4095 only in a timestamped copy of
+`build/ext2-demo.img`. Before `HwStartIo`, the runner's CPU mapping and DBT
+guest mapping both contained the expected pattern (`qword0=0xA77A1D30CAEF80A5`,
+`qword1=0x8DA0471A30D5EA8F`); both mappings still matched after the `.sys`
+reported successful SRB completion. A monitor snapshot taken immediately
+after WRITE completion and before the readback showed the same pattern at
+translated guest physical address `0x01fc5000` (the request's IOVA `0x1000`),
+so the test payload and IOMMU translation reached the guest DMA page. The
+QEMU's NCQ trace parses the command as one sector at LBA `0xFFF`, then records
+`dma_blk_io` with `to_dev=1`, a 512-byte `blk_co_pwritev` at byte offset
+2,096,640, and `ret=0`. A monitor-side `qemu-io` read at the WRITE-completion
+pause, before the guest's readback, already sees sixteen zero bytes. The
+following READ(16) also completed successfully but returned zeros, and the
+private image remained zero. `info block` identifies the active raw backend as
+the timestamped clone and `info blockstats` reports one 512-byte write. The
+QEMU IOTLB trace for the WRITE's request IOVA `0x1000` reports leaf value
+`0x2005002`, with write permission but no device-read permission. The runner
+requested `DMA_DEVICE_READ` for this WRITE; the current kernel maps that to VT-d
+read bit 0, so the observed effective IOTLB permission does not match the
+request. A separate qemu-io control write/read on the same disposable image
+succeeded, confirming that the raw file accepts writes. It remains unproven
+whether the stale permission comes from IOVA reuse/IOTLB invalidation or from
+the live VT-d page table; do not count this as a successful disk write.
+Evidence is preserved in
+[`ahci-write-completion-snapshot.txt`](../build/windows-storahci-qemu/ahci-write-completion-snapshot.txt),
+[`ahci-trace.log`](../build/windows-storahci-qemu/ahci-trace.log), and
+[`qemu-x86-windows-storahci.log`](../build/qemu-x86-windows-storahci.log).
+The monitor's immediate backend read is included in the completion snapshot;
+the QEMU stderr capture is
+[`qemu-stderr.log`](../build/windows-storahci-qemu/qemu-stderr.log) (empty).
+The private test image is
+[`storahci-write-test-20261208-074147.img`](../build/windows-storahci-qemu/storahci-write-test-20261208-074147.img);
+the original `build/ext2-demo.img` SHA-256 remained
+`D8E6DECA9756F77AA9ACE32BEF3FDBC6A5EA1AA629E1EA9C9AC6AA6B5DE0F1CB`.
 
 ## Static audit of real driver imports
 
@@ -225,6 +395,19 @@ require an AMD64 executable image with the Native subsystem and a valid entry
 point instead; the separate Win32 root-process loader continues to reject
 Native-subsystem images. Passing this file-format gate does not imply that the
 driver's imports or runtime behavior are supported.
+
+The local Windows `wmiacpi.sys` sample is FileVersion `10.0.26100.1150`, while
+the implemented `NT_IO_DEVICE` profile is pinned to `10.0.26100.9974`. Its
+import audit against the 9974 profile is therefore a diagnostic comparison,
+not a matching-profile compatibility result; it still has 13 unresolved
+imports and must be rejected before `DriverEntry`. Disassembly of the 1150
+sample verifies the x64 call ABI at RVA `0x145D`/`0x147A`, the
+`PoStartNextPowerIrp` then `PoCallDriver` order, and the `CurrentLocation` /
+`CurrentStackLocation` advance. This does not establish that the full 1150 NT
+object layouts match the 9974 PDB profile. Keep 1150 unsupported until a
+build-matched PDB/header profile and import/runtime audit exist. The narrow
+synthetic PDO D0-query host test validates only the shim contract; it is not a
+WMIACPI load or ACPI power-transition test.
 
 ## MMIO lease teardown
 

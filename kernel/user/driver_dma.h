@@ -213,6 +213,19 @@ static inline int driver_dma_buffer_map_direction_ex(
         buffer, device_cap, dma_permissions, dma_address_bits);
 }
 
+/* Permanently seal this MemoryObject object against CPU and device writes.
+ * Call after the writable CPU alias is removed, with a live read-only CPU map
+ * and an active DMA lease owned by this driver group. The object-level kernel
+ * seal blocks writes through every capability, including independent caps. */
+static inline int driver_dma_buffer_seal_writes(
+    const driver_dma_buffer_t *buffer) {
+    if (!buffer || buffer->object_cap == UINT64_MAX || !buffer->cpu_mapped ||
+        !buffer->dma_mapped ||
+        (buffer->cpu_map_flags & MEMOBJ_MAP_WRITE) != 0U)
+        return -1;
+    return syscall1(SYS_MEMOBJ_SEAL_WRITES, buffer->object_cap) == 0 ? 0 : -1;
+}
+
 static inline int driver_dma_buffer_create(
     uint64_t broker_cap, uint64_t device_cap, uint64_t virtual_base,
     uint64_t pages, uint32_t cpu_map_flags, uint8_t dma_permissions,
