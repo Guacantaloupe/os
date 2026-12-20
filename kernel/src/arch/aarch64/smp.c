@@ -176,8 +176,9 @@ void smp_start_aps(void) {
 
 void spin_stuck(const void *lock) {
     percpu_t *pc = percpu_self();
-    kprintf("SPIN-STUCK cpu%d lock=%p cur=%s\n",
+    kprintf("SPIN-STUCK cpu%d lock=%p caller=%p cur=%s\n",
             pc ? (int)pc->cpu_index : -1, lock,
+            __builtin_return_address(0),
             pc && pc->current && pc->current->name ? pc->current->name : "?");
     interrupts_disable();
     for (;;) cpu_halt();

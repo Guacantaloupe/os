@@ -8,9 +8,9 @@
 /* Bound user-owned pages across all address spaces together. Keep enough room
  * for large userspace DSOs (Mesa softpipe is >17 MiB) plus process images. */
 #if defined(__x86_64__)
-#define VMM_USER_OWNED_PAGE_LIMIT 262144U
+#define VMM_USER_OWNED_PAGE_LIMIT 524288U
 #elif defined(__aarch64__)
-#define VMM_USER_OWNED_PAGE_LIMIT 262144U
+#define VMM_USER_OWNED_PAGE_LIMIT 524288U
 #else
 #define VMM_USER_OWNED_PAGE_LIMIT 8192U
 #endif

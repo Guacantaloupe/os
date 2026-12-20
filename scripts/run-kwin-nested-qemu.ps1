@@ -6,6 +6,7 @@ param(
     [ValidateRange(1, 16)][int]$CpuCount = 4,
     [string]$RuntimeImage = 'build/kwin-runtime-gpt.img',
     [string]$ExtVolumeImage = 'build/kwin-ext-volume.img',
+    [string]$BaseEsp = 'esp',
     [switch]$ShowDisplay,
     [switch]$WithPlasmaShell
 )
@@ -71,21 +72,17 @@ if ((Get-Item -LiteralPath $resolvedExtVolumeImage).Length -gt 64MB) {
     throw "KDE /ext volume exceeds the 64 MiB bootdisk limit: $resolvedExtVolumeImage"
 }
 
-$baseEsp = Join-Path $repoRoot 'esp'
+$baseEsp = if ([IO.Path]::IsPathRooted($BaseEsp)) {
+    [IO.Path]::GetFullPath($BaseEsp)
+} else {
+    [IO.Path]::GetFullPath((Join-Path $repoRoot $BaseEsp))
+}
 if (-not (Test-Path -LiteralPath (Join-Path $baseEsp 'limine.conf') -PathType Leaf)) {
-    throw 'The base ESP is missing esp/limine.conf; build the x86-64 image first.'
+    throw "The base ESP is missing limine.conf: $baseEsp"
 }
 
-$bootRoot = Join-Path $repoRoot 'build/kwin-nested-esp'
-if (Test-Path -LiteralPath $bootRoot) {
-    $resolvedBootRoot = [IO.Path]::GetFullPath($bootRoot)
-    $resolvedBuildRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'build'))
-    if (-not $resolvedBootRoot.StartsWith($resolvedBuildRoot + [IO.Path]::DirectorySeparatorChar,
-                                           [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Refusing to replace staging path outside build/: $resolvedBootRoot"
-    }
-    Remove-Item -LiteralPath $resolvedBootRoot -Recurse -Force
-}
+$runId = [Guid]::NewGuid().ToString('N')
+$bootRoot = Join-Path $repoRoot "build/kwin-nested-esp-$runId"
 New-Item -ItemType Directory -Path $bootRoot | Out-Null
 Get-ChildItem -LiteralPath $baseEsp -Force |
     Copy-Item -Destination $bootRoot -Recurse -Force
@@ -102,7 +99,7 @@ if ($WithPlasmaShell) {
 # below, so replacing boot-ext2.img before that step is intentional.
 Copy-Item -LiteralPath $resolvedExtVolumeImage -Destination (Join-Path $bootRoot 'boot-ext2.img') -Force
 
-$templatePath = Join-Path $repoRoot 'build/kwin-nested-limine.template'
+$templatePath = "$bootRoot.limine.template"
 $configLines = @((Get-Content -LiteralPath (Join-Path $bootRoot 'limine.conf')) |
     ForEach-Object { $_ -replace '#[0-9a-fA-F]{128}', '' })
 $existingTags = @{}
@@ -156,11 +153,9 @@ if ($LASTEXITCODE) {
 
 $qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe'
 $ovmf = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd'
-$log = Join-Path $repoRoot 'build/qemu-x86-kwin-nested.log'
+$log = Join-Path $repoRoot "build/qemu-x86-kwin-nested-$([DateTime]::UtcNow.Ticks).log"
 if (-not (Test-Path -LiteralPath $qemu -PathType Leaf)) { throw "QEMU was not found at $qemu" }
 if (-not (Test-Path -LiteralPath $ovmf -PathType Leaf)) { throw "OVMF was not found at $ovmf" }
-$runRuntimeImage = Join-Path $repoRoot 'build/kwin-nested-run.img'
-Copy-Item -LiteralPath $resolvedRuntimeImage -Destination $runRuntimeImage -Force
 $arguments = @()
 if ($Accel -ne 'tcg') {
     $arguments = @('-accel', $Accel)
@@ -172,7 +167,7 @@ $arguments += @(
     '-device', 'pcie-root-port,id=rp2,chassis=2,slot=2,bus-reserve=1',
     '-netdev', 'user,id=net0', '-device', 'e1000e,netdev=net0,bus=rp1',
     '-device', 'ich9-ahci,id=ahci2,bus=rp2',
-    '-drive', "if=none,id=ahci-disk,format=raw,file=$runRuntimeImage",
+    '-drive', "if=none,id=ahci-disk,format=raw,snapshot=on,file=$resolvedRuntimeImage",
     '-device', 'ide-hd,drive=ahci-disk,bus=ahci2.0',
     '-drive', "if=pflash,format=raw,readonly=on,file=$ovmf",
     '-drive', "format=raw,file=fat:rw:$bootRoot",
@@ -196,7 +191,6 @@ $start.CreateNoWindow = $true
 $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
 $start.RedirectStandardError = $true
 $start.RedirectStandardOutput = $true
-Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
 function Read-SerialLog([string]$path) {
     if (-not (Test-Path -LiteralPath $path)) { return '' }
     $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read,
@@ -213,11 +207,22 @@ $stdoutTask = $process.StandardOutput.ReadToEndAsync()
 $markers = @(
     'storage: KDE runtime root mounted read-only at /usr',
     'dbus-smoke: launched session bus daemon',
-    'kwin-nested: launched Linux KWin nested compositor',
     'kwin-nested: private Wayland socket bound',
     'kwin-nested: connected to outer Wayland compositor',
     'dbus-send-smoke: exited with status 0'
 )
+if ($existingTags.ContainsKey('linux:smoke')) {
+    $markers += 'Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS'
+}
+if ($existingTags.ContainsKey('linux:mlibc-app')) {
+    $markers += @(
+        'mlibc concurrent VFS and poll PASS',
+        'mlibc 1152 adjacent mmap intervals PASS',
+        'mlibc KSharedDataCache allocation PASS',
+        'mlibc Linux VM compatibility PASS',
+        'mlibc concurrent mmap syscall returns PASS'
+    )
+}
 if ($WithPlasmaShell) {
     $markers += @(
         'plasmashell-smoke: launched Linux Plasma Shell',
@@ -225,6 +230,20 @@ if ($WithPlasmaShell) {
     )
 }
 $failureMarkers = @(
+    'KERNEL PANIC',
+    'Linux x86-64 syscall slice: FAIL',
+    'Linux /dev/null contract: FAIL',
+    'kwin_core: The used windowing system requires compositing',
+    'SPIN-STUCK',
+    'mlibc concurrent VFS and poll FAIL',
+    'mlibc 1152 adjacent mmap intervals FAIL',
+    'mlibc concurrent mmap syscall returns FAIL',
+    'mlibc KSharedDataCache allocation FAIL',
+    'mlibc Linux VM compatibility FAIL',
+    'KERNEL STACK GUARD FAULT',
+    'EXCEPTION general protection, error',
+    'EXCEPTION page fault at',
+    'EXCEPTION double fault, error',
     'kwin-nested: exited with status',
     'after linux-kwin-nested',
     'kwin-nested: user address space unavailable',

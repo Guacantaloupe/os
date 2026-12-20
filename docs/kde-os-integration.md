@@ -878,3 +878,51 @@ The AArch64 four CPU smoke verified concurrent mappings, cache allocation and
 compositor and Plasma Shell launched, but the guest had no DRM render node:
 KWin did not establish a rendered Plasma session. A working DRM device,
 rendering and presentation path remain necessary for that validation.
+
+## KWin memory and filesystem checkpoint (2026-12-20)
+
+Adjacent private anonymous mappings now share interval metadata. Partial
+`munmap`, `mprotect`, and `mremap` split or join intervals as needed. The
+mlibc smoke covers 1152 adjacent mappings and concurrent syscall returns.
+The process memory budget is 1536 MiB and the global user-page budget is
+2048 MiB on x86_64 and AArch64. Pages are still committed eagerly.
+
+Directory reads retain the directory before releasing the process spinlock.
+The blocking VFS lock serializes cursor updates. The smoke exercises directory
+enumeration and relative access while a sibling polls. KWin runtime packaging
+can select a newer built `libkwin.so.6` and resolves its dependencies with its
+SONAME checked. This avoids stale installed Qt shader resources on Windows.
+
+The four-CPU x86_64 QEMU smoke connects KWin, Plasma Shell and the session bus.
+The outer DMA-BUF implementation currently imports linear single-plane
+XRGB8888 and ARGB8888. Version 4 feedback requires a DRM device node, with
+synthetic feedback covered by the separate smoke. A real DRM render node,
+accelerated rendering and a verified displayed Plasma frame remain open.
+
+
+## Concurrent filesystem and presentation verification
+
+The x86 Linux syscall path now retains file, directory and socket references
+while holding the process descriptor lock. Blocking VFS work happens after
+that lock is released. Descriptor installation and removal use the same
+process lock. The mlibc smoke exercises duplicate descriptors, positional
+I/O, truncation, synchronization and polling across sibling threads.
+
+KWin runtime packaging also prefers a newer built Mesa Gallium library when
+its SONAME matches. The nested QEMU runner uses a separate ESP per run and a
+QEMU disk snapshot. Its optional `-BaseEsp` parameter accepts a clean boot
+tree for isolated testing.
+
+Four-CPU x86 QEMU runs connected KWin and Plasma to the outer compositor and
+session D-Bus. The four-CPU AArch64 smoke passed the VM, filesystem and
+threading checks. A separate x86 run initialized and stopped Linux
+libcurve25519 and read an AHCI sector through Windows StorAHCI. Host DBT,
+Windows compatibility and Linux module audit tests also passed.
+
+The DMA-BUF smoke checks v4 feedback with a synthetic device identity,
+imports a linear XRGB buffer and verifies a pixel in the scene and packed
+presentation buffer after display submission. Interactive v4 feedback still
+requires a real DRM device identity. Physical scanout, accelerated Plasma
+rendering, broad driver coverage and arbitrary `.ko` and `.sys` compatibility
+remain unverified. The standalone Wayland input smoke requires input injection
+from the QEMU runner.

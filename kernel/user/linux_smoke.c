@@ -26,6 +26,13 @@ static s64 linux_syscall6(u64 number, u64 a1, u64 a2, u64 a3, u64 a4,
     return result;
 }
 
+static void linux_smoke_diagnostic(const char *message, u64 length) {
+    (void)linux_syscall3(LINUX_X86_64_SYS_WRITE, 2, (u64)message, length);
+}
+
+#define LINUX_SMOKE_DIAGNOSTIC(message) \
+    linux_smoke_diagnostic(message, sizeof(message) - 1)
+
 static int linux_read_file_matches(const char *path, const char *expected,
                                    u64 length) {
     char content[128];
@@ -116,10 +123,13 @@ __attribute__((noreturn)) void _start(void) {
                          (u64)null_message,
                          null_ok ? sizeof(null_pass) - 1
                                  : sizeof(null_fail) - 1);
-    int filesystems_ok =
-        linux_read_file_matches(fat_path, fat_text, sizeof(fat_text) - 1) &&
-        linux_read_file_matches(ext_path, ext_text, sizeof(ext_text) - 1) &&
-        linux_write_file_roundtrip() && null_ok;
+    int fat_ok = linux_read_file_matches(fat_path, fat_text, sizeof(fat_text) - 1);
+    int ext_ok = linux_read_file_matches(ext_path, ext_text, sizeof(ext_text) - 1);
+    int write_ok = linux_write_file_roundtrip();
+    int filesystems_ok = fat_ok && ext_ok && write_ok && null_ok;
+    if (!fat_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: FAT read\n");
+    if (!ext_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: ext read\n");
+    if (!write_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: ext write\n");
     s64 pid = linux_syscall3(LINUX_X86_64_SYS_GETPID, 0, 0, 0);
     s64 tid = linux_syscall3(LINUX_X86_64_SYS_GETTID, 0, 0, 0);
     s64 yielded = linux_syscall3(LINUX_X86_64_SYS_SCHED_YIELD, 0, 0, 0);
@@ -176,6 +186,11 @@ __attribute__((noreturn)) void _start(void) {
                     (after_sleep.tv_sec == now.tv_sec &&
                      after_sleep.tv_nsec >= now.tv_nsec + 10000000)) &&
                    mapping_ok;
+    if (pid <= 0 || tid <= 0 || yielded != 0)
+        LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: process or yield\n");
+    if (!mapping_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: mmap\n");
+    if (!clock_ok && mapping_ok)
+        LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: clock or sleep\n");
     const char *message = pid > 0 && tid > 0 && yielded == 0 && clock_ok &&
                                   filesystems_ok
                               ? success : failure;

@@ -7,6 +7,7 @@
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <pthread.h>
+#include <sched.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
@@ -205,6 +206,126 @@ cleanup:
 static int socket_fstat_pass(int fd) {
     struct stat info;
     return fstat(fd, &info) == 0 && S_ISSOCK(info.st_mode);
+}
+
+static int vfs_poll_stop;
+static unsigned int vfs_poll_iterations;
+static int vfs_poll_error;
+static void *vfs_poll_worker(void *unused) {
+    (void)unused;
+    struct pollfd descriptor = { .fd = -1, .events = POLLIN };
+    while (!__atomic_load_n(&vfs_poll_stop, __ATOMIC_ACQUIRE)) {
+        if (poll(&descriptor, 1, 0) != 0) {
+            vfs_poll_error = errno;
+            return (void *)1;
+        }
+        __atomic_add_fetch(&vfs_poll_iterations, 1, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+
+/* Exercise descriptor operations that can wait for filesystem I/O while
+ * another thread polls the same process. */
+static int linux_fd_contention_pass(void) {
+    char path[96];
+    static const char payload[] = "descriptor concurrency";
+    char readback[sizeof(payload)] = {0};
+    int fd = -1;
+    int alias = -1;
+    int result = 0;
+    int created = 0;
+    int length = snprintf(path, sizeof(path), "/ext/os-fd-lock-%ld",
+                          (long)getpid());
+    if (length <= 0 || (size_t)length >= sizeof(path)) return 1;
+    fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) return 2;
+    created = 1;
+    for (unsigned int i = 0; i < 8; ++i) {
+        if (pwrite(fd, payload, sizeof(payload), 0) != sizeof(payload)) {
+            result = 3;
+            break;
+        }
+        alias = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (alias < 0 || fcntl(alias, F_GETFD) != FD_CLOEXEC) {
+            result = 4;
+            break;
+        }
+        if (pread(alias, readback, sizeof(readback), 0) != sizeof(readback) ||
+            memcmp(readback, payload, sizeof(payload)) != 0) {
+            result = 5;
+            break;
+        }
+        if (ftruncate(alias, sizeof(payload)) != 0 || fsync(fd) != 0 ||
+            lseek(alias, 0, SEEK_SET) != 0) {
+            result = 6;
+            break;
+        }
+        if (close(alias) != 0) { alias = -1; result = 7; break; }
+        alias = -1;
+    }
+    if (alias >= 0 && close(alias) != 0 && !result) result = 8;
+    if (close(fd) != 0 && !result) result = 9;
+    if (created && unlink(path) != 0 && !result) result = 10;
+    if (result) printf("VFS descriptor diagnostic: stage=%d errno=%d\n",
+                       result, errno);
+    return result;
+}
+
+/* Relative access checks may wait for filesystem I/O while a sibling polls. */
+static int linux_vfs_poll_contention(void) {
+    int directory = open("/ext", O_RDONLY | O_DIRECTORY);
+    if (directory < 0) return 0;
+    pthread_t worker;
+    __atomic_store_n(&vfs_poll_stop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&vfs_poll_iterations, 0, __ATOMIC_RELAXED);
+    if (pthread_create(&worker, NULL, vfs_poll_worker, NULL) != 0) {
+        close(directory);
+        return 0;
+    }
+    int ok = 1;
+    int access_error = 0;
+    for (unsigned int i = 0; i < 1000 &&
+         !__atomic_load_n(&vfs_poll_iterations, __ATOMIC_RELAXED); ++i)
+        (void)sched_yield();
+    for (unsigned int i = 0; i < 64; ++i)
+        if (faccessat(directory, "README.TXT", R_OK, 0) != 0) {
+            access_error = errno;
+            ok = 0;
+            break;
+        }
+    for (unsigned int i = 0; ok && i < 4; ++i)
+        if (directory_pass("/ext", "README.TXT") != 0) ok = 0;
+    if (ok && linux_fd_contention_pass() != 0) ok = 0;
+    if (ok && (faccessat(directory, "", R_OK, AT_EMPTY_PATH) != 0 ||
+               faccessat(directory, "README.TXT", R_OK,
+                         AT_EACCESS | AT_SYMLINK_NOFOLLOW) != 0)) {
+        access_error = errno;
+        ok = 0;
+    }
+    if (ok) {
+        errno = 0;
+        if (faccessat(directory, "", R_OK, 0) != -1 || errno != ENOENT) {
+            access_error = errno;
+            ok = 0;
+        }
+    }
+    if (ok) {
+        errno = 0;
+        if (faccessat(directory, "README.TXT", R_OK, 0x40000000) != -1 ||
+            errno != EINVAL) {
+            access_error = errno;
+            ok = 0;
+        }
+    }
+    __atomic_store_n(&vfs_poll_stop, 1, __ATOMIC_RELEASE);
+    void *result = NULL;
+    int join_result = pthread_join(worker, &result);
+    if (join_result != 0 || result ||
+        !__atomic_load_n(&vfs_poll_iterations, __ATOMIC_RELAXED)) ok = 0;
+    if (close(directory) != 0) ok = 0;
+    if (!ok) printf("VFS poll diagnostic: access=%d poll=%d join=%d iterations=%u\n",
+                    access_error, vfs_poll_error, join_result, vfs_poll_iterations);
+    return ok;
 }
 
 static int udp_loopback_pass(void) {
@@ -460,6 +581,52 @@ static int linux_vm_compatibility(void) {
     return ok;
 }
 
+/* KWin can keep more than 1024 small anonymous mappings live. Exercise
+ * adjacent intervals, partial munmap, and mremap of an interior page. */
+static int linux_many_mappings(void) {
+    enum { COUNT = 1152, PAGE = 4096, HOLE = 100, HOLE_PAGES = 10, MOVE = 512 };
+    unsigned char *base = NULL;
+    unsigned int count = 0;
+    int ok = 1;
+    for (; count < COUNT; ++count) {
+        unsigned char *p = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) { ok = 0; break; }
+        if (!count) base = p;
+        if (p != base + (size_t)count * PAGE) {
+            (void)munmap(p, PAGE);
+            ok = 0;
+            break;
+        }
+        p[0] = (unsigned char)count;
+    }
+    if (!ok) {
+        for (unsigned int i = 0; i < count; ++i) (void)munmap(base + i * PAGE, PAGE);
+        return 0;
+    }
+    if (mprotect(base + 30 * PAGE, PAGE, PROT_READ) != 0 ||
+        mprotect(base + 30 * PAGE, PAGE, PROT_READ | PROT_WRITE) != 0 ||
+        base[30 * PAGE] != 30) {
+        (void)munmap(base, COUNT * PAGE);
+        return 0;
+    }
+    unsigned char *moved = mremap(base + MOVE * PAGE, PAGE, 2 * PAGE,
+                                  MREMAP_MAYMOVE);
+    if (moved == MAP_FAILED) {
+        (void)munmap(base, COUNT * PAGE);
+        return 0;
+    }
+    if (moved[0] != (unsigned char)MOVE) ok = 0;
+    if (munmap(base + HOLE * PAGE, HOLE_PAGES * PAGE) != 0) ok = 0;
+    if (munmap(base, HOLE * PAGE) != 0 ||
+        munmap(base + (HOLE + HOLE_PAGES) * PAGE,
+               (MOVE - HOLE - HOLE_PAGES) * PAGE) != 0 ||
+        munmap(base + (MOVE + 1) * PAGE, (COUNT - MOVE - 1) * PAGE) != 0 ||
+        munmap(moved, 2 * PAGE) != 0)
+        ok = 0;
+    return ok;
+}
+
 static int linux_shared_file_mapping(void) {
     char path[96];
     if (snprintf(path, sizeof(path), "/ext/os-vm-map-%ld", (long)getpid()) <= 0)
@@ -576,6 +743,16 @@ done:
 
 int main(void) {
     int vm_pass = linux_vm_compatibility();
+    int many_pass = linux_many_mappings();
+    int vfs_poll_pass = linux_vfs_poll_contention();
+    static const char vfs_poll_ok[] = "mlibc concurrent VFS and poll PASS\n";
+    static const char vfs_poll_fail[] = "mlibc concurrent VFS and poll FAIL\n";
+    (void)write(STDOUT_FILENO, vfs_poll_pass ? vfs_poll_ok : vfs_poll_fail,
+                vfs_poll_pass ? sizeof(vfs_poll_ok) - 1 : sizeof(vfs_poll_fail) - 1);
+    static const char many_ok[] = "mlibc 1152 adjacent mmap intervals PASS\n";
+    static const char many_fail[] = "mlibc 1152 adjacent mmap intervals FAIL\n";
+    (void)write(STDOUT_FILENO, many_pass ? many_ok : many_fail,
+                many_pass ? sizeof(many_ok) - 1 : sizeof(many_fail) - 1);
     int shared_pass = linux_shared_file_mapping();
     int lock_pass = linux_memory_lock_smoke();
     static const char lock_ok[] = "mlibc memory locking PASS\n";
@@ -850,7 +1027,7 @@ int main(void) {
                 print_result > 0 && flush_result == 0
                     ? sizeof(stdio_ok) - 1 : sizeof(stdio_fail) - 1);
     (void)write(STDOUT_FILENO, after_printf, sizeof(after_printf) - 1);
-    return vm_pass && shared_pass && cache_pass && lock_pass && dmabuf_pass &&
+    return vfs_poll_pass && many_pass && vm_pass && shared_pass && cache_pass && lock_pass && dmabuf_pass &&
                    return_pass && signalfd_pass && pthread_pass && socket_pass && udp_pass && clock_pass && directory_passed &&
                    openat_passed && cwd_passed
                    && mutation_passed

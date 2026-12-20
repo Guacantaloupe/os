@@ -123,7 +123,8 @@ static void released(void *data, struct wl_buffer *buffer) {
 }
 static const struct wl_buffer_listener buffer_listener = {released};
 
-int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *checksum) {
+int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *checksum,
+                          const volatile int *presented) {
     smoke_state_t s = {0};
     struct wl_display *display = wl_display_connect(socket_path);
     struct wl_registry *registry = NULL;
@@ -184,7 +185,7 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
     for (unsigned i = 0; i < 256; ++i)
         expected = (expected ^ 0xff123456U) * 1099511628211ULL;
     if (wl_display_roundtrip(display) >= 0 && s.released && checksum &&
-        *checksum == expected) result = 0;
+        *checksum == expected && presented && *presented) result = 0;
 done:
     if (buffer) wl_buffer_destroy(buffer);
     if (params) zwp_linux_buffer_params_v1_destroy(params);

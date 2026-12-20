@@ -159,6 +159,30 @@ Set-Content -LiteralPath $ClosureRoots -Value $closureRootList -Encoding ascii
 $closureRootsPath = [IO.Path]::GetFullPath((Join-Path $repoRoot $ClosureRoots))
 
 $resolveArgs = @('scripts/resolve-linux-closure.py', '--root-list', $closureRootsPath)
+# On Windows the installed stage can contain an older copy of the Qt resource
+# object even after KWin was rebuilt. Resolve the newer library and its own
+# dependencies together so the runtime image receives the current resources.
+$builtKWinLibrary = Join-Path $repoRoot 'build/kde-kwin-x86_64/bin/libkwin.so.6'
+$stagedKWinLibrary = Join-Path $repoRoot 'build/kde-x86_64-stage/usr/lib/libkwin.so.6'
+if ((Test-Path -LiteralPath $builtKWinLibrary -PathType Leaf) -and
+    (Test-Path -LiteralPath $stagedKWinLibrary -PathType Leaf) -and
+    (Get-Item -LiteralPath $builtKWinLibrary).LastWriteTimeUtc -gt
+    (Get-Item -LiteralPath $stagedKWinLibrary).LastWriteTimeUtc) {
+    $resolveArgs += @('--library-override', "libkwin.so.6=$builtKWinLibrary")
+    Write-Output "Using newer KWin build library: $builtKWinLibrary"
+}
+# The Mesa stage may also lag the build that produced the EGL drivers.
+$mesaStageLib = Join-Path $repoRoot 'build/mesa-egl-x86_64-stage/usr/lib'
+if (Test-Path -LiteralPath $mesaStageLib -PathType Container) {
+    foreach ($stagedLibrary in Get-ChildItem -LiteralPath $mesaStageLib -Filter 'libgallium-*.so' -File) {
+        $builtLibrary = Join-Path $repoRoot "build/mesa-x86_64/src/gallium/targets/dri/$($stagedLibrary.Name)"
+        if ((Test-Path -LiteralPath $builtLibrary -PathType Leaf) -and
+            (Get-Item -LiteralPath $builtLibrary).LastWriteTimeUtc -gt $stagedLibrary.LastWriteTimeUtc) {
+            $resolveArgs += @('--library-override', "$($stagedLibrary.Name)=$builtLibrary")
+            Write-Output "Using newer Mesa build library: $builtLibrary"
+        }
+    }
+}
 foreach ($directory in $searchDirs) {
     $resolveArgs += @('--search-dir', $directory)
 }

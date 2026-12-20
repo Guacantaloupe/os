@@ -76,7 +76,8 @@
 #include "wayland_compose.h"
 #include "linux_dmabuf_server.h"
 
-int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *checksum);
+int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *checksum,
+                          const volatile int *presented);
 
 #define WAYLAND_SOCKET_PATH "/os-wayland-0"
 #define WL_DEMO_MAX_WIDTH 640U
@@ -613,6 +614,7 @@ struct compositor_state {
     volatile int failed;
     volatile int commits;
     volatile uint64_t frame_checksum;
+    volatile int dmabuf_present_probe;
     volatile uint32_t last_pixel;
     os_display_info_t screen;
     uint32_t *present_pixels;
@@ -5873,6 +5875,7 @@ static void surface_commit_apply(struct wl_client *client,
                                  surface_state_t *surface) {
     if (!surface) return;
     compositor_state_t *state = surface->compositor;
+    int imported_dmabuf = 0;
     surface->has_surface_commit = 1;
     int catalog_before = surface->desktop_window_id &&
         !surface->is_popup && !surface->is_subsurface && surface->pixels &&
@@ -6028,6 +6031,7 @@ static void surface_commit_apply(struct wl_client *client,
                 state->retained_surface_pixels += new_pixel_count;
                 surface->format = format;
                 state->frame_checksum = checksum;
+                imported_dmabuf = is_dma;
                 __atomic_add_fetch(&state->commits, 1, __ATOMIC_RELEASE);
             } else {
                 single_pixel_buffer_state_t *single_pixel =
@@ -6125,6 +6129,24 @@ static void surface_commit_apply(struct wl_client *client,
     (void)activation_pending_apply(state, surface);
     desktop_launch_activation_apply(state, surface);
     render_scene(state);
+    /* The demo checks the imported pixel through the compositor's presentation
+     * buffer as well as the source checksum. */
+    if (imported_dmabuf && state->dmabuf_feedback_test && state->display_presented &&
+        surface->pixels && surface->width && surface->height &&
+        surface->format == WL_SHM_FORMAT_XRGB8888) {
+        uint32_t local_x = surface->width / 2U, local_y = surface->height / 2U;
+        int64_t x = (int64_t)surface->x + local_x;
+        int64_t y = (int64_t)surface->y + local_y;
+        if (x >= 0 && y >= 0 && (uint64_t)x < state->screen.width &&
+            (uint64_t)y < state->screen.height) {
+            size_t index = (size_t)y * state->screen.width + (size_t)x;
+            uint32_t expected = 0xff000000U |
+                (surface_pixel_at(surface, local_x, local_y) & 0x00ffffffU);
+            if (state->scene_pixels[index] == expected &&
+                state->present_pixels[index] == framebuffer_pack(state, expected))
+                state->dmabuf_present_probe = 1;
+        }
+    }
     surface_presentation_feedback_finish(surface, 1);
     if (surface->input_popup_role && surface->input_popup_visible &&
         surface->input_popup_anchor && surface->input_popup_rectangle_valid &&
@@ -31564,7 +31586,8 @@ int main(int argc, char **argv) {
     }
     printf("Wayland demo: server ready; connecting test client\n");
     fflush(stdout);
-    int result = os_linux_dmabuf_smoke(WAYLAND_SOCKET_PATH, &g_compositor.frame_checksum);
+    int result = os_linux_dmabuf_smoke(WAYLAND_SOCKET_PATH,
+        &g_compositor.frame_checksum, &g_compositor.dmabuf_present_probe);
     if (result == 0)
         result = run_client(&g_compositor, input_smoke || usb_hid_smoke,
                             pointer_smoke, usb_hid_smoke);
