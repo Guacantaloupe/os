@@ -340,6 +340,9 @@ typedef struct {
      * the primary image stack. Zero size selects the primary stack. */
     uint32_t callback_stack_base;
     uint32_t callback_stack_size;
+    /* Set only while the interpreter holds the shared-alias lock for one
+     * instruction. Operations on one instance must be externally serialized. */
+    uint8_t shared_atomic_active;
 } driver_compat_x64_instance_t;
 
 typedef int (*driver_compat_x64_hostcall_handler_t)(
@@ -529,8 +532,10 @@ int driver_compat_x64_guest_range_accessible(
  * runner can install the same trusted backing at the same guest VA in each
  * member, preserving pointer identity for imported/exported data symbols.
  * This does not expose executable memory or enable module groups by itself.
- * Guest LOCK/XCHG operations on shared aliases fault until the interpreter has
- * cross-instance atomic primitives; ordinary reads/writes do not replace them. */
+ * Instances in the same runner process share a lock for alias accesses and
+ * LOCK/XCHG instructions. Access the backing through the guest copy APIs while
+ * instances are active. Direct host access requires all users to be quiescent.
+ * CMPXCHG16B on shared aliases remains unsupported. */
 int driver_compat_x64_shared_data_region_install(
     driver_compat_x64_instance_t *instance, uint64_t guest_base,
     uint64_t size, volatile void *host_base, uint8_t permissions);

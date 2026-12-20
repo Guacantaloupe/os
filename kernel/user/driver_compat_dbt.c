@@ -2068,6 +2068,7 @@ static int reset_for_image_init(driver_compat_x64_instance_t *instance) {
     instance->memory_region_count = 0;
     instance->alias_region_count = 0;
     instance->alias_ever_mapped = 0;
+    instance->shared_atomic_active = 0;
     instance->rip = 0;
     instance->rflags = 0;
     instance->fuel_remaining = 0;
@@ -2875,6 +2876,7 @@ void driver_compat_x64_destroy(driver_compat_x64_instance_t *instance) {
             (driver_compat_x64_dma_region_t){0};
     instance->alias_region_count = 0;
     instance->alias_ever_mapped = 0;
+    instance->shared_atomic_active = 0;
     for (uint32_t i = 0; i < DRIVER_COMPAT_X64_ALIAS_REGION_MAX; ++i)
         instance->alias_regions[i] =
             (driver_compat_x64_alias_region_t){0};
@@ -3278,6 +3280,40 @@ static int effective_guest_address(
     return 0;
 }
 
+/* Register-indexed bit operations address a word in a bit string. Resolve
+ * the same word for execution and for LOCK permission checks. */
+static int effective_guest_bit_address(
+    const driver_compat_x64_instance_t *instance, const dbt_op_t *op,
+    uint64_t *address_out, uint64_t *bit_out) {
+    uint64_t address, offset, delta, mask;
+    uint8_t shift;
+    if (!instance || !op || !address_out || !bit_out ||
+        (op->width != 16U && op->width != 32U && op->width != 64U) ||
+        effective_guest_address(instance, op, &address) != 0)
+        return -1;
+    offset = op->immediate_source ? op->immediate :
+        read_register(instance, op->src, op->width);
+    *bit_out = offset & (op->width - 1U);
+    if (!op->immediate_source) {
+        mask = x64_mask_for_width(op->width);
+        offset &= mask;
+        shift = op->width == 16U ? 4U : op->width == 32U ? 5U : 6U;
+        if (offset & (1ULL << (op->width - 1U))) {
+            uint64_t magnitude = (0ULL - offset) & mask;
+            delta = ((magnitude >> shift) +
+                ((magnitude & (op->width - 1U)) != 0U)) * (op->width / 8U);
+            if (address < delta) return -1;
+            address -= delta;
+        } else {
+            delta = (offset >> shift) * (op->width / 8U);
+            if (address > UINT64_MAX - delta) return -1;
+            address += delta;
+        }
+    }
+    *address_out = address;
+    return 0;
+}
+
 static int guest_memory_range_ok(
     const driver_compat_x64_instance_t *instance, uint64_t address,
     uint32_t length, int write_access) {
@@ -3390,6 +3426,70 @@ static volatile uint8_t *alias_backing_bytes(
     if (alias->shared_host_base)
         return (volatile uint8_t *)alias->shared_host_base;
     return guest_memory_bytes(instance) + alias->backing_offset;
+}
+
+/* Shared aliases can be accessed by several DBT instances in one runner.
+ * Serialize their accesses with the entire locked guest instruction. Host
+ * callers must use the copy APIs or quiesce the instances before touching
+ * the backing directly. Private guest RAM and device mappings are unaffected. */
+static uint32_t shared_alias_lock;
+
+static void shared_alias_acquire(void) {
+    while (__atomic_exchange_n(&shared_alias_lock, 1U, __ATOMIC_SEQ_CST)) {
+        while (__atomic_load_n(&shared_alias_lock, __ATOMIC_RELAXED)) {
+#if defined(__x86_64__) || defined(__i386__)
+            __asm__ __volatile__("pause" ::: "memory");
+#elif defined(__aarch64__)
+            __asm__ __volatile__("yield" ::: "memory");
+#endif
+        }
+    }
+}
+
+static void shared_alias_release(void) {
+    __atomic_store_n(&shared_alias_lock, 0U, __ATOMIC_SEQ_CST);
+}
+
+static int shared_alias_access_acquire(
+    const driver_compat_x64_instance_t *instance,
+    const driver_compat_x64_alias_region_t *alias) {
+    if (!alias->shared_host_base || instance->shared_atomic_active) return 0;
+    shared_alias_acquire();
+    return 1;
+}
+
+/* Bound the time a host copy holds the runner-wide lock. A copy is not an
+ * atomic guest operation and may interleave with other instances. */
+static void shared_alias_copy_from(
+    const driver_compat_x64_instance_t *instance,
+    const driver_compat_x64_alias_region_t *alias,
+    const volatile uint8_t *input, uint8_t *output, uint32_t length) {
+    uint32_t offset = 0;
+    while (offset < length) {
+        uint32_t chunk = length - offset;
+        if (chunk > 256U) chunk = 256U;
+        int acquired = shared_alias_access_acquire(instance, alias);
+        for (uint32_t i = 0; i < chunk; ++i)
+            output[offset + i] = input[offset + i];
+        if (acquired) shared_alias_release();
+        offset += chunk;
+    }
+}
+
+static void shared_alias_copy_to(
+    const driver_compat_x64_instance_t *instance,
+    const driver_compat_x64_alias_region_t *alias,
+    const uint8_t *input, volatile uint8_t *output, uint32_t length) {
+    uint32_t offset = 0;
+    while (offset < length) {
+        uint32_t chunk = length - offset;
+        if (chunk > 256U) chunk = 256U;
+        int acquired = shared_alias_access_acquire(instance, alias);
+        for (uint32_t i = 0; i < chunk; ++i)
+            output[offset + i] = input[offset + i];
+        if (acquired) shared_alias_release();
+        offset += chunk;
+    }
 }
 
 static int guest_range_overlaps_dma(
@@ -4062,8 +4162,10 @@ static int guest_memory_read(const driver_compat_x64_instance_t *instance,
     if (alias) {
         volatile uint8_t *backing = alias_backing_bytes(instance, alias) +
                                     (address - alias->guest_base);
+        int acquired = shared_alias_access_acquire(instance, alias);
         for (uint32_t i = 0; i < length; ++i)
             value |= (uint64_t)backing[i] << (i * 8U);
+        if (acquired) shared_alias_release();
         *value_out = value;
         return 0;
     }
@@ -4257,8 +4359,10 @@ static int guest_memory_write(driver_compat_x64_instance_t *instance,
         debug_guest_write_trace_value(instance, address,
                                       (uint8_t)length, value,
                                       GUEST_WRITE_TRACE_SOURCE_DBT);
+        int acquired = shared_alias_access_acquire(instance, alias);
         for (uint32_t i = 0; i < length; ++i)
             backing[i] = (uint8_t)(value >> (i * 8U));
+        if (acquired) shared_alias_release();
         return 0;
     }
     if (guest_range_overlaps_mmio(instance, address, length) ||
@@ -4293,39 +4397,57 @@ static int guest_private_rmw128_range_ok(
         guest_memory_range_ok(instance, address, length, 1);
 }
 
-/* The interpreter implements guest LOCK/XCHG operations as a serialized
- * read-modify-write sequence. That is safe only for ordinary guest RAM: an
- * MMIO access has device side effects, and a device can concurrently access
- * DMA memory outside the guest's single-vCPU serialization. */
+/* MMIO has device side effects and DMA may be accessed outside the DBT.
+ * Shared aliases are supported only when the whole operand has read/write
+ * permission; the caller holds shared_alias_lock across the instruction. */
 static int guest_atomic_memory_range_ok(
     const driver_compat_x64_instance_t *instance, uint64_t address,
     uint32_t length) {
-    return instance && length && address <= UINT64_MAX - length &&
-        !guest_range_overlaps_mmio(instance, address, length) &&
-        !guest_range_overlaps_dma(instance, address, length) &&
-        !guest_range_overlaps_shared_alias(instance, address, length) &&
-        guest_memory_range_ok(instance, address, length, 0) &&
-        guest_memory_range_ok(instance, address, length, 1);
+    if (!instance || !length || address > UINT64_MAX - length ||
+        guest_range_overlaps_mmio(instance, address, length) ||
+        guest_range_overlaps_dma(instance, address, length) ||
+        !guest_memory_range_ok(instance, address, length, 0) ||
+        !guest_memory_range_ok(instance, address, length, 1))
+        return 0;
+    if (guest_range_overlaps_shared_alias(instance, address, length)) {
+        const driver_compat_x64_alias_region_t *alias =
+            alias_region_for_access(instance, address, length, 1);
+        return alias && alias->shared_host_base &&
+            (alias->permissions & DRIVER_COMPAT_X64_MEMORY_READ);
+    }
+    return 1;
 }
 
 static int guest_atomic_memory_operand_ok(
-    const driver_compat_x64_instance_t *instance, const dbt_op_t *op) {
+    const driver_compat_x64_instance_t *instance, const dbt_op_t *op,
+    uint64_t *address_out, uint32_t *length_out) {
     uint32_t length;
-    uint64_t address;
+    uint64_t address, bit;
     if (!instance || !op || !op->atomic_memory || !op->has_memory ||
-        !op->memory_is_lhs || effective_guest_address(instance, op,
-                                                       &address) != 0)
+        !op->memory_is_lhs || !address_out || !length_out)
         return 0;
+    if (op->opcode == DBT_OP_BTS || op->opcode == DBT_OP_BTR ||
+        op->opcode == DBT_OP_BTC) {
+        if (effective_guest_bit_address(instance, op, &address, &bit) != 0)
+            return 0;
+    } else if (effective_guest_address(instance, op, &address) != 0) {
+        return 0;
+    }
     if (op->opcode == DBT_OP_CMPXCHG8B)
         length = 8U;
-    else if (op->opcode == DBT_OP_CMPXCHG16B)
+    else if (op->opcode == DBT_OP_CMPXCHG16B) {
+        if (!guest_cx16_private_storage(instance)) return 0;
         length = 16U;
+    }
     else if (op->width == 8U || op->width == 16U || op->width == 32U ||
              op->width == 64U)
         length = op->width / 8U;
     else
         return 0;
-    return guest_atomic_memory_range_ok(instance, address, length);
+    if (!guest_atomic_memory_range_ok(instance, address, length)) return 0;
+    *address_out = address;
+    *length_out = length;
+    return 1;
 }
 
 /* CMPXCHG16B is intentionally confined to serialized guest RAM embedded in
@@ -4517,7 +4639,7 @@ int driver_compat_x64_guest_copy_from(
     if (alias) {
         const volatile uint8_t *input = alias_backing_bytes(instance, alias) +
             (guest_address - alias->guest_base);
-        for (uint32_t i = 0; i < length; ++i) output[i] = input[i];
+        shared_alias_copy_from(instance, alias, input, output, length);
         return 0;
     }
     if (guest_range_overlaps_dma(instance, guest_address, length) ||
@@ -4560,7 +4682,7 @@ int driver_compat_x64_guest_copy_to(
         debug_guest_write_trace_bytes(
             mutable_instance, guest_address, input, length,
             GUEST_WRITE_TRACE_SOURCE_HOST_COPY);
-        for (uint32_t i = 0; i < length; ++i) output[i] = input[i];
+        shared_alias_copy_to(instance, alias, input, output, length);
         return 0;
     }
     if (guest_range_overlaps_dma(instance, guest_address, length) ||
@@ -6250,18 +6372,18 @@ bad_msr_base:
                         (uint8_t)(value >> (byte * 8U));
             }
         } else if (alias) {
-            /* Aliases are high guest virtual addresses whose bytes live at
-             * backing_offset in the private guest image; translate them instead
-             * of indexing the image with the guest-visible address. */
+            /* A shared alias must synchronize each element with other guests. */
             volatile uint8_t *bytes = alias_backing_bytes(instance, alias) +
                                       (range_start - alias->guest_base);
             for (uint64_t done = 0; done < byte_count;
                  done += element_bytes) {
                 uint64_t offset = backward
                     ? byte_count - element_bytes - done : done;
+                int acquired = shared_alias_access_acquire(instance, alias);
                 for (uint32_t byte = 0; byte < element_bytes; ++byte)
                     bytes[offset + byte] =
                         (uint8_t)(value >> (byte * 8U));
+                if (acquired) shared_alias_release();
             }
         } else {
             uint8_t *bytes = guest_memory_bytes(instance);
@@ -6383,7 +6505,6 @@ bad_msr_base:
     case DBT_OP_BTS:
     case DBT_OP_BTR:
     case DBT_OP_BTC: {
-        uint64_t bit_offset;
         uint64_t bit_index;
         uint64_t value;
         uint64_t carry;
@@ -6393,57 +6514,16 @@ bad_msr_base:
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;
         }
-        bit_offset = op->immediate_source ? op->immediate :
-            read_register(instance, op->src, op->width);
         if (!op->has_memory) {
             value = read_register(instance, op->dst, op->width);
-            bit_index = bit_offset & (op->width - 1U);
+            bit_index = (op->immediate_source ? op->immediate :
+                read_register(instance, op->src, op->width)) & (op->width - 1U);
         } else {
-            uint64_t byte_delta;
-            uint64_t word_index;
-            uint64_t width_mask = x64_mask_for_width(op->width);
-            uint8_t bit_shift = op->width == 16 ? 4U :
-                                op->width == 32 ? 5U : 6U;
-            uint8_t negative;
-            if (effective_guest_address(instance, op,
-                                        &memory_address) != 0) {
+            if (effective_guest_bit_address(instance, op, &memory_address,
+                                            &bit_index) != 0) {
                 instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
                 instance->state = DRIVER_COMPAT_X64_FAULTED;
                 break;
-            }
-            if (op->immediate_source) {
-                /* The immediate contributes only the in-word bit index;
-                 * assemblers encode any higher bit-string offset in the
-                 * memory displacement. */
-                bit_index = bit_offset & (op->width - 1U);
-            } else {
-                bit_offset &= width_mask;
-                bit_index = bit_offset & (op->width - 1U);
-                negative = (uint8_t)(
-                    (bit_offset >> (op->width - 1U)) != 0);
-                if (negative) {
-                    uint64_t magnitude = (0ULL - bit_offset) & width_mask;
-                    word_index = (magnitude >> bit_shift) +
-                        ((magnitude & (op->width - 1U)) != 0 ? 1U : 0U);
-                    byte_delta = word_index * (op->width / 8U);
-                    if (memory_address < byte_delta) {
-                        instance->fault =
-                            DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
-                        instance->state = DRIVER_COMPAT_X64_FAULTED;
-                        break;
-                    }
-                    memory_address -= byte_delta;
-                } else {
-                    word_index = bit_offset >> bit_shift;
-                    byte_delta = word_index * (op->width / 8U);
-                    if (memory_address > UINT64_MAX - byte_delta) {
-                        instance->fault =
-                            DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
-                        instance->state = DRIVER_COMPAT_X64_FAULTED;
-                        break;
-                    }
-                    memory_address += byte_delta;
-                }
             }
             if (guest_memory_read(instance, memory_address, op->width,
                                   &value) != 0) {
@@ -7468,17 +7548,29 @@ driver_compat_x64_step_t driver_compat_x64_step(
         return DRIVER_COMPAT_X64_STEP_FAULTED;
     }
     for (uint32_t i = 0; i < block.count; ++i) {
+        uint64_t atomic_address = 0;
+        uint32_t atomic_length = 0;
         instance->fuel_remaining--;
         instance->instructions_executed++;
         instance->virtual_tsc++;
         if (block.ops[i].atomic_memory &&
-            !guest_atomic_memory_operand_ok(instance, &block.ops[i])) {
+            !guest_atomic_memory_operand_ok(instance, &block.ops[i],
+                                            &atomic_address, &atomic_length)) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             guest_memory_fault_instruction_record(instance, &block.ops[i]);
             break;
         }
+        if (atomic_length && guest_range_overlaps_shared_alias(
+                                 instance, atomic_address, atomic_length)) {
+            shared_alias_acquire();
+            instance->shared_atomic_active = 1U;
+        }
         execute_op(instance, &block.ops[i]);
+        if (instance->shared_atomic_active) {
+            instance->shared_atomic_active = 0U;
+            shared_alias_release();
+        }
         if (instance->state == DRIVER_COMPAT_X64_FAULTED)
             guest_memory_fault_instruction_record(instance, &block.ops[i]);
         if (instance->state != DRIVER_COMPAT_X64_RUNNING) break;

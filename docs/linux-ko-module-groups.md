@@ -23,8 +23,12 @@ or provide shared code/data/heap/per-CPU layouts, and group loading remains
 disabled. Shared aliases can occupy an unused low canonical guest range above
 the instance's private image so a bounded `R_X86_64_PC32` relocation can reach
 them; the alias is rejected if it overlaps private memory, MMIO, DMA, or another
-alias. `LOCK`/`XCHG` on shared aliases currently faults because the interpreter
-does not provide cross-instance atomic operations.
+alias. The interpreter serializes shared-alias reads, writes, host copies, and
+`LOCK`/`XCHG` instructions within one runner process. Register-indexed bit
+operations validate the resolved word address. Direct host access to the backing
+requires quiescence, and operations on each DBT instance must be serialized.
+Shared `CMPXCHG16B` remains unsupported. A host test exercises concurrent
+`LOCK XADD` from two instances. This primitive does not provide a shared VM.
 
 The ELF loader now reserves
 `DRIVER_COMPAT_ELF64_KERNEL_DATA_SHARED_ADDRESS` as an opt-in resolver result:
