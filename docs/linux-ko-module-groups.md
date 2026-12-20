@@ -30,6 +30,13 @@ requires quiescence, and operations on each DBT instance must be serialized.
 Shared `CMPXCHG16B` remains unsupported. A host test exercises concurrent
 `LOCK XADD` from two instances. This primitive does not provide a shared VM.
 
+Run `python scripts/linux_module_group_profile.py PROFILE.json --audit-only`
+to inspect group dependencies without creating a bundle. The report includes
+provider-first order and external imports. An invalid profile order exits with
+status 2. Cycles, incompatible symbol types, GPL restrictions, missing
+namespaces, and mismatched version CRCs fail the audit. Kernel imports still
+require the exact-kernel symbol audit. Packaging remains disabled.
+
 The ELF loader now reserves
 `DRIVER_COMPAT_ELF64_KERNEL_DATA_SHARED_ADDRESS` as an opt-in resolver result:
 an exact group resolver can provide a low guest address for an imported or

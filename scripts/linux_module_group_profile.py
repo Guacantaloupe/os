@@ -354,6 +354,82 @@ def resolve_exports(document: dict, modules: list[dict]) -> list[dict]:
     return exports
 
 
+def audit_dependencies(modules: list[dict], exports: list[dict]) -> dict:
+    """Validate group imports and derive a stable provider-first load order.
+
+    This checks group relationships only. Kernel imports still require the
+    normal exact-kernel symbol audit, and the runtime group loader is disabled.
+    """
+    providers = {entry["name"]: entry for entry in exports}
+    dependencies = [set() for _ in modules]
+    external_imports = []
+    for index, module in enumerate(modules):
+        data, sections = module["bytes"], module["sections"]
+        imports, errors, _ = _AUDIT.extract_imports(
+            data, sections, module["symbol_tables"])
+        versions, version_errors = _AUDIT.parse_versions(data, sections)
+        info = parse_module_info(data, sections)
+        _require(not errors and not version_errors,
+                 f"module {module['role']!r} import audit failed: " +
+                 "; ".join(errors + version_errors))
+        licenses = info.get("license", [])
+        gpl_compatible = bool(licenses) and all(
+            value in _AUDIT.GPL_LICENSES for value in licenses)
+        namespaces = set(info.get("import_ns", []))
+        uses_versions = bool(versions) or any(
+            "modversions" in value.split()
+            for value in info.get("vermagic", []))
+        external = []
+        for name, item in sorted(imports.items()):
+            entry = providers.get(name)
+            if entry is None:
+                external.append(name)
+                continue
+            provider = entry["provider"]
+            _require(provider != index,
+                     f"module {module['role']!r} imports its own export {name!r}")
+            expected_type, actual_type = entry["symbol_type"], int(item["type"])
+            _require((expected_type == STT_OBJECT and actual_type == STT_OBJECT) or
+                     (expected_type == STT_FUNC and actual_type in (0, STT_FUNC)),
+                     f"module {module['role']!r} import {name!r} has a type mismatch")
+            _require(not entry["gpl_only"] or gpl_compatible,
+                     f"module {module['role']!r} cannot import GPL-only {name!r}")
+            _require(not entry["namespace"] or entry["namespace"] in namespaces,
+                     f"module {module['role']!r} lacks namespace for {name!r}")
+            if uses_versions:
+                _require(name in versions and versions[name] == entry["crc"],
+                         f"module {module['role']!r} has a missing or mismatched "
+                         f"CRC for {name!r}")
+            dependencies[index].add(provider)
+        external_imports.append(external)
+
+    order, visiting, visited = [], set(), set()
+
+    def visit(index: int) -> None:
+        _require(index not in visiting,
+                 f"circular group dependency at {modules[index]['role']!r}")
+        if index in visited:
+            return
+        visiting.add(index)
+        for provider in sorted(dependencies[index]):
+            visit(provider)
+        visiting.remove(index)
+        visited.add(index)
+        order.append(index)
+
+    for index in range(len(modules)):
+        visit(index)
+    return {
+        "load_order": [modules[i]["role"] for i in order],
+        "profile_order_valid": order == list(range(len(modules))),
+        "modules": [{
+            "role": module["role"],
+            "providers": [modules[p]["role"] for p in sorted(dependencies[i])],
+            "external_imports": external_imports[i],
+        } for i, module in enumerate(modules)],
+    }
+
+
 def build_bundle(modules: list[dict]) -> tuple[bytes, list[tuple[int, int]]]:
     bundle = bytearray()
     ranges: list[tuple[int, int]] = []
@@ -475,8 +551,20 @@ def main() -> int:
     parser.add_argument("profile", type=Path)
     parser.add_argument("--bundle-output", type=Path)
     parser.add_argument("--header-output", type=Path)
+    parser.add_argument("--audit-only", action="store_true",
+                        help="inspect group dependencies without producing a bundle")
     args = parser.parse_args()
+    if args.audit_only and (args.bundle_output or args.header_output):
+        parser.error("--audit-only cannot be combined with output options")
     try:
+        if args.audit_only:
+            path = args.profile.resolve(strict=True)
+            document = load_profile(path)
+            modules = resolve_modules(document, path)
+            exports = resolve_exports(document, modules)
+            report = audit_dependencies(modules, exports)
+            print(json.dumps(report, indent=2))
+            return 0 if report["profile_order_valid"] else 2
         document, modules, exports, bundle, ranges, header = prepare(
             args.profile.resolve(strict=True))
         if args.bundle_output:
@@ -491,7 +579,7 @@ def main() -> int:
             print(f"  {module['role']}: offset={offset} size={size} "
                   f"sha256={module['sha256']}")
         return 0
-    except (OSError, GroupProfileError) as error:
+    except (OSError, GroupProfileError, ModuleError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 2
 
