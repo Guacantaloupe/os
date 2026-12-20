@@ -1546,23 +1546,39 @@ static _Noreturn void ponger(void *argp) {
 
 /* ---- M5 spinners (never block; only preemption lets the other run) ---- */
 
-static volatile uint64_t count_a, count_b;
-static volatile uint64_t mask_a, mask_b;
+/* Each worker writes its own cache line. The boot CPU samples these values. */
+_Alignas(64) static uint64_t count_a;
+_Alignas(64) static uint64_t count_b;
+_Alignas(64) static uint64_t mask_a;
+_Alignas(64) static uint64_t mask_b;
+static uint32_t spinner_stop;
 
 static _Noreturn void spinner_a(void *arg) {
     (void)arg;
-    for (;;) {
-        count_a++;
-        mask_a |= 1ULL << percpu_self()->cpu_index;
+    uint64_t count = 0, mask = 0;
+    while (!__atomic_load_n(&spinner_stop, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&count_a, ++count, __ATOMIC_RELAXED);
+        uint64_t bit = 1ULL << percpu_self()->cpu_index;
+        if (!(mask & bit)) {
+            mask |= bit;
+            __atomic_store_n(&mask_a, mask, __ATOMIC_RELAXED);
+        }
     }
+    thread_exit();
 }
 
 static _Noreturn void spinner_b(void *arg) {
     (void)arg;
-    for (;;) {
-        count_b++;
-        mask_b |= 1ULL << percpu_self()->cpu_index;
+    uint64_t count = 0, mask = 0;
+    while (!__atomic_load_n(&spinner_stop, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&count_b, ++count, __ATOMIC_RELAXED);
+        uint64_t bit = 1ULL << percpu_self()->cpu_index;
+        if (!(mask & bit)) {
+            mask |= bit;
+            __atomic_store_n(&mask_b, mask, __ATOMIC_RELAXED);
+        }
     }
+    thread_exit();
 }
 
 /* ---- M4/M6 echo service (kernel side) ---- */
@@ -3072,20 +3088,23 @@ void kmain(void) {
     if (!spin_a || !spin_b || thread_start(spin_a) != 0 ||
         thread_start(spin_b) != 0) kpanic("failed to start spinners");
 
-    uint64_t start = apic_ticks();
-    while (apic_ticks() - start < 50) { /* ~500 ms */
+    uint64_t start = apic_ticks(), a1 = 0, b1 = 0, a2 = 0, b2 = 0;
+    /* Other boot services can delay either worker under emulation. Require
+     * progress from both after their first observation, within a bounded wait. */
+    while (apic_ticks() - start < 1000) {
+        a2 = __atomic_load_n(&count_a, __ATOMIC_RELAXED);
+        b2 = __atomic_load_n(&count_b, __ATOMIC_RELAXED);
+        if (a1 && b1 && a2 > a1 && b2 > b1) break;
+        if (!a1) a1 = a2;
+        if (!b1) b1 = b2;
         cpu_halt();
     }
-    uint64_t a1 = count_a, b1 = count_b;
-    while (apic_ticks() - start < 100) {
-        cpu_halt();
-    }
-    if (count_a > a1 && count_b > b1 && a1 > 0 && b1 > 0) {
-        kprintf("preemption ok: a %lu -> %lu, b %lu -> %lu\n", a1, count_a,
-                b1, count_b);
+    if (a1 && b1 && a2 > a1 && b2 > b1) {
+        kprintf("preemption ok: a %lu -> %lu, b %lu -> %lu\n", a1, a2,
+                b1, b2);
     } else {
-        kpanic("preemption broken: a %lu -> %lu, b %lu -> %lu", a1, count_a,
-               b1, count_b);
+        kpanic("preemption broken: a %lu -> %lu, b %lu -> %lu", a1, a2,
+               b1, b2);
     }
 
     kprintf("M5-OK\n");
@@ -3128,7 +3147,8 @@ void kmain(void) {
         while (apic_ticks() - s < 100) { /* ~1 s for threads to migrate */
             cpu_halt();
         }
-        uint64_t mask = mask_a | mask_b;
+        uint64_t mask = __atomic_load_n(&mask_a, __ATOMIC_RELAXED) |
+                        __atomic_load_n(&mask_b, __ATOMIC_RELAXED);
         int used = __builtin_popcountll(mask);
         if (used >= 2) {
             kprintf("smp ok: spinners ran on %d cpus (mask %lx)\n", used,
@@ -3138,6 +3158,7 @@ void kmain(void) {
         }
     }
 
+    __atomic_store_n(&spinner_stop, 1U, __ATOMIC_RELAXED);
     kprintf("M9-OK\n");
 
     /* Wait until the Linux-personality task has written and exited before

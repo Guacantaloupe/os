@@ -109,3 +109,15 @@ dependencies, NTFS-3G, msitools, FAudio, Wine Mono, MinGW-w64, and .NET Runtime:
 [Wine Mono](https://gitlab.winehq.org/mono/wine-mono),
 [MinGW-w64 source](https://www.mingw-w64.org/source/), and
 [.NET Runtime](https://github.com/dotnet/runtime).
+
+## StorAHCI QEMU checkpoint
+
+The original Windows StorAHCI driver initialized against QEMU's AHCI device.
+The block endpoint completed READ(16), WRITE(16), and a readback of LBA 4095
+on a private 2 MiB image. The persisted 512 bytes matched the test pattern.
+This verifies that specific driver, controller and ABI profile; other `.sys`
+drivers and physical hardware still need independent validation.
+
+Use `scripts/run-windows-storahci-qemu.ps1 -WriteReadback` for the read/write
+profile. The packaging option `--trace-storahci` enables detailed guest traces;
+they are disabled by default to keep serial output out of the I/O path.

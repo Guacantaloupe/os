@@ -63,20 +63,20 @@ syscall_entry:
     mov rsi, rdi        /* a1 */
     mov rdi, rax        /* n */
     call syscall_dispatch_x86_64
-    add rsp, 16
-
-    .att_syntax
-    movq %rax, %gs:8        /* stash return value */
-    .intel_syntax noprefix
-
-    /* No maskable interrupt may use the user RSP while CPL is still 0. */
+    /* A blocking syscall may have enabled interrupts. Keep its result on
+     * this thread's kernel stack until the return path is non-preemptible. */
     cli
+    mov [rsp], rax
 
-    /* RCX is restored from the user-controlled syscall return RIP. Reject
-     * non-user or no-longer-executable targets before SYSRET can fault in
-     * ring 0. The saved user RSP is checked by the same C helper. */
-    mov rdi, [rsp + 104]    /* saved user RIP */
+    /* The saved RIP is above the 16-byte argument area. Validation must
+     * preserve the interrupt state even when it takes the scheduler lock. */
+    mov rdi, [rsp + 120]
     call syscall_validate_user_return
+    mov rax, [rsp]
+    add rsp, 16
+    .att_syntax
+    movq %rax, %gs:8        /* IRQs remain disabled until SYSRET */
+    .intel_syntax noprefix
 
     pop r15
     pop r14

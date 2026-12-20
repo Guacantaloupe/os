@@ -9,10 +9,20 @@
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/debug.hpp>
 
-int fallocate(int, int, off_t, off_t) {
-	mlibc::infoLogger() << "mlibc: fallocate() is a no-op" << frg::endlog;
-	errno = ENOSYS;
-	return -1;
+int fallocate(int fd, int mode, off_t offset, off_t length) {
+	if (offset < 0 || length <= 0) {
+		errno = EINVAL;
+		return -1;
+	}
+	if (mode) {
+		errno = EOPNOTSUPP;
+		return -1;
+	}
+	if (int e = mlibc::sysdep_or_enosys<Fallocate>(fd, offset, (size_t)length); e) {
+		errno = e;
+		return -1;
+	}
+	return 0;
 }
 
 int name_to_handle_at(int dirfd, const char *pathname, struct file_handle *handle, int *mount_id, int flags) {

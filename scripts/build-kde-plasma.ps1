@@ -1513,6 +1513,20 @@ function Apply-KF6WindowSystemWaylandScannerPatch {
     }
 }
 
+function Normalize-KWinShaderLineEndings {
+    # KWin's shader preprocessor splits on LF and matches include lines exactly.
+    # Windows Git checkouts may embed CRLF in Qt resources, breaking those matches.
+    $encoding = [Text.UTF8Encoding]::new($false)
+    $source = Join-Path $kwinSource 'src'
+    Get-ChildItem -LiteralPath $source -Recurse -File -Include '*.frag','*.vert','*.glsl','*.comp','*.geom' |
+        ForEach-Object {
+            $text = [IO.File]::ReadAllText($_.FullName)
+            if ($text.Contains("`r`n")) {
+                [IO.File]::WriteAllText($_.FullName, $text.Replace("`r`n", "`n"), $encoding)
+            }
+        }
+}
+
 function Apply-KWinRuntimeLinkPatch {
     $encoding = New-Object System.Text.UTF8Encoding($false)
     $srcCmake = Join-Path $kwinSource 'src/CMakeLists.txt'
@@ -2310,6 +2324,7 @@ if ($Action -in @('Fetch', 'FetchKWinFrameworks')) {
     Invoke-PlasmaLibrariesFetch
     Invoke-PinnedCheckout 'KWin' $pin.repositories.kwin.url `
         $pin.repositories.kwin.commit $kwinSource
+    Normalize-KWinShaderLineEndings
     Invoke-PinnedCheckout 'KDecoration3' $pin.repositories.kdecoration.url `
         $pin.repositories.kdecoration.commit $kdecorationSource
     Invoke-PinnedCheckout 'KGlobalAccelD' $pin.repositories.kglobalacceld.url `
@@ -2642,6 +2657,7 @@ if ($Action -in @('ConfigureKGlobalAccelD', 'BuildKGlobalAccelD')) {
 if ($Action -in @('ConfigureKWin', 'BuildKWin')) {
     Invoke-PinnedCheckout 'KWin' $pin.repositories.kwin.url `
         $pin.repositories.kwin.commit $kwinSource
+    Normalize-KWinShaderLineEndings
     Apply-KWinOptionalCanberraPatch
     Apply-KWinOptionalLibcapPatch
     Apply-KWinQtOpenGLPatch

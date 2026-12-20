@@ -154,10 +154,12 @@ __attribute__((noreturn)) void _start(void) {
             LINUX_X86_64_PROT_READ);
         mapping_ok = mapping_ok && readonly_rc == 0 &&
                      page[0] == 0x4D4D41504F4BULL;
-        s64 wx_rc = linux_syscall3(
+        s64 rwx_rc = linux_syscall3(
             LINUX_X86_64_SYS_MPROTECT, (u64)mapping, 4096,
-            LINUX_X86_64_PROT_WRITE | LINUX_X86_64_PROT_EXEC);
-        mapping_ok = mapping_ok && wx_rc == -22;
+            LINUX_X86_64_PROT_READ | LINUX_X86_64_PROT_WRITE |
+                LINUX_X86_64_PROT_EXEC);
+        mapping_ok = mapping_ok && rwx_rc == 0;
+        if (rwx_rc == 0) page[0] = 0x4D4D41504F4BULL;
         s64 writable_rc = linux_syscall3(
             LINUX_X86_64_SYS_MPROTECT, (u64)mapping, 4096,
             LINUX_X86_64_PROT_READ | LINUX_X86_64_PROT_WRITE);

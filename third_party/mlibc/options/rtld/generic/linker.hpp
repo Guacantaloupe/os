@@ -231,6 +231,7 @@ struct SharedObject {
 	frg::vector<SymbolVersion, LdsoAllocator> definedVersions;
 
 	const char *runPath = nullptr;
+	bool runPathIsRunpath = false;
 
 	// save the lazy JUMP_SLOT relocation table
 	uintptr_t lazyRelocTableOffset;

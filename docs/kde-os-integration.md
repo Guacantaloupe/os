@@ -856,3 +856,25 @@ access as permission to perform the operation directly.
 The initial implementation should prestart the portal processes from the OS
 session manager. A later D-Bus activation adapter can map service names to
 registered app-manager modules after it can launch and supervise processes.
+
+## VM and DMA-BUF compatibility checkpoint (2026-12-20)
+
+KWin's softpipe contexts allocated texture caches for every sampler slot at
+creation. Allocate those caches on binding instead. Linux VM operations now
+serialize changes to the same address space, preserve syscall return values,
+support RWX mappings for Linux, and expose mapped permissions in
+`/proc/self/maps`. The mlibc smoke covers concurrent mapping and KSharedDataCache
+style file reservation.
+
+The outer compositor imports linear, single plane XRGB8888 and ARGB8888
+DMA-BUFs and copies them into its framebuffer snapshot. It publishes v4
+feedback when a DRM device is present; otherwise it advertises v3. The v4
+smoke uses a synthetic device identity to exercise both feedback objects and
+the format table. It does not establish DRM rendering support.
+
+The x86 QEMU smoke verified buffer import and the synthetic feedback path.
+The AArch64 four CPU smoke verified concurrent mappings, cache allocation and
+`execve` argument and environment handling. KWin connected to the outer
+compositor and Plasma Shell launched, but the guest had no DRM render node:
+KWin did not establish a rendered Plasma session. A working DRM device,
+rendering and presentation path remain necessary for that validation.

@@ -13,6 +13,11 @@ $target = if ($Architecture -eq 'aarch64') {
 } else {
     'x86_64-unknown-linux-gnu'
 }
+$uapi = if ($Architecture -eq 'aarch64') {
+    'build/linux-libc-dev-arm64-root/usr/aarch64-linux-gnu/include'
+} else {
+    'build/linux-uapi-clean/usr/include'
+}
 $waylandStage = "build/wayland-$Architecture-stage/usr"
 $waylandScanner = 'build/wayland-scanner/src/wayland-scanner.exe'
 $xdgShellXml = 'third_party/sdl3/wayland-protocols/xdg-shell.xml'
@@ -28,6 +33,7 @@ $activationXml = 'third_party/sdl3/wayland-protocols/xdg-activation-v1.xml'
 $primarySelectionXml = 'third_party/sdl3/wayland-protocols/primary-selection-unstable-v1.xml'
 $dataControlXml = 'third_party/wayland-protocols/staging/ext-data-control/ext-data-control-v1.xml'
 $singlePixelBufferXml = 'third_party/wayland-protocols/staging/single-pixel-buffer/single-pixel-buffer-v1.xml'
+$dmabufXml = 'third_party/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml'
 $presentationTimeXml = 'third_party/wayland-protocols/stable/presentation-time/presentation-time.xml'
 $relativePointerXml = 'third_party/sdl3/wayland-protocols/relative-pointer-unstable-v1.xml'
 $pointerConstraintsXml = 'third_party/sdl3/wayland-protocols/pointer-constraints-unstable-v1.xml'
@@ -51,6 +57,8 @@ $dataControlClientHeader = Join-Path $xdgGenerated 'ext-data-control-v1-client-h
 $dataControlProtocolSource = Join-Path $xdgGenerated 'ext-data-control-v1-private-code.c'
 $singlePixelBufferServerHeader = Join-Path $xdgGenerated 'single-pixel-buffer-v1-server-header.h'
 $singlePixelBufferProtocolSource = Join-Path $xdgGenerated 'single-pixel-buffer-v1-private-code.c'
+$dmabufServerHeader = Join-Path $xdgGenerated 'linux-dmabuf-v1-server-header.h'
+$dmabufProtocolSource = Join-Path $xdgGenerated 'linux-dmabuf-v1-private-code.c'
 $relativePointerServerHeader = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-server-header.h'
 $relativePointerClientHeader = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-client-header.h'
 $relativePointerProtocolSource = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-private-code.c'
@@ -100,6 +108,8 @@ $dataControlProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-data-control-protocol.o')
 $singlePixelBufferProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-single-pixel-buffer-protocol.o')
+$dmabufProtocolObject = [IO.Path]::ChangeExtension($output, '-dmabuf-protocol.o')
+$dmabufServerObject = [IO.Path]::ChangeExtension($output, '-dmabuf-server.o')
 $presentationTimeProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-presentation-time-protocol.o')
 $relativePointerProtocolObject = [IO.Path]::ChangeExtension(
@@ -157,6 +167,7 @@ foreach ($required in @(
     $primarySelectionXml,
     $dataControlXml,
     $singlePixelBufferXml,
+    $dmabufXml,
     $presentationTimeXml,
     $relativePointerXml,
     $pointerConstraintsXml,
@@ -220,6 +231,9 @@ foreach ($generation in @(
     @{ Mode = 'private-code'; Output = $dataControlProtocolSource; Xml = $dataControlXml },
     @{ Mode = 'server-header'; Output = $singlePixelBufferServerHeader; Xml = $singlePixelBufferXml },
     @{ Mode = 'private-code'; Output = $singlePixelBufferProtocolSource; Xml = $singlePixelBufferXml },
+    @{ Mode = 'server-header'; Output = $dmabufServerHeader; Xml = $dmabufXml },
+    @{ Mode = 'client-header'; Output = (Join-Path $xdgGenerated 'linux-dmabuf-v1-client-header.h'); Xml = $dmabufXml },
+    @{ Mode = 'private-code'; Output = $dmabufProtocolSource; Xml = $dmabufXml },
     @{ Mode = 'server-header'; Output = (Join-Path $xdgGenerated 'presentation-time-server-header.h'); Xml = $presentationTimeXml },
     @{ Mode = 'private-code'; Output = (Join-Path $xdgGenerated 'presentation-time-private-code.c'); Xml = $presentationTimeXml },
     @{ Mode = 'server-header'; Output = $relativePointerServerHeader; Xml = $relativePointerXml },
@@ -253,6 +267,20 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) |
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' 'kernel/user/wayland_framebuffer_demo.c' '-o' $object
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+foreach ($part in @(
+    @{ Source = 'kernel/user/linux_dmabuf_server.c'; Object = $dmabufServerObject },
+    @{ Source = 'kernel/user/linux_dmabuf_smoke.c'; Object = (Join-Path (Split-Path -Parent $dmabufServerObject) "dmabuf-smoke-$Architecture.o") },
+    @{ Source = $dmabufProtocolSource; Object = $dmabufProtocolObject }
+)) {
+    & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+        '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+        '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' $uapi `
+        '-idirafter' "$resourceDir/include" `
+        '-I' "$waylandStage/include" '-I' $xdgGenerated `
+        '-c' $part.Source '-o' $part.Object
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
@@ -416,6 +444,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     $xdgOutputProtocolObject `
     $activationProtocolObject $primarySelectionProtocolObject `
     $dataControlProtocolObject $singlePixelBufferProtocolObject `
+    $dmabufProtocolObject $dmabufServerObject (Join-Path (Split-Path -Parent $dmabufServerObject) "dmabuf-smoke-$Architecture.o") `
     $presentationTimeProtocolObject `
     $relativePointerProtocolObject `
     $pointerConstraintsProtocolObject `

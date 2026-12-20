@@ -42,6 +42,13 @@ static uint8_t kernel_stack_slots[KERNEL_STACK_SLOT_COUNT];
 static uint32_t user_table_pages;
 /* User-owned code/stack backing pages, protected by vmm_lock. */
 static uint32_t user_owned_pages;
+
+uint64_t vmm_user_owned_page_count(void) {
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    uint64_t count = user_owned_pages;
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return count;
+}
 /* Protected by vmm_lock. Detach empty tables before TLBI but retain their
  * frames until the inner-shareable invalidation has completed. */
 static uint64_t user_table_reclaim[USER_TABLE_RECLAIM_MAX];
@@ -678,15 +685,15 @@ int vmm_map_user_owned_pages(uint64_t root, uint64_t virt,
     return 0;
 }
 
-int vmm_protect_user_owned_range(uint64_t root, uint64_t virt,
-                                 uint64_t pages, int writable,
-                                 int executable, int user_accessible) {
+static int protect_user_range(uint64_t root, uint64_t virt, uint64_t pages,
+                              int writable, int executable,
+                              int user_accessible, int allow_linux_rwx) {
     const uint64_t user_top = 1ULL << 48;
     if (!root || root == kernel_ttbr0 || !pages || virt < PAGE_SIZE ||
         (virt & (PAGE_SIZE - 1)) || virt >= user_top ||
         pages > USER_MAPPING_MAX_PAGES ||
         pages > (user_top - virt) / PAGE_SIZE ||
-        (writable && executable)) return -1;
+        (writable && executable && !allow_linux_rwx)) return -1;
 
     uint64_t flags = spin_lock_irqsave(&vmm_lock);
     for (uint64_t i = 0; i < pages; ++i) {
@@ -725,6 +732,61 @@ int vmm_protect_user_owned_range(uint64_t root, uint64_t virt,
     tlb_invalidate_all();
     spin_unlock_irqrestore(&vmm_lock, flags);
     return 0;
+}
+
+int vmm_protect_user_owned_range(uint64_t root, uint64_t virt, uint64_t pages,
+                                 int writable, int executable, int accessible) {
+    return protect_user_range(root, virt, pages, writable, executable,
+                              accessible, 0);
+}
+
+int vmm_protect_linux_user_range(uint64_t root, uint64_t virt, uint64_t pages,
+                                  int writable, int executable, int accessible) {
+    return protect_user_range(root, virt, pages, writable, executable,
+                              accessible, 1);
+}
+
+static int user_region_leaf(uint64_t root, uint64_t va, uint64_t *next,
+                            unsigned int *prot) {
+    uint64_t *table = table_at(root);
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t entry = table[(va >> shift) & 0x1ff];
+        uint64_t span = 1ULL << shift;
+        *next = (va & ~(span - 1)) + span;
+        if ((entry & 3) != PTE_TABLE) return 0;
+        if (shift == 12) {
+            unsigned int ap = (unsigned int)((entry >> 6) & 3);
+            *prot = (ap != 1 && ap != 3) ? 0U :
+                1U | (ap == 1 ? 2U : 0U) | (!(entry & PTE_UXN) ? 4U : 0U);
+            return 1;
+        }
+        table = table_at(entry & PTE_ADDR);
+    }
+    return 0;
+}
+
+int vmm_next_user_region(uint64_t root, uint64_t cursor, uint64_t *start,
+                         uint64_t *end, unsigned int *protection) {
+    const uint64_t user_top = 1ULL << 48;
+    if (!root || root == kernel_ttbr0 || !start || !end || !protection ||
+        cursor >= user_top) return 0;
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    uint64_t next = cursor;
+    unsigned int prot = 0, first = 0;
+    int found = 0;
+    while (cursor < user_top) {
+        int present = user_region_leaf(root, cursor, &next, &prot);
+        if (found && (!present || prot != first)) break;
+        if (present && !found) {
+            *start = cursor;
+            first = prot;
+            found = 1;
+        }
+        cursor = next;
+    }
+    if (found) { *end = cursor; *protection = first; }
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return found;
 }
 
 static void destroy_user_table(uint64_t table_phys, int level) {

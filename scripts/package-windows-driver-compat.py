@@ -167,6 +167,8 @@ def main() -> int:
     parser.add_argument("--native-dbt", action="store_true",
                         help=("opt in to x86-64 native DBT blocks; requires "
                               "a x86_64 target and a Memory Broker capability"))
+    parser.add_argument("--trace-storahci", action="store_true",
+                        help="include verbose StorAHCI guest state diagnostics")
     parser.add_argument("--service-name", required=True,
                         help="Windows service name passed to DriverEntry")
     parser.add_argument("--driver-id", required=True,
@@ -385,6 +387,8 @@ def main() -> int:
                 f"-I{ROOT / 'kernel/src'}",
                 f"-I{work}", "-c",
             ]
+            if arguments.trace_storahci:
+                flags.append("-DOS_STORAHCI_VERBOSE_TRACE=1")
             if arguments.target_isa == "x86_64":
                 flags.extend(("-mno-red-zone", "-mno-mmx", "-mno-avx"))
 

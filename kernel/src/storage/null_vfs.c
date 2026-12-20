@@ -8,14 +8,19 @@ static int null_open(void *mount_context, const char *path, uint32_t flags,
                      void **private_file) {
     (void)mount_context;
     (void)flags;
-    if (!path || strcmp(path, "/null") != 0 || !private_file) return -1;
-    *private_file = (void *)1;
+    if (!path || !private_file) return -1;
+    if (strcmp(path, "/null") == 0)
+        *private_file = (void *)1;
+    else if (strcmp(path, "/udmabuf") == 0)
+        *private_file = (void *)2;
+    else
+        return -1;
     return 0;
 }
 
 static int null_read(void *private_file, void *buffer, size_t length,
                      size_t *bytes_read) {
-    (void)private_file;
+    if (private_file == (void *)2) return -1;
     if ((!buffer && length) || !bytes_read) return -1;
     *bytes_read = 0;
     return 0; /* EOF */
@@ -23,7 +28,7 @@ static int null_read(void *private_file, void *buffer, size_t length,
 
 static int null_write(void *private_file, const void *buffer, size_t length,
                       size_t *bytes_written) {
-    (void)private_file;
+    if (private_file == (void *)2) return -1;
     if ((!buffer && length) || !bytes_written) return -1;
     *bytes_written = length; /* discard data while reporting full completion */
     return 0;
@@ -36,7 +41,7 @@ static int null_seek(void *private_file, uint64_t offset) {
 }
 
 static int null_close(void *private_file) {
-    return private_file == (void *)1 ? 0 : -1;
+    return private_file == (void *)1 || private_file == (void *)2 ? 0 : -1;
 }
 
 static int null_stat(void *mount_context, const char *path,
@@ -50,17 +55,29 @@ static int null_stat(void *mount_context, const char *path,
         info->flags = VFS_NODE_DIRECTORY;
         return 0;
     }
-    if (strcmp(path, "/null") != 0) return -1;
-    info->inode = 2;
-    info->mode = 0020000U | 0666U;
-    info->flags = VFS_NODE_CHARACTER;
-    return 0;
+    if (strcmp(path, "/null") == 0) {
+        info->inode = 2;
+        info->mode = 0020000U | 0666U;
+        info->flags = VFS_NODE_CHARACTER;
+        return 0;
+    }
+    if (strcmp(path, "/udmabuf") == 0) {
+        /* The Linux ABI gives this node UDMABUF_CREATE semantics; the native
+         * null filesystem only needs to expose a stable character-device
+         * identity and open/close lifetime. */
+        info->inode = 3;
+        info->mode = 0020000U | 0666U;
+        info->flags = VFS_NODE_CHARACTER;
+        return 0;
+    }
+    return -1;
 }
 
 static int null_fstat(void *private_file, vfs_node_info_t *info) {
-    if (private_file != (void *)1 || !info) return -1;
+    if (!info || (private_file != (void *)1 && private_file != (void *)2))
+        return -1;
     memset(info, 0, sizeof(*info));
-    info->inode = 2;
+    info->inode = private_file == (void *)2 ? 3 : 2;
     info->mode = 0020000U | 0666U;
     info->flags = VFS_NODE_CHARACTER;
     return 0;

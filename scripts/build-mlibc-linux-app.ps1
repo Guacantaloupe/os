@@ -16,6 +16,11 @@ $target = if ($Architecture -eq 'aarch64') {
 } else {
     'x86_64-unknown-linux-gnu'
 }
+$uapi = if ($Architecture -eq 'aarch64') {
+    'build/linux-libc-dev-arm64-root/usr/aarch64-linux-gnu/include'
+} else {
+    'build/linux-uapi-clean/usr/include'
+}
 if (-not $MlibcBuildDir) {
     $MlibcBuildDir = "build/mlibc-$Architecture-shared"
 }
@@ -88,7 +93,7 @@ New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outputPath) |
 $object = [IO.Path]::ChangeExtension($outputPath, '.o')
 & $clang "--target=$target" '-std=c11' '-O2' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $includeDir '-c' 'kernel/user/linux_mlibc_hello.c' `
+    '-isystem' $includeDir '-idirafter' $uapi '-c' 'kernel/user/linux_mlibc_hello.c' `
     '-o' $object
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

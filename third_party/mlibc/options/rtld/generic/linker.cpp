@@ -326,7 +326,19 @@ frg::expected<LinkerError, SharedObject *> ObjectRepository::requestObjectWithNa
 		return object;
 	};
 
-	if (origin && origin->runPath) {
+	// DT_RUNPATH is searched after LD_LIBRARY_PATH. Legacy DT_RPATH
+	// retains its precedence when no DT_RUNPATH is present.
+	if (origin && origin->runPath && origin->runPathIsRunpath) {
+		size_t envPathCount = libraryPaths->size() - numDefaultLibraryPaths;
+		for (size_t i = 0; i < envPathCount && !res; ++i) {
+			auto path = frg::string<LdsoAllocator>{getLdsoAllocator(), (*libraryPaths)[i]} + '/' + name;
+			auto fd = tryToOpen(path.data());
+			if (fd)
+				res = trySharedObjectSetup(path, fd.value());
+		}
+	}
+
+	if (!res && origin && origin->runPath) {
 		size_t start = 0;
 		size_t idx = 0;
 		frg::string_view rpath { origin->runPath };
@@ -978,6 +990,7 @@ void ObjectRepository::_parseDynamic(SharedObject *object) {
 	}
 
 	if(runpath_offset) {
+		object->runPathIsRunpath = runpath_found;
 		object->runPath = reinterpret_cast<const char *>(object->baseAddress
 				+ object->stringTableOffset + *runpath_offset);
 	}

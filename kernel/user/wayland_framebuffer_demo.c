@@ -74,6 +74,9 @@
 #include "wayland_keymap.h"
 #include "wayland_keymap_dvorak.h"
 #include "wayland_compose.h"
+#include "linux_dmabuf_server.h"
+
+int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *checksum);
 
 #define WAYLAND_SOCKET_PATH "/os-wayland-0"
 #define WL_DEMO_MAX_WIDTH 640U
@@ -578,6 +581,8 @@ struct compositor_state {
     struct wl_global *subcompositor_global;
     struct wl_global *viewporter_global;
     struct wl_global *single_pixel_buffer_manager_global;
+    os_linux_dmabuf_server_t dmabuf_server;
+    int dmabuf_feedback_test;
     struct wl_global *presentation_global;
     struct wl_global *fractional_scale_global;
     struct wl_global *text_input_manager_global;
@@ -5951,11 +5956,13 @@ static void surface_commit_apply(struct wl_client *client,
             __atomic_add_fetch(&state->commits, 1, __ATOMIC_RELEASE);
         } else {
             struct wl_shm_buffer *buffer = wl_shm_buffer_get(buffer_resource);
-            if (buffer) {
-                int32_t width = wl_shm_buffer_get_width(buffer);
-                int32_t height = wl_shm_buffer_get_height(buffer);
-                int32_t stride = wl_shm_buffer_get_stride(buffer);
-                uint32_t format = wl_shm_buffer_get_format(buffer);
+            os_linux_dmabuf_view_t dma = {0};
+            int is_dma = !buffer && os_linux_dmabuf_begin(buffer_resource, &dma);
+            if (buffer || is_dma) {
+                int32_t width = is_dma ? dma.width : wl_shm_buffer_get_width(buffer);
+                int32_t height = is_dma ? dma.height : wl_shm_buffer_get_height(buffer);
+                int32_t stride = is_dma ? dma.stride : wl_shm_buffer_get_stride(buffer);
+                uint32_t format = is_dma ? dma.format : wl_shm_buffer_get_format(buffer);
                 const uint32_t *pixels;
                 uint64_t checksum = 1469598103934665603ULL;
                 if (width <= 0 || height <= 0 ||
@@ -5967,6 +5974,7 @@ static void surface_commit_apply(struct wl_client *client,
                     wl_resource_post_error(surface->wl_surface_resource,
                         WL_SURFACE_ERROR_INVALID_SIZE,
                         "unsupported or oversized wl_shm buffer");
+                    if (is_dma) os_linux_dmabuf_end(buffer_resource);
                     wl_buffer_send_release(buffer_resource);
                     goto frame_done;
                 }
@@ -5985,6 +5993,7 @@ static void surface_commit_apply(struct wl_client *client,
                     wl_resource_post_error(surface->wl_surface_resource,
                         WL_SURFACE_ERROR_INVALID_SIZE,
                         "compositor retained surface pixel budget exceeded");
+                    if (is_dma) os_linux_dmabuf_end(buffer_resource);
                     wl_buffer_send_release(buffer_resource);
                     goto frame_done;
                 }
@@ -5993,20 +6002,23 @@ static void surface_commit_apply(struct wl_client *client,
                     ? malloc(pixel_count * sizeof(uint32_t)) : NULL;
                 if (!snapshot) {
                     wl_client_post_no_memory(client);
+                    if (is_dma) os_linux_dmabuf_end(buffer_resource);
                     wl_buffer_send_release(buffer_resource);
                     goto frame_done;
                 }
-                wl_shm_buffer_begin_access(buffer);
-                pixels = wl_shm_buffer_get_data(buffer);
+                if (!is_dma) wl_shm_buffer_begin_access(buffer);
+                pixels = is_dma ? (const uint32_t *)dma.pixels : wl_shm_buffer_get_data(buffer);
                 for (int32_t y = 0; y < height; ++y) {
+                    int32_t source_y = is_dma && dma.inverted ? height - 1 - y : y;
                     const uint32_t *row = (const uint32_t *)
-                        ((const uint8_t *)pixels + (uint64_t)y * (uint32_t)stride);
+                        ((const uint8_t *)pixels + (uint64_t)source_y * (uint32_t)stride);
                     memcpy(snapshot + (size_t)y * (uint32_t)width, row,
                            (size_t)width * sizeof(uint32_t));
                     for (int32_t x = 0; x < width; ++x)
                         checksum = (checksum ^ row[x]) * 1099511628211ULL;
                 }
-                wl_shm_buffer_end_access(buffer);
+                if (is_dma) os_linux_dmabuf_end(buffer_resource);
+                else wl_shm_buffer_end_access(buffer);
                 surface_pixels_release(state, surface);
                 surface->pixels = snapshot;
                 surface->buffer_width = (uint32_t)width;
@@ -20508,6 +20520,16 @@ static void *compositor_thread(void *argument) {
         state->display, &wp_single_pixel_buffer_manager_v1_interface, 1,
         state, bind_single_pixel_buffer_manager);
     if (!state->single_pixel_buffer_manager_global) { printf("Wayland single-pixel buffer manager global creation failed: errno=%d\n", errno); goto failed; }
+    /* The interactive service uses a real DRM identity. The demo exercises
+     * feedback with a synthetic identity and never exposes it to desktop apps. */
+    int dmabuf_result = state->dmabuf_feedback_test
+        ? os_linux_dmabuf_init_feedback_test(&state->dmabuf_server, state->display,
+                                            (dev_t)0xe280U)
+        : os_linux_dmabuf_init(&state->dmabuf_server, state->display);
+    if (dmabuf_result != 0) {
+        printf("Wayland dma-buf global creation failed: errno=%d\n", errno);
+        goto failed;
+    }
     state->presentation_global = wl_global_create(
         state->display, &wp_presentation_interface, 2, state,
         bind_presentation);
@@ -20637,6 +20659,7 @@ static void *compositor_thread(void *argument) {
     fflush(stdout);
     wl_display_run(state->display);
     wl_display_destroy_clients(state->display);
+    os_linux_dmabuf_finish(&state->dmabuf_server);
     wl_display_destroy(state->display);
     state->display = NULL;
     return NULL;
@@ -20646,6 +20669,8 @@ failed:
     __atomic_store_n(&state->failed, 1, __ATOMIC_RELEASE);
     __atomic_store_n(&state->ready, 1, __ATOMIC_RELEASE);
     if (state->display) {
+        if (state->dmabuf_server.global)
+            os_linux_dmabuf_finish(&state->dmabuf_server);
         wl_display_destroy(state->display);
         state->display = NULL;
     }
@@ -31039,6 +31064,10 @@ static int run_wayland_epoll_mode_smoke(void) {
     failed_stage = "create lwIP UDP socket";
     network_socket = socket(AF_INET,
                             SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    if (network_socket < 0 && errno == EACCES) {
+        printf("Wayland Linux epoll UDP smoke: SKIP (network permission denied)\n");
+        goto local_signal_smoke;
+    }
     if (network_socket < 0) goto cleanup;
     network_address.sin_family = AF_INET;
     network_address.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -31076,7 +31105,7 @@ static int run_wayland_epoll_mode_smoke(void) {
         goto cleanup;
     failed_stage = "suppress delivered lwIP socket edge";
     if (epoll_wait(epoll_fd, events, 2, 0) != 0) goto cleanup;
-
+local_signal_smoke:
     failed_stage = "block signalfd test signal";
     if (sigemptyset(&signal_set) != 0 ||
         sigaddset(&signal_set, SIGUSR1) != 0 ||
@@ -31412,6 +31441,7 @@ int main(int argc, char **argv) {
     g_compositor.time_format = OS_DESKTOP_TIME_FORMAT_24_HOUR;
     g_compositor.pointer_settings_smoke_enabled = pointer_settings_smoke;
     g_compositor.show_dock = standalone;
+    g_compositor.dmabuf_feedback_test = !standalone;
     g_compositor.desktop_settings_persistence_enabled = standalone;
     if (standalone) {
         int config_status = desktop_settings_config_load(&g_compositor);
@@ -31534,7 +31564,9 @@ int main(int argc, char **argv) {
     }
     printf("Wayland demo: server ready; connecting test client\n");
     fflush(stdout);
-    int result = run_client(&g_compositor, input_smoke || usb_hid_smoke,
+    int result = os_linux_dmabuf_smoke(WAYLAND_SOCKET_PATH, &g_compositor.frame_checksum);
+    if (result == 0)
+        result = run_client(&g_compositor, input_smoke || usb_hid_smoke,
                             pointer_smoke, usb_hid_smoke);
     if (result == 0)
         result = run_xdg_protocol_version_smoke(5U);

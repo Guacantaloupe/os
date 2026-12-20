@@ -17,7 +17,8 @@
     (THREAD_TABLE_LIMIT - THREAD_KERNEL_THREAD_RESERVE)
 #define THREAD_USER_GROUP_LIMIT 256U
 #define THREAD_LINUX_MMAP_LIMIT 1024U
-#define THREAD_LINUX_MEMORY_PAGE_LIMIT 131072U /* 512 MiB per process */
+#define THREAD_LINUX_LOCKED_PAGE_LIMIT 16U
+#define THREAD_LINUX_MEMORY_PAGE_LIMIT 196608U /* 768 MiB per process */
 #define THREAD_LINUX_FD_LIMIT 64U
 #define THREAD_LINUX_FD_PASS_LIMIT 16U
 #define THREAD_LINUX_EPOLL_EVENT_LIMIT 32U
@@ -213,6 +214,9 @@ typedef struct thread_linux_process {
     uint64_t brk_limit;
     uint64_t brk_pages;
     uint8_t wayland_socket_trace;
+    /* All user pages are resident; track mlock ownership and its limit. */
+    uint64_t locked_pages[THREAD_LINUX_LOCKED_PAGE_LIMIT];
+    uint32_t locked_page_count;
 } thread_linux_process_t;
 
 struct thread;

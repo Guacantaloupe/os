@@ -48,6 +48,13 @@ static uint32_t mmio_mapping_count;
 static uint32_t user_table_pages;
 /* User-owned code/stack backing pages, protected by vmm_lock. */
 static uint32_t user_owned_pages;
+
+uint64_t vmm_user_owned_page_count(void) {
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    uint64_t count = user_owned_pages;
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return count;
+}
 static uint8_t kernel_stack_slots[KERNEL_STACK_SLOT_COUNT];
 /* Protected by vmm_lock. Parent entries are detached before shootdown; these
  * frames remain allocated until every CPU has invalidated the old walk. */
@@ -725,14 +732,14 @@ int vmm_map_user_owned_range(uint64_t pml4, uint64_t virt, uint64_t phys,
     return map_user_range(pml4, virt, phys, pages, writable, executable, 1, 0);
 }
 
-int vmm_protect_user_owned_range(uint64_t pml4, uint64_t virt,
-                                 uint64_t pages, int writable,
-                                 int executable, int user_accessible) {
+static int protect_user_range(uint64_t pml4, uint64_t virt,
+                              uint64_t pages, int writable, int executable,
+                              int user_accessible, int allow_linux_rwx) {
     if (!pml4 || pml4 == pml4_phys || !pages || virt < PAGE_SIZE ||
         (virt & (PAGE_SIZE - 1)) || virt >= USER_SPACE_TOP ||
         pages > USER_MAPPING_MAX_PAGES ||
         pages > (USER_SPACE_TOP - virt) / PAGE_SIZE ||
-        (writable && executable)) return -1;
+        (writable && executable && !allow_linux_rwx)) return -1;
 
     uint64_t flags = spin_lock_irqsave(&vmm_lock);
     for (uint64_t i = 0; i < pages; ++i) {
@@ -771,6 +778,64 @@ int vmm_protect_user_owned_range(uint64_t pml4, uint64_t virt,
     smp_tlb_shootdown_user_range(pml4, virt, pages);
     spin_unlock_irqrestore(&vmm_lock, flags);
     return 0;
+}
+
+int vmm_protect_user_owned_range(uint64_t root, uint64_t virt, uint64_t pages,
+                                 int writable, int executable, int accessible) {
+    return protect_user_range(root, virt, pages, writable, executable,
+                              accessible, 0);
+}
+
+int vmm_protect_linux_user_range(uint64_t root, uint64_t virt, uint64_t pages,
+                                  int writable, int executable, int accessible) {
+    return protect_user_range(root, virt, pages, writable, executable,
+                              accessible, 1);
+}
+
+/* Return the next leaf or the end of a missing page-table subtree. */
+static int user_region_leaf(uint64_t root, uint64_t va, uint64_t *next,
+                            unsigned int *prot) {
+    uint64_t *table = table_at(root);
+    int writable = 1, executable = 1;
+    for (int shift = 39; shift >= 12; shift -= 9) {
+        uint64_t entry = table[(va >> shift) & 0x1ff];
+        uint64_t span = 1ULL << shift;
+        *next = (va & ~(span - 1)) + span;
+        if (!(entry & ENTRY_PRESENT)) return 0;
+        writable &= (entry & ENTRY_WRITABLE) != 0;
+        executable &= (entry & ENTRY_NO_EXECUTE) == 0;
+        if (shift == 12 || (entry & ENTRY_LARGE)) {
+            *prot = !(entry & ENTRY_USER) ? 0U :
+                1U | (writable ? 2U : 0U) | (executable ? 4U : 0U);
+            return 1;
+        }
+        if (!(entry & ENTRY_USER)) return 0;
+        table = table_at(entry & ADDR_MASK);
+    }
+    return 0;
+}
+
+int vmm_next_user_region(uint64_t root, uint64_t cursor, uint64_t *start,
+                         uint64_t *end, unsigned int *protection) {
+    if (!root || root == pml4_phys || !start || !end || !protection ||
+        cursor >= USER_SPACE_TOP) return 0;
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    uint64_t next = cursor;
+    unsigned int prot = 0, first = 0;
+    int found = 0;
+    while (cursor < USER_SPACE_TOP) {
+        int present = user_region_leaf(root, cursor, &next, &prot);
+        if (found && (!present || prot != first)) break;
+        if (present && !found) {
+            *start = cursor;
+            first = prot;
+            found = 1;
+        }
+        cursor = next;
+    }
+    if (found) { *end = cursor; *protection = first; }
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return found;
 }
 
 static int owned_user_phys_locked(uint64_t pml4, uint64_t virt,

@@ -9,6 +9,9 @@
 #include "driver_compat_windows_storport_layout.h"
 
 #define WINDOWS_SHIM_COPY_CHUNK 128U
+#ifndef OS_STORAHCI_VERBOSE_TRACE
+#define OS_STORAHCI_VERBOSE_TRACE 0
+#endif
 #define WINDOWS_SHIM_MAX_UNICODE_BYTES 0xFFFEU
 #define WINDOWS_SHIM_MEMORY_LIMIT (16U * 1024U * 1024U)
 #define WINDOWS_OSVERSIONINFO_SIZE 0x114U
@@ -6062,19 +6065,21 @@ static int shim_storport_get_physical_address(
     *return_value = 0U;
     virtual_address = guest->gpr[DRIVER_COMPAT_X64_R8];
     length_address = guest->gpr[DRIVER_COMPAT_X64_R9];
-    uint32_t trace_request_data =
+    uint32_t trace_request_data = OS_STORAHCI_VERBOSE_TRACE && (
         (virtual_address == 0x77F00U &&
          guest->gpr[DRIVER_COMPAT_X64_RDX] != 0U) ||
         (context->storport_request_extension_size &&
          virtual_address >= context->storport_request_extension_guest &&
          virtual_address - context->storport_request_extension_guest <
-             context->storport_request_extension_size);
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"Storport GetPhysicalAddress virtual address",
-                   virtual_address);
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"Storport GetPhysicalAddress SRB",
-                   guest->gpr[DRIVER_COMPAT_X64_RDX]);
+             context->storport_request_extension_size));
+    if (OS_STORAHCI_VERBOSE_TRACE) {
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"Storport GetPhysicalAddress virtual address",
+                       virtual_address);
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"Storport GetPhysicalAddress SRB",
+                       guest->gpr[DRIVER_COMPAT_X64_RDX]);
+    }
     if (trace_request_data) {
         (void)syscall2(SYS_DEBUG_U64,
             (uint64_t)"Storport GPA trace request active",

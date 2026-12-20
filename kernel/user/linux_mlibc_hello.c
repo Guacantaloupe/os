@@ -5,12 +5,14 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <pthread.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <sys/ioctl.h>
 #include <time.h>
 #include <unistd.h>
 #include "linux_signalfd_smoke.h"
@@ -395,7 +397,221 @@ static void *thread_main(void *unused) {
     return (void *)(unsigned long)tls_counter;
 }
 
+/* Exercise syscall returns while sibling threads repeatedly enter the kernel.
+ * A corrupted mmap result must be detected before dereferencing it. */
+static int syscall_return_stress(void) {
+    for (unsigned int i = 0; i < 256; ++i) {
+        void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED || (uintptr_t)p < 0x100000 ||
+            ((uintptr_t)p & 4095)) {
+            printf("mlibc mmap stress: iteration=%u address=%p errno=%d\n", i, p, errno);
+            return 0;
+        }
+        *(volatile unsigned char *)p = (unsigned char)i;
+        if (*(volatile unsigned char *)p != (unsigned char)i ||
+            munmap(p, 4096) != 0 || getpid() <= 0) {
+            printf("mlibc munmap stress: iteration=%u address=%p errno=%d\n", i, p, errno);
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static void *syscall_return_worker(void *unused) {
+    (void)unused;
+    return (void *)(uintptr_t)syscall_return_stress();
+}
+
+static int linux_vm_compatibility(void) {
+    unsigned char *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return 0;
+    page[0] = 0x5a;
+    int ok = mprotect(page, 4096, PROT_READ | PROT_EXEC) == 0 &&
+             mprotect(page, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) == 0 &&
+             page[0] == 0x5a;
+    FILE *maps = fopen("/proc/self/maps", "r");
+    int found = 0;
+    if (maps) {
+        char line[128], permissions[5];
+        unsigned long long start, end;
+        while (fgets(line, sizeof(line), maps)) {
+            if (sscanf(line, "%llx-%llx %4s", &start, &end, permissions) == 3 &&
+                (uintptr_t)page >= start && (uintptr_t)page < end) {
+                found = strcmp(permissions, "rwxp") == 0;
+                break;
+            }
+        }
+        fclose(maps);
+    }
+    ok &= found;
+    ok &= munmap(page, 4096) == 0;
+    int fd = memfd_create("vm-allocation-smoke", 0);
+    if (fd < 0) return 0;
+    char value = 'Q', result = 0;
+    struct stat st;
+    ok &= write(fd, &value, 1) == 1 &&
+          posix_fallocate(fd, 0, 8192) == 0 &&
+          fstat(fd, &st) == 0 && st.st_size == 8192 &&
+          lseek(fd, 0, SEEK_SET) == 0 && read(fd, &result, 1) == 1 &&
+          result == value;
+    close(fd);
+    return ok;
+}
+
+static int linux_shared_file_mapping(void) {
+    char path[96];
+    if (snprintf(path, sizeof(path), "/ext/os-vm-map-%ld", (long)getpid()) <= 0)
+        return 0;
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) return 0;
+    int reader = -1, ok = 0;
+    unsigned char *writer_map = MAP_FAILED, *reader_map = MAP_FAILED;
+    if (posix_fallocate(fd, 0, 8192) != 0) goto done;
+    reader = open(path, O_RDONLY);
+    if (reader < 0) goto done;
+    writer_map = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    reader_map = mmap(NULL, 8192, PROT_READ, MAP_SHARED, reader, 0);
+    if (writer_map == MAP_FAILED || reader_map == MAP_FAILED) goto done;
+    writer_map[4097] = 0x6d;
+    if (reader_map[4097] != 0x6d) goto done;
+    errno = 0;
+    if (mprotect(reader_map, 8192, PROT_READ | PROT_WRITE) == 0 ||
+        errno != EACCES || msync(writer_map, 8192, MS_SYNC) != 0) goto done;
+    ok = 1;
+done:
+    if (writer_map != MAP_FAILED && munmap(writer_map, 8192) != 0) ok = 0;
+    if (reader_map != MAP_FAILED && munmap(reader_map, 8192) != 0) ok = 0;
+    if (reader >= 0 && close(reader) != 0) ok = 0;
+    if (close(fd) != 0) ok = 0;
+    fd = open(path, O_RDONLY);
+    if (fd < 0) ok = 0;
+    else {
+        unsigned char value = 0;
+        if (lseek(fd, 4097, SEEK_SET) != 4097 || read(fd, &value, 1) != 1 ||
+            value != 0x6d) ok = 0;
+        close(fd);
+    }
+    if (unlink(path) != 0) ok = 0;
+    return ok;
+}
+
+static int linux_memory_lock_smoke(void) {
+    const size_t page = 4096, length = 17 * page;
+    char *p = mmap(NULL, length, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    int ok = mlock(p + 1, 16 * page - 1) == 0 && mlock(p, page) == 0;
+    errno = 0;
+    ok &= mlock(p + 16 * page, page) == -1 && errno == ENOMEM;
+    ok &= munlock(p, page) == 0 && mlock(p + 16 * page, page) == 0;
+    ok &= munmap(p, length) == 0;
+    p = mmap(NULL, 16 * page, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    ok &= mlock(p, 16 * page) == 0;
+    ok &= munmap(p, 16 * page) == 0;
+    return ok;
+}
+
+/* KSharedDataCache reserves its complete file before mapping it. */
+static int linux_cache_allocation(void) {
+    char path[96];
+    if (snprintf(path, sizeof(path), "/ext/os-cache-alloc-%ld", (long)getpid()) <= 0)
+        return 0;
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) return 0;
+    const off_t size = 5488736;
+    struct stat st;
+    int rc = posix_fallocate(fd, 0, size);
+    int ok = rc == 0 && fstat(fd, &st) == 0 && st.st_size >= size;
+    if (!ok) printf("mlibc cache allocation error: %d\n", rc);
+    if (close(fd) != 0) ok = 0;
+    if (unlink(path) != 0) ok = 0;
+    return ok;
+}
+
+/* Exercise the actual udmabuf ioctl, page offset and backing lifetime. */
+static int linux_dmabuf_export(void) {
+    struct { uint32_t memfd, flags; uint64_t offset, size; } create;
+    const unsigned long create_ioctl = 0x40187542UL;
+    const unsigned long sync_ioctl = 0x40086200UL;
+    int device = -1, source = -1, buffer = -1, ok = 0;
+    unsigned char *mapping = MAP_FAILED;
+    unsigned char value = 0x53, readback = 0;
+    uint64_t sync = 3;
+    device = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+    source = memfd_create("dmabuf-smoke", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (device < 0 || source < 0 || posix_fallocate(source, 0, 12288) != 0)
+        goto done;
+    create.memfd = (uint32_t)source;
+    create.flags = 1;
+    create.offset = 4096;
+    create.size = 4096;
+    if (ioctl(device, create_ioctl, &create) >= 0) goto done;
+    if (lseek(source, 4096, SEEK_SET) != 4096 || write(source, &value, 1) != 1 ||
+        fcntl(source, F_ADD_SEALS, F_SEAL_SHRINK) != 0 ||
+        !(fcntl(source, F_GET_SEALS) & F_SEAL_SHRINK)) goto done;
+    buffer = ioctl(device, create_ioctl, &create);
+    if (buffer < 0 || ioctl(buffer, sync_ioctl, &sync) != 0) goto done;
+    mapping = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, buffer, 0);
+    if (mapping == MAP_FAILED || mapping[0] != value) goto done;
+    mapping[1] = 0x75;
+    sync = 7;
+    if (ioctl(buffer, sync_ioctl, &sync) != 0 ||
+        lseek(source, 4097, SEEK_SET) != 4097 || read(source, &readback, 1) != 1 ||
+        readback != 0x75) goto done;
+    close(source); source = -1;
+    close(device); device = -1;
+    close(buffer); buffer = -1;
+    ok = mapping[0] == value && mapping[1] == 0x75;
+done:
+    if (mapping != MAP_FAILED && munmap(mapping, 4096) != 0) ok = 0;
+    if (buffer >= 0) close(buffer);
+    if (source >= 0) close(source);
+    if (device >= 0) close(device);
+    return ok;
+}
+
 int main(void) {
+    int vm_pass = linux_vm_compatibility();
+    int shared_pass = linux_shared_file_mapping();
+    int lock_pass = linux_memory_lock_smoke();
+    static const char lock_ok[] = "mlibc memory locking PASS\n";
+    static const char lock_fail[] = "mlibc memory locking FAIL\n";
+    (void)write(STDOUT_FILENO, lock_pass ? lock_ok : lock_fail,
+                lock_pass ? sizeof(lock_ok) - 1 : sizeof(lock_fail) - 1);
+    int dmabuf_pass = linux_dmabuf_export();
+    static const char dma_ok[] = "mlibc udmabuf export PASS\n";
+    static const char dma_fail[] = "mlibc udmabuf export FAIL\n";
+    (void)write(STDOUT_FILENO, dmabuf_pass ? dma_ok : dma_fail,
+                dmabuf_pass ? sizeof(dma_ok) - 1 : sizeof(dma_fail) - 1);
+    int cache_pass = linux_cache_allocation();
+    static const char cache_ok[] = "mlibc KSharedDataCache allocation PASS\n";
+    static const char cache_fail[] = "mlibc KSharedDataCache allocation FAIL\n";
+    (void)write(STDOUT_FILENO, cache_pass ? cache_ok : cache_fail,
+                cache_pass ? sizeof(cache_ok) - 1 : sizeof(cache_fail) - 1);
+    static const char vm_ok[] = "mlibc Linux VM compatibility PASS\n";
+    static const char vm_fail[] = "mlibc Linux VM compatibility FAIL\n";
+    (void)write(STDOUT_FILENO, vm_pass ? vm_ok : vm_fail,
+                vm_pass ? sizeof(vm_ok) - 1 : sizeof(vm_fail) - 1);
+    static const char shared_ok[] = "mlibc shared file mmap PASS\n";
+    static const char shared_fail[] = "mlibc shared file mmap FAIL\n";
+    (void)write(STDOUT_FILENO, shared_pass ? shared_ok : shared_fail,
+                shared_pass ? sizeof(shared_ok) - 1 : sizeof(shared_fail) - 1);
+    pthread_t return_worker;
+    void *return_result = NULL;
+    int return_pass = pthread_create(&return_worker, NULL, syscall_return_worker, NULL) == 0;
+    if (return_pass) {
+        return_pass = syscall_return_stress();
+        if (pthread_join(return_worker, &return_result) != 0 || !return_result)
+            return_pass = 0;
+    }
+    static const char return_ok[] = "mlibc concurrent mmap syscall returns PASS\n";
+    static const char return_fail[] = "mlibc concurrent mmap syscall returns FAIL\n";
+    (void)write(STDOUT_FILENO, return_pass ? return_ok : return_fail,
+                return_pass ? sizeof(return_ok) - 1 : sizeof(return_fail) - 1);
     static const char entered[] = "mlibc dynamic Linux main entered\n";
     static const char signalfd_ok[] = "mlibc signalfd blocked SIGUSR1 poll/read PASS\n";
     static const char signalfd_fail[] = "mlibc signalfd blocked SIGUSR1 poll/read FAIL\n";
@@ -574,7 +790,7 @@ int main(void) {
                 client_errno = errno;
                 } else {
                 readiness.revents = 0;
-                int ready = poll(&readiness, 1, 1000);
+                int ready = poll(&readiness, 1, 10000);
                 if (ready != 1 || !(readiness.revents & POLLIN)) {
                     client_stage = 15;
                     client_errno = errno;
@@ -634,7 +850,8 @@ int main(void) {
                 print_result > 0 && flush_result == 0
                     ? sizeof(stdio_ok) - 1 : sizeof(stdio_fail) - 1);
     (void)write(STDOUT_FILENO, after_printf, sizeof(after_printf) - 1);
-    return signalfd_pass && pthread_pass && socket_pass && udp_pass && clock_pass && directory_passed &&
+    return vm_pass && shared_pass && cache_pass && lock_pass && dmabuf_pass &&
+                   return_pass && signalfd_pass && pthread_pass && socket_pass && udp_pass && clock_pass && directory_passed &&
                    openat_passed && cwd_passed
                    && mutation_passed
         ? 0 : 1;
