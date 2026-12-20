@@ -1,5 +1,74 @@
 # KDE session integration (pinned 6.8.4)
 
+## KWin readdir-state fix, 64 MiB /ext home, fonts/cursor data, and KConfig write path (2026-12-20)
+
+- **Root cause of the intermittent KWin readdir assertion:** `vfs_opendir()`
+  allocated `vfs_dir_t` with `kmalloc` but left `has_pending` and the `pending`
+  dirent uninitialized. A stale nonzero byte made `vfs_readdir()` return an
+  uninitialized pending entry; getdents64 then saw a 256-byte unterminated name
+  and mlibc aborted in `readdir()`. The fix initializes both fields in
+  `vfs_opendir()`. Pre-fix evidence:
+  `build/qemu-x86-kwin-nested-plasma-whpx-ext64-fonts-fault.log` logged `entry
+  name length 256 ... path=/usr/lib/fonts` and then the mlibc assertion
+  `sys_read_entries() failed`. After the fix a WHPX/two-vCPU Plasma Shell run
+  passes and KWin advances past the font/plugin scans:
+  `build/qemu-x86-kwin-nested-plasma-whpx-ext64-vfspending-pass.log`,
+  `build/kwin-nested-plasma-whpx-ext64-vfspending-pass-run.log`.
+- **Home volume and boot disk:** `scripts/build-kwin-ext-volume.ps1` builds a
+  64 MiB ext4 `/ext` home volume with the demo files, and the nested runner
+  stages it as `boot-ext2.img`. The kernel boot disk now backs module images
+  with contiguous PMM frames instead of a 64 MiB-capped kernel-heap copy, and
+  logs module registration/allocation failures. Boot evidence includes
+  `bootdisk: module fs:ext-demo registered (size=67108864 ...)` and
+  `storage: lwext4 ext volume mounted read-write on RAM at /ext`. The old 2 MiB
+  `/ext` was too small for Qt/KConfig caches, but KWin's KConfig error persisted
+  with the 64 MiB volume, so that error had a different cause.
+- **Fonts and cursor data:** the runtime image maps the KDE stage's
+  `usr/lib/fonts` to `/usr/lib/fonts` and `breeze_cursors` to
+  `/usr/share/icons/default`. The image is now 181 closure libraries plus the
+  two libdbus aliases, 14,289 files, 889 directories, and 777.7 MiB of file data.
+  The `QFontDatabase: Cannot find font directory /usr/lib/fonts` warning is gone.
+  `XCURSOR_THEME=breeze_cursors` alone did not change KWin's `"default"` cursor
+  theme; the `/usr/share/icons/default` alias removed the cursor-theme failures
+  in the new runs.
+- **KConfig write path:** KConfig's `Couldn't write "/ext/.config/kwinrc" .
+  Disk full?` was not an ENOSPC. Qt's `QSaveFile::commit()` requires `fchmod` on
+  its temporary file before the rename, and mlibc's `chmod()` uses the legacy
+  three-argument `fchmodat` syscall. The Linux ABI had no chmod/fchmod/fchmodat
+  handlers. The OS now has a VFS path-chmod backend (lwext4 `ext4_mode_set`),
+  real Linux path-based `chmod`/`fchmodat`, and a `fchmod` success shim (mode
+  bits are informational in this capability-based write model). The legacy
+  `fchmodat` argument layout was corrected; flags-aware callers use `fchmodat2`,
+  which is not implemented yet. In addition, `ext4_frename()` rejects an
+  existing target, so QSaveFile's rename-overwrite still failed after chmod
+  support; the VFS now removes an existing non-directory target before the
+  lwext4 rename. The replacement is serialized by the Linux VFS lock but is not
+  crash-atomic yet.
+  - With chmod/fchmod but before rename-overwrite, KConfig still failed:
+    `build/qemu-x86-kwin-nested-plasma-whpx-ext64-chmod-configfault.log`. The
+    final run's traces show successful `fchmod`, rename, and `fchmodat` calls for
+    `/ext/.config/kwinrc` and no KConfig error:
+    `build/qemu-x86-kwin-nested-plasma-whpx-ext64-rename-trace-pass.log`,
+    `build/kwin-nested-plasma-whpx-ext64-rename-trace-pass-run.log`. The KWin
+    version smoke with the same kernel passes:
+    `build/qemu-x86-kwin-version-chmod-rename-pass.log`.
+  - `vfs_backend_t` gained a field, so every VFS backend object must be rebuilt.
+    A build that missed the FAT/module/null backends broke the base Win32
+    GetStdHandle/WriteFile smoke; the final kernel recompiles all of them.
+- **Remaining blockers:** KWin still reaches `Configured compositor not supported
+  by Platform`; it has no supported Wayland compositor renderer (no
+  linux-dmabuf, no render device, no QPainter fallback). XKB data under
+  `/usr/share/X11/xkb` is missing, so KWin cannot load `rules/evdev`; the
+  xkbcommon test data at `build/xkbcommon-host-src/test/data` provides 233
+  files/2.98 MiB including rules, keycodes, types, compat, and symbols/us and is
+  a candidate for the next image (the runtime image has 1,195 free inodes and
+  about 16 MiB free in data blocks). KSharedDataCache's 5.5 MiB file-backed
+  cache mapping still falls back to anonymous memory because writes to
+  `MAP_SHARED` regular files remain unsupported; `/proc/self/maps` returns
+  ENOSYS; the 64 KiB RWX mapping is still rejected. The 4-vCPU WHPX
+  `linux-clone` spinlock stall remains, so two vCPUs are used. AArch64 runtime
+  is untested; arbitrary `.ko/.sys` compatibility remains open.
+
 ## MAP_ANONYMOUS guard-page compatibility and clean Plasma Shell socket pass (2026-12-20)
 
 - The nested runner no longer treats the D-Bus daemon's printed address as a hard
@@ -26,17 +95,17 @@
   path=...` on its failure paths. This is for the intermittent KWin `readdir`
   assertion (`In function readdir ... __ensure(!"mlibc::sys_read_entries()
   failed") failed`, then `after linux-kwin-nested`) recorded in
-  `build/qemu-x86-kwin-nested-plasma-whpx-long-fault.log`. The assertion was not
-  reproduced in the clean run; the failing directory and errno remain to be
-  captured.
-- Other KWin startup data gaps visible in the earlier runs: missing
+  `build/qemu-x86-kwin-nested-plasma-whpx-long-fault.log`. The newer section
+  above captures the failure at `/usr/lib/fonts` (overlong unterminated name) and
+  identifies the root cause in `vfs_opendir()`.
+- Other KWin startup data gaps visible in the earlier runs included missing
   `/usr/lib/fonts`, missing `/usr/share/X11/xkb` data (xkbcommon cannot load
-  `rules/evdev`), missing default cursor theme, `mlibc pthreads: /proc/self/maps
-  does not exist! Returning ENOSYS`, KConfig write failure for
-  `/ext/.config/kwinrc` ("Disk full?"), and missing decoration plugins. The KDE
-  stage has `usr/lib/fonts`, cursor/icon themes under `usr/share/icons`, and XKB
-  data source under `build/xkbcommon-host-src/data`; wiring those into the
-  runtime image is a next step.
+  `rules/evdev`), the missing cursor theme, `mlibc pthreads: /proc/self/maps does
+  not exist! Returning ENOSYS`, KConfig write failure for
+  `/ext/.config/kwinrc` ("Disk full?"), and decoration-plugin lookup gaps. The
+  newer section above records the fonts/cursor mappings, the 64 MiB `/ext` home,
+  and the chmod/rename fixes; XKB data and the file-backed shared cache mapping
+  remain open.
 - The KWin compositor still has no supported backend (no linux-dmabuf, no
   render device, no QPainter fallback), and KWin still attempts its 64 KiB RWX
   mmap from `linux-kwin-nested`; the clean Plasma Shell socket pass does not
@@ -60,7 +129,7 @@ kernel also exposed a VFS lock recursion and a concurrency stall along the way.
   `plasmashell`, and every ELF in the mapped plugin/QML directories, and maps the
   KF6 Plasma stage's `usr/lib/plugins`, `usr/lib/qml`, and `usr/share` into the
   runtime tree. The current image has 181 closure libraries plus the two libdbus
-  aliases, 13,958 files, 838 directories, and 749.5 MiB of file data (built into
+  aliases, 14,289 files, 889 directories, and 777.7 MiB of file data (built into
   the 1 GiB, 16 KiB-block ext4 seed).
 - The kernel's new Plasma Shell block reads `linux:plasmashell-smoke`, sets up
   the Linux x86-64 ABI, and launches it with `WAYLAND_DISPLAY=wayland-kde`,
@@ -194,7 +263,8 @@ The D-Bus and compatibility path is:
   includes both aliases as extra libraries. At the time of this section the KWin
   binary closure was 52 libraries and the image had 12,278 files, 798
   directories, and 489.6 MiB of file data; the later Plasma Shell section above
-  expands the union closure to 181 libraries and 13,958 files (749.5 MiB).
+  expands the union closure to 181 libraries; the current image has 14,289 files
+  (777.7 MiB).
 - Qt's `QFile` opens request `O_LARGEFILE` because the target Qt reports
   `QT_LARGEFILE_SUPPORT=64`; the Linux ABI returned EINVAL for that flag. Linux
   `openat`/`open` and `fcntl(F_SETFL)` now accept and ignore O_LARGEFILE
@@ -334,8 +404,8 @@ The reproducible path is:
   tree also adds Qt plugins/QML, KF6 KWin plugins/QML/share, KDE
   plugins/QML/share, Mesa GBM/share, and the later KF6 Plasma
   plugins/QML/share. The current image, including the shared libdbus aliases and
-  the Plasma Shell/plugin/QML union closure, has 181 closure libraries and 13,958
-  files/838 directories/749.5 MiB of file data (see the sections above).
+  the Plasma Shell/plugin/QML union closure, has 181 closure libraries and 14,289
+  files/889 directories/777.7 MiB of file data (see the sections above).
 - `scripts/build-kwin-runtime.ps1` writes that tree into a cleanly unmounted
   1024 MiB, 16 KiB-block ext4 seed and wraps it with
   `scripts/make-os-data-gpt-image.py` into `build/kwin-runtime-gpt.img`. The

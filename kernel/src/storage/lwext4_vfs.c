@@ -408,6 +408,21 @@ static int lwext4_mkdir(void *context, const char *relative) {
     return rc == 0 ? 0 : -1;
 }
 
+static int lwext4_chmod(void *context, const char *relative, uint32_t mode) {
+    lwext4_mount_state_t *mount = context;
+    if (!mount || !mount->active || mount->read_only) return -1;
+    char *path = kmalloc(4096);
+    if (!path) return -1;
+    if (lwext4_path(context, relative, path) != 0) {
+        kfree(path);
+        return -1;
+    }
+    /* ext4_mode_set() takes the mount's EXT4_MP_LOCK itself. */
+    int rc = ext4_mode_set(path, mode & 07777U);
+    kfree(path);
+    return rc == 0 ? 0 : -1;
+}
+
 static int lwext4_unlink(void *context, const char *relative) {
     lwext4_mount_state_t *mount = context;
     if (!mount || !mount->active || mount->read_only) return -1;
@@ -457,11 +472,37 @@ static int lwext4_rename(void *context, const char *old_relative,
     char *old_path = paths;
     char *new_path = paths + 4096;
     vfs_node_info_t info;
+    vfs_node_info_t destination_info;
     if (lwext4_path(mount, old_relative, old_path) != 0 ||
         lwext4_path(mount, new_relative, new_path) != 0 ||
         lwext4_stat_path(mount, old_relative, &info) != 0) {
         kfree(paths);
         return -1;
+    }
+    int destination_exists =
+        lwext4_stat_path(mount, new_relative, &destination_info) == 0;
+    if (destination_exists) {
+        if (strcmp(old_path, new_path) == 0 ||
+            (info.inode && destination_info.inode &&
+             info.inode == destination_info.inode)) {
+            kfree(paths);
+            return 0;
+        }
+        if (!(info.flags & VFS_NODE_DIRECTORY)) {
+            if (destination_info.flags & VFS_NODE_DIRECTORY) {
+                kfree(paths);
+                return -1;
+            }
+            /* Linux rename replaces an existing non-directory target.
+             * lwext4's ext4_frename rejects an existing destination, so remove
+             * the old target first. The Linux VFS lock keeps this single
+             * operation consistent for this OS, though it is not atomic across
+             * a crash. */
+            if (ext4_fremove(new_path) != 0) {
+                kfree(paths);
+                return -1;
+            }
+        }
     }
     int rc = (info.flags & VFS_NODE_DIRECTORY)
                  ? ext4_dir_mv(old_path, new_path)
@@ -505,6 +546,7 @@ static const vfs_backend_t lwext4_vfs_backend = {
     .readdir = lwext4_read_dir,
     .closedir = lwext4_close_dir,
     .mkdir = lwext4_mkdir,
+    .chmod = lwext4_chmod,
     .unlink = lwext4_unlink,
     .rename = lwext4_rename,
     .fstat = lwext4_fstat,

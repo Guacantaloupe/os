@@ -5470,6 +5470,28 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)-LINUX_A64_EACCES;
         return 0;
     }
+    case LINUX_AARCH64_SYS_FCHMOD: {
+        if (a1 >= LINUX_FD_LIMIT ||
+            (!t->linux_process->fds[a1] && !t->linux_process->dir_fds[a1]))
+            return (uint64_t)(int64_t)-LINUX_A64_EBADF;
+        /* Mode bits are informational in the capability-based write model;
+         * Qt's QSaveFile requires fchmod to succeed before its rename. */
+        return 0;
+    }
+    case LINUX_AARCH64_SYS_FCHMODAT: {
+        if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_WRITE))
+            return (uint64_t)(int64_t)-LINUX_A64_EACCES;
+        /* Legacy fchmodat carries no flags; flag-aware callers use fchmodat2. */
+        char path[4096];
+        int path_rc = linux_aarch64_copy_path_at(t, a1, a2, path);
+        if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_A64_EACCES;
+        uint64_t lock_flags = linux_vfs_lock_acquire();
+        int rc = vfs_chmod(path, (uint32_t)a3 & 07777U);
+        linux_vfs_lock_release(lock_flags);
+        return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_A64_EIO;
+    }
     case LINUX_AARCH64_SYS_MEMFD_CREATE: {
         char name[250];
         if (a2 & ~LINUX_MFD_CLOEXEC)
@@ -9918,6 +9940,12 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
 }
 
 #if defined(__x86_64__)
+static int linux_x86_64_trace_kde_file_syscall(const thread_t *t) {
+    return t && t->name &&
+           (strcmp(t->name, "linux-kwin-nested") == 0 ||
+            strcmp(t->name, "linux-plasmashell-smoke") == 0);
+}
+
 static void linux_x86_64_log_getdents_failure(thread_t *t, uint64_t fd,
                                                int error, uint64_t size,
                                                uint64_t total) {
@@ -10890,6 +10918,54 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)-LINUX_EACCES;
         return 0;
     }
+    case LINUX_X86_64_SYS_CHMOD: {
+        if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_WRITE))
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        char path[4096];
+        int path_rc = linux_copy_path_at(
+            t, (uint64_t)(int64_t)LINUX_X86_64_AT_FDCWD, a1, path);
+        if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        uint64_t lock_flags = linux_vfs_lock_acquire();
+        int rc = vfs_chmod(path, (uint32_t)a2 & 07777U);
+        linux_vfs_lock_release(lock_flags);
+        if (linux_x86_64_trace_kde_file_syscall(t))
+            kprintf("linux chmod trace: thread=%s path=%s mode=%lx rc=%d\n",
+                    t->name, path, (unsigned long)(a2 & 07777U), rc);
+        return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_EIO;
+    }
+    case LINUX_X86_64_SYS_FCHMOD: {
+        if (linux_x86_64_trace_kde_file_syscall(t))
+            kprintf("linux fchmod trace: thread=%s fd=%lu mode=%lx\n",
+                    t->name, a1, (unsigned long)(a2 & 07777U));
+        if (a1 >= LINUX_FD_LIMIT ||
+            (!t->linux_process->fds[a1] && !t->linux_process->dir_fds[a1]))
+            return (uint64_t)(int64_t)-LINUX_EBADF;
+        /* Linux file modes are informational in this single-credential
+         * personality, but Qt's QSaveFile calls fchmod(fd) on its temporary
+         * file before committing the rename. Succeed so that commit can
+         * proceed; path-based chmod above updates the final lwext4 inode. */
+        return 0;
+    }
+    case LINUX_X86_64_SYS_FCHMODAT: {
+        if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_WRITE))
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        /* The legacy fchmodat syscall has no flags argument on x86-64; mlibc
+         * passes only three arguments and leaves a4 undefined. */
+        char path[4096];
+        int path_rc = linux_copy_path_at(t, a1, a2, path);
+        if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
+        if (!linux_vfs_write_path_allowed(t->linux_process, path))
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        uint64_t lock_flags = linux_vfs_lock_acquire();
+        int rc = vfs_chmod(path, (uint32_t)a3 & 07777U);
+        linux_vfs_lock_release(lock_flags);
+        if (linux_x86_64_trace_kde_file_syscall(t))
+            kprintf("linux fchmodat trace: thread=%s path=%s mode=%lx rc=%d\n",
+                    t->name, path, (unsigned long)(a3 & 07777U), rc);
+        return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_EIO;
+    }
     case LINUX_X86_64_SYS_GETCWD: {
         if (!a2) return (uint64_t)(int64_t)-LINUX_EINVAL;
         char cwd[4096];
@@ -11055,6 +11131,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t lock_flags = linux_vfs_lock_acquire();
         int rc = vfs_rename(old_path, new_path);
         linux_vfs_lock_release(lock_flags);
+        if (linux_x86_64_trace_kde_file_syscall(t))
+            kprintf("linux rename trace: thread=%s old=%s new=%s rc=%d\n",
+                    t->name, old_path, new_path, rc);
         kfree(paths);
         return rc == 0 ? 0 : (uint64_t)(int64_t)-
                                   (rc == -2 ? LINUX_EXDEV : LINUX_ENOENT);
@@ -13098,6 +13177,10 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 int rc = vfs_write(file, buffer, amount, &written);
                 linux_vfs_lock_release(lock_flags);
                 if (rc != 0) {
+                    if (linux_x86_64_trace_kde_file_syscall(t))
+                        kprintf("linux write trace: thread=%s fd=%lu rc=%d total=%lu amount=%lu written=%lu\n",
+                                t->name, a1, rc, total, (unsigned long)amount,
+                                (unsigned long)written);
                     linux_file_release(file);
                     return total ? total : (uint64_t)(int64_t)-LINUX_EIO;
                 }

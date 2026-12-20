@@ -63,6 +63,7 @@ typedef struct vfs_backend {
     int (*readdir)(void *private_dir, vfs_dirent_t *entry);
     int (*closedir)(void *private_dir);
     int (*mkdir)(void *mount_context, const char *path);
+    int (*chmod)(void *mount_context, const char *path, uint32_t mode);
     int (*unlink)(void *mount_context, const char *path);
     int (*rename)(void *mount_context, const char *old_path,
                   const char *new_path);
@@ -113,6 +114,7 @@ int vfs_fstatfs(vfs_file_t *file, vfs_fs_info_t *info);
 int vfs_sync(vfs_file_t *file, int data_only);
 int vfs_truncate(vfs_file_t *file, uint64_t size);
 int vfs_stat(const char *path, vfs_node_info_t *info);
+int vfs_chmod(const char *path, uint32_t mode);
 int vfs_statfs(const char *path, vfs_fs_info_t *info);
 int vfs_opendir(const char *path, vfs_dir_t **out_dir);
 int vfs_dir_retain(vfs_dir_t *dir);

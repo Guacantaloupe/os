@@ -675,7 +675,7 @@ apply to that AHCI-backed image.
 `scripts/build-kwin-runtime.ps1` additionally resolves the union `DT_NEEDED`
 closure of `kwin_wayland`, `plasmashell`, and the mapped plugin/QML ELFs with
 `scripts/resolve-linux-closure.py` (now accepting `--root-list`) and builds a
-1 GiB, 16 KiB-block KWin/Plasma runtime image from 13,958 files (181 closure
+1 GiB, 16 KiB-block KWin/Plasma runtime image from 14,289 files (181 closure
 libraries plus the shared libdbus-1.so.3/libdbus-1.so aliases). The host lwext4
 rejects 64 KiB blocks with EIO, and 32 KiB blocks did not fit that tree in
 1 GiB (ENOSPC); 16 KiB blocks are used. The AHCI block service now maps a 64 KiB
@@ -714,24 +714,32 @@ The Plasma Shell follow-up maps the KF6 Plasma plugins, QML, and share tree and
 stages `plasmashell` as a `linux:plasmashell-smoke` boot module. The kernel
 launches it after KWin connects to the outer compositor and passes it
 `WAYLAND_DISPLAY=wayland-kde`, the session bus address, `HOME=/ext`, and
-`QV4_FORCE_INTERPRETER=1`. Two kernel fixes were needed for this path:
-`lwext4_statfs()` no longer takes `lwext4_lock()` around
-`ext4_mount_point_stats()`, which already locks through `EXT4_MP_LOCK` (the
-recursive lock panicked at `kernel/src/storage/lwext4_vfs.c:68`); and KWin's
-HOME is now `/ext` so KConfig can create `/ext/.config` successfully. QEMU's WHPX
-accelerator works on this host and makes KDE tests much faster than TCG; two
-vCPUs avoid an intermittent `SPIN-STUCK ... cur=linux-clone` watchdog stall seen
-with four vCPUs. KWin's Wayland backend still cannot create its compositor: it
-requires `zwp_linux_dmabuf` plus a compatible render device, while the OS outer
-compositor implements only `wl_shm` and input protocols, and KWin 6.8 has no
-implemented QPainter compositor fallback. A WHPX/two-vCPU run now passes the
-session-bus + Plasma Shell socket markers and records Plasma Shell connecting to
-KWin's `wayland-kde` socket. A longer run also showed KWin faulting in mlibc
-`readdir` (`sys_read_entries()`), so full KWin startup is not stable; getdents64
-failure diagnostics were added to capture the failing directory and errno. A
-visible Plasma session still requires a software/shm KWin renderer or a
-dmabuf/GPU stack in the OS. The KDE integration notes contain the current
-evidence and limits.
+`QV4_FORCE_INTERPRETER=1`. Kernel fixes along this path include the
+`lwext4_statfs()` recursive-lock fix, the MAP_ANONYMOUS fd/offset fix, the
+`vfs_opendir()` `has_pending`/`pending` initialization fix that ended the
+intermittent mlibc `readdir` assertion, and the chmod/fchmod/fchmodat plus
+overwrite-rename support that makes Qt's QSaveFile/KConfig writes succeed
+(`Couldn't write "/ext/.config/kwinrc" . Disk full?` was not ENOSPC). KWin's
+home is now a 64 MiB ext4 `/ext` volume backed by PMM frames instead of the
+2 MiB boot-demo volume; the kernel boot disk uses PMM instead of the bounded
+kernel-heap copy. The runtime image maps the KDE stage fonts and Breeze cursors
+(`/usr/lib/fonts`, `/usr/share/icons/default`) and currently contains 181 closure
+libraries plus two libdbus aliases, 14,289 files, and 777.7 MiB of file data.
+QEMU's WHPX accelerator works on this host and makes KDE tests much faster than
+TCG; two vCPUs avoid an intermittent `SPIN-STUCK ... cur=linux-clone` watchdog
+stall seen with four vCPUs.
+
+A WHPX/two-vCPU run now passes the session-bus and Plasma Shell socket markers,
+and KWin advances past the font/plugin scans and writes `/ext/.config/kwinrc`
+without the previous KConfig error. KWin's Wayland backend still cannot create
+its compositor: it requires `zwp_linux_dmabuf` plus a compatible render device,
+while the OS outer compositor implements only `wl_shm` and input protocols, and
+KWin 6.8 has no implemented QPainter compositor fallback. The latest runs still
+fall back for KService's 5.5 MiB file-backed shared cache (writable MAP_SHARED
+regular files remain unsupported), report `/proc/self/maps` ENOSYS, and cannot
+load XKB rules because `/usr/share/X11/xkb` is absent. A visible Plasma session
+still requires a software/shm KWin renderer or a dmabuf/GPU stack in the OS. The
+KDE integration notes contain the current evidence and limits.
 
 VT-d DMA buffers now have checked CPU-address-to-IOVA and IOVA-to-CPU helpers
 that reject zero-length and out-of-buffer ranges. The e1000 startup self-check
