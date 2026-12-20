@@ -8,6 +8,11 @@ struct wl_display;
 struct wl_global;
 struct wl_resource;
 
+#define OS_DRM_FORMAT_XRGB8888 0x34325258U
+#define OS_DRM_FORMAT_ARGB8888 0x34325241U
+#define OS_DRM_FORMAT_XBGR8888 0x34324258U
+#define OS_DRM_FORMAT_ABGR8888 0x34324241U
+
 typedef struct {
     struct wl_global *global;
     dev_t device;
@@ -19,6 +24,7 @@ typedef struct {
     int32_t width, height, stride;
     uint32_t format;
     int inverted;
+    int swap_red_blue;
 } os_linux_dmabuf_view_t;
 
 /* Version 4 is advertised only when a DRM device can be identified. */

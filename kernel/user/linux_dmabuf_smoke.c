@@ -11,6 +11,7 @@
 #include <wayland-client-protocol.h>
 #include "linux-dmabuf-v1-client-header.h"
 #include "xdg-shell-client-header.h"
+#include "linux_dmabuf_server.h"
 
 /* Runs against the compositor's real socket in the framebuffer demo. */
 typedef struct {
@@ -38,11 +39,18 @@ static void feedback_table(void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
                            int32_t fd, uint32_t size) {
     (void)obj;
     feedback_state_t *s = data;
-    if (size == 32) {
+    if (size == 64) {
         const uint32_t *table = mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0);
         if (table != MAP_FAILED) {
-            s->table = table[0] == 0x34325258U && table[4] == 0x34325241U &&
-                table[2] == 0 && table[3] == 0 && table[6] == 0 && table[7] == 0;
+            const uint32_t expected[] = {
+                OS_DRM_FORMAT_XRGB8888, OS_DRM_FORMAT_ARGB8888,
+                OS_DRM_FORMAT_XBGR8888, OS_DRM_FORMAT_ABGR8888,
+            };
+            s->table = 1;
+            for (unsigned i = 0; i < 4; ++i)
+                if (table[i * 4] != expected[i] || table[i * 4 + 1] ||
+                    table[i * 4 + 2] || table[i * 4 + 3])
+                    s->table = 0;
             munmap((void *)table, size);
         }
     }
@@ -66,8 +74,8 @@ static void feedback_formats(void *data, struct zwp_linux_dmabuf_feedback_v1 *ob
                              struct wl_array *indices) {
     (void)obj;
     const uint16_t *values = indices->data;
-    ((feedback_state_t *)data)->formats = indices->size == 4 &&
-        values[0] == 0 && values[1] == 1;
+    ((feedback_state_t *)data)->formats = indices->size == 8 &&
+        values[0] == 0 && values[1] == 1 && values[2] == 2 && values[3] == 3;
 }
 static void feedback_flags(void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
                            uint32_t flags) { (void)data; (void)obj; (void)flags; }
@@ -173,10 +181,15 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
     if (exported < 0) goto done;
     pixels = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, exported, 0);
     if (pixels == MAP_FAILED) goto done;
+    uint64_t sync = 2U; /* DMA_BUF_SYNC_START | WRITE */
+    if (ioctl(exported, 0x40086200UL, &sync) != 0) goto done;
     for (unsigned i = 0; i < 256; ++i) pixels[i] = 0xff123456U;
+    sync = 6U; /* DMA_BUF_SYNC_END | WRITE */
+    if (ioctl(exported, 0x40086200UL, &sync) != 0) goto done;
     params = zwp_linux_dmabuf_v1_create_params(s.dmabuf);
     zwp_linux_buffer_params_v1_add(params, exported, 0, 0, 64, 0, 0);
-    buffer = zwp_linux_buffer_params_v1_create_immed(params, 16, 16, 0x34325258U, 0);
+    buffer = zwp_linux_buffer_params_v1_create_immed(
+        params, 16, 16, OS_DRM_FORMAT_XRGB8888, 0);
     wl_buffer_add_listener(buffer, &buffer_listener, &s);
     wl_surface_attach(surface, buffer, 0, 0);
     wl_surface_damage(surface, 0, 0, 16, 16);
@@ -184,8 +197,37 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
     uint64_t expected = 1469598103934665603ULL;
     for (unsigned i = 0; i < 256; ++i)
         expected = (expected ^ 0xff123456U) * 1099511628211ULL;
-    if (wl_display_roundtrip(display) >= 0 && s.released && checksum &&
-        *checksum == expected && presented && *presented) result = 0;
+    if (wl_display_roundtrip(display) < 0 || !s.released || !checksum ||
+        *checksum != expected || !presented || !*presented)
+        goto done;
+    wl_buffer_destroy(buffer);
+    buffer = NULL;
+    zwp_linux_buffer_params_v1_destroy(params);
+    params = NULL;
+    s.released = 0;
+    sync = 2U;
+    if (ioctl(exported, 0x40086200UL, &sync) != 0) goto done;
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned x = 0; x < 16; ++x)
+            pixels[y * 16 + x] = 0xff563412U + (y << 8);
+    sync = 6U;
+    if (ioctl(exported, 0x40086200UL, &sync) != 0) goto done;
+    params = zwp_linux_dmabuf_v1_create_params(s.dmabuf);
+    zwp_linux_buffer_params_v1_add(params, exported, 0, 0, 64, 0, 0);
+    buffer = zwp_linux_buffer_params_v1_create_immed(params, 16, 16,
+        OS_DRM_FORMAT_ABGR8888, ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT);
+    wl_buffer_add_listener(buffer, &buffer_listener, &s);
+    wl_surface_attach(surface, buffer, 0, 0);
+    wl_surface_damage(surface, 0, 0, 16, 16);
+    wl_surface_commit(surface);
+    expected = 1469598103934665603ULL;
+    for (unsigned y = 0; y < 16; ++y)
+        for (unsigned x = 0; x < 16; ++x)
+            expected = (expected ^ (0xff123456U + ((15U - y) << 8))) *
+                1099511628211ULL;
+    if (wl_display_roundtrip(display) >= 0 && s.released &&
+        *checksum == expected && *presented)
+        result = 0;
 done:
     if (buffer) wl_buffer_destroy(buffer);
     if (params) zwp_linux_buffer_params_v1_destroy(params);

@@ -6015,10 +6015,19 @@ static void surface_commit_apply(struct wl_client *client,
                     int32_t source_y = is_dma && dma.inverted ? height - 1 - y : y;
                     const uint32_t *row = (const uint32_t *)
                         ((const uint8_t *)pixels + (uint64_t)source_y * (uint32_t)stride);
-                    memcpy(snapshot + (size_t)y * (uint32_t)width, row,
-                           (size_t)width * sizeof(uint32_t));
+                    uint32_t *destination = snapshot + (size_t)y * (uint32_t)width;
+                    if (is_dma && dma.swap_red_blue) {
+                        for (int32_t x = 0; x < width; ++x) {
+                            uint32_t pixel = row[x];
+                            destination[x] = (pixel & 0xff00ff00U) |
+                                ((pixel & 0x000000ffU) << 16) |
+                                ((pixel & 0x00ff0000U) >> 16);
+                        }
+                    } else {
+                        memcpy(destination, row, (size_t)width * sizeof(uint32_t));
+                    }
                     for (int32_t x = 0; x < width; ++x)
-                        checksum = (checksum ^ row[x]) * 1099511628211ULL;
+                        checksum = (checksum ^ destination[x]) * 1099511628211ULL;
                 }
                 if (is_dma) os_linux_dmabuf_end(buffer_resource);
                 else wl_shm_buffer_end_access(buffer);
@@ -6129,11 +6138,14 @@ static void surface_commit_apply(struct wl_client *client,
     (void)activation_pending_apply(state, surface);
     desktop_launch_activation_apply(state, surface);
     render_scene(state);
+    if (imported_dmabuf && state->dmabuf_feedback_test)
+        state->dmabuf_present_probe = 0;
     /* The demo checks the imported pixel through the compositor's presentation
      * buffer as well as the source checksum. */
     if (imported_dmabuf && state->dmabuf_feedback_test && state->display_presented &&
         surface->pixels && surface->width && surface->height &&
-        surface->format == WL_SHM_FORMAT_XRGB8888) {
+        (surface->format == WL_SHM_FORMAT_XRGB8888 ||
+         surface->format == WL_SHM_FORMAT_ARGB8888)) {
         uint32_t local_x = surface->width / 2U, local_y = surface->height / 2U;
         int64_t x = (int64_t)surface->x + local_x;
         int64_t y = (int64_t)surface->y + local_y;

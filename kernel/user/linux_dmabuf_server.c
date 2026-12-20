@@ -14,13 +14,29 @@
 #include <wayland-server-protocol.h>
 #include "linux-dmabuf-v1-server-header.h"
 
-#define OS_DRM_XRGB8888 0x34325258U
-#define OS_DRM_ARGB8888 0x34325241U
 #define OS_DMA_BUF_IOCTL_SYNC 0x40086200UL
 #define OS_DMA_SYNC_READ 1ULL
 #define OS_DMA_SYNC_END 4ULL
 #define OS_DMABUF_MAX_BYTES (256ULL * 1024 * 1024)
 #define OS_DMABUF_MAX_EDGE 2560
+
+/* The feedback table and the legacy format events use the same ordering. */
+static const uint32_t dmabuf_formats[] = {
+    OS_DRM_FORMAT_XRGB8888, OS_DRM_FORMAT_ARGB8888,
+    OS_DRM_FORMAT_XBGR8888, OS_DRM_FORMAT_ABGR8888,
+};
+typedef struct {
+    uint32_t format, padding;
+    uint64_t modifier;
+} dmabuf_format_entry_t;
+#define DMABUF_FORMAT_COUNT (sizeof(dmabuf_formats) / sizeof(dmabuf_formats[0]))
+_Static_assert(sizeof(dmabuf_format_entry_t) == 16, "DMA-BUF format table entry");
+
+static int format_supported(uint32_t format) {
+    for (unsigned i = 0; i < DMABUF_FORMAT_COUNT; ++i)
+        if (dmabuf_formats[i] == format) return 1;
+    return 0;
+}
 
 typedef struct {
     int fd;
@@ -100,8 +116,7 @@ static struct wl_resource *import_buffer(struct wl_client *client,
                                "missing plane zero");
         return NULL;
     }
-    if (params->mask != 1U ||
-        (format != OS_DRM_XRGB8888 && format != OS_DRM_ARGB8888)) {
+    if (params->mask != 1U || !format_supported(format)) {
         wl_resource_post_error(resource, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_FORMAT,
                                "unsupported dma-buf format or planes");
         return NULL;
@@ -163,9 +178,12 @@ static struct wl_resource *import_buffer(struct wl_client *client,
     buffer->view = (os_linux_dmabuf_view_t){
         .pixels = (const uint8_t *)mapping + plane->offset,
         .width = width, .height = height, .stride = (int32_t)plane->stride,
-        .format = format == OS_DRM_XRGB8888 ? WL_SHM_FORMAT_XRGB8888
-                                            : WL_SHM_FORMAT_ARGB8888,
+        .format = (format == OS_DRM_FORMAT_XRGB8888 ||
+                   format == OS_DRM_FORMAT_XBGR8888)
+                    ? WL_SHM_FORMAT_XRGB8888 : WL_SHM_FORMAT_ARGB8888,
         .inverted = !!(flags & ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT),
+        .swap_red_blue = format == OS_DRM_FORMAT_XBGR8888 ||
+                         format == OS_DRM_FORMAT_ABGR8888,
     };
     params->mask &= ~1U;
     wl_resource_set_implementation(wl_buffer, &buffer_impl, buffer, buffer_free);
@@ -212,9 +230,10 @@ static void send_feedback(struct wl_client *client, struct wl_resource *resource
     wl_resource_set_implementation(feedback, &feedback_impl, NULL, NULL);
     struct wl_array device = {sizeof(server->device), sizeof(server->device),
                               &server->device};
-    uint16_t indices[] = {0, 1};
+    uint16_t indices[] = {0, 1, 2, 3};
     struct wl_array formats = {sizeof(indices), sizeof(indices), indices};
-    zwp_linux_dmabuf_feedback_v1_send_format_table(feedback, server->table_fd, 32);
+    zwp_linux_dmabuf_feedback_v1_send_format_table(
+        feedback, server->table_fd, DMABUF_FORMAT_COUNT * sizeof(dmabuf_format_entry_t));
     zwp_linux_dmabuf_feedback_v1_send_main_device(feedback, &device);
     zwp_linux_dmabuf_feedback_v1_send_tranche_target_device(feedback, &device);
     zwp_linux_dmabuf_feedback_v1_send_tranche_flags(feedback, 0);
@@ -241,11 +260,10 @@ static void bind_dmabuf(struct wl_client *client, void *data, uint32_t version,
     if (!resource) { wl_client_post_no_memory(client); return; }
     wl_resource_set_implementation(resource, &dmabuf_impl, data, NULL);
     if (version < 4) {
-        const uint32_t formats[] = {OS_DRM_XRGB8888, OS_DRM_ARGB8888};
-        for (unsigned i = 0; i < 2; ++i) {
-            zwp_linux_dmabuf_v1_send_format(resource, formats[i]);
+        for (unsigned i = 0; i < DMABUF_FORMAT_COUNT; ++i) {
+            zwp_linux_dmabuf_v1_send_format(resource, dmabuf_formats[i]);
             if (version >= 3)
-                zwp_linux_dmabuf_v1_send_modifier(resource, formats[i], 0, 0);
+                zwp_linux_dmabuf_v1_send_modifier(resource, dmabuf_formats[i], 0, 0);
         }
     }
 }
@@ -270,9 +288,9 @@ static int dmabuf_init(os_linux_dmabuf_server_t *server, struct wl_display *disp
         version = 4;
     }
     if (version == 4) {
-        struct { uint32_t format, padding; uint64_t modifier; } table[] = {
-            {OS_DRM_XRGB8888, 0, 0}, {OS_DRM_ARGB8888, 0, 0},
-        };
+        dmabuf_format_entry_t table[DMABUF_FORMAT_COUNT] = {0};
+        for (unsigned i = 0; i < DMABUF_FORMAT_COUNT; ++i)
+            table[i].format = dmabuf_formats[i];
         int fd = memfd_create("os-dmabuf-formats", MFD_CLOEXEC | MFD_ALLOW_SEALING);
         if (fd >= 0 && write(fd, table, sizeof(table)) == sizeof(table) &&
             fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW |

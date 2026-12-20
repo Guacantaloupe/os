@@ -866,8 +866,9 @@ support RWX mappings for Linux, and expose mapped permissions in
 `/proc/self/maps`. The mlibc smoke covers concurrent mapping and KSharedDataCache
 style file reservation.
 
-The outer compositor imports linear, single plane XRGB8888 and ARGB8888
-DMA-BUFs and copies them into its framebuffer snapshot. It publishes v4
+The outer compositor imports linear, single plane XRGB8888, ARGB8888,
+XBGR8888 and ABGR8888 DMA-BUFs and copies them into its framebuffer snapshot.
+It converts red and blue channels for the BGR formats. It publishes v4
 feedback when a DRM device is present; otherwise it advertises v3. The v4
 smoke uses a synthetic device identity to exercise both feedback objects and
 the format table. It does not establish DRM rendering support.
@@ -895,7 +896,7 @@ SONAME checked. This avoids stale installed Qt shader resources on Windows.
 
 The four-CPU x86_64 QEMU smoke connects KWin, Plasma Shell and the session bus.
 The outer DMA-BUF implementation currently imports linear single-plane
-XRGB8888 and ARGB8888. Version 4 feedback requires a DRM device node, with
+32-bit RGB and BGR formats. Version 4 feedback requires a DRM device node, with
 synthetic feedback covered by the separate smoke. A real DRM render node,
 accelerated rendering and a verified displayed Plasma frame remain open.
 
@@ -920,8 +921,10 @@ libcurve25519 and read an AHCI sector through Windows StorAHCI. Host DBT,
 Windows compatibility and Linux module audit tests also passed.
 
 The DMA-BUF smoke checks v4 feedback with a synthetic device identity,
-imports a linear XRGB buffer and verifies a pixel in the scene and packed
-presentation buffer after display submission. Interactive v4 feedback still
+imports linear XRGB and vertically inverted ABGR buffers, and verifies
+converted pixels in the scene and packed presentation buffer after display
+submission. The x86_64 four-CPU QEMU run passed and the AArch64 compositor
+compiled. Interactive v4 feedback still
 requires a real DRM device identity. Physical scanout, accelerated Plasma
 rendering, broad driver coverage and arbitrary `.ko` and `.sys` compatibility
 remain unverified. The standalone Wayland input smoke requires input injection
