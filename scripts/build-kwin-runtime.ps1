@@ -120,6 +120,7 @@ $directoryMappings = @(
     @{ Source = 'build/kde-x86_64-stage/usr/lib/fonts'; Target = 'lib/fonts' },
     @{ Source = 'build/kde-x86_64-stage/usr/share/icons/breeze_cursors'; Target = 'share/icons/default' },
     @{ Source = 'build/kde-x86_64-stage/usr/share'; Target = 'share' },
+    @{ Source = 'build/xkbcommon-host-src/test/data'; Target = 'share/X11/xkb' },
     @{ Source = 'build/mesa-egl-x86_64-stage/usr/lib/gbm'; Target = 'lib/gbm' },
     @{ Source = 'build/mesa-egl-x86_64-stage/usr/share'; Target = 'share' }
 )

@@ -1,5 +1,28 @@
 # KDE session integration (pinned 6.8.4)
 
+## XKB keymap data mapping and validation (2026-12-20)
+
+- `scripts/build-kwin-runtime.ps1` now maps the xkbcommon host test data
+  (`build/xkbcommon-host-src/test/data`) to `/usr/share/X11/xkb`. The mapped
+  233 files/2.98 MiB include `rules/evdev`, `keycodes/evdev`, `types`, `compat`,
+  and `symbols` including `us`, `pc`, and `inet`. The runtime image now has 181
+  closure libraries plus the two libdbus aliases, 14,522 files, 933 directories,
+  and 780.7 MiB of data.
+- A WHPX/two-vCPU KWin + Plasma Shell run passes with this image. After KWin
+  connects, it no longer logs the missing `/usr/share/X11/xkb`/`rules/evdev`
+  keymap errors for the default PC/US configuration. The only remaining XKB
+  warning is the pre-connection Compose-file lookup for locale `"C"`. Evidence:
+  `build/qemu-x86-kwin-nested-plasma-whpx-ext64-xkb-pass.log`,
+  `build/kwin-nested-plasma-whpx-ext64-xkb-pass-run.log`; the KWin version smoke
+  with this image also passes: `build/qemu-x86-kwin-version-xkb-pass.log`,
+  `build/kwin-version-xkb-pass-run.log`.
+- The xkbcommon test data is a subset of the full xkeyboard-config layout set;
+  non-US layouts may need the complete data. The Compose warning remains because
+  the test data's `locale` directory is mapped under `share/X11/xkb/locale`,
+  while xkbcommon's Compose search path is `/usr/share/X11/locale`.
+- The KWin compositor remains unsupported; see the next section for the other
+  current blockers.
+
 ## KWin readdir-state fix, 64 MiB /ext home, fonts/cursor data, and KConfig write path (2026-12-20)
 
 - **Root cause of the intermittent KWin readdir assertion:** `vfs_opendir()`
@@ -26,7 +49,7 @@
 - **Fonts and cursor data:** the runtime image maps the KDE stage's
   `usr/lib/fonts` to `/usr/lib/fonts` and `breeze_cursors` to
   `/usr/share/icons/default`. The image is now 181 closure libraries plus the
-  two libdbus aliases, 14,289 files, 889 directories, and 777.7 MiB of file data.
+  two libdbus aliases, 14,522 files, 933 directories, and 780.7 MiB of file data.
   The `QFontDatabase: Cannot find font directory /usr/lib/fonts` warning is gone.
   `XCURSOR_THEME=breeze_cursors` alone did not change KWin's `"default"` cursor
   theme; the `/usr/share/icons/default` alias removed the cursor-theme failures
@@ -57,12 +80,8 @@
     GetStdHandle/WriteFile smoke; the final kernel recompiles all of them.
 - **Remaining blockers:** KWin still reaches `Configured compositor not supported
   by Platform`; it has no supported Wayland compositor renderer (no
-  linux-dmabuf, no render device, no QPainter fallback). XKB data under
-  `/usr/share/X11/xkb` is missing, so KWin cannot load `rules/evdev`; the
-  xkbcommon test data at `build/xkbcommon-host-src/test/data` provides 233
-  files/2.98 MiB including rules, keycodes, types, compat, and symbols/us and is
-  a candidate for the next image (the runtime image has 1,195 free inodes and
-  about 16 MiB free in data blocks). KSharedDataCache's 5.5 MiB file-backed
+  linux-dmabuf, no render device, no QPainter fallback). XKB data is now mapped
+  and validated (see the newer section above). KSharedDataCache's 5.5 MiB file-backed
   cache mapping still falls back to anonymous memory because writes to
   `MAP_SHARED` regular files remain unsupported; `/proc/self/maps` returns
   ENOSYS; the 64 KiB RWX mapping is still rejected. The 4-vCPU WHPX
@@ -129,7 +148,7 @@ kernel also exposed a VFS lock recursion and a concurrency stall along the way.
   `plasmashell`, and every ELF in the mapped plugin/QML directories, and maps the
   KF6 Plasma stage's `usr/lib/plugins`, `usr/lib/qml`, and `usr/share` into the
   runtime tree. The current image has 181 closure libraries plus the two libdbus
-  aliases, 14,289 files, 889 directories, and 777.7 MiB of file data (built into
+  aliases, 14,522 files, 933 directories, and 780.7 MiB of file data (built into
   the 1 GiB, 16 KiB-block ext4 seed).
 - The kernel's new Plasma Shell block reads `linux:plasmashell-smoke`, sets up
   the Linux x86-64 ABI, and launches it with `WAYLAND_DISPLAY=wayland-kde`,
@@ -263,8 +282,8 @@ The D-Bus and compatibility path is:
   includes both aliases as extra libraries. At the time of this section the KWin
   binary closure was 52 libraries and the image had 12,278 files, 798
   directories, and 489.6 MiB of file data; the later Plasma Shell section above
-  expands the union closure to 181 libraries; the current image has 14,289 files
-  (777.7 MiB).
+  expands the union closure to 181 libraries; the current image has 14,522 files
+  (780.7 MiB).
 - Qt's `QFile` opens request `O_LARGEFILE` because the target Qt reports
   `QT_LARGEFILE_SUPPORT=64`; the Linux ABI returned EINVAL for that flag. Linux
   `openat`/`open` and `fcntl(F_SETFL)` now accept and ignore O_LARGEFILE
@@ -404,8 +423,8 @@ The reproducible path is:
   tree also adds Qt plugins/QML, KF6 KWin plugins/QML/share, KDE
   plugins/QML/share, Mesa GBM/share, and the later KF6 Plasma
   plugins/QML/share. The current image, including the shared libdbus aliases and
-  the Plasma Shell/plugin/QML union closure, has 181 closure libraries and 14,289
-  files/889 directories/777.7 MiB of file data (see the sections above).
+  the Plasma Shell/plugin/QML union closure, has 181 closure libraries and 14,522
+  files/933 directories/780.7 MiB of file data (see the sections above).
 - `scripts/build-kwin-runtime.ps1` writes that tree into a cleanly unmounted
   1024 MiB, 16 KiB-block ext4 seed and wraps it with
   `scripts/make-os-data-gpt-image.py` into `build/kwin-runtime-gpt.img`. The
