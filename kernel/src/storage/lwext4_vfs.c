@@ -362,11 +362,18 @@ static int lwext4_open_dir(void *context, const char *relative, void **out) {
 
 static int lwext4_read_dir(void *opaque, vfs_dirent_t *entry) {
     lwext4_dir_t *dir = opaque;
-    if (!dir || !entry) return -1;
+    if (!dir || !entry) {
+        kprintf("lwext4_read_dir: invalid dir or entry\n");
+        return -1;
+    }
     const ext4_direntry *source = ext4_dir_entry_next(&dir->dir);
     if (!source) return 0;
     size_t length = source->name_length;
-    if (length > VFS_NAME_MAX) return -1;
+    if (length > VFS_NAME_MAX) {
+        kprintf("lwext4_read_dir: overlong name len=%lu inode=%u\n",
+                (unsigned long)length, source->inode);
+        return -1;
+    }
     memcpy(entry->name, source->name, length);
     entry->name[length] = '\0';
     entry->node.inode = source->inode;
@@ -467,9 +474,9 @@ static int lwext4_statfs(void *context, vfs_fs_info_t *info) {
     lwext4_mount_state_t *mount = context;
     if (!mount || !mount->active || !info) return -1;
     struct ext4_mount_stats stats;
-    lwext4_lock();
+    /* ext4_mount_point_stats() takes the mount's EXT4_MP_LOCK itself; taking
+     * lwext4_lock() here recurses into the same lock and panics. */
     int rc = ext4_mount_point_stats(mount->ext4_mount_path, &stats);
-    lwext4_unlock();
     if (rc != 0 || !stats.block_size ||
         stats.free_blocks_count > stats.blocks_count ||
         stats.free_inodes_count > stats.inodes_count) return -1;

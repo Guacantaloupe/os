@@ -6,6 +6,8 @@
 #include "../../include/abi/syscall.h"
 #include "../../include/abi/driver_manager_service.h"
 
+volatile int kwin_nested_outer_connected;
+
 #define LINUX_ERRNO_EACCES 13
 
 #define LINUX_ENOPROTOOPT 92
@@ -118,6 +120,19 @@ typedef struct {
 __attribute__((packed))
 #endif
 linux_epoll_event_t;
+
+/* Linux poll(2) event bits, which differ from lwIP's internal POLL* bits. */
+#define LINUX_POLLIN 0x0001U
+#define LINUX_POLLPRI 0x0002U
+#define LINUX_POLLOUT 0x0004U
+#define LINUX_POLLERR 0x0008U
+#define LINUX_POLLHUP 0x0010U
+#define LINUX_POLLNVAL 0x0020U
+#define LINUX_POLLRDNORM 0x0040U
+#define LINUX_POLLRDBAND 0x0080U
+#define LINUX_POLLWRNORM 0x0100U
+#define LINUX_POLLWRBAND 0x0200U
+#define LINUX_POLLRDHUP 0x2000U
 
 typedef struct { int64_t tv_sec; int64_t tv_nsec; } linux_timespec64_t;
 typedef struct { linux_timespec64_t it_interval; linux_timespec64_t it_value; }
@@ -1209,6 +1224,51 @@ static void windows_vfs_path_release_locked(thread_t *owner, uint32_t slot) {
 #define LINUX_A64_EISDIR 21
 #endif
 
+static short linux_poll_events_to_kernel(short events) {
+    unsigned int input = (unsigned short)events;
+    short result = 0;
+    if (input & LINUX_POLLIN) result |= POLLIN;
+    if (input & LINUX_POLLPRI) result |= POLLPRI;
+    if (input & LINUX_POLLOUT) result |= POLLOUT;
+    if (input & LINUX_POLLERR) result |= POLLERR;
+    if (input & LINUX_POLLHUP) result |= POLLHUP;
+    if (input & LINUX_POLLNVAL) result |= POLLNVAL;
+    if (input & LINUX_POLLRDNORM) result |= POLLIN;
+    if (input & LINUX_POLLRDBAND) result |= POLLPRI;
+    if (input & LINUX_POLLWRNORM) result |= POLLOUT;
+    if (input & LINUX_POLLWRBAND) result |= POLLOUT;
+    if (input & LINUX_POLLRDHUP) result |= POLLHUP;
+    return result;
+}
+
+static short linux_poll_revents_to_user(short kernel_revents,
+                                        short user_events) {
+    unsigned int input = (unsigned short)kernel_revents;
+    unsigned int requested = (unsigned short)user_events;
+    short result = 0;
+    if (input & POLLIN) {
+        result |= (short)LINUX_POLLIN;
+        if (requested & LINUX_POLLRDNORM) result |= (short)LINUX_POLLRDNORM;
+        if (requested & LINUX_POLLRDBAND) result |= (short)LINUX_POLLRDBAND;
+    }
+    if (input & POLLPRI) {
+        result |= (short)LINUX_POLLPRI;
+        if (requested & LINUX_POLLRDBAND) result |= (short)LINUX_POLLRDBAND;
+    }
+    if (input & POLLOUT) {
+        result |= (short)LINUX_POLLOUT;
+        if (requested & LINUX_POLLWRNORM) result |= (short)LINUX_POLLWRNORM;
+        if (requested & LINUX_POLLWRBAND) result |= (short)LINUX_POLLWRBAND;
+    }
+    if (input & POLLERR) result |= (short)LINUX_POLLERR;
+    if (input & POLLHUP) {
+        result |= (short)LINUX_POLLHUP;
+        if (requested & LINUX_POLLRDHUP) result |= (short)LINUX_POLLRDHUP;
+    }
+    if (input & POLLNVAL) result |= (short)LINUX_POLLNVAL;
+    return result;
+}
+
 static short linux_eventfd_poll_ready_locked(
     thread_t *thread, thread_linux_eventfd_t *eventfd, short requested) {
     if (!eventfd) return POLLNVAL;
@@ -1585,7 +1645,10 @@ static int linux_local_socket_parse_name(const uint8_t *address,
     if (!path_length || path[0] == 0) return -LINUX_LOCAL_EINVAL;
     size_t actual = 0;
     while (actual < path_length && path[actual]) actual++;
-    if (!actual || actual == path_length) return -LINUX_LOCAL_EINVAL;
+    /* Linux accepts pathname sockaddrs both with and without the trailing
+     * NUL inside addrlen. D-Bus binds "unix:path=" addresses without it. */
+    if (!actual || actual >= LINUX_LOCAL_SOCKET_NAME_MAX)
+        return -LINUX_LOCAL_EINVAL;
     memset(name, 0, LINUX_LOCAL_SOCKET_NAME_MAX);
     memcpy(name, path, actual);
     return 0;
@@ -1677,6 +1740,14 @@ static thread_linux_socket_t *linux_local_socket_create(thread_t *creator,
     return socket;
 }
 
+static int kwin_nested_socket_name(const char *name) {
+    static const char suffix[] = "wayland-kde";
+    size_t name_length = strlen(name);
+    size_t suffix_length = sizeof(suffix) - 1U;
+    return name_length >= suffix_length &&
+           strcmp(name + name_length - suffix_length, suffix) == 0;
+}
+
 static int linux_local_socket_bind_name(thread_linux_socket_t *socket,
                                         thread_t *thread,
                                         const uint8_t *address,
@@ -1710,6 +1781,13 @@ static int linux_local_socket_bind_name(thread_linux_socket_t *socket,
         }
     }
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
+    if (rc == 0 && thread && thread->linux_process &&
+        thread->linux_process->wayland_socket_trace) {
+        if (kwin_nested_socket_name(name))
+            kprintf("kwin-nested: private Wayland socket bound\n");
+        else
+            kprintf("kwin-nested: bound local socket %s\n", name);
+    }
     return rc;
 }
 
@@ -1790,6 +1868,17 @@ static int linux_local_socket_connect(thread_t *thread,
         server = NULL;
     }
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
+    if (rc == 0 && thread && thread->linux_process) {
+        if (thread->linux_process->wayland_socket_trace &&
+            strcmp(name, "/os-wayland-0") == 0) {
+            __atomic_store_n(&kwin_nested_outer_connected, 1,
+                             __ATOMIC_RELEASE);
+            kprintf("kwin-nested: connected to outer Wayland compositor\n");
+        }
+        else if (kwin_nested_socket_name(name))
+            kprintf("wayland client: connected to KWin private socket %s (thread %s)\n",
+                    name, thread->name ? thread->name : "unknown");
+    }
     if (server) linux_local_socket_close(server);
     return rc;
 }
@@ -4787,7 +4876,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
     }
     case LINUX_AARCH64_SYS_SENDTO:
     case LINUX_AARCH64_SYS_RECVFROM: {
-        if (a3 > 64U * 1024U || a2 > UINT64_MAX - a3 || a4 != 0)
+        if (a3 > 64U * 1024U || a2 > UINT64_MAX - a3 ||
+            a4 > UINT32_MAX || (a4 & ~LINUX_MSG_NOSIGNAL) != 0)
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         int receiving = number == LINUX_AARCH64_SYS_RECVFROM;
         if (a3 && !user_range(t, a2, a3, receiving))
@@ -5182,28 +5272,45 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                     ? INT32_MAX : (int)(millis + fraction);
             }
         }
-        struct pollfd *descriptors = a2
-            ? kmalloc((size_t)a2 * sizeof(struct pollfd)) : NULL;
-        if (a2 && !descriptors)
+        size_t poll_bytes = (size_t)a2 * sizeof(struct pollfd);
+        size_t event_bytes = (size_t)a2 * sizeof(uint16_t);
+        uint8_t *poll_storage = a2
+            ? kmalloc(poll_bytes + event_bytes) : NULL;
+        struct pollfd *descriptors = poll_storage
+            ? (struct pollfd *)poll_storage : NULL;
+        uint16_t *saved_events = poll_storage
+            ? (uint16_t *)(poll_storage + poll_bytes) : NULL;
+        if (a2 && !poll_storage)
             return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
         if (a2) {
-            if (copy_from_user(t, a1, descriptors,
-                               a2 * sizeof(struct pollfd))) {
-                kfree(descriptors);
+            if (copy_from_user(t, a1, descriptors, poll_bytes)) {
+                kfree(poll_storage);
                 return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+            }
+            for (uint64_t i = 0; i < a2; ++i) {
+                saved_events[i] = (uint16_t)descriptors[i].events;
+                descriptors[i].events =
+                    linux_poll_events_to_kernel(descriptors[i].events);
             }
         }
         int ready = linux_aarch64_poll_core(t, descriptors, a2, timeout);
         if (ready < 0) {
-            kfree(descriptors);
+            kfree(poll_storage);
             return (uint64_t)(int64_t)ready;
         }
-        if (a2 && copy_to_user(t, a1, descriptors,
-                               a2 * sizeof(struct pollfd))) {
-            kfree(descriptors);
-            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        if (a2) {
+            for (uint64_t i = 0; i < a2; ++i) {
+                short user_events = (short)saved_events[i];
+                descriptors[i].events = user_events;
+                descriptors[i].revents = linux_poll_revents_to_user(
+                    descriptors[i].revents, user_events);
+            }
+            if (copy_to_user(t, a1, descriptors, poll_bytes)) {
+                kfree(poll_storage);
+                return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+            }
         }
-        kfree(descriptors);
+        kfree(poll_storage);
         return (uint64_t)ready;
     }
     case LINUX_AARCH64_SYS_EPOLL_CREATE1:
@@ -5397,7 +5504,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         const uint64_t supported = 3ULL | LINUX_AARCH64_O_CREAT |
             LINUX_AARCH64_O_EXCL | LINUX_AARCH64_O_TRUNC |
             LINUX_AARCH64_O_APPEND | LINUX_AARCH64_O_CLOEXEC |
-            LINUX_AARCH64_O_DIRECTORY;
+            LINUX_AARCH64_O_LARGEFILE | LINUX_AARCH64_O_DIRECTORY;
         uint64_t access = a3 & 3ULL;
         if ((a3 & ~supported) || access == 3 ||
             ((a3 & (LINUX_AARCH64_O_TRUNC | LINUX_AARCH64_O_APPEND)) &&
@@ -5694,6 +5801,25 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                 (a3 & LINUX_AARCH64_O_CLOEXEC));
         return (uint64_t)(int64_t)result;
     }
+    case LINUX_AARCH64_SYS_FLOCK: {
+        if (!t->linux_process || a1 >= THREAD_LINUX_FD_LIMIT ||
+            (a1 < 3 && !linux_fd_in_use(t->linux_process, (uint32_t)a1) &&
+             !linux_fd_is_console(t->linux_process, (uint32_t)a1)))
+            return (uint64_t)(int64_t)-LINUX_A64_EBADF;
+        int operation = (int)a2;
+        if (operation & ~(LINUX_AARCH64_LOCK_SH | LINUX_AARCH64_LOCK_EX |
+                          LINUX_AARCH64_LOCK_NB | LINUX_AARCH64_LOCK_UN))
+            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        int command = operation & ~LINUX_AARCH64_LOCK_NB;
+        if (command != LINUX_AARCH64_LOCK_SH &&
+            command != LINUX_AARCH64_LOCK_EX &&
+            command != LINUX_AARCH64_LOCK_UN)
+            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        /* KWin's wayland-kde socket and KConfig lockfiles call flock().
+         * This shim checks the descriptor and operation; shared conflict
+         * tracking is still a future compatibility item. */
+        return 0;
+    }
     case LINUX_AARCH64_SYS_FCNTL: {
         if (!t->linux_process || a1 >= THREAD_LINUX_FD_LIMIT ||
             (a1 < 3 && !linux_fd_in_use(t->linux_process, (uint32_t)a1) &&
@@ -5736,7 +5862,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                     ? LINUX_AARCH64_O_NONBLOCK : 0U);
             }
             if (a2 == LINUX_AARCH64_F_SETFL) {
-                if (a3 & ~LINUX_AARCH64_O_NONBLOCK) {
+                if (a3 & ~(3ULL | LINUX_AARCH64_O_NONBLOCK | LINUX_AARCH64_O_LARGEFILE)) {
                     spin_unlock_irqrestore(&process->lock, flags);
                     return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
                 }
@@ -5786,7 +5912,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             if (a2 == LINUX_AARCH64_F_GETFL ||
                 a2 == LINUX_AARCH64_F_SETFL) {
                 if (a2 == LINUX_AARCH64_F_SETFL &&
-                    (a3 & ~(3ULL | LINUX_AARCH64_O_APPEND)))
+                    (a3 & ~(3ULL | LINUX_AARCH64_O_APPEND | LINUX_AARCH64_O_LARGEFILE)))
                     return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
                 vfs_file_t *file = NULL;
                 uint32_t access = 0;
@@ -5839,7 +5965,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                     ? LINUX_AARCH64_O_NONBLOCK : 0U);
             }
             if (a2 != LINUX_AARCH64_F_SETFL ||
-                (a3 & ~LINUX_AARCH64_O_NONBLOCK)) {
+                (a3 & ~(3ULL | LINUX_AARCH64_O_NONBLOCK | LINUX_AARCH64_O_LARGEFILE))) {
                 linux_aarch64_socket_release(process, socket);
                 return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
             }
@@ -5863,7 +5989,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             return result;
         }
         if (a2 != LINUX_AARCH64_F_SETFL ||
-            (a3 & ~LINUX_AARCH64_O_NONBLOCK)) {
+            (a3 & ~(3ULL | LINUX_AARCH64_O_NONBLOCK | LINUX_AARCH64_O_LARGEFILE))) {
             linux_aarch64_socket_release(process, socket);
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         }
@@ -6671,8 +6797,6 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             !sharing_flags ||
             sharing_flags == (LINUX_AARCH64_MAP_PRIVATE |
                               LINUX_AARCH64_MAP_SHARED) ||
-            ((a4 & LINUX_AARCH64_MAP_ANONYMOUS) &&
-             (a5 != UINT64_MAX || a6 != 0)) ||
             (!(a4 & LINUX_AARCH64_MAP_ANONYMOUS) &&
              (a5 < 3 || a5 >= THREAD_LINUX_FD_LIMIT ||
               (a6 & (PAGE_SIZE - 1)))))
@@ -6800,44 +6924,57 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_mmap_busy_clear(process);
             return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
         }
-        uint64_t allocated_pages = 0;
-        while (!file_shared && allocated_pages < pages) {
-            uint64_t frame = pmm_alloc_user_frames(1);
-            if (!frame) break;
-            phys_pages[allocated_pages++] = frame;
-        }
-        if (!file_shared && allocated_pages != pages) {
-            while (allocated_pages)
-                pmm_free_frames(phys_pages[--allocated_pages], 1);
-            kfree(phys_pages);
-            linux_mmap_busy_clear(process);
-            return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
-        }
         if (file_shared) {
             uint64_t vfs_flags = linux_vfs_lock_acquire();
             int pages_rc = vfs_memfd_get_pages(shared_file, a6, pages,
                                                 phys_pages);
             linux_vfs_lock_release(vfs_flags);
             if (pages_rc != 0) {
-                kfree(phys_pages);
+                if (a3 & LINUX_AARCH64_PROT_WRITE) {
+                    kfree(phys_pages);
+                    linux_aarch64_file_release(shared_file);
+                    linux_mmap_busy_clear(process);
+                    return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+                }
+                /* A read-only MAP_SHARED regular file can use the same
+                 * private snapshot path as MAP_PRIVATE; memfd mappings keep
+                 * their shared pages. */
+                file_shared = 0;
+                sharing_flags = LINUX_AARCH64_MAP_PRIVATE;
                 linux_aarch64_file_release(shared_file);
-                linux_mmap_busy_clear(process);
-                return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+                shared_file = NULL;
             }
-        } else if (a4 & LINUX_AARCH64_MAP_ANONYMOUS) {
-            for (uint64_t i = 0; i < pages; ++i)
-                memset((void *)pmm_phys_to_virt(phys_pages[i]), 0,
-                       PAGE_SIZE);
-        } else {
-            int snapshot_rc = linux_aarch64_mmap_snapshot(
-                process, a5, a6, bytes, phys_pages, pages);
-            if (snapshot_rc != 0) {
-                for (uint64_t i = 0; i < pages; ++i)
-                    pmm_free_frames(phys_pages[i], 1);
+        }
+        if (!file_shared) {
+            uint64_t allocated_pages = 0;
+            while (allocated_pages < pages) {
+                uint64_t frame = pmm_alloc_user_frames(1);
+                if (!frame) break;
+                phys_pages[allocated_pages++] = frame;
+            }
+            if (allocated_pages != pages) {
+                while (allocated_pages)
+                    pmm_free_frames(phys_pages[--allocated_pages], 1);
                 kfree(phys_pages);
                 linux_aarch64_file_release(shared_file);
                 linux_mmap_busy_clear(process);
-                return (uint64_t)(int64_t)snapshot_rc;
+                return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
+            }
+            if (a4 & LINUX_AARCH64_MAP_ANONYMOUS) {
+                for (uint64_t i = 0; i < pages; ++i)
+                    memset((void *)pmm_phys_to_virt(phys_pages[i]), 0,
+                           PAGE_SIZE);
+            } else {
+                int snapshot_rc = linux_aarch64_mmap_snapshot(
+                    process, a5, a6, bytes, phys_pages, pages);
+                if (snapshot_rc != 0) {
+                    for (uint64_t i = 0; i < pages; ++i)
+                        pmm_free_frames(phys_pages[i], 1);
+                    kfree(phys_pages);
+                    linux_aarch64_file_release(shared_file);
+                    linux_mmap_busy_clear(process);
+                    return (uint64_t)(int64_t)snapshot_rc;
+                }
             }
         }
         map_flags = spin_lock_irqsave(&process->mmap_lock);
@@ -8082,9 +8219,10 @@ static int linux_epoll_pwait(thread_t *thread, uint32_t epfd,
     if (!thread || !thread->linux_process || epfd < 3 ||
         epfd >= THREAD_LINUX_FD_LIMIT)
         return -LINUX_EBADF;
-    if (max_events < 1 ||
-        max_events > (int)THREAD_LINUX_EPOLL_EVENT_LIMIT ||
-        timeout < -1)
+    /* Linux permits maxevents to exceed the number of watched fds; the
+     * internal watch capacity bounds how many events can actually be returned.
+     * D-Bus asks for 64 events even when its loop has fewer watches. */
+    if (max_events < 1 || timeout < -1)
         return -LINUX_EINVAL;
     if (!user_events ||
         !user_range(thread, user_events,
@@ -9780,6 +9918,23 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
 }
 
 #if defined(__x86_64__)
+static void linux_x86_64_log_getdents_failure(thread_t *t, uint64_t fd,
+                                               int error, uint64_t size,
+                                               uint64_t total) {
+    char path[256];
+    path[0] = '\0';
+    if (t && t->linux_process && fd < LINUX_FD_LIMIT &&
+        t->linux_process->dir_fds[fd]) {
+        uint64_t lock_flags = linux_vfs_lock_acquire();
+        if (vfs_dir_path(t->linux_process->dir_fds[fd], path, sizeof(path)) != 0)
+            path[0] = '\0';
+        linux_vfs_lock_release(lock_flags);
+    }
+    kprintf("linux getdents64 failed: thread=%s fd=%lu errno=%d size=%lu total=%lu path=%s\n",
+            t && t->name ? t->name : "?", fd, error, size, total,
+            path[0] ? path : "?");
+}
+
 static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                               uint64_t a1, uint64_t a2,
                                               uint64_t a3, uint64_t a4,
@@ -10105,29 +10260,47 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             }
         }
 
-        struct pollfd *descriptors = a2
-            ? kmalloc((size_t)a2 * sizeof(struct pollfd)) : NULL;
-        if (a2 && !descriptors)
+        size_t poll_bytes = (size_t)a2 * sizeof(struct pollfd);
+        size_t event_bytes = (size_t)a2 * sizeof(uint16_t);
+        uint8_t *poll_storage = a2
+            ? kmalloc(poll_bytes + event_bytes) : NULL;
+        struct pollfd *descriptors = poll_storage
+            ? (struct pollfd *)poll_storage : NULL;
+        uint16_t *saved_events = poll_storage
+            ? (uint16_t *)(poll_storage + poll_bytes) : NULL;
+        if (a2 && !poll_storage)
             return (uint64_t)(int64_t)-LINUX_ENOMEM;
         if (a2) {
             if (copy_from_user(t, a1, descriptors,
-                               a2 * sizeof(struct pollfd)) != 0) {
-                kfree(descriptors);
+                               poll_bytes) != 0) {
+                kfree(poll_storage);
                 return (uint64_t)(int64_t)-LINUX_EFAULT;
+            }
+            for (uint64_t i = 0; i < a2; ++i) {
+                saved_events[i] = (uint16_t)descriptors[i].events;
+                descriptors[i].events =
+                    linux_poll_events_to_kernel(descriptors[i].events);
             }
         }
         int ready = linux_x86_64_poll_core(
             t, descriptors, a2, timeout);
         if (ready < 0) {
-            kfree(descriptors);
+            kfree(poll_storage);
             return (uint64_t)(int64_t)ready;
         }
-        if (a2 && copy_to_user(t, a1, descriptors,
-                               a2 * sizeof(struct pollfd)) != 0) {
-            kfree(descriptors);
-            return (uint64_t)(int64_t)-LINUX_EFAULT;
+        if (a2) {
+            for (uint64_t i = 0; i < a2; ++i) {
+                short user_events = (short)saved_events[i];
+                descriptors[i].events = user_events;
+                descriptors[i].revents = linux_poll_revents_to_user(
+                    descriptors[i].revents, user_events);
+            }
+            if (copy_to_user(t, a1, descriptors, poll_bytes) != 0) {
+                kfree(poll_storage);
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+            }
         }
-        kfree(descriptors);
+        kfree(poll_storage);
         return (uint64_t)ready;
     }
     case LINUX_X86_64_SYS_SENDMSG:
@@ -10533,7 +10706,10 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     }
     case LINUX_X86_64_SYS_SENDTO:
     case LINUX_X86_64_SYS_RECVFROM: {
-        if (a4 != 0 || a3 > LINUX_FILE_IO_MAX || a2 > UINT64_MAX - a3)
+        /* Linux sendto/recvfrom accept MSG_NOSIGNAL; this OS has no SIGPIPE
+         * delivery, so accepting and ignoring it matches application intent. */
+        if (a4 > UINT32_MAX || (a4 & ~LINUX_MSG_NOSIGNAL) != 0 ||
+            a3 > LINUX_FILE_IO_MAX || a2 > UINT64_MAX - a3)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         int receiving = number == LINUX_X86_64_SYS_RECVFROM;
         if (a3 && !user_range(t, a2, a3, receiving))
@@ -11234,6 +11410,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                  LINUX_X86_64_O_TRUNC |
                                  LINUX_X86_64_O_APPEND |
                                  LINUX_X86_64_O_CLOEXEC |
+                                 LINUX_X86_64_O_LARGEFILE |
                                  LINUX_X86_64_O_DIRECTORY;
         if ((flags & ~allowed) || (flags & 3ULL) == 3ULL ||
             ((flags & (LINUX_X86_64_O_TRUNC | LINUX_X86_64_O_APPEND)) &&
@@ -11345,6 +11522,24 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 (a3 & LINUX_X86_64_O_CLOEXEC));
         return (uint64_t)(int64_t)result;
     }
+    case LINUX_X86_64_SYS_FLOCK: {
+        if (!t->linux_process || a1 >= LINUX_FD_LIMIT ||
+            !linux_fd_in_use(t->linux_process, (uint32_t)a1))
+            return (uint64_t)(int64_t)-LINUX_EBADF;
+        int operation = (int)a2;
+        if (operation & ~(LINUX_X86_64_LOCK_SH | LINUX_X86_64_LOCK_EX |
+                          LINUX_X86_64_LOCK_NB | LINUX_X86_64_LOCK_UN))
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        int command = operation & ~LINUX_X86_64_LOCK_NB;
+        if (command != LINUX_X86_64_LOCK_SH &&
+            command != LINUX_X86_64_LOCK_EX &&
+            command != LINUX_X86_64_LOCK_UN)
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        /* KWin's wayland-kde socket and KConfig lockfiles call flock().
+         * This shim checks the descriptor and operation; shared conflict
+         * tracking is still a future compatibility item. */
+        return 0;
+    }
     case LINUX_X86_64_SYS_FCNTL: {
         if (a1 < 3 &&
             linux_fd_is_console(t->linux_process, (uint32_t)a1)) {
@@ -11393,7 +11588,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             if (a2 == LINUX_X86_64_F_GETFL ||
                 a2 == LINUX_X86_64_F_SETFL) {
                 if (a2 == LINUX_X86_64_F_SETFL &&
-                    (a3 & ~LINUX_X86_64_O_NONBLOCK)) {
+                    (a3 & ~(3ULL | LINUX_X86_64_O_NONBLOCK | LINUX_X86_64_O_LARGEFILE))) {
                     linux_socket_release(socket, 1);
                     return (uint64_t)(int64_t)-LINUX_EINVAL;
                 }
@@ -11460,7 +11655,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     ((eventfd->flags & LINUX_EFD_NONBLOCK)
                     ? LINUX_X86_64_O_NONBLOCK : 0U);
             if (a2 == LINUX_X86_64_F_SETFL) {
-                if (a3 & ~LINUX_X86_64_O_NONBLOCK)
+                if (a3 & ~(3ULL | LINUX_X86_64_O_NONBLOCK | LINUX_X86_64_O_LARGEFILE))
                     return (uint64_t)(int64_t)-LINUX_EINVAL;
                 eventfd->flags = (eventfd->flags & ~LINUX_EFD_NONBLOCK) |
                     ((a3 & LINUX_X86_64_O_NONBLOCK)
@@ -11488,7 +11683,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return result;
         }
         if (a2 == LINUX_X86_64_F_SETFL) {
-            if ((a3 & ~(3ULL | LINUX_X86_64_O_APPEND)) ||
+            if ((a3 & ~(3ULL | LINUX_X86_64_O_APPEND | LINUX_X86_64_O_LARGEFILE)) ||
                 t->linux_process->dir_fds[a1])
                 return (uint64_t)(int64_t)-LINUX_EINVAL;
             uint64_t lock_flags = linux_vfs_lock_acquire();
@@ -11650,19 +11845,29 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_EIO;
     }
     case LINUX_X86_64_SYS_GETDENTS64: {
-        if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_READ))
+        if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_READ)) {
+            linux_x86_64_log_getdents_failure(t, a1, LINUX_EACCES, a3, 0);
             return (uint64_t)(int64_t)-LINUX_EACCES;
+        }
         if ((a1 < 3 &&
              !linux_fd_in_use(t->linux_process, (uint32_t)a1)) ||
             a1 >= LINUX_FD_LIMIT ||
-            (!t->linux_process->fds[a1] && !t->linux_process->dir_fds[a1]))
+            (!t->linux_process->fds[a1] && !t->linux_process->dir_fds[a1])) {
+            linux_x86_64_log_getdents_failure(t, a1, LINUX_EBADF, a3, 0);
             return (uint64_t)(int64_t)-LINUX_EBADF;
-        if (!t->linux_process->dir_fds[a1])
+        }
+        if (!t->linux_process->dir_fds[a1]) {
+            linux_x86_64_log_getdents_failure(t, a1, LINUX_ENOTDIR, a3, 0);
             return (uint64_t)(int64_t)-LINUX_ENOTDIR;
-        if (a3 > LINUX_FILE_IO_MAX)
+        }
+        if (a3 > LINUX_FILE_IO_MAX) {
+            linux_x86_64_log_getdents_failure(t, a1, LINUX_EINVAL, a3, 0);
             return (uint64_t)(int64_t)-LINUX_EINVAL;
-        if (a2 > UINT64_MAX - a3)
+        }
+        if (a2 > UINT64_MAX - a3) {
+            linux_x86_64_log_getdents_failure(t, a1, LINUX_EFAULT, a3, 0);
             return (uint64_t)(int64_t)-LINUX_EFAULT;
+        }
         const size_t name_offset = offsetof(linux_x86_64_dirent64_t, d_name);
         const size_t record_capacity = name_offset + VFS_NAME_MAX + 1;
         uint8_t record[record_capacity + 7];
@@ -11673,19 +11878,37 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             int rc = vfs_readdir(t->linux_process->dir_fds[a1], &entry);
             uint64_t position = vfs_dir_position(t->linux_process->dir_fds[a1]);
             linux_vfs_lock_release(lock_flags);
-            if (rc < 0)
+            if (rc < 0) {
+                if (!total) {
+                    kprintf("linux getdents64: backend readdir returned %d (thread=%s fd=%lu)\n",
+                            rc, t->name ? t->name : "?", a1);
+                    linux_x86_64_log_getdents_failure(t, a1, LINUX_EIO, a3,
+                                                      total);
+                }
                 return total ? total : (uint64_t)(int64_t)-LINUX_EIO;
+            }
             if (rc == 0) break;
             size_t name_length = 0;
             while (name_length <= VFS_NAME_MAX &&
                    entry.name[name_length]) ++name_length;
-            if (name_length > VFS_NAME_MAX)
+            if (name_length > VFS_NAME_MAX) {
+                if (!total) {
+                    kprintf("linux getdents64: entry name length %lu exceeds VFS_NAME_MAX=%u (thread=%s fd=%lu)\n",
+                            (unsigned long)name_length, (unsigned)VFS_NAME_MAX,
+                            t->name ? t->name : "?", a1);
+                    linux_x86_64_log_getdents_failure(t, a1, LINUX_EIO, a3,
+                                                      total);
+                }
                 return total ? total : (uint64_t)(int64_t)-LINUX_EIO;
+            }
             size_t record_length = (name_offset + name_length + 1 + 7) & ~7U;
             if (record_length > a3 - total) {
                 lock_flags = linux_vfs_lock_acquire();
                 (void)vfs_unread_dirent(t->linux_process->dir_fds[a1], &entry);
                 linux_vfs_lock_release(lock_flags);
+                if (!total)
+                    linux_x86_64_log_getdents_failure(t, a1, LINUX_EINVAL, a3,
+                                                      total);
                 return total ? total : (uint64_t)(int64_t)-LINUX_EINVAL;
             }
             memset(record, 0, record_length);
@@ -11705,13 +11928,18 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 lock_flags = linux_vfs_lock_acquire();
                 (void)vfs_unread_dirent(t->linux_process->dir_fds[a1], &entry);
                 linux_vfs_lock_release(lock_flags);
+                linux_x86_64_log_getdents_failure(t, a1, LINUX_EFAULT, a3,
+                                                  total);
                 return total ? total : (uint64_t)(int64_t)-LINUX_EFAULT;
             }
             lock_flags = linux_vfs_lock_acquire();
             int advance_result = vfs_dir_advance(t->linux_process->dir_fds[a1]);
             linux_vfs_lock_release(lock_flags);
-            if (advance_result != 0)
+            if (advance_result != 0) {
+                linux_x86_64_log_getdents_failure(t, a1, LINUX_EOVERFLOW, a3,
+                                                  total);
                 return total ? total : (uint64_t)(int64_t)-LINUX_EOVERFLOW;
+            }
             total += record_length;
         }
         return total;
@@ -12043,10 +12271,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         int file_shared = !anonymous &&
                           sharing_flags == LINUX_X86_64_MAP_SHARED;
         vfs_file_t *map_file = 0;
-        if (anonymous) {
-            if (a5 != UINT64_MAX || a6 != 0)
-                return (uint64_t)(int64_t)-LINUX_EINVAL;
-        } else {
+        /* Linux ignores fd and offset for MAP_ANONYMOUS mappings. Qt and other
+         * runtimes reserve guard pages with a nonzero/irrelevant fd value. */
+        if (!anonymous) {
             if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_READ))
                 return (uint64_t)(int64_t)-LINUX_EACCES;
             if (a5 < 3 || a5 >= LINUX_FD_LIMIT)
@@ -12197,9 +12424,16 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_vfs_lock_release(lock_flags);
             if (page_rc != 0) {
                 kfree(shared_phys);
-                X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
+                shared_phys = NULL;
+                if (a3 & LINUX_X86_64_PROT_WRITE)
+                    X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
+                /* A read-only MAP_SHARED regular file can use the same
+                 * private snapshot path as MAP_PRIVATE; memfd mappings keep
+                 * their shared pages. */
+                file_shared = 0;
             }
-        } else {
+        }
+        if (!file_shared) {
             phys = pmm_alloc_user_frames(pages);
             if (!phys) {
                 if (pages > SIZE_MAX / sizeof(*scatter_phys))
@@ -12223,7 +12457,18 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             }
         }
         if (map_file && !file_shared) {
-            uint8_t buffer[256];
+            const size_t map_io_chunk = 64U * 1024U;
+            uint8_t *map_io_buffer = kmalloc(map_io_chunk);
+            if (!map_io_buffer) {
+                if (scatter_phys) {
+                    for (uint64_t i = 0; i < pages; ++i)
+                        pmm_free_frames(scatter_phys[i], 1);
+                    kfree(scatter_phys);
+                } else {
+                    pmm_free_frames(phys, pages);
+                }
+                X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
+            }
             uint64_t lock_flags = linux_vfs_lock_acquire();
             uint64_t old_position = vfs_tell(map_file);
             int io_error = old_position == UINT64_MAX ||
@@ -12231,9 +12476,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             uint64_t copied = 0;
             while (!io_error && copied < a2) {
                 size_t amount = (size_t)(a2 - copied);
-                if (amount > sizeof(buffer)) amount = sizeof(buffer);
+                if (amount > map_io_chunk) amount = map_io_chunk;
                 size_t received = 0;
-                if (vfs_read(map_file, buffer, amount, &received) != 0 ||
+                if (vfs_read(map_file, map_io_buffer, amount, &received) != 0 ||
                     received > amount) {
                     io_error = 1;
                     break;
@@ -12250,12 +12495,12 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                             chunk = received - consumed;
                         memcpy((void *)(pmm_phys_to_virt(
                                    scatter_phys[page_index]) + page_offset),
-                               buffer + consumed, chunk);
+                               map_io_buffer + consumed, chunk);
                         consumed += chunk;
                     }
                 } else {
-                    memcpy((void *)pmm_phys_to_virt(phys + copied), buffer,
-                           received);
+                    memcpy((void *)pmm_phys_to_virt(phys + copied),
+                           map_io_buffer, received);
                 }
                 copied += received;
             }
@@ -12263,6 +12508,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 vfs_seek(map_file, old_position) != 0)
                 io_error = 1;
             linux_vfs_lock_release(lock_flags);
+            kfree(map_io_buffer);
             if (io_error) {
                 if (scatter_phys) {
                     for (uint64_t i = 0; i < pages; ++i)
@@ -13115,6 +13361,18 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             kprintf("mlibc: dynamic sample exited with status %lu\n", a1);
         if (t->name && strcmp(t->name, "linux-sdl3-framebuffer") == 0)
             kprintf("SDL3 framebuffer demo exited with status %lu\n", a1);
+        if (t->name && strcmp(t->name, "linux-kde-smoke") == 0)
+            kprintf("kde-smoke: exited with status %lu\n", a1);
+        if (t->name && strcmp(t->name, "linux-kwin-smoke") == 0)
+            kprintf("kwin-smoke: exited with status %lu\n", a1);
+        if (t->name && strcmp(t->name, "linux-kwin-nested") == 0)
+            kprintf("kwin-nested: exited with status %lu\n", a1);
+        if (t->name && strcmp(t->name, "linux-dbus-smoke") == 0)
+            kprintf("dbus-smoke: exited with status %lu\n", a1);
+        if (t->name && strcmp(t->name, "linux-dbus-send-smoke") == 0)
+            kprintf("dbus-send-smoke: exited with status %lu\n", a1);
+        if (t->name && strcmp(t->name, "linux-plasmashell-smoke") == 0)
+            kprintf("plasmashell-smoke: exited with status %lu\n", a1);
         thread_exit_group();
     default:
         return (uint64_t)(int64_t)-LINUX_ENOSYS;
@@ -15092,8 +15350,9 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
                 thread, num, a1, a2, a3, a4, a5, a6, saved_regs);
             if (num == LINUX_X86_64_SYS_MMAP &&
                 ((int64_t)result < 0 || result < LINUX_MMAP_BASE))
-                kprintf("linux mmap suspicious result: tid=%lu nr=%lu args=%lx/%lx/%lx/%lx/%lx/%lx ret=%lx\n",
-                        thread->id, num, a1, a2, a3, a4, a5, a6, result);
+                kprintf("linux mmap suspicious result: tid=%lu name=%s nr=%lu args=%lx/%lx/%lx/%lx/%lx/%lx ret=%lx\n",
+                        thread->id, thread->name ? thread->name : "unknown",
+                        num, a1, a2, a3, a4, a5, a6, result);
             linux_retry_exec_reap(thread);
             return result;
         }

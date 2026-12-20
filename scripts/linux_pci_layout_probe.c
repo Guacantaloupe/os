@@ -9,6 +9,7 @@
 #define KBUILD_MODNAME "pci_layout_probe"
 #include <linux/device.h>
 #include <linux/ioport.h>
+#include <linux/kobject.h>
 #include <linux/pci.h>
 
 #define OS_LINUX_PCI_LAYOUT(name, value) \
@@ -54,6 +55,10 @@ FIELD(device_parent, device, parent);
 FIELD(device_driver, device, driver);
 FIELD(device_driver_data, device, driver_data);
 FIELD(device_class, device, class);
+FIELD(device_kobj, device, kobj);
+FIELD(device_init_name, device, init_name);
+STRUCT_SIZE(kobject, kobject);
+FIELD(kobject_name, kobject, name);
 STRUCT_SIZE(device_driver, device_driver);
 FIELD(device_driver_name, device_driver, name);
 FIELD(device_driver_bus, device_driver, bus);

@@ -237,8 +237,8 @@ function validateResourceShape(resource, index, resources, rights,
           fail(`resource ${index} IRQ parent must be an earlier read/write device`);
         }
       } else if (resource.parent_resource !== undefined) {
-        if (arg0 === 0 || arg0 >= 16) {
-          fail(`resource ${index} PCI IRQ must use an Interrupt Line below 16`);
+        if (arg0 === 0 || arg0 >= 24) {
+          fail(`resource ${index} PCI IRQ must use an Interrupt Line or GSI in 1..23`);
         }
         const parentResource = resources[parent];
         if (!parentResource || !isPciSelector(parentResource.type)) {

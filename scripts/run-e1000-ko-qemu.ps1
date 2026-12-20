@@ -1,5 +1,6 @@
 param(
-    [ValidateRange(30, 600)][int]$WaitSeconds = 120
+    [ValidateRange(30, 600)][int]$WaitSeconds = 120,
+    [ValidateSet('user', 'hub')][string]$NetBackend = 'user'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -88,6 +89,7 @@ $manifestPath = Join-Path $outputDirectory 'driver-linux-ko-e1000.manifest'
 $templatePath = Join-Path $outputDirectory 'limine-template.conf'
 $bootConfigPath = Join-Path $bootDirectory 'limine.conf'
 $logPath = Join-Path $outputDirectory 'serial.log'
+$netdumpPath = Join-Path $outputDirectory 'net0.pcap'
 $moduleTag = 'driver:linux-ko-e1000'
 $manifestTag = "manifest:$moduleTag"
 $driverId = 65001
@@ -108,9 +110,11 @@ New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
     --generic-headers-package $genericHeadersPackage `
     --common-headers-package $commonHeadersPackage `
     --dma-device-cap-handle 0 --dma-broker-cap-handle 2 --dma-address-bits 32 `
+    --dma-tx-pool-pages 64 `
     --mmio-device-cap-handle 0 --mmio-grant 1:0:0:0x81000000:32 `
-    --test-auto-stop-after-ticks 250 --module-image-max 524288 `
+    --test-auto-stop-after-ticks 3000 --module-image-max 524288 `
     --guest-memory-broker-cap-handle 2 --service-endpoint-cap-handle 3 `
+    --irq-cap-handle 4 --linux-irq-number 22 `
     --output $runnerPath
 if ($LASTEXITCODE) { throw 'Linux .ko Ring 3 runner packaging failed.' }
 
@@ -126,6 +130,7 @@ $manifestConfig = [ordered]@{
     image_module = $moduleTag
     entry = $entry
     user_stack = 2147483648
+    io_port = @{ base = 24576; count = 64 }
     resources = @(
         @{
             type = 'pci_device'
@@ -142,8 +147,9 @@ $manifestConfig = [ordered]@{
             arg1 = 0
             arg2 = 32
         },
-        @{ type = 'mem_broker'; rights = @('write'); arg0 = 1024 },
-        @{ type = 'endpoint_private'; rights = @('read', 'write'); arg0 = 1; arg1 = 17 }
+        @{ type = 'mem_broker'; rights = @('write'); arg0 = 2048 },
+        @{ type = 'endpoint_private'; rights = @('read', 'write'); arg0 = 1; arg1 = 17 },
+        @{ type = 'irq'; rights = @('write'); parent_resource = 0; arg0 = 22 }
     )
 }
 [IO.File]::WriteAllText(
@@ -242,10 +248,18 @@ $template | Set-Content -LiteralPath $templatePath -Encoding ascii
 if ($LASTEXITCODE) { throw 'Linux .ko QEMU boot image hash generation failed.' }
 
 Remove-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
+Remove-Item -LiteralPath $netdumpPath -ErrorAction SilentlyContinue
+$netdevSpec = if ($NetBackend -eq 'hub') {
+    'hubport,id=net0,hubid=0'
+} else {
+    'user,id=net0'
+}
+$netdumpFile = $netdumpPath -replace '\\', '/'
 $arguments = @(
     '-machine', 'q35', '-m', '512', '-smp', '4',
     '-device', 'intel-iommu',
-    '-netdev', 'user,id=net0',
+    '-netdev', $netdevSpec,
+    '-object', "filter-dump,id=netdump,netdev=net0,file=$netdumpFile",
     '-device', 'pcie-root-port,id=rp1,bus=pcie.0,addr=2,chassis=1,slot=1',
     '-device', 'e1000,netdev=net0,bus=rp1,addr=0',
     '-drive', "if=pflash,format=raw,readonly=on,file=$ovmf",
@@ -296,7 +310,7 @@ try {
         if ($serial.Contains($initMarker)) {
             if ($serial.Contains('[user:linux-ko-e1000] driver-compat: test requested orderly stop') -and
                 $serial.Contains($stopMarker) -and $serial.Contains($exitMarker)) {
-                Write-Output 'PASS real Ubuntu libcurve25519.ko initialized, ran, executed its unload path, and released runner resources in the OS Ring 3 DBT runner.'
+                Write-Output 'PASS real Ubuntu e1000.ko initialized, ran, executed its unload path, and released runner resources in the OS Ring 3 DBT runner.'
                 Write-Output "Serial log: $logPath"
                 break
             }

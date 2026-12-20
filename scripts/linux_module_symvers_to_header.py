@@ -65,12 +65,14 @@ PCI_LAYOUT_FIELDS = {
         "resource": (0, 8),
     },
     "device": {"parent": (8, 8), "bus": (8, 8), "driver": (8, 8),
-               "driver_data": (8, 8), "class": (8, 8)},
+               "driver_data": (8, 8), "class": (8, 8),
+               "kobj": (8, 8), "init_name": (8, 8)},
     "device_driver": {"name": (8, 8), "bus": (8, 8)},
     "bus_type": {"name": (8, 8)},
     "class": {"name": (8, 8)},
     "pci_bus": {"number": (1, 1)},
     "resource": {"start": (8, 8), "end": (8, 8), "flags": (8, 8)},
+    "kobject": {"name": (8, 8)},
 }
 PCI_LAYOUT_C_FIELDS = {
     "pci_device_id": {
@@ -84,6 +86,7 @@ PCI_LAYOUT_C_FIELDS = {
     "class": {},
     "pci_bus": {},
     "resource": {},
+    "kobject": {},
 }
 
 try:
@@ -433,6 +436,10 @@ def parse_pci_layout(path: Path | None, btf_path: Path | None,
             if start < offset + width and offset < end:
                 fail(f"struct pci_dev {name} overlaps field {field_name}")
 
+    kobject = normalized["kobject"]
+    assert isinstance(kobject, dict)
+    if device["fields"]["kobj"] + kobject["size"] > device["size"]:
+        fail("embedded struct kobject does not fit inside struct device")
     if normalized != actual_structs:
         fail("PCI layout JSON fields do not match offsets extracted from "
              "--kernel-btf")

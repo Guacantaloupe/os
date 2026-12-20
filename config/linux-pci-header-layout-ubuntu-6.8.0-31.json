@@ -15,12 +15,12 @@
       "sha256": "dae8b1c95ad3a07d6a280c505cde6fa214bbc08db9e8ff75f58bbfab7ac991ae"
     },
     "common_headers_package": {
-      "filename": "linux-headers-6.8.0-31_6.8.0-31.31_all.deb",
+      "filename": "linux-headers-6.8.0-31-common_6.8.0-31.31_all.deb",
       "sha256": "b332a7edf4ea4b5124c52496b5a18d0c1858dd85b1d91fd4dba6f1e2978b3548"
     },
     "compiled_header_dependencies_sha256": "6846c8f4a32cf41de9f8fb00f4ff6fd1e69cc4601088f34a979dd2d711b0693f",
     "compiled_header_dependency_count": 594,
-    "probe_source_sha256": "1010dfdfbc9d11024af345900522940492a027d0aedb30f8adc9466f75442349"
+    "probe_source_sha256": "2cee3ce41d33db34e14a0dc355c902d652ad0cfc8401daa2423a3c11829fea3a"
   },
   "measurement": {
     "method": "freestanding clang compile; llvm-nm symbol size minus one",
@@ -72,7 +72,9 @@
           "bus": 96,
           "driver": 104,
           "driver_data": 120,
-          "class": 712
+          "class": 712,
+          "kobj": 0,
+          "init_name": 80
         }
       },
       "device_driver": {
@@ -106,6 +108,12 @@
           "start": 0,
           "end": 8,
           "flags": 24
+        }
+      },
+      "kobject": {
+        "size": 64,
+        "fields": {
+          "name": 0
         }
       }
     }

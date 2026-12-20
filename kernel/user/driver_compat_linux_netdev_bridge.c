@@ -144,7 +144,7 @@ int driver_compat_linux_netdev_bridge_register(
         linux_netdev_bridge_reset(bridge);
         return -1;
     }
-    bridge->endpoint_cap_handle = (int32_t)endpoint;
+        bridge->endpoint_cap_handle = (int32_t)endpoint;
     linux_netdev_bridge_seal(bridge);
     if ((int64_t)syscall5(
             SYS_NETDEV_REGISTER_ENDPOINT_V2, assigned_device_cap_handle,

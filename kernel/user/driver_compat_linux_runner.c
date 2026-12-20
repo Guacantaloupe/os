@@ -40,6 +40,12 @@
 #ifndef OS_LINUX_DRIVER_GUEST_MEMORY_BROKER_CAP_HANDLE
 #define OS_LINUX_DRIVER_GUEST_MEMORY_BROKER_CAP_HANDLE UINT32_MAX
 #endif
+#ifndef OS_LINUX_DRIVER_DMA_TX_POOL_PAGES
+#define OS_LINUX_DRIVER_DMA_TX_POOL_PAGES 0U
+#endif
+#if OS_LINUX_DRIVER_DMA_TX_POOL_PAGES > DRIVER_COMPAT_LINUX_DMA_TX_POOL_MAX_PAGES
+#error "Linux driver DMA TX pool exceeds the supported page bound"
+#endif
 #ifndef OS_LINUX_DRIVER_MODULE_IMAGE_MAX
 #define OS_LINUX_DRIVER_MODULE_IMAGE_MAX DRIVER_COMPAT_X64_CODE_MAX
 #endif
@@ -119,10 +125,20 @@
 #define DRIVER_COMPAT_RUNNER_FUEL (1ULL << 24)
 #define DRIVER_COMPAT_RUNNER_IRQ_CALLBACK_MAX_TICKS \
     (1U * KERNEL_CLOCK_TICK_HZ)
+/* e1000's delayed watchdog performs PHY/MDIC polling and stats work under
+ * the DBT interpreter; allow the same five-second budget as ndo_start_xmit. */
 #define DRIVER_COMPAT_RUNNER_WORK_CALLBACK_MAX_TICKS \
-    (1U * KERNEL_CLOCK_TICK_HZ)
+    (5U * KERNEL_CLOCK_TICK_HZ)
+/* Linux ndo_start_xmit is a bounded driver callback. Five seconds is much
+ * shorter than the lifecycle timeout while still tolerating the DBT
+ * interpreter under QEMU TCG. */
+#define DRIVER_COMPAT_RUNNER_NETDEV_TX_MAX_TICKS \
+    (5U * KERNEL_CLOCK_TICK_HZ)
+/* Linux ndo_open/ndo_stop can perform long hardware resets and resource
+ * teardown. The pinned e1000 stop path needs more than 10 seconds under the
+ * DBT interpreter on QEMU TCG, so the lifecycle watchdog allows 60 seconds. */
 #define DRIVER_COMPAT_RUNNER_LIFECYCLE_MAX_TICKS \
-    (10U * KERNEL_CLOCK_TICK_HZ)
+    (60U * KERNEL_CLOCK_TICK_HZ)
 #define DRIVER_COMPAT_RUNNER_NATIVE_STAGING 0x300000000ULL
 #define DRIVER_COMPAT_RUNNER_NATIVE_CODE 0x300100000ULL
 #define DRIVER_COMPAT_RUNNER_MODULE_IMAGE_BASE 0x200000000ULL
@@ -198,6 +214,7 @@ static uint32_t runner_guest_storage_capacity;
 static uint32_t runner_boundary_offset;
 static uint32_t runner_boundary_capacity;
 static uint32_t runner_irq_poll_cursor;
+static uint8_t runner_netdev_tx_frame[OS_NETDEV_ETHERNET_MAX_FRAME];
 
 static int runner_map_module_image(const uint8_t **image_out,
                                    uint64_t *size_out) {
@@ -326,7 +343,7 @@ static int runner_map_guest_memory(void) {
         uint64_t cap = syscall2(
             SYS_MEMOBJ_CREATE,
             OS_LINUX_DRIVER_GUEST_MEMORY_BROKER_CAP_HANDLE, pages);
-        uint64_t virtual_base = DRIVER_COMPAT_RUNNER_GUEST_MEMORY_BASE +
+                uint64_t virtual_base = DRIVER_COMPAT_RUNNER_GUEST_MEMORY_BASE +
             offset_pages * 4096U;
         if (cap >= CAP_HANDLE_LIMIT ||
             runner_guest_memory_segment_count >=
@@ -565,11 +582,11 @@ static int runner_update_jiffies(
     const driver_compat_x64_instance_t *instance) {
     uint32_t slot_offset;
     uint64_t ticks, hz, jiffies;
-    if (!module || !instance ||
-        !OS_LINUX_KERNEL_SYMBOLS_KERNEL_HZ) return -1;
+    if (!module || !instance) return -1;
     slot_offset = module->image_info.kernel_data_slot_offsets[
         DRIVER_COMPAT_ELF64_KERNEL_DATA_JIFFIES];
     if (slot_offset == UINT32_MAX) return 0;
+    if (!OS_LINUX_KERNEL_SYMBOLS_KERNEL_HZ) return -1;
     ticks = syscall1(SYS_CLOCK_TICKS, 0U);
     runner_context.monotonic_ticks = ticks;
     hz = OS_LINUX_KERNEL_SYMBOLS_KERNEL_HZ;
@@ -919,12 +936,17 @@ driver_compat_linux_profile_exports(uint32_t *count_out) {
 }
 
 static __attribute__((noreturn)) void runner_exit(uint64_t status) {
+    if (runner_context.irq_prebound) {
+        (void)syscall1(SYS_IRQ_UNBIND, runner_context.irq_cap_handle);
+        runner_context.irq_prebound = 0U;
+    }
     if (runner_unmap_firmware_blobs() != 0 && status == 0U) status = 20U;
     if (runner_unmap_module_image() != 0 && status == 0U) status = 24U;
     if (runner_destroy_native_cache() != 0) status = 19U;
     if (runner_unmap_guest_memory() != 0 && status == 0U) status = 21U;
     (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"driver-compat runner exit status", status);
+                   (uint64_t)(uintptr_t)"driver-compat runner exit status",
+                   status);
     (void)syscall1(SYS_THREAD_EXIT, status);
     for (;;) (void)syscall1(SYS_YIELD, 0);
 }
@@ -1030,16 +1052,43 @@ static int runner_service_one_work(void) {
         }
         (void)syscall1(SYS_YIELD, 0);
     }
-    if (driver_compat_linux_module_take_callback_result(
-            runner_active_module, &callback_result) != 0 ||
-        !runner_locks_quiescent() ||
-        runner_context.virtual_irq_enabled != 1U ||
-        driver_compat_linux_shim_complete_work(
-            &binding, runner_active_guest, work_address) != 0) {
+    int take_callback_result = driver_compat_linux_module_take_callback_result(
+        runner_active_module, &callback_result);
+    if (take_callback_result != 0) {
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    if (!runner_locks_quiescent()) {
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)"work locks not quiescent");
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    if (runner_context.virtual_irq_enabled != 1U) {
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)"work virtual irq not enabled");
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    int complete_result = driver_compat_linux_shim_complete_work(
+        &binding, runner_active_guest, work_address);
+    if (complete_result != 0) {
         runner_context.callback_active = 0U;
         return -1;
     }
     runner_context.callback_active = 0U;
+    return 1;
+}
+
+/* A module without a network profile has an all-zero NAPI layout. Do not
+ * treat that as a NAPI error: a non-network module must still be able to run
+ * and unload when the runner has no NAPI work to service. A partially
+ * populated layout remains non-empty and fails closed in the shim layer. */
+static int runner_napi_layout_is_empty(
+    const driver_compat_linux_napi_layout_t *layout) {
+    const uint8_t *bytes = (const uint8_t *)layout;
+    for (size_t i = 0; i < sizeof(*layout); ++i)
+        if (bytes[i]) return 0;
     return 1;
 }
 
@@ -1052,6 +1101,8 @@ static int runner_service_one_napi(void) {
     uint64_t arguments[6] = {0};
     uint64_t deadline_ticks;
     uint32_t poll_entry = 0U, budget = 0U;
+    if (runner_napi_layout_is_empty(&runner_context.guest_napi_layout))
+        return 0;
     int take_result = driver_compat_linux_shim_take_napi(
         &binding, runner_active_guest, &napi_address, &poll_entry, &budget);
     if (take_result <= 0) return take_result;
@@ -1090,13 +1141,31 @@ static int runner_service_one_napi(void) {
         }
         (void)syscall1(SYS_YIELD, 0);
     }
-    if (driver_compat_linux_module_take_callback_result(
-            runner_active_module, &callback_result) != 0 ||
-        callback_result > budget || !runner_locks_quiescent() ||
-        runner_context.virtual_irq_enabled != 1U ||
-        driver_compat_linux_shim_complete_napi(
-            &binding, runner_active_guest, napi_address,
-            (uint32_t)callback_result) != 0) {
+    int take_callback_result =
+        driver_compat_linux_module_take_callback_result(
+            runner_active_module, &callback_result);
+    if (take_callback_result != 0) {
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    if (callback_result > budget) {
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    if (!runner_locks_quiescent()) {
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)"napi locks not quiescent");
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    if (runner_context.virtual_irq_enabled != 1U) {
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    int complete_result = driver_compat_linux_shim_complete_napi(
+        &binding, runner_active_guest, napi_address,
+        (uint32_t)callback_result);
+    if (complete_result != 0) {
         runner_context.callback_active = 0U;
         return -1;
     }
@@ -1126,32 +1195,23 @@ static int runner_drain_work_before_stop(void) {
     }
 }
 
-/* Consume one authorized IRQ vector. A threaded handler runs serially after
- * its primary handler; acknowledgement waits until both callbacks finish. */
-static int runner_service_irq_vector(
-    uint32_t irq_cap_handle, int32_t endpoint_cap_handle,
+/* Process one already-received authorized IRQ event. A threaded handler runs
+ * serially after its primary handler; acknowledgement waits until both
+ * callbacks finish. Used both by the private IRQ endpoint poller and by the
+ * shared service-endpoint poller that also carries control/admin events. */
+static int runner_process_irq_event(
+    const ipc_msg_t *event, uint32_t irq_cap_handle,
     uint32_t linux_irq_number, uint32_t handler_offset,
     uint32_t thread_handler_offset, uint64_t dev_id,
     uint32_t *vector_callback_active) {
-    ipc_msg_t event = {0};
     uint64_t primary_result = 2U; /* IRQ_WAKE_THREAD for a default primary. */
     uint64_t thread_result = 0;
-    int64_t receive_result;
-
-    if (endpoint_cap_handle < 0 || irq_cap_handle >= CAP_HANDLE_LIMIT ||
-        !runner_context.virtual_irq_enabled)
-        return 0;
-    event.cap_handle = -1;
-    receive_result = (int64_t)syscall2(
-        SYS_EP_TRY_RECV, (uint32_t)endpoint_cap_handle,
-        (uint64_t)(uintptr_t)&event);
-    if (receive_result == -2) return 0;
-    if (receive_result != 0 || event.data[0] != 0 || event.data[1] != 0 ||
-        event.data[2] != OS_ABI_IRQ_EVENT_TAG || event.cap_handle != -1 ||
-        event.cap_rights || event.cap_flags || event.reserved ||
-        event.sender_group_id)
+    if (!event || event->data[0] != 0 || event->data[1] != 0 ||
+        event->data[2] != OS_ABI_IRQ_EVENT_TAG || event->cap_handle != -1 ||
+        event->cap_rights || event->cap_flags || event->reserved ||
+        event->sender_group_id)
         return -1;
-
+    
     runner_context.callback_active = 1;
     if (vector_callback_active) *vector_callback_active = 1U;
     if (handler_offset) {
@@ -1165,7 +1225,7 @@ static int runner_service_irq_vector(
             return -1;
         }
     }
-    if (primary_result > 2U ||
+        if (primary_result > 2U ||
         (primary_result == 2U && !thread_handler_offset)) {
         runner_context.callback_active = 0;
         if (vector_callback_active) *vector_callback_active = 0U;
@@ -1189,6 +1249,36 @@ static int runner_service_irq_vector(
     if ((int64_t)syscall1(SYS_IRQ_ACK, irq_cap_handle) != 0)
         return -1;
     return 1;
+}
+
+/* Consume one authorized IRQ vector from its private endpoint. */
+static int runner_service_irq_vector(
+    uint32_t irq_cap_handle, int32_t endpoint_cap_handle,
+    uint32_t linux_irq_number, uint32_t handler_offset,
+    uint32_t thread_handler_offset, uint64_t dev_id,
+    uint32_t *vector_callback_active) {
+    ipc_msg_t event = {0};
+    int64_t receive_result;
+
+    if (endpoint_cap_handle < 0 || irq_cap_handle >= CAP_HANDLE_LIMIT ||
+        !runner_context.virtual_irq_enabled)
+        return 0;
+    event.cap_handle = -1;
+    receive_result = (int64_t)syscall2(
+        SYS_EP_TRY_RECV, (uint32_t)endpoint_cap_handle,
+        (uint64_t)(uintptr_t)&event);
+    if (receive_result == -2) return 0;
+    if (receive_result != 0) return -1;
+    return runner_process_irq_event(
+        &event, irq_cap_handle, linux_irq_number, handler_offset,
+        thread_handler_offset, dev_id, vector_callback_active);
+}
+
+static int runner_primary_irq_shared(void) {
+    return runner_context.service_endpoint_cap_handle < CAP_HANDLE_LIMIT &&
+           runner_context.endpoint_cap_handle >= 0 &&
+           (uint32_t)runner_context.endpoint_cap_handle ==
+               runner_context.service_endpoint_cap_handle;
 }
 
 static int runner_service_irq(void) {
@@ -1215,7 +1305,8 @@ static int runner_service_irq(void) {
         uint32_t slot = (runner_irq_poll_cursor + attempt) % slots;
         int result = 0;
         if (slot == 0U) {
-            if (!runner_context.registered) continue;
+            if (!runner_context.registered || runner_primary_irq_shared())
+                continue;
             result = runner_service_irq_vector(
                 runner_context.irq_cap_handle,
                 runner_context.endpoint_cap_handle,
@@ -1259,7 +1350,7 @@ static int runner_invoke_netdev_admin_callback(uint32_t up) {
     driver_compat_linux_netdev_bridge_t *bridge =
         &runner_context.netdev_bridge;
     driver_compat_x64_instance_t *guest = runner_active_guest;
-    uint64_t netdev, ops, entry = 0U, callback_result = UINT64_MAX;
+    uint64_t netdev, ops = 0U, entry = 0U, callback_result = UINT64_MAX;
     uint64_t arguments[6] = {0};
     uint64_t deadline_ticks;
     if (!guest || !runner_active_module || up > 1U ||
@@ -1314,6 +1405,155 @@ static int runner_invoke_netdev_admin_callback(uint32_t up) {
            runner_context.virtual_irq_enabled == 1U ? 0 : -1;
 }
 
+/* Linux ndo_start_xmit(struct sk_buff *skb, struct net_device *dev) for the
+ * one registered guest net_device. The skb was built by the shim layer from an
+ * OS TX frame and is owned by the guest after a successful callback. Return 0
+ * on success, 1 for NETDEV_TX_BUSY, and -1 on a rejected/unsupported path. */
+static int runner_invoke_netdev_tx_callback(uint64_t skb) {
+    driver_compat_linux_netdev_bridge_t *bridge =
+        &runner_context.netdev_bridge;
+    driver_compat_x64_instance_t *guest = runner_active_guest;
+    uint64_t netdev, ops = 0U, entry = 0U, callback_result = UINT64_MAX;
+    uint64_t arguments[6] = {0};
+    uint64_t deadline_ticks;
+    if (!guest || !runner_active_module || !skb ||
+        bridge->state != DRIVER_COMPAT_LINUX_NETDEV_BRIDGE_REGISTERED ||
+        bridge->admin_state != OS_NETDEV_ADMIN_UP ||
+        !(netdev = bridge->netdev_identity) || (netdev & 7U) ||
+        driver_compat_x64_guest_copy_from(
+            guest, netdev + 8U, &ops, sizeof(ops)) != 0 ||
+        !ops || (ops & 7U) || ops > UINT64_MAX - 32U ||
+        driver_compat_x64_guest_copy_from(
+            guest, ops + 32U, &entry, sizeof(entry)) != 0 ||
+        !entry || entry > UINT32_MAX ||
+        !driver_compat_x64_is_verified_entry(guest, entry) ||
+        (guest->hostcall_count && entry >= guest->hostcall_thunk_start)) {
+                                return -1;
+    }
+
+    arguments[0] = skb;
+    arguments[1] = netdev;
+    deadline_ticks = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_NETDEV_TX_MAX_TICKS);
+    runner_context.callback_active = 1U;
+    runner_context.virtual_irq_enabled = 1U;
+    if (driver_compat_linux_module_invoke_callback(
+            runner_active_module, (uint32_t)entry, arguments,
+            DRIVER_COMPAT_RUNNER_FUEL) != 0 ||
+        driver_compat_x64_set_virtual_irq_enabled(guest, 1) != 0) {
+        runner_context.callback_active = 0U;
+        return -1;
+    }
+    for (;;) {
+        if (runner_deadline_expired(deadline_ticks)) {
+            runner_context.callback_active = 0U;
+            return -1;
+        }
+        driver_compat_linux_module_step_result_t step = runner_module_step();
+        if (runner_deadline_expired(deadline_ticks)) {
+            runner_context.callback_active = 0U;
+            return -1;
+        }
+        if (step == DRIVER_COMPAT_LINUX_MODULE_STEP_CALLBACK_COMPLETE) break;
+        if (step == DRIVER_COMPAT_LINUX_MODULE_STEP_FAILED ||
+            step == DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR) {
+                                    runner_context.callback_active = 0U;
+            return -1;
+        }
+        (void)syscall1(SYS_YIELD, 0U);
+    }
+    int result = driver_compat_linux_module_take_callback_result(
+        runner_active_module, &callback_result);
+    runner_context.callback_active = 0U;
+    if (result != 0 || !runner_locks_quiescent() ||
+        runner_context.virtual_irq_enabled != 1U)
+        return -1;
+    int32_t tx_result = (int32_t)(uint32_t)callback_result;
+    if (tx_result == 0) return 0;       /* NETDEV_TX_OK */
+    if (tx_result == 16) return 1;      /* NETDEV_TX_BUSY */
+    return -1;
+}
+
+/* Service OS-to-driver network transmit frames. TX notifications arrive on
+ * the netdev bridge's data endpoint; frames are dequeued from the kernel's
+ * bounded queue and handed to the guest ndo_start_xmit callback. */
+static int runner_service_netdev_tx(void) {
+    driver_compat_linux_netdev_bridge_t *bridge =
+        &runner_context.netdev_bridge;
+    int handled = 0;
+    if (!runner_active_guest || !runner_active_module ||
+        bridge->state != DRIVER_COMPAT_LINUX_NETDEV_BRIDGE_REGISTERED ||
+        bridge->admin_state != OS_NETDEV_ADMIN_UP ||
+        bridge->endpoint_cap_handle < 0 ||
+        (uint32_t)bridge->endpoint_cap_handle >= CAP_HANDLE_LIMIT ||
+        bridge->assigned_device_cap_handle >= CAP_HANDLE_LIMIT)
+        return 0;
+
+    /* Drain notifications first so the endpoint's bounded async queue never
+     * blocks future TX submissions. */
+    for (uint32_t i = 0; i < OS_NETDEV_TX_QUEUE_DEPTH; ++i) {
+        ipc_msg_t event = {0};
+        event.cap_handle = -1;
+        int64_t receive_result = (int64_t)syscall2(
+            SYS_EP_TRY_RECV, (uint32_t)bridge->endpoint_cap_handle,
+            (uint64_t)(uintptr_t)&event);
+        if (receive_result == -2) break;
+        if (receive_result != 0 ||
+            event.label != OS_NETDEV_TX_EVENT_LABEL ||
+            !event.data[0] ||
+            event.data[1] < OS_NETDEV_ETHERNET_MIN_FRAME ||
+            event.data[1] > OS_NETDEV_ETHERNET_MAX_FRAME ||
+            event.cap_handle != -1 || event.cap_rights ||
+            event.cap_flags || event.reserved || event.sender_group_id) {
+                                                return -1;
+        }
+        handled = 1;
+    }
+
+    /* Dequeue even when no notification is pending: endpoint notification
+     * delivery is best-effort while the kernel TX ring remains authoritative. */
+    for (uint32_t i = 0; i < OS_NETDEV_TX_QUEUE_DEPTH; ++i) {
+        uint64_t sequence = 0U;
+        int64_t dequeue_result = (int64_t)syscall5(
+            SYS_NETDEV_TX_DEQUEUE, bridge->assigned_device_cap_handle,
+            (uint32_t)bridge->endpoint_cap_handle,
+            (uint64_t)(uintptr_t)runner_netdev_tx_frame,
+            OS_NETDEV_ETHERNET_MAX_FRAME,
+            (uint64_t)(uintptr_t)&sequence);
+        if (dequeue_result == -11) break; /* EAGAIN */
+        if (dequeue_result < OS_NETDEV_ETHERNET_MIN_FRAME ||
+            dequeue_result > OS_NETDEV_ETHERNET_MAX_FRAME || !sequence) {
+                                    return -1;
+        }
+        uint64_t skb = 0U;
+        if (driver_compat_linux_shim_build_tx_skb(
+                &binding, runner_active_guest,
+                bridge->netdev_identity, runner_netdev_tx_frame,
+                (uint32_t)dequeue_result, &skb) != 0 || !skb) {
+                        return -1;
+        }
+        int tx_result = runner_invoke_netdev_tx_callback(skb);
+                if (tx_result < 0) {
+                        return -1;
+        }
+        if (tx_result > 0) {
+            if (driver_compat_linux_shim_discard_tx_skb(
+                    &binding, runner_active_guest, skb) != 0) {
+                                return -1;
+            }
+            /* Leave the frame lease and retry this TX on the next loop. */
+            return handled;
+        }
+        if ((int64_t)syscall3(
+                SYS_NETDEV_TX_ACK, bridge->assigned_device_cap_handle,
+                (uint32_t)bridge->endpoint_cap_handle, sequence) != 0) {
+                        return -1;
+        }
+        handled = 1;
+    }
+    return handled;
+}
+
 static int runner_poll_driver_control(void) {
     ipc_msg_t control = {0};
     int64_t receive_result;
@@ -1328,6 +1568,21 @@ static int runner_poll_driver_control(void) {
         control.cap_handle != -1 || control.cap_rights ||
         control.cap_flags || control.reserved || control.sender_group_id)
         return -1;
+    if (runner_primary_irq_shared() &&
+        control.data[2] == OS_ABI_IRQ_EVENT_TAG &&
+        control.label == runner_context.linux_irq_number) {
+        if (!runner_context.registered) {
+            /* No handler registered yet; consume and acknowledge so control
+             * traffic on the shared endpoint cannot be blocked. */
+            return (int64_t)syscall1(
+                SYS_IRQ_ACK, runner_context.irq_cap_handle) == 0 ? 0 : -1;
+        }
+        return runner_process_irq_event(
+            &control, runner_context.irq_cap_handle,
+            runner_context.linux_irq_number, runner_context.handler_offset,
+            runner_context.thread_handler_offset, runner_context.dev_id,
+            0) == 1 ? 0 : -1;
+    }
     if (control.label == OS_NETDEV_ADMIN_EVENT_LABEL) {
         if (driver_compat_linux_netdev_bridge_accept_admin_up(
                 &runner_context.netdev_bridge, &control) != 0 ||
@@ -1688,10 +1943,7 @@ static __attribute__((noreturn)) void runner_group_fail_cleanup(
     if (runner_destroy_native_cache() != 0) cleanup_failed = 1;
     if (driver_compat_linux_group_destroy(&group) != 0)
         cleanup_failed = 1;
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"driver-compat group failure cleanup status",
-                   status | (cleanup_failed ? (1ULL << 63) : 0ULL));
-    runner_exit(status | (cleanup_failed ? (1ULL << 63) : 0ULL));
+        runner_exit(status | (cleanup_failed ? (1ULL << 63) : 0ULL));
 }
 #endif
 
@@ -1770,7 +2022,9 @@ static __attribute__((noreturn)) void runner_start_group(void) {
         int control_result = runner_poll_driver_control();
         if (control_result < 0) runner_group_fail_cleanup(13);
         if (control_result > 0) runner_group_orderly_stop();
-        if (!irq_result && !napi_result && !work_result)
+        int tx_result = runner_service_netdev_tx();
+        if (tx_result < 0) runner_group_fail_cleanup(30);
+        if (!irq_result && !napi_result && !work_result && !tx_result)
             (void)syscall1(SYS_YIELD, 0);
     }
 }
@@ -1783,6 +2037,49 @@ __attribute__((noreturn))
 #endif
 void _start(void) {
     uint64_t kmalloc_seed = 0U;
+    /* The driver manager installs an address-space capability after the
+     * manifest resources. This runner maps guest memory through MemoryObject
+     * capabilities, so that extra handle is unused; releasing it keeps one of
+     * the 32 capability slots available for the driver's DMA object caps. */
+    {
+        uint64_t addrspace_cap = syscall0(SYS_ADDRSPACE_SELF);
+        if (addrspace_cap < CAP_HANDLE_LIMIT)
+            (void)syscall2(SYS_CAP_REVOKE, (uint32_t)addrspace_cap,
+                           CAP_READ | CAP_WRITE);
+    }
+    if (runner_context.irq_cap_handle < CAP_HANDLE_LIMIT &&
+        runner_context.linux_irq_number != UINT32_MAX) {
+        int endpoint_created = 0;
+        int64_t irq_endpoint;
+        /* The manifest's private service endpoint already exists for drivers
+         * that enable orderly stop. Reusing it for the primary IRQ avoids a
+         * second endpoint capability and leaves more of the 32-slot table for
+         * driver DMA mappings. The main loop demultiplexes IRQ events from
+         * control/admin events on this endpoint. */
+        if (runner_context.service_endpoint_cap_handle < CAP_HANDLE_LIMIT) {
+            irq_endpoint =
+                (int64_t)runner_context.service_endpoint_cap_handle;
+        } else {
+            irq_endpoint = (int64_t)syscall0(SYS_EP_CREATE);
+            endpoint_created = 1;
+        }
+        if (irq_endpoint < 0 || irq_endpoint >= (int64_t)CAP_HANDLE_LIMIT) {
+            (void)syscall1(SYS_DEBUG_LOG,
+                           (uint64_t)"driver-compat: IRQ endpoint creation failed");
+            runner_exit(27);
+        }
+        if ((int64_t)syscall2(SYS_IRQ_BIND, runner_context.irq_cap_handle,
+                              (uint32_t)irq_endpoint) != 0) {
+            if (endpoint_created)
+                (void)syscall2(SYS_CAP_REVOKE, (uint32_t)irq_endpoint,
+                               CAP_READ | CAP_WRITE | CAP_GRANT);
+            (void)syscall1(SYS_DEBUG_LOG,
+                           (uint64_t)"driver-compat: IRQ capability bind failed");
+            runner_exit(28);
+        }
+                runner_context.endpoint_cap_handle = (int32_t)irq_endpoint;
+        runner_context.irq_prebound = 1U;
+    }
     int64_t random_bytes_result = (int64_t)syscall2(
         SYS_RANDOM_BYTES, (uint64_t)(uintptr_t)&kmalloc_seed,
         sizeof(kmalloc_seed));
@@ -1834,6 +2131,14 @@ void _start(void) {
                        (uint64_t)"driver-compat: module storage unavailable");
         runner_exit(18);
     }
+#if OS_LINUX_DRIVER_DMA_TX_POOL_PAGES > 0
+    if (driver_compat_linux_shim_dma_tx_pool_init(
+            &runner_context, OS_LINUX_DRIVER_DMA_TX_POOL_PAGES) != 0) {
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)"driver-compat: DMA TX pool rejected");
+        runner_exit(31);
+    }
+#endif
 
     profile.exports = exports;
     profile.export_count = export_count;
@@ -1855,6 +2160,15 @@ void _start(void) {
         (void)syscall1(SYS_DEBUG_LOG,
                        (uint64_t)"driver-compat: module rejected");
         runner_exit(4);
+    }
+    {
+        uint32_t kmalloc_caches_slot =
+            module.image_info.kernel_data_slot_offsets[
+                DRIVER_COMPAT_ELF64_KERNEL_DATA_KMALLOC_CACHES];
+        runner_context.guest_kmalloc_caches_address =
+            kmalloc_caches_slot == UINT32_MAX
+                ? 0U
+                : (uint64_t)guest.code_size + kmalloc_caches_slot;
     }
     if (runner_init_e1000_pcpu_hot_shadow(&module, &guest) != 0) {
         (void)syscall1(SYS_DEBUG_LOG,
@@ -1913,11 +2227,13 @@ void _start(void) {
         int control_result = runner_poll_driver_control();
         if (control_result < 0) runner_exit(13);
         if (control_result > 0) runner_orderly_stop(1U);
+        int tx_result = runner_service_netdev_tx();
+        if (tx_result < 0) runner_exit(30);
 #if defined(OS_LINUX_DRIVER_TEST_AUTO_STOP_AFTER_TICKS)
         if (runner_deadline_expired(test_stop_deadline_ticks))
             runner_orderly_stop(0U);
 #endif
-        if (!irq_result && !napi_result && !work_result)
+        if (!irq_result && !napi_result && !work_result && !tx_result)
             (void)syscall1(SYS_YIELD, 0);
     }
 #endif

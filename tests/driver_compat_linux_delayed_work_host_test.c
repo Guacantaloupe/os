@@ -173,6 +173,7 @@ static int guest_call_cond_resched_at(
 }
 
 static int prepare_kmalloc_trace_guest(
+    driver_compat_linux_runner_context_t *context,
     driver_compat_x64_instance_t *guest, uint8_t *code,
     uint32_t code_capacity, uint8_t *data, uint32_t data_capacity,
     const uint32_t *imports, uint32_t import_count, uint64_t profile_id,
@@ -225,6 +226,7 @@ static int prepare_kmalloc_trace_guest(
         driver_compat_x64_step(guest) != DRIVER_COMPAT_X64_STEP_HALTED)
         return -1;
     guest->hostcall_profile_id = profile_id;
+    if (context) context->guest_kmalloc_caches_address = guest->code_size;
     *code_size_out = code_size;
     return 0;
 }
@@ -660,7 +662,7 @@ int main(void) {
     static uint8_t kmalloc_data[8192];
     uint32_t kmalloc_code_size = 0U;
     CHECK(prepare_kmalloc_trace_guest(
-              &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              &context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
               kmalloc_data, sizeof(kmalloc_data), imports, import_count,
               binding.profile_id, &kmalloc_code_size) == 0,
           "prepare guest with read-only synthetic kmalloc cache table");
@@ -702,7 +704,7 @@ int main(void) {
     kmalloc_guest = (driver_compat_x64_instance_t)
         DRIVER_COMPAT_X64_INSTANCE_INIT;
     CHECK(prepare_kmalloc_trace_guest(
-              &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              &context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
               kmalloc_data, sizeof(kmalloc_data), imports, import_count,
               binding.profile_id, &kmalloc_code_size) == 0 &&
           guest_call(&binding, &kmalloc_guest,
@@ -716,7 +718,7 @@ int main(void) {
     kmalloc_guest = (driver_compat_x64_instance_t)
         DRIVER_COMPAT_X64_INSTANCE_INIT;
     CHECK(prepare_kmalloc_trace_guest(
-              &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              &context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
               kmalloc_data, sizeof(kmalloc_data), imports, import_count,
               binding.profile_id, &kmalloc_code_size) == 0 &&
           guest_call(&binding, &kmalloc_guest,
@@ -730,7 +732,7 @@ int main(void) {
     kmalloc_guest = (driver_compat_x64_instance_t)
         DRIVER_COMPAT_X64_INSTANCE_INIT;
     CHECK(prepare_kmalloc_trace_guest(
-              &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              &context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
               kmalloc_data, sizeof(kmalloc_data), imports, import_count,
               binding.profile_id, &kmalloc_code_size) == 0 &&
           guest_call(&binding, &kmalloc_guest,
@@ -744,7 +746,7 @@ int main(void) {
     kmalloc_guest = (driver_compat_x64_instance_t)
         DRIVER_COMPAT_X64_INSTANCE_INIT;
     CHECK(prepare_kmalloc_trace_guest(
-              &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              &context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
               kmalloc_data, sizeof(kmalloc_data), imports, import_count,
               binding.profile_id, &kmalloc_code_size) == 0 &&
           guest_call(&binding, &kmalloc_guest,
@@ -757,7 +759,7 @@ int main(void) {
     kmalloc_guest = (driver_compat_x64_instance_t)
         DRIVER_COMPAT_X64_INSTANCE_INIT;
     CHECK(prepare_kmalloc_trace_guest(
-              &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              &context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
               kmalloc_data, sizeof(kmalloc_data), imports, import_count,
               binding.profile_id, &kmalloc_code_size) == 0 &&
           guest_call(&binding, &kmalloc_guest,
@@ -778,7 +780,7 @@ int main(void) {
     CHECK(driver_compat_linux_shim_binding_init(
               &no_seed_binding, &profile, &no_seed_context) == 0 &&
           prepare_kmalloc_trace_guest(
-              &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              &no_seed_context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
               kmalloc_data, sizeof(kmalloc_data), imports, import_count,
               no_seed_binding.profile_id, &kmalloc_code_size) == 0 &&
           guest_call(&no_seed_binding, &kmalloc_guest,

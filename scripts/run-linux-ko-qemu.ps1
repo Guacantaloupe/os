@@ -1,5 +1,12 @@
 param(
-    [ValidateRange(30, 600)][int]$WaitSeconds = 120
+    [ValidateRange(30, 600)][int]$WaitSeconds = 120,
+    [string]$FixtureDirectory = 'build/linux-ko-callback',
+    [string]$KoFile = 'libcurve25519.ko',
+    [string]$AllowlistFile = 'allowlist-libcurve25519.txt',
+    [string]$ModuleName = 'linux-ko-libcurve25519',
+    [int]$DriverId = 65001,
+    [ValidateRange(1, 100000)][int]$TestAutoStopTicks = 250,
+    [string]$RunnerFile = 'libcurve25519-os-runner.elf'
 )
 
 $ErrorActionPreference = 'Stop'
@@ -20,10 +27,10 @@ function Read-QemuSerialText([string]$Path) {
     }
 }
 
-$fixtureDir = 'build/linux-ko-callback'
+$fixtureDir = $FixtureDirectory
 $kernelDir = 'build/real-linux-ko-ubuntu-6.8.0-31/root'
-$ko = Join-Path $fixtureDir 'libcurve25519.ko'
-$allowlist = Join-Path $fixtureDir 'allowlist-libcurve25519.txt'
+$ko = Join-Path $fixtureDir $KoFile
+$allowlist = Join-Path $fixtureDir $AllowlistFile
 $symvers = Join-Path $kernelDir 'usr/src/linux-headers-6.8.0-31-generic/Module.symvers'
 $kernelConfig = Join-Path $kernelDir 'boot/config-6.8.0-31-generic'
 $qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe'
@@ -38,15 +45,16 @@ foreach ($path in $required) {
 
 $outputDirectory = Join-Path $fixtureDir 'os-qemu'
 $bootDirectory = Join-Path $outputDirectory 'boot'
-$runnerPath = Join-Path $fixtureDir 'libcurve25519-os-runner.elf'
+$runnerPath = Join-Path $fixtureDir $RunnerFile
+$runnerLeaf = Split-Path -Leaf $runnerPath
 $manifestConfigPath = Join-Path $outputDirectory 'driver-linux-ko-smoke.json'
 $manifestPath = Join-Path $outputDirectory 'driver-linux-ko-smoke.manifest'
 $templatePath = Join-Path $outputDirectory 'limine-template.conf'
 $bootConfigPath = Join-Path $bootDirectory 'limine.conf'
 $logPath = Join-Path $outputDirectory 'serial.log'
-$moduleTag = 'driver:linux-ko-libcurve25519'
+$moduleTag = "driver:$ModuleName"
 $manifestTag = "manifest:$moduleTag"
-$driverId = 65001
+$driverId = $DriverId
 $qemuProcess = $null
 
 New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
@@ -57,7 +65,7 @@ New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
     --vermagic '6.8.0-31-generic SMP preempt mod_unload modversions ' `
     --profile-id 0x680031 --target-isa x86_64 `
     --kernel-config $kernelConfig --fentry-no-consumer `
-    --test-auto-stop-after-ticks 250 `
+    --test-auto-stop-after-ticks $TestAutoStopTicks `
     --output $runnerPath
 if ($LASTEXITCODE) { throw 'Linux .ko Ring 3 runner packaging failed.' }
 
@@ -69,7 +77,7 @@ if ($LASTEXITCODE -or
 $entry = [Convert]::ToUInt64($Matches[1], 16)
 $manifestConfig = [ordered]@{
     id = $driverId
-    name = 'linux-ko-libcurve25519'
+    name = $ModuleName
     image_module = $moduleTag
     entry = $entry
     user_stack = 2147483648
@@ -85,14 +93,13 @@ if ($LASTEXITCODE) { throw 'Linux .ko driver manifest generation failed.' }
 $baseConfig = Get-Content -LiteralPath 'esp/limine.conf' -Raw
 foreach ($tag in @(
     'driver:windows-compat-fde8',
-    'manifest:driver:windows-compat-fde8'
+    'manifest:driver:windows-compat-fde8',
+    'manifest:driver:ahci-dma-test',
+    'manifest:driver:cherryusb-host'
 )) {
     $pattern = '(?m)^\s*module_path:[^\r\n]*\r?\n\s*module_string:\s*' +
         [regex]::Escape($tag) + '\s*\r?\n'
     $updated = [regex]::Replace($baseConfig, $pattern, '')
-    if ($updated -ceq $baseConfig) {
-        throw "Expected isolated Windows test module was not found: $tag"
-    }
     $baseConfig = $updated
 }
 $modulePattern = '(?m)^\s*module_path:[^\r\n]*\r?\n' +
@@ -119,7 +126,7 @@ foreach ($match in $bootFiles) {
 Copy-Item -LiteralPath 'esp/EFI' `
     -Destination (Join-Path $bootDirectory 'EFI') -Recurse -Force
 Copy-Item -LiteralPath $runnerPath `
-    -Destination (Join-Path $bootDirectory 'libcurve25519-os-runner.elf') -Force
+    -Destination (Join-Path $bootDirectory $runnerLeaf) -Force
 Copy-Item -LiteralPath $manifestPath `
     -Destination (Join-Path $bootDirectory 'driver-linux-ko-smoke.manifest') -Force
 
@@ -130,7 +137,7 @@ if ($baseConfig -match '(?m)^\s*module_string:\s*' +
     throw 'Linux .ko QEMU manifest tags already exist in the base Limine config.'
 }
 $moduleLines = @(
-    "    module_path: boot():/libcurve25519-os-runner.elf",
+    "    module_path: boot():/$runnerLeaf",
     "    module_string: $moduleTag",
     "    module_path: boot():/driver-linux-ko-smoke.manifest",
     "    module_string: $manifestTag"
@@ -172,12 +179,17 @@ if ($start.PSObject.Properties.Name -contains 'ArgumentList') {
 try {
     $qemuProcess = [Diagnostics.Process]::Start($start)
     $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
-    $initMarker = '[user:linux-ko-libcurve25519] driver-compat: guest init completed'
-    $stopMarker = '[user:linux-ko-libcurve25519] driver-compat: orderly stop completed'
-    $exitMarker = '[user:linux-ko-libcurve25519] driver-compat runner exit status = 0'
+    $serialPrefix = "[user:$ModuleName]"
+    $initMarker = "$serialPrefix driver-compat: guest init completed"
+    $stopMarker = "$serialPrefix driver-compat: orderly stop completed"
+    $exitMarker = "$serialPrefix driver-compat runner exit status = 0"
+    $exitStatusPattern = '(?m)^' + [regex]::Escape($serialPrefix) +
+        ' driver-compat runner exit status = (\d+)\s*$'
+    $faultPattern = '(?m)^USER FAULT [^\r\n]* after ' +
+        [regex]::Escape($ModuleName) + '\b'
     $failureMarkers = @(
-        '[user:linux-ko-libcurve25519] driver-compat: module rejected',
-        '[user:linux-ko-libcurve25519] driver-compat: init could not start',
+        "$serialPrefix driver-compat: module rejected",
+        "$serialPrefix driver-compat: init could not start",
         'KERNEL PANIC'
     )
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -187,17 +199,16 @@ try {
                 throw "Linux .ko QEMU guest failed at '$failureMarker'. Serial log: $logPath"
             }
         }
-        if ($serial -match '(?m)^USER FAULT [^\r\n]* after linux-ko-libcurve25519\b') {
+        if ($serial -match $faultPattern) {
             throw "Linux .ko runner faulted in Ring 3. Serial log: $logPath"
         }
-        if ($serial -match '(?m)^\[user:linux-ko-libcurve25519\] driver-compat runner exit status = (\d+)\s*$' -and
-            $Matches[1] -ne '0') {
+        if ($serial -match $exitStatusPattern -and $Matches[1] -ne '0') {
             throw "Linux .ko runner exited with status $($Matches[1]). Serial log: $logPath"
         }
         if ($serial.Contains($initMarker)) {
-            if ($serial.Contains('[user:linux-ko-libcurve25519] driver-compat: test requested orderly stop') -and
+            if ($serial.Contains("$serialPrefix driver-compat: test requested orderly stop") -and
                 $serial.Contains($stopMarker) -and $serial.Contains($exitMarker)) {
-                Write-Output 'PASS real Ubuntu libcurve25519.ko initialized, ran, executed its unload path, and released runner resources in the OS Ring 3 DBT runner.'
+                Write-Output "PASS real Ubuntu $KoFile initialized, ran, executed its unload path, and released runner resources in the OS Ring 3 DBT runner."
                 Write-Output "Serial log: $logPath"
                 break
             }

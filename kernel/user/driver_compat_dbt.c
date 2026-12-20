@@ -100,6 +100,7 @@ typedef enum {
     DBT_OP_NOT,
     DBT_OP_NEG,
     DBT_OP_PUSH_REG,
+    DBT_OP_PUSH_IMM,
     DBT_OP_POP_REG,
     DBT_OP_LEAVE,
     DBT_OP_ADD,
@@ -522,12 +523,22 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
             (segment_override == 2U || segment_override == 3U) &&
             legacy_prefix_count == 1U && !operand_size_override &&
             !lock_prefix && !rep_prefix && !repne_prefix;
+        /* Linux retpoline call sites may carry the CS prefix (0x2E) as a
+         * notrack hint on a direct near CALL/JMP. It has no effect on a
+         * direct relative branch, whose target is fixed by the instruction
+         * itself, so accept it and ignore it for CALL/JMP rel32. */
+        uint8_t is_supported_cs_direct_branch =
+            segment_override == 1U &&
+            legacy_prefix_count == 1U && !operand_size_override &&
+            !lock_prefix && !rep_prefix && !repne_prefix &&
+            (opcode == 0xE8U || opcode == 0xE9U);
         if (!is_prefixed_nop && !is_endbr64 && !is_supported_popcnt &&
             !is_supported_width_override &&
             !is_supported_sse_66 && !is_supported_sse_f3 &&
             !is_supported_sse_f2 && !is_supported_rep_stos &&
             !is_supported_rep_movs && !is_supported_rep_scas &&
             !is_supported_segment_override &&
+            !is_supported_cs_direct_branch &&
             !is_supported_lock_prefix)
             return -1;
     }
@@ -667,6 +678,17 @@ static int decode_one(const driver_compat_x64_instance_t *instance,
         op.opcode = DBT_OP_PUSH_REG;
         op.dst = (uint8_t)((opcode & 7U) | ((rex & 0x01U) ? 8U : 0U));
         op.width = 64;
+    } else if (opcode == 0x6AU || opcode == 0x68U) {
+        uint32_t immediate_size = opcode == 0x6AU ? 1U : 4U;
+        if (legacy_prefix_count != 0U || rex != 0U ||
+            immediate_size > code_size - cursor)
+            return -1;
+        op.opcode = DBT_OP_PUSH_IMM;
+        op.width = 64;
+        op.immediate = opcode == 0x6AU
+            ? (uint64_t)(int64_t)sign_extend_8(code[cursor])
+            : (uint64_t)(int64_t)sign_extend_32(read_u32_le(&code[cursor]));
+        cursor += immediate_size;
     } else if ((opcode & 0xF8U) == 0x58U) {
         op.opcode = DBT_OP_POP_REG;
         op.dst = (uint8_t)((opcode & 7U) | ((rex & 0x01U) ? 8U : 0U));
@@ -2036,6 +2058,8 @@ static int reset_for_image_init(driver_compat_x64_instance_t *instance) {
     instance->hostcall_profile_id = 0;
     instance->pending_hostcall_id = DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID;
     instance->pending_hostcall_next_rip = 0;
+    instance->callback_stack_base = 0;
+    instance->callback_stack_size = 0;
     instance->heap_allocation_count = 0;
     instance->code_size = 0;
     instance->data_size = 0;
@@ -2088,11 +2112,11 @@ static int reset_for_image_init(driver_compat_x64_instance_t *instance) {
     return 0;
 }
 
-int driver_compat_x64_init_protected(
+static int init_protected_with_hostcall_start(
     driver_compat_x64_instance_t *instance, const uint8_t *code,
     uint32_t code_size, const uint8_t *data, uint32_t data_size,
     uint32_t readonly_data_size, const uint32_t *hostcall_ids,
-    uint32_t hostcall_count) {
+    uint32_t hostcall_count, uint32_t hostcall_thunk_start) {
     uint64_t data_end;
     uint64_t heap_base;
     uint64_t stack_base;
@@ -2166,9 +2190,19 @@ int driver_compat_x64_init_protected(
         instance->hostcall_ids[i] = hostcall_ids[i];
         instance->hostcall_count++;
     }
-    if (hostcall_count)
-        instance->hostcall_thunk_start = code_size -
-            hostcall_count * DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
+    if (hostcall_count) {
+        if (hostcall_thunk_start == UINT32_MAX)
+            hostcall_thunk_start = code_size -
+                hostcall_count * DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
+        if (hostcall_thunk_start >= code_size ||
+            hostcall_count > (code_size - hostcall_thunk_start) /
+                                 DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE) {
+            instance->fault = DRIVER_COMPAT_X64_FAULT_BAD_IMAGE;
+            instance->state = DRIVER_COMPAT_X64_FAULTED;
+            return -1;
+        }
+        instance->hostcall_thunk_start = hostcall_thunk_start;
+    }
     data_end = (uint64_t)code_size + data_size;
     heap_base = (data_end + 15U) & ~15ULL;
     if (heap_base <= DRIVER_COMPAT_X64_ZERO_SIZE_PTR)
@@ -2631,6 +2665,26 @@ int driver_compat_x64_init_mapped_with_storage(
         hostcall_ids, hostcall_count);
 }
 
+int driver_compat_x64_init_protected(
+    driver_compat_x64_instance_t *instance, const uint8_t *code,
+    uint32_t code_size, const uint8_t *data, uint32_t data_size,
+    uint32_t readonly_data_size, const uint32_t *hostcall_ids,
+    uint32_t hostcall_count) {
+    return init_protected_with_hostcall_start(
+        instance, code, code_size, data, data_size, readonly_data_size,
+        hostcall_ids, hostcall_count, UINT32_MAX);
+}
+
+int driver_compat_x64_init_protected_with_hostcall_start(
+    driver_compat_x64_instance_t *instance, const uint8_t *code,
+    uint32_t code_size, const uint8_t *data, uint32_t data_size,
+    uint32_t readonly_data_size, const uint32_t *hostcall_ids,
+    uint32_t hostcall_count, uint32_t hostcall_thunk_start) {
+    return init_protected_with_hostcall_start(
+        instance, code, code_size, data, data_size, readonly_data_size,
+        hostcall_ids, hostcall_count, hostcall_thunk_start);
+}
+
 int driver_compat_x64_init(driver_compat_x64_instance_t *instance,
                            const uint8_t *code, uint32_t code_size,
                            const uint8_t *data, uint32_t data_size) {
@@ -2857,6 +2911,8 @@ void driver_compat_x64_destroy(driver_compat_x64_instance_t *instance) {
     instance->hostcall_profile_id = 0;
     instance->pending_hostcall_id = DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID;
     instance->pending_hostcall_next_rip = 0;
+    instance->callback_stack_base = 0;
+    instance->callback_stack_size = 0;
     instance->state = DRIVER_COMPAT_X64_EMPTY;
     instance->external_guest_memory = NULL;
     instance->external_instruction_boundaries = NULL;
@@ -3903,6 +3959,9 @@ static int mmio_write_value(
             instance->mmio_write_sync_context, region->guest_base,
             address, width, value) != 0)
         return -1;
+    uint64_t mmio_offset = address - region->guest_base;
+    if (mmio_offset == 0x3818U) {
+                    }
     /* Complete prior descriptor/data writes before notifying the device and
      * prevent subsequent guest memory operations from passing this MMIO. */
     uint32_t trace_index = instance->debug_mmio_write_trace_next %
@@ -4762,10 +4821,10 @@ int driver_compat_x64_guest_heap_alloc(
         DRIVER_COMPAT_X64_SERVICING_HOSTCALL);
 }
 
-int driver_compat_x64_guest_heap_alloc_alias_aligned(
+static int guest_heap_alloc_alias_aligned_for_state(
     const driver_compat_x64_instance_t *instance, uint64_t size,
     uint64_t alias_base, uint8_t permissions, uint32_t alignment,
-    uint64_t *guest_address_out) {
+    uint8_t required_state, uint64_t *guest_address_out) {
     driver_compat_x64_instance_t *mutable_instance;
     uint64_t backing_address = 0;
     uint64_t alias_address;
@@ -4773,7 +4832,7 @@ int driver_compat_x64_guest_heap_alloc_alias_aligned(
     int result;
     if (!instance || !guest_address_out ||
         !guest_heap_state_valid(
-            instance, DRIVER_COMPAT_X64_SERVICING_HOSTCALL) ||
+            instance, required_state) ||
         (alias_base & (DRIVER_COMPAT_X64_MMIO_PAGE_SIZE - 1U)) ||
         alias_base <= UINT32_MAX ||
         !guest_address_canonical_x64(alias_base) ||
@@ -4789,13 +4848,13 @@ int driver_compat_x64_guest_heap_alloc_alias_aligned(
     }
     result = guest_heap_alloc_for_state(
         instance, size, 0U, &backing_address, alignment,
-        DRIVER_COMPAT_X64_SERVICING_HOSTCALL);
+        required_state);
     if (result != 0) return result;
     if (backing_address > UINT32_MAX ||
         backing_address > UINT64_MAX - alias_base) {
         (void)guest_heap_free_for_state(
             instance, backing_address, 0U, 0,
-            DRIVER_COMPAT_X64_SERVICING_HOSTCALL);
+            required_state);
         return -1;
     }
     mutable_instance = (driver_compat_x64_instance_t *)(uintptr_t)instance;
@@ -4813,11 +4872,28 @@ int driver_compat_x64_guest_heap_alloc_alias_aligned(
             allocation_size, permissions) != 0) {
         (void)guest_heap_free_for_state(
             instance, backing_address, 0U, 0,
-            DRIVER_COMPAT_X64_SERVICING_HOSTCALL);
+            required_state);
         return -1;
     }
     *guest_address_out = alias_address;
     return 0;
+}
+
+int driver_compat_x64_guest_heap_alloc_alias_aligned(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t alias_base, uint8_t permissions, uint32_t alignment,
+    uint64_t *guest_address_out) {
+    return guest_heap_alloc_alias_aligned_for_state(
+        instance, size, alias_base, permissions, alignment,
+        DRIVER_COMPAT_X64_SERVICING_HOSTCALL, guest_address_out);
+}
+
+int driver_compat_x64_guest_heap_alloc_alias_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t alias_base, uint8_t permissions, uint64_t *guest_address_out) {
+    return guest_heap_alloc_alias_aligned_for_state(
+        instance, size, alias_base, permissions, 16U,
+        DRIVER_COMPAT_X64_HALTED, guest_address_out);
 }
 
 int driver_compat_x64_guest_heap_alloc_alias(
@@ -4871,13 +4947,12 @@ int driver_compat_x64_guest_heap_alloc_alias_at(
     return 0;
 }
 
-int driver_compat_x64_guest_heap_alias_size(
+static int guest_heap_alias_size_for_state(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
-    uint64_t *size_out) {
+    uint8_t required_state, uint64_t *size_out) {
     if (!instance || !size_out ||
         host_buffer_overlaps_instance(instance, size_out, sizeof(*size_out)) ||
-        !guest_heap_state_valid(
-            instance, DRIVER_COMPAT_X64_SERVICING_HOSTCALL))
+        !guest_heap_state_valid(instance, required_state))
         return -1;
     for (uint32_t i = 0; i < instance->alias_region_count; ++i) {
         if (instance->alias_regions[i].guest_base != guest_address) continue;
@@ -4885,6 +4960,21 @@ int driver_compat_x64_guest_heap_alias_size(
         return 0;
     }
     return -1;
+}
+
+int driver_compat_x64_guest_heap_alias_size(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint64_t *size_out) {
+    return guest_heap_alias_size_for_state(
+        instance, guest_address, DRIVER_COMPAT_X64_SERVICING_HOSTCALL,
+        size_out);
+}
+
+int driver_compat_x64_guest_heap_alias_size_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint64_t *size_out) {
+    return guest_heap_alias_size_for_state(
+        instance, guest_address, DRIVER_COMPAT_X64_HALTED, size_out);
 }
 
 int driver_compat_x64_guest_heap_alloc_tagged(
@@ -5024,12 +5114,25 @@ int driver_compat_x64_guest_heap_free_quiescent(
         instance, guest_address, 0U, 0, DRIVER_COMPAT_X64_HALTED);
 }
 
+static void guest_stack_bounds(const driver_compat_x64_instance_t *instance,
+                               uint32_t *lower_out, uint32_t *upper_out) {
+    if (instance->callback_stack_size) {
+        *lower_out = instance->callback_stack_base;
+        *upper_out = instance->callback_stack_base +
+                     instance->callback_stack_size;
+        return;
+    }
+    *lower_out = guest_stack_base(instance);
+    *upper_out = instance->guest_memory_size;
+}
+
 static int guest_stack_push(driver_compat_x64_instance_t *instance,
                             uint64_t value) {
     uint64_t stack_pointer = instance->gpr[4];
-    uint32_t stack_base = guest_stack_base(instance);
-    if (stack_pointer > instance->guest_memory_size ||
-        stack_pointer < (uint64_t)stack_base + sizeof(uint64_t) ||
+    uint32_t stack_lower, stack_upper;
+    guest_stack_bounds(instance, &stack_lower, &stack_upper);
+    if (stack_pointer > stack_upper ||
+        stack_pointer < (uint64_t)stack_lower + sizeof(uint64_t) ||
         guest_memory_write(instance, stack_pointer - sizeof(uint64_t), 64,
                            value) != 0)
         return -1;
@@ -5040,10 +5143,11 @@ static int guest_stack_push(driver_compat_x64_instance_t *instance,
 static int guest_stack_pop(driver_compat_x64_instance_t *instance,
                            uint64_t *value_out) {
     uint64_t stack_pointer = instance->gpr[4];
-    uint32_t stack_base = guest_stack_base(instance);
+    uint32_t stack_lower, stack_upper;
     uint64_t value;
-    if (!value_out || stack_pointer < stack_base ||
-        stack_pointer > instance->guest_memory_size - sizeof(uint64_t) ||
+    guest_stack_bounds(instance, &stack_lower, &stack_upper);
+    if (!value_out || stack_pointer < stack_lower ||
+        stack_pointer > (uint64_t)stack_upper - sizeof(uint64_t) ||
         guest_memory_read(instance, stack_pointer, 64, &value) != 0)
         return -1;
     instance->gpr[4] = stack_pointer + sizeof(uint64_t);
@@ -6861,6 +6965,15 @@ bad_msr_base:
         instance->rip = op->next_offset;
         break;
     }
+    case DBT_OP_PUSH_IMM: {
+        if (guest_stack_push(instance, op->immediate) != 0) {
+            instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
+            instance->state = DRIVER_COMPAT_X64_FAULTED;
+            break;
+        }
+        instance->rip = op->next_offset;
+        break;
+    }
     case DBT_OP_POP_REG: {
         uint64_t value;
         if (guest_stack_pop(instance, &value) != 0) {
@@ -7477,6 +7590,8 @@ int driver_compat_x64_call_nested(
     uint64_t callback_result = 0;
     uint32_t heap_start, heap_end, return_slot;
     uint32_t blocks_since_yield = 0;
+    uint32_t saved_callback_stack_base = instance->callback_stack_base;
+    uint32_t saved_callback_stack_size = instance->callback_stack_size;
     int callback_succeeded = 0;
     if (!instance || !handler || !return_value_out || !fuel ||
         fuel > DRIVER_COMPAT_X64_FUEL_MAX ||
@@ -7545,6 +7660,8 @@ int driver_compat_x64_call_nested(
     instance->pending_hostcall_id = DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID;
     instance->pending_hostcall_next_rip = 0;
     instance->fault = DRIVER_COMPAT_X64_FAULT_NONE;
+    instance->callback_stack_base = stack_guest_base;
+    instance->callback_stack_size = stack_size;
     instance->state = DRIVER_COMPAT_X64_RUNNING;
 
     if (deadline_ticks &&
@@ -7602,6 +7719,8 @@ nested_callback_done:
     instance->kernel_gs_base = saved.kernel_gs_base;
     instance->pending_hostcall_id = saved.pending_hostcall_id;
     instance->pending_hostcall_next_rip = saved.pending_hostcall_next_rip;
+    instance->callback_stack_base = saved_callback_stack_base;
+    instance->callback_stack_size = saved_callback_stack_size;
     instance->state = saved.state;
     instance->fault = saved.fault;
     if (!callback_succeeded) return -1;

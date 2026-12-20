@@ -552,6 +552,12 @@ int vfs_opendir(const char *path, vfs_dir_t **out) {
     dir->private_dir = 0;
     dir->position = 0;
     dir->refs = 1;
+    /* kmalloc returns uninitialized storage. Without clearing this flag, a
+     * stale heap byte makes vfs_readdir() return the (also uninitialized)
+     * pending entry instead of reading the directory. KWin's font/plugin
+     * scans hit this as an overlong, unterminated dirent name. */
+    dir->has_pending = 0;
+    memset(&dir->pending, 0, sizeof(dir->pending));
     memcpy(dir->path, path, strlen(path) + 1);
     if (dir->backend->opendir(mount->context, relative,
                               &dir->private_dir) != 0) {

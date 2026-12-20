@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <stdbool.h>
 #include <limits.h>
 
 #define IMAGE_BYTES (2ULL * 1024ULL * 1024ULL)
@@ -75,10 +76,137 @@ static void add_exec_child(const char *source_path) {
     if (rc != EOK) fail("exec child ext4_mode_set", rc);
 }
 
+static void ensure_target_parents(char *target) {
+    const size_t target_length = strlen(target);
+    for (size_t index = 0; index < target_length; ++index) {
+        if (target[index] != '/') continue;
+        target[index] = '\0';
+        if (target[0]) {
+            char parent_path[4096];
+            if (snprintf(parent_path, sizeof(parent_path), "%s%s",
+                         MOUNT_PATH, target) >= (int)sizeof(parent_path))
+                fail("manifest parent path", -1);
+            int rc = ext4_dir_mk(parent_path);
+            if (rc != EOK) fail("manifest parent ext4_dir_mk", rc);
+            rc = ext4_mode_set(parent_path, 0755);
+            if (rc != EOK) fail("manifest parent ext4_mode_set", rc);
+        }
+        target[index] = '/';
+    }
+}
+
+static void copy_manifest_file(const char *source_path, const char *target_path,
+                               uint32_t mode) {
+    FILE *source = fopen(source_path, "rb");
+    if (!source) {
+        perror(source_path);
+        exit(EXIT_FAILURE);
+    }
+    char ext4_path[4096];
+    if (snprintf(ext4_path, sizeof(ext4_path), "%s%s", MOUNT_PATH, target_path) >=
+        (int)sizeof(ext4_path))
+        fail("manifest target path", -1);
+    ext4_file destination;
+    int rc = ext4_fopen(&destination, ext4_path, "wb");
+    if (rc != EOK) fail("manifest ext4_fopen", rc);
+    unsigned char buffer[4096];
+    for (;;) {
+        size_t count = fread(buffer, 1, sizeof(buffer), source);
+        if (count) {
+            size_t written = 0;
+            rc = ext4_fwrite(&destination, buffer, count, &written);
+            if (rc != EOK || written != count)
+                fail("manifest ext4_fwrite", rc == EOK ? -1 : rc);
+        }
+        if (count < sizeof(buffer)) {
+            if (ferror(source)) fail("manifest source read", -1);
+            break;
+        }
+    }
+    if (fclose(source) != 0) fail("manifest source close", -1);
+    rc = ext4_fclose(&destination);
+    if (rc != EOK) fail("manifest ext4_fclose", rc);
+    rc = ext4_mode_set(ext4_path, mode);
+    if (rc != EOK) fail("manifest ext4_mode_set", rc);
+}
+
+static void apply_manifest(const char *manifest_path) {
+    FILE *manifest = fopen(manifest_path, "r");
+    if (!manifest) {
+        perror(manifest_path);
+        exit(EXIT_FAILURE);
+    }
+    char line[8192];
+    unsigned long line_number = 0;
+    while (fgets(line, sizeof(line), manifest)) {
+        ++line_number;
+        size_t length = strlen(line);
+        while (length && (line[length - 1] == '\n' || line[length - 1] == '\r'))
+            line[--length] = '\0';
+        if (!length || line[0] == '#') continue;
+        char *fields[4] = {NULL, NULL, NULL, NULL};
+        int field_count = 0;
+        char *cursor = line;
+        while (field_count < 4) {
+            fields[field_count++] = cursor;
+            char *separator = strchr(cursor, '|');
+            if (!separator) break;
+            *separator = '\0';
+            cursor = separator + 1;
+        }
+        if (field_count < 3) {
+            fprintf(stderr, "manifest line %lu has too few fields\n", line_number);
+            exit(EXIT_FAILURE);
+        }
+        char *mode_end = NULL;
+        unsigned long mode_value = strtoul(fields[1], &mode_end, 8);
+        if (!mode_end || *mode_end || mode_value > 07777) {
+            fprintf(stderr, "manifest line %lu has an invalid mode\n", line_number);
+            exit(EXIT_FAILURE);
+        }
+        if (strcmp(fields[0], "D") == 0) {
+            if (field_count != 3) {
+                fprintf(stderr, "manifest line %lu has invalid directory fields\n",
+                        line_number);
+                exit(EXIT_FAILURE);
+            }
+            char ext4_path[4096];
+            if (snprintf(ext4_path, sizeof(ext4_path), "%s%s", MOUNT_PATH,
+                         fields[2]) >= (int)sizeof(ext4_path))
+                fail("manifest directory path", -1);
+            int rc = ext4_dir_mk(ext4_path);
+            if (rc != EOK) fail("manifest ext4_dir_mk", rc);
+            rc = ext4_mode_set(ext4_path, (uint32_t)mode_value);
+            if (rc != EOK) fail("manifest ext4_mode_set", rc);
+        } else if (strcmp(fields[0], "F") == 0) {
+            if (field_count != 4) {
+                fprintf(stderr, "manifest line %lu has invalid file fields\n",
+                        line_number);
+                exit(EXIT_FAILURE);
+            }
+            char target_path[4096];
+            if (snprintf(target_path, sizeof(target_path), "%s", fields[3]) >=
+                (int)sizeof(target_path))
+                fail("manifest file target", -1);
+            ensure_target_parents(target_path);
+            copy_manifest_file(fields[2], target_path, (uint32_t)mode_value);
+        } else {
+            fprintf(stderr, "manifest line %lu has an unknown entry type\n",
+                    line_number);
+            exit(EXIT_FAILURE);
+        }
+    }
+    fclose(manifest);
+}
+
 int main(int argc, char **argv) {
     static const char readme[] =
         "This file is served from the ext filesystem through lwext4 and VFS.\r\n";
     const char *exec_child = NULL;
+    const char *manifest_path = NULL;
+    bool clean_unmount = false;
+    bool skip_readme = false;
+    uint32_t block_size = 1024;
     uint64_t image_bytes = IMAGE_BYTES;
     for (int index = 2; index < argc; ++index) {
         if (strcmp(argv[index], "--size-mib") == 0) {
@@ -93,6 +221,29 @@ int main(int argc, char **argv) {
                 return EXIT_FAILURE;
             }
             image_bytes = (uint64_t)size_mib * 1024ULL * 1024ULL;
+        } else if (strcmp(argv[index], "--manifest") == 0) {
+            if (index + 1 >= argc) {
+                fprintf(stderr, "--manifest requires a path\n");
+                return EXIT_FAILURE;
+            }
+            manifest_path = argv[++index];
+        } else if (strcmp(argv[index], "--clean") == 0) {
+            clean_unmount = true;
+        } else if (strcmp(argv[index], "--skip-readme") == 0) {
+            skip_readme = true;
+        } else if (strcmp(argv[index], "--block-size") == 0) {
+            if (index + 1 >= argc) {
+                fprintf(stderr, "--block-size requires an integer\n");
+                return EXIT_FAILURE;
+            }
+            char *end = NULL;
+            unsigned long value = strtoul(argv[++index], &end, 10);
+            if (!end || *end || value < 1024U || value > 65536U ||
+                (value & (value - 1U)) != 0) {
+                fprintf(stderr, "--block-size must be a power of two in 1024..65536\n");
+                return EXIT_FAILURE;
+            }
+            block_size = (uint32_t)value;
         } else if (!exec_child) {
             exec_child = argv[index];
         } else {
@@ -101,7 +252,9 @@ int main(int argc, char **argv) {
         }
     }
     if (argc < 2) {
-        fprintf(stderr, "usage: %s <output-image> [exec-child-elf] [--size-mib N]\n",
+        fprintf(stderr, "usage: %s <output-image> [exec-child-elf] "
+                "[--size-mib N] [--manifest FILE] [--clean] [--skip-readme] "
+                "[--block-size N]\n",
                 argv[0]);
         return EXIT_FAILURE;
     }
@@ -112,7 +265,7 @@ int main(int argc, char **argv) {
     if (!device) fail("file_dev_get", -1);
 
     struct ext4_mkfs_info info = {0};
-    info.block_size = 1024;
+    info.block_size = block_size;
     info.journal = true;
     info.label = "os-journal-demo";
     int rc = ext4_mkfs(&filesystem, device, &info, F_SET_EXT4);
@@ -126,20 +279,31 @@ int main(int argc, char **argv) {
     rc = ext4_journal_start(MOUNT_PATH);
     if (rc != EOK) fail("ext4_journal_start", rc);
 
-    ext4_file file;
-    rc = ext4_fopen(&file, MOUNT_PATH "README.TXT", "wb");
-    if (rc != EOK) fail("ext4_fopen", rc);
-    size_t written = 0;
-    rc = ext4_fwrite(&file, readme, sizeof(readme) - 1, &written);
-    if (rc != EOK || written != sizeof(readme) - 1)
-        fail("ext4_fwrite", rc == EOK ? -1 : rc);
-    rc = ext4_fclose(&file);
-    if (rc != EOK) fail("ext4_fclose", rc);
+    if (!skip_readme) {
+        ext4_file file;
+        rc = ext4_fopen(&file, MOUNT_PATH "README.TXT", "wb");
+        if (rc != EOK) fail("ext4_fopen", rc);
+        size_t written = 0;
+        rc = ext4_fwrite(&file, readme, sizeof(readme) - 1, &written);
+        if (rc != EOK || written != sizeof(readme) - 1)
+            fail("ext4_fwrite", rc == EOK ? -1 : rc);
+        rc = ext4_fclose(&file);
+        if (rc != EOK) fail("ext4_fclose", rc);
+    }
     if (exec_child) add_exec_child(exec_child);
-
-    /* Leave the journal enabled and the mount unclean. The kernel boot path
-     * must replay/recover it before mounting this image for normal use. */
-    printf("created %s (%llu MiB) with active ext4 journal; clean unmount omitted\n",
-           argv[1], (unsigned long long)(image_bytes / (1024ULL * 1024ULL)));
+    if (manifest_path) apply_manifest(manifest_path);
+    if (clean_unmount) {
+        rc = ext4_journal_stop(MOUNT_PATH);
+        if (rc != EOK) fail("ext4_journal_stop", rc);
+        rc = ext4_umount(MOUNT_PATH);
+        if (rc != EOK) fail("ext4_umount", rc);
+        printf("created %s (%llu MiB) with clean ext4 journal unmount\n",
+               argv[1], (unsigned long long)(image_bytes / (1024ULL * 1024ULL)));
+    } else {
+        /* Leave the journal enabled and the mount unclean. The kernel boot path
+         * must replay/recover it before mounting this image for normal use. */
+        printf("created %s (%llu MiB) with active ext4 journal; clean unmount omitted\n",
+               argv[1], (unsigned long long)(image_bytes / (1024ULL * 1024ULL)));
+    }
     return EXIT_SUCCESS;
 }

@@ -7,7 +7,7 @@ the exact headers consumed by clang, and the probe source hash. The output
 `os-linux-pci-layout-v1` JSON is a conversion of those measured values for the
 existing module profile format.
 
-The cached `vmlinux` BTF is used only as a cross-check. BTF must match the
+The measured `device` layout includes its embedded `kobject` (`kobj=0`, `init_name=80`), and the standalone `kobject` probe pins the `name=0` field used to validate the synthesized PCI device name. The cached `vmlinux` BTF is used only as a cross-check. BTF must match the
 header measurements before the converted profile is suitable for the existing
 packager. A mismatch is printed field by field; use `--allow-btf-diff` only to
 preserve mismatch evidence while investigating provenance.
@@ -58,7 +58,8 @@ Generation and validation both report `BTF cross-check: MATCH` for this file.
 | `pci_device_id` | 40 | `vendor=0`, `device=4`, `subvendor=8`, `subdevice=12`, `class=16`, `class_mask=20`, `driver_data=24`, `override_only=32` |
 | `pci_driver` | 280 | `name=0`, `id_table=8`, `probe=16`, `remove=24` |
 | `pci_dev` | 2656 | `dev=192`, `bus=16`, `devfn=56`, `vendor=60`, `device=62`, `subsystem_vendor=64`, `subsystem_device=66`, `class=68`, `revision=72`, `irq=964`, `resource=968` |
-| `device` | 768 | `driver_data=120` |
+| `device` | 768 | `parent=64`, `bus=96`, `driver=104`, `driver_data=120`, `class=712`, `kobj=0`, `init_name=80` |
+| `kobject` | 64 | `name=0` |
 | `pci_bus` | 1072 | `number=216` |
 | `resource` | 64 | `start=0`, `end=8`, `flags=24` |
 

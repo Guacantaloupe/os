@@ -305,9 +305,9 @@ vector has its own private endpoint; its capability remains in the runner and
 never enters guest memory. IRQ callbacks are serialized, shared IRQs and CPU
 affinity management are not implemented, and threaded callbacks are only
 bounded serial guest calls. `IRQF_SHARED` is accepted only on a dedicated
-MSI/MSI-X vector with one registered handler; this does not provide IRQ
-fanout or shared INTx lines. `PCI_IRQ_AFFINITY` is rejected rather than
-silently treated as implemented. The Linux device model and import surface remain
+MSI/MSI-X vector or the exclusively granted manifest INTx capability with one
+registered handler; this does not provide IRQ fanout or actual sharing.
+`PCI_IRQ_AFFINITY` is rejected rather than silently treated as implemented. The Linux device model and import surface remain
 far from complete. No exact target kernel profile or real upstream
 Intel/NVIDIA `.ko` has yet run through the path. GPU-specific memory
 management, command submission, and the userspace driver ABI are still

@@ -254,7 +254,7 @@ $sessionMetadata = [ordered]@{
     required_runtime_directories = @('/run/dbus')
     ready_probe = @(
         '/usr/bin/dbus-send',
-        '--address=unix:path=/run/dbus/session.sock',
+        '--bus=unix:path=/run/dbus/session.sock',
         '--type=method_call', '--dest=org.freedesktop.DBus', '/',
         'org.freedesktop.DBus.ListNames'
     )

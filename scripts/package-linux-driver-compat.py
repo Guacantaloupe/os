@@ -359,6 +359,10 @@ def main() -> int:
     parser.add_argument("--dma-address-bits", type=lambda value: int(value, 0),
                         help=("maximum coherent DMA address width, 32..48; "
                               "defaults to Linux's 32-bit coherent mask"))
+    parser.add_argument("--dma-tx-pool-pages", type=lambda value: int(value, 0),
+                        help=("optional fixed-page TO_DEVICE bounce pool "
+                              "(1..64 pages); lets a driver's RX mappings "
+                              "consume the capability table without starving TX"))
     parser.add_argument("--semaphore-count-offset",
                         type=lambda value: int(value, 0),
                         help=("byte offset of struct semaphore.count in the "
@@ -676,6 +680,12 @@ def main() -> int:
                 raise RuntimeError("DMA address width must be in 32..48")
         elif arguments.dma_address_bits is not None:
             raise RuntimeError("--dma-address-bits requires DMA capability handles")
+        if arguments.dma_tx_pool_pages is not None:
+            if arguments.dma_device_cap_handle is None:
+                raise RuntimeError(
+                    "--dma-tx-pool-pages requires DMA capability handles")
+            if not 1 <= arguments.dma_tx_pool_pages <= 64:
+                raise RuntimeError("DMA TX pool pages must be in 1..64")
         if arguments.native_dbt_broker_cap is not None:
             if arguments.target_isa != "x86_64":
                 raise RuntimeError("native DBT execution currently requires an x86_64 host")
@@ -1333,6 +1343,13 @@ def main() -> int:
                         f"{arguments.dma_broker_cap_handle}U",
                         "-DOS_LINUX_DRIVER_DMA_ADDRESS_BITS="
                         f"{arguments.dma_address_bits}U",
+                    ]
+                if (source.name == "driver_compat_linux_runner.c" and
+                        arguments.dma_tx_pool_pages is not None):
+                    compile_flags = [
+                        *compile_flags,
+                        "-DOS_LINUX_DRIVER_DMA_TX_POOL_PAGES="
+                        f"{arguments.dma_tx_pool_pages}U",
                     ]
                 if (source.name == "driver_compat_linux_shims.c" and
                         arguments.mmio_device_cap_handle is not None):

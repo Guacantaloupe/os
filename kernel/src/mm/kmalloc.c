@@ -12,9 +12,9 @@ static spinlock_t heap_lock = SPINLOCK_INIT;
  * Blocks carry a header; free blocks form an address-ordered list and
  * coalesce with neighbors on free. */
 
-#define HEAP_INITIAL_PAGES 256U /* 1 MiB */
-#define HEAP_GROWTH_PAGES 16U  /* 64 KiB per extension */
-#define HEAP_MAX_PAGES 2048U   /* 8 MiB global kernel-heap limit */
+#define HEAP_INITIAL_PAGES 512U /* 2 MiB */
+#define HEAP_GROWTH_PAGES 512U  /* 2 MiB per extension */
+#define HEAP_MAX_PAGES 16384U   /* 64 MiB global kernel-heap limit */
 #define ALIGN 16
 #define MAGIC_USED 0xC0FFEE01u
 #define MAGIC_FREE 0xC0FFEE02u

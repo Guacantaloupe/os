@@ -172,6 +172,10 @@ static void start_ahci_readonly_mount(void) {
         return;
     }
 
+    const char *runtime_usr_marker = 0;
+    uint64_t runtime_usr_marker_size = 0;
+    int mount_runtime_usr = boot_module_find(
+        "runtime:usr", &runtime_usr_marker, &runtime_usr_marker_size) == 0;
     static const char *const fat_partition_mounts[] = {
         "/fat-sata1", "/fat-sata2", "/fat-sata3",
         "/fat-sata4", "/fat-sata5", "/fat-sata6",
@@ -195,6 +199,16 @@ static void start_ahci_readonly_mount(void) {
             uint32_t id = partition_ids[i];
             const block_device_t *partition = block_device_get(id);
             if (!partition) continue;
+            uint32_t runtime_partition_id = data_partition_id
+                ? data_partition_id : partition_ids[0];
+            if (mount_runtime_usr && id == runtime_partition_id) {
+                if (lwext4_vfs_mount(id, 0, partition->sector_count, "/usr",
+                                     true, false) == 0)
+                    kprintf("storage: KDE runtime root mounted read-only at /usr\n");
+                else
+                    kprintf("storage: KDE runtime root mount at /usr failed\n");
+                continue;
+            }
             if (id == data_partition_id && partition->write &&
                 partition->flush &&
                 lwext4_vfs_mount(id, 0, partition->sector_count, "/data",
@@ -1948,17 +1962,33 @@ void kmain(void) {
     }
     const char *ext_image = 0;
     uint64_t ext_size = 0;
-    if (boot_module_find("fs:ext-demo", &ext_image, &ext_size) == 0 &&
-        bootdisk_register_module("fs:ext-demo", 1) == 0 &&
-        (ext_size % 512U) == 0 &&
-        lwext4_vfs_mount(1, 0, ext_size / 512U, "/ext", false,
-                         false) == 0) {
+    int ext_module_found =
+        boot_module_find("fs:ext-demo", &ext_image, &ext_size) == 0;
+    int ext_registered = 0;
+    if (ext_module_found)
+        ext_registered = bootdisk_register_module("fs:ext-demo", 1) == 0;
+    int ext_mounted = 0;
+    if (ext_registered && (ext_size % 512U) == 0)
+        ext_mounted = lwext4_vfs_mount(1, 0, ext_size / 512U, "/ext", false,
+                                       false) == 0;
+    if (ext_mounted) {
         kprintf("storage: lwext4 ext volume mounted read-write on RAM at /ext\n");
         if (verify_lwext4_vfs_write("/ext/.lwext4-write-check") == 0)
             kprintf("storage: lwext4 VFS create/write/sync/read/unlink PASS\n");
         else
             kprintf("storage: lwext4 VFS create/write/sync/read/unlink FAIL\n");
     } else {
+        if (!ext_module_found)
+            kprintf("storage: fs:ext-demo boot module not found\n");
+        else if (!ext_registered)
+            kprintf("storage: fs:ext-demo bootdisk registration failed (size=%lu)\n",
+                    ext_size);
+        else if ((ext_size % 512U) != 0)
+            kprintf("storage: fs:ext-demo image size is not sector aligned (%lu)\n",
+                    ext_size);
+        else
+            kprintf("storage: fs:ext-demo lwext4 mount failed (size=%lu)\n",
+                    ext_size);
         kprintf("storage: optional lwext4 boot volume unavailable\n");
     }
     const char *mlibc_ld_image = 0;
@@ -2191,6 +2221,214 @@ void kmain(void) {
             kpanic("failed to configure dynamic Linux user program");
         } else {
             kprintf("mlibc: dynamic Linux program entered through /lib/ld.so\n");
+        }
+    }
+    const char *kde_smoke_image = 0;
+    uint64_t kde_smoke_image_size = 0;
+    if (boot_module_find("linux:kde-smoke", &kde_smoke_image,
+                         &kde_smoke_image_size) == 0) {
+        const char *kde_smoke_argv[] = {
+            "kmimetypefinder", "-f", "/README.TXT",
+        };
+        const char *kde_smoke_envp[] = {
+            "HOME=/", "LANG=C", "LC_ALL=C", "PATH=/bin",
+        };
+        uint64_t kde_smoke_entry = 0, kde_smoke_stack = 0;
+        uint64_t kde_smoke_brk_base = 0, kde_smoke_brk_limit = 0;
+        uint64_t kde_smoke_pml4 = load_elf64_user_image_args(
+            kde_smoke_image, kde_smoke_image_size,
+            "/bin/kmimetypefinder", kde_smoke_argv, 3,
+            kde_smoke_envp, 4, &kde_smoke_entry, &kde_smoke_stack,
+            &kde_smoke_brk_base, &kde_smoke_brk_limit);
+        thread_t *kde_smoke = kde_smoke_pml4
+            ? thread_create_user("linux-kde-smoke", kde_smoke_entry,
+                                 kde_smoke_stack, kde_smoke_pml4, 0, 0)
+            : 0;
+        if (!kde_smoke) {
+            if (kde_smoke_pml4) vmm_destroy_addrspace(kde_smoke_pml4);
+            kprintf("kde-smoke: user address space unavailable\n");
+        } else if (thread_set_linux_x86_64_abi(kde_smoke) != 0 ||
+                   thread_set_linux_x86_64_vfs_rights(
+                       kde_smoke, THREAD_LINUX_VFS_READ |
+                                      THREAD_LINUX_VFS_WRITE) != 0 ||
+                   thread_set_linux_x86_64_brk(
+                       kde_smoke, kde_smoke_brk_base,
+                       kde_smoke_brk_limit) != 0 ||
+                   thread_start(kde_smoke) != 0) {
+            kpanic("failed to configure KDE smoke task");
+        } else {
+            kprintf("kde-smoke: launched Linux KDE/Qt application\n");
+        }
+    }
+    const char *kwin_smoke_image = 0;
+    uint64_t kwin_smoke_image_size = 0;
+    if (boot_module_find("linux:kwin-smoke", &kwin_smoke_image,
+                         &kwin_smoke_image_size) == 0) {
+        const char *kwin_smoke_argv[] = {
+            "/bin/kwin_wayland", "--version",
+        };
+        const char *kwin_smoke_envp[] = {
+            "HOME=/",
+            "LANG=C",
+            "LC_ALL=C",
+            "PATH=/usr/bin:/bin",
+            "LD_LIBRARY_PATH=/usr/lib",
+            "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
+            "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
+            "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",
+            "QML2_IMPORT_PATH=/usr/qml:/usr/lib/qml",
+            "XDG_DATA_DIRS=/usr/share",
+            "XDG_CONFIG_DIRS=/etc",
+            "XCURSOR_THEME=breeze_cursors",
+            "XCURSOR_PATH=/usr/share/icons",
+            "XDG_RUNTIME_DIR=/ext",
+            "WAYLAND_DISPLAY=/os-wayland-0",
+            "KWIN_FORCE_OWN_QPA=1",
+            "QT_NO_XDG_DESKTOP_PORTAL=1",
+            "QV4_FORCE_INTERPRETER=1",
+        };
+        uint64_t kwin_smoke_entry = 0, kwin_smoke_stack = 0;
+        uint64_t kwin_smoke_brk_base = 0, kwin_smoke_brk_limit = 0;
+        uint64_t kwin_smoke_pml4 = load_elf64_user_image_args(
+            kwin_smoke_image, kwin_smoke_image_size,
+            "/bin/kwin_wayland", kwin_smoke_argv,
+            (int)(sizeof(kwin_smoke_argv) / sizeof(kwin_smoke_argv[0])),
+            kwin_smoke_envp,
+            (int)(sizeof(kwin_smoke_envp) / sizeof(kwin_smoke_envp[0])),
+            &kwin_smoke_entry, &kwin_smoke_stack,
+            &kwin_smoke_brk_base, &kwin_smoke_brk_limit);
+        thread_t *kwin_smoke = kwin_smoke_pml4
+            ? thread_create_user("linux-kwin-smoke", kwin_smoke_entry,
+                                 kwin_smoke_stack, kwin_smoke_pml4, 0, 0)
+            : 0;
+        if (!kwin_smoke) {
+            if (kwin_smoke_pml4) vmm_destroy_addrspace(kwin_smoke_pml4);
+            kprintf("kwin-smoke: user address space unavailable\n");
+        } else if (thread_set_linux_x86_64_abi(kwin_smoke) != 0 ||
+                   thread_set_linux_network_rights(
+                       kwin_smoke, THREAD_LINUX_NETWORK_CONNECT |
+                                   THREAD_LINUX_NETWORK_LISTEN) != 0 ||
+                   thread_set_linux_x86_64_vfs_rights(
+                       kwin_smoke, THREAD_LINUX_VFS_READ |
+                                   THREAD_LINUX_VFS_WRITE) != 0 ||
+                   thread_set_linux_x86_64_brk(
+                       kwin_smoke, kwin_smoke_brk_base,
+                       kwin_smoke_brk_limit) != 0 ||
+                   thread_start(kwin_smoke) != 0) {
+            kpanic("failed to configure KWin smoke task");
+        } else {
+            kprintf("kwin-smoke: launched Linux KWin runtime\n");
+        }
+    }
+    const char *dbus_smoke_image = 0;
+    uint64_t dbus_smoke_image_size = 0;
+    if (boot_module_find("linux:dbus-smoke", &dbus_smoke_image,
+                         &dbus_smoke_image_size) == 0) {
+        const char *dbus_smoke_argv[] = {
+            "dbus-daemon", "--nofork",
+            "--config-file=/lib/dbus-session-smoke.conf",
+            "--print-address=2",
+        };
+        const char *dbus_smoke_envp[] = {
+            "HOME=/", "LANG=C", "LC_ALL=C", "PATH=/bin",
+        };
+        uint64_t dbus_smoke_entry = 0, dbus_smoke_stack = 0;
+        uint64_t dbus_smoke_brk_base = 0, dbus_smoke_brk_limit = 0;
+        uint64_t dbus_smoke_pml4 = load_elf64_user_image_args(
+            dbus_smoke_image, dbus_smoke_image_size, "/bin/dbus-daemon",
+            dbus_smoke_argv, 4, dbus_smoke_envp, 4,
+            &dbus_smoke_entry, &dbus_smoke_stack, &dbus_smoke_brk_base,
+            &dbus_smoke_brk_limit);
+        thread_t *dbus_smoke = dbus_smoke_pml4
+            ? thread_create_user("linux-dbus-smoke", dbus_smoke_entry,
+                                 dbus_smoke_stack, dbus_smoke_pml4, 0, 0)
+            : 0;
+        if (!dbus_smoke) {
+            if (dbus_smoke_pml4) vmm_destroy_addrspace(dbus_smoke_pml4);
+            kprintf("dbus-smoke: user address space unavailable\n");
+        } else if (thread_set_linux_x86_64_abi(dbus_smoke) != 0 ||
+                   thread_set_linux_x86_64_vfs_rights(
+                       dbus_smoke, THREAD_LINUX_VFS_READ |
+                                       THREAD_LINUX_VFS_WRITE) != 0 ||
+                   thread_set_linux_x86_64_brk(
+                       dbus_smoke, dbus_smoke_brk_base,
+                       dbus_smoke_brk_limit) != 0 ||
+                   thread_start(dbus_smoke) != 0) {
+            kpanic("failed to configure D-Bus smoke task");
+        } else {
+            kprintf("dbus-smoke: launched session bus daemon\n");
+        }
+    }
+    const char *kwin_nested_image = 0;
+    uint64_t kwin_nested_image_size = 0;
+    if (boot_module_find("linux:kwin-nested", &kwin_nested_image,
+                         &kwin_nested_image_size) == 0) {
+        const char *kwin_nested_argv[] = {
+            "/bin/kwin_wayland",
+            "--wayland-display", "/os-wayland-0",
+            "--socket", "wayland-kde",
+            "--width", "1024",
+            "--height", "768",
+            "--no-lockscreen",
+            "--no-global-shortcuts",
+        };
+        const char *kwin_nested_envp[] = {
+            "HOME=/ext",
+            "LANG=C",
+            "LC_ALL=C",
+            "PATH=/usr/bin:/bin",
+            "LD_LIBRARY_PATH=/usr/lib",
+            "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
+            "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
+            "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",
+            "QML2_IMPORT_PATH=/usr/qml:/usr/lib/qml",
+            "XDG_DATA_DIRS=/usr/share",
+            "XDG_CONFIG_DIRS=/etc",
+            "XCURSOR_THEME=breeze_cursors",
+            "XCURSOR_PATH=/usr/share/icons",
+            "XDG_RUNTIME_DIR=/ext",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/ext/dbus-smoke.sock",
+            "WAYLAND_DISPLAY=/os-wayland-0",
+            "KWIN_FORCE_OWN_QPA=1",
+            "QT_NO_XDG_DESKTOP_PORTAL=1",
+            "QV4_FORCE_INTERPRETER=1",
+        };
+        uint64_t kwin_nested_entry = 0, kwin_nested_stack = 0;
+        uint64_t kwin_nested_brk_base = 0, kwin_nested_brk_limit = 0;
+        uint64_t kwin_nested_pml4 = load_elf64_user_image_args(
+            kwin_nested_image, kwin_nested_image_size,
+            "/bin/kwin_wayland", kwin_nested_argv,
+            (int)(sizeof(kwin_nested_argv) / sizeof(kwin_nested_argv[0])),
+            kwin_nested_envp,
+            (int)(sizeof(kwin_nested_envp) / sizeof(kwin_nested_envp[0])),
+            &kwin_nested_entry, &kwin_nested_stack,
+            &kwin_nested_brk_base, &kwin_nested_brk_limit);
+        thread_t *kwin_nested = kwin_nested_pml4
+            ? thread_create_user("linux-kwin-nested", kwin_nested_entry,
+                                 kwin_nested_stack, kwin_nested_pml4, 0, 0)
+            : 0;
+        if (!kwin_nested) {
+            if (kwin_nested_pml4) vmm_destroy_addrspace(kwin_nested_pml4);
+            kprintf("kwin-nested: user address space unavailable\n");
+        } else if (thread_set_linux_x86_64_abi(kwin_nested) != 0 ||
+                   thread_set_linux_network_rights(
+                       kwin_nested, THREAD_LINUX_NETWORK_CONNECT |
+                                     THREAD_LINUX_NETWORK_LISTEN) != 0 ||
+                   thread_set_linux_wayland_socket_rights(
+                       kwin_nested, THREAD_LINUX_WAYLAND_CONNECT |
+                                     THREAD_LINUX_WAYLAND_BIND) != 0 ||
+                   thread_set_linux_x86_64_vfs_rights(
+                       kwin_nested, THREAD_LINUX_VFS_READ |
+                                     THREAD_LINUX_VFS_WRITE) != 0 ||
+                   thread_set_linux_x86_64_brk(
+                       kwin_nested, kwin_nested_brk_base,
+                       kwin_nested_brk_limit) != 0) {
+            kpanic("failed to configure KWin nested task");
+        } else {
+            kwin_nested->linux_process->wayland_socket_trace = 1;
+            if (thread_start(kwin_nested) != 0)
+                kpanic("failed to start KWin nested task");
+            kprintf("kwin-nested: launched Linux KWin nested compositor\n");
         }
     }
     const char *dpdk_eal_image = 0;
@@ -2917,6 +3155,136 @@ void kmain(void) {
      * only grants it its manifest-declared BAR pages and DMA buffers. */
     driver_manager_start_external_manifests();
     kprintf("M10 driver isolation active\n");
+    const char *dbus_send_image = 0;
+    uint64_t dbus_send_image_size = 0;
+    if (boot_module_find("linux:dbus-send-smoke", &dbus_send_image,
+                         &dbus_send_image_size) == 0) {
+        const char *dbus_send_argv[] = {
+            "dbus-send",
+            "--bus=unix:path=/ext/dbus-smoke.sock",
+            "--type=method_call",
+            "--print-reply",
+            "--dest=org.freedesktop.DBus",
+            "/",
+            "org.freedesktop.DBus.ListNames",
+        };
+        const char *dbus_send_envp[] = {
+            "HOME=/", "LANG=C", "LC_ALL=C", "PATH=/bin",
+        };
+        uint64_t dbus_send_entry = 0, dbus_send_stack = 0;
+        uint64_t dbus_send_brk_base = 0, dbus_send_brk_limit = 0;
+        uint64_t dbus_send_pml4 = load_elf64_user_image_args(
+            dbus_send_image, dbus_send_image_size, "/bin/dbus-send",
+            dbus_send_argv, 7, dbus_send_envp, 4,
+            &dbus_send_entry, &dbus_send_stack, &dbus_send_brk_base,
+            &dbus_send_brk_limit);
+        thread_t *dbus_send = dbus_send_pml4
+            ? thread_create_user("linux-dbus-send-smoke",
+                                 dbus_send_entry, dbus_send_stack,
+                                 dbus_send_pml4, 0, 0)
+            : 0;
+        if (!dbus_send) {
+            if (dbus_send_pml4) {
+                kprintf("dbus-send-smoke: thread creation failed\n");
+                vmm_destroy_addrspace(dbus_send_pml4);
+            } else {
+                kprintf("dbus-send-smoke: ELF load failed\n");
+            }
+            kprintf("dbus-send-smoke: user address space unavailable\n");
+        } else if (thread_set_linux_x86_64_abi(dbus_send) != 0 ||
+                   thread_set_linux_x86_64_vfs_rights(
+                       dbus_send, THREAD_LINUX_VFS_READ |
+                                      THREAD_LINUX_VFS_WRITE) != 0 ||
+                   thread_set_linux_x86_64_brk(
+                       dbus_send, dbus_send_brk_base,
+                       dbus_send_brk_limit) != 0 ||
+                   thread_start(dbus_send) != 0) {
+            kpanic("failed to configure D-Bus client smoke task");
+        } else {
+            kprintf("dbus-send-smoke: launched D-Bus client probe\n");
+        }
+    }
+
+    const char *plasmashell_image = 0;
+    uint64_t plasmashell_image_size = 0;
+    if (boot_module_find("linux:plasmashell-smoke", &plasmashell_image,
+                         &plasmashell_image_size) == 0) {
+        const char *plasmashell_argv[] = {
+            "/usr/bin/plasmashell",
+        };
+        const char *plasmashell_envp[] = {
+            "HOME=/ext",
+            "LANG=C",
+            "LC_ALL=C",
+            "PATH=/usr/bin:/bin",
+            "LD_LIBRARY_PATH=/usr/lib",
+            "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
+            "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
+            "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",
+            "QML2_IMPORT_PATH=/usr/qml:/usr/lib/qml",
+            "XDG_DATA_DIRS=/usr/share",
+            "XDG_CONFIG_DIRS=/etc",
+            "XCURSOR_THEME=breeze_cursors",
+            "XCURSOR_PATH=/usr/share/icons",
+            "XDG_RUNTIME_DIR=/ext",
+            "DBUS_SESSION_BUS_ADDRESS=unix:path=/ext/dbus-smoke.sock",
+            "WAYLAND_DISPLAY=wayland-kde",
+            "XDG_SESSION_TYPE=wayland",
+            "XDG_CURRENT_DESKTOP=KDE",
+            "XDG_SESSION_DESKTOP=KDE",
+            "KDE_FULL_SESSION=true",
+            "KDE_SESSION_VERSION=6",
+            "DESKTOP_SESSION=plasma",
+            "QT_QPA_PLATFORM=wayland",
+            "QT_QPA_PLATFORMTHEME=KDE",
+            "QT_NO_XDG_DESKTOP_PORTAL=1",
+            "QV4_FORCE_INTERPRETER=1",
+        };
+        kprintf("plasmashell-smoke: waiting for KWin backend connection\n");
+        extern volatile int kwin_nested_outer_connected;
+        while (!__atomic_load_n(&kwin_nested_outer_connected, __ATOMIC_ACQUIRE))
+            sched_sleep_ticks(10U);
+        kprintf("plasmashell-smoke: KWin backend connected; launching Plasma Shell\n");
+        uint64_t plasmashell_entry = 0, plasmashell_stack = 0;
+        uint64_t plasmashell_brk_base = 0, plasmashell_brk_limit = 0;
+        uint64_t plasmashell_pml4 = load_elf64_user_image_args(
+            plasmashell_image, plasmashell_image_size,
+            "/usr/bin/plasmashell", plasmashell_argv,
+            (int)(sizeof(plasmashell_argv) / sizeof(plasmashell_argv[0])),
+            plasmashell_envp,
+            (int)(sizeof(plasmashell_envp) / sizeof(plasmashell_envp[0])),
+            &plasmashell_entry, &plasmashell_stack,
+            &plasmashell_brk_base, &plasmashell_brk_limit);
+        thread_t *plasmashell = plasmashell_pml4
+            ? thread_create_user("linux-plasmashell-smoke",
+                                 plasmashell_entry, plasmashell_stack,
+                                 plasmashell_pml4, 0, 0)
+            : 0;
+        if (!plasmashell) {
+            if (plasmashell_pml4) {
+                kprintf("plasmashell-smoke: thread creation failed\n");
+                vmm_destroy_addrspace(plasmashell_pml4);
+            } else {
+                kprintf("plasmashell-smoke: ELF load failed\n");
+            }
+            kprintf("plasmashell-smoke: user address space unavailable\n");
+        } else if (thread_set_linux_x86_64_abi(plasmashell) != 0 ||
+                   thread_set_linux_network_rights(
+                       plasmashell, THREAD_LINUX_NETWORK_CONNECT |
+                                        THREAD_LINUX_NETWORK_LISTEN) != 0 ||
+                   thread_set_linux_x86_64_vfs_rights(
+                       plasmashell, THREAD_LINUX_VFS_READ |
+                                        THREAD_LINUX_VFS_WRITE) != 0 ||
+                   thread_set_linux_x86_64_brk(
+                       plasmashell, plasmashell_brk_base,
+                       plasmashell_brk_limit) != 0) {
+            kpanic("failed to configure Plasma Shell task");
+        } else if (thread_start(plasmashell) != 0) {
+            kpanic("failed to start Plasma Shell task");
+        } else {
+            kprintf("plasmashell-smoke: launched Linux Plasma Shell\n");
+        }
+    }
     /* Keep the kernel services, supervisor and user tasks alive after the
      * boot-time verification sequence. Timer interrupts drive scheduling. */
     for (;;) cpu_halt();

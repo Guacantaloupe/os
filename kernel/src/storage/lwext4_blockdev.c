@@ -30,7 +30,7 @@ static int lwext4_open(struct ext4_blockdev *bdev) {
 static int lwext4_read(struct ext4_blockdev *bdev, void *buffer,
                        uint64_t first, uint32_t count) {
     lwext4_blockdev_state_t *state = state_from_bdev(bdev);
-    if (!state || state->read_only || !buffer || !count) return -1;
+    if (!state || !buffer || !count) return -1;
     return block_device_read(state->device_id, first, count, buffer) == 0
         ? 0 : -1;
 }
@@ -38,7 +38,7 @@ static int lwext4_read(struct ext4_blockdev *bdev, void *buffer,
 static int lwext4_write(struct ext4_blockdev *bdev, const void *buffer,
                         uint64_t first, uint32_t count) {
     lwext4_blockdev_state_t *state = state_from_bdev(bdev);
-    if (!state || !buffer || !count) return -1;
+    if (!state || state->read_only || !buffer || !count) return -1;
     if (block_device_write(state->device_id, first, count, buffer) != 0)
         return -1;
     return block_device_flush(state->device_id) == 0 ? 0 : -1;

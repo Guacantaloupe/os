@@ -19,7 +19,7 @@ if (-not $meson -or -not (Test-Path -LiteralPath $meson -PathType Leaf)) {
     throw 'Meson is required; set DPDK_MESON to its executable.'
 }
 
-$crossFile = "build/dpdk-codexos-$Architecture.cross"
+$crossFile = "build/dpdk-os-$Architecture.cross"
 if ($Architecture -eq 'x86_64' -and (Test-Path -LiteralPath $crossFile)) {
     $crossContents = Get-Content -Raw $crossFile
     $crossContents = $crossContents -replace "(?m)^cpu\s*=\s*'[^']*'", "cpu = 'corei7'"

@@ -36,6 +36,23 @@ int driver_compat_x64_init_protected(
     return -1;
 }
 
+int driver_compat_x64_init_protected_with_hostcall_start(
+    driver_compat_x64_instance_t *instance, const uint8_t *code,
+    uint32_t code_size, const uint8_t *data, uint32_t data_size,
+    uint32_t readonly_data_size, const uint32_t *hostcall_ids,
+    uint32_t hostcall_count, uint32_t hostcall_thunk_start) {
+    (void)instance;
+    (void)code;
+    (void)code_size;
+    (void)data;
+    (void)data_size;
+    (void)readonly_data_size;
+    (void)hostcall_ids;
+    (void)hostcall_count;
+    (void)hostcall_thunk_start;
+    return -1;
+}
+
 int driver_compat_x64_set_segment_bases(
     driver_compat_x64_instance_t *instance, uint64_t fs_base,
     uint64_t gs_base, uint64_t kernel_gs_base) {
@@ -79,13 +96,19 @@ static void section(uint32_t index, uint32_t name, uint32_t type,
     put64(p + 56U, entry_size);
 }
 
-static void make_image(uint8_t symbol_binding, uint8_t symbol_type,
-                       uint32_t relocation_type, uint64_t relocation_addend,
-                       int relocation_present) {
-    static const char strings[] = "\0optional_hook\0init_module\0";
+static void make_image_named(const char *symbol_name,
+                             uint8_t symbol_binding, uint8_t symbol_type,
+                             uint32_t relocation_type,
+                             uint64_t relocation_addend,
+                             int relocation_present) {
     static const char modinfo[] = "license=GPL\0vermagic=test\0";
     static const char section_names[] =
         "\0.text\0.rela.text\0.symtab\0.strtab\0.modinfo\0.shstrtab\0";
+    const uint32_t symbol_name_length = (uint32_t)strlen(symbol_name);
+    const uint32_t init_name_offset = 1U + symbol_name_length + 1U;
+    if (init_name_offset + sizeof("init_module") >
+        MODINFO_OFFSET - STRTAB_OFFSET)
+        return;
     memset(image, 0, sizeof(image));
     image[0] = 0x7fU;
     image[1] = 'E';
@@ -117,17 +140,21 @@ static void make_image(uint8_t symbol_binding, uint8_t symbol_type,
     put64(&image[RELA_OFFSET + 8U],
           (UINT64_C(1) << 32U) | relocation_type);
     put64(&image[RELA_OFFSET + 16U], relocation_addend);
-    /* Symbol 1: optional_hook. */
+    /* Symbol 1: the named imported symbol. */
     put32(&image[SYMTAB_OFFSET + 24U], 1U);
     image[SYMTAB_OFFSET + 24U + 4U] =
         (uint8_t)((symbol_binding << 4U) | symbol_type);
     put16(&image[SYMTAB_OFFSET + 24U + 6U], 0U);
     /* Symbol 2: init_module in .text. */
-    put32(&image[SYMTAB_OFFSET + 48U], 15U);
+    put32(&image[SYMTAB_OFFSET + 48U], init_name_offset);
     image[SYMTAB_OFFSET + 48U + 4U] = 0x12U;
     put16(&image[SYMTAB_OFFSET + 48U + 6U], 1U);
     put64(&image[SYMTAB_OFFSET + 48U + 16U], 1U);
-    memcpy(&image[STRTAB_OFFSET], strings, sizeof(strings));
+    image[STRTAB_OFFSET] = 0U;
+    memcpy(&image[STRTAB_OFFSET + 1U], symbol_name,
+           symbol_name_length + 1U);
+    memcpy(&image[STRTAB_OFFSET + init_name_offset], "init_module",
+           sizeof("init_module"));
     memcpy(&image[MODINFO_OFFSET], modinfo, sizeof(modinfo));
     memcpy(&image[SHSTRTAB_OFFSET], section_names, sizeof(section_names));
 
@@ -136,10 +163,18 @@ static void make_image(uint8_t symbol_binding, uint8_t symbol_type,
     section(2U, 7U, 4U, 0U, RELA_OFFSET,
             relocation_present ? 24U : 0U, 3U, 1U, 8U, 24U);
     section(3U, 18U, 2U, 0U, SYMTAB_OFFSET, 72U, 4U, 0U, 8U, 24U);
-    section(4U, 26U, 3U, 0U, STRTAB_OFFSET, sizeof(strings), 0U, 0U, 1U, 0U);
+    section(4U, 26U, 3U, 0U, STRTAB_OFFSET,
+            init_name_offset + sizeof("init_module"), 0U, 0U, 1U, 0U);
     section(5U, 34U, 1U, 0U, MODINFO_OFFSET, sizeof(modinfo), 0U, 0U, 1U, 0U);
     section(6U, 43U, 3U, 0U, SHSTRTAB_OFFSET, sizeof(section_names),
             0U, 0U, 1U, 0U);
+}
+
+static void make_image(uint8_t symbol_binding, uint8_t symbol_type,
+                       uint32_t relocation_type, uint64_t relocation_addend,
+                       int relocation_present) {
+    make_image_named("optional_hook", symbol_binding, symbol_type,
+                     relocation_type, relocation_addend, relocation_present);
 }
 
 typedef struct {
@@ -182,6 +217,20 @@ static int load_image(uint8_t symbol_binding, uint8_t symbol_type,
                       driver_compat_elf64_image_info_t *info) {
     make_image(symbol_binding, symbol_type, relocation_type,
                relocation_addend, relocation_present);
+    return driver_compat_elf64_load_linux_x86_64_filtered(
+        image, sizeof(image), "test", resolve_test_import, 0,
+        resolve_test_kernel_data, 0U, 0, 0, 0, &state, code, 256U,
+        data, 256U, info);
+}
+
+static int load_indirect_thunk_image(const char *symbol_name, uint8_t *code,
+                                     uint8_t *data,
+                                     driver_compat_elf64_image_info_t *info) {
+    resolver_state_t state = {
+        .import_result = DRIVER_COMPAT_ELF64_RESOLVE_ABSENT,
+        .kernel_data_result = DRIVER_COMPAT_ELF64_RESOLVE_ABSENT,
+    };
+    make_image_named(symbol_name, 1U, 2U, 2U, 0U, 1);
     return driver_compat_elf64_load_linux_x86_64_filtered(
         image, sizeof(image), "test", resolve_test_import, 0,
         resolve_test_kernel_data, 0U, 0, 0, 0, &state, code, 256U,
@@ -352,6 +401,88 @@ int main(void) {
                 result);
         return 1;
     }
+
+    /* Every x86-64 retpoline indirect-call thunk is a compiler ABI intrinsic.
+     * Each import resolves to its corresponding guest jmp *reg stub and does
+     * not allocate a hostcall thunk. */
+    {
+        static const struct {
+            const char *name;
+            uint32_t register_index;
+        } thunk_cases[] = {
+            {"__x86_indirect_thunk_rax", 0U},
+            {"__x86_indirect_thunk_rcx", 1U},
+            {"__x86_indirect_thunk_rdx", 2U},
+            {"__x86_indirect_thunk_rbx", 3U},
+            {"__x86_indirect_thunk_rsp", 4U},
+            {"__x86_indirect_thunk_rbp", 5U},
+            {"__x86_indirect_thunk_rsi", 6U},
+            {"__x86_indirect_thunk_rdi", 7U},
+            {"__x86_indirect_thunk_r8", 8U},
+            {"__x86_indirect_thunk_r9", 9U},
+            {"__x86_indirect_thunk_r10", 10U},
+            {"__x86_indirect_thunk_r11", 11U},
+            {"__x86_indirect_thunk_r12", 12U},
+            {"__x86_indirect_thunk_r13", 13U},
+            {"__x86_indirect_thunk_r14", 14U},
+            {"__x86_indirect_thunk_r15", 15U},
+        };
+        for (uint32_t i = 0U;
+             i < sizeof(thunk_cases) / sizeof(thunk_cases[0]); ++i) {
+            uint32_t register_index = thunk_cases[i].register_index;
+            uint32_t stub_offset = register_index < 8U
+                ? register_index * 2U
+                : 16U + (register_index - 8U) * 3U;
+            uint32_t relocation_value;
+            uint32_t expected_stub;
+            memset(code, 0xa5, sizeof(code));
+            memset(data, 0xa5, sizeof(data));
+            result = load_indirect_thunk_image(thunk_cases[i].name,
+                                               code, data, &info);
+            relocation_value = (uint32_t)code[0] |
+                ((uint32_t)code[1] << 8U) |
+                ((uint32_t)code[2] << 16U) |
+                ((uint32_t)code[3] << 24U);
+            expected_stub = info.hostcall_thunk_start + stub_offset;
+            if (result != 0 || info.hostcall_count != 0U ||
+                expected_stub + 3U > info.code_size ||
+                relocation_value != expected_stub) {
+                fprintf(stderr,
+                        "thunk %s failed: result=%d hostcalls=%u start=%u "
+                        "size=%u target=%u expected=%u\n",
+                        thunk_cases[i].name, result, info.hostcall_count,
+                        info.hostcall_thunk_start, info.code_size,
+                        relocation_value, expected_stub);
+                return 1;
+            }
+            if (register_index < 8U) {
+                if (code[expected_stub] != 0xFFU ||
+                    code[expected_stub + 1U] !=
+                        (uint8_t)(0xE0U + register_index)) {
+                    fprintf(stderr, "bad low-register thunk stub for %s\n",
+                            thunk_cases[i].name);
+                    return 1;
+                }
+            } else {
+                if (code[expected_stub] != 0x41U ||
+                    code[expected_stub + 1U] != 0xFFU ||
+                    code[expected_stub + 2U] !=
+                        (uint8_t)(0xE0U + (register_index - 8U))) {
+                    fprintf(stderr, "bad high-register thunk stub for %s\n",
+                            thunk_cases[i].name);
+                    return 1;
+                }
+            }
+        }
+        if (load_indirect_thunk_image("__x86_indirect_thunk_foo",
+                                      code, data, &info) == 0 ||
+            load_indirect_thunk_image("__x86_indirect_thunk_r16",
+                                      code, data, &info) == 0) {
+            fputs("invalid retpoline thunk name was accepted\n", stderr);
+            return 1;
+        }
+    }
+    puts("PASS complete x86-64 retpoline indirect-thunk mapping");
 
     /* e1000 module_param ops are relocation-only metadata for this runner:
      * the runner accepts no module arguments and never invokes these null

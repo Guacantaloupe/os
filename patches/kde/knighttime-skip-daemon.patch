@@ -1,0 +1,12 @@
+diff --git a/src/CMakeLists.txt b/src/CMakeLists.txt
+index 2686d76..9fd2331 100644
+--- a/src/CMakeLists.txt
++++ b/src/CMakeLists.txt
+@@ -70,4 +70,6 @@ install(
+     DESTINATION ${KDE_INSTALL_INCLUDEDIR}/KNightTime COMPONENT Devel
+ )
+ 
+-add_subdirectory(daemon)
++if(NOT KDE_OS_SKIP_KNIGHTTIMED)
++    add_subdirectory(daemon)
++endif()

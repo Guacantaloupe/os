@@ -54,7 +54,20 @@ GUEST_FENTRY = "__fentry__"
 GUEST_INDIRECT_THUNKS = {
     "__x86_indirect_thunk_rax",
     "__x86_indirect_thunk_rcx",
+    "__x86_indirect_thunk_rdx",
+    "__x86_indirect_thunk_rbx",
+    "__x86_indirect_thunk_rsp",
+    "__x86_indirect_thunk_rbp",
+    "__x86_indirect_thunk_rsi",
+    "__x86_indirect_thunk_rdi",
     "__x86_indirect_thunk_r8",
+    "__x86_indirect_thunk_r9",
+    "__x86_indirect_thunk_r10",
+    "__x86_indirect_thunk_r11",
+    "__x86_indirect_thunk_r12",
+    "__x86_indirect_thunk_r13",
+    "__x86_indirect_thunk_r14",
+    "__x86_indirect_thunk_r15",
 }
 FENTRY_NO_CONSUMER_CONFIG = {
     "CONFIG_FTRACE=y",
@@ -732,10 +745,11 @@ def estimate_image_lower_bound(
         module_percpu_offset = align_layout(
             percpu_offset + kernel_percpu_size, module_alignment)
         data_size = module_percpu_offset + section_size
-    # The loader always reserves three guest-only indirect-jump stubs after
-    # hostcall thunks. They remain part of the lower bound even when this
-    # module does not import them.
-    code_size += 7
+    # The loader always reserves all 16 guest-only indirect-jump stubs
+    # (eight two-byte rax..rdi stubs and eight three-byte r8..r15 stubs)
+    # after hostcall thunks. They remain part of the lower bound even when
+    # this module does not import them.
+    code_size += 40
     if GUEST_RET_THUNK in imports or GUEST_FENTRY in imports:
         code_size += 1  # Dedicated one-byte guest RET intrinsic.
     return code_size, data_size
@@ -1259,7 +1273,7 @@ def main() -> int:
                 resolution = "conditional shim candidate; exact profile macro state unknown"
                 resolution_review.append(
                     f"{name}: conditional shim candidate; confirm its profile macro is enabled")
-            elif name in ("page_offset_base", "vmemmap_base") and symbol_type in (STT_OBJECT, STT_NOTYPE):
+            elif name in ("page_offset_base", "vmemmap_base", "_ctype") and symbol_type in (STT_OBJECT, STT_NOTYPE):
                 resolution = "kernel-data special case (profile layout required)"
             else:
                 resolution = "no visible built-in or supplied shim candidate"

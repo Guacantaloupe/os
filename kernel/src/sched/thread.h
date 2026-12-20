@@ -212,6 +212,7 @@ typedef struct thread_linux_process {
     uint64_t brk_current;
     uint64_t brk_limit;
     uint64_t brk_pages;
+    uint8_t wayland_socket_trace;
 } thread_linux_process_t;
 
 struct thread;

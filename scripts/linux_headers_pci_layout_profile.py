@@ -65,7 +65,8 @@ STRUCT_FIELDS: dict[str, dict[str, str]] = {
     },
     "device": {"parent": "device_parent", "bus": "device_bus",
                "driver": "device_driver",
-               "driver_data": "device_driver_data", "class": "device_class"},
+               "driver_data": "device_driver_data", "class": "device_class",
+               "kobj": "device_kobj", "init_name": "device_init_name"},
     "device_driver": {"name": "device_driver_name", "bus": "device_driver_bus"},
     "bus_type": {"name": "bus_type_name"},
     "class": {"name": "class_name"},
@@ -74,6 +75,7 @@ STRUCT_FIELDS: dict[str, dict[str, str]] = {
         "start": "resource_start", "end": "resource_end",
         "flags": "resource_flags",
     },
+    "kobject": {"name": "kobject_name"},
 }
 
 
@@ -140,7 +142,8 @@ def parse_symbols(nm: Path, obj: Path) -> dict[str, int]:
         values[name] = size - 1
     expected = {"pci_device_id_size", "pci_driver_size", "pci_dev_size",
                 "device_size", "device_driver_size", "bus_type_size",
-                "class_size", "pci_bus_size", "resource_size"}
+                "class_size", "pci_bus_size", "resource_size",
+                "kobject_size"}
     for fields in STRUCT_FIELDS.values():
         expected.update(fields.values())
     if set(values) != expected:

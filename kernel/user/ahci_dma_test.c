@@ -1,6 +1,7 @@
-/* Isolated AHCI DMA/MSI probe. The driver gets one controller, one MMIO page,
- * a private interrupt endpoint, and a two-page DMA mapping. It never receives
- * unrestricted physical memory or raw PCI configuration writes. */
+/* Isolated AHCI DMA/MSI probe and block service. The driver gets one
+ * controller, one MMIO page, a private interrupt endpoint, and a 64-page DMA
+ * pool whose 64 KiB data window serves the block-service bounce. It never
+ * receives unrestricted physical memory or raw PCI configuration writes. */
 
 #include "../include/abi/syscall.h"
 #include "../include/abi/block.h"
@@ -46,6 +47,7 @@ typedef unsigned char u8;
 #define AHCI_BLOCK_DEVICE_ID 3U
 #define BLOCK_IO_VIRT 0x40000000ULL
 #define BLOCK_MAX_SECTORS 2048U
+#define BLOCK_BOUNCE_BYTES (64U * 1024U)
 #define ATA_CMD_IDENTIFY 0xECU
 #define ATA_CMD_READ_DMA_EXT 0x25U
 #define ATA_CMD_WRITE_DMA_EXT 0x35U
@@ -311,54 +313,49 @@ static int serve_block_request(ipc_msg_t *message, volatile u32 *hba,
                (message->cap_rights & (CAP_READ | CAP_WRITE)) ==
                    (CAP_READ | CAP_WRITE) && message->cap_handle >= 0) {
         u32 count = (u32)count64;
-        u32 bytes = count * 512U;
-        u64 pages = (bytes + PAGE_BYTES - 1U) / PAGE_BYTES;
         u32 map_flags = operation == BLOCK_DRIVER_READ ? MEMOBJ_MAP_WRITE : 0;
-        u8 dma_permissions = operation == BLOCK_DRIVER_READ
-                                 ? DMA_DEVICE_WRITE : DMA_DEVICE_READ;
         if (syscall3(SYS_MEMOBJ_MAP, (u64)message->cap_handle,
                      BLOCK_IO_VIRT, map_flags) == 0) {
-            u64 iova = syscall6(SYS_DMA_MAP_AUTO, DEVICE_CAP,
-                                (u64)message->cap_handle, 0, pages,
-                                dma_permissions, 32);
-            if (iova != UINT64_MAX) {
+            u8 *request_data = (u8 *)BLOCK_IO_VIRT;
+            volatile u8 *bounce =
+                (volatile u8 *)((u8 *)dma_arena.cpu_address + PAGE_BYTES);
+            const u32 bounce_sectors = (u32)(BLOCK_BOUNCE_BYTES / 512U);
+            u32 completed = 0;
+            status = 0;
+            /* The request MemoryObject is a read+write grant, not a DMA
+             * mapping grant. Bounce each request through the driver's own
+             * permanently mapped DMA page, as the NVMe block service does. */
+            while (status == 0 && completed < count) {
+                u32 chunk = count - completed;
+                if (chunk > bounce_sectors) chunk = bounce_sectors;
+                u32 bytes = chunk * 512U;
+                u32 offset = completed * 512U;
+                if (operation == BLOCK_DRIVER_WRITE) {
+                    for (u32 i = 0; i < bytes; ++i)
+                        bounce[i] = request_data[offset + i];
+                }
                 status = issue_ata_poll(
                     hba, port, (u8 *)dma_arena.cpu_address,
                     command_dma_iova,
                     operation == BLOCK_DRIVER_READ ? ATA_CMD_READ_DMA_EXT
                                                    : ATA_CMD_WRITE_DMA_EXT,
-                    first, count, iova, bytes);
-                int safe_to_unmap = 1;
-                if (status != 0) {
-                    fatal = 1;
-                    port[PXIE / 4] = 0;
-                    hba[HBA_GHC / 4] &= ~(1U << 1);
-                    (void)stop_engine(port);
-                    if (syscall2(SYS_DEVICE_BUS_MASTER, DEVICE_CAP, 0) != 0)
-                        safe_to_unmap = 0;
+                    first + completed, chunk, data_dma_iova, bytes);
+                if (status == 0 && operation == BLOCK_DRIVER_READ) {
+                    for (u32 i = 0; i < bytes; ++i)
+                        request_data[offset + i] = bounce[i];
                 }
-                if (safe_to_unmap) {
-                    if (syscall3(SYS_DMA_UNMAP, DEVICE_CAP, iova, pages) != 0) {
-                        status = -1;
-                        fatal = 1;
-                    }
-                    if (syscall2(SYS_MEMOBJ_UNMAP,
-                                 (u64)message->cap_handle,
-                                 BLOCK_IO_VIRT) != 0) {
-                        status = -1;
-                        fatal = 1;
-                    }
-                }
-                /* DMA_UNMAP deliberately leaves PCI Bus Master disabled.
-                 * Re-enable it only after the request mapping and user
-                 * mapping are both gone; the controller's permanent command
-                 * buffer remains mapped in its device domain. */
-                if (status == 0 &&
-                    syscall2(SYS_DEVICE_BUS_MASTER, DEVICE_CAP, 1) != 0) {
-                    status = -1;
-                    fatal = 1;
-                }
+                completed += chunk;
             }
+            if (syscall2(SYS_MEMOBJ_UNMAP, (u64)message->cap_handle,
+                         BLOCK_IO_VIRT) != 0) {
+                status = -1;
+                fatal = 1;
+            }
+            if (status != 0) fatal = 1;
+        } else {
+            syscall2(SYS_DEBUG_U64,
+                     (u64)"AHCI block MemoryObject map failed",
+                     (u64)message->cap_handle);
         }
     }
 
@@ -426,7 +423,7 @@ void _start(void) {
             &command_dma_iova) != 0 ||
         driver_dma_pool_iova_for_range(
             &dma_pool, (const u8 *)dma_arena.cpu_address + PAGE_BYTES,
-            PAGE_BYTES, &data_dma_iova) != 0)
+            BLOCK_BOUNCE_BYTES, &data_dma_iova) != 0)
         fail("AHCI DMA test: control buffer outside mapped IOVA range", 0);
     syscall2(SYS_DEBUG_U64, (u64)"AHCI aligned DMA IOVA",
              command_dma_iova);
@@ -476,10 +473,29 @@ void _start(void) {
     syscall2(SYS_DEBUG_U64, (u64)"AHCI task file status",
              port[PXTFD / 4]);
     u32 ext2_magic = (u32)data[56] | ((u32)data[57] << 8);
-    if (ext2_magic != 0xEF53U)
-        fail("AHCI DMA test: data payload mismatch", ext2_magic);
-    syscall2(SYS_DEBUG_U64,
-             (u64)"AHCI DMA read verified ext2 superblock", ext2_magic);
+    if (ext2_magic == 0xEF53U) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"AHCI DMA read verified ext2 superblock", ext2_magic);
+    } else {
+        if (issue_read(hba, port, port_number, irq_cap,
+                       (u8 *)dma_arena.cpu_address, command_dma_iova,
+                       data_dma_iova, 1) != 0)
+            fail("AHCI DMA test: GPT header read failed", port[PXTFD / 4]);
+        static const u8 gpt_signature[8] = {
+            'E', 'F', 'I', ' ', 'P', 'A', 'R', 'T',
+        };
+        u32 signature_matches = 1;
+        for (u32 i = 0; i < 8; ++i) {
+            if (data[i] != gpt_signature[i]) {
+                signature_matches = 0;
+                break;
+            }
+        }
+        if (!signature_matches)
+            fail("AHCI DMA test: data payload mismatch", ext2_magic);
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"AHCI DMA read verified GPT header", 0);
+    }
 
     if (issue_ata_running(hba, port, port_number, irq_cap,
                           (u8 *)dma_arena.cpu_address, command_dma_iova,

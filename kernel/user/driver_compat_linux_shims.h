@@ -6,7 +6,7 @@
 #include "driver_compat_elf64_loader.h"
 #include "driver_compat_linux_netdev_bridge.h"
 
-#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 56U
+#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 62U
 #define DRIVER_COMPAT_LINUX_SHIM_EXPORT_MAX 256U
 #define DRIVER_COMPAT_LINUX_MUTEX_MAX 64U
 #define DRIVER_COMPAT_LINUX_SPINLOCK_MAX 64U
@@ -256,9 +256,22 @@ typedef enum {
     DRIVER_COMPAT_LINUX_SHIM_PUT_DEVMAP_PAGE_REFS = 0x4C5800CFU,
     DRIVER_COMPAT_LINUX_SHIM_FOLIO_PUT = 0x4C5800D0U,
     DRIVER_COMPAT_LINUX_SHIM_KMALLOC_TRACE = 0x4C5800D1U,
+    DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_REGISTER = 0x4C5800E7U,
+    DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_UNREGISTER = 0x4C5800E8U,
+    DRIVER_COMPAT_LINUX_SHIM_NLS_REGISTER = 0x4C5800E9U,
+    DRIVER_COMPAT_LINUX_SHIM_NLS_UNREGISTER = 0x4C5800EAU,
+    DRIVER_COMPAT_LINUX_SHIM_CRYPTO_REGISTER_SHASH = 0x4C5800EBU,
+    DRIVER_COMPAT_LINUX_SHIM_CRYPTO_UNREGISTER_SHASH = 0x4C5800ECU,
+    DRIVER_COMPAT_LINUX_SHIM_CRYPTO_REGISTER_SHASHES = 0x4C5800EDU,
+    DRIVER_COMPAT_LINUX_SHIM_CRYPTO_UNREGISTER_SHASHES = 0x4C5800EEU,
+    DRIVER_COMPAT_LINUX_SHIM_CRYPTO_REGISTER_ALG = 0x4C5800EFU,
+    DRIVER_COMPAT_LINUX_SHIM_CRYPTO_UNREGISTER_ALG = 0x4C5800F0U,
+    DRIVER_COMPAT_LINUX_SHIM_CRC32_LE = 0x4C5800F1U,
+    DRIVER_COMPAT_LINUX_SHIM_CRYPTO_XOR = 0x4C5800F2U,
+    DRIVER_COMPAT_LINUX_SHIM_CHACHA_BLOCK_GENERIC = 0x4C5800F3U,
 } driver_compat_linux_builtin_shim_id_t;
 
-#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 53U
+#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 56U
 #define DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE 4096ULL
 #define DRIVER_COMPAT_LINUX_MMIO_HOST_BASE 0x500000000ULL
 #define DRIVER_COMPAT_LINUX_MMIO_GUEST_BASE 0xFFFF800000000000ULL
@@ -296,6 +309,7 @@ typedef struct {
     uint64_t allocation_address;
     uint64_t tx_queue_address;
     uint64_t rx_queue_address;
+    uint64_t qdisc_address;
     uint64_t dev_addr_address;
     uint64_t napi_address;
     uint64_t napi_poll_address;
@@ -643,7 +657,27 @@ typedef struct {
     uint32_t mapping_kind;
     uint32_t direction;
     uint32_t ownership_state;
+    /* Nonzero when this streaming mapping uses a subrange of the TX bounce
+     * pool device mapping instead of its own MemoryObject. */
+    uint32_t pooled;
+    uint32_t reserved;
 } driver_compat_linux_dma_allocation_t;
+
+/* Optional fixed-page bounce pool for device-read (TO_DEVICE) streaming
+ * mappings. One MemoryObject mapping supplies many transient TX mappings, so
+ * a driver's larger RX ring cannot exhaust the 32-slot capability table and
+ * starve TX. used_mask tracks the 64 page subranges. */
+#define DRIVER_COMPAT_LINUX_DMA_TX_POOL_MAX_PAGES 64U
+typedef struct {
+    uint64_t object_cap;
+    uint64_t host_base;
+    uint64_t iova;
+    uint64_t used_mask;
+    uint32_t pages;
+    uint32_t cpu_mapped;
+    uint32_t dma_mapped;
+    uint32_t reserved;
+} driver_compat_linux_dma_tx_pool_t;
 
 /* Single-guest-instance runner state.  PCI/MMIO/DMA/IRQ/work/lock/page/
  * firmware entries are keyed by guest address or have single-owner fields and
@@ -661,6 +695,12 @@ typedef struct {
     uint32_t thread_handler_offset;
     uint32_t registered;
     uint32_t callback_active;
+    /* Set when the runner bound the manifest IRQ capability at startup so
+     * the kernel's driver-startup IRQ deadline is met before the guest driver
+     * calls request_threaded_irq(). Guest request_irq/free_irq then only
+     * manage the guest handler registration, not the host IRQ binding. */
+    uint32_t irq_prebound;
+    uint32_t irq_reserved;
     /* Nonzero only while a guest IRQ action/thread handler is executing. */
     uint32_t irq_dispatch_depth;
     uint32_t irq_dispatch_number;
@@ -768,6 +808,7 @@ typedef struct {
     uint32_t dma_bus_master_requested;
     uint32_t dma_bus_master_enabled;
     uint64_t dma_guest_device;
+    driver_compat_linux_dma_tx_pool_t dma_tx_pool;
     uint64_t guest_page_offset_base;
     uint64_t guest_vmemmap_base;
     /* This DBT profile has no guest Linux kernel image mapping. phys_base is
@@ -779,6 +820,9 @@ typedef struct {
     uint64_t random_kmalloc_seed;
     uint32_t random_kmalloc_seed_ready;
     uint32_t random_kmalloc_seed_reserved;
+    /* Exact guest offset of the read-only kmalloc_caches pointer table
+     * populated by the ELF loader. Zero when the module did not import it. */
+    uint64_t guest_kmalloc_caches_address;
     uint32_t guest_page_size;
     uint32_t guest_struct_page_size;
     uint32_t guest_struct_page_flags_offset;
@@ -911,7 +955,14 @@ typedef struct {
     uint32_t driver;
     uint32_t driver_data;
     uint32_t class;
+    uint32_t kobj;
+    uint32_t init_name;
 } driver_compat_linux_device_layout_t;
+
+typedef struct {
+    uint32_t size;
+    uint32_t name;
+} driver_compat_linux_kobject_layout_t;
 
 typedef struct {
     uint32_t size;
@@ -952,6 +1003,7 @@ typedef struct {
     driver_compat_linux_pci_driver_layout_t pci_driver;
     driver_compat_linux_pci_dev_layout_t pci_dev;
     driver_compat_linux_device_layout_t device;
+    driver_compat_linux_kobject_layout_t kobject;
     driver_compat_linux_device_driver_layout_t device_driver;
     driver_compat_linux_bus_type_layout_t bus_type;
     driver_compat_linux_class_layout_t class;
@@ -1126,6 +1178,10 @@ int driver_compat_linux_shim_cleanup_pci(
 int driver_compat_linux_shim_cleanup_dma(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance);
+/* Initialize the optional TO_DEVICE bounce pool while the runner is trusted
+ * and before the driver can fill the capability table with RX mappings. */
+int driver_compat_linux_shim_dma_tx_pool_init(
+    driver_compat_linux_runner_context_t *runner, uint32_t pages);
 
 /* Release all remaining device-managed guest heap allocations after the
  * driver's exit callback. Device-scoped PCI unbind normally releases them
@@ -1186,6 +1242,19 @@ int driver_compat_linux_shim_complete_napi(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance, uint64_t napi_address,
     uint32_t work_done);
+/* Build one tracked private linear skb in the guest from a native Ethernet
+ * frame and bind it to a registered guest net_device. The runner uses this
+ * to hand an OS TX frame to Linux ndo_start_xmit(). The returned skb remains
+ * owned by the guest driver after a successful callback. */
+int driver_compat_linux_shim_build_tx_skb(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t netdev_address,
+    const uint8_t *frame, uint32_t length, uint64_t *skb_address_out);
+/* Discard a TX skb that an ndo_start_xmit callback returned as busy without
+ * consuming it. */
+int driver_compat_linux_shim_discard_tx_skb(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t skb_address);
 int driver_compat_linux_shim_workqueues_quiescent(
     const driver_compat_linux_shim_binding_t *binding);
 

@@ -443,7 +443,7 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                         manifest, (uint32_t)resource->arg0)) return -1;
             } else {
                 uint32_t parent = resource->parent_resource - 1;
-                if (resource->arg0 >= 16 || parent >= i ||
+                if (resource->arg0 >= MANIFEST_IRQ_MAX || parent >= i ||
                     !manifest_resource_is_pci_device(
                         manifest->resources[parent].type) ||
                     (manifest->resources[parent].rights &

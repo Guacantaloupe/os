@@ -4,6 +4,7 @@
 #include "driver_compat_sha256.h"
 #include "driver_dma.h"
 #include "driver_pci.h"
+#include "../include/abi/netdev.h"
 #include "../include/abi/syscall.h"
 
 _Static_assert(DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX == CAP_HANDLE_LIMIT,
@@ -106,6 +107,27 @@ static uint64_t linux_target_jiffies_from_os_ticks(
             KERNEL_CLOCK_TICK_HZ;
 }
 
+static int guest_span_ok(const driver_compat_x64_instance_t *guest,
+                         uint64_t address, uint64_t length,
+                         int write_access);
+
+static int linux_zero_guest_range(
+    const driver_compat_x64_instance_t *guest,
+    uint64_t address, uint64_t length) {
+    const uint8_t zeroes[256] = {0};
+    if (!guest) return -1;
+    for (uint64_t offset = 0U; offset < length;) {
+        uint32_t part = (uint32_t)(length - offset);
+        if (part > sizeof(zeroes)) part = sizeof(zeroes);
+        if (!guest_span_ok(guest, address + offset, part, 1U) ||
+            driver_compat_x64_guest_copy_to(
+                guest, address + offset, zeroes, part) != 0)
+            return -1;
+        offset += part;
+    }
+    return 0;
+}
+
 #ifdef OS_LINUX_DRIVER_SEMAPHORE_COUNT_OFFSET
 #if (OS_LINUX_DRIVER_SEMAPHORE_COUNT_OFFSET > 4092U) || \
     ((OS_LINUX_DRIVER_SEMAPHORE_COUNT_OFFSET & 3U) != 0)
@@ -153,10 +175,10 @@ static uint64_t linux_target_jiffies_from_os_ticks(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 157U
+#define LINUX_BASE_EXPORT_COUNT 170U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 31U
 #else
-#define LINUX_BASE_EXPORT_COUNT 153U
+#define LINUX_BASE_EXPORT_COUNT 166U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -722,7 +744,7 @@ static int shim_kmalloc_trace(void *context, uint32_t shim_id,
                               uint64_t *return_value) {
     driver_compat_linux_runner_context_t *runner = runner_context_from(context);
     uint64_t token, flags, size, table_end, token_bytes, token_base;
-    uint64_t table_base, table_value;
+    uint64_t table_base, table_value, table_bytes, cache_base;
     uint32_t type_bucket, bucket, expected_bucket;
     uint8_t marker[8];
     uint64_t address = 0U;
@@ -741,7 +763,8 @@ static int shim_kmalloc_trace(void *context, uint32_t shim_id,
     token = guest->gpr[DRIVER_COMPAT_X64_RDI];
     flags = guest->gpr[DRIVER_COMPAT_X64_RSI];
     size = guest->gpr[DRIVER_COMPAT_X64_RDX];
-    if (size == 48U && flags == UINT64_C(0x920))
+    if (size == 48U && (flags == UINT64_C(0x920) ||
+                        flags == UINT64_C(0xdc0)))
         expected_bucket = 6U;
     else if (size == 512U && flags == UINT64_C(0x920))
         expected_bucket = 9U;
@@ -749,17 +772,25 @@ static int shim_kmalloc_trace(void *context, uint32_t shim_id,
         expected_bucket = 12U;
     else
         return -1;
-    table_end = (uint64_t)guest->code_size + guest->readonly_data_size;
+    cache_base = runner->guest_kmalloc_caches_address;
+    table_bytes = (uint64_t)DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TYPES *
+                  DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS *
+                  sizeof(uint64_t);
     token_bytes = (uint64_t)DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TYPES *
                   DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS *
                   DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TOKEN_SIZE;
-    if (table_end > UINT32_MAX || token_bytes > table_end ||
-        token_bytes + (uint64_t)
-            DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TYPES *
-            DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS * sizeof(uint64_t) >
-                table_end)
+    /* Use the loader-recorded slot address: kernel-data slots after
+     * kmalloc_caches may follow it in read-only data, so the end of the
+     * read-only region is not the end of this table. */
+    if (!cache_base || cache_base > UINT32_MAX ||
+        table_bytes > UINT32_MAX - cache_base ||
+        token_bytes > UINT32_MAX - cache_base - table_bytes ||
+        !guest_span_ok(guest, cache_base,
+                       (uint32_t)(table_bytes + token_bytes), 0))
         return -1;
-    token_base = table_end - token_bytes;
+    table_base = cache_base;
+    token_base = table_base + table_bytes;
+    table_end = token_base + token_bytes;
     if (token < token_base || token >= table_end ||
         ((token - token_base) %
          DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TOKEN_SIZE) != 0U)
@@ -771,9 +802,6 @@ static int shim_kmalloc_trace(void *context, uint32_t shim_id,
                            DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS ||
         bucket != expected_bucket)
         return -1;
-    table_base = token_base - (uint64_t)
-        DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TYPES *
-        DRIVER_COMPAT_ELF64_KMALLOC_CACHE_BUCKETS * sizeof(uint64_t);
     if (driver_compat_x64_guest_copy_from(
             guest, table_base + (uint64_t)type_bucket * sizeof(uint64_t),
             &table_value, sizeof(table_value)) != 0 || table_value != token ||
@@ -1627,16 +1655,15 @@ static int shim_guest_string_length(
     const driver_compat_x64_instance_t *guest, uint64_t address,
     uint64_t requested, int require_terminator, uint64_t *length_out) {
     uint8_t scratch[SHIM_COPY_CHUNK];
-    uint64_t available;
     uint64_t scan_limit;
 
     if (!guest || !length_out) return -1;
     *length_out = 0;
     if (!requested) return require_terminator ? -1 : 0;
-    if (!address || address >= guest->guest_memory_size) return -1;
-    available = (uint64_t)guest->guest_memory_size - address;
+    if (!address) return -1;
+    /* Addresses may name either the low guest offsets or a direct-map alias
+     * installed for a guest heap object. guest_span_ok() validates both. */
     scan_limit = requested;
-    if (scan_limit > available) scan_limit = available;
     if (scan_limit > LINUX_SHIM_SCAN_MAX)
         scan_limit = LINUX_SHIM_SCAN_MAX;
 
@@ -1656,7 +1683,7 @@ static int shim_guest_string_length(
         offset += chunk;
     }
 
-    if (require_terminator || requested > scan_limit || requested > available)
+    if (require_terminator || requested > scan_limit)
         return -1;
     *length_out = requested;
     return 0;
@@ -1732,15 +1759,13 @@ static int shim_strscpy(void *context, uint32_t shim_id,
 static int shim_strlen(void *context, uint32_t shim_id,
                        const driver_compat_x64_instance_t *guest,
                        uint64_t *return_value) {
-    uint64_t available;
     uint64_t length;
     (void)context;
     (void)shim_id;
     if (!guest || !return_value || !guest->guest_memory_size) return -1;
     uint64_t address = guest->gpr[DRIVER_COMPAT_X64_RDI];
-    if (!address || address >= guest->guest_memory_size) return -1;
-    available = (uint64_t)guest->guest_memory_size - address;
-    if (shim_guest_string_length(guest, address, available, 1, &length) != 0)
+    if (shim_guest_string_length(
+            guest, address, LINUX_SHIM_SCAN_MAX, 1, &length) != 0)
         return -1;
     *return_value = length;
     return 0;
@@ -1750,18 +1775,15 @@ static int shim_kstrdup(void *context, uint32_t shim_id,
                         const driver_compat_x64_instance_t *guest,
                         uint64_t *return_value) {
     uint64_t source;
-    uint64_t available;
     uint64_t length;
     uint64_t address = 0;
     (void)context;
     (void)shim_id;
     if (!guest || !return_value) return -1;
     source = guest->gpr[DRIVER_COMPAT_X64_RDI];
-    if (!source || source >= guest->guest_memory_size) return -1;
-    available = (uint64_t)guest->guest_memory_size - source;
-    if (available > DRIVER_COMPAT_X64_HEAP_SIZE)
-        available = DRIVER_COMPAT_X64_HEAP_SIZE;
-    if (shim_guest_string_length(guest, source, available, 1, &length) != 0)
+    if (!source) return -1;
+    if (shim_guest_string_length(
+            guest, source, DRIVER_COMPAT_X64_HEAP_SIZE, 1, &length) != 0)
         return -1;
     if (length >= DRIVER_COMPAT_X64_HEAP_SIZE) {
         *return_value = 0;
@@ -1834,21 +1856,8 @@ static int shim_string_compare(
         limit = LINUX_SHIM_SCAN_MAX;
 
     while (offset < limit) {
-        uint64_t left_available;
-        uint64_t right_available;
-        if (left > guest->guest_memory_size ||
-            right > guest->guest_memory_size ||
-            offset > (uint64_t)guest->guest_memory_size - left ||
-            offset > (uint64_t)guest->guest_memory_size - right)
-            return -1;
-        left_available = (uint64_t)guest->guest_memory_size - left - offset;
-        right_available =
-            (uint64_t)guest->guest_memory_size - right - offset;
         uint64_t chunk64 = limit - offset;
         if (chunk64 > sizeof(left_scratch)) chunk64 = sizeof(left_scratch);
-        if (chunk64 > left_available) chunk64 = left_available;
-        if (chunk64 > right_available) chunk64 = right_available;
-        if (!chunk64) return -1;
         uint32_t chunk = (uint32_t)chunk64;
         if (!guest_span_ok(guest, left + offset, chunk, 0) ||
             !guest_span_ok(guest, right + offset, chunk, 0) ||
@@ -1903,16 +1912,12 @@ static int shim_strchr_common(
     const driver_compat_x64_instance_t *guest, uint64_t address,
     uint8_t target, int search_last, uint64_t *result_out) {
     uint8_t scratch[SHIM_COPY_CHUNK];
-    uint64_t available;
     uint64_t limit;
     uint64_t last_match = 0;
 
-    if (!guest || !result_out || !address ||
-        address >= guest->guest_memory_size)
+    if (!guest || !result_out || !address)
         return -1;
-    available = (uint64_t)guest->guest_memory_size - address;
-    limit = available < LINUX_SHIM_SCAN_MAX
-        ? available : LINUX_SHIM_SCAN_MAX;
+    limit = LINUX_SHIM_SCAN_MAX;
     for (uint64_t offset = 0; offset < limit;) {
         uint32_t chunk = (uint32_t)(limit - offset);
         if (chunk > sizeof(scratch)) chunk = sizeof(scratch);
@@ -3512,10 +3517,8 @@ static int shim_request_irq_common(
     }
     int default_primary = threaded_api && !handler && thread_handler;
     int threaded_pair = threaded_api && handler && thread_handler;
+    int prebound = !vector && irq->irq_prebound == 1U;
     uint64_t nonshared_flags = flags & ~LINUX_IRQF_SHARED;
-    int shared_vector = vector &&
-        (irq->pci_irq_vector_mode == LINUX_PCI_IRQ_MODE_MSI ||
-         irq->pci_irq_vector_mode == LINUX_PCI_IRQ_MODE_MSIX);
     int bad_thread_flags = threaded_api && thread_handler &&
         ((nonshared_flags != 0 &&
           nonshared_flags != LINUX_IRQF_ONESHOT) ||
@@ -3527,8 +3530,10 @@ static int shim_request_irq_common(
         (flags & ~(threaded_api
                        ? (LINUX_IRQF_ONESHOT | LINUX_IRQF_SHARED)
                        : LINUX_IRQF_SHARED)) ||
-        ((flags & LINUX_IRQF_SHARED) &&
-         (!shared_vector || !handler || !dev_id)) ||
+        /* The kernel grants each IRQ line to one driver capability, so
+         * IRQF_SHARED is accepted for the single registered handler as long
+         * as the handler and non-null dev_id are present. */
+        ((flags & LINUX_IRQF_SHARED) && (!handler || !dev_id)) ||
         (!threaded_api && (nonshared_flags || thread_handler)) ||
         (threaded_api && !thread_handler && nonshared_flags) ||
         bad_thread_flags ||
@@ -3552,6 +3557,10 @@ static int shim_request_irq_common(
         return 0;
     }
     if (*endpoint_cap_handle < 0) {
+        if (prebound) {
+            *return_value = (uint64_t)(int64_t)-19; /* -ENODEV */
+            return 0;
+        }
         int64_t endpoint = (int64_t)syscall0(SYS_EP_CREATE);
         if (endpoint < 0 || endpoint >= (int64_t)CAP_HANDLE_LIMIT) {
             *return_value = (uint64_t)(int64_t)-12; /* -ENOMEM */
@@ -3559,7 +3568,8 @@ static int shim_request_irq_common(
         }
         *endpoint_cap_handle = (int32_t)endpoint;
     }
-    if ((int64_t)syscall2(SYS_IRQ_BIND, *irq_cap_handle,
+    if (!prebound &&
+        (int64_t)syscall2(SYS_IRQ_BIND, *irq_cap_handle,
                           (uint32_t)*endpoint_cap_handle) != 0) {
         (void)syscall2(SYS_CAP_REVOKE,
                        (uint32_t)*endpoint_cap_handle,
@@ -3602,7 +3612,11 @@ static int shim_free_irq(void *context, uint32_t shim_id,
     if (!guest || !return_value) return -1;
     irq_number = guest->gpr[DRIVER_COMPAT_X64_RDI];
     dev_id = guest->gpr[DRIVER_COMPAT_X64_RSI];
-    if (!irq || irq->callback_active || irq_number > UINT32_MAX)
+    /* A process-context callback such as ndo_stop may call free_irq. Only
+     * reject when this specific IRQ handler is actively executing. */
+    if (!irq || irq_number > UINT32_MAX ||
+        (irq->irq_dispatch_depth != 0U &&
+         irq->irq_dispatch_number == (uint32_t)irq_number))
         return -1;
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
     vector = linux_pci_irq_vector_find(irq, irq_number);
@@ -3627,7 +3641,9 @@ static int shim_free_irq(void *context, uint32_t shim_id,
         *return_value = 0;
         return 0;
     }
-    if (registered_dev_id != dev_id ||
+    if (registered_dev_id != dev_id)
+        return -1;
+    if (!(!vector && irq->irq_prebound == 1U) &&
         (int64_t)syscall1(SYS_IRQ_UNBIND, irq_cap_handle) != 0)
         return -1;
     if (vector) {
@@ -4142,7 +4158,8 @@ static int linux_netdev_lifecycle_table_valid(
             if (item->netdev_address || item->state || item->reserved ||
                 item->reserved2 || item->allocation_address ||
                 item->tx_queue_address || item->rx_queue_address ||
-                item->dev_addr_address || item->napi_address ||
+                item->qdisc_address || item->dev_addr_address ||
+                item->napi_address ||
                 item->napi_poll_address || item->allocation_size ||
                 item->private_size || item->tx_queue_count ||
                 item->rx_queue_count || item->napi_weight ||
@@ -4155,6 +4172,7 @@ static int linux_netdev_lifecycle_table_valid(
             item->state < DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_ALLOCATED ||
             item->state > DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_UNREGISTERING ||
             item->reserved || item->reserved2 || item->owner_reserved ||
+            (item->qdisc_address & 7U) ||
             item->napi_queue_state > 2U || item->napi_queue_reserved)
             return 0;
         if ((item->napi_queue_state &&
@@ -4504,9 +4522,19 @@ static int linux_guest_write_u16(const driver_compat_x64_instance_t *guest,
             guest, address, &value, sizeof(value)) == 0 ? 0 : -1;
 }
 
-static int linux_skb_allocation_table_valid(
+static int linux_skb_heap_alias_size(
+    const driver_compat_x64_instance_t *guest, uint64_t address,
+    int quiescent, uint64_t *size_out) {
+    return quiescent
+        ? driver_compat_x64_guest_heap_alias_size_quiescent(
+              guest, address, size_out)
+        : driver_compat_x64_guest_heap_alias_size(
+              guest, address, size_out);
+}
+
+static int linux_skb_allocation_table_valid_state(
     const driver_compat_linux_runner_context_t *runner,
-    const driver_compat_x64_instance_t *guest) {
+    const driver_compat_x64_instance_t *guest, int quiescent) {
     uint32_t active = 0U;
     if (!runner || !guest || runner->skb_reserved ||
         runner->skb_allocation_count >
@@ -4529,8 +4557,8 @@ static int linux_skb_allocation_table_valid(
                 runner->guest_skb_layout.shared_info_size ||
             !guest_span_ok(guest, item->skb_address,
                            runner->guest_skb_layout.skb_size, 1U) ||
-            driver_compat_x64_guest_heap_alias_size(
-                guest, item->skb_address, &alias_size) != 0 ||
+            linux_skb_heap_alias_size(
+                guest, item->skb_address, quiescent, &alias_size) != 0 ||
             alias_size != ((runner->guest_skb_layout.skb_size + 15U) &
                            ~UINT64_C(15)))
             return 0;
@@ -4538,8 +4566,8 @@ static int linux_skb_allocation_table_valid(
             if (item->page_frag_slot ||
                 !guest_span_ok(guest, item->head_address,
                                item->head_allocation_size, 1U) ||
-                driver_compat_x64_guest_heap_alias_size(
-                    guest, item->head_address, &alias_size) != 0 ||
+                linux_skb_heap_alias_size(
+                    guest, item->head_address, quiescent, &alias_size) != 0 ||
                 alias_size != item->head_allocation_size)
                 return 0;
         } else if (item->owner_kind ==
@@ -4575,6 +4603,13 @@ static int linux_skb_allocation_table_valid(
     return active == runner->skb_allocation_count;
 }
 
+
+static int linux_skb_allocation_table_valid(
+    const driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest) {
+    return linux_skb_allocation_table_valid_state(runner, guest, 0);
+}
+
 static int linux_skb_guest_read32(
     const driver_compat_x64_instance_t *guest, uint64_t skb,
     uint32_t offset, uint32_t *value) {
@@ -4607,7 +4642,7 @@ static int linux_skb_allocate(
     driver_compat_linux_runner_context_t *runner,
     const driver_compat_x64_instance_t *guest, uint64_t capacity,
     uint64_t gfp_flags, uint64_t alloc_flags, uint64_t node,
-    uint64_t napi, uint64_t *skb_out) {
+    uint64_t napi, uint64_t *skb_out, int quiescent) {
     const driver_compat_linux_skb_layout_t *layout;
     uint64_t aligned_capacity, head_allocation_size, skb_address = 0U;
     uint64_t head_address = 0U, true_size;
@@ -4617,7 +4652,7 @@ static int linux_skb_allocate(
     int result;
     if (!runner || !guest || !skb_out) return -1;
     if (!linux_skb_profile_valid(runner)) { runner->skb_reserved = 10U; return -1; }
-    if (!linux_skb_allocation_table_valid(runner, guest)) { runner->skb_reserved = 11U; return -1; }
+    if (!linux_skb_allocation_table_valid_state(runner, guest, quiescent)) { runner->skb_reserved = 11U; return -1; }
     if ((gfp_flags & LINUX_GFP_ZONE_MASK) || alloc_flags != 0U ||
         (node != 0U && node != UINT32_MAX) || !capacity ||
         capacity > (1U << 20) ||
@@ -4654,18 +4689,28 @@ static int linux_skb_allocate(
         }
     if (free_slot == DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX) return -1;
     runner->skb_reserved = 1U;
-    result = driver_compat_x64_guest_heap_alloc_alias(
-        guest, layout->skb_size, runner->guest_page_offset_base,
-        DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
-        &skb_address);
+    result = quiescent
+        ? driver_compat_x64_guest_heap_alloc_alias_quiescent(
+              guest, layout->skb_size, runner->guest_page_offset_base,
+              DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
+              &skb_address)
+        : driver_compat_x64_guest_heap_alloc_alias(
+              guest, layout->skb_size, runner->guest_page_offset_base,
+              DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
+              &skb_address);
     if (result != 0) { runner->skb_reserved = 0U; return result < 0 ? -1 : 0; }
     runner->skb_reserved = 2U;
-    result = driver_compat_x64_guest_heap_alloc_alias(
-        guest, head_allocation_size, runner->guest_page_offset_base,
-        DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
-        &head_address);
+    result = quiescent
+        ? driver_compat_x64_guest_heap_alloc_alias_quiescent(
+              guest, head_allocation_size, runner->guest_page_offset_base,
+              DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
+              &head_address)
+        : driver_compat_x64_guest_heap_alloc_alias(
+              guest, head_allocation_size, runner->guest_page_offset_base,
+              DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
+              &head_address);
     if (result != 0) {
-        if (driver_compat_x64_guest_heap_free_alias(guest, skb_address) != 0) {
+        if ((quiescent ? driver_compat_x64_guest_heap_free_alias_quiescent : driver_compat_x64_guest_heap_free_alias)(guest, skb_address) != 0) {
             runner->skb_reserved = 3U;
             return -1;
         }
@@ -4678,6 +4723,12 @@ static int linux_skb_allocate(
     uint32_t one = 1U;
     if (shared_info < head_address ||
         data_address < head_address ||
+        /* Fresh RX/TX skbs must not inherit stale metadata or shared-info
+         * state from a recycled heap block; the driver and validation
+         * shims assume Linux's zero-initialized skb/shinfo contract. */
+        linux_zero_guest_range(guest, skb_address, layout->skb_size) != 0 ||
+        linux_zero_guest_range(guest, shared_info,
+                               layout->shared_info_size) != 0 ||
         linux_skb_guest_write32(guest, skb_address,
                                 layout->skb_end_offset,
                                 (uint32_t)aligned_capacity) != 0 ||
@@ -4710,9 +4761,9 @@ static int linux_skb_allocate(
                               one) != 0 ||
         linux_guest_write_u64(guest,
             shared_info + layout->shared_info_destructor_arg_offset, 0U) != 0) {
-        int rollback = driver_compat_x64_guest_heap_free_alias(
+        int rollback = (quiescent ? driver_compat_x64_guest_heap_free_alias_quiescent : driver_compat_x64_guest_heap_free_alias)(
             guest, head_address);
-        rollback |= driver_compat_x64_guest_heap_free_alias(
+        rollback |= (quiescent ? driver_compat_x64_guest_heap_free_alias_quiescent : driver_compat_x64_guest_heap_free_alias)(
             guest, skb_address);
         runner->skb_reserved = rollback == 0 ? 0U : 3U;
         return -1;
@@ -4729,6 +4780,61 @@ static int linux_skb_allocate(
     runner->skb_allocation_count++;
     runner->skb_reserved = 0U;
     *skb_out = skb_address;
+    return 0;
+}
+
+static int linux_skb_head_flags_ok(
+    const driver_compat_linux_skb_allocation_t *allocation,
+    uint8_t clone_flags) {
+    if (!allocation) return 0;
+    if (allocation->owner_kind == DRIVER_COMPAT_LINUX_SKB_OWNER_PRIVATE)
+        return clone_flags == 0U;
+    if (allocation->owner_kind == DRIVER_COMPAT_LINUX_SKB_OWNER_PAGE_FRAG)
+        return clone_flags == 0x20U; /* skb->head_frag */
+    return 0;
+}
+
+/* Validate the physical backing of a tracked skb head. Private skbs own a
+ * heap alias; napi_build_skb() skbs own a page-frag whose DMA/CPU ownership
+ * record replaces the heap-alias proof. */
+static int linux_skb_head_owner_valid(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest,
+    const driver_compat_linux_skb_allocation_t *allocation,
+    uint64_t skb, uint64_t *alias_size_out) {
+    uint64_t alias_size = 0U;
+    if (!runner || !guest || !allocation || !alias_size_out) return 0;
+    if (allocation->owner_kind == DRIVER_COMPAT_LINUX_SKB_OWNER_PRIVATE) {
+        if (driver_compat_x64_guest_heap_alias_size(
+                guest, allocation->head_address, &alias_size) != 0 ||
+            alias_size != allocation->head_allocation_size)
+            return 0;
+        *alias_size_out = alias_size;
+        return 1;
+    }
+    if (allocation->owner_kind == DRIVER_COMPAT_LINUX_SKB_OWNER_PAGE_FRAG) {
+        const driver_compat_linux_page_frag_t *frag;
+        if (allocation->page_frag_slot >= DRIVER_COMPAT_LINUX_PAGE_FRAG_MAX ||
+            !linux_page_frag_profile_valid(runner) ||
+            !linux_page_frag_table_valid(runner))
+            return 0;
+        frag = &runner->page_frags[allocation->page_frag_slot];
+        if (frag->active != 1U ||
+            frag->base_address != allocation->head_address ||
+            frag->fragment_size != allocation->head_allocation_size ||
+            frag->skb_allocation_slot >=
+                DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX ||
+            runner->skb_allocations[frag->skb_allocation_slot].active != 1U ||
+            runner->skb_allocations[frag->skb_allocation_slot].skb_address !=
+                skb ||
+            (frag->state !=
+                 DRIVER_COMPAT_LINUX_PAGE_FRAG_SKB_PENDING_DMA &&
+             frag->state !=
+                 DRIVER_COMPAT_LINUX_PAGE_FRAG_SKB_CPU_OWNED))
+            return 0;
+        *alias_size_out = frag->fragment_size;
+        return 1;
+    }
     return 0;
 }
 
@@ -4902,7 +5008,7 @@ static int shim_alloc_skb(
         return -1;
     }
     if (linux_skb_allocate(runner, guest, capacity, gfp, flags, node,
-                           napi, &skb) != 0)
+                           napi, &skb, 0) != 0)
         return -1;
     *return_value = skb;
     return 0;
@@ -4962,7 +5068,7 @@ static int shim_napi_get_frags(
     }
 
     result = linux_skb_allocate(runner, guest, napi_layout->gro_max_head,
-                                0U, 0U, UINT32_MAX, napi, &skb);
+                                0U, 0U, UINT32_MAX, napi, &skb, 0);
     if (result != 0) return result;
     if (!skb) {
         *return_value = 0U; /* Linux allocation failure returns NULL. */
@@ -5199,44 +5305,55 @@ static int shim_skb_put(
             &extensions, sizeof(extensions)) != 0 ||
         driver_compat_x64_guest_copy_from(
             guest, skb + layout->skb_cloned_flags_offset,
-            &clone_flags, sizeof(clone_flags)) != 0 ||
-        head != allocation->head_address ||
+            &clone_flags, sizeof(clone_flags)) != 0)
+        return -1;
+    int head_owner_ok = linux_skb_head_owner_valid(
+        runner, guest, allocation, skb, &alias_size);
+    if (head != allocation->head_address ||
         (allocation->dev_address && dev != allocation->dev_address) ||
-        next || destructor || refdst || nfct || extensions || clone_flags ||
-        users != 1U || data_len != 0U || end < tail ||
+        next || destructor || refdst || nfct || extensions ||
+        !linux_skb_head_flags_ok(allocation, clone_flags)) {
+                                                                                        return -1;
+    }
+    if (users != 1U || data_len != 0U || end < tail ||
         allocation->head_allocation_size < layout->shared_info_size ||
         end != allocation->head_allocation_size -
                    layout->shared_info_size || data < head ||
         data - head > tail || tail < data - head ||
         len != tail - (data - head) ||
-        truesize != end + 256U + layout->shared_info_size ||
-        driver_compat_x64_guest_heap_alias_size(
-            guest, allocation->head_address, &alias_size) != 0 ||
-        alias_size != allocation->head_allocation_size)
-        return -1;
+        truesize != end + 256U + layout->shared_info_size) {
+                                                                                return -1;
+    }
+    if (!head_owner_ok) return -1;
     shared_info = head + end;
     if (shared_info < head || layout->shared_info_size > sizeof(shared_state) ||
         driver_compat_x64_guest_copy_from(
             guest, shared_info, shared_state, layout->shared_info_size) != 0 ||
         linux_guest_read_u32(
             guest, shared_info + layout->shared_info_dataref_offset,
-            &dataref) != 0 || dataref != 1U)
-        return -1;
+            &dataref) != 0) {
+                        return -1;
+    }
     for (uint32_t i = 0; i < layout->shared_info_size; ++i) {
         uint8_t expected =
             (i >= layout->shared_info_dataref_offset &&
              i < layout->shared_info_dataref_offset + sizeof(dataref))
                 ? (uint8_t)(dataref >> ((i -
                     layout->shared_info_dataref_offset) * 8U)) : 0U;
-        if (shared_state[i] != expected) return -1;
+        if (shared_state[i] != expected) {
+                                                return -1;
+        }
     }
     /* skb_put panics on tailroom exhaustion in Linux. The isolated runner
      * rejects before touching fields, with the same tail/data/length bounds. */
     if (requested > end - tail || requested > UINT32_MAX - len ||
-        head > UINT64_MAX - tail)
-        return -1;
+        head > UINT64_MAX - tail) {
+                                return -1;
+    }
     return_address = head + tail;
-    if (!guest_span_ok(guest, return_address, requested, 1U)) return -1;
+    if (!guest_span_ok(guest, return_address, requested, 1U)) {
+                        return -1;
+    }
     if (linux_skb_guest_write32(
             guest, skb, layout->skb_tail_offset, tail + requested) != 0 ||
         linux_skb_guest_write32(
@@ -5880,6 +5997,9 @@ static int shim_eth_type_trans(
             break;
         }
     if (!allocation) return -1;
+    uint64_t head_alias_size = 0U;
+    int head_owner_ok = linux_skb_head_owner_valid(
+        runner, guest, allocation, skb, &head_alias_size);
     if (linux_skb_guest_read64(guest, skb, layout->skb_head_offset, &head) != 0 ||
         linux_skb_guest_read64(guest, skb, layout->skb_data_offset, &data) != 0 ||
         linux_skb_guest_read64(guest, skb, layout->skb_dev_offset, &old_dev) != 0 ||
@@ -5899,15 +6019,14 @@ static int shim_eth_type_trans(
             &clone_flags, sizeof(clone_flags)) != 0 ||
         head != allocation->head_address ||
         (allocation->dev_address && allocation->dev_address != dev) ||
-        (old_dev && old_dev != dev) || data_len || extensions || clone_flags ||
+        (old_dev && old_dev != dev) || data_len || extensions ||
+        !linux_skb_head_flags_ok(allocation, clone_flags) ||
         users != 1U || end < tail || end + layout->shared_info_size !=
             allocation->head_allocation_size || data < head || data - head > tail ||
         len != tail - (data - head) ||
         truesize != end + 256U + layout->shared_info_size ||
         !guest_span_ok(guest, data, len, 0U) || len < sizeof(header) ||
-        driver_compat_x64_guest_heap_alias_size(
-            guest, allocation->head_address, &return_protocol) != 0 ||
-        return_protocol != allocation->head_allocation_size)
+        !head_owner_ok)
         return -1;
     data_offset = (uint32_t)(data - head);
     if (data_offset > UINT16_MAX || data_offset > UINT32_MAX - sizeof(header) ||
@@ -6000,7 +6119,13 @@ static int shim_napi_gro_receive(
     driver_compat_linux_runner_context_t *runner = runner_context_from(context);
     const driver_compat_linux_napi_layout_t *napi_layout;
     const driver_compat_linux_skb_layout_t *skb_layout;
-    uint64_t napi, skb, napi_dev, skb_dev;
+    driver_compat_linux_skb_allocation_t *allocation = NULL;
+    uint64_t napi, skb, napi_dev, skb_dev, head, data, next, destructor;
+    uint64_t refdst, nfct, frame_start, alias_size = 0U, frame_length;
+    uint32_t len, data_len, users, truesize, tail, end;
+    uint16_t mac_header = 0U;
+    uint8_t extensions, clone_flags;
+    static uint8_t frame[OS_NETDEV_ETHERNET_MAX_FRAME];
     (void)shim_id;
     if (!runner || !guest || !return_value ||
         !linux_napi_profile_valid(runner) ||
@@ -6020,10 +6145,93 @@ static int shim_napi_gro_receive(
             guest, skb + skb_layout->skb_dev_offset, &skb_dev) != 0 ||
         !napi_dev || !skb_dev || napi_dev != skb_dev)
         return -1;
-    /* napi_gro_receive enters GRO and eventually the OS network endpoint.
-     * That queue/ownership bridge is not implemented yet. Refuse this valid
-     * object without changing or consuming the skb; do not report GRO success. */
-    return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX; ++i)
+        if (runner->skb_allocations[i].active == 1U &&
+            runner->skb_allocations[i].skb_address == skb) {
+            allocation = &runner->skb_allocations[i];
+            break;
+        }
+    if (!allocation) return -1;
+    if (linux_skb_guest_read64(guest, skb, skb_layout->skb_head_offset,
+                               &head) != 0 ||
+        linux_skb_guest_read64(guest, skb, skb_layout->skb_data_offset,
+                               &data) != 0 ||
+        linux_skb_guest_read64(guest, skb, skb_layout->skb_next_offset,
+                               &next) != 0 ||
+        linux_skb_guest_read64(guest, skb, skb_layout->skb_destructor_offset,
+                               &destructor) != 0 ||
+        linux_skb_guest_read64(guest, skb, skb_layout->skb_refdst_offset,
+                               &refdst) != 0 ||
+        linux_skb_guest_read64(guest, skb, skb_layout->skb_nfct_offset,
+                               &nfct) != 0 ||
+        linux_skb_guest_read32(guest, skb, skb_layout->skb_len_offset,
+                               &len) != 0 ||
+        linux_skb_guest_read32(guest, skb, skb_layout->skb_data_len_offset,
+                               &data_len) != 0 ||
+        linux_skb_guest_read32(guest, skb, skb_layout->skb_users_offset,
+                               &users) != 0 ||
+        linux_skb_guest_read32(guest, skb, skb_layout->skb_truesize_offset,
+                               &truesize) != 0 ||
+        linux_skb_guest_read32(guest, skb, skb_layout->skb_tail_offset,
+                               &tail) != 0 ||
+        linux_skb_guest_read32(guest, skb, skb_layout->skb_end_offset,
+                               &end) != 0 ||
+        linux_guest_read_u16(
+            guest, skb + skb_layout->skb_mac_header_offset,
+            &mac_header) != 0 ||
+        driver_compat_x64_guest_copy_from(
+            guest, skb + skb_layout->skb_active_extensions_offset,
+            &extensions, sizeof(extensions)) != 0 ||
+        driver_compat_x64_guest_copy_from(
+            guest, skb + skb_layout->skb_cloned_flags_offset,
+            &clone_flags, sizeof(clone_flags)) != 0)
+        return -1;
+    int head_owner_ok = linux_skb_head_owner_valid(
+        runner, guest, allocation, skb, &alias_size);
+    if (head_owner_ok &&
+        allocation->owner_kind == DRIVER_COMPAT_LINUX_SKB_OWNER_PAGE_FRAG) {
+        /* This skb is about to be delivered and consumed. The page-frag must
+         * already be in CPU ownership, not still DMA/device-owned. */
+        uint32_t slot = allocation->page_frag_slot;
+        if (slot >= DRIVER_COMPAT_LINUX_PAGE_FRAG_MAX ||
+            runner->page_frags[slot].state !=
+                DRIVER_COMPAT_LINUX_PAGE_FRAG_SKB_CPU_OWNED)
+            head_owner_ok = 0;
+    }
+    if (head != allocation->head_address ||
+        (allocation->dev_address && skb_dev != allocation->dev_address) ||
+        next || destructor || refdst || nfct || extensions || data_len ||
+        users != 1U || end < tail ||
+        end + skb_layout->shared_info_size !=
+            allocation->head_allocation_size ||
+        data < head || data - head > tail ||
+        len > tail - (data - head) ||
+        truesize != end + 256U + skb_layout->shared_info_size ||
+        !linux_skb_head_flags_ok(allocation, clone_flags) ||
+        !head_owner_ok)
+        return -1;
+    /* eth_type_trans() has already validated the Ethernet-II header and pulled
+     * exactly 14 bytes. Recover the complete on-wire frame from mac_header so
+     * the OS network stack sees the same bytes the NIC delivered. */
+    frame_length = (uint64_t)len + 14U;
+    if (frame_length < OS_NETDEV_ETHERNET_MIN_FRAME ||
+        frame_length > OS_NETDEV_ETHERNET_MAX_FRAME ||
+        head > UINT64_MAX - mac_header ||
+        (frame_start = head + mac_header) > UINT64_MAX - 14U ||
+        data != frame_start + 14U ||
+        mac_header > tail ||
+        frame_length > (uint64_t)tail - mac_header ||
+        !guest_span_ok(guest, frame_start,
+                       (uint32_t)frame_length, 0U) ||
+        driver_compat_x64_guest_copy_from(
+            guest, frame_start, frame, (uint32_t)frame_length) != 0)
+        return -1;
+            int rx_result = driver_compat_linux_netdev_bridge_rx(
+        &runner->netdev_bridge, napi_dev, frame, (uint32_t)frame_length);
+        if (rx_result != 0) return -1;
+    if (linux_skb_consume(runner, guest, skb) != 0) return -1;
+    *return_value = 3U; /* GRO_NORMAL: delivered to the OS network stack. */
+    return 0;
 }
 
 static int shim_napi_consume_skb(
@@ -6190,6 +6398,60 @@ static int shim_pskb_expand_head(
     return 0;
 }
 
+#define LINUX_DQL_MAX_LIMIT \
+    ((UINT32_MAX / 2U) - (UINT32_MAX / 16U))
+
+/* Linux's netdev_init_one_queue() calls dql_init(&queue->dql, HZ) for every
+ * transmit queue. The driver never imports dql_init, so an isolated driver
+ * runner must seed the per-queue BQL configuration itself before the first
+ * xmit/completion pair. */
+static int linux_dql_init_guest(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t address) {
+    const driver_compat_linux_dql_layout_t *layout;
+    uint64_t jiffies;
+    if (!runner || !guest || !linux_dql_profile_valid(runner))
+        return -1;
+    layout = &runner->guest_dql_layout;
+    if (!address || (address & 3U) ||
+        !guest_span_ok(guest, address, layout->size, 1U))
+        return -1;
+    jiffies = linux_target_jiffies_from_os_ticks(
+        runner, runner->monotonic_ticks);
+    if (linux_guest_write_u32(
+            guest, address + layout->num_queued_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->adj_limit_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->last_obj_cnt_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->limit_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->num_completed_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->prev_ovlimit_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->prev_num_queued_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->prev_last_obj_cnt_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->lowest_slack_offset,
+            UINT32_MAX) != 0 ||
+        linux_guest_write_u64(
+            guest, address + layout->slack_start_time_offset,
+            jiffies) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->max_limit_offset,
+            LINUX_DQL_MAX_LIMIT) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->min_limit_offset, 0U) != 0 ||
+        linux_guest_write_u32(
+            guest, address + layout->slack_hold_time_offset,
+            (uint32_t)runner->kernel_hz) != 0)
+        return -1;
+    return 0;
+}
+
 static int shim_dql_reset(
     void *context, uint32_t shim_id,
     const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
@@ -6289,11 +6551,14 @@ static int shim_dql_completed(
         !DQL_READ(min_limit, min_limit) ||
         !DQL_READ(slack_hold_time, slack_hold_time) ||
         linux_guest_read_u64(guest,
-            address + layout->slack_start_time_offset, &slack_start) != 0 ||
-        num_completed > num_queued || count > num_queued - num_completed ||
-        min_limit > max_limit)
-        return -1;
+            address + layout->slack_start_time_offset, &slack_start) != 0) {
+                return -1;
+    }
 #undef DQL_READ
+                                        if (num_completed > num_queued || count > num_queued - num_completed ||
+        min_limit > max_limit) {
+                return -1;
+    }
     original_limit = limit;
     completed = num_completed + count;
     ovlimit = linux_dql_posdiff(num_queued - num_completed, limit);
@@ -6551,6 +6816,20 @@ static int shim_netif_tx_wake_queue(
     runner->qdisc_schedule_count++;
     *return_value = 0U;
     return 0;
+}
+
+static void linux_qdisc_schedule_forget(
+    driver_compat_linux_runner_context_t *runner, uint64_t qdisc) {
+    if (!runner || !qdisc) return;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_QDISC_SCHEDULE_MAX; ++i) {
+        driver_compat_linux_qdisc_schedule_t *item =
+            &runner->qdisc_schedules[i];
+        if (item->active == 1U && item->qdisc_address == qdisc) {
+            *item = (driver_compat_linux_qdisc_schedule_t){0};
+            if (runner->qdisc_schedule_count)
+                runner->qdisc_schedule_count--;
+        }
+    }
 }
 
 static int shim_napi_complete_done(
@@ -6927,11 +7206,10 @@ static int shim_alloc_etherdev_mqs(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
     driver_compat_linux_runner_context_t *runner = runner_context_from(context);
     driver_compat_linux_netdev_lifecycle_t *owner = NULL;
-    uint64_t netdev = 0U, txq = 0U, rxq = 0U, addr = 0U;
+    uint64_t netdev = 0U, txq = 0U, rxq = 0U, addr = 0U, qdisc = 0U;
     uint64_t allocation_size = 2528U + 0x9b0U;
     uint64_t txq_size = 384U, rxq_size = 192U;
-    uint32_t private_size, tx_count, rx_count;
-    uint8_t zeroes[256] = {0};
+    uint32_t private_size, tx_count, rx_count, dql_offset;
     const uint8_t name_template[5] = {'e','t','h','%','d'};
     const uint8_t broadcast[6] = {0xFFU,0xFFU,0xFFU,0xFFU,0xFFU,0xFFU};
     const uint8_t addr_len = 6U;
@@ -6939,6 +7217,7 @@ static int shim_alloc_etherdev_mqs(
     const uint32_t tx_queue_len = 1000U, flags = 0x1002U;
     int allocated_netdev = 0, allocated_txq = 0, allocated_rxq = 0;
     int allocated_addr = 0;
+    int allocated_qdisc = 0;
     int fatal_setup_error = 0;
     if (!runner || !guest || !return_value ||
         !linux_skb_profile_valid(runner) ||
@@ -6958,6 +7237,17 @@ static int shim_alloc_etherdev_mqs(
         private_size != 0x9b0U || tx_count != 1U || rx_count != 1U) {
         return 0;
     }
+    if (!linux_qdisc_profile_valid(runner) ||
+        !linux_dql_profile_valid(runner) ||
+        runner->guest_qdisc_layout.netdev_queue_size <
+            runner->guest_dql_layout.size)
+        return -1;
+    /* The pinned 6.8 profile has dql as the final cacheline-aligned member of
+     * struct netdev_queue at +0x100 (384-byte queue, 128-byte dql). */
+    dql_offset = runner->guest_qdisc_layout.netdev_queue_size -
+        runner->guest_dql_layout.size;
+    if (dql_offset != 0x100U || (dql_offset & 63U) != 0U)
+        return -1;
     if (runner->netdev_lifecycle_count >=
             DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_MAX)
         return 0;
@@ -6996,21 +7286,23 @@ static int shim_alloc_etherdev_mqs(
     if (result < 0) { fatal_setup_error = 1; goto rollback; }
     if (result > 0 || !addr) goto rollback;
     allocated_addr = 1;
-    for (uint64_t offset = 0U; offset < allocation_size;) {
-        uint32_t part = (uint32_t)(allocation_size - offset);
-        if (part > sizeof(zeroes)) part = sizeof(zeroes);
-        if (driver_compat_x64_guest_copy_to(
-                guest, netdev + offset, zeroes, part) != 0)
-            goto rollback;
-        offset += part;
-    }
-    if (driver_compat_x64_guest_copy_to(guest, txq, zeroes,
-                                         (uint32_t)txq_size) != 0 ||
-        driver_compat_x64_guest_copy_to(guest, rxq, zeroes,
-                                         (uint32_t)rxq_size) != 0 ||
-        driver_compat_x64_guest_copy_to(
-            guest, addr, zeroes,
-            runner->guest_skb_layout.netdev_hw_addr_size) != 0)
+    result = driver_compat_x64_guest_heap_alloc_alias_aligned(
+        guest, runner->guest_qdisc_layout.qdisc_size,
+        runner->guest_page_offset_base,
+        DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
+        16U, &qdisc);
+    if (result < 0) { fatal_setup_error = 1; goto rollback; }
+    if (result > 0 || !qdisc) goto rollback;
+    allocated_qdisc = 1;
+    if (linux_zero_guest_range(guest, netdev, allocation_size) != 0 ||
+        linux_zero_guest_range(guest, txq, txq_size) != 0 ||
+        linux_zero_guest_range(guest, rxq, rxq_size) != 0 ||
+        linux_zero_guest_range(
+            guest, addr,
+            runner->guest_skb_layout.netdev_hw_addr_size) != 0 ||
+        linux_zero_guest_range(
+            guest, qdisc, runner->guest_qdisc_layout.qdisc_size) != 0 ||
+        linux_dql_init_guest(runner, guest, txq + dql_offset) != 0)
         { fatal_setup_error = 1; goto rollback; }
     const uint64_t private_offset = 2528U;
     const driver_compat_linux_skb_layout_t *layout =
@@ -7071,7 +7363,18 @@ static int shim_alloc_etherdev_mqs(
         linux_guest_write_u64(guest, netdev + 368U, netdev + 360U) != 0 ||
         linux_guest_write_u64(guest, netdev + 376U, netdev + 376U) != 0 ||
         linux_guest_write_u64(guest, netdev + 384U, netdev + 376U) != 0 ||
+        /* Empty uc and mc netdev_hw_addr lists in the pinned Linux 6.8
+         * struct net_device (offsets 872 and 904). Their list heads must be
+         * self-linked; zeroed list heads make drivers such as e1000 walk
+         * garbage during set_rx_mode. */
+        linux_guest_write_u64(guest, netdev + 872U, netdev + 872U) != 0 ||
+        linux_guest_write_u64(guest, netdev + 880U, netdev + 872U) != 0 ||
+        linux_guest_write_u64(guest, netdev + 904U, netdev + 904U) != 0 ||
+        linux_guest_write_u64(guest, netdev + 912U, netdev + 904U) != 0 ||
         linux_guest_write_u64(guest, txq, netdev) != 0 ||
+        linux_guest_write_u64(
+            guest, txq + runner->guest_qdisc_layout.netdev_queue_qdisc_offset,
+            qdisc) != 0 ||
         linux_guest_write_u64(guest, rxq + 144U, netdev) != 0 ||
         netdev > UINT64_MAX - private_offset ||
         !guest_span_ok(guest, netdev, allocation_size, 1U))
@@ -7083,6 +7386,7 @@ static int shim_alloc_etherdev_mqs(
         .allocation_address = netdev,
         .tx_queue_address = txq,
         .rx_queue_address = rxq,
+        .qdisc_address = qdisc,
         .dev_addr_address = addr,
         .allocation_size = (uint32_t)allocation_size,
         .private_size = private_size,
@@ -7104,6 +7408,8 @@ rollback:
             guest, addr) != 0) return -1;
     if (allocated_rxq && driver_compat_x64_guest_heap_free_alias(
             guest, rxq) != 0) return -1;
+    if (allocated_qdisc && driver_compat_x64_guest_heap_free_alias(
+            guest, qdisc) != 0) return -1;
     if (allocated_txq && driver_compat_x64_guest_heap_free_alias(
             guest, txq) != 0) return -1;
     if (allocated_netdev && driver_compat_x64_guest_heap_free_alias(
@@ -7162,7 +7468,9 @@ static int shim_netif_napi_add_weight(
         linux_guest_write_u64(guest, napi + 8U, napi) != 0 ||
         linux_guest_write_u64(guest, napi + 16U, initial_state) != 0 ||
         linux_guest_write_u32(guest, napi + 24U, weight) != 0 ||
-        linux_guest_write_u32(guest, napi + 48U, list_owner) != 0 ||
+        linux_guest_write_u32(
+            guest, napi + runner->guest_napi_layout.napi_list_owner_offset,
+            list_owner) != 0 ||
         linux_guest_write_u64(guest, napi + 40U, poll) != 0 ||
         linux_guest_write_u64(guest, napi + 56U, netdev) != 0 ||
         linux_guest_write_u64(guest, napi + 264U, napi + 264U) != 0 ||
@@ -7466,7 +7774,7 @@ static int shim_netif_carrier_off(
                 net_device_carrier_down_count_offset,
             &down_count) != 0)
         return -1;
-    if (state & no_carrier) {
+            if (state & no_carrier) {
         *return_value = 0U;
         (void)shim_id;
         return 0;
@@ -7530,7 +7838,7 @@ static int shim_netif_carrier_on(
                 net_device_carrier_up_count_offset,
             &up_count) != 0)
         return -1;
-    if (!(state & no_carrier)) {
+            if (!(state & no_carrier)) {
         *return_value = 0U;
         (void)shim_id;
         return 0;
@@ -7911,6 +8219,21 @@ static int shim_free_netdev(
         return -1;
     if (linux_netdev_address_owner_valid(runner, guest, lifecycle) != 0)
         return -1;
+    if (lifecycle->qdisc_address) {
+        uint64_t attached_qdisc = 0U;
+        if (!linux_qdisc_profile_valid(runner) ||
+            (lifecycle->qdisc_address & 7U) ||
+            lifecycle->qdisc_address >
+                UINT64_MAX - runner->guest_qdisc_layout.qdisc_size ||
+            !guest_span_ok(guest, lifecycle->qdisc_address,
+                           runner->guest_qdisc_layout.qdisc_size, 1U) ||
+            linux_guest_read_u64(
+                guest, lifecycle->tx_queue_address +
+                    runner->guest_qdisc_layout.netdev_queue_qdisc_offset,
+                &attached_qdisc) != 0 ||
+            attached_qdisc != lifecycle->qdisc_address)
+            return -1;
+    }
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX; ++i)
         if (runner->skb_allocations[i].active == 1U &&
             runner->skb_allocations[i].dev_address == dev)
@@ -7960,16 +8283,24 @@ static int shim_free_netdev(
         driver_compat_x64_guest_heap_alias_size(
             guest, lifecycle->rx_queue_address, &alias_size) != 0 ||
         alias_size != 192U ||
+        (lifecycle->qdisc_address &&
+         (driver_compat_x64_guest_heap_alias_size(
+              guest, lifecycle->qdisc_address, &alias_size) != 0 ||
+          alias_size != runner->guest_qdisc_layout.qdisc_size)) ||
         driver_compat_x64_guest_heap_alias_size(
             guest, lifecycle->allocation_address, &alias_size) != 0 ||
         alias_size != lifecycle->allocation_size)
         return -1;
+    linux_qdisc_schedule_forget(runner, lifecycle->qdisc_address);
     /* Any partial alias release poisons this owner record. Subsequent calls
      * then fail closed instead of double-freeing a subset. */
     if (driver_compat_x64_guest_heap_free_alias(
             guest, lifecycle->dev_addr_address) != 0 ||
         driver_compat_x64_guest_heap_free_alias(
             guest, lifecycle->rx_queue_address) != 0 ||
+        (lifecycle->qdisc_address &&
+         driver_compat_x64_guest_heap_free_alias(
+             guest, lifecycle->qdisc_address) != 0) ||
         driver_compat_x64_guest_heap_free_alias(
             guest, lifecycle->tx_queue_address) != 0 ||
         driver_compat_x64_guest_heap_free_alias(
@@ -8353,7 +8684,6 @@ static int linux_delayed_work_queue_common(
         guest->hostcall_ids[callback_thunk] !=
             DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN)
         return -1;
-
     uint32_t item_index = linux_work_item_find(runner, work);
     if (item_index != UINT32_MAX) {
         driver_compat_linux_work_item_t *item =
@@ -9543,6 +9873,7 @@ static int shim_pci_iounmap(
 }
 
 #define LINUX_PCI_COMMAND_MEMORY_ENABLE (1U << 1)
+#define LINUX_PCI_COMMAND_INTX_DISABLE (1U << 10)
 
 static int shim_pci_enable_device_common(
     void *context, const driver_compat_x64_instance_t *guest,
@@ -9576,19 +9907,38 @@ static int shim_pci_enable_device_common(
         return 0;
     }
     if (!memory_only) {
+        int has_memory_bar = 0;
+        int has_io_bar = 0;
         for (uint32_t i = 0; i < 6U; ++i) {
-            if ((device_info.bars[i].flags &
-                 (KERNEL_DEVICE_BAR_PRESENT | KERNEL_DEVICE_BAR_IO)) ==
-                (KERNEL_DEVICE_BAR_PRESENT | KERNEL_DEVICE_BAR_IO)) {
-                *return_value = (uint64_t)(int64_t)-95; /* -EOPNOTSUPP */
-                return 0;
-            }
+            if (!(device_info.bars[i].flags & KERNEL_DEVICE_BAR_PRESENT))
+                continue;
+            if (device_info.bars[i].flags & KERNEL_DEVICE_BAR_IO)
+                has_io_bar = 1;
+            else
+                has_memory_bar = 1;
+        }
+        /* A full Linux pci_enable_device() enables I/O and memory decode.
+         * This runner has no port-I/O capability grant, so it cannot enable
+         * I/O decode. Drivers that also expose at least one memory BAR (for
+         * example the Intel e1000, which has an MMIO BAR0 plus a legacy I/O
+         * BAR1) can proceed on the memory path; the I/O BAR stays disabled
+         * and any actual port-I/O instruction still fails closed through the
+         * Ring 3 TSS bitmap. A device with only I/O BARs cannot be enabled
+         * here and keeps the explicit -EOPNOTSUPP result. */
+        if (has_io_bar && !has_memory_bar) {
+            *return_value = (uint64_t)(int64_t)-95; /* -EOPNOTSUPP */
+            return 0;
         }
     }
     if (!runner->pci_enable_references) {
+        /* Firmware commonly leaves PCI_COMMAND_INTX_DISABLE set after
+         * assigning the BARs. Linux pci_enable_device() replaces that
+         * firmware resource state; the guest driver will not see any INTx
+         * until the command register's interrupt-disable bit is cleared. */
         if (driver_pci_command_update(
                 runner->mmio_device_cap_handle,
-                LINUX_PCI_COMMAND_MEMORY_ENABLE, 0) != 0) {
+                LINUX_PCI_COMMAND_MEMORY_ENABLE,
+                LINUX_PCI_COMMAND_INTX_DISABLE) != 0) {
             *return_value = (uint64_t)(int64_t)-5; /* -EIO */
             return 0;
         }
@@ -9795,7 +10145,8 @@ static int shim_pci_bar_claimable(
     if (!runner || !device_info || bar_index >= 6U) return -22; /* -EINVAL */
     bar = &device_info->bars[bar_index];
     if (!(bar->flags & KERNEL_DEVICE_BAR_PRESENT)) return -22;
-    if (bar->flags & KERNEL_DEVICE_BAR_IO) return -95; /* -EOPNOTSUPP */
+    /* I/O BARs are claimable for Linux resource bookkeeping; actual port
+     * access is governed by the manifest-derived Ring 3 TSS bitmap. */
     if (!bar->size || bar->base > UINT64_MAX - bar->size)
         return -16; /* -EBUSY: resource is not representable */
     return 0;
@@ -10101,8 +10452,11 @@ static uint32_t linux_dma_address_bits_from_mask(
 
 static int linux_dma_context_quiescent(
     const driver_compat_linux_runner_context_t *runner) {
-    if (!runner || !runner->virtual_irq_enabled || runner->callback_active)
+    if (!runner || !runner->virtual_irq_enabled)
         return 0;
+    /* Process-context callbacks such as ndo_open may allocate DMA. Atomic
+     * IRQ callbacks run with virtual interrupts disabled, and any held guest
+     * mutex/spinlock/rwlock still fails the checks below. */
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_MUTEX_MAX; ++i)
         if (runner->mutexes[i].locked) return 0;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_SPINLOCK_MAX; ++i)
@@ -10114,13 +10468,143 @@ static int linux_dma_context_quiescent(
     return 1;
 }
 
+#define LINUX_DMA_TX_POOL_HOST_BASE UINT64_C(0x400000000)
+
+static int linux_dma_tx_pool_alloc(
+    driver_compat_linux_runner_context_t *runner, uint64_t pages,
+    uint32_t *start_page_out) {
+    driver_compat_linux_dma_tx_pool_t *pool;
+    if (!runner || !start_page_out || !pages ||
+        pages > DRIVER_COMPAT_LINUX_DMA_TX_POOL_MAX_PAGES)
+        return -1;
+    pool = &runner->dma_tx_pool;
+    if (!pool->pages || pages > pool->pages) return -1;
+    for (uint32_t start = 0; start + pages <= pool->pages; ++start) {
+        uint64_t bits = pages == 64U
+            ? UINT64_MAX
+            : ((UINT64_C(1) << pages) - 1U) << start;
+        if (!(pool->used_mask & bits)) {
+            pool->used_mask |= bits;
+            *start_page_out = start;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int linux_dma_tx_pool_release(
+    driver_compat_linux_runner_context_t *runner, uint64_t host_base,
+    uint64_t iova, uint64_t pages) {
+    driver_compat_linux_dma_tx_pool_t *pool;
+    uint64_t host_delta, iova_delta, bits;
+    if (!runner || !pages || pages > DRIVER_COMPAT_LINUX_DMA_TX_POOL_MAX_PAGES)
+        return -1;
+    pool = &runner->dma_tx_pool;
+    if (!pool->pages || pages > pool->pages) return -1;
+    if (host_base < pool->host_base || iova < pool->iova) return -1;
+    host_delta = host_base - pool->host_base;
+    iova_delta = iova - pool->iova;
+    if ((host_delta & 4095U) || (iova_delta & 4095U) ||
+        host_delta != iova_delta)
+        return -1;
+    uint64_t start = host_delta / 4096U;
+    if (start >= pool->pages || pages > pool->pages - start) return -1;
+    bits = pages == 64U
+        ? UINT64_MAX
+        : ((UINT64_C(1) << pages) - 1U) << start;
+    if ((pool->used_mask & bits) != bits) return -1;
+    pool->used_mask &= ~bits;
+    return 0;
+}
+
+static int linux_dma_tx_pool_destroy(
+    driver_compat_linux_runner_context_t *runner) {
+    driver_compat_linux_dma_tx_pool_t *pool;
+    driver_dma_buffer_t buffer;
+    if (!runner) return -1;
+    pool = &runner->dma_tx_pool;
+    if (!pool->pages) return 0;
+    if (pool->used_mask) return -1;
+    buffer = (driver_dma_buffer_t){
+        .object_cap = pool->object_cap,
+        .device_cap = runner->dma_device_cap_handle,
+        .virtual_base = pool->host_base,
+        .iova = pool->iova,
+        .pages = pool->pages,
+        .alignment_pages = 1U,
+        .dma_offset_pages = 0U,
+        .dma_pages = pool->pages,
+        .cpu_map_flags = MEMOBJ_MAP_WRITE,
+        .cpu_mapped = pool->cpu_mapped,
+        .dma_mapped = pool->dma_mapped,
+    };
+    if (driver_dma_buffer_destroy(runner->dma_device_cap_handle,
+                                  &buffer) != 0)
+        return -1;
+    *pool = (driver_compat_linux_dma_tx_pool_t){0};
+    return 0;
+}
+
+int driver_compat_linux_shim_dma_tx_pool_init(
+    driver_compat_linux_runner_context_t *runner, uint32_t pages) {
+    driver_dma_buffer_t buffer = DRIVER_DMA_BUFFER_INITIALIZER;
+    driver_compat_linux_runner_context_t *validated;
+    if (!runner || !pages ||
+        pages > DRIVER_COMPAT_LINUX_DMA_TX_POOL_MAX_PAGES)
+        return -1;
+    validated = runner_context_from(runner);
+    if (!validated || !linux_dma_profile_valid(validated) ||
+        validated->dma_tx_pool.pages)
+        return -1;
+    if (driver_dma_buffer_create_direction_ex(
+            validated->dma_broker_cap_handle,
+            validated->dma_device_cap_handle,
+            LINUX_DMA_TX_POOL_HOST_BASE, pages, 1U, 0U, pages,
+            MEMOBJ_MAP_WRITE, DRIVER_DMA_BIDIRECTIONAL,
+            (uint8_t)validated->dma_streaming_address_bits, &buffer) != 0) {
+        if (buffer.object_cap != UINT64_MAX)
+            (void)driver_dma_buffer_destroy(
+                validated->dma_device_cap_handle, &buffer);
+        return -1;
+    }
+    validated->dma_tx_pool = (driver_compat_linux_dma_tx_pool_t){
+        .object_cap = buffer.object_cap,
+        .host_base = buffer.virtual_base,
+        .iova = buffer.iova,
+        .used_mask = 0U,
+        .pages = (uint32_t)buffer.pages,
+        .cpu_mapped = buffer.cpu_mapped,
+        .dma_mapped = buffer.dma_mapped,
+    };
+    return 0;
+}
+
 static int linux_dma_record_release(
     driver_compat_linux_runner_context_t *runner,
     driver_compat_x64_instance_t *guest,
     driver_compat_linux_dma_allocation_t *allocation) {
     driver_dma_buffer_t buffer;
-    if (!runner || !guest || !allocation || !allocation->active ||
-        allocation->object_cap == UINT64_MAX || !allocation->pages ||
+    if (!runner || !guest || !allocation || !allocation->active)
+        return -1;
+    if (allocation->pooled) {
+        if (allocation->mapping_kind != LINUX_DMA_MAPPING_STREAMING ||
+            allocation->direction != LINUX_DMA_TO_DEVICE ||
+            allocation->object_cap != 0U || allocation->cpu_mapped ||
+            allocation->dma_mapped || allocation->region_installed ||
+            !allocation->pages || !allocation->requested_size ||
+            !allocation->guest_buffer ||
+            allocation->ownership_state != LINUX_DMA_OWNER_DEVICE ||
+            allocation->pages > DRIVER_COMPAT_LINUX_DMA_MAX_PAGES ||
+            linux_dma_tx_pool_release(
+                runner, allocation->host_base, allocation->iova,
+                allocation->pages) != 0)
+            return -1;
+        if (!runner->dma_active_count) return -1;
+        runner->dma_active_count--;
+        *allocation = (driver_compat_linux_dma_allocation_t){0};
+        return 0;
+    }
+    if (allocation->object_cap == UINT64_MAX || !allocation->pages ||
         (allocation->mapping_kind != LINUX_DMA_MAPPING_COHERENT &&
          allocation->mapping_kind != LINUX_DMA_MAPPING_STREAMING) ||
         allocation->pages > DRIVER_COMPAT_LINUX_DMA_MAX_PAGES ||
@@ -10411,16 +10895,65 @@ static int shim_dma_map_guest_buffer(
 
     pages = (requested_size + DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE - 1U) /
             DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE;
+    if (linux_direction == LINUX_DMA_TO_DEVICE &&
+        runner->dma_tx_pool.pages != 0U &&
+        pages <= runner->dma_tx_pool.pages) {
+        uint32_t start_page = 0U;
+        uint64_t pool_iova;
+        for (slot = 0; slot < DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX; ++slot)
+            if (!runner->dma_allocations[slot].active) break;
+        if (slot == DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX) return 0;
+        if (linux_dma_tx_pool_alloc(runner, pages, &start_page) != 0)
+            return 0;
+        host_base = runner->dma_tx_pool.host_base +
+            (uint64_t)start_page * DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE;
+        pool_iova = runner->dma_tx_pool.iova +
+            (uint64_t)start_page * DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE;
+        if (driver_compat_x64_guest_copy_from(
+                guest, guest_buffer, (void *)(uintptr_t)host_base,
+                (uint32_t)requested_size) != 0) {
+            (void)linux_dma_tx_pool_release(
+                runner, host_base, pool_iova, pages);
+            return 0;
+        }
+        allocation = &runner->dma_allocations[slot];
+        *allocation = (driver_compat_linux_dma_allocation_t){
+            .host_base = host_base,
+            .iova = pool_iova,
+            .requested_size = requested_size,
+            .pages = pages,
+            .guest_buffer = guest_buffer,
+            .active = 1U,
+            .mapping_kind = LINUX_DMA_MAPPING_STREAMING,
+            .direction = linux_direction,
+            .ownership_state = LINUX_DMA_OWNER_DEVICE,
+            .pooled = 1U,
+        };
+        runner->dma_active_count++;
+        if (enable_bus_master && runner->dma_bus_master_requested &&
+            !runner->dma_bus_master_enabled) {
+            if ((int64_t)syscall2(
+                    SYS_DEVICE_BUS_MASTER,
+                    runner->dma_device_cap_handle, 1U) != 0) {
+                (void)linux_dma_record_release(runner, guest, allocation);
+                return 0;
+            }
+            runner->dma_bus_master_enabled = 1U;
+        }
+                        *return_value = pool_iova;
+        return 0;
+    }
     for (slot = 0; slot < DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX; ++slot)
         if (!runner->dma_allocations[slot].active) break;
     if (slot == DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX) return 0;
     host_base = DRIVER_COMPAT_LINUX_DMA_HOST_BASE +
         (uint64_t)slot * DRIVER_COMPAT_LINUX_DMA_SLOT_STRIDE;
 
-    if (driver_dma_buffer_create_cpu_ex(
+    int create_result = driver_dma_buffer_create_cpu_ex(
             runner->dma_broker_cap_handle,
             runner->dma_device_cap_handle, host_base, pages, 1U, 0, pages,
-            MEMOBJ_MAP_WRITE, &buffer) != 0) {
+            MEMOBJ_MAP_WRITE, &buffer);
+    if (create_result != 0) {
         if (buffer.object_cap != UINT64_MAX &&
             driver_dma_buffer_destroy(runner->dma_device_cap_handle,
                                       &buffer) != 0)
@@ -10523,6 +11056,22 @@ static int shim_dma_unmap_single_common(
         direction_argument > LINUX_DMA_FROM_DEVICE ||
         allocation->direction != linux_direction)
         return -1;
+
+    if (allocation->pooled) {
+        if (allocation->direction != LINUX_DMA_TO_DEVICE ||
+            attributes != 0U)
+            return -1;
+        int last_active = runner->dma_active_count == 1U;
+        if (linux_dma_record_release(runner, guest, allocation) != 0)
+            return -1;
+        if (last_active && runner->dma_bus_master_enabled) {
+            if ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
+                                  runner->dma_device_cap_handle, 0U) != 0)
+                return -1;
+            runner->dma_bus_master_enabled = 0U;
+        }
+        return 0;
+    }
 
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_PAGE_ALLOCATION_MAX; ++i) {
         driver_compat_linux_page_allocation_t *page =
@@ -10638,6 +11187,31 @@ static int shim_dma_unmap_single(
         context, shim_id, guest, return_value, 0);
 }
 
+static int linux_skb_private_head_contains(
+    const driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest,
+    uint64_t buffer, uint64_t size) {
+    if (!runner || !guest || !buffer || !size ||
+        !linux_skb_profile_valid(runner) ||
+        !linux_skb_allocation_table_valid(runner, guest))
+        return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX; ++i) {
+        const driver_compat_linux_skb_allocation_t *item =
+            &runner->skb_allocations[i];
+        if (item->active != 1U ||
+            item->owner_kind != DRIVER_COMPAT_LINUX_SKB_OWNER_PRIVATE ||
+            !item->head_address || !item->head_allocation_size ||
+            item->head_address > UINT64_MAX - item->head_allocation_size)
+            continue;
+        if (buffer >= item->head_address &&
+            buffer - item->head_address <= item->head_allocation_size &&
+            size <= item->head_allocation_size -
+                        (buffer - item->head_address))
+            return 1;
+    }
+    return 0;
+}
+
 static int shim_dma_map_page_attrs(
     void *context, uint32_t shim_id,
     const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
@@ -10659,17 +11233,17 @@ static int shim_dma_map_page_attrs(
     direction = guest->gpr[DRIVER_COMPAT_X64_R8];
     attributes = guest->gpr[DRIVER_COMPAT_X64_R9];
     if (page < runner->guest_vmemmap_base ||
-        offset >= runner->guest_page_size)
-        return 0;
-    page_slot = linux_page_allocation_find_handle(runner, page);
-    if (page_slot == UINT32_MAX ||
-        runner->page_allocations[page_slot].order != 0U ||
-        runner->page_allocations[page_slot].size != runner->guest_page_size ||
-        runner->page_allocations[page_slot].dma_state != LINUX_PAGE_DMA_NONE ||
-        runner->page_allocations[page_slot].skb_frag_refs != 0U ||
+        offset >= runner->guest_page_size ||
         size == 0U || size > runner->guest_page_size - offset ||
         direction > LINUX_DMA_FROM_DEVICE || attributes != 0U ||
         !linux_dma_device_matches(runner, device, 1))
+        return 0;
+    page_slot = linux_page_allocation_find_handle(runner, page);
+    if (page_slot != UINT32_MAX &&
+        (runner->page_allocations[page_slot].order != 0U ||
+         runner->page_allocations[page_slot].size != runner->guest_page_size ||
+         runner->page_allocations[page_slot].dma_state != LINUX_PAGE_DMA_NONE ||
+         runner->page_allocations[page_slot].skb_frag_refs != 0U))
         return 0;
     uint64_t page_delta = page - runner->guest_vmemmap_base;
     if (page_delta % runner->guest_struct_page_size) return 0;
@@ -10681,11 +11255,25 @@ static int shim_dma_map_page_attrs(
     guest_buffer = runner->guest_page_offset_base + physical_offset;
     if (offset > UINT64_MAX - guest_buffer) return 0;
     guest_buffer += offset;
+    if (page_slot == UINT32_MAX) {
+        /* e1000_tx_map() converts skb->data to a struct page and calls
+         * dma_map_page_attrs(). A private linear skb head is a direct-map
+         * guest heap alias rather than a separately tracked page allocation;
+         * map it only when the translated range lies inside such a live skb
+         * head. The streaming bounce buffer preserves ownership on unmap. */
+        int contains = linux_skb_private_head_contains(
+            runner, guest, guest_buffer, size);
+        if (!contains) return 0;
+        result = shim_dma_map_guest_buffer(
+            context, guest, device, guest_buffer, size, direction,
+            attributes, 1, return_value);
+        return result;
+    }
     result = shim_dma_map_guest_buffer(
         context, guest, device, guest_buffer, size, direction, attributes,
         1, return_value);
     if (result != 0 || *return_value == UINT64_MAX) return result;
-    if (!*return_value || *return_value == UINT64_MAX ||
+    if (!*return_value ||
         runner->page_allocations[page_slot].dma_state != LINUX_PAGE_DMA_NONE)
         return -1;
     runner->page_allocations[page_slot].dma_iova = *return_value;
@@ -12095,6 +12683,26 @@ static uint64_t linux_pci_linux_resource_flags(
     return flags;
 }
 
+static int linux_pci_format_device_name(char *output, uint32_t capacity,
+                                        uint32_t bus, uint32_t device,
+                                        uint32_t function) {
+    static const char digits[] = "0123456789abcdef";
+    if (!output || capacity < 13U || bus > 0xFFU || device > 0x1FU ||
+        function > 7U)
+        return -1;
+    output[0] = '0'; output[1] = '0'; output[2] = '0'; output[3] = '0';
+    output[4] = ':';
+    output[5] = digits[(bus >> 4) & 0xFU];
+    output[6] = digits[bus & 0xFU];
+    output[7] = ':';
+    output[8] = digits[(device >> 4) & 0xFU];
+    output[9] = digits[device & 0xFU];
+    output[10] = '.';
+    output[11] = digits[function & 0x7U];
+    output[12] = '\0';
+    return 0;
+}
+
 static int linux_pci_synthesize_guest_device(
     driver_compat_linux_runner_context_t *runner,
     const driver_compat_linux_shim_binding_t *binding,
@@ -12106,7 +12714,8 @@ static int linux_pci_synthesize_guest_device(
     const driver_compat_linux_pci_bus_layout_t *bus_layout;
     uint8_t pdev_bytes[4096] = {0};
     uint8_t bus_bytes[4096] = {0};
-    uint64_t pdev_address = 0, bus_address = 0;
+    char device_name[16] = {0};
+    uint64_t pdev_address = 0, bus_address = 0, name_address = 0;
     if (!runner || !binding_valid(binding) || !guest || !info || !pdev_out ||
         binding->driver_context != runner ||
         runner->pci_layout_version != 1U)
@@ -12134,7 +12743,19 @@ static int linux_pci_synthesize_guest_device(
         !pdev_address ||
         driver_compat_x64_guest_heap_alloc(
             guest, bus_layout->size, &bus_address) != 0 ||
-        !bus_address) {
+        !bus_address ||
+        linux_pci_format_device_name(device_name, sizeof(device_name),
+                                     info->bus, info->device,
+                                     info->function) != 0 ||
+        driver_compat_x64_guest_heap_alloc(
+            guest, sizeof(device_name), &name_address) != 0 ||
+        !name_address ||
+        driver_compat_x64_guest_copy_to(guest, name_address, device_name,
+                                        sizeof(device_name)) != 0) {
+        if (name_address)
+            (void)driver_compat_x64_guest_heap_free(guest, name_address);
+        if (bus_address)
+            (void)driver_compat_x64_guest_heap_free(guest, bus_address);
         if (pdev_address)
             (void)driver_compat_x64_guest_heap_free(guest, pdev_address);
         return -1;
@@ -12171,9 +12792,30 @@ static int linux_pci_synthesize_guest_device(
             pdev_bytes, pdev_layout->size, pdev_layout->irq, 4U,
             runner->linux_irq_number < CAP_HANDLE_LIMIT
                 ? runner->linux_irq_number : 0U) != 0) {
+        (void)driver_compat_x64_guest_heap_free(guest, name_address);
         (void)driver_compat_x64_guest_heap_free(guest, bus_address);
         (void)driver_compat_x64_guest_heap_free(guest, pdev_address);
         return -1;
+    }
+    {
+        uint64_t device_base = (uint64_t)pdev_layout->dev;
+        uint64_t kobject_name_offset =
+            device_base + layout->device.kobj + layout->kobject.name;
+        uint64_t init_name_offset =
+            device_base + layout->device.init_name;
+        if (kobject_name_offset > UINT32_MAX ||
+            init_name_offset > UINT32_MAX ||
+            linux_pci_store_scalar(pdev_bytes, pdev_layout->size,
+                                   (uint32_t)kobject_name_offset, 8U,
+                                   name_address) != 0 ||
+            linux_pci_store_scalar(pdev_bytes, pdev_layout->size,
+                                   (uint32_t)init_name_offset, 8U,
+                                   name_address) != 0) {
+            (void)driver_compat_x64_guest_heap_free(guest, name_address);
+            (void)driver_compat_x64_guest_heap_free(guest, bus_address);
+            (void)driver_compat_x64_guest_heap_free(guest, pdev_address);
+            return -1;
+        }
     }
 
     for (uint32_t i = 0; i < 6U; ++i) {
@@ -12184,9 +12826,9 @@ static int linux_pci_synthesize_guest_device(
         uint64_t end = 0;
         uint64_t start = 0;
         uint64_t flags = 0;
-        if ((bar->flags & KERNEL_DEVICE_BAR_PRESENT) &&
-            linux_mmio_bar_has_grant(runner, info, i)) {
+        if (bar->flags & KERNEL_DEVICE_BAR_PRESENT) {
             if (!bar->size || bar->base > UINT64_MAX - (bar->size - 1U)) {
+                (void)driver_compat_x64_guest_heap_free(guest, name_address);
                 (void)driver_compat_x64_guest_heap_free(guest, bus_address);
                 (void)driver_compat_x64_guest_heap_free(guest, pdev_address);
                 return -1;
@@ -12206,6 +12848,7 @@ static int linux_pci_synthesize_guest_device(
             linux_pci_store_scalar(
                 pdev_bytes, pdev_layout->size, (uint32_t)entry_offset +
                     resource_layout->flags, 8U, flags) != 0) {
+            (void)driver_compat_x64_guest_heap_free(guest, name_address);
             (void)driver_compat_x64_guest_heap_free(guest, bus_address);
             (void)driver_compat_x64_guest_heap_free(guest, pdev_address);
             return -1;
@@ -12215,6 +12858,7 @@ static int linux_pci_synthesize_guest_device(
             guest, pdev_address, pdev_bytes, pdev_layout->size) != 0 ||
         driver_compat_x64_guest_copy_to(
             guest, bus_address, bus_bytes, bus_layout->size) != 0) {
+        (void)driver_compat_x64_guest_heap_free(guest, name_address);
         (void)driver_compat_x64_guest_heap_free(guest, bus_address);
         (void)driver_compat_x64_guest_heap_free(guest, pdev_address);
         return -1;
@@ -12253,7 +12897,8 @@ static int shim_pci_select_bars(
     for (uint32_t bar = 0; bar < 6U; ++bar) {
         uint64_t resource_offset = (uint64_t)layout->pci_dev.resource +
             (uint64_t)bar * layout->resource.size;
-        uint64_t resource_flags = 0U, expected_flags = 0U;
+        uint64_t resource_flags = 0U, actual_flags = 0U;
+        int selectable = 0;
         if (resource_offset > UINT32_MAX ||
             resource_offset + layout->resource.flags > UINT32_MAX ||
             linux_pci_guest_scalar(
@@ -12261,12 +12906,19 @@ static int shim_pci_select_bars(
                 (uint32_t)(resource_offset + layout->resource.flags),
                 sizeof(uint64_t), &resource_flags) != 0)
             return -1;
-        if ((info.bars[bar].flags & KERNEL_DEVICE_BAR_PRESENT) &&
-            linux_mmio_bar_has_grant(runner, &info, bar))
-            expected_flags = linux_pci_linux_resource_flags(
+        if (info.bars[bar].flags & KERNEL_DEVICE_BAR_PRESENT) {
+            actual_flags = linux_pci_linux_resource_flags(
                 &info.bars[bar]);
-        if (resource_flags != expected_flags) return -1;
-        if (expected_flags & flags) selected |= 1U << bar;
+            if (info.bars[bar].flags & KERNEL_DEVICE_BAR_IO) {
+                /* Port access itself is enforced by the Ring 3 TSS bitmap
+                 * from the manifest's io_port grant. */
+                selectable = 1;
+            } else if (linux_mmio_bar_has_grant(runner, &info, bar)) {
+                selectable = 1;
+            }
+        }
+        if (resource_flags != actual_flags) return -1;
+        if (selectable && (actual_flags & flags)) selected |= 1U << bar;
     }
     *return_value = selected & LINUX_PCI_BAR_MASK;
     return 0;
@@ -12469,9 +13121,14 @@ static int shim_pci_register_driver(
     if (match_result > 0) {
         callback_arguments[0] = pdev;
         callback_arguments[1] = matched_id;
+        /* Linux sets pci_dev->driver before invoking probe; helpers the probe
+         * calls (pci_save_state, netdev identity checks, ...) observe the
+         * device as bound. Clear the binding again if probe rejects it. */
+        runner->pci_device_bound = 1U;
         if (linux_pci_call_callback(
                 runner, binding, guest, probe, callback_arguments,
                 &callback_result) != 0) {
+            runner->pci_device_bound = 0U;
             runner->pci_driver_registered = 0U;
             runner->pci_driver_guest_address = 0U;
             runner->pci_id_table_guest_address = 0U;
@@ -12480,10 +13137,9 @@ static int shim_pci_register_driver(
             runner->pci_matched_id_guest_address = 0U;
             return -1;
         }
-        runner->pci_device_bound =
-            (int32_t)(uint32_t)callback_result == 0 ? 1U : 0U;
-        if (!runner->pci_device_bound) {
+        if ((int32_t)(uint32_t)callback_result != 0) {
             uint64_t device_address;
+            runner->pci_device_bound = 0U;
             if (linux_devm_expected_device(runner, &device_address) != 0 ||
                 linux_devm_release_device(
                     runner, guest, device_address, 0) != 0)
@@ -13196,6 +13852,432 @@ static int shim_release_firmware(
     return -1;
 }
 #endif
+
+/* The textsearch front-end (textsearch_prepare/find/next) is not modeled.
+ * These shims support the registration/teardown calls used by algorithm
+ * modules such as ts_kmp and ts_fsm; the opaque ts_ops pointer is stored
+ * without dereferencing guest memory. */
+#define DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX 32U
+static uint64_t linux_textsearch_ops[DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX];
+
+static int shim_textsearch_register(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    uint64_t ops;
+    uint32_t empty = DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX;
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    ops = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    *return_value = 0;
+    if (!ops) {
+        *return_value = (uint64_t)(int64_t)-22; /* -EINVAL */
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        if (linux_textsearch_ops[i] == ops) {
+            *return_value = (uint64_t)(int64_t)-17; /* -EEXIST */
+            return 0;
+        }
+        if (linux_textsearch_ops[i] == 0 &&
+            empty == DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX)
+            empty = i;
+    }
+    if (empty == DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX) {
+        *return_value = (uint64_t)(int64_t)-28; /* -ENOSPC */
+        return 0;
+    }
+    linux_textsearch_ops[empty] = ops;
+    return 0;
+}
+
+static int shim_textsearch_unregister(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    uint64_t ops;
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    ops = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        if (linux_textsearch_ops[i] == ops) {
+            linux_textsearch_ops[i] = 0;
+            break;
+        }
+    }
+    *return_value = 0;
+    return 0;
+}
+
+/* The NLS conversion front-end is not modeled. These shims support the
+ * registration/teardown calls used by charset modules such as
+ * nls_iso8859-1; the opaque nls_table pointer is stored without
+ * dereferencing guest memory. */
+#define DRIVER_COMPAT_LINUX_NLS_MAX 32U
+static uint64_t linux_nls_tables[DRIVER_COMPAT_LINUX_NLS_MAX];
+
+static int shim_nls_register(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    uint64_t table;
+    uint32_t empty = DRIVER_COMPAT_LINUX_NLS_MAX;
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    table = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    *return_value = 0;
+    if (!table) {
+        *return_value = (uint64_t)(int64_t)-22; /* -EINVAL */
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_NLS_MAX; ++i) {
+        if (linux_nls_tables[i] == table) {
+            *return_value = (uint64_t)(int64_t)-17; /* -EEXIST */
+            return 0;
+        }
+        if (linux_nls_tables[i] == 0 &&
+            empty == DRIVER_COMPAT_LINUX_NLS_MAX)
+            empty = i;
+    }
+    if (empty == DRIVER_COMPAT_LINUX_NLS_MAX) {
+        *return_value = (uint64_t)(int64_t)-28; /* -ENOSPC */
+        return 0;
+    }
+    linux_nls_tables[empty] = table;
+    return 0;
+}
+
+static int shim_nls_unregister(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    uint64_t table;
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    table = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_NLS_MAX; ++i) {
+        if (linux_nls_tables[i] == table) {
+            linux_nls_tables[i] = 0;
+            break;
+        }
+    }
+    *return_value = 0;
+    return 0;
+}
+
+/* The crypto algorithm registration front-end is not modeled. These shims
+ * accept opaque algorithm descriptors used by modules such as md4,
+ * blake2b_generic and fcrypt; guest memory is not dereferenced. */
+#define DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX 32U
+typedef struct linux_crypto_registration {
+    uint64_t pointer;
+    uint64_t count;
+} linux_crypto_registration_t;
+static linux_crypto_registration_t
+    linux_crypto_shash_registrations[DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX];
+static linux_crypto_registration_t
+    linux_crypto_shashes_registrations[DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX];
+static linux_crypto_registration_t
+    linux_crypto_alg_registrations[DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX];
+
+static int shim_crypto_registration_add(
+    linux_crypto_registration_t *registrations, uint64_t pointer,
+    uint64_t count, uint64_t *return_value) {
+    uint32_t empty = DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX;
+    if (!registrations || !return_value) return -1;
+    *return_value = 0;
+    if (!pointer) {
+        *return_value = (uint64_t)(int64_t)-22; /* -EINVAL */
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX; ++i) {
+        if (registrations[i].pointer == pointer) {
+            *return_value = (uint64_t)(int64_t)-17; /* -EEXIST */
+            return 0;
+        }
+        if (registrations[i].pointer == 0 &&
+            empty == DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX)
+            empty = i;
+    }
+    if (empty == DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX) {
+        *return_value = (uint64_t)(int64_t)-28; /* -ENOSPC */
+        return 0;
+    }
+    registrations[empty].pointer = pointer;
+    registrations[empty].count = count;
+    return 0;
+}
+
+static void shim_crypto_registration_remove(
+    linux_crypto_registration_t *registrations, uint64_t pointer) {
+    if (!registrations) return;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_CRYPTO_REGISTRATION_MAX; ++i) {
+        if (registrations[i].pointer == pointer) {
+            registrations[i].pointer = 0;
+            registrations[i].count = 0;
+            break;
+        }
+    }
+}
+
+static int shim_crypto_register_shash(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    return shim_crypto_registration_add(
+        linux_crypto_shash_registrations, guest->gpr[DRIVER_COMPAT_X64_RDI],
+        1U, return_value);
+}
+
+static int shim_crypto_unregister_shash(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    shim_crypto_registration_remove(
+        linux_crypto_shash_registrations, guest->gpr[DRIVER_COMPAT_X64_RDI]);
+    *return_value = 0;
+    return 0;
+}
+
+static int shim_crypto_register_shashes(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    uint64_t count;
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    count = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    if (!count) {
+        *return_value = (uint64_t)(int64_t)-22; /* -EINVAL */
+        return 0;
+    }
+    return shim_crypto_registration_add(
+        linux_crypto_shashes_registrations,
+        guest->gpr[DRIVER_COMPAT_X64_RDI], count, return_value);
+}
+
+static int shim_crypto_unregister_shashes(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    shim_crypto_registration_remove(
+        linux_crypto_shashes_registrations, guest->gpr[DRIVER_COMPAT_X64_RDI]);
+    *return_value = 0;
+    return 0;
+}
+
+static int shim_crypto_register_alg(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    return shim_crypto_registration_add(
+        linux_crypto_alg_registrations, guest->gpr[DRIVER_COMPAT_X64_RDI],
+        1U, return_value);
+}
+
+static int shim_crypto_unregister_alg(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    shim_crypto_registration_remove(
+        linux_crypto_alg_registrations, guest->gpr[DRIVER_COMPAT_X64_RDI]);
+    *return_value = 0;
+    return 0;
+}
+
+/* Linux crc32_le() is the raw reflected CRC-32 update with caller-supplied
+ * seed and no implicit initial/final XOR. The 0xedb88320 polynomial and
+ * byte-wise update match Linux 6.8. Guest buffers are bounded and copied
+ * through the checked guest-memory helpers. */
+#define DRIVER_COMPAT_LINUX_CRC32_POLY_LE 0xEDB88320U
+static int shim_crc32_le(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    uint64_t address;
+    uint64_t length;
+    uint32_t crc;
+    uint8_t chunk[1024];
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    crc = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDI];
+    address = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    length = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    if (!length) {
+        *return_value = crc;
+        return 0;
+    }
+    if (length > LINUX_SHIM_SCAN_MAX ||
+        !guest_span_ok(guest, address, length, 0))
+        return -1;
+    while (length) {
+        uint32_t chunk_length = length < sizeof(chunk)
+            ? (uint32_t)length : (uint32_t)sizeof(chunk);
+        if (driver_compat_x64_guest_copy_from(
+                guest, address, chunk, chunk_length) != 0)
+            return -1;
+        for (uint32_t i = 0; i < chunk_length; ++i) {
+            crc ^= chunk[i];
+            for (uint32_t bit = 0; bit < 8U; ++bit)
+                crc = (crc >> 1) ^
+                    ((crc & 1U) ? DRIVER_COMPAT_LINUX_CRC32_POLY_LE : 0U);
+        }
+        address += chunk_length;
+        length -= chunk_length;
+    }
+    *return_value = crc;
+    return 0;
+}
+
+static uint32_t shim_load_le32(const uint8_t *bytes) {
+    return (uint32_t)bytes[0] | ((uint32_t)bytes[1] << 8) |
+        ((uint32_t)bytes[2] << 16) | ((uint32_t)bytes[3] << 24);
+}
+
+static void shim_store_le32(uint8_t *bytes, uint32_t value) {
+    bytes[0] = (uint8_t)value;
+    bytes[1] = (uint8_t)(value >> 8);
+    bytes[2] = (uint8_t)(value >> 16);
+    bytes[3] = (uint8_t)(value >> 24);
+}
+
+static uint32_t shim_rotate_left32(uint32_t value, unsigned int bits) {
+    return (value << bits) | (value >> (32U - bits));
+}
+
+static void shim_chacha_quarter_round(
+    uint32_t *a, uint32_t *b, uint32_t *c, uint32_t *d) {
+    *a += *b;
+    *d = shim_rotate_left32(*d ^ *a, 16U);
+    *c += *d;
+    *b = shim_rotate_left32(*b ^ *c, 12U);
+    *a += *b;
+    *d = shim_rotate_left32(*d ^ *a, 8U);
+    *c += *d;
+    *b = shim_rotate_left32(*b ^ *c, 7U);
+}
+
+/* Linux __crypto_xor writes src1[i] ^ src2[i] to dst[i]. The kernel contract
+ * permits dst to alias one of the sources, so each chunk is read fully before
+ * it is written. The shim validates all guest spans and bounds the operation
+ * to LINUX_SHIM_SCAN_MAX bytes. */
+static int shim_crypto_xor(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    uint64_t destination;
+    uint64_t source1;
+    uint64_t source2;
+    uint64_t length;
+    uint8_t chunk1[1024];
+    uint8_t chunk2[1024];
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    destination = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    source1 = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    source2 = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    length = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RCX];
+    if (!length) {
+        *return_value = 0U;
+        return 0;
+    }
+    if (length > LINUX_SHIM_SCAN_MAX ||
+        !guest_span_ok(guest, source1, length, 0) ||
+        !guest_span_ok(guest, source2, length, 0) ||
+        !guest_span_ok(guest, destination, length, 1))
+        return -1;
+    while (length) {
+        uint32_t chunk_length = length < (uint64_t)sizeof(chunk1)
+            ? (uint32_t)length : (uint32_t)sizeof(chunk1);
+        if (driver_compat_x64_guest_copy_from(
+                guest, source1, chunk1, chunk_length) != 0 ||
+            driver_compat_x64_guest_copy_from(
+                guest, source2, chunk2, chunk_length) != 0)
+            return -1;
+        for (uint32_t i = 0; i < chunk_length; ++i)
+            chunk1[i] ^= chunk2[i];
+        if (driver_compat_x64_guest_copy_to(
+                guest, destination, chunk1, chunk_length) != 0)
+            return -1;
+        destination += chunk_length;
+        source1 += chunk_length;
+        source2 += chunk_length;
+        length -= chunk_length;
+    }
+    *return_value = 0U;
+    return 0;
+}
+
+/* Linux chacha_block_generic() permutes the 16-word state, writes the
+ * 64-byte little-endian keystream (permuted_state + original_state), then
+ * increments state[12] in place. Linux's generic helper accepts 12 or 20
+ * rounds; the shim fails closed for other round counts. */
+static int shim_chacha_block_generic(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    uint64_t state_address;
+    uint64_t stream_address;
+    int32_t rounds;
+    uint8_t state_bytes[64];
+    uint8_t stream_bytes[64];
+    uint8_t counter_bytes[4];
+    uint32_t state_words[16];
+    uint32_t x[16];
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    state_address = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    stream_address = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    rounds = (int32_t)(uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    if (rounds != 12 && rounds != 20) return -1;
+    if (state_address > UINT64_MAX - 64U ||
+        stream_address > UINT64_MAX - 64U)
+        return -1;
+    /* Linux reads the full state and increments state[12]. */
+    if (!guest_span_ok(guest, state_address, 64U, 0) ||
+        !guest_span_ok(guest, state_address + 48U, 4U, 1) ||
+        !guest_span_ok(guest, stream_address, 64U, 1))
+        return -1;
+    if (driver_compat_x64_guest_copy_from(
+            guest, state_address, state_bytes, 64U) != 0)
+        return -1;
+    for (uint32_t i = 0; i < 16U; ++i) {
+        state_words[i] = shim_load_le32(&state_bytes[i * 4U]);
+        x[i] = state_words[i];
+    }
+    for (uint32_t round = 0; round < (uint32_t)rounds; round += 2U) {
+        shim_chacha_quarter_round(&x[0], &x[4], &x[8], &x[12]);
+        shim_chacha_quarter_round(&x[1], &x[5], &x[9], &x[13]);
+        shim_chacha_quarter_round(&x[2], &x[6], &x[10], &x[14]);
+        shim_chacha_quarter_round(&x[3], &x[7], &x[11], &x[15]);
+        shim_chacha_quarter_round(&x[0], &x[5], &x[10], &x[15]);
+        shim_chacha_quarter_round(&x[1], &x[6], &x[11], &x[12]);
+        shim_chacha_quarter_round(&x[2], &x[7], &x[8], &x[13]);
+        shim_chacha_quarter_round(&x[3], &x[4], &x[9], &x[14]);
+    }
+    for (uint32_t i = 0; i < 16U; ++i)
+        shim_store_le32(&stream_bytes[i * 4U], x[i] + state_words[i]);
+    if (driver_compat_x64_guest_copy_to(
+            guest, stream_address, stream_bytes, 64U) != 0)
+        return -1;
+    state_words[12] += 1U;
+    shim_store_le32(counter_bytes, state_words[12]);
+    if (driver_compat_x64_guest_copy_to(
+            guest, state_address + 48U, counter_bytes, 4U) != 0)
+        return -1;
+    *return_value = 0U;
+    return 0;
+}
 
 #define SHIM_EXPORT(name_literal, id, function) \
     {name_literal, (uint32_t)(sizeof(name_literal) - 1U), id, function}
@@ -13914,6 +14996,43 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 DRIVER_COMPAT_LINUX_SHIM_RELEASE_FIRMWARE,
                 shim_release_firmware),
 #endif
+    SHIM_EXPORT("textsearch_register",
+                DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_REGISTER,
+                shim_textsearch_register),
+    SHIM_EXPORT("textsearch_unregister",
+                DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_UNREGISTER,
+                shim_textsearch_unregister),
+    SHIM_EXPORT("__register_nls",
+                DRIVER_COMPAT_LINUX_SHIM_NLS_REGISTER,
+                shim_nls_register),
+    SHIM_EXPORT("unregister_nls",
+                DRIVER_COMPAT_LINUX_SHIM_NLS_UNREGISTER,
+                shim_nls_unregister),
+    SHIM_EXPORT("crypto_register_shash",
+                DRIVER_COMPAT_LINUX_SHIM_CRYPTO_REGISTER_SHASH,
+                shim_crypto_register_shash),
+    SHIM_EXPORT("crypto_unregister_shash",
+                DRIVER_COMPAT_LINUX_SHIM_CRYPTO_UNREGISTER_SHASH,
+                shim_crypto_unregister_shash),
+    SHIM_EXPORT("crypto_register_shashes",
+                DRIVER_COMPAT_LINUX_SHIM_CRYPTO_REGISTER_SHASHES,
+                shim_crypto_register_shashes),
+    SHIM_EXPORT("crypto_unregister_shashes",
+                DRIVER_COMPAT_LINUX_SHIM_CRYPTO_UNREGISTER_SHASHES,
+                shim_crypto_unregister_shashes),
+    SHIM_EXPORT("crypto_register_alg",
+                DRIVER_COMPAT_LINUX_SHIM_CRYPTO_REGISTER_ALG,
+                shim_crypto_register_alg),
+    SHIM_EXPORT("crypto_unregister_alg",
+                DRIVER_COMPAT_LINUX_SHIM_CRYPTO_UNREGISTER_ALG,
+                shim_crypto_unregister_alg),
+    SHIM_EXPORT("crc32_le", DRIVER_COMPAT_LINUX_SHIM_CRC32_LE,
+                shim_crc32_le),
+    SHIM_EXPORT("__crypto_xor", DRIVER_COMPAT_LINUX_SHIM_CRYPTO_XOR,
+                shim_crypto_xor),
+    SHIM_EXPORT("chacha_block_generic",
+                DRIVER_COMPAT_LINUX_SHIM_CHACHA_BLOCK_GENERIC,
+                shim_chacha_block_generic),
 };
 
 _Static_assert(sizeof(builtin_exports) / sizeof(builtin_exports[0]) ==
@@ -14005,7 +15124,9 @@ static int linux_pci_layout_valid(
             layout->pci_dev.irq, layout->pci_dev.resource,
             layout->device.size, layout->device.parent, layout->device.bus,
             layout->device.driver, layout->device.driver_data,
-            layout->device.class,
+            layout->device.class, layout->device.kobj,
+            layout->device.init_name,
+            layout->kobject.size, layout->kobject.name,
             layout->device_driver.size, layout->device_driver.name,
             layout->device_driver.bus,
             layout->bus_type.size, layout->bus_type.name,
@@ -14050,11 +15171,20 @@ static int linux_pci_layout_valid(
     const driver_compat_linux_device_layout_t *device = &layout->device;
     const uint32_t device_offsets[] = {
         device->parent, device->bus, device->driver,
-        device->driver_data, device->class,
+        device->driver_data, device->class, device->kobj,
+        device->init_name,
     };
-    const uint32_t device_widths[] = {8U, 8U, 8U, 8U, 8U};
+    const uint32_t device_widths[] = {8U, 8U, 8U, 8U, 8U, 8U, 8U};
     if (!linux_layout_ranges_valid(device->size, device_offsets,
-                                   device_widths, 5U))
+                                   device_widths, 7U))
+        return 0;
+
+    const driver_compat_linux_kobject_layout_t *kobject = &layout->kobject;
+    const uint32_t kobject_offsets[] = {kobject->name};
+    if (!linux_layout_ranges_valid(kobject->size, kobject_offsets,
+                                   pointer_widths, 1U) ||
+        device->kobj > device->size ||
+        kobject->size > device->size - device->kobj)
         return 0;
 
     const driver_compat_linux_device_driver_layout_t *device_driver =
@@ -15085,6 +16215,27 @@ static int resolve_kernel_data_import(
         *value_out = 0U;
         return 0;
     }
+    /* Linux exports its character-classification table as data. The loader
+     * keeps a read-only guest copy of the exact Linux 6.8 encoding; modules
+     * such as ts_kmp import it directly. The module CRC is still checked by
+     * the loader's version validator after this resolution. */
+    if (symbol_name_length == sizeof("_ctype") - 1U &&
+        bounded_string_matches(symbol_name, symbol_name_length, "_ctype",
+                               sizeof("_ctype") - 1U)) {
+        const driver_compat_linux_kernel_symbol_crc_t *entry =
+            profile_find_symbol(binding->profile, symbol_name,
+                                symbol_name_length);
+        if (!entry ||
+            entry->percpu_offset !=
+                DRIVER_COMPAT_LINUX_KERNEL_SYMBOL_NOT_PERCPU ||
+            !module_import_policy_valid(binding, symbol_name,
+                                        symbol_name_length,
+                                        module_metadata))
+            return -1;
+        *slot_out = DRIVER_COMPAT_ELF64_KERNEL_DATA_CTYPE;
+        *value_out = 0U;
+        return 0;
+    }
     return -1;
 }
 
@@ -15470,6 +16621,7 @@ int driver_compat_linux_shim_cleanup_dma(
             return -1;
     }
     if (runner->dma_active_count) return -1;
+    if (linux_dma_tx_pool_destroy(runner) != 0) return -1;
     runner->dma_guest_device = 0;
     runner->dma_streaming_address_bits = runner->dma_max_address_bits;
     runner->dma_coherent_address_bits = 32U;
@@ -15587,8 +16739,11 @@ int driver_compat_linux_module_start(
         return -1;
     }
     if (module->init_entry == DRIVER_COMPAT_ELF64_ENTRY_ABSENT) {
-        /* Linux modules without module_init() become active after relocation. */
+        /* Linux modules without module_init() become active after relocation.
+         * Leave the DBT instance idle (halted) so later callback services and
+         * an optional cleanup_module can run without a synthetic init call. */
         module->init_status = 0;
+        module->instance->state = DRIVER_COMPAT_X64_HALTED;
         module->state = DRIVER_COMPAT_LINUX_MODULE_ACTIVE;
         return 0;
     }
@@ -15845,8 +17000,9 @@ int driver_compat_linux_shim_take_napi(
         !(runner = runner_context_from(binding->driver_context)) ||
         instance->state != DRIVER_COMPAT_X64_HALTED ||
         !linux_napi_profile_valid(runner) ||
-        !linux_netdev_lifecycle_table_valid(runner))
-        return -1;
+        !linux_netdev_lifecycle_table_valid(runner)) {
+                return -1;
+    }
     *napi_address_out = 0U;
     *poll_entry_out = 0U;
     *budget_out = 0U;
@@ -15854,6 +17010,19 @@ int driver_compat_linux_shim_take_napi(
         driver_compat_linux_netdev_lifecycle_t *owner =
             &runner->netdev_lifecycles[i];
         uint64_t state, next, prev, poll;
+        if (owner->active != 0U && owner->napi_queue_state != 0U &&
+            owner->napi_address &&
+            owner->napi_address <= UINT64_MAX - 48U) {
+            uint64_t dn_state = 0U, dn_next = 0U, dn_prev = 0U, dn_poll = 0U;
+            (void)linux_guest_read_u64(instance, owner->napi_address + 16U,
+                                       &dn_state);
+            (void)linux_guest_read_u64(instance, owner->napi_address,
+                                       &dn_next);
+            (void)linux_guest_read_u64(instance, owner->napi_address + 8U,
+                                       &dn_prev);
+            (void)linux_guest_read_u64(instance, owner->napi_address + 40U,
+                                       &dn_poll);
+                                                                                            }
         if (owner->active == 0U || owner->napi_queue_state == 0U) continue;
         if (owner->active != 1U || owner->napi_queue_state != 1U ||
             owner->state != DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED ||
@@ -15896,32 +17065,169 @@ int driver_compat_linux_shim_complete_napi(
         !(runner = runner_context_from(binding->driver_context)) ||
         instance->state != DRIVER_COMPAT_X64_HALTED ||
         !linux_napi_profile_valid(runner) ||
-        !linux_netdev_lifecycle_table_valid(runner))
-        return -1;
+        !linux_netdev_lifecycle_table_valid(runner)) {
+                        return -1;
+    }
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_MAX; ++i)
         if (runner->netdev_lifecycles[i].active == 1U &&
             runner->netdev_lifecycles[i].napi_address == napi_address) {
             owner = &runner->netdev_lifecycles[i];
             break;
         }
-    if (!owner || owner->state !=
-            DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED ||
-        owner->napi_queue_state != 2U || owner->napi_weight != 64U ||
-        linux_guest_read_u64(instance, napi_address + 16U, &state) != 0 ||
+    if (!owner) {
+                return -1;
+    }
+    if (owner->state != DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED ||
+        owner->napi_queue_state != 2U || owner->napi_weight != 64U) {
+                                return -1;
+    }
+    if (linux_guest_read_u64(instance, napi_address + 16U, &state) != 0 ||
         linux_guest_read_u64(instance, napi_address, &next) != 0 ||
-        linux_guest_read_u64(instance, napi_address + 8U, &prev) != 0 ||
-        next != napi_address || prev != napi_address)
-        return -1;
+        linux_guest_read_u64(instance, napi_address + 8U, &prev) != 0) {
+                return -1;
+    }
+                        if (next != napi_address || prev != napi_address) {
+                return -1;
+    }
     if (work_done == owner->napi_weight) {
-        if (state != (UINT64_C(1) | UINT64_C(16))) return -1;
+        if (state != (UINT64_C(1) | UINT64_C(16))) {
+                        return -1;
+        }
         owner->napi_queue_state = 1U;
         return 0;
     }
     /* A short Linux poll must have called napi_complete_done and cleared
      * SCHED/MISSED before returning. Preserve only the registered-list bit. */
-    if (state != UINT64_C(16)) return -1;
+    if (state != UINT64_C(16)) {
+                return -1;
+    }
     owner->napi_queue_state = 0U;
     return 0;
+}
+
+static int linux_skb_discard_private_quiescent(
+    driver_compat_linux_runner_context_t *runner,
+    driver_compat_x64_instance_t *guest, uint64_t skb_address) {
+    driver_compat_linux_skb_allocation_t *allocation = 0;
+    if (!runner || !guest || !skb_address ||
+        guest->state != DRIVER_COMPAT_X64_HALTED ||
+        runner->skb_reserved ||
+        runner->skb_allocation_count > DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX)
+        return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX; ++i)
+        if (runner->skb_allocations[i].active == 1U &&
+            runner->skb_allocations[i].skb_address == skb_address) {
+            allocation = &runner->skb_allocations[i];
+            break;
+        }
+    if (!allocation ||
+        allocation->owner_kind != DRIVER_COMPAT_LINUX_SKB_OWNER_PRIVATE ||
+        !allocation->head_address || !allocation->head_allocation_size ||
+        !allocation->skb_address)
+        return -1;
+    if (driver_compat_x64_guest_heap_free_alias_quiescent(
+            guest, allocation->head_address) != 0 ||
+        driver_compat_x64_guest_heap_free_alias_quiescent(
+            guest, allocation->skb_address) != 0)
+        return -1;
+    *allocation = (driver_compat_linux_skb_allocation_t){0};
+    runner->skb_allocation_count--;
+    return 0;
+}
+
+int driver_compat_linux_shim_build_tx_skb(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t netdev_address,
+    const uint8_t *frame, uint32_t length, uint64_t *skb_address_out) {
+    driver_compat_linux_runner_context_t *runner = 0;
+    const driver_compat_linux_skb_layout_t *layout;
+    driver_compat_linux_netdev_lifecycle_t *owner = 0;
+    uint64_t skb = 0U, head = 0U;
+    uint32_t capacity;
+    int allocation_result;
+
+    if (!binding_valid(binding) || !instance || !frame ||
+        !skb_address_out || !netdev_address || (netdev_address & 7U) ||
+        length < OS_NETDEV_ETHERNET_MIN_FRAME ||
+        length > OS_NETDEV_ETHERNET_MAX_FRAME ||
+        !(runner = runner_context_from(binding->driver_context)) ||
+        instance->state != DRIVER_COMPAT_X64_HALTED ||
+        !linux_skb_profile_valid(runner) ||
+        !linux_netdev_lifecycle_table_valid(runner))
+        return -1;
+    *skb_address_out = 0U;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_MAX; ++i) {
+        driver_compat_linux_netdev_lifecycle_t *candidate =
+            &runner->netdev_lifecycles[i];
+        if (candidate->active == 1U &&
+            candidate->state ==
+                DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED &&
+            candidate->netdev_address == netdev_address) {
+            owner = candidate;
+            break;
+        }
+    }
+    if (!owner) {
+                return -1;
+    }
+
+    /* e1000's ndo_start_xmit calls __skb_pad() for frames shorter than
+     * ETH_ZLEN; reserve that tailroom so the tracked private linear skb can
+     * take the fast zero-only pad path. */
+    capacity = length < 60U ? 60U : length;
+    allocation_result = linux_skb_allocate(
+        runner, instance, capacity, 0U, 0U, 0U, 0U, &skb, 1);
+    if (allocation_result != 0 || !skb) {
+                                                return -1;
+    }
+    layout = &runner->guest_skb_layout;
+    if (linux_skb_guest_read64(instance, skb, layout->skb_head_offset,
+                               &head) != 0) {
+        (void)linux_skb_discard_private_quiescent(runner, instance, skb);
+        return -1;
+    }
+    if (driver_compat_x64_guest_copy_to(
+            instance, head, frame, length) != 0 ||
+        linux_skb_guest_write64(
+            instance, skb, layout->skb_dev_offset, netdev_address) != 0 ||
+        linux_skb_guest_write32(
+            instance, skb, layout->skb_tail_offset, length) != 0 ||
+        linux_skb_guest_write32(
+            instance, skb, layout->skb_len_offset, length) != 0) {
+        (void)linux_skb_guest_write32(
+            instance, skb, layout->skb_tail_offset, 0U);
+        (void)linux_skb_guest_write32(
+            instance, skb, layout->skb_len_offset, 0U);
+        if (linux_skb_discard_private_quiescent(
+                runner, instance, skb) != 0) return -1;
+        return -1;
+    }
+    *skb_address_out = skb;
+    return 0;
+}
+
+int driver_compat_linux_shim_discard_tx_skb(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t skb_address) {
+    driver_compat_linux_runner_context_t *runner;
+    driver_compat_linux_skb_allocation_t *allocation = 0;
+    if (!binding_valid(binding) || !instance || !skb_address ||
+        instance->state != DRIVER_COMPAT_X64_HALTED ||
+        !(runner = runner_context_from(binding->driver_context)) ||
+        !linux_skb_profile_valid(runner) ||
+        !linux_skb_allocation_table_valid_state(runner, instance, 1))
+        return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX; ++i)
+        if (runner->skb_allocations[i].active == 1U &&
+            runner->skb_allocations[i].skb_address == skb_address) {
+            allocation = &runner->skb_allocations[i];
+            break;
+        }
+    if (!allocation || allocation->owner_kind !=
+            DRIVER_COMPAT_LINUX_SKB_OWNER_PRIVATE)
+        return -1;
+    return linux_skb_discard_private_quiescent(
+        runner, instance, skb_address);
 }
 
 int driver_compat_linux_shim_workqueues_quiescent(

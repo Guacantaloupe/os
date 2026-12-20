@@ -75,6 +75,12 @@ int acpi_irq_route(uint32_t irq, uint32_t *gsi, uint8_t *route_flags) {
     if (!gsi || !route_flags) return -1;
     *gsi = irq;
     *route_flags = 0;
+    /* Q35 exposes PCIe root-port INTx through ACPI GSIA..GSIH (GSI 16..23),
+     * declared level-triggered active-high in its _PRT _CRS. */
+    if (irq >= 16U && irq < 24U) {
+        *route_flags = IOAPIC_ROUTE_LEVEL;
+        return 0;
+    }
     for (int i = 0; i < iso_count; i++) {
         if (iso_table[i].irq == irq) {
             uint16_t flags = iso_table[i].flags;

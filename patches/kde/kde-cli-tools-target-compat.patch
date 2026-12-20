@@ -1,0 +1,117 @@
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 60a3069..d68e474 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -85,8 +85,10 @@ endif()
+ 
+ function(install_compat_symlink executable_target)
+     add_custom_command(TARGET ${executable_target} POST_BUILD
+-                    COMMAND ${CMAKE_COMMAND} -E create_symlink ${executable_target} ${executable_target}5)
+-    install(FILES ${CMAKE_CURRENT_BINARY_DIR}/${executable_target}5 DESTINATION ${KDE_INSTALL_FULL_BINDIR})
++                    COMMAND ${CMAKE_COMMAND} -E copy_if_different
++                        $<TARGET_FILE:${executable_target}>
++                        ${CMAKE_CURRENT_BINARY_DIR}/${executable_target}5)
++    install(PROGRAMS ${CMAKE_CURRENT_BINARY_DIR}/${executable_target}5 DESTINATION ${KDE_INSTALL_BINDIR})
+ endfunction()
+ 
+ add_subdirectory(keditfiletype)
+diff --git a/kioclient/kioclient.cpp b/kioclient/kioclient.cpp
+index 6d94d2f..8aefdeb 100644
+--- a/kioclient/kioclient.cpp
++++ b/kioclient/kioclient.cpp
+@@ -30,7 +30,7 @@
+ #include <QDebug>
+ #include <QFileDialog>
+ #include <QUrlQuery>
+-#include <iostream>
++#include <cstdio>
+ 
+ bool ClientApp::m_ok = true;
+ static bool s_interactive = false;
+@@ -294,10 +294,11 @@ void ClientApp::slotEntries(KIO::Job *, const KIO::UDSEntryList &list)
+ {
+     for (const auto &entry : list) {
+         // For each file...
+-        std::cout << qPrintable(entry.stringValue(KIO::UDSEntry::UDS_NAME)) << '\n';
++        std::fprintf(stdout, "%s\n", qPrintable(entry.stringValue(KIO::UDSEntry::UDS_NAME)));
+     }
+ 
+-    std::cout << std::endl;
++    std::fputc('\n', stdout);
++    std::fflush(stdout);
+ }
+ 
+ bool ClientApp::doList(const QStringList &urls)
+@@ -545,7 +546,7 @@ void ClientApp::slotDialogCanceled()
+ void ClientApp::slotPrintData(KIO::Job *, const QByteArray &data)
+ {
+     if (!data.isEmpty()) {
+-        std::cout.write(data.constData(), data.size());
++        std::fwrite(data.constData(), 1, static_cast<size_t>(data.size()), stdout);
+     }
+ }
+ 
+@@ -553,14 +554,15 @@ static void showStatField(const KIO::UDSEntry &entry, uint field, const char *na
+ {
+     if (!entry.contains(field))
+         return;
+-    std::cout << qPrintable(QString::fromLocal8Bit(name).leftJustified(20, ' ')) << "  ";
++    std::fputs(qPrintable(QString::fromLocal8Bit(name).leftJustified(20, ' ')), stdout);
++    std::fputs("  ", stdout);
+ 
+     if (field == KIO::UDSEntry::UDS_ACCESS) {
+-        std::cout << qPrintable(QString("0%1").arg(entry.numberValue(field), 3, 8, QLatin1Char('0')));
++        std::fputs(qPrintable(QString("0%1").arg(entry.numberValue(field), 3, 8, QLatin1Char('0'))), stdout);
+     } else if (field == KIO::UDSEntry::UDS_FILE_TYPE) {
+-        std::cout << qPrintable(QString("0%1").arg((entry.numberValue(field) & S_IFMT), 6, 8, QLatin1Char('0')));
++        std::fputs(qPrintable(QString("0%1").arg((entry.numberValue(field) & S_IFMT), 6, 8, QLatin1Char('0'))), stdout);
+     } else if (field & KIO::UDSEntry::UDS_STRING) {
+-        std::cout << qPrintable(entry.stringValue(field));
++        std::fputs(qPrintable(entry.stringValue(field)), stdout);
+     } else if ((field & KIO::UDSEntry::UDS_TIME) == KIO::UDSEntry::UDS_TIME) {
+         // The previous comparison is necessary because the value
+         // of UDS_TIME is 0x04000000|UDS_NUMBER which is 0x06000000.
+@@ -569,11 +571,12 @@ static void showStatField(const KIO::UDSEntry &entry, uint field, const char *na
+         // The same would happen if UDS_NUMBER were tested first.
+         const QDateTime dt = QDateTime::fromSecsSinceEpoch(entry.numberValue(field));
+         if (dt.isValid())
+-            std::cout << qPrintable(dt.toString(Qt::TextDate));
++            std::fputs(qPrintable(dt.toString(Qt::TextDate)), stdout);
+     } else if (field & KIO::UDSEntry::UDS_NUMBER) {
+-        std::cout << entry.numberValue(field);
++        std::fprintf(stdout, "%lld", (long long)entry.numberValue(field));
+     }
+-    std::cout << std::endl;
++    std::fputc('\n', stdout);
++    std::fflush(stdout);
+ }
+ 
+ void ClientApp::slotStatResult(KJob *job)
+diff --git a/ksvgtopng/ksvgtopng.cpp b/ksvgtopng/ksvgtopng.cpp
+index 1c04efb..06c1810 100644
+--- a/ksvgtopng/ksvgtopng.cpp
++++ b/ksvgtopng/ksvgtopng.cpp
+@@ -4,10 +4,8 @@
+ 
+ #include <QPainter>
+ #include <QSvgRenderer>
+-#include <iostream>
+-
+-using std::cout;
+-using std::endl;
++#include <cstdio>
++#include <cstdlib>
+ 
+ int main(int argc, char **argv)
+ {
+@@ -17,8 +15,8 @@ int main(int argc, char **argv)
+     QGuiApplication app(argc, argv);
+ 
+     if (argc < 5) {
+-        cout << "Usage : ksvgtopng width height svgfilename outputfilename" << endl;
+-        cout << "Please use full path name for svgfilename" << endl;
++        std::fputs("Usage : ksvgtopng width height svgfilename outputfilename\n", stdout);
++        std::fputs("Please use full path name for svgfilename\n", stdout);
+         return -1;
+     }
+ 

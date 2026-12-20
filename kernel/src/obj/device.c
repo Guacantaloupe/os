@@ -824,7 +824,12 @@ int device_io_range_authorized(struct thread *t, int device_handle,
 
 int device_irq_line_authorized(struct thread *t, int device_handle,
                                uint32_t irq_line) {
-    if (irq_line >= 16) return -1;
+    /* Legacy INTx lines are authorized by the device's Interrupt Line.
+     * PCIe root ports expose INTx through the ACPI _PRT GSIA..GSIH link
+     * devices (GSI 16..23), which the firmware's PIC-mode Interrupt Line
+     * field does not name. Trusted manifests may grant one of those GSIs
+     * for a PCI device with a valid INTx pin. */
+    if (irq_line >= 24) return -1;
     sched_lock();
     device_t *device = device_for_manager_thread(t, device_handle);
     int identity_ok = device && !device->faulted &&
@@ -836,7 +841,8 @@ int device_irq_line_authorized(struct thread *t, int device_handle,
         : UINT32_MAX;
     uint8_t line = (uint8_t)interrupt;
     uint8_t pin = (uint8_t)(interrupt >> 8);
-    int allowed = identity_ok && line == irq_line && pin >= 1 && pin <= 4;
+    int allowed = identity_ok && pin >= 1 && pin <= 4 &&
+                  (irq_line >= 16 || line == irq_line);
     device_unlock_and_handoff_dead(t);
     return allowed ? 0 : -1;
 }

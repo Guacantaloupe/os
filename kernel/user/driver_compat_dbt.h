@@ -335,6 +335,11 @@ typedef struct {
     uint64_t debug_dma_write_watch_iova;
     uint32_t debug_dma_write_watch_count;
     uint32_t debug_dma_write_watch_reserved;
+    /* While a synchronous nested callback runs on a caller-provided heap
+     * stack, guest stack instructions are confined to that window instead of
+     * the primary image stack. Zero size selects the primary stack. */
+    uint32_t callback_stack_base;
+    uint32_t callback_stack_size;
 } driver_compat_x64_instance_t;
 
 typedef int (*driver_compat_x64_hostcall_handler_t)(
@@ -362,6 +367,16 @@ int driver_compat_x64_init_protected(
     uint32_t code_size, const uint8_t *data, uint32_t data_size,
     uint32_t readonly_data_size, const uint32_t *hostcall_ids,
     uint32_t hostcall_count);
+/* Same as driver_compat_x64_init_protected, but with an explicit guest offset
+ * for the hostcall thunk block. This is required when generated code places
+ * further executable stubs (for example the guest return/indirect thunks)
+ * after the hostcall thunks. The legacy entry point derives the block from
+ * the end of the code image. */
+int driver_compat_x64_init_protected_with_hostcall_start(
+    driver_compat_x64_instance_t *instance, const uint8_t *code,
+    uint32_t code_size, const uint8_t *data, uint32_t data_size,
+    uint32_t readonly_data_size, const uint32_t *hostcall_ids,
+    uint32_t hostcall_count, uint32_t hostcall_thunk_start);
 int driver_compat_x64_set_guest_heap_size(
     driver_compat_x64_instance_t *instance, uint32_t heap_size);
 int driver_compat_x64_set_mmio_write_sync_hook(
@@ -566,8 +581,18 @@ int driver_compat_x64_guest_heap_free_alias(
 /* Runner teardown may release an alias after its guest has halted. */
 int driver_compat_x64_guest_heap_free_alias_quiescent(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+/* Trusted runner helpers may build a guest object (for example, one TX skb)
+ * while the guest is halted. This is the halted-state counterpart of the
+ * hostcall-gated alias allocator. */
+int driver_compat_x64_guest_heap_alloc_alias_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint64_t alias_base, uint8_t permissions, uint64_t *guest_address_out);
 /* Return the exact live alias size while servicing a hostcall. */
 int driver_compat_x64_guest_heap_alias_size(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint64_t *size_out);
+/* Halted-state counterpart used by trusted runner helpers. */
+int driver_compat_x64_guest_heap_alias_size_quiescent(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     uint64_t *size_out);
 

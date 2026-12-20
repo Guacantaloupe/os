@@ -60,7 +60,7 @@ static inline int driver_dma_buffer_create_cpu_ex(
         ? syscall2(SYS_MEMOBJ_CREATE, broker_cap, object_pages)
         : syscall3(SYS_MEMOBJ_CREATE_ALIGNED, broker_cap, object_pages,
                    alignment_pages);
-    if (cap == UINT64_MAX) return -1;
+        if (cap == UINT64_MAX) return -1;
     buffer->object_cap = cap;
     buffer->device_cap = device_cap;
     buffer->virtual_base = virtual_base;
@@ -69,7 +69,9 @@ static inline int driver_dma_buffer_create_cpu_ex(
     buffer->dma_offset_pages = dma_offset_pages;
     buffer->dma_pages = dma_pages;
     buffer->cpu_map_flags = cpu_map_flags;
-    if (syscall3(SYS_MEMOBJ_MAP, cap, virtual_base, cpu_map_flags) != 0) {
+    uint64_t map_result = syscall3(SYS_MEMOBJ_MAP, cap, virtual_base,
+                                   cpu_map_flags);
+        if (map_result != 0) {
         if (syscall2(SYS_CAP_REVOKE, cap,
                      CAP_READ | CAP_WRITE | CAP_GRANT) == 0)
             *buffer = (driver_dma_buffer_t){ .object_cap = UINT64_MAX };
@@ -265,7 +267,7 @@ static inline int driver_dma_buffer_destroy(uint64_t device_cap,
         }
         buffer->cpu_mapped = 0;
     }
-    if (syscall2(SYS_CAP_REVOKE, buffer->object_cap,
+        if (syscall2(SYS_CAP_REVOKE, buffer->object_cap,
                  CAP_READ | CAP_WRITE | CAP_GRANT) != 0)
         return -1;
     *buffer = (driver_dma_buffer_t)DRIVER_DMA_BUFFER_INITIALIZER;

@@ -422,6 +422,7 @@ def extract_layout(btf: Btf) -> dict[str, object]:
     class_struct = btf.struct("class")
     bus_struct = btf.struct("pci_bus")
     resource_struct = btf.struct("resource")
+    kobject_struct = btf.struct("kobject")
 
     id_fields: dict[str, int] = {}
     for name in ("vendor", "device", "subvendor", "subdevice", "class",
@@ -476,8 +477,16 @@ def extract_layout(btf: Btf) -> dict[str, object]:
     pdev_fields["resource"] = resource_offset
 
     btf.pointer_field(device_struct, "driver_data")
+    kobj_offset, embedded_kobject = btf.field(
+        device_struct, "kobj", kobject_struct.size_or_type)
+    if embedded_kobject.kind != BTF_KIND_STRUCT or \
+            embedded_kobject.name != "kobject":
+        raise BtfError("device.kobj is not the embedded struct kobject")
     device_fields = {name: btf.pointer_field(device_struct, name)
-                     for name in ("parent", "bus", "driver", "driver_data", "class")}
+                     for name in ("parent", "bus", "driver", "driver_data",
+                                  "class", "init_name")}
+    device_fields["kobj"] = kobj_offset
+    kobject_fields = {"name": btf.pointer_field(kobject_struct, "name")}
     device_driver_fields = {
         "name": btf.pointer_field(device_driver_struct, "name"),
         "bus": btf.pointer_field(device_driver_struct, "bus"),
@@ -507,6 +516,8 @@ def extract_layout(btf: Btf) -> dict[str, object]:
         "pci_bus": {"size": bus_struct.size_or_type, "fields": bus_fields},
         "resource": {"size": resource_struct.size_or_type,
                      "fields": resource_fields},
+        "kobject": {"size": kobject_struct.size_or_type,
+                    "fields": kobject_fields},
     }
     return structs
 

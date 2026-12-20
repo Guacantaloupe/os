@@ -2,6 +2,7 @@ param(
     [ValidateSet('x86_64', 'aarch64')]
     [string]$Architecture = 'x86_64',
     [switch]$EnableEgl,
+    [switch]$EnableGbm,
     [switch]$EnableHardwareDrivers
 )
 
@@ -228,11 +229,11 @@ $mesonArgs = @(
     '-Dvulkan-drivers=',
     '-Dglx=disabled',
     "-Degl=$(if ($EnableEgl) { 'enabled' } else { 'disabled' })",
-    "-Dgbm=$(if ($EnableHardwareDrivers) { 'enabled' } else { 'disabled' })",
+    "-Dgbm=$(if ($EnableGbm -or $EnableHardwareDrivers) { 'enabled' } else { 'disabled' })",
     '-Dllvm=disabled',
     "-Dmesa-clc=$(if ($enableIris) { 'system' } else { 'auto' })",
     '-Dgles1=disabled',
-    '-Dgles2=disabled',
+    "-Dgles2=$(if ($EnableEgl -or $EnableHardwareDrivers) { 'enabled' } else { 'disabled' })",
     "-Dopengl=$(if ($EnableHardwareDrivers) { 'false' } else { 'true' })",
     '-Dbuild-tests=false',
     '-Dlibdrm:tests=false',
@@ -248,6 +249,9 @@ $mesonArgs = @(
     '-Dbuildtype=release',
     '-Dcpp_std=c++23'
 )
+if ($EnableGbm -or $EnableHardwareDrivers) {
+    $mesonArgs += '-Dgbm-backends-path=/usr/lib/gbm'
+}
 $mesonArgs += if ($EnableEgl -or $EnableHardwareDrivers) {
     '-Dallow-fallback-for=libdrm'
 } else {

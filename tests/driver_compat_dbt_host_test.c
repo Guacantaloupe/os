@@ -1185,10 +1185,129 @@ static int test_shared_guest_pointer_identity(void) {
     return 0;
 }
 
+static int test_push_immediate_and_cs_call(void) {
+    static const uint8_t code[] = {
+        0x6A, 0x80,                         /* pushq $-128 (sign-extended) */
+        0x58,                               /* popq %rax */
+        0x68, 0x00, 0x00, 0x00, 0x80,       /* pushq $-2147483648 */
+        0x59,                               /* popq %rcx */
+        0x2E, 0xE8, 0x01, 0x00, 0x00, 0x00, /* cs call rel32 +1 */
+        0x90,                               /* nop (call return target) */
+        0xC3,                               /* ret */
+    };
+    const char *name = "push-immediate-and-cs-call";
+    driver_compat_x64_instance_t *instance = new_instance();
+    if (!instance) return fail(name, "allocation failed");
+    int result = driver_compat_x64_init(instance, code, sizeof(code), NULL, 0U);
+    if (result == 0) result = driver_compat_x64_start(instance, 0U, 64U);
+    if (result != 0 || run_to_halt(instance) != 0 ||
+        instance->gpr[DRIVER_COMPAT_X64_RAX] != UINT64_C(0xffffffffffffff80) ||
+        instance->gpr[DRIVER_COMPAT_X64_RCX] != UINT64_C(0xffffffff80000000)) {
+        driver_compat_x64_destroy(instance);
+        free(instance);
+        return fail(name, "immediate push sign extension or CS-prefixed call failed");
+    }
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    puts("PASS push-immediate-and-cs-call");
+    return 0;
+}
+
+static int dbt_test_hostcall_handler(void *context, uint32_t shim_id,
+                                     const driver_compat_x64_instance_t *guest,
+                                     uint64_t *return_value) {
+    uint32_t *seen = (uint32_t *)context;
+    (void)guest;
+    if (seen) *seen = shim_id;
+    if (return_value) *return_value = UINT64_C(0x55);
+    return 0;
+}
+
+static int test_explicit_hostcall_thunk_start(void) {
+    static const uint8_t code[] = {
+        0xEB, 0x06,                         /* jmp short +6 -> offset 8 */
+        0x90, 0x90, 0x90, 0x90, 0x90, 0x90, /* padding instruction boundaries */
+        0x0F, 0x0B, 0x78, 0x56, 0x34, 0x12, /* hostcall thunk id 0x12345678 */
+        0xC3,                               /* ret after thunk */
+        0xC3,                               /* trailing executable byte */
+    };
+    const uint32_t ids[] = {0x12345678U};
+    const uint32_t expected_id = 0x12345678U;
+    const char *name = "explicit-hostcall-thunk-start";
+    driver_compat_x64_instance_t *instance = new_instance();
+    uint32_t seen = 0U;
+    if (!instance) return fail(name, "allocation failed");
+    int result = driver_compat_x64_init_protected_with_hostcall_start(
+        instance, code, sizeof(code), NULL, 0U, 0U, ids, 1U, 8U);
+    if (result != 0 || instance->hostcall_thunk_start != 8U) {
+        driver_compat_x64_destroy(instance);
+        free(instance);
+        return fail(name, "explicit thunk start rejected");
+    }
+    result = driver_compat_x64_start(instance, 0U, 64U);
+    driver_compat_x64_step_t step = DRIVER_COMPAT_X64_STEP_BAD_STATE;
+    for (uint32_t i = 0; i < 16U; ++i) {
+        step = driver_compat_x64_step(instance);
+        if (step == DRIVER_COMPAT_X64_STEP_HOSTCALL) break;
+    }
+    if (result != 0 || step != DRIVER_COMPAT_X64_STEP_HOSTCALL ||
+        instance->pending_hostcall_id != expected_id ||
+        driver_compat_x64_dispatch_hostcall(instance, dbt_test_hostcall_handler,
+                                           &seen) != 0 ||
+        seen != expected_id ||
+        driver_compat_x64_step(instance) != DRIVER_COMPAT_X64_STEP_HALTED) {
+        driver_compat_x64_destroy(instance);
+        free(instance);
+        return fail(name, "thunk outside the image tail was not dispatched");
+    }
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    puts("PASS explicit-hostcall-thunk-start");
+    return 0;
+}
+
+static int test_nested_callback_heap_stack(void) {
+    static const uint8_t code[] = {
+        0x6A, 0x2A,                         /* pushq $0x2a */
+        0x58,                               /* popq %rax */
+        0xC3,                               /* ret to nested callback sentinel */
+    };
+    const char *name = "nested-callback-heap-stack";
+    driver_compat_x64_instance_t *instance = new_instance();
+    uint64_t stack_address = 0U;
+    uint64_t result_value = 0U;
+    if (!instance) return fail(name, "allocation failed");
+    int result = driver_compat_x64_init(instance, code, sizeof(code), NULL, 0U);
+    if (result == 0) result = driver_compat_x64_guest_heap_alloc_staged(
+        instance, 16384U, &stack_address);
+    if (result != 0 || !stack_address) {
+        driver_compat_x64_destroy(instance);
+        free(instance);
+        return fail(name, "guest heap stack allocation failed");
+    }
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    instance->pending_hostcall_id = 0x13572468U;
+    result = driver_compat_x64_call_nested(
+        instance, 0U, NULL, (uint32_t)stack_address, 16384U, 64U, 0U,
+        dbt_test_hostcall_handler, NULL, &result_value);
+    if (result != 0 || result_value != 0x2AU) {
+        driver_compat_x64_destroy(instance);
+        free(instance);
+        return fail(name, "nested callback did not push/pop on its heap stack");
+    }
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    puts("PASS nested-callback-heap-stack");
+    return 0;
+}
+
 int main(void) {
     int failures = 0;
     failures += test_arithmetic_branch();
     failures += test_push_pop_flags_direction_flag();
+    failures += test_push_immediate_and_cs_call();
+    failures += test_explicit_hostcall_thunk_start();
+    failures += test_nested_callback_heap_stack();
     failures += test_shift_counts_at_or_above_operand_width();
     failures += test_rotate_masked_vs_effective_count();
     failures += test_cld_std_and_rep_movsb_backward();

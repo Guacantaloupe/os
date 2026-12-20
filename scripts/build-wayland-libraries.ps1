@@ -110,6 +110,30 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $meson install -C $output --destdir $stage
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
+# KWin and other consumers need the core protocol XML and a wayland-scanner
+# pkg-config entry. The target build disables the scanner (the host scanner is
+# built separately), so stage both explicitly.
+$waylandDataDir = Join-Path $stage 'usr/share/wayland'
+New-Item -ItemType Directory -Force -Path $waylandDataDir | Out-Null
+Copy-Item -LiteralPath (Join-Path $source 'protocol/wayland.xml') `
+    -Destination (Join-Path $waylandDataDir 'wayland.xml') -Force
+$waylandPrefix = [IO.Path]::GetFullPath($stage).Replace('\', '/')
+$scannerPath = [IO.Path]::GetFullPath($scanner).Replace('\', '/')
+$waylandScannerPc = @'
+prefix=__PREFIX__
+datarootdir=${prefix}/share
+pkgdatadir=${datarootdir}/wayland
+wayland_scanner=__SCANNER__
+
+Name: Wayland Scanner
+Description: Host protocol scanner for Wayland 1.26.0
+Version: 1.26.0
+'@
+$waylandScannerPc = $waylandScannerPc.Replace('__PREFIX__', "$waylandPrefix/usr").
+    Replace('__SCANNER__', $scannerPath)
+[IO.File]::WriteAllText((Join-Path $stage 'usr/lib/pkgconfig/wayland-scanner.pc'),
+    $waylandScannerPc, [Text.UTF8Encoding]::new($false))
+
 foreach ($library in @('libwayland-client.a', 'libwayland-server.a',
                        'libwayland-cursor.a', 'libwayland-egl.a')) {
     $artifact = Join-Path $stage "usr/lib/$library"

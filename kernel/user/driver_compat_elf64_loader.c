@@ -60,6 +60,34 @@
      DRIVER_COMPAT_ELF64_KMALLOC_CACHE_TOKEN_SIZE)
 #define ELF_KMALLOC_CACHE_DATA_BYTES \
     (ELF_KMALLOC_CACHE_TABLE_BYTES + ELF_KMALLOC_CACHE_TOKEN_BYTES)
+#define LINUX_CTYPE_TABLE_BYTES 256U
+
+/* The x86-64 retpoline thunk family covers all 16 general registers. Their
+ * guest jmp *reg stubs are two bytes for rax..rdi and three bytes for r8..r15. */
+#define ELF_GUEST_INDIRECT_THUNK_COUNT 16U
+#define ELF_GUEST_INDIRECT_THUNK_BYTES (8U * 2U + 8U * 3U)
+
+/* Linux 6.8 lib/ctype.c _ctype encoding (include/linux/ctype.h flag bits).
+ * This is a Linux ABI read-only object, not the host C library's ctype
+ * storage. */
+static const uint8_t linux_kernel_ctype_table[LINUX_CTYPE_TABLE_BYTES] = {
+    0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x28U, 0x28U, 0x28U, 0x28U, 0x28U, 0x08U, 0x08U,
+    0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U, 0x08U,
+    0xA0U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U,
+    0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x04U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U,
+    0x10U, 0x41U, 0x41U, 0x41U, 0x41U, 0x41U, 0x41U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U,
+    0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U,
+    0x10U, 0x42U, 0x42U, 0x42U, 0x42U, 0x42U, 0x42U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U,
+    0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x10U, 0x10U, 0x10U, 0x10U, 0x08U,
+    0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+    0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U, 0x00U,
+    0xA0U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U,
+    0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U, 0x10U,
+    0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U,
+    0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x10U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x01U, 0x02U,
+    0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U,
+    0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x10U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U, 0x02U
+};
 
 #define ELF_R_X86_64_64 1U
 #define ELF_R_X86_64_PC32 2U
@@ -997,6 +1025,30 @@ static int64_t signed_u64(uint64_t value) {
     return -1 - (int64_t)(~value);
 }
 
+/* Linux's retpoline indirect-call thunks are compiler ABI intrinsics for each
+ * x86-64 general register. The loader supplies the matching guest jmp *reg
+ * stub and lets the DBT validate the actual indirect target. */
+static int x86_indirect_thunk_register(const uint8_t *name, uint32_t length) {
+    static const char *const suffixes[ELF_GUEST_INDIRECT_THUNK_COUNT] = {
+        "rax", "rcx", "rdx", "rbx", "rsp", "rbp", "rsi", "rdi",
+        "r8", "r9", "r10", "r11", "r12", "r13", "r14", "r15",
+    };
+    const uint32_t prefix_length =
+        (uint32_t)(sizeof("__x86_indirect_thunk_") - 1U);
+    if (!name || length <= prefix_length ||
+        !bytes_equal(name, "__x86_indirect_thunk_", prefix_length))
+        return -1;
+    for (uint32_t i = 0; i < ELF_GUEST_INDIRECT_THUNK_COUNT; ++i) {
+        const char *suffix = suffixes[i];
+        uint32_t suffix_length = 0U;
+        while (suffix[suffix_length]) ++suffix_length;
+        if (length == prefix_length + suffix_length &&
+            bytes_equal(name + prefix_length, suffix, suffix_length))
+            return (int)i;
+    }
+    return -1;
+}
+
 static int resolve_undefined_symbol(
     const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
     uint16_t section_count, uint16_t symbol_table_index,
@@ -1072,30 +1124,20 @@ static int resolve_undefined_symbol(
                            name_offset, &name_length) != 0)
         return -1;
     if (!name_length) return -1;
-    if ((type == ELF_STT_FUNC || type == ELF_STT_NOTYPE) &&
-        ((name_length == sizeof("__x86_indirect_thunk_rax") - 1U &&
-          bytes_equal(&file[strings.offset + name_offset],
-                      "__x86_indirect_thunk_rax", name_length)) ||
-         (name_length == sizeof("__x86_indirect_thunk_rcx") - 1U &&
-          bytes_equal(&file[strings.offset + name_offset],
-                      "__x86_indirect_thunk_rcx", name_length)) ||
-         (name_length == sizeof("__x86_indirect_thunk_r8") - 1U &&
-          bytes_equal(&file[strings.offset + name_offset],
-                      "__x86_indirect_thunk_r8", name_length)))) {
-        uint32_t thunk_register =
-            name_length == sizeof("__x86_indirect_thunk_rax") - 1U
-                ? 0U
-                : (name_length == sizeof("__x86_indirect_thunk_rcx") - 1U
-                       ? 1U : 2U);
-        if (requires_module_versions && validate_versioned_symbol_crc(
-                validate_symbol_crc, resolver_context, module_versions,
-                module_version_count,
-                (const char *)&file[strings.offset + name_offset],
-                name_length) != 0)
-            return -1;
-        *shim_id_out = thunk_register;
-        *resolution_kind_out = ELF_IMPORT_GUEST_INDIRECT;
-        return 0;
+    if (type == ELF_STT_FUNC || type == ELF_STT_NOTYPE) {
+        const uint8_t *import_name = &file[strings.offset + name_offset];
+        int thunk_register =
+            x86_indirect_thunk_register(import_name, name_length);
+        if (thunk_register >= 0) {
+            if (requires_module_versions && validate_versioned_symbol_crc(
+                    validate_symbol_crc, resolver_context, module_versions,
+                    module_version_count, (const char *)import_name,
+                    name_length) != 0)
+                return -1;
+            *shim_id_out = (uint32_t)thunk_register;
+            *resolution_kind_out = ELF_IMPORT_GUEST_INDIRECT;
+            return 0;
+        }
     }
     /* This OS has no ftrace callback service. Never let a future Module.symvers
      * allowlist turn tracer registration into an ordinary guest hostcall. */
@@ -1625,15 +1667,19 @@ static int symbol_guest_address(
             return 0;
         }
         if (resolution_kind == ELF_IMPORT_GUEST_INDIRECT) {
-            static const uint8_t thunk_offsets[] = {0U, 2U, 4U};
-            uint64_t thunk_offset = (uint64_t)hostcall_thunk_start +
+            uint32_t register_index;
+            uint32_t thunk_offset;
+            uint64_t thunk_address;
+            if (shim_id >= ELF_GUEST_INDIRECT_THUNK_COUNT) return -1;
+            register_index = shim_id;
+            thunk_offset = register_index < 8U
+                ? register_index * 2U
+                : 16U + (register_index - 8U) * 3U;
+            thunk_address = (uint64_t)hostcall_thunk_start +
                 (uint64_t)hostcall_count * ELF_HOSTCALL_THUNK_SIZE +
-                (shim_id < sizeof(thunk_offsets)
-                    ? thunk_offsets[shim_id] : UINT8_MAX);
-            if (shim_id >= sizeof(thunk_offsets) ||
-                thunk_offset >= code_size)
-                return -1;
-            *address_out = thunk_offset;
+                (uint64_t)thunk_offset;
+            if (thunk_address >= code_size) return -1;
+            *address_out = thunk_address;
             return 0;
         }
         if (resolution_kind != ELF_IMPORT_HOSTCALL) return -1;
@@ -2056,18 +2102,11 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
     uint32_t got_slot_cursor = 0;
     uint32_t kernel_data_mask = 0U;
     uint32_t kernel_data_slot_offsets[
-        DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] = {UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX,
-                                                       UINT32_MAX};
+        DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] = {
+            UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+            UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+            UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
+            UINT32_MAX, UINT32_MAX};
     uint64_t kernel_data_values[
         DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] = {0};
     uint32_t hostcall_thunk_start = 0;
@@ -2269,17 +2308,18 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                              &got_relocation_count,
                              &kernel_data_mask, &return_thunk_required,
                              kernel_data_values) != 0 ||
-        module_code_size > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - 7U ||
+        module_code_size > DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX -
+            ELF_GUEST_INDIRECT_THUNK_BYTES ||
         hostcall_count >
             (DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - module_code_size -
-             7U) / ELF_HOSTCALL_THUNK_SIZE)
+             ELF_GUEST_INDIRECT_THUNK_BYTES) / ELF_HOSTCALL_THUNK_SIZE)
     {
         goto cleanup;
     }
     code_size = module_code_size +
                 hostcall_count * ELF_HOSTCALL_THUNK_SIZE;
     indirect_thunk_start = code_size;
-    code_size += 7U;
+    code_size += ELF_GUEST_INDIRECT_THUNK_BYTES;
     return_thunk_offset = code_size;
     if (return_thunk_required) {
         if (code_size >= DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX)
@@ -2363,6 +2403,8 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                           || slot ==
                              DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY
                     ? 16U
+                    : slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_CTYPE
+                    ? LINUX_CTYPE_TABLE_BYTES
                     : (uint32_t)sizeof(uint64_t);
                 if (add_aligned(0, data_size, 8U,
                                 DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
@@ -2400,7 +2442,11 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                 DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX - aligned)
             goto cleanup;
         percpu_offset = aligned;
-        if (add_aligned(percpu_offset, kernel_percpu_size,
+        /* The kernel per-CPU image occupies the first kernel_percpu_size
+         * bytes at percpu_offset; any module-owned per-CPU section follows
+         * it. add_aligned() returns an offset relative to its base, so pass
+         * base 0 here to keep module_percpu_offset a data-relative offset. */
+        if (add_aligned(0, percpu_offset + kernel_percpu_size,
                         module_alignment,
                         DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
                         &module_percpu_offset) != 0 ||
@@ -2432,7 +2478,8 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
             slot ==
                 DRIVER_COMPAT_ELF64_KERNEL_DATA_HUGETLB_STATIC_KEY ||
             slot ==
-                DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY)
+                DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY ||
+            slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_CTYPE)
             continue;
         uint32_t slot_bytes = slot ==
                 DRIVER_COMPAT_ELF64_KERNEL_DATA_SYSTEM_STATE
@@ -2457,6 +2504,16 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
             destination = &data_output[section_offsets[i]];
         for (uint64_t j = 0; j < section.size; ++j)
             destination[j] = file[section.offset + j];
+    }
+
+    if (kernel_data_slot_offsets[DRIVER_COMPAT_ELF64_KERNEL_DATA_CTYPE] !=
+        UINT32_MAX) {
+        uint32_t base = kernel_data_slot_offsets[
+            DRIVER_COMPAT_ELF64_KERNEL_DATA_CTYPE];
+        if ((uint64_t)base + LINUX_CTYPE_TABLE_BYTES > data_size)
+            goto cleanup;
+        for (uint32_t i = 0; i < LINUX_CTYPE_TABLE_BYTES; ++i)
+            data_output[base + i] = linux_kernel_ctype_table[i];
     }
 
     /* Keep the pinned kmalloc cache pointer table and opaque cache tokens in
@@ -2512,13 +2569,21 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                 (uint8_t)(hostcall_ids[i] >> (byte * 8U));
         code_output[offset + 6U] = 0xC3U;
     }
-    code_output[indirect_thunk_start] = 0xFFU;
-    code_output[indirect_thunk_start + 1U] = 0xE0U; /* jmp *%rax */
-    code_output[indirect_thunk_start + 2U] = 0xFFU;
-    code_output[indirect_thunk_start + 3U] = 0xE1U; /* jmp *%rcx */
-    code_output[indirect_thunk_start + 4U] = 0x41U;
-    code_output[indirect_thunk_start + 5U] = 0xFFU;
-    code_output[indirect_thunk_start + 6U] = 0xE0U; /* jmp *%r8 */
+    /* Generate the complete retpoline thunk family. Imported thunk symbols
+     * resolve to the matching jmp *reg stub; the DBT validates the indirect
+     * target against guest code boundaries. */
+    {
+        uint32_t cursor = indirect_thunk_start;
+        for (uint32_t register_index = 0U;
+             register_index < ELF_GUEST_INDIRECT_THUNK_COUNT;
+             ++register_index) {
+            uint8_t opcode;
+            if (register_index >= 8U) code_output[cursor++] = 0x41U;
+            opcode = (uint8_t)(0xE0U + (register_index & 7U));
+            code_output[cursor++] = 0xFFU;
+            code_output[cursor++] = opcode;
+        }
+    }
     if (return_thunk_required)
         code_output[return_thunk_offset] = 0xC3U;
 
@@ -2883,11 +2948,12 @@ int driver_compat_elf64_load_linux_x86_64_instance_filtered(
         ? (uint64_t)image_info->code_size + image_info->percpu_offset
         : 0U;
 
-    if (driver_compat_x64_init_protected(
+    if (driver_compat_x64_init_protected_with_hostcall_start(
             instance, code_scratch, image_info->code_size, data_scratch,
             image_info->data_size,
             image_info->readonly_data_size, image_info->hostcall_ids,
-            image_info->hostcall_count) != 0 ||
+            image_info->hostcall_count,
+            image_info->hostcall_thunk_start) != 0 ||
         driver_compat_x64_set_segment_bases(
             instance, 0U, guest_gs_base, 0U) != 0 ||
         (image_info->init_offset != DRIVER_COMPAT_ELF64_ENTRY_ABSENT &&
