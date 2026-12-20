@@ -271,7 +271,7 @@ typedef enum {
     DRIVER_COMPAT_LINUX_SHIM_CHACHA_BLOCK_GENERIC = 0x4C5800F3U,
 } driver_compat_linux_builtin_shim_id_t;
 
-#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 56U
+#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 57U
 #define DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE 4096ULL
 #define DRIVER_COMPAT_LINUX_MMIO_HOST_BASE 0x500000000ULL
 #define DRIVER_COMPAT_LINUX_MMIO_GUEST_BASE 0xFFFF800000000000ULL
@@ -872,6 +872,9 @@ typedef struct {
     driver_compat_linux_devm_allocation_t devm_allocations[
         DRIVER_COMPAT_LINUX_DEVM_ALLOCATION_MAX];
     driver_compat_linux_netdev_bridge_t netdev_bridge;
+    /* Optional cooperative heap. Module groups remain disabled until all
+     * other shared memory and resource ownership rules are implemented. */
+    driver_compat_x64_shared_heap_t *shared_heap;
 } driver_compat_linux_runner_context_t;
 
 /* State record helpers are public so host tests can exercise constructor and

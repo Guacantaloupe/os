@@ -3698,6 +3698,241 @@ int driver_compat_x64_shared_data_region_remove(
     return -1;
 }
 
+static void shared_heap_lock(driver_compat_x64_shared_heap_t *heap) {
+    while (__atomic_exchange_n(&heap->lock, 1U, __ATOMIC_ACQUIRE)) {
+        while (__atomic_load_n(&heap->lock, __ATOMIC_RELAXED)) {
+#if defined(__x86_64__) || defined(__i386__)
+            __asm__ __volatile__("pause" ::: "memory");
+#elif defined(__aarch64__)
+            __asm__ __volatile__("yield" ::: "memory");
+#endif
+        }
+    }
+}
+
+static void shared_heap_unlock(driver_compat_x64_shared_heap_t *heap) {
+    __atomic_store_n(&heap->lock, 0U, __ATOMIC_RELEASE);
+}
+
+/* Synchronize trusted clearing with DBT accesses to the shared alias. */
+static void shared_heap_clear(driver_compat_x64_shared_heap_t *heap,
+                              uint32_t offset, uint32_t size) {
+    while (size) {
+        uint32_t chunk = size > 256U ? 256U : size;
+        shared_alias_acquire();
+        for (uint32_t i = 0; i < chunk; ++i)
+            heap->backing[offset + i] = 0U;
+        shared_alias_release();
+        offset += chunk;
+        size -= chunk;
+    }
+}
+
+int driver_compat_x64_shared_heap_init(
+    driver_compat_x64_shared_heap_t *heap, uint64_t guest_base,
+    volatile void *backing, uint32_t size) {
+    uintptr_t start = (uintptr_t)backing;
+    uintptr_t metadata = (uintptr_t)heap;
+    if (!heap || heap->backing || !backing || !size ||
+        size > DRIVER_COMPAT_X64_SHARED_HEAP_SIZE_MAX || (size & 15U) ||
+        guest_base <= UINT32_MAX || (guest_base & 15U) ||
+        guest_base > UINT64_MAX - size ||
+        !guest_address_canonical_x64(guest_base) ||
+        !guest_address_canonical_x64(guest_base + size - 1U) ||
+        (guest_base >> 47) != ((guest_base + size - 1U) >> 47) ||
+        start > UINTPTR_MAX - size ||
+        metadata > UINTPTR_MAX - sizeof(*heap) ||
+        (start < metadata + sizeof(*heap) && metadata < start + size))
+        return -1;
+    *heap = (driver_compat_x64_shared_heap_t){0};
+    heap->backing = (volatile uint8_t *)backing;
+    heap->guest_base = guest_base;
+    heap->size = size;
+    shared_heap_clear(heap, 0U, size);
+    return 0;
+}
+
+int driver_compat_x64_shared_heap_attach(
+    driver_compat_x64_shared_heap_t *heap,
+    driver_compat_x64_instance_t *instance, uint32_t quota) {
+    uint32_t slot = DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX;
+    if (!heap || !heap->backing || !instance || !instance->image_generation ||
+        !quota || quota > heap->size || (quota & 15U) ||
+        (instance->state != DRIVER_COMPAT_X64_READY &&
+         instance->state != DRIVER_COMPAT_X64_HALTED))
+        return -1;
+    shared_heap_lock(heap);
+    for (uint32_t i = 0; i < DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX; ++i) {
+        if (heap->members[i].instance == instance) {
+            shared_heap_unlock(heap);
+            return -1;
+        }
+        if (!heap->members[i].instance &&
+            slot == DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX)
+            slot = i;
+    }
+    if (slot == DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX ||
+        driver_compat_x64_shared_data_region_install(
+            instance, heap->guest_base, heap->size, heap->backing,
+            DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE) != 0) {
+        shared_heap_unlock(heap);
+        return -1;
+    }
+    heap->members[slot] = (driver_compat_x64_shared_heap_member_t){
+        .instance = instance, .generation = instance->image_generation,
+        .quota = quota
+    };
+    shared_heap_unlock(heap);
+    return 0;
+}
+
+static uint32_t shared_heap_member(
+    const driver_compat_x64_shared_heap_t *heap,
+    const driver_compat_x64_instance_t *instance) {
+    for (uint32_t i = 0; i < DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX; ++i)
+        if (heap->members[i].instance == instance &&
+            heap->members[i].generation == instance->image_generation)
+            return i;
+    return DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX;
+}
+
+int driver_compat_x64_shared_heap_detach(
+    driver_compat_x64_shared_heap_t *heap,
+    driver_compat_x64_instance_t *instance) {
+    if (!heap || !heap->backing || !instance ||
+        (instance->state != DRIVER_COMPAT_X64_READY &&
+         instance->state != DRIVER_COMPAT_X64_HALTED))
+        return -1;
+    shared_heap_lock(heap);
+    uint32_t slot = shared_heap_member(heap, instance);
+    if (slot == DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX ||
+        heap->allocation_count ||
+        driver_compat_x64_shared_data_region_remove(instance,
+                                                    heap->guest_base) != 0) {
+        shared_heap_unlock(heap);
+        return -1;
+    }
+    heap->members[slot] = (driver_compat_x64_shared_heap_member_t){0};
+    shared_heap_unlock(heap);
+    return 0;
+}
+
+int driver_compat_x64_shared_heap_destroy(
+    driver_compat_x64_shared_heap_t *heap) {
+    if (!heap || !heap->backing || heap->allocation_count) return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX; ++i)
+        if (heap->members[i].instance) return -1;
+    shared_heap_clear(heap, 0U, heap->size);
+    *heap = (driver_compat_x64_shared_heap_t){0};
+    return 0;
+}
+
+int driver_compat_x64_shared_heap_contains(
+    const driver_compat_x64_shared_heap_t *heap, uint64_t address) {
+    return heap && heap->backing && address >= heap->guest_base &&
+        address - heap->guest_base < heap->size;
+}
+
+int driver_compat_x64_shared_heap_alloc(
+    driver_compat_x64_shared_heap_t *heap,
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint32_t alignment, uint64_t *guest_address_out) {
+    if (!heap || !heap->backing || !instance || !guest_address_out ||
+        instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL ||
+        host_buffer_overlaps_instance(instance, guest_address_out,
+                                      sizeof(*guest_address_out)) ||
+        alignment < 16U || alignment > DRIVER_COMPAT_X64_SHARED_HEAP_SIZE_MAX ||
+        (alignment & (alignment - 1U)))
+        return -1;
+    shared_heap_lock(heap);
+    uint32_t owner = shared_heap_member(heap, instance);
+    if (owner == DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX) {
+        shared_heap_unlock(heap);
+        return -1;
+    }
+    if (!size) {
+        *guest_address_out = DRIVER_COMPAT_X64_ZERO_SIZE_PTR;
+        shared_heap_unlock(heap);
+        return 0;
+    }
+    if (size > heap->size ||
+        heap->allocation_count >= DRIVER_COMPAT_X64_SHARED_HEAP_ALLOCATION_MAX) {
+        shared_heap_unlock(heap);
+        return 1;
+    }
+    uint32_t rounded = ((uint32_t)size + 15U) & ~15U;
+    if (rounded > heap->members[owner].quota - heap->members[owner].used) {
+        shared_heap_unlock(heap);
+        return 1;
+    }
+    uint32_t position = 0U, index = 0U;
+    for (;;) {
+        uint64_t address = heap->guest_base + position;
+        uint64_t padding = (0U - address) & ((uint64_t)alignment - 1U);
+        uint32_t end = index < heap->allocation_count
+            ? heap->allocations[index].offset : heap->size;
+        if (position <= end && padding <= end - position &&
+            rounded <= end - position - padding) {
+            position += (uint32_t)padding;
+            break;
+        }
+        if (index == heap->allocation_count) {
+            shared_heap_unlock(heap);
+            return 1;
+        }
+        position = heap->allocations[index].offset +
+            heap->allocations[index].size;
+        ++index;
+    }
+    shared_heap_clear(heap, position, rounded);
+    for (uint32_t i = heap->allocation_count; i > index; --i)
+        heap->allocations[i] = heap->allocations[i - 1U];
+    heap->allocations[index] =
+        (driver_compat_x64_shared_heap_allocation_t){position, rounded, owner};
+    ++heap->allocation_count;
+    heap->members[owner].used += rounded;
+    *guest_address_out = heap->guest_base + position;
+    shared_heap_unlock(heap);
+    return 0;
+}
+
+int driver_compat_x64_shared_heap_free(
+    driver_compat_x64_shared_heap_t *heap,
+    const driver_compat_x64_instance_t *instance, uint64_t address) {
+    if (!heap || !heap->backing || !instance ||
+        instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL)
+        return -1;
+    shared_heap_lock(heap);
+    if (shared_heap_member(heap, instance) ==
+        DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX) {
+        shared_heap_unlock(heap);
+        return -1;
+    }
+    if (!address || address == DRIVER_COMPAT_X64_ZERO_SIZE_PTR) {
+        shared_heap_unlock(heap);
+        return 0;
+    }
+    if (driver_compat_x64_shared_heap_contains(heap, address)) {
+        uint32_t offset = (uint32_t)(address - heap->guest_base);
+        for (uint32_t i = 0; i < heap->allocation_count; ++i) {
+            driver_compat_x64_shared_heap_allocation_t allocation =
+                heap->allocations[i];
+            if (allocation.offset != offset) continue;
+            shared_heap_clear(heap, offset, allocation.size);
+            heap->members[allocation.owner].used -= allocation.size;
+            for (uint32_t j = i + 1U; j < heap->allocation_count; ++j)
+                heap->allocations[j - 1U] = heap->allocations[j];
+            --heap->allocation_count;
+            heap->allocations[heap->allocation_count] =
+                (driver_compat_x64_shared_heap_allocation_t){0};
+            shared_heap_unlock(heap);
+            return 0;
+        }
+    }
+    shared_heap_unlock(heap);
+    return -1;
+}
+
 int driver_compat_x64_mmio_region_install(
     driver_compat_x64_instance_t *instance, uint64_t guest_base,
     uint64_t size, volatile void *host_base, uint8_t permissions) {

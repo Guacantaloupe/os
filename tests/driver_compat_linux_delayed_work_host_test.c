@@ -515,6 +515,8 @@ int main(void) {
         DRIVER_COMPAT_LINUX_SHIM_VZALLOC,
         DRIVER_COMPAT_LINUX_SHIM_VFREE,
         DRIVER_COMPAT_LINUX_SHIM_KMALLOC,
+        DRIVER_COMPAT_LINUX_SHIM_KFREE,
+        DRIVER_COMPAT_LINUX_SHIM_KMALLOC_ARRAY,
         DRIVER_COMPAT_LINUX_SHIM_NETIF_NAPI_ADD_WEIGHT,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_ENABLE,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_DISABLE,
@@ -794,6 +796,60 @@ int main(void) {
     kmalloc_guest = (driver_compat_x64_instance_t)
         DRIVER_COMPAT_X64_INSTANCE_INIT;
     puts("PASS random kmalloc seed, read-only cache tokens, exact kmalloc_trace ABI, and allocation exhaustion");
+
+    static driver_compat_x64_shared_heap_t shared_heap =
+        DRIVER_COMPAT_X64_SHARED_HEAP_INIT;
+    static uint8_t shared_backing[4096];
+    static driver_compat_x64_instance_t shared_guest =
+        DRIVER_COMPAT_X64_INSTANCE_INIT;
+    CHECK(prepare_kmalloc_trace_guest(
+              &context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              kmalloc_data, sizeof(kmalloc_data), imports, import_count,
+              binding.profile_id, &kmalloc_code_size) == 0 &&
+          prepare_kmalloc_trace_guest(
+              &context, &shared_guest, kmalloc_code, sizeof(kmalloc_code),
+              kmalloc_data, sizeof(kmalloc_data), imports, import_count,
+              binding.profile_id, &kmalloc_code_size) == 0 &&
+          driver_compat_x64_shared_heap_init(
+              &shared_heap, profile.kernel_page_offset_base + 0x40000000U,
+              shared_backing, sizeof(shared_backing)) == 0 &&
+          driver_compat_x64_shared_heap_attach(
+              &shared_heap, &kmalloc_guest, 256U) == 0 &&
+          driver_compat_x64_shared_heap_attach(
+              &shared_heap, &shared_guest, 256U) == 0,
+          "attach two isolated guests to a cooperative allocation arena");
+    context.shared_heap = &shared_heap;
+    CHECK(guest_call(&binding, &kmalloc_guest, DRIVER_COMPAT_LINUX_SHIM_KMALLOC,
+              (const uint64_t[6]){64U, 0xcc0U}, &result) == 0 &&
+          driver_compat_x64_shared_heap_contains(&shared_heap, result) &&
+          kmalloc_guest.heap_allocation_count == 0U,
+          "kmalloc uses the shared arena when configured");
+    uint64_t shared_address = result;
+    uint64_t shared_value = UINT64_C(0x1020304050607080), shared_read = 0U;
+    CHECK(write_u64(&kmalloc_guest, shared_address, shared_value) == 0 &&
+          read_u64(&shared_guest, shared_address, &shared_read) == 0 &&
+          shared_read == shared_value &&
+          guest_call(&binding, &shared_guest, DRIVER_COMPAT_LINUX_SHIM_KFREE,
+              (const uint64_t[6]){shared_address}, &result) == 0 &&
+          read_u64(&kmalloc_guest, shared_address, &shared_read) == 0 &&
+          shared_read == 0U,
+          "shared kmalloc pointers retain identity and can be freed by another member");
+    CHECK(guest_call(&binding, &shared_guest, DRIVER_COMPAT_LINUX_SHIM_KMALLOC_ARRAY,
+              (const uint64_t[6]){4U, 16U, 0xcc0U}, &result) == 0 &&
+          driver_compat_x64_shared_heap_contains(&shared_heap, result) &&
+          guest_call(&binding, &kmalloc_guest, DRIVER_COMPAT_LINUX_SHIM_KFREE,
+              (const uint64_t[6]){result}, &result) == 0 &&
+          shared_heap.allocation_count == 0U,
+          "kmalloc_array and kfree use the same cooperative arena");
+    context.shared_heap = NULL;
+    CHECK(driver_compat_x64_shared_heap_detach(&shared_heap, &kmalloc_guest) == 0 &&
+          driver_compat_x64_shared_heap_detach(&shared_heap, &shared_guest) == 0 &&
+          driver_compat_x64_shared_heap_destroy(&shared_heap) == 0,
+          "release shared arena after all members and allocations are gone");
+    driver_compat_x64_destroy(&kmalloc_guest);
+    driver_compat_x64_destroy(&shared_guest);
+    kmalloc_guest = (driver_compat_x64_instance_t)DRIVER_COMPAT_X64_INSTANCE_INIT;
+    puts("PASS cooperative Linux kmalloc, kmalloc_array, and cross-member kfree");
 
     static driver_compat_linux_runner_context_t sync_context = {
         .abi_version = DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION,

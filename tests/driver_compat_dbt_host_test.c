@@ -1196,6 +1196,169 @@ static int test_shared_guest_pointer_identity(void) {
 }
 
 typedef struct {
+    driver_compat_x64_shared_heap_t *heap;
+    uint64_t address;
+    uint64_t size;
+    uint32_t alignment;
+    int release;
+    int result;
+} shared_heap_call_t;
+
+static int shared_heap_test_hostcall(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    shared_heap_call_t *call = (shared_heap_call_t *)context;
+    if (!call || shim_id != 1U || !return_value) return -1;
+    call->result = call->release
+        ? driver_compat_x64_shared_heap_free(call->heap, guest, call->address)
+        : driver_compat_x64_shared_heap_alloc(
+            call->heap, guest, call->size, call->alignment, &call->address);
+    *return_value = 0U;
+    return 0;
+}
+
+static int shared_heap_test_call(driver_compat_x64_instance_t *guest,
+                                 shared_heap_call_t *call) {
+    int result = guest->state == DRIVER_COMPAT_X64_READY
+        ? driver_compat_x64_start(guest, 0U, 64U)
+        : driver_compat_x64_restart(guest, 0U, 64U);
+    if (result != 0 ||
+        driver_compat_x64_step(guest) != DRIVER_COMPAT_X64_STEP_HOSTCALL ||
+        driver_compat_x64_dispatch_hostcall(
+            guest, shared_heap_test_hostcall, call) != 0 ||
+        run_to_halt(guest) != 0)
+        return -1;
+    return 0;
+}
+
+typedef struct {
+    driver_compat_x64_instance_t *guest;
+    driver_compat_x64_shared_heap_t *heap;
+    HANDLE start;
+} shared_heap_worker_t;
+
+static DWORD WINAPI shared_heap_worker(void *argument) {
+    shared_heap_worker_t *worker = (shared_heap_worker_t *)argument;
+    if (WaitForSingleObject(worker->start, INFINITE) != WAIT_OBJECT_0)
+        return 1U;
+    shared_heap_call_t call = {
+        .heap = worker->heap, .size = 48U, .alignment = 64U
+    };
+    for (uint32_t i = 0; i < 2000U; ++i) {
+        call.release = 0;
+        if (shared_heap_test_call(worker->guest, &call) || call.result ||
+            (call.address & 63U))
+            return 1U;
+        call.release = 1;
+        if (shared_heap_test_call(worker->guest, &call) || call.result)
+            return 1U;
+    }
+    return 0U;
+}
+
+static int test_shared_heap_lifecycle(void) {
+    static const uint8_t code[] = {0x0F, 0x0B, 1, 0, 0, 0, 0xC3};
+    static const uint32_t imports[] = {1U};
+    static uint8_t backing[4096];
+    const char *name = "shared-heap-lifecycle";
+    driver_compat_x64_shared_heap_t heap = DRIVER_COMPAT_X64_SHARED_HEAP_INIT;
+    driver_compat_x64_instance_t *a = new_instance(), *b = new_instance();
+    if (!a || !b) {
+        free(a);
+        free(b);
+        return fail(name, "instance allocation failed");
+    }
+    int result = driver_compat_x64_init_protected(
+        a, code, sizeof(code), NULL, 0U, 0U, imports, 1U);
+    if (!result) result = driver_compat_x64_init_protected(
+        b, code, sizeof(code), NULL, 0U, 0U, imports, 1U);
+    if (!result) result = driver_compat_x64_shared_heap_init(
+        &heap, UINT64_C(0xffff888000000010), backing, sizeof(backing));
+    if (!result) result = driver_compat_x64_shared_heap_attach(&heap, a, 128U);
+    if (!result) result = driver_compat_x64_shared_heap_attach(&heap, b, 256U);
+    shared_heap_call_t call = {.heap = &heap, .size = 48U, .alignment = 64U};
+    if (!result && (driver_compat_x64_shared_heap_attach(&heap, a, 128U) == 0 ||
+                    driver_compat_x64_shared_heap_destroy(&heap) == 0 ||
+                    driver_compat_x64_shared_heap_alloc(
+                        &heap, a, 16U, 16U, &call.address) != -1))
+        result = -1;
+    if (!result && (shared_heap_test_call(a, &call) || call.result ||
+                    (call.address & 63U)))
+        result = -1;
+    uint64_t address = call.address;
+    uint64_t written = UINT64_C(0x123456789abcdef0), read = 0U;
+    if (!result && (driver_compat_x64_guest_copy_to(
+                        a, address, &written, sizeof(written)) ||
+                    driver_compat_x64_guest_copy_from(
+                        b, address, &read, sizeof(read)) || read != written ||
+                    driver_compat_x64_shared_heap_detach(&heap, a) == 0))
+        result = -1;
+    if (!result) {
+        call.size = 96U;
+        call.alignment = 16U;
+        if (shared_heap_test_call(a, &call) || call.result != 1)
+            result = -1;
+    }
+    if (!result) {
+        call.release = 1;
+        call.address = address + 1U;
+        if (shared_heap_test_call(b, &call) || call.result != -1)
+            result = -1;
+        call.address = address;
+        if (shared_heap_test_call(b, &call) || call.result ||
+            shared_heap_test_call(b, &call) || call.result != -1)
+            result = -1;
+        read = UINT64_MAX;
+        if (driver_compat_x64_guest_copy_from(
+                a, address, &read, sizeof(read)) || read)
+            result = -1;
+    }
+    if (!result) {
+        call.release = 0;
+        call.size = 0U;
+        if (shared_heap_test_call(a, &call) || call.result ||
+            call.address != DRIVER_COMPAT_X64_ZERO_SIZE_PTR)
+            result = -1;
+        call.alignment = 24U;
+        if (shared_heap_test_call(a, &call) || call.result != -1)
+            result = -1;
+    }
+    if (!result) {
+        HANDLE start = CreateEvent(NULL, TRUE, FALSE, NULL);
+        shared_heap_worker_t workers[2] = {{a, &heap, start}, {b, &heap, start}};
+        HANDLE threads[2] = {NULL, NULL};
+        if (start) {
+            threads[0] = CreateThread(NULL, 0, shared_heap_worker,
+                                      &workers[0], 0, NULL);
+            threads[1] = CreateThread(NULL, 0, shared_heap_worker,
+                                      &workers[1], 0, NULL);
+            SetEvent(start);
+        }
+        if (!threads[0] || !threads[1]) result = -1;
+        for (uint32_t i = 0; i < 2U; ++i) {
+            if (!threads[i]) continue;
+            DWORD exit_code = 1U;
+            if (WaitForSingleObject(threads[i], INFINITE) != WAIT_OBJECT_0 ||
+                !GetExitCodeThread(threads[i], &exit_code) || exit_code)
+                result = -1;
+            CloseHandle(threads[i]);
+        }
+        if (start) CloseHandle(start);
+    }
+    if (!result && (driver_compat_x64_shared_heap_detach(&heap, a) ||
+                    driver_compat_x64_shared_heap_detach(&heap, b) ||
+                    driver_compat_x64_shared_heap_destroy(&heap)))
+        result = -1;
+    driver_compat_x64_destroy(a);
+    driver_compat_x64_destroy(b);
+    free(a);
+    free(b);
+    if (result) return fail(name, "shared allocation or lifecycle invariant failed");
+    puts("PASS shared-heap-lifecycle-and-concurrency");
+    return 0;
+}
+
+typedef struct {
     driver_compat_x64_instance_t *instance;
     HANDLE start_event;
 } shared_atomic_worker_t;
@@ -1487,6 +1650,7 @@ int main(void) {
     failures += test_reject_native_syscall_and_bad_branch();
     failures += test_fuel_limit();
     failures += test_shared_guest_pointer_identity();
+    failures += test_shared_heap_lifecycle();
     failures += test_shared_locked_xadd_concurrent();
     failures += test_shared_locked_bit_and_exchange();
     failures += test_shared_atomic_rejects_invalid_target();

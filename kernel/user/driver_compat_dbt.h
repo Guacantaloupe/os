@@ -542,6 +542,67 @@ int driver_compat_x64_shared_data_region_install(
 int driver_compat_x64_shared_data_region_remove(
     driver_compat_x64_instance_t *instance, uint64_t guest_base);
 
+/* A bounded data heap for cooperating DBT instances. The caller supplies
+ * capability-owned RAM and retains it until destroy. All members see the
+ * same guest addresses. The mapping covers the entire arena, so members must
+ * belong to the same trust domain. This API does not enable module groups. */
+#define DRIVER_COMPAT_X64_SHARED_HEAP_INIT {0}
+#define DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX 4U
+#define DRIVER_COMPAT_X64_SHARED_HEAP_ALLOCATION_MAX 128U
+#define DRIVER_COMPAT_X64_SHARED_HEAP_SIZE_MAX (16U * 1024U * 1024U)
+
+typedef struct {
+    driver_compat_x64_instance_t *instance;
+    uint64_t generation;
+    uint32_t quota;
+    uint32_t used;
+} driver_compat_x64_shared_heap_member_t;
+
+typedef struct {
+    uint32_t offset;
+    uint32_t size;
+    uint32_t owner;
+} driver_compat_x64_shared_heap_allocation_t;
+
+typedef struct {
+    volatile uint8_t *backing;
+    uint64_t guest_base;
+    uint32_t size;
+    uint32_t lock;
+    uint32_t allocation_count;
+    driver_compat_x64_shared_heap_member_t
+        members[DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX];
+    driver_compat_x64_shared_heap_allocation_t
+        allocations[DRIVER_COMPAT_X64_SHARED_HEAP_ALLOCATION_MAX];
+} driver_compat_x64_shared_heap_t;
+
+/* Initialize with DRIVER_COMPAT_X64_SHARED_HEAP_INIT. Serialize init and
+ * destroy with all other operations. Attach/detach require a quiescent
+ * instance. Detach requires that all allocations have been released. */
+int driver_compat_x64_shared_heap_init(
+    driver_compat_x64_shared_heap_t *heap, uint64_t guest_base,
+    volatile void *backing, uint32_t size);
+int driver_compat_x64_shared_heap_attach(
+    driver_compat_x64_shared_heap_t *heap,
+    driver_compat_x64_instance_t *instance, uint32_t quota);
+int driver_compat_x64_shared_heap_detach(
+    driver_compat_x64_shared_heap_t *heap,
+    driver_compat_x64_instance_t *instance);
+int driver_compat_x64_shared_heap_destroy(
+    driver_compat_x64_shared_heap_t *heap);
+/* Allocation and free require a member servicing a hostcall. A member may
+ * release another member's allocation. Return 1 on exhaustion, -1 on
+ * invalid input, and 0 on success. */
+int driver_compat_x64_shared_heap_alloc(
+    driver_compat_x64_shared_heap_t *heap,
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint32_t alignment, uint64_t *guest_address_out);
+int driver_compat_x64_shared_heap_free(
+    driver_compat_x64_shared_heap_t *heap,
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+int driver_compat_x64_shared_heap_contains(
+    const driver_compat_x64_shared_heap_t *heap, uint64_t guest_address);
+
 /* Trusted ABI-runner setup while servicing a hostcall. The guest receives the
  * synthetic guest_base only; host_base must be a prior capability-gated OS
  * mapping. Guest copy helpers never accept MMIO addresses. Native DBT remains

@@ -24,9 +24,9 @@ profile/CRC/GPL/namespace checks and DBT W^X protections still apply.
   keyed by guest addresses or has single-owner fields, but it has no
   member/instance ownership. Identical guest offsets in two members alias each
   other, and teardown cannot attribute or revoke state to the correct member.
-- Per-member heaps are not a shared allocator. There is no cross-member page/SG
-  accounting and no ownership-scoped cleanup for state created by a non-root
-  member.
+- Private heaps cannot share objects. The experimental cooperative heap below
+  covers basic allocations only. Cross-member page/SG accounting and
+  ownership-scoped cleanup for non-root members remain unavailable.
 - Export filtering, exact symbol CRC/GPL/namespace checks, function-only
   exports, and bounded callback fuel are necessary but not sufficient without
   the shared VM and accounting above.
@@ -35,6 +35,26 @@ Until those semantics exist and are validated against real modules, the
 packagers reject `--group-profile`/`--group-bundle-output`, the image builder
 rejects `.kog` and group staging metadata, and the group API fails closed. The
 existing single-`.ko` path remains available.
+
+## Cooperative heap prototype
+
+The DBT exposes a bounded, caller-backed data arena that can be mapped at the
+same guest address into up to four instances. The trusted runner sets each
+member's allocation quota. Allocation metadata stays outside guest memory,
+and freeing an exact allocation clears its contents and returns its quota to
+the allocating member. Any attached member may free an allocation. Detaching
+requires the arena to be empty.
+
+The optional Linux runner context routes `kmalloc`, `kmalloc_trace`,
+`kmalloc_array` and `kfree` through this arena when configured. Other
+allocation paths, module data, stacks, callbacks, and device resources still
+use their existing ownership rules. The arena maps the entire data range to
+each member, so it is suitable only for members in one trust domain. It does
+not provide per-allocation memory protection.
+
+Host tests cover cross-instance pointer identity, clearing, quota exhaustion,
+invalid frees, and concurrent allocation. The module-group runner and
+packaging remain disabled until the other requirements below are met.
 
 ## Exact profile and bundle (future design)
 

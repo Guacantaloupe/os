@@ -703,6 +703,19 @@ static int shim_memcmp(void *context, uint32_t shim_id,
     return 0;
 }
 
+static int linux_kmalloc_allocate(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t size,
+    uint64_t *address) {
+    if (runner->shared_heap)
+        return driver_compat_x64_shared_heap_alloc(
+            runner->shared_heap, guest, size, 16U, address);
+    return driver_compat_x64_guest_heap_alloc_alias(
+        guest, size, runner->guest_page_offset_base,
+        DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
+        address);
+}
+
 static int shim_kmalloc(void *context, uint32_t shim_id,
                         const driver_compat_x64_instance_t *guest,
                         uint64_t *return_value) {
@@ -730,10 +743,7 @@ static int shim_kmalloc(void *context, uint32_t shim_id,
         *return_value = 0;
         return 0;
     }
-    allocation_result = driver_compat_x64_guest_heap_alloc_alias(
-        guest, size, runner->guest_page_offset_base,
-        DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
-        &address);
+    allocation_result = linux_kmalloc_allocate(runner, guest, size, &address);
     if (allocation_result < 0) return -1;
     *return_value = allocation_result == 0 ? address : 0;
     return 0;
@@ -812,10 +822,7 @@ static int shim_kmalloc_trace(void *context, uint32_t shim_id,
         marker[4] != 0U || marker[5] != 0U ||
         marker[6] != 0U || marker[7] != 0U)
         return -1;
-    allocation_result = driver_compat_x64_guest_heap_alloc_alias(
-        guest, size, runner->guest_page_offset_base,
-        DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
-        &address);
+    allocation_result = linux_kmalloc_allocate(runner, guest, size, &address);
     if (allocation_result < 0) return -1;
     *return_value = allocation_result == 0 ? address : 0U;
     return 0;
@@ -1502,6 +1509,14 @@ static int shim_kfree(void *context, uint32_t shim_id,
         if (runner->devm_allocations[i].active == 1U &&
             runner->devm_allocations[i].guest_address == address)
             return -1;
+    if (runner->shared_heap &&
+        driver_compat_x64_shared_heap_contains(runner->shared_heap, address)) {
+        if (driver_compat_x64_shared_heap_free(
+                runner->shared_heap, guest, address) != 0)
+            return -1;
+        *return_value = 0U;
+        return 0;
+    }
     if ((address > UINT32_MAX &&
          linux_page_allocation_find(
              runner, address) != UINT32_MAX) ||
@@ -1538,10 +1553,7 @@ static int shim_kmalloc_array(void *context, uint32_t shim_id,
         return 0;
     }
     size = count * element_size;
-    allocation_result = driver_compat_x64_guest_heap_alloc_alias(
-        guest, size, runner->guest_page_offset_base,
-        DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
-        &address);
+    allocation_result = linux_kmalloc_allocate(runner, guest, size, &address);
     if (allocation_result < 0) return -1;
     *return_value = allocation_result == 0 ? address : 0;
     return 0;
