@@ -7831,10 +7831,17 @@ static void windows_trace_storport_query(
     int result, uint64_t status) {
     if (!driver || !guest ||
         (!driver->storport_find_adapter_active &&
+         !driver->storport_initialize_active &&
          !driver->storport_passive_initialize_active) ||
         shim_id != DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_EXTENDED_FUNCTION)
         return;
     uint64_t code = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    /* Capture performance negotiation during HwInitialize as well. Other
+     * initialization calls must not evict these bounded diagnostics. */
+    if (driver->storport_initialize_active &&
+        !driver->storport_find_adapter_active &&
+        !driver->storport_passive_initialize_active && code != 14U)
+        return;
     if (code != 14U && driver->storport_passive_initialize_active &&
         !result && !(uint32_t)status)
         return;

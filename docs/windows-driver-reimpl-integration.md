@@ -529,7 +529,9 @@ was registered in that run. The per-message lock changes were also tested with
 the pinned sample using `-ProbeOpaqueFeatureFlags -ProbeMsixRoutes`. Five routes
 were verified, and initialization still stopped at the performance-options
 check. The new lock paths are covered by host tests; this run did not exercise
-them in the miniport.
+them in the miniport. The pinned image checks all four low flag bits after the
+successful query. The runner currently returns zero supported flags. Performance
+negotiation during `HwInitialize` is now included in the bounded trace.
 
 The separate native NVMe probe configures an I/O completion queue for MSI-X
 message 1, waits for its interrupt and checks the DMA-read ext2 superblock.

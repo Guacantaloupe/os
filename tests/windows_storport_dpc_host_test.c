@@ -326,6 +326,15 @@ int main(void) {
     CHECK(driver_compat_x64_guest_copy_from(guest, succeeded, &passive_result, 4U) == 0 &&
           passive_result == 0U);
     CHECK(notify(&binding, guest, shim, 0x1000U, adapter, 16U, UINT64_MAX, 0U, 0U) != 0);
+    uint32_t init_perf[3] = {8U, 40U, 0x18FU};
+    CHECK(driver_compat_x64_guest_copy_to(guest, config, init_perf, sizeof(init_perf)) == 0);
+    uint32_t perf_trace = context.storport_query_trace_next;
+    CHECK(notify(&binding, guest, extended, 14U, adapter, 0U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000001U);
+    CHECK(context.storport_query_trace[perf_trace].function_code == 14U &&
+          context.storport_query_trace[perf_trace].argument1 == 0U &&
+          context.storport_query_trace[perf_trace].status == 0xC1000001U &&
+          context.storport_query_trace[perf_trace].value == ((8ULL << 32U) | 0x18FU));
     context.storport_initialize_active = 0U;
     CHECK(driver_compat_windows_shim_leave_guest_irql(&context, 5U) == 0);
     context.storport_passive_initialize_active = 1U;
