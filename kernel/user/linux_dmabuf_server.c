@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include "linux_dmabuf_server.h"
+#include "linux_dmabuf_sync.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -15,9 +16,6 @@
 #include <wayland-server-protocol.h>
 #include "linux-dmabuf-v1-server-header.h"
 
-#define OS_DMA_BUF_IOCTL_SYNC 0x40086200UL
-#define OS_DMA_SYNC_READ 1ULL
-#define OS_DMA_SYNC_END 4ULL
 #define OS_DMABUF_MAX_BYTES (256ULL * 1024 * 1024)
 #define OS_DMABUF_MAX_EDGE 2560
 
@@ -53,6 +51,7 @@ typedef struct {
 
 typedef struct {
     int fd;
+    int access_active, access_failed;
     void *mapping;
     size_t length;
     os_linux_dmabuf_view_t view;
@@ -74,6 +73,8 @@ static void params_free(struct wl_resource *resource) {
 static void buffer_free(struct wl_resource *resource) {
     dmabuf_buffer_t *buffer = wl_resource_get_user_data(resource);
     if (!buffer) return;
+    if (buffer->access_active)
+        (void)os_dmabuf_sync(buffer->fd, OS_DMA_SYNC_READ | OS_DMA_SYNC_END);
     munmap(buffer->mapping, buffer->length);
     close(buffer->fd);
     free(buffer);
@@ -146,17 +147,20 @@ static struct wl_resource *import_buffer(struct wl_client *client,
         return NULL;
     }
     struct stat st;
-    uint64_t sync = OS_DMA_SYNC_READ;
     if (fstat(plane->fd, &st) != 0 || st.st_size < 0 ||
         ((uint64_t)st.st_size && end > (uint64_t)st.st_size) ||
-        ioctl(plane->fd, OS_DMA_BUF_IOCTL_SYNC, &sync) != 0) {
+        os_dmabuf_sync(plane->fd, OS_DMA_SYNC_READ) != 0) {
         if (!id) zwp_linux_buffer_params_v1_send_failed(resource);
         else wl_resource_post_error(resource,
             ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER, "not a usable dma-buf");
         return NULL;
     }
-    sync |= OS_DMA_SYNC_END;
-    (void)ioctl(plane->fd, OS_DMA_BUF_IOCTL_SYNC, &sync);
+    if (os_dmabuf_sync(plane->fd, OS_DMA_SYNC_READ | OS_DMA_SYNC_END) != 0) {
+        if (!id) zwp_linux_buffer_params_v1_send_failed(resource);
+        else wl_resource_post_error(resource,
+            ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_WL_BUFFER, "dma-buf synchronization failed");
+        return NULL;
+    }
     void *mapping = mmap(NULL, (size_t)end, PROT_READ, MAP_SHARED, plane->fd, 0);
     if (mapping == MAP_FAILED) {
         if (!id) zwp_linux_buffer_params_v1_send_failed(resource);
@@ -331,16 +335,23 @@ int os_linux_dmabuf_begin(struct wl_resource *resource, os_linux_dmabuf_view_t *
     if (!resource || !view ||
         !wl_resource_instance_of(resource, &wl_buffer_interface, &buffer_impl)) return 0;
     dmabuf_buffer_t *buffer = wl_resource_get_user_data(resource);
-    uint64_t sync = OS_DMA_SYNC_READ;
-    if (!buffer || ioctl(buffer->fd, OS_DMA_BUF_IOCTL_SYNC, &sync) != 0) return 0;
+    if (!buffer || buffer->access_active || buffer->access_failed) return -1;
+    if (os_dmabuf_sync(buffer->fd, OS_DMA_SYNC_READ) != 0) {
+        buffer->access_failed = 1;
+        return -1;
+    }
+    buffer->access_active = 1;
     *view = buffer->view;
     return 1;
 }
 
-void os_linux_dmabuf_end(struct wl_resource *resource) {
+int os_linux_dmabuf_end(struct wl_resource *resource) {
     dmabuf_buffer_t *buffer = wl_resource_get_user_data(resource);
-    if (buffer) {
-        uint64_t sync = OS_DMA_SYNC_READ | OS_DMA_SYNC_END;
-        (void)ioctl(buffer->fd, OS_DMA_BUF_IOCTL_SYNC, &sync);
+    if (!buffer || !buffer->access_active) return -1;
+    if (os_dmabuf_sync(buffer->fd, OS_DMA_SYNC_READ | OS_DMA_SYNC_END) != 0) {
+        buffer->access_failed = 1;
+        return -1;
     }
+    buffer->access_active = 0;
+    return 0;
 }

@@ -1010,7 +1010,18 @@ A separate direct Wayland run passed linux-dmabuf v4 feedback, linear buffer
 import and display. The import smoke also checks asynchronous creation and
 the nonfatal failure of a regular memfd. This covers CPU-coherent linear
 buffers. Hardware GPU modifiers and arbitrary DMA-BUF exporters remain outside
-this test. The AArch64 smoke source passed a syntax check.
+this test.
+
+DMA-BUF CPU access now retries interrupted or temporarily unavailable sync
+ioctls. A permanent failure aborts the import or buffer access, and a failed
+access completion prevents the snapshot from being presented. The host test
+`tests/linux_dmabuf_sync_host_test.c` covers retry and permanent-error paths.
+The updated compositor passed v4 feedback, linear import and presentation in
+four-CPU QEMU runs on x86-64 and AArch64.
+
+`scripts/test-wayland-dmabuf-qemu.ps1` accepts a base ESP and rebuilt compositor
+image, with an optional kernel image. It stages a private read-only boot tree
+using hard links. The x86-64 test can use `-Accel whpx`; AArch64 uses TCG.
 
 ## Mapping capacity and recovery
 

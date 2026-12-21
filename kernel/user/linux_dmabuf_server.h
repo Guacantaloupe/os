@@ -31,8 +31,9 @@ typedef struct {
 int os_linux_dmabuf_init(os_linux_dmabuf_server_t *server,
                          struct wl_display *display);
 void os_linux_dmabuf_finish(os_linux_dmabuf_server_t *server);
+/* Return 1 for a DMA-BUF, 0 for another buffer type, or -1 on sync failure. */
 int os_linux_dmabuf_begin(struct wl_resource *buffer,
                           os_linux_dmabuf_view_t *view);
-void os_linux_dmabuf_end(struct wl_resource *buffer);
+int os_linux_dmabuf_end(struct wl_resource *buffer);
 
 #endif

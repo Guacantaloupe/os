@@ -6161,7 +6161,11 @@ static void surface_commit_apply(struct wl_client *client,
         } else {
             struct wl_shm_buffer *buffer = wl_shm_buffer_get(buffer_resource);
             os_linux_dmabuf_view_t dma = {0};
-            int is_dma = !buffer && os_linux_dmabuf_begin(buffer_resource, &dma);
+            int is_dma = buffer ? 0 : os_linux_dmabuf_begin(buffer_resource, &dma);
+            if (is_dma < 0) {
+                wl_client_post_implementation_error(client, "dma-buf CPU access failed");
+                goto frame_done;
+            }
             if (buffer || is_dma) {
                 int32_t width = is_dma ? dma.width : wl_shm_buffer_get_width(buffer);
                 int32_t height = is_dma ? dma.height : wl_shm_buffer_get_height(buffer);
@@ -6230,8 +6234,13 @@ static void surface_commit_apply(struct wl_client *client,
                     for (int32_t x = 0; x < width; ++x)
                         checksum = (checksum ^ destination[x]) * 1099511628211ULL;
                 }
-                if (is_dma) os_linux_dmabuf_end(buffer_resource);
-                else wl_shm_buffer_end_access(buffer);
+                if (is_dma) {
+                    if (os_linux_dmabuf_end(buffer_resource) != 0) {
+                        free(snapshot);
+                        wl_client_post_implementation_error(client, "dma-buf CPU access completion failed");
+                        goto frame_done;
+                    }
+                } else wl_shm_buffer_end_access(buffer);
                 surface_pixels_release(state, surface);
                 surface->pixels = snapshot;
                 surface->buffer_width = (uint32_t)width;
