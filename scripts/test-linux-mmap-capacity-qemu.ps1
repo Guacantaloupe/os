@@ -68,6 +68,8 @@ if ($Architecture -eq 'aarch64') {
         '-drive', "format=raw,readonly=on,file=fat:$boot", '-netdev', 'user,id=net0',
         '-device', 'virtio-net-device,netdev=net0')
     $marker = 'AArch64 mlibc mmap capacity and recovery'
+    $required = @("$marker PASS")
+    $failures = @("$marker FAIL")
 } else {
     $qemu = 'C:/Program Files/qemu/qemu-system-x86_64.exe'
     $argsList = @('-accel', $Accel, '-machine', 'q35', '-m', '1024', '-smp', '4',
@@ -75,6 +77,12 @@ if ($Architecture -eq 'aarch64') {
         '-drive', "if=none,id=bootfat,format=raw,readonly=on,file=fat:$boot",
         '-device', 'virtio-blk-pci,drive=bootfat,bootindex=0', '-L', 'C:/Program Files/qemu/share')
     $marker = 'mlibc mmap capacity and recovery'
+    $required = @("$marker PASS", 'mlibc 1152 adjacent mmap intervals PASS',
+        'mlibc KSharedDataCache allocation PASS', 'mlibc Linux VM compatibility PASS',
+        'mlibc concurrent mmap syscall returns PASS')
+    $failures = @("$marker FAIL", 'mlibc 1152 adjacent mmap intervals FAIL',
+        'mlibc KSharedDataCache allocation FAIL', 'mlibc Linux VM compatibility FAIL',
+        'mlibc concurrent mmap syscall returns FAIL')
 }
 $argsList += @('-serial', "file:$log", '-display', 'none', '-monitor', 'none', '-no-reboot', '-no-shutdown')
 $start = [Diagnostics.ProcessStartInfo]::new($qemu)
@@ -98,8 +106,11 @@ try {
                 $stream = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
                 try { $reader = [IO.StreamReader]::new($stream); try { $serial = $reader.ReadToEnd() } finally { $reader.Dispose() } }
                 finally { $stream.Dispose() }
-                if ($serial -match 'KERNEL PANIC|kernel panic' -or $serial.Contains("$marker FAIL")) { break }
-                if ($serial.Contains("$marker PASS")) { $passed = $true; break }
+                if ($serial -match 'KERNEL PANIC|kernel panic' -or
+                    @($failures | Where-Object { $serial.Contains($_) }).Count) { break }
+                if (@($required | Where-Object { -not $serial.Contains($_) }).Count -eq 0) {
+                    $passed = $true; break
+                }
             } catch [IO.IOException] { }
         }
         [void]$process.WaitForExit(250)

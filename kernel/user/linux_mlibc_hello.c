@@ -521,30 +521,64 @@ static void *thread_main(void *unused) {
     return (void *)(unsigned long)tls_counter;
 }
 
-/* Exercise syscall returns while sibling threads repeatedly enter the kernel.
- * A corrupted mmap result must be detected before dereferencing it. */
-static int syscall_return_stress(void) {
-    for (unsigned int i = 0; i < 256; ++i) {
-        void *p = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
-                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
-        if (p == MAP_FAILED || (uintptr_t)p < 0x100000 ||
-            ((uintptr_t)p & 4095)) {
-            printf("mlibc mmap stress: iteration=%u address=%p errno=%d\n", i, p, errno);
-            return 0;
-        }
-        *(volatile unsigned char *)p = (unsigned char)i;
-        if (*(volatile unsigned char *)p != (unsigned char)i ||
-            munmap(p, 4096) != 0 || getpid() <= 0) {
-            printf("mlibc munmap stress: iteration=%u address=%p errno=%d\n", i, p, errno);
-            return 0;
-        }
+/* Keep both mappings live at once so the two threads exercise the same
+ * address-space allocator. Every participant reaches each barrier on failure. */
+typedef struct {
+    unsigned int arrived, generation, failed;
+    uintptr_t address[2];
+    size_t length[2];
+} syscall_stress_t;
+
+typedef struct {
+    syscall_stress_t *stress;
+    unsigned int slot;
+} syscall_stress_worker_t;
+
+static void syscall_stress_barrier(syscall_stress_t *s) {
+    unsigned int generation = __atomic_load_n(&s->generation, __ATOMIC_ACQUIRE);
+    if (__atomic_add_fetch(&s->arrived, 1U, __ATOMIC_ACQ_REL) == 2U) {
+        __atomic_store_n(&s->arrived, 0U, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&s->generation, 1U, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&s->generation, __ATOMIC_ACQUIRE) == generation)
+            sched_yield();
     }
-    return 1;
 }
 
-static void *syscall_return_worker(void *unused) {
-    (void)unused;
-    return (void *)(uintptr_t)syscall_return_stress();
+static int syscall_return_stress(syscall_stress_t *s, unsigned int slot) {
+    for (unsigned int i = 0; i < 128U; ++i) {
+        size_t length = 4096U * (1U + ((i + slot) & 3U));
+        void *p = mmap(NULL, length, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        int valid = p != MAP_FAILED && (uintptr_t)p >= 0x100000U &&
+            !((uintptr_t)p & 4095U) && (uintptr_t)p <= UINTPTR_MAX - length;
+        s->address[slot] = valid ? (uintptr_t)p : 0;
+        s->length[slot] = length;
+        if (valid) {
+            volatile unsigned char *bytes = p;
+            bytes[0] = (unsigned char)(i + slot);
+            bytes[length - 1U] = (unsigned char)(i ^ (slot + 0x5aU));
+        } else {
+            __atomic_store_n(&s->failed, 1U, __ATOMIC_RELEASE);
+        }
+        syscall_stress_barrier(s);
+        uintptr_t a = s->address[0], b = s->address[1];
+        if (!a || !b || (a < b + s->length[1] && b < a + s->length[0]) ||
+            (valid && (((volatile unsigned char *)p)[0] != (unsigned char)(i + slot) ||
+             ((volatile unsigned char *)p)[length - 1U] !=
+                 (unsigned char)(i ^ (slot + 0x5aU)) || getpid() <= 0)))
+            __atomic_store_n(&s->failed, 1U, __ATOMIC_RELEASE);
+        syscall_stress_barrier(s);
+        if (valid && munmap(p, length) != 0)
+            __atomic_store_n(&s->failed, 1U, __ATOMIC_RELEASE);
+        syscall_stress_barrier(s);
+    }
+    return !__atomic_load_n(&s->failed, __ATOMIC_ACQUIRE);
+}
+
+static void *syscall_return_worker(void *argument) {
+    syscall_stress_worker_t *worker = argument;
+    return (void *)(uintptr_t)syscall_return_stress(worker->stress, worker->slot);
 }
 
 static int linux_vm_compatibility(void) {
@@ -806,9 +840,12 @@ int main(void) {
                 shared_pass ? sizeof(shared_ok) - 1 : sizeof(shared_fail) - 1);
     pthread_t return_worker;
     void *return_result = NULL;
-    int return_pass = pthread_create(&return_worker, NULL, syscall_return_worker, NULL) == 0;
+    syscall_stress_t return_stress = {0};
+    syscall_stress_worker_t return_args = {&return_stress, 1U};
+    int return_pass = pthread_create(&return_worker, NULL, syscall_return_worker,
+                                     &return_args) == 0;
     if (return_pass) {
-        return_pass = syscall_return_stress();
+        return_pass = syscall_return_stress(&return_stress, 0U);
         if (pthread_join(return_worker, &return_result) != 0 || !return_result)
             return_pass = 0;
     }

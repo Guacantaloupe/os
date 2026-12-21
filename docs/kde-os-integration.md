@@ -1035,3 +1035,7 @@ The AArch64 test also failed against the previous kernel as expected.
 and the corresponding rebuilt mlibc smoke image. It stages a private boot tree
 with hard links and uses read-only virtual FAT. The existing concurrent syscall
 return and 1152 adjacent mapping checks remain part of the x86-64 nested run.
+The x86-64 capacity runner also requires KSharedDataCache allocation, Linux VM
+compatibility and the concurrent return test to pass. The latter synchronizes
+two threads while differently sized mappings are simultaneously live and
+checks that their ranges and contents remain independent.
