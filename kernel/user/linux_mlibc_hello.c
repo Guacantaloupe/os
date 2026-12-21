@@ -17,6 +17,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "linux_signalfd_smoke.h"
+#include "linux_futex_bitset_smoke.h"
 
 static _Thread_local unsigned int tls_counter = 7;
 static pthread_mutex_t sync_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -628,6 +629,8 @@ static int linux_many_mappings(void) {
 }
 
 static int linux_shared_file_mapping(void) {
+    const size_t file_size = 64U * 1024U + 4096U + 17U;
+    const size_t tail_offset = 64U * 1024U + 4096U;
     char path[96];
     if (snprintf(path, sizeof(path), "/ext/os-vm-map-%ld", (long)getpid()) <= 0)
         return 0;
@@ -635,12 +638,18 @@ static int linux_shared_file_mapping(void) {
     if (fd < 0) return 0;
     int reader = -1, ok = 0;
     unsigned char *writer_map = MAP_FAILED, *reader_map = MAP_FAILED;
-    if (posix_fallocate(fd, 0, 8192) != 0) goto done;
+    unsigned char *tail_map = MAP_FAILED;
+    unsigned char tail_value = 0x47;
+    if (posix_fallocate(fd, 0, file_size) != 0 ||
+        lseek(fd, (off_t)(file_size - 1U), SEEK_SET) != (off_t)(file_size - 1U) ||
+        write(fd, &tail_value, 1) != 1) goto done;
     reader = open(path, O_RDONLY);
     if (reader < 0) goto done;
     writer_map = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     reader_map = mmap(NULL, 8192, PROT_READ, MAP_SHARED, reader, 0);
-    if (writer_map == MAP_FAILED || reader_map == MAP_FAILED) goto done;
+    tail_map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, reader, (off_t)tail_offset);
+    if (writer_map == MAP_FAILED || reader_map == MAP_FAILED ||
+        tail_map == MAP_FAILED || tail_map[16] != tail_value) goto done;
     writer_map[4097] = 0x6d;
     if (reader_map[4097] != 0x6d) goto done;
     errno = 0;
@@ -648,6 +657,7 @@ static int linux_shared_file_mapping(void) {
         errno != EACCES || msync(writer_map, 8192, MS_SYNC) != 0) goto done;
     ok = 1;
 done:
+    if (tail_map != MAP_FAILED && munmap(tail_map, 4096) != 0) ok = 0;
     if (writer_map != MAP_FAILED && munmap(writer_map, 8192) != 0) ok = 0;
     if (reader_map != MAP_FAILED && munmap(reader_map, 8192) != 0) ok = 0;
     if (reader >= 0 && close(reader) != 0) ok = 0;
@@ -742,6 +752,11 @@ done:
 }
 
 int main(void) {
+    int futex_pass = linux_futex_bitset_smoke();
+    static const char futex_ok[] = "mlibc concurrent futex bitsets PASS\n";
+    static const char futex_fail[] = "mlibc concurrent futex bitsets FAIL\n";
+    (void)write(STDOUT_FILENO, futex_pass ? futex_ok : futex_fail,
+                futex_pass ? sizeof(futex_ok) - 1 : sizeof(futex_fail) - 1);
     int vm_pass = linux_vm_compatibility();
     int many_pass = linux_many_mappings();
     int vfs_poll_pass = linux_vfs_poll_contention();

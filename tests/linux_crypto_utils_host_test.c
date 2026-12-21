@@ -46,6 +46,14 @@ static const uint8_t chacha12_block[64] = {
     0x72, 0x99, 0x04, 0x0a, 0xde, 0x1b, 0xa8, 0xa0,
 };
 
+/* draft-irtf-cfrg-xchacha-03, section 2.2.1. */
+static const uint8_t hchacha20_output[32] = {
+    0x82, 0x41, 0x3b, 0x42, 0x27, 0xb2, 0x7b, 0xfe,
+    0xd3, 0x0e, 0x42, 0x50, 0x8a, 0x87, 0x7d, 0x73,
+    0xa0, 0xf9, 0xe4, 0xd5, 0x8a, 0x74, 0xa8, 0x53,
+    0xc1, 0x2e, 0xc4, 0x13, 0x26, 0xd3, 0xec, 0xdc,
+};
+
 static int guest_call(
     driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *guest, uint32_t shim_id,
@@ -207,12 +215,13 @@ int main(void) {
     static uint8_t source2[XOR_LENGTH];
     static uint8_t expected[XOR_LENGTH];
     const uint32_t hostcall_thunk_start = 0x100U;
-    const uint32_t import_count = 2U;
+    const uint32_t import_count = 3U;
     const uint32_t code_size = hostcall_thunk_start + import_count *
         DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
     static const uint32_t imports[] = {
         DRIVER_COMPAT_LINUX_SHIM_CRYPTO_XOR,
         DRIVER_COMPAT_LINUX_SHIM_CHACHA_BLOCK_GENERIC,
+        DRIVER_COMPAT_LINUX_SHIM_HCHACHA_BLOCK_GENERIC,
     };
     const uint64_t data_address = code_size + 2U;
     const uint64_t xor_source1 = data_address + 0x000U;
@@ -289,6 +298,37 @@ int main(void) {
               chacha12_block) == 0,
           "chacha_block_generic 12-round block and counter increment");
     puts("PASS chacha_block_generic matches ChaCha20 and ChaCha12 vectors");
+
+    {
+        uint8_t state[64], observed[64], output[32];
+        const uint8_t nonce[16] = {
+            0x00, 0x00, 0x00, 0x09, 0x00, 0x00, 0x00, 0x4a,
+            0x00, 0x00, 0x00, 0x00, 0x31, 0x41, 0x59, 0x27,
+        };
+        uint64_t state_address = data_address + 0x1900U;
+        uint64_t output_address = data_address + 0x1940U;
+        memcpy(state, chacha_state, sizeof(state));
+        memcpy(state + 48U, nonce, sizeof(nonce));
+        CHECK(driver_compat_x64_guest_copy_to(
+                  &guest, state_address, state, sizeof(state)) == 0 &&
+              guest_call(&binding, &guest,
+                  DRIVER_COMPAT_LINUX_SHIM_HCHACHA_BLOCK_GENERIC,
+                  (const uint64_t[6]){state_address, output_address, 20U,
+                                       0U, 0U, 0U}, &result) == 0 &&
+              driver_compat_x64_guest_copy_from(
+                  &guest, output_address, output, sizeof(output)) == 0 &&
+              driver_compat_x64_guest_copy_from(
+                  &guest, state_address, observed, sizeof(observed)) == 0 &&
+              memcmp(output, hchacha20_output, sizeof(output)) == 0 &&
+              memcmp(state, observed, sizeof(state)) == 0,
+              "hchacha_block_generic published vector and unchanged state");
+        CHECK(guest_call(&binding, &guest,
+                  DRIVER_COMPAT_LINUX_SHIM_HCHACHA_BLOCK_GENERIC,
+                  (const uint64_t[6]){state_address, output_address, 8U,
+                                       0U, 0U, 0U}, &result) != 0,
+              "hchacha_block_generic rejects unsupported rounds");
+    }
+    puts("PASS hchacha_block_generic matches the published HChaCha20 vector");
 
     CHECK(guest_call(&binding, &guest,
               DRIVER_COMPAT_LINUX_SHIM_CHACHA_BLOCK_GENERIC,

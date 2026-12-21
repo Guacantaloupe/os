@@ -16044,8 +16044,12 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             num == LINUX_X86_64_SYS_RECVMSG ||
             num == LINUX_X86_64_SYS_READ ||
             num == LINUX_X86_64_SYS_WRITE ||
+            /* Both WAIT variants can block. Futex queue operations use the
+             * scheduler lock and must leave the process lock available to
+             * a sibling that wakes the waiter or performs VM operations. */
             (num == LINUX_X86_64_SYS_FUTEX &&
-             (a2 & 0x7fU) == LINUX_FUTEX_WAIT);
+             ((a2 & 0x7fU) == LINUX_FUTEX_WAIT ||
+              (a2 & 0x7fU) == LINUX_FUTEX_WAIT_BITSET));
         if (dispatch_without_process_lock) {
             uint64_t result = linux_x86_64_syscall_dispatch(
                 thread, num, a1, a2, a3, a4, a5, a6, saved_regs);

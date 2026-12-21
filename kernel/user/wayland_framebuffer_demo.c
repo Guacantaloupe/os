@@ -352,6 +352,7 @@ struct xdg_wm_base_state {
     uint32_t ping_serial;
     uint64_t ping_sent_ms;
     uint64_t last_ping_ms;
+    int has_mapped_surface;
     int ping_pending;
 };
 
@@ -1022,6 +1023,7 @@ struct surface_state {
     int is_cursor;
     int is_drag_icon;
     int is_subsurface;
+    int shm_frame_reported;
     int subsurface_added;
     int subsurface_orphaned;
     int subsurface_synchronized;
@@ -6043,6 +6045,7 @@ static void surface_commit_apply(struct wl_client *client,
     if (!surface) return;
     compositor_state_t *state = surface->compositor;
     int imported_dmabuf = 0;
+    int imported_shm = 0;
     surface->has_surface_commit = 1;
     int catalog_before = surface->desktop_window_id &&
         !surface->is_popup && !surface->is_subsurface && surface->pixels &&
@@ -6208,6 +6211,7 @@ static void surface_commit_apply(struct wl_client *client,
                 surface->format = format;
                 state->frame_checksum = checksum;
                 imported_dmabuf = is_dma;
+                imported_shm = !is_dma;
                 __atomic_add_fetch(&state->commits, 1, __ATOMIC_RELEASE);
             } else {
                 single_pixel_buffer_state_t *single_pixel =
@@ -6305,6 +6309,31 @@ static void surface_commit_apply(struct wl_client *client,
     (void)activation_pending_apply(state, surface);
     desktop_launch_activation_apply(state, surface);
     render_scene(state);
+    /* Report a large shared-memory subsurface only after its pixels reach
+     * the presented scene. This also identifies nested compositor output. */
+    if (imported_shm && surface->is_subsurface && !surface->shm_frame_reported &&
+        surface->width >= 320 && surface->height >= 200 &&
+        state->display_presented && surface->pixels) {
+        uint32_t local_x = surface->width / 2U, local_y = surface->height / 2U;
+        int64_t x = (int64_t)surface->x + local_x;
+        int64_t y = (int64_t)surface->y + local_y;
+        uint32_t pixel = surface_pixel_at(surface, local_x, local_y);
+        if ((surface->format == WL_SHM_FORMAT_XRGB8888 || (pixel >> 24) == 255U) &&
+            x >= 0 && y >= 0 &&
+            (uint64_t)x < state->screen.width && (uint64_t)y < state->screen.height) {
+            size_t index = (size_t)y * state->screen.width + (size_t)x;
+            uint32_t expected = 0xff000000U | (pixel & 0x00ffffffU);
+            if (state->scene_pixels[index] == expected &&
+                state->present_pixels[index] == framebuffer_pack(state, expected)) {
+                surface_state_t *root = surface;
+                while (root->subsurface_parent) root = root->subsurface_parent;
+                surface->shm_frame_reported = 1;
+                printf("Wayland wl_shm subsurface composed: %s (%ux%u)\n",
+                       root->title, surface->width, surface->height);
+                fflush(stdout);
+            }
+        }
+    }
     if (imported_dmabuf && state->display_presented &&
         !state->dmabuf_surface_presented) {
         state->dmabuf_surface_presented = 1;
@@ -9471,6 +9500,18 @@ static void bind_xdg_wm_base(struct wl_client *client, void *data,
                                    xdg_wm_base_resource_destroy);
 }
 
+static int xdg_wm_base_has_mapped_surface(
+    const compositor_state_t *state, const xdg_wm_base_state_t *base) {
+    struct wl_client *client = wl_resource_get_client(base->resource);
+    for (uint32_t i = 0; i < state->surface_count; ++i) {
+        const surface_state_t *surface = state->surfaces[i];
+        if (surface && surface->xdg_surface_resource && surface->pixels &&
+            wl_resource_get_client(surface->xdg_surface_resource) == client)
+            return 1;
+    }
+    return 0;
+}
+
 static int xdg_ping_timer_callback(void *data) {
     compositor_state_t *state = data;
     if (!state) return 0;
@@ -9484,6 +9525,19 @@ static int xdg_ping_timer_callback(void *data) {
     for (size_t i = 0; i < WL_DEMO_MAX_XDG_WM_BASES; ++i) {
         xdg_wm_base_state_t *base = state->xdg_wm_bases[i];
         if (!base || !base->resource) continue;
+        /* A client may bind xdg_wm_base long before its first window is
+         * mapped, while it loads resources on the UI thread. */
+        if (!xdg_wm_base_has_mapped_surface(state, base)) {
+            base->has_mapped_surface = 0;
+            base->ping_pending = 0;
+            base->last_ping_ms = now_ms;
+            continue;
+        }
+        if (!base->has_mapped_surface) {
+            base->has_mapped_surface = 1;
+            base->last_ping_ms = now_ms;
+            continue;
+        }
         if (base->ping_pending) {
             if (now_ms >= base->ping_sent_ms &&
                 now_ms - base->ping_sent_ms >=
@@ -24473,15 +24527,71 @@ static int wayland_poll_dispatch(struct wl_display *display, int timeout_ms) {
     return wl_display_dispatch_pending(display) < 0 ? -1 : 1;
 }
 
+typedef struct {
+    struct wl_surface *surface;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *toplevel;
+    struct wl_shm_pool *pool;
+    struct wl_buffer *buffer;
+    int fd;
+} ping_smoke_window_t;
+
+static int ping_smoke_window_map(client_state_t *client,
+                                 ping_smoke_window_t *window) {
+    window->fd = -1;
+    client->configure_serial = 0;
+    window->surface = wl_compositor_create_surface(client->compositor);
+    window->xdg_surface = window->surface
+        ? xdg_wm_base_get_xdg_surface(client->wm_base, window->surface) : NULL;
+    if (!window->xdg_surface ||
+        xdg_surface_add_listener(window->xdg_surface, &g_xdg_surface_listener,
+                                 client) != 0)
+        return -1;
+    window->toplevel = xdg_surface_get_toplevel(window->xdg_surface);
+    if (!window->toplevel ||
+        xdg_toplevel_add_listener(window->toplevel, &g_xdg_toplevel_listener,
+                                  client) != 0)
+        return -1;
+    wl_surface_commit(window->surface);
+    if (wl_display_roundtrip(client->display) < 0 || !client->configure_serial)
+        return -1;
+    xdg_surface_ack_configure(window->xdg_surface, client->configure_serial);
+    window->fd = memfd_create("os-wayland-ping-smoke", MFD_CLOEXEC);
+    const uint32_t pixel = 0xff000000U;
+    if (window->fd < 0 || ftruncate(window->fd, sizeof(pixel)) != 0 ||
+        write(window->fd, &pixel, sizeof(pixel)) != sizeof(pixel))
+        return -1;
+    window->pool = wl_shm_create_pool(client->shm, window->fd, sizeof(pixel));
+    window->buffer = window->pool ? wl_shm_pool_create_buffer(
+        window->pool, 0, 1, 1, 4, WL_SHM_FORMAT_XRGB8888) : NULL;
+    if (!window->buffer) return -1;
+    wl_surface_attach(window->surface, window->buffer, 0, 0);
+    wl_surface_damage(window->surface, 0, 0, 1, 1);
+    wl_surface_commit(window->surface);
+    return wl_display_roundtrip(client->display) < 0 ? -1 : 0;
+}
+
+static void ping_smoke_window_destroy(ping_smoke_window_t *window) {
+    if (window->buffer) wl_buffer_destroy(window->buffer);
+    if (window->pool) wl_shm_pool_destroy(window->pool);
+    if (window->toplevel) xdg_toplevel_destroy(window->toplevel);
+    if (window->xdg_surface) xdg_surface_destroy(window->xdg_surface);
+    if (window->surface) wl_surface_destroy(window->surface);
+    if (window->fd >= 0) close(window->fd);
+}
+
 static int run_xdg_wm_base_ping_timeout_smoke(client_state_t *responsive) {
     const uint64_t timeout_budget_ms = 100000U;
     client_state_t stalled = {0};
     struct wl_registry *registry = NULL;
+    ping_smoke_window_t responsive_window = {.fd = -1};
+    ping_smoke_window_t stalled_window = {.fd = -1};
     uint32_t responsive_pings_before = 0;
     uint64_t start_ms = 0;
     int result = -1;
 
-    if (!responsive || !responsive->display || !responsive->wm_base)
+    if (!responsive || !responsive->display || !responsive->wm_base ||
+        !responsive->compositor || !responsive->shm)
         return -1;
     responsive_pings_before = responsive->wm_ping_events;
     stalled.display = wl_display_connect(WAYLAND_SOCKET_PATH);
@@ -24490,12 +24600,17 @@ static int run_xdg_wm_base_ping_timeout_smoke(client_state_t *responsive) {
     if (!registry ||
         wl_registry_add_listener(registry, &g_registry_listener, &stalled) != 0 ||
         wl_display_roundtrip(stalled.display) < 0 || !stalled.wm_base ||
+        !stalled.compositor || !stalled.shm ||
         client_wm_base_listener_install(&stalled) != 0 ||
         wl_display_roundtrip(stalled.display) < 0) {
         printf("Wayland xdg ping smoke client setup failed: wm_base=%p errno=%d\n",
                (void *)stalled.wm_base, errno);
         goto cleanup;
     }
+    /* Both clients need mapped windows for the ping policy to apply. */
+    if (ping_smoke_window_map(responsive, &responsive_window) != 0 ||
+        ping_smoke_window_map(&stalled, &stalled_window) != 0)
+        goto cleanup;
     start_ms = compositor_monotonic_milliseconds();
     if (!start_ms) goto cleanup;
     printf("Wayland xdg_wm_base ping timeout smoke ready\n");
@@ -24565,7 +24680,27 @@ static int run_xdg_wm_base_ping_timeout_smoke(client_state_t *responsive) {
     }
 
 cleanup:
+    if (responsive->display) ping_smoke_window_destroy(&responsive_window);
+    if (stalled_window.fd >= 0) close(stalled_window.fd);
     if (stalled.display) wl_display_disconnect(stalled.display);
+    return result;
+}
+
+static int run_xdg_ping_clients_smoke(void) {
+    client_state_t client = {0};
+    struct wl_registry *registry = NULL;
+    int result = -1;
+    client.display = wl_display_connect(WAYLAND_SOCKET_PATH);
+    if (!client.display) return -1;
+    registry = wl_display_get_registry(client.display);
+    if (registry && wl_registry_add_listener(registry, &g_registry_listener,
+                                             &client) == 0 &&
+        wl_display_roundtrip(client.display) >= 0 && client.wm_base &&
+        client.compositor && client.shm &&
+        client_wm_base_listener_install(&client) == 0 &&
+        wl_display_roundtrip(client.display) >= 0)
+        result = run_xdg_wm_base_ping_timeout_smoke(&client);
+    wl_display_disconnect(client.display);
     return result;
 }
 
@@ -27614,8 +27749,6 @@ static int run_client(compositor_state_t *compositor, int input_smoke,
     wl_proxy_destroy((struct wl_proxy *)client.xdg_surface);
     client.xdg_surface = NULL;
     printf("Wayland xdg popup parent teardown/dismissal PASS\n");
-    if (run_xdg_wm_base_ping_timeout_smoke(&client) != 0)
-        goto cleanup;
     printf("Wayland compositor/client PASS: registry, wl_seat, wl_output mode, xdg-shell toplevel configure/ack, AF_UNIX, SCM_RIGHTS, memfd MAP_SHARED, wl_shm, wl_surface commit, framebuffer present, release, frame callback\n");
     printf("Wayland framebuffer: %llux%llu pitch=%llu center=%08x\n",
            (unsigned long long)compositor->screen.width,
@@ -31795,6 +31928,8 @@ int main(int argc, char **argv) {
     fflush(stdout);
     int result = os_linux_dmabuf_smoke(WAYLAND_SOCKET_PATH,
         &g_compositor.frame_checksum, &g_compositor.dmabuf_present_probe);
+    if (result == 0)
+        result = run_xdg_ping_clients_smoke();
     if (result == 0)
         result = run_client(&g_compositor, input_smoke || usb_hid_smoke,
                             pointer_smoke, usb_hid_smoke);

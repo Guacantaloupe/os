@@ -175,10 +175,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 170U
+#define LINUX_BASE_EXPORT_COUNT 172U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 31U
 #else
-#define LINUX_BASE_EXPORT_COUNT 166U
+#define LINUX_BASE_EXPORT_COUNT 168U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -14230,6 +14230,19 @@ static int shim_crypto_xor(
     return 0;
 }
 
+static void shim_chacha_permute(uint32_t x[16], uint32_t rounds) {
+    for (uint32_t round = 0; round < rounds; round += 2U) {
+        shim_chacha_quarter_round(&x[0], &x[4], &x[8], &x[12]);
+        shim_chacha_quarter_round(&x[1], &x[5], &x[9], &x[13]);
+        shim_chacha_quarter_round(&x[2], &x[6], &x[10], &x[14]);
+        shim_chacha_quarter_round(&x[3], &x[7], &x[11], &x[15]);
+        shim_chacha_quarter_round(&x[0], &x[5], &x[10], &x[15]);
+        shim_chacha_quarter_round(&x[1], &x[6], &x[11], &x[12]);
+        shim_chacha_quarter_round(&x[2], &x[7], &x[8], &x[13]);
+        shim_chacha_quarter_round(&x[3], &x[4], &x[9], &x[14]);
+    }
+}
+
 /* Linux chacha_block_generic() permutes the 16-word state, writes the
  * 64-byte little-endian keystream (permuted_state + original_state), then
  * increments state[12] in place. Linux's generic helper accepts 12 or 20
@@ -14267,16 +14280,7 @@ static int shim_chacha_block_generic(
         state_words[i] = shim_load_le32(&state_bytes[i * 4U]);
         x[i] = state_words[i];
     }
-    for (uint32_t round = 0; round < (uint32_t)rounds; round += 2U) {
-        shim_chacha_quarter_round(&x[0], &x[4], &x[8], &x[12]);
-        shim_chacha_quarter_round(&x[1], &x[5], &x[9], &x[13]);
-        shim_chacha_quarter_round(&x[2], &x[6], &x[10], &x[14]);
-        shim_chacha_quarter_round(&x[3], &x[7], &x[11], &x[15]);
-        shim_chacha_quarter_round(&x[0], &x[5], &x[10], &x[15]);
-        shim_chacha_quarter_round(&x[1], &x[6], &x[11], &x[12]);
-        shim_chacha_quarter_round(&x[2], &x[7], &x[8], &x[13]);
-        shim_chacha_quarter_round(&x[3], &x[4], &x[9], &x[14]);
-    }
+    shim_chacha_permute(x, (uint32_t)rounds);
     for (uint32_t i = 0; i < 16U; ++i)
         shim_store_le32(&stream_bytes[i * 4U], x[i] + state_words[i]);
     if (driver_compat_x64_guest_copy_to(
@@ -14286,6 +14290,39 @@ static int shim_chacha_block_generic(
     shim_store_le32(counter_bytes, state_words[12]);
     if (driver_compat_x64_guest_copy_to(
             guest, state_address + 48U, counter_bytes, 4U) != 0)
+        return -1;
+    *return_value = 0U;
+    return 0;
+}
+
+/* Linux hchacha_block_generic() returns the first and last rows of the
+ * permutation without feed-forward or a counter update. */
+static int shim_hchacha_block_generic(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)context;
+    (void)shim_id;
+    if (!guest || !return_value) return -1;
+    uint64_t state = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    uint64_t stream = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    int32_t rounds = (int32_t)(uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint8_t input[64], output[32];
+    uint32_t x[16];
+    if ((rounds != 12 && rounds != 20) ||
+        state > UINT64_MAX - sizeof(input) ||
+        stream > UINT64_MAX - sizeof(output) ||
+        !guest_span_ok(guest, state, sizeof(input), 0) ||
+        !guest_span_ok(guest, stream, sizeof(output), 1) ||
+        driver_compat_x64_guest_copy_from(guest, state, input, sizeof(input)) != 0)
+        return -1;
+    for (uint32_t i = 0; i < 16U; ++i)
+        x[i] = shim_load_le32(&input[i * 4U]);
+    shim_chacha_permute(x, (uint32_t)rounds);
+    for (uint32_t i = 0; i < 4U; ++i) {
+        shim_store_le32(&output[i * 4U], x[i]);
+        shim_store_le32(&output[(i + 4U) * 4U], x[i + 12U]);
+    }
+    if (driver_compat_x64_guest_copy_to(guest, stream, output, sizeof(output)) != 0)
         return -1;
     *return_value = 0U;
     return 0;
@@ -15045,6 +15082,12 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
     SHIM_EXPORT("chacha_block_generic",
                 DRIVER_COMPAT_LINUX_SHIM_CHACHA_BLOCK_GENERIC,
                 shim_chacha_block_generic),
+    SHIM_EXPORT("hchacha_block_generic",
+                DRIVER_COMPAT_LINUX_SHIM_HCHACHA_BLOCK_GENERIC,
+                shim_hchacha_block_generic),
+    SHIM_EXPORT("hchacha_block_arch",
+                DRIVER_COMPAT_LINUX_SHIM_HCHACHA_BLOCK_GENERIC,
+                shim_hchacha_block_generic),
 };
 
 _Static_assert(sizeof(builtin_exports) / sizeof(builtin_exports[0]) ==

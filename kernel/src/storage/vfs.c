@@ -657,20 +657,39 @@ int vfs_shared_get_pages(vfs_file_t *file, uint64_t offset, uint64_t pages,
         shared->frames = kmalloc((size_t)shared->pages * sizeof(uint64_t));
         if (!shared->frames) { kfree(shared); return -1; }
         memset(shared->frames, 0, (size_t)shared->pages * sizeof(uint64_t));
-        for (uint64_t i = 0; i < shared->pages; ++i) {
-            uint64_t pos = i * PAGE_SIZE;
-            size_t amount = info.size - pos < PAGE_SIZE
-                ? (size_t)(info.size - pos) : PAGE_SIZE;
+        /* Read contiguous runs together so block-backed files can use larger
+         * I/O requests. Frames remain individually allocated and zeroed. */
+        const size_t chunk_limit = 64U * 1024U;
+        size_t chunk_size = info.size < chunk_limit ? (size_t)info.size : chunk_limit;
+        uint8_t *chunk = kmalloc(chunk_size);
+        int failed = !chunk || file->backend->seek(file->private_file, 0) != 0;
+        for (uint64_t pos = 0; !failed && pos < info.size;) {
+            size_t amount = info.size - pos < chunk_size
+                ? (size_t)(info.size - pos) : chunk_size;
             size_t received = 0;
-            shared->frames[i] = pmm_alloc_user_frames(1);
-            if (!shared->frames[i] ||
-                file->backend->seek(file->private_file, pos) != 0 ||
-                file->backend->read(file->private_file,
-                    (void *)pmm_phys_to_virt(shared->frames[i]), amount,
-                    &received) != 0 || received != amount) {
-                shared_file_destroy(shared);
-                return -1;
+            if (file->backend->read(file->private_file, chunk, amount, &received) != 0 ||
+                received != amount) {
+                failed = 1;
+                break;
             }
+            for (size_t copied = 0; copied < amount; copied += PAGE_SIZE) {
+                uint64_t index = (pos + copied) / PAGE_SIZE;
+                size_t bytes = amount - copied < PAGE_SIZE
+                    ? amount - copied : PAGE_SIZE;
+                shared->frames[index] = pmm_alloc_user_frames(1);
+                if (!shared->frames[index]) {
+                    failed = 1;
+                    break;
+                }
+                memcpy((void *)pmm_phys_to_virt(shared->frames[index]),
+                       chunk + copied, bytes);
+            }
+            pos += amount;
+        }
+        kfree(chunk);
+        if (failed) {
+            shared_file_destroy(shared);
+            return -1;
         }
         shared->backend = file->backend;
         shared->mount_context = file->mount_context;

@@ -1,5 +1,17 @@
 # 原始内核驱动二进制兼容沙箱
 
+## HChaCha 兼容层与真实模块验证
+
+Linux shim registry ABI 升至 63，runner context ABI 为 57。新增
+`hchacha_block_generic` 和 `hchacha_block_arch`，共用受检查的
+12/20 轮实现。输入状态保持不变，输出为置换结果的首尾两行。
+
+`scripts/test-linux-crypto-utils-host.ps1` 验证 HChaCha20 向量及
+ChaCha、XOR 回归。Ubuntu 6.8.0-31 的 `libchacha.ko` 已通过
+Ring 3 QEMU 加载和正常卸载。该库模块的生命周期测试未调用其导出
+加密函数，shim 算法由宿主测试验证。完整 Linux Crypto API 及任意
+`.ko` 支持仍未完成。
+
 ## Crypto XOR and ChaCha block shims and libchacha validation (2026-12-20)
 
 The Linux shim registry ABI is now 62 (runner-context ABI remains 56). The registry adds `__crypto_xor` with SHIM_EXPORT ID `0x4C5800F2` and `chacha_block_generic` with SHIM_EXPORT ID `0x4C5800F3`.
