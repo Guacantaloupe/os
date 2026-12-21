@@ -3157,19 +3157,33 @@ static void linux_locked_range_update(thread_linux_process_t *process,
 
 /* Adjacent private anonymous mappings with identical permissions can share
  * one interval record. Their physical pages need not be contiguous. */
+static thread_linux_mmap_region_t *linux_mmap_private_tail(
+    thread_linux_process_t *process, uint64_t address, uint64_t pages,
+    uint32_t prot) {
+    thread_linux_mmap_region_t *tail = NULL;
+    uint64_t end = address + pages * PAGE_SIZE;
+    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        thread_linux_mmap_region_t *region = &process->mmaps[i];
+        if (!region->pages) continue;
+        uint64_t region_end = region->address + region->pages * PAGE_SIZE;
+        if (address < region_end && region->address < end) return NULL;
+        if (region->flags != THREAD_LINUX_MMAP_ANONYMOUS ||
+            region->backing_file || region->prot != prot ||
+            region_end != address)
+            continue;
+        tail = region;
+    }
+    return tail;
+}
+
 static int linux_mmap_merge_private_tail(thread_linux_process_t *process,
                                           uint64_t address, uint64_t pages,
                                           uint32_t prot) {
-    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
-        thread_linux_mmap_region_t *region = &process->mmaps[i];
-        if (!region->pages || region->flags != THREAD_LINUX_MMAP_ANONYMOUS ||
-            region->backing_file || region->prot != prot ||
-            region->address + region->pages * PAGE_SIZE != address)
-            continue;
-        region->pages += pages;
-        return 1;
-    }
-    return 0;
+    thread_linux_mmap_region_t *region = linux_mmap_private_tail(
+        process, address, pages, prot);
+    if (!region) return 0;
+    region->pages += pages;
+    return 1;
 }
 
 /* A private interval may contain several original mmap calls. Split its
@@ -7367,12 +7381,6 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
             if (!process->mmaps[i].pages) { slot = i; break; }
         }
-        if (slot == THREAD_LINUX_MMAP_LIMIT) {
-            process->mmap_busy = 0;
-            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-            return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
-        }
-
         const uint64_t map_base = 0x0000000100000000ULL;
         const uint64_t map_top = 0x0000700000000000ULL;
         int fixed = (a4 & LINUX_AARCH64_MAP_FIXED) != 0;
@@ -7386,6 +7394,17 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         }
         if (!fixed && (candidate < map_base || candidate > map_top - bytes))
             candidate = map_base;
+
+        int merge_private = !fixed && !a1 &&
+            (a4 & LINUX_AARCH64_MAP_ANONYMOUS) &&
+            sharing_flags == LINUX_AARCH64_MAP_PRIVATE;
+        if (slot == THREAD_LINUX_MMAP_LIMIT &&
+            (!merge_private || !linux_mmap_private_tail(
+                 process, candidate, pages, (uint32_t)a3))) {
+            process->mmap_busy = 0;
+            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
+            return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
+        }
 
         /* MAP_FIXED may replace only mappings owned by this Linux mmap
          * tracker (such as an mlibc DSO reservation). Never let it replace
@@ -7634,9 +7653,6 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_aarch64_file_release(shared_file);
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         }
-        int merge_private = !fixed && !a1 &&
-            (a4 & LINUX_AARCH64_MAP_ANONYMOUS) &&
-            sharing_flags == LINUX_AARCH64_MAP_PRIVATE;
         if (!merge_private || !linux_mmap_merge_private_tail(
                                   process, candidate, pages, (uint32_t)a3)) {
             process->mmaps[slot].address = candidate;
@@ -12970,9 +12986,6 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
             if (!t->linux_process->mmaps[i].pages) { slot = i; break; }
         }
-        if (slot == THREAD_LINUX_MMAP_LIMIT) {
-            X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
-        }
 
         mmap_stage = "address";
         uint64_t bytes = pages * PAGE_SIZE;
@@ -13052,6 +13065,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
             }
         }
+
+        int can_merge_private = !fixed && !a1 && anonymous &&
+            sharing_flags == LINUX_X86_64_MAP_PRIVATE;
+        mmap_stage = "regions";
+        if (slot == THREAD_LINUX_MMAP_LIMIT &&
+            (!can_merge_private || !linux_mmap_private_tail(
+                 process, candidate, pages, (uint32_t)a3)))
+            X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
 
         uint64_t replaced_pages = replace_slot != THREAD_LINUX_MMAP_LIMIT
             ? pages : 0;

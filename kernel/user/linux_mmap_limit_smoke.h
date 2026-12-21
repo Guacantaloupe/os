@@ -19,6 +19,18 @@ static int linux_mmap_limit_smoke(void) {
         }
         mappings[count] = p;
     }
+    /* The interval table is full. A matching private mapping adjacent to
+     * the last interval needs no additional record. */
+    if (count && count < COUNT) {
+        int prot = PROT_READ | (((count - 1U) & 1U) ? PROT_WRITE : 0);
+        void *extra = mmap(0, PAGE, prot, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (extra == MAP_FAILED) {
+            ok = 0;
+        } else {
+            if (extra != (char *)mappings[count - 1U] + PAGE) ok = 0;
+            if (munmap(extra, PAGE) != 0) ok = 0;
+        }
+    }
     for (unsigned int i = 0; i < count; ++i)
         if (munmap(mappings[i], PAGE) != 0) ok = 0;
     void *retry = mmap(0, PAGE, PROT_READ | PROT_WRITE,

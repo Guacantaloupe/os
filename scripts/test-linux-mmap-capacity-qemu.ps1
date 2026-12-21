@@ -73,7 +73,9 @@ $stderr = Join-Path $run 'stderr.log'
 if ($Architecture -eq 'aarch64') {
     if ($Accel -ne 'tcg') { throw 'AArch64 QEMU requires TCG on this host' }
     $qemu = 'C:/Program Files/qemu/qemu-system-aarch64.exe'
-    $argsList = @('-machine', 'virt,gic-version=2,iommu=smmuv3', '-cpu', 'cortex-a72',
+    # Bound the TCG translation cache for hosts with a small page file.
+    $argsList = @('-accel', 'tcg,tb-size=64',
+        '-machine', 'virt,gic-version=2,iommu=smmuv3', '-cpu', 'cortex-a72',
         '-m', '512', '-smp', '4', '-device', 'ramfb,id=video0',
         '-drive', 'if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu/share/edk2-aarch64-code.fd',
         '-drive', "format=raw,readonly=on,file=fat:$boot", '-netdev', 'user,id=net0',
