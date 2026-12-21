@@ -2591,6 +2591,7 @@ enum {
     WINDOWS_STORPORT_DPC_LOCK = 1U,
     WINDOWS_STORPORT_START_IO_LOCK = 2U,
     WINDOWS_STORPORT_INTERRUPT_LOCK = 3U,
+    WINDOWS_STORPORT_MSI_LOCK = 4U,
 };
 
 static int windows_dpc_table_valid(
@@ -2633,6 +2634,11 @@ static int windows_driver_context_valid(
     if (!context || !windows_dpc_table_valid(context) ||
         context->storport_msi_count > DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX ||
         context->storport_msi_reserved ||
+        context->storport_interrupt_sync_mode >
+            DRIVER_COMPAT_WINDOWS_STORPORT_INTERRUPT_SYNC_PER_MESSAGE ||
+        (context->storport_active_message &&
+         (context->storport_active_message > context->storport_msi_count ||
+          context->current_irql < DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL)) ||
         context->abi_version !=
                         DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION ||
         context->active_mapping_count >
@@ -3022,17 +3028,25 @@ static int windows_driver_context_valid(
     for (uint32_t i = 0; i < context->spinlock_depth; ++i) {
         const driver_compat_windows_spinlock_frame_t *frame =
             &context->spinlock_stack[i];
-        if (!frame->guest_lock_address ||
-            (frame->guest_lock_address & 7U) || frame->old_irql > 2U ||
+        int msi_lock = frame->acquire_kind == WINDOWS_SPINLOCK_ACQUIRE_STORPORT &&
+            frame->storport_lock_kind == WINDOWS_STORPORT_MSI_LOCK;
+        if ((msi_lock
+             ? (frame->guest_lock_address ||
+                frame->old_irql > DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL ||
+                context->storport_interrupt_sync_mode !=
+                    DRIVER_COMPAT_WINDOWS_STORPORT_INTERRUPT_SYNC_PER_MESSAGE ||
+                frame->storport_lock_context >= context->storport_msi_count)
+             : (!frame->guest_lock_address ||
+                (frame->guest_lock_address & 7U) || frame->old_irql > 2U)) ||
             frame->acquire_kind < WINDOWS_SPINLOCK_ACQUIRE_NORMAL ||
             frame->acquire_kind > WINDOWS_SPINLOCK_ACQUIRE_STORPORT ||
             (frame->acquire_kind == WINDOWS_SPINLOCK_ACQUIRE_STORPORT &&
              (frame->storport_lock_kind < WINDOWS_STORPORT_DPC_LOCK ||
-              frame->storport_lock_kind > WINDOWS_STORPORT_INTERRUPT_LOCK ||
+              frame->storport_lock_kind > WINDOWS_STORPORT_MSI_LOCK ||
               (frame->storport_lock_kind == WINDOWS_STORPORT_DPC_LOCK
                    ? (!frame->storport_lock_context ||
                       (frame->storport_lock_context & 7U))
-                   : frame->storport_lock_context != 0U))) ||
+                   : (!msi_lock && frame->storport_lock_context != 0U)))) ||
             (frame->acquire_kind != WINDOWS_SPINLOCK_ACQUIRE_STORPORT &&
              (frame->storport_lock_kind || frame->storport_lock_context)) ||
             frame->reserved ||
@@ -3043,7 +3057,8 @@ static int windows_driver_context_valid(
         for (uint32_t j = 0; j < i; ++j) {
             const driver_compat_windows_spinlock_frame_t *other =
                 &context->spinlock_stack[j];
-            if (other->guest_lock_address == frame->guest_lock_address ||
+            if ((frame->guest_lock_address &&
+                 other->guest_lock_address == frame->guest_lock_address) ||
                 (other->acquire_kind == WINDOWS_SPINLOCK_ACQUIRE_STORPORT &&
                  frame->acquire_kind == WINDOWS_SPINLOCK_ACQUIRE_STORPORT &&
                  other->storport_lock_kind == frame->storport_lock_kind &&
@@ -5659,6 +5674,67 @@ static int windows_storport_slist(
     return 0;
 }
 
+/* The runner executes one guest callback at a time. Track message locks on
+ * the trusted stack so nested acquisitions and releases preserve guest IRQL.
+ * A message ISR already owns its corresponding lock. */
+static int windows_storport_msi_lock(
+    const driver_compat_x64_instance_t *guest,
+    driver_compat_windows_driver_context_t *context, uint64_t code,
+    uint64_t *return_value) {
+    uint32_t id = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t argument = guest->gpr[DRIVER_COMPAT_X64_R9];
+    *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
+    if (context->storport_interrupt_sync_mode !=
+            DRIVER_COMPAT_WINDOWS_STORPORT_INTERRUPT_SYNC_PER_MESSAGE ||
+        id >= context->storport_msi_count)
+        return 0;
+
+    if (code == 11U) {
+        uint32_t old_irql = context->current_irql;
+        if (old_irql > DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL ||
+            context->storport_active_message == id + 1U ||
+            context->spinlock_depth >= DRIVER_COMPAT_WINDOWS_SPINLOCK_DEPTH_MAX ||
+            !argument || !driver_compat_x64_guest_range_accessible(
+                guest, argument, sizeof(old_irql), DRIVER_COMPAT_X64_MEMORY_WRITE))
+            return 0;
+        for (uint32_t i = 0; i < context->spinlock_depth; ++i) {
+            const driver_compat_windows_spinlock_frame_t *held =
+                &context->spinlock_stack[i];
+            if (held->acquire_kind == WINDOWS_SPINLOCK_ACQUIRE_STORPORT &&
+                (held->storport_lock_kind == WINDOWS_STORPORT_INTERRUPT_LOCK ||
+                 (held->storport_lock_kind == WINDOWS_STORPORT_MSI_LOCK &&
+                  held->storport_lock_context == id)))
+                return 0;
+        }
+        if (driver_compat_x64_guest_copy_to(guest, argument, &old_irql,
+                                             sizeof(old_irql)) != 0)
+            return -1;
+        context->spinlock_stack[context->spinlock_depth++] =
+            (driver_compat_windows_spinlock_frame_t){
+                .old_irql = (uint8_t)old_irql,
+                .acquire_kind = WINDOWS_SPINLOCK_ACQUIRE_STORPORT,
+                .storport_lock_kind = WINDOWS_STORPORT_MSI_LOCK,
+                .storport_lock_context = (uint32_t)id,
+            };
+        context->current_irql = DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL;
+    } else {
+        if (!context->spinlock_depth ||
+            context->current_irql != DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL)
+            return 0;
+        driver_compat_windows_spinlock_frame_t *held =
+            &context->spinlock_stack[context->spinlock_depth - 1U];
+        if (held->acquire_kind != WINDOWS_SPINLOCK_ACQUIRE_STORPORT ||
+            held->storport_lock_kind != WINDOWS_STORPORT_MSI_LOCK ||
+            held->storport_lock_context != id || held->old_irql != (uint32_t)argument)
+            return 0;
+        context->current_irql = held->old_irql;
+        *held = (driver_compat_windows_spinlock_frame_t){0};
+        --context->spinlock_depth;
+    }
+    *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
 static int shim_storport_extended_function(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -5689,6 +5765,9 @@ static int shim_storport_extended_function(
     }
     if (function_code >= 35U && function_code <= 39U)
         return windows_storport_slist(guest, (uint32_t)function_code, return_value);
+
+    if (function_code == 11U || function_code == 12U)
+        return windows_storport_msi_lock(guest, context, function_code, return_value);
 
     /* StorPortGetMSIInfo reports only routes bound by the kernel. The x64
      * MESSAGE_INTERRUPT_INFORMATION layout has an eight-byte address at +8. */

@@ -51,8 +51,9 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 24U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 25U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX 8U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL 5U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_BASE \
     (DRIVER_COMPAT_WINDOWS_DMA_GUEST_BASE + 0x200000ULL)
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_HOST \
@@ -493,6 +494,9 @@ typedef struct {
     uint32_t storport_msi_count;
     uint32_t storport_msi_reserved;
     os_irq_msi_info_t storport_msi[DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX];
+    uint32_t storport_interrupt_sync_mode;
+    /* Zero outside a message ISR, otherwise the message ID plus one. */
+    uint32_t storport_active_message;
 } driver_compat_windows_driver_context_t;
 
 typedef struct {

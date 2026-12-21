@@ -215,9 +215,13 @@ int main(void) {
         module.instance = guest;
         module.state = DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE;
         uint64_t message_callback = 16U;
+        uint32_t sync_mode = DRIVER_COMPAT_WINDOWS_STORPORT_INTERRUPT_SYNC_PER_MESSAGE;
         CHECK(driver_compat_x64_guest_copy_to(guest,
             config + DRIVER_COMPAT_WINDOWS_STORPORT_CONFIG_MESSAGE_INTERRUPT,
             &message_callback, sizeof(message_callback)) == 0);
+        CHECK(driver_compat_x64_guest_copy_to(guest,
+            config + DRIVER_COMPAT_WINDOWS_STORPORT_CONFIG_INTERRUPT_SYNC_MODE,
+            &sync_mode, sizeof(sync_mode)) == 0);
         CHECK(driver_compat_windows_module_storport_find_adapter(
             &module, adapter, 0U, config, again, 64U) == 0);
         /* Exercise the notification while preserving the callback's CPU state. */
@@ -234,17 +238,30 @@ int main(void) {
         CHECK(context.storport_adapter_extension == (found ? adapter : 0U));
         CHECK(module.storport_message_interrupt == (found ? 16U : 0U));
         if (found) {
+            CHECK(context.storport_interrupt_sync_mode == sync_mode);
             module.storport_initialize_status = 1U;
             CHECK(driver_compat_windows_module_storport_interrupt(&module, 2U, 5U, 64U) != 0);
             CHECK(driver_compat_windows_module_storport_interrupt(&module, 1U, 5U, 64U) == 0);
             CHECK(guest->rip == 16U && guest->gpr[DRIVER_COMPAT_X64_RDX] == 1U);
+            CHECK(context.storport_active_message == 2U);
+            memcpy(saved, guest, sizeof(*saved));
+            guest->gpr[DRIVER_COMPAT_X64_RSP] = guest->guest_memory_size - 0x100U;
+            CHECK(notify(&module.binding, guest, extended, 11U, adapter, 1U, succeeded, 0U, 0U) == 0 &&
+                  guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+            CHECK(notify(&module.binding, guest, extended, 11U, adapter, 0U, succeeded, 0U, 0U) == 0 &&
+                  guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U && context.spinlock_depth == 1U);
+            uint32_t old_irql = UINT32_MAX;
+            CHECK(driver_compat_x64_guest_copy_from(guest, succeeded, &old_irql, 4U) == 0 && old_irql == 5U);
+            CHECK(notify(&module.binding, guest, extended, 12U, adapter, 0U, old_irql, 0U, 0U) == 0 &&
+                  guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U && context.spinlock_depth == 0U);
+            memcpy(guest, saved, sizeof(*guest));
             driver_compat_windows_module_step_result_t interrupt_step;
             do { interrupt_step = driver_compat_windows_module_step(&module); }
             while (interrupt_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED);
             uint8_t handled;
             CHECK(interrupt_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_INTERRUPT_COMPLETE &&
                   driver_compat_windows_module_take_storport_interrupt_result(&module, &handled) == 0 &&
-                  handled == 1U);
+                  handled == 1U && context.storport_active_message == 0U);
             CHECK(driver_compat_windows_module_storport_interrupt(&module, 0U, 5U, 64U) == 0);
             CHECK(guest->rip == 16U && guest->gpr[DRIVER_COMPAT_X64_RCX] == adapter &&
                   guest->gpr[DRIVER_COMPAT_X64_RDX] == 0U);
@@ -272,6 +289,28 @@ int main(void) {
           guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
     CHECK(driver_compat_windows_shim_leave_guest_irql(&context, 5U) == 0);
     CHECK(notify(&binding, guest, extended, 13U, adapter, 2U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(notify(&binding, guest, extended, 11U, adapter, 2U, succeeded, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(notify(&binding, guest, extended, 11U, adapter, 0U, UINT64_MAX, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(notify(&binding, guest, extended, 11U, adapter, 0U, succeeded, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U && context.current_irql == 5U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, succeeded, &msi_irql, 4U) == 0 && msi_irql == 0U);
+    CHECK(notify(&binding, guest, extended, 11U, adapter, 0U, succeeded, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(notify(&binding, guest, extended, 11U, adapter, 1U, succeeded, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U && context.spinlock_depth == 2U);
+    CHECK(notify(&binding, guest, extended, 12U, adapter, 0U, 0U, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U && context.spinlock_depth == 2U);
+    CHECK(notify(&binding, guest, extended, 12U, adapter, 1U, 0U, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U && context.spinlock_depth == 2U);
+    CHECK(notify(&binding, guest, extended, 12U, adapter, 1U, 5U, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U && context.current_irql == 5U);
+    CHECK(notify(&binding, guest, extended, 12U, adapter, 0U, 0U, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U && context.current_irql == 0U);
+    context.storport_interrupt_sync_mode = DRIVER_COMPAT_WINDOWS_STORPORT_INTERRUPT_SYNC_ALL;
+    CHECK(notify(&binding, guest, extended, 11U, adapter, 0U, succeeded, 0U, 0U) == 0 &&
           guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
     context.storport_msi_count = 0U;
     memset(context.storport_msi, 0, sizeof(context.storport_msi));

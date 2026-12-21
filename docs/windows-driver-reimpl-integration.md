@@ -513,16 +513,23 @@ MSI slots, which may be shared by multiple devices.
 The Windows runner can bind up to eight messages for a miniport that registers
 a message interrupt callback. Each route has a private endpoint. The runner
 passes the delivered table index to the callback and acknowledges the matching
-IRQ. `StorPortGetMSIInfo` returns metadata for the bound routes. Callbacks are
-still serialized, and per-message Storport spin locks, interrupt affinity
-ranges, DPC redirection and concurrent StartIo remain unimplemented.
+IRQ. `StorPortGetMSIInfo` returns metadata for the bound routes. The runner
+captures the miniport's interrupt synchronization mode and supports paired
+per-message Storport spin-lock calls with bounded IRQL tracking. It rejects
+recursive acquisition of the current ISR's message and mismatched releases.
+Callbacks remain serialized. Interrupt affinity ranges, DPC redirection and
+concurrent StartIo remain unimplemented.
 
 The pinned Windows StorNVMe 10.0.26100.9974 sample successfully allocated and
 released five routes in QEMU using the opt-in `-ProbeMsixRoutes` diagnostic.
 Its initialization still fails after the performance-options query. The
 query returned version 8 with flags zero; the sample requires performance
 features the runner does not yet implement. No Windows StorNVMe block endpoint
-was registered in that run.
+was registered in that run. The per-message lock changes were also tested with
+the pinned sample using `-ProbeOpaqueFeatureFlags -ProbeMsixRoutes`. Five routes
+were verified, and initialization still stopped at the performance-options
+check. The new lock paths are covered by host tests; this run did not exercise
+them in the miniport.
 
 The separate native NVMe probe configures an I/O completion queue for MSI-X
 message 1, waits for its interrupt and checks the DMA-read ext2 superblock.

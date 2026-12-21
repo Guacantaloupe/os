@@ -483,6 +483,7 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
             driver_compat_windows_driver_context_t *driver_context =
                 module->binding.driver_context;
             uint64_t message_interrupt = 0U;
+            uint32_t interrupt_sync_mode = 0U;
             uint8_t again = 0xFFU;
             uint32_t status = (uint32_t)
                 module->instance->gpr[DRIVER_COMPAT_X64_RAX];
@@ -507,6 +508,12 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
                     driver_context->storport_find_adapter_config_information +
                         DRIVER_COMPAT_WINDOWS_STORPORT_CONFIG_MESSAGE_INTERRUPT,
                     &message_interrupt, sizeof(message_interrupt)) != 0 ||
+                 driver_compat_x64_guest_copy_from(module->instance,
+                    driver_context->storport_find_adapter_config_information +
+                        DRIVER_COMPAT_WINDOWS_STORPORT_CONFIG_INTERRUPT_SYNC_MODE,
+                    &interrupt_sync_mode, sizeof(interrupt_sync_mode)) != 0 ||
+                 interrupt_sync_mode >
+                     DRIVER_COMPAT_WINDOWS_STORPORT_INTERRUPT_SYNC_PER_MESSAGE ||
                  (message_interrupt &&
                   (message_interrupt > UINT32_MAX ||
                    (module->instance->hostcall_count &&
@@ -524,6 +531,7 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
             }
             module->storport_find_adapter_status = status;
             module->storport_message_interrupt = message_interrupt;
+            driver_context->storport_interrupt_sync_mode = interrupt_sync_mode;
             module->storport_find_adapter_result_ready = 1U;
             module->storport_find_adapter_again_address = 0U;
             driver_context->storport_adapter_extension =
@@ -647,8 +655,12 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
                     module->storport_interrupt_irql ||
                 driver_context->spinlock_depth ||
                 driver_context->irql_depth != 1U ||
-                !(module->instance->rflags & X64_RFLAGS_IF) ||
-                driver_compat_windows_shim_leave_guest_irql(
+                !(module->instance->rflags & X64_RFLAGS_IF)) {
+                module_mark_failed(module);
+                return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
+            }
+            driver_context->storport_active_message = 0U;
+            if (driver_compat_windows_shim_leave_guest_irql(
                     driver_context,
                     (uint8_t)module->storport_interrupt_irql) != 0) {
                 module_mark_failed(module);
@@ -1130,6 +1142,8 @@ static int module_storport_interrupt(
         !driver_context->storport.registered ||
         !driver_context->storport_adapter_extension ||
         (!module->storport_message_interrupt && !driver_context->storport.hw_interrupt) ||
+        (module->storport_message_interrupt && driver_context->storport_msi_count &&
+         device_irql != DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL) ||
         (message_id && (!module->storport_message_interrupt ||
                         message_id >= driver_context->storport_msi_count)) ||
         driver_context->current_irql || driver_context->spinlock_depth ||
@@ -1160,6 +1174,8 @@ static int module_storport_interrupt(
     }
     if (frame)
         module->instance->gpr[DRIVER_COMPAT_X64_RDX] = message_id;
+    if (module->storport_message_interrupt && driver_context->storport_msi_count)
+        driver_context->storport_active_message = message_id + 1U;
 
     module->storport_interrupt_status = 0U;
     module->storport_interrupt_result_ready = 0U;
@@ -2088,6 +2104,8 @@ static void module_clear_driver_context(driver_compat_windows_module_t *module) 
     context->storport_adapter_extension = 0U;
     context->storport_msi_count = 0U;
     context->storport_msi_reserved = 0U;
+    context->storport_interrupt_sync_mode = 0U;
+    context->storport_active_message = 0U;
     for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX; ++i)
         context->storport_msi[i] = (os_irq_msi_info_t){0};
     context->storport_feature_count = 0U;

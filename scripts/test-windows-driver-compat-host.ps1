@@ -1,6 +1,18 @@
+param(
+    [string]$OutputDirectory = 'build/windows-driver-compat-host-tests'
+)
+
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-$testDirectory = Join-Path $repoRoot 'build/windows-driver-compat-host-tests'
+$buildRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'build')) + [IO.Path]::DirectorySeparatorChar
+$testDirectory = if ([IO.Path]::IsPathRooted($OutputDirectory)) {
+    [IO.Path]::GetFullPath($OutputDirectory)
+} else {
+    [IO.Path]::GetFullPath((Join-Path $repoRoot $OutputDirectory))
+}
+if (-not $testDirectory.StartsWith($buildRoot, [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'OutputDirectory must be inside the workspace build directory'
+}
 New-Item -ItemType Directory -Force -Path $testDirectory | Out-Null
 $compiler = (Get-Command gcc -ErrorAction Stop).Source
 $commonFlags = @('-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
