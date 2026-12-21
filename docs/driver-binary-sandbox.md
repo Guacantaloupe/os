@@ -1,5 +1,12 @@
 # 原始内核驱动二进制兼容沙箱
 
+## Linux 网卡缓冲区分配
+
+Linux shim registry ABI 升至 68。新增 `__netdev_alloc_skb`，为客体
+分配带有 `NET_SKB_PAD` 预留空间的缓冲区，并记录已跟踪的网卡所有权。
+空设备指针和零长度负载也可使用。宿主网络生命周期测试验证预留空间、
+设备字段和释放路径。真实 e1000e 硬件初始化仍需后续验证。
+
 ## Linux 实时时钟接口
 
 Linux shim registry ABI 升至 67。新增 `ktime_get_real_ts64` 和

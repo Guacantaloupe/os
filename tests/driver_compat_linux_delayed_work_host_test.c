@@ -501,6 +501,7 @@ int main(void) {
         DRIVER_COMPAT_LINUX_SHIM_MOD_DELAYED_WORK_ON,
         DRIVER_COMPAT_LINUX_SHIM_ALLOC_SKB,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_ALLOC_SKB,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_GET_FRAGS,
         DRIVER_COMPAT_LINUX_SHIM_ALLOC_ETHERDEV_MQS,
         DRIVER_COMPAT_LINUX_SHIM_DEV_ADDR_MOD,
@@ -1022,6 +1023,41 @@ int main(void) {
         (result & 31U) == 0U && context.netdev_lifecycle_count == 1U,
         "alloc_etherdev_mqs creates exact one-queue tracked owner");
     const uint64_t allocated_netdev = result;
+    const uint64_t netdev_skb_args[6] = {
+        allocated_netdev, 128U, 0U, 0U, 0U, 0U,
+    };
+    uint64_t netdev_skb = 0U, netdev_head = 0U, netdev_data = 0U;
+    uint64_t netdev_owner = 0U;
+    uint32_t netdev_tail = 0U;
+    CHECK(guest_call(&binding, &guest,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
+        netdev_skb_args, &result) == 0 && result != 0U,
+        "netdev allocator creates an owned skb");
+    netdev_skb = result;
+    CHECK(driver_compat_x64_guest_copy_from(&guest, netdev_skb + 200U,
+            &netdev_head, sizeof(netdev_head)) == 0 &&
+        driver_compat_x64_guest_copy_from(&guest, netdev_skb + 208U,
+            &netdev_data, sizeof(netdev_data)) == 0 &&
+        driver_compat_x64_guest_copy_from(&guest, netdev_skb + 16U,
+            &netdev_owner, sizeof(netdev_owner)) == 0 &&
+        driver_compat_x64_guest_copy_from(&guest, netdev_skb + 188U,
+            &netdev_tail, sizeof(netdev_tail)) == 0 &&
+        netdev_data == netdev_head + context.guest_skb_layout.net_skb_pad &&
+        netdev_tail == context.guest_skb_layout.net_skb_pad &&
+        netdev_owner == allocated_netdev,
+        "netdev skb reserves headroom and retains its device");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB,
+        (const uint64_t[6]){netdev_skb, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        context.skb_allocation_count == 0U,
+        "netdev skb releases its tracked allocations");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
+        (const uint64_t[6]){0U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result != 0U, "netdev skb supports a null device and zero payload");
+    netdev_skb = result;
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB,
+        (const uint64_t[6]){netdev_skb, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        context.skb_allocation_count == 0U, "release device-less netdev skb");
+    puts("PASS netdev skb allocation, headroom, ownership, and release");
     driver_compat_linux_netdev_lifecycle_t *allocated_owner =
         &context.netdev_lifecycles[0];
     CHECK(allocated_owner->netdev_address == allocated_netdev &&
@@ -3272,6 +3308,20 @@ int main(void) {
               &result) != 0 && guest.state == DRIVER_COMPAT_X64_FAULTED,
           "devmap page ref helper rejects without a dev_pagemap lease");
     puts("PASS devmap managed page release fails closed without device-page ownership");
+    driver_compat_x64_destroy(&timestamp_guest);
+    timestamp_guest = (driver_compat_x64_instance_t)DRIVER_COMPAT_X64_INSTANCE_INIT;
+    CHECK(driver_compat_x64_init_protected(
+        &timestamp_guest, code, code_size, data, sizeof(data), 0U,
+        imports, sizeof(imports) / sizeof(imports[0])) == 0 &&
+        driver_compat_x64_start(&timestamp_guest, 1U, 32U) == 0 &&
+        driver_compat_x64_step(&timestamp_guest) == DRIVER_COMPAT_X64_STEP_HALTED,
+        "initialize guest for foreign netdev rejection");
+    timestamp_guest.hostcall_profile_id = binding.profile_id;
+    CHECK(guest_call(&binding, &timestamp_guest,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
+        (const uint64_t[6]){UINT64_MAX, 128U, 0U, 0U, 0U, 0U}, &result) != 0 &&
+        timestamp_guest.state == DRIVER_COMPAT_X64_FAULTED,
+        "netdev skb allocation rejects a foreign device");
     driver_compat_x64_destroy(&gro_guest);
     driver_compat_x64_destroy(&invalid_dql_guest);
     driver_compat_x64_destroy(&unregister_guest);

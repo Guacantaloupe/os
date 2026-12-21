@@ -175,10 +175,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 176U
+#define LINUX_BASE_EXPORT_COUNT 177U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 33U
 #else
-#define LINUX_BASE_EXPORT_COUNT 172U
+#define LINUX_BASE_EXPORT_COUNT 173U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -4654,7 +4654,8 @@ static int linux_skb_allocate(
     driver_compat_linux_runner_context_t *runner,
     const driver_compat_x64_instance_t *guest, uint64_t capacity,
     uint64_t gfp_flags, uint64_t alloc_flags, uint64_t node,
-    uint64_t napi, uint64_t *skb_out, int quiescent) {
+    uint64_t napi, uint64_t netdev, int netdev_allocation,
+    uint64_t *skb_out, int quiescent) {
     const driver_compat_linux_skb_layout_t *layout;
     uint64_t aligned_capacity, head_allocation_size, skb_address = 0U;
     uint64_t head_address = 0U, true_size;
@@ -4666,7 +4667,8 @@ static int linux_skb_allocate(
     if (!linux_skb_profile_valid(runner)) { runner->skb_reserved = 10U; return -1; }
     if (!linux_skb_allocation_table_valid_state(runner, guest, quiescent)) { runner->skb_reserved = 11U; return -1; }
     if ((gfp_flags & LINUX_GFP_ZONE_MASK) || alloc_flags != 0U ||
-        (node != 0U && node != UINT32_MAX) || !capacity ||
+        (node != 0U && node != UINT32_MAX) ||
+        (!capacity && !netdev_allocation) ||
         capacity > (1U << 20) ||
         runner->skb_allocation_count >=
             DRIVER_COMPAT_LINUX_SKB_ALLOCATION_MAX ||
@@ -4676,7 +4678,14 @@ static int linux_skb_allocate(
     }
     *skb_out = 0U;
     layout = &runner->guest_skb_layout;
-    headroom = napi ? layout->net_skb_pad + layout->net_ip_align : 0U;
+    headroom = netdev_allocation ? layout->net_skb_pad :
+        (napi ? layout->net_skb_pad + layout->net_ip_align : 0U);
+    if (netdev_allocation && netdev) {
+        if (napi || !linux_netdev_lifecycle_table_valid(runner) ||
+            !linux_netdev_lifecycle_find(runner, netdev))
+            return -1;
+        dev_address = netdev;
+    }
     if (napi) {
         if (napi > UINT64_MAX - layout->napi_dev_offset ||
             linux_guest_read_u64(guest, napi + layout->napi_dev_offset,
@@ -5020,7 +5029,26 @@ static int shim_alloc_skb(
         return -1;
     }
     if (linux_skb_allocate(runner, guest, capacity, gfp, flags, node,
-                           napi, &skb, 0) != 0)
+                           napi, 0U, 0, &skb, 0) != 0)
+        return -1;
+    *return_value = skb;
+    return 0;
+}
+
+/* Linux __netdev_alloc_skb(dev, length, gfp) reserves NET_SKB_PAD and
+ * associates the buffer with the supplied network device. */
+static int shim_netdev_alloc_skb(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    uint64_t skb = 0U;
+    if (!runner || !guest || !return_value ||
+        shim_id != DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB)
+        return -1;
+    if (linux_skb_allocate(runner, guest,
+            (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RSI],
+            (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX], 0U, UINT32_MAX,
+            0U, guest->gpr[DRIVER_COMPAT_X64_RDI], 1, &skb, 0) != 0)
         return -1;
     *return_value = skb;
     return 0;
@@ -5080,7 +5108,7 @@ static int shim_napi_get_frags(
     }
 
     result = linux_skb_allocate(runner, guest, napi_layout->gro_max_head,
-                                0U, 0U, UINT32_MAX, napi, &skb, 0);
+                                0U, 0U, UINT32_MAX, napi, 0U, 0, &skb, 0);
     if (result != 0) return result;
     if (!skb) {
         *return_value = 0U; /* Linux allocation failure returns NULL. */
@@ -14919,6 +14947,8 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
     SHIM_EXPORT("__napi_alloc_skb",
                 DRIVER_COMPAT_LINUX_SHIM_NAPI_ALLOC_SKB,
                 shim_alloc_skb),
+    SHIM_EXPORT("__netdev_alloc_skb", DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
+                shim_netdev_alloc_skb),
     SHIM_EXPORT("napi_get_frags",
                 DRIVER_COMPAT_LINUX_SHIM_NAPI_GET_FRAGS,
                 shim_napi_get_frags),
@@ -17528,7 +17558,7 @@ int driver_compat_linux_shim_build_tx_skb(
      * take the fast zero-only pad path. */
     capacity = length < 60U ? 60U : length;
     allocation_result = linux_skb_allocate(
-        runner, instance, capacity, 0U, 0U, 0U, 0U, &skb, 1);
+        runner, instance, capacity, 0U, 0U, 0U, 0U, 0U, 0, &skb, 1);
     if (allocation_result != 0 || !skb) {
                                                 return -1;
     }
