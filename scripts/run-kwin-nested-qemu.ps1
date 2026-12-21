@@ -7,6 +7,10 @@ param(
     [string]$RuntimeImage = 'build/kwin-runtime-gpt.img',
     [string]$ExtVolumeImage = 'build/kwin-ext-volume.img',
     [string]$BaseEsp = 'esp',
+    [string]$KernelImage,
+    [string]$CompositorImage,
+    [string]$LinuxSmokeImage,
+    [string]$MlibcAppImage,
     [switch]$ShowDisplay,
     [switch]$WithPlasmaShell,
     [switch]$RequireDmaBufFrame,
@@ -106,20 +110,44 @@ if (-not (Test-Path -LiteralPath (Join-Path $baseEsp 'limine.conf') -PathType Le
 $runId = [Guid]::NewGuid().ToString('N')
 $bootRoot = Join-Path $repoRoot "build/kwin-nested-esp-$runId"
 New-Item -ItemType Directory -Path $bootRoot | Out-Null
-Get-ChildItem -LiteralPath $baseEsp -Force |
-    Copy-Item -Destination $bootRoot -Recurse -Force
-Copy-Item -LiteralPath $appSource -Destination (Join-Path $bootRoot $appFile) -Force
+function Set-KWinBootFile([string]$Source, [string]$Relative) {
+    $target = [IO.Path]::GetFullPath((Join-Path $bootRoot $Relative))
+    $prefix = [IO.Path]::GetFullPath($bootRoot) + [IO.Path]::DirectorySeparatorChar
+    if (-not $target.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Unsafe private boot path: $Relative"
+    }
+    $sourceFile = Get-Item -LiteralPath $Source
+    if ($sourceFile.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Unexpected boot source reparse point: $Source"
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+    # Remove the private link before replacing it, so the source stays intact.
+    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Force }
+    New-Item -ItemType HardLink -Path $target -Target $sourceFile.FullName | Out-Null
+}
+foreach ($file in Get-ChildItem -LiteralPath $baseEsp -Recurse -File -Force) {
+    $relative = $file.FullName.Substring($baseEsp.Length + 1)
+    if ($relative -ieq 'limine.conf') { continue }
+    Set-KWinBootFile $file.FullName $relative
+}
+Copy-Item -LiteralPath (Join-Path $baseEsp 'limine.conf') -Destination (Join-Path $bootRoot 'limine.conf')
+if ($KernelImage) { Set-KWinBootFile $KernelImage 'kernel.elf' }
+if ($CompositorImage) { Set-KWinBootFile $CompositorImage 'os-wayland-compositor.elf' }
+if ($LinuxSmokeImage) { Set-KWinBootFile $LinuxSmokeImage 'linux-smoke.elf' }
+if ($MlibcAppImage) { Set-KWinBootFile $MlibcAppImage 'mlibc-linux-app.elf' }
+Set-KWinBootFile $appSource $appFile
+Remove-Item -LiteralPath (Join-Path $bootRoot $markerFile) -Force -ErrorAction SilentlyContinue
 Set-Content -LiteralPath (Join-Path $bootRoot $markerFile) -Value 'runtime:usr' -Encoding ascii
-Copy-Item -LiteralPath $dbusDaemonSource -Destination (Join-Path $bootRoot $dbusDaemonFile) -Force
-Copy-Item -LiteralPath $dbusSendSource -Destination (Join-Path $bootRoot $dbusSendFile) -Force
-Copy-Item -LiteralPath $dbusConfigSource -Destination (Join-Path $bootRoot $dbusConfigFile) -Force
+Set-KWinBootFile $dbusDaemonSource $dbusDaemonFile
+Set-KWinBootFile $dbusSendSource $dbusSendFile
+Set-KWinBootFile $dbusConfigSource $dbusConfigFile
 if ($WithPlasmaShell) {
-    Copy-Item -LiteralPath $plasmaShellSource -Destination (Join-Path $bootRoot $plasmaShellFile) -Force
+    Set-KWinBootFile $plasmaShellSource $plasmaShellFile
 }
 # Keep the fs:ext-demo module tag and path, but give KDE a larger writable
 # home/cache volume than the legacy 2 MiB demo. The Limine config is rehashed
 # below, so replacing boot-ext2.img before that step is intentional.
-Copy-Item -LiteralPath $resolvedExtVolumeImage -Destination (Join-Path $bootRoot 'boot-ext2.img') -Force
+Set-KWinBootFile $resolvedExtVolumeImage 'boot-ext2.img'
 
 $templatePath = "$bootRoot.limine.template"
 $configLines = @((Get-Content -LiteralPath (Join-Path $bootRoot 'limine.conf')) |
@@ -144,7 +172,7 @@ if ($PreferBuiltMesaLibraries) {
             $module.InConfig = $true
             break
         }
-        Copy-Item -LiteralPath $module.Source -Destination (Join-Path $bootRoot $module.File) -Force
+        Set-KWinBootFile $module.Source $module.File
     }
 }
 $existingTags = @{}
@@ -192,8 +220,7 @@ if ($WithPlasmaShell) {
     $templateLines.Add("module_string: $plasmaShellTag")
 }
 if ($PreferBuiltKWinLibrary) {
-    Copy-Item -LiteralPath 'build/kde-kwin-x86_64/bin/libkwin.so.6' `
-        -Destination (Join-Path $bootRoot 'libkwin.so.6')
+    Set-KWinBootFile 'build/kde-kwin-x86_64/bin/libkwin.so.6' 'libkwin.so.6'
     $templateLines.Add('module_path: boot():/libkwin.so.6')
     $templateLines.Add('module_string: lib:libkwin.so.6')
 }
@@ -204,6 +231,7 @@ foreach ($module in $mesaModules) {
     }
 }
 if ($PreferBuiltKWinLibrary -or $PreferBuiltMesaLibraries) {
+    Remove-Item -LiteralPath (Join-Path $bootRoot 'kde-boot-libraries.marker') -Force -ErrorAction SilentlyContinue
     Set-Content -LiteralPath (Join-Path $bootRoot 'kde-boot-libraries.marker') `
         -Value 'runtime:kde-boot-libraries' -Encoding ascii
     $templateLines.Add('module_path: boot():/kde-boot-libraries.marker')
@@ -237,7 +265,8 @@ $arguments += @(
     '-drive', "if=none,id=ahci-disk,format=raw,snapshot=on,file=$resolvedRuntimeImage",
     '-device', 'ide-hd,drive=ahci-disk,bus=ahci2.0',
     '-drive', "if=pflash,format=raw,readonly=on,file=$ovmf",
-    '-drive', "format=raw,file=fat:rw:$bootRoot",
+    '-drive', "if=none,id=bootfat,format=raw,readonly=on,file=fat:$bootRoot",
+    '-device', 'virtio-blk-pci,drive=bootfat,bootindex=0',
     '-serial', "file:$log", '-serial', 'null',
     '-no-reboot', '-no-shutdown'
 )
@@ -322,6 +351,8 @@ $failureMarkers = @(
     'mlibc KSharedDataCache allocation FAIL',
     'mlibc Linux VM compatibility FAIL',
     'mlibc concurrent futex bitsets FAIL',
+    'QThread::start: Thread creation error',
+    '__ensure(!mlibc::sysdep<AnonAllocate>',
     'KERNEL STACK GUARD FAULT',
     'EXCEPTION general protection, error',
     'EXCEPTION page fault at',

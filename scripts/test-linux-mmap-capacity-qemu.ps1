@@ -3,6 +3,8 @@ param(
     [Parameter(Mandatory = $true)][string]$BaseEsp,
     [Parameter(Mandatory = $true)][string]$KernelImage,
     [Parameter(Mandatory = $true)][string]$SmokeImage,
+    [string]$LinuxSmokeImage,
+    [string]$ExtVolumeImage,
     [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
     [ValidateRange(30, 600)][int]$WaitSeconds = 180
 )
@@ -12,6 +14,11 @@ Set-Location (Join-Path $PSScriptRoot '..')
 $base = (Resolve-Path -LiteralPath $BaseEsp).Path
 $kernel = (Resolve-Path -LiteralPath $KernelImage).Path
 $smoke = (Resolve-Path -LiteralPath $SmokeImage).Path
+if ($Architecture -eq 'x86_64' -and -not $ExtVolumeImage) {
+    $ExtVolumeImage = 'build/kwin-ext-volume.img'
+}
+if ($LinuxSmokeImage) { $LinuxSmokeImage = (Resolve-Path -LiteralPath $LinuxSmokeImage).Path }
+if ($ExtVolumeImage) { $ExtVolumeImage = (Resolve-Path -LiteralPath $ExtVolumeImage).Path }
 $run = [IO.Path]::GetFullPath("build/mmap-capacity-qemu/$([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))")
 $boot = Join-Path $run 'boot'
 New-Item -ItemType Directory -Path $boot | Out-Null
@@ -45,7 +52,11 @@ foreach ($relative in $paths) {
     if ([IO.Path]::IsPathRooted($relative) -or $relative -match '(^|[/\\])\.\.([/\\]|$)') {
         throw "Unsafe boot path $relative"
     }
-    $source = if ($relative -eq 'kernel.elf') { $kernel } elseif ($relative -eq $smokeName) { $smoke } else { Join-Path $base $relative }
+    $source = if ($relative -eq 'kernel.elf') { $kernel }
+        elseif ($relative -eq $smokeName) { $smoke }
+        elseif ($relative -eq 'linux-smoke.elf' -and $LinuxSmokeImage) { $LinuxSmokeImage }
+        elseif ($relative -eq 'boot-ext2.img' -and $ExtVolumeImage) { $ExtVolumeImage }
+        else { Join-Path $base $relative }
     $file = Get-Item -LiteralPath $source
     if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { throw "Unexpected reparse point $source" }
     $destination = Join-Path $boot $relative

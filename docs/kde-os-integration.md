@@ -1046,3 +1046,28 @@ The x86-64 capacity runner also requires KSharedDataCache allocation, Linux VM
 compatibility and the concurrent return test to pass. The latter synchronizes
 two threads while differently sized mappings are simultaneously live and
 checks that their ranges and contents remain independent.
+
+## Isolated nested KWin verification
+
+The nested runner accepts `-KernelImage`, `-CompositorImage`,
+`-LinuxSmokeImage` and `-MlibcAppImage` to test current builds without
+overwriting the base ESP. Its private boot tree uses hard links and is exposed
+to QEMU as read-only. The AHCI runtime disk uses a private snapshot.
+
+The four-CPU x86-64 WHPX run with 1024 MiB passed the KWin 6.8.4 shared-memory
+presentation check, Plasma Shell connection, D-Bus probe, concurrent mmap
+returns, KSharedDataCache allocation and Linux VM compatibility tests.
+KWin used the shared-memory output path in this run. The separate
+`scripts/test-wayland-dmabuf-qemu.ps1` test exercises v4 default and surface
+feedback, DMA-BUF import and display with its own client.
+
+With 768 MiB, a nested run reached 145429 of 149637 managed physical pages
+in use. The 4096-page kernel reserve left 112 pages available to userspace.
+KWin thread-stack mappings then failed at the backing allocation stage.
+The x86-64 mmap failure log now includes the stage and physical page counts.
+The nested runner treats thread creation and anonymous allocation failures
+as test failures.
+
+The mmap capacity runner accepts `-LinuxSmokeImage` and `-ExtVolumeImage`
+overrides. On x86-64 its default ext volume is `build/kwin-ext-volume.img`.
+The larger volume is needed for the KSharedDataCache allocation smoke.

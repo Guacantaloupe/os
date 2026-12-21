@@ -12948,14 +12948,19 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_file_release(map_file);
             return (uint64_t)(int64_t)-LINUX_EAGAIN;
         }
+        const char *mmap_stage = "regions";
 #define X86_MMAP_RETURN(value) do { \
             uint64_t mmap_result = (value); \
-            if ((int64_t)mmap_result < 0) \
-                kprintf("linux mmap failed: bytes=%lu hint=%lx flags=%lx pages=%lu regions=%u mapped_pages=%lu brk_pages=%lu global_pages=%lu errno=%ld\n", \
+            if ((int64_t)mmap_result < 0) { \
+                uint64_t used_pages = 0, total_pages = 0; \
+                pmm_stats(&used_pages, &total_pages); \
+                kprintf("linux mmap failed: stage=%s bytes=%lu hint=%lx flags=%lx pages=%lu regions=%u mapped_pages=%lu brk_pages=%lu global_pages=%lu pmm_used=%lu pmm_total=%lu errno=%ld\n", \
+                        mmap_stage, \
                         a2, a1, a4, pages, process->mmap_count, \
                         process->mmap_pages, process->brk_pages, \
-                        vmm_user_owned_page_count(), \
+                        vmm_user_owned_page_count(), used_pages, total_pages, \
                         -(int64_t)mmap_result); \
+            } \
             linux_file_release(map_file); \
             linux_mmap_busy_clear(process); \
             return mmap_result; \
@@ -12969,6 +12974,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
         }
 
+        mmap_stage = "address";
         uint64_t bytes = pages * PAGE_SIZE;
         int fixed = (a4 & LINUX_X86_64_MAP_FIXED) != 0;
         uint64_t hint = a1 & ~(PAGE_SIZE - 1);
@@ -13049,6 +13055,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
 
         uint64_t replaced_pages = replace_slot != THREAD_LINUX_MMAP_LIMIT
             ? pages : 0;
+        mmap_stage = "budget";
         if (process->mmap_pages < replaced_pages ||
             !linux_process_memory_budget_ok(
                 process->mmap_pages - replaced_pages,
@@ -13058,6 +13065,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t phys = 0;
         uint64_t *scatter_phys = NULL;
         uint64_t *shared_phys = NULL;
+        mmap_stage = "backing";
         if (file_shared) {
             shared_phys = kmalloc((size_t)pages * sizeof(*shared_phys));
             if (!shared_phys)
@@ -13204,6 +13212,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         int executable = (a3 & LINUX_X86_64_PROT_EXEC) != 0;
         int initial_executable = executable && !writable;
         int map_rc;
+        mmap_stage = "page-tables";
         uint64_t scatter_mapped = 0;
         if (file_shared) {
             map_rc = vmm_map_user_pages(t->pml4, candidate, shared_phys,
@@ -13238,6 +13247,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
         }
         if (scatter_phys) kfree(scatter_phys);
+        mmap_stage = "protection";
         if ((!a3 || (writable && executable)) &&
             vmm_protect_linux_user_range(t->pml4, candidate, pages,
                                          writable, executable, a3 != 0) != 0) {
