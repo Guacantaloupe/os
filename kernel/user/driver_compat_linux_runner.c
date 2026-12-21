@@ -1554,6 +1554,7 @@ static int runner_service_netdev_tx(void) {
     return handled;
 }
 
+/* Returns 0 when idle, 1 for a stop request, and 2 for other work. */
 static int runner_poll_driver_control(void) {
     ipc_msg_t control = {0};
     int64_t receive_result;
@@ -1575,13 +1576,13 @@ static int runner_poll_driver_control(void) {
             /* No handler registered yet; consume and acknowledge so control
              * traffic on the shared endpoint cannot be blocked. */
             return (int64_t)syscall1(
-                SYS_IRQ_ACK, runner_context.irq_cap_handle) == 0 ? 0 : -1;
+                SYS_IRQ_ACK, runner_context.irq_cap_handle) == 0 ? 2 : -1;
         }
         return runner_process_irq_event(
             &control, runner_context.irq_cap_handle,
             runner_context.linux_irq_number, runner_context.handler_offset,
             runner_context.thread_handler_offset, runner_context.dev_id,
-            0) == 1 ? 0 : -1;
+            0) == 1 ? 2 : -1;
     }
     if (control.label == OS_NETDEV_ADMIN_EVENT_LABEL) {
         if (driver_compat_linux_netdev_bridge_accept_admin_up(
@@ -1593,7 +1594,7 @@ static int runner_poll_driver_control(void) {
         }
         (void)syscall1(SYS_DEBUG_LOG,
                        (uint64_t)"driver-compat: netdev admin-up completed");
-        return 0;
+        return 2;
     }
     if (control.label != OS_DRIVER_CONTROL_LABEL || !control.data[1])
         return -1;
@@ -1804,6 +1805,21 @@ static int runner_cleanup_shared_resources(
     return cleanup_failed ? -1 : 0;
 }
 
+static int runner_drain_network_before_stop(void) {
+    uint64_t deadline = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_LIFECYCLE_MAX_TICKS);
+    for (;;) {
+        if (runner_deadline_expired(deadline)) return -1;
+        int irq = runner_service_irq();
+        if (irq < 0) return -1;
+        int control = runner_poll_driver_control();
+        if (control < 0) return -1;
+        int napi = runner_service_one_napi();
+        if (napi < 0) return -1;
+        if (!irq && !control && !napi) return 0;
+    }
+}
+
 static __attribute__((noreturn)) void runner_orderly_stop(
     uint32_t manager_requested) {
     uint64_t deadline_ticks;
@@ -1811,6 +1827,12 @@ static __attribute__((noreturn)) void runner_orderly_stop(
         (uint64_t)(manager_requested
             ? "driver-compat: manager requested stop"
             : "driver-compat: test requested orderly stop"));
+    /* ndo_stop may disable NAPI synchronously. Complete any serialized poll
+     * before entering the callback so napi_disable sees an idle instance. */
+    if (runner_drain_network_before_stop() != 0) {
+        (void)runner_abort_module();
+        runner_exit(22);
+    }
     if (runner_context.netdev_bridge.state ==
             DRIVER_COMPAT_LINUX_NETDEV_BRIDGE_REGISTERED &&
         runner_context.netdev_bridge.admin_state == OS_NETDEV_ADMIN_UP) {
@@ -2226,14 +2248,15 @@ void _start(void) {
         if (work_result < 0) runner_exit(23);
         int control_result = runner_poll_driver_control();
         if (control_result < 0) runner_exit(13);
-        if (control_result > 0) runner_orderly_stop(1U);
+        if (control_result == 1) runner_orderly_stop(1U);
         int tx_result = runner_service_netdev_tx();
         if (tx_result < 0) runner_exit(30);
 #if defined(OS_LINUX_DRIVER_TEST_AUTO_STOP_AFTER_TICKS)
         if (runner_deadline_expired(test_stop_deadline_ticks))
             runner_orderly_stop(0U);
 #endif
-        if (!irq_result && !napi_result && !work_result && !tx_result)
+        if (!irq_result && !napi_result && !work_result && !control_result &&
+            !tx_result)
             (void)syscall1(SYS_YIELD, 0);
     }
 #endif

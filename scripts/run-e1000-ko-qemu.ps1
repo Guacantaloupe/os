@@ -1,11 +1,19 @@
 param(
     [ValidateRange(30, 600)][int]$WaitSeconds = 120,
-    [ValidateSet('user', 'hub')][string]$NetBackend = 'user'
+    [ValidateSet('user', 'hub')][string]$NetBackend = 'user',
+    [ValidatePattern('^[A-Za-z0-9_-]{1,48}$')][string]$RunLabel,
+    [string]$KernelImage = 'esp/kernel.elf',
+    [ValidateRange(300, 30000)][int]$AutoStopTicks = 3000,
+    [switch]$MinimalBoot,
+    [switch]$RequireDhcp
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $repoRoot
+if ($RequireDhcp -and $NetBackend -ne 'user') {
+    throw 'DHCP verification requires the user network backend.'
+}
 
 function Read-QemuSerialText([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
@@ -21,7 +29,7 @@ function Read-QemuSerialText([string]$Path) {
     }
 }
 
-$fixtureDir = 'build/e1000-qemu'
+$fixtureDir = if ($RunLabel) { "build/e1000-qemu-$RunLabel" } else { 'build/e1000-qemu' }
 $kernelDir = 'build/real-linux-ko-ubuntu-6.8.0-31/root'
 $ko = 'build/e1000-ubuntu-6.8.0-31.ko'
 $allowlist = 'build/e1000-ubuntu-6.8.0-31-allowlist.txt'
@@ -40,7 +48,7 @@ $required = @($ko, $allowlist, $symvers, $kernelConfig, $kernelBtf,
               $genericHeadersPackage, $commonHeadersPackage, $systemMap,
               $percpuAllowlist,
               $pciLayout, $qemu, $ovmf,
-              'esp/kernel.elf', 'esp/EFI/BOOT/BOOTX64.EFI')
+              $KernelImage, 'esp/EFI/BOOT/BOOTX64.EFI')
 foreach ($path in $required) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required Linux .ko QEMU fixture is missing: $path"
@@ -112,7 +120,7 @@ New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
     --dma-device-cap-handle 0 --dma-broker-cap-handle 2 --dma-address-bits 32 `
     --dma-tx-pool-pages 64 `
     --mmio-device-cap-handle 0 --mmio-grant 1:0:0:0x81000000:32 `
-    --test-auto-stop-after-ticks 3000 --module-image-max 524288 `
+    --test-auto-stop-after-ticks $AutoStopTicks --module-image-max 524288 `
     --guest-memory-broker-cap-handle 2 --service-endpoint-cap-handle 3 `
     --irq-cap-handle 4 --linux-irq-number 22 `
     --output $runnerPath
@@ -178,6 +186,19 @@ $modulePattern = '(?m)^\s*module_path:[^\r\n]*\r?\n' +
     '\s*module_string:\s*driver-module:0000fde8:[0-9a-f]{64}\s*\r?\n'
 $baseConfig = [regex]::Replace($baseConfig, $modulePattern, '')
 
+if ($MinimalBoot) {
+    $requiredTags = @('user:root', 'user:supervisor', 'user:driver-control',
+        'linux:smoke', 'osapp:hello', 'fs:fat-demo', 'fs:ext-demo',
+        'driver:uart-echo', 'manifest:driver:uart-echo')
+    $pairs = [regex]::Matches($baseConfig,
+        '(?m)^[\t ]*module_path:[^\r\n]*\r?\n[\t ]*module_string:[\t ]*([^\r\n]+)\r?\n?')
+    foreach ($pair in $pairs) {
+        if ($pair.Groups[1].Value.Trim() -notin $requiredTags) {
+            $baseConfig = $baseConfig.Replace($pair.Value, '')
+        }
+    }
+}
+
 $bootFiles = [regex]::Matches(
     $baseConfig, '(?m)^\s*(?:module_path|path):\s*boot\(\):/([^#\s]+)')
 foreach ($match in $bootFiles) {
@@ -186,7 +207,11 @@ foreach ($match in $bootFiles) {
         [IO.Path]::IsPathRooted($relativePath)) {
         throw "Unsafe boot file path in Limine config: $relativePath"
     }
-    $source = Join-Path 'esp' $relativePath
+    $source = if ($relativePath -eq 'kernel.elf') {
+        $KernelImage
+    } else {
+        Join-Path 'esp' $relativePath
+    }
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Boot image file referenced by Limine is missing: $source"
     }
@@ -265,12 +290,16 @@ $arguments = @(
     '-drive', "if=pflash,format=raw,readonly=on,file=$ovmf",
     '-drive', "format=raw,file=fat:rw:$bootDirectory",
     '-serial', "file:$logPath", '-serial', 'null', '-display', 'none',
+    '-qmp', 'stdio',
     '-no-reboot', '-no-shutdown'
 )
 $start = [Diagnostics.ProcessStartInfo]::new($qemu)
 $start.WorkingDirectory = $repoRoot
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
 $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
 if ($start.PSObject.Properties.Name -contains 'ArgumentList') {
     foreach ($argument in $arguments) {
@@ -284,6 +313,7 @@ if ($start.PSObject.Properties.Name -contains 'ArgumentList') {
 
 try {
     $qemuProcess = [Diagnostics.Process]::Start($start)
+    $qemuErrors = $qemuProcess.StandardError.ReadToEndAsync()
     $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
     $initMarker = '[user:linux-ko-e1000] driver-compat: guest init completed'
     $stopMarker = '[user:linux-ko-e1000] driver-compat: orderly stop completed'
@@ -291,6 +321,7 @@ try {
     $failureMarkers = @(
         '[user:linux-ko-e1000] driver-compat: module rejected',
         '[user:linux-ko-e1000] driver-compat: init could not start',
+        '[user:irq-supervisor] driver IRQ deadline exceeded',
         'KERNEL PANIC'
     )
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -328,10 +359,26 @@ try {
     }
 } finally {
     if ($qemuProcess -and -not $qemuProcess.HasExited) {
-        $qemuProcess.Kill()
+        # Request a clean QEMU exit before falling back to termination.
+        try {
+            $qemuProcess.StandardInput.WriteLine('{"execute":"qmp_capabilities"}')
+            $qemuProcess.StandardInput.WriteLine('{"execute":"quit"}')
+            $qemuProcess.StandardInput.Flush()
+            [void]$qemuProcess.WaitForExit(10000)
+        } catch { }
+        if (-not $qemuProcess.HasExited) { $qemuProcess.Kill() }
         $qemuProcess.WaitForExit()
     }
-    if ($qemuProcess) { $qemuProcess.Dispose() }
+    if ($qemuProcess) {
+        $qemuErrorText = $qemuErrors.GetAwaiter().GetResult()
+        if ($qemuErrorText) { Write-Output "QEMU diagnostics: $qemuErrorText" }
+        $qemuProcess.Dispose()
+    }
+}
+
+if ($RequireDhcp) {
+    & python 'scripts/check-dhcp-pcap.py' $netdumpPath
+    if ($LASTEXITCODE) { throw "DHCP exchange was incomplete. Capture: $netdumpPath" }
 }
 
 

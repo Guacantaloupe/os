@@ -786,3 +786,9 @@ Pinned target config confirms `CONFIG_RANDOM_KMALLOC_CACHES=y`. Ubuntu's Linux 6
 
 
 2026-12-08 19:19 fresh e1000 QEMU checkpoint: runner ELF SHA-256=B083CE44003076ED3542159BB3CFAACCCC687FC2856109EE8EAB4A5B7648F5A4; serial timestamp 19:19:09. For the correct pinned e1000.ko (SHA-256 15B2F681…), netif_device_detach has two measured callsites in e1000_io_error_detected and __e1000_shutdown. The constrained shim validates the registered tracked netdev and its single TX queue; it clears PRESENT, and when START is set applies the Linux DRV_XOFF queue transition. Repeated detach is idempotent; host suite passes. Fresh QEMU resolves the import and reaches system_state (exit 4), still before module_init.
+
+# Linux 网络驱动的 DMA 与停机验证
+
+Linux runner 在解除 DMA 映射后同步 PCI Bus Master 状态。内核先停止总线主控并撤销映射，runner 在仍有活动映射且驱动请求主控时恢复它。停机前处理已排队的 IRQ 和 NAPI，再进入网卡关闭回调。
+
+使用 `scripts/run-e1000-ko-qemu.ps1 -MinimalBoot -RequireDhcp -WaitSeconds 300` 验证固定版本 Ubuntu e1000.ko 的初始化、DHCP 四步握手、卸载和资源释放。`-KernelImage` 可指定独立构建的内核，`-RunLabel` 可隔离测试目录。该测试使用 QEMU 网卡和软件网络后端，物理网卡及其他驱动仍需独立验证。

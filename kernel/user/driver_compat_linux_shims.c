@@ -10591,6 +10591,20 @@ int driver_compat_linux_shim_dma_tx_pool_init(
     return 0;
 }
 
+/* SYS_DMA_UNMAP stops PCI bus mastering before invalidating the IOMMU.
+ * Re-enable it for the remaining mappings only after the unmap completes. */
+static int linux_dma_resume_after_unmap(
+    driver_compat_linux_runner_context_t *runner, int was_enabled) {
+    if (!was_enabled) return 0;
+    runner->dma_bus_master_enabled = 0U;
+    if (!runner->dma_bus_master_requested || !runner->dma_active_count) return 0;
+    if ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
+                          runner->dma_device_cap_handle, 1U) != 0)
+        return -1;
+    runner->dma_bus_master_enabled = 1U;
+    return 0;
+}
+
 static int linux_dma_record_release(
     driver_compat_linux_runner_context_t *runner,
     driver_compat_x64_instance_t *guest,
@@ -10645,6 +10659,8 @@ static int linux_dma_record_release(
         .cpu_mapped = allocation->cpu_mapped,
         .dma_mapped = allocation->dma_mapped,
     };
+    int resume_master = runner->dma_bus_master_enabled && allocation->dma_mapped;
+    if (resume_master) runner->dma_bus_master_enabled = 0U;
     if (driver_dma_buffer_destroy(runner->dma_device_cap_handle,
                                   &buffer) != 0) {
         allocation->object_cap = buffer.object_cap;
@@ -10655,7 +10671,7 @@ static int linux_dma_record_release(
     if (!runner->dma_active_count) return -1;
     runner->dma_active_count--;
     *allocation = (driver_compat_linux_dma_allocation_t){0};
-    return 0;
+    return linux_dma_resume_after_unmap(runner, resume_master);
 }
 
 static int shim_dma_alloc_common(
@@ -11048,6 +11064,7 @@ static int shim_dma_unmap_single_common(
     uint32_t page_frag_slot = UINT32_MAX;
     uint32_t page_allocation_slot = UINT32_MAX;
     int copy_back_failed = 0;
+    int resume_master = 0;
     (void)shim_id;
 
     if (!runner || !guest || !return_value) return -1;
@@ -11121,6 +11138,8 @@ static int shim_dma_unmap_single_common(
         runner->dma_bus_master_enabled = 0U;
     }
     if (allocation->dma_mapped) {
+        resume_master = runner->dma_bus_master_enabled;
+        if (resume_master) runner->dma_bus_master_enabled = 0U;
         if ((int64_t)syscall3(SYS_DMA_UNMAP,
                               runner->dma_device_cap_handle, allocation->iova,
                               allocation->pages) != 0) {
@@ -11154,7 +11173,7 @@ static int shim_dma_unmap_single_common(
     if (page_allocation_slot != UINT32_MAX)
         runner->page_allocations[page_allocation_slot].dma_state =
             LINUX_PAGE_DMA_CPU;
-    return 0;
+    return linux_dma_resume_after_unmap(runner, resume_master);
 }
 
 static int shim_dma_map_single_common(
@@ -17236,6 +17255,9 @@ int driver_compat_linux_shim_build_tx_skb(
                                                 return -1;
     }
     layout = &runner->guest_skb_layout;
+    /* skb->protocol is stored in network byte order. The private linear
+     * buffer starts at the Ethernet header. */
+    uint16_t protocol = (uint16_t)frame[12] | ((uint16_t)frame[13] << 8);
     if (linux_skb_guest_read64(instance, skb, layout->skb_head_offset,
                                &head) != 0) {
         (void)linux_skb_discard_private_quiescent(runner, instance, skb);
@@ -17245,6 +17267,10 @@ int driver_compat_linux_shim_build_tx_skb(
             instance, head, frame, length) != 0 ||
         linux_skb_guest_write64(
             instance, skb, layout->skb_dev_offset, netdev_address) != 0 ||
+        linux_guest_write_u16(
+            instance, skb + layout->skb_protocol_offset, protocol) != 0 ||
+        linux_guest_write_u16(
+            instance, skb + layout->skb_mac_header_offset, 0U) != 0 ||
         linux_skb_guest_write32(
             instance, skb, layout->skb_tail_offset, length) != 0 ||
         linux_skb_guest_write32(
