@@ -1,5 +1,9 @@
 # 原始内核驱动二进制兼容沙箱
 
+## 网络链路查询
+
+Linux shim registry ABI 升至 65。`ethtool_op_get_link` 从已注册且归当前 runner 所有的网卡读取 carrier 状态。当前链路桥接同步更新客体的 NOCARRIER 位。未登记设备和桥接身份不匹配时拒绝调用。`scripts/test-linux-driver-shim-host.ps1` 覆盖上下线状态和所有权检查，延迟工作 host 测试覆盖与 carrier 切换的组合路径。
+
 ## Linux 时间转换和 x86-64 结构体返回
 
 Linux shim registry ABI 升至 64。`ns_to_timespec64` 支持完整有符号 64 位纳秒范围，并通过 x86-64 SysV 的 RAX、RDX 返回秒和纳秒。负值规范化后纳秒字段位于 0 到 999999999。`scripts/test-linux-time-host.ps1` 通过 DBT hostcall 验证两个返回寄存器、负值和整数边界。
@@ -8,7 +12,7 @@ Linux shim registry ABI 升至 64。`ns_to_timespec64` 支持完整有符号 64 
 
 Ubuntu 6.8.0-31 x86-64 profile 支持只读导入 `__cpu_online_mask` 和 `nr_cpu_ids`。当前 DBT 客体使用 CPU 0，掩码仅设置第 0 位，`nr_cpu_ids` 为 1。加载器为掩码保留目标配置的 8192 位空间，并按对象大小检查重定位边界。符号 CRC、导出策略和 profile 不匹配时拒绝加载。CPU 热插拔和客体跨核执行仍未实现。
 
-`scripts/test-linux-cpu-mask-host.ps1` 验证实际解析器的 profile 与权限检查。`scripts/test-linux-weak-import-loader.ps1` 验证数据槽内容、只读布局和容量边界。固定版 `e1000e.ko` 的静态审计可以识别该掩码，仍有其他导入和运行时问题需要解决，驱动尚未完成加载或网卡验收。
+`scripts/test-linux-driver-shim-host.ps1` 验证实际解析器的 profile 与权限检查。`scripts/test-linux-weak-import-loader.ps1` 验证数据槽内容、只读布局和容量边界。固定版 `e1000e.ko` 的静态审计可以识别该掩码，仍有其他导入和运行时问题需要解决，驱动尚未完成加载或网卡验收。
 
 ## HChaCha 兼容层与真实模块验证
 

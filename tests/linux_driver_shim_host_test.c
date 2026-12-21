@@ -3,6 +3,65 @@
 /* Exercise the private import resolver with the production policy code. */
 #include "../kernel/user/driver_compat_linux_shims.c"
 
+static int test_ethtool_link(driver_compat_linux_runner_context_t *runner,
+                             driver_compat_linux_shim_binding_t *binding) {
+    static driver_compat_x64_instance_t guest;
+    static const uint8_t code[] = {0x90U, 0xc3U};
+    static const uint8_t data[4096] = {0};
+    const uint64_t netdev = 64U;
+    uint64_t state = 6U, result = UINT64_MAX;
+    if (driver_compat_x64_init_protected(&guest, code, sizeof(code), data,
+            sizeof(data), 0U, 0, 0U) != 0)
+        return 1;
+    runner->kernel_hz = 1000U;
+    runner->guest_napi_layout = (driver_compat_linux_napi_layout_t){
+        .napi_size = 400U, .napi_poll_list_offset = 0U,
+        .napi_state_offset = 16U, .napi_defer_hard_irqs_count_offset = 28U,
+        .napi_gro_bitmask_offset = 32U, .napi_list_owner_offset = 52U,
+        .napi_dev_offset = 56U, .napi_rx_list_offset = 264U,
+        .napi_rx_count_offset = 280U, .napi_skb_offset = 256U,
+        .napi_id_offset = 284U, .gro_max_head = 304U,
+        .net_device_size = 2512U, .net_device_state_offset = 352U,
+        .net_device_carrier_up_count_offset = 752U,
+        .net_device_carrier_down_count_offset = 756U,
+        .net_device_napi_defer_hard_irqs_offset = 240U,
+        .net_device_gro_flush_timeout_offset = 232U,
+        .state_sched_mask = 1U, .state_missed_mask = 2U,
+        .state_early_return_mask = 72U, .state_clear_mask = 643U,
+    };
+    runner->active_binding = binding;
+    runner->netdev_bridge.netdev_identity = netdev;
+    runner->netdev_lifecycle_count = 1U;
+    runner->netdev_lifecycles[0] = (driver_compat_linux_netdev_lifecycle_t){
+        .netdev_address = netdev,
+        .state = DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED, .active = 1U,
+    };
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = netdev;
+    if (driver_compat_x64_guest_copy_to(&guest, netdev + 352U,
+            &state, sizeof(state)) != 0 ||
+        shim_ethtool_op_get_link(runner, DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            &guest, &result) != 0 || result != 0U)
+        return 2;
+    state = 2U;
+    if (driver_compat_x64_guest_copy_to(&guest, netdev + 352U,
+            &state, sizeof(state)) != 0 ||
+        shim_ethtool_op_get_link(runner, DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            &guest, &result) != 0 || result != 1U)
+        return 3;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = netdev + 1U;
+    if (shim_ethtool_op_get_link(runner, DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            &guest, &result) == 0)
+        return 4;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = netdev;
+    runner->netdev_bridge.netdev_identity = netdev + 1U;
+    if (shim_ethtool_op_get_link(runner, DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            &guest, &result) == 0)
+        return 5;
+    driver_compat_x64_destroy(&guest);
+    runner->active_binding = 0;
+    return 0;
+}
+
 int main(void) {
     static const char vermagic[] =
         "6.8.0-31-generic SMP preempt mod_unload modversions ";
@@ -74,5 +133,10 @@ int main(void) {
             symbols[0].name_length, &metadata, &slot, &value) == 0)
         return 5;
     puts("PASS pinned virtual CPU data and profile policy gates");
+    if (test_ethtool_link(&runner, &binding) != 0) {
+        fputs("FAIL ethtool link state validation\n", stderr);
+        return 6;
+    }
+    puts("PASS ethtool carrier state and device ownership");
     return 0;
 }

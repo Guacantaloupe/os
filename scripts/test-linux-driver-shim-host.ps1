@@ -1,7 +1,7 @@
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$outputDirectory = Join-Path $root 'build/linux-cpu-mask-host-test'
-$outputPath = Join-Path $outputDirectory 'linux_cpu_mask_shim_host_test.exe'
+$outputDirectory = Join-Path $root 'build/linux-driver-shim-host-test'
+$outputPath = Join-Path $outputDirectory 'linux_driver_shim_host_test.exe'
 New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 $compiler = Get-Command gcc -ErrorAction Stop
 $arguments = @(
@@ -17,15 +17,15 @@ $arguments = @(
     (Join-Path $root 'kernel/user/driver_compat_linux_weak_absence.c'),
     (Join-Path $root 'kernel/user/driver_compat_sha256.c'),
     (Join-Path $root 'kernel/user/driver_compat_linux_netdev_bridge.c'),
-    (Join-Path $root 'tests/linux_cpu_mask_shim_host_test.c'),
+    (Join-Path $root 'tests/linux_driver_shim_host_test.c'),
     '-Wl,--gc-sections', '-o', $outputPath
 )
 Push-Location $root
 try {
     & $compiler.Source @arguments
-    if ($LASTEXITCODE -ne 0) { throw "CPU mask test compile failed: $LASTEXITCODE" }
+    if ($LASTEXITCODE -ne 0) { throw "Driver shim test compile failed: $LASTEXITCODE" }
     & $outputPath
-    if ($LASTEXITCODE -ne 0) { throw "CPU mask test failed: $LASTEXITCODE" }
+    if ($LASTEXITCODE -ne 0) { throw "Driver shim test failed: $LASTEXITCODE" }
 } finally {
     Pop-Location
 }

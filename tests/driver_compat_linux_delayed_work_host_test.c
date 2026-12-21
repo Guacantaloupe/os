@@ -563,6 +563,7 @@ int main(void) {
         DRIVER_COMPAT_LINUX_SHIM_PSKB_PULL_TAIL,
         DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_OFF,
         DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_ON,
+        DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
         DRIVER_COMPAT_LINUX_SHIM_LOCAL_BH_ENABLE_IP,
         DRIVER_COMPAT_LINUX_SHIM_COND_RESCHED_STATIC_CALL,
         DRIVER_COMPAT_LINUX_SHIM_IOWRITE16_REP_DENIED,
@@ -1371,6 +1372,20 @@ int main(void) {
         host_netdev_link_syscall_args[3] == 0U,
         "netif_carrier_off commits exact state/count after identity-bound endpoint update");
     CHECK(guest_call(&binding, &guest,
+            DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            carrier_off_args, &result) == 0 && result == 0U &&
+        host_netdev_link_syscall_count == 1U,
+        "ethtool reports carrier down without changing link state");
+    const uint64_t wrong_link_args[6] = {
+        allocated_netdev + 1U, 0U, 0U, 0U, 0U, 0U,
+    };
+    bad_dev_addr_mod_guest = guest;
+    CHECK(guest_call(&binding, &bad_dev_addr_mod_guest,
+            DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            wrong_link_args, &result) != 0 &&
+        bad_dev_addr_mod_guest.state == DRIVER_COMPAT_X64_FAULTED,
+        "ethtool rejects an unowned net_device");
+    CHECK(guest_call(&binding, &guest,
             DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_OFF,
             carrier_off_args, &result) == 0 && result == 0U &&
         read_u32(&guest, allocated_netdev + 756U, &carrier_down_count) == 0 &&
@@ -1421,6 +1436,11 @@ int main(void) {
         host_netdev_link_syscall_args[2] == 6U &&
         host_netdev_link_syscall_args[3] == 1U,
         "netif_carrier_on commits exact state/count after endpoint link-up");
+    CHECK(guest_call(&binding, &guest,
+            DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            carrier_on_args, &result) == 0 && result == 1U &&
+        host_netdev_link_syscall_count == 1U,
+        "ethtool reports carrier up without changing link state");
     CHECK(guest_call(&binding, &guest,
             DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_ON,
             carrier_on_args, &result) == 0 && result == 0U &&

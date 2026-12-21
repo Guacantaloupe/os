@@ -175,10 +175,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 173U
+#define LINUX_BASE_EXPORT_COUNT 174U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 31U
 #else
-#define LINUX_BASE_EXPORT_COUNT 169U
+#define LINUX_BASE_EXPORT_COUNT 170U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -7813,6 +7813,34 @@ static int shim_netif_carrier_off(
     return 0;
 }
 
+/* Carrier changes are applied synchronously by the runner's link bridge.
+ * Read the registered device's NOCARRIER bit for ethtool's default callback. */
+static int shim_ethtool_op_get_link(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    driver_compat_linux_netdev_lifecycle_t *owner;
+    uint64_t netdev, state;
+    if (!runner || !guest || !return_value ||
+        shim_id != DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK ||
+        !linux_napi_profile_valid(runner) ||
+        !linux_netdev_lifecycle_table_valid(runner))
+        return -1;
+    netdev = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    owner = linux_netdev_lifecycle_find(runner, netdev);
+    if (!owner || owner->state != DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED ||
+        owner->netdev_address != netdev || !runner->active_binding ||
+        runner->active_binding->driver_context != runner ||
+        runner->netdev_bridge.netdev_identity != netdev ||
+        !guest_span_ok(guest, netdev, runner->guest_napi_layout.net_device_size, 0U) ||
+        linux_guest_read_u64(guest,
+            netdev + runner->guest_napi_layout.net_device_state_offset,
+            &state) != 0)
+        return -1;
+    *return_value = (state & (UINT64_C(1) << 2)) ? 0U : 1U;
+    return 0;
+}
+
 /* Symmetric pinned 6.8 linkwatch transition for e1000_watchdog: clear
  * NOCARRIER, increment carrier_up_count only on a 1->0 edge, and submit the
  * link-up event through the same capability-bound endpoint before committing
@@ -15123,6 +15151,8 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 shim_crc32_le),
     SHIM_EXPORT("ns_to_timespec64", DRIVER_COMPAT_LINUX_SHIM_NS_TO_TIMESPEC64,
                 shim_ns_to_timespec64),
+    SHIM_EXPORT("ethtool_op_get_link", DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+                shim_ethtool_op_get_link),
     SHIM_EXPORT("__crypto_xor", DRIVER_COMPAT_LINUX_SHIM_CRYPTO_XOR,
                 shim_crypto_xor),
     SHIM_EXPORT("chacha_block_generic",
