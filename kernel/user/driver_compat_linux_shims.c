@@ -16060,6 +16060,40 @@ static int resolve_kernel_data_import(
     if (!module_import_policy_valid(binding, symbol_name,
                                     symbol_name_length, module_metadata))
         return -1;
+    /* Each DBT instance currently executes on one virtual CPU. Its pcpu_hot
+     * shadow reports CPU 0 and the workqueue service accepts CPU 0 only.
+     * Publish that topology for the pinned 8192-bit Ubuntu cpumask ABI.
+     * CPU hotplug and cross-vCPU execution are not implemented here. */
+    if ((symbol_name_length == sizeof("__cpu_online_mask") - 1U &&
+         bounded_string_matches(symbol_name, symbol_name_length,
+                                "__cpu_online_mask",
+                                sizeof("__cpu_online_mask") - 1U)) ||
+        (symbol_name_length == sizeof("nr_cpu_ids") - 1U &&
+         bounded_string_matches(symbol_name, symbol_name_length,
+                                "nr_cpu_ids", sizeof("nr_cpu_ids") - 1U))) {
+        const driver_compat_linux_runner_context_t *runner =
+            runner_context_from(binding->driver_context);
+        const driver_compat_linux_kernel_symbol_crc_t *entry =
+            profile_find_symbol(binding->profile, symbol_name,
+                                symbol_name_length);
+        int is_mask = bounded_string_matches(
+            symbol_name, symbol_name_length, "__cpu_online_mask",
+            sizeof("__cpu_online_mask") - 1U);
+        uint32_t expected_crc = is_mask ? UINT32_C(0x5a5a2271)
+                                        : UINT32_C(0x017de3d5);
+        if (binding->group_module_count ||
+            binding->profile->profile_id != UINT64_C(0x680031) ||
+            !entry || entry->crc != expected_crc ||
+            entry->percpu_offset !=
+                DRIVER_COMPAT_LINUX_KERNEL_SYMBOL_NOT_PERCPU ||
+            !linux_workqueue_profile_valid(runner) ||
+            runner->workqueue_nr_cpus != 8192U)
+            return -1;
+        *slot_out = is_mask ? DRIVER_COMPAT_ELF64_KERNEL_DATA_CPU_ONLINE_MASK
+                            : DRIVER_COMPAT_ELF64_KERNEL_DATA_NR_CPU_IDS;
+        *value_out = 1U;
+        return 0;
+    }
     if (symbol_name_length == sizeof("page_offset_base") - 1U &&
         bounded_string_matches(symbol_name, symbol_name_length,
                                "page_offset_base",

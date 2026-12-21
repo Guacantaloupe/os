@@ -380,6 +380,64 @@ static int load_static_key_metadata(const char *key_name, uint32_t data_slot,
         data, 256U, info);
 }
 
+static int test_virtual_cpu_data(void) {
+    static uint8_t code[256];
+    static uint8_t data[2048];
+    driver_compat_elf64_image_info_t info;
+    const struct {
+        const char *name;
+        uint32_t slot;
+        uint32_t size;
+    } cases[] = {
+        {"__cpu_online_mask", DRIVER_COMPAT_ELF64_KERNEL_DATA_CPU_ONLINE_MASK,
+         DRIVER_COMPAT_ELF64_CPU_MASK_BYTES},
+        {"nr_cpu_ids", DRIVER_COMPAT_ELF64_KERNEL_DATA_NR_CPU_IDS, 4U},
+    };
+    for (uint32_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        resolver_state_t state = {
+            .import_result = -1, .kernel_data_result = 0,
+            .data_slot = cases[i].slot, .data_value = 1U,
+        };
+        make_image_named(cases[i].name, 1U, 0U, 1U, 0U, 1);
+        memset(data, 0xa5, sizeof(data));
+        int loaded = driver_compat_elf64_load_linux_x86_64_filtered(
+                image, sizeof(image), "test", resolve_test_import, 0,
+                resolve_test_kernel_data, 0U, 0, 0, 0, &state, code,
+                sizeof(code), data, sizeof(data), &info);
+        if (loaded != 0) {
+            fprintf(stderr, "%s load failed %d\n", cases[i].name, loaded);
+            return 1;
+        }
+        uint32_t offset = info.kernel_data_slot_offsets[cases[i].slot];
+        if (offset == UINT32_MAX || offset > info.readonly_data_size ||
+            cases[i].size > info.readonly_data_size - offset ||
+            data[offset] != 1U) {
+            fprintf(stderr, "%s offset=%u ro=%u first=%u size=%u\n", cases[i].name,
+                    offset, info.readonly_data_size,
+                    offset < sizeof(data) ? data[offset] : 0U, cases[i].size);
+            return 1;
+        }
+        for (uint32_t byte = 1U; byte < cases[i].size; ++byte)
+            if (data[offset + byte] != 0U) return 1;
+        uint64_t address = 0U;
+        for (uint32_t byte = 0U; byte < 8U; ++byte)
+            address |= (uint64_t)code[byte] << (byte * 8U);
+        if (address != (uint64_t)info.code_size + offset) {
+            fprintf(stderr, "%s address=%llu expected=%llu\n", cases[i].name,
+                    (unsigned long long)address,
+                    (unsigned long long)((uint64_t)info.code_size + offset));
+            return 1;
+        }
+        if (cases[i].size > 256U &&
+            driver_compat_elf64_load_linux_x86_64_filtered(
+                image, sizeof(image), "test", resolve_test_import, 0,
+                resolve_test_kernel_data, 0U, 0, 0, 0, &state, code,
+                sizeof(code), data, 256U, &info) == 0)
+            return 1;
+    }
+    return 0;
+}
+
 int main(void) {
     uint8_t code[256];
     uint8_t data[256];
@@ -390,6 +448,12 @@ int main(void) {
     };
     resolver_state_t denied = {.import_result = -1, .kernel_data_result = -1};
     resolver_state_t resolved = {.import_result = 0, .kernel_data_result = -1};
+
+    if (test_virtual_cpu_data() != 0) {
+        fputs("virtual CPU data slot validation failed\n", stderr);
+        return 1;
+    }
+    puts("PASS virtual CPU mask and count read-only data slots");
 
     /* Existing no-relocation module case still exercises every slot sentinel. */
     memset(code, 0xa5, sizeof(code));

@@ -695,6 +695,15 @@ def align_layout(cursor: int, alignment: int) -> int:
     return (cursor + alignment - 1) & ~(alignment - 1)
 
 
+KERNEL_DATA_SLOT_SIZES = {
+    "page_offset_base": 8,
+    "vmemmap_base": 8,
+    "_ctype": 256,
+    "__cpu_online_mask": 8192 // 8,
+    "nr_cpu_ids": 4,
+}
+
+
 def estimate_image_lower_bound(
         sections: list[Section], imports: dict[str, dict[str, object]],
         relocation_counts: dict[str, int], kernel_percpu_size: int,
@@ -730,12 +739,12 @@ def estimate_image_lower_bound(
                 data_size = align_layout(data_size, 8) + got_count * 8
             kernel_data_slots = {
                 name for name, item in imports.items()
-                if name in ("page_offset_base", "vmemmap_base") and
+                if name in KERNEL_DATA_SLOT_SIZES and
                 int(item["type"]) in (STT_OBJECT, STT_NOTYPE) and
                 (int(item["type"]) == STT_OBJECT or name not in shim_names)
             }
-            for _name in sorted(kernel_data_slots):
-                data_size = align_layout(data_size, 8) + 8
+            for name in sorted(kernel_data_slots):
+                data_size = align_layout(data_size, 8) + KERNEL_DATA_SLOT_SIZES[name]
 
     if percpu_section is not None or kernel_percpu_size:
         module_alignment = (min(percpu_section.alignment, 4096)
@@ -1273,7 +1282,7 @@ def main() -> int:
                 resolution = "conditional shim candidate; exact profile macro state unknown"
                 resolution_review.append(
                     f"{name}: conditional shim candidate; confirm its profile macro is enabled")
-            elif name in ("page_offset_base", "vmemmap_base", "_ctype") and symbol_type in (STT_OBJECT, STT_NOTYPE):
+            elif name in KERNEL_DATA_SLOT_SIZES and symbol_type in (STT_OBJECT, STT_NOTYPE):
                 resolution = "kernel-data special case (profile layout required)"
             else:
                 resolution = "no visible built-in or supplied shim candidate"

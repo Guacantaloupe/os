@@ -62,6 +62,30 @@
     (ELF_KMALLOC_CACHE_TABLE_BYTES + ELF_KMALLOC_CACHE_TOKEN_BYTES)
 #define LINUX_CTYPE_TABLE_BYTES 256U
 
+/* Keep allocation and relocation bounds in agreement for each ABI object. */
+static uint32_t kernel_data_slot_size(uint32_t slot) {
+    switch (slot) {
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_KMALLOC_CACHES:
+        return ELF_KMALLOC_CACHE_DATA_BYTES;
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_SYSTEM_STATE:
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_NR_CPU_IDS:
+        return sizeof(uint32_t);
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_INT:
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_UINT:
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_ARRAY_OPS:
+        return 32U;
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_HUGETLB_STATIC_KEY:
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY:
+        return 16U;
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_CTYPE:
+        return LINUX_CTYPE_TABLE_BYTES;
+    case DRIVER_COMPAT_ELF64_KERNEL_DATA_CPU_ONLINE_MASK:
+        return DRIVER_COMPAT_ELF64_CPU_MASK_BYTES;
+    default:
+        return sizeof(uint64_t);
+    }
+}
+
 /* The x86-64 retpoline thunk family covers all 16 general registers. Their
  * guest jmp *reg stubs are two bytes for rax..rdi and three bytes for r8..r15. */
 #define ELF_GUEST_INDIRECT_THUNK_COUNT 16U
@@ -1646,7 +1670,8 @@ static int symbol_guest_address(
                 !kernel_data_slot_offsets ||
                 (slot_offset = kernel_data_slot_offsets[
                      kernel_data_slot]) == UINT32_MAX ||
-                (uint64_t)slot_offset + sizeof(uint64_t) > data_size) {
+                (uint64_t)slot_offset + kernel_data_slot_size(kernel_data_slot) >
+                    data_size) {
                 return -1;
             }
             *address_out = (uint64_t)code_size + slot_offset;
@@ -2102,11 +2127,7 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
     uint32_t got_slot_cursor = 0;
     uint32_t kernel_data_mask = 0U;
     uint32_t kernel_data_slot_offsets[
-        DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] = {
-            UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-            UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-            UINT32_MAX, UINT32_MAX, UINT32_MAX, UINT32_MAX,
-            UINT32_MAX, UINT32_MAX};
+        DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT];
     uint64_t kernel_data_values[
         DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] = {0};
     uint32_t hostcall_thunk_start = 0;
@@ -2122,6 +2143,9 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
     uint32_t exit_offset = DRIVER_COMPAT_ELF64_ENTRY_ABSENT;
     int requires_module_versions = 0;
     int result = -1;
+
+    for (uint32_t i = 0; i < DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT; ++i)
+        kernel_data_slot_offsets[i] = UINT32_MAX;
 
     if (!image_info || file_size > UINTPTR_MAX ||
         ranges_overlap(image_info, sizeof(*image_info), file, file_size) ||
@@ -2385,27 +2409,7 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                 uint32_t aligned;
                 uint32_t slot_bytes;
                 if (!(kernel_data_mask & (1U << slot))) continue;
-                slot_bytes = slot ==
-                        DRIVER_COMPAT_ELF64_KERNEL_DATA_KMALLOC_CACHES
-                    ? ELF_KMALLOC_CACHE_DATA_BYTES
-                    : slot ==
-                        DRIVER_COMPAT_ELF64_KERNEL_DATA_SYSTEM_STATE
-                    ? (uint32_t)sizeof(uint32_t)
-                    : (slot ==
-                           DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_INT ||
-                       slot ==
-                           DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_OPS_UINT ||
-                       slot ==
-                           DRIVER_COMPAT_ELF64_KERNEL_DATA_PARAM_ARRAY_OPS)
-                    ? 32U
-                    : slot ==
-                          DRIVER_COMPAT_ELF64_KERNEL_DATA_HUGETLB_STATIC_KEY
-                          || slot ==
-                             DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY
-                    ? 16U
-                    : slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_CTYPE
-                    ? LINUX_CTYPE_TABLE_BYTES
-                    : (uint32_t)sizeof(uint64_t);
+                slot_bytes = kernel_data_slot_size(slot);
                 if (add_aligned(0, data_size, 8U,
                                 DRIVER_COMPAT_X64_LINUX_MODULE_IMAGE_MAX,
                                 &aligned) != 0 ||
@@ -2481,12 +2485,12 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                 DRIVER_COMPAT_ELF64_KERNEL_DATA_DEVMAP_STATIC_KEY ||
             slot == DRIVER_COMPAT_ELF64_KERNEL_DATA_CTYPE)
             continue;
-        uint32_t slot_bytes = slot ==
-                DRIVER_COMPAT_ELF64_KERNEL_DATA_SYSTEM_STATE
-            ? (uint32_t)sizeof(uint32_t)
-            : (uint32_t)sizeof(uint64_t);
+        uint32_t slot_bytes = kernel_data_slot_size(slot);
         if ((uint64_t)offset + slot_bytes > data_size) goto cleanup;
-        for (uint32_t byte = 0; byte < slot_bytes; ++byte)
+        /* The image was zeroed above. CPU masks contain the low 64-bit
+         * initializer followed by zero words for the remaining CPUs. */
+        for (uint32_t byte = 0;
+             byte < slot_bytes && byte < sizeof(uint64_t); ++byte)
             data_output[offset + byte] =
                 (uint8_t)(kernel_data_values[slot] >> (byte * 8U));
     }

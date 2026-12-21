@@ -1,5 +1,11 @@
 # 原始内核驱动二进制兼容沙箱
 
+## Linux 客体 CPU 拓扑数据
+
+Ubuntu 6.8.0-31 x86-64 profile 支持只读导入 `__cpu_online_mask` 和 `nr_cpu_ids`。当前 DBT 客体使用 CPU 0，掩码仅设置第 0 位，`nr_cpu_ids` 为 1。加载器为掩码保留目标配置的 8192 位空间，并按对象大小检查重定位边界。符号 CRC、导出策略和 profile 不匹配时拒绝加载。CPU 热插拔和客体跨核执行仍未实现。
+
+`scripts/test-linux-cpu-mask-host.ps1` 验证实际解析器的 profile 与权限检查。`scripts/test-linux-weak-import-loader.ps1` 验证数据槽内容、只读布局和容量边界。固定版 `e1000e.ko` 的静态审计可以识别该掩码，仍有其他导入和运行时问题需要解决，驱动尚未完成加载或网卡验收。
+
 ## HChaCha 兼容层与真实模块验证
 
 Linux shim registry ABI 升至 63，runner context ABI 为 57。新增
