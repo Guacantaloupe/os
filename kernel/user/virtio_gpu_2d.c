@@ -19,6 +19,7 @@
 #include "driver_dma_pool.h"
 #include "driver_mmio.h"
 #include "driver_pci.h"
+#include "virtio_split_queue.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -181,12 +182,7 @@ typedef struct {
     u32 padding;
 } gpu_resource_flush_t;
 
-typedef struct {
-    u64 address;
-    u32 length;
-    u16 flags;
-    u16 next;
-} virtq_desc_t;
+typedef os_virtq_desc_t virtq_desc_t;
 
 typedef struct {
     u16 flags;
@@ -194,10 +190,7 @@ typedef struct {
     u16 ring[GPU_QUEUE_MAX];
 } virtq_avail_t;
 
-typedef struct {
-    u32 id;
-    u32 length;
-} virtq_used_element_t;
+typedef os_virtq_used_element_t virtq_used_element_t;
 
 typedef struct {
     u16 flags;
@@ -229,7 +222,7 @@ typedef struct {
     virtq_desc_t *descriptors;
     virtq_avail_t *available;
     virtq_used_t *used;
-    u16 last_used;
+    os_virtq_t queue;
     driver_dma_pool_t dma;
     driver_dma_region_t queue_region;
     driver_dma_region_t command_region;
@@ -565,6 +558,8 @@ static int virtqueue_init(void) {
          (u16)(negotiated_queue_size - 1U)) != 0U)
         return -1;
     gpu.queue_size = negotiated_queue_size;
+    if (os_virtq_init(&gpu.queue, gpu.descriptors, gpu.available, gpu.used,
+                      gpu.queue_size) != 0) return -1;
     mmio_write16((volatile u16 *)(common + 26U), UINT16_MAX);
     gpu.queue_notify_offset = mmio_read16((volatile u16 *)(common + 30U));
 
@@ -601,20 +596,17 @@ static int virtio_wait_completion(u16 expected_used, u32 response_capacity,
     for (;;) {
         if (gpu_dma_sync_range(gpu.used, used_bytes, DMA_SYNC_FOR_CPU) != 0)
             return -1;
-        if (mmio_read16((volatile u16 *)&gpu.used->index) != gpu.last_used)
+        if (mmio_read16((volatile u16 *)&gpu.used->index) != gpu.queue.used_index)
             break;
         if (gpu_ticks() >= deadline) return -1;
         syscall1(SYS_YIELD, 0);
     }
-    gpu_fence();
-    u16 slot = gpu.last_used % gpu.queue_size;
-    virtq_used_element_t completion = gpu.used->ring[slot];
-    if (completion.id != 0U || !completion.length ||
-        completion.length > response_capacity ||
-        gpu.used->index != expected_used)
+    u32 id = 0U, length = 0U;
+    if (os_virtq_pop(&gpu.queue, &id, &length) != 1 || id != 0U || !length ||
+        length > response_capacity || gpu.queue.used_index != expected_used ||
+        gpu.queue.outstanding != 0U)
         return -1;
-    gpu.last_used = expected_used;
-    if (used_length) *used_length = completion.length;
+    if (used_length) *used_length = length;
     return 0;
 }
 
@@ -691,18 +683,15 @@ static int virtio_command(const void *command, u32 command_length,
     if (gpu_dma_sync_range(gpu.descriptors,
                            sizeof(virtq_desc_t) * 2U,
                            DMA_SYNC_FOR_DEVICE) != 0 ||
+        os_virtq_prepare(&gpu.queue, 0U) != 0 ||
         gpu_dma_sync_range(gpu.available,
                            4U + sizeof(u16) * gpu.queue_size,
                            DMA_SYNC_FOR_DEVICE) != 0) {
         gpu.queue_faulted = 1U;
         return -1;
     }
-    u16 new_available = (u16)(gpu.available->index + 1U);
-    gpu.available->ring[gpu.available->index % gpu.queue_size] = 0U;
-    gpu_fence();
-    gpu.available->index = new_available;
-    gpu_fence();
-    if (gpu_dma_sync_range(gpu.available,
+    if (os_virtq_commit(&gpu.queue) != 0 ||
+        gpu_dma_sync_range(gpu.available,
                            4U + sizeof(u16) * gpu.queue_size,
                            DMA_SYNC_FOR_DEVICE) != 0) {
         gpu.queue_faulted = 1U;
@@ -712,7 +701,7 @@ static int virtio_command(const void *command, u32 command_length,
         gpu.queue_faulted = 1U;
         return -1;
     }
-    u16 expected_used = (u16)(gpu.last_used + 1U);
+    u16 expected_used = (u16)(gpu.queue.used_index + 1U);
     if (virtio_wait_completion(expected_used, response_capacity,
                                &response_bytes) != 0 ||
         gpu_dma_sync_range(command_page + GPU_PAGE_SIZE / 2U,

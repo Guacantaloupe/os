@@ -254,7 +254,7 @@ if ($VirtioSound) {
     & 'scripts/build-virtio-sound-driver.ps1'
     if ($LASTEXITCODE) { throw 'Could not build the opt-in VirtIO-Sound driver.' }
     foreach ($artifact in @(
-        @{ Source = 'build/virtio-sound-x86_64/virtio-sound-output.bin'; File = 'driver-virtio-sound-output.bin' },
+        @{ Source = 'build/virtio-sound-x86_64/virtio-sound-output.elf'; File = 'driver-virtio-sound-output.elf' },
         @{ Source = 'build/virtio-sound-x86_64/virtio-sound-output.manifest'; File = 'driver-virtio-sound-output.manifest' }
     )) {
         if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
@@ -264,7 +264,7 @@ if ($VirtioSound) {
             -Destination (Join-Path $bootRoot $artifact.File) -Force
     }
     foreach ($module in @(
-        @{ File = 'driver-virtio-sound-output.bin'; Id = 'driver:virtio-sound-output-x86_64' },
+        @{ File = 'driver-virtio-sound-output.elf'; Id = 'driver:virtio-sound-output-x86_64' },
         @{ File = 'driver-virtio-sound-output.manifest'; Id = 'manifest:driver:virtio-sound-output-x86_64' }
     )) {
         if ($templateLines -contains "module_string: $($module.Id)") { continue }

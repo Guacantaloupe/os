@@ -138,7 +138,7 @@ if ($VirtioSound) {
         throw 'VirtIO-Sound Limine module tags are already present in the base config.'
     }
     $virtioSoundModuleText = @'
-    module_path: boot():/driver-virtio-sound-output.bin
+    module_path: boot():/driver-virtio-sound-output.elf
     module_string: driver:virtio-sound-output-x86_64
     module_path: boot():/driver-virtio-sound-output.manifest
     module_string: manifest:driver:virtio-sound-output-x86_64
@@ -1952,8 +1952,8 @@ if ($intelI915GtService) {
         -Destination 'esp/intel-i915-gt-service.manifest' -Force
 }
 if ($VirtioSound) {
-    Copy-Item 'build/virtio-sound-x86_64/virtio-sound-output.bin' `
-        'esp/driver-virtio-sound-output.bin' -Force
+    Copy-Item 'build/virtio-sound-x86_64/virtio-sound-output.elf' `
+        'esp/driver-virtio-sound-output.elf' -Force
     Copy-Item 'build/virtio-sound-x86_64/virtio-sound-output.manifest' `
         'esp/driver-virtio-sound-output.manifest' -Force
 }

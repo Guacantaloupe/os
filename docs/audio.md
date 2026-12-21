@@ -122,7 +122,7 @@ does not establish a higher one.
    zero; endpoint IDs stay below 32 and remain unique per manifest. The kernel
    defines these roles in `kernel/src/drivers/manifest.h` and repeats the checks
    when it parses boot manifests.
-2. **Capability detection**: the manifest matches, BAR0 is memory, the modern
+2. **Capability detection**: the manifest matches, BAR4 is memory, the modern
    common/notify/device capabilities fit the grant, at least four queues are
    exposed, MMIO maps, and both DMA pools are created. This stage is internal to
    startup and is not separately reported; by itself it does not prove device
@@ -156,8 +156,24 @@ The QEMU runner can add the device and driver with
 `scripts/run-wayland-qemu.ps1 -VirtioSound`. Its default `none` backend consumes
 audio silently; pass `-AudioBackend dsound`, `sdl`, or another backend supported
 by the installed QEMU build when audible output is needed. This opt-in profile
-is a source integration until the driver build, QEMU startup, compositor IPC,
-and audible playback are run and observed.
+has a QEMU protocol smoke test. It verifies stream setup and three PCM TX
+completions using the `none` backend. The test creates its own source object
+inside the driver and calls the normal staging path. It does not verify the
+Settings-to-compositor IPC route or audible host playback.
+
+Run `scripts/test-virtio-split-queue-qemu.ps1 -BaseEsp <boot-directory>` with a
+boot directory containing the compositor and its runtime modules. Add
+`-Accel whpx` when Windows Hypervisor Platform is available. The script stages
+an isolated boot directory and leaves the supplied boot files unchanged.
+The modern QEMU sound device uses BAR4 for its VirtIO capabilities and can
+also contain a separate MSI-X capability. Physical devices with a different
+BAR layout need a matching resource grant and driver support.
+
+GPU and sound share split-ring descriptor validation and completion tracking
+in `kernel/user/virtio_split_queue.h`. Drivers retain responsibility for DMA
+permissions, cache synchronization, notification and device reset. Only direct
+split descriptors are supported. The host test is
+`tests/virtio_split_queue_host_test.c`.
 
 Implementation references: [OASIS VirtIO 1.2 Sound Device](https://docs.oasis-open.org/virtio/virtio/v1.2/csd01/virtio-v1.2-csd01.html#x1-5540005.14)
 and [QEMU VirtIO Sound](https://www.qemu.org/docs/master/system/devices/virtio/virtio-snd.html).
