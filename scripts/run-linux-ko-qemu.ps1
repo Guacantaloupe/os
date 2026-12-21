@@ -5,6 +5,7 @@ param(
     [string]$AllowlistFile = 'allowlist-libcurve25519.txt',
     [string]$ModuleName = 'linux-ko-libcurve25519',
     [string]$KernelImage = 'esp/kernel.elf',
+    [string]$KernelBtf,
     [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
     [int]$DriverId = 65001,
     [ValidateRange(1, 100000)][int]$TestAutoStopTicks = 250,
@@ -62,13 +63,17 @@ $qemuProcess = $null
 New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
     Out-Null
 
+$profileArgs = @()
+if ($KernelBtf) {
+    $profileArgs += @('--kernel-btf', (Resolve-Path -LiteralPath $KernelBtf).Path)
+}
 & python 'scripts/package-linux-driver-compat.py' $ko $symvers `
     --allowlist $allowlist `
     --vermagic '6.8.0-31-generic SMP preempt mod_unload modversions ' `
     --profile-id 0x680031 --target-isa x86_64 `
     --kernel-config $kernelConfig --fentry-no-consumer `
     --test-auto-stop-after-ticks $TestAutoStopTicks `
-    --output $runnerPath
+    @profileArgs --output $runnerPath
 if ($LASTEXITCODE) { throw 'Linux .ko Ring 3 runner packaging failed.' }
 
 $entryOutput = (& objdump -f $runnerPath | Out-String)

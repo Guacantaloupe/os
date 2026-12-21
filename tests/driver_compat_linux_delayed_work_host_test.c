@@ -14,6 +14,10 @@
     } \
 } while (0)
 
+uint64_t driver_compat_linux_test_timer_ticks(void) {
+    return 1000U;
+}
+
 static uint64_t host_netdev_link_syscall_result;
 static uint32_t host_netdev_link_syscall_count;
 static uint64_t host_netdev_link_syscall_args[4];
@@ -496,6 +500,8 @@ int main(void) {
     static const uint32_t imports[] = {
         DRIVER_COMPAT_LINUX_SHIM_INIT_TIMER_KEY,
         DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN,
+        DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC,
         DRIVER_COMPAT_LINUX_SHIM_QUEUE_DELAYED_WORK_ON,
         DRIVER_COMPAT_LINUX_SHIM_CANCEL_DELAYED_WORK_SYNC,
         DRIVER_COMPAT_LINUX_SHIM_MOD_DELAYED_WORK_ON,
@@ -1754,6 +1760,69 @@ int main(void) {
         context.page_allocations[0].active == 0U,
         "skb head_frag release enters the last-page-reference path");
     puts("PASS napi_build_skb DMA-to-CPU refcount and final backing release");
+
+    /* Exercise normal timer_list objects alongside the delayed-work path. */
+    const uint64_t normal_timer = ((uint64_t)code_size + 0x10107U) & ~UINT64_C(7);
+    const uint64_t second_timer = normal_timer + 64U;
+    const uint64_t timer_init_args[6] = {
+        normal_timer, napi_poll_entry, 0U, 0U, 0U, 0U,
+    };
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_INIT_TIMER_KEY,
+        timer_init_args, &result) == 0 && result == 0U &&
+        guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_INIT_TIMER_KEY,
+        (const uint64_t[6]){second_timer, napi_poll_entry, 0x00200000U, 0U, 0U, 0U},
+        &result) == 0 && result == 0U,
+        "initialize verified normal timers with supported flags");
+    uint64_t target_now = UINT64_C(4294667296) + 10000U;
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        (const uint64_t[6]){normal_timer, target_now + 5000U, 0U, 0U, 0U, 0U},
+        &result) == 0 && result == 0U && context.timers[0].address == normal_timer,
+        "mod_timer schedules a new absolute-jiffies timer");
+    uint64_t timer_deadline = context.timers[0].deadline_ticks;
+    uint64_t timer_address_taken = 0U;
+    uint32_t timer_entry_taken = 0U;
+    CHECK(timer_deadline == 1500U &&
+        driver_compat_linux_shim_take_timer_at(&binding, &guest, timer_deadline - 1U,
+            &timer_address_taken, &timer_entry_taken) == 0,
+        "normal timer does not fire before its deadline");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        (const uint64_t[6]){second_timer, target_now + 9000U, 0U, 0U, 0U, 0U},
+        &result) == 0 && result == 0U,
+        "schedule a second normal timer");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        (const uint64_t[6]){normal_timer, target_now + 4000U, 0U, 0U, 0U, 0U},
+        &result) == 0 && result == 1U,
+        "mod_timer updates an existing timer and preserves both list entries");
+    CHECK(context.timers[0].deadline_ticks == 1400U &&
+          context.timers[1].deadline_ticks == 1900U,
+        "mod_timer advances the deadline");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC,
+        (const uint64_t[6]){normal_timer, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 1U &&
+        guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC,
+        (const uint64_t[6]){normal_timer, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 0U,
+        "timer_delete_sync unlinks a non-head timer and reports pending state");
+    CHECK(write_u64(&guest, second_timer + 24U, guest.hostcall_thunk_start) == 0 &&
+        driver_compat_linux_shim_take_timer_at(&binding, &guest,
+            context.timers[1].deadline_ticks, &timer_address_taken,
+            &timer_entry_taken) < 0 &&
+        write_u64(&guest, second_timer + 24U, napi_poll_entry) == 0,
+        "timer dispatch rejects a modified hostcall callback");
+    CHECK(driver_compat_linux_shim_take_timer_at(&binding, &guest,
+        context.timers[1].deadline_ticks, &timer_address_taken, &timer_entry_taken) == 1 &&
+        timer_address_taken == second_timer && timer_entry_taken == napi_poll_entry,
+        "dequeue the verified callback and detach its timer node");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        (const uint64_t[6]){second_timer, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 0U && context.timers[1].rearmed == 1U &&
+        driver_compat_linux_shim_complete_timer(&binding, &guest, second_timer) == 0 &&
+        driver_compat_linux_shim_take_timer_at(&binding, &guest,
+            context.timers[1].deadline_ticks, &timer_address_taken, &timer_entry_taken) == 1 &&
+        driver_compat_linux_shim_complete_timer(&binding, &guest, second_timer) == 0 &&
+        !context.timers[1].state,
+        "a running timer can rearm itself and complete without retaining guest memory");
+    puts("PASS normal timer scheduling, cancellation, callback validation and rearm");
 
     uint64_t timer_callback = guest.hostcall_thunk_start +
         DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;

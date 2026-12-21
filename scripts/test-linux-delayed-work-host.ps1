@@ -12,6 +12,7 @@ $arguments = @(
     '-DOS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE=5',
     '-DOS_LINUX_DRIVER_MMIO_PROFILE_ENABLE=1',
     '-DDRIVER_COMPAT_LINUX_HOST_TEST=1',
+    '-DDRIVER_COMPAT_LINUX_TIMER_TEST=1',
     "-I$(Join-Path $root 'kernel/include')",
     "-I$(Join-Path $root 'kernel/user')",
     (Join-Path $root 'kernel/user/driver_compat_dbt.c'),

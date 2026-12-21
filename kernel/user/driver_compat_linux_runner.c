@@ -1009,14 +1009,18 @@ static int runner_locks_quiescent(void);
 
 /* Work callbacks share the same serialized guest and fuel/deadline limits as
  * IRQ callbacks. Only offsets already verified by the ELF loader are invoked. */
-static int runner_service_one_work(void) {
+static int runner_service_one_deferred(uint32_t timer) {
     uint64_t work_address = 0;
     uint64_t callback_result = 0;
     uint64_t arguments[6] = {0};
     uint64_t deadline_ticks;
     uint32_t callback_entry = 0;
-    int take_result = driver_compat_linux_shim_take_work(
-        &binding, runner_active_guest, &work_address, &callback_entry);
+    int take_result = timer
+        ? driver_compat_linux_shim_take_timer_at(
+            &binding, runner_active_guest, syscall1(SYS_CLOCK_TICKS, 0U),
+            &work_address, &callback_entry)
+        : driver_compat_linux_shim_take_work(
+            &binding, runner_active_guest, &work_address, &callback_entry);
     if (take_result <= 0) return take_result;
 
     deadline_ticks = runner_deadline_after_ticks(
@@ -1070,14 +1074,24 @@ static int runner_service_one_work(void) {
         runner_context.callback_active = 0U;
         return -1;
     }
-    int complete_result = driver_compat_linux_shim_complete_work(
-        &binding, runner_active_guest, work_address);
+    int complete_result = timer
+        ? driver_compat_linux_shim_complete_timer(
+            &binding, runner_active_guest, work_address)
+        : driver_compat_linux_shim_complete_work(
+            &binding, runner_active_guest, work_address);
     if (complete_result != 0) {
         runner_context.callback_active = 0U;
         return -1;
     }
     runner_context.callback_active = 0U;
     return 1;
+}
+
+static int runner_service_one_work(void) {
+    int timer = runner_service_one_deferred(1U);
+    if (timer < 0) return timer;
+    int work = runner_service_one_deferred(0U);
+    return work < 0 ? work : (timer || work);
 }
 
 /* A module without a network profile has an all-zero NAPI layout. Do not

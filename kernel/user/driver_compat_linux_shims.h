@@ -6,13 +6,14 @@
 #include "driver_compat_elf64_loader.h"
 #include "driver_compat_linux_netdev_bridge.h"
 
-#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 69U
+#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 70U
 #define DRIVER_COMPAT_LINUX_SHIM_EXPORT_MAX 256U
 #define DRIVER_COMPAT_LINUX_MUTEX_MAX 64U
 #define DRIVER_COMPAT_LINUX_SPINLOCK_MAX 64U
 #define DRIVER_COMPAT_LINUX_RWLOCK_MAX 64U
 #define DRIVER_COMPAT_LINUX_WORKQUEUE_MAX 16U
 #define DRIVER_COMPAT_LINUX_WORK_ITEM_MAX 128U
+#define DRIVER_COMPAT_LINUX_TIMER_MAX 128U
 #define DRIVER_COMPAT_LINUX_SYSTEM_PERCPU_WQ_HANDLE \
     UINT64_C(0xFFFFF00000000001)
 #define DRIVER_COMPAT_LINUX_SHIM_NAME_MAX \
@@ -277,9 +278,11 @@ typedef enum {
     DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_REAL_TS64 = 0x4C5800F9U,
     DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_WITH_OFFSET = 0x4C5800FAU,
     DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB = 0x4C5800FBU,
+    DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER = 0x4C5800FCU,
+    DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC = 0x4C5800FDU,
 } driver_compat_linux_builtin_shim_id_t;
 
-#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 57U
+#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 58U
 #define DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE 4096ULL
 #define DRIVER_COMPAT_LINUX_MMIO_HOST_BASE 0x500000000ULL
 #define DRIVER_COMPAT_LINUX_MMIO_GUEST_BASE 0xFFFF800000000000ULL
@@ -651,6 +654,18 @@ typedef struct {
 #define DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED 3U
 
 typedef struct {
+    uint64_t address;
+    uint64_t deadline_ticks;
+    uint32_t callback_entry;
+    uint32_t state;
+    uint32_t rearmed;
+    uint32_t reserved;
+} driver_compat_linux_timer_t;
+
+#define DRIVER_COMPAT_LINUX_TIMER_PENDING 1U
+#define DRIVER_COMPAT_LINUX_TIMER_RUNNING 2U
+
+typedef struct {
     uint64_t guest_base;
     uint64_t host_base;
     uint64_t iova;
@@ -792,6 +807,7 @@ typedef struct {
         DRIVER_COMPAT_LINUX_WORKQUEUE_MAX];
     driver_compat_linux_work_item_t work_items[
         DRIVER_COMPAT_LINUX_WORK_ITEM_MAX];
+    driver_compat_linux_timer_t timers[DRIVER_COMPAT_LINUX_TIMER_MAX];
     uint64_t work_sequence_next;
     uint64_t workqueue_handle_next;
     uint64_t active_work_address;
@@ -1238,6 +1254,14 @@ int driver_compat_linux_shim_take_work(
 int driver_compat_linux_shim_complete_work(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance, uint64_t work_address);
+/* Timer callbacks use the same serialized guest callback execution path. */
+int driver_compat_linux_shim_take_timer_at(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t now_ticks,
+    uint64_t *timer_address_out, uint32_t *callback_entry_out);
+int driver_compat_linux_shim_complete_timer(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t timer_address);
 int driver_compat_linux_shim_service_timers(
     const driver_compat_linux_shim_binding_t *binding,
     const driver_compat_x64_instance_t *instance);

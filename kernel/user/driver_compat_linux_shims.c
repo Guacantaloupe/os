@@ -107,6 +107,15 @@ static uint64_t linux_target_jiffies_from_os_ticks(
             KERNEL_CLOCK_TICK_HZ;
 }
 
+static uint64_t linux_timer_read_ticks(void) {
+#ifdef DRIVER_COMPAT_LINUX_TIMER_TEST
+    extern uint64_t driver_compat_linux_test_timer_ticks(void);
+    return driver_compat_linux_test_timer_ticks();
+#else
+    return syscall1(SYS_CLOCK_TICKS, 0U);
+#endif
+}
+
 static int guest_span_ok(const driver_compat_x64_instance_t *guest,
                          uint64_t address, uint64_t length,
                          int write_access);
@@ -175,10 +184,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 178U
+#define LINUX_BASE_EXPORT_COUNT 180U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 33U
 #else
-#define LINUX_BASE_EXPORT_COUNT 174U
+#define LINUX_BASE_EXPORT_COUNT 176U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -8566,13 +8575,11 @@ static int linux_delayed_timer_node_address(
     return 0;
 }
 
-static int linux_delayed_timer_list_insert(
+static int linux_timer_list_insert(
     driver_compat_linux_runner_context_t *runner,
-    const driver_compat_x64_instance_t *guest, uint64_t delayed_work_address) {
-    uint64_t node, first, next_address, pprev_address;
+    const driver_compat_x64_instance_t *guest, uint64_t node) {
+    uint64_t first, next_address, pprev_address, node_next, node_pprev;
     if (!runner || !guest || !runner->guest_timer_list_head ||
-        linux_delayed_timer_node_address(
-            runner, delayed_work_address, &node) != 0 ||
         !guest_span_ok(guest, runner->guest_timer_list_head,
                        sizeof(uint64_t), 1) ||
         !guest_span_ok(guest, node, runner->hlist_node_size, 1) ||
@@ -8583,6 +8590,18 @@ static int linux_delayed_timer_list_insert(
         return -1;
     next_address = node + runner->hlist_node_next_offset;
     pprev_address = node + runner->hlist_node_pprev_offset;
+    if (linux_guest_read_u64(guest, next_address, &node_next) != 0 ||
+        linux_guest_read_u64(guest, pprev_address, &node_pprev) != 0 ||
+        node_next || node_pprev || first == node)
+        return -1;
+    if (first) {
+        uint64_t first_pprev;
+        if (first > UINT64_MAX - runner->hlist_node_pprev_offset ||
+            linux_guest_read_u64(
+                guest, first + runner->hlist_node_pprev_offset,
+                &first_pprev) != 0 || first_pprev != runner->guest_timer_list_head)
+            return -1;
+    }
     if (linux_guest_write_u64(guest, next_address, first) != 0 ||
         linux_guest_write_u64(guest, pprev_address,
                              runner->guest_timer_list_head) != 0 ||
@@ -8602,13 +8621,11 @@ static int linux_delayed_timer_list_insert(
     return 0;
 }
 
-static int linux_delayed_timer_list_remove(
+static int linux_timer_list_remove(
     driver_compat_linux_runner_context_t *runner,
-    const driver_compat_x64_instance_t *guest, uint64_t delayed_work_address) {
-    uint64_t node, next, pprev, linked;
+    const driver_compat_x64_instance_t *guest, uint64_t node) {
+    uint64_t next, pprev, linked;
     if (!runner || !guest || !runner->guest_timer_list_head ||
-        linux_delayed_timer_node_address(
-            runner, delayed_work_address, &node) != 0 ||
         node > UINT64_MAX - runner->hlist_node_next_offset ||
         node > UINT64_MAX - runner->hlist_node_pprev_offset ||
         linux_guest_read_u64(
@@ -8632,6 +8649,22 @@ static int linux_delayed_timer_list_remove(
         ? -1 : 0;
 }
 
+static int linux_delayed_timer_list_insert(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t delayed_work_address) {
+    uint64_t node;
+    return linux_delayed_timer_node_address(runner, delayed_work_address, &node)
+        != 0 ? -1 : linux_timer_list_insert(runner, guest, node);
+}
+
+static int linux_delayed_timer_list_remove(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t delayed_work_address) {
+    uint64_t node;
+    return linux_delayed_timer_node_address(runner, delayed_work_address, &node)
+        != 0 ? -1 : linux_timer_list_remove(runner, guest, node);
+}
+
 static int linux_delayed_work_runtime_init(
     driver_compat_linux_runner_context_t *runner,
     const driver_compat_x64_instance_t *guest) {
@@ -8652,6 +8685,43 @@ static int linux_delayed_work_runtime_init(
     return 0;
 }
 
+static uint32_t linux_timer_find(
+    const driver_compat_linux_runner_context_t *runner, uint64_t address) {
+    if (!runner || !address) return UINT32_MAX;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TIMER_MAX; ++i)
+        if (runner->timers[i].state && runner->timers[i].address == address)
+            return i;
+    return UINT32_MAX;
+}
+
+/* Only verified guest functions may be scheduled. The delayed-work timer
+ * thunk is handled separately and can never be used as a normal callback. */
+static int linux_timer_callback_valid(
+    const driver_compat_x64_instance_t *guest, uint64_t callback) {
+    return guest && callback <= UINT32_MAX &&
+        (!guest->hostcall_count || callback < guest->hostcall_thunk_start) &&
+        driver_compat_x64_is_verified_entry(guest, (uint32_t)callback);
+}
+
+static int linux_timer_read_callback(
+    const driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t timer,
+    uint64_t *callback_out) {
+    uint32_t flags;
+    if (!linux_delayed_work_profile_valid(runner) || !guest || !callback_out ||
+        (timer & 7U) ||
+        !guest_span_ok(guest, timer, runner->timer_list_size, 1) ||
+        driver_compat_x64_guest_copy_from(guest,
+            timer + runner->timer_list_function_offset,
+            callback_out, sizeof(*callback_out)) != 0 ||
+        driver_compat_x64_guest_copy_from(guest,
+            timer + runner->timer_list_flags_offset, &flags, sizeof(flags)) != 0 ||
+        (flags != 0U && flags != 0x00200000U) ||
+        !linux_timer_callback_valid(guest, *callback_out))
+        return -1;
+    return 0;
+}
+
 static int shim_init_timer_key(
     void *context, uint32_t shim_id,
     const driver_compat_x64_instance_t *guest_const, uint64_t *return_value) {
@@ -8665,23 +8735,29 @@ static int shim_init_timer_key(
     (void)shim_id;
     if (!runner || !guest || !return_value ||
         !linux_delayed_work_profile_valid(runner) ||
-        linux_delayed_work_runtime_init(runner, guest) != 0 ||
         !guest_span_ok(guest, timer, runner->timer_list_size, 1) ||
-        timer < runner->delayed_work_timer_offset ||
-        !guest_span_ok(guest, timer - runner->delayed_work_timer_offset,
-                       runner->delayed_work_size, 1) ||
-        flags != 0x00200000U || callback > UINT32_MAX ||
-        !linux_guest_has_hostcall(
-            guest, DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN) ||
-        callback < guest->hostcall_thunk_start ||
-        (uint64_t)(callback - guest->hostcall_thunk_start) %
-            DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE != 0U)
+        linux_timer_find(runner, timer) != UINT32_MAX ||
+        (flags != 0U && flags != 0x00200000U))
         return -1;
-    uint32_t thunk_index = (uint32_t)(callback -
-        guest->hostcall_thunk_start) / DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
-    if (thunk_index >= guest->hostcall_count ||
-        guest->hostcall_ids[thunk_index] !=
-            DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN ||
+    if (!linux_timer_callback_valid(guest, callback)) {
+        if (timer < runner->delayed_work_timer_offset ||
+            !guest_span_ok(guest, timer - runner->delayed_work_timer_offset,
+                           runner->delayed_work_size, 1) ||
+            flags != 0x00200000U || callback > UINT32_MAX ||
+            !linux_guest_has_hostcall(
+                guest, DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN) ||
+            callback < guest->hostcall_thunk_start ||
+            (callback - guest->hostcall_thunk_start) %
+                DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE != 0U)
+            return -1;
+        uint32_t thunk_index = (uint32_t)(callback -
+            guest->hostcall_thunk_start) / DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
+        if (thunk_index >= guest->hostcall_count ||
+            guest->hostcall_ids[thunk_index] !=
+                DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN)
+            return -1;
+    } else if (timer & 7U) return -1;
+    if (linux_delayed_work_runtime_init(runner, guest) != 0 ||
         driver_compat_x64_guest_copy_to(
             guest, timer, zero, runner->timer_list_size) != 0 ||
         driver_compat_x64_guest_copy_to(
@@ -8692,6 +8768,92 @@ static int shim_init_timer_key(
             &flags, sizeof(uint32_t)) != 0)
         return -1;
     *return_value = 0U;
+    return 0;
+}
+
+/* Linux mod_timer() uses an absolute jiffies deadline and returns whether
+ * the timer was already pending. A running callback may rearm itself. */
+static int shim_mod_timer(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest_const, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    driver_compat_x64_instance_t *guest =
+        (driver_compat_x64_instance_t *)(uintptr_t)guest_const;
+    uint64_t timer = guest ? guest->gpr[DRIVER_COMPAT_X64_RDI] : 0U;
+    uint64_t expires = guest ? guest->gpr[DRIVER_COMPAT_X64_RSI] : 0U;
+    uint64_t callback, now, delta, scaled, ticks;
+    uint32_t index;
+    (void)shim_id;
+    if (!runner || !guest || !return_value ||
+        linux_timer_read_callback(runner, guest, timer, &callback) != 0 ||
+        linux_delayed_work_runtime_init(runner, guest) != 0)
+        return -1;
+    now = linux_timer_read_ticks();
+    /* Linux time comparisons use signed differences across jiffies wrap. */
+    delta = expires - linux_target_jiffies_from_os_ticks(runner, now);
+    if ((int64_t)delta <= 0) delta = 0U;
+    if (delta > UINT64_MAX / KERNEL_CLOCK_TICK_HZ) return -1;
+    scaled = delta * KERNEL_CLOCK_TICK_HZ;
+    ticks = scaled / runner->kernel_hz + ((scaled % runner->kernel_hz) != 0U);
+    if (now > UINT64_MAX - ticks) return -1;
+    index = linux_timer_find(runner, timer);
+    if (index != UINT32_MAX) {
+        driver_compat_linux_timer_t *item = &runner->timers[index];
+        if (item->callback_entry != callback ||
+            (item->state != DRIVER_COMPAT_LINUX_TIMER_PENDING &&
+             item->state != DRIVER_COMPAT_LINUX_TIMER_RUNNING) ||
+            item->rearmed > 1U)
+            return -1;
+        *return_value = item->state == DRIVER_COMPAT_LINUX_TIMER_PENDING ||
+                        item->rearmed;
+    } else {
+        for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TIMER_MAX; ++i)
+            if (!runner->timers[i].state) { index = i; break; }
+        if (index == UINT32_MAX) return -1;
+        *return_value = 0U;
+    }
+    if (!*return_value &&
+        linux_timer_list_insert(runner, guest,
+            timer + runner->timer_list_entry_offset) != 0)
+        return -1;
+    if (linux_guest_write_u64(
+            guest, timer + runner->timer_list_expires_offset, expires) != 0)
+        return -1;
+    driver_compat_linux_timer_t *item = &runner->timers[index];
+    if (!item->state) {
+        *item = (driver_compat_linux_timer_t){
+            .address = timer, .callback_entry = (uint32_t)callback,
+            .state = DRIVER_COMPAT_LINUX_TIMER_PENDING,
+        };
+    } else if (item->state == DRIVER_COMPAT_LINUX_TIMER_RUNNING) {
+        item->rearmed = 1U;
+    }
+    item->deadline_ticks = now + ticks;
+    return 0;
+}
+
+static int shim_timer_delete_sync(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    uint64_t timer = guest ? guest->gpr[DRIVER_COMPAT_X64_RDI] : 0U;
+    uint64_t callback;
+    (void)shim_id;
+    if (!runner || !guest || !return_value ||
+        linux_timer_read_callback(runner, guest, timer, &callback) != 0)
+        return -1;
+    uint32_t index = linux_timer_find(runner, timer);
+    *return_value = 0U;
+    if (index == UINT32_MAX) return 0;
+    driver_compat_linux_timer_t *item = &runner->timers[index];
+    /* A synchronous wait cannot complete from inside the serialized callback. */
+    if (item->state != DRIVER_COMPAT_LINUX_TIMER_PENDING ||
+        item->callback_entry != callback || item->rearmed ||
+        linux_timer_list_remove(runner, guest,
+            timer + runner->timer_list_entry_offset) != 0)
+        return -1;
+    *item = (driver_compat_linux_timer_t){0};
+    *return_value = 1U;
     return 0;
 }
 
@@ -14930,6 +15092,10 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 shim_queue_work_on),
     SHIM_EXPORT("init_timer_key", DRIVER_COMPAT_LINUX_SHIM_INIT_TIMER_KEY,
                 shim_init_timer_key),
+    SHIM_EXPORT("mod_timer", DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+                shim_mod_timer),
+    SHIM_EXPORT("timer_delete_sync", DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC,
+                shim_timer_delete_sync),
     SHIM_EXPORT("delayed_work_timer_fn",
                 DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN,
                 shim_delayed_work_timer_fn),
@@ -17267,6 +17433,70 @@ int driver_compat_linux_module_take_callback_result(
     return 0;
 }
 
+int driver_compat_linux_shim_take_timer_at(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t now,
+    uint64_t *timer_address_out, uint32_t *callback_entry_out) {
+    driver_compat_linux_runner_context_t *runner;
+    uint32_t selected = UINT32_MAX;
+    if (!binding_valid(binding) || !instance || !timer_address_out ||
+        !callback_entry_out ||
+        !(runner = runner_context_from(binding->driver_context)) ||
+        instance->state != DRIVER_COMPAT_X64_HALTED || runner->active_work_address)
+        return -1;
+    *timer_address_out = 0U;
+    *callback_entry_out = 0U;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TIMER_MAX; ++i) {
+        const driver_compat_linux_timer_t *item = &runner->timers[i];
+        if (item->state == DRIVER_COMPAT_LINUX_TIMER_RUNNING) return -1;
+        if (!item->state) continue;
+        if (item->state != DRIVER_COMPAT_LINUX_TIMER_PENDING || item->rearmed ||
+            item->reserved || !item->address ||
+            !linux_timer_callback_valid(instance, item->callback_entry))
+            return -1;
+        if (item->deadline_ticks <= now &&
+            (selected == UINT32_MAX ||
+             item->deadline_ticks < runner->timers[selected].deadline_ticks))
+            selected = i;
+    }
+    if (selected == UINT32_MAX) return 0;
+    driver_compat_linux_timer_t *item = &runner->timers[selected];
+    uint64_t callback;
+    if (linux_timer_read_callback(runner, instance, item->address, &callback) != 0 ||
+        callback != item->callback_entry ||
+        linux_timer_list_remove(runner, instance,
+            item->address + runner->timer_list_entry_offset) != 0)
+        return -1;
+    item->state = DRIVER_COMPAT_LINUX_TIMER_RUNNING;
+    *timer_address_out = item->address;
+    *callback_entry_out = item->callback_entry;
+    return 1;
+}
+
+int driver_compat_linux_shim_complete_timer(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t timer_address) {
+    driver_compat_linux_runner_context_t *runner;
+    if (!binding_valid(binding) || !instance || !timer_address ||
+        !(runner = runner_context_from(binding->driver_context)) ||
+        (instance->state != DRIVER_COMPAT_X64_HALTED &&
+         instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL))
+        return -1;
+    uint32_t index = linux_timer_find(runner, timer_address);
+    if (index == UINT32_MAX) return -1;
+    driver_compat_linux_timer_t *item = &runner->timers[index];
+    if (item->state != DRIVER_COMPAT_LINUX_TIMER_RUNNING || item->rearmed > 1U)
+        return -1;
+    /* The callback may have freed its containing object unless it rearmed. */
+    if (item->rearmed) {
+        item->state = DRIVER_COMPAT_LINUX_TIMER_PENDING;
+        item->rearmed = 0U;
+    } else {
+        *item = (driver_compat_linux_timer_t){0};
+    }
+    return 0;
+}
+
 int driver_compat_linux_shim_take_work(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance, uint64_t *work_address_out,
@@ -17637,6 +17867,9 @@ int driver_compat_linux_shim_workqueues_quiescent(
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_WORK_ITEM_MAX; ++i)
         if (runner->work_items[i].state !=
             DRIVER_COMPAT_LINUX_WORK_ITEM_IDLE)
+            return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TIMER_MAX; ++i)
+        if (runner->timers[i].state || runner->timers[i].address)
             return 0;
     return 1;
 }

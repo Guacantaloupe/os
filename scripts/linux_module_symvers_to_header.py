@@ -43,6 +43,7 @@ WORKQUEUE_LAYOUT_IMPORTS = {
     "system_percpu_wq", "system_wq",
     "init_timer_key", "delayed_work_timer_fn", "queue_delayed_work_on",
     "cancel_delayed_work_sync", "mod_delayed_work_on", "jiffies",
+    "mod_timer", "timer_delete_sync",
 }
 PCI_LAYOUT_SCHEMA = "os-linux-pci-layout-v1"
 PCI_LAYOUT_FIELDS = {
@@ -92,13 +93,13 @@ PCI_LAYOUT_C_FIELDS = {
 try:
     from linux_btf_pci_layout import (
         Btf, BtfError, elf_btf_section, extract_layout,
-        extract_work_struct_layout,
+        extract_work_struct_layout, extract_timer_layout,
     )
 except ModuleNotFoundError:
     # Also allow this script to be imported as scripts.linux_module_symvers_to_header.
     from scripts.linux_btf_pci_layout import (
         Btf, BtfError, elf_btf_section, extract_layout,
-        extract_work_struct_layout,
+        extract_work_struct_layout, extract_timer_layout,
     )
 
 
@@ -881,6 +882,32 @@ def main(argv: list[str] | None = None) -> int:
                 bytes.fromhex(pci_layout_source_sha256)
             ).hexdigest()
         selected_symbols = {row[0] for row in rows}
+        timer_symbols = {
+            "init_timer_key", "delayed_work_timer_fn", "queue_delayed_work_on",
+            "cancel_delayed_work_sync", "mod_delayed_work_on", "jiffies",
+            "mod_timer", "timer_delete_sync",
+        }
+        if selected_symbols & timer_symbols and arguments.kernel_btf:
+            try:
+                btf = Btf(elf_btf_section(arguments.kernel_btf.read_bytes()), 8)
+                measured = extract_timer_layout(btf)
+                if not arguments.kernel_config:
+                    fail("timer imports require the exact --kernel-config")
+                hz_lines = [line.partition("=")[2] for line in
+                            arguments.kernel_config.read_text(encoding="ascii").splitlines()
+                            if line.startswith("CONFIG_HZ=")]
+                if len(hz_lines) != 1 or not 1 <= int(hz_lines[0]) <= 10000:
+                    fail("timer imports require a valid CONFIG_HZ")
+                measured_hz = int(hz_lines[0])
+            except (OSError, UnicodeError, ValueError, BtfError) as error:
+                fail(f"cannot extract target timer ABI: {error}")
+            if delayed_work_layout and (
+                measured != (delayed_work_layout, timer_list_layout, hlist_node_layout)
+                or measured_hz != kernel_hz
+            ):
+                fail("target timer BTF/config disagrees with pinned layout")
+            delayed_work_layout, timer_list_layout, hlist_node_layout = measured
+            kernel_hz = measured_hz
         # `selected` is None when the caller requests every Module.symvers
         # export. Decide from the rows actually emitted, or a broad profile
         # could contain workqueue imports without the metadata needed to
@@ -891,12 +918,8 @@ def main(argv: list[str] | None = None) -> int:
             fail("workqueue imports require the exact --kernel-config")
         if workqueue_profile_requested and not work_struct_layout:
             fail("workqueue imports require --kernel-btf with work_struct")
-        delayed_work_symbols = {
-            "init_timer_key", "delayed_work_timer_fn", "queue_delayed_work_on",
-            "cancel_delayed_work_sync", "mod_delayed_work_on", "jiffies",
-        }
-        if selected_symbols & delayed_work_symbols and not delayed_work_layout:
-            fail("delayed-work imports require the pinned --netdev-layout-json timer profile")
+        if selected_symbols & timer_symbols and not delayed_work_layout:
+            fail("timer imports require --kernel-btf or a pinned timer layout")
         layout_imports = selected_symbols & SG_LAYOUT_IMPORTS
         if layout_imports and arguments.kernel_config is None:
             fail("scatterlist imports require the exact --kernel-config")
