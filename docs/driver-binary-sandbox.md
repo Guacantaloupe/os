@@ -1,5 +1,12 @@
 # 原始内核驱动二进制兼容沙箱
 
+## Linux skb 释放接口
+
+Linux shim registry ABI 升至 69。增加 `dev_kfree_skb_irq_reason`，
+并将三个带释放原因的接口连接到已跟踪 skb 的引用释放路径。当前
+DBT 执行器同步处理释放，尚未实现 Linux 的 IRQ 延迟释放队列。
+宿主导出检查和真实 e1000 QEMU 初始化、DHCP、卸载回归均已通过。
+
 ## Linux 网卡缓冲区分配
 
 Linux shim registry ABI 升至 68。新增 `__netdev_alloc_skb`，为客体

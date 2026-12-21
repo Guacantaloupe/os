@@ -175,10 +175,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 177U
+#define LINUX_BASE_EXPORT_COUNT 178U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 33U
 #else
-#define LINUX_BASE_EXPORT_COUNT 173U
+#define LINUX_BASE_EXPORT_COUNT 174U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -15044,11 +15044,14 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
     SHIM_EXPORT("consume_skb", DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB,
                 shim_consume_skb),
     SHIM_EXPORT("kfree_skb_reason",
-                DRIVER_COMPAT_LINUX_SHIM_NAPI_CONSUME_SKB,
-                shim_napi_consume_skb),
+                DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB,
+                shim_consume_skb),
     SHIM_EXPORT("dev_kfree_skb_any_reason",
-                DRIVER_COMPAT_LINUX_SHIM_NAPI_CONSUME_SKB,
-                shim_napi_consume_skb),
+                DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB,
+                shim_consume_skb),
+    SHIM_EXPORT("dev_kfree_skb_irq_reason",
+                DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB,
+                shim_consume_skb),
     SHIM_EXPORT("dql_reset", DRIVER_COMPAT_LINUX_SHIM_DQL_RESET,
                 shim_dql_reset),
     SHIM_EXPORT("dql_completed",

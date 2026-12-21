@@ -4,6 +4,34 @@
 #include "../kernel/user/driver_compat_linux_shims.c"
 
 static uint32_t pcie_read_calls;
+
+static int test_skb_reason_exports(void) {
+    static const struct {
+        const char *name;
+        uint32_t length;
+    } names[] = {
+        {"kfree_skb_reason", sizeof("kfree_skb_reason") - 1U},
+        {"dev_kfree_skb_any_reason", sizeof("dev_kfree_skb_any_reason") - 1U},
+        {"dev_kfree_skb_irq_reason", sizeof("dev_kfree_skb_irq_reason") - 1U},
+    };
+    for (uint32_t n = 0; n < sizeof(names) / sizeof(names[0]); ++n) {
+        uint32_t matches = 0U;
+        for (uint32_t i = 0; i < BUILTIN_EXPORT_COUNT; ++i) {
+            const driver_compat_linux_shim_export_t *entry = &builtin_exports[i];
+            if (entry->name_length == names[n].length &&
+                linux_bytes_equal((const uint8_t *)entry->name,
+                                  (const uint8_t *)names[n].name,
+                                  names[n].length)) {
+                if (entry->shim_id != DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB ||
+                    entry->handler != shim_consume_skb)
+                    return 1;
+                ++matches;
+            }
+        }
+        if (matches != 1U) return 1;
+    }
+    return 0;
+}
 static int pcie_test_read(uint64_t device, uint16_t offset, uint8_t width,
                           uint32_t *value) {
     pcie_read_calls++;
@@ -202,5 +230,10 @@ int main(void) {
         return 7;
     }
     puts("PASS PCIe capability register policy and error handling");
+    if (test_skb_reason_exports() != 0) {
+        fputs("FAIL skb reason export ABI\n", stderr);
+        return 8;
+    }
+    puts("PASS skb reason exports use the owned-skb consume ABI");
     return 0;
 }
