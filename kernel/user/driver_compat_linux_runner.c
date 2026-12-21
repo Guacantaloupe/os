@@ -1378,8 +1378,11 @@ static int runner_invoke_netdev_admin_callback(uint32_t up) {
             guest, ops + (up ? 16U : 24U), &entry, sizeof(entry)) != 0 ||
         !entry || entry > UINT32_MAX ||
         !driver_compat_x64_is_verified_entry(guest, entry) ||
-        (guest->hostcall_count && entry >= guest->hostcall_thunk_start))
+        (guest->hostcall_count && entry >= guest->hostcall_thunk_start)) {
+        (void)syscall1(SYS_DEBUG_LOG,
+            (uint64_t)"driver-compat: invalid netdev admin callback");
         return -1;
+    }
 
     arguments[0] = netdev;
     deadline_ticks = runner_deadline_after_ticks(
@@ -1390,22 +1393,34 @@ static int runner_invoke_netdev_admin_callback(uint32_t up) {
             runner_active_module, (uint32_t)entry, arguments,
             DRIVER_COMPAT_RUNNER_FUEL) != 0 ||
         driver_compat_x64_set_virtual_irq_enabled(guest, 1) != 0) {
+        (void)syscall1(SYS_DEBUG_LOG,
+            (uint64_t)"driver-compat: netdev admin callback start failed");
         runner_context.callback_active = 0U;
         return -1;
     }
     for (;;) {
         if (runner_deadline_expired(deadline_ticks)) {
+            (void)syscall1(SYS_DEBUG_LOG,
+                (uint64_t)"driver-compat: netdev admin callback timed out");
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"netdev admin guest RIP", guest->rip);
             runner_context.callback_active = 0U;
             return -1;
         }
         driver_compat_linux_module_step_result_t step = runner_module_step();
         if (runner_deadline_expired(deadline_ticks)) {
+            (void)syscall1(SYS_DEBUG_LOG,
+                (uint64_t)"driver-compat: netdev admin callback timed out");
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"netdev admin guest RIP", guest->rip);
             runner_context.callback_active = 0U;
             return -1;
         }
         if (step == DRIVER_COMPAT_LINUX_MODULE_STEP_CALLBACK_COMPLETE) break;
         if (step == DRIVER_COMPAT_LINUX_MODULE_STEP_FAILED ||
             step == DRIVER_COMPAT_LINUX_MODULE_STEP_ERROR) {
+            (void)syscall1(SYS_DEBUG_LOG,
+                (uint64_t)"driver-compat: netdev admin callback execution failed");
             runner_context.callback_active = 0U;
             return -1;
         }
@@ -1414,9 +1429,17 @@ static int runner_invoke_netdev_admin_callback(uint32_t up) {
     int result = driver_compat_linux_module_take_callback_result(
         runner_active_module, &callback_result);
     runner_context.callback_active = 0U;
-    return result == 0 && callback_result == 0U &&
-           runner_locks_quiescent() &&
-           runner_context.virtual_irq_enabled == 1U ? 0 : -1;
+    if (result != 0 || callback_result != 0U) {
+        (void)syscall1(SYS_DEBUG_LOG,
+            (uint64_t)"driver-compat: netdev admin callback result failed");
+        return -1;
+    }
+    if (!runner_locks_quiescent() || runner_context.virtual_irq_enabled != 1U) {
+        (void)syscall1(SYS_DEBUG_LOG,
+            (uint64_t)"driver-compat: netdev admin callback not quiescent");
+        return -1;
+    }
+    return 0;
 }
 
 /* Linux ndo_start_xmit(struct sk_buff *skb, struct net_device *dev) for the

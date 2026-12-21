@@ -295,7 +295,13 @@ $netdevSpec = if ($NetBackend -eq 'hub') {
     'user,id=net0'
 }
 $netdumpFile = $netdumpPath -replace '\\', '/'
-$arguments = if ($Accel) { @('-accel', $Accel) } else { @() }
+$arguments = if ($Accel -eq 'tcg') {
+    @('-accel', 'tcg,tb-size=64')
+} elseif ($Accel) {
+    @('-accel', $Accel)
+} else {
+    @()
+}
 $arguments += @(
     '-machine', 'q35', '-m', '512', '-smp', '4',
     '-device', 'intel-iommu',
