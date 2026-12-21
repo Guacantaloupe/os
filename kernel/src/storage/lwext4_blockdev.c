@@ -7,11 +7,18 @@
 #include <ext4_blockdev.h>
 #include <stdint.h>
 
+#define LWEXT4_READ_CACHE_BYTES (64U * 1024U)
+
 typedef struct {
     struct ext4_blockdev_iface iface;
     uint32_t device_id;
     uint32_t sector_size;
     uint8_t *bounce;
+    uint8_t *read_cache;
+    uint64_t first_sector;
+    uint64_t sector_count;
+    uint64_t cache_first;
+    uint32_t cache_sectors;
     uint8_t read_only;
 } lwext4_blockdev_state_t;
 
@@ -31,6 +38,37 @@ static int lwext4_read(struct ext4_blockdev *bdev, void *buffer,
                        uint64_t first, uint32_t count) {
     lwext4_blockdev_state_t *state = state_from_bdev(bdev);
     if (!state || !buffer || !count) return -1;
+    /* Coalesce small reads within the partition. lwext4 operations on this
+     * device are serialized by its filesystem lock. Writes invalidate the
+     * cache before reaching the device. */
+    uint32_t window = LWEXT4_READ_CACHE_BYTES / state->sector_size;
+    if (state->read_cache && window && first >= state->first_sector &&
+        first - state->first_sector < state->sector_count &&
+        count <= state->sector_count - (first - state->first_sector)) {
+        uint64_t relative = first - state->first_sector;
+        uint64_t base = relative - relative % window;
+        uint64_t offset = relative - base;
+        uint64_t available = state->sector_count - base;
+        uint32_t sectors = available < window ? (uint32_t)available : window;
+        if (count <= sectors - offset) {
+            uint64_t cache_first = state->first_sector + base;
+            if (state->cache_sectors != sectors ||
+                state->cache_first != cache_first) {
+                state->cache_sectors = 0;
+                if (block_device_read(state->device_id, cache_first, sectors,
+                                      state->read_cache) == 0) {
+                    state->cache_first = cache_first;
+                    state->cache_sectors = sectors;
+                }
+            }
+            if (state->cache_sectors) {
+                memcpy(buffer, state->read_cache + offset * state->sector_size,
+                       (size_t)count * state->sector_size);
+                return 0;
+            }
+            /* A failed read-ahead may include an unrelated bad sector. */
+        }
+    }
     return block_device_read(state->device_id, first, count, buffer) == 0
         ? 0 : -1;
 }
@@ -39,6 +77,10 @@ static int lwext4_write(struct ext4_blockdev *bdev, const void *buffer,
                         uint64_t first, uint32_t count) {
     lwext4_blockdev_state_t *state = state_from_bdev(bdev);
     if (!state || state->read_only || !buffer || !count) return -1;
+    if (state->cache_sectors &&
+        ((first <= state->cache_first && state->cache_first - first < count) ||
+         (first > state->cache_first && first - state->cache_first < state->cache_sectors)))
+        state->cache_sectors = 0;
     if (block_device_write(state->device_id, first, count, buffer) != 0)
         return -1;
     return block_device_flush(state->device_id) == 0 ? 0 : -1;
@@ -67,12 +109,16 @@ int lwext4_blockdev_init(struct ext4_blockdev *bdev, uint32_t device_id,
     memset(state, 0, sizeof(*state));
     state->device_id = device_id;
     state->sector_size = device->sector_size;
+    state->first_sector = first_sector;
+    state->sector_count = sector_count;
     state->read_only = read_only;
     state->bounce = kmalloc(device->sector_size);
     if (!state->bounce) {
         kfree(state);
         return -1;
     }
+    /* Read-ahead is optional when the kernel heap is under pressure. */
+    state->read_cache = kmalloc(LWEXT4_READ_CACHE_BYTES);
 
     state->iface.open = lwext4_open;
     state->iface.bread = lwext4_read;
@@ -88,6 +134,7 @@ int lwext4_blockdev_init(struct ext4_blockdev *bdev, uint32_t device_id,
     bdev->part_offset = first_sector * device->sector_size;
     bdev->part_size = sector_count * device->sector_size;
     if (ext4_block_init(bdev) != 0) {
+        kfree(state->read_cache);
         kfree(state->bounce);
         kfree(state);
         memset(bdev, 0, sizeof(*bdev));
@@ -101,6 +148,7 @@ int lwext4_blockdev_fini(struct ext4_blockdev *bdev) {
     if (!state) return -1;
     int result = ext4_block_fini(bdev);
     if (result != 0) return result;
+    kfree(state->read_cache);
     kfree(state->bounce);
     kfree(state);
     memset(bdev, 0, sizeof(*bdev));
