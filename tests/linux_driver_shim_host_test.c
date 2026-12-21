@@ -3,6 +3,65 @@
 /* Exercise the private import resolver with the production policy code. */
 #include "../kernel/user/driver_compat_linux_shims.c"
 
+static uint32_t pcie_read_calls;
+static int pcie_test_read(uint64_t device, uint16_t offset, uint8_t width,
+                          uint32_t *value) {
+    pcie_read_calls++;
+    if (device != 5U || offset != 0x5cU || width != 32U) return -1;
+    *value = 0x12345678U;
+    return 0;
+}
+
+static int test_pcie_capabilities(driver_compat_linux_runner_context_t *runner) {
+    uint32_t value = UINT32_MAX;
+    static driver_compat_x64_instance_t guest;
+    static const uint8_t code[] = {0x90U, 0xc3U};
+    static const uint8_t data[4096] = {0};
+    uint64_t result = UINT64_MAX;
+    if (linux_pcie_read_register(5U, 0x50U, 0x02U, 0x0c, 32U,
+            pcie_test_read, &value) != 0U || value != 0x12345678U ||
+        pcie_read_calls != 1U) return 1;
+    if (linux_pcie_read_register(5U, 0x50U, 0x02U, 0x12, 16U,
+            pcie_test_read, &value) != LINUX_PCIBIOS_DEVICE_NOT_FOUND ||
+        value != 0U || pcie_read_calls != 2U) return 2;
+    if (linux_pcie_read_register(5U, 0xfcU, 0x02U, 0x0c, 32U,
+            pcie_test_read, &value) != LINUX_PCIBIOS_DEVICE_NOT_FOUND ||
+        value != 0U || pcie_read_calls != 2U) return 3;
+    if (linux_pcie_read_register(5U, 0x50U, 0x42U, 0x1a, 16U,
+            pcie_test_read, &value) != 0U || value != 0x40U ||
+        pcie_read_calls != 2U) return 4;
+    if (linux_pcie_read_register(5U, 0x50U, 0x02U, 0x1a, 16U,
+            pcie_test_read, &value) != 0U || value != 0U ||
+        pcie_read_calls != 2U) return 5;
+    if (linux_pcie_read_register(5U, 0x50U, 0x142U, 0x1a, 16U,
+            pcie_test_read, &value) != LINUX_PCIBIOS_DEVICE_NOT_FOUND ||
+        pcie_read_calls != 3U ||
+        linux_pcie_register_action(0x142U, 0x1a) != 1 ||
+        linux_pcie_register_action(0x01U, 0x2c) != 0 ||
+        linux_pcie_register_action(0x02U, 0x2c) != 1 ||
+        linux_pcie_register_action(0xa2U, 0x1c) != 1 ||
+        linux_pcie_register_action(0xa2U, 0x0c) != 0) return 6;
+    if (driver_compat_x64_init_protected(&guest, code, sizeof(code), data,
+            sizeof(data), 0U, 0, 0U) != 0) return 7;
+    runner->pci_layout_version = 1U;
+    runner->pci_synthetic_device = 64U;
+    runner->mmio_device_cap_handle = 5U;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 64U;
+    guest.gpr[DRIVER_COMPAT_X64_RSI] = 3U;
+    guest.gpr[DRIVER_COMPAT_X64_RDX] = 80U;
+    value = UINT32_MAX;
+    if (driver_compat_x64_guest_copy_to(&guest, 80U, &value, 4U) != 0 ||
+        shim_pcie_capability_read_word(runner, 0U, &guest, &result) != 0 ||
+        result != LINUX_PCIBIOS_BAD_REGISTER_NUMBER ||
+        driver_compat_x64_guest_copy_from(&guest, 80U, &value, 4U) != 0 ||
+        value != 0xffff0000U) return 8;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 65U;
+    if (shim_pcie_capability_read_dword(runner, 0U, &guest, &result) != 0 ||
+        result != LINUX_PCIBIOS_DEVICE_NOT_FOUND) return 9;
+    driver_compat_x64_destroy(&guest);
+    return 0;
+}
+
 static int test_ethtool_link(driver_compat_linux_runner_context_t *runner,
                              driver_compat_linux_shim_binding_t *binding) {
     static driver_compat_x64_instance_t guest;
@@ -138,5 +197,10 @@ int main(void) {
         return 6;
     }
     puts("PASS ethtool carrier state and device ownership");
+    if (test_pcie_capabilities(&runner) != 0) {
+        fputs("FAIL PCIe capability register access\n", stderr);
+        return 7;
+    }
+    puts("PASS PCIe capability register policy and error handling");
     return 0;
 }

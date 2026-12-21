@@ -176,7 +176,7 @@ static int linux_zero_guest_range(
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
 #define LINUX_BASE_EXPORT_COUNT 174U
-#define LINUX_PCI_MMIO_EXPORT_COUNT 31U
+#define LINUX_PCI_MMIO_EXPORT_COUNT 33U
 #else
 #define LINUX_BASE_EXPORT_COUNT 170U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
@@ -10107,6 +10107,112 @@ static int shim_pci_read_config_dword(
     return shim_pci_read_config(context, guest, 32U, return_value);
 }
 
+/* PCI Express capability registers depend on the port type and version.
+ * Return 1 for an implemented register, 2 for the hardwired slot-presence
+ * bit, and 0 for a register that reads as zero. */
+static int linux_pcie_register_action(uint16_t flags, int32_t pos) {
+    uint32_t type = (flags >> 4) & 0xFU;
+    int link = type == 0U || type == 1U || type == 4U || type == 5U ||
+               type == 6U || type == 7U || type == 8U;
+    int downstream = type == 4U || type == 6U || type == 8U;
+    switch (pos) {
+    case 0x02: case 0x04: case 0x08: case 0x0a:
+        return 1;
+    case 0x0c: case 0x10: case 0x12:
+        return link;
+    case 0x14: case 0x18: case 0x1a:
+        if (downstream && (flags & 0x100U)) return 1;
+        return downstream && pos == 0x1a ? 2 : 0;
+    case 0x1c: case 0x1e: case 0x20:
+        return type == 4U || type == 10U;
+    case 0x24: case 0x28:
+        return (flags & 0xFU) > 1U;
+    case 0x2c: case 0x30: case 0x32:
+        return link && (flags & 0xFU) > 1U;
+    default:
+        return 0;
+    }
+}
+
+typedef int (*linux_pcie_config_read_fn)(uint64_t, uint16_t, uint8_t, uint32_t *);
+
+static uint32_t linux_pcie_read_register(
+    uint64_t device, uint8_t cap, uint16_t flags, int32_t pos, uint8_t width,
+    linux_pcie_config_read_fn read_config, uint32_t *value) {
+    *value = 0U;
+    if (pos & (int32_t)(width / 8U - 1U))
+        return LINUX_PCIBIOS_BAD_REGISTER_NUMBER;
+    int action = linux_pcie_register_action(flags, pos);
+    if (action == 2) {
+        *value = 0x40U;
+    } else if (action == 1) {
+        uint32_t data = 0U;
+        if (pos < 0 || (uint32_t)cap + (uint32_t)pos + width / 8U > 0x100U ||
+            read_config(device, (uint16_t)(cap + pos), width, &data) != 0)
+            return LINUX_PCIBIOS_DEVICE_NOT_FOUND;
+        *value = data;
+    }
+    return 0U;
+}
+
+static int shim_pcie_capability_read(
+    void *context, const driver_compat_x64_instance_t *guest,
+    uint8_t width, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    uint64_t pdev, output;
+    int32_t pos;
+    uint32_t value = 0U, flags = 0U;
+    uint8_t cap = 0U;
+    if (!runner || !guest || !return_value) return -1;
+    pdev = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    pos = (int32_t)guest->gpr[DRIVER_COMPAT_X64_RSI];
+    output = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    *return_value = LINUX_PCIBIOS_DEVICE_NOT_FOUND;
+    if (!output || !guest_span_ok(guest, output, width / 8U, 1)) {
+        *return_value = LINUX_PCIBIOS_BAD_REGISTER_NUMBER;
+        return 0;
+    }
+    if (driver_compat_x64_guest_copy_to(guest, output, &value, width / 8U) != 0)
+        return -1;
+    if (!linux_pci_device_pointer_valid(runner, guest, pdev) ||
+        (runner->pci_guest_device && runner->pci_guest_device != pdev) ||
+        (runner->pci_resource_guest_device &&
+         runner->pci_resource_guest_device != pdev) ||
+        runner->mmio_device_cap_handle >= CAP_HANDLE_LIMIT)
+        return 0;
+    if (pos & (int32_t)(width / 8U - 1U)) {
+        *return_value = LINUX_PCIBIOS_BAD_REGISTER_NUMBER;
+        return 0;
+    }
+    int found = driver_pci_find_capability(runner->mmio_device_cap_handle,
+                                           0x10U, &cap);
+    if (found < 0) return 0;
+    if (found == 0) {
+        if (driver_pci_config_read(runner->mmio_device_cap_handle,
+                (uint16_t)(cap + 2U), 16U, &flags) != 0)
+            return 0;
+        *return_value = linux_pcie_read_register(runner->mmio_device_cap_handle,
+            cap, (uint16_t)flags, pos, width, driver_pci_config_read, &value);
+        if (*return_value != 0U) return 0;
+    }
+    *return_value = 0U;
+    return driver_compat_x64_guest_copy_to(guest, output, &value, width / 8U);
+}
+
+static int shim_pcie_capability_read_word(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)shim_id;
+    return shim_pcie_capability_read(context, guest, 16U, return_value);
+}
+
+static int shim_pcie_capability_read_dword(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)shim_id;
+    return shim_pcie_capability_read(context, guest, 32U, return_value);
+}
+
 static int shim_pci_set_mwi(
     void *context, uint32_t shim_id,
     const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
@@ -14631,6 +14737,12 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
     SHIM_EXPORT("pci_read_config_dword",
                 DRIVER_COMPAT_LINUX_SHIM_PCI_READ_CONFIG_DWORD,
                 shim_pci_read_config_dword),
+    SHIM_EXPORT("pcie_capability_read_word",
+                DRIVER_COMPAT_LINUX_SHIM_PCIE_CAPABILITY_READ_WORD,
+                shim_pcie_capability_read_word),
+    SHIM_EXPORT("pcie_capability_read_dword",
+                DRIVER_COMPAT_LINUX_SHIM_PCIE_CAPABILITY_READ_DWORD,
+                shim_pcie_capability_read_dword),
     SHIM_EXPORT("pci_request_region",
                 DRIVER_COMPAT_LINUX_SHIM_PCI_REQUEST_REGION,
                 shim_pci_request_region),
