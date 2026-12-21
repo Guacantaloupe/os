@@ -1179,6 +1179,10 @@ static int linux_statx_from_info(const vfs_node_info_t *info, uint64_t inode,
         : (info->flags & VFS_NODE_DIRECTORY)
             ? 0040000U | 0755U : 0100000U | 0644U);
     statx->inode = info->inode ? info->inode : inode;
+    if ((info->flags & VFS_NODE_CHARACTER) && info->inode == 3) {
+        statx->rdev_major = 10;
+        statx->rdev_minor = 200;
+    }
     statx->size = info->size;
     statx->blocks = (info->size + 511U) / 512U;
     return 0;
@@ -1833,7 +1837,7 @@ static thread_linux_fd_batch_t *linux_local_socket_take_rights_locked(
 }
 
 /* Caller holds the scheduler lock. */
-static void linux_vfs_lock_thread_exit_locked(thread_t *thread) {
+void syscall_vfs_thread_exit_locked(thread_t *thread) {
     if (!thread) return;
     thread_waiter_node_t *waiter = &thread->linux_vfs_waiter;
     if (waiter->queued && waiter->object == &linux_vfs_lock_owner) {
@@ -4503,6 +4507,8 @@ static int linux_aarch64_stat_from_info(const vfs_node_info_t *info,
     stat->st_mode = info->mode ? info->mode
         : (info->flags & VFS_NODE_DIRECTORY) ? 0040000U | 0755U
                                              : 0100000U | 0644U;
+    if ((info->flags & VFS_NODE_CHARACTER) && info->inode == 3)
+        stat->st_rdev = LINUX_UDMABUF_RDEV;
     stat->st_size = (int64_t)info->size;
     stat->st_blksize = PAGE_SIZE;
     stat->st_blocks = (int64_t)((info->size + 511U) / 512U);
@@ -6629,8 +6635,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                 ? -(error > 0 ? error : LINUX_A64_EIO) : transferred);
         } else if (!is_read && (a1 == 1 || a1 == 2) &&
                    linux_fd_is_console(t->linux_process, (uint32_t)a1)) {
-            for (uint64_t i = 0; i < total_length; ++i)
-                serial_putc((char)buffer[i]);
+            kconsole_write(buffer, (size_t)total_length);
             result = total_length;
         } else {
             vfs_file_t *file = NULL;
@@ -8103,8 +8108,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                     (uint64_t)(int64_t)-LINUX_A64_EFAULT;
             }
             if (console) {
-                for (uint64_t i = 0; i < amount; ++i)
-                    serial_putc((char)buffer[i]);
+                kconsole_write(buffer, (size_t)amount);
                 written += amount;
             } else {
                 size_t completed = 0;
@@ -9302,7 +9306,8 @@ void syscall_thread_exit_locked(struct thread *opaque_thread) {
     thread->linux_futex_bitset = 0U;
     thread->linux_futex_timed_out = 0U;
     thread->wake_deadline_tick = 0U;
-    linux_vfs_lock_thread_exit_locked(thread);
+    if (!thread->exit_cleanup_deferred)
+        syscall_vfs_thread_exit_locked(thread);
 #if defined(__x86_64__)
     thread_linux_socket_t *local_socket =
         linux_local_socket_reclaim_thread_ref(thread);

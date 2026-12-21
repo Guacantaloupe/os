@@ -1,0 +1,323 @@
+diff --git a/src/backends/wayland/wayland_egl_backend.cpp b/src/backends/wayland/wayland_egl_backend.cpp
+index c47d6852c6..b7d3da77fc 100644
+--- a/src/backends/wayland/wayland_egl_backend.cpp
++++ b/src/backends/wayland/wayland_egl_backend.cpp
+@@ -12,8 +12,11 @@
+ #include "core/drmdevice.h"
+ #include "core/gbmgraphicsbufferallocator.h"
+ #include "core/renderdevice.h"
++#include "core/shmgraphicsbufferallocator.h"
+ #include "opengl/eglswapchain.h"
+ #include "opengl/glrendertimequery.h"
++#include "opengl/gltexture.h"
++#include "opengl/glframebuffer.h"
+ #include "opengl/glutils.h"
+ #include "scene/surfaceitem_wayland.h"
+ #include "wayland-client/linuxdmabuf.h"
+@@ -26,7 +29,10 @@
+ #include <KWayland/Client/subsurface.h>
+ #include <KWayland/Client/surface.h>
+
++#include <QImage>
+ #include <cmath>
++#include <cstring>
++#include <vector>
+ #include <drm_fourcc.h>
+ #include <fcntl.h>
+ #include <unistd.h>
+@@ -36,6 +42,110 @@ namespace KWin
+ namespace Wayland
+ {
+
++// Software EGL implementations may lack dma-buf import. Render into a
++// texture and copy completed frames into ordinary Wayland shared memory.
++class WaylandShmRenderTarget
++{
++public:
++    explicit WaylandShmRenderTarget(bool opaque = false)
++        : m_opaque(opaque)
++    {
++    }
++
++    ~WaylandShmRenderTarget()
++    {
++        m_framebuffer.reset();
++        m_texture.reset();
++        for (GraphicsBuffer *buffer : m_buffers) {
++            buffer->drop();
++        }
++    }
++
++    GLFramebuffer *begin(const QSize &size, const OutputTransform &transform)
++    {
++        if (!m_texture || m_texture->size() != size) {
++            m_framebuffer.reset();
++            m_texture.reset();
++            for (GraphicsBuffer *buffer : m_buffers) {
++                buffer->drop();
++            }
++            m_buffers.clear();
++            m_texture = GLTexture::allocate(GL_RGBA8, size);
++            if (!m_texture) {
++                return nullptr;
++            }
++            m_framebuffer = std::make_unique<GLFramebuffer>(m_texture.get());
++            if (!m_framebuffer->valid()) {
++                m_framebuffer.reset();
++                m_texture.reset();
++                return nullptr;
++            }
++        }
++        m_texture->setContentTransform(transform);
++        return m_framebuffer.get();
++    }
++
++    GraphicsBuffer *finish()
++    {
++        if (!m_texture || !m_framebuffer) {
++            return nullptr;
++        }
++        GraphicsBuffer *buffer = nullptr;
++        for (GraphicsBuffer *candidate : m_buffers) {
++            if (!candidate->isReferenced()) {
++                buffer = candidate;
++                break;
++            }
++        }
++        if (!buffer) {
++            // Bound the number of frames held by a slow outer compositor.
++            if (m_buffers.size() >= 4) {
++                return nullptr;
++            }
++            ShmGraphicsBufferAllocator allocator;
++            buffer = allocator.allocate(GraphicsBufferOptions{
++                .size = m_texture->size(),
++                .format = m_opaque ? DRM_FORMAT_XRGB8888 : DRM_FORMAT_ARGB8888,
++                .software = true,
++                .render = false,
++            });
++            if (!buffer) {
++                return nullptr;
++            }
++            m_buffers.push_back(buffer);
++        }
++        const QImage pixels = m_texture->toImage().mirrored(false, true)
++                                  .convertToFormat(m_opaque ? QImage::Format_RGB32 : QImage::Format_ARGB32_Premultiplied);
++        if (pixels.isNull()) {
++            return nullptr;
++        }
++        const GraphicsBuffer::Map map = buffer->map(GraphicsBuffer::Write);
++        if (!map.data || map.stride < uint32_t(pixels.width() * 4)) {
++            if (map.data) {
++                buffer->unmap();
++            }
++            return nullptr;
++        }
++        for (int y = 0; y < pixels.height(); ++y) {
++            std::memcpy(static_cast<uint8_t *>(map.data) + y * map.stride,
++                        pixels.constScanLine(y), pixels.width() * 4);
++        }
++        buffer->unmap();
++        return buffer;
++    }
++
++private:
++    bool m_opaque;
++    std::unique_ptr<GLTexture> m_texture;
++    std::unique_ptr<GLFramebuffer> m_framebuffer;
++    std::vector<GraphicsBuffer *> m_buffers;
++};
++
++static bool needsShmOutput(WaylandEglBackend *backend)
++{
++    return backend->renderDevice()->isSoftwareDevice() && backend->supportedFormats().isEmpty();
++}
++
+ static const bool bufferAgeEnabled = qEnvironmentVariable("KWIN_USE_BUFFER_AGE") != QStringLiteral("0");
+
+ WaylandEglLayer::WaylandEglLayer(WaylandOutput *output, WaylandEglBackend *backend, OutputLayerType type, int zpos)
+@@ -46,6 +156,10 @@ WaylandEglLayer::WaylandEglLayer(WaylandOutput *output, WaylandEglBackend *backe
+
+ WaylandEglLayer::~WaylandEglLayer()
+ {
++    if (m_shmTarget) {
++        (void)m_backend->openglContext()->makeCurrent();
++        m_shmTarget.reset();
++    }
+ }
+
+ GLFramebuffer *WaylandEglLayer::fbo() const
+@@ -60,6 +174,21 @@ std::optional<OutputLayerBeginFrameInfo> WaylandEglLayer::beginFrame(OutputFrame
+         return std::nullopt;
+     }
+
++    if (needsShmOutput(m_backend)) {
++        if (!m_shmTarget) {
++            m_shmTarget = std::make_unique<WaylandShmRenderTarget>(type() == OutputLayerType::Primary);
++        }
++        GLFramebuffer *framebuffer = m_shmTarget->begin(
++            targetRect().size(), bufferTransform().combine(OutputTransform::FlipY));
++        if (!framebuffer) {
++            return std::nullopt;
++        }
++        return OutputLayerBeginFrameInfo{
++            .renderTarget = RenderTarget(framebuffer, m_color),
++            .repaint = Region::infinite(),
++        };
++    }
++
+     if (m_color != m_previousColor) {
+         // need to force a full repaint
+         m_damageJournal.clear();
+@@ -117,6 +246,14 @@ std::optional<OutputLayerBeginFrameInfo> WaylandEglLayer::beginFrame(OutputFrame
+
+ bool WaylandEglLayer::endFrame(const Region &renderedDeviceRegion, const Region &damagedDeviceRegion, OutputFrame *frame)
+ {
++    if (m_shmTarget) {
++        GraphicsBuffer *buffer = m_shmTarget->finish();
++        if (!buffer) {
++            return false;
++        }
++        setBuffer(buffer, Region::infinite());
++        return true;
++    }
+     if (frame && m_query) {
+         m_query->end();
+         frame->addRenderTimeQuery(std::move(m_query));
+@@ -158,6 +295,7 @@ void WaylandEglLayer::releaseBuffers()
+ {
+     m_buffer.reset();
+     m_swapchain.reset();
++    m_shmTarget.reset();
+ }
+
+ WaylandEglCursorLayer::WaylandEglCursorLayer(WaylandOutput *output, WaylandEglBackend *backend)
+@@ -178,6 +316,21 @@ std::optional<OutputLayerBeginFrameInfo> WaylandEglCursorLayer::beginFrame(Outpu
+         return std::nullopt;
+     }
+
++    if (needsShmOutput(m_backend)) {
++        if (!m_shmTarget) {
++            m_shmTarget = std::make_unique<WaylandShmRenderTarget>();
++        }
++        GLFramebuffer *framebuffer = m_shmTarget->begin(
++            targetRect().size(), bufferTransform().combine(OutputTransform::FlipY));
++        if (!framebuffer) {
++            return std::nullopt;
++        }
++        return OutputLayerBeginFrameInfo{
++            .renderTarget = RenderTarget(framebuffer),
++            .repaint = Region::infinite(),
++        };
++    }
++
+     const auto bufferSize = targetRect().size();
+     if (!m_swapchain || m_swapchain->size() != bufferSize) {
+         const FormatModifierMap formatTable = m_backend->backend()->display()->linuxDmabuf()->formats();
+@@ -226,6 +379,21 @@ bool WaylandEglCursorLayer::endFrame(const Region &renderedDeviceRegion, const R
+         m_query->end();
+         frame->addRenderTimeQuery(std::move(m_query));
+     }
++    if (m_shmTarget) {
++        GraphicsBuffer *graphicsBuffer = m_shmTarget->finish();
++        if (!graphicsBuffer) {
++            return false;
++        }
++        wl_buffer *buffer = m_backend->backend()->importBuffer(graphicsBuffer);
++        if (!buffer) {
++            return false;
++        }
++        static_cast<WaylandOutput *>(m_output.get())->cursor()->update(
++            buffer, graphicsBuffer->size() / m_output->scale(),
++            (hotspot() / m_output->scale()).toPoint());
++        return true;
++    }
++
+     // Flush rendering commands to the dmabuf.
+     glFlush();
+
+@@ -248,6 +416,7 @@ void WaylandEglCursorLayer::releaseBuffers()
+ {
+     m_buffer.reset();
+     m_swapchain.reset();
++    m_shmTarget.reset();
+ }
+
+ WaylandEglBackend::WaylandEglBackend(WaylandBackend *b, RenderDevice *device)
+@@ -280,6 +449,11 @@ void WaylandEglBackend::createOutputLayers(BackendOutput *output)
+     auto primary = std::make_unique<WaylandEglLayer>(waylandOutput, this, OutputLayerType::Primary, 0);
+     primary->subSurface()->placeAbove(waylandOutput->surface());
+     layers.push_back(std::move(primary));
++    if (needsShmOutput(this)) {
++        // The software path composites the cursor and all windows into one buffer.
++        waylandOutput->setOutputLayers(std::move(layers));
++        return;
++    }
+     for (int z = 1; z < 5; z++) {
+         auto layer = std::make_unique<WaylandEglLayer>(waylandOutput, this, OutputLayerType::GenericLayer, z);
+         layer->subSurface()->placeAbove(static_cast<WaylandEglLayer *>(layers.back().get())->surface());
+diff --git a/src/backends/wayland/wayland_egl_backend.h b/src/backends/wayland/wayland_egl_backend.h
+index f3a02e28f2..ffa24d0d76 100644
+--- a/src/backends/wayland/wayland_egl_backend.h
++++ b/src/backends/wayland/wayland_egl_backend.h
+@@ -33,6 +33,7 @@ namespace Wayland
+ class WaylandBackend;
+ class WaylandOutput;
+ class WaylandEglBackend;
++class WaylandShmRenderTarget;
+
+ class WaylandEglLayer : public WaylandLayer
+ {
+@@ -49,6 +50,7 @@ public:
+     void releaseBuffers() override;
+
+ private:
++    std::unique_ptr<WaylandShmRenderTarget> m_shmTarget;
+     DamageJournal m_damageJournal;
+     std::shared_ptr<EglSwapchain> m_swapchain;
+     std::shared_ptr<EglSwapchainSlot> m_buffer;
+@@ -73,6 +75,7 @@ public:
+
+ private:
+     WaylandEglBackend *m_backend;
++    std::unique_ptr<WaylandShmRenderTarget> m_shmTarget;
+     std::shared_ptr<EglSwapchain> m_swapchain;
+     std::shared_ptr<EglSwapchainSlot> m_buffer;
+     std::unique_ptr<GLRenderTimeQuery> m_query;
+diff --git a/src/backends/wayland/wayland_output.cpp b/src/backends/wayland/wayland_output.cpp
+index 1543058f10..7060af1414 100644
+--- a/src/backends/wayland/wayland_output.cpp
++++ b/src/backends/wayland/wayland_output.cpp
+@@ -39,6 +39,7 @@
+
+ #include <cmath>
+ #include <ranges>
++#include <wayland-client-core.h>
+
+ namespace KWin
+ {
+@@ -337,6 +338,8 @@ std::expected<void, OutputError> WaylandOutput::present(const QList<OutputLayer
+     wl_callback_add_listener(frameData.frameCallback, &s_frameCallbackListener, this);
+     m_surface->commit(KWayland::Client::Surface::CommitFlag::None);
+     m_frames.push_back(std::move(frameData));
++    // The host may be waiting for this commit before sending another event.
++    wl_display_flush(m_backend->display()->nativeDisplay());
+     return {};
+ }
+
+diff --git a/src/compositor.cpp b/src/compositor.cpp
+index 28151db6cb..63ca01c1c2 100644
+--- a/src/compositor.cpp
++++ b/src/compositor.cpp
+@@ -594,6 +594,11 @@ static std::optional<std::unordered_map<OutputLayer *, Item *>> assignLayers(Ren
+     if (layers.empty() || items.empty()) {
+         return std::nullopt;
+     }
++    // A single primary layer must render the scene, including its cursor.
++    // Let the caller fall back to scene-only composition for other items.
++    if (layers.size() == 1 && (items.size() != 1 || items.front() != kwinApp()->scene()->containerItem())) {
++        return std::nullopt;
++    }
+     auto layerIt = layers.begin();
+     int zpos = (*layerIt)->maxZpos();
+     std::unordered_map<OutputLayer *, Item *> ret;

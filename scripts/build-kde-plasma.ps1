@@ -1538,8 +1538,25 @@ function Apply-KWinRuntimeLinkPatch {
         }
         $replacement = $anchor + "`n`nif(DEFINED OS_EXTRA_LINK_LIBRARIES)`n    target_link_libraries(kwin PRIVATE `${OS_EXTRA_LINK_LIBRARIES})`nendif()"
         $srcText = $srcText.Replace($anchor, $replacement)
-        [IO.File]::WriteAllText($srcCmake, $srcText, $encoding)
     }
+    $oldLinkBlock = 'if(DEFINED OS_EXTRA_LINK_LIBRARIES)' + "`n" +
+        '    target_link_libraries(kwin PRIVATE ${OS_EXTRA_LINK_LIBRARIES})' + "`n" + 'endif()'
+    $newLinkBlock = @'
+if(DEFINED OS_EXTRA_LINK_LIBRARIES)
+    foreach(os_library IN LISTS OS_EXTRA_LINK_LIBRARIES)
+        get_filename_component(os_library_dir "${os_library}" DIRECTORY)
+        target_link_directories(kwin PRIVATE "${os_library_dir}")
+    endforeach()
+    target_link_libraries(kwin PRIVATE ${OS_EXTRA_LINK_LIBRARIES})
+endif()
+'@
+    $newLinkBlock = $newLinkBlock.Replace("`r`n", "`n").TrimEnd()
+    if ($srcText.Contains($oldLinkBlock)) {
+        $srcText = $srcText.Replace($oldLinkBlock, $newLinkBlock)
+    } elseif (-not $srcText.Contains('target_link_directories(kwin PRIVATE "${os_library_dir}")')) {
+        throw 'KWin runtime link block was not found for library search paths'
+    }
+    [IO.File]::WriteAllText($srcCmake, $srcText, $encoding)
 }
 
 function Apply-KWinEffectMetadataPythonPatch {
@@ -1596,6 +1613,16 @@ function Apply-KWinQtOpenGLPatch {
             "        Qt::GuiPrivate`n        Qt::OpenGL`n        Qt::Svg")
         [IO.File]::WriteAllText($srcCmake, $srcText, $encoding)
     }
+}
+
+function Apply-KWinWaylandShmPatch {
+    $patch = (Resolve-Path (Join-Path $PSScriptRoot '../patches/kde/kwin-os-wayland-shm.patch')).Path
+    & git -C $kwinSource apply --reverse --check --quiet $patch 2>$null
+    if ($LASTEXITCODE -eq 0) { return }
+    & git -C $kwinSource apply --check $patch
+    if ($LASTEXITCODE) { throw 'KWin Wayland shared-memory patch does not apply.' }
+    & git -C $kwinSource apply $patch
+    if ($LASTEXITCODE) { throw 'Could not apply KWin Wayland shared-memory patch.' }
 }
 
 function Apply-KWinNoIostreamPatch {
@@ -2664,6 +2691,7 @@ if ($Action -in @('ConfigureKWin', 'BuildKWin')) {
     Apply-KWinRuntimeLinkPatch
     Apply-KWinEffectMetadataPythonPatch
     Apply-KWinNoIostreamPatch
+    Apply-KWinWaylandShmPatch
     Apply-KWinNoX11HeaderPatch
     $waylandScannerKde = Build-HostQtWaylandScannerKde
     $configure = Get-KdeConfigureArguments 'KWin' $kwinSource $kwinBuild $FrameworksStage

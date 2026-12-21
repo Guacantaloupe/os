@@ -1621,6 +1621,13 @@ static void switch_complete(percpu_t *pc) {
     pc->switching_from = 0;
     pc->dbg_sc++;
     f->on_cpu = 0;
+    if (f->state == THREAD_DEAD && f->exit_cleanup_deferred) {
+        /* A remotely terminated thread may still be inside a filesystem
+         * operation until its CPU takes the reschedule interrupt. */
+        lwext4_vfs_thread_exit_locked(f);
+        syscall_vfs_thread_exit_locked(f);
+        f->exit_cleanup_deferred = 0;
+    }
     if (f->state == THREAD_DEAD && f->user_rip) {
         uint64_t group_id = f->group_id ? f->group_id : f->id;
         sched_notify_user_group_quiesced_locked(group_id);
@@ -1798,6 +1805,9 @@ static void schedule_locked_internal(uint64_t irq_flags,
     reap_zombies();
 
     thread_t *prev = pc->current;
+    /* A killed thread can reach a blocking path before its reschedule IPI.
+     * Preserve termination if that path changed its state. */
+    if (prev->exit_cleanup_deferred) prev->state = THREAD_DEAD;
 
     thread_t *next = NULL;
     if (handoff_target && handoff_target->state == THREAD_READY &&
@@ -1846,9 +1856,9 @@ static void schedule_locked_internal(uint64_t irq_flags,
 
     context_switch(prev, next);
 
-    /* Switch-out of `prev` is complete (we are `next` on this CPU, lock
-     * still held): now it may become claimable. */
-    switch_complete(pc);
+    /* This scheduler frame can resume on another CPU after migration.
+     * Complete the switch on the CPU currently executing it. */
+    switch_complete(percpu_self());
 
     /* Release the lock we inherited (acquired by this CPU's scheduler). */
     if (restore_irq_state)
@@ -1932,7 +1942,11 @@ static void terminate_user_thread_locked(thread_t *target) {
     lwip_sys_thread_exit_locked(target);
     cherryusb_osal_thread_exit_locked(target);
     acpica_os_thread_exit_locked(target);
-    lwext4_vfs_thread_exit_locked(target);
+    if (target->on_cpu) {
+        target->exit_cleanup_deferred = 1;
+    } else {
+        lwext4_vfs_thread_exit_locked(target);
+    }
     fatfs_mutex_thread_exit_locked(target);
     syscall_thread_exit_locked(target);
 #if defined(__x86_64__)
@@ -2195,7 +2209,7 @@ void sched_reschedule_ipi(void) {
         sched_unlock_irqrestore(irq_flags);
         return;
     }
-    if (cur->state == THREAD_DEAD) {
+    if (cur->state == THREAD_DEAD || cur->exit_cleanup_deferred) {
         schedule_locked_internal(irq_flags, 1);
         return;
     }
@@ -2322,7 +2336,7 @@ void sched_tick(void) {
             sleeping->state = THREAD_READY;
     }
 
-    if (cur->state == THREAD_DEAD) {
+    if (cur->state == THREAD_DEAD || cur->exit_cleanup_deferred) {
         schedule_locked_internal(irq_flags, 1);
         return;
     }

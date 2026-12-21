@@ -346,6 +346,8 @@ typedef struct thread {
     thread_linux_process_t *reap_linux_process;
     uint8_t reap_prepared;
     uint8_t reap_linux_process_release;
+    /* Termination is pending until the running context can release VFS state. */
+    uint8_t exit_cleanup_deferred;
 
     uint64_t *stack_base;
     size_t stack_size;

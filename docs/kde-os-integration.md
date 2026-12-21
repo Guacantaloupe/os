@@ -944,3 +944,37 @@ These options are useful when testing against an older runtime image.
 The normal runtime build resolves its own library closure.
 Use `-RequireDmaBufFrame` to require a composed DMA-BUF frame in the nested
 smoke. The marker records a frame from the outer compositor's clients.
+
+## Software output and startup checks
+
+The KWin build applies `patches/kde/kwin-os-wayland-shm.patch` to support a
+bounded shared-memory output path when software EGL has no import formats.
+`-RequireKWinShmFrame` requires a KWin subsurface to reach the outer display.
+The single-layer fallback composes the scene and cursor together. In the
+four-CPU x86-64 QEMU smoke, KWin presented a 1024×768 shared-memory subsurface
+and Plasma Shell connected to its Wayland socket. The outer compositor checks
+the presented pixel against the imported buffer before reporting the frame.
+
+Use `scripts/run-kwin-nested-qemu.ps1 -WithPlasmaShell -PreferBuiltKWinLibrary
+-PreferBuiltMesaLibraries -RequireKWinShmFrame` to repeat the check. This
+exercises software EGL output. DMA-BUF import has a separate smoke test.
+`scripts/run-wayland-qemu.ps1` accepts `-BaseEsp` and `-StageLabel` to test
+against an isolated boot image and a separate staging directory.
+
+The compositor starts its ping timeout after a client maps a window. The
+standalone smoke checks a responsive client and an unresponsive mapped client.
+Shared file mappings read backing files in bounded batches. The VM smoke
+checks a mapping beyond the first batch, including a partial final page.
+
+## Display handoff and console output
+
+On x86-64 and AArch64, a kernel worker waits for the standalone Wayland
+process group to leave the framebuffer before launching the Mesa or SDL demo.
+Persistent desktop sessions retain the framebuffer. The wait leaves the rest
+of the boot sequence free to make progress.
+
+Console writes from Linux processes share the kernel log lock so a single
+write of up to 256 bytes stays intact among concurrent kernel messages. The
+Wayland input smoke waits for pointer arrival before clicking and uses elapsed
+time for its transfer deadlines. Both architectures run the four-CPU migration
+and Wayland/Mesa checks with the QEMU scripts above.

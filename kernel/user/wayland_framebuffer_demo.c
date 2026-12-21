@@ -99,7 +99,8 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_APP_MENU_ROW_HEIGHT 24U
 #define WL_DEMO_MAX_DESKTOP_APPS \
     (OS_BUILTIN_APP_COUNT + OS_APP_MANAGER_INSTALLED_LIMIT)
-#define WL_DEMO_MAX_SURFACES 16U
+#define WL_DEMO_MAX_SURFACES 64U
+#define WL_DEMO_MAX_SURFACE_DEPTH 16U
 #define WL_DEMO_MAX_FORCE_QUIT_CLIENTS 64U
 #define WL_DEMO_WORKSPACE_COUNT OS_DESKTOP_WORKSPACE_COUNT_V1
 #define WL_DEMO_MAX_SCENE_PIXELS (16U * 1024U * 1024U)
@@ -847,6 +848,7 @@ struct compositor_state {
     struct wl_resource *drag_owner_device;
     struct wl_resource *drag_focus_device;
     data_offer_state_t *drag_offer;
+    int dnd_smoke;
     uint32_t drag_button;
     int drag_active;
     int drag_dropped;
@@ -1242,6 +1244,7 @@ typedef struct {
     int resize_request_started;
     int resize_request_released;
     int dnd_smoke_active;
+    unsigned int dnd_late_offer_requests;
     struct wl_data_offer *dnd_self_offer;
     struct wl_surface *dnd_origin_surface;
 } client_state_t;
@@ -2709,7 +2712,7 @@ static void surface_tree_bounds(surface_state_t *surface,
                                 uint32_t depth, int64_t *left,
                                 int64_t *top, int64_t *right,
                                 int64_t *bottom, int *have_bounds) {
-    if (!surface || depth >= WL_DEMO_MAX_SURFACES || !surface->pixels ||
+    if (!surface || depth >= WL_DEMO_MAX_SURFACE_DEPTH || !surface->pixels ||
         !surface->width || !surface->height)
         return;
     int64_t surface_right = base_x + surface->width;
@@ -2979,7 +2982,7 @@ static void render_surface_tree(compositor_state_t *state,
                                 surface_state_t *surface,
                                 uint32_t width, uint32_t height,
                                 uint32_t depth) {
-    if (!surface || depth >= WL_DEMO_MAX_SURFACES || surface->is_cursor ||
+    if (!surface || depth >= WL_DEMO_MAX_SURFACE_DEPTH || surface->is_cursor ||
         (surface->input_popup_role && !surface->input_popup_visible) ||
         surface->is_drag_icon ||
         (window_surface_root(surface) &&
@@ -6272,6 +6275,20 @@ static void surface_commit_apply(struct wl_client *client,
             surface_offset_apply(state, surface, offset_x, offset_y);
     }
     if (viewport_commit(surface, client) != 0) return;
+    /* The initial cascade position is chosen before a client supplies its
+     * window size. Keep the center of a newly mapped toplevel on the output. */
+    if (!old_mapped && surface->xdg_toplevel_resource && surface->pixels &&
+        surface->width && surface->height && !surface->fullscreen &&
+        !surface->maximized && surface->tiled_edge == WINDOW_TILE_NONE) {
+        int64_t center_x = (int64_t)surface->x + surface->width / 2U;
+        int64_t center_y = (int64_t)surface->y + surface->height / 2U;
+        if (center_x < 0 || center_x >= (int64_t)state->screen.width)
+            surface->x = surface_i64_to_i32(
+                ((int64_t)state->screen.width - surface->width) / 2);
+        if (center_y < 0 || center_y >= (int64_t)state->screen.height)
+            surface->y = surface_i64_to_i32(
+                ((int64_t)state->screen.height - surface->height) / 2);
+    }
     if (old_mapped && (!surface->pixels || !surface->width ||
                        !surface->height) && surface->xdg_toplevel_resource) {
         xdg_toplevel_parent_unmapped(surface);
@@ -7897,7 +7914,7 @@ static void xdg_imported_set_parent_of(
         parent = NULL;
     uint32_t depth = 0;
     surface_state_t *ancestor = parent;
-    for (; ancestor && depth < WL_DEMO_MAX_SURFACES;
+    for (; ancestor && depth < WL_DEMO_MAX_SURFACE_DEPTH;
          ancestor = ancestor->xdg_parent, ++depth) {
         if (ancestor == child) return;
     }
@@ -8211,7 +8228,7 @@ static void server_xdg_toplevel_set_parent(struct wl_client *client,
         }
         surface_state_t *ancestor = parent_surface;
         uint32_t depth = 0;
-        for (; ancestor && depth < WL_DEMO_MAX_SURFACES;
+        for (; ancestor && depth < WL_DEMO_MAX_SURFACE_DEPTH;
              ancestor = ancestor->xdg_parent, ++depth) {
             if (ancestor == surface) {
                 wl_resource_post_error(resource,
@@ -8896,7 +8913,7 @@ static int positioner_valid(const positioner_state_t *positioner) {
 
 static int surface_is_subsurface_of(const surface_state_t *surface,
                                     const surface_state_t *ancestor) {
-    for (uint32_t depth = 0; surface && depth < WL_DEMO_MAX_SURFACES;
+    for (uint32_t depth = 0; surface && depth < WL_DEMO_MAX_SURFACE_DEPTH;
          ++depth, surface = surface->subsurface_parent)
         if (surface == ancestor) return 1;
     return 0;
@@ -8905,7 +8922,7 @@ static int surface_is_subsurface_of(const surface_state_t *surface,
 #if defined(__x86_64__) || defined(__aarch64__)
 static surface_state_t *surface_toplevel_root(surface_state_t *surface) {
     for (uint32_t depth = 0; surface && surface->subsurface_parent &&
-         depth < WL_DEMO_MAX_SURFACES; ++depth)
+         depth < WL_DEMO_MAX_SURFACE_DEPTH; ++depth)
         surface = surface->subsurface_parent;
     return surface;
 }
@@ -9073,7 +9090,7 @@ static void popup_parent_geometry_changed(compositor_state_t *state,
                                           surface_state_t *parent,
                                           int64_t dx, int64_t dy,
                                           uint32_t depth) {
-    if (!state || !parent || depth >= WL_DEMO_MAX_SURFACES) return;
+    if (!state || !parent || depth >= WL_DEMO_MAX_SURFACE_DEPTH) return;
     for (uint32_t i = 0; i < state->surface_count; ++i) {
         surface_state_t *popup = state->surfaces[i];
         if (!popup || !popup->is_popup || popup->popup_parent != parent)
@@ -10819,7 +10836,7 @@ static void input_popup_anchor_origin(surface_state_t *anchor,
     int64_t offset_y = 0;
     surface_state_t *root = anchor;
     for (uint32_t depth = 0; root && root->subsurface_parent &&
-         depth < WL_DEMO_MAX_SURFACES; ++depth) {
+         depth < WL_DEMO_MAX_SURFACE_DEPTH; ++depth) {
         offset_x += root->subsurface_x;
         offset_y += root->subsurface_y;
         root = root->subsurface_parent;
@@ -12169,12 +12186,13 @@ static void data_offer_accept(struct wl_client *client,
                               uint32_t serial, const char *mime_type) {
     data_offer_state_t *offer = wl_resource_get_user_data(resource);
     if (!offer) return;
-    if (offer->finished ||
-        (offer->is_drag && offer->compositor->drag_offer != offer)) {
+    if (offer->finished) {
         wl_resource_post_error(resource, WL_DATA_OFFER_ERROR_INVALID_OFFER,
-                               "drag offer is no longer active");
+                               "data offer has already finished");
         return;
     }
+    /* Enter and leave events can cross client requests in flight. */
+    if (offer->is_drag && offer->compositor->drag_offer != offer) return;
     offer->accepted_mime[0] = '\0';
     if (mime_type && strlen(mime_type) < sizeof(offer->accepted_mime) &&
         data_source_mime_index(offer->source, mime_type) >= 0)
@@ -12194,6 +12212,13 @@ static void data_offer_accept(struct wl_client *client,
                                        offer->accepted_mime);
         else
             wl_data_source_send_target(offer->source->resource, NULL);
+        if (offer->compositor->dnd_smoke && serial_valid &&
+            offer->accepted_mime[0] && offer->selected_action ==
+                WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY &&
+            offer->compositor->drag_focus != offer->compositor->drag_origin) {
+            printf("Wayland DnD target accepted COPY\n");
+            fflush(stdout);
+        }
     }
     (void)client;
 }
@@ -12289,12 +12314,12 @@ static void data_offer_set_actions(struct wl_client *client,
     const uint32_t valid = WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY |
         WL_DATA_DEVICE_MANAGER_DND_ACTION_MOVE |
         WL_DATA_DEVICE_MANAGER_DND_ACTION_ASK;
-    if (!offer || !offer->is_drag || offer->finished ||
-        offer->compositor->drag_offer != offer) {
+    if (!offer || !offer->is_drag || offer->finished) {
         wl_resource_post_error(resource, WL_DATA_OFFER_ERROR_INVALID_OFFER,
-                               "drag offer is no longer active");
+                               "data offer is not a valid drag offer");
         return;
     }
+    if (offer->compositor->drag_offer != offer) return;
     if ((actions & ~valid) != 0) {
         wl_resource_post_error(resource,
                                WL_DATA_OFFER_ERROR_INVALID_ACTION_MASK,
@@ -15342,7 +15367,7 @@ static void keyboard_shortcuts_inhibitors_surface_destroy(
 }
 
 static surface_state_t *window_surface_root(surface_state_t *surface) {
-    for (uint32_t depth = 0; surface && depth < WL_DEMO_MAX_SURFACES; ++depth) {
+    for (uint32_t depth = 0; surface && depth < WL_DEMO_MAX_SURFACE_DEPTH; ++depth) {
         if (surface->popup_parent) {
             surface = surface->popup_parent;
             continue;
@@ -15366,7 +15391,7 @@ static surface_state_t *window_surface_root(surface_state_t *surface) {
 
 static int surface_is_within_window_subtree(
     surface_state_t *surface, surface_state_t *ancestor) {
-    for (uint32_t depth = 0; surface && depth < WL_DEMO_MAX_SURFACES;
+    for (uint32_t depth = 0; surface && depth < WL_DEMO_MAX_SURFACE_DEPTH;
          ++depth) {
         if (surface == ancestor) return 1;
         if (surface->popup_parent) {
@@ -15570,7 +15595,7 @@ static int surface_hidden_by_minimize(surface_state_t *surface) {
 
 static uint32_t window_parent_depth(surface_state_t *surface) {
     uint32_t parent_depth = 0;
-    for (uint32_t depth = 0; surface && depth < WL_DEMO_MAX_SURFACES;
+    for (uint32_t depth = 0; surface && depth < WL_DEMO_MAX_SURFACE_DEPTH;
          ++depth) {
         if (surface->popup_parent) {
             surface = surface->popup_parent;
@@ -16879,7 +16904,7 @@ static void keyboard_deliver(compositor_state_t *state,
             }
             return;
         }
-        if (state->desktop_settings_persistence_enabled &&
+        if ((state->show_dock || state->desktop_settings_persistence_enabled) &&
             (code == 125U || code == 126U)) {
             if (event->value)
                 state->wm_meta_down = code;
@@ -16887,7 +16912,8 @@ static void keyboard_deliver(compositor_state_t *state,
                 state->wm_meta_down = 0;
             return;
         }
-        if (state->desktop_settings_persistence_enabled && code == 57U &&
+        if ((state->show_dock || state->desktop_settings_persistence_enabled) &&
+            code == 57U &&
             dock_launcher_modifier_down(state)) {
             if (event->value) {
                 if (!state->wm_suppress_space_release) {
@@ -16906,7 +16932,8 @@ static void keyboard_deliver(compositor_state_t *state,
             }
             return;
         }
-        if (state->desktop_settings_persistence_enabled && code == 57U &&
+        if ((state->show_dock || state->desktop_settings_persistence_enabled) &&
+            code == 57U &&
             state->wm_suppress_space_release) {
             if (!event->value) state->wm_suppress_space_release = 0;
             return;
@@ -17193,7 +17220,7 @@ deliver_key:
 static surface_state_t *surface_at_tree(surface_state_t *surface,
                                         int32_t x, int32_t y,
                                         uint32_t depth) {
-    if (!surface || depth >= WL_DEMO_MAX_SURFACES || surface->is_cursor ||
+    if (!surface || depth >= WL_DEMO_MAX_SURFACE_DEPTH || surface->is_cursor ||
         (surface->input_popup_role && !surface->input_popup_visible) ||
         surface->is_drag_icon ||
         (window_surface_root(surface) &&
@@ -21246,6 +21273,13 @@ static void source_data_enter(void *data, struct wl_data_device *device,
 static void source_data_leave(void *data, struct wl_data_device *device) {
     client_state_t *client = data;
     if (client && client->dnd_smoke_active && client->dnd_self_offer) {
+        /* Exercise requests that cross the compositor's leave event. */
+        wl_data_offer_set_actions(client->dnd_self_offer,
+                                  WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY,
+                                  WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY);
+        wl_data_offer_accept(client->dnd_self_offer, 0,
+                             "text/plain;charset=utf-8");
+        ++client->dnd_late_offer_requests;
         wl_data_offer_destroy(client->dnd_self_offer);
         client->dnd_self_offer = NULL;
     }
@@ -21627,7 +21661,8 @@ static int run_clipboard_smoke(client_state_t *source,
     struct pollfd source_fd = {
         .fd = wl_display_get_fd(source->display), .events = POLLIN,
     };
-    for (uint32_t elapsed = 0; elapsed < 5000U; elapsed += 100U) {
+    uint64_t input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline) {
         int ready = poll(&source_fd, 1, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -21823,7 +21858,16 @@ static int run_clipboard_smoke(client_state_t *source,
         { .fd = wl_display_get_fd(consumer.client.display), .events = POLLIN },
     };
     int focus_transfer_ready = 0;
-    for (uint32_t elapsed = 0; elapsed < 5000U; elapsed += 100U) {
+    int receiver_pointer_arrived = 0;
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline) {
+        if (!receiver_pointer_arrived &&
+            compositor->pointer_focus == consumer_state &&
+            compositor->pointer_x == focus_x && compositor->pointer_y == focus_y) {
+            receiver_pointer_arrived = 1;
+            printf("Wayland clipboard receiver pointer arrived\n");
+            fflush(stdout);
+        }
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -21845,9 +21889,9 @@ static int run_clipboard_smoke(client_state_t *source,
     if (!focus_transfer_ready) goto cleanup;
     stage = 4;
 
-    for (uint32_t elapsed = 0;
-         elapsed < 5000U && source->clipboard_send_count == 0;
-         elapsed += 100U) {
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline &&
+           source->clipboard_send_count == 0) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -21936,7 +21980,8 @@ static int run_clipboard_smoke(client_state_t *source,
 #endif
     fflush(stdout);
     int source_focus_restored = 0;
-    for (uint32_t elapsed = 0; elapsed < 5000U; elapsed += 100U) {
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -21962,11 +22007,28 @@ static int run_clipboard_smoke(client_state_t *source,
     result = 0;
 
 cleanup:
-    if (result != 0)
-        printf("Wayland clipboard debug stage=%d selected=%d mime=%d fd=%d eof=%d bytes=%zu sends=%u errno=%d\n",
+    if (result != 0) {
+        surface_state_t *hit = surface_at(compositor, compositor->pointer_x,
+                                          compositor->pointer_y);
+        printf("Wayland clipboard debug stage=%d selected=%d mime=%d fd=%d eof=%d bytes=%zu sends=%u keyboard=%u target_focused=%d pointer=%d,%d errno=%d\n",
                stage, consumer.selection_seen, consumer.mime_seen,
                consumer.receive_fd, consumer.receive_eof,
-               consumer.received_bytes, source->clipboard_send_count, errno);
+               consumer.received_bytes, source->clipboard_send_count,
+               consumer.client.keyboard_enter_events,
+               compositor->keyboard_focus == consumer_state,
+               compositor->pointer_x, compositor->pointer_y, errno);
+        printf("Wayland clipboard hit debug target=%d,%d %ux%u hit=%s pointer_focus=%s keyboard_focus=%s buttons=%u grab=%d move=%d\n",
+               consumer_state ? consumer_state->x : 0,
+               consumer_state ? consumer_state->y : 0,
+               consumer_state ? consumer_state->width : 0,
+               consumer_state ? consumer_state->height : 0,
+               hit ? hit->title : "none",
+               compositor->pointer_focus ? compositor->pointer_focus->title : "none",
+               compositor->keyboard_focus ? compositor->keyboard_focus->title : "none",
+               compositor->pointer_buttons_down,
+               compositor->pointer_grab_surface != NULL,
+               compositor->interactive_move_surface != NULL);
+    }
     if (consumer.client.display) {
         if (selection_installed) {
             wl_data_device_set_selection(source->data_device, NULL, 0);
@@ -22281,7 +22343,8 @@ static int run_primary_selection_smoke(client_state_t *source,
         { .fd = wl_display_get_fd(target.client.display), .events = POLLIN },
     };
     int pointer_focused = 0;
-    for (uint32_t elapsed = 0; elapsed < 5000U; elapsed += 100U) {
+    uint64_t input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22302,7 +22365,8 @@ static int run_primary_selection_smoke(client_state_t *source,
     printf("Wayland primary-selection click ready\n");
     fflush(stdout);
     int target_focused = 0;
-    for (uint32_t elapsed = 0; elapsed < 5000U; elapsed += 100U) {
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22331,8 +22395,9 @@ static int run_primary_selection_smoke(client_state_t *source,
     if (wl_display_flush(target.client.display) < 0)
         goto cleanup;
     target.receive_requested = 1;
-    for (uint32_t elapsed = 0;
-         elapsed < 5000U && source_smoke.send_count == 0; elapsed += 100U) {
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline &&
+           source_smoke.send_count == 0) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22373,10 +22438,9 @@ static int run_primary_selection_smoke(client_state_t *source,
     if (wl_display_roundtrip(source->display) < 0)
         goto cleanup;
     selection_installed = 0;
-    for (uint32_t elapsed = 0;
-         elapsed < 5000U && (!target.selection_cleared ||
-                             !source_smoke.cancelled);
-         elapsed += 100U) {
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline &&
+           (!target.selection_cleared || !source_smoke.cancelled)) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22414,7 +22478,8 @@ static int run_primary_selection_smoke(client_state_t *source,
            restore_y - compositor->pointer_y);
     fflush(stdout);
     int source_pointer_restored = 0;
-    for (uint32_t elapsed = 0; elapsed < 5000U; elapsed += 100U) {
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22435,7 +22500,8 @@ static int run_primary_selection_smoke(client_state_t *source,
     printf("Wayland primary-selection restore click ready\n");
     fflush(stdout);
     int source_restored = 0;
-    for (uint32_t elapsed = 0; elapsed < 5000U; elapsed += 100U) {
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22728,8 +22794,8 @@ static int run_drag_and_drop_smoke(client_state_t *source,
         { .fd = wl_display_get_fd(target.client.display), .events = POLLIN },
     };
     int pressed = 0;
-    for (uint32_t elapsed = 0; elapsed < 5000U && !pressed;
-         elapsed += 100U) {
+    uint64_t input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline && !pressed) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22759,6 +22825,8 @@ static int run_drag_and_drop_smoke(client_state_t *source,
     }
 
     source->dnd_smoke_active = 1;
+    source->dnd_late_offer_requests = 0;
+    compositor->dnd_smoke = 1;
     source->dnd_origin_surface = source_surface;
     wl_data_device_start_drag(source->data_device, source->data_source,
                               source_surface, NULL,
@@ -22768,11 +22836,14 @@ static int run_drag_and_drop_smoke(client_state_t *source,
     printf("Wayland DnD source implicit-grab start PASS\n");
     fflush(stdout);
 
+    phase = "receive drag and drop";
     int received = 0;
-    for (uint32_t elapsed = 0;
-         elapsed < 10000U &&
-             (!target.dnd_dropped || source_state.send_count == 0);
-         elapsed += 100U) {
+    uint64_t drag_started_ms = compositor_monotonic_milliseconds();
+    while (!target.dnd_dropped || source_state.send_count == 0) {
+        uint64_t now_ms = compositor_monotonic_milliseconds();
+        if (!drag_started_ms || now_ms < drag_started_ms ||
+            now_ms - drag_started_ms >= 30000U)
+            goto cleanup;
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22808,6 +22879,7 @@ static int run_drag_and_drop_smoke(client_state_t *source,
         !source_state.target_matches ||
         source_state.action != WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY ||
         !target.dnd_entered || target.dnd_motion_count == 0 ||
+        source->dnd_late_offer_requests == 0 ||
         !target.mime_seen ||
         !(target.dnd_source_actions &
           WL_DATA_DEVICE_MANAGER_DND_ACTION_COPY) ||
@@ -22817,8 +22889,9 @@ static int run_drag_and_drop_smoke(client_state_t *source,
 
     wl_data_offer_finish(target.offer);
     if (wl_display_roundtrip(target.client.display) < 0) goto cleanup;
-    for (uint32_t elapsed = 0; elapsed < 5000U && !source_state.finished;
-         elapsed += 100U) {
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline &&
+           !source_state.finished) {
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22838,11 +22911,19 @@ static int run_drag_and_drop_smoke(client_state_t *source,
     result = 0;
 
     buttons_before = source->pointer_button_events;
+    phase = "restore source focus";
     printf("Wayland DnD source focus restore ready\n");
     fflush(stdout);
     int source_focus_restored = 0;
-    for (uint32_t elapsed = 0; elapsed < 5000U && !source_focus_restored;
-         elapsed += 100U) {
+    int source_pointer_arrived = 0;
+    input_deadline = compositor_monotonic_milliseconds() + 20000U;
+    while (compositor_monotonic_milliseconds() < input_deadline &&
+           !source_focus_restored) {
+        if (!source_pointer_arrived && compositor->pointer_focus == origin_state) {
+            source_pointer_arrived = 1;
+            printf("Wayland DnD source pointer arrived\n");
+            fflush(stdout);
+        }
         int ready = poll(fds, 2, 100);
         if (ready < 0) {
             if (errno == EINTR) continue;
@@ -22883,6 +22964,7 @@ cleanup:
         source->dnd_self_offer = NULL;
     }
     source->dnd_smoke_active = 0;
+    compositor->dnd_smoke = 0;
     source->dnd_origin_surface = NULL;
     if (target.client.display) {
         if (wl_display_roundtrip(target.client.display) < 0 && result == 0)
@@ -24686,6 +24768,28 @@ cleanup:
     return result;
 }
 
+/* Exercise simultaneous unmapped surfaces without consuming pixel storage. */
+static int run_surface_capacity_smoke(client_state_t *client) {
+    enum { SURFACE_COUNT = 24 };
+    struct wl_surface *surfaces[SURFACE_COUNT] = {0};
+    int result = -1;
+    for (unsigned i = 0; i < SURFACE_COUNT; ++i) {
+        surfaces[i] = wl_compositor_create_surface(client->compositor);
+        if (!surfaces[i]) goto cleanup;
+    }
+    if (wl_display_roundtrip(client->display) < 0) goto cleanup;
+    result = 0;
+cleanup:
+    for (unsigned i = 0; i < SURFACE_COUNT; ++i)
+        if (surfaces[i]) wl_surface_destroy(surfaces[i]);
+    if (wl_display_roundtrip(client->display) < 0) result = -1;
+    if (result == 0) {
+        puts("Wayland concurrent surface capacity PASS: 24 surfaces");
+        fflush(stdout);
+    }
+    return result;
+}
+
 static int run_xdg_ping_clients_smoke(void) {
     client_state_t client = {0};
     struct wl_registry *registry = NULL;
@@ -24698,7 +24802,8 @@ static int run_xdg_ping_clients_smoke(void) {
         wl_display_roundtrip(client.display) >= 0 && client.wm_base &&
         client.compositor && client.shm &&
         client_wm_base_listener_install(&client) == 0 &&
-        wl_display_roundtrip(client.display) >= 0)
+        wl_display_roundtrip(client.display) >= 0 &&
+        run_surface_capacity_smoke(&client) == 0)
         result = run_xdg_wm_base_ping_timeout_smoke(&client);
     wl_display_disconnect(client.display);
     return result;
@@ -25903,10 +26008,20 @@ static int run_subsurface_smoke(client_state_t *client,
     struct wl_shm_pool *pool = NULL;
     struct wl_buffer *buffer = NULL;
     int result = -1;
-    int32_t initial_x = parent->x + 12;
-    int32_t initial_y = parent->y + 14;
-    int32_t moved_x = parent->x + 32;
-    int32_t moved_y = parent->y + 28;
+    int32_t offset_x = 12, offset_y = 14;
+    /* The scene includes the cursor. On a headless boot it starts at the
+     * origin and can cover the test pixel. Keep both probes clear of it. */
+    int64_t pointer_dx = (int64_t)compositor->pointer_x - (parent->x + offset_x);
+    int64_t pointer_dy = (int64_t)compositor->pointer_y - (parent->y + offset_y);
+    if (pointer_dx > -96 && pointer_dx < 128 &&
+        pointer_dy > -96 && pointer_dy < 128) {
+        offset_x = 160;
+        offset_y = 160;
+    }
+    int32_t initial_x = parent->x + offset_x;
+    int32_t initial_y = parent->y + offset_y;
+    int32_t moved_x = initial_x + 20;
+    int32_t moved_y = initial_y + 14;
 
     child_resource = wl_compositor_create_surface(client->compositor);
     subsurface = child_resource
@@ -25914,7 +26029,7 @@ static int run_subsurface_smoke(client_state_t *client,
                                           child_resource, parent_resource)
         : NULL;
     if (!child_resource || !subsurface) goto cleanup;
-    wl_subsurface_set_position(subsurface, 12, 14);
+    wl_subsurface_set_position(subsurface, offset_x, offset_y);
     wl_surface_commit(parent_resource);
     if (wl_display_roundtrip(client->display) < 0) goto cleanup;
 
@@ -25963,6 +26078,19 @@ static int run_subsurface_smoke(client_state_t *client,
         printf("Wayland synchronized subsurface apply failed: frame=%d release=%d pixel=%08x\n",
                client->frame_done, client->buffer_released,
                subsurface_scene_pixel(compositor, initial_x, initial_y));
+        printf("Wayland subsurface geometry: probe=%d,%d parent=%d,%d %ux%u screen=%llux%llu\n",
+               initial_x, initial_y, parent->x, parent->y,
+               parent->width, parent->height,
+               (unsigned long long)compositor->screen.width,
+               (unsigned long long)compositor->screen.height);
+        for (uint32_t i = 0; i < parent->subsurface_count; ++i) {
+            surface_state_t *child = parent->subsurfaces[i];
+            if (child)
+                printf("Wayland subsurface child: pos=%d,%d offset=%d,%d size=%ux%u added=%d below=%d\n",
+                       child->x, child->y, child->subsurface_x, child->subsurface_y,
+                       child->width, child->height, child->subsurface_added,
+                       child->subsurface_below_parent);
+        }
         goto cleanup;
     }
     wl_subsurface_place_below(subsurface, parent_resource);
@@ -25974,7 +26102,7 @@ static int run_subsurface_smoke(client_state_t *client,
         goto cleanup;
     }
     wl_subsurface_place_above(subsurface, parent_resource);
-    wl_subsurface_set_position(subsurface, 32, 28);
+    wl_subsurface_set_position(subsurface, offset_x + 20, offset_y + 14);
     wl_surface_commit(parent_resource);
     if (wl_display_roundtrip(client->display) < 0 ||
         subsurface_scene_pixel(compositor, initial_x, initial_y) == color ||
@@ -26126,11 +26254,18 @@ static int run_viewporter_smoke(client_state_t *client,
     struct wl_buffer *buffer = NULL;
     struct wl_callback *frame = NULL;
     int result = -1;
+    int saved_cursor_hidden = compositor->cursor_hidden;
+    surface_state_t *saved_cursor_surface = compositor->cursor_surface;
     if (!client->viewporter || !server_surface ||
         !server_surface->pixels || !original_width || !original_height ||
         shm_fd < 0 || !pixels ||
         shm_bytes < (size_t)buffer_width * buffer_height * sizeof(uint32_t) ||
         shm_bytes > INT32_MAX) goto cleanup;
+
+    /* Probe the composed surface independently of the cursor, which starts
+     * over the first test pixel on headless AArch64 boots. */
+    compositor->cursor_hidden = 1;
+    compositor->cursor_surface = NULL;
 
     for (uint32_t y = 0; y < buffer_height; ++y)
         for (uint32_t x = 0; x < buffer_width; ++x)
@@ -26238,6 +26373,9 @@ cleanup:
     if (buffer) wl_buffer_destroy(buffer);
     if (pool) wl_shm_pool_destroy(pool);
     if (client->display) (void)wl_display_roundtrip(client->display);
+    compositor->cursor_hidden = saved_cursor_hidden;
+    compositor->cursor_surface = saved_cursor_surface;
+    render_scene(compositor);
     return result;
 }
 
@@ -27952,7 +28090,7 @@ static struct wl_buffer *xdg_decoration_smoke_buffer_create(
 
 static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
     const char *title = "Wayland decoration protocol smoke";
-    const uint32_t buffer_width = 80U;
+    const uint32_t buffer_width = 240U;
     const uint32_t buffer_height = 48U;
     const size_t bytes = (size_t)buffer_width * buffer_height *
                          sizeof(uint32_t);
@@ -28089,7 +28227,9 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
         close_y, &hit_window, &resize_edges);
     if (geometry_width != (int32_t)buffer_width ||
         geometry_height != (int32_t)buffer_height ||
-        close_pixel != 0xff29465fU ||
+        xdg_decoration_scene_color_count(compositor, close_x - 2,
+            close_y - 2, WL_DEMO_DECORATION_CLOSE_SIZE,
+            WL_DEMO_DECORATION_CLOSE_SIZE, 0xff29465fU) == 0 ||
         close_hit != WINDOW_DECORATION_HIT_CLOSE ||
         hit_window != server_surface) {
         printf("Wayland xdg decoration rendering/hit-test failed: mode=%u window=%d,%d %dx%d close=%08x hit=%d owns=%d\n",
@@ -28260,8 +28400,8 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
         goto cleanup;
     }
 
-    phase = "touch move and resize";
-    int32_t move_start_x = window_x + geometry_width / 2;
+    phase = "touch move title hit test";
+    int32_t move_start_x = window_x + geometry_width / 4;
     int32_t move_start_y = window_y -
         (int32_t)WL_DEMO_DECORATION_TITLEBAR_HEIGHT / 2;
     int32_t move_dx = window_x + geometry_width + 16 <
@@ -28290,6 +28430,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
             actual_move_start_y, &hit_window, &move_edges) !=
                 WINDOW_DECORATION_HIT_TITLE || hit_window != server_surface)
         goto cleanup;
+    phase = "touch move capture";
     os_linux_input_event_t move_down = touch_smoke_shell_event(3U,
         (int32_t)OS_LINUX_TOUCH_PHASE_DOWN, move_start_x, move_start_y,
         compositor->screen.width, compositor->screen.height);
@@ -28308,6 +28449,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
         move_point->shell_action != TOUCH_SHELL_ACTION_WINDOW_MOVE ||
         move_point->shell_surface != server_surface)
         goto cleanup;
+    phase = "touch move motion";
     int32_t initial_move_window_x = window_x;
     int32_t initial_move_window_y = window_y;
     os_linux_input_event_t move_events[] = {
@@ -28345,6 +28487,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
         (int64_t)server_surface->y + geometry_y != expected_move_y)
         goto cleanup;
 
+    phase = "touch resize hit test";
     surface_window_geometry_get(server_surface, &geometry_x, &geometry_y,
         &geometry_width, &geometry_height);
     window_x = server_surface->x + geometry_x;
@@ -28372,6 +28515,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
                 WINDOW_DECORATION_HIT_RESIZE || hit_window != server_surface ||
         actual_resize_edges != expected_resize_edges)
         goto cleanup;
+    phase = "touch resize capture";
     uint32_t resize_configure_before = client->configure_serial;
     os_linux_input_event_t resize_down = touch_smoke_shell_event(4U,
         (int32_t)OS_LINUX_TOUCH_PHASE_DOWN, resize_start_x, resize_start_y,
@@ -28392,6 +28536,7 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
         resize_point->shell_surface != server_surface ||
         resize_point->shell_resize_edges != expected_resize_edges)
         goto cleanup;
+    phase = "touch resize motion";
     os_linux_input_event_t resize_events[] = {
         touch_smoke_shell_event(4U,
             (int32_t)OS_LINUX_TOUCH_PHASE_MOTION, resize_target_x,

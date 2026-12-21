@@ -10,6 +10,7 @@ param(
     [switch]$ShowDisplay,
     [switch]$WithPlasmaShell,
     [switch]$RequireDmaBufFrame,
+    [switch]$RequireKWinShmFrame,
     [switch]$PreferBuiltKWinLibrary,
     [switch]$PreferBuiltMesaLibraries
 )
@@ -57,6 +58,12 @@ if ($PreferBuiltMesaLibraries) {
         -Filter 'libgallium-*.so' -File -ErrorAction SilentlyContinue)
     if ($gallium.Count -ne 1) {
         throw 'The Mesa stage must contain exactly one libgallium-*.so library.'
+    }
+    $builtGallium = Join-Path 'build/mesa-x86_64/src/gallium/targets/dri' $gallium[0].Name
+    if ((Test-Path -LiteralPath $builtGallium -PathType Leaf) -and
+        (Get-FileHash -LiteralPath $builtGallium).Hash -ne
+            (Get-FileHash -LiteralPath $gallium[0].FullName).Hash) {
+        throw 'The Mesa stage is stale. Run scripts/stage-mesa-egl-gbm.ps1 after building Mesa.'
     }
     $requiredInputs += $gallium[0].FullName
 }
@@ -277,6 +284,9 @@ if ($CpuCount -gt 1) {
 if ($RequireDmaBufFrame) {
     $markers += 'Wayland linux-dmabuf surface composed'
 }
+if ($RequireKWinShmFrame) {
+    $markers += 'Wayland wl_shm subsurface composed: KDE Wayland Compositor'
+}
 if ($existingTags.ContainsKey('linux:smoke')) {
     $markers += 'Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS'
 }
@@ -286,6 +296,7 @@ if ($existingTags.ContainsKey('linux:mlibc-app')) {
         'mlibc 1152 adjacent mmap intervals PASS',
         'mlibc KSharedDataCache allocation PASS',
         'mlibc Linux VM compatibility PASS',
+        'mlibc concurrent futex bitsets PASS',
         'mlibc concurrent mmap syscall returns PASS'
     )
 }
@@ -300,12 +311,15 @@ $failureMarkers = @(
     'Linux x86-64 syscall slice: FAIL',
     'Linux /dev/null contract: FAIL',
     'kwin_core: The used windowing system requires compositing',
+    'Wayland connection broke',
+    'AHCI block service: reply failed',
     'SPIN-STUCK',
     'mlibc concurrent VFS and poll FAIL',
     'mlibc 1152 adjacent mmap intervals FAIL',
     'mlibc concurrent mmap syscall returns FAIL',
     'mlibc KSharedDataCache allocation FAIL',
     'mlibc Linux VM compatibility FAIL',
+    'mlibc concurrent futex bitsets FAIL',
     'KERNEL STACK GUARD FAULT',
     'EXCEPTION general protection, error',
     'EXCEPTION page fault at',
@@ -349,11 +363,16 @@ try {
             if (-not $serial.Contains($marker)) { $allMarkers = $false; break }
         }
         if ($allMarkers) {
-            Start-Sleep -Milliseconds ($PostMarkerSeconds * 1000)
-            $serial = Read-SerialLog $log
-            foreach ($failureMarker in $failureMarkers) {
-                if ($serial.Contains($failureMarker)) { $failureText = $failureMarker; break }
-            }
+            $postDeadline = [DateTime]::UtcNow.AddSeconds($PostMarkerSeconds)
+            do {
+                $serial = Read-SerialLog $log
+                foreach ($failureMarker in $failureMarkers) {
+                    if ($serial.Contains($failureMarker)) { $failureText = $failureMarker; break }
+                }
+                if ($failureText -or $process.HasExited -or
+                    [DateTime]::UtcNow -ge $postDeadline) { break }
+                Start-Sleep -Milliseconds 500
+            } while ($true)
             if (-not $failureText -and -not $process.HasExited) {
                 $markerFound = $true
             }

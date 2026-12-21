@@ -2,11 +2,14 @@
 #define KERNEL_KPRINTF_H
 
 #include <stdarg.h>
+#include <stddef.h>
 #include "io.h"
 
 /* Minimal freestanding printf: %c %s %d %i %u %x %X %p, l/ll/z lengths. */
 void kprintf(const char *fmt, ...);
 void kvprintf(const char *fmt, va_list args);
+/* Write console bytes atomically with respect to kernel log records. */
+void kconsole_write(const void *buffer, size_t length);
 
 /* Disable interrupts and halt forever. */
 _Noreturn void halt(void);

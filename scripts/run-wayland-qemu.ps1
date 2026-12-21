@@ -2,6 +2,8 @@ param(
     [ValidateRange(512, 4096)][int]$MemoryMiB = 1024,
     [ValidateRange(1, 600)][int]$WaitSeconds = 240,
     [ValidateRange(0, 120)][int]$PostPassSeconds = 0,
+    [string]$BaseEsp = 'esp',
+    [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$StageLabel,
     [switch]$RequireMesa,
     [switch]$RequireDpdkEal,
     [switch]$RequireCherryUsbPosix,
@@ -76,7 +78,21 @@ $profile = if ($DockOnly) { 'wayland-dock' } elseif ($AltF4Only) { 'wayland-alt-
     'sdl-only'
 } else { 'wayland-qemu' }
 if ($SimulateGpuHotplug) { $profile = 'wayland-gpu-hotplug' }
-$bootRoot = Join-Path $repoRoot "build/$profile-esp"
+$stageName = if ($StageLabel) { "$profile-$StageLabel-esp" } else { "$profile-esp" }
+$bootRoot = Join-Path $repoRoot "build/$stageName"
+$sourceBootRoot = if ([IO.Path]::IsPathRooted($BaseEsp)) {
+    [IO.Path]::GetFullPath($BaseEsp)
+} else {
+    [IO.Path]::GetFullPath((Join-Path $repoRoot $BaseEsp))
+}
+if (-not (Test-Path -LiteralPath (Join-Path $sourceBootRoot 'limine.conf') -PathType Leaf)) {
+    throw "The base ESP is missing limine.conf: $sourceBootRoot"
+}
+if ($sourceBootRoot.Equals($bootRoot, [StringComparison]::OrdinalIgnoreCase) -or
+    $sourceBootRoot.StartsWith($bootRoot + [IO.Path]::DirectorySeparatorChar,
+                               [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The base ESP must be outside the generated staging directory.'
+}
 if (Test-Path -LiteralPath $bootRoot) {
     $resolvedBootRoot = [IO.Path]::GetFullPath($bootRoot)
     $resolvedBuildRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'build'))
@@ -87,7 +103,7 @@ if (Test-Path -LiteralPath $bootRoot) {
     Remove-Item -LiteralPath $resolvedBootRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $bootRoot | Out-Null
-Get-ChildItem -LiteralPath (Join-Path $repoRoot 'esp') -Force |
+Get-ChildItem -LiteralPath $sourceBootRoot -Force |
     Copy-Item -Destination $bootRoot -Recurse -Force
 $uefiStartup = Join-Path $bootRoot 'startup.nsh'
 Set-Content -LiteralPath $uefiStartup `
@@ -133,7 +149,9 @@ for ($i = 0; $i -lt $configLines.Count; $i++) {
             $profileModules += '|linux:cherryusb-posix-smoke'
         }
         '^\s*module_string:\s*(?:' + $profileModules + ')\s*$'
-    } elseif ($WelcomeResizeOnly -or $WindowMenuOnly) {
+    } elseif ($WelcomeResizeOnly) {
+        '^\s*module_string:\s*user:os-(?:wayland-demo|wayland-compositor|mesa-demo|sdl3-demo)\s*$'
+    } elseif ($WindowMenuOnly) {
         '^\s*module_string:\s*user:os-(?:wayland-demo|mesa-demo|sdl3-demo)\s*$'
     } elseif ($CherryUsbOnly) {
         $profileModules = 'user:os-(?:wayland-demo|wayland-compositor|mesa-demo|sdl3-demo)'
@@ -159,8 +177,12 @@ for ($i = 0; $i -lt $configLines.Count; $i++) {
 $templateLines = for ($i = 0; $i -lt $configLines.Count; $i++) {
     if (-not $skipLines.Contains($i)) { $configLines[$i] }
 }
-$sessionWaylandProfile = -not ($WaylandOnly -or $WelcomeResizeOnly -or
-    $CherryUsbOnly -or $MesaOnly -or $SdlOnly)
+# The default acceptance run exercises the standalone protocol smoke, then
+# releases the framebuffer for Mesa. Desktop interaction profiles use the
+# persistent compositor and its separate clients.
+$sessionWaylandProfile = $DockOnly -or $AltF4Only -or $AltTabOnly -or
+    $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or
+    $PointerSpeedOnly -or $WindowMenuOnly -or $KeyboardMoveOnly
 if ($sessionWaylandProfile) {
     foreach ($module in @(
         @{ File = 'os-wayland-compositor.elf'; Id = 'user:os-wayland-compositor' },
@@ -175,7 +197,7 @@ if ($sessionWaylandProfile) {
         $templateLines += "module_path: boot():/$($module.File)"
         $templateLines += "module_string: $($module.Id)"
     }
-} elseif ($WaylandOnly -or $WelcomeResizeOnly -or $WindowMenuOnly) {
+} elseif (-not ($CherryUsbOnly -or $MesaOnly -or $SdlOnly)) {
     $module = @{ File = 'os-wayland-framebuffer-demo.elf'; Id = 'user:os-wayland-demo' }
     if (-not ($templateLines -contains "module_string: $($module.Id)")) {
         if (-not (Test-Path -LiteralPath (Join-Path $bootRoot $module.File) `
@@ -715,12 +737,7 @@ function Send-QmpExplorerSmoke([int]$port) {
     }
     Write-Output 'QMP injected Explorer side/extra buttons and left/right wheel events.'
 }
-function Send-QmpClipboardFocus([int]$port, [int]$dx, [int]$dy) {
-    Send-QmpEvents $port @(
-        @{ type = 'rel'; data = @{ axis = 'x'; value = $dx } },
-        @{ type = 'rel'; data = @{ axis = 'y'; value = $dy } }
-    ) 'clipboard-consumer-motion'
-    Start-Sleep -Milliseconds 200
+function Send-QmpClipboardFocusClick([int]$port) {
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $true; button = 'left' } }
     ) 'clipboard-consumer-down'
@@ -798,7 +815,7 @@ function Send-QmpLeftClick([int]$port, [string]$name) {
     Send-QmpLeftButtonUp $port $name
 }
 function Send-QmpDragDropSmoke([int]$port, [int]$startDx, [int]$startDy,
-                               [int]$targetDx, [int]$targetDy) {
+                               [int]$targetDx, [int]$targetDy, [string]$serialLog) {
     Send-QmpEvents $port @(
         @{ type = 'rel'; data = @{ axis = 'x'; value = $startDx } },
         @{ type = 'rel'; data = @{ axis = 'y'; value = $startDy } }
@@ -824,18 +841,36 @@ function Send-QmpDragDropSmoke([int]$port, [int]$startDx, [int]$startDy,
         @{ type = 'rel'; data = @{ axis = 'x'; value = 2 } },
         @{ type = 'rel'; data = @{ axis = 'y'; value = 2 } }
     ) 'dnd-target-in-window-motion'
-    Start-Sleep -Milliseconds 300
-    Send-QmpEvents $port @(
-        @{ type = 'btn'; data = @{ down = $false; button = 'left' } }
-    ) 'dnd-target-button-up'
-    Start-Sleep -Milliseconds 400
-
-    # Return to the source and leave a fresh press active for the popup-grab test.
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    $accepted = $false
+    try {
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if ((Read-SerialLog $serialLog).Contains('Wayland DnD target accepted COPY')) {
+                $accepted = $true
+                break
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    } finally {
+        Send-QmpEvents $port @(
+            @{ type = 'btn'; data = @{ down = $false; button = 'left' } }
+        ) 'dnd-target-button-up'
+    }
+    if (-not $accepted) { throw 'The Wayland drag target did not accept COPY.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Read-SerialLog $serialLog).Contains('Wayland DnD source focus restore ready')) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Wayland drag restore did not start.' }
+        Start-Sleep -Milliseconds 100
+    }
     Send-QmpEvents $port @(
         @{ type = 'rel'; data = @{ axis = 'x'; value = (-$targetDx) } },
         @{ type = 'rel'; data = @{ axis = 'y'; value = (-$targetDy) } }
     ) 'dnd-source-restore-motion'
-    Start-Sleep -Milliseconds 160
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Read-SerialLog $serialLog).Contains('Wayland DnD source pointer arrived')) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Wayland drag source pointer did not arrive.' }
+        Start-Sleep -Milliseconds 100
+    }
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $true; button = 'left' } }
     ) 'dnd-source-restore-down'
@@ -843,6 +878,11 @@ function Send-QmpDragDropSmoke([int]$port, [int]$startDx, [int]$startDy,
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $false; button = 'left' } }
     ) 'dnd-source-restore-up'
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Read-SerialLog $serialLog).Contains('Wayland DnD pointer focus restored PASS')) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Wayland drag source focus was not restored.' }
+        Start-Sleep -Milliseconds 100
+    }
     Send-QmpEvents $port @(
         @{ type = 'rel'; data = @{ axis = 'x'; value = (-$startDx) } },
         @{ type = 'rel'; data = @{ axis = 'y'; value = (-$startDy) } }
@@ -1201,6 +1241,7 @@ $sdlPassed = $false
     $pointerExplorerInjected = $false
     $clipboardSourceInjected = $false
     $clipboardFocusInjected = $false
+    $clipboardFocusClickInjected = $false
     $clipboardRestoreInjected = $false
     $primarySelectionMoveInjected = $false
     $primarySelectionFocusInjected = $false
@@ -1474,11 +1515,16 @@ $sdlPassed = $false
                 $clipboardReady = [regex]::Match($text,
                     'Wayland clipboard consumer focus smoke ready dx=(-?\d+) dy=(-?\d+)')
                 if ($clipboardReady.Success) {
-                    Send-QmpClipboardFocus $qmpPort `
+                    Send-QmpRelativeMove $qmpPort `
                         ([int]$clipboardReady.Groups[1].Value) `
-                        ([int]$clipboardReady.Groups[2].Value)
+                        ([int]$clipboardReady.Groups[2].Value) 'clipboard-consumer'
                     $clipboardFocusInjected = $true
                 }
+            }
+            if ($clipboardFocusInjected -and -not $clipboardFocusClickInjected -and
+                $text.Contains('Wayland clipboard receiver pointer arrived')) {
+                Send-QmpClipboardFocusClick $qmpPort
+                $clipboardFocusClickInjected = $true
             }
             if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $clipboardRestoreInjected) {
                 $clipboardRestore = [regex]::Match($text,
@@ -1530,7 +1576,7 @@ $sdlPassed = $false
             }
             if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $dragDropInjected -and
                 $text -match 'Wayland DnD QMP ready start_dx=(-?\d+) start_dy=(-?\d+) target_dx=(-?\d+) target_dy=(-?\d+)') {
-                Send-QmpDragDropSmoke $qmpPort ([int]$Matches[1]) ([int]$Matches[2]) ([int]$Matches[3]) ([int]$Matches[4])
+                Send-QmpDragDropSmoke $qmpPort ([int]$Matches[1]) ([int]$Matches[2]) ([int]$Matches[3]) ([int]$Matches[4]) $log
                 $dragDropInjected = $true
             }
             if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $moveInjected -and
@@ -1643,6 +1689,7 @@ $sdlPassed = $false
                 $text.Contains('Wayland xdg_activation single-use token replay rejection PASS') -and
                 $text.Contains('Wayland multi-surface composition/removal and opaque-region commit/blend PASS') -and
                 $text.Contains('Wayland wp_viewporter crop/scale/commit PASS') -and
+                $text.Contains('Wayland concurrent surface capacity PASS: 24 surfaces') -and
                 $text.Contains('Wayland subsurface sync/stack/position PASS') -and
                 $text.Contains('Wayland subsurface-derived geometry/hit-test/origin PASS') -and
                 $text.Contains('Wayland multi-frame callback order/commit PASS') -and
@@ -2093,6 +2140,8 @@ $sdlPassed = $false
                 $text.Contains('Wayland xdg_wm_base ping timeout failed') -or
                 $text.Contains('Wayland xdg_wm_base unresponsive timeout did not arrive') -or
                 $text.Contains('Wayland registry negotiation failed') -or
+                $text.Contains('Wayland clipboard selection/data transfer failed') -or
+                $text.Contains('Wayland drag-and-drop runtime acceptance failed') -or
                 $text.Contains('Wayland text-input key commit failed:') -or
                 $text.Contains('Wayland Compose text-input failed:') -or
                 $text.Contains('Wayland Num Lock/keypad smoke failed:') -or

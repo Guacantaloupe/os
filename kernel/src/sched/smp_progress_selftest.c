@@ -31,6 +31,52 @@ static void smp_progress_worker(void *arg) {
     __atomic_store_n(&worker->done, 1U, __ATOMIC_RELEASE);
 }
 
+typedef struct {
+    uint32_t cpu_count;
+    uint32_t migrations;
+    uint32_t failed;
+    uint32_t done;
+} smp_migration_test_t;
+
+static smp_migration_test_t smp_migration_test;
+
+static void smp_migration_worker(void *arg) {
+    smp_migration_test_t *test = arg;
+    for (uint32_t i = 0; i < test->cpu_count * 2U; ++i) {
+        uint32_t current = percpu_self()->cpu_index;
+        uint32_t target = (current + 1U) % test->cpu_count;
+        sched_lock();
+        sched_current()->cpu_affinity_mask = 1ULL << target;
+        schedule_locked();
+        if (percpu_self()->cpu_index != target) {
+            test->failed = 1;
+            break;
+        }
+        ++test->migrations;
+    }
+    __atomic_store_n(&test->done, 1U, __ATOMIC_RELEASE);
+}
+
+static void smp_migration_selftest(int count) {
+    smp_migration_test.cpu_count = (uint32_t)count;
+    thread_t *worker = thread_create("smp-migration", smp_migration_worker,
+                                     &smp_migration_test);
+    if (!worker || thread_start(worker) != 0)
+        kpanic("smp migration: worker start failed");
+    uint64_t start = apic_ticks();
+    while (!__atomic_load_n(&smp_migration_test.done, __ATOMIC_ACQUIRE)) {
+        if (apic_ticks() - start >= 1000U) {
+            smp_debug_dump();
+            kpanic("smp migration: worker timed out");
+        }
+        cpu_halt();
+    }
+    if (smp_migration_test.failed ||
+        smp_migration_test.migrations != (uint32_t)count * 2U)
+        kpanic("smp migration: affinity or switch completion failed");
+    kprintf("smp migration PASS: %u switches\n", smp_migration_test.migrations);
+}
+
 /* Exercise every online CPU and the shared atomic path independently of
  * the unpinned preemption test. Workers use static storage through shutdown. */
 void smp_progress_selftest(void) {
@@ -67,11 +113,20 @@ void smp_progress_selftest(void) {
         cpu_halt();
     }
     __atomic_store_n(&smp_progress_stop, 1U, __ATOMIC_RELEASE);
+    /* Give workers a separate shutdown budget after the progress phase. */
+    uint64_t stop_started = apic_ticks();
     uint64_t total = 0;
     for (int i = 0; i < count; ++i) {
         while (!__atomic_load_n(&smp_progress_workers[i].done, __ATOMIC_ACQUIRE)) {
-            if (apic_ticks() - start >= 1200U)
+            if (apic_ticks() - stop_started >= 500U) {
+                for (int j = 0; j < count; ++j)
+                    kprintf("smp progress worker %d: first=%lu progress=%lu done=%u\n",
+                            j, first[j],
+                            __atomic_load_n(&smp_progress_workers[j].progress, __ATOMIC_ACQUIRE),
+                            __atomic_load_n(&smp_progress_workers[j].done, __ATOMIC_ACQUIRE));
+                smp_debug_dump();
                 kpanic("smp progress: worker %d failed to stop", i);
+            }
             cpu_halt();
         }
         if (__atomic_load_n(&smp_progress_workers[i].wrong_cpu, __ATOMIC_RELAXED))
@@ -80,6 +135,7 @@ void smp_progress_selftest(void) {
     }
     if (!progressed || total != __atomic_load_n(&smp_progress_total, __ATOMIC_ACQUIRE))
         kpanic("smp progress: incomplete or inconsistent counters");
+    smp_migration_selftest(count);
     kprintf("smp pinned progress PASS: %d CPUs, shared increments=%lu\n",
             count, total);
 }

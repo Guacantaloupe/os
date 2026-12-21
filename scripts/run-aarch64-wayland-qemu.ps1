@@ -2,6 +2,8 @@ param(
     [ValidateRange(512, 4096)][int]$MemoryMiB = 1024,
     [ValidateRange(1, 600)][int]$WaitSeconds = 240,
     [ValidateRange(1, 8)][int]$CpuCount = 1,
+    [string]$BaseEsp = 'esp_aarch64',
+    [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$StageLabel,
     [switch]$RequireMesa,
     [switch]$RequireLinuxSmoke,
     [switch]$RequireUsbHid,
@@ -88,8 +90,21 @@ if ($appCatalogCount -lt 1) {
     throw "Could not determine the built-in app count from $appCatalogHeader."
 }
 $qemu = if ($env:QEMU) { $env:QEMU } else { 'C:\Program Files\qemu\qemu-system-aarch64.exe' }
-$sourceBootRoot = Join-Path $repoRoot 'esp_aarch64'
-$bootRoot = Join-Path $repoRoot 'build/aarch64-wayland-qemu-esp'
+$sourceBootRoot = if ([IO.Path]::IsPathRooted($BaseEsp)) {
+    [IO.Path]::GetFullPath($BaseEsp)
+} else {
+    [IO.Path]::GetFullPath((Join-Path $repoRoot $BaseEsp))
+}
+$stageName = if ($StageLabel) { "aarch64-wayland-$StageLabel-esp" } else { 'aarch64-wayland-qemu-esp' }
+$bootRoot = Join-Path $repoRoot "build/$stageName"
+if (-not (Test-Path -LiteralPath (Join-Path $sourceBootRoot 'limine.conf') -PathType Leaf)) {
+    throw "The base ESP is missing limine.conf: $sourceBootRoot"
+}
+if ($sourceBootRoot.Equals($bootRoot, [StringComparison]::OrdinalIgnoreCase) -or
+    $sourceBootRoot.StartsWith($bootRoot + [IO.Path]::DirectorySeparatorChar,
+                               [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The base ESP must be outside the generated staging directory.'
+}
 if (Test-Path -LiteralPath $bootRoot) {
     $resolvedBootRoot = [IO.Path]::GetFullPath($bootRoot)
     $resolvedBuildRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'build'))
@@ -758,11 +773,14 @@ try {
     $pointerConstraintPassed = $false
     $dragDropStartInjected = $false
     $dragDropMotionInjected = $false
+    $dragDropReleaseInjected = $false
+    $dragDropRestoreMoveInjected = $false
     $dragDropRestoreInjected = $false
     $dragDropPassed = $false
     $activationPassed = $false
     $clipboardSourceInjected = $false
     $clipboardFocusInjected = $false
+    $clipboardFocusClickInjected = $false
     $clipboardRestoreInjected = $false
     $clipboardPassed = $false
     $primarySelectionMoveInjected = $false
@@ -860,6 +878,7 @@ try {
             $text.Contains('Wayland xdg v6 version-gated states PASS') -and
             $text.Contains('Wayland multi-surface composition/removal and opaque-region commit/blend PASS') -and
             $text.Contains('Wayland wp_viewporter crop/scale/commit PASS') -and
+            $text.Contains('Wayland concurrent surface capacity PASS: 24 surfaces') -and
             $text.Contains('Wayland subsurface sync/stack/position PASS') -and
             $text.Contains('Wayland subsurface-derived geometry/hit-test/origin PASS') -and
             $text.Contains('Wayland multi-frame callback order/commit PASS') -and
@@ -1304,20 +1323,30 @@ try {
         if ($RequirePointer -and $dragDropStartInjected -and
             -not $dragDropMotionInjected -and
             $text.Contains('Wayland DnD source implicit-grab start PASS')) {
-            Write-Output "AArch64 DnD: moving to receiver by $script:dndTargetDx,$script:dndTargetDy while held, then releasing."
+            Write-Output "AArch64 DnD: moving to receiver by $script:dndTargetDx,$script:dndTargetDy while held."
             Send-AuxSerialMouseMotion $mousePort $script:dndTargetDx `
                 $script:dndTargetDy $true
             Send-AuxSerialMouseMotion $mousePort 1 0 $true
             $script:dndTargetDx += 1
-            Send-AuxSerialMouseMotion $mousePort 0 0 $false
             $dragDropMotionInjected = $true
         }
         if ($RequirePointer -and $dragDropMotionInjected -and
-            -not $dragDropRestoreInjected -and
+            -not $dragDropReleaseInjected -and
+            $text.Contains('Wayland DnD target accepted COPY')) {
+            Send-AuxSerialMouseMotion $mousePort 0 0 $false
+            $dragDropReleaseInjected = $true
+        }
+        if ($RequirePointer -and $dragDropMotionInjected -and
+            -not $dragDropRestoreMoveInjected -and
             $text.Contains('Wayland DnD source focus restore ready')) {
-            Write-Output 'AArch64 DnD: returning to the source and clicking to verify pointer focus.'
+            Write-Output 'AArch64 DnD: returning to the source.'
             Send-AuxSerialMouseMotion $mousePort (-$script:dndTargetDx) `
                 (-$script:dndTargetDy) $false
+            $dragDropRestoreMoveInjected = $true
+        }
+        if ($RequirePointer -and $dragDropRestoreMoveInjected -and
+            -not $dragDropRestoreInjected -and
+            $text.Contains('Wayland DnD source pointer arrived')) {
             Send-AuxSerialMouseMotion $mousePort 0 0 $true
             Send-AuxSerialMouseMotion $mousePort 0 0 $false
             $dragDropRestoreInjected = $true
@@ -1341,12 +1370,17 @@ try {
             if ($clipboardReady.Success) {
                 $focusDx = [int]$clipboardReady.Groups[1].Value
                 $focusDy = [int]$clipboardReady.Groups[2].Value
-                Write-Output "AArch64 clipboard: moving to receiver by $focusDx,$focusDy and clicking to transfer focus."
+                Write-Output "AArch64 clipboard: moving to receiver by $focusDx,$focusDy."
                 Send-AuxSerialMouseMotion $mousePort $focusDx $focusDy $false
-                Send-AuxSerialMouseMotion $mousePort 0 0 $true
-                Send-AuxSerialMouseMotion $mousePort 0 0 $false
                 $clipboardFocusInjected = $true
             }
+        }
+        if ($RequirePointer -and $clipboardFocusInjected -and
+            -not $clipboardFocusClickInjected -and
+            $text.Contains('Wayland clipboard receiver pointer arrived')) {
+            Send-AuxSerialMouseMotion $mousePort 0 0 $true
+            Send-AuxSerialMouseMotion $mousePort 0 0 $false
+            $clipboardFocusClickInjected = $true
         }
         if ($RequirePointer -and $clipboardFocusInjected -and
             -not $clipboardRestoreInjected -and
@@ -1453,6 +1487,7 @@ try {
                 $primarySelectionPassed)) -and
             (-not $RequireLinuxSmoke -or $linuxSmokePassed)) { break }
         if ($text.Contains('Wayland registry negotiation failed') -or
+            $text.Contains('Wayland keyboard shortcuts inhibitor smoke failed:') -or
             $text.Contains('Wayland frame acceptance failed') -or
             $text.Contains('Wayland xdg parent smoke failed:') -or
             $text.Contains('Wayland xdg parent grouping/stacking failed:') -or

@@ -1643,6 +1643,107 @@ static _Noreturn void echo_service(void *argp) {
     thread_exit();
 }
 
+typedef struct {
+    uint64_t wayland_group;
+    const char *mesa_image;
+    uint64_t mesa_size;
+    int mesa_rc;
+    const char *sdl_image;
+    uint64_t sdl_size;
+    int sdl_rc;
+} framebuffer_launcher_args_t;
+
+/* The standalone Wayland smoke may run for minutes. Keep boot progress
+ * independent while retaining exclusive ownership of the boot framebuffer. */
+static void framebuffer_demo_launcher(void *argument) {
+    const framebuffer_launcher_args_t *args = argument;
+    uint64_t wayland_demo_group = args->wayland_group;
+    const char *mesa_demo_image = args->mesa_image;
+    uint64_t mesa_demo_size = args->mesa_size;
+    int mesa_module_rc = args->mesa_rc;
+    const char *sdl_demo_image = args->sdl_image;
+    uint64_t sdl_demo_size = args->sdl_size;
+    int sdl_module_rc = args->sdl_rc;
+    /* Wayland and the framebuffer demos share the single boot framebuffer.
+     * Let the compositor/client smoke release its mapping before starting a
+     * second direct framebuffer owner. */
+    int framebuffer_demo_slot_free = 1;
+    if (wayland_demo_group) {
+        uint64_t wayland_deadline = apic_ticks() + 180000U;
+        int wayland_quiesced = 0;
+        while (apic_ticks() < wayland_deadline) {
+            uint64_t flags = sched_lock_irqsave();
+            wayland_quiesced = sched_user_thread_quiesced_locked(
+                wayland_demo_group);
+            sched_unlock_irqrestore(flags);
+            if (wayland_quiesced) break;
+            sched_sleep_ticks(1);
+        }
+        if (wayland_quiesced) {
+            kprintf("wayland: framebuffer smoke exited and released its session\n");
+        } else {
+            framebuffer_demo_slot_free = 0;
+            kprintf("wayland: smoke still owns framebuffer; skipping the next display demo\n");
+        }
+    }
+
+    if (!framebuffer_demo_slot_free) {
+        /* Keep the active compositor's direct framebuffer mapping exclusive. */
+    } else if (mesa_module_rc != 0 && !framebuffer_get_surface()) {
+        kprintf("sdl3: skipped; no supported boot framebuffer\n");
+    } else if (mesa_module_rc != 0 && sdl_module_rc != 0) {
+        kprintf("sdl3: skipped; boot demo module lookup failed (%d)\n",
+                sdl_module_rc);
+    } else if (mesa_module_rc != 0 &&
+               (uintptr_t)sdl_demo_image > UINTPTR_MAX - sdl_demo_size) {
+        kprintf("sdl3: skipped; boot demo module range overflows\n");
+    } else if (mesa_module_rc != 0) {
+        uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
+        uint64_t pml4 = load_elf64_user_image(
+            sdl_demo_image, sdl_demo_size, "/bin/os-sdl3-framebuffer-demo",
+            &entry, &stack, &brk_base, &brk_limit);
+        thread_t *sdl_demo = pml4
+            ? thread_create_user("linux-sdl3-framebuffer", entry, stack,
+                                 pml4, 0, 0)
+            : 0;
+        if (!sdl_demo || thread_set_linux_x86_64_abi(sdl_demo) != 0 ||
+            thread_set_linux_x86_64_brk(sdl_demo, brk_base, brk_limit) != 0 ||
+            thread_set_linux_x86_64_vfs_rights(
+                sdl_demo, THREAD_LINUX_VFS_READ) != 0 ||
+            thread_set_linux_display_access(sdl_demo, 1) != 0 ||
+            thread_start(sdl_demo) != 0)
+            kpanic("failed to start SDL3 framebuffer application");
+        kprintf("sdl3: launched authorized Linux framebuffer application\n");
+    }
+    if (framebuffer_demo_slot_free && mesa_module_rc == 0) {
+        if (!framebuffer_get_surface()) {
+            kprintf("mesa: skipped; no supported boot framebuffer\n");
+        } else if (!mesa_demo_image || !mesa_demo_size ||
+                   (uintptr_t)mesa_demo_image > UINTPTR_MAX - mesa_demo_size) {
+            kpanic("Mesa framebuffer demo boot module is invalid");
+        } else {
+            uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
+            uint64_t pml4 = load_elf64_user_image(
+                mesa_demo_image, mesa_demo_size,
+                "/bin/os-mesa-egl-demo", &entry, &stack,
+                &brk_base, &brk_limit);
+            thread_t *mesa_demo = pml4
+                ? thread_create_user("linux-mesa-egl-framebuffer", entry,
+                                     stack, pml4, 0, 0)
+                : 0;
+            if (!mesa_demo || thread_set_linux_x86_64_abi(mesa_demo) != 0 ||
+                thread_set_linux_x86_64_brk(
+                    mesa_demo, brk_base, brk_limit) != 0 ||
+                thread_set_linux_x86_64_vfs_rights(
+                    mesa_demo, THREAD_LINUX_VFS_READ) != 0 ||
+                thread_set_linux_display_access(mesa_demo, 1) != 0 ||
+                thread_start(mesa_demo) != 0)
+                kpanic("failed to start Mesa EGL framebuffer application");
+            kprintf("mesa: launched authorized Linux EGL softpipe application\n");
+        }
+    }
+}
+
 void kmain(void) {
     interrupts_disable(); /* no firmware interrupt before IDT/APIC setup */
     const uint64_t *entropy_values;
@@ -3002,85 +3103,22 @@ void kmain(void) {
         }
     }
 
-    /* Wayland and the framebuffer demos share the single boot framebuffer.
-     * Let the compositor/client smoke release its mapping before starting a
-     * second direct framebuffer owner. */
-    int framebuffer_demo_slot_free = 1;
-    if (wayland_demo_group) {
-        uint64_t wayland_deadline = apic_ticks() + 1500;
-        int wayland_quiesced = 0;
-        while (apic_ticks() < wayland_deadline) {
-            uint64_t flags = sched_lock_irqsave();
-            wayland_quiesced = sched_user_thread_quiesced_locked(
-                wayland_demo_group);
-            sched_unlock_irqrestore(flags);
-            if (wayland_quiesced) break;
-            sched_sleep_ticks(1);
-        }
-        if (wayland_quiesced) {
-            kprintf("wayland: framebuffer smoke exited and released its session\n");
-        } else {
-            framebuffer_demo_slot_free = 0;
-            kprintf(wayland_session_mode
-                        ? "wayland: persistent compositor owns framebuffer; skipping display demos\n"
-                        : "wayland: smoke still owns framebuffer; skipping the next display demo\n");
-        }
-    }
-
-    if (!framebuffer_demo_slot_free) {
-        /* Keep the active compositor's direct framebuffer mapping exclusive. */
-    } else if (mesa_module_rc != 0 && !framebuffer_get_surface()) {
-        kprintf("sdl3: skipped; no supported boot framebuffer\n");
-    } else if (mesa_module_rc != 0 && sdl_module_rc != 0) {
-        kprintf("sdl3: skipped; boot demo module lookup failed (%d)\n",
-                sdl_module_rc);
-    } else if (mesa_module_rc != 0 &&
-               (uintptr_t)sdl_demo_image > UINTPTR_MAX - sdl_demo_size) {
-        kprintf("sdl3: skipped; boot demo module range overflows\n");
-    } else if (mesa_module_rc != 0) {
-        uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
-        uint64_t pml4 = load_elf64_user_image(
-            sdl_demo_image, sdl_demo_size, "/bin/os-sdl3-framebuffer-demo",
-            &entry, &stack, &brk_base, &brk_limit);
-        thread_t *sdl_demo = pml4
-            ? thread_create_user("linux-sdl3-framebuffer", entry, stack,
-                                 pml4, 0, 0)
-            : 0;
-        if (!sdl_demo || thread_set_linux_x86_64_abi(sdl_demo) != 0 ||
-            thread_set_linux_x86_64_brk(sdl_demo, brk_base, brk_limit) != 0 ||
-            thread_set_linux_x86_64_vfs_rights(
-                sdl_demo, THREAD_LINUX_VFS_READ) != 0 ||
-            thread_set_linux_display_access(sdl_demo, 1) != 0 ||
-            thread_start(sdl_demo) != 0)
-            kpanic("failed to start SDL3 framebuffer application");
-        kprintf("sdl3: launched authorized Linux framebuffer application\n");
-    }
-    if (framebuffer_demo_slot_free && mesa_module_rc == 0) {
-        if (!framebuffer_get_surface()) {
-            kprintf("mesa: skipped; no supported boot framebuffer\n");
-        } else if (!mesa_demo_image || !mesa_demo_size ||
-                   (uintptr_t)mesa_demo_image > UINTPTR_MAX - mesa_demo_size) {
-            kpanic("Mesa framebuffer demo boot module is invalid");
-        } else {
-            uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
-            uint64_t pml4 = load_elf64_user_image(
-                mesa_demo_image, mesa_demo_size,
-                "/bin/os-mesa-egl-demo", &entry, &stack,
-                &brk_base, &brk_limit);
-            thread_t *mesa_demo = pml4
-                ? thread_create_user("linux-mesa-egl-framebuffer", entry,
-                                     stack, pml4, 0, 0)
-                : 0;
-            if (!mesa_demo || thread_set_linux_x86_64_abi(mesa_demo) != 0 ||
-                thread_set_linux_x86_64_brk(
-                    mesa_demo, brk_base, brk_limit) != 0 ||
-                thread_set_linux_x86_64_vfs_rights(
-                    mesa_demo, THREAD_LINUX_VFS_READ) != 0 ||
-                thread_set_linux_display_access(mesa_demo, 1) != 0 ||
-                thread_start(mesa_demo) != 0)
-                kpanic("failed to start Mesa EGL framebuffer application");
-            kprintf("mesa: launched authorized Linux EGL softpipe application\n");
-        }
+    if (wayland_session_mode) {
+        kprintf("wayland: persistent compositor owns framebuffer; skipping display demos\n");
+    } else {
+        static framebuffer_launcher_args_t launcher_args;
+        launcher_args = (framebuffer_launcher_args_t) {
+            .wayland_group = wayland_demo_group,
+            .mesa_image = mesa_demo_image, .mesa_size = mesa_demo_size,
+            .mesa_rc = mesa_module_rc,
+            .sdl_image = sdl_demo_image, .sdl_size = sdl_demo_size,
+            .sdl_rc = sdl_module_rc,
+        };
+        thread_t *launcher = thread_create("framebuffer-launcher",
+                                           framebuffer_demo_launcher,
+                                           &launcher_args);
+        if (!launcher || thread_start(launcher) != 0)
+            kpanic("failed to start framebuffer demo launcher");
     }
 
     while (!m4_done) {
