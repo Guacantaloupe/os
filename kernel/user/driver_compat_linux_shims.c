@@ -175,10 +175,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 174U
+#define LINUX_BASE_EXPORT_COUNT 176U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 33U
 #else
-#define LINUX_BASE_EXPORT_COUNT 170U
+#define LINUX_BASE_EXPORT_COUNT 172U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -14260,6 +14260,75 @@ static int shim_crypto_unregister_alg(
     return 0;
 }
 
+/* The OS clock advances at KERNEL_CLOCK_TICK_HZ. Boot time shares its
+ * monotonic epoch while the OS has no suspend-time offset. */
+static int linux_clock_read_realtime(kernel_timespec64_t *value) {
+#ifdef DRIVER_COMPAT_LINUX_CLOCK_TEST
+    extern int driver_compat_linux_test_clock_realtime(kernel_timespec64_t *);
+    return driver_compat_linux_test_clock_realtime(value);
+#else
+    return (int64_t)syscall1(SYS_CLOCK_GET_REALTIME,
+                           (uint64_t)(uintptr_t)value) == 0 ? 0 : -1;
+#endif
+}
+
+static uint64_t linux_clock_read_ticks(void) {
+#ifdef DRIVER_COMPAT_LINUX_CLOCK_TEST
+    extern uint64_t driver_compat_linux_test_clock_ticks(void);
+    return driver_compat_linux_test_clock_ticks();
+#else
+    return syscall1(SYS_CLOCK_TICKS, 0U);
+#endif
+}
+
+static int shim_ktime_get_real_ts64(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    kernel_timespec64_t value;
+    (void)context;
+    if (!guest || !return_value ||
+        shim_id != DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_REAL_TS64)
+        return -1;
+    uint64_t output = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    if (!guest_span_ok(guest, output, sizeof(value), 1) ||
+        linux_clock_read_realtime(&value) != 0 ||
+        value.tv_nsec < 0 || value.tv_nsec >= INT64_C(1000000000) ||
+        driver_compat_x64_guest_copy_to(guest, output, &value,
+                                        sizeof(value)) != 0)
+        return -1;
+    *return_value = 0U;
+    return 0;
+}
+
+static int shim_ktime_get_with_offset(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    kernel_timespec64_t value;
+    uint32_t offset;
+    (void)context;
+    if (!guest || !return_value ||
+        shim_id != DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_WITH_OFFSET)
+        return -1;
+    offset = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDI];
+    if (offset == 0U) { /* TK_OFFS_REAL */
+        if (linux_clock_read_realtime(&value) != 0 || value.tv_sec < 0 ||
+            value.tv_nsec < 0 || value.tv_nsec >= INT64_C(1000000000) ||
+            value.tv_sec > (INT64_MAX - value.tv_nsec) / INT64_C(1000000000))
+            return -1;
+        *return_value = (uint64_t)(value.tv_sec * INT64_C(1000000000) +
+                                   value.tv_nsec);
+    } else if (offset == 1U) { /* TK_OFFS_BOOT */
+        uint64_t ticks = linux_clock_read_ticks();
+        if (ticks > (uint64_t)INT64_MAX / KERNEL_CLOCK_TICK_INCREMENT_NS)
+            return -1;
+        *return_value = ticks * KERNEL_CLOCK_TICK_INCREMENT_NS;
+    } else {
+        /* The OS does not maintain a TAI offset. */
+        return -1;
+    }
+    return 0;
+}
+
 /* x86-64 SysV returns struct timespec64 in RAX and RDX. Normalize signed
  * nanoseconds so tv_nsec is in [0, 1e9), including for INT64_MIN. */
 static int shim_ns_to_timespec64(
@@ -15263,6 +15332,12 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 shim_crc32_le),
     SHIM_EXPORT("ns_to_timespec64", DRIVER_COMPAT_LINUX_SHIM_NS_TO_TIMESPEC64,
                 shim_ns_to_timespec64),
+    SHIM_EXPORT("ktime_get_real_ts64",
+                DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_REAL_TS64,
+                shim_ktime_get_real_ts64),
+    SHIM_EXPORT("ktime_get_with_offset",
+                DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_WITH_OFFSET,
+                shim_ktime_get_with_offset),
     SHIM_EXPORT("ethtool_op_get_link", DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
                 shim_ethtool_op_get_link),
     SHIM_EXPORT("__crypto_xor", DRIVER_COMPAT_LINUX_SHIM_CRYPTO_XOR,

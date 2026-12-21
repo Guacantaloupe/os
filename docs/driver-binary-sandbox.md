@@ -1,5 +1,18 @@
 # 原始内核驱动二进制兼容沙箱
 
+## Linux 实时时钟接口
+
+Linux shim registry ABI 升至 67。新增 `ktime_get_real_ts64` 和
+`ktime_get_with_offset`。前者将 OS 实时时钟写入经过检查的客体缓冲区。
+后者支持 REAL 和 BOOT，使用纳秒返回值。当前系统尚未维护休眠时间偏移或
+TAI 偏移，TAI 请求会被拒绝。时钟精度受 OS 的 100 Hz 时钟限制。
+
+`scripts/test-linux-time-host.ps1` 覆盖时钟转换、溢出和无时钟来源的情况。
+`scripts/test-linux-clock-ko-qemu.ps1` 使用合成的 Ubuntu 6.8.0-31 ABI
+测试模块，验证真实系统调用、模块初始化和卸载。通过日志位于
+`build/linux-ko-clock-test/os-qemu/serial.log`。该测试模块不代表 e1000e
+已完成硬件初始化。
+
 ## 网络链路查询
 
 Linux shim registry ABI 升至 65。`ethtool_op_get_link` 从已注册且归当前 runner 所有的网卡读取 carrier 状态。当前链路桥接同步更新客体的 NOCARRIER 位。未登记设备和桥接身份不匹配时拒绝调用。`scripts/test-linux-driver-shim-host.ps1` 覆盖上下线状态和所有权检查，延迟工作 host 测试覆盖与 carrier 切换的组合路径。
