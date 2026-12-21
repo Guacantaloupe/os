@@ -1,6 +1,7 @@
 param(
     [string]$DriverPath = 'C:\Windows\System32\drivers\stornvme.sys',
     [ValidateRange(20, 300)][int]$WaitSeconds = 90,
+    [string]$KernelImage = 'esp/kernel.elf',
     [string]$QemuPath = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
     [string]$QemuFirmwarePath = 'C:\Program Files\qemu\share'
 )
@@ -12,8 +13,8 @@ $driverPath = [IO.Path]::GetFullPath($DriverPath)
 $qemu = [IO.Path]::GetFullPath($QemuPath)
 $firmware = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd'
 $baseBoot = [IO.Path]::GetFullPath('esp')
-$outputRoot = [IO.Path]::GetFullPath('build/windows-stornvme-qemu')
-$outputTag = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss')
+$outputTag = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
+$outputRoot = [IO.Path]::GetFullPath("build/windows-stornvme-qemu/verify-$outputTag")
 $bootDirectory = Join-Path $outputRoot "boot-$outputTag"
 $serialLog = Join-Path $outputRoot "qemu-$outputTag.log"
 $stderrLog = Join-Path $outputRoot "qemu-$outputTag-stderr.log"
@@ -35,6 +36,7 @@ function Read-SerialLog([string]$Path) {
 
 foreach ($required in @($driverPath, $qemu, $firmware,
                          (Join-Path $baseBoot 'limine.conf'),
+                         $KernelImage, 'esp/EFI/BOOT/BOOTX64.EFI',
                          'build/ext2-demo.img')) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Required StorNVMe QEMU input is missing: $required"
@@ -51,6 +53,8 @@ $sourceHash = (Get-FileHash -LiteralPath $driverPath -Algorithm SHA256).Hash.ToL
 if ($LASTEXITCODE) { throw 'StorNVMe import audit failed.' }
 
 New-Item -ItemType Directory -Force -Path $outputRoot, $bootDirectory | Out-Null
+& 'scripts/build-linux-smoke.ps1' -OutputDirectory (Join-Path $outputRoot 'smoke')
+$linuxSmokeImage = Join-Path $outputRoot 'smoke/linux-smoke.elf'
 & python 'scripts/package-windows-driver-compat.py' $driverPath `
     --target-isa x86_64 --target-nt-version 10.0.26100.9974 `
     --service-name stornvme --driver-id 65000 --driver-name StorNVMe `
@@ -67,10 +71,24 @@ if ($stage.module_tag -cne 'driver:windows-compat-fde8' -or
     throw 'StorNVMe staging identity/hash does not match the exact source image.'
 }
 
+if ($stage.module_image_tag -cne "driver-module:0000fde8:$sourceHash") {
+    throw 'StorNVMe module tag does not match the source image.'
+}
 $bootConfig = Get-Content -LiteralPath (Join-Path $baseBoot 'limine.conf') -Raw
+# Build a private boot configuration from the shared base. The test driver is
+# appended below, so no driver entries are required in the shared ESP.
+$requiredTags = @('user:root', 'user:supervisor', 'user:driver-control',
+    'linux:smoke', 'osapp:hello', 'fs:fat-demo', 'fs:ext-demo',
+    'driver:uart-echo', 'manifest:driver:uart-echo')
+$pairs = [regex]::Matches($bootConfig,
+    '(?m)^[\t ]*module_path:[^\r\n]*\r?\n[\t ]*module_string:[\t ]*([^\r\n]+)\r?\n?')
+foreach ($pair in $pairs) {
+    if ($pair.Groups[1].Value.Trim() -notin $requiredTags) {
+        $bootConfig = $bootConfig.Replace($pair.Value, '')
+    }
+}
 $modulePaths = [regex]::Matches(
-    $bootConfig,
-    '(?m)^\s*(?:module_path|path):\s*boot\(\):/([^#\s]+)(?:#[0-9a-f]{128})?\s*$')
+    $bootConfig, '(?m)^\s*(?:module_path|path):\s*boot\(\):/([^#\s]+)')
 $copied = [System.Collections.Generic.HashSet[string]]::new(
     [System.StringComparer]::OrdinalIgnoreCase)
 foreach ($match in $modulePaths) {
@@ -80,7 +98,9 @@ foreach ($match in $modulePaths) {
         throw "Unsafe Limine boot path: $relative"
     }
     if (-not $copied.Add($relative)) { continue }
-    $source = Join-Path $baseBoot $relative
+    $source = if ($relative -eq 'linux-smoke.elf') { $linuxSmokeImage } elseif ($relative -eq 'kernel.elf') { $KernelImage } else {
+        Join-Path $baseBoot $relative
+    }
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Limine module is absent from the base boot image: $source"
     }
@@ -107,18 +127,28 @@ foreach ($file in @($stage.runner_file, $stage.manifest_file,
 $bootConfig = [regex]::Replace(
     $bootConfig,
     '(?m)^(\s*(?:module_path|path):\s*boot\(\):/[^#\s]+)#[0-9a-f]{128}', '$1')
-$bootConfig = [regex]::Replace(
-    $bootConfig,
-    '(?m)^\s*module_path:[^\r\n]*\r?\n\s*module_string:\s*driver:windows-compat-fde8\s*$',
-    "    module_path: boot():/$($stage.runner_file)`n    module_string: $($stage.module_tag)")
-$bootConfig = [regex]::Replace(
-    $bootConfig,
-    '(?m)^\s*module_path:[^\r\n]*\r?\n\s*module_string:\s*manifest:driver:windows-compat-fde8\s*$',
-    "    module_path: boot():/$($stage.manifest_file)`n    module_string: $($stage.manifest_tag)")
-$oldModulePattern = '(?m)^\s*module_path:\s*boot\(\):/driver-module-0000fde8-[0-9a-f]{64}\.sys\s*\r?\n\s*module_string:\s*driver-module:0000fde8:[0-9a-f]{64}\s*$'
-$newModulePair = "    module_path: boot():/$($stage.module_image.file)`n" +
+$bootConfig = $bootConfig.TrimEnd() + "`n" + (@(
+    "    module_path: boot():/$($stage.runner_file)",
+    "    module_string: $($stage.module_tag)",
+    "    module_path: boot():/$($stage.manifest_file)",
+    "    module_string: $($stage.manifest_tag)",
+    "    module_path: boot():/$($stage.module_image.file)",
     "    module_string: $($stage.module_image_tag)"
-$bootConfig = [regex]::Replace($bootConfig, $oldModulePattern, $newModulePair)
+) -join "`n") + "`n"
+foreach ($smoke in @(
+    @('windows-pe-smoke.exe', 'windows:pe-smoke'),
+    @('windows-pe-smoke-dll.dll', 'windows:pe-smoke-dll'),
+    @('windows-pe-msvcrt-smoke.exe', 'windows:pe-msvcrt-smoke'),
+    @('windows-pe-win32-smoke.exe', 'windows:pe-win32-smoke'),
+    @('kernel32.dll', 'windows:kernel32'), @('msvcrt.dll', 'windows:msvcrt')
+)) {
+    $source = Join-Path $baseBoot $smoke[0]
+    if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
+        throw "Required Windows smoke image is missing: $source"
+    }
+    Copy-Item -LiteralPath $source -Destination (Join-Path $bootDirectory $smoke[0]) -Force
+    $bootConfig += "    module_path: boot():/$($smoke[0])`n    module_string: $($smoke[1])`n"
+}
 foreach ($tag in @($stage.module_tag, $stage.manifest_tag,
                    $stage.module_image_tag)) {
     if ($bootConfig -notmatch [regex]::Escape($tag)) {
@@ -173,7 +203,7 @@ try {
         if (Test-Path -LiteralPath $serialLog -PathType Leaf) {
             try { $serial = Read-SerialLog $serialLog }
             catch [IO.IOException] { $serial = '' }
-            if ($serial -match 'KERNEL PANIC|HwFindAdapter .*failed|DriverEntry .*failed|Storport block endpoint registered|READ\(16\).*PASS') {
+            if ($serial -match 'KERNEL PANIC|HwFindAdapter .*failed|DriverEntry .*failed|windows driver runner exit status = [1-9]|Storport block endpoint registered') {
                 break
             }
         }
@@ -198,3 +228,8 @@ Write-Output '--- QEMU serial tail ---'
 $serial -split "`r?`n" | Select-Object -Last 100
 Write-Output '--- QEMU stderr tail ---'
 Get-Content -LiteralPath $stderrLog -Tail 40
+if ($serial -match 'KERNEL PANIC|HwFindAdapter .*failed|DriverEntry .*failed|windows driver runner exit status = [1-9]' -or
+    $serial -notmatch 'windows-driver-compat: Storport block endpoint registered') {
+    throw "StorNVMe did not register its block endpoint. Serial log: $serialLog"
+}
+Write-Output 'PASS StorNVMe initialized and registered a block endpoint in QEMU. Block I/O was not tested.'

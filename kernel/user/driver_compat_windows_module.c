@@ -1329,9 +1329,9 @@ int driver_compat_windows_module_storport_start_io(
          (!data_guest_access ||
           data_length > DRIVER_COMPAT_WINDOWS_STORPORT_REQUEST_MAX_BYTES ||
           srb_data_address !=
-              (driver_context->storport.map_buffers == 2U &&
-               os_windows_srb_is_read_write(srb.cdb)
-                   ? 0U : data_guest_address) ||
+              (os_windows_srb_scsi_buffer_mapped(
+                   driver_context->storport.map_buffers, srb.cdb)
+                   ? data_guest_address : 0U) ||
           (data_guest_address & (DRIVER_DMA_PAGE_SIZE - 1U)) ||
           (data_iova & (DRIVER_DMA_PAGE_SIZE - 1U)) ||
           data_iova > UINT64_MAX - data_length ||

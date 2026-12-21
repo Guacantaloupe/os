@@ -2756,9 +2756,8 @@ static int runner_storport_run_srb(const uint8_t cdb[16], uint8_t cdb_length,
                        (uint64_t)"windows Storport SRB extension pages",
                        srb_extension_pages);
     }
-    uint64_t srb_data_buffer = driver_context.storport.map_buffers == 2U &&
-                              os_windows_srb_is_read_write(cdb)
-        ? 0U : data_guest_address;
+    uint64_t srb_data_buffer = os_windows_srb_scsi_buffer_mapped(
+        driver_context.storport.map_buffers, cdb) ? data_guest_address : 0U;
     if (os_windows_srb_build_scsi(
             srb, sizeof(srb), extended_srb, cdb, cdb_length,
             data_length, srb_data_buffer, srb_flags,

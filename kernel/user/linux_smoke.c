@@ -27,7 +27,7 @@ static s64 linux_syscall6(u64 number, u64 a1, u64 a2, u64 a3, u64 a4,
 }
 
 static void linux_smoke_diagnostic(const char *message, u64 length) {
-    (void)linux_syscall3(LINUX_X86_64_SYS_WRITE, 2, (u64)message, length);
+    (void)linux_syscall3(LINUX_X86_64_SYS_WRITE, 1, (u64)message, length);
 }
 
 #define LINUX_SMOKE_DIAGNOSTIC(message) \

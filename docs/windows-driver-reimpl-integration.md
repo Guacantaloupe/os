@@ -1,5 +1,25 @@
 # Windows driver reimplementation integration status
 
+## Storport request mapping and isolated NVMe checks
+
+The current EXECUTE_SCSI path applies the same MapBuffers policy when building
+an SRB, validating it, and handling scatter/gather queries. Mode 0 leaves
+DataBuffer null. Modes 1 and 2 map non-read/write requests and leave it null
+for read/write requests. The DMA address remains available through the
+scatter/gather interface. Mode 3, IO_CONTROL and WMI requests remain outside
+this path. See Microsoft's [Storport configuration reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/ns-storport-_port_configuration_information).
+
+`scripts/run-windows-stornvme-qemu.ps1` now builds an isolated boot tree and
+fails if the block endpoint is not registered. Supply a build-matched
+10.0.26100.9974 driver with `-DriverPath` when the host's installed driver
+has a different version. `-KernelImage` selects the kernel without changing
+the shared ESP. Registration alone does not verify block I/O.
+
+The latest QEMU check with the 9974 StorNVMe image reached DriverEntry and
+failed at StorPortInitialize. The reported feature mask was 0xC003B1B8,
+including 0xC0000000 outside the current profile's accepted mask. Those bits
+remain rejected until their behavior is established.
+
 This note records the integration state of the supplied clean-room source tree.
 The snapshot is already vendored under
 [`third_party/windows-driver-reimpl`](../third_party/windows-driver-reimpl/)

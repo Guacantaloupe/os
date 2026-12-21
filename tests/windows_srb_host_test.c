@@ -18,6 +18,17 @@ int main(void) {
     CHECK(driver_compat_x64_init(guest, code, sizeof(code), NULL, 0U) == 0);
     CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, sizeof(packet), &address) == 0);
 
+    const uint8_t inquiry[16] = {0x12U};
+    const uint8_t write16[16] = {0x8AU};
+    CHECK(!os_windows_srb_scsi_buffer_mapped(0U, inquiry));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(0U, cdb));
+    CHECK(os_windows_srb_scsi_buffer_mapped(1U, inquiry));
+    CHECK(os_windows_srb_scsi_buffer_mapped(2U, inquiry));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(2U, cdb));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(2U, write16));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(2U, NULL));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(255U, inquiry));
+
     for (int extended = 0; extended < 2; ++extended) {
         int size = os_windows_srb_build_scsi(packet, sizeof(packet), extended,
             cdb, 10U, 512U, 0xFFFF680000001000ULL, 0x40U, 0x12340U);

@@ -5843,14 +5843,13 @@ static int shim_storport_get_scatter_gather_list(
     data_length = srb.transfer_length;
     data_buffer = srb.data_buffer;
     data_guest_access = os_windows_srb_data_guest_access(srb.flags);
-    int map_buffers_omits_rw = context->storport.map_buffers == 2U &&
-                               os_windows_srb_is_read_write(srb.cdb);
+    int buffer_mapped = os_windows_srb_scsi_buffer_mapped(
+        context->storport.map_buffers, srb.cdb);
     if (!data_length ||
         data_length != context->storport_request_data_length ||
         !data_guest_access ||
-        (map_buffers_omits_rw ? data_buffer != 0U
-                              : data_buffer !=
-                                    context->storport_request_data_guest) ||
+        data_buffer != (buffer_mapped
+            ? context->storport_request_data_guest : 0U) ||
         context->storport_request_data_iova > UINT64_MAX - data_length ||
         !driver_compat_x64_guest_range_accessible(
             guest, context->storport_request_data_guest, data_length,

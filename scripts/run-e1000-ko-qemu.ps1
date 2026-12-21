@@ -5,7 +5,8 @@ param(
     [string]$KernelImage = 'esp/kernel.elf',
     [ValidateRange(300, 30000)][int]$AutoStopTicks = 3000,
     [switch]$MinimalBoot,
-    [switch]$RequireDhcp
+    [switch]$RequireDhcp,
+    [switch]$RequireLinuxSmoke
 )
 
 $ErrorActionPreference = 'Stop'
@@ -105,6 +106,8 @@ $qemuProcess = $null
 
 New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
     Out-Null
+& 'scripts/build-linux-smoke.ps1' -OutputDirectory (Join-Path $outputDirectory 'smoke')
+$linuxSmokeImage = Join-Path $outputDirectory 'smoke/linux-smoke.elf'
 
 & python 'scripts/package-linux-driver-compat.py' $ko $symvers `
     --allowlist $allowlist `
@@ -207,7 +210,9 @@ foreach ($match in $bootFiles) {
         [IO.Path]::IsPathRooted($relativePath)) {
         throw "Unsafe boot file path in Limine config: $relativePath"
     }
-    $source = if ($relativePath -eq 'kernel.elf') {
+    $source = if ($relativePath -eq 'linux-smoke.elf') {
+        $linuxSmokeImage
+    } elseif ($relativePath -eq 'kernel.elf') {
         $KernelImage
     } else {
         Join-Path 'esp' $relativePath
@@ -331,6 +336,10 @@ try {
                 throw "Linux .ko QEMU guest failed at '$failureMarker'. Serial log: $logPath"
             }
         }
+        if ($RequireLinuxSmoke -and
+            $serial -match 'Linux (?:x86-64 syscall slice|smoke failure:|execve [^\r\n]*):? ?FAIL') {
+            throw "Linux syscall smoke failed. Serial log: $logPath"
+        }
         if ($serial -match '(?m)^USER FAULT [^\r\n]* after linux-ko-e1000\b') {
             throw "Linux .ko runner faulted in Ring 3. Serial log: $logPath"
         }
@@ -356,6 +365,11 @@ try {
         -not $serial.Contains($stopMarker) -or
         -not $serial.Contains($exitMarker)) {
         throw "QEMU did not complete Linux .ko init, unload, and cleanup within $WaitSeconds seconds. Serial log: $logPath"
+    }
+    if ($RequireLinuxSmoke -and
+        (-not $serial.Contains('Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS') -or
+         -not $serial.Contains('Linux execve argv/envp: PASS'))) {
+        throw "Linux syscall or execve smoke did not pass. Serial log: $logPath"
     }
 } finally {
     if ($qemuProcess -and -not $qemuProcess.HasExited) {

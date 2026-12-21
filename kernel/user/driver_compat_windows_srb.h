@@ -35,6 +35,15 @@ static inline int os_windows_srb_is_read_write(const uint8_t cdb[16]) {
                    cdb[0] == 0xA8U || cdb[0] == 0xAAU);
 }
 
+/* The runner currently issues EXECUTE_SCSI requests. IO_CONTROL and WMI
+ * have separate mapping rules and are outside this request path. */
+static inline int os_windows_srb_scsi_buffer_mapped(
+    uint8_t map_buffers, const uint8_t cdb[16]) {
+    if (!cdb) return 0;
+    return (map_buffers == 1U || map_buffers == 2U) &&
+           !os_windows_srb_is_read_write(cdb);
+}
+
 /* The Storport CPU view of a DATA_IN buffer is read-only while the device
  * owns its DMA_WRITE lease. DATA_OUT buffers remain read/write for the
  * existing serialized guest path. Reject ambiguous/missing direction flags. */
