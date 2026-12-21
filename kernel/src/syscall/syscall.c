@@ -3836,9 +3836,10 @@ static int linux_aarch64_poll_core(thread_t *thread,
         linux_aarch64_socket_release(process, held[i]);
     }
     uint64_t event_flags = spin_lock_irqsave(&process->lock);
+    /* A concurrent close can leave poll holding the last reference. */
     for (uint64_t i = 0; i < count; ++i)
         if (held_eventfds[i] && linux_eventfd_drop(held_eventfds[i]))
-            kpanic("AArch64 poll dropped a live eventfd reference");
+            kfree(held_eventfds[i]);
     spin_unlock_irqrestore(&process->lock, event_flags);
     kfree(storage);
     if (polled < 0) return -(error > 0 ? error : 5);
@@ -8651,9 +8652,10 @@ static int linux_x86_64_poll_core(thread_t *thread,
     }
     uint64_t event_flags =
         spin_lock_irqsave(&thread->linux_process->lock);
+    /* A concurrent close can leave poll holding the last reference. */
     for (uint64_t i = 0; i < count; ++i)
         if (held_eventfds[i] && linux_eventfd_drop(held_eventfds[i]))
-            kpanic("x86-64 poll dropped a live eventfd reference");
+            kfree(held_eventfds[i]);
     spin_unlock_irqrestore(&thread->linux_process->lock, event_flags);
     kfree(storage);
     if (socket_ready < 0) return -socket_error;

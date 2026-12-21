@@ -18,6 +18,7 @@
 #include <unistd.h>
 #include "linux_signalfd_smoke.h"
 #include "linux_futex_bitset_smoke.h"
+#include "linux_eventfd_poll_smoke.h"
 
 static _Thread_local unsigned int tls_counter = 7;
 static pthread_mutex_t sync_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -752,6 +753,11 @@ done:
 }
 
 int main(void) {
+    int eventfd_poll_pass = linux_eventfd_poll_close_smoke();
+    static const char eventfd_poll_ok[] = "mlibc concurrent eventfd poll close PASS\n";
+    static const char eventfd_poll_fail[] = "mlibc concurrent eventfd poll close FAIL\n";
+    (void)write(STDOUT_FILENO, eventfd_poll_pass ? eventfd_poll_ok : eventfd_poll_fail,
+                eventfd_poll_pass ? sizeof(eventfd_poll_ok) - 1 : sizeof(eventfd_poll_fail) - 1);
     int futex_pass = linux_futex_bitset_smoke();
     static const char futex_ok[] = "mlibc concurrent futex bitsets PASS\n";
     static const char futex_fail[] = "mlibc concurrent futex bitsets FAIL\n";
