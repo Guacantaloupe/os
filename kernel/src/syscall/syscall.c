@@ -15417,6 +15417,13 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             sched_unlock();
             return (uint64_t)rc;
         }
+    case SYS_CPU_INFO: {
+        int count = smp_cpu_count();
+        percpu_t *cpu = percpu_self();
+        if (count <= 0 || !cpu || cpu->cpu_index >= (uint32_t)count)
+            return UINT64_MAX;
+        return ((uint64_t)(uint32_t)count << 32) | cpu->cpu_index;
+    }
     case SYS_ABI_INFO: {
         if (a2 < 16) return (uint64_t)-1;
         kernel_abi_info_t info = {
@@ -15476,7 +15483,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_AMD_GART_GEOMETRY |
                         KERNEL_ABI_FEATURE_AMD_IP_DISCOVERY_TMR_READ |
                         KERNEL_ABI_FEATURE_SEC2_UCODE_FUSE_VERSION |
-                        KERNEL_ABI_FEATURE_NVIDIA_WPR_HW_STATE,
+                        KERNEL_ABI_FEATURE_NVIDIA_WPR_HW_STATE |
+                        KERNEL_ABI_FEATURE_CPU_INFO,
 #elif defined(__aarch64__)
             .architecture = KERNEL_ABI_ARCH_AARCH64,
             .features = KERNEL_ABI_FEATURE_CAPABILITIES |
@@ -15509,7 +15517,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_PCIX_MMRBC_UPDATE |
                         KERNEL_ABI_FEATURE_NETDEV_ENDPOINT_BINDING |
                         KERNEL_ABI_FEATURE_NETDEV_TX_QUEUE |
-                        KERNEL_ABI_FEATURE_NETDEV_RX_SUBMIT,
+                        KERNEL_ABI_FEATURE_NETDEV_RX_SUBMIT |
+                        KERNEL_ABI_FEATURE_CPU_INFO,
 #endif
             .reserved = 0,
         };

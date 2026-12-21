@@ -58,6 +58,11 @@
 #define DRIVER_COMPAT_RUNNER_DPC_DRAIN_MAX_TICKS (10U * KERNEL_CLOCK_TICK_HZ)
 #define DRIVER_COMPAT_RUNNER_STORPORT_ISR_MAX_TICKS \
     (10U * KERNEL_CLOCK_TICK_HZ)
+#define DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_MAX_TICKS \
+    (180U * KERNEL_CLOCK_TICK_HZ)
+#define DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_STEP_BATCH 64U
+#define DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_SAMPLE_TICKS \
+    (5U * KERNEL_CLOCK_TICK_HZ)
 #define DRIVER_COMPAT_RUNNER_REQUEST_BASE 0x200000000ULL
 #define DRIVER_COMPAT_RUNNER_NATIVE_STAGING 0x300000000ULL
 #define DRIVER_COMPAT_RUNNER_NATIVE_CODE 0x300100000ULL
@@ -1287,6 +1292,9 @@ static __attribute__((noreturn)) void runner_exit(uint64_t status) {
         resource_cleanup_failed = 1;
     if (runner_storport_registry_cleanup() != 0)
         resource_cleanup_failed = 1;
+    if (driver_compat_windows_shim_cleanup_storport_dma(
+            &driver_context, &guest) != 0)
+        resource_cleanup_failed = 1;
     if (runner_dma_cleanup() != 0)
         resource_cleanup_failed = 1;
     if (resource_cleanup_failed && !cache_cleanup_failed) status = 18U;
@@ -2134,6 +2142,10 @@ static int runner_storport_mmio_sync_hook(
     if (context->uncached_extension.active &&
         runner_storport_dma_sync(context->uncached_extension.iova,
             context->uncached_extension.requested_size, 1U) != 0)
+        return -1;
+    if (context->storport_dma_arena.active &&
+        runner_storport_dma_sync(context->storport_dma_arena.iova,
+            context->storport_dma_arena.requested_size, 1U) != 0)
         return -1;
     if (context->storport_request_active &&
         !context->storport_request_completed &&
@@ -4351,9 +4363,73 @@ static int runner_storport_initialize(void) {
 }
 
 /* Run discovery and retain its bounded BAR lease/workspace for initialization. */
+/* Inspect the last NVMe admin command and completion in the delegated
+ * common buffer when discovery times out. The register and buffer ranges
+ * remain restricted to this device's mapped apertures. */
+static void runner_storport_nvme_discovery_snapshot(
+    const kernel_device_info_t *device) {
+    const driver_compat_windows_dma_allocation_t *dma =
+        &driver_context.uncached_extension;
+    if (!device || device->class_code != 0x010802U || !dma->active ||
+        !dma->cpu_mapped || !dma->dma_mapped || !dma->region_installed)
+        return;
+    for (uint32_t i = 0U; i < guest.mmio_region_count; ++i) {
+        const driver_compat_x64_mmio_region_t *region = &guest.mmio_regions[i];
+        if (!region->host_base || region->size < 0x1008U) continue;
+        volatile const uint32_t *regs =
+            (volatile const uint32_t *)(const void *)region->host_base;
+        uint32_t aqa = regs[0x24U / 4U];
+        uint64_t queues[2] = {
+            (uint64_t)regs[0x28U / 4U] | (uint64_t)regs[0x2CU / 4U] << 32U,
+            (uint64_t)regs[0x30U / 4U] | (uint64_t)regs[0x34U / 4U] << 32U
+        };
+        uint32_t depth[2] = {(aqa & 0xFFFU) + 1U, ((aqa >> 16U) & 0xFFFU) + 1U};
+        /* CAP.DSTRD is bits 35:32, in the second CAP dword. */
+        uint64_t stride = 4ULL << (regs[1] & 0xFU);
+        uint32_t tail[2] = {UINT32_MAX, UINT32_MAX};
+        uint32_t count = guest.debug_mmio_write_trace_count;
+        uint32_t start = count < DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX
+            ? 0U : guest.debug_mmio_write_trace_next;
+        for (uint32_t j = 0U; j < count; ++j) {
+            const driver_compat_x64_mmio_write_trace_t *write =
+                &guest.debug_mmio_write_trace[(start + j) %
+                    DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX];
+            if (write->address == region->guest_base + 0x1000U)
+                tail[0] = (uint32_t)write->value;
+            if (write->address == region->guest_base + 0x1000U + stride)
+                tail[1] = (uint32_t)write->value;
+        }
+        for (uint32_t q = 0U; q < 2U; ++q) {
+            uint64_t entry_size = q ? 16U : 64U;
+            if (tail[q] == UINT32_MAX || tail[q] >= depth[q] ||
+                queues[q] < dma->iova) continue;
+            uint64_t offset = queues[q] - dma->iova;
+            uint64_t slot = (tail[q] + depth[q] - 1U) % depth[q];
+            if (offset > dma->requested_size ||
+                slot * entry_size + entry_size > dma->requested_size - offset)
+                continue;
+            volatile const uint32_t *entry = (volatile const uint32_t *)(uintptr_t)
+                (dma->host_base + offset + slot * entry_size);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport NVMe admin queue/slot", (uint64_t)q << 32U | slot);
+            for (uint32_t word = 0U; word < (q ? 4U : 16U); ++word) {
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport NVMe admin dword index", word);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport NVMe admin dword", entry[word]);
+            }
+        }
+        break;
+    }
+}
+
 static int runner_storport_find_adapter(void) {
     driver_compat_windows_storport_registration_t *registration =
         &driver_context.storport;
+    uint64_t cpu_info = syscall1(SYS_CPU_INFO, 0U);
+    if (cpu_info != UINT64_MAX)
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport online CPU count",
+                       cpu_info >> 32U);
     kernel_device_info_t device_info = {0};
     uint8_t config[DRIVER_COMPAT_RUNNER_STORPORT_CONFIG_SIZE] = {0};
     uint8_t access_range[DRIVER_COMPAT_RUNNER_STORPORT_ACCESS_RANGE_SIZE *
@@ -4370,6 +4446,7 @@ static int runner_storport_find_adapter(void) {
     uint32_t return_status = UINT32_MAX;
     uint32_t slot_number;
     uint64_t mmio_bytes;
+    int discovery_bus_master_enabled = 0;
     int result = -1;
     storport_find_adapter_failure = 0U;
     storport_find_adapter_return_status = UINT32_MAX;
@@ -4531,8 +4608,8 @@ static int runner_storport_find_adapter(void) {
         goto cleanup;
     }
 
-    /* The Storport discovery callback may map/use the BAR, but this runner
-     * does not grant or enable PCI bus mastering without a DMA lifecycle. */
+    /* Start discovery with bus mastering disabled. The kernel permits it
+     * only after this device has a live, authorized IOMMU mapping. */
     if ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
                           driver_context.device_cap_handle, 0U) != 0 ||
         driver_pci_config_read(driver_context.device_cap_handle, 0x04U, 16U,
@@ -4545,18 +4622,125 @@ static int runner_storport_find_adapter(void) {
         goto cleanup;
     }
 
-    if (driver_compat_windows_module_storport_find_adapter(
+    if (driver_compat_x64_set_mmio_write_sync_hook(
+            &guest, runner_storport_mmio_sync_hook, &driver_context) != 0 ||
+        driver_compat_windows_module_storport_find_adapter(
             &module, extension_address, argument_address, setup_address,
             again_address,
             DRIVER_COMPAT_RUNNER_FUEL) != 0) {
         storport_find_adapter_failure = 7U;
         goto cleanup;
     }
+    uint64_t discovery_deadline = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_MAX_TICKS);
+    uint64_t next_discovery_sample = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_SAMPLE_TICKS);
+    uint32_t discovery_steps = 0U;
     while (module.state ==
            DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_FIND_ADAPTER_RUNNING) {
+        const driver_compat_windows_dma_allocation_t *dma =
+            &driver_context.uncached_extension;
+        if (!discovery_bus_master_enabled && dma->active && dma->dma_mapped &&
+            dma->cpu_mapped && dma->region_installed &&
+            driver_context.dma_active_pages &&
+            driver_context.dma_active_pages <= driver_context.dma_page_quota) {
+            if ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
+                                  driver_context.device_cap_handle, 1U) != 0) {
+                storport_find_adapter_failure = 22U;
+                goto cleanup;
+            }
+            discovery_bus_master_enabled = 1;
+        }
+        uint64_t now = syscall0(SYS_CLOCK_TICKS);
+        if (now >= next_discovery_sample) {
+            driver_compat_windows_hostcall_diagnostic_t hostcall = {0};
+            driver_compat_windows_shim_hostcall_diagnostics(&hostcall);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery guest RIP", guest.rip);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery fuel", guest.fuel_remaining);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery MMIO reads",
+                guest.debug_mmio_read_count);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery last MMIO address",
+                guest.debug_mmio_last_address);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery last MMIO value",
+                guest.debug_mmio_last_value);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery last shim", hostcall.shim_id);
+            next_discovery_sample = runner_deadline_after_ticks(
+                DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_SAMPLE_TICKS);
+        }
+        if (now >= discovery_deadline) {
+            runner_storport_nvme_discovery_snapshot(&device_info);
+            static const char *const register_names[] = {
+                "Storport discovery RAX", "Storport discovery RCX",
+                "Storport discovery RDX", "Storport discovery RSI",
+                "Storport discovery RDI", "Storport discovery RSP",
+                "Storport discovery R8", "Storport discovery R9"
+            };
+            static const uint8_t registers[] = {
+                DRIVER_COMPAT_X64_RAX, DRIVER_COMPAT_X64_RCX,
+                DRIVER_COMPAT_X64_RDX, DRIVER_COMPAT_X64_RSI,
+                DRIVER_COMPAT_X64_RDI, DRIVER_COMPAT_X64_RSP,
+                DRIVER_COMPAT_X64_R8, DRIVER_COMPAT_X64_R9
+            };
+            for (uint32_t i = 0U; i < sizeof(registers); ++i)
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)register_names[i],
+                               guest.gpr[registers[i]]);
+            uint64_t stack[8];
+            if (driver_compat_x64_guest_copy_from(&guest,
+                    guest.gpr[DRIVER_COMPAT_X64_RSP], stack, sizeof(stack)) == 0)
+                for (uint32_t i = 0U; i < 8U; ++i) {
+                    (void)syscall2(SYS_DEBUG_U64,
+                        (uint64_t)"Storport discovery stack index", i);
+                    (void)syscall2(SYS_DEBUG_U64,
+                        (uint64_t)"Storport discovery stack value", stack[i]);
+                }
+            uint32_t count = guest.debug_mmio_write_trace_count;
+            uint32_t start = count < DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX
+                ? 0U : guest.debug_mmio_write_trace_next;
+            for (uint32_t i = 0U; i < count; ++i) {
+                const driver_compat_x64_mmio_write_trace_t *trace =
+                    &guest.debug_mmio_write_trace[(start + i) %
+                        DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX];
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport discovery MMIO write address", trace->address);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport discovery MMIO write value", trace->value);
+            }
+            storport_find_adapter_failure = 21U;
+            goto cleanup;
+        }
         driver_compat_windows_module_step_result_t step = runner_module_step();
         if (step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED ||
             step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_ERROR) {
+            runner_storport_nvme_discovery_snapshot(&device_info);
+            /* MarkDeviceFailedEx can carry a guest UTF-16 description. Capture
+             * the bounded diagnostic before the discovery workspace is freed. */
+            if (guest.fault == DRIVER_COMPAT_X64_FAULT_HOSTCALL_REJECTED &&
+                guest.gpr[DRIVER_COMPAT_X64_RCX] == 0x100DU) {
+                uint64_t description = 0U;
+                uint64_t stack = guest.gpr[DRIVER_COMPAT_X64_RSP];
+                char text[96] = {0};
+                if (stack <= UINT32_MAX - 0x38U &&
+                    driver_compat_x64_guest_copy_from(
+                        &guest, stack + 0x30U, &description,
+                        sizeof(description)) == 0 && description) {
+                    for (uint32_t i = 0U; i + 1U < sizeof(text); ++i) {
+                        uint16_t ch;
+                        if (description > UINT32_MAX - 2U * i ||
+                            driver_compat_x64_guest_copy_from(
+                                &guest, description + 2U * i, &ch,
+                                sizeof(ch)) != 0 || !ch)
+                            break;
+                        text[i] = ch >= 32U && ch < 127U ? (char)ch : '?';
+                    }
+                    if (text[0]) runner_log(text);
+                }
+            }
             storport_find_adapter_failure = 8U;
             goto cleanup;
         }
@@ -4566,7 +4750,9 @@ static int runner_storport_find_adapter(void) {
             storport_find_adapter_failure = 9U;
             goto cleanup;
         }
-        (void)syscall1(SYS_YIELD, 0);
+        if ((++discovery_steps &
+             (DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_STEP_BATCH - 1U)) == 0U)
+            (void)syscall1(SYS_YIELD, 0);
     }
     if (module.state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
         driver_compat_windows_module_take_storport_find_adapter_result(
@@ -4629,6 +4815,14 @@ static int runner_storport_find_adapter(void) {
     }
 
 cleanup:
+    /* Stop device DMA before tearing down discovery mappings on every path. */
+    if (driver_context.device_cap_handle < CAP_HANDLE_LIMIT &&
+        (int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
+                          driver_context.device_cap_handle, 0U) != 0) {
+        storport_find_adapter_failure = 15U;
+        result = -1;
+    }
+    discovery_bus_master_enabled = 0;
     if (result == 1) {
         if (guest.state == DRIVER_COMPAT_X64_HALTED &&
             !storport_workspace_address && setup_address &&
@@ -4651,12 +4845,6 @@ cleanup:
             storport_find_adapter_failure = 17U;
             result = -1;
         }
-    }
-    if (driver_context.device_cap_handle < CAP_HANDLE_LIMIT &&
-        ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
-                           driver_context.device_cap_handle, 0U) != 0)) {
-        storport_find_adapter_failure = 15U;
-        result = -1;
     }
     if (result != 1 && driver_context.device_cap_handle < CAP_HANDLE_LIMIT &&
         driver_context.mmio_cap_handle < CAP_HANDLE_LIMIT &&
@@ -5515,6 +5703,29 @@ void _start(void) {
             driver_compat_windows_shim_storport_diagnostics(&diagnostics);
             driver_compat_windows_shim_hostcall_diagnostics(&hostcall);
             runner_log("windows-driver-compat: HwFindAdapter setup or validation failed");
+            uint64_t caller = 0U;
+            if (driver_compat_x64_guest_copy_from(&guest,
+                    guest.gpr[DRIVER_COMPAT_X64_RSP], &caller,
+                    sizeof(caller)) == 0)
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"windows HwFindAdapter hostcall return address",
+                    caller);
+            for (uint32_t i = 0U;
+                 i < driver_context.storport_notification_trace_count &&
+                 i < DRIVER_COMPAT_WINDOWS_STORPORT_NOTIFICATION_TRACE_MAX;
+                 ++i) {
+                const driver_compat_windows_storport_notification_trace_t *trace =
+                    &driver_context.storport_notification_trace[i];
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"windows HwFindAdapter notification index/type",
+                    ((uint64_t)i << 32U) | trace->notification_type);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"windows HwFindAdapter notification result",
+                    (uint32_t)trace->handler_result);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"windows HwFindAdapter notification argument",
+                    trace->argument1);
+            }
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows HwFindAdapter failure stage",
                            storport_find_adapter_failure);
@@ -5533,6 +5744,12 @@ void _start(void) {
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows HwFindAdapter last shim detail",
                            hostcall.detail);
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"windows HwFindAdapter extended detail",
+                           hostcall.extended_function_detail);
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"windows HwFindAdapter extended argument",
+                           hostcall.extended_function_argument);
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows HwFindAdapter last shim arg1",
                            hostcall.argument1);

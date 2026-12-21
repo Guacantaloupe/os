@@ -1,6 +1,23 @@
 #ifndef OS_USER_DRIVER_COMPAT_WINDOWS_STORPORT_LAYOUT_H
 #define OS_USER_DRIVER_COMPAT_WINDOWS_STORPORT_LAYOUT_H
 
+#include <stdint.h>
+
+/* Public FeatureSupport bits describe miniport capabilities. The two high
+ * bits observed in StorNVMe 10.0.26100.9974 have no published meaning. They
+ * are retained as opaque metadata only in explicitly enabled probe builds.
+ * They never authorize an operation or enable a Storport callback. */
+#define DRIVER_COMPAT_WINDOWS_STORPORT_PUBLIC_FEATURES 0x0003FFFFU
+#define DRIVER_COMPAT_WINDOWS_STORPORT_PROBE_FEATURES 0xC0000000U
+
+static inline int driver_compat_windows_storport_features_valid(uint32_t flags) {
+    uint32_t accepted = DRIVER_COMPAT_WINDOWS_STORPORT_PUBLIC_FEATURES;
+#if defined(OS_STORPORT_PROBE_OPAQUE_FEATURES) && OS_STORPORT_PROBE_OPAQUE_FEATURES
+    accepted |= DRIVER_COMPAT_WINDOWS_STORPORT_PROBE_FEATURES;
+#endif
+    return (flags & ~accepted) == 0U;
+}
+
 /* Windows 8+ x64 PORT_CONFIGURATION_INFORMATION wire layout.
  * On x64, MiniportDumpData replaces the legacy Reserved pointer and the new
  * SrbType/AddressType fields occupy the two reserved bytes before SlotNumber.

@@ -50,7 +50,12 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 20U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 22U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_BASE \
+    (DRIVER_COMPAT_WINDOWS_DMA_GUEST_BASE + 0x200000ULL)
+#define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_HOST \
+    (DRIVER_COMPAT_WINDOWS_DMA_HOST_BASE + 0x200000ULL)
+#define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_BLOCK_MAX 64U
 #define DRIVER_COMPAT_WINDOWS_IRP_ALLOCATION_MAX 16U
 #define DRIVER_COMPAT_WINDOWS_SHIM_CALL_CONTEXT_MAGIC \
     0x4F5357494E43414CULL
@@ -231,7 +236,9 @@ typedef struct {
     uint64_t guest_lock_address;
     uint8_t old_irql;
     uint8_t acquire_kind;
-    uint8_t reserved[6];
+    uint8_t storport_lock_kind;
+    uint8_t reserved;
+    uint32_t storport_lock_context;
 } driver_compat_windows_spinlock_frame_t;
 
 /* Trusted copy of the supported x64 HW_INITIALIZATION_DATA prefix. Callback
@@ -289,6 +296,13 @@ typedef struct {
     uint32_t dma_mapped;
     uint32_t region_installed;
 } driver_compat_windows_dma_allocation_t;
+
+typedef struct {
+    uint64_t offset;
+    uint64_t size;
+    uint32_t cache_type;
+    uint32_t active;
+} driver_compat_windows_storport_dma_block_t;
 
 /* Guest KDPC storage is opaque. Trusted runner metadata owns callback identity,
  * queue state, and arguments; the device or guest cannot rewrite this state. */
@@ -423,6 +437,9 @@ typedef struct {
     uint64_t storport_pool_allocations[
         DRIVER_COMPAT_WINDOWS_STORPORT_POOL_MAX];
     driver_compat_windows_dma_allocation_t uncached_extension;
+    driver_compat_windows_dma_allocation_t storport_dma_arena;
+    driver_compat_windows_storport_dma_block_t storport_dma_blocks[
+        DRIVER_COMPAT_WINDOWS_STORPORT_DMA_BLOCK_MAX];
     uint32_t dpc_count;
     uint32_t dpc_reserved;
     uint64_t dpc_queue_order;
@@ -531,6 +548,9 @@ typedef struct {
     uint32_t extended_function_code;
     uint32_t extended_function_seen;
     uint64_t extended_function_status;
+    uint32_t extended_function_detail;
+    uint32_t extended_function_reserved;
+    uint64_t extended_function_argument;
     uint64_t storport_notification_type;
 } driver_compat_windows_hostcall_diagnostic_t;
 
@@ -611,6 +631,9 @@ int driver_compat_windows_shim_dispatch_hostcall(
  * supervisor cleanup for drivers that fail to call MmUnmapIoSpace. */
 int driver_compat_windows_shim_cleanup_mmio(
     const driver_compat_windows_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance);
+int driver_compat_windows_shim_cleanup_storport_dma(
+    driver_compat_windows_driver_context_t *context,
     driver_compat_x64_instance_t *instance);
 
 /* Validate one single-stack, synchronous WDM IRP against a driver-owned

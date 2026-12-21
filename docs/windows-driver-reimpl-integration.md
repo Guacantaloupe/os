@@ -15,10 +15,39 @@ fails if the block endpoint is not registered. Supply a build-matched
 has a different version. `-KernelImage` selects the kernel without changing
 the shared ESP. Registration alone does not verify block I/O.
 
-The latest QEMU check with the 9974 StorNVMe image reached DriverEntry and
-failed at StorPortInitialize. The reported feature mask was 0xC003B1B8,
-including 0xC0000000 outside the current profile's accepted mask. Those bits
-remain rejected until their behavior is established.
+The 9974 StorNVMe image reports feature mask 0xC003B1B8. The default profile
+rejects the two undocumented high bits. The explicit
+`-ProbeOpaqueFeatureFlags` option retains them as metadata for experiments.
+They grant no additional operations. The driver image used in this probe has
+SHA-256 `0c93c92a08e1b4f3936643fc35204fe5dbe7a6b5d469bef27773cb6ff1e9be3d`.
+
+Discovery supports checked DPC registration and serialized Storport lock
+handles. A failed discovery discards its unused DPC registrations. The probe
+also implements extended function 81, `StorPortDelayExecution`, using a
+tick-rounded sleep below DISPATCH_LEVEL and bounded stalls at higher IRQL.
+Extended function 109 writes the current IRQL to checked guest storage.
+See the [Microsoft delay contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nf-storport-storportdelayexecution).
+Discovery has a 180-second guest-clock deadline and periodic diagnostic samples.
+It enables PCI bus mastering only while a kernel-authorized DMA mapping is
+live, and disables it before discovery cleanup. The optional `-NativeDbt` flag
+selects the existing x86 native translation backend for the probe.
+The host tests cover DPC ownership, lock nesting, failure cleanup and delay
+argument validation. Hardware completion still requires a successful QEMU run.
+
+The AArch64 manifest generator accepts a single read-only, validated driver
+module image alongside the memory broker and managed endpoint. A software-only
+ARM64 runner was cross-compiled with the AMD64 guest image. PCI, MMIO and DMA
+delegation for Windows drivers on AArch64 remain unavailable.
+
+The bounded Storport DMA arena supports write-back allocations with checked
+address limits, boundaries, exact frees and IOVA translation. In a four-CPU
+QEMU NVMe probe, the 9974 miniport allocated DMA buffers and completed NVMe
+Identify Controller and Identify Namespace commands. Discovery then reported
+that processor information initialization failed, so the block endpoint was
+not registered. This probe does not establish read/write support for StorNVMe.
+The runtime exposes the scheduler's current CPU and online count through
+`SYS_CPU_INFO` and implements a single processor group and memory node for
+the corresponding Storport queries. Larger topologies require further work.
 
 This note records the integration state of the supplied clean-room source tree.
 The snapshot is already vendored under

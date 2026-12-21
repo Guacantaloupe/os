@@ -169,6 +169,9 @@ def main() -> int:
                               "a x86_64 target and a Memory Broker capability"))
     parser.add_argument("--trace-storahci", action="store_true",
                         help="include verbose StorAHCI guest state diagnostics")
+    parser.add_argument("--probe-opaque-storport-features", action="store_true",
+                        help="experimental: retain two observed undocumented "
+                             "StorNVMe feature bits without enabling operations")
     parser.add_argument("--service-name", required=True,
                         help="Windows service name passed to DriverEntry")
     parser.add_argument("--driver-id", required=True,
@@ -389,6 +392,8 @@ def main() -> int:
             ]
             if arguments.trace_storahci:
                 flags.append("-DOS_STORAHCI_VERBOSE_TRACE=1")
+            if arguments.probe_opaque_storport_features:
+                flags.append("-DOS_STORPORT_PROBE_OPAQUE_FEATURES=1")
             if arguments.target_isa == "x86_64":
                 flags.extend(("-mno-red-zone", "-mno-mmx", "-mno-avx"))
 

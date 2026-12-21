@@ -880,6 +880,12 @@ still require validation through the software or hardware path.
 
 ## KWin memory and filesystem checkpoint (2026-12-20)
 
+The original `build/qemu-x86-kwin-nested.log` recorded an ENOMEM for a
+532480-byte anonymous mapping with 937 regions. The baseline had a 1024-region
+limit and 512 MiB process and global page limits. The old trace did not record
+page totals, so it cannot establish which page allocation limit was reached.
+The current failure trace includes process, break and global page counts.
+
 Adjacent private anonymous mappings now share interval metadata. Partial
 `munmap`, `mprotect`, and `mremap` split or join intervals as needed. The
 mlibc smoke covers 1152 adjacent mappings and concurrent syscall returns.

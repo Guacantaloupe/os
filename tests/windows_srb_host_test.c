@@ -2,12 +2,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include "driver_compat_windows_srb.h"
+#include "driver_compat_windows_storport_layout.h"
 
 #define CHECK(e) do { if (!(e)) { \
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #e); return 1; \
 } } while (0)
 
 int main(void) {
+    CHECK(driver_compat_windows_storport_features_valid(0x0003B1B8U));
+    CHECK(!driver_compat_windows_storport_features_valid(0x00040000U));
+#if defined(OS_STORPORT_PROBE_OPAQUE_FEATURES) && OS_STORPORT_PROBE_OPAQUE_FEATURES
+    CHECK(driver_compat_windows_storport_features_valid(0xC003B1B8U));
+    CHECK(!driver_compat_windows_storport_features_valid(0xC007B1B8U));
+#else
+    CHECK(!driver_compat_windows_storport_features_valid(0xC003B1B8U));
+#endif
     const uint8_t code[] = {0xC3U};
     const uint8_t cdb[16] = {0x28U, 0U, 0U, 0U, 0U, 1U, 0U, 0U, 1U};
     uint8_t packet[OS_WINDOWS_SRB_EXT_PACKET_SIZE];

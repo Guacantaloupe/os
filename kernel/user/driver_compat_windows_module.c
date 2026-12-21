@@ -159,6 +159,29 @@ static int module_driver_has_device(
     return -1;
 }
 
+/* Discovery may initialize adapter DPCs before reporting that no adapter was
+ * found. Discard those registrations before a subsequent discovery attempt. */
+static int module_discard_discovery_dpcs(
+    driver_compat_windows_driver_context_t *context, uint64_t extension) {
+    uint32_t kept = 0U;
+    if (!context || !extension ||
+        context->dpc_count > DRIVER_COMPAT_WINDOWS_DPC_MAX) return -1;
+    for (uint32_t i = 0; i < context->dpc_count; ++i) {
+        const driver_compat_windows_dpc_entry_t *entry = &context->dpcs[i];
+        if (entry->kind == 1U && entry->deferred_context == extension &&
+            (entry->pending || entry->running)) return -1;
+    }
+    for (uint32_t i = 0; i < context->dpc_count; ++i) {
+        driver_compat_windows_dpc_entry_t entry = context->dpcs[i];
+        if (entry.kind == 1U && entry.deferred_context == extension) continue;
+        context->dpcs[kept++] = entry;
+    }
+    for (uint32_t i = kept; i < context->dpc_count; ++i)
+        context->dpcs[i] = (driver_compat_windows_dpc_entry_t){0};
+    context->dpc_count = kept;
+    return 0;
+}
+
 static void module_mark_failed(driver_compat_windows_module_t *module) {
     if (!module) return;
     if (module->binding.driver_context) {
@@ -473,6 +496,12 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
                 again != 0U || driver_context->current_irql != 0U ||
                 driver_context->spinlock_depth || driver_context->irql_depth ||
                 !(module->instance->rflags & X64_RFLAGS_IF)) {
+                module_mark_failed(module);
+                return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
+            }
+            if (status != WINDOWS_STORPORT_RETURN_FOUND &&
+                module_discard_discovery_dpcs(driver_context,
+                    driver_context->storport_find_adapter_device_extension) != 0) {
                 module_mark_failed(module);
                 return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
             }

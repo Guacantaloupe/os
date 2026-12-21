@@ -9,9 +9,14 @@ $dbt = 'kernel/user/driver_compat_dbt.c'
 $peSources = @($dbt, 'kernel/user/driver_compat_windows_pe.c',
     'kernel/src/arch/x86_64/pe_format.c')
 $cases = @(
+    @{ Name = 'windows_storport_topology'; Test = 'tests/windows_storport_topology_host_test.c'; Sources = @() },
     @{ Name = 'windows_srb'; Test = 'tests/windows_srb_host_test.c'; Sources = @($dbt) },
     @{ Name = 'windows_pe_cookie'; Test = 'tests/driver_compat_windows_pe_cookie_host_test.c'; Sources = $peSources },
     @{ Name = 'windows_storport_pipeline'; Test = 'tests/windows_storport_pipeline_host_test.c';
+       Sources = $peSources + @('kernel/user/driver_compat_code_cache.c',
+           'kernel/user/driver_compat_windows_module.c',
+           'kernel/user/driver_compat_windows_shims.c') },
+    @{ Name = 'windows_storport_dpc'; Test = 'tests/windows_storport_dpc_host_test.c';
        Sources = $peSources + @('kernel/user/driver_compat_code_cache.c',
            'kernel/user/driver_compat_windows_module.c',
            'kernel/user/driver_compat_windows_shims.c') },
