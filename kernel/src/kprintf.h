@@ -10,6 +10,10 @@ void kprintf(const char *fmt, ...);
 void kvprintf(const char *fmt, va_list args);
 /* Write console bytes atomically with respect to kernel log records. */
 void kconsole_write(const void *buffer, size_t length);
+#if defined(__x86_64__)
+/* Preserve short writes when the serial transmitter is unavailable. */
+size_t kconsole_try_write(const void *buffer, size_t length);
+#endif
 
 /* Disable interrupts and halt forever. */
 _Noreturn void halt(void);

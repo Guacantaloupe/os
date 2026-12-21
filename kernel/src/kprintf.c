@@ -7,6 +7,18 @@
 
 static spinlock_t kprintf_lock = SPINLOCK_INIT;
 
+#if defined(__x86_64__)
+size_t kconsole_try_write(const void *buffer, size_t length) {
+    const char *bytes = buffer;
+    size_t written = 0;
+    if (!bytes) return 0;
+    uint64_t flags = spin_lock_irqsave(&kprintf_lock);
+    while (written < length && serial_try_putc(bytes[written])) ++written;
+    spin_unlock_irqrestore(&kprintf_lock, flags);
+    return written;
+}
+#endif
+
 void kconsole_write(const void *buffer, size_t length) {
     const char *bytes = buffer;
     if (!bytes) return;

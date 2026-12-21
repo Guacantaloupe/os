@@ -13753,9 +13753,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 return total ? total : (uint64_t)(int64_t)-LINUX_EFAULT;
             }
             if (console) {
-                size_t written = 0;
-                while (written < amount &&
-                       serial_try_putc((char)buffer[written])) ++written;
+                size_t written = kconsole_try_write(buffer, amount);
                 total += written;
                 if (written < amount) break;
             } else {
@@ -14927,7 +14925,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                     windows_set_last_error(t, 5U);
                     return 0;
                 }
-                serial_write(text);
+                kconsole_write(text, (size_t)a3);
                 spin_unlock_irqrestore(&user_log_lock, flags);
                 bytes_written = (uint32_t)a3;
             } else {
