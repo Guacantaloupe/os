@@ -42,15 +42,21 @@ static int irq_route_set(irq_obj_t *irq, int enabled) {
     if (!irq) return -1;
     if (irq->msi) {
 #if defined(__x86_64__)
+        uint32_t apic_id = enabled ? apic_current_lapic_id() : 0U;
+        int result;
         if (irq->msix)
-            return pci_msix_set_enabled(
+            result = pci_msix_set_enabled(
                 irq->pci_bus, irq->pci_dev, irq->pci_fn,
                 irq->pci_identity, irq->msix_table_phys,
                 irq->msix_table_entries, irq->msix_table_index,
                 (uint8_t)irq->vector, enabled);
-        return pci_msi_set_enabled(irq->pci_bus, irq->pci_dev, irq->pci_fn,
-                                   irq->pci_identity,
-                                   (uint8_t)irq->vector, enabled);
+        else
+            result = pci_msi_set_enabled(irq->pci_bus, irq->pci_dev, irq->pci_fn,
+                                         irq->pci_identity,
+                                         (uint8_t)irq->vector, enabled);
+        if (result == 0 && enabled)
+            irq->message_address = 0xFEE00000ULL | ((uint64_t)apic_id << 12);
+        return result;
 #else
         return -1;
 #endif
@@ -58,6 +64,27 @@ static int irq_route_set(irq_obj_t *irq, int enabled) {
     if (irq->line >= IRQ_GSI_SLOT_COUNT) return -1;
     return ioapic_redirect(irq->gsi, irq->vector, enabled ? 0 : 1,
                            irq->route_flags);
+}
+
+int irq_msi_info(struct thread *t, int irq_handle, os_irq_msi_info_t *info) {
+    if (!t || !info || irq_handle < 0 || (uint32_t)irq_handle >= CAP_TABLE_SIZE)
+        return -1;
+    sched_lock();
+    irq_obj_t *irq = cap_resolve_rights(t, irq_handle, OBJ_IRQ, CAP_READ);
+    if (!irq || irq->owner_id != t->id || !irq->in_use || !irq->msi ||
+        irq->quarantined || irq->route_failed || !irq->message_address) {
+        sched_unlock();
+        return -1;
+    }
+    *info = (os_irq_msi_info_t){
+        .size = sizeof(*info), .version = OS_IRQ_MSI_INFO_VERSION,
+        .message_id = irq->msix ? irq->msix_table_index : 0U,
+        .mode = irq->msix ? OS_IRQ_MSI_MODE_MSIX : OS_IRQ_MSI_MODE_MSI,
+        .message_address = irq->message_address,
+        .message_data = irq->vector, .interrupt_vector = irq->vector,
+    };
+    sched_unlock();
+    return 0;
 }
 
 void irq_dispatch(uint32_t line) {
@@ -520,6 +547,7 @@ int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
     irq->msix_table_index = table_index == UINT32_MAX ? 0 : table_index;
     irq->msix_table_phys = msix_table_phys;
     irq->msix_table_entries = msix_table_entries;
+    irq->message_address = 0U;
     irq->storm_count = 0;
     irq->storm_window_tick = apic_ticks();
     if (irq->msix && pci_msix_set_enabled(

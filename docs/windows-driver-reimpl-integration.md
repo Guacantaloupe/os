@@ -502,3 +502,41 @@ nonempty mapping table. This handles drivers that omit `iounmap` or
 runner aborts; the kernel then removes mappings owned by the exiting runner
 thread. This lifecycle cleanup does not broaden the supported driver ABI or
 prove device behavior safe at runtime.
+
+## Bounded MSI-X routes and Storport
+
+Kernel ABI 1.57 adds `SYS_IRQ_MSI_INFO`. It returns versioned metadata for an
+owned, bound MSI route. The x86 implementation reports the programmed APIC
+address, vector and MSI-X table index. The global IRQ pool is limited to eight
+MSI slots, which may be shared by multiple devices.
+
+The Windows runner can bind up to eight messages for a miniport that registers
+a message interrupt callback. Each route has a private endpoint. The runner
+passes the delivered table index to the callback and acknowledges the matching
+IRQ. `StorPortGetMSIInfo` returns metadata for the bound routes. Callbacks are
+still serialized, and per-message Storport spin locks, interrupt affinity
+ranges, DPC redirection and concurrent StartIo remain unimplemented.
+
+The pinned Windows StorNVMe 10.0.26100.9974 sample successfully allocated and
+released five routes in QEMU using the opt-in `-ProbeMsixRoutes` diagnostic.
+Its initialization still fails after the performance-options query. The
+query returned version 8 with flags zero; the sample requires performance
+features the runner does not yet implement. No Windows StorNVMe block endpoint
+was registered in that run.
+
+The separate native NVMe probe configures an I/O completion queue for MSI-X
+message 1, waits for its interrupt and checks the DMA-read ext2 superblock.
+It uses a read-only disk and an isolated boot tree. Reproduce from a workspace
+with the existing kernel libraries and boot artifacts:
+
+```powershell
+powershell -NoProfile -File scripts/build-x86_64-kernel-isolated.ps1 -OutputDirectory build/isolated-msix-verify
+powershell -NoProfile -File scripts/test-nvme-msix-routes-qemu.ps1 -KernelImage build/isolated-msix-verify/kernel.elf -Accel whpx
+powershell -NoProfile -File scripts/test-windows-driver-compat-host.ps1
+```
+
+The isolated build reads libraries from `build/x86_64` by default. The QEMU
+probe reads boot artifacts from `esp` and `build/ext2-demo.img`, and writes
+its artifacts under `build/nvme-msix-routes`. Use `-Accel tcg` where WHPX is
+unavailable. The native probe validates device interrupt delivery and DMA. It
+does not exercise a Windows miniport's message callback on hardware.

@@ -15422,6 +15422,17 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             return UINT64_MAX;
         return ((uint64_t)(uint32_t)count << 32) | cpu->cpu_index;
     }
+    case SYS_IRQ_MSI_INFO: {
+#if defined(__x86_64__)
+        os_irq_msi_info_t info;
+        if (a1 >= CAP_TABLE_SIZE || a3 < sizeof(info) ||
+            irq_msi_info(t, (int)a1, &info) != 0)
+            return (uint64_t)-1;
+        return copy_to_user(t, a2, &info, sizeof(info)) == 0 ? 0 : (uint64_t)-1;
+#else
+        return (uint64_t)-1;
+#endif
+    }
     case SYS_ABI_INFO: {
         if (a2 < 16) return (uint64_t)-1;
         kernel_abi_info_t info = {
@@ -15482,7 +15493,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_AMD_IP_DISCOVERY_TMR_READ |
                         KERNEL_ABI_FEATURE_SEC2_UCODE_FUSE_VERSION |
                         KERNEL_ABI_FEATURE_NVIDIA_WPR_HW_STATE |
-                        KERNEL_ABI_FEATURE_CPU_INFO,
+                        KERNEL_ABI_FEATURE_CPU_INFO |
+                        KERNEL_ABI_FEATURE_IRQ_MSI_INFO,
 #elif defined(__aarch64__)
             .architecture = KERNEL_ABI_ARCH_AARCH64,
             .features = KERNEL_ABI_FEATURE_CAPABILITIES |

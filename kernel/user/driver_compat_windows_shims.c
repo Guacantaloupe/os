@@ -2631,6 +2631,8 @@ static int windows_driver_context_valid(
     const driver_compat_windows_driver_context_t *context) {
     uint32_t timer_count = 0U;
     if (!context || !windows_dpc_table_valid(context) ||
+        context->storport_msi_count > DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX ||
+        context->storport_msi_reserved ||
         context->abi_version !=
                         DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION ||
         context->active_mapping_count >
@@ -3007,6 +3009,15 @@ static int windows_driver_context_valid(
                 return 0;
     }
     if (timer_count != context->storport_timer_count) return 0;
+    for (uint32_t i = 0; i < context->storport_msi_count; ++i) {
+        const os_irq_msi_info_t *info = &context->storport_msi[i];
+        if (info->size != sizeof(*info) || info->version != OS_IRQ_MSI_INFO_VERSION ||
+            info->message_id != i || !info->message_address || !info->interrupt_vector ||
+            info->message_data != info->interrupt_vector ||
+            (info->mode != OS_IRQ_MSI_MODE_MSIX &&
+             (info->mode != OS_IRQ_MSI_MODE_MSI || i)) ||
+            (i && info->mode != context->storport_msi[0].mode)) return 0;
+    }
 
     for (uint32_t i = 0; i < context->spinlock_depth; ++i) {
         const driver_compat_windows_spinlock_frame_t *frame =
@@ -5679,6 +5690,28 @@ static int shim_storport_extended_function(
     if (function_code >= 35U && function_code <= 39U)
         return windows_storport_slist(guest, (uint32_t)function_code, return_value);
 
+    /* StorPortGetMSIInfo reports only routes bound by the kernel. The x64
+     * MESSAGE_INTERRUPT_INFORMATION layout has an eight-byte address at +8. */
+    if (function_code == 13U) {
+        uint64_t id = guest->gpr[DRIVER_COMPAT_X64_R8];
+        uint64_t output = guest->gpr[DRIVER_COMPAT_X64_R9];
+        uint8_t wire[32] = {0};
+        *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
+        if (id >= context->storport_msi_count || !output ||
+            !driver_compat_x64_guest_range_accessible(guest, output, sizeof(wire),
+                DRIVER_COMPAT_X64_MEMORY_WRITE)) return 0;
+        const os_irq_msi_info_t *info = &context->storport_msi[id];
+        write_u32(wire, (uint32_t)id);
+        write_u32(wire + 4U, info->message_data);
+        write_u64(wire + 8U, info->message_address);
+        write_u32(wire + 16U, info->interrupt_vector);
+        write_u32(wire + 20U, 5U); /* Serialized runner DIRQL. */
+        write_u32(wire + 24U, 1U); /* Latched. */
+        if (driver_compat_x64_guest_copy_to(guest, output, wire, sizeof(wire))) return -1;
+        *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+        return 0;
+    }
+
     /* StorPortInitializePerfOpts. The serialized runner does not provide
      * DPC redirection, concurrent StartIo, or interrupt affinity ranges.
      * Report no optimizations and reject attempts to enable them. */
@@ -7723,9 +7756,10 @@ static void windows_trace_storport_query(
         shim_id != DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_EXTENDED_FUNCTION)
         return;
     uint64_t code = guest->gpr[DRIVER_COMPAT_X64_RCX];
-    if (driver->storport_passive_initialize_active && !result && !(uint32_t)status)
+    if (code != 14U && driver->storport_passive_initialize_active &&
+        !result && !(uint32_t)status)
         return;
-    if (!(code >= 17U && code <= 23U) && code != 56U && code != 94U &&
+    if (!(code >= 17U && code <= 23U) && code != 14U && code != 56U && code != 94U &&
         (result == 0 && (uint32_t)status == 0U))
         return;
     uint32_t index = driver->storport_query_trace_next;
@@ -7736,6 +7770,13 @@ static void windows_trace_storport_query(
         .argument1 = guest->gpr[DRIVER_COMPAT_X64_R8],
         .argument2 = guest->gpr[DRIVER_COMPAT_X64_R9],
     };
+    if (code == 14U) {
+        uint32_t header[3];
+        if (driver_compat_x64_guest_copy_from(guest, guest->gpr[DRIVER_COMPAT_X64_R9],
+                                               header, sizeof(header)) == 0)
+            driver->storport_query_trace[index].value =
+                ((uint64_t)header[0] << 32U) | header[2];
+    }
     driver->storport_query_trace_next =
         (index + 1U) % DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX;
     if (driver->storport_query_trace_count < DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX)

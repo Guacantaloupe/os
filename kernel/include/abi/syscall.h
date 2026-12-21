@@ -220,6 +220,8 @@ enum {
     SYS_NETDEV_REGISTER_ENDPOINT_V2 = 100,
     /* Return (online CPU count << 32) | current CPU index, or UINT64_MAX. */
     SYS_CPU_INFO = 101,
+    /* SYS_IRQ_MSI_INFO(owned_irq_cap, output_ptr, output_capacity). */
+    SYS_IRQ_MSI_INFO = 102,
 };
 
 #define KERNEL_CLOCK_STALL_MAX_US 100U
@@ -234,7 +236,7 @@ enum {
  * full structure size. New kernels may append fields; older callers can pass
  * a smaller capacity and inspect the returned size. */
 #define KERNEL_ABI_MAJOR 1U
-#define KERNEL_ABI_MINOR 56U
+#define KERNEL_ABI_MINOR 57U
 
 enum {
     KERNEL_ABI_ARCH_X86_64 = 1,
@@ -324,6 +326,7 @@ enum {
     KERNEL_ABI_FEATURE_NETDEV_RX_SUBMIT = 1ULL << 51,
     KERNEL_ABI_FEATURE_NETDEV_LINK_STATE = 1ULL << 52,
     KERNEL_ABI_FEATURE_CPU_INFO = 1ULL << 53,
+    KERNEL_ABI_FEATURE_IRQ_MSI_INFO = 1ULL << 54,
 };
 
 /* SYS_AMD_PSP_MAILBOX_READ selectors. The kernel translates each selector to

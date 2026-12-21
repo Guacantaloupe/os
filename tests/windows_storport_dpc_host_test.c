@@ -193,6 +193,14 @@ int main(void) {
     CHECK(entry.system_argument1 == 1U && entry.system_argument2 == 2U);
     CHECK(driver_compat_windows_shim_dpc_complete(&context, dpc) == 0);
     CHECK(driver_compat_windows_shim_dpc_take_next(&context, &entry) == 0);
+    context.storport_msi_count = 2U;
+    for (uint32_t i = 0; i < 2U; ++i) {
+        context.storport_msi[i] = (os_irq_msi_info_t){
+            .size = sizeof(os_irq_msi_info_t), .version = OS_IRQ_MSI_INFO_VERSION,
+            .message_id = i, .mode = OS_IRQ_MSI_MODE_MSIX,
+            .message_address = 0xFEE00000ULL,
+            .message_data = 64U + i, .interrupt_vector = 64U + i};
+    }
     driver_compat_x64_instance_t *saved = malloc(sizeof(*saved));
     CHECK(saved != NULL);
     for (uint32_t found = 0U; found <= 1U; ++found) {
@@ -227,9 +235,9 @@ int main(void) {
         CHECK(module.storport_message_interrupt == (found ? 16U : 0U));
         if (found) {
             module.storport_initialize_status = 1U;
-            CHECK(driver_compat_windows_module_storport_interrupt(&module, 5U, 64U) == 0);
-            CHECK(guest->rip == 16U && guest->gpr[DRIVER_COMPAT_X64_RCX] == adapter &&
-                  guest->gpr[DRIVER_COMPAT_X64_RDX] == 0U);
+            CHECK(driver_compat_windows_module_storport_interrupt(&module, 2U, 5U, 64U) != 0);
+            CHECK(driver_compat_windows_module_storport_interrupt(&module, 1U, 5U, 64U) == 0);
+            CHECK(guest->rip == 16U && guest->gpr[DRIVER_COMPAT_X64_RDX] == 1U);
             driver_compat_windows_module_step_result_t interrupt_step;
             do { interrupt_step = driver_compat_windows_module_step(&module); }
             while (interrupt_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED);
@@ -237,8 +245,36 @@ int main(void) {
             CHECK(interrupt_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_INTERRUPT_COMPLETE &&
                   driver_compat_windows_module_take_storport_interrupt_result(&module, &handled) == 0 &&
                   handled == 1U);
+            CHECK(driver_compat_windows_module_storport_interrupt(&module, 0U, 5U, 64U) == 0);
+            CHECK(guest->rip == 16U && guest->gpr[DRIVER_COMPAT_X64_RCX] == adapter &&
+                  guest->gpr[DRIVER_COMPAT_X64_RDX] == 0U);
+            do { interrupt_step = driver_compat_windows_module_step(&module); }
+            while (interrupt_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED);
+            CHECK(interrupt_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_INTERRUPT_COMPLETE &&
+                  driver_compat_windows_module_take_storport_interrupt_result(&module, &handled) == 0 &&
+                  handled == 1U);
         }
     }
+    guest->gpr[DRIVER_COMPAT_X64_RSP] = guest->guest_memory_size - 0x100U;
+    uint8_t msi_wire[32];
+    CHECK(notify(&binding, guest, extended, 13U, adapter, 1U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, config, msi_wire, sizeof(msi_wire)) == 0);
+    uint32_t msi_id, msi_data, msi_vector, msi_irql, msi_mode;
+    uint64_t msi_address;
+    memcpy(&msi_id, msi_wire, 4U); memcpy(&msi_data, msi_wire + 4U, 4U);
+    memcpy(&msi_address, msi_wire + 8U, 8U); memcpy(&msi_vector, msi_wire + 16U, 4U);
+    memcpy(&msi_irql, msi_wire + 20U, 4U); memcpy(&msi_mode, msi_wire + 24U, 4U);
+    CHECK(msi_id == 1U && msi_data == 65U && msi_address == 0xFEE00000ULL &&
+          msi_vector == 65U && msi_irql == 5U && msi_mode == 1U);
+    CHECK(driver_compat_windows_shim_enter_guest_irql(&context, 5U) == 0);
+    CHECK(notify(&binding, guest, extended, 13U, adapter, 0U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_windows_shim_leave_guest_irql(&context, 5U) == 0);
+    CHECK(notify(&binding, guest, extended, 13U, adapter, 2U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    context.storport_msi_count = 0U;
+    memset(context.storport_msi, 0, sizeof(context.storport_msi));
     guest->gpr[DRIVER_COMPAT_X64_RSP] = guest->guest_memory_size - 0x100U;
     CHECK(driver_compat_windows_shim_enter_guest_irql(&context, 5U) == 0);
     context.storport_initialize_active = 1U;

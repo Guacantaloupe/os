@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "driver_compat_windows_pe.h"
+#include "../include/abi/irq.h"
 
 #define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 29U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CREATE 0U
@@ -50,7 +51,8 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 23U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 24U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX 8U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_BASE \
     (DRIVER_COMPAT_WINDOWS_DMA_GUEST_BASE + 0x200000ULL)
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_HOST \
@@ -342,6 +344,7 @@ typedef struct {
     uint32_t status;
     uint64_t argument1;
     uint64_t argument2;
+    uint64_t value; /* For performance queries, version and flags. */
 } driver_compat_windows_storport_query_trace_t;
 typedef struct {
     uint32_t count;
@@ -486,6 +489,10 @@ typedef struct {
     uint64_t ke_mutex_owner_token;
     uint32_t ke_mutex_recursion_depth;
     uint32_t ke_mutex_reserved;
+    /* Bound kernel-owned message routes, indexed by the PCI message ID. */
+    uint32_t storport_msi_count;
+    uint32_t storport_msi_reserved;
+    os_irq_msi_info_t storport_msi[DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX];
 } driver_compat_windows_driver_context_t;
 
 typedef struct {

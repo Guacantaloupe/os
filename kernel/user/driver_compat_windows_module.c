@@ -1104,7 +1104,7 @@ int driver_compat_windows_module_storport_timer(
 }
 
 static int module_storport_interrupt(
-    driver_compat_windows_module_t *module, uint8_t device_irql,
+    driver_compat_windows_module_t *module, uint32_t message_id, uint8_t device_irql,
     uint64_t fuel, driver_compat_x64_interrupt_frame_t *frame) {
     driver_compat_windows_driver_context_t *driver_context;
     uint64_t callback;
@@ -1130,12 +1130,14 @@ static int module_storport_interrupt(
         !driver_context->storport.registered ||
         !driver_context->storport_adapter_extension ||
         (!module->storport_message_interrupt && !driver_context->storport.hw_interrupt) ||
+        (message_id && (!module->storport_message_interrupt ||
+                        message_id >= driver_context->storport_msi_count)) ||
         driver_context->current_irql || driver_context->spinlock_depth ||
         driver_context->irql_depth)
         return -1;
 
-    /* The runner currently binds message zero. A miniport that supplies a
-     * message routine receives that ID in its second Windows ABI argument. */
+    /* Legacy miniports use HwInterrupt. Message callbacks receive the actual
+     * PCI message ID in their second Windows ABI argument. */
     callback = module->storport_message_interrupt
         ? module->storport_message_interrupt : driver_context->storport.hw_interrupt;
     if (callback > UINT32_MAX ||
@@ -1150,12 +1152,14 @@ static int module_storport_interrupt(
          driver_compat_x64_restart_windows_abi(
             module->instance, (uint32_t)callback,
             driver_context->storport_adapter_extension,
-            0U, 0U, 0U, fuel)) != 0) {
+            message_id, 0U, 0U, fuel)) != 0) {
         (void)driver_compat_windows_shim_leave_guest_irql(
             driver_context, device_irql);
         module_mark_failed(module);
         return -1;
     }
+    if (frame)
+        module->instance->gpr[DRIVER_COMPAT_X64_RDX] = message_id;
 
     module->storport_interrupt_status = 0U;
     module->storport_interrupt_result_ready = 0U;
@@ -1165,16 +1169,16 @@ static int module_storport_interrupt(
 }
 
 int driver_compat_windows_module_storport_interrupt(
-    driver_compat_windows_module_t *module, uint8_t device_irql,
+    driver_compat_windows_module_t *module, uint32_t message_id, uint8_t device_irql,
     uint64_t fuel) {
-    return module_storport_interrupt(module, device_irql, fuel, NULL);
+    return module_storport_interrupt(module, message_id, device_irql, fuel, NULL);
 }
 
 int driver_compat_windows_module_storport_interrupt_passive(
-    driver_compat_windows_module_t *module, uint8_t device_irql,
+    driver_compat_windows_module_t *module, uint32_t message_id, uint8_t device_irql,
     uint64_t fuel, driver_compat_x64_interrupt_frame_t *frame) {
     if (!frame) return -1;
-    return module_storport_interrupt(module, device_irql, fuel, frame);
+    return module_storport_interrupt(module, message_id, device_irql, fuel, frame);
 }
 
 int driver_compat_windows_module_take_storport_interrupt_result(
@@ -2082,6 +2086,10 @@ static void module_clear_driver_context(driver_compat_windows_module_t *module) 
         context->irql_stack[i] = 0U;
     context->storport_find_adapter_active = 0U;
     context->storport_adapter_extension = 0U;
+    context->storport_msi_count = 0U;
+    context->storport_msi_reserved = 0U;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX; ++i)
+        context->storport_msi[i] = (os_irq_msi_info_t){0};
     context->storport_feature_count = 0U;
     context->storport_feature_mask = 0U;
     context->storport_find_adapter_device_extension = 0U;

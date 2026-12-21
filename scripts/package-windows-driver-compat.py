@@ -174,6 +174,8 @@ def main() -> int:
     parser.add_argument("--probe-opaque-storport-features", action="store_true",
                         help="experimental: retain two observed undocumented "
                              "StorNVMe feature bits without enabling operations")
+    parser.add_argument("--probe-storport-msix-routes", action="store_true",
+                        help="test multiple MSI-X routes before miniport initialization")
     parser.add_argument("--service-name", required=True,
                         help="Windows service name passed to DriverEntry")
     parser.add_argument("--driver-id", required=True,
@@ -285,6 +287,8 @@ def main() -> int:
                 raise RuntimeError("MMIO mapping must cover 1..4096 pages")
         if arguments.native_dbt and arguments.target_isa != "x86_64":
             raise RuntimeError("native DBT execution currently requires an x86_64 host")
+        if arguments.probe_storport_msix_routes and not has_mmio:
+            raise RuntimeError("MSI-X route probing requires a delegated PCI device")
         nt_profile = NT_KERNEL_PROFILES[arguments.target_nt_version]
         nt_major, nt_minor, nt_build, nt_revision = nt_profile["version"]
         driver_id = parse_unsigned(arguments.driver_id, "driver ID", 0xFFFFFFFF)
@@ -398,6 +402,8 @@ def main() -> int:
                 flags.append("-DOS_STORNVME_VERBOSE_TRACE=1")
             if arguments.probe_opaque_storport_features:
                 flags.append("-DOS_STORPORT_PROBE_OPAQUE_FEATURES=1")
+            if arguments.probe_storport_msix_routes:
+                flags.append("-DOS_STORPORT_PROBE_MSIX_ROUTES=1")
             if arguments.target_isa == "x86_64":
                 flags.extend(("-mno-red-zone", "-mno-mmx", "-mno-avx"))
 

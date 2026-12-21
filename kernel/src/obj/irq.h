@@ -66,6 +66,7 @@ typedef struct irq_obj {
     int start_pending;
     int device_quarantine_pending;
     int route_failed_kill_pending;
+    uint64_t message_address; /* Last successfully programmed MSI destination. */
 } irq_obj_t;
 
 /* Caller holds the scheduler lock. One tick is 10 ms on both current ports. */
@@ -88,6 +89,8 @@ int irq_cap_install_for_device(struct thread *t, int device_handle,
 /* Allocate one of the bounded kernel MSI vectors as a child of the PCI cap. */
 int irq_msi_cap_install_for_device(struct thread *t, int device_handle,
                                    uint8_t rights, uint32_t mode);
+/* Snapshot only a live message route owned by this thread. */
+int irq_msi_info(struct thread *t, int irq_handle, os_irq_msi_info_t *info);
 /* Arm/cancel the bounded startup interval before starting a driver thread. */
 int irq_driver_starting(struct thread *t, int irq_handle);
 void irq_driver_start_cancel(struct thread *t, int irq_handle);

@@ -86,6 +86,9 @@
 #ifndef OS_STORNVME_VERBOSE_TRACE
 #define OS_STORNVME_VERBOSE_TRACE 0
 #endif
+#ifndef OS_STORPORT_PROBE_MSIX_ROUTES
+#define OS_STORPORT_PROBE_MSIX_ROUTES 0
+#endif
 #define DRIVER_COMPAT_RUNNER_SRB_FLAGS_DATA_IN 0x40U
 #define DRIVER_COMPAT_RUNNER_SRB_FLAGS_DATA_OUT 0x80U
 #define DRIVER_COMPAT_RUNNER_SRB_STATUS_SUCCESS 0x01U
@@ -189,10 +192,20 @@ static int32_t block_endpoint_cap_handle = -1;
 static uint8_t storport_irq_bound;
 static uint8_t storport_initialize_bus_master_enabled;
 typedef struct {
+    int32_t cap, endpoint;
+    uint8_t bound;
+} runner_storport_irq_route_t;
+/* Message zero retains the legacy handles above. Extra routes are acquired
+ * only for miniports with a message callback and a real MSI-X capability. */
+static runner_storport_irq_route_t
+    storport_extra_routes[DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX - 1U];
+static uint32_t storport_irq_route_count, storport_irq_next;
+static uint8_t storport_msix_probe_active;
+typedef struct {
     uint32_t active;
     uint32_t irq_cap_handle;
     uint32_t endpoint_cap_handle;
-    uint32_t reserved;
+    uint32_t message_id;
     ipc_msg_t event;
 } runner_storport_deferred_irq_t;
 static runner_storport_deferred_irq_t storport_deferred_irq;
@@ -272,6 +285,7 @@ static int runner_storport_irq_service_until(uint64_t deadline_ticks);
 static int runner_storport_irq_service_mode(uint64_t deadline_ticks,
                                             int interrupt_passive);
 static int runner_storport_irq_pump(uint64_t deadline_ticks);
+static int runner_storport_irq_release(void);
 static void runner_storahci_log_guest_state(
     const char *phase, uint64_t miniport_context,
     uint32_t extension_size, uint8_t configure_write_trace);
@@ -379,6 +393,52 @@ static int runner_storport_irq_event_valid(const ipc_msg_t *event) {
            event->cap_handle == -1 && !event->cap_rights &&
            !event->cap_flags && !event->reserved &&
            !event->sender_group_id;
+}
+
+static int runner_storport_irq_route(uint32_t index,
+                                    runner_storport_irq_route_t *out) {
+    if (!out || index >= storport_irq_route_count) return -1;
+    *out = index ? storport_extra_routes[index - 1U] :
+        (runner_storport_irq_route_t){storport_irq_cap_handle,
+                                    storport_irq_endpoint_cap_handle,
+                                    storport_irq_bound};
+    return out->bound && out->cap >= 0 && out->endpoint >= 0 ? 0 : -1;
+}
+
+/* Poll private IRQ endpoints fairly. The endpoint identifies the message;
+ * guest data never selects a route or a capability. */
+static int runner_storport_irq_poll(ipc_msg_t *event, uint32_t *message_id) {
+    if (!event || !message_id || !storport_irq_route_count) return -1;
+    for (uint32_t n = 0; n < storport_irq_route_count; ++n) {
+        uint32_t id = (storport_irq_next + n) % storport_irq_route_count;
+        runner_storport_irq_route_t route;
+        if (runner_storport_irq_route(id, &route)) return -1;
+        *event = (ipc_msg_t){.cap_handle = -1};
+        int64_t result = (int64_t)syscall2(SYS_EP_TRY_RECV,
+            (uint32_t)route.endpoint, (uint64_t)(uintptr_t)event);
+        if (result == -2) continue;
+        if (result || !runner_storport_irq_event_valid(event)) return -1;
+        *message_id = id;
+        storport_irq_next = (id + 1U) % storport_irq_route_count;
+        return 1;
+    }
+    return 0;
+}
+
+static int runner_storport_irq_info(uint32_t id, int32_t cap) {
+    os_irq_msi_info_t info = {0};
+    if (id >= DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX || cap < 0 ||
+        (int64_t)syscall3(SYS_IRQ_MSI_INFO, (uint32_t)cap,
+            (uint64_t)(uintptr_t)&info, sizeof(info)) != 0 ||
+        info.size != sizeof(info) || info.version != OS_IRQ_MSI_INFO_VERSION ||
+        info.message_id != id || !info.message_address || !info.interrupt_vector ||
+        info.message_data != info.interrupt_vector ||
+        (info.mode != OS_IRQ_MSI_MODE_MSIX &&
+         (info.mode != OS_IRQ_MSI_MODE_MSI || id))) return -1;
+    driver_context.storport_msi[id] = info;
+    if (driver_context.storport_msi_count <= id)
+        driver_context.storport_msi_count = id + 1U;
+    return 0;
 }
 
 /* AHCI_ADAPTER_EXTENSION.LogFlags is a read-only diagnostic sample at the
@@ -749,23 +809,21 @@ static void runner_storahci_log_command_history(void) {
  * for the normal service path rather than overwriting trusted state. */
 static int runner_storport_irq_observe_deferred(void) {
     ipc_msg_t event = {0};
-    int64_t receive_result;
+    uint32_t message_id;
+    runner_storport_irq_route_t route;
     if (!storport_irq_bound || storport_irq_cap_handle < 0 ||
         storport_irq_endpoint_cap_handle < 0)
         return 0;
     if (storport_deferred_irq.active == 1U) return 1;
     if (storport_deferred_irq.active != 0U) return -1;
-    event.cap_handle = -1;
-    receive_result = (int64_t)syscall2(
-        SYS_EP_TRY_RECV, (uint32_t)storport_irq_endpoint_cap_handle,
-        (uint64_t)(uintptr_t)&event);
-    if (receive_result == -2) return 0;
-    if (receive_result != 0 || !runner_storport_irq_event_valid(&event))
-        return -1;
+    int receive_result = runner_storport_irq_poll(&event, &message_id);
+    if (receive_result <= 0) return receive_result;
+    if (runner_storport_irq_route(message_id, &route)) return -1;
     storport_deferred_irq = (runner_storport_deferred_irq_t){
         .active = 1U,
-        .irq_cap_handle = (uint32_t)storport_irq_cap_handle,
-        .endpoint_cap_handle = (uint32_t)storport_irq_endpoint_cap_handle,
+        .irq_cap_handle = (uint32_t)route.cap,
+        .endpoint_cap_handle = (uint32_t)route.endpoint,
+        .message_id = message_id,
         .event = event,
     };
     return 1;
@@ -1880,7 +1938,7 @@ static int runner_storport_inquiry_is_direct_access(
 }
 
 /* Select a capability present on this assigned PCI function. The current
- * runner can route one message. Prefer MSI-X when both are available. */
+ * runner can route MSI-X messages. Prefer MSI-X when both are available. */
 static uint32_t runner_storport_pci_message_mode(void) {
     uint32_t pointer, header, mode = 0U;
     uint64_t visited = 0U;
@@ -1944,6 +2002,36 @@ static int runner_storport_irq_bind(void) {
     if (bind_result != 0)
         goto fail;
     storport_irq_bound = 1U;
+    storport_irq_route_count = 1U;
+    storport_irq_next = 0U;
+    /* Older kernels support a single interrupt without route metadata.
+     * Additional messages require an exact kernel-reported table index. */
+    if (runner_storport_irq_info(0U, storport_irq_cap_handle) == 0 &&
+        mode == OS_IRQ_MSI_MODE_MSIX &&
+        (module.storport_message_interrupt || storport_msix_probe_active)) {
+        while (storport_irq_route_count < DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX) {
+            uint32_t id = storport_irq_route_count;
+            int64_t cap = (int64_t)syscall2(SYS_IRQ_MSI,
+                driver_context.device_cap_handle, OS_IRQ_MSI_MODE_MSIX);
+            if (cap < 0 || cap >= (int64_t)CAP_HANDLE_LIMIT) break;
+            int64_t ep = (int64_t)syscall0(SYS_EP_CREATE);
+            if (ep < 0 || ep >= (int64_t)CAP_HANDLE_LIMIT) {
+                (void)syscall2(SYS_CAP_REVOKE, cap, CAP_READ | CAP_WRITE);
+                break;
+            }
+            if ((int64_t)syscall2(SYS_IRQ_BIND, cap, ep) != 0) {
+                (void)syscall2(SYS_CAP_REVOKE, cap, CAP_READ | CAP_WRITE);
+                (void)syscall2(SYS_CAP_REVOKE, ep, CAP_READ | CAP_WRITE | CAP_GRANT);
+                break;
+            }
+            storport_extra_routes[id - 1U] =
+                (runner_storport_irq_route_t){(int32_t)cap, (int32_t)ep, 1U};
+            ++storport_irq_route_count;
+            if (runner_storport_irq_info(id, (int32_t)cap) != 0 ||
+                driver_context.storport_msi[id].mode != OS_IRQ_MSI_MODE_MSIX)
+                goto fail;
+        }
+    }
     uint32_t msi_control = UINT32_MAX;
     uint32_t msi_address_low = UINT32_MAX;
     uint32_t msi_address_high = UINT32_MAX;
@@ -1971,6 +2059,10 @@ static int runner_storport_irq_bind(void) {
     return 0;
 
 fail:
+    if (storport_irq_bound) {
+        (void)runner_storport_irq_release();
+        return -1;
+    }
     if (storport_irq_cap_handle >= 0) {
         (void)syscall2(SYS_CAP_REVOKE,
                        (uint32_t)storport_irq_cap_handle,
@@ -1992,6 +2084,8 @@ static int runner_storport_irq_service_mode(uint64_t deadline_ticks,
                                             int interrupt_passive) {
     ipc_msg_t event = {0};
     driver_compat_x64_interrupt_frame_t frame = {0};
+    runner_storport_irq_route_t route;
+    uint32_t message_id = 0U;
     uint8_t handled = 0U;
     int64_t receive_result;
     int using_deferred_event = 0;
@@ -2011,10 +2105,10 @@ static int runner_storport_irq_service_mode(uint64_t deadline_ticks,
          !runner_guest_irql_quiescent()))
         return 0;
     if (storport_deferred_irq.active == 1U) {
-        if (storport_deferred_irq.irq_cap_handle !=
-                (uint32_t)storport_irq_cap_handle ||
-            storport_deferred_irq.endpoint_cap_handle !=
-                (uint32_t)storport_irq_endpoint_cap_handle ||
+        message_id = storport_deferred_irq.message_id;
+        if (runner_storport_irq_route(message_id, &route) ||
+            storport_deferred_irq.irq_cap_handle != (uint32_t)route.cap ||
+            storport_deferred_irq.endpoint_cap_handle != (uint32_t)route.endpoint ||
             !runner_storport_irq_event_valid(
                 &storport_deferred_irq.event))
             return -1;
@@ -2023,21 +2117,15 @@ static int runner_storport_irq_service_mode(uint64_t deadline_ticks,
     } else if (storport_deferred_irq.active != 0U) {
         return -1;
     } else {
-        event.cap_handle = -1;
-        receive_result = (int64_t)syscall2(
-            SYS_EP_TRY_RECV, (uint32_t)storport_irq_endpoint_cap_handle,
-            (uint64_t)(uintptr_t)&event);
-        if (receive_result == -2) return 0;
-        if (receive_result != 0 ||
-            !runner_storport_irq_event_valid(&event)) {
+        receive_result = runner_storport_irq_poll(&event, &message_id);
+        if (receive_result <= 0) {
+            if (!receive_result) return 0;
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"Storport IRQ receive failure",
                            (uint64_t)receive_result);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"Storport IRQ event label",
-                           event.label);
             return -1;
         }
+        if (runner_storport_irq_route(message_id, &route)) return -1;
         if (OS_STORAHCI_VERBOSE_TRACE)
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"Storport IRQ event received tag",
@@ -2060,10 +2148,10 @@ static int runner_storport_irq_service_mode(uint64_t deadline_ticks,
     }
     if ((interrupt_passive
          ? driver_compat_windows_module_storport_interrupt_passive(
-               &module, DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL,
+               &module, message_id, DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL,
                DRIVER_COMPAT_RUNNER_FUEL, &frame)
          : driver_compat_windows_module_storport_interrupt(
-               &module, DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL,
+               &module, message_id, DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL,
                DRIVER_COMPAT_RUNNER_FUEL)) != 0) {
         (void)syscall2(SYS_DEBUG_U64,
                        (uint64_t)"Storport IRQ callback start failed RIP",
@@ -2131,12 +2219,14 @@ static int runner_storport_irq_service_mode(uint64_t deadline_ticks,
                        (uint64_t)"Storport IRQ callback handled",
                        handled);
     if ((int64_t)syscall1(SYS_IRQ_ACK,
-                          (uint32_t)storport_irq_cap_handle) != 0) {
+                          (uint32_t)route.cap) != 0) {
         (void)syscall2(SYS_DEBUG_U64,
                        (uint64_t)"Storport IRQ acknowledge failure",
-                       (uint64_t)storport_irq_cap_handle);
+                       (uint64_t)route.cap);
         return -1;
     }
+    if (message_id < driver_context.storport_msi_count &&
+        runner_storport_irq_info(message_id, route.cap) != 0) return -1;
     if (OS_STORAHCI_VERBOSE_TRACE)
         (void)syscall1(SYS_DEBUG_LOG,
                        (uint64_t)(uintptr_t)"Storport IRQ acknowledged");
@@ -4224,26 +4314,66 @@ reply_error:
 
 static int runner_storport_irq_discard(void) {
     ipc_msg_t event = {0};
-    int64_t receive_result;
+    runner_storport_irq_route_t route;
+    uint32_t message_id = 0U;
     if (!storport_irq_bound || storport_irq_cap_handle < 0 ||
         storport_irq_endpoint_cap_handle < 0)
         return 0;
-    event.cap_handle = -1;
-    receive_result = (int64_t)syscall2(
-        SYS_EP_TRY_RECV, (uint32_t)storport_irq_endpoint_cap_handle,
-        (uint64_t)(uintptr_t)&event);
-    if (receive_result == -2) return 0;
-    if (receive_result != 0 || event.data[0] || event.data[1] ||
-        event.data[2] != OS_ABI_IRQ_EVENT_TAG || event.cap_handle != -1 ||
-        event.cap_rights || event.cap_flags || event.reserved ||
-        event.sender_group_id ||
-        (int64_t)syscall1(SYS_IRQ_ACK,
-                          (uint32_t)storport_irq_cap_handle) != 0)
-        return -1;
+    if (storport_deferred_irq.active == 1U) {
+        message_id = storport_deferred_irq.message_id;
+        if (runner_storport_irq_route(message_id, &route) ||
+            storport_deferred_irq.irq_cap_handle != (uint32_t)route.cap ||
+            storport_deferred_irq.endpoint_cap_handle != (uint32_t)route.endpoint ||
+            !runner_storport_irq_event_valid(&storport_deferred_irq.event)) return -1;
+    } else {
+        if (storport_deferred_irq.active) return -1;
+        int result = runner_storport_irq_poll(&event, &message_id);
+        if (result <= 0) return result;
+        if (runner_storport_irq_route(message_id, &route)) return -1;
+    }
+    if ((int64_t)syscall1(SYS_IRQ_ACK, (uint32_t)route.cap) != 0) return -1;
+    storport_deferred_irq = (runner_storport_deferred_irq_t){0};
     return 1;
 }
 
 static int runner_storport_irq_release(void) {
+    /* Retire higher table entries first so the remaining message IDs stay
+     * stable while queued interrupts are drained. */
+    while (storport_irq_route_count > 1U) {
+        uint32_t id = storport_irq_route_count - 1U;
+        runner_storport_irq_route_t *route = &storport_extra_routes[id - 1U];
+        if (route->bound) {
+            uint32_t attempt;
+            for (attempt = 0; attempt < 32U; ++attempt) {
+                int result = module.storport_initialize_status == 1U
+                    ? runner_storport_irq_service() : runner_storport_irq_discard();
+                if (result < 0) return -1;
+                if ((int64_t)syscall1(SYS_IRQ_UNBIND, (uint32_t)route->cap) == 0) {
+                    route->bound = 0U;
+                    break;
+                }
+                (void)syscall1(SYS_YIELD, 0);
+            }
+            if (route->bound) return -1;
+        }
+        if (route->cap >= 0) {
+            if ((int64_t)syscall2(SYS_CAP_REVOKE, (uint32_t)route->cap,
+                                  CAP_READ | CAP_WRITE) != 0) return -1;
+            route->cap = -1;
+        }
+        if (route->endpoint >= 0) {
+            if ((int64_t)syscall2(SYS_CAP_REVOKE, (uint32_t)route->endpoint,
+                                  CAP_READ | CAP_WRITE | CAP_GRANT) != 0) return -1;
+            route->endpoint = -1;
+        }
+        *route = (runner_storport_irq_route_t){0};
+        --storport_irq_route_count;
+        if (driver_context.storport_msi_count > id) {
+            driver_context.storport_msi[id] = (os_irq_msi_info_t){0};
+            driver_context.storport_msi_count = id;
+        }
+        if (storport_irq_next >= storport_irq_route_count) storport_irq_next = 0U;
+    }
     if (storport_irq_bound) {
         uint32_t attempt;
         for (attempt = 0; attempt < 32U; ++attempt) {
@@ -4255,6 +4385,10 @@ static int runner_storport_irq_release(void) {
                     SYS_IRQ_UNBIND,
                     (uint32_t)storport_irq_cap_handle) == 0) {
                 storport_irq_bound = 0U;
+                storport_irq_route_count = 0U;
+                storport_irq_next = 0U;
+                driver_context.storport_msi_count = 0U;
+                driver_context.storport_msi[0] = (os_irq_msi_info_t){0};
                 break;
             }
             (void)syscall1(SYS_YIELD, 0);
@@ -4404,6 +4538,23 @@ static int runner_storport_initialize(void) {
         storport_initialize_failure = 1U;
         return -1;
     }
+    if (OS_STORPORT_PROBE_MSIX_ROUTES) {
+        /* Opt-in hardware probe before HwInitialize and DMA. No miniport
+         * callbacks are invoked while the temporary routes are installed. */
+        storport_msix_probe_active = 1U;
+        int result = runner_storport_irq_bind();
+        storport_msix_probe_active = 0U;
+        uint32_t count = storport_irq_route_count;
+        int valid = result == 0 && count >= 2U &&
+            driver_context.storport_msi_count == count &&
+            driver_context.storport_msi[0].mode == OS_IRQ_MSI_MODE_MSIX;
+        if (runner_storport_irq_release() != 0 || !valid) {
+            storport_initialize_failure = 1U;
+            return -1;
+        }
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows Storport MSI-X routes verified", count);
+    }
     if (driver_context.dma_active_pages &&
         driver_context.dma_active_pages <= driver_context.dma_page_quota) {
         if ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
@@ -4538,6 +4689,20 @@ static int runner_storport_initialize(void) {
             driver_compat_windows_module_take_storport_passive_initialize_result(
                 &module, &passive_initialized) != 0 ||
             !passive_initialized) {
+            if (OS_STORNVME_VERBOSE_TRACE) {
+                uint32_t count = driver_context.storport_query_trace_count;
+                uint32_t start = count == DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX
+                    ? driver_context.storport_query_trace_next : 0U;
+                for (uint32_t i = 0; i < count; ++i) {
+                    const driver_compat_windows_storport_query_trace_t *trace =
+                        &driver_context.storport_query_trace[(start + i) %
+                            DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX];
+                    if (trace->function_code != 14U) continue;
+                    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport perf query", trace->argument1);
+                    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport perf status", trace->status);
+                    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport perf version and flags", trace->value);
+                }
+            }
             storport_initialize_failure = 10U;
             return runner_storport_initialize_finish(
                 passive_initialized ? -1 : 0);

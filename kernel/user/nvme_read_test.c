@@ -29,6 +29,9 @@ typedef unsigned char u8;
 #define BLOCK_IO_VIRT 0x40000000ULL
 #define BLOCK_MAX_SECTORS 2048U
 #define NVME_PRP_LIST_PAGE 6U
+#ifndef NVME_TEST_MSIX_ROUTES
+#define NVME_TEST_MSIX_ROUTES 0
+#endif
 
 #define NVME_REG_CAP 0x0000U
 #define NVME_REG_VS 0x0008U
@@ -64,6 +67,8 @@ static u32 device_valid;
 static driver_mmio_mapping_t nvme_mmio = DRIVER_MMIO_MAPPING_INITIALIZER;
 static u32 controller_enabled;
 static u32 irq_cap = UINT32_MAX;
+static u32 io_irq_cap = UINT32_MAX;
+static u32 io_irq_endpoint = IRQ_ENDPOINT_CAP;
 static volatile u32 *registers;
 static driver_dma_buffer_t dma_buffer = DRIVER_DMA_BUFFER_INITIALIZER;
 
@@ -84,21 +89,23 @@ static u64 ticks(void) {
 
 static int drain_nvme_irq(void) {
     if (irq_cap == UINT32_MAX) return 0;
-    for (u32 drained = 0; drained < 8U; ++drained) {
-        ipc_msg_t event = {0};
-        long rc = (long)syscall2(SYS_EP_TRY_RECV, IRQ_ENDPOINT_CAP,
-                                 (u64)&event);
-        if (rc == -2) return 0;
-        if (rc != 0) {
-            syscall2(SYS_DEBUG_U64, (u64)"NVMe IRQ try-receive failed",
-                     (u64)rc);
-            return -1;
-        }
-        long ack = (long)syscall1(SYS_IRQ_ACK, irq_cap);
-        if (ack != 0) {
-            syscall2(SYS_DEBUG_U64, (u64)"NVMe IRQ acknowledgement failed",
-                     ((u64)(u32)ack << 32) | (event.label & 0xFFFFFFFFU));
-            return -1;
+    for (u32 route = 0; route < (io_irq_cap == UINT32_MAX ? 1U : 2U); ++route) {
+        u32 endpoint = route ? io_irq_endpoint : IRQ_ENDPOINT_CAP;
+        u32 cap = route ? io_irq_cap : irq_cap;
+        for (u32 drained = 0; drained < 8U; ++drained) {
+            ipc_msg_t event = {0};
+            long rc = (long)syscall2(SYS_EP_TRY_RECV, endpoint, (u64)&event);
+            if (rc == -2) break;
+            if (rc != 0 || event.data[2] != OS_ABI_IRQ_EVENT_TAG) {
+                syscall2(SYS_DEBUG_U64, (u64)"NVMe IRQ try-receive failed", (u64)rc);
+                return -1;
+            }
+            long ack = (long)syscall1(SYS_IRQ_ACK, cap);
+            if (ack != 0) {
+                syscall2(SYS_DEBUG_U64, (u64)"NVMe IRQ acknowledgement failed",
+                         ((u64)(u32)ack << 32) | (event.label & 0xFFFFFFFFU));
+                return -1;
+            }
         }
     }
     return 0;
@@ -166,7 +173,8 @@ static int nvme_submit(volatile u32 *sq_doorbell,
     nvme_completion_t *completion = &cq[*cq_head];
     if (interrupt_wait) {
         ipc_msg_t event = {0};
-        if (syscall2(SYS_EP_RECV, IRQ_ENDPOINT_CAP, (u64)&event) != 0)
+        if (syscall2(SYS_EP_RECV, io_irq_endpoint, (u64)&event) != 0 ||
+            event.data[2] != OS_ABI_IRQ_EVENT_TAG)
             return -12;
     } else {
         u64 deadline = ticks() + 500U;
@@ -184,7 +192,8 @@ static int nvme_submit(volatile u32 *sq_doorbell,
     if (!*cq_head) *phase ^= 1U;
     *cq_doorbell = *cq_head;
     if (interrupt_wait) {
-        if (syscall1(SYS_IRQ_ACK, irq_cap) != 0) return -15;
+        if (syscall1(SYS_IRQ_ACK, io_irq_cap == UINT32_MAX ? irq_cap : io_irq_cap) != 0)
+            return -15;
     } else if (drain_nvme_irq() != 0) {
         return -16;
     }
@@ -420,12 +429,29 @@ void _start(void) {
      * queue and data page is now covered by the device-scoped IOMMU map. */
     if ((long)syscall2(SYS_DEVICE_BUS_MASTER, DEVICE_CAP, 1) != 0)
         fail("NVMe test: Bus Master denied", 0);
-    long irq = (long)syscall1(SYS_IRQ_MSI, DEVICE_CAP);
+    long irq = (long)syscall2(SYS_IRQ_MSI, DEVICE_CAP, OS_IRQ_MSI_MODE_AUTO);
     if (irq < 0 || (u64)irq > INT32_MAX)
         fail("NVMe test: MSI-X allocation failed", (u64)irq);
     irq_cap = (u32)irq;
     if (syscall2(SYS_IRQ_BIND, irq_cap, IRQ_ENDPOINT_CAP) != 0)
         fail("NVMe test: MSI-X endpoint bind failed", irq_cap);
+    if (NVME_TEST_MSIX_ROUTES) {
+        long endpoint = (long)syscall0(SYS_EP_CREATE);
+        long second = (long)syscall2(SYS_IRQ_MSI, DEVICE_CAP, OS_IRQ_MSI_MODE_MSIX);
+        if (endpoint < 0 || second < 0 || endpoint >= CAP_HANDLE_LIMIT ||
+            second >= CAP_HANDLE_LIMIT ||
+            syscall2(SYS_IRQ_BIND, (u32)second, (u32)endpoint) != 0)
+            fail("NVMe test: second MSI-X route failed", (u64)second);
+        io_irq_endpoint = (u32)endpoint;
+        io_irq_cap = (u32)second;
+        os_irq_msi_info_t first_info = {0}, second_info = {0};
+        if (syscall3(SYS_IRQ_MSI_INFO, irq_cap, (u64)&first_info, sizeof(first_info)) ||
+            syscall3(SYS_IRQ_MSI_INFO, io_irq_cap, (u64)&second_info, sizeof(second_info)) ||
+            first_info.mode != OS_IRQ_MSI_MODE_MSIX || second_info.mode != OS_IRQ_MSI_MODE_MSIX ||
+            first_info.message_id != 0U || second_info.message_id != 1U ||
+            first_info.interrupt_vector == second_info.interrupt_vector)
+            fail("NVMe test: invalid MSI-X route metadata", second_info.message_id);
+    }
 
     /* Keep vector 0 masked while admin completions are polled. The I/O CQ
      * enables this vector and the test unmasks it only after queue setup. */
@@ -495,7 +521,7 @@ void _start(void) {
     command.dword[6] = (u32)io_cq_iova;
     command.dword[7] = (u32)(io_cq_iova >> 32);
     command.dword[10] = 1U | ((QUEUE_DEPTH - 1U) << 16);
-    command.dword[11] = 1U | (1U << 1); /* PC=1, IEN=1, IV=0. */
+    command.dword[11] = 1U | (1U << 1) | (NVME_TEST_MSIX_ROUTES ? (1U << 16) : 0U);
     if (nvme_admin(admin_sq_doorbell, admin_cq_doorbell,
                    admin_sq, admin_cq, &admin_sq_tail,
                    &admin_cq_head, &admin_id, &admin_phase,
@@ -540,6 +566,18 @@ void _start(void) {
         fail("NVMe test: NVMe probe payload mismatch", ext2_magic);
     syscall2(SYS_DEBUG_U64,
              (u64)"NVMe DMA read verified ext2 superblock", ext2_magic);
+    if (NVME_TEST_MSIX_ROUTES) {
+        /* This probe completes only after an interrupt arrives on message 1.
+         * Keep the test disk read-only and stop before block registration. */
+        if (controller_disable() != 0 || drain_nvme_irq() != 0 ||
+            syscall1(SYS_IRQ_UNBIND, io_irq_cap) != 0 ||
+            syscall1(SYS_IRQ_UNBIND, irq_cap) != 0)
+            fail("NVMe test: MSI-X route cleanup failed", 0);
+        syscall2(SYS_DEBUG_U64, (u64)"NVMe MSI-X message 1 interrupt and DMA read PASS", 1U);
+        cleanup();
+        syscall1(SYS_THREAD_EXIT, 0);
+        for (;;) __asm__ volatile("pause");
+    }
 
     /* Exercise a two-sector write on unused tail sectors before exposing the
      * namespace as a filesystem. This isolates command/DMA support from ext4. */

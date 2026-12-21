@@ -4,6 +4,7 @@ param(
     [string]$KernelImage = 'esp/kernel.elf',
     [string]$ReuseBootArtifacts = '',
     [switch]$ProbeOpaqueFeatureFlags,
+    [switch]$ProbeMsixRoutes,
     [switch]$NativeDbt,
     [switch]$TraceNvme,
     [switch]$TraceNvmeErrors,
@@ -101,6 +102,7 @@ function Copy-GeneratedArtifact([string]$Source, [string]$Destination) {
 $linuxSmokeImage = Join-Path $outputRoot 'smoke/linux-smoke.elf'
 $probeArguments = @('--trace-stornvme')
 if ($ProbeOpaqueFeatureFlags) { $probeArguments += '--probe-opaque-storport-features' }
+if ($ProbeMsixRoutes) { $probeArguments += '--probe-storport-msix-routes' }
 if ($NativeDbt) { $probeArguments += '--native-dbt' }
 & python 'scripts/package-windows-driver-compat.py' $driverPath `
     --target-isa x86_64 --target-nt-version 10.0.26100.9974 `

@@ -194,14 +194,14 @@ int driver_compat_windows_module_storport_timer(
     driver_compat_windows_module_t *module, uint32_t timer_index,
     uint64_t fuel);
 
-/* Start the registered HwInterrupt callback for one delivered device IRQ. */
+/* Start the registered interrupt callback for a bound message ID. */
 int driver_compat_windows_module_storport_interrupt(
-    driver_compat_windows_module_t *module, uint8_t device_irql,
+    driver_compat_windows_module_t *module, uint32_t message_id, uint8_t device_irql,
     uint64_t fuel);
 /* Interrupt a passive initialization callback at a DBT block boundary. The
  * caller resumes the saved CPU frame after consuming the ISR result. */
 int driver_compat_windows_module_storport_interrupt_passive(
-    driver_compat_windows_module_t *module, uint8_t device_irql,
+    driver_compat_windows_module_t *module, uint32_t message_id, uint8_t device_irql,
     uint64_t fuel, driver_compat_x64_interrupt_frame_t *frame);
 
 /* Consume BOOLEAN HwInterrupt result after STEP_STORPORT_INTERRUPT_COMPLETE. */
