@@ -31,6 +31,20 @@ static int linux_mmap_limit_smoke(void) {
             if (munmap(extra, PAGE) != 0) ok = 0;
         }
     }
+    /* Replacing an entire tracked interval also reuses its existing slot. */
+    if (count > 1U && count < COUNT) {
+        volatile unsigned char *old = mappings[1];
+        *old = 0x5a;
+        void *replacement = mmap(mappings[1], PAGE, PROT_READ | PROT_WRITE,
+                                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED, -1, 0);
+        if (replacement != mappings[1]) {
+            if (replacement != MAP_FAILED) (void)munmap(replacement, PAGE);
+            ok = 0;
+        } else {
+            if (*old != 0) ok = 0;
+            *old = 0xa5;
+        }
+    }
     for (unsigned int i = 0; i < count; ++i)
         if (munmap(mappings[i], PAGE) != 0) ok = 0;
     void *retry = mmap(0, PAGE, PROT_READ | PROT_WRITE,

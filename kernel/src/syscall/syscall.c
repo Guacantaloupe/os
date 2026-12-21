@@ -7398,14 +7398,6 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         int merge_private = !fixed && !a1 &&
             (a4 & LINUX_AARCH64_MAP_ANONYMOUS) &&
             sharing_flags == LINUX_AARCH64_MAP_PRIVATE;
-        if (slot == THREAD_LINUX_MMAP_LIMIT &&
-            (!merge_private || !linux_mmap_private_tail(
-                 process, candidate, pages, (uint32_t)a3))) {
-            process->mmap_busy = 0;
-            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-            return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
-        }
-
         /* MAP_FIXED may replace only mappings owned by this Linux mmap
          * tracker (such as an mlibc DSO reservation). Never let it replace
          * the ELF image, stack, or kernel-managed mappings. */
@@ -7451,6 +7443,18 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                     }
                 }
             }
+        }
+        if (slot == THREAD_LINUX_MMAP_LIMIT &&
+            replace_slot != THREAD_LINUX_MMAP_LIMIT &&
+            process->mmaps[replace_slot].address == candidate &&
+            process->mmaps[replace_slot].pages == pages)
+            slot = replace_slot;
+        if (slot == THREAD_LINUX_MMAP_LIMIT &&
+            (!merge_private || !linux_mmap_private_tail(
+                 process, candidate, pages, (uint32_t)a3))) {
+            process->mmap_busy = 0;
+            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
+            return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
         }
         uint64_t replaced_pages = replace_slot != THREAD_LINUX_MMAP_LIMIT
             ? pages : 0;
@@ -13066,6 +13070,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             }
         }
 
+        if (slot == THREAD_LINUX_MMAP_LIMIT &&
+            replace_slot != THREAD_LINUX_MMAP_LIMIT &&
+            process->mmaps[replace_slot].address == candidate &&
+            process->mmaps[replace_slot].pages == pages)
+            slot = replace_slot;
         int can_merge_private = !fixed && !a1 && anonymous &&
             sharing_flags == LINUX_X86_64_MAP_PRIVATE;
         mmap_stage = "regions";
