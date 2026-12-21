@@ -6,7 +6,7 @@
 #include "driver_compat_elf64_loader.h"
 #include "driver_compat_linux_netdev_bridge.h"
 
-#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 70U
+#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 71U
 #define DRIVER_COMPAT_LINUX_SHIM_EXPORT_MAX 256U
 #define DRIVER_COMPAT_LINUX_MUTEX_MAX 64U
 #define DRIVER_COMPAT_LINUX_SPINLOCK_MAX 64U
@@ -280,9 +280,11 @@ typedef enum {
     DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB = 0x4C5800FBU,
     DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER = 0x4C5800FCU,
     DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC = 0x4C5800FDU,
+    DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL = 0x4C5800FEU,
 } driver_compat_linux_builtin_shim_id_t;
 
-#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 58U
+#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 59U
+#define DRIVER_COMPAT_LINUX_RSS_KEY_SIZE 52U
 #define DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE 4096ULL
 #define DRIVER_COMPAT_LINUX_MMIO_HOST_BASE 0x500000000ULL
 #define DRIVER_COMPAT_LINUX_MMIO_GUEST_BASE 0xFFFF800000000000ULL
@@ -799,6 +801,8 @@ typedef struct {
     uint64_t net_ratelimit_begin;
     uint32_t net_ratelimit_remaining;
     uint32_t net_ratelimit_initialized;
+    uint8_t rss_key[DRIVER_COMPAT_LINUX_RSS_KEY_SIZE];
+    uint32_t rss_key_initialized;
     uint64_t guest_timer_list_head;
     uint64_t delayed_work_sequence_next;
     uint32_t delayed_work_count;

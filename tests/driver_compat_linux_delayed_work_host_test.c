@@ -18,6 +18,15 @@ uint64_t driver_compat_linux_test_timer_ticks(void) {
     return 1000U;
 }
 
+static int64_t random_test_result = DRIVER_COMPAT_LINUX_RSS_KEY_SIZE;
+static uint32_t random_test_calls;
+
+int64_t driver_compat_linux_test_random_bytes(uint8_t *buffer, size_t size) {
+    ++random_test_calls;
+    for (size_t i = 0; i < size; ++i) buffer[i] = (uint8_t)(i + 1U);
+    return random_test_result;
+}
+
 static uint64_t host_netdev_link_syscall_result;
 static uint32_t host_netdev_link_syscall_count;
 static uint64_t host_netdev_link_syscall_args[4];
@@ -502,6 +511,7 @@ int main(void) {
         DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN,
         DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
         DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
         DRIVER_COMPAT_LINUX_SHIM_QUEUE_DELAYED_WORK_ON,
         DRIVER_COMPAT_LINUX_SHIM_CANCEL_DELAYED_WORK_SYNC,
         DRIVER_COMPAT_LINUX_SHIM_MOD_DELAYED_WORK_ON,
@@ -1823,6 +1833,40 @@ int main(void) {
         !context.timers[1].state,
         "a running timer can rearm itself and complete without retaining guest memory");
     puts("PASS normal timer scheduling, cancellation, callback validation and rearm");
+
+    const uint64_t rss_buffer = normal_timer + 256U;
+    const uint64_t rss_prefix = normal_timer + 320U;
+    const uint64_t rss_args[6] = {
+        rss_buffer, DRIVER_COMPAT_LINUX_RSS_KEY_SIZE, 0U, 0U, 0U, 0U,
+    };
+    io_rep_case_guest = guest;
+    random_test_result = 7;
+    CHECK(guest_call(&binding, &io_rep_case_guest,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL, rss_args, &result) != 0 &&
+        !context.rss_key_initialized && random_test_calls == 1U,
+        "short CSPRNG output never initializes the RSS key");
+    random_test_result = DRIVER_COMPAT_LINUX_RSS_KEY_SIZE;
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
+        rss_args, &result) == 0 && result == 0U && context.rss_key_initialized == 1U &&
+        random_test_calls == 2U &&
+        guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
+        (const uint64_t[6]){rss_prefix, 40U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        random_test_calls == 2U,
+        "RSS key uses a full CSPRNG response and is reused");
+    uint8_t rss_full[DRIVER_COMPAT_LINUX_RSS_KEY_SIZE], rss_partial[40];
+    CHECK(driver_compat_x64_guest_copy_from(&guest, rss_buffer, rss_full,
+        sizeof(rss_full)) == 0 &&
+        driver_compat_x64_guest_copy_from(&guest, rss_prefix, rss_partial,
+        sizeof(rss_partial)) == 0 && !memcmp(rss_full, rss_partial, sizeof(rss_partial)) &&
+        rss_full[0] == 1U && rss_full[51] == 52U,
+        "RSS key copies the requested prefix");
+    io_rep_case_guest = guest;
+    CHECK(guest_call(&binding, &io_rep_case_guest,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
+        (const uint64_t[6]){rss_buffer, 53U, 0U, 0U, 0U, 0U}, &result) != 0 &&
+        random_test_calls == 2U,
+        "oversized RSS key requests fail closed");
+    puts("PASS RSS key CSPRNG, reuse, prefix and bounds");
 
     uint64_t timer_callback = guest.hostcall_thunk_start +
         DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;

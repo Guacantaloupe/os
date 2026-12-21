@@ -184,10 +184,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 180U
+#define LINUX_BASE_EXPORT_COUNT 181U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 33U
 #else
-#define LINUX_BASE_EXPORT_COUNT 176U
+#define LINUX_BASE_EXPORT_COUNT 177U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -4420,6 +4420,42 @@ static int shim_net_ratelimit(
     *return_value = runner->net_ratelimit_remaining != 0U;
     if (runner->net_ratelimit_remaining)
         runner->net_ratelimit_remaining--;
+    return 0;
+}
+
+/* The Linux 6.8 RSS key is generated once and shared by callers. This runner
+ * keeps the key private to its isolated driver group. */
+static int shim_netdev_rss_key_fill(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    uint64_t destination = guest ? guest->gpr[DRIVER_COMPAT_X64_RDI] : 0U;
+    uint64_t length = guest ? guest->gpr[DRIVER_COMPAT_X64_RSI] : UINT64_MAX;
+    (void)shim_id;
+    if (!runner || !guest || !return_value || runner->rss_key_initialized > 1U ||
+        length > DRIVER_COMPAT_LINUX_RSS_KEY_SIZE ||
+        (length && !guest_span_ok(guest, destination, length, 1)))
+        return -1;
+    if (!runner->rss_key_initialized) {
+        uint8_t key[DRIVER_COMPAT_LINUX_RSS_KEY_SIZE] = {0};
+#ifdef DRIVER_COMPAT_LINUX_RANDOM_TEST
+        extern int64_t driver_compat_linux_test_random_bytes(uint8_t *, size_t);
+        int64_t written = driver_compat_linux_test_random_bytes(key, sizeof(key));
+#else
+        int64_t written = (int64_t)syscall2(
+            SYS_RANDOM_BYTES, (uint64_t)(uintptr_t)key, sizeof(key));
+#endif
+        if (written == (int64_t)sizeof(key))
+            for (uint32_t i = 0; i < sizeof(key); ++i) runner->rss_key[i] = key[i];
+        volatile uint8_t *wipe = key;
+        for (uint32_t i = 0; i < sizeof(key); ++i) wipe[i] = 0U;
+        if (written != (int64_t)sizeof(key)) return -1;
+        runner->rss_key_initialized = 1U;
+    }
+    if (length && driver_compat_x64_guest_copy_to(
+            guest, destination, runner->rss_key, length) != 0)
+        return -1;
+    *return_value = 0U;
     return 0;
 }
 
@@ -14909,6 +14945,9 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
     SHIM_EXPORT("net_ratelimit",
                 DRIVER_COMPAT_LINUX_SHIM_NET_RATELIMIT,
                 shim_net_ratelimit),
+    SHIM_EXPORT("netdev_rss_key_fill",
+                DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
+                shim_netdev_rss_key_fill),
     SHIM_EXPORT("is_vmalloc_addr",
                 DRIVER_COMPAT_LINUX_SHIM_IS_VMALLOC_ADDR,
                 shim_is_vmalloc_addr),
