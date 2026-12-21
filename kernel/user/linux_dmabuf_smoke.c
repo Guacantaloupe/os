@@ -159,6 +159,64 @@ static const struct zwp_linux_buffer_params_v1_listener async_listener = {
     .created = async_created, .failed = async_failed,
 };
 
+/* Exercise a padded 4K buffer through import, snapshot and presentation. */
+static int smoke_4k(struct wl_display *display, smoke_state_t *state,
+                    struct wl_surface *surface, int device,
+                    const volatile uint64_t *checksum,
+                    const volatile int *presented) {
+    enum { width = 3840, height = 2160, stride = width * 4 + 64, offset = 4 };
+    const size_t length = ((size_t)offset + (size_t)stride * height + 4095U) &
+                          ~(size_t)4095U;
+    int source = -1, exported = -1, result = -1;
+    void *mapping = MAP_FAILED;
+    struct zwp_linux_buffer_params_v1 *params = NULL;
+    struct wl_buffer *buffer = NULL;
+    source = memfd_create("wayland-dmabuf-4k", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (source < 0 || posix_fallocate(source, 0, (off_t)length) ||
+        fcntl(source, F_ADD_SEALS, F_SEAL_SHRINK)) goto done;
+    struct { uint32_t memfd, flags; uint64_t offset, size; } create = {
+        (uint32_t)source, 1, 0, length,
+    };
+    exported = ioctl(device, 0x40187542UL, &create);
+    if (exported < 0) goto done;
+    mapping = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, exported, 0);
+    if (mapping == MAP_FAILED) goto done;
+    uint64_t sync = 2U;
+    if (ioctl(exported, 0x40086200UL, &sync) != 0) goto done;
+    uint8_t *pixels = (uint8_t *)mapping + offset;
+    *(uint32_t *)pixels = 0xff112233U;
+    *(uint32_t *)(pixels + (height - 1U) * stride + (width - 1U) * 4U) = 0xffaabbccU;
+    sync = 6U;
+    if (ioctl(exported, 0x40086200UL, &sync) != 0) goto done;
+    params = zwp_linux_dmabuf_v1_create_params(state->dmabuf);
+    zwp_linux_buffer_params_v1_add(params, exported, 0, offset, stride, 0, 0);
+    buffer = zwp_linux_buffer_params_v1_create_immed(
+        params, width, height, OS_DRM_FORMAT_XRGB8888, 0);
+    wl_buffer_add_listener(buffer, &buffer_listener, state);
+    state->released = 0;
+    wl_surface_attach(surface, buffer, 0, 0);
+    wl_surface_damage(surface, 0, 0, width, height);
+    wl_surface_commit(surface);
+    uint64_t expected = 1469598103934665603ULL;
+    for (uint32_t i = 0; i < (uint32_t)width * height; ++i) {
+        uint32_t pixel = i == 0 ? 0xff112233U :
+            i == (uint32_t)width * height - 1U ? 0xffaabbccU : 0U;
+        expected = (expected ^ pixel) * 1099511628211ULL;
+    }
+    if (wl_display_roundtrip(display) >= 0 && state->released && checksum &&
+        *checksum == expected && presented && *presented) {
+        printf("Wayland linux-dmabuf 4K import and presentation: PASS\n");
+        result = 0;
+    }
+done:
+    if (buffer) wl_buffer_destroy(buffer);
+    if (params) zwp_linux_buffer_params_v1_destroy(params);
+    if (mapping != MAP_FAILED) munmap(mapping, length);
+    if (exported >= 0) close(exported);
+    if (source >= 0) close(source);
+    return result;
+}
+
 int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *checksum,
                           const volatile int *presented) {
     smoke_state_t s = {0};
@@ -311,7 +369,8 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
      * request must fail without disconnecting the client. */
     zwp_linux_buffer_params_v1_add(params, source, 0, 0, 64, 0, 0);
     zwp_linux_buffer_params_v1_create(params, 16, 16, OS_DRM_FORMAT_XRGB8888, 0);
-    if (wl_display_roundtrip(display) >= 0 && async.failed && !async.buffer)
+    if (wl_display_roundtrip(display) >= 0 && async.failed && !async.buffer &&
+        smoke_4k(display, &s, surface, device, checksum, presented) == 0)
         result = 0;
 done:
     if (async.buffer) wl_buffer_destroy(async.buffer);

@@ -98,6 +98,7 @@ try {
                 if ($serial -match 'KERNEL PANIC|kernel panic|Wayland linux-dmabuf import smoke: FAIL') { break }
                 if ($serial.Contains('Wayland linux-dmabuf v4 device=') -and
                     $serial.Contains('Wayland linux-dmabuf import smoke: PASS') -and
+                    $serial.Contains('Wayland linux-dmabuf 4K import and presentation: PASS') -and
                     $serial.Contains('Wayland linux-dmabuf surface composed')) { $passed = $true; break }
             } catch [IO.IOException] { }
         }

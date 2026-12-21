@@ -75,6 +75,7 @@
 #include "wayland_keymap_dvorak.h"
 #include "wayland_compose.h"
 #include "linux_dmabuf_server.h"
+#include "wayland_buffer_limits.h"
 
 int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *checksum,
                           const volatile int *presented);
@@ -82,8 +83,8 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WAYLAND_SOCKET_PATH "/os-wayland-0"
 #define WL_DEMO_MAX_WIDTH 640U
 #define WL_DEMO_MAX_HEIGHT 480U
-#define WL_DEMO_MAX_BUFFER_WIDTH (WL_DEMO_MAX_WIDTH * 4U)
-#define WL_DEMO_MAX_BUFFER_HEIGHT (WL_DEMO_MAX_HEIGHT * 4U)
+#define WL_DEMO_MAX_BUFFER_WIDTH OS_WAYLAND_MAX_BUFFER_EDGE
+#define WL_DEMO_MAX_BUFFER_HEIGHT OS_WAYLAND_MAX_BUFFER_EDGE
 #define WL_DEMO_MAX_SINGLE_PIXEL_BUFFERS 128U
 #define WL_DEMO_DECORATION_TITLEBAR_HEIGHT 40U
 #define WL_DEMO_DECORATION_BORDER 4U
@@ -159,7 +160,7 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_XDG_PING_TIMER_MS 5000U
 #define WL_DEMO_XDG_SHELL_VERSION 7U
 #define WL_DEMO_MAX_XDG_CONFIGURES 4096U
-#define WL_DEMO_MAX_RETAINED_SURFACE_PIXELS (16U * 1024U * 1024U)
+#define WL_DEMO_MAX_RETAINED_SURFACE_PIXELS OS_WAYLAND_MAX_RETAINED_PIXELS
 
 #define OS_APP_CATALOG_ENTRY(id_value, app_id_value, display_name_value, \
                              module_tag_value, image_path_value, \
@@ -6402,11 +6403,17 @@ static void surface_commit_apply(struct wl_client *client,
         surface->pixels && surface->width && surface->height &&
         (surface->format == WL_SHM_FORMAT_XRGB8888 ||
          surface->format == WL_SHM_FORMAT_ARGB8888)) {
-        uint32_t local_x = surface->width / 2U, local_y = surface->height / 2U;
-        int64_t x = (int64_t)surface->x + local_x;
-        int64_t y = (int64_t)surface->y + local_y;
-        if (x >= 0 && y >= 0 && (uint64_t)x < state->screen.width &&
-            (uint64_t)y < state->screen.height) {
+        int64_t left = surface->x > 0 ? surface->x : 0;
+        int64_t top = surface->y > 0 ? surface->y : 0;
+        int64_t right = (int64_t)surface->x + surface->width;
+        int64_t bottom = (int64_t)surface->y + surface->height;
+        if (right > (int64_t)state->screen.width) right = state->screen.width;
+        if (bottom > (int64_t)state->screen.height) bottom = state->screen.height;
+        if (left < right && top < bottom) {
+            int64_t x = left + (right - left) / 2;
+            int64_t y = top + (bottom - top) / 2;
+            uint32_t local_x = (uint32_t)(x - surface->x);
+            uint32_t local_y = (uint32_t)(y - surface->y);
             size_t index = (size_t)y * state->screen.width + (size_t)x;
             uint32_t expected = 0xff000000U |
                 (surface_pixel_at(surface, local_x, local_y) & 0x00ffffffU);

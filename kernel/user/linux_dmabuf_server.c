@@ -1,6 +1,7 @@
 #define _GNU_SOURCE
 #include "linux_dmabuf_server.h"
 #include "linux_dmabuf_sync.h"
+#include "wayland_buffer_limits.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -17,7 +18,6 @@
 #include "linux-dmabuf-v1-server-header.h"
 
 #define OS_DMABUF_MAX_BYTES (256ULL * 1024 * 1024)
-#define OS_DMABUF_MAX_EDGE 2560
 
 /* The feedback table and the legacy format events use the same ordering. */
 static const uint32_t dmabuf_formats[] = {
@@ -123,8 +123,9 @@ static struct wl_resource *import_buffer(struct wl_client *client,
                                "unsupported dma-buf format or planes");
         return NULL;
     }
-    if (width <= 0 || height <= 0 || width > OS_DMABUF_MAX_EDGE ||
-        height > OS_DMABUF_MAX_EDGE) {
+    if (width <= 0 || height <= 0 ||
+        (uint32_t)width > OS_WAYLAND_MAX_BUFFER_EDGE ||
+        (uint32_t)height > OS_WAYLAND_MAX_BUFFER_EDGE) {
         wl_resource_post_error(resource, ZWP_LINUX_BUFFER_PARAMS_V1_ERROR_INVALID_DIMENSIONS,
                                "invalid dma-buf dimensions");
         return NULL;

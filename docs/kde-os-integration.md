@@ -1092,3 +1092,15 @@ before starting QEMU. Rebuild a stale image with
 `scripts/build-mlibc-linux-app.ps1`. TCG uses a bounded 64 MiB translation
 cache. Use `-PreferBuiltKWinLibrary -PreferBuiltMesaLibraries` when testing
 against the older runtime image.
+
+## 4K Wayland buffers
+
+The outer compositor and DMA-BUF importer accept buffers up to 4096 pixels
+per edge. Retained snapshots share a 16-megapixel budget. The DMA-BUF smoke
+imports a 3840×2160 buffer with a padded stride and nonzero offset, checks its
+full snapshot checksum, and verifies a visible pixel in the presentation
+buffer. Four-CPU x86-64 and AArch64 QEMU runs passed.
+
+This extends buffer dimensions. The active output resolution still depends on
+the framebuffer or GPU output provider, and DMA-BUF import remains limited to
+linear, single-plane 32-bit formats.
