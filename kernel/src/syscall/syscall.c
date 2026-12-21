@@ -15504,6 +15504,10 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_INTERRUPT_ENDPOINTS |
                         KERNEL_ABI_FEATURE_PCI_DEVICE_INFO |
                         KERNEL_ABI_FEATURE_PCI_DEVICE_SUBSYSTEM_IDS |
+                        KERNEL_ABI_FEATURE_PCI_CONFIG_READ |
+                        KERNEL_ABI_FEATURE_PCI_COMMAND_UPDATE |
+                        KERNEL_ABI_FEATURE_DMA_IOVA_ALLOCATOR |
+                        KERNEL_ABI_FEATURE_DMA_IOVA_ALIGNMENT |
                         KERNEL_ABI_FEATURE_ALIGNED_MEMOBJ |
                         KERNEL_ABI_FEATURE_BLOCK_ENDPOINT_SERVICE |
                         KERNEL_ABI_FEATURE_ENDPOINT_TRY_RECV |
@@ -15564,7 +15568,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         return copied;
     }
     case SYS_DEVICE_PCI_CONFIG_READ: {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
         if (!t || a1 >= CAP_TABLE_SIZE || a2 > UINT16_MAX ||
             (a3 != 8 && a3 != 16 && a3 != 32) || !a4)
             return (uint64_t)-1;
@@ -15579,7 +15583,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
 #endif
     }
     case SYS_DEVICE_PCI_COMMAND_UPDATE: {
-#if defined(__x86_64__)
+#if defined(__x86_64__) || defined(__aarch64__)
         if (!t || a1 >= CAP_TABLE_SIZE || a2 > UINT16_MAX ||
             a3 > UINT16_MAX)
             return (uint64_t)-1;

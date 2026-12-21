@@ -1,5 +1,5 @@
 /*
- * Capability-isolated x86-64 VirtIO-GPU 2D service.
+ * Capability-isolated VirtIO-GPU 2D service.
  *
  * The driver owns one uniquely matched VirtIO-GPU PCI function and its
  * four-page 64-bit BAR4, plus one Memory Broker and one private endpoint.
@@ -46,6 +46,12 @@ void *memset(void *destination, int value, u64 length) {
 #define GPU_MMIO_PAGES 4ULL
 #define GPU_CONTROL_BAR 4U
 #define GPU_DMA_PAGES 4096ULL
+#if defined(__aarch64__)
+/* The current Arm SMMUv3 stage-2 domain accepts 39-bit input addresses. */
+#define GPU_DMA_ADDRESS_BITS 39U
+#else
+#define GPU_DMA_ADDRESS_BITS 48U
+#endif
 #define GPU_QUEUE_MAX 16U
 #define GPU_RESOURCE_ID 1U
 #define GPU_MAX_SCANOUTS 16U
@@ -273,7 +279,14 @@ static inline u64 gpu_ticks(void) {
 #endif
 
 static inline void gpu_fence(void) {
+#if defined(__aarch64__)
+    /* Order shared DMA rings and device register writes on Arm. */
+    __asm__ volatile("dmb osh" ::: "memory");
+#elif defined(__x86_64__)
     __asm__ volatile("mfence" ::: "memory");
+#else
+#error Unsupported VirtIO-GPU architecture
+#endif
 }
 
 static int gpu_dma_sync_range(const void *address, u64 length, u64 direction) {
@@ -1507,7 +1520,8 @@ static int virtio_gpu_start(void) {
 
     if (driver_dma_pool_create(&gpu.dma, GPU_BROKER_CAP, GPU_DEVICE_CAP,
                                GPU_DMA_VIRT, GPU_DMA_PAGES, 512U,
-                               DRIVER_DMA_BIDIRECTIONAL, 48U) != 0) {
+                               DRIVER_DMA_BIDIRECTIONAL,
+                               GPU_DMA_ADDRESS_BITS) != 0) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: DMA pool setup failed", 0U);
         return -1;
     }

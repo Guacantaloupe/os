@@ -34,6 +34,7 @@
 #include "arch/aarch64/acpi.h"
 #include "arch/aarch64/acpi_tables.h"
 #include "drivers/manager_aarch64.h"
+#include "drivers/manifest.h"
 #include "display/framebuffer.h"
 #include "input/keyboard.h"
 #include "obj/mmio.h"
@@ -41,6 +42,7 @@
 #include "time/clock.h"
 #include "usb/cherryusb_osal_selftest.h"
 #include "../include/abi/os_app_catalog.h"
+#include "../include/abi/gpu_output.h"
 
 static memobj_t *boot_display_memobj_aarch64;
 
@@ -1723,19 +1725,64 @@ void kmain(void) {
         if (!framebuffer_get_surface()) {
             kprintf("AArch64: skipping Wayland demo; no boot framebuffer\n");
         } else {
+            uint32_t gpu_count = 0;
+            uint64_t gpu_manifests[DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX] = {0};
+            uint64_t gpu_slots[DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX] = {0};
+            uint64_t gpu_broker_pages = 0;
+            char gpu_arg[64] = {0};
+            if (wayland_session_mode) {
+                const framebuffer_surface_t *surface = framebuffer_get_surface();
+                uint32_t candidates = 0;
+                if (surface && surface->width && surface->height &&
+                    surface->width <= UINT32_MAX / 4U &&
+                    surface->height <= UINT64_MAX / (surface->width * 4U)) {
+                    uint64_t bytes = surface->width * surface->height * 4U;
+                    if (bytes <= OS_GPU_OUTPUT_FRAME_MAX_BYTES &&
+                        driver_manager_gpu_output_provider_count_aarch64(
+                            &candidates) == 0 &&
+                        candidates <= DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX) {
+                        for (uint32_t i = 0; i < candidates; ++i) {
+                            uint64_t id, slot;
+                            if (driver_manager_gpu_output_provider_at_aarch64(
+                                    i, &id, &slot) != 0) {
+                                kprintf("aarch64 gpu-output: provider enumeration failed\n");
+                                break;
+                            }
+                            if (driver_manager_start_manifest_aarch64(
+                                    driver_supervisor, manager_handle, id) != 0) {
+                                kprintf("aarch64 gpu-output: provider start failed %lu\n", id);
+                                continue;
+                            }
+                            gpu_manifests[gpu_count] = id;
+                            gpu_slots[gpu_count++] = slot;
+                        }
+                        if (gpu_count) gpu_broker_pages = OS_GPU_OUTPUT_FRAME_BROKER_PAGES;
+                    }
+                }
+            }
+            if (gpu_count) {
+                static const char prefix[] = "--gpu-output-providers=";
+                static const char *const pairs[] = {"3:4", "5:6", "7:8", "9:10"};
+                size_t pos = sizeof(prefix) - 1U;
+                memcpy(gpu_arg, prefix, pos);
+                for (uint32_t i = 0; i < gpu_count; ++i) {
+                    if (i) gpu_arg[pos++] = ',';
+                    const char *pair = pairs[i];
+                    while (*pair) gpu_arg[pos++] = *pair++;
+                }
+            }
             uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
             const char *wayland_execfn = wayland_session_mode
                 ? "/bin/os-wayland-compositor"
                 : "/bin/os-wayland-framebuffer-demo";
-            const char *wayland_argv[6] = {
-                wayland_execfn, 0, 0, 0, 0, 0
-            };
+            const char *wayland_argv[8] = {wayland_execfn};
             uint64_t wayland_argc = 1;
             if (wayland_session_mode) {
                 wayland_argv[wayland_argc++] = "--server";
                 wayland_argv[wayland_argc++] = "--desktop-endpoint=1";
                 wayland_argv[wayland_argc++] = "--memobj-broker=0";
                 wayland_argv[wayland_argc++] = "--app-launcher-endpoint=2";
+                if (gpu_count) wayland_argv[wayland_argc++] = gpu_arg;
                 if (wayland_pointer_settings_smoke_mode)
                     wayland_argv[wayland_argc++] =
                         "--pointer-settings-smoke";
@@ -1833,6 +1880,44 @@ void kmain(void) {
                 endpoint_release(wayland_app_manager_endpoint);
                 wayland_app_manager_endpoint = 0;
                 endpoint_release(driver_control_endpoint);
+                /* Only the trusted compositor receives each provider endpoint
+                 * and its separate frame broker. Preserve the firmware path
+                 * if any capability cannot be installed. */
+                int endpoint_handles[DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX];
+                int broker_handles[DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX];
+                for (uint32_t i = 0; i < gpu_count; ++i) {
+                    endpoint_handles[i] = -1;
+                    broker_handles[i] = -1;
+                }
+                int gpu_handoff_ok = 1;
+                for (uint32_t i = 0; i < gpu_count; ++i) {
+                    endpoint_handles[i] = driver_manager_install_service_endpoint_aarch64(
+                        wayland_demo, gpu_manifests[i], gpu_slots[i],
+                        DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT, CAP_READ | CAP_WRITE);
+                    if (endpoint_handles[i] != 3 + (int)i * 2) {
+                        gpu_handoff_ok = 0;
+                        break;
+                    }
+                    broker_handles[i] = memobj_broker_install(wayland_demo, gpu_broker_pages);
+                    if (broker_handles[i] != 4 + (int)i * 2) {
+                        gpu_handoff_ok = 0;
+                        break;
+                    }
+                }
+                if (!gpu_handoff_ok) {
+                    sched_lock();
+                    for (uint32_t i = gpu_count; i > 0; --i) {
+                        if (broker_handles[i - 1U] >= 0)
+                            (void)cap_revoke(wayland_demo, broker_handles[i - 1U], CAP_WRITE);
+                        if (endpoint_handles[i - 1U] >= 0)
+                            (void)cap_revoke(wayland_demo, endpoint_handles[i - 1U],
+                                             CAP_READ | CAP_WRITE);
+                    }
+                    sched_unlock();
+                    kprintf("aarch64 gpu-output: handoff failed; retaining framebuffer\n");
+                } else if (gpu_count) {
+                    kprintf("aarch64 gpu-output: compositor received %u providers\n", gpu_count);
+                }
             }
             if (thread_start(wayland_demo) != 0)
                 kpanic("AArch64: failed to start Wayland compositor");

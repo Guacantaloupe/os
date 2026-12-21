@@ -243,7 +243,23 @@ Intel, AMD, or NVIDIA support.
   userspace build milestone, not Intel/AMD/NVIDIA driver support.
 - DRM/KMS mode setting, hardware cursor, GPU memory management, 3D command
   submission, Mesa virgl, and hardware-accelerated rendering.
-- AArch64 VirtIO-GPU DMA; per-device SMMU isolation is not enabled there.
+- AArch64 physical GPU drivers and accelerated rendering.
+
+The opt-in AArch64 VirtIO-GPU 2D service now uses a per-device SMMUv3
+domain and the same restricted compositor endpoint and frame broker as x86-64.
+The four-CPU QEMU test places the GPU behind an isolated PCIe root port,
+negotiates platform DMA, and requires a presented frame. It also tests the
+firmware framebuffer path without the GPU. The PCI isolation policy rejects
+direct root-bus requesters without a validated upstream bridge.
+
+Build with `scripts/build-virtio-gpu-driver.ps1 -Architecture aarch64`.
+Build the kernel with `scripts/build-aarch64-kernel-isolated.ps1
+-OutputDirectory build/aarch64-gpu-kernel`, then run
+`scripts/test-virtio-gpu-aarch64-qemu.ps1`. Add `-FramebufferOnly` to test the
+fallback. The test stages a private read-only boot tree and preserves the ESP.
+This covers virtual 2D scanout and DMA isolation in QEMU, including the
+compositor handoff. Physical GPU initialization and 3D acceleration remain
+separate work.
 
 The VirtIO-VGA option remains a firmware-framebuffer path. The separate
 VirtIO-GPU option exercises a 2D driver path when enabled, but neither is native

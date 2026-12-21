@@ -1019,6 +1019,13 @@ access completion prevents the snapshot from being presented. The host test
 The updated compositor passed v4 feedback, linear import and presentation in
 four-CPU QEMU runs on x86-64 and AArch64.
 
+The opt-in AArch64 VirtIO-GPU 2D path also passed a four-CPU QEMU boot with
+SMMUv3 translation enabled. The compositor receives a restricted GPU endpoint
+and frame broker, activates the output, and presents the first frame. A separate
+boot verifies the firmware framebuffer fallback. The test is
+`scripts/test-virtio-gpu-aarch64-qemu.ps1`. Physical GPU acceleration and a full
+Plasma session on AArch64 remain unverified.
+
 `scripts/test-wayland-dmabuf-qemu.ps1` accepts a base ESP and rebuilt compositor
 image, with an optional kernel image. It stages a private read-only boot tree
 using hard links. The x86-64 test can use `-Accel whpx`; AArch64 uses TCG.

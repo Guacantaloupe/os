@@ -3,6 +3,7 @@ param(
     [string]$KernelImage,
     [string]$CompositorImage,
     [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
+    [ValidateRange(512, 8192)][int]$MemoryMiB = 1024,
     [ValidateRange(30, 600)][int]$WaitSeconds = 180
 )
 
@@ -77,7 +78,7 @@ if ($LASTEXITCODE) { throw 'Limine configuration generation failed' }
 
 $qemu = 'C:/Program Files/qemu/qemu-system-x86_64.exe'
 $log = Join-Path $run 'serial.log'
-$argsList = @('-accel', $Accel, '-machine', 'q35', '-m', '1024', '-smp', '4',
+$argsList = @('-accel', $Accel, '-machine', 'q35', '-m', $MemoryMiB.ToString(), '-smp', '4',
     '-device', 'intel-iommu', '-device', 'pcie-root-port,id=rp3,chassis=3,slot=3',
     '-device', 'virtio-gpu-pci,bus=rp3,iommu_platform=on,vectors=0',
     '-audiodev', 'none,id=os_audio', '-device', 'pcie-root-port,id=rp4,chassis=4,slot=4',
