@@ -6228,6 +6228,8 @@ static int shim_storport_extended_function(
         }
         uint64_t ticks = (timer_value + 9999U) / 10000U;
         if (!ticks) ticks = 1U;
+        if (context->read_clock_ticks)
+            context->storport_clock_ticks = context->read_clock_ticks();
         if (context->storport_clock_ticks > UINT64_MAX - ticks) {
             *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
             return 0;
@@ -7512,6 +7514,8 @@ static int shim_storport_pause(
     void *operation_context) {
     driver_compat_windows_driver_context_t *context =
         windows_call_driver_context(operation_context);
+    if (context && context->read_clock_ticks)
+        context->storport_clock_ticks = context->read_clock_ticks();
     if (!guest || !return_value || !context ||
         guest->gpr[DRIVER_COMPAT_X64_RDX] > UINT32_MAX ||
         driver_compat_windows_storport_pause(

@@ -49,6 +49,10 @@
 #define DRIVER_COMPAT_RUNNER_REQUEST_FUEL (1ULL << 24)
 #define DRIVER_COMPAT_RUNNER_DPC_FUEL (1ULL << 20)
 #define DRIVER_COMPAT_RUNNER_STORPORT_TIMER_STEP_BATCH 64U
+#define DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH 64U
+_Static_assert((DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH &
+                (DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH - 1U)) == 0U,
+               "Storport DPC batch must be a power of two");
 #define DRIVER_COMPAT_RUNNER_STORPORT_TIMER_CALLBACK_MAX_TICKS \
     (1U * KERNEL_CLOCK_TICK_HZ)
 /* The PE guest is interpreted in bounded slices. Give a legitimate device
@@ -171,6 +175,9 @@ static driver_compat_x64_instance_t guest =
 static driver_compat_windows_shim_binding_t binding = {0};
 static driver_compat_windows_module_t module =
     DRIVER_COMPAT_WINDOWS_MODULE_INIT;
+static uint64_t runner_read_clock_ticks(void) {
+    return syscall0(SYS_CLOCK_TICKS);
+}
 static driver_compat_windows_driver_context_t driver_context = {
     .abi_version = DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION,
     .device_cap_handle = OS_WINDOWS_DRIVER_PCI_DEVICE_CAP,
@@ -181,6 +188,7 @@ static driver_compat_windows_driver_context_t driver_context = {
     .dma_broker_cap_handle = OS_WINDOWS_DRIVER_DMA_BROKER_CAP,
     .dma_page_quota = OS_WINDOWS_DRIVER_DMA_MAX_PAGES,
     .dma_address_bits = OS_WINDOWS_DRIVER_DMA_ADDRESS_BITS,
+    .read_clock_ticks = runner_read_clock_ticks,
 };
 static uint8_t boundary_storage[
     OS_WINDOWS_DRIVER_BOUNDARY_STORAGE_CAPACITY];
@@ -854,8 +862,7 @@ static uint8_t native_code_buffer[DRIVER_COMPAT_CODE_CACHE_MAX_BYTES];
 #endif
 
 #if OS_WINDOWS_DRIVER_NATIVE_DBT && defined(__x86_64__)
-static driver_compat_windows_module_step_result_t runner_module_step(void) {
-    driver_context.storport_clock_ticks = syscall0(SYS_CLOCK_TICKS);
+static driver_compat_windows_module_step_result_t runner_module_step_cached(void) {
     return driver_compat_windows_module_step_native(
         &module, &native_cache, native_code_buffer,
         sizeof(native_code_buffer), OS_WINDOWS_DRIVER_MEMORY_BROKER_CAP,
@@ -863,11 +870,15 @@ static driver_compat_windows_module_step_result_t runner_module_step(void) {
         DRIVER_COMPAT_RUNNER_NATIVE_CODE);
 }
 #else
-static driver_compat_windows_module_step_result_t runner_module_step(void) {
-    driver_context.storport_clock_ticks = syscall0(SYS_CLOCK_TICKS);
+static driver_compat_windows_module_step_result_t runner_module_step_cached(void) {
     return driver_compat_windows_module_step(&module);
 }
 #endif
+
+static driver_compat_windows_module_step_result_t runner_module_step(void) {
+    driver_context.storport_clock_ticks = syscall0(SYS_CLOCK_TICKS);
+    return runner_module_step_cached();
+}
 
 static int runner_destroy_native_cache(void) {
 #if OS_WINDOWS_DRIVER_NATIVE_DBT && defined(__x86_64__)
@@ -1077,7 +1088,16 @@ static int runner_dpc_service_one_mode(uint64_t deadline_ticks, int interrupt_pa
     }
     uint32_t dpc_steps = 0U;
     while (module.state == DRIVER_COMPAT_WINDOWS_MODULE_DPC_RUNNING) {
-        if (deadline_ticks && syscall0(SYS_CLOCK_TICKS) >= deadline_ticks) {
+        /* Clock checks and yields are amortized over bounded batches. The
+         * guest fuel budget still applies to every callback. */
+        uint64_t now = driver_context.storport_clock_ticks;
+        int check_clock = (dpc_steps &
+            (DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH - 1U)) == 0U;
+        if (check_clock) {
+            now = syscall0(SYS_CLOCK_TICKS);
+            driver_context.storport_clock_ticks = now;
+        }
+        if (check_clock && deadline_ticks && now >= deadline_ticks) {
             uint8_t rip_bytes[8] = {0};
             uint64_t rip_byte_word = 0U;
             int rip_read = driver_compat_x64_guest_copy_from(
@@ -1122,7 +1142,7 @@ static int runner_dpc_service_one_mode(uint64_t deadline_ticks, int interrupt_pa
                            guest.rflags);
             return -1;
         }
-        driver_compat_windows_module_step_result_t step = runner_module_step();
+        driver_compat_windows_module_step_result_t step = runner_module_step_cached();
         ++dpc_steps;
         if (dpc_steps <= 8U) {
             (void)syscall2(SYS_DEBUG_U64,
@@ -1174,7 +1194,8 @@ static int runner_dpc_service_one_mode(uint64_t deadline_ticks, int interrupt_pa
                            (uint64_t)(int64_t)step);
             return -1;
         }
-        (void)syscall1(SYS_YIELD, 0U);
+        if ((dpc_steps & (DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH - 1U)) == 0U)
+            (void)syscall1(SYS_YIELD, 0U);
     }
     if (module.state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
         guest.state != DRIVER_COMPAT_X64_HALTED ||

@@ -9,6 +9,8 @@
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #e); return 1; \
 } } while (0)
 
+static uint64_t test_clock_ticks(void) { return 900U; }
+
 static int notify(driver_compat_windows_shim_binding_t *binding,
                   driver_compat_x64_instance_t *guest, uint32_t shim,
                   uint64_t type, uint64_t adapter, uint64_t arg1,
@@ -84,6 +86,18 @@ int main(void) {
     context.storport.hw_start_io = 16U;
     context.storport.adapter_interface_type = 5U;
     context.storport.srb_type_flags = 1U;
+    uint32_t pause_shim;
+    CHECK(driver_compat_windows_shim_resolve(&binding, "storport.sys",
+        "StorPortPause", 0U, 0, &pause_shim) == 0);
+    context.storport_adapter_extension = adapter;
+    context.storport_clock_ticks = 1U;
+    context.read_clock_ticks = test_clock_ticks;
+    CHECK(notify(&binding, guest, pause_shim, adapter, 2U, 0U, 0U, 0U, 0U) == 0);
+    CHECK(context.storport_clock_ticks == 900U &&
+          context.storport_pause_deadline_ticks == 1100U);
+    CHECK(driver_compat_windows_storport_resume(&context, adapter) == 0);
+    context.storport_adapter_extension = 0U;
+    context.read_clock_ticks = NULL;
     CHECK(notify(&binding, guest, shim, 0x1001U, adapter, dpc, 16U, 0U, 0U) != 0);
     context.storport_find_adapter_active = 1U;
     context.storport_find_adapter_device_extension = adapter;

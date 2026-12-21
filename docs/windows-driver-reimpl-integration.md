@@ -542,8 +542,12 @@ For a write and readback test, build with `-StorAhciWriteReadback` and run
 with the matching `-KernelImage` and pinned `-DriverPath`. The test verifies
 that LBA 4095 belongs to a free ext2 block, checks the written sector in the
 private disk after QEMU exits, and checks that the source image is unchanged.
-Two four-CPU WHPX runs passed READ(16), WRITE(16) and readback. A TCG run
-timed out while servicing a Storport DPC before the read test completed.
+Four-CPU WHPX and TCG runs passed READ(16), WRITE(16) and readback. Earlier
+TCG runs timed out in the DPC because each guest step entered the scheduler.
+The runner now checks the deadline and yields every 64 bounded steps. The
+guest fuel limit remains in force, and time-sensitive Storport calls read the
+current clock when they run. The host test covers a pause after a stale clock
+sample.
 
 The pinned Windows StorNVMe 10.0.26100.9974 sample successfully allocated and
 released five routes in QEMU using the opt-in `-ProbeMsixRoutes` diagnostic.

@@ -51,7 +51,7 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 25U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 26U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX 8U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL 5U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_BASE \
@@ -497,6 +497,9 @@ typedef struct {
     uint32_t storport_interrupt_sync_mode;
     /* Zero outside a message ISR, otherwise the message ID plus one. */
     uint32_t storport_active_message;
+    /* Trusted runner clock, used by time-sensitive hostcalls. Host tests may
+     * omit it and supply storport_clock_ticks directly. */
+    uint64_t (*read_clock_ticks)(void);
 } driver_compat_windows_driver_context_t;
 
 typedef struct {
