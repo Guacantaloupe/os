@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "driver_compat_windows_module.h"
+#include "driver_compat_windows_storport_layout.h"
 
 #define CHECK(e) do { if (!(e)) { \
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #e); return 1; \
@@ -50,6 +51,18 @@ int main(void) {
     CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, 8U, &again) == 0);
     CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, 32U, &lock) == 0);
     CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, 32U, &other_lock) == 0);
+    uint64_t fault_text, fault_data;
+    const uint16_t text[] = {'f', 'a', 'i', 'l', 0};
+    const uint8_t data[] = {1U, 2U, 3U};
+    CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, sizeof(text), &fault_text) == 0);
+    CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, sizeof(data), &fault_data) == 0);
+    CHECK(driver_compat_x64_guest_copy_to(guest, fault_text, text, sizeof(text)) == 0);
+    CHECK(driver_compat_x64_guest_copy_to(guest, fault_data, data, sizeof(data)) == 0);
+    uint64_t list, item1, item2, list_output;
+    CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, 16U, &list) == 0);
+    CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, 16U, &item1) == 0);
+    CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, 16U, &item2) == 0);
+    CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, 8U, &list_output) == 0);
     driver_compat_windows_driver_context_t context = {0};
     context.abi_version = DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION;
     context.device_cap_handle = context.mmio_cap_handle = UINT32_MAX;
@@ -75,6 +88,59 @@ int main(void) {
     context.storport_find_adapter_active = 1U;
     context.storport_find_adapter_device_extension = adapter;
     context.storport_find_adapter_config_information = config;
+    /* MarkDeviceFailedEx with no PnP flags records the adapter diagnostic. */
+    uint64_t rsp = guest->gpr[DRIVER_COMPAT_X64_RSP];
+    uint64_t stack_args[6];
+    stack_args[0] = 10U; stack_args[1] = fault_text;
+    stack_args[2] = sizeof(data); stack_args[3] = fault_data;
+    stack_args[4] = 0U; stack_args[5] = 0U;
+    CHECK(driver_compat_x64_guest_copy_to(guest, rsp + 0x28U,
+                                          stack_args, sizeof(stack_args)) == 0);
+    CHECK(notify(&binding, guest, shim, 0x100DU, adapter, 0U, 0U, 10U, fault_text) == 0);
+    CHECK(context.storport_fault.count == 1U && context.storport_fault.fault_code == 10U &&
+          context.storport_fault.description_length == 4U &&
+          context.storport_fault.additional_length == sizeof(data) &&
+          context.storport_fault.additional[2] == 3U);
+    CHECK(notify(&binding, guest, shim, 0x100DU, adapter + 8U, 0U, 0U, 10U, fault_text) != 0);
+    CHECK(notify(&binding, guest, shim, 0x100DU, adapter, 0U, 1U, 10U, fault_text) != 0);
+    CHECK(context.storport_fault.count == 1U);
+    uint64_t list_value = UINT64_MAX;
+    CHECK(notify(&binding, guest, extended, 35U, adapter, list, 0U, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(notify(&binding, guest, extended, 38U, adapter, list, item1, list_output, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, list_output, &list_value, 8U) == 0 && list_value == 0U);
+    CHECK(notify(&binding, guest, extended, 38U, adapter, list, item2, list_output, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, list_output, &list_value, 8U) == 0 && list_value == item1);
+    CHECK(notify(&binding, guest, extended, 39U, adapter, list, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    uint16_t list_depth = 0U;
+    CHECK(driver_compat_x64_guest_copy_from(guest, list_output, &list_depth, 2U) == 0 && list_depth == 2U);
+    CHECK(notify(&binding, guest, extended, 37U, adapter, list, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, list_output, &list_value, 8U) == 0 && list_value == item2);
+    CHECK(notify(&binding, guest, extended, 36U, adapter, list, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, list_output, &list_value, 8U) == 0 && list_value == item1);
+    CHECK(notify(&binding, guest, extended, 37U, adapter, list, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, list_output, &list_value, 8U) == 0 && list_value == 0U);
+    CHECK(notify(&binding, guest, extended, 38U, adapter, list, item1 + 1U, list_output, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(notify(&binding, guest, extended, 38U, adapter, list, item1, list, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    uint8_t features[3] = {1U, 0U, 1U}, enabled = 1U;
+    CHECK(driver_compat_x64_guest_copy_to(guest, list_output, features, sizeof(features)) == 0);
+    CHECK(notify(&binding, guest, extended, 103U, adapter, 3U, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U && context.storport_feature_mask == 5U);
+    CHECK(notify(&binding, guest, extended, 103U, adapter, 65U, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U && context.storport_feature_mask == 5U);
+    CHECK(notify(&binding, guest, extended, 97U, adapter, 0U, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, list_output, &enabled, 1U) == 0 && enabled == 0U);
+    CHECK(notify(&binding, guest, extended, 97U, adapter, 2U, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
     CHECK(driver_compat_x64_is_verified_entry(guest, 16U));
     CHECK(driver_compat_windows_shim_dpc_has_pending(&context) == 0);
     CHECK(notify(&binding, guest, shim, 0x1001U, adapter + 8U, dpc, 16U, 0U, 0U) != 0);
@@ -140,6 +206,10 @@ int main(void) {
         module.binding = binding;
         module.instance = guest;
         module.state = DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE;
+        uint64_t message_callback = 16U;
+        CHECK(driver_compat_x64_guest_copy_to(guest,
+            config + DRIVER_COMPAT_WINDOWS_STORPORT_CONFIG_MESSAGE_INTERRUPT,
+            &message_callback, sizeof(message_callback)) == 0);
         CHECK(driver_compat_windows_module_storport_find_adapter(
             &module, adapter, 0U, config, again, 64U) == 0);
         /* Exercise the notification while preserving the callback's CPU state. */
@@ -154,7 +224,115 @@ int main(void) {
             &module, &status) == 0 && status == found);
         CHECK(context.dpc_count == found);
         CHECK(context.storport_adapter_extension == (found ? adapter : 0U));
+        CHECK(module.storport_message_interrupt == (found ? 16U : 0U));
+        if (found) {
+            module.storport_initialize_status = 1U;
+            CHECK(driver_compat_windows_module_storport_interrupt(&module, 5U, 64U) == 0);
+            CHECK(guest->rip == 16U && guest->gpr[DRIVER_COMPAT_X64_RCX] == adapter &&
+                  guest->gpr[DRIVER_COMPAT_X64_RDX] == 0U);
+            driver_compat_windows_module_step_result_t interrupt_step;
+            do { interrupt_step = driver_compat_windows_module_step(&module); }
+            while (interrupt_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED);
+            uint8_t handled;
+            CHECK(interrupt_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_INTERRUPT_COMPLETE &&
+                  driver_compat_windows_module_take_storport_interrupt_result(&module, &handled) == 0 &&
+                  handled == 1U);
+        }
     }
+    guest->gpr[DRIVER_COMPAT_X64_RSP] = guest->guest_memory_size - 0x100U;
+    CHECK(driver_compat_windows_shim_enter_guest_irql(&context, 5U) == 0);
+    context.storport_initialize_active = 1U;
+    uint32_t passive_result = UINT32_MAX;
+    CHECK(driver_compat_x64_guest_copy_to(guest, succeeded, &passive_result, 4U) == 0);
+    CHECK(notify(&binding, guest, shim, 0x1000U, adapter, 16U, succeeded, 0U, 0U) == 0);
+    CHECK(driver_compat_x64_guest_copy_from(guest, succeeded, &passive_result, 4U) == 0 &&
+          passive_result == 1U && context.storport_passive_initialize_callback == 16U);
+    CHECK(notify(&binding, guest, shim, 0x1000U, adapter, 16U, succeeded, 0U, 0U) == 0);
+    CHECK(driver_compat_x64_guest_copy_from(guest, succeeded, &passive_result, 4U) == 0 &&
+          passive_result == 0U);
+    CHECK(notify(&binding, guest, shim, 0x1000U, adapter, 16U, UINT64_MAX, 0U, 0U) != 0);
+    context.storport_initialize_active = 0U;
+    CHECK(driver_compat_windows_shim_leave_guest_irql(&context, 5U) == 0);
+    context.storport_passive_initialize_active = 1U;
+    CHECK(notify(&binding, guest, shim, 0x1003U, adapter, 2U, 0U, lock, 0U) == 0 &&
+          context.current_irql == DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL);
+    CHECK(notify(&binding, guest, shim, 0x1004U, adapter, lock, 0U, 0U, 0U) == 0 &&
+          context.current_irql == 0U && context.spinlock_depth == 0U);
+    context.storport_passive_initialize_active = 0U;
+    context.storport_passive_initialize_enabled = 0U;
+    context.storport_passive_initialize_callback = 0U;
+    uint32_t perf[3] = {8U, 40U, 0xFU};
+    CHECK(driver_compat_x64_guest_copy_to(guest, config, perf, sizeof(perf)) == 0);
+    CHECK(notify(&binding, guest, extended, 14U, adapter, 1U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000001U);
+    /* A queued DPC can run while HwPassiveInitialize is suspended. */
+    context.dpc_count = 0U;
+    memset(context.dpcs, 0, sizeof(context.dpcs));
+    context.storport_passive_initialize_enabled = 1U;
+    context.storport_passive_initialize_active = 1U;
+    context.storport_passive_initialize_callback = 16U;
+    CHECK(notify(&binding, guest, extended, 14U, adapter, 1U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, config, perf, sizeof(perf)) == 0 &&
+          perf[2] == 0U);
+    CHECK(notify(&binding, guest, extended, 14U, adapter, 0U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
+    perf[2] = 0xFU;
+    CHECK(driver_compat_x64_guest_copy_to(guest, config, perf, sizeof(perf)) == 0);
+    CHECK(notify(&binding, guest, extended, 14U, adapter, 0U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000001U);
+    perf[1] = 8U;
+    CHECK(driver_compat_x64_guest_copy_to(guest, config, perf, sizeof(perf)) == 0);
+    CHECK(notify(&binding, guest, extended, 14U, adapter, 1U, config, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(notify(&binding, guest, shim, 0x1001U, adapter, dpc, 16U, 0U, 0U) == 0);
+    CHECK(notify(&binding, guest, shim, 0x1002U, adapter, dpc, 1U, 2U, succeeded) == 0);
+    CHECK(driver_compat_windows_shim_dpc_take_next(&context, &entry) == 1);
+    guest->state = DRIVER_COMPAT_X64_HALTED;
+    CHECK(driver_compat_x64_restart_windows_abi(guest, 0U, 17U, 23U, 0U, 0U, 64U) == 0);
+    guest->rflags |= 0x200U;
+    guest->xmm[3][1] = 0x12345678U;
+    memcpy(saved, guest, sizeof(*saved));
+    driver_compat_windows_module_t passive = DRIVER_COMPAT_WINDOWS_MODULE_INIT;
+    driver_compat_x64_interrupt_frame_t frame = {0};
+    passive.binding = binding;
+    passive.instance = guest;
+    passive.state = DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING;
+    CHECK(driver_compat_windows_module_invoke_dpc_passive(&passive, &entry, 64U, &frame) == 0);
+    CHECK(context.current_irql == DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL &&
+          guest->gpr[DRIVER_COMPAT_X64_RCX] == dpc &&
+          guest->gpr[DRIVER_COMPAT_X64_RDX] == adapter);
+    driver_compat_windows_module_step_result_t step;
+    do { step = driver_compat_windows_module_step(&passive); }
+    while (step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED);
+    CHECK(step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_DPC_COMPLETE);
+    CHECK(context.current_irql == 0U && context.irql_depth == 0U);
+    CHECK(driver_compat_windows_shim_dpc_complete(&context, dpc) == 0);
+    CHECK(driver_compat_x64_interrupt_resume(guest, &frame) == 0);
+    CHECK(guest->state == saved->state && guest->rip == saved->rip &&
+          guest->rflags == saved->rflags && guest->fuel_remaining == saved->fuel_remaining &&
+          memcmp(guest->gpr, saved->gpr, sizeof(guest->gpr)) == 0 &&
+          memcmp(guest->xmm, saved->xmm, sizeof(guest->xmm)) == 0);
+    context.storport_passive_initialize_active = 0U;
+    context.storport_passive_initialize_enabled = 0U;
+    context.storport_passive_initialize_callback = 0U;
+    context.storport_adapter_extension = 0U;
+    context.storport.hw_find_adapter = 16U;
+    guest->state = DRIVER_COMPAT_X64_HALTED;
+    uint64_t invalid_callback = UINT64_MAX;
+    CHECK(driver_compat_x64_guest_copy_to(guest,
+        config + DRIVER_COMPAT_WINDOWS_STORPORT_CONFIG_MESSAGE_INTERRUPT,
+        &invalid_callback, sizeof(invalid_callback)) == 0);
+    driver_compat_windows_module_t invalid = DRIVER_COMPAT_WINDOWS_MODULE_INIT;
+    invalid.binding = binding;
+    invalid.instance = guest;
+    invalid.state = DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE;
+    CHECK(driver_compat_windows_module_storport_find_adapter(
+        &invalid, adapter, 0U, config, again, 64U) == 0);
+    do { step = driver_compat_windows_module_step(&invalid); }
+    while (step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED);
+    CHECK(step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED &&
+          !context.storport_adapter_extension);
     free(saved);
     driver_compat_x64_destroy(guest);
     free(guest);

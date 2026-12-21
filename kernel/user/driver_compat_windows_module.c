@@ -243,6 +243,7 @@ int driver_compat_windows_module_load(
         module->storport_interrupt_irql ||
         module->storport_control_status ||
         module->storport_control_result_ready ||
+        module->storport_filter_active ||
         module->storport_start_io_status ||
         module->storport_start_io_result_ready ||
         module->storport_start_io_irql ||
@@ -302,6 +303,7 @@ int driver_compat_windows_module_load(
     module->storport_interrupt_irql = 0;
     module->storport_control_status = 0;
     module->storport_control_result_ready = 0;
+    module->storport_filter_active = 0;
     module->storport_start_io_status = 0;
     module->storport_start_io_result_ready = 0;
     module->storport_start_io_irql = 0;
@@ -480,6 +482,7 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
             DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_FIND_ADAPTER_RUNNING) {
             driver_compat_windows_driver_context_t *driver_context =
                 module->binding.driver_context;
+            uint64_t message_interrupt = 0U;
             uint8_t again = 0xFFU;
             uint32_t status = (uint32_t)
                 module->instance->gpr[DRIVER_COMPAT_X64_RAX];
@@ -499,6 +502,20 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
                 module_mark_failed(module);
                 return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
             }
+            if (status == WINDOWS_STORPORT_RETURN_FOUND &&
+                (driver_compat_x64_guest_copy_from(module->instance,
+                    driver_context->storport_find_adapter_config_information +
+                        DRIVER_COMPAT_WINDOWS_STORPORT_CONFIG_MESSAGE_INTERRUPT,
+                    &message_interrupt, sizeof(message_interrupt)) != 0 ||
+                 (message_interrupt &&
+                  (message_interrupt > UINT32_MAX ||
+                   (module->instance->hostcall_count &&
+                    message_interrupt >= module->instance->hostcall_thunk_start) ||
+                   !driver_compat_x64_is_verified_entry(module->instance,
+                                                       message_interrupt))))) {
+                module_mark_failed(module);
+                return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
+            }
             if (status != WINDOWS_STORPORT_RETURN_FOUND &&
                 module_discard_discovery_dpcs(driver_context,
                     driver_context->storport_find_adapter_device_extension) != 0) {
@@ -506,6 +523,7 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
                 return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
             }
             module->storport_find_adapter_status = status;
+            module->storport_message_interrupt = message_interrupt;
             module->storport_find_adapter_result_ready = 1U;
             module->storport_find_adapter_again_address = 0U;
             driver_context->storport_adapter_extension =
@@ -584,6 +602,10 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
             }
             module->storport_control_status = status;
             module->storport_control_result_ready = 1U;
+            if (module->storport_filter_active) {
+                driver_context->storport_adapter_extension = 0U;
+                module->storport_filter_active = 0U;
+            }
             module->state = DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE;
             return DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_CONTROL_COMPLETE;
         }
@@ -835,6 +857,10 @@ int driver_compat_windows_module_storport_find_adapter(
         return -1;
 
     driver_context->storport_find_adapter_active = 1U;
+    driver_context->storport_feature_count = 0U;
+    driver_context->storport_feature_mask = 0U;
+    driver_context->storport_query_trace_count = 0U;
+    driver_context->storport_query_trace_next = 0U;
     driver_context->storport_find_adapter_device_extension = device_extension;
     driver_context->storport_find_adapter_config_information =
         configuration_information;
@@ -1077,14 +1103,17 @@ int driver_compat_windows_module_storport_timer(
     return 0;
 }
 
-int driver_compat_windows_module_storport_interrupt(
+static int module_storport_interrupt(
     driver_compat_windows_module_t *module, uint8_t device_irql,
-    uint64_t fuel) {
+    uint64_t fuel, driver_compat_x64_interrupt_frame_t *frame) {
     driver_compat_windows_driver_context_t *driver_context;
     uint64_t callback;
     if (!module_binding_valid(module) || !module_instance_disjoint(module) ||
-        module->state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
-        module->instance->state != DRIVER_COMPAT_X64_HALTED || !fuel ||
+        module->state != (frame
+            ? DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING
+            : DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE) ||
+        module->instance->state != (frame
+            ? DRIVER_COMPAT_X64_RUNNING : DRIVER_COMPAT_X64_HALTED) || !fuel ||
         device_irql <= DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL ||
         device_irql > DRIVER_COMPAT_WINDOWS_HIGH_LEVEL ||
         module->dispatch_result_ready || module->add_device_result_ready ||
@@ -1100,22 +1129,28 @@ int driver_compat_windows_module_storport_interrupt(
         !(driver_context = module->binding.driver_context) ||
         !driver_context->storport.registered ||
         !driver_context->storport_adapter_extension ||
-        !driver_context->storport.hw_interrupt ||
+        (!module->storport_message_interrupt && !driver_context->storport.hw_interrupt) ||
         driver_context->current_irql || driver_context->spinlock_depth ||
         driver_context->irql_depth)
         return -1;
 
-    callback = driver_context->storport.hw_interrupt;
+    /* The runner currently binds message zero. A miniport that supplies a
+     * message routine receives that ID in its second Windows ABI argument. */
+    callback = module->storport_message_interrupt
+        ? module->storport_message_interrupt : driver_context->storport.hw_interrupt;
     if (callback > UINT32_MAX ||
         !driver_compat_x64_is_verified_entry(module->instance, callback) ||
         driver_compat_windows_shim_enter_guest_irql(
             driver_context, device_irql) != 0)
         return -1;
 
-    if (driver_compat_x64_restart_windows_abi(
+    if ((frame ? driver_compat_x64_interrupt_enter(
+            module->instance, frame, (uint32_t)callback,
+            driver_context->storport_adapter_extension, fuel) :
+         driver_compat_x64_restart_windows_abi(
             module->instance, (uint32_t)callback,
             driver_context->storport_adapter_extension,
-            0U, 0U, 0U, fuel) != 0) {
+            0U, 0U, 0U, fuel)) != 0) {
         (void)driver_compat_windows_shim_leave_guest_irql(
             driver_context, device_irql);
         module_mark_failed(module);
@@ -1127,6 +1162,19 @@ int driver_compat_windows_module_storport_interrupt(
     module->storport_interrupt_irql = device_irql;
     module->state = DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_INTERRUPT_RUNNING;
     return 0;
+}
+
+int driver_compat_windows_module_storport_interrupt(
+    driver_compat_windows_module_t *module, uint8_t device_irql,
+    uint64_t fuel) {
+    return module_storport_interrupt(module, device_irql, fuel, NULL);
+}
+
+int driver_compat_windows_module_storport_interrupt_passive(
+    driver_compat_windows_module_t *module, uint8_t device_irql,
+    uint64_t fuel, driver_compat_x64_interrupt_frame_t *frame) {
+    if (!frame) return -1;
+    return module_storport_interrupt(module, device_irql, fuel, frame);
 }
 
 int driver_compat_windows_module_take_storport_interrupt_result(
@@ -1154,6 +1202,34 @@ int driver_compat_windows_module_take_storport_interrupt_result(
     *handled_out = (uint8_t)module->storport_interrupt_status;
     module->storport_interrupt_status = 0U;
     module->storport_interrupt_result_ready = 0U;
+    return 0;
+}
+
+int driver_compat_windows_module_storport_filter_resources(
+    driver_compat_windows_module_t *module, uint64_t device_extension,
+    uint64_t parameters, uint32_t parameters_size, uint64_t fuel) {
+    if (!module_binding_valid(module) || !module_instance_disjoint(module) ||
+        !module->binding.driver_context || module->storport_filter_active)
+        return -1;
+    driver_compat_windows_driver_context_t *context = module->binding.driver_context;
+    uint32_t size = context->storport.device_extension_size;
+    if (!size) size = 1U;
+    if (!(context->storport.feature_support & 0x100U) ||
+        !device_extension || (device_extension & 7U) ||
+        context->storport_adapter_extension || context->storport_find_adapter_active ||
+        !driver_compat_x64_guest_unaliased_range_accessible(module->instance,
+            device_extension, size, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        !driver_compat_x64_guest_unaliased_range_accessible(module->instance,
+            device_extension, size, DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        module_guest_ranges_overlap(device_extension, size, parameters, parameters_size))
+        return -1;
+    context->storport_adapter_extension = device_extension;
+    if (driver_compat_windows_module_storport_control(
+            module, 0U, 13U, parameters, parameters_size, fuel) != 0) {
+        context->storport_adapter_extension = 0U;
+        return -1;
+    }
+    module->storport_filter_active = 1U;
     return 0;
 }
 
@@ -1230,15 +1306,19 @@ int driver_compat_windows_module_take_storport_control_result(
     return 0;
 }
 
-int driver_compat_windows_module_invoke_dpc(
+static int module_invoke_dpc(
     driver_compat_windows_module_t *module,
-    const driver_compat_windows_dpc_entry_t *dpc, uint64_t fuel) {
+    const driver_compat_windows_dpc_entry_t *dpc, uint64_t fuel,
+    driver_compat_x64_interrupt_frame_t *frame) {
     driver_compat_windows_driver_context_t *driver_context;
     uint8_t trusted_pending = 0U;
     if (!module_binding_valid(module) || !module_instance_disjoint(module) ||
         !dpc || !fuel ||
-        module->state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
-        module->instance->state != DRIVER_COMPAT_X64_HALTED ||
+        module->state != (frame
+            ? DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING
+            : DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE) ||
+        module->instance->state != (frame
+            ? DRIVER_COMPAT_X64_RUNNING : DRIVER_COMPAT_X64_HALTED) ||
         module->dispatch_result_ready || module->add_device_result_ready ||
         module->start_device_result_ready || module->remove_device_result_ready ||
         module->storport_find_adapter_result_ready ||
@@ -1276,17 +1356,40 @@ int driver_compat_windows_module_invoke_dpc(
             driver_context, DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL) != 0)
         return -1;
 
-    if (driver_compat_x64_restart_windows_abi(
-            module->instance, (uint32_t)dpc->deferred_routine,
-            dpc->guest_address, dpc->deferred_context,
-            dpc->system_argument1, dpc->system_argument2, fuel) != 0) {
+    int enter_result = frame
+        ? driver_compat_x64_interrupt_enter(module->instance, frame,
+              (uint32_t)dpc->deferred_routine, dpc->guest_address, fuel)
+        : driver_compat_x64_restart_windows_abi(module->instance,
+              (uint32_t)dpc->deferred_routine, dpc->guest_address,
+              dpc->deferred_context, dpc->system_argument1,
+              dpc->system_argument2, fuel);
+    if (enter_result != 0) {
         (void)driver_compat_windows_shim_leave_guest_irql(
             driver_context, DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL);
         module_mark_failed(module);
         return -1;
     }
+    if (frame) {
+        module->instance->gpr[DRIVER_COMPAT_X64_RDX] = dpc->deferred_context;
+        module->instance->gpr[DRIVER_COMPAT_X64_R8] = dpc->system_argument1;
+        module->instance->gpr[DRIVER_COMPAT_X64_R9] = dpc->system_argument2;
+    }
     module->state = DRIVER_COMPAT_WINDOWS_MODULE_DPC_RUNNING;
     return 0;
+}
+
+int driver_compat_windows_module_invoke_dpc(
+    driver_compat_windows_module_t *module,
+    const driver_compat_windows_dpc_entry_t *dpc, uint64_t fuel) {
+    return module_invoke_dpc(module, dpc, fuel, NULL);
+}
+
+int driver_compat_windows_module_invoke_dpc_passive(
+    driver_compat_windows_module_t *module,
+    const driver_compat_windows_dpc_entry_t *dpc, uint64_t fuel,
+    driver_compat_x64_interrupt_frame_t *frame) {
+    if (!frame) return -1;
+    return module_invoke_dpc(module, dpc, fuel, frame);
 }
 
 int driver_compat_windows_module_storport_start_io(
@@ -1979,6 +2082,8 @@ static void module_clear_driver_context(driver_compat_windows_module_t *module) 
         context->irql_stack[i] = 0U;
     context->storport_find_adapter_active = 0U;
     context->storport_adapter_extension = 0U;
+    context->storport_feature_count = 0U;
+    context->storport_feature_mask = 0U;
     context->storport_find_adapter_device_extension = 0U;
     context->storport_find_adapter_config_information = 0U;
     context->storport_active_srb = 0U;

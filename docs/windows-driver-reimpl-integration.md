@@ -23,16 +23,50 @@ SHA-256 `0c93c92a08e1b4f3936643fc35204fe5dbe7a6b5d469bef27773cb6ff1e9be3d`.
 
 Discovery supports checked DPC registration and serialized Storport lock
 handles. A failed discovery discards its unused DPC registrations. The probe
-also implements extended function 81, `StorPortDelayExecution`, using a
-tick-rounded sleep below DISPATCH_LEVEL and bounded stalls at higher IRQL.
+also implements extended function 81, `StorPortDelayExecution`, using bounded
+stalls for short delays and tick-rounded sleeps for longer passive delays.
 Extended function 109 writes the current IRQL to checked guest storage.
 See the [Microsoft delay contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nf-storport-storportdelayexecution).
 Discovery has a 180-second guest-clock deadline and periodic diagnostic samples.
 It enables PCI bus mastering only while a kernel-authorized DMA mapping is
 live, and disables it before discovery cleanup. The optional `-NativeDbt` flag
 selects the existing x86 native translation backend for the probe.
-The host tests cover DPC ownership, lock nesting, failure cleanup and delay
-argument validation. Hardware completion still requires a successful QEMU run.
+The host tests cover DPC ownership, lock nesting, failure cleanup, private
+SLists and bounded feature queries. The optional `-TraceNvme` flag records
+selected QEMU NVMe events in the isolated test directory.
+
+The experimental pre-find callback receives bounded PCI resources derived
+from the kernel's cached device information. During passive initialization,
+the runner can deliver a serialized interrupt at a DBT block boundary when
+guest interrupts are enabled and no guest lock or elevated IRQL is held.
+The interrupted CPU state is restored after the ISR returns. Guest memory and
+device effects remain visible. Queued DPCs can also run at a quiescent
+boundary during passive initialization with the interrupted state restored.
+The runner uses the validated `HwMSInterruptRoutine` when supplied and passes
+message ID zero for its single bound MSI. It falls back to `HwInterrupt` when
+the miniport supplies no message routine. The implementation covers the
+runner's single guest execution stream. See the [MSI callback contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nc-storport-hw_message_signaled_interrupt_routine).
+
+### StorNVMe QEMU checkpoint
+
+The pinned StorNVMe 10.0.26100.9974 image resolves all 25 imports in the
+selected profile. With serialized DPC dispatch during passive initialization,
+a four-CPU QEMU run with an IOMMU and native DBT completes Number of Queues
+negotiation and services four interrupts. The miniport then reports
+`Initialize perf options failed` and no block endpoint is registered. The
+runner currently has no concurrent StartIo, DPC redirection, or interrupt
+affinity ranges. Its performance query reports zero supported flags and
+rejects attempts to enable them. The pinned miniport requires the first four
+flags on this path. An earlier one-queue run also failed. Block I/O remains
+unverified.
+
+`scripts/run-windows-stornvme-qemu.ps1` enables bounded, read-only guest
+state diagnostics for this test. Packaging other drivers leaves those
+diagnostics disabled unless `--trace-stornvme` is supplied. The script
+requires the pinned driver version. Windows servicing can replace the system
+copy, in which case pass the matching test image using `-DriverPath`.
+The AArch64 runner compiles with the interpreter, with hardware delegation
+still unavailable on that architecture.
 
 The AArch64 manifest generator accepts a single read-only, validated driver
 module image alongside the memory broker and managed endpoint. A software-only

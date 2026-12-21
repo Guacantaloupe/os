@@ -4968,6 +4968,18 @@ int driver_compat_x64_guest_range_accessible(
         required_permission == DRIVER_COMPAT_X64_MEMORY_WRITE);
 }
 
+int driver_compat_x64_guest_unaliased_range_accessible(
+    const driver_compat_x64_instance_t *instance, uint64_t address,
+    uint32_t length, uint8_t permission) {
+    return length && driver_compat_x64_guest_range_accessible(
+        instance, address, length, permission) &&
+        address <= instance->guest_memory_size &&
+        length <= instance->guest_memory_size - address &&
+        !guest_range_overlaps_mmio(instance, address, length) &&
+        !guest_range_overlaps_dma(instance, address, length) &&
+        !guest_range_overlaps_alias(instance, address, length);
+}
+
 static int guest_segment_base_valid(
     const driver_compat_x64_instance_t *instance, uint64_t base) {
     return base == 0U ||
@@ -7884,6 +7896,101 @@ int driver_compat_x64_dispatch_hostcall(
     instance->pending_hostcall_id = DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID;
     instance->pending_hostcall_next_rip = 0;
     instance->state = DRIVER_COMPAT_X64_RUNNING;
+    return 0;
+}
+
+int driver_compat_x64_interrupt_enter(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_interrupt_frame_t *frame, uint32_t entry_offset,
+    uint64_t argument1, uint64_t fuel) {
+    uint64_t rsp, entry_rsp;
+    uint8_t *memory;
+    if (!instance || !frame || frame->image_generation || !fuel ||
+        fuel > DRIVER_COMPAT_X64_FUEL_MAX ||
+        instance->state != DRIVER_COMPAT_X64_RUNNING ||
+        instance->fault != DRIVER_COMPAT_X64_FAULT_NONE ||
+        !(instance->rflags & X64_RFLAGS_IF) || instance->callback_stack_size ||
+        host_buffer_overlaps_instance(instance, frame, sizeof(*frame)) ||
+        !driver_compat_x64_is_verified_entry(instance, entry_offset) ||
+        (instance->hostcall_count && entry_offset >= instance->hostcall_thunk_start))
+        return -1;
+    rsp = instance->gpr[DRIVER_COMPAT_X64_RSP];
+    if (rsp > instance->guest_memory_size ||
+        rsp < (uint64_t)guest_stack_base(instance) + 56U)
+        return -1;
+    /* Leave the interrupted stack intact and provide Windows shadow space. */
+    entry_rsp = ((rsp - 48U) & ~15ULL) + 8U;
+    if (entry_rsp < guest_stack_base(instance) || entry_rsp + 40U > rsp ||
+        !guest_memory_range_ok(instance, entry_rsp, 40U, 1) ||
+        guest_range_overlaps_dma(instance, entry_rsp, 40U) ||
+        guest_range_overlaps_mmio(instance, entry_rsp, 40U) ||
+        guest_range_overlaps_alias(instance, entry_rsp, 40U))
+        return -1;
+    for (uint32_t i = 0; i < 16U; ++i) {
+        frame->gpr[i] = instance->gpr[i];
+        frame->xmm[i][0] = instance->xmm[i][0];
+        frame->xmm[i][1] = instance->xmm[i][1];
+    }
+    frame->rflags = instance->rflags;
+    frame->fuel_remaining = instance->fuel_remaining;
+    frame->instructions_executed = instance->instructions_executed;
+    frame->fs_base = instance->fs_base;
+    frame->gs_base = instance->gs_base;
+    frame->kernel_gs_base = instance->kernel_gs_base;
+    frame->image_generation = instance->image_generation;
+    frame->rip = instance->rip;
+    frame->pending_hostcall_id = instance->pending_hostcall_id;
+    frame->pending_hostcall_next_rip = instance->pending_hostcall_next_rip;
+    frame->interrupt_return_rsp = (uint32_t)entry_rsp + 8U;
+    frame->state = instance->state;
+    frame->fault = instance->fault;
+    memory = guest_memory_bytes(instance);
+    for (uint32_t i = 0; i < 40U; ++i)
+        memory[entry_rsp + i] = i < 8U
+            ? (uint8_t)((uint64_t)instance->code_size >> (8U * i)) : 0U;
+    for (uint32_t i = 0; i < 16U; ++i) {
+        instance->gpr[i] = 0U;
+        instance->xmm[i][0] = 0U;
+        instance->xmm[i][1] = 0U;
+    }
+    instance->gpr[DRIVER_COMPAT_X64_RSP] = entry_rsp;
+    instance->gpr[DRIVER_COMPAT_X64_RCX] = argument1;
+    instance->rip = entry_offset;
+    instance->rflags = X64_RFLAGS_FIXED1 | X64_RFLAGS_IF;
+    instance->fuel_remaining = fuel;
+    instance->instructions_executed = 0U;
+    instance->pending_hostcall_id = DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID;
+    instance->pending_hostcall_next_rip = 0U;
+    return 0;
+}
+
+int driver_compat_x64_interrupt_resume(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_interrupt_frame_t *frame) {
+    if (!instance || !frame ||
+        host_buffer_overlaps_instance(instance, frame, sizeof(*frame)) ||
+        !frame->image_generation || frame->image_generation != instance->image_generation ||
+        frame->state != DRIVER_COMPAT_X64_RUNNING ||
+        instance->state != DRIVER_COMPAT_X64_HALTED ||
+        instance->gpr[DRIVER_COMPAT_X64_RSP] != frame->interrupt_return_rsp)
+        return -1;
+    for (uint32_t i = 0; i < 16U; ++i) {
+        instance->gpr[i] = frame->gpr[i];
+        instance->xmm[i][0] = frame->xmm[i][0];
+        instance->xmm[i][1] = frame->xmm[i][1];
+    }
+    instance->rflags = frame->rflags;
+    instance->fuel_remaining = frame->fuel_remaining;
+    instance->instructions_executed = frame->instructions_executed;
+    instance->fs_base = frame->fs_base;
+    instance->gs_base = frame->gs_base;
+    instance->kernel_gs_base = frame->kernel_gs_base;
+    instance->rip = frame->rip;
+    instance->pending_hostcall_id = frame->pending_hostcall_id;
+    instance->pending_hostcall_next_rip = frame->pending_hostcall_next_rip;
+    instance->state = frame->state;
+    instance->fault = frame->fault;
+    frame->image_generation = 0U;
     return 0;
 }
 

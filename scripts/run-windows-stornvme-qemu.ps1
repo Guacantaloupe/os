@@ -5,6 +5,8 @@ param(
     [string]$ReuseBootArtifacts = '',
     [switch]$ProbeOpaqueFeatureFlags,
     [switch]$NativeDbt,
+    [switch]$TraceNvme,
+    [switch]$TraceNvmeErrors,
     [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
     [ValidateRange(1, 64)][int]$NvmeIoQueues = 4,
     [string]$QemuPath = 'C:\Program Files\qemu\qemu-system-x86_64.exe',
@@ -97,7 +99,7 @@ function Copy-GeneratedArtifact([string]$Source, [string]$Destination) {
 }
 & 'scripts/build-linux-smoke.ps1' -OutputDirectory (Join-Path $outputRoot 'smoke')
 $linuxSmokeImage = Join-Path $outputRoot 'smoke/linux-smoke.elf'
-$probeArguments = @()
+$probeArguments = @('--trace-stornvme')
 if ($ProbeOpaqueFeatureFlags) { $probeArguments += '--probe-opaque-storport-features' }
 if ($NativeDbt) { $probeArguments += '--native-dbt' }
 & python 'scripts/package-windows-driver-compat.py' $driverPath `
@@ -163,7 +165,15 @@ $efiSource = Join-Path $baseBoot 'EFI'
 if (-not (Test-Path -LiteralPath $efiSource -PathType Container)) {
     throw "Base ESP is missing the Limine UEFI tree: $efiSource"
 }
-Copy-Item -LiteralPath $efiSource -Destination $bootDirectory -Recurse -Force
+foreach ($efiFile in Get-ChildItem -LiteralPath $efiSource -Recurse -File) {
+    if ($efiFile.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "UEFI boot artifact must be a regular file: $($efiFile.FullName)"
+    }
+    $relative = $efiFile.FullName.Substring($baseBoot.Length + 1)
+    $destination = Join-Path $bootDirectory $relative
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $destination) | Out-Null
+    Copy-BootArtifact $efiFile.FullName $relative $destination
+}
 foreach ($file in @($stage.runner_file, $stage.manifest_file,
                      $stage.module_image.file)) {
     if ($file -cne [IO.Path]::GetFileName($file)) {
@@ -231,6 +241,24 @@ $arguments = @('-accel', $Accel) + @(
     '-monitor', "tcp:127.0.0.1:${monitorPort},server,nowait"
 )
 if ($QemuFirmwarePath) { $arguments += @('-L', $QemuFirmwarePath) }
+if ($TraceNvme -or $TraceNvmeErrors) {
+    $traceEvents = Join-Path $outputRoot 'nvme-trace-events.txt'
+    $traceLog = Join-Path $outputRoot 'nvme-trace.log'
+    $events = @('pci_nvme_create_sq', 'pci_nvme_create_cq',
+        'pci_nvme_del_sq', 'pci_nvme_del_cq', 'pci_nvme_err_req_status',
+        'pci_nvme_err_invalid_dma', 'pci_nvme_err_addr_read',
+        'pci_nvme_err_addr_write', 'pci_nvme_err_invalid_create_cq_vector',
+        'pci_nvme_setfeat', 'pci_nvme_setfeat_numq', 'pci_nvme_getfeat_numq')
+    if ($TraceNvme) {
+        $events += @('pci_nvme_admin_cmd', 'pci_nvme_mmio_doorbell_cq',
+            'pci_nvme_mmio_doorbell_sq', 'pci_nvme_enqueue_req_completion',
+            'pci_nvme_identify', 'pci_nvme_identify_ctrl',
+            'pci_nvme_identify_ns', 'pci_nvme_identify_nslist',
+            'pci_nvme_identify_ns_ind', 'pci_nvme_identify_ns_csi')
+    }
+    [IO.File]::WriteAllLines($traceEvents, $events)
+    $arguments += @('-trace', "events=$traceEvents,file=$traceLog")
+}
 $start = [Diagnostics.ProcessStartInfo]::new($qemu)
 $start.WorkingDirectory = $repoRoot
 $start.UseShellExecute = $false
@@ -257,7 +285,7 @@ try {
             if ($serial -match 'KERNEL PANIC|Storport block endpoint registered|windows driver runner exit status = [1-9]') {
                 break
             }
-            if ($serial -match 'HwFindAdapter .*failed|DriverEntry .*failed') {
+            if ($serial -match 'HwFindAdapter .*failed|DriverEntry .*failed|HwPassiveInitialize returned FALSE|windows driver runner exit status = [1-9]') {
                 if ($null -eq $failureObservedAt) { $failureObservedAt = [DateTime]::UtcNow }
                 # Allow the runner to write its diagnostic trace before stopping QEMU.
                 if (([DateTime]::UtcNow - $failureObservedAt).TotalSeconds -ge 5) { break }

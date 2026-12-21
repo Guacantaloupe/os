@@ -26,6 +26,7 @@
 #define WINDOWS_STORPORT_NOTIFICATION_ISSUE_DPC 0x1002U
 #define WINDOWS_STORPORT_NOTIFICATION_ACQUIRE_SPIN_LOCK 0x1003U
 #define WINDOWS_STORPORT_NOTIFICATION_RELEASE_SPIN_LOCK 0x1004U
+#define WINDOWS_STORPORT_NOTIFICATION_MARK_DEVICE_FAILED_EX 0x100DU
 #define WINDOWS_STORPORT_LOCK_HANDLE_SIZE 32U
 #define WINDOWS_STORPORT_LOCK_HANDLE_OLD_IRQL_OFFSET 24U
 #define WINDOWS_STORPORT_DPC_SIZE 72U
@@ -107,6 +108,7 @@
 #define WINDOWS_STATUS_NOT_SUPPORTED 0xC00000BBU
 #define WINDOWS_STATUS_BUFFER_TOO_SMALL 0xC0000023U
 #define WINDOWS_STORPORT_STATUS_SUCCESS 0x00000000U
+#define WINDOWS_STORPORT_STATUS_UNSUCCESSFUL 0xC1000001U
 #define WINDOWS_STORPORT_STATUS_NOT_IMPLEMENTED 0xC1000002U
 #define WINDOWS_STORPORT_STATUS_BUSY 0xC100000CU
 #define WINDOWS_STORPORT_STATUS_INVALID_IRQL 0xC1000008U
@@ -2653,8 +2655,7 @@ static int windows_driver_context_valid(
          (!context->storport.registered ||
           !context->storport_adapter_extension)) ||
         (context->storport_passive_initialize_active &&
-         (!context->storport_passive_initialize_enabled ||
-          context->current_irql != 0U)) ||
+         !context->storport_passive_initialize_enabled) ||
         ((context->storport_passive_initialize_enabled == 0U) !=
          (context->storport_passive_initialize_callback == 0U)) ||
         (context->storport_passive_initialize_callback &&
@@ -2664,6 +2665,17 @@ static int windows_driver_context_valid(
         context->storport_notification_trace_count >
             DRIVER_COMPAT_WINDOWS_STORPORT_NOTIFICATION_TRACE_MAX ||
         context->storport_notification_trace_reserved ||
+        context->storport_query_trace_count > DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX ||
+        context->storport_query_trace_next >= DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX ||
+        context->storport_fault.description_length >
+            DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_TEXT_MAX ||
+        context->storport_fault.additional_length >
+            DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX ||
+        context->storport_fault.critical_length >
+            DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX ||
+        context->storport_feature_count > 64U || context->storport_feature_reserved ||
+        (context->storport_feature_count < 64U &&
+         (context->storport_feature_mask >> context->storport_feature_count)) ||
         context->storport_timer_count >
             DRIVER_COMPAT_WINDOWS_STORPORT_TIMER_MAX ||
         context->storport_timer_reserved ||
@@ -5565,6 +5577,77 @@ static int windows_storport_allocate_dma(
     return 0;
 }
 
+/* The DBT runner services one guest instruction stream at a time. SList
+ * updates are serialized at the hostcall boundary and are confined to guest
+ * RAM without DMA or shared aliases. */
+static int windows_storport_private_rw_range(
+    const driver_compat_x64_instance_t *guest, uint64_t address, uint32_t size) {
+    return address && driver_compat_x64_guest_unaliased_range_accessible(
+        guest, address, size, DRIVER_COMPAT_X64_MEMORY_READ) &&
+        driver_compat_x64_guest_unaliased_range_accessible(
+        guest, address, size, DRIVER_COMPAT_X64_MEMORY_WRITE);
+}
+
+static int windows_storport_slist(
+    const driver_compat_x64_instance_t *guest, uint32_t code,
+    uint64_t *return_value) {
+    uint64_t head = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t argument = guest->gpr[DRIVER_COMPAT_X64_R9], output = argument;
+    uint64_t header[2] = {0U, 0U}, first, next = 0U, value = 0U;
+    uint16_t depth;
+    *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
+    if ((head & 15U) || !windows_storport_private_rw_range(guest, head, sizeof(header)))
+        return 0;
+    if (code == 35U) {
+        if (driver_compat_x64_guest_copy_to(guest, head, header, sizeof(header))) return -1;
+        *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+        return 0;
+    }
+    if (code == 38U && windows_argument(guest, 4U, &output)) return 0;
+    uint32_t output_size = code == 39U ? 2U : 8U;
+    if (!output || (output & (output_size - 1U)) ||
+        !windows_storport_private_rw_range(guest, output, output_size) ||
+        (output < head + sizeof(header) && head < output + output_size) ||
+        driver_compat_x64_guest_copy_from(guest, head, header, sizeof(header))) return 0;
+    depth = (uint16_t)header[0];
+    if ((header[1] & 15U) > 1U ||
+        (!(header[1] & 1U) && (header[0] || header[1]))) return 0;
+    first = header[1] & ~15ULL;
+    if ((!depth) != (!first) || (first &&
+        (!windows_storport_private_rw_range(guest, first, 8U) || first == head ||
+         (output < first + 8U && first < output + output_size)))) return 0;
+    if (code == 39U) {
+        if (driver_compat_x64_guest_copy_to(guest, output, &depth, sizeof(depth))) return -1;
+        *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+        return 0;
+    }
+    if (code == 38U) {
+        uint64_t entry = argument;
+        if ((entry & 15U) || !entry || entry == first || depth == UINT16_MAX ||
+            !windows_storport_private_rw_range(guest, entry, 8U) ||
+            (entry < head + sizeof(header) && head < entry + 8U) ||
+            (output < entry + 8U && entry < output + output_size)) return 0;
+        if (driver_compat_x64_guest_copy_to(guest, entry, &first, sizeof(first))) return -1;
+        header[0] = ((header[0] & ~0xFFFFULL) + 0x10000ULL) | (uint16_t)(depth + 1U);
+        header[1] = entry | 1U;
+        value = first;
+    } else if (code == 36U || code == 37U) {
+        value = first;
+        if (code == 37U && first) {
+            if (driver_compat_x64_guest_copy_from(guest, first, &next, sizeof(next)) ||
+                (next & 15U) || next == first || next == head ||
+                ((!next) != (depth == 1U)) ||
+                (next && !windows_storport_private_rw_range(guest, next, 8U))) return 0;
+        }
+        header[0] = (header[0] & ~0xFFFFULL) | (code == 37U && depth ? depth - 1U : 0U);
+        header[1] = next ? next | 1U : (header[1] & 1U);
+    } else return 0;
+    if (driver_compat_x64_guest_copy_to(guest, head, header, sizeof(header)) ||
+        driver_compat_x64_guest_copy_to(guest, output, &value, sizeof(value))) return -1;
+    *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+    return 0;
+}
+
 static int shim_storport_extended_function(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -5593,6 +5676,70 @@ static int shim_storport_extended_function(
         *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
         return 0;
     }
+    if (function_code >= 35U && function_code <= 39U)
+        return windows_storport_slist(guest, (uint32_t)function_code, return_value);
+
+    /* StorPortInitializePerfOpts. The serialized runner does not provide
+     * DPC redirection, concurrent StartIo, or interrupt affinity ranges.
+     * Report no optimizations and reject attempts to enable them. */
+    if (function_code == 14U) {
+        uint64_t query = guest->gpr[DRIVER_COMPAT_X64_R8];
+        uint64_t address = guest->gpr[DRIVER_COMPAT_X64_R9];
+        uint32_t header[3], flags = 0U;
+        *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
+        if (query > 1U || !address ||
+            !driver_compat_x64_guest_range_accessible(guest, address, 40U,
+                DRIVER_COMPAT_X64_MEMORY_READ) ||
+            driver_compat_x64_guest_copy_from(guest, address, header, sizeof(header)) ||
+            header[0] < 2U || header[0] > 8U || header[1] != 40U)
+            return 0;
+        if (!context->storport_initialize_active &&
+            !context->storport_passive_initialize_active) {
+            *return_value = WINDOWS_STORPORT_STATUS_UNSUCCESSFUL;
+            return 0;
+        }
+        if (query) {
+            if (driver_compat_x64_guest_copy_to(guest, address + 8U,
+                                               &flags, sizeof(flags)))
+                return 0;
+        } else if (header[2]) {
+            *return_value = WINDOWS_STORPORT_STATUS_UNSUCCESSFUL;
+            return 0;
+        }
+        *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+        return 0;
+    }
+
+    /* No D3 transition or NVMe inline crypto configuration is exposed by
+     * this platform. Query types 0 and 1 report those capabilities. */
+    if (function_code == 97U) {
+        uint64_t type = guest->gpr[DRIVER_COMPAT_X64_R8];
+        uint64_t output = guest->gpr[DRIVER_COMPAT_X64_R9];
+        uint8_t enabled = 0U;
+        *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
+        if (type > 1U || !output || !driver_compat_x64_guest_range_accessible(
+                guest, output, sizeof(enabled), DRIVER_COMPAT_X64_MEMORY_WRITE)) return 0;
+        if (driver_compat_x64_guest_copy_to(guest, output, &enabled, sizeof(enabled))) return -1;
+        *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+        return 0;
+    }
+    if (function_code == 103U) {
+        uint64_t count = guest->gpr[DRIVER_COMPAT_X64_R8];
+        uint64_t list = guest->gpr[DRIVER_COMPAT_X64_R9];
+        uint8_t features[64];
+        uint64_t mask = 0U;
+        *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
+        if (!context->storport_find_adapter_active || !count || count > sizeof(features) ||
+            !list || driver_compat_x64_guest_copy_from(guest, list, features, (uint32_t)count)) return 0;
+        for (uint32_t i = 0U; i < count; ++i) {
+            if (features[i] > 1U) return 0;
+            if (features[i]) mask |= 1ULL << i;
+        }
+        context->storport_feature_count = (uint32_t)count;
+        context->storport_feature_mask = mask;
+        *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+        return 0;
+    }
     if ((function_code == 0U || function_code == 1U ||
          function_code == 32U || function_code == 34U) &&
         context->current_irql > 2U) {
@@ -5609,9 +5756,9 @@ static int shim_storport_extended_function(
         return 0;
     }
 
-    /* StorPortDelayExecution (ExtFunctionDelayExecution). Passive callers
-     * sleep while other threads run. At DISPATCH_LEVEL use bounded stalls.
-     * A tick of margin prevents an early wake at the next tick boundary. */
+    /* StorPortDelayExecution (ExtFunctionDelayExecution). Short delays must
+     * retain microsecond precision even at PASSIVE_LEVEL. Longer passive
+     * delays sleep with a tick of margin to prevent an early wake. */
     if (function_code == 81U) {
         uint64_t microseconds = guest->gpr[DRIVER_COMPAT_X64_R8];
         uint64_t ticks;
@@ -5623,7 +5770,8 @@ static int shim_storport_extended_function(
             *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
             return 0;
         }
-        if (context->current_irql >= DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL) {
+        if (context->current_irql >= DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL ||
+            microseconds <= 1000U) {
             if (microseconds > 10000U ||
                 windows_storport_stall_microseconds((uint32_t)microseconds))
                 return 0;
@@ -6021,6 +6169,59 @@ static int shim_storport_extended_function(
     return 0;
 }
 
+/* Flags == 0 requests a diagnostic event for the adapter. Removal and
+ * predicted-failure flags require a device/PnP lifecycle, which is not yet
+ * implemented. Retain only bounded guest data in trusted storage. */
+static int windows_storport_log_adapter_fault(
+    const driver_compat_x64_instance_t *guest,
+    driver_compat_windows_driver_context_t *context, uint64_t *return_value,
+    uint64_t extension, uint64_t stor_address) {
+    uint64_t code, description, additional_size, additional, critical_size, critical;
+    driver_compat_windows_storport_fault_record_t record = {0};
+    if (!windows_storport_adapter_matches(context, extension) || stor_address ||
+        (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R9] ||
+        windows_argument(guest, 4U, &code) ||
+        windows_argument(guest, 5U, &description) ||
+        windows_argument(guest, 6U, &additional_size) ||
+        windows_argument(guest, 7U, &additional) ||
+        windows_argument(guest, 8U, &critical_size) ||
+        windows_argument(guest, 9U, &critical))
+        return -1;
+    record.fault_code = (uint16_t)code;
+    if (description) {
+        for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_TEXT_MAX; ++i) {
+            uint16_t ch;
+            if (description > UINT32_MAX - i * sizeof(ch) ||
+                driver_compat_x64_guest_copy_from(guest,
+                    description + i * sizeof(ch), &ch, sizeof(ch)) != 0)
+                return -1;
+            if (!ch) break;
+            record.description[record.description_length++] = ch;
+        }
+    }
+    uint16_t sizes[2] = {(uint16_t)additional_size, (uint16_t)critical_size};
+    uint64_t addresses[2] = {additional, critical};
+    for (uint32_t i = 0; i < 2U; ++i) {
+        if (!sizes[i]) continue;
+        if (!addresses[i] || !driver_compat_x64_guest_range_accessible(
+                guest, addresses[i], sizes[i], DRIVER_COMPAT_X64_MEMORY_READ))
+            return -1;
+        uint16_t length = sizes[i] < DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX
+            ? sizes[i] : DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX;
+        uint8_t *destination = i ? record.critical : record.additional;
+        if (driver_compat_x64_guest_copy_from(
+                guest, addresses[i], destination, length) != 0)
+            return -1;
+        if (i) record.critical_length = length;
+        else record.additional_length = length;
+    }
+    record.count = context->storport_fault.count == UINT32_MAX
+        ? UINT32_MAX : context->storport_fault.count + 1U;
+    context->storport_fault = record;
+    *return_value = 0U;
+    return 0;
+}
+
 static int shim_storport_notification(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -6034,6 +6235,10 @@ static int shim_storport_notification(
     hostcall_last_diagnostic.storport_notification_type = notification_type;
     device_extension = guest->gpr[DRIVER_COMPAT_X64_RDX];
     argument_address = guest->gpr[DRIVER_COMPAT_X64_R8];
+
+    if (notification_type == WINDOWS_STORPORT_NOTIFICATION_MARK_DEVICE_FAILED_EX)
+        return windows_storport_log_adapter_fault(
+            guest, context, return_value, device_extension, argument_address);
 
     /* StorPortInitializeDpc is an inline wrapper around notification
      * 0x1001. Bind its identity to the active adapter during discovery or
@@ -6118,6 +6323,7 @@ static int shim_storport_notification(
         WINDOWS_STORPORT_NOTIFICATION_RELEASE_SPIN_LOCK) {
         uint8_t wire[WINDOWS_STORPORT_LOCK_HANDLE_SIZE];
         uint64_t lock_handle = argument_address;
+        hostcall_last_diagnostic.detail = 201U;
         if (!windows_storport_adapter_matches(context, device_extension) ||
             !lock_handle || (lock_handle & 7U) ||
             lock_handle > UINT32_MAX - WINDOWS_STORPORT_LOCK_HANDLE_SIZE ||
@@ -6137,12 +6343,15 @@ static int shim_storport_notification(
         uint8_t expected_irql = wire[WINDOWS_STORPORT_LOCK_HANDLE_OLD_IRQL_OFFSET];
         uint8_t expected_target = wire_kind == WINDOWS_STORPORT_INTERRUPT_LOCK
             ? 5U : DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL;
+        hostcall_last_diagnostic.detail = 202U;
         if (frame->guest_lock_address != lock_handle ||
-            frame->acquire_kind != WINDOWS_SPINLOCK_ACQUIRE_STORPORT ||
-            frame->storport_lock_kind != wire_kind ||
-            frame->old_irql != expected_irql ||
-            context->current_irql != expected_target)
-            return -1;
+            frame->acquire_kind != WINDOWS_SPINLOCK_ACQUIRE_STORPORT) return -1;
+        hostcall_last_diagnostic.detail = 203U;
+        if (frame->storport_lock_kind != wire_kind) return -1;
+        hostcall_last_diagnostic.detail = 204U;
+        if (frame->old_irql != expected_irql) return -1;
+        hostcall_last_diagnostic.detail = 205U;
+        if (context->current_irql != expected_target) return -1;
         *frame = (driver_compat_windows_spinlock_frame_t){0};
         --context->spinlock_depth;
         context->current_irql = expected_irql;
@@ -6151,6 +6360,7 @@ static int shim_storport_notification(
                 guest, lock_handle, cleared, sizeof(cleared)) != 0)
             return -1;
         *return_value = 0U;
+        hostcall_last_diagnostic.detail = 0U;
         return windows_driver_context_valid(context) ? 0 : -1;
     }
 
@@ -6158,19 +6368,24 @@ static int shim_storport_notification(
      * The callback is registered only from the active HwInitialize call; the
      * runner invokes it later at PASSIVE_LEVEL after the DIRQL callback ends. */
     if (notification_type == 0x1000U) {
-        if (device_extension != context->storport_adapter_extension ||
-            !context->storport_initialize_active ||
-            context->current_irql <= DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL ||
-            context->storport_passive_initialize_enabled ||
-            !argument_address || argument_address > UINT32_MAX ||
-            !driver_compat_x64_is_verified_entry(
-                guest, (uint32_t)argument_address)) {
-            *return_value = 0U;
-            return 0;
+        uint64_t output = guest->gpr[DRIVER_COMPAT_X64_R9];
+        uint32_t enabled = 0U;
+        if (!windows_storport_private_rw_range(guest, output, sizeof(enabled))) return -1;
+        if (device_extension == context->storport_adapter_extension &&
+            context->storport_initialize_active &&
+            context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL &&
+            !context->storport_passive_initialize_enabled && argument_address &&
+            argument_address <= UINT32_MAX &&
+            driver_compat_x64_is_verified_entry(guest, (uint32_t)argument_address))
+            enabled = 1U;
+        /* The inline wrapper reads its result from the fourth argument. */
+        if (driver_compat_x64_guest_copy_to(guest, output, &enabled, sizeof(enabled)))
+            return -1;
+        if (enabled) {
+            context->storport_passive_initialize_callback = argument_address;
+            context->storport_passive_initialize_enabled = 1U;
         }
-        context->storport_passive_initialize_callback = argument_address;
-        context->storport_passive_initialize_enabled = 1U;
-        *return_value = 1U;
+        *return_value = 0U;
         return 0;
     }
 
@@ -7495,6 +7710,38 @@ int driver_compat_windows_shim_resolve(
     return -1;
 }
 
+/* Keep topology calls and failed extended calls during discovery. The ring
+ * survives intervening lock operations and is bounded independently of guest
+ * call frequency. */
+static void windows_trace_storport_query(
+    driver_compat_windows_driver_context_t *driver,
+    const driver_compat_x64_instance_t *guest, uint32_t shim_id,
+    int result, uint64_t status) {
+    if (!driver || !guest ||
+        (!driver->storport_find_adapter_active &&
+         !driver->storport_passive_initialize_active) ||
+        shim_id != DRIVER_COMPAT_WINDOWS_SHIM_STORPORT_EXTENDED_FUNCTION)
+        return;
+    uint64_t code = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    if (driver->storport_passive_initialize_active && !result && !(uint32_t)status)
+        return;
+    if (!(code >= 17U && code <= 23U) && code != 56U && code != 94U &&
+        (result == 0 && (uint32_t)status == 0U))
+        return;
+    uint32_t index = driver->storport_query_trace_next;
+    if (index >= DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX) return;
+    driver->storport_query_trace[index] = (driver_compat_windows_storport_query_trace_t){
+        .function_code = code <= UINT32_MAX ? (uint32_t)code : UINT32_MAX,
+        .status = result ? UINT32_MAX : (uint32_t)status,
+        .argument1 = guest->gpr[DRIVER_COMPAT_X64_R8],
+        .argument2 = guest->gpr[DRIVER_COMPAT_X64_R9],
+    };
+    driver->storport_query_trace_next =
+        (index + 1U) % DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX;
+    if (driver->storport_query_trace_count < DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX)
+        ++driver->storport_query_trace_count;
+}
+
 static int invoke_shim(void *context, uint32_t shim_id,
                        const driver_compat_x64_instance_t *guest,
                        uint64_t *return_value) {
@@ -7601,6 +7848,8 @@ static int invoke_shim(void *context, uint32_t shim_id,
                 mutable_guest->debug_guest_write_trace_hostcall_id;
             mutable_guest->debug_guest_write_trace_hostcall_id = shim_id;
             int result = export->handler(guest, return_value, &call_context);
+            windows_trace_storport_query(binding->driver_context, guest,
+                                        shim_id, result, result ? 0U : *return_value);
             mutable_guest->debug_guest_write_trace_hostcall_id =
                 previous_write_trace_hostcall;
             hostcall_last_diagnostic.handler_result = result;
@@ -7670,6 +7919,8 @@ static int invoke_shim(void *context, uint32_t shim_id,
                 mutable_guest->debug_guest_write_trace_hostcall_id = shim_id;
                 int result = export->handler(guest, return_value,
                                              &call_context);
+                windows_trace_storport_query(binding->driver_context, guest,
+                                            shim_id, result, result ? 0U : *return_value);
                 mutable_guest->debug_guest_write_trace_hostcall_id =
                     previous_write_trace_hostcall;
                 hostcall_last_diagnostic.handler_result = result;

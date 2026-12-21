@@ -1623,6 +1623,44 @@ static int test_nested_callback_heap_stack(void) {
     return 0;
 }
 
+static int test_interrupt_frame_resume(void) {
+    static const uint8_t code[] = {
+        0xB8, 0x2A, 0, 0, 0, 0xC3,             /* interrupted entry */
+        0xC7, 0x01, 0x78, 0x56, 0x34, 0x12, 0xC3 /* ISR writes [rcx] */
+    };
+    const char *name = "interrupt-frame-resume";
+    driver_compat_x64_instance_t *instance = new_instance();
+    driver_compat_x64_interrupt_frame_t frame = {0};
+    uint32_t data = 0, initial = 0;
+    if (!instance) return fail(name, "allocation failed");
+    if (driver_compat_x64_init(instance, code, sizeof(code),
+                                (const uint8_t *)&initial, sizeof(initial)) ||
+        driver_compat_x64_start_windows_abi(instance, 0, 17, 23, 0, 0, 64))
+        goto failed;
+    uint64_t original_rsp = instance->gpr[DRIVER_COMPAT_X64_RSP];
+    instance->xmm[3][1] = 0x12345678U;
+    instance->rflags &= ~DRIVER_COMPAT_X64_RFLAGS_IF;
+    if (driver_compat_x64_interrupt_enter(instance, &frame, 6, sizeof(code), 64) == 0)
+        goto failed;
+    instance->rflags |= DRIVER_COMPAT_X64_RFLAGS_IF;
+    if (driver_compat_x64_interrupt_enter(instance, &frame, 6, sizeof(code), 64) ||
+        run_to_halt(instance) || driver_compat_x64_interrupt_resume(instance, &frame) ||
+        instance->rip != 0 || instance->gpr[DRIVER_COMPAT_X64_RSP] != original_rsp ||
+        instance->gpr[DRIVER_COMPAT_X64_RCX] != 17 || instance->xmm[3][1] != 0x12345678U ||
+        driver_compat_x64_guest_copy_from(instance, sizeof(code), &data, sizeof(data)) ||
+        data != 0x12345678U || driver_compat_x64_interrupt_resume(instance, &frame) == 0 ||
+        run_to_halt(instance) || instance->gpr[DRIVER_COMPAT_X64_RAX] != 42)
+        goto failed;
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    puts("PASS interrupt-frame-resume");
+    return 0;
+failed:
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    return fail(name, "interrupt did not preserve CPU state and shared memory");
+}
+
 int main(void) {
     int failures = 0;
     failures += test_arithmetic_branch();
@@ -1630,6 +1668,7 @@ int main(void) {
     failures += test_push_immediate_and_cs_call();
     failures += test_explicit_hostcall_thunk_start();
     failures += test_nested_callback_heap_stack();
+    failures += test_interrupt_frame_resume();
     failures += test_shift_counts_at_or_above_operand_width();
     failures += test_rotate_masked_vs_effective_count();
     failures += test_cld_std_and_rep_movsb_backward();

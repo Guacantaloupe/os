@@ -465,6 +465,28 @@ int driver_compat_x64_restart_windows_abi6(
 int driver_compat_x64_is_verified_entry(
     const driver_compat_x64_instance_t *instance, uint64_t entry_offset);
 
+/* CPU state suspended at a DBT block boundary for a serialized interrupt.
+ * Guest memory and device effects remain shared across the interrupt. */
+typedef struct {
+    uint64_t gpr[16];
+    uint64_t xmm[16][2];
+    uint64_t rflags, fuel_remaining, instructions_executed;
+    uint64_t fs_base, gs_base, kernel_gs_base, image_generation;
+    uint32_t rip, pending_hostcall_id, pending_hostcall_next_rip;
+    uint32_t interrupt_return_rsp;
+    uint8_t state, fault;
+} driver_compat_x64_interrupt_frame_t;
+
+/* Enter a Windows interrupt callback on the unused part of the current
+ * guest stack. Resume only after its sentinel return has halted the guest. */
+int driver_compat_x64_interrupt_enter(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_interrupt_frame_t *frame, uint32_t entry_offset,
+    uint64_t argument1, uint64_t fuel);
+int driver_compat_x64_interrupt_resume(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_interrupt_frame_t *frame);
+
 /* Set only the emulated interrupt-enable flag. Trusted ABI shims may call
  * this while servicing a hostcall; a runner may seed it before the first
  * guest instruction of a newly started callback. */
@@ -525,6 +547,10 @@ int driver_compat_x64_guest_update_readonly_data(
 /* Validate an entire guest span before a shim performs a multi-chunk copy.
  * required_permission must be exactly MEMORY_READ or MEMORY_WRITE. */
 int driver_compat_x64_guest_range_accessible(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint32_t length, uint8_t required_permission);
+/* Excludes MMIO, DMA and shared aliases for serialized hostcall updates. */
+int driver_compat_x64_guest_unaliased_range_accessible(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     uint32_t length, uint8_t required_permission);
 

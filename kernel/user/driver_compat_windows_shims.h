@@ -50,7 +50,7 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 22U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 23U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_BASE \
     (DRIVER_COMPAT_WINDOWS_DMA_GUEST_BASE + 0x200000ULL)
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_HOST \
@@ -334,6 +334,25 @@ typedef struct {
 } driver_compat_windows_storport_timer_t;
 
 #define DRIVER_COMPAT_WINDOWS_STORPORT_NOTIFICATION_TRACE_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_TEXT_MAX 64U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX 16U
+typedef struct {
+    uint32_t function_code;
+    uint32_t status;
+    uint64_t argument1;
+    uint64_t argument2;
+} driver_compat_windows_storport_query_trace_t;
+typedef struct {
+    uint32_t count;
+    uint16_t fault_code;
+    uint16_t description_length;
+    uint16_t additional_length;
+    uint16_t critical_length;
+    uint16_t description[DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_TEXT_MAX];
+    uint8_t additional[DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX];
+    uint8_t critical[DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX];
+} driver_compat_windows_storport_fault_record_t;
 typedef struct {
     uint64_t guest_rip;
     uint64_t device_extension;
@@ -426,6 +445,16 @@ typedef struct {
     driver_compat_windows_storport_notification_trace_t
         storport_notification_trace[
             DRIVER_COMPAT_WINDOWS_STORPORT_NOTIFICATION_TRACE_MAX];
+    driver_compat_windows_storport_fault_record_t storport_fault;
+    /* Miniport-declared control features. Unimplemented controls are never
+     * dispatched solely because their bit is present here. */
+    uint64_t storport_feature_mask;
+    uint32_t storport_feature_count;
+    uint32_t storport_feature_reserved;
+    uint32_t storport_query_trace_count;
+    uint32_t storport_query_trace_next;
+    driver_compat_windows_storport_query_trace_t storport_query_trace[
+        DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX];
     /* Per-SRB diagnostic bits: bit 0 = GetPhysicalAddress was called,
      * bit 1 = the request-scoped data aperture was returned successfully. */
     uint32_t storport_request_physical_address_used;
