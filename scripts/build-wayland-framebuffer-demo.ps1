@@ -1,6 +1,7 @@
 param(
     [ValidateSet('x86_64', 'aarch64')]
-    [string]$Architecture = 'x86_64'
+    [string]$Architecture = 'x86_64',
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -83,6 +84,11 @@ $output = if ($Architecture -eq 'aarch64') {
 } else {
     'build/os-wayland-framebuffer-demo.elf'
 }
+if ($OutputDirectory) {
+    $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+    New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+    $output = Join-Path $OutputDirectory 'os-wayland-framebuffer-demo.elf'
+}
 $object = [IO.Path]::ChangeExtension($output, '.o')
 $protocolObject = [IO.Path]::ChangeExtension($output, '-xdg-shell-protocol.o')
 $viewportProtocolObject = [IO.Path]::ChangeExtension($output, '-viewport-protocol.o')
@@ -129,6 +135,9 @@ $welcomeOutput = if ($Architecture -eq 'aarch64') {
 } else {
     'build/os-wayland-welcome.elf'
 }
+if ($OutputDirectory) {
+    $welcomeOutput = Join-Path $OutputDirectory 'os-wayland-welcome.elf'
+}
 $welcomeObject = [IO.Path]::ChangeExtension($welcomeOutput, '.o')
 $welcomeProtocolObject = [IO.Path]::ChangeExtension(
     $welcomeOutput, '-xdg-shell-protocol.o')
@@ -138,6 +147,9 @@ $inputMethodOutput = if ($Architecture -eq 'aarch64') {
     'build/aarch64/os-wayland-input-method.elf'
 } else {
     'build/os-wayland-input-method.elf'
+}
+if ($OutputDirectory) {
+    $inputMethodOutput = Join-Path $OutputDirectory 'os-wayland-input-method.elf'
 }
 $inputMethodObject = [IO.Path]::ChangeExtension($inputMethodOutput, '.o')
 $resourceDir = (& $clang '-print-resource-dir').Trim()

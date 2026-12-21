@@ -977,6 +977,14 @@ the presented pixel against the imported buffer before reporting the frame.
 Use `scripts/run-kwin-nested-qemu.ps1 -WithPlasmaShell -PreferBuiltKWinLibrary
 -PreferBuiltMesaLibraries -RequireKWinShmFrame` to repeat the check. This
 exercises software EGL output. DMA-BUF import has a separate smoke test.
+For an isolated build, pass `-KernelImage` and `-CompositorImage` to the
+nested runner so it uses the current artifacts. The ESP may contain an older
+compositor. `scripts/build-wayland-framebuffer-demo.ps1 -OutputDirectory
+<directory>` places the Wayland binaries in a separate directory.
+The DMA-BUF runner accepts `-MemoryMiB` for hosts with limited available memory.
+The latest isolated x86-64 and AArch64 runs passed DMA-BUF v4 import and
+presentation. The x86-64 nested run presented KWin via shared memory and
+connected Plasma Shell to the private Wayland socket.
 `scripts/run-wayland-qemu.ps1` accepts `-BaseEsp` and `-StageLabel` to test
 against an isolated boot image and a separate staging directory.
 

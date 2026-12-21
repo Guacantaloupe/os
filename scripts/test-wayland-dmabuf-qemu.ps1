@@ -3,6 +3,7 @@ param(
     [Parameter(Mandatory = $true)][string]$BaseEsp,
     [Parameter(Mandatory = $true)][string]$CompositorImage,
     [string]$KernelImage,
+    [ValidateRange(256, 4096)][int]$MemoryMiB = 1024,
     [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
     [ValidateRange(30, 600)][int]$WaitSeconds = 180
 )
@@ -57,14 +58,15 @@ if ($LASTEXITCODE) { throw 'Limine configuration generation failed' }
 if ($Architecture -eq 'aarch64') {
     if ($Accel -ne 'tcg') { throw 'AArch64 requires TCG on this host' }
     $qemu = 'C:/Program Files/qemu/qemu-system-aarch64.exe'
-    $argsList = @('-machine', 'virt,gic-version=2,iommu=smmuv3', '-cpu', 'cortex-a72',
-        '-m', '1024', '-smp', '4', '-device', 'ramfb,id=video0',
+    $argsList = @('-accel', 'tcg,tb-size=64',
+        '-machine', 'virt,gic-version=2,iommu=smmuv3', '-cpu', 'cortex-a72',
+        '-m', $MemoryMiB.ToString(), '-smp', '4', '-device', 'ramfb,id=video0',
         '-drive', 'if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu/share/edk2-aarch64-code.fd',
         '-drive', "format=raw,readonly=on,file=fat:$boot", '-netdev', 'user,id=net0',
         '-device', 'virtio-net-device,netdev=net0')
 } else {
     $qemu = 'C:/Program Files/qemu/qemu-system-x86_64.exe'
-    $argsList = @('-accel', $Accel, '-machine', 'q35', '-m', '1024', '-smp', '4',
+    $argsList = @('-accel', $Accel, '-machine', 'q35', '-m', $MemoryMiB.ToString(), '-smp', '4',
         '-drive', 'if=pflash,format=raw,readonly=on,file=C:/Program Files/qemu/share/edk2-x86_64-code.fd',
         '-drive', "if=none,id=bootfat,format=raw,readonly=on,file=fat:$boot",
         '-device', 'virtio-blk-pci,drive=bootfat,bootindex=0', '-L', 'C:/Program Files/qemu/share')
