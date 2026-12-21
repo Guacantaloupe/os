@@ -107,6 +107,31 @@ if (-not (Test-Path -LiteralPath (Join-Path $baseEsp 'limine.conf') -PathType Le
     throw "The base ESP is missing limine.conf: $baseEsp"
 }
 
+$mlibcMarkers = @(
+    'mlibc concurrent VFS and poll PASS',
+    'mlibc 1152 adjacent mmap intervals PASS',
+    'mlibc mmap capacity and recovery PASS',
+    'mlibc KSharedDataCache allocation PASS',
+    'mlibc Linux VM compatibility PASS',
+    'mlibc concurrent futex bitsets PASS',
+    'mlibc concurrent mmap syscall returns PASS'
+)
+$baseConfig = [IO.File]::ReadAllText((Join-Path $baseEsp 'limine.conf'))
+$mlibcModule = [regex]::Match($baseConfig,
+    '(?m)^[\t ]*module_path:[\t ]*boot\(\):/([^\s#]+)[^\r\n]*\r?\n[\t ]*module_string:[\t ]*linux:mlibc-app[\t ]*\r?$')
+if ($mlibcModule.Success) {
+    $mlibcImage = if ($MlibcAppImage) { $MlibcAppImage } else {
+        Join-Path $baseEsp $mlibcModule.Groups[1].Value
+    }
+    $mlibcBytes = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes(
+        (Resolve-Path -LiteralPath $mlibcImage).Path))
+    foreach ($marker in $mlibcMarkers) {
+        if (-not $mlibcBytes.Contains($marker)) {
+            throw "The mlibc smoke image lacks '$marker'. Rebuild it with build-mlibc-linux-app.ps1."
+        }
+    }
+}
+
 $runId = [Guid]::NewGuid().ToString('N')
 $bootRoot = Join-Path $repoRoot "build/kwin-nested-esp-$runId"
 New-Item -ItemType Directory -Path $bootRoot | Out-Null
@@ -251,9 +276,11 @@ $ovmf = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd'
 $log = Join-Path $repoRoot "build/qemu-x86-kwin-nested-$([DateTime]::UtcNow.Ticks).log"
 if (-not (Test-Path -LiteralPath $qemu -PathType Leaf)) { throw "QEMU was not found at $qemu" }
 if (-not (Test-Path -LiteralPath $ovmf -PathType Leaf)) { throw "OVMF was not found at $ovmf" }
-$arguments = @()
-if ($Accel -ne 'tcg') {
-    $arguments = @('-accel', $Accel)
+# Bound the translation cache on hosts with limited commit space.
+$arguments = if ($Accel -eq 'tcg') {
+    @('-accel', 'tcg,tb-size=64')
+} else {
+    @('-accel', $Accel)
 }
 $arguments += @(
     '-machine', 'q35', '-m', $MemoryMiB.ToString(), '-smp', $CpuCount.ToString(),
@@ -320,15 +347,7 @@ if ($existingTags.ContainsKey('linux:smoke')) {
     $markers += 'Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS'
 }
 if ($existingTags.ContainsKey('linux:mlibc-app')) {
-    $markers += @(
-        'mlibc concurrent VFS and poll PASS',
-        'mlibc 1152 adjacent mmap intervals PASS',
-        'mlibc mmap capacity and recovery PASS',
-        'mlibc KSharedDataCache allocation PASS',
-        'mlibc Linux VM compatibility PASS',
-        'mlibc concurrent futex bitsets PASS',
-        'mlibc concurrent mmap syscall returns PASS'
-    )
+    $markers += $mlibcMarkers
 }
 if ($WithPlasmaShell) {
     $markers += @(

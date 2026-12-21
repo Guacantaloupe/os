@@ -33,3 +33,9 @@ The check ends at VFS sealing. It covers emulated startup and scheduler
 progress, with the self-tests checking affinity and shared counters. It does
 not establish long-running stress stability, hardware support or complete
 user-space compatibility.
+
+The current isolated stress kernel also passed three four-CPU boots with
+`-RequireStress`. The QEMU test bounds the TCG translation cache to 64 MiB
+for both device-tree generation and each boot. A separate current-kernel
+run passed the AArch64 mmap capacity and recovery smoke and the Wayland
+DMA-BUF v4 import and presentation test.

@@ -38,7 +38,8 @@ New-Item -ItemType HardLink -Path (Join-Path $boot 'kernel.elf') -Target $kernel
 Copy-Item -LiteralPath (Join-Path $base 'limine.conf') -Destination (Join-Path $boot 'limine.conf')
 
 $dtb = Join-Path $boot 'virt.dtb'
-$dtbArguments = @('-machine', "virt,gic-version=2,iommu=smmuv3,dumpdtb=$dtb",
+$dtbArguments = @('-accel', 'tcg,tb-size=64',
+    '-machine', "virt,gic-version=2,iommu=smmuv3,dumpdtb=$dtb",
     '-cpu', 'cortex-a72', '-m', '512', '-smp', $CpuCount.ToString(),
     '-netdev', 'user,id=net0', '-device', 'virtio-net-device,netdev=net0',
     '-display', 'none', '-nodefaults', '-chardev', 'null,id=uart0',
@@ -58,7 +59,8 @@ if ($LASTEXITCODE) { throw 'Could not generate the isolated Limine configuration
 for ($index = 1; $index -le $Boots; ++$index) {
     $log = Join-Path $run "serial-$index.log"
     $stderr = Join-Path $run "qemu-$index-stderr.log"
-    $arguments = @('-machine', 'virt,gic-version=2,iommu=smmuv3',
+    $arguments = @('-accel', 'tcg,tb-size=64',
+        '-machine', 'virt,gic-version=2,iommu=smmuv3',
         '-cpu', 'cortex-a72', '-m', '512', '-smp', $CpuCount.ToString(),
         '-device', 'ramfb,id=video0', '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
         '-drive', "format=raw,readonly=on,file=fat:$boot", '-netdev', 'user,id=net0',

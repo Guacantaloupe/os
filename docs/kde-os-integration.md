@@ -1079,3 +1079,16 @@ as test failures.
 The mmap capacity runner accepts `-LinuxSmokeImage` and `-ExtVolumeImage`
 overrides. On x86-64 its default ext volume is `build/kwin-ext-volume.img`.
 The larger volume is needed for the KSharedDataCache allocation smoke.
+
+The current isolated x86-64 kernel and rebuilt mlibc smoke passed the
+four-CPU nested KWin test with 800 MiB under TCG. The run displayed the
+1024×768 shared-memory subsurface and connected Plasma Shell to the private
+Wayland socket. The separate DMA-BUF v4 test also passed. A later repeat
+terminated in the host QEMU process after a host allocation failure, so
+repeatability on a host with limited commit space remains unverified.
+
+The nested runner checks the selected mlibc image for required smoke markers
+before starting QEMU. Rebuild a stale image with
+`scripts/build-mlibc-linux-app.ps1`. TCG uses a bounded 64 MiB translation
+cache. Use `-PreferBuiltKWinLibrary -PreferBuiltMesaLibraries` when testing
+against the older runtime image.
