@@ -997,3 +997,17 @@ write of up to 256 bytes stays intact among concurrent kernel messages. The
 Wayland input smoke waits for pointer arrival before clicking and uses elapsed
 time for its transfer deadlines. Both architectures run the four-CPU migration
 and Wayland/Mesa checks with the QEMU scripts above.
+
+## x86-64 QEMU verification, 2026-12-21
+
+The nested KWin and Plasma Shell run passed four-CPU progress, concurrent mmap,
+KSharedDataCache, Linux VM and futex checks. KWin connected to the outer
+compositor and Plasma Shell connected to KWin. A 1024×768 shared-memory
+subsurface reached the display. Linux and Windows console writes now share the
+kernel log lock to keep these records intact.
+
+A separate direct Wayland run passed linux-dmabuf v4 feedback, linear buffer
+import and display. The import smoke also checks asynchronous creation and
+the nonfatal failure of a regular memfd. This covers CPU-coherent linear
+buffers. Hardware GPU modifiers and arbitrary DMA-BUF exporters remain outside
+this test. The AArch64 smoke source passed a syntax check.

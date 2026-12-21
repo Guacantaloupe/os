@@ -139,6 +139,26 @@ static void released(void *data, struct wl_buffer *buffer) {
 }
 static const struct wl_buffer_listener buffer_listener = {released};
 
+typedef struct {
+    struct wl_buffer *buffer;
+    int failed;
+} async_import_t;
+
+static void async_created(void *data, struct zwp_linux_buffer_params_v1 *params,
+                          struct wl_buffer *buffer) {
+    (void)params;
+    ((async_import_t *)data)->buffer = buffer;
+}
+
+static void async_failed(void *data, struct zwp_linux_buffer_params_v1 *params) {
+    (void)params;
+    ((async_import_t *)data)->failed = 1;
+}
+
+static const struct zwp_linux_buffer_params_v1_listener async_listener = {
+    .created = async_created, .failed = async_failed,
+};
+
 int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *checksum,
                           const volatile int *presented) {
     smoke_state_t s = {0};
@@ -152,6 +172,7 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
     feedback_state_t feedback[2] = {{0}, {0}};
     struct wl_buffer *buffer = NULL;
     struct wl_buffer *discarded = NULL;
+    async_import_t async = {0};
     int device = -1, source = -1, exported = -1, result = -1;
     struct stat device_stat;
     uint32_t *pixels = MAP_FAILED;
@@ -272,10 +293,28 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
         for (unsigned x = 0; x < 16; ++x)
             expected = (expected ^ (0xff123456U + ((15U - y) << 8))) *
                 1099511628211ULL;
-    if (wl_display_roundtrip(display) >= 0 && s.released &&
-        *checksum == expected && *presented)
+    if (wl_display_roundtrip(display) < 0 || !s.released ||
+        *checksum != expected || !*presented) goto done;
+
+    zwp_linux_buffer_params_v1_destroy(params);
+    params = zwp_linux_dmabuf_v1_create_params(s.dmabuf);
+    zwp_linux_buffer_params_v1_add_listener(params, &async_listener, &async);
+    zwp_linux_buffer_params_v1_add(params, exported, 0, 0, 64, 0, 0);
+    zwp_linux_buffer_params_v1_create(params, 16, 16, OS_DRM_FORMAT_XRGB8888, 0);
+    if (wl_display_roundtrip(display) < 0 || !async.buffer || async.failed) goto done;
+    wl_buffer_destroy(async.buffer);
+    async.buffer = NULL;
+    zwp_linux_buffer_params_v1_destroy(params);
+    params = zwp_linux_dmabuf_v1_create_params(s.dmabuf);
+    zwp_linux_buffer_params_v1_add_listener(params, &async_listener, &async);
+    /* A regular memfd cannot be imported as a DMA-BUF. The asynchronous
+     * request must fail without disconnecting the client. */
+    zwp_linux_buffer_params_v1_add(params, source, 0, 0, 64, 0, 0);
+    zwp_linux_buffer_params_v1_create(params, 16, 16, OS_DRM_FORMAT_XRGB8888, 0);
+    if (wl_display_roundtrip(display) >= 0 && async.failed && !async.buffer)
         result = 0;
 done:
+    if (async.buffer) wl_buffer_destroy(async.buffer);
     if (discarded) wl_buffer_destroy(discarded);
     if (buffer) wl_buffer_destroy(buffer);
     if (params) zwp_linux_buffer_params_v1_destroy(params);
