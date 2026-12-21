@@ -3,6 +3,7 @@
 #include <pthread.h>
 #include <stdint.h>
 #include "linux_signalfd_smoke.h"
+#include "linux_mmap_limit_smoke.h"
 
 static _Thread_local unsigned int tls_probe = 0xA64D1A6U;
 
@@ -21,6 +22,12 @@ int main(void) {
     static const char passed[] = "AArch64 mlibc pthread + per-thread TLS PASS\n";
     static const char failed[] = "AArch64 mlibc pthread + per-thread TLS FAIL\n";
     if (write(STDOUT_FILENO, entered, sizeof(entered) - 1) < 0) return 1;
+    int mmap_ok = linux_mmap_limit_smoke();
+    static const char mmap_passed[] = "AArch64 mlibc mmap capacity and recovery PASS\n";
+    static const char mmap_failed[] = "AArch64 mlibc mmap capacity and recovery FAIL\n";
+    if (write(STDOUT_FILENO, mmap_ok ? mmap_passed : mmap_failed,
+              mmap_ok ? sizeof(mmap_passed) - 1 : sizeof(mmap_failed) - 1) < 0 ||
+        !mmap_ok) return 1;
     int signal_ok = linux_signalfd_blocked_signal_smoke() == 0;
     const char *signal_message = signal_ok ? signalfd_passed : signalfd_failed;
     size_t signal_length = signal_ok ? sizeof(signalfd_passed) - 1

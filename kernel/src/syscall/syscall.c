@@ -7370,7 +7370,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         if (slot == THREAD_LINUX_MMAP_LIMIT) {
             process->mmap_busy = 0;
             spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+            return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
         }
 
         const uint64_t map_base = 0x0000000100000000ULL;

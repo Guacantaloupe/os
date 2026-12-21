@@ -19,6 +19,7 @@
 #include "linux_signalfd_smoke.h"
 #include "linux_futex_bitset_smoke.h"
 #include "linux_eventfd_poll_smoke.h"
+#include "linux_mmap_limit_smoke.h"
 
 static _Thread_local unsigned int tls_counter = 7;
 static pthread_mutex_t sync_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -753,6 +754,11 @@ done:
 }
 
 int main(void) {
+    int mmap_limit_pass = linux_mmap_limit_smoke();
+    static const char mmap_limit_ok[] = "mlibc mmap capacity and recovery PASS\n";
+    static const char mmap_limit_fail[] = "mlibc mmap capacity and recovery FAIL\n";
+    (void)write(STDOUT_FILENO, mmap_limit_pass ? mmap_limit_ok : mmap_limit_fail,
+                mmap_limit_pass ? sizeof(mmap_limit_ok) - 1 : sizeof(mmap_limit_fail) - 1);
     int eventfd_poll_pass = linux_eventfd_poll_close_smoke();
     static const char eventfd_poll_ok[] = "mlibc concurrent eventfd poll close PASS\n";
     static const char eventfd_poll_fail[] = "mlibc concurrent eventfd poll close FAIL\n";
@@ -1048,7 +1054,7 @@ int main(void) {
                 print_result > 0 && flush_result == 0
                     ? sizeof(stdio_ok) - 1 : sizeof(stdio_fail) - 1);
     (void)write(STDOUT_FILENO, after_printf, sizeof(after_printf) - 1);
-    return vfs_poll_pass && many_pass && vm_pass && shared_pass && cache_pass && lock_pass && dmabuf_pass &&
+    return mmap_limit_pass && vfs_poll_pass && many_pass && vm_pass && shared_pass && cache_pass && lock_pass && dmabuf_pass &&
                    return_pass && signalfd_pass && pthread_pass && socket_pass && udp_pass && clock_pass && directory_passed &&
                    openat_passed && cwd_passed
                    && mutation_passed

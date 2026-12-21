@@ -294,6 +294,7 @@ if ($existingTags.ContainsKey('linux:mlibc-app')) {
     $markers += @(
         'mlibc concurrent VFS and poll PASS',
         'mlibc 1152 adjacent mmap intervals PASS',
+        'mlibc mmap capacity and recovery PASS',
         'mlibc KSharedDataCache allocation PASS',
         'mlibc Linux VM compatibility PASS',
         'mlibc concurrent futex bitsets PASS',
@@ -316,6 +317,7 @@ $failureMarkers = @(
     'SPIN-STUCK',
     'mlibc concurrent VFS and poll FAIL',
     'mlibc 1152 adjacent mmap intervals FAIL',
+    'mlibc mmap capacity and recovery FAIL',
     'mlibc concurrent mmap syscall returns FAIL',
     'mlibc KSharedDataCache allocation FAIL',
     'mlibc Linux VM compatibility FAIL',

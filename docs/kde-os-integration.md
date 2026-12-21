@@ -1011,3 +1011,16 @@ import and display. The import smoke also checks asynchronous creation and
 the nonfatal failure of a regular memfd. This covers CPU-coherent linear
 buffers. Hardware GPU modifiers and arbitrary DMA-BUF exporters remain outside
 this test. The AArch64 smoke source passed a syntax check.
+
+## Mapping capacity and recovery
+
+The x86-64 and AArch64 mlibc smokes alternate page protections to exercise
+separate mapping records, check `ENOMEM` on exhaustion, release the mappings,
+and retry. AArch64 now returns `ENOMEM` when its mapping table is full.
+Both architectures passed the capacity test in isolated four-CPU QEMU boots.
+The AArch64 test also failed against the previous kernel as expected.
+
+`scripts/test-linux-mmap-capacity-qemu.ps1` accepts a base ESP, kernel image,
+and the corresponding rebuilt mlibc smoke image. It stages a private boot tree
+with hard links and uses read-only virtual FAT. The existing concurrent syscall
+return and 1152 adjacent mapping checks remain part of the x86-64 nested run.
