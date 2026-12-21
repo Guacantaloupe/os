@@ -945,6 +945,19 @@ The normal runtime build resolves its own library closure.
 Use `-RequireDmaBufFrame` to require a composed DMA-BUF frame in the nested
 smoke. The marker records a frame from the outer compositor's clients.
 
+## Pending Wayland buffer lifetime
+
+The compositor now listens for destruction of an attached buffer until the
+surface commit consumes it. Destroying a pending buffer clears the pending
+reference and removes the surface content on the next commit. Replacing the
+buffer or destroying the surface removes the old listener.
+
+The DMA-BUF smoke exercises destruction before commit and replacement followed
+by destruction of the old buffer. Four-CPU x86-64 and AArch64 QEMU runs passed
+the import, presentation, KSharedDataCache allocation and concurrent mmap
+checks. The x86-64 cache check requires the larger KDE `/ext` image, as used
+by the nested KWin runner.
+
 ## Software output and startup checks
 
 The KWin build applies `patches/kde/kwin-os-wayland-shm.patch` to support a

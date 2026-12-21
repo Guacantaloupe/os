@@ -151,6 +151,7 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
     struct zwp_linux_dmabuf_feedback_v1 *default_feedback = NULL, *surface_feedback = NULL;
     feedback_state_t feedback[2] = {{0}, {0}};
     struct wl_buffer *buffer = NULL;
+    struct wl_buffer *discarded = NULL;
     int device = -1, source = -1, exported = -1, result = -1;
     struct stat device_stat;
     uint32_t *pixels = MAP_FAILED;
@@ -234,12 +235,36 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
             pixels[y * 16 + x] = 0xff563412U + (y << 8);
     sync = 6U;
     if (ioctl(exported, 0x40086200UL, &sync) != 0) goto done;
+
+    /* A destroyed pending buffer must not leave a dangling server reference. */
+    params = zwp_linux_dmabuf_v1_create_params(s.dmabuf);
+    zwp_linux_buffer_params_v1_add(params, exported, 0, 0, 64, 0, 0);
+    discarded = zwp_linux_buffer_params_v1_create_immed(
+        params, 16, 16, OS_DRM_FORMAT_XRGB8888, 0);
+    wl_surface_attach(surface, discarded, 0, 0);
+    wl_buffer_destroy(discarded);
+    discarded = NULL;
+    zwp_linux_buffer_params_v1_destroy(params);
+    params = NULL;
+    wl_surface_commit(surface);
+    if (wl_display_roundtrip(display) < 0) goto done;
+
+    /* Replacing a pending buffer must detach its destruction listener. */
+    params = zwp_linux_dmabuf_v1_create_params(s.dmabuf);
+    zwp_linux_buffer_params_v1_add(params, exported, 0, 0, 64, 0, 0);
+    discarded = zwp_linux_buffer_params_v1_create_immed(
+        params, 16, 16, OS_DRM_FORMAT_XRGB8888, 0);
+    wl_surface_attach(surface, discarded, 0, 0);
+    zwp_linux_buffer_params_v1_destroy(params);
+    params = NULL;
     params = zwp_linux_dmabuf_v1_create_params(s.dmabuf);
     zwp_linux_buffer_params_v1_add(params, exported, 0, 0, 64, 0, 0);
     buffer = zwp_linux_buffer_params_v1_create_immed(params, 16, 16,
         OS_DRM_FORMAT_ABGR8888, ZWP_LINUX_BUFFER_PARAMS_V1_FLAGS_Y_INVERT);
     wl_buffer_add_listener(buffer, &buffer_listener, &s);
     wl_surface_attach(surface, buffer, 0, 0);
+    wl_buffer_destroy(discarded);
+    discarded = NULL;
     wl_surface_damage(surface, 0, 0, 16, 16);
     wl_surface_commit(surface);
     expected = 1469598103934665603ULL;
@@ -251,6 +276,7 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
         *checksum == expected && *presented)
         result = 0;
 done:
+    if (discarded) wl_buffer_destroy(discarded);
     if (buffer) wl_buffer_destroy(buffer);
     if (params) zwp_linux_buffer_params_v1_destroy(params);
     if (surface_feedback) zwp_linux_dmabuf_feedback_v1_destroy(surface_feedback);

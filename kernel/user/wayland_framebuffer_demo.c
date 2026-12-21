@@ -909,6 +909,7 @@ struct surface_state {
     compositor_state_t *compositor;
     struct wl_resource *wl_surface_resource;
     struct wl_resource *pending_buffer;
+    struct wl_listener pending_buffer_destroy_listener;
     struct wl_resource *entered_output;
     frame_callback_state_t *frame_callbacks[WL_DEMO_MAX_FRAME_CALLBACKS];
     uint32_t frame_callback_count;
@@ -2025,9 +2026,36 @@ static void subsurface_remove_child(surface_state_t *parent,
     }
 }
 
+static void surface_pending_buffer_destroyed(struct wl_listener *listener,
+                                              void *data) {
+    (void)data;
+    surface_state_t *surface = wl_container_of(
+        listener, surface, pending_buffer_destroy_listener);
+    wl_list_remove(&listener->link);
+    wl_list_init(&listener->link);
+    surface->pending_buffer = NULL;
+    /* Keep pending_attach set so the next commit removes the content. */
+}
+
+static void surface_set_pending_buffer(surface_state_t *surface,
+                                       struct wl_resource *buffer) {
+    if (surface->pending_buffer) {
+        wl_list_remove(&surface->pending_buffer_destroy_listener.link);
+        wl_list_init(&surface->pending_buffer_destroy_listener.link);
+    }
+    surface->pending_buffer = buffer;
+    if (buffer) {
+        surface->pending_buffer_destroy_listener.notify =
+            surface_pending_buffer_destroyed;
+        wl_resource_add_destroy_listener(
+            buffer, &surface->pending_buffer_destroy_listener);
+    }
+}
+
 static void surface_resource_destroy(struct wl_resource *resource) {
     surface_state_t *surface = wl_resource_get_user_data(resource);
     if (!surface) return;
+    surface_set_pending_buffer(surface, NULL);
     compositor_state_t *state = surface->compositor;
     surface_presentation_feedback_finish(surface, 0);
     if (surface->input_popup_resource)
@@ -2245,7 +2273,7 @@ static void surface_attach(struct wl_client *client,
                 "non-zero attach offset is invalid for wl_surface v5+");
             return;
         }
-        surface->pending_buffer = buffer;
+        surface_set_pending_buffer(surface, buffer);
         surface->pending_attach = 1;
         if (wl_resource_get_version(resource) < 5) {
             surface->pending_surface_offset_x = x;
@@ -6124,7 +6152,7 @@ static void surface_commit_apply(struct wl_client *client,
     struct wl_resource *buffer_resource = surface->pending_buffer;
     if (surface->pending_attach) {
         surface->pending_attach = 0;
-        surface->pending_buffer = NULL;
+        surface_set_pending_buffer(surface, NULL);
         if (!buffer_resource) {
             surface_pixels_release(state, surface);
             surface->buffer_width = surface->buffer_height = 0;
@@ -7201,7 +7229,7 @@ static void subsurface_resource_destroy(struct wl_resource *resource) {
     child->pending_subsurface_position = 0;
     child->pending_subsurface_stack = 0;
     child->pending_stack_sibling = NULL;
-    child->pending_buffer = NULL;
+    surface_set_pending_buffer(child, NULL);
     child->pending_attach = 0;
     surface_pixels_release(child->compositor, child);
     child->width = child->height = 0;
