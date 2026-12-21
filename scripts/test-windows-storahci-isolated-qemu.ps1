@@ -2,6 +2,8 @@ param(
     [string]$BaseEsp = 'esp',
     [string]$KernelImage = 'build/x86-storahci-isolated-kernel/kernel.elf',
     [string]$DriverPath = 'C:/Windows/System32/drivers/storahci.sys',
+    [switch]$WriteReadback,
+    [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
     [ValidateRange(30, 600)][int]$WaitSeconds = 180
 )
 
@@ -70,10 +72,25 @@ $template = Join-Path $run 'limine-template.conf'
 & node scripts/make-limine-config.js $template $boot (Join-Path $boot 'limine.conf')
 if ($LASTEXITCODE) { throw 'Limine configuration generation failed' }
 $disk = Join-Path $run 'ahci-disk.img'
-Copy-Item -LiteralPath 'build/ext2-demo.img' -Destination $disk
+$sourceDisk = (Resolve-Path -LiteralPath 'build/ext2-demo.img').Path
+$sourceDiskHash = (Get-FileHash -LiteralPath $sourceDisk -Algorithm SHA256).Hash
+if ($WriteReadback) {
+    $fixture = [IO.File]::ReadAllBytes($sourceDisk)
+    if ($fixture.Length -ne 2097152 -or
+        $fixture[1080] -ne 0x53 -or $fixture[1081] -ne 0xEF) {
+        throw 'StorAHCI write test requires the 2 MiB ext2 fixture.'
+    }
+    $bitmapBit = 2046U
+    $bitmapOffset = 3U * 1024U + [int]($bitmapBit -shr 3)
+    $mask = 1U -shl ([int]($bitmapBit -band 7U))
+    if (($fixture[$bitmapOffset] -band $mask) -ne 0) {
+        throw 'StorAHCI test LBA 4095 is allocated in the ext2 fixture.'
+    }
+}
+Copy-Item -LiteralPath $sourceDisk -Destination $disk
 $qemu = 'C:/Program Files/qemu/qemu-system-x86_64.exe'
 $log = Join-Path $run 'serial.log'
-$arguments = @('-machine', 'q35', '-m', '512', '-smp', '4', '-device', 'intel-iommu',
+$arguments = @('-accel', $Accel, '-machine', 'q35', '-m', '512', '-smp', '4', '-device', 'intel-iommu',
     '-device', 'pcie-root-port,id=rp1,chassis=1,slot=1',
     '-device', 'pcie-root-port,id=rp2,chassis=2,slot=2,bus-reserve=1',
     '-netdev', 'user,id=net0', '-device', 'e1000e,netdev=net0,bus=rp1',
@@ -104,10 +121,15 @@ try {
                 $stream = [IO.File]::Open($log, 'Open', 'Read', 'ReadWrite')
                 try { $reader = [IO.StreamReader]::new($stream); try { $serial = $reader.ReadToEnd() } finally { $reader.Dispose() } }
                 finally { $stream.Dispose() }
-                if ($serial -match 'KERNEL PANIC|kernel panic|windows-driver-compat: Native PE guest rejected') { break }
+                if ($serial -match 'KERNEL PANIC|kernel panic|windows-driver-compat: Native PE guest rejected|windows Storport block probe result = 18446744073709551615') { break }
                 if ($serial.Contains('windows-driver-compat: HwInitialize completed; MSI callback active') -and
                     $serial.Contains('windows-driver-compat: Storport block endpoint registered') -and
-                    $serial.Contains('storage: Windows StorAHCI READ(16) sector 2 ext2 magic PASS')) { $passed = $true; break }
+                    $serial.Contains('storage: Windows StorAHCI READ(16) sector 2 ext2 magic PASS') -and
+                    (-not $WriteReadback -or $serial.Contains(
+                        'storage: Windows StorAHCI WRITE(16) LBA 4095 readback PASS'))) {
+                    $passed = $true
+                    break
+                }
             } catch [IO.IOException] { }
         }
         [void]$process.WaitForExit(250)
@@ -117,4 +139,26 @@ try {
     [IO.File]::WriteAllText((Join-Path $run 'stderr.log'), $errors.GetAwaiter().GetResult())
 }
 if (-not $passed) { throw "StorAHCI QEMU test failed. Inspect $log and $run/stderr.log" }
-Write-Output "PASS StorAHCI initialization, block registration and READ(16). Serial log $log"
+if ((Get-FileHash -LiteralPath $sourceDisk -Algorithm SHA256).Hash -ne $sourceDiskHash) {
+    throw 'The source ext2 fixture changed during the test.'
+}
+if ($WriteReadback) {
+    $actual = [IO.File]::ReadAllBytes($disk)
+    $offset = 4095 * 512
+    if ($actual.Length -ne $fixture.Length) { throw 'Unexpected private disk size.' }
+    for ($i = 0; $i -lt 512; ++$i) {
+        $expected = (0xA5 -bxor ($i * 37) -bxor ($i -shr 2)) -band 255
+        if ($actual[$offset + $i] -ne $expected) {
+            throw "Private disk write mismatch at sector offset $i."
+        }
+    }
+    # Check that the write changed only the intended sector of the private copy.
+    [Buffer]::BlockCopy($fixture, $offset, $actual, $offset, 512)
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { $normalizedHash = [BitConverter]::ToString($sha.ComputeHash($actual)).Replace('-', '') }
+    finally { $sha.Dispose() }
+    if ($normalizedHash -ne $sourceDiskHash) { throw 'Unexpected changes outside the test sector.' }
+    Write-Output "PASS StorAHCI READ(16), WRITE(16) and readback. Serial log $log"
+} else {
+    Write-Output "PASS StorAHCI initialization, block registration and READ(16). Serial log $log"
+}

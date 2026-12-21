@@ -2,7 +2,8 @@ param(
     [string]$OutputDirectory = 'build/isolated-x86_64-kernel',
     [string]$LibraryDirectory = 'build/x86_64',
     [string]$LLVM = $(if ($env:LLVM) { $env:LLVM } else { 'C:/Program Files/LLVM/bin' }),
-    [switch]$StorAhciQemuTest
+    [switch]$StorAhciQemuTest,
+    [switch]$StorAhciWriteReadback
 )
 
 $ErrorActionPreference = 'Stop'
@@ -49,8 +50,12 @@ foreach ($source in $sources) {
     $base = [IO.Path]::ChangeExtension($relative, '') -replace '[\\/]', '_'
     $object = Join-Path $objectsDirectory "$base.o"
     $options = $flags
-    if ($StorAhciQemuTest -and $relative -in @('main.c', 'obj/device.c', 'iommu/vtd.c')) {
+    if (($StorAhciQemuTest -or $StorAhciWriteReadback) -and
+        $relative -in @('main.c', 'obj/device.c', 'iommu/vtd.c')) {
         $options += '-DOS_WINDOWS_STORAHCI_QEMU_TEST=1'
+    }
+    if ($StorAhciWriteReadback -and $relative -eq 'main.c') {
+        $options += '-DOS_WINDOWS_STORAHCI_QEMU_RW_TEST=1'
     }
     if ($relative -in @('arch/x86_64/acpica_osl.c', 'arch/x86_64/acpica_init.c')) {
         $options += @('-DACPI_OS_OS', '-DACPI_MACHINE_WIDTH=64',
