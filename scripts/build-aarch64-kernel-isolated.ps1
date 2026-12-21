@@ -1,7 +1,8 @@
 param(
     [string]$OutputDirectory = 'build/isolated-aarch64-kernel',
     [string]$LibraryDirectory = 'build/aarch64',
-    [string]$LLVM = $(if ($env:LLVM) { $env:LLVM } else { 'C:/Program Files/LLVM/bin' })
+    [string]$LLVM = $(if ($env:LLVM) { $env:LLVM } else { 'C:/Program Files/LLVM/bin' }),
+    [switch]$SmpStressTest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -60,6 +61,10 @@ foreach ($source in $sources) {
     $base = [IO.Path]::ChangeExtension($relative, '') -replace '[/\\]', '_'
     $object = Join-Path $objectsDirectory "$base.o"
     $options = $flags
+    if ($SmpStressTest -and $source -in @('kernel/src/main_aarch64.c',
+                                           'kernel/src/sched/smp_progress_selftest.c')) {
+        $options += '-DOS_SMP_STRESS_TEST=1'
+    }
     if ($source -eq 'kernel/src/arch/aarch64/context.S') {
         $options = @($flags | Where-Object { $_ -ne '-mgeneral-regs-only' }) + '-march=armv8-a+fp'
     } elseif ($source -in @('kernel/src/arch/aarch64/acpica_osl.c',

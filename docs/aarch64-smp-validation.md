@@ -16,6 +16,19 @@ hashes. Each boot requires the requested CPUs to come online, the migration
 and pinned-worker self-tests to pass, and the VFS mount table to be sealed.
 Serial output and QEMU errors are retained for each boot.
 
+For sustained progress checks, build and run the opt-in stress profile.
+
+```powershell
+powershell -NoProfile -File scripts/build-aarch64-kernel-isolated.ps1 -SmpStressTest -OutputDirectory build/aarch64-smp-stress-kernel
+powershell -NoProfile -File scripts/test-aarch64-smp-qemu.ps1 -KernelImage build/aarch64-smp-stress-kernel/kernel.elf -CpuCount 8 -Boots 3 -RequireStress -WaitSeconds 300
+```
+
+The stress profile runs three additional rounds. Each round samples every
+pinned worker five times while the workers update a shared atomic counter,
+then checks affinity, counter consistency and migration. Four-CPU (two boots)
+and eight-CPU (three boots) QEMU runs passed. The test stages hard links in
+a private read-only virtual FAT tree and keeps generated files separate.
+
 The check ends at VFS sealing. It covers emulated startup and scheduler
 progress, with the self-tests checking affinity and shared counters. It does
 not establish long-running stress stability, hardware support or complete

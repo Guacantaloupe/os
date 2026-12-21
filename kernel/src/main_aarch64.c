@@ -1496,6 +1496,9 @@ void kmain(void) {
         kpanic("AArch64: user driver supervisor start failed");
     interrupts_enable();
     smp_progress_selftest();
+#if defined(OS_SMP_STRESS_TEST)
+    smp_stability_selftest();
+#endif
     if (driver_manager_start_manifest_aarch64(
             driver_supervisor, manager_handle,
             AARCH64_NVME_BLOCK_MANIFEST_ID) != 0)

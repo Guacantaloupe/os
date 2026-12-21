@@ -90,12 +90,18 @@ if ($Architecture -eq 'aarch64') {
     $marker = 'mlibc mmap capacity and recovery'
     $required = @("$marker PASS", 'mlibc 1152 adjacent mmap intervals PASS',
         'mlibc KSharedDataCache allocation PASS', 'mlibc Linux VM compatibility PASS',
-        'mlibc concurrent mmap syscall returns PASS')
+        'mlibc concurrent mmap syscall returns PASS', 'smp migration PASS: 8 switches',
+        'smp pinned progress PASS: 4 CPUs')
     $failures = @("$marker FAIL", 'mlibc 1152 adjacent mmap intervals FAIL',
         'mlibc KSharedDataCache allocation FAIL', 'mlibc Linux VM compatibility FAIL',
         'mlibc concurrent mmap syscall returns FAIL')
 }
-$argsList += @('-serial', "file:$log", '-display', 'none', '-monitor', 'none', '-no-reboot', '-no-shutdown')
+$argsList += @('-serial', "file:$log")
+if ($Architecture -eq 'x86_64') {
+    # The boot UART driver uses COM2 for the M7 handshake.
+    $argsList += @('-serial', 'null')
+}
+$argsList += @('-display', 'none', '-monitor', 'none', '-no-reboot', '-no-shutdown')
 $start = [Diagnostics.ProcessStartInfo]::new($qemu)
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true

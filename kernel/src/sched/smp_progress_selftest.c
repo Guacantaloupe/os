@@ -58,6 +58,7 @@ static void smp_migration_worker(void *arg) {
 }
 
 static void smp_migration_selftest(int count) {
+    smp_migration_test = (smp_migration_test_t){0};
     smp_migration_test.cpu_count = (uint32_t)count;
     thread_t *worker = thread_create("smp-migration", smp_migration_worker,
                                      &smp_migration_test);
@@ -79,13 +80,18 @@ static void smp_migration_selftest(int count) {
 
 /* Exercise every online CPU and the shared atomic path independently of
  * the unpinned preemption test. Workers use static storage through shutdown. */
-void smp_progress_selftest(void) {
+static void smp_progress_round(int sustained) {
     int count = smp_cpu_count();
     if (count < 2) return;
     if (count > MAX_CPUS) kpanic("smp progress: invalid CPU count");
     thread_t *workers[MAX_CPUS] = {0};
     uint64_t first[MAX_CPUS] = {0};
+    __atomic_store_n(&smp_progress_stop, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&smp_progress_total, 0U, __ATOMIC_RELEASE);
     for (int i = 0; i < count; ++i) {
+        __atomic_store_n(&smp_progress_workers[i].progress, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&smp_progress_workers[i].wrong_cpu, 0U, __ATOMIC_RELAXED);
+        __atomic_store_n(&smp_progress_workers[i].done, 0U, __ATOMIC_RELAXED);
         smp_progress_workers[i].cpu = (uint32_t)i;
         workers[i] = thread_create("smp-progress", smp_progress_worker,
                                    &smp_progress_workers[i]);
@@ -111,6 +117,23 @@ void smp_progress_selftest(void) {
         }
         if (progressed) break;
         cpu_halt();
+    }
+    if (sustained && progressed) {
+        /* Sample each pinned worker over several timer intervals. The next
+         * sample must advance on every CPU while the shared atomic is busy. */
+        for (int i = 0; i < count; ++i)
+            first[i] = __atomic_load_n(&smp_progress_workers[i].progress,
+                                       __ATOMIC_ACQUIRE);
+        for (unsigned sample = 0; sample < 5U; ++sample) {
+            uint64_t sample_start = apic_ticks();
+            while (apic_ticks() - sample_start < 20U) cpu_halt();
+            for (int i = 0; i < count; ++i) {
+                uint64_t value = __atomic_load_n(
+                    &smp_progress_workers[i].progress, __ATOMIC_ACQUIRE);
+                if (value <= first[i]) progressed = 0;
+                first[i] = value;
+            }
+        }
     }
     __atomic_store_n(&smp_progress_stop, 1U, __ATOMIC_RELEASE);
     /* Give workers a separate shutdown budget after the progress phase. */
@@ -139,3 +162,17 @@ void smp_progress_selftest(void) {
     kprintf("smp pinned progress PASS: %d CPUs, shared increments=%lu\n",
             count, total);
 }
+
+void smp_progress_selftest(void) {
+    smp_progress_round(0);
+}
+
+#if defined(OS_SMP_STRESS_TEST)
+void smp_stability_selftest(void) {
+    if (smp_cpu_count() < 2) kpanic("smp stability: at least two CPUs required");
+    for (unsigned round = 0; round < 3U; ++round)
+        smp_progress_round(1);
+    kprintf("smp sustained progress PASS: %d CPUs, 3 rounds, 5 samples per round\n",
+            smp_cpu_count());
+}
+#endif

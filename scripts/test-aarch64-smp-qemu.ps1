@@ -4,6 +4,7 @@ param(
     [ValidateRange(2, 8)][int]$CpuCount = 4,
     [ValidateRange(1, 10)][int]$Boots = 3,
     [ValidateRange(30, 300)][int]$WaitSeconds = 120,
+    [switch]$RequireStress,
     [string]$Qemu = 'C:/Program Files/qemu/qemu-system-aarch64.exe',
     [string]$Firmware = 'C:/Program Files/qemu/share/edk2-aarch64-code.fd'
 )
@@ -14,9 +15,27 @@ $run = [IO.Path]::GetFullPath("build/aarch64-smp/$([DateTime]::UtcNow.ToString('
 $boot = Join-Path $run 'boot'
 if (Test-Path -LiteralPath $run) { throw 'Test directory already exists' }
 New-Item -ItemType Directory -Path $boot | Out-Null
-Get-ChildItem -LiteralPath $BaseEsp -Force |
-    Copy-Item -Destination $boot -Recurse -Force
-Copy-Item -LiteralPath $KernelImage -Destination (Join-Path $boot 'kernel.elf') -Force
+$base = (Resolve-Path -LiteralPath $BaseEsp).Path.TrimEnd(
+    [char[]]@([IO.Path]::DirectorySeparatorChar, [IO.Path]::AltDirectorySeparatorChar))
+$kernel = (Resolve-Path -LiteralPath $KernelImage).Path
+# Boot artifacts are linked read-only. Files that the test generates or
+# rewrites must have their own storage.
+foreach ($file in Get-ChildItem -LiteralPath $base -Recurse -File -Force) {
+    $relative = $file.FullName.Substring($base.Length + 1)
+    if ($relative -in @('kernel.elf', 'limine.conf', 'virt.dtb')) { continue }
+    if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        throw "Unexpected boot source reparse point: $($file.FullName)"
+    }
+    $target = [IO.Path]::GetFullPath((Join-Path $boot $relative))
+    if (-not $target.StartsWith($boot + [IO.Path]::DirectorySeparatorChar,
+                                [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Unsafe boot path: $relative"
+    }
+    New-Item -ItemType Directory -Force -Path (Split-Path $target -Parent) | Out-Null
+    New-Item -ItemType HardLink -Path $target -Target $file.FullName | Out-Null
+}
+New-Item -ItemType HardLink -Path (Join-Path $boot 'kernel.elf') -Target $kernel | Out-Null
+Copy-Item -LiteralPath (Join-Path $base 'limine.conf') -Destination (Join-Path $boot 'limine.conf')
 
 $dtb = Join-Path $boot 'virt.dtb'
 $dtbArguments = @('-machine', "virt,gic-version=2,iommu=smmuv3,dumpdtb=$dtb",
@@ -42,7 +61,7 @@ for ($index = 1; $index -le $Boots; ++$index) {
     $arguments = @('-machine', 'virt,gic-version=2,iommu=smmuv3',
         '-cpu', 'cortex-a72', '-m', '512', '-smp', $CpuCount.ToString(),
         '-device', 'ramfb,id=video0', '-drive', "if=pflash,format=raw,readonly=on,file=$Firmware",
-        '-drive', "format=raw,file=fat:rw:$boot", '-netdev', 'user,id=net0',
+        '-drive', "format=raw,readonly=on,file=fat:$boot", '-netdev', 'user,id=net0',
         '-device', 'virtio-net-device,netdev=net0', '-serial', "file:$log",
         '-chardev', 'msmouse,id=waylandmouse', '-serial', 'chardev:waylandmouse',
         '-display', 'none', '-monitor', 'none', '-no-reboot', '-no-shutdown')
@@ -71,10 +90,12 @@ for ($index = 1; $index -le $Boots; ++$index) {
                         $reader = [IO.StreamReader]::new($stream)
                         try { $serial = $reader.ReadToEnd() } finally { $reader.Dispose() }
                     } finally { $stream.Dispose() }
-                    if ($serial -match 'KERNEL PANIC|kernel panic') { break }
+                    if ($serial -match 'KERNEL PANIC|kernel panic|SPIN-STUCK') { break }
                     if ($serial.Contains("smp: $CpuCount AArch64 CPU(s) online") -and
                         $serial.Contains("smp migration PASS: $($CpuCount * 2) switches") -and
                         $serial.Contains("smp pinned progress PASS: $CpuCount CPUs") -and
+                        (-not $RequireStress -or $serial.Contains(
+                            "smp sustained progress PASS: $CpuCount CPUs")) -and
                         $serial.Contains('storage: AArch64 VFS mount table sealed')) {
                         $passed = $true
                         break
