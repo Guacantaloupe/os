@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "abi/gpu_output.h"
 #include "../limine.h"
 #include "app_manager.h"
 #include "boot.h"
@@ -28,6 +29,7 @@
 #include "obj/memobj.h"
 #include "rng.h"
 #include "sched/sched.h"
+#include "sched/smp_progress_selftest.h"
 #include "serial.h"
 #include "stack_guard.h"
 #include "smp.h"
@@ -2276,6 +2278,12 @@ void kmain(void) {
             kprintf("kde-smoke: launched Linux KDE/Qt application\n");
         }
     }
+    const char *kde_boot_library_marker = 0;
+    uint64_t kde_boot_library_marker_size = 0;
+    const char *kde_library_path = boot_module_find(
+        "runtime:kde-boot-libraries", &kde_boot_library_marker,
+        &kde_boot_library_marker_size) == 0
+        ? "LD_LIBRARY_PATH=/lib:/usr/lib" : "LD_LIBRARY_PATH=/usr/lib";
     const char *kwin_smoke_image = 0;
     uint64_t kwin_smoke_image_size = 0;
     if (boot_module_find("linux:kwin-smoke", &kwin_smoke_image,
@@ -2288,7 +2296,7 @@ void kmain(void) {
             "LANG=C",
             "LC_ALL=C",
             "PATH=/usr/bin:/bin",
-            "LD_LIBRARY_PATH=/usr/lib",
+            kde_library_path,
             "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
             "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
             "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",
@@ -2393,7 +2401,7 @@ void kmain(void) {
             "LANG=C",
             "LC_ALL=C",
             "PATH=/usr/bin:/bin",
-            "LD_LIBRARY_PATH=/usr/lib",
+            kde_library_path,
             "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
             "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
             "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",
@@ -2552,7 +2560,7 @@ void kmain(void) {
                 uint64_t pages = bytes <= UINT64_MAX - 4095U
                     ? (bytes + 4095U) / 4096U : 0U;
                 uint32_t registered_count = 0;
-                if (bytes && bytes <= 16U * 1024U * 1024U &&
+                if (bytes && bytes <= OS_GPU_OUTPUT_FRAME_MAX_BYTES &&
                     pages && pages <= 4096U &&
                     driver_manager_gpu_output_provider_count(
                         &registered_count) == 0) {
@@ -2592,7 +2600,7 @@ void kmain(void) {
                         kprintf("gpu-output: provider list unavailable; retaining firmware framebuffer\n");
                     } else if (gpu_output_provider_count) {
                         gpu_output_optin = 1;
-                        gpu_output_broker_pages = pages;
+                        gpu_output_broker_pages = OS_GPU_OUTPUT_FRAME_BROKER_PAGES;
                     } else {
                         kprintf("gpu-output: no registered provider started; retaining firmware framebuffer\n");
                     }
@@ -3159,6 +3167,7 @@ void kmain(void) {
     }
 
     __atomic_store_n(&spinner_stop, 1U, __ATOMIC_RELAXED);
+    smp_progress_selftest();
     kprintf("M9-OK\n");
 
     /* Wait until the Linux-personality task has written and exited before
@@ -3238,7 +3247,7 @@ void kmain(void) {
             "LANG=C",
             "LC_ALL=C",
             "PATH=/usr/bin:/bin",
-            "LD_LIBRARY_PATH=/usr/lib",
+            kde_library_path,
             "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
             "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
             "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",

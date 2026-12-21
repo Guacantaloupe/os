@@ -583,7 +583,8 @@ struct compositor_state {
     struct wl_global *viewporter_global;
     struct wl_global *single_pixel_buffer_manager_global;
     os_linux_dmabuf_server_t dmabuf_server;
-    int dmabuf_feedback_test;
+    int dmabuf_smoke;
+    int dmabuf_surface_presented;
     struct wl_global *presentation_global;
     struct wl_global *fractional_scale_global;
     struct wl_global *text_input_manager_global;
@@ -612,6 +613,7 @@ struct compositor_state {
     struct wl_event_source *xdg_ping_timer;
     volatile int ready;
     volatile int failed;
+    volatile int stop_requested;
     volatile int commits;
     volatile uint64_t frame_checksum;
     volatile int dmabuf_present_probe;
@@ -655,6 +657,9 @@ struct compositor_state {
     uint32_t gpu_output_mode_flags;
     uint32_t gpu_output_abi_version;
     int gpu_output_ready;
+    int gpu_output_suspended;
+    uint64_t gpu_output_failure_generation;
+    int gpu_output_failure_stage;
     uint64_t last_launched_app_instance_id;
     uint64_t last_launched_app_entry_id;
     uint32_t last_launched_app_index;
@@ -667,7 +672,7 @@ struct compositor_state {
     uint32_t notification_unread_count;
     uint64_t notification_generation;
     uint64_t next_notification_id;
-    uint64_t notification_last_post_ticks[OS_BUILTIN_APP_COUNT];
+    uint64_t notification_last_post_ms[OS_BUILTIN_APP_COUNT];
     desktop_installed_app_t installed_apps[OS_APP_MANAGER_INSTALLED_LIMIT];
     uint32_t installed_app_count;
     uint32_t installed_catalog_generation;
@@ -1305,6 +1310,7 @@ typedef struct {
 static compositor_state_t g_compositor;
 
 static void render_scene(compositor_state_t *state);
+static uint64_t compositor_monotonic_milliseconds(void);
 static void input_popup_reposition_all(compositor_state_t *state);
 static void input_popup_pointer_reevaluate(compositor_state_t *state);
 static void surface_output_membership_update(compositor_state_t *state,
@@ -4807,6 +4813,20 @@ static void compositor_gpu_output_disable(compositor_state_t *state) {
     state->gpu_output_mode_flags = 0;
     state->gpu_output_abi_version = 0;
     state->gpu_output_ready = 0;
+    state->gpu_output_suspended = 0;
+}
+
+static void compositor_gpu_output_suspend(compositor_state_t *state) {
+    if (state->gpu_output_abi_version == OS_GPU_OUTPUT_ABI_V2_VERSION &&
+        (state->gpu_output_provider_flags &
+         OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG)) {
+        state->gpu_output_ready = 0;
+        state->gpu_output_suspended = 1;
+        printf("Wayland compositor service: GPU output suspended; waiting for display\n");
+        fflush(stdout);
+    } else {
+        compositor_gpu_output_disable(state);
+    }
 }
 
 static int compositor_gpu_output_v2_select(compositor_state_t *state) {
@@ -4834,11 +4854,19 @@ static int compositor_gpu_output_v2_select(compositor_state_t *state) {
             os_gpu_output_v2_info_output_count(request.data[2]);
         uint32_t provider_flags =
             os_gpu_output_v2_info_provider_flags(request.data[2]);
-        if (!topology_generation || !output_count ||
+        if (!topology_generation ||
             output_count > OS_GPU_OUTPUT_V2_MAX_OUTPUTS ||
             (provider_flags & ~(OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG |
                                 OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET)))
             return -1;
+        if (!output_count) {
+            if (!(provider_flags & OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG))
+                return -1;
+            state->gpu_output_topology_generation = topology_generation;
+            state->gpu_output_provider_flags = provider_flags;
+            state->gpu_output_abi_version = OS_GPU_OUTPUT_ABI_V2_VERSION;
+            return 1;
+        }
 
         uint64_t candidate_output_ref = 0;
         int candidate_is_primary = 0;
@@ -4941,7 +4969,7 @@ static int compositor_gpu_output_v2_select(compositor_state_t *state) {
                     refresh > 1000000U ||
                     pixels > WL_DEMO_MAX_SCENE_PIXELS ||
                     pixels > SIZE_MAX / sizeof(uint32_t) ||
-                    !frame_bytes || frame_bytes > 16U * 1024U * 1024U) {
+                    !frame_bytes || frame_bytes > OS_GPU_OUTPUT_FRAME_MAX_BYTES) {
                     output_current_invalid = 1;
                     break;
                 }
@@ -5022,7 +5050,13 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
         state->gpu_output_mode_refresh_millihz = 0;
         state->gpu_output_mode_flags = 0;
 
-        int abi_v2 = compositor_gpu_output_v2_select(state) == 0;
+        int selection = compositor_gpu_output_v2_select(state);
+        if (selection == 1) {
+            /* Retain the provider so a later connection can be discovered. */
+            state->gpu_output_suspended = 1;
+            return 0;
+        }
+        int abi_v2 = selection == 0;
         uint32_t target_width = abi_v2
             ? state->gpu_output_mode_width : (uint32_t)state->screen.width;
         uint32_t target_height = abi_v2
@@ -5035,7 +5069,7 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
         uint64_t frame_bytes = pixels * sizeof(uint32_t);
         if (!frame_bytes || pixels > WL_DEMO_MAX_SCENE_PIXELS ||
             pixels > SIZE_MAX / sizeof(uint32_t) ||
-            frame_bytes > 16U * 1024U * 1024U ||
+            frame_bytes > OS_GPU_OUTPUT_FRAME_MAX_BYTES ||
             frame_bytes > UINT64_MAX - 4095U)
             continue;
         uint64_t pages = (frame_bytes + 4095U) / 4096U;
@@ -5127,14 +5161,14 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
 }
 
 static int compositor_gpu_output_present(compositor_state_t *state) {
-    if (!state || !state->gpu_output_ready || !state->scene_pixels ||
-        state->gpu_output_frame_memobj_handle < 0)
+    if (!state || !state->gpu_output_ready || state->gpu_output_suspended ||
+        !state->scene_pixels || state->gpu_output_frame_memobj_handle < 0)
         return -1;
     if (syscall(OS_LINUX_SYS_MEMOBJ_MAP,
                 (uint64_t)state->gpu_output_frame_memobj_handle,
                 OS_LINUX_MEMOBJ_MAP_BASE,
                 OS_LINUX_MEMOBJ_MAP_WRITE) != 0) {
-        compositor_gpu_output_disable(state);
+        compositor_gpu_output_suspend(state);
         return -1;
     }
     state->gpu_output_frame_mapping =
@@ -5147,7 +5181,7 @@ static int compositor_gpu_output_present(compositor_state_t *state) {
                                 (uint64_t)state->gpu_output_frame_memobj_handle,
                                 OS_LINUX_MEMOBJ_MAP_BASE, 0);
     if (unmap_rc != 0) {
-        compositor_gpu_output_disable(state);
+        compositor_gpu_output_suspend(state);
         return -1;
     }
     state->gpu_output_frame_mapping = NULL;
@@ -5188,7 +5222,7 @@ static int compositor_gpu_output_present(compositor_state_t *state) {
                    OS_GPU_OUTPUT_ABI_VERSION ||
                os_gpu_output_status_value(request.data[0]) != 0)) ||
         request.data[1] != sequence || request.data[2] != 0U) {
-        compositor_gpu_output_disable(state);
+        compositor_gpu_output_suspend(state);
         return -1;
     }
     return 0;
@@ -5262,7 +5296,7 @@ static int compositor_gpu_frame_create(compositor_state_t *state,
         return -1;
     uint64_t bytes = (uint64_t)width * height * 4U;
     uint64_t pixels = (uint64_t)width * height;
-    if (!bytes || bytes > 16U * 1024U * 1024U ||
+    if (!bytes || bytes > OS_GPU_OUTPUT_FRAME_MAX_BYTES ||
         pixels > WL_DEMO_MAX_SCENE_PIXELS || bytes > UINT64_MAX - 4095U)
         return -1;
     uint64_t pages = (bytes + 4095U) / 4096U;
@@ -5501,6 +5535,139 @@ static void compositor_display_output_notify(compositor_state_t *state) {
     }
     for (uint32_t i = 0; i < state->surface_count; ++i)
         xdg_toplevel_send_state_configure(state->surfaces[i]);
+}
+
+/* Refresh the selected output after a provider topology change. The existing
+ * firmware framebuffer remains available while the provider has no heads. */
+static void compositor_gpu_output_refresh(compositor_state_t *state) {
+    if (!state || state->gpu_output_abi_version != OS_GPU_OUTPUT_ABI_V2_VERSION ||
+        !(state->gpu_output_provider_flags &
+          OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG) ||
+        state->gpu_output_endpoint_handle < 0)
+        return;
+    ipc_msg_t request = {0};
+    request.label = OS_GPU_OUTPUT_V2_INFO_REQUEST_LABEL;
+    request.data[0] = os_gpu_output_v2_info_request_data();
+    request.cap_handle = -1;
+    if (syscall(OS_LINUX_SYS_ENDPOINT_CALL_TIMEOUT,
+                (uint64_t)state->gpu_output_endpoint_handle,
+                (uint64_t)(uintptr_t)&request,
+                OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS) != 0 ||
+        request.label != OS_GPU_OUTPUT_V2_INFO_REPLY_LABEL ||
+        os_gpu_output_v2_status_version(request.data[0]) !=
+            OS_GPU_OUTPUT_ABI_V2_VERSION ||
+        os_gpu_output_v2_status_value(request.data[0]) !=
+            OS_GPU_OUTPUT_V2_STATUS_OK ||
+        request.cap_handle != -1 || request.cap_rights ||
+        request.cap_flags || request.reserved || !request.data[1])
+        return;
+    uint32_t count = os_gpu_output_v2_info_output_count(request.data[2]);
+    uint32_t flags = os_gpu_output_v2_info_provider_flags(request.data[2]);
+    if (count > OS_GPU_OUTPUT_V2_MAX_OUTPUTS ||
+        !(flags & OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG) ||
+        (flags & ~(OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG |
+                   OS_GPU_OUTPUT_V2_PROVIDER_FLAG_MODESET)))
+        return;
+    if (state->gpu_output_frame_mapping &&
+        state->gpu_output_frame_memobj_handle >= 0) {
+        if (syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                    (uint64_t)state->gpu_output_frame_memobj_handle,
+                    OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+            return;
+        state->gpu_output_frame_mapping = NULL;
+    }
+    if (!count) {
+        if (state->gpu_output_ready) {
+            printf("Wayland compositor service: GPU output suspended; waiting for display\n");
+            fflush(stdout);
+        }
+        state->gpu_output_topology_generation = request.data[1];
+        state->gpu_output_provider_flags = flags;
+        state->gpu_output_ready = 0;
+        state->gpu_output_suspended = 1;
+        return;
+    }
+    if (!state->gpu_output_suspended && state->gpu_output_ready &&
+        request.data[1] == state->gpu_output_topology_generation)
+        return;
+
+    state->gpu_output_ready = 0;
+    state->gpu_output_suspended = 1;
+    if (compositor_gpu_output_v2_select(state) != 0) {
+        if (state->gpu_output_failure_generation != request.data[1] ||
+            state->gpu_output_failure_stage != 1) {
+            printf("Wayland compositor service: GPU output enumeration failed (generation=%llu)\n",
+                   (unsigned long long)request.data[1]);
+            fflush(stdout);
+            state->gpu_output_failure_generation = request.data[1];
+            state->gpu_output_failure_stage = 1;
+        }
+        return;
+    }
+    uint32_t width = state->gpu_output_mode_width;
+    uint32_t height = state->gpu_output_mode_height;
+    uint64_t pixels = (uint64_t)width * height;
+    int resize = width != state->screen.width || height != state->screen.height;
+    int need_frame = resize || state->gpu_output_frame_memobj_handle < 0;
+    uint32_t *new_scene = NULL, *new_present = NULL;
+    int new_memobj = -1;
+    uint64_t frame_bytes = 0;
+    if (resize) {
+        new_scene = calloc((size_t)pixels, sizeof(uint32_t));
+        new_present = malloc((size_t)pixels * sizeof(uint32_t));
+        if (!new_scene || !new_present) goto failed;
+    }
+    if (need_frame &&
+        compositor_gpu_frame_create(state, width, height,
+                                    &new_memobj, &frame_bytes) != 0)
+        goto failed;
+    if (resize) {
+        uint32_t *old_scene = state->scene_pixels;
+        uint32_t *old_present = state->present_pixels;
+        if (!state->firmware_fallback_pixels)
+            state->firmware_fallback_pixels = old_present;
+        state->scene_pixels = new_scene;
+        state->present_pixels = new_present;
+        state->screen.width = width;
+        state->screen.height = height;
+        state->screen.pitch_bytes = (uint64_t)width * sizeof(uint32_t);
+        state->buffer_width = width < WL_DEMO_MAX_WIDTH ? width : WL_DEMO_MAX_WIDTH;
+        state->buffer_height = height < WL_DEMO_MAX_HEIGHT ? height : WL_DEMO_MAX_HEIGHT;
+        free(old_scene);
+        if (old_present != state->firmware_fallback_pixels) free(old_present);
+    }
+    if (need_frame) {
+        int old_memobj = state->gpu_output_frame_memobj_handle;
+        state->gpu_output_frame_memobj_handle = new_memobj;
+        state->gpu_output_frame_bytes = frame_bytes;
+        state->gpu_output_frame_mapping = NULL;
+        state->gpu_output_sequence = 0;
+        if (old_memobj >= 0)
+            (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)old_memobj,
+                          OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                              OS_LINUX_CAP_GRANT);
+    }
+    state->gpu_output_suspended = 0;
+    state->gpu_output_ready = 1;
+    state->gpu_output_failure_generation = 0;
+    state->gpu_output_failure_stage = 0;
+    printf("Wayland compositor service: GPU output configuration applied (%ux%u)\n",
+           width, height);
+    fflush(stdout);
+    compositor_display_output_notify(state);
+    render_scene(state);
+    return;
+failed:
+    if (state->gpu_output_failure_generation != request.data[1] ||
+        state->gpu_output_failure_stage != 2) {
+        printf("Wayland compositor service: GPU output allocation failed (%ux%u, errno=%d)\n",
+               width, height, errno);
+        fflush(stdout);
+        state->gpu_output_failure_generation = request.data[1];
+        state->gpu_output_failure_stage = 2;
+    }
+    free(new_scene);
+    free(new_present);
 }
 
 static int compositor_display_mode_apply(compositor_state_t *state,
@@ -6138,11 +6305,17 @@ static void surface_commit_apply(struct wl_client *client,
     (void)activation_pending_apply(state, surface);
     desktop_launch_activation_apply(state, surface);
     render_scene(state);
-    if (imported_dmabuf && state->dmabuf_feedback_test)
+    if (imported_dmabuf && state->display_presented &&
+        !state->dmabuf_surface_presented) {
+        state->dmabuf_surface_presented = 1;
+        printf("Wayland linux-dmabuf surface composed\n");
+        fflush(stdout);
+    }
+    if (imported_dmabuf && state->dmabuf_smoke)
         state->dmabuf_present_probe = 0;
     /* The demo checks the imported pixel through the compositor's presentation
      * buffer as well as the source checksum. */
-    if (imported_dmabuf && state->dmabuf_feedback_test && state->display_presented &&
+    if (imported_dmabuf && state->dmabuf_smoke && state->display_presented &&
         surface->pixels && surface->width && surface->height &&
         (surface->format == WL_SHM_FORMAT_XRGB8888 ||
          surface->format == WL_SHM_FORMAT_ARGB8888)) {
@@ -9208,7 +9381,7 @@ static void server_xdg_wm_base_destroy(struct wl_client *client,
     wl_resource_destroy(resource);
 }
 
-static uint64_t xdg_monotonic_milliseconds(void) {
+static uint64_t compositor_monotonic_milliseconds(void) {
     struct timespec now = {0};
     if (clock_gettime(CLOCK_MONOTONIC, &now) != 0 || now.tv_sec < 0)
         return 0;
@@ -9235,7 +9408,7 @@ static void server_xdg_wm_base_pong(struct wl_client *client,
         base->ping_pending = 0;
         base->ping_serial = 0;
         base->ping_sent_ms = 0;
-        base->last_ping_ms = xdg_monotonic_milliseconds();
+        base->last_ping_ms = compositor_monotonic_milliseconds();
     }
     (void)client;
 }
@@ -9292,7 +9465,7 @@ static void bind_xdg_wm_base(struct wl_client *client, void *data,
     }
     base->compositor = state;
     base->resource = resource;
-    base->last_ping_ms = xdg_monotonic_milliseconds();
+    base->last_ping_ms = compositor_monotonic_milliseconds();
     state->xdg_wm_bases[slot] = base;
     wl_resource_set_implementation(resource, &g_xdg_wm_base_impl, base,
                                    xdg_wm_base_resource_destroy);
@@ -9301,7 +9474,7 @@ static void bind_xdg_wm_base(struct wl_client *client, void *data,
 static int xdg_ping_timer_callback(void *data) {
     compositor_state_t *state = data;
     if (!state) return 0;
-    uint64_t now_ms = xdg_monotonic_milliseconds();
+    uint64_t now_ms = compositor_monotonic_milliseconds();
     if (!now_ms) {
         if (state->xdg_ping_timer)
             (void)wl_event_source_timer_update(
@@ -19465,11 +19638,10 @@ static void desktop_session_poll(compositor_state_t *state) {
                             payload.body_length)) {
                         reply.data[0] = OS_DESKTOP_STATUS_INVALID;
                     } else {
-                        uint64_t ticks = (uint64_t)syscall(
-                            SYS_CLOCK_TICKS, 0);
+                        uint64_t now_ms = compositor_monotonic_milliseconds();
                         uint64_t last =
-                            state->notification_last_post_ticks[app_index];
-                        if (last && ticks >= last && ticks - last < 100U) {
+                            state->notification_last_post_ms[app_index];
+                        if (last && now_ms >= last && now_ms - last < 1000U) {
                             reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
                         } else {
                             if (!state->notification_generation)
@@ -19492,15 +19664,15 @@ static void desktop_session_poll(compositor_state_t *state) {
                             if (!record->id) record->id =
                                 state->next_notification_id++;
                             record->app_entry_id = requester_entry_id;
-                            record->created_ticks = ticks;
+                            record->created_ticks = now_ms / 10U;
                             record->title_length = payload.title_length;
                             record->body_length = payload.body_length;
                             memcpy(record->title, payload.title,
                                    sizeof(record->title));
                             memcpy(record->body, payload.body,
                                    sizeof(record->body));
-                            state->notification_last_post_ticks[app_index] =
-                                ticks;
+                            state->notification_last_post_ms[app_index] =
+                                now_ms;
                             state->notification_banner = *record;
                             state->notification_banner_ticks_remaining =
                                 500U;
@@ -20554,12 +20726,7 @@ static void *compositor_thread(void *argument) {
         state->display, &wp_single_pixel_buffer_manager_v1_interface, 1,
         state, bind_single_pixel_buffer_manager);
     if (!state->single_pixel_buffer_manager_global) { printf("Wayland single-pixel buffer manager global creation failed: errno=%d\n", errno); goto failed; }
-    /* The interactive service uses a real DRM identity. The demo exercises
-     * feedback with a synthetic identity and never exposes it to desktop apps. */
-    int dmabuf_result = state->dmabuf_feedback_test
-        ? os_linux_dmabuf_init_feedback_test(&state->dmabuf_server, state->display,
-                                            (dev_t)0xe280U)
-        : os_linux_dmabuf_init(&state->dmabuf_server, state->display);
+    int dmabuf_result = os_linux_dmabuf_init(&state->dmabuf_server, state->display);
     if (dmabuf_result != 0) {
         printf("Wayland dma-buf global creation failed: errno=%d\n", errno);
         goto failed;
@@ -20673,7 +20840,10 @@ static void *compositor_thread(void *argument) {
     if (listen(socket_fd, 8) != 0) { printf("Wayland socket listen failed: errno=%d\n", errno); goto failed; }
     if (wl_display_add_socket_fd(state->display, socket_fd) < 0) { printf("Wayland add_socket_fd failed: errno=%d\n", errno); goto failed; }
     socket_fd = -1; /* The Wayland display owns the listening descriptor. */
-    if (state->desktop_endpoint_handle >= 0 &&
+    if ((state->desktop_endpoint_handle >= 0 ||
+         (state->gpu_output_abi_version == OS_GPU_OUTPUT_ABI_V2_VERSION &&
+          (state->gpu_output_provider_flags &
+           OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG))) &&
         compositor_ensure_input_timer(state) != 0) {
         printf("Wayland Desktop Session service timer failed: errno=%d\n",
                errno);
@@ -20691,7 +20861,31 @@ static void *compositor_thread(void *argument) {
     }
     printf("Wayland server: entering display event loop\n");
     fflush(stdout);
-    wl_display_run(state->display);
+    if (state->gpu_output_abi_version == OS_GPU_OUTPUT_ABI_V2_VERSION &&
+        (state->gpu_output_provider_flags &
+         OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG)) {
+        /* Keep hotplug polling independent of Wayland timer and epoll timeout
+         * delivery. Dispatch ready sources without blocking, then yield. */
+        struct wl_event_loop *loop = wl_display_get_event_loop(state->display);
+        const struct timespec poll_delay = { .tv_sec = 0, .tv_nsec = 10000000L };
+        unsigned int gpu_poll_iterations = 0;
+        while (!__atomic_load_n(&state->stop_requested, __ATOMIC_ACQUIRE)) {
+            /* Poll every 100 yields so clock failures cannot disable hotplug. */
+            if (gpu_poll_iterations++ == 0)
+                compositor_gpu_output_refresh(state);
+            if (gpu_poll_iterations == 100U)
+                gpu_poll_iterations = 0;
+            wl_display_flush_clients(state->display);
+            if (wl_event_loop_dispatch(loop, 0) < 0) {
+                printf("Wayland server: display event loop stopped (errno=%d)\n",
+                       errno);
+                break;
+            }
+            (void)nanosleep(&poll_delay, NULL);
+        }
+    } else {
+        wl_display_run(state->display);
+    }
     wl_display_destroy_clients(state->display);
     os_linux_dmabuf_finish(&state->dmabuf_server);
     wl_display_destroy(state->display);
@@ -24302,7 +24496,7 @@ static int run_xdg_wm_base_ping_timeout_smoke(client_state_t *responsive) {
                (void *)stalled.wm_base, errno);
         goto cleanup;
     }
-    start_ms = xdg_monotonic_milliseconds();
+    start_ms = compositor_monotonic_milliseconds();
     if (!start_ms) goto cleanup;
     printf("Wayland xdg_wm_base ping timeout smoke ready\n");
     fflush(stdout);
@@ -24320,7 +24514,7 @@ static int run_xdg_wm_base_ping_timeout_smoke(client_state_t *responsive) {
             uint32_t error_id = 0;
             uint32_t error_code = wl_display_get_protocol_error(
                 stalled.display, &error_interface, &error_id);
-            uint64_t error_ms = xdg_monotonic_milliseconds();
+            uint64_t error_ms = compositor_monotonic_milliseconds();
             uint64_t unanswered_ms = error_ms >= stalled.wm_last_ping_ms
                 ? error_ms - stalled.wm_last_ping_ms : 0;
             int expected_error = error_code ==
@@ -24361,7 +24555,7 @@ static int run_xdg_wm_base_ping_timeout_smoke(client_state_t *responsive) {
             printf("Wayland xdg_wm_base accepted first pong; withholding the next\n");
             fflush(stdout);
         }
-        uint64_t now_ms = xdg_monotonic_milliseconds();
+        uint64_t now_ms = compositor_monotonic_milliseconds();
         if (!now_ms || now_ms < start_ms ||
             now_ms - start_ms >= timeout_budget_ms) {
             printf("Wayland xdg_wm_base unresponsive timeout did not arrive: pings=%u responsive_pings=%u\n",
@@ -24897,7 +25091,7 @@ static void wm_base_ping(void *data, struct xdg_wm_base *wm_base,
     client_state_t *state = data;
     if (state) {
         ++state->wm_ping_events;
-        state->wm_last_ping_ms = xdg_monotonic_milliseconds();
+        state->wm_last_ping_ms = compositor_monotonic_milliseconds();
     }
     if (!state || !state->ignore_wm_pings)
         xdg_wm_base_pong(wm_base, serial);
@@ -31475,7 +31669,7 @@ int main(int argc, char **argv) {
     g_compositor.time_format = OS_DESKTOP_TIME_FORMAT_24_HOUR;
     g_compositor.pointer_settings_smoke_enabled = pointer_settings_smoke;
     g_compositor.show_dock = standalone;
-    g_compositor.dmabuf_feedback_test = !standalone;
+    g_compositor.dmabuf_smoke = !standalone;
     g_compositor.desktop_settings_persistence_enabled = standalone;
     if (standalone) {
         int config_status = desktop_settings_config_load(&g_compositor);
@@ -31544,7 +31738,8 @@ int main(int argc, char **argv) {
     }
     if (g_compositor.gpu_output_provider_count) {
         if (compositor_gpu_output_init(&g_compositor) == 0) {
-            printf("Wayland compositor service: GPU output endpoint active (%lux%lu)\n",
+            printf("Wayland compositor service: GPU output endpoint %s (%lux%lu)\n",
+                   g_compositor.gpu_output_suspended ? "waiting for display" : "active",
                    (unsigned long)screen->width,
                    (unsigned long)screen->height);
         } else {
@@ -31633,6 +31828,7 @@ int main(int argc, char **argv) {
         result = run_fractional_scale_smoke(&g_compositor);
     if (result == 0)
         result = run_xdg_minimized_smoke(&g_compositor);
+    __atomic_store_n(&g_compositor.stop_requested, 1, __ATOMIC_RELEASE);
     wl_display_terminate(g_compositor.display);
     (void)pthread_join(server, NULL);
     free(g_compositor.scene_pixels);

@@ -27,12 +27,9 @@ typedef struct {
     int swap_red_blue;
 } os_linux_dmabuf_view_t;
 
-/* Version 4 is advertised only when a DRM device can be identified. */
+/* Version 4 requires an identified DRM or software udmabuf device. */
 int os_linux_dmabuf_init(os_linux_dmabuf_server_t *server,
                          struct wl_display *display);
-/* Protocol smoke tests only: the supplied identity is never used for rendering. */
-int os_linux_dmabuf_init_feedback_test(os_linux_dmabuf_server_t *server,
-                                      struct wl_display *display, dev_t device);
 void os_linux_dmabuf_finish(os_linux_dmabuf_server_t *server);
 int os_linux_dmabuf_begin(struct wl_resource *buffer,
                           os_linux_dmabuf_view_t *view);

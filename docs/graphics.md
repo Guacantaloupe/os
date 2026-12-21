@@ -25,10 +25,11 @@ software renderer.
 
 An opt-in x86-64 Wayland path can submit compositor frames to a Ring 3
 VirtIO-GPU 2D service. The compositor still renders on the CPU; the driver
-uploads and presents those frames. This is 2D presentation support, not 3D
-hardware acceleration. QEMU acceptance now verifies driver initialization,
-compositor provider handoff, and a first 1280x800 frame. It does not validate
-physical monitors, Intel/AMD/NVIDIA hardware, mode changes, or 3D acceleration.
+uploads and presents those frames. This path provides 2D presentation.
+QEMU acceptance verifies driver initialization, compositor provider handoff,
+and a first 1280x800 frame. A separate simulated hotplug test exercises
+disconnection, a 1024x768 reconnection, and restoration to 1280x800.
+Physical monitors and 3D acceleration still need hardware validation.
 
 The compositor and driver communicate through the vendor-neutral GPU Output
 ABI in `kernel/include/abi/gpu_output.h`. ABI v1 remains supported, while v2
@@ -36,11 +37,14 @@ adds bounded output and mode enumeration, generation-based stale-object
 detection, and a set-mode request. Present transfers a read-only MemoryObject
 capability and a sequence number; PCI, MMIO, DMA, and firmware authority stay
 inside the driver. The x86-64 compositor can receive up to four provider
-endpoints and selects the first provider with an output mode matching the
-firmware framebuffer. This is provider discovery, not multi-monitor composition.
+endpoints and selects the first provider with a usable output mode.
+Multi-monitor composition remains unimplemented.
 
 The current v2 provider is still VirtIO-GPU-specific and x86-64-only. It
-reports one connected scanout. When the device offers EDID, the provider
+reports one selected scanout. It polls display configuration events and
+re-enumerates connected outputs after a change. The compositor suspends
+presentation while disconnected and recreates its frame storage on reconnect.
+When the device offers EDID, the provider
 validates the EDID blocks and exposes bounded progressive resolutions from
 base and CTA timings that fit its DMA budget. A mode change creates a new 2D
 resource, uploads a cleared frame, switches the scanout, then advances the
@@ -60,9 +64,9 @@ If a request is stale or fails, the current desktop state remains active.
 After a successful switch, a later GPU present failure falls back to scaling
 the scene into the original firmware framebuffer dimensions. The desktop and
 Wayland output resources are updated after a successful switch. QEMU first-frame
-acceptance does not cover mode enumeration, Settings mode changes, or failure
-recovery. Hotplug, multi-monitor composition, persistent mode preferences, and
-hardware cursor support are absent. Intel, AMD, and NVIDIA drivers do not yet
+acceptance covers simulated hotplug and resize using a test-only event source.
+Physical hotplug, multi-monitor composition, persistent mode preferences, and
+hardware cursor support still need implementation or validation. Intel, AMD, and NVIDIA drivers do not yet
 implement this contract. The VirtIO path remains CPU-rendered 2D presentation,
 without 3D hardware acceleration.
 
@@ -83,6 +87,9 @@ For the separate VirtIO-GPU path, run:
 ```powershell
 scripts/run-wayland-qemu.ps1 -VirtioGpu -ShowDisplay
 ```
+
+To exercise the simulated hotplug sequence with a matching test driver, run
+`scripts/run-wayland-qemu.ps1 -VirtioGpu -SimulateGpuHotplug`.
 
 This stages the optional driver and manifest, enables the Wayland compositor
 endpoint handoff, and adds `virtio-gpu-pci` with MSI-X disabled. QEMU exposes

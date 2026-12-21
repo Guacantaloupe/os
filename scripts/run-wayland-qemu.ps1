@@ -20,6 +20,7 @@ param(
     [switch]$MesaOnly,
     [switch]$SdlOnly,
     [switch]$VirtioGpu,
+    [switch]$SimulateGpuHotplug,
     [switch]$VirtioSound,
     [ValidateSet('none', 'dsound', 'sdl', 'alsa', 'pa', 'pipewire', 'coreaudio')]
     [string]$AudioBackend = 'none',
@@ -30,6 +31,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($VirtioGpu -and $VirtioVgaFramebuffer) {
     throw '-VirtioGpu and -VirtioVgaFramebuffer use the same PCIe root port; choose one.'
+}
+if ($SimulateGpuHotplug -and -not $VirtioGpu) {
+    throw '-SimulateGpuHotplug requires -VirtioGpu.'
 }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $repoRoot
@@ -71,6 +75,7 @@ $profile = if ($DockOnly) { 'wayland-dock' } elseif ($AltF4Only) { 'wayland-alt-
 } elseif ($MesaOnly) { 'mesa-only' } elseif ($SdlOnly) {
     'sdl-only'
 } else { 'wayland-qemu' }
+if ($SimulateGpuHotplug) { $profile = 'wayland-gpu-hotplug' }
 $bootRoot = Join-Path $repoRoot "build/$profile-esp"
 if (Test-Path -LiteralPath $bootRoot) {
     $resolvedBootRoot = [IO.Path]::GetFullPath($bootRoot)
@@ -199,11 +204,14 @@ if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
     }
 }
 if ($VirtioGpu) {
-    & 'scripts/build-virtio-gpu-driver.ps1'
+    & 'scripts/build-virtio-gpu-driver.ps1' -SimulateHotplug:$SimulateGpuHotplug
     if ($LASTEXITCODE) { throw 'Could not build the opt-in VirtIO-GPU driver.' }
+    $gpuBuildRoot = if ($SimulateGpuHotplug) {
+        'build/virtio-gpu-hotplug-test-x86_64'
+    } else { 'build/virtio-gpu-x86_64' }
     foreach ($artifact in @(
-        @{ Source = 'build/virtio-gpu-x86_64/virtio-gpu-2d.elf'; File = 'driver-virtio-gpu-2d.elf' },
-        @{ Source = 'build/virtio-gpu-x86_64/virtio-gpu-2d.manifest'; File = 'driver-virtio-gpu-2d.manifest' }
+        @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-2d.elf'); File = 'driver-virtio-gpu-2d.elf' },
+        @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-2d.manifest'); File = 'driver-virtio-gpu-2d.manifest' }
     )) {
         if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
             throw "VirtIO-GPU build did not produce $($artifact.Source)."
@@ -279,6 +287,8 @@ $qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe'
 $ovmf = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd'
 $logName = if ($AppLaunchOnly) {
     'qemu-x86-wayland-app-launch.log'
+} elseif ($SimulateGpuHotplug) {
+    'qemu-x86-wayland-gpu-hotplug.log'
 } elseif ($TextInputOnly) {
     'qemu-x86-wayland-text-input.log'
 } elseif ($PointerSpeedOnly) {
@@ -366,6 +376,23 @@ function Read-SerialLog([string]$path) {
         try { return $reader.ReadToEnd() }
         finally { $reader.Dispose() }
     } finally { $stream.Dispose() }
+}
+function Test-VirtioGpuHotplug([string]$text) {
+    $initial = [regex]::Match($text,
+        'Wayland compositor service: GPU output endpoint active \((\d+x\d+)\)')
+    if (-not $initial.Success) { return $false }
+    $position = 0
+    foreach ($marker in @(
+        'virtio-gpu: display disconnected',
+        'Wayland compositor service: GPU output suspended',
+        'Wayland compositor service: GPU output configuration applied (1024x768)',
+        "Wayland compositor service: GPU output configuration applied ($($initial.Groups[1].Value))"
+    )) {
+        $position = $text.IndexOf($marker, $position, [StringComparison]::Ordinal)
+        if ($position -lt 0) { return $false }
+        $position += $marker.Length
+    }
+    return $true
 }
 function Send-QmpEvents([int]$port, $events, [string]$commandId) {
     $client = [Net.Sockets.TcpClient]::new()
@@ -1257,14 +1284,17 @@ $sdlPassed = $false
     $dockTargetIndex = -1
     $kernelFailed = $false
     $portIoSandboxPassed = $false
+    $smpProgressPassed = $false
     $dpdkEalFailed = $false
     $virtioGpuInitPassed = $false
     $virtioGpuProviderPassed = $false
     $virtioGpuPresentPassed = $false
+    $virtioGpuHotplugPassed = -not $SimulateGpuHotplug
     while ([DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 500
         if (Test-Path -LiteralPath $log) {
             $text = Read-SerialLog $log
+            $smpProgressPassed = $text.Contains('smp pinned progress PASS: 4 CPUs')
             if ($VirtioGpu) {
                 $virtioGpuInitPassed = $text.Contains(
                     'virtio-gpu: 2D control queue ready')
@@ -1272,6 +1302,9 @@ $sdlPassed = $false
                     'Wayland compositor service: GPU output endpoint active')
                 $virtioGpuPresentPassed = $text.Contains(
                     'virtio-gpu: first frame presented')
+                if ($SimulateGpuHotplug) {
+                    $virtioGpuHotplugPassed = Test-VirtioGpuHotplug $text
+                }
             }
             $settingsClipboardPassed = $text.Contains(
                 'Settings Clipboard: cleared regular and primary selections without serial PASS') -and
@@ -1963,7 +1996,7 @@ $sdlPassed = $false
             }
             $profilePassed = if ($VirtioGpu) {
                 $virtioGpuInitPassed -and $virtioGpuProviderPassed -and
-                    $virtioGpuPresentPassed
+                    $virtioGpuPresentPassed -and $virtioGpuHotplugPassed
             } elseif ($WelcomeResizeOnly) {
                 $welcomeResizePassed
             } elseif ($WindowMenuOnly) {
@@ -1984,7 +2017,7 @@ $sdlPassed = $false
             } else {
                 $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
             }
-            if ($profilePassed -and $portIoSandboxPassed -and
+            if ($profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
                  (-not $VirtioGpu -or ($virtioGpuInitPassed -and
                     $virtioGpuProviderPassed -and $virtioGpuPresentPassed)) -and
                  (-not $SdlOnly -or $sdlPassed) -and
@@ -2069,7 +2102,7 @@ $sdlPassed = $false
     }
     $profilePassed = if ($VirtioGpu) {
         $virtioGpuInitPassed -and $virtioGpuProviderPassed -and
-            $virtioGpuPresentPassed
+            $virtioGpuPresentPassed -and $virtioGpuHotplugPassed
     } elseif ($WelcomeResizeOnly) {
         $welcomeResizePassed
     } elseif ($WindowMenuOnly) {
@@ -2091,8 +2124,8 @@ $sdlPassed = $false
         $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
     }
     $virtioGpuPassed = -not $VirtioGpu -or ($virtioGpuInitPassed -and
-        $virtioGpuProviderPassed -and $virtioGpuPresentPassed)
-    $passed = $profilePassed -and $portIoSandboxPassed -and
+        $virtioGpuProviderPassed -and $virtioGpuPresentPassed -and $virtioGpuHotplugPassed)
+    $passed = $profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
         $virtioGpuPassed -and
         (-not $SdlOnly -or $sdlPassed) -and
         (-not $RequireMesa -or $mesaPassed) -and
@@ -2112,7 +2145,7 @@ $sdlPassed = $false
     Write-Output $serial
     if (-not $passed) {
         if ($VirtioGpu -and -not $virtioGpuPassed) {
-            throw "VirtIO-GPU QEMU acceptance failed (Initialized=$virtioGpuInitPassed, CompositorProvider=$virtioGpuProviderPassed, FirstFramePresented=$virtioGpuPresentPassed); inspect $log"
+            throw "VirtIO-GPU QEMU acceptance failed (Initialized=$virtioGpuInitPassed, CompositorProvider=$virtioGpuProviderPassed, FirstFramePresented=$virtioGpuPresentPassed, Hotplug=$virtioGpuHotplugPassed); inspect $log"
         }
         if (($AppLaunchOnly -or $TextInputOnly) -and -not $desktopInputPassed) {
             throw "Wayland desktop input-method acceptance failed (Compose=$desktopInputComposeInjected, Popup=$desktopInputPopupRendered, Preedit=$desktopInputPreeditPassed, Commit=$desktopInputCommitPassed, Hidden=$desktopInputPopupHidden); inspect $log"
@@ -2199,6 +2232,8 @@ $sdlPassed = $false
         Write-Output "CherryUSB POSIX OSAL QEMU acceptance passed; serial log: $log"
     } elseif ($MesaOnly) {
         Write-Output "Mesa EGL QEMU acceptance passed; serial log: $log"
+    } elseif ($SimulateGpuHotplug) {
+        Write-Output "VirtIO-GPU simulated disconnect, resize and restore passed; serial log: $log"
     } elseif ($VirtioGpu) {
         Write-Output "Wayland and VirtIO-GPU initialization/provider/first-frame QEMU acceptance passed; serial log: $log"
     } elseif ($RequireMesa) {

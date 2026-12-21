@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/ioctl.h>
@@ -268,8 +269,7 @@ static void bind_dmabuf(struct wl_client *client, void *data, uint32_t version,
     }
 }
 
-static int dmabuf_init(os_linux_dmabuf_server_t *server, struct wl_display *display,
-                       const dev_t *test_device) {
+int os_linux_dmabuf_init(os_linux_dmabuf_server_t *server, struct wl_display *display) {
     if (!server || !display) return -1;
     *server = (os_linux_dmabuf_server_t){.table_fd = -1};
     const char *nodes[] = {"/dev/dri/renderD128", "/dev/dri/card0"};
@@ -283,9 +283,15 @@ static int dmabuf_init(os_linux_dmabuf_server_t *server, struct wl_display *disp
             break;
         }
     }
-    if (test_device) {
-        server->device = *test_device;
-        version = 4;
+    if (version < 4) {
+        /* The OS can export CPU-coherent linear buffers through udmabuf.
+         * KWin's software render device identifies itself with this node's
+         * st_rdev and imports buffers through its udmabuf allocator. */
+        struct stat st;
+        if (stat("/dev/udmabuf", &st) == 0 && S_ISCHR(st.st_mode) && st.st_rdev) {
+            server->device = st.st_rdev;
+            version = 4;
+        }
     }
     if (version == 4) {
         dmabuf_format_entry_t table[DMABUF_FORMAT_COUNT] = {0};
@@ -308,16 +314,10 @@ static int dmabuf_init(os_linux_dmabuf_server_t *server, struct wl_display *disp
         server->table_fd = -1;
         return -1;
     }
+    printf("Wayland linux-dmabuf v%d device=%llu\n", version,
+           (unsigned long long)server->device);
+    fflush(stdout);
     return 0;
-}
-
-int os_linux_dmabuf_init(os_linux_dmabuf_server_t *server, struct wl_display *display) {
-    return dmabuf_init(server, display, NULL);
-}
-
-int os_linux_dmabuf_init_feedback_test(os_linux_dmabuf_server_t *server,
-                                      struct wl_display *display, dev_t device) {
-    return dmabuf_init(server, display, &device);
 }
 
 void os_linux_dmabuf_finish(os_linux_dmabuf_server_t *server) {

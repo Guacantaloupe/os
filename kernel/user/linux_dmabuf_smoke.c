@@ -5,6 +5,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 #include <wayland-client-core.h>
@@ -34,7 +35,10 @@ static const struct zwp_linux_dmabuf_v1_listener dmabuf_listener = {
     .format = format, .modifier = modifier,
 };
 
-typedef struct { int table, main, target, formats, done, tranche; } feedback_state_t;
+typedef struct {
+    int table, main, target, formats, done, tranche;
+    dev_t expected_device;
+} feedback_state_t;
 static void feedback_table(void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
                            int32_t fd, uint32_t size) {
     (void)obj;
@@ -56,19 +60,23 @@ static void feedback_table(void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
     }
     close(fd);
 }
-static int feedback_device_valid(const struct wl_array *device) {
+static int feedback_device_valid(const struct wl_array *device, dev_t expected) {
     dev_t identity = 0;
     if (device->size != sizeof(identity)) return 0;
     memcpy(&identity, device->data, sizeof(identity));
-    return identity == (dev_t)0xe280U;
+    return expected && identity == expected;
 }
 static void feedback_main(void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
                           struct wl_array *device) {
-    (void)obj; ((feedback_state_t *)data)->main = feedback_device_valid(device);
+    (void)obj;
+    feedback_state_t *s = data;
+    s->main = feedback_device_valid(device, s->expected_device);
 }
 static void feedback_target(void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
                             struct wl_array *device) {
-    (void)obj; ((feedback_state_t *)data)->target = feedback_device_valid(device);
+    (void)obj;
+    feedback_state_t *s = data;
+    s->target = feedback_device_valid(device, s->expected_device);
 }
 static void feedback_formats(void *data, struct zwp_linux_dmabuf_feedback_v1 *obj,
                              struct wl_array *indices) {
@@ -144,8 +152,23 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
     feedback_state_t feedback[2] = {{0}, {0}};
     struct wl_buffer *buffer = NULL;
     int device = -1, source = -1, exported = -1, result = -1;
+    struct stat device_stat;
     uint32_t *pixels = MAP_FAILED;
     if (!display) goto done;
+    device = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+    if (device < 0 || fstat(device, &device_stat) != 0 ||
+        !S_ISCHR(device_stat.st_mode) || !device_stat.st_rdev) goto done;
+    dev_t expected_device = device_stat.st_rdev;
+    const char *drm_nodes[] = {"/dev/dri/renderD128", "/dev/dri/card0"};
+    for (unsigned i = 0; i < sizeof(drm_nodes) / sizeof(drm_nodes[0]); ++i) {
+        struct stat st;
+        if (stat(drm_nodes[i], &st) == 0 && S_ISCHR(st.st_mode) &&
+            ((st.st_rdev >> 8) & 0xfffU) == 226) {
+            expected_device = st.st_rdev;
+            break;
+        }
+    }
+    feedback[0].expected_device = feedback[1].expected_device = expected_device;
     registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry, &registry_listener, &s);
     if (wl_display_roundtrip(display) < 0 || !s.compositor || !s.shell || !s.dmabuf ||
@@ -170,7 +193,6 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
     xdg_toplevel_add_listener(top, &top_listener, &s);
     wl_surface_commit(surface);
     if (wl_display_roundtrip(display) < 0 || !s.configured) goto done;
-    device = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
     source = memfd_create("wayland-dmabuf-smoke", MFD_CLOEXEC | MFD_ALLOW_SEALING);
     if (device < 0 || source < 0 || posix_fallocate(source, 0, 8192) ||
         fcntl(source, F_ADD_SEALS, F_SEAL_SHRINK)) goto done;

@@ -1,3 +1,5 @@
+param([switch]$SimulateHotplug)
+
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
@@ -5,7 +7,11 @@ $llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
 $clang = Join-Path $llvm 'clang.exe'
 $linker = Join-Path $llvm 'ld.lld.exe'
 $objcopy = Join-Path $llvm 'llvm-objcopy.exe'
-$out = 'build/virtio-gpu-x86_64'
+$out = if ($SimulateHotplug) {
+    'build/virtio-gpu-hotplug-test-x86_64'
+} else {
+    'build/virtio-gpu-x86_64'
+}
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 
 $flags = @(
@@ -15,6 +21,7 @@ $flags = @(
     '-mstackrealign',
     '-mno-mmx', '-mno-avx', '-nostdlib', '-Ikernel/include', '-c'
 )
+if ($SimulateHotplug) { $flags += '-DOS_VIRTIO_GPU_TEST_HOTPLUG=1' }
 $object = Join-Path $out 'virtio_gpu_2d.o'
 $elf = Join-Path $out 'virtio-gpu-2d.elf'
 $binary = Join-Path $out 'virtio-gpu-2d.bin'

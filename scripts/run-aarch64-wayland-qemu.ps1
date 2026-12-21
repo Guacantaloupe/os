@@ -824,6 +824,7 @@ try {
     $settingsKeyboardFocusCountBefore = 0
     $kernelFailed = $false
     $smpOnlinePassed = $false
+    $smpProgressPassed = $false
     $mesaExitAt = $null
     while ([DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 500
@@ -840,6 +841,8 @@ try {
             $text, 'smp: (\d+) AArch64 CPU\(s\) online')
         $smpOnlinePassed = $onlineCpuMatch.Success -and
             [int]$onlineCpuMatch.Groups[1].Value -eq $CpuCount
+        $smpProgressPassed = $CpuCount -eq 1 -or
+            $text.Contains("smp pinned progress PASS: $CpuCount CPUs")
         $usbHidKeyboardReady = $text.Contains(
             'CherryUSB HID keyboard interface ready')
         $usbHidMouseReady = $text.Contains(
@@ -1551,7 +1554,7 @@ try {
             $primarySelectionRestoreInjected -and
             $primarySelectionPassed)) -and
         (-not $RequireLinuxSmoke -or $linuxSmokePassed) -and
-        $smpOnlinePassed -and -not $kernelFailed -and -not $process.HasExited) {
+        $smpOnlinePassed -and $smpProgressPassed -and -not $kernelFailed -and -not $process.HasExited) {
         # The boot-launched compositor can report its PASS marker immediately
         # before its process-exit path runs. Keep QEMU alive briefly so a
         # post-acceptance kernel fault cannot be hidden by the marker.
@@ -1567,7 +1570,7 @@ try {
     $serial = Read-SerialLog $log
     Write-Output $serial
     if ($kernelFailed -or
-        -not ($smpOnlinePassed -and ($RequireUsbHid -or $waylandPassed) -and
+        -not ($smpOnlinePassed -and $smpProgressPassed -and ($RequireUsbHid -or $waylandPassed) -and
             (-not $AppLaunchOnly -or
             ($appLaunchPassed -and $dockLauncherKeyboardPassed -and
              $dockLauncherEscapePassed -and $settingsWorkspacePassed -and

@@ -8,7 +8,10 @@ param(
     [string]$ExtVolumeImage = 'build/kwin-ext-volume.img',
     [string]$BaseEsp = 'esp',
     [switch]$ShowDisplay,
-    [switch]$WithPlasmaShell
+    [switch]$WithPlasmaShell,
+    [switch]$RequireDmaBufFrame,
+    [switch]$PreferBuiltKWinLibrary,
+    [switch]$PreferBuiltMesaLibraries
 )
 $ErrorActionPreference = 'Stop'
 
@@ -45,6 +48,18 @@ $forbiddenTags = @(
 
 $requiredInputs = @($appSource, $dbusDaemonSource, $dbusSendSource, $dbusConfigSource)
 if ($WithPlasmaShell) { $requiredInputs += $plasmaShellSource }
+if ($PreferBuiltKWinLibrary) {
+    $requiredInputs += 'build/kde-kwin-x86_64/bin/libkwin.so.6'
+}
+if ($PreferBuiltMesaLibraries) {
+    $requiredInputs += 'build/mesa-egl-x86_64-stage/usr/lib/libEGL.so.1'
+    $gallium = @(Get-ChildItem 'build/mesa-egl-x86_64-stage/usr/lib' `
+        -Filter 'libgallium-*.so' -File -ErrorAction SilentlyContinue)
+    if ($gallium.Count -ne 1) {
+        throw 'The Mesa stage must contain exactly one libgallium-*.so library.'
+    }
+    $requiredInputs += $gallium[0].FullName
+}
 foreach ($required in $requiredInputs) {
     if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
         throw "Missing KWin nested smoke input: $required"
@@ -102,6 +117,29 @@ Copy-Item -LiteralPath $resolvedExtVolumeImage -Destination (Join-Path $bootRoot
 $templatePath = "$bootRoot.limine.template"
 $configLines = @((Get-Content -LiteralPath (Join-Path $bootRoot 'limine.conf')) |
     ForEach-Object { $_ -replace '#[0-9a-fA-F]{128}', '' })
+$mesaModules = @()
+if ($PreferBuiltMesaLibraries) {
+    $mesaModules = @(
+        @{ Name = 'libEGL.so.1'; Source = 'build/mesa-egl-x86_64-stage/usr/lib/libEGL.so.1' },
+        @{ Name = $gallium[0].Name; Source = $gallium[0].FullName }
+    )
+    foreach ($module in $mesaModules) {
+        $module.File = "mesa-override-$($module.Name)"
+        $module.Tag = "lib:$($module.Name)"
+        $module.InConfig = $false
+        for ($i = 1; $i -lt $configLines.Count; ++$i) {
+            if ($configLines[$i] -notmatch '^\s*module_string:\s*(\S+)\s*$' -or
+                $Matches[1] -ne $module.Tag) { continue }
+            if ($configLines[$i - 1] -notmatch '^\s*module_path:') {
+                throw "Cannot locate the boot path for $($module.Tag)."
+            }
+            $configLines[$i - 1] = "    module_path: boot():/$($module.File)"
+            $module.InConfig = $true
+            break
+        }
+        Copy-Item -LiteralPath $module.Source -Destination (Join-Path $bootRoot $module.File) -Force
+    }
+}
 $existingTags = @{}
 foreach ($line in $configLines) {
     if ($line -match '^\s*module_string:\s*(\S+)\s*$') {
@@ -120,6 +158,10 @@ foreach ($tag in $forbiddenTags) {
 }
 $newTags = @($appTag, $markerTag, $dbusDaemonTag, $dbusSendTag, $dbusConfigTag)
 if ($WithPlasmaShell) { $newTags += $plasmaShellTag }
+if ($PreferBuiltKWinLibrary) { $newTags += 'lib:libkwin.so.6' }
+if ($PreferBuiltKWinLibrary -or $PreferBuiltMesaLibraries) {
+    $newTags += 'runtime:kde-boot-libraries'
+}
 foreach ($tag in $newTags) {
     if ($existingTags.ContainsKey($tag)) {
         throw "Base ESP already defines $tag; use a clean base image."
@@ -141,6 +183,24 @@ $templateLines.Add("module_string: $dbusConfigTag")
 if ($WithPlasmaShell) {
     $templateLines.Add("module_path: boot():/$plasmaShellFile")
     $templateLines.Add("module_string: $plasmaShellTag")
+}
+if ($PreferBuiltKWinLibrary) {
+    Copy-Item -LiteralPath 'build/kde-kwin-x86_64/bin/libkwin.so.6' `
+        -Destination (Join-Path $bootRoot 'libkwin.so.6')
+    $templateLines.Add('module_path: boot():/libkwin.so.6')
+    $templateLines.Add('module_string: lib:libkwin.so.6')
+}
+foreach ($module in $mesaModules) {
+    if (-not $module.InConfig) {
+        $templateLines.Add("module_path: boot():/$($module.File)")
+        $templateLines.Add("module_string: $($module.Tag)")
+    }
+}
+if ($PreferBuiltKWinLibrary -or $PreferBuiltMesaLibraries) {
+    Set-Content -LiteralPath (Join-Path $bootRoot 'kde-boot-libraries.marker') `
+        -Value 'runtime:kde-boot-libraries' -Encoding ascii
+    $templateLines.Add('module_path: boot():/kde-boot-libraries.marker')
+    $templateLines.Add('module_string: runtime:kde-boot-libraries')
 }
 Set-Content -LiteralPath $templatePath -Value $templateLines -Encoding ascii
 & node 'scripts/make-limine-config.js' $templatePath $bootRoot `
@@ -211,6 +271,12 @@ $markers = @(
     'kwin-nested: connected to outer Wayland compositor',
     'dbus-send-smoke: exited with status 0'
 )
+if ($CpuCount -gt 1) {
+    $markers += "smp pinned progress PASS: $CpuCount CPUs"
+}
+if ($RequireDmaBufFrame) {
+    $markers += 'Wayland linux-dmabuf surface composed'
+}
 if ($existingTags.ContainsKey('linux:smoke')) {
     $markers += 'Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS'
 }

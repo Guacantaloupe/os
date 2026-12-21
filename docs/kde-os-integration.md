@@ -869,16 +869,14 @@ style file reservation.
 The outer compositor imports linear, single plane XRGB8888, ARGB8888,
 XBGR8888 and ABGR8888 DMA-BUFs and copies them into its framebuffer snapshot.
 It converts red and blue channels for the BGR formats. It publishes v4
-feedback when a DRM device is present; otherwise it advertises v3. The v4
-smoke uses a synthetic device identity to exercise both feedback objects and
-the format table. It does not establish DRM rendering support.
+feedback when a DRM or software udmabuf device is present.
 
-The x86 QEMU smoke verified buffer import and the synthetic feedback path.
+The x86 QEMU smoke verified buffer import and feedback.
 The AArch64 four CPU smoke verified concurrent mappings, cache allocation and
 `execve` argument and environment handling. KWin connected to the outer
 compositor and Plasma Shell launched, but the guest had no DRM render node:
-KWin did not establish a rendered Plasma session. A working DRM device,
-rendering and presentation path remain necessary for that validation.
+KWin did not establish a rendered Plasma session. Rendering and presentation
+still require validation through the software or hardware path.
 
 ## KWin memory and filesystem checkpoint (2026-12-20)
 
@@ -894,10 +892,12 @@ enumeration and relative access while a sibling polls. KWin runtime packaging
 can select a newer built `libkwin.so.6` and resolves its dependencies with its
 SONAME checked. This avoids stale installed Qt shader resources on Windows.
 
-The four-CPU x86_64 QEMU smoke connects KWin, Plasma Shell and the session bus.
+The four-CPU x86_64 QEMU smoke connected KWin to the outer compositor and
+launched Plasma Shell. A rendered Plasma frame and its private socket connection
+remain to be verified.
 The outer DMA-BUF implementation currently imports linear single-plane
-32-bit RGB and BGR formats. Version 4 feedback requires a DRM device node, with
-synthetic feedback covered by the separate smoke. A real DRM render node,
+32-bit RGB and BGR formats. Version 4 feedback can identify the software
+udmabuf device. A real DRM render node,
 accelerated rendering and a verified displayed Plasma frame remain open.
 
 
@@ -914,18 +914,33 @@ its SONAME matches. The nested QEMU runner uses a separate ESP per run and a
 QEMU disk snapshot. Its optional `-BaseEsp` parameter accepts a clean boot
 tree for isolated testing.
 
-Four-CPU x86 QEMU runs connected KWin and Plasma to the outer compositor and
-session D-Bus. The four-CPU AArch64 smoke passed the VM, filesystem and
+Four-CPU x86 QEMU runs connected KWin to the outer compositor and launched
+Plasma with a session D-Bus. The four-CPU AArch64 smoke passed the VM, filesystem and
 threading checks. A separate x86 run initialized and stopped Linux
 libcurve25519 and read an AHCI sector through Windows StorAHCI. Host DBT,
 Windows compatibility and Linux module audit tests also passed.
 
-The DMA-BUF smoke checks v4 feedback with a synthetic device identity,
+The DMA-BUF smoke checks v4 feedback with the device identity,
 imports linear XRGB and vertically inverted ABGR buffers, and verifies
 converted pixels in the scene and packed presentation buffer after display
 submission. The x86_64 four-CPU QEMU run passed and the AArch64 compositor
-compiled. Interactive v4 feedback still
-requires a real DRM device identity. Physical scanout, accelerated Plasma
+compiled. Physical scanout, accelerated Plasma
 rendering, broad driver coverage and arbitrary `.ko` and `.sys` compatibility
 remain unverified. The standalone Wayland input smoke requires input injection
 from the QEMU runner.
+
+The compositor now identifies its software device through the actual
+`/dev/udmabuf` character node when no DRM node is available. It advertises
+v4 feedback for that device and imports CPU-coherent linear buffers. KWin's
+software render device uses the same node identity. The smoke checks both
+feedback objects against the actual device identity. A DRM node remains the
+preferred identity when available. This path does not provide hardware
+acceleration or arbitrary DMA-BUF modifiers.
+
+The nested QEMU runner accepts `-PreferBuiltKWinLibrary` and
+`-PreferBuiltMesaLibraries` to load the current KWin library and the staged
+Mesa EGL and Gallium libraries from the boot-module library filesystem.
+These options are useful when testing against an older runtime image.
+The normal runtime build resolves its own library closure.
+Use `-RequireDmaBufFrame` to require a composed DMA-BUF frame in the nested
+smoke. The marker records a frame from the outer compositor's clients.
