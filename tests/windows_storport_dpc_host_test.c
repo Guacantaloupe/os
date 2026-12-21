@@ -191,6 +191,16 @@ int main(void) {
     driver_compat_windows_dpc_entry_t entry;
     CHECK(driver_compat_windows_shim_dpc_take_next(&context, &entry) == 1);
     CHECK(entry.system_argument1 == 1U && entry.system_argument2 == 2U);
+    /* A DPC may be queued again while its callback is running. Its new
+     * arguments must survive completion, and it cannot dispatch concurrently. */
+    CHECK(notify(&binding, guest, shim, 0x1002U, adapter, dpc, 3U, 4U, succeeded) == 0);
+    CHECK(driver_compat_x64_guest_copy_from(guest, succeeded, &queued, 4U) == 0 && queued == 1U);
+    CHECK(notify(&binding, guest, shim, 0x1002U, adapter, dpc, 5U, 6U, succeeded) == 0);
+    CHECK(driver_compat_x64_guest_copy_from(guest, succeeded, &queued, 4U) == 0 && queued == 0U);
+    CHECK(driver_compat_windows_shim_dpc_take_next(&context, &entry) == 0);
+    CHECK(driver_compat_windows_shim_dpc_complete(&context, dpc) == 0);
+    CHECK(driver_compat_windows_shim_dpc_take_next(&context, &entry) == 1);
+    CHECK(entry.system_argument1 == 3U && entry.system_argument2 == 4U);
     CHECK(driver_compat_windows_shim_dpc_complete(&context, dpc) == 0);
     CHECK(driver_compat_windows_shim_dpc_take_next(&context, &entry) == 0);
     context.storport_msi_count = 2U;

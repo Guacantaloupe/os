@@ -520,6 +520,23 @@ recursive acquisition of the current ISR's message and mismatched releases.
 Callbacks remain serialized. Interrupt affinity ranges, DPC redirection and
 concurrent StartIo remain unimplemented.
 
+Storport DPCs can now be queued once again while their callback is running.
+The serialized dispatcher skips that entry until the current invocation ends,
+then uses the newly queued arguments. Duplicate queue requests remain rejected.
+The host DPC test covers requeue, duplicate suppression and dispatch ordering.
+The queue behavior follows the documented
+[StorPortIssueDpc](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nf-storport-storportissuedpc)
+and [KeInsertQueueDpc](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-keinsertqueuedpc)
+contracts within the runner's serialized execution model.
+
+The isolated StorAHCI QEMU test passed initialization, block registration and
+a real READ(16) of the ext2 magic with the pinned 10.0.26100.9974 image. Build
+the test kernel with `scripts/build-x86_64-kernel-isolated.ps1 -StorAhciQemuTest
+-OutputDirectory build/x86-storahci-isolated-kernel`, then run
+`scripts/test-windows-storahci-isolated-qemu.ps1 -DriverPath <pinned-image>`.
+The script verifies the image hash and uses a private writable disk copy and
+read-only boot tree. The host Windows installation may contain a newer driver.
+
 The pinned Windows StorNVMe 10.0.26100.9974 sample successfully allocated and
 released five routes in QEMU using the opt-in `-ProbeMsixRoutes` diagnostic.
 Its initialization still fails after the performance-options query. The

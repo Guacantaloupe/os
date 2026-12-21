@@ -3108,7 +3108,7 @@ int driver_compat_windows_shim_dpc_take_next(
          context_address < out_address + sizeof(*entry_out)))
         return -1;
     for (uint32_t i = 0; i < context->dpc_count; ++i)
-        if (context->dpcs[i].pending &&
+        if (context->dpcs[i].pending && !context->dpcs[i].running &&
             (selected == DRIVER_COMPAT_WINDOWS_DPC_MAX ||
              context->dpcs[i].queue_order <
                  context->dpcs[selected].queue_order))
@@ -6409,7 +6409,9 @@ static int shim_storport_notification(
             entry->deferred_context != device_extension)
             return -1;
         uint32_t succeeded = 0U;
-        if (!entry->pending && !entry->running) {
+        /* A running DPC has already left the queue and may be queued once
+         * again. Dispatch waits for its current invocation to finish. */
+        if (!entry->pending) {
             if (context->dpc_queue_order == UINT64_MAX) return -1;
             entry->system_argument1 = guest->gpr[DRIVER_COMPAT_X64_R9];
             entry->system_argument2 = system_argument2;
