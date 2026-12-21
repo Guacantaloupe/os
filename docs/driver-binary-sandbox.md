@@ -810,3 +810,20 @@ Linux runner 在解除 DMA 映射后同步 PCI Bus Master 状态。内核先停�
 2026-12-21 使用独立 x86-64 内核和已验证的 ESP，在四核 WHPX QEMU 中重新通过 e1000 初始化、网卡启停、卸载、资源释放及 DHCP 租约测试。串口日志位于 `build/e1000-qemu-verify-sync-20261221/os-qemu/serial.log`。测试同时通过 Linux syscall 和 execve 自测。
 
 脚本现支持 `-BaseEsp` 选择启动基线、`-ExtImage` 替换测试用 ext 卷、`-Accel whpx` 或 `-Accel tcg` 选择加速方式。独立卷可避免复制大型桌面测试镜像。
+### GS-relative per-CPU references in e1000e
+
+The ELF loader now accepts the bounded `pcpu_hot` 32-bit increment,
+decrement, and CPU-number load forms found in Ubuntu 6.8.0-31 `e1000e.ko`.
+It also accepts the `softnet_data.xmit.more` byte load at multiple sites.
+The profile must resolve the symbol, and the accessed field must fit inside
+the per-CPU image. The audit checks the same instruction forms.
+
+`scripts/test-linux-weak-import-loader.ps1` checks relocation values and
+rejection cases, then executes the relocated instructions in the DBT.
+The Python Linux audit tests pass. A fresh e1000 QEMU run passed initialization,
+DHCP, and orderly unload in
+`build/e1000-qemu-gs-pc32-regression/os-qemu/serial.log`.
+
+The e1000e audit has no static blockers with the 1 MiB image limit and
+matching Ubuntu profile. It still reports runtime resolution items for review.
+The e1000e driver has not been initialized or tested for network I/O.

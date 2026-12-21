@@ -1,5 +1,6 @@
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "driver_compat_elf64_loader.h"
@@ -18,6 +19,7 @@ enum {
 
 static uint8_t image[FILE_SIZE];
 
+#ifndef TEST_REAL_DBT
 /* The non-instance loader exercised below does not call these DBT lifecycle
  * entry points. They satisfy linkers that retain the adjacent wrapper code. */
 int driver_compat_x64_init_protected(
@@ -66,6 +68,7 @@ int driver_compat_x64_set_segment_bases(
 void driver_compat_x64_destroy(driver_compat_x64_instance_t *instance) {
     (void)instance;
 }
+#endif
 
 static void put16(uint8_t *p, uint16_t value) {
     p[0] = (uint8_t)value;
@@ -209,6 +212,139 @@ static int resolve_test_kernel_data(
     }
     return state->kernel_data_result;
 }
+
+static int resolve_test_percpu(
+    void *context, const char *name, uint32_t length,
+    const driver_compat_elf64_module_metadata_t *meta, uint32_t *offset) {
+    const resolver_state_t *state = context;
+    (void)name;
+    (void)length;
+    (void)meta;
+    *offset = (uint32_t)state->data_value;
+    return 0;
+}
+
+static int test_percpu_pc32(void) {
+    static const struct {
+        const char *name;
+        uint8_t opcode[3];
+        uint32_t addend;
+        uint32_t field;
+    } cases[] = {
+        {"pcpu_hot", {0x65U, 0xffU, 0x05U}, 4U, 8U},
+        {"pcpu_hot", {0x65U, 0xffU, 0x0dU}, 4U, 8U},
+        {"pcpu_hot", {0x65U, 0x8bU, 0x1dU}, 8U, 12U},
+        {"softnet_data", {0x65U, 0x8aU, 0x05U}, 0x76U, 0x7aU},
+    };
+    uint8_t code[256] = {0}, data[512];
+    driver_compat_elf64_image_info_t info;
+    resolver_state_t state = {
+        .import_result = -1, .kernel_data_result = -1, .data_value = 16U,
+    };
+    for (uint32_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        make_image_named(cases[i].name, 1U, 0U, 2U, cases[i].addend, 1);
+        memcpy(&image[TEXT_OFFSET], cases[i].opcode, 3U);
+        memset(&image[TEXT_OFFSET + 3U], 0, 4U);
+        image[TEXT_OFFSET + 7U] = 0xc3U;
+        put64(&image[RELA_OFFSET], 3U);
+        int result = driver_compat_elf64_load_linux_x86_64_filtered(
+            image, sizeof(image), "test", resolve_test_import,
+            resolve_test_percpu, resolve_test_kernel_data, 256U, 0, 0, 0,
+            &state, code, sizeof(code), data, sizeof(data), &info);
+        uint32_t displacement = (uint32_t)code[3] |
+            ((uint32_t)code[4] << 8U) | ((uint32_t)code[5] << 16U) |
+            ((uint32_t)code[6] << 24U);
+        if (result != 0 ||
+            (uint32_t)(7U + displacement) != 16U + cases[i].field) {
+            fprintf(stderr, "per-CPU PC32 case %u failed %d\n", i, result);
+            return 1;
+        }
+        /* Reject a mismatched addend, an out-of-image field, and an
+         * instruction that does not address GS-relative memory. */
+        put64(&image[RELA_OFFSET + 16U], cases[i].addend + 1U);
+        if (driver_compat_elf64_load_linux_x86_64_filtered(
+                image, sizeof(image), "test", resolve_test_import,
+                resolve_test_percpu, resolve_test_kernel_data, 256U,
+                0, 0, 0, &state, code, sizeof(code), data, sizeof(data),
+                &info) == 0)
+            return 1;
+        put64(&image[RELA_OFFSET + 16U], cases[i].addend);
+        if (driver_compat_elf64_load_linux_x86_64_filtered(
+                image, sizeof(image), "test", resolve_test_import,
+                resolve_test_percpu, resolve_test_kernel_data,
+                16U + cases[i].field, 0, 0, 0, &state, code, sizeof(code),
+                data, sizeof(data), &info) == 0)
+            return 1;
+        image[TEXT_OFFSET] = 0x90U;
+        if (driver_compat_elf64_load_linux_x86_64_filtered(
+                image, sizeof(image), "test", resolve_test_import,
+                resolve_test_percpu, resolve_test_kernel_data, 256U, 0, 0, 0,
+                &state, code, sizeof(code), data, sizeof(data), &info) == 0)
+            return 1;
+    }
+    return 0;
+}
+
+#ifdef TEST_REAL_DBT
+static int test_percpu_execution(void) {
+    static const struct {
+        const char *name;
+        uint8_t opcode[3];
+        uint32_t addend, field, expected;
+        uint32_t read_register;
+    } cases[] = {
+        {"pcpu_hot", {0x65U, 0xffU, 0x05U}, 4U, 8U, 42U, 0U},
+        {"pcpu_hot", {0x65U, 0xffU, 0x0dU}, 4U, 8U, 40U, 0U},
+        {"pcpu_hot", {0x65U, 0x8bU, 0x1dU}, 8U, 12U, 41U, 1U},
+        {"softnet_data", {0x65U, 0x8aU, 0x05U}, 0x76U, 0x7aU, 41U, 2U},
+    };
+    uint8_t code[256], data[512];
+    driver_compat_elf64_image_info_t info;
+    driver_compat_x64_instance_t *guest = calloc(1U, sizeof(*guest));
+    resolver_state_t state = {
+        .import_result = -1, .kernel_data_result = -1, .data_value = 16U,
+    };
+    if (!guest) return 1;
+    for (uint32_t i = 0U; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        uint32_t value = 41U;
+        make_image_named(cases[i].name, 1U, 0U, 2U, cases[i].addend, 1);
+        memcpy(&image[TEXT_OFFSET], cases[i].opcode, 3U);
+        memset(&image[TEXT_OFFSET + 3U], 0, 4U);
+        image[TEXT_OFFSET + 7U] = 0xc3U;
+        put64(&image[RELA_OFFSET], 3U);
+        put64(&image[SYMTAB_OFFSET + 48U + 16U], 0U);
+        if (driver_compat_elf64_load_linux_x86_64_instance(
+                guest, image, sizeof(image), "test", resolve_test_import,
+                resolve_test_percpu, resolve_test_kernel_data, 256U, 0,
+                &state, code, sizeof(code), data, sizeof(data), &info) != 0)
+            goto failed;
+        uint64_t address = guest->gs_base + 16U + cases[i].field;
+        if (driver_compat_x64_guest_copy_to(guest, address, &value,
+                                           sizeof(value)) != 0 ||
+            driver_compat_x64_start(guest, info.init_offset, 64U) != 0)
+            goto failed;
+        driver_compat_x64_step_t step;
+        do {
+            step = driver_compat_x64_step(guest);
+        } while (step == DRIVER_COMPAT_X64_STEP_BLOCK);
+        if (step != DRIVER_COMPAT_X64_STEP_HALTED ||
+            driver_compat_x64_guest_copy_from(guest, address, &value,
+                                              sizeof(value)) != 0)
+            goto failed;
+        if (cases[i].read_register == 1U) value = (uint32_t)guest->gpr[3];
+        if (cases[i].read_register == 2U) value = (uint8_t)guest->gpr[0];
+        if (value != cases[i].expected) goto failed;
+        driver_compat_x64_destroy(guest);
+    }
+    free(guest);
+    return 0;
+failed:
+    fprintf(stderr, "per-CPU DBT execution failed, fault=%u\n", guest->fault);
+    driver_compat_x64_destroy(guest);
+    free(guest);
+    return 1;
+}
+#endif
 
 static int load_image(uint8_t symbol_binding, uint8_t symbol_type,
                       uint32_t relocation_type, uint64_t relocation_addend,
@@ -448,6 +584,16 @@ int main(void) {
     };
     resolver_state_t denied = {.import_result = -1, .kernel_data_result = -1};
     resolver_state_t resolved = {.import_result = 0, .kernel_data_result = -1};
+
+#ifdef TEST_REAL_DBT
+    if (test_percpu_execution() != 0) return 1;
+    puts("PASS GS-relative per-CPU instructions execute in DBT");
+#endif
+    if (test_percpu_pc32() != 0) {
+        fputs("per-CPU PC32 relocation validation failed\n", stderr);
+        return 1;
+    }
+    puts("PASS bounded GS-relative per-CPU PC32 relocations");
 
     if (test_virtual_cpu_data() != 0) {
         fputs("virtual CPU data slot validation failed\n", stderr);

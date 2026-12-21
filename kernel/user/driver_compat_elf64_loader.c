@@ -248,11 +248,8 @@ static int byte_string_length(const uint8_t *bytes, uint64_t size,
 
 static int bytes_equal(const uint8_t *a, const char *b, uint32_t length);
 
-/* The pinned Ubuntu e1000 object has exactly one kernel per-CPU access:
- * softnet_data.xmit.more, encoded as a GS-relative MOV byte load.  For
- * R_X86_64_PC32, RIP points past the four-byte displacement, so the ELF
- * addend 0x76 selects byte +0x7a. Keep all other per-CPU PC32/data accesses
- * unsupported. The caller's exact module hash/profile gate binds the site. */
+/* softnet_data.xmit.more is a GS-relative byte load. For PC32, RIP
+ * points past the displacement and addend 0x76 selects byte +0x7a. */
 static int softnet_data_gs_byte_read_valid(
     const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
     uint16_t section_count, uint32_t symbol_table_index,
@@ -263,7 +260,8 @@ static int softnet_data_gs_byte_read_valid(
     uint32_t name_offset, name_length;
     uint8_t symbol_type;
     if (!file || !target || relocation_type != ELF_R_X86_64_PC32 ||
-        !(target->flags & ELF_SHF_EXECINSTR) || field_offset != 0x357dU ||
+        !(target->flags & ELF_SHF_EXECINSTR) ||
+        target->type != ELF_SHT_PROGBITS ||
         addend != 0x76 || field_offset < 3U ||
         field_offset > target->size || 4U > target->size - field_offset ||
         read_section(file, file_size, section_table_offset, section_count,
@@ -295,13 +293,10 @@ static int softnet_data_gs_byte_read_valid(
            (uint64_t)(addend + 4) == 0x7aU;
 }
 
-/* The pinned Ubuntu e1000 has exactly two pcpu_hot accesses in e1000_down:
- * local_bh_disable's `GS addl $0x200` at .text+0x7202 addresses
- * preempt_count@8, then a `GS movl` at .text+0x720d reads cpu_number@12.
- * The PC32 field is not the final RIP: instruction length adds 8/4 bytes.
- * Keep this narrowly instruction/site-bound; arbitrary GS-relative accesses
- * remain rejected by the loader. */
-static int pcpu_hot_e1000_relocation_valid(
+/* Validate the pinned e1000 addl and the inc/dec and MOV forms used
+ * by e1000e. PC32 addends include the distance to the end of the
+ * instruction. Only preempt_count@8 and cpu_number@12 are supported. */
+static int pcpu_hot_gs_relocation_valid(
     const uint8_t *file, uint64_t file_size, uint64_t section_table_offset,
     uint16_t section_count, uint32_t symbol_table_index,
     uint32_t symbol_index, const elf64_section_t *target,
@@ -315,6 +310,7 @@ static int pcpu_hot_e1000_relocation_valid(
     if (!file || !target || !access_kind_out ||
         relocation_type != ELF_R_X86_64_PC32 ||
         !(target->flags & ELF_SHF_EXECINSTR) ||
+        target->type != ELF_SHT_PROGBITS ||
         field_offset < 3U || field_offset > target->size ||
         4U > target->size - field_offset ||
         read_section(file, file_size, section_table_offset, section_count,
@@ -341,14 +337,22 @@ static int pcpu_hot_e1000_relocation_valid(
         return 0;
     instruction = &file[target->offset + field_offset - 3U];
     if (field_offset == 0x7202U && addend == 0 &&
+        8U <= target->size - field_offset &&
         instruction[0] == 0x65U && instruction[1] == 0x81U &&
         instruction[2] == 0x05U &&
+        read_u32_le(instruction + 3U) == 0U &&
         read_u32_le(instruction + 7U) == 0x200U) {
         kind = 1U;
-    } else if (field_offset == 0x720dU && addend == 8 &&
-               instruction[0] == 0x65U && instruction[1] == 0x8bU &&
-               instruction[2] == 0x05U) {
-        kind = 2U;
+    } else if (addend == 4 && instruction[0] == 0x65U &&
+               instruction[1] == 0xffU &&
+               (instruction[2] == 0x05U || instruction[2] == 0x0dU) &&
+               read_u32_le(instruction + 3U) == 0U) {
+        kind = 3U;
+    } else if (addend == 8 && instruction[0] == 0x65U &&
+               instruction[1] == 0x8bU &&
+               (instruction[2] & 0xc7U) == 0x05U &&
+               read_u32_le(instruction + 3U) == 0U) {
+        kind = 3U;
     } else {
         return 0;
     }
@@ -1385,6 +1389,7 @@ static int collect_hostcall_ids(
     const driver_compat_elf64_module_metadata_t *module_metadata,
     driver_compat_elf64_percpu_resolver_t resolve_percpu,
     driver_compat_elf64_kernel_data_resolver_t resolve_kernel_data,
+    uint32_t kernel_percpu_size,
     uint32_t *hostcall_ids,
     uint32_t *hostcall_count_out, uint64_t *relocation_count_out,
     uint32_t *got_relocation_count_out, uint32_t *kernel_data_mask_out,
@@ -1396,9 +1401,6 @@ static int collect_hostcall_ids(
     uint64_t relocation_count = 0;
     uint32_t kernel_data_mask = 0U;
     uint32_t return_thunk_required = 0U;
-    uint32_t softnet_data_relocation_count = 0U;
-    uint32_t pcpu_hot_preempt_count = 0U;
-    uint32_t pcpu_hot_cpu_number_count = 0U;
     uint64_t kernel_data_values[DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT] =
         {0};
     for (uint16_t i = 0; i < section_count; ++i) {
@@ -1512,28 +1514,28 @@ static int collect_hostcall_ids(
             if (resolution_kind == ELF_IMPORT_PERCPU) {
                 if (type == ELF_R_X86_64_32S &&
                     (target.flags & ELF_SHF_EXECINSTR)) {
-                    /* Existing module-local absolute per-CPU references. */
-                } else if (softnet_data_relocation_count == 0U &&
-                           softnet_data_gs_byte_read_valid(
+                    /* Absolute GS-relative per-CPU references. */
+                } else if (softnet_data_gs_byte_read_valid(
                                file, file_size, section_table_offset,
                                section_count, relocations.link, symbol_index,
                                &target, field_offset, type, addend)) {
-                    ++softnet_data_relocation_count;
+                    if (percpu_offset >= kernel_percpu_size ||
+                        0x7aU >= kernel_percpu_size - percpu_offset)
+                        return -1;
                 } else {
                     uint32_t access_kind = 0U;
-                    if (!pcpu_hot_e1000_relocation_valid(
+                    if (!pcpu_hot_gs_relocation_valid(
                             file, file_size, section_table_offset,
                             section_count, relocations.link, symbol_index,
                             &target, field_offset, type, addend,
                             &access_kind))
                         return -1;
-                    if (access_kind == 1U) {
-                        if (pcpu_hot_preempt_count++) return -1;
-                    } else if (access_kind == 2U) {
-                        if (pcpu_hot_cpu_number_count++) return -1;
-                    } else {
+                    if (access_kind != 1U && access_kind != 3U) return -1;
+                    uint32_t field = (access_kind == 1U || addend == 4)
+                        ? 8U : 12U;
+                    if (percpu_offset > kernel_percpu_size ||
+                        field + 4U > kernel_percpu_size - percpu_offset)
                         return -1;
-                    }
                 }
             }
             if (resolution_kind == ELF_IMPORT_HOSTCALL &&
@@ -1558,10 +1560,6 @@ static int collect_hostcall_ids(
             }
         }
     }
-    if (softnet_data_relocation_count > 1U) return -1;
-    if ((pcpu_hot_preempt_count || pcpu_hot_cpu_number_count) &&
-        (pcpu_hot_preempt_count != 1U || pcpu_hot_cpu_number_count != 1U))
-        return -1;
     *hostcall_count_out = hostcall_count;
     *relocation_count_out = relocation_count;
     *got_relocation_count_out = got_relocation_count;
@@ -2326,6 +2324,7 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
                              module_version_count,
                              requires_module_versions, &module_metadata,
                              resolve_percpu, resolve_kernel_data,
+                             kernel_percpu_size,
                              hostcall_ids,
                              &hostcall_count,
                              &total_relocation_count,
