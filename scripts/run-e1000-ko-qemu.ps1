@@ -2,7 +2,10 @@ param(
     [ValidateRange(30, 600)][int]$WaitSeconds = 120,
     [ValidateSet('user', 'hub')][string]$NetBackend = 'user',
     [ValidatePattern('^[A-Za-z0-9_-]{1,48}$')][string]$RunLabel,
+    [string]$BaseEsp = 'esp',
     [string]$KernelImage = 'esp/kernel.elf',
+    [string]$ExtImage,
+    [ValidateSet('tcg', 'whpx')][string]$Accel,
     [ValidateRange(300, 30000)][int]$AutoStopTicks = 3000,
     [switch]$MinimalBoot,
     [switch]$RequireDhcp,
@@ -12,6 +15,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $repoRoot
+$baseEspPath = (Resolve-Path -LiteralPath $BaseEsp).Path
+$extImagePath = if ($ExtImage) { (Resolve-Path -LiteralPath $ExtImage).Path } else { $null }
 if ($RequireDhcp -and $NetBackend -ne 'user') {
     throw 'DHCP verification requires the user network backend.'
 }
@@ -49,7 +54,7 @@ $required = @($ko, $allowlist, $symvers, $kernelConfig, $kernelBtf,
               $genericHeadersPackage, $commonHeadersPackage, $systemMap,
               $percpuAllowlist,
               $pciLayout, $qemu, $ovmf,
-              $KernelImage, 'esp/EFI/BOOT/BOOTX64.EFI')
+              $KernelImage, (Join-Path $baseEspPath 'EFI/BOOT/BOOTX64.EFI'))
 foreach ($path in $required) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required Linux .ko QEMU fixture is missing: $path"
@@ -170,7 +175,7 @@ $manifestConfig = [ordered]@{
 & node 'scripts/make-driver-manifest.js' $manifestConfigPath $manifestPath
 if ($LASTEXITCODE) { throw 'Linux .ko driver manifest generation failed.' }
 
-$baseConfig = Get-Content -LiteralPath 'esp/limine.conf' -Raw
+$baseConfig = Get-Content -LiteralPath (Join-Path $baseEspPath 'limine.conf') -Raw
 foreach ($tag in @(
     'driver:windows-compat-fde8',
     'manifest:driver:windows-compat-fde8',
@@ -204,6 +209,8 @@ if ($MinimalBoot) {
 
 $bootFiles = [regex]::Matches(
     $baseConfig, '(?m)^\s*(?:module_path|path):\s*boot\(\):/([^#\s]+)')
+$extModule = [regex]::Match($baseConfig,
+    '(?m)^[\t ]*module_path:[\t ]*boot\(\):/([^#\s]+)[^\r\n]*\r?\n[\t ]*module_string:[\t ]*fs:ext-demo[\t ]*\r?$')
 foreach ($match in $bootFiles) {
     $relativePath = $match.Groups[1].Value
     if ($relativePath -match '(^|[/\\])\.\.([/\\]|$)' -or
@@ -214,8 +221,11 @@ foreach ($match in $bootFiles) {
         $linuxSmokeImage
     } elseif ($relativePath -eq 'kernel.elf') {
         $KernelImage
+    } elseif ($extImagePath -and $extModule.Success -and
+              $relativePath -eq $extModule.Groups[1].Value) {
+        $extImagePath
     } else {
-        Join-Path 'esp' $relativePath
+        Join-Path $baseEspPath $relativePath
     }
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Boot image file referenced by Limine is missing: $source"
@@ -225,7 +235,7 @@ foreach ($match in $bootFiles) {
         -Path (Split-Path -Parent $destination) | Out-Null
     Copy-Item -LiteralPath $source -Destination $destination -Force
 }
-Copy-Item -LiteralPath 'esp/EFI' `
+Copy-Item -LiteralPath (Join-Path $baseEspPath 'EFI') `
     -Destination (Join-Path $bootDirectory 'EFI') -Recurse -Force
 Copy-Item -LiteralPath $runnerPath `
     -Destination (Join-Path $bootDirectory 'e1000-os-runner.elf') -Force
@@ -236,7 +246,7 @@ foreach ($smokeImage in @(
     'windows-pe-msvcrt-smoke.exe', 'windows-pe-win32-smoke.exe',
     'kernel32.dll', 'msvcrt.dll'
 )) {
-    $source = Join-Path 'esp' $smokeImage
+    $source = Join-Path $baseEspPath $smokeImage
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Kernel boot requires the PE smoke fixture: $source"
     }
@@ -285,7 +295,8 @@ $netdevSpec = if ($NetBackend -eq 'hub') {
     'user,id=net0'
 }
 $netdumpFile = $netdumpPath -replace '\\', '/'
-$arguments = @(
+$arguments = if ($Accel) { @('-accel', $Accel) } else { @() }
+$arguments += @(
     '-machine', 'q35', '-m', '512', '-smp', '4',
     '-device', 'intel-iommu',
     '-netdev', $netdevSpec,

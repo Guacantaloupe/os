@@ -792,3 +792,7 @@ Pinned target config confirms `CONFIG_RANDOM_KMALLOC_CACHES=y`. Ubuntu's Linux 6
 Linux runner 在解除 DMA 映射后同步 PCI Bus Master 状态。内核先停止总线主控并撤销映射，runner 在仍有活动映射且驱动请求主控时恢复它。停机前处理已排队的 IRQ 和 NAPI，再进入网卡关闭回调。
 
 使用 `scripts/run-e1000-ko-qemu.ps1 -MinimalBoot -RequireDhcp -WaitSeconds 300` 验证固定版本 Ubuntu e1000.ko 的初始化、DHCP 四步握手、卸载和资源释放。`-KernelImage` 可指定独立构建的内核，`-RunLabel` 可隔离测试目录。该测试使用 QEMU 网卡和软件网络后端，物理网卡及其他驱动仍需独立验证。
+
+2026-12-21 使用独立 x86-64 内核和已验证的 ESP，在四核 WHPX QEMU 中重新通过 e1000 初始化、网卡启停、卸载、资源释放及 DHCP 租约测试。串口日志位于 `build/e1000-qemu-verify-sync-20261221/os-qemu/serial.log`。测试同时通过 Linux syscall 和 execve 自测。
+
+脚本现支持 `-BaseEsp` 选择启动基线、`-ExtImage` 替换测试用 ext 卷、`-Accel whpx` 或 `-Accel tcg` 选择加速方式。独立卷可避免复制大型桌面测试镜像。
