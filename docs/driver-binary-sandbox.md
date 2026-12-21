@@ -1,5 +1,9 @@
 # 原始内核驱动二进制兼容沙箱
 
+## Linux 时间转换和 x86-64 结构体返回
+
+Linux shim registry ABI 升至 64。`ns_to_timespec64` 支持完整有符号 64 位纳秒范围，并通过 x86-64 SysV 的 RAX、RDX 返回秒和纳秒。负值规范化后纳秒字段位于 0 到 999999999。`scripts/test-linux-time-host.ps1` 通过 DBT hostcall 验证两个返回寄存器、负值和整数边界。
+
 ## Linux 客体 CPU 拓扑数据
 
 Ubuntu 6.8.0-31 x86-64 profile 支持只读导入 `__cpu_online_mask` 和 `nr_cpu_ids`。当前 DBT 客体使用 CPU 0，掩码仅设置第 0 位，`nr_cpu_ids` 为 1。加载器为掩码保留目标配置的 8192 位空间，并按对象大小检查重定位边界。符号 CRC、导出策略和 profile 不匹配时拒绝加载。CPU 热插拔和客体跨核执行仍未实现。

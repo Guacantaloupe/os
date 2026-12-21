@@ -175,10 +175,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 172U
+#define LINUX_BASE_EXPORT_COUNT 173U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 31U
 #else
-#define LINUX_BASE_EXPORT_COUNT 168U
+#define LINUX_BASE_EXPORT_COUNT 169U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -14126,6 +14126,31 @@ static int shim_crypto_unregister_alg(
     return 0;
 }
 
+/* x86-64 SysV returns struct timespec64 in RAX and RDX. Normalize signed
+ * nanoseconds so tv_nsec is in [0, 1e9), including for INT64_MIN. */
+static int shim_ns_to_timespec64(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    int64_t nanoseconds, seconds, remainder;
+    driver_compat_x64_instance_t *mutable_guest;
+    (void)context;
+    if (!guest || !return_value ||
+        shim_id != DRIVER_COMPAT_LINUX_SHIM_NS_TO_TIMESPEC64 ||
+        guest->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL)
+        return -1;
+    nanoseconds = (int64_t)guest->gpr[DRIVER_COMPAT_X64_RDI];
+    seconds = nanoseconds / INT64_C(1000000000);
+    remainder = nanoseconds % INT64_C(1000000000);
+    if (remainder < 0) {
+        --seconds;
+        remainder += INT64_C(1000000000);
+    }
+    mutable_guest = (driver_compat_x64_instance_t *)(uintptr_t)guest;
+    mutable_guest->gpr[DRIVER_COMPAT_X64_RDX] = (uint64_t)remainder;
+    *return_value = (uint64_t)seconds;
+    return 0;
+}
+
 /* Linux crc32_le() is the raw reflected CRC-32 update with caller-supplied
  * seed and no implicit initial/final XOR. The 0xedb88320 polynomial and
  * byte-wise update match Linux 6.8. Guest buffers are bounded and copied
@@ -15096,6 +15121,8 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 shim_crypto_unregister_alg),
     SHIM_EXPORT("crc32_le", DRIVER_COMPAT_LINUX_SHIM_CRC32_LE,
                 shim_crc32_le),
+    SHIM_EXPORT("ns_to_timespec64", DRIVER_COMPAT_LINUX_SHIM_NS_TO_TIMESPEC64,
+                shim_ns_to_timespec64),
     SHIM_EXPORT("__crypto_xor", DRIVER_COMPAT_LINUX_SHIM_CRYPTO_XOR,
                 shim_crypto_xor),
     SHIM_EXPORT("chacha_block_generic",
