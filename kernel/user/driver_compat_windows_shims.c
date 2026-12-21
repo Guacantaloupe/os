@@ -112,6 +112,7 @@
 #define WINDOWS_STORPORT_STATUS_INVALID_IRQL 0xC1000008U
 #define WINDOWS_STORPORT_STATUS_INVALID_PARAMETER 0xC1000006U
 #define WINDOWS_STORPORT_STATUS_INSUFFICIENT_RESOURCES 0xC1000003U
+#define WINDOWS_STORPORT_STATUS_BUFFER_TOO_SMALL 0xC1000004U
 #define WINDOWS_POOL_FLAG_UNINITIALIZED 0x00000002U
 #define WINDOWS_POOL_FLAG_NON_PAGED 0x00000040U
 #define WINDOWS_POOL_FLAG_PAGED 0x00000100U
@@ -5636,6 +5637,61 @@ static int shim_storport_extended_function(
             if (ticks > KERNEL_SLEEP_TICKS_MAX ||
                 syscall1(SYS_SLEEP_TICKS, ticks) != 0U) return 0;
         }
+        *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
+        return 0;
+    }
+
+    /* StorPortGetLogicalProcessorRelationship supports the scheduler's
+     * single processor group. Other relationships need hardware topology. */
+    if (function_code == 23U) {
+        uint64_t processor = guest->gpr[DRIVER_COMPAT_X64_R8];
+        uint64_t relationship = guest->gpr[DRIVER_COMPAT_X64_R9];
+        uint64_t information, length_address, cpu_info;
+        uint8_t number[4], length_bytes[4];
+        uint8_t group[DRIVER_COMPAT_WINDOWS_STORPORT_GROUP_INFO_SIZE];
+        uint32_t capacity;
+        *return_value = WINDOWS_STORPORT_STATUS_INVALID_PARAMETER;
+        if (context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL) {
+            *return_value = WINDOWS_STORPORT_STATUS_INVALID_IRQL;
+            return 0;
+        }
+        if (relationship != 4U) {
+            *return_value = WINDOWS_STORPORT_STATUS_NOT_IMPLEMENTED;
+            return 0;
+        }
+        if (windows_argument(guest, 4U, &information) ||
+            windows_argument(guest, 5U, &length_address) || !length_address ||
+            !driver_compat_x64_guest_range_accessible(guest, length_address,
+                sizeof(length_bytes), DRIVER_COMPAT_X64_MEMORY_READ) ||
+            !driver_compat_x64_guest_range_accessible(guest, length_address,
+                sizeof(length_bytes), DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+            driver_compat_x64_guest_copy_from(guest, length_address,
+                length_bytes, sizeof(length_bytes))) return 0;
+        cpu_info = syscall1(SYS_CPU_INFO, 0U);
+        if (driver_compat_windows_storport_group_info(cpu_info, group)) {
+            *return_value = WINDOWS_STORPORT_STATUS_NOT_IMPLEMENTED;
+            return 0;
+        }
+        if (processor && (!driver_compat_x64_guest_range_accessible(guest, processor,
+                sizeof(number), DRIVER_COMPAT_X64_MEMORY_READ) ||
+            driver_compat_x64_guest_copy_from(guest, processor, number, sizeof(number)) ||
+            number[0] || number[1] || number[2] >= (uint32_t)(cpu_info >> 32))) return 0;
+        capacity = (uint32_t)length_bytes[0] | ((uint32_t)length_bytes[1] << 8U) |
+            ((uint32_t)length_bytes[2] << 16U) | ((uint32_t)length_bytes[3] << 24U);
+        write_u32(length_bytes, sizeof(group));
+        if (!information || capacity < sizeof(group)) {
+            if (driver_compat_x64_guest_copy_to(guest, length_address,
+                    length_bytes, sizeof(length_bytes))) return -1;
+            *return_value = WINDOWS_STORPORT_STATUS_BUFFER_TOO_SMALL;
+            return 0;
+        }
+        if ((information <= length_address && length_address - information < sizeof(group)) ||
+            (length_address < information && information - length_address < sizeof(length_bytes)) ||
+            !driver_compat_x64_guest_range_accessible(guest, information, sizeof(group),
+                DRIVER_COMPAT_X64_MEMORY_WRITE)) return 0;
+        if (driver_compat_x64_guest_copy_to(guest, information, group, sizeof(group)) ||
+            driver_compat_x64_guest_copy_to(guest, length_address,
+                length_bytes, sizeof(length_bytes))) return -1;
         *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
         return 0;
     }

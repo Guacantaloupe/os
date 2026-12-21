@@ -9,7 +9,22 @@
 
 int main(void) {
     uint64_t value[2], four = (4ULL << 32) | 2U;
+    uint8_t group[DRIVER_COMPAT_WINDOWS_STORPORT_GROUP_INFO_SIZE];
     size_t size;
+    CHECK(!driver_compat_windows_storport_group_info(four, group));
+    CHECK(group[0] == 4 && group[4] == 80 && group[8] == 1 && group[10] == 1);
+    CHECK(group[32] == 4 && group[33] == 4 && group[72] == 15);
+    for (size_t i = 0; i < sizeof(group); ++i)
+        if (i != 0 && i != 4 && i != 8 && i != 10 && i != 32 && i != 33 && i != 72)
+            CHECK(group[i] == 0);
+    CHECK(!driver_compat_windows_storport_group_info(64ULL << 32, group));
+    for (size_t i = 72; i < sizeof(group); ++i) CHECK(group[i] == 255);
+    CHECK(!driver_compat_windows_storport_group_info(1ULL << 32, group));
+    CHECK(group[32] == 1 && group[33] == 1 && group[72] == 1);
+    CHECK(driver_compat_windows_storport_group_info(0, group));
+    CHECK(driver_compat_windows_storport_group_info(65ULL << 32, group));
+    CHECK(driver_compat_windows_storport_group_info((4ULL << 32) | 4U, group));
+    CHECK(driver_compat_windows_storport_group_info(four, NULL));
     CHECK(!driver_compat_windows_storport_topology(17, four, 0, 0, value, &size));
     CHECK(size == 4 && value[0] == (2ULL << 16) && value[1] == 0);
     CHECK(!driver_compat_windows_storport_topology(18, four, 0, 0, value, &size));
