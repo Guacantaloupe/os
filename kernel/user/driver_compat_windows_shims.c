@@ -5642,6 +5642,21 @@ static int windows_storport_slist(
     if ((!depth) != (!first) || (first &&
         (!windows_storport_private_rw_range(guest, first, 8U) || first == head ||
          (output < first + 8U && first < output + output_size)))) return 0;
+    /* Validate the complete list before changing guest memory. A duplicate
+     * push or an aliased result can otherwise create a cycle or corrupt a
+     * later entry. The 16-bit depth bounds the walk even for a corrupt list. */
+    uint64_t node = first, first_next = 0U;
+    for (uint32_t i = 0U; i < depth; ++i) {
+        uint64_t link;
+        if (!node || (node & 15U) || node == head ||
+            (code == 38U && node == argument) ||
+            (output < node + 8U && node < output + output_size) ||
+            !windows_storport_private_rw_range(guest, node, 8U) ||
+            driver_compat_x64_guest_copy_from(guest, node, &link, sizeof(link))) return 0;
+        if (!i) first_next = link;
+        node = link;
+    }
+    if (node) return 0;
     if (code == 39U) {
         if (driver_compat_x64_guest_copy_to(guest, output, &depth, sizeof(depth))) return -1;
         *return_value = WINDOWS_STORPORT_STATUS_SUCCESS;
@@ -5660,10 +5675,7 @@ static int windows_storport_slist(
     } else if (code == 36U || code == 37U) {
         value = first;
         if (code == 37U && first) {
-            if (driver_compat_x64_guest_copy_from(guest, first, &next, sizeof(next)) ||
-                (next & 15U) || next == first || next == head ||
-                ((!next) != (depth == 1U)) ||
-                (next && !windows_storport_private_rw_range(guest, next, 8U))) return 0;
+            next = first_next;
         }
         header[0] = (header[0] & ~0xFFFFULL) | (code == 37U && depth ? depth - 1U : 0U);
         header[1] = next ? next | 1U : (header[1] & 1U);

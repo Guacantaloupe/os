@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rewrite host-text RPATH/RUNPATH entries in staged ELF64 binaries.
 
-The KDE/Qt build stages are populated on a Windows host, so CMake records
+Build stages are populated on a Windows host, so CMake records
 Windows absolute search paths in DT_RPATH/DT_RUNPATH. Target libraries are
 merged under /usr/lib. This script replaces those entries with target-valid
 search paths while preserving relative segments such as $ORIGIN.

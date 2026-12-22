@@ -438,11 +438,16 @@ int framebuffer_present_row(uint64_t y, const uint32_t *pixels,
 
 int framebuffer_present_row_held(uint64_t y, const uint32_t *pixels,
                                  uint64_t width) {
+    return framebuffer_present_span_held(0, y, pixels, width);
+}
+
+int framebuffer_present_span_held(uint64_t x, uint64_t y,
+                                  const uint32_t *pixels, uint64_t width) {
     if (!surface_ready || !pixels || y >= surface.height ||
-        !width || width > surface.width)
+        x >= surface.width || !width || width > surface.width - x)
         return -1;
     volatile uint32_t *destination =
-        surface.pixels + y * surface.pitch_pixels;
-    for (uint64_t x = 0; x < width; ++x) destination[x] = pixels[x];
+        surface.pixels + y * surface.pitch_pixels + x;
+    for (uint64_t i = 0; i < width; ++i) destination[i] = pixels[i];
     return 0;
 }

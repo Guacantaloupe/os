@@ -1,5 +1,13 @@
 # Windows driver reimplementation integration status
 
+## Storport SList validation
+
+The serialized Storport SList shim validates the entire chain against its
+16-bit depth before modifying guest memory. Duplicate pushes, cyclic or
+truncated chains, and result buffers overlapping any live entry are rejected.
+The host suite covers these cases and verifies that rejected operations leave
+the header unchanged. Concurrent guest execution remains outside this model.
+
 ## Storport request mapping and isolated NVMe checks
 
 The current EXECUTE_SCSI path applies the same MapBuffers policy when building

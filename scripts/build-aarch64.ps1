@@ -604,6 +604,7 @@ $sources = @(
     'kernel/src/storage/module_vfs.c',
     'kernel/src/storage/null_vfs.c',
     'kernel/src/storage/vfs.c',
+    'kernel/src/storage/session_credential.c',
     'kernel/src/storage/storage_smp_selftest.c',
     'kernel/src/storage/fatfs_vfs.c',
     'kernel/src/net/netdev_endpoint.c',

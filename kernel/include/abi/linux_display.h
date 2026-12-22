@@ -12,6 +12,10 @@
 /* SYSTEM_INFO(buffer, capacity) writes a versioned prefix and returns the full
  * structure size. The first 8 bytes contain the size and version fields. */
 #define OS_LINUX_SYS_SYSTEM_INFO 0x7fff0006UL
+/* Present a rectangle from a pitched user buffer at a framebuffer offset. */
+#define OS_LINUX_SYS_DISPLAY_PRESENT_RECT 0x7fff0007UL
+/* Trusted compositor only. See session_credential.h for the record ABI. */
+#define OS_LINUX_SYS_SESSION_CREDENTIAL 0x7fff0008UL
 #define OS_LINUX_DISPLAY_MAP_BASE 0x0000004000000000ULL
 
 #define OS_LINUX_SYSTEM_INFO_VERSION 1U

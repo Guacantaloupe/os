@@ -1919,6 +1919,7 @@ decoded:
         case DBT_OP_XCHG:
         case DBT_OP_CMPXCHG:
         case DBT_OP_CMPXCHG8B:
+        case DBT_OP_CMPXCHG16B:
         case DBT_OP_XADD:
         case DBT_OP_BTS:
         case DBT_OP_BTR:
@@ -1940,9 +1941,11 @@ decoded:
             return -1;
         }
     }
-    /* XCHG with a memory operand is implicitly locked even without F0. */
+    /* Serialize CX16 on shared aliases even without F0. Private memory is
+     * owned by one serialized instance; shared aliases need the runner lock. */
     op.atomic_memory = (uint8_t)(lock_prefix ||
-        (op.opcode == DBT_OP_XCHG && op.has_memory));
+        ((op.opcode == DBT_OP_XCHG || op.opcode == DBT_OP_CMPXCHG16B) &&
+         op.has_memory));
     op.next_offset = cursor;
     *out = op;
     return 0;
@@ -4614,24 +4617,6 @@ static int guest_memory_write(driver_compat_x64_instance_t *instance,
     return 0;
 }
 
-static int guest_cx16_private_storage(
-    const driver_compat_x64_instance_t *instance) {
-    return instance && !instance->mapped_memory_layout &&
-        !instance->external_guest_memory;
-}
-
-static int guest_private_rmw128_range_ok(
-    const driver_compat_x64_instance_t *instance, uint64_t address) {
-    const uint32_t length = 16U;
-    return guest_cx16_private_storage(instance) && !(address & 15U) &&
-        address <= UINT64_MAX - length &&
-        !guest_range_overlaps_mmio(instance, address, length) &&
-        !guest_range_overlaps_dma(instance, address, length) &&
-        !guest_range_overlaps_alias(instance, address, length) &&
-        guest_memory_range_ok(instance, address, length, 0) &&
-        guest_memory_range_ok(instance, address, length, 1);
-}
-
 /* MMIO has device side effects and DMA may be accessed outside the DBT.
  * Shared aliases are supported only when the whole operand has read/write
  * permission; the caller holds shared_alias_lock across the instruction. */
@@ -4671,7 +4656,7 @@ static int guest_atomic_memory_operand_ok(
     if (op->opcode == DBT_OP_CMPXCHG8B)
         length = 8U;
     else if (op->opcode == DBT_OP_CMPXCHG16B) {
-        if (!guest_cx16_private_storage(instance)) return 0;
+        if (address & 15U) return 0;
         length = 16U;
     }
     else if (op->width == 8U || op->width == 16U || op->width == 32U ||
@@ -4683,40 +4668,6 @@ static int guest_atomic_memory_operand_ok(
     *address_out = address;
     *length_out = length;
     return 1;
-}
-
-/* CMPXCHG16B is intentionally confined to serialized guest RAM embedded in
- * the DBT instance. Caller-owned mapped storage has no exclusivity contract. */
-static int guest_private_rmw128_read(
-    const driver_compat_x64_instance_t *instance, uint64_t address,
-    uint64_t *low_out, uint64_t *high_out) {
-    volatile uint8_t *bytes;
-    uint64_t low = 0;
-    uint64_t high = 0;
-    if (!low_out || !high_out ||
-        !guest_private_rmw128_range_ok(instance, address))
-        return -1;
-    bytes = guest_memory_bytes(instance);
-    for (uint32_t i = 0; i < 8U; ++i) {
-        low |= (uint64_t)bytes[address + i] << (i * 8U);
-        high |= (uint64_t)bytes[address + 8U + i] << (i * 8U);
-    }
-    *low_out = low;
-    *high_out = high;
-    return 0;
-}
-
-static int guest_private_rmw128_write(
-    driver_compat_x64_instance_t *instance, uint64_t address,
-    uint64_t low, uint64_t high) {
-    volatile uint8_t *bytes;
-    if (!guest_private_rmw128_range_ok(instance, address)) return -1;
-    bytes = guest_memory_bytes(instance);
-    for (uint32_t i = 0; i < 8U; ++i) {
-        bytes[address + i] = (uint8_t)(low >> (i * 8U));
-        bytes[address + 8U + i] = (uint8_t)(high >> (i * 8U));
-    }
-    return 0;
 }
 
 static int guest_span_accessible(
@@ -6337,11 +6288,10 @@ static void execute_op(driver_compat_x64_instance_t *instance,
             edx = 0x4F432054U; /* "T CO" */
             ecx = 0x5441504DU; /* "MPAT" */
         } else if (leaf == 1U) {
-            /* Family 6, synthetic model 0. CX16 is exposed only when the
-             * guest backing is private storage embedded in this instance. */
+            /* Family 6, synthetic model 0. CX16 operates on private RAM and
+             * synchronized shared aliases. MMIO and DMA remain excluded. */
             eax = 0x00000600U;
-            ecx = (1U << 23);
-            if (guest_cx16_private_storage(instance)) ecx |= (1U << 13);
+            ecx = (1U << 23) | (1U << 13);
             edx = (1U << 4) | (1U << 5);
         }
         write_register(instance, DRIVER_COMPAT_X64_RAX, 32U, eax);
@@ -7413,24 +7363,21 @@ bad_msr_base:
         uint64_t replacement_low = instance->gpr[DRIVER_COMPAT_X64_RBX];
         uint64_t replacement_high = instance->gpr[DRIVER_COMPAT_X64_RCX];
         int equal;
-        if (!guest_cx16_private_storage(instance)) {
-            instance->fault = DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION;
-            instance->state = DRIVER_COMPAT_X64_FAULTED;
-            break;
-        }
         if (!op->has_memory ||
             effective_guest_address(instance, op, &address) != 0 ||
-            guest_private_rmw128_read(instance, address,
-                                      &memory_low, &memory_high) != 0) {
+            (address & 15U) ||
+            !guest_atomic_memory_range_ok(instance, address, 16U) ||
+            guest_memory_read(instance, address, 64U, &memory_low) != 0 ||
+            guest_memory_read(instance, address + 8U, 64U, &memory_high) != 0) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;
         }
         equal = memory_low == expected_low && memory_high == expected_high;
-        if (guest_private_rmw128_write(
-                instance, address,
-                equal ? replacement_low : memory_low,
-                equal ? replacement_high : memory_high) != 0) {
+        if (guest_memory_write(instance, address, 64U,
+                               equal ? replacement_low : memory_low) != 0 ||
+            guest_memory_write(instance, address + 8U, 64U,
+                               equal ? replacement_high : memory_high) != 0) {
             instance->fault = DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS;
             instance->state = DRIVER_COMPAT_X64_FAULTED;
             break;

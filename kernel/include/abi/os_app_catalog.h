@@ -15,7 +15,12 @@ enum {
     OS_APP_ENTRY_TASK_MANAGER = 8,
     OS_APP_ENTRY_TERMINAL = 9,
     OS_APP_ENTRY_NOTIFICATION_CENTER = 10,
+    OS_APP_ENTRY_IMAGE_VIEWER = 11,
 };
+
+/* Bounded, read-only data passed to declared open handlers. */
+#define OS_APP_DATA_TEXT_MAX_BYTES 4096U
+#define OS_APP_DATA_BMP_MAX_BYTES (8U * 1024U * 1024U)
 
 /* System services share the immutable launch catalog, but are kept out of the
  * user-visible application list. Keep the high bit set to avoid app ID clashes. */
@@ -183,12 +188,18 @@ typedef struct {
           "user:os-wayland-welcome", NULL, \
           "/system/apps/notification-center", "os-notification-center", \
           OS_APP_RUNTIME_LINUX_ELF, OS_APP_CAPABILITY_DESKTOP_CONTROL, \
-          NULL, 0U, NULL, 0U, NULL, 0U)
+          NULL, 0U, NULL, 0U, NULL, 0U) \
+    ENTRY(OS_APP_ENTRY_IMAGE_VIEWER, "org.os.system.image-viewer", "Image Viewer", \
+          "user:os-wayland-welcome", NULL, "/system/apps/image-viewer", \
+          "os-image-viewer", OS_APP_RUNTIME_LINUX_ELF, 0, \
+          os_image_viewer_actions, 1U, os_image_viewer_data_types, 1U, NULL, 0U)
 
 static const os_app_action_v1_t os_text_viewer_actions[] = {
     {"open", "Open"},
 };
 static const char *const os_text_viewer_data_types[] = {"text/plain"};
+static const os_app_action_v1_t os_image_viewer_actions[] = {{"open", "Open"}};
+static const char *const os_image_viewer_data_types[] = {"image/bmp"};
 static const os_app_permission_request_v1_t
     os_clipboard_example_permissions[] = {
         {"notifications.send", "system-policy",

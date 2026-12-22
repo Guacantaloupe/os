@@ -1828,9 +1828,14 @@ static int runner_locks_quiescent(void) {
 static int runner_cleanup_shared_resources(
     driver_compat_x64_instance_t *instance) {
     int cleanup_failed = 0;
+    if (driver_compat_linux_shim_cleanup_timer_runtime(
+            &binding, instance) != 0)
+        cleanup_failed = 1;
     if (runner_cleanup_firmware_requests(instance) != 0)
         cleanup_failed = 1;
     if (driver_compat_linux_shim_cleanup_devm(&binding, instance) != 0)
+        cleanup_failed = 1;
+    if (driver_compat_linux_shim_cleanup_textsearch(&binding, instance) != 0)
         cleanup_failed = 1;
     if (runner_release_irq() != 0) cleanup_failed = 1;
     if (driver_compat_linux_shim_cleanup_dma(&binding, instance) != 0)

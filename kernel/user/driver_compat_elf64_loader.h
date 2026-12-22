@@ -105,6 +105,31 @@ typedef int (*driver_compat_elf64_symbol_crc_validator_t)(
 typedef int (*driver_compat_elf64_export_filter_t)(
     void *context, const char *symbol_name, uint32_t symbol_name_length);
 
+/* Optional shared-image linker. Symbol types use the ELF STT values. Return
+ * 0 for an authorized provider, 1 when no provider exists, or a negative value
+ * to deny the import. The resolver must enforce provider type, namespace and
+ * license policy. Versioned imports still pass the CRC validator. */
+typedef int (*driver_compat_elf64_link_symbol_resolver_t)(
+    void *context, const char *symbol_name, uint32_t symbol_name_length,
+    uint32_t symbol_type,
+    const driver_compat_elf64_module_metadata_t *module_metadata,
+    uint32_t *guest_address_out);
+
+typedef struct {
+    uint32_t guest_base;
+    /* Offset of this module's per-CPU template in the common GS area.
+     * Kernel-wide per-CPU imports retain their profile-defined offsets. */
+    uint32_t percpu_base;
+    driver_compat_elf64_link_symbol_resolver_t resolve_symbol;
+    void *context;
+} driver_compat_elf64_link_options_t;
+
+/* A helper thunk is emitted when the corresponding imported thunk is used. */
+typedef struct {
+    uint32_t imported_id;
+    uint32_t helper_id;
+} driver_compat_elf64_hostcall_dependency_t;
+
 typedef struct {
     uint32_t code_size;
     uint32_t readonly_data_size;
@@ -117,6 +142,11 @@ typedef struct {
     /* Guest data offset and size of the GS_BASE-relative per-CPU image. */
     uint32_t percpu_offset;
     uint32_t percpu_size;
+    /* Module-owned subrange of the per-CPU template, relative to data_output.
+     * Kernel-wide per-CPU storage precedes this range and is shared by modules. */
+    uint32_t module_percpu_offset;
+    uint32_t module_percpu_size;
+    uint32_t module_percpu_alignment;
     /* Read-only guest data offsets for resolved kernel data slots. */
     uint32_t kernel_data_slot_offsets[
         DRIVER_COMPAT_ELF64_KERNEL_DATA_SLOT_COUNT];
@@ -174,6 +204,50 @@ int driver_compat_elf64_load_linux_x86_64_filtered(
     uint8_t *data_output, uint32_t data_capacity,
     driver_compat_elf64_image_info_t *image_info);
 
+/* Relocate one module into a shared guest image. Output buffers and image
+ * metadata remain module-relative. Place code at guest_base and data directly
+ * after code_size in the final image. The caller owns image composition,
+ * executable permissions, per-CPU template placement, thunk routing, and
+ * provider lifetime. The base must
+ * satisfy every allocated section's alignment. No guest is started here. */
+int driver_compat_elf64_link_linux_x86_64(
+    const uint8_t *file, uint64_t file_size, const char *expected_vermagic,
+    driver_compat_elf64_import_resolver_t resolve_import,
+    driver_compat_elf64_percpu_resolver_t resolve_percpu,
+    driver_compat_elf64_kernel_data_resolver_t resolve_kernel_data,
+    uint32_t kernel_percpu_size,
+    driver_compat_elf64_symbol_crc_validator_t validate_symbol_crc,
+    driver_compat_elf64_export_filter_t export_filter, void *export_filter_context,
+    void *resolver_context, const driver_compat_elf64_link_options_t *link,
+    uint8_t *code_output, uint32_t code_capacity,
+    uint8_t *data_output, uint32_t data_capacity,
+    driver_compat_elf64_image_info_t *image_info);
+
+/* Shared-image variant with the same ABI helper thunks as the single-module
+ * loader. Helper IDs must be authorized by the eventual hostcall dispatcher. */
+int driver_compat_elf64_link_linux_x86_64_with_helpers(
+    const uint8_t *file, uint64_t file_size, const char *expected_vermagic,
+    driver_compat_elf64_import_resolver_t resolve_import,
+    driver_compat_elf64_percpu_resolver_t resolve_percpu,
+    driver_compat_elf64_kernel_data_resolver_t resolve_kernel_data,
+    uint32_t kernel_percpu_size,
+    driver_compat_elf64_symbol_crc_validator_t validate_symbol_crc,
+    driver_compat_elf64_export_filter_t export_filter, void *export_filter_context,
+    void *resolver_context, const driver_compat_elf64_link_options_t *link,
+    const driver_compat_elf64_hostcall_dependency_t *dependencies,
+    uint32_t dependency_count, uint8_t *code_output, uint32_t code_capacity,
+    uint8_t *data_output, uint32_t data_capacity,
+    driver_compat_elf64_image_info_t *image_info);
+
+/* Rewrite a linked module's import thunks to jump to the canonical DBT thunk
+ * block appended by driver_compat_x64_init_mapped(). broker_guest_base must
+ * equal that mapped image's size and broker_ids must be passed in the same
+ * order to the DBT initializer. All thunks are validated before any write. */
+int driver_compat_elf64_link_hostcall_thunks(
+    uint8_t *code, uint32_t code_capacity, uint32_t module_guest_base,
+    const driver_compat_elf64_image_info_t *image_info,
+    uint32_t broker_guest_base, const uint32_t *broker_ids, uint32_t broker_count);
+
 /* Parse, relocate, copy into a protected DBT guest, and validate every guest
  * instruction and static branch before returning a READY instance. The input
  * file pointer is read-only and used only during this call; after success, the
@@ -208,5 +282,23 @@ int driver_compat_elf64_load_linux_x86_64_instance_filtered(
     void *resolver_context, uint8_t *code_scratch, uint32_t code_capacity,
     uint8_t *data_scratch, uint32_t data_capacity,
     driver_compat_elf64_image_info_t *image_info);
+
+/* A helper thunk is emitted when the corresponding imported thunk is used.
+ * Helpers are supplied by the ABI personality and have no ELF symbol. */
+int driver_compat_elf64_load_linux_x86_64_instance_with_helpers(
+    driver_compat_x64_instance_t *instance, const uint8_t *file,
+    uint64_t file_size, const char *expected_vermagic,
+    driver_compat_elf64_import_resolver_t resolve_import,
+    driver_compat_elf64_percpu_resolver_t resolve_percpu,
+    driver_compat_elf64_kernel_data_resolver_t resolve_kernel_data,
+    uint32_t kernel_percpu_size,
+    driver_compat_elf64_symbol_crc_validator_t validate_symbol_crc,
+    driver_compat_elf64_export_filter_t export_filter,
+    void *export_filter_context, void *resolver_context,
+    uint8_t *code_scratch, uint32_t code_capacity,
+    uint8_t *data_scratch, uint32_t data_capacity,
+    driver_compat_elf64_image_info_t *image_info,
+    const driver_compat_elf64_hostcall_dependency_t *dependencies,
+    uint32_t dependency_count);
 
 #endif

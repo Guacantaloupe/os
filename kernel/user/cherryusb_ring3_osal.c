@@ -352,7 +352,7 @@ static int ring3_transfer_device_capabilities(ring3_thread_slot_t *slot,
                                                uint64_t broker_source) {
     uint64_t device_child = syscall4(
         SYS_THREAD_CAP_TRANSFER, device_source, child_id,
-        CAP_WRITE | CAP_DMA | CAP_INPUT, 0);
+        CAP_READ | CAP_WRITE | CAP_DMA | CAP_INPUT, 0);
     if (device_child == UINT64_MAX) return -1;
     uint64_t broker_child = syscall4(
         SYS_THREAD_CAP_TRANSFER, broker_source, child_id, CAP_WRITE, 0);

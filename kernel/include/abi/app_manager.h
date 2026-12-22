@@ -1,6 +1,8 @@
 #ifndef OS_ABI_APP_MANAGER_H
 #define OS_ABI_APP_MANAGER_H
 
+#include <stddef.h>
+#include <stdint.h>
 #include "ipc.h"
 #include "os_app_catalog.h"
 
@@ -43,6 +45,19 @@ enum {
 #define OS_APP_MANAGER_INSTALLED_LIMIT 32U
 #define OS_APP_MANAGER_INSTALLED_SNAPSHOT_MAGIC 0x314C5341U /* ASL1 */
 #define OS_APP_MANAGER_INSTALLED_SNAPSHOT_PAGES 3U
+
+/* Stable across installs and boots. Callers validate the application ID first. */
+static inline uint64_t os_app_manager_installed_entry_id(const char *id,
+                                                        size_t length) {
+    uint64_t hash = 14695981039346656037ULL;
+    if (!id || !length) return 0;
+    for (size_t i = 0; i < length; ++i) {
+        hash ^= (uint8_t)id[i];
+        hash *= 1099511628211ULL;
+    }
+    hash &= 0x3fffffffffffffffULL;
+    return OS_APP_MANAGER_INSTALLED_ENTRY_BASE | (hash ? hash : 1U);
+}
 
 /* Read-only bulk metadata returned by ENUMERATE_INSTALLED. It deliberately
  * contains no capability declarations, executable bytes, or launch rights.
@@ -121,7 +136,7 @@ _Static_assert(sizeof(os_app_manager_sideload_v1_t) == 322,
  *                                  were live.
  * LAUNCH_DATA_HANDLER request: data[1]=registered handler entry ID,
  *                              data[2]=(data type index << 32) | byte length
- *                                (currently limited to one 4096-byte page),
+ *                                (bounded by the declared data type),
  *                              cap_handle=readable MemoryObject capability
  *                              with CAP_GRANT, transferred with MOVE. The
  *                              handler must declare the "open" action and

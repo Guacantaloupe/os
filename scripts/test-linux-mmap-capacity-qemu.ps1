@@ -5,6 +5,8 @@ param(
     [Parameter(Mandatory = $true)][string]$SmokeImage,
     [string]$LinuxSmokeImage,
     [string]$ExtVolumeImage,
+    [switch]$RequireNoFollowFixture,
+    [switch]$RequireLargeAllocation,
     [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
     [ValidateRange(30, 600)][int]$WaitSeconds = 180
 )
@@ -15,7 +17,11 @@ $base = (Resolve-Path -LiteralPath $BaseEsp).Path
 $kernel = (Resolve-Path -LiteralPath $KernelImage).Path
 $smoke = (Resolve-Path -LiteralPath $SmokeImage).Path
 if ($Architecture -eq 'x86_64' -and -not $ExtVolumeImage) {
-    $ExtVolumeImage = 'build/kwin-ext-volume.img'
+    $ExtVolumeImage = 'build/linux-test-volume.img'
+    if (-not (Test-Path -LiteralPath $ExtVolumeImage -PathType Leaf)) {
+        & (Join-Path $PSScriptRoot 'build-linux-test-volume.ps1') -NoFollowFixture:$RequireNoFollowFixture
+        if ($LASTEXITCODE) { throw 'Could not build Linux test volume.' }
+    }
 }
 if ($LinuxSmokeImage) { $LinuxSmokeImage = (Resolve-Path -LiteralPath $LinuxSmokeImage).Path }
 if ($ExtVolumeImage) { $ExtVolumeImage = (Resolve-Path -LiteralPath $ExtVolumeImage).Path }
@@ -81,8 +87,14 @@ if ($Architecture -eq 'aarch64') {
         '-drive', "format=raw,readonly=on,file=fat:$boot", '-netdev', 'user,id=net0',
         '-device', 'virtio-net-device,netdev=net0')
     $marker = 'AArch64 mlibc mmap capacity and recovery'
-    $required = @("$marker PASS")
-    $failures = @("$marker FAIL")
+    $required = @("$marker PASS", 'AArch64 mlibc SCM_RIGHTS batches PASS', 'AArch64 mlibc file descriptor capacity PASS', 'AArch64 mlibc realtime timerfd PASS', 'AArch64 mlibc mmap table growth PASS', 'AArch64 mlibc FAT file identities PASS',
+        'AArch64 mlibc munmap multiple VMAs and holes PASS',
+        'AArch64 mlibc epoll descriptor poll and select PASS',
+        'AArch64 mlibc initial stack limit PASS')
+    $failures = @("$marker FAIL", 'AArch64 mlibc SCM_RIGHTS batches FAIL', 'AArch64 mlibc realtime timerfd FAIL', 'AArch64 mlibc FAT file identities FAIL',
+        'AArch64 mlibc munmap multiple VMAs and holes FAIL',
+        'AArch64 mlibc epoll descriptor poll and select FAIL',
+        'AArch64 mlibc initial stack limit FAIL')
 } else {
     $qemu = 'C:/Program Files/qemu/qemu-system-x86_64.exe'
     $argsList = @('-accel', $Accel, '-machine', 'q35', '-m', '1024', '-smp', '4',
@@ -90,13 +102,34 @@ if ($Architecture -eq 'aarch64') {
         '-drive', "if=none,id=bootfat,format=raw,readonly=on,file=fat:$boot",
         '-device', 'virtio-blk-pci,drive=bootfat,bootindex=0', '-L', 'C:/Program Files/qemu/share')
     $marker = 'mlibc mmap capacity and recovery'
-    $required = @("$marker PASS", 'mlibc 1152 adjacent mmap intervals PASS',
-        'mlibc KSharedDataCache allocation PASS', 'mlibc Linux VM compatibility PASS',
-        'mlibc concurrent mmap syscall returns PASS', 'smp migration PASS: 8 switches',
+    $required = @("$marker PASS", 'mlibc SCM_RIGHTS batches PASS', 'mlibc file descriptor capacity PASS', 'mlibc realtime timerfd PASS', 'mlibc mmap table growth PASS', 'mlibc FAT file identities PASS',
+        'mlibc munmap multiple VMAs and holes PASS',
+        'mlibc 1152 adjacent mmap intervals PASS',
+        'mlibc file allocation PASS', 'mlibc Linux VM compatibility PASS',
+        'mlibc concurrent mmap syscall returns PASS',
+        'mlibc epoll descriptor poll and select PASS', 'mlibc initial stack limit PASS',
+        'smp migration PASS: 8 switches',
         'smp pinned progress PASS: 4 CPUs')
-    $failures = @("$marker FAIL", 'mlibc 1152 adjacent mmap intervals FAIL',
-        'mlibc KSharedDataCache allocation FAIL', 'mlibc Linux VM compatibility FAIL',
-        'mlibc concurrent mmap syscall returns FAIL')
+    $failures = @("$marker FAIL", 'mlibc SCM_RIGHTS batches FAIL', 'mlibc realtime timerfd FAIL', 'mlibc FAT file identities FAIL',
+        'mlibc munmap multiple VMAs and holes FAIL',
+        'mlibc 1152 adjacent mmap intervals FAIL',
+        'mlibc file allocation FAIL', 'mlibc Linux VM compatibility FAIL',
+        'mlibc concurrent mmap syscall returns FAIL',
+        'mlibc epoll descriptor poll and select FAIL', 'mlibc initial stack limit FAIL')
+}
+if ($RequireNoFollowFixture) {
+    $prefix = if ($Architecture -eq 'aarch64') { 'AArch64 ' } else { '' }
+    $required += "${prefix}mlibc O_NOFOLLOW symlink PASS"
+    $failures += "${prefix}mlibc O_NOFOLLOW symlink FAIL"
+    $required += "${prefix}mlibc POSIX record locks PASS"
+    $failures += "${prefix}mlibc POSIX record locks FAIL"
+}
+if ($RequireLargeAllocation) {
+    if ($Architecture -ne 'x86_64') {
+        throw '-RequireLargeAllocation requires the x86-64 cache smoke.'
+    }
+    $required += 'mlibc large file allocation PASS'
+    $failures += 'mlibc large file allocation FAIL'
 }
 $argsList += @('-serial', "file:$log")
 if ($Architecture -eq 'x86_64') {

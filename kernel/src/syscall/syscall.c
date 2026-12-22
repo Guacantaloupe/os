@@ -4,11 +4,11 @@
 #include "../kprintf.h"
 #include "../time/clock.h"
 #include "../../include/abi/syscall.h"
+#include "../../include/abi/linux_stack.h"
 #include "../../include/abi/driver_manager_service.h"
 
-volatile int kwin_nested_outer_connected;
-
 #define LINUX_ERRNO_EACCES 13
+#define LINUX_ERRNO_EXDEV 18
 #define LINUX_EACCES 13
 
 #define LINUX_ENOPROTOOPT 92
@@ -17,11 +17,16 @@ volatile int kwin_nested_outer_connected;
 #define LINUX_EOVERFLOW 75
 #define LINUX_EADDRINUSE 98
 #define LINUX_ENOSPC 28
+#define LINUX_ELOOP 40
+/* The VFS reports POSIX inode modes, including the final link type. */
+#define LINUX_MODE_TYPE_MASK 0xf000U
+#define LINUX_MODE_SYMLINK 0xa000U
 #define LINUX_EISCONN 106
 #define LINUX_ENOTCONN 107
 #define LINUX_ECONNREFUSED 111
 #ifndef LINUX_EBADF
 #define LINUX_EBADF 9
+#define LINUX_EIO 5
 #endif
 #ifndef LINUX_EPERM
 #define LINUX_EPERM 1
@@ -87,6 +92,7 @@ volatile int kwin_nested_outer_connected;
 #define LINUX_TFD_NONBLOCK 04000U
 #define LINUX_TFD_CLOEXEC 02000000U
 #define LINUX_TFD_TIMER_ABSTIME 1U
+#define LINUX_TFD_TIMER_CANCEL_ON_SET 2U
 #define LINUX_TFD_FLAGS (LINUX_TFD_NONBLOCK | LINUX_TFD_CLOEXEC)
 #ifndef LINUX_EAGAIN
 #define LINUX_EAGAIN 11
@@ -113,6 +119,7 @@ volatile int kwin_nested_outer_connected;
 #define LINUX_SCM_RIGHTS 1
 #define LINUX_CMSG_HEADER_SIZE 16U
 #define LINUX_CMSG_ALIGNMENT 8U
+#define LINUX_SCM_MAX_FD THREAD_LINUX_FD_PASS_LIMIT
 #define LINUX_FILE_IO_MAX 65536ULL
 #define LINUX_FD_LIMIT THREAD_LINUX_FD_LIMIT
 #define LINUX_CMSG_ALIGN(value) \
@@ -202,6 +209,8 @@ _Static_assert(sizeof(linux_signalfd_siginfo_t) == 128,
 #include "../serial.h"
 #include "../smp.h"
 #include "../storage/vfs.h"
+#include "../storage/session_credential.h"
+#include "linux_record_locks.h"
 #include "../storage/block.h"
 #include "../rng.h"
 #include "../string.h"
@@ -276,7 +285,7 @@ static int linux_vfs_path_scope_empty(
 
 static int linux_vfs_path_allowed(const thread_linux_process_t *process,
                                   const char *path) {
-    if (!process || !path) return 0;
+    if (!process || !path || session_credential_path_reserved(path)) return 0;
     if (process->vfs_scoped_roots_enabled) {
         for (uint32_t i = 0; i < process->vfs_read_root_count; ++i)
             if (linux_vfs_path_matches_root(process->vfs_read_roots[i],
@@ -296,7 +305,7 @@ static int linux_vfs_path_allowed(const thread_linux_process_t *process,
 /* Extra roots are data-browse grants; they do not authorize code loading. */
 static int linux_vfs_exec_path_allowed(
     const thread_linux_process_t *process, const char *path) {
-    if (!process || !path) return 0;
+    if (!process || !path || session_credential_path_reserved(path)) return 0;
     if (process->vfs_scoped_roots_enabled) {
         for (uint32_t i = 0; i < process->vfs_exec_root_count; ++i)
             if (linux_vfs_path_matches_root(process->vfs_exec_roots[i],
@@ -311,6 +320,7 @@ static int linux_vfs_exec_path_allowed(
 static int linux_vfs_write_path_allowed(
     const thread_linux_process_t *process, const char *path) {
     if (!process || !path ||
+        session_credential_path_reserved(path) || strcmp(path, "/data") == 0 ||
         !(process->vfs_rights & THREAD_LINUX_VFS_WRITE))
         return 0;
     if (!process->vfs_scoped_roots_enabled)
@@ -330,10 +340,147 @@ static int user_range(thread_t *t, uint64_t addr, uint64_t len,
 static int linux_epoll_pwait(thread_t *thread, uint32_t epfd,
                              uint64_t user_events, int max_events,
                              int timeout, uint64_t user_sigmask,
-                             uint64_t sigset_size);
+                             uint64_t sigset_size,
+                             thread_linux_epoll_t *peek_epoll);
 extern uint64_t apic_ticks(void);
 static uint64_t linux_vfs_lock_acquire(void);
 static void linux_vfs_lock_release(uint64_t flags);
+static int linux_socket_reference_add(thread_linux_socket_t *socket);
+static int linux_socket_reference_drop(thread_linux_socket_t *socket);
+#if defined(__aarch64__)
+static void linux_aarch64_socket_close_deferred(thread_linux_socket_t *socket);
+#else
+static void linux_socket_close_deferred(thread_linux_socket_t *socket);
+#endif
+
+/* Linux's 64-bit struct flock layout is shared by x86-64 and AArch64. */
+typedef struct {
+    int16_t type, whence;
+    uint32_t padding;
+    int64_t start, length;
+    int32_t pid;
+    uint32_t trailing_padding;
+} linux_flock64_t;
+_Static_assert(sizeof(linux_flock64_t) == 32, "Linux flock layout");
+
+static linux_record_lock_t linux_record_locks[LINUX_RECORD_LOCK_CAPACITY];
+static spinlock_t linux_record_lock_guard = SPINLOCK_INIT;
+
+/* Call while the descriptor table is locked when closing or replacing an fd. */
+static void linux_record_close(thread_linux_process_t *process, vfs_file_t *file) {
+    const void *device;
+    uint64_t inode;
+    if (!process || vfs_file_lock_identity(file, &device, &inode) != 0) return;
+    uint64_t flags = spin_lock_irqsave(&linux_record_lock_guard);
+    linux_record_drop(linux_record_locks, process, device, inode);
+    spin_unlock_irqrestore(&linux_record_lock_guard, flags);
+}
+
+static void linux_record_close_all(thread_linux_process_t *process) {
+    uint64_t flags = spin_lock_irqsave(&linux_record_lock_guard);
+    linux_record_drop(linux_record_locks, process, NULL, 0);
+    spin_unlock_irqrestore(&linux_record_lock_guard, flags);
+}
+
+static void linux_record_exec(thread_linux_process_t *old_process,
+                              thread_linux_process_t *new_process) {
+    uint64_t flags = spin_lock_irqsave(&linux_record_lock_guard);
+    for (unsigned int i = 0; i < LINUX_RECORD_LOCK_CAPACITY; ++i)
+        if (linux_record_locks[i].owner == old_process)
+            linux_record_locks[i].owner = new_process;
+    spin_unlock_irqrestore(&linux_record_lock_guard, flags);
+}
+
+static int linux_record_fcntl(thread_t *thread, uint64_t fd, uint64_t command,
+                              uint64_t address) {
+    linux_flock64_t lock;
+    if (!thread || !thread->linux_process || fd >= THREAD_LINUX_FD_LIMIT)
+        return -LINUX_EBADF;
+    if (copy_from_user(thread, address, &lock, sizeof(lock)) != 0)
+        return -LINUX_EFAULT;
+    if (lock.type < LINUX_RECORD_READ || lock.type > LINUX_RECORD_UNLOCK ||
+        (command == 5 && lock.type == LINUX_RECORD_UNLOCK) ||
+        lock.whence < 0 || lock.whence > 2) return -LINUX_EINVAL;
+
+    thread_linux_process_t *process = thread->linux_process;
+    uint64_t flags = spin_lock_irqsave(&process->lock);
+    vfs_file_t *file = process->fds[fd];
+    uint32_t access = process->fd_open_flags[fd] & 3U;
+    int retained = file && vfs_file_retain(file) == 0;
+    spin_unlock_irqrestore(&process->lock, flags);
+    if (!retained) return -LINUX_EBADF;
+
+    int result = 0;
+    int64_t base = 0;
+    if (lock.whence != 0) {
+        uint64_t vfs_flags = linux_vfs_lock_acquire();
+        vfs_node_info_t info;
+        uint64_t value = lock.whence == 1 ? vfs_tell(file) :
+            vfs_fstat(file, &info) == 0 ? info.size : UINT64_MAX;
+        linux_vfs_lock_release(vfs_flags);
+        if (value > INT64_MAX) result = -LINUX_EINVAL;
+        else base = (int64_t)value;
+    }
+    int64_t first = 0, last = INT64_MAX;
+    if (!result && (__builtin_add_overflow(base, lock.start, &first) || first < 0))
+        result = -LINUX_EINVAL;
+    if (!result && lock.length > 0 &&
+        __builtin_add_overflow(first, lock.length - 1, &last)) result = -LINUX_EINVAL;
+    if (!result && lock.length < 0) {
+        int64_t lower;
+        if (__builtin_add_overflow(first, lock.length, &lower) || lower < 0)
+            result = -LINUX_EINVAL;
+        else { last = first - 1; first = lower; }
+    }
+    if (!result && command != 5 &&
+        ((lock.type == LINUX_RECORD_READ && access == 1) ||
+         (lock.type == LINUX_RECORD_WRITE && access == 0))) result = -LINUX_EBADF;
+    const void *device = NULL;
+    uint64_t inode = 0;
+    if (!result && vfs_file_lock_identity(file, &device, &inode) != 0)
+        result = -LINUX_EINVAL;
+    uint64_t id = thread->group_id ? thread->group_id : thread->id;
+    linux_record_lock_t request = { device, process, inode, first, last,
+        id <= INT32_MAX ? (int32_t)id : 0, lock.type };
+    while (!result) {
+        flags = spin_lock_irqsave(&process->lock);
+        if (process->fds[fd] != file) {
+            spin_unlock_irqrestore(&process->lock, flags);
+            result = -LINUX_EBADF;
+            break;
+        }
+        uint64_t guard = spin_lock_irqsave(&linux_record_lock_guard);
+        if (command == 5) {
+            linux_record_lock_t conflict;
+            if (linux_record_conflict(linux_record_locks, &request, &conflict)) {
+                lock.type = conflict.type;
+                lock.whence = 0;
+                lock.start = conflict.first;
+                lock.length = conflict.last == INT64_MAX ? 0 :
+                    conflict.last - conflict.first + 1;
+                lock.pid = conflict.pid;
+            } else lock.type = LINUX_RECORD_UNLOCK;
+        } else {
+            int rc = linux_record_set(linux_record_locks, &request);
+            result = rc == -1 ? -LINUX_EAGAIN : rc == -2 ? -37 : 0;
+        }
+        spin_unlock_irqrestore(&linux_record_lock_guard, guard);
+        spin_unlock_irqrestore(&process->lock, flags);
+        if (result != -LINUX_EAGAIN || command != 7) break;
+        uint64_t pending = __atomic_load_n(&thread->linux_pending_signal_mask,
+                                           __ATOMIC_ACQUIRE) |
+            __atomic_load_n(&process->linux_pending_signal_mask, __ATOMIC_ACQUIRE);
+        if (pending & ~thread->linux_signal_mask) { result = -4; break; }
+        sched_sleep_ticks(1);
+        result = 0;
+    }
+    if (!result && command == 5 &&
+        copy_to_user(thread, address, &lock, sizeof(lock)) != 0) result = -LINUX_EFAULT;
+    uint64_t vfs_flags = linux_vfs_lock_acquire();
+    (void)vfs_close(file);
+    linux_vfs_lock_release(vfs_flags);
+    return result;
+}
 #if defined(__aarch64__)
 extern int aarch64_platform_stall_microseconds(uint32_t microseconds);
 #endif
@@ -355,6 +502,34 @@ static uint64_t linux_mmap_lock_idle(thread_linux_process_t *process) {
     }
 }
 
+/* Called with mmap_lock held and no pointers into mmaps retained by the
+ * caller. Keep indices stable across growth, including during VMA splits. */
+static int linux_mmap_reserve_slots(thread_linux_process_t *process,
+                                    uint32_t required) {
+    if (required > THREAD_LINUX_MMAP_LIMIT - process->mmap_count) return -1;
+    uint32_t needed = process->mmap_count + required;
+    if (needed <= process->mmap_capacity) return 0;
+    uint32_t capacity = process->mmap_capacity
+        ? process->mmap_capacity : THREAD_LINUX_MMAP_INITIAL_CAPACITY;
+    while (capacity < needed) {
+        if (capacity >= THREAD_LINUX_MMAP_LIMIT / 2U) {
+            capacity = THREAD_LINUX_MMAP_LIMIT;
+            break;
+        }
+        capacity *= 2U;
+    }
+    thread_linux_mmap_region_t *entries = kmalloc((size_t)capacity * sizeof(*entries));
+    if (!entries) return -1;
+    memset(entries, 0, (size_t)capacity * sizeof(*entries));
+    if (process->mmap_capacity)
+        memcpy(entries, process->mmaps,
+               (size_t)process->mmap_capacity * sizeof(*entries));
+    kfree(process->mmaps);
+    process->mmaps = entries;
+    process->mmap_capacity = capacity;
+    return 0;
+}
+
 static uint64_t linux_msync_shared(thread_t *thread, uint64_t start,
                                     uint64_t end) {
     thread_linux_process_t *process = thread->linux_process;
@@ -365,7 +540,7 @@ static uint64_t linux_msync_shared(thread_t *thread, uint64_t start,
     int error = 0;
     while (cursor < end) {
         thread_linux_mmap_region_t *region = NULL;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *candidate = &process->mmaps[i];
             if (candidate->pages && cursor >= candidate->address &&
                 cursor < candidate->address + candidate->pages * PAGE_SIZE) {
@@ -380,7 +555,7 @@ static uint64_t linux_msync_shared(thread_t *thread, uint64_t start,
         cursor = start;
         while (cursor < end) {
             thread_linux_mmap_region_t *region = NULL;
-            for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                 thread_linux_mmap_region_t *candidate = &process->mmaps[i];
                 if (candidate->pages && cursor >= candidate->address &&
                     cursor < candidate->address + candidate->pages * PAGE_SIZE) {
@@ -788,8 +963,24 @@ static uint64_t linux_timerfd_ticks(const linux_timespec64_t *ts) {
     return ticks > UINT64_MAX - fraction ? UINT64_MAX : ticks + fraction;
 }
 
+/* Absolute realtime timers use epoch ticks. Relative timers use monotonic
+ * ticks so changes to the wall clock cannot alter their duration. */
+static uint64_t linux_timerfd_now(int realtime, uint64_t monotonic) {
+    if (!realtime) return monotonic;
+    kernel_timespec64_t ts;
+    if (kernel_clock_get_realtime(monotonic, &ts) != 0 || ts.tv_sec < 0 ||
+        (uint64_t)ts.tv_sec > UINT64_MAX / KERNEL_CLOCK_TICK_HZ)
+        return UINT64_MAX;
+    uint64_t ticks = (uint64_t)ts.tv_sec * KERNEL_CLOCK_TICK_HZ;
+    uint64_t fraction = (uint64_t)ts.tv_nsec / KERNEL_CLOCK_TICK_INCREMENT_NS;
+    return ticks > UINT64_MAX - fraction ? UINT64_MAX : ticks + fraction;
+}
+
 static void linux_timerfd_update_locked(thread_linux_eventfd_t *timerfd,
                                          uint64_t now) {
+    if (timerfd && timerfd->timerfd_deadline_realtime)
+        now = linux_timerfd_now(1, now);
+    if (now == UINT64_MAX) return;
     if (!timerfd || !timerfd->is_timerfd || !timerfd->deadline_ticks ||
         now < timerfd->deadline_ticks) return;
     uint64_t previous_counter = timerfd->counter;
@@ -812,13 +1003,17 @@ static void linux_timerfd_update_locked(thread_linux_eventfd_t *timerfd,
 
 static int linux_timerfd_create(thread_t *thread, int clockid, uint32_t flags) {
     if (!thread || !thread->linux_process) return -LINUX_EBADF;
-    if (clockid != 1 || (flags & ~LINUX_TFD_FLAGS)) return -LINUX_EINVAL;
+    if ((clockid != 0 && clockid != 1) || (flags & ~LINUX_TFD_FLAGS))
+        return -LINUX_EINVAL;
+    if (clockid == 0 && linux_timerfd_now(1, apic_ticks()) == UINT64_MAX)
+        return -LINUX_EIO;
     thread_linux_eventfd_t *timerfd = kmalloc(sizeof(*timerfd));
     if (!timerfd) return -LINUX_ENOMEM;
     memset(timerfd, 0, sizeof(*timerfd));
     timerfd->refs = 1;
     timerfd->flags = flags;
     timerfd->is_timerfd = 1;
+    timerfd->timerfd_clock_realtime = clockid == 0;
     thread_linux_process_t *process = thread->linux_process;
     uint64_t lock_flags = spin_lock_irqsave(&process->lock);
     uint32_t fd = 3;
@@ -837,7 +1032,8 @@ static int64_t linux_timerfd_settime(thread_t *thread, uint64_t fd,
                                      uint64_t old_ptr) {
     if (!thread || !thread->linux_process || fd >= THREAD_LINUX_FD_LIMIT)
         return -LINUX_EBADF;
-    if (flags & ~LINUX_TFD_TIMER_ABSTIME) return -LINUX_EINVAL;
+    if (flags & ~(LINUX_TFD_TIMER_ABSTIME | LINUX_TFD_TIMER_CANCEL_ON_SET))
+        return -LINUX_EINVAL;
     linux_itimerspec64_t value, old = {0};
     if (!new_ptr || !user_range(thread, new_ptr, sizeof(value), 0) ||
         copy_from_user(thread, new_ptr, &value, sizeof(value)) != 0)
@@ -851,19 +1047,32 @@ static int64_t linux_timerfd_settime(thread_t *thread, uint64_t fd,
     if (!timerfd || !timerfd->is_timerfd || linux_eventfd_retain(timerfd)) {
         spin_unlock_irqrestore(&process->lock, lock_flags); return -LINUX_EBADF;
     }
-    uint64_t now = apic_ticks();
-    linux_timerfd_update_locked(timerfd, now);
+    uint64_t monotonic = apic_ticks();
+    int realtime_deadline = timerfd->timerfd_clock_realtime &&
+                            (flags & LINUX_TFD_TIMER_ABSTIME);
+    uint64_t now = linux_timerfd_now(realtime_deadline, monotonic);
+    if (now == UINT64_MAX) {
+        int free_timerfd = linux_eventfd_drop(timerfd);
+        spin_unlock_irqrestore(&process->lock, lock_flags);
+        if (free_timerfd) kfree(timerfd);
+        return -LINUX_EIO;
+    }
+    linux_timerfd_update_locked(timerfd, monotonic);
+    uint64_t old_now = linux_timerfd_now(timerfd->timerfd_deadline_realtime,
+                                         monotonic);
     old.it_interval.tv_sec = (int64_t)(timerfd->interval_ticks /
                                         KERNEL_CLOCK_TICK_HZ);
     old.it_interval.tv_nsec =
         (int64_t)(timerfd->interval_ticks % KERNEL_CLOCK_TICK_HZ) *
         KERNEL_CLOCK_TICK_INCREMENT_NS;
-    uint64_t remaining = timerfd->deadline_ticks > now ? timerfd->deadline_ticks - now : 0;
+    uint64_t remaining = old_now != UINT64_MAX && timerfd->deadline_ticks > old_now
+        ? timerfd->deadline_ticks - old_now : 0;
     old.it_value.tv_sec = (int64_t)(remaining / KERNEL_CLOCK_TICK_HZ);
     old.it_value.tv_nsec =
         (int64_t)(remaining % KERNEL_CLOCK_TICK_HZ) *
         KERNEL_CLOCK_TICK_INCREMENT_NS;
     timerfd->interval_ticks = interval;
+    timerfd->timerfd_deadline_realtime = realtime_deadline;
     timerfd->deadline_ticks = !initial ? 0 :
         ((flags & LINUX_TFD_TIMER_ABSTIME) ? initial :
          (initial > UINT64_MAX - now ? UINT64_MAX : now + initial));
@@ -892,8 +1101,13 @@ static int64_t linux_timerfd_gettime(thread_t *thread, uint64_t fd,
     if (!timerfd || !timerfd->is_timerfd || linux_eventfd_retain(timerfd)) {
         spin_unlock_irqrestore(&process->lock, lock_flags); return -LINUX_EBADF;
     }
-    uint64_t now = apic_ticks();
-    linux_timerfd_update_locked(timerfd, now);
+    uint64_t monotonic = apic_ticks();
+    linux_timerfd_update_locked(timerfd, monotonic);
+    uint64_t now = linux_timerfd_now(timerfd->timerfd_deadline_realtime,
+                                    monotonic);
+    if (now == UINT64_MAX) {
+        spin_unlock_irqrestore(&process->lock, lock_flags); return -LINUX_EIO;
+    }
     linux_itimerspec64_t value = {0};
     value.it_interval.tv_sec = (int64_t)(timerfd->interval_ticks /
                                           KERNEL_CLOCK_TICK_HZ);
@@ -1278,7 +1492,6 @@ static void windows_vfs_path_release_locked(thread_t *owner, uint32_t slot) {
 #define LINUX_E2BIG 7
 #define LINUX_ENOEXEC 8
 #define LINUX_EACCES 13
-#define LINUX_EIO 5
 #define LINUX_EFAULT 14
 #define LINUX_EINVAL 22
 #define LINUX_ECHILD 10
@@ -1298,6 +1511,15 @@ static void windows_vfs_path_release_locked(thread_t *owner, uint32_t slot) {
 #define LINUX_A64_ENOENT 2
 #define LINUX_A64_EISDIR 21
 #endif
+
+/* An epoll descriptor is readable while it has a deliverable event. Polling
+ * it must leave edge-triggered and one-shot events untouched. */
+static short linux_epoll_poll_ready(thread_t *thread,
+                                    thread_linux_epoll_t *epoll, short events) {
+    if (!(events & POLLIN)) return 0;
+    int ready = linux_epoll_pwait(thread, 0, 0, 1, 0, 0, 0, epoll);
+    return ready < 0 ? POLLERR : ready ? POLLIN : 0;
+}
 
 static short linux_poll_events_to_kernel(short events) {
     unsigned int input = (unsigned short)events;
@@ -1659,7 +1881,7 @@ static int linux_proc_maps_open(thread_t *thread, vfs_file_t **out) {
         while (part < end) {
             uint64_t limit = end;
             int shared = 0;
-            for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                 const thread_linux_mmap_region_t *region = &process->mmaps[i];
                 if (!region->pages) continue;
                 uint64_t region_end = region->address + region->pages * PAGE_SIZE;
@@ -1804,14 +2026,57 @@ void syscall_vfs_lock_release_kernel(void) {
     linux_vfs_lock_release(0);
 }
 
+static uint64_t linux_session_credential_syscall(thread_t *thread,
+    uint64_t operation, uint64_t address, uint64_t size) {
+    if (!thread || !thread->linux_process ||
+        !thread->linux_process->session_credential_allowed)
+        return (uint64_t)(int64_t)-LINUX_EPERM;
+    if (size != sizeof(os_session_credential_v1_t) || !address ||
+        (operation != OS_SESSION_CREDENTIAL_LOAD &&
+         operation != OS_SESSION_CREDENTIAL_CREATE &&
+         operation != OS_SESSION_CREDENTIAL_REPLACE))
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    os_session_credential_v1_t credential = {0};
+    int result;
+    if (operation != OS_SESSION_CREDENTIAL_LOAD &&
+        copy_from_user(thread, address, &credential, sizeof(credential)) != 0) {
+        result = -LINUX_EFAULT;
+    } else {
+        uint64_t flags = linux_vfs_lock_acquire();
+        result = operation == OS_SESSION_CREDENTIAL_LOAD
+            ? session_credential_load(&credential)
+            : operation == OS_SESSION_CREDENTIAL_CREATE
+                ? session_credential_create(&credential)
+                : session_credential_replace(&credential);
+        linux_vfs_lock_release(flags);
+    }
+    if (result == OS_SESSION_CREDENTIAL_OK && operation == OS_SESSION_CREDENTIAL_LOAD &&
+        copy_to_user(thread, address, &credential, sizeof(credential)) != 0)
+        result = -LINUX_EFAULT;
+    volatile uint8_t *bytes = (volatile uint8_t *)&credential;
+    for (size_t i = 0; i < sizeof(credential); ++i) bytes[i] = 0;
+    return (uint64_t)(int64_t)result;
+}
 
-/* File references queued in AF_UNIX ancillary data remain owned by the
+
+static void linux_pipe_reference_release(thread_linux_socket_t *pipe) {
+    if (!pipe || !linux_socket_reference_drop(pipe)) return;
+#if defined(__aarch64__)
+    linux_aarch64_socket_close_deferred(pipe);
+#else
+    linux_socket_close_deferred(pipe);
+#endif
+}
+
+/* References queued in AF_UNIX ancillary data remain owned by the
  * message until recvmsg installs them in a process descriptor table. */
 static void linux_local_fd_batches_release(thread_linux_fd_batch_t *batch) {
     while (batch) {
         thread_linux_fd_batch_t *next = batch->next;
-        for (uint16_t i = 0; i < batch->count; ++i)
+        for (uint16_t i = 0; i < batch->count; ++i) {
             if (batch->files[i]) (void)vfs_close(batch->files[i]);
+            if (batch->pipes[i]) linux_pipe_reference_release(batch->pipes[i]);
+        }
         kfree(batch);
         batch = next;
     }
@@ -2036,14 +2301,6 @@ static thread_linux_socket_t *linux_local_socket_create(thread_t *creator,
     return socket;
 }
 
-static int kwin_nested_socket_name(const char *name) {
-    static const char suffix[] = "wayland-kde";
-    size_t name_length = strlen(name);
-    size_t suffix_length = sizeof(suffix) - 1U;
-    return name_length >= suffix_length &&
-           strcmp(name + name_length - suffix_length, suffix) == 0;
-}
-
 static int linux_local_socket_bind_name(thread_linux_socket_t *socket,
                                         thread_t *thread,
                                         const uint8_t *address,
@@ -2079,10 +2336,7 @@ static int linux_local_socket_bind_name(thread_linux_socket_t *socket,
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
     if (rc == 0 && thread && thread->linux_process &&
         thread->linux_process->wayland_socket_trace) {
-        if (kwin_nested_socket_name(name))
-            kprintf("kwin-nested: private Wayland socket bound\n");
-        else
-            kprintf("kwin-nested: bound local socket %s\n", name);
+        kprintf("wayland socket: bound local socket %s\n", name);
     }
     return rc;
 }
@@ -2164,17 +2418,10 @@ static int linux_local_socket_connect(thread_t *thread,
         server = NULL;
     }
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
-    if (rc == 0 && thread && thread->linux_process) {
-        if (thread->linux_process->wayland_socket_trace &&
-            strcmp(name, "/os-wayland-0") == 0) {
-            __atomic_store_n(&kwin_nested_outer_connected, 1,
-                             __ATOMIC_RELEASE);
-            kprintf("kwin-nested: connected to outer Wayland compositor\n");
-        }
-        else if (kwin_nested_socket_name(name))
-            kprintf("wayland client: connected to KWin private socket %s (thread %s)\n",
-                    name, thread->name ? thread->name : "unknown");
-    }
+    if (rc == 0 && thread && thread->linux_process &&
+        thread->linux_process->wayland_socket_trace)
+        kprintf("wayland socket: connected to %s (thread %s)\n",
+                name, thread->name ? thread->name : "unknown");
     if (server) linux_local_socket_close(server);
     return rc;
 }
@@ -3162,7 +3409,7 @@ static thread_linux_mmap_region_t *linux_mmap_private_tail(
     uint32_t prot) {
     thread_linux_mmap_region_t *tail = NULL;
     uint64_t end = address + pages * PAGE_SIZE;
-    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
         thread_linux_mmap_region_t *region = &process->mmaps[i];
         if (!region->pages) continue;
         uint64_t region_end = region->address + region->pages * PAGE_SIZE;
@@ -3192,7 +3439,7 @@ static int linux_mmap_isolate_private(thread_linux_process_t *process,
                                        uint64_t address, uint64_t pages) {
     if (!pages || pages > (UINT64_MAX - address) / PAGE_SIZE) return -LINUX_EINVAL;
     uint64_t end = address + pages * PAGE_SIZE;
-    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
         thread_linux_mmap_region_t *region = &process->mmaps[i];
         if (!region->pages || region->flags != THREAD_LINUX_MMAP_ANONYMOUS ||
             region->backing_file || address < region->address ||
@@ -3202,7 +3449,9 @@ static int linux_mmap_isolate_private(thread_linux_process_t *process,
         uint32_t needed = (address != region->address) + (end != region_end);
         uint32_t slots[2], count = 0;
         if (!needed) return 0;
-        for (uint32_t j = 0; j < THREAD_LINUX_MMAP_LIMIT && count < needed; ++j)
+        if (linux_mmap_reserve_slots(process, needed) != 0) return -LINUX_ENOMEM;
+        region = &process->mmaps[i];
+        for (uint32_t j = 0; j < process->mmap_capacity && count < needed; ++j)
             if (!process->mmaps[j].pages) slots[count++] = j;
         if (count != needed) return -LINUX_ENOMEM;
         uint32_t next = 0;
@@ -3236,7 +3485,7 @@ static void linux_mmap_join_private(thread_linux_process_t *process,
         region->prot == UINT32_MAX) return;
     for (;;) {
         int joined = 0;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *other = &process->mmaps[i];
             if (other == region || !other->pages ||
                 other->flags != THREAD_LINUX_MMAP_ANONYMOUS || other->backing_file ||
@@ -3265,7 +3514,7 @@ static int linux_mmap_unmap_private(thread_t *thread, uint64_t address,
     thread_linux_process_t *process = thread->linux_process;
     if (!pages || pages > (UINT64_MAX - address) / PAGE_SIZE) return -LINUX_EINVAL;
     uint64_t end = address + pages * PAGE_SIZE;
-    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
         thread_linux_mmap_region_t *region = &process->mmaps[i];
         if (!region->pages || region->flags != THREAD_LINUX_MMAP_ANONYMOUS ||
             region->backing_file || address < region->address ||
@@ -3276,7 +3525,7 @@ static int linux_mmap_unmap_private(thread_t *thread, uint64_t address,
         uint64_t right = (region_end - end) / PAGE_SIZE;
         uint32_t split = THREAD_LINUX_MMAP_LIMIT;
         if (left && right) {
-            for (uint32_t j = 0; j < THREAD_LINUX_MMAP_LIMIT; ++j)
+            for (uint32_t j = 0; j < process->mmap_capacity; ++j)
                 if (!process->mmaps[j].pages) { split = j; break; }
             if (split == THREAD_LINUX_MMAP_LIMIT) return -LINUX_ENOMEM;
         }
@@ -3313,6 +3562,104 @@ static int linux_mmap_unmap_private(thread_t *thread, uint64_t address,
         ++process->mmap_generation;
         return 1;
     }
+    return 0;
+}
+
+/* Linux munmap accepts subranges, multiple VMAs and holes. Keep the tracked
+ * intervals and shared-file references in sync with the page tables. */
+static int linux_mmap_unmap_range(thread_t *thread, uint64_t address,
+                                   uint64_t pages) {
+    thread_linux_process_t *process = thread->linux_process;
+#if defined(__aarch64__)
+    const uint64_t user_top = 1ULL << 48;
+#else
+    const uint64_t user_top = 1ULL << 47;
+#endif
+    if (!process || !pages || (address & (PAGE_SIZE - 1)) ||
+        address >= user_top || pages > (user_top - address) / PAGE_SIZE)
+        return -LINUX_EINVAL;
+    uint64_t end = address + pages * PAGE_SIZE;
+    uint64_t flags = linux_mmap_lock_idle(process);
+    uint32_t split = THREAD_LINUX_MMAP_LIMIT;
+    uint32_t split_owner = THREAD_LINUX_MMAP_LIMIT;
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+        thread_linux_mmap_region_t *region = &process->mmaps[i];
+        if (!region->pages) {
+            if (split == THREAD_LINUX_MMAP_LIMIT) split = i;
+            continue;
+        }
+        uint64_t region_end = region->address + region->pages * PAGE_SIZE;
+        if (region->address < address && end < region_end)
+            split_owner = i;
+    }
+    if (split_owner != THREAD_LINUX_MMAP_LIMIT) {
+        if (split == THREAD_LINUX_MMAP_LIMIT &&
+            linux_mmap_reserve_slots(process, 1) == 0) {
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i)
+                if (!process->mmaps[i].pages) { split = i; break; }
+        }
+        if (split == THREAD_LINUX_MMAP_LIMIT ||
+            (process->mmaps[split_owner].backing_file &&
+             vfs_file_retain(process->mmaps[split_owner].backing_file) != 0)) {
+            spin_unlock_irqrestore(&process->mmap_lock, flags);
+            return -LINUX_ENOMEM;
+        }
+    }
+    process->mmap_busy = 1;
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+        thread_linux_mmap_region_t *region = &process->mmaps[i];
+        if (!region->pages) continue;
+        uint64_t region_end = region->address + region->pages * PAGE_SIZE;
+        uint64_t start = address > region->address ? address : region->address;
+        uint64_t stop = end < region_end ? end : region_end;
+        if (start >= stop) continue;
+        uint64_t count = (stop - start) / PAGE_SIZE;
+        for (uint64_t done = 0; done < count;) {
+            uint64_t chunk = count - done;
+            if (chunk > 32768U) chunk = 32768U;
+            int rc = (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
+                ? vmm_unmap_user_range(thread->pml4, start + done * PAGE_SIZE, chunk)
+                : vmm_unmap_user_owned_pages(thread->pml4, start + done * PAGE_SIZE, chunk);
+            if (rc != 0) kpanic("linux munmap: tracked pages missing");
+            done += chunk;
+        }
+        uint64_t left = (start - region->address) / PAGE_SIZE;
+        uint64_t right = (region_end - stop) / PAGE_SIZE;
+        vfs_file_t *release = NULL;
+        if (left && right) {
+            thread_linux_mmap_region_t tail = *region;
+            tail.address = stop;
+            tail.pages = right;
+            if (tail.backing_file) tail.file_offset += stop - region->address;
+            region->pages = left;
+            process->mmaps[split] = tail;
+            ++process->mmap_count;
+        } else if (left) {
+            region->pages = left;
+        } else if (right) {
+            if (region->backing_file) region->file_offset += stop - region->address;
+            region->address = stop;
+            region->pages = right;
+        } else {
+            release = region->backing_file;
+            *region = (thread_linux_mmap_region_t){0};
+            if (!process->mmap_count) kpanic("linux munmap count underflow");
+            --process->mmap_count;
+        }
+        if (process->mmap_pages < count) kpanic("linux munmap pages underflow");
+        process->mmap_pages -= count;
+        if (release) {
+            spin_unlock_irqrestore(&process->mmap_lock, flags);
+            uint64_t vfs_flags = linux_vfs_lock_acquire();
+            (void)vfs_close(release);
+            linux_vfs_lock_release(vfs_flags);
+            flags = spin_lock_irqsave(&process->mmap_lock);
+        }
+    }
+    linux_locked_range_update(process, address, end, 0);
+    ++process->mmap_generation;
+    process->mmap_busy = 0;
+    spin_unlock_irqrestore(&process->mmap_lock, flags);
     return 0;
 }
 
@@ -3660,6 +4007,38 @@ done:
     return result;
 }
 
+/* Copy only the damaged rectangle. The source points at its first pixel and
+ * source_pitch is the byte distance between consecutive source rows. */
+static int linux_display_present_rect_user(thread_t *t, uint64_t source,
+        uint64_t source_pitch, uint64_t x, uint64_t y,
+        uint64_t width, uint64_t height) {
+    const framebuffer_surface_t *surface = framebuffer_get_surface();
+    if (!surface || !source || !width || !height || x >= surface->width ||
+        y >= surface->height || width > surface->width - x ||
+        height > surface->height - y || width > UINT64_MAX / sizeof(uint32_t))
+        return LINUX_EINVAL;
+    uint64_t row_bytes = width * sizeof(uint32_t);
+    if (source_pitch < row_bytes || source_pitch > 256U * 1024U * 1024U ||
+        (height - 1U) > (UINT64_MAX - source) / source_pitch)
+        return LINUX_EINVAL;
+    if (framebuffer_writer_enter() != 0) return 16; /* EBUSY */
+    uint32_t *row = kmalloc((size_t)row_bytes);
+    int result = row ? 0 : LINUX_ENOMEM;
+    for (uint64_t i = 0; row && i < height; ++i) {
+        if (copy_from_user(t, source + i * source_pitch, row, row_bytes) != 0) {
+            result = LINUX_EFAULT;
+            break;
+        }
+        if (framebuffer_present_span_held(x, y + i, row, width) != 0) {
+            result = LINUX_EINVAL;
+            break;
+        }
+    }
+    if (row) kfree(row);
+    framebuffer_writer_leave();
+    return result;
+}
+
 #if defined(__aarch64__)
 extern uint64_t apic_ticks(void);
 static int copy_to_user(thread_t *t, uint64_t dest, const void *source,
@@ -3713,10 +4092,10 @@ static void linux_aarch64_socket_release(thread_linux_process_t *process,
 
 static int linux_aarch64_poll_core(thread_t *thread,
                                    struct pollfd *descriptors,
-                                   uint64_t count, int timeout) {
+                                   uint64_t count, int timeout, int poll_epolls) {
     size_t bytes = (size_t)count *
         (2 * sizeof(struct pollfd) + sizeof(thread_linux_socket_t *) +
-         sizeof(thread_linux_eventfd_t *));
+         sizeof(thread_linux_eventfd_t *) + sizeof(thread_linux_epoll_t *));
     void *storage = count ? kmalloc(bytes) : NULL;
     if (count && !storage) return -12;
     struct pollfd *socket_descriptors = storage;
@@ -3724,8 +4103,11 @@ static int linux_aarch64_poll_core(thread_t *thread,
         ? (thread_linux_socket_t **)(socket_descriptors + count) : NULL;
     thread_linux_eventfd_t **held_eventfds = held
         ? (thread_linux_eventfd_t **)(held + count) : NULL;
+    thread_linux_epoll_t **held_epolls = held_eventfds
+        ? (thread_linux_epoll_t **)(held_eventfds + count) : NULL;
     if (count) memset(held, 0, count * sizeof(*held));
     if (count) memset(held_eventfds, 0, count * sizeof(*held_eventfds));
+    if (count) memset(held_epolls, 0, count * sizeof(*held_epolls));
 
     thread_linux_process_t *process = thread->linux_process;
     uint64_t flags = spin_lock_irqsave(&process->lock);
@@ -3764,6 +4146,11 @@ static int linux_aarch64_poll_core(thread_t *thread,
                 descriptors[i].revents =
                     linux_eventfd_poll_ready_locked(thread, eventfd, requested);
             }
+        } else if (poll_epolls && process->epolls[fd]) {
+            if (linux_epoll_retain(process->epolls[fd]) != 0)
+                descriptors[i].revents = POLLNVAL;
+            else
+                held_epolls[i] = process->epolls[fd];
         } else if (process->sockets[fd]) {
             thread_linux_socket_t *socket = process->sockets[fd];
             if (linux_socket_reference_add(socket) != 0)
@@ -3781,8 +4168,11 @@ static int linux_aarch64_poll_core(thread_t *thread,
     int local_present = 0;
     int network_present = 0;
     for (uint64_t i = 0; i < count; ++i)
-        if (held_eventfds[i]) local_present = 1;
+        if (held_eventfds[i] || held_epolls[i]) local_present = 1;
     for (uint64_t i = 0; i < count; ++i) {
+        if (held_epolls[i])
+            descriptors[i].revents = linux_epoll_poll_ready(
+                thread, held_epolls[i], descriptors[i].events);
         if (!held[i] || held[i]->backend != LINUX_LOCAL_SOCKET_BACKEND)
             continue;
         local_present = 1;
@@ -3823,6 +4213,9 @@ static int linux_aarch64_poll_core(thread_t *thread,
             break;
         }
         for (uint64_t i = 0; i < count; ++i) {
+            if (held_epolls[i])
+                descriptors[i].revents = linux_epoll_poll_ready(
+                    thread, held_epolls[i], descriptors[i].events);
             if (!held[i]) continue;
             if (held[i]->backend == LINUX_LOCAL_SOCKET_BACKEND)
                 descriptors[i].revents = linux_local_socket_poll_ready(
@@ -3858,6 +4251,9 @@ static int linux_aarch64_poll_core(thread_t *thread,
     for (uint64_t i = 0; i < count; ++i)
         if (held_eventfds[i] && linux_eventfd_drop(held_eventfds[i]))
             kfree(held_eventfds[i]);
+    for (uint64_t i = 0; i < count; ++i)
+        if (held_epolls[i] && linux_epoll_drop(held_epolls[i]))
+            kfree(held_epolls[i]);
     spin_unlock_irqrestore(&process->lock, event_flags);
     kfree(storage);
     if (polled < 0) return -(error > 0 ? error : 5);
@@ -4048,6 +4444,16 @@ static int linux_aarch64_copy_exec_vector(thread_t *thread,
     return -7;
 }
 
+typedef struct {
+    thread_linux_socket_t *sockets[THREAD_LINUX_FD_LIMIT];
+    thread_linux_epoll_t *epolls[THREAD_LINUX_FD_LIMIT];
+    thread_linux_eventfd_t *eventfds[THREAD_LINUX_FD_LIMIT];
+    uint8_t free_epolls[THREAD_LINUX_FD_LIMIT];
+    uint8_t free_eventfds[THREAD_LINUX_FD_LIMIT];
+    vfs_file_t *files[THREAD_LINUX_FD_LIMIT];
+    vfs_dir_t *dirs[THREAD_LINUX_FD_LIMIT];
+} linux_retired_fds_t;
+
 static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
                                      uint64_t user_argv,
                                      uint64_t user_envp) {
@@ -4186,11 +4592,20 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     new_process->brk_current = brk_base;
     new_process->brk_limit = brk_limit;
 
+    linux_retired_fds_t *retired_storage = kmalloc(sizeof(*retired_storage));
+    if (!retired_storage) {
+        vmm_destroy_addrspace(new_pml4);
+        kfree(new_process);
+        result = (uint64_t)(int64_t)-EXEC_ENOMEM;
+        goto cleanup;
+    }
+    memset(retired_storage, 0, sizeof(*retired_storage));
     sched_lock();
     if (sched_current() != thread || thread->state == THREAD_DEAD ||
         thread->linux_process != old_process || !old_process->refs) {
         sched_unlock();
         vmm_destroy_addrspace(new_pml4);
+        kfree(retired_storage);
         kfree(new_process);
         result = (uint64_t)(int64_t)-EXEC_EAGAIN;
         goto cleanup;
@@ -4199,13 +4614,13 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
         thread->group_id ? thread->group_id : thread->id, thread);
     sched_unlock();
 
-    thread_linux_socket_t *retired[THREAD_LINUX_FD_LIMIT] = {0};
-    thread_linux_epoll_t *retired_epolls[THREAD_LINUX_FD_LIMIT] = {0};
-    thread_linux_eventfd_t *retired_eventfds[THREAD_LINUX_FD_LIMIT] = {0};
-    uint8_t free_retired_epolls[THREAD_LINUX_FD_LIMIT] = {0};
-    uint8_t free_retired_eventfds[THREAD_LINUX_FD_LIMIT] = {0};
-    vfs_file_t *retired_files[THREAD_LINUX_FD_LIMIT] = {0};
-    vfs_dir_t *retired_dirs[THREAD_LINUX_FD_LIMIT] = {0};
+    thread_linux_socket_t **retired = retired_storage->sockets;
+    thread_linux_epoll_t **retired_epolls = retired_storage->epolls;
+    thread_linux_eventfd_t **retired_eventfds = retired_storage->eventfds;
+    uint8_t *free_retired_epolls = retired_storage->free_epolls;
+    uint8_t *free_retired_eventfds = retired_storage->free_eventfds;
+    vfs_file_t **retired_files = retired_storage->files;
+    vfs_dir_t **retired_dirs = retired_storage->dirs;
     uint64_t process_flags = spin_lock_irqsave(&old_process->lock);
     memcpy(new_process->cwd, old_process->cwd, sizeof(new_process->cwd));
     memcpy(new_process->vfs_path_root, old_process->vfs_path_root,
@@ -4237,6 +4652,7 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
                 new_process->stdio_open_mask &= (uint8_t)~(1U << fd);
             }
             retired_files[fd] = old_process->fds[fd];
+            if (retired_files[fd]) linux_record_close(old_process, retired_files[fd]);
             retired_dirs[fd] = old_process->dir_fds[fd];
             if (old_process->sockets[fd]) {
                 thread_linux_socket_t *socket = old_process->sockets[fd];
@@ -4286,10 +4702,11 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
         old_process->fd_open_flags[fd] = 0;
         old_process->fd_flags[fd] = 0;
     }
+    linux_record_exec(old_process, new_process);
     spin_unlock_irqrestore(&old_process->lock, process_flags);
 
     vfs_flags = linux_vfs_lock_acquire();
-    for (uint32_t slot = 0; slot < THREAD_LINUX_MMAP_LIMIT; ++slot) {
+    for (uint32_t slot = 0; slot < old_process->mmap_capacity; ++slot) {
         vfs_file_t *backing = old_process->mmaps[slot].backing_file;
         old_process->mmaps[slot].backing_file = NULL;
         if (backing) (void)vfs_close(backing);
@@ -4325,6 +4742,7 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     sched_unlock();
     for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd)
         if (retired[fd]) linux_aarch64_socket_close_deferred(retired[fd]);
+    kfree(retired_storage);
     result = 0;
 
 cleanup:
@@ -4624,7 +5042,7 @@ static int linux_aarch64_mmap_discard(thread_t *thread, uint64_t address,
         spin_unlock_irqrestore(&process->mmap_lock, flags);
         return private_unmap > 0 ? 0 : -1;
     }
-    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
         thread_linux_mmap_region_t *region = &process->mmaps[i];
         if (region->address != address || region->pages != pages) continue;
         if (vmm_unmap_user_owned_pages(thread->pml4, address, pages) != 0)
@@ -4714,6 +5132,7 @@ static int linux_aarch64_duplicate_fd(thread_t *thread, uint32_t source,
             free_old_eventfd = linux_eventfd_drop(old_eventfd);
         }
     }
+    if (old_file) linux_record_close(process, old_file);
     process->fds[target] = process->fds[source];
     process->dir_fds[target] = process->dir_fds[source];
     process->sockets[target] = process->sockets[source];
@@ -4856,6 +5275,10 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                                      uint64_t message_flags,
                                      int receiving);
 
+static uint64_t linux_socket_message_traced(thread_t *t, uint64_t fd,
+                                            uint64_t header, uint64_t flags,
+                                            int receiving);
+
 static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                                                uint64_t a1, uint64_t a2,
                                                uint64_t a3, uint64_t a4,
@@ -4876,6 +5299,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
     if (linux_os_ipc_syscall(t, number, a1, a2, a3, &ipc_result))
         return ipc_result;
     switch (number) {
+    case OS_LINUX_SYS_SESSION_CREDENTIAL:
+        return linux_session_credential_syscall(t, a1, a2, a3);
     case LINUX_AARCH64_SYS_PIPE2: {
         uint32_t allowed = LINUX_AARCH64_O_NONBLOCK |
                            LINUX_AARCH64_O_CLOEXEC;
@@ -4963,6 +5388,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
     case OS_LINUX_SYS_DISPLAY_INFO:
     case OS_LINUX_SYS_DISPLAY_MAP:
     case OS_LINUX_SYS_DISPLAY_UNMAP:
+    case OS_LINUX_SYS_DISPLAY_PRESENT_RECT:
     case OS_LINUX_SYS_DISPLAY_PRESENT: {
         if (!t || !t->linux_process)
             return (uint64_t)(int64_t)-1; /* EPERM */
@@ -4978,9 +5404,12 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_display_process_unlock(process, flags);
             return (uint64_t)(int64_t)-19;
         }
-        if (number == OS_LINUX_SYS_DISPLAY_PRESENT) {
+        if (number == OS_LINUX_SYS_DISPLAY_PRESENT ||
+            number == OS_LINUX_SYS_DISPLAY_PRESENT_RECT) {
             linux_display_process_unlock(process, flags);
-            int error = linux_display_present_user(t, a1, a2, a3, a4);
+            int error = number == OS_LINUX_SYS_DISPLAY_PRESENT_RECT
+                ? linux_display_present_rect_user(t, a1, a2, a3, a4, a5, a6)
+                : linux_display_present_user(t, a1, a2, a3, a4);
             return error ? (uint64_t)(int64_t)-error : 0;
         }
         if (number == OS_LINUX_SYS_DISPLAY_INFO) {
@@ -5533,9 +5962,9 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             : result);
     }
     case LINUX_AARCH64_SYS_SENDMSG:
-        return linux_socket_message(t, a1, a2, a3, 0);
+        return linux_socket_message_traced(t, a1, a2, a3, 0);
     case LINUX_AARCH64_SYS_RECVMSG:
-        return linux_socket_message(t, a1, a2, a3, 1);
+        return linux_socket_message_traced(t, a1, a2, a3, 1);
     case LINUX_AARCH64_SYS_ACCEPT:
     case LINUX_AARCH64_SYS_ACCEPT4: {
         if (number == LINUX_AARCH64_SYS_ACCEPT && a4)
@@ -5719,7 +6148,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             descriptors[fd].events = events;
             descriptors[fd].revents = 0;
         }
-        int polled = linux_aarch64_poll_core(t, descriptors, a1, timeout);
+        int polled = linux_aarch64_poll_core(t, descriptors, a1, timeout, 1);
         if (polled < 0) {
             kfree(descriptors);
             return (uint64_t)(int64_t)polled;
@@ -5809,7 +6238,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                     linux_poll_events_to_kernel(descriptors[i].events);
             }
         }
-        int ready = linux_aarch64_poll_core(t, descriptors, a2, timeout);
+        int ready = linux_aarch64_poll_core(t, descriptors, a2, timeout, 1);
         if (ready < 0) {
             kfree(poll_storage);
             return (uint64_t)(int64_t)ready;
@@ -5839,7 +6268,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             t, (uint32_t)a1, (int)a2, (uint32_t)a3, a4);
     case LINUX_AARCH64_SYS_EPOLL_PWAIT:
         return (uint64_t)(int64_t)linux_epoll_pwait(
-            t, (uint32_t)a1, a2, (int32_t)a3, (int32_t)a4, a5, a6);
+            t, (uint32_t)a1, a2, (int32_t)a3, (int32_t)a4, a5, a6, NULL);
     case LINUX_AARCH64_SYS_CLONE: {
         const uint64_t required = LINUX_AARCH64_CLONE_VM |
             LINUX_AARCH64_CLONE_FS | LINUX_AARCH64_CLONE_FILES |
@@ -6017,8 +6446,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         if (a1 >= LINUX_FD_LIMIT ||
             (!t->linux_process->fds[a1] && !t->linux_process->dir_fds[a1]))
             return (uint64_t)(int64_t)-LINUX_A64_EBADF;
-        /* Mode bits are informational in the capability-based write model;
-         * Qt's QSaveFile requires fchmod to succeed before its rename. */
+        /* Mode bits are informational in the capability-based write model. */
         return 0;
     }
     case LINUX_AARCH64_SYS_FCHMODAT: {
@@ -6070,7 +6498,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         const uint64_t supported = 3ULL | LINUX_AARCH64_O_CREAT |
             LINUX_AARCH64_O_EXCL | LINUX_AARCH64_O_TRUNC |
             LINUX_AARCH64_O_APPEND | LINUX_AARCH64_O_CLOEXEC |
-            LINUX_AARCH64_O_LARGEFILE | LINUX_AARCH64_O_DIRECTORY;
+            LINUX_AARCH64_O_LARGEFILE | LINUX_AARCH64_O_DIRECTORY |
+            LINUX_AARCH64_O_NOFOLLOW | LINUX_AARCH64_O_NONBLOCK;
         uint64_t access = a3 & 3ULL;
         if ((a3 & ~supported) || access == 3 ||
             ((a3 & (LINUX_AARCH64_O_TRUNC | LINUX_AARCH64_O_APPEND)) &&
@@ -6114,12 +6543,19 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             (a3 & (LINUX_AARCH64_O_CREAT | LINUX_AARCH64_O_EXCL)) ==
                 (LINUX_AARCH64_O_CREAT | LINUX_AARCH64_O_EXCL) &&
             stat_rc == 0;
+        int nofollow_link = (a3 & LINUX_AARCH64_O_NOFOLLOW) && stat_rc == 0 &&
+            (existing.mode & LINUX_MODE_TYPE_MASK) == LINUX_MODE_SYMLINK;
         int open_rc = proc_maps ? linux_proc_maps_open(t, &file) :
-            exclusive_exists ? -1 : directory_open
+            (exclusive_exists || nofollow_link) ? -1 : directory_open
             ? vfs_opendir(path, &directory) : vfs_open(path, open_flags, &file);
+        if (open_rc == 0 && (a3 & LINUX_AARCH64_O_NONBLOCK)) {
+            vfs_file_set_nonblocking(file, 1);
+            vfs_dir_set_nonblocking(directory, 1);
+        }
         if (!proc_maps) linux_vfs_lock_release(vfs_flags);
         if (exclusive_exists)
             return (uint64_t)(int64_t)-17; /* EEXIST */
+        if (nofollow_link) return (uint64_t)(int64_t)-LINUX_ELOOP;
         if (proc_maps && open_rc) return (uint64_t)(int64_t)open_rc;
         if (directory_open && stat_rc != 0)
             return (uint64_t)(int64_t)-2;
@@ -6135,7 +6571,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         if (fd < THREAD_LINUX_FD_LIMIT) {
             if (directory_open) process->dir_fds[fd] = directory;
             else process->fds[fd] = file;
-            process->fd_open_flags[fd] = (uint32_t)access;
+            process->fd_open_flags[fd] = (uint32_t)(a3 &
+                (3ULL | LINUX_AARCH64_O_NONBLOCK | LINUX_AARCH64_O_APPEND));
             process->fd_flags[fd] = (a3 & LINUX_AARCH64_O_CLOEXEC) ? 1U : 0U;
         }
         spin_unlock_irqrestore(&process->lock, process_flags);
@@ -6270,6 +6707,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         int close_socket = 0;
         int free_epoll = 0;
         int free_eventfd = 0;
+        if (file) linux_record_close(process, file);
         if (socket) {
             linux_epoll_forget_socket_locked(process, (uint32_t)a1, socket);
             close_socket = linux_socket_reference_drop(socket);
@@ -6389,12 +6827,14 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             command != LINUX_AARCH64_LOCK_EX &&
             command != LINUX_AARCH64_LOCK_UN)
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-        /* KWin's wayland-kde socket and KConfig lockfiles call flock().
+        /* Wayland clients and applications may call flock().
          * This shim checks the descriptor and operation; shared conflict
          * tracking is still a future compatibility item. */
         return 0;
     }
     case LINUX_AARCH64_SYS_FCNTL: {
+        if (a2 == 5 || a2 == 6 || a2 == 7)
+            return (uint64_t)(int64_t)linux_record_fcntl(t, a1, a2, a3);
         if (a2 == LINUX_F_ADD_SEALS || a2 == LINUX_F_GET_SEALS)
             return (uint64_t)(int64_t)linux_memfd_fcntl_fd(t, a1, a2, a3);
         if (!t->linux_process || a1 >= THREAD_LINUX_FD_LIMIT ||
@@ -6488,7 +6928,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             if (a2 == LINUX_AARCH64_F_GETFL ||
                 a2 == LINUX_AARCH64_F_SETFL) {
                 if (a2 == LINUX_AARCH64_F_SETFL &&
-                    (a3 & ~(3ULL | LINUX_AARCH64_O_APPEND | LINUX_AARCH64_O_LARGEFILE)))
+                    (a3 & ~(3ULL | LINUX_AARCH64_O_APPEND | LINUX_AARCH64_O_LARGEFILE |
+                            LINUX_AARCH64_O_NONBLOCK)))
                     return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
                 vfs_file_t *file = NULL;
                 uint32_t access = 0;
@@ -6501,6 +6942,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                     if (a2 == LINUX_AARCH64_F_GETFL) {
                         rc = vfs_file_get_append(file);
                         uint64_t result = (access & 3U) |
+                            (vfs_file_get_nonblocking(file) ? LINUX_AARCH64_O_NONBLOCK : 0U) |
                             (rc > 0 ? LINUX_AARCH64_O_APPEND : 0U);
                         linux_vfs_lock_release(
                                                vfs_flags);
@@ -6509,6 +6951,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                     }
                     rc = vfs_file_set_append(
                         file, (a3 & LINUX_AARCH64_O_APPEND) != 0);
+                    if (rc == 0) vfs_file_set_nonblocking(file,
+                        (a3 & LINUX_AARCH64_O_NONBLOCK) != 0);
                     linux_vfs_lock_release(
                                            vfs_flags);
                     linux_aarch64_file_release(file);
@@ -6517,11 +6961,15 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                 }
                 flags = spin_lock_irqsave(&process->lock);
                 int is_directory = process->dir_fds[a1] != NULL;
+                uint32_t status = process->fd_open_flags[a1];
+                int nonblocking = vfs_dir_get_nonblocking(process->dir_fds[a1]);
+                if (is_directory && a2 == LINUX_AARCH64_F_SETFL)
+                    vfs_dir_set_nonblocking(process->dir_fds[a1],
+                        (a3 & LINUX_AARCH64_O_NONBLOCK) != 0);
                 spin_unlock_irqrestore(&process->lock, flags);
                 if (is_directory && a2 == LINUX_AARCH64_F_GETFL)
-                    return 0;
-                if (is_directory)
-                    return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+                    return (status & 3U) | (nonblocking ? LINUX_AARCH64_O_NONBLOCK : 0U);
+                if (is_directory) return 0;
                 return (uint64_t)(int64_t)-LINUX_A64_EBADF;
             }
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
@@ -6994,7 +7442,8 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
     }
     case LINUX_AARCH64_SYS_NEWFSTATAT: {
         const uint64_t allowed_flags = LINUX_AARCH64_AT_NO_AUTOMOUNT |
-                                       LINUX_AARCH64_AT_EMPTY_PATH;
+                                       LINUX_AARCH64_AT_EMPTY_PATH |
+                                       LINUX_AARCH64_AT_SYMLINK_NOFOLLOW;
         if (!t->linux_process || (a4 & ~allowed_flags))
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_READ))
@@ -7069,13 +7518,18 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         if (!linux_vfs_write_path_allowed(t->linux_process, path))
             return (uint64_t)(int64_t)-LINUX_A64_EACCES;
         uint64_t vfs_flags = linux_vfs_lock_acquire();
+        vfs_node_info_t existing;
+        if (vfs_stat(path, &existing) == 0) {
+            linux_vfs_lock_release(vfs_flags);
+            return (uint64_t)(int64_t)-LINUX_EEXIST;
+        }
         int rc = vfs_mkdir(path);
         linux_vfs_lock_release(vfs_flags);
         return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_A64_EIO;
     }
     case LINUX_AARCH64_SYS_RENAMEAT:
     case LINUX_AARCH64_SYS_RENAMEAT2: {
-        if (number == LINUX_AARCH64_SYS_RENAMEAT2 && a5 != 0)
+        if (number == LINUX_AARCH64_SYS_RENAMEAT2 && a5 > 1U)
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         if (!t->linux_process)
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
@@ -7101,10 +7555,14 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)-LINUX_A64_EACCES;
         }
         uint64_t vfs_flags = linux_vfs_lock_acquire();
-        int rc = vfs_rename(old_path, new_path);
+        int rc = number == LINUX_AARCH64_SYS_RENAMEAT2 && (a5 & 1U)
+            ? vfs_rename_noreplace(old_path, new_path)
+            : vfs_rename(old_path, new_path);
         linux_vfs_lock_release(vfs_flags);
         kfree(paths);
-        return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_A64_EIO;
+        return rc == 0 ? 0 : (uint64_t)(int64_t)-
+            (rc == VFS_RENAME_EXISTS ? LINUX_EEXIST :
+             rc == VFS_RENAME_CROSS_DEVICE ? LINUX_ERRNO_EXDEV : LINUX_A64_EIO);
     }
     case LINUX_AARCH64_SYS_FSYNC:
     case LINUX_AARCH64_SYS_FDATASYNC: {
@@ -7262,7 +7720,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t limit = UINT64_MAX;
         switch (resource) {
         case 2: limit = 16ULL * 1024 * 1024; break; /* RLIMIT_DATA */
-        case 3: limit = PAGE_SIZE; break; /* RLIMIT_STACK */
+        case 3: limit = LINUX_USER_STACK_PAGES * PAGE_SIZE; break; /* RLIMIT_STACK */
         case 4: limit = 0; break; /* RLIMIT_CORE */
         case 7: limit = THREAD_LINUX_FD_LIMIT; break; /* RLIMIT_NOFILE */
         case 8: limit = THREAD_LINUX_LOCKED_PAGE_LIMIT * PAGE_SIZE; break;
@@ -7376,9 +7834,13 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t pages = (a2 + PAGE_SIZE - 1) / PAGE_SIZE;
         uint64_t bytes = pages * PAGE_SIZE;
         uint64_t map_flags = linux_mmap_lock_idle(process);
+        if (linux_mmap_reserve_slots(process, 2) != 0) {
+            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
+            return (uint64_t)(int64_t)-LINUX_A64_ENOMEM;
+        }
         process->mmap_busy = 1;
         uint32_t slot = THREAD_LINUX_MMAP_LIMIT;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             if (!process->mmaps[i].pages) { slot = i; break; }
         }
         const uint64_t map_base = 0x0000000100000000ULL;
@@ -7405,7 +7867,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         uint32_t split_slot = THREAD_LINUX_MMAP_LIMIT;
         if (fixed) {
             uint64_t requested_end = candidate + bytes;
-            for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                 thread_linux_mmap_region_t *region = &process->mmaps[i];
                 if (!region->pages) continue;
                 uint64_t region_end = region->address + region->pages * PAGE_SIZE;
@@ -7430,7 +7892,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
                 uint64_t left_pages = (candidate - region->address) / PAGE_SIZE;
                 uint64_t right_pages = (region_end - requested_end) / PAGE_SIZE;
                 if (left_pages && right_pages) {
-                    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+                    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                         if (!process->mmaps[i].pages && i != slot) {
                             split_slot = i;
                             break;
@@ -7605,7 +8067,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         } else for (uint32_t attempt = 0; attempt < 256U; ++attempt) {
             int overlap = 0;
             uint64_t end = candidate + bytes;
-            for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                 thread_linux_mmap_region_t *region = &process->mmaps[i];
                 if (!region->pages) continue;
                 uint64_t region_end = region->address + region->pages * PAGE_SIZE;
@@ -7688,47 +8150,11 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         return candidate;
     }
     case LINUX_AARCH64_SYS_MUNMAP: {
-        thread_linux_process_t *process = t->linux_process;
-        if (!process || !a2 || (a1 & (PAGE_SIZE - 1)) ||
+        if (!a2 || (a1 & (PAGE_SIZE - 1)) ||
             a2 > UINT64_MAX - (PAGE_SIZE - 1))
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-        uint64_t map_flags = linux_mmap_lock_idle(process);
         uint64_t pages = (a2 + PAGE_SIZE - 1) / PAGE_SIZE;
-        if (pages > UINT64_MAX / PAGE_SIZE) {
-            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-        }
-        int private_unmap = linux_mmap_unmap_private(t, a1, pages);
-        if (private_unmap) {
-            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-            return private_unmap > 0 ? 0 : (uint64_t)(int64_t)private_unmap;
-        }
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
-            thread_linux_mmap_region_t *region = &process->mmaps[i];
-            if (region->address != a1 || region->pages != pages) continue;
-            int file_shared =
-                (region->flags & THREAD_LINUX_MMAP_FILE_SHARED) != 0;
-            if ((file_shared
-                    ? vmm_unmap_user_range(t->pml4, a1, pages)
-                    : vmm_unmap_user_owned_pages(t->pml4, a1, pages)) != 0) {
-                spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-                return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-            }
-            if (process->mmap_pages < pages)
-                kpanic("AArch64 linux mmap page accounting underflow");
-            linux_locked_range_update(process, a1, a1 + pages * PAGE_SIZE, 0);
-            process->mmap_pages -= pages;
-            vfs_file_t *backing = region->backing_file;
-            *region = (thread_linux_mmap_region_t){0};
-            if (!process->mmap_count) kpanic("AArch64 linux mmap underflow");
-            --process->mmap_count;
-            ++process->mmap_generation;
-            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-            linux_aarch64_file_release(backing);
-            return 0;
-        }
-        spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-        return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        return (uint64_t)(int64_t)linux_mmap_unmap_range(t, a1, pages);
     }
     case LINUX_AARCH64_SYS_MREMAP: {
         enum { LINUX_A64_MMAP_MAX_PAGES = 4096 };
@@ -7751,7 +8177,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         }
         uint64_t original_generation = process->mmap_generation;
         uint32_t slot = THREAD_LINUX_MMAP_LIMIT;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             if (process->mmaps[i].address == a1 &&
                 process->mmaps[i].pages == old_pages) {
                 slot = i;
@@ -7802,7 +8228,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         const uint64_t map_top = 0x0000700000000000ULL;
         int can_grow_in_place = new_end >= old_end && new_end <= map_top;
         for (uint32_t i = 0; can_grow_in_place &&
-             i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+             i < process->mmap_capacity; ++i) {
             if (i == slot || !process->mmaps[i].pages) continue;
             thread_linux_mmap_region_t *other = &process->mmaps[i];
             uint64_t other_end = other->address + other->pages * PAGE_SIZE;
@@ -7874,7 +8300,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         }
         flags = spin_lock_irqsave(&process->mmap_lock);
         slot = THREAD_LINUX_MMAP_LIMIT;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             if (process->mmaps[i].address == a1 &&
                 process->mmaps[i].pages == old_pages &&
                 process->mmaps[i].prot == original_prot &&
@@ -7932,7 +8358,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t end = a1 + bytes;
         uint64_t map_flags = linux_mmap_lock_idle(process);
         thread_linux_mmap_region_t *region = 0;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *candidate = &process->mmaps[i];
             if (!candidate->pages) continue;
             uint64_t region_end = candidate->address +
@@ -8011,7 +8437,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             spin_unlock_irqrestore(&process->mmap_lock, map_flags);
             return (uint64_t)(int64_t)isolate;
         }
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *region = &process->mmaps[i];
             if (!region->pages) continue;
             uint64_t region_end = region->address + region->pages * PAGE_SIZE;
@@ -8300,7 +8726,7 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         if (t->name && strcmp(t->name, "linux-sdl3-framebuffer") == 0)
             kprintf("AArch64 SDL3 framebuffer demo exited with status %lu\n",
                     a1);
-        thread_exit_group();
+        thread_exit_group_with_status((int32_t)(uint32_t)a1);
     default:
         return (uint64_t)(int64_t)-LINUX_A64_ENOSYS;
     }
@@ -8412,7 +8838,7 @@ static int linux_x86_64_mmap_discard(thread_t *thread, uint64_t address,
         spin_unlock_irqrestore(&process->mmap_lock, flags);
         return private_unmap > 0 ? 0 : -1;
     }
-    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
         thread_linux_mmap_region_t *region = &process->mmaps[i];
         if (region->address != address || region->pages != pages) continue;
         if (vmm_unmap_user_owned_pages(thread->pml4, address, pages) != 0)
@@ -8522,10 +8948,10 @@ static int linux_stat_fd(thread_t *thread, uint64_t fd, vfs_node_info_t *info) {
  * shared readiness core is also used by pselect6 after translating fd_sets. */
 static int linux_x86_64_poll_core(thread_t *thread,
                                   struct pollfd *descriptors,
-                                  uint64_t count, int timeout) {
+                                  uint64_t count, int timeout, int poll_epolls) {
     size_t storage_bytes = (size_t)count *
         (sizeof(struct pollfd) + sizeof(thread_linux_socket_t *) +
-         sizeof(thread_linux_eventfd_t *));
+         sizeof(thread_linux_eventfd_t *) + sizeof(thread_linux_epoll_t *));
     void *storage = count ? kmalloc(storage_bytes) : NULL;
     if (count && !storage) return -LINUX_ENOMEM;
     struct pollfd *socket_descriptors = storage;
@@ -8533,8 +8959,11 @@ static int linux_x86_64_poll_core(thread_t *thread,
         ? (thread_linux_socket_t **)(socket_descriptors + count) : NULL;
     thread_linux_eventfd_t **held_eventfds = held
         ? (thread_linux_eventfd_t **)(held + count) : NULL;
+    thread_linux_epoll_t **held_epolls = held_eventfds
+        ? (thread_linux_epoll_t **)(held_eventfds + count) : NULL;
     if (count) memset(held, 0, count * sizeof(*held));
     if (count) memset(held_eventfds, 0, count * sizeof(*held_eventfds));
+    if (count) memset(held_epolls, 0, count * sizeof(*held_epolls));
 
     /* The descriptor table and its retained socket/eventfd objects are
      * protected by the process lock. Do not take the global VFS lock here:
@@ -8589,6 +9018,14 @@ static int linux_x86_64_poll_core(thread_t *thread,
             }
             continue;
         }
+        if (poll_epolls && thread->linux_process->epolls[fd]) {
+            thread_linux_epoll_t *epoll = thread->linux_process->epolls[fd];
+            if (linux_epoll_retain(epoll) != 0)
+                descriptors[i].revents = POLLNVAL;
+            else
+                held_epolls[i] = epoll;
+            continue;
+        }
         held[i] = linux_socket_acquire_locked(thread, (uint64_t)fd);
         if (held[i])
             socket_descriptors[i].fd =
@@ -8601,8 +9038,11 @@ static int linux_x86_64_poll_core(thread_t *thread,
     int local_present = 0;
     int network_present = 0;
     for (uint64_t i = 0; i < count; ++i)
-        if (held_eventfds[i]) local_present = 1;
+        if (held_eventfds[i] || held_epolls[i]) local_present = 1;
     for (uint64_t i = 0; i < count; ++i) {
+        if (held_epolls[i])
+            descriptors[i].revents = linux_epoll_poll_ready(
+                thread, held_epolls[i], descriptors[i].events);
         if (!held[i] || held[i]->backend != LINUX_LOCAL_SOCKET_BACKEND)
             continue;
         local_present = 1;
@@ -8643,6 +9083,9 @@ static int linux_x86_64_poll_core(thread_t *thread,
             break;
         }
         for (uint64_t i = 0; i < count; ++i) {
+            if (held_epolls[i])
+                descriptors[i].revents = linux_epoll_poll_ready(
+                    thread, held_epolls[i], descriptors[i].events);
             if (!held[i]) continue;
             if (held[i]->backend == LINUX_LOCAL_SOCKET_BACKEND)
                 descriptors[i].revents = linux_local_socket_poll_ready(
@@ -8680,6 +9123,9 @@ static int linux_x86_64_poll_core(thread_t *thread,
     for (uint64_t i = 0; i < count; ++i)
         if (held_eventfds[i] && linux_eventfd_drop(held_eventfds[i]))
             kfree(held_eventfds[i]);
+    for (uint64_t i = 0; i < count; ++i)
+        if (held_epolls[i] && linux_epoll_drop(held_epolls[i]))
+            kfree(held_epolls[i]);
     spin_unlock_irqrestore(&thread->linux_process->lock, event_flags);
     kfree(storage);
     if (socket_ready < 0) return -socket_error;
@@ -8828,18 +9274,19 @@ static int linux_epoll_ctl(thread_t *thread, uint32_t epfd, int operation,
 static int linux_epoll_pwait(thread_t *thread, uint32_t epfd,
                              uint64_t user_events, int max_events,
                              int timeout, uint64_t user_sigmask,
-                             uint64_t sigset_size) {
-    if (!thread || !thread->linux_process || epfd < 3 ||
-        epfd >= THREAD_LINUX_FD_LIMIT)
+                             uint64_t sigset_size,
+                             thread_linux_epoll_t *peek_epoll) {
+    if (!thread || !thread->linux_process ||
+        (!peek_epoll && (epfd < 3 || epfd >= THREAD_LINUX_FD_LIMIT)))
         return -LINUX_EBADF;
     /* Linux permits maxevents to exceed the number of watched fds; the
      * internal watch capacity bounds how many events can actually be returned.
      * D-Bus asks for 64 events even when its loop has fewer watches. */
     if (max_events < 1 || timeout < -1)
         return -LINUX_EINVAL;
-    if (!user_events ||
+    if (!peek_epoll && (!user_events ||
         !user_range(thread, user_events,
-                    (uint64_t)max_events * sizeof(linux_epoll_event_t), 1))
+                    (uint64_t)max_events * sizeof(linux_epoll_event_t), 1)))
         return -LINUX_EFAULT;
     /* Signal delivery is not implemented; accept the null mask form mlibc
      * uses and reject attempts to replace the signal mask. */
@@ -8850,7 +9297,7 @@ static int linux_epoll_pwait(thread_t *thread, uint32_t epfd,
 retry_epoll_wait: ;
     thread_linux_process_t *process = thread->linux_process;
     uint64_t lock_flags = spin_lock_irqsave(&process->lock);
-    thread_linux_epoll_t *epoll = process->epolls[epfd];
+    thread_linux_epoll_t *epoll = peek_epoll ? peek_epoll : process->epolls[epfd];
     if (!epoll) {
         spin_unlock_irqrestore(&process->lock, lock_flags);
         return -LINUX_EBADF;
@@ -8913,10 +9360,10 @@ retry_epoll_wait: ;
     }
 #if defined(__aarch64__)
     poll_result = linux_aarch64_poll_core(thread, descriptors, count,
-                                          poll_timeout);
+                                          poll_timeout, 0);
 #else
     poll_result = linux_x86_64_poll_core(thread, descriptors, count,
-                                         poll_timeout);
+                                         poll_timeout, 0);
 #endif
     if (poll_result < 0) {
         lock_flags = spin_lock_irqsave(&process->lock);
@@ -8962,6 +9409,7 @@ retry_epoll_wait: ;
                 ? process->sockets[watches[i].fd] == watches[i].socket
                 : process->eventfds[watches[i].fd] == watches[i].eventfd);
         if (!original_fd_live) {
+            if (peek_epoll) continue;
             if (live_fd < THREAD_LINUX_FD_LIMIT)
                 epoll->watches[watch_index].fd = live_fd;
             else {
@@ -8974,10 +9422,13 @@ retry_epoll_wait: ;
             continue;
         }
         if (live_fd == THREAD_LINUX_FD_LIMIT) {
+            if (peek_epoll) continue;
             epoll->watches[watch_index] = epoll->watches[--epoll->count];
             continue;
         }
-        epoll->watches[watch_index].fd = live_fd;
+        if (!peek_epoll) epoll->watches[watch_index].fd = live_fd;
+        thread_linux_epoll_watch_t shadow = *watch;
+        if (peek_epoll) watch = &shadow;
         if (watch->disabled) continue;
         uint32_t occurred = 0;
         if (revents & (POLLIN | POLLHUP)) occurred |= LINUX_EPOLLIN;
@@ -9078,7 +9529,7 @@ retry_epoll_wait: ;
         }
         goto retry_epoll_wait;
     }
-    if (ready_count &&
+    if (!peek_epoll && ready_count &&
         copy_to_user(thread, user_events, ready,
                      (uint64_t)ready_count * sizeof(ready[0])) != 0)
         return -LINUX_EFAULT;
@@ -9498,6 +9949,7 @@ static int linux_close_fd_locked(thread_t *t, uint32_t fd) {
         (t->linux_process->stdio_open_mask & (1U << fd));
     if (!file && !directory && !socket && !epoll && !eventfd && !stdio_open)
         return -1;
+    if (file) linux_record_close(t->linux_process, file);
     if (socket)
         linux_epoll_forget_socket_locked(t->linux_process, fd, socket);
     if (eventfd)
@@ -9711,7 +10163,7 @@ static uint64_t linux_x86_64_execve(
     sched_unlock();
 
     vfs_flags = linux_vfs_lock_acquire();
-    for (uint32_t slot = 0; slot < THREAD_LINUX_MMAP_LIMIT; ++slot) {
+    for (uint32_t slot = 0; slot < old_process->mmap_capacity; ++slot) {
         vfs_file_t *backing = old_process->mmaps[slot].backing_file;
         old_process->mmaps[slot].backing_file = NULL;
         if (backing) (void)vfs_close(backing);
@@ -9766,6 +10218,7 @@ static uint64_t linux_x86_64_execve(
         old_process->fd_open_flags[fd] = 0;
         old_process->fd_flags[fd] = 0;
     }
+    linux_record_exec(old_process, new_process);
     linux_vfs_lock_release(vfs_flags);
 
     sched_lock();
@@ -9881,6 +10334,7 @@ static int linux_duplicate_fd(thread_t *thread, uint32_t source,
             free_old_eventfd = linux_eventfd_drop(old_eventfd);
         }
     }
+    if (old_file) linux_record_close(process, old_file);
     process->fds[target] = process->fds[source];
     process->dir_fds[target] = process->dir_fds[source];
     process->sockets[target] = process->sockets[source];
@@ -10141,7 +10595,6 @@ static uint64_t linux_x86_64_clone(thread_t *t, uint64_t flags,
 
 #if defined(__aarch64__)
 #define LINUX_EBADF 9
-#define LINUX_EIO 5
 #define LINUX_EFAULT 14
 #define LINUX_EINVAL 22
 #define LINUX_ENOMEM 12
@@ -10225,19 +10678,25 @@ static int linux_local_socket_rights_from_control(
         }
         vfs_file_t *file = thread->linux_process->fds[fd];
         if (!file) {
-            if (thread->linux_process->dir_fds[fd] ||
-                thread->linux_process->sockets[fd] ||
-                thread->linux_process->epolls[fd])
+            thread_linux_socket_t *pipe = thread->linux_process->sockets[fd];
+            /* Pipes cannot carry ancillary data themselves, so retaining a
+             * pipe here cannot create an SCM_RIGHTS socket reference cycle. */
+            if (!pipe || !pipe->local_pipe_end) {
                 error = -LINUX_EOPNOTSUPP;
-            else
-                error = -LINUX_EBADF;
-            break;
+                break;
+            }
+            if (linux_socket_reference_add(pipe) != 0) {
+                error = -LINUX_EIO;
+                break;
+            }
+            batch->pipes[batch->count] = pipe;
+        } else {
+            if (vfs_file_retain(file) != 0) {
+                error = -LINUX_EIO;
+                break;
+            }
+            batch->files[batch->count] = file;
         }
-        if (vfs_file_retain(file) != 0) {
-            error = -LINUX_EIO;
-            break;
-        }
-        batch->files[batch->count] = file;
         batch->open_flags[batch->count] =
             thread->linux_process->fd_open_flags[fd];
         batch->count++;
@@ -10253,22 +10712,32 @@ static int linux_local_socket_rights_from_control(
 
 static void linux_socket_rights_close_installed(
     thread_t *thread, const uint32_t *fds, vfs_file_t *const *files,
+    thread_linux_socket_t *const *pipes,
     uint32_t count) {
     uint32_t close_count = 0;
-    vfs_file_t *close_files[LINUX_FD_LIMIT];
+    vfs_file_t *close_files[LINUX_SCM_MAX_FD];
+    thread_linux_socket_t *close_pipes[LINUX_SCM_MAX_FD];
+    if (count > LINUX_SCM_MAX_FD) kpanic("Linux SCM_RIGHTS count overflow");
     uint64_t lock_flags = linux_socket_fd_table_lock(thread->linux_process);
     for (uint32_t i = 0; i < count; ++i) {
         uint32_t fd = fds[i];
         if (fd >= 3 && fd < LINUX_FD_LIMIT &&
-            thread->linux_process->fds[fd] == files[i]) {
+            ((files[i] && thread->linux_process->fds[fd] == files[i]) ||
+             (pipes[i] && thread->linux_process->sockets[fd] == pipes[i]))) {
             thread->linux_process->fds[fd] = NULL;
+            thread->linux_process->sockets[fd] = NULL;
             thread->linux_process->fd_open_flags[fd] = 0;
             thread->linux_process->fd_flags[fd] = 0;
-            close_files[close_count++] = files[i];
+            close_files[close_count] = files[i];
+            close_pipes[close_count++] = pipes[i];
         }
     }
     linux_socket_fd_table_unlock(thread->linux_process, lock_flags);
     for (uint32_t i = 0; i < close_count; ++i) {
+        if (close_pipes[i]) {
+            linux_pipe_reference_release(close_pipes[i]);
+            continue;
+        }
         uint64_t vfs_flags = linux_vfs_lock_acquire();
         (void)vfs_close(close_files[i]);
         linux_vfs_lock_release(vfs_flags);
@@ -10552,18 +11021,19 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
             }
             header.name_length = sizeof(linux_address);
         }
-        uint32_t received_fds[THREAD_LINUX_FD_LIMIT];
-        vfs_file_t *received_files[THREAD_LINUX_FD_LIMIT];
+        uint32_t received_fds[LINUX_SCM_MAX_FD];
+        vfs_file_t *received_files[LINUX_SCM_MAX_FD];
+        thread_linux_socket_t *received_pipes[LINUX_SCM_MAX_FD];
         uint32_t received_count = 0;
         uint64_t control_capacity = header.control_length;
         uint8_t control_out[LINUX_CMSG_ALIGN(
             LINUX_CMSG_HEADER_SIZE +
-            THREAD_LINUX_FD_LIMIT * sizeof(int32_t))];
+            LINUX_SCM_MAX_FD * sizeof(int32_t))];
         memset(control_out, 0, sizeof(control_out));
         uint32_t max_control_fds = 0;
-        while (max_control_fds < THREAD_LINUX_FD_LIMIT - 3U &&
-               LINUX_CMSG_ALIGN(LINUX_CMSG_HEADER_SIZE +
-                   (max_control_fds + 1U) * sizeof(int32_t)) <=
+        while (max_control_fds < LINUX_SCM_MAX_FD &&
+               LINUX_CMSG_HEADER_SIZE +
+                   (max_control_fds + 1U) * sizeof(int32_t) <=
                    control_capacity)
             max_control_fds++;
         int control_truncated = 0;
@@ -10574,7 +11044,8 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                  batch; batch = batch->next) {
                 for (uint16_t i = 0; i < batch->count; ++i) {
                     vfs_file_t *file = batch->files[i];
-                    if (!file) continue;
+                    thread_linux_socket_t *pipe = batch->pipes[i];
+                    if (!file && !pipe) continue;
                     uint32_t target;
                     for (target = 3; target < LINUX_FD_LIMIT; ++target)
                         if (!linux_fd_in_use(t->linux_process, target))
@@ -10585,6 +11056,7 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                         continue;
                     }
                     t->linux_process->fds[target] = file;
+                    t->linux_process->sockets[target] = pipe;
                     t->linux_process->fd_open_flags[target] =
                         batch->open_flags[i];
                     t->linux_process->fd_flags[target] =
@@ -10592,8 +11064,10 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                             ? 1U : 0;
                     received_fds[received_count] = target;
                     received_files[received_count] = file;
+                    received_pipes[received_count] = pipe;
                     received_count++;
                     batch->files[i] = NULL;
+                    batch->pipes[i] = NULL;
                 }
             }
             linux_socket_fd_table_unlock(t->linux_process, lock_flags);
@@ -10615,10 +11089,12 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                        i * sizeof(passed_fd), &passed_fd, sizeof(passed_fd));
             }
             control_output_length = LINUX_CMSG_ALIGN(control_header.length);
+            if (control_output_length > control_capacity)
+                control_output_length = control_header.length;
             if (copy_to_user(t, header.control, control_out,
                              control_output_length) != 0) {
                 linux_socket_rights_close_installed(
-                    t, received_fds, received_files, received_count);
+                    t, received_fds, received_files, received_pipes, received_count);
                 kfree(buffer);
                 return (uint64_t)(int64_t)-LINUX_EFAULT;
             }
@@ -10628,7 +11104,7 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
         if (copy_to_user(t, user_header, &header, sizeof(header)) != 0) {
             if (received_count)
                 linux_socket_rights_close_installed(
-                    t, received_fds, received_files, received_count);
+                    t, received_fds, received_files, received_pipes, received_count);
             kfree(buffer);
             return (uint64_t)(int64_t)-LINUX_EFAULT;
         }
@@ -10637,13 +11113,20 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
     return (uint64_t)result;
 }
 
-#if defined(__x86_64__)
-static int linux_x86_64_trace_kde_file_syscall(const thread_t *t) {
-    return t && t->name &&
-           (strcmp(t->name, "linux-kwin-nested") == 0 ||
-            strcmp(t->name, "linux-plasmashell-smoke") == 0);
+static uint64_t linux_socket_message_traced(thread_t *t, uint64_t fd,
+                                            uint64_t header, uint64_t flags,
+                                            int receiving) {
+    uint64_t result = linux_socket_message(t, fd, header, flags, receiving);
+    int64_t status = (int64_t)result;
+    if (t && t->linux_process && t->linux_process->wayland_socket_trace &&
+        status < 0 && status != -LINUX_EAGAIN && status != -4 /* EINTR */)
+        kprintf("wayland socket: %s fd=%lu flags=%lx error=%ld thread=%s\n",
+                receiving ? "recvmsg" : "sendmsg", fd, flags, status,
+                t->name ? t->name : "unknown");
+    return result;
 }
 
+#if defined(__x86_64__)
 static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                               uint64_t a1, uint64_t a2,
                                               uint64_t a3, uint64_t a4,
@@ -10653,6 +11136,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     if (linux_os_ipc_syscall(t, number, a1, a2, a3, &ipc_result))
         return ipc_result;
     switch (number) {
+    case OS_LINUX_SYS_SESSION_CREDENTIAL:
+        return linux_session_credential_syscall(t, a1, a2, a3);
     case LINUX_X86_64_SYS_EVENTFD2:
         return (uint64_t)(int64_t)linux_eventfd_create(
             t, (uint32_t)a1, (uint32_t)a2);
@@ -10714,19 +11199,23 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     case OS_LINUX_SYS_DISPLAY_INFO:
     case OS_LINUX_SYS_DISPLAY_MAP:
     case OS_LINUX_SYS_DISPLAY_UNMAP:
+    case OS_LINUX_SYS_DISPLAY_PRESENT_RECT:
     case OS_LINUX_SYS_DISPLAY_PRESENT: {
         if (!t || !t->linux_process)
             return (uint64_t)(int64_t)-LINUX_EPERM;
         thread_linux_process_t *process = t->linux_process;
 #if defined(__x86_64__)
-        if (number == OS_LINUX_SYS_DISPLAY_PRESENT) {
+        if (number == OS_LINUX_SYS_DISPLAY_PRESENT ||
+            number == OS_LINUX_SYS_DISPLAY_PRESENT_RECT) {
             uint64_t auth_flags = spin_lock_irqsave(&process->lock);
             int allowed = process->display_allowed;
             spin_unlock_irqrestore(&process->lock, auth_flags);
             if (!allowed) return (uint64_t)(int64_t)-LINUX_EPERM;
             if (!framebuffer_get_surface())
                 return (uint64_t)(int64_t)-LINUX_EINVAL;
-            int error = linux_display_present_user(t, a1, a2, a3, a4);
+            int error = number == OS_LINUX_SYS_DISPLAY_PRESENT_RECT
+                ? linux_display_present_rect_user(t, a1, a2, a3, a4, a5, a6)
+                : linux_display_present_user(t, a1, a2, a3, a4);
             return error ? (uint64_t)(int64_t)-error : 0;
         }
 #endif
@@ -10881,7 +11370,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         }
 
         int poll_result = linux_x86_64_poll_core(
-            t, descriptors, a1, timeout);
+            t, descriptors, a1, timeout, 1);
         if (poll_result < 0) {
             kfree(descriptors);
             return (uint64_t)(int64_t)poll_result;
@@ -10992,7 +11481,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             }
         }
         int ready = linux_x86_64_poll_core(
-            t, descriptors, a2, timeout);
+            t, descriptors, a2, timeout, 1);
         if (ready < 0) {
             kfree(poll_storage);
             return (uint64_t)(int64_t)ready;
@@ -11013,9 +11502,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         return (uint64_t)ready;
     }
     case LINUX_X86_64_SYS_SENDMSG:
-        return linux_socket_message(t, a1, a2, a3, 0);
+        return linux_socket_message_traced(t, a1, a2, a3, 0);
     case LINUX_X86_64_SYS_RECVMSG:
-        return linux_socket_message(t, a1, a2, a3, 1);
+        return linux_socket_message_traced(t, a1, a2, a3, 1);
     case LINUX_X86_64_SYS_SOCKETPAIR: {
         if (a1 != 1) return (uint64_t)(int64_t)-97; /* EAFNOSUPPORT */
         uint32_t type = (uint32_t)a2;
@@ -11560,7 +12049,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             t, (uint32_t)a1, (int)a2, (uint32_t)a3, a4);
     case LINUX_X86_64_SYS_EPOLL_PWAIT:
         return (uint64_t)(int64_t)linux_epoll_pwait(
-            t, (uint32_t)a1, a2, (int32_t)a3, (int32_t)a4, a5, a6);
+            t, (uint32_t)a1, a2, (int32_t)a3, (int32_t)a4, a5, a6, NULL);
     case LINUX_X86_64_SYS_CLONE:
         return linux_x86_64_clone(t, a1, a2, a3, a4, a5, saved_regs);
     case LINUX_X86_64_SYS_GETUID:
@@ -11634,22 +12123,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t lock_flags = linux_vfs_lock_acquire();
         int rc = vfs_chmod(path, (uint32_t)a2 & 07777U);
         linux_vfs_lock_release(lock_flags);
-        if (linux_x86_64_trace_kde_file_syscall(t))
-            kprintf("linux chmod trace: thread=%s path=%s mode=%lx rc=%d\n",
-                    t->name, path, (unsigned long)(a2 & 07777U), rc);
         return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_EIO;
     }
     case LINUX_X86_64_SYS_FCHMOD: {
-        if (linux_x86_64_trace_kde_file_syscall(t))
-            kprintf("linux fchmod trace: thread=%s fd=%lu mode=%lx\n",
-                    t->name, a1, (unsigned long)(a2 & 07777U));
         if (a1 >= LINUX_FD_LIMIT ||
             (!t->linux_process->fds[a1] && !t->linux_process->dir_fds[a1]))
             return (uint64_t)(int64_t)-LINUX_EBADF;
-        /* Linux file modes are informational in this single-credential
-         * personality, but Qt's QSaveFile calls fchmod(fd) on its temporary
-         * file before committing the rename. Succeed so that commit can
-         * proceed; path-based chmod above updates the final lwext4 inode. */
+        /* File modes are informational in this single-credential personality.
+         * Path-based chmod updates the final lwext4 inode. */
         return 0;
     }
     case LINUX_X86_64_SYS_FCHMODAT: {
@@ -11665,9 +12146,6 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t lock_flags = linux_vfs_lock_acquire();
         int rc = vfs_chmod(path, (uint32_t)a3 & 07777U);
         linux_vfs_lock_release(lock_flags);
-        if (linux_x86_64_trace_kde_file_syscall(t))
-            kprintf("linux fchmodat trace: thread=%s path=%s mode=%lx rc=%d\n",
-                    t->name, path, (unsigned long)(a3 & 07777U), rc);
         return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_EIO;
     }
     case LINUX_X86_64_SYS_GETCWD: {
@@ -11768,6 +12246,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (!linux_vfs_write_path_allowed(t->linux_process, path))
             return (uint64_t)(int64_t)-LINUX_EACCES;
         uint64_t lock_flags = linux_vfs_lock_acquire();
+        vfs_node_info_t existing;
+        if (vfs_stat(path, &existing) == 0) {
+            linux_vfs_lock_release(lock_flags);
+            return (uint64_t)(int64_t)-LINUX_EEXIST;
+        }
         int rc = vfs_mkdir(path);
         linux_vfs_lock_release(lock_flags);
         return rc == 0 ? 0 : (uint64_t)(int64_t)-LINUX_ENOENT;
@@ -11816,7 +12299,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     case LINUX_X86_64_SYS_RENAME:
     case LINUX_X86_64_SYS_RENAMEAT:
     case LINUX_X86_64_SYS_RENAMEAT2: {
-        if (number == LINUX_X86_64_SYS_RENAMEAT2 && a5 != 0)
+        if (number == LINUX_X86_64_SYS_RENAMEAT2 && a5 > 1U)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_WRITE))
             return (uint64_t)(int64_t)-LINUX_EACCES;
@@ -11852,14 +12335,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)-LINUX_EACCES;
         }
         uint64_t lock_flags = linux_vfs_lock_acquire();
-        int rc = vfs_rename(old_path, new_path);
+        int rc = number == LINUX_X86_64_SYS_RENAMEAT2 && (a5 & 1U)
+            ? vfs_rename_noreplace(old_path, new_path)
+            : vfs_rename(old_path, new_path);
         linux_vfs_lock_release(lock_flags);
-        if (linux_x86_64_trace_kde_file_syscall(t))
-            kprintf("linux rename trace: thread=%s old=%s new=%s rc=%d\n",
-                    t->name, old_path, new_path, rc);
         kfree(paths);
         return rc == 0 ? 0 : (uint64_t)(int64_t)-
-                                  (rc == -2 ? LINUX_EXDEV : LINUX_ENOENT);
+            (rc == VFS_RENAME_EXISTS ? LINUX_EEXIST :
+             rc == VFS_RENAME_CROSS_DEVICE ? LINUX_EXDEV : LINUX_ENOENT);
     }
     case LINUX_X86_64_SYS_STATFS: {
         if (!t->linux_process ||
@@ -12095,7 +12578,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                  LINUX_X86_64_O_APPEND |
                                  LINUX_X86_64_O_CLOEXEC |
                                  LINUX_X86_64_O_LARGEFILE |
-                                 LINUX_X86_64_O_DIRECTORY;
+                                 LINUX_X86_64_O_DIRECTORY |
+                                 LINUX_X86_64_O_NOFOLLOW |
+                                 LINUX_X86_64_O_NONBLOCK;
         if ((flags & ~allowed) || (flags & 3ULL) == 3ULL ||
             ((flags & (LINUX_X86_64_O_TRUNC | LINUX_X86_64_O_APPEND)) &&
              !(flags & 3ULL)))
@@ -12157,6 +12642,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_EXCL) &&
             stat_result == 0) {
             open_result = -2;
+        } else if ((flags & LINUX_X86_64_O_NOFOLLOW) && stat_result == 0 &&
+                   (node.mode & LINUX_MODE_TYPE_MASK) == LINUX_MODE_SYMLINK) {
+            open_result = -3;
         } else if (is_directory) {
             if ((flags & 3ULL) != 0 ||
                 (flags & (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_TRUNC |
@@ -12172,12 +12660,18 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         } else {
             open_result = vfs_open(path, vflags, &file);
         }
+        if (open_result == 0 && (flags & LINUX_X86_64_O_NONBLOCK)) {
+            vfs_file_set_nonblocking(file, 1);
+            vfs_dir_set_nonblocking(directory, 1);
+        }
         if (!proc_maps) linux_vfs_lock_release(lock_flags);
         if (open_result != 0) {
             kfree(path);
             if (proc_maps) return (uint64_t)(int64_t)open_result;
             if (open_result == -2)
                 return (uint64_t)(int64_t)-LINUX_EEXIST;
+            if (open_result == -3)
+                return (uint64_t)(int64_t)-LINUX_ELOOP;
             if (is_directory && (flags & 3ULL))
                 return (uint64_t)(int64_t)-LINUX_EISDIR;
             if ((flags & LINUX_X86_64_O_DIRECTORY) && !is_directory &&
@@ -12237,12 +12731,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             command != LINUX_X86_64_LOCK_EX &&
             command != LINUX_X86_64_LOCK_UN)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
-        /* KWin's wayland-kde socket and KConfig lockfiles call flock().
+        /* Wayland clients and applications may call flock().
          * This shim checks the descriptor and operation; shared conflict
          * tracking is still a future compatibility item. */
         return 0;
     }
     case LINUX_X86_64_SYS_FCNTL: {
+        if (a2 == 5 || a2 == 6 || a2 == 7)
+            return (uint64_t)(int64_t)linux_record_fcntl(t, a1, a2, a3);
         if (a1 < 3 &&
             linux_fd_is_console(t->linux_process, (uint32_t)a1)) {
             if (a1 > 2 || !(t->linux_process->stdio_open_mask & (1U << a1)))
@@ -12350,7 +12846,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             if (a2 == LINUX_X86_64_F_GETFL ||
                 a2 == LINUX_X86_64_F_SETFL) {
                 if (a2 == LINUX_X86_64_F_SETFL &&
-                    (a3 & ~(3ULL | LINUX_X86_64_O_APPEND | LINUX_X86_64_O_LARGEFILE)))
+                    (a3 & ~(3ULL | LINUX_X86_64_O_APPEND | LINUX_X86_64_O_LARGEFILE |
+                            LINUX_X86_64_O_NONBLOCK)))
                     return (uint64_t)(int64_t)-LINUX_EINVAL;
                 vfs_file_t *file = NULL;
                 uint32_t access = 0;
@@ -12363,6 +12860,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     if (a2 == LINUX_X86_64_F_GETFL) {
                         rc = vfs_file_get_append(file);
                         uint64_t result = (access & 3U) |
+                            (vfs_file_get_nonblocking(file) ? LINUX_X86_64_O_NONBLOCK : 0U) |
                             (rc > 0 ? LINUX_X86_64_O_APPEND : 0U);
                         linux_vfs_lock_release(
                                                vfs_flags);
@@ -12371,6 +12869,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     }
                     rc = vfs_file_set_append(
                         file, (a3 & LINUX_X86_64_O_APPEND) != 0);
+                    if (rc == 0) vfs_file_set_nonblocking(file,
+                        (a3 & LINUX_X86_64_O_NONBLOCK) != 0);
                     linux_vfs_lock_release(
                                            vfs_flags);
                     linux_file_release(file);
@@ -12379,11 +12879,15 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 }
                 flags = spin_lock_irqsave(&process->lock);
                 int is_directory = process->dir_fds[a1] != NULL;
+                uint32_t status = process->fd_open_flags[a1];
+                int nonblocking = vfs_dir_get_nonblocking(process->dir_fds[a1]);
+                if (is_directory && a2 == LINUX_X86_64_F_SETFL)
+                    vfs_dir_set_nonblocking(process->dir_fds[a1],
+                        (a3 & LINUX_X86_64_O_NONBLOCK) != 0);
                 spin_unlock_irqrestore(&process->lock, flags);
                 if (is_directory && a2 == LINUX_X86_64_F_GETFL)
-                    return 0;
-                if (is_directory)
-                    return (uint64_t)(int64_t)-LINUX_EINVAL;
+                    return (status & 3U) | (nonblocking ? LINUX_X86_64_O_NONBLOCK : 0U);
+                if (is_directory) return 0;
                 return (uint64_t)(int64_t)-LINUX_EBADF;
             }
             return (uint64_t)(int64_t)-LINUX_EINVAL;
@@ -12458,6 +12962,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         int close_socket = 0;
         int free_epoll = 0;
         int free_eventfd = 0;
+        if (file) linux_record_close(process, file);
         if (socket) {
             linux_epoll_forget_socket_locked(process, (uint32_t)a1, socket);
             close_socket = linux_socket_reference_drop(socket);
@@ -12868,7 +13373,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
 
         uint64_t end = a1 + bytes;
         thread_linux_mmap_region_t *region = 0;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *candidate =
                 &t->linux_process->mmaps[i];
             if (!candidate->pages) continue;
@@ -12933,8 +13438,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         int file_shared = !anonymous &&
                           sharing_flags == LINUX_X86_64_MAP_SHARED;
         vfs_file_t *map_file = 0;
-        /* Linux ignores fd and offset for MAP_ANONYMOUS mappings. Qt and other
-         * runtimes reserve guard pages with a nonzero/irrelevant fd value. */
+        /* Linux ignores fd and offset for MAP_ANONYMOUS mappings, including
+         * guard-page reservations with an irrelevant fd value. */
         if (!anonymous) {
             if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_READ))
                 return (uint64_t)(int64_t)-LINUX_EACCES;
@@ -12968,6 +13473,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_file_release(map_file);
             return (uint64_t)(int64_t)-LINUX_EAGAIN;
         }
+        uint64_t table_flags = spin_lock_irqsave(&process->mmap_lock);
+        int table_rc = linux_mmap_reserve_slots(process, 2);
+        spin_unlock_irqrestore(&process->mmap_lock, table_flags);
+        if (table_rc != 0) {
+            linux_file_release(map_file);
+            linux_mmap_busy_clear(process);
+            return (uint64_t)(int64_t)-LINUX_ENOMEM;
+        }
         const char *mmap_stage = "regions";
 #define X86_MMAP_RETURN(value) do { \
             uint64_t mmap_result = (value); \
@@ -12987,7 +13500,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         } while (0)
         uint64_t pages = (a2 + PAGE_SIZE - 1) / PAGE_SIZE;
         uint32_t slot = THREAD_LINUX_MMAP_LIMIT;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             if (!t->linux_process->mmaps[i].pages) { slot = i; break; }
         }
 
@@ -13009,7 +13522,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         uint32_t split_slot = THREAD_LINUX_MMAP_LIMIT;
         if (fixed) {
             uint64_t requested_end = candidate + bytes;
-            for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                 thread_linux_mmap_region_t *region = &t->linux_process->mmaps[i];
                 if (!region->pages) continue;
                 uint64_t region_end = region->address + region->pages * PAGE_SIZE;
@@ -13033,7 +13546,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 uint64_t left_pages = (candidate - region->address) / PAGE_SIZE;
                 uint64_t right_pages = (region_end - requested_end) / PAGE_SIZE;
                 if (left_pages && right_pages) {
-                    for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+                    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                         if (!t->linux_process->mmaps[i].pages && i != slot) {
                             split_slot = i;
                             break;
@@ -13046,9 +13559,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         } else {
             int found = 0;
             for (uint32_t attempt = 0;
-                 attempt <= THREAD_LINUX_MMAP_LIMIT && !found; ++attempt) {
+                 attempt <= process->mmap_capacity && !found; ++attempt) {
                 int collision = 0;
-                for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+                for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                     thread_linux_mmap_region_t *region =
                         &t->linux_process->mmaps[i];
                     if (!region->pages) continue;
@@ -13316,12 +13829,6 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (candidate < 0x00100000ULL)
             kprintf("linux mmap low: address=%lx bytes=%lx hint=%lx flags=%lx\n",
                     candidate, bytes, a1, a4);
-#ifdef OS_TRACE_LINUX_MMAP
-        if (anonymous && linux_x86_64_trace_kde_file_syscall(t) &&
-            bytes >= 0x10000)
-            kprintf("linux mmap trace: thread=%s addr=%lx bytes=%lx prot=%lx flags=%lx\n",
-                    t->name, candidate, bytes, a3, a4);
-#endif
         process->mmap_next_address = candidate + bytes +
             (merge_private ? 0 : PAGE_SIZE);
         if (t->linux_process->mmap_next_address > LINUX_MMAP_TOP - PAGE_SIZE)
@@ -13400,48 +13907,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (!a2 || (a1 & (PAGE_SIZE - 1)) ||
             a2 > UINT64_MAX - (PAGE_SIZE - 1))
             return (uint64_t)(int64_t)-LINUX_EINVAL;
-        thread_linux_process_t *process = t->linux_process;
-        uint64_t mmap_flags = linux_mmap_lock_idle(process);
         uint64_t pages = (a2 + PAGE_SIZE - 1) / PAGE_SIZE;
-        int private_unmap = linux_mmap_unmap_private(t, a1, pages);
-        if (private_unmap) {
-            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-            return private_unmap > 0 ? 0 : (uint64_t)(int64_t)private_unmap;
-        }
-        uint32_t slot = THREAD_LINUX_MMAP_LIMIT;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
-            if (t->linux_process->mmaps[i].address == a1 &&
-                t->linux_process->mmaps[i].pages == pages) {
-                slot = i;
-                break;
-            }
-        }
-        if (slot == THREAD_LINUX_MMAP_LIMIT) {
-            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
-        }
-        thread_linux_mmap_region_t *region = &process->mmaps[slot];
-        int file_shared =
-            (region->flags & THREAD_LINUX_MMAP_FILE_SHARED) != 0;
-        if ((file_shared
-                ? vmm_unmap_user_range(t->pml4, a1, pages)
-                : vmm_unmap_user_owned_pages(t->pml4, a1, pages)) != 0) {
-            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
-        }
-        if (process->mmap_pages < pages)
-            kpanic("x86-64 munmap page accounting underflow");
-        linux_locked_range_update(process, a1, a1 + pages * PAGE_SIZE, 0);
-        vfs_file_t *backing = region->backing_file;
-        memset(region, 0, sizeof(*region));
-        t->linux_process->mmap_count--;
-        process->mmap_pages -= pages;
-        if (a1 < 0x00100000ULL)
-            kprintf("linux munmap low: address=%lx pages=%lu\n", a1, pages);
-        process->mmap_generation++;
-        spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-        linux_file_release(backing);
-        return 0;
+        return (uint64_t)(int64_t)linux_mmap_unmap_range(t, a1, pages);
     }
     case LINUX_X86_64_SYS_MREMAP: {
         if (!a2 || !a3 || (a1 & (PAGE_SIZE - 1)) ||
@@ -13463,7 +13930,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         }
         uint64_t original_generation = process->mmap_generation;
         uint32_t slot = THREAD_LINUX_MMAP_LIMIT;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             if (process->mmaps[i].address == a1 &&
                 process->mmaps[i].pages == old_pages) {
                 slot = i;
@@ -13524,7 +13991,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         int can_grow_in_place = new_end >= old_end &&
                                 new_end <= LINUX_MMAP_TOP;
         for (uint32_t i = 0; can_grow_in_place &&
-             i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+             i < process->mmap_capacity; ++i) {
             if (i == slot || !t->linux_process->mmaps[i].pages) continue;
             thread_linux_mmap_region_t *other =
                 &t->linux_process->mmaps[i];
@@ -13601,7 +14068,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         }
         mmap_flags = spin_lock_irqsave(&process->mmap_lock);
         slot = THREAD_LINUX_MMAP_LIMIT;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             if (process->mmaps[i].address == a1 &&
                 process->mmaps[i].pages == old_pages &&
                 process->mmaps[i].prot == original_prot &&
@@ -13659,7 +14126,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         }
         int inside_mapping = 0;
         uint32_t mapping_slot = THREAD_LINUX_MMAP_LIMIT;
-        for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *region = &t->linux_process->mmaps[i];
             if (!region->pages) continue;
             uint64_t region_end = region->address + region->pages * PAGE_SIZE;
@@ -13802,10 +14269,6 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 int rc = vfs_write(file, buffer, amount, &written);
                 linux_vfs_lock_release(lock_flags);
                 if (rc != 0) {
-                    if (linux_x86_64_trace_kde_file_syscall(t))
-                        kprintf("linux write trace: thread=%s fd=%lu rc=%d total=%lu amount=%lu written=%lu\n",
-                                t->name, a1, rc, total, (unsigned long)amount,
-                                (unsigned long)written);
                     linux_file_release(file);
                     return total ? total : (uint64_t)(int64_t)-LINUX_EIO;
                 }
@@ -13985,8 +14448,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         case 2: /* RLIMIT_DATA: linux brk is capped at 16 MiB. */
             limit = 16ULL * 1024 * 1024;
             break;
-        case 3: /* RLIMIT_STACK: one page is mapped by the ELF loader. */
-            limit = PAGE_SIZE;
+        case 3: /* The Linux ELF loader maps this usable stack capacity. */
+            limit = LINUX_USER_STACK_PAGES * PAGE_SIZE;
             break;
         case 4: /* Core dumps are not implemented. */
             limit = 0;
@@ -14072,19 +14535,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             kprintf("mlibc: dynamic sample exited with status %lu\n", a1);
         if (t->name && strcmp(t->name, "linux-sdl3-framebuffer") == 0)
             kprintf("SDL3 framebuffer demo exited with status %lu\n", a1);
-        if (t->name && strcmp(t->name, "linux-kde-smoke") == 0)
-            kprintf("kde-smoke: exited with status %lu\n", a1);
-        if (t->name && strcmp(t->name, "linux-kwin-smoke") == 0)
-            kprintf("kwin-smoke: exited with status %lu\n", a1);
-        if (t->name && strcmp(t->name, "linux-kwin-nested") == 0)
-            kprintf("kwin-nested: exited with status %lu\n", a1);
         if (t->name && strcmp(t->name, "linux-dbus-smoke") == 0)
             kprintf("dbus-smoke: exited with status %lu\n", a1);
         if (t->name && strcmp(t->name, "linux-dbus-send-smoke") == 0)
             kprintf("dbus-send-smoke: exited with status %lu\n", a1);
-        if (t->name && strcmp(t->name, "linux-plasmashell-smoke") == 0)
-            kprintf("plasmashell-smoke: exited with status %lu\n", a1);
-        thread_exit_group();
+        thread_exit_group_with_status((int32_t)(uint32_t)a1);
     default:
         return (uint64_t)(int64_t)-LINUX_ENOSYS;
     }
@@ -14174,7 +14629,8 @@ int syscall_cleanup_thread_vfs_resources(struct thread *opaque_thread) {
 #endif
     if (process) {
         thread->reap_linux_process = 0;
-        for (uint32_t slot = 0; slot < THREAD_LINUX_MMAP_LIMIT; ++slot) {
+        linux_record_close_all(process);
+        for (uint32_t slot = 0; slot < process->mmap_capacity; ++slot) {
             vfs_file_t *backing = process->mmaps[slot].backing_file;
             if (backing) {
                 (void)vfs_close(backing);
@@ -14222,6 +14678,7 @@ int syscall_cleanup_thread_vfs_resources(struct thread *opaque_thread) {
             thread->reap_linux_process = process;
             return 0;
         }
+        kfree(process->mmaps);
         kfree(process);
     }
     if (thread->linux_exec_reap_process) {
@@ -14240,6 +14697,7 @@ void syscall_abandon_thread_vfs_resources(struct thread *opaque_thread) {
         return;
     }
     thread->reap_linux_process = 0;
+    linux_record_close_all(process);
     for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd) {
         /* Do not call VFS close on a backend whose operation may be partial. */
         process->fds[fd] = 0;
@@ -14271,6 +14729,7 @@ void syscall_abandon_thread_vfs_resources(struct thread *opaque_thread) {
         thread->reap_linux_process = process;
         return;
     }
+    kfree(process->mmaps);
     kfree(process);
     linux_retry_exec_reap(thread);
 }
@@ -14362,11 +14821,17 @@ static int windows_copy_vfs_path(thread_t *t, uint64_t user_path,
 
 static int windows_vfs_path_in_root(const char *path, const char *root) {
     if (!path || !root || !root[0]) return 0;
+    if (session_credential_path_reserved(path)) return 0;
     size_t length = strlen(root);
     if (strlen(path) < length) return 0;
     if (length == 1 && root[0] == '/') return path[0] == '/';
     return memcmp(path, root, length) == 0 &&
            (path[length] == '\0' || path[length] == '/');
+}
+
+static int windows_vfs_write_path_in_root(const char *path, const char *root) {
+    return path && strcmp(path, "/data") != 0 &&
+           windows_vfs_path_in_root(path, root);
 }
 
 static int windows_file_slot(thread_t *t, uint64_t handle) {
@@ -14528,7 +14993,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                 windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
                 return 0;
             }
-            if (!windows_vfs_path_in_root(path, t->windows_vfs_write_root)) {
+            if (!windows_vfs_write_path_in_root(path, t->windows_vfs_write_root)) {
                 windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
                 return 0;
             }
@@ -14578,9 +15043,9 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                 windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
                 return 0;
             }
-            if (!windows_vfs_path_in_root(old_path,
+            if (!windows_vfs_write_path_in_root(old_path,
                                           t->windows_vfs_write_root) ||
-                !windows_vfs_path_in_root(new_path,
+                !windows_vfs_write_path_in_root(new_path,
                                           t->windows_vfs_write_root)) {
                 windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
                 return 0;
@@ -14659,7 +15124,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                 (((desired_access & 0x80000000U) &&
                  !windows_vfs_path_in_root(path, t->windows_vfs_read_root)) ||
                 ((desired_access & 0x40000000U) &&
-                 !windows_vfs_path_in_root(path, t->windows_vfs_write_root)))) {
+                 !windows_vfs_write_path_in_root(path, t->windows_vfs_write_root)))) {
                 windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
                 return UINT64_MAX;
             }
@@ -16028,7 +16493,8 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
 #if defined(__x86_64__)
     thread_t *thread = sched_current();
     if (thread && thread->syscall_personality == THREAD_SYSCALL_LINUX_X86_64) {
-        int dispatch_without_process_lock = num == LINUX_X86_64_SYS_SCHED_YIELD ||
+        int dispatch_without_process_lock = num == OS_LINUX_SYS_SESSION_CREDENTIAL ||
+            num == LINUX_X86_64_SYS_SCHED_YIELD ||
             num == LINUX_X86_64_SYS_IOCTL ||
             /* These operations can wait for a sibling's VM or VFS work. */
             num == LINUX_X86_64_SYS_OPEN || num == LINUX_X86_64_SYS_OPENAT ||
@@ -16102,6 +16568,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             /* User framebuffer presentation copies rows while validating the
              * process address space; do not hold the outer process lock. */
             num == OS_LINUX_SYS_DISPLAY_PRESENT ||
+            num == OS_LINUX_SYS_DISPLAY_PRESENT_RECT ||
             /* mmap retains file descriptors under linux_process->lock and
              * serializes VM changes with mmap_lock itself. Holding the outer
              * process lock here would recursively deadlock file mappings. */

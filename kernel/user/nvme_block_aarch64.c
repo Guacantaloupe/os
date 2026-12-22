@@ -24,6 +24,8 @@ typedef unsigned char u8;
 #define DMA_OBJECT_PAGES 512U
 #define NVME_DATA_PAGE 7U
 #define DMA_ACTIVE_PAGES 263U
+/* The AArch64 SMMUv3 stage-2 domain exposes a 39-bit input address space. */
+#define NVME_DMA_ADDRESS_BITS 39U
 #define BLOCK_IO_VIRT 0x40000000ULL
 #define BLOCK_MAX_SECTORS 2048U
 #define NVME_PRP_LIST_PAGE 6U
@@ -420,7 +422,7 @@ void _start(void) {
         /* MEMOBJ_MAP_HUGE is an x86-64-only 2 MiB leaf hint; AArch64
          * rejects it, so map the DMA arena with ordinary 4 KiB leaves. */
         MEMOBJ_MAP_WRITE,
-        DRIVER_DMA_BIDIRECTIONAL, 48, &dma_buffer);
+        DRIVER_DMA_BIDIRECTIONAL, NVME_DMA_ADDRESS_BITS, &dma_buffer);
     if ((long)rc != 0) fail("NVMe block service: queue DMA mapping failed", rc);
     u8 *memory = (u8 *)dma_buffer.virtual_base;
     for (u32 i = 0; i < DMA_ACTIVE_PAGES * PAGE_BYTES; ++i) memory[i] = 0;

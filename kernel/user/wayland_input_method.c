@@ -621,15 +621,16 @@ static void input_method_activate_event(
     state->compose_stage = 0;
     puts("Wayland input method service activated");
     fflush(stdout);
-    if (state->keyboard_grab)
-        zwp_input_method_keyboard_grab_v2_destroy(state->keyboard_grab);
-    state->keyboard_grab =
-        zwp_input_method_v2_grab_keyboard(input_method);
-    if (state->keyboard_grab &&
-        zwp_input_method_keyboard_grab_v2_add_listener(
-            state->keyboard_grab, &g_keyboard_grab_listener, state) != 0) {
-        zwp_input_method_keyboard_grab_v2_destroy(state->keyboard_grab);
-        state->keyboard_grab = NULL;
+    /* Keep the grab object across focus changes. The compositor forwards
+     * events only while this input method is active. */
+    if (!state->keyboard_grab) {
+        state->keyboard_grab = zwp_input_method_v2_grab_keyboard(input_method);
+        if (state->keyboard_grab &&
+            zwp_input_method_keyboard_grab_v2_add_listener(
+                state->keyboard_grab, &g_keyboard_grab_listener, state) != 0) {
+            zwp_input_method_keyboard_grab_v2_release(state->keyboard_grab);
+            state->keyboard_grab = NULL;
+        }
     }
 }
 
@@ -641,11 +642,6 @@ static void input_method_deactivate_event(
     state->active = 0;
     state->surrounding_valid = 0;
     state->compose_stage = 0;
-    if (state->keyboard_grab) {
-        /* The compositor destroys the server-side grab after deactivate. */
-        zwp_input_method_keyboard_grab_v2_destroy(state->keyboard_grab);
-        state->keyboard_grab = NULL;
-    }
 }
 
 static void input_method_surrounding_text_event(
@@ -703,7 +699,7 @@ static void input_method_unavailable_event(
     input_method_state_t *state = data;
     state->active = 0;
     if (state->keyboard_grab) {
-        zwp_input_method_keyboard_grab_v2_destroy(state->keyboard_grab);
+        zwp_input_method_keyboard_grab_v2_release(state->keyboard_grab);
         state->keyboard_grab = NULL;
     }
     zwp_input_method_v2_destroy(input_method);
@@ -791,7 +787,7 @@ static void input_method_run_connection(void) {
 cleanup:
     input_method_popup_cleanup(&state);
     if (state.keyboard_grab)
-        zwp_input_method_keyboard_grab_v2_destroy(state.keyboard_grab);
+        zwp_input_method_keyboard_grab_v2_release(state.keyboard_grab);
     if (state.input_method)
         zwp_input_method_v2_destroy(state.input_method);
     if (state.manager) zwp_input_method_manager_v2_destroy(state.manager);

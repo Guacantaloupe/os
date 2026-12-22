@@ -1,9 +1,298 @@
 #include <stdio.h>
+#include <string.h>
 
+#define OS_LINUX_DRIVER_SPINLOCK_X86_QSPINLOCK_V1 1
+#define OS_LINUX_DRIVER_RWLOCK_X86_QRWLOCK_V1 1
 /* Exercise the private import resolver with the production policy code. */
 #include "../kernel/user/driver_compat_linux_shims.c"
 
+static int test_lock_record_reuse(void) {
+    static driver_compat_x64_instance_t guest;
+    static driver_compat_linux_runner_context_t runner = {
+        .abi_version = DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION,
+        .virtual_irq_enabled = 1U,
+    };
+    static const uint8_t code[] = {0x90U, 0xc3U};
+    static const uint8_t data[4096] = {0};
+    uint64_t result = 0;
+    uint32_t word = 0;
+    int status = 1;
+    if (driver_compat_x64_init_protected(&guest, code, sizeof(code), data,
+            sizeof(data), 0U, NULL, 0U) != 0)
+        return 1;
+    guest.state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    guest.rflags = LINUX_X86_RFLAGS_RESERVED | LINUX_X86_RFLAGS_IF;
+    guest.gpr[DRIVER_COMPAT_X64_RSI] = 4000U;
+    /* Visit more distinct locks than any of the three bookkeeping tables. */
+    for (uint32_t i = 0; i < 192U; ++i) {
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = 16U + i * 16U;
+        if (shim_mutex_init_common(&runner,
+                DRIVER_COMPAT_LINUX_SHIM_MUTEX_INIT_GENERIC, &guest, &result) ||
+            shim_mutex_acquire(&runner, DRIVER_COMPAT_LINUX_SHIM_MUTEX_LOCK,
+                               &guest, &result) ||
+            shim_mutex_destroy(&runner, 0U, &guest, &result) == 0 ||
+            shim_mutex_acquire(&runner, DRIVER_COMPAT_LINUX_SHIM_MUTEX_TRYLOCK,
+                               &guest, &result) || result != 0U ||
+            shim_mutex_unlock(&runner, 0U, &guest, &result) ||
+            shim_mutex_is_locked(&runner, 0U, &guest, &result) || result != 0U)
+            goto done;
+        if (shim_spinlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_SPIN_LOCK,
+                                    &guest, &result) ||
+            shim_spinlock_operation(&runner,
+                DRIVER_COMPAT_LINUX_SHIM_SPIN_TRYLOCK_IRQSAVE, &guest, &result) ||
+            result != 0U || !runner.virtual_irq_enabled ||
+            !(guest.rflags & LINUX_X86_RFLAGS_IF) ||
+            shim_spinlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_SPIN_UNLOCK,
+                                    &guest, &result))
+            goto done;
+        if (shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_READ_LOCK,
+                                  &guest, &result) ||
+            shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_READ_LOCK,
+                                  &guest, &result) ||
+            shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_WRITE_TRYLOCK,
+                                  &guest, &result) || result != 0U ||
+            shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_READ_UNLOCK,
+                                  &guest, &result) ||
+            shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_READ_UNLOCK,
+                                  &guest, &result) ||
+            shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_WRITE_LOCK,
+                                  &guest, &result) ||
+            shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_WRITE_UNLOCK,
+                                  &guest, &result))
+            goto done;
+    }
+    {
+        uint64_t outer_flags, inner_flags;
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = 16U;
+        if (shim_spinlock_operation(&runner,
+                DRIVER_COMPAT_LINUX_SHIM_SPIN_LOCK_IRQSAVE, &guest, &outer_flags) ||
+            runner.virtual_irq_enabled || (guest.rflags & LINUX_X86_RFLAGS_IF))
+            goto done;
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = 32U;
+        if (shim_spinlock_operation(&runner,
+                DRIVER_COMPAT_LINUX_SHIM_SPIN_LOCK_IRQSAVE, &guest, &inner_flags))
+            goto done;
+        guest.gpr[DRIVER_COMPAT_X64_RSI] = inner_flags;
+        if (shim_spinlock_operation(&runner,
+                DRIVER_COMPAT_LINUX_SHIM_SPIN_UNLOCK_IRQRESTORE, &guest, &result) ||
+            runner.virtual_irq_enabled || (guest.rflags & LINUX_X86_RFLAGS_IF))
+            goto done;
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = 16U;
+        guest.gpr[DRIVER_COMPAT_X64_RSI] = outer_flags;
+        if (shim_spinlock_operation(&runner,
+                DRIVER_COMPAT_LINUX_SHIM_SPIN_UNLOCK_IRQRESTORE, &guest, &result) ||
+            !runner.virtual_irq_enabled || !(guest.rflags & LINUX_X86_RFLAGS_IF))
+            goto done;
+    }
+    /* A failed trylock on a word changed directly by the guest retains no slot. */
+    for (uint32_t i = 0; i < 192U; ++i) {
+        uint64_t address = 16U + i * 16U;
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = address;
+        word = 1U;
+        if (driver_compat_x64_guest_copy_to(&guest, address, &word, sizeof(word)) ||
+            shim_spinlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_SPIN_TRYLOCK,
+                                    &guest, &result) || result != 0U)
+            goto done;
+        word = 0xffU;
+        if (driver_compat_x64_guest_copy_to(&guest, address, &word, sizeof(word)) ||
+            shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_READ_TRYLOCK,
+                                  &guest, &result) || result != 0U)
+            goto done;
+        word = 0U;
+        if (driver_compat_x64_guest_copy_to(&guest, address, &word, sizeof(word)))
+            goto done;
+    }
+    /* Full tables retain held locks, and busy trylocks still return failure. */
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_MUTEX_MAX; ++i) {
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = 16U + i * 16U;
+        if (shim_mutex_acquire(&runner, DRIVER_COMPAT_LINUX_SHIM_MUTEX_LOCK,
+                               &guest, &result) ||
+            shim_spinlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_SPIN_LOCK,
+                                    &guest, &result))
+            goto done;
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = 1200U + i * 16U;
+        if (shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_WRITE_LOCK,
+                                  &guest, &result))
+            goto done;
+    }
+    word = 1U;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 3008U;
+    if (driver_compat_x64_guest_copy_to(&guest, 3008U, &word, sizeof(word)) ||
+        shim_spinlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_SPIN_TRYLOCK,
+                                &guest, &result) || result != 0U)
+        goto done;
+    word = 0xffU;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 3024U;
+    if (driver_compat_x64_guest_copy_to(&guest, 3024U, &word, sizeof(word)) ||
+        shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_READ_TRYLOCK,
+                              &guest, &result) || result != 0U)
+        goto done;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_MUTEX_MAX; ++i) {
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = 16U + i * 16U;
+        if (shim_mutex_unlock(&runner, 0U, &guest, &result) ||
+            shim_spinlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_SPIN_UNLOCK,
+                                    &guest, &result))
+            goto done;
+        guest.gpr[DRIVER_COMPAT_X64_RDI] = 1200U + i * 16U;
+        if (shim_rwlock_operation(&runner, DRIVER_COMPAT_LINUX_SHIM_WRITE_UNLOCK,
+                                  &guest, &result))
+            goto done;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_MUTEX_MAX; ++i)
+        if (runner.mutexes[i].guest_address) goto done;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_SPINLOCK_MAX; ++i)
+        if (runner.spinlocks[i].guest_address) goto done;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_RWLOCK_MAX; ++i)
+        if (runner.rwlocks[i].guest_address) goto done;
+    status = 0;
+done:
+    driver_compat_x64_destroy(&guest);
+    return status;
+}
+
 static uint32_t pcie_read_calls;
+
+static int test_textsearch_registry(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_linux_shim_binding_t *binding) {
+    static driver_compat_x64_instance_t guest;
+    static driver_compat_linux_runner_context_t other = {
+        .abi_version = DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION,
+    };
+    static const uint8_t code[] = {0x90U, 0x90U, 0xc3U};
+    static const uint8_t data[4096] = {0};
+    static const char name[] = "kmp";
+    linux_guest_ts_ops_t ops = {
+        .name = 64U, .init = 1U, .find = 2U,
+        .get_pattern = 1U, .get_pattern_len = 2U,
+    };
+    uint64_t result = UINT64_MAX, generation;
+    int status = 1;
+    if (driver_compat_x64_init_protected(&guest, code, sizeof(code), data,
+            sizeof(data), 0U, 0, 0U) != 0)
+        return 1;
+    generation = guest.image_generation;
+    guest.hostcall_profile_id = binding->profile_id;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 256U;
+    if (!generation ||
+        driver_compat_x64_guest_copy_to(&guest, 64U, name, sizeof(name)) != 0 ||
+        driver_compat_x64_guest_copy_to(&guest, 256U, &ops, sizeof(ops)) != 0 ||
+        driver_compat_x64_guest_copy_to(&guest, 384U, &ops, sizeof(ops)) != 0)
+        goto done;
+    if (shim_textsearch_register(runner, 0U, &guest, &result) != 0 || result ||
+        shim_textsearch_register(runner, 0U, &guest, &result) != 0 ||
+        result != (uint64_t)(int64_t)-17)
+        goto done;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 384U;
+    if (shim_textsearch_register(runner, 0U, &guest, &result) != 0 ||
+        result != (uint64_t)(int64_t)-17 ||
+        shim_textsearch_register(&other, 0U, &guest, &result) != 0 || result)
+        goto done;
+    ops.find = 4095U;
+    if (driver_compat_x64_guest_copy_to(&guest, 384U, &ops, sizeof(ops)) != 0 ||
+        shim_textsearch_register(runner, 0U, &guest, &result) != 0 ||
+        result != (uint64_t)(int64_t)-22)
+        goto done;
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 256U;
+    guest.image_generation = generation + 1U;
+    if (shim_textsearch_unregister(runner, 0U, &guest, &result) != 0 ||
+        result != (uint64_t)(int64_t)-2)
+        goto done;
+    guest.image_generation = generation;
+    if (shim_textsearch_unregister(runner, 0U, &guest, &result) != 0 || result ||
+        shim_textsearch_unregister(runner, 0U, &guest, &result) != 0 ||
+        result != (uint64_t)(int64_t)-2)
+        goto done;
+    if (shim_textsearch_register(runner, 0U, &guest, &result) != 0 || result)
+        goto done;
+    guest.state = DRIVER_COMPAT_X64_HALTED;
+    if (driver_compat_linux_shim_cleanup_textsearch(binding, &guest) != 0 ||
+        runner->textsearch[0].guest_ops ||
+        !other.textsearch[0].guest_ops ||
+        other.textsearch[0].owner_generation != generation)
+        goto done;
+    status = 0;
+done:
+    guest.image_generation = generation;
+    driver_compat_x64_destroy(&guest);
+    return status;
+}
+
+#ifdef OS_LINUX_DRIVER_DMA_DEVICE_CAP_HANDLE
+static int test_dma_instance_ownership(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_linux_shim_binding_t *binding) {
+    static driver_compat_x64_instance_t owner, other;
+    uint64_t offset = UINT64_MAX;
+    owner.image_generation = 101U;
+    other.image_generation = 102U;
+    owner.hostcall_profile_id = binding->profile_id;
+    owner.state = DRIVER_COMPAT_X64_HALTED;
+    runner->dma_device_cap_handle = 6U;
+    runner->dma_broker_cap_handle = 7U;
+    runner->dma_max_address_bits = 48U;
+    runner->dma_streaming_address_bits = 48U;
+    runner->dma_coherent_address_bits = 48U;
+    runner->dma_allocations[0] = (driver_compat_linux_dma_allocation_t){
+        .owner_generation = owner.image_generation, .guest_base = 0x1000U,
+        .iova = 0x8000U, .requested_size = 0x100U, .active = 1U,
+        .mapping_kind = LINUX_DMA_MAPPING_STREAMING,
+    };
+    runner->dma_allocations[1] = (driver_compat_linux_dma_allocation_t){
+        .owner_generation = other.image_generation, .guest_base = 0x2000U,
+        .iova = 0x9000U, .requested_size = 0x100U, .active = 1U,
+        .mapping_kind = LINUX_DMA_MAPPING_COHERENT,
+    };
+    runner->dma_active_count = 2U;
+    runner->dma_bus_master_requested = 1U;
+    runner->dma_bus_master_enabled = 1U;
+    if (!binding_valid(binding) || !linux_dma_profile_valid(runner) ||
+        linux_dma_allocation_find(runner, &owner, 0x1000U) !=
+            &runner->dma_allocations[0] ||
+        linux_dma_allocation_find(runner, &other, 0x1000U) ||
+        linux_dma_allocation_find_iova(runner, &owner, 0x9000U) ||
+        linux_dma_allocation_find_iova(runner, &other, 0x9000U) !=
+            &runner->dma_allocations[1] ||
+        linux_dma_allocation_find_iova_range(
+            runner, &owner, 0x8010U, 0xf0U, &offset) !=
+            &runner->dma_allocations[0] || offset != 0x10U ||
+        linux_dma_allocation_find_iova_range(
+            runner, &other, 0x8010U, 1U, &offset) ||
+        linux_dma_allocation_find_iova_range(
+            runner, &owner, 0x8010U, 0xf1U, &offset) ||
+        linux_dma_record_release(runner, &other, &runner->dma_allocations[0]) == 0)
+        return 1;
+    if (driver_compat_linux_shim_cleanup_dma(binding, &owner) == 0 ||
+        runner->dma_active_count != 2U || !runner->dma_bus_master_requested ||
+        !runner->dma_bus_master_enabled || !runner->dma_allocations[0].active ||
+        !runner->dma_allocations[1].active)
+        return 2;
+    owner.image_generation = 0U;
+    runner->dma_allocations[0].owner_generation = 0U;
+    if (linux_dma_allocation_find(runner, &owner, 0x1000U)) return 3;
+    return 0;
+}
+#endif
+
+static int test_device_log_exports(void) {
+    static const char *const names[] = {
+        "_dev_err", "_dev_info", "_dev_notice", "_dev_warn",
+    };
+    for (uint32_t n = 0; n < sizeof(names) / sizeof(names[0]); ++n) {
+        uint32_t matches = 0U;
+        for (uint32_t i = 0; i < BUILTIN_EXPORT_COUNT; ++i) {
+            const driver_compat_linux_shim_export_t *entry = &builtin_exports[i];
+            if (bounded_string_matches(names[n], (uint32_t)strlen(names[n]),
+                                       entry->name, entry->name_length)) {
+                if (entry->shim_id != DRIVER_COMPAT_LINUX_SHIM_DEV_ERR ||
+                    entry->handler != shim_dev_err) return 1;
+                ++matches;
+            }
+        }
+        if (matches != 1U) return 1;
+    }
+    return 0;
+}
 
 static int test_skb_reason_exports(void) {
     static const struct {
@@ -150,6 +439,11 @@ static int test_ethtool_link(driver_compat_linux_runner_context_t *runner,
 }
 
 int main(void) {
+    if (test_lock_record_reuse() != 0) {
+        fputs("FAIL Linux lock record reuse\n", stderr);
+        return 12;
+    }
+    puts("PASS Linux lock record reuse and failed trylock IRQ state");
     static const char vermagic[] =
         "6.8.0-31-generic SMP preempt mod_unload modversions ";
     static driver_compat_linux_kernel_symbol_crc_t symbols[] = {
@@ -235,5 +529,22 @@ int main(void) {
         return 8;
     }
     puts("PASS skb reason exports use the owned-skb consume ABI");
+    if (test_device_log_exports() != 0) {
+        fputs("FAIL device log export ABI\n", stderr);
+        return 9;
+    }
+    puts("PASS device log exports use the bounded device logging ABI");
+    if (test_textsearch_registry(&runner, &binding) != 0) {
+        fputs("FAIL textsearch registry ownership and validation\n", stderr);
+        return 11;
+    }
+    puts("PASS textsearch registry ownership and validation");
+#ifdef OS_LINUX_DRIVER_DMA_DEVICE_CAP_HANDLE
+    if (test_dma_instance_ownership(&runner, &binding) != 0) {
+        fputs("FAIL DMA instance ownership\n", stderr);
+        return 10;
+    }
+    puts("PASS DMA instance ownership and mixed-owner cleanup rejection");
+#endif
     return 0;
 }

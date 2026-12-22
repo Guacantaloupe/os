@@ -1,5 +1,35 @@
 # 原始内核驱动二进制兼容沙箱
 
+DBT 现在支持共享别名上的 `CMPXCHG16B`。解释器对完整 16 字节操作持有
+共享别名锁，检查对齐、读写权限并排除 MMIO/DMA。映射的私有 RAM 由单实例
+串行访问，调用方必须在实例运行时避免直接访问其 backing。合成 CPUID 对
+映射和内嵌内存均公布 CX16。宿主测试覆盖双实例竞争、比较失败、权限、
+越界、未对齐和外部映射；真实多模块驱动加载仍未启用。
+
+Linux shim registry ABI 76 支持已处于 D0 的 `pci_set_power_state` 请求。
+Runner 校验绑定设备，读取 PCI 配置空间并遍历有界的标准能力链。存在 PM
+能力时检查 PMCSR 的 D 状态，缺少 PM 能力时允许 D0 无操作。配置不可读、
+能力链损坏或设备处于其他状态时返回错误。D1、D2、D3 和系统睡眠的实际
+电源转换仍不支持。宿主测试覆盖 D0、D3、循环链表和无效设备。
+固定版 e1000 的 QEMU 初始化、DHCP 和卸载回归通过，日志位于
+`build/e1000-qemu-pci-d0-regression-20261222/os-qemu/serial.log`。
+该回归验证原有驱动路径，D0 分支本身目前由宿主模拟配置测试覆盖。
+
+Storport SList 在修改前检查链表长度、指针及结果缓冲区，拒绝重复入队、
+循环和截断链表。宿主测试覆盖拒绝路径和原始头部保持。当前实现仍依赖
+单客体指令流的串行执行模型。
+更新后固定版本 StorAHCI 的 QEMU READ(16)、WRITE(16) 和回读回归通过，
+日志位于 `build/storahci-isolated-qemu/20261222-131634-762/serial.log`。
+SList 的异常链表路径由宿主测试直接覆盖。
+
+## 本轮 QEMU 回归
+
+固定版 Ubuntu e1000 在 Ring 3 DBT 中通过初始化、DHCP、卸载和资源回收。
+Windows StorAHCI 10.0.26100.9974 通过隔离磁盘的 READ(16)、WRITE(16)
+和回读。日志分别位于 `build/e1000-qemu-verify-sync-20261221/os-qemu/serial.log`
+和 `build/storahci-isolated-qemu/20261221-190859-360/serial.log`。
+这些验证只覆盖指定的驱动版本、设备和执行路径。任意模块组加载仍被禁用。
+
 ## Linux skb 释放接口
 
 Linux shim registry ABI 升至 69。增加 `dev_kfree_skb_irq_reason`，
@@ -102,7 +132,7 @@ The e1000e pre-audit now classifies `__x86_indirect_thunk_rdx` and `__x86_indire
 
 ## Textsearch registration shims, `_ctype` data support, and ts_fsm/ts_kmp validation (2026-12-19)
 
-The Linux shim registry ABI was 58 at the textsearch checkpoint (now 62; see the crypto XOR and ChaCha section above), while the runner-context ABI remains 56. The registry adds `textsearch_register` and `textsearch_unregister` with SHIM_EXPORT IDs `0x4C5800E7`/`0x4C5800E8`. Only algorithm registration and teardown are modeled: the opaque `ts_ops` pointer is stored in a 32-entry runner-local table without dereferencing guest memory. The textsearch front-end (`textsearch_prepare`/`find`/`next`) is not implemented and stays fail-closed.
+At the original checkpoint the registry modeled algorithm registration and teardown. The current implementation also supports preparation and destruction within one guest image, with checked callbacks and image-owned configurations. See [Linux textsearch runtime](linux-textsearch-runtime.md) for the current ABI, tests and remaining limits.
 
 The Linux `.ko` loader now resolves the exported `_ctype` data object. Kernel-data slot 13 holds a read-only guest copy of the exact Linux 6.8 256-byte `_ctype` table (`include/linux/ctype.h` flag encoding from `lib/ctype.c`), and the module CRC is still checked against the selected profile. This is a loader data-object addition; the shim registry and runner-context ABIs are unchanged.
 
@@ -854,3 +884,64 @@ DHCP, and orderly unload in
 The e1000e audit has no static blockers with the 1 MiB image limit and
 matching Ubuntu profile. It still reports runtime resolution items for review.
 The e1000e driver has not been initialized or tested for network I/O.
+
+### December 22 compatibility regression
+
+The pinned Ubuntu 6.8.0-31 `e1000.ko` initialized, obtained a DHCP lease,
+and unloaded in QEMU. Its serial log is
+`build/e1000-qemu-final-compat-20261221/os-qemu/serial.log`.
+The pinned Windows 10.0.26100.9974 StorAHCI driver passed READ(16), WRITE(16)
+and readback against an isolated QEMU disk. Its serial log is
+`build/storahci-isolated-qemu/20261222-001550-501/serial.log`.
+The matching StorNVMe image still fails closed at StorPortInitialize reason 3
+for unmodeled feature flags. See `docs/windows-storport-featuresupport-audit.md`.
+
+### Linux timecounter support
+
+The built-in shims implement `timecounter_init`, `timecounter_read`, and
+`timecounter_cyc2time` for the Linux 6.8 x86-64 layout. The read callback runs
+only at a verified guest entry with a private stack and bounded execution.
+Invalid layouts, callback recursion, and unverified entries are rejected.
+The conversion follows the [Linux 6.8 implementation](https://github.com/torvalds/linux/blob/v6.8/kernel/time/timecounter.c).
+`scripts/test-linux-timecounter-host.ps1` exercises guest callbacks, wraparound,
+fractional accumulation, past and future timestamps, and invalid shifts.
+This removes three static e1000e import gaps. e1000e network I/O remains unverified.
+The existing pinned `e1000.ko` also passed a fresh QEMU initialization, DHCP,
+unload, and resource-release regression with the updated runner. The serial log
+is `build/e1000-qemu-timecounter-regression/os-qemu/serial.log`.
+
+The built-in device logger also exports `_dev_notice` through the same bounded
+formatting path used by `_dev_err`, `_dev_info` and `_dev_warn`. The host test
+checks the export's handler and ABI ID. The logger does not preserve Linux log
+severity. A separate verified netdev profile is still required for e1000e;
+the e1000 profile rejects its module hash.
+
+### Linux virtual allocations
+
+The Ring 3 runner implements `vmalloc`, `vzalloc`, and `vfree` using
+page-aligned guest mappings with guard gaps. Allocations are limited to 32
+live mappings and 1 MiB per request, subject to the guest heap capacity.
+Zero-size, oversized, and exhausted requests return NULL. `vfree(NULL)`
+is accepted, while interior pointers and stale mappings are rejected. The
+pinned NIC's ring allocations retain their existing netdev ownership checks.
+
+`scripts/test-linux-vmalloc-ko-qemu.ps1` exercises a synthetic Linux 6.8 ABI
+module through initialization and unload. The fixture verifies 24 simultaneous
+page allocations, selective release and reallocation, zeroing, writes and
+readback. The host shim suite and the
+real Ubuntu `e1000.ko` QEMU DHCP/unload regression also passed. This adds
+memory APIs needed by `e1000e`; that driver still requires its own runtime
+profile and hardware acceptance.
+
+### Linux lock bookkeeping
+
+The serialized Linux guest executor releases mutex and spinlock records when
+the corresponding lock is unlocked. Read/write lock records are released after
+the final reader or writer unlocks. Initializing an unlocked mutex does not
+reserve a record. Failed trylocks leave virtual interrupt state unchanged and
+do not consume a new record for a busy guest lock word.
+
+`scripts/test-linux-driver-shim-host.ps1` exercises 192 distinct locks,
+multiple readers, failed trylocks and nested IRQ save/restore. The real Ubuntu
+`e1000.ko` QEMU regression also covers initialization, DHCP and unload.
+Blocking contention and multiple concurrent guest CPUs remain unimplemented.

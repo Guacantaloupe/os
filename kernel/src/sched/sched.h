@@ -24,6 +24,8 @@ int thread_set_linux_aarch64_vfs_path_root(thread_t *t, const char *root);
 int thread_set_linux_display_access(thread_t *t, int allowed);
 /* Grant raw physical input events to a trusted Linux process before start. */
 int thread_set_linux_input_access(thread_t *t, int allowed);
+/* Grant the boot compositor access to the protected session verifier store. */
+int thread_set_linux_session_credential_access(thread_t *t, int allowed);
 /* Grant bind/connect rights to the reserved Wayland socket before start. */
 int thread_set_linux_wayland_socket_rights(thread_t *t, uint8_t rights);
 int thread_set_linux_network_rights(thread_t *t, uint8_t rights);

@@ -50,3 +50,21 @@ configuration loads the EHCI host service by default; setting
 `OS_AARCH64_CHERRYUSB=0` disables it. This is compile/link and boot-manifest
 evidence only; it does not prove a printer was enumerated or a page was
 printed.
+
+## EHCI keyboard and mouse validation
+
+QEMU tests on AArch64 verified keyboard and mouse delivery to Wayland. On
+x86-64, the EHCI test verified device enumeration and input delivery to the OS
+input service. The x86 test places the controller behind a PCIe root port so
+the kernel can verify DMA isolation. It requires the CherryUSB POSIX smoke
+module in the boot image, built with `OS_CHERRYUSB_POSIX_QEMU_TEST=1`.
+
+```powershell
+.\scripts\run-wayland-qemu.ps1 -CherryUsbOnly -CherryUsbHid
+```
+
+On x86-64 the service polls the EHCI status registers once per scheduler tick
+when MSI is unavailable. PCI interrupt delivery is masked during device
+acquisition. This fallback has higher latency and has not been validated with
+physical controllers or high-throughput USB storage. AArch64 uses its
+FDT-routed interrupt capability.

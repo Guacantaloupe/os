@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "../limine.h"
+#include "../include/abi/linux_stack.h"
 #include "app_manager.h"
 #include "boot.h"
 #include "io.h"
@@ -176,6 +177,14 @@ static int verify_aarch64_lwext4_vfs_write(void) {
     return ok ? 0 : -1;
 }
 
+/* Home directories are created by the supervisor before applications start. */
+static int prepare_home_directory(const char *path) {
+    vfs_node_info_t info;
+    if (vfs_stat(path, &info) != 0 && vfs_mkdir(path) != 0) return -1;
+    return vfs_stat(path, &info) == 0 && (info.flags & VFS_NODE_DIRECTORY)
+        ? 0 : -1;
+}
+
 static int prepare_aarch64_data_system_directory(void) {
     vfs_node_info_t info;
     if (vfs_stat("/data/system", &info) != 0 &&
@@ -184,6 +193,8 @@ static int prepare_aarch64_data_system_directory(void) {
     if (vfs_stat("/data/system", &info) != 0 ||
         !(info.flags & VFS_NODE_DIRECTORY))
         return -1;
+    if (prepare_home_directory("/data/home") != 0)
+        kprintf("storage: persistent home directory unavailable\n");
     return 0;
 }
 
@@ -720,7 +731,8 @@ uint64_t load_elf64_aarch64_image_args(
         vmm_destroy_addrspace(root);
         return 0;
     }
-    const uint64_t stack_pages = A64_DRIVER_STACK_PAGES;
+    const uint64_t stack_pages = linux_abi
+        ? LINUX_USER_STACK_PAGES : A64_DRIVER_STACK_PAGES;
     const uint64_t stack_base = A64_DRIVER_STACK_TOP -
                                 stack_pages * PAGE_SIZE;
     if (total_mem > USER_IMAGE_MAX_SIZE || phdr_table_size > PAGE_SIZE) {
@@ -1419,6 +1431,8 @@ void kmain(void) {
         lwext4_vfs_mount(1, 0, ext_size / 512U, "/ext", false,
                          false) == 0) {
         kprintf("storage: AArch64 lwext4 ext volume mounted read-write on RAM at /ext\n");
+        if (prepare_home_directory("/ext/home") != 0)
+            kprintf("storage: volatile home directory unavailable\n");
         if (verify_aarch64_lwext4_vfs_read() == 0)
             kprintf("storage: AArch64 VFS read/compare /ext/README.TXT PASS\n");
         else
@@ -1815,6 +1829,8 @@ void kmain(void) {
                     THREAD_LINUX_VFS_READ | THREAD_LINUX_VFS_WRITE) != 0 ||
                 thread_set_linux_display_access(wayland_demo, 1) != 0 ||
                 thread_set_linux_input_access(wayland_demo, 1) != 0 ||
+                (wayland_session_mode && thread_set_linux_session_credential_access(
+                    wayland_demo, 1) != 0) ||
                 thread_set_linux_wayland_socket_rights(
                     wayland_demo, THREAD_LINUX_WAYLAND_CONNECT |
                                       THREAD_LINUX_WAYLAND_BIND) != 0)

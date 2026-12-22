@@ -412,6 +412,8 @@ int driver_compat_x64_init_mapped(
 /* Variant for PE-sized images larger than the inline prototype buffers. The
  * caller owns both disjoint buffers and keeps them alive for the instance
  * lifetime. Successful init, reinit, and destroy securely clear the buffers.
+ * Serialize direct access to private storage with instance execution. Use
+ * shared-data regions for memory accessed by multiple running instances.
  * Capacity must cover the full guest image (including heap/stack) and one
  * boundary bit per code byte. Native JIT remains disabled for external storage. */
 int driver_compat_x64_init_mapped_with_storage(
@@ -559,9 +561,9 @@ int driver_compat_x64_guest_unaliased_range_accessible(
  * member, preserving pointer identity for imported/exported data symbols.
  * This does not expose executable memory or enable module groups by itself.
  * Instances in the same runner process share a lock for alias accesses and
- * LOCK/XCHG instructions. Access the backing through the guest copy APIs while
- * instances are active. Direct host access requires all users to be quiescent.
- * CMPXCHG16B on shared aliases remains unsupported. */
+ * LOCK/XCHG instructions and CMPXCHG16B. Access the backing through the guest
+ * copy APIs while instances are active. Direct host access requires all users
+ * to be quiescent. CX16 requires a 16-byte-aligned, readable and writable span. */
 int driver_compat_x64_shared_data_region_install(
     driver_compat_x64_instance_t *instance, uint64_t guest_base,
     uint64_t size, volatile void *host_base, uint8_t permissions);

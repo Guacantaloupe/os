@@ -1,4 +1,5 @@
 #include "keyboard.h"
+#include "ps2_mouse.h"
 #include "../sync.h"
 
 #define KEYBOARD_QUEUE_CAPACITY 256U
@@ -286,6 +287,15 @@ mouse_consume_byte(uint8_t byte)
 		if (mouse_packet[3] & 0x10U) buttons |= 1U << 3;
 		if (mouse_packet[3] & 0x20U) buttons |= 1U << 4;
 	}
+	/* Deliver movement before a button transition in the same packet so
+	 * hit testing uses the position at which the button changed. */
+	{
+        int32_t dx = ps2_mouse_axis_delta(mouse_packet[1], flags, 0x10U, 0x40U);
+        int32_t dy = -ps2_mouse_axis_delta(mouse_packet[2], flags, 0x20U, 0x80U);
+		if (dx || dy)
+			input_enqueue(OS_LINUX_INPUT_EVENT_MOUSE_MOTION,
+			              0, 0, dx, dy);
+	}
 	for (uint32_t i = 0; i < 5; ++i) {
 		uint8_t bit = (uint8_t)(1U << i);
 		if ((buttons ^ mouse_buttons) & bit)
@@ -293,13 +303,6 @@ mouse_consume_byte(uint8_t byte)
 			             button_codes[i], (buttons & bit) != 0, 0, 0);
 	}
 	mouse_buttons = buttons;
-	if (!(flags & 0xC0U)) {
-		int32_t dx = (int32_t)(int8_t)mouse_packet[1];
-		int32_t dy = -(int32_t)(int8_t)mouse_packet[2];
-		if (dx || dy)
-			input_enqueue(OS_LINUX_INPUT_EVENT_MOUSE_MOTION,
-			              0, 0, dx, dy);
-	}
 	if (mouse_packet_length == 4U) {
 		uint8_t wheel_packet = mouse_packet[3];
 		uint32_t axis = OS_LINUX_MOUSE_AXIS_VERTICAL;

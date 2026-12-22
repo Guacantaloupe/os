@@ -73,8 +73,9 @@ typedef struct vfs_backend {
     int (*mkdir)(void *mount_context, const char *path);
     int (*chmod)(void *mount_context, const char *path, uint32_t mode);
     int (*unlink)(void *mount_context, const char *path);
+    /* Return VFS_RENAME_EXISTS when no_replace encounters a destination. */
     int (*rename)(void *mount_context, const char *old_path,
-                  const char *new_path);
+                  const char *new_path, int no_replace);
     int (*fstat)(void *private_file, vfs_node_info_t *info);
     int (*statfs)(void *mount_context, vfs_fs_info_t *info);
     int (*sync)(void *private_file, int data_only);
@@ -97,12 +98,18 @@ int vfs_mount(const char *mount_point, const vfs_backend_t *backend,
               void *mount_context);
 /* Permanently reject new mounts after boot-time device discovery completes. */
 void vfs_seal_mounts(void);
+/* True only for an exact registered mount point. */
+int vfs_is_mount_point(const char *path);
 int vfs_open(const char *path, uint32_t flags, vfs_file_t **out_file);
 /* Create an anonymous, reference-counted in-memory regular file. */
 int vfs_create_memfd(uint32_t flags, vfs_file_t **out_file);
 /* Distinguish anonymous memory files from mounted filesystem files when
  * enforcing path-write policy at Linux syscall boundaries. */
 int vfs_file_is_memfd(vfs_file_t *file);
+/* Stable, immutable identity for advisory locks. The device token is unique
+ * per mount or anonymous-file backend and remains valid after mount sealing. */
+int vfs_file_lock_identity(vfs_file_t *file, const void **device,
+                           uint64_t *inode);
 /* Seal operations must be serialized with writes and mappings. */
 int vfs_memfd_enable_sealing(vfs_file_t *file);
 int vfs_memfd_get_seals(vfs_file_t *file);
@@ -127,6 +134,8 @@ int vfs_file_writable(vfs_file_t *file);
 int vfs_file_retain(vfs_file_t *file);
 int vfs_file_get_append(vfs_file_t *file);
 int vfs_file_set_append(vfs_file_t *file, int enabled);
+int vfs_file_get_nonblocking(vfs_file_t *file);
+void vfs_file_set_nonblocking(vfs_file_t *file, int enabled);
 int vfs_read(vfs_file_t *file, void *buffer, size_t length,
              size_t *bytes_read);
 int vfs_write(vfs_file_t *file, const void *buffer, size_t length,
@@ -144,6 +153,8 @@ int vfs_chmod(const char *path, uint32_t mode);
 int vfs_statfs(const char *path, vfs_fs_info_t *info);
 int vfs_opendir(const char *path, vfs_dir_t **out_dir);
 int vfs_dir_retain(vfs_dir_t *dir);
+int vfs_dir_get_nonblocking(vfs_dir_t *dir);
+void vfs_dir_set_nonblocking(vfs_dir_t *dir, int enabled);
 /* Copy the canonical path attached to an open directory descriptor. */
 int vfs_dir_path(vfs_dir_t *dir, char *buffer, size_t capacity);
 uint64_t vfs_dir_position(vfs_dir_t *dir);
@@ -154,6 +165,9 @@ int vfs_unread_dirent(vfs_dir_t *dir, const vfs_dirent_t *entry);
 int vfs_closedir(vfs_dir_t *dir);
 int vfs_mkdir(const char *path);
 int vfs_unlink(const char *path);
+#define VFS_RENAME_CROSS_DEVICE (-2)
+#define VFS_RENAME_EXISTS (-3)
 int vfs_rename(const char *old_path, const char *new_path);
+int vfs_rename_noreplace(const char *old_path, const char *new_path);
 
 #endif

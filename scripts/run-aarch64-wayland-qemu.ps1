@@ -3,6 +3,13 @@ param(
     [ValidateRange(1, 600)][int]$WaitSeconds = 240,
     [ValidateRange(1, 8)][int]$CpuCount = 1,
     [string]$BaseEsp = 'esp_aarch64',
+    [string]$KernelImage,
+    [string]$CompositorImage,
+    [string]$WelcomeImage,
+    [string]$LinuxSmokeImage,
+    [string]$NvmeDriverImage,
+    [string]$DataDisk,
+    [switch]$SessionLockBootTest,
     [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$StageLabel,
     [switch]$RequireMesa,
     [switch]$RequireLinuxSmoke,
@@ -19,6 +26,12 @@ param(
     [switch]$AltF4Only
 )
 $ErrorActionPreference = 'Stop'
+if ($SessionLockBootTest -and (-not $DataDisk -or $RequireMesa -or
+    $RequireLinuxSmoke -or $RequireUsbHid -or $RequireInput -or $RequirePointer -or
+    $AppLaunchOnly -or $KeyboardLayoutOnly -or $WelcomeResizeOnly -or
+    $WindowMenuOnly -or $KeyboardMoveOnly -or $AltF10Only -or $AltTabOnly -or $AltF4Only)) {
+    throw '-SessionLockBootTest requires -DataDisk and cannot be combined with other smoke modes.'
+}
 if ($RequireUsbHid -and
         ($RequireMesa -or $RequireLinuxSmoke -or $RequireInput -or
          $RequirePointer -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
@@ -124,6 +137,20 @@ $builtWaylandWelcome = Join-Path $repoRoot `
     'build/aarch64/os-wayland-welcome.elf'
 $builtWaylandInputMethod = Join-Path $repoRoot `
     'build/aarch64/os-wayland-input-method.elf'
+if ($CompositorImage) { $builtWaylandCompositor = [IO.Path]::GetFullPath($CompositorImage) }
+if ($WelcomeImage) { $builtWaylandWelcome = [IO.Path]::GetFullPath($WelcomeImage) }
+if ($KernelImage) {
+    if (-not (Test-Path -LiteralPath $KernelImage -PathType Leaf)) { throw 'Kernel image not found.' }
+    Copy-Item -LiteralPath $KernelImage -Destination (Join-Path $bootRoot 'kernel.elf') -Force
+}
+if ($NvmeDriverImage) {
+    if (-not (Test-Path -LiteralPath $NvmeDriverImage -PathType Leaf)) { throw 'NVMe driver image not found.' }
+    Copy-Item -LiteralPath $NvmeDriverImage -Destination (Join-Path $bootRoot 'nvme-block-aarch64.elf') -Force
+}
+if ($LinuxSmokeImage) {
+    if (-not (Test-Path -LiteralPath $LinuxSmokeImage -PathType Leaf)) { throw 'Linux smoke image not found.' }
+    Copy-Item -LiteralPath $LinuxSmokeImage -Destination (Join-Path $bootRoot 'mlibc-aarch64-dynamic-smoke.elf') -Force
+}
 if ((Test-Path -LiteralPath $builtWaylandCompositor -PathType Leaf) -and
     (Test-Path -LiteralPath $builtWaylandWelcome -PathType Leaf)) {
     Copy-Item -LiteralPath $builtWaylandCompositor `
@@ -174,7 +201,7 @@ $configLines = @((Get-Content -LiteralPath (Join-Path $bootRoot 'limine.conf')) 
     ForEach-Object { $_ -replace '#[0-9a-fA-F]{128}', '' })
 $skipLines = [Collections.Generic.HashSet[int]]::new()
 for ($i = 0; $i -lt $configLines.Count; $i++) {
-    if (-not ($AppLaunchOnly -or $KeyboardLayoutOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or
+    if (-not ($SessionLockBootTest -or $AppLaunchOnly -or $KeyboardLayoutOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or
               $KeyboardMoveOnly -or $AltF10Only -or $AltTabOnly -or
               $AltF4Only) -and
         $configLines[$i] -match '^\s*module_string:\s*user:os-wayland-compositor\s*$') {
@@ -265,6 +292,10 @@ $log = if ($WelcomeResizeOnly) {
 } else {
     Join-Path $repoRoot 'build/qemu-aarch64-wayland.log'
 }
+# Keep named runs independent of the default serial log.
+if ($StageLabel) {
+    $log = Join-Path $repoRoot "build/qemu-aarch64-wayland-$StageLabel.log"
+}
 $serialPort = 0
 if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
     $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or
@@ -312,6 +343,21 @@ $arguments = @(
     '-netdev', 'user,id=net0', '-device', 'virtio-net-device,netdev=net0',
     '-monitor', 'none',
     '-no-reboot', '-no-shutdown')
+if ($DataDisk) {
+    $dataDiskPath = [IO.Path]::GetFullPath($DataDisk)
+    if (-not (Test-Path -LiteralPath $dataDiskPath -PathType Leaf)) {
+        throw "Data disk does not exist: $dataDiskPath"
+    }
+    foreach ($bootDisk in @('esp/boot-ext2.img', 'build/ext2-demo.img', 'build/ext4-journal-demo.img')) {
+        if ($dataDiskPath.Equals([IO.Path]::GetFullPath($bootDisk), [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to attach a boot/test filesystem as /data: $dataDiskPath"
+        }
+    }
+    $arguments += @(
+        '-device', 'pcie-root-port,id=osdata-pcie,bus=pcie.0,addr=0x3,chassis=3,slot=3',
+        '-drive', "if=none,id=osdata,format=raw,file=$dataDiskPath",
+        '-device', 'nvme,drive=osdata,serial=OSDATA0001,bus=osdata-pcie')
+}
 if ($RequireUsbHid) {
     # QEMU's usb-kbd input handler must be bound to an active display console
     # for QMP input-send-event to produce USB HID reports in a headless run.
@@ -902,6 +948,12 @@ try {
                 'AArch64: launched persistent Wayland system compositor') -and
                 $text.Contains('Wayland welcome: separate client connected')
         }
+        if ($SessionLockBootTest) {
+            $waylandPassed = $text.Contains('Wayland session restored locked') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0') -and
+                $text.Contains('storage: unique OS data partition mounted writable at /data') -and
+                (-not $LinuxSmokeImage -or $text.Contains('Session credential unprivileged access PASS'))
+        }
         if ($AltTabOnly -or $AltF4Only) {
             $waylandPassed = $waylandPassed -and
                 $text.Contains('AArch64: launched secondary Wayland Dock focus client') -and
@@ -1131,7 +1183,7 @@ try {
         }
         if ($WindowMenuOnly -and $windowMenuRestoreInjected -and
             $text.Contains('Wayland welcome: window restored') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x720') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
             [regex]::Matches($text,
                 'Wayland OS window actions menu opened').Count -ge 2) {
@@ -1154,7 +1206,7 @@ try {
         }
         if ($WindowMenuOnly -and $windowMenuDockRestorePassed -and
             $text.Contains('Wayland welcome: window restored') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x720') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
             [regex]::Matches($text,
                 'Wayland OS window actions menu opened').Count -ge 3) {
@@ -1200,14 +1252,14 @@ try {
         }
         if ($AltF10Only -and $altF10Injected -and
             $text.Contains('Wayland welcome: window maximized') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x720') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
             $text.Contains('Wayland welcome: retired SHM buffer reclaimed 320x180')) {
             $altF10MaximizePassed = $true
         }
         if ($AltF10Only -and $altF10Injected -and $altF10MaximizePassed -and
             $text.Contains('Wayland welcome: window restored') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
-            $text.Contains('Wayland welcome: retired SHM buffer reclaimed 1024x720')) {
+            $text.Contains('Wayland welcome: retired SHM buffer reclaimed 1024x680')) {
             $altF10RestorePassed = $true
             $altF10Passed = $true
             $waylandPassed = $true

@@ -139,6 +139,11 @@ if ($OutputDirectory) {
     $welcomeOutput = Join-Path $OutputDirectory 'os-wayland-welcome.elf'
 }
 $welcomeObject = [IO.Path]::ChangeExtension($welcomeOutput, '.o')
+$fileTransferObject = [IO.Path]::ChangeExtension($welcomeOutput, '.file-transfer.o')
+$fileTrashObject = [IO.Path]::ChangeExtension($welcomeOutput, '.file-trash.o')
+$fileClipboardObject = [IO.Path]::ChangeExtension($welcomeOutput, '.file-clipboard.o')
+$zipObject = [IO.Path]::ChangeExtension($welcomeOutput, '.zip.o')
+$zipCreateObject = [IO.Path]::ChangeExtension($welcomeOutput, '.zip-create.o')
 $welcomeProtocolObject = [IO.Path]::ChangeExtension(
     $welcomeOutput, '-xdg-shell-protocol.o')
 $welcomeTextInputProtocolObject = [IO.Path]::ChangeExtension(
@@ -273,12 +278,26 @@ foreach ($generation in @(
 
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) |
     Out-Null
+$wallpaperHeader = Join-Path (Split-Path -Parent $output) 'os-blue-wallpaper.h'
+python 'scripts/generate-desktop-wallpaper.py' --header $wallpaperHeader
+if ($LASTEXITCODE) { throw 'Could not generate the desktop wallpaper header.' }
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
     '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
-    '-I' "$waylandStage/include" '-I' $xdgGenerated `
+    '-I' "$waylandStage/include" '-I' $xdgGenerated '-I' (Split-Path -Parent $output) `
     '-c' 'kernel/user/wayland_framebuffer_demo.c' '-o' $object
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$sessionLockObjects = @()
+foreach ($source in @('kernel/user/session_lock.c', 'kernel/user/driver_compat_sha256.c')) {
+    $lockObject = [IO.Path]::ChangeExtension($output, "-$([IO.Path]::GetFileNameWithoutExtension($source)).o")
+    & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+        '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+        '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+        '-c' $source '-o' $lockObject
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $sessionLockObjects += $lockObject
+}
 
 foreach ($part in @(
     @{ Source = 'kernel/user/linux_dmabuf_server.c'; Object = $dmabufServerObject },
@@ -447,7 +466,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     '-pie' '-Wl,-e,_start' '-Wl,--dynamic-linker,/lib/ld.so' `
     '-Wl,-z,now' '-Wl,-rpath,/lib' `
     (Join-Path $mlibcBuild 'sysdeps/linux/Scrt1.o') `
-    (Join-Path $mlibcBuild 'sysdeps/linux/crti.o') $object $protocolObject `
+    (Join-Path $mlibcBuild 'sysdeps/linux/crti.o') $object @sessionLockObjects $protocolObject `
     $viewportProtocolObject $fractionalScaleProtocolObject `
     $textInputProtocolObject $inputMethodV2ProtocolObject `
     $xdgForeignProtocolObject `
@@ -481,6 +500,47 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-c' 'kernel/user/desktop_file_transfer.c' '-o' $fileTransferObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-c' 'kernel/user/desktop_file_trash.c' '-o' $fileTrashObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-c' 'kernel/user/desktop_file_clipboard.c' '-o' $fileClipboardObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$zlibSource = 'third_party/zlib-1.3.1'
+$zlibObjects = @()
+foreach ($source in @('zutil', 'inflate', 'inffast', 'inftrees', 'deflate', 'trees', 'crc32', 'adler32')) {
+    $objectPath = [IO.Path]::ChangeExtension($welcomeOutput, ".zlib-$source.o")
+    & $clang "--target=$target" '-std=c11' '-O2' '-ffreestanding' '-fPIE' `
+        '-fno-stack-protector' '-nostdinc' '-isystem' $mlibcInclude `
+        '-idirafter' "$resourceDir/include" '-I' $zlibSource `
+        '-c' (Join-Path $zlibSource "$source.c") '-o' $objectPath
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $zlibObjects += $objectPath
+}
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-I' $zlibSource '-c' 'kernel/user/desktop_zip.c' '-o' $zipObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-I' $zlibSource '-c' 'kernel/user/desktop_zip_create.c' '-o' $zipCreateObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
     '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $xdgProtocolSource '-o' $welcomeProtocolObject
@@ -499,7 +559,8 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     '-Wl,-z,now' '-Wl,-rpath,/lib' `
     (Join-Path $mlibcBuild 'sysdeps/linux/Scrt1.o') `
     (Join-Path $mlibcBuild 'sysdeps/linux/crti.o') `
-    $welcomeObject $welcomeProtocolObject $welcomeTextInputProtocolObject `
+    $welcomeObject $fileTransferObject $fileTrashObject $fileClipboardObject $zipObject $zipCreateObject @zlibObjects $welcomeProtocolObject $welcomeTextInputProtocolObject `
+    $decorationProtocolObject `
     $dataControlProtocolObject `
     '-L' "$waylandStage/lib" '-L' "$ffiStage/lib" '-L' $mlibcBuild `
     '-Wl,--start-group' '-lwayland-client' '-lffi' '-lpthread' '-lc' '-lm' `

@@ -2,7 +2,8 @@ param(
     [string]$OutputDirectory = 'build/isolated-aarch64-kernel',
     [string]$LibraryDirectory = 'build/aarch64',
     [string]$LLVM = $(if ($env:LLVM) { $env:LLVM } else { 'C:/Program Files/LLVM/bin' }),
-    [switch]$SmpStressTest
+    [switch]$SmpStressTest,
+    [switch]$NoDebugInfo
 )
 
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,7 @@ $flags = @('--target=aarch64-unknown-none', '-std=c11', '-O2', '-g', '-Wall', '-
     '-mcmodel=large', '-DLIBFDT_FREESTANDING', '-Ithird_party/libfdt',
     '-mgeneral-regs-only', '-nostdlib', '-Ikernel/include', '-Ikernel/src',
     '-Ithird_party/lwip/src/include', '-Ikernel/src/net/lwip', '-c')
+if ($NoDebugInfo) { $flags = @($flags | Where-Object { $_ -ne '-g' }) }
 # Keep this source list in sync with scripts/build-aarch64.ps1.
 $sources = @(
     'kernel/src/main_aarch64.c', 'kernel/src/app_manager.c',
@@ -52,6 +54,7 @@ $sources = @(
     'kernel/src/storage/fatfs_diskio.c', 'kernel/src/storage/fatfs_mount.c',
     'kernel/src/storage/fatfs_sync.c', 'kernel/src/storage/module_vfs.c',
     'kernel/src/storage/null_vfs.c', 'kernel/src/storage/vfs.c',
+    'kernel/src/storage/session_credential.c',
     'kernel/src/storage/storage_smp_selftest.c', 'kernel/src/storage/fatfs_vfs.c',
     'kernel/src/net/netdev_endpoint.c', 'kernel/src/arch/aarch64/context.S'
 )

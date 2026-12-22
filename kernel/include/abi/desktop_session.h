@@ -65,7 +65,32 @@ enum {
     OS_DESKTOP_OP_GET_NOTIFICATION_SNAPSHOT = 39,
     OS_DESKTOP_OP_DISMISS_NOTIFICATION = 40,
     OS_DESKTOP_OP_CLEAR_NOTIFICATION_HISTORY = 41,
+    OS_DESKTOP_OP_GET_SHORTCUT = 42,
+    OS_DESKTOP_OP_SET_SHORTCUT = 43,
+    OS_DESKTOP_OP_RESET_SHORTCUTS = 44,
+    /* Settings-only taskbar auto-hide preference. data[1] is 0 or 1. */
+    OS_DESKTOP_OP_GET_DOCK_AUTO_HIDE = 45,
+    OS_DESKTOP_OP_SET_DOCK_AUTO_HIDE = 46,
+    /* Settings-only window edge snapping. Zero disables attraction. */
+    OS_DESKTOP_OP_GET_WINDOW_SNAP_DISTANCE = 47,
+    OS_DESKTOP_OP_SET_WINDOW_SNAP_DISTANCE = 48,
+    /* Settings only. Passwords are collected on the compositor's own screen. */
+    OS_DESKTOP_OP_GET_SESSION_LOCK_STATE = 49,
+    OS_DESKTOP_OP_CHANGE_SESSION_PASSWORD = 50,
+    /* Settings-only default data handler selection. */
+    OS_DESKTOP_OP_GET_DEFAULT_HANDLER = 51,
+    OS_DESKTOP_OP_SET_DEFAULT_HANDLER = 52,
 };
+
+enum {
+    OS_DESKTOP_SESSION_LOCK_UNCONFIGURED = 0,
+    OS_DESKTOP_SESSION_LOCK_TEMPORARY = 1,
+    OS_DESKTOP_SESSION_LOCK_PERSISTENT = 2,
+    OS_DESKTOP_SESSION_LOCK_STORAGE_ERROR = 3,
+};
+
+#define OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE 12U
+#define OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE 48U
 
 #define OS_DESKTOP_NOTIFICATION_MAGIC 0x314E534FU /* OSN1 */
 #define OS_DESKTOP_NOTIFICATION_HISTORY_MAX 8U
@@ -166,6 +191,8 @@ enum {
 
 enum {
     OS_DESKTOP_DATA_TYPE_TEXT_PLAIN = 1,
+    OS_DESKTOP_DATA_TYPE_IMAGE_BMP,
+    OS_DESKTOP_DATA_TYPE_COUNT,
 };
 
 enum {
@@ -219,6 +246,7 @@ enum {
     OS_DESKTOP_STATUS_NOT_FOUND = 4,
     OS_DESKTOP_STATUS_UNAVAILABLE = 5,
     OS_DESKTOP_STATUS_EXPIRED = 6,
+    OS_DESKTOP_STATUS_CONFLICT = 7,
 };
 
 #define OS_DESKTOP_SNAPSHOT_MAGIC 0x44534331U /* DSC1 */
@@ -354,6 +382,10 @@ enum {
  *   ACTIVATE_WINDOW/CLOSE_WINDOW: data[1] = catalog generation,
  *                                 data[2] = opaque window ID
  *   GET_WORKSPACE_STATE: no remaining arguments
+ *   GET_SHORTCUT: data[1] = binding slot, data[2] = 0.
+ *   SET_SHORTCUT: data[1] = binding slot, data[2] = packed chord.
+ *   RESET_SHORTCUTS: no remaining arguments.
+ *   Shortcut operations require the trusted System Settings application.
  *   SWITCH_WORKSPACE: data[1] = window catalog generation,
  *                     data[2] = zero-based workspace ID
  *   MOVE_WINDOW_TO_NEXT_WORKSPACE: data[1] = window catalog generation,
@@ -367,6 +399,9 @@ enum {
  *   SET_POINTER_SPEED: data[1] = pointer motion scale in percent
  *   GET_CURSOR_SIZE: no remaining arguments
  *   SET_CURSOR_SIZE: data[1] = compositor-owned cursor size in percent
+ *   GET_WINDOW_SNAP_DISTANCE: no arguments
+ *   SET_WINDOW_SNAP_DISTANCE: data[1] = capture distance in pixels, 0 disables.
+ *                            Settings only. Release distance is twice capture.
  *   GET_APP_PERMISSION: data[1] = app catalog generation,
  *                       data[2] = zero-based app catalog index
  *   SET_APP_PERMISSION: data[1] = app catalog generation,
@@ -397,9 +432,13 @@ enum {
  *   SET_DOCK_VISIBILITY: data[1]=0 (hidden) or 1 (visible), data[2]=0.
  *                        Available to trusted Settings only.
  *   OPEN_DATA_HANDLER: data[1] = OS_DESKTOP_DATA_TYPE_*, data[2] = exact
- *                      payload byte length (1..4096); takes a read/grant
+ *                      payload byte length (bounded by type); takes a read/grant
  *                      MemoryObject capability with PRESENT|MOVE. Available
  *                      to the trusted File Manager only.
+ *   GET_DEFAULT_HANDLER: data[1] = data type, data[2] = 0. Settings only.
+ *   SET_DEFAULT_HANDLER: data[1] = data type, data[2] = catalog entry ID or
+ *                        zero to restore the catalog default. Settings only.
+ *                        Replies return the effective handler in data[1].
  *   cap_handle is absent unless a future operation explicitly defines a
  *   capability-bearing payload.
  *
@@ -415,6 +454,7 @@ enum {
  *   GET_WORKSPACE_STATE and workspace operations: data[1] = current window
  *                  catalog generation, data[2] = active zero-based workspace
  *   keyboard layout operations: data[1] = active keyboard layout ID
+ *   Shortcut queries and changes return the packed chord in data[1].
  *   keyboard repeat operations: data[1] = repeat rate in keys/second,
  *                               data[2] = initial delay in milliseconds
  *   pointer speed operations: data[1] = pointer motion scale in percent

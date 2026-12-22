@@ -42,7 +42,7 @@ _Static_assert(THREAD_USER_GROUP_LIMIT <= THREAD_USER_TABLE_LIMIT,
 #if defined(__aarch64__)
 #define KERNEL_STACK_SIZE (64 * 1024)
 #else
-#define KERNEL_STACK_SIZE (16 * 1024)
+#define KERNEL_STACK_SIZE (64 * 1024)
 #endif
 #define QUANTUM_TICKS 5 /* 50 ms at 100 Hz */
 #define MAX_CONSECUTIVE_DONATIONS 1
@@ -719,6 +719,21 @@ int thread_set_linux_input_access(thread_t *t, int allowed) {
         return -1;
     }
     t->linux_process->input_allowed = (uint8_t)allowed;
+    sched_unlock();
+    return 0;
+}
+
+int thread_set_linux_session_credential_access(thread_t *t, int allowed) {
+    if (!t || (allowed != 0 && allowed != 1)) return -1;
+    sched_lock();
+    if (!t->user_rip || t->state != THREAD_BLOCKED || t->on_cpu ||
+        !t->linux_process ||
+        (t->syscall_personality != THREAD_SYSCALL_LINUX_X86_64 &&
+         t->syscall_personality != THREAD_SYSCALL_LINUX_AARCH64)) {
+        sched_unlock();
+        return -1;
+    }
+    t->linux_process->session_credential_allowed = (uint8_t)allowed;
     sched_unlock();
     return 0;
 }

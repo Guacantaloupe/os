@@ -127,6 +127,25 @@ int main(void) {
     CHECK(notify(&binding, guest, extended, 38U, adapter, list, item2, list_output, 0U) == 0 &&
           guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
     CHECK(driver_compat_x64_guest_copy_from(guest, list_output, &list_value, 8U) == 0 && list_value == item1);
+    uint64_t saved_header[2], checked_header[2], zero_link = 0U;
+    CHECK(driver_compat_x64_guest_copy_from(guest, list, saved_header, sizeof(saved_header)) == 0);
+    /* Re-pushing the tail and writing results into the tail must leave the list intact. */
+    CHECK(notify(&binding, guest, extended, 38U, adapter, list, item1, list_output, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(notify(&binding, guest, extended, 37U, adapter, list, item1, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(notify(&binding, guest, extended, 39U, adapter, list, item1, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(driver_compat_x64_guest_copy_to(guest, item2, &zero_link, 8U) == 0);
+    CHECK(notify(&binding, guest, extended, 37U, adapter, list, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(driver_compat_x64_guest_copy_to(guest, item2, &item1, 8U) == 0);
+    CHECK(driver_compat_x64_guest_copy_to(guest, item1, &item2, 8U) == 0);
+    CHECK(notify(&binding, guest, extended, 36U, adapter, list, list_output, 0U, 0U) == 0 &&
+          guest->gpr[DRIVER_COMPAT_X64_RAX] == 0xC1000006U);
+    CHECK(driver_compat_x64_guest_copy_from(guest, list, checked_header, sizeof(checked_header)) == 0 &&
+          memcmp(saved_header, checked_header, sizeof(saved_header)) == 0);
+    CHECK(driver_compat_x64_guest_copy_to(guest, item1, &zero_link, 8U) == 0);
     CHECK(notify(&binding, guest, extended, 39U, adapter, list, list_output, 0U, 0U) == 0 &&
           guest->gpr[DRIVER_COMPAT_X64_RAX] == 0U);
     uint16_t list_depth = 0U;

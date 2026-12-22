@@ -286,6 +286,65 @@ static int test_percpu_pc32(void) {
 }
 
 #ifdef TEST_REAL_DBT
+static int test_hostcall_dependencies(void) {
+    static const driver_compat_elf64_hostcall_dependency_t dependencies[] = {
+        {7U, 8U}, {7U, 8U}, {99U, 9U},
+    };
+    static const driver_compat_elf64_hostcall_dependency_t invalid[] = {
+        {7U, 7U}, {DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID, 8U},
+        {7U, DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID},
+    };
+    uint8_t code[256], data[512];
+    driver_compat_elf64_image_info_t info;
+    driver_compat_x64_instance_t *guest = calloc(1U, sizeof(*guest));
+    resolver_state_t state = {.import_result = 0, .kernel_data_result = -1};
+    if (!guest) return 1;
+    make_image(1U, 2U, 9U, UINT64_C(0xfffffffffffffffc), 1);
+    for (uint32_t count = 0U; count <= 3U; ++count) {
+        int result = driver_compat_elf64_load_linux_x86_64_instance_with_helpers(
+            guest, image, sizeof(image), "test", resolve_test_import,
+            0, 0, 0U, 0, 0, 0, &state, code, sizeof(code), data,
+            sizeof(data), &info, dependencies, count);
+        if (result != 0 || info.hostcall_count != (count ? 2U : 1U) ||
+            info.hostcall_ids[0] != 7U ||
+            (count && info.hostcall_ids[1] != 8U)) {
+            fprintf(stderr, "hostcall dependency count %u failed\n", count);
+            goto failed;
+        }
+        driver_compat_x64_destroy(guest);
+    }
+    if (driver_compat_elf64_load_linux_x86_64_instance_with_helpers(
+            guest, image, sizeof(image), "test", resolve_test_import,
+            0, 0, 0U, 0, 0, 0, &state, code, sizeof(code), data,
+            sizeof(data), &info, &dependencies[2], 1U) != 0 ||
+        info.hostcall_count != 1U || info.hostcall_ids[0] != 7U)
+        goto failed;
+    driver_compat_x64_destroy(guest);
+    for (uint32_t i = 0U; i < sizeof(invalid) / sizeof(invalid[0]); ++i) {
+        if (driver_compat_elf64_load_linux_x86_64_instance_with_helpers(
+                guest, image, sizeof(image), "test", resolve_test_import,
+                0, 0, 0U, 0, 0, 0, &state, code, sizeof(code), data,
+                sizeof(data), &info, &invalid[i], 1U) == 0)
+            goto failed;
+    }
+    if (driver_compat_elf64_load_linux_x86_64_instance_with_helpers(
+            guest, image, sizeof(image), "test", resolve_test_import,
+            0, 0, 0U, 0, 0, 0, &state, code, sizeof(code), data,
+            sizeof(data), &info, 0, 1U) == 0 ||
+        driver_compat_elf64_load_linux_x86_64_instance_with_helpers(
+            guest, image, sizeof(image), "test", resolve_test_import,
+            0, 0, 0U, 0, 0, 0, &state, code, sizeof(code), data,
+            sizeof(data), &info, dependencies, DRIVER_COMPAT_ELF64_IMPORT_MAX + 1U) == 0)
+        goto failed;
+    free(guest);
+    return 0;
+failed:
+    fprintf(stderr, "hostcall dependency validation failed\n");
+    driver_compat_x64_destroy(guest);
+    free(guest);
+    return 1;
+}
+
 static int test_percpu_execution(void) {
     static const struct {
         const char *name;
@@ -586,6 +645,8 @@ int main(void) {
     resolver_state_t resolved = {.import_result = 0, .kernel_data_result = -1};
 
 #ifdef TEST_REAL_DBT
+    if (test_hostcall_dependencies() != 0) return 1;
+    puts("PASS conditional hostcall helpers and dependency validation");
     if (test_percpu_execution() != 0) return 1;
     puts("PASS GS-relative per-CPU instructions execute in DBT");
 #endif

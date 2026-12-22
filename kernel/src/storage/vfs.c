@@ -22,8 +22,11 @@ struct vfs_file {
     uint32_t flags;
     uint32_t refs;
     uint8_t append;
+    uint8_t nonblocking;
     uint64_t position;
     vfs_shared_file_t *shared;
+    const void *lock_device;
+    uint64_t lock_inode;
 };
 
 struct vfs_shared_file {
@@ -57,6 +60,7 @@ struct vfs_dir {
     uint64_t position;
     uint32_t refs;
     uint8_t has_pending;
+    uint8_t nonblocking;
     vfs_dirent_t pending;
 };
 
@@ -444,6 +448,11 @@ static vfs_mount_t *find_mount(const char *path) {
     return best;
 }
 
+int vfs_is_mount_point(const char *path) {
+    vfs_mount_t *mount = find_mount(path);
+    return mount && strcmp(mount->path, path) == 0;
+}
+
 int vfs_open(const char *path, uint32_t flags, vfs_file_t **out) {
     const uint32_t valid = VFS_OPEN_READ | VFS_OPEN_WRITE | VFS_OPEN_CREATE |
                            VFS_OPEN_TRUNCATE | VFS_OPEN_APPEND;
@@ -472,8 +481,11 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out) {
     file->flags = flags;
     file->refs = 1;
     file->append = (flags & VFS_OPEN_APPEND) != 0;
+    file->nonblocking = 0;
     file->position = 0;
     file->shared = NULL;
+    file->lock_device = NULL;
+    file->lock_inode = 0;
     /* Some filesystems require write access internally to create a new file.
      * Keep that authority inside the backend handle: the VFS wrapper retains
      * the caller's original flags and will reject writes on a read-only open. */
@@ -486,6 +498,12 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out) {
                             &file->private_file) != 0) {
         kfree(file);
         return -1;
+    }
+    vfs_node_info_t lock_info;
+    if (file->backend->fstat &&
+        file->backend->fstat(file->private_file, &lock_info) == 0) {
+        file->lock_device = mount;
+        file->lock_inode = lock_info.inode;
     }
     *out = file;
     return 0;
@@ -516,6 +534,8 @@ int vfs_create_memfd(uint32_t flags, vfs_file_t **out_file) {
         .refs = 1,
         .append = 0,
         .position = 0,
+        .lock_device = &memfd_backend,
+        .lock_inode = memfd->inode,
     };
     *out_file = file;
     return 0;
@@ -523,6 +543,15 @@ int vfs_create_memfd(uint32_t flags, vfs_file_t **out_file) {
 
 int vfs_file_is_memfd(vfs_file_t *file) {
     return file && file->backend == &memfd_backend;
+}
+
+int vfs_file_lock_identity(vfs_file_t *file, const void **device,
+                           uint64_t *inode) {
+    if (!file || !file->lock_device || !file->lock_inode || !device || !inode)
+        return -1;
+    *device = file->lock_device;
+    *inode = file->lock_inode;
+    return 0;
 }
 
 int vfs_memfd_enable_sealing(vfs_file_t *file) {
@@ -722,6 +751,14 @@ int vfs_file_set_append(vfs_file_t *file, int enabled) {
     return 0;
 }
 
+int vfs_file_get_nonblocking(vfs_file_t *file) {
+    return file ? __atomic_load_n(&file->nonblocking, __ATOMIC_RELAXED) : 0;
+}
+
+void vfs_file_set_nonblocking(vfs_file_t *file, int enabled) {
+    if (file) __atomic_store_n(&file->nonblocking, enabled != 0, __ATOMIC_RELAXED);
+}
+
 int vfs_read(vfs_file_t *file, void *buffer, size_t length, size_t *done) {
     if (!file || !(file->flags & VFS_OPEN_READ) || (!buffer && length) ||
         !done) return -1;
@@ -910,9 +947,10 @@ int vfs_opendir(const char *path, vfs_dir_t **out) {
     dir->private_dir = 0;
     dir->position = 0;
     dir->refs = 1;
+    dir->nonblocking = 0;
     /* kmalloc returns uninitialized storage. Without clearing this flag, a
      * stale heap byte makes vfs_readdir() return the (also uninitialized)
-     * pending entry instead of reading the directory. KWin's font/plugin
+     * pending entry instead of reading the directory. compositor font/plugin
      * scans hit this as an overlong, unterminated dirent name. */
     dir->has_pending = 0;
     memset(&dir->pending, 0, sizeof(dir->pending));
@@ -928,6 +966,14 @@ int vfs_opendir(const char *path, vfs_dir_t **out) {
 
 int vfs_dir_retain(vfs_dir_t *dir) {
     return dir ? retain_reference(&dir->refs) : -1;
+}
+
+int vfs_dir_get_nonblocking(vfs_dir_t *dir) {
+    return dir ? __atomic_load_n(&dir->nonblocking, __ATOMIC_RELAXED) : 0;
+}
+
+void vfs_dir_set_nonblocking(vfs_dir_t *dir, int enabled) {
+    if (dir) __atomic_store_n(&dir->nonblocking, enabled != 0, __ATOMIC_RELAXED);
 }
 
 int vfs_dir_path(vfs_dir_t *dir, char *buffer, size_t capacity) {
@@ -993,7 +1039,8 @@ int vfs_unlink(const char *path) {
     return mount->backend->unlink(mount->context, relative);
 }
 
-int vfs_rename(const char *old_path, const char *new_path) {
+static int vfs_rename_flags(const char *old_path, const char *new_path,
+                            int no_replace) {
     vfs_mount_t *old_mount = find_mount(old_path);
     vfs_mount_t *new_mount = find_mount(new_path);
     if (!old_mount || !new_mount) return -1;
@@ -1004,5 +1051,13 @@ int vfs_rename(const char *old_path, const char *new_path) {
     const char *new_relative = new_path + n;
     if (!*old_relative || !*new_relative) return -1;
     return old_mount->backend->rename(old_mount->context, old_relative,
-                                      new_relative);
+                                      new_relative, no_replace);
+}
+
+int vfs_rename(const char *old_path, const char *new_path) {
+    return vfs_rename_flags(old_path, new_path, 0);
+}
+
+int vfs_rename_noreplace(const char *old_path, const char *new_path) {
+    return vfs_rename_flags(old_path, new_path, 1);
 }

@@ -3,7 +3,9 @@ param(
     [string]$Architecture = 'x86_64',
     [string]$MlibcBuildDir,
     [string]$MlibcIncludeDir,
-    [string]$Output
+    [string]$Output,
+    [string]$Source = 'kernel/user/linux_mlibc_hello.c',
+    [switch]$WithDbus
 )
 
 $ErrorActionPreference = 'Stop'
@@ -91,9 +93,28 @@ foreach ($required in @(
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $outputPath) |
     Out-Null
 $object = [IO.Path]::ChangeExtension($outputPath, '.o')
+$clangResource = (& $clang '-print-resource-dir').Trim()
+if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath (Join-Path $clangResource 'include/stddef.h'))) {
+    throw 'Clang resource headers are unavailable.'
+}
+$extraIncludes = @()
+$extraLibraries = @()
+if ($WithDbus) {
+    if ($Architecture -ne 'x86_64') { throw 'The staged D-Bus target is x86_64.' }
+    $dbusStage = [IO.Path]::GetFullPath('build/dbus-x86_64-stage/usr')
+    foreach ($directory in @('include/dbus-1.0', 'lib/dbus-1.0/include')) {
+        $path = Join-Path $dbusStage $directory
+        if (-not (Test-Path -LiteralPath $path -PathType Container)) {
+            throw "Missing D-Bus target headers: $path"
+        }
+        $extraIncludes += @('-isystem', $path)
+    }
+    $extraLibraries = @("-L$(Join-Path $dbusStage 'lib')", '-l:libdbus-1.so.3')
+}
 & $clang "--target=$target" '-std=c11' '-O2' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
-    '-isystem' $includeDir '-idirafter' $uapi '-c' 'kernel/user/linux_mlibc_hello.c' `
+    '-isystem' $includeDir @extraIncludes '-idirafter' $uapi `
+    '-idirafter' (Join-Path $clangResource 'include') '-c' $Source `
     '-o' $object
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
@@ -101,7 +122,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     '-pie' '-Wl,-e,_start' '-Wl,--dynamic-linker,/lib/ld.so' `
     '-Wl,-z,now' '-Wl,-rpath,/lib' `
     (Join-Path $sysdeps 'Scrt1.o') (Join-Path $sysdeps 'crti.o') $object `
-    '-L' $buildDir '-lc' (Join-Path $sysdeps 'crtn.o') `
+    '-L' $buildDir @extraLibraries '-lc' (Join-Path $sysdeps 'crtn.o') `
     '-o' $outputPath
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

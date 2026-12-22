@@ -439,6 +439,15 @@ static int app_manager_fixed_string_valid(const char *text, size_t capacity) {
     return length != 0;
 }
 
+/* Directory entries are NUL terminated. Bytes after the terminator are not
+ * part of the name and may retain data from a previous readdir call. */
+static int app_manager_dirent_name_valid(const char *text, size_t capacity) {
+    if (!text || !capacity || !text[0]) return 0;
+    for (size_t i = 1; i < capacity; ++i)
+        if (!text[i]) return 1;
+    return 0;
+}
+
 static int app_manager_display_name_valid(const char *text) {
     if (!text) return 0;
     size_t length = strlen(text);
@@ -548,16 +557,8 @@ static int app_manager_installed_snapshot_create(
 }
 
 static uint64_t app_manager_installed_entry_id(const char *application_id) {
-    uint64_t hash = 14695981039346656037ULL;
-    if (!application_id) return 0;
-    for (const unsigned char *cursor =
-             (const unsigned char *)application_id; *cursor; ++cursor) {
-        hash ^= *cursor;
-        hash *= 1099511628211ULL;
-    }
-    hash &= 0x3fffffffffffffffULL;
-    if (!hash) hash = 1U;
-    return OS_APP_MANAGER_INSTALLED_ENTRY_BASE | hash;
+    return application_id ? os_app_manager_installed_entry_id(
+        application_id, strlen(application_id)) : 0U;
 }
 
 static int app_manager_sender_is_settings(app_manager_state_t *state,
@@ -921,8 +922,7 @@ static int app_manager_restore_installed_apps(app_manager_state_t *state) {
             break;
         }
         if (next == 0) break;
-        if (!app_manager_fixed_string_valid(entry.name,
-                                            sizeof(entry.name)) ||
+        if (!app_manager_dirent_name_valid(entry.name, sizeof(entry.name)) ||
             entry.name[0] == '.' ||
             !app_manager_application_id_valid(entry.name) ||
             !(entry.node.flags & VFS_NODE_DIRECTORY))
@@ -1158,6 +1158,15 @@ static int app_manager_entry_handles_data(
         if (app->actions[i].id &&
             strcmp(app->actions[i].id, "open") == 0)
             return 1;
+    return 0;
+}
+
+static uint32_t app_manager_data_limit(const os_builtin_app_entry_v1_t *app,
+                                       uint32_t data_type_index) {
+    if (!app_manager_entry_handles_data(app, data_type_index)) return 0;
+    const char *type = app->data_types[data_type_index];
+    if (strcmp(type, "text/plain") == 0) return OS_APP_DATA_TEXT_MAX_BYTES;
+    if (strcmp(type, "image/bmp") == 0) return OS_APP_DATA_BMP_MAX_BYTES;
     return 0;
 }
 
@@ -1495,8 +1504,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
          (!data_object ||
           app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
           app->capability_flags != 0 || requested_app_permissions != 0 ||
-          data_bytes == 0 || data_bytes > 4096U ||
-          !app_manager_entry_handles_data(app, data_type_index))))
+          data_bytes == 0 ||
+          data_bytes > app_manager_data_limit(app, data_type_index))))
         return -1;
     const os_builtin_app_launch_policy_v1_t *launch_policy =
         app_manager_find_launch_policy(app);
@@ -1649,7 +1658,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     if (data_cap_handle >= 0) {
         if (app_manager_format_cap_argument(
                 data_cap_arg, sizeof(data_cap_arg),
-                "--os-app-data-cap=", (uint32_t)data_cap_handle) != 0 ||
+                "--os-app-data-cap=", 0U) != 0 ||
             app_manager_format_cap_argument(
                 data_size_arg, sizeof(data_size_arg),
                 "--os-app-data-size=", data_bytes) != 0 ||
@@ -1698,9 +1707,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     }
     int configured = 1;
     if (app->runtime == OS_APP_RUNTIME_LINUX_ELF) {
-        /* App Manager children need dynamic runtime files, not broad VFS
-         * path access. Only the built-in File Manager receives read-only
-         * /ext and /data roots for browsing; other files are passed as caps. */
+        /* The File Manager can browse volumes and write only to home.
+         * Other applications receive files through capabilities. */
         int file_browse = app->entry_id == OS_APP_ENTRY_FILE_MANAGER &&
             (app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) != 0;
 #if defined(__x86_64__)
@@ -1718,12 +1726,13 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             thread_set_linux_aarch64_vfs_rights(
                 process, THREAD_LINUX_VFS_READ) == 0;
 #endif
-        if (configured && file_browse)
-            configured = thread_set_linux_vfs_data_root(
-                process, 0, "/ext") == 0 &&
-                thread_set_linux_vfs_data_root(
-                    process, 1, "/data") == 0;
-        else if (configured && settings_installer)
+        if (configured && file_browse) {
+            static const char *const read_roots[] = {"/lib", "/ext", "/data"};
+            static const char *const exec_roots[] = {"/lib"};
+            static const char *const write_roots[] = {"/ext/home", "/data/home"};
+            configured = thread_set_linux_vfs_scoped_roots(
+                process, read_roots, 3, exec_roots, 1, write_roots, 2) == 0;
+        } else if (configured && settings_installer)
             configured = thread_set_linux_vfs_data_root(
                 process, 0, "/data") == 0;
         if (configured && launch_policy &&
@@ -1878,15 +1887,18 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         memobj_t *current = cap_resolve_rights(
             manager, data_cap_handle, OBJ_MEMOBJ, CAP_READ | CAP_GRANT);
         configured = current == data_object;
-        /* First remove all delegation and write authority. Moving the
-         * remaining read-only root capability avoids a revoke path from the
-         * compositor's writable snapshot into the handler's capability. */
+        /* Move requires GRANT and an exact rights match. Remove WRITE first,
+         * move READ|GRANT, then remove GRANT in the destination before it
+         * starts. The move preserves the capability tree under sched_lock. */
         if (configured)
-            configured = cap_revoke(manager, data_cap_handle,
-                                    CAP_WRITE | CAP_GRANT) == 0;
-        if (configured)
-            configured = cap_transfer(manager, process, data_cap_handle,
-                                      CAP_READ, 1) == 0;
+            configured = cap_revoke(manager, data_cap_handle, CAP_WRITE) == 0;
+        if (configured) {
+            int destination_handle = cap_transfer(manager, process,
+                data_cap_handle, CAP_READ | CAP_GRANT, 1);
+            /* Data handlers are launched without other capabilities. */
+            configured = destination_handle == 0 &&
+                cap_revoke(process, destination_handle, CAP_GRANT) == 0;
+        }
         sched_unlock();
     }
     if (!configured) {
@@ -1958,12 +1970,11 @@ static _Noreturn void app_manager_server(void *argument) {
                 valid_cap = app_manager_memobj_snapshot(
                     manager, request.cap_handle, CAP_READ | CAP_GRANT, 0,
                     &data_snapshot) == 0;
-            if (!valid_cap || !app || !data_bytes || data_bytes > 4096U ||
-                !app_manager_entry_handles_data(app, data_type_index)) {
+            if (!valid_cap || !app || !data_bytes ||
+                data_bytes > app_manager_data_limit(app, data_type_index)) {
                 reply.data[0] = app ? OS_APP_MANAGER_STATUS_INVALID
                                     : OS_APP_MANAGER_STATUS_NOT_FOUND;
-            } else if (!data_snapshot.pages || data_snapshot.pages > 1U ||
-                       data_bytes > data_snapshot.pages * 4096U) {
+            } else if (data_snapshot.pages != ((uint64_t)data_bytes + 4095U) / 4096U) {
                 reply.data[0] = OS_APP_MANAGER_STATUS_INVALID;
             } else {
                 uint64_t instance_id = 0;

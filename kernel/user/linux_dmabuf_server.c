@@ -290,7 +290,7 @@ int os_linux_dmabuf_init(os_linux_dmabuf_server_t *server, struct wl_display *di
     }
     if (version < 4) {
         /* The OS can export CPU-coherent linear buffers through udmabuf.
-         * KWin's software render device identifies itself with this node's
+         * compositor software render device identifies itself with this node's
          * st_rdev and imports buffers through its udmabuf allocator. */
         struct stat st;
         if (stat("/dev/udmabuf", &st) == 0 && S_ISCHR(st.st_mode) && st.st_rdev) {

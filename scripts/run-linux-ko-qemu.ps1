@@ -141,6 +141,14 @@ Copy-Item -LiteralPath $runnerPath `
 Copy-Item -LiteralPath $manifestPath `
     -Destination (Join-Path $bootDirectory 'driver-linux-ko-smoke.manifest') -Force
 
+# The checked-in ESP can contain an older smoke image. Stage the current
+# source so driver tests also exercise the current Linux syscall contract.
+$smokeBuild = Join-Path $outputDirectory 'linux-smoke-build'
+& (Join-Path $PSScriptRoot 'build-linux-smoke.ps1') -OutputDirectory $smokeBuild
+if ($LASTEXITCODE) { throw 'Linux syscall smoke build failed.' }
+Copy-Item -LiteralPath (Join-Path $smokeBuild 'linux-smoke.elf') `
+    -Destination (Join-Path $bootDirectory 'linux-smoke.elf') -Force
+
 if ($baseConfig -match '(?m)^\s*module_string:\s*' +
         [regex]::Escape($moduleTag) + '\s*$' -or
     $baseConfig -match '(?m)^\s*module_string:\s*' +

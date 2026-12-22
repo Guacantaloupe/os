@@ -14,12 +14,24 @@
 #include <sys/socket.h>
 #include <sys/uio.h>
 #include <sys/ioctl.h>
+#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 #include "linux_signalfd_smoke.h"
 #include "linux_futex_bitset_smoke.h"
 #include "linux_eventfd_poll_smoke.h"
+#include "linux_epoll_poll_smoke.h"
+#include "linux_stack_limit_smoke.h"
+#include "linux_nofollow_smoke.h"
+#include "linux_rename_noreplace_smoke.h"
+#include "linux_file_lock_smoke.h"
+#include "linux_fat_inode_smoke.h"
+#include "linux_munmap_range_smoke.h"
+#include "linux_mmap_table_smoke.h"
+#include "linux_fd_capacity_smoke.h"
+#include "linux_scm_rights_smoke.h"
 #include "linux_mmap_limit_smoke.h"
+#include "linux_timerfd_realtime_smoke.h"
 
 static _Thread_local unsigned int tls_counter = 7;
 static pthread_mutex_t sync_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -618,7 +630,7 @@ static int linux_vm_compatibility(void) {
     return ok;
 }
 
-/* KWin can keep more than 1024 small anonymous mappings live. Exercise
+/* Graphical applications can keep more than 1024 small anonymous mappings live. Exercise
  * adjacent intervals, partial munmap, and mremap of an interior page. */
 static int linux_many_mappings(void) {
     enum { COUNT = 1152, PAGE = 4096, HOLE = 100, HOLE_PAGES = 10, MOVE = 512 };
@@ -681,7 +693,7 @@ static int linux_shared_file_mapping(void) {
         write(fd, &tail_value, 1) != 1) goto done;
     reader = open(path, O_RDONLY);
     if (reader < 0) goto done;
-    writer_map = mmap(NULL, 8192, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    writer_map = mmap(NULL, 12288, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     reader_map = mmap(NULL, 8192, PROT_READ, MAP_SHARED, reader, 0);
     tail_map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, reader, (off_t)tail_offset);
     if (writer_map == MAP_FAILED || reader_map == MAP_FAILED ||
@@ -691,10 +703,14 @@ static int linux_shared_file_mapping(void) {
     errno = 0;
     if (mprotect(reader_map, 8192, PROT_READ | PROT_WRITE) == 0 ||
         errno != EACCES || msync(writer_map, 8192, MS_SYNC) != 0) goto done;
+    /* Splitting a shared mapping retains its file and advances the tail offset. */
+    if (munmap(writer_map + 4096, 4096) != 0) goto done;
+    writer_map[8192] = 0x39;
+    if (msync(writer_map + 8192, 4096, MS_SYNC) != 0) goto done;
     ok = 1;
 done:
     if (tail_map != MAP_FAILED && munmap(tail_map, 4096) != 0) ok = 0;
-    if (writer_map != MAP_FAILED && munmap(writer_map, 8192) != 0) ok = 0;
+    if (writer_map != MAP_FAILED && munmap(writer_map, 12288) != 0) ok = 0;
     if (reader_map != MAP_FAILED && munmap(reader_map, 8192) != 0) ok = 0;
     if (reader >= 0 && close(reader) != 0) ok = 0;
     if (close(fd) != 0) ok = 0;
@@ -704,6 +720,8 @@ done:
         unsigned char value = 0;
         if (lseek(fd, 4097, SEEK_SET) != 4097 || read(fd, &value, 1) != 1 ||
             value != 0x6d) ok = 0;
+        if (lseek(fd, 8192, SEEK_SET) != 8192 || read(fd, &value, 1) != 1 ||
+            value != 0x39) ok = 0;
         close(fd);
     }
     if (unlink(path) != 0) ok = 0;
@@ -728,14 +746,13 @@ static int linux_memory_lock_smoke(void) {
     return ok;
 }
 
-/* KSharedDataCache reserves its complete file before mapping it. */
-static int linux_cache_allocation(void) {
+/* large file reserves its complete file before mapping it. */
+static int linux_cache_allocation(off_t size) {
     char path[96];
     if (snprintf(path, sizeof(path), "/ext/os-cache-alloc-%ld", (long)getpid()) <= 0)
         return 0;
     int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
     if (fd < 0) return 0;
-    const off_t size = 5488736;
     struct stat st;
     int rc = posix_fallocate(fd, 0, size);
     int ok = rc == 0 && fstat(fd, &st) == 0 && st.st_size >= size;
@@ -788,12 +805,66 @@ done:
 }
 
 int main(void) {
+    int noreplace_ok = linux_rename_noreplace_smoke();
+    static const char noreplace_pass[] = "mlibc renameat2 no-replace PASS\n";
+    static const char noreplace_fail[] = "mlibc renameat2 no-replace FAIL\n";
+    (void)write(STDOUT_FILENO, noreplace_ok ? noreplace_pass : noreplace_fail,
+                noreplace_ok ? sizeof(noreplace_pass) - 1 : sizeof(noreplace_fail) - 1);
+
+    if (!linux_fd_capacity_smoke()) {
+        puts("mlibc file descriptor capacity FAIL");
+        return 1;
+    }
+    puts("mlibc file descriptor capacity PASS");
+    if (!linux_timerfd_realtime_smoke()) {
+        puts("mlibc realtime timerfd FAIL");
+        return 1;
+    }
+    puts("mlibc realtime timerfd PASS");
+    if (!linux_mmap_table_smoke()) {
+        puts("mlibc mmap table growth FAIL");
+        return 1;
+    }
+    puts("mlibc mmap table growth PASS");
+    if (!linux_fat_inode_smoke()) {
+        puts("mlibc FAT file identities FAIL");
+        return 1;
+    }
+    puts("mlibc FAT file identities PASS");
+    if (!linux_munmap_range_smoke()) {
+        puts("mlibc munmap multiple VMAs and holes FAIL");
+        return 1;
+    }
+    puts("mlibc munmap multiple VMAs and holes PASS");
+    int record_locks_pass = linux_file_lock_smoke();
+    puts(record_locks_pass > 0 ? "mlibc POSIX record locks PASS" :
+         record_locks_pass < 0 ? "mlibc POSIX record locks SKIP" :
+                                 "mlibc POSIX record locks FAIL");
+    int nofollow_pass = linux_nofollow_smoke();
+    puts(nofollow_pass > 0 ? "mlibc O_NOFOLLOW symlink PASS" :
+         nofollow_pass < 0 ? "mlibc O_NOFOLLOW symlink SKIP" :
+                             "mlibc O_NOFOLLOW symlink FAIL");
+    if (!linux_stack_limit_smoke()) {
+        puts("mlibc initial stack limit FAIL");
+        return 1;
+    }
+    puts("mlibc initial stack limit PASS");
     int mmap_limit_pass = linux_mmap_limit_smoke();
     static const char mmap_limit_ok[] = "mlibc mmap capacity and recovery PASS\n";
     static const char mmap_limit_fail[] = "mlibc mmap capacity and recovery FAIL\n";
     (void)write(STDOUT_FILENO, mmap_limit_pass ? mmap_limit_ok : mmap_limit_fail,
                 mmap_limit_pass ? sizeof(mmap_limit_ok) - 1 : sizeof(mmap_limit_fail) - 1);
+    if (!linux_scm_rights_smoke()) {
+        puts("mlibc SCM_RIGHTS batches FAIL");
+        return 1;
+    }
+    puts("mlibc SCM_RIGHTS batches PASS");
     int eventfd_poll_pass = linux_eventfd_poll_close_smoke();
+    int epoll_poll_pass = linux_epoll_poll_smoke();
+    static const char epoll_poll_ok[] = "mlibc epoll descriptor poll and select PASS\n";
+    static const char epoll_poll_fail[] = "mlibc epoll descriptor poll and select FAIL\n";
+    (void)write(STDOUT_FILENO, epoll_poll_pass ? epoll_poll_ok : epoll_poll_fail,
+                epoll_poll_pass ? sizeof(epoll_poll_ok) - 1 : sizeof(epoll_poll_fail) - 1);
     static const char eventfd_poll_ok[] = "mlibc concurrent eventfd poll close PASS\n";
     static const char eventfd_poll_fail[] = "mlibc concurrent eventfd poll close FAIL\n";
     (void)write(STDOUT_FILENO, eventfd_poll_pass ? eventfd_poll_ok : eventfd_poll_fail,
@@ -825,11 +896,19 @@ int main(void) {
     static const char dma_fail[] = "mlibc udmabuf export FAIL\n";
     (void)write(STDOUT_FILENO, dmabuf_pass ? dma_ok : dma_fail,
                 dmabuf_pass ? sizeof(dma_ok) - 1 : sizeof(dma_fail) - 1);
-    int cache_pass = linux_cache_allocation();
-    static const char cache_ok[] = "mlibc KSharedDataCache allocation PASS\n";
-    static const char cache_fail[] = "mlibc KSharedDataCache allocation FAIL\n";
+    int cache_pass = linux_cache_allocation(5488736);
+    static const char cache_ok[] = "mlibc file allocation PASS\n";
+    static const char cache_fail[] = "mlibc file allocation FAIL\n";
     (void)write(STDOUT_FILENO, cache_pass ? cache_ok : cache_fail,
                 cache_pass ? sizeof(cache_ok) - 1 : sizeof(cache_fail) - 1);
+    struct statfs cache_fs;
+    int large_cache_pass = -1;
+    if (statfs("/ext", &cache_fs) == 0 && cache_fs.f_bsize &&
+        cache_fs.f_bavail >= (24U * 1024U * 1024U) / cache_fs.f_bsize)
+        large_cache_pass = linux_cache_allocation(16875616);
+    puts(large_cache_pass < 0 ? "mlibc large file allocation SKIP" :
+         large_cache_pass ? "mlibc large file allocation PASS" :
+                            "mlibc large file allocation FAIL");
     static const char vm_ok[] = "mlibc Linux VM compatibility PASS\n";
     static const char vm_fail[] = "mlibc Linux VM compatibility FAIL\n";
     (void)write(STDOUT_FILENO, vm_pass ? vm_ok : vm_fail,
@@ -1091,9 +1170,9 @@ int main(void) {
                 print_result > 0 && flush_result == 0
                     ? sizeof(stdio_ok) - 1 : sizeof(stdio_fail) - 1);
     (void)write(STDOUT_FILENO, after_printf, sizeof(after_printf) - 1);
-    return mmap_limit_pass && vfs_poll_pass && many_pass && vm_pass && shared_pass && cache_pass && lock_pass && dmabuf_pass &&
+    return large_cache_pass != 0 && record_locks_pass != 0 && nofollow_pass != 0 && epoll_poll_pass && eventfd_poll_pass && mmap_limit_pass && vfs_poll_pass && many_pass && vm_pass && shared_pass && cache_pass && lock_pass && dmabuf_pass &&
                    return_pass && signalfd_pass && pthread_pass && socket_pass && udp_pass && clock_pass && directory_passed &&
                    openat_passed && cwd_passed
-                   && mutation_passed
+                   && mutation_passed && noreplace_ok
         ? 0 : 1;
 }

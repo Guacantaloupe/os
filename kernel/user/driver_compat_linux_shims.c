@@ -184,10 +184,10 @@ static int linux_zero_guest_range(
 #define LINUX_DMA_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
-#define LINUX_BASE_EXPORT_COUNT 181U
+#define LINUX_BASE_EXPORT_COUNT 189U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 33U
 #else
-#define LINUX_BASE_EXPORT_COUNT 177U
+#define LINUX_BASE_EXPORT_COUNT 185U
 #define LINUX_PCI_MMIO_EXPORT_COUNT 0U
 #endif
 #ifdef OS_LINUX_DRIVER_MMIO_DEVICE_CAP_HANDLE
@@ -738,7 +738,8 @@ static int shim_kmalloc(void *context, uint32_t shim_id,
         !return_value) return -1;
     size = guest->gpr[DRIVER_COMPAT_X64_RDI];
     gfp_flags = guest->gpr[DRIVER_COMPAT_X64_RSI];
-    if (!linux_skb_profile_valid(runner) || size > (1U << 20) ||
+    /* Plain kmalloc does not inspect sk_buff or net_device layouts. */
+    if (size > (1U << 20) ||
         (gfp_flags != UINT64_C(0x920) &&
          gfp_flags != UINT64_C(0xcc0) &&
          gfp_flags != UINT64_C(0xdc0)))
@@ -2979,9 +2980,10 @@ static int shim_mutex_init_common(
             (key && !guest_span_ok(guest, key, 1U, 0)))
             return -1;
     }
+    if (!mutex_guest_address_valid(guest, address)) return -1;
     driver_compat_linux_mutex_state_t *state =
-        mutex_state_get(runner, guest, address, 1);
-    if (!state || state->locked) return -1;
+        mutex_state_find(runner, address);
+    if (state && state->locked) return -1;
     *return_value = 0;
     return 0;
 }
@@ -3016,7 +3018,8 @@ static int shim_mutex_unlock(
     driver_compat_linux_mutex_state_t *state = mutex_state_get(
         runner, guest, guest->gpr[DRIVER_COMPAT_X64_RDI], 0);
     if (!state || !state->locked) return -1;
-    state->locked = 0;
+    /* No waiter state is retained by this serialized guest executor. */
+    *state = (driver_compat_linux_mutex_state_t){0};
     *return_value = 0;
     return 0;
 }
@@ -3164,9 +3167,7 @@ static int shim_spinlock_operation(
                     (driver_compat_x64_instance_t *)(uintptr_t)guest, 1) != 0)
                 return -1;
         }
-        state->locked = 0;
-        state->irq_flags = 0;
-        state->irq_mode = LINUX_SPINLOCK_IRQ_MODE_NONE;
+        *state = (driver_compat_linux_spinlock_state_t){0};
         *return_value = 0;
         return 0;
     }
@@ -3206,8 +3207,6 @@ static int shim_spinlock_operation(
             return -1;
     }
 
-    state = spinlock_state_get(runner, guest, address, 1);
-    if (!state) return -1;
     flags = (guest->rflags & LINUX_X86_RFLAGS_IF)
         ? (LINUX_X86_RFLAGS_RESERVED | LINUX_X86_RFLAGS_IF)
         : LINUX_X86_RFLAGS_RESERVED;
@@ -3222,14 +3221,17 @@ static int shim_spinlock_operation(
     }
     if (spinlock_guest_word_read(guest, address, &lock_word) != 0)
         return -1;
-    if (state->locked || lock_word) {
+    /* A busy guest word does not require a new bookkeeping slot. */
+    if (lock_word) {
         if (!try_only) return -1;
-        if (irq_mode == LINUX_SPINLOCK_IRQ_MODE_SAVE) {
-            runner->virtual_irq_enabled = 0U;
-            if (driver_compat_x64_set_virtual_irq_enabled(
-                    (driver_compat_x64_instance_t *)(uintptr_t)guest, 0) != 0)
-                return -1;
-        }
+        *return_value = 0;
+        return 0;
+    }
+    state = spinlock_state_get(runner, guest, address, 1);
+    if (!state) return -1;
+    if (state->locked) {
+        if (!try_only) return -1;
+        /* A failed trylock leaves the caller's interrupt state unchanged. */
         *return_value = 0;
         return 0;
     }
@@ -3333,8 +3335,7 @@ static int shim_rwlock_operation(
     default:
         return -1;
     }
-    state = rwlock_state_get(runner, guest, address, !is_unlock);
-    if (!state || rwlock_guest_word_read(guest, address, &lock_word) != 0)
+    if (rwlock_guest_word_read(guest, address, &lock_word) != 0)
         return -1;
     writer_bits = lock_word & LINUX_QRWLOCK_WRITER_MASK;
     reader_count = lock_word >> LINUX_QRWLOCK_READER_SHIFT;
@@ -3343,6 +3344,13 @@ static int shim_rwlock_operation(
          writer_bits != LINUX_QRWLOCK_WRITER_WAITING) ||
         (writer_bits == LINUX_QRWLOCK_WRITER_LOCKED && reader_count))
         return -1;
+    /* Failed trylocks do not need a bookkeeping slot. */
+    if (is_try && (is_read ? writer_bits != 0U : lock_word != 0U)) {
+        *return_value = 0;
+        return 0;
+    }
+    state = rwlock_state_get(runner, guest, address, !is_unlock);
+    if (!state) return -1;
     state->reader_count = reader_count;
     state->writer_locked = writer_bits == LINUX_QRWLOCK_WRITER_LOCKED;
 
@@ -3359,6 +3367,7 @@ static int shim_rwlock_operation(
         }
         if (rwlock_guest_word_write(guest, address, lock_word) != 0)
             return -1;
+        if (!lock_word) *state = (driver_compat_linux_rwlock_state_t){0};
         *return_value = 0;
         return 0;
     }
@@ -3680,6 +3689,12 @@ static int shim_free_irq(void *context, uint32_t shim_id,
     }
     *return_value = 0;
     return 0;
+}
+
+static int linux_generation_owned(
+    uint64_t owner, const driver_compat_x64_instance_t *guest) {
+    return guest && guest->image_generation &&
+           owner == guest->image_generation;
 }
 
 static uint32_t linux_workqueue_find(
@@ -4515,17 +4530,33 @@ static int linux_work_struct_pending_update(
 }
 
 static int linux_workqueue_lookup(
-    const driver_compat_linux_runner_context_t *runner, uint64_t handle,
+    const driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t handle,
     uint32_t *queue_index_out) {
-    if (!runner || !handle || !queue_index_out) return -1;
+    if (!runner || !guest || !guest->image_generation ||
+        !handle || !queue_index_out) return -1;
     if (handle == DRIVER_COMPAT_LINUX_SYSTEM_PERCPU_WQ_HANDLE) {
         *queue_index_out = UINT32_MAX;
         return 0;
     }
     uint32_t queue_index = linux_workqueue_find(runner, handle);
-    if (queue_index == UINT32_MAX) return -1;
+    if (queue_index == UINT32_MAX ||
+        !linux_generation_owned(
+            runner->workqueues[queue_index].owner_generation, guest))
+        return -1;
     *queue_index_out = queue_index;
     return 0;
+}
+
+static int linux_workqueue_index_owned(
+    const driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint32_t index) {
+    return guest && guest->image_generation &&
+        (index == UINT32_MAX ||
+         (index < DRIVER_COMPAT_LINUX_WORKQUEUE_MAX &&
+          runner->workqueues[index].active == 1U &&
+          linux_generation_owned(
+              runner->workqueues[index].owner_generation, guest)));
 }
 
 static int linux_guest_has_hostcall(
@@ -8449,28 +8480,31 @@ static int linux_vmalloc_table_valid(
             continue;
         }
         if (item->active != 1U || item->reserved || !item->guest_address ||
-            !item->netdev_address ||
-            (item->requested_size != 4096U &&
-             item->requested_size != 10240U) ||
+            !item->requested_size ||
+            item->requested_size > DRIVER_COMPAT_LINUX_VMALLOC_MAX_BYTES ||
             item->mapped_size != ((item->requested_size + 4095U) &
                                   ~UINT64_C(4095)) ||
             (item->guest_address & 4095U) ||
             item->guest_address < LINUX_UBUNTU_680031_VMALLOC_START ||
             item->guest_address > LINUX_UBUNTU_680031_VMALLOC_END ||
             item->mapped_size > LINUX_UBUNTU_680031_VMALLOC_END -
-                                    item->guest_address + 1U ||
-            !linux_netdev_lifecycle_find(runner, item->netdev_address) ||
-            linux_netdev_lifecycle_find(
-                runner, item->netdev_address)->state !=
-                DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED)
+                                    item->guest_address + 1U)
             return 0;
+        if (item->netdev_address) {
+            driver_compat_linux_netdev_lifecycle_t *owner =
+                linux_netdev_lifecycle_find(runner, item->netdev_address);
+            if ((item->requested_size != 4096U && item->requested_size != 10240U) ||
+                !owner || owner->state != DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED)
+                return 0;
+        }
         active_count++;
         for (uint32_t j = 0; j < i; ++j) {
             const driver_compat_linux_vmalloc_allocation_t *other =
                 &runner->vmalloc_allocations[j];
             if (other->active &&
-                (other->guest_address == item->guest_address ||
-                 (other->netdev_address == item->netdev_address &&
+                ((other->guest_address < item->guest_address + item->mapped_size &&
+                  item->guest_address < other->guest_address + other->mapped_size) ||
+                 (item->netdev_address && other->netdev_address == item->netdev_address &&
                   other->requested_size == item->requested_size)))
                 return 0;
         }
@@ -8478,34 +8512,19 @@ static int linux_vmalloc_table_valid(
     return active_count == runner->vmalloc_allocation_count;
 }
 
-static int shim_vzalloc(
-    void *context, uint32_t shim_id,
-    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
-    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
-    driver_compat_linux_netdev_lifecycle_t *owner = NULL;
+static int linux_vmalloc_allocate(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t requested,
+    uint64_t netdev_address, uint64_t *return_value) {
     driver_compat_linux_vmalloc_allocation_t *slot = NULL;
-    uint64_t requested, mapped, address, next, alias_size;
+    uint64_t mapped, address, next, alias_size;
     int result;
-    (void)shim_id;
-    if (!runner || !guest || !return_value ||
-        !linux_skb_profile_valid(runner) ||
-        !linux_netdev_lifecycle_table_valid(runner) ||
-        !linux_vmalloc_table_valid(runner))
+    if (!runner || !guest || !return_value || !linux_vmalloc_table_valid(runner))
         return -1;
-    requested = guest->gpr[DRIVER_COMPAT_X64_RDI];
-    if (requested != 4096U && requested != 10240U) return -1;
-    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_MAX; ++i) {
-        driver_compat_linux_netdev_lifecycle_t *candidate =
-            &runner->netdev_lifecycles[i];
-        if (candidate->active == 1U &&
-            candidate->state == DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED) {
-            if (owner) return -1;
-            owner = candidate;
-        }
-    }
-    if (!owner || runner->vmalloc_allocation_count >=
-            DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX)
-        return -1;
+    *return_value = 0U;
+    if (!requested || requested > DRIVER_COMPAT_LINUX_VMALLOC_MAX_BYTES ||
+        runner->vmalloc_allocation_count >= DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX)
+        return 0;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX; ++i)
         if (runner->vmalloc_allocations[i].active == 0U) {
             slot = &runner->vmalloc_allocations[i];
@@ -8519,7 +8538,7 @@ static int shim_vzalloc(
         next > LINUX_UBUNTU_680031_VMALLOC_END ||
         mapped > LINUX_UBUNTU_680031_VMALLOC_END - next + 1U ||
         mapped + 4096U > LINUX_UBUNTU_680031_VMALLOC_END - next + 1U)
-        return -1;
+        return 0;
     result = driver_compat_x64_guest_heap_alloc_alias_at(
         guest, mapped, next,
         DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
@@ -8547,7 +8566,7 @@ static int shim_vzalloc(
         .guest_address = address,
         .requested_size = requested,
         .mapped_size = mapped,
-        .netdev_address = owner->netdev_address,
+        .netdev_address = netdev_address,
         .active = 1U,
     };
     runner->vmalloc_allocation_count++;
@@ -8563,27 +8582,60 @@ static int shim_vzalloc(
     return 0;
 }
 
+static int shim_vmalloc(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    (void)shim_id;
+    if (!guest) return -1;
+    return linux_vmalloc_allocate(runner_context_from(context), guest,
+        guest->gpr[DRIVER_COMPAT_X64_RDI], 0U, return_value);
+}
+
+static int shim_vzalloc(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    driver_compat_linux_netdev_lifecycle_t *owner = NULL;
+    uint64_t requested;
+    (void)shim_id;
+    if (!runner || !guest || !return_value) return -1;
+    requested = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    /* Preserve ownership of the pinned NIC's ring metadata until it is freed.
+     * Other allocations have the ordinary per-runner vmalloc lifetime. */
+    if ((requested == 4096U || requested == 10240U) &&
+        linux_skb_profile_valid(runner) && linux_netdev_lifecycle_table_valid(runner)) {
+        for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_MAX; ++i) {
+            driver_compat_linux_netdev_lifecycle_t *candidate =
+                &runner->netdev_lifecycles[i];
+            if (candidate->active == 1U &&
+                candidate->state == DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED) {
+                if (owner) return -1;
+                owner = candidate;
+            }
+        }
+    }
+    return linux_vmalloc_allocate(runner, guest, requested,
+                                   owner ? owner->netdev_address : 0U, return_value);
+}
+
 static int shim_vfree(
     void *context, uint32_t shim_id,
     const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
     driver_compat_linux_runner_context_t *runner = runner_context_from(context);
     uint64_t address, alias_size;
     (void)shim_id;
-    if (!runner || !guest || !return_value ||
-        !linux_skb_profile_valid(runner) ||
-        !linux_netdev_lifecycle_table_valid(runner) ||
-        !linux_vmalloc_table_valid(runner))
+    if (!runner || !guest || !return_value || !linux_vmalloc_table_valid(runner))
         return -1;
     address = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    if (!address) {
+        *return_value = 0U;
+        return 0;
+    }
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX; ++i) {
         driver_compat_linux_vmalloc_allocation_t *item =
             &runner->vmalloc_allocations[i];
         if (!item->active || item->guest_address != address) continue;
-        driver_compat_linux_netdev_lifecycle_t *owner =
-            linux_netdev_lifecycle_find(runner, item->netdev_address);
-        if (!owner || owner->state !=
-                DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED ||
-            driver_compat_x64_guest_heap_alias_size(
+        if (driver_compat_x64_guest_heap_alias_size(
                 guest, address, &alias_size) != 0 ||
             alias_size != item->mapped_size ||
             driver_compat_x64_guest_heap_free_alias(guest, address) != 0)
@@ -8705,15 +8757,19 @@ static int linux_delayed_work_runtime_init(
     driver_compat_linux_runner_context_t *runner,
     const driver_compat_x64_instance_t *guest) {
     uint64_t head;
-    if (!runner || !guest || !linux_delayed_work_profile_valid(runner))
+    if (!runner || !guest || !guest->image_generation ||
+        !linux_delayed_work_profile_valid(runner))
         return -1;
-    if (runner->delayed_work_runtime_active) return 0;
+    if (runner->delayed_work_runtime_active)
+        return linux_generation_owned(
+            runner->timer_runtime_owner_generation, guest) ? 0 : -1;
     if (driver_compat_x64_guest_heap_alloc(
             guest, sizeof(uint64_t), &head) != 0 ||
         !guest_span_ok(guest, head, sizeof(uint64_t), 1) ||
         linux_guest_write_u64(guest, head, 0U) != 0)
         return -1;
     runner->guest_timer_list_head = head;
+    runner->timer_runtime_owner_generation = guest->image_generation;
     runner->delayed_work_count = 0U;
     runner->delayed_work_runtime_active = 1U;
     if (runner->work_sequence_next == 0U)
@@ -8835,7 +8891,8 @@ static int shim_mod_timer(
     index = linux_timer_find(runner, timer);
     if (index != UINT32_MAX) {
         driver_compat_linux_timer_t *item = &runner->timers[index];
-        if (item->callback_entry != callback ||
+        if (!linux_generation_owned(item->owner_generation, guest) ||
+            item->callback_entry != callback ||
             (item->state != DRIVER_COMPAT_LINUX_TIMER_PENDING &&
              item->state != DRIVER_COMPAT_LINUX_TIMER_RUNNING) ||
             item->rearmed > 1U)
@@ -8858,6 +8915,7 @@ static int shim_mod_timer(
     driver_compat_linux_timer_t *item = &runner->timers[index];
     if (!item->state) {
         *item = (driver_compat_linux_timer_t){
+            .owner_generation = guest->image_generation,
             .address = timer, .callback_entry = (uint32_t)callback,
             .state = DRIVER_COMPAT_LINUX_TIMER_PENDING,
         };
@@ -8876,6 +8934,8 @@ static int shim_timer_delete_sync(
     uint64_t callback;
     (void)shim_id;
     if (!runner || !guest || !return_value ||
+        !runner->delayed_work_runtime_active ||
+        !linux_generation_owned(runner->timer_runtime_owner_generation, guest) ||
         linux_timer_read_callback(runner, guest, timer, &callback) != 0)
         return -1;
     uint32_t index = linux_timer_find(runner, timer);
@@ -8883,7 +8943,8 @@ static int shim_timer_delete_sync(
     if (index == UINT32_MAX) return 0;
     driver_compat_linux_timer_t *item = &runner->timers[index];
     /* A synchronous wait cannot complete from inside the serialized callback. */
-    if (item->state != DRIVER_COMPAT_LINUX_TIMER_PENDING ||
+    if (!linux_generation_owned(item->owner_generation, guest) ||
+        item->state != DRIVER_COMPAT_LINUX_TIMER_PENDING ||
         item->callback_entry != callback || item->rearmed ||
         linux_timer_list_remove(runner, guest,
             timer + runner->timer_list_entry_offset) != 0)
@@ -8906,8 +8967,9 @@ static int linux_delayed_work_queue_common(
     if (!runner || !guest || !return_value ||
         !linux_delayed_work_profile_valid(runner) ||
         !runner->delayed_work_runtime_active ||
+        !linux_generation_owned(runner->timer_runtime_owner_generation, guest) ||
         (cpu != 0 && cpu != (int64_t)runner->workqueue_nr_cpus) ||
-        linux_workqueue_lookup(runner, queue_handle, &queue_index) != 0 ||
+        linux_workqueue_lookup(runner, guest, queue_handle, &queue_index) != 0 ||
         !guest_span_ok(guest, delayed_work, runner->delayed_work_size, 1) ||
         delayed_work > UINT64_MAX - runner->delayed_work_work_offset)
         return -1;
@@ -8954,6 +9016,8 @@ static int linux_delayed_work_queue_common(
     if (item_index != UINT32_MAX) {
         driver_compat_linux_work_item_t *item =
             &runner->work_items[item_index];
+        if (!linux_generation_owned(item->owner_generation, guest))
+            return -1;
         if (modify && item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED) {
             if (delay == 0U) {
                 if (linux_delayed_timer_list_remove(
@@ -9045,6 +9109,7 @@ static int linux_delayed_work_queue_common(
             runner, guest, work, 0U, 1U) != 0)
         return -1;
     runner->work_items[item_index] = (driver_compat_linux_work_item_t){
+        .owner_generation = guest->image_generation,
         .guest_work_address = work,
         .sequence = runner->work_sequence_next++,
         .deadline_ticks = deadline,
@@ -9127,6 +9192,10 @@ static int shim_cancel_delayed_work_sync(
         return 0;
     }
     driver_compat_linux_work_item_t *item = &runner->work_items[index];
+    if (!linux_generation_owned(item->owner_generation, guest) ||
+        !runner->delayed_work_runtime_active ||
+        !linux_generation_owned(runner->timer_runtime_owner_generation, guest))
+        return -1;
     if (item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED &&
         item->delayed_work_address == delayed_work) {
         if (linux_delayed_timer_list_remove(
@@ -9175,11 +9244,14 @@ int driver_compat_linux_shim_service_timers_at(
     if (!runner || !guest || !binding_valid(binding))
         return -1;
     if (!runner->delayed_work_runtime_active) return 0;
-    if (!linux_delayed_work_profile_valid(runner)) return -1;
+    if (!linux_delayed_work_profile_valid(runner) ||
+        !linux_generation_owned(runner->timer_runtime_owner_generation, guest))
+        return -1;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_WORK_ITEM_MAX; ++i) {
         driver_compat_linux_work_item_t *item = &runner->work_items[i];
         if (item->state != DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED) continue;
-        if (!item->delayed || !item->delayed_work_address ||
+        if (!linux_generation_owned(item->owner_generation, guest) ||
+            !item->delayed || !item->delayed_work_address ||
             item->deadline_ticks == 0U || item->sequence == 0U)
             return -1;
         if (now < item->deadline_ticks) continue;
@@ -9210,7 +9282,7 @@ static int shim_alloc_workqueue_key(
     uint64_t handle;
     (void)shim_id;
 
-    if (!runner || !guest || !return_value ||
+    if (!runner || !guest || !guest->image_generation || !return_value ||
         !linux_workqueue_profile_valid(runner) ||
         shim_guest_string_length(guest, format, 128U, 1,
                                 &format_length) != 0 ||
@@ -9242,6 +9314,7 @@ static int shim_alloc_workqueue_key(
         runner->workqueue_handle_next * LINUX_WORKQUEUE_HANDLE_STRIDE;
     runner->workqueue_handle_next++;
     runner->workqueues[slot] = (driver_compat_linux_workqueue_t){
+        .owner_generation = guest->image_generation,
         .guest_handle = handle,
         .flags = (uint32_t)flags_value,
         .active = 1U,
@@ -9260,7 +9333,9 @@ static int shim_destroy_workqueue(
     (void)shim_id;
     if (!runner || !guest || !return_value ||
         !linux_workqueue_profile_valid(runner) ||
-        (queue_index = linux_workqueue_find(runner, handle)) == UINT32_MAX)
+        (queue_index = linux_workqueue_find(runner, handle)) == UINT32_MAX ||
+        !linux_generation_owned(
+            runner->workqueues[queue_index].owner_generation, guest))
         return -1;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_WORK_ITEM_MAX; ++i) {
         const driver_compat_linux_work_item_t *item =
@@ -9294,7 +9369,7 @@ static int shim_queue_work_on(
     if (!runner || !guest || !return_value ||
         !linux_workqueue_profile_valid(runner) ||
         (cpu != 0 && cpu != (int64_t)runner->workqueue_nr_cpus) ||
-        linux_workqueue_lookup(runner, handle, &queue_index) != 0 ||
+        linux_workqueue_lookup(runner, guest, handle, &queue_index) != 0 ||
         !guest_span_ok(guest, work_address,
                        runner->work_struct_size, 1) ||
         runner->work_struct_func_offset > UINT64_MAX - work_address ||
@@ -9311,6 +9386,8 @@ static int shim_queue_work_on(
     if (item_index != UINT32_MAX) {
         driver_compat_linux_work_item_t *item =
             &runner->work_items[item_index];
+        if (!linux_generation_owned(item->owner_generation, guest))
+            return -1;
         if (item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING) {
             if (linux_work_struct_pending_update(
                     runner, guest, work_address, 1U, 1U) != 0)
@@ -9361,6 +9438,7 @@ static int shim_queue_work_on(
         return -1; /* Do not report an unqueued item as already pending. */
     }
     runner->work_items[item_index] = (driver_compat_linux_work_item_t){
+        .owner_generation = guest->image_generation,
         .guest_work_address = work_address,
         .sequence = runner->work_sequence_next++,
         .callback_entry = (uint32_t)callback_entry,
@@ -9401,6 +9479,8 @@ static int shim_cancel_work_sync(
     }
 
     driver_compat_linux_work_item_t *item = &runner->work_items[item_index];
+    if (!linux_generation_owned(item->owner_generation, guest))
+        return -1;
     if (item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING &&
         item->rerun == 0U) {
         if (linux_work_struct_pending_update(
@@ -9442,6 +9522,8 @@ static int shim_work_busy(
 
     const driver_compat_linux_work_item_t *item =
         &runner->work_items[item_index];
+    if (!linux_generation_owned(item->owner_generation, guest))
+        return -1;
     if (item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING) {
         if (item->rerun || !pending) return -1;
         *return_value = LINUX_WORK_BUSY_PENDING;
@@ -9478,10 +9560,10 @@ static int shim_flush_workqueue(
     if (!runner || !guest || !return_value ||
         guest->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL ||
         !linux_workqueue_profile_valid(runner) ||
-        runner->active_work_address ||
+        runner->active_work_address || runner->active_work_generation ||
         !(binding = runner->active_binding) ||
         !binding_valid(binding) || binding->driver_context != context ||
-        linux_workqueue_lookup(runner, handle, &queue_index) != 0)
+        linux_workqueue_lookup(runner, guest, handle, &queue_index) != 0)
         return -1;
 
     flush_deadline_ticks = linux_callback_deadline_after_ticks(
@@ -9499,25 +9581,23 @@ static int shim_flush_workqueue(
                 item->rerun > 1U)
                 goto done;
             if (item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_IDLE) {
-                if (item->guest_work_address || item->sequence ||
+                if (item->owner_generation || item->guest_work_address || item->sequence ||
                     item->callback_entry || item->queue_index ||
                     item->rerun || item->rerun_callback_entry ||
                     item->rerun_queue_index)
                     goto done;
                 continue;
             }
+            if (!item->owner_generation) goto done;
+            if (!linux_generation_owned(item->owner_generation, guest))
+                continue;
             if (!item->guest_work_address || !item->sequence ||
                 !item->callback_entry ||
-                (item->queue_index != UINT32_MAX &&
-                 (item->queue_index >= DRIVER_COMPAT_LINUX_WORKQUEUE_MAX ||
-                  runner->workqueues[item->queue_index].active != 1U)) ||
+                !linux_workqueue_index_owned(runner, guest, item->queue_index) ||
                 (item->rerun &&
                  (!item->rerun_callback_entry ||
-                  (item->rerun_queue_index != UINT32_MAX &&
-                   (item->rerun_queue_index >=
-                        DRIVER_COMPAT_LINUX_WORKQUEUE_MAX ||
-                    runner->workqueues[item->rerun_queue_index].active !=
-                        1U)))))
+                  !linux_workqueue_index_owned(
+                      runner, guest, item->rerun_queue_index))))
                 goto done;
             if (item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED) {
                 if (!item->delayed || !item->delayed_work_address ||
@@ -9581,6 +9661,7 @@ static int shim_flush_workqueue(
             goto done;
         item->state = DRIVER_COMPAT_LINUX_WORK_ITEM_RUNNING;
         runner->active_work_address = work_address;
+        runner->active_work_generation = guest->image_generation;
         if (driver_compat_x64_call_nested(
                 (driver_compat_x64_instance_t *)(uintptr_t)guest,
                 (uint32_t)callback_entry, arguments,
@@ -10741,25 +10822,36 @@ static int linux_dma_device_matches(
     return runner->dma_guest_device == guest_device;
 }
 
+static int linux_dma_allocation_owned_by(
+    const driver_compat_linux_dma_allocation_t *allocation,
+    const driver_compat_x64_instance_t *guest) {
+    return allocation && guest && guest->image_generation &&
+           allocation->owner_generation == guest->image_generation;
+}
+
 static driver_compat_linux_dma_allocation_t *linux_dma_allocation_find(
-    driver_compat_linux_runner_context_t *runner, uint64_t guest_base) {
-    if (!runner || !guest_base) return NULL;
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t guest_base) {
+    if (!runner || !guest || !guest_base) return NULL;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX; ++i) {
         driver_compat_linux_dma_allocation_t *allocation =
             &runner->dma_allocations[i];
-        if (allocation->active && allocation->guest_base == guest_base)
+        if (allocation->active && allocation->guest_base == guest_base &&
+            linux_dma_allocation_owned_by(allocation, guest))
             return allocation;
     }
     return NULL;
 }
 
 static driver_compat_linux_dma_allocation_t *linux_dma_allocation_find_iova(
-    driver_compat_linux_runner_context_t *runner, uint64_t iova) {
-    if (!runner || !iova || iova == UINT64_MAX) return NULL;
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t iova) {
+    if (!runner || !guest || !iova || iova == UINT64_MAX) return NULL;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX; ++i) {
         driver_compat_linux_dma_allocation_t *allocation =
             &runner->dma_allocations[i];
-        if (allocation->active && allocation->iova == iova)
+        if (allocation->active && allocation->iova == iova &&
+            linux_dma_allocation_owned_by(allocation, guest))
             return allocation;
     }
     return NULL;
@@ -10767,14 +10859,16 @@ static driver_compat_linux_dma_allocation_t *linux_dma_allocation_find_iova(
 
 static driver_compat_linux_dma_allocation_t *
 linux_dma_allocation_find_iova_range(
-    driver_compat_linux_runner_context_t *runner, uint64_t iova,
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t iova,
     uint64_t length, uint64_t *offset_out) {
-    if (!runner || !iova || iova == UINT64_MAX || !offset_out) return NULL;
+    if (!runner || !guest || !iova || iova == UINT64_MAX || !offset_out)
+        return NULL;
     for (uint32_t i = 0U; i < DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX; ++i) {
         driver_compat_linux_dma_allocation_t *allocation =
             &runner->dma_allocations[i];
         uint64_t offset;
-        if (!allocation->active ||
+        if (!allocation->active || !linux_dma_allocation_owned_by(allocation, guest) ||
             allocation->mapping_kind != LINUX_DMA_MAPPING_STREAMING ||
             iova < allocation->iova)
             continue;
@@ -10970,7 +11064,8 @@ static int linux_dma_record_release(
     driver_compat_x64_instance_t *guest,
     driver_compat_linux_dma_allocation_t *allocation) {
     driver_dma_buffer_t buffer;
-    if (!runner || !guest || !allocation || !allocation->active)
+    if (!runner || !guest || !allocation || !allocation->active ||
+        !linux_dma_allocation_owned_by(allocation, guest))
         return -1;
     if (allocation->pooled) {
         if (allocation->mapping_kind != LINUX_DMA_MAPPING_STREAMING ||
@@ -11051,7 +11146,7 @@ static int shim_dma_alloc_common(
 
     if (!runner || !guest || !return_value) return -1;
     *return_value = 0;
-    if (attributes != 0 || !linux_dma_profile_valid(runner) ||
+    if (!guest->image_generation || attributes != 0 || !linux_dma_profile_valid(runner) ||
         !linux_dma_context_quiescent(runner))
         return 0;
     guest_device = guest->gpr[DRIVER_COMPAT_X64_RDI];
@@ -11117,6 +11212,7 @@ static int shim_dma_alloc_common(
 
     allocation = &runner->dma_allocations[slot];
     *allocation = (driver_compat_linux_dma_allocation_t){
+        .owner_generation = guest->image_generation,
         .guest_base = guest_base,
         .host_base = host_base,
         .iova = buffer.iova,
@@ -11186,7 +11282,7 @@ static int shim_dma_free_common(
     guest_base = guest->gpr[DRIVER_COMPAT_X64_RDX];
     iova = guest->gpr[DRIVER_COMPAT_X64_RCX];
     if (!linux_dma_device_matches(runner, guest_device, 0) ||
-        !(allocation = linux_dma_allocation_find(runner, guest_base)) ||
+        !(allocation = linux_dma_allocation_find(runner, guest, guest_base)) ||
         allocation->mapping_kind != LINUX_DMA_MAPPING_COHERENT ||
         allocation->requested_size != requested_size ||
         allocation->iova != iova)
@@ -11234,7 +11330,7 @@ static int shim_dma_map_guest_buffer(
 
     if (!runner || !guest || !return_value) return -1;
     *return_value = UINT64_MAX;
-    if (!linux_dma_profile_valid(runner) ||
+    if (!guest->image_generation || !linux_dma_profile_valid(runner) ||
         !linux_dma_context_quiescent(runner))
         return 0;
     linux_direction = (uint32_t)direction_argument;
@@ -11306,6 +11402,7 @@ static int shim_dma_map_guest_buffer(
         }
         allocation = &runner->dma_allocations[slot];
         *allocation = (driver_compat_linux_dma_allocation_t){
+            .owner_generation = guest->image_generation,
             .host_base = host_base,
             .iova = pool_iova,
             .requested_size = requested_size,
@@ -11371,6 +11468,7 @@ static int shim_dma_map_guest_buffer(
 
     allocation = &runner->dma_allocations[slot];
     *allocation = (driver_compat_linux_dma_allocation_t){
+        .owner_generation = guest->image_generation,
         .host_base = host_base,
         .iova = buffer.iova,
         .requested_size = requested_size,
@@ -11439,7 +11537,7 @@ static int shim_dma_unmap_single_common(
         ? guest->gpr[DRIVER_COMPAT_X64_R8] : 0;
     if (attributes != 0 ||
         !linux_dma_device_matches(runner, device, 0) ||
-        !(allocation = linux_dma_allocation_find_iova(runner, iova)) ||
+        !(allocation = linux_dma_allocation_find_iova(runner, guest, iova)) ||
         allocation->mapping_kind != LINUX_DMA_MAPPING_STREAMING ||
         allocation->requested_size != requested_size ||
         direction_argument > LINUX_DMA_FROM_DEVICE ||
@@ -12427,7 +12525,7 @@ static int shim_dma_map_sg_attrs(
         linux_dma_sg_clear_mapping(runner, guest, sg_address, nents);
         for (uint32_t i = 0; i < mapped; ++i) {
             driver_compat_linux_dma_allocation_t *allocation =
-                linux_dma_allocation_find_iova(runner, mapped_iovas[i]);
+                linux_dma_allocation_find_iova(runner, guest, mapped_iovas[i]);
             if (allocation && linux_dma_record_release(
                     runner, guest, allocation) != 0)
                 return -1;
@@ -12484,7 +12582,7 @@ static int shim_dma_unmap_sg_attrs(
                                     &entry) != 0 ||
             entry.dma_length != entry.length ||
             !(allocation = linux_dma_allocation_find_iova(
-                  runner, entry.dma_address)) ||
+                  runner, guest, entry.dma_address)) ||
             allocation->mapping_kind != LINUX_DMA_MAPPING_STREAMING ||
             allocation->requested_size != entry.dma_length ||
             allocation->direction != direction)
@@ -12562,7 +12660,7 @@ static int shim_dma_sync_single_common(
     length = guest->gpr[DRIVER_COMPAT_X64_RDX];
     direction = guest->gpr[DRIVER_COMPAT_X64_RCX];
     allocation = linux_dma_allocation_find_iova_range(
-        runner, iova, length, &offset);
+        runner, guest, iova, length, &offset);
     if (direction > LINUX_DMA_FROM_DEVICE ||
         !linux_dma_device_matches(runner, device, 0) || !allocation ||
         allocation->direction != direction || !allocation->dma_mapped ||
@@ -12667,7 +12765,7 @@ static int shim_dma_sync_sg_common(
                                     &entry) != 0 ||
             entry.dma_length != entry.length ||
             !(allocation = linux_dma_allocation_find_iova(
-                  runner, entry.dma_address)) ||
+                  runner, guest, entry.dma_address)) ||
             allocation->mapping_kind != LINUX_DMA_MAPPING_STREAMING ||
             allocation->requested_size != entry.dma_length ||
             allocation->direction != direction || !allocation->dma_mapped ||
@@ -12921,12 +13019,53 @@ static int shim_pci_wake_from_d3(
     return 0;
 }
 
-/* The pinned e1000 has one pci_set_power_state(pdev, PCI_D3hot) call, after
- * the SYSTEM_POWER_OFF-only branch in e1000_shutdown. The OS has no system
- * power-off transition or PCI power-state broker. Resolve the import so the
- * module can be audited/loaded, but fault closed if the unsupported callback
- * is ever invoked rather than pretending the PCI function entered D3. */
-static int shim_pci_set_power_state_unsupported(
+static int linux_pci_power_config_read(
+    driver_compat_linux_runner_context_t *runner, uint16_t offset,
+    uint8_t width, uint32_t *value) {
+    if (!runner || !value || (width != 8U && width != 16U) ||
+        offset > 256U - width / 8U || (offset & (width / 8U - 1U))) return -1;
+#ifdef DRIVER_COMPAT_LINUX_HOST_TEST
+    uint32_t word = runner->pci_test_config_space[offset / 4U];
+    *value = (word >> ((offset & 3U) * 8U)) & (width == 8U ? 0xffU : 0xffffU);
+    return 0;
+#else
+    return driver_pci_config_read(runner->mmio_device_cap_handle, offset, width, value);
+#endif
+}
+
+/* Return 1 only when the assigned function is observably in D0. A device
+ * without a PCI PM capability has no PCI-managed D-state transition. */
+static int linux_pci_power_is_d0(driver_compat_linux_runner_context_t *runner) {
+    uint32_t vendor, status, pointer;
+    if (linux_pci_power_config_read(runner, 0U, 16U, &vendor) != 0 ||
+        vendor == 0U || vendor == 0xffffU ||
+        linux_pci_power_config_read(runner, 6U, 16U, &status) != 0) return -1;
+    if (!(status & 0x10U)) return 1;
+    if (linux_pci_power_config_read(runner, 0x34U, 8U, &pointer) != 0 || !pointer)
+        return -1;
+    uint64_t visited = 0;
+    for (uint32_t count = 0; pointer && count < 48U; ++count) {
+        if (pointer < 0x40U || pointer > 0xfcU || (pointer & 3U)) return -1;
+        uint64_t bit = 1ULL << ((pointer - 0x40U) / 4U);
+        if (visited & bit) return -1;
+        visited |= bit;
+        uint32_t header;
+        if (linux_pci_power_config_read(runner, (uint16_t)pointer, 16U, &header) != 0)
+            return -1;
+        if ((header & 0xffU) == 1U) {
+            uint32_t control;
+            if (pointer > 0xf8U || linux_pci_power_config_read(
+                    runner, (uint16_t)(pointer + 4U), 16U, &control) != 0) return -1;
+            return (control & 3U) == 0U;
+        }
+        pointer = (header >> 8U) & 0xffU;
+    }
+    return pointer ? -1 : 1;
+}
+
+/* Only an already-D0 request can succeed. No PCI power transition or platform
+ * suspend authority is provided to the guest. */
+static int shim_pci_set_power_state(
     void *context, uint32_t shim_id,
     const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
     driver_compat_linux_runner_context_t *runner = runner_context_from(context);
@@ -12939,10 +13078,14 @@ static int shim_pci_set_power_state_unsupported(
         return -1;
     pdev = guest->gpr[DRIVER_COMPAT_X64_RDI];
     state = guest->gpr[DRIVER_COMPAT_X64_RSI];
-    if (pdev != runner->pci_guest_device || state != 3U ||
+    if (pdev != runner->pci_guest_device ||
         !linux_pci_device_pointer_valid(runner, guest, pdev))
         return -1;
-    return -1;
+    if (state != 0U || runner->mmio_device_cap_handle >= CAP_HANDLE_LIMIT)
+        return -1;
+    int d0 = linux_pci_power_is_d0(runner);
+    *return_value = d0 > 0 ? 0U : (uint64_t)(int64_t)(d0 < 0 ? -5 : -95);
+    return 0;
 }
 
 /* The pinned e1000 probe calls pci_save_state once immediately after
@@ -14244,33 +14387,105 @@ static int shim_release_firmware(
 }
 #endif
 
-/* The textsearch front-end (textsearch_prepare/find/next) is not modeled.
- * These shims support the registration/teardown calls used by algorithm
- * modules such as ts_kmp and ts_fsm; the opaque ts_ops pointer is stored
- * without dereferencing guest memory. */
-#define DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX 32U
-static uint64_t linux_textsearch_ops[DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX];
+/* x86-64 Linux struct ts_ops. The registry stores a bounded name snapshot
+ * and the owning image generation. Guest pointers never cross runner contexts.
+ * The textsearch front-end is not yet provided by this registry. */
+typedef struct {
+    uint64_t name, init, find, destroy, get_pattern, get_pattern_len, owner;
+    uint64_t list_next, list_prev;
+} linux_guest_ts_ops_t;
+_Static_assert(sizeof(linux_guest_ts_ops_t) == 72U, "ts_ops x64 layout");
+
+static int linux_textsearch_callback_valid(
+    const driver_compat_x64_instance_t *guest, uint64_t address) {
+    return address && driver_compat_x64_is_verified_entry(guest, address) &&
+        (!guest->hostcall_count || address < guest->hostcall_thunk_start);
+}
+
+static int linux_textsearch_name(
+    const driver_compat_x64_instance_t *guest, uint64_t address,
+    char name[DRIVER_COMPAT_LINUX_TEXTSEARCH_NAME_MAX], uint32_t *length) {
+    if (!address || !length) return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_NAME_MAX; ++i) {
+        if (address > UINT64_MAX - i || !guest_span_ok(guest, address + i, 1U, 0) ||
+            driver_compat_x64_guest_copy_from(guest, address + i, &name[i], 1U) != 0)
+            return -1;
+        if (!name[i]) {
+            *length = i;
+            return i ? 0 : -1;
+        }
+    }
+    return -1;
+}
+
+static int linux_textsearch_table_valid(
+    const driver_compat_linux_runner_context_t *runner) {
+    if (!runner || runner->textsearch_callback_active > 1U) return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        const driver_compat_linux_textsearch_registration_t *entry =
+            &runner->textsearch[i];
+        if (!entry->guest_ops && !entry->owner_generation && !entry->name_length)
+            continue;
+        if (!entry->guest_ops || !entry->owner_generation ||
+            !entry->name_length ||
+            entry->name_length >= DRIVER_COMPAT_LINUX_TEXTSEARCH_NAME_MAX ||
+            entry->name[entry->name_length] != '\0')
+            return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        const driver_compat_linux_textsearch_config_t *config =
+            &runner->textsearch_configs[i];
+        if (!config->owner_generation && !config->config_address &&
+            !config->ops_address) continue;
+        if (!config->owner_generation || !config->config_address || !config->ops_address)
+            return 0;
+        uint32_t found = 0;
+        for (uint32_t j = 0; j < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++j)
+            if (runner->textsearch[j].owner_generation == config->owner_generation &&
+                runner->textsearch[j].guest_ops == config->ops_address)
+                ++found;
+        if (found != 1U) return 0;
+    }
+    return 1;
+}
 
 static int shim_textsearch_register(
     void *context, uint32_t shim_id,
     const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
-    uint64_t ops;
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    linux_guest_ts_ops_t ops;
+    char name[DRIVER_COMPAT_LINUX_TEXTSEARCH_NAME_MAX];
+    uint32_t length;
+    uint64_t address;
     uint32_t empty = DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX;
-    (void)context;
     (void)shim_id;
-    if (!guest || !return_value) return -1;
-    ops = guest->gpr[DRIVER_COMPAT_X64_RDI];
-    *return_value = 0;
-    if (!ops) {
+    if (!guest || !return_value || !guest->image_generation ||
+        !linux_textsearch_table_valid(runner)) return -1;
+    address = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    if (!address || !guest_span_ok(guest, address, sizeof(ops), 0) ||
+        driver_compat_x64_guest_copy_from(guest, address, &ops, sizeof(ops)) != 0 ||
+        linux_textsearch_name(guest, ops.name, name, &length) != 0 ||
+        !linux_textsearch_callback_valid(guest, ops.init) ||
+        !linux_textsearch_callback_valid(guest, ops.find) ||
+        !linux_textsearch_callback_valid(guest, ops.get_pattern) ||
+        !linux_textsearch_callback_valid(guest, ops.get_pattern_len) ||
+        (ops.destroy && !linux_textsearch_callback_valid(guest, ops.destroy))) {
         *return_value = (uint64_t)(int64_t)-22; /* -EINVAL */
         return 0;
     }
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
-        if (linux_textsearch_ops[i] == ops) {
+        const driver_compat_linux_textsearch_registration_t *entry =
+            &runner->textsearch[i];
+        if (entry->guest_ops &&
+            ((entry->owner_generation == guest->image_generation &&
+              entry->guest_ops == address) ||
+             (entry->name_length == length &&
+              linux_bytes_equal((const uint8_t *)entry->name,
+                                (const uint8_t *)name, length)))) {
             *return_value = (uint64_t)(int64_t)-17; /* -EEXIST */
             return 0;
         }
-        if (linux_textsearch_ops[i] == 0 &&
+        if (!entry->guest_ops &&
             empty == DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX)
             empty = i;
     }
@@ -14278,25 +14493,346 @@ static int shim_textsearch_register(
         *return_value = (uint64_t)(int64_t)-28; /* -ENOSPC */
         return 0;
     }
-    linux_textsearch_ops[empty] = ops;
+    driver_compat_linux_textsearch_registration_t *entry = &runner->textsearch[empty];
+    entry->owner_generation = guest->image_generation;
+    entry->guest_ops = address;
+    entry->name_length = length;
+    for (uint32_t i = 0; i <= length; ++i) entry->name[i] = name[i];
+    *return_value = 0;
     return 0;
 }
 
 static int shim_textsearch_unregister(
     void *context, uint32_t shim_id,
     const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
     uint64_t ops;
-    (void)context;
     (void)shim_id;
-    if (!guest || !return_value) return -1;
+    if (!guest || !return_value || !guest->image_generation ||
+        !linux_textsearch_table_valid(runner)) return -1;
+    if (runner->textsearch_callback_active) {
+        *return_value = (uint64_t)(int64_t)-16; /* -EBUSY */
+        return 0;
+    }
     ops = guest->gpr[DRIVER_COMPAT_X64_RDI];
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
-        if (linux_textsearch_ops[i] == ops) {
-            linux_textsearch_ops[i] = 0;
-            break;
+        driver_compat_linux_textsearch_registration_t *entry = &runner->textsearch[i];
+        if (entry->guest_ops == ops && entry->owner_generation == guest->image_generation) {
+            for (uint32_t j = 0; j < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++j)
+                if (runner->textsearch_configs[j].owner_generation ==
+                        guest->image_generation &&
+                    runner->textsearch_configs[j].ops_address == ops) {
+                    *return_value = (uint64_t)(int64_t)-16; /* -EBUSY */
+                    return 0;
+                }
+            *entry = (driver_compat_linux_textsearch_registration_t){0};
+            *return_value = 0;
+            return 0;
         }
     }
+    *return_value = (uint64_t)(int64_t)-2; /* -ENOENT */
+    return 0;
+}
+
+static int linux_textsearch_read_ops(
+    const driver_compat_x64_instance_t *guest,
+    const driver_compat_linux_textsearch_registration_t *entry,
+    linux_guest_ts_ops_t *ops) {
+    char name[DRIVER_COMPAT_LINUX_TEXTSEARCH_NAME_MAX];
+    uint32_t length = 0;
+    if (!entry || !entry->guest_ops ||
+        entry->owner_generation != guest->image_generation ||
+        !guest_span_ok(guest, entry->guest_ops, sizeof(*ops), 0) ||
+        driver_compat_x64_guest_copy_from(guest, entry->guest_ops, ops,
+                                            sizeof(*ops)) != 0 ||
+        linux_textsearch_name(guest, ops->name, name, &length) != 0 ||
+        length != entry->name_length ||
+        !linux_bytes_equal((const uint8_t *)name, (const uint8_t *)entry->name, length) ||
+        !linux_textsearch_callback_valid(guest, ops->init) ||
+        !linux_textsearch_callback_valid(guest, ops->find) ||
+        !linux_textsearch_callback_valid(guest, ops->get_pattern) ||
+        !linux_textsearch_callback_valid(guest, ops->get_pattern_len) ||
+        (ops->destroy && !linux_textsearch_callback_valid(guest, ops->destroy)))
+        return -1;
+    return 0;
+}
+
+static int linux_textsearch_call(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t entry,
+    const uint64_t arguments[6], uint64_t *result) {
+    const driver_compat_linux_shim_binding_t *binding = runner->active_binding;
+    uint64_t stack = 0;
+    int status;
+    if (!binding_valid(binding) || binding->driver_context != runner ||
+        runner->textsearch_callback_active ||
+        !linux_textsearch_callback_valid(guest, entry) ||
+        driver_compat_x64_guest_heap_alloc(guest, LINUX_WORK_CALLBACK_STACK_SIZE,
+                                            &stack) != 0)
+        return -1;
+    if (stack > UINT32_MAX) {
+        (void)driver_compat_x64_guest_heap_free(guest, stack);
+        return -1;
+    }
+    runner->textsearch_callback_active = 1U;
+    status = driver_compat_x64_call_nested(
+        (driver_compat_x64_instance_t *)(uintptr_t)guest, (uint32_t)entry,
+        arguments, (uint32_t)stack, LINUX_WORK_CALLBACK_STACK_SIZE,
+        LINUX_WORK_CALLBACK_FUEL,
+        linux_callback_deadline_after_ticks(LINUX_WORK_CALLBACK_MAX_TICKS),
+        invoke_shim, (void *)binding, result);
+    runner->textsearch_callback_active = 0U;
+    if (driver_compat_x64_guest_heap_free(guest, stack) != 0) status = -1;
+    return status;
+}
+
+static int shim_textsearch_prepare(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    linux_guest_ts_ops_t ops;
+    char name[DRIVER_COMPAT_LINUX_TEXTSEARCH_NAME_MAX];
+    uint32_t length = 0, slot = DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX;
+    uint32_t free_slot = DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX;
+    uint64_t result = 0, allocation_size = 0, args[6] = {0};
+    (void)shim_id;
+    if (!guest || !return_value || !guest->image_generation ||
+        !linux_textsearch_table_valid(runner) || runner->textsearch_callback_active ||
+        runner->shared_heap)
+        return -1;
+    uint32_t pattern_length = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    if (!pattern_length || !guest->gpr[DRIVER_COMPAT_X64_RSI] ||
+        !guest_span_ok(guest, guest->gpr[DRIVER_COMPAT_X64_RSI], pattern_length, 0) ||
+        linux_textsearch_name(guest, guest->gpr[DRIVER_COMPAT_X64_RDI],
+                              name, &length) != 0) {
+        *return_value = (uint64_t)(int64_t)-22;
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        const driver_compat_linux_textsearch_registration_t *entry = &runner->textsearch[i];
+        if (entry->owner_generation == guest->image_generation &&
+            entry->name_length == length &&
+            linux_bytes_equal((const uint8_t *)entry->name, (const uint8_t *)name, length))
+            slot = i;
+        if (!runner->textsearch_configs[i].config_address &&
+            free_slot == DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX)
+            free_slot = i;
+    }
+    if (slot == DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX) {
+        *return_value = (uint64_t)(int64_t)-2;
+        return 0;
+    }
+    if (free_slot == DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX) {
+        *return_value = (uint64_t)(int64_t)-12;
+        return 0;
+    }
+    driver_compat_linux_textsearch_registration_t *entry = &runner->textsearch[slot];
+    if (linux_textsearch_read_ops(guest, entry, &ops) != 0) return -1;
+    args[0] = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    args[1] = pattern_length;
+    args[2] = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RCX];
+    args[3] = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    if (linux_textsearch_call(runner, guest, ops.init, args, &result) != 0) return -1;
+    if (result >= UINT64_MAX - 4094U) {
+        *return_value = result;
+        return 0;
+    }
+    if (!result) {
+        *return_value = (uint64_t)(int64_t)-12;
+        return 0;
+    }
+    if (driver_compat_x64_guest_heap_alias_size(guest, result, &allocation_size) != 0 ||
+        allocation_size < 32U || !guest_span_ok(guest, result, 32U, 1))
+        return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i)
+        if (runner->textsearch_configs[i].config_address == result) return -1;
+    if (driver_compat_x64_guest_copy_to(guest, result, &entry->guest_ops,
+                                        sizeof(entry->guest_ops)) != 0)
+        return -1;
+    runner->textsearch_configs[free_slot] =
+        (driver_compat_linux_textsearch_config_t){
+            guest->image_generation, result, entry->guest_ops
+        };
+    *return_value = result;
+    return 0;
+}
+
+static int shim_textsearch_destroy(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    uint64_t address, config_ops = 0, result = 0, args[6] = {0};
+    linux_guest_ts_ops_t ops;
+    (void)shim_id;
+    if (!guest || !return_value || !guest->image_generation ||
+        !linux_textsearch_table_valid(runner) || runner->textsearch_callback_active ||
+        runner->shared_heap)
+        return -1;
+    address = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        driver_compat_linux_textsearch_config_t *config = &runner->textsearch_configs[i];
+        if (config->owner_generation != guest->image_generation ||
+            config->config_address != address) continue;
+        if (driver_compat_x64_guest_copy_from(guest, address, &config_ops,
+                                               sizeof(config_ops)) != 0 ||
+            config_ops != config->ops_address)
+            return -1;
+        const driver_compat_linux_textsearch_registration_t *entry = NULL;
+        for (uint32_t j = 0; j < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++j)
+            if (runner->textsearch[j].owner_generation == guest->image_generation &&
+                runner->textsearch[j].guest_ops == config_ops)
+                entry = &runner->textsearch[j];
+        if (!entry || linux_textsearch_read_ops(guest, entry, &ops) != 0) return -1;
+        args[0] = address;
+        if (ops.destroy &&
+            linux_textsearch_call(runner, guest, ops.destroy, args, &result) != 0)
+            return -1;
+        if (driver_compat_x64_guest_heap_free_alias(guest, address) != 0) return -1;
+        *config = (driver_compat_linux_textsearch_config_t){0};
+        *return_value = 0;
+        return 0;
+    }
+    return -1;
+}
+
+static uint64_t linux_textsearch_linear_thunk(
+    const driver_compat_x64_instance_t *guest) {
+    if (!guest || guest->hostcall_count > DRIVER_COMPAT_X64_HOSTCALL_MAX) return 0;
+    for (uint32_t i = 0; i < guest->hostcall_count; ++i) {
+        uint64_t address = (uint64_t)guest->hostcall_thunk_start +
+            (uint64_t)i * DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
+        if (guest->hostcall_ids[i] == DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_LINEAR_DATA &&
+            address && address + DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE <= guest->code_size)
+            return address;
+    }
+    return 0;
+}
+
+static int linux_textsearch_config_ops(
+    const driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t address,
+    linux_guest_ts_ops_t *ops) {
+    uint64_t guest_ops = 0;
+    if (!address || !guest->image_generation ||
+        driver_compat_x64_guest_copy_from(guest, address, &guest_ops,
+                                            sizeof(guest_ops)) != 0)
+        return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        const driver_compat_linux_textsearch_config_t *config =
+            &runner->textsearch_configs[i];
+        if (config->owner_generation != guest->image_generation ||
+            config->config_address != address || config->ops_address != guest_ops)
+            continue;
+        for (uint32_t j = 0; j < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++j)
+            if (runner->textsearch[j].owner_generation == guest->image_generation &&
+                runner->textsearch[j].guest_ops == guest_ops)
+                return linux_textsearch_read_ops(guest, &runner->textsearch[j], ops);
+    }
+    return -1;
+}
+
+/* Linux's get_linear_data callback. The thunk remains valid after find returns
+ * because textsearch_next may call the algorithm directly from guest code. */
+static int shim_textsearch_linear_data(
+    void *context, const driver_compat_x64_instance_t *guest,
+    uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    linux_guest_ts_ops_t ops;
+    uint64_t consumed, destination, config, state, data = 0, thunk, callback = 0;
+    uint32_t length = 0;
+    if (!guest || !return_value || !linux_textsearch_table_valid(runner)) return -1;
+    consumed = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDI];
+    destination = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    config = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    state = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    thunk = linux_textsearch_linear_thunk(guest);
+    if (!thunk || !destination || !state ||
+        linux_textsearch_config_ops(runner, guest, config, &ops) != 0 ||
+        !guest_span_ok(guest, config, 32U, 0) ||
+        !guest_span_ok(guest, state, 52U, 0) ||
+        driver_compat_x64_guest_copy_from(guest, config + 16U, &callback,
+                                            sizeof(callback)) != 0 ||
+        callback != thunk ||
+        driver_compat_x64_guest_copy_from(guest, state + 4U, &length,
+                                            sizeof(length)) != 0 ||
+        driver_compat_x64_guest_copy_from(guest, state + 12U, &data,
+                                            sizeof(data)) != 0)
+        return -1;
     *return_value = 0;
+    if (consumed >= length) return 0;
+    if (!data || !guest_span_ok(guest, data, length, 0) ||
+        !guest_span_ok(guest, destination, sizeof(data), 1) ||
+        driver_compat_x64_guest_copy_to(guest, destination,
+                                         &(uint64_t){data + consumed},
+                                         sizeof(data)) != 0)
+        return -1;
+    *return_value = length - consumed;
+    return 0;
+}
+
+static int shim_textsearch_find_continuous(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    linux_guest_ts_ops_t ops;
+    uint64_t config, state, data, thunk, finish = 0, result = 0, args[6] = {0};
+    uint32_t length, offset = 0;
+    (void)shim_id;
+    if (!guest || !return_value || !linux_textsearch_table_valid(runner) ||
+        runner->textsearch_callback_active) return -1;
+    config = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    state = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    data = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    length = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RCX];
+    thunk = linux_textsearch_linear_thunk(guest);
+    if (!thunk || !state || !guest_span_ok(guest, config, 32U, 1) ||
+        !guest_span_ok(guest, state, 52U, 1) ||
+        (length && (!data || !guest_span_ok(guest, data, length, 0))) ||
+        linux_textsearch_config_ops(runner, guest, config, &ops) != 0 ||
+        driver_compat_x64_guest_copy_to(guest, config + 16U, &thunk,
+                                         sizeof(thunk)) != 0 ||
+        driver_compat_x64_guest_copy_to(guest, state, &offset, sizeof(offset)) != 0 ||
+        driver_compat_x64_guest_copy_to(guest, state + 4U, &length, sizeof(length)) != 0 ||
+        driver_compat_x64_guest_copy_to(guest, state + 12U, &data, sizeof(data)) != 0)
+        return -1;
+    args[0] = config;
+    args[1] = state;
+    if (linux_textsearch_call(runner, guest, ops.find, args, &result) != 0 ||
+        driver_compat_x64_guest_copy_from(guest, config + 24U, &finish,
+                                           sizeof(finish)) != 0)
+        return -1;
+    if (finish) {
+        uint64_t ignored = 0;
+        if (linux_textsearch_call(runner, guest, finish, args, &ignored) != 0)
+            return -1;
+    }
+    *return_value = (uint32_t)result;
+    return 0;
+}
+
+int driver_compat_linux_shim_cleanup_textsearch(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance) {
+    driver_compat_linux_runner_context_t *runner;
+    if (!binding_valid(binding) || !instance || !instance->image_generation ||
+        instance->hostcall_profile_id != binding->profile_id ||
+        instance->state != DRIVER_COMPAT_X64_HALTED ||
+        !(runner = runner_context_from(binding->driver_context)) ||
+        !linux_textsearch_table_valid(runner) || runner->textsearch_callback_active)
+        return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        driver_compat_linux_textsearch_config_t *config = &runner->textsearch_configs[i];
+        if (config->owner_generation != instance->image_generation) continue;
+        if (driver_compat_x64_guest_heap_free_alias_quiescent(
+                instance, config->config_address) != 0)
+            return -1;
+        *config = (driver_compat_linux_textsearch_config_t){0};
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX; ++i) {
+        driver_compat_linux_textsearch_registration_t *entry = &runner->textsearch[i];
+        if (entry->owner_generation == instance->image_generation)
+            *entry = (driver_compat_linux_textsearch_registration_t){0};
+    }
     return 0;
 }
 
@@ -14577,6 +15113,129 @@ static int shim_ns_to_timespec64(
     mutable_guest = (driver_compat_x64_instance_t *)(uintptr_t)guest;
     mutable_guest->gpr[DRIVER_COMPAT_X64_RDX] = (uint64_t)remainder;
     *return_value = (uint64_t)seconds;
+    return 0;
+}
+
+/* Linux 6.8 x86-64 cyclecounter/timecounter layout. The read function is
+ * guest code and runs with a verified entry, private stack and finite fuel.
+ * Cycle conversion uses Linux's unsigned wraparound arithmetic. */
+typedef struct {
+    uint64_t read;
+    uint64_t mask;
+    uint32_t mult;
+    uint32_t shift;
+} linux_guest_cyclecounter_t;
+
+typedef struct {
+    uint64_t cc;
+    uint64_t cycle_last;
+    uint64_t nsec;
+    uint64_t mask;
+    uint64_t frac;
+} linux_guest_timecounter_t;
+
+_Static_assert(sizeof(linux_guest_cyclecounter_t) == 24U &&
+               sizeof(linux_guest_timecounter_t) == 40U,
+               "Linux x64 timecounter layout mismatch");
+
+static int linux_timecounter_read_cc(
+    const driver_compat_x64_instance_t *guest, uint64_t address,
+    linux_guest_cyclecounter_t *cc) {
+    if (!address || !guest_span_ok(guest, address, sizeof(*cc), 0) ||
+        driver_compat_x64_guest_copy_from(guest, address, cc, sizeof(*cc)) != 0 ||
+        cc->shift >= 64U || !cc->mask || (cc->mask & (cc->mask + 1U)))
+        return -1;
+    return 0;
+}
+
+static int linux_timecounter_sample(
+    driver_compat_linux_runner_context_t *runner,
+    const driver_compat_x64_instance_t *guest, uint64_t cc_address,
+    uint64_t callback, uint64_t *sample) {
+    uint64_t stack = 0U, arguments[6] = {cc_address, 0U, 0U, 0U, 0U, 0U};
+    uint64_t deadline;
+    int status;
+    const driver_compat_linux_shim_binding_t *binding =
+        runner ? runner->active_binding : NULL;
+    if (!runner || !guest || !sample || !binding ||
+        runner->timecounter_callback_active || !callback || callback > UINT32_MAX ||
+        !driver_compat_x64_is_verified_entry(guest, callback) ||
+        (guest->hostcall_count && callback >= guest->hostcall_thunk_start))
+        return -1;
+    if (driver_compat_x64_guest_heap_alloc(
+            guest, LINUX_WORK_CALLBACK_STACK_SIZE, &stack) != 0)
+        return -1;
+    if (stack > UINT32_MAX) {
+        (void)driver_compat_x64_guest_heap_free(guest, stack);
+        return -1;
+    }
+#ifdef DRIVER_COMPAT_LINUX_TIMECOUNTER_TEST
+    deadline = 0U;
+#else
+    deadline = linux_callback_deadline_after_ticks(LINUX_WORK_CALLBACK_MAX_TICKS);
+#endif
+    runner->timecounter_callback_active = 1U;
+    status = driver_compat_x64_call_nested(
+        (driver_compat_x64_instance_t *)(uintptr_t)guest, (uint32_t)callback,
+        arguments, (uint32_t)stack, LINUX_WORK_CALLBACK_STACK_SIZE,
+        LINUX_WORK_CALLBACK_FUEL, deadline, invoke_shim, (void *)binding, sample);
+    runner->timecounter_callback_active = 0U;
+    if (driver_compat_x64_guest_heap_free(guest, stack) != 0) status = -1;
+    return status;
+}
+
+static int shim_timecounter(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    driver_compat_linux_runner_context_t *runner = runner_context_from(context);
+    linux_guest_timecounter_t tc;
+    linux_guest_cyclecounter_t cc;
+    uint64_t tc_address, delta, scaled, sample;
+    if (!runner || !guest || !return_value) return -1;
+    tc_address = guest->gpr[DRIVER_COMPAT_X64_RDI];
+    if (!tc_address || !guest_span_ok(guest, tc_address, sizeof(tc),
+            shim_id != DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_CYC2TIME))
+        return -1;
+    if (shim_id == DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_INIT) {
+        tc.cc = guest->gpr[DRIVER_COMPAT_X64_RSI];
+        if (linux_timecounter_read_cc(guest, tc.cc, &cc) != 0 ||
+            linux_timecounter_sample(runner, guest, tc.cc, cc.read, &sample) != 0)
+            return -1;
+        tc.cycle_last = sample;
+        tc.nsec = guest->gpr[DRIVER_COMPAT_X64_RDX];
+        tc.mask = (UINT64_C(1) << cc.shift) - 1U;
+        tc.frac = 0U;
+        if (driver_compat_x64_guest_copy_to(guest, tc_address, &tc, sizeof(tc)) != 0)
+            return -1;
+        *return_value = 0U;
+        return 0;
+    }
+    if (driver_compat_x64_guest_copy_from(guest, tc_address, &tc, sizeof(tc)) != 0 ||
+        linux_timecounter_read_cc(guest, tc.cc, &cc) != 0 ||
+        tc.mask != ((UINT64_C(1) << cc.shift) - 1U) || (tc.frac & ~tc.mask))
+        return -1;
+    if (shim_id == DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_READ) {
+        if (linux_timecounter_sample(runner, guest, tc.cc, cc.read, &sample) != 0)
+            return -1;
+        delta = (sample - tc.cycle_last) & cc.mask;
+        scaled = delta * cc.mult + tc.frac;
+        tc.frac = scaled & tc.mask;
+        tc.cycle_last = sample;
+        tc.nsec += scaled >> cc.shift;
+        if (driver_compat_x64_guest_copy_to(guest, tc_address, &tc, sizeof(tc)) != 0)
+            return -1;
+        *return_value = tc.nsec;
+        return 0;
+    }
+    if (shim_id != DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_CYC2TIME) return -1;
+    sample = guest->gpr[DRIVER_COMPAT_X64_RSI];
+    delta = (sample - tc.cycle_last) & cc.mask;
+    if (delta > cc.mask / 2U) {
+        delta = (tc.cycle_last - sample) & cc.mask;
+        *return_value = tc.nsec - ((delta * cc.mult - tc.frac) >> cc.shift);
+    } else {
+        *return_value = tc.nsec + ((delta * cc.mult + tc.frac) >> cc.shift);
+    }
     return 0;
 }
 
@@ -14924,6 +15583,8 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 shim_dev_err),
     SHIM_EXPORT("_dev_info", DRIVER_COMPAT_LINUX_SHIM_DEV_ERR,
                 shim_dev_err),
+    SHIM_EXPORT("_dev_notice", DRIVER_COMPAT_LINUX_SHIM_DEV_ERR,
+                shim_dev_err),
     SHIM_EXPORT("_dev_warn", DRIVER_COMPAT_LINUX_SHIM_DEV_ERR,
                 shim_dev_err),
     SHIM_EXPORT("dev_warn", DRIVER_COMPAT_LINUX_SHIM_DEV_ERR,
@@ -15097,7 +15758,7 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 shim_pci_wake_from_d3),
     SHIM_EXPORT("pci_set_power_state",
                 DRIVER_COMPAT_LINUX_SHIM_PCI_SET_POWER_STATE,
-                shim_pci_set_power_state_unsupported),
+                shim_pci_set_power_state),
     SHIM_EXPORT("pci_save_state",
                 DRIVER_COMPAT_LINUX_SHIM_PCI_SAVE_STATE,
                 shim_pci_save_state),
@@ -15176,6 +15837,8 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 shim_synchronize_irq),
     SHIM_EXPORT("vzalloc", DRIVER_COMPAT_LINUX_SHIM_VZALLOC,
                 shim_vzalloc),
+    SHIM_EXPORT("vmalloc", DRIVER_COMPAT_LINUX_SHIM_VMALLOC,
+                shim_vmalloc),
     SHIM_EXPORT("vfree", DRIVER_COMPAT_LINUX_SHIM_VFREE,
                 shim_vfree),
     SHIM_EXPORT("netif_napi_add_weight",
@@ -15542,6 +16205,15 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
     SHIM_EXPORT("textsearch_unregister",
                 DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_UNREGISTER,
                 shim_textsearch_unregister),
+    SHIM_EXPORT("textsearch_prepare",
+                DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_PREPARE,
+                shim_textsearch_prepare),
+    SHIM_EXPORT("textsearch_destroy",
+                DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_DESTROY,
+                shim_textsearch_destroy),
+    SHIM_EXPORT("textsearch_find_continuous",
+                DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_FIND_CONTINUOUS,
+                shim_textsearch_find_continuous),
     SHIM_EXPORT("__register_nls",
                 DRIVER_COMPAT_LINUX_SHIM_NLS_REGISTER,
                 shim_nls_register),
@@ -15570,6 +16242,12 @@ static const driver_compat_linux_shim_export_t builtin_exports[] = {
                 shim_crc32_le),
     SHIM_EXPORT("ns_to_timespec64", DRIVER_COMPAT_LINUX_SHIM_NS_TO_TIMESPEC64,
                 shim_ns_to_timespec64),
+    SHIM_EXPORT("timecounter_init", DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_INIT,
+                shim_timecounter),
+    SHIM_EXPORT("timecounter_read", DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_READ,
+                shim_timecounter),
+    SHIM_EXPORT("timecounter_cyc2time",
+                DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_CYC2TIME, shim_timecounter),
     SHIM_EXPORT("ktime_get_real_ts64",
                 DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_REAL_TS64,
                 shim_ktime_get_real_ts64),
@@ -16871,11 +17549,24 @@ static int invoke_shim(void *context, uint32_t shim_id,
     if (!binding_valid(binding) || !guest || !return_value ||
         guest->hostcall_profile_id != binding->profile_id)
         return -1;
+    if (shim_id == DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_LINEAR_DATA)
+        return shim_textsearch_linear_data(binding->driver_context, guest, return_value);
     for (uint32_t i = 0; i < BUILTIN_EXPORT_COUNT; ++i) {
         const driver_compat_linux_shim_export_t *entry = &builtin_exports[i];
-        if (entry->shim_id == shim_id)
-            return entry->handler(binding->driver_context, shim_id, guest,
-                                  return_value);
+        if (entry->shim_id == shim_id) {
+            int status = entry->handler(binding->driver_context, shim_id, guest,
+                                        return_value);
+#ifndef DRIVER_COMPAT_LINUX_HOST_TEST
+            if (status != 0) {
+                char message[] = "linux-ko: rejected shim 0x00000000";
+                static const char hex[] = "0123456789abcdef";
+                for (uint32_t j = 0; j < 8U; ++j)
+                    message[sizeof(message) - 2U - j] = hex[(shim_id >> (j * 4U)) & 15U];
+                (void)syscall1(SYS_DEBUG_LOG, (uint64_t)message);
+            }
+#endif
+            return status;
+        }
     }
     for (uint32_t i = 0; i < binding->profile->export_count; ++i) {
         const driver_compat_linux_shim_export_t *entry =
@@ -16933,28 +17624,19 @@ int driver_compat_linux_shim_load_instance(
             return -1;
         }
     }
-    if (binding->group_module_count) {
-        if (driver_compat_elf64_load_linux_x86_64_instance_filtered(
-                instance, file, file_size, binding->profile->vermagic,
-                resolve_import, resolve_percpu_import,
-                resolve_kernel_data_import,
-                binding->profile->kernel_percpu_size,
-                validate_symbol_crc, group_export_filter, (void *)binding,
-                (void *)binding, code_scratch, code_capacity,
-                data_scratch, data_capacity, image_info) != 0)
-        {
-            (void)syscall1(SYS_DEBUG_LOG,
-                           (uint64_t)"linux-ko: ELF relocation/profile validation failed");
-            return -1;
-        }
-    } else if (driver_compat_elf64_load_linux_x86_64_instance(
-                   instance, file, file_size, binding->profile->vermagic,
-                   resolve_import, resolve_percpu_import,
-                   resolve_kernel_data_import,
-                   binding->profile->kernel_percpu_size,
-                   validate_symbol_crc, (void *)binding,
-                   code_scratch, code_capacity,
-                   data_scratch, data_capacity, image_info) != 0) {
+    static const driver_compat_elf64_hostcall_dependency_t dependencies[] = {
+        { DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_FIND_CONTINUOUS,
+          DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_LINEAR_DATA },
+    };
+    if (driver_compat_elf64_load_linux_x86_64_instance_with_helpers(
+            instance, file, file_size, binding->profile->vermagic,
+            resolve_import, resolve_percpu_import, resolve_kernel_data_import,
+            binding->profile->kernel_percpu_size, validate_symbol_crc,
+            binding->group_module_count ? group_export_filter : 0,
+            binding->group_module_count ? (void *)binding : 0,
+            (void *)binding, code_scratch, code_capacity, data_scratch,
+            data_capacity, image_info, dependencies,
+            sizeof(dependencies) / sizeof(dependencies[0])) != 0) {
         (void)syscall1(SYS_DEBUG_LOG,
                        (uint64_t)"linux-ko: ELF relocation/profile validation failed");
         return -1;
@@ -17166,8 +17848,15 @@ int driver_compat_linux_shim_cleanup_dma(
     int copy_back_failed = 0;
     if (!linux_dma_profile_valid(runner)) return -1;
     uint32_t active_count = 0;
-    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX; ++i)
-        if (runner->dma_allocations[i].active) active_count++;
+    /* Bus mastering is device-wide. Reject mixed ownership before changing
+     * hardware state or releasing any mappings. */
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX; ++i) {
+        const driver_compat_linux_dma_allocation_t *allocation =
+            &runner->dma_allocations[i];
+        if (!allocation->active) continue;
+        if (!linux_dma_allocation_owned_by(allocation, instance)) return -1;
+        active_count++;
+    }
     if (active_count != runner->dma_active_count) return -1;
 
     runner->dma_bus_master_requested = 0U;
@@ -17374,6 +18063,8 @@ static driver_compat_linux_module_step_result_t linux_module_step_impl(
     if (result == DRIVER_COMPAT_X64_STEP_HOSTCALL) {
         if (driver_compat_linux_shim_dispatch_hostcall(
                 &module->binding, module->instance) != 0) {
+            (void)syscall1(SYS_DEBUG_LOG,
+                (uint64_t)"driver-compat: guest hostcall rejected");
             module->state = DRIVER_COMPAT_LINUX_MODULE_FAILED;
             return DRIVER_COMPAT_LINUX_MODULE_STEP_FAILED;
         }
@@ -17385,6 +18076,12 @@ static driver_compat_linux_module_step_result_t linux_module_step_impl(
         if (module->state == DRIVER_COMPAT_LINUX_MODULE_INITIALIZING) {
             module->init_status = (int32_t)(uint32_t)module->instance->gpr[0];
             if (module->init_status != 0) {
+                char message[] = "driver-compat: init returned 0x00000000";
+                static const char hex[] = "0123456789abcdef";
+                uint32_t value = (uint32_t)module->init_status;
+                for (uint32_t i = 0; i < 8U; ++i)
+                    message[sizeof(message) - 2U - i] = hex[(value >> (i * 4U)) & 15U];
+                (void)syscall1(SYS_DEBUG_LOG, (uint64_t)message);
                 module->state = DRIVER_COMPAT_LINUX_MODULE_FAILED;
                 return DRIVER_COMPAT_LINUX_MODULE_STEP_FAILED;
             }
@@ -17401,6 +18098,8 @@ static driver_compat_linux_module_step_result_t linux_module_step_impl(
         module->state = DRIVER_COMPAT_LINUX_MODULE_STOPPED;
         return DRIVER_COMPAT_LINUX_MODULE_STEP_STOPPED;
     }
+    (void)syscall1(SYS_DEBUG_LOG,
+        (uint64_t)"driver-compat: guest execution faulted");
     module->state = DRIVER_COMPAT_LINUX_MODULE_FAILED;
     return DRIVER_COMPAT_LINUX_MODULE_STEP_FAILED;
 }
@@ -17481,14 +18180,20 @@ int driver_compat_linux_shim_take_timer_at(
     if (!binding_valid(binding) || !instance || !timer_address_out ||
         !callback_entry_out ||
         !(runner = runner_context_from(binding->driver_context)) ||
-        instance->state != DRIVER_COMPAT_X64_HALTED || runner->active_work_address)
+        instance->state != DRIVER_COMPAT_X64_HALTED ||
+        runner->active_work_address || runner->active_work_generation ||
+        (runner->delayed_work_runtime_active &&
+         !linux_generation_owned(
+             runner->timer_runtime_owner_generation, instance)))
         return -1;
     *timer_address_out = 0U;
     *callback_entry_out = 0U;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TIMER_MAX; ++i) {
         const driver_compat_linux_timer_t *item = &runner->timers[i];
-        if (item->state == DRIVER_COMPAT_LINUX_TIMER_RUNNING) return -1;
         if (!item->state) continue;
+        if (!item->owner_generation) return -1;
+        if (!linux_generation_owned(item->owner_generation, instance)) continue;
+        if (item->state == DRIVER_COMPAT_LINUX_TIMER_RUNNING) return -1;
         if (item->state != DRIVER_COMPAT_LINUX_TIMER_PENDING || item->rearmed ||
             item->reserved || !item->address ||
             !linux_timer_callback_valid(instance, item->callback_entry))
@@ -17524,7 +18229,8 @@ int driver_compat_linux_shim_complete_timer(
     uint32_t index = linux_timer_find(runner, timer_address);
     if (index == UINT32_MAX) return -1;
     driver_compat_linux_timer_t *item = &runner->timers[index];
-    if (item->state != DRIVER_COMPAT_LINUX_TIMER_RUNNING || item->rearmed > 1U)
+    if (!linux_generation_owned(item->owner_generation, instance) ||
+        item->state != DRIVER_COMPAT_LINUX_TIMER_RUNNING || item->rearmed > 1U)
         return -1;
     /* The callback may have freed its containing object unless it rearmed. */
     if (item->rearmed) {
@@ -17547,7 +18253,7 @@ int driver_compat_linux_shim_take_work(
     if (!binding_valid(binding) || !instance || !work_address_out ||
         !callback_entry_out ||
         !(runner = runner_context_from(binding->driver_context)) ||
-        runner->active_work_address != 0U ||
+        runner->active_work_address != 0U || runner->active_work_generation ||
         instance->state != DRIVER_COMPAT_X64_HALTED)
         return -1;
     *work_address_out = 0;
@@ -17566,6 +18272,11 @@ int driver_compat_linux_shim_take_work(
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_WORK_ITEM_MAX; ++i) {
         const driver_compat_linux_work_item_t *item =
             &runner->work_items[i];
+        if (item->state != DRIVER_COMPAT_LINUX_WORK_ITEM_IDLE &&
+            !item->owner_generation)
+            return -1;
+        if (!linux_generation_owned(item->owner_generation, instance))
+            continue;
         if (item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING &&
             item->sequence < oldest_sequence) {
             selected = i;
@@ -17588,15 +18299,14 @@ int driver_compat_linux_shim_take_work(
         !driver_compat_x64_is_verified_entry(instance, callback_entry) ||
         (instance->hostcall_count &&
          callback_entry >= instance->hostcall_thunk_start) ||
-        (item->queue_index != UINT32_MAX &&
-         (item->queue_index >= DRIVER_COMPAT_LINUX_WORKQUEUE_MAX ||
-          runner->workqueues[item->queue_index].active != 1U)))
+        !linux_workqueue_index_owned(runner, instance, item->queue_index))
         return -1;
     if (linux_work_struct_pending_update(
             runner, instance, item->guest_work_address, 1U, 0U) != 0)
         return -1;
     item->state = DRIVER_COMPAT_LINUX_WORK_ITEM_RUNNING;
     runner->active_work_address = item->guest_work_address;
+    runner->active_work_generation = instance->image_generation;
     *work_address_out = item->guest_work_address;
     *callback_entry_out = item->callback_entry;
     return 1;
@@ -17610,26 +18320,27 @@ int driver_compat_linux_shim_complete_work(
     if (!binding_valid(binding) || !instance || !work_address ||
         !(runner = runner_context_from(binding->driver_context)) ||
         runner->active_work_address != work_address ||
+        !linux_generation_owned(runner->active_work_generation, instance) ||
         (instance->state != DRIVER_COMPAT_X64_HALTED &&
          instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL) ||
         (item_index = linux_work_item_find(runner, work_address)) ==
             UINT32_MAX)
         return -1;
     driver_compat_linux_work_item_t *item = &runner->work_items[item_index];
-    if (item->state != DRIVER_COMPAT_LINUX_WORK_ITEM_RUNNING ||
+    if (!linux_generation_owned(item->owner_generation, instance) ||
+        item->state != DRIVER_COMPAT_LINUX_WORK_ITEM_RUNNING ||
         item->rerun > 1U)
         return -1;
     if (item->rerun) {
-        if ((item->rerun_queue_index != UINT32_MAX &&
-            (item->rerun_queue_index >=
-                 DRIVER_COMPAT_LINUX_WORKQUEUE_MAX ||
-             runner->workqueues[item->rerun_queue_index].active != 1U)) ||
+        if (!linux_workqueue_index_owned(
+                runner, instance, item->rerun_queue_index) ||
             linux_work_struct_pending_update(
                 runner, instance, work_address, 1U, 1U) != 0)
             return -1;
     }
     /* A callback may free its containing work object before returning. */
     runner->active_work_address = 0U;
+    runner->active_work_generation = 0U;
     if (item->rerun) {
         item->callback_entry = item->rerun_callback_entry;
         item->queue_index = item->rerun_queue_index;
@@ -17897,20 +18608,51 @@ int driver_compat_linux_shim_workqueues_quiescent(
     if (!binding_valid(binding) ||
         !(runner = (const driver_compat_linux_runner_context_t *)
               binding->driver_context) ||
-        runner->active_work_address != 0U)
+        runner->active_work_address != 0U || runner->active_work_generation ||
+        runner->delayed_work_count)
         return 0;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_WORKQUEUE_MAX; ++i)
         if (runner->workqueues[i].active != 0U ||
-            runner->workqueues[i].guest_handle != 0U)
+            runner->workqueues[i].guest_handle != 0U ||
+            runner->workqueues[i].owner_generation != 0U)
             return 0;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_WORK_ITEM_MAX; ++i)
         if (runner->work_items[i].state !=
-            DRIVER_COMPAT_LINUX_WORK_ITEM_IDLE)
+                DRIVER_COMPAT_LINUX_WORK_ITEM_IDLE ||
+            runner->work_items[i].owner_generation)
             return 0;
     for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_TIMER_MAX; ++i)
-        if (runner->timers[i].state || runner->timers[i].address)
+        if (runner->timers[i].state || runner->timers[i].address ||
+            runner->timers[i].owner_generation)
             return 0;
     return 1;
+}
+
+int driver_compat_linux_shim_cleanup_timer_runtime(
+    const driver_compat_linux_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *instance) {
+    driver_compat_linux_runner_context_t *runner;
+    uint64_t head;
+    if (!binding_valid(binding) || !instance ||
+        instance->state != DRIVER_COMPAT_X64_HALTED ||
+        !(runner = runner_context_from(binding->driver_context)) ||
+        !driver_compat_linux_shim_workqueues_quiescent(binding))
+        return -1;
+    if (!runner->delayed_work_runtime_active)
+        return !runner->guest_timer_list_head &&
+            !runner->timer_runtime_owner_generation ? 0 : -1;
+    if (!linux_generation_owned(
+            runner->timer_runtime_owner_generation, instance) ||
+        !runner->guest_timer_list_head ||
+        linux_guest_read_u64(instance, runner->guest_timer_list_head, &head) != 0 ||
+        head != 0U ||
+        driver_compat_x64_guest_heap_free_quiescent(
+            instance, runner->guest_timer_list_head) != 0)
+        return -1;
+    runner->guest_timer_list_head = 0U;
+    runner->timer_runtime_owner_generation = 0U;
+    runner->delayed_work_runtime_active = 0U;
+    return 0;
 }
 
 int driver_compat_linux_module_stop(
