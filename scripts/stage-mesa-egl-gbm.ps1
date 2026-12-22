@@ -33,6 +33,7 @@ $stageLib = Join-Path $stage 'lib'
 $stageInclude = Join-Path $stage 'include'
 $stagePkgConfig = Join-Path $stageLib 'pkgconfig'
 $stageGbmBackends = Join-Path $stageLib 'gbm'
+$prefix = [IO.Path]::GetFullPath((Join-Path $root $stage)).Replace('\', '/')
 foreach ($directory in @($stageLib, $stageInclude, $stagePkgConfig, $stageGbmBackends)) {
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
 }
@@ -81,7 +82,6 @@ foreach ($header in @('gbm.h', 'gbm_backend_abi.h')) {
         -Destination (Join-Path $stageInclude $header) -Force
 }
 
-$prefix = [IO.Path]::GetFullPath((Join-Path $root $stage)).Replace('\', '/')
 $pcText = @'
 prefix=__PREFIX__
 includedir=${prefix}/include

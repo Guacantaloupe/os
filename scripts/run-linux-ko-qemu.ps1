@@ -4,6 +4,9 @@ param(
     [string]$KoFile = 'libcurve25519.ko',
     [string]$AllowlistFile = 'allowlist-libcurve25519.txt',
     [string]$ModuleName = 'linux-ko-libcurve25519',
+    [string]$KernelImage = 'esp/kernel.elf',
+    [string]$KernelBtf,
+    [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
     [int]$DriverId = 65001,
     [ValidateRange(1, 100000)][int]$TestAutoStopTicks = 250,
     [string]$RunnerFile = 'libcurve25519-os-runner.elf'
@@ -36,7 +39,7 @@ $kernelConfig = Join-Path $kernelDir 'boot/config-6.8.0-31-generic'
 $qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe'
 $ovmf = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd'
 $required = @($ko, $allowlist, $symvers, $kernelConfig, $qemu, $ovmf,
-              'esp/kernel.elf', 'esp/EFI/BOOT/BOOTX64.EFI')
+              $KernelImage, 'esp/EFI/BOOT/BOOTX64.EFI')
 foreach ($path in $required) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required Linux .ko QEMU fixture is missing: $path"
@@ -60,13 +63,17 @@ $qemuProcess = $null
 New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
     Out-Null
 
+$profileArgs = @()
+if ($KernelBtf) {
+    $profileArgs += @('--kernel-btf', (Resolve-Path -LiteralPath $KernelBtf).Path)
+}
 & python 'scripts/package-linux-driver-compat.py' $ko $symvers `
     --allowlist $allowlist `
     --vermagic '6.8.0-31-generic SMP preempt mod_unload modversions ' `
     --profile-id 0x680031 --target-isa x86_64 `
     --kernel-config $kernelConfig --fentry-no-consumer `
     --test-auto-stop-after-ticks $TestAutoStopTicks `
-    --output $runnerPath
+    @profileArgs --output $runnerPath
 if ($LASTEXITCODE) { throw 'Linux .ko Ring 3 runner packaging failed.' }
 
 $entryOutput = (& objdump -f $runnerPath | Out-String)
@@ -114,7 +121,11 @@ foreach ($match in $bootFiles) {
         [IO.Path]::IsPathRooted($relativePath)) {
         throw "Unsafe boot file path in Limine config: $relativePath"
     }
-    $source = Join-Path 'esp' $relativePath
+    $source = if ($relativePath -eq 'kernel.elf') {
+        $KernelImage
+    } else {
+        Join-Path 'esp' $relativePath
+    }
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Boot image file referenced by Limine is missing: $source"
     }
@@ -129,6 +140,14 @@ Copy-Item -LiteralPath $runnerPath `
     -Destination (Join-Path $bootDirectory $runnerLeaf) -Force
 Copy-Item -LiteralPath $manifestPath `
     -Destination (Join-Path $bootDirectory 'driver-linux-ko-smoke.manifest') -Force
+
+# The checked-in ESP can contain an older smoke image. Stage the current
+# source so driver tests also exercise the current Linux syscall contract.
+$smokeBuild = Join-Path $outputDirectory 'linux-smoke-build'
+& (Join-Path $PSScriptRoot 'build-linux-smoke.ps1') -OutputDirectory $smokeBuild
+if ($LASTEXITCODE) { throw 'Linux syscall smoke build failed.' }
+Copy-Item -LiteralPath (Join-Path $smokeBuild 'linux-smoke.elf') `
+    -Destination (Join-Path $bootDirectory 'linux-smoke.elf') -Force
 
 if ($baseConfig -match '(?m)^\s*module_string:\s*' +
         [regex]::Escape($moduleTag) + '\s*$' -or
@@ -154,6 +173,7 @@ if ($LASTEXITCODE) { throw 'Linux .ko QEMU boot image hash generation failed.' }
 Remove-Item -LiteralPath $logPath -ErrorAction SilentlyContinue
 $arguments = @(
     '-machine', 'q35', '-m', '512', '-smp', '4',
+    '-accel', $(if ($Accel -eq 'tcg') { 'tcg,tb-size=64' } else { 'whpx' }),
     '-device', 'intel-iommu',
     '-netdev', 'user,id=net0', '-device', 'e1000e,netdev=net0',
     '-drive', "if=pflash,format=raw,readonly=on,file=$ovmf",
@@ -208,7 +228,7 @@ try {
         if ($serial.Contains($initMarker)) {
             if ($serial.Contains("$serialPrefix driver-compat: test requested orderly stop") -and
                 $serial.Contains($stopMarker) -and $serial.Contains($exitMarker)) {
-                Write-Output "PASS real Ubuntu $KoFile initialized, ran, executed its unload path, and released runner resources in the OS Ring 3 DBT runner."
+                Write-Output "PASS $KoFile initialized, ran, executed its unload path, and released runner resources in the OS Ring 3 DBT runner."
                 Write-Output "Serial log: $logPath"
                 break
             }

@@ -72,5 +72,7 @@ int framebuffer_present_row(uint64_t y, const uint32_t *pixels,
  * a larger operation, such as a full multi-row DISPLAY_PRESENT. */
 int framebuffer_present_row_held(uint64_t y, const uint32_t *pixels,
                                  uint64_t width);
+int framebuffer_present_span_held(uint64_t x, uint64_t y,
+                                  const uint32_t *pixels, uint64_t width);
 
 #endif

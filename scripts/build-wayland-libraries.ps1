@@ -110,7 +110,7 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 & $meson install -C $output --destdir $stage
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-# KWin and other consumers need the core protocol XML and a wayland-scanner
+# compositor and other consumers need the core protocol XML and a wayland-scanner
 # pkg-config entry. The target build disables the scanner (the host scanner is
 # built separately), so stage both explicitly.
 $waylandDataDir = Join-Path $stage 'usr/share/wayland'

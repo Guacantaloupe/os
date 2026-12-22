@@ -191,7 +191,8 @@ ISR void isr_page_fault_c(interrupt_frame_t *f, uint64_t error) {
                     t->fs_base, process->brk_base, process->brk_limit,
                     process->brk_current, process->brk_pages,
                     process->mmap_count, process->mmap_pages);
-            for (uint32_t i = 0; i < THREAD_LINUX_MMAP_LIMIT; ++i) {
+            uint64_t mmap_flags = spin_lock_irqsave(&process->mmap_lock);
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                 thread_linux_mmap_region_t *region = &process->mmaps[i];
                 if (!region->pages || region->pages > UINT64_MAX / 4096U)
                     continue;
@@ -203,6 +204,7 @@ ISR void isr_page_fault_c(interrupt_frame_t *f, uint64_t error) {
                             region->address, end, region->pages,
                             region->prot, region->flags);
             }
+            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
         }
         thread_fault_exit();
     }

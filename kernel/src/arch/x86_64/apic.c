@@ -100,6 +100,9 @@ void apic_eoi(void) {
 static void apic_send_ipi(uint32_t lapic_id, uint32_t vector) {
     if (lapic_id > 255) kpanic("apic: xAPIC destination id too large: %lu",
                                 (uint64_t)lapic_id);
+    /* The ICR destination and command form one per-CPU operation. A timer
+     * interrupt must not interleave another IPI between the two writes. */
+    uint64_t irq_flags = arch_irq_save();
     uint32_t polls;
     for (polls = 0; polls < APIC_IPI_POLL_LIMIT; ++polls) {
         if (!(lapic_read(REG_ICR_LOW) & ICR_DELIVERY_PENDING)) break;
@@ -110,7 +113,10 @@ static void apic_send_ipi(uint32_t lapic_id, uint32_t vector) {
     lapic_write(REG_ICR_HIGH, lapic_id << 24);
     lapic_write(REG_ICR_LOW, vector);
     for (polls = 0; polls < APIC_IPI_POLL_LIMIT; ++polls) {
-        if (!(lapic_read(REG_ICR_LOW) & ICR_DELIVERY_PENDING)) return;
+        if (!(lapic_read(REG_ICR_LOW) & ICR_DELIVERY_PENDING)) {
+            arch_irq_restore(irq_flags);
+            return;
+        }
         cpu_pause();
     }
     kpanic("apic: timed out delivering vector %lx to LAPIC %lu",
@@ -125,6 +131,7 @@ void apic_send_tlb_shootdown(uint32_t lapic_id) {
     if (lapic_id > 255)
         kpanic("apic: xAPIC NMI destination id too large: %lu",
                (uint64_t)lapic_id);
+    uint64_t irq_flags = arch_irq_save();
     uint32_t polls;
     for (polls = 0; polls < APIC_IPI_POLL_LIMIT; ++polls) {
         if (!(lapic_read(REG_ICR_LOW) & ICR_DELIVERY_PENDING)) break;
@@ -135,7 +142,10 @@ void apic_send_tlb_shootdown(uint32_t lapic_id) {
     lapic_write(REG_ICR_HIGH, lapic_id << 24);
     lapic_write(REG_ICR_LOW, ICR_DELIVERY_NMI);
     for (polls = 0; polls < APIC_IPI_POLL_LIMIT; ++polls) {
-        if (!(lapic_read(REG_ICR_LOW) & ICR_DELIVERY_PENDING)) return;
+        if (!(lapic_read(REG_ICR_LOW) & ICR_DELIVERY_PENDING)) {
+            arch_irq_restore(irq_flags);
+            return;
+        }
         cpu_pause();
     }
     kpanic("apic: timed out delivering NMI to LAPIC %lu",

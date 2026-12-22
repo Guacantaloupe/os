@@ -13,6 +13,8 @@ typedef struct {
     void *context;
 } vfs_mount_t;
 
+typedef struct vfs_shared_file vfs_shared_file_t;
+
 struct vfs_file {
     const vfs_backend_t *backend;
     void *mount_context;
@@ -20,8 +22,26 @@ struct vfs_file {
     uint32_t flags;
     uint32_t refs;
     uint8_t append;
+    uint8_t nonblocking;
     uint64_t position;
+    vfs_shared_file_t *shared;
+    const void *lock_device;
+    uint64_t lock_inode;
 };
+
+struct vfs_shared_file {
+    const vfs_backend_t *backend;
+    void *mount_context;
+    uint64_t inode;
+    uint64_t size;
+    uint64_t pages;
+    uint64_t *frames;
+    uint32_t refs;
+    vfs_shared_file_t *next;
+};
+
+/* VFS operations are serialized by the caller, including this cache. */
+static vfs_shared_file_t *shared_files;
 
 typedef struct {
     uint64_t *frames;
@@ -29,6 +49,8 @@ typedef struct {
     uint64_t capacity_pages;
     uint64_t position;
     uint64_t inode;
+    uint32_t seals;
+    uint8_t shared_mapped;
 } vfs_memfd_t;
 
 struct vfs_dir {
@@ -38,6 +60,7 @@ struct vfs_dir {
     uint64_t position;
     uint32_t refs;
     uint8_t has_pending;
+    uint8_t nonblocking;
     vfs_dirent_t pending;
 };
 
@@ -135,6 +158,8 @@ static int memfd_write(void *opaque, const void *buffer, size_t length,
         length > VFS_MEMFD_MAX_SIZE - memfd->position)
         return -1;
     uint64_t end = memfd->position + length;
+    if ((memfd->seals & (VFS_SEAL_WRITE | VFS_SEAL_FUTURE_WRITE)) ||
+        ((memfd->seals & VFS_SEAL_GROW) && end > memfd->size)) return -1;
     if (memfd_grow(memfd, end) != 0) return -1;
     if (memfd->position > memfd->size)
         memfd_zero_range(memfd, memfd->size, memfd->position);
@@ -192,12 +217,22 @@ static int memfd_fstat(void *opaque, vfs_node_info_t *info) {
 
 static int memfd_truncate(void *opaque, uint64_t size) {
     vfs_memfd_t *memfd = opaque;
-    if (!memfd || memfd_grow(memfd, size) != 0) return -1;
+    if (!memfd || ((memfd->seals & VFS_SEAL_SHRINK) && size < memfd->size) ||
+        ((memfd->seals & VFS_SEAL_GROW) && size > memfd->size) ||
+        memfd_grow(memfd, size) != 0) return -1;
     if (size != memfd->size)
         memfd_zero_range(memfd, size < memfd->size ? size : memfd->size,
                          size < memfd->size ? memfd->size : size);
     memfd->size = size;
     return 0;
+}
+
+static int memfd_allocate(void *opaque, uint64_t offset, uint64_t length) {
+    vfs_memfd_t *memfd = opaque;
+    if (!memfd || !length || offset > VFS_MEMFD_MAX_SIZE ||
+        length > VFS_MEMFD_MAX_SIZE - offset) return -1;
+    uint64_t end = offset + length;
+    return end > memfd->size ? memfd_truncate(memfd, end) : 0;
 }
 
 static const vfs_backend_t memfd_backend = {
@@ -209,7 +244,102 @@ static const vfs_backend_t memfd_backend = {
     .stat = memfd_stat,
     .fstat = memfd_fstat,
     .truncate = memfd_truncate,
+    .allocate = memfd_allocate,
 };
+
+typedef struct {
+    vfs_file_t *backing;
+    uint64_t offset, size, position, inode;
+} vfs_dmabuf_t;
+
+static int dmabuf_fstat(void *opaque, vfs_node_info_t *info) {
+    vfs_dmabuf_t *buffer = opaque;
+    if (!buffer || !info) return -1;
+    *info = (vfs_node_info_t){.size = buffer->size, .inode = buffer->inode,
+                              .mode = 0100600U};
+    return 0;
+}
+
+static int dmabuf_seek(void *opaque, uint64_t offset) {
+    vfs_dmabuf_t *buffer = opaque;
+    if (!buffer || offset > buffer->size) return -1;
+    buffer->position = offset;
+    return 0;
+}
+
+static int dmabuf_copy(vfs_dmabuf_t *buffer, void *data, size_t length,
+                       size_t *done, int write) {
+    if (!buffer || !done || (!data && length)) return -1;
+    vfs_memfd_t *memfd = buffer->backing->private_file;
+    uint64_t available = buffer->size - buffer->position;
+    size_t amount = available < length ? (size_t)available : length;
+    size_t copied = 0;
+    while (copied < amount) {
+        uint64_t pos = buffer->offset + buffer->position + copied;
+        size_t in_page = (size_t)(pos & (PAGE_SIZE - 1));
+        size_t chunk = PAGE_SIZE - in_page;
+        if (chunk > amount - copied) chunk = amount - copied;
+        uint8_t *page = (uint8_t *)pmm_phys_to_virt(
+            memfd->frames[pos / PAGE_SIZE]) + in_page;
+        if (write) memcpy(page, (uint8_t *)data + copied, chunk);
+        else memcpy((uint8_t *)data + copied, page, chunk);
+        copied += chunk;
+    }
+    buffer->position += amount;
+    *done = amount;
+    return 0;
+}
+
+static int dmabuf_read(void *opaque, void *data, size_t length, size_t *done) {
+    return dmabuf_copy(opaque, data, length, done, 0);
+}
+
+static int dmabuf_write(void *opaque, const void *data, size_t length,
+                        size_t *done) {
+    return dmabuf_copy(opaque, (void *)data, length, done, 1);
+}
+
+static int dmabuf_close(void *opaque) {
+    vfs_dmabuf_t *buffer = opaque;
+    if (!buffer) return -1;
+    int rc = vfs_close(buffer->backing);
+    kfree(buffer);
+    return rc;
+}
+
+static const vfs_backend_t dmabuf_backend = {
+    .read = dmabuf_read, .write = dmabuf_write, .seek = dmabuf_seek,
+    .close = dmabuf_close, .fstat = dmabuf_fstat,
+};
+
+int vfs_file_is_dmabuf(vfs_file_t *file) {
+    return file && file->backend == &dmabuf_backend;
+}
+
+int vfs_create_dmabuf(vfs_file_t *memfd, uint64_t offset, uint64_t size,
+                      vfs_file_t **out_file) {
+    if (!out_file || !vfs_file_is_memfd(memfd) || !size ||
+        ((offset | size) & (PAGE_SIZE - 1))) return -1;
+    *out_file = NULL;
+    vfs_memfd_t *source = memfd->private_file;
+    if (!(source->seals & VFS_SEAL_SHRINK) ||
+        (source->seals & (VFS_SEAL_WRITE | VFS_SEAL_FUTURE_WRITE)) ||
+        offset > source->size || size > source->size - offset) return -1;
+    vfs_dmabuf_t *buffer = kmalloc(sizeof(*buffer));
+    vfs_file_t *file = kmalloc(sizeof(*file));
+    if (!buffer || !file || vfs_file_retain(memfd) != 0) {
+        if (buffer) kfree(buffer);
+        if (file) kfree(file);
+        return -1;
+    }
+    source->shared_mapped = 1;
+    *buffer = (vfs_dmabuf_t){.backing = memfd, .offset = offset, .size = size,
+        .inode = __atomic_add_fetch(&vfs_memfd_next_inode, 1, __ATOMIC_RELAXED)};
+    *file = (vfs_file_t){.backend = &dmabuf_backend, .private_file = buffer,
+        .flags = VFS_OPEN_READ | VFS_OPEN_WRITE, .refs = 1};
+    *out_file = file;
+    return 0;
+}
 
 static int retain_reference(uint32_t *references) {
     uint32_t current = __atomic_load_n(references, __ATOMIC_ACQUIRE);
@@ -318,6 +448,11 @@ static vfs_mount_t *find_mount(const char *path) {
     return best;
 }
 
+int vfs_is_mount_point(const char *path) {
+    vfs_mount_t *mount = find_mount(path);
+    return mount && strcmp(mount->path, path) == 0;
+}
+
 int vfs_open(const char *path, uint32_t flags, vfs_file_t **out) {
     const uint32_t valid = VFS_OPEN_READ | VFS_OPEN_WRITE | VFS_OPEN_CREATE |
                            VFS_OPEN_TRUNCATE | VFS_OPEN_APPEND;
@@ -330,6 +465,14 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out) {
     size_t n = strlen(mount->path);
     const char *relative = path + n;
     if (!*relative) relative = "/";
+    if ((flags & VFS_OPEN_TRUNCATE) && shared_files) {
+        vfs_node_info_t info;
+        if (mount->backend->stat(mount->context, relative, &info) == 0) {
+            for (vfs_shared_file_t *s = shared_files; s; s = s->next)
+                if (s->backend == mount->backend && s->mount_context == mount->context &&
+                    s->inode == info.inode) return -1;
+        }
+    }
     vfs_file_t *file = kmalloc(sizeof(*file));
     if (!file) return -1;
     file->backend = mount->backend;
@@ -338,7 +481,11 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out) {
     file->flags = flags;
     file->refs = 1;
     file->append = (flags & VFS_OPEN_APPEND) != 0;
+    file->nonblocking = 0;
     file->position = 0;
+    file->shared = NULL;
+    file->lock_device = NULL;
+    file->lock_inode = 0;
     /* Some filesystems require write access internally to create a new file.
      * Keep that authority inside the backend handle: the VFS wrapper retains
      * the caller's original flags and will reject writes on a read-only open. */
@@ -351,6 +498,12 @@ int vfs_open(const char *path, uint32_t flags, vfs_file_t **out) {
                             &file->private_file) != 0) {
         kfree(file);
         return -1;
+    }
+    vfs_node_info_t lock_info;
+    if (file->backend->fstat &&
+        file->backend->fstat(file->private_file, &lock_info) == 0) {
+        file->lock_device = mount;
+        file->lock_inode = lock_info.inode;
     }
     *out = file;
     return 0;
@@ -370,6 +523,7 @@ int vfs_create_memfd(uint32_t flags, vfs_file_t **out_file) {
         return -1;
     }
     memset(memfd, 0, sizeof(*memfd));
+    memfd->seals = VFS_SEAL_SEAL;
     memfd->inode = __atomic_add_fetch(&vfs_memfd_next_inode, 1,
                                       __ATOMIC_RELAXED);
     *file = (vfs_file_t){
@@ -380,6 +534,8 @@ int vfs_create_memfd(uint32_t flags, vfs_file_t **out_file) {
         .refs = 1,
         .append = 0,
         .position = 0,
+        .lock_device = &memfd_backend,
+        .lock_inode = memfd->inode,
     };
     *out_file = file;
     return 0;
@@ -387,6 +543,47 @@ int vfs_create_memfd(uint32_t flags, vfs_file_t **out_file) {
 
 int vfs_file_is_memfd(vfs_file_t *file) {
     return file && file->backend == &memfd_backend;
+}
+
+int vfs_file_lock_identity(vfs_file_t *file, const void **device,
+                           uint64_t *inode) {
+    if (!file || !file->lock_device || !file->lock_inode || !device || !inode)
+        return -1;
+    *device = file->lock_device;
+    *inode = file->lock_inode;
+    return 0;
+}
+
+int vfs_memfd_enable_sealing(vfs_file_t *file) {
+    if (!vfs_file_is_memfd(file)) return -1;
+    ((vfs_memfd_t *)file->private_file)->seals = 0;
+    return 0;
+}
+
+int vfs_memfd_get_seals(vfs_file_t *file) {
+    if (!vfs_file_is_memfd(file)) return -1;
+    return (int)((vfs_memfd_t *)file->private_file)->seals;
+}
+
+int vfs_memfd_add_seals(vfs_file_t *file, uint32_t seals) {
+    const uint32_t valid = VFS_SEAL_SEAL | VFS_SEAL_SHRINK | VFS_SEAL_GROW |
+                           VFS_SEAL_WRITE | VFS_SEAL_FUTURE_WRITE;
+    if (!vfs_file_is_memfd(file) || (seals & ~valid)) return -1;
+    vfs_memfd_t *memfd = file->private_file;
+    if (memfd->seals & VFS_SEAL_SEAL) return -2;
+    /* Until mapping references are tracked individually, reject WRITE after
+     * any shared mapping rather than allow a writable alias to bypass it. */
+    if ((seals & VFS_SEAL_WRITE) && memfd->shared_mapped) return -3;
+    __atomic_fetch_or(&memfd->seals, seals, __ATOMIC_RELEASE);
+    return 0;
+}
+
+int vfs_file_allows_shared_write(vfs_file_t *file) {
+    if (!file || !(file->flags & VFS_OPEN_WRITE)) return 0;
+    if (!vfs_file_is_memfd(file)) return 1;
+    return !(__atomic_load_n(&((vfs_memfd_t *)file->private_file)->seals,
+                             __ATOMIC_ACQUIRE) &
+             (VFS_SEAL_WRITE | VFS_SEAL_FUTURE_WRITE));
 }
 
 int vfs_memfd_get_pages(vfs_file_t *file, uint64_t offset, uint64_t pages,
@@ -401,9 +598,142 @@ int vfs_memfd_get_pages(vfs_file_t *file, uint64_t offset, uint64_t pages,
     uint64_t file_pages = memfd->size / PAGE_SIZE +
                           (memfd->size % PAGE_SIZE != 0);
     if (end > file_pages * PAGE_SIZE) return -1;
+    memfd->shared_mapped = 1;
     uint64_t first = offset / PAGE_SIZE;
     for (uint64_t i = 0; i < pages; ++i)
         physical_pages[i] = memfd->frames[first + i];
+    return 0;
+}
+
+int vfs_file_writable(vfs_file_t *file) {
+    return file && (file->flags & VFS_OPEN_WRITE) != 0;
+}
+
+static vfs_shared_file_t *shared_file_find(vfs_file_t *file,
+                                           const vfs_node_info_t *info) {
+    if (!file || !info || !info->inode || !file->mount_context) return NULL;
+    for (vfs_shared_file_t *s = shared_files; s; s = s->next)
+        if (s->backend == file->backend && s->mount_context == file->mount_context &&
+            s->inode == info->inode) return s;
+    return NULL;
+}
+
+static void shared_file_copy(vfs_shared_file_t *shared, uint64_t offset,
+                             void *buffer, size_t length, int to_pages) {
+    size_t copied = 0;
+    while (copied < length) {
+        uint64_t pos = offset + copied;
+        size_t in_page = (size_t)(pos & (PAGE_SIZE - 1));
+        size_t amount = PAGE_SIZE - in_page;
+        if (amount > length - copied) amount = length - copied;
+        uint8_t *page = (uint8_t *)pmm_phys_to_virt(
+            shared->frames[pos / PAGE_SIZE]) + in_page;
+        if (to_pages) memcpy(page, (uint8_t *)buffer + copied, amount);
+        else memcpy((uint8_t *)buffer + copied, page, amount);
+        copied += amount;
+    }
+}
+
+static void shared_file_destroy(vfs_shared_file_t *shared) {
+    for (uint64_t i = 0; i < shared->pages; ++i)
+        if (shared->frames[i]) pmm_free_frames(shared->frames[i], 1);
+    kfree(shared->frames);
+    kfree(shared);
+}
+
+static int shared_file_flush(vfs_file_t *file, vfs_shared_file_t *shared) {
+    if (!vfs_file_writable(file)) return 0;
+    for (uint64_t i = 0; i < shared->pages; ++i) {
+        uint64_t offset = i * PAGE_SIZE;
+        size_t amount = shared->size - offset < PAGE_SIZE
+            ? (size_t)(shared->size - offset) : PAGE_SIZE;
+        size_t written = 0;
+        if (file->backend->seek(file->private_file, offset) != 0 ||
+            file->backend->write(file->private_file,
+                (void *)pmm_phys_to_virt(shared->frames[i]), amount,
+                &written) != 0 || written != amount) return -1;
+    }
+    return 0;
+}
+
+int vfs_shared_get_pages(vfs_file_t *file, uint64_t offset, uint64_t pages,
+                         uint64_t *physical_pages) {
+    if (vfs_file_is_memfd(file))
+        return vfs_memfd_get_pages(file, offset, pages, physical_pages);
+    if (vfs_file_is_dmabuf(file)) {
+        vfs_dmabuf_t *buffer = file->private_file;
+        if (!pages || pages > buffer->size / PAGE_SIZE ||
+            (offset & (PAGE_SIZE - 1)) ||
+            offset > buffer->size - pages * PAGE_SIZE) return -1;
+        return vfs_memfd_get_pages(buffer->backing, buffer->offset + offset,
+                                   pages, physical_pages);
+    }
+    if (!file || !physical_pages || !pages || (offset & (PAGE_SIZE - 1)) ||
+        !file->backend->allocate || !file->backend->read || !file->backend->seek)
+        return -1;
+    vfs_node_info_t info;
+    if (file->backend->fstat(file->private_file, &info) != 0 ||
+        !info.size || info.size > VFS_MEMFD_MAX_SIZE || !info.inode ||
+        info.flags || pages > (info.size + PAGE_SIZE - 1) / PAGE_SIZE ||
+        offset / PAGE_SIZE > (info.size + PAGE_SIZE - 1) / PAGE_SIZE - pages)
+        return -1;
+    vfs_shared_file_t *shared = shared_file_find(file, &info);
+    if (!shared) {
+        shared = kmalloc(sizeof(*shared));
+        if (!shared) return -1;
+        memset(shared, 0, sizeof(*shared));
+        shared->pages = (info.size + PAGE_SIZE - 1) / PAGE_SIZE;
+        shared->frames = kmalloc((size_t)shared->pages * sizeof(uint64_t));
+        if (!shared->frames) { kfree(shared); return -1; }
+        memset(shared->frames, 0, (size_t)shared->pages * sizeof(uint64_t));
+        /* Read contiguous runs together so block-backed files can use larger
+         * I/O requests. Frames remain individually allocated and zeroed. */
+        const size_t chunk_limit = 64U * 1024U;
+        size_t chunk_size = info.size < chunk_limit ? (size_t)info.size : chunk_limit;
+        uint8_t *chunk = kmalloc(chunk_size);
+        int failed = !chunk || file->backend->seek(file->private_file, 0) != 0;
+        for (uint64_t pos = 0; !failed && pos < info.size;) {
+            size_t amount = info.size - pos < chunk_size
+                ? (size_t)(info.size - pos) : chunk_size;
+            size_t received = 0;
+            if (file->backend->read(file->private_file, chunk, amount, &received) != 0 ||
+                received != amount) {
+                failed = 1;
+                break;
+            }
+            for (size_t copied = 0; copied < amount; copied += PAGE_SIZE) {
+                uint64_t index = (pos + copied) / PAGE_SIZE;
+                size_t bytes = amount - copied < PAGE_SIZE
+                    ? amount - copied : PAGE_SIZE;
+                shared->frames[index] = pmm_alloc_user_frames(1);
+                if (!shared->frames[index]) {
+                    failed = 1;
+                    break;
+                }
+                memcpy((void *)pmm_phys_to_virt(shared->frames[index]),
+                       chunk + copied, bytes);
+            }
+            pos += amount;
+        }
+        kfree(chunk);
+        if (failed) {
+            shared_file_destroy(shared);
+            return -1;
+        }
+        shared->backend = file->backend;
+        shared->mount_context = file->mount_context;
+        shared->inode = info.inode;
+        shared->size = info.size;
+        shared->next = shared_files;
+        shared_files = shared;
+    }
+    if (!file->shared) {
+        if (shared->refs == UINT32_MAX) return -1;
+        file->shared = shared;
+        ++shared->refs;
+    }
+    for (uint64_t i = 0; i < pages; ++i)
+        physical_pages[i] = shared->frames[offset / PAGE_SIZE + i];
     return 0;
 }
 
@@ -421,6 +751,14 @@ int vfs_file_set_append(vfs_file_t *file, int enabled) {
     return 0;
 }
 
+int vfs_file_get_nonblocking(vfs_file_t *file) {
+    return file ? __atomic_load_n(&file->nonblocking, __ATOMIC_RELAXED) : 0;
+}
+
+void vfs_file_set_nonblocking(vfs_file_t *file, int enabled) {
+    if (file) __atomic_store_n(&file->nonblocking, enabled != 0, __ATOMIC_RELAXED);
+}
+
 int vfs_read(vfs_file_t *file, void *buffer, size_t length, size_t *done) {
     if (!file || !(file->flags & VFS_OPEN_READ) || (!buffer && length) ||
         !done) return -1;
@@ -430,8 +768,18 @@ int vfs_read(vfs_file_t *file, void *buffer, size_t length, size_t *done) {
     vfs_node_info_t info;
     if (!file->backend->fstat ||
         file->backend->fstat(file->private_file, &info) != 0) return -1;
+    vfs_shared_file_t *shared = shared_file_find(file, &info);
+    if (shared) info.size = shared->size;
     int character = (info.flags & VFS_NODE_CHARACTER) != 0;
     if (!character && file->position >= info.size) return 0;
+    if (shared) {
+        size_t amount = info.size - file->position < length
+            ? (size_t)(info.size - file->position) : length;
+        shared_file_copy(shared, file->position, buffer, amount, 0);
+        file->position += amount;
+        *done = amount;
+        return 0;
+    }
     if (!character && file->backend->seek(file->private_file,
                                           file->position) != 0)
         return -1;
@@ -447,6 +795,9 @@ int vfs_write(vfs_file_t *file, const void *buffer, size_t length,
         !done) return -1;
     *done = 0;
     if (!length) return 0;
+    if (vfs_file_is_memfd(file) &&
+        (((vfs_memfd_t *)file->private_file)->seals &
+         (VFS_SEAL_WRITE | VFS_SEAL_FUTURE_WRITE))) return -1;
     vfs_node_info_t info;
     if (!file->backend->fstat ||
         file->backend->fstat(file->private_file, &info) != 0)
@@ -455,6 +806,9 @@ int vfs_write(vfs_file_t *file, const void *buffer, size_t length,
         int rc = file->backend->write(file->private_file, buffer, length, done);
         return rc == 0 && *done <= length ? 0 : -1;
     }
+    vfs_shared_file_t *shared = shared_file_find(file, &info);
+    if (shared && (file->append || file->position > shared->size ||
+                   length > shared->size - file->position)) return -1;
     if (file->append) {
         file->position = info.size;
     } else {
@@ -466,8 +820,10 @@ int vfs_write(vfs_file_t *file, const void *buffer, size_t length,
     if (file->position > UINT64_MAX - length ||
         file->backend->seek(file->private_file, file->position) != 0)
         return -1;
+    uint64_t position = file->position;
     int rc = file->backend->write(file->private_file, buffer, length, done);
     if (rc != 0 || *done > length) return -1;
+    if (shared && *done) shared_file_copy(shared, position, (void *)buffer, *done, 1);
     file->position += *done;
     return 0;
 }
@@ -493,7 +849,19 @@ int vfs_close(vfs_file_t *file) {
     int last_reference = 0;
     if (release_reference(&file->refs, &last_reference) != 0) return -1;
     if (!last_reference) return 0;
-    int result = file->backend->close(file->private_file);
+    int result = 0;
+    if (file->shared) {
+        vfs_shared_file_t *shared = file->shared;
+        if (shared_file_flush(file, shared) != 0) result = -1;
+        if (!shared->refs) return -1;
+        if (!--shared->refs) {
+            vfs_shared_file_t **link = &shared_files;
+            while (*link && *link != shared) link = &(*link)->next;
+            if (*link) *link = shared->next;
+            shared_file_destroy(shared);
+        }
+    }
+    if (file->backend->close(file->private_file) != 0) result = -1;
     kfree(file);
     return result;
 }
@@ -509,15 +877,33 @@ int vfs_fstatfs(vfs_file_t *file, vfs_fs_info_t *info) {
 }
 
 int vfs_sync(vfs_file_t *file, int data_only) {
-    if (!file || (data_only != 0 && data_only != 1) ||
-        !file->backend->sync) return -1;
+    if (!file || (data_only != 0 && data_only != 1)) return -1;
+    if (vfs_file_is_memfd(file)) return 0;
+    vfs_node_info_t info;
+    if (file->backend->fstat(file->private_file, &info) != 0) return -1;
+    vfs_shared_file_t *shared = shared_file_find(file, &info);
+    if (shared && shared_file_flush(file, shared) != 0) return -1;
+    if (!file->backend->sync) return -1;
     return file->backend->sync(file->private_file, data_only);
 }
 
 int vfs_truncate(vfs_file_t *file, uint64_t size) {
     if (!file || !(file->flags & VFS_OPEN_WRITE) ||
         !file->backend->truncate) return -1;
+    vfs_node_info_t info;
+    if (file->backend->fstat(file->private_file, &info) == 0 &&
+        shared_file_find(file, &info) && size != info.size) return -1;
     return file->backend->truncate(file->private_file, size);
+}
+
+int vfs_allocate(vfs_file_t *file, uint64_t offset, uint64_t length) {
+    if (!file || !(file->flags & VFS_OPEN_WRITE) || !length ||
+        offset > UINT64_MAX - length) return -1;
+    if (!file->backend->allocate) return -2;
+    vfs_node_info_t info;
+    if (file->backend->fstat(file->private_file, &info) == 0 &&
+        shared_file_find(file, &info) && offset + length > info.size) return -1;
+    return file->backend->allocate(file->private_file, offset, length);
 }
 
 int vfs_stat(const char *path, vfs_node_info_t *info) {
@@ -561,9 +947,10 @@ int vfs_opendir(const char *path, vfs_dir_t **out) {
     dir->private_dir = 0;
     dir->position = 0;
     dir->refs = 1;
+    dir->nonblocking = 0;
     /* kmalloc returns uninitialized storage. Without clearing this flag, a
      * stale heap byte makes vfs_readdir() return the (also uninitialized)
-     * pending entry instead of reading the directory. KWin's font/plugin
+     * pending entry instead of reading the directory. compositor font/plugin
      * scans hit this as an overlong, unterminated dirent name. */
     dir->has_pending = 0;
     memset(&dir->pending, 0, sizeof(dir->pending));
@@ -579,6 +966,14 @@ int vfs_opendir(const char *path, vfs_dir_t **out) {
 
 int vfs_dir_retain(vfs_dir_t *dir) {
     return dir ? retain_reference(&dir->refs) : -1;
+}
+
+int vfs_dir_get_nonblocking(vfs_dir_t *dir) {
+    return dir ? __atomic_load_n(&dir->nonblocking, __ATOMIC_RELAXED) : 0;
+}
+
+void vfs_dir_set_nonblocking(vfs_dir_t *dir, int enabled) {
+    if (dir) __atomic_store_n(&dir->nonblocking, enabled != 0, __ATOMIC_RELAXED);
 }
 
 int vfs_dir_path(vfs_dir_t *dir, char *buffer, size_t capacity) {
@@ -644,7 +1039,8 @@ int vfs_unlink(const char *path) {
     return mount->backend->unlink(mount->context, relative);
 }
 
-int vfs_rename(const char *old_path, const char *new_path) {
+static int vfs_rename_flags(const char *old_path, const char *new_path,
+                            int no_replace) {
     vfs_mount_t *old_mount = find_mount(old_path);
     vfs_mount_t *new_mount = find_mount(new_path);
     if (!old_mount || !new_mount) return -1;
@@ -655,5 +1051,13 @@ int vfs_rename(const char *old_path, const char *new_path) {
     const char *new_relative = new_path + n;
     if (!*old_relative || !*new_relative) return -1;
     return old_mount->backend->rename(old_mount->context, old_relative,
-                                      new_relative);
+                                      new_relative, no_replace);
+}
+
+int vfs_rename(const char *old_path, const char *new_path) {
+    return vfs_rename_flags(old_path, new_path, 0);
+}
+
+int vfs_rename_noreplace(const char *old_path, const char *new_path) {
+    return vfs_rename_flags(old_path, new_path, 1);
 }

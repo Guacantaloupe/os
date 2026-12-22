@@ -41,6 +41,29 @@ def relocation_fixture(symbol_type: int):
 
 
 class LinuxRelocationSymbolTests(unittest.TestCase):
+    def test_percpu_gs_instruction_validation(self):
+        section = AUDIT.Section(
+            1, 0, AUDIT.SHT_PROGBITS, AUDIT.SHF_ALLOC | AUDIT.SHF_EXECINSTR,
+            0, 8, 0, 0, 1, 0, ".text")
+        cases = (
+            ("pcpu_hot", b"\x65\xff\x05", 4),
+            ("pcpu_hot", b"\x65\xff\x0d", 4),
+            ("pcpu_hot", b"\x65\x8b\x1d", 8),
+            ("softnet_data", b"\x65\x8a\x05", 0x76),
+        )
+        for name, opcode, addend in cases:
+            with self.subTest(name=name, opcode=opcode):
+                data = opcode + bytes(4) + b"\xc3"
+                self.assertTrue(AUDIT.valid_percpu_relocation(
+                    data, section, 3, 2, addend, name, AUDIT.STT_NOTYPE))
+                self.assertFalse(AUDIT.valid_percpu_relocation(
+                    data, section, 3, 2, addend + 1, name, AUDIT.STT_NOTYPE))
+                self.assertFalse(AUDIT.valid_percpu_relocation(
+                    data, section, 3, 2, addend, "other", AUDIT.STT_NOTYPE))
+                self.assertFalse(AUDIT.valid_percpu_relocation(
+                    opcode + b"\x01" + bytes(4), section, 3, 2, addend,
+                    name, AUDIT.STT_NOTYPE))
+
     def test_rejects_tls_and_ifunc_as_ordinary_relocation_symbols(self):
         for unsupported in (6, 10):
             with self.subTest(symbol_type=unsupported):

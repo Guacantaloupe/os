@@ -76,7 +76,7 @@ static inline void interrupts_disable(void) {
 }
 static inline uint64_t arch_irq_save(void) {
     uint64_t flags;
-    __asm__ volatile("pushfq\n\tpop %0\n\tcli" : "=r"(flags));
+    __asm__ volatile("pushfq\n\tpop %0\n\tcli" : "=r"(flags) :: "memory");
     return flags;
 }
 static inline void arch_irq_restore(uint64_t flags) {

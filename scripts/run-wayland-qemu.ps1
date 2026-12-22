@@ -2,10 +2,55 @@ param(
     [ValidateRange(512, 4096)][int]$MemoryMiB = 1024,
     [ValidateRange(1, 600)][int]$WaitSeconds = 240,
     [ValidateRange(0, 120)][int]$PostPassSeconds = 0,
+    [string]$BaseEsp = 'esp',
+    [string]$KernelImage,
+    [string]$CompositorImage,
+    [string]$WelcomeImage,
+    [string]$InputMethodImage,
+    [string]$LinuxSmokeImage,
+    [string]$MlibcAppImage,
+    [string]$DataDisk,
+    [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$StageLabel,
     [switch]$RequireMesa,
     [switch]$RequireDpdkEal,
     [switch]$RequireCherryUsbPosix,
     [switch]$DockOnly,
+    [switch]$FileManagerOnly,
+    [switch]$SessionLockTest,
+    [switch]$SessionLockResumeTest,
+    [switch]$SessionPasswordTest,
+    [switch]$SessionPasswordResumeTest,
+    [switch]$ShortcutEditorTest,
+    [switch]$ShortcutEditorResumeTest,
+    [switch]$LauncherSearchTest,
+    [switch]$InstalledCatalogTest,
+    [switch]$InstalledCatalogRemoveTest,
+    [switch]$InstalledCatalogEmptyTest,
+    [switch]$DockPinsTest,
+    [switch]$DockPinsResumeTest,
+    [switch]$DockPinsEmptyTest,
+    [switch]$DockGroupTest,
+    [switch]$NativeWindowControlsTest,
+    [switch]$WindowSnapTest,
+    [switch]$SnapPickerTest,
+    [switch]$SplitResizeTest,
+    [switch]$WindowSnapSettingsTest,
+    [switch]$WindowSnapSettingsResumeTest,
+    [switch]$DefaultHandlersTest,
+    [switch]$DefaultHandlersResumeTest,
+    [switch]$FileHistoryTest,
+    [switch]$FileTransferTest,
+    [switch]$FileClipboardTest,
+    [switch]$BmpPreviewTest,
+    [switch]$ImageViewerTest,
+    [switch]$ZipExtractTest,
+    [switch]$DockAutoHideTest,
+    [switch]$DockAutoHideResumeTest,
+    [switch]$DockAutoHideOffResumeTest,
+    [switch]$NotificationPostTest,
+    [switch]$NotificationClearTest,
+    [switch]$NotificationDismissTest,
+    [switch]$NotificationEmptyTest,
     [switch]$AltF4Only,
     [switch]$AltTabOnly,
     [switch]$AltF10Only,
@@ -17,9 +62,11 @@ param(
     [switch]$WindowMenuOnly,
     [switch]$KeyboardMoveOnly,
     [switch]$CherryUsbOnly,
+    [switch]$CherryUsbHid,
     [switch]$MesaOnly,
     [switch]$SdlOnly,
     [switch]$VirtioGpu,
+    [switch]$SimulateGpuHotplug,
     [switch]$VirtioSound,
     [ValidateSet('none', 'dsound', 'sdl', 'alsa', 'pa', 'pipewire', 'coreaudio')]
     [string]$AudioBackend = 'none',
@@ -28,11 +75,163 @@ param(
     [switch]$DebugFaultCpu
 )
 $ErrorActionPreference = 'Stop'
+if ($CherryUsbHid -and -not $CherryUsbOnly) {
+    throw '-CherryUsbHid requires -CherryUsbOnly.'
+}
+if ($CherryUsbHid -and ($ShowDisplay -or $VirtioVgaFramebuffer -or $VirtioGpu)) {
+    throw '-CherryUsbHid uses its own VGA console for QMP input.'
+}
+if ($FileClipboardTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $FileTransferTest -or $FileHistoryTest -or $BmpPreviewTest -or $WindowSnapTest -or
+    $NativeWindowControlsTest -or $SessionLockTest -or $SessionLockResumeTest)) {
+    throw '-FileClipboardTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+if ($FileTransferTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $FileHistoryTest -or $BmpPreviewTest -or $WindowSnapTest -or
+    $NativeWindowControlsTest -or $SessionLockTest -or $SessionLockResumeTest)) {
+    throw '-FileTransferTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+if ($WindowSnapTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $NativeWindowControlsTest -or $FileHistoryTest -or $BmpPreviewTest -or
+    $SessionLockTest -or $SessionLockResumeTest)) {
+    throw '-WindowSnapTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+if ($SnapPickerTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $WindowSnapTest -or $NativeWindowControlsTest -or $DockGroupTest)) {
+    throw '-SnapPickerTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+if ($SplitResizeTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $SnapPickerTest -or $WindowSnapTest -or $NativeWindowControlsTest -or $DockGroupTest)) {
+    throw '-SplitResizeTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+$windowSnapSettingsTests = @([bool]$WindowSnapSettingsTest,
+    [bool]$WindowSnapSettingsResumeTest).Where({ $_ }).Count
+if ($windowSnapSettingsTests -gt 0 -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $windowSnapSettingsTests -ne 1 -or
+     $WindowSnapTest -or $NativeWindowControlsTest -or $DockGroupTest -or
+     $ShortcutEditorTest -or $ShortcutEditorResumeTest -or $SessionLockTest -or
+     $SessionLockResumeTest -or $LauncherSearchTest)) {
+    throw 'Window snap settings tests require -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+$defaultHandlerTests = @([bool]$DefaultHandlersTest,
+    [bool]$DefaultHandlersResumeTest).Where({ $_ }).Count
+if ($defaultHandlerTests -gt 0 -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $defaultHandlerTests -ne 1 -or
+     $windowSnapSettingsTests -or $ShortcutEditorTest -or $ShortcutEditorResumeTest -or
+     $SessionLockTest -or $SessionLockResumeTest)) {
+    throw 'Default handler tests require -FileManagerOnly, -DataDisk and one test mode.'
+}
+if ($BmpPreviewTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $FileHistoryTest -or $NativeWindowControlsTest -or $SessionLockTest -or
+    $SessionLockResumeTest)) {
+    throw '-BmpPreviewTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+if ($ImageViewerTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $BmpPreviewTest -or $ZipExtractTest -or $FileHistoryTest -or $FileTransferTest -or
+    $FileClipboardTest -or $SessionLockTest -or $SessionLockResumeTest -or $defaultHandlerTests)) {
+    throw '-ImageViewerTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+if ($ZipExtractTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $FileTransferTest -or $FileClipboardTest -or $FileHistoryTest -or
+    $BmpPreviewTest -or $SessionLockTest -or $SessionLockResumeTest)) {
+    throw '-ZipExtractTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+if (($SessionLockTest -or $SessionLockResumeTest) -and -not $FileManagerOnly) {
+    throw 'Session lock tests require -FileManagerOnly.'
+}
+if ($SessionLockResumeTest -and (-not $DataDisk -or $SessionLockTest)) {
+    throw '-SessionLockResumeTest requires -DataDisk and cannot be combined with -SessionLockTest.'
+}
+$sessionPasswordTests = @([bool]$SessionPasswordTest, [bool]$SessionPasswordResumeTest).Where({ $_ }).Count
+if ($sessionPasswordTests -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $sessionPasswordTests -ne 1 -or $SessionLockTest -or $SessionLockResumeTest -or
+    $WindowSnapSettingsTest -or $WindowSnapSettingsResumeTest -or $ShortcutEditorTest -or
+    $ShortcutEditorResumeTest)) {
+    throw 'Session password tests require -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+if (($ShortcutEditorTest -or $ShortcutEditorResumeTest) -and
+    (-not $FileManagerOnly -or -not $DataDisk -or
+     ($ShortcutEditorTest -and $ShortcutEditorResumeTest))) {
+    throw 'Shortcut editor tests require -FileManagerOnly, -DataDisk, and one test mode.'
+}
+if ($LauncherSearchTest -and
+    (-not $FileManagerOnly -or $ShortcutEditorTest -or $ShortcutEditorResumeTest)) {
+    throw '-LauncherSearchTest requires -FileManagerOnly and cannot be combined with shortcut editor tests.'
+}
+if ($FileHistoryTest -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $NativeWindowControlsTest -or
+     $DockGroupTest -or $LauncherSearchTest -or $ShortcutEditorTest -or
+     $ShortcutEditorResumeTest -or $SessionLockTest -or $SessionLockResumeTest)) {
+    throw '-FileHistoryTest requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+$installedCatalogTests = @([bool]$InstalledCatalogTest, [bool]$InstalledCatalogRemoveTest,
+                            [bool]$InstalledCatalogEmptyTest).Where({ $_ }).Count
+if ($installedCatalogTests -gt 0 -and
+    (-not $FileManagerOnly -or -not $DataDisk -or
+     $installedCatalogTests -ne 1)) {
+    throw 'Installed catalog tests require -FileManagerOnly, -DataDisk, and one test mode.'
+}
+if (($DockPinsTest -or $DockPinsResumeTest -or $DockPinsEmptyTest) -and
+    (-not $FileManagerOnly -or -not $DataDisk -or
+     @([bool]$DockPinsTest, [bool]$DockPinsResumeTest, [bool]$DockPinsEmptyTest).Where({ $_ }).Count -ne 1 -or $LauncherSearchTest -or
+     $ShortcutEditorTest -or $ShortcutEditorResumeTest)) {
+    throw 'Dock pin tests require -FileManagerOnly, -DataDisk, and one test mode.'
+}
+$dockAutoHideTests = @([bool]$DockAutoHideTest, [bool]$DockAutoHideResumeTest,
+                       [bool]$DockAutoHideOffResumeTest).Where({ $_ }).Count
+if ($dockAutoHideTests -gt 0 -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $dockAutoHideTests -ne 1 -or
+     $SessionLockTest -or $SessionLockResumeTest -or $ShortcutEditorTest -or
+     $ShortcutEditorResumeTest -or $LauncherSearchTest -or $installedCatalogTests -or
+     $DockPinsTest -or $DockPinsResumeTest -or $DockPinsEmptyTest -or
+     $NotificationPostTest -or $NotificationClearTest -or $NotificationDismissTest -or $NotificationEmptyTest)) {
+    throw 'Dock auto-hide tests require -FileManagerOnly, -DataDisk, and one test mode.'
+}
+if ($DockGroupTest -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $dockAutoHideTests -or
+     $installedCatalogTests -or $DockPinsTest -or $DockPinsResumeTest -or
+     $DockPinsEmptyTest -or $ShortcutEditorTest -or $ShortcutEditorResumeTest -or
+     $LauncherSearchTest -or $SessionLockTest -or $SessionLockResumeTest -or
+     $NotificationPostTest -or $NotificationClearTest -or $NotificationDismissTest -or $NotificationEmptyTest)) {
+    throw 'Dock group tests require -FileManagerOnly, -DataDisk, and an exclusive test mode.'
+}
+if ($NativeWindowControlsTest -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $DockGroupTest -or
+     $dockAutoHideTests -or $installedCatalogTests -or $DockPinsTest -or
+     $DockPinsResumeTest -or $DockPinsEmptyTest -or $ShortcutEditorTest -or
+     $ShortcutEditorResumeTest -or $LauncherSearchTest -or $SessionLockTest -or
+     $SessionLockResumeTest -or $NotificationPostTest -or $NotificationClearTest -or
+     $NotificationDismissTest -or $NotificationEmptyTest)) {
+    throw 'Native window controls tests require -FileManagerOnly, -DataDisk, and an exclusive test mode.'
+}
+$notificationTests = @([bool]$NotificationPostTest, [bool]$NotificationClearTest,
+                       [bool]$NotificationDismissTest, [bool]$NotificationEmptyTest).Where({ $_ }).Count
+if ($notificationTests -gt 0 -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $notificationTests -ne 1 -or
+     $ShortcutEditorTest -or $ShortcutEditorResumeTest -or $LauncherSearchTest -or
+     $DockPinsTest -or $DockPinsResumeTest -or $DockPinsEmptyTest)) {
+    throw 'Notification tests require -FileManagerOnly, -DataDisk, and one test mode.'
+}
 if ($VirtioGpu -and $VirtioVgaFramebuffer) {
     throw '-VirtioGpu and -VirtioVgaFramebuffer use the same PCIe root port; choose one.'
 }
+if ($SimulateGpuHotplug -and -not $VirtioGpu) {
+    throw '-SimulateGpuHotplug requires -VirtioGpu.'
+}
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $repoRoot
+$dataDiskPath = if ($DataDisk) {
+    $resolved = [IO.Path]::GetFullPath($DataDisk)
+    if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
+        throw "Data disk does not exist: $resolved"
+    }
+    foreach ($bootDisk in @('esp/boot-ext2.img', 'build/ext2-demo.img', 'build/ext4-journal-demo.img')) {
+        if ($resolved.Equals([IO.Path]::GetFullPath($bootDisk), [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to attach a boot/test filesystem as /data: $resolved"
+        }
+    }
+    $resolved
+} else { 'build/ext2-demo.img' }
 $appCatalogHeader = Join-Path $repoRoot 'kernel/include/abi/os_app_catalog.h'
 $generatedAppCatalogHeader = Join-Path $repoRoot `
     'kernel/include/abi/os_app_catalog_generated.h'
@@ -50,11 +249,11 @@ $appCatalogCount = $appCatalogBaseCount + [int]$packageCountLine.Matches[0].Grou
 if ($appCatalogCount -lt 1) {
     throw "Could not determine the built-in app count from $appCatalogHeader."
 }
-if ($DockOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $WaylandOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or $CherryUsbOnly -or $MesaOnly -or $SdlOnly) {
-    if (@([bool]$DockOnly, [bool]$AltF4Only, [bool]$AltTabOnly, [bool]$AltF10Only, [bool]$AppLaunchOnly, [bool]$TextInputOnly, [bool]$PointerSpeedOnly, [bool]$WaylandOnly, [bool]$WelcomeResizeOnly, [bool]$WindowMenuOnly, [bool]$KeyboardMoveOnly, [bool]$CherryUsbOnly, [bool]$MesaOnly, [bool]$SdlOnly).Where({ $_ }).Count -gt 1) {
+if ($DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $WaylandOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or $CherryUsbOnly -or $MesaOnly -or $SdlOnly) {
+    if (@([bool]$DockOnly, [bool]$FileManagerOnly, [bool]$AltF4Only, [bool]$AltTabOnly, [bool]$AltF10Only, [bool]$AppLaunchOnly, [bool]$TextInputOnly, [bool]$PointerSpeedOnly, [bool]$WaylandOnly, [bool]$WelcomeResizeOnly, [bool]$WindowMenuOnly, [bool]$KeyboardMoveOnly, [bool]$CherryUsbOnly, [bool]$MesaOnly, [bool]$SdlOnly).Where({ $_ }).Count -gt 1) {
         throw '-DockOnly, -AltF4Only, -AltTabOnly, -AltF10Only, -AppLaunchOnly, -TextInputOnly, -PointerSpeedOnly, -WaylandOnly, -WelcomeResizeOnly, -WindowMenuOnly, -KeyboardMoveOnly, -CherryUsbOnly, -MesaOnly, and -SdlOnly are mutually exclusive.'
     }
-    if (($DockOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $WaylandOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly) -and $RequireMesa) {
+    if (($DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $WaylandOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly) -and $RequireMesa) {
         throw '-DockOnly, -AltF4Only, -AltTabOnly, -AltF10Only, -AppLaunchOnly, -TextInputOnly, -PointerSpeedOnly, -WaylandOnly, -WelcomeResizeOnly, -WindowMenuOnly, and -KeyboardMoveOnly cannot be combined with -RequireMesa.'
     }
     if ($SdlOnly -and $RequireMesa) {
@@ -66,12 +265,27 @@ if ($DockOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly 
     if ($CherryUsbOnly) { $RequireCherryUsbPosix = $true }
     if ($MesaOnly) { $RequireMesa = $true }
 }
-$profile = if ($DockOnly) { 'wayland-dock' } elseif ($AltF4Only) { 'wayland-alt-f4' } elseif ($AltTabOnly) { 'wayland-alt-tab' } elseif ($AltF10Only) { 'wayland-alt-f10' } elseif ($AppLaunchOnly) { 'wayland-app-launch' } elseif ($TextInputOnly) { 'wayland-text-input' } elseif ($PointerSpeedOnly) { 'wayland-pointer-speed' } elseif ($WaylandOnly) { 'wayland-only' } elseif ($WelcomeResizeOnly) { 'wayland-welcome-resize' } elseif ($WindowMenuOnly) { 'wayland-window-menu' } elseif ($KeyboardMoveOnly) { 'wayland-keyboard-move' } elseif ($CherryUsbOnly) {
+$profile = if ($FileManagerOnly) { 'wayland-file-manager' } elseif ($DockOnly) { 'wayland-dock' } elseif ($AltF4Only) { 'wayland-alt-f4' } elseif ($AltTabOnly) { 'wayland-alt-tab' } elseif ($AltF10Only) { 'wayland-alt-f10' } elseif ($AppLaunchOnly) { 'wayland-app-launch' } elseif ($TextInputOnly) { 'wayland-text-input' } elseif ($PointerSpeedOnly) { 'wayland-pointer-speed' } elseif ($WaylandOnly) { 'wayland-only' } elseif ($WelcomeResizeOnly) { 'wayland-welcome-resize' } elseif ($WindowMenuOnly) { 'wayland-window-menu' } elseif ($KeyboardMoveOnly) { 'wayland-keyboard-move' } elseif ($CherryUsbOnly) {
     'cherryusb-only'
 } elseif ($MesaOnly) { 'mesa-only' } elseif ($SdlOnly) {
     'sdl-only'
 } else { 'wayland-qemu' }
-$bootRoot = Join-Path $repoRoot "build/$profile-esp"
+if ($SimulateGpuHotplug) { $profile = 'wayland-gpu-hotplug' }
+$stageName = if ($StageLabel) { "$profile-$StageLabel-esp" } else { "$profile-esp" }
+$bootRoot = Join-Path $repoRoot "build/$stageName"
+$sourceBootRoot = if ([IO.Path]::IsPathRooted($BaseEsp)) {
+    [IO.Path]::GetFullPath($BaseEsp)
+} else {
+    [IO.Path]::GetFullPath((Join-Path $repoRoot $BaseEsp))
+}
+if (-not (Test-Path -LiteralPath (Join-Path $sourceBootRoot 'limine.conf') -PathType Leaf)) {
+    throw "The base ESP is missing limine.conf: $sourceBootRoot"
+}
+if ($sourceBootRoot.Equals($bootRoot, [StringComparison]::OrdinalIgnoreCase) -or
+    $sourceBootRoot.StartsWith($bootRoot + [IO.Path]::DirectorySeparatorChar,
+                               [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The base ESP must be outside the generated staging directory.'
+}
 if (Test-Path -LiteralPath $bootRoot) {
     $resolvedBootRoot = [IO.Path]::GetFullPath($bootRoot)
     $resolvedBuildRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'build'))
@@ -82,7 +296,7 @@ if (Test-Path -LiteralPath $bootRoot) {
     Remove-Item -LiteralPath $resolvedBootRoot -Recurse -Force
 }
 New-Item -ItemType Directory -Path $bootRoot | Out-Null
-Get-ChildItem -LiteralPath (Join-Path $repoRoot 'esp') -Force |
+Get-ChildItem -LiteralPath $sourceBootRoot -Force |
     Copy-Item -Destination $bootRoot -Recurse -Force
 $uefiStartup = Join-Path $bootRoot 'startup.nsh'
 Set-Content -LiteralPath $uefiStartup `
@@ -104,13 +318,33 @@ if ((Test-Path -LiteralPath $builtWaylandCompositor -PathType Leaf) -and
     }
     Write-Output 'Staged current x86-64 Wayland compositor and Welcome build outputs.'
 }
+if ($KernelImage) {
+    Copy-Item -LiteralPath $KernelImage -Destination (Join-Path $bootRoot 'kernel.elf') -Force
+}
+if ($LinuxSmokeImage) {
+    Copy-Item -LiteralPath $LinuxSmokeImage -Destination (Join-Path $bootRoot 'linux-smoke.elf') -Force
+}
+if ($MlibcAppImage) {
+    Copy-Item -LiteralPath $MlibcAppImage -Destination (Join-Path $bootRoot 'mlibc-linux-app.elf') -Force
+}
+if ($CompositorImage) {
+    foreach ($name in @('os-wayland-compositor.elf', 'os-wayland-framebuffer-demo.elf')) {
+        Copy-Item -LiteralPath $CompositorImage -Destination (Join-Path $bootRoot $name) -Force
+    }
+}
+if ($WelcomeImage) {
+    Copy-Item -LiteralPath $WelcomeImage -Destination (Join-Path $bootRoot 'os-wayland-welcome.elf') -Force
+}
+if ($InputMethodImage) {
+    Copy-Item -LiteralPath $InputMethodImage -Destination (Join-Path $bootRoot 'os-wayland-input-method.elf') -Force
+}
 
 $templatePath = Join-Path $repoRoot "build/$profile-limine.template"
 $configLines = @((Get-Content -LiteralPath (Join-Path $bootRoot 'limine.conf')) |
     ForEach-Object { $_ -replace '#[0-9a-fA-F]{128}', '' })
 $skipLines = [Collections.Generic.HashSet[int]]::new()
 for ($i = 0; $i -lt $configLines.Count; $i++) {
-    $excludePattern = if ($DockOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $KeyboardMoveOnly) {
+    $excludePattern = if ($DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $KeyboardMoveOnly) {
         $profileModules = 'user:os-(?:wayland-demo|mesa-demo|sdl3-demo)'
         if (-not $RequireDpdkEal) {
             $profileModules += '|linux:dpdk-eal-smoke'
@@ -128,7 +362,9 @@ for ($i = 0; $i -lt $configLines.Count; $i++) {
             $profileModules += '|linux:cherryusb-posix-smoke'
         }
         '^\s*module_string:\s*(?:' + $profileModules + ')\s*$'
-    } elseif ($WelcomeResizeOnly -or $WindowMenuOnly) {
+    } elseif ($WelcomeResizeOnly) {
+        '^\s*module_string:\s*user:os-(?:wayland-demo|wayland-compositor|mesa-demo|sdl3-demo)\s*$'
+    } elseif ($WindowMenuOnly) {
         '^\s*module_string:\s*user:os-(?:wayland-demo|mesa-demo|sdl3-demo)\s*$'
     } elseif ($CherryUsbOnly) {
         $profileModules = 'user:os-(?:wayland-demo|wayland-compositor|mesa-demo|sdl3-demo)'
@@ -154,8 +390,12 @@ for ($i = 0; $i -lt $configLines.Count; $i++) {
 $templateLines = for ($i = 0; $i -lt $configLines.Count; $i++) {
     if (-not $skipLines.Contains($i)) { $configLines[$i] }
 }
-$sessionWaylandProfile = -not ($WaylandOnly -or $WelcomeResizeOnly -or
-    $CherryUsbOnly -or $MesaOnly -or $SdlOnly)
+# The default acceptance run exercises the standalone protocol smoke, then
+# releases the framebuffer for Mesa. Desktop interaction profiles use the
+# persistent compositor and its separate clients.
+$sessionWaylandProfile = $DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or
+    $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or
+    $PointerSpeedOnly -or $WindowMenuOnly -or $KeyboardMoveOnly
 if ($sessionWaylandProfile) {
     foreach ($module in @(
         @{ File = 'os-wayland-compositor.elf'; Id = 'user:os-wayland-compositor' },
@@ -170,7 +410,7 @@ if ($sessionWaylandProfile) {
         $templateLines += "module_path: boot():/$($module.File)"
         $templateLines += "module_string: $($module.Id)"
     }
-} elseif ($WaylandOnly -or $WelcomeResizeOnly -or $WindowMenuOnly) {
+} elseif (-not ($CherryUsbOnly -or $MesaOnly -or $SdlOnly)) {
     $module = @{ File = 'os-wayland-framebuffer-demo.elf'; Id = 'user:os-wayland-demo' }
     if (-not ($templateLines -contains "module_string: $($module.Id)")) {
         if (-not (Test-Path -LiteralPath (Join-Path $bootRoot $module.File) `
@@ -199,11 +439,14 @@ if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
     }
 }
 if ($VirtioGpu) {
-    & 'scripts/build-virtio-gpu-driver.ps1'
+    & 'scripts/build-virtio-gpu-driver.ps1' -SimulateHotplug:$SimulateGpuHotplug
     if ($LASTEXITCODE) { throw 'Could not build the opt-in VirtIO-GPU driver.' }
+    $gpuBuildRoot = if ($SimulateGpuHotplug) {
+        'build/virtio-gpu-hotplug-test-x86_64'
+    } else { 'build/virtio-gpu-x86_64' }
     foreach ($artifact in @(
-        @{ Source = 'build/virtio-gpu-x86_64/virtio-gpu-2d.elf'; File = 'driver-virtio-gpu-2d.elf' },
-        @{ Source = 'build/virtio-gpu-x86_64/virtio-gpu-2d.manifest'; File = 'driver-virtio-gpu-2d.manifest' }
+        @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-2d.elf'); File = 'driver-virtio-gpu-2d.elf' },
+        @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-2d.manifest'); File = 'driver-virtio-gpu-2d.manifest' }
     )) {
         if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
             throw "VirtIO-GPU build did not produce $($artifact.Source)."
@@ -224,7 +467,7 @@ if ($VirtioSound) {
     & 'scripts/build-virtio-sound-driver.ps1'
     if ($LASTEXITCODE) { throw 'Could not build the opt-in VirtIO-Sound driver.' }
     foreach ($artifact in @(
-        @{ Source = 'build/virtio-sound-x86_64/virtio-sound-output.bin'; File = 'driver-virtio-sound-output.bin' },
+        @{ Source = 'build/virtio-sound-x86_64/virtio-sound-output.elf'; File = 'driver-virtio-sound-output.elf' },
         @{ Source = 'build/virtio-sound-x86_64/virtio-sound-output.manifest'; File = 'driver-virtio-sound-output.manifest' }
     )) {
         if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
@@ -234,7 +477,7 @@ if ($VirtioSound) {
             -Destination (Join-Path $bootRoot $artifact.File) -Force
     }
     foreach ($module in @(
-        @{ File = 'driver-virtio-sound-output.bin'; Id = 'driver:virtio-sound-output-x86_64' },
+        @{ File = 'driver-virtio-sound-output.elf'; Id = 'driver:virtio-sound-output-x86_64' },
         @{ File = 'driver-virtio-sound-output.manifest'; Id = 'manifest:driver:virtio-sound-output-x86_64' }
     )) {
         if ($templateLines -contains "module_string: $($module.Id)") { continue }
@@ -246,9 +489,13 @@ if ($DockOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $KeyboardMoveOn
     $templateLines += 'module_path: boot():/os-wayland-welcome.elf'
     $templateLines += 'module_string: user:os-wayland-welcome-dock-secondary'
 }
-if ($AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly) {
+if ($AppLaunchOnly -or $TextInputOnly) {
     $templateLines += 'module_path: boot():/os-wayland-welcome.elf'
     $templateLines += 'module_string: user:os-wayland-app-launch-smoke'
+}
+if ($PointerSpeedOnly) {
+    $templateLines += 'module_path: boot():/os-wayland-welcome.elf'
+    $templateLines += 'module_string: test:wayland-pointer-settings'
 }
 $requiredPeSmokeModules = @(
     @{ File = 'windows-pe-smoke.exe'; Id = 'windows:pe-smoke' },
@@ -279,12 +526,18 @@ $qemu = 'C:\Program Files\qemu\qemu-system-x86_64.exe'
 $ovmf = 'C:\Program Files\qemu\share\edk2-x86_64-code.fd'
 $logName = if ($AppLaunchOnly) {
     'qemu-x86-wayland-app-launch.log'
+} elseif ($SimulateGpuHotplug) {
+    'qemu-x86-wayland-gpu-hotplug.log'
 } elseif ($TextInputOnly) {
     'qemu-x86-wayland-text-input.log'
 } elseif ($PointerSpeedOnly) {
     'qemu-x86-wayland-pointer-speed.log'
 } else {
     'qemu-x86-wayland.log'
+}
+# Keep named acceptance runs from overwriting other serial logs.
+if ($StageLabel) {
+    $logName = "qemu-x86-$profile-$StageLabel.log"
 }
 $log = Join-Path $repoRoot "build/$logName"
 $portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -300,14 +553,32 @@ $arguments = @(
     '-device', 'pcie-root-port,id=rp2,chassis=2,slot=2,bus-reserve=1',
     '-netdev', 'user,id=net0', '-device', 'e1000e,netdev=net0,bus=rp1',
     '-device', 'ich9-ahci,id=ahci2,bus=rp2',
-    '-drive', 'if=none,id=ahci-disk,format=raw,file=build/ext2-demo.img',
+    '-drive', "if=none,id=ahci-disk,format=raw,file=$dataDiskPath",
     '-device', 'ide-hd,drive=ahci-disk,bus=ahci2.0',
     '-drive', "if=pflash,format=raw,readonly=on,file=$ovmf",
     '-drive', "format=raw,file=fat:rw:$bootRoot",
     '-qmp', "tcp:127.0.0.1:$qmpPort,server=on,wait=off",
     '-serial', "file:$log", '-serial', 'null',
     '-no-reboot', '-no-shutdown')
-if ($ShowDisplay) {
+if ($CherryUsbHid) {
+    $arguments += @(
+        '-device', 'pcie-root-port,id=rp5,chassis=5,slot=5',
+        '-device', 'usb-ehci,id=cherryusb-ehci,bus=rp5',
+        '-device', 'usb-kbd,bus=cherryusb-ehci.0,display=video0',
+        '-device', 'usb-mouse,bus=cherryusb-ehci.0',
+        '-vga', 'none', '-device', 'VGA,id=video0')
+}
+if ($CherryUsbHid) {
+    $usbVncDisplay = -1
+    for ($candidate = 99; $candidate -ge 0; --$candidate) {
+        $probe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 5900 + $candidate)
+        try {
+            $probe.Start(); $probe.Stop(); $usbVncDisplay = $candidate; break
+        } catch { try { $probe.Stop() } catch { } }
+    }
+    if ($usbVncDisplay -lt 0) { throw 'No loopback VNC port available for USB HID testing.' }
+    $arguments += @('-display', "vnc=127.0.0.1:$usbVncDisplay")
+} elseif ($ShowDisplay) {
     $arguments += @('-display', 'gtk')
 } else {
     $arguments += @('-display', 'none')
@@ -366,6 +637,23 @@ function Read-SerialLog([string]$path) {
         try { return $reader.ReadToEnd() }
         finally { $reader.Dispose() }
     } finally { $stream.Dispose() }
+}
+function Test-VirtioGpuHotplug([string]$text) {
+    $initial = [regex]::Match($text,
+        'Wayland compositor service: GPU output endpoint active \((\d+x\d+)\)')
+    if (-not $initial.Success) { return $false }
+    $position = 0
+    foreach ($marker in @(
+        'virtio-gpu: display disconnected',
+        'Wayland compositor service: GPU output suspended',
+        'Wayland compositor service: GPU output configuration applied (1024x768)',
+        "Wayland compositor service: GPU output configuration applied ($($initial.Groups[1].Value))"
+    )) {
+        $position = $text.IndexOf($marker, $position, [StringComparison]::Ordinal)
+        if ($position -lt 0) { return $false }
+        $position += $marker.Length
+    }
+    return $true
 }
 function Send-QmpEvents([int]$port, $events, [string]$commandId) {
     $client = [Net.Sockets.TcpClient]::new()
@@ -480,7 +768,7 @@ function Send-QmpDockClick([int]$port, [int]$pointerX, [int]$pointerY,
 }
 function Send-QmpCoordinateClick([int]$port, [int]$pointerX, [int]$pointerY,
                                  [int]$targetX, [int]$targetY,
-                                 [string]$name) {
+                                 [string]$name, [string]$button = 'left') {
     $deltaX = $targetX - $pointerX
     $deltaY = $targetY - $pointerY
     while ($deltaX -ne 0 -or $deltaY -ne 0) {
@@ -499,13 +787,35 @@ function Send-QmpCoordinateClick([int]$port, [int]$pointerX, [int]$pointerY,
         Start-Sleep -Milliseconds 100
     }
     Send-QmpEvents $port @(
-        @{ type = 'btn'; data = @{ down = $true; button = 'left' } }
+        @{ type = 'btn'; data = @{ down = $true; button = $button } }
     ) "$name-down"
     Start-Sleep -Milliseconds 100
     Send-QmpEvents $port @(
-        @{ type = 'btn'; data = @{ down = $false; button = 'left' } }
+        @{ type = 'btn'; data = @{ down = $false; button = $button } }
     ) "$name-up"
     Start-Sleep -Milliseconds 150
+    $script:lastQmpPointerX = $targetX
+    $script:lastQmpPointerY = $targetY
+}
+function Send-QmpSlowCoordinateClick([int]$port, [int]$pointerX, [int]$pointerY,
+                                      [int]$targetX, [int]$targetY, [string]$name) {
+    # Large resized surfaces can delay input processing on software QEMU.
+    # Keep each axis movement small and allow the compositor to process it.
+    $dx = $targetX - $pointerX
+    $dy = $targetY - $pointerY
+    while ($dx -ne 0 -or $dy -ne 0) {
+        $stepX = [Math]::Max(-24, [Math]::Min(24, $dx))
+        $stepY = [Math]::Max(-24, [Math]::Min(24, $dy))
+        $events = @()
+        if ($stepX) { $events += @{ type = 'rel'; data = @{ axis = 'x'; value = $stepX } } }
+        if ($stepY) { $events += @{ type = 'rel'; data = @{ axis = 'y'; value = $stepY } } }
+        Send-QmpEvents $port $events "$name-motion-$([Guid]::NewGuid().ToString('N'))"
+        $dx -= $stepX
+        $dy -= $stepY
+        Start-Sleep -Milliseconds 180
+    }
+    Start-Sleep -Milliseconds 700
+    Send-QmpLeftClick $port $name
     $script:lastQmpPointerX = $targetX
     $script:lastQmpPointerY = $targetY
 }
@@ -520,12 +830,15 @@ function Send-QmpFocusSettings([int]$port, [string]$serialLog,
         Send-QmpCoordinateClick $port $script:lastQmpPointerX `
             $script:lastQmpPointerY ($settingsX + 296) `
             ($settingsY + 10) 'settings-exposed-focus'
-        Start-Sleep -Milliseconds 350
-        $text = Read-SerialLog $serialLog
-        $enteredAt = $text.LastIndexOf('Settings keyboard focus entered',
-            [StringComparison]::Ordinal)
-        $leftAt = $text.LastIndexOf('Settings keyboard focus left',
-            [StringComparison]::Ordinal)
+        $focusDeadline = [DateTime]::UtcNow.AddSeconds(20)
+        do {
+            Start-Sleep -Milliseconds 250
+            $text = Read-SerialLog $serialLog
+            $enteredAt = $text.LastIndexOf('Settings keyboard focus entered',
+                [StringComparison]::Ordinal)
+            $leftAt = $text.LastIndexOf('Settings keyboard focus left',
+                [StringComparison]::Ordinal)
+        } while ($enteredAt -le $leftAt -and [DateTime]::UtcNow -lt $focusDeadline)
     }
     if ($enteredAt -le $leftAt) {
         throw 'Settings exposed-content click did not transfer keyboard focus.'
@@ -565,17 +878,51 @@ function Send-QmpSettingsClipboardTest([int]$port, [int]$settingsX,
         'settings-clipboard-roundtrip'
     Write-Output "QMP cleared the existing Settings selection and ran clipboard controls at ($settingsX,$settingsY)."
 }
+function Move-QmpPointerToObserved([int]$port, [string]$serialLog,
+                                 [int]$targetX, [int]$targetY) {
+    $pattern = 'Wayland pointer smoke motion: .*?position=(-?\d+),(-?\d+)'
+    for ($attempt = 0; $attempt -lt 100; ++$attempt) {
+        $serial = Read-SerialLog $serialLog
+        $matches = [regex]::Matches($serial, $pattern)
+        $x = if ($matches.Count) { [int]$matches[$matches.Count - 1].Groups[1].Value } else { 0 }
+        $y = if ($matches.Count) { [int]$matches[$matches.Count - 1].Groups[2].Value } else { 0 }
+        if ($x -eq $targetX -and $y -eq $targetY) { return }
+        $axis = if ($x -ne $targetX) { 'x' } else { 'y' }
+        $delta = if ($axis -eq 'x') { $targetX - $x } else { $targetY - $y }
+        $delta = [Math]::Max(-64, [Math]::Min(64, $delta))
+        Send-QmpEvents $port @(@{ type = 'rel'; data = @{ axis = $axis; value = $delta } }) `
+            "pointer-observed-$([Guid]::NewGuid().ToString('N'))"
+        $deadline = [DateTime]::UtcNow.AddSeconds(8)
+        do {
+            Start-Sleep -Milliseconds 100
+            $serial = Read-SerialLog $serialLog
+            $observed = [regex]::Matches($serial, $pattern)
+        } while ($observed.Count -le $matches.Count -and [DateTime]::UtcNow -lt $deadline)
+        if ($observed.Count -le $matches.Count) {
+            throw "Pointer motion on $axis was not observed at ($x,$y)."
+        }
+    }
+    throw "Pointer did not reach ($targetX,$targetY)."
+}
+function Send-QmpObservedClick([int]$port, [string]$serialLog,
+                               [int]$x, [int]$y) {
+    Move-QmpPointerToObserved $port $serialLog $x $y
+    Send-QmpEvents $port @(@{ type = 'btn'; data = @{ down = $true; button = 'left' } }) `
+        "pointer-down-$([Guid]::NewGuid().ToString('N'))"
+    Start-Sleep -Milliseconds 250
+    Send-QmpEvents $port @(@{ type = 'btn'; data = @{ down = $false; button = 'left' } }) `
+        "pointer-up-$([Guid]::NewGuid().ToString('N'))"
+}
 function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
-                                   [int]$settingsY, [int]$providerX) {
-    $raiseOffsetX = if ($providerX -gt $settingsX) { 8 } else { 310 }
-    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
-        $script:lastQmpPointerY ($settingsX + $raiseOffsetX) ($settingsY + 90) `
-        'settings-pointer-speed-focus'
-    Send-QmpCoordinateClick $port ($settingsX + $raiseOffsetX) ($settingsY + 90) `
-        ($settingsX + 250) ($settingsY + 37) 'settings-pointer-speed-desktop'
-    Send-QmpCoordinateClick $port ($settingsX + 250) ($settingsY + 37) `
-        ($settingsX + 80) ($settingsY + 171) 'settings-pointer-speed'
-    Write-Output "QMP opened Settings Desktop and changed the pointer-speed preset at ($settingsX,$settingsY)."
+                                   [int]$settingsY, [string]$serialLog) {
+    Send-QmpObservedClick $port $serialLog ($settingsX + 8) ($settingsY + 8)
+    Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 37)
+    Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 37)
+    # Mouse is the sixth category on the third page of seven categories.
+    Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 125)
+    Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 130)
+    Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 171)
+    Write-Output "QMP clicked the Settings mouse controls at ($settingsX,$settingsY)."
 }
 function Send-QmpDockLauncherSmoke([int]$port, [int]$pointerX,
                                   [int]$pointerY, [int]$screenWidth,
@@ -588,14 +935,14 @@ function Send-QmpDockLauncherSmoke([int]$port, [int]$pointerX,
     $launcherY = $dockTop + [int][Math]::Truncate($barHeight / 2)
     Send-QmpCoordinateClick $port $pointerX $pointerY $launcherX $launcherY 'dock-launcher-open'
 
-    $menuHeight = 4 + 24 + ($appCatalogCount * 24)
+    $menuHeight = 4 + 48 + ($appCatalogCount * 36)
     $menuY = if ($dockTop -gt ($menuHeight + 4)) {
         $dockTop - $menuHeight - 4
     } else { 0 }
-    $menuWidth = [Math]::Min(208, $screenWidth)
+    $menuWidth = [Math]::Min(360, $screenWidth)
     $menuX = if ($screenWidth -gt ($menuWidth + 16)) { 8 } else { 0 }
     $itemX = $menuX + [int][Math]::Truncate($menuWidth / 2)
-    $itemY = $menuY + 2 + 24 + ($row * 24) + 12
+    $itemY = $menuY + 2 + 48 + ($row * 36) + 18
     Send-QmpCoordinateClick $port $launcherX $launcherY $itemX $itemY "dock-launcher-row-$row"
     Write-Output "QMP opened the OS Dock launcher and selected row $row at ($itemX,$itemY)."
 }
@@ -688,12 +1035,7 @@ function Send-QmpExplorerSmoke([int]$port) {
     }
     Write-Output 'QMP injected Explorer side/extra buttons and left/right wheel events.'
 }
-function Send-QmpClipboardFocus([int]$port, [int]$dx, [int]$dy) {
-    Send-QmpEvents $port @(
-        @{ type = 'rel'; data = @{ axis = 'x'; value = $dx } },
-        @{ type = 'rel'; data = @{ axis = 'y'; value = $dy } }
-    ) 'clipboard-consumer-motion'
-    Start-Sleep -Milliseconds 200
+function Send-QmpClipboardFocusClick([int]$port) {
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $true; button = 'left' } }
     ) 'clipboard-consumer-down'
@@ -771,44 +1113,46 @@ function Send-QmpLeftClick([int]$port, [string]$name) {
     Send-QmpLeftButtonUp $port $name
 }
 function Send-QmpDragDropSmoke([int]$port, [int]$startDx, [int]$startDy,
-                               [int]$targetDx, [int]$targetDy) {
-    Send-QmpEvents $port @(
-        @{ type = 'rel'; data = @{ axis = 'x'; value = $startDx } },
-        @{ type = 'rel'; data = @{ axis = 'y'; value = $startDy } }
-    ) 'dnd-source-motion'
+                               [int]$targetDx, [int]$targetDy, [string]$serialLog) {
+    Send-QmpRelativeMove $port $startDx $startDy 'dnd-source'
     Start-Sleep -Milliseconds 160
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $true; button = 'left' } }
     ) 'dnd-source-button-down'
     Start-Sleep -Milliseconds 400
-    $halfX = [int][math]::Truncate($targetDx / 2)
-    $halfY = [int][math]::Truncate($targetDy / 2)
-    Send-QmpEvents $port @(
-        @{ type = 'rel'; data = @{ axis = 'x'; value = $halfX } },
-        @{ type = 'rel'; data = @{ axis = 'y'; value = $halfY } }
-    ) 'dnd-target-enter'
-    Start-Sleep -Milliseconds 160
-    Send-QmpEvents $port @(
-        @{ type = 'rel'; data = @{ axis = 'x'; value = ($targetDx - $halfX) } },
-        @{ type = 'rel'; data = @{ axis = 'y'; value = ($targetDy - $halfY) } }
-    ) 'dnd-target-motion'
+    Send-QmpRelativeMove $port $targetDx $targetDy 'dnd-target'
     Start-Sleep -Milliseconds 120
     Send-QmpEvents $port @(
         @{ type = 'rel'; data = @{ axis = 'x'; value = 2 } },
         @{ type = 'rel'; data = @{ axis = 'y'; value = 2 } }
     ) 'dnd-target-in-window-motion'
-    Start-Sleep -Milliseconds 300
-    Send-QmpEvents $port @(
-        @{ type = 'btn'; data = @{ down = $false; button = 'left' } }
-    ) 'dnd-target-button-up'
-    Start-Sleep -Milliseconds 400
-
-    # Return to the source and leave a fresh press active for the popup-grab test.
-    Send-QmpEvents $port @(
-        @{ type = 'rel'; data = @{ axis = 'x'; value = (-$targetDx) } },
-        @{ type = 'rel'; data = @{ axis = 'y'; value = (-$targetDy) } }
-    ) 'dnd-source-restore-motion'
-    Start-Sleep -Milliseconds 160
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    $accepted = $false
+    try {
+        while ([DateTime]::UtcNow -lt $deadline) {
+            if ((Read-SerialLog $serialLog).Contains('Wayland DnD target accepted COPY')) {
+                $accepted = $true
+                break
+            }
+            Start-Sleep -Milliseconds 100
+        }
+    } finally {
+        Send-QmpEvents $port @(
+            @{ type = 'btn'; data = @{ down = $false; button = 'left' } }
+        ) 'dnd-target-button-up'
+    }
+    if (-not $accepted) { throw 'The Wayland drag target did not accept COPY.' }
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Read-SerialLog $serialLog).Contains('Wayland DnD source focus restore ready')) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Wayland drag restore did not start.' }
+        Start-Sleep -Milliseconds 100
+    }
+    Send-QmpRelativeMove $port (-$targetDx) (-$targetDy) 'dnd-source-restore'
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Read-SerialLog $serialLog).Contains('Wayland DnD source pointer arrived')) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Wayland drag source pointer did not arrive.' }
+        Start-Sleep -Milliseconds 100
+    }
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $true; button = 'left' } }
     ) 'dnd-source-restore-down'
@@ -816,6 +1160,11 @@ function Send-QmpDragDropSmoke([int]$port, [int]$startDx, [int]$startDy,
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $false; button = 'left' } }
     ) 'dnd-source-restore-up'
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while (-not (Read-SerialLog $serialLog).Contains('Wayland DnD pointer focus restored PASS')) {
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'Wayland drag source focus was not restored.' }
+        Start-Sleep -Milliseconds 100
+    }
     Send-QmpEvents $port @(
         @{ type = 'rel'; data = @{ axis = 'x'; value = (-$startDx) } },
         @{ type = 'rel'; data = @{ axis = 'y'; value = (-$startDy) } }
@@ -949,6 +1298,1145 @@ function Send-QmpKeyTap([int]$port, [string]$qcode, [string]$label) {
     ) "$label-up"
     Start-Sleep -Milliseconds 100
 }
+function Wait-FileManagerMarker([string]$path, [string]$marker, [int]$count = 1,
+                                [int]$timeoutSeconds = 20, [bool]$allowCollision = $false) {
+    $until = [DateTime]::UtcNow.AddSeconds($timeoutSeconds)
+    while ([DateTime]::UtcNow -lt $until) {
+        $text = Read-SerialLog $path
+        if ([regex]::Matches($text, [regex]::Escape($marker)).Count -ge $count) { return }
+        $failureText = $text
+        if ($allowCollision) {
+            $failureText = $failureText.Replace(
+                'File Manager: transfer paste FAIL (errno=17 cleanup=0)', '')
+        }
+        if ($marker -eq 'File Manager: transfer paste PASS' -and
+            $failureText.Contains('File Manager: transfer paste FAIL')) {
+            throw "File transfer failed; inspect $path"
+        }
+        if ($text.Contains('File Manager: operation') -and
+            $text -match 'File Manager: operation \d+ FAIL') {
+            throw "File Manager operation failed; inspect $path"
+        }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Timed out waiting for $marker in $path"
+}
+function Send-QmpFileManagerLaunch([int]$port) {
+    $launchKey = if ($ShortcutEditorResumeTest) { 'f1' } else { 'spc' }
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'meta_l' } } },
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = $launchKey } } }
+    ) 'file-manager-launch-down'
+    Start-Sleep -Milliseconds 120
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = $launchKey } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'meta_l' } } }
+    ) 'file-manager-launch-up'
+    Start-Sleep -Milliseconds 200
+    # The first down selects the first catalog entry.
+    foreach ($index in 0..5) { Send-QmpKeyTap $port 'down' "file-manager-row-$index" }
+    Send-QmpKeyTap $port 'ret' 'file-manager-launch'
+}
+function Wait-SessionLockMarker([string]$path, [string]$marker, [int]$count = 1) {
+    $until = [DateTime]::UtcNow.AddSeconds(180)
+    while ([DateTime]::UtcNow -lt $until) {
+        $text = Read-SerialLog $path
+        if ([regex]::Matches($text, [regex]::Escape($marker)).Count -ge $count) { return }
+        if ($text.Contains('KERNEL PANIC')) { throw "Kernel panic; inspect $path" }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Timed out waiting for $marker in $path"
+}
+function Send-QmpSessionLock([int]$port) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'meta_l' } } },
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'l' } } }
+    ) 'session-lock-down'
+    Start-Sleep -Milliseconds 120
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'l' } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'meta_l' } } }
+    ) 'session-lock-up'
+}
+function Send-QmpShortcutChord([int]$port, [string]$key) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'meta_l' } } },
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = $key } } }
+    ) 'shortcut-chord-down'
+    Start-Sleep -Milliseconds 120
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = $key } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'meta_l' } } }
+    ) 'shortcut-chord-up'
+}
+function Test-QmpShortcutEditor([int]$port, [string]$path) {
+    # Catalog order is Welcome, generated packages, Settings.
+    Send-QmpShortcutChord $port 'spc'
+    Start-Sleep -Milliseconds 250
+    for ($i = 0; $i -lt (2 + [int]$packageCountLine.Matches[0].Groups[1].Value); $i++) {
+        Send-QmpKeyTap $port 'down' 'shortcut-settings-select'
+    }
+    Send-QmpKeyTap $port 'ret' 'shortcut-settings-launch'
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered'
+    Send-QmpKeyTap $port 'end' 'shortcut-category-last'
+    Send-QmpKeyTap $port 'ret' 'shortcut-category-open'
+    Send-QmpKeyTap $port 'ret' 'shortcut-controls-open'
+    Wait-SessionLockMarker $path 'Settings shortcut: loaded slot=0 key=38 modifiers=8'
+    Send-QmpKeyTap $port 'down' 'shortcut-action-next'
+    Wait-SessionLockMarker $path 'Settings shortcut: loaded slot=1 key=57 modifiers=8'
+    # Change Meta+Space to Alt+Space, which belongs to the second launcher.
+    foreach ($key in @('4', '3', 'ret')) { Send-QmpKeyTap $port $key 'shortcut-conflict' }
+    Wait-SessionLockMarker $path 'Settings shortcut: CHORD ALREADY IN USE'
+    foreach ($key in @('3', '4', 'right', 'ret')) { Send-QmpKeyTap $port $key 'shortcut-save' }
+    Wait-SessionLockMarker $path 'Settings shortcut: loaded slot=1 key=59 modifiers=8'
+    Wait-SessionLockMarker $path 'Settings shortcut: SHORTCUT SAVED'
+    Write-Output 'Global shortcut editing and conflict detection PASS.'
+}
+function Test-QmpShortcutResume([int]$port, [string]$path) {
+    Wait-SessionLockMarker $path 'Global shortcuts restored'
+    Send-QmpShortcutChord $port 'f1'
+    Wait-SessionLockMarker $path 'Global shortcut launcher opened'
+    Write-Output 'Global shortcut restored and invoked after reboot PASS.'
+}
+function Test-QmpLauncherSearch([int]$port, [string]$path) {
+    Send-QmpShortcutChord $port 'spc'
+    foreach ($key in @('z', 'z', 'z', 'ret')) {
+        Send-QmpKeyTap $port $key 'launcher-no-match'
+    }
+    Wait-SessionLockMarker $path 'Wayland launcher: no matching applications'
+    foreach ($key in @('backspace', 'backspace', 'backspace', 's', 'e', 't', 't', 'i', 'n', 'g', 's', 'ret')) {
+        Send-QmpKeyTap $port $key 'launcher-search'
+    }
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.settings'
+    Write-Output 'Global launcher search, backspace and activation PASS.'
+}
+function Send-QmpDockPinSelection([int]$port, [string]$path, [bool]$remove) {
+    Send-QmpShortcutChord $port 'spc'
+    Start-Sleep -Milliseconds 250
+    foreach ($key in @('c', 'l', 'o', 'c', 'k')) {
+        Send-QmpKeyTap $port $key 'dock-pin-search'
+    }
+    Send-QmpKeyTap $port 'f2' 'dock-pin-toggle'
+    $action = if ($remove) { 'removed' } else { 'added' }
+    Wait-SessionLockMarker $path "Dock pin $action entry=7"
+    Send-QmpKeyTap $port 'esc' 'dock-pin-close'
+    Wait-SessionLockMarker $path 'Wayland Dock keyboard dismissal handled'
+}
+function Test-QmpDockPinnedLaunch([int]$port, [string]$path) {
+    $text = Read-SerialLog $path
+    $matches = [regex]::Matches($text, 'Wayland Dock windows ready: count=(\d+) focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $matches.Count) { throw 'Dock geometry unavailable.' }
+    $m = $matches[$matches.Count - 1]
+    $windowCount = [int]$m.Groups[1].Value
+    $pointerX = [int]$m.Groups[2].Value
+    $pointerY = [int]$m.Groups[3].Value
+    $width = [int]$m.Groups[4].Value
+    $height = [int]$m.Groups[5].Value
+    # This smoke starts with Welcome and File Manager, and Clock is pinned first.
+    if ($windowCount -ne 2 -or $width -lt 320 -or $height -lt 240) {
+        throw 'Unexpected Dock smoke layout.'
+    }
+    $count = $windowCount + 1
+    $available = $width - 96 - 8
+    $buttonWidth = [Math]::Min(144, [int][Math]::Truncate(($available - ($count - 1) * 4) / $count))
+    $startX = 96 + [int][Math]::Truncate(($available - ($count * $buttonWidth + ($count - 1) * 4)) / 2)
+    Send-QmpCoordinateClick $port $pointerX $pointerY `
+        ($startX + [int][Math]::Truncate($buttonWidth / 2)) ($height - 24) 'dock-pinned-clock'
+    Wait-SessionLockMarker $path 'Dock pinned launch entry=7'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $script:lastQmpPointerX $script:lastQmpPointerY 'dock-pinned-minimize'
+    Wait-SessionLockMarker $path 'Wayland Dock minimized active window'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $script:lastQmpPointerX $script:lastQmpPointerY 'dock-pinned-restore'
+    Wait-SessionLockMarker $path 'Wayland Dock restored minimized window and focus'
+}
+function Test-QmpDockPinPointerRemove([int]$port, [string]$path) {
+    $text = Read-SerialLog $path
+    $matches = [regex]::Matches($text, 'Wayland Dock windows ready: count=\d+ focused=-?\d+ pointer_x=-?\d+ pointer_y=-?\d+ width=(\d+) height=(\d+)')
+    if (-not $matches.Count) { throw 'Dock dimensions unavailable.' }
+    $m = $matches[$matches.Count - 1]
+    $height = [int]$m.Groups[2].Value
+    Send-QmpShortcutChord $port 'spc'
+    Start-Sleep -Milliseconds 250
+    foreach ($key in @('c', 'l', 'o', 'c', 'k')) { Send-QmpKeyTap $port $key 'dock-pin-search' }
+    $rowY = $height - 72
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        108 $rowY 'dock-unpin-right' 'right'
+    Wait-SessionLockMarker $path 'Dock pin removed entry=7'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        344 $rowY 'dock-pin-button'
+    Wait-SessionLockMarker $path 'Dock pin added entry=7'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        344 $rowY 'dock-unpin-button'
+    Wait-SessionLockMarker $path 'Dock pin removed entry=7' 2
+    Send-QmpKeyTap $port 'esc' 'dock-pin-close'
+}
+function Test-QmpDockPins([int]$port, [string]$path, [bool]$resume) {
+    if ($resume) {
+        Wait-SessionLockMarker $path 'Dock pins restored count=1'
+    } else {
+        Send-QmpDockPinSelection $port $path $false
+    }
+    Test-QmpDockPinnedLaunch $port $path
+    if ($resume) { Test-QmpDockPinPointerRemove $port $path }
+    Write-Output 'Dock pin persistence and launch PASS.'
+}
+function Test-QmpDockGroup([int]$port, [string]$path) {
+    Send-QmpShortcutChord $port 'spc'
+    Wait-SessionLockMarker $path 'Global shortcut launcher opened'
+    Start-Sleep -Milliseconds 400
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.app-launcher.ppm"
+    Send-QmpKeyTap $port 'esc' 'dock-group-launcher-close'
+    Send-QmpLaunchSearch $port $path 'clock' 'org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+    Send-QmpLaunchSearch $port $path 'clock' 'org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds' 2
+    Wait-SessionLockMarker $path 'Wayland Dock windows ready: count=4 '
+    $text = Read-SerialLog $path
+    $geometry = [regex]::Matches($text,
+        'Wayland Dock windows ready: count=(\d+) focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $geometry.Count) { throw 'Dock geometry unavailable.' }
+    $m = $geometry[$geometry.Count - 1]
+    $width = [int]$m.Groups[4].Value
+    $height = [int]$m.Groups[5].Value
+    # Welcome, File Manager, and two Clock windows produce three task buttons.
+    if ([int]$m.Groups[1].Value -ne 4 -or $width -lt 400 -or $height -lt 240) {
+        throw 'Unexpected Dock group layout.'
+    }
+    $count = 3
+    $available = $width - 104
+    $buttonWidth = [Math]::Min(144, [int][Math]::Truncate(($available - 8) / $count))
+    $start = 96 + [int][Math]::Truncate(($available - ($count * $buttonWidth + 8)) / 2)
+    $taskX = $start + 2 * ($buttonWidth + 4) + [int][Math]::Truncate($buttonWidth / 2)
+    $taskY = $height - 24
+    Send-QmpCoordinateClick $port ([int]$m.Groups[2].Value) ([int]$m.Groups[3].Value) `
+        $taskX $taskY 'dock-group-open'
+    Wait-SessionLockMarker $path 'Dock window chooser opened entry='
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.dock-group.ppm"
+    Send-QmpKeyTap $port 'up' 'dock-group-previous'
+    Send-QmpKeyTap $port 'ret' 'dock-group-activate'
+    Wait-SessionLockMarker $path 'Dock window chooser activated window='
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $taskX $taskY 'dock-group-reopen'
+    Wait-SessionLockMarker $path 'Dock window chooser opened entry=' 2
+    $firstRowY = $height - 48 - (28 + 2 * 56) - 4 + 28 + 28
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ([int][Math]::Truncate($width / 2)) $firstRowY 'dock-group-click-row'
+    Wait-SessionLockMarker $path 'Dock window chooser activated window=' 2
+    Write-Output 'Dock window chooser keyboard and pointer activation PASS.'
+}
+function Test-QmpNativeWindowControls([int]$port, [string]$path) {
+    Send-QmpLaunchSearch $port $path 'clock' 'org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+    Wait-SessionLockMarker $path 'Wayland Dock windows ready: count=3 '
+    $text = Read-SerialLog $path
+    $m = [regex]::Match($text,
+        '\(Clock\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    $screen = [regex]::Match($text,
+        'Wayland Dock windows ready: count=3 focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $m.Success -or -not $screen.Success) { throw 'Native window geometry unavailable.' }
+    $x = [int]$m.Groups[1].Value
+    $y = [int]$m.Groups[2].Value
+    $windowWidth = [int]$m.Groups[3].Value
+    $width = [int]$screen.Groups[3].Value
+    $height = [int]$screen.Groups[4].Value
+    Send-QmpCoordinateClick $port ([int]$screen.Groups[1].Value) ([int]$screen.Groups[2].Value) `
+        ($x + $windowWidth - 60) ($y - 20) 'native-maximize'
+    Wait-SessionLockMarker $path 'Wayland welcome: window maximized'
+    Wait-SessionLockMarker $path "Wayland welcome: resized SHM buffer to ${width}x$($height - 88)"
+    Start-Sleep -Seconds 2
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($width - 60) 20 'native-restore-size'
+    Wait-SessionLockMarker $path 'Wayland welcome: window restored'
+    $minX = $x + $windowWidth - 100
+    $titleY = $y - 20
+    Send-QmpRelativeMove $port ($minX - $script:lastQmpPointerX) `
+        ($titleY - $script:lastQmpPointerY) 'native-minimize-position'
+    Start-Sleep -Milliseconds 700
+    $minimizeCount = ([regex]::Matches((Read-SerialLog $path),
+        'Wayland window decoration minimize')).Count
+    Send-QmpLeftButtonDown $port 'native-minimize-cancel'
+    Start-Sleep -Milliseconds 400
+    Send-QmpRelativeMove $port -60 0 'native-minimize-leave'
+    Start-Sleep -Milliseconds 400
+    Send-QmpLeftButtonUp $port 'native-minimize-cancel'
+    Start-Sleep -Milliseconds 700
+    if (([regex]::Matches((Read-SerialLog $path),
+            'Wayland window decoration minimize')).Count -ne $minimizeCount) {
+        throw 'A window button activated after release outside its bounds.'
+    }
+    Send-QmpRelativeMove $port 60 0 'native-minimize-return-position'
+    Start-Sleep -Milliseconds 500
+    Send-QmpLeftButtonDown $port 'native-minimize-reenter'
+    Start-Sleep -Milliseconds 400
+    Send-QmpRelativeMove $port 40 0 'native-minimize-cross-maximize'
+    Start-Sleep -Milliseconds 400
+    Send-QmpRelativeMove $port -40 0 'native-minimize-reenter'
+    Start-Sleep -Milliseconds 400
+    Send-QmpLeftButtonUp $port 'native-minimize-reenter'
+    $script:lastQmpPointerX = $minX
+    $script:lastQmpPointerY = $titleY
+    Wait-SessionLockMarker $path 'Wayland window decoration minimize'
+    $available = $width - 104
+    $buttonWidth = [Math]::Min(144, [int][Math]::Truncate(($available - 8) / 3))
+    $start = 96 + [int][Math]::Truncate(($available - (3 * $buttonWidth + 8)) / 2)
+    $clockX = $start + 2 * ($buttonWidth + 4) + [int][Math]::Truncate($buttonWidth / 2)
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $clockX ($height - 24) 'native-restore-task'
+    Wait-SessionLockMarker $path 'Wayland Dock restored minimized window and focus'
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($x + $windowWidth - 20) ($y - 20) 'native-close'
+    Wait-SessionLockMarker $path 'Wayland welcome: toplevel close received'
+    Write-Output 'Native window maximize, restore, minimize and close PASS.'
+}
+function Test-QmpSnapPicker([int]$port, [string]$path) {
+    Send-QmpLaunchSearch $port $path 'clock' 'org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+    Wait-SessionLockMarker $path 'Wayland Dock windows ready: count=3 '
+    Send-QmpWelcomeWindowMenuAction $port 4
+    Wait-SessionLockMarker $path 'Window snap picker opened candidates='
+    Send-QmpKeyTap $port 'esc' 'snap-picker-cancel'
+    Wait-SessionLockMarker $path 'Window snap picker cancelled'
+    Send-QmpWelcomeWindowMenuAction $port 4
+    Wait-SessionLockMarker $path 'Window snap picker opened candidates=' 2
+    $text = Read-SerialLog $path
+    $screen = [regex]::Match($text, 'Wayland Dock windows ready: count=3 focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
+    $candidates = [regex]::Matches($text, 'Window snap picker opened candidates=(\d+)')
+    if (-not $screen.Success -or -not $candidates.Count) { throw 'Snap picker geometry unavailable.' }
+    $width = [int]$screen.Groups[3].Value; $height = [int]$screen.Groups[4].Value
+    $count = [int]$candidates[$candidates.Count - 1].Groups[1].Value
+    $panelWidth = [Math]::Min(360, [int][Math]::Floor($width / 2) - 8)
+    $visible = [Math]::Min($count, [int][Math]::Floor(($height - 48 - 36) / 48))
+    $x = [int][Math]::Floor($width / 2) + [int][Math]::Floor(($width / 2 - $panelWidth) / 2) + 20
+    $y = [int][Math]::Floor(($height - 48 - (28 + 48 * $visible)) / 2) + 28 + 24
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.snap-picker.ppm"
+    Send-QmpCoordinateClick $port ([int]$screen.Groups[1].Value) ([int]$screen.Groups[2].Value) `
+        $x $y 'snap-picker-click'
+    Wait-SessionLockMarker $path 'Window snap picker selected window='
+    Send-QmpWelcomeWindowMenuAction $port 5
+    Wait-SessionLockMarker $path 'Window snap picker opened candidates=' 3
+    Send-QmpKeyTap $port 'down' 'snap-picker-next'
+    Send-QmpKeyTap $port 'ret' 'snap-picker-confirm'
+    Wait-SessionLockMarker $path 'Window snap picker selected window=' 2
+    Start-Sleep -Seconds 2
+    $text = Read-SerialLog $path
+    if ($text.Contains('error in client communication') -or
+        $text.Contains('keyboard grab requires')) {
+        throw 'Snap picker caused a Wayland client protocol error.'
+    }
+    Write-Output 'Window snap picker cancellation, pointer and keyboard selection PASS.'
+}
+function Wait-SplitResizeMarker([string]$path, [string]$marker, [int]$count = 1) {
+    $until = [DateTime]::UtcNow.AddSeconds(25)
+    while ([DateTime]::UtcNow -lt $until) {
+        $text = Read-SerialLog $path
+        if ([regex]::Matches($text, [regex]::Escape($marker)).Count -ge $count) { return }
+        if ($text.Contains('KERNEL PANIC')) { throw "Kernel panic; inspect $path" }
+        Start-Sleep -Milliseconds 200
+    }
+    throw "Timed out waiting for $marker in $path"
+}
+
+function Test-QmpSplitResize([int]$port, [string]$path) {
+    Send-QmpLaunchSearch $port $path 'clock' 'org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+    Wait-SessionLockMarker $path 'Wayland Dock windows ready: count=3 '
+    Send-QmpWelcomeWindowMenuAction $port 4
+    Wait-SessionLockMarker $path 'Window snap picker opened candidates='
+    Send-QmpKeyTap $port 'ret' 'split-picker-confirm'
+    Wait-SessionLockMarker $path 'Window snap picker selected window='
+    Start-Sleep -Seconds 3
+    $text = Read-SerialLog $path
+    $screen = [regex]::Match($text, 'Wayland Dock windows ready: count=3 focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $screen.Success) { throw 'Split resize screen geometry unavailable.' }
+    $px = [int]$screen.Groups[1].Value; $py = [int]$screen.Groups[2].Value
+    $width = [int]$screen.Groups[3].Value; $height = [int]$screen.Groups[4].Value
+    $split = [int][Math]::Floor($width / 2); $y = [int][Math]::Floor($height / 3)
+    Send-QmpRelativeMove $port ($split - $px) ($y - $py) 'split-divider'
+    Start-Sleep -Milliseconds 500
+    Send-QmpLeftButtonDown $port 'split-divider'
+    Wait-SplitResizeMarker $path "Window split resize started x=$split"
+    foreach ($target in @(($split + 80), ($split - 80))) {
+        Send-QmpRelativeMove $port ($target - $split) 0 "split-to-$target"
+        Wait-SplitResizeMarker $path "Window split resize requested x=$target"
+        Wait-SplitResizeMarker $path "x=0 width=$target"
+        Wait-SplitResizeMarker $path "x=$target width=$($width - $target)"
+        $split = $target
+    }
+    Send-QmpLeftButtonUp $port 'split-divider'
+    # Replace the left window through the picker while retaining the divider.
+    Send-QmpWelcomeWindowMenuAction $port 5
+    Wait-SessionLockMarker $path 'Window snap picker opened candidates=' 2
+    Send-QmpKeyTap $port 'ret' 'split-replacement-confirm'
+    Wait-SessionLockMarker $path 'Window snap picker selected window=' 2
+    Wait-SplitResizeMarker $path "Wayland window tile applied edge=1 width=$split "
+    Start-Sleep -Seconds 2
+    $next = $split + 40
+    Send-QmpLeftButtonDown $port 'split-replacement-divider'
+    Wait-SplitResizeMarker $path "Window split resize started x=$split"
+    Send-QmpRelativeMove $port 40 0 'split-replacement-drag'
+    Wait-SplitResizeMarker $path "Window split resize requested x=$next"
+    Wait-SplitResizeMarker $path "x=0 width=$next"
+    Wait-SplitResizeMarker $path "x=$next width=$($width - $next)"
+    Send-QmpLeftButtonUp $port 'split-replacement-divider'
+    Send-QmpWelcomeResize $port
+    $keyboardSplit = $next + 16
+    Wait-SplitResizeMarker $path "Window split resize started x=$next input=2"
+    Wait-SplitResizeMarker $path "Window split resize requested x=$keyboardSplit"
+    Wait-SplitResizeMarker $path "x=0 width=$keyboardSplit"
+    Wait-SplitResizeMarker $path "x=$keyboardSplit width=$($width - $keyboardSplit)"
+    Send-QmpAltF8 $port
+    Wait-SplitResizeMarker $path "Window split resize started x=$keyboardSplit input=2"
+    Send-QmpKeyTap $port 'left' 'split-keyboard-left'
+    Wait-SplitResizeMarker $path "Window split resize requested x=$next"
+    Send-QmpKeyTap $port 'esc' 'split-keyboard-cancel'
+    Wait-SessionLockMarker $path "Window split resize requested x=$keyboardSplit" 2
+    Wait-SplitResizeMarker $path "x=0 width=$keyboardSplit" 2
+    Wait-SplitResizeMarker $path "x=$keyboardSplit width=$($width - $keyboardSplit)" 2
+    Write-Output 'Shared split drag, replacement, keyboard resize and cancel PASS.'
+}
+
+function Test-QmpWindowSnap([int]$port, [string]$path) {
+    Send-QmpLaunchSearch $port $path 'clock' 'org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+    Wait-SessionLockMarker $path 'Wayland Dock windows ready: count=3 '
+    $text = Read-SerialLog $path
+    $window = [regex]::Match($text, '\(Clock\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    $screen = [regex]::Match($text, 'Wayland Dock windows ready: count=3 focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $window.Success -or -not $screen.Success) { throw 'Window snap geometry unavailable.' }
+    $sw = [int]$screen.Groups[3].Value; $sh = [int]$screen.Groups[4].Value
+    $px = [int]$screen.Groups[1].Value; $py = [int]$screen.Groups[2].Value
+    $titleX = [int]$window.Groups[1].Value + 80
+    $titleY = [int]$window.Groups[2].Value - 20
+    $workHeight = $sh - 48
+    # Drag the clock next to the File Manager, stopping a few pixels short of
+    # the shared edges. The compositor should align their decorated frames.
+    $fileWindow = [regex]::Match($text,
+        '\(File Manager\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $fileWindow.Success) { throw 'File Manager geometry unavailable for sibling snap.' }
+    $clockX = [int]$window.Groups[1].Value
+    $clockY = [int]$window.Groups[2].Value
+    $snapX = [int]$fileWindow.Groups[1].Value - [int]$window.Groups[3].Value - 8
+    $snapY = [int]$fileWindow.Groups[2].Value
+    Send-QmpRelativeMove $port ($titleX - $px) ($titleY - $py) 'sibling-title'
+    Start-Sleep -Milliseconds 600
+    Send-QmpLeftButtonDown $port 'sibling-drag'
+    Start-Sleep -Milliseconds 500
+    $dx = $snapX + 5 - $clockX
+    $dy = $snapY + 3 - $clockY
+    Send-QmpRelativeMove $port $dx $dy 'sibling-drag'
+    Start-Sleep -Milliseconds 800
+    Send-QmpLeftButtonUp $port 'sibling-drag'
+    Wait-SessionLockMarker $path "Wayland window sibling snap released x=$snapX y=$snapY horizontal=1 vertical=1"
+    $px = $titleX + $dx; $py = $titleY + $dy
+    $titleX = $snapX + 80; $titleY = $snapY - 20
+    Write-Output 'Window sibling edge snapping PASS.'
+    foreach ($tile in @(3, 4, 6, 5)) {
+        Send-QmpRelativeMove $port ($titleX - $px) ($titleY - $py) "snap-$tile-title"
+        Start-Sleep -Milliseconds 600
+        Send-QmpLeftButtonDown $port "snap-$tile"
+        Start-Sleep -Milliseconds 500
+        $right = $tile -in @(4, 6); $bottom = $tile -in @(5, 6)
+        $tx = if ($right) { $sw - 1 } else { 0 }
+        $ty = if ($bottom) { $sh - 1 } else { 0 }
+        $overshootX = if ($right) { 30 } else { -30 }
+        $overshootY = if ($bottom) { 30 } else { -30 }
+        Send-QmpRelativeMove $port ($tx - $titleX + $overshootX) `
+            ($ty - $titleY + $overshootY) "snap-$tile-drag"
+        Start-Sleep -Milliseconds 1000
+        . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+        $snapshot = "$path.snap-$tile.ppm"
+        Save-QemuDisplaySnapshot -Port $port -Path $snapshot
+        & python (Join-Path $PSScriptRoot '../tests/window_snap_snapshot.py') $snapshot $tile
+        if ($LASTEXITCODE) { throw "Snap preview missing for tile $tile." }
+        Send-QmpLeftButtonUp $port "snap-$tile"
+        $tileWidth = if ($right) { $sw - [int][math]::Floor($sw / 2) } else { [int][math]::Floor($sw / 2) }
+        $tileHeight = if ($bottom) { $workHeight - [int][math]::Floor($workHeight / 2) - 40 } else { [int][math]::Floor($workHeight / 2) - 40 }
+        $frameX = if ($right) { [int][math]::Floor($sw / 2) } else { 0 }
+        $frameY = if ($bottom) { [int][math]::Floor($workHeight / 2) } else { 0 }
+        Wait-SessionLockMarker $path "Wayland window tile applied edge=$tile width=$tileWidth height=$tileHeight x=$frameX y=$frameY"
+        Start-Sleep -Milliseconds 1000
+        $px = $tx; $py = $ty
+        $titleX = if ($right) { [int][math]::Floor($sw / 2) + 80 } else { 80 }
+        $titleY = if ($bottom) { [int][math]::Floor($workHeight / 2) + 20 } else { 20 }
+    }
+    Write-Output 'Window corner snap previews and tile application PASS.'
+}
+function Test-QmpWindowSnapSettings([int]$port, [string]$path, [bool]$resume) {
+    Send-QmpLaunchSearch $port $path 'settings' 'org.os.system.settings'
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered'
+    Send-QmpKeyTap $port 'end' 'snap-settings-last-category'
+    Send-QmpKeyTap $port 'up' 'snap-settings-category'
+    Send-QmpKeyTap $port 'ret' 'snap-settings-open'
+    Send-QmpKeyTap $port 'ret' 'snap-settings-controls'
+    $expected = if ($resume) { 16 } else { 12 }
+    Wait-SessionLockMarker $path "Settings window snap: loaded distance=$expected"
+    if ($resume) {
+        Send-QmpKeyTap $port 'd' 'snap-settings-reset'
+        Wait-SessionLockMarker $path 'Settings: window snap distance changed to 12 pixels'
+        Write-Output 'Window snap preference restored after reboot and reset PASS.'
+        return
+    }
+    foreach ($i in 1..3) { Send-QmpKeyTap $port 'right' 'snap-settings-increase' }
+    Wait-SessionLockMarker $path 'Settings: window snap distance changed to 24 pixels'
+    foreach ($i in 1..6) { Send-QmpKeyTap $port 'left' 'snap-settings-disable' }
+    Wait-SessionLockMarker $path 'Settings: window snap distance changed to 0 pixels'
+    foreach ($i in 1..4) { Send-QmpKeyTap $port 'right' 'snap-settings-restore' }
+    Wait-SessionLockMarker $path 'Settings: window snap distance changed to 16 pixels' 3
+    Write-Output 'Window snap preference adjustment and disable PASS.'
+}
+function Test-QmpDefaultHandlers([int]$port, [string]$path, [bool]$resume) {
+    if ($resume) { Wait-SessionLockMarker $path 'Default handlers restored' }
+    Send-QmpLaunchSearch $port $path 'settings' 'org.os.system.settings'
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered'
+    Send-QmpKeyTap $port 'end' 'default-handler-last-category'
+    foreach ($i in 1..11) { Send-QmpKeyTap $port 'up' 'default-handler-category' }
+    Send-QmpKeyTap $port 'ret' 'default-handler-open'
+    Send-QmpKeyTap $port 'ret' 'default-handler-controls'
+    Wait-FileManagerMarker $path 'Settings default handler: loaded type=1 entry=5' 1 20
+    if ($resume) {
+        Send-QmpKeyTap $port 'd' 'default-handler-reset'
+        Wait-SessionLockMarker $path 'Default handler saved type=1 entry=0'
+        Wait-SessionLockMarker $path 'Settings default handler: reset type=1 entry=5'
+    } else {
+        Send-QmpKeyTap $port 'right' 'default-handler-select'
+        Send-QmpKeyTap $port 'ret' 'default-handler-save'
+        Wait-SessionLockMarker $path 'Default handler saved type=1 entry=5'
+        Wait-SessionLockMarker $path 'Settings default handler: saved type=1 entry=5'
+    }
+    Send-QmpKeyTap $port 'down' 'default-handler-image-type'
+    Wait-FileManagerMarker $path 'Settings default handler: loaded type=2 entry=11' 1 20
+    Send-QmpKeyTap $port $(if ($resume) { 'd' } else { 'ret' }) 'default-handler-image-save'
+    if ($resume) {
+        Wait-SessionLockMarker $path 'Default handler saved type=2 entry=0'
+        Wait-SessionLockMarker $path 'Settings default handler: reset type=2 entry=11'
+        Write-Output 'Default handlers restored after reboot and reset PASS.'
+    } else {
+        Wait-SessionLockMarker $path 'Default handler saved type=2 entry=11'
+        Write-Output 'Default handler selection and persistence write PASS.'
+    }
+}
+
+function Test-QmpDockAutoHide([int]$port, [string]$path, [string]$phase) {
+    if ($phase -eq 'off-resume') {
+        Wait-SessionLockMarker $path 'Dock auto-hide restored disabled'
+        Write-Output 'Dock auto-hide disabled state restored PASS.'
+        return
+    }
+    if ($phase -eq 'resume') {
+        Wait-SessionLockMarker $path 'Dock auto-hide restored enabled'
+    }
+    Send-QmpLaunchSearch $port $path 'settings' 'org.os.system.settings'
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered'
+    Send-QmpKeyTap $port 'home' 'dock-settings-home'
+    foreach ($i in 1..8) { Send-QmpKeyTap $port 'down' 'dock-settings-category' }
+    Send-QmpKeyTap $port 'ret' 'dock-settings-open'
+    Send-QmpKeyTap $port 'ret' 'dock-settings-controls'
+    Send-QmpKeyTap $port 'a' 'dock-auto-hide-toggle'
+    $expected = if ($phase -eq 'resume') { 'disabled' } else { 'enabled' }
+    Wait-SessionLockMarker $path "Settings: Dock auto-hide $expected"
+    if ($phase -eq 'resume') {
+        Write-Output 'Dock auto-hide enabled state restored and disabled PASS.'
+        return
+    }
+    $ready = [regex]::Match((Read-SerialLog $path),
+        'Wayland compositor service ready at .* width=(\d+) height=(\d+) pointer_x=(-?\d+) pointer_y=(-?\d+)')
+    if (-not $ready.Success) { throw 'Compositor geometry unavailable.' }
+    $height = [int]$ready.Groups[2].Value
+    $pointerY = [int]$ready.Groups[4].Value
+    Send-QmpRelativeMove $port 0 ($height - 1 - $pointerY) 'dock-reveal-edge'
+    Wait-SessionLockMarker $path 'Dock auto-hide revealed'
+    Send-QmpCoordinateClick $port ([int]$ready.Groups[3].Value) ($height - 1) `
+        32 ($height - 24) 'dock-revealed-launcher'
+    foreach ($key in @('c', 'l', 'o', 'c', 'k', 'ret')) {
+        Send-QmpKeyTap $port $key 'dock-revealed-launch-clock'
+    }
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.clock'
+    Send-QmpRelativeMove $port 0 (-($height - 24)) 'dock-hide-edge'
+    Wait-SessionLockMarker $path 'Dock auto-hide hidden'
+    Write-Output 'Dock auto-hide pointer reveal, launcher click and hide PASS.'
+}
+function Send-QmpLaunchSearch([int]$port, [string]$path,
+                               [string]$query, [string]$applicationId) {
+    Send-QmpShortcutChord $port 'spc'
+    foreach ($character in $query.ToCharArray()) {
+        $key = if ($character -eq ' ') { 'spc' } else { [string]$character }
+        Send-QmpKeyTap $port $key 'notification-app-search'
+    }
+    Send-QmpKeyTap $port 'ret' 'notification-app-launch'
+    Wait-SessionLockMarker $path "Wayland Dock launched $applicationId"
+}
+function Send-QmpInstalledSettings([int]$port, [string]$path) {
+    Send-QmpLaunchSearch $port $path 'settings' 'org.os.system.settings'
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered'
+    Send-QmpKeyTap $port 'home' 'installed-settings-home'
+    foreach ($i in 1..37) { Send-QmpKeyTap $port 'down' 'installed-settings-category' }
+    Send-QmpKeyTap $port 'ret' 'installed-settings-open'
+    Send-QmpKeyTap $port 'ret' 'installed-settings-controls'
+}
+function Test-QmpInstalledCatalog([int]$port, [string]$path, [bool]$remove) {
+    if ($remove) {
+        Wait-SessionLockMarker $path 'Installed application catalog generation=1 count=1'
+        Send-QmpInstalledSettings $port $path
+        Send-QmpKeyTap $port 'delete' 'installed-remove-confirm'
+        Send-QmpKeyTap $port 'delete' 'installed-remove'
+        Wait-SessionLockMarker $path 'Settings: removed installed entry'
+        Send-QmpShortcutChord $port 'spc'
+        foreach ($key in 'catalogprobe'.ToCharArray()) {
+            Send-QmpKeyTap $port ([string]$key) 'removed-app-search'
+        }
+        Send-QmpKeyTap $port 'ret' 'removed-app-check'
+        Wait-SessionLockMarker $path 'Wayland launcher: no matching applications'
+        Write-Output 'Installed catalog persistence and removal PASS.'
+    } else {
+        Send-QmpInstalledSettings $port $path
+        Send-QmpKeyTap $port 'ret' 'installed-review'
+        Send-QmpKeyTap $port 'ret' 'installed-confirm'
+        Wait-SessionLockMarker $path 'Settings: installed org.example.catalogprobe'
+        Send-QmpLaunchSearch $port $path 'catalogprobe' 'org.example.catalogprobe'
+        Wait-SessionLockMarker $path 'Installed application catalog generation=2 count=1'
+        Write-Output 'Installed catalog installation and launcher activation PASS.'
+    }
+}
+function Test-QmpInstalledCatalogEmpty([int]$port, [string]$path) {
+    Wait-SessionLockMarker $path 'Installed application catalog generation=1 count=0'
+    Send-QmpShortcutChord $port 'spc'
+    foreach ($key in 'catalogprobe'.ToCharArray()) {
+        Send-QmpKeyTap $port ([string]$key) 'empty-app-search'
+    }
+    Send-QmpKeyTap $port 'ret' 'empty-app-check'
+    Wait-SessionLockMarker $path 'Wayland launcher: no matching applications'
+    Write-Output 'Installed catalog removal persisted after reboot PASS.'
+}
+function Test-QmpNotificationPost([int]$port, [string]$path) {
+    Send-QmpLaunchSearch $port $path 'settings' 'org.os.system.settings'
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered'
+    Send-QmpKeyTap $port 'home' 'notification-settings-home'
+    foreach ($i in 1..9) { Send-QmpKeyTap $port 'down' 'notification-settings-category' }
+    Send-QmpKeyTap $port 'ret' 'notification-settings-category-open'
+    Send-QmpKeyTap $port 'ret' 'notification-settings-controls-open'
+    for ($i = 0; $i -lt (2 + [int]$packageCountLine.Matches[0].Groups[1].Value); $i++) {
+        Send-QmpKeyTap $port 'right' 'notification-permission-app-select'
+    }
+    Send-QmpKeyTap $port 'g' 'notification-permission-grant'
+    Wait-SessionLockMarker $path 'Settings Permission Broker: org.os.example.clipboard notifications.send'
+    Send-QmpLaunchSearch $port $path 'clipboard' 'org.os.example.clipboard'
+    Start-Sleep -Milliseconds 500
+    Send-QmpKeyTap $port 'n' 'notification-post'
+    Wait-SessionLockMarker $path 'Notification history posted id='
+    Send-QmpLaunchSearch $port $path 'notification' 'org.os.system.notification-center'
+    Wait-SessionLockMarker $path 'Notification history snapshot count=1'
+    Write-Output 'Notification permission, post and center snapshot PASS.'
+}
+function Test-QmpNotificationResume([int]$port, [string]$path, [bool]$clear) {
+    $count = if ($clear) { 1 } else { 0 }
+    Wait-SessionLockMarker $path "Notification history restored count=$count"
+    Send-QmpLaunchSearch $port $path 'notification' 'org.os.system.notification-center'
+    Wait-SessionLockMarker $path "Notification history snapshot count=$count"
+    if ($clear) {
+        Wait-SessionLockMarker $path 'Notification Center: keyboard focus entered'
+        Send-QmpKeyTap $port 'c' 'notification-history-clear'
+        Wait-SessionLockMarker $path 'Notification history cleared'
+        Wait-SessionLockMarker $path 'Notification history snapshot count=0'
+    }
+    Write-Output "Notification history restored with count=$count PASS."
+}
+function Test-QmpNotificationDismiss([int]$port, [string]$path) {
+    Wait-SessionLockMarker $path 'Notification history restored count=1'
+    Send-QmpLaunchSearch $port $path 'notification' 'org.os.system.notification-center'
+    Wait-SessionLockMarker $path 'Notification history snapshot count=1'
+    Wait-SessionLockMarker $path '(Notification Center) bounds'
+    $text = Read-SerialLog $path
+    $windows = [regex]::Matches($text, 'Desktop Session: auto-activated instance \d+ window \d+ \(Notification Center\) bounds x=(\d+) y=(\d+) width=(\d+) height=(\d+)')
+    $pointers = [regex]::Matches($text, 'Wayland Dock windows ready: count=\d+ focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=\d+ height=\d+')
+    if (-not $windows.Count -or -not $pointers.Count) {
+        throw 'Notification window bounds or pointer position unavailable.'
+    }
+    $window = $windows[$windows.Count - 1]
+    $pointer = $pointers[$pointers.Count - 1]
+    $x = [int]$window.Groups[1].Value + [int]([int]$window.Groups[3].Value * 65 / 320)
+    $y = [int]$window.Groups[2].Value + [int]([int]$window.Groups[4].Value * 166 / 180)
+    Send-QmpCoordinateClick $port ([int]$pointer.Groups[1].Value) `
+        ([int]$pointer.Groups[2].Value) $x $y 'notification-dismiss-click'
+    Wait-SessionLockMarker $path 'Notification history dismissed id='
+    Wait-SessionLockMarker $path 'Notification history snapshot count=0'
+    Write-Output 'Notification pointer dismissal PASS.'
+}
+function Send-QmpSessionPassword([int]$port, [string]$password = 'locktest9') {
+    foreach ($key in $password.ToCharArray()) {
+        Send-QmpKeyTap $port ([string]$key) 'session-password-key'
+    }
+    Send-QmpKeyTap $port 'ret' 'session-password-submit'
+}
+function Test-QmpSessionPassword([int]$port, [string]$path) {
+    Send-QmpSessionLock $port
+    Wait-SessionLockMarker $path 'Wayland session lock screen opened'
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session password confirmation requested'
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session password configured'
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session unlocked'
+    Send-QmpLaunchSearch $port $path 'settings' 'org.os.system.settings'
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered'
+    Send-QmpKeyTap $port 'end' 'password-settings-last'
+    foreach ($i in 1..2) { Send-QmpKeyTap $port 'up' 'password-settings-category' }
+    Send-QmpKeyTap $port 'ret' 'password-settings-open'
+    Send-QmpKeyTap $port 'ret' 'password-settings-controls'
+    Wait-SessionLockMarker $path 'Settings: session password state=2'
+    Send-QmpKeyTap $port 'ret' 'password-settings-change'
+    Wait-SessionLockMarker $path 'Wayland session password change requested'
+    Send-QmpKeyTap $port 'x' 'password-change-wrong'
+    Send-QmpKeyTap $port 'ret' 'password-change-wrong-submit'
+    Wait-SessionLockMarker $path 'Wayland session lock authentication failed'
+    Start-Sleep -Milliseconds 1200
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session current password verified'
+    Send-QmpSessionPassword $port 'newpass9'
+    Wait-SessionLockMarker $path 'Wayland session password confirmation requested' 2
+    Send-QmpSessionPassword $port 'newpass9'
+    Wait-SessionLockMarker $path 'Wayland session password changed'
+    Write-Output 'Session password change and old-password verification PASS.'
+}
+function Test-QmpSessionPasswordResume([int]$port, [string]$path) {
+    Wait-SessionLockMarker $path 'Wayland session restored locked'
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session lock authentication failed'
+    Start-Sleep -Milliseconds 1200
+    Send-QmpSessionPassword $port 'newpass9'
+    Wait-SessionLockMarker $path 'Wayland session unlocked'
+    Write-Output 'Changed session password restored after reboot PASS.'
+}
+function Test-QmpSessionLock([int]$port, [string]$path) {
+    Send-QmpSessionLock $port
+    Wait-SessionLockMarker $path 'Wayland session lock screen opened'
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session password confirmation requested'
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session password configured'
+    Send-QmpKeyTap $port 'esc' 'session-lock-escape'
+    Send-QmpKeyTap $port 'x' 'session-lock-wrong'
+    Send-QmpKeyTap $port 'ret' 'session-lock-wrong-submit'
+    Wait-SessionLockMarker $path 'Wayland session lock authentication failed'
+    Send-QmpKeyTap $port 'ret' 'session-lock-early-retry'
+    Wait-SessionLockMarker $path 'Wayland session lock retry delayed'
+    Start-Sleep -Milliseconds 1200
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session unlocked'
+    Send-QmpSessionLock $port
+    Wait-SessionLockMarker $path 'Wayland session lock screen opened' 2
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session unlocked' 2
+    Write-Output 'Wayland session lock setup, rejection, rate limit and unlock PASS.'
+}
+function Test-QmpSessionLockResume([int]$port, [string]$path) {
+    Wait-SessionLockMarker $path 'Wayland session restored locked'
+    Send-QmpKeyTap $port 'x' 'session-lock-wrong'
+    Send-QmpKeyTap $port 'ret' 'session-lock-wrong-submit'
+    Wait-SessionLockMarker $path 'Wayland session lock authentication failed'
+    Send-QmpKeyTap $port 'ret' 'session-lock-early-retry'
+    Wait-SessionLockMarker $path 'Wayland session lock retry delayed'
+    Start-Sleep -Milliseconds 1200
+    Send-QmpSessionPassword $port
+    Wait-SessionLockMarker $path 'Wayland session unlocked'
+    Write-Output 'Wayland session lock restored after reboot and authenticated PASS.'
+}
+function Test-QmpFileManagerOperations([int]$port, [string]$path) {
+    # The acceptance disk must have an empty home directory.
+    $homeRoot = if ($DataDisk) { '/data/home' } else { '/ext/home' }
+    Wait-FileManagerMarker $path "File Manager: ready path=$homeRoot items=0"
+    Wait-FileManagerMarker $path 'File Manager: keyboard focus entered'
+    Send-QmpKeyTap $port 'm' 'file-manager-menu'
+    Send-QmpKeyTap $port '2' 'file-manager-new-file'
+    foreach ($key in @('s','a','m','p','l','e')) {
+        Send-QmpKeyTap $port $key "file-manager-name-$key"
+    }
+    Send-QmpKeyTap $port 'ret' 'file-manager-create'
+    Wait-FileManagerMarker $path 'File Manager: operation 3 PASS'
+    Send-QmpKeyTap $port 'down' 'file-manager-select'
+    Send-QmpKeyTap $port 'f2' 'file-manager-rename'
+    Send-QmpKeyTap $port 'backspace' 'file-manager-name-backspace'
+    Send-QmpKeyTap $port 'x' 'file-manager-name-x'
+    Send-QmpKeyTap $port 'ret' 'file-manager-rename-confirm'
+    Wait-FileManagerMarker $path 'File Manager: operation 4 PASS'
+    Send-QmpKeyTap $port 'down' 'file-manager-reselect'
+    Send-QmpKeyTap $port 'delete' 'file-manager-delete'
+    Send-QmpKeyTap $port 'ret' 'file-manager-delete-confirm'
+    Wait-FileManagerMarker $path 'File Manager: trash move PASS'
+    Send-QmpKeyTap $port 'm' 'file-manager-trash-menu'
+    Send-QmpKeyTap $port '8' 'file-manager-open-trash'
+    Wait-FileManagerMarker $path "File Manager: history visit path=$homeRoot/.os-trash"
+    Send-QmpKeyTap $port 'down' 'file-manager-trash-select'
+    Send-QmpKeyTap $port 'ret' 'file-manager-restore'
+    Send-QmpKeyTap $port 'ret' 'file-manager-restore-confirm'
+    Wait-FileManagerMarker $path 'File Manager: trash restore PASS'
+    Send-QmpFileHistoryChord $port 'left'
+    Wait-FileManagerMarker $path "File Manager: history back path=$homeRoot"
+    Send-QmpKeyTap $port 'down' 'file-manager-restored-select'
+    Send-QmpKeyTap $port 'delete' 'file-manager-retrash'
+    Send-QmpKeyTap $port 'ret' 'file-manager-retrash-confirm'
+    Wait-FileManagerMarker $path 'File Manager: trash move PASS' 2
+    Send-QmpKeyTap $port 'm' 'file-manager-trash-reopen-menu'
+    Send-QmpKeyTap $port '8' 'file-manager-trash-reopen'
+    Wait-FileManagerMarker $path "File Manager: history visit path=$homeRoot/.os-trash" 2
+    Send-QmpKeyTap $port 'down' 'file-manager-trash-purge-select'
+    Send-QmpKeyTap $port 'delete' 'file-manager-trash-purge'
+    Send-QmpKeyTap $port 'ret' 'file-manager-trash-purge-confirm'
+    Wait-FileManagerMarker $path 'File Manager: trash purge PASS'
+    Send-QmpFileHistoryChord $port 'left'
+    Wait-FileManagerMarker $path "File Manager: history back path=$homeRoot" 2
+    Send-QmpKeyTap $port 'm' 'file-manager-folder-menu'
+    Send-QmpKeyTap $port '1' 'file-manager-new-folder'
+    foreach ($key in @('t','e','s','t')) {
+        Send-QmpKeyTap $port $key "file-manager-folder-name-$key"
+    }
+    Send-QmpKeyTap $port 'ret' 'file-manager-folder-create'
+    Wait-FileManagerMarker $path 'File Manager: operation 2 PASS'
+    Send-QmpKeyTap $port 'down' 'file-manager-folder-select'
+    Send-QmpKeyTap $port 'ret' 'file-manager-folder-open'
+    Wait-FileManagerMarker $path "File Manager: history visit path=$homeRoot/test"
+    Send-QmpKeyTap $port 'm' 'file-manager-child-menu'
+    Send-QmpKeyTap $port '2' 'file-manager-child-new'
+    foreach ($key in @('c','h','i','l','d')) { Send-QmpKeyTap $port $key "file-manager-child-$key" }
+    Send-QmpKeyTap $port 'ret' 'file-manager-child-create'
+    Wait-FileManagerMarker $path 'File Manager: operation 3 PASS' 2
+    Send-QmpFileHistoryChord $port 'left'
+    Wait-FileManagerMarker $path "File Manager: history back path=$homeRoot" 3
+    Send-QmpKeyTap $port 'down' 'file-manager-folder-reselect'
+    Send-QmpKeyTap $port 'delete' 'file-manager-folder-delete'
+    Send-QmpKeyTap $port 'ret' 'file-manager-folder-delete-confirm'
+    Wait-FileManagerMarker $path 'File Manager: trash move PASS' 3
+    Send-QmpKeyTap $port 'm' 'file-manager-folder-trash-menu'
+    Send-QmpKeyTap $port '8' 'file-manager-folder-trash-open'
+    Wait-FileManagerMarker $path "File Manager: history visit path=$homeRoot/.os-trash" 3
+    Send-QmpKeyTap $port 'down' 'file-manager-folder-trash-select'
+    Send-QmpKeyTap $port 'delete' 'file-manager-folder-purge'
+    Send-QmpKeyTap $port 'ret' 'file-manager-folder-purge-confirm'
+    Wait-FileManagerMarker $path 'File Manager: trash purge PASS' 2
+    Send-QmpFileHistoryChord $port 'left'
+    Wait-FileManagerMarker $path "File Manager: history back path=$homeRoot" 4
+    Write-Output 'File Manager trash move, restore and permanent deletion PASS.'
+}
+function Send-QmpFileHistoryChord([int]$port, [string]$key) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'alt' } } }
+    ) 'file-history-alt-down'
+    Start-Sleep -Milliseconds 100
+    Send-QmpKeyTap $port $key "file-history-$key"
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'alt' } } }
+    ) 'file-history-alt-up'
+}
+function Test-QmpFileHistory([int]$port, [string]$path) {
+    $homeRoot = '/data/home'
+    Send-QmpKeyTap $port 'm' 'history-new-menu'
+    Send-QmpKeyTap $port '1' 'history-new-folder'
+    foreach ($key in @('t','e','s','t')) { Send-QmpKeyTap $port $key "history-name-$key" }
+    Send-QmpKeyTap $port 'ret' 'history-create'
+    Wait-FileManagerMarker $path 'File Manager: operation 2 PASS'
+    Send-QmpKeyTap $port 'down' 'history-select'
+    Send-QmpKeyTap $port 'ret' 'history-open'
+    Wait-FileManagerMarker $path "File Manager: history visit path=$homeRoot/test"
+    $text = Read-SerialLog $path
+    $window = [regex]::Match($text, '\(File Manager\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    $screen = [regex]::Match($text, 'Wayland Dock windows ready: count=2 focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+)')
+    if (-not $window.Success -or -not $screen.Success) { throw 'File Manager geometry unavailable.' }
+    $x = [int]$window.Groups[1].Value
+    $y = [int]$window.Groups[2].Value
+    $w = [int]$window.Groups[3].Value
+    $h = [int]$window.Groups[4].Value
+    Send-QmpSlowCoordinateClick $port ([int]$screen.Groups[1].Value) ([int]$screen.Groups[2].Value) `
+        ($x + [int]($w * 33 / 320)) ($y + [int]($h * 30 / 180)) 'history-back-button'
+    Wait-FileManagerMarker $path "File Manager: history back path=$homeRoot"
+    Send-QmpFileHistoryChord $port 'right'
+    Wait-FileManagerMarker $path "File Manager: history forward path=$homeRoot/test"
+    Send-QmpFileHistoryChord $port 'left'
+    Wait-FileManagerMarker $path "File Manager: history back path=$homeRoot" 2
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($x + [int]($w * 60 / 320)) ($y + [int]($h * 30 / 180)) 'history-forward-button'
+    Wait-FileManagerMarker $path "File Manager: history forward path=$homeRoot/test" 2
+    Send-QmpFileHistoryChord $port 'left'
+    Wait-FileManagerMarker $path "File Manager: history back path=$homeRoot" 3
+    Send-QmpKeyTap $port 'down' 'history-cleanup-select'
+    Send-QmpKeyTap $port 'delete' 'history-cleanup-delete'
+    Send-QmpKeyTap $port 'ret' 'history-cleanup-confirm'
+    Wait-FileManagerMarker $path 'File Manager: trash move PASS' 4
+    Write-Output 'File Manager pointer and keyboard history PASS.'
+    $text = Read-SerialLog $path
+    $window = [regex]::Match($text, '\(File Manager\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $window.Success) { throw 'File Manager place geometry unavailable.' }
+    $x = [int]$window.Groups[1].Value; $y = [int]$window.Groups[2].Value
+    $w = [int]$window.Groups[3].Value; $h = [int]$window.Groups[4].Value
+    foreach ($place in @(@{ row = 132; id = 1; path = '/data' },
+                         @{ row = 151; id = 2; path = '/ext' },
+                         @{ row = 83; id = 0; path = '/data/home' })) {
+        Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+            ($x + [int]($w * 40 / 320)) ($y + [int]($h * $place.row / 180)) 'file-place'
+        Wait-FileManagerMarker $path "File Manager: place selected=$($place.id) path=$($place.path)"
+    }
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.file-places.ppm"
+    Write-Output 'File Manager Places navigation PASS.'
+}
+function Send-QmpFileTransferChord([int]$port, [string]$key) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'ctrl' } } }
+    ) 'file-transfer-ctrl-down'
+    Start-Sleep -Milliseconds 100
+    Send-QmpKeyTap $port $key "file-transfer-$key"
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'ctrl' } } }
+    ) 'file-transfer-ctrl-up'
+}
+function Select-QmpFileTransferItem([int]$port, [string]$path, [string]$name) {
+    for ($i = 0; $i -lt 32; ++$i) {
+        $text = Read-SerialLog $path
+        $count = [regex]::Matches($text, 'File Manager: selection index=').Count
+        $key = if ($i -eq 0) { 'home' } else { 'down' }
+        Send-QmpKeyTap $port $key 'file-transfer-select'
+        Wait-FileManagerMarker $path 'File Manager: selection index=' ($count + 1)
+        $text = Read-SerialLog $path
+        $matches = [regex]::Matches($text, '(?m)File Manager: selection index=\d+ name=([^\r\n]+)')
+        if ($matches.Count -and $matches[$matches.Count - 1].Groups[1].Value -eq $name) { return }
+    }
+    throw "Could not select $name in File Manager."
+}
+function Test-QmpFileTransfer([int]$port, [string]$path) {
+    Wait-FileManagerMarker $path 'File Manager: ready path=/data/home items=2'
+    Select-QmpFileTransferItem $port $path 'source'
+    Send-QmpFileTransferChord $port 'c'
+    Wait-FileManagerMarker $path 'File Manager: transfer copy ready path=/data/home/source'
+    Select-QmpFileTransferItem $port $path 'dest'
+    Send-QmpKeyTap $port 'ret' 'file-transfer-open-dest'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/dest'
+    Send-QmpFileTransferChord $port 'v'
+    Wait-FileManagerMarker $path 'File Manager: transfer paste PASS'
+    Send-QmpFileTransferChord $port 'v'
+    Wait-FileManagerMarker $path 'File Manager: transfer paste FAIL (errno=17 cleanup=0)'
+    Select-QmpFileTransferItem $port $path 'source'
+    Send-QmpKeyTap $port 'ret' 'file-transfer-open-copy'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/dest/source'
+    Select-QmpFileTransferItem $port $path 'nested'
+    Send-QmpKeyTap $port 'ret' 'file-transfer-open-nested'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/dest/source/nested'
+    Select-QmpFileTransferItem $port $path 'sample.bmp'
+    Send-QmpKeyTap $port 'ret' 'file-transfer-preview'
+    Wait-FileManagerMarker $path 'File Manager: BMP preview rendered 2x2'
+    Start-Sleep -Milliseconds 500
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $snapshot = "$path.file-transfer.ppm"
+    Save-QemuDisplaySnapshot -Port $port -Path $snapshot
+    & python (Join-Path $PSScriptRoot '../tests/bmp_preview_fixture.py') check $snapshot
+    if ($LASTEXITCODE) { throw 'Copied image contents failed verification.' }
+    Send-QmpKeyTap $port 'esc' 'file-transfer-close-preview'
+    Select-QmpFileTransferItem $port $path 'sample.bmp'
+    Send-QmpFileTransferChord $port 'x'
+    Wait-FileManagerMarker $path 'File Manager: transfer cut ready path=/data/home/dest/source/nested/sample.bmp'
+    $homeVisits = [regex]::Matches((Read-SerialLog $path),
+        'File Manager: history visit path=/data/home').Count
+    Send-QmpFileHistoryChord $port 'home'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home' ($homeVisits + 1)
+    Send-QmpFileTransferChord $port 'v'
+    Wait-FileManagerMarker $path 'File Manager: transfer paste PASS' 2 20 $true
+    Select-QmpFileTransferItem $port $path 'sample.bmp'
+    Send-QmpKeyTap $port 'ret' 'file-transfer-moved-preview'
+    Wait-FileManagerMarker $path 'File Manager: BMP preview rendered 2x2' 2
+    Send-QmpKeyTap $port 'esc' 'file-transfer-close-moved-preview'
+    Select-QmpFileTransferItem $port $path 'sample.bmp'
+    Send-QmpFileTransferChord $port 'x'
+    Wait-FileManagerMarker $path 'File Manager: transfer cut ready path=/data/home/sample.bmp'
+    $window = [regex]::Match((Read-SerialLog $path),
+        '\(File Manager\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $window.Success) { throw 'File Manager place geometry unavailable.' }
+    $x = [int]$window.Groups[1].Value; $y = [int]$window.Groups[2].Value
+    $w = [int]$window.Groups[3].Value; $h = [int]$window.Groups[4].Value
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($x + [int]($w * 40 / 320)) ($y + [int]($h * 151 / 180)) 'file-transfer-local-volume'
+    Wait-FileManagerMarker $path 'File Manager: place selected=2 path=/ext'
+    Select-QmpFileTransferItem $port $path 'home'
+    Send-QmpKeyTap $port 'ret' 'file-transfer-local-home'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/ext/home'
+    Send-QmpFileTransferChord $port 'v'
+    Wait-FileManagerMarker $path 'File Manager: transfer paste PASS' 3 30 $true
+    Select-QmpFileTransferItem $port $path 'sample.bmp'
+    Send-QmpKeyTap $port 'ret' 'file-transfer-cross-volume-preview'
+    Wait-FileManagerMarker $path 'File Manager: BMP preview rendered 2x2' 3
+    Write-Output 'File Manager recursive copy, collision and cross-volume move PASS.'
+}
+function Test-QmpZipExtract([int]$port, [string]$path) {
+    Wait-FileManagerMarker $path 'File Manager: ready path=/data/home items=2'
+    Select-QmpFileTransferItem $port $path 'good.zip'
+    Send-QmpKeyTap $port 'ret' 'zip-open-good'
+    Wait-FileManagerMarker $path 'File Manager: archive open PASS'
+    Send-QmpKeyTap $port 'e' 'zip-extract-request'
+    Send-QmpKeyTap $port 'ret' 'zip-extract-confirm'
+    Wait-FileManagerMarker $path 'File Manager: archive extract started'
+    Send-QmpKeyTap $port 'esc' 'zip-cancel'
+    Wait-FileManagerMarker $path 'File Manager: archive extract FAIL (errno=125 cleanup=0)' 1 180
+    Send-QmpKeyTap $port 'e' 'zip-retry-request'
+    Send-QmpKeyTap $port 'ret' 'zip-retry-confirm'
+    Wait-FileManagerMarker $path 'File Manager: archive extract PASS (errno=0 cleanup=0)' 1 180
+    Select-QmpFileTransferItem $port $path 'good.zip'
+    Send-QmpKeyTap $port 'ret' 'zip-reopen-good'
+    Wait-FileManagerMarker $path 'File Manager: archive open PASS' 2
+    Send-QmpKeyTap $port 'e' 'zip-collision-request'
+    Send-QmpKeyTap $port 'ret' 'zip-collision-confirm'
+    Wait-FileManagerMarker $path 'File Manager: archive extract FAIL (errno=17 cleanup=0)'
+    Send-QmpKeyTap $port 'esc' 'zip-close-good'
+    Select-QmpFileTransferItem $port $path 'bad.zip'
+    Send-QmpKeyTap $port 'ret' 'zip-open-bad'
+    Wait-FileManagerMarker $path 'File Manager: archive open PASS' 3
+    Send-QmpKeyTap $port 'e' 'zip-bad-request'
+    Send-QmpKeyTap $port 'ret' 'zip-bad-confirm'
+    Wait-FileManagerMarker $path 'File Manager: archive extract FAIL (errno=22 cleanup=0)'
+    Send-QmpKeyTap $port 'esc' 'zip-close-bad'
+    Select-QmpFileTransferItem $port $path 'good.zip.extracted'
+    Send-QmpKeyTap $port 'm' 'zip-create-menu'
+    Send-QmpKeyTap $port '9' 'zip-create-selected'
+    Wait-FileManagerMarker $path 'File Manager: archive create PASS (errno=0 cleanup=0)' 1 180
+    Select-QmpFileTransferItem $port $path 'good.zip.extracted'
+    Send-QmpKeyTap $port 'm' 'zip-create-collision-menu'
+    Send-QmpKeyTap $port '9' 'zip-create-collision'
+    Wait-FileManagerMarker $path 'File Manager: archive create FAIL (errno=17 cleanup=0)'
+    Select-QmpFileTransferItem $port $path 'good.zip.extracted.zip'
+    Send-QmpKeyTap $port 'ret' 'zip-open-created'
+    Wait-FileManagerMarker $path 'File Manager: archive open PASS' 4
+    Send-QmpKeyTap $port 'e' 'zip-extract-created-request'
+    Send-QmpKeyTap $port 'ret' 'zip-extract-created-confirm'
+    Wait-FileManagerMarker $path 'File Manager: archive extract PASS (errno=0 cleanup=0)' 2 180
+    Select-QmpFileTransferItem $port $path 'good.zip.extracted.zip.extracted'
+    Send-QmpKeyTap $port 'ret' 'zip-open-created-result'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/good.zip.extracted.zip.extracted'
+    Select-QmpFileTransferItem $port $path 'good.zip.extracted'
+    Send-QmpKeyTap $port 'ret' 'zip-open-created-root'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/good.zip.extracted.zip.extracted/good.zip.extracted'
+    Select-QmpFileTransferItem $port $path 'nested'
+    Send-QmpKeyTap $port 'ret' 'zip-open-created-nested'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/good.zip.extracted.zip.extracted/good.zip.extracted/nested'
+    Select-QmpFileTransferItem $port $path 'payload.txt'
+    Send-QmpFileHistoryChord $port 'home'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home' 2
+    Select-QmpFileTransferItem $port $path 'good.zip.extracted'
+    Send-QmpKeyTap $port 'ret' 'zip-open-result'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/good.zip.extracted'
+    Select-QmpFileTransferItem $port $path 'nested'
+    Send-QmpKeyTap $port 'ret' 'zip-open-nested'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/good.zip.extracted/nested'
+    Select-QmpFileTransferItem $port $path 'payload.txt'
+    Send-QmpKeyTap $port 'ret' 'zip-open-payload'
+    Write-Output 'ZIP creation, extraction, collision, corrupt payload and nested navigation PASS.'
+}
+function Test-QmpFileClipboard([int]$port, [string]$path) {
+    Wait-FileManagerMarker $path 'File Manager: ready path=/data/home items=2'
+    Wait-FileManagerMarker $path 'File Manager: keyboard focus entered'
+    Select-QmpFileTransferItem $port $path 'source'
+    Send-QmpFileTransferChord $port 'c'
+    Wait-FileManagerMarker $path 'File Manager: transfer copy ready path=/data/home/source'
+    Send-QmpFileManagerLaunch $port
+    Wait-FileManagerMarker $path 'File Manager: ready path=/data/home items=2' 2
+    Wait-FileManagerMarker $path 'File Manager: keyboard focus entered' 2
+    Select-QmpFileTransferItem $port $path 'dest'
+    Send-QmpKeyTap $port 'ret' 'clipboard-open-dest'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/dest'
+    Send-QmpFileTransferChord $port 'v'
+    Wait-FileManagerMarker $path 'File Manager: requesting external file clipboard'
+    Wait-FileManagerMarker $path 'File Manager: clipboard source sent file URI'
+    Wait-FileManagerMarker $path 'File Manager: transfer paste PASS'
+    Select-QmpFileTransferItem $port $path 'source'
+    Send-QmpKeyTap $port 'ret' 'clipboard-open-source'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/dest/source'
+    Select-QmpFileTransferItem $port $path 'nested'
+    Send-QmpKeyTap $port 'ret' 'clipboard-open-nested'
+    Wait-FileManagerMarker $path 'File Manager: history visit path=/data/home/dest/source/nested'
+    Select-QmpFileTransferItem $port $path 'sample.bmp'
+    Send-QmpFileTransferChord $port 'x'
+    Wait-FileManagerMarker $path 'File Manager: transfer cut ready path=/data/home/dest/source/nested/sample.bmp'
+    Send-QmpAltTab $port 1
+    Start-Sleep -Milliseconds 400
+    Send-QmpFileTransferChord $port 'v'
+    Wait-FileManagerMarker $path 'File Manager: requesting external file clipboard' 2
+    Wait-FileManagerMarker $path 'File Manager: transfer paste PASS' 2
+    Select-QmpFileTransferItem $port $path 'sample.bmp'
+    Send-QmpKeyTap $port 'ret' 'clipboard-preview-moved'
+    Wait-FileManagerMarker $path 'File Manager: BMP preview rendered 2x2'
+    Write-Output 'Cross-window Wayland file copy and cut PASS.'
+}
+function Test-QmpBmpPreview([int]$port, [string]$path) {
+    Wait-FileManagerMarker $path 'File Manager: ready path=/data/home items=1'
+    Send-QmpKeyTap $port 'down' 'bmp-preview-select'
+    Send-QmpKeyTap $port 'ret' 'bmp-preview-open'
+    Wait-FileManagerMarker $path 'File Manager: BMP preview rendered 2x2'
+    Start-Sleep -Milliseconds 1000
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $snapshot = "$path.bmp-preview.ppm"
+    Save-QemuDisplaySnapshot -Port $port -Path $snapshot
+    & python (Join-Path $PSScriptRoot '../tests/bmp_preview_fixture.py') check $snapshot
+    if ($LASTEXITCODE) { throw "BMP preview colors missing from $snapshot" }
+    Send-QmpKeyTap $port 'ret' 'bmp-wallpaper-import'
+    Wait-FileManagerMarker $path 'File Manager: wallpaper import PASS'
+    Start-Sleep -Milliseconds 1000
+    $wallpaper = "$path.bmp-wallpaper.ppm"
+    Save-QemuDisplaySnapshot -Port $port -Path $wallpaper
+    & python (Join-Path $PSScriptRoot '../tests/bmp_preview_fixture.py') check $wallpaper 30000
+    if ($LASTEXITCODE) { throw "Imported wallpaper colors missing from $wallpaper" }
+    Send-QmpKeyTap $port 'esc' 'bmp-preview-back'
+    Write-Output 'File Manager BMP preview QEMU acceptance PASS.'
+}
+function Test-QmpImageViewer([int]$port, [string]$path) {
+    Wait-FileManagerMarker $path 'File Manager: ready path=/data/home items=2'
+    Send-QmpKeyTap $port 'down' 'image-viewer-select'
+    Send-QmpKeyTap $port 'ret' 'image-viewer-preview'
+    Wait-FileManagerMarker $path 'File Manager: BMP preview rendered 128x64'
+    Send-QmpKeyTap $port 'o' 'image-viewer-open'
+    Wait-FileManagerMarker $path 'app-manager: launched org.os.system.image-viewer'
+    Wait-FileManagerMarker $path 'Image Viewer: BMP rendered 128x64'
+    Start-Sleep -Milliseconds 1000
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $snapshot = "$path.image-viewer.ppm"
+    Save-QemuDisplaySnapshot -Port $port -Path $snapshot
+    & python (Join-Path $PSScriptRoot '../tests/bmp_preview_fixture.py') check $snapshot
+    if ($LASTEXITCODE) { throw "Image Viewer colors missing from $snapshot" }
+    Send-QmpKeyTap $port 'equal' 'image-viewer-zoom-in'
+    Send-QmpKeyTap $port 'equal' 'image-viewer-zoom-in'
+    Wait-FileManagerMarker $path 'Image Viewer: zoom 4'
+    foreach ($i in 1..10) { Send-QmpKeyTap $port 'right' 'image-viewer-pan-right' }
+    Wait-FileManagerMarker $path 'Image Viewer: pan' 10
+    Start-Sleep -Milliseconds 500
+    $panned = "$path.image-viewer-panned.ppm"
+    Save-QemuDisplaySnapshot -Port $port -Path $panned
+    $bounds = [regex]::Match((Read-SerialLog $path),
+        '\(Image Viewer\) bounds x=(\d+) y=(\d+) width=(\d+) height=(\d+)')
+    if (-not $bounds.Success) { throw 'Image Viewer bounds unavailable.' }
+    $x = [int]$bounds.Groups[1].Value; $y = [int]$bounds.Groups[2].Value
+    $w = [int]$bounds.Groups[3].Value; $h = [int]$bounds.Groups[4].Value
+    $left = $x + [int][Math]::Floor($w * 12 / 320)
+    $top = $y + [int][Math]::Floor($h * 30 / 180)
+    $width = [int][Math]::Floor($w * 308 / 320) - ($left - $x)
+    $height = [int][Math]::Floor($h * 150 / 180) - ($top - $y)
+    & python (Join-Path $PSScriptRoot '../tests/bmp_preview_fixture.py') check-right `
+        $panned $left $top $width $height
+    if ($LASTEXITCODE) { throw "Image Viewer pan did not display the right side of $panned" }
+    Send-QmpKeyTap $port '0' 'image-viewer-fit'
+    Wait-FileManagerMarker $path 'Image Viewer: zoom 1'
+    Send-QmpAltF4 $port
+    Wait-FileManagerMarker $path 'Wayland welcome: toplevel close received'
+    Wait-FileManagerMarker $path 'File Manager: keyboard focus entered' 2
+    if ((Read-SerialLog $path).Contains('error in client communication')) {
+        throw 'Wayland client communication failed during viewer focus changes.'
+    }
+    Send-QmpKeyTap $port 'esc' 'image-viewer-back-to-files'
+    Send-QmpKeyTap $port 'down' 'text-viewer-select'
+    Send-QmpKeyTap $port 'ret' 'text-viewer-preview'
+    Send-QmpKeyTap $port 'ret' 'text-viewer-open'
+    Wait-FileManagerMarker $path 'app-manager: launched org.os.system.text-viewer'
+    Wait-FileManagerMarker $path 'Text Viewer: loaded'
+    Write-Output 'Image and Text Viewer handoff QEMU acceptance PASS.'
+}
 function Send-QmpKeyboardLockSmoke([int]$port) {
     Send-QmpKeyTap $port 'num_lock' 'keypad-num-lock-on'
     Send-QmpKeyTap $port 'kp_7' 'keypad-num-lock-seven'
@@ -982,12 +2470,12 @@ function Send-QmpAltF4([int]$port) {
     ) 'alt-f4-up'
     Write-Output 'QMP injected Alt+F4.'
 }
-function Send-QmpAltTab([int]$port) {
+function Send-QmpAltTab([int]$port, [int]$cycles = 3) {
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'alt' } } }
     ) 'alt-tab-alt-down'
     Start-Sleep -Milliseconds 150
-    for ($cycle = 0; $cycle -lt 3; $cycle++) {
+    for ($cycle = 0; $cycle -lt $cycles; $cycle++) {
         Send-QmpEvents $port @(
             @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'tab' } } }
         ) "alt-tab-cycle-$cycle-down"
@@ -1001,7 +2489,7 @@ function Send-QmpAltTab([int]$port) {
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'alt' } } }
     ) 'alt-tab-alt-up'
-    Write-Output 'QMP cycled three windows with Alt+Tab and released Alt.'
+    Write-Output "QMP cycled $cycles times with Alt+Tab and released Alt."
 }
 function Send-QmpAltF10([int]$port) {
     foreach ($toggle in 1..2) {
@@ -1018,7 +2506,7 @@ function Send-QmpAltF10([int]$port) {
     }
     Write-Output 'QMP toggled the OS window manager maximize shortcut twice.'
 }
-function Send-QmpWelcomeResize([int]$port) {
+function Send-QmpAltF8([int]$port) {
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'alt' } } }
     ) 'welcome-resize-alt-down'
@@ -1032,6 +2520,9 @@ function Send-QmpWelcomeResize([int]$port) {
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'alt' } } }
     ) 'welcome-resize-hotkey-up'
     Start-Sleep -Milliseconds 100
+}
+function Send-QmpWelcomeResize([int]$port) {
+    Send-QmpAltF8 $port
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'right' } } }
     ) 'welcome-resize-right-down'
@@ -1169,11 +2660,14 @@ $sdlPassed = $false
     $mesaPassed = $false
     $dpdkEalPassed = $false
     $cherryUsbPosixPassed = $false
+    $cherryUsbHidPassed = $false
+    $cherryUsbInputInjected = $false
     $pointerInjected = $false
     $pointerAxisInjected = $false
     $pointerExplorerInjected = $false
     $clipboardSourceInjected = $false
     $clipboardFocusInjected = $false
+    $clipboardFocusClickInjected = $false
     $clipboardRestoreInjected = $false
     $primarySelectionMoveInjected = $false
     $primarySelectionFocusInjected = $false
@@ -1199,6 +2693,9 @@ $sdlPassed = $false
     $desktopInputPopupHidden = $false
     $desktopInputPassed = $false
     $keyboardLockInjected = $false
+    $fileManagerLaunchInjected = $false
+    $fileManagerTestPassed = $false
+    $sessionLockResumePassed = $false
     $dockClickInjected = $false
     $dockClickPassed = $false
     $dockFocusPassed = $false
@@ -1257,14 +2754,17 @@ $sdlPassed = $false
     $dockTargetIndex = -1
     $kernelFailed = $false
     $portIoSandboxPassed = $false
+    $smpProgressPassed = $false
     $dpdkEalFailed = $false
     $virtioGpuInitPassed = $false
     $virtioGpuProviderPassed = $false
     $virtioGpuPresentPassed = $false
+    $virtioGpuHotplugPassed = -not $SimulateGpuHotplug
     while ([DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 500
         if (Test-Path -LiteralPath $log) {
             $text = Read-SerialLog $log
+            $smpProgressPassed = $text.Contains('smp pinned progress PASS: 4 CPUs')
             if ($VirtioGpu) {
                 $virtioGpuInitPassed = $text.Contains(
                     'virtio-gpu: 2D control queue ready')
@@ -1272,6 +2772,9 @@ $sdlPassed = $false
                     'Wayland compositor service: GPU output endpoint active')
                 $virtioGpuPresentPassed = $text.Contains(
                     'virtio-gpu: first frame presented')
+                if ($SimulateGpuHotplug) {
+                    $virtioGpuHotplugPassed = Test-VirtioGpuHotplug $text
+                }
             }
             $settingsClipboardPassed = $text.Contains(
                 'Settings Clipboard: cleared regular and primary selections without serial PASS') -and
@@ -1286,7 +2789,8 @@ $sdlPassed = $false
                 [regex]::IsMatch($text,
                     'Settings Wayland XKB keymap received: US-Dvorak PASS \(event=([2-9]|[1-9][0-9]+)\)')
             $settingsPointerSpeedPassed = $text.Contains(
-                'Wayland pointer speed changed to 125%')
+                'Wayland pointer speed changed to 125%') -and $text.Contains(
+                'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {
                 $kernelFailed = $true
@@ -1296,18 +2800,85 @@ $sdlPassed = $false
                 $text.Contains('after linux-wayland-framebuffer')) {
                 break
             }
+            if ($SessionLockResumeTest -and -not $sessionLockResumePassed -and
+                $text.Contains('Wayland session restored locked') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0')) {
+                Test-QmpSessionLockResume $qmpPort $log
+                $sessionLockResumePassed = $true
+            }
+            if ($SessionPasswordResumeTest -and -not $sessionLockResumePassed -and
+                $text.Contains('Wayland session restored locked') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0')) {
+                Test-QmpSessionPasswordResume $qmpPort $log
+                $sessionLockResumePassed = $true
+            }
+            if ($FileManagerOnly -and (-not ($SessionLockResumeTest -or $SessionPasswordResumeTest) -or $sessionLockResumePassed) -and
+                -not $fileManagerLaunchInjected -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0') -and
+                $text.Contains('Welcome: desktop catalog returned')) {
+                Send-QmpFileManagerLaunch $qmpPort
+                $fileManagerLaunchInjected = $true
+            }
+            if ($FileManagerOnly -and $fileManagerLaunchInjected -and
+                -not $fileManagerTestPassed -and
+                $text.Contains('File Manager: keyboard focus entered')) {
+                if ($ZipExtractTest) { Test-QmpZipExtract $qmpPort $log }
+                elseif ($FileClipboardTest) { Test-QmpFileClipboard $qmpPort $log }
+                elseif ($FileTransferTest) { Test-QmpFileTransfer $qmpPort $log }
+                elseif ($BmpPreviewTest) { Test-QmpBmpPreview $qmpPort $log }
+                elseif ($ImageViewerTest) { Test-QmpImageViewer $qmpPort $log }
+                else { Test-QmpFileManagerOperations $qmpPort $log }
+                if ($FileHistoryTest) { Test-QmpFileHistory $qmpPort $log }
+                if ($SessionLockTest) { Test-QmpSessionLock $qmpPort $log }
+                if ($SessionPasswordTest) { Test-QmpSessionPassword $qmpPort $log }
+                if ($ShortcutEditorTest) { Test-QmpShortcutEditor $qmpPort $log }
+                if ($ShortcutEditorResumeTest) { Test-QmpShortcutResume $qmpPort $log }
+                if ($LauncherSearchTest) { Test-QmpLauncherSearch $qmpPort $log }
+                if ($InstalledCatalogTest) { Test-QmpInstalledCatalog $qmpPort $log $false }
+                if ($InstalledCatalogRemoveTest) { Test-QmpInstalledCatalog $qmpPort $log $true }
+                if ($InstalledCatalogEmptyTest) { Test-QmpInstalledCatalogEmpty $qmpPort $log }
+                if ($DockPinsTest) { Test-QmpDockPins $qmpPort $log $false }
+                if ($DockPinsResumeTest) { Test-QmpDockPins $qmpPort $log $true }
+                if ($DockPinsEmptyTest) { Wait-SessionLockMarker $log 'Dock pins restored count=0' }
+                if ($DockGroupTest) { Test-QmpDockGroup $qmpPort $log }
+                if ($NativeWindowControlsTest) { Test-QmpNativeWindowControls $qmpPort $log }
+                if ($SnapPickerTest) { Test-QmpSnapPicker $qmpPort $log }
+                if ($SplitResizeTest) { Test-QmpSplitResize $qmpPort $log }
+                if ($WindowSnapTest) { Test-QmpWindowSnap $qmpPort $log }
+                if ($WindowSnapSettingsTest) { Test-QmpWindowSnapSettings $qmpPort $log $false }
+                if ($WindowSnapSettingsResumeTest) { Test-QmpWindowSnapSettings $qmpPort $log $true }
+                if ($DefaultHandlersTest) { Test-QmpDefaultHandlers $qmpPort $log $false }
+                if ($DefaultHandlersResumeTest) { Test-QmpDefaultHandlers $qmpPort $log $true }
+                if ($DockAutoHideTest) { Test-QmpDockAutoHide $qmpPort $log 'enable' }
+                if ($DockAutoHideResumeTest) { Test-QmpDockAutoHide $qmpPort $log 'resume' }
+                if ($DockAutoHideOffResumeTest) { Test-QmpDockAutoHide $qmpPort $log 'off-resume' }
+                if ($NotificationPostTest) { Test-QmpNotificationPost $qmpPort $log }
+                if ($NotificationClearTest) { Test-QmpNotificationResume $qmpPort $log $true }
+                if ($NotificationDismissTest) { Test-QmpNotificationDismiss $qmpPort $log }
+                if ($NotificationEmptyTest) { Test-QmpNotificationResume $qmpPort $log $false }
+                $fileManagerTestPassed = $true
+                $waylandPassed = $true
+            }
             if (($DockOnly -or $AltF4Only) -and -not $dockClickInjected -and
                 $text -match 'Wayland Dock windows ready: count=2 focused=(-?\d+) pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)') {
                 $focusedIndex = [int]$Matches[1]
                 if ($AltF4Only) {
                     $dockTargetIndex = 1
-                    if ($focusedIndex -eq 1) {
-                        $dockFocusPassed = $true
-                    } else {
-                        Send-QmpDockClick $qmpPort ([int]$Matches[2]) `
-                            ([int]$Matches[3]) ([int]$Matches[4]) `
-                            ([int]$Matches[5]) 2 $focusedIndex
+                    # Observe the latest focus event. The ready message can
+                    # precede the first focus event on either client.
+                    $focusReady = $false
+                    for ($attempt = 0; $attempt -lt 4; $attempt++) {
+                        $focusLog = Read-SerialLog $log
+                        $primary = $focusLog.LastIndexOf('Wayland task switcher client focus enter: role=primary')
+                        $secondary = $focusLog.LastIndexOf('Wayland task switcher client focus enter: role=secondary')
+                        if ($primary -ge 0 -and $secondary -gt $primary) {
+                            $focusReady = $true
+                            break
+                        }
+                        Send-QmpAltTab $qmpPort 1
+                        Start-Sleep -Milliseconds 400
                     }
+                    if (-not $focusReady) { throw 'Could not focus the secondary window for Alt+F4.' }
                 } else {
                     $dockTargetIndex = if ($focusedIndex -eq 0) { 1 } else { 0 }
                     Send-QmpDockClick $qmpPort ([int]$Matches[2]) `
@@ -1406,28 +2977,33 @@ $sdlPassed = $false
                  $text.Contains('CherryUSB POSIX waiter did not start:'))) {
                 break
             }
+            if ($CherryUsbHid -and
+                ($text.Contains('CherryUSB service exit detail =') -or
+                 $text.Contains('boot launch failed for cherryusb-host'))) {
+                throw "CherryUSB EHCI host failed to start; inspect $log"
+            }
             if ($text.Contains('USER FAULT general protection') -and
                 $text.Contains('after driver-portio-deny-selftest') -and
                 $text.Contains('rip=400006') -and
                 $text.Contains('driver isolation unauthorized port-I/O group teardown PASS')) {
                 $portIoSandboxPassed = $true
             }
-        if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerInjected -and
+        if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerInjected -and
                 $text.Contains('Wayland pointer smoke ready')) {
                 Send-QmpPointerSmoke $qmpPort
                 $pointerInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerAxisInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerAxisInjected -and
                 $text.Contains('Wayland pointer axis wheel smoke ready')) {
                 Send-QmpWheelSmoke $qmpPort
                 $pointerAxisInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerExplorerInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerExplorerInjected -and
                 $text.Contains('Wayland Explorer pointer smoke ready')) {
                 Send-QmpExplorerSmoke $qmpPort
                 $pointerExplorerInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $clipboardSourceInjected) {
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $clipboardSourceInjected) {
                 $clipboardSourceReady = [regex]::Match($text,
                     'Wayland clipboard serial source ready dx=(-?\d+) dy=(-?\d+)')
                 if ($clipboardSourceReady.Success) {
@@ -1437,17 +3013,22 @@ $sdlPassed = $false
                     $clipboardSourceInjected = $true
                 }
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $clipboardFocusInjected) {
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $clipboardFocusInjected) {
                 $clipboardReady = [regex]::Match($text,
                     'Wayland clipboard consumer focus smoke ready dx=(-?\d+) dy=(-?\d+)')
                 if ($clipboardReady.Success) {
-                    Send-QmpClipboardFocus $qmpPort `
+                    Send-QmpRelativeMove $qmpPort `
                         ([int]$clipboardReady.Groups[1].Value) `
-                        ([int]$clipboardReady.Groups[2].Value)
+                        ([int]$clipboardReady.Groups[2].Value) 'clipboard-consumer'
                     $clipboardFocusInjected = $true
                 }
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $clipboardRestoreInjected) {
+            if ($clipboardFocusInjected -and -not $clipboardFocusClickInjected -and
+                $text.Contains('Wayland clipboard receiver pointer arrived')) {
+                Send-QmpClipboardFocusClick $qmpPort
+                $clipboardFocusClickInjected = $true
+            }
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $clipboardRestoreInjected) {
                 $clipboardRestore = [regex]::Match($text,
                     'Wayland clipboard source focus restore ready dx=(-?\d+) dy=(-?\d+)')
                 if ($clipboardRestore.Success) {
@@ -1457,7 +3038,7 @@ $sdlPassed = $false
                     $clipboardRestoreInjected = $true
                 }
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $primarySelectionMoveInjected) {
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $primarySelectionMoveInjected) {
                 $primaryFocus = [regex]::Match($text,
                     'Wayland primary-selection pointer ready dx=(-?\d+) dy=(-?\d+)')
                 if ($primaryFocus.Success) {
@@ -1469,14 +3050,14 @@ $sdlPassed = $false
                     Write-Output 'QMP moved to the primary-selection receiver.'
                 }
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
                 $primarySelectionMoveInjected -and -not $primarySelectionFocusInjected -and
                 $text.Contains('Wayland primary-selection click ready')) {
                 Send-QmpLeftClick $qmpPort 'primary-selection-receiver'
                 $primarySelectionFocusInjected = $true
                 Write-Output 'QMP clicked the pointer-focused primary-selection receiver.'
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $primarySelectionRestoreMoveInjected) {
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $primarySelectionRestoreMoveInjected) {
                 $primaryRestore = [regex]::Match($text,
                     'Wayland primary-selection restore pointer ready dx=(-?\d+) dy=(-?\d+)')
                 if ($primaryRestore.Success) {
@@ -1488,36 +3069,36 @@ $sdlPassed = $false
                     Write-Output 'QMP moved the pointer back to the primary-selection source.'
                 }
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
                 $primarySelectionRestoreMoveInjected -and -not $primarySelectionRestoreInjected -and
                 $text.Contains('Wayland primary-selection restore click ready')) {
                 Send-QmpLeftClick $qmpPort 'primary-selection-source-restore'
                 $primarySelectionRestoreInjected = $true
                 Write-Output 'QMP restored keyboard focus to the primary-selection source.'
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $dragDropInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $dragDropInjected -and
                 $text -match 'Wayland DnD QMP ready start_dx=(-?\d+) start_dy=(-?\d+) target_dx=(-?\d+) target_dy=(-?\d+)') {
-                Send-QmpDragDropSmoke $qmpPort ([int]$Matches[1]) ([int]$Matches[2]) ([int]$Matches[3]) ([int]$Matches[4])
+                Send-QmpDragDropSmoke $qmpPort ([int]$Matches[1]) ([int]$Matches[2]) ([int]$Matches[3]) ([int]$Matches[4]) $log
                 $dragDropInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $moveInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $moveInjected -and
                 $text.Contains('Wayland interactive move smoke ready')) {
                 Send-QmpMoveSmoke $qmpPort
                 $moveInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $resizeInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $resizeInjected -and
                 $text.Contains('Wayland interactive resize smoke ready')) {
                 Send-QmpResizeSmoke $qmpPort
                 $resizeInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $subsurfacePointerInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $subsurfacePointerInjected -and
                 $text -match 'Wayland subsurface pointer smoke ready pointer_x=(-?\d+) pointer_y=(-?\d+) target_x=(-?\d+) target_y=(-?\d+)') {
                 Send-QmpSubsurfacePointerSmoke $qmpPort `
                     ([int]$Matches[1]) ([int]$Matches[2]) `
                     ([int]$Matches[3]) ([int]$Matches[4])
                 $subsurfacePointerInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $decorationCloseInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $decorationCloseInjected -and
                 $text -match 'Wayland decoration close QMP ready pointer_x=(-?\d+) pointer_y=(-?\d+) target_x=(-?\d+) target_y=(-?\d+)') {
                 Send-QmpDecorationCloseSmoke $qmpPort `
                     ([int]$Matches[1]) ([int]$Matches[2]) `
@@ -1527,14 +3108,14 @@ $sdlPassed = $false
             if ($text.Contains('Wayland decoration close button delivered xdg_toplevel.close PASS')) {
                 $decorationClosePassed = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
                 -not $popupPressInjected -and
                 $text.Contains('Wayland popup input serial ready')) {
                 Send-QmpLeftButtonDown $qmpPort 'wayland-popup-grab-serial'
                 $popupPressInjected = $true
                 Write-Output 'QMP held a fresh pointer press for the popup grab request.'
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
                 -not $popupDismissInjected -and
                 $text.Contains('Wayland popup grab ready')) {
                 if ($popupPressInjected) {
@@ -1544,7 +3125,7 @@ $sdlPassed = $false
                 Send-QmpPopupDismiss $qmpPort
                 $popupDismissInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $keyboardInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $keyboardInjected -and
                 $text.Contains('Wayland keyboard smoke ready')) {
                 Send-QmpKeyboardSmoke $qmpPort
                 $keyboardInjected = $true
@@ -1586,13 +3167,13 @@ $sdlPassed = $false
                     $desktopInputPopupRendered -and $desktopInputPreeditPassed -and
                     $desktopInputCommitPassed -and $desktopInputPopupHidden
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and
                 -not $composeInjected -and
                 $text.Contains('Wayland Compose text-input smoke ready')) {
                 Send-QmpComposeSmoke $qmpPort
                 $composeInjected = $true
             }
-            if (-not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $keyboardLockInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $keyboardLockInjected -and
                 $text.Contains('Wayland keyboard lock/keypad smoke ready')) {
                 Send-QmpKeyboardLockSmoke $qmpPort
                 $keyboardLockInjected = $true
@@ -1610,6 +3191,7 @@ $sdlPassed = $false
                 $text.Contains('Wayland xdg_activation single-use token replay rejection PASS') -and
                 $text.Contains('Wayland multi-surface composition/removal and opaque-region commit/blend PASS') -and
                 $text.Contains('Wayland wp_viewporter crop/scale/commit PASS') -and
+                $text.Contains('Wayland concurrent surface capacity PASS: 24 surfaces') -and
                 $text.Contains('Wayland subsurface sync/stack/position PASS') -and
                 $text.Contains('Wayland subsurface-derived geometry/hit-test/origin PASS') -and
                 $text.Contains('Wayland multi-frame callback order/commit PASS') -and
@@ -1782,14 +3364,14 @@ $sdlPassed = $false
                     if ($screenHeight -lt 32) { $screenHeight } else { 28 }
                 } elseif ($screenHeight -lt 240) { 36 } else { 48 }
                 $dockTop = $screenHeight - $barHeight
-                $menuHeight = 4 + 24 + ($appCatalogCount * 24)
+                $menuHeight = 4 + 48 + ($appCatalogCount * 36)
                 $menuY = if ($dockTop -gt ($menuHeight + 4)) {
                     $dockTop - $menuHeight - 4
                 } else { 0 }
-                $menuWidth = [Math]::Min(208, $screenWidth)
+                $menuWidth = [Math]::Min(360, $screenWidth)
                 $menuX = if ($screenWidth -gt ($menuWidth + 16)) { 8 } else { 0 }
                 $pointerX = $menuX + [int][Math]::Truncate($menuWidth / 2)
-                $pointerY = $menuY + 2 + 24 + 24 + 12
+                $pointerY = $menuY + 2 + 48 + 36 + 18
                 Send-QmpWorkspaceControlSmoke $qmpPort $pointerX `
                     $pointerY $settingsX $settingsY $log
                 $workspaceInjected = $true
@@ -1878,14 +3460,14 @@ $sdlPassed = $false
             if ($PointerSpeedOnly -and -not $settingsPointerSpeedInjected -and
                 $script:lastQmpPointerX -ge 0) {
                 $settingsBounds = [regex]::Match($text,
-                    'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds x=(-?\d+) y=(-?\d+)')
-                $providerBounds = [regex]::Match($text,
-                    'Desktop Session: auto-activated instance \d+ window \d+ \(Clipboard Example\) bounds x=(-?\d+)')
-                if ($settingsBounds.Success -and $providerBounds.Success) {
+                    'Wayland pointer settings window mapped: x=(-?\d+) y=(-?\d+)')
+                if ($settingsBounds.Success -and
+                    $text.Contains('Welcome: Settings input smoke launch rc=0') -and
+                    $text.Contains('Wayland Dock windows ready: count=2 ')) {
                     Send-QmpPointerSpeedSmoke $qmpPort `
                         ([int]$settingsBounds.Groups[1].Value) `
                         ([int]$settingsBounds.Groups[2].Value) `
-                        ([int]$providerBounds.Groups[1].Value)
+                        $log
                     $settingsPointerSpeedInjected = $true
                 }
             }
@@ -1961,9 +3543,37 @@ $sdlPassed = $false
             if ($text.Contains('CherryUSB POSIX OSAL thread/semaphore/mutex/mq/timer PASS')) {
                 $cherryUsbPosixPassed = $true
             }
+            if ($CherryUsbHid -and -not $cherryUsbInputInjected -and
+                $text.Contains('CherryUSB OSAL child started') -and
+                $text.Contains('CherryUSB EHCI service started') -and
+                $text.Contains('CherryUSB HID keyboard interface ready') -and
+                $text.Contains('CherryUSB HID mouse interface ready')) {
+                Send-QmpEvents $qmpPort @(
+                    @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'a' } } }
+                ) 'cherry-usb-key-down'
+                Start-Sleep -Milliseconds 2200
+                Send-QmpEvents $qmpPort @(
+                    @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'a' } } }
+                ) 'cherry-usb-key-up'
+                Send-QmpEvents $qmpPort @(
+                    @{ type = 'rel'; data = @{ axis = 'x'; value = 96 } },
+                    @{ type = 'rel'; data = @{ axis = 'y'; value = -96 } },
+                    @{ type = 'btn'; data = @{ button = 'left'; down = $true } }
+                ) 'cherry-usb-mouse-down'
+                Start-Sleep -Milliseconds 500
+                Send-QmpEvents $qmpPort @(
+                    @{ type = 'btn'; data = @{ button = 'left'; down = $false } }
+                ) 'cherry-usb-mouse-up'
+                $cherryUsbInputInjected = $true
+            }
+            if ($CherryUsbHid -and $cherryUsbInputInjected -and
+                $text.Contains('CherryUSB HID keyboard input event delivered') -and
+                $text.Contains('CherryUSB HID mouse input event delivered')) {
+                $cherryUsbHidPassed = $true
+            }
             $profilePassed = if ($VirtioGpu) {
                 $virtioGpuInitPassed -and $virtioGpuProviderPassed -and
-                    $virtioGpuPresentPassed
+                    $virtioGpuPresentPassed -and $virtioGpuHotplugPassed
             } elseif ($WelcomeResizeOnly) {
                 $welcomeResizePassed
             } elseif ($WindowMenuOnly) {
@@ -1984,13 +3594,14 @@ $sdlPassed = $false
             } else {
                 $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
             }
-            if ($profilePassed -and $portIoSandboxPassed -and
+            if ($profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
                  (-not $VirtioGpu -or ($virtioGpuInitPassed -and
                     $virtioGpuProviderPassed -and $virtioGpuPresentPassed)) -and
                  (-not $SdlOnly -or $sdlPassed) -and
                  (-not $RequireMesa -or $mesaPassed) -and
                  (-not $RequireDpdkEal -or $dpdkEalPassed) -and
-                 (-not $RequireCherryUsbPosix -or $cherryUsbPosixPassed)) { break }
+                 (-not $RequireCherryUsbPosix -or $cherryUsbPosixPassed) -and
+                 (-not $CherryUsbHid -or $cherryUsbHidPassed)) { break }
             if ($text.Contains('Wayland compositor/client FAIL') -or
                 $text.Contains('Wayland pointer constraint hint smoke failed') -or
                 $text.Contains('Wayland locked-pointer hint warp failed:') -or
@@ -2060,6 +3671,8 @@ $sdlPassed = $false
                 $text.Contains('Wayland xdg_wm_base ping timeout failed') -or
                 $text.Contains('Wayland xdg_wm_base unresponsive timeout did not arrive') -or
                 $text.Contains('Wayland registry negotiation failed') -or
+                $text.Contains('Wayland clipboard selection/data transfer failed') -or
+                $text.Contains('Wayland drag-and-drop runtime acceptance failed') -or
                 $text.Contains('Wayland text-input key commit failed:') -or
                 $text.Contains('Wayland Compose text-input failed:') -or
                 $text.Contains('Wayland Num Lock/keypad smoke failed:') -or
@@ -2069,7 +3682,7 @@ $sdlPassed = $false
     }
     $profilePassed = if ($VirtioGpu) {
         $virtioGpuInitPassed -and $virtioGpuProviderPassed -and
-            $virtioGpuPresentPassed
+            $virtioGpuPresentPassed -and $virtioGpuHotplugPassed
     } elseif ($WelcomeResizeOnly) {
         $welcomeResizePassed
     } elseif ($WindowMenuOnly) {
@@ -2091,13 +3704,14 @@ $sdlPassed = $false
         $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
     }
     $virtioGpuPassed = -not $VirtioGpu -or ($virtioGpuInitPassed -and
-        $virtioGpuProviderPassed -and $virtioGpuPresentPassed)
-    $passed = $profilePassed -and $portIoSandboxPassed -and
+        $virtioGpuProviderPassed -and $virtioGpuPresentPassed -and $virtioGpuHotplugPassed)
+    $passed = $profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
         $virtioGpuPassed -and
         (-not $SdlOnly -or $sdlPassed) -and
         (-not $RequireMesa -or $mesaPassed) -and
         (-not $RequireDpdkEal -or $dpdkEalPassed) -and
-        (-not $RequireCherryUsbPosix -or $cherryUsbPosixPassed)
+        (-not $RequireCherryUsbPosix -or $cherryUsbPosixPassed) -and
+        (-not $CherryUsbHid -or $cherryUsbHidPassed)
     if ($passed -and $PostPassSeconds -gt 0) {
         Start-Sleep -Seconds $PostPassSeconds
         $postPassText = Read-SerialLog $log
@@ -2111,8 +3725,11 @@ $sdlPassed = $false
     $serial = Read-SerialLog $log
     Write-Output $serial
     if (-not $passed) {
+        if ($CherryUsbHid -and -not $cherryUsbHidPassed) {
+            throw "CherryUSB HID input acceptance failed (Injected=$cherryUsbInputInjected); inspect $log"
+        }
         if ($VirtioGpu -and -not $virtioGpuPassed) {
-            throw "VirtIO-GPU QEMU acceptance failed (Initialized=$virtioGpuInitPassed, CompositorProvider=$virtioGpuProviderPassed, FirstFramePresented=$virtioGpuPresentPassed); inspect $log"
+            throw "VirtIO-GPU QEMU acceptance failed (Initialized=$virtioGpuInitPassed, CompositorProvider=$virtioGpuProviderPassed, FirstFramePresented=$virtioGpuPresentPassed, Hotplug=$virtioGpuHotplugPassed); inspect $log"
         }
         if (($AppLaunchOnly -or $TextInputOnly) -and -not $desktopInputPassed) {
             throw "Wayland desktop input-method acceptance failed (Compose=$desktopInputComposeInjected, Popup=$desktopInputPopupRendered, Preedit=$desktopInputPreeditPassed, Commit=$desktopInputCommitPassed, Hidden=$desktopInputPopupHidden); inspect $log"
@@ -2161,6 +3778,9 @@ $sdlPassed = $false
             throw "Wayland Alt+Tab focus cycling/dismissal did not pass; inspect $log"
         }
         Write-Output "Wayland Alt+Tab QEMU acceptance passed; serial log: $log"
+    } elseif ($FileManagerOnly) {
+        if (-not $fileManagerTestPassed) { throw "File Manager acceptance failed; inspect $log" }
+        Write-Output "File Manager QEMU acceptance passed; serial log: $log"
     } elseif ($DockOnly) {
         Write-Output "Wayland Dock QEMU acceptance passed; serial log: $log"
     } elseif ($AppLaunchOnly) {
@@ -2195,10 +3815,14 @@ $sdlPassed = $false
         Write-Output "Wayland Settings pointer-speed QEMU acceptance passed; serial log: $log"
     } elseif ($SdlOnly) {
         Write-Output "SDL3 framebuffer QEMU acceptance passed; serial log: $log"
+    } elseif ($CherryUsbHid) {
+        Write-Output "CherryUSB EHCI keyboard/mouse input and POSIX OSAL QEMU acceptance passed; serial log: $log"
     } elseif ($CherryUsbOnly) {
         Write-Output "CherryUSB POSIX OSAL QEMU acceptance passed; serial log: $log"
     } elseif ($MesaOnly) {
         Write-Output "Mesa EGL QEMU acceptance passed; serial log: $log"
+    } elseif ($SimulateGpuHotplug) {
+        Write-Output "VirtIO-GPU simulated disconnect, resize and restore passed; serial log: $log"
     } elseif ($VirtioGpu) {
         Write-Output "Wayland and VirtIO-GPU initialization/provider/first-frame QEMU acceptance passed; serial log: $log"
     } elseif ($RequireMesa) {

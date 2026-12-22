@@ -25,6 +25,25 @@ try {
     if ($LASTEXITCODE -ne 0) {
         throw "Linux weak-import loader validation failed with exit code $LASTEXITCODE"
     }
+    $dbtOutput = Join-Path $outputDirectory 'linux_percpu_dbt_test.exe'
+    $dbtArguments = @(
+        '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+        '-DTEST_REAL_DBT', '-ffunction-sections', '-fdata-sections',
+        "-I$(Join-Path $root 'kernel/user')",
+        "-I$(Join-Path $root 'kernel/include')",
+        (Join-Path $root 'kernel/user/driver_compat_elf64_loader.c'),
+        (Join-Path $root 'kernel/user/driver_compat_dbt.c'),
+        (Join-Path $root 'tests/linux_weak_import_loader_test.c'),
+        '-Wl,--gc-sections', '-o', $dbtOutput
+    )
+    & $compiler.Source @dbtArguments
+    if ($LASTEXITCODE -ne 0) {
+        throw "Linux per-CPU DBT test compile failed with exit code $LASTEXITCODE"
+    }
+    & $dbtOutput
+    if ($LASTEXITCODE -ne 0) {
+        throw "Linux per-CPU DBT validation failed with exit code $LASTEXITCODE"
+    }
 } finally {
     Pop-Location
 }

@@ -38,8 +38,24 @@ static char *fatfs_path(void *context, const char *path) {
 
 typedef struct {
     FIL file;
+    uint64_t inode;
     uint8_t read_only;
 } fatfs_file_t;
+
+/* FAT has no inode numbers. The short directory entry's sector and offset
+ * identify an open file. FatFs rejects renaming or deleting open files when
+ * FF_FS_LOCK is enabled. Capture the location before its window is reused. */
+static uint64_t fatfs_file_inode(const FIL *file) {
+    if (!file || !file->obj.fs || !file->dir_ptr) return 0;
+    uintptr_t first = (uintptr_t)file->obj.fs->win;
+    uintptr_t entry = (uintptr_t)file->dir_ptr;
+    if (entry < first || entry - first > FF_MAX_SS - 32U ||
+        ((entry - first) & 31U)) return 0;
+    uint64_t slot = (entry - first) / 32U;
+    if ((uint64_t)file->dir_sect > (UINT64_MAX - slot - 1U) / (FF_MAX_SS / 32U))
+        return 0;
+    return (uint64_t)file->dir_sect * (FF_MAX_SS / 32U) + slot + 1U;
+}
 
 typedef struct {
     DIR dir;
@@ -71,6 +87,7 @@ static int fatfs_open(void *context, const char *path, uint32_t flags,
         return -1;
     }
     kfree(drive_path);
+    file->inode = fatfs_file_inode(&file->file);
     *out = file;
     return 0;
 }
@@ -143,7 +160,7 @@ static int fatfs_fstat(void *opaque, vfs_node_info_t *info) {
     FIL *file = &((fatfs_file_t *)opaque)->file;
     info->size = file->obj.objsize;
     info->flags = (file->obj.attr & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
-    info->inode = 0;
+    info->inode = ((fatfs_file_t *)opaque)->inode;
     info->mode = (file->obj.attr & AM_DIR) ? 0040000U | 0755U
                                            : 0100000U | 0644U;
     return 0;
@@ -230,7 +247,7 @@ static int fatfs_unlink(void *context, const char *path) {
 }
 
 static int fatfs_rename(void *context, const char *old_path,
-                        const char *new_path) {
+                        const char *new_path, int no_replace) {
     fatfs_mount_context_t *mount = context;
     if (!mount || mount->read_only) return -1;
     char *old_drive_path = fatfs_path(context, old_path);
@@ -243,6 +260,7 @@ static int fatfs_rename(void *context, const char *old_path,
     FRESULT result = f_rename(old_drive_path, new_drive_path);
     kfree(old_drive_path);
     kfree(new_drive_path);
+    if (no_replace && result == FR_EXIST) return VFS_RENAME_EXISTS;
     return result == FR_OK ? 0 : -1;
 }
 

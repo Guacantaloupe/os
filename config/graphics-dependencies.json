@@ -1,0 +1,69 @@
+{
+  "repositories": {
+    "vulkan-headers": {
+      "url": "https://github.com/KhronosGroup/Vulkan-Headers.git",
+      "commit": "b32b336a4e540ca06c830c48deee337b6f5bca20",
+      "source": "build/graphics-src/vulkan-headers"
+    },
+    "vulkan-loader": {
+      "url": "https://github.com/KhronosGroup/Vulkan-Loader.git",
+      "commit": "624db06fcf3e47160a13aa9651601dc0f147c0dd",
+      "source": "build/graphics-src/vulkan-loader"
+    },
+    "libepoxy": {
+      "url": "https://github.com/anholt/libepoxy.git",
+      "commit": "c84bc9459357a40e46e2fec0408d04fbdde2c973",
+      "source": "build/graphics-src/libepoxy"
+    },
+    "xkbcommon": {
+      "url": "https://github.com/xkbcommon/libxkbcommon.git",
+      "commit": "d1442aaa6b635551182e83c3b55037f4c118c962",
+      "source": "build/xkbcommon-host-src"
+    },
+    "libxcvt": {
+      "url": "https://gitlab.freedesktop.org/xorg/lib/libxcvt.git",
+      "commit": "dd8631c61465cc0de5e476c7a98e56528d62b163",
+      "source": "build/graphics-src/libxcvt"
+    },
+    "lcms2": {
+      "url": "https://github.com/mm2/Little-CMS.git",
+      "commit": "5176347635785e53ee5cee92328f76fda766ecc6",
+      "source": "build/graphics-src/lcms2"
+    },
+    "libdisplay-info": {
+      "url": "https://gitlab.freedesktop.org/emersion/libdisplay-info.git",
+      "commit": "66b802d05b374cd8f388dc6ad1e7ae4f08cb3300",
+      "source": "build/graphics-src/libdisplay-info"
+    },
+    "libdrm": {
+      "url": "https://gitlab.freedesktop.org/mesa/drm.git",
+      "commit": "e984d448b8b17aab853369e6c203e53719f46de1",
+      "source": "build/graphics-src/libdrm"
+    },
+    "libudev-zero": {
+      "url": "https://github.com/illiliti/libudev-zero.git",
+      "commit": "7a6eee2db11f2eb0f7fd065ae9597fcd270e6734",
+      "source": "build/graphics-src/libudev-zero"
+    },
+    "libevdev": {
+      "url": "https://gitlab.freedesktop.org/libevdev/libevdev.git",
+      "commit": "a158f468affb059669189454a52b0d78c563618b",
+      "source": "build/graphics-src/libevdev"
+    },
+    "mtdev": {
+      "url": "https://bitmath.se/org/git/mtdev.git",
+      "commit": "9035c2225494b80b02e985fc7ee77880e0bd6993",
+      "source": "build/graphics-src/mtdev"
+    },
+    "libinput": {
+      "url": "https://gitlab.freedesktop.org/libinput/libinput.git",
+      "commit": "4f7b4ef0e4eb5d569df36be387579858eba349bb",
+      "source": "build/graphics-src/libinput"
+    },
+    "hwdata": {
+      "url": "https://github.com/vcrhonek/hwdata.git",
+      "commit": "bd71208464bc968670687bfd0fa1b70eaa833dae",
+      "source": "build/graphics-src/hwdata"
+    }
+  }
+}

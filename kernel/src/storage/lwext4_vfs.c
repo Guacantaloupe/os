@@ -226,9 +226,9 @@ static int lwext4_open_file(void *context, const char *relative,
         kfree(path);
         return -1;
     }
-    int ext4_flags = (flags & VFS_OPEN_WRITE) ? O_WRONLY : O_RDONLY;
-    if ((flags & VFS_OPEN_READ) && (flags & VFS_OPEN_WRITE))
-        ext4_flags = O_RDWR;
+    /* Allocation may need to preserve existing bytes even for a write-only
+     * VFS handle. The VFS wrapper still enforces the requested access mode. */
+    int ext4_flags = (flags & VFS_OPEN_WRITE) ? O_RDWR : O_RDONLY;
     if (flags & VFS_OPEN_CREATE) ext4_flags |= O_CREAT;
     if (flags & VFS_OPEN_TRUNCATE) ext4_flags |= O_TRUNC;
     if (flags & VFS_OPEN_APPEND) ext4_flags |= O_APPEND;
@@ -320,19 +320,71 @@ static int lwext4_truncate_file(void *opaque, uint64_t size) {
     uint64_t current = ext4_fsize(&file->file);
     if (size <= current)
         return ext4_ftruncate(&file->file, size) == 0 ? 0 : -1;
-    if (size - current > LWEXT4_MAX_TRUNCATE_EXTEND ||
-        ext4_fseek(&file->file, (int64_t)current, SEEK_SET) != 0)
+    if (size - current > LWEXT4_MAX_TRUNCATE_EXTEND)
         return -1;
-    uint8_t zeroes[512] = {0};
+    int seek_result = ext4_fseek(&file->file, (int64_t)current, SEEK_SET);
+    if (seek_result != 0) {
+        kprintf("lwext4 extend seek failed: offset=%lu rc=%d\n", current, seek_result);
+        return -1;
+    }
+    const size_t zero_size = 16384;
+    uint8_t *zeroes = kmalloc(zero_size);
+    if (!zeroes) return -1;
+    memset(zeroes, 0, zero_size);
+    int result = 0;
     while (current < size) {
-        size_t amount = (size - current) < sizeof(zeroes)
-                            ? (size_t)(size - current) : sizeof(zeroes);
+        size_t amount = (size - current) < zero_size
+                            ? (size_t)(size - current) : zero_size;
         size_t written = 0;
-        if (ext4_fwrite(&file->file, zeroes, amount, &written) != 0 ||
-            written != amount) return -1;
+        int write_result = ext4_fwrite(&file->file, zeroes, amount, &written);
+        if (write_result != 0 || written != amount) {
+            kprintf("lwext4 extend write failed: offset=%lu size=%lu wrote=%lu rc=%d\n",
+                    current, (uint64_t)amount, (uint64_t)written, write_result);
+            result = -1;
+            break;
+        }
         current += written;
     }
-    return 0;
+    kfree(zeroes);
+    return result;
+}
+
+static int lwext4_allocate_file(void *opaque, uint64_t offset, uint64_t length) {
+    lwext4_file_t *file = opaque;
+    if (!file || !file->mount || !file->mount->active || file->mount->read_only ||
+        !length || offset > INT64_MAX || length > (uint64_t)INT64_MAX - offset)
+        return -1;
+    uint64_t old_size = ext4_fsize(&file->file);
+    uint64_t end = offset + length;
+    /* fallocate may exceed the per-truncate extension limit, including for
+     * a large application cache. Allocate in bounded extensions. */
+    uint64_t current = old_size;
+    while (current < end) {
+        uint64_t extension = end - current;
+        if (extension > LWEXT4_MAX_TRUNCATE_EXTEND)
+            extension = LWEXT4_MAX_TRUNCATE_EXTEND;
+        current += extension;
+        if (lwext4_truncate_file(file, current) != 0) return -1;
+    }
+    /* Writing the existing bytes back also allocates any holes in an imported
+     * sparse file. New bytes were allocated by the extension above. */
+    uint64_t stop = end < old_size ? end : old_size;
+    if (offset >= stop) return 0;
+    uint8_t *buffer = kmalloc(4096);
+    if (!buffer) return -1;
+    int rc = 0;
+    while (offset < stop) {
+        size_t amount = stop - offset < 4096 ? (size_t)(stop - offset) : 4096;
+        size_t read = 0, written = 0;
+        if (ext4_fseek(&file->file, (int64_t)offset, SEEK_SET) != 0 ||
+            ext4_fread(&file->file, buffer, amount, &read) != 0 || read != amount ||
+            ext4_fseek(&file->file, (int64_t)offset, SEEK_SET) != 0 ||
+            ext4_fwrite(&file->file, buffer, amount, &written) != 0 ||
+            written != amount) { rc = -1; break; }
+        offset += amount;
+    }
+    kfree(buffer);
+    return rc;
 }
 
 static int lwext4_open_dir(void *context, const char *relative, void **out) {
@@ -464,7 +516,7 @@ static int lwext4_unlink(void *context, const char *relative) {
 }
 
 static int lwext4_rename(void *context, const char *old_relative,
-                         const char *new_relative) {
+                         const char *new_relative, int no_replace) {
     lwext4_mount_state_t *mount = context;
     if (!mount || !mount->active || mount->read_only) return -1;
     char *paths = kmalloc(8192);
@@ -482,6 +534,10 @@ static int lwext4_rename(void *context, const char *old_relative,
     int destination_exists =
         lwext4_stat_path(mount, new_relative, &destination_info) == 0;
     if (destination_exists) {
+        if (no_replace) {
+            kfree(paths);
+            return VFS_RENAME_EXISTS;
+        }
         if (strcmp(old_path, new_path) == 0 ||
             (info.inode && destination_info.inode &&
              info.inode == destination_info.inode)) {
@@ -552,7 +608,8 @@ static const vfs_backend_t lwext4_vfs_backend = {
     .fstat = lwext4_fstat,
     .statfs = lwext4_statfs,
     .sync = lwext4_sync_file,
-    .truncate = lwext4_truncate_file
+    .truncate = lwext4_truncate_file,
+    .allocate = lwext4_allocate_file
 };
 
 int lwext4_vfs_mount(uint32_t device_id, uint64_t first_sector,

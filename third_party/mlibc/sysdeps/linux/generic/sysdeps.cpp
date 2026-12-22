@@ -96,8 +96,26 @@ pid_t Sysdeps<FutexTid>::operator()() {
 }
 
 int Sysdeps<AnonAllocate>::operator()(size_t size, void **pointer) {
-	return sysdep<VmMap>(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS,
-			-1, 0, pointer);
+	int error = sysdep<VmMap>(nullptr, size, PROT_READ | PROT_WRITE,
+			MAP_PRIVATE | MAP_ANONYMOUS, -1, 0, pointer);
+#ifdef MLIBC_TRACE_ANON_ALLOCATIONS
+	// Temporary allocation diagnostics use a raw write to avoid recursion.
+	if (size == 0x80000 || error || (!error && (uintptr_t)*pointer < 0x100000)) {
+		char line[] = "anon map size=0000000000000000 ptr=0000000000000000 err=0000000000000000\n";
+		auto hex = [](char *out, uintptr_t value) {
+			const char *digits = "0123456789abcdef";
+			for (int i = 15; i >= 0; --i) {
+				out[i] = digits[value & 15];
+				value >>= 4;
+			}
+		};
+		hex(line + 14, size);
+		hex(line + 35, error ? 0 : (uintptr_t)*pointer);
+		hex(line + 56, error);
+		do_syscall(SYS_write, 2, line, sizeof(line) - 1);
+	}
+#endif
+	return error;
 }
 int Sysdeps<AnonFree>::operator()(void *pointer, size_t size) {
 	return sysdep<VmUnmap>(pointer, size);

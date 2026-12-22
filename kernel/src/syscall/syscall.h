@@ -39,5 +39,7 @@ int syscall_lwip_socket_service_start(void);
 void syscall_futex_timeout_locked(struct thread *thread);
 /* Called before a user thread is marked dead; caller holds scheduler lock. */
 void syscall_thread_exit_locked(struct thread *thread);
+/* Release VFS ownership once the terminated thread has stopped running. */
+void syscall_vfs_thread_exit_locked(struct thread *thread);
 
 #endif

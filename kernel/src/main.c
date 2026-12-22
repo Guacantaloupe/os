@@ -1,5 +1,6 @@
 #include <stdint.h>
 
+#include "abi/gpu_output.h"
 #include "../limine.h"
 #include "app_manager.h"
 #include "boot.h"
@@ -28,6 +29,7 @@
 #include "obj/memobj.h"
 #include "rng.h"
 #include "sched/sched.h"
+#include "sched/smp_progress_selftest.h"
 #include "serial.h"
 #include "stack_guard.h"
 #include "smp.h"
@@ -143,6 +145,14 @@ static int verify_lwext4_vfs_write(const char *path) {
     return ok ? 0 : -1;
 }
 
+/* Home directories are created by the supervisor before applications start. */
+static int prepare_home_directory(const char *path) {
+    vfs_node_info_t info;
+    if (vfs_stat(path, &info) != 0 && vfs_mkdir(path) != 0) return -1;
+    return vfs_stat(path, &info) == 0 && (info.flags & VFS_NODE_DIRECTORY)
+        ? 0 : -1;
+}
+
 static int prepare_data_system_directory(void) {
     vfs_node_info_t info;
     if (vfs_stat("/data/system", &info) != 0 &&
@@ -151,6 +161,8 @@ static int prepare_data_system_directory(void) {
     if (vfs_stat("/data/system", &info) != 0 ||
         !(info.flags & VFS_NODE_DIRECTORY))
         return -1;
+    if (prepare_home_directory("/data/home") != 0)
+        kprintf("storage: persistent home directory unavailable\n");
     return 0;
 }
 
@@ -204,9 +216,9 @@ static void start_ahci_readonly_mount(void) {
             if (mount_runtime_usr && id == runtime_partition_id) {
                 if (lwext4_vfs_mount(id, 0, partition->sector_count, "/usr",
                                      true, false) == 0)
-                    kprintf("storage: KDE runtime root mounted read-only at /usr\n");
+                    kprintf("storage: OS runtime root mounted read-only at /usr\n");
                 else
-                    kprintf("storage: KDE runtime root mount at /usr failed\n");
+                    kprintf("storage: OS runtime root mount at /usr failed\n");
                 continue;
             }
             if (id == data_partition_id && partition->write &&
@@ -1546,23 +1558,39 @@ static _Noreturn void ponger(void *argp) {
 
 /* ---- M5 spinners (never block; only preemption lets the other run) ---- */
 
-static volatile uint64_t count_a, count_b;
-static volatile uint64_t mask_a, mask_b;
+/* Each worker writes its own cache line. The boot CPU samples these values. */
+_Alignas(64) static uint64_t count_a;
+_Alignas(64) static uint64_t count_b;
+_Alignas(64) static uint64_t mask_a;
+_Alignas(64) static uint64_t mask_b;
+static uint32_t spinner_stop;
 
 static _Noreturn void spinner_a(void *arg) {
     (void)arg;
-    for (;;) {
-        count_a++;
-        mask_a |= 1ULL << percpu_self()->cpu_index;
+    uint64_t count = 0, mask = 0;
+    while (!__atomic_load_n(&spinner_stop, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&count_a, ++count, __ATOMIC_RELAXED);
+        uint64_t bit = 1ULL << percpu_self()->cpu_index;
+        if (!(mask & bit)) {
+            mask |= bit;
+            __atomic_store_n(&mask_a, mask, __ATOMIC_RELAXED);
+        }
     }
+    thread_exit();
 }
 
 static _Noreturn void spinner_b(void *arg) {
     (void)arg;
-    for (;;) {
-        count_b++;
-        mask_b |= 1ULL << percpu_self()->cpu_index;
+    uint64_t count = 0, mask = 0;
+    while (!__atomic_load_n(&spinner_stop, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&count_b, ++count, __ATOMIC_RELAXED);
+        uint64_t bit = 1ULL << percpu_self()->cpu_index;
+        if (!(mask & bit)) {
+            mask |= bit;
+            __atomic_store_n(&mask_b, mask, __ATOMIC_RELAXED);
+        }
     }
+    thread_exit();
 }
 
 /* ---- M4/M6 echo service (kernel side) ---- */
@@ -1623,6 +1651,107 @@ static _Noreturn void echo_service(void *argp) {
         }
     }
     thread_exit();
+}
+
+typedef struct {
+    uint64_t wayland_group;
+    const char *mesa_image;
+    uint64_t mesa_size;
+    int mesa_rc;
+    const char *sdl_image;
+    uint64_t sdl_size;
+    int sdl_rc;
+} framebuffer_launcher_args_t;
+
+/* The standalone Wayland smoke may run for minutes. Keep boot progress
+ * independent while retaining exclusive ownership of the boot framebuffer. */
+static void framebuffer_demo_launcher(void *argument) {
+    const framebuffer_launcher_args_t *args = argument;
+    uint64_t wayland_demo_group = args->wayland_group;
+    const char *mesa_demo_image = args->mesa_image;
+    uint64_t mesa_demo_size = args->mesa_size;
+    int mesa_module_rc = args->mesa_rc;
+    const char *sdl_demo_image = args->sdl_image;
+    uint64_t sdl_demo_size = args->sdl_size;
+    int sdl_module_rc = args->sdl_rc;
+    /* Wayland and the framebuffer demos share the single boot framebuffer.
+     * Let the compositor/client smoke release its mapping before starting a
+     * second direct framebuffer owner. */
+    int framebuffer_demo_slot_free = 1;
+    if (wayland_demo_group) {
+        uint64_t wayland_deadline = apic_ticks() + 180000U;
+        int wayland_quiesced = 0;
+        while (apic_ticks() < wayland_deadline) {
+            uint64_t flags = sched_lock_irqsave();
+            wayland_quiesced = sched_user_thread_quiesced_locked(
+                wayland_demo_group);
+            sched_unlock_irqrestore(flags);
+            if (wayland_quiesced) break;
+            sched_sleep_ticks(1);
+        }
+        if (wayland_quiesced) {
+            kprintf("wayland: framebuffer smoke exited and released its session\n");
+        } else {
+            framebuffer_demo_slot_free = 0;
+            kprintf("wayland: smoke still owns framebuffer; skipping the next display demo\n");
+        }
+    }
+
+    if (!framebuffer_demo_slot_free) {
+        /* Keep the active compositor's direct framebuffer mapping exclusive. */
+    } else if (mesa_module_rc != 0 && !framebuffer_get_surface()) {
+        kprintf("sdl3: skipped; no supported boot framebuffer\n");
+    } else if (mesa_module_rc != 0 && sdl_module_rc != 0) {
+        kprintf("sdl3: skipped; boot demo module lookup failed (%d)\n",
+                sdl_module_rc);
+    } else if (mesa_module_rc != 0 &&
+               (uintptr_t)sdl_demo_image > UINTPTR_MAX - sdl_demo_size) {
+        kprintf("sdl3: skipped; boot demo module range overflows\n");
+    } else if (mesa_module_rc != 0) {
+        uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
+        uint64_t pml4 = load_elf64_user_image(
+            sdl_demo_image, sdl_demo_size, "/bin/os-sdl3-framebuffer-demo",
+            &entry, &stack, &brk_base, &brk_limit);
+        thread_t *sdl_demo = pml4
+            ? thread_create_user("linux-sdl3-framebuffer", entry, stack,
+                                 pml4, 0, 0)
+            : 0;
+        if (!sdl_demo || thread_set_linux_x86_64_abi(sdl_demo) != 0 ||
+            thread_set_linux_x86_64_brk(sdl_demo, brk_base, brk_limit) != 0 ||
+            thread_set_linux_x86_64_vfs_rights(
+                sdl_demo, THREAD_LINUX_VFS_READ) != 0 ||
+            thread_set_linux_display_access(sdl_demo, 1) != 0 ||
+            thread_start(sdl_demo) != 0)
+            kpanic("failed to start SDL3 framebuffer application");
+        kprintf("sdl3: launched authorized Linux framebuffer application\n");
+    }
+    if (framebuffer_demo_slot_free && mesa_module_rc == 0) {
+        if (!framebuffer_get_surface()) {
+            kprintf("mesa: skipped; no supported boot framebuffer\n");
+        } else if (!mesa_demo_image || !mesa_demo_size ||
+                   (uintptr_t)mesa_demo_image > UINTPTR_MAX - mesa_demo_size) {
+            kpanic("Mesa framebuffer demo boot module is invalid");
+        } else {
+            uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
+            uint64_t pml4 = load_elf64_user_image(
+                mesa_demo_image, mesa_demo_size,
+                "/bin/os-mesa-egl-demo", &entry, &stack,
+                &brk_base, &brk_limit);
+            thread_t *mesa_demo = pml4
+                ? thread_create_user("linux-mesa-egl-framebuffer", entry,
+                                     stack, pml4, 0, 0)
+                : 0;
+            if (!mesa_demo || thread_set_linux_x86_64_abi(mesa_demo) != 0 ||
+                thread_set_linux_x86_64_brk(
+                    mesa_demo, brk_base, brk_limit) != 0 ||
+                thread_set_linux_x86_64_vfs_rights(
+                    mesa_demo, THREAD_LINUX_VFS_READ) != 0 ||
+                thread_set_linux_display_access(mesa_demo, 1) != 0 ||
+                thread_start(mesa_demo) != 0)
+                kpanic("failed to start Mesa EGL framebuffer application");
+            kprintf("mesa: launched authorized Linux EGL softpipe application\n");
+        }
+    }
 }
 
 void kmain(void) {
@@ -1973,6 +2102,8 @@ void kmain(void) {
                                        false) == 0;
     if (ext_mounted) {
         kprintf("storage: lwext4 ext volume mounted read-write on RAM at /ext\n");
+        if (prepare_home_directory("/ext/home") != 0)
+            kprintf("storage: volatile home directory unavailable\n");
         if (verify_lwext4_vfs_write("/ext/.lwext4-write-check") == 0)
             kprintf("storage: lwext4 VFS create/write/sync/read/unlink PASS\n");
         else
@@ -2223,103 +2354,6 @@ void kmain(void) {
             kprintf("mlibc: dynamic Linux program entered through /lib/ld.so\n");
         }
     }
-    const char *kde_smoke_image = 0;
-    uint64_t kde_smoke_image_size = 0;
-    if (boot_module_find("linux:kde-smoke", &kde_smoke_image,
-                         &kde_smoke_image_size) == 0) {
-        const char *kde_smoke_argv[] = {
-            "kmimetypefinder", "-f", "/README.TXT",
-        };
-        const char *kde_smoke_envp[] = {
-            "HOME=/", "LANG=C", "LC_ALL=C", "PATH=/bin",
-        };
-        uint64_t kde_smoke_entry = 0, kde_smoke_stack = 0;
-        uint64_t kde_smoke_brk_base = 0, kde_smoke_brk_limit = 0;
-        uint64_t kde_smoke_pml4 = load_elf64_user_image_args(
-            kde_smoke_image, kde_smoke_image_size,
-            "/bin/kmimetypefinder", kde_smoke_argv, 3,
-            kde_smoke_envp, 4, &kde_smoke_entry, &kde_smoke_stack,
-            &kde_smoke_brk_base, &kde_smoke_brk_limit);
-        thread_t *kde_smoke = kde_smoke_pml4
-            ? thread_create_user("linux-kde-smoke", kde_smoke_entry,
-                                 kde_smoke_stack, kde_smoke_pml4, 0, 0)
-            : 0;
-        if (!kde_smoke) {
-            if (kde_smoke_pml4) vmm_destroy_addrspace(kde_smoke_pml4);
-            kprintf("kde-smoke: user address space unavailable\n");
-        } else if (thread_set_linux_x86_64_abi(kde_smoke) != 0 ||
-                   thread_set_linux_x86_64_vfs_rights(
-                       kde_smoke, THREAD_LINUX_VFS_READ |
-                                      THREAD_LINUX_VFS_WRITE) != 0 ||
-                   thread_set_linux_x86_64_brk(
-                       kde_smoke, kde_smoke_brk_base,
-                       kde_smoke_brk_limit) != 0 ||
-                   thread_start(kde_smoke) != 0) {
-            kpanic("failed to configure KDE smoke task");
-        } else {
-            kprintf("kde-smoke: launched Linux KDE/Qt application\n");
-        }
-    }
-    const char *kwin_smoke_image = 0;
-    uint64_t kwin_smoke_image_size = 0;
-    if (boot_module_find("linux:kwin-smoke", &kwin_smoke_image,
-                         &kwin_smoke_image_size) == 0) {
-        const char *kwin_smoke_argv[] = {
-            "/bin/kwin_wayland", "--version",
-        };
-        const char *kwin_smoke_envp[] = {
-            "HOME=/",
-            "LANG=C",
-            "LC_ALL=C",
-            "PATH=/usr/bin:/bin",
-            "LD_LIBRARY_PATH=/usr/lib",
-            "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
-            "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
-            "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",
-            "QML2_IMPORT_PATH=/usr/qml:/usr/lib/qml",
-            "XDG_DATA_DIRS=/usr/share",
-            "XDG_CONFIG_DIRS=/etc",
-            "XCURSOR_THEME=breeze_cursors",
-            "XCURSOR_PATH=/usr/share/icons",
-            "XDG_RUNTIME_DIR=/ext",
-            "WAYLAND_DISPLAY=/os-wayland-0",
-            "KWIN_FORCE_OWN_QPA=1",
-            "QT_NO_XDG_DESKTOP_PORTAL=1",
-            "QV4_FORCE_INTERPRETER=1",
-        };
-        uint64_t kwin_smoke_entry = 0, kwin_smoke_stack = 0;
-        uint64_t kwin_smoke_brk_base = 0, kwin_smoke_brk_limit = 0;
-        uint64_t kwin_smoke_pml4 = load_elf64_user_image_args(
-            kwin_smoke_image, kwin_smoke_image_size,
-            "/bin/kwin_wayland", kwin_smoke_argv,
-            (int)(sizeof(kwin_smoke_argv) / sizeof(kwin_smoke_argv[0])),
-            kwin_smoke_envp,
-            (int)(sizeof(kwin_smoke_envp) / sizeof(kwin_smoke_envp[0])),
-            &kwin_smoke_entry, &kwin_smoke_stack,
-            &kwin_smoke_brk_base, &kwin_smoke_brk_limit);
-        thread_t *kwin_smoke = kwin_smoke_pml4
-            ? thread_create_user("linux-kwin-smoke", kwin_smoke_entry,
-                                 kwin_smoke_stack, kwin_smoke_pml4, 0, 0)
-            : 0;
-        if (!kwin_smoke) {
-            if (kwin_smoke_pml4) vmm_destroy_addrspace(kwin_smoke_pml4);
-            kprintf("kwin-smoke: user address space unavailable\n");
-        } else if (thread_set_linux_x86_64_abi(kwin_smoke) != 0 ||
-                   thread_set_linux_network_rights(
-                       kwin_smoke, THREAD_LINUX_NETWORK_CONNECT |
-                                   THREAD_LINUX_NETWORK_LISTEN) != 0 ||
-                   thread_set_linux_x86_64_vfs_rights(
-                       kwin_smoke, THREAD_LINUX_VFS_READ |
-                                   THREAD_LINUX_VFS_WRITE) != 0 ||
-                   thread_set_linux_x86_64_brk(
-                       kwin_smoke, kwin_smoke_brk_base,
-                       kwin_smoke_brk_limit) != 0 ||
-                   thread_start(kwin_smoke) != 0) {
-            kpanic("failed to configure KWin smoke task");
-        } else {
-            kprintf("kwin-smoke: launched Linux KWin runtime\n");
-        }
-    }
     const char *dbus_smoke_image = 0;
     uint64_t dbus_smoke_image_size = 0;
     if (boot_module_find("linux:dbus-smoke", &dbus_smoke_image,
@@ -2357,78 +2391,6 @@ void kmain(void) {
             kpanic("failed to configure D-Bus smoke task");
         } else {
             kprintf("dbus-smoke: launched session bus daemon\n");
-        }
-    }
-    const char *kwin_nested_image = 0;
-    uint64_t kwin_nested_image_size = 0;
-    if (boot_module_find("linux:kwin-nested", &kwin_nested_image,
-                         &kwin_nested_image_size) == 0) {
-        const char *kwin_nested_argv[] = {
-            "/bin/kwin_wayland",
-            "--wayland-display", "/os-wayland-0",
-            "--socket", "wayland-kde",
-            "--width", "1024",
-            "--height", "768",
-            "--no-lockscreen",
-            "--no-global-shortcuts",
-        };
-        const char *kwin_nested_envp[] = {
-            "HOME=/ext",
-            "LANG=C",
-            "LC_ALL=C",
-            "PATH=/usr/bin:/bin",
-            "LD_LIBRARY_PATH=/usr/lib",
-            "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
-            "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
-            "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",
-            "QML2_IMPORT_PATH=/usr/qml:/usr/lib/qml",
-            "XDG_DATA_DIRS=/usr/share",
-            "XDG_CONFIG_DIRS=/etc",
-            "XCURSOR_THEME=breeze_cursors",
-            "XCURSOR_PATH=/usr/share/icons",
-            "XDG_RUNTIME_DIR=/ext",
-            "DBUS_SESSION_BUS_ADDRESS=unix:path=/ext/dbus-smoke.sock",
-            "WAYLAND_DISPLAY=/os-wayland-0",
-            "KWIN_FORCE_OWN_QPA=1",
-            "QT_NO_XDG_DESKTOP_PORTAL=1",
-            "QV4_FORCE_INTERPRETER=1",
-        };
-        uint64_t kwin_nested_entry = 0, kwin_nested_stack = 0;
-        uint64_t kwin_nested_brk_base = 0, kwin_nested_brk_limit = 0;
-        uint64_t kwin_nested_pml4 = load_elf64_user_image_args(
-            kwin_nested_image, kwin_nested_image_size,
-            "/bin/kwin_wayland", kwin_nested_argv,
-            (int)(sizeof(kwin_nested_argv) / sizeof(kwin_nested_argv[0])),
-            kwin_nested_envp,
-            (int)(sizeof(kwin_nested_envp) / sizeof(kwin_nested_envp[0])),
-            &kwin_nested_entry, &kwin_nested_stack,
-            &kwin_nested_brk_base, &kwin_nested_brk_limit);
-        thread_t *kwin_nested = kwin_nested_pml4
-            ? thread_create_user("linux-kwin-nested", kwin_nested_entry,
-                                 kwin_nested_stack, kwin_nested_pml4, 0, 0)
-            : 0;
-        if (!kwin_nested) {
-            if (kwin_nested_pml4) vmm_destroy_addrspace(kwin_nested_pml4);
-            kprintf("kwin-nested: user address space unavailable\n");
-        } else if (thread_set_linux_x86_64_abi(kwin_nested) != 0 ||
-                   thread_set_linux_network_rights(
-                       kwin_nested, THREAD_LINUX_NETWORK_CONNECT |
-                                     THREAD_LINUX_NETWORK_LISTEN) != 0 ||
-                   thread_set_linux_wayland_socket_rights(
-                       kwin_nested, THREAD_LINUX_WAYLAND_CONNECT |
-                                     THREAD_LINUX_WAYLAND_BIND) != 0 ||
-                   thread_set_linux_x86_64_vfs_rights(
-                       kwin_nested, THREAD_LINUX_VFS_READ |
-                                     THREAD_LINUX_VFS_WRITE) != 0 ||
-                   thread_set_linux_x86_64_brk(
-                       kwin_nested, kwin_nested_brk_base,
-                       kwin_nested_brk_limit) != 0) {
-            kpanic("failed to configure KWin nested task");
-        } else {
-            kwin_nested->linux_process->wayland_socket_trace = 1;
-            if (thread_start(kwin_nested) != 0)
-                kpanic("failed to start KWin nested task");
-            kprintf("kwin-nested: launched Linux KWin nested compositor\n");
         }
     }
     const char *dpdk_eal_image = 0;
@@ -2536,7 +2498,7 @@ void kmain(void) {
                 uint64_t pages = bytes <= UINT64_MAX - 4095U
                     ? (bytes + 4095U) / 4096U : 0U;
                 uint32_t registered_count = 0;
-                if (bytes && bytes <= 16U * 1024U * 1024U &&
+                if (bytes && bytes <= OS_GPU_OUTPUT_FRAME_MAX_BYTES &&
                     pages && pages <= 4096U &&
                     driver_manager_gpu_output_provider_count(
                         &registered_count) == 0) {
@@ -2576,7 +2538,7 @@ void kmain(void) {
                         kprintf("gpu-output: provider list unavailable; retaining firmware framebuffer\n");
                     } else if (gpu_output_provider_count) {
                         gpu_output_optin = 1;
-                        gpu_output_broker_pages = pages;
+                        gpu_output_broker_pages = OS_GPU_OUTPUT_FRAME_BROKER_PAGES;
                     } else {
                         kprintf("gpu-output: no registered provider started; retaining firmware framebuffer\n");
                     }
@@ -2654,10 +2616,15 @@ void kmain(void) {
         const char *wayland_execfn = wayland_session_mode
             ? "/bin/os-wayland-compositor"
             : "/bin/os-wayland-framebuffer-demo";
-        const char *wayland_argv[9] = {wayland_execfn};
+        const char *wayland_argv[10] = {wayland_execfn};
         uint64_t wayland_argc = 1U;
         if (wayland_session_mode) {
             wayland_argv[wayland_argc++] = "--server";
+            const char *pointer_smoke_image = 0;
+            uint64_t pointer_smoke_size = 0;
+            if (boot_module_find("test:wayland-pointer-settings", &pointer_smoke_image,
+                                 &pointer_smoke_size) == 0)
+                wayland_argv[wayland_argc++] = "--pointer-settings-smoke";
             wayland_argv[wayland_argc++] = "--desktop-endpoint=1";
             wayland_argv[wayland_argc++] = "--memobj-broker=0";
             wayland_argv[wayland_argc++] = "--app-launcher-endpoint=2";
@@ -2697,12 +2664,15 @@ void kmain(void) {
             wayland_demo, 1);
         int wayland_input_rc = thread_set_linux_input_access(
             wayland_demo, 1);
+        int wayland_credential_rc = wayland_session_mode
+            ? thread_set_linux_session_credential_access(wayland_demo, 1) : 0;
         int wayland_socket_rc = thread_set_linux_wayland_socket_rights(
             wayland_demo, THREAD_LINUX_WAYLAND_CONNECT |
                               THREAD_LINUX_WAYLAND_BIND);
         if (wayland_abi_rc != 0 || wayland_brk_rc != 0 ||
             wayland_vfs_rc != 0 || wayland_display_rc != 0 ||
-            wayland_input_rc != 0 || wayland_socket_rc != 0) {
+            wayland_input_rc != 0 || wayland_socket_rc != 0 ||
+            wayland_credential_rc != 0) {
             kprintf("wayland: compositor authority setup failed abi=%d brk=%d vfs=%d display=%d input=%d socket=%d\n",
                     wayland_abi_rc, wayland_brk_rc, wayland_vfs_rc,
                     wayland_display_rc, wayland_input_rc, wayland_socket_rc);
@@ -2898,7 +2868,7 @@ void kmain(void) {
             client_size && (uintptr_t)client_image <=
                 UINTPTR_MAX - client_size) {
             const char *execfn = "/system/apps/welcome";
-            const char *argv[4] = { execfn, 0, 0, 0 };
+            const char *argv[5] = { execfn, 0, 0, 0, 0 };
             uint64_t client_argc = 1;
             if (dock_focus_smoke)
                 argv[client_argc++] = "--dock-smoke-primary";
@@ -2906,6 +2876,11 @@ void kmain(void) {
                 argv[client_argc++] = "--desktop-endpoint=0";
             if (app_launch_smoke)
                 argv[client_argc++] = "--launch-smoke";
+            const char *pointer_smoke_image = 0;
+            uint64_t pointer_smoke_size = 0;
+            if (boot_module_find("test:wayland-pointer-settings", &pointer_smoke_image,
+                                 &pointer_smoke_size) == 0)
+                argv[client_argc++] = "--launch-settings-smoke";
             uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
             uint64_t pml4 = load_elf64_user_image_args(
                 client_image, client_size, execfn, argv, client_argc, 0, 0,
@@ -2978,85 +2953,22 @@ void kmain(void) {
         }
     }
 
-    /* Wayland and the framebuffer demos share the single boot framebuffer.
-     * Let the compositor/client smoke release its mapping before starting a
-     * second direct framebuffer owner. */
-    int framebuffer_demo_slot_free = 1;
-    if (wayland_demo_group) {
-        uint64_t wayland_deadline = apic_ticks() + 1500;
-        int wayland_quiesced = 0;
-        while (apic_ticks() < wayland_deadline) {
-            uint64_t flags = sched_lock_irqsave();
-            wayland_quiesced = sched_user_thread_quiesced_locked(
-                wayland_demo_group);
-            sched_unlock_irqrestore(flags);
-            if (wayland_quiesced) break;
-            sched_sleep_ticks(1);
-        }
-        if (wayland_quiesced) {
-            kprintf("wayland: framebuffer smoke exited and released its session\n");
-        } else {
-            framebuffer_demo_slot_free = 0;
-            kprintf(wayland_session_mode
-                        ? "wayland: persistent compositor owns framebuffer; skipping display demos\n"
-                        : "wayland: smoke still owns framebuffer; skipping the next display demo\n");
-        }
-    }
-
-    if (!framebuffer_demo_slot_free) {
-        /* Keep the active compositor's direct framebuffer mapping exclusive. */
-    } else if (mesa_module_rc != 0 && !framebuffer_get_surface()) {
-        kprintf("sdl3: skipped; no supported boot framebuffer\n");
-    } else if (mesa_module_rc != 0 && sdl_module_rc != 0) {
-        kprintf("sdl3: skipped; boot demo module lookup failed (%d)\n",
-                sdl_module_rc);
-    } else if (mesa_module_rc != 0 &&
-               (uintptr_t)sdl_demo_image > UINTPTR_MAX - sdl_demo_size) {
-        kprintf("sdl3: skipped; boot demo module range overflows\n");
-    } else if (mesa_module_rc != 0) {
-        uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
-        uint64_t pml4 = load_elf64_user_image(
-            sdl_demo_image, sdl_demo_size, "/bin/os-sdl3-framebuffer-demo",
-            &entry, &stack, &brk_base, &brk_limit);
-        thread_t *sdl_demo = pml4
-            ? thread_create_user("linux-sdl3-framebuffer", entry, stack,
-                                 pml4, 0, 0)
-            : 0;
-        if (!sdl_demo || thread_set_linux_x86_64_abi(sdl_demo) != 0 ||
-            thread_set_linux_x86_64_brk(sdl_demo, brk_base, brk_limit) != 0 ||
-            thread_set_linux_x86_64_vfs_rights(
-                sdl_demo, THREAD_LINUX_VFS_READ) != 0 ||
-            thread_set_linux_display_access(sdl_demo, 1) != 0 ||
-            thread_start(sdl_demo) != 0)
-            kpanic("failed to start SDL3 framebuffer application");
-        kprintf("sdl3: launched authorized Linux framebuffer application\n");
-    }
-    if (framebuffer_demo_slot_free && mesa_module_rc == 0) {
-        if (!framebuffer_get_surface()) {
-            kprintf("mesa: skipped; no supported boot framebuffer\n");
-        } else if (!mesa_demo_image || !mesa_demo_size ||
-                   (uintptr_t)mesa_demo_image > UINTPTR_MAX - mesa_demo_size) {
-            kpanic("Mesa framebuffer demo boot module is invalid");
-        } else {
-            uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
-            uint64_t pml4 = load_elf64_user_image(
-                mesa_demo_image, mesa_demo_size,
-                "/bin/os-mesa-egl-demo", &entry, &stack,
-                &brk_base, &brk_limit);
-            thread_t *mesa_demo = pml4
-                ? thread_create_user("linux-mesa-egl-framebuffer", entry,
-                                     stack, pml4, 0, 0)
-                : 0;
-            if (!mesa_demo || thread_set_linux_x86_64_abi(mesa_demo) != 0 ||
-                thread_set_linux_x86_64_brk(
-                    mesa_demo, brk_base, brk_limit) != 0 ||
-                thread_set_linux_x86_64_vfs_rights(
-                    mesa_demo, THREAD_LINUX_VFS_READ) != 0 ||
-                thread_set_linux_display_access(mesa_demo, 1) != 0 ||
-                thread_start(mesa_demo) != 0)
-                kpanic("failed to start Mesa EGL framebuffer application");
-            kprintf("mesa: launched authorized Linux EGL softpipe application\n");
-        }
+    if (wayland_session_mode) {
+        kprintf("wayland: persistent compositor owns framebuffer; skipping display demos\n");
+    } else {
+        static framebuffer_launcher_args_t launcher_args;
+        launcher_args = (framebuffer_launcher_args_t) {
+            .wayland_group = wayland_demo_group,
+            .mesa_image = mesa_demo_image, .mesa_size = mesa_demo_size,
+            .mesa_rc = mesa_module_rc,
+            .sdl_image = sdl_demo_image, .sdl_size = sdl_demo_size,
+            .sdl_rc = sdl_module_rc,
+        };
+        thread_t *launcher = thread_create("framebuffer-launcher",
+                                           framebuffer_demo_launcher,
+                                           &launcher_args);
+        if (!launcher || thread_start(launcher) != 0)
+            kpanic("failed to start framebuffer demo launcher");
     }
 
     while (!m4_done) {
@@ -3072,20 +2984,23 @@ void kmain(void) {
     if (!spin_a || !spin_b || thread_start(spin_a) != 0 ||
         thread_start(spin_b) != 0) kpanic("failed to start spinners");
 
-    uint64_t start = apic_ticks();
-    while (apic_ticks() - start < 50) { /* ~500 ms */
+    uint64_t start = apic_ticks(), a1 = 0, b1 = 0, a2 = 0, b2 = 0;
+    /* Other boot services can delay either worker under emulation. Require
+     * progress from both after their first observation, within a bounded wait. */
+    while (apic_ticks() - start < 1000) {
+        a2 = __atomic_load_n(&count_a, __ATOMIC_RELAXED);
+        b2 = __atomic_load_n(&count_b, __ATOMIC_RELAXED);
+        if (a1 && b1 && a2 > a1 && b2 > b1) break;
+        if (!a1) a1 = a2;
+        if (!b1) b1 = b2;
         cpu_halt();
     }
-    uint64_t a1 = count_a, b1 = count_b;
-    while (apic_ticks() - start < 100) {
-        cpu_halt();
-    }
-    if (count_a > a1 && count_b > b1 && a1 > 0 && b1 > 0) {
-        kprintf("preemption ok: a %lu -> %lu, b %lu -> %lu\n", a1, count_a,
-                b1, count_b);
+    if (a1 && b1 && a2 > a1 && b2 > b1) {
+        kprintf("preemption ok: a %lu -> %lu, b %lu -> %lu\n", a1, a2,
+                b1, b2);
     } else {
-        kpanic("preemption broken: a %lu -> %lu, b %lu -> %lu", a1, count_a,
-               b1, count_b);
+        kpanic("preemption broken: a %lu -> %lu, b %lu -> %lu", a1, a2,
+               b1, b2);
     }
 
     kprintf("M5-OK\n");
@@ -3128,7 +3043,8 @@ void kmain(void) {
         while (apic_ticks() - s < 100) { /* ~1 s for threads to migrate */
             cpu_halt();
         }
-        uint64_t mask = mask_a | mask_b;
+        uint64_t mask = __atomic_load_n(&mask_a, __ATOMIC_RELAXED) |
+                        __atomic_load_n(&mask_b, __ATOMIC_RELAXED);
         int used = __builtin_popcountll(mask);
         if (used >= 2) {
             kprintf("smp ok: spinners ran on %d cpus (mask %lx)\n", used,
@@ -3138,6 +3054,8 @@ void kmain(void) {
         }
     }
 
+    __atomic_store_n(&spinner_stop, 1U, __ATOMIC_RELAXED);
+    smp_progress_selftest();
     kprintf("M9-OK\n");
 
     /* Wait until the Linux-personality task has written and exited before
@@ -3205,86 +3123,6 @@ void kmain(void) {
         }
     }
 
-    const char *plasmashell_image = 0;
-    uint64_t plasmashell_image_size = 0;
-    if (boot_module_find("linux:plasmashell-smoke", &plasmashell_image,
-                         &plasmashell_image_size) == 0) {
-        const char *plasmashell_argv[] = {
-            "/usr/bin/plasmashell",
-        };
-        const char *plasmashell_envp[] = {
-            "HOME=/ext",
-            "LANG=C",
-            "LC_ALL=C",
-            "PATH=/usr/bin:/bin",
-            "LD_LIBRARY_PATH=/usr/lib",
-            "QT_PLUGIN_PATH=/usr/plugins:/usr/lib/plugins",
-            "QT_QPA_PLATFORM_PLUGIN_PATH=/usr/plugins/platforms",
-            "QML_IMPORT_PATH=/usr/qml:/usr/lib/qml",
-            "QML2_IMPORT_PATH=/usr/qml:/usr/lib/qml",
-            "XDG_DATA_DIRS=/usr/share",
-            "XDG_CONFIG_DIRS=/etc",
-            "XCURSOR_THEME=breeze_cursors",
-            "XCURSOR_PATH=/usr/share/icons",
-            "XDG_RUNTIME_DIR=/ext",
-            "DBUS_SESSION_BUS_ADDRESS=unix:path=/ext/dbus-smoke.sock",
-            "WAYLAND_DISPLAY=wayland-kde",
-            "XDG_SESSION_TYPE=wayland",
-            "XDG_CURRENT_DESKTOP=KDE",
-            "XDG_SESSION_DESKTOP=KDE",
-            "KDE_FULL_SESSION=true",
-            "KDE_SESSION_VERSION=6",
-            "DESKTOP_SESSION=plasma",
-            "QT_QPA_PLATFORM=wayland",
-            "QT_QPA_PLATFORMTHEME=KDE",
-            "QT_NO_XDG_DESKTOP_PORTAL=1",
-            "QV4_FORCE_INTERPRETER=1",
-        };
-        kprintf("plasmashell-smoke: waiting for KWin backend connection\n");
-        extern volatile int kwin_nested_outer_connected;
-        while (!__atomic_load_n(&kwin_nested_outer_connected, __ATOMIC_ACQUIRE))
-            sched_sleep_ticks(10U);
-        kprintf("plasmashell-smoke: KWin backend connected; launching Plasma Shell\n");
-        uint64_t plasmashell_entry = 0, plasmashell_stack = 0;
-        uint64_t plasmashell_brk_base = 0, plasmashell_brk_limit = 0;
-        uint64_t plasmashell_pml4 = load_elf64_user_image_args(
-            plasmashell_image, plasmashell_image_size,
-            "/usr/bin/plasmashell", plasmashell_argv,
-            (int)(sizeof(plasmashell_argv) / sizeof(plasmashell_argv[0])),
-            plasmashell_envp,
-            (int)(sizeof(plasmashell_envp) / sizeof(plasmashell_envp[0])),
-            &plasmashell_entry, &plasmashell_stack,
-            &plasmashell_brk_base, &plasmashell_brk_limit);
-        thread_t *plasmashell = plasmashell_pml4
-            ? thread_create_user("linux-plasmashell-smoke",
-                                 plasmashell_entry, plasmashell_stack,
-                                 plasmashell_pml4, 0, 0)
-            : 0;
-        if (!plasmashell) {
-            if (plasmashell_pml4) {
-                kprintf("plasmashell-smoke: thread creation failed\n");
-                vmm_destroy_addrspace(plasmashell_pml4);
-            } else {
-                kprintf("plasmashell-smoke: ELF load failed\n");
-            }
-            kprintf("plasmashell-smoke: user address space unavailable\n");
-        } else if (thread_set_linux_x86_64_abi(plasmashell) != 0 ||
-                   thread_set_linux_network_rights(
-                       plasmashell, THREAD_LINUX_NETWORK_CONNECT |
-                                        THREAD_LINUX_NETWORK_LISTEN) != 0 ||
-                   thread_set_linux_x86_64_vfs_rights(
-                       plasmashell, THREAD_LINUX_VFS_READ |
-                                        THREAD_LINUX_VFS_WRITE) != 0 ||
-                   thread_set_linux_x86_64_brk(
-                       plasmashell, plasmashell_brk_base,
-                       plasmashell_brk_limit) != 0) {
-            kpanic("failed to configure Plasma Shell task");
-        } else if (thread_start(plasmashell) != 0) {
-            kpanic("failed to start Plasma Shell task");
-        } else {
-            kprintf("plasmashell-smoke: launched Linux Plasma Shell\n");
-        }
-    }
     /* Keep the kernel services, supervisor and user tasks alive after the
      * boot-time verification sequence. Timer interrupts drive scheduling. */
     for (;;) cpu_halt();

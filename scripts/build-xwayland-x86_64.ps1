@@ -8,7 +8,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $root
-$pin = Get-Content -Raw 'config/kde-plasma-6.8.4.json' | ConvertFrom-Json
+$pin = Get-Content -Raw 'config/xwayland-dependencies.json' | ConvertFrom-Json
 $git = (Get-Command git -ErrorAction Stop).Source
 $python = 'C:\msys64\mingw64\bin\python.exe'
 $clang = 'C:\Program Files\LLVM\bin\clang.exe'
@@ -17,9 +17,9 @@ $llvmStrip = 'C:\Program Files\LLVM\bin\llvm-strip.exe'
 $pkgConfig = 'C:\msys64\mingw64\bin\pkg-config.exe'
 $source = $pin.repositories.xwayland.source
 $mesonSource = $pin.repositories.meson.source
-$build = 'build/kde-xwayland-x86_64'
+$build = 'build/xwayland-x86_64'
 $stageRoot = [IO.Path]::GetFullPath('build/xwayland-x86_64-stage')
-$crossFile = 'build/kde-xwayland-x86_64.ini'
+$crossFile = 'build/xwayland-x86_64.ini'
 
 function Invoke-PinnedCheckout([string]$Name, [string]$Url,
                                [string]$Commit, [string]$Path) {

@@ -1,5 +1,96 @@
 # Windows driver reimplementation integration status
 
+## Storport SList validation
+
+The serialized Storport SList shim validates the entire chain against its
+16-bit depth before modifying guest memory. Duplicate pushes, cyclic or
+truncated chains, and result buffers overlapping any live entry are rejected.
+The host suite covers these cases and verifies that rejected operations leave
+the header unchanged. Concurrent guest execution remains outside this model.
+
+## Storport request mapping and isolated NVMe checks
+
+The current EXECUTE_SCSI path applies the same MapBuffers policy when building
+an SRB, validating it, and handling scatter/gather queries. Mode 0 leaves
+DataBuffer null. Modes 1 and 2 map non-read/write requests and leave it null
+for read/write requests. The DMA address remains available through the
+scatter/gather interface. Mode 3, IO_CONTROL and WMI requests remain outside
+this path. See Microsoft's [Storport configuration reference](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/ns-storport-_port_configuration_information).
+
+`scripts/run-windows-stornvme-qemu.ps1` now builds an isolated boot tree and
+fails if the block endpoint is not registered. Supply a build-matched
+10.0.26100.9974 driver with `-DriverPath` when the host's installed driver
+has a different version. `-KernelImage` selects the kernel without changing
+the shared ESP. Registration alone does not verify block I/O.
+
+The 9974 StorNVMe image reports feature mask 0xC003B1B8. The default profile
+rejects the two undocumented high bits. The explicit
+`-ProbeOpaqueFeatureFlags` option retains them as metadata for experiments.
+They grant no additional operations. The driver image used in this probe has
+SHA-256 `0c93c92a08e1b4f3936643fc35204fe5dbe7a6b5d469bef27773cb6ff1e9be3d`.
+
+Discovery supports checked DPC registration and serialized Storport lock
+handles. A failed discovery discards its unused DPC registrations. The probe
+also implements extended function 81, `StorPortDelayExecution`, using bounded
+stalls for short delays and tick-rounded sleeps for longer passive delays.
+Extended function 109 writes the current IRQL to checked guest storage.
+See the [Microsoft delay contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nf-storport-storportdelayexecution).
+Discovery has a 180-second guest-clock deadline and periodic diagnostic samples.
+It enables PCI bus mastering only while a kernel-authorized DMA mapping is
+live, and disables it before discovery cleanup. The optional `-NativeDbt` flag
+selects the existing x86 native translation backend for the probe.
+The host tests cover DPC ownership, lock nesting, failure cleanup, private
+SLists and bounded feature queries. The optional `-TraceNvme` flag records
+selected QEMU NVMe events in the isolated test directory.
+
+The experimental pre-find callback receives bounded PCI resources derived
+from the kernel's cached device information. During passive initialization,
+the runner can deliver a serialized interrupt at a DBT block boundary when
+guest interrupts are enabled and no guest lock or elevated IRQL is held.
+The interrupted CPU state is restored after the ISR returns. Guest memory and
+device effects remain visible. Queued DPCs can also run at a quiescent
+boundary during passive initialization with the interrupted state restored.
+The runner uses the validated `HwMSInterruptRoutine` when supplied and passes
+message ID zero for its single bound MSI. It falls back to `HwInterrupt` when
+the miniport supplies no message routine. The implementation covers the
+runner's single guest execution stream. See the [MSI callback contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nc-storport-hw_message_signaled_interrupt_routine).
+
+### StorNVMe QEMU checkpoint
+
+The pinned StorNVMe 10.0.26100.9974 image resolves all 25 imports in the
+selected profile. With serialized DPC dispatch during passive initialization,
+a four-CPU QEMU run with an IOMMU and native DBT completes Number of Queues
+negotiation and services four interrupts. The miniport then reports
+`Initialize perf options failed` and no block endpoint is registered. The
+runner currently has no concurrent StartIo, DPC redirection, or interrupt
+affinity ranges. Its performance query reports zero supported flags and
+rejects attempts to enable them. The pinned miniport requires the first four
+flags on this path. An earlier one-queue run also failed. Block I/O remains
+unverified.
+
+`scripts/run-windows-stornvme-qemu.ps1` enables bounded, read-only guest
+state diagnostics for this test. Packaging other drivers leaves those
+diagnostics disabled unless `--trace-stornvme` is supplied. The script
+requires the pinned driver version. Windows servicing can replace the system
+copy, in which case pass the matching test image using `-DriverPath`.
+The AArch64 runner compiles with the interpreter, with hardware delegation
+still unavailable on that architecture.
+
+The AArch64 manifest generator accepts a single read-only, validated driver
+module image alongside the memory broker and managed endpoint. A software-only
+ARM64 runner was cross-compiled with the AMD64 guest image. PCI, MMIO and DMA
+delegation for Windows drivers on AArch64 remain unavailable.
+
+The bounded Storport DMA arena supports write-back allocations with checked
+address limits, boundaries, exact frees and IOVA translation. In a four-CPU
+QEMU NVMe probe, the 9974 miniport allocated DMA buffers and completed NVMe
+Identify Controller and Identify Namespace commands. Discovery then reported
+that processor information initialization failed, so the block endpoint was
+not registered. This probe does not establish read/write support for StorNVMe.
+The runtime exposes the scheduler's current CPU and online count through
+`SYS_CPU_INFO` and implements a single processor group and memory node for
+the corresponding Storport queries. Larger topologies require further work.
+
 This note records the integration state of the supplied clean-room source tree.
 The snapshot is already vendored under
 [`third_party/windows-driver-reimpl`](../third_party/windows-driver-reimpl/)
@@ -419,3 +510,79 @@ nonempty mapping table. This handles drivers that omit `iounmap` or
 runner aborts; the kernel then removes mappings owned by the exiting runner
 thread. This lifecycle cleanup does not broaden the supported driver ABI or
 prove device behavior safe at runtime.
+
+## Bounded MSI-X routes and Storport
+
+Kernel ABI 1.57 adds `SYS_IRQ_MSI_INFO`. It returns versioned metadata for an
+owned, bound MSI route. The x86 implementation reports the programmed APIC
+address, vector and MSI-X table index. The global IRQ pool is limited to eight
+MSI slots, which may be shared by multiple devices.
+
+The Windows runner can bind up to eight messages for a miniport that registers
+a message interrupt callback. Each route has a private endpoint. The runner
+passes the delivered table index to the callback and acknowledges the matching
+IRQ. `StorPortGetMSIInfo` returns metadata for the bound routes. The runner
+captures the miniport's interrupt synchronization mode and supports paired
+per-message Storport spin-lock calls with bounded IRQL tracking. It rejects
+recursive acquisition of the current ISR's message and mismatched releases.
+Callbacks remain serialized. Interrupt affinity ranges, DPC redirection and
+concurrent StartIo remain unimplemented.
+
+Storport DPCs can now be queued once again while their callback is running.
+The serialized dispatcher skips that entry until the current invocation ends,
+then uses the newly queued arguments. Duplicate queue requests remain rejected.
+The host DPC test covers requeue, duplicate suppression and dispatch ordering.
+The queue behavior follows the documented
+[StorPortIssueDpc](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/storport/nf-storport-storportissuedpc)
+and [KeInsertQueueDpc](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-keinsertqueuedpc)
+contracts within the runner's serialized execution model.
+
+The isolated StorAHCI QEMU test passed initialization, block registration and
+a real READ(16) of the ext2 magic with the pinned 10.0.26100.9974 image. Build
+the test kernel with `scripts/build-x86_64-kernel-isolated.ps1 -StorAhciQemuTest
+-OutputDirectory build/x86-storahci-isolated-kernel`, then run
+`scripts/test-windows-storahci-isolated-qemu.ps1 -DriverPath <pinned-image>`.
+The script verifies the image hash and uses a private writable disk copy and
+read-only boot tree. The host Windows installation may contain a newer driver.
+
+For a write and readback test, build with `-StorAhciWriteReadback` and run
+`scripts/test-windows-storahci-isolated-qemu.ps1 -WriteReadback -Accel whpx`
+with the matching `-KernelImage` and pinned `-DriverPath`. The test verifies
+that LBA 4095 belongs to a free ext2 block, checks the written sector in the
+private disk after QEMU exits, and checks that the source image is unchanged.
+Four-CPU WHPX and TCG runs passed READ(16), WRITE(16) and readback. Earlier
+TCG runs timed out in the DPC because each guest step entered the scheduler.
+The runner now checks the deadline and yields every 64 bounded steps. The
+guest fuel limit remains in force, and time-sensitive Storport calls read the
+current clock when they run. The host test covers a pause after a stale clock
+sample.
+
+The pinned Windows StorNVMe 10.0.26100.9974 sample successfully allocated and
+released five routes in QEMU using the opt-in `-ProbeMsixRoutes` diagnostic.
+Its initialization still fails after the performance-options query. The
+query returned version 8 with flags zero; the sample requires performance
+features the runner does not yet implement. No Windows StorNVMe block endpoint
+was registered in that run. The per-message lock changes were also tested with
+the pinned sample using `-ProbeOpaqueFeatureFlags -ProbeMsixRoutes`. Five routes
+were verified, and initialization still stopped at the performance-options
+check. The new lock paths are covered by host tests; this run did not exercise
+them in the miniport. The pinned image checks all four low flag bits after the
+successful query. The runner currently returns zero supported flags. Performance
+negotiation during `HwInitialize` is now included in the bounded trace.
+
+The separate native NVMe probe configures an I/O completion queue for MSI-X
+message 1, waits for its interrupt and checks the DMA-read ext2 superblock.
+It uses a read-only disk and an isolated boot tree. Reproduce from a workspace
+with the existing kernel libraries and boot artifacts:
+
+```powershell
+powershell -NoProfile -File scripts/build-x86_64-kernel-isolated.ps1 -OutputDirectory build/isolated-msix-verify
+powershell -NoProfile -File scripts/test-nvme-msix-routes-qemu.ps1 -KernelImage build/isolated-msix-verify/kernel.elf -Accel whpx
+powershell -NoProfile -File scripts/test-windows-driver-compat-host.ps1
+```
+
+The isolated build reads libraries from `build/x86_64` by default. The QEMU
+probe reads boot artifacts from `esp` and `build/ext2-demo.img`, and writes
+its artifacts under `build/nvme-msix-routes`. Use `-Accel tcg` where WHPX is
+unavailable. The native probe validates device interrupt delivery and DMA. It
+does not exercise a Windows miniport's message callback on hardware.

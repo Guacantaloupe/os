@@ -26,24 +26,68 @@ focused representative when clicked again, restores it on the next click, and
 switches workspaces before activating a task from another workspace. Unknown
 apps remain separate entries. Releasing a moved ordinary window at the top
 edge maximizes it; releasing near a left or right screen edge applies that
-tile. Meta/Windows+Left/Right also applies xdg-shell v2 left/right tiling.
+tile. The four corners apply quarter tiles. A translucent preview shows the
+target work area during a pointer drag. Meta/Windows+Left/Right also applies
+left/right tiling. xdg-shell v1 clients receive size configures, and v2 or
+newer clients also receive the corresponding tiled-edge states.
 Both paths preserve normal geometry, respect min/max size and Dock work area,
 and restore or change sides when repeated.
 
+The window actions menu also offers **Snap Left + Pick** and **Snap Right +
+Pick**. The selected window is tiled first, then a chooser offers eligible
+windows from the current workspace for the opposite side. Pointer, touch,
+keyboard and wheel input are supported. The chooser revalidates window
+identities and size constraints before applying a selection, and closes on
+workspace changes, locking or input reset. Escape dismisses it. Adjacent full-height
+left/right tiles support dragging their shared divider with a pointer or touch.
+Alt+F8 on either window also adjusts the divider with Left/Right. Enter confirms
+and Escape restores the starting position.
+The divider respects both clients' size limits and the Dock work area. The picker
+inherits the divider position when replacing a window. Each client commits its
+configure independently, so atomic multi-window presentation remains open.
+The QEMU regressions are available through
+`scripts/test-desktop-window-controls-qemu.ps1 -SnapPicker`.
+Use `-SplitResize` to check dragging, replacement, keyboard adjustment and cancellation.
+
+Input method deactivation keeps the keyboard-grab resource valid until the
+client releases it. A grab request already in flight when focus changes is
+accepted, and releases for keys delivered before the grab are kept separate
+from keys delivered to the input method. The text-input QEMU profile checks
+Compose preedit, UTF-8 commit and popup dismissal.
+
 The major gaps are structural and behavioral:
 
-- Tiling is currently one focused window at a time. There is no coordinated
-  two-window split tree, corner tiling, snapping to sibling windows, or snap
-  preview/resistance tuning.
-- Tile/maximize policy currently changes compositor state before the client
-  acknowledges and commits the matching configure. A full pending-versus-
-  committed geometry transaction is still needed for slow or unresponsive
-  clients.
-- Dock grouping covers trusted built-in catalog identities only. There are no
-  pinned launchers, installed third-party app identity grouping, or grouped
-  window chooser.
-- The compositor currently has a fixed 16-surface limit and redraws a full
-  scene for every commit.
+- Tiling is currently one focused window at a time. Pointer and touch drags
+  snap decorated window edges to nearby windows. Settings provides a capture
+  distance from 0 to 48 pixels, with twice that distance for release. The default
+  is 12 pixels and zero disables sibling snapping. Hidden windows and other
+  workspaces are excluded. Full-height left/right tiles can share a draggable divider.
+  `scripts/test-desktop-window-controls-qemu.ps1 -Snap` exercises sibling
+  snapping, four corner previews, and tile applications. The two-boot
+  `scripts/test-desktop-window-snap-settings-qemu.ps1` checks persistence.
+  Its `-LegacySettings` option also checks recovery from a corrupt newer
+  journal slot using a valid v8 slot.
+- Pointer and touch resizing from the left or top now keeps the opposite
+  edge anchored using the client's committed window geometry. Configure
+  records carry the anchor through acknowledgement, and a new buffer commits
+  the position. Moving, tiling, or changing window state cancels stale
+  anchors. Maximize, fullscreen, tiling and restore also retain the displayed
+  mode and position until the client acknowledges a configure and commits
+  its buffer. Older acknowledgements can be displayed while a newer request
+  remains pending. Interactive moves and resizes invalidate stale placement
+  requests. Coordinated transactions across multiple windows remain open.
+- Dock grouping uses OS-verified built-in and installed application identities.
+  A grouped button opens a window chooser with scaled surface previews,
+  workspace and minimized status. The chooser supports pointer, touch, keyboard
+  navigation and wheel scrolling. Pinned launchers are persisted separately.
+- The compositor currently shares a fixed 64-surface limit across surface
+  roles and redraws the full scene for each scene commit. On the direct
+  firmware framebuffer path it compares packed pixels and presents the
+  bounding rectangle of changes. GPU output, scaled firmware output and
+  lock-screen transitions use full-frame presentation. Cursor motion has a
+  separate saved-background path. `scripts/test-compositor-damage-host.ps1`
+  checks rectangle replay and `scripts/test-desktop-file-history-qemu.ps1`
+  verifies a successful firmware rectangle presentation in QEMU.
 - The shell, window policy, protocol implementation, input handling, rendering,
   and built-in smoke clients are concentrated in one large source file.
 - The current OS desktop is Wayland-first. X11 window managers are references
@@ -55,7 +99,6 @@ The major gaps are structural and behavioral:
 | Reference | Pattern to study | Project use |
 | --- | --- | --- |
 | Mutter + GNOME Shell | Mutter owns window lifecycle/state while GNOME Shell builds the app Dash from application and window models. | Keep window policy separate from Dock presentation; group by trusted OS application identity. |
-| KWin + Plasma TaskManager | KWin has explicit window actions and quick-tile states; Plasma presents launchers and running tasks through a task model. | Make tiled state explicit and model app groups separately from individual windows. |
 | Sway / wlroots | Sway's container tree and transactions coordinate requested geometry with client configure/ack/commit; seat logic handles focus fallback and validates interactive move serials. | Keep one authoritative window tree and do not expose geometry before the client configure transaction is ready. |
 | Weston | Desktop-shell policy lives in a separate shell module around the compositor's surface/protocol core. | Keep protocol correctness separate from shell preferences and task UI. |
 | niri / River | niri explicitly maps workspaces to outputs and tracks mapped/unmapped windows; River provides a tag-oriented policy model. | Model workspace and output as independent objects, and make visibility transitions explicit. |
@@ -103,6 +146,20 @@ Route pointer, touch, keyboard, accessibility, and future remote-control
 actions through the same policy transition functions. This avoids separate
 behavior for the titlebar, Dock, keyboard shortcuts, and settings UI.
 
+## Native window decorations
+
+Built-in Wayland clients request server-side decorations through
+`xdg-decoration`. The compositor renders and handles the title bar buttons,
+reserves their height when maximizing or tiling, and preserves the normal
+window geometry when restoring. Clients that request client-side decorations
+retain their own frame handling.
+
+Run `scripts/test-desktop-window-controls-qemu.ps1` to exercise maximize,
+restore, minimize, Dock restoration and close using QEMU pointer input.
+The test creates an isolated data disk and records a serial log under `build`.
+The x86-64 test passed. AArch64 builds successfully, with interactive acceptance
+still pending.
+
 ## Target window model
 
 Each top-level window should have an explicit state:
@@ -134,30 +191,96 @@ trusted identity for them. The model supports pinned launchers, startup,
 running, active, minimized, and workspace-filtered states. A task action can
 activate, minimize, launch, or show a window chooser.
 
-This is similar to the separation visible in GNOME Shell's Dash and Plasma's
-task model: a launcher/app group is not the same object as one top-level
+This is similar to the separation visible in GNOME Shell's Dash: a launcher/app group is not the same object as one top-level
 window. Switching workspaces, restoring a minimized window, cycling grouped
 windows, and closing a task therefore operate on the registry and task model,
 not on Dock button indices.
+
+The application menu filters catalog entries by display name or application ID
+as the user types. Search currently supports ASCII input. Backspace edits the
+query, arrow keys select results, and Enter launches the selected application.
+The menu scrolls when results exceed the available screen height. The x86-64
+QEMU `-FileManagerOnly -LauncherSearchTest` profile checks search, empty results,
+backspace, and activation. Host tests run with
+`scripts/test-desktop-launcher-host.ps1`.
+
+The Dock and window chooser use the [shell typography atlas](shell-typography.md).
+The chooser is tested by `scripts/test-desktop-dock-group-qemu.ps1` with
+keyboard and pointer selection of two windows belonging to one application.
 
 ## Implementation order
 
 1. Boot-check titlebar controls, Dock activation/grouping, cross-workspace
    activation, top-edge maximize, and keyboard/pointer left/right tiling.
-2. Separate pending window policy/geometry from committed scene geometry and
-   apply state after the matching xdg configure/ack/commit transaction.
-3. Add sibling snapping with configurable distance and resistance, then
-   coordinated two-window splits, corner tiling, and a visible snap preview.
-4. Extend the task model to installed applications, pinned launchers, and a
-   grouped-window chooser while preserving OS-verified app identity.
-5. Replace the 16-surface ceiling with bounded, separately accounted top-level
+2. Extend the existing per-window configure/ack/commit placement transaction
+   to coordinated multi-window changes.
+3. Add coordinated two-window splits.
+4. The task model includes installed applications, pinned launchers and a
+   grouped-window chooser. Keep OS-verified app identity for future extensions.
+5. Replace the shared 64-surface ceiling with bounded, separately accounted top-level
    and auxiliary surface registries.
 6. Split policy/model, protocol handlers, shell/Dock, and renderer into
    separately maintained modules. Keep application actions behind the desktop
    session interface.
-7. Add damage tracking before increasing window count substantially.
+7. Track damage during scene composition and GPU presentation before increasing
+   window count substantially. Firmware presentation currently tracks packed
+   pixel changes after full composition.
 8. Add output objects and per-output work areas before enabling real
    multi-monitor geometry or GPU scanout.
+
+## Global keyboard shortcuts
+
+The compositor matches physical input key codes and exact modifier combinations
+in [the shortcut table](../kernel/user/desktop_shortcuts.h). It retains each
+consumed press until release, including when focus or shortcut inhibition
+changes. Only window switching repeats while its original chord remains held.
+The compositor supports Meta+Space and Alt+Space for the launcher, Alt+Tab and
+Alt+Shift+Tab for window switching, Alt+F4 for closing, Alt+F10 for maximizing,
+Alt+F3 for the window menu, Alt+F7/F8 for moving and resizing, Meta+Left/Right
+for tiling, and Ctrl+Alt+Left/Right for switching workspaces. Adding Shift to
+the workspace chord moves the focused window. Print Screen and Ctrl+Alt+Esc
+remain compositor-owned screenshot and input-recovery actions.
+
+Clients can request shortcut inhibition for the focused surface. System Settings
+provides a Global Shortcuts page for editing or disabling bindings, checking
+conflicts, and restoring defaults. Meta+L remains reserved for locking.
+The compositor validates changes and saves them in two checksummed records
+under `/data/system`, or `/ext/system` when the data volume is unavailable.
+Bindings use physical key codes. Host tests run with
+`scripts/test-desktop-shortcuts-host.ps1`.
+The x86-64 Alt+Tab, Alt+F4, keyboard move and Dock QEMU acceptance profiles
+passed with the updated compositor and an isolated kernel build. The x86-64
+shortcut editor and reboot restoration passed using `-FileManagerOnly` with
+`-ShortcutEditorTest` and `-ShortcutEditorResumeTest` on the same data disk.
+The AArch64 compositor and Settings client build. Interactive AArch64 shortcut
+acceptance remains unverified.
+
+## Desktop application presentation
+
+The application launcher and Dock use an original, premultiplied ARGB icon atlas
+for OS catalog entries. Unknown and installed applications use the generic icon
+unless the compositor receives a separate client icon. The launcher provides
+search, scrolling, activation and pin controls. Pinned entries are restored
+from the desktop session on reboot. The File Manager opens at 640×360 and uses
+the same icon renderer for files, folders and the empty state. Long names are
+clipped to their row.
+
+Regenerate the atlas with `python scripts/generate-desktop-icons.py` (Pillow is
+required). Run `scripts/test-desktop-icons-host.ps1` for the renderer checks,
+`scripts/test-desktop-dock-pins-qemu.ps1` for pointer and reboot persistence,
+and `scripts/test-desktop-window-controls-qemu.ps1` for window controls. The
+x86-64 QEMU tests and AArch64 desktop compilation passed. Interactive AArch64
+acceptance remains pending.
+
+File Manager records up to 16 successfully opened directories. Back and
+Forward work through the address-row buttons or Alt+Left and Alt+Right.
+Opening a new directory after going back discards the forward history.
+An unreadable destination leaves the current location in place.
+
+The history model has host tests in
+`scripts/test-desktop-file-history-host.ps1`. Run
+`scripts/test-desktop-file-history-qemu.ps1` to verify directory navigation
+with pointer buttons and keyboard shortcuts on an isolated data disk.
 
 ## Acceptance criteria for window work
 
@@ -179,9 +302,6 @@ not on Dock button indices.
 
 - [Mutter window model](https://github.com/GNOME/mutter/blob/main/src/core/window.c)
 - [GNOME Shell Dash](https://github.com/GNOME/gnome-shell/blob/main/js/ui/dash.js)
-- [KWin window policy](https://github.com/KDE/kwin/blob/master/src/window.cpp)
-- [KWin user actions and quick tiling](https://github.com/KDE/kwin/blob/master/src/useractions.cpp)
-- [Plasma task model](https://github.com/KDE/plasma-workspace/blob/master/libtaskmanager/tasksmodel.cpp)
 - [Sway xdg-shell handling](https://github.com/swaywm/sway/blob/master/sway/desktop/xdg_shell.c)
 - [Sway transactions](https://github.com/swaywm/sway/blob/master/sway/desktop/transaction.c)
 - [Sway seat focus and interactive move validation](https://github.com/swaywm/sway/blob/master/sway/input/seat.c)

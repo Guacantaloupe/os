@@ -1164,9 +1164,19 @@ static int test_shared_guest_pointer_identity(void) {
         result = driver_compat_x64_shared_data_region_install(
             reader, shared_guest_address, sizeof(shared_word), &shared_word,
             DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE);
+    if (result == 0)
+        result = driver_compat_x64_debug_guest_write_trace_configure(
+            writer, shared_guest_address, sizeof(shared_word), 0U, 0U);
     if (result == 0) result = driver_compat_x64_start(writer, 0U, 64U);
     if (result == 0 && run_to_halt(writer) != 0) result = -1;
     if (result == 0 && shared_word != 0x12345678U) result = -1;
+    if (result == 0) {
+        uint64_t value = 0x12345678U;
+        if (driver_compat_x64_guest_copy_to(writer, shared_guest_address,
+                                            &value, sizeof(value)) != 0 ||
+            writer->debug_guest_write_trace_count < 2U)
+            result = -1;
+    }
     if (result == 0) result = driver_compat_x64_start(reader, 0U, 64U);
     if (result == 0 && run_to_halt(reader) != 0) result = -1;
     if (result != 0 || reader->gpr[DRIVER_COMPAT_X64_RBX] != 0x12345678U) {
@@ -1182,6 +1192,460 @@ static int test_shared_guest_pointer_identity(void) {
     free(writer);
     free(reader);
     puts("PASS shared-guest-pointer-identity");
+    return 0;
+}
+
+typedef struct {
+    driver_compat_x64_shared_heap_t *heap;
+    uint64_t address;
+    uint64_t size;
+    uint32_t alignment;
+    int release;
+    int result;
+} shared_heap_call_t;
+
+static int shared_heap_test_hostcall(
+    void *context, uint32_t shim_id,
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value) {
+    shared_heap_call_t *call = (shared_heap_call_t *)context;
+    if (!call || shim_id != 1U || !return_value) return -1;
+    call->result = call->release
+        ? driver_compat_x64_shared_heap_free(call->heap, guest, call->address)
+        : driver_compat_x64_shared_heap_alloc(
+            call->heap, guest, call->size, call->alignment, &call->address);
+    *return_value = 0U;
+    return 0;
+}
+
+static int shared_heap_test_call(driver_compat_x64_instance_t *guest,
+                                 shared_heap_call_t *call) {
+    int result = guest->state == DRIVER_COMPAT_X64_READY
+        ? driver_compat_x64_start(guest, 0U, 64U)
+        : driver_compat_x64_restart(guest, 0U, 64U);
+    if (result != 0 ||
+        driver_compat_x64_step(guest) != DRIVER_COMPAT_X64_STEP_HOSTCALL ||
+        driver_compat_x64_dispatch_hostcall(
+            guest, shared_heap_test_hostcall, call) != 0 ||
+        run_to_halt(guest) != 0)
+        return -1;
+    return 0;
+}
+
+typedef struct {
+    driver_compat_x64_instance_t *guest;
+    driver_compat_x64_shared_heap_t *heap;
+    HANDLE start;
+} shared_heap_worker_t;
+
+static DWORD WINAPI shared_heap_worker(void *argument) {
+    shared_heap_worker_t *worker = (shared_heap_worker_t *)argument;
+    if (WaitForSingleObject(worker->start, INFINITE) != WAIT_OBJECT_0)
+        return 1U;
+    shared_heap_call_t call = {
+        .heap = worker->heap, .size = 48U, .alignment = 64U
+    };
+    for (uint32_t i = 0; i < 2000U; ++i) {
+        call.release = 0;
+        if (shared_heap_test_call(worker->guest, &call) || call.result ||
+            (call.address & 63U))
+            return 1U;
+        call.release = 1;
+        if (shared_heap_test_call(worker->guest, &call) || call.result)
+            return 1U;
+    }
+    return 0U;
+}
+
+static int test_shared_heap_lifecycle(void) {
+    static const uint8_t code[] = {0x0F, 0x0B, 1, 0, 0, 0, 0xC3};
+    static const uint32_t imports[] = {1U};
+    static uint8_t backing[4096];
+    const char *name = "shared-heap-lifecycle";
+    driver_compat_x64_shared_heap_t heap = DRIVER_COMPAT_X64_SHARED_HEAP_INIT;
+    driver_compat_x64_instance_t *a = new_instance(), *b = new_instance();
+    if (!a || !b) {
+        free(a);
+        free(b);
+        return fail(name, "instance allocation failed");
+    }
+    int result = driver_compat_x64_init_protected(
+        a, code, sizeof(code), NULL, 0U, 0U, imports, 1U);
+    if (!result) result = driver_compat_x64_init_protected(
+        b, code, sizeof(code), NULL, 0U, 0U, imports, 1U);
+    if (!result) result = driver_compat_x64_shared_heap_init(
+        &heap, UINT64_C(0xffff888000000010), backing, sizeof(backing));
+    if (!result) result = driver_compat_x64_shared_heap_attach(&heap, a, 128U);
+    if (!result) result = driver_compat_x64_shared_heap_attach(&heap, b, 256U);
+    shared_heap_call_t call = {.heap = &heap, .size = 48U, .alignment = 64U};
+    if (!result && (driver_compat_x64_shared_heap_attach(&heap, a, 128U) == 0 ||
+                    driver_compat_x64_shared_heap_destroy(&heap) == 0 ||
+                    driver_compat_x64_shared_heap_alloc(
+                        &heap, a, 16U, 16U, &call.address) != -1))
+        result = -1;
+    if (!result && (shared_heap_test_call(a, &call) || call.result ||
+                    (call.address & 63U)))
+        result = -1;
+    uint64_t address = call.address;
+    uint64_t written = UINT64_C(0x123456789abcdef0), read = 0U;
+    if (!result && (driver_compat_x64_guest_copy_to(
+                        a, address, &written, sizeof(written)) ||
+                    driver_compat_x64_guest_copy_from(
+                        b, address, &read, sizeof(read)) || read != written ||
+                    driver_compat_x64_shared_heap_detach(&heap, a) == 0))
+        result = -1;
+    if (!result) {
+        call.size = 96U;
+        call.alignment = 16U;
+        if (shared_heap_test_call(a, &call) || call.result != 1)
+            result = -1;
+    }
+    if (!result) {
+        call.release = 1;
+        call.address = address + 1U;
+        if (shared_heap_test_call(b, &call) || call.result != -1)
+            result = -1;
+        call.address = address;
+        if (shared_heap_test_call(b, &call) || call.result ||
+            shared_heap_test_call(b, &call) || call.result != -1)
+            result = -1;
+        read = UINT64_MAX;
+        if (driver_compat_x64_guest_copy_from(
+                a, address, &read, sizeof(read)) || read)
+            result = -1;
+    }
+    if (!result) {
+        call.release = 0;
+        call.size = 0U;
+        if (shared_heap_test_call(a, &call) || call.result ||
+            call.address != DRIVER_COMPAT_X64_ZERO_SIZE_PTR)
+            result = -1;
+        call.alignment = 24U;
+        if (shared_heap_test_call(a, &call) || call.result != -1)
+            result = -1;
+    }
+    if (!result) {
+        HANDLE start = CreateEvent(NULL, TRUE, FALSE, NULL);
+        shared_heap_worker_t workers[2] = {{a, &heap, start}, {b, &heap, start}};
+        HANDLE threads[2] = {NULL, NULL};
+        if (start) {
+            threads[0] = CreateThread(NULL, 0, shared_heap_worker,
+                                      &workers[0], 0, NULL);
+            threads[1] = CreateThread(NULL, 0, shared_heap_worker,
+                                      &workers[1], 0, NULL);
+            SetEvent(start);
+        }
+        if (!threads[0] || !threads[1]) result = -1;
+        for (uint32_t i = 0; i < 2U; ++i) {
+            if (!threads[i]) continue;
+            DWORD exit_code = 1U;
+            if (WaitForSingleObject(threads[i], INFINITE) != WAIT_OBJECT_0 ||
+                !GetExitCodeThread(threads[i], &exit_code) || exit_code)
+                result = -1;
+            CloseHandle(threads[i]);
+        }
+        if (start) CloseHandle(start);
+    }
+    if (!result && (driver_compat_x64_shared_heap_detach(&heap, a) ||
+                    driver_compat_x64_shared_heap_detach(&heap, b) ||
+                    driver_compat_x64_shared_heap_destroy(&heap)))
+        result = -1;
+    driver_compat_x64_destroy(a);
+    driver_compat_x64_destroy(b);
+    free(a);
+    free(b);
+    if (result) return fail(name, "shared allocation or lifecycle invariant failed");
+    puts("PASS shared-heap-lifecycle-and-concurrency");
+    return 0;
+}
+
+typedef struct {
+    driver_compat_x64_instance_t *instance;
+    HANDLE start_event;
+} shared_atomic_worker_t;
+
+static DWORD WINAPI run_shared_atomic_worker(void *argument) {
+    shared_atomic_worker_t *worker = (shared_atomic_worker_t *)argument;
+    if (WaitForSingleObject(worker->start_event, INFINITE) != WAIT_OBJECT_0)
+        return 1U;
+    for (uint32_t step = 0; step < 100000U; ++step) {
+        driver_compat_x64_step_t result = driver_compat_x64_step(worker->instance);
+        if (result == DRIVER_COMPAT_X64_STEP_HALTED) return 0U;
+        if (result != DRIVER_COMPAT_X64_STEP_BLOCK) return 1U;
+    }
+    return 1U;
+}
+
+static int test_shared_locked_xadd_concurrent(void) {
+    static const uint8_t code[] = {
+        0xB9, 0xA0, 0x0F, 0x00, 0x00,       /* mov ecx,4000 */
+        0xB8, 0x01, 0x00, 0x00, 0x00,       /* loop: mov eax,1 */
+        0xF0, 0x0F, 0xC1, 0x03,             /* lock xadd [rbx],eax */
+        0xFF, 0xC9,                         /* dec ecx */
+        0x75, 0xF3,                         /* jne loop */
+        0xC3,
+    };
+    const char *name = "shared-locked-xadd-concurrent";
+    const uint64_t address = 0x20000000ULL;
+    uint32_t shared_word = 0U;
+    shared_atomic_worker_t workers[2] = {{0}};
+    HANDLE threads[2] = {NULL, NULL};
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    int result = event ? 0 : -1;
+    for (uint32_t i = 0; i < 2U && result == 0; ++i) {
+        workers[i].instance = new_instance();
+        workers[i].start_event = event;
+        if (!workers[i].instance ||
+            driver_compat_x64_init(workers[i].instance, code, sizeof(code),
+                                  NULL, 0U) != 0 ||
+            driver_compat_x64_shared_data_region_install(
+                workers[i].instance, address, sizeof(shared_word), &shared_word,
+                DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE) != 0 ||
+            driver_compat_x64_start(workers[i].instance, 0U, 100000U) != 0) {
+            result = -1;
+            break;
+        }
+        workers[i].instance->gpr[DRIVER_COMPAT_X64_RBX] = address;
+        threads[i] = CreateThread(NULL, 0U, run_shared_atomic_worker,
+                                  &workers[i], 0U, NULL);
+        if (!threads[i]) result = -1;
+    }
+    if (event) SetEvent(event);
+    for (uint32_t i = 0; i < 2U; ++i) {
+        if (threads[i]) {
+            DWORD exit_code = 1U;
+            if (WaitForSingleObject(threads[i], INFINITE) != WAIT_OBJECT_0 ||
+                !GetExitCodeThread(threads[i], &exit_code) || exit_code != 0U)
+                result = -1;
+            CloseHandle(threads[i]);
+        }
+    }
+    if (result == 0 && shared_word != 8000U) result = -1;
+    for (uint32_t i = 0; i < 2U; ++i) {
+        if (workers[i].instance) {
+            driver_compat_x64_destroy(workers[i].instance);
+            free(workers[i].instance);
+        }
+    }
+    if (event) CloseHandle(event);
+    if (result != 0) return fail(name, "concurrent updates were lost or faulted");
+    puts("PASS shared-locked-xadd-concurrent");
+    return 0;
+}
+
+static int test_shared_cmpxchg16b(void) {
+    static const uint8_t locked[] = {0xF0, 0x48, 0x0F, 0xC7, 0x0F, 0xC3};
+    static const uint8_t unlocked[] = {0x48, 0x0F, 0xC7, 0x0F, 0xC3};
+    const uint64_t address = 0x20000000ULL;
+    const char *name = "shared-cmpxchg16b";
+    uint64_t words[2] = {7U, 9U};
+    for (uint32_t test = 0; test < 6U; ++test) {
+        driver_compat_x64_instance_t *instance = new_instance();
+        const uint8_t *code = test == 1U ? unlocked : locked;
+        uint32_t size = test == 1U ? sizeof(unlocked) : sizeof(locked);
+        uint8_t permissions = DRIVER_COMPAT_X64_MEMORY_READ |
+            (test == 3U ? 0U : DRIVER_COMPAT_X64_MEMORY_WRITE);
+        uint32_t span = test == 4U ? 8U : 16U;
+        if (!instance || driver_compat_x64_init(instance, code, size, NULL, 0U) ||
+            driver_compat_x64_shared_data_region_install(
+                instance, address, span, words, permissions) ||
+            driver_compat_x64_start(instance, 0U, 64U)) {
+            free(instance);
+            return fail(name, "initialization failed");
+        }
+        instance->gpr[DRIVER_COMPAT_X64_RDI] = address + (test == 5U ? 1U : 0U);
+        instance->gpr[DRIVER_COMPAT_X64_RAX] = test == 1U ? 0U : words[0];
+        instance->gpr[DRIVER_COMPAT_X64_RDX] = test == 1U ? 0U : words[1];
+        instance->gpr[DRIVER_COMPAT_X64_RBX] = 11U;
+        instance->gpr[DRIVER_COMPAT_X64_RCX] = 13U;
+        int halted = run_to_halt(instance) == 0;
+        int valid;
+        if (test == 0U)
+            valid = halted && (instance->rflags & 0x40U) && words[0] == 11U && words[1] == 13U;
+        else if (test == 1U)
+            valid = halted && !(instance->rflags & 0x40U) && words[0] == 11U && words[1] == 13U &&
+                instance->gpr[DRIVER_COMPAT_X64_RAX] == words[0] &&
+                instance->gpr[DRIVER_COMPAT_X64_RDX] == words[1];
+        else if (test == 2U) /* Repeat a successful locked operation. */
+            valid = halted && (instance->rflags & 0x40U) && words[0] == 11U && words[1] == 13U;
+        else
+            valid = !halted && instance->fault == DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS &&
+                !instance->shared_atomic_active && words[0] == 11U && words[1] == 13U;
+        driver_compat_x64_destroy(instance);
+        free(instance);
+        if (!valid) return fail(name, "result, permissions, span, or alignment incorrect");
+    }
+    puts("PASS shared-cmpxchg16b-results-and-permissions");
+    return 0;
+}
+
+static int test_mapped_cmpxchg16b(void) {
+    static const uint8_t image[32] = {
+        [0] = 0xB8, 1, 0, 0, 0, 0x0F, 0xA2, 0xC3, /* CPUID leaf 1 */
+        [8] = 0xF0, 0x48, 0x0F, 0xC7, 0x0F, 0xC3,  /* lock cmpxchg16b [rdi] */
+        [16] = 7, [24] = 9,
+    };
+    static const driver_compat_x64_code_range_t code[] = {{0, 8}, {8, 6}};
+    static const driver_compat_x64_memory_region_t regions[] = {
+        {.guest_offset = 0, .size = 16, .permissions = DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_EXECUTE},
+        {.guest_offset = 16, .size = 16, .permissions = DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE},
+    };
+    const char *name = "mapped-cmpxchg16b";
+    driver_compat_x64_instance_t *instance = new_instance();
+    uint8_t *storage = calloc(1U, DRIVER_COMPAT_X64_MEMORY_MAX);
+    uint8_t boundaries[4] = {0};
+    uint64_t words[2] = {0};
+    int result = !instance || !storage ? -1 : driver_compat_x64_init_mapped_with_storage(
+        instance, storage, DRIVER_COMPAT_X64_MEMORY_MAX, boundaries, sizeof(boundaries),
+        image, sizeof(image), code, 2, regions, 2, NULL, 0);
+    if (!result && (driver_compat_x64_start(instance, 0, 64) || run_to_halt(instance) ||
+        !(instance->gpr[DRIVER_COMPAT_X64_RCX] & (1U << 13)))) result = -1;
+    if (!result && driver_compat_x64_restart(instance, 8, 64)) result = -1;
+    if (!result) {
+        instance->gpr[DRIVER_COMPAT_X64_RDI] = 16;
+        instance->gpr[DRIVER_COMPAT_X64_RAX] = 7;
+        instance->gpr[DRIVER_COMPAT_X64_RDX] = 9;
+        instance->gpr[DRIVER_COMPAT_X64_RBX] = 11;
+        instance->gpr[DRIVER_COMPAT_X64_RCX] = 13;
+        if (run_to_halt(instance) || !(instance->rflags & 0x40U) ||
+            driver_compat_x64_guest_copy_from(instance, 16, words, sizeof(words)) ||
+            words[0] != 11 || words[1] != 13) result = -1;
+    }
+    if (instance) driver_compat_x64_destroy(instance);
+    free(storage);
+    free(instance);
+    if (result) return fail(name, "mapped RAM or CPUID failed");
+    puts("PASS mapped-cmpxchg16b-and-cpuid");
+    return 0;
+}
+
+static int test_shared_cmpxchg16b_concurrent(void) {
+    static const uint8_t code[] = {
+        0x41,0xB8,0xA0,0x0F,0x00,0x00, /* mov r8d,4000 */
+        0x31,0xC0, 0x31,0xD2,          /* xor eax,eax; xor edx,edx */
+        0x48,0x89,0xC3,                 /* retry: mov rbx,rax */
+        0x48,0x83,0xC3,0x01,            /* add rbx,1 */
+        0x48,0x89,0xD1,                 /* mov rcx,rdx */
+        0xF0,0x48,0x0F,0xC7,0x0F,      /* lock cmpxchg16b [rdi] */
+        0x75,0xEF,                      /* jne retry */
+        0x41,0xFF,0xC8,                 /* dec r8d */
+        0x75,0xEA, 0xC3                 /* jne retry; ret */
+    };
+    const char *name = "shared-cmpxchg16b-concurrent";
+    const uint64_t address = 0x20000000ULL;
+    uint64_t words[2] = {0U, 0U};
+    shared_atomic_worker_t workers[2] = {{0}};
+    HANDLE threads[2] = {NULL, NULL};
+    HANDLE event = CreateEventW(NULL, TRUE, FALSE, NULL);
+    int result = event ? 0 : -1;
+    for (uint32_t i = 0; i < 2U && result == 0; ++i) {
+        workers[i].instance = new_instance();
+        workers[i].start_event = event;
+        if (!workers[i].instance || driver_compat_x64_init(workers[i].instance,
+                code, sizeof(code), NULL, 0U) ||
+            driver_compat_x64_shared_data_region_install(workers[i].instance,
+                address, sizeof(words), words,
+                DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+            driver_compat_x64_start(workers[i].instance, 0U, 500000U)) {
+            result = -1;
+            break;
+        }
+        workers[i].instance->gpr[DRIVER_COMPAT_X64_RDI] = address;
+        threads[i] = CreateThread(NULL, 0U, run_shared_atomic_worker, &workers[i], 0U, NULL);
+        if (!threads[i]) result = -1;
+    }
+    if (event) SetEvent(event);
+    for (uint32_t i = 0; i < 2U; ++i) {
+        if (threads[i]) {
+            DWORD exit_code = 1U;
+            if (WaitForSingleObject(threads[i], INFINITE) != WAIT_OBJECT_0 ||
+                !GetExitCodeThread(threads[i], &exit_code) || exit_code != 0U)
+                result = -1;
+            CloseHandle(threads[i]);
+        }
+    }
+    if (result == 0 && (words[0] != 8000U || words[1] != 0U)) result = -1;
+    for (uint32_t i = 0; i < 2U; ++i) if (workers[i].instance) {
+        driver_compat_x64_destroy(workers[i].instance);
+        free(workers[i].instance);
+    }
+    if (event) CloseHandle(event);
+    if (result != 0) return fail(name, "concurrent updates were lost or faulted");
+    puts("PASS shared-cmpxchg16b-concurrent");
+    return 0;
+}
+
+static int test_shared_locked_bit_and_exchange(void) {
+    static const uint8_t code[] = {
+        0xB9, 0x20, 0x00, 0x00, 0x00,       /* mov ecx,32 */
+        0xF0, 0x0F, 0xAB, 0x0B,             /* lock bts [rbx],ecx */
+        0x48, 0x83, 0xC3, 0x04,             /* add rbx,4 */
+        0xB8, 0x01, 0x00, 0x00, 0x00,       /* mov eax,1 */
+        0xBA, 0x02, 0x00, 0x00, 0x00,       /* mov edx,2 */
+        0xF0, 0x0F, 0xB1, 0x13,             /* lock cmpxchg [rbx],edx */
+        0xB9, 0x03, 0x00, 0x00, 0x00,       /* mov ecx,3 */
+        0x87, 0x0B,                         /* xchg [rbx],ecx */
+        0xC3,
+    };
+    const char *name = "shared-locked-bit-and-exchange";
+    const uint64_t address = 0x20000000ULL;
+    uint32_t shared_word = 0U, copied = 0U;
+    driver_compat_x64_instance_t *instance = new_instance();
+    if (!instance) return fail(name, "instance allocation failed");
+    int result = driver_compat_x64_init(instance, code, sizeof(code), NULL, 0U);
+    if (result == 0)
+        result = driver_compat_x64_shared_data_region_install(
+            instance, address, sizeof(shared_word), &shared_word,
+            DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE);
+    if (result == 0) result = driver_compat_x64_start(instance, 0U, 128U);
+    if (result == 0) instance->gpr[DRIVER_COMPAT_X64_RBX] = address - 4U;
+    if (result == 0 && run_to_halt(instance) != 0) result = -1;
+    if (result == 0 &&
+        (driver_compat_x64_guest_copy_from(instance, address, &copied,
+                                           sizeof(copied)) != 0 ||
+         copied != 3U || instance->gpr[DRIVER_COMPAT_X64_RCX] != 2U))
+        result = -1;
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    if (result != 0) return fail(name, "bit addressing or exchange failed");
+    puts("PASS shared-locked-bit-and-exchange");
+    return 0;
+}
+
+static int test_shared_atomic_rejects_invalid_target(void) {
+    static const uint8_t code[] = {
+        0xB9, 0x20, 0x00, 0x00, 0x00,       /* mov ecx,32 */
+        0xF0, 0x0F, 0xAB, 0x0B,             /* lock bts [rbx],ecx */
+        0xC3,
+    };
+    const char *name = "shared-atomic-permissions-and-span";
+    const uint64_t address = 0x20000000ULL;
+    uint32_t shared_word = 0x12345678U;
+    int result = 0;
+    for (uint32_t test = 0; test < 2U && result == 0; ++test) {
+        driver_compat_x64_instance_t *instance = new_instance();
+        if (!instance) return fail(name, "instance allocation failed");
+        /* Case zero resolves into a read-only alias. Case one resolves past
+         * the writable alias even though the base address is inside it. */
+        uint8_t permissions = DRIVER_COMPAT_X64_MEMORY_READ |
+            (test ? DRIVER_COMPAT_X64_MEMORY_WRITE : 0U);
+        if (driver_compat_x64_init(instance, code, sizeof(code), NULL, 0U) != 0 ||
+            driver_compat_x64_shared_data_region_install(
+                instance, address, sizeof(shared_word), &shared_word,
+                permissions) != 0 ||
+            driver_compat_x64_start(instance, 0U, 64U) != 0) {
+            result = -1;
+        } else {
+            instance->gpr[DRIVER_COMPAT_X64_RBX] = test ? address : address - 4U;
+            if (driver_compat_x64_step(instance) != DRIVER_COMPAT_X64_STEP_FAULTED ||
+                instance->fault != DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS ||
+                instance->shared_atomic_active || shared_word != 0x12345678U)
+                result = -1;
+        }
+        driver_compat_x64_destroy(instance);
+        free(instance);
+    }
+    if (result != 0) return fail(name, "invalid atomic target was accepted");
+    puts("PASS shared-atomic-permissions-and-span");
     return 0;
 }
 
@@ -1301,6 +1765,44 @@ static int test_nested_callback_heap_stack(void) {
     return 0;
 }
 
+static int test_interrupt_frame_resume(void) {
+    static const uint8_t code[] = {
+        0xB8, 0x2A, 0, 0, 0, 0xC3,             /* interrupted entry */
+        0xC7, 0x01, 0x78, 0x56, 0x34, 0x12, 0xC3 /* ISR writes [rcx] */
+    };
+    const char *name = "interrupt-frame-resume";
+    driver_compat_x64_instance_t *instance = new_instance();
+    driver_compat_x64_interrupt_frame_t frame = {0};
+    uint32_t data = 0, initial = 0;
+    if (!instance) return fail(name, "allocation failed");
+    if (driver_compat_x64_init(instance, code, sizeof(code),
+                                (const uint8_t *)&initial, sizeof(initial)) ||
+        driver_compat_x64_start_windows_abi(instance, 0, 17, 23, 0, 0, 64))
+        goto failed;
+    uint64_t original_rsp = instance->gpr[DRIVER_COMPAT_X64_RSP];
+    instance->xmm[3][1] = 0x12345678U;
+    instance->rflags &= ~DRIVER_COMPAT_X64_RFLAGS_IF;
+    if (driver_compat_x64_interrupt_enter(instance, &frame, 6, sizeof(code), 64) == 0)
+        goto failed;
+    instance->rflags |= DRIVER_COMPAT_X64_RFLAGS_IF;
+    if (driver_compat_x64_interrupt_enter(instance, &frame, 6, sizeof(code), 64) ||
+        run_to_halt(instance) || driver_compat_x64_interrupt_resume(instance, &frame) ||
+        instance->rip != 0 || instance->gpr[DRIVER_COMPAT_X64_RSP] != original_rsp ||
+        instance->gpr[DRIVER_COMPAT_X64_RCX] != 17 || instance->xmm[3][1] != 0x12345678U ||
+        driver_compat_x64_guest_copy_from(instance, sizeof(code), &data, sizeof(data)) ||
+        data != 0x12345678U || driver_compat_x64_interrupt_resume(instance, &frame) == 0 ||
+        run_to_halt(instance) || instance->gpr[DRIVER_COMPAT_X64_RAX] != 42)
+        goto failed;
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    puts("PASS interrupt-frame-resume");
+    return 0;
+failed:
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    return fail(name, "interrupt did not preserve CPU state and shared memory");
+}
+
 int main(void) {
     int failures = 0;
     failures += test_arithmetic_branch();
@@ -1308,6 +1810,7 @@ int main(void) {
     failures += test_push_immediate_and_cs_call();
     failures += test_explicit_hostcall_thunk_start();
     failures += test_nested_callback_heap_stack();
+    failures += test_interrupt_frame_resume();
     failures += test_shift_counts_at_or_above_operand_width();
     failures += test_rotate_masked_vs_effective_count();
     failures += test_cld_std_and_rep_movsb_backward();
@@ -1328,6 +1831,13 @@ int main(void) {
     failures += test_reject_native_syscall_and_bad_branch();
     failures += test_fuel_limit();
     failures += test_shared_guest_pointer_identity();
+    failures += test_shared_heap_lifecycle();
+    failures += test_shared_locked_xadd_concurrent();
+    failures += test_shared_cmpxchg16b();
+    failures += test_shared_cmpxchg16b_concurrent();
+    failures += test_mapped_cmpxchg16b();
+    failures += test_shared_locked_bit_and_exchange();
+    failures += test_shared_atomic_rejects_invalid_target();
 #if defined(__x86_64__)
     failures += test_native_block();
 #else

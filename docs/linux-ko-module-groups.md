@@ -14,6 +14,21 @@ has the strict per-profile `vermagic`, symbol CRC, namespace, GPL-only import,
 and unknown-import rejection checks. Those checks are useful building blocks,
 but they do not make the group implementation safe.
 
+The ELF loader now has an opt-in linking path for a common guest address
+space. It rebases code and data, resolves imports to checked guest addresses
+through a caller-supplied policy resolver, and assigns separate per-CPU slots.
+Per-CPU exports are rejected in this mode. `driver_compat_linux_shared_image_build()`
+combines up to four linked images into a bounded DBT image with separate
+RX, read-only and RW regions, a common kernel per-CPU template, and a unified
+hostcall table. The caller supplies the per-CPU base and must enforce symbol
+policy and module placement. The builder checks per-CPU alignment and overlap.
+
+`scripts/test-linux-shared-image-link.ps1` assembles two ELF modules and
+executes them in one DBT instance. It covers cross-module calls, data pointers,
+per-CPU slots, hostcall routing, write protection and rejected layouts. This
+builder is currently exercised by host tests. It is not connected to the
+production group runner and does not provide resource ownership or teardown.
+
 The DBT now has a bounded shared-data alias API for a trusted runner backing.
 It translates guest loads/stores and host copy operations through that backing,
 checks permissions and address-span overflow, and refuses mappings that overlap
@@ -23,8 +38,35 @@ or provide shared code/data/heap/per-CPU layouts, and group loading remains
 disabled. Shared aliases can occupy an unused low canonical guest range above
 the instance's private image so a bounded `R_X86_64_PC32` relocation can reach
 them; the alias is rejected if it overlaps private memory, MMIO, DMA, or another
-alias. `LOCK`/`XCHG` on shared aliases currently faults because the interpreter
-does not provide cross-instance atomic operations.
+alias. The interpreter serializes shared-alias reads, writes, host copies, and
+`LOCK`/`XCHG` instructions and `CMPXCHG16B` within one runner process. Register-indexed bit
+operations validate the resolved word address. Direct host access to the backing
+requires quiescence, and operations on each DBT instance must be serialized.
+`CMPXCHG16B` requires an aligned, fully readable and writable 16-byte span.
+Host tests exercise concurrent `LOCK XADD` and `LOCK CMPXCHG16B` from two
+instances, mismatch results and invalid targets. This primitive does not
+provide a shared VM.
+
+Linux DMA allocation records now carry the owning DBT image generation.
+Lookup, synchronization, release, and shutdown check that generation.
+Shutdown rejects mixed ownership before changing bus-master state. The
+device-wide bus-master controls and TX pool remain single-owner resources,
+so this check does not enable group loading.
+
+Workqueue, work-item and timer records also carry the owning DBT image
+generation. Queue lookup, cancellation, callback dispatch and completion
+validate ownership. The timer-list head remains in one guest's private heap,
+so the timer runtime rejects a different image until the owning image releases
+it after all work and timers have stopped. The orderly runner shutdown releases
+that head. These checks do not provide a shared Linux workqueue or timer
+implementation for module groups.
+
+Run `python scripts/linux_module_group_profile.py PROFILE.json --audit-only`
+to inspect group dependencies without creating a bundle. The report includes
+provider-first order and external imports. An invalid profile order exits with
+status 2. Cycles, incompatible symbol types, GPL restrictions, missing
+namespaces, and mismatched version CRCs fail the audit. Kernel imports still
+require the exact-kernel symbol audit. Packaging remains disabled.
 
 The ELF loader now reserves
 `DRIVER_COMPAT_ELF64_KERNEL_DATA_SHARED_ADDRESS` as an opt-in resolver result:
@@ -45,7 +87,7 @@ this path is enabled while group prepare and packaging fail closed.
 
 ## Why the old group design cannot be enabled
 
-1. **One Linux address space is missing.** Each member has a separate DBT
+1. **The production group runner lacks a common address space.** Each member has a separate DBT
    instance and external guest-memory backing. The group export bridge forwards
    the provider's raw register arguments to another member. Any pointer or
    aggregate referring to caller memory is therefore interpreted in the wrong
@@ -54,16 +96,15 @@ this path is enabled while group prepare and packaging fail closed.
    embedded list links, and stored pointers must keep their identity too.
 2. **The runner state has a single-owner model.** `driver_compat_linux_runner_context_t`
    tracks PCI, MMIO, DMA, IRQ, work, locks, and pages by guest address and has
-   singleton ownership fields. Sharing it across independent guests permits
-   address collisions and does not identify which member owns a resource at
-   teardown.
-3. **The memory broker is not yet a shared virtual-memory implementation.**
+   singleton ownership fields. Many resource records still lack member
+   ownership at teardown, and independent guests can reuse addresses.
+3. **The runtime memory broker is not yet a shared virtual-memory implementation.**
    Group-created memory segments alone do not make each module's code, data,
    heap, percpu region, stacks, and pointers coexist in one checked guest
    address space. The current generic guest range checks and hostcall boundary
    must recognize all member ranges while preserving per-member W^X and
    accounting.
-4. **Only function exports are bridged.** The dormant resolver accepts
+4. **The dormant group bridge accepts only function exports.** The dormant resolver accepts
    `STT_FUNC` exports. Real module dependency graphs can export data symbols;
    such symbols need relocation to the provider's shared guest address, not a
    callable hostcall thunk.
@@ -112,9 +153,8 @@ this path is enabled while group prepare and packaging fail closed.
 
 ## Acceptance boundary
 
-Implementing dependency ordering alone is not a safe bounded step: the loader
-already loads modules in profile order, while the shared-address-space and
-resource-ownership invariants are absent. The next enabling milestone is the
-shared guest VM plus owner-scoped runner accounting. Until those exist, the
+The shared-image linker and builder establish a tested address-space slice.
+The production runner still needs a shared heap and runtime resource ownership,
+callback dispatch, and teardown. Until those exist, the
 correct behavior is to reject module groups and claim support only for the
 single-module/profile combinations that have been verified end to end.

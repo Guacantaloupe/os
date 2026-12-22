@@ -7,6 +7,26 @@
 
 static spinlock_t kprintf_lock = SPINLOCK_INIT;
 
+#if defined(__x86_64__)
+size_t kconsole_try_write(const void *buffer, size_t length) {
+    const char *bytes = buffer;
+    size_t written = 0;
+    if (!bytes) return 0;
+    uint64_t flags = spin_lock_irqsave(&kprintf_lock);
+    while (written < length && serial_try_putc(bytes[written])) ++written;
+    spin_unlock_irqrestore(&kprintf_lock, flags);
+    return written;
+}
+#endif
+
+void kconsole_write(const void *buffer, size_t length) {
+    const char *bytes = buffer;
+    if (!bytes) return;
+    uint64_t flags = spin_lock_irqsave(&kprintf_lock);
+    for (size_t i = 0; i < length; ++i) serial_putc(bytes[i]);
+    spin_unlock_irqrestore(&kprintf_lock, flags);
+}
+
 static int bounded_decimal(const char **format) {
     int value = 0;
     while (**format >= '0' && **format <= '9') {

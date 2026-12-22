@@ -14,6 +14,19 @@
     } \
 } while (0)
 
+uint64_t driver_compat_linux_test_timer_ticks(void) {
+    return 1000U;
+}
+
+static int64_t random_test_result = DRIVER_COMPAT_LINUX_RSS_KEY_SIZE;
+static uint32_t random_test_calls;
+
+int64_t driver_compat_linux_test_random_bytes(uint8_t *buffer, size_t size) {
+    ++random_test_calls;
+    for (size_t i = 0; i < size; ++i) buffer[i] = (uint8_t)(i + 1U);
+    return random_test_result;
+}
+
 static uint64_t host_netdev_link_syscall_result;
 static uint32_t host_netdev_link_syscall_count;
 static uint64_t host_netdev_link_syscall_args[4];
@@ -496,11 +509,15 @@ int main(void) {
     static const uint32_t imports[] = {
         DRIVER_COMPAT_LINUX_SHIM_INIT_TIMER_KEY,
         DRIVER_COMPAT_LINUX_SHIM_DELAYED_WORK_TIMER_FN,
+        DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
         DRIVER_COMPAT_LINUX_SHIM_QUEUE_DELAYED_WORK_ON,
         DRIVER_COMPAT_LINUX_SHIM_CANCEL_DELAYED_WORK_SYNC,
         DRIVER_COMPAT_LINUX_SHIM_MOD_DELAYED_WORK_ON,
         DRIVER_COMPAT_LINUX_SHIM_ALLOC_SKB,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_ALLOC_SKB,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_GET_FRAGS,
         DRIVER_COMPAT_LINUX_SHIM_ALLOC_ETHERDEV_MQS,
         DRIVER_COMPAT_LINUX_SHIM_DEV_ADDR_MOD,
@@ -513,8 +530,11 @@ int main(void) {
         DRIVER_COMPAT_LINUX_SHIM_PCI_SAVE_STATE,
         DRIVER_COMPAT_LINUX_SHIM_DEVICE_SET_WAKEUP_ENABLE,
         DRIVER_COMPAT_LINUX_SHIM_VZALLOC,
+        DRIVER_COMPAT_LINUX_SHIM_VMALLOC,
         DRIVER_COMPAT_LINUX_SHIM_VFREE,
         DRIVER_COMPAT_LINUX_SHIM_KMALLOC,
+        DRIVER_COMPAT_LINUX_SHIM_KFREE,
+        DRIVER_COMPAT_LINUX_SHIM_KMALLOC_ARRAY,
         DRIVER_COMPAT_LINUX_SHIM_NETIF_NAPI_ADD_WEIGHT,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_ENABLE,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_DISABLE,
@@ -561,10 +581,16 @@ int main(void) {
         DRIVER_COMPAT_LINUX_SHIM_PSKB_PULL_TAIL,
         DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_OFF,
         DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_ON,
+        DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
         DRIVER_COMPAT_LINUX_SHIM_LOCAL_BH_ENABLE_IP,
         DRIVER_COMPAT_LINUX_SHIM_COND_RESCHED_STATIC_CALL,
         DRIVER_COMPAT_LINUX_SHIM_IOWRITE16_REP_DENIED,
         DRIVER_COMPAT_LINUX_SHIM_IOREAD16_REP_DENIED,
+        DRIVER_COMPAT_LINUX_SHIM_ALLOC_WORKQUEUE_KEY,
+        DRIVER_COMPAT_LINUX_SHIM_DESTROY_WORKQUEUE,
+        DRIVER_COMPAT_LINUX_SHIM_QUEUE_WORK_ON,
+        DRIVER_COMPAT_LINUX_SHIM_CANCEL_WORK_SYNC,
+        DRIVER_COMPAT_LINUX_SHIM_WORK_BUSY,
     };
     const uint32_t import_count =
         (uint32_t)(sizeof(imports) / sizeof(imports[0]));
@@ -795,6 +821,60 @@ int main(void) {
         DRIVER_COMPAT_X64_INSTANCE_INIT;
     puts("PASS random kmalloc seed, read-only cache tokens, exact kmalloc_trace ABI, and allocation exhaustion");
 
+    static driver_compat_x64_shared_heap_t shared_heap =
+        DRIVER_COMPAT_X64_SHARED_HEAP_INIT;
+    static uint8_t shared_backing[4096];
+    static driver_compat_x64_instance_t shared_guest =
+        DRIVER_COMPAT_X64_INSTANCE_INIT;
+    CHECK(prepare_kmalloc_trace_guest(
+              &context, &kmalloc_guest, kmalloc_code, sizeof(kmalloc_code),
+              kmalloc_data, sizeof(kmalloc_data), imports, import_count,
+              binding.profile_id, &kmalloc_code_size) == 0 &&
+          prepare_kmalloc_trace_guest(
+              &context, &shared_guest, kmalloc_code, sizeof(kmalloc_code),
+              kmalloc_data, sizeof(kmalloc_data), imports, import_count,
+              binding.profile_id, &kmalloc_code_size) == 0 &&
+          driver_compat_x64_shared_heap_init(
+              &shared_heap, profile.kernel_page_offset_base + 0x40000000U,
+              shared_backing, sizeof(shared_backing)) == 0 &&
+          driver_compat_x64_shared_heap_attach(
+              &shared_heap, &kmalloc_guest, 256U) == 0 &&
+          driver_compat_x64_shared_heap_attach(
+              &shared_heap, &shared_guest, 256U) == 0,
+          "attach two isolated guests to a cooperative allocation arena");
+    context.shared_heap = &shared_heap;
+    CHECK(guest_call(&binding, &kmalloc_guest, DRIVER_COMPAT_LINUX_SHIM_KMALLOC,
+              (const uint64_t[6]){64U, 0xcc0U}, &result) == 0 &&
+          driver_compat_x64_shared_heap_contains(&shared_heap, result) &&
+          kmalloc_guest.heap_allocation_count == 0U,
+          "kmalloc uses the shared arena when configured");
+    uint64_t shared_address = result;
+    uint64_t shared_value = UINT64_C(0x1020304050607080), shared_read = 0U;
+    CHECK(write_u64(&kmalloc_guest, shared_address, shared_value) == 0 &&
+          read_u64(&shared_guest, shared_address, &shared_read) == 0 &&
+          shared_read == shared_value &&
+          guest_call(&binding, &shared_guest, DRIVER_COMPAT_LINUX_SHIM_KFREE,
+              (const uint64_t[6]){shared_address}, &result) == 0 &&
+          read_u64(&kmalloc_guest, shared_address, &shared_read) == 0 &&
+          shared_read == 0U,
+          "shared kmalloc pointers retain identity and can be freed by another member");
+    CHECK(guest_call(&binding, &shared_guest, DRIVER_COMPAT_LINUX_SHIM_KMALLOC_ARRAY,
+              (const uint64_t[6]){4U, 16U, 0xcc0U}, &result) == 0 &&
+          driver_compat_x64_shared_heap_contains(&shared_heap, result) &&
+          guest_call(&binding, &kmalloc_guest, DRIVER_COMPAT_LINUX_SHIM_KFREE,
+              (const uint64_t[6]){result}, &result) == 0 &&
+          shared_heap.allocation_count == 0U,
+          "kmalloc_array and kfree use the same cooperative arena");
+    context.shared_heap = NULL;
+    CHECK(driver_compat_x64_shared_heap_detach(&shared_heap, &kmalloc_guest) == 0 &&
+          driver_compat_x64_shared_heap_detach(&shared_heap, &shared_guest) == 0 &&
+          driver_compat_x64_shared_heap_destroy(&shared_heap) == 0,
+          "release shared arena after all members and allocations are gone");
+    driver_compat_x64_destroy(&kmalloc_guest);
+    driver_compat_x64_destroy(&shared_guest);
+    kmalloc_guest = (driver_compat_x64_instance_t)DRIVER_COMPAT_X64_INSTANCE_INIT;
+    puts("PASS cooperative Linux kmalloc, kmalloc_array, and cross-member kfree");
+
     static driver_compat_linux_runner_context_t sync_context = {
         .abi_version = DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION,
         .irq_cap_handle = 5U,
@@ -927,6 +1007,44 @@ int main(void) {
           sync_context.pci_saved_config_device == 16U &&
           sync_context.pci_saved_config_space[15] == 0xA500000FU,
           "pci_save_state rejects wrong device without corrupting saved state");
+    sync_context.pci_test_config_space[0] = 0x100e8086U;
+    sync_context.pci_test_config_space[1] = 0x00100000U;
+    sync_context.pci_test_config_space[13] = 0x40U;
+    sync_context.pci_test_config_space[16] = 1U;
+    sync_context.pci_test_config_space[17] = 0U;
+    CHECK(guest_call(&sync_binding, &sync_guest,
+              DRIVER_COMPAT_LINUX_SHIM_PCI_SET_POWER_STATE,
+              (const uint64_t[6]){16U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 && result == 0U,
+          "pci_set_power_state accepts an observed D0 without a hardware write");
+    sync_context.pci_test_config_space[17] = 3U;
+    CHECK(guest_call(&sync_binding, &sync_guest,
+              DRIVER_COMPAT_LINUX_SHIM_PCI_SET_POWER_STATE,
+              (const uint64_t[6]){16U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+          (int64_t)result == -95,
+          "pci_set_power_state refuses a D3 to D0 transition");
+    sync_context.pci_test_config_space[16] = 0x4005U;
+    CHECK(guest_call(&sync_binding, &sync_guest,
+              DRIVER_COMPAT_LINUX_SHIM_PCI_SET_POWER_STATE,
+              (const uint64_t[6]){16U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+          (int64_t)result == -5,
+          "pci_set_power_state rejects cyclic capability lists");
+    sync_context.pci_test_config_space[1] = 0U;
+    CHECK(guest_call(&sync_binding, &sync_guest,
+              DRIVER_COMPAT_LINUX_SHIM_PCI_SET_POWER_STATE,
+              (const uint64_t[6]){16U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 && result == 0U,
+          "pci_set_power_state accepts D0 on a device without PCI PM");
+    sync_context.pci_test_config_space[0] = 0xffffffffU;
+    CHECK(guest_call(&sync_binding, &sync_guest,
+              DRIVER_COMPAT_LINUX_SHIM_PCI_SET_POWER_STATE,
+              (const uint64_t[6]){16U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+          (int64_t)result == -5,
+          "pci_set_power_state rejects inaccessible PCI configuration");
+    sync_case_guest = sync_guest;
+    CHECK(guest_call(&sync_binding, &sync_case_guest,
+              DRIVER_COMPAT_LINUX_SHIM_PCI_SET_POWER_STATE,
+              (const uint64_t[6]){24U, 0U, 0U, 0U, 0U, 0U}, &result) != 0 &&
+          sync_case_guest.state == DRIVER_COMPAT_X64_FAULTED,
+          "pci_set_power_state rejects a foreign PCI device");
     CHECK(guest_call(&sync_binding, &sync_guest,
               DRIVER_COMPAT_LINUX_SHIM_DEVICE_SET_WAKEUP_ENABLE,
               (const uint64_t[6]){208U, 0U, 0U, 0U, 0U, 0U},
@@ -965,6 +1083,41 @@ int main(void) {
         (result & 31U) == 0U && context.netdev_lifecycle_count == 1U,
         "alloc_etherdev_mqs creates exact one-queue tracked owner");
     const uint64_t allocated_netdev = result;
+    const uint64_t netdev_skb_args[6] = {
+        allocated_netdev, 128U, 0U, 0U, 0U, 0U,
+    };
+    uint64_t netdev_skb = 0U, netdev_head = 0U, netdev_data = 0U;
+    uint64_t netdev_owner = 0U;
+    uint32_t netdev_tail = 0U;
+    CHECK(guest_call(&binding, &guest,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
+        netdev_skb_args, &result) == 0 && result != 0U,
+        "netdev allocator creates an owned skb");
+    netdev_skb = result;
+    CHECK(driver_compat_x64_guest_copy_from(&guest, netdev_skb + 200U,
+            &netdev_head, sizeof(netdev_head)) == 0 &&
+        driver_compat_x64_guest_copy_from(&guest, netdev_skb + 208U,
+            &netdev_data, sizeof(netdev_data)) == 0 &&
+        driver_compat_x64_guest_copy_from(&guest, netdev_skb + 16U,
+            &netdev_owner, sizeof(netdev_owner)) == 0 &&
+        driver_compat_x64_guest_copy_from(&guest, netdev_skb + 188U,
+            &netdev_tail, sizeof(netdev_tail)) == 0 &&
+        netdev_data == netdev_head + context.guest_skb_layout.net_skb_pad &&
+        netdev_tail == context.guest_skb_layout.net_skb_pad &&
+        netdev_owner == allocated_netdev,
+        "netdev skb reserves headroom and retains its device");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB,
+        (const uint64_t[6]){netdev_skb, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        context.skb_allocation_count == 0U,
+        "netdev skb releases its tracked allocations");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
+        (const uint64_t[6]){0U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result != 0U, "netdev skb supports a null device and zero payload");
+    netdev_skb = result;
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_CONSUME_SKB,
+        (const uint64_t[6]){netdev_skb, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        context.skb_allocation_count == 0U, "release device-less netdev skb");
+    puts("PASS netdev skb allocation, headroom, ownership, and release");
     driver_compat_linux_netdev_lifecycle_t *allocated_owner =
         &context.netdev_lifecycles[0];
     CHECK(allocated_owner->netdev_address == allocated_netdev &&
@@ -1315,6 +1468,20 @@ int main(void) {
         host_netdev_link_syscall_args[3] == 0U,
         "netif_carrier_off commits exact state/count after identity-bound endpoint update");
     CHECK(guest_call(&binding, &guest,
+            DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            carrier_off_args, &result) == 0 && result == 0U &&
+        host_netdev_link_syscall_count == 1U,
+        "ethtool reports carrier down without changing link state");
+    const uint64_t wrong_link_args[6] = {
+        allocated_netdev + 1U, 0U, 0U, 0U, 0U, 0U,
+    };
+    bad_dev_addr_mod_guest = guest;
+    CHECK(guest_call(&binding, &bad_dev_addr_mod_guest,
+            DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            wrong_link_args, &result) != 0 &&
+        bad_dev_addr_mod_guest.state == DRIVER_COMPAT_X64_FAULTED,
+        "ethtool rejects an unowned net_device");
+    CHECK(guest_call(&binding, &guest,
             DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_OFF,
             carrier_off_args, &result) == 0 && result == 0U &&
         read_u32(&guest, allocated_netdev + 756U, &carrier_down_count) == 0 &&
@@ -1365,6 +1532,11 @@ int main(void) {
         host_netdev_link_syscall_args[2] == 6U &&
         host_netdev_link_syscall_args[3] == 1U,
         "netif_carrier_on commits exact state/count after endpoint link-up");
+    CHECK(guest_call(&binding, &guest,
+            DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK,
+            carrier_on_args, &result) == 0 && result == 1U &&
+        host_netdev_link_syscall_count == 1U,
+        "ethtool reports carrier up without changing link state");
     CHECK(guest_call(&binding, &guest,
             DRIVER_COMPAT_LINUX_SHIM_NETIF_CARRIER_ON,
             carrier_on_args, &result) == 0 && result == 0U &&
@@ -1439,11 +1611,11 @@ int main(void) {
     bad_dev_addr_mod_guest = guest;
     CHECK(guest_call(&binding, &bad_dev_addr_mod_guest,
             DRIVER_COMPAT_LINUX_SHIM_VZALLOC,
-            (const uint64_t[6]){8192U, 0U, 0U, 0U, 0U, 0U},
+            (const uint64_t[6]){10240U, 0U, 0U, 0U, 0U, 0U},
             &result) != 0 &&
         bad_dev_addr_mod_guest.state == DRIVER_COMPAT_X64_FAULTED &&
         context.vmalloc_allocation_count == 1U,
-        "vzalloc rejects unprofiled sizes without changing the owner table");
+        "vzalloc rejects duplicate pinned ring ownership without changing the table");
     CHECK(guest_call(&binding, &guest,
             DRIVER_COMPAT_LINUX_SHIM_VFREE,
             (const uint64_t[6]){tx_buffer_info, 0U, 0U, 0U, 0U, 0U},
@@ -1470,6 +1642,46 @@ int main(void) {
             (const uint64_t[6]){result, 0U, 0U, 0U, 0U, 0U},
             &result) == 0 && context.vmalloc_allocation_count == 0U,
         "vfree releases the tracked RX buffer-info mapping");
+    uint64_t vmalloc_addresses[DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX];
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX; ++i) {
+        CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_VMALLOC,
+                (const uint64_t[6]){120U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+            result && !(result & 4095U) &&
+            context.vmalloc_allocations[i].netdev_address == 0U,
+            "vmalloc permits independent page-aligned allocations of equal size");
+        vmalloc_addresses[i] = result;
+    }
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_VMALLOC,
+            (const uint64_t[6]){1U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 0U && context.vmalloc_allocation_count ==
+            DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX,
+        "vmalloc returns NULL on bounded allocation exhaustion");
+    for (uint32_t i = 0; i < DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX; ++i)
+        CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_VFREE,
+                (const uint64_t[6]){vmalloc_addresses[i], 0U, 0U, 0U, 0U, 0U},
+                &result) == 0 && context.vmalloc_allocation_count ==
+                    DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX - i - 1U,
+            "vfree releases each independent vmalloc mapping");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_VZALLOC,
+            (const uint64_t[6]){8193U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result && context.vmalloc_allocations[0].mapped_size == 12288U &&
+        context.vmalloc_allocations[0].netdev_address == 0U,
+        "vzalloc accepts general sizes and rounds to pages");
+    const uint64_t general_vzalloc = result;
+    CHECK(driver_compat_x64_guest_copy_from(&guest, general_vzalloc,
+            zero_probe, sizeof(zero_probe)) == 0 &&
+        memcmp(zero_probe, (const uint8_t[32]){0}, sizeof(zero_probe)) == 0,
+        "general vzalloc is zeroed");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_VFREE,
+            (const uint64_t[6]){general_vzalloc, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_VFREE,
+            (const uint64_t[6]){0U, 0U, 0U, 0U, 0U, 0U}, &result) == 0,
+        "vfree releases general allocations and accepts NULL");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_VMALLOC,
+            (const uint64_t[6]){0U, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 0U && guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_VMALLOC,
+            (const uint64_t[6]){UINT64_MAX, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 0U, "vmalloc rejects zero and oversized requests with NULL");
     const uint64_t schedule_napi_args[6] = {
         allocated_napi, 0U, 0U, 0U, 0U, 0U,
     };
@@ -1643,6 +1855,109 @@ int main(void) {
         "skb head_frag release enters the last-page-reference path");
     puts("PASS napi_build_skb DMA-to-CPU refcount and final backing release");
 
+    /* Exercise normal timer_list objects alongside the delayed-work path. */
+    const uint64_t normal_timer = ((uint64_t)code_size + 0x10107U) & ~UINT64_C(7);
+    const uint64_t second_timer = normal_timer + 64U;
+    const uint64_t timer_init_args[6] = {
+        normal_timer, napi_poll_entry, 0U, 0U, 0U, 0U,
+    };
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_INIT_TIMER_KEY,
+        timer_init_args, &result) == 0 && result == 0U &&
+        guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_INIT_TIMER_KEY,
+        (const uint64_t[6]){second_timer, napi_poll_entry, 0x00200000U, 0U, 0U, 0U},
+        &result) == 0 && result == 0U,
+        "initialize verified normal timers with supported flags");
+    uint64_t target_now = UINT64_C(4294667296) + 10000U;
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        (const uint64_t[6]){normal_timer, target_now + 5000U, 0U, 0U, 0U, 0U},
+        &result) == 0 && result == 0U && context.timers[0].address == normal_timer,
+        "mod_timer schedules a new absolute-jiffies timer");
+    uint64_t timer_deadline = context.timers[0].deadline_ticks;
+    uint64_t timer_address_taken = 0U;
+    uint32_t timer_entry_taken = 0U;
+    CHECK(timer_deadline == 1500U &&
+        driver_compat_linux_shim_take_timer_at(&binding, &guest, timer_deadline - 1U,
+            &timer_address_taken, &timer_entry_taken) == 0,
+        "normal timer does not fire before its deadline");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        (const uint64_t[6]){second_timer, target_now + 9000U, 0U, 0U, 0U, 0U},
+        &result) == 0 && result == 0U,
+        "schedule a second normal timer");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        (const uint64_t[6]){normal_timer, target_now + 4000U, 0U, 0U, 0U, 0U},
+        &result) == 0 && result == 1U,
+        "mod_timer updates an existing timer and preserves both list entries");
+    CHECK(context.timers[0].deadline_ticks == 1400U &&
+          context.timers[1].deadline_ticks == 1900U,
+        "mod_timer advances the deadline");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC,
+        (const uint64_t[6]){normal_timer, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 1U &&
+        guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC,
+        (const uint64_t[6]){normal_timer, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 0U,
+        "timer_delete_sync unlinks a non-head timer and reports pending state");
+    CHECK(write_u64(&guest, second_timer + 24U, guest.hostcall_thunk_start) == 0 &&
+        driver_compat_linux_shim_take_timer_at(&binding, &guest,
+            context.timers[1].deadline_ticks, &timer_address_taken,
+            &timer_entry_taken) < 0 &&
+        write_u64(&guest, second_timer + 24U, napi_poll_entry) == 0,
+        "timer dispatch rejects a modified hostcall callback");
+    CHECK(driver_compat_linux_shim_take_timer_at(&binding, &guest,
+        context.timers[1].deadline_ticks, &timer_address_taken, &timer_entry_taken) == 1 &&
+        timer_address_taken == second_timer && timer_entry_taken == napi_poll_entry,
+        "dequeue the verified callback and detach its timer node");
+    io_rep_case_guest = guest;
+    io_rep_case_guest.image_generation = UINT64_MAX;
+    CHECK(driver_compat_linux_shim_complete_timer(
+              &binding, &io_rep_case_guest, second_timer) < 0 &&
+          context.timers[1].state == DRIVER_COMPAT_LINUX_TIMER_RUNNING,
+          "a foreign image cannot complete a running timer");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER,
+        (const uint64_t[6]){second_timer, 0U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        result == 0U && context.timers[1].rearmed == 1U &&
+        driver_compat_linux_shim_complete_timer(&binding, &guest, second_timer) == 0 &&
+        driver_compat_linux_shim_take_timer_at(&binding, &guest,
+            context.timers[1].deadline_ticks, &timer_address_taken, &timer_entry_taken) == 1 &&
+        driver_compat_linux_shim_complete_timer(&binding, &guest, second_timer) == 0 &&
+        !context.timers[1].state,
+        "a running timer can rearm itself and complete without retaining guest memory");
+    puts("PASS normal timer scheduling, cancellation, callback validation and rearm");
+
+    const uint64_t rss_buffer = normal_timer + 256U;
+    const uint64_t rss_prefix = normal_timer + 320U;
+    const uint64_t rss_args[6] = {
+        rss_buffer, DRIVER_COMPAT_LINUX_RSS_KEY_SIZE, 0U, 0U, 0U, 0U,
+    };
+    io_rep_case_guest = guest;
+    random_test_result = 7;
+    CHECK(guest_call(&binding, &io_rep_case_guest,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL, rss_args, &result) != 0 &&
+        !context.rss_key_initialized && random_test_calls == 1U,
+        "short CSPRNG output never initializes the RSS key");
+    random_test_result = DRIVER_COMPAT_LINUX_RSS_KEY_SIZE;
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
+        rss_args, &result) == 0 && result == 0U && context.rss_key_initialized == 1U &&
+        random_test_calls == 2U &&
+        guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
+        (const uint64_t[6]){rss_prefix, 40U, 0U, 0U, 0U, 0U}, &result) == 0 &&
+        random_test_calls == 2U,
+        "RSS key uses a full CSPRNG response and is reused");
+    uint8_t rss_full[DRIVER_COMPAT_LINUX_RSS_KEY_SIZE], rss_partial[40];
+    CHECK(driver_compat_x64_guest_copy_from(&guest, rss_buffer, rss_full,
+        sizeof(rss_full)) == 0 &&
+        driver_compat_x64_guest_copy_from(&guest, rss_prefix, rss_partial,
+        sizeof(rss_partial)) == 0 && !memcmp(rss_full, rss_partial, sizeof(rss_partial)) &&
+        rss_full[0] == 1U && rss_full[51] == 52U,
+        "RSS key copies the requested prefix");
+    io_rep_case_guest = guest;
+    CHECK(guest_call(&binding, &io_rep_case_guest,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL,
+        (const uint64_t[6]){rss_buffer, 53U, 0U, 0U, 0U, 0U}, &result) != 0 &&
+        random_test_calls == 2U,
+        "oversized RSS key requests fail closed");
+    puts("PASS RSS key CSPRNG, reuse, prefix and bounds");
+
     uint64_t timer_callback = guest.hostcall_thunk_start +
         DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
     const uint64_t init_timer_args[6] = {
@@ -1680,6 +1995,21 @@ int main(void) {
               DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED &&
           context.delayed_work_count == 1U && first_deadline != 0U,
           "one-jiffy work enters bounded timer queue");
+    CHECK(context.work_items[0].owner_generation == guest.image_generation &&
+          context.timer_runtime_owner_generation == guest.image_generation,
+          "work and timer runtime retain the owning image generation");
+    io_rep_case_guest = guest;
+    io_rep_case_guest.image_generation = UINT64_MAX;
+    CHECK(driver_compat_linux_shim_service_timers_at(
+              &binding, &io_rep_case_guest, first_deadline) < 0 &&
+          driver_compat_linux_shim_cleanup_timer_runtime(&binding, &guest) < 0 &&
+          driver_compat_linux_shim_take_timer_at(
+              &binding, &io_rep_case_guest, first_deadline,
+              &timer_address_taken, &timer_entry_taken) < 0 &&
+          call_cancel(&binding, &io_rep_case_guest, &result) < 0 &&
+          context.work_items[0].state == DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED &&
+          context.delayed_work_count == 1U,
+          "a foreign image cannot service or cancel another image's delayed work");
     uint64_t linux_expires = 0U;
     CHECK(driver_compat_x64_guest_copy_from(
         &guest, delayed_work + 32U + 16U,
@@ -1702,6 +2032,15 @@ int main(void) {
             DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING &&
         context.delayed_work_count == 0U,
         "expired timer transfers work into FIFO pending state");
+    io_rep_case_guest = guest;
+    io_rep_case_guest.image_generation = UINT64_MAX;
+    uint64_t foreign_work = 0U;
+    uint32_t foreign_callback = 0U;
+    CHECK(driver_compat_linux_shim_take_work(
+              &binding, &io_rep_case_guest, &foreign_work, &foreign_callback) == 0 &&
+          foreign_work == 0U &&
+          context.work_items[0].state == DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING,
+          "a foreign image cannot take pending work");
     puts("PASS queue delay, duplicate handling, and exact expiry boundary");
 
     CHECK(call_cancel(&binding, &guest, &result) == 0 && result == 1U,
@@ -1748,6 +2087,59 @@ int main(void) {
     CHECK(call_cancel(&binding, &guest, &result) == 0 && result == 1U &&
           context.delayed_work_count == 0U,
         "cancel delayed timer before expiry");
+
+    const char queue_name[] = "test-work";
+    const uint64_t queue_name_address = code_size + 0x500U;
+    CHECK(driver_compat_x64_guest_copy_to(&guest, queue_name_address,
+              queue_name, sizeof(queue_name)) == 0 &&
+          guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_ALLOC_WORKQUEUE_KEY,
+              (const uint64_t[6]){queue_name_address, 0U, 1U, 0U, 0U, 0U},
+              &result) == 0 && result != 0U,
+          "allocate an owned workqueue");
+    const uint64_t queue_handle = result;
+    const uint64_t queue_args[6] = {8192U, queue_handle, delayed_work, 0U, 0U, 0U};
+    io_rep_case_guest = guest;
+    io_rep_case_guest.image_generation = UINT64_MAX;
+    CHECK(guest_call(&binding, &io_rep_case_guest,
+              DRIVER_COMPAT_LINUX_SHIM_DESTROY_WORKQUEUE,
+              (const uint64_t[6]){queue_handle, 0U, 0U, 0U, 0U, 0U}, &result) < 0 &&
+          context.workqueues[0].active == 1U,
+          "a foreign image cannot destroy a workqueue");
+    io_rep_case_guest = guest;
+    io_rep_case_guest.image_generation = UINT64_MAX;
+    CHECK(guest_call(&binding, &io_rep_case_guest,
+              DRIVER_COMPAT_LINUX_SHIM_QUEUE_WORK_ON, queue_args, &result) < 0 &&
+          context.work_items[0].state == DRIVER_COMPAT_LINUX_WORK_ITEM_IDLE,
+          "a foreign image cannot queue work on the workqueue");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_QUEUE_WORK_ON,
+              queue_args, &result) == 0 && result == 1U,
+          "queue work on the owned workqueue");
+    io_rep_case_guest = guest;
+    io_rep_case_guest.image_generation = UINT64_MAX;
+    CHECK(guest_call(&binding, &io_rep_case_guest, DRIVER_COMPAT_LINUX_SHIM_WORK_BUSY,
+              (const uint64_t[6]){delayed_work, 0U, 0U, 0U, 0U, 0U}, &result) < 0,
+          "a foreign image cannot inspect an owned work item");
+    io_rep_case_guest = guest;
+    io_rep_case_guest.image_generation = UINT64_MAX;
+    CHECK(guest_call(&binding, &io_rep_case_guest,
+              DRIVER_COMPAT_LINUX_SHIM_CANCEL_WORK_SYNC,
+              (const uint64_t[6]){delayed_work, 0U, 0U, 0U, 0U, 0U}, &result) < 0 &&
+          context.work_items[0].state == DRIVER_COMPAT_LINUX_WORK_ITEM_PENDING,
+          "a foreign image cannot cancel owned work");
+    uint64_t owned_work = 0U;
+    uint32_t owned_callback = 0U;
+    CHECK(driver_compat_linux_shim_take_work(
+              &binding, &guest, &owned_work, &owned_callback) == 1 &&
+          owned_work == delayed_work &&
+          driver_compat_linux_shim_complete_work(&binding, &io_rep_case_guest,
+              owned_work) < 0 &&
+          driver_compat_linux_shim_complete_work(&binding, &guest, owned_work) == 0,
+          "only the owning image can complete work");
+    CHECK(guest_call(&binding, &guest, DRIVER_COMPAT_LINUX_SHIM_DESTROY_WORKQUEUE,
+              (const uint64_t[6]){queue_handle, 0U, 0U, 0U, 0U, 0U},
+              &result) == 0 && result == 0U,
+          "destroy the drained workqueue");
+    puts("PASS workqueue, work, timer and image-generation ownership");
 
     const uint64_t dql_address = ((uint64_t)code_size + 259U) & ~UINT64_C(3);
     uint8_t dql_bytes[128];
@@ -1897,12 +2289,21 @@ int main(void) {
     const uint64_t unknown_skb_args[6] = {
         skb + 16U, 64U, 0U, 0U, 0U, 0U,
     };
-    CHECK(guest_call(&binding, &guest,
+    io_rep_case_guest = guest;
+    CHECK(guest_call(&binding, &io_rep_case_guest,
         DRIVER_COMPAT_LINUX_SHIM_NAPI_CONSUME_SKB,
         unknown_skb_args, &result) != 0,
         "consume rejects non-owned skb addresses");
     /* The rejected hostcall faults this guest; restore a halted guest for the
      * remaining ownership checks using a fresh isolated instance. */
+    CHECK(driver_compat_linux_shim_workqueues_quiescent(&binding),
+          "old image has no live work or timers before releasing its context");
+    io_rep_case_guest = guest;
+    io_rep_case_guest.image_generation = UINT64_MAX;
+    CHECK(driver_compat_linux_shim_cleanup_timer_runtime(
+              &binding, &io_rep_case_guest) < 0 &&
+          driver_compat_linux_shim_cleanup_timer_runtime(&binding, &guest) == 0,
+          "only the owning image can release its idle timer runtime");
     driver_compat_x64_destroy(&guest);
     guest = (driver_compat_x64_instance_t)DRIVER_COMPAT_X64_INSTANCE_INIT;
     context.skb_allocation_count = 0U;
@@ -3196,6 +3597,20 @@ int main(void) {
               &result) != 0 && guest.state == DRIVER_COMPAT_X64_FAULTED,
           "devmap page ref helper rejects without a dev_pagemap lease");
     puts("PASS devmap managed page release fails closed without device-page ownership");
+    driver_compat_x64_destroy(&timestamp_guest);
+    timestamp_guest = (driver_compat_x64_instance_t)DRIVER_COMPAT_X64_INSTANCE_INIT;
+    CHECK(driver_compat_x64_init_protected(
+        &timestamp_guest, code, code_size, data, sizeof(data), 0U,
+        imports, sizeof(imports) / sizeof(imports[0])) == 0 &&
+        driver_compat_x64_start(&timestamp_guest, 1U, 32U) == 0 &&
+        driver_compat_x64_step(&timestamp_guest) == DRIVER_COMPAT_X64_STEP_HALTED,
+        "initialize guest for foreign netdev rejection");
+    timestamp_guest.hostcall_profile_id = binding.profile_id;
+    CHECK(guest_call(&binding, &timestamp_guest,
+        DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB,
+        (const uint64_t[6]){UINT64_MAX, 128U, 0U, 0U, 0U, 0U}, &result) != 0 &&
+        timestamp_guest.state == DRIVER_COMPAT_X64_FAULTED,
+        "netdev skb allocation rejects a foreign device");
     driver_compat_x64_destroy(&gro_guest);
     driver_compat_x64_destroy(&invalid_dql_guest);
     driver_compat_x64_destroy(&unregister_guest);

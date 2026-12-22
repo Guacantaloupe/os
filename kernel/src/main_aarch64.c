@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "../limine.h"
+#include "../include/abi/linux_stack.h"
 #include "app_manager.h"
 #include "boot.h"
 #include "io.h"
@@ -14,6 +15,7 @@
 #include "obj/memobj.h"
 #include "rng.h"
 #include "sched/sched.h"
+#include "sched/smp_progress_selftest.h"
 #include "serial.h"
 #include "stack_guard.h"
 #include "smp.h"
@@ -33,6 +35,7 @@
 #include "arch/aarch64/acpi.h"
 #include "arch/aarch64/acpi_tables.h"
 #include "drivers/manager_aarch64.h"
+#include "drivers/manifest.h"
 #include "display/framebuffer.h"
 #include "input/keyboard.h"
 #include "obj/mmio.h"
@@ -40,6 +43,7 @@
 #include "time/clock.h"
 #include "usb/cherryusb_osal_selftest.h"
 #include "../include/abi/os_app_catalog.h"
+#include "../include/abi/gpu_output.h"
 
 static memobj_t *boot_display_memobj_aarch64;
 
@@ -173,6 +177,14 @@ static int verify_aarch64_lwext4_vfs_write(void) {
     return ok ? 0 : -1;
 }
 
+/* Home directories are created by the supervisor before applications start. */
+static int prepare_home_directory(const char *path) {
+    vfs_node_info_t info;
+    if (vfs_stat(path, &info) != 0 && vfs_mkdir(path) != 0) return -1;
+    return vfs_stat(path, &info) == 0 && (info.flags & VFS_NODE_DIRECTORY)
+        ? 0 : -1;
+}
+
 static int prepare_aarch64_data_system_directory(void) {
     vfs_node_info_t info;
     if (vfs_stat("/data/system", &info) != 0 &&
@@ -181,6 +193,8 @@ static int prepare_aarch64_data_system_directory(void) {
     if (vfs_stat("/data/system", &info) != 0 ||
         !(info.flags & VFS_NODE_DIRECTORY))
         return -1;
+    if (prepare_home_directory("/data/home") != 0)
+        kprintf("storage: persistent home directory unavailable\n");
     return 0;
 }
 
@@ -717,7 +731,8 @@ uint64_t load_elf64_aarch64_image_args(
         vmm_destroy_addrspace(root);
         return 0;
     }
-    const uint64_t stack_pages = A64_DRIVER_STACK_PAGES;
+    const uint64_t stack_pages = linux_abi
+        ? LINUX_USER_STACK_PAGES : A64_DRIVER_STACK_PAGES;
     const uint64_t stack_base = A64_DRIVER_STACK_TOP -
                                 stack_pages * PAGE_SIZE;
     if (total_mem > USER_IMAGE_MAX_SIZE || phdr_table_size > PAGE_SIZE) {
@@ -961,6 +976,90 @@ static _Noreturn void echo_service(void *unused) {
         m.label = valid ? 43U : UINT64_MAX;
         if (endpoint_reply(self, service_ep, &m) == 0 && valid)
             echoed = 1;
+    }
+}
+
+typedef struct {
+    uint64_t wayland_group;
+    const char *mesa_image;
+    uint64_t mesa_size;
+    int mesa_rc;
+} framebuffer_launcher_args_t;
+
+/* Wait for the standalone compositor to release the framebuffer without
+ * delaying the rest of the boot sequence. */
+static void framebuffer_demo_launcher(void *argument) {
+    const framebuffer_launcher_args_t *args = argument;
+    if (args->wayland_group) {
+        uint64_t deadline = apic_ticks() + 180000U;
+        int quiesced = 0;
+        while (apic_ticks() < deadline) {
+            uint64_t flags = sched_lock_irqsave();
+            quiesced = sched_user_thread_quiesced_locked(args->wayland_group);
+            sched_unlock_irqrestore(flags);
+            if (quiesced) break;
+            sched_sleep_ticks(1);
+        }
+        if (!quiesced) {
+            kprintf("AArch64: Wayland still owns framebuffer; skipping display demos\n");
+            return;
+        }
+        kprintf("AArch64: Wayland smoke released framebuffer\n");
+    }
+    const char *mesa_demo_image = args->mesa_image;
+    uint64_t mesa_demo_size = args->mesa_size;
+    int mesa_module_rc = args->mesa_rc;
+    const char *sdl_demo_image = 0;
+    uint64_t sdl_demo_size = 0;
+    if (mesa_module_rc != 0 &&
+        framebuffer_get_surface() &&
+        boot_module_find("user:os-sdl3-demo", &sdl_demo_image,
+                         &sdl_demo_size) == 0 &&
+        (uintptr_t)sdl_demo_image <= UINTPTR_MAX - sdl_demo_size) {
+        uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
+        uint64_t pml4 = load_elf64_aarch64_driver(
+            sdl_demo_image, sdl_demo_size,
+            "/bin/os-sdl3-framebuffer-demo", 1,
+            &entry, &stack, &brk_base, &brk_limit);
+        thread_t *sdl_demo = pml4
+            ? thread_create_user("linux-sdl3-framebuffer", entry, stack,
+                                 pml4, 0, 0)
+            : 0;
+        if (!sdl_demo || thread_set_linux_aarch64_abi(sdl_demo) != 0 ||
+            thread_set_linux_aarch64_brk(sdl_demo, brk_base, brk_limit) != 0 ||
+            thread_set_linux_aarch64_vfs_rights(
+                sdl_demo, THREAD_LINUX_VFS_READ) != 0 ||
+            thread_set_linux_display_access(sdl_demo, 1) != 0 ||
+            thread_start(sdl_demo) != 0)
+            kpanic("AArch64: failed to start SDL3 framebuffer application");
+        kprintf("AArch64: launched authorized SDL3 Linux framebuffer app\n");
+    }
+    if (mesa_module_rc == 0) {
+        if (!framebuffer_get_surface()) {
+            kprintf("AArch64: Mesa framebuffer demo skipped; no display\n");
+        } else if (!mesa_demo_image || !mesa_demo_size ||
+                   (uintptr_t)mesa_demo_image > UINTPTR_MAX - mesa_demo_size) {
+            kpanic("AArch64: Mesa framebuffer boot module is invalid");
+        } else {
+            uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
+            uint64_t pml4 = load_elf64_aarch64_driver(
+                mesa_demo_image, mesa_demo_size,
+                "/bin/os-mesa-egl-demo", 1,
+                &entry, &stack, &brk_base, &brk_limit);
+            thread_t *mesa_demo = pml4
+                ? thread_create_user("linux-mesa-egl-framebuffer", entry,
+                                     stack, pml4, 0, 0)
+                : 0;
+            if (!mesa_demo || thread_set_linux_aarch64_abi(mesa_demo) != 0 ||
+                thread_set_linux_aarch64_brk(
+                    mesa_demo, brk_base, brk_limit) != 0 ||
+                thread_set_linux_aarch64_vfs_rights(
+                    mesa_demo, THREAD_LINUX_VFS_READ) != 0 ||
+                thread_set_linux_display_access(mesa_demo, 1) != 0 ||
+                thread_start(mesa_demo) != 0)
+                kpanic("AArch64: failed to launch Mesa EGL framebuffer application");
+            kprintf("AArch64: launched authorized Linux EGL softpipe app\n");
+        }
     }
 }
 
@@ -1332,6 +1431,8 @@ void kmain(void) {
         lwext4_vfs_mount(1, 0, ext_size / 512U, "/ext", false,
                          false) == 0) {
         kprintf("storage: AArch64 lwext4 ext volume mounted read-write on RAM at /ext\n");
+        if (prepare_home_directory("/ext/home") != 0)
+            kprintf("storage: volatile home directory unavailable\n");
         if (verify_aarch64_lwext4_vfs_read() == 0)
             kprintf("storage: AArch64 VFS read/compare /ext/README.TXT PASS\n");
         else
@@ -1408,6 +1509,10 @@ void kmain(void) {
     if (thread_start(driver_supervisor) != 0)
         kpanic("AArch64: user driver supervisor start failed");
     interrupts_enable();
+    smp_progress_selftest();
+#if defined(OS_SMP_STRESS_TEST)
+    smp_stability_selftest();
+#endif
     if (driver_manager_start_manifest_aarch64(
             driver_supervisor, manager_handle,
             AARCH64_NVME_BLOCK_MANIFEST_ID) != 0)
@@ -1622,61 +1727,10 @@ void kmain(void) {
     uint64_t mesa_demo_size = 0;
     int mesa_module_rc = boot_module_find(
         "user:os-mesa-demo", &mesa_demo_image, &mesa_demo_size);
-    const char *sdl_demo_image = 0;
-    uint64_t sdl_demo_size = 0;
-    if (!wayland_session_mode && mesa_module_rc != 0 &&
-        framebuffer_get_surface() &&
-        boot_module_find("user:os-sdl3-demo", &sdl_demo_image,
-                         &sdl_demo_size) == 0 &&
-        (uintptr_t)sdl_demo_image <= UINTPTR_MAX - sdl_demo_size) {
-        uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
-        uint64_t pml4 = load_elf64_aarch64_driver(
-            sdl_demo_image, sdl_demo_size,
-            "/bin/os-sdl3-framebuffer-demo", 1,
-            &entry, &stack, &brk_base, &brk_limit);
-        thread_t *sdl_demo = pml4
-            ? thread_create_user("linux-sdl3-framebuffer", entry, stack,
-                                 pml4, 0, 0)
-            : 0;
-        if (!sdl_demo || thread_set_linux_aarch64_abi(sdl_demo) != 0 ||
-            thread_set_linux_aarch64_brk(sdl_demo, brk_base, brk_limit) != 0 ||
-            thread_set_linux_aarch64_vfs_rights(
-                sdl_demo, THREAD_LINUX_VFS_READ) != 0 ||
-            thread_set_linux_display_access(sdl_demo, 1) != 0 ||
-            thread_start(sdl_demo) != 0)
-            kpanic("AArch64: failed to start SDL3 framebuffer application");
-        kprintf("AArch64: launched authorized SDL3 Linux framebuffer app\n");
-    }
-    if (!wayland_session_mode && mesa_module_rc == 0) {
-        if (!framebuffer_get_surface()) {
-            kprintf("AArch64: Mesa framebuffer demo skipped; no display\n");
-        } else if (!mesa_demo_image || !mesa_demo_size ||
-                   (uintptr_t)mesa_demo_image > UINTPTR_MAX - mesa_demo_size) {
-            kpanic("AArch64: Mesa framebuffer boot module is invalid");
-        } else {
-            uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
-            uint64_t pml4 = load_elf64_aarch64_driver(
-                mesa_demo_image, mesa_demo_size,
-                "/bin/os-mesa-egl-demo", 1,
-                &entry, &stack, &brk_base, &brk_limit);
-            thread_t *mesa_demo = pml4
-                ? thread_create_user("linux-mesa-egl-framebuffer", entry,
-                                     stack, pml4, 0, 0)
-                : 0;
-            if (!mesa_demo || thread_set_linux_aarch64_abi(mesa_demo) != 0 ||
-                thread_set_linux_aarch64_brk(
-                    mesa_demo, brk_base, brk_limit) != 0 ||
-                thread_set_linux_aarch64_vfs_rights(
-                    mesa_demo, THREAD_LINUX_VFS_READ) != 0 ||
-                thread_set_linux_display_access(mesa_demo, 1) != 0 ||
-                thread_start(mesa_demo) != 0)
-                kpanic("AArch64: failed to launch Mesa EGL framebuffer application");
-            kprintf("AArch64: launched authorized Linux EGL softpipe app\n");
-        }
-    }
     endpoint_t *wayland_desktop_endpoint = 0;
     endpoint_t *wayland_app_manager_endpoint = 0;
     int wayland_desktop_server_handle = -1;
+    uint64_t wayland_demo_group = 0;
     const char *wayland_image = wayland_session_mode
         ? wayland_session_image : wayland_demo_image;
     uint64_t wayland_image_size = wayland_session_mode
@@ -1688,19 +1742,64 @@ void kmain(void) {
         if (!framebuffer_get_surface()) {
             kprintf("AArch64: skipping Wayland demo; no boot framebuffer\n");
         } else {
+            uint32_t gpu_count = 0;
+            uint64_t gpu_manifests[DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX] = {0};
+            uint64_t gpu_slots[DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX] = {0};
+            uint64_t gpu_broker_pages = 0;
+            char gpu_arg[64] = {0};
+            if (wayland_session_mode) {
+                const framebuffer_surface_t *surface = framebuffer_get_surface();
+                uint32_t candidates = 0;
+                if (surface && surface->width && surface->height &&
+                    surface->width <= UINT32_MAX / 4U &&
+                    surface->height <= UINT64_MAX / (surface->width * 4U)) {
+                    uint64_t bytes = surface->width * surface->height * 4U;
+                    if (bytes <= OS_GPU_OUTPUT_FRAME_MAX_BYTES &&
+                        driver_manager_gpu_output_provider_count_aarch64(
+                            &candidates) == 0 &&
+                        candidates <= DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX) {
+                        for (uint32_t i = 0; i < candidates; ++i) {
+                            uint64_t id, slot;
+                            if (driver_manager_gpu_output_provider_at_aarch64(
+                                    i, &id, &slot) != 0) {
+                                kprintf("aarch64 gpu-output: provider enumeration failed\n");
+                                break;
+                            }
+                            if (driver_manager_start_manifest_aarch64(
+                                    driver_supervisor, manager_handle, id) != 0) {
+                                kprintf("aarch64 gpu-output: provider start failed %lu\n", id);
+                                continue;
+                            }
+                            gpu_manifests[gpu_count] = id;
+                            gpu_slots[gpu_count++] = slot;
+                        }
+                        if (gpu_count) gpu_broker_pages = OS_GPU_OUTPUT_FRAME_BROKER_PAGES;
+                    }
+                }
+            }
+            if (gpu_count) {
+                static const char prefix[] = "--gpu-output-providers=";
+                static const char *const pairs[] = {"3:4", "5:6", "7:8", "9:10"};
+                size_t pos = sizeof(prefix) - 1U;
+                memcpy(gpu_arg, prefix, pos);
+                for (uint32_t i = 0; i < gpu_count; ++i) {
+                    if (i) gpu_arg[pos++] = ',';
+                    const char *pair = pairs[i];
+                    while (*pair) gpu_arg[pos++] = *pair++;
+                }
+            }
             uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
             const char *wayland_execfn = wayland_session_mode
                 ? "/bin/os-wayland-compositor"
                 : "/bin/os-wayland-framebuffer-demo";
-            const char *wayland_argv[6] = {
-                wayland_execfn, 0, 0, 0, 0, 0
-            };
+            const char *wayland_argv[8] = {wayland_execfn};
             uint64_t wayland_argc = 1;
             if (wayland_session_mode) {
                 wayland_argv[wayland_argc++] = "--server";
                 wayland_argv[wayland_argc++] = "--desktop-endpoint=1";
                 wayland_argv[wayland_argc++] = "--memobj-broker=0";
                 wayland_argv[wayland_argc++] = "--app-launcher-endpoint=2";
+                if (gpu_count) wayland_argv[wayland_argc++] = gpu_arg;
                 if (wayland_pointer_settings_smoke_mode)
                     wayland_argv[wayland_argc++] =
                         "--pointer-settings-smoke";
@@ -1730,6 +1829,8 @@ void kmain(void) {
                     THREAD_LINUX_VFS_READ | THREAD_LINUX_VFS_WRITE) != 0 ||
                 thread_set_linux_display_access(wayland_demo, 1) != 0 ||
                 thread_set_linux_input_access(wayland_demo, 1) != 0 ||
+                (wayland_session_mode && thread_set_linux_session_credential_access(
+                    wayland_demo, 1) != 0) ||
                 thread_set_linux_wayland_socket_rights(
                     wayland_demo, THREAD_LINUX_WAYLAND_CONNECT |
                                       THREAD_LINUX_WAYLAND_BIND) != 0)
@@ -1798,13 +1899,66 @@ void kmain(void) {
                 endpoint_release(wayland_app_manager_endpoint);
                 wayland_app_manager_endpoint = 0;
                 endpoint_release(driver_control_endpoint);
+                /* Only the trusted compositor receives each provider endpoint
+                 * and its separate frame broker. Preserve the firmware path
+                 * if any capability cannot be installed. */
+                int endpoint_handles[DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX];
+                int broker_handles[DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX];
+                for (uint32_t i = 0; i < gpu_count; ++i) {
+                    endpoint_handles[i] = -1;
+                    broker_handles[i] = -1;
+                }
+                int gpu_handoff_ok = 1;
+                for (uint32_t i = 0; i < gpu_count; ++i) {
+                    endpoint_handles[i] = driver_manager_install_service_endpoint_aarch64(
+                        wayland_demo, gpu_manifests[i], gpu_slots[i],
+                        DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT, CAP_READ | CAP_WRITE);
+                    if (endpoint_handles[i] != 3 + (int)i * 2) {
+                        gpu_handoff_ok = 0;
+                        break;
+                    }
+                    broker_handles[i] = memobj_broker_install(wayland_demo, gpu_broker_pages);
+                    if (broker_handles[i] != 4 + (int)i * 2) {
+                        gpu_handoff_ok = 0;
+                        break;
+                    }
+                }
+                if (!gpu_handoff_ok) {
+                    sched_lock();
+                    for (uint32_t i = gpu_count; i > 0; --i) {
+                        if (broker_handles[i - 1U] >= 0)
+                            (void)cap_revoke(wayland_demo, broker_handles[i - 1U], CAP_WRITE);
+                        if (endpoint_handles[i - 1U] >= 0)
+                            (void)cap_revoke(wayland_demo, endpoint_handles[i - 1U],
+                                             CAP_READ | CAP_WRITE);
+                    }
+                    sched_unlock();
+                    kprintf("aarch64 gpu-output: handoff failed; retaining framebuffer\n");
+                } else if (gpu_count) {
+                    kprintf("aarch64 gpu-output: compositor received %u providers\n", gpu_count);
+                }
             }
             if (thread_start(wayland_demo) != 0)
                 kpanic("AArch64: failed to start Wayland compositor");
+            wayland_demo_group = wayland_demo->group_id
+                ? wayland_demo->group_id : wayland_demo->id;
             kprintf(wayland_session_mode
                         ? "AArch64: launched persistent Wayland system compositor\n"
                         : "AArch64: launched authorized Wayland compositor smoke\n");
         }
+    }
+    if (!wayland_session_mode) {
+        static framebuffer_launcher_args_t launcher_args;
+        launcher_args = (framebuffer_launcher_args_t) {
+            .wayland_group = wayland_demo_group,
+            .mesa_image = mesa_demo_image, .mesa_size = mesa_demo_size,
+            .mesa_rc = mesa_module_rc,
+        };
+        thread_t *launcher = thread_create("framebuffer-launcher",
+                                           framebuffer_demo_launcher,
+                                           &launcher_args);
+        if (!launcher || thread_start(launcher) != 0)
+            kpanic("AArch64: failed to start framebuffer demo launcher");
     }
     if (wayland_session_mode) {
         const char *dock_secondary_image = 0;

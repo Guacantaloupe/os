@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "driver_compat_windows_pe.h"
+#include "../include/abi/irq.h"
 
 #define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 29U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CREATE 0U
@@ -50,7 +51,14 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 20U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 26U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX 8U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL 5U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_BASE \
+    (DRIVER_COMPAT_WINDOWS_DMA_GUEST_BASE + 0x200000ULL)
+#define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_HOST \
+    (DRIVER_COMPAT_WINDOWS_DMA_HOST_BASE + 0x200000ULL)
+#define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_BLOCK_MAX 64U
 #define DRIVER_COMPAT_WINDOWS_IRP_ALLOCATION_MAX 16U
 #define DRIVER_COMPAT_WINDOWS_SHIM_CALL_CONTEXT_MAGIC \
     0x4F5357494E43414CULL
@@ -231,7 +239,9 @@ typedef struct {
     uint64_t guest_lock_address;
     uint8_t old_irql;
     uint8_t acquire_kind;
-    uint8_t reserved[6];
+    uint8_t storport_lock_kind;
+    uint8_t reserved;
+    uint32_t storport_lock_context;
 } driver_compat_windows_spinlock_frame_t;
 
 /* Trusted copy of the supported x64 HW_INITIALIZATION_DATA prefix. Callback
@@ -290,6 +300,13 @@ typedef struct {
     uint32_t region_installed;
 } driver_compat_windows_dma_allocation_t;
 
+typedef struct {
+    uint64_t offset;
+    uint64_t size;
+    uint32_t cache_type;
+    uint32_t active;
+} driver_compat_windows_storport_dma_block_t;
+
 /* Guest KDPC storage is opaque. Trusted runner metadata owns callback identity,
  * queue state, and arguments; the device or guest cannot rewrite this state. */
 typedef struct {
@@ -320,6 +337,26 @@ typedef struct {
 } driver_compat_windows_storport_timer_t;
 
 #define DRIVER_COMPAT_WINDOWS_STORPORT_NOTIFICATION_TRACE_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_TEXT_MAX 64U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX 16U
+typedef struct {
+    uint32_t function_code;
+    uint32_t status;
+    uint64_t argument1;
+    uint64_t argument2;
+    uint64_t value; /* For performance queries, version and flags. */
+} driver_compat_windows_storport_query_trace_t;
+typedef struct {
+    uint32_t count;
+    uint16_t fault_code;
+    uint16_t description_length;
+    uint16_t additional_length;
+    uint16_t critical_length;
+    uint16_t description[DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_TEXT_MAX];
+    uint8_t additional[DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX];
+    uint8_t critical[DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_DATA_MAX];
+} driver_compat_windows_storport_fault_record_t;
 typedef struct {
     uint64_t guest_rip;
     uint64_t device_extension;
@@ -412,6 +449,16 @@ typedef struct {
     driver_compat_windows_storport_notification_trace_t
         storport_notification_trace[
             DRIVER_COMPAT_WINDOWS_STORPORT_NOTIFICATION_TRACE_MAX];
+    driver_compat_windows_storport_fault_record_t storport_fault;
+    /* Miniport-declared control features. Unimplemented controls are never
+     * dispatched solely because their bit is present here. */
+    uint64_t storport_feature_mask;
+    uint32_t storport_feature_count;
+    uint32_t storport_feature_reserved;
+    uint32_t storport_query_trace_count;
+    uint32_t storport_query_trace_next;
+    driver_compat_windows_storport_query_trace_t storport_query_trace[
+        DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX];
     /* Per-SRB diagnostic bits: bit 0 = GetPhysicalAddress was called,
      * bit 1 = the request-scoped data aperture was returned successfully. */
     uint32_t storport_request_physical_address_used;
@@ -423,6 +470,9 @@ typedef struct {
     uint64_t storport_pool_allocations[
         DRIVER_COMPAT_WINDOWS_STORPORT_POOL_MAX];
     driver_compat_windows_dma_allocation_t uncached_extension;
+    driver_compat_windows_dma_allocation_t storport_dma_arena;
+    driver_compat_windows_storport_dma_block_t storport_dma_blocks[
+        DRIVER_COMPAT_WINDOWS_STORPORT_DMA_BLOCK_MAX];
     uint32_t dpc_count;
     uint32_t dpc_reserved;
     uint64_t dpc_queue_order;
@@ -440,6 +490,16 @@ typedef struct {
     uint64_t ke_mutex_owner_token;
     uint32_t ke_mutex_recursion_depth;
     uint32_t ke_mutex_reserved;
+    /* Bound kernel-owned message routes, indexed by the PCI message ID. */
+    uint32_t storport_msi_count;
+    uint32_t storport_msi_reserved;
+    os_irq_msi_info_t storport_msi[DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX];
+    uint32_t storport_interrupt_sync_mode;
+    /* Zero outside a message ISR, otherwise the message ID plus one. */
+    uint32_t storport_active_message;
+    /* Trusted runner clock, used by time-sensitive hostcalls. Host tests may
+     * omit it and supply storport_clock_ticks directly. */
+    uint64_t (*read_clock_ticks)(void);
 } driver_compat_windows_driver_context_t;
 
 typedef struct {
@@ -531,6 +591,9 @@ typedef struct {
     uint32_t extended_function_code;
     uint32_t extended_function_seen;
     uint64_t extended_function_status;
+    uint32_t extended_function_detail;
+    uint32_t extended_function_reserved;
+    uint64_t extended_function_argument;
     uint64_t storport_notification_type;
 } driver_compat_windows_hostcall_diagnostic_t;
 
@@ -611,6 +674,9 @@ int driver_compat_windows_shim_dispatch_hostcall(
  * supervisor cleanup for drivers that fail to call MmUnmapIoSpace. */
 int driver_compat_windows_shim_cleanup_mmio(
     const driver_compat_windows_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance);
+int driver_compat_windows_shim_cleanup_storport_dma(
+    driver_compat_windows_driver_context_t *context,
     driver_compat_x64_instance_t *instance);
 
 /* Validate one single-stack, synchronous WDM IRP against a driver-owned

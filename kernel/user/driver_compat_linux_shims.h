@@ -6,13 +6,14 @@
 #include "driver_compat_elf64_loader.h"
 #include "driver_compat_linux_netdev_bridge.h"
 
-#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 62U
+#define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 76U
 #define DRIVER_COMPAT_LINUX_SHIM_EXPORT_MAX 256U
 #define DRIVER_COMPAT_LINUX_MUTEX_MAX 64U
 #define DRIVER_COMPAT_LINUX_SPINLOCK_MAX 64U
 #define DRIVER_COMPAT_LINUX_RWLOCK_MAX 64U
 #define DRIVER_COMPAT_LINUX_WORKQUEUE_MAX 16U
 #define DRIVER_COMPAT_LINUX_WORK_ITEM_MAX 128U
+#define DRIVER_COMPAT_LINUX_TIMER_MAX 128U
 #define DRIVER_COMPAT_LINUX_SYSTEM_PERCPU_WQ_HANDLE \
     UINT64_C(0xFFFFF00000000001)
 #define DRIVER_COMPAT_LINUX_SHIM_NAME_MAX \
@@ -269,9 +270,30 @@ typedef enum {
     DRIVER_COMPAT_LINUX_SHIM_CRC32_LE = 0x4C5800F1U,
     DRIVER_COMPAT_LINUX_SHIM_CRYPTO_XOR = 0x4C5800F2U,
     DRIVER_COMPAT_LINUX_SHIM_CHACHA_BLOCK_GENERIC = 0x4C5800F3U,
+    DRIVER_COMPAT_LINUX_SHIM_HCHACHA_BLOCK_GENERIC = 0x4C5800F4U,
+    DRIVER_COMPAT_LINUX_SHIM_NS_TO_TIMESPEC64 = 0x4C5800F5U,
+    DRIVER_COMPAT_LINUX_SHIM_ETHTOOL_OP_GET_LINK = 0x4C5800F6U,
+    DRIVER_COMPAT_LINUX_SHIM_PCIE_CAPABILITY_READ_WORD = 0x4C5800F7U,
+    DRIVER_COMPAT_LINUX_SHIM_PCIE_CAPABILITY_READ_DWORD = 0x4C5800F8U,
+    DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_REAL_TS64 = 0x4C5800F9U,
+    DRIVER_COMPAT_LINUX_SHIM_KTIME_GET_WITH_OFFSET = 0x4C5800FAU,
+    DRIVER_COMPAT_LINUX_SHIM_NETDEV_ALLOC_SKB = 0x4C5800FBU,
+    DRIVER_COMPAT_LINUX_SHIM_MOD_TIMER = 0x4C5800FCU,
+    DRIVER_COMPAT_LINUX_SHIM_TIMER_DELETE_SYNC = 0x4C5800FDU,
+    DRIVER_COMPAT_LINUX_SHIM_NETDEV_RSS_KEY_FILL = 0x4C5800FEU,
+    DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_INIT = 0x4C5800FFU,
+    DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_READ = 0x4C580100U,
+    DRIVER_COMPAT_LINUX_SHIM_TIMECOUNTER_CYC2TIME = 0x4C580101U,
+    DRIVER_COMPAT_LINUX_SHIM_VMALLOC = 0x4C580102U,
+    DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_PREPARE = 0x4C580103U,
+    DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_DESTROY = 0x4C580104U,
+    DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_FIND_CONTINUOUS = 0x4C580105U,
+    /* Internal thunk, never resolved as an ELF import. */
+    DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_LINEAR_DATA = 0x4C580106U,
 } driver_compat_linux_builtin_shim_id_t;
 
-#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 56U
+#define DRIVER_COMPAT_LINUX_RUNNER_CONTEXT_ABI_VERSION 64U
+#define DRIVER_COMPAT_LINUX_RSS_KEY_SIZE 52U
 #define DRIVER_COMPAT_LINUX_MMIO_PAGE_SIZE 4096ULL
 #define DRIVER_COMPAT_LINUX_MMIO_HOST_BASE 0x500000000ULL
 #define DRIVER_COMPAT_LINUX_MMIO_GUEST_BASE 0xFFFF800000000000ULL
@@ -298,7 +320,8 @@ typedef enum {
 #define DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_REGISTERED 2U
 #define DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_UNREGISTERING 3U
 #define DRIVER_COMPAT_LINUX_NETDEV_LIFECYCLE_MAX 4U
-#define DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX 8U
+#define DRIVER_COMPAT_LINUX_VMALLOC_ALLOCATION_MAX 32U
+#define DRIVER_COMPAT_LINUX_VMALLOC_MAX_BYTES (1024U * 1024U)
 
 typedef struct {
     uint64_t netdev_address;
@@ -617,12 +640,14 @@ typedef struct {
 } driver_compat_linux_mmio_mapping_t;
 
 typedef struct {
+    uint64_t owner_generation;
     uint64_t guest_handle;
     uint32_t flags;
     uint32_t active;
 } driver_compat_linux_workqueue_t;
 
 typedef struct {
+    uint64_t owner_generation;
     uint64_t guest_work_address;
     uint64_t sequence;
     uint64_t deadline_ticks;
@@ -643,6 +668,21 @@ typedef struct {
 #define DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED 3U
 
 typedef struct {
+    uint64_t owner_generation;
+    uint64_t address;
+    uint64_t deadline_ticks;
+    uint32_t callback_entry;
+    uint32_t state;
+    uint32_t rearmed;
+    uint32_t reserved;
+} driver_compat_linux_timer_t;
+
+#define DRIVER_COMPAT_LINUX_TIMER_PENDING 1U
+#define DRIVER_COMPAT_LINUX_TIMER_RUNNING 2U
+
+typedef struct {
+    /* The DBT image generation that owns this mapping. Zero is invalid. */
+    uint64_t owner_generation;
     uint64_t guest_base;
     uint64_t host_base;
     uint64_t iova;
@@ -678,6 +718,21 @@ typedef struct {
     uint32_t dma_mapped;
     uint32_t reserved;
 } driver_compat_linux_dma_tx_pool_t;
+
+#define DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX 32U
+#define DRIVER_COMPAT_LINUX_TEXTSEARCH_NAME_MAX 64U
+typedef struct {
+    uint64_t owner_generation;
+    uint64_t guest_ops;
+    uint32_t name_length;
+    char name[DRIVER_COMPAT_LINUX_TEXTSEARCH_NAME_MAX];
+} driver_compat_linux_textsearch_registration_t;
+
+typedef struct {
+    uint64_t owner_generation;
+    uint64_t config_address;
+    uint64_t ops_address;
+} driver_compat_linux_textsearch_config_t;
 
 /* Single-guest-instance runner state.  PCI/MMIO/DMA/IRQ/work/lock/page/
  * firmware entries are keyed by guest address or have single-owner fields and
@@ -736,14 +791,14 @@ typedef struct {
     uint64_t pci_saved_config_device;
     uint32_t pci_saved_config_space[16];
 #ifdef DRIVER_COMPAT_LINUX_HOST_TEST
-    uint32_t pci_test_config_space[16];
+    uint32_t pci_test_config_space[64];
 #endif
     uint32_t pci_irq_vector_count;
     uint32_t pci_irq_vector_mode;
     uint32_t pci_callback_active;
     uint32_t pci_dispatch_depth;
     uint32_t pci_layout_version;
-    uint32_t pci_state_reserved;
+    uint32_t timecounter_callback_active;
     uint32_t pci_legacy_msi_enabled;
     uint32_t pci_legacy_msi_original_irq;
     uint64_t pci_legacy_msi_device;
@@ -776,7 +831,10 @@ typedef struct {
     uint64_t net_ratelimit_begin;
     uint32_t net_ratelimit_remaining;
     uint32_t net_ratelimit_initialized;
+    uint8_t rss_key[DRIVER_COMPAT_LINUX_RSS_KEY_SIZE];
+    uint32_t rss_key_initialized;
     uint64_t guest_timer_list_head;
+    uint64_t timer_runtime_owner_generation;
     uint64_t delayed_work_sequence_next;
     uint32_t delayed_work_count;
     uint32_t delayed_work_runtime_active;
@@ -784,9 +842,11 @@ typedef struct {
         DRIVER_COMPAT_LINUX_WORKQUEUE_MAX];
     driver_compat_linux_work_item_t work_items[
         DRIVER_COMPAT_LINUX_WORK_ITEM_MAX];
+    driver_compat_linux_timer_t timers[DRIVER_COMPAT_LINUX_TIMER_MAX];
     uint64_t work_sequence_next;
     uint64_t workqueue_handle_next;
     uint64_t active_work_address;
+    uint64_t active_work_generation;
     driver_compat_linux_irq_vector_t pci_irq_vectors[
         DRIVER_COMPAT_LINUX_IRQ_VECTOR_MAX];
     const struct driver_compat_linux_shim_binding *active_binding;
@@ -872,6 +932,15 @@ typedef struct {
     driver_compat_linux_devm_allocation_t devm_allocations[
         DRIVER_COMPAT_LINUX_DEVM_ALLOCATION_MAX];
     driver_compat_linux_netdev_bridge_t netdev_bridge;
+    /* Guest addresses are meaningful only in their owning image. */
+    driver_compat_linux_textsearch_registration_t textsearch[
+        DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX];
+    driver_compat_linux_textsearch_config_t textsearch_configs[
+        DRIVER_COMPAT_LINUX_TEXTSEARCH_MAX];
+    uint32_t textsearch_callback_active;
+    /* Optional cooperative heap. Module groups remain disabled until all
+     * other shared memory and resource ownership rules are implemented. */
+    driver_compat_x64_shared_heap_t *shared_heap;
 } driver_compat_linux_runner_context_t;
 
 /* State record helpers are public so host tests can exercise constructor and
@@ -1190,6 +1259,10 @@ int driver_compat_linux_shim_cleanup_devm(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance);
 
+int driver_compat_linux_shim_cleanup_textsearch(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance);
+
 /* Load and retain the exact verified init/exit entries for one module. The
  * module and guest must be initialized with their *_INIT macros. */
 int driver_compat_linux_module_load(
@@ -1227,6 +1300,14 @@ int driver_compat_linux_shim_take_work(
 int driver_compat_linux_shim_complete_work(
     const driver_compat_linux_shim_binding_t *binding,
     driver_compat_x64_instance_t *instance, uint64_t work_address);
+/* Timer callbacks use the same serialized guest callback execution path. */
+int driver_compat_linux_shim_take_timer_at(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t now_ticks,
+    uint64_t *timer_address_out, uint32_t *callback_entry_out);
+int driver_compat_linux_shim_complete_timer(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_x64_instance_t *instance, uint64_t timer_address);
 int driver_compat_linux_shim_service_timers(
     const driver_compat_linux_shim_binding_t *binding,
     const driver_compat_x64_instance_t *instance);
@@ -1257,6 +1338,10 @@ int driver_compat_linux_shim_discard_tx_skb(
     driver_compat_x64_instance_t *instance, uint64_t skb_address);
 int driver_compat_linux_shim_workqueues_quiescent(
     const driver_compat_linux_shim_binding_t *binding);
+/* Release the guest-private timer-list head after all work and timers stop. */
+int driver_compat_linux_shim_cleanup_timer_runtime(
+    const driver_compat_linux_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *instance);
 
 /* x86-64 hosts may execute translator-generated blocks from the current
  * address space. Unsupported blocks fall back to the checked interpreter. */

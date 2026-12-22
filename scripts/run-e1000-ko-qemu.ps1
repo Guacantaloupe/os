@@ -1,11 +1,25 @@
 param(
     [ValidateRange(30, 600)][int]$WaitSeconds = 120,
-    [ValidateSet('user', 'hub')][string]$NetBackend = 'user'
+    [ValidateSet('user', 'hub')][string]$NetBackend = 'user',
+    [ValidatePattern('^[A-Za-z0-9_-]{1,48}$')][string]$RunLabel,
+    [string]$BaseEsp = 'esp',
+    [string]$KernelImage = 'esp/kernel.elf',
+    [string]$ExtImage,
+    [ValidateSet('tcg', 'whpx')][string]$Accel,
+    [ValidateRange(300, 30000)][int]$AutoStopTicks = 3000,
+    [switch]$MinimalBoot,
+    [switch]$RequireDhcp,
+    [switch]$RequireLinuxSmoke
 )
 
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $repoRoot
+$baseEspPath = (Resolve-Path -LiteralPath $BaseEsp).Path
+$extImagePath = if ($ExtImage) { (Resolve-Path -LiteralPath $ExtImage).Path } else { $null }
+if ($RequireDhcp -and $NetBackend -ne 'user') {
+    throw 'DHCP verification requires the user network backend.'
+}
 
 function Read-QemuSerialText([string]$Path) {
     if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
@@ -21,7 +35,7 @@ function Read-QemuSerialText([string]$Path) {
     }
 }
 
-$fixtureDir = 'build/e1000-qemu'
+$fixtureDir = if ($RunLabel) { "build/e1000-qemu-$RunLabel" } else { 'build/e1000-qemu' }
 $kernelDir = 'build/real-linux-ko-ubuntu-6.8.0-31/root'
 $ko = 'build/e1000-ubuntu-6.8.0-31.ko'
 $allowlist = 'build/e1000-ubuntu-6.8.0-31-allowlist.txt'
@@ -40,7 +54,7 @@ $required = @($ko, $allowlist, $symvers, $kernelConfig, $kernelBtf,
               $genericHeadersPackage, $commonHeadersPackage, $systemMap,
               $percpuAllowlist,
               $pciLayout, $qemu, $ovmf,
-              'esp/kernel.elf', 'esp/EFI/BOOT/BOOTX64.EFI')
+              $KernelImage, (Join-Path $baseEspPath 'EFI/BOOT/BOOTX64.EFI'))
 foreach ($path in $required) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required Linux .ko QEMU fixture is missing: $path"
@@ -97,6 +111,8 @@ $qemuProcess = $null
 
 New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
     Out-Null
+& 'scripts/build-linux-smoke.ps1' -OutputDirectory (Join-Path $outputDirectory 'smoke')
+$linuxSmokeImage = Join-Path $outputDirectory 'smoke/linux-smoke.elf'
 
 & python 'scripts/package-linux-driver-compat.py' $ko $symvers `
     --allowlist $allowlist `
@@ -112,7 +128,7 @@ New-Item -ItemType Directory -Force -Path $outputDirectory, $bootDirectory |
     --dma-device-cap-handle 0 --dma-broker-cap-handle 2 --dma-address-bits 32 `
     --dma-tx-pool-pages 64 `
     --mmio-device-cap-handle 0 --mmio-grant 1:0:0:0x81000000:32 `
-    --test-auto-stop-after-ticks 3000 --module-image-max 524288 `
+    --test-auto-stop-after-ticks $AutoStopTicks --module-image-max 524288 `
     --guest-memory-broker-cap-handle 2 --service-endpoint-cap-handle 3 `
     --irq-cap-handle 4 --linux-irq-number 22 `
     --output $runnerPath
@@ -159,7 +175,7 @@ $manifestConfig = [ordered]@{
 & node 'scripts/make-driver-manifest.js' $manifestConfigPath $manifestPath
 if ($LASTEXITCODE) { throw 'Linux .ko driver manifest generation failed.' }
 
-$baseConfig = Get-Content -LiteralPath 'esp/limine.conf' -Raw
+$baseConfig = Get-Content -LiteralPath (Join-Path $baseEspPath 'limine.conf') -Raw
 foreach ($tag in @(
     'driver:windows-compat-fde8',
     'manifest:driver:windows-compat-fde8',
@@ -178,15 +194,39 @@ $modulePattern = '(?m)^\s*module_path:[^\r\n]*\r?\n' +
     '\s*module_string:\s*driver-module:0000fde8:[0-9a-f]{64}\s*\r?\n'
 $baseConfig = [regex]::Replace($baseConfig, $modulePattern, '')
 
+if ($MinimalBoot) {
+    $requiredTags = @('user:root', 'user:supervisor', 'user:driver-control',
+        'linux:smoke', 'osapp:hello', 'fs:fat-demo', 'fs:ext-demo',
+        'driver:uart-echo', 'manifest:driver:uart-echo')
+    $pairs = [regex]::Matches($baseConfig,
+        '(?m)^[\t ]*module_path:[^\r\n]*\r?\n[\t ]*module_string:[\t ]*([^\r\n]+)\r?\n?')
+    foreach ($pair in $pairs) {
+        if ($pair.Groups[1].Value.Trim() -notin $requiredTags) {
+            $baseConfig = $baseConfig.Replace($pair.Value, '')
+        }
+    }
+}
+
 $bootFiles = [regex]::Matches(
     $baseConfig, '(?m)^\s*(?:module_path|path):\s*boot\(\):/([^#\s]+)')
+$extModule = [regex]::Match($baseConfig,
+    '(?m)^[\t ]*module_path:[\t ]*boot\(\):/([^#\s]+)[^\r\n]*\r?\n[\t ]*module_string:[\t ]*fs:ext-demo[\t ]*\r?$')
 foreach ($match in $bootFiles) {
     $relativePath = $match.Groups[1].Value
     if ($relativePath -match '(^|[/\\])\.\.([/\\]|$)' -or
         [IO.Path]::IsPathRooted($relativePath)) {
         throw "Unsafe boot file path in Limine config: $relativePath"
     }
-    $source = Join-Path 'esp' $relativePath
+    $source = if ($relativePath -eq 'linux-smoke.elf') {
+        $linuxSmokeImage
+    } elseif ($relativePath -eq 'kernel.elf') {
+        $KernelImage
+    } elseif ($extImagePath -and $extModule.Success -and
+              $relativePath -eq $extModule.Groups[1].Value) {
+        $extImagePath
+    } else {
+        Join-Path $baseEspPath $relativePath
+    }
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Boot image file referenced by Limine is missing: $source"
     }
@@ -195,7 +235,7 @@ foreach ($match in $bootFiles) {
         -Path (Split-Path -Parent $destination) | Out-Null
     Copy-Item -LiteralPath $source -Destination $destination -Force
 }
-Copy-Item -LiteralPath 'esp/EFI' `
+Copy-Item -LiteralPath (Join-Path $baseEspPath 'EFI') `
     -Destination (Join-Path $bootDirectory 'EFI') -Recurse -Force
 Copy-Item -LiteralPath $runnerPath `
     -Destination (Join-Path $bootDirectory 'e1000-os-runner.elf') -Force
@@ -206,7 +246,7 @@ foreach ($smokeImage in @(
     'windows-pe-msvcrt-smoke.exe', 'windows-pe-win32-smoke.exe',
     'kernel32.dll', 'msvcrt.dll'
 )) {
-    $source = Join-Path 'esp' $smokeImage
+    $source = Join-Path $baseEspPath $smokeImage
     if (-not (Test-Path -LiteralPath $source -PathType Leaf)) {
         throw "Kernel boot requires the PE smoke fixture: $source"
     }
@@ -255,7 +295,14 @@ $netdevSpec = if ($NetBackend -eq 'hub') {
     'user,id=net0'
 }
 $netdumpFile = $netdumpPath -replace '\\', '/'
-$arguments = @(
+$arguments = if ($Accel -eq 'tcg') {
+    @('-accel', 'tcg,tb-size=64')
+} elseif ($Accel) {
+    @('-accel', $Accel)
+} else {
+    @()
+}
+$arguments += @(
     '-machine', 'q35', '-m', '512', '-smp', '4',
     '-device', 'intel-iommu',
     '-netdev', $netdevSpec,
@@ -265,12 +312,16 @@ $arguments = @(
     '-drive', "if=pflash,format=raw,readonly=on,file=$ovmf",
     '-drive', "format=raw,file=fat:rw:$bootDirectory",
     '-serial', "file:$logPath", '-serial', 'null', '-display', 'none',
+    '-qmp', 'stdio',
     '-no-reboot', '-no-shutdown'
 )
 $start = [Diagnostics.ProcessStartInfo]::new($qemu)
 $start.WorkingDirectory = $repoRoot
 $start.UseShellExecute = $false
 $start.CreateNoWindow = $true
+$start.RedirectStandardInput = $true
+$start.RedirectStandardOutput = $true
+$start.RedirectStandardError = $true
 $start.WindowStyle = [Diagnostics.ProcessWindowStyle]::Hidden
 if ($start.PSObject.Properties.Name -contains 'ArgumentList') {
     foreach ($argument in $arguments) {
@@ -284,6 +335,7 @@ if ($start.PSObject.Properties.Name -contains 'ArgumentList') {
 
 try {
     $qemuProcess = [Diagnostics.Process]::Start($start)
+    $qemuErrors = $qemuProcess.StandardError.ReadToEndAsync()
     $deadline = [DateTime]::UtcNow.AddSeconds($WaitSeconds)
     $initMarker = '[user:linux-ko-e1000] driver-compat: guest init completed'
     $stopMarker = '[user:linux-ko-e1000] driver-compat: orderly stop completed'
@@ -291,6 +343,7 @@ try {
     $failureMarkers = @(
         '[user:linux-ko-e1000] driver-compat: module rejected',
         '[user:linux-ko-e1000] driver-compat: init could not start',
+        '[user:irq-supervisor] driver IRQ deadline exceeded',
         'KERNEL PANIC'
     )
     while ([DateTime]::UtcNow -lt $deadline) {
@@ -299,6 +352,10 @@ try {
             if ($serial.Contains($failureMarker)) {
                 throw "Linux .ko QEMU guest failed at '$failureMarker'. Serial log: $logPath"
             }
+        }
+        if ($RequireLinuxSmoke -and
+            $serial -match 'Linux (?:x86-64 syscall slice|smoke failure:|execve [^\r\n]*):? ?FAIL') {
+            throw "Linux syscall smoke failed. Serial log: $logPath"
         }
         if ($serial -match '(?m)^USER FAULT [^\r\n]* after linux-ko-e1000\b') {
             throw "Linux .ko runner faulted in Ring 3. Serial log: $logPath"
@@ -326,12 +383,33 @@ try {
         -not $serial.Contains($exitMarker)) {
         throw "QEMU did not complete Linux .ko init, unload, and cleanup within $WaitSeconds seconds. Serial log: $logPath"
     }
+    if ($RequireLinuxSmoke -and
+        (-not $serial.Contains('Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS') -or
+         -not $serial.Contains('Linux execve argv/envp: PASS'))) {
+        throw "Linux syscall or execve smoke did not pass. Serial log: $logPath"
+    }
 } finally {
     if ($qemuProcess -and -not $qemuProcess.HasExited) {
-        $qemuProcess.Kill()
+        # Request a clean QEMU exit before falling back to termination.
+        try {
+            $qemuProcess.StandardInput.WriteLine('{"execute":"qmp_capabilities"}')
+            $qemuProcess.StandardInput.WriteLine('{"execute":"quit"}')
+            $qemuProcess.StandardInput.Flush()
+            [void]$qemuProcess.WaitForExit(10000)
+        } catch { }
+        if (-not $qemuProcess.HasExited) { $qemuProcess.Kill() }
         $qemuProcess.WaitForExit()
     }
-    if ($qemuProcess) { $qemuProcess.Dispose() }
+    if ($qemuProcess) {
+        $qemuErrorText = $qemuErrors.GetAwaiter().GetResult()
+        if ($qemuErrorText) { Write-Output "QEMU diagnostics: $qemuErrorText" }
+        $qemuProcess.Dispose()
+    }
+}
+
+if ($RequireDhcp) {
+    & python 'scripts/check-dhcp-pcap.py' $netdumpPath
+    if ($LASTEXITCODE) { throw "DHCP exchange was incomplete. Capture: $netdumpPath" }
 }
 
 

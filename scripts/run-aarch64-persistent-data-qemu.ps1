@@ -41,8 +41,9 @@ if (Test-Path -LiteralPath $dataDiskPath -PathType Leaf) {
     -device ramfb `
     -drive "if=pflash,format=raw,readonly=on,file=$firmware" `
     -drive 'format=raw,file=fat:rw:esp_aarch64' `
+    -device 'pcie-root-port,id=osdata-pcie,bus=pcie.0,addr=0x3,chassis=3,slot=3' `
     -drive "if=none,id=osdata,format=raw,file=$dataDiskPath" `
-    -device 'nvme,drive=osdata,serial=OSDATA0001' `
+    -device 'nvme,drive=osdata,serial=OSDATA0001,bus=osdata-pcie' `
     -netdev user,id=net0 -device virtio-net-device,netdev=net0 `
     -serial stdio -display none -monitor none -no-reboot -no-shutdown
 exit $LASTEXITCODE

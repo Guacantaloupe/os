@@ -10,6 +10,7 @@
 #include "sync.h"
 
 #define TLB_SHOOTDOWN_ACK_POLL_LIMIT 100000000U
+#define TLB_SHOOTDOWN_RETRY_INTERVAL 10000000U
 #define SMP_AP_ONLINE_POLL_LIMIT 100000000U
 #include "syscall/syscall.h"
 
@@ -79,8 +80,9 @@ int smp_cpu_count(void) {
 
 void spin_stuck(const void *lock) {
     percpu_t *pc = percpu_self();
-    kprintf("SPIN-STUCK cpu%d lock=%p cur=%s\n", pc ? (int)pc->cpu_index : -1,
+    kprintf("SPIN-STUCK cpu%d lock=%p caller=%p cur=%s\n", pc ? (int)pc->cpu_index : -1,
             lock,
+            __builtin_return_address(0),
             pc && pc->current && pc->current->name ? pc->current->name : "?");
     for (;;) {
         __asm__ volatile("hlt");
@@ -198,6 +200,12 @@ void smp_tlb_shootdown_user_range(uint64_t root, uint64_t start,
         for (polls = 0; polls < TLB_SHOOTDOWN_ACK_POLL_LIMIT; ++polls) {
             if (__atomic_load_n(&pc->tlb_ack_seq, __ATOMIC_ACQUIRE) == seq)
                 break;
+            /* An NMI can be coalesced with an earlier pending NMI on some
+             * virtual APICs. Retry delivery to this CPU while keeping the
+             * request and its sequence unchanged. Never free pages until
+             * every target has acknowledged the invalidation. */
+            if (polls && polls % TLB_SHOOTDOWN_RETRY_INTERVAL == 0)
+                apic_send_tlb_shootdown(pc->lapic_id);
             cpu_pause();
         }
         if (polls == TLB_SHOOTDOWN_ACK_POLL_LIMIT)

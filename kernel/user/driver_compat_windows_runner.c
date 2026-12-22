@@ -49,6 +49,10 @@
 #define DRIVER_COMPAT_RUNNER_REQUEST_FUEL (1ULL << 24)
 #define DRIVER_COMPAT_RUNNER_DPC_FUEL (1ULL << 20)
 #define DRIVER_COMPAT_RUNNER_STORPORT_TIMER_STEP_BATCH 64U
+#define DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH 64U
+_Static_assert((DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH &
+                (DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH - 1U)) == 0U,
+               "Storport DPC batch must be a power of two");
 #define DRIVER_COMPAT_RUNNER_STORPORT_TIMER_CALLBACK_MAX_TICKS \
     (1U * KERNEL_CLOCK_TICK_HZ)
 /* The PE guest is interpreted in bounded slices. Give a legitimate device
@@ -58,6 +62,11 @@
 #define DRIVER_COMPAT_RUNNER_DPC_DRAIN_MAX_TICKS (10U * KERNEL_CLOCK_TICK_HZ)
 #define DRIVER_COMPAT_RUNNER_STORPORT_ISR_MAX_TICKS \
     (10U * KERNEL_CLOCK_TICK_HZ)
+#define DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_MAX_TICKS \
+    (180U * KERNEL_CLOCK_TICK_HZ)
+#define DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_STEP_BATCH 64U
+#define DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_SAMPLE_TICKS \
+    (5U * KERNEL_CLOCK_TICK_HZ)
 #define DRIVER_COMPAT_RUNNER_REQUEST_BASE 0x200000000ULL
 #define DRIVER_COMPAT_RUNNER_NATIVE_STAGING 0x300000000ULL
 #define DRIVER_COMPAT_RUNNER_NATIVE_CODE 0x300100000ULL
@@ -75,6 +84,15 @@
     DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET
 #define DRIVER_COMPAT_RUNNER_BLOCK_MAX_BYTES (1U * 1024U * 1024U)
 #define DRIVER_COMPAT_RUNNER_BLOCK_WAIT_TICKS (10U * KERNEL_CLOCK_TICK_HZ)
+#ifndef OS_STORAHCI_VERBOSE_TRACE
+#define OS_STORAHCI_VERBOSE_TRACE 0
+#endif
+#ifndef OS_STORNVME_VERBOSE_TRACE
+#define OS_STORNVME_VERBOSE_TRACE 0
+#endif
+#ifndef OS_STORPORT_PROBE_MSIX_ROUTES
+#define OS_STORPORT_PROBE_MSIX_ROUTES 0
+#endif
 #define DRIVER_COMPAT_RUNNER_SRB_FLAGS_DATA_IN 0x40U
 #define DRIVER_COMPAT_RUNNER_SRB_FLAGS_DATA_OUT 0x80U
 #define DRIVER_COMPAT_RUNNER_SRB_STATUS_SUCCESS 0x01U
@@ -92,7 +110,8 @@
 #define DRIVER_COMPAT_RUNNER_PCI_COMMAND_MEMORY 0x0002U
 #define DRIVER_COMPAT_RUNNER_STORPORT_SP_UNINITIALIZED UINT32_MAX
 #define DRIVER_COMPAT_RUNNER_STORPORT_DEFAULT_PHYSICAL_BREAKS 0x11U
-#define DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL 5U
+#define DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL \
+    DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL
 
 enum {
     RUNNER_STORPORT_TIMER_DRAIN_OK = 0,
@@ -156,6 +175,9 @@ static driver_compat_x64_instance_t guest =
 static driver_compat_windows_shim_binding_t binding = {0};
 static driver_compat_windows_module_t module =
     DRIVER_COMPAT_WINDOWS_MODULE_INIT;
+static uint64_t runner_read_clock_ticks(void) {
+    return syscall0(SYS_CLOCK_TICKS);
+}
 static driver_compat_windows_driver_context_t driver_context = {
     .abi_version = DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION,
     .device_cap_handle = OS_WINDOWS_DRIVER_PCI_DEVICE_CAP,
@@ -166,6 +188,7 @@ static driver_compat_windows_driver_context_t driver_context = {
     .dma_broker_cap_handle = OS_WINDOWS_DRIVER_DMA_BROKER_CAP,
     .dma_page_quota = OS_WINDOWS_DRIVER_DMA_MAX_PAGES,
     .dma_address_bits = OS_WINDOWS_DRIVER_DMA_ADDRESS_BITS,
+    .read_clock_ticks = runner_read_clock_ticks,
 };
 static uint8_t boundary_storage[
     OS_WINDOWS_DRIVER_BOUNDARY_STORAGE_CAPACITY];
@@ -178,10 +201,20 @@ static int32_t block_endpoint_cap_handle = -1;
 static uint8_t storport_irq_bound;
 static uint8_t storport_initialize_bus_master_enabled;
 typedef struct {
+    int32_t cap, endpoint;
+    uint8_t bound;
+} runner_storport_irq_route_t;
+/* Message zero retains the legacy handles above. Extra routes are acquired
+ * only for miniports with a message callback and a real MSI-X capability. */
+static runner_storport_irq_route_t
+    storport_extra_routes[DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX - 1U];
+static uint32_t storport_irq_route_count, storport_irq_next;
+static uint8_t storport_msix_probe_active;
+typedef struct {
     uint32_t active;
     uint32_t irq_cap_handle;
     uint32_t endpoint_cap_handle;
-    uint32_t reserved;
+    uint32_t message_id;
     ipc_msg_t event;
 } runner_storport_deferred_irq_t;
 static runner_storport_deferred_irq_t storport_deferred_irq;
@@ -258,16 +291,72 @@ static uint32_t storahci_inquiry_source_snapshot_done;
 static int runner_storport_workspace_release(void);
 static int runner_storport_irq_service(void);
 static int runner_storport_irq_service_until(uint64_t deadline_ticks);
+static int runner_storport_irq_service_mode(uint64_t deadline_ticks,
+                                            int interrupt_passive);
 static int runner_storport_irq_pump(uint64_t deadline_ticks);
+static int runner_storport_irq_release(void);
 static void runner_storahci_log_guest_state(
     const char *phase, uint64_t miniport_context,
     uint32_t extension_size, uint8_t configure_write_trace);
 static void runner_storahci_dump_guest_write_trace(void);
 static void runner_storahci_configure_identity_trace(
     uint64_t data_guest_address, uint32_t data_length);
-static int runner_dpc_service_one(uint64_t deadline_ticks);
 static int runner_dpc_drain(void);
 static int runner_storport_timer_drain(uint64_t deadline_ticks);
+/* Read-only diagnostics for the pinned StorNVMe test profile. These offsets
+ * describe the tested 10.0.26100.9974 image and are never used for control. */
+static void runner_stornvme_failure_snapshot(void) {
+    kernel_device_info_t device = {0};
+    uint64_t extension = driver_context.storport_adapter_extension;
+    uint64_t controller = 0;
+    if (!OS_STORNVME_VERBOSE_TRACE || !extension || extension > UINT64_MAX - 0x1110U ||
+        driver_pci_get_info(driver_context.device_cap_handle, &device) != 0 ||
+        device.class_code != 0x010802U)
+        return;
+    static const struct { uint32_t offset, length; } ranges[] = {
+        {0x140U, 0x50U}, {0x220U, 0xB0U}, {0x3A0U, 0x20U}, {0x3F0U, 0x10U},
+        {0x450U, 8U}
+    };
+    for (uint32_t r = 0; r < sizeof(ranges) / sizeof(ranges[0]); ++r) {
+        for (uint32_t offset = ranges[r].offset;
+             offset < ranges[r].offset + ranges[r].length; offset += 8U) {
+            uint64_t value;
+            if (driver_compat_x64_guest_copy_from(&guest, extension + offset,
+                                                  &value, sizeof(value)) != 0)
+                continue;
+            (void)syscall2(SYS_DEBUG_U64, (uint64_t)"StorNVMe extension offset", offset);
+            (void)syscall2(SYS_DEBUG_U64, (uint64_t)"StorNVMe extension value", value);
+        }
+    }
+    if (driver_compat_x64_guest_copy_from(&guest, extension + 0x450U,
+                                         &controller, sizeof(controller)) != 0 ||
+        !controller || controller > UINT64_MAX - 0x1088U)
+        return;
+    for (uint32_t offset = 0x1000U; offset < 0x1088U; offset += 8U) {
+        uint64_t value;
+        if (driver_compat_x64_guest_copy_from(&guest, controller + offset,
+                                              &value, sizeof(value)) != 0)
+            continue;
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"StorNVMe controller offset", offset);
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"StorNVMe controller value", value);
+    }
+    uint64_t completion_queue = 0;
+    if (driver_compat_x64_guest_copy_from(&guest, extension + 0x220U,
+            &completion_queue, sizeof(completion_queue)) != 0 || !completion_queue ||
+        completion_queue > UINT64_MAX - 16U * 16U)
+        return;
+    for (uint32_t offset = 0U; offset < 16U * 16U; offset += 8U) {
+        uint64_t value;
+        if (driver_compat_x64_guest_copy_from(&guest, completion_queue + offset,
+                                              &value, sizeof(value)) != 0)
+            break;
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"StorNVMe completion offset", offset);
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"StorNVMe completion value", value);
+    }
+}
+
+static void runner_storport_nvme_discovery_snapshot(
+    const kernel_device_info_t *device);
 static int runner_guest_irql_quiescent(void);
 static int discard_request_capability(const ipc_msg_t *request, int mapped);
 static uint32_t runner_read_u32(const uint8_t *bytes);
@@ -313,6 +402,52 @@ static int runner_storport_irq_event_valid(const ipc_msg_t *event) {
            event->cap_handle == -1 && !event->cap_rights &&
            !event->cap_flags && !event->reserved &&
            !event->sender_group_id;
+}
+
+static int runner_storport_irq_route(uint32_t index,
+                                    runner_storport_irq_route_t *out) {
+    if (!out || index >= storport_irq_route_count) return -1;
+    *out = index ? storport_extra_routes[index - 1U] :
+        (runner_storport_irq_route_t){storport_irq_cap_handle,
+                                    storport_irq_endpoint_cap_handle,
+                                    storport_irq_bound};
+    return out->bound && out->cap >= 0 && out->endpoint >= 0 ? 0 : -1;
+}
+
+/* Poll private IRQ endpoints fairly. The endpoint identifies the message;
+ * guest data never selects a route or a capability. */
+static int runner_storport_irq_poll(ipc_msg_t *event, uint32_t *message_id) {
+    if (!event || !message_id || !storport_irq_route_count) return -1;
+    for (uint32_t n = 0; n < storport_irq_route_count; ++n) {
+        uint32_t id = (storport_irq_next + n) % storport_irq_route_count;
+        runner_storport_irq_route_t route;
+        if (runner_storport_irq_route(id, &route)) return -1;
+        *event = (ipc_msg_t){.cap_handle = -1};
+        int64_t result = (int64_t)syscall2(SYS_EP_TRY_RECV,
+            (uint32_t)route.endpoint, (uint64_t)(uintptr_t)event);
+        if (result == -2) continue;
+        if (result || !runner_storport_irq_event_valid(event)) return -1;
+        *message_id = id;
+        storport_irq_next = (id + 1U) % storport_irq_route_count;
+        return 1;
+    }
+    return 0;
+}
+
+static int runner_storport_irq_info(uint32_t id, int32_t cap) {
+    os_irq_msi_info_t info = {0};
+    if (id >= DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX || cap < 0 ||
+        (int64_t)syscall3(SYS_IRQ_MSI_INFO, (uint32_t)cap,
+            (uint64_t)(uintptr_t)&info, sizeof(info)) != 0 ||
+        info.size != sizeof(info) || info.version != OS_IRQ_MSI_INFO_VERSION ||
+        info.message_id != id || !info.message_address || !info.interrupt_vector ||
+        info.message_data != info.interrupt_vector ||
+        (info.mode != OS_IRQ_MSI_MODE_MSIX &&
+         (info.mode != OS_IRQ_MSI_MODE_MSI || id))) return -1;
+    driver_context.storport_msi[id] = info;
+    if (driver_context.storport_msi_count <= id)
+        driver_context.storport_msi_count = id + 1U;
+    return 0;
 }
 
 /* AHCI_ADAPTER_EXTENSION.LogFlags is a read-only diagnostic sample at the
@@ -683,23 +818,21 @@ static void runner_storahci_log_command_history(void) {
  * for the normal service path rather than overwriting trusted state. */
 static int runner_storport_irq_observe_deferred(void) {
     ipc_msg_t event = {0};
-    int64_t receive_result;
+    uint32_t message_id;
+    runner_storport_irq_route_t route;
     if (!storport_irq_bound || storport_irq_cap_handle < 0 ||
         storport_irq_endpoint_cap_handle < 0)
         return 0;
     if (storport_deferred_irq.active == 1U) return 1;
     if (storport_deferred_irq.active != 0U) return -1;
-    event.cap_handle = -1;
-    receive_result = (int64_t)syscall2(
-        SYS_EP_TRY_RECV, (uint32_t)storport_irq_endpoint_cap_handle,
-        (uint64_t)(uintptr_t)&event);
-    if (receive_result == -2) return 0;
-    if (receive_result != 0 || !runner_storport_irq_event_valid(&event))
-        return -1;
+    int receive_result = runner_storport_irq_poll(&event, &message_id);
+    if (receive_result <= 0) return receive_result;
+    if (runner_storport_irq_route(message_id, &route)) return -1;
     storport_deferred_irq = (runner_storport_deferred_irq_t){
         .active = 1U,
-        .irq_cap_handle = (uint32_t)storport_irq_cap_handle,
-        .endpoint_cap_handle = (uint32_t)storport_irq_endpoint_cap_handle,
+        .irq_cap_handle = (uint32_t)route.cap,
+        .endpoint_cap_handle = (uint32_t)route.endpoint,
+        .message_id = message_id,
         .event = event,
     };
     return 1;
@@ -729,8 +862,7 @@ static uint8_t native_code_buffer[DRIVER_COMPAT_CODE_CACHE_MAX_BYTES];
 #endif
 
 #if OS_WINDOWS_DRIVER_NATIVE_DBT && defined(__x86_64__)
-static driver_compat_windows_module_step_result_t runner_module_step(void) {
-    driver_context.storport_clock_ticks = syscall0(SYS_CLOCK_TICKS);
+static driver_compat_windows_module_step_result_t runner_module_step_cached(void) {
     return driver_compat_windows_module_step_native(
         &module, &native_cache, native_code_buffer,
         sizeof(native_code_buffer), OS_WINDOWS_DRIVER_MEMORY_BROKER_CAP,
@@ -738,11 +870,15 @@ static driver_compat_windows_module_step_result_t runner_module_step(void) {
         DRIVER_COMPAT_RUNNER_NATIVE_CODE);
 }
 #else
-static driver_compat_windows_module_step_result_t runner_module_step(void) {
-    driver_context.storport_clock_ticks = syscall0(SYS_CLOCK_TICKS);
+static driver_compat_windows_module_step_result_t runner_module_step_cached(void) {
     return driver_compat_windows_module_step(&module);
 }
 #endif
+
+static driver_compat_windows_module_step_result_t runner_module_step(void) {
+    driver_context.storport_clock_ticks = syscall0(SYS_CLOCK_TICKS);
+    return runner_module_step_cached();
+}
 
 static int runner_destroy_native_cache(void) {
 #if OS_WINDOWS_DRIVER_NATIVE_DBT && defined(__x86_64__)
@@ -766,7 +902,7 @@ static int runner_storport_timer_drain(uint64_t deadline_ticks) {
         .last_module_step = INT32_MIN,
         .drain_deadline_ticks = deadline_ticks,
     };
-    for (uint32_t callbacks = 0U; callbacks < 256U; ++callbacks) {
+    for (uint32_t callbacks = 0U; callbacks < 256U;) {
         uint64_t now = syscall0(SYS_CLOCK_TICKS);
         uint64_t earliest = UINT64_MAX;
         uint32_t timer_index = DRIVER_COMPAT_WINDOWS_STORPORT_TIMER_MAX;
@@ -912,6 +1048,7 @@ static int runner_storport_timer_drain(uint64_t deadline_ticks) {
                 RUNNER_STORPORT_TIMER_DRAIN_BAD_DEFERRED_IRQ);
             return -1;
         }
+        ++callbacks;
     }
     storport_timer_diagnostic.callback_count = 256U;
     runner_storport_timer_diagnostic_capture(
@@ -919,10 +1056,15 @@ static int runner_storport_timer_drain(uint64_t deadline_ticks) {
     return -1;
 }
 
-static int runner_dpc_service_one(uint64_t deadline_ticks) {
+static int runner_dpc_service_one_mode(uint64_t deadline_ticks, int interrupt_passive) {
     driver_compat_windows_dpc_entry_t dpc = {0};
+    driver_compat_x64_interrupt_frame_t frame = {0};
     uint64_t callback_deadline = runner_deadline_after_ticks(
         DRIVER_COMPAT_RUNNER_DPC_MAX_TICKS);
+    if (interrupt_passive &&
+        (module.state != DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING ||
+         guest.state != DRIVER_COMPAT_X64_RUNNING || !runner_guest_irql_quiescent()))
+        return 0;
     int take_result = driver_compat_windows_shim_dpc_take_next(
         &driver_context, &dpc);
     if (take_result <= 0) return take_result;
@@ -933,8 +1075,11 @@ static int runner_dpc_service_one(uint64_t deadline_ticks) {
                        (uint64_t)"Storport DPC failure stage", 1U);
         return -1;
     }
-    if (driver_compat_windows_module_invoke_dpc(
-            &module, &dpc, DRIVER_COMPAT_RUNNER_DPC_FUEL) != 0) {
+    if ((interrupt_passive
+         ? driver_compat_windows_module_invoke_dpc_passive(
+               &module, &dpc, DRIVER_COMPAT_RUNNER_DPC_FUEL, &frame)
+         : driver_compat_windows_module_invoke_dpc(
+               &module, &dpc, DRIVER_COMPAT_RUNNER_DPC_FUEL)) != 0) {
         (void)syscall2(SYS_DEBUG_U64,
                        (uint64_t)"Storport DPC failure stage", 2U);
         (void)syscall2(SYS_DEBUG_U64,
@@ -943,7 +1088,16 @@ static int runner_dpc_service_one(uint64_t deadline_ticks) {
     }
     uint32_t dpc_steps = 0U;
     while (module.state == DRIVER_COMPAT_WINDOWS_MODULE_DPC_RUNNING) {
-        if (deadline_ticks && syscall0(SYS_CLOCK_TICKS) >= deadline_ticks) {
+        /* Clock checks and yields are amortized over bounded batches. The
+         * guest fuel budget still applies to every callback. */
+        uint64_t now = driver_context.storport_clock_ticks;
+        int check_clock = (dpc_steps &
+            (DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH - 1U)) == 0U;
+        if (check_clock) {
+            now = syscall0(SYS_CLOCK_TICKS);
+            driver_context.storport_clock_ticks = now;
+        }
+        if (check_clock && deadline_ticks && now >= deadline_ticks) {
             uint8_t rip_bytes[8] = {0};
             uint64_t rip_byte_word = 0U;
             int rip_read = driver_compat_x64_guest_copy_from(
@@ -988,7 +1142,7 @@ static int runner_dpc_service_one(uint64_t deadline_ticks) {
                            guest.rflags);
             return -1;
         }
-        driver_compat_windows_module_step_result_t step = runner_module_step();
+        driver_compat_windows_module_step_result_t step = runner_module_step_cached();
         ++dpc_steps;
         if (dpc_steps <= 8U) {
             (void)syscall2(SYS_DEBUG_U64,
@@ -1040,7 +1194,8 @@ static int runner_dpc_service_one(uint64_t deadline_ticks) {
                            (uint64_t)(int64_t)step);
             return -1;
         }
-        (void)syscall1(SYS_YIELD, 0U);
+        if ((dpc_steps & (DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH - 1U)) == 0U)
+            (void)syscall1(SYS_YIELD, 0U);
     }
     if (module.state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
         guest.state != DRIVER_COMPAT_X64_HALTED ||
@@ -1060,21 +1215,34 @@ static int runner_dpc_service_one(uint64_t deadline_ticks) {
                        (uint64_t)"Storport DPC failure stage", 7U);
         return -1;
     }
+    if (interrupt_passive) {
+        if (driver_compat_x64_interrupt_resume(module.instance, &frame) != 0)
+            return -1;
+        module.state = DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING;
+    }
     return 1;
 }
 
-static int runner_dpc_drain_until(uint64_t deadline_ticks) {
+static int runner_dpc_drain_mode(uint64_t deadline_ticks, int interrupt_passive) {
+    if (interrupt_passive) {
+        int pending = driver_compat_windows_shim_dpc_has_pending(&driver_context);
+        if (pending <= 0) return pending;
+    }
     uint64_t drain_deadline = runner_deadline_after_ticks(
         DRIVER_COMPAT_RUNNER_DPC_DRAIN_MAX_TICKS);
     if (!deadline_ticks || drain_deadline < deadline_ticks)
         deadline_ticks = drain_deadline;
     for (uint32_t i = 0U; i < DRIVER_COMPAT_WINDOWS_DPC_MAX; ++i) {
-        int result = runner_dpc_service_one(deadline_ticks);
+        int result = runner_dpc_service_one_mode(deadline_ticks, interrupt_passive);
         if (result < 0) return -1;
         if (result == 0) return 0;
     }
     return driver_compat_windows_shim_dpc_has_pending(&driver_context) == 0
         ? 0 : -1;
+}
+
+static int runner_dpc_drain_until(uint64_t deadline_ticks) {
+    return runner_dpc_drain_mode(deadline_ticks, 0);
 }
 
 static int runner_dpc_drain(void) {
@@ -1283,6 +1451,9 @@ static __attribute__((noreturn)) void runner_exit(uint64_t status) {
         resource_cleanup_failed = 1;
     if (runner_storport_registry_cleanup() != 0)
         resource_cleanup_failed = 1;
+    if (driver_compat_windows_shim_cleanup_storport_dma(
+            &driver_context, &guest) != 0)
+        resource_cleanup_failed = 1;
     if (runner_dma_cleanup() != 0)
         resource_cleanup_failed = 1;
     if (resource_cleanup_failed && !cache_cleanup_failed) status = 18U;
@@ -1365,11 +1536,12 @@ static uint64_t runner_read_u64(const uint8_t *bytes) {
     return value;
 }
 
-static int runner_storport_control(uint8_t unit_control,
+static int runner_storport_control_internal(uint8_t unit_control,
                                    uint32_t control_type,
                                    uint64_t parameters,
                                    uint32_t parameters_size,
-                                   uint32_t *status_out) {
+                                   uint32_t *status_out,
+                                   uint64_t filter_extension) {
     uint32_t status = UINT32_MAX;
     if (!status_out) return -1;
     (void)syscall2(SYS_DEBUG_U64,
@@ -1404,7 +1576,11 @@ static int runner_storport_control(uint8_t unit_control,
                 second_word);
         }
     }
-    int call_result = driver_compat_windows_module_storport_control(
+    int call_result = filter_extension
+        ? driver_compat_windows_module_storport_filter_resources(
+            &module, filter_extension, parameters, parameters_size,
+            DRIVER_COMPAT_RUNNER_FUEL)
+        : driver_compat_windows_module_storport_control(
             &module, unit_control, control_type, parameters,
             parameters_size, DRIVER_COMPAT_RUNNER_FUEL);
     if (call_result != 0) {
@@ -1466,6 +1642,13 @@ static int runner_storport_control(uint8_t unit_control,
         return -1;
     *status_out = status;
     return 0;
+}
+
+static int runner_storport_control(uint8_t unit_control, uint32_t control_type,
+                                 uint64_t parameters, uint32_t parameters_size,
+                                 uint32_t *status_out) {
+    return runner_storport_control_internal(unit_control, control_type,
+        parameters, parameters_size, status_out, 0U);
 }
 
 /* Storport queries supported controls after HwInitialize and before I/O. */
@@ -1776,6 +1959,26 @@ static int runner_storport_inquiry_is_direct_access(
     return 1;
 }
 
+/* Select a capability present on this assigned PCI function. The current
+ * runner can route MSI-X messages. Prefer MSI-X when both are available. */
+static uint32_t runner_storport_pci_message_mode(void) {
+    uint32_t pointer, header, mode = 0U;
+    uint64_t visited = 0U;
+    if (driver_pci_config_read(driver_context.device_cap_handle, 0x34U, 8U,
+                               &pointer) != 0) return 0U;
+    for (uint32_t i = 0U; pointer && i < 48U; ++i) {
+        if (pointer < 0x40U || pointer > 0xFCU || (pointer & 3U) ||
+            (visited & (1ULL << (pointer >> 2U)))) return 0U;
+        visited |= 1ULL << (pointer >> 2U);
+        if (driver_pci_config_read(driver_context.device_cap_handle, pointer,
+                                   16U, &header) != 0) return 0U;
+        if ((header & 0xFFU) == 0x11U) return OS_IRQ_MSI_MODE_MSIX;
+        if ((header & 0xFFU) == 0x05U) mode = OS_IRQ_MSI_MODE_MSI;
+        pointer = (header >> 8U) & 0xFFU;
+    }
+    return pointer ? 0U : mode;
+}
+
 static int runner_storport_irq_bind(void) {
     int64_t handle;
     (void)syscall2(SYS_DEBUG_U64,
@@ -1787,7 +1990,8 @@ static int runner_storport_irq_bind(void) {
     if (storport_irq_bound || storport_irq_cap_handle >= 0 ||
         storport_irq_endpoint_cap_handle >= 0 ||
         driver_context.device_cap_handle >= CAP_HANDLE_LIMIT ||
-        !driver_context.storport.hw_interrupt)
+        (!module.storport_message_interrupt &&
+         !driver_context.storport.hw_interrupt))
         return -1;
 
     handle = (int64_t)syscall0(SYS_EP_CREATE);
@@ -1797,11 +2001,14 @@ static int runner_storport_irq_bind(void) {
     if (handle < 0 || handle >= (int64_t)CAP_HANDLE_LIMIT) return -1;
     storport_irq_endpoint_cap_handle = (int32_t)handle;
 
-    /* StorAHCI registers one HwInterrupt callback, so request one MSI vector
-     * explicitly instead of asking the kernel to auto-select MSI-X. */
+    uint32_t mode = OS_IRQ_MSI_MODE_MSI;
+    if (driver_context.storport.feature_support & 0x100U) {
+        mode = runner_storport_pci_message_mode();
+        if (!mode) goto fail;
+    }
     handle = (int64_t)syscall2(
         SYS_IRQ_MSI, driver_context.device_cap_handle,
-        OS_IRQ_MSI_MODE_MSI);
+        mode);
     (void)syscall2(SYS_DEBUG_U64,
                    (uint64_t)"windows Storport MSI capability create",
                    (uint64_t)handle);
@@ -1817,6 +2024,36 @@ static int runner_storport_irq_bind(void) {
     if (bind_result != 0)
         goto fail;
     storport_irq_bound = 1U;
+    storport_irq_route_count = 1U;
+    storport_irq_next = 0U;
+    /* Older kernels support a single interrupt without route metadata.
+     * Additional messages require an exact kernel-reported table index. */
+    if (runner_storport_irq_info(0U, storport_irq_cap_handle) == 0 &&
+        mode == OS_IRQ_MSI_MODE_MSIX &&
+        (module.storport_message_interrupt || storport_msix_probe_active)) {
+        while (storport_irq_route_count < DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX) {
+            uint32_t id = storport_irq_route_count;
+            int64_t cap = (int64_t)syscall2(SYS_IRQ_MSI,
+                driver_context.device_cap_handle, OS_IRQ_MSI_MODE_MSIX);
+            if (cap < 0 || cap >= (int64_t)CAP_HANDLE_LIMIT) break;
+            int64_t ep = (int64_t)syscall0(SYS_EP_CREATE);
+            if (ep < 0 || ep >= (int64_t)CAP_HANDLE_LIMIT) {
+                (void)syscall2(SYS_CAP_REVOKE, cap, CAP_READ | CAP_WRITE);
+                break;
+            }
+            if ((int64_t)syscall2(SYS_IRQ_BIND, cap, ep) != 0) {
+                (void)syscall2(SYS_CAP_REVOKE, cap, CAP_READ | CAP_WRITE);
+                (void)syscall2(SYS_CAP_REVOKE, ep, CAP_READ | CAP_WRITE | CAP_GRANT);
+                break;
+            }
+            storport_extra_routes[id - 1U] =
+                (runner_storport_irq_route_t){(int32_t)cap, (int32_t)ep, 1U};
+            ++storport_irq_route_count;
+            if (runner_storport_irq_info(id, (int32_t)cap) != 0 ||
+                driver_context.storport_msi[id].mode != OS_IRQ_MSI_MODE_MSIX)
+                goto fail;
+        }
+    }
     uint32_t msi_control = UINT32_MAX;
     uint32_t msi_address_low = UINT32_MAX;
     uint32_t msi_address_high = UINT32_MAX;
@@ -1844,6 +2081,10 @@ static int runner_storport_irq_bind(void) {
     return 0;
 
 fail:
+    if (storport_irq_bound) {
+        (void)runner_storport_irq_release();
+        return -1;
+    }
     if (storport_irq_cap_handle >= 0) {
         (void)syscall2(SYS_CAP_REVOKE,
                        (uint32_t)storport_irq_cap_handle,
@@ -1861,8 +2102,12 @@ fail:
 
 /* Run one queued hardware interrupt in the serialized Storport guest. The
  * kernel keeps the MSI route masked until the callback returns and ACKs it. */
-static int runner_storport_irq_service_until(uint64_t deadline_ticks) {
+static int runner_storport_irq_service_mode(uint64_t deadline_ticks,
+                                            int interrupt_passive) {
     ipc_msg_t event = {0};
+    driver_compat_x64_interrupt_frame_t frame = {0};
+    runner_storport_irq_route_t route;
+    uint32_t message_id = 0U;
     uint8_t handled = 0U;
     int64_t receive_result;
     int using_deferred_event = 0;
@@ -1876,11 +2121,16 @@ static int runner_storport_irq_service_until(uint64_t deadline_ticks) {
     if (!storport_irq_bound || storport_irq_cap_handle < 0 ||
         storport_irq_endpoint_cap_handle < 0)
         return 0;
+    if (interrupt_passive &&
+        (module.state != DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING ||
+         guest.state != DRIVER_COMPAT_X64_RUNNING ||
+         !runner_guest_irql_quiescent()))
+        return 0;
     if (storport_deferred_irq.active == 1U) {
-        if (storport_deferred_irq.irq_cap_handle !=
-                (uint32_t)storport_irq_cap_handle ||
-            storport_deferred_irq.endpoint_cap_handle !=
-                (uint32_t)storport_irq_endpoint_cap_handle ||
+        message_id = storport_deferred_irq.message_id;
+        if (runner_storport_irq_route(message_id, &route) ||
+            storport_deferred_irq.irq_cap_handle != (uint32_t)route.cap ||
+            storport_deferred_irq.endpoint_cap_handle != (uint32_t)route.endpoint ||
             !runner_storport_irq_event_valid(
                 &storport_deferred_irq.event))
             return -1;
@@ -1889,28 +2139,26 @@ static int runner_storport_irq_service_until(uint64_t deadline_ticks) {
     } else if (storport_deferred_irq.active != 0U) {
         return -1;
     } else {
-        event.cap_handle = -1;
-        receive_result = (int64_t)syscall2(
-            SYS_EP_TRY_RECV, (uint32_t)storport_irq_endpoint_cap_handle,
-            (uint64_t)(uintptr_t)&event);
-        if (receive_result == -2) return 0;
-        if (receive_result != 0 ||
-            !runner_storport_irq_event_valid(&event)) {
+        receive_result = runner_storport_irq_poll(&event, &message_id);
+        if (receive_result <= 0) {
+            if (!receive_result) return 0;
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"Storport IRQ receive failure",
                            (uint64_t)receive_result);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"Storport IRQ event label",
-                           event.label);
             return -1;
         }
-        (void)syscall2(SYS_DEBUG_U64,
-                       (uint64_t)"Storport IRQ event received tag",
-                       event.data[2]);
+        if (runner_storport_irq_route(message_id, &route)) return -1;
+        if (OS_STORAHCI_VERBOSE_TRACE)
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"Storport IRQ event received tag",
+                           event.data[2]);
     }
     if (
-        module.state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
-        module.instance->state != DRIVER_COMPAT_X64_HALTED ||
+        module.state != (interrupt_passive
+            ? DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING
+            : DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE) ||
+        module.instance->state != (interrupt_passive
+            ? DRIVER_COMPAT_X64_RUNNING : DRIVER_COMPAT_X64_HALTED) ||
         module.storport_initialize_status != 1U) {
         (void)syscall2(SYS_DEBUG_U64,
                        (uint64_t)"Storport IRQ precondition module state",
@@ -1920,9 +2168,13 @@ static int runner_storport_irq_service_until(uint64_t deadline_ticks) {
                        (uint64_t)module.instance->state);
         return -1;
     }
-    if (driver_compat_windows_module_storport_interrupt(
-            &module, DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL,
-            DRIVER_COMPAT_RUNNER_FUEL) != 0) {
+    if ((interrupt_passive
+         ? driver_compat_windows_module_storport_interrupt_passive(
+               &module, message_id, DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL,
+               DRIVER_COMPAT_RUNNER_FUEL, &frame)
+         : driver_compat_windows_module_storport_interrupt(
+               &module, message_id, DRIVER_COMPAT_RUNNER_STORPORT_DEVICE_IRQL,
+               DRIVER_COMPAT_RUNNER_FUEL)) != 0) {
         (void)syscall2(SYS_DEBUG_U64,
                        (uint64_t)"Storport IRQ callback start failed RIP",
                        guest.rip);
@@ -1984,20 +2236,31 @@ static int runner_storport_irq_service_until(uint64_t deadline_ticks) {
                        (uint64_t)module.state);
         return -1;
     }
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"Storport IRQ callback handled",
-                   handled);
+    if (OS_STORAHCI_VERBOSE_TRACE)
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"Storport IRQ callback handled",
+                       handled);
     if ((int64_t)syscall1(SYS_IRQ_ACK,
-                          (uint32_t)storport_irq_cap_handle) != 0) {
+                          (uint32_t)route.cap) != 0) {
         (void)syscall2(SYS_DEBUG_U64,
                        (uint64_t)"Storport IRQ acknowledge failure",
-                       (uint64_t)storport_irq_cap_handle);
+                       (uint64_t)route.cap);
         return -1;
     }
-    (void)syscall1(SYS_DEBUG_LOG,
-                   (uint64_t)(uintptr_t)"Storport IRQ acknowledged");
+    if (message_id < driver_context.storport_msi_count &&
+        runner_storport_irq_info(message_id, route.cap) != 0) return -1;
+    if (OS_STORAHCI_VERBOSE_TRACE)
+        (void)syscall1(SYS_DEBUG_LOG,
+                       (uint64_t)(uintptr_t)"Storport IRQ acknowledged");
     if (using_deferred_event)
         storport_deferred_irq = (runner_storport_deferred_irq_t){0};
+    if (interrupt_passive) {
+        if (driver_compat_x64_interrupt_resume(module.instance, &frame) != 0)
+            return -1;
+        module.state = DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_PASSIVE_INITIALIZE_RUNNING;
+        /* DPCs run after the passive callback yields its module to the runner. */
+        return 1;
+    }
     if (driver_context.storport_request_extension_guest &&
         driver_context.storport_request_extension_size)
         runner_storahci_log_guest_state(
@@ -2027,6 +2290,10 @@ static int runner_storport_irq_service_until(uint64_t deadline_ticks) {
             driver_context.storport_request_extension_size, 0U);
     runner_storahci_dump_guest_write_trace();
     return 1;
+}
+
+static int runner_storport_irq_service_until(uint64_t deadline_ticks) {
+    return runner_storport_irq_service_mode(deadline_ticks, 0);
 }
 
 static int runner_storport_irq_service(void) {
@@ -2128,6 +2395,10 @@ static int runner_storport_mmio_sync_hook(
         runner_storport_dma_sync(context->uncached_extension.iova,
             context->uncached_extension.requested_size, 1U) != 0)
         return -1;
+    if (context->storport_dma_arena.active &&
+        runner_storport_dma_sync(context->storport_dma_arena.iova,
+            context->storport_dma_arena.requested_size, 1U) != 0)
+        return -1;
     if (context->storport_request_active &&
         !context->storport_request_completed &&
         context->storport_request_data_length &&
@@ -2186,6 +2457,7 @@ static int runner_storport_mmio_sync_hook(
 static void runner_storahci_log_guest_state(
         const char *phase, uint64_t miniport_context,
         uint32_t extension_size, uint8_t configure_write_trace) {
+    if (!OS_STORAHCI_VERBOSE_TRACE) return;
     uint64_t object_address = miniport_context;
     uint32_t object_adjustment = (uint32_t)(miniport_context & 0x7FU);
     uint32_t object_size = extension_size;
@@ -2369,6 +2641,7 @@ static void runner_storahci_log_guest_state(
 }
 
 static void runner_storahci_dump_guest_write_trace(void) {
+    if (!OS_STORAHCI_VERBOSE_TRACE) return;
     uint32_t count = guest.debug_guest_write_trace_count;
     if (count > DRIVER_COMPAT_X64_DEBUG_GUEST_WRITE_TRACE_MAX)
         count = DRIVER_COMPAT_X64_DEBUG_GUEST_WRITE_TRACE_MAX;
@@ -2747,9 +3020,8 @@ static int runner_storport_run_srb(const uint8_t cdb[16], uint8_t cdb_length,
                        (uint64_t)"windows Storport SRB extension pages",
                        srb_extension_pages);
     }
-    uint64_t srb_data_buffer = driver_context.storport.map_buffers == 2U &&
-                              os_windows_srb_is_read_write(cdb)
-        ? 0U : data_guest_address;
+    uint64_t srb_data_buffer = os_windows_srb_scsi_buffer_mapped(
+        driver_context.storport.map_buffers, cdb) ? data_guest_address : 0U;
     if (os_windows_srb_build_scsi(
             srb, sizeof(srb), extended_srb, cdb, cdb_length,
             data_length, srb_data_buffer, srb_flags,
@@ -2865,9 +3137,10 @@ static int runner_storport_run_srb(const uint8_t cdb[16], uint8_t cdb_length,
         storport_srb_stage = 5U;
         if (syscall0(SYS_CLOCK_TICKS) >= deadline_ticks) return -2;
         uint32_t pci_command_before_step = UINT32_MAX;
-        (void)driver_pci_config_read(driver_context.device_cap_handle,
-                                     0x04U, 16U,
-                                     &pci_command_before_step);
+        if (OS_STORAHCI_VERBOSE_TRACE)
+            (void)driver_pci_config_read(driver_context.device_cap_handle,
+                                         0x04U, 16U,
+                                         &pci_command_before_step);
         driver_compat_windows_module_step_result_t step = runner_module_step();
         if (storport_srb_last_cdb_opcode == 0x12U &&
             !storahci_inquiry_builder_source_snapshot_done &&
@@ -2900,7 +3173,8 @@ static int runner_storport_run_srb(const uint8_t cdb[16], uint8_t cdb_length,
                 guest.fuel_remaining);
         }
         uint32_t pci_command_after_step = UINT32_MAX;
-        if (driver_pci_config_read(driver_context.device_cap_handle,
+        if (OS_STORAHCI_VERBOSE_TRACE &&
+            driver_pci_config_read(driver_context.device_cap_handle,
                                    0x04U, 16U,
                                    &pci_command_after_step) == 0 &&
             pci_command_after_step != pci_command_before_step) {
@@ -3028,7 +3302,8 @@ static int runner_storport_run_srb(const uint8_t cdb[16], uint8_t cdb_length,
                 &module, &completed_srb);
         last_wait_completion_result = completion;
         ++wait_iterations;
-        if (wait_iterations <= 8U || (wait_iterations & 0xFFU) == 0U) {
+        if (OS_STORAHCI_VERBOSE_TRACE &&
+            (wait_iterations <= 8U || (wait_iterations & 0xFFU) == 0U)) {
             (void)syscall2(
                 SYS_DEBUG_U64,
                 (uint64_t)"windows Storport SRB wait iteration",
@@ -3115,39 +3390,41 @@ static int runner_storport_run_srb(const uint8_t cdb[16], uint8_t cdb_length,
                      completed.scsi_status == 0U &&
                      completed.transfer_length == data_length
                 ? 0 : 1;
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB complete opcode",
-                           storport_srb_last_cdb_opcode);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB complete status",
-                           storport_srb_last_status);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB complete SCSI status",
-                           storport_srb_last_scsi_status);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB complete bytes",
-                           storport_srb_last_transfer_length);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB complete SG observed",
-                           storport_srb_last_sg_used);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB complete physical map observed",
-                           storport_srb_last_physical_address_used);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB HwBuildIo return",
-                           module.storport_build_io_return);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB HwBuildIo callback",
-                           driver_context.storport.hw_build_io);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB HwStartIo callback",
-                           driver_context.storport.hw_start_io);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB HwStartIo invoked",
-                           module.storport_hw_start_io_invoked);
-            (void)syscall2(SYS_DEBUG_U64,
-                           (uint64_t)"windows Storport SRB HwStartIo return",
-                           module.storport_hw_start_io_return);
+            if (OS_STORAHCI_VERBOSE_TRACE || result != 0) {
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB complete opcode",
+                               storport_srb_last_cdb_opcode);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB complete status",
+                               storport_srb_last_status);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB complete SCSI status",
+                               storport_srb_last_scsi_status);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB complete bytes",
+                               storport_srb_last_transfer_length);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB complete SG observed",
+                               storport_srb_last_sg_used);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB complete physical map observed",
+                               storport_srb_last_physical_address_used);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB HwBuildIo return",
+                               module.storport_build_io_return);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB HwBuildIo callback",
+                               driver_context.storport.hw_build_io);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB HwStartIo callback",
+                               driver_context.storport.hw_start_io);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB HwStartIo invoked",
+                               module.storport_hw_start_io_invoked);
+                (void)syscall2(SYS_DEBUG_U64,
+                               (uint64_t)"windows Storport SRB HwStartIo return",
+                               module.storport_hw_start_io_return);
+            }
             goto out;
         }
         (void)syscall1(SYS_YIELD, 0U);
@@ -3822,6 +4099,7 @@ static int runner_block_reply(int success) {
 
 static void runner_log_block_buffer_sample(const char *label0,
                                            const char *label1) {
+    if (!OS_STORAHCI_VERBOSE_TRACE) return;
     const volatile uint8_t *bytes =
         (const volatile uint8_t *)(uintptr_t)
             DRIVER_COMPAT_RUNNER_REQUEST_BASE;
@@ -3837,6 +4115,7 @@ static void runner_log_block_buffer_sample(const char *label0,
 static void runner_log_block_guest_sample(const char *label0,
                                           const char *label1,
                                           uint64_t guest_address) {
+    if (!OS_STORAHCI_VERBOSE_TRACE) return;
     uint8_t bytes[16];
     uint64_t first = 0U, second = 0U;
     if (!guest_address || driver_compat_x64_guest_copy_from(
@@ -3868,27 +4147,29 @@ static int runner_block_service_one(void) {
     uint64_t first = request.data[1];
     uint64_t count64 = request.data[2];
     runner_log("windows-driver-compat: block request received");
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"windows StorAHCI block request label",
-                   request.label);
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"windows StorAHCI block request operation",
-                   operation);
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"windows StorAHCI block request first sector",
-                   first);
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"windows StorAHCI block request sector count",
-                   count64);
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"windows StorAHCI block request cap handle",
-                   (uint64_t)(int64_t)request.cap_handle);
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"windows StorAHCI block request cap rights",
-                   request.cap_rights);
-    (void)syscall2(SYS_DEBUG_U64,
-                   (uint64_t)"windows StorAHCI block request cap flags",
-                   request.cap_flags);
+    if (OS_STORAHCI_VERBOSE_TRACE) {
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows StorAHCI block request label",
+                       request.label);
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows StorAHCI block request operation",
+                       operation);
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows StorAHCI block request first sector",
+                       first);
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows StorAHCI block request sector count",
+                       count64);
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows StorAHCI block request cap handle",
+                       (uint64_t)(int64_t)request.cap_handle);
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows StorAHCI block request cap rights",
+                       request.cap_rights);
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows StorAHCI block request cap flags",
+                       request.cap_flags);
+    }
     if (request.label != BLOCK_DRIVER_REQUEST_LABEL || request.reserved ||
         request.cap_rights != (request.cap_flags ?
             (CAP_READ | CAP_WRITE) : 0U)) {
@@ -4013,7 +4294,19 @@ static int runner_block_service_one(void) {
     io_result = runner_storport_run_srb(
         cdb, 16U, (uint32_t)bytes, DRIVER_COMPAT_RUNNER_BLOCK_GUEST_BASE,
         iova, data_flags);
-    if (io_result < 0) return -1;
+    if (io_result < 0) {
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport block SRB error",
+                       (uint64_t)(int64_t)io_result);
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport block SRB stage",
+                       storport_srb_stage);
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport block module state",
+                       module.state);
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport block guest fault",
+                       guest.fault);
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport block guest RIP",
+                       guest.rip);
+        return -1;
+    }
     (void)syscall2(SYS_DEBUG_U64,
                    (uint64_t)"windows StorAHCI block SRB result",
                    (uint64_t)io_result);
@@ -4043,26 +4336,66 @@ reply_error:
 
 static int runner_storport_irq_discard(void) {
     ipc_msg_t event = {0};
-    int64_t receive_result;
+    runner_storport_irq_route_t route;
+    uint32_t message_id = 0U;
     if (!storport_irq_bound || storport_irq_cap_handle < 0 ||
         storport_irq_endpoint_cap_handle < 0)
         return 0;
-    event.cap_handle = -1;
-    receive_result = (int64_t)syscall2(
-        SYS_EP_TRY_RECV, (uint32_t)storport_irq_endpoint_cap_handle,
-        (uint64_t)(uintptr_t)&event);
-    if (receive_result == -2) return 0;
-    if (receive_result != 0 || event.data[0] || event.data[1] ||
-        event.data[2] != OS_ABI_IRQ_EVENT_TAG || event.cap_handle != -1 ||
-        event.cap_rights || event.cap_flags || event.reserved ||
-        event.sender_group_id ||
-        (int64_t)syscall1(SYS_IRQ_ACK,
-                          (uint32_t)storport_irq_cap_handle) != 0)
-        return -1;
+    if (storport_deferred_irq.active == 1U) {
+        message_id = storport_deferred_irq.message_id;
+        if (runner_storport_irq_route(message_id, &route) ||
+            storport_deferred_irq.irq_cap_handle != (uint32_t)route.cap ||
+            storport_deferred_irq.endpoint_cap_handle != (uint32_t)route.endpoint ||
+            !runner_storport_irq_event_valid(&storport_deferred_irq.event)) return -1;
+    } else {
+        if (storport_deferred_irq.active) return -1;
+        int result = runner_storport_irq_poll(&event, &message_id);
+        if (result <= 0) return result;
+        if (runner_storport_irq_route(message_id, &route)) return -1;
+    }
+    if ((int64_t)syscall1(SYS_IRQ_ACK, (uint32_t)route.cap) != 0) return -1;
+    storport_deferred_irq = (runner_storport_deferred_irq_t){0};
     return 1;
 }
 
 static int runner_storport_irq_release(void) {
+    /* Retire higher table entries first so the remaining message IDs stay
+     * stable while queued interrupts are drained. */
+    while (storport_irq_route_count > 1U) {
+        uint32_t id = storport_irq_route_count - 1U;
+        runner_storport_irq_route_t *route = &storport_extra_routes[id - 1U];
+        if (route->bound) {
+            uint32_t attempt;
+            for (attempt = 0; attempt < 32U; ++attempt) {
+                int result = module.storport_initialize_status == 1U
+                    ? runner_storport_irq_service() : runner_storport_irq_discard();
+                if (result < 0) return -1;
+                if ((int64_t)syscall1(SYS_IRQ_UNBIND, (uint32_t)route->cap) == 0) {
+                    route->bound = 0U;
+                    break;
+                }
+                (void)syscall1(SYS_YIELD, 0);
+            }
+            if (route->bound) return -1;
+        }
+        if (route->cap >= 0) {
+            if ((int64_t)syscall2(SYS_CAP_REVOKE, (uint32_t)route->cap,
+                                  CAP_READ | CAP_WRITE) != 0) return -1;
+            route->cap = -1;
+        }
+        if (route->endpoint >= 0) {
+            if ((int64_t)syscall2(SYS_CAP_REVOKE, (uint32_t)route->endpoint,
+                                  CAP_READ | CAP_WRITE | CAP_GRANT) != 0) return -1;
+            route->endpoint = -1;
+        }
+        *route = (runner_storport_irq_route_t){0};
+        --storport_irq_route_count;
+        if (driver_context.storport_msi_count > id) {
+            driver_context.storport_msi[id] = (os_irq_msi_info_t){0};
+            driver_context.storport_msi_count = id;
+        }
+        if (storport_irq_next >= storport_irq_route_count) storport_irq_next = 0U;
+    }
     if (storport_irq_bound) {
         uint32_t attempt;
         for (attempt = 0; attempt < 32U; ++attempt) {
@@ -4074,6 +4407,10 @@ static int runner_storport_irq_release(void) {
                     SYS_IRQ_UNBIND,
                     (uint32_t)storport_irq_cap_handle) == 0) {
                 storport_irq_bound = 0U;
+                storport_irq_route_count = 0U;
+                storport_irq_next = 0U;
+                driver_context.storport_msi_count = 0U;
+                driver_context.storport_msi[0] = (os_irq_msi_info_t){0};
                 break;
             }
             (void)syscall1(SYS_YIELD, 0);
@@ -4207,7 +4544,9 @@ static int runner_storport_initialize(void) {
                    (uint64_t)(uint32_t)driver_context.device_cap_handle);
     (void)syscall2(SYS_DEBUG_U64,
                    (uint64_t)"windows Storport interrupt callback",
-                   driver_context.storport.hw_interrupt);
+                   module.storport_message_interrupt
+                       ? module.storport_message_interrupt
+                       : driver_context.storport.hw_interrupt);
     (void)syscall2(SYS_DEBUG_U64,
                    (uint64_t)"windows Storport adapter-control callback",
                    driver_context.storport.hw_adapter_control);
@@ -4216,9 +4555,27 @@ static int runner_storport_initialize(void) {
                    driver_context.storport.hw_unit_control);
     if (!storport_workspace_address ||
         driver_context.device_cap_handle >= CAP_HANDLE_LIMIT ||
-        !driver_context.storport.hw_interrupt) {
+        (!module.storport_message_interrupt &&
+         !driver_context.storport.hw_interrupt)) {
         storport_initialize_failure = 1U;
         return -1;
+    }
+    if (OS_STORPORT_PROBE_MSIX_ROUTES) {
+        /* Opt-in hardware probe before HwInitialize and DMA. No miniport
+         * callbacks are invoked while the temporary routes are installed. */
+        storport_msix_probe_active = 1U;
+        int result = runner_storport_irq_bind();
+        storport_msix_probe_active = 0U;
+        uint32_t count = storport_irq_route_count;
+        int valid = result == 0 && count >= 2U &&
+            driver_context.storport_msi_count == count &&
+            driver_context.storport_msi[0].mode == OS_IRQ_MSI_MODE_MSIX;
+        if (runner_storport_irq_release() != 0 || !valid) {
+            storport_initialize_failure = 1U;
+            return -1;
+        }
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"windows Storport MSI-X routes verified", count);
     }
     if (driver_context.dma_active_pages &&
         driver_context.dma_active_pages <= driver_context.dma_page_quota) {
@@ -4275,6 +4632,12 @@ static int runner_storport_initialize(void) {
         "windows StorAHCI LogFlags before passive init");
     if (driver_context.storport_passive_initialize_enabled) {
         uint8_t passive_initialized = 0U;
+        uint64_t passive_deadline = runner_deadline_after_ticks(
+            180U * KERNEL_CLOCK_TICK_HZ);
+        uint64_t passive_sample = runner_deadline_after_ticks(
+            2U * KERNEL_CLOCK_TICK_HZ);
+        uint32_t passive_interrupts = 0U;
+        uint32_t passive_steps = 0U;
         driver_context.storport_passive_initialize_active = 1U;
         if (driver_compat_windows_module_storport_passive_initialize(
                 &module, DRIVER_COMPAT_RUNNER_FUEL) != 0) {
@@ -4297,6 +4660,50 @@ static int runner_storport_initialize(void) {
                 storport_initialize_failure = 9U;
                 return runner_storport_initialize_finish(-1);
             }
+            /* Bound scheduler and IRQ polling overhead while retaining a
+             * frequent interrupt opportunity at DBT block boundaries. */
+            if (++passive_steps < DRIVER_COMPAT_RUNNER_STORPORT_TIMER_STEP_BATCH)
+                continue;
+            passive_steps = 0U;
+            uint64_t now = syscall0(SYS_CLOCK_TICKS);
+            if (now >= passive_deadline) {
+                driver_context.storport_passive_initialize_active = 0U;
+                storport_initialize_failure = 13U;
+                return runner_storport_initialize_finish(-1);
+            }
+            if (now >= passive_sample) {
+                driver_compat_windows_hostcall_diagnostic_t hostcall = {0};
+                driver_compat_windows_shim_hostcall_diagnostics(&hostcall);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport passive guest RIP", guest.rip);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport passive IRQL", driver_context.current_irql);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport passive spinlocks", driver_context.spinlock_depth);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport passive flags", guest.rflags);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport passive interrupts serviced", passive_interrupts);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport passive last shim", hostcall.shim_id);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport passive extended code", hostcall.extended_function_code);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport passive shim argument 2", hostcall.argument2);
+                {
+                    kernel_device_info_t device = {0};
+                    if (driver_pci_get_info(driver_context.device_cap_handle, &device) == 0)
+                        runner_storport_nvme_discovery_snapshot(&device);
+                }
+                passive_sample = UINT64_MAX;
+            }
+            int passive_irq = runner_storport_irq_service_mode(0U, 1);
+            if (passive_irq < 0) {
+                driver_context.storport_passive_initialize_active = 0U;
+                storport_initialize_failure = 12U;
+                return runner_storport_initialize_finish(-1);
+            }
+            if (passive_irq > 0) ++passive_interrupts;
+            /* A miniport can wait for a DPC from its passive initialization.
+             * Run queued DPCs only at a quiescent DBT boundary and restore the
+             * interrupted guest state after each callback. */
+            if (runner_dpc_drain_mode(passive_deadline, 1) != 0) {
+                driver_context.storport_passive_initialize_active = 0U;
+                storport_initialize_failure = 14U;
+                return runner_storport_initialize_finish(-1);
+            }
             (void)syscall1(SYS_YIELD, 0);
         }
         driver_context.storport_passive_initialize_active = 0U;
@@ -4304,6 +4711,20 @@ static int runner_storport_initialize(void) {
             driver_compat_windows_module_take_storport_passive_initialize_result(
                 &module, &passive_initialized) != 0 ||
             !passive_initialized) {
+            if (OS_STORNVME_VERBOSE_TRACE) {
+                uint32_t count = driver_context.storport_query_trace_count;
+                uint32_t start = count == DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX
+                    ? driver_context.storport_query_trace_next : 0U;
+                for (uint32_t i = 0; i < count; ++i) {
+                    const driver_compat_windows_storport_query_trace_t *trace =
+                        &driver_context.storport_query_trace[(start + i) %
+                            DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX];
+                    if (trace->function_code != 14U) continue;
+                    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport perf query", trace->argument1);
+                    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport perf status", trace->status);
+                    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport perf version and flags", trace->value);
+                }
+            }
             storport_initialize_failure = 10U;
             return runner_storport_initialize_finish(
                 passive_initialized ? -1 : 0);
@@ -4322,9 +4743,149 @@ static int runner_storport_initialize(void) {
 }
 
 /* Run discovery and retain its bounded BAR lease/workspace for initialization. */
+/* Inspect the last NVMe admin command and completion in the delegated
+ * common buffer when discovery times out. The register and buffer ranges
+ * remain restricted to this device's mapped apertures. */
+static void runner_storport_nvme_discovery_snapshot(
+    const kernel_device_info_t *device) {
+    const driver_compat_windows_dma_allocation_t *dma =
+        &driver_context.uncached_extension;
+    if (!device || device->class_code != 0x010802U || !dma->active ||
+        !dma->cpu_mapped || !dma->dma_mapped || !dma->region_installed)
+        return;
+    for (uint32_t i = 0U; i < guest.mmio_region_count; ++i) {
+        const driver_compat_x64_mmio_region_t *region = &guest.mmio_regions[i];
+        if (!region->host_base || region->size < 0x1008U) continue;
+        volatile const uint32_t *regs =
+            (volatile const uint32_t *)(const void *)region->host_base;
+        static const uint32_t register_offsets[] = {
+            0x00U, 0x04U, 0x08U, 0x14U, 0x1CU, 0x24U,
+            0x28U, 0x2CU, 0x30U, 0x34U
+        };
+        for (uint32_t j = 0U; j < sizeof(register_offsets) / sizeof(register_offsets[0]); ++j) {
+            uint32_t offset = register_offsets[j];
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport NVMe register offset", offset);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport NVMe register value", regs[offset / 4U]);
+        }
+        uint32_t aqa = regs[0x24U / 4U];
+        uint64_t queues[2] = {
+            (uint64_t)regs[0x28U / 4U] | (uint64_t)regs[0x2CU / 4U] << 32U,
+            (uint64_t)regs[0x30U / 4U] | (uint64_t)regs[0x34U / 4U] << 32U
+        };
+        uint32_t depth[2] = {(aqa & 0xFFFU) + 1U, ((aqa >> 16U) & 0xFFFU) + 1U};
+        /* CAP.DSTRD is bits 35:32, in the second CAP dword. */
+        uint64_t stride = 4ULL << (regs[1] & 0xFU);
+        uint32_t tail[2] = {UINT32_MAX, UINT32_MAX};
+        uint32_t count = guest.debug_mmio_write_trace_count;
+        uint32_t start = count < DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX
+            ? 0U : guest.debug_mmio_write_trace_next;
+        for (uint32_t j = 0U; j < count; ++j) {
+            const driver_compat_x64_mmio_write_trace_t *write =
+                &guest.debug_mmio_write_trace[(start + j) %
+                    DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX];
+            if (write->address == region->guest_base + 0x1000U)
+                tail[0] = (uint32_t)write->value;
+            if (write->address == region->guest_base + 0x1000U + stride)
+                tail[1] = (uint32_t)write->value;
+        }
+        for (uint32_t q = 0U; q < 2U; ++q) {
+            uint64_t entry_size = q ? 16U : 64U;
+            if (tail[q] == UINT32_MAX || tail[q] >= depth[q] ||
+                queues[q] < dma->iova) continue;
+            uint64_t offset = queues[q] - dma->iova;
+            uint64_t slot = (tail[q] + depth[q] - 1U) % depth[q];
+            if (offset > dma->requested_size ||
+                slot * entry_size + entry_size > dma->requested_size - offset)
+                continue;
+            volatile const uint32_t *entry = (volatile const uint32_t *)(uintptr_t)
+                (dma->host_base + offset + slot * entry_size);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport NVMe admin queue/slot", (uint64_t)q << 32U | slot);
+            for (uint32_t word = 0U; word < (q ? 4U : 16U); ++word) {
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport NVMe admin dword index", word);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport NVMe admin dword", entry[word]);
+            }
+        }
+        break;
+    }
+}
+
+/* Supply a bounded PCI resource requirements list to the opted-in filter.
+ * The memory range comes from the kernel's cached BAR probe. The runner can
+ * route one message interrupt; no guest-written resource grants are used. */
+static int runner_storport_filter_resources(
+    uint64_t extension, const kernel_device_info_t *device, uint32_t slot) {
+    enum { FILTER_BYTES = 16U, REQUIREMENTS_BYTES = 104U,
+           TOTAL_BYTES = FILTER_BYTES + REQUIREMENTS_BYTES };
+    uint8_t buffer[TOTAL_BYTES] = {0}, result[TOTAL_BYTES];
+    uint64_t address = 0U;
+    uint32_t status = UINT32_MAX;
+    int outcome = -1;
+    if (!device || driver_context.bar_index >= 6U ||
+        !runner_storport_pci_message_mode()) return -1;
+    const kernel_device_bar_info_t *bar = &device->bars[driver_context.bar_index];
+    if (!(bar->flags & KERNEL_DEVICE_BAR_PRESENT) ||
+        (bar->flags & KERNEL_DEVICE_BAR_IO) || !bar->size ||
+        bar->size > UINT32_MAX || (bar->size & (bar->size - 1U)) ||
+        bar->base > UINT64_MAX - (bar->size - 1U)) return -1;
+    if (driver_compat_x64_guest_heap_alloc_quiescent(&guest, sizeof(buffer),
+                                                     &address) != 0) return -1;
+    runner_write_u32(buffer, 1U); /* STOR_FILTER_RESOURCE_REQUIREMENTS_V1 */
+    runner_write_u32(buffer + 4U, FILTER_BYTES);
+    runner_write_u64(buffer + 8U, address + FILTER_BYTES);
+    uint8_t *list = buffer + FILTER_BYTES;
+    runner_write_u32(list, REQUIREMENTS_BYTES);
+    runner_write_u32(list + 4U, 5U); /* PCIBus */
+    runner_write_u32(list + 8U, device->bus);
+    runner_write_u32(list + 12U, slot);
+    runner_write_u32(list + 28U, 1U); /* AlternativeLists */
+    runner_write_u32(list + 32U, 0x00010001U); /* version and revision */
+    runner_write_u32(list + 36U, 2U);
+    uint8_t *memory = list + 40U, *interrupt = list + 72U;
+    memory[1] = 3U; memory[2] = 1U; /* memory, device-exclusive */
+    runner_write_u32(memory + 8U, (uint32_t)bar->size);
+    runner_write_u32(memory + 12U, (uint32_t)bar->size);
+    runner_write_u64(memory + 16U, bar->base);
+    runner_write_u64(memory + 24U, bar->base + bar->size - 1U);
+    interrupt[1] = 2U; interrupt[2] = 1U;
+    interrupt[4] = 3U; /* latched, message-signaled */
+    runner_write_u32(interrupt + 8U, 0xFFFFFFFEU);
+    runner_write_u32(interrupt + 12U, 0xFFFFFFFEU);
+    if (driver_compat_x64_guest_copy_to(&guest, address, buffer, sizeof(buffer)) == 0 &&
+        runner_storport_control_internal(0U, 13U, address, sizeof(buffer),
+                                         &status, extension) == 0 &&
+        status == 0U &&
+        driver_compat_x64_guest_copy_from(&guest, address, result, sizeof(result)) == 0) {
+        uint32_t changed = 0U;
+        for (uint32_t i = 0U; i < sizeof(buffer); ++i)
+            if (buffer[i] != result[i]) ++changed;
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport filter changed bytes", changed);
+        /* This platform cannot reassign BARs or additional vectors here. */
+        if (!changed) outcome = 0;
+    }
+    if (guest.state != DRIVER_COMPAT_X64_HALTED ||
+        driver_compat_x64_guest_heap_free_quiescent(&guest, address) != 0)
+        return -1;
+    return outcome;
+}
+
 static int runner_storport_find_adapter(void) {
     driver_compat_windows_storport_registration_t *registration =
         &driver_context.storport;
+    uint64_t cpu_info = syscall1(SYS_CPU_INFO, 0U);
+    if (cpu_info != UINT64_MAX)
+        (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport online CPU count",
+                       cpu_info >> 32U);
+    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport HwFindAdapter entry",
+                   registration->hw_find_adapter);
+    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport HwInitialize entry",
+                   registration->hw_initialize);
+    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport HwAdapterControl entry",
+                   registration->hw_adapter_control);
     kernel_device_info_t device_info = {0};
     uint8_t config[DRIVER_COMPAT_RUNNER_STORPORT_CONFIG_SIZE] = {0};
     uint8_t access_range[DRIVER_COMPAT_RUNNER_STORPORT_ACCESS_RANGE_SIZE *
@@ -4338,9 +4899,12 @@ static int runner_storport_find_adapter(void) {
     uint64_t setup_bytes, setup_address = 0;
     uint64_t access_range_address, again_address, argument_address;
     uint64_t extension_address;
+    uint32_t last_fault_count = driver_context.storport_fault.count;
+    int fault_snapshot_taken = 0;
     uint32_t return_status = UINT32_MAX;
     uint32_t slot_number;
     uint64_t mmio_bytes;
+    int discovery_bus_master_enabled = 0;
     int result = -1;
     storport_find_adapter_failure = 0U;
     storport_find_adapter_return_status = UINT32_MAX;
@@ -4502,8 +5066,15 @@ static int runner_storport_find_adapter(void) {
         goto cleanup;
     }
 
-    /* The Storport discovery callback may map/use the BAR, but this runner
-     * does not grant or enable PCI bus mastering without a DMA lifecycle. */
+    if ((registration->feature_support & 0x100U) &&
+        runner_storport_filter_resources(extension_address, &device_info,
+                                        slot_number) != 0) {
+        storport_find_adapter_failure = 23U;
+        goto cleanup;
+    }
+
+    /* Start discovery with bus mastering disabled. The kernel permits it
+     * only after this device has a live, authorized IOMMU mapping. */
     if ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
                           driver_context.device_cap_handle, 0U) != 0 ||
         driver_pci_config_read(driver_context.device_cap_handle, 0x04U, 16U,
@@ -4516,18 +5087,169 @@ static int runner_storport_find_adapter(void) {
         goto cleanup;
     }
 
-    if (driver_compat_windows_module_storport_find_adapter(
+    if (driver_compat_x64_set_mmio_write_sync_hook(
+            &guest, runner_storport_mmio_sync_hook, &driver_context) != 0 ||
+        driver_compat_windows_module_storport_find_adapter(
             &module, extension_address, argument_address, setup_address,
             again_address,
             DRIVER_COMPAT_RUNNER_FUEL) != 0) {
         storport_find_adapter_failure = 7U;
         goto cleanup;
     }
+    uint64_t discovery_deadline = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_MAX_TICKS);
+    uint64_t next_discovery_sample = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_SAMPLE_TICKS);
+    uint32_t discovery_steps = 0U;
     while (module.state ==
            DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_FIND_ADAPTER_RUNNING) {
+        const driver_compat_windows_dma_allocation_t *dma =
+            &driver_context.uncached_extension;
+        if (!discovery_bus_master_enabled && dma->active && dma->dma_mapped &&
+            dma->cpu_mapped && dma->region_installed &&
+            driver_context.dma_active_pages &&
+            driver_context.dma_active_pages <= driver_context.dma_page_quota) {
+            if ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
+                                  driver_context.device_cap_handle, 1U) != 0) {
+                storport_find_adapter_failure = 22U;
+                goto cleanup;
+            }
+            discovery_bus_master_enabled = 1;
+        }
+        uint64_t now = syscall0(SYS_CLOCK_TICKS);
+        if (now >= next_discovery_sample) {
+            driver_compat_windows_hostcall_diagnostic_t hostcall = {0};
+            driver_compat_windows_shim_hostcall_diagnostics(&hostcall);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery guest RIP", guest.rip);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery fuel", guest.fuel_remaining);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery MMIO reads",
+                guest.debug_mmio_read_count);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery last MMIO address",
+                guest.debug_mmio_last_address);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery last MMIO value",
+                guest.debug_mmio_last_value);
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport discovery last shim", hostcall.shim_id);
+            next_discovery_sample = runner_deadline_after_ticks(
+                DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_SAMPLE_TICKS);
+        }
+        if (now >= discovery_deadline) {
+            runner_storport_nvme_discovery_snapshot(&device_info);
+            static const char *const register_names[] = {
+                "Storport discovery RAX", "Storport discovery RCX",
+                "Storport discovery RDX", "Storport discovery RSI",
+                "Storport discovery RDI", "Storport discovery RSP",
+                "Storport discovery R8", "Storport discovery R9"
+            };
+            static const uint8_t registers[] = {
+                DRIVER_COMPAT_X64_RAX, DRIVER_COMPAT_X64_RCX,
+                DRIVER_COMPAT_X64_RDX, DRIVER_COMPAT_X64_RSI,
+                DRIVER_COMPAT_X64_RDI, DRIVER_COMPAT_X64_RSP,
+                DRIVER_COMPAT_X64_R8, DRIVER_COMPAT_X64_R9
+            };
+            for (uint32_t i = 0U; i < sizeof(registers); ++i)
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)register_names[i],
+                               guest.gpr[registers[i]]);
+            uint64_t stack[8];
+            if (driver_compat_x64_guest_copy_from(&guest,
+                    guest.gpr[DRIVER_COMPAT_X64_RSP], stack, sizeof(stack)) == 0)
+                for (uint32_t i = 0U; i < 8U; ++i) {
+                    (void)syscall2(SYS_DEBUG_U64,
+                        (uint64_t)"Storport discovery stack index", i);
+                    (void)syscall2(SYS_DEBUG_U64,
+                        (uint64_t)"Storport discovery stack value", stack[i]);
+                }
+            uint32_t count = guest.debug_mmio_write_trace_count;
+            uint32_t start = count < DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX
+                ? 0U : guest.debug_mmio_write_trace_next;
+            for (uint32_t i = 0U; i < count; ++i) {
+                const driver_compat_x64_mmio_write_trace_t *trace =
+                    &guest.debug_mmio_write_trace[(start + i) %
+                        DRIVER_COMPAT_X64_DEBUG_MMIO_WRITE_TRACE_MAX];
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport discovery MMIO write address", trace->address);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport discovery MMIO write value", trace->value);
+            }
+            storport_find_adapter_failure = 21U;
+            goto cleanup;
+        }
         driver_compat_windows_module_step_result_t step = runner_module_step();
+        if (driver_context.storport_fault.count != last_fault_count) {
+            const driver_compat_windows_storport_fault_record_t *fault =
+                &driver_context.storport_fault;
+            char description[DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_TEXT_MAX + 1U];
+            last_fault_count = fault->count;
+            (void)syscall2(SYS_DEBUG_U64,
+                (uint64_t)"Storport adapter fault code", fault->fault_code);
+            uint32_t count = driver_context.storport_query_trace_count;
+            uint32_t start = count == DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX
+                ? driver_context.storport_query_trace_next : 0U;
+            for (uint32_t i = 0U; i < count; ++i) {
+                const driver_compat_windows_storport_query_trace_t *query =
+                    &driver_context.storport_query_trace[(start + i) %
+                        DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX];
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport query code", query->function_code);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport query status", query->status);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport query argument 1", query->argument1);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport query argument 2", query->argument2);
+            }
+            for (uint32_t i = 0U; i < fault->description_length; ++i) {
+                uint16_t ch = fault->description[i];
+                description[i] = ch >= 32U && ch < 127U ? (char)ch : '?';
+            }
+            description[fault->description_length] = 0;
+            if (description[0]) runner_log(description);
+            for (uint32_t i = 0U; i < fault->additional_length; i += 8U) {
+                uint64_t word = 0U;
+                for (uint32_t j = 0U; j < 8U && i + j < fault->additional_length; ++j)
+                    word |= (uint64_t)fault->additional[i + j] << (8U * j);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport fault additional word", word);
+            }
+            for (uint32_t i = 0U; i < fault->critical_length; i += 8U) {
+                uint64_t word = 0U;
+                for (uint32_t j = 0U; j < 8U && i + j < fault->critical_length; ++j)
+                    word |= (uint64_t)fault->critical[i + j] << (8U * j);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"Storport fault critical word", word);
+            }
+            if (!fault_snapshot_taken) {
+                runner_storport_nvme_discovery_snapshot(&device_info);
+                fault_snapshot_taken = 1;
+            }
+        }
         if (step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED ||
             step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_ERROR) {
+            runner_storport_nvme_discovery_snapshot(&device_info);
+            /* MarkDeviceFailedEx can carry a guest UTF-16 description. Capture
+             * the bounded diagnostic before the discovery workspace is freed. */
+            if (guest.fault == DRIVER_COMPAT_X64_FAULT_HOSTCALL_REJECTED &&
+                guest.gpr[DRIVER_COMPAT_X64_RCX] == 0x100DU) {
+                uint64_t description = 0U;
+                uint64_t stack = guest.gpr[DRIVER_COMPAT_X64_RSP];
+                char text[96] = {0};
+                if (stack <= UINT32_MAX - 0x38U &&
+                    driver_compat_x64_guest_copy_from(
+                        &guest, stack + 0x30U, &description,
+                        sizeof(description)) == 0 && description) {
+                    for (uint32_t i = 0U; i + 1U < sizeof(text); ++i) {
+                        uint16_t ch;
+                        if (description > UINT32_MAX - 2U * i ||
+                            driver_compat_x64_guest_copy_from(
+                                &guest, description + 2U * i, &ch,
+                                sizeof(ch)) != 0 || !ch)
+                            break;
+                        text[i] = ch >= 32U && ch < 127U ? (char)ch : '?';
+                    }
+                    if (text[0]) runner_log(text);
+                }
+            }
             storport_find_adapter_failure = 8U;
             goto cleanup;
         }
@@ -4537,7 +5259,9 @@ static int runner_storport_find_adapter(void) {
             storport_find_adapter_failure = 9U;
             goto cleanup;
         }
-        (void)syscall1(SYS_YIELD, 0);
+        if ((++discovery_steps &
+             (DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_STEP_BATCH - 1U)) == 0U)
+            (void)syscall1(SYS_YIELD, 0);
     }
     if (module.state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
         driver_compat_windows_module_take_storport_find_adapter_result(
@@ -4600,6 +5324,14 @@ static int runner_storport_find_adapter(void) {
     }
 
 cleanup:
+    /* Stop device DMA before tearing down discovery mappings on every path. */
+    if (driver_context.device_cap_handle < CAP_HANDLE_LIMIT &&
+        (int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
+                          driver_context.device_cap_handle, 0U) != 0) {
+        storport_find_adapter_failure = 15U;
+        result = -1;
+    }
+    discovery_bus_master_enabled = 0;
     if (result == 1) {
         if (guest.state == DRIVER_COMPAT_X64_HALTED &&
             !storport_workspace_address && setup_address &&
@@ -4622,12 +5354,6 @@ cleanup:
             storport_find_adapter_failure = 17U;
             result = -1;
         }
-    }
-    if (driver_context.device_cap_handle < CAP_HANDLE_LIMIT &&
-        ((int64_t)syscall2(SYS_DEVICE_BUS_MASTER,
-                           driver_context.device_cap_handle, 0U) != 0)) {
-        storport_find_adapter_failure = 15U;
-        result = -1;
     }
     if (result != 1 && driver_context.device_cap_handle < CAP_HANDLE_LIMIT &&
         driver_context.mmio_cap_handle < CAP_HANDLE_LIMIT &&
@@ -5251,7 +5977,7 @@ static __attribute__((noreturn)) void runner_serve_requests(void) {
             (void)runner_abort_module();
             runner_exit(20);
         }
-        if (runner_dpc_service_one(0U) < 0) {
+        if (runner_dpc_service_one_mode(0U, 0) < 0) {
             (void)runner_abort_module();
             runner_exit(22);
         }
@@ -5486,6 +6212,29 @@ void _start(void) {
             driver_compat_windows_shim_storport_diagnostics(&diagnostics);
             driver_compat_windows_shim_hostcall_diagnostics(&hostcall);
             runner_log("windows-driver-compat: HwFindAdapter setup or validation failed");
+            uint64_t caller = 0U;
+            if (driver_compat_x64_guest_copy_from(&guest,
+                    guest.gpr[DRIVER_COMPAT_X64_RSP], &caller,
+                    sizeof(caller)) == 0)
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"windows HwFindAdapter hostcall return address",
+                    caller);
+            for (uint32_t i = 0U;
+                 i < driver_context.storport_notification_trace_count &&
+                 i < DRIVER_COMPAT_WINDOWS_STORPORT_NOTIFICATION_TRACE_MAX;
+                 ++i) {
+                const driver_compat_windows_storport_notification_trace_t *trace =
+                    &driver_context.storport_notification_trace[i];
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"windows HwFindAdapter notification index/type",
+                    ((uint64_t)i << 32U) | trace->notification_type);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"windows HwFindAdapter notification result",
+                    (uint32_t)trace->handler_result);
+                (void)syscall2(SYS_DEBUG_U64,
+                    (uint64_t)"windows HwFindAdapter notification argument",
+                    trace->argument1);
+            }
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows HwFindAdapter failure stage",
                            storport_find_adapter_failure);
@@ -5504,6 +6253,12 @@ void _start(void) {
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows HwFindAdapter last shim detail",
                            hostcall.detail);
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"windows HwFindAdapter extended detail",
+                           hostcall.extended_function_detail);
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"windows HwFindAdapter extended argument",
+                           hostcall.extended_function_argument);
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows HwFindAdapter last shim arg1",
                            hostcall.argument1);
@@ -5732,9 +6487,40 @@ void _start(void) {
         if (initialize_result != 1) {
             driver_compat_windows_hostcall_diagnostic_t hostcall = {0};
             driver_compat_windows_shim_hostcall_diagnostics(&hostcall);
-            runner_log(initialize_result == 0
+            runner_log(storport_initialize_failure == 10U && initialize_result == 0
+                ? "windows-driver-compat: HwPassiveInitialize returned FALSE"
+                : initialize_result == 0
                 ? "windows-driver-compat: HwInitialize returned FALSE"
                 : "windows-driver-compat: HwInitialize or interrupt callback failed");
+            if (storport_initialize_failure == 10U)
+                runner_stornvme_failure_snapshot();
+            const driver_compat_windows_storport_fault_record_t *fault =
+                &driver_context.storport_fault;
+            if (fault->count) {
+                char description[DRIVER_COMPAT_WINDOWS_STORPORT_FAULT_TEXT_MAX + 1U] = {0};
+                for (uint32_t i = 0; i < fault->description_length; ++i)
+                    description[i] = fault->description[i] < 128U
+                        ? (char)fault->description[i] : '?';
+                runner_log(description);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport fault code", fault->fault_code);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport fault count", fault->count);
+                for (uint32_t i = 0; i < fault->additional_length; ++i) {
+                    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport fault data index", i);
+                    (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport fault data byte", fault->additional[i]);
+                }
+            }
+            for (uint32_t i = 0; i < driver_context.storport_query_trace_count; ++i) {
+                uint32_t index = (driver_context.storport_query_trace_next +
+                    DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX -
+                    driver_context.storport_query_trace_count + i) %
+                    DRIVER_COMPAT_WINDOWS_STORPORT_QUERY_TRACE_MAX;
+                const driver_compat_windows_storport_query_trace_t *query =
+                    &driver_context.storport_query_trace[index];
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport query code", query->function_code);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport query status", query->status);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport query argument", query->argument1);
+                (void)syscall2(SYS_DEBUG_U64, (uint64_t)"Storport query argument 2", query->argument2);
+            }
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows Storport initialize failure stage",
                            storport_initialize_failure);
@@ -5867,6 +6653,9 @@ void _start(void) {
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows Storport initialize last shim result",
                            (uint32_t)hostcall.handler_result);
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"windows Storport initialize last shim detail",
+                           hostcall.detail);
             (void)syscall2(SYS_DEBUG_U64,
                            (uint64_t)"windows Storport initialize last extended code",
                            hostcall.extended_function_code);

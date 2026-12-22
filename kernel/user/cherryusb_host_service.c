@@ -2186,10 +2186,14 @@ _Noreturn void cherryusb_host_main(void) {
     usb_log("CherryUSB EHCI INTx bound");
 #else
     usb_irq_cap = syscall1(SYS_IRQ_MSI, USB_DEVICE_CAP);
-    if (usb_irq_cap == UINT64_MAX ||
+    int poll_ehci = usb_irq_cap == UINT64_MAX;
+    if (!poll_ehci &&
         syscall2(SYS_IRQ_BIND, usb_irq_cap, USB_IRQ_ENDPOINT_CAP) != 0) {
         usb_service_exit("CherryUSB could not bind an EHCI MSI", usb_irq_cap);
     }
+    /* Device acquisition masks PCI INTx and disables MSI/MSI-X. Controllers
+     * without MSI can therefore be serviced by polling the EHCI status bits. */
+    if (poll_ehci) usb_log("CherryUSB EHCI polling (MSI unavailable)");
 #endif
 
     /* usbh_initialize creates the hub worker as its first OSAL child. The
@@ -2214,6 +2218,18 @@ _Noreturn void cherryusb_host_main(void) {
     uint32_t irq_debug_count = 0;
     for (;;) {
         usb_printer_service_poll();
+#if !defined(__aarch64__)
+        if (poll_ehci) {
+            int32_t status = __atomic_load_n(&usb_hcd_init_status,
+                                              __ATOMIC_ACQUIRE);
+            if (status != INT32_MIN && status != 0)
+                usb_service_exit("CherryUSB EHCI controller initialization failed",
+                                 (uint64_t)(int64_t)status);
+            if (status == 0) usbh_ehci_irq_handler(USB_BUS_ID);
+            (void)syscall1(SYS_SLEEP_TICKS, 1U);
+            continue;
+        }
+#endif
         ipc_msg_t event = {0};
         uint64_t receive_status = syscall2(
             SYS_EP_TRY_RECV, USB_IRQ_ENDPOINT_CAP,

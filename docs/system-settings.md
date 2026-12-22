@@ -15,8 +15,8 @@
 | 主题 | 未实现 | 统一颜色、控件与系统应用主题 |
 | 壁纸 | 部分（BMP 导入、持久保存和桌面渲染已接入；尚无运行验收） | File Manager 可将选中的 24 位未压缩 BMP（最大 8 MiB）设为壁纸；画面按屏幕比例居中裁切并使用双槽记录恢复。裁剪位置/适配模式选择、其他图片格式和缩略图预览未实现 |
 | 颜色 | 未实现 | 强调色、明暗模式和色彩偏好 |
-| 窗口行为 | 部分 | Settings 能查看工作区/选中窗口并切换工作区、移动窗口；没有完整行为偏好 |
-| 任务栏 | 部分 | Settings 可隐藏/显示 Dock，隐藏时仍可用 Meta+Space 打开应用菜单；位置、自动隐藏和固定应用设置未实现 |
+| 窗口行为 | 部分 | Settings 可切换工作区、移动窗口，并通过 Window Snapping 调整相邻窗口的吸附距离；零表示关闭，释放距离为捕获距离的两倍。协调分屏等行为尚未实现 |
+| 任务栏 | 部分 | Settings 可隐藏/显示 Dock 和启用自动隐藏，隐藏时仍可用 Meta+Space 打开应用菜单；位置设置未实现 |
 | 通知 | 部分 | Settings 的“通知”类别进入应用权限页；选中声明 `notifications.send` 的内建 Linux 应用后，页面显示 `NOTIFICATIONS: APPROVED` 或 `NOTIFICATIONS: BLOCKED`，可点击该行或按 G 授权、撤销通知提交。授权或撤销都会终止该应用现有实例；变更后需重新启动应用才能取得或失去提交通道。Notification Center 可查看最多 8 条 compositor 内存历史、关闭单条或清空全部；目前没有实时横幅、托盘计数、持久历史或运行时验收 |
 | 剪贴板 | 部分 | Settings 有清除和剪贴板服务检查入口；没有完整历史与保留策略 |
 
@@ -66,7 +66,7 @@
 | 设置项 | 当前状态 | 后续工作 |
 | --- | --- | --- |
 | 应用安装与卸载 | 部分 | Settings 可从开发者预置的 `/data/system/sideload.osbin` 安装已编译、本机 ISA 的 OS-native ELF，二次确认后登记、启动和卸载；已安装条目进入 Desktop Session 应用目录和系统启动器；发布者未验证，不支持 `.osapp.zip`、源码构建、签名发行或应用商店 |
-| 默认应用 | 未实现 | 为数据类型选择受授权的系统处理程序 |
+| 默认应用 | 部分 | 默认应用和文件关联页面可为 `text/plain`、`image/bmp` 选择内建目录中声明 `open` 的处理程序。选择和重置通过 Desktop Session 校验 Settings 身份后写入双槽记录；已验证 x86-64 重启恢复。尚不支持已安装应用声明文件类型或通用 MIME 注册表。 |
 | 文件关联 | 部分 | Welcome 的内建 text/plain 示例和 File Manager 的有限文本文件打开流程会按目录声明调用 Text Viewer；没有用户可配置的默认处理程序或完整 MIME 注册表 |
 | 开机启动项 | 未实现 | 用户可管理的启动服务及授权展示 |
 | 后台应用 | 未实现 | 后台运行状态、资源策略和停止控制 |
@@ -82,7 +82,7 @@
 
 Audio 页面通过不携带 capability 的 Desktop Session 操作读取输出就绪状态与持久主音量偏好，可用左右方向键或鼠标按 5% 步进调节偏好，并用 Enter、空格或按钮请求播放测试音。当前音量偏好只应用于这个测试音；普通应用音频混音和系统音量路由还未接入。页面只把匹配的 48 kHz、双声道、S16LE 输出格式显示为可用；输出未就绪或格式不匹配时显示不可用，并在状态栏显示 IPC 或服务错误。该页面和后端路径尚无运行时验收；设备选择、应用级控制与录音也未实现。
 
-Settings 现在提供覆盖本清单 47 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明，不伪装成可用的系统控制。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示开关、驱动控制、应用权限与剪贴板、音频主音量和测试音、桌面/键盘/指针设置、12/24 小时 UTC 显示格式、存储空间和系统信息。壁纸支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 渐变预设；File Manager 也可把用户选择的 24 位未压缩 BMP（最大 8 MiB）交给 Desktop Session，服务校验并解码后按双槽记录持久保存，桌面以居中裁切方式渲染。非 BMP 格式、裁剪位置/适配方式选择和缩略图预览未实现；Desktop Session 只收到图片字节 MemoryObject，不接收用户文件路径。Dock 显示状态与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。桌面偏好格式 v7 保留并读取 v6 及更早格式；UTC 时间格式单独保存在带校验和的双槽记录中。该目录和现有控制不代表 47 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
+Settings 现在提供覆盖本清单 49 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示和自动隐藏开关、驱动控制、应用权限与剪贴板、音频主音量和测试音、桌面/键盘/指针设置、12/24 小时 UTC 显示格式、存储空间和系统信息。壁纸支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 渐变预设；File Manager 也可把用户选择的 24 位未压缩 BMP（最大 8 MiB）交给 Desktop Session，服务校验并解码后按双槽记录持久保存，桌面以居中裁切方式渲染。非 BMP 格式、裁剪位置/适配方式选择和缩略图预览未实现；Desktop Session 只收到图片字节 MemoryObject，不接收用户文件路径。Dock 自动隐藏时，指针移至屏幕底边即可显示任务栏，最大化窗口可使用完整工作区。Dock 设置与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。桌面偏好格式 v9 保存窗口吸附距离，并兼容读取 v8、v7、v6 及更早格式；UTC 时间格式单独保存在带校验和的双槽记录中。该目录和现有控制不代表 49 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
 
 “应用安装与卸载”是独立的开发者 sideload 页面，不是 `.osapp.zip` 安装器或文件选择器。开发者需从外部把由 `scripts/osapp_package.py sideload-elf` 生成的胶囊预置到固定路径 `/data/system/sideload.osbin`；Settings 会显示声明的应用 ID、名称和 capsule 声称的 ELF SHA-256，App Manager 安装时重新计算并校验该摘要、本机 ISA ELF 加载性和 OS-native ABI 标记。安装要求先 review 再单独确认；发布者身份没有经过验证。App Manager 将 ELF 与用户批准类别的 receipt 持久保存到 `/data/system/apps/<id>/`，启动前及重启恢复时都重新校验文件 hash 和可加载性。该 receipt 的校验和没有密钥，不抵御对数据卷的离线篡改。动态条目可在此页枚举、启动和卸载；已安装条目通过只读 App Manager 快照进入 Desktop Session 应用目录，并可从系统启动器启动，启动时不授予可选能力。运行时尚无验收；不支持源码包编译、签名发行、可信发布者验证、权限提升或多 ISA 执行。
 
@@ -93,3 +93,5 @@ Settings 现在提供覆盖本清单 47 个类别的目录，每页显示 7 项�
 AArch64 可用 `scripts/run-aarch64-persistent-data-qemu.ps1` 启动带 NVMe 的独立 QEMU 配置。首次运行仅在 `build/aarch64/os-data-nvme.img` 不存在时生成 128 MiB ext4 分区和 GPT；之后原样复用该数据盘，不会覆盖或自动格式化已有镜像。x86-64 可用 `scripts/run-x86_64-persistent-data-qemu.ps1` 启动独立 AHCI/QEMU 配置，首次运行也只在数据盘路径不存在时创建 GPT 与 ext4 分区，后续原样复用；两个脚本都可用 `-DataDisk` 指定镜像、`-SizeMiB` 设置首次创建的分区容量。运行时写入、flush 和重启读回尚未验收。
 
 持久 `/data` 只接受带 ext4 journal 且成功完成日志恢复的文件系统；缺少 journal 或恢复失败时拒绝可写挂载，设置和壁纸回退到易失性 `/ext/system`。其他 ext4 卷仍可按各自 mount policy 只读访问。
+
+Session Password 类别可从设置发起密码修改。旧密码验证、新密码确认和凭据保存由合成器的锁屏界面处理。未配置密码时可通过 Super+L 进行首次设置。

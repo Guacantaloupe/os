@@ -2,12 +2,21 @@
 #include <stdlib.h>
 #include <string.h>
 #include "driver_compat_windows_srb.h"
+#include "driver_compat_windows_storport_layout.h"
 
 #define CHECK(e) do { if (!(e)) { \
     fprintf(stderr, "FAIL line %d: %s\n", __LINE__, #e); return 1; \
 } } while (0)
 
 int main(void) {
+    CHECK(driver_compat_windows_storport_features_valid(0x0003B1B8U));
+    CHECK(!driver_compat_windows_storport_features_valid(0x00040000U));
+#if defined(OS_STORPORT_PROBE_OPAQUE_FEATURES) && OS_STORPORT_PROBE_OPAQUE_FEATURES
+    CHECK(driver_compat_windows_storport_features_valid(0xC003B1B8U));
+    CHECK(!driver_compat_windows_storport_features_valid(0xC007B1B8U));
+#else
+    CHECK(!driver_compat_windows_storport_features_valid(0xC003B1B8U));
+#endif
     const uint8_t code[] = {0xC3U};
     const uint8_t cdb[16] = {0x28U, 0U, 0U, 0U, 0U, 1U, 0U, 0U, 1U};
     uint8_t packet[OS_WINDOWS_SRB_EXT_PACKET_SIZE];
@@ -17,6 +26,17 @@ int main(void) {
     CHECK(guest != NULL);
     CHECK(driver_compat_x64_init(guest, code, sizeof(code), NULL, 0U) == 0);
     CHECK(driver_compat_x64_guest_heap_alloc_staged(guest, sizeof(packet), &address) == 0);
+
+    const uint8_t inquiry[16] = {0x12U};
+    const uint8_t write16[16] = {0x8AU};
+    CHECK(!os_windows_srb_scsi_buffer_mapped(0U, inquiry));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(0U, cdb));
+    CHECK(os_windows_srb_scsi_buffer_mapped(1U, inquiry));
+    CHECK(os_windows_srb_scsi_buffer_mapped(2U, inquiry));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(2U, cdb));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(2U, write16));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(2U, NULL));
+    CHECK(!os_windows_srb_scsi_buffer_mapped(255U, inquiry));
 
     for (int extended = 0; extended < 2; ++extended) {
         int size = os_windows_srb_build_scsi(packet, sizeof(packet), extended,

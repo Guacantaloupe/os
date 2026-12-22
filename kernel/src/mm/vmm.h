@@ -8,9 +8,9 @@
 /* Bound user-owned pages across all address spaces together. Keep enough room
  * for large userspace DSOs (Mesa softpipe is >17 MiB) plus process images. */
 #if defined(__x86_64__)
-#define VMM_USER_OWNED_PAGE_LIMIT 131072U
+#define VMM_USER_OWNED_PAGE_LIMIT 524288U
 #elif defined(__aarch64__)
-#define VMM_USER_OWNED_PAGE_LIMIT 262144U
+#define VMM_USER_OWNED_PAGE_LIMIT 524288U
 #else
 #define VMM_USER_OWNED_PAGE_LIMIT 8192U
 #endif
@@ -104,6 +104,16 @@ int vmm_dma_cache_sync(uint64_t phys, uint64_t pages, int device_writes,
 int vmm_protect_user_owned_range(uint64_t pml4, uint64_t virt,
                                  uint64_t pages, int writable,
                                  int executable, int user_accessible);
+/* Linux mmap/mprotect permits writable executable user pages. Keep this
+ * exception separate from the kernel's default W^X mapping interface. */
+int vmm_protect_linux_user_range(uint64_t root, uint64_t virt, uint64_t pages,
+                                  int writable, int executable,
+                                  int user_accessible);
+/* Enumerate present user address space mappings, including PROT_NONE ranges.
+ * The cursor may start at zero. Permissions use Linux PROT_* bit values. */
+int vmm_next_user_region(uint64_t root, uint64_t cursor, uint64_t *start,
+                         uint64_t *end, unsigned int *protection);
+uint64_t vmm_user_owned_page_count(void);
 /* Kernel copy between owned mappings, including pages protected from users. */
 int vmm_copy_user_owned_bytes(uint64_t pml4, uint64_t dst, uint64_t src,
                               uint64_t length);

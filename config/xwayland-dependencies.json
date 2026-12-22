@@ -1,0 +1,14 @@
+{
+  "repositories": {
+    "xwayland": {
+      "url": "https://gitlab.freedesktop.org/xorg/xserver.git",
+      "commit": "65acc54b7079ad4c01c35ebdde34b3ff9ebd0d2a",
+      "source": "build/xwayland-src/xserver"
+    },
+    "meson": {
+      "url": "https://github.com/mesonbuild/meson.git",
+      "commit": "98a2951c9bea3094a1b541530b68286fc0119173",
+      "source": "build/xwayland-src/meson"
+    }
+  }
+}

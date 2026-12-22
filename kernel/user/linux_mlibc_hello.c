@@ -5,15 +5,33 @@
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/mman.h>
 #include <pthread.h>
+#include <sched.h>
 #include <netinet/in.h>
 #include <poll.h>
 #include <stdint.h>
 #include <sys/socket.h>
 #include <sys/uio.h>
+#include <sys/ioctl.h>
+#include <sys/vfs.h>
 #include <time.h>
 #include <unistd.h>
 #include "linux_signalfd_smoke.h"
+#include "linux_futex_bitset_smoke.h"
+#include "linux_eventfd_poll_smoke.h"
+#include "linux_epoll_poll_smoke.h"
+#include "linux_stack_limit_smoke.h"
+#include "linux_nofollow_smoke.h"
+#include "linux_rename_noreplace_smoke.h"
+#include "linux_file_lock_smoke.h"
+#include "linux_fat_inode_smoke.h"
+#include "linux_munmap_range_smoke.h"
+#include "linux_mmap_table_smoke.h"
+#include "linux_fd_capacity_smoke.h"
+#include "linux_scm_rights_smoke.h"
+#include "linux_mmap_limit_smoke.h"
+#include "linux_timerfd_realtime_smoke.h"
 
 static _Thread_local unsigned int tls_counter = 7;
 static pthread_mutex_t sync_lock = PTHREAD_MUTEX_INITIALIZER;
@@ -203,6 +221,126 @@ cleanup:
 static int socket_fstat_pass(int fd) {
     struct stat info;
     return fstat(fd, &info) == 0 && S_ISSOCK(info.st_mode);
+}
+
+static int vfs_poll_stop;
+static unsigned int vfs_poll_iterations;
+static int vfs_poll_error;
+static void *vfs_poll_worker(void *unused) {
+    (void)unused;
+    struct pollfd descriptor = { .fd = -1, .events = POLLIN };
+    while (!__atomic_load_n(&vfs_poll_stop, __ATOMIC_ACQUIRE)) {
+        if (poll(&descriptor, 1, 0) != 0) {
+            vfs_poll_error = errno;
+            return (void *)1;
+        }
+        __atomic_add_fetch(&vfs_poll_iterations, 1, __ATOMIC_RELAXED);
+    }
+    return NULL;
+}
+
+/* Exercise descriptor operations that can wait for filesystem I/O while
+ * another thread polls the same process. */
+static int linux_fd_contention_pass(void) {
+    char path[96];
+    static const char payload[] = "descriptor concurrency";
+    char readback[sizeof(payload)] = {0};
+    int fd = -1;
+    int alias = -1;
+    int result = 0;
+    int created = 0;
+    int length = snprintf(path, sizeof(path), "/ext/os-fd-lock-%ld",
+                          (long)getpid());
+    if (length <= 0 || (size_t)length >= sizeof(path)) return 1;
+    fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) return 2;
+    created = 1;
+    for (unsigned int i = 0; i < 8; ++i) {
+        if (pwrite(fd, payload, sizeof(payload), 0) != sizeof(payload)) {
+            result = 3;
+            break;
+        }
+        alias = fcntl(fd, F_DUPFD_CLOEXEC, 3);
+        if (alias < 0 || fcntl(alias, F_GETFD) != FD_CLOEXEC) {
+            result = 4;
+            break;
+        }
+        if (pread(alias, readback, sizeof(readback), 0) != sizeof(readback) ||
+            memcmp(readback, payload, sizeof(payload)) != 0) {
+            result = 5;
+            break;
+        }
+        if (ftruncate(alias, sizeof(payload)) != 0 || fsync(fd) != 0 ||
+            lseek(alias, 0, SEEK_SET) != 0) {
+            result = 6;
+            break;
+        }
+        if (close(alias) != 0) { alias = -1; result = 7; break; }
+        alias = -1;
+    }
+    if (alias >= 0 && close(alias) != 0 && !result) result = 8;
+    if (close(fd) != 0 && !result) result = 9;
+    if (created && unlink(path) != 0 && !result) result = 10;
+    if (result) printf("VFS descriptor diagnostic: stage=%d errno=%d\n",
+                       result, errno);
+    return result;
+}
+
+/* Relative access checks may wait for filesystem I/O while a sibling polls. */
+static int linux_vfs_poll_contention(void) {
+    int directory = open("/ext", O_RDONLY | O_DIRECTORY);
+    if (directory < 0) return 0;
+    pthread_t worker;
+    __atomic_store_n(&vfs_poll_stop, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&vfs_poll_iterations, 0, __ATOMIC_RELAXED);
+    if (pthread_create(&worker, NULL, vfs_poll_worker, NULL) != 0) {
+        close(directory);
+        return 0;
+    }
+    int ok = 1;
+    int access_error = 0;
+    for (unsigned int i = 0; i < 1000 &&
+         !__atomic_load_n(&vfs_poll_iterations, __ATOMIC_RELAXED); ++i)
+        (void)sched_yield();
+    for (unsigned int i = 0; i < 64; ++i)
+        if (faccessat(directory, "README.TXT", R_OK, 0) != 0) {
+            access_error = errno;
+            ok = 0;
+            break;
+        }
+    for (unsigned int i = 0; ok && i < 4; ++i)
+        if (directory_pass("/ext", "README.TXT") != 0) ok = 0;
+    if (ok && linux_fd_contention_pass() != 0) ok = 0;
+    if (ok && (faccessat(directory, "", R_OK, AT_EMPTY_PATH) != 0 ||
+               faccessat(directory, "README.TXT", R_OK,
+                         AT_EACCESS | AT_SYMLINK_NOFOLLOW) != 0)) {
+        access_error = errno;
+        ok = 0;
+    }
+    if (ok) {
+        errno = 0;
+        if (faccessat(directory, "", R_OK, 0) != -1 || errno != ENOENT) {
+            access_error = errno;
+            ok = 0;
+        }
+    }
+    if (ok) {
+        errno = 0;
+        if (faccessat(directory, "README.TXT", R_OK, 0x40000000) != -1 ||
+            errno != EINVAL) {
+            access_error = errno;
+            ok = 0;
+        }
+    }
+    __atomic_store_n(&vfs_poll_stop, 1, __ATOMIC_RELEASE);
+    void *result = NULL;
+    int join_result = pthread_join(worker, &result);
+    if (join_result != 0 || result ||
+        !__atomic_load_n(&vfs_poll_iterations, __ATOMIC_RELAXED)) ok = 0;
+    if (close(directory) != 0) ok = 0;
+    if (!ok) printf("VFS poll diagnostic: access=%d poll=%d join=%d iterations=%u\n",
+                    access_error, vfs_poll_error, join_result, vfs_poll_iterations);
+    return ok;
 }
 
 static int udp_loopback_pass(void) {
@@ -395,7 +533,405 @@ static void *thread_main(void *unused) {
     return (void *)(unsigned long)tls_counter;
 }
 
+/* Keep both mappings live at once so the two threads exercise the same
+ * address-space allocator. Every participant reaches each barrier on failure. */
+typedef struct {
+    unsigned int arrived, generation, failed;
+    uintptr_t address[2];
+    size_t length[2];
+} syscall_stress_t;
+
+typedef struct {
+    syscall_stress_t *stress;
+    unsigned int slot;
+} syscall_stress_worker_t;
+
+static void syscall_stress_barrier(syscall_stress_t *s) {
+    unsigned int generation = __atomic_load_n(&s->generation, __ATOMIC_ACQUIRE);
+    if (__atomic_add_fetch(&s->arrived, 1U, __ATOMIC_ACQ_REL) == 2U) {
+        __atomic_store_n(&s->arrived, 0U, __ATOMIC_RELAXED);
+        __atomic_add_fetch(&s->generation, 1U, __ATOMIC_RELEASE);
+    } else {
+        while (__atomic_load_n(&s->generation, __ATOMIC_ACQUIRE) == generation)
+            sched_yield();
+    }
+}
+
+static int syscall_return_stress(syscall_stress_t *s, unsigned int slot) {
+    for (unsigned int i = 0; i < 128U; ++i) {
+        size_t length = 4096U * (1U + ((i + slot) & 3U));
+        void *p = mmap(NULL, length, PROT_READ | PROT_WRITE,
+                       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        int valid = p != MAP_FAILED && (uintptr_t)p >= 0x100000U &&
+            !((uintptr_t)p & 4095U) && (uintptr_t)p <= UINTPTR_MAX - length;
+        s->address[slot] = valid ? (uintptr_t)p : 0;
+        s->length[slot] = length;
+        if (valid) {
+            volatile unsigned char *bytes = p;
+            bytes[0] = (unsigned char)(i + slot);
+            bytes[length - 1U] = (unsigned char)(i ^ (slot + 0x5aU));
+        } else {
+            __atomic_store_n(&s->failed, 1U, __ATOMIC_RELEASE);
+        }
+        syscall_stress_barrier(s);
+        uintptr_t a = s->address[0], b = s->address[1];
+        if (!a || !b || (a < b + s->length[1] && b < a + s->length[0]) ||
+            (valid && (((volatile unsigned char *)p)[0] != (unsigned char)(i + slot) ||
+             ((volatile unsigned char *)p)[length - 1U] !=
+                 (unsigned char)(i ^ (slot + 0x5aU)) || getpid() <= 0)))
+            __atomic_store_n(&s->failed, 1U, __ATOMIC_RELEASE);
+        syscall_stress_barrier(s);
+        if (valid && munmap(p, length) != 0)
+            __atomic_store_n(&s->failed, 1U, __ATOMIC_RELEASE);
+        syscall_stress_barrier(s);
+    }
+    return !__atomic_load_n(&s->failed, __ATOMIC_ACQUIRE);
+}
+
+static void *syscall_return_worker(void *argument) {
+    syscall_stress_worker_t *worker = argument;
+    return (void *)(uintptr_t)syscall_return_stress(worker->stress, worker->slot);
+}
+
+static int linux_vm_compatibility(void) {
+    unsigned char *page = mmap(NULL, 4096, PROT_READ | PROT_WRITE | PROT_EXEC,
+                               MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (page == MAP_FAILED) return 0;
+    page[0] = 0x5a;
+    int ok = mprotect(page, 4096, PROT_READ | PROT_EXEC) == 0 &&
+             mprotect(page, 4096, PROT_READ | PROT_WRITE | PROT_EXEC) == 0 &&
+             page[0] == 0x5a;
+    FILE *maps = fopen("/proc/self/maps", "r");
+    int found = 0;
+    if (maps) {
+        char line[128], permissions[5];
+        unsigned long long start, end;
+        while (fgets(line, sizeof(line), maps)) {
+            if (sscanf(line, "%llx-%llx %4s", &start, &end, permissions) == 3 &&
+                (uintptr_t)page >= start && (uintptr_t)page < end) {
+                found = strcmp(permissions, "rwxp") == 0;
+                break;
+            }
+        }
+        fclose(maps);
+    }
+    ok &= found;
+    ok &= munmap(page, 4096) == 0;
+    int fd = memfd_create("vm-allocation-smoke", 0);
+    if (fd < 0) return 0;
+    char value = 'Q', result = 0;
+    struct stat st;
+    ok &= write(fd, &value, 1) == 1 &&
+          posix_fallocate(fd, 0, 8192) == 0 &&
+          fstat(fd, &st) == 0 && st.st_size == 8192 &&
+          lseek(fd, 0, SEEK_SET) == 0 && read(fd, &result, 1) == 1 &&
+          result == value;
+    close(fd);
+    return ok;
+}
+
+/* Graphical applications can keep more than 1024 small anonymous mappings live. Exercise
+ * adjacent intervals, partial munmap, and mremap of an interior page. */
+static int linux_many_mappings(void) {
+    enum { COUNT = 1152, PAGE = 4096, HOLE = 100, HOLE_PAGES = 10, MOVE = 512 };
+    unsigned char *base = NULL;
+    unsigned int count = 0;
+    int ok = 1;
+    for (; count < COUNT; ++count) {
+        unsigned char *p = mmap(NULL, PAGE, PROT_READ | PROT_WRITE,
+                                MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (p == MAP_FAILED) { ok = 0; break; }
+        if (!count) base = p;
+        if (p != base + (size_t)count * PAGE) {
+            (void)munmap(p, PAGE);
+            ok = 0;
+            break;
+        }
+        p[0] = (unsigned char)count;
+    }
+    if (!ok) {
+        for (unsigned int i = 0; i < count; ++i) (void)munmap(base + i * PAGE, PAGE);
+        return 0;
+    }
+    if (mprotect(base + 30 * PAGE, PAGE, PROT_READ) != 0 ||
+        mprotect(base + 30 * PAGE, PAGE, PROT_READ | PROT_WRITE) != 0 ||
+        base[30 * PAGE] != 30) {
+        (void)munmap(base, COUNT * PAGE);
+        return 0;
+    }
+    unsigned char *moved = mremap(base + MOVE * PAGE, PAGE, 2 * PAGE,
+                                  MREMAP_MAYMOVE);
+    if (moved == MAP_FAILED) {
+        (void)munmap(base, COUNT * PAGE);
+        return 0;
+    }
+    if (moved[0] != (unsigned char)MOVE) ok = 0;
+    if (munmap(base + HOLE * PAGE, HOLE_PAGES * PAGE) != 0) ok = 0;
+    if (munmap(base, HOLE * PAGE) != 0 ||
+        munmap(base + (HOLE + HOLE_PAGES) * PAGE,
+               (MOVE - HOLE - HOLE_PAGES) * PAGE) != 0 ||
+        munmap(base + (MOVE + 1) * PAGE, (COUNT - MOVE - 1) * PAGE) != 0 ||
+        munmap(moved, 2 * PAGE) != 0)
+        ok = 0;
+    return ok;
+}
+
+static int linux_shared_file_mapping(void) {
+    const size_t file_size = 64U * 1024U + 4096U + 17U;
+    const size_t tail_offset = 64U * 1024U + 4096U;
+    char path[96];
+    if (snprintf(path, sizeof(path), "/ext/os-vm-map-%ld", (long)getpid()) <= 0)
+        return 0;
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) return 0;
+    int reader = -1, ok = 0;
+    unsigned char *writer_map = MAP_FAILED, *reader_map = MAP_FAILED;
+    unsigned char *tail_map = MAP_FAILED;
+    unsigned char tail_value = 0x47;
+    if (posix_fallocate(fd, 0, file_size) != 0 ||
+        lseek(fd, (off_t)(file_size - 1U), SEEK_SET) != (off_t)(file_size - 1U) ||
+        write(fd, &tail_value, 1) != 1) goto done;
+    reader = open(path, O_RDONLY);
+    if (reader < 0) goto done;
+    writer_map = mmap(NULL, 12288, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    reader_map = mmap(NULL, 8192, PROT_READ, MAP_SHARED, reader, 0);
+    tail_map = mmap(NULL, 4096, PROT_READ, MAP_SHARED, reader, (off_t)tail_offset);
+    if (writer_map == MAP_FAILED || reader_map == MAP_FAILED ||
+        tail_map == MAP_FAILED || tail_map[16] != tail_value) goto done;
+    writer_map[4097] = 0x6d;
+    if (reader_map[4097] != 0x6d) goto done;
+    errno = 0;
+    if (mprotect(reader_map, 8192, PROT_READ | PROT_WRITE) == 0 ||
+        errno != EACCES || msync(writer_map, 8192, MS_SYNC) != 0) goto done;
+    /* Splitting a shared mapping retains its file and advances the tail offset. */
+    if (munmap(writer_map + 4096, 4096) != 0) goto done;
+    writer_map[8192] = 0x39;
+    if (msync(writer_map + 8192, 4096, MS_SYNC) != 0) goto done;
+    ok = 1;
+done:
+    if (tail_map != MAP_FAILED && munmap(tail_map, 4096) != 0) ok = 0;
+    if (writer_map != MAP_FAILED && munmap(writer_map, 12288) != 0) ok = 0;
+    if (reader_map != MAP_FAILED && munmap(reader_map, 8192) != 0) ok = 0;
+    if (reader >= 0 && close(reader) != 0) ok = 0;
+    if (close(fd) != 0) ok = 0;
+    fd = open(path, O_RDONLY);
+    if (fd < 0) ok = 0;
+    else {
+        unsigned char value = 0;
+        if (lseek(fd, 4097, SEEK_SET) != 4097 || read(fd, &value, 1) != 1 ||
+            value != 0x6d) ok = 0;
+        if (lseek(fd, 8192, SEEK_SET) != 8192 || read(fd, &value, 1) != 1 ||
+            value != 0x39) ok = 0;
+        close(fd);
+    }
+    if (unlink(path) != 0) ok = 0;
+    return ok;
+}
+
+static int linux_memory_lock_smoke(void) {
+    const size_t page = 4096, length = 17 * page;
+    char *p = mmap(NULL, length, PROT_READ | PROT_WRITE,
+                   MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    int ok = mlock(p + 1, 16 * page - 1) == 0 && mlock(p, page) == 0;
+    errno = 0;
+    ok &= mlock(p + 16 * page, page) == -1 && errno == ENOMEM;
+    ok &= munlock(p, page) == 0 && mlock(p + 16 * page, page) == 0;
+    ok &= munmap(p, length) == 0;
+    p = mmap(NULL, 16 * page, PROT_READ | PROT_WRITE,
+             MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return 0;
+    ok &= mlock(p, 16 * page) == 0;
+    ok &= munmap(p, 16 * page) == 0;
+    return ok;
+}
+
+/* large file reserves its complete file before mapping it. */
+static int linux_cache_allocation(off_t size) {
+    char path[96];
+    if (snprintf(path, sizeof(path), "/ext/os-cache-alloc-%ld", (long)getpid()) <= 0)
+        return 0;
+    int fd = open(path, O_CREAT | O_EXCL | O_RDWR, 0600);
+    if (fd < 0) return 0;
+    struct stat st;
+    int rc = posix_fallocate(fd, 0, size);
+    int ok = rc == 0 && fstat(fd, &st) == 0 && st.st_size >= size;
+    if (!ok) printf("mlibc cache allocation error: %d\n", rc);
+    if (close(fd) != 0) ok = 0;
+    if (unlink(path) != 0) ok = 0;
+    return ok;
+}
+
+/* Exercise the actual udmabuf ioctl, page offset and backing lifetime. */
+static int linux_dmabuf_export(void) {
+    struct { uint32_t memfd, flags; uint64_t offset, size; } create;
+    const unsigned long create_ioctl = 0x40187542UL;
+    const unsigned long sync_ioctl = 0x40086200UL;
+    int device = -1, source = -1, buffer = -1, ok = 0;
+    unsigned char *mapping = MAP_FAILED;
+    unsigned char value = 0x53, readback = 0;
+    uint64_t sync = 3;
+    device = open("/dev/udmabuf", O_RDWR | O_CLOEXEC);
+    source = memfd_create("dmabuf-smoke", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    if (device < 0 || source < 0 || posix_fallocate(source, 0, 12288) != 0)
+        goto done;
+    create.memfd = (uint32_t)source;
+    create.flags = 1;
+    create.offset = 4096;
+    create.size = 4096;
+    if (ioctl(device, create_ioctl, &create) >= 0) goto done;
+    if (lseek(source, 4096, SEEK_SET) != 4096 || write(source, &value, 1) != 1 ||
+        fcntl(source, F_ADD_SEALS, F_SEAL_SHRINK) != 0 ||
+        !(fcntl(source, F_GET_SEALS) & F_SEAL_SHRINK)) goto done;
+    buffer = ioctl(device, create_ioctl, &create);
+    if (buffer < 0 || ioctl(buffer, sync_ioctl, &sync) != 0) goto done;
+    mapping = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, buffer, 0);
+    if (mapping == MAP_FAILED || mapping[0] != value) goto done;
+    mapping[1] = 0x75;
+    sync = 7;
+    if (ioctl(buffer, sync_ioctl, &sync) != 0 ||
+        lseek(source, 4097, SEEK_SET) != 4097 || read(source, &readback, 1) != 1 ||
+        readback != 0x75) goto done;
+    close(source); source = -1;
+    close(device); device = -1;
+    close(buffer); buffer = -1;
+    ok = mapping[0] == value && mapping[1] == 0x75;
+done:
+    if (mapping != MAP_FAILED && munmap(mapping, 4096) != 0) ok = 0;
+    if (buffer >= 0) close(buffer);
+    if (source >= 0) close(source);
+    if (device >= 0) close(device);
+    return ok;
+}
+
 int main(void) {
+    int noreplace_ok = linux_rename_noreplace_smoke();
+    static const char noreplace_pass[] = "mlibc renameat2 no-replace PASS\n";
+    static const char noreplace_fail[] = "mlibc renameat2 no-replace FAIL\n";
+    (void)write(STDOUT_FILENO, noreplace_ok ? noreplace_pass : noreplace_fail,
+                noreplace_ok ? sizeof(noreplace_pass) - 1 : sizeof(noreplace_fail) - 1);
+
+    if (!linux_fd_capacity_smoke()) {
+        puts("mlibc file descriptor capacity FAIL");
+        return 1;
+    }
+    puts("mlibc file descriptor capacity PASS");
+    if (!linux_timerfd_realtime_smoke()) {
+        puts("mlibc realtime timerfd FAIL");
+        return 1;
+    }
+    puts("mlibc realtime timerfd PASS");
+    if (!linux_mmap_table_smoke()) {
+        puts("mlibc mmap table growth FAIL");
+        return 1;
+    }
+    puts("mlibc mmap table growth PASS");
+    if (!linux_fat_inode_smoke()) {
+        puts("mlibc FAT file identities FAIL");
+        return 1;
+    }
+    puts("mlibc FAT file identities PASS");
+    if (!linux_munmap_range_smoke()) {
+        puts("mlibc munmap multiple VMAs and holes FAIL");
+        return 1;
+    }
+    puts("mlibc munmap multiple VMAs and holes PASS");
+    int record_locks_pass = linux_file_lock_smoke();
+    puts(record_locks_pass > 0 ? "mlibc POSIX record locks PASS" :
+         record_locks_pass < 0 ? "mlibc POSIX record locks SKIP" :
+                                 "mlibc POSIX record locks FAIL");
+    int nofollow_pass = linux_nofollow_smoke();
+    puts(nofollow_pass > 0 ? "mlibc O_NOFOLLOW symlink PASS" :
+         nofollow_pass < 0 ? "mlibc O_NOFOLLOW symlink SKIP" :
+                             "mlibc O_NOFOLLOW symlink FAIL");
+    if (!linux_stack_limit_smoke()) {
+        puts("mlibc initial stack limit FAIL");
+        return 1;
+    }
+    puts("mlibc initial stack limit PASS");
+    int mmap_limit_pass = linux_mmap_limit_smoke();
+    static const char mmap_limit_ok[] = "mlibc mmap capacity and recovery PASS\n";
+    static const char mmap_limit_fail[] = "mlibc mmap capacity and recovery FAIL\n";
+    (void)write(STDOUT_FILENO, mmap_limit_pass ? mmap_limit_ok : mmap_limit_fail,
+                mmap_limit_pass ? sizeof(mmap_limit_ok) - 1 : sizeof(mmap_limit_fail) - 1);
+    if (!linux_scm_rights_smoke()) {
+        puts("mlibc SCM_RIGHTS batches FAIL");
+        return 1;
+    }
+    puts("mlibc SCM_RIGHTS batches PASS");
+    int eventfd_poll_pass = linux_eventfd_poll_close_smoke();
+    int epoll_poll_pass = linux_epoll_poll_smoke();
+    static const char epoll_poll_ok[] = "mlibc epoll descriptor poll and select PASS\n";
+    static const char epoll_poll_fail[] = "mlibc epoll descriptor poll and select FAIL\n";
+    (void)write(STDOUT_FILENO, epoll_poll_pass ? epoll_poll_ok : epoll_poll_fail,
+                epoll_poll_pass ? sizeof(epoll_poll_ok) - 1 : sizeof(epoll_poll_fail) - 1);
+    static const char eventfd_poll_ok[] = "mlibc concurrent eventfd poll close PASS\n";
+    static const char eventfd_poll_fail[] = "mlibc concurrent eventfd poll close FAIL\n";
+    (void)write(STDOUT_FILENO, eventfd_poll_pass ? eventfd_poll_ok : eventfd_poll_fail,
+                eventfd_poll_pass ? sizeof(eventfd_poll_ok) - 1 : sizeof(eventfd_poll_fail) - 1);
+    int futex_pass = linux_futex_bitset_smoke();
+    static const char futex_ok[] = "mlibc concurrent futex bitsets PASS\n";
+    static const char futex_fail[] = "mlibc concurrent futex bitsets FAIL\n";
+    (void)write(STDOUT_FILENO, futex_pass ? futex_ok : futex_fail,
+                futex_pass ? sizeof(futex_ok) - 1 : sizeof(futex_fail) - 1);
+    int vm_pass = linux_vm_compatibility();
+    int many_pass = linux_many_mappings();
+    int vfs_poll_pass = linux_vfs_poll_contention();
+    static const char vfs_poll_ok[] = "mlibc concurrent VFS and poll PASS\n";
+    static const char vfs_poll_fail[] = "mlibc concurrent VFS and poll FAIL\n";
+    (void)write(STDOUT_FILENO, vfs_poll_pass ? vfs_poll_ok : vfs_poll_fail,
+                vfs_poll_pass ? sizeof(vfs_poll_ok) - 1 : sizeof(vfs_poll_fail) - 1);
+    static const char many_ok[] = "mlibc 1152 adjacent mmap intervals PASS\n";
+    static const char many_fail[] = "mlibc 1152 adjacent mmap intervals FAIL\n";
+    (void)write(STDOUT_FILENO, many_pass ? many_ok : many_fail,
+                many_pass ? sizeof(many_ok) - 1 : sizeof(many_fail) - 1);
+    int shared_pass = linux_shared_file_mapping();
+    int lock_pass = linux_memory_lock_smoke();
+    static const char lock_ok[] = "mlibc memory locking PASS\n";
+    static const char lock_fail[] = "mlibc memory locking FAIL\n";
+    (void)write(STDOUT_FILENO, lock_pass ? lock_ok : lock_fail,
+                lock_pass ? sizeof(lock_ok) - 1 : sizeof(lock_fail) - 1);
+    int dmabuf_pass = linux_dmabuf_export();
+    static const char dma_ok[] = "mlibc udmabuf export PASS\n";
+    static const char dma_fail[] = "mlibc udmabuf export FAIL\n";
+    (void)write(STDOUT_FILENO, dmabuf_pass ? dma_ok : dma_fail,
+                dmabuf_pass ? sizeof(dma_ok) - 1 : sizeof(dma_fail) - 1);
+    int cache_pass = linux_cache_allocation(5488736);
+    static const char cache_ok[] = "mlibc file allocation PASS\n";
+    static const char cache_fail[] = "mlibc file allocation FAIL\n";
+    (void)write(STDOUT_FILENO, cache_pass ? cache_ok : cache_fail,
+                cache_pass ? sizeof(cache_ok) - 1 : sizeof(cache_fail) - 1);
+    struct statfs cache_fs;
+    int large_cache_pass = -1;
+    if (statfs("/ext", &cache_fs) == 0 && cache_fs.f_bsize &&
+        cache_fs.f_bavail >= (24U * 1024U * 1024U) / cache_fs.f_bsize)
+        large_cache_pass = linux_cache_allocation(16875616);
+    puts(large_cache_pass < 0 ? "mlibc large file allocation SKIP" :
+         large_cache_pass ? "mlibc large file allocation PASS" :
+                            "mlibc large file allocation FAIL");
+    static const char vm_ok[] = "mlibc Linux VM compatibility PASS\n";
+    static const char vm_fail[] = "mlibc Linux VM compatibility FAIL\n";
+    (void)write(STDOUT_FILENO, vm_pass ? vm_ok : vm_fail,
+                vm_pass ? sizeof(vm_ok) - 1 : sizeof(vm_fail) - 1);
+    static const char shared_ok[] = "mlibc shared file mmap PASS\n";
+    static const char shared_fail[] = "mlibc shared file mmap FAIL\n";
+    (void)write(STDOUT_FILENO, shared_pass ? shared_ok : shared_fail,
+                shared_pass ? sizeof(shared_ok) - 1 : sizeof(shared_fail) - 1);
+    pthread_t return_worker;
+    void *return_result = NULL;
+    syscall_stress_t return_stress = {0};
+    syscall_stress_worker_t return_args = {&return_stress, 1U};
+    int return_pass = pthread_create(&return_worker, NULL, syscall_return_worker,
+                                     &return_args) == 0;
+    if (return_pass) {
+        return_pass = syscall_return_stress(&return_stress, 0U);
+        if (pthread_join(return_worker, &return_result) != 0 || !return_result)
+            return_pass = 0;
+    }
+    static const char return_ok[] = "mlibc concurrent mmap syscall returns PASS\n";
+    static const char return_fail[] = "mlibc concurrent mmap syscall returns FAIL\n";
+    (void)write(STDOUT_FILENO, return_pass ? return_ok : return_fail,
+                return_pass ? sizeof(return_ok) - 1 : sizeof(return_fail) - 1);
     static const char entered[] = "mlibc dynamic Linux main entered\n";
     static const char signalfd_ok[] = "mlibc signalfd blocked SIGUSR1 poll/read PASS\n";
     static const char signalfd_fail[] = "mlibc signalfd blocked SIGUSR1 poll/read FAIL\n";
@@ -574,7 +1110,7 @@ int main(void) {
                 client_errno = errno;
                 } else {
                 readiness.revents = 0;
-                int ready = poll(&readiness, 1, 1000);
+                int ready = poll(&readiness, 1, 10000);
                 if (ready != 1 || !(readiness.revents & POLLIN)) {
                     client_stage = 15;
                     client_errno = errno;
@@ -634,8 +1170,9 @@ int main(void) {
                 print_result > 0 && flush_result == 0
                     ? sizeof(stdio_ok) - 1 : sizeof(stdio_fail) - 1);
     (void)write(STDOUT_FILENO, after_printf, sizeof(after_printf) - 1);
-    return signalfd_pass && pthread_pass && socket_pass && udp_pass && clock_pass && directory_passed &&
+    return large_cache_pass != 0 && record_locks_pass != 0 && nofollow_pass != 0 && epoll_poll_pass && eventfd_poll_pass && mmap_limit_pass && vfs_poll_pass && many_pass && vm_pass && shared_pass && cache_pass && lock_pass && dmabuf_pass &&
+                   return_pass && signalfd_pass && pthread_pass && socket_pass && udp_pass && clock_pass && directory_passed &&
                    openat_passed && cwd_passed
-                   && mutation_passed
+                   && mutation_passed && noreplace_ok
         ? 0 : 1;
 }

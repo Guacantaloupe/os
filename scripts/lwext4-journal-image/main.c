@@ -9,6 +9,11 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <limits.h>
+#ifdef _WIN32
+#include <windows.h>
+#include <winioctl.h>
+#include <io.h>
+#endif
 
 #define IMAGE_BYTES (2ULL * 1024ULL * 1024ULL)
 #define IMAGE_BYTES_MAX (1024ULL * 1024ULL * 1024ULL)
@@ -22,7 +27,7 @@ static void fail(const char *operation, int error) {
     exit(EXIT_FAILURE);
 }
 
-static void create_image_file(const char *path, uint64_t image_bytes) {
+static void create_image_file(const char *path, uint64_t image_bytes, bool sparse) {
     if (image_bytes < IMAGE_BYTES || image_bytes > IMAGE_BYTES_MAX ||
         image_bytes - 1U > LONG_MAX) {
         fprintf(stderr, "image size must be 2..1024 MiB and supported by fseek\n");
@@ -33,6 +38,21 @@ static void create_image_file(const char *path, uint64_t image_bytes) {
         perror(path);
         exit(EXIT_FAILURE);
     }
+#ifdef _WIN32
+    if (sparse) {
+        DWORD returned = 0;
+        HANDLE handle = (HANDLE)_get_osfhandle(_fileno(file));
+        if (!DeviceIoControl(handle, FSCTL_SET_SPARSE, NULL, 0, NULL, 0,
+                             &returned, NULL)) {
+            fprintf(stderr, "cannot mark %s sparse: Windows error %lu\n",
+                    path, (unsigned long)GetLastError());
+            fclose(file);
+            exit(EXIT_FAILURE);
+        }
+    }
+#else
+    (void)sparse; /* Seeking beyond EOF creates a sparse file on POSIX. */
+#endif
     if (fseek(file, (long)(image_bytes - 1U), SEEK_SET) != 0 ||
         fputc(0, file) == EOF) {
         perror(path);
@@ -206,6 +226,8 @@ int main(int argc, char **argv) {
     const char *manifest_path = NULL;
     bool clean_unmount = false;
     bool skip_readme = false;
+    bool nofollow_fixture = false;
+    bool sparse = false;
     uint32_t block_size = 1024;
     uint64_t image_bytes = IMAGE_BYTES;
     for (int index = 2; index < argc; ++index) {
@@ -231,6 +253,10 @@ int main(int argc, char **argv) {
             clean_unmount = true;
         } else if (strcmp(argv[index], "--skip-readme") == 0) {
             skip_readme = true;
+        } else if (strcmp(argv[index], "--nofollow-fixture") == 0) {
+            nofollow_fixture = true;
+        } else if (strcmp(argv[index], "--sparse") == 0) {
+            sparse = true;
         } else if (strcmp(argv[index], "--block-size") == 0) {
             if (index + 1 >= argc) {
                 fprintf(stderr, "--block-size requires an integer\n");
@@ -254,12 +280,12 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s <output-image> [exec-child-elf] "
                 "[--size-mib N] [--manifest FILE] [--clean] [--skip-readme] "
-                "[--block-size N]\n",
+                "[--block-size N] [--sparse] [--nofollow-fixture]\n",
                 argv[0]);
         return EXIT_FAILURE;
     }
 
-    create_image_file(argv[1], image_bytes);
+    create_image_file(argv[1], image_bytes, sparse);
     file_dev_name_set(argv[1]);
     struct ext4_blockdev *device = file_dev_get();
     if (!device) fail("file_dev_get", -1);
@@ -292,6 +318,10 @@ int main(int argc, char **argv) {
     }
     if (exec_child) add_exec_child(exec_child);
     if (manifest_path) apply_manifest(manifest_path);
+    if (nofollow_fixture) {
+        rc = ext4_fsymlink("README.TXT", MOUNT_PATH "NOFOLLOW-LINK");
+        if (rc != EOK) fail("nofollow fixture ext4_fsymlink", rc);
+    }
     if (clean_unmount) {
         rc = ext4_journal_stop(MOUNT_PATH);
         if (rc != EOK) fail("ext4_journal_stop", rc);

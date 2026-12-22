@@ -13,6 +13,7 @@
 #include "driver_dma_pool.h"
 #include "driver_mmio.h"
 #include "driver_pci.h"
+#include "virtio_split_queue.h"
 
 typedef unsigned char u8;
 typedef unsigned short u16;
@@ -21,6 +22,7 @@ typedef unsigned long u64;
 
 #define SND_DEVICE_CAP 0U
 #define SND_MMIO_CAP 1U
+#define SND_CONTROL_BAR 4U
 #define SND_BROKER_CAP 2U
 #define SND_ENDPOINT_CAP 3U
 
@@ -79,12 +81,7 @@ typedef unsigned long u64;
 
 enum { VQ_DESC_NEXT = 1U, VQ_DESC_WRITE = 2U };
 
-typedef struct {
-    u64 address;
-    u32 length;
-    u16 flags;
-    u16 next;
-} virtq_desc_t;
+typedef os_virtq_desc_t virtq_desc_t;
 
 typedef struct {
     u16 flags;
@@ -92,10 +89,7 @@ typedef struct {
     u16 ring[SND_QUEUE_SIZE];
 } virtq_avail_t;
 
-typedef struct {
-    u32 id;
-    u32 length;
-} virtq_used_element_t;
+typedef os_virtq_used_element_t virtq_used_element_t;
 
 typedef struct {
     u16 flags;
@@ -123,7 +117,7 @@ typedef struct {
     virtq_desc_t *descriptors;
     virtq_avail_t *available;
     virtq_used_t *used;
-    u16 last_used;
+    os_virtq_t ring;
     driver_dma_region_t region;
 } snd_queue_t;
 
@@ -315,14 +309,26 @@ static int virtio_find_caps(virtio_caps_t *caps) {
         u32 id = 0, next = 0, capability_length = 0, type = 0;
         if (driver_pci_config_read(SND_DEVICE_CAP, pointer, 8U, &id) != 0 ||
             driver_pci_config_read(SND_DEVICE_CAP, pointer + 1U, 8U,
-                                   &next) != 0 ||
-            driver_pci_config_read(SND_DEVICE_CAP, pointer + 2U, 8U,
+                                   &next) != 0)
+            return -1;
+        if (id != PCI_CAP_VENDOR_SPECIFIC) {
+            pointer = (u8)next;
+            continue;
+        }
+        if (driver_pci_config_read(SND_DEVICE_CAP, pointer + 2U, 8U,
                                    &capability_length) != 0 ||
             driver_pci_config_read(SND_DEVICE_CAP, pointer + 3U, 8U,
                                    &type) != 0)
             return -1;
-        if (id != PCI_CAP_VENDOR_SPECIFIC || capability_length < 16U ||
+        if (capability_length < 3U ||
             pointer + capability_length > 0x100U)
+            return -1;
+        if (type != VIRTIO_PCI_CAP_COMMON && type != VIRTIO_PCI_CAP_NOTIFY &&
+            type != VIRTIO_PCI_CAP_DEVICE) {
+            pointer = (u8)next;
+            continue;
+        }
+        if (capability_length < (type == VIRTIO_PCI_CAP_NOTIFY ? 20U : 16U))
             return -1;
         u8 bar = 0;
         u32 offset = 0, length = 0, extra = 0;
@@ -363,7 +369,7 @@ static int virtio_find_caps(virtio_caps_t *caps) {
 
 static int virtio_cap_in_grant(u8 bar, u32 offset, u32 length,
                                const kernel_device_info_t *device) {
-    if (!device || bar != 0U || !length ||
+    if (!device || bar != SND_CONTROL_BAR || !length ||
         !(device->bars[bar].flags & KERNEL_DEVICE_BAR_PRESENT) ||
         (device->bars[bar].flags & KERNEL_DEVICE_BAR_IO) ||
         offset > device->bars[bar].size ||
@@ -376,19 +382,25 @@ static int virtio_cap_in_grant(u8 bar, u32 offset, u32 length,
 
 static int virtio_map_caps(const virtio_caps_t *caps,
                            const kernel_device_info_t *device) {
-    if (!caps || !device || caps->common_bar != 0U ||
-        caps->notify_bar != 0U || caps->device_bar != 0U ||
+    if (!caps || !device || caps->common_bar != SND_CONTROL_BAR ||
+        caps->notify_bar != SND_CONTROL_BAR || caps->device_bar != SND_CONTROL_BAR ||
         !virtio_cap_in_grant(caps->common_bar, caps->common_offset,
                              caps->common_length, device) ||
         !virtio_cap_in_grant(caps->notify_bar, caps->notify_offset,
                              caps->notify_length, device) ||
         !virtio_cap_in_grant(caps->device_bar, caps->device_offset,
-                             caps->device_length, device))
+                             caps->device_length, device)) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-sound: capability exceeds BAR grant",
+                 device ? device->bars[SND_CONTROL_BAR].size : 0U);
         return -1;
+    }
     if (driver_mmio_mapping_create(SND_MMIO_CAP, SND_MMIO_VIRT, 0,
                                    SND_MMIO_PAGES, MMIO_MAP_WRITE,
-                                   &snd.mmio) != 0)
+                                   &snd.mmio) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-sound: MMIO map failed",
+                 snd.mmio.object_cap);
         return -1;
+    }
     volatile u8 *base = (volatile u8 *)(uintptr_t)SND_MMIO_VIRT;
     snd.common = base + caps->common_offset;
     snd.notify = base + caps->notify_offset;
@@ -447,6 +459,8 @@ static int virtio_queue_configure(u32 index) {
     u16 maximum = mmio_read16((volatile u16 *)(common + 24U));
     if (maximum < SND_QUEUE_SIZE) return -1;
     queue->size = SND_QUEUE_SIZE;
+    if (os_virtq_init(&queue->ring, queue->descriptors, queue->available,
+                      queue->used, queue->size) != 0) return -1;
     mmio_write16((volatile u16 *)(common + 24U), queue->size);
     if (mmio_read16((volatile u16 *)(common + 24U)) != queue->size)
         return -1;
@@ -489,23 +503,19 @@ static int virtio_notify_queue(const snd_queue_t *queue) {
 }
 
 static int virtio_queue_publish(snd_queue_t *queue, u16 head) {
-    if (!queue || head >= queue->size ||
-        (u16)(queue->available->index - queue->last_used) != 0U)
+    if (!queue || head >= queue->size || queue->ring.outstanding != 0U)
         return -1;
     if (snd_dma_sync(&snd.queue_dma, queue->descriptors,
                      sizeof(virtq_desc_t) * queue->size,
                      DMA_SYNC_FOR_DEVICE) != 0)
         return -1;
-    u16 old_index = queue->available->index;
-    queue->available->ring[old_index % queue->size] = head;
-    if (snd_dma_sync(&snd.queue_dma, queue->available,
+    if (os_virtq_prepare(&queue->ring, head) != 0 ||
+        snd_dma_sync(&snd.queue_dma, queue->available,
                      4U + sizeof(u16) * queue->size,
                      DMA_SYNC_FOR_DEVICE) != 0)
         return -1;
-    snd_fence();
-    queue->available->index = (u16)(old_index + 1U);
-    snd_fence();
-    if (snd_dma_sync(&snd.queue_dma, queue->available,
+    if (os_virtq_commit(&queue->ring) != 0 ||
+        snd_dma_sync(&snd.queue_dma, queue->available,
                      4U + sizeof(u16) * queue->size,
                      DMA_SYNC_FOR_DEVICE) != 0 ||
         virtio_notify_queue(queue) != 0)
@@ -523,14 +533,14 @@ static int virtio_queue_wait(snd_queue_t *queue, u16 expected_id,
         return -1;
     u64 used_bytes = 4U + sizeof(virtq_used_element_t) * queue->size;
     u64 deadline = snd_ticks() + SND_TIMEOUT_TICKS;
-    u16 expected_index = (u16)(queue->last_used + 1U);
+    u16 expected_index = (u16)(queue->ring.used_index + 1U);
     for (;;) {
         if (snd_dma_sync(&snd.queue_dma, queue->used, used_bytes,
                          DMA_SYNC_FOR_CPU) != 0)
             return -1;
         u16 actual_index = mmio_read16(&queue->used->index);
         if (actual_index == expected_index) break;
-        if (actual_index != queue->last_used || snd_ticks() >= deadline)
+        if (actual_index != queue->ring.used_index || snd_ticks() >= deadline)
             return -1;
         syscall1(SYS_YIELD, 0);
         if ((queue == &snd.queues[0] || queue == &snd.queues[2]) &&
@@ -539,16 +549,13 @@ static int virtio_queue_wait(snd_queue_t *queue, u16 expected_id,
             return -1;
         }
     }
-    snd_fence();
-    virtq_used_element_t completion =
-        queue->used->ring[queue->last_used % queue->size];
-    if (completion.id != expected_id || completion.length < minimum_length ||
-        completion.length > maximum_length ||
-        queue->available->index != expected_index) {
+    u32 id = 0U, length = 0U;
+    if (os_virtq_pop(&queue->ring, &id, &length) != 1 || id != expected_id ||
+        length < minimum_length || length > maximum_length ||
+        queue->ring.used_index != expected_index || queue->ring.outstanding) {
         return -1;
     }
-    queue->last_used = expected_index;
-    if (length_out) *length_out = completion.length;
+    if (length_out) *length_out = length;
     return 0;
 }
 
@@ -560,12 +567,12 @@ static int snd_event_poll_internal(void) {
                      DMA_SYNC_FOR_CPU) != 0)
         return -1;
     u16 actual_index = mmio_read16(&queue->used->index);
-    if (actual_index == queue->last_used) return 0;
-    u16 expected_index = (u16)(queue->last_used + 1U);
+    if (actual_index == queue->ring.used_index) return 0;
+    u16 expected_index = (u16)(queue->ring.used_index + 1U);
     if (actual_index != expected_index) return -1;
-    virtq_used_element_t completion =
-        queue->used->ring[queue->last_used % queue->size];
-    if (completion.id != 0U || completion.length != 8U ||
+    u32 id = 0U, length = 0U;
+    if (os_virtq_pop(&queue->ring, &id, &length) != 1 || id != 0U || length != 8U ||
+        queue->ring.outstanding ||
         !snd.event_region_live ||
         snd_dma_sync(&snd.queue_dma, snd.event_region.cpu_address, 8U,
                      DMA_SYNC_FOR_CPU) != 0)
@@ -586,7 +593,6 @@ static int snd_event_poll_internal(void) {
     if (snd_dma_sync(&snd.queue_dma, snd.event_region.cpu_address, 8U,
                      DMA_SYNC_FOR_DEVICE) != 0)
         return -1;
-    queue->last_used = expected_index;
     if (virtio_queue_publish(queue, 0U) != 0) return -1;
     return 0;
 }
@@ -735,26 +741,42 @@ static int snd_event_queue_arm(void) {
     return virtio_queue_publish(queue, 0U);
 }
 
+static int snd_start_error(const char *stage) {
+    syscall2(SYS_DEBUG_U64, (u64)(uintptr_t)stage, 0U);
+    return -1;
+}
+
 static int virtio_sound_start(void) {
     kernel_device_info_t info = {0};
     if (driver_pci_get_info(SND_DEVICE_CAP, &info) != 0 ||
         info.vendor_id != 0x1AF4U || info.device_id != 0x1059U ||
         info.class_code != 0x040100U ||
-        !(info.bars[0].flags & KERNEL_DEVICE_BAR_PRESENT) ||
-        (info.bars[0].flags & KERNEL_DEVICE_BAR_IO) ||
-        info.bars[0].size < SND_MMIO_PAGES * SND_PAGE_SIZE)
-        return -1;
+        !(info.bars[SND_CONTROL_BAR].flags & KERNEL_DEVICE_BAR_PRESENT) ||
+        (info.bars[SND_CONTROL_BAR].flags & KERNEL_DEVICE_BAR_IO) ||
+        info.bars[SND_CONTROL_BAR].size < SND_MMIO_PAGES * SND_PAGE_SIZE)
+        return snd_start_error("virtio-sound: invalid PCI device or BAR");
 
     if (driver_pci_command_update(SND_DEVICE_CAP, 1U << 10U, 0U) != 0)
-        return -1;
+        return snd_start_error("virtio-sound: PCI command failed");
     virtio_caps_t caps = {0};
-    if (virtio_find_caps(&caps) != 0 ||
-        virtio_map_caps(&caps, &info) != 0 ||
-        caps.common_length < 56U || caps.device_length < 12U)
-        return -1;
+    if (virtio_find_caps(&caps) != 0)
+        return snd_start_error("virtio-sound: PCI capability discovery failed");
+    if (virtio_map_caps(&caps, &info) != 0 ||
+        caps.common_length < 56U || caps.device_length < 12U) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-sound: capability BARs",
+                 ((u64)caps.common_bar << 16) | ((u64)caps.notify_bar << 8) |
+                 caps.device_bar);
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-sound: common offset/length",
+                 ((u64)caps.common_offset << 32) | caps.common_length);
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-sound: notify offset/length",
+                 ((u64)caps.notify_offset << 32) | caps.notify_length);
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-sound: device offset/length",
+                 ((u64)caps.device_offset << 32) | caps.device_length);
+        return snd_start_error("virtio-sound: PCI capability mapping failed");
+    }
     volatile u8 *common = (volatile u8 *)snd.common;
     if (mmio_read16((volatile u16 *)(common + 18U)) < SND_QUEUE_COUNT)
-        return -1;
+        return snd_start_error("virtio-sound: insufficient queues");
 
     if (driver_dma_pool_create(&snd.queue_dma, SND_BROKER_CAP,
                                SND_DEVICE_CAP, SND_QUEUE_DMA_VIRT,
@@ -764,13 +786,13 @@ static int virtio_sound_start(void) {
                                SND_DEVICE_CAP, SND_PCM_DMA_VIRT,
                                SND_PCM_DMA_PAGES, 1U,
                                DRIVER_DMA_TO_DEVICE, 48U) != 0)
-        return -1;
+        return snd_start_error("virtio-sound: DMA pool creation failed");
 
     for (u32 i = 0; i < SND_QUEUE_COUNT; ++i) {
         snd_queue_t *queue = &snd.queues[i];
         if (driver_dma_pool_alloc(&snd.queue_dma, SND_PAGE_SIZE,
                                   SND_PAGE_SIZE, &queue->region) != 0)
-            return -1;
+            return snd_start_error("virtio-sound: queue allocation failed");
         queue->descriptors = (virtq_desc_t *)queue->region.cpu_address;
         queue->available = (virtq_avail_t *)((u8 *)queue->region.cpu_address +
                                               256U);
@@ -779,18 +801,20 @@ static int virtio_sound_start(void) {
     }
     if (driver_dma_pool_alloc(&snd.queue_dma, SND_PAGE_SIZE, SND_PAGE_SIZE,
                               &snd.control_region) != 0)
-        return -1;
+        return snd_start_error("virtio-sound: control allocation failed");
     snd.control_region_live = 1U;
     if (driver_dma_pool_alloc(&snd.queue_dma, SND_PAGE_SIZE, SND_PAGE_SIZE,
                               &snd.event_region) != 0)
-        return -1;
+        return snd_start_error("virtio-sound: event allocation failed");
     snd.event_region_live = 1U;
 
-    if (virtio_enable_device() != 0) return -1;
+    if (virtio_enable_device() != 0)
+        return snd_start_error("virtio-sound: feature negotiation failed");
     for (u32 i = 0; i < SND_QUEUE_COUNT; ++i)
-        if (virtio_queue_configure(i) != 0) return -1;
+        if (virtio_queue_configure(i) != 0)
+            return snd_start_error("virtio-sound: queue configuration failed");
     if (syscall2(SYS_DEVICE_BUS_MASTER, SND_DEVICE_CAP, 1U) != 0)
-        return -1;
+        return snd_start_error("virtio-sound: bus mastering failed");
     snd.device_bus_master = 1U;
     mmio_write8((volatile u8 *)snd.common + 20U,
                 VIRTIO_STATUS_ACKNOWLEDGE | VIRTIO_STATUS_DRIVER |
@@ -798,7 +822,8 @@ static int virtio_sound_start(void) {
     u64 deadline = snd_ticks() + SND_TIMEOUT_TICKS;
     while (!(mmio_read8((volatile u8 *)snd.common + 20U) &
              VIRTIO_STATUS_DRIVER_OK)) {
-        if (snd_ticks() >= deadline) return -1;
+        if (snd_ticks() >= deadline)
+            return snd_start_error("virtio-sound: DRIVER_OK timeout");
         syscall1(SYS_YIELD, 0);
     }
     snd.driver_ok = 1U;
@@ -811,10 +836,13 @@ static int virtio_sound_start(void) {
             mmio_read8((volatile u8 *)snd.common + 21U) ||
         !snd.streams || snd.streams > 256U || snd.jacks > 256U ||
         snd.chmaps > 256U)
-        return -1;
-    if (snd_event_queue_arm() != 0 || snd_query_stream_zero() != 0 ||
-        snd_configure_stream() != 0)
-        return -1;
+        return snd_start_error("virtio-sound: invalid device configuration");
+    if (snd_event_queue_arm() != 0)
+        return snd_start_error("virtio-sound: event queue failed");
+    if (snd_query_stream_zero() != 0)
+        return snd_start_error("virtio-sound: PCM_INFO failed");
+    if (snd_configure_stream() != 0)
+        return snd_start_error("virtio-sound: stream configuration failed");
     syscall2(SYS_DEBUG_U64,
              (u64)"virtio-sound: stereo S16/48 kHz TX stream ready",
              snd.streams);
@@ -1008,8 +1036,52 @@ static int snd_handle_request(ipc_msg_t *request) {
     return OS_AUDIO_OUTPUT_STATUS_UNSUPPORTED;
 }
 
+#ifdef OS_VIRTIO_SOUND_TX_TEST
+/* QEMU-only smoke test. Exercise the same staging and TX path as WRITE_PCM.
+ * The test creates its own source object and never runs in the normal driver. */
+static int snd_test_tx(void) {
+    u64 object = syscall2(SYS_MEMOBJ_CREATE, SND_BROKER_CAP, 1U);
+    if (object >= CAP_HANDLE_LIMIT) return -1;
+    u64 revoke_all = CAP_READ | CAP_WRITE | CAP_GRANT;
+    if (syscall3(SYS_MEMOBJ_MAP, object, SND_SOURCE_VIRT, MEMOBJ_MAP_WRITE) != 0) {
+        (void)syscall2(SYS_CAP_REVOKE, object, revoke_all);
+        return -1;
+    }
+    volatile u16 *samples = (volatile u16 *)(uintptr_t)SND_SOURCE_VIRT;
+    for (u32 i = 0; i < 2048U; ++i)
+        samples[i] = (u16)((i & 32U) ? 1000 : -1000);
+    if (syscall2(SYS_MEMOBJ_UNMAP, object, SND_SOURCE_VIRT) != 0 ||
+        syscall2(SYS_CAP_REVOKE, object, CAP_WRITE | CAP_GRANT) != 0) {
+        (void)syscall2(SYS_CAP_REVOKE, object, revoke_all);
+        return -1;
+    }
+    ipc_msg_t request = {0};
+    request.data[1] = 1024U;
+    request.cap_handle = (int32_t)object;
+    request.cap_flags = IPC_CAP_PRESENT;
+    request.cap_rights = CAP_READ;
+    int result = 0;
+    for (u32 i = 0; i < 3U; ++i) {
+        if (snd_submit_pcm(&request) != OS_AUDIO_OUTPUT_STATUS_OK) {
+            result = -1;
+            break;
+        }
+    }
+    if (syscall2(SYS_CAP_REVOKE, object, CAP_READ) != 0) result = -1;
+    return result;
+}
+#endif
+
 void _start(void) {
     int snd_ready = virtio_sound_start() == 0;
+#ifdef OS_VIRTIO_SOUND_TX_TEST
+    if (snd_ready) {
+        int tx_test = snd_test_tx();
+        syscall2(SYS_DEBUG_U64, (u64)(uintptr_t)(tx_test == 0
+            ? "virtio-sound: PCM TX smoke PASS"
+            : "virtio-sound: PCM TX smoke FAIL"), 0U);
+    }
+#endif
     if (!snd_ready) {
         syscall2(SYS_DEBUG_U64,
                  (u64)"virtio-sound: initialization rejected", 0U);

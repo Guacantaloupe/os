@@ -2,6 +2,15 @@ param(
     [ValidateRange(512, 4096)][int]$MemoryMiB = 1024,
     [ValidateRange(1, 600)][int]$WaitSeconds = 240,
     [ValidateRange(1, 8)][int]$CpuCount = 1,
+    [string]$BaseEsp = 'esp_aarch64',
+    [string]$KernelImage,
+    [string]$CompositorImage,
+    [string]$WelcomeImage,
+    [string]$LinuxSmokeImage,
+    [string]$NvmeDriverImage,
+    [string]$DataDisk,
+    [switch]$SessionLockBootTest,
+    [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$StageLabel,
     [switch]$RequireMesa,
     [switch]$RequireLinuxSmoke,
     [switch]$RequireUsbHid,
@@ -17,6 +26,12 @@ param(
     [switch]$AltF4Only
 )
 $ErrorActionPreference = 'Stop'
+if ($SessionLockBootTest -and (-not $DataDisk -or $RequireMesa -or
+    $RequireLinuxSmoke -or $RequireUsbHid -or $RequireInput -or $RequirePointer -or
+    $AppLaunchOnly -or $KeyboardLayoutOnly -or $WelcomeResizeOnly -or
+    $WindowMenuOnly -or $KeyboardMoveOnly -or $AltF10Only -or $AltTabOnly -or $AltF4Only)) {
+    throw '-SessionLockBootTest requires -DataDisk and cannot be combined with other smoke modes.'
+}
 if ($RequireUsbHid -and
         ($RequireMesa -or $RequireLinuxSmoke -or $RequireInput -or
          $RequirePointer -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
@@ -88,8 +103,21 @@ if ($appCatalogCount -lt 1) {
     throw "Could not determine the built-in app count from $appCatalogHeader."
 }
 $qemu = if ($env:QEMU) { $env:QEMU } else { 'C:\Program Files\qemu\qemu-system-aarch64.exe' }
-$sourceBootRoot = Join-Path $repoRoot 'esp_aarch64'
-$bootRoot = Join-Path $repoRoot 'build/aarch64-wayland-qemu-esp'
+$sourceBootRoot = if ([IO.Path]::IsPathRooted($BaseEsp)) {
+    [IO.Path]::GetFullPath($BaseEsp)
+} else {
+    [IO.Path]::GetFullPath((Join-Path $repoRoot $BaseEsp))
+}
+$stageName = if ($StageLabel) { "aarch64-wayland-$StageLabel-esp" } else { 'aarch64-wayland-qemu-esp' }
+$bootRoot = Join-Path $repoRoot "build/$stageName"
+if (-not (Test-Path -LiteralPath (Join-Path $sourceBootRoot 'limine.conf') -PathType Leaf)) {
+    throw "The base ESP is missing limine.conf: $sourceBootRoot"
+}
+if ($sourceBootRoot.Equals($bootRoot, [StringComparison]::OrdinalIgnoreCase) -or
+    $sourceBootRoot.StartsWith($bootRoot + [IO.Path]::DirectorySeparatorChar,
+                               [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'The base ESP must be outside the generated staging directory.'
+}
 if (Test-Path -LiteralPath $bootRoot) {
     $resolvedBootRoot = [IO.Path]::GetFullPath($bootRoot)
     $resolvedBuildRoot = [IO.Path]::GetFullPath((Join-Path $repoRoot 'build'))
@@ -109,6 +137,20 @@ $builtWaylandWelcome = Join-Path $repoRoot `
     'build/aarch64/os-wayland-welcome.elf'
 $builtWaylandInputMethod = Join-Path $repoRoot `
     'build/aarch64/os-wayland-input-method.elf'
+if ($CompositorImage) { $builtWaylandCompositor = [IO.Path]::GetFullPath($CompositorImage) }
+if ($WelcomeImage) { $builtWaylandWelcome = [IO.Path]::GetFullPath($WelcomeImage) }
+if ($KernelImage) {
+    if (-not (Test-Path -LiteralPath $KernelImage -PathType Leaf)) { throw 'Kernel image not found.' }
+    Copy-Item -LiteralPath $KernelImage -Destination (Join-Path $bootRoot 'kernel.elf') -Force
+}
+if ($NvmeDriverImage) {
+    if (-not (Test-Path -LiteralPath $NvmeDriverImage -PathType Leaf)) { throw 'NVMe driver image not found.' }
+    Copy-Item -LiteralPath $NvmeDriverImage -Destination (Join-Path $bootRoot 'nvme-block-aarch64.elf') -Force
+}
+if ($LinuxSmokeImage) {
+    if (-not (Test-Path -LiteralPath $LinuxSmokeImage -PathType Leaf)) { throw 'Linux smoke image not found.' }
+    Copy-Item -LiteralPath $LinuxSmokeImage -Destination (Join-Path $bootRoot 'mlibc-aarch64-dynamic-smoke.elf') -Force
+}
 if ((Test-Path -LiteralPath $builtWaylandCompositor -PathType Leaf) -and
     (Test-Path -LiteralPath $builtWaylandWelcome -PathType Leaf)) {
     Copy-Item -LiteralPath $builtWaylandCompositor `
@@ -159,7 +201,7 @@ $configLines = @((Get-Content -LiteralPath (Join-Path $bootRoot 'limine.conf')) 
     ForEach-Object { $_ -replace '#[0-9a-fA-F]{128}', '' })
 $skipLines = [Collections.Generic.HashSet[int]]::new()
 for ($i = 0; $i -lt $configLines.Count; $i++) {
-    if (-not ($AppLaunchOnly -or $KeyboardLayoutOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or
+    if (-not ($SessionLockBootTest -or $AppLaunchOnly -or $KeyboardLayoutOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or
               $KeyboardMoveOnly -or $AltF10Only -or $AltTabOnly -or
               $AltF4Only) -and
         $configLines[$i] -match '^\s*module_string:\s*user:os-wayland-compositor\s*$') {
@@ -250,6 +292,10 @@ $log = if ($WelcomeResizeOnly) {
 } else {
     Join-Path $repoRoot 'build/qemu-aarch64-wayland.log'
 }
+# Keep named runs independent of the default serial log.
+if ($StageLabel) {
+    $log = Join-Path $repoRoot "build/qemu-aarch64-wayland-$StageLabel.log"
+}
 $serialPort = 0
 if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
     $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or
@@ -297,6 +343,21 @@ $arguments = @(
     '-netdev', 'user,id=net0', '-device', 'virtio-net-device,netdev=net0',
     '-monitor', 'none',
     '-no-reboot', '-no-shutdown')
+if ($DataDisk) {
+    $dataDiskPath = [IO.Path]::GetFullPath($DataDisk)
+    if (-not (Test-Path -LiteralPath $dataDiskPath -PathType Leaf)) {
+        throw "Data disk does not exist: $dataDiskPath"
+    }
+    foreach ($bootDisk in @('esp/boot-ext2.img', 'build/ext2-demo.img', 'build/ext4-journal-demo.img')) {
+        if ($dataDiskPath.Equals([IO.Path]::GetFullPath($bootDisk), [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Refusing to attach a boot/test filesystem as /data: $dataDiskPath"
+        }
+    }
+    $arguments += @(
+        '-device', 'pcie-root-port,id=osdata-pcie,bus=pcie.0,addr=0x3,chassis=3,slot=3',
+        '-drive', "if=none,id=osdata,format=raw,file=$dataDiskPath",
+        '-device', 'nvme,drive=osdata,serial=OSDATA0001,bus=osdata-pcie')
+}
 if ($RequireUsbHid) {
     # QEMU's usb-kbd input handler must be bound to an active display console
     # for QMP input-send-event to produce USB HID reports in a headless run.
@@ -758,11 +819,14 @@ try {
     $pointerConstraintPassed = $false
     $dragDropStartInjected = $false
     $dragDropMotionInjected = $false
+    $dragDropReleaseInjected = $false
+    $dragDropRestoreMoveInjected = $false
     $dragDropRestoreInjected = $false
     $dragDropPassed = $false
     $activationPassed = $false
     $clipboardSourceInjected = $false
     $clipboardFocusInjected = $false
+    $clipboardFocusClickInjected = $false
     $clipboardRestoreInjected = $false
     $clipboardPassed = $false
     $primarySelectionMoveInjected = $false
@@ -824,6 +888,7 @@ try {
     $settingsKeyboardFocusCountBefore = 0
     $kernelFailed = $false
     $smpOnlinePassed = $false
+    $smpProgressPassed = $false
     $mesaExitAt = $null
     while ([DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 500
@@ -840,6 +905,8 @@ try {
             $text, 'smp: (\d+) AArch64 CPU\(s\) online')
         $smpOnlinePassed = $onlineCpuMatch.Success -and
             [int]$onlineCpuMatch.Groups[1].Value -eq $CpuCount
+        $smpProgressPassed = $CpuCount -eq 1 -or
+            $text.Contains("smp pinned progress PASS: $CpuCount CPUs")
         $usbHidKeyboardReady = $text.Contains(
             'CherryUSB HID keyboard interface ready')
         $usbHidMouseReady = $text.Contains(
@@ -857,6 +924,7 @@ try {
             $text.Contains('Wayland xdg v6 version-gated states PASS') -and
             $text.Contains('Wayland multi-surface composition/removal and opaque-region commit/blend PASS') -and
             $text.Contains('Wayland wp_viewporter crop/scale/commit PASS') -and
+            $text.Contains('Wayland concurrent surface capacity PASS: 24 surfaces') -and
             $text.Contains('Wayland subsurface sync/stack/position PASS') -and
             $text.Contains('Wayland subsurface-derived geometry/hit-test/origin PASS') -and
             $text.Contains('Wayland multi-frame callback order/commit PASS') -and
@@ -879,6 +947,12 @@ try {
             $waylandPassed = $text.Contains(
                 'AArch64: launched persistent Wayland system compositor') -and
                 $text.Contains('Wayland welcome: separate client connected')
+        }
+        if ($SessionLockBootTest) {
+            $waylandPassed = $text.Contains('Wayland session restored locked') -and
+                $text.Contains('Wayland compositor service ready at /os-wayland-0') -and
+                $text.Contains('storage: unique OS data partition mounted writable at /data') -and
+                (-not $LinuxSmokeImage -or $text.Contains('Session credential unprivileged access PASS'))
         }
         if ($AltTabOnly -or $AltF4Only) {
             $waylandPassed = $waylandPassed -and
@@ -1109,7 +1183,7 @@ try {
         }
         if ($WindowMenuOnly -and $windowMenuRestoreInjected -and
             $text.Contains('Wayland welcome: window restored') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x720') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
             [regex]::Matches($text,
                 'Wayland OS window actions menu opened').Count -ge 2) {
@@ -1132,7 +1206,7 @@ try {
         }
         if ($WindowMenuOnly -and $windowMenuDockRestorePassed -and
             $text.Contains('Wayland welcome: window restored') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x720') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
             [regex]::Matches($text,
                 'Wayland OS window actions menu opened').Count -ge 3) {
@@ -1178,14 +1252,14 @@ try {
         }
         if ($AltF10Only -and $altF10Injected -and
             $text.Contains('Wayland welcome: window maximized') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x720') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
             $text.Contains('Wayland welcome: retired SHM buffer reclaimed 320x180')) {
             $altF10MaximizePassed = $true
         }
         if ($AltF10Only -and $altF10Injected -and $altF10MaximizePassed -and
             $text.Contains('Wayland welcome: window restored') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
-            $text.Contains('Wayland welcome: retired SHM buffer reclaimed 1024x720')) {
+            $text.Contains('Wayland welcome: retired SHM buffer reclaimed 1024x680')) {
             $altF10RestorePassed = $true
             $altF10Passed = $true
             $waylandPassed = $true
@@ -1301,20 +1375,30 @@ try {
         if ($RequirePointer -and $dragDropStartInjected -and
             -not $dragDropMotionInjected -and
             $text.Contains('Wayland DnD source implicit-grab start PASS')) {
-            Write-Output "AArch64 DnD: moving to receiver by $script:dndTargetDx,$script:dndTargetDy while held, then releasing."
+            Write-Output "AArch64 DnD: moving to receiver by $script:dndTargetDx,$script:dndTargetDy while held."
             Send-AuxSerialMouseMotion $mousePort $script:dndTargetDx `
                 $script:dndTargetDy $true
             Send-AuxSerialMouseMotion $mousePort 1 0 $true
             $script:dndTargetDx += 1
-            Send-AuxSerialMouseMotion $mousePort 0 0 $false
             $dragDropMotionInjected = $true
         }
         if ($RequirePointer -and $dragDropMotionInjected -and
-            -not $dragDropRestoreInjected -and
+            -not $dragDropReleaseInjected -and
+            $text.Contains('Wayland DnD target accepted COPY')) {
+            Send-AuxSerialMouseMotion $mousePort 0 0 $false
+            $dragDropReleaseInjected = $true
+        }
+        if ($RequirePointer -and $dragDropMotionInjected -and
+            -not $dragDropRestoreMoveInjected -and
             $text.Contains('Wayland DnD source focus restore ready')) {
-            Write-Output 'AArch64 DnD: returning to the source and clicking to verify pointer focus.'
+            Write-Output 'AArch64 DnD: returning to the source.'
             Send-AuxSerialMouseMotion $mousePort (-$script:dndTargetDx) `
                 (-$script:dndTargetDy) $false
+            $dragDropRestoreMoveInjected = $true
+        }
+        if ($RequirePointer -and $dragDropRestoreMoveInjected -and
+            -not $dragDropRestoreInjected -and
+            $text.Contains('Wayland DnD source pointer arrived')) {
             Send-AuxSerialMouseMotion $mousePort 0 0 $true
             Send-AuxSerialMouseMotion $mousePort 0 0 $false
             $dragDropRestoreInjected = $true
@@ -1338,12 +1422,17 @@ try {
             if ($clipboardReady.Success) {
                 $focusDx = [int]$clipboardReady.Groups[1].Value
                 $focusDy = [int]$clipboardReady.Groups[2].Value
-                Write-Output "AArch64 clipboard: moving to receiver by $focusDx,$focusDy and clicking to transfer focus."
+                Write-Output "AArch64 clipboard: moving to receiver by $focusDx,$focusDy."
                 Send-AuxSerialMouseMotion $mousePort $focusDx $focusDy $false
-                Send-AuxSerialMouseMotion $mousePort 0 0 $true
-                Send-AuxSerialMouseMotion $mousePort 0 0 $false
                 $clipboardFocusInjected = $true
             }
+        }
+        if ($RequirePointer -and $clipboardFocusInjected -and
+            -not $clipboardFocusClickInjected -and
+            $text.Contains('Wayland clipboard receiver pointer arrived')) {
+            Send-AuxSerialMouseMotion $mousePort 0 0 $true
+            Send-AuxSerialMouseMotion $mousePort 0 0 $false
+            $clipboardFocusClickInjected = $true
         }
         if ($RequirePointer -and $clipboardFocusInjected -and
             -not $clipboardRestoreInjected -and
@@ -1450,6 +1539,7 @@ try {
                 $primarySelectionPassed)) -and
             (-not $RequireLinuxSmoke -or $linuxSmokePassed)) { break }
         if ($text.Contains('Wayland registry negotiation failed') -or
+            $text.Contains('Wayland keyboard shortcuts inhibitor smoke failed:') -or
             $text.Contains('Wayland frame acceptance failed') -or
             $text.Contains('Wayland xdg parent smoke failed:') -or
             $text.Contains('Wayland xdg parent grouping/stacking failed:') -or
@@ -1551,7 +1641,7 @@ try {
             $primarySelectionRestoreInjected -and
             $primarySelectionPassed)) -and
         (-not $RequireLinuxSmoke -or $linuxSmokePassed) -and
-        $smpOnlinePassed -and -not $kernelFailed -and -not $process.HasExited) {
+        $smpOnlinePassed -and $smpProgressPassed -and -not $kernelFailed -and -not $process.HasExited) {
         # The boot-launched compositor can report its PASS marker immediately
         # before its process-exit path runs. Keep QEMU alive briefly so a
         # post-acceptance kernel fault cannot be hidden by the marker.
@@ -1567,7 +1657,7 @@ try {
     $serial = Read-SerialLog $log
     Write-Output $serial
     if ($kernelFailed -or
-        -not ($smpOnlinePassed -and ($RequireUsbHid -or $waylandPassed) -and
+        -not ($smpOnlinePassed -and $smpProgressPassed -and ($RequireUsbHid -or $waylandPassed) -and
             (-not $AppLaunchOnly -or
             ($appLaunchPassed -and $dockLauncherKeyboardPassed -and
              $dockLauncherEscapePassed -and $settingsWorkspacePassed -and

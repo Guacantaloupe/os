@@ -329,7 +329,9 @@ publisher authentication or protection against offline edits to the data
 volume. The capsule is limited to 16 MiB total, including its fixed header.
 Settings can enumerate, launch, and uninstall these entries. Persisted entries
 also appear in the read-only Desktop Session catalog and system launchers; launching
-them grants no optional capabilities. This path has no runtime acceptance yet.
+them grants no optional capabilities. An x86-64 QEMU three-boot test verifies
+installation, launch, restoration, removal, and persistent removal. AArch64
+runtime acceptance remains outstanding.
 This is a developer sideload, not a general app store. It does not enable `.osapp.zip` installs,
 source compilation at runtime, signing issuance, trusted publisher installs,
 or multiple ISA execution in one system.

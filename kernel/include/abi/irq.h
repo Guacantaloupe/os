@@ -13,4 +13,13 @@ enum {
     OS_IRQ_MSI_MODE_MSIX = 2U,
 };
 
+/* SYS_IRQ_MSI_INFO returns a snapshot of an owned, bound message route.
+ * message_id is the MSI-X table index, or zero for MSI. */
+#define OS_IRQ_MSI_INFO_VERSION 1U
+typedef struct {
+    uint32_t size, version, message_id, mode;
+    uint64_t message_address;
+    uint32_t message_data, interrupt_vector;
+} os_irq_msi_info_t;
+
 #endif

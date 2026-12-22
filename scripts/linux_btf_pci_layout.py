@@ -564,6 +564,33 @@ def extract_work_struct_layout(btf: Btf) -> dict[str, int]:
             "func_offset": func_offset}
 
 
+def extract_timer_layout(btf: Btf) -> tuple[dict[str, int], dict[str, int], dict[str, int]]:
+    """Read the timer and delayed-work ABI from the target kernel BTF."""
+    timer = btf.struct("timer_list")
+    work = btf.struct("delayed_work")
+    node = btf.struct("hlist_node")
+
+    def embedded(structure: BtfType, field: str, target: BtfType) -> int:
+        offset, actual = btf.field(structure, field, target.size_or_type)
+        if actual.kind != BTF_KIND_STRUCT or actual.name != target.name:
+            raise BtfError(f"struct {structure.name}.{field} has an unexpected type")
+        return offset
+
+    return (
+        {"size": work.size_or_type,
+         "work_offset": embedded(work, "work", btf.struct("work_struct")),
+         "timer_offset": embedded(work, "timer", timer),
+         "wq_offset": btf.pointer_field(work, "wq"),
+         "cpu_offset": btf.integer_field(work, "cpu", 4)},
+        {"size": timer.size_or_type, "entry_offset": embedded(timer, "entry", node),
+         "expires_offset": btf.integer_field(timer, "expires", btf.pointer_size),
+         "function_offset": btf.pointer_field(timer, "function", BTF_KIND_FUNC_PROTO),
+         "flags_offset": btf.integer_field(timer, "flags", 4)},
+        {"size": node.size_or_type, "next_offset": btf.pointer_field(node, "next"),
+         "pprev_offset": btf.pointer_field(node, "pprev")},
+    )
+
+
 def parse_profile_id(value: str) -> int:
     try:
         profile_id = int(value, 0)

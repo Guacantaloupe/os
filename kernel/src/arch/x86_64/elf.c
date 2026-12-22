@@ -6,11 +6,12 @@
 #include "../../storage/vfs.h"
 #include "../../rng.h"
 #include "../../string.h"
+#include "../../../include/abi/linux_stack.h"
 
 #define ELF64_USER_TOP 0x0000800000000000ULL
 #define ELF64_USER_MIN 0x0000000000010000ULL
 #define ELF64_STACK_TOP 0x0000000080000000ULL
-#define ELF64_STACK_PAGES 64U
+#define ELF64_STACK_PAGES LINUX_USER_STACK_PAGES
 #define ELF64_MAX_ARG_COUNT 64U
 #define ELF64_MAX_ARG_BYTES (128U * 1024U)
 #define ELF64_MAX_PHDRS 64U

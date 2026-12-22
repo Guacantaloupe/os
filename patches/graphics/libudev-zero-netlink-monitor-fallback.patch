@@ -1,0 +1,74 @@
+diff --git a/udev_monitor.c b/udev_monitor.c
+index d533a48..396f0cf 100644
+--- a/udev_monitor.c
++++ b/udev_monitor.c
+@@ -19,6 +19,7 @@
+ #include <unistd.h>
+ #include <stdlib.h>
+ #include <sys/socket.h>
++#include <sys/eventfd.h>
+ #include <linux/netlink.h>
+ 
+ #include "udev.h"
+@@ -35,6 +36,7 @@ struct udev_monitor {
+     unsigned nlgrp;
+     int refcount;
+     int fd;
++    int dummy;
+ };
+ 
+ static int filter_devtype(struct udev_monitor *udev_monitor, struct udev_device *udev_device)
+@@ -95,6 +97,10 @@ struct udev_device *udev_monitor_receive_device(struct udev_monitor *udev_monito
+ {
+     struct udev_device *udev_device;
+     struct sockaddr_nl sa = {0};
++
++    if (!udev_monitor || udev_monitor->dummy) {
++        return NULL;
++    }
+     struct msghdr hdr = {0};
+     struct iovec iov = {0};
+     char buf[8192];
+@@ -148,6 +154,9 @@ int udev_monitor_enable_receiving(struct udev_monitor *udev_monitor)
+     if (!udev_monitor) {
+         return -1;
+     }
++    if (udev_monitor->dummy) {
++        return 0;
++    }
+ 
+     sa.nl_family = AF_NETLINK;
+     sa.nl_groups = udev_monitor->nlgrp;
+@@ -156,7 +165,13 @@ int udev_monitor_enable_receiving(struct udev_monitor *udev_monitor)
+ 
+ int udev_monitor_set_receive_buffer_size(struct udev_monitor *udev_monitor, int size)
+ {
+-    return udev_monitor ? setsockopt(udev_monitor->fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size)) : -1;
++    if (!udev_monitor) {
++        return -1;
++    }
++    if (udev_monitor->dummy) {
++        return 0;
++    }
++    return setsockopt(udev_monitor->fd, SOL_SOCKET, SO_RCVBUF, &size, sizeof(size));
+ }
+ 
+ int udev_monitor_get_fd(struct udev_monitor *udev_monitor)
+@@ -227,8 +242,15 @@ struct udev_monitor *udev_monitor_new_from_netlink(struct udev *udev, const char
+     udev_monitor->fd = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC | SOCK_NONBLOCK, NETLINK_KOBJECT_UEVENT);
+ 
+     if (udev_monitor->fd == -1) {
+-        free(udev_monitor);
+-        return NULL;
++        /* The OS Linux ABI does not expose AF_NETLINK yet. Keep the
++         * libudev monitor API usable with an idle eventfd so callers such
++         * as a compositor's device manager can initialize; no hotplug events arrive. */
++        udev_monitor->fd = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
++        if (udev_monitor->fd == -1) {
++            free(udev_monitor);
++            return NULL;
++        }
++        udev_monitor->dummy = 1;
+     }
+ 
+     udev_monitor->refcount = 1;

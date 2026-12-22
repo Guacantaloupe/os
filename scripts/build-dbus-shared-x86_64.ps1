@@ -3,8 +3,8 @@ param(
     [int]$Jobs = 4
 )
 
-# Builds the shared libdbus-1.so.3 used at runtime by Qt6DBus's QLibrary
-# loader. The normal D-Bus cross-build in scripts/build-dbus-x86_64.ps1 is
+# Builds the shared libdbus-1.so.3 for desktop clients.
+# The normal D-Bus cross-build in scripts/build-dbus-x86_64.ps1 is
 # intentionally static so dbus-daemon and dbus-send can be boot modules; this
 # script adds the shared library to the same target stage.
 

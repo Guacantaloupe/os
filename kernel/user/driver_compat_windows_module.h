@@ -84,6 +84,8 @@ typedef struct {
     uint32_t storport_find_adapter_status;
     uint32_t storport_find_adapter_result_ready;
     uint64_t storport_find_adapter_again_address;
+    /* Validated HwMSInterruptRoutine from the returned configuration. */
+    uint64_t storport_message_interrupt;
     uint32_t storport_initialize_status;
     uint32_t storport_initialize_result_ready;
     uint32_t storport_initialize_irql;
@@ -95,6 +97,7 @@ typedef struct {
     uint32_t storport_interrupt_irql;
     uint32_t storport_control_status;
     uint32_t storport_control_result_ready;
+    uint32_t storport_filter_active;
     uint32_t storport_start_io_status;
     uint32_t storport_start_io_result_ready;
     uint32_t storport_start_io_irql;
@@ -191,10 +194,15 @@ int driver_compat_windows_module_storport_timer(
     driver_compat_windows_module_t *module, uint32_t timer_index,
     uint64_t fuel);
 
-/* Start the registered HwInterrupt callback for one delivered device IRQ. */
+/* Start the registered interrupt callback for a bound message ID. */
 int driver_compat_windows_module_storport_interrupt(
-    driver_compat_windows_module_t *module, uint8_t device_irql,
+    driver_compat_windows_module_t *module, uint32_t message_id, uint8_t device_irql,
     uint64_t fuel);
+/* Interrupt a passive initialization callback at a DBT block boundary. The
+ * caller resumes the saved CPU frame after consuming the ISR result. */
+int driver_compat_windows_module_storport_interrupt_passive(
+    driver_compat_windows_module_t *module, uint32_t message_id, uint8_t device_irql,
+    uint64_t fuel, driver_compat_x64_interrupt_frame_t *frame);
 
 /* Consume BOOLEAN HwInterrupt result after STEP_STORPORT_INTERRUPT_COMPLETE. */
 int driver_compat_windows_module_take_storport_interrupt_result(
@@ -206,6 +214,11 @@ int driver_compat_windows_module_storport_control(
     driver_compat_windows_module_t *module, uint8_t unit_control,
     uint32_t control_type, uint64_t parameters,
     uint32_t parameters_size, uint64_t fuel);
+/* Invoke the opted-in pre-discovery resource filter with its persistent
+ * device extension. The extension is unbound again when the callback ends. */
+int driver_compat_windows_module_storport_filter_resources(
+    driver_compat_windows_module_t *module, uint64_t device_extension,
+    uint64_t parameters, uint32_t parameters_size, uint64_t fuel);
 int driver_compat_windows_module_take_storport_control_result(
     driver_compat_windows_module_t *module, uint32_t *status_out);
 
@@ -213,6 +226,11 @@ int driver_compat_windows_module_take_storport_control_result(
 int driver_compat_windows_module_invoke_dpc(
     driver_compat_windows_module_t *module,
     const driver_compat_windows_dpc_entry_t *dpc, uint64_t fuel);
+/* Interrupt a quiescent passive initialization at a DBT boundary for one DPC. */
+int driver_compat_windows_module_invoke_dpc_passive(
+    driver_compat_windows_module_t *module,
+    const driver_compat_windows_dpc_entry_t *dpc, uint64_t fuel,
+    driver_compat_x64_interrupt_frame_t *frame);
 
 /* Start one serialized HwStartIo callback for a runner-owned x64
  * SCSI_REQUEST_BLOCK (Length 0x58, SRB_FUNCTION_EXECUTE_SCSI). A data request

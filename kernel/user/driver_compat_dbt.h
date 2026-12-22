@@ -340,6 +340,9 @@ typedef struct {
      * the primary image stack. Zero size selects the primary stack. */
     uint32_t callback_stack_base;
     uint32_t callback_stack_size;
+    /* Set only while the interpreter holds the shared-alias lock for one
+     * instruction. Operations on one instance must be externally serialized. */
+    uint8_t shared_atomic_active;
 } driver_compat_x64_instance_t;
 
 typedef int (*driver_compat_x64_hostcall_handler_t)(
@@ -409,6 +412,8 @@ int driver_compat_x64_init_mapped(
 /* Variant for PE-sized images larger than the inline prototype buffers. The
  * caller owns both disjoint buffers and keeps them alive for the instance
  * lifetime. Successful init, reinit, and destroy securely clear the buffers.
+ * Serialize direct access to private storage with instance execution. Use
+ * shared-data regions for memory accessed by multiple running instances.
  * Capacity must cover the full guest image (including heap/stack) and one
  * boundary bit per code byte. Native JIT remains disabled for external storage. */
 int driver_compat_x64_init_mapped_with_storage(
@@ -461,6 +466,28 @@ int driver_compat_x64_restart_windows_abi6(
  * this guest's executable code. Use this before scheduling guest callbacks. */
 int driver_compat_x64_is_verified_entry(
     const driver_compat_x64_instance_t *instance, uint64_t entry_offset);
+
+/* CPU state suspended at a DBT block boundary for a serialized interrupt.
+ * Guest memory and device effects remain shared across the interrupt. */
+typedef struct {
+    uint64_t gpr[16];
+    uint64_t xmm[16][2];
+    uint64_t rflags, fuel_remaining, instructions_executed;
+    uint64_t fs_base, gs_base, kernel_gs_base, image_generation;
+    uint32_t rip, pending_hostcall_id, pending_hostcall_next_rip;
+    uint32_t interrupt_return_rsp;
+    uint8_t state, fault;
+} driver_compat_x64_interrupt_frame_t;
+
+/* Enter a Windows interrupt callback on the unused part of the current
+ * guest stack. Resume only after its sentinel return has halted the guest. */
+int driver_compat_x64_interrupt_enter(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_interrupt_frame_t *frame, uint32_t entry_offset,
+    uint64_t argument1, uint64_t fuel);
+int driver_compat_x64_interrupt_resume(
+    driver_compat_x64_instance_t *instance,
+    driver_compat_x64_interrupt_frame_t *frame);
 
 /* Set only the emulated interrupt-enable flag. Trusted ABI shims may call
  * this while servicing a hostcall; a runner may seed it before the first
@@ -524,18 +551,85 @@ int driver_compat_x64_guest_update_readonly_data(
 int driver_compat_x64_guest_range_accessible(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     uint32_t length, uint8_t required_permission);
+/* Excludes MMIO, DMA and shared aliases for serialized hostcall updates. */
+int driver_compat_x64_guest_unaliased_range_accessible(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint32_t length, uint8_t required_permission);
 
 /* Map a bounded shared data segment into a quiescent DBT instance. A group
  * runner can install the same trusted backing at the same guest VA in each
  * member, preserving pointer identity for imported/exported data symbols.
  * This does not expose executable memory or enable module groups by itself.
- * Guest LOCK/XCHG operations on shared aliases fault until the interpreter has
- * cross-instance atomic primitives; ordinary reads/writes do not replace them. */
+ * Instances in the same runner process share a lock for alias accesses and
+ * LOCK/XCHG instructions and CMPXCHG16B. Access the backing through the guest
+ * copy APIs while instances are active. Direct host access requires all users
+ * to be quiescent. CX16 requires a 16-byte-aligned, readable and writable span. */
 int driver_compat_x64_shared_data_region_install(
     driver_compat_x64_instance_t *instance, uint64_t guest_base,
     uint64_t size, volatile void *host_base, uint8_t permissions);
 int driver_compat_x64_shared_data_region_remove(
     driver_compat_x64_instance_t *instance, uint64_t guest_base);
+
+/* A bounded data heap for cooperating DBT instances. The caller supplies
+ * capability-owned RAM and retains it until destroy. All members see the
+ * same guest addresses. The mapping covers the entire arena, so members must
+ * belong to the same trust domain. This API does not enable module groups. */
+#define DRIVER_COMPAT_X64_SHARED_HEAP_INIT {0}
+#define DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX 4U
+#define DRIVER_COMPAT_X64_SHARED_HEAP_ALLOCATION_MAX 128U
+#define DRIVER_COMPAT_X64_SHARED_HEAP_SIZE_MAX (16U * 1024U * 1024U)
+
+typedef struct {
+    driver_compat_x64_instance_t *instance;
+    uint64_t generation;
+    uint32_t quota;
+    uint32_t used;
+} driver_compat_x64_shared_heap_member_t;
+
+typedef struct {
+    uint32_t offset;
+    uint32_t size;
+    uint32_t owner;
+} driver_compat_x64_shared_heap_allocation_t;
+
+typedef struct {
+    volatile uint8_t *backing;
+    uint64_t guest_base;
+    uint32_t size;
+    uint32_t lock;
+    uint32_t allocation_count;
+    driver_compat_x64_shared_heap_member_t
+        members[DRIVER_COMPAT_X64_SHARED_HEAP_MEMBER_MAX];
+    driver_compat_x64_shared_heap_allocation_t
+        allocations[DRIVER_COMPAT_X64_SHARED_HEAP_ALLOCATION_MAX];
+} driver_compat_x64_shared_heap_t;
+
+/* Initialize with DRIVER_COMPAT_X64_SHARED_HEAP_INIT. Serialize init and
+ * destroy with all other operations. Attach/detach require a quiescent
+ * instance. Detach requires that all allocations have been released. */
+int driver_compat_x64_shared_heap_init(
+    driver_compat_x64_shared_heap_t *heap, uint64_t guest_base,
+    volatile void *backing, uint32_t size);
+int driver_compat_x64_shared_heap_attach(
+    driver_compat_x64_shared_heap_t *heap,
+    driver_compat_x64_instance_t *instance, uint32_t quota);
+int driver_compat_x64_shared_heap_detach(
+    driver_compat_x64_shared_heap_t *heap,
+    driver_compat_x64_instance_t *instance);
+int driver_compat_x64_shared_heap_destroy(
+    driver_compat_x64_shared_heap_t *heap);
+/* Allocation and free require a member servicing a hostcall. A member may
+ * release another member's allocation. Return 1 on exhaustion, -1 on
+ * invalid input, and 0 on success. */
+int driver_compat_x64_shared_heap_alloc(
+    driver_compat_x64_shared_heap_t *heap,
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint32_t alignment, uint64_t *guest_address_out);
+int driver_compat_x64_shared_heap_free(
+    driver_compat_x64_shared_heap_t *heap,
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+int driver_compat_x64_shared_heap_contains(
+    const driver_compat_x64_shared_heap_t *heap, uint64_t guest_address);
 
 /* Trusted ABI-runner setup while servicing a hostcall. The guest receives the
  * synthetic guest_base only; host_base must be a prior capability-gated OS

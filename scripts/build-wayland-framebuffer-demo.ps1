@@ -1,6 +1,7 @@
 param(
     [ValidateSet('x86_64', 'aarch64')]
-    [string]$Architecture = 'x86_64'
+    [string]$Architecture = 'x86_64',
+    [string]$OutputDirectory
 )
 
 $ErrorActionPreference = 'Stop'
@@ -12,6 +13,11 @@ $target = if ($Architecture -eq 'aarch64') {
     'aarch64-unknown-linux-gnu'
 } else {
     'x86_64-unknown-linux-gnu'
+}
+$uapi = if ($Architecture -eq 'aarch64') {
+    'build/linux-libc-dev-arm64-root/usr/aarch64-linux-gnu/include'
+} else {
+    'build/linux-uapi-clean/usr/include'
 }
 $waylandStage = "build/wayland-$Architecture-stage/usr"
 $waylandScanner = 'build/wayland-scanner/src/wayland-scanner.exe'
@@ -28,6 +34,7 @@ $activationXml = 'third_party/sdl3/wayland-protocols/xdg-activation-v1.xml'
 $primarySelectionXml = 'third_party/sdl3/wayland-protocols/primary-selection-unstable-v1.xml'
 $dataControlXml = 'third_party/wayland-protocols/staging/ext-data-control/ext-data-control-v1.xml'
 $singlePixelBufferXml = 'third_party/wayland-protocols/staging/single-pixel-buffer/single-pixel-buffer-v1.xml'
+$dmabufXml = 'third_party/wayland-protocols/stable/linux-dmabuf/linux-dmabuf-v1.xml'
 $presentationTimeXml = 'third_party/wayland-protocols/stable/presentation-time/presentation-time.xml'
 $relativePointerXml = 'third_party/sdl3/wayland-protocols/relative-pointer-unstable-v1.xml'
 $pointerConstraintsXml = 'third_party/sdl3/wayland-protocols/pointer-constraints-unstable-v1.xml'
@@ -51,6 +58,8 @@ $dataControlClientHeader = Join-Path $xdgGenerated 'ext-data-control-v1-client-h
 $dataControlProtocolSource = Join-Path $xdgGenerated 'ext-data-control-v1-private-code.c'
 $singlePixelBufferServerHeader = Join-Path $xdgGenerated 'single-pixel-buffer-v1-server-header.h'
 $singlePixelBufferProtocolSource = Join-Path $xdgGenerated 'single-pixel-buffer-v1-private-code.c'
+$dmabufServerHeader = Join-Path $xdgGenerated 'linux-dmabuf-v1-server-header.h'
+$dmabufProtocolSource = Join-Path $xdgGenerated 'linux-dmabuf-v1-private-code.c'
 $relativePointerServerHeader = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-server-header.h'
 $relativePointerClientHeader = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-client-header.h'
 $relativePointerProtocolSource = Join-Path $xdgGenerated 'relative-pointer-unstable-v1-private-code.c'
@@ -74,6 +83,11 @@ $output = if ($Architecture -eq 'aarch64') {
     'build/aarch64/os-wayland-framebuffer-demo.elf'
 } else {
     'build/os-wayland-framebuffer-demo.elf'
+}
+if ($OutputDirectory) {
+    $OutputDirectory = [IO.Path]::GetFullPath($OutputDirectory)
+    New-Item -ItemType Directory -Force -Path $OutputDirectory | Out-Null
+    $output = Join-Path $OutputDirectory 'os-wayland-framebuffer-demo.elf'
 }
 $object = [IO.Path]::ChangeExtension($output, '.o')
 $protocolObject = [IO.Path]::ChangeExtension($output, '-xdg-shell-protocol.o')
@@ -100,6 +114,8 @@ $dataControlProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-data-control-protocol.o')
 $singlePixelBufferProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-single-pixel-buffer-protocol.o')
+$dmabufProtocolObject = [IO.Path]::ChangeExtension($output, '-dmabuf-protocol.o')
+$dmabufServerObject = [IO.Path]::ChangeExtension($output, '-dmabuf-server.o')
 $presentationTimeProtocolObject = [IO.Path]::ChangeExtension(
     $output, '-presentation-time-protocol.o')
 $relativePointerProtocolObject = [IO.Path]::ChangeExtension(
@@ -119,7 +135,15 @@ $welcomeOutput = if ($Architecture -eq 'aarch64') {
 } else {
     'build/os-wayland-welcome.elf'
 }
+if ($OutputDirectory) {
+    $welcomeOutput = Join-Path $OutputDirectory 'os-wayland-welcome.elf'
+}
 $welcomeObject = [IO.Path]::ChangeExtension($welcomeOutput, '.o')
+$fileTransferObject = [IO.Path]::ChangeExtension($welcomeOutput, '.file-transfer.o')
+$fileTrashObject = [IO.Path]::ChangeExtension($welcomeOutput, '.file-trash.o')
+$fileClipboardObject = [IO.Path]::ChangeExtension($welcomeOutput, '.file-clipboard.o')
+$zipObject = [IO.Path]::ChangeExtension($welcomeOutput, '.zip.o')
+$zipCreateObject = [IO.Path]::ChangeExtension($welcomeOutput, '.zip-create.o')
 $welcomeProtocolObject = [IO.Path]::ChangeExtension(
     $welcomeOutput, '-xdg-shell-protocol.o')
 $welcomeTextInputProtocolObject = [IO.Path]::ChangeExtension(
@@ -128,6 +152,9 @@ $inputMethodOutput = if ($Architecture -eq 'aarch64') {
     'build/aarch64/os-wayland-input-method.elf'
 } else {
     'build/os-wayland-input-method.elf'
+}
+if ($OutputDirectory) {
+    $inputMethodOutput = Join-Path $OutputDirectory 'os-wayland-input-method.elf'
 }
 $inputMethodObject = [IO.Path]::ChangeExtension($inputMethodOutput, '.o')
 $resourceDir = (& $clang '-print-resource-dir').Trim()
@@ -157,6 +184,7 @@ foreach ($required in @(
     $primarySelectionXml,
     $dataControlXml,
     $singlePixelBufferXml,
+    $dmabufXml,
     $presentationTimeXml,
     $relativePointerXml,
     $pointerConstraintsXml,
@@ -220,6 +248,9 @@ foreach ($generation in @(
     @{ Mode = 'private-code'; Output = $dataControlProtocolSource; Xml = $dataControlXml },
     @{ Mode = 'server-header'; Output = $singlePixelBufferServerHeader; Xml = $singlePixelBufferXml },
     @{ Mode = 'private-code'; Output = $singlePixelBufferProtocolSource; Xml = $singlePixelBufferXml },
+    @{ Mode = 'server-header'; Output = $dmabufServerHeader; Xml = $dmabufXml },
+    @{ Mode = 'client-header'; Output = (Join-Path $xdgGenerated 'linux-dmabuf-v1-client-header.h'); Xml = $dmabufXml },
+    @{ Mode = 'private-code'; Output = $dmabufProtocolSource; Xml = $dmabufXml },
     @{ Mode = 'server-header'; Output = (Join-Path $xdgGenerated 'presentation-time-server-header.h'); Xml = $presentationTimeXml },
     @{ Mode = 'private-code'; Output = (Join-Path $xdgGenerated 'presentation-time-private-code.c'); Xml = $presentationTimeXml },
     @{ Mode = 'server-header'; Output = $relativePointerServerHeader; Xml = $relativePointerXml },
@@ -247,12 +278,40 @@ foreach ($generation in @(
 
 New-Item -ItemType Directory -Force -Path (Split-Path -Parent $output) |
     Out-Null
+$wallpaperHeader = Join-Path (Split-Path -Parent $output) 'os-blue-wallpaper.h'
+python 'scripts/generate-desktop-wallpaper.py' --header $wallpaperHeader
+if ($LASTEXITCODE) { throw 'Could not generate the desktop wallpaper header.' }
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
     '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
-    '-I' "$waylandStage/include" '-I' $xdgGenerated `
+    '-I' "$waylandStage/include" '-I' $xdgGenerated '-I' (Split-Path -Parent $output) `
     '-c' 'kernel/user/wayland_framebuffer_demo.c' '-o' $object
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$sessionLockObjects = @()
+foreach ($source in @('kernel/user/session_lock.c', 'kernel/user/driver_compat_sha256.c')) {
+    $lockObject = [IO.Path]::ChangeExtension($output, "-$([IO.Path]::GetFileNameWithoutExtension($source)).o")
+    & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+        '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+        '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+        '-c' $source '-o' $lockObject
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $sessionLockObjects += $lockObject
+}
+
+foreach ($part in @(
+    @{ Source = 'kernel/user/linux_dmabuf_server.c'; Object = $dmabufServerObject },
+    @{ Source = 'kernel/user/linux_dmabuf_smoke.c'; Object = (Join-Path (Split-Path -Parent $dmabufServerObject) "dmabuf-smoke-$Architecture.o") },
+    @{ Source = $dmabufProtocolSource; Object = $dmabufProtocolObject }
+)) {
+    & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+        '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+        '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' $uapi `
+        '-idirafter' "$resourceDir/include" `
+        '-I' "$waylandStage/include" '-I' $xdgGenerated `
+        '-c' $part.Source '-o' $part.Object
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
@@ -407,7 +466,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     '-pie' '-Wl,-e,_start' '-Wl,--dynamic-linker,/lib/ld.so' `
     '-Wl,-z,now' '-Wl,-rpath,/lib' `
     (Join-Path $mlibcBuild 'sysdeps/linux/Scrt1.o') `
-    (Join-Path $mlibcBuild 'sysdeps/linux/crti.o') $object $protocolObject `
+    (Join-Path $mlibcBuild 'sysdeps/linux/crti.o') $object @sessionLockObjects $protocolObject `
     $viewportProtocolObject $fractionalScaleProtocolObject `
     $textInputProtocolObject $inputMethodV2ProtocolObject `
     $xdgForeignProtocolObject `
@@ -416,6 +475,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     $xdgOutputProtocolObject `
     $activationProtocolObject $primarySelectionProtocolObject `
     $dataControlProtocolObject $singlePixelBufferProtocolObject `
+    $dmabufProtocolObject $dmabufServerObject (Join-Path (Split-Path -Parent $dmabufServerObject) "dmabuf-smoke-$Architecture.o") `
     $presentationTimeProtocolObject `
     $relativePointerProtocolObject `
     $pointerConstraintsProtocolObject `
@@ -440,6 +500,47 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 & $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
     '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-c' 'kernel/user/desktop_file_transfer.c' '-o' $fileTransferObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-c' 'kernel/user/desktop_file_trash.c' '-o' $fileTrashObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-c' 'kernel/user/desktop_file_clipboard.c' '-o' $fileClipboardObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+$zlibSource = 'third_party/zlib-1.3.1'
+$zlibObjects = @()
+foreach ($source in @('zutil', 'inflate', 'inffast', 'inftrees', 'deflate', 'trees', 'crc32', 'adler32')) {
+    $objectPath = [IO.Path]::ChangeExtension($welcomeOutput, ".zlib-$source.o")
+    & $clang "--target=$target" '-std=c11' '-O2' '-ffreestanding' '-fPIE' `
+        '-fno-stack-protector' '-nostdinc' '-isystem' $mlibcInclude `
+        '-idirafter' "$resourceDir/include" '-I' $zlibSource `
+        '-c' (Join-Path $zlibSource "$source.c") '-o' $objectPath
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $zlibObjects += $objectPath
+}
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-I' $zlibSource '-c' 'kernel/user/desktop_zip.c' '-o' $zipObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
+    '-isystem' $mlibcInclude '-idirafter' "$resourceDir/include" `
+    '-I' $zlibSource '-c' 'kernel/user/desktop_zip_create.c' '-o' $zipCreateObject
+if ($LASTEXITCODE) { exit $LASTEXITCODE }
+
+& $clang "--target=$target" '-std=c11' '-O2' '-Wall' '-Wextra' `
+    '-ffreestanding' '-fPIE' '-fno-stack-protector' '-nostdinc' `
     '-isystem' $mlibcInclude '-I' 'kernel/include' '-idirafter' "$resourceDir/include" `
     '-I' "$waylandStage/include" '-I' $xdgGenerated `
     '-c' $xdgProtocolSource '-o' $welcomeProtocolObject
@@ -458,7 +559,8 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     '-Wl,-z,now' '-Wl,-rpath,/lib' `
     (Join-Path $mlibcBuild 'sysdeps/linux/Scrt1.o') `
     (Join-Path $mlibcBuild 'sysdeps/linux/crti.o') `
-    $welcomeObject $welcomeProtocolObject $welcomeTextInputProtocolObject `
+    $welcomeObject $fileTransferObject $fileTrashObject $fileClipboardObject $zipObject $zipCreateObject @zlibObjects $welcomeProtocolObject $welcomeTextInputProtocolObject `
+    $decorationProtocolObject `
     $dataControlProtocolObject `
     '-L' "$waylandStage/lib" '-L' "$ffiStage/lib" '-L' $mlibcBuild `
     '-Wl,--start-group' '-lwayland-client' '-lffi' '-lpthread' '-lc' '-lm' `

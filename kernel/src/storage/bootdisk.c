@@ -7,9 +7,8 @@
 #include "block.h"
 
 #define BOOTDISK_SECTOR_SIZE 512U
-/* The KDE /ext home volume carries Qt/KConfig/KSycoca caches, so it is larger
- * than the legacy 2 MiB FAT/ext demo volumes. Back it with contiguous PMM
- * frames instead of the bounded kernel heap. */
+/* The writable /ext volume can exceed the legacy demo volumes. Back it
+ * with contiguous PMM frames instead of the bounded kernel heap. */
 #define BOOTDISK_MAX_BYTES (64ULL * 1024 * 1024)
 
 typedef struct {

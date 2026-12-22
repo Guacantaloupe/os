@@ -16,10 +16,12 @@
 #define THREAD_USER_TABLE_LIMIT \
     (THREAD_TABLE_LIMIT - THREAD_KERNEL_THREAD_RESERVE)
 #define THREAD_USER_GROUP_LIMIT 256U
-#define THREAD_LINUX_MMAP_LIMIT 1024U
-#define THREAD_LINUX_MEMORY_PAGE_LIMIT 131072U /* 512 MiB per process */
-#define THREAD_LINUX_FD_LIMIT 64U
-#define THREAD_LINUX_FD_PASS_LIMIT 16U
+#define THREAD_LINUX_MMAP_INITIAL_CAPACITY 64U
+#define THREAD_LINUX_MMAP_LIMIT 32768U
+#define THREAD_LINUX_LOCKED_PAGE_LIMIT 16U
+#define THREAD_LINUX_MEMORY_PAGE_LIMIT 393216U /* 1536 MiB per process */
+#define THREAD_LINUX_FD_LIMIT 1024U
+#define THREAD_LINUX_FD_PASS_LIMIT 253U /* Linux SCM_MAX_FD */
 #define THREAD_LINUX_EPOLL_EVENT_LIMIT 32U
 #define THREAD_LINUX_VFS_ROOT_MAX 256U
 #define THREAD_LINUX_VFS_DATA_ROOT_COUNT 2U
@@ -54,6 +56,7 @@ enum {
 
 struct vfs_file;
 struct lwip_sys_sem;
+struct thread_linux_socket;
 
 typedef struct thread_linux_fd_batch {
     struct thread_linux_fd_batch *next;
@@ -61,6 +64,7 @@ typedef struct thread_linux_fd_batch {
     uint16_t count;
     uint16_t reserved;
     struct vfs_file *files[THREAD_LINUX_FD_PASS_LIMIT];
+    struct thread_linux_socket *pipes[THREAD_LINUX_FD_PASS_LIMIT];
     uint32_t open_flags[THREAD_LINUX_FD_PASS_LIMIT];
 } thread_linux_fd_batch_t;
 
@@ -110,6 +114,8 @@ typedef struct thread_linux_eventfd {
     uint64_t signal_mask;
     uint8_t is_signalfd;
     uint8_t is_timerfd;
+    uint8_t timerfd_clock_realtime;
+    uint8_t timerfd_deadline_realtime;
 } thread_linux_eventfd_t;
 
 typedef struct {
@@ -170,7 +176,9 @@ typedef struct thread_linux_process {
     spinlock_t mmap_lock;
     uint64_t mmap_generation;
     uint8_t mmap_busy;
-    thread_linux_mmap_region_t mmaps[THREAD_LINUX_MMAP_LIMIT];
+    /* Grow the interval table on demand. Indices remain stable when it grows. */
+    thread_linux_mmap_region_t *mmaps;
+    uint32_t mmap_capacity;
     struct vfs_file *fds[THREAD_LINUX_FD_LIMIT];
     struct vfs_dir *dir_fds[THREAD_LINUX_FD_LIMIT];
     thread_linux_socket_t *sockets[THREAD_LINUX_FD_LIMIT];
@@ -205,6 +213,7 @@ typedef struct thread_linux_process {
     uint8_t network_rights;
     uint8_t display_allowed;
     uint8_t input_allowed;
+    uint8_t session_credential_allowed;
     uint8_t wayland_socket_rights;
     uint8_t display_mapped;
     uint64_t display_mapping_base;
@@ -213,6 +222,9 @@ typedef struct thread_linux_process {
     uint64_t brk_limit;
     uint64_t brk_pages;
     uint8_t wayland_socket_trace;
+    /* All user pages are resident; track mlock ownership and its limit. */
+    uint64_t locked_pages[THREAD_LINUX_LOCKED_PAGE_LIMIT];
+    uint32_t locked_page_count;
 } thread_linux_process_t;
 
 struct thread;
@@ -342,6 +354,8 @@ typedef struct thread {
     thread_linux_process_t *reap_linux_process;
     uint8_t reap_prepared;
     uint8_t reap_linux_process_release;
+    /* Termination is pending until the running context can release VFS state. */
+    uint8_t exit_cleanup_deferred;
 
     uint64_t *stack_base;
     size_t stack_size;

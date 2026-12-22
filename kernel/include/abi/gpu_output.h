@@ -14,6 +14,10 @@
 #define OS_GPU_OUTPUT_PRESENT_REPLY_LABEL   0x4F534750554F0201ULL
 #define OS_GPU_OUTPUT_CALL_TIMEOUT_TICKS 1200ULL
 #define OS_GPU_OUTPUT_SEQUENCE_MASK 0x0000FFFFFFFFFFFFULL
+/* A resize keeps the old frame alive until the replacement is ready. */
+#define OS_GPU_OUTPUT_FRAME_MAX_BYTES (16ULL * 1024ULL * 1024ULL)
+#define OS_GPU_OUTPUT_FRAME_BROKER_PAGES \
+    (2ULL * (OS_GPU_OUTPUT_FRAME_MAX_BYTES / 4096ULL))
 
 /* QUERY requests carry no capability: data[0] is
  * (ABI_VERSION << 32) | sizeof(ipc_msg_t), data[1..2] are zero. Replies put

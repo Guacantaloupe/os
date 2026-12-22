@@ -15,6 +15,7 @@ import subprocess
 import sys
 
 NEEDED_RE = re.compile(r"NEEDED\s+Shared library: \[(.+?)\]")
+SONAME_RE = re.compile(r"SONAME\s+Library soname: \[(.+?)\]")
 
 
 def needed_libraries(readobj, path):
@@ -32,6 +33,17 @@ def needed_libraries(readobj, path):
     return NEEDED_RE.findall(result.stdout)
 
 
+def library_soname(readobj, path):
+    result = subprocess.run(
+        [readobj, "-d", path], capture_output=True, text=True,
+        encoding="utf-8", errors="replace",
+    )
+    if result.returncode != 0:
+        raise RuntimeError(f"llvm-readobj failed for {path}: {result.stderr.strip()}")
+    match = SONAME_RE.search(result.stdout)
+    return match.group(1) if match else None
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", action="append", default=[],
@@ -42,6 +54,9 @@ def main():
                         help="ordered library search directory")
     parser.add_argument("--base-lib", action="append", default=[],
                         help="soname provided by the immutable /lib module VFS")
+    parser.add_argument("--library-override", action="append", default=[],
+                        metavar="SONAME=PATH",
+                        help="prefer this ELF for a soname and resolve its dependencies")
     parser.add_argument(
         "--llvm-readobj",
         default=os.path.join(
@@ -54,6 +69,16 @@ def main():
     readobj = args.llvm_readobj
     if not os.path.isfile(readobj):
         raise SystemExit(f"llvm-readobj not found: {readobj}")
+
+    overrides = {}
+    for entry in args.library_override:
+        name, separator, path = entry.partition("=")
+        path = os.path.abspath(path)
+        if not separator or not name or os.path.basename(name) != name or not os.path.isfile(path):
+            raise SystemExit(f"invalid library override: {entry}")
+        if name in overrides or library_soname(readobj, path) != name:
+            raise SystemExit(f"duplicate override or ELF soname mismatch: {entry}")
+        overrides[name] = path
 
     search_dirs = []
     for directory in args.search_dir:
@@ -99,12 +124,13 @@ def main():
                 continue
             if name in closure or name in unresolved:
                 continue
-            resolved = None
-            for directory in search_dirs:
-                candidate = os.path.join(directory, name)
-                if os.path.isfile(candidate):
-                    resolved = candidate
-                    break
+            resolved = overrides.get(name)
+            if resolved is None:
+                for directory in search_dirs:
+                    candidate = os.path.join(directory, name)
+                    if os.path.isfile(candidate):
+                        resolved = candidate
+                        break
             if not resolved:
                 unresolved.add(name)
                 continue

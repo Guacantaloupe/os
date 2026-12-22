@@ -520,6 +520,35 @@ def valid_gotpcrel_mov(data: bytes, section: Section,
     return relocation_type != 42 or rex_form
 
 
+def valid_percpu_relocation(data: bytes, section: Section, offset: int,
+                            relocation_type: int, addend: int,
+                            name: str, symbol_type: int) -> bool:
+    """Match the loader's supported GS-relative per-CPU references."""
+    if not section.flags & SHF_EXECINSTR:
+        return False
+    if relocation_type == 11:
+        return True
+    if (relocation_type != 2 or section.section_type != SHT_PROGBITS or
+            symbol_type != STT_NOTYPE or offset < 3 or offset + 4 > section.size):
+        return False
+    contents = section_data(data, section)
+    instruction = contents[offset - 3:offset + 4]
+    if instruction[3:] != bytes(4):
+        return False
+    if name == "softnet_data":
+        return addend == 0x76 and instruction[:3] == b"\x65\x8a\x05"
+    if name != "pcpu_hot":
+        return False
+    if addend == 4:
+        return instruction[:3] in (b"\x65\xff\x05", b"\x65\xff\x0d")
+    if addend == 8:
+        return (instruction[:2] == b"\x65\x8b" and
+                instruction[2] & 0xc7 == 0x05)
+    return (offset == 0x7202 and addend == 0 and
+            instruction[:3] == b"\x65\x81\x05" and
+            contents[offset + 4:offset + 8] == b"\x00\x02\x00\x00")
+
+
 def extract_imports(data: bytes, sections: list[Section],
                     symbol_tables: dict[int, list[Symbol]]) -> tuple[
                         dict[str, dict[str, object]], list[str], dict[str, int]]:
@@ -611,9 +640,12 @@ def extract_imports(data: bytes, sections: list[Section],
                 "binding": symbol.binding,
                 "relocations": set(),
                 "targets": set(),
+                "sites": [],
             })
             item["relocations"].add(relocation_name)
             item["targets"].add((target.index, relocation_type))
+            item["sites"].append((target.index, relocation_type,
+                                  relocation_offset, addend))
     if relocation_total > MAX_RELOCATIONS:
         errors.append(f"RELA count exceeds loader limit ({MAX_RELOCATIONS})")
     return imports, errors, relocation_counts
@@ -695,6 +727,15 @@ def align_layout(cursor: int, alignment: int) -> int:
     return (cursor + alignment - 1) & ~(alignment - 1)
 
 
+KERNEL_DATA_SLOT_SIZES = {
+    "page_offset_base": 8,
+    "vmemmap_base": 8,
+    "_ctype": 256,
+    "__cpu_online_mask": 8192 // 8,
+    "nr_cpu_ids": 4,
+}
+
+
 def estimate_image_lower_bound(
         sections: list[Section], imports: dict[str, dict[str, object]],
         relocation_counts: dict[str, int], kernel_percpu_size: int,
@@ -730,12 +771,12 @@ def estimate_image_lower_bound(
                 data_size = align_layout(data_size, 8) + got_count * 8
             kernel_data_slots = {
                 name for name, item in imports.items()
-                if name in ("page_offset_base", "vmemmap_base") and
+                if name in KERNEL_DATA_SLOT_SIZES and
                 int(item["type"]) in (STT_OBJECT, STT_NOTYPE) and
                 (int(item["type"]) == STT_OBJECT or name not in shim_names)
             }
-            for _name in sorted(kernel_data_slots):
-                data_size = align_layout(data_size, 8) + 8
+            for name in sorted(kernel_data_slots):
+                data_size = align_layout(data_size, 8) + KERNEL_DATA_SLOT_SIZES[name]
 
     if percpu_section is not None or kernel_percpu_size:
         module_alignment = (min(percpu_section.alignment, 4096)
@@ -1258,12 +1299,14 @@ def main() -> int:
                     blockers.append(
                         f"per-CPU import {name}: ELF symbol is incorrectly typed as a function")
                 target_ok = all(
-                    relocation_type == 11 and
-                    bool(sections[target_index].flags & SHF_EXECINSTR)
-                    for target_index, relocation_type in item["targets"])
+                    valid_percpu_relocation(module_data, sections[target_index], offset,
+                                            relocation_type, addend, name,
+                                            symbol_type)
+                    for target_index, relocation_type, offset, addend
+                    in item["sites"])
                 if not target_ok:
                     blockers.append(
-                        f"per-CPU import {name}: loader only allows R_X86_64_32S in executable sections")
+                        f"per-CPU import {name}: relocation does not match a supported executable GS form")
                 resolution = "per-CPU profile entry present"
             elif name in unconditional_shims and symbol_type != STT_OBJECT:
                 resolution = "unconditional shim source-text candidate"
@@ -1273,7 +1316,7 @@ def main() -> int:
                 resolution = "conditional shim candidate; exact profile macro state unknown"
                 resolution_review.append(
                     f"{name}: conditional shim candidate; confirm its profile macro is enabled")
-            elif name in ("page_offset_base", "vmemmap_base", "_ctype") and symbol_type in (STT_OBJECT, STT_NOTYPE):
+            elif name in KERNEL_DATA_SLOT_SIZES and symbol_type in (STT_OBJECT, STT_NOTYPE):
                 resolution = "kernel-data special case (profile layout required)"
             else:
                 resolution = "no visible built-in or supplied shim candidate"
