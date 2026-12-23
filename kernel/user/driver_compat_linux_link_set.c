@@ -224,6 +224,7 @@ int driver_compat_linux_link_set(
         uint8_t digest[32];
         context.current = i;
         if (driver_compat_sha256_digest(m->file, (size_t)m->file_size, digest) || !equal_bytes(digest, m->sha256, 32U) ||
+            (policy->validate_module && policy->validate_module(policy->context, m->file, m->file_size, digest)) ||
             driver_compat_elf64_link_linux_x86_64_with_helpers(m->file, m->file_size, policy->vermagic,
                 resolve_import, resolve_percpu, resolve_kernel_data, policy->kernel_percpu_size, validate_crc,
                 export_filter, &context, &context, &link, policy->helpers, policy->helper_count,

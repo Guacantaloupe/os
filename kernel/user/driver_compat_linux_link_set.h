@@ -49,6 +49,9 @@ typedef struct {
     int (*kernel_has_symbol)(void *context, const char *name, uint32_t length);
     const driver_compat_elf64_hostcall_dependency_t *helpers;
     uint32_t helper_count;
+    /* Optional additional ABI-specific checks on the verified input bytes. */
+    int (*validate_module)(void *context, const uint8_t *file, uint64_t size,
+                           const uint8_t sha256[32]);
 } driver_compat_linux_link_policy_t;
 
 typedef struct {

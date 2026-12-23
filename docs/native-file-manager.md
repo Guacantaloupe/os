@@ -4,7 +4,14 @@ The system File Manager opens the persistent `/data/home` directory when an OS d
 
 ## Using the file manager
 
-- Click an item to open it. Use the arrow keys to select an item and Enter to open it.
+- File Manager opens at 800 × 480 pixels. The icon grid uses four columns at
+  widths of 800 pixels or more and three in smaller icon-view windows.
+- In a window at least 480 × 270 pixels, the default icon view selects an item
+  with one click and opens it with a double click or Enter. Arrow keys move
+  through the grid. The toolbar view control and Ctrl+1 / Ctrl+2 switch between
+  list and icon views. Narrow windows and archive previews use the list layout.
+- In list view, click an item to open it. Use the arrow keys to select an item
+  and Enter to open it.
 - A BMP preview offers **Open Viewer (O)** and **Set as Wallpaper**. Text
   previews offer **Open with Text Viewer**. Desktop Session selects the handler
   configured in Settings under Default Apps or File Associations.
@@ -32,7 +39,16 @@ The system File Manager opens the persistent `/data/home` directory when an OS d
   a worker and can be cancelled with Escape or Cancel. Existing archives are
   never replaced.
 
-The kernel grants the built-in File Manager write access to `/data/home` and `/ext/home`. Other locations remain browse-only. The current home directories are shared; per-user ownership and permissions are still pending. Each home has a private `.os-trash` directory. Trash supports regular files and directories, and recursive permanent deletion does not follow symbolic links. Deletion has a depth limit of 32. The `/ext` volume is volatile. File selections use the standard Wayland clipboard with `text/uri-list` and `x-special/gnome-copied-files`. One local item is supported per selection. The URI-list format represents a copy. Copying symbolic links or special files reports an error. Copies do not preserve metadata. Cross-volume moves preserve ordinary permission bits and reject special mode bits. Ownership and timestamps are not preserved.
+The kernel grants the built-in File Manager write access to `/data/home` and `/ext/home`. Other locations remain browse-only. The current home directories are shared; per-user ownership and permissions are still pending. Each home has a private `.os-trash` directory. Trash supports regular files and directories, and recursive permanent deletion does not follow symbolic links. Deletion has a depth limit of 32. The `/ext` volume is volatile. File selections use the standard Wayland clipboard with `text/uri-list` and `x-special/gnome-copied-files`. Select items with Ctrl+click, extend a range with Shift+click or Shift+arrow,
+and select the current directory with Ctrl+A. Selection spans pages and is
+bounded by the 256 entries loaded by File Manager. Copy, cut, paste, move to
+Trash, restore and permanent deletion operate on the selected items. Rename
+and ZIP creation require one item. A batch reports successful and failed
+counts and never replaces an existing destination. A cut selection is
+cleared after any successful move, including a partial batch.
+
+The URI-list format represents a copy. The GNOME format also carries the
+cut operation. Both formats support up to 256 normalized local paths. Copying symbolic links or special files reports an error. Copies do not preserve metadata. Cross-volume moves preserve ordinary permission bits and reject special mode bits. Ownership and timestamps are not preserved.
 
 The built-in handlers receive a bounded, read-only MemoryObject containing
 the selected file. Text handoff accepts up to 4 KiB. BMP handoff accepts up to
@@ -109,3 +125,14 @@ scripts/run-wayland-qemu.ps1 -FileManagerOnly -StageLabel file-manager-test `
 ```
 
 PowerShell uses backticks for line continuation. The test opens the File Manager through the launcher and exercises file creation, renaming, deletion, folder creation, and deletion. It requires an empty volatile home directory before sending edits. The Linux mlibc smoke tests also exercise `renameat2` with an existing target, invalid flags, and a successful rename on both architectures.
+
+## Multi-selection verification
+
+Run `scripts/test-desktop-file-selection-host.ps1` for selection ranges and
+toggles. Run `scripts/test-desktop-file-multiselect-qemu.ps1` for pointer and
+keyboard selection, batch transfer, trash and restore, and cross-window paste.
+
+The address field can be clicked or focused with Ctrl+L or Alt+D. Enter an
+absolute path under `/data` or `/ext` and press Enter to navigate. Escape
+cancels editing. The field supports cursor movement, Home, End, Delete,
+Backspace and Ctrl+A. Paths with traversal or empty components are rejected.

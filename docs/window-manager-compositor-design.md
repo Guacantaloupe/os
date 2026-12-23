@@ -17,6 +17,25 @@ file by file for its license and notices.
 
 The x86-64 user-mode Wayland server and desktop shell live together in
 [`kernel/user/wayland_framebuffer_demo.c`](../kernel/user/wayland_framebuffer_demo.c).
+Server-side windows use rounded frames and the selected desktop accent. The
+taskbar uses rounded controls and an active-window indicator. On displays at
+least 640 by 240, application buttons use centered icons and show a name tooltip
+after a short hover. Smaller displays retain labeled buttons. On displays at
+least 640 by 240, its right side shows the UTC clock, date and a Notification
+Center button. The button launches the trusted system app or focuses its existing
+window. Smaller displays retain the compact launcher and notification badge.
+Clock text updates when the minute or time format changes. Network, sound,
+battery and quick-settings controls remain outside this taskbar implementation.
+On displays at least 640 by 480, the launcher shows a four-column application
+grid. Arrow keys navigate the grid, search switches to a filtered list without
+moving the search field, and the pin controls manage taskbar pins. Compact
+displays retain the list launcher. Run
+`scripts/test-desktop-launcher-layout-host.ps1` for layout bounds and
+`scripts/test-desktop-launcher-grid-qemu.ps1` for keyboard and pointer input.
+Separate Start-menu pins and a recent-items section remain unimplemented.
+Right-clicking an uncovered desktop area opens the desktop menu. It can refresh
+the scene or launch System Settings and File Manager. Arrow keys and Enter
+activate menu items, and Escape dismisses the menu.
 The current implementation already handles `xdg_toplevel` lifecycle, focus,
 server-side titlebar controls, client-requested and pointer-driven move/resize,
 maximize/fullscreen/minimize, an actions menu, Alt+Tab, keyboard move/resize,
@@ -43,8 +62,14 @@ left/right tiles support dragging their shared divider with a pointer or touch.
 Alt+F8 on either window also adjusts the divider with Left/Right. Enter confirms
 and Escape restores the starting position.
 The divider respects both clients' size limits and the Dock work area. The picker
-inherits the divider position when replacing a window. Each client commits its
-configure independently, so atomic multi-window presentation remains open.
+inherits the divider position when replacing a window. Split configures carry a
+shared revision. After the first matching commit, scene presentation waits up to
+100 ms for the other window's matching commit. A newer request supersedes the
+older revision without extending the hold. Slow clients fall back to normal
+presentation, and locking the session bypasses the hold. Other scene updates
+can be delayed during the hold. General transactions across arbitrary windows
+remain open. The host test runs through
+`scripts/test-desktop-split-transaction-host.ps1`.
 The QEMU regressions are available through
 `scripts/test-desktop-window-controls-qemu.ps1 -SnapPicker`.
 Use `-SplitResize` to check dragging, replacement, keyboard adjustment and cancellation.
@@ -314,3 +339,16 @@ with pointer buttons and keyboard shortcuts on an isolated data disk.
 - [Labwc floating Wayland compositor](https://github.com/labwc/labwc)
 - [Gamescope](https://github.com/ValveSoftware/gamescope)
 - [COSMIC compositor](https://github.com/pop-os/cosmic-comp)
+## Desktop startup and default taskbar apps
+
+The normal desktop session starts the compositor without opening the Welcome
+test window. On a profile without saved taskbar pins, File Manager, System
+Settings and Terminal are pinned in that order. Changing the pins saves the
+selection in the existing two-slot store when `/data` is available. A saved
+empty list remains empty. Without persistent storage, changes last for the
+session. The QEMU acceptance profiles retain an explicit Welcome test window
+and start with no default pins for existing focus and layout tests.
+
+Run `scripts/test-desktop-launcher-grid-qemu.ps1 -DesktopShellBootTest
+-FileManagerIconViewTest -DesktopContextTest` to exercise clean startup,
+default taskbar launch, icon selection, launcher controls and desktop menus.

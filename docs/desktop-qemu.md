@@ -1,0 +1,50 @@
+# Desktop session in QEMU
+
+From the repository root, run the following command to build and open the
+x86-64 desktop in QEMU.
+
+```powershell
+.\scripts\run-desktop.ps1
+```
+
+The desktop starts without a test window. Use the taskbar or Meta+Space to
+launch applications. Closing the QEMU window ends the session. The script
+builds the kernel and desktop from the current source tree and uses the
+available base ESP and build prerequisites.
+
+The default writable data image is `build/desktop-session/data-gpt.img`.
+It is created once and reused across sessions. To use a different existing
+image, pass `-DataDisk <path>`. QEMU writes to that image, so do not attach it
+to two running sessions at the same time.
+
+Use `-ReuseBuild` to skip rebuilding after a successful run. Use `-Headless`
+to check that the desktop starts without opening a QEMU window. Serial logs
+are written under `build/qemu-x86-desktop-session-*.log`.
+
+## Desktop shortcuts
+
+The desktop starts with a File Manager shortcut. Right-click an empty area and
+choose **Add app shortcut** to select a built-in or installed OS application.
+Click an icon to select it, double-click or press Enter to open it, and drag
+it to another grid cell to move it. Dropping onto an occupied cell swaps the
+two shortcuts. Right-click an icon for Open and Remove shortcut. Arrow keys
+move the selection, Delete removes the shortcut, and Escape clears selection.
+Removing a shortcut leaves the application installed.
+
+The layout is saved in two checksummed records under `/data/system` when the
+data volume is available. Without it, changes last for the current session.
+Files and folders in `/data/home/Desktop` appear as desktop icons. If the data
+home is unavailable, the desktop uses `/ext/home/Desktop`. Right-click an
+empty area to open the desktop folder or create a folder. Right-click a file
+or folder to open it, reveal it in File Manager, or move it to Trash after
+confirmation. Dragging changes its grid position. Hidden entries and symbolic
+links are not displayed. The grid has 64 shared slots for files and shortcuts.
+File positions are saved on the data volume. Opening a regular file uses the
+available native handlers, and unsupported files are selected in File Manager.
+
+Run `.\scripts\test-desktop-icon-layout-host.ps1` for layout validation
+and `.\scripts\test-desktop-icons-qemu.ps1` for creation, drag, double-click,
+removal and recovery across three boots using a disposable data image.
+Run `.\scripts\test-desktop-file-icons-host.ps1` for file layout checks and
+`.\scripts\test-desktop-files-qemu.ps1` for file opening, movement, trash and
+recovery across three boots.

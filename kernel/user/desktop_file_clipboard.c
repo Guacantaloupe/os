@@ -98,3 +98,55 @@ int os_file_clipboard_decode(const char *data, size_t length, int gnome,
     }
     return seen ? 0 : -1;
 }
+
+int os_file_clipboard_encode_list(const os_file_clipboard_path_t *paths, size_t count,
+                                  int cut, int gnome, char *output, size_t capacity,
+                                  size_t *length) {
+    if (!paths || !count || count > OS_FILE_CLIPBOARD_LIST_LIMIT || !output || !length)
+        return -1;
+    size_t used = 0;
+    for (size_t i = 0; i < count; ++i) {
+        size_t written = 0;
+        if (os_file_clipboard_encode(paths[i], cut, gnome && i == 0,
+                output + used, capacity - used, &written) != 0) return -1;
+        used += written;
+    }
+    *length = used;
+    return 0;
+}
+
+int os_file_clipboard_decode_list(const char *data, size_t length, int gnome,
+                                  os_file_clipboard_path_t *paths, size_t capacity,
+                                  size_t *count, int *cut) {
+    if (!data || !length || length > OS_FILE_CLIPBOARD_LIST_PAYLOAD_MAX || !paths ||
+        !capacity || !count || !cut) return -1;
+    *count = 0;
+    *cut = 0;
+    size_t pos = 0, found = 0;
+    if (gnome) {
+        if (length >= 4U && !memcmp(data, "cut\n", 4U)) { *cut = 1; pos = 4U; }
+        else if (length >= 5U && !memcmp(data, "copy\n", 5U)) pos = 5U;
+        else return -1;
+    }
+    while (pos < length) {
+        size_t end = pos;
+        while (end < length && data[end] != '\n') ++end;
+        size_t line_end = end;
+        if (line_end > pos && data[line_end - 1U] == '\r') --line_end;
+        if (line_end == pos || data[pos] == '#') {
+            if (gnome) return -1;
+        } else {
+            if (found >= capacity || found >= OS_FILE_CLIPBOARD_LIST_LIMIT) return -1;
+            int ignored_cut;
+            if (os_file_clipboard_decode(data + pos, line_end - pos, 0,
+                    paths[found], sizeof(paths[found]), &ignored_cut) != 0) return -1;
+            for (size_t i = 0; i < found; ++i)
+                if (!strcmp(paths[i], paths[found])) return -1;
+            ++found;
+        }
+        pos = end < length ? end + 1U : length;
+    }
+    if (!found) return -1;
+    *count = found;
+    return 0;
+}

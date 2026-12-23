@@ -1,5 +1,6 @@
 #define _GNU_SOURCE
 #include <errno.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <sched.h>
@@ -27,12 +28,16 @@
 #include <unistd.h>
 #include "desktop_shortcuts.h"
 #include "desktop_resize_transaction.h"
+#include "desktop_split_transaction.h"
 #include "desktop_data_handlers.h"
 #include "desktop_window_transition.h"
 #include "os_desktop_icons.h"
 #include "desktop_launcher_search.h"
 #include "desktop_notification_store.h"
 #include "desktop_dock_pins.h"
+#include "desktop_icon_layout.h"
+#include "desktop_file_icons.h"
+#include "desktop_launcher_layout.h"
 #include "desktop_installed_catalog.h"
 #include "os_shell_font.h"
 #include "session_lock.h"
@@ -100,6 +105,8 @@ _Static_assert(SESSION_LOCK_SALT_SIZE == 16 && SESSION_LOCK_DIGEST_SIZE == 32,
 #include "os_image_cover.h"
 #include "desktop_window_layout.h"
 #include "desktop_window_snap.h"
+#include "desktop_accent.h"
+#include "desktop_taskbar_layout.h"
 
 _Static_assert(OS_WINDOW_SNAP_DISTANCE == OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE,
                "window snap default must match the desktop ABI");
@@ -125,6 +132,10 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_APP_MENU_WIDTH 360U
 #define WL_DEMO_APP_MENU_HEADER_HEIGHT 48U
 #define WL_DEMO_APP_MENU_ROW_HEIGHT 36U
+#define WL_DEMO_DESKTOP_MENU_WIDTH 216U
+#define WL_DEMO_DESKTOP_MENU_ROW_HEIGHT 36U
+#define WL_DEMO_DESKTOP_MENU_ROWS 6U
+#define WL_DEMO_DESKTOP_MENU_HEIGHT (8U + WL_DEMO_DESKTOP_MENU_ROWS * WL_DEMO_DESKTOP_MENU_ROW_HEIGHT)
 #define WL_DEMO_MAX_DESKTOP_APPS \
     (OS_BUILTIN_APP_COUNT + OS_APP_MANAGER_INSTALLED_LIMIT)
 #define WL_DEMO_MAX_SURFACES 64U
@@ -485,6 +496,12 @@ typedef struct {
 } desktop_launch_activation_t;
 
 typedef struct {
+    uint64_t instance_id;
+    uint32_t expires_at_ms;
+    desktop_file_item_t item;
+} desktop_pending_file_t;
+
+typedef struct {
     char token[WL_DEMO_ACTIVATION_TOKEN_CHARS + 1U];
     int done;
     int valid;
@@ -496,6 +513,7 @@ typedef struct {
     int32_t popup_x, popup_y, popup_width, popup_height;
     desktop_resize_anchor_t resize_anchor;
     desktop_window_configure_t window_transition;
+    uint64_t split_revision;
 } xdg_configure_state_t;
 
 typedef struct {
@@ -608,6 +626,8 @@ enum {
 
 struct compositor_state {
     uint32_t scene_defer_count;
+    desktop_split_transaction_t split_presentation;
+    int split_staging, split_repaint_pending;
     session_lock_t session_lock;
     uint8_t session_lock_shift;
     int session_lock_persistence;
@@ -774,6 +794,22 @@ struct compositor_state {
     uint32_t window_menu_wait_release_mask;
     uint32_t window_menu_swallow_release_mask;
     int window_menu_button_down;
+    int desktop_context_open;
+    int32_t desktop_context_x, desktop_context_y, desktop_context_hover;
+    desktop_icon_layout_t desktop_icons;
+    desktop_file_layout_t desktop_files;
+    uint8_t desktop_file_kinds[DESKTOP_ICON_SLOTS];
+    unsigned desktop_files_slot, desktop_files_volume;
+    uint64_t desktop_files_next_scan_ms;
+    desktop_pending_file_t desktop_pending_files[16];
+    unsigned desktop_icons_slot;
+    unsigned desktop_context_icon;
+    unsigned desktop_icon_selected, desktop_icon_pressed, desktop_icon_last;
+    unsigned desktop_icon_drop;
+    int32_t desktop_icon_press_x, desktop_icon_press_y;
+    int desktop_icon_dragging, desktop_icon_picker;
+    uint64_t desktop_icon_last_ms;
+    uint8_t desktop_icon_key_owned[128];
     int32_t interactive_pointer_x;
     int32_t interactive_pointer_y;
     int32_t interactive_surface_x;
@@ -888,6 +924,13 @@ struct compositor_state {
     int show_dock;
     int dock_auto_hide;
     uint32_t window_snap_distance;
+    uint32_t desktop_accent;
+    char dock_clock_time[16];
+    char dock_clock_date[16];
+    uint32_t dock_clock_poll_ticks;
+    uint32_t dock_hover_slot;
+    uint64_t dock_hover_since_ms;
+    int dock_tooltip_visible;
     int dock_touch_revealed;
     int pointer_available;
     int keyboard_available;
@@ -1057,6 +1100,7 @@ struct surface_state {
     int acknowledged_resize_ready;
     desktop_resize_transaction_t resize_transaction;
     int acknowledged_window_ready;
+    int presentation_commit_pending;
     desktop_window_transition_t window_transition;
     region_rect_t input_region[WL_DEMO_MAX_REGION_RECTS];
     uint32_t input_region_count;
@@ -1390,6 +1434,7 @@ typedef struct {
 static compositor_state_t g_compositor;
 
 static void render_scene(compositor_state_t *state);
+static void render_pointer_update(compositor_state_t *state);
 static uint64_t compositor_monotonic_milliseconds(void);
 static void input_popup_reposition_all(compositor_state_t *state);
 static void input_popup_pointer_reevaluate(compositor_state_t *state);
@@ -1413,6 +1458,13 @@ static uint32_t window_collect(compositor_state_t *state,
 static uint32_t dock_item_collect(compositor_state_t *state,
                                  dock_item_t *items);
 static int desktop_dock_pins_load(compositor_state_t *state);
+static int desktop_icons_load(compositor_state_t *state);
+static int desktop_icons_commit(compositor_state_t *state,
+                                const desktop_icon_layout_t *next);
+static int desktop_files_refresh(compositor_state_t *state, int force);
+static int desktop_files_load(compositor_state_t *state);
+static int desktop_files_commit(compositor_state_t *state,
+                                const desktop_file_layout_t *next);
 static int desktop_dock_pin_toggle(compositor_state_t *state, uint32_t index);
 static int desktop_dock_pin_launch(compositor_state_t *state, uint64_t entry_id);
 static void render_dock(compositor_state_t *state, uint32_t width,
@@ -1703,6 +1755,10 @@ static int xdg_surface_configure_send(
         record->resize_anchor = surface->resize_transaction.latest;
     if (surface->xdg_toplevel_resource && surface->window_transition.pending)
         record->window_transition = surface->window_transition.latest;
+    if (surface->compositor && surface->compositor->split_staging &&
+        desktop_split_contains(&surface->compositor->split_presentation,
+                               surface->desktop_window_id))
+        record->split_revision = surface->compositor->split_presentation.revision;
     xdg_surface_send_configure(surface->xdg_surface_resource,
                                surface->configure_serial);
     return 0;
@@ -1767,7 +1823,17 @@ static desktop_window_mode_t window_visible_mode(const surface_state_t *surface)
                                                : window_requested_mode(surface);
 }
 
+static void window_split_presentation_cancel(compositor_state_t *state) {
+    if (!state || !state->split_presentation.active) return;
+    if (state->split_presentation.holding) state->split_repaint_pending = 1;
+    desktop_split_cancel(&state->split_presentation);
+}
+
 static void window_transition_begin(surface_state_t *surface) {
+    if (surface && surface->compositor && !surface->compositor->split_staging &&
+        desktop_split_contains(&surface->compositor->split_presentation,
+                               surface->desktop_window_id))
+        window_split_presentation_cancel(surface->compositor);
     if (!surface || !surface->initial_configure_sent || !surface->pixels ||
         !surface->width || !surface->height) return;
     int32_t gx = 0, gy = 0;
@@ -2177,6 +2243,10 @@ static void xdg_toplevel_send_state_configure(surface_state_t *surface) {
 static void window_minimized_set(surface_state_t *surface, int minimized) {
     if (!surface || surface->minimized == (minimized != 0)) return;
     surface->minimized = minimized != 0;
+    if (surface->minimized && surface->compositor &&
+        desktop_split_contains(&surface->compositor->split_presentation,
+                               surface->desktop_window_id))
+        window_split_presentation_cancel(surface->compositor);
     if (surface->minimized && surface->compositor) {
         compositor_state_t *state = surface->compositor;
         if (surface->desktop_window_id && (state->split_left_id == surface->desktop_window_id ||
@@ -2390,6 +2460,9 @@ static void surface_resource_destroy(struct wl_resource *resource) {
     if (!surface) return;
     surface_set_pending_buffer(surface, NULL);
     compositor_state_t *state = surface->compositor;
+    if (state && desktop_split_contains(&state->split_presentation,
+                                       surface->desktop_window_id))
+        window_split_presentation_cancel(state);
     surface_presentation_feedback_finish(surface, 0);
     if (surface->input_popup_resource)
         wl_resource_destroy(surface->input_popup_resource);
@@ -3507,7 +3580,7 @@ static void window_snap_preview_render(compositor_state_t *state,
 }
 
 static void dock_fill_round_rect(compositor_state_t *state, uint32_t screen_width,
-                                 uint32_t screen_height, uint32_t x, uint32_t y,
+                                 uint32_t screen_height, int64_t x, int64_t y,
                                  uint32_t width, uint32_t height, uint32_t radius,
                                  uint32_t color) {
     if (!width || !height) return;
@@ -3626,6 +3699,75 @@ static int window_menu_row_at(const compositor_state_t *state,
         return -1;
     return (y - state->window_menu_y - 4) /
            (int32_t)WL_DEMO_WINDOW_MENU_ROW_HEIGHT;
+}
+
+static unsigned desktop_context_rows(const compositor_state_t *state) {
+    if (!state || !state->desktop_context_icon) return WL_DEMO_DESKTOP_MENU_ROWS;
+    unsigned slot = state->desktop_context_icon - 1U;
+    return slot < DESKTOP_ICON_SLOTS && state->desktop_file_kinds[slot] ? 3U : 2U;
+}
+
+static unsigned desktop_context_height(const compositor_state_t *state) {
+    return 8U + desktop_context_rows(state) * WL_DEMO_DESKTOP_MENU_ROW_HEIGHT;
+}
+
+static int desktop_context_row_at(const compositor_state_t *state,
+                                  int32_t x, int32_t y) {
+    if (!state || !state->desktop_context_open ||
+        x < state->desktop_context_x || y < state->desktop_context_y + 4 ||
+        x >= state->desktop_context_x + (int32_t)WL_DEMO_DESKTOP_MENU_WIDTH ||
+        y >= state->desktop_context_y + (int32_t)desktop_context_height(state) - 4)
+        return -1;
+    return (y - state->desktop_context_y - 4) /
+           (int32_t)WL_DEMO_DESKTOP_MENU_ROW_HEIGHT;
+}
+
+static int desktop_context_show(compositor_state_t *state, int32_t x, int32_t y) {
+    if (!state || state->screen.width < WL_DEMO_DESKTOP_MENU_WIDTH + 8U ||
+        state->screen.height < WL_DEMO_DESKTOP_MENU_HEIGHT + 56U) return 0;
+    state->desktop_context_icon = 0;
+    int32_t right = (int32_t)(state->screen.width - WL_DEMO_DESKTOP_MENU_WIDTH - 4U);
+    int32_t bottom = (int32_t)(state->screen.height -
+        WL_DEMO_DESKTOP_MENU_HEIGHT - dock_height((uint32_t)state->screen.height) - 4U);
+    state->desktop_context_x = x < 4 ? 4 : x > right ? right : x;
+    state->desktop_context_y = y < 4 ? 4 : y > bottom ? bottom : y;
+    state->desktop_context_hover = -1;
+    state->desktop_context_open = 1;
+    return 1;
+}
+
+static void render_desktop_context(compositor_state_t *state,
+                                   uint32_t width, uint32_t height) {
+    if (!state || !state->desktop_context_open) return;
+    uint32_t x = (uint32_t)state->desktop_context_x;
+    uint32_t y = (uint32_t)state->desktop_context_y;
+    uint32_t menu_height = desktop_context_height(state);
+    dock_fill_round_rect(state, width, height, x + 3U, y + 3U,
+        WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, 0xff080b10U);
+    dock_fill_round_rect(state, width, height, x, y,
+        WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, 0xff52647aU);
+    dock_fill_round_rect(state, width, height, x + 1U, y + 1U,
+        WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U,
+        9U, 0xff1c2633U);
+    static const char *const labels[] = {
+        "Refresh desktop", "System Settings", "File Manager", "Add app shortcut",
+        "Open desktop folder", "New folder"
+    };
+    static const char *const icon_labels[] = {"Open", "Remove shortcut"};
+    static const char *const file_labels[] = {"Open", "Show in File Manager", "Move to Trash"};
+    int file_icon = state->desktop_context_icon &&
+        state->desktop_file_kinds[state->desktop_context_icon - 1U];
+    for (uint32_t row = 0; row < desktop_context_rows(state); ++row) {
+        uint32_t row_y = y + 4U + row * WL_DEMO_DESKTOP_MENU_ROW_HEIGHT;
+        if ((int32_t)row == state->desktop_context_hover)
+            dock_fill_round_rect(state, width, height, x + 5U, row_y,
+                WL_DEMO_DESKTOP_MENU_WIDTH - 10U, WL_DEMO_DESKTOP_MENU_ROW_HEIGHT,
+                7U, os_desktop_accent_colors(state->desktop_accent).selection);
+        os_shell_font_draw(state->scene_pixels, width, height,
+            file_icon ? file_labels[row] : state->desktop_context_icon ? icon_labels[row] : labels[row],
+            (int32_t)(x + 16U), (int32_t)(row_y + 9U),
+            WL_DEMO_DESKTOP_MENU_WIDTH - 32U, 0xffedf4fbU);
+    }
 }
 
 static void render_window_menu(compositor_state_t *state,
@@ -3859,6 +4001,7 @@ static void render_window_decoration(compositor_state_t *state,
                      visible.tiled_edge != WINDOW_TILE_NONE) &&
                     !visible.fullscreen;
     int active = window_surface_root(state->keyboard_focus) == surface;
+    os_desktop_accent_colors_t accent = os_desktop_accent_colors(state->desktop_accent);
     int64_t caption_top = window_y - WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
     uint32_t inset = maximized ? 0U : WL_DEMO_DECORATION_BORDER;
     uint32_t caption_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT - inset;
@@ -3869,13 +4012,27 @@ static void render_window_decoration(compositor_state_t *state,
                                2U * WL_DEMO_DECORATION_BORDER;
         uint32_t frame_height = (uint32_t)geometry_height +
             WL_DEMO_DECORATION_TITLEBAR_HEIGHT + WL_DEMO_DECORATION_BORDER;
-        dock_fill_rect(state, width, height, frame_x, frame_y,
-                       frame_width, frame_height,
-                       active ? 0xff4d8eb8U : 0xff344354U);
+        dock_fill_round_rect(state, width, height, frame_x, frame_y,
+                             frame_width, frame_height, 10U,
+                             active ? accent.border : 0xff344354U);
+        if (frame_width > 20U && frame_height > 20U) {
+            uint32_t inner = active ? accent.caption : 0xff29333fU;
+            dock_fill_rect(state, width, height, frame_x + 10, frame_y + 1,
+                           frame_width - 20U, WL_DEMO_DECORATION_BORDER - 1U, inner);
+            dock_fill_rect(state, width, height, frame_x + 1, frame_y + 10,
+                           WL_DEMO_DECORATION_BORDER - 1U, frame_height - 20U, inner);
+            dock_fill_rect(state, width, height,
+                           frame_x + frame_width - WL_DEMO_DECORATION_BORDER + 1,
+                           frame_y + 10, WL_DEMO_DECORATION_BORDER - 1U,
+                           frame_height - 20U, inner);
+            dock_fill_rect(state, width, height, frame_x + 10,
+                           frame_y + frame_height - WL_DEMO_DECORATION_BORDER + 1,
+                           frame_width - 20U, WL_DEMO_DECORATION_BORDER - 1U, inner);
+        }
     }
     dock_fill_rect(state, width, height, window_x, caption_top + inset,
                    (uint32_t)geometry_width, caption_height,
-                   active ? 0xff29465fU : 0xff29333fU);
+                   active ? accent.caption : 0xff29333fU);
 
     uint32_t button_width = window_decoration_control_width(
         (uint32_t)geometry_width);
@@ -3893,7 +4050,7 @@ static void render_window_decoration(compositor_state_t *state,
             : index == 1U ? WINDOW_DECORATION_HIT_MAXIMIZE
                           : WINDOW_DECORATION_HIT_CLOSE;
         int64_t button_x = buttons_left + (int64_t)index * button_width;
-        uint32_t background = active ? 0xff29465fU : 0xff29333fU;
+        uint32_t background = active ? accent.caption : 0xff29333fU;
         if (pressed_action == action)
             background = action == WINDOW_DECORATION_HIT_CLOSE
                 ? 0xffa52b38U : 0xff526b82U;
@@ -3948,6 +4105,19 @@ static void render_window_decoration(compositor_state_t *state,
     uint32_t title_x = window_x >= 0
         ? (uint32_t)window_x + 5U : 5U;
     uint32_t reserved = 3U * button_width + 10U;
+    if (window_x >= 0 && caption_top + inset >= 0 && caption_height >= 20U &&
+        geometry_width > (int32_t)(reserved + 34U)) {
+        uint32_t icon_y = (uint32_t)(caption_top + inset) + (caption_height - 20U) / 2U;
+        if (application)
+            os_desktop_icon_draw(state->scene_pixels, width, height,
+                                 surface->app_entry_id, title_x, icon_y, 20U);
+        else if (surface->toplevel_icon_pixels)
+            dock_draw_icon(state, width, height, surface, title_x, icon_y, 20U);
+        else
+            os_desktop_icon_draw(state->scene_pixels, width, height, 0, title_x, icon_y, 20U);
+        title_x += 26U;
+        reserved += 26U;
+    }
     uint32_t title_width = geometry_width > (int32_t)(reserved + 5U)
         ? (uint32_t)geometry_width - reserved - 5U : 0U;
     if (caption_top + inset >= 0 && caption_height >= OS_SHELL_FONT_HEIGHT)
@@ -3960,12 +4130,14 @@ static void dock_layout(uint32_t screen_width, uint32_t screen_height,
                         uint32_t count, uint32_t *top, uint32_t *start_x,
                         uint32_t *button_width, uint32_t *gap) {
     uint32_t bar_height = dock_height(screen_height);
+    *top = screen_height - bar_height;
+    if (os_taskbar_compact_layout(screen_width, screen_height, count,
+                                  start_x, button_width, gap)) return;
     uint32_t left = screen_width >= 320U ? 96U :
         screen_width >= 120U ? 58U :
         screen_width >= 48U ? 32U : screen_width;
     uint32_t available = screen_width > left + 8U
         ? screen_width - left - 8U : 0U;
-    *top = screen_height - bar_height;
     *gap = count > 1U ? 4U : 0U;
     if (!count || !available) {
         *start_x = left;
@@ -4138,8 +4310,27 @@ static int32_t dock_launcher_match_row(const compositor_state_t *state,
     return -1;
 }
 
+static int dock_launcher_wide(const compositor_state_t *state) {
+    return state &&
+        state->screen.width >= 640U && state->screen.height >= 480U;
+}
+
+static int dock_launcher_grid(const compositor_state_t *state) {
+    return dock_launcher_wide(state) && !state->dock_launcher_query.length;
+}
+
 static uint32_t dock_launcher_row_limit(const compositor_state_t *state) {
     uint32_t height = (uint32_t)state->screen.height;
+    if (dock_launcher_wide(state)) {
+        if (dock_launcher_grid(state))
+            return os_launcher_grid_capacity_rows(height, dock_height(height),
+                WL_DEMO_APP_MENU_HEADER_HEIGHT) * WL_DEMO_APP_GRID_COLUMNS;
+        uint32_t panel = os_launcher_wide_height(height, dock_height(height),
+            WL_DEMO_APP_MENU_HEADER_HEIGHT, desktop_application_count(state));
+        uint32_t rows = (panel - 4U - WL_DEMO_APP_MENU_HEADER_HEIGHT) /
+                        WL_DEMO_APP_MENU_ROW_HEIGHT;
+        return rows ? rows : 1U;
+    }
     uint32_t reserved = dock_height(height) + WL_DEMO_APP_MENU_HEADER_HEIGHT + 12U;
     uint32_t rows = height > reserved
         ? (height - reserved) / WL_DEMO_APP_MENU_ROW_HEIGHT : 0U;
@@ -4148,6 +4339,13 @@ static uint32_t dock_launcher_row_limit(const compositor_state_t *state) {
 
 static void dock_launcher_reveal_row(compositor_state_t *state, uint32_t row) {
     uint32_t limit = dock_launcher_row_limit(state);
+    if (dock_launcher_grid(state)) {
+        uint32_t aligned = row / WL_DEMO_APP_GRID_COLUMNS * WL_DEMO_APP_GRID_COLUMNS;
+        if (row < state->dock_launcher_first_row) state->dock_launcher_first_row = aligned;
+        else if (row >= state->dock_launcher_first_row + limit)
+            state->dock_launcher_first_row = aligned + WL_DEMO_APP_GRID_COLUMNS - limit;
+        return;
+    }
     if (row < state->dock_launcher_first_row)
         state->dock_launcher_first_row = row;
     else if (row >= state->dock_launcher_first_row + limit)
@@ -4156,6 +4354,7 @@ static void dock_launcher_reveal_row(compositor_state_t *state, uint32_t row) {
 
 static void dock_launcher_open(compositor_state_t *state) {
     if (!state) return;
+    state->desktop_icon_picker = 0;
     if (desktop_installed_catalog_refresh(state) == 0)
         state->dock_launcher_catalog_generation =
             state->app_catalog_generation;
@@ -4194,7 +4393,7 @@ static int dock_workspace_indicator_at(const compositor_state_t *state,
     uint32_t left = dock_launcher_button_x(width) +
         dock_launcher_button_width(width) + 8U;
     uint32_t top = height - dock_height(height);
-    return x >= (int32_t)left && x < (int32_t)(left + 24U) &&
+    return x >= (int32_t)left && x < (int32_t)(left + 30U) &&
         y >= (int32_t)top && y < (int32_t)height;
 }
 
@@ -4219,14 +4418,17 @@ static void dock_launcher_geometry(const compositor_state_t *state,
     uint32_t screen_width = state ? (uint32_t)state->screen.width : 0;
     uint32_t screen_height = state ? (uint32_t)state->screen.height : 0;
     uint32_t dock_top = screen_height - dock_height(screen_height);
-    uint32_t menu_width = screen_width < WL_DEMO_APP_MENU_WIDTH
-        ? screen_width : WL_DEMO_APP_MENU_WIDTH;
+    int wide = dock_launcher_wide(state);
+    uint32_t preferred_width = wide ? WL_DEMO_APP_GRID_WIDTH : WL_DEMO_APP_MENU_WIDTH;
+    uint32_t menu_width = screen_width < preferred_width ? screen_width : preferred_width;
     uint32_t rows = state ? dock_launcher_match_count(state) : 0;
     uint32_t limit = state ? dock_launcher_row_limit(state) : 1U;
     if (rows > limit) rows = limit;
     if (!rows) rows = 1;
-    uint32_t menu_height = 4U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
-        rows * WL_DEMO_APP_MENU_ROW_HEIGHT;
+    uint32_t menu_height = wide
+        ? os_launcher_wide_height(screen_height, dock_height(screen_height),
+              WL_DEMO_APP_MENU_HEADER_HEIGHT, desktop_application_count(state))
+        : 4U + WL_DEMO_APP_MENU_HEADER_HEIGHT + rows * WL_DEMO_APP_MENU_ROW_HEIGHT;
     uint32_t x = screen_width > menu_width + 16U ? 8U : 0U;
     uint32_t y = dock_top > menu_height + 4U
         ? dock_top - menu_height - 4U : 0U;
@@ -4247,6 +4449,18 @@ static int dock_launcher_row_at(const compositor_state_t *state,
         y < (int32_t)(menu_y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT) ||
         y >= (int32_t)(menu_y + menu_height - 2U))
         return -1;
+    if (dock_launcher_grid(state)) {
+        uint32_t grid_y = menu_y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
+                          WL_DEMO_APP_GRID_HEADING_HEIGHT;
+        if (y < (int32_t)grid_y || x < (int32_t)(menu_x + 8U) ||
+            x >= (int32_t)(menu_x + menu_width - 8U)) return -1;
+        uint32_t cell_width = (menu_width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
+        uint32_t column = ((uint32_t)x - menu_x - 8U) / cell_width;
+        uint32_t row = ((uint32_t)y - grid_y) / WL_DEMO_APP_GRID_CELL_HEIGHT;
+        if (column >= WL_DEMO_APP_GRID_COLUMNS) return -1;
+        return dock_launcher_match_index(state, state->dock_launcher_first_row +
+                                          row * WL_DEMO_APP_GRID_COLUMNS + column);
+    }
     uint32_t row = (uint32_t)((y - (int32_t)menu_y - 2 -
         (int32_t)WL_DEMO_APP_MENU_HEADER_HEIGHT) /
         (int32_t)WL_DEMO_APP_MENU_ROW_HEIGHT);
@@ -4259,9 +4473,11 @@ static int dock_launcher_header_at(const compositor_state_t *state,
     if (!state || !state->dock_launcher_open) return 0;
     dock_launcher_geometry(state, &left, &top, &width, &height);
     (void)height;
+    uint32_t header_height = WL_DEMO_APP_MENU_HEADER_HEIGHT +
+        (dock_launcher_grid(state) ? WL_DEMO_APP_GRID_HEADING_HEIGHT : 0U);
     return x >= (int32_t)left && x < (int32_t)(left + width) &&
            y >= (int32_t)top &&
-           y < (int32_t)(top + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT);
+           y < (int32_t)(top + 2U + header_height);
 }
 
 static int dock_launcher_pin_at(const compositor_state_t *state, int32_t x,
@@ -4269,9 +4485,47 @@ static int dock_launcher_pin_at(const compositor_state_t *state, int32_t x,
     uint32_t left, top, width, height;
     if (dock_launcher_row_at(state, x, y) < 0) return 0;
     dock_launcher_geometry(state, &left, &top, &width, &height);
+    if (dock_launcher_grid(state)) {
+        uint32_t cell_width = (width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
+        uint32_t within_x = ((uint32_t)x - left - 8U) % cell_width;
+        uint32_t within_y = ((uint32_t)y - top - 2U - WL_DEMO_APP_MENU_HEADER_HEIGHT -
+                             WL_DEMO_APP_GRID_HEADING_HEIGHT) % WL_DEMO_APP_GRID_CELL_HEIGHT;
+        return within_x >= cell_width - 24U && within_y < 24U;
+    }
     (void)top;
     (void)height;
     return width >= 56U && x >= (int32_t)(left + width - 48U);
+}
+
+static void dock_grid_draw_label(compositor_state_t *state, uint32_t width,
+        uint32_t height, const char *label, uint32_t x, uint32_t y, uint32_t max_width) {
+    char first[96], second[96] = {0};
+    (void)snprintf(first, sizeof(first), "%s", label ? label : "Application");
+    if (os_shell_font_measure(first) > max_width) {
+        size_t length = strlen(first), split = 0;
+        for (size_t i = 1; i < length; ++i) {
+            char saved = first[i];
+            first[i] = '\0';
+            int fits = os_shell_font_measure(first) <= max_width;
+            first[i] = saved;
+            if (!fits) break;
+            if (saved == ' ') split = i;
+        }
+        if (split) {
+            (void)snprintf(second, sizeof(second), "%s", first + split + 1U);
+            first[split] = '\0';
+        }
+    }
+    uint32_t first_width = os_shell_font_measure(first);
+    os_shell_font_draw(state->scene_pixels, width, height, first,
+        (int32_t)(x + (max_width > first_width ? (max_width - first_width) / 2U : 0U)),
+        (int32_t)y, max_width, 0xffedf4fbU);
+    if (second[0]) {
+        uint32_t second_width = os_shell_font_measure(second);
+        os_shell_font_draw(state->scene_pixels, width, height, second,
+            (int32_t)(x + (max_width > second_width ? (max_width - second_width) / 2U : 0U)),
+            (int32_t)(y + OS_SHELL_FONT_HEIGHT), max_width, 0xffedf4fbU);
+    }
 }
 
 static void render_dock_launcher(compositor_state_t *state,
@@ -4297,15 +4551,67 @@ static void render_dock_launcher(compositor_state_t *state,
     if (width >= 32U) {
         dock_fill_round_rect(state, screen_width, screen_height, x + 10U, y + 7U,
                              width - 20U, 34U, 8U, 0xff303f50U);
+        if (width >= 120U) {
+            dock_fill_round_rect(state, screen_width, screen_height, x + 20U, y + 17U,
+                                 11U, 11U, 5U, 0xffb9caddU);
+            dock_fill_round_rect(state, screen_width, screen_height, x + 22U, y + 19U,
+                                 7U, 7U, 3U, 0xff303f50U);
+            dock_fill_round_rect(state, screen_width, screen_height, x + 29U, y + 26U,
+                                 3U, 3U, 1U, 0xffb9caddU);
+            dock_fill_round_rect(state, screen_width, screen_height, x + 31U, y + 28U,
+                                 3U, 3U, 1U, 0xffb9caddU);
+        }
         os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
             state->dock_launcher_query.length ? search : "Search applications",
-            (int32_t)(x + 22U), (int32_t)(y + 14U), width - 44U, 0xffb9caddU);
+            (int32_t)(x + (width >= 120U ? 42U : 22U)), (int32_t)(y + 14U),
+            width > 64U ? width - 64U : 0U, 0xffb9caddU);
     }
     uint32_t count = dock_launcher_match_count(state);
     if (!count) {
         dock_draw_text(state, screen_width, screen_height, "NO MATCHES",
             x + 10U, y + WL_DEMO_APP_MENU_HEADER_HEIGHT + 10U,
             width > 20U ? width - 20U : 0U, 0xff9eacbdU);
+        return;
+    }
+    if (dock_launcher_grid(state)) {
+        os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
+            state->desktop_icon_picker ? "Add desktop shortcut" : "Applications",
+            (int32_t)(x + 14U), (int32_t)(y + WL_DEMO_APP_MENU_HEADER_HEIGHT + 2U),
+            200U, 0xffedf4fbU);
+        os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
+            state->desktop_icon_picker ? "Choose an app" : "Right-click to pin",
+            (int32_t)(x + width - 164U), (int32_t)(y + WL_DEMO_APP_MENU_HEADER_HEIGHT + 2U),
+            156U, 0xff9eacbdU);
+        uint32_t cell_width = (width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
+        uint32_t grid_y = y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT + WL_DEMO_APP_GRID_HEADING_HEIGHT;
+        for (uint32_t cell = 0; cell < dock_launcher_row_limit(state) &&
+             cell + state->dock_launcher_first_row < count; ++cell) {
+            int32_t index = dock_launcher_match_index(state, state->dock_launcher_first_row + cell);
+            if (index < 0) break;
+            uint32_t cx = x + 8U + (cell % WL_DEMO_APP_GRID_COLUMNS) * cell_width;
+            uint32_t cy = grid_y + (cell / WL_DEMO_APP_GRID_COLUMNS) * WL_DEMO_APP_GRID_CELL_HEIGHT;
+            if (index == state->dock_launcher_hover_row)
+                dock_fill_round_rect(state, screen_width, screen_height, cx + 2U, cy + 2U,
+                                     cell_width - 4U, WL_DEMO_APP_GRID_CELL_HEIGHT - 4U,
+                                     8U, os_desktop_accent_colors(state->desktop_accent).selection);
+            uint32_t icon_x = cx + (cell_width - 36U) / 2U;
+            os_desktop_icon_draw(state->scene_pixels, screen_width, screen_height,
+                desktop_application_entry_id(state, (uint32_t)index), icon_x, cy + 6U, 36U);
+            dock_grid_draw_label(state, screen_width, screen_height,
+                desktop_application_name(state, (uint32_t)index), cx + 6U, cy + 45U, cell_width - 12U);
+            int pinned = desktop_dock_pins_index(&state->dock_pins,
+                desktop_application_entry_id(state, (uint32_t)index)) >= 0;
+            if (!state->desktop_icon_picker && (pinned || index == state->dock_launcher_hover_row)) {
+                uint32_t pin_x = cx + cell_width - 19U;
+                uint32_t color = pinned ? 0xff74c7f3U : 0xff9eacbdU;
+                dock_fill_round_rect(state, screen_width, screen_height, pin_x, cy + 5U,
+                                     10U, 8U, 3U, color);
+                dock_fill_round_rect(state, screen_width, screen_height, pin_x - 1U, cy + 12U,
+                                     12U, 3U, 1U, color);
+                dock_fill_round_rect(state, screen_width, screen_height, pin_x + 4U, cy + 14U,
+                                     2U, 5U, 1U, color);
+            }
+        }
         return;
     }
     for (uint32_t row = 0; row < dock_launcher_row_limit(state) &&
@@ -4331,7 +4637,7 @@ static void render_dock_launcher(compositor_state_t *state,
             dock_draw_text(state, screen_width, screen_height,
                 desktop_application_name(state, (uint32_t)index),
                 x + 10U, row_y + 8U, width > 64U ? width - 64U : 0U, 0xffedf4fbU);
-        if (width >= 56U) {
+        if (width >= 56U && !state->desktop_icon_picker) {
             int pinned = desktop_dock_pins_index(&state->dock_pins,
                 desktop_application_entry_id(state, (uint32_t)index)) >= 0;
             if (width >= 96U)
@@ -4380,11 +4686,372 @@ static int dock_application_launch(compositor_state_t *state, uint32_t index) {
     return -1;
 }
 
+static unsigned desktop_file_volume(void) {
+    struct stat info;
+    return stat("/data/home", &info) == 0 && S_ISDIR(info.st_mode)
+        ? DESKTOP_FILE_VOLUME_DATA : DESKTOP_FILE_VOLUME_EXT;
+}
+
+static const char *desktop_file_root(unsigned volume) {
+    return volume == DESKTOP_FILE_VOLUME_DATA ? "/data/home/Desktop" :
+           volume == DESKTOP_FILE_VOLUME_EXT ? "/ext/home/Desktop" : NULL;
+}
+
+static int desktop_file_launch(compositor_state_t *state, unsigned slot, unsigned action) {
+    if (!state || state->app_launcher_endpoint_handle < 0 ||
+        action < DESKTOP_FILE_OPEN || action > DESKTOP_FILE_NEW_FOLDER) return -1;
+    desktop_file_item_t item = {
+        .magic = DESKTOP_FILE_ITEM_MAGIC, .version = 1U,
+        .volume = desktop_file_volume(), .action = action
+    };
+    if (action < DESKTOP_FILE_OPEN_ROOT) {
+        if (slot >= DESKTOP_ICON_SLOTS || !state->desktop_file_kinds[slot]) return -1;
+        memcpy(item.name, state->desktop_files.names[slot], sizeof(item.name));
+        item.volume = state->desktop_files_volume;
+    }
+    if (!desktop_file_item_valid(&item)) return -1;
+    uint32_t now = input_time_milliseconds();
+    unsigned free_slot = 16U;
+    for (unsigned i = 0; i < 16U; ++i) {
+        desktop_pending_file_t *pending = &state->desktop_pending_files[i];
+        if (!pending->instance_id || (int32_t)(now - pending->expires_at_ms) >= 0) {
+            memset(pending, 0, sizeof(*pending));
+            if (free_slot == 16U) free_slot = i;
+        }
+    }
+    if (free_slot == 16U) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_APP_MANAGER_REQUEST_LABEL;
+    request.data[0] = OS_APP_MANAGER_OP_LAUNCH;
+    request.data[1] = OS_APP_ENTRY_FILE_MANAGER;
+    if (syscall(OS_LINUX_SYS_ENDPOINT_CALL, (uint64_t)state->app_launcher_endpoint_handle,
+                (uintptr_t)&request) != 0 ||
+        request.label != OS_APP_MANAGER_REPLY_LABEL ||
+        request.data[0] != OS_APP_MANAGER_STATUS_OK || !request.data[1] ||
+        request.cap_flags || request.cap_handle >= 0) return -1;
+    desktop_pending_file_t *pending = &state->desktop_pending_files[free_slot];
+    pending->instance_id = request.data[1];
+    pending->expires_at_ms = now + 60000U;
+    pending->item = item;
+    desktop_launch_activation_enqueue(state, request.data[1]);
+    state->desktop_icon_selected = 0;
+    printf("Desktop file action launched action=%u instance=%llu\n",
+           action, (unsigned long long)request.data[1]);
+    fflush(stdout);
+    return 0;
+}
+
+/* Desktop icons occupy a grid below the top edge and above the taskbar. */
+static unsigned desktop_icon_columns(const compositor_state_t *state) {
+    if (!state || state->screen.width < 104) return 0;
+    return ((unsigned)state->screen.width - 16U) / 88U;
+}
+
+static int desktop_icon_cell(const compositor_state_t *state, unsigned slot,
+                             uint32_t *x, uint32_t *y) {
+    unsigned columns = desktop_icon_columns(state);
+    if (!columns || slot >= DESKTOP_ICON_SLOTS) return 0;
+    uint64_t left = 12U + (uint64_t)(slot % columns) * 88U;
+    uint64_t top = 8U + (uint64_t)(slot / columns) * 96U;
+    unsigned height = (unsigned)state->screen.height;
+    unsigned dock = dock_height(height);
+    if (height <= dock + 8U || top + 88U > height - dock ||
+        left + 80U > (unsigned)state->screen.width) return 0;
+    if (x) *x = (uint32_t)left;
+    if (y) *y = (uint32_t)top;
+    return 1;
+}
+
+static int desktop_icon_slot_at(const compositor_state_t *state, int32_t x, int32_t y) {
+    if (x < 12 || y < 8) return -1;
+    unsigned columns = desktop_icon_columns(state);
+    if (!columns) return -1;
+    unsigned dx = (unsigned)(x - 12), dy = (unsigned)(y - 8);
+    if (dx % 88U >= 80U || dy % 96U >= 88U || dx / 88U >= columns) return -1;
+    uint64_t slot = (uint64_t)(dy / 96U) * columns + dx / 88U;
+    return slot < DESKTOP_ICON_SLOTS && desktop_icon_cell(state, (unsigned)slot, NULL, NULL)
+        ? (int)slot : -1;
+}
+
+static int desktop_icon_open(compositor_state_t *state, unsigned slot) {
+    if (!state || slot >= DESKTOP_ICON_SLOTS) return -1;
+    if (state->desktop_file_kinds[slot])
+        return desktop_file_launch(state, slot, DESKTOP_FILE_OPEN);
+    if (desktop_installed_catalog_refresh(state) != 0)
+        return -1;
+    uint64_t entry = state->desktop_icons.entries[slot];
+    int index = desktop_application_index_for_entry(state, entry);
+    if (index < 0 || dock_application_launch(state, (uint32_t)index) != 0) return -1;
+    state->desktop_icon_selected = 0;
+    printf("Desktop shortcut opened entry=%llu\n", (unsigned long long)entry);
+    fflush(stdout);
+    return 0;
+}
+
+static int desktop_icon_remove_at(compositor_state_t *state, unsigned slot) {
+    if (!state) return -1;
+    if (slot < DESKTOP_ICON_SLOTS && state->desktop_file_kinds[slot])
+        return desktop_file_launch(state, slot, DESKTOP_FILE_TRASH);
+    desktop_icon_layout_t next = state->desktop_icons;
+    if (desktop_icon_remove(&next, slot) != 0 || desktop_icons_commit(state, &next) != 0)
+        return -1;
+    state->desktop_icon_selected = 0;
+    printf("Desktop shortcut removed slot=%u\n", slot);
+    fflush(stdout);
+    return 0;
+}
+
+static void render_desktop_icons(compositor_state_t *state, uint32_t width, uint32_t height) {
+    if (!state || !state->desktop_settings_persistence_enabled) return;
+    for (unsigned slot = 0; slot < DESKTOP_ICON_SLOTS; ++slot) {
+        uint32_t x, y;
+        uint64_t entry = state->desktop_icons.entries[slot];
+        unsigned kind = state->desktop_file_kinds[slot];
+        if ((!entry && !kind) || !desktop_icon_cell(state, slot, &x, &y)) continue;
+        int index = entry ? desktop_application_index_for_entry(state, entry) : -1;
+        if (entry && index < 0) continue;
+        if (state->desktop_icon_selected == slot + 1U)
+            dock_fill_round_rect(state, width, height, x, y, 80U, 88U, 8U,
+                os_desktop_accent_colors(state->desktop_accent).selection);
+        if (state->desktop_icon_dragging && state->desktop_icon_drop == slot + 1U)
+            dock_fill_round_rect(state, width, height, x + 2U, y + 2U, 76U, 84U, 7U,
+                                 0xff42688dU);
+        if (kind) {
+            os_desktop_file_icon_draw(state->scene_pixels, width, height,
+                kind == DESKTOP_FILE_DIRECTORY, x + 16U, y + 5U, 48U);
+            dock_grid_draw_label(state, width, height, state->desktop_files.names[slot],
+                                 x + 3U, y + 57U, 74U);
+        } else {
+            os_desktop_icon_draw(state->scene_pixels, width, height, entry, x + 16U, y + 5U, 48U);
+            dock_grid_draw_label(state, width, height, desktop_application_name(state, (uint32_t)index),
+                                 x + 3U, y + 57U, 74U);
+        }
+    }
+    if (state->desktop_icon_dragging && state->desktop_icon_drop) {
+        uint32_t x, y;
+        if (desktop_icon_cell(state, state->desktop_icon_drop - 1U, &x, &y) &&
+            !state->desktop_icons.entries[state->desktop_icon_drop - 1U] &&
+            !state->desktop_file_kinds[state->desktop_icon_drop - 1U])
+            dock_fill_round_rect(state, width, height, x + 3U, y + 3U, 74U, 82U, 8U, 0xff42688dU);
+    }
+}
+
+static int desktop_point_clear(compositor_state_t *state, int32_t x, int32_t y) {
+    if (!state || !state->desktop_settings_persistence_enabled ||
+        state->session_lock.mode != SESSION_LOCK_OPEN || state->dock_launcher_open ||
+        state->dock_group_entry_id || state->window_menu_surface || state->snap_anchor_id ||
+        state->drag_active || state->active_pointer_constraint || state->screenshot_select_mode ||
+        state->wm_keyboard_move_surface || state->wm_keyboard_resize_surface ||
+        state->screen.height <= dock_height((uint32_t)state->screen.height) ||
+        x < 0 || y < 0 || (uint64_t)x >= state->screen.width ||
+        (uint64_t)y >= state->screen.height - dock_height((uint32_t)state->screen.height) ||
+        surface_at(state, x, y)) return 0;
+    surface_state_t *window = NULL;
+    uint32_t edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+    return window_decoration_hit_test(state, x, y, &window, &edges) ==
+           WINDOW_DECORATION_HIT_NONE && !window;
+}
+
+static int desktop_icon_pointer_button(compositor_state_t *state, int pressed,
+                                       uint32_t button_bit) {
+    if (!state || !button_bit) return 0;
+    if (!pressed && state->desktop_icon_pressed) {
+        unsigned slot = state->desktop_icon_pressed - 1U;
+        int dragging = state->desktop_icon_dragging;
+        unsigned drop = state->desktop_icon_drop;
+        state->desktop_icon_pressed = state->desktop_icon_dragging = 0;
+        state->desktop_icon_drop = 0;
+        state->pointer_buttons_down &= ~button_bit;
+        if (dragging) {
+            if (drop && drop != slot + 1U) {
+                unsigned target = drop - 1U;
+                int moved = 0;
+                if (state->desktop_file_kinds[slot] && !state->desktop_icons.entries[target]) {
+                    desktop_file_layout_t *next = malloc(sizeof(*next));
+                    if (next) {
+                        *next = state->desktop_files;
+                        if (desktop_file_layout_move(next, &state->desktop_icons, slot, target) == 0 &&
+                            desktop_files_commit(state, next) == 0) {
+                            uint8_t kind = state->desktop_file_kinds[target];
+                            state->desktop_file_kinds[target] = state->desktop_file_kinds[slot];
+                            state->desktop_file_kinds[slot] = kind;
+                            moved = 1;
+                        }
+                        free(next);
+                    }
+                } else if (state->desktop_icons.entries[slot] && !state->desktop_file_kinds[target]) {
+                    desktop_icon_layout_t next = state->desktop_icons;
+                    moved = desktop_icon_move(&next, slot, target) == 0 &&
+                            desktop_icons_commit(state, &next) == 0;
+                }
+                if (moved) {
+                    state->desktop_icon_selected = drop;
+                    printf("Desktop shortcut moved %u to %u\n", slot, drop - 1U);
+                    fflush(stdout);
+                }
+            }
+            if (!drop) {
+                printf("Desktop shortcut drop outside grid at=%d,%d\n",
+                       state->pointer_x, state->pointer_y);
+                fflush(stdout);
+            }
+            state->desktop_icon_last = 0;
+        } else if (desktop_icon_slot_at(state, state->pointer_x, state->pointer_y) == (int)slot &&
+                   desktop_point_clear(state, state->pointer_x, state->pointer_y)) {
+            uint64_t now = compositor_monotonic_milliseconds();
+            if (state->desktop_icon_last == slot + 1U && now &&
+                now >= state->desktop_icon_last_ms && now - state->desktop_icon_last_ms <= 400U) {
+                state->desktop_icon_last = 0;
+                (void)desktop_icon_open(state, slot);
+            } else {
+                state->desktop_icon_last = slot + 1U;
+                state->desktop_icon_last_ms = now;
+            }
+        } else state->desktop_icon_last = 0;
+        render_scene(state);
+        return 1;
+    }
+    if (!pressed || !desktop_point_clear(state, state->pointer_x, state->pointer_y)) return 0;
+    int slot = desktop_icon_slot_at(state, state->pointer_x, state->pointer_y);
+    if (slot < 0 || (!state->desktop_file_kinds[slot] &&
+        (!state->desktop_icons.entries[slot] ||
+         desktop_application_index_for_entry(state, state->desktop_icons.entries[slot]) < 0)))
+        return 0;
+    if (state->pointer_buttons_down || state->pointer_grab_surface) {
+        printf("Desktop shortcut press blocked buttons=%u grab=%d at=%d,%d\n",
+               state->pointer_buttons_down, state->pointer_grab_surface != NULL,
+               state->pointer_x, state->pointer_y);
+        fflush(stdout);
+        return 0;
+    }
+    state->desktop_icon_selected = state->desktop_icon_pressed = (unsigned)slot + 1U;
+    state->desktop_icon_press_x = state->pointer_x;
+    state->desktop_icon_press_y = state->pointer_y;
+    state->pointer_buttons_down |= button_bit;
+    keyboard_focus_set(state, NULL);
+    printf("Desktop shortcut selected slot=%u at=%d,%d\n",
+           (unsigned)slot, state->pointer_x, state->pointer_y);
+    fflush(stdout);
+    render_scene(state);
+    return 1;
+}
+
+static int desktop_icon_pointer_motion(compositor_state_t *state) {
+    if (!state || !state->desktop_icon_pressed) return 0;
+    int64_t dx = (int64_t)state->pointer_x - state->desktop_icon_press_x;
+    int64_t dy = (int64_t)state->pointer_y - state->desktop_icon_press_y;
+    int was_dragging = state->desktop_icon_dragging;
+    unsigned old_drop = state->desktop_icon_drop;
+    if (dx < -5 || dx > 5 || dy < -5 || dy > 5) state->desktop_icon_dragging = 1;
+    if (state->desktop_icon_dragging) {
+        int slot = desktop_point_clear(state, state->pointer_x, state->pointer_y)
+            ? desktop_icon_slot_at(state, state->pointer_x, state->pointer_y) : -1;
+        state->desktop_icon_drop = slot < 0 ? 0U : (unsigned)slot + 1U;
+    }
+    if (was_dragging != state->desktop_icon_dragging || old_drop != state->desktop_icon_drop)
+        render_scene(state);
+    else render_pointer_update(state);
+    return 1;
+}
+
+static int desktop_icon_key(compositor_state_t *state, uint32_t code, uint32_t value,
+                            uint32_t modifiers) {
+    if (!state || code >= sizeof(state->desktop_icon_key_owned)) return 0;
+    if (state->desktop_icon_key_owned[code]) {
+        if (!value) state->desktop_icon_key_owned[code] = 0;
+        return 1;
+    }
+    if (!value || modifiers || !state->desktop_icon_selected ||
+        state->desktop_icon_selected > DESKTOP_ICON_SLOTS) return 0;
+    if (code != 1U && code != 28U && code != 96U && code != 111U &&
+        code != 103U && code != 108U && code != 105U && code != 106U) return 0;
+    state->desktop_icon_key_owned[code] = 1;
+    if (value != 1U) return 1;
+    unsigned slot = state->desktop_icon_selected - 1U;
+    if (code == 1U) state->desktop_icon_selected = 0;
+    else if (code == 28U || code == 96U) (void)desktop_icon_open(state, slot);
+    else if (code == 111U) (void)desktop_icon_remove_at(state, slot);
+    else {
+        unsigned columns = desktop_icon_columns(state);
+        if (columns) {
+            int step = code == 103U ? -(int)columns : code == 108U ? (int)columns :
+                       code == 105U ? -1 : 1;
+            int next = (int)slot + step;
+            while (next >= 0 && next < (int)DESKTOP_ICON_SLOTS) {
+                if ((code == 105U || code == 106U) &&
+                    (unsigned)next / columns != slot / columns) break;
+                if ((state->desktop_icons.entries[next] || state->desktop_file_kinds[next]) &&
+                    desktop_icon_cell(state, (unsigned)next, NULL, NULL)) {
+                    state->desktop_icon_selected = (unsigned)next + 1U;
+                    break;
+                }
+                next += step;
+            }
+        }
+    }
+    render_scene(state);
+    return 1;
+}
+
+static void desktop_context_activate(compositor_state_t *state, int row) {
+    if (!state) return;
+    unsigned icon = state->desktop_context_icon;
+    state->desktop_context_open = 0;
+    state->desktop_context_hover = -1;
+    state->desktop_context_icon = 0;
+    if (icon) {
+        if (state->desktop_file_kinds[icon - 1U]) {
+            unsigned action = row == 0 ? DESKTOP_FILE_OPEN :
+                              row == 1 ? DESKTOP_FILE_SELECT : DESKTOP_FILE_TRASH;
+            (void)desktop_file_launch(state, icon - 1U, action);
+        } else if (row == 0) (void)desktop_icon_open(state, icon - 1U);
+        else if (row == 1) (void)desktop_icon_remove_at(state, icon - 1U);
+        render_scene(state);
+        return;
+    }
+    if (row == 1 || row == 2) {
+        uint64_t entry = row == 1 ? OS_APP_ENTRY_SETTINGS : OS_APP_ENTRY_FILE_MANAGER;
+        int index = desktop_application_index_for_entry(state, entry);
+        if (index >= 0) (void)dock_application_launch(state, (uint32_t)index);
+    }
+    if (row == 0) {
+        puts("Desktop context refreshed");
+        fflush(stdout);
+    }
+    if (row == 3) {
+        dock_launcher_open(state);
+        state->desktop_icon_picker = 1;
+        puts("Desktop shortcut picker opened");
+        fflush(stdout);
+    }
+    if (row == 4 || row == 5)
+        (void)desktop_file_launch(state, 0, row == 4 ? DESKTOP_FILE_OPEN_ROOT :
+                                                       DESKTOP_FILE_NEW_FOLDER);
+    render_scene(state);
+}
+
 static int dock_launcher_launch(compositor_state_t *state, uint32_t index) {
     if (!state || !state->dock_launcher_catalog_generation ||
         desktop_installed_catalog_refresh(state) != 0 ||
         state->dock_launcher_catalog_generation != state->app_catalog_generation)
         return -1;
+    if (state->desktop_icon_picker) {
+        if (index >= desktop_application_count(state)) return -1;
+        uint64_t entry = desktop_application_entry_id(state, index);
+        desktop_icon_layout_t next = state->desktop_icons;
+        if (desktop_icon_find(&next, entry) >= 0) return 0;
+        if (desktop_icon_find(&next, entry) >= 0) return 0;
+        unsigned slot = 0;
+        while (slot < DESKTOP_ICON_SLOTS && (next.entries[slot] || state->desktop_file_kinds[slot]))
+            ++slot;
+        if (slot == DESKTOP_ICON_SLOTS) return -1;
+        next.entries[slot] = entry;
+        if (desktop_icon_seal(&next) != 0 || desktop_icons_commit(state, &next) != 0)
+            return -1;
+        printf("Desktop shortcut added entry=%llu\n", (unsigned long long)entry);
+        fflush(stdout);
+        return 0;
+    }
     return dock_application_launch(state, index);
 }
 
@@ -4670,9 +5337,100 @@ static uint32_t desktop_force_quit_remaining_surfaces(
     return remaining;
 }
 
+static int desktop_clock_refresh(compositor_state_t *state) {
+    if (!state) return 0;
+    char time_text[sizeof(state->dock_clock_time)] = "--:--";
+    char date_text[sizeof(state->dock_clock_date)] = "---- -- --";
+    struct timespec now;
+    struct tm utc;
+    if (clock_gettime(CLOCK_REALTIME, &now) == 0 && gmtime_r(&now.tv_sec, &utc)) {
+        const char *format = state->time_format == OS_DESKTOP_TIME_FORMAT_12_HOUR
+            ? "%I:%M %p" : "%H:%M";
+        if (!strftime(time_text, sizeof(time_text), format, &utc))
+            snprintf(time_text, sizeof(time_text), "--:--");
+        if (!strftime(date_text, sizeof(date_text), "%Y-%m-%d", &utc))
+            snprintf(date_text, sizeof(date_text), "---- -- --");
+    }
+    if (strcmp(time_text, state->dock_clock_time) == 0 &&
+        strcmp(date_text, state->dock_clock_date) == 0) return 0;
+    memcpy(state->dock_clock_time, time_text, sizeof(time_text));
+    memcpy(state->dock_clock_date, date_text, sizeof(date_text));
+    return 1;
+}
+
+static int dock_status_available(uint32_t width, uint32_t height) {
+    return width >= 640U && height >= 240U;
+}
+
+static int dock_status_at(const compositor_state_t *state, int32_t x, int32_t y) {
+    if (!desktop_dock_visible(state) || !state->screen.width || !state->screen.height)
+        return 0;
+    uint32_t width = (uint32_t)state->screen.width, height = (uint32_t)state->screen.height;
+    return dock_status_available(width, height) && x >= (int32_t)(width - 144U) &&
+        x < (int32_t)width && y >= (int32_t)(height - dock_height(height)) &&
+        y < (int32_t)height;
+}
+
+static void render_dock_status(compositor_state_t *state, uint32_t width,
+                               uint32_t height, uint32_t top, uint32_t bar_height) {
+    if (!dock_status_available(width, height)) return;
+    if (!state->dock_clock_time[0]) (void)desktop_clock_refresh(state);
+    uint32_t left = width - 144U;
+    uint32_t center = top + bar_height / 2U;
+    dock_fill_rect(state, width, height, left, top + 8U, 1U,
+                   bar_height - 16U, 0xff39495dU);
+    /* Notification bell and unread indicator. */
+    dock_fill_round_rect(state, width, height, left + 9U, center - 7U,
+                         14U, 13U, 6U, 0xffb8c7d8U);
+    dock_fill_rect(state, width, height, left + 8U, center + 3U,
+                   16U, 2U, 0xffb8c7d8U);
+    dock_fill_round_rect(state, width, height, left + 14U, center + 6U,
+                         5U, 3U, 2U, 0xffb8c7d8U);
+    if (state->notification_unread_count)
+        dock_fill_round_rect(state, width, height, left + 20U, center - 9U,
+                             7U, 7U, 3U, os_desktop_accent_colors(state->desktop_accent).highlight);
+    os_shell_font_draw(state->scene_pixels, width, height, state->dock_clock_time,
+        (int32_t)(left + 32U), (int32_t)(center - 20U), 108U, 0xffedf4fbU);
+    os_shell_font_draw(state->scene_pixels, width, height, state->dock_clock_date,
+        (int32_t)(left + 32U), (int32_t)center, 108U, 0xffb8c7d8U);
+}
+
+static void render_dock_tooltip(compositor_state_t *state, uint32_t width,
+        uint32_t height, uint32_t top, uint32_t start, uint32_t button_width,
+        uint32_t gap, const dock_item_t *items, uint32_t count) {
+    if (!state->dock_tooltip_visible || !state->dock_hover_slot ||
+        state->dock_hover_slot > count || state->dock_launcher_open ||
+        state->dock_group_entry_id || state->window_menu_surface || state->drag_active ||
+        state->split_left_id || top < 36U) return;
+    uint32_t index = state->dock_hover_slot - 1U;
+    uint32_t button_x = start + index * (button_width + gap);
+    if (state->pointer_x < (int32_t)button_x ||
+        state->pointer_x >= (int32_t)(button_x + button_width) ||
+        state->pointer_y < (int32_t)top) return;
+    const dock_item_t *item = &items[index];
+    int app_index = desktop_application_index_for_entry(state, item->app_entry_id);
+    const char *label = app_index >= 0 ? desktop_application_name(state, (uint32_t)app_index) :
+        item->window && item->window->title[0] ? item->window->title : "Window";
+    uint32_t box_width = os_shell_font_measure(label) + 20U;
+    if (box_width < 64U) box_width = 64U;
+    if (box_width > 300U) box_width = 300U;
+    if (box_width > width) box_width = width;
+    int64_t box_x = (int64_t)button_x + button_width / 2U - box_width / 2U;
+    if (box_x < 0) box_x = 0;
+    if (box_x + box_width > width) box_x = width - box_width;
+    dock_fill_round_rect(state, width, height, box_x, top - 34U,
+                         box_width, 30U, 7U, 0xff52647aU);
+    if (box_width > 2U)
+        dock_fill_round_rect(state, width, height, box_x + 1, top - 33U,
+                             box_width - 2U, 28U, 6U, 0xff243142U);
+    os_shell_font_draw(state->scene_pixels, width, height, label, (int32_t)box_x + 10,
+                       (int32_t)top - 29, box_width - 20U, 0xffedf4fbU);
+}
+
 static void render_dock(compositor_state_t *state, uint32_t width,
                         uint32_t height) {
     if (!desktop_dock_visible(state) || !width || !height) return;
+    os_desktop_accent_colors_t accent = os_desktop_accent_colors(state->desktop_accent);
     dock_item_t items[WL_DEMO_MAX_DOCK_ITEMS];
     uint32_t count = dock_item_collect(state, items);
     uint32_t top, start_x, button_width, gap;
@@ -4681,25 +5439,32 @@ static void render_dock(compositor_state_t *state, uint32_t width,
     dock_fill_rect(state, width, height, 0, top, width, bar_height,
                    0xff151c28U);
     dock_fill_rect(state, width, height, 0, top, width, 1U, 0xff39495dU);
+    render_dock_status(state, width, height, top, bar_height);
     uint32_t launcher_x = dock_launcher_button_x(width);
     uint32_t launcher_width = dock_launcher_button_width(width);
     uint32_t launcher_y = top + (bar_height > 32U ? 6U : 3U);
     uint32_t launcher_height = bar_height > 32U
         ? bar_height - 12U : bar_height - 6U;
-    dock_fill_rect(state, width, height, launcher_x, launcher_y,
-                   launcher_width, launcher_height,
-                   state->dock_launcher_open ? 0xff355d7cU : 0xff283342U);
-    const char *launcher_label = width >= 120U ? "APPS" : "A";
-    uint32_t label_width = width >= 120U ? 24U : 6U;
-    if (bar_height >= OS_SHELL_FONT_HEIGHT) {
-        label_width = os_shell_font_measure(launcher_label);
+    dock_fill_round_rect(state, width, height, launcher_x, launcher_y,
+                         launcher_width, launcher_height, 8U,
+                         state->dock_launcher_open ? accent.selection : 0xff283342U);
+    if (dock_status_available(width, height) && launcher_width >= 32U) {
+        uint32_t icon_x = launcher_x + (launcher_width - 18U) / 2U;
+        uint32_t icon_y = launcher_y + (launcher_height - 18U) / 2U;
+        for (uint32_t row = 0; row < 2U; ++row)
+            for (uint32_t col = 0; col < 2U; ++col)
+                dock_fill_round_rect(state, width, height, icon_x + col * 10U,
+                    icon_y + row * 10U, 8U, 8U, 2U, accent.highlight);
+    } else if (bar_height >= OS_SHELL_FONT_HEIGHT) {
+        const char *launcher_label = width >= 120U ? "APPS" : "A";
+        uint32_t label_width = os_shell_font_measure(launcher_label);
         os_shell_font_draw(state->scene_pixels, width, height, launcher_label,
             (int32_t)(launcher_x + (launcher_width > label_width
                 ? (launcher_width - label_width) / 2U : 0U)),
             (int32_t)(top + (bar_height - OS_SHELL_FONT_HEIGHT) / 2U),
             launcher_width, 0xffdce8f4U);
     }
-    if (state->notification_unread_count && launcher_width >= 32U &&
+    if (!dock_status_available(width, height) && state->notification_unread_count && launcher_width >= 32U &&
         bar_height >= 36U) {
         uint32_t badge_count = state->notification_unread_count;
         if (badge_count > OS_DESKTOP_NOTIFICATION_HISTORY_MAX)
@@ -4719,10 +5484,14 @@ static void render_dock(compositor_state_t *state, uint32_t width,
         char workspace_label[8];
         (void)snprintf(workspace_label, sizeof(workspace_label), "%u/4",
                        state->active_workspace + 1U);
-        dock_draw_text(state, width, height, workspace_label,
-                       launcher_x + launcher_width + 8U,
-                       top + (bar_height > 7U ? (bar_height - 7U) / 2U : 0U),
-                       24U, 0xffb8c7d8U);
+        if (bar_height >= OS_SHELL_FONT_HEIGHT)
+            os_shell_font_draw(state->scene_pixels, width, height, workspace_label,
+                (int32_t)(launcher_x + launcher_width + 8U),
+                (int32_t)(top + (bar_height - OS_SHELL_FONT_HEIGHT) / 2U),
+                30U, 0xffb8c7d8U);
+        else
+            dock_draw_text(state, width, height, workspace_label,
+                launcher_x + launcher_width + 8U, top, 24U, 0xffb8c7d8U);
     }
     if (!count) {
         uint32_t empty_x = width >= 320U ? 104U :
@@ -4741,15 +5510,44 @@ static void render_dock(compositor_state_t *state, uint32_t width,
         uint32_t x = start_x + i * (button_width + gap);
         surface_state_t *window = items[i].window;
         int active = items[i].active || (window && window == focused);
-        dock_fill_rect(state, width, height, x, button_y,
-                       button_width, button_h,
-                       active ? 0xff355d7cU :
-                       window && window->minimized ? 0xff20252eU :
-                       window && window->workspace_id != state->active_workspace
-                           ? 0xff202a37U : 0xff283342U);
-        if (active)
-            dock_fill_rect(state, width, height, x, button_y,
-                           button_width, 2U, 0xff74c7f3U);
+        dock_fill_round_rect(state, width, height, x, button_y,
+                             button_width, button_h, 8U,
+                             active ? accent.selection :
+                             window && window->minimized ? 0xff20252eU :
+                             window && window->workspace_id != state->active_workspace
+                                 ? 0xff202a37U : 0xff283342U);
+        if (active && button_width >= 12U) {
+            uint32_t indicator = button_width > 36U ? 24U : button_width - 8U;
+            dock_fill_round_rect(state, width, height, x + (button_width - indicator) / 2U,
+                                 button_y + button_h - 3U, indicator, 3U, 1U,
+                                 accent.highlight);
+        }
+        if (dock_status_available(width, height) && button_width >= 24U) {
+            uint32_t icon_size = button_width >= 36U ? 26U : button_width - 4U;
+            uint32_t icon_x = x + (button_width - icon_size) / 2U;
+            uint32_t icon_y = button_y + (button_h - icon_size) / 2U;
+            int app_index = desktop_application_index_for_entry(state, items[i].app_entry_id);
+            if (app_index >= 0 && (uint32_t)app_index < OS_BUILTIN_APP_COUNT)
+                os_desktop_icon_draw(state->scene_pixels, width, height,
+                    items[i].app_entry_id, icon_x, icon_y, icon_size);
+            else if (window && window->toplevel_icon_pixels)
+                dock_draw_icon(state, width, height, window, icon_x, icon_y, icon_size);
+            else
+                os_desktop_icon_draw(state->scene_pixels, width, height, 0,
+                                     icon_x, icon_y, icon_size);
+            if (!active && items[i].window_count && button_h >= 8U)
+                dock_fill_round_rect(state, width, height, x + (button_width - 10U) / 2U,
+                                     button_y + button_h - 3U, 10U, 3U, 1U, accent.highlight);
+            if (items[i].window_count > 1U && button_width >= 36U) {
+                char badge[4];
+                (void)snprintf(badge, sizeof(badge), "%u", items[i].window_count);
+                dock_fill_round_rect(state, width, height, x + button_width - 13U,
+                                     button_y, 13U, 13U, 6U, 0xffa63e50U);
+                dock_draw_text(state, width, height, badge, x + button_width - 11U,
+                               button_y + 3U, 10U, 0xffffffffU);
+            }
+            continue;
+        }
         char fallback[24];
         int application_index = desktop_application_index_for_entry(
             state, items[i].app_entry_id);
@@ -4797,10 +5595,10 @@ static void render_dock(compositor_state_t *state, uint32_t width,
             os_shell_font_draw(state->scene_pixels, width, height, label,
                 (int32_t)text_x, (int32_t)text_y, text_width, 0xffedf4fbU);
         }
-        if (items[i].pinned && items[i].window_count && button_h >= 8U)
+        if (!active && items[i].pinned && items[i].window_count && button_h >= 8U)
             dock_fill_rect(state, width, height, x + 2U, button_y + button_h - 2U,
                            button_width > 4U ? button_width - 4U : 0U, 2U,
-                           0xff74c7f3U);
+                           accent.highlight);
         if (items[i].window_count > 1U && button_width >= 28U &&
             button_h >= 20U) {
             char count_badge[4];
@@ -4819,6 +5617,8 @@ static void render_dock(compositor_state_t *state, uint32_t width,
                            0xffffffffU);
         }
     }
+    render_dock_tooltip(state, width, height, top, start_x, button_width, gap,
+                        items, count);
 }
 
 static int64_t cursor_coordinate_scale_floor(int32_t coordinate,
@@ -6668,6 +7468,15 @@ static void render_scene(compositor_state_t *state) {
     if (!state || state->scene_defer_count ||
         !state->present_pixels || !state->scene_pixels ||
         !state->screen.width || !state->screen.height) return;
+    if (state->session_lock.mode != SESSION_LOCK_OPEN) {
+        /* Lock-screen presentation must never wait for a client. */
+        window_split_presentation_cancel(state);
+    } else if (state->split_presentation.holding) {
+        if (!desktop_split_expire(&state->split_presentation,
+                                  compositor_monotonic_milliseconds())) return;
+        puts("Window split presentation timed out");
+    }
+    state->split_repaint_pending = 0;
     uint32_t width = (uint32_t)state->screen.width;
     uint32_t height = (uint32_t)state->screen.height;
     if (state->session_lock.mode != SESSION_LOCK_OPEN) {
@@ -6678,6 +7487,7 @@ static void render_scene(compositor_state_t *state) {
     for (uint32_t i = 0; i < state->surface_count; ++i)
         surface_output_membership_update(state, state->surfaces[i]);
     wallpaper_render_background(state, width, height);
+    render_desktop_icons(state, width, height);
 
     for (uint32_t pass = 0; pass < 2U; ++pass) {
         for (uint32_t n = 0; n < state->surface_count; ++n) {
@@ -6711,6 +7521,7 @@ static void render_scene(compositor_state_t *state) {
                            0U, 4U, work_height, 0xff65b8ffU);
     }
     render_dock(state, width, height);
+    render_desktop_context(state, width, height);
     render_window_menu(state, width, height);
     render_dock_launcher(state, width, height);
     render_dock_group(state, width, height);
@@ -6777,7 +7588,19 @@ static void render_scene(compositor_state_t *state) {
     if (!gpu_presented && firmware_presented != 0)
         firmware_presented = compositor_firmware_framebuffer_present(
             state, width, height);
-    state->display_presented = gpu_presented || firmware_presented == 0;
+    int presented = gpu_presented || firmware_presented == 0;
+    if (presented && !state->display_presented && state->show_dock) {
+        puts("Wayland desktop frame presented");
+        fflush(stdout);
+    }
+    state->display_presented = presented;
+    for (uint32_t i = 0; i < state->surface_count; ++i) {
+        surface_state_t *surface = state->surfaces[i];
+        if (!surface || !surface->presentation_commit_pending) continue;
+        surface->presentation_commit_pending = 0;
+        surface_presentation_feedback_finish(surface, state->display_presented &&
+            state->session_lock.mode == SESSION_LOCK_OPEN);
+    }
     state->firmware_damage_valid = !gpu_presented && firmware_presented == 0 &&
         direct_firmware && !state->gpu_output_ready &&
         state->session_lock.mode == SESSION_LOCK_OPEN;
@@ -6832,6 +7655,60 @@ static void render_scene(compositor_state_t *state) {
                 state->probe_pixel = state->scene_pixels[(size_t)py * width +
                                                           (size_t)px];
         }
+    }
+}
+
+/* Keep configure handling separate from buffer import. Besides clarifying the
+ * commit boundary, this bounds register pressure on AArch64 builds. */
+static __attribute__((noinline)) void surface_apply_window_configures(
+    surface_state_t *surface, int imported_buffer) {
+    compositor_state_t *state = surface->compositor;
+    if (surface->acknowledged_window_ready && surface->pixels) {
+        int32_t gx = 0, gy = 0, width = 0, height = 0;
+        desktop_window_configure_t acknowledged =
+            surface->acknowledged_configure.window_transition;
+        surface_window_geometry_get(surface, &gx, &gy, &width, &height);
+        int size_matches = (!acknowledged.width || acknowledged.width == width) &&
+                           (!acknowledged.height || acknowledged.height == height);
+        if (imported_buffer || size_matches) {
+            if (desktop_window_commit(&surface->window_transition, &acknowledged)) {
+                surface->x = surface_offset_position(0, acknowledged.x - gx);
+                surface->y = surface_offset_position(0, acknowledged.y - gy);
+                if (surface->acknowledged_configure.split_revision &&
+                    desktop_split_commit(&state->split_presentation,
+                        surface->desktop_window_id,
+                        surface->acknowledged_configure.split_revision,
+                        size_matches, compositor_monotonic_milliseconds())) {
+                    printf("Window split presentation paired revision=%llu\n",
+                        (unsigned long long)surface->acknowledged_configure.split_revision);
+                    fflush(stdout);
+                }
+                if (surface->tile_split_x && acknowledged.revision ==
+                    surface->window_transition.latest.revision) {
+                    printf("Window split buffer committed window=%llu x=%lld width=%d\n",
+                           (unsigned long long)surface->desktop_window_id,
+                           (long long)acknowledged.x, width);
+                    fflush(stdout);
+                }
+            }
+            surface->acknowledged_window_ready = 0;
+        }
+    }
+    if (surface->acknowledged_resize_ready && imported_buffer) {
+        int32_t gx = 0, gy = 0, width = 0, height = 0;
+        int64_t x = 0, y = 0;
+        surface_window_geometry_get(surface, &gx, &gy, &width, &height);
+        x = (int64_t)surface->x + gx;
+        y = (int64_t)surface->y + gy;
+        if (!surface->maximized && !surface->fullscreen &&
+            surface->tiled_edge == WINDOW_TILE_NONE &&
+            desktop_resize_commit(&surface->resize_transaction,
+                &surface->acknowledged_configure.resize_anchor,
+                width, height, &x, &y)) {
+            surface->x = surface_offset_position(0, x - gx);
+            surface->y = surface_offset_position(0, y - gy);
+        }
+        surface->acknowledged_resize_ready = 0;
     }
 }
 
@@ -7217,7 +8094,12 @@ static void surface_commit_apply(struct wl_client *client,
                 state->dmabuf_present_probe = 1;
         }
     }
-    surface_presentation_feedback_finish(surface, 1);
+    if (surface->presentation_feedback_count) {
+        if (state->scene_defer_count || state->split_presentation.holding)
+            surface->presentation_commit_pending = 1;
+        else
+            surface_presentation_feedback_finish(surface, state->display_presented);
+    }
     if (surface->input_popup_role && surface->input_popup_visible &&
         surface->input_popup_anchor && surface->input_popup_rectangle_valid &&
         surface->pixels && surface->width > 14U && surface->height > 12U &&
@@ -7320,44 +8202,7 @@ frame_done:
          !geometry_root->pending_window_geometry) &&
         surface_window_geometry_commit(geometry_root, client) != 0)
         return;
-    if (surface->acknowledged_window_ready && surface->pixels) {
-        int32_t gx = 0, gy = 0, width = 0, height = 0;
-        desktop_window_configure_t acknowledged =
-            surface->acknowledged_configure.window_transition;
-        surface_window_geometry_get(surface, &gx, &gy, &width, &height);
-        int size_matches = (!acknowledged.width || acknowledged.width == width) &&
-                           (!acknowledged.height || acknowledged.height == height);
-        if (imported_buffer || size_matches) {
-            if (desktop_window_commit(&surface->window_transition, &acknowledged)) {
-                surface->x = surface_offset_position(0, acknowledged.x - gx);
-                surface->y = surface_offset_position(0, acknowledged.y - gy);
-                if (surface->tile_split_x && acknowledged.revision ==
-                    surface->window_transition.latest.revision) {
-                    printf("Window split buffer committed window=%llu x=%lld width=%d\n",
-                           (unsigned long long)surface->desktop_window_id,
-                           (long long)acknowledged.x, width);
-                    fflush(stdout);
-                }
-            }
-            surface->acknowledged_window_ready = 0;
-        }
-    }
-    if (surface->acknowledged_resize_ready && imported_buffer) {
-        int32_t gx = 0, gy = 0, width = 0, height = 0;
-        int64_t x = 0, y = 0;
-        surface_window_geometry_get(surface, &gx, &gy, &width, &height);
-        x = (int64_t)surface->x + gx;
-        y = (int64_t)surface->y + gy;
-        if (!surface->maximized && !surface->fullscreen &&
-            surface->tiled_edge == WINDOW_TILE_NONE &&
-            desktop_resize_commit(&surface->resize_transaction,
-                &surface->acknowledged_configure.resize_anchor,
-                width, height, &x, &y)) {
-            surface->x = surface_offset_position(0, x - gx);
-            surface->y = surface_offset_position(0, y - gy);
-        }
-        surface->acknowledged_resize_ready = 0;
-    }
+    surface_apply_window_configures(surface, imported_buffer);
     if (surface->xdg_toplevel_resource && !surface->window_transition.pending &&
         !surface->maximized &&
         !surface->fullscreen && surface->tiled_edge == WINDOW_TILE_NONE &&
@@ -14846,8 +15691,8 @@ typedef struct {
     uint32_t permission_count;
     wayland_desktop_app_permission_record_t
         permissions[WL_DEMO_MAX_SAVED_APP_PERMISSIONS];
-    /* Versions 7/8 use the low dock bits. Version 9 also stores the window
-     * snap capture distance in bits 8 through 15. */
+    /* Versions 7/8 use the low dock bits. Version 9 adds the snap distance
+     * in bits 8 through 15. Version 10 adds the accent in bits 16 through 17. */
     uint32_t shell_preferences;
     uint32_t checksum;
 } wayland_desktop_settings_config_v7_t;
@@ -15085,6 +15930,230 @@ static int desktop_notifications_commit(compositor_state_t *state,
     state->notification_count = count;
     state->next_notification_id = next_id;
     return 0;
+}
+
+static const char *desktop_icons_path(unsigned slot) {
+    return slot ? "/data/system/.desktop-icons-v1b" : "/data/system/.desktop-icons-v1a";
+}
+
+static int desktop_icons_read(unsigned slot, desktop_icon_layout_t *layout) {
+    int fd = open(desktop_icons_path(slot), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    int valid = keyboard_settings_read_exact(fd, layout, sizeof(*layout)) == 0 &&
+        keyboard_settings_file_has_exact_size(fd) == 0 && desktop_icon_layout_valid(layout);
+    (void)close(fd);
+    return valid ? 1 : -1;
+}
+
+static int desktop_icons_write(unsigned slot, const desktop_icon_layout_t *layout) {
+    int fd = open(desktop_icons_path(slot), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    size_t offset = 0;
+    while (offset < sizeof(*layout)) {
+        ssize_t n = write(fd, (const uint8_t *)layout + offset, sizeof(*layout) - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { (void)close(fd); return -1; }
+        offset += (size_t)n;
+    }
+    int synced = fsync(fd);
+    int closed = close(fd);
+    return synced == 0 && closed == 0 ? 0 : -1;
+}
+
+static int desktop_icons_load(compositor_state_t *state) {
+    if (!state || desktop_notification_volume() != 1) return 0;
+    desktop_icon_layout_t slots[2];
+    int valid[2] = {desktop_icons_read(0, &slots[0]), desktop_icons_read(1, &slots[1])};
+    if (valid[0] != 1 && valid[1] != 1) return valid[0] < 0 || valid[1] < 0 ? -1 : 0;
+    unsigned slot = valid[1] == 1 &&
+        (valid[0] != 1 || slots[1].generation > slots[0].generation);
+    state->desktop_icons = slots[slot];
+    state->desktop_icons_slot = slot;
+    return 1;
+}
+
+static int desktop_icons_commit(compositor_state_t *state, const desktop_icon_layout_t *next) {
+    if (!state || !desktop_icon_layout_valid(next)) return -1;
+    int volume = desktop_notification_volume();
+    if (volume < 0) return -1;
+    if (volume > 0) {
+        unsigned slot = state->desktop_icons_slot ^ 1U;
+        if (desktop_icons_write(slot, next) != 0) return -1;
+        state->desktop_icons_slot = slot;
+        for (unsigned i = 0; i < DESKTOP_ICON_SLOTS; ++i) {
+            uint64_t entry = state->desktop_icons.entries[i];
+            if (entry && desktop_icon_find(next, entry) < 0) {
+                if (desktop_icons_write(slot ^ 1U, next) != 0)
+                    puts("Desktop shortcut recovery copy update failed");
+                break;
+            }
+        }
+    }
+    state->desktop_icons = *next;
+    return 0;
+}
+
+static const char *desktop_files_path(unsigned slot) {
+    return slot ? "/data/system/.desktop-files-v1b" : "/data/system/.desktop-files-v1a";
+}
+
+static int desktop_files_read(unsigned slot, desktop_file_layout_t *layout) {
+    int fd = open(desktop_files_path(slot), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    int valid = keyboard_settings_read_exact(fd, layout, sizeof(*layout)) == 0 &&
+        keyboard_settings_file_has_exact_size(fd) == 0 && desktop_file_layout_valid(layout);
+    (void)close(fd);
+    return valid ? 1 : -1;
+}
+
+static int desktop_files_write(unsigned slot, const desktop_file_layout_t *layout) {
+    int fd = open(desktop_files_path(slot), O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    size_t offset = 0;
+    while (offset < sizeof(*layout)) {
+        ssize_t n = write(fd, (const uint8_t *)layout + offset, sizeof(*layout) - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { (void)close(fd); return -1; }
+        offset += (size_t)n;
+    }
+    int synced = fsync(fd);
+    int closed = close(fd);
+    return synced == 0 && closed == 0 ? 0 : -1;
+}
+
+static int desktop_files_load(compositor_state_t *state) {
+    if (!state || desktop_notification_volume() != 1) return 0;
+    desktop_file_layout_t *slots = calloc(2U, sizeof(*slots));
+    if (!slots) return -1;
+    int valid[2] = {desktop_files_read(0, &slots[0]), desktop_files_read(1, &slots[1])};
+    int result = 0;
+    if (valid[0] == 1 || valid[1] == 1) {
+        unsigned slot = valid[1] == 1 &&
+            (valid[0] != 1 || slots[1].generation > slots[0].generation);
+        state->desktop_files = slots[slot];
+        state->desktop_files_slot = slot;
+        result = 1;
+    } else if (valid[0] < 0 || valid[1] < 0) result = -1;
+    free(slots);
+    return result;
+}
+
+static int desktop_files_commit(compositor_state_t *state, const desktop_file_layout_t *next) {
+    if (!state || !desktop_file_layout_valid(next)) return -1;
+    if (state->desktop_files_volume == DESKTOP_FILE_VOLUME_DATA) {
+        int volume = desktop_notification_volume();
+        if (volume < 0) return -1;
+        if (volume > 0) {
+            unsigned slot = state->desktop_files_slot ^ 1U;
+            if (desktop_files_write(slot, next) != 0) return -1;
+            state->desktop_files_slot = slot;
+        }
+    }
+    state->desktop_files = *next;
+    return 0;
+}
+
+typedef struct __attribute__((packed)) {
+    uint64_t inode;
+    int64_t offset;
+    uint16_t length;
+    uint8_t type;
+    char name[];
+} desktop_file_dirent_t;
+
+typedef struct {
+    char names[DESKTOP_ICON_SLOTS][DESKTOP_FILE_NAME_CAPACITY];
+    uint8_t kinds[DESKTOP_ICON_SLOTS];
+    unsigned count;
+} desktop_file_scan_t;
+
+static int desktop_files_scan(const char *root, desktop_file_scan_t *scan) {
+    int fd = open(root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    uint64_t buffer[512];
+    int result = 0;
+    for (;;) {
+        ssize_t bytes = getdents64(fd, buffer, sizeof(buffer));
+        if (bytes < 0 || (size_t)bytes > sizeof(buffer)) { result = -1; break; }
+        if (!bytes) break;
+        for (size_t offset = 0; offset < (size_t)bytes;) {
+            const desktop_file_dirent_t *entry =
+                (const desktop_file_dirent_t *)((const uint8_t *)buffer + offset);
+            size_t minimum = offsetof(desktop_file_dirent_t, name) + 1U;
+            if ((size_t)bytes - offset < minimum || entry->length < minimum ||
+                entry->length > (size_t)bytes - offset) { result = -1; break; }
+            size_t capacity = entry->length - offsetof(desktop_file_dirent_t, name);
+            const char *end = memchr(entry->name, 0, capacity);
+            unsigned kind = entry->type == 4U ? DESKTOP_FILE_DIRECTORY :
+                            entry->type == 8U ? DESKTOP_FILE_REGULAR : 0U;
+            if (!end) { result = -1; break; }
+            size_t length = (size_t)(end - entry->name);
+            if (kind && length < DESKTOP_FILE_NAME_CAPACITY && desktop_file_name_valid(entry->name)) {
+                unsigned at = 0;
+                while (at < scan->count && strcmp(scan->names[at], entry->name) < 0) ++at;
+                if (at < DESKTOP_ICON_SLOTS &&
+                    (at == scan->count || strcmp(scan->names[at], entry->name))) {
+                    unsigned end_at = scan->count < DESKTOP_ICON_SLOTS ? scan->count : DESKTOP_ICON_SLOTS - 1U;
+                    if (end_at > at) {
+                        memmove(&scan->names[at + 1U], &scan->names[at],
+                            (end_at - at) * sizeof(scan->names[0]));
+                        memmove(&scan->kinds[at + 1U], &scan->kinds[at], end_at - at);
+                    }
+                    memset(scan->names[at], 0, sizeof(scan->names[at]));
+                    memcpy(scan->names[at], entry->name, length);
+                    scan->kinds[at] = (uint8_t)kind;
+                    if (scan->count < DESKTOP_ICON_SLOTS) ++scan->count;
+                }
+            }
+            offset += entry->length;
+        }
+        if (result) break;
+    }
+    if (close(fd) != 0) result = -1;
+    return result;
+}
+
+static int desktop_files_refresh(compositor_state_t *state, int force) {
+    if (!state || !state->desktop_settings_persistence_enabled) return 0;
+    uint64_t now = compositor_monotonic_milliseconds();
+    if (!force && now && now < state->desktop_files_next_scan_ms) return 0;
+    state->desktop_files_next_scan_ms = now + 1000U;
+    unsigned volume = desktop_file_volume();
+    desktop_file_scan_t *scan = calloc(1, sizeof(*scan));
+    desktop_file_layout_t *next = calloc(1, sizeof(*next));
+    if (!scan || !next) { free(scan); free(next); return 0; }
+    if (desktop_files_scan(desktop_file_root(volume), scan) != 0) {
+        free(scan); free(next); return 0;
+    }
+    desktop_file_layout_reconcile(next, &state->desktop_files, &state->desktop_icons,
+                                  scan->names, scan->count);
+    int changed = memcmp(next->names, state->desktop_files.names, sizeof(next->names)) != 0;
+    unsigned old_volume = state->desktop_files_volume;
+    state->desktop_files_volume = volume;
+    if (changed) {
+        next->generation = state->desktop_files.generation;
+        if (desktop_file_layout_seal(next) != 0 || desktop_files_commit(state, next) != 0) {
+            state->desktop_files_volume = old_volume;
+            free(scan); free(next); return 0;
+        }
+    }
+    uint8_t kinds[DESKTOP_ICON_SLOTS] = {0};
+    for (unsigned slot = 0; slot < DESKTOP_ICON_SLOTS; ++slot) {
+        if (!state->desktop_files.names[slot][0]) continue;
+        for (unsigned i = 0; i < scan->count; ++i)
+            if (!strcmp(state->desktop_files.names[slot], scan->names[i])) {
+                kinds[slot] = scan->kinds[i]; break;
+            }
+    }
+    if (memcmp(kinds, state->desktop_file_kinds, sizeof(kinds)) != 0) changed = 1;
+    memcpy(state->desktop_file_kinds, kinds, sizeof(kinds));
+    if (old_volume != volume) changed = 1;
+    if (changed) {
+        printf("Desktop files refreshed volume=%u count=%u\n", volume, scan->count);
+        fflush(stdout);
+    }
+    free(scan); free(next);
+    return changed;
 }
 
 static const char *desktop_dock_pins_path(unsigned slot) {
@@ -15590,7 +16659,8 @@ static int desktop_settings_v7_slot_read(
     int valid = keyboard_settings_read_exact(fd, config, sizeof(*config)) == 0 &&
         keyboard_settings_file_has_exact_size(fd) == 0 &&
         config->magic == WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC &&
-        (config->version == 7U || config->version == 8U || config->version == 9U) &&
+        (config->version == 7U || config->version == 8U ||
+         config->version == 9U || config->version == 10U) &&
         config->generation != 0 &&
         config->checksum == desktop_settings_v7_checksum(config) &&
         config->layout < OS_DESKTOP_KEYBOARD_LAYOUT_COUNT &&
@@ -15606,8 +16676,10 @@ static int desktop_settings_v7_slot_read(
         config->permission_count <= WL_DEMO_MAX_SAVED_APP_PERMISSIONS &&
         (config->version < 9U
             ? config->shell_preferences <= (config->version == 7U ? 1U : 3U)
-            : (config->shell_preferences & ~0xff03U) == 0 &&
-              (config->shell_preferences >> 8) <= OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE);
+            : (config->shell_preferences &
+               ~(0xff03U | (config->version >= 10U ? OS_DESKTOP_ACCENT_PREF_MASK : 0U))) == 0 &&
+              ((config->shell_preferences >> 8) & 0xffU) <= OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE &&
+              os_desktop_accent_from_preferences(config->shell_preferences) < OS_DESKTOP_ACCENT_COUNT);
     for (uint32_t i = 0; valid &&
          i < WL_DEMO_MAX_SAVED_APP_PERMISSIONS; ++i) {
         const wayland_desktop_app_permission_record_t *record =
@@ -15872,7 +16944,10 @@ static int desktop_settings_config_load(compositor_state_t *state) {
         state->dock_auto_hide = (selected->version >= 8U &&
                                  (selected->shell_preferences & 2U)) != 0;
         state->window_snap_distance = selected->version >= 9U
-            ? selected->shell_preferences >> 8 : OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE;
+            ? (selected->shell_preferences >> 8) & 0xffU : OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE;
+        state->desktop_accent = selected->version >= 10U
+            ? os_desktop_accent_from_preferences(selected->shell_preferences)
+            : OS_DESKTOP_ACCENT_BLUE;
         state->desktop_settings_generation = selected->generation;
         state->desktop_settings_active_slot = active_slot;
         desktop_settings_apply_permissions(
@@ -16108,6 +17183,7 @@ static int desktop_time_format_store(compositor_state_t *state,
     state->time_format = format;
     state->time_format_generation = config.generation;
     state->time_format_active_slot = target_slot;
+    if (desktop_clock_refresh(state)) render_scene(state);
     return 0;
 }
 
@@ -16221,6 +17297,7 @@ static int desktop_settings_store(compositor_state_t *state,
         cursor_size_percent < OS_DESKTOP_CURSOR_SIZE_MIN_PERCENT ||
         cursor_size_percent > OS_DESKTOP_CURSOR_SIZE_MAX_PERCENT ||
         state->window_snap_distance > OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE ||
+        state->desktop_accent >= OS_DESKTOP_ACCENT_COUNT ||
         state->desktop_settings_generation == UINT64_MAX)
         return -1;
     uint32_t target_slot = state->desktop_settings_active_slot ^ 1U;
@@ -16228,7 +17305,7 @@ static int desktop_settings_store(compositor_state_t *state,
     if (OS_BUILTIN_APP_COUNT > WL_DEMO_MAX_SAVED_APP_PERMISSIONS) return -1;
     wayland_desktop_settings_config_v7_t config = {
         .magic = WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC,
-        .version = 9U,
+        .version = 10U,
         .generation = generation,
         .layout = layout,
         .rate_hz = rate_hz,
@@ -16237,7 +17314,8 @@ static int desktop_settings_store(compositor_state_t *state,
         .cursor_size_percent = cursor_size_percent,
         .shell_preferences = (state->show_dock ? 1U : 0U) |
                         (state->dock_auto_hide ? 2U : 0U) |
-                        (state->window_snap_distance << 8),
+                        (state->window_snap_distance << 8) |
+                        (state->desktop_accent << OS_DESKTOP_ACCENT_PREF_SHIFT),
     };
     for (uint32_t app_index = 0; app_index < OS_BUILTIN_APP_COUNT;
          ++app_index) {
@@ -16399,6 +17477,7 @@ static void keyboard_focus_set(compositor_state_t *state,
         return;
     surface_state_t *modal = modal_dialog_for_surface(state, surface);
     if (modal) surface = modal;
+    if (surface) state->desktop_icon_selected = 0;
     surface_state_t *requested_window = window_surface_root(surface);
     int workspace_changed = requested_window &&
         requested_window->workspace_id < WL_DEMO_WORKSPACE_COUNT &&
@@ -17281,6 +18360,45 @@ static int dock_item_at(compositor_state_t *state, int32_t x, int32_t y,
     return 0;
 }
 
+static int dock_hover_clear(compositor_state_t *state) {
+    int repaint = state->dock_tooltip_visible;
+    state->dock_hover_slot = 0;
+    state->dock_hover_since_ms = 0;
+    state->dock_tooltip_visible = 0;
+    return repaint;
+}
+
+static int dock_hover_update(compositor_state_t *state) {
+    if (!state || !desktop_dock_visible(state) || state->pointer_buttons_down ||
+        state->dock_launcher_open || state->dock_group_entry_id ||
+        state->window_menu_surface || state->drag_active || state->split_left_id ||
+        state->screen.width < 640U || state->screen.height < 240U)
+        return state ? dock_hover_clear(state) : 0;
+    uint32_t width = (uint32_t)state->screen.width;
+    uint32_t height = (uint32_t)state->screen.height;
+    if (state->pointer_y < (int32_t)(height - dock_height(height)))
+        return dock_hover_clear(state);
+    dock_item_t items[WL_DEMO_MAX_DOCK_ITEMS];
+    uint32_t count = dock_item_collect(state, items), top, start, button, gap;
+    dock_layout(width, height, count, &top, &start, &button, &gap);
+    uint32_t slot = 0;
+    if (state->pointer_y >= (int32_t)top && state->pointer_y < (int32_t)height)
+        for (uint32_t i = 0; i < count; ++i) {
+            uint32_t x = start + i * (button + gap);
+            if (state->pointer_x >= (int32_t)x && state->pointer_x < (int32_t)(x + button)) {
+                slot = i + 1U;
+                break;
+            }
+        }
+    if (slot == state->dock_hover_slot) return 0;
+    int repaint = dock_hover_clear(state);
+    if (slot) {
+        state->dock_hover_slot = slot;
+        state->dock_hover_since_ms = compositor_monotonic_milliseconds();
+    }
+    return repaint;
+}
+
 static void dock_window_activate(compositor_state_t *state,
                                  surface_state_t *target) {
     if (!state || !target) return;
@@ -17311,6 +18429,26 @@ static void dock_window_activate(compositor_state_t *state,
     window_minimized_set(target, 0);
     window_raise(state, target);
     keyboard_focus_set(state, target);
+}
+
+static void dock_notification_activate(compositor_state_t *state) {
+    if (!state) return;
+    for (uint32_t i = state->surface_count; i > 0; --i) {
+        surface_state_t *surface = state->surfaces[i - 1U];
+        if (!surface || !surface->xdg_toplevel_resource || !surface->pixels ||
+            surface->is_subsurface || surface->is_popup ||
+            surface->app_entry_id != OS_APP_ENTRY_NOTIFICATION_CENTER) continue;
+        if (window_surface_root(state->keyboard_focus) != surface || surface->minimized)
+            dock_window_activate(state, surface);
+        puts("Wayland taskbar activated Notification Center");
+        fflush(stdout);
+        return;
+    }
+    int index = desktop_application_index_for_entry(state, OS_APP_ENTRY_NOTIFICATION_CENTER);
+    if (index >= 0 && dock_application_launch(state, (uint32_t)index) == 0) {
+        puts("Wayland taskbar opened Notification Center");
+        fflush(stdout);
+    }
 }
 
 static void window_raise(compositor_state_t *state, surface_state_t *root) {
@@ -17730,6 +18868,7 @@ static int window_split_pair_at(compositor_state_t *state, int32_t x, int32_t y,
 
 static void window_split_clear(compositor_state_t *state, int swallow) {
     if (!state) return;
+    if (swallow) window_split_presentation_cancel(state);
     uint32_t button = pointer_button_bit(OS_LINUX_MOUSE_BUTTON_LEFT);
     if (swallow && state->split_left_id && !state->split_is_touch && !state->split_is_keyboard &&
         (state->pointer_buttons_down & button))
@@ -17779,12 +18918,17 @@ static void window_split_update(compositor_state_t *state, int32_t x) {
     (void)height;
     uint32_t previous = left->tile_split_x ? left->tile_split_x : width / 2U;
     if (previous == split) return;
+    state->split_staging = 1;
     window_transition_begin(left);
     window_transition_begin(right);
+    (void)desktop_split_request(&state->split_presentation,
+        left->desktop_window_id, right->desktop_window_id, split,
+        compositor_monotonic_milliseconds());
     left->tile_split_x = right->tile_split_x = split;
     state->split_hover_x = (int32_t)split;
     xdg_toplevel_send_state_configure(left);
     xdg_toplevel_send_state_configure(right);
+    state->split_staging = 0;
     desktop_generation_advance(state);
     printf("Window split resize requested x=%u\n", split); fflush(stdout);
 }
@@ -18676,6 +19820,7 @@ static void session_lock_enter(compositor_state_t *state, int change_password) {
         state->session_lock.mode != SESSION_LOCK_OPEN ||
         (change_password && !state->session_lock.configured)) return;
     snap_assist_close(state);
+    state->desktop_context_open = 0;
     window_split_clear(state, 1);
     /* Release client input before taking over the seat. */
     if (state->keyboard_focus) {
@@ -18704,6 +19849,9 @@ static void session_lock_enter(compositor_state_t *state, int change_password) {
     state->wm_keyboard_resize_surface = NULL;
     state->wm_task_switcher_visible = 0;
     state->dock_launcher_open = 0;
+    state->desktop_icon_pressed = state->desktop_icon_dragging = 0;
+    state->desktop_icon_selected = state->desktop_icon_drop = state->desktop_icon_last = 0;
+    memset(state->desktop_icon_key_owned, 0, sizeof(state->desktop_icon_key_owned));
     state->screenshot_select_mode = 0;
     state->screenshot_feedback = 0;
     state->session_lock_shift = 0;
@@ -18814,6 +19962,7 @@ static void desktop_shortcut_execute(compositor_state_t *state,
                                      desktop_shortcut_action_t action) {
     surface_state_t *window = window_surface_root(state->keyboard_focus);
     snap_assist_close(state);
+    state->desktop_context_open = 0;
     if (state->dock_group_entry_id) dock_group_close(state);
     switch (action) {
     case DESKTOP_SHORTCUT_LOCK:
@@ -18905,6 +20054,9 @@ static void keyboard_deliver(compositor_state_t *state,
     if (event->type == OS_LINUX_INPUT_EVENT_KEY) {
         uint32_t code = set1_to_evdev(event->code);
         if (!code) return;
+        if (code < sizeof(state->desktop_icon_key_owned) &&
+            state->desktop_icon_key_owned[code] &&
+            desktop_icon_key(state, code, event->value, 0)) return;
         int shortcuts_inhibited = keyboard_shortcuts_inhibited(state);
         uint32_t modifiers = desktop_shortcut_modifiers(state);
         desktop_shortcut_action_t action;
@@ -19028,6 +20180,39 @@ static void keyboard_deliver(compositor_state_t *state,
             desktop_shortcut_execute(state, action);
             return;
         }
+        if (state->desktop_context_open) {
+            if (event->value == 1U && action != DESKTOP_SHORTCUT_NONE) {
+                state->desktop_context_open = 0;
+            } else {
+                if (!event->value) return;
+                if (code == 1U) state->desktop_context_open = 0;
+                else if (code == 103U || code == 108U) {
+                    int row = state->desktop_context_hover;
+                    int rows = (int)desktop_context_rows(state);
+                    state->desktop_context_hover = row < 0
+                        ? (code == 108U ? 0 : rows - 1)
+                        : (row + (code == 108U ? 1 : rows - 1)) % rows;
+                } else if (code == 28U || code == 96U) {
+                    desktop_context_activate(state, state->desktop_context_hover < 0
+                        ? 0 : state->desktop_context_hover);
+                    return;
+                }
+                render_scene(state);
+                return;
+            }
+        }
+        if (event->value == 1U && code == 68U && !state->keyboard_focus &&
+            (modifiers & DESKTOP_MOD_SHIFT) && state->show_dock) {
+            uint32_t x, y;
+            unsigned selected = state->desktop_icon_selected;
+            int on_icon = selected && desktop_icon_cell(state, selected - 1U, &x, &y);
+            if (desktop_context_show(state, on_icon ? (int32_t)x : state->pointer_x,
+                                           on_icon ? (int32_t)y : state->pointer_y)) {
+                if (on_icon) state->desktop_context_icon = selected;
+                render_scene(state);
+                return;
+            }
+        }
         if (state->dock_group_entry_id) {
             if (!event->value) return;
             surface_state_t *windows[WL_DEMO_MAX_SURFACES];
@@ -19083,18 +20268,24 @@ static void keyboard_deliver(compositor_state_t *state,
             } else if (code == 60U) { /* F2 pins the selected application. */
                 int32_t row = state->dock_launcher_hover_row;
                 if (row < 0) row = dock_launcher_match_index(state, 0);
-                if (row >= 0) (void)desktop_dock_pin_toggle(state, (uint32_t)row);
+                if (row >= 0 && !state->desktop_icon_picker)
+                    (void)desktop_dock_pin_toggle(state, (uint32_t)row);
                 render_scene(state);
-            } else if (code == 103U || code == 108U) {
+            } else if (code == 103U || code == 108U ||
+                       (dock_launcher_grid(state) && (code == 105U || code == 106U))) {
                 int32_t row = dock_launcher_match_row(
                     state, state->dock_launcher_hover_row);
                 int32_t app_count = (int32_t)dock_launcher_match_count(state);
                 if (!app_count) return;
-                if (row < 0) row = code == 108U ? 0 : app_count - 1;
-                else if (code == 108U)
-                    row = (row + 1) % app_count;
-                else
-                    row = (row + app_count - 1) % app_count;
+                if (row < 0) row = (code == 108U || code == 106U) ? 0 : app_count - 1;
+                else if (dock_launcher_grid(state) && code == 108U) {
+                    int32_t next = row + (int32_t)WL_DEMO_APP_GRID_COLUMNS;
+                    row = next < app_count ? next : row % (int32_t)WL_DEMO_APP_GRID_COLUMNS;
+                } else if (dock_launcher_grid(state) && code == 103U) {
+                    int32_t previous = row - (int32_t)WL_DEMO_APP_GRID_COLUMNS;
+                    row = previous >= 0 ? previous : app_count - 1;
+                } else if (code == 108U || code == 106U) row = (row + 1) % app_count;
+                else row = (row + app_count - 1) % app_count;
                 state->dock_launcher_hover_row =
                     dock_launcher_match_index(state, (uint32_t)row);
                 dock_launcher_reveal_row(state, (uint32_t)row);
@@ -19165,6 +20356,10 @@ static void keyboard_deliver(compositor_state_t *state,
             desktop_shortcut_execute(state, action);
             return;
         }
+        if (!state->dock_launcher_open && !state->dock_group_entry_id &&
+            !state->window_menu_surface && !state->snap_anchor_id &&
+            !state->wm_keyboard_move_surface && !state->wm_keyboard_resize_surface &&
+            desktop_icon_key(state, code, event->value, modifiers)) return;
 deliver_key:
         ;
         uint32_t index;
@@ -19223,6 +20418,9 @@ deliver_key:
         state->wm_task_switcher_visible = 0;
         state->wm_meta_down = 0;
         desktop_shortcut_reset(&state->shortcuts);
+        state->desktop_icon_pressed = state->desktop_icon_dragging = 0;
+        state->desktop_icon_drop = state->desktop_icon_last = 0;
+        memset(state->desktop_icon_key_owned, 0, sizeof(state->desktop_icon_key_owned));
         state->dock_launcher_open = 0;
         state->dock_launcher_hover_row = -1;
         dock_group_close(state);
@@ -19875,6 +21073,11 @@ static int touch_shell_down(compositor_state_t *state,
             dock_height((uint32_t)state->screen.height))) {
         touch_shell_point_begin(point, id, TOUCH_SHELL_ACTION_NONE, -1,
                                 NULL);
+        if (dock_status_at(state, x, y)) {
+            dock_notification_activate(state);
+            render_scene(state);
+            return 1;
+        }
         dock_item_t item;
         if (dock_item_at(state, x, y, &item)) {
             if (!dock_group_open(state, &item)) {
@@ -20335,7 +21538,9 @@ static void pointer_deliver(compositor_state_t *state,
         }
         state->pointer_x = (int32_t)x;
         state->pointer_y = (int32_t)y;
+        if (desktop_icon_pointer_motion(state)) return;
         int dock_is_visible = desktop_dock_visible(state);
+        if (dock_hover_update(state)) render_scene(state);
         if (dock_was_visible != dock_is_visible) {
             render_scene(state);
             if (state->dock_auto_hide) {
@@ -20373,6 +21578,15 @@ static void pointer_deliver(compositor_state_t *state,
             surface_state_t *window = snap_assist_row_window(state, row);
             if (window && state->snap_selected_id != window->desktop_window_id) {
                 state->snap_selected_id = window->desktop_window_id;
+                render_scene(state);
+            } else render_pointer_update(state);
+            return;
+        }
+        if (state->desktop_context_open) {
+            int32_t hover = desktop_context_row_at(state, state->pointer_x,
+                                                   state->pointer_y);
+            if (hover != state->desktop_context_hover) {
+                state->desktop_context_hover = hover;
                 render_scene(state);
             } else render_pointer_update(state);
             return;
@@ -20653,6 +21867,7 @@ static void pointer_deliver(compositor_state_t *state,
             !state->cursor_hidden)
             render_pointer_update(state);
     } else if (event->type == OS_LINUX_INPUT_EVENT_MOUSE_BUTTON) {
+        if (event->value && dock_hover_clear(state)) render_scene(state);
         if (state->pointer_settings_smoke_enabled) {
             printf("Wayland pointer smoke button: code=%u value=%d position=%d,%d\n",
                    event->code, event->value, state->pointer_x, state->pointer_y);
@@ -20663,6 +21878,7 @@ static void pointer_deliver(compositor_state_t *state,
         if (event->value && state->wm_keyboard_resize_surface)
             window_keyboard_resize_end(state, 0);
         int is_left_button = event->code == OS_LINUX_MOUSE_BUTTON_LEFT;
+        int is_right_button = event->code == OS_LINUX_MOUSE_BUTTON_RIGHT;
         int button_index = pointer_button_index(event->code);
         uint32_t button_bit = pointer_button_bit(event->code);
         int menu_waiting_release = state->window_menu_surface &&
@@ -20686,6 +21902,59 @@ static void pointer_deliver(compositor_state_t *state,
             }
             return;
         }
+        if (state->desktop_context_open) {
+            if (event->value && button_bit) {
+                state->pointer_buttons_down |= button_bit;
+                state->pointer_swallow_release_mask |= button_bit;
+                int row = desktop_context_row_at(state, state->pointer_x, state->pointer_y);
+                if (is_left_button && row >= 0) desktop_context_activate(state, row);
+                else {
+                    state->desktop_context_open = 0;
+                    render_scene(state);
+                }
+            }
+            return;
+        }
+        if (is_left_button && desktop_icon_pointer_button(state, event->value != 0, button_bit))
+            return;
+        if (event->value && state->desktop_icon_selected) {
+            state->desktop_icon_selected = 0;
+            state->desktop_icon_last = 0;
+            render_scene(state);
+        }
+        if (is_right_button && event->value && button_bit && state->show_dock &&
+            state->session_lock.mode == SESSION_LOCK_OPEN &&
+            !state->dock_launcher_open && !state->dock_group_entry_id &&
+            !state->window_menu_surface && !state->snap_anchor_id &&
+            !state->drag_active && !state->active_pointer_constraint &&
+            state->pointer_y >= 0 &&
+            state->pointer_y < (int32_t)state->screen.height -
+                (int32_t)dock_height((uint32_t)state->screen.height) &&
+            !surface_at(state, state->pointer_x, state->pointer_y)) {
+            surface_state_t *window = NULL;
+            uint32_t edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+            int hit = window_decoration_hit_test(state, state->pointer_x, state->pointer_y,
+                                                  &window, &edges);
+            if (!window && hit == WINDOW_DECORATION_HIT_NONE &&
+                desktop_context_show(state, state->pointer_x, state->pointer_y)) {
+                int icon = desktop_icon_slot_at(state, state->pointer_x, state->pointer_y);
+                if (state->desktop_settings_persistence_enabled && icon >= 0 &&
+                    (state->desktop_file_kinds[icon] ||
+                     (state->desktop_icons.entries[icon] &&
+                      desktop_application_index_for_entry(state, state->desktop_icons.entries[icon]) >= 0))) {
+                    state->desktop_context_icon = (unsigned)icon + 1U;
+                    state->desktop_icon_selected = (unsigned)icon + 1U;
+                    keyboard_focus_set(state, NULL);
+                }
+                state->pointer_buttons_down |= button_bit;
+                state->pointer_swallow_release_mask |= button_bit;
+                printf("Desktop context opened icon=%u at=%d,%d\n", state->desktop_context_icon,
+                       state->pointer_x, state->pointer_y);
+                fflush(stdout);
+                render_scene(state);
+                return;
+            }
+        }
         if (state->dock_launcher_open) {
             if (!event->value) {
                 if (!state->dock_pointer_grab) return;
@@ -20695,7 +21964,7 @@ static void pointer_deliver(compositor_state_t *state,
                 if (button_bit) state->pointer_buttons_down |= button_bit;
                 int32_t row = dock_launcher_row_at(
                     state, state->pointer_x, state->pointer_y);
-                if (row >= 0 && (right_button || dock_launcher_pin_at(
+                if (!state->desktop_icon_picker && row >= 0 && (right_button || dock_launcher_pin_at(
                         state, state->pointer_x, state->pointer_y))) {
                     (void)desktop_dock_pin_toggle(state, (uint32_t)row);
                     state->dock_pointer_grab = 1;
@@ -20880,6 +22149,11 @@ static void pointer_deliver(compositor_state_t *state,
             state->pointer_y >= (int32_t)(state->screen.height -
                 dock_height((uint32_t)state->screen.height))) {
             state->dock_pointer_grab = 1;
+            if (dock_status_at(state, state->pointer_x, state->pointer_y)) {
+                dock_notification_activate(state);
+                render_scene(state);
+                return;
+            }
             dock_item_t item;
             if (dock_item_at(state, state->pointer_x, state->pointer_y, &item)) {
                 if (dock_group_open(state, &item)) {
@@ -21208,8 +22482,13 @@ static void pointer_deliver(compositor_state_t *state,
             event->value >= -32 && event->value <= 31 && event->value) {
             uint32_t count = dock_launcher_match_count(state);
             uint32_t limit = dock_launcher_row_limit(state);
-            uint32_t maximum = count > limit ? count - limit : 0;
-            int64_t first = (int64_t)state->dock_launcher_first_row - event->value;
+            uint32_t total = count;
+            int grid = dock_launcher_grid(state);
+            if (grid) total = (count + WL_DEMO_APP_GRID_COLUMNS - 1U) /
+                              WL_DEMO_APP_GRID_COLUMNS * WL_DEMO_APP_GRID_COLUMNS;
+            uint32_t maximum = total > limit ? total - limit : 0;
+            int64_t first = (int64_t)state->dock_launcher_first_row -
+                (int64_t)event->value * (grid ? WL_DEMO_APP_GRID_COLUMNS : 1U);
             if (first < 0) first = 0;
             if ((uint64_t)first > maximum) first = maximum;
             state->dock_launcher_first_row = (uint32_t)first;
@@ -21288,6 +22567,22 @@ static void pointer_deliver(compositor_state_t *state,
 static int input_timer_callback(void *data) {
     compositor_state_t *state = data;
     os_linux_input_event_t events[32];
+    if (state->dock_hover_slot && !state->dock_tooltip_visible &&
+        state->session_lock.mode == SESSION_LOCK_OPEN && !state->dock_launcher_open &&
+        !state->dock_group_entry_id && !state->window_menu_surface &&
+        !state->drag_active && !state->split_left_id) {
+        uint64_t now = compositor_monotonic_milliseconds();
+        if (now && now >= state->dock_hover_since_ms &&
+            now - state->dock_hover_since_ms >= 600U) {
+            state->dock_tooltip_visible = 1;
+            render_scene(state);
+        }
+    }
+    if (++state->dock_clock_poll_ticks >= 100U) {
+        state->dock_clock_poll_ticks = 0;
+        if (desktop_clock_refresh(state) && state->session_lock.mode == SESSION_LOCK_OPEN &&
+            desktop_dock_visible(state)) render_scene(state);
+    }
     int notification_banner_expired = 0;
     if (state->notification_banner_ticks_remaining &&
         --state->notification_banner_ticks_remaining == 0) {
@@ -21343,6 +22638,14 @@ static int input_timer_callback(void *data) {
                          __ATOMIC_RELEASE);
     }
     desktop_session_poll(state);
+    if (state->session_lock.mode == SESSION_LOCK_OPEN &&
+        desktop_files_refresh(state, 0)) render_scene(state);
+    if (desktop_split_expire(&state->split_presentation,
+                             compositor_monotonic_milliseconds())) {
+        state->split_repaint_pending = 1;
+        puts("Window split presentation timed out");
+    }
+    if (state->split_repaint_pending) render_scene(state);
     if (notification_banner_expired &&
         !state->notification_banner_ticks_remaining)
         render_scene(state);
@@ -21949,6 +23252,42 @@ static void desktop_session_poll(compositor_state_t *state) {
                     state, request.sender_group_id, OS_APP_ENTRY_CLOCK) &&
                 operation != OS_DESKTOP_OP_GET_TIME_FORMAT) {
                 reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+            } else if (operation == OS_DESKTOP_OP_GET_FILE_MANAGER_START_ITEM) {
+                uint64_t instance = 0;
+                if (request.data[1] || request.data[2] || request.cap_flags || request.reserved) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (requester_entry_id != OS_APP_ENTRY_FILE_MANAGER ||
+                    !desktop_requester_instance_id(state, request.sender_group_id,
+                        OS_APP_ENTRY_FILE_MANAGER, &instance)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_FOUND;
+                    uint32_t now = input_time_milliseconds();
+                    for (unsigned i = 0; i < 16U; ++i) {
+                        desktop_pending_file_t *pending = &state->desktop_pending_files[i];
+                        if (!pending->instance_id) continue;
+                        if ((int32_t)(now - pending->expires_at_ms) >= 0) {
+                            memset(pending, 0, sizeof(*pending));
+                            continue;
+                        }
+                        if (pending->instance_id != instance) continue;
+                        uint8_t *bytes = NULL;
+                        if (desktop_snapshot_prepare(state, &temporary_cap, &bytes) != 0) {
+                            reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                            break;
+                        }
+                        memcpy(bytes, &pending->item, sizeof(pending->item));
+                        if (desktop_snapshot_finish(temporary_cap) != 0) {
+                            reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                            break;
+                        }
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = sizeof(pending->item);
+                        have_snapshot = 1;
+                        memset(pending, 0, sizeof(*pending));
+                        break;
+                    }
+                }
             } else if (operation == OS_DESKTOP_OP_POST_NOTIFICATION) {
                 uint32_t app_index = OS_BUILTIN_APP_COUNT;
                 for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i)
@@ -22476,6 +23815,37 @@ notification_post_done:     ;
                         session_lock_enter(state, 1);
                         puts("Wayland session password change requested");
                         fflush(stdout);
+                    }
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_ACCENT ||
+                       operation == OS_DESKTOP_OP_SET_ACCENT) {
+                int set = operation == OS_DESKTOP_OP_SET_ACCENT;
+                if (request.data[1] >= (set ? OS_DESKTOP_ACCENT_COUNT : 1U) ||
+                    request.data[2] || request.cap_handle >= 0 ||
+                    request.cap_rights || request.reserved) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (set && !state->desktop_settings_persistence_enabled) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    uint32_t previous = state->desktop_accent;
+                    uint32_t requested = set ? (uint32_t)request.data[1] : previous;
+                    state->desktop_accent = requested;
+                    if (requested != previous && desktop_settings_store(state,
+                            state->keyboard_layout, state->keyboard_repeat_rate_hz,
+                            state->keyboard_repeat_delay_ms, state->pointer_speed_percent,
+                            state->cursor_size_percent) != 0) {
+                        state->desktop_accent = previous;
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = requested;
+                        if (requested != previous) {
+                            printf("Settings: desktop accent changed to %u\n", requested);
+                            fflush(stdout);
+                            render_scene(state);
+                        }
                     }
                 }
             } else if (operation == OS_DESKTOP_OP_GET_WINDOW_SNAP_DISTANCE ||
@@ -26587,9 +27957,13 @@ static int run_touch_protocol_smoke(client_state_t *client,
     dock_launcher_geometry(compositor, &menu_x, &menu_y,
                            &menu_width, &menu_height);
     (void)menu_height;
-    int32_t app_row_x = (int32_t)(menu_x + menu_width / 2U);
-    int32_t app_row_y = (int32_t)(menu_y + 2U +
-        WL_DEMO_APP_MENU_HEADER_HEIGHT + WL_DEMO_APP_MENU_ROW_HEIGHT / 2U);
+    int32_t app_row_x = (int32_t)(menu_x + (dock_launcher_grid(compositor)
+        ? 8U + (menu_width - 16U) / WL_DEMO_APP_GRID_COLUMNS / 2U
+        : menu_width / 2U));
+    int32_t app_row_y = (int32_t)(menu_y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
+        (dock_launcher_grid(compositor)
+            ? WL_DEMO_APP_GRID_HEADING_HEIGHT + WL_DEMO_APP_GRID_CELL_HEIGHT / 2U
+            : WL_DEMO_APP_MENU_ROW_HEIGHT / 2U));
     if (dock_launcher_row_at(compositor, app_row_x, app_row_y) != 0)
         goto cleanup;
     os_linux_input_event_t app_launch_down = touch_smoke_shell_event(14U,
@@ -34392,6 +35766,7 @@ int main(int argc, char **argv) {
     int pointer_smoke = 0;
     int usb_hid_smoke = 0;
     int pointer_settings_smoke = 0;
+    int no_default_dock_pins = 0;
     int desktop_endpoint_handle = -1;
     int app_launcher_endpoint_handle = -1;
     int memobj_broker_handle = -1;
@@ -34418,6 +35793,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--pointer-settings-smoke") == 0 &&
                    !pointer_settings_smoke) {
             pointer_settings_smoke = 1;
+        } else if (strcmp(argv[i], "--no-default-dock-pins") == 0 &&
+                   !no_default_dock_pins) {
+            no_default_dock_pins = 1;
         } else if (strncmp(argv[i], "--desktop-endpoint=", 19) == 0) {
             if (desktop_endpoint_handle >= 0 ||
                 !parse_handle_argument(argv[i], "--desktop-endpoint=",
@@ -34539,12 +35917,34 @@ int main(int argc, char **argv) {
     desktop_shortcut_defaults(&g_compositor.shortcuts);
     if (standalone) {
         session_lock_load(&g_compositor);
+        int icons_status = desktop_icons_load(&g_compositor);
+        if (icons_status > 0) {
+            (void)desktop_installed_catalog_refresh(&g_compositor);
+            printf("Desktop shortcuts restored generation=%llu\n",
+                   (unsigned long long)g_compositor.desktop_icons.generation);
+        }
+        else {
+            if (icons_status < 0) puts("Desktop shortcuts invalid; using defaults");
+            (void)desktop_icon_add(&g_compositor.desktop_icons, OS_APP_ENTRY_FILE_MANAGER);
+        }
+        int files_status = desktop_files_load(&g_compositor);
+        if (files_status < 0) puts("Desktop file layout invalid; rebuilding");
+        (void)desktop_files_refresh(&g_compositor, 1);
         int pins_status = desktop_dock_pins_load(&g_compositor);
         if (pins_status > 0) {
             (void)desktop_installed_catalog_refresh(&g_compositor);
             printf("Dock pins restored count=%u\n", g_compositor.dock_pins.count);
         } else if (pins_status < 0) {
             puts("Dock pins unavailable or invalid");
+        }
+        if (pins_status <= 0 && !no_default_dock_pins) {
+            static const uint64_t defaults[] = {
+                OS_APP_ENTRY_FILE_MANAGER, OS_APP_ENTRY_SETTINGS,
+                OS_APP_ENTRY_TERMINAL
+            };
+            for (size_t i = 0; i < sizeof(defaults) / sizeof(defaults[0]); ++i)
+                (void)desktop_dock_pins_toggle(&g_compositor.dock_pins, defaults[i]);
+            puts("Dock defaults initialized");
         }
         int notification_status = desktop_notifications_load(&g_compositor);
         if (notification_status > 0)

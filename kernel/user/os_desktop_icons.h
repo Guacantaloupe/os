@@ -28,11 +28,12 @@ static inline uint32_t os_desktop_icon_index(uint64_t entry) {
 }
 
 /* The atlas contains premultiplied ARGB pixels. Clip at framebuffer edges. */
-static inline void os_desktop_icon_draw(uint32_t *pixels, uint32_t width,
-                                        uint32_t height, uint64_t entry,
+static inline void os_desktop_icon_draw_index(uint32_t *pixels, uint32_t width,
+                                        uint32_t height, uint32_t index,
                                         uint32_t x, uint32_t y, uint32_t size) {
     if (!pixels || !size || x >= width || y >= height) return;
-    const uint32_t *source = os_desktop_icon_pixels[os_desktop_icon_index(entry)];
+    if (index >= sizeof(os_desktop_icon_pixels) / sizeof(os_desktop_icon_pixels[0])) index = 0;
+    const uint32_t *source = os_desktop_icon_pixels[index];
     for (uint32_t dy = 0; dy < size && dy < height - y; ++dy) {
         uint32_t sy = (uint64_t)dy * OS_DESKTOP_ICON_SIZE / size;
         for (uint32_t dx = 0; dx < size && dx < width - x; ++dx) {
@@ -51,6 +52,16 @@ static inline void os_desktop_icon_draw(uint32_t *pixels, uint32_t width,
             pixels[pos] = result;
         }
     }
+}
+
+static inline void os_desktop_icon_draw(uint32_t *pixels, uint32_t width,
+    uint32_t height, uint64_t entry, uint32_t x, uint32_t y, uint32_t size) {
+    os_desktop_icon_draw_index(pixels, width, height, os_desktop_icon_index(entry), x, y, size);
+}
+
+static inline void os_desktop_file_icon_draw(uint32_t *pixels, uint32_t width,
+    uint32_t height, int directory, uint32_t x, uint32_t y, uint32_t size) {
+    os_desktop_icon_draw_index(pixels, width, height, directory ? 5U : 4U, x, y, size);
 }
 
 #endif

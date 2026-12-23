@@ -80,6 +80,19 @@ enum {
     /* Settings-only default data handler selection. */
     OS_DESKTOP_OP_GET_DEFAULT_HANDLER = 51,
     OS_DESKTOP_OP_SET_DEFAULT_HANDLER = 52,
+    /* Settings-only accent preset. data[1] is the preset index on SET. */
+    OS_DESKTOP_OP_GET_ACCENT = 53,
+    OS_DESKTOP_OP_SET_ACCENT = 54,
+    /* File Manager retrieves a one-use desktop item for its own launch instance. */
+    OS_DESKTOP_OP_GET_FILE_MANAGER_START_ITEM = 55,
+};
+
+enum {
+    OS_DESKTOP_ACCENT_BLUE = 0,
+    OS_DESKTOP_ACCENT_TEAL = 1,
+    OS_DESKTOP_ACCENT_VIOLET = 2,
+    OS_DESKTOP_ACCENT_AMBER = 3,
+    OS_DESKTOP_ACCENT_COUNT = 4,
 };
 
 enum {

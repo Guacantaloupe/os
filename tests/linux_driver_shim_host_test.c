@@ -490,6 +490,21 @@ int main(void) {
     uint64_t value;
     if (driver_compat_linux_shim_binding_init(&binding, &profile, &runner) != 0)
         return 1;
+    {
+        driver_compat_linux_link_policy_t policy = {0};
+        uint8_t digest[32] = {0};
+        const uint8_t file[] = {1};
+        if (driver_compat_linux_shim_link_policy_init(&binding, &policy) ||
+            policy.context != &binding || policy.resolve_import != resolve_import ||
+            policy.kernel_has_symbol(policy.context, symbols[0].name, symbols[0].name_length) != 1 ||
+            policy.kernel_has_symbol(policy.context, "missing", 7) != 0 ||
+            policy.validate_module(policy.context, file, sizeof(file), digest)) return 13;
+        digest[0] = 1;
+        if (!policy.validate_module(policy.context, file, sizeof(file), digest)) return 14;
+        binding.group_module_count = 1;
+        if (!driver_compat_linux_shim_link_policy_init(&binding, &policy)) return 15;
+        binding.group_module_count = 0;
+    }
     for (uint32_t i = 0; i < 2U; ++i) {
         if (resolve_kernel_data_import(&binding, symbols[i].name,
                 symbols[i].name_length, &metadata, &slot, &value) != 0 ||

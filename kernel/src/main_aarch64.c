@@ -1792,10 +1792,15 @@ void kmain(void) {
             const char *wayland_execfn = wayland_session_mode
                 ? "/bin/os-wayland-compositor"
                 : "/bin/os-wayland-framebuffer-demo";
-            const char *wayland_argv[8] = {wayland_execfn};
+            const char *wayland_argv[10] = {wayland_execfn};
             uint64_t wayland_argc = 1;
             if (wayland_session_mode) {
                 wayland_argv[wayland_argc++] = "--server";
+                const char *welcome_test = 0;
+                uint64_t welcome_test_size = 0;
+                if (boot_module_find("test:wayland-welcome-autostart", &welcome_test,
+                                     &welcome_test_size) == 0)
+                    wayland_argv[wayland_argc++] = "--no-default-dock-pins";
                 wayland_argv[wayland_argc++] = "--desktop-endpoint=1";
                 wayland_argv[wayland_argc++] = "--memobj-broker=0";
                 wayland_argv[wayland_argc++] = "--app-launcher-endpoint=2";
@@ -1961,6 +1966,10 @@ void kmain(void) {
             kpanic("AArch64: failed to start framebuffer demo launcher");
     }
     if (wayland_session_mode) {
+        const char *welcome_test_image = 0;
+        uint64_t welcome_test_size = 0;
+        int start_welcome = boot_module_find("test:wayland-welcome-autostart",
+            &welcome_test_image, &welcome_test_size) == 0;
         const char *dock_secondary_image = 0;
         uint64_t dock_secondary_size = 0;
         int dock_focus_smoke = boot_module_find(
@@ -1973,7 +1982,7 @@ void kmain(void) {
         int app_launch_smoke = boot_module_find(
             "user:os-wayland-app-launch-smoke", &launch_smoke_marker,
             &launch_smoke_marker_size) == 0;
-        if (boot_module_find("user:os-wayland-welcome", &client_image,
+        if (start_welcome && boot_module_find("user:os-wayland-welcome", &client_image,
                              &client_size) == 0 && client_image &&
             client_size && (uintptr_t)client_image <=
                 UINTPTR_MAX - client_size) {
@@ -2051,7 +2060,8 @@ void kmain(void) {
                 kprintf("AArch64: launched secondary Wayland Dock focus client\n");
             }
         } else {
-            kprintf("AArch64: standalone Wayland welcome client module unavailable\n");
+            if (start_welcome)
+                kprintf("AArch64: standalone Wayland welcome client module unavailable\n");
             if (wayland_desktop_endpoint) {
                 endpoint_release(wayland_desktop_endpoint);
                 wayland_desktop_endpoint = 0;

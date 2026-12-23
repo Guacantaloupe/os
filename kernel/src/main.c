@@ -2616,10 +2616,15 @@ void kmain(void) {
         const char *wayland_execfn = wayland_session_mode
             ? "/bin/os-wayland-compositor"
             : "/bin/os-wayland-framebuffer-demo";
-        const char *wayland_argv[10] = {wayland_execfn};
+        const char *wayland_argv[12] = {wayland_execfn};
         uint64_t wayland_argc = 1U;
         if (wayland_session_mode) {
             wayland_argv[wayland_argc++] = "--server";
+            const char *welcome_test = 0;
+            uint64_t welcome_test_size = 0;
+            if (boot_module_find("test:wayland-welcome-autostart", &welcome_test,
+                                 &welcome_test_size) == 0)
+                wayland_argv[wayland_argc++] = "--no-default-dock-pins";
             const char *pointer_smoke_image = 0;
             uint64_t pointer_smoke_size = 0;
             if (boot_module_find("test:wayland-pointer-settings", &pointer_smoke_image,
@@ -2847,10 +2852,13 @@ void kmain(void) {
                     : "wayland: launched authorized compositor smoke\n");
     }
 
-    /* Exercise the real process boundary: this client receives only VFS read
-     * access and must obtain its window and any pointer events through the
-     * Wayland compositor. */
+    /* The welcome window is an interactive test fixture. Normal desktop
+     * sessions start with the shell and launch applications on request. */
     if (wayland_session_mode) {
+        const char *welcome_test_image = 0;
+        uint64_t welcome_test_size = 0;
+        int start_welcome = boot_module_find("test:wayland-welcome-autostart",
+            &welcome_test_image, &welcome_test_size) == 0;
         const char *dock_secondary_image = 0;
         uint64_t dock_secondary_size = 0;
         int dock_focus_smoke = boot_module_find(
@@ -2863,7 +2871,7 @@ void kmain(void) {
             &launch_smoke_marker_size) == 0;
         const char *client_image = 0;
         uint64_t client_size = 0;
-        if (boot_module_find("user:os-wayland-welcome", &client_image,
+        if (start_welcome && boot_module_find("user:os-wayland-welcome", &client_image,
                              &client_size) == 0 && client_image &&
             client_size && (uintptr_t)client_image <=
                 UINTPTR_MAX - client_size) {
@@ -2945,7 +2953,8 @@ void kmain(void) {
                 kprintf("wayland: launched secondary Dock focus client\n");
             }
         } else {
-            kprintf("wayland: standalone welcome client module unavailable\n");
+            if (start_welcome)
+                kprintf("wayland: standalone welcome client module unavailable\n");
             if (wayland_desktop_endpoint) {
                 endpoint_release(wayland_desktop_endpoint);
                 wayland_desktop_endpoint = 0;

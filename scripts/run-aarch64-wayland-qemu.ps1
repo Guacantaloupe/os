@@ -242,6 +242,11 @@ if ($AppLaunchOnly -or $KeyboardLayoutOnly) {
         'module_path: boot():/os-wayland-welcome.elf',
         'module_string: user:os-wayland-app-launch-smoke')
 }
+if (Test-Path -LiteralPath (Join-Path $bootRoot 'os-wayland-welcome.elf') -PathType Leaf) {
+    $templateLines += @(
+        'module_path: boot():/os-wayland-welcome.elf',
+        'module_string: test:wayland-welcome-autostart')
+}
 if ($AppLaunchOnly) {
     $templateLines += @(
         'module_path: boot():/os-wayland-framebuffer-demo.elf',

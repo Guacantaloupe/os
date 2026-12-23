@@ -13,6 +13,13 @@ _Static_assert(DRIVER_COMPAT_LINUX_DMA_ALLOCATION_MAX == CAP_HANDLE_LIMIT,
 static driver_compat_linux_runner_context_t *runner_context_from(
     void *context);
 static int linux_x64_canonical_address(uint64_t address);
+static int module_range_overlaps(const void *left, uint64_t left_size,
+                                 const void *right, uint64_t right_size);
+
+static const driver_compat_elf64_hostcall_dependency_t linux_hostcall_dependencies[] = {
+    { DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_FIND_CONTINUOUS,
+      DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_LINEAR_DATA },
+};
 
 static int linux_bytes_equal(const uint8_t *a, const uint8_t *b,
                              uint32_t length) {
@@ -17541,6 +17548,50 @@ static int validate_symbol_crc(void *context, const char *symbol_name,
     return 0;
 }
 
+static int link_kernel_has_symbol(void *context, const char *name, uint32_t size) {
+    const driver_compat_linux_shim_binding_t *binding = context;
+    if (!binding_valid(binding) || !name || !size) return -1;
+    return profile_find_symbol(binding->profile, name, size) != 0;
+}
+
+static int link_validate_module(void *context, const uint8_t *file, uint64_t size,
+                                const uint8_t digest[32]) {
+    const driver_compat_linux_shim_binding_t *binding = context;
+    if (!binding_valid(binding) || !file || !size || size > SIZE_MAX || !digest) return -1;
+    const driver_compat_linux_shim_profile_t *profile = binding->profile;
+    /* The special e1000 layout slots and weak-absence evidence are bound to
+     * the exact module image, even when a separate group manifest is supplied. */
+    if (profile->profile_id == UINT64_C(0x680031) &&
+        !linux_bytes_equal(digest, profile->module_image_sha256, 32U)) return -1;
+    if (profile->weak_absent_symbol_count && driver_compat_linux_weak_absence_verify(
+            file, size, profile->module_image_sha256, profile->module_symvers_sha256,
+            profile->weak_absent_symbols, profile->weak_absent_symbol_count)) return -1;
+    return 0;
+}
+
+int driver_compat_linux_shim_link_policy_init(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_linux_link_policy_t *policy) {
+    if (!policy || !binding_valid(binding) || !profile_valid(binding->profile) ||
+        module_range_overlaps(policy, sizeof(*policy), binding, sizeof(*binding)) ||
+        module_range_overlaps(policy, sizeof(*policy), binding->profile, sizeof(*binding->profile)))
+        return -1;
+    *policy = (driver_compat_linux_link_policy_t){
+        .vermagic = binding->profile->vermagic,
+        .kernel_percpu_size = binding->profile->kernel_percpu_size,
+        .context = (void *)binding,
+        .resolve_import = resolve_import,
+        .resolve_percpu = resolve_percpu_import,
+        .resolve_kernel_data = resolve_kernel_data_import,
+        .validate_crc = validate_symbol_crc,
+        .kernel_has_symbol = link_kernel_has_symbol,
+        .helpers = linux_hostcall_dependencies,
+        .helper_count = sizeof(linux_hostcall_dependencies) / sizeof(linux_hostcall_dependencies[0]),
+        .validate_module = link_validate_module,
+    };
+    return 0;
+}
+
 static int invoke_shim(void *context, uint32_t shim_id,
                        const driver_compat_x64_instance_t *guest,
                        uint64_t *return_value) {
@@ -17624,10 +17675,6 @@ int driver_compat_linux_shim_load_instance(
             return -1;
         }
     }
-    static const driver_compat_elf64_hostcall_dependency_t dependencies[] = {
-        { DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_FIND_CONTINUOUS,
-          DRIVER_COMPAT_LINUX_SHIM_TEXTSEARCH_LINEAR_DATA },
-    };
     if (driver_compat_elf64_load_linux_x86_64_instance_with_helpers(
             instance, file, file_size, binding->profile->vermagic,
             resolve_import, resolve_percpu_import, resolve_kernel_data_import,
@@ -17635,8 +17682,8 @@ int driver_compat_linux_shim_load_instance(
             binding->group_module_count ? group_export_filter : 0,
             binding->group_module_count ? (void *)binding : 0,
             (void *)binding, code_scratch, code_capacity, data_scratch,
-            data_capacity, image_info, dependencies,
-            sizeof(dependencies) / sizeof(dependencies[0])) != 0) {
+            data_capacity, image_info, linux_hostcall_dependencies,
+            sizeof(linux_hostcall_dependencies) / sizeof(linux_hostcall_dependencies[0])) != 0) {
         (void)syscall1(SYS_DEBUG_LOG,
                        (uint64_t)"linux-ko: ELF relocation/profile validation failed");
         return -1;

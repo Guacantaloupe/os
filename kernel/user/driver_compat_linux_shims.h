@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include "driver_compat_code_cache.h"
 #include "driver_compat_elf64_loader.h"
+#include "driver_compat_linux_link_set.h"
 #include "driver_compat_linux_netdev_bridge.h"
 
 #define DRIVER_COMPAT_LINUX_SHIM_REGISTRY_ABI_VERSION 76U
@@ -1207,6 +1208,12 @@ int driver_compat_linux_shim_binding_init(
     driver_compat_linux_shim_binding_t *binding,
     const driver_compat_linux_shim_profile_t *profile,
     void *driver_context);
+
+/* Build a link-time policy using the same exact-kernel import checks as the
+ * single-module loader. This does not grant a group runtime device authority. */
+int driver_compat_linux_shim_link_policy_init(
+    const driver_compat_linux_shim_binding_t *binding,
+    driver_compat_linux_link_policy_t *policy);
 /* Bind exactly one 64-bit seed returned by SYS_RANDOM_BYTES. Any short or
  * failed CSPRNG read fails closed; seed value zero remains a valid random draw. */
 int driver_compat_linux_shim_set_kmalloc_seed(
