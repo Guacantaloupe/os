@@ -48,8 +48,8 @@ _Static_assert(THREAD_USER_GROUP_LIMIT <= THREAD_USER_TABLE_LIMIT,
 #define MAX_CONSECUTIVE_DONATIONS 1
 #define USER_GROUP_EXIT_TRACK_LIMIT THREAD_USER_TABLE_LIMIT
 
-#define USER_CS 0x23 /* GDT ucode | RPL3 */
-#define USER_SS 0x1B /* GDT udata | RPL3 */
+#define USER_CS 0x33 /* GDT user code (64-bit) | RPL3 */
+#define USER_SS 0x2B /* GDT user data | RPL3 */
 
 static thread_t **threads;
 static uint32_t thread_table_capacity;
@@ -88,6 +88,7 @@ extern void aarch64_usermode_enter_linux_clone(
 #if defined(__x86_64__)
 extern void usermode_enter_linux_clone(
     thread_t *t, const thread_linux_clone_context_t *context);
+extern void usermode_enter_compat32(thread_t *t);
 #endif
 static _Noreturn void thread_trampoline(void);
 static _Noreturn void idle_loop(void *arg);
@@ -195,6 +196,11 @@ static thread_t *thread_alloc(const char *name) {
     t->id = next_id++;
     t->group_id = t->id;
     t->cpu_affinity_mask = UINT64_MAX;
+#if defined(__x86_64__)
+    /* New user contexts start with the normal base-zero user data selector;
+     * a later i386 set_thread_area may replace it with a TLS selector. */
+    t->x86_fs_selector = GDT_USER_DATA_SELECTOR;
+#endif
     t->name = name;
     t->linux_prctl_dumpable = 1;
     t->state = THREAD_BLOCKED;
@@ -896,13 +902,20 @@ int thread_set_linux_x86_64_brk(thread_t *t, uint64_t base, uint64_t limit) {
 static thread_t *thread_create_user_with_personality(
     const char *name, uint64_t user_rip, uint64_t user_rsp, uint64_t pml4,
     uint16_t io_port_base, uint16_t io_port_count,
-    thread_syscall_personality_t personality) {
+    thread_syscall_personality_t personality, int user_compat32) {
     uint64_t required_rsp_mod = personality == THREAD_SYSCALL_WINDOWS_X64
                                     ? 8U : 0U;
     if (!name || !user_rip || !user_rsp || !pml4 ||
         ((user_rsp & 15u) != required_rsp_mod) ||
         (uint32_t)io_port_base + io_port_count > 65536u ||
         io_port_count > THREAD_IO_PORT_LIMIT) return NULL;
+#if defined(__x86_64__)
+    /* A compatibility-mode context can only address the low 4 GiB. */
+    if (user_compat32 && (user_rip > UINT32_MAX || user_rsp > UINT32_MAX))
+        return NULL;
+#else
+    (void)user_compat32;
+#endif
 #if defined(__aarch64__)
     if ((user_rip & 3u) != 0 || io_port_count != 0) return NULL;
 #endif
@@ -942,6 +955,9 @@ static thread_t *thread_create_user_with_personality(
     t->io_port_count = io_port_count;
     t->syscall_personality = personality;
 #if defined(__x86_64__)
+    t->user_compat32 = user_compat32 ? 1U : 0U;
+#endif
+#if defined(__x86_64__)
     t->user_rflags = 0x202;
 #endif
     threads[thread_count++] = t;
@@ -954,7 +970,22 @@ thread_t *thread_create_user(const char *name, uint64_t user_rip,
                              uint16_t io_port_base, uint16_t io_port_count) {
     return thread_create_user_with_personality(
         name, user_rip, user_rsp, pml4, io_port_base, io_port_count,
-        THREAD_SYSCALL_NATIVE);
+        THREAD_SYSCALL_NATIVE, 0);
+}
+
+thread_t *thread_create_user_compat32(const char *name, uint64_t user_rip,
+                                      uint64_t user_rsp, uint64_t pml4,
+                                      uint16_t io_port_base,
+                                      uint16_t io_port_count) {
+#if defined(__x86_64__)
+    return thread_create_user_with_personality(
+        name, user_rip, user_rsp, pml4, io_port_base, io_port_count,
+        THREAD_SYSCALL_NATIVE, 1);
+#else
+    (void)name; (void)user_rip; (void)user_rsp; (void)pml4;
+    (void)io_port_base; (void)io_port_count;
+    return NULL;
+#endif
 }
 
 #if defined(__x86_64__)
@@ -1428,7 +1459,7 @@ thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
     };
     thread_t *t = thread_create_user_with_personality(
         name, startup_thunk_address, user_rsp, pml4, 0, 0,
-        THREAD_SYSCALL_WINDOWS_X64);
+        THREAD_SYSCALL_WINDOWS_X64, 0);
     if (!t) {
         if (vmm_unmap_user_owned_pages(pml4, startup_thunk_address, 1) != 0)
             kpanic("failed to reclaim Win64 startup thunk");
@@ -1723,6 +1754,8 @@ static _Noreturn void thread_trampoline(void) {
 #if defined(__x86_64__)
         if (t->linux_clone_resume)
             usermode_enter_linux_clone(t, &t->linux_clone_context);
+        if (t->user_compat32)
+            usermode_enter_compat32(t);
 #elif defined(__aarch64__)
         if (t->linux_aarch64_clone_resume)
             aarch64_usermode_enter_linux_clone(
@@ -1909,8 +1942,23 @@ static void schedule_locked_internal(uint64_t irq_flags,
 #if defined(__x86_64__)
     tss_set_rsp0(next->kstack_top);
     tss_set_io_range(next->io_port_base, next->io_port_count);
-    wrmsr(0xC0000100U, next->fs_base); /* IA32_FS_BASE follows the thread. */
-    wrmsr(0xC0000102U, next->gs_base); /* user GS base is installed by swapgs. */
+    /* Save the outgoing user FS selector before another thread can overwrite
+     * the CPU's selector. The kernel never uses FS, so this is the user's. */
+    uint16_t prev_fs_selector;
+    __asm__ volatile("mov %%fs, %0" : "=r"(prev_fs_selector));
+    prev->x86_fs_selector = prev_fs_selector;
+    /* Install the incoming thread's set_thread_area descriptors before any
+     * segment load can reference them. */
+    for (unsigned int i = 0; i < GDT_TLS_ENTRY_COUNT; ++i)
+        pc->gdt[GDT_TLS_FIRST_ENTRY + i] = next->x86_tls_descriptors[i];
+    /* A TLS/LDT selector restores its base from the descriptor. A null or
+     * base-zero user data selector takes its base from IA32_FS_BASE. */
+    __asm__ volatile("movw %0, %%fs" : : "r"(next->x86_fs_selector)
+                     : "memory");
+    if (next->x86_fs_selector == 0 ||
+        next->x86_fs_selector == GDT_USER_DATA_SELECTOR)
+        wrmsr(0xC0000100U, next->fs_base); /* 64-bit/ordinary FS base */
+    wrmsr(0xC0000102U, next->gs_base); /* user GS base installed by swapgs. */
 #endif
     if (next->pml4 != prev->pml4) {
         arch_set_address_space(next->pml4);

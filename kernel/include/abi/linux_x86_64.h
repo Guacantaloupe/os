@@ -181,8 +181,10 @@ enum {
 };
 
 enum {
+    LINUX_X86_64_ARCH_SET_GS = 0x1001,
     LINUX_X86_64_ARCH_SET_FS = 0x1002,
     LINUX_X86_64_ARCH_GET_FS = 0x1003,
+    LINUX_X86_64_ARCH_GET_GS = 0x1004,
 };
 
 enum {

@@ -43,7 +43,7 @@ usermode_enter:
     mov rdx, rax
     shr rdx, 32
     wrmsr
-    mov ax, 0x1B            /* user data selector, base zero */
+    mov ax, 0x2B            /* user data selector, base zero */
     mov ds, ax
     mov es, ax
     mov fs, ax
@@ -62,15 +62,69 @@ usermode_enter:
     mov rdx, rax
     shr rdx, 32
     wrmsr
-    push 0x1B              /* user SS */
+    push 0x2B              /* user SS */
     push [rdi + 16]        /* user rsp */
     push [rdi + 24]        /* user rflags */
-    push 0x23              /* user CS */
+    push 0x33              /* user CS (64-bit) */
     push [rdi + 8]         /* user rip */
     /* A new user context must not inherit values from the kernel thread
      * that happened to create it. The user stack and entry point are already
      * committed to the iret frame, so clear every general-purpose register
      * except RSP before crossing privilege levels. */
+    xor eax, eax
+    xor ecx, ecx
+    xor edx, edx
+    xor ebx, ebx
+    xor ebp, ebp
+    xor esi, esi
+    xor edi, edi
+    xor r8d, r8d
+    xor r9d, r9d
+    xor r10d, r10d
+    xor r11d, r11d
+    xor r12d, r12d
+    xor r13d, r13d
+    xor r14d, r14d
+    xor r15d, r15d
+    iretq
+
+/* void usermode_enter_compat32(thread_t *t)
+ * Enter ring 3 in 32-bit compatibility mode. Thread layout is the same as
+ * usermode_enter. CS is the 32-bit user code selector (0x23, D=1,L=0) and
+ * SS/DS/ES/FS/GS use the 32-bit user data selector (0x2b, D/B=1). IRETQ
+ * loads the low 32 bits of the zero-extended RIP/RSP into 32-bit EIP/ESP. */
+    .globl usermode_enter_compat32
+usermode_enter_compat32:
+    cli
+    mov r8, qword ptr gs:0
+    mov ecx, 0xC0000102     /* IA32_KERNEL_GS_BASE = per-CPU pointer */
+    mov rax, r8
+    mov rdx, rax
+    shr rdx, 32
+    wrmsr
+    mov ax, 0x2B
+    mov ds, ax
+    mov es, ax
+    mov fs, ax
+    mov gs, ax
+    mov ecx, 0xC0000101     /* IA32_GS_BASE = thread platform TLS base */
+    mov rax, [rdi + 560]
+    mov rdx, rax
+    shr rdx, 32
+    wrmsr
+    mov ecx, 0xC0000100     /* IA32_FS_BASE = thread Windows/TEB base */
+    mov rax, [rdi + 40]
+    mov rdx, rax
+    shr rdx, 32
+    wrmsr
+    push 0x2B              /* user SS (32-bit data, D/B=1) */
+    mov eax, dword ptr [rdi + 16]
+    push rax               /* zero-extended user ESP */
+    mov eax, dword ptr [rdi + 24]
+    push rax               /* user RFLAGS */
+    push 0x23              /* user CS (32-bit code) */
+    mov eax, dword ptr [rdi + 8]
+    push rax               /* zero-extended user EIP */
     xor eax, eax
     xor ecx, ecx
     xor edx, edx
@@ -104,7 +158,7 @@ usermode_enter_linux_clone:
     xor eax, eax
     xor edx, edx
     wrmsr
-    mov ax, 0x1B
+    mov ax, 0x2B
     mov ds, ax
     mov es, ax
     mov fs, ax
@@ -114,10 +168,10 @@ usermode_enter_linux_clone:
     mov rdx, rax
     shr rdx, 32
     wrmsr
-    push 0x1B
+    push 0x2B
     push [rsi + 104]       /* child RSP */
     push [rsi + 112]       /* child RFLAGS */
-    push 0x23
+    push 0x33
     push [rsi + 96]        /* post-syscall RIP */
     mov rcx, [rsi + 96]
     mov r11, [rsi + 112]

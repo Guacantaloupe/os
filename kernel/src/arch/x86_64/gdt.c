@@ -5,11 +5,23 @@
 #include "../../smp.h"
 #include "../../string.h"
 
-#define GDT_CODE 0x08
-#define GDT_DATA 0x10
-#define GDT_UDATA 0x18
-#define GDT_UCODE 0x20
-#define GDT_TSS 0x28
+/* GDT classification bits used by the descriptor words below. */
+#define GDT_ACCESS_CODE (0x9aULL << 40)
+#define GDT_ACCESS_DATA (0x92ULL << 40)
+#define GDT_ACCESS_USER_CODE (0xfaULL << 40)
+#define GDT_ACCESS_USER_DATA (0xf2ULL << 40)
+#define GDT_FLAGS_GRANULAR_64 (0x00afULL << 48)
+#define GDT_FLAGS_GRANULAR_32 (0x00cfULL << 48)
+
+uint64_t gdt_encode_descriptor(uint32_t base, uint32_t limit, uint8_t access,
+                               uint8_t flags) {
+    return (uint64_t)(limit & 0xFFFFu) |
+           ((uint64_t)(base & 0xFFFFFFu) << 16) |
+           ((uint64_t)access << 40) |
+           ((uint64_t)((limit >> 16) & 0xFu) << 48) |
+           ((uint64_t)(flags & 0xFu) << 52) |
+           ((uint64_t)((base >> 24) & 0xFFu) << 56);
+}
 
 static void set_port_permission(tss_t *tss, uint32_t port, int allow) {
     uint8_t mask = (uint8_t)(1u << (port & 7));
@@ -32,15 +44,22 @@ void gdt_build(uint64_t *gdt, tss_t *tss, uint64_t df_ist_top,
     tss->iopb = (uint16_t)__builtin_offsetof(tss_t, io_bitmap);
 
     gdt[0] = 0;
-    gdt[1] = 0x00AF9A000000FFFF; /* kernel code: L=1, DPL=0, RX */
-    gdt[2] = 0x00CF92000000FFFF; /* kernel data: DPL=0, RW */
-    gdt[3] = 0x00AFF2000000FFFF; /* user data: DPL=3, RW */
-    gdt[4] = 0x00AFFA000000FFFF; /* user code: L=1, DPL=3, RX */
+    gdt[1] = GDT_FLAGS_GRANULAR_64 | GDT_ACCESS_CODE | 0xFFFF; /* 0x08 */
+    gdt[2] = GDT_FLAGS_GRANULAR_32 | GDT_ACCESS_DATA | 0xFFFF; /* 0x10 */
+    /* 0x18 stays null: Linux/Wine reserve it so 0x23/0x2b/0x33 line up. */
+    gdt[3] = 0;
+    gdt[4] = GDT_FLAGS_GRANULAR_32 | GDT_ACCESS_USER_CODE | 0xFFFF; /* 0x23 */
+    /* D/B=1 is mandatory for a 32-bit compatibility-mode stack segment. */
+    gdt[5] = GDT_FLAGS_GRANULAR_32 | GDT_ACCESS_USER_DATA | 0xFFFF; /* 0x2b */
+    gdt[6] = GDT_FLAGS_GRANULAR_64 | GDT_ACCESS_USER_CODE | 0xFFFF; /* 0x33 */
     uint64_t base = (uint64_t)tss;
     uint64_t limit = sizeof(*tss) - 1;
-    gdt[5] = limit | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
+    gdt[7] = limit | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
              (((base >> 24) & 0xFF) << 56);
-    gdt[6] = base >> 32;
+    gdt[8] = base >> 32;
+    /* 0x48..0x58 are reserved so the TLS selectors match Linux; 0x60..0x78
+     * are the per-thread set_thread_area slots installed on context switch. */
+    for (int i = 9; i < GDT_ENTRY_COUNT; ++i) gdt[i] = 0;
 }
 
 void gdt_load_cpu(uint64_t *gdt, tss_t *tss) {
@@ -48,7 +67,8 @@ void gdt_load_cpu(uint64_t *gdt, tss_t *tss) {
     struct {
         uint16_t limit;
         uint64_t base;
-    } __attribute__((packed)) gdtr = { 7 * 8 - 1, (uint64_t)gdt };
+    } __attribute__((packed)) gdtr = { GDT_ENTRY_COUNT * 8 - 1,
+                                       (uint64_t)gdt };
 
     __asm__ volatile("lgdt %0" : : "m"(gdtr));
     __asm__ volatile(
@@ -61,9 +81,10 @@ void gdt_load_cpu(uint64_t *gdt, tss_t *tss) {
         "movw %w1, %%es\n"
         "movw %w1, %%ss\n"
         :
-        : "r"((uint64_t)GDT_CODE), "r"((uint16_t)GDT_DATA)
+        : "r"((uint64_t)GDT_KERNEL_CODE_SELECTOR),
+          "r"((uint16_t)GDT_KERNEL_DATA_SELECTOR)
         : "rax");
-    __asm__ volatile("ltr %0" : : "r"((uint16_t)GDT_TSS));
+    __asm__ volatile("ltr %0" : : "r"((uint16_t)GDT_TSS_SELECTOR));
 }
 
 void tss_clear_io_range(tss_t *tss, uint16_t *active_base,

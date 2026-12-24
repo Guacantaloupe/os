@@ -42,6 +42,13 @@ int thread_set_linux_x86_64_brk(thread_t *t, uint64_t base, uint64_t limit);
 thread_t *thread_create_user(const char *name, uint64_t user_rip,
                              uint64_t user_rsp, uint64_t pml4,
                              uint16_t io_port_base, uint16_t io_port_count);
+/* x86-64: enter ring 3 in 32-bit compatibility mode (CS=0x23, SS=0x2b).
+ * Both addresses must be below 4 GiB; the entry API is shared with the
+ * eventual 32-bit Windows PE/WoW64 personality. */
+thread_t *thread_create_user_compat32(const char *name, uint64_t user_rip,
+                                      uint64_t user_rsp, uint64_t pml4,
+                                      uint16_t io_port_base,
+                                      uint16_t io_port_count);
 /* Create a Win64 entry context (RSP is 8 mod 16 with caller shadow space). */
 thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
                                          uint64_t user_rsp, uint64_t pml4,

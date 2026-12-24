@@ -101,3 +101,56 @@ syscall_entry:
     .intel_syntax noprefix
     swapgs                  /* restore user GS base immediately before SYSRET */
     sysretq
+
+/* x86 compatibility-mode int 0x80 entry. An IDT interrupt gate is DPL3, so a
+ * 32-bit user INT 0x80 selects this path with a 64-bit kernel frame and the
+ * TSS RSP0 kernel stack. Save the full general-register set into the layout
+ * declared by x86_compat_syscall_frame_t, call C, restore, and IRETQ. IRETQ
+ * to CS=0x23 returns to 32-bit mode with the hardware-restored RFLAGS, so
+ * user arithmetic flags survive the syscall.
+ *
+ * Entry RSP is kstack_top (16-byte aligned); the gate pushed five 64-bit
+ * words (40 bytes). Fifteen pushes keep the stack 16-byte aligned at CALL. */
+    .globl x86_compat_int80_entry
+x86_compat_int80_entry:
+    swapgs                  /* user GS may be an LDT/GDT TLS selector */
+    push r15
+    push r14
+    push r13
+    push r12
+    push r11
+    push r10
+    push r9
+    push r8
+    push rbp
+    push rdi
+    push rsi
+    push rdx
+    push rcx
+    push rbx
+    push rax
+    /* Clear AC for the C handler, matching the exception ISR entries. The
+     * hardware frame retains the user's AC and IRETQ restores it. */
+    pushfq
+    and qword ptr [rsp], -262145
+    popfq
+    cld                     /* do not inherit user DF in kernel C code */
+    mov rdi, rsp            /* x86_compat_syscall_frame_t * */
+    call x86_compat_int80_dispatch
+    pop rax
+    pop rbx
+    pop rcx
+    pop rdx
+    pop rsi
+    pop rdi
+    pop rbp
+    pop r8
+    pop r9
+    pop r10
+    pop r11
+    pop r12
+    pop r13
+    pop r14
+    pop r15
+    swapgs                  /* restore user GS base before returning to ring 3 */
+    iretq

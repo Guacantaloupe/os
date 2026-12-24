@@ -9,8 +9,11 @@
 #include "apic.h"
 #include "gdt.h"
 
+#include "x86_compat.h"
+
 #define IDT_ENTRIES 256
 #define GATE_FLAGS 0x8E /* present, ring 0, interrupt gate */
+#define GATE_FLAGS_DPL3 0xEE /* present, ring 3, interrupt gate */
 
 typedef struct {
     uint16_t offset_lo;
@@ -32,9 +35,19 @@ void idt_restore_user_gs(interrupt_frame_t *frame) {
     uint64_t irq_flags = sched_lock_irqsave();
     thread_t *t = sched_current();
     int is_dead = t && t->state == THREAD_DEAD;
+    /* Wine's new WoW64 threads alternate between 32-bit compatibility mode
+     * (CS=0x23) and 64-bit code (CS=0x33) in the same address space, so the
+     * frame selector, not the thread's initial mode, decides the return mode.
+     * Both are DPL3 user code selectors and SS must stay the 32-bit user data
+     * selector. Compatibility frames must carry low-4GiB RIP/RSP. */
+    int user64_cs = frame->cs == GDT_USER64_CODE_SELECTOR;
+    int user32_cs = frame->cs == GDT_USER32_CODE_SELECTOR;
     int valid = t && !is_dead && t->user_rip &&
-                frame->cs == 0x23 && frame->ss == 0x1B &&
+                (user64_cs || user32_cs) &&
+                frame->ss == GDT_USER_DATA_SELECTOR &&
                 frame->rip < 0x0000800000000000ULL &&
+                (!user32_cs ||
+                 ((frame->rip >> 32) == 0 && (frame->rsp >> 32) == 0)) &&
                 vmm_user_exec_ok(t->pml4, frame->rip) && frame->rsp != 0 &&
                 vmm_user_range_ok(t->pml4, frame->rsp - 1, 1, 1);
     sched_unlock_irqrestore(irq_flags);
@@ -49,16 +62,25 @@ void idt_restore_user_gs(interrupt_frame_t *frame) {
     __asm__ volatile("swapgs" ::: "memory");
 }
 
-void idt_set_gate(int vector, void *handler, uint8_t ist) {
+static void idt_set_gate_flags(int vector, void *handler, uint8_t ist,
+                               uint8_t flags) {
     uint64_t addr = (uint64_t)handler;
     idt_entry_t *e = &idt[vector];
     e->offset_lo = addr & 0xFFFF;
-    e->selector = 0x08; /* kernel code */
+    e->selector = GDT_KERNEL_CODE_SELECTOR;
     e->ist = ist;
-    e->flags = GATE_FLAGS;
+    e->flags = flags;
     e->offset_mid = (addr >> 16) & 0xFFFF;
     e->offset_hi = (uint32_t)(addr >> 32);
     e->zero = 0;
+}
+
+void idt_set_gate(int vector, void *handler, uint8_t ist) {
+    idt_set_gate_flags(vector, handler, ist, GATE_FLAGS);
+}
+
+void idt_set_gate_user(int vector, void *handler, uint8_t ist) {
+    idt_set_gate_flags(vector, handler, ist, GATE_FLAGS_DPL3);
 }
 
 static _Noreturn void dump_and_halt(const char *name, interrupt_frame_t *f) {
@@ -295,6 +317,12 @@ void idt_init(void) {
     idt_set_gate(30, isr_security_exception_entry, 0);
     for (int vector = 32; vector < IDT_ENTRIES; ++vector)
         idt_set_gate(vector, isr_unexpected_interrupt_entry, 0);
+
+    /* i386 compatibility syscall gate. The entry runs in 64-bit mode, saves
+     * the 32-bit register set, and IRETQs back to CS=0x23. Placed after the
+     * default vector loop so it replaces the unexpected-interrupt stub. */
+    extern void x86_compat_int80_entry(void);
+    idt_set_gate_user(0x80, x86_compat_int80_entry, 0);
 
     idt_load();
 }

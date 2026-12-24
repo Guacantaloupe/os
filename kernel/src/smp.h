@@ -53,7 +53,7 @@ typedef struct percpu {
     void *df_stack_base;
     void *nmi_stack_base;
     void *page_fault_stack_base;
-    uint64_t gdt[7];
+    uint64_t gdt[GDT_ENTRY_COUNT];
     tss_t tss;
     uint8_t df_stack[5 * 4096] __attribute__((aligned(16)));
     uint8_t nmi_stack[5 * 4096] __attribute__((aligned(16)));

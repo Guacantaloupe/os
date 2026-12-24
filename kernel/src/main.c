@@ -12,6 +12,7 @@
 #include "arch/x86_64/pci.h"
 #include "arch/x86_64/pe.h"
 #include "arch/x86_64/rtc.h"
+#include "arch/x86_64/x86_compat.h"
 #include "drivers/manager.h"
 #include "drivers/manifest.h"
 #include "display/framebuffer.h"
@@ -2683,6 +2684,7 @@ void kmain(void) {
         kprintf("acpica: unavailable; keeping validated early ACPI parser\n");
     smp_start_aps(); /* bring all APs online before spawning work */
     driver_portio_sandbox_selftest();
+    x86_compat_selftest();
     windows_pe_execution_selftest();
     windows_pe_msvcrt_selftest();
     windows_pe_ucrt_selftest();

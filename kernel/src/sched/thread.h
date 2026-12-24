@@ -7,6 +7,9 @@
 #include "../obj/cap.h"
 #include "../sync.h"
 #include "../../include/abi/ipc.h"
+#if defined(__x86_64__)
+#include "../arch/x86_64/gdt.h"
+#endif
 
 /* Scheduler pointer storage grows from this initial allocation; the limit is
  * a resource bound, not eagerly allocated thread or stack storage. */
@@ -398,6 +401,10 @@ typedef struct thread {
     uint8_t linux_aarch64_exec_resume;
 #endif
     uint8_t user_startable; /* true only before the first explicit start */
+    /* x86-64: initial user context enters 32-bit compatibility mode with
+     * CS=0x23 and SS=0x2b. A thread may later far-return to 64-bit code, so
+     * interrupt return validation checks the frame selectors, not this bit. */
+    uint8_t user_compat32;
     thread_syscall_personality_t syscall_personality;
     uint32_t windows_last_error; /* Win32 thread-local GetLastError value */
     uint8_t windows_vfs_rights; /* kernel-granted Win32 VFS access */
@@ -479,6 +486,15 @@ typedef struct thread {
     uint8_t linux_prctl_name_set;
     uint8_t linux_prctl_dumpable;
     uint8_t linux_prctl_no_new_privs;
+#if defined(__x86_64__)
+    /* Per-thread GDT TLS descriptors installed into entries 12..14 on context
+     * switch. Zero means the slot is unused. x86_fs_selector preserves a
+     * user FS selector that names a GDT/LDT descriptor (new WoW64 uses a
+     * TLS selector for the 32-bit FS base); 0x2b or 0 means the FS base lives
+     * in IA32_FS_BASE. */
+    uint64_t x86_tls_descriptors[GDT_TLS_ENTRY_COUNT];
+    uint16_t x86_fs_selector;
+#endif
 } thread_t;
 
 /* Offsets consumed directly by context.S and syscall_entry.S. */

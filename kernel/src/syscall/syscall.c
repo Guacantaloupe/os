@@ -8936,6 +8936,9 @@ static int copy_user_string(thread_t *t, uint64_t source, char *dest,
 #define LINUX_ETIMEDOUT 110
 #define LINUX_WRITE_MAX 256
 #define LINUX_IA32_FS_BASE 0xC0000100U
+/* During a syscall GS_BASE holds the per-CPU pointer and KERNEL_GS_BASE holds
+ * the user GS base (swapgs in syscall_entry.S); update the inactive base. */
+#define LINUX_IA32_KERNEL_GS_BASE 0xC0000102U
 #define LINUX_MMAP_BASE 0x0000000100000000ULL
 #define LINUX_MMAP_TOP 0x0000700000000000ULL
 #define LINUX_MMAP_MAX_PAGES 32768ULL
@@ -10469,6 +10472,10 @@ static uint64_t linux_x86_64_execve(
     t->user_rflags = 0x202U;
     t->syscall_rsp = stack;
     t->fs_base = 0;
+    /* The new image must not inherit a set_thread_area FS selector/base. */
+    t->x86_fs_selector = 0;
+    uint16_t fs_null = 0;
+    __asm__ volatile("movw %0, %%fs" : : "r"(fs_null) : "memory");
     t->linux_clear_tid_address = 0;
     t->linux_robust_list_head = 0;
     t->linux_robust_list_length = 0;
@@ -12465,11 +12472,30 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 (a2 && !user_range(t, a2, 1, 0)))
                 return (uint64_t)(int64_t)-LINUX_EFAULT;
             t->fs_base = a2;
+            /* Mirror Linux: a forced FS-base update clears the selector so a
+             * later context switch restores the base from IA32_FS_BASE rather
+             * than from a stale GDT/LDT descriptor. */
+            t->x86_fs_selector = 0;
+            uint16_t fs_null = 0;
+            __asm__ volatile("movw %0, %%fs" : : "r"(fs_null) : "memory");
             wrmsr(LINUX_IA32_FS_BASE, a2);
             return 0;
         }
         if (a1 == LINUX_X86_64_ARCH_GET_FS)
             return copy_to_user(t, a2, &t->fs_base, sizeof(t->fs_base)) == 0
+                       ? 0 : (uint64_t)(int64_t)-LINUX_EFAULT;
+        if (a1 == LINUX_X86_64_ARCH_SET_GS) {
+            /* Wine's new WoW64 keeps the 64-bit TEB in the user GS base and
+             * switches it per thread with arch_prctl(ARCH_SET_GS). */
+            if (a2 >= 0x0000800000000000ULL ||
+                (a2 && !user_range(t, a2, 1, 0)))
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+            t->gs_base = a2;
+            wrmsr(LINUX_IA32_KERNEL_GS_BASE, a2);
+            return 0;
+        }
+        if (a1 == LINUX_X86_64_ARCH_GET_GS)
+            return copy_to_user(t, a2, &t->gs_base, sizeof(t->gs_base)) == 0
                        ? 0 : (uint64_t)(int64_t)-LINUX_EFAULT;
         return (uint64_t)(int64_t)-LINUX_EINVAL;
     case LINUX_X86_64_SYS_MKDIR:
@@ -15040,11 +15066,13 @@ void syscall_abandon_thread_vfs_resources(struct thread *opaque_thread) {
 
 #define EFER_SCE (1ULL << 0)
 
-/* GDT layout (gdt.c): 0x08 kcode, 0x10 kdata, 0x18 udata, 0x20 ucode.
- * SYSCALL:  CS <- STAR[47:32], SS <- +8   (kernel)
- * SYSRET:   CS <- STAR[63:48]+16, SS <- +8 (user, |3) */
+/* GDT layout (gdt.c): 0x08 kcode, 0x10 kdata, 0x23 ucode32, 0x2b udata,
+ * 0x33 ucode64, 0x38 TSS.
+ * SYSCALL:  CS <- STAR[47:32], SS <- +8          (kernel)
+ * SYSRET:   CS <- STAR[63:48]+16, SS <- +8 (user, |3)
+ * User base 0x20 therefore yields SYSRET CS=0x33 and SS=0x2b. */
 #define STAR_KERNEL_CS 0x08
-#define STAR_USER_BASE 0x10
+#define STAR_USER_BASE 0x20
 
 /* Entry stack-switch scratch is per-CPU (percpu.kstack at gs:16). */
 void syscall_set_kstack(uint64_t top) {

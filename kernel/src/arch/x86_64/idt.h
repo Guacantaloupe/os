@@ -15,6 +15,9 @@ typedef struct {
 void idt_init(void);
 void idt_load(void); /* lidt with the shared table (for APs) */
 void idt_set_gate(int vector, void *handler, uint8_t ist);
+/* Interrupt gate callable from ring 3 (DPL=3). Only for deliberate user
+ * entry points such as the x86 compatibility int 0x80 syscall gate. */
+void idt_set_gate_user(int vector, void *handler, uint8_t ist);
 /* Return-path helper for handlers that may resume user mode. */
 void idt_restore_user_gs(interrupt_frame_t *frame);
 
