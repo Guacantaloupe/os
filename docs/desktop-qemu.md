@@ -59,26 +59,33 @@ QMP test injects Ctrl+Shift+S twice and waits for
 `File Manager: sort mode=name_asc path=/data/home entries=2 first=alpha last=beta`
 and `File Manager: sort mode=name_desc path=/data/home entries=2 first=beta last=alpha`.
 Sorting is applied after search filtering and places directories first. The
-five modes are directory order, Name A-Z, Name Z-A, Size 0-9 and Size 9-0;
-name comparisons use ASCII case folding with the original name as a stable
-tie-breaker, while size modes compare each entry's `st_size` and fall back to
-name order for equal sizes. The default mode preserves directory enumeration
-order; the mode is per File Manager instance and is not persisted. Width/height
-below 480x270 hides the top-bar control, but the keyboard shortcut remains
-available. The QMP path covers the shortcut; the top-bar click shares the same
-toggle function but is not separately mouse-tested.
+seven modes are directory order, Name A-Z, Name Z-A, Size 0-9, Size 9-0,
+Ext A-Z and Ext Z-A; name and extension comparisons use ASCII case folding
+with the original name as a stable tie-breaker, while size modes compare each
+entry's `st_size` and fall back to name order for equal sizes. Extension modes
+compare the text after the last `.` (dotfiles and names without a dot use an
+empty extension) and fall back to name order when extensions match. The default
+mode preserves directory enumeration order; the mode is per File Manager
+instance and is not persisted. Width/height below 480x270 hides the top-bar
+control, but the keyboard shortcut remains available. The QMP path covers the
+shortcut; the top-bar click shares the same toggle function but is not
+separately mouse-tested.
 
-The size-sort acceptance data disk is seeded with a hidden `/data/.fixtures`
-directory containing 10-, 20- and 30-byte files (`small-10.bin`,
-`medium-20.bin`, `large-30.bin`). After the name-sort and hidden-file checks,
-the search profile navigates there with Ctrl+L and two Ctrl+Shift+S presses,
-requiring
-`File Manager: sort mode=size_asc path=/data/.fixtures entries=3 first=small-10.bin last=large-30.bin`
+The size/extension-sort acceptance data disk is seeded with a hidden
+`/data/.fixtures` directory containing 10-, 20- and 30-byte files
+(`small-10.txt`, `medium-20.log`, `large-30.bin`). After the name-sort and
+hidden-file checks, the search profile navigates there with Ctrl+L and two
+Ctrl+Shift+S presses, requiring
+`File Manager: sort mode=size_asc path=/data/.fixtures entries=3 first=small-10.txt last=large-30.bin`
 and
-`File Manager: sort mode=size_desc path=/data/.fixtures entries=3 first=large-30.bin last=small-10.bin`.
+`File Manager: sort mode=size_desc path=/data/.fixtures entries=3 first=large-30.bin last=small-10.txt`.
+Two further presses require
+`File Manager: sort mode=ext_asc path=/data/.fixtures entries=3 first=large-30.bin last=small-10.txt`
+and
+`File Manager: sort mode=ext_desc path=/data/.fixtures entries=3 first=small-10.txt last=large-30.bin`.
 Directory refresh now performs a `stat()` per entry to populate the size, which
-adds cost for large directories; sorting still has no modification-time/type
-modes.
+adds cost for large directories; sorting still has no modification-time or
+file-type-category modes, and extension sorting is based only on the suffix.
 
 File Manager also displays a top-bar `Hidden` / `Hidden*` control (click to
 toggle); Ctrl+H cycles the same state. By default, names beginning with `.`

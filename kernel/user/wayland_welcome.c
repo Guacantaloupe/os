@@ -916,22 +916,12 @@ static int welcome_file_manager_search_matches(const char *name,
 }
 
 /* File Manager sort modes: 0 = directory order, 1 = name ascending,
- * 2 = name descending, 3 = size ascending, 4 = size descending. Directories
- * stay ahead of files in every sorted mode. Name modes compare display names
+ * 2 = name descending, 3 = size ascending, 4 = size descending,
+ * 5 = extension ascending, 6 = extension descending. Directories stay ahead
+ * of files in every sorted mode. Name/extension modes compare ASCII
  * case-insensitively; size modes compare st_size, then fall back to name. */
-static int welcome_file_manager_sort_compare(const welcome_file_entry_t *left,
-    const welcome_file_entry_t *right, uint8_t mode) {
-    if (left->is_directory != right->is_directory)
-        return left->is_directory ? -1 : 1;
-    if (mode == 3U || mode == 4U) {
-        if (left->size != right->size) {
-            int result = left->size < right->size ? -1 : 1;
-            return mode == 4U ? -result : result;
-        }
-    }
-    int descending = mode == 2U;
-    const char *left_name = left->display_name;
-    const char *right_name = right->display_name;
+static int welcome_file_manager_compare_text(const char *left_name,
+    const char *right_name, int descending) {
     size_t index = 0;
     while (left_name[index] && right_name[index]) {
         unsigned char a = (unsigned char)left_name[index];
@@ -951,8 +941,38 @@ static int welcome_file_manager_sort_compare(const welcome_file_entry_t *left,
                 (unsigned char)right_name[index] ? -1 : 1;
         return descending ? -result : result;
     }
-    int result = strcmp(left->name, right->name);
+    int result = strcmp(left_name, right_name);
     return descending ? -result : result;
+}
+
+static const char *welcome_file_manager_extension(const char *name) {
+    if (!name) return "";
+    const char *dot = 0;
+    for (const char *cursor = name; *cursor; ++cursor) {
+        if (*cursor == '.') dot = cursor;
+    }
+    return dot && dot != name ? dot + 1 : "";
+}
+
+static int welcome_file_manager_sort_compare(const welcome_file_entry_t *left,
+    const welcome_file_entry_t *right, uint8_t mode) {
+    if (left->is_directory != right->is_directory)
+        return left->is_directory ? -1 : 1;
+    if (mode == 3U || mode == 4U) {
+        if (left->size != right->size) {
+            int result = left->size < right->size ? -1 : 1;
+            return mode == 4U ? -result : result;
+        }
+    }
+    if (mode == 5U || mode == 6U) {
+        int result = welcome_file_manager_compare_text(
+            welcome_file_manager_extension(left->display_name),
+            welcome_file_manager_extension(right->display_name),
+            mode == 6U);
+        if (result != 0) return result;
+    }
+    return welcome_file_manager_compare_text(
+        left->display_name, right->display_name, mode == 2U);
 }
 
 static void welcome_file_manager_sort_entries(welcome_app_t *app) {
@@ -976,6 +996,8 @@ static const char *welcome_file_manager_sort_label(const welcome_app_t *app) {
     if (app->file_sort_mode == 2U) return "Name Z-A";
     if (app->file_sort_mode == 3U) return "Size 0-9";
     if (app->file_sort_mode == 4U) return "Size 9-0";
+    if (app->file_sort_mode == 5U) return "Ext A-Z";
+    if (app->file_sort_mode == 6U) return "Ext Z-A";
     return "Sort";
 }
 
@@ -1145,12 +1167,13 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
 
 static void welcome_file_manager_toggle_sort(welcome_app_t *app) {
     if (!app || app->archive_mode || app->file_manager_preview) return;
-    app->file_sort_mode = (uint8_t)((app->file_sort_mode + 1U) % 5U);
+    app->file_sort_mode = (uint8_t)((app->file_sort_mode + 1U) % 7U);
     app->file_manager_page = 0;
     os_file_selection_clear(&app->file_selection);
     if (welcome_file_manager_refresh(app) != 0) return;
     static const char *const modes[] = {
-        "off", "name_asc", "name_desc", "size_asc", "size_desc"
+        "off", "name_asc", "name_desc", "size_asc", "size_desc",
+        "ext_asc", "ext_desc"
     };
     const char *first = app->file_manager_entry_count
         ? app->file_manager_entries[0].display_name : "";

@@ -2672,10 +2672,14 @@ function Test-QmpFileManagerSearch([int]$port, [string]$path) {
     }
     Wait-FileManagerMarker $path 'File Manager: history visit path=/data/.fixtures'
     Send-QmpControlShiftChord $port 's'
-    Wait-FileManagerMarker $path 'File Manager: sort mode=size_asc path=/data/.fixtures entries=3 first=small-10.bin last=large-30.bin'
+    Wait-FileManagerMarker $path 'File Manager: sort mode=size_asc path=/data/.fixtures entries=3 first=small-10.txt last=large-30.bin'
     Send-QmpControlShiftChord $port 's'
-    Wait-FileManagerMarker $path 'File Manager: sort mode=size_desc path=/data/.fixtures entries=3 first=large-30.bin last=small-10.bin'
-    Write-Output 'File Manager search, name-sort, hidden-files and size-sort QMP acceptance passed.'
+    Wait-FileManagerMarker $path 'File Manager: sort mode=size_desc path=/data/.fixtures entries=3 first=large-30.bin last=small-10.txt'
+    Send-QmpControlShiftChord $port 's'
+    Wait-FileManagerMarker $path 'File Manager: sort mode=ext_asc path=/data/.fixtures entries=3 first=large-30.bin last=small-10.txt'
+    Send-QmpControlShiftChord $port 's'
+    Wait-FileManagerMarker $path 'File Manager: sort mode=ext_desc path=/data/.fixtures entries=3 first=small-10.txt last=large-30.bin'
+    Write-Output 'File Manager search, name-sort, hidden-files, size-sort and extension-sort QMP acceptance passed.'
 }
 
 function Test-QmpFileManagerOperations([int]$port, [string]$path) {

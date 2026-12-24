@@ -33,8 +33,8 @@ $fixtureLarge = Join-Path $run 'fixture-large.bin'
 $manifestLines = @(
     'D|0755|system',
     'D|0755|home',
-    "F|0644|$fixtureSmall|.fixtures/small-10.bin",
-    "F|0644|$fixtureMedium|.fixtures/medium-20.bin",
+    "F|0644|$fixtureSmall|.fixtures/small-10.txt",
+    "F|0644|$fixtureMedium|.fixtures/medium-20.log",
     "F|0644|$fixtureLarge|.fixtures/large-30.bin"
 )
 $manifestLines | Set-Content -LiteralPath $manifest -Encoding ascii
@@ -73,7 +73,7 @@ if ($LASTEXITCODE) { throw 'Desktop window/shortcut QEMU test failed' }
 if ($AltTab) {
     Write-Output "Alt+Tab/Meta+Tab task switcher test passed. Artifacts: $run"
 } elseif ($FileManagerSearch) {
-    Write-Output "File Manager search, name-sort, hidden-files and size-sort test passed. Artifacts: $run"
+    Write-Output "File Manager search, name-sort, hidden-files, size-sort and extension-sort test passed. Artifacts: $run"
 } elseif ($NotificationShortcut) {
     Write-Output "Notification Center shortcut test passed. Artifacts: $run"
 } elseif ($SettingsShortcut) {
