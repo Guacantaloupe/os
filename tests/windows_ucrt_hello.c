@@ -10,6 +10,7 @@
  * applications.
  */
 
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -153,6 +154,62 @@ static const char *ucrt_file_io_check(void) {
     return 0;
 }
 
+static int ucrt_float_case_ok(const char *format, double value,
+                              const char *expected) {
+    char output[128];
+    int length = snprintf(output, sizeof(output), format, value);
+    if (length < 0 || (size_t)length >= sizeof(output)) return 0;
+    return strcmp(output, expected) == 0;
+}
+
+static const char *ucrt_float_format_check(void) {
+    static const struct {
+        const char *name;
+        const char *format;
+        double value;
+        const char *expected;
+    } cases[] = {
+        {"f basic", "%f", 3.14159, "3.141590"},
+        {"f precision", "%.2f", 3.14159, "3.14"},
+        {"f negative", "%f", -2.5, "-2.500000"},
+        {"f zero", "%.3f", 0.0, "0.000"},
+        {"f large", "%f", 1000000.0, "1000000.000000"},
+        {"f plus zero pad", "%+08.2f", 3.5, "+0003.50"},
+        {"f left", "%-8.2f", 3.5, "3.50    "},
+        {"f alternate", "%#.0f", 2.0, "2."},
+        {"e basic", "%e", 1234.5, "1.234500e+03"},
+        {"e small", "%.2e", 0.00123, "1.23e-03"},
+        {"e zero", "%e", 0.0, "0.000000e+00"},
+        {"E upper", "%.1E", 1234.5, "1.2E+03"},
+        {"g basic", "%g", 1234.5, "1234.5"},
+        {"g precision", "%.3g", 1234.5, "1.23e+03"},
+        {"g small", "%g", 0.00012345, "0.00012345"},
+        {"g threshold", "%g", 0.00001, "1e-05"},
+        {"g large", "%g", 1000000.0, "1e+06"},
+        {"g zero", "%g", 0.0, "0"},
+        {"g alternate", "%#g", 1.0, "1.00000"},
+    };
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        if (!ucrt_float_case_ok(cases[i].format, cases[i].value,
+                                cases[i].expected))
+            return cases[i].name;
+    }
+    union {
+        uint64_t bits;
+        double value;
+    } special;
+    special.bits = 0x7FF0000000000000ULL;
+    if (!ucrt_float_case_ok("%f", special.value, "inf"))
+        return "float inf";
+    special.bits = 0x7FF8000000000000ULL;
+    if (!ucrt_float_case_ok("%F", special.value, "NAN"))
+        return "float nan";
+    special.bits = 0xFFF0000000000000ULL;
+    if (!ucrt_float_case_ok("%e", special.value, "-inf"))
+        return "float negative inf";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -260,6 +317,10 @@ int main(int argc, char **argv) {
         records[3].key != 40 || strcmp(records[3].payload, "forty") != 0)
         return fail("qsort records");
     printf("ucrt features: qsort\n");
+
+    const char *float_error = ucrt_float_format_check();
+    if (float_error) return fail(float_error);
+    printf("ucrt features: float\n");
 
     printf("ucrt features: PASS\n");
     return 0;

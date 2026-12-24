@@ -165,7 +165,8 @@ compatibility. The machine-readable component inventory is
   image provides `windows:ucrt-hello`; the test hello imports nine API-set
   DLLs plus `KERNEL32.dll`, so 12 modules are mapped. The expanded test checks
   `puts`, `fwrite`, calloc zeroing, the memory/string routines,
-  `snprintf`/`sprintf` formatting (including truncation and return values),
+  `snprintf`/`sprintf` formatting (including truncation, return values, and
+  floating-point f/F/e/E/g/G cases),
   a `_Thread_local` variable (initial 40, updated to 42) through noinline reads
   and writes, a custom process-attach TLS callback that must set a flag
   before `main`, and file-stream I/O under `/ext` (write, append, reopen, read,
@@ -174,8 +175,8 @@ compatibility. The machine-readable component inventory is
   clearerr and feof/ferror); the program prints `ucrt features: puts`,
   `ucrt features: fwrite`, `ucrt features: snprintf`, `ucrt features: tls`,
   `ucrt features: tls callback`, `ucrt features: file io`,
-  `ucrt features: file seek`, `ucrt features: qsort`, and `ucrt features: PASS`
-  (only when every check passes). The test also sorts integers and 16-byte
+  `ucrt features: file seek`, `ucrt features: qsort`, `ucrt features: float`,
+  and `ucrt features: PASS` (only when every check passes). The test also sorts integers and 16-byte
   records with qsort and searches them with bsearch. For this test the UCRT startup path parses each
   mapped module's PE TLS directory, allocates zero-initialized TLS blocks and a
   64-entry TLS pointer array, copies the raw TLS data, writes each module's
@@ -192,14 +193,15 @@ compatibility. The machine-readable component inventory is
   `Windows UCRT hello process completed`; all existing Win32/PE/msvcrt markers
   and M10 still pass with no mismatch or panic. Evidence:
   `build/win32-api-qemu/serial-win32-api.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-qsort.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-qsort-second.log`,
-  `build/ucrtbase-build-round39.log`,
-  `build/kernel-round39-utility.log`, and
-  `build/ucrtbase-hello-build-round39.log`. The implementation is single-threaded
+  `build/win32-api-qemu/run-win32-api-ucrt-float.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-float-second.log`,
+  `build/ucrtbase-build-round40.log`, and
+  `build/ucrtbase-hello-build-round40.log`. The implementation is single-threaded
   and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
-  bounded formatter (floating conversions and wide stdio are not implemented),
-  wide argv/environment and locale/timezone are
+  bounded formatter. Float f/F/e/E/g/G formatting is implemented for double with
+  width, precision, and flags, but %a/%A, wide stdio, and %Lf/long double are not;
+  float precision is capped at 128 and %f values outside |x| < 2^64 print
+  <float>. Wide argv/environment and locale/timezone are
   placeholders, and SEH, dynamic DLL loading, and real thread support remain
   absent. File streams are unbuffered and do not expose errno or separate
   text/binary behavior. fseek/ftell/rewind/clearerr are implemented over

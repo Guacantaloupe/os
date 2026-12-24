@@ -16,6 +16,10 @@
 #define UCRT_API __declspec(dllexport)
 #define UCRT_NORETURN __attribute__((noreturn))
 
+/* Required by the Windows C compiler/CRT convention when floating-point
+ * arithmetic is present; no floating-point initialization is needed here. */
+int _fltused = 0;
+
 /* Successful imports are resolved by the guest PE loader from kernel32.dll. */
 extern void *__cdecl GetProcessHeap(void);
 extern void *__cdecl HeapAlloc(void *heap, uint32_t flags, uint64_t bytes);
@@ -47,6 +51,9 @@ extern void __cdecl ExitProcess(uint32_t exit_code);
 #define UCRT_SIGNAL_MAX 32U
 #define UCRT_FORMAT_WIDTH_MAX 4096
 #define UCRT_FORMAT_PRECISION_MAX 4096
+#define UCRT_FLOAT_PRECISION_MAX 128
+#define UCRT_FLOAT_CONTENT_MAX 256
+#define UCRT_FLOAT_DIGIT_MAX (UCRT_FLOAT_PRECISION_MAX + 2U)
 
 #define UCRT_STREAM_MAGIC 0x55435254U
 #define UCRT_STREAM_READ 1U
@@ -1139,6 +1146,294 @@ static void ucrt_write_string(ucrt_writer_t *writer, const char *text,
     if (left && padding) ucrt_writer_repeat(writer, ' ', padding);
 }
 
+static void ucrt_float_write_text(ucrt_writer_t *writer, const char *text,
+                                  int length, char sign, int width,
+                                  int left, int zero, int zero_pad_allowed) {
+    int total = length + (sign ? 1 : 0);
+    int padding = width > total ? width - total : 0;
+    if (left) {
+        if (sign) ucrt_writer_write(writer, &sign, 1U);
+        ucrt_writer_write(writer, text, (size_t)length);
+        if (padding) ucrt_writer_repeat(writer, ' ', padding);
+    } else if (zero && zero_pad_allowed && padding) {
+        if (sign) ucrt_writer_write(writer, &sign, 1U);
+        ucrt_writer_repeat(writer, '0', padding);
+        ucrt_writer_write(writer, text, (size_t)length);
+    } else {
+        if (padding) ucrt_writer_repeat(writer, ' ', padding);
+        if (sign) ucrt_writer_write(writer, &sign, 1U);
+        ucrt_writer_write(writer, text, (size_t)length);
+    }
+}
+
+static int ucrt_uint64_decimal(char *text, uint64_t value) {
+    char reversed[20];
+    int count = 0;
+    do {
+        reversed[count++] = (char)('0' + (unsigned)(value % 10U));
+        value /= 10U;
+    } while (value);
+    for (int i = 0; i < count; ++i) text[i] = reversed[count - 1 - i];
+    return count;
+}
+
+static void ucrt_prepare_significant(double magnitude, int digit_count,
+                                     char *digits, int *exponent_out) {
+    if (magnitude == 0.0) {
+        for (int i = 0; i < digit_count; ++i) digits[i] = 0;
+        *exponent_out = 0;
+        return;
+    }
+    int exponent = 0;
+    double mantissa = magnitude;
+    while (mantissa >= 10.0) {
+        mantissa /= 10.0;
+        ++exponent;
+    }
+    while (mantissa < 1.0) {
+        mantissa *= 10.0;
+        --exponent;
+    }
+    if (mantissa >= 10.0) {
+        mantissa /= 10.0;
+        ++exponent;
+    }
+    int first = (int)mantissa;
+    if (first < 1) first = 1;
+    else if (first > 9) first = 9;
+    digits[0] = (char)first;
+    double fraction = mantissa - (double)first;
+    for (int i = 1; i < digit_count; ++i) {
+        double scaled = fraction * 10.0;
+        int digit = (int)scaled;
+        if (digit < 0) {
+            digit = 0;
+            scaled = 0.0;
+        }
+        if (digit > 9) {
+            digit = 9;
+            scaled = 9.0;
+        }
+        digits[i] = (char)digit;
+        fraction = scaled - (double)digit;
+    }
+    double scaled = fraction * 10.0;
+    int round_digit = (int)scaled;
+    if (round_digit < 0) {
+        round_digit = 0;
+        scaled = 0.0;
+    }
+    if (round_digit > 9) {
+        round_digit = 9;
+        scaled = 9.0;
+    }
+    double remainder = scaled - (double)round_digit;
+    int round_up = 0;
+    if (round_digit > 5) {
+        round_up = 1;
+    } else if (round_digit == 5) {
+        if (remainder > 0.0) round_up = 1;
+        else round_up = digits[digit_count - 1] & 1;
+    }
+    if (round_up) {
+        int index = digit_count - 1;
+        while (index >= 0 && digits[index] == 9) {
+            digits[index] = 0;
+            --index;
+        }
+        if (index < 0) {
+            digits[0] = 1;
+            for (int i = 1; i < digit_count; ++i) digits[i] = 0;
+            ++exponent;
+        } else {
+            ++digits[index];
+        }
+    }
+    *exponent_out = exponent;
+}
+
+static void ucrt_format_float(ucrt_writer_t *writer, double value,
+                              char conversion, int plus, int space,
+                              int alternate, int left, int zero, int width,
+                              int precision) {
+    union {
+        double value;
+        uint64_t bits;
+    } parts;
+    parts.value = value;
+    int negative = (int)(parts.bits >> 63) & 1;
+    uint64_t exponent_bits = (parts.bits >> 52) & 0x7FFU;
+    uint64_t fraction_bits = parts.bits & 0x000FFFFFFFFFFFFFULL;
+    int is_inf = exponent_bits == 0x7FFU && fraction_bits == 0U;
+    int is_nan = exponent_bits == 0x7FFU && fraction_bits != 0U;
+    int upper = conversion == 'F' || conversion == 'E' || conversion == 'G';
+    char kind = conversion;
+    if (upper) kind = (char)(conversion + ('a' - 'A'));
+    char sign = negative ? '-' : (plus ? '+' : (space ? ' ' : 0));
+    if (is_inf || is_nan) {
+        const char *text = is_nan ? (upper ? "NAN" : "nan")
+                                  : (upper ? "INF" : "inf");
+        ucrt_float_write_text(writer, text, 3, sign, width, left, zero, 0);
+        return;
+    }
+    double magnitude = negative ? -value : value;
+    int p = precision < 0 ? 6 : precision;
+    if (kind == 'g' && p == 0) p = 1;
+    if (p > UCRT_FLOAT_PRECISION_MAX) p = UCRT_FLOAT_PRECISION_MAX;
+    char content[UCRT_FLOAT_CONTENT_MAX];
+    int length = 0;
+    if (kind == 'f') {
+        if (magnitude >= 18446744073709551616.0) {
+            ucrt_float_write_text(writer, "<float>", 7, sign, width, left,
+                                  zero, 0);
+            return;
+        }
+        uint64_t integer_part = (uint64_t)magnitude;
+        double fraction = magnitude - (double)integer_part;
+        char fractional[UCRT_FLOAT_PRECISION_MAX + 2U];
+        for (int i = 0; i < p; ++i) {
+            double scaled = fraction * 10.0;
+            int digit = (int)scaled;
+            if (digit < 0) {
+                digit = 0;
+                scaled = 0.0;
+            }
+            if (digit > 9) {
+                digit = 9;
+                scaled = 9.0;
+            }
+            fractional[i] = (char)digit;
+            fraction = scaled - (double)digit;
+        }
+        double scaled = fraction * 10.0;
+        int round_digit = (int)scaled;
+        if (round_digit < 0) {
+            round_digit = 0;
+            scaled = 0.0;
+        }
+        if (round_digit > 9) {
+            round_digit = 9;
+            scaled = 9.0;
+        }
+        double remainder = scaled - (double)round_digit;
+        int round_up = 0;
+        if (round_digit > 5) {
+            round_up = 1;
+        } else if (round_digit == 5) {
+            if (remainder > 0.0) round_up = 1;
+            else round_up = p > 0 ? (fractional[p - 1] & 1)
+                                  : (int)(integer_part & 1U);
+        }
+        int overflow = 0;
+        if (round_up) {
+            if (p == 0) {
+                if (integer_part == UINT64_MAX) overflow = 1;
+                else ++integer_part;
+            } else {
+                int index = p - 1;
+                while (index >= 0 && fractional[index] == 9) {
+                    fractional[index] = 0;
+                    --index;
+                }
+                if (index < 0) {
+                    if (integer_part == UINT64_MAX) overflow = 1;
+                    else ++integer_part;
+                } else {
+                    ++fractional[index];
+                }
+            }
+        }
+        if (overflow) {
+            ucrt_float_write_text(writer, "<float>", 7, sign, width, left,
+                                  zero, 0);
+            return;
+        }
+        char integer_text[24];
+        int integer_length = ucrt_uint64_decimal(integer_text, integer_part);
+        for (int i = 0; i < integer_length; ++i)
+            content[length++] = integer_text[i];
+        if (p > 0 || alternate) content[length++] = '.';
+        for (int i = 0; i < p; ++i)
+            content[length++] = (char)('0' + fractional[i]);
+        ucrt_float_write_text(writer, content, length, sign, width, left, zero,
+                              1);
+        return;
+    }
+    if (kind == 'e') {
+        int significant = p + 1;
+        char digits[UCRT_FLOAT_DIGIT_MAX];
+        int exponent = 0;
+        ucrt_prepare_significant(magnitude, significant, digits, &exponent);
+        content[length++] = (char)('0' + digits[0]);
+        if (p > 0 || alternate) content[length++] = '.';
+        for (int i = 0; i < p; ++i)
+            content[length++] = (char)('0' + digits[i + 1]);
+        content[length++] = upper ? 'E' : 'e';
+        content[length++] = exponent < 0 ? '-' : '+';
+        int absolute_exponent = exponent < 0 ? -exponent : exponent;
+        char exponent_text[8];
+        int exponent_length =
+            ucrt_uint64_decimal(exponent_text, (uint64_t)absolute_exponent);
+        if (exponent_length < 2) content[length++] = '0';
+        for (int i = 0; i < exponent_length; ++i)
+            content[length++] = exponent_text[i];
+        ucrt_float_write_text(writer, content, length, sign, width, left, zero,
+                              1);
+        return;
+    }
+    char digits[UCRT_FLOAT_DIGIT_MAX];
+    int exponent = 0;
+    ucrt_prepare_significant(magnitude, p, digits, &exponent);
+    if (exponent < -4 || exponent >= p) {
+        int kept = p;
+        if (!alternate) {
+            while (kept > 1 && digits[kept - 1] == 0) --kept;
+        }
+        content[length++] = (char)('0' + digits[0]);
+        if (kept > 1 || alternate) content[length++] = '.';
+        for (int i = 1; i < kept; ++i)
+            content[length++] = (char)('0' + digits[i]);
+        content[length++] = upper ? 'E' : 'e';
+        content[length++] = exponent < 0 ? '-' : '+';
+        int absolute_exponent = exponent < 0 ? -exponent : exponent;
+        char exponent_text[8];
+        int exponent_length =
+            ucrt_uint64_decimal(exponent_text, (uint64_t)absolute_exponent);
+        if (exponent_length < 2) content[length++] = '0';
+        for (int i = 0; i < exponent_length; ++i)
+            content[length++] = exponent_text[i];
+        ucrt_float_write_text(writer, content, length, sign, width, left, zero,
+                              1);
+        return;
+    }
+    if (exponent >= 0) {
+        for (int i = 0; i <= exponent; ++i)
+            content[length++] = (char)('0' + digits[i]);
+        int fraction_start = exponent + 1;
+        int fraction_count = p - fraction_start;
+        int kept = fraction_count;
+        if (!alternate) {
+            while (kept > 0 && digits[fraction_start + kept - 1] == 0) --kept;
+        }
+        if (kept > 0 || alternate) content[length++] = '.';
+        for (int i = 0; i < kept; ++i)
+            content[length++] = (char)('0' + digits[fraction_start + i]);
+    } else {
+        int leading_zeroes = -exponent - 1;
+        int kept = p;
+        if (!alternate) {
+            while (kept > 1 && digits[kept - 1] == 0) --kept;
+        }
+        content[length++] = '0';
+        if (leading_zeroes + kept > 0 || alternate)
+            content[length++] = '.';
+        for (int i = 0; i < leading_zeroes; ++i) content[length++] = '0';
+        for (int i = 0; i < kept; ++i)
+            content[length++] = (char)('0' + digits[i]);
+    }
+    ucrt_float_write_text(writer, content, length, sign, width, left, zero, 1);
+}
+
 static int ucrt_format(ucrt_writer_t *output, const char *format,
                        va_list arguments) {
     if (!format || !output) return -1;
@@ -1279,10 +1574,11 @@ static int ucrt_format(ucrt_writer_t *output, const char *format,
             if (left && padding) ucrt_writer_repeat(&writer, ' ', padding);
         } else if (conversion == 'f' || conversion == 'F' ||
                    conversion == 'e' || conversion == 'E' ||
-                   conversion == 'g' || conversion == 'G' ||
-                   conversion == 'a' || conversion == 'A') {
-            /* Floating point is intentionally outside this bounded formatter.
-             * Consume the argument so later conversions stay aligned. */
+                   conversion == 'g' || conversion == 'G') {
+            double value = va_arg(arguments, double);
+            ucrt_format_float(&writer, value, conversion, plus, space,
+                              alternate, left, zero, width, precision);
+        } else if (conversion == 'a' || conversion == 'A') {
             (void)va_arg(arguments, double);
             ucrt_writer_write(&writer, "<float>", 7U);
         } else if (conversion == 'S' || conversion == 'C') {
