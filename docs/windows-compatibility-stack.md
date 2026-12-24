@@ -145,11 +145,12 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 56 functions: the 38 functions imported by the work-order hello, plus
-  `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, and the common
+  exports 57 functions: the 38 functions imported by the work-order hello, plus
+  `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
-  `strnlen`, and `puts`. Nine `api-ms-win-crt-*` DLLs redirect their exports to
+  `strnlen`, and `puts`, and the in-memory formatter
+  `__stdio_common_vsprintf`. Nine `api-ms-win-crt-*` DLLs redirect their exports to
   `ucrtbase.dll`; memory/string routines are forwarded by both private and
   string API-set DLLs to accommodate import-lib mapping differences. The new
   host scripts `scripts/build-windows-ucrtbase-dlls.ps1` and
@@ -160,19 +161,22 @@ compatibility. The machine-readable component inventory is
   API-set DLLs, and `windows_pe_ucrt_selftest` loads and runs a hello when the
   image provides `windows:ucrt-hello`; the test hello imports eight API-set
   DLLs plus `KERNEL32.dll`, so 11 modules are mapped. The expanded test checks
-  `puts`, `fwrite`, calloc zeroing, and the memory/string routines, printing
-  `ucrt features: puts`, `ucrt features: fwrite`, and `ucrt features: PASS` (only
-  when every check passes). QEMU logs `Windows UCRT hello loaded 11 modules`,
+  `puts`, `fwrite`, calloc zeroing, the memory/string routines, and
+  `snprintf`/`sprintf` formatting (including truncation and return values),
+  printing `ucrt features: puts`, `ucrt features: fwrite`,
+  `ucrt features: snprintf`, and `ucrt features: PASS` (only when every check
+  passes). QEMU logs `Windows UCRT hello loaded 11 modules`,
   `hello from ucrt: argc=1 argv0=hello.exe`, and
   `Windows UCRT hello process completed`; all existing Win32/PE/msvcrt markers
   and M10 still pass with no mismatch or panic. Evidence:
   `build/win32-api-qemu/serial-win32-api.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-features.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-features-second.log`,
-  `build/ucrtbase-build-round33.log`, and
-  `build/ucrtbase-hello-build-round33.log`. The implementation is single-threaded
-  and bounded: narrow printf supports only a subset (floating conversions and
-  wide stdio are not implemented), wide argv/environment and locale/timezone are
+  `build/win32-api-qemu/run-win32-api-ucrt-snprintf.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-snprintf-second.log`,
+  `build/ucrtbase-build-round34.log`, and
+  `build/ucrtbase-hello-build-round34.log`. The implementation is single-threaded
+  and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
+  bounded formatter (floating conversions and wide stdio are not implemented),
+  wide argv/environment and locale/timezone are
   placeholders, and SEH, TLS, dynamic DLL loading, and real thread support remain
   absent. The PE loader still does not process TLS directories/callbacks,
   LoadConfig, or CFG; this hello did not need its TLS callbacks. The tested

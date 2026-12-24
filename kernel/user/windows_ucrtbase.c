@@ -48,6 +48,9 @@ typedef struct {
     void *handle;
     int failed;
     uint64_t total;
+    char *buffer;
+    size_t capacity;
+    int buffer_mode;
 } ucrt_writer_t;
 
 /* ------------------------------------------------------------------ */
@@ -537,6 +540,9 @@ static void ucrt_writer_init(ucrt_writer_t *writer, int stream_index) {
     writer->handle = 0;
     writer->failed = 1;
     writer->total = 0;
+    writer->buffer = 0;
+    writer->capacity = 0;
+    writer->buffer_mode = 0;
     if (stream_index == 1)
         writer->handle = GetStdHandle(-11);
     else if (stream_index == 2)
@@ -544,9 +550,31 @@ static void ucrt_writer_init(ucrt_writer_t *writer, int stream_index) {
     if (writer->handle) writer->failed = 0;
 }
 
+static void ucrt_writer_init_buffer(ucrt_writer_t *writer, char *buffer,
+                                    size_t capacity) {
+    writer->handle = 0;
+    writer->failed = 0;
+    writer->total = 0;
+    writer->buffer = buffer;
+    writer->capacity = capacity;
+    writer->buffer_mode = 1;
+    if (capacity != 0 && !buffer) writer->failed = 1;
+}
+
 static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
                               size_t size) {
     if (!writer || writer->failed || !size) return;
+    if (writer->buffer_mode) {
+        if (writer->buffer && writer->capacity > 0) {
+            uint64_t limit = (uint64_t)writer->capacity - 1U;
+            uint64_t used = writer->total < limit ? writer->total : limit;
+            uint64_t room = limit - used;
+            uint64_t copy = (uint64_t)size < room ? (uint64_t)size : room;
+            if (copy) ucrt_copy(writer->buffer + used, data, (size_t)copy);
+        }
+        writer->total += (uint64_t)size;
+        return;
+    }
     uint64_t offset = 0;
     while (offset < size) {
         uint64_t remaining = size - offset;
@@ -697,16 +725,10 @@ static void ucrt_write_string(ucrt_writer_t *writer, const char *text,
     if (left && padding) ucrt_writer_repeat(writer, ' ', padding);
 }
 
-UCRT_API int __cdecl __stdio_common_vfprintf(
-    uint64_t options, void *stream, const char *format, void *locale,
-    va_list arguments) {
-    (void)options;
-    (void)locale;
-    if (!format) return -1;
-    int stream_index = ucrt_stream_index(stream);
-    ucrt_writer_t writer;
-    ucrt_writer_init(&writer, stream_index);
-    if (writer.failed) return -1;
+static int ucrt_format(ucrt_writer_t *output, const char *format,
+                       va_list arguments) {
+    if (!format || !output) return -1;
+    ucrt_writer_t writer = *output;
     const char *cursor = format;
 
     while (*cursor) {
@@ -868,7 +890,38 @@ UCRT_API int __cdecl __stdio_common_vfprintf(
         }
         if (writer.failed) return -1;
     }
+    *output = writer;
     return writer.failed ? -1 : (int)writer.total;
+}
+
+UCRT_API int __cdecl __stdio_common_vfprintf(
+    uint64_t options, void *stream, const char *format, void *locale,
+    va_list arguments) {
+    (void)options;
+    (void)locale;
+    if (!format) return -1;
+    ucrt_writer_t writer;
+    ucrt_writer_init(&writer, ucrt_stream_index(stream));
+    if (writer.failed) return -1;
+    return ucrt_format(&writer, format, arguments);
+}
+
+UCRT_API int __cdecl __stdio_common_vsprintf(
+    uint64_t options, char *buffer, size_t buffer_count,
+    const char *format, void *locale, va_list arguments) {
+    (void)options;
+    (void)locale;
+    if (!format) return -1;
+    ucrt_writer_t writer;
+    ucrt_writer_init_buffer(&writer, buffer, buffer_count);
+    if (writer.failed) return -1;
+    int result = ucrt_format(&writer, format, arguments);
+    if (buffer_count > 0 && buffer) {
+        size_t terminal = (size_t)writer.total;
+        if (terminal >= buffer_count) terminal = buffer_count - 1U;
+        buffer[terminal] = 0;
+    }
+    return result;
 }
 
 UCRT_API int __cdecl __stdio_common_vfwprintf(

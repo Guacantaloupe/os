@@ -70,6 +70,25 @@ int main(int argc, char **argv) {
     if (block[31] != 0x5A) return fail("memset heap");
     free(block);
 
+    char formatted[64];
+    int written = snprintf(formatted, sizeof(formatted), "%d:%s", 42, "ok");
+    if (written != 5 || strcmp(formatted, "42:ok") != 0)
+        return fail("snprintf");
+    written = snprintf(formatted, 4, "%s", "abcdef");
+    if (written != 6 || strcmp(formatted, "abc") != 0)
+        return fail("snprintf truncation");
+    written = snprintf(0, 0, "%d", 12345);
+    if (written != 5) return fail("snprintf length");
+    written = snprintf(formatted, sizeof(formatted), "%05d|%-5s|%X|%+d",
+                       42, "ab", 255, -7);
+    if (written != 17 ||
+        strcmp(formatted, "00042|ab   |FF|-7") != 0)
+        return fail("snprintf format");
+    written = sprintf(formatted, "%s=%d", "x", 7);
+    if (written != 3 || strcmp(formatted, "x=7") != 0)
+        return fail("sprintf");
+    printf("ucrt features: snprintf\n");
+
     printf("ucrt features: PASS\n");
     return 0;
 }

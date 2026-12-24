@@ -68,7 +68,8 @@ $sets = @(
     @{ Name = 'api-ms-win-crt-stdio-l1-1-0'; Base = '0x201000000';
        Exports = @('__acrt_iob_func', '__p__commode', '__p__fmode',
                    '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
-                   'fflush', 'setvbuf', 'fwrite', 'puts') },
+                   '__stdio_common_vsprintf', 'fflush', 'setvbuf', 'fwrite',
+                   'puts') },
     @{ Name = 'api-ms-win-crt-runtime-l1-1-0'; Base = '0x202000000';
        Exports = @('__p___argc', '__p___argv', '__p___wargv', '_cexit',
                    '_configure_narrow_argv', '_configure_wide_argv',
@@ -112,7 +113,8 @@ $requiredExports = @(
     '__C_specific_handler', '__acrt_iob_func', '__daylight',
     '__p___argc', '__p___argv', '__p___wargv', '__p__commode',
     '__p__environ', '__p__fmode', '__p__wenviron', '__setusermatherr',
-    '__stdio_common_vfprintf', '__stdio_common_vfwprintf', '__timezone',
+    '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
+    '__stdio_common_vsprintf', '__timezone',
     '__tzname', '_cexit', '_configthreadlocale', '_configure_narrow_argv',
     '_configure_wide_argv', '_crt_at_quick_exit', '_crt_atexit', '_exit',
     '_initialize_narrow_environment', '_initialize_wide_environment',
