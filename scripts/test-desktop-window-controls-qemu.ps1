@@ -24,7 +24,20 @@ if (-not $KernelImage) {
 & .\scripts\build-wayland-framebuffer-demo.ps1 -Architecture x86_64 -OutputDirectory (Join-Path $run 'desktop')
 if ($LASTEXITCODE) { throw 'Desktop build failed' }
 $manifest = Join-Path $run 'volume.txt'
-@('D|0755|system', 'D|0755|home') | Set-Content -LiteralPath $manifest -Encoding ascii
+$fixtureSmall = Join-Path $run 'fixture-small.bin'
+$fixtureMedium = Join-Path $run 'fixture-medium.bin'
+$fixtureLarge = Join-Path $run 'fixture-large.bin'
+[IO.File]::WriteAllText($fixtureSmall, ('a' * 10), [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText($fixtureMedium, ('b' * 20), [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText($fixtureLarge, ('c' * 30), [Text.Encoding]::ASCII)
+$manifestLines = @(
+    'D|0755|system',
+    'D|0755|home',
+    "F|0644|$fixtureSmall|.fixtures/small-10.bin",
+    "F|0644|$fixtureMedium|.fixtures/medium-20.bin",
+    "F|0644|$fixtureLarge|.fixtures/large-30.bin"
+)
+$manifestLines | Set-Content -LiteralPath $manifest -Encoding ascii
 $tool = Join-Path $root 'build/lwext4-journal-image/lwext4-journal-image.exe'
 if (-not (Test-Path -LiteralPath $tool -PathType Leaf)) {
     & cmake -S scripts/lwext4-journal-image -B build/lwext4-journal-image -G Ninja '-DCMAKE_POLICY_VERSION_MINIMUM=3.5'
@@ -60,7 +73,7 @@ if ($LASTEXITCODE) { throw 'Desktop window/shortcut QEMU test failed' }
 if ($AltTab) {
     Write-Output "Alt+Tab/Meta+Tab task switcher test passed. Artifacts: $run"
 } elseif ($FileManagerSearch) {
-    Write-Output "File Manager search, name-sort and hidden-files test passed. Artifacts: $run"
+    Write-Output "File Manager search, name-sort, hidden-files and size-sort test passed. Artifacts: $run"
 } elseif ($NotificationShortcut) {
     Write-Output "Notification Center shortcut test passed. Artifacts: $run"
 } elseif ($SettingsShortcut) {

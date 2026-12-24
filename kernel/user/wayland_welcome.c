@@ -111,6 +111,8 @@ typedef struct {
     char display_name[256];
     uint8_t is_directory;
     uint8_t type;
+    uint16_t size_reserved;
+    uint64_t size;
     uint16_t archive_method;
     uint32_t archive_uncompressed_size;
 } welcome_file_entry_t;
@@ -914,12 +916,20 @@ static int welcome_file_manager_search_matches(const char *name,
 }
 
 /* File Manager sort modes: 0 = directory order, 1 = name ascending,
- * 2 = name descending.  Directories stay ahead of files in both sorted
- * modes; comparison is ASCII case-insensitive by display name. */
+ * 2 = name descending, 3 = size ascending, 4 = size descending. Directories
+ * stay ahead of files in every sorted mode. Name modes compare display names
+ * case-insensitively; size modes compare st_size, then fall back to name. */
 static int welcome_file_manager_sort_compare(const welcome_file_entry_t *left,
-    const welcome_file_entry_t *right, int descending) {
+    const welcome_file_entry_t *right, uint8_t mode) {
     if (left->is_directory != right->is_directory)
         return left->is_directory ? -1 : 1;
+    if (mode == 3U || mode == 4U) {
+        if (left->size != right->size) {
+            int result = left->size < right->size ? -1 : 1;
+            return mode == 4U ? -result : result;
+        }
+    }
+    int descending = mode == 2U;
     const char *left_name = left->display_name;
     const char *right_name = right->display_name;
     size_t index = 0;
@@ -947,12 +957,12 @@ static int welcome_file_manager_sort_compare(const welcome_file_entry_t *left,
 
 static void welcome_file_manager_sort_entries(welcome_app_t *app) {
     if (!app || app->file_sort_mode == 0U) return;
-    int descending = app->file_sort_mode == 2U;
     for (uint32_t i = 1U; i < app->file_manager_entry_count; ++i) {
         welcome_file_entry_t entry = app->file_manager_entries[i];
         uint32_t j = i;
         while (j > 0U && welcome_file_manager_sort_compare(
-                &entry, &app->file_manager_entries[j - 1U], descending) < 0) {
+                &entry, &app->file_manager_entries[j - 1U],
+                app->file_sort_mode) < 0) {
             app->file_manager_entries[j] = app->file_manager_entries[j - 1U];
             --j;
         }
@@ -964,6 +974,8 @@ static const char *welcome_file_manager_sort_label(const welcome_app_t *app) {
     if (!app) return "Sort";
     if (app->file_sort_mode == 1U) return "Name A-Z";
     if (app->file_sort_mode == 2U) return "Name Z-A";
+    if (app->file_sort_mode == 3U) return "Size 0-9";
+    if (app->file_sort_mode == 4U) return "Size 9-0";
     return "Sort";
 }
 
@@ -1047,6 +1059,17 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
                 target->display_name[name_length] = '\0';
                 target->type = entry->type;
                 target->is_directory = entry->type == 4U;
+                target->size = 0;
+                char entry_path[FILE_MANAGER_PATH_LIMIT + 257U];
+                int entry_path_length = snprintf(
+                    entry_path, sizeof(entry_path), "%s/%s",
+                    app->file_manager_path, target->name);
+                if (entry_path_length > 0 &&
+                    (size_t)entry_path_length < sizeof(entry_path)) {
+                    struct stat entry_info;
+                    if (stat(entry_path, &entry_info) == 0)
+                        target->size = (uint64_t)entry_info.st_size;
+                }
                 if (welcome_file_manager_in_trash(app)) {
                     char origin[FILE_MANAGER_PATH_LIMIT];
                     if (os_file_trash_origin(welcome_file_manager_trash_home(app),
@@ -1122,11 +1145,13 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
 
 static void welcome_file_manager_toggle_sort(welcome_app_t *app) {
     if (!app || app->archive_mode || app->file_manager_preview) return;
-    app->file_sort_mode = (uint8_t)((app->file_sort_mode + 1U) % 3U);
+    app->file_sort_mode = (uint8_t)((app->file_sort_mode + 1U) % 5U);
     app->file_manager_page = 0;
     os_file_selection_clear(&app->file_selection);
     if (welcome_file_manager_refresh(app) != 0) return;
-    static const char *const modes[] = {"off", "name_asc", "name_desc"};
+    static const char *const modes[] = {
+        "off", "name_asc", "name_desc", "size_asc", "size_desc"
+    };
     const char *first = app->file_manager_entry_count
         ? app->file_manager_entries[0].display_name : "";
     const char *last = app->file_manager_entry_count
