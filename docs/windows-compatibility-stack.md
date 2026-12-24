@@ -146,12 +146,13 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 57 functions: the 38 functions imported by the work-order hello, plus
+  exports 66 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
-  `strnlen`, and `puts`, and the in-memory formatter
-  `__stdio_common_vsprintf`. Nine `api-ms-win-crt-*` DLLs redirect their exports to
+  `strnlen`, and `puts`, the in-memory formatter `__stdio_common_vsprintf`, and
+  the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
+  `fputc`, `feof`, and `ferror`. Nine `api-ms-win-crt-*` DLLs redirect their exports to
   `ucrtbase.dll`; memory/string routines are forwarded by both private and
   string API-set DLLs to accommodate import-lib mapping differences. The new
   host scripts `scripts/build-windows-ucrtbase-dlls.ps1` and
@@ -165,31 +166,41 @@ compatibility. The machine-readable component inventory is
   `puts`, `fwrite`, calloc zeroing, the memory/string routines,
   `snprintf`/`sprintf` formatting (including truncation and return values),
   a `_Thread_local` variable (initial 40, updated to 42) through noinline reads
-  and writes, and a custom process-attach TLS callback that must set a flag
-  before `main`; the program prints `ucrt features: puts`,
+  and writes, a custom process-attach TLS callback that must set a flag
+  before `main`, and file-stream I/O under `/ext` (write, append, reopen, and
+  read using fopen/fclose/fputs/fgets/fread/fgetc/fputc/fprintf/fwrite and
+  feof/ferror); the program prints `ucrt features: puts`,
   `ucrt features: fwrite`, `ucrt features: snprintf`, `ucrt features: tls`,
-  `ucrt features: tls callback`, and `ucrt features: PASS` (only when every
-  check passes). For this test the UCRT startup path parses each
+  `ucrt features: tls callback`, `ucrt features: file io`, and
+  `ucrt features: PASS` (only when every check passes). For this test the UCRT startup path parses each
   mapped module's PE TLS directory, allocates zero-initialized TLS blocks and a
   64-entry TLS pointer array, copies the raw TLS data, writes each module's
   `AddressOfIndex`, sets the TEB `thread_local_storage` pointer, and collects
   the module `AddressOfCallbacks` entries. The startup thunk invokes those
   callbacks with process-attach arguments after DLL entry points and before the
-  executable entry. QEMU logs `Windows UCRT hello loaded 11 modules`,
+  executable entry. File streams use kernel32
+  CreateFileA/ReadFile/CloseHandle/SetFilePointerEx; the UCRT self-test process
+  is granted read/write scope on `/ext`. fopen supports r/w/a with +/-/b/t mode
+  modifiers, w truncates, and a/a+ seek to end. QEMU logs
+  `Windows UCRT hello loaded 11 modules`,
   `Windows UCRT hello TLS modules 1`, `Windows UCRT hello TLS callbacks 3`,
   `hello from ucrt: argc=1 argv0=hello.exe`, and
   `Windows UCRT hello process completed`; all existing Win32/PE/msvcrt markers
   and M10 still pass with no mismatch or panic. Evidence:
   `build/win32-api-qemu/serial-win32-api.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-tls-callbacks.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-tls-callbacks-second.log`,
-  `build/kernel-round36-tls-callbacks.log`, and
-  `build/ucrtbase-hello-build-round36.log`. The implementation is single-threaded
+  `build/win32-api-qemu/run-win32-api-ucrt-fileio-fwrite.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-fileio-fwrite-second.log`,
+  `build/ucrtbase-build-round37.log`,
+  `build/kernel-round37-fileio.log`, and
+  `build/ucrtbase-hello-build-round37.log`. The implementation is single-threaded
   and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
   bounded formatter (floating conversions and wide stdio are not implemented),
   wide argv/environment and locale/timezone are
   placeholders, and SEH, dynamic DLL loading, and real thread support remain
-  absent. Static TLS data/index and process-attach TLS callbacks are prepared
+  absent. File streams are unbuffered, do not expose errno or separate
+  text/binary behavior, lack fseek/ftell/rewind and full update-stream
+  semantics, and use the current OS VFS namespace rather than Windows drive
+  letters. Static TLS data/index and process-attach TLS callbacks are prepared
   only by the UCRT self-test startup path (per-module raw+zero data is capped
   at 64 KiB, total TLS pages at 256, TLS indices at 64, and the callback list
   at 32 entries whose callbacks must lie inside the module image); other

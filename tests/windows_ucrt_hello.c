@@ -5,8 +5,9 @@
  * MSYS2 clang64 cc driver) using -fno-builtin, so the calls below resolve
  * through the guest api-ms-win-crt-* API set DLLs instead of being folded
  * into compiler builtins.  The program checks the narrow stdio path
- * (printf/puts/fwrite), heap zeroing, and a selection of UCRT string and
- * memory routines used by ordinary console applications.
+ * (printf/puts/fwrite), file streams under /ext, heap zeroing, and a
+ * selection of UCRT string and memory routines used by ordinary console
+ * applications.
  */
 
 #include <stdio.h>
@@ -35,6 +36,67 @@ static __attribute__((noinline)) void ucrt_tls_write(int value) {
 static int fail(const char *what) {
     printf("ucrt features: FAIL %s\n", what);
     return 1;
+}
+
+static const char *ucrt_file_io_check(void) {
+    const char *path = "/ext/ucrt-io.txt";
+    FILE *file = fopen(path, "w+");
+    if (!file) return "fopen write";
+    if (fputs("ucrt file line\n", file) < 0) {
+        fclose(file);
+        return "fputs";
+    }
+    if (fputc('x', file) == EOF) {
+        fclose(file);
+        return "fputc";
+    }
+    if (fprintf(file, "=%d\n", 42) != 4) {
+        fclose(file);
+        return "fprintf";
+    }
+    if (fclose(file) != 0) return "fclose write";
+    file = fopen(path, "a");
+    if (!file) return "fopen append";
+    if (fwrite("!\n", 1, 2, file) != 2) {
+        fclose(file);
+        return "fwrite append";
+    }
+    if (fclose(file) != 0) return "fclose append";
+    file = fopen(path, "r");
+    if (!file) return "fopen read";
+    char buffer[64];
+    if (!fgets(buffer, sizeof(buffer), file) ||
+        strcmp(buffer, "ucrt file line\n") != 0) {
+        fclose(file);
+        return "fgets";
+    }
+    if (fgetc(file) != 'x') {
+        fclose(file);
+        return "fgetc";
+    }
+    if (fread(buffer, 1, 5, file) != 5 ||
+        memcmp(buffer, "=42\n!", 5) != 0) {
+        fclose(file);
+        return "fread";
+    }
+    if (fgetc(file) != '\n') {
+        fclose(file);
+        return "fgetc newline";
+    }
+    if (fgetc(file) != EOF) {
+        fclose(file);
+        return "fgetc eof";
+    }
+    if (!feof(file)) {
+        fclose(file);
+        return "feof";
+    }
+    if (ferror(file)) {
+        fclose(file);
+        return "ferror";
+    }
+    if (fclose(file) != 0) return "fclose read";
+    return 0;
 }
 
 int main(int argc, char **argv) {
@@ -114,6 +176,10 @@ int main(int argc, char **argv) {
     printf("ucrt features: tls\n");
     if (ucrt_tls_callback_seen != 0x5A5AUL) return fail("tls callback");
     printf("ucrt features: tls callback\n");
+
+    const char *file_error = ucrt_file_io_check();
+    if (file_error) return fail(file_error);
+    printf("ucrt features: file io\n");
 
     printf("ucrt features: PASS\n");
     return 0;

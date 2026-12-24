@@ -1707,7 +1707,11 @@ static void windows_pe_ucrt_selftest(void) {
     if (process && tls_array &&
         win64_teb_attach_tls(process, tls_array) != 0)
         kpanic("Windows UCRT hello TLS TEB setup failed");
-    if (!process || thread_start(process) != 0) {
+    if (!process ||
+        thread_set_windows_x64_vfs_rights(
+            process, THREAD_WINDOWS_VFS_READ | THREAD_WINDOWS_VFS_WRITE) != 0 ||
+        thread_set_windows_x64_vfs_scope(process, "/ext", "/ext") != 0 ||
+        thread_start(process) != 0) {
         if (process) {
             sched_lock();
             (void)sched_kill_user_group_locked(process->group_id);
