@@ -1,5 +1,36 @@
 # 原始内核驱动二进制兼容沙箱
 
+## AArch64-host Linux `.ko` runner 验收（2026-12-24）
+
+AArch64 宿主上的 Linux `.ko` Ring 3 DBT runner 完成首次运行时验收。新增
+`scripts/test-aarch64-linux-ko-qemu.ps1`：使用真实 Ubuntu 6.8.0-31
+`Module.symvers`、`.config` 和 BTF，以
+`package-linux-driver-compat.py --target-isa aarch64` 从当前源码打包
+`EM_AARCH64` runner（DBT guest 为 x86-64 `clock-test.ko`，自动停止
+250 ticks），并为 AArch64 纯软件 manifest 加入所需的一个 `mem_broker` 资源
+（id 65010，`driver:linux-ko-clock-aarch64`）。将其加入当前 AArch64 测试
+镜像副本后，标准 `virt,gic-version=2,iommu=smmuv3` + ramfb QEMU 中：
+
+- `a64-driver-manager: accepted manifest:driver:linux-ko-clock-aarch64 (id 65010)`
+- driver manager 安装 `mem_broker` 资源并启动 `linux-ko-clock-aarch64` 驱动线程
+- `[user:linux-ko-clock-aarch64] driver-compat: guest init completed`
+- `[user:linux-ko-clock-aarch64] driver-compat: orderly stop completed`
+- `[user:linux-ko-clock-aarch64] driver-compat runner exit status = 0`
+
+同一启动还通过 PL031 3-cycle driver stop/restart、M11 和既有 AArch64 Linux
+getcpu/robust-list、prctl、mmap、execve markers；两次 tracked-script 运行
+均通过，无 panic、guest execution faulted 或 start failed。证据：
+`build\aarch64-linux-ko-clock\script-run1.log`、
+`build\aarch64-linux-ko-clock\script-run2.log`、
+`build\aarch64-linux-ko-clock\serial-script-pass1.log` 和
+`build\aarch64-linux-ko-clock\serial-script-pass2.log`。
+
+限制：仅验证 clock fixture 的 AArch64 宿主 guest init/orderly stop/exit 0；
+未验证 AArch64-host 的 workqueue、vmalloc、timer、textsearch 等 shim、真实
+`.ko`、硬件中断、DMA 或模块组；runner 的 `mem_broker` 是 AArch64 manifest
+策略所需，clock fixture 未直接验证该 broker 的分配路径；runner、manifest
+和镜像模块为本地 staging，未纳入默认 AArch64 构建。
+
 ## AArch64-host Null.sys Windows 驱动 runner 启动与 endpoint I/O 验收（2026-12-24）
 
 AArch64 宿主 `Null.sys` runner 现已在 AArch64 QEMU 中启动并完成 OS endpoint
