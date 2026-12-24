@@ -31,6 +31,8 @@ typedef enum {
     DESKTOP_SHORTCUT_LOCK,
     DESKTOP_SHORTCUT_FILE_MANAGER,
     DESKTOP_SHORTCUT_SHOW_DESKTOP,
+    /* Reserved built-in action; not yet a configurable shortcut slot. */
+    DESKTOP_SHORTCUT_MINIMIZE,
 } desktop_shortcut_action_t;
 
 typedef struct {

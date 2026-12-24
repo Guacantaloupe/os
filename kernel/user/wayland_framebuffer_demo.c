@@ -20146,9 +20146,46 @@ static void desktop_shortcut_execute(compositor_state_t *state,
             (void)workspace_switch(state, workspace);
         break;
     }
+    case DESKTOP_SHORTCUT_MINIMIZE:
+        if (window && !window->minimized) {
+            window_minimize_now(state, window);
+            render_scene(state);
+        }
+        break;
     default:
         break;
     }
+}
+
+/* Built-in Meta+Up (maximize/restore toggle) and Meta+Down (restore a
+ * maximized window, otherwise minimize). These chords are reserved when no
+ * user-configured shortcut owns them; claims suppress matching key releases. */
+static void window_meta_arrow_shortcut_activate(compositor_state_t *state,
+                                                uint32_t code) {
+    if (!state) return;
+    surface_state_t *window = window_surface_root(state->keyboard_focus);
+    if (!window || window->minimized ||
+        surface_hidden_by_minimize(window) || window->fullscreen)
+        return;
+    if (window->maximized) {
+        printf("Wayland window shortcut restore window=%llu\n",
+               (unsigned long long)window->desktop_window_id);
+        fflush(stdout);
+        desktop_shortcut_execute(state, DESKTOP_SHORTCUT_MAXIMIZE);
+        return;
+    }
+    if (code == 103U) { /* KEY_UP */
+        printf("Wayland window shortcut maximize window=%llu\n",
+               (unsigned long long)window->desktop_window_id);
+        fflush(stdout);
+        desktop_shortcut_execute(state, DESKTOP_SHORTCUT_MAXIMIZE);
+        return;
+    }
+    printf("Wayland window shortcut minimize window=%llu\n",
+           (unsigned long long)window->desktop_window_id);
+    fflush(stdout);
+    window_minimize_now(state, window);
+    render_scene(state);
 }
 
 static void keyboard_deliver(compositor_state_t *state,
@@ -20484,6 +20521,17 @@ static void keyboard_deliver(compositor_state_t *state,
             action != DESKTOP_SHORTCUT_LAUNCHER &&
             desktop_shortcut_claim(&state->shortcuts, code, action)) {
             desktop_shortcut_execute(state, action);
+            return;
+        }
+        /* User-configured bindings are matched above; these Meta chords are
+         * reserved fallbacks that still participate in release suppression. */
+        if (event->value == 1U && modifiers == DESKTOP_MOD_META &&
+            (code == 103U || code == 108U)) {
+            desktop_shortcut_action_t reserved =
+                code == 103U ? DESKTOP_SHORTCUT_MAXIMIZE
+                             : DESKTOP_SHORTCUT_MINIMIZE;
+            if (desktop_shortcut_claim(&state->shortcuts, code, reserved))
+                window_meta_arrow_shortcut_activate(state, code);
             return;
         }
         if (!state->dock_launcher_open && !state->dock_group_entry_id &&

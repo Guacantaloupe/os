@@ -1762,18 +1762,42 @@ function Test-QmpNativeWindowControls([int]$port, [string]$path) {
     $windowWidth = [int]$m.Groups[3].Value
     $width = [int]$screen.Groups[3].Value
     $height = [int]$screen.Groups[4].Value
-    Send-QmpCoordinateClick $port ([int]$screen.Groups[1].Value) ([int]$screen.Groups[2].Value) `
+    # QMP relative motion can accumulate drift over long pointer paths. Re-home
+    # to the top-left before each precise titlebar/dock target so 40 px buttons
+    # remain reachable across repeated runs.
+    Send-QmpPointerHome $port $width $height 'native-maximize-home'
+    Send-QmpCoordinateClick $port 0 0 `
         ($x + $windowWidth - 60) ($y - 20) 'native-maximize'
     Wait-SessionLockMarker $path 'Wayland welcome: window maximized'
     Wait-SessionLockMarker $path "Wayland welcome: resized SHM buffer to ${width}x$($height - 88)"
     Start-Sleep -Seconds 2
-    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+    Send-QmpPointerHome $port $width $height 'native-restore-home'
+    Send-QmpSlowCoordinateClick $port 0 0 `
         ($width - 60) 20 'native-restore-size'
     Wait-SessionLockMarker $path 'Wayland welcome: window restored'
+    $layout = Get-QmpDockLayout $width $height 3
+    $clockX = $layout.Start + 2 * ($layout.Width + $layout.Gap) + [int][Math]::Truncate($layout.Width / 2)
+
+    Send-QmpShortcutChord $port 'up'
+    Wait-SessionLockMarker $path 'Wayland window shortcut maximize'
+    Wait-SessionLockMarker $path 'Wayland welcome: window maximized' 2
+    Start-Sleep -Seconds 2
+    Send-QmpShortcutChord $port 'down'
+    Wait-SessionLockMarker $path 'Wayland window shortcut restore'
+    Wait-SessionLockMarker $path 'Wayland welcome: window restored' 2
+    Start-Sleep -Seconds 1
+    Send-QmpShortcutChord $port 'down'
+    Wait-SessionLockMarker $path 'Wayland window shortcut minimize'
+    Send-QmpPointerHome $port $width $height 'native-shortcut-home'
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY $clockX ($height - 24) 'native-shortcut-restore-task'
+    Wait-SessionLockMarker $path 'Wayland Dock restored minimized window and focus'
+    Write-Output 'Native window keyboard Meta+Up/Meta+Down control PASS.'
+
     $minX = $x + $windowWidth - 100
     $titleY = $y - 20
-    Send-QmpRelativeMove $port ($minX - $script:lastQmpPointerX) `
-        ($titleY - $script:lastQmpPointerY) 'native-minimize-position'
+    Send-QmpPointerHome $port $width $height 'native-minimize-home'
+    Send-QmpRelativeMove $port $minX $titleY 'native-minimize-position'
     Start-Sleep -Milliseconds 700
     $minimizeCount = ([regex]::Matches((Read-SerialLog $path),
         'Wayland window decoration minimize')).Count
@@ -1799,12 +1823,12 @@ function Test-QmpNativeWindowControls([int]$port, [string]$path) {
     $script:lastQmpPointerX = $minX
     $script:lastQmpPointerY = $titleY
     Wait-SessionLockMarker $path 'Wayland window decoration minimize'
-    $layout = Get-QmpDockLayout $width $height 3
-    $clockX = $layout.Start + 2 * ($layout.Width + $layout.Gap) + [int][Math]::Truncate($layout.Width / 2)
-    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+    Send-QmpPointerHome $port $width $height 'native-restore-task-home'
+    Send-QmpSlowCoordinateClick $port 0 0 `
         $clockX ($height - 24) 'native-restore-task'
-    Wait-SessionLockMarker $path 'Wayland Dock restored minimized window and focus'
-    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+    Wait-SessionLockMarker $path 'Wayland Dock restored minimized window and focus' 2
+    Send-QmpPointerHome $port $width $height 'native-close-home'
+    Send-QmpSlowCoordinateClick $port 0 0 `
         ($x + $windowWidth - 20) ($y - 20) 'native-close'
     Wait-SessionLockMarker $path 'Wayland welcome: toplevel close received'
     Write-Output 'Native window maximize, restore, minimize and close PASS.'

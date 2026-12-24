@@ -9,8 +9,9 @@ x86-64 desktop in QEMU.
 
 The desktop starts without a test window. Use the taskbar or Meta+Space to
 launch applications; a bare Windows/Meta key tap also toggles the launcher.
-Meta+E opens File Manager, Meta+D toggles Show Desktop, and double-clicking a
-window title bar toggles maximize/restore. Closing the QEMU window ends the
+Meta+E opens File Manager, Meta+D toggles Show Desktop, Meta+Up toggles
+maximize/restore, Meta+Down restores a maximized window or minimizes it, and
+double-clicking a window title bar toggles maximize/restore. Closing the QEMU window ends the
 session. The script builds the kernel and desktop from the current source tree
 and uses the available base ESP and build prerequisites.
 

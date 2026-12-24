@@ -273,10 +273,15 @@ The compositor supports Meta+Space and Alt+Space for the launcher, Meta+E for
 File Manager, Meta+D for Show Desktop, Alt+Tab and Alt+Shift+Tab for window
 switching, Alt+F4 for closing, Alt+F10 for maximizing, Alt+F3 for the window
 menu, Alt+F7/F8 for moving and resizing, Meta+Left/Right for tiling, and
-Ctrl+Alt+Left/Right for switching workspaces. Adding Shift to the workspace
-chord moves the focused window. Pressing and releasing either Meta/Windows key
-by itself also toggles the launcher, provided no other key is pressed during
-that hold; this is a reserved action rather than a configurable table slot.
+Ctrl+Alt+Left/Right for switching workspaces. Meta+Up toggles maximize/restore
+for the focused window, while Meta+Down restores a maximized window and
+otherwise minimizes it. These two chords are reserved fallbacks outside the
+configurable table: a user-configured binding for the same chord takes
+precedence, and only non-fullscreen, focused, non-minimized windows are acted
+on. Adding Shift to the workspace chord moves the focused window. Pressing and
+releasing either Meta/Windows key by itself also toggles the launcher, provided
+no other key is pressed during that hold; this is a reserved action rather than
+a configurable table slot.
 Print Screen and Ctrl+Alt+Esc remain compositor-owned screenshot and
 input-recovery actions.
 
@@ -300,9 +305,13 @@ that test also injects Meta+D with `-ShowDesktopTest` before verifying the
 minimize/restore markers and File Manager focus. The x86-64 Windows-key tap
 acceptance is `-FileManagerOnly -WindowsKeyTest`; it passed with
 `build/qemu-x86-wayland-file-manager-windows-key.log` and checks that Meta+Space
-does not act as a tap when Meta is released. The AArch64 compositor and
-Settings client build. Interactive AArch64 shortcut acceptance remains
-unverified.
+does not act as a tap when Meta is released. The x86-64 `-FileManagerOnly
+-NativeWindowControlsTest` profile was extended to inject Meta+Up, Meta+Down and
+the native maximize/minimize/close button sequence; it passed with
+`build/qemu-x86-wayland-file-manager-controls-20261224-083302-577.log`, including
+the shortcut markers, Dock restore and File Manager acceptance. The AArch64
+compositor and Settings client build. Interactive AArch64 shortcut acceptance
+remains unverified.
 
 ## Desktop application presentation
 
