@@ -116,7 +116,7 @@ static void ensure_target_parents(char *target) {
 }
 
 static void copy_manifest_file(const char *source_path, const char *target_path,
-                               uint32_t mode) {
+                               uint32_t mode, uint32_t mtime) {
     FILE *source = fopen(source_path, "rb");
     if (!source) {
         perror(source_path);
@@ -148,6 +148,14 @@ static void copy_manifest_file(const char *source_path, const char *target_path,
     if (rc != EOK) fail("manifest ext4_fclose", rc);
     rc = ext4_mode_set(ext4_path, mode);
     if (rc != EOK) fail("manifest ext4_mode_set", rc);
+    if (mtime) {
+        rc = ext4_atime_set(ext4_path, mtime);
+        if (rc != EOK) fail("manifest ext4_atime_set", rc);
+        rc = ext4_mtime_set(ext4_path, mtime);
+        if (rc != EOK) fail("manifest ext4_mtime_set", rc);
+        rc = ext4_ctime_set(ext4_path, mtime);
+        if (rc != EOK) fail("manifest ext4_ctime_set", rc);
+    }
 }
 
 static void apply_manifest(const char *manifest_path) {
@@ -164,10 +172,10 @@ static void apply_manifest(const char *manifest_path) {
         while (length && (line[length - 1] == '\n' || line[length - 1] == '\r'))
             line[--length] = '\0';
         if (!length || line[0] == '#') continue;
-        char *fields[4] = {NULL, NULL, NULL, NULL};
+        char *fields[5] = {NULL, NULL, NULL, NULL, NULL};
         int field_count = 0;
         char *cursor = line;
-        while (field_count < 4) {
+        while (field_count < 5) {
             fields[field_count++] = cursor;
             char *separator = strchr(cursor, '|');
             if (!separator) break;
@@ -199,17 +207,32 @@ static void apply_manifest(const char *manifest_path) {
             rc = ext4_mode_set(ext4_path, (uint32_t)mode_value);
             if (rc != EOK) fail("manifest ext4_mode_set", rc);
         } else if (strcmp(fields[0], "F") == 0) {
-            if (field_count != 4) {
+            if (field_count != 4 && field_count != 5) {
                 fprintf(stderr, "manifest line %lu has invalid file fields\n",
                         line_number);
                 exit(EXIT_FAILURE);
+            }
+            uint32_t mtime = 0;
+            if (field_count == 5) {
+                char *mtime_end = NULL;
+                unsigned long long mtime_value =
+                    strtoull(fields[4], &mtime_end, 10);
+                if (!mtime_end || *mtime_end || mtime_value == 0 ||
+                    mtime_value > UINT32_MAX) {
+                    fprintf(stderr,
+                            "manifest line %lu has an invalid mtime\n",
+                            line_number);
+                    exit(EXIT_FAILURE);
+                }
+                mtime = (uint32_t)mtime_value;
             }
             char target_path[4096];
             if (snprintf(target_path, sizeof(target_path), "%s", fields[3]) >=
                 (int)sizeof(target_path))
                 fail("manifest file target", -1);
             ensure_target_parents(target_path);
-            copy_manifest_file(fields[2], target_path, (uint32_t)mode_value);
+            copy_manifest_file(fields[2], target_path, (uint32_t)mode_value,
+                               mtime);
         } else {
             fprintf(stderr, "manifest line %lu has an unknown entry type\n",
                     line_number);

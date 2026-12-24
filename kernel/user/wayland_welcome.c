@@ -113,6 +113,7 @@ typedef struct {
     uint8_t type;
     uint16_t size_reserved;
     uint64_t size;
+    uint64_t mtime;
     uint16_t archive_method;
     uint32_t archive_uncompressed_size;
 } welcome_file_entry_t;
@@ -917,9 +918,11 @@ static int welcome_file_manager_search_matches(const char *name,
 
 /* File Manager sort modes: 0 = directory order, 1 = name ascending,
  * 2 = name descending, 3 = size ascending, 4 = size descending,
- * 5 = extension ascending, 6 = extension descending. Directories stay ahead
- * of files in every sorted mode. Name/extension modes compare ASCII
- * case-insensitively; size modes compare st_size, then fall back to name. */
+ * 5 = extension ascending, 6 = extension descending, 7 = modification time
+ * ascending, 8 = modification time descending. Directories stay ahead of files
+ * in every sorted mode. Name/extension modes compare ASCII case-insensitively;
+ * size modes compare st_size, time modes compare st_mtime, then fall back to
+ * name. */
 static int welcome_file_manager_compare_text(const char *left_name,
     const char *right_name, int descending) {
     size_t index = 0;
@@ -971,6 +974,12 @@ static int welcome_file_manager_sort_compare(const welcome_file_entry_t *left,
             mode == 6U);
         if (result != 0) return result;
     }
+    if (mode == 7U || mode == 8U) {
+        if (left->mtime != right->mtime) {
+            int result = left->mtime < right->mtime ? -1 : 1;
+            return mode == 8U ? -result : result;
+        }
+    }
     return welcome_file_manager_compare_text(
         left->display_name, right->display_name, mode == 2U);
 }
@@ -998,6 +1007,8 @@ static const char *welcome_file_manager_sort_label(const welcome_app_t *app) {
     if (app->file_sort_mode == 4U) return "Size 9-0";
     if (app->file_sort_mode == 5U) return "Ext A-Z";
     if (app->file_sort_mode == 6U) return "Ext Z-A";
+    if (app->file_sort_mode == 7U) return "Date 0-1";
+    if (app->file_sort_mode == 8U) return "Date 1-0";
     return "Sort";
 }
 
@@ -1082,6 +1093,7 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
                 target->type = entry->type;
                 target->is_directory = entry->type == 4U;
                 target->size = 0;
+                target->mtime = 0;
                 char entry_path[FILE_MANAGER_PATH_LIMIT + 257U];
                 int entry_path_length = snprintf(
                     entry_path, sizeof(entry_path), "%s/%s",
@@ -1089,8 +1101,10 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
                 if (entry_path_length > 0 &&
                     (size_t)entry_path_length < sizeof(entry_path)) {
                     struct stat entry_info;
-                    if (stat(entry_path, &entry_info) == 0)
+                    if (stat(entry_path, &entry_info) == 0) {
                         target->size = (uint64_t)entry_info.st_size;
+                        target->mtime = (uint64_t)entry_info.st_mtime;
+                    }
                 }
                 if (welcome_file_manager_in_trash(app)) {
                     char origin[FILE_MANAGER_PATH_LIMIT];
@@ -1167,13 +1181,13 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
 
 static void welcome_file_manager_toggle_sort(welcome_app_t *app) {
     if (!app || app->archive_mode || app->file_manager_preview) return;
-    app->file_sort_mode = (uint8_t)((app->file_sort_mode + 1U) % 7U);
+    app->file_sort_mode = (uint8_t)((app->file_sort_mode + 1U) % 9U);
     app->file_manager_page = 0;
     os_file_selection_clear(&app->file_selection);
     if (welcome_file_manager_refresh(app) != 0) return;
     static const char *const modes[] = {
         "off", "name_asc", "name_desc", "size_asc", "size_desc",
-        "ext_asc", "ext_desc"
+        "ext_asc", "ext_desc", "date_asc", "date_desc"
     };
     const char *first = app->file_manager_entry_count
         ? app->file_manager_entries[0].display_name : "";

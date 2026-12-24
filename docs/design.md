@@ -345,6 +345,8 @@ Linux 路径的工作不是只实现少量 POSIX 调用：需提供 Linux syscal
 
 当前 x86-64 与 AArch64 都可装载并运行一部分 Linux ELF64 用户程序，内核按 ISA 提供 Linux syscall ABI 人格。两种架构的 QEMU 运行记录包括动态链接 mlibc 程序的 TLS 与 pthread 创建/加入、Linux 文件系统 syscall smoke、AF_UNIX/IPv4 网络子集，以及基于真实 libwayland 客户端的 Wayland 显示路径；Mesa EGL softpipe 的图形 smoke 也已在两种架构运行。x86-64 另有 e1000 网络、SDL3 framebuffer 和更多 Wayland 指针交互验收。动态 ELF 解释器、受限 `execve`、mmap/mprotect、线程同步、文件描述符、计时、轮询与部分 socket/IPC 已经实现，但每项语义和 ISA 覆盖仍不相同；具体边界和运行证据见 [第三方组件集成记录](third-party-integration.md)。
 
+2026-12-24 Linux `stat`/`statx` 时间戳：x86-64 `stat`/`fstat`、AArch64 `stat` 从 `vfs_node_info_t` 填充 `st_atime`/`st_mtime`/`st_ctime`（秒级，nsec 为 0）；`statx` 同步填充 atime/mtime/ctime/btime，并且仅当对应值为非零时设置 `STATX_ATIME`/`MTIME`/`CTIME`/`BTIME` mask bit。FAT/其他未提供时间戳的后端仍返回 0；这使 Linux 用户态可观察到 lwext4 时间戳，也支撑 File Manager 的 `Date 0-1`/`Date 1-0` 修改时间排序。限制为秒级精度、无时区/闰秒/亚秒语义。
+
 这属于能运行一组经过验证的 Linux 应用和运行库的兼容层切片，不等于通用 Linux ABI 完成。`fork`、真实信号分发、完整进程间共享语义、大量 syscall、普遍的 libc 行为、完整 Wayland 协议以及普通文件的共享映射写回仍不完整；外部网络应用、完整发行版和任意 Linux 桌面程序不能据此视为兼容。尚未实现的 syscall 会返回 `-ENOSYS`，内存/定时器等接口也有明确上限。
 
 Windows 路径优先采用用户态兼容层：建立 PE/COFF 装载器和 DLL 解析/装载基础，再实现

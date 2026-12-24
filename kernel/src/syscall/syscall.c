@@ -1444,8 +1444,15 @@ static int linux_statx_from_info(const vfs_node_info_t *info, uint64_t inode,
     if (!info || !statx || info->size > INT64_MAX)
         return -LINUX_EOVERFLOW;
     memset(statx, 0, sizeof(*statx));
-    /* VFS has no timestamps yet, so do not claim those mask bits. */
     statx->mask = 0x71FU;
+    if (info->atime) statx->mask |= 0x20U; /* STATX_ATIME */
+    if (info->mtime) statx->mask |= 0x40U; /* STATX_MTIME */
+    if (info->ctime) statx->mask |= 0x80U; /* STATX_CTIME */
+    if (info->birthtime) statx->mask |= 0x800U; /* STATX_BTIME */
+    statx->atime.tv_sec = (int64_t)info->atime;
+    statx->btime.tv_sec = (int64_t)info->birthtime;
+    statx->ctime.tv_sec = (int64_t)info->ctime;
+    statx->mtime.tv_sec = (int64_t)info->mtime;
     statx->blksize = PAGE_SIZE;
     statx->nlink = (info->flags & VFS_NODE_DIRECTORY) ? 2U : 1U;
     statx->mode = (uint16_t)(info->mode ? info->mode
@@ -5005,6 +5012,9 @@ static int linux_aarch64_stat_from_info(const vfs_node_info_t *info,
     stat->st_size = (int64_t)info->size;
     stat->st_blksize = PAGE_SIZE;
     stat->st_blocks = (int64_t)((info->size + 511U) / 512U);
+    stat->st_atime.tv_sec = (int64_t)info->atime;
+    stat->st_mtime.tv_sec = (int64_t)info->mtime;
+    stat->st_ctime.tv_sec = (int64_t)info->ctime;
     return 0;
 }
 
@@ -10041,6 +10051,9 @@ static int linux_stat_from_info(const vfs_node_info_t *info, uint64_t inode,
     stat->st_size = (int64_t)info->size;
     stat->st_blksize = PAGE_SIZE;
     stat->st_blocks = (int64_t)((info->size + 511U) / 512U);
+    stat->st_atime = (int64_t)info->atime;
+    stat->st_mtime = (int64_t)info->mtime;
+    stat->st_ctime = (int64_t)info->ctime;
     return 0;
 }
 
