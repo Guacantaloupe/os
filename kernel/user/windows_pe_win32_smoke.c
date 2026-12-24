@@ -182,6 +182,51 @@ __attribute__((used)) int win32_codepage_test(void) {
     return 1;
 }
 
+static unsigned char critical_section_storage[WIN32_CRITICAL_SECTION_SIZE]
+    __attribute__((aligned(16)));
+static const char critical_section_pass_message[] =
+    "Win32 critical-section API bridge PASS\n";
+
+__attribute__((used)) int win32_critical_section_test(void) {
+    void *critical_section = critical_section_storage;
+    uint32_t written = 0;
+
+    if (!InitializeCriticalSectionAndSpinCount(critical_section, 100U))
+        return 0;
+    if (SetCriticalSectionSpinCount(critical_section, 200U) != 100U)
+        return 0;
+    if (SetCriticalSectionSpinCount(critical_section, 300U) != 200U)
+        return 0;
+    EnterCriticalSection(critical_section);
+    if (!TryEnterCriticalSection(critical_section)) return 0;
+    LeaveCriticalSection(critical_section);
+    LeaveCriticalSection(critical_section);
+    if (!TryEnterCriticalSection(critical_section)) return 0;
+    LeaveCriticalSection(critical_section);
+    DeleteCriticalSection(critical_section);
+
+    if (!InitializeCriticalSectionEx(critical_section, 400U, 0U)) return 0;
+    if (SetCriticalSectionSpinCount(critical_section, 500U) != 400U)
+        return 0;
+    EnterCriticalSection(critical_section);
+    LeaveCriticalSection(critical_section);
+    DeleteCriticalSection(critical_section);
+
+    InitializeCriticalSection(critical_section);
+    EnterCriticalSection(critical_section);
+    LeaveCriticalSection(critical_section);
+    DeleteCriticalSection(critical_section);
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), critical_section_pass_message,
+                   (uint32_t)(sizeof(critical_section_pass_message) - 1U),
+                   &written, 0))
+        return 0;
+    if (written !=
+        (uint32_t)(sizeof(critical_section_pass_message) - 1U))
+        return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -249,6 +294,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!AreFileApisANSI()) return 0;
     if (IsDebuggerPresent()) return 0;
 
+    if (!win32_critical_section_test()) return 0;
     if (!win32_codepage_test()) return 0;
     if (!WriteFile(GetStdHandle((uint32_t)-11), extension_pass_message,
                    (uint32_t)(sizeof(extension_pass_message) - 1U),

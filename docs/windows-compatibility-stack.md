@@ -72,6 +72,22 @@ compatibility. The machine-readable component inventory is
   panic. Evidence: `build/win32-api-qemu/serial-win32-api.log` and
   `build/win32-api-qemu/run-win32-api.log`. This is a bounded conversion subset,
   not general code-page or arbitrary `.exe` support.
+- The Win32 user-mode subset now implements eight critical-section APIs:
+  `InitializeCriticalSection`, `InitializeCriticalSectionAndSpinCount`,
+  `InitializeCriticalSectionEx`, `SetCriticalSectionSpinCount`,
+  `EnterCriticalSection`, `TryEnterCriticalSection`, `LeaveCriticalSection`, and
+  `DeleteCriticalSection`. They use a 40-byte x64 opaque object, guest atomics,
+  recursion tracking, and thread IDs; spin counts are stored but not used for
+  scheduling, and contention waits via `Sleep(0)` instead of Windows kernel
+  critical-section internals. The smoke checks initialization return values,
+  spin-count get/set returns, recursive TryEnter while held, reacquisition after
+  release, and delete/reinitialize paths, then prints `Win32 critical-section API
+  bridge PASS`. Multi-thread contention is untested because Win32 thread creation
+  is not implemented. The full x86-64 QEMU boot reaches M10 with all prior
+  markers and no result mismatch or panic. Evidence:
+  `build/win32-api-qemu/serial-win32-api.log` and
+  `build/win32-api-qemu/run-win32-api.log`. This is not complete Win32
+  synchronization or threading support.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

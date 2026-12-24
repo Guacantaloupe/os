@@ -202,6 +202,19 @@ KERNEL_WIN32_IMPORT int32_t WideCharToMultiByte(
     const uint16_t *wide_char, int32_t wide_char_length,
     char *multi_byte, int32_t multi_byte_length,
     const char *default_char, win32_bool_t *used_default_char);
+/* Opaque x64 CRITICAL_SECTION storage; callers provide at least this size. */
+#define WIN32_CRITICAL_SECTION_SIZE 40U
+KERNEL_WIN32_IMPORT void InitializeCriticalSection(void *critical_section);
+KERNEL_WIN32_IMPORT win32_bool_t InitializeCriticalSectionAndSpinCount(
+    void *critical_section, win32_dword_t spin_count);
+KERNEL_WIN32_IMPORT win32_bool_t InitializeCriticalSectionEx(
+    void *critical_section, win32_dword_t spin_count, win32_dword_t flags);
+KERNEL_WIN32_IMPORT win32_dword_t SetCriticalSectionSpinCount(
+    void *critical_section, win32_dword_t spin_count);
+KERNEL_WIN32_IMPORT void EnterCriticalSection(void *critical_section);
+KERNEL_WIN32_IMPORT win32_bool_t TryEnterCriticalSection(void *critical_section);
+KERNEL_WIN32_IMPORT void LeaveCriticalSection(void *critical_section);
+KERNEL_WIN32_IMPORT void DeleteCriticalSection(void *critical_section);
 
 #undef KERNEL_WIN32_IMPORT
 #endif

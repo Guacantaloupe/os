@@ -1715,3 +1715,126 @@ __declspec(dllexport) int32_t WideCharToMultiByte(
     }
     return required;
 }
+
+/* Lock states use the first 40 bytes of the caller-provided x64
+ * CRITICAL_SECTION storage. DebugInfo and LockSemaphore are intentionally not
+ * modeled; callers use the public enter/leave/try APIs. */
+typedef struct {
+    volatile int32_t lock;
+    int32_t recursion;
+    volatile uint32_t owner;
+    uint32_t spin_count;
+    uint32_t reserved[6];
+} win32_critical_section_state_t;
+
+_Static_assert(sizeof(win32_critical_section_state_t) == 40U,
+               "Win32 x64 CRITICAL_SECTION storage size");
+
+static void win32_critical_section_initialize(void *critical_section,
+                                               uint32_t spin_count) {
+    win32_critical_section_state_t *state =
+        (win32_critical_section_state_t *)critical_section;
+    state->lock = 0;
+    state->recursion = 0;
+    __atomic_store_n(&state->owner, 0U, __ATOMIC_RELAXED);
+    state->spin_count = spin_count;
+    for (uint32_t i = 0;
+         i < sizeof(state->reserved) / sizeof(state->reserved[0]); ++i)
+        state->reserved[i] = 0U;
+}
+
+__declspec(dllexport) void InitializeCriticalSection(void *critical_section) {
+    if (!critical_section) return;
+    win32_critical_section_initialize(critical_section, 0U);
+}
+
+__declspec(dllexport) int InitializeCriticalSectionAndSpinCount(
+    void *critical_section, uint32_t spin_count) {
+    if (!critical_section) return 0;
+    win32_critical_section_initialize(critical_section, spin_count);
+    return 1;
+}
+
+__declspec(dllexport) int InitializeCriticalSectionEx(
+    void *critical_section, uint32_t spin_count, uint32_t flags) {
+    (void)flags;
+    if (!critical_section) return 0;
+    win32_critical_section_initialize(critical_section, spin_count);
+    return 1;
+}
+
+__declspec(dllexport) uint32_t SetCriticalSectionSpinCount(
+    void *critical_section, uint32_t spin_count) {
+    win32_critical_section_state_t *state =
+        (win32_critical_section_state_t *)critical_section;
+    if (!state) return 0U;
+    uint32_t previous = state->spin_count;
+    state->spin_count = spin_count;
+    return previous;
+}
+
+__declspec(dllexport) void EnterCriticalSection(void *critical_section) {
+    win32_critical_section_state_t *state =
+        (win32_critical_section_state_t *)critical_section;
+    if (!state) return;
+    uint32_t self = GetCurrentThreadId();
+    if (__atomic_load_n(&state->lock, __ATOMIC_ACQUIRE) != 0 &&
+        __atomic_load_n(&state->owner, __ATOMIC_RELAXED) == self) {
+        state->recursion++;
+        return;
+    }
+    for (;;) {
+        int32_t expected = 0;
+        if (__atomic_compare_exchange_n(
+                &state->lock, &expected, 1, 0, __ATOMIC_ACQUIRE,
+                __ATOMIC_RELAXED)) {
+            __atomic_store_n(&state->owner, self, __ATOMIC_RELAXED);
+            state->recursion = 1;
+            return;
+        }
+        Sleep(0);
+    }
+}
+
+__declspec(dllexport) int TryEnterCriticalSection(void *critical_section) {
+    win32_critical_section_state_t *state =
+        (win32_critical_section_state_t *)critical_section;
+    if (!state) return 0;
+    uint32_t self = GetCurrentThreadId();
+    if (__atomic_load_n(&state->lock, __ATOMIC_ACQUIRE) != 0) {
+        if (__atomic_load_n(&state->owner, __ATOMIC_RELAXED) == self) {
+            state->recursion++;
+            return 1;
+        }
+        return 0;
+    }
+    int32_t expected = 0;
+    if (!__atomic_compare_exchange_n(
+            &state->lock, &expected, 1, 0, __ATOMIC_ACQUIRE,
+            __ATOMIC_RELAXED))
+        return 0;
+    __atomic_store_n(&state->owner, self, __ATOMIC_RELAXED);
+    state->recursion = 1;
+    return 1;
+}
+
+__declspec(dllexport) void LeaveCriticalSection(void *critical_section) {
+    win32_critical_section_state_t *state =
+        (win32_critical_section_state_t *)critical_section;
+    if (!state) return;
+    uint32_t self = GetCurrentThreadId();
+    if (__atomic_load_n(&state->owner, __ATOMIC_RELAXED) != self) return;
+    if (state->recursion > 1) {
+        state->recursion--;
+        return;
+    }
+    if (state->recursion <= 0) return;
+    state->recursion = 0;
+    __atomic_store_n(&state->owner, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&state->lock, 0, __ATOMIC_RELEASE);
+}
+
+__declspec(dllexport) void DeleteCriticalSection(void *critical_section) {
+    if (!critical_section) return;
+    win32_critical_section_initialize(critical_section, 0U);
+}
