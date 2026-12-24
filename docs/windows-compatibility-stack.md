@@ -146,17 +146,18 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 79 functions: the 38 functions imported by the work-order hello, plus
+  exports 82 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
   `strnlen`, and `puts`, the in-memory formatter `__stdio_common_vsprintf`, and
   the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
   `fputc`, `feof`, `ferror`, `fseek`, `ftell`, `rewind`, `clearerr`, `qsort`,
-  `bsearch`, `atoi`, `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, and
-  `strtoull`. Eleven `api-ms-win-crt-*` DLLs redirect their exports to
-  `ucrtbase.dll`; memory/string routines are forwarded by both private and
-  string API-set DLLs to accommodate import-lib mapping differences. The new
+  `bsearch`, `atoi`, `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, `strtoull`,
+  `_errno`, `_get_errno`, and `_set_errno`. Eleven `api-ms-win-crt-*` DLLs
+  redirect their exports to `ucrtbase.dll`; memory/string routines are
+  forwarded by both private and string API-set DLLs to accommodate import-lib
+  mapping differences, and the runtime API-set forwards the errno accessors. The new
   host scripts `scripts/build-windows-ucrtbase-dlls.ps1` and
   `scripts/build-windows-ucrt-hello.ps1` build the DLLs and a real UCRT CUI hello
   from `tests/windows_ucrt_hello.c` with the MSYS2 clang64 toolchain; the hello
@@ -177,11 +178,12 @@ compatibility. The machine-readable component inventory is
   `ucrt features: fwrite`, `ucrt features: snprintf`, `ucrt features: tls`,
   `ucrt features: tls callback`, `ucrt features: file io`,
   `ucrt features: file seek`, `ucrt features: qsort`, `ucrt features: float`,
-  `ucrt features: convert`, and `ucrt features: PASS` (only when every check
-  passes). The test also sorts integers and 16-byte records with qsort and
-  searches them with bsearch, and checks integer conversion
+  `ucrt features: convert`, `ucrt features: errno`, and `ucrt features: PASS`
+  (only when every check passes). The test also sorts integers and 16-byte
+  records with qsort and searches them with bsearch, checks integer conversion
   (atoi/atol/atoll/strtol/strtoul/strtoll/strtoull) including base detection,
-  endptr, and overflow saturation. For this test the UCRT startup path parses each
+  endptr, and overflow saturation, and validates the errno accessors, fopen
+  missing-file/invalid-mode errors, and strto* overflow/invalid-base errno. For this test the UCRT startup path parses each
   mapped module's PE TLS directory, allocates zero-initialized TLS blocks and a
   64-entry TLS pointer array, copies the raw TLS data, writes each module's
   `AddressOfIndex`, sets the TEB `thread_local_storage` pointer, and collects
@@ -197,28 +199,29 @@ compatibility. The machine-readable component inventory is
   `Windows UCRT hello process completed`; all existing Win32/PE/msvcrt markers
   and M10 still pass with no mismatch or panic. Evidence:
   `build/win32-api-qemu/serial-win32-api.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-convert.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-convert-second.log`,
-  `build/ucrtbase-build-round41.log`,
-  `build/kernel-round41-convert.log`, and
-  `build/ucrtbase-hello-build-round41.log`. The implementation is single-threaded
+  `build/win32-api-qemu/run-win32-api-ucrt-errno.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-errno-second.log`,
+  `build/ucrtbase-build-round42.log`, and
+  `build/ucrtbase-hello-build-round42.log`. The implementation is single-threaded
   and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
   bounded formatter. Float f/F/e/E/g/G formatting is implemented for double with
   width, precision, and flags, but %a/%A, wide stdio, and %Lf/long double are not;
   float precision is capped at 128 and %f values outside |x| < 2^64 print
   <float>. Wide argv/environment and locale/timezone are
   placeholders, and SEH, dynamic DLL loading, and real thread support remain
-  absent. File streams are unbuffered and do not expose errno or separate
-  text/binary behavior. fseek/ftell/rewind/clearerr are implemented over
+  absent. File streams are unbuffered; error paths set the process-global errno,
+  while separate text/binary behavior is absent. fseek/ftell/rewind/clearerr are implemented over
   SetFilePointerEx, but fgetpos/fsetpos are absent, ftell is limited to the
   Windows 32-bit long range, and full update-stream semantics are not
   implemented. Paths use the current OS VFS namespace rather than Windows
   drive letters. The qsort implementation is an in-place iterative heapsort and
   is not stable; bsearch assumes a sorted array; qsort_s and bsearch_s are not
   implemented, and comparators cannot rely on SEH or exception unwinding.
-  Integer conversion functions return saturated values without setting errno;
-  invalid bases yield no conversion, and strtod/atof/strtof and wide conversions
-  are not implemented; atoi narrows strtol's result to int.
+  Integer conversion functions saturate and set errno to ERANGE on overflow and
+  EINVAL on invalid base; strtod/atof/strtof and wide conversions are not
+  implemented; atoi narrows strtol's result to int. errno is process-global rather
+  than per-thread, is set only on selected failure paths, uses a limited
+  Win32-error mapping that defaults to EIO, and has no _doserrno counterpart.
   Static TLS data/index and process-attach TLS callbacks are prepared
   only by the UCRT self-test startup path (per-module raw+zero data is capped
   at 64 KiB, total TLS pages at 256, TLS indices at 64, and the callback list

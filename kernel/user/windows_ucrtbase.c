@@ -6,7 +6,8 @@
  * environment access, the narrow stdio FILE shims, a bounded printf
  * formatter, heap allocation through kernel32, atexit and a few startup
  * hooks.  It deliberately does not link Microsoft's runtime, ntdll, or a
- * complete CRT.  The behavior is single-threaded and errno/locale-free.
+ * complete CRT.  The behavior is single-threaded, uses a process-global errno
+ * compatible with the narrow UCRT subset, and remains locale-free.
  */
 
 #include <stdarg.h>
@@ -43,6 +44,7 @@ extern int __cdecl SetFilePointerEx(void *handle, const int64_t *distance,
                                     int64_t *new_position,
                                     uint32_t move_method);
 extern void __cdecl ExitProcess(uint32_t exit_code);
+extern uint32_t __cdecl GetLastError(void);
 
 #define UCRT_ARG_STORAGE_MAX 64U
 #define UCRT_ENV_STORAGE_MAX 64U
@@ -60,6 +62,19 @@ extern void __cdecl ExitProcess(uint32_t exit_code);
 #define UCRT_LLONG_MAX 9223372036854775807LL
 #define UCRT_LLONG_MIN (-9223372036854775807LL - 1LL)
 #define UCRT_ULLONG_MAX 18446744073709551615ULL
+#define UCRT_ENOENT 2
+#define UCRT_EIO 5
+#define UCRT_EBADF 9
+#define UCRT_ENOMEM 12
+#define UCRT_EACCES 13
+#define UCRT_EEXIST 17
+#define UCRT_EXDEV 18
+#define UCRT_ENOTDIR 20
+#define UCRT_EINVAL 22
+#define UCRT_ENOSPC 28
+#define UCRT_EROFS 30
+#define UCRT_ERANGE 34
+#define UCRT_ENAMETOOLONG 38
 
 #define UCRT_STREAM_MAGIC 0x55435254U
 #define UCRT_STREAM_READ 1U
@@ -123,6 +138,7 @@ static uint16_t **ucrt_wide_argv = ucrt_wide_argv_storage;
 static uint16_t *ucrt_wide_environment_storage[1];
 static uint16_t **ucrt_wide_environment = ucrt_wide_environment_storage;
 
+static int ucrt_errno_value;
 static int ucrt_commode;
 static int ucrt_fmode;
 static volatile int ucrt_app_type;
@@ -152,6 +168,67 @@ static ucrt_stream_t ucrt_streams[3] = {
     {.magic = UCRT_STREAM_MAGIC, .flags = UCRT_STREAM_WRITE,
      .kind = UCRT_STREAM_STDERR},
 };
+
+/* ------------------------------------------------------------------ */
+/* Narrow errno support                                                */
+/* ------------------------------------------------------------------ */
+
+static int ucrt_errno_from_win32(uint32_t error) {
+    switch (error) {
+    case 2U:
+    case 3U:
+    case 123U:
+        return UCRT_ENOENT;
+    case 5U:
+        return UCRT_EACCES;
+    case 6U:
+        return UCRT_EBADF;
+    case 8U:
+        return UCRT_ENOMEM;
+    case 17U:
+        return UCRT_EXDEV;
+    case 19U:
+        return UCRT_EROFS;
+    case 32U:
+    case 33U:
+        return UCRT_EACCES;
+    case 80U:
+    case 183U:
+        return UCRT_EEXIST;
+    case 87U:
+        return UCRT_EINVAL;
+    case 112U:
+        return UCRT_ENOSPC;
+    case 206U:
+        return UCRT_ENAMETOOLONG;
+    case 267U:
+        return UCRT_ENOTDIR;
+    default:
+        return UCRT_EIO;
+    }
+}
+
+static void ucrt_set_errno_from_last_error(void) {
+    ucrt_errno_value = ucrt_errno_from_win32(GetLastError());
+}
+
+UCRT_API int *__cdecl _errno(void) {
+    return &ucrt_errno_value;
+}
+
+UCRT_API int __cdecl _set_errno(int value) {
+    ucrt_errno_value = value;
+    return 0;
+}
+
+UCRT_API int __cdecl _get_errno(int *value) {
+    if (!value) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return UCRT_EINVAL;
+    }
+    *value = ucrt_errno_value;
+    return 0;
+}
 
 /* ------------------------------------------------------------------ */
 /* Small internal helpers (no dependency on the exported functions)    */
@@ -351,9 +428,14 @@ UCRT_API void *__cdecl signal(int signal_number, void *handler) {
 
 UCRT_API void *__cdecl malloc(size_t size) {
     void *heap = GetProcessHeap();
-    if (!heap) return 0;
+    if (!heap) {
+        ucrt_errno_value = UCRT_ENOMEM;
+        return 0;
+    }
     if (size == 0) size = 1;
-    return HeapAlloc(heap, 0, (uint64_t)size);
+    void *result = HeapAlloc(heap, 0, (uint64_t)size);
+    if (!result) ucrt_errno_value = UCRT_ENOMEM;
+    return result;
 }
 
 UCRT_API void __cdecl free(void *memory) {
@@ -362,10 +444,20 @@ UCRT_API void __cdecl free(void *memory) {
 }
 
 UCRT_API void *__cdecl calloc(size_t count, size_t size) {
-    if (size != 0 && count > (size_t)-1 / size) return 0;
+    if (size != 0 && count > (size_t)-1 / size) {
+        ucrt_errno_value = UCRT_ENOMEM;
+        return 0;
+    }
     uint64_t total = (uint64_t)count * (uint64_t)size;
     if (total == 0) total = 1;
-    return HeapAlloc(GetProcessHeap(), 8U /* HEAP_ZERO_MEMORY */, total);
+    void *heap = GetProcessHeap();
+    if (!heap) {
+        ucrt_errno_value = UCRT_ENOMEM;
+        return 0;
+    }
+    void *result = HeapAlloc(heap, 8U /* HEAP_ZERO_MEMORY */, total);
+    if (!result) ucrt_errno_value = UCRT_ENOMEM;
+    return result;
 }
 
 UCRT_API void *__cdecl memcpy(void *destination, const void *source,
@@ -637,9 +729,15 @@ static void ucrt_writer_init(ucrt_writer_t *writer, ucrt_stream_t *stream) {
     writer->capacity = 0;
     writer->buffer_mode = 0;
     writer->chunk_limit = 0;
-    if (!stream || !(stream->flags & UCRT_STREAM_WRITE)) return;
+    if (!stream || !(stream->flags & UCRT_STREAM_WRITE)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return;
+    }
     void *handle = ucrt_stream_handle(stream);
-    if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) return;
+    if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        ucrt_errno_value = UCRT_EBADF;
+        return;
+    }
     writer->handle = handle;
     writer->failed = 0;
     writer->chunk_limit =
@@ -655,7 +753,10 @@ static void ucrt_writer_init_buffer(ucrt_writer_t *writer, char *buffer,
     writer->capacity = capacity;
     writer->buffer_mode = 1;
     writer->chunk_limit = 0;
-    if (capacity != 0 && !buffer) writer->failed = 1;
+    if (capacity != 0 && !buffer) {
+        writer->failed = 1;
+        ucrt_errno_value = UCRT_EINVAL;
+    }
 }
 
 static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
@@ -674,6 +775,7 @@ static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
     }
     if (!writer->chunk_limit) {
         writer->failed = 1;
+        ucrt_errno_value = UCRT_EIO;
         return;
     }
     uint64_t offset = 0;
@@ -684,6 +786,7 @@ static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
         uint32_t written = 0;
         if (!WriteFile(writer->handle, data + offset, chunk, &written, 0) ||
             written != chunk) {
+            ucrt_set_errno_from_last_error();
             writer->failed = 1;
             return;
         }
@@ -745,7 +848,11 @@ static int ucrt_parse_file_mode(const char *mode, uint32_t *access,
 
 UCRT_API int __cdecl fflush(void *stream) {
     if (!stream) return 0;
-    return ucrt_stream_resolve(stream) ? 0 : -1;
+    if (!ucrt_stream_resolve(stream)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return -1;
+    }
+    return 0;
 }
 
 UCRT_API int __cdecl setvbuf(void *stream, char *buffer, int mode,
@@ -759,12 +866,21 @@ UCRT_API int __cdecl setvbuf(void *stream, char *buffer, int mode,
 
 UCRT_API size_t __cdecl fwrite(const void *data, size_t size, size_t count,
                                void *stream) {
-    if (size != 0 && count > (size_t)-1 / size) return 0;
+    if (size != 0 && count > (size_t)-1 / size) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
     uint64_t total = (uint64_t)size * (uint64_t)count;
     if (!total) return count;
-    if (!data) return 0;
+    if (!data) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file || !(file->flags & UCRT_STREAM_WRITE)) return 0;
+    if (!file || !(file->flags & UCRT_STREAM_WRITE)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return 0;
+    }
     ucrt_writer_t writer;
     ucrt_writer_init(&writer, file);
     ucrt_writer_write(&writer, (const char *)data, (size_t)total);
@@ -772,7 +888,10 @@ UCRT_API size_t __cdecl fwrite(const void *data, size_t size, size_t count,
 }
 
 UCRT_API int __cdecl puts(const char *text) {
-    if (!text) return -1;
+    if (!text) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
     ucrt_writer_t writer;
     ucrt_writer_init(&writer, &ucrt_streams[UCRT_STREAM_STDOUT]);
     if (writer.failed) return -1;
@@ -782,23 +901,33 @@ UCRT_API int __cdecl puts(const char *text) {
 }
 
 UCRT_API void *__cdecl fopen(const char *path, const char *mode) {
-    if (!path) return 0;
+    if (!path) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
     uint32_t access = 0, disposition = 0, flags = 0;
     int append = 0;
-    if (ucrt_parse_file_mode(mode, &access, &disposition, &append, &flags) != 0)
+    if (ucrt_parse_file_mode(mode, &access, &disposition, &append, &flags) != 0) {
+        ucrt_errno_value = UCRT_EINVAL;
         return 0;
+    }
     void *handle = CreateFileA(path, access, 0, 0, disposition,
                                UCRT_FILE_ATTRIBUTE_NORMAL, 0);
-    if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) return 0;
+    if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        ucrt_set_errno_from_last_error();
+        return 0;
+    }
     if (append) {
         int64_t distance = 0;
         if (!SetFilePointerEx(handle, &distance, 0, UCRT_FILE_END)) {
+            ucrt_set_errno_from_last_error();
             (void)CloseHandle(handle);
             return 0;
         }
     }
     ucrt_stream_t *stream = ucrt_allocate_file_stream();
     if (!stream) {
+        ucrt_errno_value = UCRT_ENOMEM;
         (void)CloseHandle(handle);
         return 0;
     }
@@ -809,12 +938,17 @@ UCRT_API void *__cdecl fopen(const char *path, const char *mode) {
 
 UCRT_API int __cdecl fclose(void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file) return -1;
+    if (!file) {
+        ucrt_errno_value = UCRT_EBADF;
+        return -1;
+    }
     if (ucrt_stream_is_standard(stream)) return 0;
     int result = 0;
     if (file->handle && file->handle != UCRT_INVALID_HANDLE_VALUE &&
-        !CloseHandle(file->handle))
+        !CloseHandle(file->handle)) {
+        ucrt_set_errno_from_last_error();
         result = -1;
+    }
     file->magic = 0;
     file->handle = 0;
     HeapFree(GetProcessHeap(), 0, file);
@@ -822,9 +956,15 @@ UCRT_API int __cdecl fclose(void *stream) {
 }
 
 UCRT_API int __cdecl fputs(const char *text, void *stream) {
-    if (!text) return -1;
+    if (!text) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file || !(file->flags & UCRT_STREAM_WRITE)) return -1;
+    if (!file || !(file->flags & UCRT_STREAM_WRITE)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return -1;
+    }
     ucrt_writer_t writer;
     ucrt_writer_init(&writer, file);
     if (writer.failed) return -1;
@@ -833,11 +973,18 @@ UCRT_API int __cdecl fputs(const char *text, void *stream) {
 }
 
 UCRT_API char *__cdecl fgets(char *buffer, int size, void *stream) {
-    if (!buffer || size <= 0) return 0;
+    if (!buffer || size <= 0) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file || !(file->flags & UCRT_STREAM_READ)) return 0;
+    if (!file || !(file->flags & UCRT_STREAM_READ)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return 0;
+    }
     void *handle = ucrt_stream_handle(file);
     if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        ucrt_errno_value = UCRT_EBADF;
         file->error = 1;
         return 0;
     }
@@ -850,6 +997,7 @@ UCRT_API char *__cdecl fgets(char *buffer, int size, void *stream) {
         uint8_t character = 0;
         uint32_t got = 0;
         if (!ReadFile(handle, &character, 1U, &got, 0)) {
+            ucrt_set_errno_from_last_error();
             file->error = 1;
             break;
         }
@@ -868,12 +1016,19 @@ UCRT_API char *__cdecl fgets(char *buffer, int size, void *stream) {
 UCRT_API size_t __cdecl fread(void *buffer, size_t size, size_t count,
                               void *stream) {
     if (size == 0 || count == 0) return 0;
-    if (count > (size_t)-1 / size || !buffer) return 0;
+    if (count > (size_t)-1 / size || !buffer) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
     size_t total = size * count;
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file || !(file->flags & UCRT_STREAM_READ)) return 0;
+    if (!file || !(file->flags & UCRT_STREAM_READ)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return 0;
+    }
     void *handle = ucrt_stream_handle(file);
     if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        ucrt_errno_value = UCRT_EBADF;
         file->error = 1;
         return 0;
     }
@@ -883,6 +1038,7 @@ UCRT_API size_t __cdecl fread(void *buffer, size_t size, size_t count,
         uint32_t chunk = remaining > 65536ULL ? 65536U : (uint32_t)remaining;
         uint32_t got = 0;
         if (!ReadFile(handle, (uint8_t *)buffer + done, chunk, &got, 0)) {
+            ucrt_set_errno_from_last_error();
             file->error = 1;
             break;
         }
@@ -891,6 +1047,7 @@ UCRT_API size_t __cdecl fread(void *buffer, size_t size, size_t count,
             break;
         }
         if (got > chunk) {
+            ucrt_errno_value = UCRT_EIO;
             file->error = 1;
             break;
         }
@@ -901,14 +1058,23 @@ UCRT_API size_t __cdecl fread(void *buffer, size_t size, size_t count,
 
 UCRT_API int __cdecl fseek(void *stream, long offset, int origin) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file || origin < 0 || origin > 2) return -1;
+    if (!file) {
+        ucrt_errno_value = UCRT_EBADF;
+        return -1;
+    }
+    if (origin < 0 || origin > 2) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
     void *handle = ucrt_stream_handle(file);
     if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        ucrt_errno_value = UCRT_EBADF;
         file->error = 1;
         return -1;
     }
     int64_t distance = (int64_t)offset;
     if (!SetFilePointerEx(handle, &distance, 0, (uint32_t)origin)) {
+        ucrt_set_errno_from_last_error();
         file->error = 1;
         return -1;
     }
@@ -918,32 +1084,45 @@ UCRT_API int __cdecl fseek(void *stream, long offset, int origin) {
 
 UCRT_API long __cdecl ftell(void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file) return -1;
+    if (!file) {
+        ucrt_errno_value = UCRT_EBADF;
+        return -1;
+    }
     void *handle = ucrt_stream_handle(file);
     if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        ucrt_errno_value = UCRT_EBADF;
         file->error = 1;
         return -1;
     }
     int64_t distance = 0;
     int64_t position = 0;
     if (!SetFilePointerEx(handle, &distance, &position, 1U)) {
+        ucrt_set_errno_from_last_error();
         file->error = 1;
         return -1;
     }
-    if (position < 0 || position > 0x7FFFFFFFLL) return -1;
+    if (position < 0 || position > 0x7FFFFFFFLL) {
+        ucrt_errno_value = UCRT_ERANGE;
+        return -1;
+    }
     return (long)position;
 }
 
 UCRT_API void __cdecl rewind(void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file) return;
+    if (!file) {
+        ucrt_errno_value = UCRT_EBADF;
+        return;
+    }
     void *handle = ucrt_stream_handle(file);
     if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        ucrt_errno_value = UCRT_EBADF;
         file->error = 1;
         return;
     }
     int64_t distance = 0;
     if (!SetFilePointerEx(handle, &distance, 0, 0U)) {
+        ucrt_set_errno_from_last_error();
         file->error = 1;
         return;
     }
@@ -960,15 +1139,20 @@ UCRT_API void __cdecl clearerr(void *stream) {
 
 UCRT_API int __cdecl fgetc(void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file || !(file->flags & UCRT_STREAM_READ)) return -1;
+    if (!file || !(file->flags & UCRT_STREAM_READ)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return -1;
+    }
     void *handle = ucrt_stream_handle(file);
     if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        ucrt_errno_value = UCRT_EBADF;
         file->error = 1;
         return -1;
     }
     uint8_t character = 0;
     uint32_t got = 0;
     if (!ReadFile(handle, &character, 1U, &got, 0)) {
+        ucrt_set_errno_from_last_error();
         file->error = 1;
         return -1;
     }
@@ -981,7 +1165,10 @@ UCRT_API int __cdecl fgetc(void *stream) {
 
 UCRT_API int __cdecl fputc(int character, void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
-    if (!file || !(file->flags & UCRT_STREAM_WRITE)) return -1;
+    if (!file || !(file->flags & UCRT_STREAM_WRITE)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return -1;
+    }
     ucrt_writer_t writer;
     ucrt_writer_init(&writer, file);
     if (writer.failed) return -1;
@@ -1083,6 +1270,7 @@ static uint64_t ucrt_convert_parse(const char *text, int base, char **endptr,
     *negative = 0;
     *overflow = 0;
     if (!text || base < 0 || base == 1 || base > 36) {
+        ucrt_errno_value = UCRT_EINVAL;
         if (endptr) *endptr = (char *)text;
         return 0;
     }
@@ -1134,12 +1322,22 @@ UCRT_API long __cdecl strtol(const char *text, char **endptr, int base) {
     int overflow = 0;
     uint64_t value =
         ucrt_convert_parse(text, base, endptr, &negative, &overflow);
-    if (overflow) return negative ? UCRT_LONG_MIN : UCRT_LONG_MAX;
+    if (overflow) {
+        ucrt_errno_value = UCRT_ERANGE;
+        return negative ? UCRT_LONG_MIN : UCRT_LONG_MAX;
+    }
     if (negative) {
-        if (value >= 0x80000000ULL) return UCRT_LONG_MIN;
+        if (value > 0x80000000ULL) {
+            ucrt_errno_value = UCRT_ERANGE;
+            return UCRT_LONG_MIN;
+        }
+        if (value == 0x80000000ULL) return UCRT_LONG_MIN;
         return -(long)value;
     }
-    if (value > 0x7FFFFFFFULL) return UCRT_LONG_MAX;
+    if (value > 0x7FFFFFFFULL) {
+        ucrt_errno_value = UCRT_ERANGE;
+        return UCRT_LONG_MAX;
+    }
     return (long)value;
 }
 
@@ -1149,7 +1347,10 @@ UCRT_API unsigned long __cdecl strtoul(const char *text, char **endptr,
     int overflow = 0;
     uint64_t value =
         ucrt_convert_parse(text, base, endptr, &negative, &overflow);
-    if (overflow || value > 0xFFFFFFFFULL) return UCRT_ULONG_MAX;
+    if (overflow || value > 0xFFFFFFFFULL) {
+        ucrt_errno_value = UCRT_ERANGE;
+        return UCRT_ULONG_MAX;
+    }
     uint32_t result = (uint32_t)value;
     if (negative) result = (uint32_t)(0U - result);
     return (unsigned long)result;
@@ -1160,12 +1361,22 @@ UCRT_API long long __cdecl strtoll(const char *text, char **endptr, int base) {
     int overflow = 0;
     uint64_t value =
         ucrt_convert_parse(text, base, endptr, &negative, &overflow);
-    if (overflow) return negative ? UCRT_LLONG_MIN : UCRT_LLONG_MAX;
+    if (overflow) {
+        ucrt_errno_value = UCRT_ERANGE;
+        return negative ? UCRT_LLONG_MIN : UCRT_LLONG_MAX;
+    }
     if (negative) {
-        if (value >= 0x8000000000000000ULL) return UCRT_LLONG_MIN;
+        if (value > 0x8000000000000000ULL) {
+            ucrt_errno_value = UCRT_ERANGE;
+            return UCRT_LLONG_MIN;
+        }
+        if (value == 0x8000000000000000ULL) return UCRT_LLONG_MIN;
         return -(long long)value;
     }
-    if (value > 0x7FFFFFFFFFFFFFFFULL) return UCRT_LLONG_MAX;
+    if (value > 0x7FFFFFFFFFFFFFFFULL) {
+        ucrt_errno_value = UCRT_ERANGE;
+        return UCRT_LLONG_MAX;
+    }
     return (long long)value;
 }
 
@@ -1175,7 +1386,10 @@ UCRT_API unsigned long long __cdecl strtoull(const char *text, char **endptr,
     int overflow = 0;
     uint64_t value =
         ucrt_convert_parse(text, base, endptr, &negative, &overflow);
-    if (overflow) return UCRT_ULLONG_MAX;
+    if (overflow) {
+        ucrt_errno_value = UCRT_ERANGE;
+        return UCRT_ULLONG_MAX;
+    }
     if (negative) value = 0U - value;
     return (unsigned long long)value;
 }

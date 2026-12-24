@@ -10,6 +10,7 @@
  * applications.
  */
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -238,6 +239,47 @@ static const char *ucrt_convert_check(void) {
     return 0;
 }
 
+static const char *ucrt_errno_check(void) {
+    if (_errno() == 0) return "errno pointer";
+    errno = 17;
+    if (errno != 17) return "errno set/read";
+    int value = 0;
+    if (_set_errno(ERANGE) != 0) return "_set_errno";
+    if (_get_errno(&value) != 0 || value != ERANGE) return "_get_errno";
+    if (_get_errno(0) == 0) return "_get_errno null";
+    errno = 0;
+    FILE *missing = fopen("/ext/ucrt-errno-missing.txt", "r");
+    if (missing) {
+        fclose(missing);
+        return "fopen missing unexpectedly succeeded";
+    }
+    if (errno != ENOENT) return "fopen missing errno";
+    errno = 0;
+    FILE *bad_mode = fopen("/ext/ucrt-io.txt", "invalid");
+    if (bad_mode) {
+        fclose(bad_mode);
+        return "fopen invalid mode unexpectedly succeeded";
+    }
+    if (errno != EINVAL) return "fopen invalid mode errno";
+    char *end = 0;
+    errno = 0;
+    if (strtol("999999999999999999999", &end, 10) != 2147483647L ||
+        errno != ERANGE)
+        return "strtol overflow errno";
+    errno = 0;
+    if (strtol("1", &end, 1) != 0 || errno != EINVAL)
+        return "strtol invalid base errno";
+    errno = 0;
+    if (strtoul("4294967296", &end, 10) != 4294967295UL ||
+        errno != ERANGE)
+        return "strtoul overflow errno";
+    errno = 0;
+    if (strtoull("-1", &end, 10) != 18446744073709551615ULL || errno != 0)
+        return "strtoull negative errno";
+    errno = 0;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -353,6 +395,10 @@ int main(int argc, char **argv) {
     const char *convert_error = ucrt_convert_check();
     if (convert_error) return fail(convert_error);
     printf("ucrt features: convert\n");
+
+    const char *errno_error = ucrt_errno_check();
+    if (errno_error) return fail(errno_error);
+    printf("ucrt features: errno\n");
 
     printf("ucrt features: PASS\n");
     return 0;
