@@ -28,8 +28,10 @@ duplicate registration, busy removal, repeated matches, end-of-input,
 finish callbacks, destruction and halted-state cleanup.
 Run it with `scripts/test-linux-textsearch-ko-qemu.ps1`. It requires the
 matching Ubuntu 6.8.0-31 headers, symbol versions and BTF cache used by the
-Linux driver packaging tools. The host registry test runs through
-`scripts/test-linux-driver-shim-host.ps1`.
+Linux driver packaging tools. With those restored, the lifecycle fixture passed
+two QEMU runs on the latest x86-64 kernel (logs
+`build/linux-ko-textsearch-round63-pass1.log` and `-pass2.log`). The host
+registry test runs through `scripts/test-linux-driver-shim-host.ps1`.
 
 The ABI follows the Linux 6.8 [textsearch header](https://github.com/torvalds/linux/blob/v6.8/include/linux/textsearch.h)
 and [implementation](https://github.com/torvalds/linux/blob/v6.8/lib/textsearch.c).

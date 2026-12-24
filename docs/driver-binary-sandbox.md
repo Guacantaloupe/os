@@ -599,7 +599,7 @@ Linux registry ABI v6 新增 `strscpy`/`sized_strscpy` 有界 guest 字符串复
 
 `driver_compat_linux_module_t` 为单个已校验 guest 提供受控生命周期：`load` 保存 ELF 中核验过的 `init_module`/`cleanup_module` 入口；`start` 以有界 fuel 启动初始化；每次 `step` 最多执行一个 DBT 基本块，并代办一个待处理 shim hostcall。每个入口从 ABI 对齐的 guest 栈启动，栈顶哨兵让 `RET` 正常结束生命周期调用。初始化返回值为 0 时进入 ACTIVE，非零返回或 DBT/hostcall 故障时进入 FAILED。`stop` 从已 HALTED 的 guest 以重置寄存器、清零私有栈和独立 fuel 启动已核验的退出入口；没有退出入口时直接变为 STOPPED。只有 LOADED、STOPPED 或 FAILED guest 可通过 `destroy` 正常擦除；管理器也可在先停止调度并串行化 step/hostcall 后用 `abort` 强制擦除任何状态的 guest。该状态机仍未接入完整驱动卸载/重启生命周期、Linux PCI 子系统或通用设备会话；当前只有下述单 IRQ 请求、回调和解绑路径可调用真实内核 IRQ 服务。
 
-`driver_compat_linux_module_invoke_callback()` 允许 ACTIVE 且已 HALTED 的实例进入串行回调；入口必须是验证过的驱动代码指令边界，拒绝 synthetic hostcall thunk；SysV 六个整型参数写入 RDI/RSI/RDX/RCX/R8/R9，回调使用独立 fuel 和重置后的私有栈，同时保留 guest 全局数据与 heap。回调完成后模块回到 ACTIVE，返回值只能通过一次性的 `take_callback_result()` 读取。Linux runner 可将 manifest IRQ capability 绑定到私有 endpoint，也可在 PCI 注册回调中调用 `pci_alloc_irq_vectors()` 动态派生每设备 IRQ capability：MSI-X 最多 8 个向量，MSI 限 1 个向量，INTx 回退使用显式 manifest IRQ capability。`pci_irq_vector()` 返回 runner 内部的 Linux IRQ 编号；每个动态向量使用独立 endpoint，capability 不会传给 guest。IRQ 服务轮询这些 endpoint，并串行调用对应 handler，只有 primary 返回 `IRQ_WAKE_THREAD` 时才调用 `thread_fn`，两者完成后再执行 `SYS_IRQ_ACK`。`request_irq` 通常只接受 flags=0；`IRQF_SHARED` 仅在独占的 MSI/MSI-X 向量或独占的 manifest INTx 能力上作为兼容标志接受，且仍只允许一个已验证 handler，不提供实际共享分发。`request_threaded_irq` 支持一个 primary 加一个 `thread_fn`，或 NULL primary 的默认唤醒行为；带 primary 与 thread_fn 时必须请求 `IRQF_ONESHOT`。回调以 Ring 3 guest 中的串行生命周期调用模拟，不是宿主硬 IRQ 上下文或真正独立的 Linux 调度线程；共享 IRQ 和 IRQ affinity 未实现。管理器停止端点可触发 `module_exit`；退出后 runner 解绑并撤销未释放的向量，再销毁 guest。若 IRQ 仍有待确认事件，解绑会失败关闭，进程退出时由内核撤销并隔离该 IRQ。当前只有有限串行 workqueue，延迟/取消/flush 与并发 guest worker 仍未实现；真实 `.ko` 与硬件回调尚未运行验收。
+`driver_compat_linux_module_invoke_callback()` 允许 ACTIVE 且已 HALTED 的实例进入串行回调；入口必须是验证过的驱动代码指令边界，拒绝 synthetic hostcall thunk；SysV 六个整型参数写入 RDI/RSI/RDX/RCX/R8/R9，回调使用独立 fuel 和重置后的私有栈，同时保留 guest 全局数据与 heap。回调完成后模块回到 ACTIVE，返回值只能通过一次性的 `take_callback_result()` 读取。Linux runner 可将 manifest IRQ capability 绑定到私有 endpoint，也可在 PCI 注册回调中调用 `pci_alloc_irq_vectors()` 动态派生每设备 IRQ capability：MSI-X 最多 8 个向量，MSI 限 1 个向量，INTx 回退使用显式 manifest IRQ capability。`pci_irq_vector()` 返回 runner 内部的 Linux IRQ 编号；每个动态向量使用独立 endpoint，capability 不会传给 guest。IRQ 服务轮询这些 endpoint，并串行调用对应 handler，只有 primary 返回 `IRQ_WAKE_THREAD` 时才调用 `thread_fn`，两者完成后再执行 `SYS_IRQ_ACK`。`request_irq` 通常只接受 flags=0；`IRQF_SHARED` 仅在独占的 MSI/MSI-X 向量或独占的 manifest INTx 能力上作为兼容标志接受，且仍只允许一个已验证 handler，不提供实际共享分发。`request_threaded_irq` 支持一个 primary 加一个 `thread_fn`，或 NULL primary 的默认唤醒行为；带 primary 与 thread_fn 时必须请求 `IRQF_ONESHOT`。回调以 Ring 3 guest 中的串行生命周期调用模拟，不是宿主硬 IRQ 上下文或真正独立的 Linux 调度线程；共享 IRQ 和 IRQ affinity 未实现。管理器停止端点可触发 `module_exit`；退出后 runner 解绑并撤销未释放的向量，再销毁 guest。若 IRQ 仍有待确认事件，解绑会失败关闭，进程退出时由内核撤销并隔离该 IRQ。当前串行 workqueue 已有延迟/取消/`flush_workqueue` 的 host 与 QEMU 覆盖，并发 guest worker 仍未实现；真实 `e1000.ko` 的 QEMU 初始化、DHCP 和卸载已有记录，但真实硬件回调与其他驱动仍未验收。
 
 ## Windows `.sys` 生命周期原型
 
@@ -1107,7 +1107,9 @@ pinned NIC's ring allocations retain their existing netdev ownership checks.
 module through initialization and unload. The fixture verifies 24 simultaneous
 page allocations, selective release and reallocation, zeroing, writes and
 readback. The host shim suite and the
-real Ubuntu `e1000.ko` QEMU DHCP/unload regression also passed. This adds
+real Ubuntu `e1000.ko` QEMU DHCP/unload regression also passed; a re-run with
+the restored exact 6.8.0-31 profile and latest kernel passed twice (see the
+Round 63 QEMU verification section). This adds
 memory APIs needed by `e1000e`; that driver still requires its own runtime
 profile and hardware acceptance.
 
@@ -1130,8 +1132,9 @@ Blocking contention and multiple concurrent guest CPUs remain unimplemented.
 6.8.0-31 delayed-work module through the generic Ring 3 runner. The fixture
 uses exact `work_struct`, `timer_list` and `delayed_work` layouts, allocates a
 custom workqueue, calls `init_timer_key` with the imported
-`delayed_work_timer_fn` thunk and `TIMER_IRQSAFE`, queues a long-delay work
-and cancels it synchronously, then queues a one-jiffy work. Its only work
+`delayed_work_timer_fn` thunk and `TIMER_IRQSAFE`, queues a long-delay work,
+cancels it synchronously, requeues it, moves its deadline with
+`mod_delayed_work_on` to a long delay and then to one jiffy. Its only work
 callback is at guest `.text` offset zero. `cleanup_module` requires exactly one
 callback and destroys the queue; the generic runner then reports the module
 initialized, ran, executed its unload path, and released resources.
@@ -1145,14 +1148,44 @@ work, so every active-loop iteration and the pre-stop work drain advance
 delayed work. The existing workqueue `.ko` QEMU regression still passes after
 this change.
 
-Two delayed-work QEMU runs pass; evidence is in
-`build/linux-delayed-work-ko-pass1.log`,
-`build/linux-delayed-work-ko-pass2.log`,
-`build/linux-ko-delayed-work-test/serial-pass1.log`,
-`build/linux-ko-delayed-work-test/serial-pass2.log`, and the workqueue
-regression in `build/linux-ko-workqueue-regression-round62.log`. The tests use
-the latest kernel image and temporarily staged current Win32 test modules in
-`esp` (restored afterward). Limits: one delayed work with queue/cancel/requeue
-and expiry; `mod_delayed_work_on`, `flush_delayed_work`, delayed use of
-`system_wq`, multiple CPUs, real hardware drivers, the group runner, and the
-AArch64-host `.ko` runner remain unverified.
+The extended delayed-work fixture passed two QEMU runs; evidence is in
+`build/linux-delayed-work-ko-mod-pass1.log` and `-pass2.log`, with serials in
+`build/linux-ko-delayed-work-test/serial-mod-pass1.log` and
+`serial-mod-pass2.log`. The earlier queue/cancel/requeue fixture also passed
+two runs (`build/linux-delayed-work-ko-pass1.log` and `-pass2.log`), and the
+workqueue regression is in `build/linux-ko-workqueue-regression-round62.log`.
+The tests use the latest kernel image and temporarily staged current Win32 test
+modules in `esp` (restored afterward). Limits: one delayed work with
+queue/cancel/requeue, `mod_delayed_work_on` on a pending delayed item, and
+expiry; `mod_delayed_work_on` on idle/running states, `flush_delayed_work`,
+delayed use of `system_wq`, multiple CPUs, real hardware drivers, the group
+runner, and the AArch64-host `.ko` runner remain unverified.
+
+### Linux timer, vmalloc, RSS-key and textsearch QEMU verification
+
+With the restored Ubuntu 6.8.0-31 `Module.symvers` and `.config` (and BTF where
+the fixture needs layouts), four existing synthetic `.ko` fixtures passed twice
+each through the generic Ring 3 runner with the latest x86-64 kernel:
+
+- `scripts/test-linux-timer-ko-qemu.ps1` exercises `init_timer_key`,
+  `mod_timer`, `timer_delete_sync`, and a guest timer callback that re-arms
+  itself; cleanup requires two callbacks.
+- `scripts/test-linux-vmalloc-ko-qemu.ps1` exercises `vmalloc`, `vzalloc`, and
+  `vfree` with 24 simultaneous allocations, zeroing, release, and reallocation.
+- `scripts/test-linux-rss-key-ko-qemu.ps1` exercises `netdev_rss_key_fill` with
+  a 52-byte nonzero key and a 40-byte prefix-consistency check.
+- `scripts/test-linux-textsearch-ko-qemu.ps1` exercises textsearch
+  registration, prepare, find, and destroy, including nested guest callbacks.
+
+Pass logs are `build/linux-ko-timer-round63-pass1.log` and `-pass2.log`,
+`build/linux-ko-vmalloc-round63-pass1.log` and `-pass2.log`,
+`build/linux-ko-rss-key-round63-pass1.log` and `-pass2.log`, and
+`build/linux-ko-textsearch-round63-pass1.log` and `-pass2.log`. Serials are
+under `build/linux-ko-timer-test/serial-pass1.log`, `build/linux-ko-vmalloc-test/`,
+`build/linux-ko-rss-key-test/`, and `build/linux-ko-textsearch-lifecycle-test/`
+with corresponding `-pass2.log` files. All runs used the latest kernel image
+and temporarily staged current Win32 test modules in `esp`, restored afterward.
+Limits: synthetic fixtures and bounded shim subsets; one timer; deterministic
+RSS-key fill only; textsearch without autoload or cross-module lookup; vmalloc
+within its bounded count/size; no real hardware drivers, group runner, or
+AArch64-host `.ko` runner.

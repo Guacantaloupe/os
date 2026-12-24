@@ -24,7 +24,8 @@ if ($LASTEXITCODE) { throw 'Delayed-work test module compilation failed.' }
     (Join-Path $root "$directory/allowlist.txt"),
     [string[]]@('module_layout', 'alloc_workqueue', 'destroy_workqueue',
                 'init_timer_key', 'delayed_work_timer_fn',
-                'queue_delayed_work_on', 'cancel_delayed_work_sync'),
+                'queue_delayed_work_on', 'mod_delayed_work_on',
+                'cancel_delayed_work_sync'),
     [Text.UTF8Encoding]::new($false))
 $runArgs = @{
     FixtureDirectory = $directory

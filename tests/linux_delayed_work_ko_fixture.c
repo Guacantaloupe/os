@@ -1,7 +1,8 @@
 /* Synthetic Ubuntu 6.8.0-31 ABI module for exercising delayed work through the
  * isolated Ring 3 runner. The module queues a long-delay delayed_work, cancels
- * it synchronously, then queues a one-jiffy delayed_work and lets the runner's
- * timer service deliver the work callback before orderly stop. */
+ * it synchronously, requeues it, moves its deadline with mod_delayed_work_on,
+ * then sets a one-jiffy deadline and lets the runner's timer service deliver
+ * the work callback before orderly stop. */
 struct work_struct {
     unsigned long data;
     struct work_struct *entry_next;
@@ -50,6 +51,9 @@ extern void delayed_work_timer_fn(struct timer_list *timer);
 extern int queue_delayed_work_on(int cpu, struct workqueue_struct *queue,
                                  struct delayed_work *work,
                                  unsigned long delay);
+extern int mod_delayed_work_on(int cpu, struct workqueue_struct *queue,
+                               struct delayed_work *work,
+                               unsigned long delay);
 extern int cancel_delayed_work_sync(struct delayed_work *work);
 
 __attribute__((used, section(".modinfo")))
@@ -71,6 +75,7 @@ static const struct version_record versions[] = {
     {0xc6f46339UL, "init_timer_key"},
     {0xffeedf6aUL, "delayed_work_timer_fn"},
     {0xb2fcb56dUL, "queue_delayed_work_on"},
+    {0xf74bb274UL, "mod_delayed_work_on"},
     {0x9fa7184aUL, "cancel_delayed_work_sync"},
 };
 
@@ -97,8 +102,12 @@ int init_module(void) {
         return -2;
     if (!cancel_delayed_work_sync(&delayed_item)) return -3;
     if (callback_count != 0U || callback_failed) return -4;
-    if (!queue_delayed_work_on(8192, test_queue, &delayed_item, 1UL))
+    if (!queue_delayed_work_on(8192, test_queue, &delayed_item, 100000UL))
         return -5;
+    if (!mod_delayed_work_on(8192, test_queue, &delayed_item, 200000UL))
+        return -6;
+    if (!mod_delayed_work_on(8192, test_queue, &delayed_item, 1UL))
+        return -7;
     return 0;
 }
 
