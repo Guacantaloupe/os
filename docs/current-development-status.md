@@ -4,7 +4,8 @@
 
 ## 2026-12-24 更新
 
-- Windows `.sys` 兼容层完成 x86-64 OS Ring 3 runner/QEMU 启动验证。把包含 v31 shims 和 `SeExports` 数据区的本机 `Null.sys` runner 加入既有完整测试 ESP/内核隔离启动配置后，driver-manager 接受 `manifest:driver:windows-null`（id 65001），系统达到 M9/M10，随后 `user:Null` 输出 cookie setup=1、`DriverEntry completed; guest isolated` 和 `endpoint request service active`。该启动配置移除了会与后续 manifest 冲突的内置 `ahci-dma-test`/`cherryusb-host` 驱动对，保留了 `uart-echo`；测试沿用既有完整测试镜像，本机全量源码构建因缺少 Mesa 所需 `libgcc_eh.a` 前置件未完成。宿主测试新增对 `Null.sys` 捕获的 `CREATE`、`CLOSE`、`READ`、`WRITE` 和 `DriverUnload` 回调的非空断言。尚未验证设备枚举后的 IRP/CREATE/READ/WRITE、设备 I/O 或卸载，也未运行 AArch64-host runner。证据见 `build/windows-null-qemu/serial-null.log`、`build/windows-null-qemu/run-null.log`。
+- Windows `.sys` 兼容层现在在 `DriverEntry` 成功返回后模拟 I/O manager 清除 `DRIVER_OBJECT` 设备链表上设备的 `DO_DEVICE_INITIALIZING`，仅适用于 `NT_IO_DEVICE_10_0_26100_9974_V2` profile。该 finalization 在写 flags 前校验完整设备链（类型/大小、驱动回指、循环、数量上限和读/写权限），校验失败会使 `DriverEntry` 失败；`AddDevice` 中新建的设备仍须驱动自行清除初始化标志。宿主 `windows_null_se_exports` 测试现在验证真实 `Null.sys` 的设备数量为 1 且初始化标志已清除，并拒绝非设备 profile、空 `DriverObject`、循环链表和错误回指；它还会通过受限同步 IRP 服务实际分发 CREATE 和 CLOSE，两者均以 NT_SUCCESS 完成。使用包含该改动的 x86-64 runner 重新打包并启动 QEMU 后，系统仍达到 M9/M10，`user:Null` 输出 `DriverEntry completed; guest isolated` 与 `endpoint request service active`。尚未通过 OS runner endpoint 执行设备 I/O，READ/WRITE、设备控制和卸载仍未验证；AArch64-host runner 仍未运行。证据见 `build/windows-driver-compat-host-round18.log`、`build/windows-null-qemu/serial-null-finalize.log`。
+- Windows `.sys` 兼容层完成 x86-64 OS Ring 3 runner/QEMU 启动验证。把包含 v31 shims 和 `SeExports` 数据区的本机 `Null.sys` runner 加入既有完整测试 ESP/内核隔离启动配置后，driver-manager 接受 `manifest:driver:windows-null`（id 65001），系统达到 M9/M10，随后 `user:Null` 输出 cookie setup=1、`DriverEntry completed; guest isolated` 和 `endpoint request service active`。该启动配置移除了会与后续 manifest 冲突的内置 `ahci-dma-test`/`cherryusb-host` 驱动对，保留了 `uart-echo`；测试沿用既有完整测试镜像，本机全量源码构建因缺少 Mesa 所需 `libgcc_eh.a` 前置件未完成。宿主测试新增对 `Null.sys` 捕获的 `CREATE`、`CLOSE`、`READ`、`WRITE` 和 `DriverUnload` 回调的非空断言。该次 QEMU 启动本身没有下发设备 I/O；随后的宿主设备 finalization 与 CREATE/CLOSE 验证见上条。该轮也未运行 AArch64-host runner。证据见 `build/windows-null-qemu/serial-null.log`、`build/windows-null-qemu/run-null.log`。
 
 ## 2026-12-23 更新
 
@@ -94,7 +95,7 @@ OS 已具备可启动的双架构内核、用户态服务、基础图形桌面�
 | --- | --- | --- |
 | Linux 用户态 | ELF、部分系统调用、mlibc、线程、文件系统、网络和 Wayland 已有运行记录 | Linux ABI/POSIX 仍不完整 |
 | Linux `.ko` | Ring 3 隔离、DBT、ELF 装载和 ABI 检查已有实现；指定 `e1000.ko` 有 QEMU 网络验证 | 多模块组目前禁用，任意 `.ko` 和通用硬件适配未完成 |
-| Windows `.sys` | PE 装载、部分内核/Storport 兼容与隔离路径；指定 StorAHCI 在 QEMU 完成 READ/WRITE 和读回；本机 Null.sys 在宿主 DBT 测试完成加载和 DriverEntry（ACTIVE），并在 x86-64 OS Ring 3 runner 的 QEMU 启动中进入 endpoint 服务 | Null.sys 尚未验证设备 IRP/I/O 与卸载，AArch64-host runner 未运行；StorNVMe 仍有未建模功能，任意 `.sys` 兼容未完成 |
+| Windows `.sys` | PE 装载、部分内核/Storport 兼容与隔离路径；指定 StorAHCI 在 QEMU 完成 READ/WRITE 和读回；本机 Null.sys 在宿主 DBT 测试完成加载和 DriverEntry（ACTIVE），宿主清除其设备初始化标志并完成 CREATE/CLOSE 分发，并在 x86-64 OS Ring 3 runner 的 QEMU 启动中进入 endpoint 服务 | Null.sys 尚未通过 OS endpoint 验证设备 I/O、READ/WRITE 与卸载，AArch64-host runner 未运行；StorNVMe 仍有未建模功能，任意 `.sys` 兼容未完成 |
 | Windows `.exe`/DLL | 有限 AMD64 PE/Win32 装载与部分 API 桥接 | Wine、Proton、DXVK 等完整栈未集成，通用应用兼容未完成 |
 
 参考 [驱动隔离](driver-binary-sandbox.md)、[Linux 模块组](linux-ko-module-groups.md)、[Windows 驱动边界](windows-driver-reimpl-integration.md)、[应用兼容栈](windows-compatibility-stack.md)。

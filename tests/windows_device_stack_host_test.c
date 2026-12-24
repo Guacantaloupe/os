@@ -130,6 +130,23 @@ int main(void) {
     CHECK(driver_compat_windows_shim_binding_set_driver_context(
         &binding, &context) == 0);
 
+    uint32_t initializing_flags =
+        DRIVER_COMPAT_WINDOWS_DO_DEVICE_INITIALIZING | 0x20U;
+    CHECK(driver_compat_x64_guest_copy_to(
+              guest, fdo + 0x30U, &initializing_flags,
+              sizeof(initializing_flags)) == 0);
+    CHECK(driver_compat_windows_shim_finalize_driver_entry_devices(
+              &binding, guest, driver_object) == 0);
+    uint32_t finalized_flags = 0U;
+    CHECK(driver_compat_x64_guest_copy_from(
+              guest, fdo + 0x30U, &finalized_flags,
+              sizeof(finalized_flags)) == 0);
+    CHECK(finalized_flags == 0x20U);
+    finalized_flags = 0U;
+    CHECK(driver_compat_x64_guest_copy_to(
+              guest, fdo + 0x30U, &finalized_flags,
+              sizeof(finalized_flags)) == 0);
+
     uint32_t shim_id = 0U;
     CHECK(driver_compat_windows_shim_resolve(
         &binding, "ntoskrnl.exe", "IoGetAttachedDeviceReference",

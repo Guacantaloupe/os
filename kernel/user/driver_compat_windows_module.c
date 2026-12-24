@@ -451,6 +451,14 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
                 module_mark_failed(module);
                 return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
             }
+            if (module->binding.profile_id ==
+                    DRIVER_COMPAT_WINDOWS_PROFILE_NT_IO_DEVICE_10_0_26100_9974_V2 &&
+                driver_compat_windows_shim_finalize_driver_entry_devices(
+                    &module->binding, module->instance,
+                    module->entry_context.driver_object) != 0) {
+                module_mark_failed(module);
+                return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
+            }
             module->state = DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE;
             return DRIVER_COMPAT_WINDOWS_MODULE_STEP_ACTIVE;
         }

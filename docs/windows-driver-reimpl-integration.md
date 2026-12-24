@@ -163,7 +163,9 @@ loads AMD64 Native PE images into a Ring 3 runner, executes `DriverEntry` and
 `DriverUnload` through DBT, and registers a small NT profile. The current
 profile supports a few RTL/pool imports, guest-local device-object
 creation/deletion (device names are validated but not registered in a global
-namespace), manifest-scoped single-BAR MMIO, a serialized single-vCPU
+namespace), post-DriverEntry device finalization clearing
+`DO_DEVICE_INITIALIZING` for linked devices, manifest-scoped single-BAR MMIO,
+a serialized single-vCPU
 spinlock/IRQL subset, and a module-library API for synchronous, single-stack
 `IRP_MJ_CREATE`, `IRP_MJ_CLEANUP`, `IRP_MJ_CLOSE`, and buffered
 `IRP_MJ_DEVICE_CONTROL` callbacks.
@@ -481,17 +483,25 @@ bounded guest SID/ACL/security-descriptor structures; they do not enforce
 object access control. The host test `windows_null_se_exports` loads the local
 `Null.sys` into a DBT guest, seeds its security cookie, executes `DriverEntry`,
 and observes NTSTATUS 0 with the module in the ACTIVE state; CREATE, CLOSE,
-READ, WRITE, and DriverUnload callbacks are captured. The same runner was
-booted in a QEMU/OVMF x86-64 OS test image: the driver manager accepted
+READ, WRITE, and DriverUnload callbacks are captured. After successful entry
+the module finalizes the driver's device chain by clearing
+`DO_DEVICE_INITIALIZING`, matching the Windows I/O manager, and the test
+validates the flag removal and rejects malformed chains. It then dispatches
+CREATE and CLOSE requests through the bounded synchronous IRP service, both
+completing with NT_SUCCESS. A freshly packaged runner with that finalization
+was booted in a QEMU/OVMF x86-64 OS test image: the driver manager accepted
 `manifest:driver:windows-null` (id 65001), the system reached M9/M10, and the
 `user:Null` process logged cookie setup=1, `DriverEntry completed; guest
 isolated`, and `endpoint request service active`. Evidence is in
 `build/windows-null-import-audit-seexports.txt`,
-`build/windows-null-seexports-driverentry.log`, and
-`build/windows-null-qemu/serial-null.log`. The QEMU run used an existing full
-test image with conflicting built-in `ahci-dma-test`/`cherryusb-host`
-manifests removed; device IRP dispatch, read/write behavior, and unloading
-were not exercised, and the AArch64-host runner was not executed. An
+`build/windows-null-seexports-driverentry.log`,
+`build/windows-driver-compat-host-round18.log`, and
+`build/windows-null-qemu/serial-null-finalize.log`. The QEMU run used an
+existing full test image with conflicting built-in
+`ahci-dma-test`/`cherryusb-host` manifests removed. The QEMU process itself
+did not perform device I/O; host dispatch covers only synchronous CREATE/CLOSE,
+and read/write, device-control, unloading, and AArch64-host execution remain
+unexercised. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
 registered and 56 missing, including
 `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and

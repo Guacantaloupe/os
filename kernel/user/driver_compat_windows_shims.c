@@ -2487,6 +2487,64 @@ int driver_compat_windows_shim_device_info(
     return selected_address ? 0 : 1;
 }
 
+int driver_compat_windows_shim_finalize_driver_entry_devices(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object) {
+    windows_guest_driver_object_prefix_t driver_prefix;
+    uint64_t devices[WINDOWS_DRIVER_DEVICE_LIMIT];
+    uint64_t current;
+    uint32_t count = 0;
+
+    if (!binding || !guest || !driver_object ||
+        !driver_compat_windows_shim_binding_validate(binding) ||
+        binding->profile_id !=
+            DRIVER_COMPAT_WINDOWS_PROFILE_NT_IO_DEVICE_10_0_26100_9974_V2 ||
+        read_guest_driver_prefix(guest, driver_object, &driver_prefix) != 0 ||
+        driver_prefix.type != WINDOWS_IO_TYPE_DRIVER ||
+        driver_prefix.size != WINDOWS_DRIVER_OBJECT_SIZE)
+        return -1;
+
+    current = driver_prefix.device_object;
+    while (current && count < WINDOWS_DRIVER_DEVICE_LIMIT) {
+        windows_guest_device_object_prefix_t prefix;
+        if ((current & 7U) ||
+            current > UINT32_MAX - WINDOWS_DEVICE_OBJECT_SIZE ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, current, WINDOWS_DEVICE_OBJECT_SIZE,
+                DRIVER_COMPAT_X64_MEMORY_READ) ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, current + WINDOWS_DEVICE_OBJECT_FLAGS_OFFSET,
+                sizeof(uint32_t), DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+            read_guest_device_prefix(guest, current, &prefix) != 0 ||
+            prefix.type != WINDOWS_IO_TYPE_DEVICE ||
+            prefix.size != WINDOWS_DEVICE_OBJECT_SIZE ||
+            prefix.driver_object != driver_object ||
+            guest_ranges_overlap(driver_object, WINDOWS_DRIVER_OBJECT_SIZE,
+                                 current, WINDOWS_DEVICE_OBJECT_SIZE))
+            return -1;
+        for (uint32_t i = 0; i < count; ++i)
+            if (devices[i] == current) return -1;
+        devices[count++] = current;
+        current = prefix.next_device;
+    }
+    if (current) return -1;
+
+    for (uint32_t i = 0; i < count; ++i) {
+        windows_guest_device_object_prefix_t prefix;
+        if (read_guest_device_prefix(guest, devices[i], &prefix) != 0)
+            return -1;
+        if ((prefix.flags & WINDOWS_DO_DEVICE_INITIALIZING) == 0)
+            continue;
+        uint8_t flags[4];
+        write_u32(flags, prefix.flags & ~WINDOWS_DO_DEVICE_INITIALIZING);
+        if (driver_compat_x64_guest_copy_to(
+                guest, devices[i] + WINDOWS_DEVICE_OBJECT_FLAGS_OFFSET,
+                flags, sizeof(flags)) != 0)
+            return -1;
+    }
+    return 0;
+}
+
 int driver_compat_windows_shim_prepare_file_object(
     const driver_compat_x64_instance_t *guest, uint64_t device_object,
     uint64_t file_object_address) {

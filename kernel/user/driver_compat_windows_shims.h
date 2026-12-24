@@ -755,6 +755,14 @@ int driver_compat_windows_shim_device_info(
     uint32_t *device_type_out, uint32_t *characteristics_out,
     uint32_t *flags_out);
 
+/* Model the I/O manager clearing DO_DEVICE_INITIALIZING on every valid device
+ * linked from the driver object when DriverEntry returns success. The helper
+ * is restricted to the NT IO device profile and validates the complete device
+ * chain before writing any flags. Returns 0 on success. */
+int driver_compat_windows_shim_finalize_driver_entry_devices(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object);
+
 /* Construct guest-owned FILE_OBJECT and one contiguous IRP/stack pair for a
  * single synchronous WDM dispatch. Addresses are checked guest offsets. */
 int driver_compat_windows_shim_prepare_file_object(
