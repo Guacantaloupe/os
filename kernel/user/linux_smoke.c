@@ -3,6 +3,7 @@
 
 typedef unsigned long u64;
 typedef long s64;
+typedef unsigned int u32;
 
 static s64 linux_syscall3(u64 number, u64 a1, u64 a2, u64 a3) {
     s64 result;
@@ -165,10 +166,162 @@ static int linux_getcpu_robust_contract(void) {
     if (observed_head != (u64)robust_head || observed_length != 24)
         return 0;
     s64 tid = linux_syscall3(LINUX_X86_64_SYS_GETTID, 0, 0, 0);
-    return tid > 0 &&
+    int result = tid > 0 &&
            linux_syscall3(LINUX_X86_64_SYS_GET_ROBUST_LIST, (u64)tid,
                           (u64)&observed_head, (u64)&observed_length) == 0 &&
            observed_head == (u64)robust_head && observed_length == 24;
+    if (linux_syscall3(LINUX_X86_64_SYS_SET_ROBUST_LIST, 0, 24, 0) != 0)
+        result = 0;
+    return result;
+}
+
+#define LINUX_SMOKE_FUTEX_WAIT_PRIVATE 128U
+#define LINUX_SMOKE_FUTEX_TID_MASK 0x3FFFFFFFU
+#define LINUX_SMOKE_FUTEX_OWNER_DIED 0x40000000U
+
+static unsigned char linux_smoke_robust_stack[16384]
+    __attribute__((aligned(16)));
+static u64 linux_smoke_robust_head[3] __attribute__((aligned(16)));
+static u64 linux_smoke_robust_node __attribute__((aligned(16)));
+static u32 linux_smoke_robust_futex __attribute__((aligned(4)));
+static volatile u32 linux_smoke_robust_child_ready;
+static volatile u32 linux_smoke_robust_child_failed;
+static volatile u32 linux_smoke_robust_parent_waiting;
+static volatile u64 linux_smoke_robust_child_tid;
+static volatile u32 linux_smoke_robust_child_tid_word
+    __attribute__((aligned(4)));
+
+extern s64 linux_smoke_clone_thread(u64 flags, u64 child_stack,
+                                    void (*fn)(void), u64 child_tid);
+__asm__(
+    ".text\n"
+    ".p2align 4\n"
+    ".globl linux_smoke_clone_thread\n"
+    ".type linux_smoke_clone_thread, @function\n"
+    "linux_smoke_clone_thread:\n"
+    "    pushq %r12\n"
+    "    movq %rdx, %r12\n"
+    "    movq %rcx, %r10\n"
+    "    xorq %rdx, %rdx\n"
+    "    xorq %r8, %r8\n"
+    "    movq $56, %rax\n"
+    "    syscall\n"
+    "    testq %rax, %rax\n"
+    "    jnz 1f\n"
+    "    callq *%r12\n"
+    "    movq $60, %rax\n"
+    "    xorq %rdi, %rdi\n"
+    "    syscall\n"
+    "1:\n"
+    "    popq %r12\n"
+    "    retq\n"
+    ".size linux_smoke_clone_thread, .-linux_smoke_clone_thread\n"
+);
+
+static int linux_smoke_wait_child_tid_clear(void) {
+    linux_x86_64_timespec_t slice = {0, 1000000};
+    for (u32 i = 0; i < 2000U; ++i) {
+        if (__atomic_load_n(&linux_smoke_robust_child_tid_word,
+                            __ATOMIC_ACQUIRE) == 0)
+            return 1;
+        (void)linux_syscall3(LINUX_X86_64_SYS_NANOSLEEP, (u64)&slice, 0, 0);
+    }
+    return 0;
+}
+
+__attribute__((noinline, used))
+static void linux_smoke_robust_child_main(void) {
+    s64 tid = linux_syscall3(LINUX_X86_64_SYS_GETTID, 0, 0, 0);
+    if (tid <= 0 || (u64)tid > 0xFFFFFFFFULL) {
+        __atomic_store_n(&linux_smoke_robust_child_failed, 1U,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&linux_smoke_robust_child_ready, 1U,
+                         __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&linux_smoke_robust_child_tid, (u64)tid,
+                     __ATOMIC_RELEASE);
+    linux_smoke_robust_head[0] = (u64)&linux_smoke_robust_node;
+    linux_smoke_robust_head[1] =
+        (u64)((s64)(u64)&linux_smoke_robust_futex -
+              (s64)(u64)&linux_smoke_robust_node);
+    linux_smoke_robust_head[2] = 0;
+    linux_smoke_robust_node = (u64)&linux_smoke_robust_head[0];
+    __atomic_store_n(&linux_smoke_robust_futex, (u32)tid, __ATOMIC_RELEASE);
+    if (linux_syscall3(LINUX_X86_64_SYS_SET_ROBUST_LIST,
+                       (u64)&linux_smoke_robust_head[0], 24, 0) != 0) {
+        __atomic_store_n(&linux_smoke_robust_child_failed, 1U,
+                         __ATOMIC_RELEASE);
+        __atomic_store_n(&linux_smoke_robust_child_ready, 1U,
+                         __ATOMIC_RELEASE);
+        return;
+    }
+    __atomic_store_n(&linux_smoke_robust_child_ready, 1U, __ATOMIC_RELEASE);
+    while (!__atomic_load_n(&linux_smoke_robust_parent_waiting,
+                            __ATOMIC_ACQUIRE))
+        (void)linux_syscall3(LINUX_X86_64_SYS_SCHED_YIELD, 0, 0, 0);
+    linux_x86_64_timespec_t delay = {0, 500000000};
+    (void)linux_syscall3(LINUX_X86_64_SYS_NANOSLEEP, (u64)&delay, 0, 0);
+}
+
+static int linux_robust_list_cleanup_contract(void) {
+    __atomic_store_n(&linux_smoke_robust_child_ready, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&linux_smoke_robust_child_failed, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&linux_smoke_robust_parent_waiting, 0U,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&linux_smoke_robust_child_tid_word, 0U,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&linux_smoke_robust_child_tid, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&linux_smoke_robust_futex, 0U, __ATOMIC_RELEASE);
+    u64 flags = LINUX_X86_64_CLONE_VM | LINUX_X86_64_CLONE_FS |
+                LINUX_X86_64_CLONE_FILES | LINUX_X86_64_CLONE_SIGHAND |
+                LINUX_X86_64_CLONE_THREAD | LINUX_X86_64_CLONE_SYSVSEM |
+                LINUX_X86_64_CLONE_CHILD_SETTID |
+                LINUX_X86_64_CLONE_CHILD_CLEARTID;
+    s64 child = linux_smoke_clone_thread(
+        flags,
+        (u64)(linux_smoke_robust_stack + sizeof(linux_smoke_robust_stack)),
+        linux_smoke_robust_child_main,
+        (u64)&linux_smoke_robust_child_tid_word);
+    if (child <= 0) return 0;
+    int ready = 0;
+    for (u32 i = 0; i < 2000000U; ++i) {
+        if (__atomic_load_n(&linux_smoke_robust_child_ready,
+                            __ATOMIC_ACQUIRE)) {
+            ready = 1;
+            break;
+        }
+        (void)linux_syscall3(LINUX_X86_64_SYS_SCHED_YIELD, 0, 0, 0);
+    }
+    if (!ready) return 0;
+    if (__atomic_load_n(&linux_smoke_robust_child_failed, __ATOMIC_ACQUIRE)) {
+        (void)linux_smoke_wait_child_tid_clear();
+        return 0;
+    }
+    u64 child_tid = __atomic_load_n(&linux_smoke_robust_child_tid,
+                                    __ATOMIC_ACQUIRE);
+    u32 expected = (u32)child_tid;
+    if (child_tid == 0U || (u64)expected != child_tid ||
+        __atomic_load_n(&linux_smoke_robust_child_tid_word,
+                        __ATOMIC_ACQUIRE) != expected ||
+        __atomic_load_n(&linux_smoke_robust_futex,
+                        __ATOMIC_ACQUIRE) != expected) {
+        __atomic_store_n(&linux_smoke_robust_parent_waiting, 1U,
+                         __ATOMIC_RELEASE);
+        (void)linux_smoke_wait_child_tid_clear();
+        return 0;
+    }
+    __atomic_store_n(&linux_smoke_robust_parent_waiting, 1U,
+                     __ATOMIC_RELEASE);
+    linux_x86_64_timespec_t timeout = {2, 0};
+    s64 wait_rc = linux_syscall6(
+        LINUX_X86_64_SYS_FUTEX, (u64)&linux_smoke_robust_futex,
+        LINUX_SMOKE_FUTEX_WAIT_PRIVATE, expected, (u64)&timeout, 0, 0);
+    int child_cleared = linux_smoke_wait_child_tid_clear();
+    u32 value = __atomic_load_n(&linux_smoke_robust_futex, __ATOMIC_ACQUIRE);
+    return wait_rc == 0 && child_cleared &&
+           (value & LINUX_SMOKE_FUTEX_TID_MASK) == 0U &&
+           (value & LINUX_SMOKE_FUTEX_OWNER_DIED) != 0U;
 }
 
 __attribute__((noreturn)) void _start(void) {
@@ -210,6 +363,17 @@ __attribute__((noreturn)) void _start(void) {
                          (u64)getcpu_robust_message,
                          getcpu_robust_ok ? sizeof(getcpu_robust_pass) - 1
                                           : sizeof(getcpu_robust_fail) - 1);
+    int robust_cleanup_ok = linux_robust_list_cleanup_contract();
+    static const char robust_cleanup_pass[] =
+        "Linux x86-64 robust-list exit cleanup: PASS\n";
+    static const char robust_cleanup_fail[] =
+        "Linux x86-64 robust-list exit cleanup: FAIL\n";
+    const char *robust_cleanup_message = robust_cleanup_ok
+        ? robust_cleanup_pass : robust_cleanup_fail;
+    (void)linux_syscall3(LINUX_X86_64_SYS_WRITE, 1,
+                         (u64)robust_cleanup_message,
+                         robust_cleanup_ok ? sizeof(robust_cleanup_pass) - 1
+                                           : sizeof(robust_cleanup_fail) - 1);
     int filesystems_ok = fat_ok && ext_ok && write_ok && null_ok;
     if (!fat_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: FAT read\n");
     if (!ext_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: ext read\n");
@@ -217,6 +381,8 @@ __attribute__((noreturn)) void _start(void) {
     if (!prctl_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: prctl\n");
     if (!getcpu_robust_ok)
         LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: getcpu or robust list\n");
+    if (!robust_cleanup_ok)
+        LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: robust-list exit cleanup\n");
     s64 pid = linux_syscall3(LINUX_X86_64_SYS_GETPID, 0, 0, 0);
     s64 tid = linux_syscall3(LINUX_X86_64_SYS_GETTID, 0, 0, 0);
     s64 yielded = linux_syscall3(LINUX_X86_64_SYS_SCHED_YIELD, 0, 0, 0);
@@ -279,7 +445,8 @@ __attribute__((noreturn)) void _start(void) {
     if (!clock_ok && mapping_ok)
         LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: clock or sleep\n");
     int core_passed = pid > 0 && tid > 0 && yielded == 0 && clock_ok &&
-                      filesystems_ok && prctl_ok && getcpu_robust_ok;
+                      filesystems_ok && prctl_ok && getcpu_robust_ok &&
+                      robust_cleanup_ok;
     const char *message = core_passed ? success : failure;
     u64 length = core_passed ? sizeof(success) - 1 : sizeof(failure) - 1;
     s64 written = linux_syscall3(LINUX_X86_64_SYS_WRITE, 1,

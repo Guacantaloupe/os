@@ -375,9 +375,11 @@ typedef struct thread {
     uint8_t linux_futex_waiting;
     uint8_t linux_futex_timed_out;
     uint64_t linux_clear_tid_address;
-    /* Per-thread robust futex list head and its validated length. The kernel
-     * currently exposes the registration state to get_robust_list but does not
-     * traverse it during thread exit; robust futex wakeup remains unimplemented. */
+    /* Per-thread robust futex list head and its validated length. When the
+     * exiting thread's address space is active, exit walks the list before
+     * clear-child-TID to mark owned futexes and wake one waiter. External
+     * supervisor kills in another address space skip user-memory cleanup;
+     * PI robust futexes remain unsupported. */
     uint64_t linux_robust_list_head;
     uint64_t linux_robust_list_length;
     /* A blocking local-socket syscall pins its socket here so thread exit can

@@ -9862,6 +9862,92 @@ void syscall_futex_timeout_locked(struct thread *opaque_thread) {
     thread->linux_futex_timed_out = 1;
 }
 
+#define LINUX_ROBUST_LIST_LIMIT 2048U
+#define LINUX_ROBUST_FUTEX_TID_MASK 0x3FFFFFFFU
+#define LINUX_ROBUST_FUTEX_WAITERS 0x80000000U
+#define LINUX_ROBUST_FUTEX_OWNER_DIED 0x40000000U
+
+/* Mark one robust futex owned by the exiting thread and wake one waiter.
+ * Runs with the scheduler lock held, like the existing clear-child-TID wake. */
+static void linux_robust_futex_wake_locked(thread_t *thread, uint64_t entry,
+                                            int64_t futex_offset) {
+    if (!thread || !entry) return;
+    uint64_t address;
+    if (futex_offset >= 0) {
+        if (entry > UINT64_MAX - (uint64_t)futex_offset) return;
+        address = entry + (uint64_t)futex_offset;
+    } else {
+        uint64_t magnitude = (uint64_t)(-(futex_offset + 1)) + 1U;
+        if (entry < magnitude) return;
+        address = entry - magnitude;
+    }
+    if ((address & 3U) ||
+        !user_range(thread, address, sizeof(uint32_t), 1))
+        return;
+    uint32_t owner_tid = (uint32_t)thread->id & LINUX_ROBUST_FUTEX_TID_MASK;
+    for (uint32_t attempt = 0U; attempt < 4U; ++attempt) {
+        uint32_t value;
+        user_access_begin();
+        value = __atomic_load_n((const uint32_t *)(uintptr_t)address,
+                                __ATOMIC_SEQ_CST);
+        user_access_end();
+        if ((value & LINUX_ROBUST_FUTEX_TID_MASK) != owner_tid) return;
+        uint32_t desired = (value & LINUX_ROBUST_FUTEX_WAITERS) |
+                           LINUX_ROBUST_FUTEX_OWNER_DIED;
+        user_access_begin();
+        int swapped = __atomic_compare_exchange_n(
+            (uint32_t *)(uintptr_t)address, &value, desired, 0,
+            __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+        user_access_end();
+        if (swapped) {
+            linux_futex_wake_one_locked(thread->pml4, address);
+            return;
+        }
+    }
+}
+
+/* Walk the registered robust list before the exiting thread's user mappings
+ * disappear. Pointers with the PI low-bit encoding are intentionally refused
+ * because PI futex operations are not supported by this kernel. */
+static void linux_robust_list_exit_locked(thread_t *thread, uint64_t head) {
+    if (!thread || !head || (head & 7U) ||
+        !user_range(thread, head, 3U * sizeof(uint64_t), 0))
+        return;
+    uint64_t entry;
+    uint64_t futex_offset_raw;
+    uint64_t pending;
+    user_access_begin();
+    entry = __atomic_load_n((const uint64_t *)(uintptr_t)head,
+                            __ATOMIC_SEQ_CST);
+    futex_offset_raw = __atomic_load_n(
+        (const uint64_t *)(uintptr_t)(head + 8U), __ATOMIC_SEQ_CST);
+    pending = __atomic_load_n((const uint64_t *)(uintptr_t)(head + 16U),
+                              __ATOMIC_SEQ_CST);
+    user_access_end();
+    int64_t futex_offset = (int64_t)futex_offset_raw;
+    int completed = 0;
+    for (uint32_t traversed = 0U; traversed < LINUX_ROBUST_LIST_LIMIT;
+         ++traversed) {
+        if (entry == head) {
+            completed = 1;
+            break;
+        }
+        if (!entry || (entry & 7U) ||
+            !user_range(thread, entry, sizeof(uint64_t), 0))
+            return;
+        uint64_t next;
+        user_access_begin();
+        next = __atomic_load_n((const uint64_t *)(uintptr_t)entry,
+                               __ATOMIC_SEQ_CST);
+        user_access_end();
+        if (entry != pending)
+            linux_robust_futex_wake_locked(thread, entry, futex_offset);
+        entry = next;
+    }
+    if (completed && pending && !(pending & 7U))
+        linux_robust_futex_wake_locked(thread, pending, futex_offset);
+}
+
 void syscall_thread_exit_locked(struct thread *opaque_thread) {
     thread_t *thread = (thread_t *)opaque_thread;
     if (!thread) return;
@@ -9884,17 +9970,25 @@ void syscall_thread_exit_locked(struct thread *opaque_thread) {
     if (local_socket && linux_socket_reference_drop(local_socket))
         linux_aarch64_socket_close_deferred(local_socket);
 #endif
-    if ((thread->syscall_personality !=
-                        THREAD_SYSCALL_LINUX_X86_64 &&
-                    thread->syscall_personality !=
-                        THREAD_SYSCALL_LINUX_AARCH64) ||
-        !thread->linux_clear_tid_address) return;
+    if (thread->syscall_personality != THREAD_SYSCALL_LINUX_X86_64 &&
+        thread->syscall_personality != THREAD_SYSCALL_LINUX_AARCH64)
+        return;
     thread_t *current = sched_current();
-    /* The user virtual address is directly accessible only in the active
-     * address space. External supervisor kills must not dereference it. */
+    /* User memory is directly accessible only in the active address space.
+     * External supervisor kills must not dereference it; robust cleanup then
+     * remains a documented limitation for those exits. */
     if (!current || current->pml4 != thread->pml4) return;
+
+    uint64_t robust_head = thread->linux_robust_list_head;
+    uint64_t robust_length = thread->linux_robust_list_length;
+    thread->linux_robust_list_head = 0;
+    thread->linux_robust_list_length = 0;
+    if (robust_head && robust_length == 3U * sizeof(uint64_t))
+        linux_robust_list_exit_locked(thread, robust_head);
+
     uint64_t address = thread->linux_clear_tid_address;
     thread->linux_clear_tid_address = 0;
+    if (!address) return;
     if (!user_range(thread, address, sizeof(uint32_t), 1)) return;
     user_access_begin();
     __atomic_store_n((uint32_t *)address, 0, __ATOMIC_SEQ_CST);

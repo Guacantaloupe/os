@@ -426,6 +426,12 @@ _start:
     ldr x9, [sp, #40]
     cmp x9, #24
     b.ne fail_getcpu_robust_stack
+    mov x0, #0
+    mov x1, #24
+    mov x2, #0
+    mov x8, #99
+    svc #0
+    cbnz x0, fail_getcpu_robust_stack
     add sp, sp, #64
     adr x1, getcpu_robust_pass
     mov x0, #1
