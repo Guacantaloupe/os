@@ -933,34 +933,134 @@ __declspec(dllexport) int FreeEnvironmentStringsW(uint16_t *environment) {
     return 0;
 }
 
+/* Bounded Win32 path resolution.  The kernel VFS bridge accepts only
+ * absolute ASCII paths; this user-mode layer supplies a process-local current
+ * directory and collapses . and .. before the kernel sees the path. */
+#define WIN32_PATH_CHARS 260U
+static uint16_t win32_current_directory[WIN32_PATH_CHARS] = {
+    '/', 'e', 'x', 't', 0
+};
+static uint16_t win32_path_scratch_a[WIN32_PATH_CHARS];
+static uint16_t win32_path_scratch_b[WIN32_PATH_CHARS];
+
+static int win32_path_is_separator(uint16_t c) {
+    return c == '/' || c == '\\';
+}
+
+static int win32_resolve_path_w(const uint16_t *input, uint16_t *output) {
+    if (!input || !output) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    uint32_t input_length = 0;
+    while (input_length < WIN32_PATH_CHARS && input[input_length])
+        ++input_length;
+    if (input_length == 0U) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    if (input_length >= WIN32_PATH_CHARS) {
+        SetLastError(WIN32_ERROR_FILENAME_EXCED_RANGE);
+        return -1;
+    }
+    if (input_length >= 2U && win32_path_is_separator(input[0]) &&
+        win32_path_is_separator(input[1])) {
+        /* Preserve device/UNC-shaped paths for the kernel's existing bounded
+         * handling (notably \\.\NUL); they are not resolved against the cwd. */
+        for (uint32_t i = 0; i <= input_length; ++i) output[i] = input[i];
+        return 0;
+    }
+    for (uint32_t i = 0; i < input_length; ++i) {
+        if (input[i] == ':') {
+            SetLastError(WIN32_ERROR_PATH_NOT_FOUND);
+            return -1;
+        }
+    }
+    int absolute = win32_path_is_separator(input[0]);
+    uint32_t out = 0;
+    if (absolute) {
+        output[0] = '/';
+        out = 1;
+    } else {
+        uint32_t cwd_length = 0;
+        while (cwd_length < WIN32_PATH_CHARS &&
+               win32_current_directory[cwd_length])
+            ++cwd_length;
+        if (cwd_length == 0U || cwd_length >= WIN32_PATH_CHARS ||
+            win32_current_directory[0] != '/') {
+            SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+            return -1;
+        }
+        for (uint32_t i = 0; i < cwd_length; ++i)
+            output[i] = win32_current_directory[i];
+        out = cwd_length;
+    }
+    uint32_t i = absolute ? 1U : 0U;
+    while (i < input_length) {
+        while (i < input_length && win32_path_is_separator(input[i])) ++i;
+        if (i >= input_length) break;
+        uint32_t component_start = i;
+        while (i < input_length && !win32_path_is_separator(input[i])) ++i;
+        uint32_t component_length = i - component_start;
+        if (component_length == 1U && input[component_start] == '.') continue;
+        if (component_length == 2U && input[component_start] == '.' &&
+            input[component_start + 1U] == '.') {
+            if (out > 1U) {
+                uint32_t scan = out;
+                while (scan > 1U && output[scan - 1U] != '/') --scan;
+                out = scan > 1U ? scan - 1U : 1U;
+            }
+            continue;
+        }
+        uint32_t separator = out == 1U ? 0U : 1U;
+        uint64_t needed = (uint64_t)out + separator +
+                           component_length + 1U;
+        if (needed > WIN32_PATH_CHARS) {
+            SetLastError(WIN32_ERROR_FILENAME_EXCED_RANGE);
+            return -1;
+        }
+        if (separator) output[out++] = '/';
+        for (uint32_t j = 0; j < component_length; ++j)
+            output[out++] = input[component_start + j];
+    }
+    output[out] = 0;
+    return 0;
+}
+
 __declspec(dllexport) uint32_t GetFileAttributesW(const uint16_t *path) {
+    if (win32_resolve_path_w(path, win32_path_scratch_a) != 0)
+        return 0xFFFFFFFFU;
     uint64_t result;
     __asm__ volatile("syscall"
                      : "=a"(result)
                      : "a"((uint64_t)SYS_WIN32_GET_FILE_ATTRIBUTES_W),
-                       "D"((uint64_t)(uintptr_t)path)
+                       "D"((uint64_t)(uintptr_t)win32_path_scratch_a)
                      : "rcx", "r11", "memory");
     return (uint32_t)result;
 }
 
 __declspec(dllexport) int DeleteFileW(const uint16_t *path) {
+    if (win32_resolve_path_w(path, win32_path_scratch_a) != 0) return 0;
     uint64_t result;
     __asm__ volatile("syscall"
                      : "=a"(result)
                      : "a"((uint64_t)SYS_WIN32_DELETE_FILE_W),
-                       "D"((uint64_t)(uintptr_t)path)
+                       "D"((uint64_t)(uintptr_t)win32_path_scratch_a)
                      : "rcx", "r11", "memory");
     return result != 0;
 }
 
 __declspec(dllexport) int MoveFileW(const uint16_t *existing_path,
                                     const uint16_t *new_path) {
+    if (win32_resolve_path_w(existing_path, win32_path_scratch_a) != 0 ||
+        win32_resolve_path_w(new_path, win32_path_scratch_b) != 0)
+        return 0;
     uint64_t result;
     __asm__ volatile("syscall"
                      : "=a"(result)
                      : "a"((uint64_t)SYS_WIN32_MOVE_FILE_W),
-                       "D"((uint64_t)(uintptr_t)existing_path),
-                       "S"((uint64_t)(uintptr_t)new_path)
+                       "D"((uint64_t)(uintptr_t)win32_path_scratch_a),
+                       "S"((uint64_t)(uintptr_t)win32_path_scratch_b)
                      : "rcx", "r11", "memory");
     return result != 0;
 }
@@ -968,21 +1068,23 @@ __declspec(dllexport) int MoveFileW(const uint16_t *existing_path,
 __declspec(dllexport) int CreateDirectoryW(const uint16_t *path,
                                            void *security_attributes) {
     (void)security_attributes;
+    if (win32_resolve_path_w(path, win32_path_scratch_a) != 0) return 0;
     uint64_t result;
     __asm__ volatile("syscall"
                      : "=a"(result)
                      : "a"((uint64_t)SYS_WIN32_CREATE_DIRECTORY_W),
-                       "D"((uint64_t)(uintptr_t)path)
+                       "D"((uint64_t)(uintptr_t)win32_path_scratch_a)
                      : "rcx", "r11", "memory");
     return result != 0;
 }
 
 __declspec(dllexport) int RemoveDirectoryW(const uint16_t *path) {
+    if (win32_resolve_path_w(path, win32_path_scratch_a) != 0) return 0;
     uint64_t result;
     __asm__ volatile("syscall"
                      : "=a"(result)
                      : "a"((uint64_t)SYS_WIN32_REMOVE_DIRECTORY_W),
-                       "D"((uint64_t)(uintptr_t)path)
+                       "D"((uint64_t)(uintptr_t)win32_path_scratch_a)
                      : "rcx", "r11", "memory");
     return result != 0;
 }
@@ -991,6 +1093,8 @@ __declspec(dllexport) void *CreateFileW(
     const uint16_t *path, uint32_t desired_access, uint32_t share_mode,
     void *security_attributes, uint32_t creation_disposition,
     uint32_t flags_and_attributes, void *template_file) {
+    if (win32_resolve_path_w(path, win32_path_scratch_a) != 0)
+        return (void *)(intptr_t)-1;
     uint64_t result;
     register uint64_t r10 __asm__("r10") =
         (uint64_t)(uintptr_t)security_attributes;
@@ -1002,7 +1106,7 @@ __declspec(dllexport) void *CreateFileW(
     __asm__ volatile("syscall"
                      : "=a"(result)
                      : "a"((uint64_t)SYS_WIN32_CREATE_FILE_W),
-                       "D"((uint64_t)(uintptr_t)path),
+                       "D"((uint64_t)(uintptr_t)win32_path_scratch_a),
                        "S"((uint64_t)desired_access),
                        "d"((uint64_t)share_mode), "r"(r10), "r"(r8),
                        "r"(r9)
@@ -2341,16 +2445,10 @@ __declspec(dllexport) void * FindFirstFileW(
         return (void *)(intptr_t)-1;
     }
     uint16_t normalized[WIN32_FIND_PATH_CHARS];
-    uint32_t length = 0;
-    while (length < WIN32_FIND_PATH_CHARS && path[length]) {
-        normalized[length] = path[length] == '\\' ? '/' : path[length];
-        ++length;
-    }
-    if (length == WIN32_FIND_PATH_CHARS) {
-        SetLastError(WIN32_ERROR_FILENAME_EXCED_RANGE);
+    if (win32_resolve_path_w(path, normalized) != 0)
         return (void *)(intptr_t)-1;
-    }
-    normalized[length] = 0;
+    uint32_t length = 0;
+    while (length < WIN32_FIND_PATH_CHARS && normalized[length]) ++length;
     while (length > 1U && normalized[length - 1U] == '/')
         normalized[--length] = 0;
     if (length == 0U || normalized[0] != '/') {
@@ -2455,4 +2553,59 @@ __declspec(dllexport) int FindClose(void * handle) {
     }
     win32_find_searches[slot].used = 0;
     return 1;
+}
+
+__declspec(dllexport) uint32_t GetCurrentDirectoryW(
+    uint32_t buffer_length, uint16_t *buffer) {
+    uint32_t length = 0;
+    while (length < WIN32_PATH_CHARS && win32_current_directory[length])
+        ++length;
+    uint32_t required = length + 1U;
+    if (!buffer || buffer_length < required) return required;
+    for (uint32_t i = 0; i <= length; ++i)
+        buffer[i] = win32_current_directory[i];
+    return length;
+}
+
+__declspec(dllexport) uint32_t GetCurrentDirectoryA(
+    uint32_t buffer_length, char *buffer) {
+    int32_t required = WideCharToMultiByte(
+        WIN32_CP_ACP, 0, win32_current_directory, -1, 0, 0, 0, 0);
+    if (required <= 0) return 0;
+    if (!buffer || buffer_length < (uint32_t)required)
+        return (uint32_t)required;
+    int32_t capacity = buffer_length > 0x7FFFFFFFU
+                           ? 0x7FFFFFFF
+                           : (int32_t)buffer_length;
+    int32_t converted = WideCharToMultiByte(
+        WIN32_CP_ACP, 0, win32_current_directory, -1, buffer, capacity, 0, 0);
+    if (converted <= 0) return 0;
+    return (uint32_t)(converted - 1);
+}
+
+__declspec(dllexport) int SetCurrentDirectoryW(const uint16_t *path) {
+    uint16_t resolved[WIN32_PATH_CHARS];
+    if (win32_resolve_path_w(path, resolved) != 0) return 0;
+    uint32_t attributes = GetFileAttributesW(resolved);
+    if (attributes == 0xFFFFFFFFU) return 0;
+    if (!(attributes & WIN32_FILE_ATTRIBUTE_DIRECTORY)) {
+        SetLastError(WIN32_ERROR_DIRECTORY);
+        return 0;
+    }
+    uint32_t length = 0;
+    while (length < WIN32_PATH_CHARS && resolved[length]) ++length;
+    if (length == 0U || length >= WIN32_PATH_CHARS) {
+        SetLastError(WIN32_ERROR_FILENAME_EXCED_RANGE);
+        return 0;
+    }
+    for (uint32_t i = 0; i <= length; ++i)
+        win32_current_directory[i] = resolved[i];
+    return 1;
+}
+
+__declspec(dllexport) int SetCurrentDirectoryA(const char *path) {
+    uint16_t wide_path[WIN32_PATH_CHARS];
+    if (win32_ansi_path_to_wide(path, wide_path, WIN32_PATH_CHARS) != 0)
+        return 0;
+    return SetCurrentDirectoryW(wide_path);
 }

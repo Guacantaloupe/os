@@ -767,6 +767,98 @@ __attribute__((used)) int win32_find_file_test(void) {
     return 1;
 }
 
+__attribute__((used)) int win32_current_directory_test(void) {
+    static const char pass_message[] =
+        "Win32 current-directory and relative path bridge PASS\n";
+    uint32_t written = 0;
+    uint16_t buffer[260];
+    char ansi_buffer[260];
+    win32_find_data_w_t data;
+
+    if (GetCurrentDirectoryW(260U, buffer) != 4U ||
+        lstrcmpW(buffer, (const uint16_t *)L"/ext") != 0)
+        return 0;
+    if (GetCurrentDirectoryW(0U, 0) != 5U) return 0;
+    if (GetCurrentDirectoryW(4U, buffer) != 5U) return 0;
+
+    if (!CreateDirectoryW((const uint16_t *)L"/ext/win32-cwd", 0) &&
+        GetLastError() != WIN32_ERROR_ALREADY_EXISTS)
+        return 0;
+    if (!SetCurrentDirectoryW((const uint16_t *)L"/ext/win32-cwd")) return 0;
+    if (GetCurrentDirectoryW(260U, buffer) != 14U ||
+        lstrcmpW(buffer, (const uint16_t *)L"/ext/win32-cwd") != 0)
+        return 0;
+    if (GetCurrentDirectoryW(0U, 0) != 15U) return 0;
+
+    if (!win32_find_test_make_file((const uint16_t *)L"plain.txt")) return 0;
+    uint32_t attributes = GetFileAttributesW((const uint16_t *)L"plain.txt");
+    if (attributes == 0xFFFFFFFFU ||
+        (attributes & WIN32_FILE_ATTRIBUTE_DIRECTORY))
+        return 0;
+    if (SetCurrentDirectoryW((const uint16_t *)L"plain.txt")) return 0;
+    if (GetCurrentDirectoryW(260U, buffer) != 14U ||
+        lstrcmpW(buffer, (const uint16_t *)L"/ext/win32-cwd") != 0)
+        return 0;
+    if (SetCurrentDirectoryW((const uint16_t *)L"does-not-exist")) return 0;
+    if (GetCurrentDirectoryW(260U, buffer) != 14U ||
+        lstrcmpW(buffer, (const uint16_t *)L"/ext/win32-cwd") != 0)
+        return 0;
+
+    if (!CreateDirectoryW((const uint16_t *)L"sub", 0) &&
+        GetLastError() != WIN32_ERROR_ALREADY_EXISTS)
+        return 0;
+    attributes = GetFileAttributesW((const uint16_t *)L"sub");
+    if (attributes == 0xFFFFFFFFU ||
+        !(attributes & WIN32_FILE_ATTRIBUTE_DIRECTORY))
+        return 0;
+    if (!SetCurrentDirectoryW((const uint16_t *)L"sub")) return 0;
+    if (GetCurrentDirectoryW(260U, buffer) != 18U ||
+        lstrcmpW(buffer, (const uint16_t *)L"/ext/win32-cwd/sub") != 0)
+        return 0;
+    if (!SetCurrentDirectoryW((const uint16_t *)L"..")) return 0;
+
+    void *handle = FindFirstFileW((const uint16_t *)L"plain.txt", &data);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    if (lstrcmpiW(data.cFileName, (const uint16_t *)L"plain.txt") != 0 ||
+        (data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) ||
+        data.nFileSizeLow != 5U) {
+        (void)FindClose(handle);
+        return 0;
+    }
+    if (!FindClose(handle)) return 0;
+    handle = FindFirstFileW((const uint16_t *)L"*.txt", &data);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    if (!FindClose(handle)) return 0;
+
+    if (!MoveFileW((const uint16_t *)L"plain.txt",
+                   (const uint16_t *)L"moved.txt"))
+        return 0;
+    if (GetFileAttributesW((const uint16_t *)L"plain.txt") != 0xFFFFFFFFU)
+        return 0;
+    attributes = GetFileAttributesW((const uint16_t *)L"moved.txt");
+    if (attributes == 0xFFFFFFFFU ||
+        (attributes & WIN32_FILE_ATTRIBUTE_DIRECTORY))
+        return 0;
+    if (!DeleteFileW((const uint16_t *)L"moved.txt")) return 0;
+    if (!RemoveDirectoryW((const uint16_t *)L"sub")) return 0;
+
+    if (!SetCurrentDirectoryA("/ext/win32-cwd")) return 0;
+    if (GetCurrentDirectoryA(260U, ansi_buffer) != 14U ||
+        lstrcmpA(ansi_buffer, "/ext/win32-cwd") != 0)
+        return 0;
+    if (GetCurrentDirectoryA(0U, 0) != 15U) return 0;
+    if (!SetCurrentDirectoryA("/ext")) return 0;
+    if (GetCurrentDirectoryW(260U, buffer) != 4U ||
+        lstrcmpW(buffer, (const uint16_t *)L"/ext") != 0)
+        return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -846,6 +938,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (written != (uint32_t)(sizeof(extension_pass_message) - 1U)) return 0;
     if (!win32_time_conversion_test()) return 0;
     if (!win32_find_file_test()) return 0;
+    if (!win32_current_directory_test()) return 0;
     return 1;
 }
 

@@ -78,6 +78,23 @@ compatibility. The machine-readable component inventory is
   zero. The Win32 smoke stack was enlarged from one 4 KiB page to 16 pages
   (64 KiB) for the deeper test call chain; general Windows process stack sizing
   is unchanged.
+- The Win32 user-mode path layer now supports a process-local current directory
+  and relative paths. It exports `GetCurrentDirectoryW/A` and
+  `SetCurrentDirectoryW/A`, and resolves inputs before each W file syscall
+  (`GetFileAttributes`, `CreateFile`, `DeleteFile`, `MoveFile`,
+  `CreateDirectory`, `RemoveDirectory`, and `FindFirstFile`). The default
+  directory is `/ext`; `.` and `..` are collapsed lexically, separators are
+  normalized to `/`, and paths are limited to 260 wide characters.
+  Double-separator-shaped device/UNC paths are handed to the kernel's existing
+  bounded handling (including `\\.\NUL`), while drive-colon paths are rejected.
+  The Win32 smoke checks the initial directory, buffer-size queries,
+  failure-preserves-cwd behavior, relative create/attribute/find/move/delete/
+  remove operations, `..`, and ANSI variants, then prints `Win32
+  current-directory and relative path bridge PASS`; two full QEMU runs pass.
+  Limits: the current directory is static per-process DLL state, there are no
+  Win32 threads or per-thread directories, it is not inherited from the kernel
+  or a parent process, and drive/UNC/`\\?\`/symlink/reparse resolution is not
+  implemented.
 - The Win32 user-mode subset now exports 25 additional kernel32 primitives:
   32/64-bit `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/
   `InterlockedExchangeAdd`/`InterlockedCompareExchange`, the pointer variants

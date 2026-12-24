@@ -170,6 +170,12 @@ KERNEL_WIN32_IMPORT win32_bool_t FindNextFileW(
 KERNEL_WIN32_IMPORT win32_bool_t FindNextFileA(
     win32_handle_t handle, win32_find_data_a_t *find_data);
 KERNEL_WIN32_IMPORT win32_bool_t FindClose(win32_handle_t handle);
+KERNEL_WIN32_IMPORT win32_dword_t GetCurrentDirectoryW(
+    win32_dword_t buffer_length, uint16_t *buffer);
+KERNEL_WIN32_IMPORT win32_dword_t GetCurrentDirectoryA(
+    win32_dword_t buffer_length, char *buffer);
+KERNEL_WIN32_IMPORT win32_bool_t SetCurrentDirectoryW(const uint16_t *path);
+KERNEL_WIN32_IMPORT win32_bool_t SetCurrentDirectoryA(const char *path);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileSizeEx(
     win32_handle_t handle, win32_large_integer_t *size_out);
 KERNEL_WIN32_IMPORT win32_bool_t SetFilePointerEx(
