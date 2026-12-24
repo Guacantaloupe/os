@@ -8652,11 +8652,27 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         t->linux_robust_list_length = a2;
         return 0;
     case LINUX_AARCH64_SYS_GET_ROBUST_LIST: {
-        if (a1 != 0 && a1 != t->id)
-            return (uint64_t)(int64_t)-LINUX_A64_ESRCH;
-        if (!a2 || !a3) return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
-        uint64_t head = t->linux_robust_list_head;
-        uint64_t length = t->linux_robust_list_length;
+        uint64_t head;
+        uint64_t length;
+        if (a1 != 0 && a1 != t->id) {
+            sched_lock();
+            thread_t *target = sched_find_group_member_locked(t, a1);
+            if (!target) {
+                sched_unlock();
+                return (uint64_t)(int64_t)-LINUX_A64_ESRCH;
+            }
+            if (!a2 || !a3) {
+                sched_unlock();
+                return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+            }
+            head = target->linux_robust_list_head;
+            length = target->linux_robust_list_length;
+            sched_unlock();
+        } else {
+            if (!a2 || !a3) return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+            head = t->linux_robust_list_head;
+            length = t->linux_robust_list_length;
+        }
         if (copy_to_user(t, a2, &head, sizeof(head)) != 0 ||
             copy_to_user(t, a3, &length, sizeof(length)) != 0)
             return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
@@ -14607,11 +14623,27 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         t->linux_robust_list_length = a2;
         return 0;
     case LINUX_X86_64_SYS_GET_ROBUST_LIST: {
-        if (a1 != 0 && a1 != t->id)
-            return (uint64_t)(int64_t)-LINUX_ESRCH;
-        if (!a2 || !a3) return (uint64_t)(int64_t)-LINUX_EFAULT;
-        uint64_t head = t->linux_robust_list_head;
-        uint64_t length = t->linux_robust_list_length;
+        uint64_t head;
+        uint64_t length;
+        if (a1 != 0 && a1 != t->id) {
+            sched_lock();
+            thread_t *target = sched_find_group_member_locked(t, a1);
+            if (!target) {
+                sched_unlock();
+                return (uint64_t)(int64_t)-LINUX_ESRCH;
+            }
+            if (!a2 || !a3) {
+                sched_unlock();
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+            }
+            head = target->linux_robust_list_head;
+            length = target->linux_robust_list_length;
+            sched_unlock();
+        } else {
+            if (!a2 || !a3) return (uint64_t)(int64_t)-LINUX_EFAULT;
+            head = t->linux_robust_list_head;
+            length = t->linux_robust_list_length;
+        }
         if (copy_to_user(t, a2, &head, sizeof(head)) != 0 ||
             copy_to_user(t, a3, &length, sizeof(length)) != 0)
             return (uint64_t)(int64_t)-LINUX_EFAULT;

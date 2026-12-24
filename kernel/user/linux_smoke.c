@@ -179,11 +179,17 @@ static int linux_getcpu_robust_contract(void) {
 #define LINUX_SMOKE_FUTEX_TID_MASK 0x3FFFFFFFU
 #define LINUX_SMOKE_FUTEX_OWNER_DIED 0x40000000U
 
+struct linux_smoke_robust_lock {
+    u64 next;
+    u32 futex;
+    u32 padding;
+};
+
 static unsigned char linux_smoke_robust_stack[16384]
     __attribute__((aligned(16)));
 static u64 linux_smoke_robust_head[3] __attribute__((aligned(16)));
-static u64 linux_smoke_robust_node __attribute__((aligned(16)));
-static u32 linux_smoke_robust_futex __attribute__((aligned(4)));
+static struct linux_smoke_robust_lock linux_smoke_robust_locks[2]
+    __attribute__((aligned(16)));
 static volatile u32 linux_smoke_robust_child_ready;
 static volatile u32 linux_smoke_robust_child_failed;
 static volatile u32 linux_smoke_robust_parent_waiting;
@@ -229,6 +235,12 @@ static int linux_smoke_wait_child_tid_clear(void) {
     return 0;
 }
 
+static int linux_smoke_robust_abort_child(void) {
+    __atomic_store_n(&linux_smoke_robust_parent_waiting, 1U, __ATOMIC_RELEASE);
+    (void)linux_smoke_wait_child_tid_clear();
+    return 0;
+}
+
 __attribute__((noinline, used))
 static void linux_smoke_robust_child_main(void) {
     s64 tid = linux_syscall3(LINUX_X86_64_SYS_GETTID, 0, 0, 0);
@@ -241,13 +253,16 @@ static void linux_smoke_robust_child_main(void) {
     }
     __atomic_store_n(&linux_smoke_robust_child_tid, (u64)tid,
                      __ATOMIC_RELEASE);
-    linux_smoke_robust_head[0] = (u64)&linux_smoke_robust_node;
-    linux_smoke_robust_head[1] =
-        (u64)((s64)(u64)&linux_smoke_robust_futex -
-              (s64)(u64)&linux_smoke_robust_node);
-    linux_smoke_robust_head[2] = 0;
-    linux_smoke_robust_node = (u64)&linux_smoke_robust_head[0];
-    __atomic_store_n(&linux_smoke_robust_futex, (u32)tid, __ATOMIC_RELEASE);
+    linux_smoke_robust_locks[0].next =
+        (u64)&linux_smoke_robust_head[0];
+    linux_smoke_robust_locks[1].next = 0;
+    __atomic_store_n(&linux_smoke_robust_locks[0].futex, (u32)tid,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&linux_smoke_robust_locks[1].futex, (u32)tid,
+                     __ATOMIC_RELEASE);
+    linux_smoke_robust_head[0] = (u64)&linux_smoke_robust_locks[0];
+    linux_smoke_robust_head[1] = 8;
+    linux_smoke_robust_head[2] = (u64)&linux_smoke_robust_locks[1];
     if (linux_syscall3(LINUX_X86_64_SYS_SET_ROBUST_LIST,
                        (u64)&linux_smoke_robust_head[0], 24, 0) != 0) {
         __atomic_store_n(&linux_smoke_robust_child_failed, 1U,
@@ -272,7 +287,10 @@ static int linux_robust_list_cleanup_contract(void) {
     __atomic_store_n(&linux_smoke_robust_child_tid_word, 0U,
                      __ATOMIC_RELEASE);
     __atomic_store_n(&linux_smoke_robust_child_tid, 0U, __ATOMIC_RELEASE);
-    __atomic_store_n(&linux_smoke_robust_futex, 0U, __ATOMIC_RELEASE);
+    __atomic_store_n(&linux_smoke_robust_locks[0].futex, 0U,
+                     __ATOMIC_RELEASE);
+    __atomic_store_n(&linux_smoke_robust_locks[1].futex, 0U,
+                     __ATOMIC_RELEASE);
     u64 flags = LINUX_X86_64_CLONE_VM | LINUX_X86_64_CLONE_FS |
                 LINUX_X86_64_CLONE_FILES | LINUX_X86_64_CLONE_SIGHAND |
                 LINUX_X86_64_CLONE_THREAD | LINUX_X86_64_CLONE_SYSVSEM |
@@ -293,35 +311,48 @@ static int linux_robust_list_cleanup_contract(void) {
         }
         (void)linux_syscall3(LINUX_X86_64_SYS_SCHED_YIELD, 0, 0, 0);
     }
-    if (!ready) return 0;
-    if (__atomic_load_n(&linux_smoke_robust_child_failed, __ATOMIC_ACQUIRE)) {
-        (void)linux_smoke_wait_child_tid_clear();
+    if (!ready) {
+        __atomic_store_n(&linux_smoke_robust_parent_waiting, 1U,
+                         __ATOMIC_RELEASE);
         return 0;
     }
+    if (__atomic_load_n(&linux_smoke_robust_child_failed, __ATOMIC_ACQUIRE))
+        return linux_smoke_robust_abort_child();
     u64 child_tid = __atomic_load_n(&linux_smoke_robust_child_tid,
                                     __ATOMIC_ACQUIRE);
     u32 expected = (u32)child_tid;
     if (child_tid == 0U || (u64)expected != child_tid ||
         __atomic_load_n(&linux_smoke_robust_child_tid_word,
                         __ATOMIC_ACQUIRE) != expected ||
-        __atomic_load_n(&linux_smoke_robust_futex,
-                        __ATOMIC_ACQUIRE) != expected) {
-        __atomic_store_n(&linux_smoke_robust_parent_waiting, 1U,
-                         __ATOMIC_RELEASE);
-        (void)linux_smoke_wait_child_tid_clear();
-        return 0;
-    }
+        __atomic_load_n(&linux_smoke_robust_locks[0].futex,
+                        __ATOMIC_ACQUIRE) != expected ||
+        __atomic_load_n(&linux_smoke_robust_locks[1].futex,
+                        __ATOMIC_ACQUIRE) != expected)
+        return linux_smoke_robust_abort_child();
+    u64 observed_head = 0;
+    u64 observed_length = 0;
+    if (linux_syscall3(LINUX_X86_64_SYS_GET_ROBUST_LIST, child_tid,
+                       (u64)&observed_head, (u64)&observed_length) != 0 ||
+        observed_head != (u64)&linux_smoke_robust_head[0] ||
+        observed_length != 24U)
+        return linux_smoke_robust_abort_child();
     __atomic_store_n(&linux_smoke_robust_parent_waiting, 1U,
                      __ATOMIC_RELEASE);
     linux_x86_64_timespec_t timeout = {2, 0};
     s64 wait_rc = linux_syscall6(
-        LINUX_X86_64_SYS_FUTEX, (u64)&linux_smoke_robust_futex,
+        LINUX_X86_64_SYS_FUTEX,
+        (u64)&linux_smoke_robust_locks[0].futex,
         LINUX_SMOKE_FUTEX_WAIT_PRIVATE, expected, (u64)&timeout, 0, 0);
     int child_cleared = linux_smoke_wait_child_tid_clear();
-    u32 value = __atomic_load_n(&linux_smoke_robust_futex, __ATOMIC_ACQUIRE);
+    u32 value0 = __atomic_load_n(&linux_smoke_robust_locks[0].futex,
+                                 __ATOMIC_ACQUIRE);
+    u32 value1 = __atomic_load_n(&linux_smoke_robust_locks[1].futex,
+                                 __ATOMIC_ACQUIRE);
     return wait_rc == 0 && child_cleared &&
-           (value & LINUX_SMOKE_FUTEX_TID_MASK) == 0U &&
-           (value & LINUX_SMOKE_FUTEX_OWNER_DIED) != 0U;
+           (value0 & LINUX_SMOKE_FUTEX_TID_MASK) == 0U &&
+           (value0 & LINUX_SMOKE_FUTEX_OWNER_DIED) != 0U &&
+           (value1 & LINUX_SMOKE_FUTEX_TID_MASK) == 0U &&
+           (value1 & LINUX_SMOKE_FUTEX_OWNER_DIED) != 0U;
 }
 
 __attribute__((noreturn)) void _start(void) {
