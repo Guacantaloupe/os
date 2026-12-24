@@ -5,6 +5,7 @@
 
 #include "win32_memory.h"
 #include "win32_time.h"
+#include "win32_find.h"
 
 #if defined(_WIN32) && !defined(KERNEL_WIN32_SHIM_BUILD)
 #define KERNEL_WIN32_IMPORT __declspec(dllimport)
@@ -41,10 +42,16 @@ typedef int64_t win32_long64_t;
 #define WIN32_ERROR_INVALID_PARAMETER 87U
 #define WIN32_ERROR_ACCESS_DENIED 5U
 #define WIN32_ERROR_FILE_NOT_FOUND 2U
+#define WIN32_ERROR_PATH_NOT_FOUND 3U
+#define WIN32_ERROR_TOO_MANY_OPEN_FILES 4U
+#define WIN32_ERROR_INVALID_HANDLE 6U
+#define WIN32_ERROR_DIRECTORY 267U
+#define WIN32_ERROR_FILENAME_EXCED_RANGE 206U
 #define WIN32_ERROR_NOT_SAME_DEVICE 17U
 #define WIN32_ERROR_ALREADY_EXISTS 183U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
 #define WIN32_ERROR_NO_MORE_ITEMS 259U
+#define WIN32_ERROR_NO_MORE_FILES WIN32_ERROR_NO_MORE_ITEMS
 #define WIN32_ERROR_INVALID_ADDRESS 487U
 #define WIN32_ERROR_NOACCESS 998U
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
@@ -154,6 +161,15 @@ KERNEL_WIN32_IMPORT win32_bool_t WriteFile(
     win32_handle_t handle, const void *buffer, win32_dword_t bytes_to_write,
     win32_dword_t *bytes_written, void *overlapped);
 KERNEL_WIN32_IMPORT win32_bool_t CloseHandle(win32_handle_t handle);
+KERNEL_WIN32_IMPORT win32_handle_t FindFirstFileW(
+    const uint16_t *path, win32_find_data_w_t *find_data);
+KERNEL_WIN32_IMPORT win32_handle_t FindFirstFileA(
+    const char *path, win32_find_data_a_t *find_data);
+KERNEL_WIN32_IMPORT win32_bool_t FindNextFileW(
+    win32_handle_t handle, win32_find_data_w_t *find_data);
+KERNEL_WIN32_IMPORT win32_bool_t FindNextFileA(
+    win32_handle_t handle, win32_find_data_a_t *find_data);
+KERNEL_WIN32_IMPORT win32_bool_t FindClose(win32_handle_t handle);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileSizeEx(
     win32_handle_t handle, win32_large_integer_t *size_out);
 KERNEL_WIN32_IMPORT win32_bool_t SetFilePointerEx(

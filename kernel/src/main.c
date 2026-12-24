@@ -1798,21 +1798,23 @@ static void windows_pe_win32_console_selftest(void) {
     }
 
     const uint64_t stack_top = 0x80000000ULL;
-    uint64_t stack = pmm_alloc_user_frames(1);
+    const uint64_t stack_pages = 16U;
+    uint64_t stack = pmm_alloc_user_frames(stack_pages);
     if (!stack) {
         vmm_destroy_addrspace(pml4);
         kpanic("Win32 PE console stack allocation failed");
     }
-    if (vmm_map_user_owned(pml4, stack_top - PAGE_SIZE, stack, 1) != 0) {
-        pmm_free_user_owned_frame(stack);
+    if (vmm_map_user_owned_range(pml4, stack_top - stack_pages * PAGE_SIZE,
+                                 stack, stack_pages, 1, 0) != 0) {
+        pmm_free_frames(stack, stack_pages);
         vmm_destroy_addrspace(pml4);
         kpanic("Win32 PE console stack mapping failed");
     }
     const uint64_t entry_rsp = stack_top - 5U * sizeof(uint64_t);
     uint8_t *stack_alias = (uint8_t *)pmm_phys_to_virt(stack);
-    memset(stack_alias, 0, PAGE_SIZE);
-    *(uint64_t *)(stack_alias + PAGE_SIZE - 5U * sizeof(uint64_t)) =
-        UINT64_MAX;
+    memset(stack_alias, 0, (size_t)(stack_pages * PAGE_SIZE));
+    *(uint64_t *)(stack_alias + stack_pages * PAGE_SIZE -
+                  5U * sizeof(uint64_t)) = UINT64_MAX;
 
     win64_loaded_image_t windows_modules[4];
     for (uint32_t i = 0; i < loaded_module_count; ++i) {
@@ -1863,7 +1865,8 @@ static void windows_pe_win32_console_selftest(void) {
      * ANSI path/command-line wrappers, environment lookups, directory
      * creation/removal through both ANSI and UTF-16 paths, startup
      * information, ANSI environment-string allocation/free, performance
-     * counter/frequency monotonicity, and FILETIME progression. */
+     * counter/frequency monotonicity, FILETIME progression, and bounded
+     * directory enumeration. */
     const uint64_t expected = ((uint64_t)35U << 32) | 0x7FFFFFFU;
     uint64_t deadline = apic_ticks() + 100U;
     int result_seen = 0;

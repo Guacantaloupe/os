@@ -97,6 +97,9 @@ enum {
     SYS_WIN32_VIRTUAL_ALLOC = 108,
     /* Win32 VirtualFree(address, actual_size, free_type); kernel32 tracks size. */
     SYS_WIN32_VIRTUAL_FREE = 109,
+    /* Win32 directory enumeration: (wide directory path, entry index,
+     * win32_find_entry_t buffer, buffer size); returns 1/0 or UINT64_MAX. */
+    SYS_WIN32_ENUM_DIRECTORY_W = 110,
     /* Update only PCI Command Memory Space Enable and INTx Disable bits. */
     SYS_DEVICE_PCI_COMMAND_UPDATE = 61,
     /* SYS_DMA_MAP_AUTO_ALIGNED(..., permissions, packed_options) returns an

@@ -5,6 +5,7 @@
 #include "../time/clock.h"
 #include "../../include/abi/syscall.h"
 #include "../../include/abi/win32_memory.h"
+#include "../../include/abi/win32_find.h"
 #include "../../include/abi/linux_stack.h"
 #include "../../include/abi/driver_manager_service.h"
 
@@ -15170,6 +15171,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_VIRTUAL_PROTECT &&
         num != SYS_WIN32_VIRTUAL_ALLOC &&
         num != SYS_WIN32_VIRTUAL_FREE &&
+        num != SYS_WIN32_ENUM_DIRECTORY_W &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
 #endif
@@ -15430,6 +15432,115 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         }
 #else
         return 0;
+#endif
+    case SYS_WIN32_ENUM_DIRECTORY_W:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return UINT64_MAX;
+        if (!(t->windows_vfs_rights & THREAD_WINDOWS_VFS_READ)) {
+            windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+            return UINT64_MAX;
+        }
+        if (a4 < sizeof(win32_find_entry_t)) {
+            windows_set_last_error(t, 122U); /* ERROR_INSUFFICIENT_BUFFER */
+            return UINT64_MAX;
+        }
+        {
+            char path[WINDOWS_PATH_MAX];
+            if (windows_copy_vfs_path(t, a1, path) != 0) {
+                windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+                return UINT64_MAX;
+            }
+            if (!windows_vfs_path_in_root(path, t->windows_vfs_read_root)) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return UINT64_MAX;
+            }
+            win32_find_entry_t record;
+            int found = 0;
+            int failed = 0;
+            uint64_t vfs_flags = linux_vfs_lock_acquire();
+            vfs_node_info_t directory_info;
+            if (vfs_stat(path, &directory_info) != 0) {
+                failed = -1;
+            } else if (!(directory_info.flags & VFS_NODE_DIRECTORY)) {
+                failed = -2;
+            } else {
+                vfs_dir_t *directory = 0;
+                if (vfs_opendir(path, &directory) != 0) {
+                    failed = -1;
+                } else {
+                    uint64_t remaining = a2;
+                    for (;;) {
+                        vfs_dirent_t entry;
+                        int read_result = vfs_readdir(directory, &entry);
+                        if (read_result < 0) {
+                            failed = -1;
+                            break;
+                        }
+                        if (read_result == 0) break;
+                        if (strcmp(entry.name, ".") == 0 ||
+                            strcmp(entry.name, "..") == 0)
+                            continue;
+                        if (remaining) {
+                            --remaining;
+                            continue;
+                        }
+                        size_t name_length = strlen(entry.name);
+                        if (name_length >= sizeof(record.name))
+                            name_length = sizeof(record.name) - 1U;
+                        memset(&record, 0, sizeof(record));
+                        record.name_length = (uint32_t)name_length;
+                        memcpy(record.name, entry.name, name_length);
+                        record.name[name_length] = '\0';
+                        int is_directory =
+                            (entry.node.flags & VFS_NODE_DIRECTORY) != 0;
+                        record.size = is_directory ? 0 : entry.node.size;
+                        char child[WINDOWS_PATH_MAX];
+                        size_t directory_length = strlen(path);
+                        size_t needed = directory_length +
+                                        (directory_length == 1U ? 0U : 1U) +
+                                        name_length + 1U;
+                        if (needed <= sizeof(child)) {
+                            size_t offset = directory_length;
+                            memcpy(child, path, directory_length);
+                            if (directory_length != 1U) child[offset++] = '/';
+                            memcpy(child + offset, entry.name,
+                                   name_length + 1U);
+                            vfs_node_info_t child_info;
+                            if (vfs_stat(child, &child_info) == 0) {
+                                is_directory =
+                                    (child_info.flags & VFS_NODE_DIRECTORY) != 0;
+                                record.size = is_directory
+                                                  ? 0
+                                                  : child_info.size;
+                            }
+                        }
+                        record.attributes = is_directory
+                                                ? WIN32_FILE_ATTRIBUTE_DIRECTORY
+                                                : WIN32_FILE_ATTRIBUTE_NORMAL;
+                        found = 1;
+                        break;
+                    }
+                    if (vfs_closedir(directory) != 0) failed = -1;
+                }
+            }
+            linux_vfs_lock_release(vfs_flags);
+            if (failed) {
+                windows_set_last_error(t, failed == -2 ? 267U : 2U);
+                return UINT64_MAX;
+            }
+            if (!found) {
+                windows_set_last_error(t, 259U); /* ERROR_NO_MORE_FILES */
+                return 0;
+            }
+            if (copy_to_user(t, a3, &record, sizeof(record)) != 0) {
+                windows_set_last_error(t, 487U); /* ERROR_INVALID_ADDRESS */
+                return UINT64_MAX;
+            }
+            return 1;
+        }
+#else
+        return UINT64_MAX;
 #endif
     case SYS_WIN32_CREATE_FILE_W:
 #if defined(__x86_64__)

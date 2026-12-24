@@ -655,6 +655,118 @@ __attribute__((used)) int win32_time_conversion_test(void) {
     return 1;
 }
 
+static int win32_find_test_make_file(const uint16_t *path) {
+    void *handle = CreateFileW(
+        path, WIN32_GENERIC_WRITE, 0, 0, WIN32_CREATE_ALWAYS,
+        WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    uint32_t written = 0;
+    int ok = WriteFile(handle, "hello", 5U, &written, 0) && written == 5U;
+    if (!CloseHandle(handle)) ok = 0;
+    return ok;
+}
+
+__attribute__((used)) int win32_find_file_test(void) {
+    static const char find_pass_message[] =
+        "Win32 FindFirstFile/FindNextFile/FindClose bridge PASS\n";
+    uint32_t written = 0;
+    win32_find_data_w_t data;
+    win32_find_data_a_t ansi_data;
+
+    if (sizeof(win32_find_data_w_t) != 592U ||
+        sizeof(win32_find_data_a_t) != 320U ||
+        sizeof(win32_find_entry_t) != 272U)
+        return 0;
+
+    if (!CreateDirectoryW((const uint16_t *)L"/ext/win32-find", 0) &&
+        GetLastError() != WIN32_ERROR_ALREADY_EXISTS)
+        return 0;
+    if (!CreateDirectoryW((const uint16_t *)L"/ext/win32-find/sub", 0) &&
+        GetLastError() != WIN32_ERROR_ALREADY_EXISTS)
+        return 0;
+    if (!win32_find_test_make_file(
+            (const uint16_t *)L"/ext/win32-find/alpha.txt"))
+        return 0;
+    if (!win32_find_test_make_file(
+            (const uint16_t *)L"/ext/win32-find/beta.log"))
+        return 0;
+
+    void *handle = FindFirstFileW(
+        (const uint16_t *)L"/ext/win32-find/*.*", &data);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    int saw_alpha = 0, saw_beta = 0, saw_sub = 0, done = 0;
+    for (uint32_t iteration = 0; iteration < 32U; ++iteration) {
+        if (lstrcmpiW(data.cFileName, (const uint16_t *)L"alpha.txt") == 0) {
+            saw_alpha = 1;
+            if (data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY)
+                return 0;
+            if (data.nFileSizeHigh != 0U || data.nFileSizeLow != 5U)
+                return 0;
+        } else if (lstrcmpiW(data.cFileName,
+                             (const uint16_t *)L"beta.log") == 0) {
+            saw_beta = 1;
+            if (data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY)
+                return 0;
+        } else if (lstrcmpiW(data.cFileName,
+                             (const uint16_t *)L"sub") == 0) {
+            saw_sub = 1;
+            if (!(data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY))
+                return 0;
+        } else if (lstrcmpiW(data.cFileName, (const uint16_t *)L".") == 0 ||
+                   lstrcmpiW(data.cFileName, (const uint16_t *)L"..") == 0) {
+            return 0;
+        }
+        if (!FindNextFileW(handle, &data)) {
+            if (GetLastError() != WIN32_ERROR_NO_MORE_FILES) return 0;
+            done = 1;
+            break;
+        }
+    }
+    if (!done) return 0;
+    if (!FindClose(handle)) return 0;
+    if (!saw_alpha || !saw_beta || !saw_sub) return 0;
+
+    handle = FindFirstFileW(
+        (const uint16_t *)L"/ext/win32-find/*.txt", &data);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    if (lstrcmpiW(data.cFileName, (const uint16_t *)L"alpha.txt") != 0)
+        return 0;
+    if (data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) return 0;
+    if (data.nFileSizeLow != 5U) return 0;
+    if (FindNextFileW(handle, &data)) return 0;
+    if (GetLastError() != WIN32_ERROR_NO_MORE_FILES) return 0;
+    if (!FindClose(handle)) return 0;
+
+    handle = FindFirstFileW(
+        (const uint16_t *)L"/ext/win32-find/alpha.txt", &data);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    if (lstrcmpiW(data.cFileName, (const uint16_t *)L"alpha.txt") != 0)
+        return 0;
+    if (!FindClose(handle)) return 0;
+
+    handle = FindFirstFileW(
+        (const uint16_t *)L"/ext/win32-find/missing*", &data);
+    if (handle != WIN32_INVALID_HANDLE_VALUE) return 0;
+    if (GetLastError() != WIN32_ERROR_FILE_NOT_FOUND) return 0;
+
+    handle = FindFirstFileA("/ext/win32-find/alpha*", &ansi_data);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    if (lstrcmpiA(ansi_data.cFileName, "alpha.txt") != 0) return 0;
+    if (FindNextFileA(handle, &ansi_data)) return 0;
+    if (GetLastError() != WIN32_ERROR_NO_MORE_FILES) return 0;
+    if (!FindClose(handle)) return 0;
+
+    SetLastError(0);
+    if (FindClose((void *)0) != 0) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_HANDLE) return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), find_pass_message,
+                   (uint32_t)(sizeof(find_pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(find_pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -733,6 +845,7 @@ __attribute__((used)) int win32_extensions_test(void) {
         return 0;
     if (written != (uint32_t)(sizeof(extension_pass_message) - 1U)) return 0;
     if (!win32_time_conversion_test()) return 0;
+    if (!win32_find_file_test()) return 0;
     return 1;
 }
 

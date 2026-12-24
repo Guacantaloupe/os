@@ -1,0 +1,56 @@
+#ifndef KERNEL_ABI_WIN32_FIND_H
+#define KERNEL_ABI_WIN32_FIND_H
+
+#include <stdint.h>
+
+#include "win32_time.h"
+
+#ifndef WIN32_FILE_ATTRIBUTE_NORMAL
+#define WIN32_FILE_ATTRIBUTE_NORMAL 0x80U
+#endif
+#ifndef WIN32_FILE_ATTRIBUTE_DIRECTORY
+#define WIN32_FILE_ATTRIBUTE_DIRECTORY 0x10U
+#endif
+
+/* Bounded search-handle table in the x86-64 kernel32 shim. */
+#define WIN32_FIND_SEARCH_LIMIT 8U
+#define WIN32_FIND_ENTRY_NAME_MAX 256U
+
+/* Kernel32 -> kernel directory-enumeration record.  The path is provided by
+ * the shim as an absolute ASCII UTF-16 string and the returned name is UTF-8. */
+typedef struct {
+    uint64_t size;
+    uint32_t attributes;
+    uint32_t name_length;
+    char name[WIN32_FIND_ENTRY_NAME_MAX];
+} win32_find_entry_t;
+
+/* AMD64 WIN32_FIND_DATAW layout (592 bytes). */
+typedef struct {
+    uint32_t dwFileAttributes;
+    win32_file_time_t ftCreationTime;
+    win32_file_time_t ftLastAccessTime;
+    win32_file_time_t ftLastWriteTime;
+    uint32_t nFileSizeHigh;
+    uint32_t nFileSizeLow;
+    uint32_t dwReserved0;
+    uint32_t dwReserved1;
+    uint16_t cFileName[260];
+    uint16_t cAlternateFileName[14];
+} win32_find_data_w_t;
+
+/* AMD64 WIN32_FIND_DATAA layout (320 bytes with trailing padding). */
+typedef struct {
+    uint32_t dwFileAttributes;
+    win32_file_time_t ftCreationTime;
+    win32_file_time_t ftLastAccessTime;
+    win32_file_time_t ftLastWriteTime;
+    uint32_t nFileSizeHigh;
+    uint32_t nFileSizeLow;
+    uint32_t dwReserved0;
+    uint32_t dwReserved1;
+    char cFileName[260];
+    char cAlternateFileName[14];
+} win32_find_data_a_t;
+
+#endif

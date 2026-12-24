@@ -4,6 +4,7 @@
 #include "../include/abi/syscall.h"
 #include "../include/abi/win32_memory.h"
 #include "../include/abi/win32_time.h"
+#include "../include/abi/win32_find.h"
 #include "../include/abi/win64_process.h"
 
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
@@ -13,8 +14,14 @@
 #define WIN32_ERROR_INVALID_PARAMETER 87U
 #define WIN32_ERROR_NO_UNICODE_TRANSLATION 1113U
 #define WIN32_ERROR_INVALID_FLAGS 1004U
+#define WIN32_ERROR_FILE_NOT_FOUND 2U
+#define WIN32_ERROR_PATH_NOT_FOUND 3U
+#define WIN32_ERROR_TOO_MANY_OPEN_FILES 4U
+#define WIN32_ERROR_INVALID_HANDLE 6U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
+#define WIN32_ERROR_FILENAME_EXCED_RANGE 206U
 #define WIN32_ERROR_NO_MORE_ITEMS 259U
+#define WIN32_ERROR_DIRECTORY 267U
 #define WIN32_ERROR_INVALID_ADDRESS 487U
 #define WIN32_ERROR_NOACCESS 998U
 #define WIN32_TLS_SLOT_COUNT 64U
@@ -2175,5 +2182,277 @@ __declspec(dllexport) int VirtualFree(void *address, uint64_t size,
     if (!result) return 0;
     windows_virtual_allocations[slot].base = 0;
     windows_virtual_allocations[slot].size = 0;
+    return 1;
+}
+
+/* Bounded FindFirstFile/FindNextFile/FindClose support.  The kernel enumerates
+ * one entry per index for an absolute ASCII directory path; this shim stores
+ * the directory and wildcard pattern in a small fixed search table, widens the
+ * returned UTF-8 name, and applies Windows-like '*'/'?' matching. */
+#define WIN32_FIND_PATH_CHARS 260U
+
+typedef struct {
+    uint32_t used;
+    uint32_t next_index;
+    uint16_t directory[WIN32_FIND_PATH_CHARS];
+    uint16_t pattern[WIN32_FIND_PATH_CHARS];
+} win32_find_search_t;
+
+static win32_find_search_t win32_find_searches[WIN32_FIND_SEARCH_LIMIT];
+
+static void win32_find_zero(void *destination, uint32_t length) {
+    volatile unsigned char *bytes = (volatile unsigned char *)destination;
+    for (uint32_t i = 0; i < length; ++i) bytes[i] = 0;
+}
+
+static int win32_find_char_equal(uint16_t left, uint16_t right) {
+    if (left >= 'A' && left <= 'Z') left = (uint16_t)(left + ('a' - 'A'));
+    if (right >= 'A' && right <= 'Z') right = (uint16_t)(right + ('a' - 'A'));
+    return left == right;
+}
+
+static int win32_find_pattern_match(const uint16_t *pattern,
+                                    const uint16_t *name) {
+    if (pattern[0] == '*' && pattern[1] == '.' && pattern[2] == '*' &&
+        pattern[3] == 0)
+        return 1;
+    const uint16_t *p = pattern;
+    const uint16_t *n = name;
+    const uint16_t *star = 0;
+    const uint16_t *star_name = 0;
+    while (*n) {
+        if (*p == '*') {
+            star = p++;
+            star_name = n;
+        } else if (*p == '?' || win32_find_char_equal(*p, *n)) {
+            ++p;
+            ++n;
+        } else if (star) {
+            p = star + 1;
+            n = ++star_name;
+        } else {
+            return 0;
+        }
+    }
+    while (*p == '*') ++p;
+    return *p == 0;
+}
+
+static uint64_t win32_find_enum_syscall(const uint16_t *directory,
+                                        uint32_t index, void *record,
+                                        uint32_t record_size) {
+    uint64_t result;
+    register uint64_t r10 __asm__("r10") = (uint64_t)record_size;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_ENUM_DIRECTORY_W),
+                       "D"((uint64_t)(uintptr_t)directory),
+                       "S"((uint64_t)index),
+                       "d"((uint64_t)(uintptr_t)record),
+                       "r"(r10)
+                     : "rcx", "r11", "memory");
+    return result;
+}
+
+static int win32_find_slot(void * handle) {
+    uintptr_t raw = (uintptr_t)handle;
+    if (raw < 1U || raw > WIN32_FIND_SEARCH_LIMIT) return -1;
+    uint32_t slot = (uint32_t)(raw - 1U);
+    return win32_find_searches[slot].used ? (int)slot : -1;
+}
+
+static void win32_find_fill_data_w(const win32_find_entry_t *entry,
+                                   const uint16_t *name,
+                                   win32_find_data_w_t *data) {
+    win32_find_zero(data, (uint32_t)sizeof(*data));
+    data->dwFileAttributes = entry->attributes;
+    data->nFileSizeHigh = (uint32_t)(entry->size >> 32);
+    data->nFileSizeLow = (uint32_t)entry->size;
+    uint32_t i = 0;
+    while (i + 1U < 260U && name[i]) {
+        data->cFileName[i] = name[i];
+        ++i;
+    }
+    data->cFileName[i] = 0;
+    data->cAlternateFileName[0] = 0;
+}
+
+static int win32_find_advance(uint32_t slot, win32_find_data_w_t *data) {
+    win32_find_search_t *search = &win32_find_searches[slot];
+    for (;;) {
+        win32_find_entry_t record;
+        uint64_t result = win32_find_enum_syscall(
+            search->directory, search->next_index, &record,
+            (uint32_t)sizeof(record));
+        if (result == 0) {
+            SetLastError(WIN32_ERROR_NO_MORE_ITEMS);
+            return 0;
+        }
+        if (result != 1) return -1;
+        ++search->next_index;
+        uint16_t name[WIN32_FIND_PATH_CHARS];
+        int32_t converted = MultiByteToWideChar(
+            WIN32_CP_UTF8, 0, record.name, -1, name,
+            (int32_t)WIN32_FIND_PATH_CHARS);
+        if (converted <= 0) {
+            SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+            return -1;
+        }
+        if (!win32_find_pattern_match(search->pattern, name)) continue;
+        win32_find_fill_data_w(&record, name, data);
+        return 1;
+    }
+}
+
+static int win32_find_convert_w_to_a(const win32_find_data_w_t *source,
+                                     win32_find_data_a_t *destination) {
+    win32_find_zero(destination, (uint32_t)sizeof(*destination));
+    destination->dwFileAttributes = source->dwFileAttributes;
+    destination->ftCreationTime.dwLowDateTime =
+        source->ftCreationTime.dwLowDateTime;
+    destination->ftCreationTime.dwHighDateTime =
+        source->ftCreationTime.dwHighDateTime;
+    destination->ftLastAccessTime.dwLowDateTime =
+        source->ftLastAccessTime.dwLowDateTime;
+    destination->ftLastAccessTime.dwHighDateTime =
+        source->ftLastAccessTime.dwHighDateTime;
+    destination->ftLastWriteTime.dwLowDateTime =
+        source->ftLastWriteTime.dwLowDateTime;
+    destination->ftLastWriteTime.dwHighDateTime =
+        source->ftLastWriteTime.dwHighDateTime;
+    destination->nFileSizeHigh = source->nFileSizeHigh;
+    destination->nFileSizeLow = source->nFileSizeLow;
+    destination->dwReserved0 = source->dwReserved0;
+    destination->dwReserved1 = source->dwReserved1;
+    if (WideCharToMultiByte(WIN32_CP_ACP, 0, source->cFileName, -1,
+                            destination->cFileName, 260, 0, 0) <= 0)
+        return 0;
+    if (source->cAlternateFileName[0] != 0 &&
+        WideCharToMultiByte(WIN32_CP_ACP, 0, source->cAlternateFileName, -1,
+                            destination->cAlternateFileName, 14, 0, 0) <= 0)
+        return 0;
+    return 1;
+}
+
+__declspec(dllexport) void * FindFirstFileW(
+    const uint16_t *path, win32_find_data_w_t *data) {
+    if (!path || !data) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return (void *)(intptr_t)-1;
+    }
+    uint16_t normalized[WIN32_FIND_PATH_CHARS];
+    uint32_t length = 0;
+    while (length < WIN32_FIND_PATH_CHARS && path[length]) {
+        normalized[length] = path[length] == '\\' ? '/' : path[length];
+        ++length;
+    }
+    if (length == WIN32_FIND_PATH_CHARS) {
+        SetLastError(WIN32_ERROR_FILENAME_EXCED_RANGE);
+        return (void *)(intptr_t)-1;
+    }
+    normalized[length] = 0;
+    while (length > 1U && normalized[length - 1U] == '/')
+        normalized[--length] = 0;
+    if (length == 0U || normalized[0] != '/') {
+        SetLastError(WIN32_ERROR_PATH_NOT_FOUND);
+        return (void *)(intptr_t)-1;
+    }
+    uint32_t last_separator = 0U;
+    for (uint32_t i = 1U; i < length; ++i)
+        if (normalized[i] == '/') last_separator = i;
+    if (last_separator + 1U >= length) {
+        SetLastError(WIN32_ERROR_FILE_NOT_FOUND);
+        return (void *)(intptr_t)-1;
+    }
+    uint32_t slot = WIN32_FIND_SEARCH_LIMIT;
+    for (uint32_t i = 0; i < WIN32_FIND_SEARCH_LIMIT; ++i) {
+        if (!win32_find_searches[i].used) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == WIN32_FIND_SEARCH_LIMIT) {
+        SetLastError(WIN32_ERROR_TOO_MANY_OPEN_FILES);
+        return (void *)(intptr_t)-1;
+    }
+    win32_find_search_t *search = &win32_find_searches[slot];
+    search->next_index = 0;
+    search->used = 1;
+    if (last_separator == 0U) {
+        search->directory[0] = '/';
+        search->directory[1] = 0;
+    } else {
+        for (uint32_t i = 0; i < last_separator; ++i)
+            search->directory[i] = normalized[i];
+        search->directory[last_separator] = 0;
+    }
+    for (uint32_t i = 0; last_separator + 1U + i < length; ++i)
+        search->pattern[i] = normalized[last_separator + 1U + i];
+    search->pattern[length - last_separator - 1U] = 0;
+    int result = win32_find_advance(slot, data);
+    if (result == 1) return (void *)(uintptr_t)(slot + 1U);
+    search->used = 0;
+    if (result == 0) SetLastError(WIN32_ERROR_FILE_NOT_FOUND);
+    return (void *)(intptr_t)-1;
+}
+
+__declspec(dllexport) int FindClose(void *handle);
+
+__declspec(dllexport) void * FindFirstFileA(
+    const char *path, win32_find_data_a_t *data) {
+    if (!path || !data) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return (void *)(intptr_t)-1;
+    }
+    uint16_t wide_path[WIN32_FIND_PATH_CHARS];
+    if (win32_ansi_path_to_wide(path, wide_path, WIN32_FIND_PATH_CHARS) != 0)
+        return (void *)(intptr_t)-1;
+    win32_find_data_w_t wide_data;
+    void * handle = FindFirstFileW(wide_path, &wide_data);
+    if (handle == (void *)(intptr_t)-1) return handle;
+    if (!win32_find_convert_w_to_a(&wide_data, data)) {
+        (void)FindClose(handle);
+        SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+        return (void *)(intptr_t)-1;
+    }
+    return handle;
+}
+
+__declspec(dllexport) int FindNextFileW(
+    void * handle, win32_find_data_w_t *data) {
+    if (!data) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    int slot = win32_find_slot(handle);
+    if (slot < 0) {
+        SetLastError(WIN32_ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    return win32_find_advance((uint32_t)slot, data) == 1 ? 1 : 0;
+}
+
+__declspec(dllexport) int FindNextFileA(
+    void * handle, win32_find_data_a_t *data) {
+    if (!data) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    win32_find_data_w_t wide_data;
+    if (!FindNextFileW(handle, &wide_data)) return 0;
+    if (!win32_find_convert_w_to_a(&wide_data, data)) {
+        SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+        return 0;
+    }
+    return 1;
+}
+
+__declspec(dllexport) int FindClose(void * handle) {
+    int slot = win32_find_slot(handle);
+    if (slot < 0) {
+        SetLastError(WIN32_ERROR_INVALID_HANDLE);
+        return 0;
+    }
+    win32_find_searches[slot].used = 0;
     return 1;
 }

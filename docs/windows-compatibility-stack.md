@@ -59,6 +59,25 @@ compatibility. The machine-readable component inventory is
   panic. This is a UTC-only conversion shim, not a timezone/DST database, and it
   does not provide `GetDynamicTimeZoneInformation`,
   `SystemTimeToTzSpecificLocalTime`, or other full Win32 time APIs.
+
+- The Win32 user-mode file subset now exports `FindFirstFileW`,
+  `FindFirstFileA`, `FindNextFileW`, `FindNextFileA`, and `FindClose`. The
+  x86-64 kernel adds syscall 110 for indexed enumeration of an absolute ASCII
+  directory path; it returns UTF-8 names, directory/normal attributes, and file
+  size (from `vfs_stat`) while skipping `.` and `..`. kernel32 keeps eight fixed
+  search contexts, supports case-insensitive ASCII `*`/`?` matching plus `*.*`,
+  and implements the Windows no-match/no-more-files/invalid-handle error paths.
+  The Win32 smoke checks the 592/320/272-byte FIND_DATA and record layouts,
+  creates a directory, files, and a subdirectory, then verifies wildcard,
+  exact-path, ANSI, missing-match, attribute, size, and close-error cases and
+  prints `Win32 FindFirstFile/FindNextFile/FindClose bridge PASS`. Two full QEMU
+  runs pass all existing UCRT/Win32 markers plus the new marker and M10 without
+  a result mismatch or panic. This is bounded: absolute ASCII paths only (up to
+  260 wide characters), eight concurrent searches, no relative/drive/UNC/reparse
+  handling, no `FindFirstFileEx`, no 8.3 alternate names, and all timestamps are
+  zero. The Win32 smoke stack was enlarged from one 4 KiB page to 16 pages
+  (64 KiB) for the deeper test call chain; general Windows process stack sizing
+  is unchanged.
 - The Win32 user-mode subset now exports 25 additional kernel32 primitives:
   32/64-bit `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/
   `InterlockedExchangeAdd`/`InterlockedCompareExchange`, the pointer variants
