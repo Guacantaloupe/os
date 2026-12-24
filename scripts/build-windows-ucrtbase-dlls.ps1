@@ -119,7 +119,9 @@ $sets = @(
                    'strtol', 'strtoll', 'strtoul', 'strtoull',
                    'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',
                    'wcstoull', '_wtof', '_wtoi', '_wtoi64', '_wtol',
-                   'mbtowc', 'mbstowcs', 'wctomb', 'wcstombs') }
+                   'mbtowc', 'mbstowcs', 'wctomb', 'wcstombs') },
+    @{ Name = 'api-ms-win-crt-filesystem-l1-1-0'; Base = '0x20B000000';
+       Exports = @('remove', 'rename') }
 )
 
 foreach ($set in $sets) {
@@ -159,8 +161,8 @@ $requiredExports = @(
     'fclose', 'feof',
     'ferror', 'fflush', 'fgetc', 'fgets', 'fopen', 'free', 'fputc', 'fputs',
     'fread', 'fseek', 'ftell', 'fwrite', 'malloc', 'memchr', 'memcmp',
-    'memcpy', 'memmove', 'memset', 'puts', 'qsort', 'rewind', 'setvbuf',
-    'signal', 'strcat', 'strchr',
+    'memcpy', 'memmove', 'memset', 'puts', 'qsort', 'remove', 'rename',
+    'rewind', 'setvbuf', 'signal', 'strcat', 'strchr',
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
     'strrchr', 'strstr', 'strtod', 'strtof', 'strtol', 'strtoll', 'strtoul',
     'strtoull', 'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',

@@ -700,6 +700,31 @@ static const char *ucrt_utility_check(void) {
         return "fsetpos verification";
     }
     if (fclose(file) != 0) return "utility close";
+
+    static const char old_path[] = "/ext/ucrt-utility-old.txt";
+    static const char new_path[] = "/ext/ucrt-utility-new.txt";
+    file = fopen(old_path, "w");
+    if (!file) return "remove create";
+    if (fputs("x", file) < 0) {
+        fclose(file);
+        return "remove write";
+    }
+    if (fclose(file) != 0) return "remove close";
+    if (rename(old_path, new_path) != 0) return "rename";
+    FILE *stale = fopen(old_path, "r");
+    if (stale) {
+        fclose(stale);
+        return "rename old remains";
+    }
+    file = fopen(new_path, "r");
+    if (!file) return "rename open";
+    if (fclose(file) != 0) return "rename close";
+    if (remove(new_path) != 0) return "remove";
+    stale = fopen(new_path, "r");
+    if (stale) {
+        fclose(stale);
+        return "remove remains";
+    }
     return 0;
 }
 

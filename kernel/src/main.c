@@ -725,6 +725,8 @@ static const pe64_windows_boot_module_t pe64_windows_boot_modules[] = {
      "windows:api-ms-win-crt-utility-l1-1-0"},
     {"api-ms-win-crt-convert-l1-1-0.dll",
      "windows:api-ms-win-crt-convert-l1-1-0"},
+    {"api-ms-win-crt-filesystem-l1-1-0.dll",
+     "windows:api-ms-win-crt-filesystem-l1-1-0"},
 };
 
 static const pe64_windows_boot_module_t *pe64_windows_boot_module_for(

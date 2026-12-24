@@ -45,6 +45,9 @@ extern int __cdecl SetFilePointerEx(void *handle, const int64_t *distance,
                                     uint32_t move_method);
 extern void __cdecl ExitProcess(uint32_t exit_code);
 extern uint32_t __cdecl GetLastError(void);
+extern int __cdecl DeleteFileA(const char *path);
+extern int __cdecl MoveFileA(const char *existing_path, const char *new_path);
+extern int __cdecl RemoveDirectoryA(const char *path);
 
 #define UCRT_ARG_STORAGE_MAX 64U
 #define UCRT_ENV_STORAGE_MAX 64U
@@ -1327,6 +1330,28 @@ UCRT_API int __cdecl fclose(void *stream) {
     file->handle = 0;
     HeapFree(GetProcessHeap(), 0, file);
     return result;
+}
+
+UCRT_API int __cdecl remove(const char *path) {
+    if (!path || !*path) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
+    if (DeleteFileA(path)) return 0;
+    if (RemoveDirectoryA(path)) return 0;
+    ucrt_set_errno_from_last_error();
+    return -1;
+}
+
+UCRT_API int __cdecl rename(const char *existing_path,
+                            const char *new_path) {
+    if (!existing_path || !*existing_path || !new_path || !*new_path) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
+    if (MoveFileA(existing_path, new_path)) return 0;
+    ucrt_set_errno_from_last_error();
+    return -1;
 }
 
 UCRT_API int __cdecl fputs(const char *text, void *stream) {
