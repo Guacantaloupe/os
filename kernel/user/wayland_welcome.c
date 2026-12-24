@@ -372,6 +372,10 @@ struct welcome_app {
     int file_location_editing, file_location_select_all;
     size_t file_location_cursor;
     char file_location_edit[FILE_MANAGER_PATH_LIMIT];
+    int file_search_editing, file_search_select_all;
+    size_t file_search_cursor;
+    char file_search_query[FILE_MANAGER_PATH_LIMIT];
+    char file_search_edit[FILE_MANAGER_PATH_LIMIT];
     uint32_t file_manager_action;
     char file_manager_edit[256];
     size_t file_manager_edit_length;
@@ -883,6 +887,30 @@ static int welcome_file_manager_in_trash(const welcome_app_t *app) {
     return app && !strcmp(app->file_manager_path, welcome_file_manager_trash_path(app));
 }
 
+static int welcome_file_manager_search_matches(const char *name,
+                                                const char *query) {
+    if (!query || !query[0]) return 1;
+    if (!name) return 0;
+    size_t name_length = strlen(name);
+    size_t query_length = strlen(query);
+    if (!query_length) return 1;
+    if (query_length > name_length) return 0;
+    for (size_t start = 0; start + query_length <= name_length; ++start) {
+        size_t i = 0;
+        for (; i < query_length; ++i) {
+            unsigned char a = (unsigned char)name[start + i];
+            unsigned char b = (unsigned char)query[i];
+            if (a >= 'A' && a <= 'Z')
+                a = (unsigned char)(a + ('a' - 'A'));
+            if (b >= 'A' && b <= 'Z')
+                b = (unsigned char)(b + ('a' - 'A'));
+            if (a != b) break;
+        }
+        if (i == query_length) return 1;
+    }
+    return 0;
+}
+
 static int welcome_file_manager_refresh(welcome_app_t *app) {
     if (!app || !app->file_manager_path[0] ||
         !app->file_manager_entries) return -1;
@@ -1001,10 +1029,32 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
                  "DIRECTORY ENTRY INVALID");
         return -1;
     }
-    snprintf(app->desktop_status, sizeof(app->desktop_status),
-             app->file_manager_more_entries ? "FIRST %u ITEMS (MORE HIDDEN)"
-                                           : "%u ITEMS",
-             app->file_manager_entry_count);
+    if (app->file_search_query[0]) {
+        uint32_t kept = 0;
+        for (uint32_t i = 0; i < app->file_manager_entry_count; ++i) {
+            welcome_file_entry_t *entry = &app->file_manager_entries[i];
+            if (!welcome_file_manager_search_matches(
+                    entry->name, app->file_search_query) &&
+                !welcome_file_manager_search_matches(
+                    entry->display_name, app->file_search_query))
+                continue;
+            if (kept != i)
+                app->file_manager_entries[kept] = *entry;
+            ++kept;
+        }
+        app->file_manager_entry_count = kept;
+    }
+    if (app->file_search_query[0]) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 app->file_manager_more_entries
+                     ? "FIRST %u MATCHES (MORE HIDDEN)" : "%u MATCHES",
+                 app->file_manager_entry_count);
+    } else {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 app->file_manager_more_entries ? "FIRST %u ITEMS (MORE HIDDEN)"
+                                               : "%u ITEMS",
+                 app->file_manager_entry_count);
+    }
     return 0;
 }
 
@@ -1022,11 +1072,19 @@ static int welcome_file_manager_navigate(welcome_app_t *app, const char *path,
         return 0;
     }
     char previous[FILE_MANAGER_PATH_LIMIT], destination[FILE_MANAGER_PATH_LIMIT];
+    char previous_search[sizeof(app->file_search_query)];
+    int had_search = app->file_search_query[0] != 0;
     memcpy(previous, app->file_manager_path, sizeof(previous));
+    memcpy(previous_search, app->file_search_query, sizeof(previous_search));
+    app->file_search_query[0] = '\0';
+    app->file_search_editing = 0;
+    app->file_search_select_all = 0;
+    app->file_search_cursor = 0;
     snprintf(destination, sizeof(destination), "%s", path);
     snprintf(app->file_manager_path, sizeof(app->file_manager_path), "%s", destination);
     if (welcome_file_manager_refresh(app) != 0) {
         memcpy(app->file_manager_path, previous, sizeof(previous));
+        memcpy(app->file_search_query, previous_search, sizeof(previous_search));
         (void)welcome_file_manager_refresh(app);
         snprintf(app->desktop_status, sizeof(app->desktop_status), "DIRECTORY UNAVAILABLE");
         return 0;
@@ -1035,6 +1093,9 @@ static int welcome_file_manager_navigate(welcome_app_t *app, const char *path,
     else (void)os_file_history_visit(&app->file_manager_history, destination);
     printf("File Manager: history %s path=%s\n",
            direction < 0 ? "back" : direction > 0 ? "forward" : "visit", destination);
+    if (had_search) {
+        printf("File Manager: search cleared path=%s\n", destination);
+    }
     fflush(stdout);
     return 1;
 }
@@ -1049,7 +1110,20 @@ static void welcome_file_manager_location_begin(welcome_app_t *app) {
     app->file_location_cursor = strlen(app->file_location_edit);
     app->file_location_select_all = 1;
     app->file_location_editing = 1;
+    app->file_search_editing = 0;
     app->file_manager_last_click_index = -1;
+}
+
+static void welcome_file_manager_search_begin(welcome_app_t *app) {
+    snprintf(app->file_search_edit, sizeof(app->file_search_edit), "%s",
+             app->file_search_query);
+    app->file_search_cursor = strlen(app->file_search_edit);
+    app->file_search_select_all = 1;
+    app->file_search_editing = 1;
+    app->file_location_editing = 0;
+    app->file_manager_last_click_index = -1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "SEARCH: TYPE NAME, ENTER TO APPLY");
 }
 
 enum {
@@ -6157,25 +6231,29 @@ static void welcome_draw_text_line(welcome_app_t *app, const char *text,
                     x, y, app->width - margin, color, large);
 }
 
-static void welcome_file_manager_location_draw(welcome_app_t *app) {
+static void welcome_file_manager_edit_draw(welcome_app_t *app, const char *text,
+                                            size_t cursor, int select_all) {
     uint32_t left = welcome_scale_x(app, 80U), right = welcome_scale_x(app, 312U);
     uint32_t y = welcome_scale_y(app, 24U);
     if (!app->buffer || !app->buffer->pixels || left >= right || right > app->width ||
         y >= app->height) return;
-    size_t start = 0, cursor = app->file_location_cursor;
+    const char *value = text ? text : "";
+    size_t value_length = strlen(value);
+    if (cursor > value_length) cursor = value_length;
+    size_t start = 0;
     char prefix[FILE_MANAGER_PATH_LIMIT];
     while (1) {
         size_t length = cursor - start;
-        memcpy(prefix, app->file_location_edit + start, length);
+        memcpy(prefix, value + start, length);
         prefix[length] = '\0';
-        if (app->file_location_select_all || os_shell_font_measure(prefix) < right - left - 4U ||
+        if (select_all || os_shell_font_measure(prefix) < right - left - 4U ||
             start == cursor) break;
         ++start;
     }
     os_ui_font_draw(app->buffer->pixels, app->width, app->height,
-        app->file_location_edit + start, left, y, right, 0xfff1f6ffU,
+        value + start, left, y, right, 0xfff1f6ffU,
         app->width >= 480U && app->height >= 270U);
-    if (!app->file_location_select_all) {
+    if (!select_all) {
         uint32_t caret = left + os_shell_font_measure(prefix);
         uint32_t cell = app->width >= 480U && app->height >= 270U
             ? OS_SHELL_FONT_HEIGHT : OS_UI_FONT_HEIGHT;
@@ -6183,6 +6261,16 @@ static void welcome_file_manager_location_draw(welcome_app_t *app) {
         for (uint32_t row = y; row < app->height && row < y + cell; ++row)
             app->buffer->pixels[(size_t)row * app->width + caret] = 0xffe7f0f8U;
     }
+}
+
+static void welcome_file_manager_location_draw(welcome_app_t *app) {
+    welcome_file_manager_edit_draw(app, app->file_location_edit,
+        app->file_location_cursor, app->file_location_select_all);
+}
+
+static void welcome_file_manager_search_draw(welcome_app_t *app) {
+    welcome_file_manager_edit_draw(app, app->file_search_edit,
+        app->file_search_cursor, app->file_search_select_all);
 }
 
 static int welcome_text_input_client_mode(const welcome_app_t *app) {
@@ -6663,8 +6751,10 @@ static void welcome_paint(welcome_app_t *app) {
                     else if (design_x < 74U)
                         color = os_file_history_peek(&app->file_manager_history, 1)
                             ? 0xff35485cU : 0xff26313dU;
-                    else color = app->file_location_editing && app->file_location_select_all
-                        ? 0xff365b80U : app->file_location_editing ? 0xff192b3dU : 0xff202c39U;
+                    else color = ((app->file_location_editing && app->file_location_select_all) ||
+                                  (app->file_search_editing && app->file_search_select_all))
+                        ? 0xff365b80U : (app->file_location_editing || app->file_search_editing)
+                        ? 0xff192b3dU : 0xff202c39U;
                 } else if (file_places && design_y >= 60U && design_y < 160U &&
                            design_x >= 20U && design_x < 94U) {
                     color = row_place >= 0 &&
@@ -7650,9 +7740,17 @@ static void welcome_paint(welcome_app_t *app) {
                 os_file_history_peek(&app->file_manager_history, 1)
                     ? 0xffe7f0f8U : 0xff728294U);
         }
-        if (app->file_location_editing && !app->archive_mode && !app->file_manager_preview)
+        if (app->file_search_editing && !app->archive_mode && !app->file_manager_preview)
+            welcome_file_manager_search_draw(app);
+        else if (app->file_location_editing && !app->archive_mode && !app->file_manager_preview)
             welcome_file_manager_location_draw(app);
-        else welcome_draw_text_line(app, app->archive_mode ? app->archive_path
+        else if (app->file_search_query[0] && !app->archive_mode && !app->file_manager_preview) {
+            char search_text[FILE_MANAGER_PATH_LIMIT + 10U];
+            snprintf(search_text, sizeof(search_text), "Search: %s",
+                     app->file_search_query);
+            welcome_draw_text_line(app, search_text, welcome_scale_x(app, 80U),
+                                   welcome_scale_y(app, 24U), 0xffb8caddU);
+        } else welcome_draw_text_line(app, app->archive_mode ? app->archive_path
                                                       : app->file_manager_path,
             welcome_scale_x(app, app->archive_mode || app->file_manager_preview
                 ? 24U : 80U), welcome_scale_y(app, 24U), 0xffb8caddU);
@@ -8280,7 +8378,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             welcome_present(app);
             return;
         }
-        if (app->file_location_editing) app->file_location_editing = 0;
+        if (app->file_location_editing || app->file_search_editing) {
+            app->file_location_editing = 0;
+            app->file_search_editing = 0;
+        }
     }
     if (app->image_viewer_mode) {
         if (button == BUTTON_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED &&
@@ -9424,6 +9525,65 @@ static void welcome_file_manager_location_key(welcome_app_t *app, uint32_t key) 
     app->file_location_cursor = cursor;
 }
 
+static void welcome_file_manager_search_key(welcome_app_t *app, uint32_t key) {
+    char *edit = app->file_search_edit;
+    size_t length = strlen(edit), cursor = app->file_search_cursor;
+    if (key == 1U) {
+        app->file_search_editing = 0;
+        app->desktop_status[0] = '\0';
+        return;
+    }
+    if (key == 28U) {
+        snprintf(app->file_search_query, sizeof(app->file_search_query), "%s",
+                 edit);
+        app->file_search_editing = 0;
+        app->file_search_select_all = 0;
+        app->file_search_cursor = 0;
+        (void)welcome_file_manager_refresh(app);
+        printf("File Manager: search query=%s path=%s matches=%u\n",
+               app->file_search_query, app->file_manager_path,
+               app->file_manager_entry_count);
+        fflush(stdout);
+        return;
+    }
+    if (app->control_down && key == 30U) {
+        app->file_search_select_all = 1;
+        return;
+    }
+    if (key == 102U || key == 107U || key == 105U || key == 106U) {
+        if (key == 102U) cursor = 0;
+        else if (key == 107U) cursor = length;
+        else if (key == 105U) cursor = app->file_search_select_all ? 0 :
+            cursor ? cursor - 1U : 0;
+        else cursor = app->file_search_select_all ? length :
+            cursor < length ? cursor + 1U : length;
+        app->file_search_select_all = 0;
+        app->file_search_cursor = cursor;
+        return;
+    }
+    if (key == 14U || key == 111U) {
+        if (app->file_search_select_all) { edit[0] = '\0'; cursor = 0; }
+        else if (key == 14U && cursor) {
+            memmove(edit + cursor - 1U, edit + cursor, length - cursor + 1U);
+            --cursor;
+        } else if (key == 111U && cursor < length) {
+            memmove(edit + cursor, edit + cursor + 1U, length - cursor);
+        }
+        app->file_search_select_all = 0;
+        app->file_search_cursor = cursor;
+        return;
+    }
+    if (app->control_down || app->alt_down) return;
+    char ch = welcome_key_character(key, app->shift_down, app->caps_locked);
+    if (ch < 32 || ch == 127) return;
+    if (app->file_search_select_all) { edit[0] = '\0'; length = cursor = 0; }
+    app->file_search_select_all = 0;
+    if (length + 1U >= sizeof(app->file_search_edit)) return;
+    memmove(edit + cursor + 1U, edit + cursor, length - cursor + 1U);
+    edit[cursor++] = ch;
+    app->file_search_cursor = cursor;
+}
+
 static void keyboard_key(void *data, struct wl_keyboard *keyboard,
                          uint32_t serial, uint32_t time, uint32_t key,
                          uint32_t key_state) {
@@ -9449,6 +9609,11 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
     if (key_state != WL_KEYBOARD_KEY_STATE_PRESSED) return;
     if (app->file_manager_mode && app->file_location_editing) {
         welcome_file_manager_location_key(app, key);
+        welcome_present(app);
+        return;
+    }
+    if (app->file_manager_mode && app->file_search_editing) {
+        welcome_file_manager_search_key(app, key);
         welcome_present(app);
         return;
     }
@@ -9600,7 +9765,9 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
             return;
         }
         if (!app->archive_mode && !app->file_manager_preview) {
-            if ((app->control_down && key == 38U) || (app->alt_down && key == 32U)) {
+            if (app->control_down && key == 33U) {
+                welcome_file_manager_search_begin(app);
+            } else if ((app->control_down && key == 38U) || (app->alt_down && key == 32U)) {
                 welcome_file_manager_location_begin(app);
             } else if (app->control_down && key == 30U) {
                 os_file_selection_all(&app->file_selection, app->file_manager_entry_count);

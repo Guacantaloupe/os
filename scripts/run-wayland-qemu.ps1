@@ -34,6 +34,7 @@ param(
     [switch]$DesktopContextTest,
     [switch]$FileManagerIconViewTest,
     [switch]$FileMultiSelectTest,
+    [switch]$FileManagerSearchTest,
     [switch]$DesktopShellBootTest,
     [switch]$DesktopIconsTest,
     [switch]$DesktopIconsResumeTest,
@@ -299,6 +300,16 @@ if (($DesktopContextTest -or $FileManagerIconViewTest) -and (-not $FileManagerOn
 if ($FileMultiSelectTest -and (-not $FileManagerOnly -or -not $DataDisk -or
     $FileClipboardTest -or $FileTransferTest -or $FileManagerIconViewTest)) {
     throw '-FileMultiSelectTest requires -FileManagerOnly, -DataDisk and an exclusive file test.'
+}
+if ($FileManagerSearchTest -and (-not $FileManagerOnly -or -not $DataDisk -or
+    $FileManagerShortcutTest -or $ShowDesktopTest -or $TitlebarDoubleClickTest -or
+    $WindowsKeyTest -or $SettingsShortcutTest -or $NotificationShortcutTest -or
+    $FileClipboardTest -or $FileTransferTest -or $FileMultiSelectTest -or
+    $FileHistoryTest -or $FileManagerIconViewTest -or $BmpPreviewTest -or
+    $ImageViewerTest -or $ZipExtractTest -or $DesktopShellBootTest -or
+    $DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest -or
+    $DesktopIconsTest -or $DesktopIconsResumeTest -or $DesktopIconsRemovedTest)) {
+    throw '-FileManagerSearchTest requires -FileManagerOnly, -DataDisk and an exclusive file test mode.'
 }
 Set-Location $repoRoot
 $dataDiskPath = if ($DataDisk) {
@@ -2616,6 +2627,32 @@ function Test-QmpFileManagerIconView([int]$port, [string]$path) {
     Wait-FileManagerMarker $path 'File Manager: selection index=0 name=grid' 2
     Write-Output 'File Manager icon view selection, double click and view switching PASS.'
 }
+function Test-QmpFileManagerSearch([int]$port, [string]$path) {
+    Wait-FileManagerMarker $path 'File Manager: ready path=/data/home items=0'
+    Wait-FileManagerMarker $path 'File Manager: keyboard focus entered'
+    $created = 0
+    foreach ($name in @('alpha', 'beta')) {
+        Send-QmpKeyTap $port 'm' "file-search-menu-$name"
+        Send-QmpKeyTap $port '2' "file-search-new-file-$name"
+        foreach ($ch in $name.ToCharArray()) {
+            Send-QmpKeyTap $port ([string]$ch) "file-search-name-$name-$ch"
+        }
+        Send-QmpKeyTap $port 'ret' "file-search-create-$name"
+        $created += 1
+        Wait-FileManagerMarker $path 'File Manager: operation 3 PASS' $created
+    }
+    Send-QmpControlChord $port 'f'
+    foreach ($ch in @('a', 'l', 'p', 'h', 'a')) {
+        Send-QmpKeyTap $port $ch 'file-search-query'
+    }
+    Send-QmpKeyTap $port 'ret' 'file-search-apply'
+    Wait-FileManagerMarker $path 'File Manager: search query=alpha path=/data/home matches=1'
+    Send-QmpControlChord $port 'l'
+    Send-QmpKeyTap $port 'ret' 'file-search-clear-navigate'
+    Wait-FileManagerMarker $path 'File Manager: search cleared path=/data/home'
+    Write-Output 'File Manager search QMP acceptance passed.'
+}
+
 function Test-QmpFileManagerOperations([int]$port, [string]$path) {
     # The acceptance disk must have an empty home directory.
     $homeRoot = if ($DataDisk) { '/data/home' } else { '/ext/home' }
@@ -3551,10 +3588,17 @@ $sdlPassed = $false
                 $fileManagerTestPassed = $true
                 $waylandPassed = $true
             }
+            if ($FileManagerSearchTest -and $FileManagerOnly -and
+                $fileManagerLaunchInjected -and -not $fileManagerTestPassed -and
+                $text.Contains('File Manager: keyboard focus entered')) {
+                Test-QmpFileManagerSearch $qmpPort $log
+                $fileManagerTestPassed = $true
+                $waylandPassed = $true
+            }
             if ($FileManagerOnly -and $fileManagerLaunchInjected -and
                 -not $ShowDesktopTest -and -not $TitlebarDoubleClickTest -and
                 -not $WindowsKeyTest -and -not $SettingsShortcutTest -and
-                -not $NotificationShortcutTest -and
+                -not $NotificationShortcutTest -and -not $FileManagerSearchTest -and
                 -not $fileManagerTestPassed -and
                 $text.Contains('File Manager: keyboard focus entered')) {
                 if (-not $FileManagerIconViewTest) {
@@ -4535,6 +4579,9 @@ $sdlPassed = $false
     } elseif ($NotificationShortcutTest) {
         if (-not $fileManagerTestPassed) { throw "Notification Center shortcut acceptance failed; inspect $log" }
         Write-Output "Notification Center shortcut (Meta+A) QEMU acceptance passed; serial log: $log"
+    } elseif ($FileManagerSearchTest) {
+        if (-not $fileManagerTestPassed) { throw "File Manager search acceptance failed; inspect $log" }
+        Write-Output "File Manager search QEMU acceptance passed; serial log: $log"
     } elseif ($FileManagerOnly) {
         if (-not $fileManagerTestPassed) { throw "File Manager acceptance failed; inspect $log" }
         Write-Output "File Manager QEMU acceptance passed; serial log: $log"

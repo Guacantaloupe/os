@@ -352,6 +352,15 @@ The history model has host tests in
 `scripts/test-desktop-file-history-qemu.ps1` to verify directory navigation
 with pointer buttons and keyboard shortcuts on an isolated data disk.
 
+Ctrl+F opens a temporary search editor in the File Manager address row. Enter
+applies an ASCII case-insensitive substring filter over the current directory's
+loaded `name` and `display_name` values, Escape cancels editing, and successful
+navigation clears the filter. The address row displays `Search: <query>` and
+the status bar reports the match count. Search is current-directory-only and
+bounded by the 512-entry load limit. The focused acceptance mode is
+`scripts/run-wayland-qemu.ps1 -FileManagerOnly -FileManagerSearchTest` or
+`scripts/test-desktop-window-controls-qemu.ps1 -FileManagerSearch`.
+
 ## Acceptance criteria for window work
 
 - A window's normal geometry survives maximize, tile, fullscreen, minimize,

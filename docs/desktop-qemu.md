@@ -34,6 +34,21 @@ Meta+A after File Manager focus and waits for the app-manager Notification
 Center launch, the Notification Center window, and its keyboard focus. The same
 base-ESP requirement applies.
 
+File Manager search has a focused QEMU acceptance profile:
+`scripts/run-wayland-qemu.ps1 -FileManagerOnly -FileManagerSearchTest` with a
+data disk, or the wrapper
+`scripts/test-desktop-window-controls-qemu.ps1 -FileManagerSearch`. The test
+creates `alpha` and `beta` through the File Manager menu, opens search with
+Ctrl+F, types `alpha`, presses Enter, and waits for
+`File Manager: search query=alpha path=/data/home matches=1`; it then uses
+Ctrl+L and Enter to re-enter the same directory and waits for
+`File Manager: search cleared path=/data/home`. Ctrl+F opens the
+address-row search editor; Enter applies an ASCII case-insensitive substring
+filter to the current directory's loaded entries, Escape cancels editing, and
+successful navigation clears the query. The address row shows `Search: <query>`
+and the status bar shows the match count. Search is not recursive and is applied
+after the 512-entry load bound. The same base-ESP requirement applies.
+
 The default writable data image is `build/desktop-session/data-gpt.img`.
 It is created once and reused across sessions. To use a different existing
 image, pass `-DataDisk <path>`. QEMU writes to that image, so do not attach it

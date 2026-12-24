@@ -5,7 +5,8 @@ param(
     [switch]$SnapPicker,
     [switch]$SplitResize,
     [switch]$SettingsShortcut,
-    [switch]$NotificationShortcut
+    [switch]$NotificationShortcut,
+    [switch]$FileManagerSearch
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -37,8 +38,10 @@ if ($LASTEXITCODE) { throw 'Seed creation failed' }
 & python scripts/make-os-data-gpt-image.py --seed $seed --output $disk
 if ($LASTEXITCODE) { throw 'GPT creation failed' }
 if (@([bool]$Snap, [bool]$SnapPicker, [bool]$SplitResize,
-        [bool]$SettingsShortcut, [bool]$NotificationShortcut).Where({ $_ }).Count -gt 1) { throw 'Choose one window test.' }
-$testMode = if ($NotificationShortcut) { @{ NotificationShortcutTest = $true } } `
+        [bool]$SettingsShortcut, [bool]$NotificationShortcut,
+        [bool]$FileManagerSearch).Where({ $_ }).Count -gt 1) { throw 'Choose one window test.' }
+$testMode = if ($FileManagerSearch) { @{ FileManagerSearchTest = $true } } `
+    elseif ($NotificationShortcut) { @{ NotificationShortcutTest = $true } } `
     elseif ($SettingsShortcut) { @{ SettingsShortcutTest = $true } } `
     elseif ($SplitResize) { @{ SplitResizeTest = $true } } `
     elseif ($SnapPicker) { @{ SnapPickerTest = $true } } `
@@ -49,7 +52,9 @@ $testMode = if ($NotificationShortcut) { @{ NotificationShortcutTest = $true } }
     -InputMethodImage (Join-Path $run 'desktop/os-wayland-input-method.elf') `
     -DataDisk $disk -FileManagerOnly @testMode -StageLabel "controls-$label" -WaitSeconds 240
 if ($LASTEXITCODE) { throw 'Desktop window/shortcut QEMU test failed' }
-if ($NotificationShortcut) {
+if ($FileManagerSearch) {
+    Write-Output "File Manager search test passed. Artifacts: $run"
+} elseif ($NotificationShortcut) {
     Write-Output "Notification Center shortcut test passed. Artifacts: $run"
 } elseif ($SettingsShortcut) {
     Write-Output "Settings shortcut test passed. Artifacts: $run"
