@@ -71,6 +71,7 @@ $markers = @(
     'AArch64 Linux getcpu and robust-list compatibility: PASS',
     'AArch64 Linux robust-list exit cleanup: PASS',
     'AArch64 Linux robust-list pending/multi-node: PASS',
+    'AArch64 Linux robust-list wake delivery: PASS',
     'AArch64 Linux prctl compatibility: PASS',
     'AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS',
     'AArch64 Linux execve argv/envp: PASS',
@@ -110,7 +111,7 @@ try {
     foreach ($marker in $markers) {
         if (-not $text.Contains($marker)) { $all = $false }
     }
-    Write-Output "smoke_started_seen=$($text.Contains('AArch64 Linux ABI smoke started')) getcpu_seen=$($text.Contains('AArch64 Linux getcpu and robust-list compatibility: PASS')) robust_cleanup_seen=$($text.Contains('AArch64 Linux robust-list exit cleanup: PASS')) robust_pending_seen=$($text.Contains('AArch64 Linux robust-list pending/multi-node: PASS')) prctl_seen=$($text.Contains('AArch64 Linux prctl compatibility: PASS')) mmap_seen=$($text.Contains('AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS')) execve_seen=$($text.Contains('AArch64 Linux execve argv/envp: PASS')) pl031_seen=$($text.Contains('aarch64 driver stop test: PASS')) m11_seen=$($text.Contains('M11-OK')) all=$all bad=$bad"
+    Write-Output "smoke_started_seen=$($text.Contains('AArch64 Linux ABI smoke started')) getcpu_seen=$($text.Contains('AArch64 Linux getcpu and robust-list compatibility: PASS')) robust_cleanup_seen=$($text.Contains('AArch64 Linux robust-list exit cleanup: PASS')) robust_pending_seen=$($text.Contains('AArch64 Linux robust-list pending/multi-node: PASS')) robust_wake_seen=$($text.Contains('AArch64 Linux robust-list wake delivery: PASS')) prctl_seen=$($text.Contains('AArch64 Linux prctl compatibility: PASS')) mmap_seen=$($text.Contains('AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS')) execve_seen=$($text.Contains('AArch64 Linux execve argv/envp: PASS')) pl031_seen=$($text.Contains('aarch64 driver stop test: PASS')) m11_seen=$($text.Contains('M11-OK')) all=$all bad=$bad"
     if ($bad -or -not $all) {
         throw "AArch64-host robust-list exit cleanup did not pass; inspect $log"
     }
