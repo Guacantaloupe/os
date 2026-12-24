@@ -1,5 +1,6 @@
 param(
     [string]$BaseEsp = 'build/aarch64-robust-query/esp-aarch64',
+    [string]$KernelImage = '',
     [string]$Firmware = 'build/aarch64-getcpu/edk2-aarch64-code.fd',
     [ValidateRange(60, 600)][int]$WaitSeconds = 300
 )
@@ -8,14 +9,17 @@ $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 $base = (Resolve-Path -LiteralPath $BaseEsp).Path
+$kernelPath = if ($KernelImage) { (Resolve-Path -LiteralPath $KernelImage).Path } else { '' }
 $firmwarePath = (Resolve-Path -LiteralPath $Firmware).Path
 $llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
 $clang = Join-Path $llvm 'clang.exe'
 $linker = Join-Path $llvm 'ld.lld.exe'
 $limineTool = Join-Path $root 'scripts/make-limine-config.js'
-foreach ($required in @($base, $firmwarePath, $clang, $linker, $limineTool,
-                            (Join-Path $root 'kernel/user/linux_aarch64_smoke.S'),
-                            (Join-Path $root 'kernel/user/user_aarch64.ld'))) {
+$requiredInputs = @($base, $firmwarePath, $clang, $linker, $limineTool,
+                    (Join-Path $root 'kernel/user/linux_aarch64_smoke.S'),
+                    (Join-Path $root 'kernel/user/user_aarch64.ld'))
+if ($kernelPath) { $requiredInputs += $kernelPath }
+foreach ($required in $requiredInputs) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Required AArch64 robust-list cleanup test input is missing: $required"
     }
@@ -35,6 +39,9 @@ if ($LASTEXITCODE) { throw 'AArch64 robust-list cleanup smoke compile failed.' }
 if ($LASTEXITCODE) { throw 'AArch64 robust-list cleanup smoke link failed.' }
 
 Copy-Item -LiteralPath $base -Destination $esp -Recurse -Force
+if ($kernelPath) {
+    Copy-Item -LiteralPath $kernelPath -Destination (Join-Path $esp 'kernel.elf') -Force
+}
 Copy-Item -LiteralPath $smokeElf -Destination (Join-Path $esp 'linux-aarch64-smoke.elf') -Force
 $config = Join-Path $esp 'limine.conf'
 $text = [IO.File]::ReadAllText($config)
@@ -72,6 +79,7 @@ $markers = @(
     'AArch64 Linux robust-list exit cleanup: PASS',
     'AArch64 Linux robust-list pending/multi-node: PASS',
     'AArch64 Linux robust-list wake delivery: PASS',
+    'AArch64 Linux stat/statx timestamps: PASS',
     'AArch64 Linux prctl compatibility: PASS',
     'AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS',
     'AArch64 Linux execve argv/envp: PASS',
@@ -79,6 +87,7 @@ $markers = @(
     'M11-OK')
 $badPatterns = @(
     'AArch64 Linux robust-list exit cleanup: FAIL',
+    'AArch64 Linux stat/statx timestamps: FAIL',
     'AArch64 Linux getcpu and robust-list compatibility: FAIL',
     'AArch64 Linux prctl compatibility: FAIL',
     'AArch64 Linux syscall subset FAIL',
@@ -111,7 +120,7 @@ try {
     foreach ($marker in $markers) {
         if (-not $text.Contains($marker)) { $all = $false }
     }
-    Write-Output "smoke_started_seen=$($text.Contains('AArch64 Linux ABI smoke started')) getcpu_seen=$($text.Contains('AArch64 Linux getcpu and robust-list compatibility: PASS')) robust_cleanup_seen=$($text.Contains('AArch64 Linux robust-list exit cleanup: PASS')) robust_pending_seen=$($text.Contains('AArch64 Linux robust-list pending/multi-node: PASS')) robust_wake_seen=$($text.Contains('AArch64 Linux robust-list wake delivery: PASS')) prctl_seen=$($text.Contains('AArch64 Linux prctl compatibility: PASS')) mmap_seen=$($text.Contains('AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS')) execve_seen=$($text.Contains('AArch64 Linux execve argv/envp: PASS')) pl031_seen=$($text.Contains('aarch64 driver stop test: PASS')) m11_seen=$($text.Contains('M11-OK')) all=$all bad=$bad"
+    Write-Output "smoke_started_seen=$($text.Contains('AArch64 Linux ABI smoke started')) getcpu_seen=$($text.Contains('AArch64 Linux getcpu and robust-list compatibility: PASS')) robust_cleanup_seen=$($text.Contains('AArch64 Linux robust-list exit cleanup: PASS')) robust_pending_seen=$($text.Contains('AArch64 Linux robust-list pending/multi-node: PASS')) robust_wake_seen=$($text.Contains('AArch64 Linux robust-list wake delivery: PASS')) stat_seen=$($text.Contains('AArch64 Linux stat/statx timestamps: PASS')) prctl_seen=$($text.Contains('AArch64 Linux prctl compatibility: PASS')) mmap_seen=$($text.Contains('AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS')) execve_seen=$($text.Contains('AArch64 Linux execve argv/envp: PASS')) pl031_seen=$($text.Contains('aarch64 driver stop test: PASS')) m11_seen=$($text.Contains('M11-OK')) all=$all bad=$bad"
     if ($bad -or -not $all) {
         throw "AArch64-host robust-list exit cleanup did not pass; inspect $log"
     }

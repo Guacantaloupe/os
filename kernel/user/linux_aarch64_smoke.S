@@ -270,6 +270,55 @@ _start:
     cmp x0, #0
     b.ne fail
 
+    /* Verify Linux stat/statx expose the lwext4 timestamps. */
+    sub sp, sp, #256
+    mov x0, #-100
+    adr x1, ext_path
+    mov x2, sp
+    mov x3, #0
+    mov x8, #79 /* newfstatat */
+    svc #0
+    cmp x0, #0
+    b.ne fail_stat
+    ldr x9, [sp, #72]
+    ldr x10, [sp, #88]
+    ldr x11, [sp, #104]
+    cmp x9, #0
+    b.le fail_stat
+    cmp x10, #0
+    b.le fail_stat
+    cmp x11, #0
+    b.le fail_stat
+    mov x0, #-100
+    adr x1, ext_path
+    mov x2, #0
+    mov x3, #0x7ff
+    mov x4, sp
+    mov x8, #291 /* statx */
+    svc #0
+    cmp x0, #0
+    b.ne fail_stat
+    ldr w9, [sp]
+    mov w10, #0xE0
+    and w11, w9, w10
+    cmp w11, w10
+    b.ne fail_stat
+    ldr x9, [sp, #64]
+    ldr x10, [sp, #112]
+    ldr x11, [sp, #96]
+    cmp x9, #0
+    b.le fail_stat
+    cmp x10, #0
+    b.le fail_stat
+    cmp x11, #0
+    b.le fail_stat
+    add sp, sp, #256
+    adr x1, stat_pass
+    mov x0, #1
+    mov x2, #stat_pass_length
+    mov x8, #64
+    svc #0
+
     adr x1, ext_path
     mov x0, #-100
     mov x2, #0
@@ -804,6 +853,18 @@ fail_stack:
 
 fail_io_stack:
     add sp, sp, #48
+    b fail
+
+fail_stat:
+    add sp, sp, #256
+    adr x1, stat_fail
+    mov x0, #2
+    mov x2, #stat_fail_length
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #94
+    svc #0
 
 memory_alloc_fail:
     adr x1, memory_alloc_failed
@@ -847,6 +908,12 @@ ext_path:
 ext_data:
     .ascii "AArch64 Linux lwext4 write PASS\n"
 .set ext_data_length, . - ext_data
+stat_pass:
+    .ascii "AArch64 Linux stat/statx timestamps: PASS\n"
+.set stat_pass_length, . - stat_pass
+stat_fail:
+    .ascii "AArch64 Linux stat/statx timestamps: FAIL\n"
+.set stat_fail_length, . - stat_fail
 message:
     .ascii "AArch64 Linux ABI smoke started\n"
 .set message_length, . - message
