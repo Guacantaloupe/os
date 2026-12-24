@@ -432,7 +432,7 @@ x86-64 构建证据，启动样例没有写权限，也无 ring-3 运行验证�
 `HeapSize`；它们共享一个 DLL 内锁保护的 4 MiB 首次适配堆，支持块拆分/合并及零初始化，
 但尚未加入运行回归。另有 `GetCurrentProcess`/`GetCurrentThread` 伪句柄和 `GetFileType`
 （识别标准字符句柄及 VFS 磁盘文件句柄）。`kernel/include/abi/win32_subset.h` 提供 shim API
-的导入声明与常量。shim 总共导出 119 个 Win32 API，包括基于 100 Hz 调度 tick 的 `Sleep`
+的导入声明与常量。shim 总共导出 123 个 Win32 API，包括基于 100 Hz 调度 tick 的 `Sleep`
 （毫秒向上取整，零延迟让出 CPU）、单调启动时间 `GetTickCount64`、固定 1000 Hz 并复用
 毫秒 tick 的 `QueryPerformanceFrequency`/`QueryPerformanceCounter`、基于内核实时时钟的
 `GetSystemTimeAsFileTime`/`GetSystemTimePreciseAsFileTime`、通过 TEB/PEB 读取的
@@ -453,6 +453,8 @@ x86-64 Win32 文件层新增受限目录枚举：系统调用 110（`SYS_WIN32_E
 kernel32 另导出 `GetCurrentDirectoryW/A` 和 `SetCurrentDirectoryW/A`（导出总数 117），并在 `GetFileAttributesW`、`CreateFileW`、`DeleteFileW`、`MoveFileW`、`CreateDirectoryW`、`RemoveDirectoryW` 和 `FindFirstFileW` 的 VFS syscall 前统一解析路径。当前目录是 kernel32 DLL 内静态状态，默认 `/ext`；相对路径按当前目录补全并只做词法 `.`/`..` 折叠，分隔符规范为 `/`，路径上限 260 宽字符；以双分隔符开头的设备/UNC 形状路径仍交回内核原本的有界处理（保留 `\\.\NUL`），盘符冒号路径被拒绝，A 版本复用 W 实现。Win32 smoke 的 `win32_current_directory_test` 检查初始 `/ext`、`GetCurrentDirectory` 的查询/不足缓冲区语义、成功与失败的 `SetCurrentDirectory`、相对文件/目录/查找/移动/删除操作、`..` 和 A 版本，输出 `Win32 current-directory and relative path bridge PASS`；两次完整 QEMU 运行通过。限制：无 Win32 线程，因此没有每线程 cwd 或并发保护；默认 `/ext` 且不继承内核/父进程 cwd；不实现盘符、UNC/`\\?\`、符号链接/重解析点，只做词法解析；不改变 Linux/OS 原生 cwd，且不是完整 Windows 路径语义。
 
 kernel32 另导出 `GetSystemInfo` 和 `GetNativeSystemInfo`（导出总数 119）。`kernel/include/abi/win32_system.h` 定义 AMD64 48 字节 `SYSTEM_INFO`；实现通过被加入 Win32 x64 白名单的 `SYS_CPU_INFO` 取得在线 CPU 数，用 CPUID leaf 1 的 family/model/stepping 生成处理器 level/revision，并报告 AMD64 架构（9）、4096 页大小、`0x10000` 最小应用地址、`0x7FFFFFFEFFFF` 最大应用地址、由 CPU 数推导的活动处理器掩码、处理器类型 8664 与 `0x10000` 分配粒度；`GetNativeSystemInfo` 与它共用实现。Win32 smoke 的 `win32_system_info_test` 检查布局、字段、CPU 数/掩码一致性和 Native 版本字段，输出 `Win32 system-information API bridge PASS`；两次完整 QEMU 运行通过。限制：仅 x86-64，无 WoW64/AArch64 Win32；掩码最多覆盖 64 个处理器，未实现 processor group、逻辑处理器拓扑、缓存/NUMA 或内存状态 API；地址范围和分配粒度为固定 x64 常量；level/revision 仅来自 CPUID leaf 1。
+
+kernel32 另导出 `GetFullPathNameW/A` 和 `GetTempPathW/A`（导出总数 123）。`GetFullPathName` 复用当前目录/相对路径解析器，进行词法路径补全、`.`/`..` 折叠、绝对路径规范化和 `lpFilePart` 计算，并在缓冲区不足或为空时返回所需长度；A 版本通过 ASCII/CP_ACP 转换复用 W 实现。`GetTempPath` 按 `TMP`、`TEMP`、`USERPROFILE` 顺序读取环境值并保证末尾 `/`，无可用值时回退 `/ext/`。Win32 smoke 的 `win32_fullpath_temp_test` 验证相对/绝对路径、点段、文件部分指针、缓冲区不足查询、A 版本和临时路径，输出 `Win32 full-path and temp-path API bridge PASS`；两次完整 QEMU 运行通过。限制：使用 OS 原生 `/` 分隔符而非 Windows 反斜杠，`GetTempPath` 以 `/` 结尾；不规范化盘符/UNC/`\\?\`（普通盘符路径被拒绝）、不解析符号链接或网络路径；路径上限 260 宽字符；A 版本限 ASCII 输入并按 CP_ACP 转换；未实现 `GetTempFileName`、`GetLongPathName`/`GetShortPathName` 或卷相关临时目录。
 
 `VirtualQuery` 和 `VirtualProtect` 通过新的 x86-64 Win32 系统调用 106/107 访问当前线程页表：前者枚举用户映射区域并返回 48 字节 AMD64 `MEMORY_BASIC_INFORMATION`，后者按页取整并修改页表权限。支持 `PAGE_NOACCESS`、`PAGE_READONLY`、`PAGE_READWRITE`、`PAGE_EXECUTE_READ` 和 `PAGE_EXECUTE_READWRITE`；不支持仅执行、写时复制及 guard/cache 修饰，非法参数返回 `ERROR_INVALID_PARAMETER`，未映射范围返回 `ERROR_NOACCESS`。为兼容 Windows，VirtualProtect 允许 `PAGE_EXECUTE_READWRITE`，这是限定在 Win32 personality 的例外；普通 PE 映像装载仍拒绝 W+X section。VirtualQuery 的 `AllocationBase`/`AllocationProtect` 以当前页表区域近似，已提交区域统一报告 `MEM_PRIVATE`，不区分 `MEM_IMAGE`/`MEM_MAPPED`，空闲区域按页表映射间隙计算、不按 64 KiB 粒度对齐，并要求完整的 48 字节输出缓冲区。smoke 覆盖 RW 数据页、RX 代码页、空闲区域、READONLY/NOACCESS/RWX/RW 往返及旧保护值、非对齐取整和非法参数，输出 `Win32 VirtualProtect/VirtualQuery API bridge PASS`；完整 x86-64 QEMU 启动使用重建的隔离内核并到达 M10，无 mismatch 或 panic。AArch64 Win32 内存人格仍未实现。
 

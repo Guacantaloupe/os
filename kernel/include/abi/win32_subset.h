@@ -177,6 +177,16 @@ KERNEL_WIN32_IMPORT win32_dword_t GetCurrentDirectoryA(
     win32_dword_t buffer_length, char *buffer);
 KERNEL_WIN32_IMPORT win32_bool_t SetCurrentDirectoryW(const uint16_t *path);
 KERNEL_WIN32_IMPORT win32_bool_t SetCurrentDirectoryA(const char *path);
+KERNEL_WIN32_IMPORT win32_dword_t GetFullPathNameW(
+    const uint16_t *file_name, win32_dword_t buffer_length,
+    uint16_t *buffer, uint16_t **file_part);
+KERNEL_WIN32_IMPORT win32_dword_t GetFullPathNameA(
+    const char *file_name, win32_dword_t buffer_length,
+    char *buffer, char **file_part);
+KERNEL_WIN32_IMPORT win32_dword_t GetTempPathW(
+    win32_dword_t buffer_length, uint16_t *buffer);
+KERNEL_WIN32_IMPORT win32_dword_t GetTempPathA(
+    win32_dword_t buffer_length, char *buffer);
 KERNEL_WIN32_IMPORT void GetSystemInfo(win32_system_info_t *system_info);
 KERNEL_WIN32_IMPORT void GetNativeSystemInfo(win32_system_info_t *system_info);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileSizeEx(

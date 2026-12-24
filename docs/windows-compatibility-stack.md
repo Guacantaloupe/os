@@ -113,6 +113,21 @@ compatibility. The machine-readable component inventory is
   API, no logical-processor/cache/NUMA/memory-status APIs are provided, and the
   address range and granularity are fixed x64 constants. A failed CPU-info
   syscall reports zero processors rather than inventing a topology.
+- The Win32 user-mode path subset now also exports `GetFullPathNameW`,
+  `GetFullPathNameA`, `GetTempPathW`, and `GetTempPathA`. `GetFullPathName`
+  reuses the current-directory/relative-path resolver, performs lexical
+  normalization, reports the required length on insufficient buffers, and sets
+  `lpFilePart`; ANSI variants reuse the wide implementation. `GetTempPath`
+  reads `TMP`, `TEMP`, then `USERPROFILE`, guarantees a trailing `/`, and falls
+  back to `/ext/`. The Win32 smoke checks relative and absolute path resolution,
+  dot segments, file-part pointers, buffer-size queries, ANSI variants, and temp
+  path behavior, then prints `Win32 full-path and temp-path API bridge PASS`;
+  two full QEMU runs pass all existing markers plus the new marker and M10.
+  This uses OS-native `/` separators (including a trailing `/` from
+  `GetTempPath`) rather than Windows backslashes; drive/UNC/`\\?\` normalization,
+  symlink/network resolution, `GetTempFileName`, long/short path names, and
+  volume-specific temp directories are not implemented. Paths remain limited to
+  260 wide characters and ANSI inputs remain ASCII-only.
 - The Win32 user-mode subset now exports 25 additional kernel32 primitives:
   32/64-bit `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/
   `InterlockedExchangeAdd`/`InterlockedCompareExchange`, the pointer variants

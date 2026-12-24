@@ -906,6 +906,65 @@ __attribute__((used)) int win32_system_info_test(void) {
     return 1;
 }
 
+__attribute__((used)) int win32_fullpath_temp_test(void) {
+    static const char pass_message[] =
+        "Win32 full-path and temp-path API bridge PASS\n";
+    uint32_t written = 0;
+    uint16_t wide_buffer[260];
+    char ansi_buffer[260];
+    uint16_t *wide_part = 0;
+    char *ansi_part = 0;
+
+    if (!SetCurrentDirectoryW((const uint16_t *)L"/ext")) return 0;
+    uint32_t length = GetFullPathNameW(
+        (const uint16_t *)L"relative/../README.TXT", 260U, wide_buffer,
+        &wide_part);
+    if (length != 15U ||
+        lstrcmpW(wide_buffer, (const uint16_t *)L"/ext/README.TXT") != 0)
+        return 0;
+    if (!wide_part ||
+        lstrcmpW(wide_part, (const uint16_t *)L"README.TXT") != 0)
+        return 0;
+
+    length = GetFullPathNameW(
+        (const uint16_t *)L"/ext/./README.TXT", 260U, wide_buffer,
+        &wide_part);
+    if (length != 15U ||
+        lstrcmpW(wide_buffer, (const uint16_t *)L"/ext/README.TXT") != 0)
+        return 0;
+    if (GetFullPathNameW((const uint16_t *)L"README.TXT", 4U, wide_buffer,
+                         &wide_part) != 16U)
+        return 0;
+    if (GetFullPathNameW((const uint16_t *)L"README.TXT", 0U, 0, 0) != 16U)
+        return 0;
+
+    length = GetFullPathNameA("relative/../README.TXT", 260U, ansi_buffer,
+                              &ansi_part);
+    if (length != 15U ||
+        lstrcmpA(ansi_buffer, "/ext/README.TXT") != 0)
+        return 0;
+    if (!ansi_part || lstrcmpA(ansi_part, "README.TXT") != 0) return 0;
+    if (GetFullPathNameA("README.TXT", 4U, ansi_buffer, &ansi_part) != 16U)
+        return 0;
+    if (GetFullPathNameA("README.TXT", 0U, 0, 0) != 16U) return 0;
+
+    if (GetTempPathW(260U, wide_buffer) != 5U ||
+        lstrcmpW(wide_buffer, (const uint16_t *)L"/ext/") != 0)
+        return 0;
+    if (GetTempPathW(0U, 0) != 6U) return 0;
+    if (GetTempPathW(3U, wide_buffer) != 6U) return 0;
+    if (GetTempPathA(260U, ansi_buffer) != 5U ||
+        lstrcmpA(ansi_buffer, "/ext/") != 0)
+        return 0;
+    if (GetTempPathA(0U, 0) != 6U) return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -987,6 +1046,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_find_file_test()) return 0;
     if (!win32_current_directory_test()) return 0;
     if (!win32_system_info_test()) return 0;
+    if (!win32_fullpath_temp_test()) return 0;
     return 1;
 }
 

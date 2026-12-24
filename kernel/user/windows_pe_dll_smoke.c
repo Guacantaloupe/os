@@ -2674,3 +2674,133 @@ __declspec(dllexport) void GetSystemInfo(win32_system_info_t *info) {
 __declspec(dllexport) void GetNativeSystemInfo(win32_system_info_t *info) {
     GetSystemInfo(info);
 }
+
+static uint32_t win32_full_path_name_wide(const uint16_t *file_name,
+                                          uint16_t *resolved) {
+    if (win32_resolve_path_w(file_name, resolved) != 0) return 0;
+    uint32_t length = 0;
+    while (length < WIN32_PATH_CHARS && resolved[length]) ++length;
+    if (length >= WIN32_PATH_CHARS) {
+        SetLastError(WIN32_ERROR_FILENAME_EXCED_RANGE);
+        return 0;
+    }
+    return length + 1U;
+}
+
+static uint16_t *win32_last_component_w(uint16_t *path) {
+    uint16_t *part = path;
+    for (uint16_t *cursor = path; *cursor; ++cursor) {
+        if (*cursor == '/' || *cursor == '\\') part = cursor + 1;
+    }
+    return part;
+}
+
+static char *win32_last_component_a(char *path) {
+    char *part = path;
+    for (char *cursor = path; *cursor; ++cursor) {
+        if (*cursor == '/' || *cursor == '\\') part = cursor + 1;
+    }
+    return part;
+}
+
+__declspec(dllexport) uint32_t GetFullPathNameW(
+    const uint16_t *file_name, uint32_t buffer_length, uint16_t *buffer,
+    uint16_t **file_part) {
+    if (!file_name) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint16_t resolved[WIN32_PATH_CHARS];
+    uint32_t required = win32_full_path_name_wide(file_name, resolved);
+    if (required == 0) return 0;
+    if (!buffer || buffer_length < required) return required;
+    for (uint32_t i = 0; i < required; ++i) buffer[i] = resolved[i];
+    if (file_part) *file_part = win32_last_component_w(buffer);
+    return required - 1U;
+}
+
+__declspec(dllexport) uint32_t GetFullPathNameA(
+    const char *file_name, uint32_t buffer_length, char *buffer,
+    char **file_part) {
+    if (!file_name) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint16_t wide_name[WIN32_PATH_CHARS];
+    uint16_t resolved[WIN32_PATH_CHARS];
+    if (win32_ansi_path_to_wide(file_name, wide_name, WIN32_PATH_CHARS) != 0)
+        return 0;
+    if (win32_full_path_name_wide(wide_name, resolved) == 0) return 0;
+    int32_t required = WideCharToMultiByte(
+        WIN32_CP_ACP, 0, resolved, -1, 0, 0, 0, 0);
+    if (required <= 0) return 0;
+    if (!buffer || buffer_length < (uint32_t)required)
+        return (uint32_t)required;
+    int32_t capacity = buffer_length > 0x7FFFFFFFU
+                           ? 0x7FFFFFFF
+                           : (int32_t)buffer_length;
+    int32_t converted = WideCharToMultiByte(
+        WIN32_CP_ACP, 0, resolved, -1, buffer, capacity, 0, 0);
+    if (converted <= 0) return 0;
+    if (file_part) *file_part = win32_last_component_a(buffer);
+    return (uint32_t)(converted - 1);
+}
+
+static uint32_t win32_temp_path_wide(uint16_t *path) {
+    static const uint16_t tmp_name[] = {'T', 'M', 'P', 0};
+    static const uint16_t temp_name[] = {'T', 'E', 'M', 'P', 0};
+    static const uint16_t profile_name[] = {
+        'U', 'S', 'E', 'R', 'P', 'R', 'O', 'F', 'I', 'L', 'E', 0
+    };
+    const uint16_t *names[3] = {tmp_name, temp_name, profile_name};
+    for (uint32_t name_index = 0; name_index < 3U; ++name_index) {
+        uint16_t candidate[WIN32_PATH_CHARS];
+        uint32_t length = GetEnvironmentVariableW(
+            names[name_index], candidate, WIN32_PATH_CHARS);
+        if (length == 0U || length >= WIN32_PATH_CHARS) continue;
+        if (candidate[0] != '/' && candidate[0] != '\\') continue;
+        uint32_t last = length - 1U;
+        uint32_t required = length;
+        if (candidate[last] != '/' && candidate[last] != '\\')
+            required = length + 1U;
+        if (required >= WIN32_PATH_CHARS) continue;
+        for (uint32_t i = 0; i < length; ++i) path[i] = candidate[i];
+        if (required > length) path[length] = '/';
+        path[required] = 0;
+        return required + 1U;
+    }
+    path[0] = '/';
+    path[1] = 'e';
+    path[2] = 'x';
+    path[3] = 't';
+    path[4] = '/';
+    path[5] = 0;
+    return 6U;
+}
+
+__declspec(dllexport) uint32_t GetTempPathW(uint32_t buffer_length,
+                                             uint16_t *buffer) {
+    uint16_t path[WIN32_PATH_CHARS];
+    uint32_t required = win32_temp_path_wide(path);
+    if (!buffer || buffer_length < required) return required;
+    for (uint32_t i = 0; i < required; ++i) buffer[i] = path[i];
+    return required - 1U;
+}
+
+__declspec(dllexport) uint32_t GetTempPathA(uint32_t buffer_length,
+                                             char *buffer) {
+    uint16_t path[WIN32_PATH_CHARS];
+    (void)win32_temp_path_wide(path);
+    int32_t required = WideCharToMultiByte(
+        WIN32_CP_ACP, 0, path, -1, 0, 0, 0, 0);
+    if (required <= 0) return 0;
+    if (!buffer || buffer_length < (uint32_t)required)
+        return (uint32_t)required;
+    int32_t capacity = buffer_length > 0x7FFFFFFFU
+                           ? 0x7FFFFFFF
+                           : (int32_t)buffer_length;
+    int32_t converted = WideCharToMultiByte(
+        WIN32_CP_ACP, 0, path, -1, buffer, capacity, 0, 0);
+    if (converted <= 0) return 0;
+    return (uint32_t)(converted - 1);
+}
