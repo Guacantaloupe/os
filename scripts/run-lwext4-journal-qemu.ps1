@@ -91,6 +91,7 @@ try {
     foreach ($marker in @(
         'lwext4: journal recovery and startup PASS',
         'Win32 GetFileAttributesW/CreateFileW/ReadFile/CloseHandle bridge PASS',
+        'Win32 ANSI GetCommandLineA/GetFileAttributesA/CreateFileA bridge PASS',
         'storage: isolated AHCI block service mounted read-only at /sata; ext file verified',
         'Linux x86-64 syscall + FatFs read/lwext4 write: PASS',
         'Linux execve argv/envp: PASS',

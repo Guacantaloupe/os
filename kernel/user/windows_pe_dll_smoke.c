@@ -592,6 +592,27 @@ __declspec(dllexport) const uint16_t *GetCommandLineW(void) {
     return (const uint16_t *)(uintptr_t)parameters->command_line.buffer;
 }
 
+static char win32_ansi_command_line[1024];
+
+__declspec(dllexport) const char *GetCommandLineA(void) {
+    const uint16_t *wide = GetCommandLineW();
+    if (!wide) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint32_t i = 0;
+    for (; wide[i] && i + 1U < (uint32_t)sizeof(win32_ansi_command_line); ++i) {
+        if (wide[i] > 0x7FU) {
+            SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+            return 0;
+        }
+        win32_ansi_command_line[i] = (char)wide[i];
+    }
+    if (wide[i]) SetLastError(WIN32_ERROR_INSUFFICIENT_BUFFER);
+    win32_ansi_command_line[i] = '\0';
+    return win32_ansi_command_line;
+}
+
 __declspec(dllexport) uint16_t *GetEnvironmentStringsW(void) {
     const win64_process_parameters_t *parameters = win32_process_parameters();
     if (!parameters) return 0;
@@ -658,6 +679,65 @@ __declspec(dllexport) void *CreateFileW(
                        "r"(r9)
                      : "rcx", "r11", "memory");
     return (void *)(uintptr_t)result;
+}
+
+static int win32_ansi_path_to_wide(const char *path, uint16_t *wide,
+                                   uint32_t capacity) {
+    if (!path) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return -1;
+    }
+    if (win32_ascii_module_name_to_wide(path, wide, capacity) != 0) {
+        SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+        return -1;
+    }
+    return 0;
+}
+
+__declspec(dllexport) uint32_t GetFileAttributesA(const char *path) {
+    uint16_t wide_path[260];
+    if (win32_ansi_path_to_wide(
+            path, wide_path,
+            (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0]))) != 0)
+        return 0xFFFFFFFFU;
+    return GetFileAttributesW(wide_path);
+}
+
+__declspec(dllexport) int DeleteFileA(const char *path) {
+    uint16_t wide_path[260];
+    if (win32_ansi_path_to_wide(
+            path, wide_path,
+            (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0]))) != 0)
+        return 0;
+    return DeleteFileW(wide_path);
+}
+
+__declspec(dllexport) int MoveFileA(const char *existing_path,
+                                    const char *new_path) {
+    uint16_t wide_existing[260];
+    uint16_t wide_new[260];
+    if (win32_ansi_path_to_wide(
+            existing_path, wide_existing,
+            (uint32_t)(sizeof(wide_existing) / sizeof(wide_existing[0]))) != 0 ||
+        win32_ansi_path_to_wide(
+            new_path, wide_new,
+            (uint32_t)(sizeof(wide_new) / sizeof(wide_new[0]))) != 0)
+        return 0;
+    return MoveFileW(wide_existing, wide_new);
+}
+
+__declspec(dllexport) void *CreateFileA(
+    const char *path, uint32_t desired_access, uint32_t share_mode,
+    void *security_attributes, uint32_t creation_disposition,
+    uint32_t flags_and_attributes, void *template_file) {
+    uint16_t wide_path[260];
+    if (win32_ansi_path_to_wide(
+            path, wide_path,
+            (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0]))) != 0)
+        return (void *)(intptr_t)-1;
+    return CreateFileW(wide_path, desired_access, share_mode,
+                       security_attributes, creation_disposition,
+                       flags_and_attributes, template_file);
 }
 
 __declspec(dllexport) int ReadFile(void *handle, void *buffer,

@@ -1390,8 +1390,9 @@ static void windows_pe_win32_console_selftest(void) {
         kpanic("Win32 PE console result page unavailable");
     }
     /* Low bits report Win32 stdio/error/IDs, VFS metadata/read, denied
-     * filesystem writes, and capability-gated Null device I/O/query/close. */
-    const uint64_t expected = ((uint64_t)35U << 32) | 8191U;
+     * filesystem writes, capability-gated Null device I/O/query/close, and
+     * ANSI path/command-line wrappers. */
+    const uint64_t expected = ((uint64_t)35U << 32) | 65535U;
     uint64_t deadline = apic_ticks() + 100U;
     int result_seen = 0;
     while (apic_ticks() < deadline) {
@@ -1417,6 +1418,7 @@ static void windows_pe_win32_console_selftest(void) {
             if (!result_seen)
                 kpanic("Win32 GetStdHandle/WriteFile ABI smoke failed");
             kprintf("Win32 GetFileAttributesW/CreateFileW/ReadFile/CloseHandle bridge PASS\n");
+            kprintf("Win32 ANSI GetCommandLineA/GetFileAttributesA/CreateFileA bridge PASS\n");
             return;
         }
         sched_yield();

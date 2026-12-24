@@ -10,6 +10,13 @@ compatibility. The machine-readable component inventory is
 - The OS has a custom, limited AMD64 PE/Win32 path: PE loading, a small set of
   DLL shims, selected file APIs, and hand-written compatibility code. This is
   not Wine and does not imply general Windows application compatibility.
+- The Win32 user-mode subset now exposes ANSI command-line and path wrappers
+  (`GetCommandLineA`, `GetFileAttributesA`, `CreateFileA`, `DeleteFileA`,
+  `MoveFileA`) over the existing UTF-16 kernel shims. Conversion is ASCII-only;
+  non-ASCII input fails with `ERROR_NO_UNICODE_TRANSLATION`. The boot-time Win32
+  PE smoke checks ANSI file attributes, file open and the ANSI command line
+  alongside the UTF-16 path; general ANSI CRT startup, code pages and arbitrary
+  `.exe` compatibility remain outside this slice.
 - Wine and Proton sources are not vendored or built. The Linux ELF ABI is still
   a limited slice, so it does not yet provide the process, signal, threading,
   filesystem, and POSIX services needed by a broad Wine port.

@@ -5,6 +5,7 @@
 __declspec(align(2)) __declspec(dllexport) const uint16_t readme_path[] = {
     '/', 'e', 'x', 't', '/', 'R', 'E', 'A', 'D', 'M', 'E', '.', 'T', 'X', 'T', 0
 };
+__declspec(dllexport) const char readme_path_ansi[] = "/ext/README.TXT";
 __declspec(align(2)) __declspec(dllexport) const uint16_t null_device_path[] = {
     '\\', '\\', '.', '\\', 'N', 'U', 'L', 0
 };
@@ -169,6 +170,37 @@ __attribute__((naked)) void pe_win32_smoke_entry(void) {
         "6: movq %rbx, %rcx\n\t"
         "callq CloseHandle\n\t"
         "7:\n\t"
+        "leaq readme_path_ansi(%rip), %rcx\n\t"
+        "callq GetFileAttributesA\n\t"
+        "cmpl $0x20, %eax\n\t"
+        "sete %r14b\n\t"
+        "movzbl %r14b, %r14d\n\t"
+        "shll $13, %r14d\n\t"
+        "orl %r14d, %r12d\n\t"
+        "leaq readme_path_ansi(%rip), %rcx\n\t"
+        "movl $0x80000000, %edx\n\t"
+        "xorl %r8d, %r8d\n\t"
+        "xorl %r9d, %r9d\n\t"
+        "movl $3, 32(%rsp)\n\t"
+        "movl $0, 40(%rsp)\n\t"
+        "movq $0, 48(%rsp)\n\t"
+        "callq CreateFileA\n\t"
+        "cmpq $-1, %rax\n\t"
+        "je 8f\n\t"
+        "movq %rax, %rbx\n\t"
+        "movq %rbx, %rcx\n\t"
+        "callq CloseHandle\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 8f\n\t"
+        "orl $16384, %r12d\n\t"
+        "8:\n\t"
+        "callq GetCommandLineA\n\t"
+        "testq %rax, %rax\n\t"
+        "jz 9f\n\t"
+        "cmpl $0x646e6977, (%rax)\n\t"
+        "jne 9f\n\t"
+        "orl $32768, %r12d\n\t"
+        "9:\n\t"
         "leaq denied_probe(%rip), %rdi\n\t"
         "xorl %eax, %eax\n\t" /* native SYS_DEBUG_LOG is not Win32 ABI */
         "syscall\n\t"
