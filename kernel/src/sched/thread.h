@@ -465,6 +465,13 @@ typedef struct thread {
     uint32_t linux_pending_signal_sender[65];
     /* Online logical CPUs on which this task may run; low MAX_CPUS bits used. */
     uint64_t cpu_affinity_mask;
+    /* Linux per-thread comm and prctl state. These remain separate from the
+     * kernel's internal role name in name so PR_SET_NAME cannot change the
+     * role-based compatibility dispatch. */
+    char linux_prctl_name[16];
+    uint8_t linux_prctl_name_set;
+    uint8_t linux_prctl_dumpable;
+    uint8_t linux_prctl_no_new_privs;
 } thread_t;
 
 /* Offsets consumed directly by context.S and syscall_entry.S. */

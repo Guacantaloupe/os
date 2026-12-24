@@ -228,6 +228,7 @@ _Static_assert(sizeof(linux_signalfd_siginfo_t) == 128,
 #include "../../include/abi/linux_x86_64.h"
 #include "../../include/abi/linux_display.h"
 #include "../../include/abi/linux_ipc.h"
+#include "../../include/abi/linux_prctl.h"
 #if defined(__aarch64__)
 #include "../../include/abi/linux_aarch64.h"
 #endif
@@ -337,6 +338,61 @@ static int copy_from_user(thread_t *t, uint64_t source, void *dest,
                           uint64_t len);
 static int user_range(thread_t *t, uint64_t addr, uint64_t len,
                       int need_write);
+
+static uint64_t linux_prctl_common(
+    thread_t *t, uint64_t option, uint64_t arg2, uint64_t arg3,
+    uint64_t arg4, uint64_t arg5,
+    int (*copy_from_user_fn)(thread_t *, uint64_t, void *, uint64_t),
+    int (*copy_to_user_fn)(thread_t *, uint64_t, const void *, uint64_t)) {
+    if (!t) return (uint64_t)(int64_t)-LINUX_EINVAL;
+    switch (option) {
+    case LINUX_PR_SET_NAME: {
+        char name[16];
+        memset(name, 0, sizeof(name));
+        for (uint32_t i = 0; i < sizeof(name); ++i) {
+            if (copy_from_user_fn(t, arg2 + i, &name[i], 1) != 0)
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+            if (!name[i]) break;
+        }
+        name[15] = '\0';
+        memcpy(t->linux_prctl_name, name, sizeof(name));
+        t->linux_prctl_name_set = 1;
+        return 0;
+    }
+    case LINUX_PR_GET_NAME: {
+        char name[16];
+        memset(name, 0, sizeof(name));
+        if (t->linux_prctl_name_set) {
+            memcpy(name, t->linux_prctl_name, sizeof(name));
+        } else if (t->name) {
+            size_t len = strlen(t->name);
+            if (len >= sizeof(name)) len = sizeof(name) - 1;
+            memcpy(name, t->name, len);
+        }
+        if (copy_to_user_fn(t, arg2, name, sizeof(name)) != 0)
+            return (uint64_t)(int64_t)-LINUX_EFAULT;
+        return 0;
+    }
+    case LINUX_PR_GET_DUMPABLE:
+        return t->linux_prctl_dumpable ? 1U : 0U;
+    case LINUX_PR_SET_DUMPABLE:
+        if (arg2 > 2U) return (uint64_t)(int64_t)-LINUX_EINVAL;
+        t->linux_prctl_dumpable = (uint8_t)arg2;
+        return 0;
+    case LINUX_PR_GET_NO_NEW_PRIVS:
+        return t->linux_prctl_no_new_privs ? 1U : 0U;
+    case LINUX_PR_SET_NO_NEW_PRIVS:
+        if (arg2 != 1U || arg3 != 0U || arg4 != 0U || arg5 != 0U)
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        t->linux_prctl_no_new_privs = 1;
+        return 0;
+    case LINUX_PR_GET_SECCOMP:
+        return 0;
+    default:
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    }
+}
+
 static int linux_epoll_pwait(thread_t *thread, uint32_t epfd,
                              uint64_t user_events, int max_events,
                              int timeout, uint64_t user_sigmask,
@@ -5301,6 +5357,9 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
     switch (number) {
     case OS_LINUX_SYS_SESSION_CREDENTIAL:
         return linux_session_credential_syscall(t, a1, a2, a3);
+    case LINUX_AARCH64_SYS_PRCTL:
+        return linux_prctl_common(t, a1, a2, a3, a4, a5,
+                                  copy_from_user, copy_to_user);
     case LINUX_AARCH64_SYS_PIPE2: {
         uint32_t allowed = LINUX_AARCH64_O_NONBLOCK |
                            LINUX_AARCH64_O_CLOEXEC;
@@ -11138,6 +11197,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     switch (number) {
     case OS_LINUX_SYS_SESSION_CREDENTIAL:
         return linux_session_credential_syscall(t, a1, a2, a3);
+    case LINUX_X86_64_SYS_PRCTL:
+        return linux_prctl_common(t, a1, a2, a3, a4, a5,
+                                  copy_from_user, copy_to_user);
     case LINUX_X86_64_SYS_EVENTFD2:
         return (uint64_t)(int64_t)linux_eventfd_create(
             t, (uint32_t)a1, (uint32_t)a2);
@@ -16494,6 +16556,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
     thread_t *thread = sched_current();
     if (thread && thread->syscall_personality == THREAD_SYSCALL_LINUX_X86_64) {
         int dispatch_without_process_lock = num == OS_LINUX_SYS_SESSION_CREDENTIAL ||
+            num == LINUX_X86_64_SYS_PRCTL ||
             num == LINUX_X86_64_SYS_SCHED_YIELD ||
             num == LINUX_X86_64_SYS_IOCTL ||
             /* These operations can wait for a sibling's VM or VFS work. */

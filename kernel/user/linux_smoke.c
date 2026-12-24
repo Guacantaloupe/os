@@ -1,4 +1,5 @@
 #include "../include/abi/linux_x86_64.h"
+#include "../include/abi/linux_prctl.h"
 
 typedef unsigned long u64;
 typedef long s64;
@@ -105,6 +106,43 @@ static int linux_null_device_contract(void) {
            seek == -29 && closed == 0;
 }
 
+static int linux_prctl_contract(void) {
+    static const char requested[] = "linux-smoke-prc";
+    char observed[16];
+    for (u64 i = 0; i < sizeof(observed); ++i) observed[i] = 0;
+    s64 rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_SET_NAME,
+                             (u64)requested, 0);
+    if (rc != 0) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_GET_NAME,
+                         (u64)observed, 0);
+    if (rc != 0) return 0;
+    for (u64 i = 0; i < sizeof(observed); ++i) {
+        char expected = i + 1 < sizeof(requested) ? requested[i] : '\0';
+        if (observed[i] != expected) return 0;
+    }
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_GET_DUMPABLE, 0, 0);
+    if (rc != 1) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_SET_DUMPABLE, 0, 0);
+    if (rc != 0) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_GET_DUMPABLE, 0, 0);
+    if (rc != 0) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_SET_DUMPABLE, 1, 0);
+    if (rc != 0) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_GET_DUMPABLE, 0, 0);
+    if (rc != 1) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_GET_NO_NEW_PRIVS, 0, 0);
+    if (rc != 0) return 0;
+    rc = linux_syscall6(LINUX_X86_64_SYS_PRCTL, LINUX_PR_SET_NO_NEW_PRIVS,
+                         1, 0, 0, 0, 0);
+    if (rc != 0) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_GET_NO_NEW_PRIVS, 0, 0);
+    if (rc != 1) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_GET_SECCOMP, 0, 0);
+    if (rc != 0) return 0;
+    rc = linux_syscall3(LINUX_X86_64_SYS_PRCTL, LINUX_PR_SET_DUMPABLE, 3, 0);
+    return rc == -22;
+}
+
 __attribute__((noreturn)) void _start(void) {
     static const char success[] =
         "Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS\n";
@@ -126,10 +164,18 @@ __attribute__((noreturn)) void _start(void) {
     int fat_ok = linux_read_file_matches(fat_path, fat_text, sizeof(fat_text) - 1);
     int ext_ok = linux_read_file_matches(ext_path, ext_text, sizeof(ext_text) - 1);
     int write_ok = linux_write_file_roundtrip();
+    int prctl_ok = linux_prctl_contract();
+    static const char prctl_pass[] = "Linux x86-64 prctl compatibility: PASS\n";
+    static const char prctl_fail[] = "Linux x86-64 prctl compatibility: FAIL\n";
+    const char *prctl_message = prctl_ok ? prctl_pass : prctl_fail;
+    (void)linux_syscall3(LINUX_X86_64_SYS_WRITE, 1, (u64)prctl_message,
+                         prctl_ok ? sizeof(prctl_pass) - 1
+                                  : sizeof(prctl_fail) - 1);
     int filesystems_ok = fat_ok && ext_ok && write_ok && null_ok;
     if (!fat_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: FAT read\n");
     if (!ext_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: ext read\n");
     if (!write_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: ext write\n");
+    if (!prctl_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: prctl\n");
     s64 pid = linux_syscall3(LINUX_X86_64_SYS_GETPID, 0, 0, 0);
     s64 tid = linux_syscall3(LINUX_X86_64_SYS_GETTID, 0, 0, 0);
     s64 yielded = linux_syscall3(LINUX_X86_64_SYS_SCHED_YIELD, 0, 0, 0);
@@ -191,17 +237,13 @@ __attribute__((noreturn)) void _start(void) {
     if (!mapping_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: mmap\n");
     if (!clock_ok && mapping_ok)
         LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: clock or sleep\n");
-    const char *message = pid > 0 && tid > 0 && yielded == 0 && clock_ok &&
-                                  filesystems_ok
-                              ? success : failure;
-    u64 length = pid > 0 && tid > 0 && yielded == 0 && clock_ok &&
-                         filesystems_ok
-                     ? sizeof(success) - 1 : sizeof(failure) - 1;
+    int core_passed = pid > 0 && tid > 0 && yielded == 0 && clock_ok &&
+                      filesystems_ok && prctl_ok;
+    const char *message = core_passed ? success : failure;
+    u64 length = core_passed ? sizeof(success) - 1 : sizeof(failure) - 1;
     s64 written = linux_syscall3(LINUX_X86_64_SYS_WRITE, 1,
                                  (u64)message, length);
-    int passed = pid > 0 && tid > 0 && yielded == 0 && clock_ok &&
-                 filesystems_ok &&
-                 written == (s64)length;
+    int passed = core_passed && written == (s64)length;
     if (!passed && message != failure)
         linux_syscall3(LINUX_X86_64_SYS_WRITE, 2,
                        (u64)failure, sizeof(failure) - 1);

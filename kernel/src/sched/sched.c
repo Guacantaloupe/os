@@ -196,6 +196,7 @@ static thread_t *thread_alloc(const char *name) {
     t->group_id = t->id;
     t->cpu_affinity_mask = UINT64_MAX;
     t->name = name;
+    t->linux_prctl_dumpable = 1;
     t->state = THREAD_BLOCKED;
     t->stack_base = stack;
     t->stack_size = KERNEL_STACK_SIZE;
@@ -1457,6 +1458,11 @@ thread_t *thread_create_linux_clone_locked(
     child->linux_clone_context.rsp = user_stack;
     child->linux_clone_context.rflags |= 2U;
     child->linux_clone_resume = 1;
+    memcpy(child->linux_prctl_name, parent->linux_prctl_name,
+           sizeof(child->linux_prctl_name));
+    child->linux_prctl_name_set = parent->linux_prctl_name_set;
+    child->linux_prctl_dumpable = parent->linux_prctl_dumpable;
+    child->linux_prctl_no_new_privs = parent->linux_prctl_no_new_privs;
     memcpy(child->fp_state, parent->fp_state, sizeof(child->fp_state));
     threads[thread_count++] = child;
     return child;
@@ -1506,6 +1512,11 @@ thread_t *thread_create_linux_aarch64_clone_locked(
     child->linux_aarch64_clone_frame = *frame;
     child->linux_aarch64_clone_frame.x[0] = 0;
     child->linux_aarch64_clone_resume = 1;
+    memcpy(child->linux_prctl_name, parent->linux_prctl_name,
+           sizeof(child->linux_prctl_name));
+    child->linux_prctl_name_set = parent->linux_prctl_name_set;
+    child->linux_prctl_dumpable = parent->linux_prctl_dumpable;
+    child->linux_prctl_no_new_privs = parent->linux_prctl_no_new_privs;
     memcpy(child->fp_state, parent->fp_state, sizeof(child->fp_state));
     child->linux_signal_mask = parent->linux_signal_mask;
     threads[thread_count++] = child;

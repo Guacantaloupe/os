@@ -414,6 +414,13 @@ and sleep granularity are one 100 Hz timer tick.
 `arch_prctl(ARCH_SET_FS/ARCH_GET_FS)` manages a per-thread user TLS base and
 the kernel restores it during scheduling and before initial ring-3 entry. This
 does not implement dynamic ELF TLS module loading.
+`prctl` implements the bounded options `PR_SET_NAME`/`PR_GET_NAME`,
+`PR_SET_DUMPABLE`/`PR_GET_DUMPABLE`, `PR_SET_NO_NEW_PRIVS`/
+`PR_GET_NO_NEW_PRIVS`, and `PR_GET_SECCOMP`; the process comm and prctl state
+are inherited by Linux clones, and `PR_SET_NAME` is kept separate from the
+kernel's internal thread role name. Unsupported options return `EINVAL`.
+The x86-64 raw-syscall smoke exercises these options; the AArch64 path is
+compiled but has no runtime acceptance yet.
 `clone` now accepts the restricted x86-64 pthread flag set used by mlibc
 (`CLONE_VM|FS|FILES|SIGHAND|THREAD`, optional `SYSVSEM`, `SETTLS`, and TID
 options). It gives the child the prepared user stack and restores the saved
@@ -555,7 +562,8 @@ siblings. File snapshots return `ENOSYS` because their backing is not retained
 for reload. Page reclaim and readahead policies are not implemented. Other Linux
 syscall numbers return `-ENOSYS`. A static no-libc Linux ABI smoke ELF is
 packaged and started by the x86-64 boot flow; QEMU reports
-`Linux x86-64 syscall + FatFs read/lwext4 write: PASS` for its tested subset.
+`Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS` and
+`Linux x86-64 prctl compatibility: PASS` for its tested subset.
 The smoke task reads the FatFs root file and exercises `openat`, `write`,
 `fsync`, `lseek`, `read`, `close`, and `unlinkat` against a temporary file on
 the writable ext2-compatible RAM volume. File-operation coverage remains
