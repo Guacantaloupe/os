@@ -1323,6 +1323,34 @@ __declspec(dllexport) int SetFilePointerEx(void *handle,
     return result != 0;
 }
 
+__declspec(dllexport) uint32_t GetFileSize(void *handle,
+                                           uint32_t *size_high) {
+    int64_t size = 0;
+    if (!GetFileSizeEx(handle, &size) || size < 0) {
+        if (size < 0) SetLastError(87U);
+        return 0xFFFFFFFFU;
+    }
+    uint64_t value = (uint64_t)size;
+    if (size_high) *size_high = (uint32_t)(value >> 32);
+    return (uint32_t)value;
+}
+
+__declspec(dllexport) uint32_t SetFilePointer(void *handle,
+                                              int32_t distance_low,
+                                              int32_t *distance_high,
+                                              uint32_t move_method) {
+    int64_t distance = distance_high
+        ? (int64_t)((((uint64_t)(uint32_t)*distance_high) << 32) |
+                    (uint64_t)(uint32_t)distance_low)
+        : (int64_t)distance_low;
+    int64_t new_position = 0;
+    if (!SetFilePointerEx(handle, &distance, &new_position, move_method))
+        return 0xFFFFFFFFU;
+    if (distance_high)
+        *distance_high = (int32_t)(uint32_t)((uint64_t)new_position >> 32);
+    return (uint32_t)(uint64_t)new_position;
+}
+
 __declspec(dllexport) int pe_smoke_dll_export_twice(int value) {
     return value * 2;
 }

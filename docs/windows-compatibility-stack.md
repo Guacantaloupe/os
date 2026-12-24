@@ -94,6 +94,24 @@ compatibility. The machine-readable component inventory is
   eight search contexts, ASCII paths and FindFirstFile timestamp semantics
   apply; timestamps are currently zero; no `GetFileInformationByHandleEx`,
   ACL/security descriptors or AArch64 Win32.
+- The Win32 user-mode file subset also exports the legacy `GetFileSize` and
+  `SetFilePointer` wrappers (kernel32 exports 129). `GetFileSize` delegates to
+  `GetFileSizeEx`, optionally writes the high DWORD and returns the low DWORD.
+  `SetFilePointer` reconstructs the signed 64-bit distance from the low/high
+  pair (or sign-extends the low value when the high pointer is null), delegates
+  to `SetFilePointerEx`, writes the high result when requested and returns the
+  low result; failures return `0xFFFFFFFF` and retain the Ex last error. The
+  Win32 smoke's `win32_legacy_file_test` creates and writes a six-byte file,
+  checks `GetFileSize` with high and null high pointers, tests BEGIN/END seeks
+  and high-pointer writeback, reads expected bytes, and rejects invalid move
+  methods and invalid handles; it prints
+  `Win32 GetFileSize/SetFilePointer bridge PASS`. Two full QEMU boots using the
+  UCRT-multibyte image, rebuilt kernel32 and smoke passed with existing
+  UCRT/Win32 markers, M9/M10 and no result mismatch or panic. Limits: only the
+  two legacy wrappers; no new kernel syscall; no `GetFileInformationByHandle`,
+  `GetFileTime`/`SetFileTime`, `FlushFileBuffers` or `SetEndOfFile`; files above
+  4 GB and real high-32-bit offsets were not runtime-tested; the existing
+  Win32 smoke result mask is unchanged; no AArch64 Win32.
 - The Win32 user-mode path layer now supports a process-local current directory
   and relative paths. It exports `GetCurrentDirectoryW/A` and
   `SetCurrentDirectoryW/A`, and resolves inputs before each W file syscall
