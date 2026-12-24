@@ -34,7 +34,7 @@ Meta+A after File Manager focus and waits for the app-manager Notification
 Center launch, the Notification Center window, and its keyboard focus. The same
 base-ESP requirement applies.
 
-File Manager search has a focused QEMU acceptance profile:
+File Manager search and name sorting have a focused QEMU acceptance profile:
 `scripts/run-wayland-qemu.ps1 -FileManagerOnly -FileManagerSearchTest` with a
 data disk, or the wrapper
 `scripts/test-desktop-window-controls-qemu.ps1 -FileManagerSearch`. The test
@@ -48,6 +48,20 @@ filter to the current directory's loaded entries, Escape cancels editing, and
 successful navigation clears the query. The address row shows `Search: <query>`
 and the status bar shows the match count. Search is not recursive and is applied
 after the 512-entry load bound. The same base-ESP requirement applies.
+
+The same acceptance profile now also checks name sorting. File Manager displays
+a top-bar `Sort` / `Name A-Z` / `Name Z-A` control (click to cycle); from the
+keyboard, Ctrl+Shift+S cycles the same modes. After clearing the search, the
+QMP test injects Ctrl+Shift+S twice and waits for
+`File Manager: sort mode=name_asc path=/data/home entries=2 first=alpha last=beta`
+and `File Manager: sort mode=name_desc path=/data/home entries=2 first=beta last=alpha`.
+Sorting is applied after search filtering, compares display names with ASCII
+case folding, places directories first, and uses the original name as a stable
+tie-breaker. The default mode preserves directory enumeration order; the mode is
+per File Manager instance and is not persisted. Width/height below 480x270 hides
+the top-bar control, but the keyboard shortcut remains available. The QMP path
+covers the shortcut; the top-bar click shares the same toggle function but is
+not separately mouse-tested.
 
 The default writable data image is `build/desktop-session/data-gpt.img`.
 It is created once and reused across sessions. To use a different existing

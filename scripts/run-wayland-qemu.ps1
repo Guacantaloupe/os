@@ -2650,7 +2650,11 @@ function Test-QmpFileManagerSearch([int]$port, [string]$path) {
     Send-QmpControlChord $port 'l'
     Send-QmpKeyTap $port 'ret' 'file-search-clear-navigate'
     Wait-FileManagerMarker $path 'File Manager: search cleared path=/data/home'
-    Write-Output 'File Manager search QMP acceptance passed.'
+    Send-QmpControlShiftChord $port 's'
+    Wait-FileManagerMarker $path 'File Manager: sort mode=name_asc path=/data/home entries=2 first=alpha last=beta'
+    Send-QmpControlShiftChord $port 's'
+    Wait-FileManagerMarker $path 'File Manager: sort mode=name_desc path=/data/home entries=2 first=beta last=alpha'
+    Write-Output 'File Manager search and name-sort QMP acceptance passed.'
 }
 
 function Test-QmpFileManagerOperations([int]$port, [string]$path) {
@@ -2799,6 +2803,24 @@ function Send-QmpControlChord([int]$port, [string]$key) {
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'ctrl' } } }
     ) 'file-transfer-ctrl-up'
+}
+function Send-QmpControlShiftChord([int]$port, [string]$key) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'ctrl' } } }
+    ) 'file-sort-ctrl-down'
+    Start-Sleep -Milliseconds 100
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'shift' } } }
+    ) 'file-sort-shift-down'
+    Start-Sleep -Milliseconds 100
+    Send-QmpKeyTap $port $key 'file-sort-key'
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'shift' } } }
+    ) 'file-sort-shift-up'
+    Start-Sleep -Milliseconds 100
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'ctrl' } } }
+    ) 'file-sort-ctrl-up'
 }
 function Select-QmpFileTransferItem([int]$port, [string]$path, [string]$name) {
     for ($i = 0; $i -lt 32; ++$i) {

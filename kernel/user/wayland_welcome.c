@@ -376,6 +376,7 @@ struct welcome_app {
     size_t file_search_cursor;
     char file_search_query[FILE_MANAGER_PATH_LIMIT];
     char file_search_edit[FILE_MANAGER_PATH_LIMIT];
+    uint8_t file_sort_mode;
     uint32_t file_manager_action;
     char file_manager_edit[256];
     size_t file_manager_edit_length;
@@ -911,6 +912,60 @@ static int welcome_file_manager_search_matches(const char *name,
     return 0;
 }
 
+/* File Manager sort modes: 0 = directory order, 1 = name ascending,
+ * 2 = name descending.  Directories stay ahead of files in both sorted
+ * modes; comparison is ASCII case-insensitive by display name. */
+static int welcome_file_manager_sort_compare(const welcome_file_entry_t *left,
+    const welcome_file_entry_t *right, int descending) {
+    if (left->is_directory != right->is_directory)
+        return left->is_directory ? -1 : 1;
+    const char *left_name = left->display_name;
+    const char *right_name = right->display_name;
+    size_t index = 0;
+    while (left_name[index] && right_name[index]) {
+        unsigned char a = (unsigned char)left_name[index];
+        unsigned char b = (unsigned char)right_name[index];
+        if (a >= 'A' && a <= 'Z')
+            a = (unsigned char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z')
+            b = (unsigned char)(b + ('a' - 'A'));
+        if (a != b) {
+            int result = a < b ? -1 : 1;
+            return descending ? -result : result;
+        }
+        ++index;
+    }
+    if (left_name[index] != right_name[index]) {
+        int result = (unsigned char)left_name[index] <
+                (unsigned char)right_name[index] ? -1 : 1;
+        return descending ? -result : result;
+    }
+    int result = strcmp(left->name, right->name);
+    return descending ? -result : result;
+}
+
+static void welcome_file_manager_sort_entries(welcome_app_t *app) {
+    if (!app || app->file_sort_mode == 0U) return;
+    int descending = app->file_sort_mode == 2U;
+    for (uint32_t i = 1U; i < app->file_manager_entry_count; ++i) {
+        welcome_file_entry_t entry = app->file_manager_entries[i];
+        uint32_t j = i;
+        while (j > 0U && welcome_file_manager_sort_compare(
+                &entry, &app->file_manager_entries[j - 1U], descending) < 0) {
+            app->file_manager_entries[j] = app->file_manager_entries[j - 1U];
+            --j;
+        }
+        app->file_manager_entries[j] = entry;
+    }
+}
+
+static const char *welcome_file_manager_sort_label(const welcome_app_t *app) {
+    if (!app) return "Sort";
+    if (app->file_sort_mode == 1U) return "Name A-Z";
+    if (app->file_sort_mode == 2U) return "Name Z-A";
+    return "Sort";
+}
+
 static int welcome_file_manager_refresh(welcome_app_t *app) {
     if (!app || !app->file_manager_path[0] ||
         !app->file_manager_entries) return -1;
@@ -1044,6 +1099,7 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
         }
         app->file_manager_entry_count = kept;
     }
+    welcome_file_manager_sort_entries(app);
     if (app->file_search_query[0]) {
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  app->file_manager_more_entries
@@ -1056,6 +1112,24 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
                  app->file_manager_entry_count);
     }
     return 0;
+}
+
+static void welcome_file_manager_toggle_sort(welcome_app_t *app) {
+    if (!app || app->archive_mode || app->file_manager_preview) return;
+    app->file_sort_mode = (uint8_t)((app->file_sort_mode + 1U) % 3U);
+    app->file_manager_page = 0;
+    os_file_selection_clear(&app->file_selection);
+    if (welcome_file_manager_refresh(app) != 0) return;
+    static const char *const modes[] = {"off", "name_asc", "name_desc"};
+    const char *first = app->file_manager_entry_count
+        ? app->file_manager_entries[0].display_name : "";
+    const char *last = app->file_manager_entry_count
+        ? app->file_manager_entries[app->file_manager_entry_count - 1U].display_name
+        : "";
+    printf("File Manager: sort mode=%s path=%s entries=%u first=%s last=%s\n",
+           modes[app->file_sort_mode], app->file_manager_path,
+           app->file_manager_entry_count, first, last);
+    fflush(stdout);
 }
 
 /* Change history only after the destination has been read successfully. */
@@ -7727,9 +7801,12 @@ static void welcome_paint(welcome_app_t *app) {
                           welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 6U), 0xffe7f0f8U);
         if (!app->archive_mode && !app->file_manager_preview &&
-            !app->file_manager_action && app->width >= 480U && app->height >= 270U)
+            !app->file_manager_action && app->width >= 480U && app->height >= 270U) {
             welcome_draw_text(app, welcome_file_manager_grid(app) ? "Icons" : "List",
                 welcome_scale_x(app, 260U), welcome_scale_y(app, 6U), 0xffe7f0f8U);
+            welcome_draw_text(app, welcome_file_manager_sort_label(app),
+                welcome_scale_x(app, 324U), welcome_scale_y(app, 6U), 0xffe7f0f8U);
+        }
         if (!app->archive_mode && !app->file_manager_preview) {
             welcome_draw_text(app, "Back", welcome_scale_x(app, 23U),
                 welcome_scale_y(app, 24U),
@@ -8552,6 +8629,14 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                     (void)welcome_file_manager_open_with_default(app);
                 welcome_present(app);
             }
+            return;
+        }
+        if (!app->archive_mode && !app->file_manager_preview &&
+            design_y >= 3 && design_y < 20 &&
+            design_x >= 324 && design_x < 392 &&
+            app->width >= 480U && app->height >= 270U) {
+            welcome_file_manager_toggle_sort(app);
+            welcome_present(app);
             return;
         }
         if (!app->archive_mode && design_y >= 3 && design_y < 20 &&
@@ -9765,7 +9850,9 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
             return;
         }
         if (!app->archive_mode && !app->file_manager_preview) {
-            if (app->control_down && key == 33U) {
+            if (app->control_down && app->shift_down && key == 31U) {
+                welcome_file_manager_toggle_sort(app);
+            } else if (app->control_down && key == 33U) {
                 welcome_file_manager_search_begin(app);
             } else if ((app->control_down && key == 38U) || (app->alt_down && key == 32U)) {
                 welcome_file_manager_location_begin(app);

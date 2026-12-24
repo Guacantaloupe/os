@@ -53,7 +53,7 @@ $testMode = if ($FileManagerSearch) { @{ FileManagerSearchTest = $true } } `
     -DataDisk $disk -FileManagerOnly @testMode -StageLabel "controls-$label" -WaitSeconds 240
 if ($LASTEXITCODE) { throw 'Desktop window/shortcut QEMU test failed' }
 if ($FileManagerSearch) {
-    Write-Output "File Manager search test passed. Artifacts: $run"
+    Write-Output "File Manager search and name-sort test passed. Artifacts: $run"
 } elseif ($NotificationShortcut) {
     Write-Output "Notification Center shortcut test passed. Artifacts: $run"
 } elseif ($SettingsShortcut) {
