@@ -165,18 +165,22 @@ WRITE of an 8-byte SystemBuffer succeeds with Information=8, while READ
 completes with `STATUS_END_OF_FILE` (`0xC0000011`) and Information=0. Invalid
 READ/WRITE buffer, length, and control-code combinations are rejected; the
 READ/WRITE path is SystemBuffer-only at offset zero and does not model
-MDL/direct or UserBuffer-only I/O. A newly packaged runner with these changes
-was booted in a QEMU/OVMF x86-64 OS test image: the driver manager accepted
-`manifest:driver:windows-null` (id 65001), the system reached M9/M10, and the
-`user:Null` process logged cookie setup=1, `DriverEntry completed; guest
-isolated`, and `endpoint request service active`. The test used an existing
-full test image and an isolated boot configuration with conflicting built-in
-`ahci-dma-test`/`cherryusb-host` manifests removed. A full source rebuild was
-not completed because a Mesa prerequisite is missing locally. The QEMU process
-did not perform device I/O; host tests cover only synchronous CREATE/WRITE/
-READ/CLOSE, and device-control, unload, and AArch64-host execution remain
-unverified. Evidence: `build/windows-driver-compat-host-round19.log` and
-`build/windows-null-qemu/serial-null-rw.log`.
+MDL/direct or UserBuffer-only I/O. An x86-64 Ring 3 client manifest (id 65002,
+with an `endpoint_manifest` grant to Null runner 65001 slot 1 and a grantable
+memory broker) then connected to the runner endpoint in a QEMU/OVMF OS test
+image: the driver manager accepted both manifests, the client queried one
+device and completed OPEN (0/0), WRITE (0/0, Information=8), READ
+(`STATUS_END_OF_FILE`/`0xC0000011`, Information=0), and CLOSE (0/0), ending
+with `windows driver endpoint IO test: PASS`; the system reached M9/M10. The
+test used an existing full test image, a temporarily staged runner, and a
+client that is not yet integrated into the default startup/build profile;
+conflicting built-in `ahci-dma-test`/`cherryusb-host` manifests were removed. A
+full source rebuild was not completed because a Mesa prerequisite is missing
+locally. The QEMU path verifies SystemBuffer READ/WRITE at offset zero only;
+other read/write semantics, device-control callbacks, unload, and AArch64-host
+execution remain unverified. Evidence:
+`build/windows-driver-compat-host-round19.log` and
+`build/windows-null-qemu/serial-null-io.log`.
 
 ## StorAHCI QEMU checkpoint
 

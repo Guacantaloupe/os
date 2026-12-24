@@ -5969,6 +5969,158 @@ static int runner_handle_device_control(const ipc_msg_t *request,
     return 0;
 }
 
+static int runner_handle_read_write(const ipc_msg_t *request,
+                                    uint32_t token, uint32_t operation,
+                                    uint32_t input_bytes,
+                                    uint32_t output_bytes) {
+    runner_session_t *session =
+        runner_session_find(request->sender_group_id, token);
+    if (!session) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, operation, token,
+            DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+
+    uint32_t major_function;
+    uint32_t transfer_bytes;
+    if (operation == OS_WINDOWS_DRIVER_IO_READ) {
+        if (input_bytes != 0U) {
+            (void)discard_request_capability(request, 0);
+            runner_reply_error(request, operation, token,
+                DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+            return 0;
+        }
+        major_function = DRIVER_COMPAT_WINDOWS_MAJOR_READ;
+        transfer_bytes = output_bytes;
+    } else if (operation == OS_WINDOWS_DRIVER_IO_WRITE) {
+        if (output_bytes != 0U) {
+            (void)discard_request_capability(request, 0);
+            runner_reply_error(request, operation, token,
+                DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+            return 0;
+        }
+        major_function = DRIVER_COMPAT_WINDOWS_MAJOR_WRITE;
+        transfer_bytes = input_bytes;
+    } else {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, operation, token,
+            DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+    if (transfer_bytes > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
+        (transfer_bytes == 0U) != (request->cap_flags == 0U)) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, operation, token,
+            DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+
+    int buffer_cap = -1;
+    int mapped = 0;
+    uint32_t pages = 0;
+    if (transfer_bytes) {
+        if (request->cap_flags != IPC_CAP_PRESENT ||
+            request->cap_handle < 0 ||
+            (uint32_t)request->cap_handle >= CAP_HANDLE_LIMIT ||
+            request->cap_rights != (CAP_READ | CAP_WRITE)) {
+            (void)discard_request_capability(request, 0);
+            runner_reply_error(request, operation, token,
+                DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+            return 0;
+        }
+        buffer_cap = request->cap_handle;
+        uint64_t object_pages = syscall1(SYS_MEMOBJ_GET_PAGES,
+                                         (uint64_t)buffer_cap);
+        if (!object_pages || object_pages == UINT64_MAX ||
+            object_pages > OS_WINDOWS_DRIVER_IO_BUFFER_MAX /
+                               DRIVER_COMPAT_RUNNER_PAGE_SIZE ||
+            transfer_bytes > object_pages * DRIVER_COMPAT_RUNNER_PAGE_SIZE) {
+            (void)discard_request_capability(request, 0);
+            runner_reply_error(request, operation, token,
+                DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+            return 0;
+        }
+        pages = (uint32_t)object_pages;
+        if (syscall3(SYS_MEMOBJ_MAP, (uint64_t)buffer_cap,
+                     DRIVER_COMPAT_RUNNER_REQUEST_BASE,
+                     MEMOBJ_MAP_WRITE) != 0) {
+            (void)discard_request_capability(request, 0);
+            runner_reply_error(request, operation, token,
+                DRIVER_COMPAT_RUNNER_STATUS_INSUFFICIENT_RESOURCES);
+            return 0;
+        }
+        mapped = 1;
+    } else if (request->cap_flags != 0U || request->cap_handle != -1) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, operation, token,
+            DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+    (void)pages;
+
+    uint64_t system_buffer = 0;
+    if (transfer_bytes &&
+        driver_compat_x64_guest_heap_alloc_quiescent(
+            &guest, transfer_bytes, &system_buffer) != 0) {
+        (void)discard_request_capability(request, mapped);
+        runner_reply_error(request, operation, token,
+            DRIVER_COMPAT_RUNNER_STATUS_INSUFFICIENT_RESOURCES);
+        return 0;
+    }
+    if (operation == OS_WINDOWS_DRIVER_IO_WRITE && input_bytes &&
+        driver_compat_x64_guest_copy_to(
+            &guest, system_buffer,
+            (const void *)(uintptr_t)DRIVER_COMPAT_RUNNER_REQUEST_BASE,
+            input_bytes) != 0) {
+        (void)driver_compat_x64_guest_heap_free_quiescent(
+            &guest, system_buffer);
+        (void)discard_request_capability(request, mapped);
+        runner_reply_error(request, operation, token,
+            DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+
+    driver_compat_windows_request_result_t result = {0};
+    int rc = runner_dispatch(session->device_object, session->file_object,
+        major_function, 0U, input_bytes, output_bytes, system_buffer, &result);
+    if (rc != 0) {
+        if (system_buffer && rc > 0)
+            (void)driver_compat_x64_guest_heap_free_quiescent(
+                &guest, system_buffer);
+        (void)discard_request_capability(request, mapped);
+        runner_reply_error(request, operation, token,
+            rc < 0 ? DRIVER_COMPAT_RUNNER_STATUS_NOT_SUPPORTED
+                   : DRIVER_COMPAT_RUNNER_STATUS_INVALID_DEVICE_REQUEST);
+        return rc < 0 ? -1 : 0;
+    }
+
+    if (result.major_function != major_function ||
+        result.information > transfer_bytes ||
+        result.information > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
+        (operation == OS_WINDOWS_DRIVER_IO_READ && result.information &&
+         (!system_buffer || driver_compat_x64_guest_copy_from(
+             &guest, system_buffer,
+             (void *)(uintptr_t)DRIVER_COMPAT_RUNNER_REQUEST_BASE,
+             (uint32_t)result.information) != 0))) {
+        if (system_buffer)
+            (void)driver_compat_x64_guest_heap_free_quiescent(
+                &guest, system_buffer);
+        (void)discard_request_capability(request, mapped);
+        runner_reply_error(request, operation, token,
+            DRIVER_COMPAT_RUNNER_STATUS_NOT_SUPPORTED);
+        return -1;
+    }
+
+    if (system_buffer && driver_compat_x64_guest_heap_free_quiescent(
+                             &guest, system_buffer) != 0) return -1;
+    if (discard_request_capability(request, mapped) != 0) return -1;
+    runner_reply(request,
+        os_windows_driver_io_request_key(operation, token),
+        result.dispatch_status, result.io_status, result.information);
+    return 0;
+}
+
 static __attribute__((noreturn)) void runner_serve_requests(void) {
     runner_log("windows-driver-compat: endpoint request service active");
     for (;;) {
@@ -6053,6 +6205,22 @@ static __attribute__((noreturn)) void runner_serve_requests(void) {
             if (rc < 0) {
                 (void)runner_abort_module();
                 runner_exit(13);
+            }
+        } else if (operation == OS_WINDOWS_DRIVER_IO_READ ||
+                   operation == OS_WINDOWS_DRIVER_IO_WRITE) {
+            if (request.data[1] != 0) {
+                (void)discard_request_capability(&request, 0);
+                runner_reply_error(&request, operation, key,
+                    DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+                continue;
+            }
+            int rc = runner_handle_read_write(
+                &request, key, operation,
+                os_windows_driver_io_input_bytes(request.data[2]),
+                os_windows_driver_io_output_bytes(request.data[2]));
+            if (rc < 0) {
+                (void)runner_abort_module();
+                runner_exit(19);
             }
         } else {
             (void)discard_request_capability(&request, 0);

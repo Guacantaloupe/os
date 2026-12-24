@@ -172,9 +172,9 @@ spinlock/IRQL subset, and a module-library API for synchronous, single-stack
 callbacks.
 The callback API requires one `IofCompleteRequest` and rejects pending requests.
 The boot runner now exposes a bounded synchronous endpoint service for device
-discovery, open/close, and buffered device-control requests; the module library
-also supports host-verified synchronous READ/WRITE, but the runner endpoint
-does not yet carry those request types. The first PnP
+discovery, open/close, buffered device-control, and system-buffer READ/WRITE
+requests; an x86-64 Ring 3 client test exercises Null.sys OPEN/WRITE/READ/CLOSE
+through this endpoint. The first PnP
 prototype creates one guest-only synthetic PDO, invokes one verified
 `DriverExtension.AddDevice` callback, and permits one FDO attachment. It then
 builds a two-stack `IRP_MN_START_DEVICE` whose raw and translated resource lists
@@ -183,8 +183,9 @@ contain only the manifest-authorized PCI BAR subrange. A single synchronous
 completion routines and pending/asynchronous paths are rejected. A successful
 start with `DO_DEVICE_INITIALIZING` cleared unlocks the bounded request endpoint.
 This is not a complete operating device service. Remove/power IRPs, resource
-rebalance, a real bus-driver stack, namespace, OS-endpoint read/write, general
-WDM DMA, and general WDM interrupt dispatch remain unavailable. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
+rebalance, a real bus-driver stack, namespace, general MDL/direct or
+UserBuffer-only read/write semantics, general WDM DMA, and general WDM
+interrupt dispatch remain unavailable. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
 callback prototype is described below. The resource-list and forwarding model follows
 Microsoft's [`IRP_MN_START_DEVICE`
 contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/irp-mn-start-device)
@@ -496,20 +497,25 @@ WRITE of an 8-byte SystemBuffer succeeds with Information=8, while READ
 completes with `STATUS_END_OF_FILE` (`0xC0000011`) and Information=0. Invalid
 READ/WRITE buffer, length, and control-code combinations are rejected; the
 path is limited to a validated SystemBuffer at offset zero and does not model
-MDL/direct or UserBuffer-only I/O. A freshly packaged runner with these changes
-was booted in a QEMU/OVMF x86-64 OS test image: the driver manager accepted
-`manifest:driver:windows-null` (id 65001), the system reached M9/M10, and the
-`user:Null` process logged cookie setup=1, `DriverEntry completed; guest
-isolated`, and `endpoint request service active`. Evidence is in
-`build/windows-null-import-audit-seexports.txt`,
+MDL/direct or UserBuffer-only I/O. An x86-64 Ring 3 client process in a
+QEMU/OVMF OS test image then connected to the runner endpoint: the driver
+manager accepted `manifest:driver:windows-null` (id 65001) and the client
+manifest `manifest:driver:windows-null-io-test` (id 65002, with an
+`endpoint_manifest` grant for Null's private slot 1 and a grantable memory
+broker). The client queried one device and completed OPEN (dispatch/io 0/0),
+WRITE (0/0, Information=8), READ (`STATUS_END_OF_FILE`/`0xC0000011`,
+Information=0), and CLOSE (0/0), ending with
+`windows driver endpoint IO test: PASS`; the system reached M9/M10. Evidence is
+in `build/windows-null-import-audit-seexports.txt`,
 `build/windows-null-seexports-driverentry.log`,
 `build/windows-driver-compat-host-round19.log`, and
-`build/windows-null-qemu/serial-null-rw.log`. The QEMU run used an
-existing full test image with conflicting built-in
-`ahci-dma-test`/`cherryusb-host` manifests removed. The QEMU process itself
-did not perform device I/O; host dispatch covers synchronous CREATE/WRITE/READ/
-CLOSE only, and device-control, unloading, and AArch64-host execution remain
-unexercised. An
+`build/windows-null-qemu/serial-null-io.log`. The QEMU test used an existing
+full test image, a temporarily staged runner, and a test client that is not
+yet integrated into the default startup/build profile; conflicting built-in
+`ahci-dma-test`/`cherryusb-host` manifests were removed. The OS path verified
+OPEN/WRITE/READ/CLOSE with a validated SystemBuffer at offset zero only; other
+read/write semantics, device-control callbacks, unloading, and AArch64-host
+execution remain unexercised. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
 registered and 56 missing, including
 `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and
