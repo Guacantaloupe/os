@@ -256,6 +256,12 @@ present, so this source-based gap cannot be asserted to be the first unresolved
 symbol in a particular module. See upstream
 [`i915_driver.c`](https://github.com/torvalds/linux/blob/master/drivers/gpu/drm/i915/i915_driver.c).
 
+A synthetic Ubuntu 6.8 ABI `.ko` fixture now exercises `alloc_workqueue`,
+`queue_work_on`, `__flush_workqueue`, and `destroy_workqueue` through the Ring 3
+runner in QEMU. Its callback sits at guest code offset zero; that exposed and
+fixed a flush-path check that treated zero as an unset callback. The subset
+limits above remain, and no real-world driver `.ko` or i915 run is claimed.
+
 The current profile also exposes `dma_set_max_seg_size()` with per-runner
 enforcement on single-buffer, page, and scatter/gather mappings, and legacy
 `pci_enable_msi()`/`pci_disable_msi()` through a single Device-derived MSI

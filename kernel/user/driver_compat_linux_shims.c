@@ -9598,13 +9598,14 @@ static int shim_flush_workqueue(
             if (!item->owner_generation) goto done;
             if (!linux_generation_owned(item->owner_generation, guest))
                 continue;
+            /* Guest code offset zero can be a valid function address.  The
+             * item state, queue ownership, and the verified function pointer
+             * read before invocation establish liveness, not callback_entry. */
             if (!item->guest_work_address || !item->sequence ||
-                !item->callback_entry ||
                 !linux_workqueue_index_owned(runner, guest, item->queue_index) ||
                 (item->rerun &&
-                 (!item->rerun_callback_entry ||
-                  !linux_workqueue_index_owned(
-                      runner, guest, item->rerun_queue_index))))
+                 !linux_workqueue_index_owned(
+                     runner, guest, item->rerun_queue_index)))
                 goto done;
             if (item->state == DRIVER_COMPAT_LINUX_WORK_ITEM_DELAYED) {
                 if (!item->delayed || !item->delayed_work_address ||
