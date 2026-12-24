@@ -60,7 +60,7 @@ if ($LASTEXITCODE) { throw 'Desktop window/shortcut QEMU test failed' }
 if ($AltTab) {
     Write-Output "Alt+Tab/Meta+Tab task switcher test passed. Artifacts: $run"
 } elseif ($FileManagerSearch) {
-    Write-Output "File Manager search and name-sort test passed. Artifacts: $run"
+    Write-Output "File Manager search, name-sort and hidden-files test passed. Artifacts: $run"
 } elseif ($NotificationShortcut) {
     Write-Output "Notification Center shortcut test passed. Artifacts: $run"
 } elseif ($SettingsShortcut) {

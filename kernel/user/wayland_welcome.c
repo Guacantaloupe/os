@@ -377,6 +377,7 @@ struct welcome_app {
     char file_search_query[FILE_MANAGER_PATH_LIMIT];
     char file_search_edit[FILE_MANAGER_PATH_LIMIT];
     uint8_t file_sort_mode;
+    uint8_t file_show_hidden;
     uint32_t file_manager_action;
     char file_manager_edit[256];
     size_t file_manager_edit_length;
@@ -966,6 +967,11 @@ static const char *welcome_file_manager_sort_label(const welcome_app_t *app) {
     return "Sort";
 }
 
+static const char *welcome_file_manager_hidden_label(const welcome_app_t *app) {
+    if (!app) return "Hidden";
+    return app->file_show_hidden ? "Hidden*" : "Hidden";
+}
+
 static int welcome_file_manager_refresh(welcome_app_t *app) {
     if (!app || !app->file_manager_path[0] ||
         !app->file_manager_entries) return -1;
@@ -1017,12 +1023,12 @@ static int welcome_file_manager_refresh(welcome_app_t *app) {
                 parse_error = 1;
                 break;
             }
-            if (!((name_length == 1U && entry->name[0] == '.') ||
-                  (name_length == 2U && entry->name[0] == '.' &&
-                   entry->name[1] == '.')) &&
-                !((!strcmp(app->file_manager_path, "/data/home") ||
-                   !strcmp(app->file_manager_path, "/ext/home")) &&
-                  name_length == 9U && !memcmp(entry->name, ".os-trash", 9U))) {
+            int is_dotdir =
+                (name_length == 1U && entry->name[0] == '.') ||
+                (name_length == 2U && entry->name[0] == '.' &&
+                 entry->name[1] == '.');
+            int is_hidden = name_length > 0U && entry->name[0] == '.';
+            if (!is_dotdir && (!is_hidden || app->file_show_hidden)) {
                 if (app->file_manager_entry_count ==
                     FILE_MANAGER_ENTRY_LIMIT) {
                     app->file_manager_more_entries = 1;
@@ -1129,6 +1135,23 @@ static void welcome_file_manager_toggle_sort(welcome_app_t *app) {
     printf("File Manager: sort mode=%s path=%s entries=%u first=%s last=%s\n",
            modes[app->file_sort_mode], app->file_manager_path,
            app->file_manager_entry_count, first, last);
+    fflush(stdout);
+}
+
+static void welcome_file_manager_toggle_hidden(welcome_app_t *app) {
+    if (!app || app->archive_mode || app->file_manager_preview) return;
+    app->file_show_hidden = (uint8_t)!app->file_show_hidden;
+    app->file_manager_page = 0;
+    os_file_selection_clear(&app->file_selection);
+    if (welcome_file_manager_refresh(app) != 0) return;
+    const char *first = app->file_manager_entry_count
+        ? app->file_manager_entries[0].display_name : "";
+    const char *last = app->file_manager_entry_count
+        ? app->file_manager_entries[app->file_manager_entry_count - 1U].display_name
+        : "";
+    printf("File Manager: hidden mode=%s path=%s entries=%u first=%s last=%s\n",
+           app->file_show_hidden ? "shown" : "hidden",
+           app->file_manager_path, app->file_manager_entry_count, first, last);
     fflush(stdout);
 }
 
@@ -7806,6 +7829,9 @@ static void welcome_paint(welcome_app_t *app) {
                 welcome_scale_x(app, 260U), welcome_scale_y(app, 6U), 0xffe7f0f8U);
             welcome_draw_text(app, welcome_file_manager_sort_label(app),
                 welcome_scale_x(app, 324U), welcome_scale_y(app, 6U), 0xffe7f0f8U);
+            welcome_draw_text(app, welcome_file_manager_hidden_label(app),
+                welcome_scale_x(app, 400U), welcome_scale_y(app, 6U),
+                app->file_show_hidden ? 0xffffd166U : 0xffe7f0f8U);
         }
         if (!app->archive_mode && !app->file_manager_preview) {
             welcome_draw_text(app, "Back", welcome_scale_x(app, 23U),
@@ -8636,6 +8662,14 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             design_x >= 324 && design_x < 392 &&
             app->width >= 480U && app->height >= 270U) {
             welcome_file_manager_toggle_sort(app);
+            welcome_present(app);
+            return;
+        }
+        if (!app->archive_mode && !app->file_manager_preview &&
+            design_y >= 3 && design_y < 20 &&
+            design_x >= 400 && design_x < 468 &&
+            app->width >= 480U && app->height >= 270U) {
+            welcome_file_manager_toggle_hidden(app);
             welcome_present(app);
             return;
         }
@@ -9852,6 +9886,8 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
         if (!app->archive_mode && !app->file_manager_preview) {
             if (app->control_down && app->shift_down && key == 31U) {
                 welcome_file_manager_toggle_sort(app);
+            } else if (app->control_down && key == 35U) {
+                welcome_file_manager_toggle_hidden(app);
             } else if (app->control_down && key == 33U) {
                 welcome_file_manager_search_begin(app);
             } else if ((app->control_down && key == 38U) || (app->alt_down && key == 32U)) {

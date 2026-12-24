@@ -2641,6 +2641,13 @@ function Test-QmpFileManagerSearch([int]$port, [string]$path) {
         $created += 1
         Wait-FileManagerMarker $path 'File Manager: operation 3 PASS' $created
     }
+    Send-QmpKeyTap $port 'm' 'file-search-menu-hidden'
+    Send-QmpKeyTap $port '2' 'file-search-new-file-hidden'
+    foreach ($key in @('dot', 'h', 'i', 'd', 'd', 'e', 'n')) {
+        Send-QmpKeyTap $port $key "file-search-name-hidden-$key"
+    }
+    Send-QmpKeyTap $port 'ret' 'file-search-create-hidden'
+    Wait-FileManagerMarker $path 'File Manager: operation 3 PASS' 3
     Send-QmpControlChord $port 'f'
     foreach ($ch in @('a', 'l', 'p', 'h', 'a')) {
         Send-QmpKeyTap $port $ch 'file-search-query'
@@ -2654,7 +2661,11 @@ function Test-QmpFileManagerSearch([int]$port, [string]$path) {
     Wait-FileManagerMarker $path 'File Manager: sort mode=name_asc path=/data/home entries=2 first=alpha last=beta'
     Send-QmpControlShiftChord $port 's'
     Wait-FileManagerMarker $path 'File Manager: sort mode=name_desc path=/data/home entries=2 first=beta last=alpha'
-    Write-Output 'File Manager search and name-sort QMP acceptance passed.'
+    Send-QmpControlChord $port 'h'
+    Wait-FileManagerMarker $path 'File Manager: hidden mode=shown path=/data/home entries=3 first=beta last=.hidden'
+    Send-QmpControlChord $port 'h'
+    Wait-FileManagerMarker $path 'File Manager: hidden mode=hidden path=/data/home entries=2 first=beta last=alpha'
+    Write-Output 'File Manager search, name-sort and hidden-files QMP acceptance passed.'
 }
 
 function Test-QmpFileManagerOperations([int]$port, [string]$path) {

@@ -66,6 +66,22 @@ the top-bar control, but the keyboard shortcut remains available. The QMP path
 covers the shortcut; the top-bar click shares the same toggle function but is
 not separately mouse-tested.
 
+File Manager also displays a top-bar `Hidden` / `Hidden*` control (click to
+toggle); Ctrl+H cycles the same state. By default, names beginning with `.`
+(including `.os-trash`) are hidden, while `.` and `..` are always skipped.
+Showing them includes the dotfiles in the current directory and applies the
+current name sort, if any. Toggling clears the selection, returns to the first
+page and logs
+`File Manager: hidden mode=shown|hidden path=... entries=... first=... last=...`.
+The search acceptance test now creates `.hidden` through the File Manager menu,
+checks that search still reports one match and sorting still sees two entries,
+then injects Ctrl+H after the descending-name sort and waits for
+`File Manager: hidden mode=shown path=/data/home entries=3 first=beta last=.hidden`
+and, after a second Ctrl+H,
+`File Manager: hidden mode=hidden path=/data/home entries=2 first=beta last=alpha`.
+This is dotfile-based visibility rather than the Windows hidden attribute; the
+top-bar click shares the toggle function but is not separately mouse-tested.
+
 The task switcher has a focused QEMU acceptance profile:
 `scripts/run-wayland-qemu.ps1 -AltTabOnly` or the wrapper
 `scripts/test-desktop-window-controls-qemu.ps1 -AltTab`. The test starts two
