@@ -6,12 +6,20 @@ __declspec(align(2)) __declspec(dllexport) const uint16_t readme_path[] = {
     '/', 'e', 'x', 't', '/', 'R', 'E', 'A', 'D', 'M', 'E', '.', 'T', 'X', 'T', 0
 };
 __declspec(dllexport) const char readme_path_ansi[] = "/ext/README.TXT";
+__declspec(align(2)) __declspec(dllexport) const uint16_t denied_write_path[] = {
+    '/', 'R', 'E', 'A', 'D', 'M', 'E', '.', 'T', 'X', 'T', 0
+};
 __declspec(dllexport) const char env_name_ansi[] = "TEMP";
 __declspec(align(2)) __declspec(dllexport) const uint16_t env_name_wide[] = {
     'T', 'E', 'M', 'P', 0
 };
 __declspec(dllexport) char env_value_ansi[8];
 __declspec(align(2)) __declspec(dllexport) uint16_t env_value_wide[8];
+__declspec(dllexport) const char ansi_dir_path[] = "/ext/win32-ansi-dir";
+__declspec(align(2)) __declspec(dllexport) const uint16_t wide_dir_path[] = {
+    '/', 'e', 'x', 't', '/', 'w', 'i', 'n', '3', '2', '-', 'w', 'i', 'd', 'e',
+    '-', 'd', 'i', 'r', 0
+};
 __declspec(align(2)) __declspec(dllexport) const uint16_t null_device_path[] = {
     '\\', '\\', '.', '\\', 'N', 'U', 'L', 0
 };
@@ -101,7 +109,7 @@ __attribute__((naked)) void pe_win32_smoke_entry(void) {
         "2: movq %rbx, %rcx\n\t"
         "callq CloseHandle\n\t"
         "3:\n\t"
-        "leaq readme_path(%rip), %rcx\n\t"
+        "leaq denied_write_path(%rip), %rcx\n\t"
         "movl $0x40000000, %edx\n\t"
         "xorl %r8d, %r8d\n\t"
         "xorl %r9d, %r9d\n\t"
@@ -229,6 +237,44 @@ __attribute__((naked)) void pe_win32_smoke_entry(void) {
         "jne 11f\n\t"
         "orl $131072, %r12d\n\t"
         "11:\n\t"
+        "leaq ansi_dir_path(%rip), %rcx\n\t"
+        "xorl %edx, %edx\n\t"
+        "callq CreateDirectoryA\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 14f\n\t"
+        "leaq ansi_dir_path(%rip), %rcx\n\t"
+        "callq GetFileAttributesA\n\t"
+        "cmpl $0x10, %eax\n\t"
+        "jne 14f\n\t"
+        "leaq ansi_dir_path(%rip), %rcx\n\t"
+        "callq RemoveDirectoryA\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 14f\n\t"
+        "leaq ansi_dir_path(%rip), %rcx\n\t"
+        "callq GetFileAttributesA\n\t"
+        "cmpl $-1, %eax\n\t"
+        "jne 14f\n\t"
+        "orl $262144, %r12d\n\t"
+        "14:\n\t"
+        "leaq wide_dir_path(%rip), %rcx\n\t"
+        "xorl %edx, %edx\n\t"
+        "callq CreateDirectoryW\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 15f\n\t"
+        "leaq wide_dir_path(%rip), %rcx\n\t"
+        "callq GetFileAttributesW\n\t"
+        "cmpl $0x10, %eax\n\t"
+        "jne 15f\n\t"
+        "leaq wide_dir_path(%rip), %rcx\n\t"
+        "callq RemoveDirectoryW\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 15f\n\t"
+        "leaq wide_dir_path(%rip), %rcx\n\t"
+        "callq GetFileAttributesW\n\t"
+        "cmpl $-1, %eax\n\t"
+        "jne 15f\n\t"
+        "orl $524288, %r12d\n\t"
+        "15:\n\t"
         "leaq denied_probe(%rip), %rdi\n\t"
         "xorl %eax, %eax\n\t" /* native SYS_DEBUG_LOG is not Win32 ABI */
         "syscall\n\t"

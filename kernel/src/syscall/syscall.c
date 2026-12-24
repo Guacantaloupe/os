@@ -14961,6 +14961,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_GET_FILE_ATTRIBUTES_W &&
         num != SYS_WIN32_DELETE_FILE_W &&
         num != SYS_WIN32_MOVE_FILE_W &&
+        num != SYS_WIN32_CREATE_DIRECTORY_W &&
+        num != SYS_WIN32_REMOVE_DIRECTORY_W &&
         num != SYS_WIN32_CREATE_FILE_W && num != SYS_WIN32_READ_FILE &&
         num != SYS_WIN32_CLOSE_HANDLE &&
         num != SYS_WIN32_GET_FILE_SIZE_EX &&
@@ -15141,6 +15143,89 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             }
             if (rename_result != 0) {
                 windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            windows_set_last_error(t, 0);
+            return 1;
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_CREATE_DIRECTORY_W:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64 ||
+            !(t->windows_vfs_rights & THREAD_WINDOWS_VFS_WRITE) || !a1) {
+            if (t) windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+            return 0;
+        }
+        {
+            char path[WINDOWS_PATH_MAX];
+            if (windows_copy_vfs_path(t, a1, path) != 0) {
+                windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+                return 0;
+            }
+            if (!windows_vfs_write_path_in_root(path, t->windows_vfs_write_root)) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            uint64_t flags = linux_vfs_lock_acquire();
+            vfs_node_info_t existing;
+            int exists = vfs_stat(path, &existing) == 0;
+            int mkdir_result = exists ? -1 : vfs_mkdir(path);
+            linux_vfs_lock_release(flags);
+            if (exists) {
+                windows_set_last_error(t, 183U); /* ERROR_ALREADY_EXISTS */
+                return 0;
+            }
+            if (mkdir_result != 0) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            windows_set_last_error(t, 0);
+            return 1;
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_REMOVE_DIRECTORY_W:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64 ||
+            !(t->windows_vfs_rights & THREAD_WINDOWS_VFS_WRITE) || !a1) {
+            if (t) windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+            return 0;
+        }
+        {
+            char path[WINDOWS_PATH_MAX];
+            if (windows_copy_vfs_path(t, a1, path) != 0) {
+                windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+                return 0;
+            }
+            if (!windows_vfs_write_path_in_root(path, t->windows_vfs_write_root)) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            uint64_t flags = linux_vfs_lock_acquire();
+            if (windows_vfs_path_open_locked(path)) {
+                linux_vfs_lock_release(flags);
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            vfs_node_info_t info;
+            int stat_result = vfs_stat(path, &info);
+            int is_directory = stat_result == 0 &&
+                               (info.flags & VFS_NODE_DIRECTORY) != 0;
+            int unlink_result = is_directory ? vfs_unlink(path) : -1;
+            linux_vfs_lock_release(flags);
+            if (stat_result != 0) {
+                windows_set_last_error(t, 2U); /* ERROR_FILE_NOT_FOUND */
+                return 0;
+            }
+            if (!is_directory) {
+                windows_set_last_error(t, 267U); /* ERROR_DIRECTORY */
+                return 0;
+            }
+            if (unlink_result != 0) {
+                windows_set_last_error(t, 145U); /* ERROR_DIR_NOT_EMPTY */
                 return 0;
             }
             windows_set_last_error(t, 0);

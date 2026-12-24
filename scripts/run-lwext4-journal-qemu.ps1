@@ -93,6 +93,7 @@ try {
         'Win32 GetFileAttributesW/CreateFileW/ReadFile/CloseHandle bridge PASS',
         'Win32 ANSI GetCommandLineA/GetFileAttributesA/CreateFileA bridge PASS',
         'Win32 environment GetEnvironmentVariableA/W bridge PASS',
+        'Win32 CreateDirectoryA/W/RemoveDirectoryA/W bridge PASS',
         'storage: isolated AHCI block service mounted read-only at /sata; ext file verified',
         'Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS',
         'Linux execve argv/envp: PASS',

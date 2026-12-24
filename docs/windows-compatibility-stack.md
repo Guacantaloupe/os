@@ -22,6 +22,13 @@ compatibility. The machine-readable component inventory is
   implements `GetEnvironmentVariableW`/`GetEnvironmentVariableA`. Environment
   lookup is case-insensitive; the ANSI conversion is ASCII-only. These paths use
   the current OS filesystem namespace rather than Windows drive letters.
+- The Win32 file subset now includes `CreateDirectoryW/A` and
+  `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
+  boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies
+  ANSI and UTF-16 directory creation, directory attributes, removal and the
+  deleted-path attribute failure while writes outside `/ext` remain denied.
+  Security attributes are ignored, and this remains a bounded file-API slice,
+  not general Windows filesystem or CRT compatibility.
 - Wine and Proton sources are not vendored or built. The Linux ELF ABI is still
   a limited slice, so it does not yet provide the process, signal, threading,
   filesystem, and POSIX services needed by a broad Wine port.

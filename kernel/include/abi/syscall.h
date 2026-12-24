@@ -86,6 +86,8 @@ enum {
     SYS_WIN32_GET_TICK_COUNT64 = 58,
     SYS_WIN32_DELETE_FILE_W = 59,
     SYS_WIN32_MOVE_FILE_W = 60,
+    SYS_WIN32_CREATE_DIRECTORY_W = 103,
+    SYS_WIN32_REMOVE_DIRECTORY_W = 104,
     /* Update only PCI Command Memory Space Enable and INTx Disable bits. */
     SYS_DEVICE_PCI_COMMAND_UPDATE = 61,
     /* SYS_DMA_MAP_AUTO_ALIGNED(..., permissions, packed_options) returns an

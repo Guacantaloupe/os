@@ -1368,7 +1368,7 @@ static void windows_pe_win32_console_selftest(void) {
             process, THREAD_WINDOWS_VFS_READ | THREAD_WINDOWS_VFS_WRITE) != 0 ||
         thread_set_windows_x64_device_rights(
             process, THREAD_WINDOWS_DEVICE_NULL) != 0 ||
-        thread_set_windows_x64_vfs_scope(process, "/ext", 0) != 0 ||
+        thread_set_windows_x64_vfs_scope(process, "/ext", "/ext") != 0 ||
         thread_start(process) != 0) {
         if (process) {
             sched_lock();
@@ -1391,8 +1391,9 @@ static void windows_pe_win32_console_selftest(void) {
     }
     /* Low bits report Win32 stdio/error/IDs, VFS metadata/read, denied
      * filesystem writes, capability-gated Null device I/O/query/close,
-     * ANSI path/command-line wrappers and environment lookups. */
-    const uint64_t expected = ((uint64_t)35U << 32) | 262143U;
+     * ANSI path/command-line wrappers, environment lookups and directory
+     * creation/removal through both ANSI and UTF-16 paths. */
+    const uint64_t expected = ((uint64_t)35U << 32) | 1048575U;
     uint64_t deadline = apic_ticks() + 100U;
     int result_seen = 0;
     while (apic_ticks() < deadline) {
@@ -1424,6 +1425,7 @@ static void windows_pe_win32_console_selftest(void) {
             kprintf("Win32 GetFileAttributesW/CreateFileW/ReadFile/CloseHandle bridge PASS\n");
             kprintf("Win32 ANSI GetCommandLineA/GetFileAttributesA/CreateFileA bridge PASS\n");
             kprintf("Win32 environment GetEnvironmentVariableA/W bridge PASS\n");
+            kprintf("Win32 CreateDirectoryA/W/RemoveDirectoryA/W bridge PASS\n");
             return;
         }
         sched_yield();

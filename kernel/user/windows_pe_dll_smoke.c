@@ -659,6 +659,28 @@ __declspec(dllexport) int MoveFileW(const uint16_t *existing_path,
     return result != 0;
 }
 
+__declspec(dllexport) int CreateDirectoryW(const uint16_t *path,
+                                           void *security_attributes) {
+    (void)security_attributes;
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_CREATE_DIRECTORY_W),
+                       "D"((uint64_t)(uintptr_t)path)
+                     : "rcx", "r11", "memory");
+    return result != 0;
+}
+
+__declspec(dllexport) int RemoveDirectoryW(const uint16_t *path) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_REMOVE_DIRECTORY_W),
+                       "D"((uint64_t)(uintptr_t)path)
+                     : "rcx", "r11", "memory");
+    return result != 0;
+}
+
 __declspec(dllexport) void *CreateFileW(
     const uint16_t *path, uint32_t desired_access, uint32_t share_mode,
     void *security_attributes, uint32_t creation_disposition,
@@ -725,6 +747,25 @@ __declspec(dllexport) int MoveFileA(const char *existing_path,
             (uint32_t)(sizeof(wide_new) / sizeof(wide_new[0]))) != 0)
         return 0;
     return MoveFileW(wide_existing, wide_new);
+}
+
+__declspec(dllexport) int CreateDirectoryA(const char *path,
+                                           void *security_attributes) {
+    uint16_t wide_path[260];
+    if (win32_ansi_path_to_wide(
+            path, wide_path,
+            (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0]))) != 0)
+        return 0;
+    return CreateDirectoryW(wide_path, security_attributes);
+}
+
+__declspec(dllexport) int RemoveDirectoryA(const char *path) {
+    uint16_t wide_path[260];
+    if (win32_ansi_path_to_wide(
+            path, wide_path,
+            (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0]))) != 0)
+        return 0;
+    return RemoveDirectoryW(wide_path);
 }
 
 __declspec(dllexport) void *CreateFileA(

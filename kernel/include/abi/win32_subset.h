@@ -87,6 +87,12 @@ KERNEL_WIN32_IMPORT win32_bool_t MoveFileW(const uint16_t *existing_path,
                                             const uint16_t *new_path);
 KERNEL_WIN32_IMPORT win32_bool_t MoveFileA(const char *existing_path,
                                             const char *new_path);
+KERNEL_WIN32_IMPORT win32_bool_t CreateDirectoryW(
+    const uint16_t *path, void *security_attributes);
+KERNEL_WIN32_IMPORT win32_bool_t CreateDirectoryA(
+    const char *path, void *security_attributes);
+KERNEL_WIN32_IMPORT win32_bool_t RemoveDirectoryW(const uint16_t *path);
+KERNEL_WIN32_IMPORT win32_bool_t RemoveDirectoryA(const char *path);
 KERNEL_WIN32_IMPORT win32_handle_t CreateFileW(
     const uint16_t *path, win32_dword_t desired_access,
     win32_dword_t share_mode, void *security_attributes,
