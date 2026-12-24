@@ -678,7 +678,7 @@ __attribute__((used)) int win32_find_file_test(void) {
 
     if (sizeof(win32_find_data_w_t) != 592U ||
         sizeof(win32_find_data_a_t) != 320U ||
-        sizeof(win32_find_entry_t) != 272U ||
+        sizeof(win32_find_entry_t) != 296U ||
         sizeof(win32_file_attribute_data_t) != 36U)
         return 0;
 
@@ -705,6 +705,13 @@ __attribute__((used)) int win32_find_file_test(void) {
             if (data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY)
                 return 0;
             if (data.nFileSizeHigh != 0U || data.nFileSizeLow != 5U)
+                return 0;
+            if ((data.ftCreationTime.dwLowDateTime == 0U &&
+                 data.ftCreationTime.dwHighDateTime == 0U) ||
+                (data.ftLastAccessTime.dwLowDateTime == 0U &&
+                 data.ftLastAccessTime.dwHighDateTime == 0U) ||
+                (data.ftLastWriteTime.dwLowDateTime == 0U &&
+                 data.ftLastWriteTime.dwHighDateTime == 0U))
                 return 0;
         } else if (lstrcmpiW(data.cFileName,
                              (const uint16_t *)L"beta.log") == 0) {
@@ -755,6 +762,13 @@ __attribute__((used)) int win32_find_file_test(void) {
     if ((attribute_data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) ||
         attribute_data.nFileSizeHigh != 0U ||
         attribute_data.nFileSizeLow != 5U)
+        return 0;
+    if ((attribute_data.ftCreationTime.dwLowDateTime == 0U &&
+         attribute_data.ftCreationTime.dwHighDateTime == 0U) ||
+        (attribute_data.ftLastAccessTime.dwLowDateTime == 0U &&
+         attribute_data.ftLastAccessTime.dwHighDateTime == 0U) ||
+        (attribute_data.ftLastWriteTime.dwLowDateTime == 0U &&
+         attribute_data.ftLastWriteTime.dwHighDateTime == 0U))
         return 0;
     if (!GetFileAttributesExW(
             (const uint16_t *)L"/ext/win32-find/sub",
@@ -1300,8 +1314,8 @@ __attribute__((used)) int win32_file_information_ex_test(void) {
     if (!GetFileInformationByHandleEx(handle, WIN32_FILE_BASIC_INFO,
                                       &basic, sizeof(basic)) ||
         basic.FileAttributes != 0x20U ||
-        basic.CreationTime != 0 || basic.LastAccessTime != 0 ||
-        basic.LastWriteTime != 0 || basic.ChangeTime != 0)
+        basic.CreationTime == 0 || basic.LastAccessTime == 0 ||
+        basic.LastWriteTime == 0 || basic.ChangeTime != 0)
         goto cleanup;
     if (!GetFileInformationByHandleEx(handle, WIN32_FILE_STANDARD_INFO,
                                       &standard, sizeof(standard)) ||

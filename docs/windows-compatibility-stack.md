@@ -63,19 +63,21 @@ compatibility. The machine-readable component inventory is
 - The Win32 user-mode file subset now exports `FindFirstFileW`,
   `FindFirstFileA`, `FindNextFileW`, `FindNextFileA`, and `FindClose`. The
   x86-64 kernel adds syscall 110 for indexed enumeration of an absolute ASCII
-  directory path; it returns UTF-8 names, directory/normal attributes, and file
-  size (from `vfs_stat`) while skipping `.` and `..`. kernel32 keeps eight fixed
+  directory path; it returns UTF-8 names, directory/normal attributes, file
+  size and three FILETIMEs (from `vfs_stat`) while skipping `.` and `..`. kernel32 keeps eight fixed
   search contexts, supports case-insensitive ASCII `*`/`?` matching plus `*.*`,
   and implements the Windows no-match/no-more-files/invalid-handle error paths.
-  The Win32 smoke checks the 592/320/272-byte FIND_DATA and record layouts,
+  The Win32 smoke checks the 592/320/296-byte FIND_DATA and record layouts,
   creates a directory, files, and a subdirectory, then verifies wildcard,
-  exact-path, ANSI, missing-match, attribute, size, and close-error cases and
+  exact-path, ANSI, missing-match, attribute, size, nonzero file time, and
+  close-error cases and
   prints `Win32 FindFirstFile/FindNextFile/FindClose bridge PASS`. Two full QEMU
   runs pass all existing UCRT/Win32 markers plus the new marker and M10 without
   a result mismatch or panic. This is bounded: absolute ASCII paths only (up to
   260 wide characters), eight concurrent searches, no relative/drive/UNC/reparse
-  handling, no 8.3 alternate names, and all timestamps are zero. The Win32 smoke
-  stack was enlarged from one 4 KiB page to 16 pages
+  handling, no 8.3 alternate names, and timestamps come from VFS for lwext4
+  files (FAT/other backends and directories created by mkdir can be zero). The
+  Win32 smoke stack was enlarged from one 4 KiB page to 16 pages
   (64 KiB) for the deeper test call chain; general Windows process stack sizing
   is unchanged.
 - The Win32 file subset exports `FindFirstFileExW/A` (kernel32 exports 140) as
@@ -90,8 +92,9 @@ compatibility. The machine-readable component inventory is
   marker, UCRT-multibyte/Win32 markers, M9/M10 and no result mismatch or panic.
   Limits: only Standard/Basic, NameMatch and a null filter; the three additional
   flags do not alter behavior; Basic does not change field layout or truncate
-  alternate names; the existing eight search contexts, ASCII paths and zero
-  timestamps still apply; no new kernel syscall; only x86-64 Win32; the existing
+  alternate names; the existing eight search contexts, ASCII paths and VFS
+  timestamps still apply (FAT/other backends zero); no new kernel syscall; only
+  x86-64 Win32; the existing
   smoke result mask is unchanged.
 - The Win32 file subset exports `SetFileAttributesW/A` (kernel32 exports 140)
   through x86-64 Win32 syscall 116 (`SYS_WIN32_SET_FILE_ATTRIBUTES_W`, added to
@@ -124,14 +127,15 @@ compatibility. The machine-readable component inventory is
   unsupported levels return `ERROR_INVALID_PARAMETER`, and missing paths retain
   `ERROR_FILE_NOT_FOUND`. The ANSI wrapper reuses the existing ASCII/CP_ACP
   conversion. The Win32 smoke's find test now also covers the 36-byte layout,
-  file and directory attributes/size, ANSI, missing-path, invalid-level and
-  null-argument cases, and prints `Win32 GetFileAttributesEx bridge PASS`. Two
+  file and directory attributes/size, nonzero file times, ANSI, missing-path,
+  invalid-level and null-argument cases, and prints `Win32 GetFileAttributesEx
+  bridge PASS`. Two
   full QEMU boots using the current-kernel/UCRT-wide image, the rebuilt
   kernel32 and smoke pass all existing markers plus the new marker and M10 with
   no result mismatch or panic. Limits: standard info level only; the existing
   eight search contexts, ASCII paths and FindFirstFile timestamp semantics
-  apply; timestamps are currently zero; no ACL/security descriptors or AArch64
-  Win32.
+  apply; timestamps come from the VFS enumeration (FAT/other backends zero); no
+  ACL/security descriptors or AArch64 Win32.
 - The Win32 user-mode file subset also exports the legacy `GetFileSize` and
   `SetFilePointer` wrappers (kernel32 exports 129). `GetFileSize` delegates to
   `GetFileSizeEx`, optionally writes the high DWORD and returns the low DWORD.
@@ -196,9 +200,27 @@ compatibility. The machine-readable component inventory is
   return zero); timestamps update at write/create/truncate/append open rather
   than every write/close or read; 32-bit Unix seconds without subsecond/timezone/
   leap-second handling; path-stat lookup means rename may lose handle times;
-  GetFileInformationByHandleEx Basic, GetFileAttributesEx and directory
-  enumeration still return zero times; no SetFileTime, read-side atime updates
-  or timestamp validation; AArch64 Win32 is not built.
+  GetFileInformationByHandleEx Basic ChangeTime and directory mkdir timestamps
+  remain zero; no SetFileTime, read-side atime updates or timestamp validation;
+  AArch64 Win32 is not built.
+- Win32 directory and attribute times now propagate from VFS. The
+  win32_find_entry_t record grew from 272 to 296 bytes with creation/access/write
+  FILETIMEs; kernel syscall 110 fills them from the child vfs_stat (birthtime or
+  ctime, atime, mtime), and FindFirstFileW/A and FindNextFileW/A copy them into
+  WIN32_FIND_DATA. GetFileAttributesExW/A inherits those times through
+  FindFirstFileW, and FileBasicInfo fills CreationTime/LastAccessTime/
+  LastWriteTime from GetFileInformationByHandle while leaving ChangeTime zero.
+  The Win32 smoke now asserts nonzero alpha.txt times in FindFirst/GetFileAttributesEx,
+  updated record size 296, and nonzero Basic times; two full QEMU boots with the
+  rebuilt kernel, kernel32 and smoke passed FindFirst/GetFileAttributesEx/
+  GetFileInformationByHandleEx/GetFileTime/SetFileAttributes and existing
+  Win32/UCRT markers, M9/M10, with no panic or result mismatch. Evidence:
+  build/win32-timeprop-api/run-timeprop-pass1.log and pass2.log,
+  serial-timeprop-pass1.log and pass2.log, build-evidence.txt, and
+  build/kernel-win32-timeprop.log. Limits: lwext4 timestamps only (FAT/other
+  backends zero); directory mkdir does not update timestamps; Basic ChangeTime
+  remains zero; time lookup still depends on path stat; no SetFileTime; AArch64
+  Win32 is not built.
 - The Win32 file subset now exports `FlushFileBuffers` and `SetEndOfFile`
   (kernel32 exports 132) through x86-64 Win32 syscalls 113/114. FlushFileBuffers
   validates global write and handle write access, then calls `vfs_sync(file, 0)`
@@ -239,7 +261,8 @@ compatibility. The machine-readable component inventory is
   `GetFinalPathNameByHandleW` (syscall 115) without a new kernel syscall. It
   supports FileBasicInfo (40 bytes), FileStandardInfo (24 bytes),
   FileAttributeTagInfo (8 bytes), FileNameInfo (variable) and FileIdInfo
-  (24 bytes). Basic returns attributes with zero times; Standard sets
+  (24 bytes). Basic returns attributes with CreationTime/LastAccessTime/
+  LastWriteTime from GetFileInformationByHandle and ChangeTime zero; Standard sets
   AllocationSize/EndOfFile to the file size, NumberOfLinks 1, DeletePending 0
   and Directory from the attribute; AttributeTagInfo returns the attributes
   and a fixed ReparseTag 0; Id has volume serial 0 and stores the inode in the

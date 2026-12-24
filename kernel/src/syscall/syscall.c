@@ -15699,6 +15699,17 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                                 record.size = is_directory
                                                   ? 0
                                                   : child_info.size;
+                                record.ftCreationTime =
+                                    windows_filetime_from_unix_seconds(
+                                        child_info.birthtime
+                                            ? child_info.birthtime
+                                            : child_info.ctime);
+                                record.ftLastAccessTime =
+                                    windows_filetime_from_unix_seconds(
+                                        child_info.atime);
+                                record.ftLastWriteTime =
+                                    windows_filetime_from_unix_seconds(
+                                        child_info.mtime);
                             }
                         }
                         record.attributes = is_directory

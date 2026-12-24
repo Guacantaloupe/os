@@ -26,6 +26,9 @@ typedef struct {
     uint32_t attributes;
     uint32_t name_length;
     char name[WIN32_FIND_ENTRY_NAME_MAX];
+    win32_file_time_t ftCreationTime;
+    win32_file_time_t ftLastAccessTime;
+    win32_file_time_t ftLastWriteTime;
 } win32_find_entry_t;
 
 /* AMD64 WIN32_FIND_DATAW layout (592 bytes). */

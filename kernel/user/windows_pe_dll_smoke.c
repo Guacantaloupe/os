@@ -1456,6 +1456,12 @@ __declspec(dllexport) int GetFileInformationByHandleEx(
     if (information_class == WIN32_FILE_BASIC_INFO) {
         win32_file_basic_info_t basic = {0};
         basic.FileAttributes = info.dwFileAttributes;
+        basic.CreationTime = (int64_t)(((uint64_t)info.ftCreationTime.dwHighDateTime << 32) |
+                                       info.ftCreationTime.dwLowDateTime);
+        basic.LastAccessTime = (int64_t)(((uint64_t)info.ftLastAccessTime.dwHighDateTime << 32) |
+                                         info.ftLastAccessTime.dwLowDateTime);
+        basic.LastWriteTime = (int64_t)(((uint64_t)info.ftLastWriteTime.dwHighDateTime << 32) |
+                                        info.ftLastWriteTime.dwLowDateTime);
         win32_copy_user_bytes(buffer, &basic, sizeof(basic));
     } else if (information_class == WIN32_FILE_STANDARD_INFO) {
         win32_file_standard_info_t standard = {0};
@@ -2588,6 +2594,9 @@ static void win32_find_fill_data_w(const win32_find_entry_t *entry,
                                    win32_find_data_w_t *data) {
     win32_find_zero(data, (uint32_t)sizeof(*data));
     data->dwFileAttributes = entry->attributes;
+    data->ftCreationTime = entry->ftCreationTime;
+    data->ftLastAccessTime = entry->ftLastAccessTime;
+    data->ftLastWriteTime = entry->ftLastWriteTime;
     data->nFileSizeHigh = (uint32_t)(entry->size >> 32);
     data->nFileSizeLow = (uint32_t)entry->size;
     uint32_t i = 0;
