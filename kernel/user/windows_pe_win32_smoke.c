@@ -1135,12 +1135,12 @@ __attribute__((used)) int win32_file_information_test(void) {
     if (GetFileInformationByHandle(handle, &info)) {
         ok = info.nFileSizeHigh == 0U && info.nFileSizeLow == 5U &&
              info.dwFileAttributes == 0x20U &&
-             info.ftCreationTime.dwLowDateTime == 0U &&
-             info.ftCreationTime.dwHighDateTime == 0U &&
-             info.ftLastAccessTime.dwLowDateTime == 0U &&
-             info.ftLastAccessTime.dwHighDateTime == 0U &&
-             info.ftLastWriteTime.dwLowDateTime == 0U &&
-             info.ftLastWriteTime.dwHighDateTime == 0U &&
+             (info.ftCreationTime.dwLowDateTime != 0U ||
+              info.ftCreationTime.dwHighDateTime != 0U) &&
+             (info.ftLastAccessTime.dwLowDateTime != 0U ||
+              info.ftLastAccessTime.dwHighDateTime != 0U) &&
+             (info.ftLastWriteTime.dwLowDateTime != 0U ||
+              info.ftLastWriteTime.dwHighDateTime != 0U) &&
              info.dwVolumeSerialNumber == 0U &&
              info.nNumberOfLinks == 1U &&
              (info.nFileIndexHigh != 0U || info.nFileIndexLow != 0U) &&
@@ -1394,6 +1394,53 @@ cleanup:
     return 1;
 }
 
+__attribute__((used)) int win32_get_file_time_test(void) {
+    static const char pass_message[] = "Win32 GetFileTime bridge PASS\n";
+    static const uint16_t path[] = L"/ext/win32-get-file-time.txt";
+    win32_file_information_t info;
+    win32_file_time_t creation = {0, 0};
+    win32_file_time_t access = {0, 0};
+    win32_file_time_t write = {0, 0};
+    uint32_t written = 0;
+    int ok = 0;
+
+    if (!win32_find_test_make_file(path)) return 0;
+    void *handle = CreateFileW(path, WIN32_GENERIC_READ, 0, 0,
+                               WIN32_OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    if (GetFileInformationByHandle(handle, &info)) {
+        SetLastError(0);
+        if (GetFileTime(handle, &creation, &access, &write) &&
+            GetLastError() == 0U &&
+            (creation.dwLowDateTime != 0U || creation.dwHighDateTime != 0U) &&
+            (access.dwLowDateTime != 0U || access.dwHighDateTime != 0U) &&
+            (write.dwLowDateTime != 0U || write.dwHighDateTime != 0U) &&
+            creation.dwLowDateTime == info.ftCreationTime.dwLowDateTime &&
+            creation.dwHighDateTime == info.ftCreationTime.dwHighDateTime &&
+            access.dwLowDateTime == info.ftLastAccessTime.dwLowDateTime &&
+            access.dwHighDateTime == info.ftLastAccessTime.dwHighDateTime &&
+            write.dwLowDateTime == info.ftLastWriteTime.dwLowDateTime &&
+            write.dwHighDateTime == info.ftLastWriteTime.dwHighDateTime) {
+            SetLastError(0);
+            if (GetFileTime(handle, 0, 0, 0) && GetLastError() == 0U) {
+                SetLastError(0);
+                if (!GetFileTime((void *)(intptr_t)-1, &creation, &access,
+                                 &write) &&
+                    GetLastError() == WIN32_ERROR_INVALID_HANDLE)
+                    ok = 1;
+            }
+        }
+    }
+    (void)CloseHandle(handle);
+    (void)DeleteFileW(path);
+    if (!ok) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_set_attributes_test(void) {
     static const char pass_message[] =
         "Win32 SetFileAttributes bridge PASS\n";
@@ -1586,6 +1633,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_flush_end_of_file_test()) return 0;
     if (!win32_final_path_test()) return 0;
     if (!win32_file_information_ex_test()) return 0;
+    if (!win32_get_file_time_test()) return 0;
     if (!win32_set_attributes_test()) return 0;
     return 1;
 }

@@ -8,6 +8,7 @@
 #include "../string.h"
 #include "../sync.h"
 #include "../kprintf.h"
+#include "../time/clock.h"
 
 #include <ext4.h>
 #include <ext4_inode.h>
@@ -16,6 +17,15 @@
 #define LWEXT4_MOUNT_PATH_MAX 63U
 #define LWEXT4_MOUNT_MAX 12U
 #define LWEXT4_MAX_TRUNCATE_EXTEND (16ULL * 1024 * 1024)
+
+extern uint64_t apic_ticks(void);
+
+static uint32_t lwext4_now_seconds(void) {
+    kernel_timespec64_t now;
+    if (kernel_clock_get_realtime(apic_ticks(), &now) != 0 || now.tv_sec <= 0)
+        return 0;
+    return (uint32_t)now.tv_sec;
+}
 
 static const char *const lwext4_device_names[LWEXT4_MOUNT_MAX] = {
     "kernelblk0", "kernelblk1", "kernelblk2", "kernelblk3",
@@ -208,6 +218,10 @@ static int lwext4_stat_path(lwext4_mount_state_t *mount, const char *relative,
     info->flags = (mode & EXT4_INODE_MODE_TYPE_MASK) ==
                           EXT4_INODE_MODE_DIRECTORY
                       ? VFS_NODE_DIRECTORY : 0;
+    info->atime = ext4_inode_get_access_time(&inode);
+    info->mtime = ext4_inode_get_modif_time(&inode);
+    info->ctime = ext4_inode_get_change_inode_time(&inode);
+    info->birthtime = ext4_inode_get_crtime(&inode);
     kfree(path);
     return 0;
 }
@@ -226,6 +240,9 @@ static int lwext4_open_file(void *context, const char *relative,
         kfree(path);
         return -1;
     }
+    vfs_node_info_t before;
+    int existed = lwext4_stat_path(mount, relative, &before) == 0;
+    (void)before;
     /* Allocation may need to preserve existing bytes even for a write-only
      * VFS handle. The VFS wrapper still enforces the requested access mode. */
     int ext4_flags = (flags & VFS_OPEN_WRITE) ? O_RDWR : O_RDONLY;
@@ -239,6 +256,18 @@ static int lwext4_open_file(void *context, const char *relative,
     }
     file->mount = mount;
     int open_rc = ext4_fopen2(&file->file, path, ext4_flags);
+    if (open_rc == 0 && !mount->read_only &&
+        (flags & (VFS_OPEN_WRITE | VFS_OPEN_CREATE | VFS_OPEN_TRUNCATE |
+                  VFS_OPEN_APPEND))) {
+        uint32_t now = lwext4_now_seconds();
+        if (now) {
+            (void)ext4_atime_set(path, now);
+            (void)ext4_mtime_set(path, now);
+            (void)ext4_ctime_set(path, now);
+            if ((flags & VFS_OPEN_CREATE) && !existed)
+                (void)ext4_crtime_set(path, now);
+        }
+    }
     kfree(path);
     if (open_rc != 0) {
         kfree(file);

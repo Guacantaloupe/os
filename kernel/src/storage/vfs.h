@@ -29,6 +29,10 @@ typedef struct {
     uint64_t inode;
     uint32_t mode;
     uint32_t flags;
+    uint64_t atime;
+    uint64_t mtime;
+    uint64_t ctime;
+    uint64_t birthtime;
 } vfs_node_info_t;
 
 typedef struct {

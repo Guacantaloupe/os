@@ -1382,6 +1382,18 @@ __declspec(dllexport) int GetFileInformationByHandle(
     return result != 0;
 }
 
+__declspec(dllexport) int GetFileTime(void *handle,
+                                      win32_file_time_t *creation,
+                                      win32_file_time_t *access,
+                                      win32_file_time_t *write) {
+    win32_file_information_t information;
+    if (!GetFileInformationByHandle(handle, &information)) return 0;
+    if (creation) *creation = information.ftCreationTime;
+    if (access) *access = information.ftLastAccessTime;
+    if (write) *write = information.ftLastWriteTime;
+    return 1;
+}
+
 static void win32_copy_user_bytes(void *destination, const void *source,
                                   size_t size) {
     uint8_t *out = (uint8_t *)destination;

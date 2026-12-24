@@ -15104,6 +15104,15 @@ static void windows_set_last_error(thread_t *t, uint32_t error) {
         (void)copy_to_user(t, t->gs_base + 0x68U, &error, sizeof(error));
 }
 
+static win32_file_time_t windows_filetime_from_unix_seconds(uint64_t seconds) {
+    win32_file_time_t value = {0, 0};
+    if (!seconds) return value;
+    uint64_t ticks = (seconds + 11644473600ULL) * 10000000ULL;
+    value.dwLowDateTime = (uint32_t)ticks;
+    value.dwHighDateTime = (uint32_t)(ticks >> 32);
+    return value;
+}
+
 static uint32_t windows_page_protect_from_os(unsigned int protection) {
     if (!(protection & 1U)) return WIN32_PAGE_NOACCESS;
     int writable = (protection & 2U) != 0;
@@ -16017,10 +16026,13 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         }
         {
             vfs_node_info_t info;
+            vfs_node_info_t times = {0};
             uint64_t flags = linux_vfs_lock_acquire();
             int slot = windows_file_slot(t, a1);
             int stat_result = slot >= 0
                 ? vfs_fstat(t->windows_vfs_files[slot], &info) : -1;
+            if (slot >= 0 && t->windows_vfs_file_paths[slot])
+                (void)vfs_stat(t->windows_vfs_file_paths[slot]->path, &times);
             linux_vfs_lock_release(flags);
             if (slot < 0 || stat_result != 0) {
                 windows_set_last_error(t, slot < 0 ? 6U : 30U);
@@ -16029,6 +16041,12 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             win32_file_information_t result = {0};
             result.dwFileAttributes = (info.flags & VFS_NODE_DIRECTORY) ? 0x10U
                 : (info.mode & 0222U) ? 0x20U : 0x1U;
+            result.ftCreationTime = windows_filetime_from_unix_seconds(
+                times.birthtime ? times.birthtime : times.ctime);
+            result.ftLastAccessTime =
+                windows_filetime_from_unix_seconds(times.atime);
+            result.ftLastWriteTime =
+                windows_filetime_from_unix_seconds(times.mtime);
             result.nFileSizeHigh = (uint32_t)(info.size >> 32);
             result.nFileSizeLow = (uint32_t)info.size;
             result.nNumberOfLinks = 1U;

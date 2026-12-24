@@ -225,6 +225,9 @@ KERNEL_WIN32_IMPORT win32_dword_t SetFilePointer(
     int32_t *distance_high, win32_dword_t move_method);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileInformationByHandle(
     win32_handle_t handle, win32_file_information_t *information);
+KERNEL_WIN32_IMPORT win32_bool_t GetFileTime(
+    win32_handle_t handle, win32_file_time_t *creation,
+    win32_file_time_t *access, win32_file_time_t *write);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileInformationByHandleEx(
     win32_handle_t handle, uint32_t information_class, void *buffer,
     win32_dword_t buffer_size);
