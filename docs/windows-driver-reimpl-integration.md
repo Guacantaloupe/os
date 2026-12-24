@@ -521,8 +521,9 @@ yet integrated into the default startup/build profile; conflicting built-in
 `ahci-dma-test`/`cherryusb-host` manifests were removed. The OS path verified
 OPEN/WRITE/READ/QUERY_INFORMATION/CLOSE with a validated SystemBuffer; READ/
 WRITE are limited to offset zero and QUERY_INFORMATION was verified only for
-class 5. Other read/write semantics, device-control callbacks, unloading, and
-AArch64-host execution remain unexercised. Another local driver, `volume.sys`,
+class 5. Other read/write semantics, device-control callbacks, and unloading
+remain unexercised; AArch64-host Null.sys startup is now verified separately,
+while AArch64 endpoint I/O remains unexercised. Another local driver, `volume.sys`,
 now reaches ACTIVE in host DBT with all 7 imports resolved; the host test runs
 AddDevice, a software-only START_DEVICE through `IoForwardIrpSynchronously`,
 and restricted PnP REMOVE plus DriverUnload, then destroys the guest.
@@ -538,7 +539,9 @@ restart after the old group quiesces (manager started manifest, second
 DriverEntry/endpoint-active cycle, RUNNING restored). The test client now repeats
 that stop/start lifecycle for three full cycles, yielding four DriverEntry and
 endpoint-active cycles in total (initial plus three restarts); other software PnP
-drivers and AArch64-host execution remain untested.
+drivers and AArch64-host volume paths remain untested. AArch64-host Null.sys
+startup is verified separately in the Null.sys section; AArch64 endpoint I/O
+remains unverified.
 Evidence is in
 `build/windows-driver-compat-host-round23.log`,
 `build/windows-driver-compat-host-round31.log`,
