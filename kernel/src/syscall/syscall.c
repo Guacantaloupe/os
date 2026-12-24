@@ -8511,35 +8511,53 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
             spin_unlock_irqrestore(&process->mmap_lock, map_flags);
             return (uint64_t)(int64_t)isolate;
         }
+        int inside_mapping = 0;
+        int overlaps_mapping = 0;
+        uint32_t mapping_slot = THREAD_LINUX_MMAP_LIMIT;
         for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *region = &process->mmaps[i];
             if (!region->pages) continue;
             uint64_t region_end = region->address + region->pages * PAGE_SIZE;
-            if (a1 < region->address || range_end > region_end) continue;
-            if ((a3 & LINUX_AARCH64_PROT_WRITE) &&
-                (region->flags & THREAD_LINUX_MMAP_FILE_SHARED) &&
-                !vfs_file_allows_shared_write(region->backing_file)) {
-                spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-                return (uint64_t)(int64_t)-LINUX_EACCES;
+            if (a1 < region_end && range_end > region->address)
+                overlaps_mapping = 1;
+            if (a1 >= region->address && range_end <= region_end) {
+                inside_mapping = 1;
+                mapping_slot = i;
+                break;
             }
-            int accessible = a3 != 0;
-            if (vmm_protect_linux_user_range(
-                    t->pml4, a1, pages,
-                    (a3 & LINUX_AARCH64_PROT_WRITE) != 0,
-                    (a3 & LINUX_AARCH64_PROT_EXEC) != 0,
-                    accessible) != 0) {
-                spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-                return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-            }
+        }
+        if (inside_mapping && (a3 & LINUX_AARCH64_PROT_WRITE) &&
+            (process->mmaps[mapping_slot].flags & THREAD_LINUX_MMAP_FILE_SHARED) &&
+            !vfs_file_allows_shared_write(
+                process->mmaps[mapping_slot].backing_file)) {
+            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        }
+        if (!inside_mapping && overlaps_mapping) {
+            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
+            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        }
+        int accessible = a3 != 0;
+        if (vmm_protect_linux_user_range(
+                t->pml4, a1, pages,
+                (a3 & LINUX_AARCH64_PROT_WRITE) != 0,
+                (a3 & LINUX_AARCH64_PROT_EXEC) != 0,
+                accessible) != 0) {
+            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
+            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        }
+        if (inside_mapping) {
+            thread_linux_mmap_region_t *region =
+                &process->mmaps[mapping_slot];
+            uint64_t region_end = region->address +
+                region->pages * PAGE_SIZE;
             region->prot = (a1 == region->address && range_end == region_end)
                 ? (uint32_t)a3 : UINT32_MAX;
             linux_mmap_join_private(process, region);
             ++process->mmap_generation;
-            spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-            return 0;
         }
         spin_unlock_irqrestore(&process->mmap_lock, map_flags);
-        return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        return 0;
     }
     case LINUX_AARCH64_SYS_WRITE: {
         int64_t eventfd_result = linux_eventfd_io(
@@ -14347,11 +14365,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)isolate;
         }
         int inside_mapping = 0;
+        int overlaps_mapping = 0;
         uint32_t mapping_slot = THREAD_LINUX_MMAP_LIMIT;
         for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *region = &t->linux_process->mmaps[i];
             if (!region->pages) continue;
             uint64_t region_end = region->address + region->pages * PAGE_SIZE;
+            if (a1 < region_end && range_end > region->address)
+                overlaps_mapping = 1;
             if (a1 >= region->address && range_end <= region_end) {
                 inside_mapping = 1;
                 mapping_slot = i;
@@ -14364,23 +14385,32 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
             return (uint64_t)(int64_t)-LINUX_EACCES;
         }
-        if (!inside_mapping ||
-            vmm_protect_linux_user_range(
+        /* mprotect must also work on ELF image and interpreter mappings. They
+         * are created by the loader, not by mmap(), so they have no interval
+         * metadata. The VMM call validates that every page is mapped; only
+         * ranges that are outside all tracked intervals take this path. */
+        if (!inside_mapping && overlaps_mapping) {
+            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        }
+        if (vmm_protect_linux_user_range(
                 t->pml4, a1, pages,
                 (a3 & LINUX_X86_64_PROT_WRITE) != 0,
                 (a3 & LINUX_X86_64_PROT_EXEC) != 0, a3 != 0) != 0) {
             spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         }
-        thread_linux_mmap_region_t *region =
-            &t->linux_process->mmaps[mapping_slot];
-        if (a1 == region->address &&
-            range_end == region->address + region->pages * PAGE_SIZE)
-            region->prot = (uint32_t)a3;
-        else
-            region->prot = UINT32_MAX;
-        linux_mmap_join_private(process, region);
-        process->mmap_generation++;
+        if (inside_mapping) {
+            thread_linux_mmap_region_t *region =
+                &t->linux_process->mmaps[mapping_slot];
+            if (a1 == region->address &&
+                range_end == region->address + region->pages * PAGE_SIZE)
+                region->prot = (uint32_t)a3;
+            else
+                region->prot = UINT32_MAX;
+            linux_mmap_join_private(process, region);
+            process->mmap_generation++;
+        }
         spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
         return 0;
     }

@@ -292,6 +292,84 @@
           ]
         }
       ]
+    },
+    {
+      "id": "linux-glibc-static",
+      "phase": "G3",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel, the pinned glibc 2.39 static probe, and current x86-64 Wayland, then run the Wayland-only QEMU profile twice with the probe as linux:smoke. Required markers prove a static glibc program reaches main under the OS Linux ABI and that the desktop still completes its Wayland acceptance.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-gate-kernel"
+          ]
+        },
+        {
+          "name": "build-glibc-probe",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-linux-glibc-probe.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-static-probe"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "glibc-static-and-wayland-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-wayland-qemu.ps1",
+            "-WaylandOnly",
+            "-WaitSeconds",
+            "420",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/x86-glibc-gate-kernel/kernel.elf",
+            "-LinuxSmokeImage",
+            "build/x86-glibc-static-probe/glibc-probe.elf",
+            "-StageLabel",
+            "glibc-static"
+          ],
+          "requiredMarkers": [
+            "glibc x86-64 static Linux runtime probe: main PASS",
+            "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
     }
   ]
 }

@@ -595,7 +595,11 @@ uint64_t load_elf64_user_image_args(
                              (uint64_t)i * sizeof(elf64_phdr_t);
         memcpy(&ph, (const uint8_t *)image + ph_offset, sizeof(ph));
         if (ph.type == ELF64_PT_TLS) {
-            if (!have_interpreter || have_tls_segment ||
+            /* The kernel only maps the loadable template; user space
+             * (a dynamic linker or a static libc) consumes PT_TLS. Keep the
+             * structural checks, including for static executables, but do not
+             * require a PT_INTERP just to carry a TLS segment. */
+            if (have_tls_segment ||
                 !elf_tls_segment_valid(image, &header, &ph, image_size,
                                        load_bias)) {
                 vmm_destroy_addrspace(root);
