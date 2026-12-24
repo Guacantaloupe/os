@@ -522,8 +522,8 @@ yet integrated into the default startup/build profile; conflicting built-in
 OPEN/WRITE/READ/QUERY_INFORMATION/CLOSE with a validated SystemBuffer; READ/
 WRITE are limited to offset zero and QUERY_INFORMATION was verified only for
 class 5. Other read/write semantics, device-control callbacks, and unloading
-remain unexercised; AArch64-host Null.sys startup is now verified separately,
-while AArch64 endpoint I/O remains unexercised. Another local driver, `volume.sys`,
+remain unexercised; AArch64-host Null.sys startup and endpoint I/O are now
+verified separately. Another local driver, `volume.sys`,
 now reaches ACTIVE in host DBT with all 7 imports resolved; the host test runs
 AddDevice, a software-only START_DEVICE through `IoForwardIrpSynchronously`,
 and restricted PnP REMOVE plus DriverUnload, then destroys the guest.
@@ -540,8 +540,8 @@ DriverEntry/endpoint-active cycle, RUNNING restored). The test client now repeat
 that stop/start lifecycle for three full cycles, yielding four DriverEntry and
 endpoint-active cycles in total (initial plus three restarts); other software PnP
 drivers and AArch64-host volume paths remain untested. AArch64-host Null.sys
-startup is verified separately in the Null.sys section; AArch64 endpoint I/O
-remains unverified.
+startup and SystemBuffer endpoint I/O are verified separately in the Null.sys
+section; other AArch64 driver paths remain unverified.
 Evidence is in
 `build/windows-driver-compat-host-round23.log`,
 `build/windows-driver-compat-host-round31.log`,

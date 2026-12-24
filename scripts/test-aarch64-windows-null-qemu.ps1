@@ -1,6 +1,6 @@
 param(
     [string]$BaseEsp = 'build/aarch64-robust-query/esp-aarch64',
-    [string]$RunnerPackage = 'build/windows-null-runner-io-aarch64',
+    [string]$RunnerPackage = 'build/windows-null-runner-query-aarch64',
     [string]$Firmware = 'build/aarch64-getcpu/edk2-aarch64-code.fd',
     [ValidateRange(60, 600)][int]$WaitSeconds = 300
 )
@@ -20,14 +20,23 @@ $staging = Get-Content -LiteralPath $stagingFile.FullName -Raw | ConvertFrom-Jso
 $runner = Join-Path $package $staging.runner_file
 $manifest = Join-Path $package $staging.manifest_file
 $driverImage = Join-Path $package $staging.module_image_source
-foreach ($required in @($base, $firmwarePath, $runner, $manifest, $driverImage)) {
+$clientSource = Join-Path $root 'kernel/user/windows_driver_io_test.c'
+$clientConfig = Join-Path $root 'config/driver-windows-null-io-test.json'
+$linkerScript = Join-Path $root 'kernel/user/user_aarch64.ld'
+$llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
+$clang = Join-Path $llvm 'clang.exe'
+$linker = Join-Path $llvm 'ld.lld.exe'
+foreach ($required in @($base, $firmwarePath, $runner, $manifest, $driverImage,
+                        $clientSource, $clientConfig, $linkerScript, $clang, $linker)) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Required AArch64 Windows driver test input is missing: $required"
     }
 }
-$limineTool = Join-Path $root 'scripts/make-limine-config.js'
-if (-not (Test-Path -LiteralPath $limineTool)) {
-    throw "Required AArch64 Windows driver test tool is missing: $limineTool"
+foreach ($tool in @('scripts/make-limine-config.js', 'scripts/make-driver-manifest.js')) {
+    $toolPath = Join-Path $root $tool
+    if (-not (Test-Path -LiteralPath $toolPath)) {
+        throw "Required AArch64 Windows driver test tool is missing: $toolPath"
+    }
 }
 $label = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
 $run = Join-Path $root "build/aarch64-windows-null-qemu/$label"
@@ -38,6 +47,21 @@ Copy-Item -LiteralPath $base -Destination $esp -Recurse -Force
 Copy-Item -LiteralPath $runner -Destination (Join-Path $esp $staging.runner_file) -Force
 Copy-Item -LiteralPath $manifest -Destination (Join-Path $esp $staging.manifest_file) -Force
 Copy-Item -LiteralPath $driverImage -Destination (Join-Path $esp $staging.module_image_source) -Force
+$ioConfig = Get-Content -LiteralPath $clientConfig -Raw | ConvertFrom-Json
+$ioObject = Join-Path $run 'windows-null-io-test.o'
+$ioElf = Join-Path $run 'windows-null-io-test.elf'
+$ioManifest = Join-Path $run 'windows-null-io-test.manifest'
+& $clang '--target=aarch64-unknown-none' '-std=c11' '-O2' '-g' `
+    '-Wall' '-Wextra' '-Werror' '-ffreestanding' '-fno-stack-protector' `
+    '-fno-pic' '-mcmodel=small' '-nostdlib' '-Ikernel/include' `
+    '-c' $clientSource '-o' $ioObject
+if ($LASTEXITCODE) { throw 'AArch64 Windows driver IO client compilation failed.' }
+& $linker '-T' $linkerScript '-o' $ioElf $ioObject
+if ($LASTEXITCODE) { throw 'AArch64 Windows driver IO client link failed.' }
+node scripts/make-driver-manifest.js --arch aarch64 $clientConfig $ioManifest
+if ($LASTEXITCODE) { throw 'AArch64 Windows driver IO client manifest generation failed.' }
+Copy-Item -LiteralPath $ioElf -Destination (Join-Path $esp 'windows-null-io-test.elf') -Force
+Copy-Item -LiteralPath $ioManifest -Destination (Join-Path $esp 'windows-null-io-test.manifest') -Force
 $config = Join-Path $esp 'limine.conf'
 $text = [IO.File]::ReadAllText($config)
 $template = [regex]::Replace(
@@ -50,7 +74,11 @@ $extra = @(
     "module_path: boot():/$($staging.manifest_file)",
     "module_string: $($staging.manifest_tag)",
     "module_path: boot():/$($staging.module_image_source)",
-    "module_string: $($staging.module_image_tag)"
+    "module_string: $($staging.module_image_tag)",
+    "module_path: boot():/windows-null-io-test.elf",
+    "module_string: $($ioConfig.image_module)",
+    "module_path: boot():/windows-null-io-test.manifest",
+    "module_string: manifest:$($ioConfig.image_module)"
 ) -join "`n"
 [IO.File]::WriteAllText(
     (Join-Path $run 'limine-template.conf'),
@@ -83,10 +111,12 @@ $markers = @(
     'aarch64 driver stop test: PASS',
     'windows-driver-compat: DriverEntry completed; guest isolated',
     'windows-driver-compat: endpoint request service active',
+    'windows driver endpoint IO test: PASS',
     'M11-OK')
 $badPatterns = @(
     'windows driver guest fault',
     'windows driver runner exit status',
+    'windows driver endpoint IO test: FAIL',
     'a64-driver-manager: start failed',
     'aarch64 driver stop test: FAIL',
     'AArch64 Linux getcpu and robust-list compatibility: FAIL',
@@ -120,11 +150,11 @@ try {
     foreach ($marker in $markers) {
         if (-not $text.Contains($marker)) { $all = $false }
     }
-    Write-Output "driver_entry_seen=$($text.Contains('windows-driver-compat: DriverEntry completed; guest isolated')) endpoint_seen=$($text.Contains('windows-driver-compat: endpoint request service active')) m11_seen=$($text.Contains('M11-OK')) pl031_test_seen=$($text.Contains('aarch64 driver stop test: PASS')) all=$all bad=$bad"
+    Write-Output "driver_entry_seen=$($text.Contains('windows-driver-compat: DriverEntry completed; guest isolated')) endpoint_seen=$($text.Contains('windows-driver-compat: endpoint request service active')) io_seen=$($text.Contains('windows driver endpoint IO test: PASS')) m11_seen=$($text.Contains('M11-OK')) pl031_test_seen=$($text.Contains('aarch64 driver stop test: PASS')) all=$all bad=$bad"
     if ($bad -or -not $all) {
         throw "AArch64 Windows Null.sys runner did not pass; inspect $log"
     }
-    Write-Output "AArch64-host Windows Null.sys runner QEMU PASS; serial log: $log"
+    Write-Output "AArch64-host Windows Null.sys runner and endpoint IO QEMU PASS; serial log: $log"
 } finally {
     if ($process -and -not $process.HasExited) {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue

@@ -455,11 +455,12 @@ function compile(config, arch = "x86_64") {
       const otherResources = resources.filter((resource) => resource &&
         resource.type !== "mem_broker" &&
         resource.type !== "driver_module_image" &&
+        resource.type !== "endpoint_manifest" &&
         !(resource.type === "endpoint_private" &&
           unsigned(resource.arg0 ?? 0, 64, "private endpoint ID") === 1));
       if (brokers.length !== 1 || serviceEndpoints.length > 1 ||
           otherResources.length) {
-        fail("AArch64 software-only manifests require one memory broker and allow only the managed driver service endpoint and a validated driver module image");
+        fail("AArch64 software-only manifests require one memory broker and allow only the managed driver service endpoint, manifest endpoint links, and a validated driver module image");
       }
     }
     const irqLines = new Set();

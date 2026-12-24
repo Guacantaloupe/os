@@ -1,37 +1,48 @@
 # 原始内核驱动二进制兼容沙箱
 
-## AArch64-host Null.sys Windows 驱动 runner 启动验收（2026-12-24）
+## AArch64-host Null.sys Windows 驱动 runner 启动与 endpoint I/O 验收（2026-12-24）
 
-AArch64 宿主 `Null.sys` runner 现已在 AArch64 QEMU 中启动。使用本地
-`build\windows-null-runner-io-aarch64` 的 `EM_AARCH64` runner（DBT guest 为
-AMD64 `Null.sys`）、manifest id 65001 与 driver-module tag，将其加入当前
-AArch64 测试镜像副本（含 AArch64 Linux smoke、PL031 3-cycle driver stop
-测试）。QEMU 使用 `virt,gic-version=2,iommu=smmuv3` 与 ramfb；串口记录：
+AArch64 宿主 `Null.sys` runner 现已在 AArch64 QEMU 中启动并完成 OS endpoint
+设备 I/O。使用本地 `build\windows-null-runner-query-aarch64` 的
+`EM_AARCH64` runner（DBT guest 为 AMD64 `Null.sys`；包含最新
+QUERY_INFORMATION 支持）、manifest id 65001 与 driver-module tag，以及从
+`kernel/user/windows_driver_io_test.c` 编译的 AArch64 客户端 manifest
+65002。将其加入当前 AArch64 测试镜像副本（含 AArch64 Linux smoke、PL031
+3-cycle driver stop 测试）。QEMU 使用 `virt,gic-version=2,iommu=smmuv3` 与
+ramfb；串口记录：
 
 - `a64-driver-manager: accepted manifest:driver:windows-null (id 65001)`
+- `a64-driver-manager: accepted manifest:driver:windows-null-io-test (id 65002)`
 - `[user:Null] windows driver cookie setup result = 1`
 - `[user:Null] windows-driver-compat: DriverEntry completed; guest isolated`
 - `[user:Null] windows-driver-compat: endpoint request service active`
+- `[user:win-null-io] windows driver endpoint IO test device count = 1`
+- `[user:win-null-io] windows driver endpoint IO test device type = 21`
+- OPEN dispatch/io `0/0`；WRITE `0/0`、Information=`8`；READ 两者均为
+  `3221225489`（`STATUS_END_OF_FILE`/`0xC0000011`）、Information=`0`；
+  QUERY_INFORMATION `0/0`、Information=`24`；CLOSE `0/0`；
+  `windows driver endpoint IO test: PASS`
 
 同一启动还通过 PL031 3-cycle 测试、M11 和既有 AArch64 Linux syscall
-markers；两次独立 QEMU 启动均通过，无 panic、guest fault 或 start failed。
-证据：`build\aarch64-windows-null\serial-windows-null-aarch64-pass1.log`、
-`build\aarch64-windows-null\serial-windows-null-aarch64-pass2.log`、
-`build\aarch64-windows-null\run-windows-null-aarch64-pass1.log`、
-`build\aarch64-windows-null\run-windows-null-aarch64-pass2.log`。
+markers；两次独立完整 QEMU 启动均通过，无 panic、guest fault 或 start failed。
+`scripts/make-driver-manifest.js` 的 AArch64 软件 manifest 约束现允许
+`endpoint_manifest`，与 `manager_aarch64.c` 已支持的 manifest endpoint link
+保持一致；否则上述 AArch64 客户端 manifest 无法生成。
+
 可用 `scripts/test-aarch64-windows-null-qemu.ps1` 重现：默认取
 `build/aarch64-robust-query/esp-aarch64` 与
-`build/windows-null-runner-io-aarch64`，复制镜像、加入 runner/manifest/
-driver-module 并重算 Limine hash 后启动 QEMU；默认基镜像需包含 PL031
-driver-stop 测试，脚本同时检查其 PASS。脚本两次运行也通过，见
-`build/aarch64-windows-null\script-run1.log`、`script-run2.log` 及对应
-`serial-script-pass1.log`、`serial-script-pass2.log`。
+`build/windows-null-runner-query-aarch64`，复制镜像、构建并加入 AArch64
+`windows_driver_io_test` 客户端、生成两个 manifest、重算 Limine hash 后启动
+QEMU；默认基镜像需包含 PL031 driver-stop 测试，脚本同时检查其 PASS。两次
+完整脚本运行通过，见 `build/aarch64-windows-null\io-script-run1.log`、
+`io-script-run2.log` 及对应 `serial-io-script-pass1.log`、
+`serial-io-script-pass2.log`。
 
-限制：仅验证 Null.sys 的启动/DriverEntry/endpoint-active；AArch64 端
-endpoint I/O 未验证（AArch64 软件 manifest 生成器拒绝带
-`endpoint_manifest` 的客户端 manifest），也未验证 PnP、Storport、真实硬件
-或任意 `.sys`；AArch64-host `.ko` runner 仍未运行。runner、manifest 和
-driver-module 为本地 staging，未纳入默认 AArch64 构建。
+限制：仅验证 Null.sys 的 AArch64 宿主启动、DriverEntry、endpoint-active 和
+SystemBuffer offset 0 的 OPEN/WRITE/READ/QUERY_INFORMATION(class 5)/CLOSE；
+未验证 AArch64 端 PnP、Storport、真实硬件、其他 `.sys`、MDL/direct 或
+UserBuffer-only I/O；AArch64-host `.ko` runner 仍未运行。runner、manifest、
+driver-module 与客户端为本地 staging，未纳入默认 AArch64 构建。
 
 ## volume.sys 与软件 PnP START/REMOVE（2026-12-24）
 

@@ -491,27 +491,32 @@ rebuild was not completed because a Mesa prerequisite is missing locally. The
 QEMU path verifies SystemBuffer READ/WRITE at offset zero and class-5
 QUERY_INFORMATION only; other read/write semantics, other query classes,
 device-control callbacks and unload remain unverified. AArch64-host Null.sys
-startup is now verified separately; AArch64 endpoint I/O remains unverified.
+startup and endpoint I/O are now verified separately.
 Evidence: `build/windows-driver-compat-host-round22.log` and
 `build/windows-null-qemu/serial-null-io.log`.
 
-AArch64-host startup was verified with an `EM_AARCH64` Null runner whose DBT
-guest is the AMD64 `Null.sys` image. The AArch64 image's driver manager accepted
-manifest 65001 and started the `Null` driver thread; the runner logged the
+AArch64-host execution was verified with an `EM_AARCH64` Null runner whose DBT
+guest is the AMD64 `Null.sys` image, plus an AArch64 build of the endpoint I/O
+client. The AArch64 driver manager accepted manifests 65001 (Null) and 65002
+(win-null-io) and started both driver threads. The Null runner logged the
 cookie setup result, `DriverEntry completed; guest isolated`, and `endpoint
-request service active`. The same boots passed the PL031 three-cycle driver
-stop/restart check, M11, and the AArch64 Linux syscall smokes. Evidence:
-`build/aarch64-windows-null/serial-windows-null-aarch64-pass1.log`,
-`build/aarch64-windows-null/serial-windows-null-aarch64-pass2.log`,
-`build/aarch64-windows-null/run-windows-null-aarch64-pass1.log`, and
-`build/aarch64-windows-null/run-windows-null-aarch64-pass2.log`. The runner and
-manifest were locally staged and are staged automatically by
-`scripts/test-aarch64-windows-null-qemu.ps1`; two script runs also passed
-(`build/aarch64-windows-null/script-run1.log` and `script-run2.log`). AArch64
-Windows endpoint I/O was not verified: the AArch64 software-manifest generator
-rejects a client manifest carrying an `endpoint_manifest` resource and
-currently allows only the managed driver service endpoint and a validated
-driver module image.
+request service active`; the client reported device count 1/type 21, OPEN 0/0,
+WRITE 0/0 with Information 8, READ `STATUS_END_OF_FILE`/`0xC0000011` with
+Information 0, QUERY_INFORMATION class 5 0/0 with Information 24, CLOSE 0/0,
+and `windows driver endpoint IO test: PASS`. The same boots passed the PL031
+three-cycle driver stop/restart check, M11, and the AArch64 Linux syscall
+smokes. The AArch64 software-manifest generator now permits `endpoint_manifest`
+for software-only manifests, matching the AArch64 driver manager's existing
+manifest endpoint-link support. Evidence:
+`build/aarch64-windows-null/serial-io-script-pass1.log`,
+`build/aarch64-windows-null/serial-io-script-pass2.log`,
+`build/aarch64-windows-null/io-script-run1.log`, and
+`build/aarch64-windows-null/io-script-run2.log`. The runner, client and their
+manifests are locally staged and staged automatically by
+`scripts/test-aarch64-windows-null-qemu.ps1`; two full script runs passed.
+AArch64 endpoint I/O remains limited to Null SystemBuffer offset 0 and
+QUERY_INFORMATION class 5; PnP, Storport, hardware drivers and other `.sys`
+paths remain unverified.
 
 ## volume.sys software-PnP checkpoint
 
