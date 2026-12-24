@@ -105,6 +105,9 @@ typedef struct {
     uint32_t storport_build_io_return;
     uint32_t storport_hw_start_io_return;
     uint32_t storport_hw_start_io_invoked;
+    uint8_t windows_se_exports_installed;
+    __attribute__((aligned(8))) uint8_t
+        windows_se_exports_data[DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_SIZE];
 } driver_compat_windows_module_t;
 
 /* module and instance must use their *_INIT macros. Load one AMD64 Native PE

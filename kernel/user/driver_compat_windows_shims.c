@@ -606,6 +606,10 @@ static int kernel_module_name(const char *module_name) {
            name_matches(module_name, "ntkrpamp.exe", 1);
 }
 
+int driver_compat_windows_shim_kernel_module_name(const char *module_name) {
+    return kernel_module_name(module_name);
+}
+
 static int profile_module_name_valid(
     const driver_compat_windows_shim_module_profile_t *module) {
     if (!module || !module->name || !module->name_length ||
@@ -1415,6 +1419,125 @@ static int shim_rtl_query_feature_configuration_change_stamp(
     return 0;
 }
 
+/* A bounded synthetic SE_EXPORTS object for the imported SeExports pointer.
+ * Null.sys uses these seven SID fields to build a device security descriptor.
+ * The table is informational for the compatibility sandbox: object access is
+ * still enforced by capabilities, not by these synthetic Windows SIDs. */
+#define WINDOWS_SE_EXPORTS_TABLE_OFFSET 0x80U
+#define WINDOWS_SE_EXPORTS_TABLE_SIZE 0x260U
+#define WINDOWS_SE_EXPORTS_SID_BASE 0x300U
+#define WINDOWS_SE_EXPORTS_SID_STRIDE 0x20U
+
+_Static_assert(WINDOWS_SE_EXPORTS_TABLE_OFFSET + WINDOWS_SE_EXPORTS_TABLE_SIZE <=
+                   WINDOWS_SE_EXPORTS_SID_BASE,
+               "SeExports table overlaps SID data");
+_Static_assert(WINDOWS_SE_EXPORTS_SID_BASE + 8U * WINDOWS_SE_EXPORTS_SID_STRIDE <=
+                   DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_SIZE,
+               "SeExports SID data exceeds the guest data slot");
+
+typedef struct {
+    uint8_t subauthority_count;
+    uint64_t authority;
+    uint32_t subauthorities[2];
+} windows_se_exports_sid_spec_t;
+
+typedef struct {
+    uint32_t field_offset;
+    uint32_t sid_index;
+} windows_se_exports_field_t;
+
+#define WINDOWS_SE_EXPORTS_COUNT(a) (sizeof(a) / sizeof((a)[0]))
+
+static const windows_se_exports_sid_spec_t windows_se_exports_sids[] = {
+    /* Everyone (S-1-1-0). */
+    {1U, 1U, {0U, 0U}},
+    /* NT AUTHORITY\SYSTEM (S-1-5-18). */
+    {1U, 5U, {18U, 0U}},
+    /* BUILTIN\Administrators (S-1-5-32-544). */
+    {2U, 5U, {32U, 544U}},
+    /* BUILTIN\Users (S-1-5-32-545). */
+    {2U, 5U, {32U, 545U}},
+    /* NT AUTHORITY\Authenticated Users (S-1-5-11). */
+    {1U, 5U, {11U, 0U}},
+    /* NT AUTHORITY\RESTRICTED (S-1-5-12). */
+    {1U, 5U, {12U, 0U}},
+    /* ALL APPLICATION PACKAGES (S-1-15-2-1). */
+    {2U, 15U, {2U, 1U}},
+    /* Mandatory Label\Medium Mandatory Level (S-1-16-8192). */
+    {1U, 16U, {0x2000U, 0U}},
+};
+
+static const windows_se_exports_field_t windows_se_exports_fields[] = {
+    {0xC0U, 0U},   /* Everyone */
+    {0x108U, 1U},  /* LocalSystem */
+    {0x110U, 1U},  /* LocalSystem */
+    {0x158U, 4U},  /* Authenticated Users */
+    {0x1E0U, 7U},  /* Mandatory Label Medium */
+    {0x208U, 2U},  /* Administrators */
+    {0x258U, 6U},  /* All Application Packages */
+};
+
+static void windows_se_exports_write_sid(uint8_t *slot,
+                                         const windows_se_exports_sid_spec_t *spec) {
+    slot[0] = 1U; /* SID revision */
+    slot[1] = spec->subauthority_count;
+    for (uint32_t i = 0; i < 6U; ++i)
+        slot[2U + i] = (uint8_t)(spec->authority >> ((5U - i) * 8U));
+    for (uint32_t i = 0; i < spec->subauthority_count; ++i)
+        write_u32(slot + 8U + i * 4U, spec->subauthorities[i]);
+}
+
+static int windows_se_exports_fill(void *backing, uint32_t backing_size,
+                                   uint64_t guest_base) {
+    uint8_t *data = backing;
+    if (!data || backing_size < DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_SIZE)
+        return -1;
+    for (uint32_t i = 0; i < backing_size; ++i) data[i] = 0;
+    /* SeExports is a pointer variable: the IAT entry points at this cell,
+     * whose value is the synthetic SE_EXPORTS table. */
+    write_u64(data, guest_base + WINDOWS_SE_EXPORTS_TABLE_OFFSET);
+    for (uint32_t i = 0; i < WINDOWS_SE_EXPORTS_COUNT(windows_se_exports_sids);
+         ++i) {
+        windows_se_exports_write_sid(
+            data + WINDOWS_SE_EXPORTS_SID_BASE +
+                i * WINDOWS_SE_EXPORTS_SID_STRIDE,
+            &windows_se_exports_sids[i]);
+    }
+    for (uint32_t i = 0; i < WINDOWS_SE_EXPORTS_COUNT(windows_se_exports_fields);
+         ++i) {
+        const windows_se_exports_field_t *field =
+            &windows_se_exports_fields[i];
+        write_u64(data + WINDOWS_SE_EXPORTS_TABLE_OFFSET + field->field_offset,
+                  guest_base + WINDOWS_SE_EXPORTS_SID_BASE +
+                      (uint64_t)field->sid_index *
+                          WINDOWS_SE_EXPORTS_SID_STRIDE);
+    }
+    return 0;
+}
+
+int driver_compat_windows_se_exports_install(
+    driver_compat_x64_instance_t *instance, void *backing,
+    uint32_t backing_size) {
+    uint64_t guest_base = DRIVER_COMPAT_WINDOWS_DATA_GUEST_BASE +
+        (uint64_t)DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_ID *
+            DRIVER_COMPAT_WINDOWS_DATA_GUEST_STRIDE;
+    if (!instance ||
+        windows_se_exports_fill(backing, backing_size, guest_base) != 0)
+        return -1;
+    return driver_compat_x64_shared_data_region_install(
+        instance, guest_base, DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_SIZE,
+        backing, DRIVER_COMPAT_X64_MEMORY_READ);
+}
+
+static int shim_se_exports_data_unreachable(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)guest;
+    (void)return_value;
+    (void)operation_context;
+    return -1;
+}
+
 /* Usage reporting and unregister operations have no host-side state. The
  * guest receives no host pointer, callback, or configuration data. */
 static int shim_rtl_feature_usage_noop(
@@ -1581,7 +1704,11 @@ static int shim_ex_free_pool_with_tag(
         windows_driver_owns_device(
             guest, context->driver_object, address, 0) != 0)
         return -1;
-    if (!(uint32_t)tag_argument) return -1;
+    /* A zero tag is accepted as an untagged free, matching callers that
+     * pass zero through ExFreePoolWithTag. Nonzero tags still must match the
+     * allocation's recorded tag. */
+    if (!(uint32_t)tag_argument)
+        return driver_compat_x64_guest_heap_free(guest, address);
     return driver_compat_x64_guest_heap_free_tagged(
         guest, address, (uint32_t)tag_argument);
 }
@@ -2524,8 +2651,17 @@ static int shim_io_create_device(
     }
     if (write_guest_u64(guest, output_pointer, 0) != 0) return -1;
     if (device_name) {
-        *return_value = WINDOWS_STATUS_NOT_SUPPORTED;
-        return 0;
+        windows_guest_unicode_string_t name;
+        /* Named devices are validated but not registered in a global NT
+         * namespace. The driver still owns the guest-local device object. */
+        if (read_guest_unicode_string(guest, device_name, &name) != 0 ||
+            (name.length &&
+             !driver_compat_x64_guest_range_accessible(
+                 guest, name.buffer, name.length,
+                 DRIVER_COMPAT_X64_MEMORY_READ))) {
+            *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+            return 0;
+        }
     }
     if (context && context->driver_object &&
         driver_object != context->driver_object) {
@@ -7969,6 +8105,9 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      sizeof("ObSetSecurityObjectByPointer") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_OB_SET_SECURITY_OBJECT_BY_POINTER,
      shim_ob_set_security_object_by_pointer},
+    {"SeExports", sizeof("SeExports") - 1U,
+     DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_SHIM_ID,
+     shim_se_exports_data_unreachable},
 };
 
 /* Only profile entries with an explicitly reviewed no-op/failure-shaped

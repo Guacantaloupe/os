@@ -150,6 +150,16 @@ dependencies, NTFS-3G, msitools, FAudio, Wine Mono, MinGW-w64, and .NET Runtime:
 [MinGW-w64 source](https://www.mingw-w64.org/source/), and
 [.NET Runtime](https://github.com/dotnet/runtime).
 
+## Null.sys host DBT checkpoint
+
+The local Windows `Null.sys` image now has all 27 imports registered in the
+`NT_IO_DEVICE_10_0_26100_9974` profile. The loader resolves `SeExports` as a
+synthetic read-only guest data symbol, and the host test loads the image,
+seeds its security cookie, runs `DriverEntry`, and observes NTSTATUS success
+with the module ACTIVE. The test also verifies the IAT data slot and SID
+table. This is host-side DBT evidence only; the driver has not run through the
+OS Ring 3 runner or QEMU, and device IRP/read-write behavior is not verified.
+
 ## StorAHCI QEMU checkpoint
 
 The original Windows StorAHCI driver initialized against QEMU's AHCI device.

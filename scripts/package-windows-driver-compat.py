@@ -535,10 +535,11 @@ def main() -> int:
                   f"{arguments.block_device_id}; Storport requests use a single-SRB, "
                   "single-SG block path when startup capacity probing succeeds.")
         print("Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT "
-              "base, pool, serialized single-vCPU spinlock/IRQL, unnamed-device, "
-              "and profile-bound Storport PCI/BAR/stall imports are available; "
-              "the endpoint handles bounded synchronous discovery/open/close/"
-              "buffered-control RPC inside the guest.")
+              "base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed "
+              "guest-local device objects (no global NT namespace), and profile-bound "
+              "Storport PCI/BAR/stall imports are available; the endpoint handles "
+              "bounded synchronous discovery/open/close/buffered-control RPC inside "
+              "the guest.")
         if has_pci:
             if has_mmio:
                 print("One manifest-authorized PCI device capability is available "

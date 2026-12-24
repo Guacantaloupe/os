@@ -1,5 +1,32 @@
 # 原始内核驱动二进制兼容沙箱
 
+## Null.sys SeExports 数据导入与 DriverEntry（2026-12-23）
+
+Windows driver shim ABI 升至 v31。`NT_IO_DEVICE_10_0_26100_9974` profile
+新增 `SeExports` 数据导出：导入解析器使用带高位数据标记的 shim ID 把它
+定向到固定 guest 数据槽 `0x180000000`，不生成 hostcall thunk。模块加载器
+扫描 PE 导入，在 `driver_compat_windows_module_load` 中为内核模块的
+`SeExports` 安装 1 KiB host-backed、只读 guest 数据区，其中包含
+`SeExports` 指针变量、合成 `SE_EXPORTS` 表，以及该 `Null.sys` 构建所用的
+Everyone、LocalSystem、Administrators、Authenticated Users、
+Mandatory Label Medium、All Application Packages 等知名 SID 对象。当前仅
+支持这一个数据符号及其有界表，不是通用数据导入模型。
+
+`IoCreateDevice` 现在会校验非空 `DeviceName` 的 `UNICODE_STRING` 描述符和
+可读缓冲区，但名称不会注册到全局 NT 名称空间，也不创建符号链接；需要按名
+查找设备或使用 `IoCreateSymbolicLink` 的驱动仍不兼容。
+`ExFreePoolWithTag` 现在允许 tag=0 的未标记释放，非零 tag 仍须匹配分配时
+记录的 tag。
+
+本机 `Null.sys` 的静态导入审计现为 27/27。宿主测试
+`windows_null_se_exports` 把真实 `Null.sys` 载入 DBT guest，核对 IAT 指向
+固定数据槽和 SID 表，注入安全 cookie，运行 `DriverEntry`，并断言
+NTSTATUS=0、模块进入 ACTIVE。该结果只证明当前已实现路径可在宿主 DBT 中
+完成加载与入口执行；x86-64 与 AArch64-host 的 Ring 3 runner 打包编译通过，
+但尚未经 OS Ring 3 runner 或 QEMU 运行，未验证设备 IRP 分发、设备 I/O、
+卸载/重载或资源清理。证据见 `build/windows-driver-compat-host-seexports.log`
+和 `build/windows-null-import-audit-seexports.txt`。
+
 ## Null.sys 安全描述符与分页导入（2026-12-23）
 
 Windows driver shim ABI 升至 v30，`NT_IO_DEVICE_10_0_26100_9974` profile
@@ -16,7 +43,8 @@ security descriptor，不保存或实施对象访问控制；对象授权仍由 
 SID/ACL/SD 构造、guest 边界、profile 分离和失败路径用例并通过，日志位于
 `build/windows-driver-compat-host.log`。以本机 `Null.sys` 计算，静态导入审计
 由 15/27 升至 26/27，仅剩 `SeExports` 数据导入；因此本轮仍不能加载真实
-`Null.sys`，也没有运行 guest 回调或 QEMU。
+`Null.sys`，也没有运行 guest 回调或 QEMU。该 `SeExports` 阻塞和真实
+`DriverEntry` 宿主验证已由上节记录。
 
 DBT 现在支持共享别名上的 `CMPXCHG16B`。解释器对完整 16 字节操作持有
 共享别名锁，检查对齐、读写权限并排除 MMIO/DMA。映射的私有 RAM 由单实例
@@ -449,7 +477,7 @@ The exact-build NT profile registers `KeInitializeEvent`, `KeSetEvent`, `KeClear
 
 The runner has one serialized guest CPU and no NT dispatcher wait queue. An unsignaled wait with an infinite or nonzero timeout returns `STATUS_NOT_SUPPORTED`; user-mode, alertable, non-Executive waits and waits above APC_LEVEL are rejected. The shim retains no host pointer or wait object, and guest event storage is erased with the guest. This adds static import coverage but does not provide worker threads, APC delivery, timers, or blocking event semantics. A static audit of installed Wdf01000.sys, USBXHCI.SYS, and ACPI.sys now recognizes these four imports; that is dependency evidence only and does not demonstrate those drivers can execute.
 
-`driver_compat_windows_module_t` 把 Windows PE 加载、`DriverEntry`、逐块执行、hostcall 分发、`DriverUnload` 和 guest 擦除连接为单驱动状态机。`load` 绑定一个只读注册表中的版本化 shim profile 并只用该 profile 的 NT import allowlist 解析导入；profile 与 handler 编译进可信 runner，包只能选择已注册 profile，不能注入宿主 handler。注册表有 `MINIMAL_RTL`（四个 Unicode 字符串函数）、`NT_POOL_V1`（再加五个受限 pool API）、`NT_BASE_V1`（在 pool profile 上增加 guest-bounded `RtlCompareMemory`、`RtlCopyMemory`、`RtlMoveMemory`、`RtlFillMemory`、`RtlZeroMemory`）和 `NT_IO_DEVICE_10_0_26100_9974_V1`（在 base profile 上增加 `RtlGetVersion`、guest 私有 `IoCreateDevice`/`IoDeleteDevice`，且只针对 NT `10.0.26100.9974` 对象布局）；打包器要求显式传入 `--target-nt-version 10.0.26100.9974`，其他 build 当前拒绝。`IoCreateDevice` 只支持未命名设备对象，拒绝非空 `DeviceName`；创建时最多分配一个 guest 私有对象及其尾随扩展，并链接到传入的 guest `DRIVER_OBJECT`。`IoDeleteDevice` 只会从该对象的 guest 设备链摘除且释放有正确内部 tag 的对象。这两个对象 API 不提供命名空间或真实设备会话；当前 PnP 原型另行生成一个 guest 合成 bus PDO，并在 AddDevice 中最多附加一个 FDO。x64 设备对象使用项目 `ntoskrnl` PDB 参考的 `0x150` 字节布局，来源目标版本为 `10.0.26100.9974`；MinGW DDK 头文件的 `sizeof(DEVICE_OBJECT)` 为 `0x148`。profile 注册表和 runner 编译期会校验目标主/次版本、build 和 revision，其他 NT 版本不得复用此结构；当前仍无真实 `.sys` 验证。内存 Rtl shim 先校验完整 guest 源/目的范围，不暴露宿主指针，单次操作限制为 16 MiB；Copy/Move 使用同一重叠安全实现。池内存仅来自每 guest 2 MiB 的私有堆，最多 128 个分配、分配/释放都清零并保持 RW/NX；tag 保存在 guest 分配元数据中，`ExFreePoolWithTag` 必须匹配原 tag。Paged/nonpaged 请求映射到同一常驻 guest heap，因此当前不会模拟分页或 IRQL 限制。只接受有界 pool 子集，不支持 quota、可执行页、raise-on-failure 或不支持的必需 flags/types；可选高位 flags 暂时忽略。未知 profile、未知导入、按序号导入以及 profile 表中的重复 ID/名称都拒绝。`start` 以 guest 地址构造有限的 `DRIVER_OBJECT`/`DRIVER_EXTENSION` 后启动 `DriverEntry`；每次 `step` 最多运行一个 DBT 基本块或处理一个绑定 profile 的 hostcall。`DriverEntry` 返回 NT_SUCCESS 状态且回调表校验通过后进入 ACTIVE；失败状态进入 FAILED，不调用 `DriverUnload`。`stop` 仅对 ACTIVE 实例运行已验证的 unload 回调，缺少回调时直接停止；`destroy` 拒绝运行中的 guest，`abort` 要求调用方先停止调度并串行化。状态和返回值规则参照 [Microsoft DriverEntry 返回值](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/driverentry-return-values)、[NTSTATUS 分类](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-ntstatus-values) 及 [DRIVER_OBJECT 回调字段](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/driver-entry-points-in-driver-objects)。池 API 的清零、tag 和 flag 约束参考 [ExAllocatePool2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepool2)、[POOL_FLAGS](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/pool_flags) 与 [ExFreePoolWithTag](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-exfreepoolwithtag)。`RtlCompareMemory` 的停止位置与返回值遵循[微软定义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlcomparememory)。
+`driver_compat_windows_module_t` 把 Windows PE 加载、`DriverEntry`、逐块执行、hostcall 分发、`DriverUnload` 和 guest 擦除连接为单驱动状态机。`load` 绑定一个只读注册表中的版本化 shim profile 并只用该 profile 的 NT import allowlist 解析导入；带高位数据标记的 shim ID 会指向固定 guest 数据槽，模块加载器安装相应的只读数据区（当前为 `SeExports`）；profile 与 handler 编译进可信 runner，包只能选择已注册 profile，不能注入宿主 handler。注册表有 `MINIMAL_RTL`（四个 Unicode 字符串函数）、`NT_POOL_V1`（再加五个受限 pool API）、`NT_BASE_V1`（在 pool profile 上增加 guest-bounded `RtlCompareMemory`、`RtlCopyMemory`、`RtlMoveMemory`、`RtlFillMemory`、`RtlZeroMemory`）和 `NT_IO_DEVICE_10_0_26100_9974_V1`（在 base profile 上增加 `RtlGetVersion`、guest 私有 `IoCreateDevice`/`IoDeleteDevice`，且只针对 NT `10.0.26100.9974` 对象布局）；打包器要求显式传入 `--target-nt-version 10.0.26100.9974`，其他 build 当前拒绝。`IoCreateDevice` 现在会校验并接受非空 `DeviceName` 的 `UNICODE_STRING` 描述符和可读缓冲区，但不注册全局 NT 名称空间；创建时最多分配一个 guest 私有对象及其尾随扩展，并链接到传入的 guest `DRIVER_OBJECT`。`IoDeleteDevice` 只会从该对象的 guest 设备链摘除且释放有正确内部 tag 的对象。这两个对象 API 不提供命名空间或真实设备会话；当前 PnP 原型另行生成一个 guest 合成 bus PDO，并在 AddDevice 中最多附加一个 FDO。x64 设备对象使用项目 `ntoskrnl` PDB 参考的 `0x150` 字节布局，来源目标版本为 `10.0.26100.9974`；MinGW DDK 头文件的 `sizeof(DEVICE_OBJECT)` 为 `0x148`。profile 注册表和 runner 编译期会校验目标主/次版本、build 和 revision，其他 NT 版本不得复用此结构；当前已有本机 `Null.sys` 的宿主 DBT 加载/DriverEntry 验证，但尚无 OS Ring 3 runner/QEMU 运行验证。内存 Rtl shim 先校验完整 guest 源/目的范围，不暴露宿主指针，单次操作限制为 16 MiB；Copy/Move 使用同一重叠安全实现。池内存仅来自每 guest 2 MiB 的私有堆，最多 128 个分配、分配/释放都清零并保持 RW/NX；tag 保存在 guest 分配元数据中，`ExFreePoolWithTag` 对非零 tag 必须匹配，tag=0 按未标记释放处理。Paged/nonpaged 请求映射到同一常驻 guest heap，因此当前不会模拟分页或 IRQL 限制。只接受有界 pool 子集，不支持 quota、可执行页、raise-on-failure 或不支持的必需 flags/types；可选高位 flags 暂时忽略。未知 profile、未知导入、按序号导入以及 profile 表中的重复 ID/名称都拒绝。`start` 以 guest 地址构造有限的 `DRIVER_OBJECT`/`DRIVER_EXTENSION` 后启动 `DriverEntry`；每次 `step` 最多运行一个 DBT 基本块或处理一个绑定 profile 的 hostcall。`DriverEntry` 返回 NT_SUCCESS 状态且回调表校验通过后进入 ACTIVE；失败状态进入 FAILED，不调用 `DriverUnload`。`stop` 仅对 ACTIVE 实例运行已验证的 unload 回调，缺少回调时直接停止；`destroy` 拒绝运行中的 guest，`abort` 要求调用方先停止调度并串行化。状态和返回值规则参照 [Microsoft DriverEntry 返回值](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/driverentry-return-values)、[NTSTATUS 分类](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/using-ntstatus-values) 及 [DRIVER_OBJECT 回调字段](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/driver-entry-points-in-driver-objects)。池 API 的清零、tag 和 flag 约束参考 [ExAllocatePool2](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-exallocatepool2)、[POOL_FLAGS](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/pool_flags) 与 [ExFreePoolWithTag](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-exfreepoolwithtag)。`RtlCompareMemory` 的停止位置与返回值遵循[微软定义](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-rtlcomparememory)。
 
 2026-12-01，Windows shim ABI v8/driver-context ABI v5 的 profile PnP 首阶段会在 `DriverEntry` 返回后为已明确授权的 PCI 设备构造 guest 私有的合成 bus `DRIVER_OBJECT`/PDO，再调用经过指令边界验证的 `DriverExtension.AddDevice`。`IoAttachDeviceToDeviceStack` 只允许该 PDO 与此驱动创建的一个 FDO 建立单层关系；它把 PDO 的 `AttachedDevice` 指向 FDO、把 FDO 的 `StackSize` 设为下层值加一，并返回 PDO；`IoDetachDevice` 仅接受这个此前返回的 PDO。合成对象不能通过 pool free 或 `IoDeleteDevice` 释放。具体语义遵循 [Microsoft 的 IoAttachDeviceToDeviceStack 文档](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-ioattachdevicetodevicestack) 与 [IoDetachDevice 文档](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/nf-wdm-iodetachdevice)。当前打包路径要求 manifest 中有经过校验的 PCI capability 和受限 BAR/MMIO 子区间。AddDevice 后，runner 为授权 BAR 子区间构造一项原始/转换资源列表并分派两栈 `IRP_MN_START_DEVICE`；`IoCallDriver`/`IofCallDriver` 只对合成 PDO 返回同步成功，要求一次调用且拒绝 completion routine、pending 和异步路径。NT_SUCCESS 且 FDO 清除 `DO_DEVICE_INITIALIZING` 后才开放普通请求。尚无真实 `.sys` 的启动执行验收。模块 API 现在还提供受限同步 `IRP_MN_REMOVE_DEVICE`：要求向下同步调用、先 detach 再删除 FDO、FDO 从 DRIVER_OBJECT 列表消失且所有 MMIO 映射已撤销，之后才能执行 DriverUnload；打包器为 slot 1 的 private endpoint 显式设置 DRIVER_ENDPOINT_PRIVATE_ORDERLY_STOP 后，x86 manager 才可用受限 SYS_DRIVER_STOP 关闭 service endpoint 并触发 runner 会话关闭、PnP remove、DriverUnload 和 guest 销毁，AArch64 manager 由常驻 user:supervisor 通过 manager capability 请求停止
 

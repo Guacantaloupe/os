@@ -1,6 +1,7 @@
 #include "driver_compat_windows_module.h"
 #include "driver_compat_windows_srb.h"
 #include "driver_compat_windows_storport_layout.h"
+#include "../src/arch/x86_64/pe.h"
 
 #include "driver_dma.h"
 
@@ -36,6 +37,46 @@ static int module_guest_ranges_overlap(uint64_t left, uint64_t left_size,
 
 static int binding_valid(const driver_compat_windows_shim_binding_t *binding) {
     return driver_compat_windows_shim_binding_validate(binding);
+}
+
+static int windows_module_ascii_equal(const char *value,
+                                      const char *expected) {
+    if (!value || !expected) return 0;
+    for (uint32_t i = 0U;; ++i) {
+        if (value[i] != expected[i]) return 0;
+        if (!value[i]) return 1;
+    }
+}
+
+typedef struct {
+    int found;
+} windows_module_se_exports_scan_t;
+
+static int windows_module_se_exports_visitor(
+    void *context, const char *module_name, const char *symbol_name,
+    uint16_t ordinal, uint32_t iat_rva) {
+    windows_module_se_exports_scan_t *scan = context;
+    (void)ordinal;
+    (void)iat_rva;
+    if (scan && symbol_name &&
+        windows_module_ascii_equal(symbol_name, "SeExports") &&
+        driver_compat_windows_shim_kernel_module_name(module_name))
+        scan->found = 1;
+    return 0;
+}
+
+/* Return 1 when the validated image has an ntoskrnl.exe!SeExports import,
+ * 0 when it does not, and -1 when the PE import walk fails. */
+static int windows_module_se_exports_imported(const void *file_image,
+                                              uint64_t file_size) {
+    pe64_image_info_t info;
+    windows_module_se_exports_scan_t scan = {0};
+    if (!file_image || !file_size ||
+        pe64_inspect_image(file_image, file_size, &info) != 0 ||
+        pe64_visit_imports(file_image, file_size, &info,
+                           windows_module_se_exports_visitor, &scan) != 0)
+        return -1;
+    return scan.found;
 }
 
 static int module_binding_valid(const driver_compat_windows_module_t *module) {
@@ -247,6 +288,7 @@ int driver_compat_windows_module_load(
         module->storport_start_io_status ||
         module->storport_start_io_result_ready ||
         module->storport_start_io_irql ||
+        module->windows_se_exports_installed ||
         module->io_context.magic || module->binding.operation_context ||
         module->binding.profile_id || !binding_valid(binding) || !instance ||
         !guest_storage || !boundary_storage || !file_image || !file_size ||
@@ -274,6 +316,15 @@ int driver_compat_windows_module_load(
             file_size, binding_copy.profile_id,
             driver_compat_windows_shim_resolve, &binding_copy,
             &entry_rva) != 0)
+        return -1;
+
+    int se_exports_imported =
+        windows_module_se_exports_imported(file_image, file_size);
+    if (se_exports_imported < 0) return -1;
+    if (se_exports_imported &&
+        driver_compat_windows_se_exports_install(
+            instance, module->windows_se_exports_data,
+            (uint32_t)sizeof(module->windows_se_exports_data)) != 0)
         return -1;
 
     module->binding = binding_copy;
@@ -307,6 +358,8 @@ int driver_compat_windows_module_load(
     module->storport_start_io_status = 0;
     module->storport_start_io_result_ready = 0;
     module->storport_start_io_irql = 0;
+    module->windows_se_exports_installed =
+        (uint8_t)se_exports_imported;
     module->state = DRIVER_COMPAT_WINDOWS_MODULE_LOADED;
     return 0;
 }

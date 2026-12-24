@@ -6,7 +6,7 @@
 #include "driver_compat_windows_pe.h"
 #include "../include/abi/irq.h"
 
-#define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 30U
+#define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 31U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CREATE 0U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE 2U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_DEVICE_CONTROL 14U
@@ -613,6 +613,20 @@ typedef struct {
     uint64_t extended_function_argument;
     uint64_t storport_notification_type;
 } driver_compat_windows_hostcall_diagnostic_t;
+
+#define DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_ID 0U
+#define DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_SIZE 0x400U
+#define DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_SHIM_ID \
+    (DRIVER_COMPAT_WINDOWS_IMPORT_DATA_FLAG | \
+     DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_ID)
+
+/* Fill caller-owned host backing with the synthetic SeExports pointer/table
+ * and known SID objects, then install it read-only as the guest data slot. */
+int driver_compat_windows_se_exports_install(
+    driver_compat_x64_instance_t *instance, void *backing,
+    uint32_t backing_size);
+
+int driver_compat_windows_shim_kernel_module_name(const char *module_name);
 
 int driver_compat_windows_shim_binding_init(
     driver_compat_windows_shim_binding_t *binding, uint64_t profile_id);

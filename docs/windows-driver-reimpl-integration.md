@@ -161,8 +161,9 @@ capability-based device broker; see the [driver binary sandbox
 specification](driver-binary-sandbox.md). A limited software prototype now
 loads AMD64 Native PE images into a Ring 3 runner, executes `DriverEntry` and
 `DriverUnload` through DBT, and registers a small NT profile. The current
-profile supports a few RTL/pool imports, guest-local unnamed device-object
-creation/deletion, manifest-scoped single-BAR MMIO, a serialized single-vCPU
+profile supports a few RTL/pool imports, guest-local device-object
+creation/deletion (device names are validated but not registered in a global
+namespace), manifest-scoped single-BAR MMIO, a serialized single-vCPU
 spinlock/IRQL subset, and a module-library API for synchronous, single-stack
 `IRP_MJ_CREATE`, `IRP_MJ_CLEANUP`, `IRP_MJ_CLOSE`, and buffered
 `IRP_MJ_DEVICE_CONTROL` callbacks.
@@ -469,20 +470,26 @@ establish device safety. An import marked registered only means its name is
 present in that profile; the shim's limited semantics and runtime preconditions
 still apply.
 
-On the development host, the Windows `Null.sys` image has 27 imports; 26 are
-registered in `NT_IO_DEVICE_10_0_26100_9974` and 1 is missing. Feature
+On the development host, the Windows `Null.sys` image has 27 imports and all
+27 are registered in `NT_IO_DEVICE_10_0_26100_9974`; the `SeExports` data
+symbol is supplied from a synthetic read-only guest data region. Feature
 configuration and usage imports resolve to a disabled-feature profile:
 queries and provider registrations return `STATUS_NOT_SUPPORTED`, while
 reporting, unregister, and change-stamp operations are guest-local no-ops.
-The remaining unresolved import is the `SeExports` data symbol, which blocks
-loading even though its surrounding ACL/security-descriptor and
-`MmPageEntireDriver` function imports are registered. Those shims validate
+The ACL/security-descriptor and `MmPageEntireDriver` function shims validate
 bounded guest SID/ACL/security-descriptor structures; they do not enforce
-object access control. An earlier WDK `virtualstoragevss.sys` audit covered 71
-imports, of which 15 were registered and 56 missing, including
+object access control. The host test `windows_null_se_exports` loads the local
+`Null.sys` into a DBT guest, seeds its security cookie, executes `DriverEntry`,
+and observes NTSTATUS 0 with the module in the ACTIVE state. Evidence is in
+`build/windows-null-import-audit-seexports.txt` and
+`build/windows-null-seexports-driverentry.log`. This is host-side DBT evidence
+only; the driver has not run through the OS Ring 3 runner or QEMU, and device
+IRP dispatch, read/write behavior, and unloading were not exercised. An
+earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
+registered and 56 missing, including
 `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and
 resource APIs; that sample was not re-audited after the security shim
-addition. Neither image has been executed by the OS.
+addition and has not been executed by the OS.
 
 These images also showed that a native `.sys` must not be required to carry
 the PE `IMAGE_FILE_DLL` flag. The package gate and DBT image preparer now

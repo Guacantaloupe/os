@@ -4,6 +4,7 @@
 
 ## 2026-12-23 更新
 
+- Windows `.sys` 兼容层新增 `SeExports` 数据导入并跑通真实 `Null.sys` 的 `DriverEntry`。装载器以带高位数据标记的 shim ID 指向固定 guest 数据槽（`0x180000000`），模块加载器扫描内核导入并安装 1 KiB 只读 host-backed `SE_EXPORTS`/SID 数据区；`IoCreateDevice` 现在校验并接受非空 `DeviceName`，但不注册全局 NT 名称空间；`ExFreePoolWithTag` 接受 tag=0 的未标记释放，非零 tag 仍须匹配。Windows driver shim ABI 30→31。本机 `Null.sys` 静态导入审计 27/27；新增宿主测试 `windows_null_se_exports` 加载真实 `Null.sys`、校验 IAT 数据槽和 SID 表、注入安全 cookie、执行 `DriverEntry`，断言 NTSTATUS=0 且模块进入 ACTIVE。证据见 `build/windows-null-import-audit-seexports.txt`、`build/windows-null-seexports-driverentry.log`、`build/windows-driver-compat-host-seexports.log`。这是宿主 DBT guest 的加载/入口执行证据；x86-64 与 AArch64-host 的 `Null.sys` Ring 3 runner 打包编译通过，但尚未经 OS runner/QEMU 执行，设备 IRP 读写、名称空间和符号链接仍未实现。
 - Linux x86-64 ABI 增加 `getcpu`、`set_robust_list` 和 `get_robust_list`。`getcpu` 返回当前每 CPU 索引，NUMA node 当前固定为 0；`set_robust_list` 只接受 24 字节 `robust_list_head` 并保存每线程注册状态，`get_robust_list` 支持 pid=0 或当前线程 TID 并复制 head/length，其他 pid 返回 `ESRCH`；exec 时清除 robust-list 状态。线程退出时遍历 robust list 及 robust futex 唤醒仍未实现，跨线程查询也不支持。无 libc 的 Linux x86-64 smoke 新增契约并输出 `Linux x86-64 getcpu and robust-list compatibility: PASS`；完整配置 QEMU 启动到 M10，无失败或 panic，证据见 `build/linux-getcpu/qemu-full.log`。AArch64 对应的三个 Linux 系统调用尚未实现或验证。
 - Win32 用户态时间兼容层增加 `QueryPerformanceFrequency`、`QueryPerformanceCounter`、`GetSystemTimeAsFileTime` 和 `GetSystemTimePreciseAsFileTime`。`GetSystemTimeAsFileTime` 通过新的 Win32 系统调用（编号 105）从内核实时时钟生成 1601 纪元、100ns 单位的 FILETIME；`QueryPerformanceCounter` 固定报告 1000 Hz 并复用单调毫秒 tick，因此单调但只有平台 10ms tick 刻度。`windows-pe-win32-smoke.exe` 结果掩码扩展到 `0x7FFFFFF`，新增检查 QPC 及 FILETIME 的单调递增、FILETIME 不低于 2020-01-01；标记为 `Win32 performance counter and FILETIME bridge PASS`。使用新内核、`kernel32.dll` 和新 smoke 的完整配置 x86-64 QEMU 启动到 M10，无 mismatch 或 panic，证据见 `build/win32-time/qemu-full.log`。这不是高分辨率计时器或完整 CRT/任意 `.exe` 兼容。
 - Windows 类桌面新增 Windows/Meta 键单击启动器切换：按下到释放期间没有任何其他键输入时，释放会打开/关闭启动器；Meta+Space、Meta+E 等组合键的 Meta 释放不会误触。该行为属于保留系统快捷键，不加入可配置快捷键表，也不改变快捷键持久化格式。新增 x86-64 QEMU `-FileManagerOnly -WindowsKeyTest` 验收，覆盖 Win 单击打开、再次关闭以及 Meta+Space 后不误关，输出 `Windows key tap launcher QEMU acceptance passed`；日志见 `build/qemu-x86-wayland-file-manager-windows-key.log`。Meta+E 的 `-FileManagerShortcutTest` 回归也通过且未出现额外启动器标记，日志见 `build/qemu-x86-wayland-file-manager-windows-key-regress.log`。
@@ -89,7 +90,7 @@ OS 已具备可启动的双架构内核、用户态服务、基础图形桌面�
 | --- | --- | --- |
 | Linux 用户态 | ELF、部分系统调用、mlibc、线程、文件系统、网络和 Wayland 已有运行记录 | Linux ABI/POSIX 仍不完整 |
 | Linux `.ko` | Ring 3 隔离、DBT、ELF 装载和 ABI 检查已有实现；指定 `e1000.ko` 有 QEMU 网络验证 | 多模块组目前禁用，任意 `.ko` 和通用硬件适配未完成 |
-| Windows `.sys` | PE 装载、部分内核/Storport 兼容与隔离路径；指定 StorAHCI 在 QEMU 完成 READ/WRITE 和读回 | StorNVMe 仍有未建模功能，任意 `.sys` 兼容未完成 |
+| Windows `.sys` | PE 装载、部分内核/Storport 兼容与隔离路径；指定 StorAHCI 在 QEMU 完成 READ/WRITE 和读回；本机 Null.sys 在宿主 DBT 测试完成加载和 DriverEntry（ACTIVE） | Null.sys 尚无 OS Ring 3 runner/QEMU 运行与设备 IRP 验证；StorNVMe 仍有未建模功能，任意 `.sys` 兼容未完成 |
 | Windows `.exe`/DLL | 有限 AMD64 PE/Win32 装载与部分 API 桥接 | Wine、Proton、DXVK 等完整栈未集成，通用应用兼容未完成 |
 
 参考 [驱动隔离](driver-binary-sandbox.md)、[Linux 模块组](linux-ko-module-groups.md)、[Windows 驱动边界](windows-driver-reimpl-integration.md)、[应用兼容栈](windows-compatibility-stack.md)。

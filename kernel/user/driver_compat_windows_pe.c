@@ -261,6 +261,18 @@ static int windows_pe_resolve_import(void *opaque, const char *module_name,
         shim_id == DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID)
         return -1;
 
+    if (shim_id & DRIVER_COMPAT_WINDOWS_IMPORT_DATA_FLAG) {
+        uint32_t data_index =
+            shim_id & DRIVER_COMPAT_WINDOWS_IMPORT_DATA_INDEX_MASK;
+        uint64_t data_address;
+        if (data_index >= DRIVER_COMPAT_WINDOWS_DATA_IMPORT_MAX)
+            return -1;
+        data_address = DRIVER_COMPAT_WINDOWS_DATA_GUEST_BASE +
+            (uint64_t)data_index * DRIVER_COMPAT_WINDOWS_DATA_GUEST_STRIDE;
+        windows_pe_write_u64(context->mapped_image + iat_rva, data_address);
+        return 0;
+    }
+
     for (thunk_index = 0; thunk_index < context->hostcall_count;
          ++thunk_index)
         if (context->hostcall_ids[thunk_index] == shim_id) break;

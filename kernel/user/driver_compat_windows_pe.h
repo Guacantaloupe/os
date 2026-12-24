@@ -7,6 +7,16 @@
 
 #define DRIVER_COMPAT_WINDOWS_MAJOR_FUNCTION_COUNT 28U
 
+/* A resolver may return a shim ID with this bit to request a synthetic
+ * writable-free data symbol instead of a hostcall thunk. The low bits select
+ * a bounded slot in the host-backed guest data area installed by the module
+ * runner. This is intentionally separate from ordinary function shims. */
+#define DRIVER_COMPAT_WINDOWS_IMPORT_DATA_FLAG 0x80000000U
+#define DRIVER_COMPAT_WINDOWS_IMPORT_DATA_INDEX_MASK 0x00FFFFFFU
+#define DRIVER_COMPAT_WINDOWS_DATA_IMPORT_MAX 16U
+#define DRIVER_COMPAT_WINDOWS_DATA_GUEST_BASE 0x0000000180000000ULL
+#define DRIVER_COMPAT_WINDOWS_DATA_GUEST_STRIDE 0x0000000000001000ULL
+
 /* The resolver is the NT ABI profile's import allowlist. It must return a
  * stable DBT shim ID for every permitted import and fail closed otherwise. */
 typedef int (*driver_compat_windows_import_resolver_t)(
