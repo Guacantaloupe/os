@@ -34,10 +34,20 @@ $run = Join-Path $root "build/aarch64-windows-volume-qemu/$label"
 $esp = Join-Path $run 'esp-aarch64'
 $log = Join-Path $run 'serial.log'
 New-Item -ItemType Directory -Force -Path $run | Out-Null
+$stopTestDirectory = Join-Path $run 'driver-stop-test'
+& (Join-Path $root 'scripts/build-aarch64-driver-stop-test.ps1') `
+    -OutputDirectory $stopTestDirectory
+if ($LASTEXITCODE) { throw 'AArch64 driver-stop test build failed.' }
+$stopTestImage = Join-Path $stopTestDirectory 'aarch64-driver-stop-test.elf'
+if (-not (Test-Path -LiteralPath $stopTestImage -PathType Leaf)) {
+    throw "AArch64 driver-stop test build output is missing: $stopTestImage"
+}
+Set-Location $root
 Copy-Item -LiteralPath $base -Destination $esp -Recurse -Force
 Copy-Item -LiteralPath $runner -Destination (Join-Path $esp $staging.runner_file) -Force
 Copy-Item -LiteralPath $manifest -Destination (Join-Path $esp $staging.manifest_file) -Force
 Copy-Item -LiteralPath $driverImage -Destination (Join-Path $esp $staging.module_image_source) -Force
+Copy-Item -LiteralPath $stopTestImage -Destination (Join-Path $esp 'aarch64-driver-stop-test.elf') -Force
 $config = Join-Path $esp 'limine.conf'
 $text = [IO.File]::ReadAllText($config)
 $template = [regex]::Replace(
@@ -81,6 +91,11 @@ $process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -Win
 $driverId = [uint32]$staging.driver_id
 $markers = @(
     'aarch64 driver stop test: PASS',
+    'aarch64 driver stop test: volume starting',
+    'aarch64 driver stop test: volume STOP accepted',
+    'aarch64 driver stop test: volume RESTART accepted',
+    'aarch64 driver stop test: volume CYCLE complete',
+    'aarch64 driver stop test: volume PASS',
     "a64-driver-manager: accepted manifest:$($staging.module_tag) (id $driverId)",
     'windows driver cookie setup result = 1',
     'windows-driver-compat: DriverEntry completed; guest isolated',
@@ -91,7 +106,6 @@ $badPatterns = @(
     'windows driver guest fault',
     'a64-driver-manager: start failed',
     'a64-driver-manager: launch failed',
-    'windows driver runner exit status',
     'aarch64 driver stop test: FAIL',
     'AArch64 Linux getcpu and robust-list compatibility: FAIL',
     'AArch64 Linux robust-list exit cleanup: FAIL',
@@ -99,6 +113,9 @@ $badPatterns = @(
 function Test-Bad([string]$text) {
     foreach ($pattern in $badPatterns) {
         if ($text.Contains($pattern)) { return $true }
+    }
+    if ($text -match 'windows driver runner exit status = (?!0\b)\d+') {
+        return $true
     }
     return $false
 }
@@ -124,7 +141,7 @@ try {
     foreach ($marker in $markers) {
         if (-not $text.Contains($marker)) { $all = $false }
     }
-    Write-Output "accepted_seen=$($text.Contains('accepted manifest:driver:windows-volume')) cookie_seen=$($text.Contains('windows driver cookie setup result = 1')) driver_entry_seen=$($text.Contains('windows-driver-compat: DriverEntry completed; guest isolated')) endpoint_seen=$($text.Contains('windows-driver-compat: endpoint request service active')) m11_seen=$($text.Contains('M11-OK')) pl031_test_seen=$($text.Contains('aarch64 driver stop test: PASS')) all=$all bad=$bad"
+    Write-Output "accepted_seen=$($text.Contains('accepted manifest:driver:windows-volume')) cookie_seen=$($text.Contains('windows driver cookie setup result = 1')) driver_entry_seen=$($text.Contains('windows-driver-compat: DriverEntry completed; guest isolated')) endpoint_seen=$($text.Contains('windows-driver-compat: endpoint request service active')) m11_seen=$($text.Contains('M11-OK')) pl031_test_seen=$($text.Contains('aarch64 driver stop test: PASS')) volume_empty_seen=$($text.Contains('aarch64 driver stop test: volume absent')) volume_stop_seen=$($text.Contains('aarch64 driver stop test: volume STOP accepted')) volume_restart_seen=$($text.Contains('aarch64 driver stop test: volume RESTART accepted')) volume_pass_seen=$($text.Contains('aarch64 driver stop test: volume PASS')) all=$all bad=$bad"
     if ($bad -or -not $all) {
         throw "AArch64-host Windows volume.sys runner did not pass; inspect $log"
     }

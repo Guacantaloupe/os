@@ -118,11 +118,45 @@ driver-manager start/launch failed 或 runner exit。证据：
 `build\aarch64-windows-volume\serial-script-pass2.log`；runner 包构建日志见
 `build\windows-volume-runner-current-aarch64\package.log`。
 
-限制：仅验证 volume.sys 的 AArch64 宿主启动、DriverEntry 和 endpoint-active；
-未验证 AArch64 端 volume PnP START/REMOVE、非 PnP I/O、endpoint 客户端、
-orderly stop/restart、Storport 或真实硬件（volume.sys 的非 PnP 下层 PDO I/O
-在 x86 也仍不支持）；runner、manifest、driver-module 和镜像模块为本地
-staging，未纳入默认 AArch64 构建。
+限制：本启动验收仅验证 volume.sys 的 AArch64 宿主启动、DriverEntry 和
+endpoint-active；未验证 AArch64 端 volume PnP START/REMOVE、非 PnP I/O、
+endpoint 客户端、Storport 或真实硬件（volume.sys 的非 PnP 下层 PDO I/O
+在 x86 也仍不支持）；orderly stop/restart 由下一小节单独验证；runner、
+manifest、driver-module 和镜像模块为本地 staging，未纳入默认 AArch64 构建。
+
+## AArch64-host volume.sys orderly stop/restart 验收（2026-12-24）
+
+AArch64-host `volume.sys` 完成一次 driver-control-service 请求的有序停止与
+重启。`kernel/user/aarch64_driver_stop_test.c` 保留既有 PL031 3-cycle，之后
+等待 manifest id 65100 的 volume 驱动进入 RUNNING；等待 20 个 tick 后发出
+一次 STOP，验证驱动器进入 STOPPING，再重试 START 直到旧线程组 quiesce，
+并验证重启后的 volume 回到 RUNNING。输出序列：
+
+- `aarch64 driver stop test: volume starting`
+- `aarch64 driver stop test: volume STOP accepted`
+- `[user:volume] ... orderly stop completed`
+- `[user:volume] windows driver runner exit status = 0`
+- `aarch64 driver stop test: volume RESTART accepted`
+- `aarch64 driver stop test: volume CYCLE complete`
+- `aarch64 driver stop test: volume PASS`
+
+`scripts/test-aarch64-windows-volume-qemu.ps1` 现在从当前源码构建并 staging
+新的 stop-test 客户端，marker 集合要求上述卷生命周期及原 `aarch64 driver stop
+test: PASS`；bad-pattern 检查允许 orderly stop 的 `exit status = 0`，但仍拒绝
+任何非零 runner exit status、panic、guest fault、start/launch failed 和 FAIL。
+两次 tracked-script AArch64 QEMU 运行均通过 volume STOP/RESTART、PL031 3-cycle、
+volume manifest/DriverEntry/endpoint-active、`M11-OK` 和既有 Linux markers。
+证据见 `build\aarch64-volume-stop-pass1.log`、
+`build\aarch64-volume-stop-pass2.log`、
+`build\aarch64-volume-stop-serial-pass1.log`、
+`build\aarch64-volume-stop-serial-pass2.log`；客户端构建日志见
+`build\aarch64-driver-stop-test-volume-build.log`。
+
+限制：只验证一次 orderly stop/restart，未做多轮 volume 循环；stop 前使用
+20-tick 延迟和 RUNNING 标志而非独立 endpoint-active 握手；未验证 AArch64 端
+volume PnP START/REMOVE、非 PnP I/O、endpoint 客户端、Storport 或真实硬件；
+新 stop-test 客户端仅在 volume 测试脚本中 staging，其他 AArch64 测试仍使用
+基础镜像旧客户端；未修改内核或 AArch64 默认构建配置。
 
 ## volume.sys 与软件 PnP START/REMOVE（2026-12-24）
 

@@ -13,6 +13,7 @@
 
 #define TEST_ENDPOINT_CAP 0U
 #define TEST_DRIVER_ID 3ULL
+#define TEST_VOLUME_DRIVER_ID 65100ULL
 #define TEST_ENUM_LIMIT 64U
 #define TEST_POLL_LIMIT 2000U
 #define TEST_START_LIMIT 20000U
@@ -71,20 +72,24 @@ static int driver_control_call(u64 operation, u64 argument, u64 argument2,
 
 /* Returns 1 when the target is present (index/flags filled), 0 at end of the
  * driver list, and -1 on a malformed reply or enumeration overflow. */
-static int find_target(u32 *index_out, u32 *flags_out) {
+static int find_target_id(u64 driver_id, u32 *index_out, u32 *flags_out) {
     for (u32 index = 0; index < TEST_ENUM_LIMIT; ++index) {
         ipc_msg_t reply;
         if (driver_control_call(OS_DRIVER_MANAGER_OP_ENUM, index, 0,
                                 &reply) != 0)
             return -1;
         if (!reply.data[1]) return 0;
-        if (reply.data[1] != TEST_DRIVER_ID) continue;
+        if (reply.data[1] != driver_id) continue;
         if (reply.data[2] > 0xFFFFFFFFULL) return -1;
         *index_out = index;
         *flags_out = (u32)reply.data[2];
         return 1;
     }
     return -1;
+}
+
+static int find_target(u32 *index_out, u32 *flags_out) {
+    return find_target_id(TEST_DRIVER_ID, index_out, flags_out);
 }
 
 void _start(void) {
@@ -176,6 +181,93 @@ void _start(void) {
          * cycle requests another orderly stop. */
         (void)syscall1(SYS_SLEEP_TICKS, 5U);
         print_text("aarch64 driver stop test: CYCLE complete");
+    }
+
+    /* The Windows volume driver, when present, gets a second one-cycle
+     * orderly stop/restart check.  It may start after the PL031 cycles, so
+     * wait for the manager to report it as running before issuing STOP. */
+    int volume_running = 0;
+    for (u32 attempt = 0; attempt < TEST_START_LIMIT; ++attempt) {
+        u32 index = 0;
+        u32 flags = 0;
+        int found = find_target_id(TEST_VOLUME_DRIVER_ID, &index, &flags);
+        if (found < 0) fail(12U);
+        if (found > 0) {
+            if ((flags & OS_DRIVER_MANAGER_ENTRY_PRESENT) &&
+                (flags & OS_DRIVER_MANAGER_ENTRY_RUNNING) &&
+                !(flags & OS_DRIVER_MANAGER_ENTRY_STARTING) &&
+                !(flags & OS_DRIVER_MANAGER_ENTRY_STOPPING)) {
+                volume_running = 1;
+                break;
+            }
+            if (flags & OS_DRIVER_MANAGER_ENTRY_STOPPING) fail(13U);
+        }
+        (void)syscall1(SYS_YIELD, 0);
+    }
+    if (volume_running) {
+        print_text("aarch64 driver stop test: volume starting");
+        (void)syscall1(SYS_SLEEP_TICKS, 20U);
+
+        ipc_msg_t volume_reply;
+        if (driver_control_call(OS_DRIVER_MANAGER_OP_STOP,
+                                TEST_VOLUME_DRIVER_ID, 0,
+                                &volume_reply) != 0)
+            fail(14U);
+        if ((int64_t)volume_reply.data[1] != 0) {
+            print_value("aarch64 driver stop test volume stop result",
+                        volume_reply.data[1]);
+            fail(15U);
+        }
+        print_text("aarch64 driver stop test: volume STOP accepted");
+
+        u32 after_index = 0;
+        u32 after_flags = 0;
+        int after = find_target_id(TEST_VOLUME_DRIVER_ID,
+                                   &after_index, &after_flags);
+        if (after != 1) fail(16U);
+        if (!(after_flags & OS_DRIVER_MANAGER_ENTRY_STOPPING) &&
+            (after_flags & OS_DRIVER_MANAGER_ENTRY_RUNNING))
+            fail(17U);
+
+        int restart_accepted = 0;
+        for (u32 attempt = 0; attempt < TEST_START_LIMIT; ++attempt) {
+            ipc_msg_t start_reply;
+            if (driver_control_call(OS_DRIVER_MANAGER_OP_START,
+                                    TEST_VOLUME_DRIVER_ID, 0,
+                                    &start_reply) != 0)
+                fail(18U);
+            if ((int64_t)start_reply.data[1] == 0) {
+                restart_accepted = 1;
+                break;
+            }
+            (void)syscall1(SYS_YIELD, 0);
+        }
+        if (!restart_accepted) fail(19U);
+        print_text("aarch64 driver stop test: volume RESTART accepted");
+
+        int restarted_running = 0;
+        for (u32 attempt = 0; attempt < TEST_POLL_LIMIT; ++attempt) {
+            u32 index = 0;
+            u32 flags = 0;
+            int found = find_target_id(TEST_VOLUME_DRIVER_ID,
+                                       &index, &flags);
+            if (found < 0) fail(20U);
+            if (found > 0 &&
+                (flags & OS_DRIVER_MANAGER_ENTRY_PRESENT) &&
+                (flags & OS_DRIVER_MANAGER_ENTRY_RUNNING) &&
+                !(flags & OS_DRIVER_MANAGER_ENTRY_STARTING) &&
+                !(flags & OS_DRIVER_MANAGER_ENTRY_STOPPING)) {
+                restarted_running = 1;
+                break;
+            }
+            (void)syscall1(SYS_YIELD, 0);
+        }
+        if (!restarted_running) fail(21U);
+        (void)syscall1(SYS_SLEEP_TICKS, 5U);
+        print_text("aarch64 driver stop test: volume CYCLE complete");
+        print_text("aarch64 driver stop test: volume PASS");
+    } else {
+        print_text("aarch64 driver stop test: volume absent");
     }
 
     print_text("aarch64 driver stop test: PASS");
