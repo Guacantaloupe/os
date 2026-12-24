@@ -399,20 +399,29 @@ manager-requested orderly stop through the Ring 3 driver-control service: a
 test client (`kernel/user/windows_driver_stop_test.c`, boot tag
 `user:windows-driver-stop-test`) waits for the driver to be RUNNING, sends
 `OS_DRIVER_MANAGER_OP_STOP`, the manager requests orderly stop, and the runner
-completes restricted PnP REMOVE and `DriverUnload` and exits 0. volume.sys
-non-PnP I/O remains unsupported because its common dispatch forwards to a lower
-PDO that the bounded shim does not model; stop-to-start/restart, other software
-PnP drivers, hardware-driver QEMU regressions, and AArch64-host execution remain
-unverified. Evidence:
+completes restricted PnP REMOVE and `DriverUnload` and exits 0. The same client
+then retries `OS_DRIVER_MANAGER_OP_START` until the old runner group is fully
+quiesced; the manager reopens the endpoint, logs
+`started manifest 65100 (volume)`, and the client observes PRESENT|RUNNING again
+while a second `DriverEntry completed; guest isolated` and
+`endpoint request service active` pair appears. volume.sys non-PnP I/O remains
+unsupported because its common dispatch forwards to a lower PDO that the bounded
+shim does not model; repeated stop/restart cycles, other software PnP drivers,
+hardware-driver QEMU regressions, and AArch64-host execution remain unverified.
+Evidence:
 `build/windows-driver-compat-host-round23.log`,
 `build/windows-volume-import-audit.txt`,
 `build/windows-volume-qemu/serial-volume.log`,
 `build/windows-volume-qemu/serial-volume-stop.log`,
 `build/windows-volume-qemu/serial-volume-stop-second.log`,
+`build/windows-volume-qemu/serial-volume-restart.log`,
+`build/windows-volume-qemu/serial-volume-restart-second.log`,
 `build/windows-volume-qemu/run-volume-stop.log`,
 `build/windows-volume-qemu/run-volume-stop-second.log`,
+`build/windows-volume-qemu/run-volume-restart.log`,
+`build/windows-volume-qemu/run-volume-restart-second.log`,
 `build/kernel-round44-driver-stop.log`, and
-`build/windows-driver-stop-test-build.log`.
+`build/windows-driver-stop-test-build-round45.log`.
 
 ## StorAHCI QEMU checkpoint
 

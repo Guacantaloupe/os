@@ -188,7 +188,7 @@ unlocks the bounded request endpoint.
 This is not a complete operating device service. Remove/power IRPs, resource
 rebalance, a real bus-driver stack, namespace, general MDL/direct or
 UserBuffer-only read/write semantics, general WDM DMA, and general WDM
-interrupt dispatch remain unavailable. Software-only PnP is supported: with no PCI/MMIO/DMA capability the runner synthesizes a guest PDO and uses empty resource lists, without adding general lower-bus dispatch or making a hardware-free driver's non-PnP I/O serviceable. A new software-PnP checkpoint is local `volume.sys`; host DBT tests complete DriverEntry, AddDevice, software-only START_DEVICE via `IoForwardIrpSynchronously`, and restricted PnP REMOVE plus DriverUnload, and the x86-64 QEMU runner reaches DriverEntry completed and endpoint request service active; a follow-up x86-64 QEMU run also verifies driver-control-service-requested orderly stop, restricted PnP REMOVE, and DriverUnload, with the runner exiting 0. Its 7 imports are fully registered (the added `IoForwardIrpSynchronously` is bounded to the synthetic-PDO start/remove path), but its non-PnP dispatch still forwards to a lower PDO not modeled by the shim. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
+interrupt dispatch remain unavailable. Software-only PnP is supported: with no PCI/MMIO/DMA capability the runner synthesizes a guest PDO and uses empty resource lists, without adding general lower-bus dispatch or making a hardware-free driver's non-PnP I/O serviceable. A new software-PnP checkpoint is local `volume.sys`; host DBT tests complete DriverEntry, AddDevice, software-only START_DEVICE via `IoForwardIrpSynchronously`, and restricted PnP REMOVE plus DriverUnload, and the x86-64 QEMU runner reaches DriverEntry completed and endpoint request service active; a follow-up x86-64 QEMU run also verifies driver-control-service-requested orderly stop, restricted PnP REMOVE, and DriverUnload, with the runner exiting 0, followed by a driver-control-service OP_START restart after quiescence (second DriverEntry/endpoint-active cycle and RUNNING state). Its 7 imports are fully registered (the added `IoForwardIrpSynchronously` is bounded to the synthetic-PDO start/remove path), but its non-PnP dispatch still forwards to a lower PDO not modeled by the shim. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
 callback prototype is described below. The resource-list and forwarding model follows
 Microsoft's [`IRP_MN_START_DEVICE`
 contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/irp-mn-start-device)
@@ -533,18 +533,25 @@ tagged allocations now use HALTED-permitted quiescent heap helpers. volume.sys
 non-PnP I/O is not supported because it forwards to a lower PDO that the bounded
 shim does not model. The x86-64 QEMU path now verifies manager-requested orderly
 stop/remove/DriverUnload for volume.sys through the Ring 3 driver-control service
-(runner orderly stop completed and exit status 0); other software PnP drivers,
-stop-to-start/restart, and AArch64-host execution remain untested. Evidence is in
+(runner orderly stop completed and exit status 0), and then verifies an OP_START
+restart after the old group quiesces (manager started manifest, second
+DriverEntry/endpoint-active cycle, RUNNING restored); other software PnP drivers,
+repeated stop/restart cycles, and AArch64-host execution remain untested.
+Evidence is in
 `build/windows-driver-compat-host-round23.log`,
 `build/windows-driver-compat-host-round31.log`,
 `build/windows-volume-import-audit.txt`,
 `build/windows-volume-qemu/serial-volume.log`,
 `build/windows-volume-qemu/serial-volume-stop.log`,
 `build/windows-volume-qemu/serial-volume-stop-second.log`,
+`build/windows-volume-qemu/serial-volume-restart.log`,
+`build/windows-volume-qemu/serial-volume-restart-second.log`,
 `build/windows-volume-qemu/run-volume-stop.log`,
 `build/windows-volume-qemu/run-volume-stop-second.log`,
+`build/windows-volume-qemu/run-volume-restart.log`,
+`build/windows-volume-qemu/run-volume-restart-second.log`,
 `build/kernel-round44-driver-stop.log`, and
-`build/windows-driver-stop-test-build.log`. An
+`build/windows-driver-stop-test-build-round45.log`. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
 registered and 56 missing, including
 `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and

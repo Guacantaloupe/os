@@ -13,6 +13,7 @@
 #define TEST_DRIVER_ID 65100ULL
 #define TEST_ENUM_LIMIT 64U
 #define TEST_POLL_LIMIT 2000U
+#define TEST_START_LIMIT 20000U
 
 typedef unsigned int u32;
 typedef unsigned long u64;
@@ -130,6 +131,41 @@ void _start(void) {
     if (!(after_flags & OS_DRIVER_MANAGER_ENTRY_STOPPING) &&
         (after_flags & OS_DRIVER_MANAGER_ENTRY_RUNNING))
         fail(7U);
+
+    /* A restart is only accepted after the old thread group has quiesced and
+     * the manager can reopen the driver endpoint.  Retry until that point. */
+    int restart_accepted = 0;
+    for (u32 attempt = 0; attempt < TEST_START_LIMIT; ++attempt) {
+        ipc_msg_t start_reply;
+        if (driver_control_call(OS_DRIVER_MANAGER_OP_START, TEST_DRIVER_ID,
+                                0, &start_reply) != 0)
+            fail(8U);
+        if ((int64_t)start_reply.data[1] == 0) {
+            restart_accepted = 1;
+            break;
+        }
+        (void)syscall1(SYS_YIELD, 0);
+    }
+    if (!restart_accepted) fail(9U);
+    print_text("windows driver stop test: RESTART accepted");
+
+    int restarted_running = 0;
+    for (u32 attempt = 0; attempt < TEST_POLL_LIMIT; ++attempt) {
+        u32 index = 0;
+        u32 flags = 0;
+        int found = find_target(&index, &flags);
+        if (found < 0) fail(10U);
+        if (found > 0 && (flags & OS_DRIVER_MANAGER_ENTRY_PRESENT) &&
+            (flags & OS_DRIVER_MANAGER_ENTRY_RUNNING) &&
+            !(flags & OS_DRIVER_MANAGER_ENTRY_STARTING) &&
+            !(flags & OS_DRIVER_MANAGER_ENTRY_STOPPING)) {
+            restarted_running = 1;
+            print_value("windows driver stop test flags after restart", flags);
+            break;
+        }
+        (void)syscall1(SYS_YIELD, 0);
+    }
+    if (!restarted_running) fail(11U);
 
     print_text("windows driver stop test: PASS");
     (void)syscall1(SYS_THREAD_EXIT_GROUP, 0U);
