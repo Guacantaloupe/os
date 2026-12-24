@@ -14973,6 +14973,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_GET_CURRENT_THREAD_ID &&
         num != SYS_WIN32_GET_CURRENT_PROCESS_ID &&
         num != SYS_WIN32_SLEEP && num != SYS_WIN32_GET_TICK_COUNT64 &&
+        num != SYS_WIN32_GET_SYSTEM_TIME_AS_FILETIME &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
 #endif
@@ -15666,6 +15667,21 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
 #if defined(__x86_64__)
         if (t && t->syscall_personality == THREAD_SYSCALL_WINDOWS_X64)
             return apic_ticks() * (1000U / APIC_TIMER_HZ);
+#endif
+        return UINT64_MAX;
+    case SYS_WIN32_GET_SYSTEM_TIME_AS_FILETIME:
+#if defined(__x86_64__)
+        if (t && t->syscall_personality == THREAD_SYSCALL_WINDOWS_X64 && a1) {
+            kernel_timespec64_t value;
+            if (kernel_clock_get_realtime(apic_ticks(), &value) != 0 ||
+                value.tv_sec < 0)
+                return UINT64_MAX;
+            uint64_t file_time =
+                ((uint64_t)value.tv_sec + 11644473600ULL) * 10000000ULL +
+                (uint64_t)value.tv_nsec / 100ULL;
+            return copy_to_user(t, a1, &file_time, sizeof(file_time)) == 0
+                       ? 0 : UINT64_MAX;
+        }
 #endif
         return UINT64_MAX;
     case SYS_YIELD:

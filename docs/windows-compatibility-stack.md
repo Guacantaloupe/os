@@ -26,10 +26,23 @@ compatibility. The machine-readable component inventory is
   `GetStartupInfoW`/`GetStartupInfoA` fill the AMD64 `STARTUPINFO` size,
   standard-handle/show flags, and standard handles; `GetEnvironmentStringsA`
   allocates and converts the double-NUL environment block from kernel32's heap,
-  and `FreeEnvironmentStringsA` releases it. The boot-time Win32 PE smoke passes
-  its extended result mask `0xFFFFFF`. Conversion remains ASCII-only and the
-  structures are fixed to the AMD64 layout; this is not a complete CRT,
-  process-creation, or arbitrary `.exe` implementation.
+  and `FreeEnvironmentStringsA` releases it. The boot-time Win32 PE smoke covers
+  these startup APIs; its result mask is now `0x7FFFFFF` after the timing
+  additions below. Conversion remains ASCII-only and the structures are fixed
+  to the AMD64 layout; this is not a complete CRT, process-creation, or
+  arbitrary `.exe` implementation.
+- The Win32 user-mode timing subset now exposes `QueryPerformanceFrequency`,
+  `QueryPerformanceCounter`, `GetSystemTimeAsFileTime`, and
+  `GetSystemTimePreciseAsFileTime`. `GetSystemTimeAsFileTime` uses a dedicated
+  Win32 syscall backed by the kernel realtime clock and returns 100 ns units
+  from the 1601 epoch; the precise variant follows the same path. QPC reports a
+  fixed 1000 Hz frequency and maps the counter to the millisecond tick count, so
+  it is monotonic but limited to the 10 ms tick resolution. The boot-time Win32
+  PE smoke checks nonzero/increasing QPC and FILETIME values and requires
+  FILETIME to be at least 2020; the result mask is now `0x7FFFFFF`. A
+  full-configuration x86-64 QEMU boot reaches M10 with no mismatch or panic.
+  Evidence: `build/win32-time/qemu-full.log`. This is not a high-resolution
+  timer and does not make arbitrary `.exe` applications runnable.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

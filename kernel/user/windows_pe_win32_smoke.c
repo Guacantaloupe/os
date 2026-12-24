@@ -39,6 +39,20 @@ __declspec(dllexport) const char message[] =
 __declspec(dllexport) const char denied_probe[] = "must-not-log";
 __declspec(dllexport) volatile uint32_t bytes_written;
 __declspec(dllexport) volatile uint64_t win32_smoke_result;
+__declspec(align(8)) __declspec(dllexport)
+    volatile uint64_t perf_frequency_value;
+__declspec(align(8)) __declspec(dllexport)
+    volatile uint64_t perf_counter_before;
+__declspec(align(8)) __declspec(dllexport)
+    volatile uint64_t perf_counter_after;
+__declspec(align(8)) __declspec(dllexport)
+    volatile uint64_t file_time_value;
+__declspec(align(8)) __declspec(dllexport)
+    volatile uint64_t file_time_later;
+__declspec(align(8)) __declspec(dllexport)
+    volatile uint64_t precise_time_value;
+__declspec(align(8)) __declspec(dllexport)
+    volatile uint64_t precise_time_later;
 
 __attribute__((naked)) void pe_win32_smoke_entry(void) {
     __asm__ volatile(
@@ -321,6 +335,59 @@ __attribute__((naked)) void pe_win32_smoke_entry(void) {
         "jz 19f\n\t"
         "orl $0x800000, %r12d\n\t"
         "19:\n\t"
+        "leaq perf_frequency_value(%rip), %rcx\n\t"
+        "callq QueryPerformanceFrequency\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 20f\n\t"
+        "cmpq $0, perf_frequency_value(%rip)\n\t"
+        "je 20f\n\t"
+        "leaq perf_counter_before(%rip), %rcx\n\t"
+        "callq QueryPerformanceCounter\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 20f\n\t"
+        "movl $60, %ecx\n\t"
+        "callq Sleep\n\t"
+        "leaq perf_counter_after(%rip), %rcx\n\t"
+        "callq QueryPerformanceCounter\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 20f\n\t"
+        "movq perf_counter_after(%rip), %rax\n\t"
+        "cmpq perf_counter_before(%rip), %rax\n\t"
+        "jbe 20f\n\t"
+        "orl $0x1000000, %r12d\n\t"
+        "20:\n\t"
+        "leaq file_time_value(%rip), %rcx\n\t"
+        "callq GetSystemTimeAsFileTime\n\t"
+        "leaq precise_time_value(%rip), %rcx\n\t"
+        "callq GetSystemTimePreciseAsFileTime\n\t"
+        "movl $60, %ecx\n\t"
+        "callq Sleep\n\t"
+        "leaq file_time_later(%rip), %rcx\n\t"
+        "callq GetSystemTimeAsFileTime\n\t"
+        "leaq precise_time_later(%rip), %rcx\n\t"
+        "callq GetSystemTimePreciseAsFileTime\n\t"
+        "cmpq $0, file_time_value(%rip)\n\t"
+        "je 21f\n\t"
+        "movq file_time_value(%rip), %rax\n\t"
+        "shrq $32, %rax\n\t"
+        "cmpq $0x01D5C036, %rax\n\t"
+        "jb 21f\n\t"
+        "movq file_time_later(%rip), %rax\n\t"
+        "cmpq file_time_value(%rip), %rax\n\t"
+        "jbe 21f\n\t"
+        "orl $0x2000000, %r12d\n\t"
+        "21:\n\t"
+        "cmpq $0, precise_time_value(%rip)\n\t"
+        "je 22f\n\t"
+        "movq precise_time_value(%rip), %rax\n\t"
+        "shrq $32, %rax\n\t"
+        "cmpq $0x01D5C036, %rax\n\t"
+        "jb 22f\n\t"
+        "movq precise_time_later(%rip), %rax\n\t"
+        "cmpq precise_time_value(%rip), %rax\n\t"
+        "jbe 22f\n\t"
+        "orl $0x4000000, %r12d\n\t"
+        "22:\n\t"
         "leaq denied_probe(%rip), %rdi\n\t"
         "xorl %eax, %eax\n\t" /* native SYS_DEBUG_LOG is not Win32 ABI */
         "syscall\n\t"

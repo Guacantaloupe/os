@@ -1393,8 +1393,9 @@ static void windows_pe_win32_console_selftest(void) {
      * filesystem writes, capability-gated Null device I/O/query/close,
      * ANSI path/command-line wrappers, environment lookups, directory
      * creation/removal through both ANSI and UTF-16 paths, startup
-     * information, and ANSI environment-string allocation/free. */
-    const uint64_t expected = ((uint64_t)35U << 32) | 0xFFFFFFU;
+     * information, ANSI environment-string allocation/free, performance
+     * counter/frequency monotonicity, and FILETIME progression. */
+    const uint64_t expected = ((uint64_t)35U << 32) | 0x7FFFFFFU;
     uint64_t deadline = apic_ticks() + 100U;
     int result_seen = 0;
     while (apic_ticks() < deadline) {
@@ -1428,6 +1429,7 @@ static void windows_pe_win32_console_selftest(void) {
             kprintf("Win32 environment GetEnvironmentVariableA/W bridge PASS\n");
             kprintf("Win32 CreateDirectoryA/W/RemoveDirectoryA/W bridge PASS\n");
             kprintf("Win32 startup information and ANSI environment strings bridge PASS\n");
+            kprintf("Win32 performance counter and FILETIME bridge PASS\n");
             return;
         }
         sched_yield();

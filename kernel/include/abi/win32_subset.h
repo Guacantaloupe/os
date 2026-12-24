@@ -76,6 +76,10 @@ KERNEL_WIN32_IMPORT win32_proc_address_t GetProcAddress(
     win32_handle_t module, const char *procedure_name_or_ordinal);
 KERNEL_WIN32_IMPORT void Sleep(win32_dword_t milliseconds);
 KERNEL_WIN32_IMPORT uint64_t GetTickCount64(void);
+KERNEL_WIN32_IMPORT win32_bool_t QueryPerformanceFrequency(uint64_t *value);
+KERNEL_WIN32_IMPORT win32_bool_t QueryPerformanceCounter(uint64_t *value);
+KERNEL_WIN32_IMPORT void GetSystemTimeAsFileTime(void *file_time);
+KERNEL_WIN32_IMPORT void GetSystemTimePreciseAsFileTime(void *file_time);
 KERNEL_WIN32_IMPORT const uint16_t *GetCommandLineW(void);
 KERNEL_WIN32_IMPORT const char *GetCommandLineA(void);
 KERNEL_WIN32_IMPORT void GetStartupInfoW(void *startup_info);

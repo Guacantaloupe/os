@@ -88,6 +88,7 @@ enum {
     SYS_WIN32_MOVE_FILE_W = 60,
     SYS_WIN32_CREATE_DIRECTORY_W = 103,
     SYS_WIN32_REMOVE_DIRECTORY_W = 104,
+    SYS_WIN32_GET_SYSTEM_TIME_AS_FILETIME = 105,
     /* Update only PCI Command Memory Space Enable and INTx Disable bits. */
     SYS_DEVICE_PCI_COMMAND_UPDATE = 61,
     /* SYS_DMA_MAP_AUTO_ALIGNED(..., permissions, packed_options) returns an

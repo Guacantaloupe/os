@@ -130,6 +130,39 @@ __declspec(dllexport) uint64_t GetTickCount64(void) {
     return result;
 }
 
+__declspec(dllexport) int QueryPerformanceFrequency(uint64_t *value) {
+    if (!value) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    *value = 1000ULL;
+    return 1;
+}
+
+__declspec(dllexport) int QueryPerformanceCounter(uint64_t *value) {
+    if (!value) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    *value = GetTickCount64();
+    return 1;
+}
+
+__declspec(dllexport) void GetSystemTimeAsFileTime(void *file_time) {
+    if (!file_time) return;
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_SYSTEM_TIME_AS_FILETIME),
+                       "D"((uint64_t)(uintptr_t)file_time)
+                     : "rcx", "r11", "memory");
+    if (result != 0) *(volatile uint64_t *)file_time = 0;
+}
+
+__declspec(dllexport) void GetSystemTimePreciseAsFileTime(void *file_time) {
+    GetSystemTimeAsFileTime(file_time);
+}
+
 /* Read the normalized process parameters through the standard Win64 TEB/PEB
  * chain. The kernel maps these structures read/write in every Win64 process. */
 static const win64_peb_prefix_t *win32_peb(void) {

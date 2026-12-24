@@ -432,14 +432,16 @@ x86-64 构建证据，启动样例没有写权限，也无 ring-3 运行验证�
 `HeapSize`；它们共享一个 DLL 内锁保护的 4 MiB 首次适配堆，支持块拆分/合并及零初始化，
 但尚未加入运行回归。另有 `GetCurrentProcess`/`GetCurrentThread` 伪句柄和 `GetFileType`
 （识别标准字符句柄及 VFS 磁盘文件句柄）。`kernel/include/abi/win32_subset.h` 提供 shim API
-的导入声明与常量。shim 总共提供 36 个 Win32 API，包括基于 100 Hz 调度 tick 的 `Sleep`
-（毫秒向上取整，零延迟让出 CPU）、单调启动时间 `GetTickCount64`、通过 TEB/PEB 读取的
+的导入声明与常量。shim 总共导出 55 个 Win32 API，包括基于 100 Hz 调度 tick 的 `Sleep`
+（毫秒向上取整，零延迟让出 CPU）、单调启动时间 `GetTickCount64`、固定 1000 Hz 并复用
+毫秒 tick 的 `QueryPerformanceFrequency`/`QueryPerformanceCounter`、基于内核实时时钟的
+`GetSystemTimeAsFileTime`/`GetSystemTimePreciseAsFileTime`、通过 TEB/PEB 读取的
 `GetCommandLineW` 和 `GetEnvironmentStringsW`，以及校验静态空环境块的
 `FreeEnvironmentStringsW`，查询已映射模块的 `GetModuleHandleW`/`GetModuleFileNameW`，以及基于 PE 导出表的
 `GetProcAddress`（按名称/序号查找并递归解析有界转发导出）。`GetModuleHandleA`/`GetModuleFileNameA` 支持 ASCII 名称/路径；`LoadLibraryA/W` 仅获取启动时已装载 DLL 并原子增加 `load_count`，`FreeLibrary` 原子减引用且保留启动基准引用直到进程退出，动态文件装载和即时卸载仍未实现。内核从 PE 装载器记录
 生成有界的 PEB loader load-order/memory-order lists，模块项及 Unicode 名称映射在进程地址空间；
 初始化顺序链表按依赖完成后序生成。TEB/PEB/进程参数的 Win64 前缀布局已集中定义在
-`kernel/include/abi/win64_process.h`，内核和 shim 共用编译期偏移/尺寸断言。当前命令行只含映像路径，环境为空；路径仅支持 ASCII，重叠 I/O、共享模式、
+`kernel/include/abi/win64_process.h`，内核和 shim 共用编译期偏移/尺寸断言。当前命令行只含映像路径，环境包含最小 `PATH=/ext`、`TEMP=/ext`、`TMP=/ext`、`USERPROFILE=/ext` 变量；路径仅支持 ASCII，重叠 I/O、共享模式、
 路径范围授权、文件共享/重叠 I/O、`ExitProcess` 退出码保存和一般 `kernel32.dll` 调用集合仍不支持。
 
 仍没有通用 Windows 进程创建接口、动态 DLL 加载/卸载或大部分系统 API。DLL 附加初始化目前
