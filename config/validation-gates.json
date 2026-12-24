@@ -121,6 +121,53 @@
           ]
         }
       ]
+    },
+    {
+      "id": "desktop-aarch64",
+      "phase": "G0",
+      "architectures": [
+        "aarch64"
+      ],
+      "runs": 2,
+      "description": "Rebuild the AArch64 Wayland desktop and run the current -RequireInput QEMU profile twice over the prebuilt AArch64 desktop base and kernel. This is a desktop-binary baseline; the full AArch64 source/toolchain build belongs to the bootstrap and core gate work.",
+      "setup": [
+        {
+          "name": "build-aarch64-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "aarch64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "wayland-qemu-require-input",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-aarch64-wayland-qemu.ps1",
+            "-BaseEsp",
+            "build/aarch64-desktop-current-base",
+            "-KernelImage",
+            "build/aarch64-kernel-fatfs-fstat/kernel.elf",
+            "-RequireInput",
+            "-WaitSeconds",
+            "360"
+          ],
+          "requiredMarkers": [
+            "AArch64 Wayland UART keyboard QEMU acceptance passed"
+          ]
+        }
+      ]
     }
   ]
 }

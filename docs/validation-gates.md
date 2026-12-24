@@ -49,7 +49,7 @@ For a gate `host-desktop` started at `2026-12-24T20:00:00Z`:
 build/validation/host-desktop/20261224-200000/
   summary.json
   summary.md
-  01-run1-test-desktop-launcher-host.log
+  01-run1-launcher.log
   ...
 ```
 
@@ -59,5 +59,6 @@ The summary records commit, dirty state, host, timestamps, every step/run comman
 
 - `support-matrix`: runs `scripts/check-support-matrix.py`; protects the matrix schema and evidence fields.
 - `host-desktop`: runs the current desktop host test set. It requires `gcc` on `PATH` and the existing test sources; it does not run QEMU.
+- `desktop-aarch64`: rebuilds the AArch64 Wayland desktop in `setup`, then runs the current `-RequireInput` QEMU profile twice (`runs: 2`) over the prebuilt `build/aarch64-desktop-current-base` and AArch64 test kernel. This is a desktop-binary baseline; it exposes the untracked AArch64 toolchain/base inputs instead of hiding them. The full source/toolchain build gate is added after the AArch64 bootstrap work.
 
-Desktop/core QEMU gates, the AArch64 toolchain bootstrap and twice-run acceptance are added during G0 after the baseline commands are pinned. Future desktop gates put build/staging steps in `setup`, the QEMU test script in `steps`, and set `runs: 2`.
+Core and x86-64 QEMU gates are added during G0 after their baseline commands and required inputs are pinned. Future desktop gates put build/staging steps in `setup`, the QEMU test script in `steps`, and set `runs: 2`.
