@@ -421,6 +421,16 @@ are inherited by Linux clones, and `PR_SET_NAME` is kept separate from the
 kernel's internal thread role name. Unsupported options return `EINVAL`.
 The x86-64 raw-syscall smoke exercises these options; the AArch64 path is
 compiled but has no runtime acceptance yet.
+Linux x86-64 also implements `getcpu`, `set_robust_list`, and
+`get_robust_list`. `getcpu` returns the current per-CPU index and NUMA node 0.
+`set_robust_list` accepts only a 24-byte `robust_list_head` and stores the
+registration per thread; `get_robust_list` supports pid 0 or the calling
+thread's TID and returns only the registered head and length. Other PIDs return
+`ESRCH`, and exec resets the registration. The kernel does not traverse robust
+lists during thread exit, so robust futex wakeup remains unimplemented and
+cross-thread queries are unsupported. The x86-64 raw smoke prints
+`Linux x86-64 getcpu and robust-list compatibility: PASS`; AArch64 syscall
+entries for these three calls are not present yet.
 `clone` now accepts the restricted x86-64 pthread flag set used by mlibc
 (`CLONE_VM|FS|FILES|SIGHAND|THREAD`, optional `SYSVSEM`, `SETTLS`, and TID
 options). It gives the child the prepared user stack and restores the saved
@@ -562,8 +572,10 @@ siblings. File snapshots return `ENOSYS` because their backing is not retained
 for reload. Page reclaim and readahead policies are not implemented. Other Linux
 syscall numbers return `-ENOSYS`. A static no-libc Linux ABI smoke ELF is
 packaged and started by the x86-64 boot flow; QEMU reports
-`Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS` and
-`Linux x86-64 prctl compatibility: PASS` for its tested subset.
+`Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS`,
+`Linux x86-64 prctl compatibility: PASS`, and
+`Linux x86-64 getcpu and robust-list compatibility: PASS` for its tested
+subset.
 The smoke task reads the FatFs root file and exercises `openat`, `write`,
 `fsync`, `lseek`, `read`, `close`, and `unlinkat` against a temporary file on
 the writable ext2-compatible RAM volume. File-operation coverage remains

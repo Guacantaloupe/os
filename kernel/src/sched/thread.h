@@ -375,6 +375,11 @@ typedef struct thread {
     uint8_t linux_futex_waiting;
     uint8_t linux_futex_timed_out;
     uint64_t linux_clear_tid_address;
+    /* Per-thread robust futex list head and its validated length. The kernel
+     * currently exposes the registration state to get_robust_list but does not
+     * traverse it during thread exit; robust futex wakeup remains unimplemented. */
+    uint64_t linux_robust_list_head;
+    uint64_t linux_robust_list_length;
     /* A blocking local-socket syscall pins its socket here so thread exit can
      * release the in-flight reference after unlinking the semaphore waiter. */
     struct thread_linux_socket *linux_local_socket_wait_ref;

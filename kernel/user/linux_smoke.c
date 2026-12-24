@@ -143,6 +143,34 @@ static int linux_prctl_contract(void) {
     return rc == -22;
 }
 
+static int linux_getcpu_robust_contract(void) {
+    uint32_t cpu = 0xFFFFFFFFU;
+    uint32_t node = 0xFFFFFFFFU;
+    if (linux_syscall3(LINUX_X86_64_SYS_GETCPU, (u64)&cpu, (u64)&node, 0) != 0 ||
+        cpu >= 1024U || node != 0)
+        return 0;
+    if (linux_syscall3(LINUX_X86_64_SYS_GETCPU, 0, 0, 0) != 0)
+        return 0;
+    u64 robust_head[3] = {0, 0, 0};
+    u64 observed_head = 0;
+    u64 observed_length = 0;
+    if (linux_syscall3(LINUX_X86_64_SYS_SET_ROBUST_LIST,
+                       (u64)robust_head, 24, 0) != 0)
+        return 0;
+    if (linux_syscall3(LINUX_X86_64_SYS_SET_ROBUST_LIST, 0, 23, 0) != -22)
+        return 0;
+    if (linux_syscall3(LINUX_X86_64_SYS_GET_ROBUST_LIST, 0,
+                       (u64)&observed_head, (u64)&observed_length) != 0)
+        return 0;
+    if (observed_head != (u64)robust_head || observed_length != 24)
+        return 0;
+    s64 tid = linux_syscall3(LINUX_X86_64_SYS_GETTID, 0, 0, 0);
+    return tid > 0 &&
+           linux_syscall3(LINUX_X86_64_SYS_GET_ROBUST_LIST, (u64)tid,
+                          (u64)&observed_head, (u64)&observed_length) == 0 &&
+           observed_head == (u64)robust_head && observed_length == 24;
+}
+
 __attribute__((noreturn)) void _start(void) {
     static const char success[] =
         "Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS\n";
@@ -171,11 +199,24 @@ __attribute__((noreturn)) void _start(void) {
     (void)linux_syscall3(LINUX_X86_64_SYS_WRITE, 1, (u64)prctl_message,
                          prctl_ok ? sizeof(prctl_pass) - 1
                                   : sizeof(prctl_fail) - 1);
+    int getcpu_robust_ok = linux_getcpu_robust_contract();
+    static const char getcpu_robust_pass[] =
+        "Linux x86-64 getcpu and robust-list compatibility: PASS\n";
+    static const char getcpu_robust_fail[] =
+        "Linux x86-64 getcpu and robust-list compatibility: FAIL\n";
+    const char *getcpu_robust_message = getcpu_robust_ok ? getcpu_robust_pass
+                                                        : getcpu_robust_fail;
+    (void)linux_syscall3(LINUX_X86_64_SYS_WRITE, 1,
+                         (u64)getcpu_robust_message,
+                         getcpu_robust_ok ? sizeof(getcpu_robust_pass) - 1
+                                          : sizeof(getcpu_robust_fail) - 1);
     int filesystems_ok = fat_ok && ext_ok && write_ok && null_ok;
     if (!fat_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: FAT read\n");
     if (!ext_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: ext read\n");
     if (!write_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: ext write\n");
     if (!prctl_ok) LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: prctl\n");
+    if (!getcpu_robust_ok)
+        LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: getcpu or robust list\n");
     s64 pid = linux_syscall3(LINUX_X86_64_SYS_GETPID, 0, 0, 0);
     s64 tid = linux_syscall3(LINUX_X86_64_SYS_GETTID, 0, 0, 0);
     s64 yielded = linux_syscall3(LINUX_X86_64_SYS_SCHED_YIELD, 0, 0, 0);
@@ -238,7 +279,7 @@ __attribute__((noreturn)) void _start(void) {
     if (!clock_ok && mapping_ok)
         LINUX_SMOKE_DIAGNOSTIC("Linux smoke failure: clock or sleep\n");
     int core_passed = pid > 0 && tid > 0 && yielded == 0 && clock_ok &&
-                      filesystems_ok && prctl_ok;
+                      filesystems_ok && prctl_ok && getcpu_robust_ok;
     const char *message = core_passed ? success : failure;
     u64 length = core_passed ? sizeof(success) - 1 : sizeof(failure) - 1;
     s64 written = linux_syscall3(LINUX_X86_64_SYS_WRITE, 1,
