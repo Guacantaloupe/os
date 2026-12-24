@@ -47,6 +47,10 @@ extern void __cdecl ExitProcess(uint32_t exit_code);
 extern uint32_t __cdecl GetLastError(void);
 extern void __cdecl GetSystemTimeAsFileTime(void *file_time);
 extern uint64_t __cdecl GetTickCount64(void);
+extern int __cdecl FileTimeToSystemTime(const void *file_time,
+                                        void *system_time);
+extern int __cdecl SystemTimeToFileTime(const void *system_time,
+                                        void *file_time);
 extern int __cdecl DeleteFileA(const char *path);
 extern int __cdecl MoveFileA(const char *existing_path, const char *new_path);
 extern int __cdecl RemoveDirectoryA(const char *path);
@@ -422,6 +426,80 @@ typedef struct {
     uint32_t high;
 } ucrt_win32_filetime_t;
 
+typedef struct {
+    uint16_t year;
+    uint16_t month;
+    uint16_t day_of_week;
+    uint16_t day;
+    uint16_t hour;
+    uint16_t minute;
+    uint16_t second;
+    uint16_t milliseconds;
+} ucrt_system_time_t;
+
+typedef struct {
+    int tm_sec;
+    int tm_min;
+    int tm_hour;
+    int tm_mday;
+    int tm_mon;
+    int tm_year;
+    int tm_wday;
+    int tm_yday;
+    int tm_isdst;
+} ucrt_tm_t;
+
+static int ucrt_time64_to_filetime(long long seconds,
+                                   ucrt_win32_filetime_t *file_time) {
+    if (!file_time || seconds < -11644473600LL) return -1;
+    uint64_t ticks = (uint64_t)(seconds + 11644473600LL) * 10000000ULL;
+    file_time->low = (uint32_t)ticks;
+    file_time->high = (uint32_t)(ticks >> 32);
+    return 0;
+}
+
+static long long ucrt_filetime_to_time64(
+    const ucrt_win32_filetime_t *file_time) {
+    uint64_t ticks = ((uint64_t)file_time->high << 32) | file_time->low;
+    return (long long)(ticks / 10000000ULL) - 11644473600LL;
+}
+
+static int ucrt_is_leap_year(int year) {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+static int ucrt_day_of_year(int year, int month, int day) {
+    static const int month_days[12] = {
+        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+    };
+    int total = day - 1;
+    for (int index = 0; index < month - 1 && index < 12; ++index) {
+        total += month_days[index];
+        if (index == 1 && ucrt_is_leap_year(year)) ++total;
+    }
+    return total;
+}
+
+static int ucrt_tm_from_epoch(long long seconds, ucrt_tm_t *result) {
+    ucrt_win32_filetime_t file_time;
+    ucrt_system_time_t system_time;
+    if (!result || ucrt_time64_to_filetime(seconds, &file_time) != 0)
+        return -1;
+    if (!FileTimeToSystemTime(&file_time, &system_time)) return -1;
+    result->tm_sec = (int)system_time.second;
+    result->tm_min = (int)system_time.minute;
+    result->tm_hour = (int)system_time.hour;
+    result->tm_mday = (int)system_time.day;
+    result->tm_mon = (int)system_time.month - 1;
+    result->tm_year = (int)system_time.year - 1900;
+    result->tm_wday = (int)system_time.day_of_week;
+    result->tm_yday = ucrt_day_of_year((int)system_time.year,
+                                       (int)system_time.month,
+                                       (int)system_time.day);
+    result->tm_isdst = 0;
+    return 0;
+}
+
 static long long ucrt_time64_now(void) {
     ucrt_win32_filetime_t file_time = {0, 0};
     GetSystemTimeAsFileTime(&file_time);
@@ -443,6 +521,72 @@ UCRT_API long long __cdecl time(long long *result) {
 
 UCRT_API long __cdecl clock(void) {
     return (long)GetTickCount64();
+}
+
+static ucrt_tm_t ucrt_tm_utc_storage;
+
+UCRT_API ucrt_tm_t *__cdecl _gmtime64(const long long *value) {
+    if (!value) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
+    if (ucrt_tm_from_epoch(*value, &ucrt_tm_utc_storage) != 0) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
+    return &ucrt_tm_utc_storage;
+}
+
+UCRT_API ucrt_tm_t *__cdecl _localtime64(const long long *value) {
+    /* The guest has no timezone database; local time is UTC. */
+    return _gmtime64(value);
+}
+
+UCRT_API long long __cdecl _mktime64(ucrt_tm_t *value) {
+    if (!value || value->tm_year < -1900 || value->tm_year > 8099 ||
+        value->tm_mon < 0 || value->tm_mon > 11 ||
+        value->tm_mday < 1 || value->tm_mday > 31 ||
+        value->tm_hour < 0 || value->tm_hour > 23 ||
+        value->tm_min < 0 || value->tm_min > 59 ||
+        value->tm_sec < 0 || value->tm_sec > 59) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
+    ucrt_system_time_t system_time = {0};
+    system_time.year = (uint16_t)(value->tm_year + 1900);
+    system_time.month = (uint16_t)(value->tm_mon + 1);
+    system_time.day = (uint16_t)value->tm_mday;
+    system_time.hour = (uint16_t)value->tm_hour;
+    system_time.minute = (uint16_t)value->tm_min;
+    system_time.second = (uint16_t)value->tm_sec;
+    ucrt_win32_filetime_t file_time;
+    if (!SystemTimeToFileTime(&system_time, &file_time)) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
+    long long seconds = ucrt_filetime_to_time64(&file_time);
+    (void)ucrt_tm_from_epoch(seconds, value);
+    return seconds;
+}
+
+UCRT_API double __cdecl _difftime64(long long left, long long right) {
+    return (double)left - (double)right;
+}
+
+UCRT_API ucrt_tm_t *__cdecl gmtime(const long long *value) {
+    return _gmtime64(value);
+}
+
+UCRT_API ucrt_tm_t *__cdecl localtime(const long long *value) {
+    return _localtime64(value);
+}
+
+UCRT_API long long __cdecl mktime(ucrt_tm_t *value) {
+    return _mktime64(value);
+}
+
+UCRT_API double __cdecl difftime(long long left, long long right) {
+    return _difftime64(left, right);
 }
 
 /* ------------------------------------------------------------------ */

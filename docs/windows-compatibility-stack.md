@@ -483,7 +483,7 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 168 functions: the 38 functions imported by the work-order hello, plus
+  exports 176 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
@@ -496,7 +496,9 @@ compatibility. The machine-readable component inventory is
   `putwchar`, the input helpers `fgetwc`, `fgetws`, `getc`, `getchar`, `getwc`,
   `getwchar`, the string/tool helpers `strspn`, `strcspn`, `strpbrk`, `strtok`,
   `strerror`, `perror`, `fgetpos`, `fsetpos`, `remove`, `rename`, `getenv`,
-  `setlocale`, `_time64`, `time`, `clock`, and the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
+  `setlocale`, `_time64`, `time`, `clock`, `_difftime64`, `_gmtime64`,
+  `_localtime64`, `_mktime64`, `difftime`, `gmtime`, `localtime`, `mktime`,
+  and the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
   `fputc`, `feof`, `ferror`, `fseek`, `ftell`, `rewind`, `clearerr`, `qsort`,
   `bsearch`, `atoi`, `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, `strtoull`,
   `strtod`, `strtof`, `atof`, `_errno`, `_get_errno`, and `_set_errno`, plus the
@@ -643,7 +645,7 @@ compatibility. The machine-readable component inventory is
   `vswprintf`, `_snwprintf`, `_vsnwprintf` and `__stdio_common_vswprintf`
   (130 exports at that round; the wide-stream, public-stdio and output-helper
   output-helper, wide-input and string-tool additions below bring the total to
-  168); the
+  176); the
   stdio API-set forwards all five. `ucrt_writer_t` gains
   a 16-bit wide-buffer mode and `ucrt_writer_write_wide`, while a separate
   `ucrt_wide_format` parses wide format strings and reuses the existing
@@ -672,7 +674,7 @@ compatibility. The machine-readable component inventory is
   exports the public wrappers `wprintf`, `vwprintf`, `fwprintf` and
   `vfwprintf` (134 exports at that round; the public-stdio and output-helper
   output-helper, wide-input and string-tool additions below bring the total to
-  168); the
+  176); the
   stdio API-set forwards all four public
   wrappers and already forwarded the low-level entry. `ucrt_writer_t` adds a
   wide stream mode (`wide_mode=2`) with `ucrt_writer_init_wide_stream`: narrow
@@ -700,7 +702,7 @@ compatibility. The machine-readable component inventory is
 - The UCRT now exports public narrow formatting wrappers `printf`, `vprintf`,
   `fprintf`, `vfprintf`, `sprintf`, `vsprintf`, `snprintf` and `vsnprintf`
   (142 exports at that round; the output-helper addition below brings the
-  total to 168 after the output-helper, wide-input and string-tool additions
+  total to 176 after the output-helper, wide-input and string-tool additions
   below); the
   stdio API-set forwards all eight. Each wrapper
   delegates to the existing `__stdio_common_vfprintf` or
@@ -726,7 +728,7 @@ compatibility. The machine-readable component inventory is
   test-image staging; AArch64 Win32/UCRT is not built.
 - The UCRT now exports the output helpers `fputwc`, `fputws`, `putchar`,
   `putwc` and `putwchar` (147 exports at that round; the wide-input addition
-  below brings the total to 168); the stdio API-set forwards all five. `putchar` calls the existing `fputc` on stdout. `fputwc`, `putwc` and
+  below brings the total to 176); the stdio API-set forwards all five. `putchar` calls the existing `fputc` on stdout. `fputwc`, `putwc` and
   `putwchar` use the wide stream writer for one code unit, mapping non-ASCII
   units to `?`; `fputws` iterates a NUL-terminated wide string and writes it
   through the same wide stream. Errors return `WEOF` (`0xFFFF`). The real
@@ -747,7 +749,7 @@ compatibility. The machine-readable component inventory is
   Win32/UCRT is not built.
 - The UCRT now exports the input helpers `fgetwc`, `fgetws`, `getwc`,
   `getwchar`, `getc` and `getchar` (153 exports at that round; the string/tool
-  addition below brings the total to 168); the stdio API-set
+  addition below brings the total to 176); the stdio API-set
   forwards all six. `fgetwc` calls the existing `fgetc`, returns `WEOF` at EOF,
   and sets EILSEQ and returns `WEOF` for bytes above 0x7F. `fgetws` reads
   through `fgetwc` until newline or count-1 wide units and appends a NUL;
@@ -768,7 +770,7 @@ compatibility. The machine-readable component inventory is
   orientation/encoding state or locale; UCRT remains test-image staging; AArch64
   Win32/UCRT is not built.
 - The UCRT now exports string/tool helpers `strspn`, `strcspn`, `strpbrk`,
-  `strtok`, `strerror`, `perror`, `fgetpos` and `fsetpos` (168 exports total).
+  `strtok`, `strerror`, `perror`, `fgetpos` and `fsetpos` (176 exports total).
   The string/private API sets forward strspn/strcspn/strpbrk/strtok/strerror;
   stdio forwards perror/fgetpos/fsetpos; the runtime API-set additionally
   forwards perror/strerror to match the current clang64 header's import
@@ -790,7 +792,7 @@ compatibility. The machine-readable component inventory is
   `_strerror`/`strerror_s` variants; UCRT remains test-image staging; AArch64
   Win32/UCRT is not built.
 - The UCRT now builds `api-ms-win-crt-filesystem-l1-1-0` as a twelfth API-set
-  forwarding `remove` and `rename` (168 exports total). `remove` tries
+  forwarding `remove` and `rename` (176 exports total). `remove` tries
   DeleteFileA and then RemoveDirectoryA; `rename` calls MoveFileA; failures map
   GetLastError through the existing errno bridge. The kernel boot whitelist
   recognizes the new API-set module; the current hello imports twelve API
@@ -808,7 +810,7 @@ compatibility. The machine-readable component inventory is
   not tested; no `_wremove`/`_unlink`/`_rmdir` aliases; UCRT remains
   test-image staging and AArch64 Win32/UCRT is not built.
 - The UCRT now exports environment, locale and time helpers `getenv`,
-  `setlocale`, `_time64`, `time` and `clock` (168 exports total). The
+  `setlocale`, `_time64`, `time` and `clock` (176 exports total). The
   environment API-set forwards getenv, locale forwards setlocale, and time
   forwards time/clock/_time64. getenv scans the environment snapshot captured
   at UCRT startup and returns a value pointer or NULL; setlocale accepts
@@ -825,9 +827,26 @@ compatibility. The machine-readable component inventory is
   build/ucrt-runtime-build.log, and build/ucrt-runtime-hello-build.log. Limits:
   UTC/C locale only; getenv reads the startup snapshot and has no
   setenv/putenv/_wgetenv; setlocale has no full/thread locale or POSIX alias;
-  no localtime/gmtime/mktime/strftime/difftime; clock is truncated to 32-bit
+  no strftime/ctime/asctime/gmtime_s/localtime_s; clock is truncated to 32-bit
   millisecond ticks; UCRT remains test-image staging and AArch64 Win32/UCRT is
   not built.
+- The UCRT now exports calendar-time helpers `_gmtime64`, `_localtime64`,
+  `_mktime64`, `_difftime64` and the public aliases gmtime, localtime, mktime
+  and difftime (176 exports total), all forwarded by the time API-set. The
+  implementation converts between Unix seconds and the 9-int MSVC struct tm
+  through kernel32 FileTimeToSystemTime/SystemTimeToFileTime; localtime is fixed
+  UTC (gmtime); mktime validates field ranges and refills wday/yday/isdst;
+  difftime returns a double difference. The hello runtime check verifies epoch
+  1700000000 -> 2023-11-14 22:13:20, wday=2/yday=317, mktime round-trip,
+  localtime and difftime=10. Two full QEMU boots passed loaded 15 modules, the
+  existing UCRT markers, M9/M10 and no panic or result mismatch. Evidence:
+  build/ucrt-time/run-ucrt-time-pass1.log and pass2.log,
+  serial-ucrt-time-pass1.log and pass2.log, build-evidence.txt,
+  build/ucrt-time-build.log, and build/ucrt-time-hello-build.log. Limits: fixed
+  UTC with no timezone/DST/leap seconds; gmtime/localtime share a static tm and
+  are not thread-safe; mktime accepts only valid ranges and does not normalize
+  arbitrary fields; no gmtime_s/localtime_s, strftime, ctime or asctime; UCRT
+  remains test-image staging and AArch64 Win32/UCRT is not built.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

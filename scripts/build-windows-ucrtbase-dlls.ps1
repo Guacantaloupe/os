@@ -112,7 +112,9 @@ $sets = @(
        Exports = @('__p__environ', '__p__wenviron', 'getenv') },
     @{ Name = 'api-ms-win-crt-time-l1-1-0'; Base = '0x208000000';
        Exports = @('__daylight', '__timezone', '__tzname', '_tzset',
-                   '_time64', 'clock', 'time') },
+                   '_time64', 'clock', 'time', '_difftime64', '_gmtime64',
+                   '_localtime64', '_mktime64', 'difftime', 'gmtime',
+                   'localtime', 'mktime') },
     @{ Name = 'api-ms-win-crt-utility-l1-1-0'; Base = '0x209000000';
        Exports = @('bsearch', 'qsort') },
     @{ Name = 'api-ms-win-crt-convert-l1-1-0'; Base = '0x20A000000';
@@ -164,7 +166,9 @@ $requiredExports = @(
     'fread', 'fseek', 'ftell', 'fwrite', 'malloc', 'memchr', 'memcmp',
     'memcpy', 'memmove', 'memset', 'puts', 'qsort', 'remove', 'rename',
     'rewind', 'setvbuf', 'signal', 'strcat', 'strchr',
-    '_time64', 'clock', 'getenv', 'setlocale', 'time',
+    '_time64', 'clock', 'getenv', 'setlocale', 'time', '_difftime64',
+    '_gmtime64', '_localtime64', '_mktime64', 'difftime', 'gmtime',
+    'localtime', 'mktime',
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
     'strrchr', 'strstr', 'strtod', 'strtof', 'strtol', 'strtoll', 'strtoul',
     'strtoull', 'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',

@@ -742,6 +742,21 @@ static const char *ucrt_runtime_check(void) {
     if (time(&now) != now || now < 1700000000) return "time";
     if (time(0) < 1700000000) return "time null";
     if (clock() < 0) return "clock";
+    time_t known = (time_t)1700000000LL;
+    struct tm *gm = gmtime(&known);
+    if (!gm || gm->tm_year != 123 || gm->tm_mon != 10 ||
+        gm->tm_mday != 14 || gm->tm_hour != 22 || gm->tm_min != 13 ||
+        gm->tm_sec != 20 || gm->tm_wday != 2 || gm->tm_yday != 317 ||
+        gm->tm_isdst != 0)
+        return "gmtime";
+    struct tm copy = *gm;
+    if (mktime(&copy) != known) return "mktime";
+    struct tm *local = localtime(&known);
+    if (!local || local->tm_year != 123 || local->tm_mon != 10 ||
+        local->tm_mday != 14 || local->tm_hour != 22)
+        return "localtime";
+    if (difftime((time_t)1700000010LL, known) != 10.0)
+        return "difftime";
     return 0;
 }
 
