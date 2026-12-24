@@ -367,14 +367,16 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 134 functions: the 38 functions imported by the work-order hello, plus
+  exports 142 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
   `strnlen`, and `puts`, the in-memory formatter `__stdio_common_vsprintf`, the
   wide-buffer formatters `__stdio_common_vswprintf`, `swprintf`, `vswprintf`,
   `_snwprintf`, `_vsnwprintf`, the wide-stream functions `__stdio_common_vfwprintf`,
-  `wprintf`, `vwprintf`, `fwprintf`, `vfwprintf`, and the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
+  `wprintf`, `vwprintf`, `fwprintf`, `vfwprintf`, the public narrow formatters
+  `printf`, `vprintf`, `fprintf`, `vfprintf`, `sprintf`, `vsprintf`, `snprintf`,
+  `vsnprintf`, and the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
   `fputc`, `feof`, `ferror`, `fseek`, `ftell`, `rewind`, `clearerr`, `qsort`,
   `bsearch`, `atoi`, `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, `strtoull`,
   `strtod`, `strtof`, `atof`, `_errno`, `_get_errno`, and `_set_errno`, plus the
@@ -486,10 +488,9 @@ compatibility. The machine-readable component inventory is
   bounded formatter. Float f/F/e/E/g/G formatting is implemented for double with
   width, precision, and flags, but %a/%A and %Lf/long double are not;
   float precision is capped at 128 and %f values outside |x| < 2^64 print
-  <float>. Narrow public stdio wrappers such as `printf` and `fprintf` are not
-  separately exported by this layer; the real hello reaches the low-level
-  formatter entries through clang64 headers. Wide stream output is described
-  below. Wide argv/environment and locale/timezone are
+  <float>. The real hello reaches the low-level formatter entries through
+  clang64 headers; public narrow stdio wrappers and wide stream output are
+  described below. Wide argv/environment and locale/timezone are
   placeholders, and SEH, dynamic DLL loading, and real thread support remain
   absent. File streams are unbuffered; error paths set the process-global errno,
   while separate text/binary behavior is absent. fseek/ftell/rewind/clearerr are implemented over
@@ -520,8 +521,8 @@ compatibility. The machine-readable component inventory is
   full build.
 - The UCRT now exports the buffer-based wide formatters `swprintf`,
   `vswprintf`, `_snwprintf`, `_vsnwprintf` and `__stdio_common_vswprintf`
-  (130 exports at that round; the wide-stream addition below brings the total
-  to 134); the stdio API-set forwards all five. `ucrt_writer_t` gains
+  (130 exports at that round; the wide-stream and public-stdio additions below
+  bring the total to 142); the stdio API-set forwards all five. `ucrt_writer_t` gains
   a 16-bit wide-buffer mode and `ucrt_writer_write_wide`, while a separate
   `ucrt_wide_format` parses wide format strings and reuses the existing
   integer/float/string helpers. In the wide functions, `%s` and `%c` read wide
@@ -547,7 +548,8 @@ compatibility. The machine-readable component inventory is
   dedicated test-image staging layer; AArch64 Win32/UCRT is not built.
 - The UCRT wide-stream path now implements `__stdio_common_vfwprintf` and
   exports the public wrappers `wprintf`, `vwprintf`, `fwprintf` and
-  `vfwprintf` (134 exports total); the stdio API-set forwards all four public
+  `vfwprintf` (134 exports at that round; the public-stdio addition below
+  brings the total to 142); the stdio API-set forwards all four public
   wrappers and already forwarded the low-level entry. `ucrt_writer_t` adds a
   wide stream mode (`wide_mode=2`) with `ucrt_writer_init_wide_stream`: narrow
   helper bytes go directly to the existing stream writer, while wide code
@@ -567,10 +569,34 @@ compatibility. The machine-readable component inventory is
   `build/ucrt-wide-stream-hello-build.log`. Limits: wide stream output is
   ASCII-only; non-ASCII wide units become `?` with no MBCS/UTF-8 conversion; no
   `fputws`/`putwchar`, wide input/`wscanf`, or wide argv/environment; public
-  narrow `printf`/`fprintf` wrappers are still not separately exported and the
-  real hello only imports low-level formatting entries; no `_swprintf` alias;
-  wide-format truncation, `%a`/`%A`, locale and correct-rounding limits remain;
-  UCRT remains dedicated test-image staging; AArch64 Win32/UCRT is not built.
+  narrow stdio wrappers are described below and the real hello only imports
+  low-level formatting entries; no `_swprintf` alias; wide-format truncation,
+  `%a`/`%A`, locale and correct-rounding limits remain; UCRT remains dedicated
+  test-image staging; AArch64 Win32/UCRT is not built.
+- The UCRT now exports public narrow formatting wrappers `printf`, `vprintf`,
+  `fprintf`, `vfprintf`, `sprintf`, `vsprintf`, `snprintf` and `vsnprintf`
+  (142 exports total); the stdio API-set forwards all eight. Each wrapper
+  delegates to the existing `__stdio_common_vfprintf` or
+  `__stdio_common_vsprintf`: `printf`/`vprintf` use the stdout stream from
+  `__acrt_iob_func(1)`, `fprintf`/`vfprintf` use the caller stream,
+  `sprintf`/`vsprintf` use a `SIZE_MAX` capacity and the snprintf pair passes
+  the caller capacity. A host link-only probe explicitly dllimports all eight
+  and links against the generated stdio API-set import library; its import
+  table lists all eight under `api-ms-win-crt-stdio-l1-1-0.dll`. The real hello
+  still imports the low-level formatter entries through clang64 headers. Two
+  full QEMU regression runs passed the wide-format/wide-stream and prior UCRT
+  markers, M9/M10, and no failure marker or panic. Evidence:
+  `build/ucrt-public-stdio/run-ucrt-public-stdio-pass1.log` and pass2.log,
+  serial-ucrt-public-stdio-pass1.log and pass2.log, build-evidence.txt,
+  `build/ucrt-public-stdio/public_stdio_import_probe.exe`,
+  `build/ucrt-public-stdio-build.log`, and
+  `build/ucrt-public-stdio-hello-build.log`. Limits: the QEMU path does not
+  directly execute these eight public wrappers; the link probe validates
+  import resolution and the build validates exports/forwarders; `sprintf` and
+  `vsprintf` use `SIZE_MAX` without overflow checking; no `_snprintf`/
+  `_vsnprintf`, `putchar`/`getchar`, `scanf` family or other public stdio names;
+  existing formatting and locale limits remain; UCRT remains dedicated
+  test-image staging; AArch64 Win32/UCRT is not built.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

@@ -2937,6 +2937,64 @@ UCRT_API int __cdecl __stdio_common_vsprintf(
     return result;
 }
 
+UCRT_API int __cdecl vprintf(const char *format, va_list arguments) {
+    return __stdio_common_vfprintf(0, __acrt_iob_func(1), format, 0,
+                                   arguments);
+}
+
+UCRT_API int __cdecl printf(const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = __stdio_common_vfprintf(
+        0, __acrt_iob_func(1), format, 0, arguments);
+    va_end(arguments);
+    return result;
+}
+
+UCRT_API int __cdecl vfprintf(void *stream, const char *format,
+                              va_list arguments) {
+    return __stdio_common_vfprintf(0, stream, format, 0, arguments);
+}
+
+UCRT_API int __cdecl fprintf(void *stream, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = __stdio_common_vfprintf(0, stream, format, 0, arguments);
+    va_end(arguments);
+    return result;
+}
+
+UCRT_API int __cdecl vsprintf(char *buffer, const char *format,
+                              va_list arguments) {
+    return __stdio_common_vsprintf(
+        0, buffer, (size_t)-1, format, 0, arguments);
+}
+
+UCRT_API int __cdecl sprintf(char *buffer, const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = __stdio_common_vsprintf(
+        0, buffer, (size_t)-1, format, 0, arguments);
+    va_end(arguments);
+    return result;
+}
+
+UCRT_API int __cdecl vsnprintf(char *buffer, size_t count,
+                               const char *format, va_list arguments) {
+    return __stdio_common_vsprintf(
+        0, buffer, count, format, 0, arguments);
+}
+
+UCRT_API int __cdecl snprintf(char *buffer, size_t count,
+                              const char *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = __stdio_common_vsprintf(
+        0, buffer, count, format, 0, arguments);
+    va_end(arguments);
+    return result;
+}
+
 static int ucrt_wide_vsnprintf(wchar_t *buffer, size_t count,
                                const wchar_t *format, va_list arguments) {
     if (!format) return -1;
