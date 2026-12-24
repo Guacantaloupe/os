@@ -48,6 +48,7 @@ $requiredDlls = @(
     'api-ms-win-crt-string-l1-1-0.dll',
     'api-ms-win-crt-math-l1-1-0.dll',
     'api-ms-win-crt-environment-l1-1-0.dll',
+    'api-ms-win-crt-utility-l1-1-0.dll',
     'KERNEL32.dll'
 )
 foreach ($dll in $requiredDlls) {
@@ -59,4 +60,4 @@ if ($report -match '(?m)^\s+Name: (VCRUNTIME|MSVCP)' ) {
     throw 'hello.exe unexpectedly imports MSVC C++ runtime DLLs.'
 }
 Write-Output "Built real UCRT console executable: $output"
-Write-Output "Imports eight UCRT API-set DLLs plus KERNEL32.dll."
+Write-Output "Imports nine UCRT API-set DLLs plus KERNEL32.dll."

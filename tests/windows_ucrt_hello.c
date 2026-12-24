@@ -38,6 +38,26 @@ static int fail(const char *what) {
     return 1;
 }
 
+static int __cdecl ucrt_compare_int(const void *left, const void *right) {
+    int left_value = *(const int *)left;
+    int right_value = *(const int *)right;
+    return (left_value > right_value) - (left_value < right_value);
+}
+
+struct ucrt_sort_record {
+    int key;
+    char payload[12];
+};
+
+static int __cdecl ucrt_compare_record(const void *left, const void *right) {
+    const struct ucrt_sort_record *left_record =
+        (const struct ucrt_sort_record *)left;
+    const struct ucrt_sort_record *right_record =
+        (const struct ucrt_sort_record *)right;
+    return (left_record->key > right_record->key) -
+           (left_record->key < right_record->key);
+}
+
 static const char *ucrt_file_io_check(void) {
     const char *path = "/ext/ucrt-io.txt";
     FILE *file = fopen(path, "w+");
@@ -215,6 +235,31 @@ int main(int argc, char **argv) {
     if (file_error) return fail(file_error);
     printf("ucrt features: file io\n");
     printf("ucrt features: file seek\n");
+
+    int values[6] = {5, 1, 8, 3, 2, 3};
+    int expected_values[6] = {1, 2, 3, 3, 5, 8};
+    qsort(values, 6, sizeof(values[0]), ucrt_compare_int);
+    if (memcmp(values, expected_values, sizeof(expected_values)) != 0)
+        return fail("qsort ints");
+    int key = 5;
+    int *found = (int *)bsearch(&key, values, 6, sizeof(values[0]),
+                                ucrt_compare_int);
+    if (!found || found != &values[4]) return fail("bsearch");
+    key = 7;
+    if (bsearch(&key, values, 6, sizeof(values[0]), ucrt_compare_int) != 0)
+        return fail("bsearch absent");
+
+    struct ucrt_sort_record records[4] = {
+        {30, "thirty"},
+        {10, "ten"},
+        {40, "forty"},
+        {20, "twenty"},
+    };
+    qsort(records, 4, sizeof(records[0]), ucrt_compare_record);
+    if (records[0].key != 10 || strcmp(records[0].payload, "ten") != 0 ||
+        records[3].key != 40 || strcmp(records[3].payload, "forty") != 0)
+        return fail("qsort records");
+    printf("ucrt features: qsort\n");
 
     printf("ucrt features: PASS\n");
     return 0;

@@ -69,6 +69,7 @@ enum {
 
 typedef void (__cdecl *ucrt_void_fn)(void);
 typedef int (__cdecl *ucrt_int_fn)(void);
+typedef int (__cdecl *ucrt_compare_fn)(const void *, const void *);
 
 typedef struct {
     uint32_t magic;
@@ -984,6 +985,71 @@ UCRT_API int __cdecl feof(void *stream) {
 UCRT_API int __cdecl ferror(void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
     return file && file->error ? 1 : 0;
+}
+
+static void ucrt_swap_bytes(unsigned char *left, unsigned char *right,
+                            size_t size) {
+    unsigned char temporary[32];
+    while (size) {
+        size_t chunk = size > sizeof(temporary) ? sizeof(temporary) : size;
+        for (size_t i = 0; i < chunk; ++i) {
+            temporary[i] = left[i];
+            left[i] = right[i];
+            right[i] = temporary[i];
+        }
+        left += chunk;
+        right += chunk;
+        size -= chunk;
+    }
+}
+
+static void ucrt_heap_sift(unsigned char *base, size_t size, size_t root,
+                           size_t end, ucrt_compare_fn compare) {
+    if (!end) return;
+    for (;;) {
+        size_t child = root * 2U + 1U;
+        if (child >= end || child < root) return;
+        if (child < end - 1U &&
+            compare(base + child * size, base + (child + 1U) * size) < 0)
+            ++child;
+        if (compare(base + root * size, base + child * size) >= 0) return;
+        ucrt_swap_bytes(base + root * size, base + child * size, size);
+        root = child;
+    }
+}
+
+UCRT_API void __cdecl qsort(void *base, size_t count, size_t size,
+                            ucrt_compare_fn compare) {
+    if (!base || !compare || !size || count < 2U) return;
+    if (count > (size_t)-1 / size) return;
+    unsigned char *bytes = (unsigned char *)base;
+    for (size_t i = count / 2U; i > 0U; --i)
+        ucrt_heap_sift(bytes, size, i - 1U, count, compare);
+    for (size_t end = count; end > 1U; --end) {
+        ucrt_swap_bytes(bytes, bytes + (end - 1U) * size, size);
+        ucrt_heap_sift(bytes, size, 0U, end - 1U, compare);
+    }
+}
+
+UCRT_API void *__cdecl bsearch(const void *key, const void *base,
+                               size_t count, size_t size,
+                               ucrt_compare_fn compare) {
+    if (!key || !base || !compare || !size || !count) return 0;
+    if (count > (size_t)-1 / size) return 0;
+    const unsigned char *bytes = (const unsigned char *)base;
+    size_t low = 0;
+    size_t high = count;
+    while (low < high) {
+        size_t middle = low + (high - low) / 2U;
+        int order = compare(key, bytes + middle * size);
+        if (order < 0)
+            high = middle;
+        else if (order > 0)
+            low = middle + 1U;
+        else
+            return (void *)(bytes + middle * size);
+    }
+    return 0;
 }
 
 static void ucrt_write_integer(ucrt_writer_t *writer, uint64_t value,

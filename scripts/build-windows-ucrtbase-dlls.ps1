@@ -94,7 +94,9 @@ $sets = @(
     @{ Name = 'api-ms-win-crt-environment-l1-1-0'; Base = '0x207000000';
        Exports = @('__p__environ', '__p__wenviron') },
     @{ Name = 'api-ms-win-crt-time-l1-1-0'; Base = '0x208000000';
-       Exports = @('__daylight', '__timezone', '__tzname', '_tzset') }
+       Exports = @('__daylight', '__timezone', '__tzname', '_tzset') },
+    @{ Name = 'api-ms-win-crt-utility-l1-1-0'; Base = '0x209000000';
+       Exports = @('bsearch', 'qsort') }
 )
 
 foreach ($set in $sets) {
@@ -122,10 +124,11 @@ $requiredExports = @(
     '_initialize_narrow_environment', '_initialize_wide_environment',
     '_initterm', '_initterm_e', '_set_app_type',
     '_set_invalid_parameter_handler', '_set_new_mode', '_tzset',
-    'abort', 'calloc', 'clearerr', 'exit', 'fclose', 'feof', 'ferror', 'fflush',
-    'fgetc', 'fgets', 'fopen', 'free', 'fputc', 'fputs', 'fread', 'fseek',
-    'ftell', 'fwrite', 'malloc', 'memchr', 'memcmp', 'memcpy', 'memmove',
-    'memset', 'puts', 'rewind', 'setvbuf', 'signal', 'strcat', 'strchr',
+    'abort', 'bsearch', 'calloc', 'clearerr', 'exit', 'fclose', 'feof',
+    'ferror', 'fflush', 'fgetc', 'fgets', 'fopen', 'free', 'fputc', 'fputs',
+    'fread', 'fseek', 'ftell', 'fwrite', 'malloc', 'memchr', 'memcmp',
+    'memcpy', 'memmove', 'memset', 'puts', 'qsort', 'rewind', 'setvbuf',
+    'signal', 'strcat', 'strchr',
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
     'strrchr', 'strstr'
 )
