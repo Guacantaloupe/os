@@ -8643,6 +8643,36 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         return 0;
     case LINUX_AARCH64_SYS_GETTID:
         return t->id;
+    case LINUX_AARCH64_SYS_SET_ROBUST_LIST:
+        if (a2 != 3U * sizeof(uint64_t))
+            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        t->linux_robust_list_head = a1;
+        t->linux_robust_list_length = a2;
+        return 0;
+    case LINUX_AARCH64_SYS_GET_ROBUST_LIST: {
+        if (a1 != 0 && a1 != t->id)
+            return (uint64_t)(int64_t)-LINUX_A64_ESRCH;
+        if (!a2 || !a3) return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        uint64_t head = t->linux_robust_list_head;
+        uint64_t length = t->linux_robust_list_length;
+        if (copy_to_user(t, a2, &head, sizeof(head)) != 0 ||
+            copy_to_user(t, a3, &length, sizeof(length)) != 0)
+            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        return 0;
+    }
+    case LINUX_AARCH64_SYS_GETCPU: {
+        int count = smp_cpu_count();
+        percpu_t *cpu = percpu_self();
+        if (count <= 0 || !cpu || cpu->cpu_index >= (uint32_t)count)
+            return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
+        uint32_t cpu_index = cpu->cpu_index;
+        uint32_t node = 0;
+        if (a1 && copy_to_user(t, a1, &cpu_index, sizeof(cpu_index)) != 0)
+            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        if (a2 && copy_to_user(t, a2, &node, sizeof(node)) != 0)
+            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        return 0;
+    }
     case LINUX_AARCH64_SYS_SET_TID_ADDRESS:
         if (a1 && ((a1 & 3U) ||
                    !user_range(t, a1, sizeof(uint32_t), 1)))

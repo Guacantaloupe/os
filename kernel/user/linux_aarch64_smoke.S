@@ -356,6 +356,96 @@ _start:
     b.ne fail
     add sp, sp, #16
 
+    /* Linux AArch64 getcpu and robust-list contract (99/100/168). */
+    sub sp, sp, #64
+    movn w9, #0
+    str w9, [sp]
+    str w9, [sp, #4]
+    str xzr, [sp, #8]
+    str xzr, [sp, #16]
+    str xzr, [sp, #24]
+    str xzr, [sp, #32]
+    str xzr, [sp, #40]
+    mov x0, sp
+    add x1, sp, #4
+    mov x2, #0
+    mov x8, #168
+    svc #0
+    cbnz x0, fail_getcpu_robust_stack
+    ldr w9, [sp]
+    cmp w9, #1024
+    b.hs fail_getcpu_robust_stack
+    ldr w9, [sp, #4]
+    cbnz w9, fail_getcpu_robust_stack
+    mov x0, #0
+    mov x1, #0
+    mov x2, #0
+    mov x8, #168
+    svc #0
+    cbnz x0, fail_getcpu_robust_stack
+    add x0, sp, #8
+    mov x1, #24
+    mov x2, #0
+    mov x8, #99
+    svc #0
+    cbnz x0, fail_getcpu_robust_stack
+    mov x0, #0
+    mov x1, #23
+    mov x2, #0
+    mov x8, #99
+    svc #0
+    cmn x0, #22
+    b.ne fail_getcpu_robust_stack
+    mov x0, #0
+    add x1, sp, #32
+    add x2, sp, #40
+    mov x8, #100
+    svc #0
+    cbnz x0, fail_getcpu_robust_stack
+    ldr x9, [sp, #32]
+    add x10, sp, #8
+    cmp x9, x10
+    b.ne fail_getcpu_robust_stack
+    ldr x9, [sp, #40]
+    cmp x9, #24
+    b.ne fail_getcpu_robust_stack
+    mov x8, #178
+    svc #0
+    mov x19, x0
+    cbz x19, fail_getcpu_robust_stack
+    mov x0, x19
+    add x1, sp, #32
+    add x2, sp, #40
+    mov x8, #100
+    svc #0
+    cbnz x0, fail_getcpu_robust_stack
+    ldr x9, [sp, #32]
+    add x10, sp, #8
+    cmp x9, x10
+    b.ne fail_getcpu_robust_stack
+    ldr x9, [sp, #40]
+    cmp x9, #24
+    b.ne fail_getcpu_robust_stack
+    add sp, sp, #64
+    adr x1, getcpu_robust_pass
+    mov x0, #1
+    mov x2, #getcpu_robust_pass_length
+    mov x8, #64
+    svc #0
+    b after_getcpu_robust
+
+fail_getcpu_robust_stack:
+    add sp, sp, #64
+    adr x1, getcpu_robust_fail
+    mov x0, #2
+    mov x2, #getcpu_robust_fail_length
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #94
+    svc #0
+
+after_getcpu_robust:
     adr x1, passed
     mov x0, #1
     mov x2, #passed_length
@@ -423,6 +513,12 @@ ext_data:
 message:
     .ascii "AArch64 Linux ABI smoke started\n"
 .set message_length, . - message
+getcpu_robust_pass:
+    .ascii "AArch64 Linux getcpu and robust-list compatibility: PASS\n"
+.set getcpu_robust_pass_length, . - getcpu_robust_pass
+getcpu_robust_fail:
+    .ascii "AArch64 Linux getcpu and robust-list compatibility: FAIL\n"
+.set getcpu_robust_fail_length, . - getcpu_robust_fail
 passed:
     .ascii "AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS\n"
 .set passed_length, . - passed

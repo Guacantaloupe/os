@@ -29,7 +29,10 @@ _Static_assert(sizeof(linux_aarch64_msghdr_t) == 56,
 /* Linux AArch64 syscall numbers used by the initial native personality. */
 enum {
     LINUX_AARCH64_SYS_WRITE = 64,
+    LINUX_AARCH64_SYS_SET_ROBUST_LIST = 99,
+    LINUX_AARCH64_SYS_GET_ROBUST_LIST = 100,
     LINUX_AARCH64_SYS_NANOSLEEP = 101,
+    LINUX_AARCH64_SYS_GETCPU = 168,
     LINUX_AARCH64_SYS_MLOCK = 228,
     LINUX_AARCH64_SYS_MUNLOCK = 229,
     LINUX_AARCH64_SYS_CLOCK_GETTIME = 113,

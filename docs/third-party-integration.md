@@ -421,7 +421,7 @@ are inherited by Linux clones, and `PR_SET_NAME` is kept separate from the
 kernel's internal thread role name. Unsupported options return `EINVAL`.
 The x86-64 raw-syscall smoke exercises these options; the AArch64 path is
 compiled but has no runtime acceptance yet.
-Linux x86-64 also implements `getcpu`, `set_robust_list`, and
+Linux x86-64 and AArch64 also implement `getcpu`, `set_robust_list`, and
 `get_robust_list`. `getcpu` returns the current per-CPU index and NUMA node 0.
 `set_robust_list` accepts only a 24-byte `robust_list_head` and stores the
 registration per thread; `get_robust_list` supports pid 0 or the calling
@@ -429,8 +429,11 @@ thread's TID and returns only the registered head and length. Other PIDs return
 `ESRCH`, and exec resets the registration. The kernel does not traverse robust
 lists during thread exit, so robust futex wakeup remains unimplemented and
 cross-thread queries are unsupported. The x86-64 raw smoke prints
-`Linux x86-64 getcpu and robust-list compatibility: PASS`; AArch64 syscall
-entries for these three calls are not present yet.
+`Linux x86-64 getcpu and robust-list compatibility: PASS`. The AArch64 raw
+smoke uses syscall numbers 168/99/100 and prints
+`AArch64 Linux getcpu and robust-list compatibility: PASS`; two QEMU boots with
+the standard `virt,gic-version=2,iommu=smmuv3` machine and matching DTB reach
+M11 and also pass the existing mmap/FatFs/lwext4/Null.sys and execve markers.
 `clone` now accepts the restricted x86-64 pthread flag set used by mlibc
 (`CLONE_VM|FS|FILES|SIGHAND|THREAD`, optional `SYSVSEM`, `SETTLS`, and TID
 options). It gives the child the prepared user stack and restores the saved
