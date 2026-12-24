@@ -2683,7 +2683,43 @@ function Test-QmpFileManagerSearch([int]$port, [string]$path) {
     Wait-FileManagerMarker $path 'File Manager: sort mode=date_asc path=/data/.fixtures entries=3 first=small-10.txt last=large-30.bin'
     Send-QmpControlShiftChord $port 's'
     Wait-FileManagerMarker $path 'File Manager: sort mode=date_desc path=/data/.fixtures entries=3 first=large-30.bin last=small-10.txt'
-    Write-Output 'File Manager search, name-sort, hidden-files, size-sort, extension-sort and date-sort QMP acceptance passed.'
+    Send-QmpKeyTap $port 'home' 'file-properties-select'
+    Wait-FileManagerMarker $path 'File Manager: selection index=0 name=large-30.bin'
+    Send-QmpKeyTap $port 'm' 'file-properties-menu'
+    Send-QmpKeyTap $port 'p' 'file-properties-open'
+    Wait-FileManagerMarker $path 'File Manager: properties name=large-30.bin type=File size=30 B modified=2001-09-09 01:50 UTC attributes=Visible, Writable'
+    Wait-FileManagerMarker $path 'File Manager: properties path=/data/.fixtures/large-30.bin'
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.file-properties.ppm"
+    Send-QmpKeyTap $port 'ret' 'file-properties-close-enter'
+    Wait-FileManagerMarker $path 'File Manager: properties closed'
+    Send-QmpKeyTap $port 'm' 'file-properties-menu-reopen'
+    Send-QmpKeyTap $port 'p' 'file-properties-open-escape'
+    Wait-FileManagerMarker $path 'File Manager: properties name=large-30.bin type=File size=30 B modified=2001-09-09 01:50 UTC attributes=Visible, Writable' 2
+    Send-QmpKeyTap $port 'esc' 'file-properties-close-escape'
+    Wait-FileManagerMarker $path 'File Manager: properties closed' 2
+    $serial = Read-SerialLog $path
+    $bounds = [regex]::Match($serial,
+        '\(File Manager\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    $pointer = [regex]::Match($serial,
+        'Wayland Dock windows ready: count=\d+ focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+)')
+    if (-not $bounds.Success -or -not $pointer.Success) {
+        throw 'File Manager properties geometry unavailable.'
+    }
+    $targetX = [int]$bounds.Groups[1].Value + [int]([int]$bounds.Groups[3].Value * 200 / 320)
+    $targetY = [int]$bounds.Groups[2].Value + [int]([int]$bounds.Groups[4].Value * 160 / 180)
+    $px = [int]$pointer.Groups[1].Value
+    $py = [int]$pointer.Groups[2].Value
+    if ($script:lastQmpPointerX -ge 0 -and $script:lastQmpPointerY -ge 0) {
+        $px = $script:lastQmpPointerX
+        $py = $script:lastQmpPointerY
+    }
+    Send-QmpKeyTap $port 'm' 'file-properties-pointer-menu'
+    Send-QmpCoordinateClick $port $px $py $targetX $targetY 'file-properties-pointer-open'
+    Wait-FileManagerMarker $path 'File Manager: properties name=large-30.bin type=File size=30 B modified=2001-09-09 01:50 UTC attributes=Visible, Writable' 3
+    Send-QmpCoordinateClick $port $targetX $targetY $targetX $targetY 'file-properties-pointer-close'
+    Wait-FileManagerMarker $path 'File Manager: properties closed' 3
+    Write-Output 'File Manager search, sorting, hidden-files and properties QMP acceptance passed.'
 }
 
 function Test-QmpFileManagerOperations([int]$port, [string]$path) {

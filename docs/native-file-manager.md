@@ -22,6 +22,12 @@ The system File Manager opens the persistent `/data/home` directory when an OS d
 - Select **ACT**, press **M**, or right-click an item to open the actions menu.
 - Create a folder or an empty file, rename the selected item, or move it to Trash. Enter confirms and Escape cancels. F2 renames and Delete opens the confirmation.
 - The actions menu accepts keys 1 through 9. Name editing supports typing and Backspace.
+- Select **P PROPERTIES** on the actions menu's bottom row or press **P** to open a
+  read-only Properties panel for the single selected item. It shows Name, Location,
+  Type, Size (human-readable; folder size is not calculated), Modified in UTC, and
+  the Hidden/Read-only attributes where a mode is available. Properties works in
+  read-only locations and Trash; Enter, Escape, or a mouse click closes it and keeps
+  the selection. Multi-item properties and recursive folder sizes are not supported.
 - Copy, cut and paste the selected item with the actions menu or Ctrl+C, Ctrl+X
   and Ctrl+V. Copies include directory contents and run in a worker thread.
   Click Cancel or press Escape during a copy to cancel it. The destination is published only

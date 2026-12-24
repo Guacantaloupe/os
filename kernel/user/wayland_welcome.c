@@ -38,6 +38,7 @@
 #include "desktop_file_selection.h"
 #include "desktop_file_location.h"
 #include "desktop_file_icons.h"
+#include "desktop_file_properties.h"
 #include "desktop_data_handlers.h"
 #include "desktop_accent.h"
 #include "desktop_zip.h"
@@ -382,6 +383,7 @@ struct welcome_app {
     uint8_t file_sort_mode;
     uint8_t file_show_hidden;
     uint32_t file_manager_action;
+    desktop_file_properties_t file_properties;
     char file_manager_edit[256];
     size_t file_manager_edit_length;
     int archive_mode;
@@ -1297,7 +1299,8 @@ enum {
     FILE_ACTION_PASTE,
     FILE_ACTION_OPEN_TRASH,
     FILE_ACTION_RESTORE,
-    FILE_ACTION_COMPRESS
+    FILE_ACTION_COMPRESS,
+    FILE_ACTION_PROPERTIES
 };
 
 /* Only the two home directories are writable for this application. */
@@ -1861,6 +1864,15 @@ static void welcome_file_manager_create_zip(welcome_app_t *app) {
     fflush(stdout);
 }
 
+static void welcome_file_manager_close_action(welcome_app_t *app) {
+    if (!app) return;
+    if (app->file_manager_action == FILE_ACTION_PROPERTIES) {
+        printf("File Manager: properties closed\n");
+        fflush(stdout);
+    }
+    app->file_manager_action = FILE_ACTION_NONE;
+}
+
 static void welcome_file_manager_begin_action(welcome_app_t *app,
                                                uint32_t action) {
     app->file_manager_action = FILE_ACTION_NONE;
@@ -1868,6 +1880,38 @@ static void welcome_file_manager_begin_action(welcome_app_t *app,
     if (selected_count > 1U && (action == FILE_ACTION_RENAME || action == FILE_ACTION_COMPRESS)) {
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  "SELECT ONE ITEM FOR THIS ACTION");
+        return;
+    }
+    if (action == FILE_ACTION_PROPERTIES) {
+        if (selected_count != 1U || !welcome_file_manager_selected_valid(app)) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "SELECT ONE ITEM FOR PROPERTIES");
+            return;
+        }
+        const welcome_file_entry_t *entry =
+            &app->file_manager_entries[app->file_selection.focus];
+        char path[FILE_MANAGER_PATH_LIMIT + 257U];
+        if (welcome_file_manager_join(app, entry->name, path, sizeof(path)) != 0) {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "PATH TOO LONG");
+            return;
+        }
+        struct stat info;
+        int have_info = stat(path, &info) == 0;
+        desktop_file_properties_build(
+            &app->file_properties, entry->name, path, entry->is_directory,
+            have_info ? (uint64_t)info.st_size : entry->size,
+            have_info ? (uint64_t)info.st_mtime : entry->mtime,
+            have_info ? (uint32_t)info.st_mode : 0U, have_info);
+        app->file_manager_action = action;
+        app->file_manager_edit[0] = '\0';
+        app->file_manager_edit_length = 0;
+        printf("File Manager: properties name=%s type=%s size=%s modified=%s attributes=%s\n",
+               app->file_properties.name, app->file_properties.type,
+               app->file_properties.size, app->file_properties.modified,
+               app->file_properties.attributes);
+        printf("File Manager: properties path=%s\n", app->file_properties.location);
+        fflush(stdout);
         return;
     }
     if (action == FILE_ACTION_OPEN_TRASH) {
@@ -1918,6 +1962,10 @@ static void welcome_file_manager_begin_action(welcome_app_t *app,
 
 static void welcome_file_manager_commit_action(welcome_app_t *app) {
     uint32_t action = app->file_manager_action;
+    if (action == FILE_ACTION_PROPERTIES) {
+        welcome_file_manager_close_action(app);
+        return;
+    }
     char old_path[FILE_MANAGER_PATH_LIMIT + 257U];
     char new_path[FILE_MANAGER_PATH_LIMIT + 257U];
     int rc = -1;
@@ -7953,6 +8001,36 @@ static void welcome_paint(welcome_app_t *app) {
                         welcome_scale_y(app, 62U + i * 10U), 0xffe7f0f8U);
                 welcome_draw_text(app, "CANCEL", welcome_scale_x(app, 24U),
                                   welcome_scale_y(app, 157U), 0xffb8caddU);
+                welcome_draw_text(app, "P PROPERTIES", welcome_scale_x(app, 160U),
+                                  welcome_scale_y(app, 157U), 0xffe7f0f8U);
+            } else if (app->file_manager_action == FILE_ACTION_PROPERTIES) {
+                char line[384];
+                welcome_draw_text(app, "PROPERTIES", welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 63U), 0xffe7f0f8U);
+                snprintf(line, sizeof(line), "NAME: %s", app->file_properties.name);
+                welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
+                                       welcome_scale_y(app, 84U), 0xfff4f8fcU);
+                snprintf(line, sizeof(line), "LOCATION: %s",
+                         app->file_properties.location);
+                welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
+                                       welcome_scale_y(app, 98U), 0xffb8caddU);
+                snprintf(line, sizeof(line), "TYPE: %s", app->file_properties.type);
+                welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
+                                       welcome_scale_y(app, 112U), 0xfff4f8fcU);
+                snprintf(line, sizeof(line), "SIZE: %s", app->file_properties.size);
+                welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
+                                       welcome_scale_y(app, 126U), 0xfff4f8fcU);
+                snprintf(line, sizeof(line), "MODIFIED: %s",
+                         app->file_properties.modified);
+                welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
+                                       welcome_scale_y(app, 140U), 0xfff4f8fcU);
+                snprintf(line, sizeof(line), "ATTRIBUTES: %s",
+                         app->file_properties.attributes);
+                welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
+                                       welcome_scale_y(app, 154U), 0xfff4f8fcU);
+                welcome_draw_text(app, "ENTER / ESC: CLOSE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 174U), 0xffb8caddU);
             } else {
                 const char *title = app->file_manager_action == FILE_ACTION_NEW_FOLDER
                     ? "NEW FOLDER NAME" : app->file_manager_action == FILE_ACTION_NEW_FILE
@@ -8675,6 +8753,11 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             return;
         }
         if (app->file_manager_action) {
+            if (app->file_manager_action == FILE_ACTION_PROPERTIES) {
+                welcome_file_manager_close_action(app);
+                welcome_present(app);
+                return;
+            }
             if (app->file_manager_action == FILE_ACTION_MENU &&
                 design_x >= 20 && design_x < 300) {
                 if (design_y >= 60 && design_y < 150) {
@@ -8687,7 +8770,10 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                             ? FILE_ACTION_COMPRESS : FILE_ACTION_NEW_FOLDER + row);
                     }
                 } else if (design_y >= 154 && design_y < 166) {
-                    app->file_manager_action = FILE_ACTION_NONE;
+                    if (design_x >= 160 && design_x < 300)
+                        welcome_file_manager_begin_action(app, FILE_ACTION_PROPERTIES);
+                    else
+                        app->file_manager_action = FILE_ACTION_NONE;
                 }
             } else if (design_y >= 112 && design_y < 141) {
                 if (design_x >= 20 && design_x < 152)
@@ -9921,7 +10007,7 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
         }
         if (!app->archive_mode && app->file_manager_action) {
             if (key == 1U) {
-                app->file_manager_action = FILE_ACTION_NONE;
+                welcome_file_manager_close_action(app);
             } else if (app->file_manager_action == FILE_ACTION_MENU) {
                 if (welcome_file_manager_in_trash(app) && (key == 2U || key == 3U))
                     welcome_file_manager_begin_action(app,
@@ -9929,12 +10015,17 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
                 else if (!welcome_file_manager_in_trash(app) && key >= 2U && key <= 10U)
                     welcome_file_manager_begin_action(app, key == 10U
                         ? FILE_ACTION_COMPRESS : FILE_ACTION_NEW_FOLDER + key - 2U);
+                else if (key == 25U)
+                    welcome_file_manager_begin_action(app, FILE_ACTION_PROPERTIES);
+            } else if (app->file_manager_action == FILE_ACTION_PROPERTIES) {
+                if (key == 28U) welcome_file_manager_close_action(app);
             } else if (key == 28U) {
                 welcome_file_manager_commit_action(app);
             } else if (key == 14U && app->file_manager_edit_length) {
                 app->file_manager_edit[--app->file_manager_edit_length] = '\0';
             } else if (app->file_manager_action != FILE_ACTION_DELETE &&
-                       app->file_manager_action != FILE_ACTION_RESTORE) {
+                       app->file_manager_action != FILE_ACTION_RESTORE &&
+                       app->file_manager_action != FILE_ACTION_PROPERTIES) {
                 char ch = welcome_key_character(key, app->shift_down, app->caps_locked);
                 if (ch && ch != '/' && ch != '\\' &&
                     app->file_manager_edit_length + 1U < sizeof(app->file_manager_edit)) {

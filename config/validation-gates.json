@@ -119,6 +119,17 @@
             "-File",
             "scripts/test-desktop-window-snap-host.ps1"
           ]
+        },
+        {
+          "name": "file-properties",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-file-properties-host.ps1"
+          ]
         }
       ]
     },
@@ -248,6 +259,36 @@
             "Linux x86-64 syscall \\+ FatFs/lwext4 \\+ Null\\.sys contract: PASS",
             "Linux execve argv/envp: PASS",
             "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "file-manager-properties",
+      "phase": "G1",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel and desktop, seed a data disk, and run the File Manager search/sort/properties QMP profile twice. The profile opens a read-only properties panel for a file outside /data/home, closes it with Enter and Escape, and checks markers.",
+      "steps": [
+        {
+          "name": "file-manager-properties-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-window-controls-qemu.ps1",
+            "-FileManagerSearch",
+            "-BaseEsp",
+            "build/desktop-settings-base"
+          ],
+          "requiredMarkers": [
+            "File Manager: properties name=large-30.bin type=File size=30 B modified=2001-09-09 01:50 UTC attributes=Visible, Writable",
+            "File Manager: properties closed",
+            "File Manager search, sorting, hidden-files and properties test passed"
           ]
         }
       ]

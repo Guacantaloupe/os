@@ -99,6 +99,16 @@ ESP used for this run had its `kernel32.dll` and Win32 smoke refreshed to the
 current ABI before running, because the current kernel's Win32 enumeration and
 time record layouts are newer than the older base modules.
 
+The same File Manager search profile ends by selecting the first date-sorted
+fixture with Home, opening the actions menu with M and P, and waiting for
+`File Manager: properties name=large-30.bin type=File size=30 B modified=2001-09-09 01:50 UTC attributes=Visible, Writable`
+and its `/data/.fixtures/large-30.bin` path marker. It saves a
+`<serial>.file-properties.ppm` screenshot, closes with Enter, reopens and closes
+with Escape, then opens the menu again and clicks the bottom-row P PROPERTIES
+target before closing the panel with a pointer click. This verifies Properties
+from a read-only location and both Enter/Escape and pointer closure. The test is
+run twice by the `file-manager-properties` gate.
+
 File Manager also displays a top-bar `Hidden` / `Hidden*` control (click to
 toggle); Ctrl+H cycles the same state. By default, names beginning with `.`
 (including `.os-trash`) are hidden, while `.` and `..` are always skipped.
