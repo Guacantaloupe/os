@@ -119,6 +119,9 @@ typedef struct {
     size_t capacity;
     int buffer_mode;
     uint32_t chunk_limit;
+    uint16_t *wide_buffer;
+    size_t wide_capacity;
+    int wide_mode;
 } ucrt_writer_t;
 
 /* ------------------------------------------------------------------ */
@@ -948,6 +951,9 @@ static void ucrt_writer_init(ucrt_writer_t *writer, ucrt_stream_t *stream) {
     writer->capacity = 0;
     writer->buffer_mode = 0;
     writer->chunk_limit = 0;
+    writer->wide_buffer = 0;
+    writer->wide_capacity = 0;
+    writer->wide_mode = 0;
     if (!stream || !(stream->flags & UCRT_STREAM_WRITE)) {
         ucrt_errno_value = UCRT_EBADF;
         return;
@@ -972,6 +978,27 @@ static void ucrt_writer_init_buffer(ucrt_writer_t *writer, char *buffer,
     writer->capacity = capacity;
     writer->buffer_mode = 1;
     writer->chunk_limit = 0;
+    writer->wide_buffer = 0;
+    writer->wide_capacity = 0;
+    writer->wide_mode = 0;
+    if (capacity != 0 && !buffer) {
+        writer->failed = 1;
+        ucrt_errno_value = UCRT_EINVAL;
+    }
+}
+
+static void ucrt_writer_init_wide_buffer(ucrt_writer_t *writer,
+                                         uint16_t *buffer, size_t capacity) {
+    writer->handle = 0;
+    writer->failed = 0;
+    writer->total = 0;
+    writer->buffer = 0;
+    writer->capacity = 0;
+    writer->buffer_mode = 0;
+    writer->chunk_limit = 0;
+    writer->wide_buffer = buffer;
+    writer->wide_capacity = capacity;
+    writer->wide_mode = 1;
     if (capacity != 0 && !buffer) {
         writer->failed = 1;
         ucrt_errno_value = UCRT_EINVAL;
@@ -981,6 +1008,19 @@ static void ucrt_writer_init_buffer(ucrt_writer_t *writer, char *buffer,
 static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
                               size_t size) {
     if (!writer || writer->failed || !size) return;
+    if (writer->wide_mode) {
+        if (writer->wide_buffer && writer->wide_capacity > 0) {
+            uint64_t limit = (uint64_t)writer->wide_capacity - 1U;
+            uint64_t used = writer->total < limit ? writer->total : limit;
+            uint64_t room = limit - used;
+            uint64_t copy = (uint64_t)size < room ? (uint64_t)size : room;
+            for (uint64_t i = 0; i < copy; ++i)
+                writer->wide_buffer[used + i] =
+                    (uint16_t)(unsigned char)data[i];
+        }
+        writer->total += (uint64_t)size;
+        return;
+    }
     if (writer->buffer_mode) {
         if (writer->buffer && writer->capacity > 0) {
             uint64_t limit = (uint64_t)writer->capacity - 1U;
@@ -1012,6 +1052,25 @@ static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
         writer->total += written;
         offset += written;
     }
+}
+
+static void ucrt_writer_write_wide(ucrt_writer_t *writer,
+                                   const uint16_t *data, size_t size) {
+    if (!writer || writer->failed || !size) return;
+    if (!writer->wide_mode) {
+        writer->failed = 1;
+        ucrt_errno_value = UCRT_EINVAL;
+        return;
+    }
+    if (writer->wide_buffer && writer->wide_capacity > 0) {
+        uint64_t limit = (uint64_t)writer->wide_capacity - 1U;
+        uint64_t used = writer->total < limit ? writer->total : limit;
+        uint64_t room = limit - used;
+        uint64_t copy = (uint64_t)size < room ? (uint64_t)size : room;
+        for (uint64_t i = 0; i < copy; ++i)
+            writer->wide_buffer[used + i] = data[i];
+    }
+    writer->total += (uint64_t)size;
 }
 
 static void ucrt_writer_repeat(ucrt_writer_t *writer, char value, int count) {
@@ -2168,6 +2227,23 @@ static void ucrt_write_string(ucrt_writer_t *writer, const char *text,
     if (left && padding) ucrt_writer_repeat(writer, ' ', padding);
 }
 
+static void ucrt_write_wide_string(ucrt_writer_t *writer, const uint16_t *text,
+                                   int left, int width, int precision) {
+    static const uint16_t null_text[] = {
+        '(', 'n', 'u', 'l', 'l', ')', 0
+    };
+    if (!text) text = null_text;
+    size_t length = 0;
+    while (text[length] &&
+           (precision < 0 || length < (size_t)precision))
+        ++length;
+    int padding = length < (size_t)width
+        ? width - (int)length : 0;
+    if (!left && padding) ucrt_writer_repeat(writer, ' ', padding);
+    ucrt_writer_write_wide(writer, text, length);
+    if (left && padding) ucrt_writer_repeat(writer, ' ', padding);
+}
+
 static void ucrt_float_write_text(ucrt_writer_t *writer, const char *text,
                                   int length, char sign, int width,
                                   int left, int zero, int zero_pad_allowed) {
@@ -2626,6 +2702,189 @@ static int ucrt_format(ucrt_writer_t *output, const char *format,
     return writer.failed ? -1 : (int)writer.total;
 }
 
+static int ucrt_wide_format(ucrt_writer_t *output, const uint16_t *format,
+                            va_list arguments) {
+    if (!format || !output) return -1;
+    ucrt_writer_t writer = *output;
+    const uint16_t *cursor = format;
+
+    while (*cursor) {
+        if (*cursor != '%') {
+            const uint16_t *run = cursor;
+            while (*cursor && *cursor != '%') ++cursor;
+            ucrt_writer_write_wide(&writer, run, (size_t)(cursor - run));
+            if (writer.failed) return -1;
+            continue;
+        }
+        ++cursor;
+        if (*cursor == '%') {
+            const uint16_t percent = '%';
+            ucrt_writer_write_wide(&writer, &percent, 1U);
+            ++cursor;
+            continue;
+        }
+        int left = 0, plus = 0, space = 0, alternate = 0, zero = 0;
+        for (;;) {
+            if (*cursor == '-') { left = 1; ++cursor; }
+            else if (*cursor == '+') { plus = 1; ++cursor; }
+            else if (*cursor == ' ') { space = 1; ++cursor; }
+            else if (*cursor == '#') { alternate = 1; ++cursor; }
+            else if (*cursor == '0') { zero = 1; ++cursor; }
+            else break;
+        }
+        int width = 0;
+        if (*cursor == '*') {
+            width = va_arg(arguments, int);
+            ++cursor;
+            if (width < 0) {
+                left = 1;
+                width = -width;
+            }
+        } else {
+            while (ucrt_digit((unsigned char)*cursor)) {
+                width = width * 10 + (*cursor - '0');
+                ++cursor;
+            }
+        }
+        if (width > UCRT_FORMAT_WIDTH_MAX) width = UCRT_FORMAT_WIDTH_MAX;
+        int precision = -1;
+        if (*cursor == '.') {
+            ++cursor;
+            precision = 0;
+            if (*cursor == '*') {
+                precision = va_arg(arguments, int);
+                ++cursor;
+                if (precision < 0) precision = -1;
+            } else {
+                while (ucrt_digit((unsigned char)*cursor)) {
+                    precision = precision * 10 + (*cursor - '0');
+                    ++cursor;
+                }
+            }
+            if (precision > UCRT_FORMAT_PRECISION_MAX)
+                precision = UCRT_FORMAT_PRECISION_MAX;
+        }
+        int length = 0;
+        if (*cursor == 'h') {
+            ++cursor;
+            if (*cursor == 'h') { length = 4; ++cursor; }
+            else length = 3;
+        } else if (*cursor == 'l') {
+            ++cursor;
+            if (*cursor == 'l') { length = 2; ++cursor; }
+            else length = 1;
+        } else if (*cursor == 'z') {
+            length = 5;
+            ++cursor;
+        } else if (*cursor == 't') {
+            length = 6;
+            ++cursor;
+        } else if (*cursor == 'j') {
+            length = 7;
+            ++cursor;
+        } else if (*cursor == 'I') {
+            ++cursor;
+            if (*cursor == '6' && cursor[1] == '4') {
+                length = 8;
+                cursor += 2;
+            }
+        }
+        if (!*cursor) {
+            const uint16_t percent = '%';
+            ucrt_writer_write_wide(&writer, &percent, 1U);
+            break;
+        }
+        uint16_t conversion = *cursor++;
+
+        if (conversion == 'd' || conversion == 'i') {
+            int64_t value;
+            if (length == 2 || length == 5 || length == 6 ||
+                length == 7 || length == 8) {
+                value = va_arg(arguments, int64_t);
+            } else {
+                value = (int64_t)(int32_t)va_arg(arguments, int);
+                if (length == 3) value = (int16_t)value;
+                else if (length == 4) value = (int8_t)value;
+            }
+            int negative = value < 0;
+            uint64_t magnitude = negative
+                ? (uint64_t)(-(value + 1)) + 1U : (uint64_t)value;
+            ucrt_write_integer(&writer, magnitude, 10U, 0, negative,
+                               plus, space, 0, left, zero, width, precision);
+        } else if (conversion == 'u' || conversion == 'o' ||
+                   conversion == 'x' || conversion == 'X') {
+            uint64_t value;
+            if (length == 2 || length == 5 || length == 7 ||
+                length == 8) {
+                value = va_arg(arguments, uint64_t);
+            } else {
+                value = (uint64_t)(uint32_t)va_arg(arguments, unsigned int);
+                if (length == 3) value = (uint16_t)value;
+                else if (length == 4) value = (uint8_t)value;
+            }
+            unsigned base = conversion == 'o' ? 8U
+                : conversion == 'u' ? 10U : 16U;
+            ucrt_write_integer(&writer, value, base, conversion == 'X',
+                               0, 0, 0, alternate, left, zero, width,
+                               precision);
+        } else if (conversion == 'p') {
+            uint64_t value = (uint64_t)(uintptr_t)va_arg(arguments, void *);
+            ucrt_write_integer(&writer, value, 16U, 0, 0, 0, 0, 1,
+                               left, zero, width, precision);
+        } else if (conversion == 's' || conversion == 'S') {
+            int narrow = conversion == 'S' || length == 3 || length == 4;
+            if (narrow) {
+                const char *text = va_arg(arguments, const char *);
+                ucrt_write_string(&writer, text, left, width, precision);
+            } else {
+                const uint16_t *text =
+                    va_arg(arguments, const uint16_t *);
+                ucrt_write_wide_string(&writer, text, left, width,
+                                       precision);
+            }
+        } else if (conversion == 'c' || conversion == 'C') {
+            int narrow = conversion == 'C' || length == 3 || length == 4;
+            int raw = va_arg(arguments, int);
+            int padding = width > 1 ? width - 1 : 0;
+            if (!left && padding) ucrt_writer_repeat(&writer, ' ', padding);
+            if (narrow) {
+                char character = (char)raw;
+                ucrt_writer_write(&writer, &character, 1U);
+            } else {
+                uint16_t character = (uint16_t)raw;
+                ucrt_writer_write_wide(&writer, &character, 1U);
+            }
+            if (left && padding) ucrt_writer_repeat(&writer, ' ', padding);
+        } else if (conversion == 'f' || conversion == 'F' ||
+                   conversion == 'e' || conversion == 'E' ||
+                   conversion == 'g' || conversion == 'G') {
+            double value = va_arg(arguments, double);
+            ucrt_format_float(&writer, value, (char)conversion, plus, space,
+                              alternate, left, zero, width, precision);
+        } else if (conversion == 'a' || conversion == 'A') {
+            (void)va_arg(arguments, double);
+            ucrt_writer_write(&writer, "<float>", 7U);
+        } else if (conversion == 'n') {
+            void *target = va_arg(arguments, void *);
+            if (target) {
+                if (length == 2 || length == 5 || length == 6 ||
+                    length == 7 || length == 8)
+                    *(int64_t *)target = (int64_t)writer.total;
+                else
+                    *(int *)target = (int)writer.total;
+            }
+        } else {
+            const uint16_t percent = '%';
+            ucrt_writer_write_wide(&writer, &percent, 1U);
+            ucrt_writer_write_wide(&writer, &conversion, 1U);
+            continue;
+        }
+        if (writer.failed) return -1;
+    }
+    *output = writer;
+    return writer.failed ? -1 : (int)writer.total;
+}
+
 UCRT_API int __cdecl __stdio_common_vfprintf(
     uint64_t options, void *stream, const char *format, void *locale,
     va_list arguments) {
@@ -2655,6 +2914,58 @@ UCRT_API int __cdecl __stdio_common_vsprintf(
         buffer[terminal] = 0;
     }
     return result;
+}
+
+static int ucrt_wide_vsnprintf(wchar_t *buffer, size_t count,
+                               const wchar_t *format, va_list arguments) {
+    if (!format) return -1;
+    ucrt_writer_t writer;
+    ucrt_writer_init_wide_buffer(&writer, (uint16_t *)buffer, count);
+    if (writer.failed) return -1;
+    int result = ucrt_wide_format(&writer, (const uint16_t *)format,
+                                  arguments);
+    if (buffer && count > 0) {
+        size_t terminal = (size_t)writer.total;
+        if (terminal >= count) terminal = count - 1U;
+        buffer[terminal] = 0;
+    }
+    return result;
+}
+
+UCRT_API int __cdecl __stdio_common_vswprintf(
+    uint64_t options, wchar_t *buffer, size_t buffer_count,
+    const wchar_t *format, void *locale, va_list arguments) {
+    (void)options;
+    (void)locale;
+    return ucrt_wide_vsnprintf(buffer, buffer_count, format, arguments);
+}
+
+UCRT_API int __cdecl swprintf(wchar_t *buffer, size_t count,
+                              const wchar_t *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = ucrt_wide_vsnprintf(buffer, count, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+UCRT_API int __cdecl vswprintf(wchar_t *buffer, size_t count,
+                               const wchar_t *format, va_list arguments) {
+    return ucrt_wide_vsnprintf(buffer, count, format, arguments);
+}
+
+UCRT_API int __cdecl _snwprintf(wchar_t *buffer, size_t count,
+                                const wchar_t *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = ucrt_wide_vsnprintf(buffer, count, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+UCRT_API int __cdecl _vsnwprintf(wchar_t *buffer, size_t count,
+                                 const wchar_t *format, va_list arguments) {
+    return ucrt_wide_vsnprintf(buffer, count, format, arguments);
 }
 
 UCRT_API int __cdecl __stdio_common_vfwprintf(

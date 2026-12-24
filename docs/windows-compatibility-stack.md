@@ -367,12 +367,13 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 125 functions: the 38 functions imported by the work-order hello, plus
+  exports 130 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
-  `strnlen`, and `puts`, the in-memory formatter `__stdio_common_vsprintf`, and
-  the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
+  `strnlen`, and `puts`, the in-memory formatter `__stdio_common_vsprintf`, the
+  wide-buffer formatters `__stdio_common_vswprintf`, `swprintf`, `vswprintf`,
+  `_snwprintf`, `_vsnwprintf`, and the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
   `fputc`, `feof`, `ferror`, `fseek`, `ftell`, `rewind`, `clearerr`, `qsort`,
   `bsearch`, `atoi`, `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, `strtoull`,
   `strtod`, `strtof`, `atof`, `_errno`, `_get_errno`, and `_set_errno`, plus the
@@ -404,7 +405,7 @@ compatibility. The machine-readable component inventory is
   and seek/position/error-flag handling using
   fopen/fclose/fputs/fgets/fread/fgetc/fputc/fprintf/fwrite/fseek/ftell/rewind/
   clearerr and feof/ferror); the program prints `ucrt features: puts`,
-  `ucrt features: fwrite`, `ucrt features: wide strings`, `ucrt features: snprintf`, `ucrt features: tls`,
+  `ucrt features: fwrite`, `ucrt features: wide strings`, `ucrt features: snprintf`, `ucrt features: wide format`, `ucrt features: tls`,
   `ucrt features: tls callback`, `ucrt features: file io`,
   `ucrt features: file seek`, `ucrt features: qsort`, `ucrt features: float`,
   `ucrt features: convert`, `ucrt features: errno`, `ucrt features: strtod`,
@@ -464,7 +465,8 @@ compatibility. The machine-readable component inventory is
   `build/windows-ucrtbase-numbers-build.log`, and
   `build/win32-ucrt-wide-numbers-hello-build.log`. Limits: ASCII-only
   conversion, no locale-specific digits or grouping; allocation via malloc;
-  no wide stdio, `wcstold`, wide argv/environment or full locale; the two
+  no wide stream output (`wprintf`/`fwprintf`), `wcstold`, wide
+  argv/environment or full locale; the two
   locale helpers return only constants 0 and 1. The later wide-helper addition
   exports `_wtoi`, `_wtoi64`, `_wtol`, `_wtof`, `_wcsdup`, `wcsdup`, `_wcslwr`
   and `_wcsupr` (121 exports at that checkpoint). A subsequent multibyte
@@ -481,9 +483,11 @@ compatibility. The machine-readable component inventory is
   implementation is single-threaded
   and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
   bounded formatter. Float f/F/e/E/g/G formatting is implemented for double with
-  width, precision, and flags, but %a/%A, wide stdio, and %Lf/long double are not;
+  width, precision, and flags, but %a/%A and %Lf/long double are not;
   float precision is capped at 128 and %f values outside |x| < 2^64 print
-  <float>. Wide argv/environment and locale/timezone are
+  <float>. Wide stream output (`wprintf`/`fwprintf`) is still absent, while the
+  separate buffer-based wide formatter is described below. Wide
+  argv/environment and locale/timezone are
   placeholders, and SEH, dynamic DLL loading, and real thread support remain
   absent. File streams are unbuffered; error paths set the process-global errno,
   while separate text/binary behavior is absent. fseek/ftell/rewind/clearerr are implemented over
@@ -512,6 +516,33 @@ compatibility. The machine-readable component inventory is
   binary was built with clang64, not the work-order's original MinGW GCC hello,
   and these modules are staged only in a dedicated test image, not yet the default
   full build.
+- The UCRT now exports the buffer-based wide formatters `swprintf`,
+  `vswprintf`, `_snwprintf`, `_vsnwprintf` and `__stdio_common_vswprintf`
+  (130 exports total); the stdio API-set forwards all five. `ucrt_writer_t` gains
+  a 16-bit wide-buffer mode and `ucrt_writer_write_wide`, while a separate
+  `ucrt_wide_format` parses wide format strings and reuses the existing
+  integer/float/string helpers. In the wide functions, `%s` and `%c` read wide
+  arguments and `%S`/`%C` read narrow arguments per MSVC UCRT semantics; `%ls`
+  and `%hs` are wide and narrow respectively. Width, precision, flags, integer,
+  pointer, floating-point, string/character conversions and `%n` are supported
+  (the latter implemented but untested); `%a`/`%A` remain placeholders. The
+  writer reserves a NUL slot; on truncation it writes count-1 wide units and
+  returns the required wide-character count, a behavior currently shared by
+  `swprintf` and `_snwprintf`. The real hello's `ucrt_wide_format_check` covers
+  `%s/%S/%c/%C`, integer/hex, width, `vswprintf`, `_snwprintf` and `_vsnwprintf`,
+  imports `__stdio_common_vswprintf` from the stdio API-set, and prints
+  `ucrt features: wide format`. Two full QEMU runs passed the new marker, all
+  prior UCRT markers, M9/M10 and no failure marker or panic. Evidence:
+  `build/ucrt-wide-format/run-ucrt-wide-format-pass1.log` and pass2.log,
+  serial-ucrt-wide-format-pass1.log and pass2.log, build-evidence.txt,
+  `build/ucrt-wide-format-build.log`, and
+  `build/ucrt-wide-format-hello-build.log`. Limits: buffer-based wide formatting
+  only; no `wprintf`/`fwprintf` or wide stream output and
+  `__stdio_common_vfwprintf` still returns -1; no `_swprintf` alias; narrow string
+  arguments are widened byte-by-byte without MBCS/UTF-8 conversion; no locale,
+  wide `%Lf` or correct rounding; `%a`/`%A` are placeholders; truncation semantics
+  may differ from MSVC; low-level options/locale are ignored; the UCRT remains a
+  dedicated test-image staging layer; AArch64 Win32/UCRT is not built.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

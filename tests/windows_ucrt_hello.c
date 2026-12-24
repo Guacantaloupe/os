@@ -11,6 +11,7 @@
  */
 
 #include <errno.h>
+#include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -511,6 +512,57 @@ static const char *ucrt_multibyte_check(void) {
     return 0;
 }
 
+static int ucrt_test_vswprintf(wchar_t *buffer, size_t count,
+                               const wchar_t *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = vswprintf(buffer, count, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+static int ucrt_test_vsnwprintf(wchar_t *buffer, size_t count,
+                                const wchar_t *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = _vsnwprintf(buffer, count, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+static const char *ucrt_wide_format_check(void) {
+    wchar_t buffer[128];
+    int written = swprintf(buffer, sizeof(buffer) / sizeof(buffer[0]),
+                           L"%d|%s|%S|%04x|%c|%C|%%",
+                           -7, L"wide", "narrow", 0x2a,
+                           (wint_t)L'Q', 'R');
+    if (written < 0 || wcscmp(buffer, L"-7|wide|narrow|002a|Q|R|%") != 0)
+        return "swprintf format";
+    written = ucrt_test_vswprintf(buffer,
+                                  sizeof(buffer) / sizeof(buffer[0]),
+                                  L"%d:%s", 42, L"ok");
+    if (written != 5 || wcscmp(buffer, L"42:ok") != 0)
+        return "vswprintf format";
+    written = swprintf(buffer, sizeof(buffer) / sizeof(buffer[0]),
+                       L"[%6s][%-6S]", L"ab", "cd");
+    if (written != 16 || wcscmp(buffer, L"[    ab][cd    ]") != 0)
+        return "swprintf width";
+    written = swprintf(buffer, sizeof(buffer) / sizeof(buffer[0]),
+                       L"[%3c][%3C]", (wint_t)L'X', 'y');
+    if (written != 10 || wcscmp(buffer, L"[  X][  y]") != 0)
+        return "swprintf character";
+    written = _snwprintf(buffer, sizeof(buffer) / sizeof(buffer[0]),
+                         L"%s-%d", L"sn", 7);
+    if (written != 4 || wcscmp(buffer, L"sn-7") != 0)
+        return "snwprintf format";
+    written = ucrt_test_vsnwprintf(buffer,
+                                   sizeof(buffer) / sizeof(buffer[0]),
+                                   L"%S=%d", "vs", 9);
+    if (written != 4 || wcscmp(buffer, L"vs=9") != 0)
+        return "vsnwprintf format";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -568,6 +620,9 @@ int main(int argc, char **argv) {
     const char *multibyte_error = ucrt_multibyte_check();
     if (multibyte_error) return fail(multibyte_error);
     printf("ucrt features: multibyte\n");
+    const char *wide_format_error = ucrt_wide_format_check();
+    if (wide_format_error) return fail(wide_format_error);
+    printf("ucrt features: wide format\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");

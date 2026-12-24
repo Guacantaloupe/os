@@ -72,10 +72,11 @@ $sets = @(
     @{ Name = 'api-ms-win-crt-stdio-l1-1-0'; Base = '0x201000000';
        Exports = @('__acrt_iob_func', '__p__commode', '__p__fmode',
                    '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
-                   '__stdio_common_vsprintf', 'clearerr', 'fclose', 'feof',
+                   '__stdio_common_vsprintf', '__stdio_common_vswprintf',
+                   '_snwprintf', '_vsnwprintf', 'clearerr', 'fclose', 'feof',
                    'ferror', 'fflush', 'fgetc', 'fgets', 'fopen', 'fputc',
                    'fputs', 'fread', 'fseek', 'ftell', 'fwrite', 'puts',
-                   'rewind', 'setvbuf') },
+                   'rewind', 'setvbuf', 'swprintf', 'vswprintf') },
     @{ Name = 'api-ms-win-crt-runtime-l1-1-0'; Base = '0x202000000';
        Exports = @('__p___argc', '__p___argv', '__p___wargv', '_cexit',
                    '_configure_narrow_argv', '_configure_wide_argv',
@@ -133,7 +134,8 @@ $requiredExports = @(
     '___lc_codepage_func', '___mb_cur_max_func', '__p___argc', '__p___argv', '__p___wargv', '__p__commode',
     '__p__environ', '__p__fmode', '__p__wenviron', '__setusermatherr',
     '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
-    '__stdio_common_vsprintf', '__timezone',
+    '__stdio_common_vsprintf', '__stdio_common_vswprintf',
+    '_snwprintf', '_vsnwprintf', 'swprintf', 'vswprintf', '__timezone',
     '__tzname', '_cexit', '_configthreadlocale', '_configure_narrow_argv',
     '_configure_wide_argv', '_crt_at_quick_exit', '_crt_atexit', '_errno',
     '_get_errno', '_set_errno', '_exit',
