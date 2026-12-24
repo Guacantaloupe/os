@@ -32,16 +32,16 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 - Architectures: `aarch64`
 - Scope: AArch64 QEMU virt, 1024x768, PL011 keyboard and compositor-dispatched synthetic touch
 - Test commands:
-  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-wayland-framebuffer-demo.ps1 -Architecture aarch64`
-  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-aarch64-wayland-qemu.ps1 -BaseEsp build/aarch64-desktop-current-base -KernelImage build/aarch64-kernel-fatfs-fstat/kernel.elf -RequireInput -WaitSeconds 360`
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate desktop-aarch64`
 - Evidence:
+  - `docs/evidence/desktop-aarch64/20261224-203511.md`
   - `build/aarch64-wayland-touchfix-serial-pass1.log`
   - `build/aarch64-wayland-touchfix-serial-pass2.log`
   - `build/aarch64-wayland-touchfix-pass1.log`
   - `build/aarch64-wayland-touchfix-pass2.log`
 - Limitations:
   - AArch64 -AppLaunchOnly still fails at cross-client clipboard (ClipboardCrossClient=False); this entry covers the -RequireInput profile only.
-  - The current AArch64 build still depends on locally staged mlibc/Wayland inputs.
+  - The gate rebuilds current desktop ELFs but uses a prebuilt AArch64 base/kernel and locally staged mlibc/Wayland inputs; the full source/toolchain gate is still pending.
   - The x86-64 current-source full Wayland gate has not yet been rerun in this G0 baseline.
 - Doc: [window-manager-compositor-design.md](window-manager-compositor-design.md)
 
