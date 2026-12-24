@@ -749,7 +749,26 @@ static const char *ucrt_runtime_check(void) {
         gm->tm_sec != 20 || gm->tm_wday != 2 || gm->tm_yday != 317 ||
         gm->tm_isdst != 0)
         return "gmtime";
-    struct tm copy = *gm;
+    struct tm snapshot = *gm;
+    char formatted[96];
+    if (strftime(formatted, sizeof(formatted),
+                 "%Y-%m-%d %H:%M:%S %a %A %b %B %j %w %u %z %Z %%",
+                 &snapshot) == 0 ||
+        strcmp(formatted,
+               "2023-11-14 22:13:20 Tue Tuesday Nov November 318 2 2 +0000 UTC %") != 0)
+        return "strftime";
+    if (strftime(formatted, 4, "%Y-%m-%d", &snapshot) != 0)
+        return "strftime small";
+    if (strftime(formatted, sizeof(formatted), "%c", &snapshot) == 0 ||
+        strcmp(formatted, "Tue Nov 14 22:13:20 2023") != 0)
+        return "strftime c";
+    char *asc = asctime(&snapshot);
+    if (!asc || strcmp(asc, "Tue Nov 14 22:13:20 2023\n") != 0)
+        return "asctime";
+    char *ct = ctime(&known);
+    if (!ct || strcmp(ct, "Tue Nov 14 22:13:20 2023\n") != 0)
+        return "ctime";
+    struct tm copy = snapshot;
     if (mktime(&copy) != known) return "mktime";
     struct tm *local = localtime(&known);
     if (!local || local->tm_year != 123 || local->tm_mon != 10 ||

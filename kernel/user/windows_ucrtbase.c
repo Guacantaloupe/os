@@ -589,6 +589,160 @@ UCRT_API double __cdecl difftime(long long left, long long right) {
     return _difftime64(left, right);
 }
 
+typedef struct {
+    char *buffer;
+    size_t capacity;
+    size_t length;
+    int overflow;
+} ucrt_text_output_t;
+
+static void ucrt_text_char(ucrt_text_output_t *output, char value) {
+    if (output->length + 1U < output->capacity)
+        output->buffer[output->length] = value;
+    else
+        output->overflow = 1;
+    ++output->length;
+}
+
+static void ucrt_text_string(ucrt_text_output_t *output, const char *text) {
+    while (*text) ucrt_text_char(output, *text++);
+}
+
+static void ucrt_text_number(ucrt_text_output_t *output, int value, int width,
+                             int space_pad) {
+    char digits[12];
+    int count = 0;
+    unsigned int number = value < 0 ? 0U : (unsigned int)value;
+    do {
+        digits[count++] = (char)('0' + (int)(number % 10U));
+        number /= 10U;
+    } while (number && count < (int)sizeof(digits));
+    while (count < width && count < (int)sizeof(digits))
+        digits[count++] = space_pad ? ' ' : '0';
+    while (count > 0) ucrt_text_char(output, digits[--count]);
+}
+
+static const char *const ucrt_weekday_short[7] = {
+    "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"
+};
+static const char *const ucrt_weekday_long[7] = {
+    "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday",
+    "Saturday"
+};
+static const char *const ucrt_month_short[12] = {
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+    "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+};
+static const char *const ucrt_month_long[12] = {
+    "January", "February", "March", "April", "May", "June",
+    "July", "August", "September", "October", "November", "December"
+};
+
+static void ucrt_strftime_process(ucrt_text_output_t *output,
+                                  const char *format, const ucrt_tm_t *tm) {
+    int month = tm->tm_mon;
+    int weekday = tm->tm_wday;
+    if (month < 0 || month > 11) month = 0;
+    if (weekday < 0 || weekday > 6) weekday = 0;
+    int year = tm->tm_year + 1900;
+    int hour12 = tm->tm_hour % 12;
+    if (hour12 <= 0) hour12 += 12;
+    for (; *format; ++format) {
+        if (*format != '%') {
+            ucrt_text_char(output, *format);
+            continue;
+        }
+        char spec = *++format;
+        if (!spec) {
+            ucrt_text_char(output, '%');
+            break;
+        }
+        switch (spec) {
+        case '%': ucrt_text_char(output, '%'); break;
+        case 'Y': ucrt_text_number(output, year, 4, 0); break;
+        case 'y': ucrt_text_number(output, (year % 100 + 100) % 100, 2, 0); break;
+        case 'm': ucrt_text_number(output, month + 1, 2, 0); break;
+        case 'd': ucrt_text_number(output, tm->tm_mday, 2, 0); break;
+        case 'e': ucrt_text_number(output, tm->tm_mday, 2, 1); break;
+        case 'H': ucrt_text_number(output, tm->tm_hour, 2, 0); break;
+        case 'I': ucrt_text_number(output, hour12, 2, 0); break;
+        case 'M': ucrt_text_number(output, tm->tm_min, 2, 0); break;
+        case 'S': ucrt_text_number(output, tm->tm_sec, 2, 0); break;
+        case 'p': ucrt_text_string(output, tm->tm_hour < 12 ? "AM" : "PM"); break;
+        case 'a': ucrt_text_string(output, ucrt_weekday_short[weekday]); break;
+        case 'A': ucrt_text_string(output, ucrt_weekday_long[weekday]); break;
+        case 'b': ucrt_text_string(output, ucrt_month_short[month]); break;
+        case 'B': ucrt_text_string(output, ucrt_month_long[month]); break;
+        case 'j': ucrt_text_number(output, tm->tm_yday + 1, 3, 0); break;
+        case 'w': ucrt_text_number(output, weekday, 1, 0); break;
+        case 'u': ucrt_text_number(output, weekday == 0 ? 7 : weekday, 1, 0); break;
+        case 'z': ucrt_text_string(output, "+0000"); break;
+        case 'Z': ucrt_text_string(output, "UTC"); break;
+        case 'n': ucrt_text_char(output, '\n'); break;
+        case 't': ucrt_text_char(output, '\t'); break;
+        case 'c':
+            ucrt_strftime_process(output, "%a %b %e %H:%M:%S %Y", tm);
+            break;
+        case 'D':
+        case 'x':
+            ucrt_strftime_process(output, "%m/%d/%y", tm);
+            break;
+        case 'F':
+            ucrt_strftime_process(output, "%Y-%m-%d", tm);
+            break;
+        case 'R':
+            ucrt_strftime_process(output, "%H:%M", tm);
+            break;
+        case 'T':
+        case 'X':
+            ucrt_strftime_process(output, "%H:%M:%S", tm);
+            break;
+        default:
+            ucrt_text_char(output, '%');
+            ucrt_text_char(output, spec);
+            break;
+        }
+    }
+}
+
+UCRT_API size_t __cdecl strftime(char *buffer, size_t capacity,
+                                 const char *format, const ucrt_tm_t *tm) {
+    if (!buffer || !format || !tm) return 0;
+    ucrt_text_output_t output = {buffer, capacity, 0, 0};
+    ucrt_strftime_process(&output, format, tm);
+    if (output.overflow) return 0;
+    if (capacity) buffer[output.length] = 0;
+    return output.length;
+}
+
+static char ucrt_asctime_buffer[32];
+static char ucrt_ctime_buffer[32];
+
+static char *ucrt_format_asctime(const ucrt_tm_t *tm, char *buffer) {
+    ucrt_text_output_t output = {buffer, 32, 0, 0};
+    ucrt_strftime_process(&output, "%a %b %e %H:%M:%S %Y", tm);
+    ucrt_text_char(&output, '\n');
+    if (output.overflow) return 0;
+    buffer[output.length] = 0;
+    return buffer;
+}
+
+UCRT_API char *__cdecl asctime(const ucrt_tm_t *tm) {
+    if (!tm) return 0;
+    return ucrt_format_asctime(tm, ucrt_asctime_buffer);
+}
+
+UCRT_API char *__cdecl _ctime64(const long long *value) {
+    if (!value) return 0;
+    ucrt_tm_t *tm = _gmtime64(value);
+    if (!tm) return 0;
+    return ucrt_format_asctime(tm, ucrt_ctime_buffer);
+}
+
+UCRT_API char *__cdecl ctime(const long long *value) {
+    return _ctime64(value);
+}
+
 /* ------------------------------------------------------------------ */
 /* Startup and handler state                                           */
 /* ------------------------------------------------------------------ */
