@@ -1,5 +1,6 @@
 param(
-    [ValidateSet('clock', 'workqueue', 'delayed-work')][string]$Fixture = 'clock',
+    [ValidateSet('clock', 'workqueue', 'delayed-work', 'vmalloc', 'timer',
+                 'rss-key', 'textsearch')][string]$Fixture = 'clock',
     [string]$BaseEsp = 'build/aarch64-robust-query/esp-aarch64',
     [string]$Firmware = 'build/aarch64-getcpu/edk2-aarch64-code.fd',
     [string]$KernelBtf = 'build/linux-btf-cache/vmlinux-6.8.0-31-generic',
@@ -36,6 +37,41 @@ $fixtureSpecs = @{
         AutoStopTicks = 500
         ManifestName = 'linux-ko-delayed-work-aarch64'
     }
+    vmalloc = @{
+        Source = 'tests/linux_vmalloc_ko_fixture.c'
+        Allowlist = @('module_layout', 'vmalloc', 'vzalloc', 'vfree')
+        DriverId = 65013
+        AutoStopTicks = 250
+        ManifestName = 'linux-ko-vmalloc-aarch64'
+        GeneralRegsOnly = $true
+        ExtraCompileArgs = @('-DLINUX_VMALLOC_KO_TEST_PAGES=4',
+                             '-DLINUX_VMALLOC_KO_ZERO_BYTES=257')
+    }
+    timer = @{
+        Source = 'tests/linux_timer_ko_fixture.c'
+        Allowlist = @('module_layout', 'init_timer_key', 'mod_timer',
+                      'timer_delete_sync')
+        DriverId = 65014
+        AutoStopTicks = 250
+        ManifestName = 'linux-ko-timer-aarch64'
+    }
+    'rss-key' = @{
+        Source = 'tests/linux_rss_key_ko_fixture.c'
+        Allowlist = @('module_layout', 'netdev_rss_key_fill')
+        DriverId = 65015
+        AutoStopTicks = 250
+        ManifestName = 'linux-ko-rss-key-aarch64'
+        GeneralRegsOnly = $true
+    }
+    textsearch = @{
+        Source = 'tests/linux_textsearch_ko_fixture.c'
+        Allowlist = @('module_layout', '__kmalloc', 'textsearch_register',
+                      'textsearch_unregister', 'textsearch_prepare',
+                      'textsearch_destroy', 'textsearch_find_continuous')
+        DriverId = 65016
+        AutoStopTicks = 300
+        ManifestName = 'linux-ko-textsearch-aarch64'
+    }
 }
 $fixtureSpec = $fixtureSpecs[$Fixture]
 $moduleTag = "driver:$($fixtureSpec.ManifestName)"
@@ -65,10 +101,19 @@ foreach ($required in @($base, $firmwarePath, $btfPath, $symvers, $kernelConfig,
     }
 }
 $ko = Join-Path $run $koFileName
-& $clang '--target=x86_64-unknown-linux-gnu' '-O2' '-ffreestanding' `
-    '-fno-stack-protector' '-fno-pic' '-fno-pie' '-mno-red-zone' `
-    '-fno-asynchronous-unwind-tables' '-fno-unwind-tables' '-c' `
-    $fixtureSource '-o' $ko
+$compileArgs = @(
+    '--target=x86_64-unknown-linux-gnu', '-O2', '-ffreestanding',
+    '-fno-stack-protector', '-fno-pic', '-fno-pie', '-mno-red-zone',
+    '-fno-asynchronous-unwind-tables', '-fno-unwind-tables'
+)
+if ($fixtureSpec.GeneralRegsOnly) {
+    $compileArgs += '-mgeneral-regs-only'
+}
+if ($fixtureSpec.ExtraCompileArgs) {
+    $compileArgs += $fixtureSpec.ExtraCompileArgs
+}
+$compileArgs += @('-c', $fixtureSource, '-o', $ko)
+& $clang @compileArgs
 if ($LASTEXITCODE) { throw "AArch64 Linux .ko $Fixture fixture compilation failed." }
 $allowlist = Join-Path $run 'allowlist.txt'
 [IO.File]::WriteAllLines(
@@ -154,6 +199,8 @@ $markers = @(
 $badPatterns = @(
     'KERNEL PANIC',
     'driver-compat: guest execution faulted',
+    'driver-compat: module rejected',
+    'ELF relocation/profile validation failed',
     'a64-driver-manager: start failed',
     'a64-driver-manager: launch failed',
     'aarch64 driver stop test: FAIL',
@@ -162,6 +209,10 @@ $badPatterns = @(
 function Test-Bad([string]$text) {
     foreach ($pattern in $badPatterns) {
         if ($text.Contains($pattern)) { return $true }
+    }
+    if ($text.Contains('driver-compat runner exit status = ') -and
+        -not $text.Contains('driver-compat runner exit status = 0')) {
+        return $true
     }
     return $false
 }

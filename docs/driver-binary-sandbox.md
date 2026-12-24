@@ -1,6 +1,6 @@
 # 原始内核驱动二进制兼容沙箱
 
-## AArch64-host Linux `.ko` runner 验收（clock/workqueue/delayed-work，2026-12-24）
+## AArch64-host Linux `.ko` runner 验收（七个合成 fixture，2026-12-24）
 
 AArch64 宿主上的 Linux `.ko` Ring 3 DBT runner 已完成运行时验收。新增
 `scripts/test-aarch64-linux-ko-qemu.ps1`：使用真实 Ubuntu 6.8.0-31
@@ -8,8 +8,10 @@ AArch64 宿主上的 Linux `.ko` Ring 3 DBT runner 已完成运行时验收。�
 `package-linux-driver-compat.py --target-isa aarch64` 从当前源码打包
 `EM_AARCH64` runner（DBT guest 为 x86-64 合成 `.ko`，自动停止），并为每个
 AArch64 纯软件 manifest 加入所需的一个 `mem_broker` 资源。脚本现通过
-`-Fixture clock|workqueue|delayed-work` 选择 fixture（默认 clock），并分别
-使用 driver id 65010/65011/65012、manifest 名和自动停止 250/250/500 ticks。
+`-Fixture clock|workqueue|delayed-work|vmalloc|timer|rss-key|textsearch`
+选择 fixture（默认 clock），并分别使用 driver id 65010..65016、manifest 名和
+自动停止 ticks（clock/workqueue/vmalloc/timer/rss-key 250，
+delayed-work 500，textsearch 300）。
 将其加入当前 AArch64 测试镜像副本后，标准
 `virt,gic-version=2,iommu=smmuv3` + ramfb QEMU 中：
 
@@ -22,24 +24,31 @@ AArch64 纯软件 manifest 加入所需的一个 `mem_broker` 资源。脚本现
   `driver-compat runner exit status = 0`（日志前缀为
   `[user:linux-ko-<fixture>-aarch64]`）
 
-workqueue 与 delayed-work fixture 各两次 tracked-script 运行均通过；clock
-fixture 在脚本重构后也回归通过。同一启动还通过 PL031 3-cycle driver
+workqueue 与 delayed-work fixture 各两次 tracked-script 运行均通过；本轮补充
+vmalloc（65013）、timer（65014）、rss-key（65015）、textsearch（65016），
+每个各两次 tracked-script 运行均通过；clock fixture 在最终脚本下也回归通过。
+vmalloc/rss-key 使用与 x86 fixture 构建一致的 `-mgeneral-regs-only`；缺少该
+flag 时两者在 AArch64 宿主上被 `ELF relocation/profile validation failed`/
+`module rejected` 拒绝。vmalloc 的完整 24 页/8193 字节测试超过 60 秒模块生命周期
+watchdog；`tests/linux_vmalloc_ko_fixture.c` 增加页数/字节数编译期宏，AArch64
+运行使用 4 页/257 字节缩减负载，宏默认值仍为 24/8193，默认配置编译产物与改动
+前 sha256 相同。所有新增 fixture 的启动均通过 PL031 3-cycle driver
 stop/restart、M11 和既有 AArch64 Linux getcpu/robust-list、prctl、mmap、
-execve markers，均无 panic、guest execution faulted 或 start failed。证据：
-clock 见 `build\aarch64-linux-ko-clock\script-run1.log`、`script-run2.log`、
-`serial-script-pass1.log`、`serial-script-pass2.log` 及重构后的
-`script-fixture-regression.log`/`serial-fixture-regression.log`；
-workqueue 见 `build\aarch64-linux-ko-workqueue\script-run1.log`、
-`script-run2.log`、`serial-script-pass1.log`、`serial-script-pass2.log`；
-delayed-work 见 `build\aarch64-linux-ko-delayed-work\script-run1.log`、
-`script-run2.log`、`serial-script-pass1.log`、`serial-script-pass2.log`。
+execve markers，无 panic、guest execution faulted、module rejected 或 start
+failed。证据：clock 见 `script-run1.log`、`script-run2.log`、
+`serial-script-pass1.log`、`serial-script-pass2.log` 及
+`script-final-pass2.log`；workqueue/delayed-work 见各自目录的
+`script-run1.log`、`script-run2.log`、`serial-script-pass1.log`、
+`serial-script-pass2.log`；vmalloc/timer/rss-key/textsearch 见
+`build\aarch64-linux-ko-<fixture>\script-final-pass1.log`、
+`script-final-pass2.log`、`serial-final-pass1.log`、`serial-final-pass2.log`。
 
-限制：仅验证 clock、workqueue 和 delayed-work 三种合成 fixture 的 AArch64
-宿主 guest init/orderly stop/exit 0；未验证 AArch64-host 的 vmalloc、timer、
-textsearch、rss-key 等其余 shim、真实 `.ko`、硬件中断、DMA 或模块组；
-runner 的 `mem_broker` 是 AArch64 manifest 策略所需，这些 fixture 未直接
-验证该 broker 的分配路径；runner、manifest 和镜像模块为本地 staging，未纳入
-默认 AArch64 构建。
+限制：七个 fixture 均为合成 Ubuntu 6.8 ABI 的 AArch64 宿主 guest init/
+orderly stop/exit 0；AArch64 vmalloc 仅验证 4 页/257 字节缩减负载，完整
+24 页/8193 字节路径仍仅由 x86 测试覆盖；未验证真实 `.ko`、硬件中断、DMA
+或模块组；runner 的 `mem_broker` 是 AArch64 manifest 策略所需，这些 fixture
+未直接验证该 broker 的分配路径；runner、manifest 和镜像模块为本地 staging，
+未纳入默认 AArch64 构建。
 
 ## AArch64-host Null.sys Windows 驱动 runner 启动与 endpoint I/O 验收（2026-12-24）
 
@@ -82,9 +91,9 @@ QEMU；默认基镜像需包含 PL031 driver-stop 测试，脚本同时检查其
 限制：仅验证 Null.sys 的 AArch64 宿主启动、DriverEntry、endpoint-active 和
 SystemBuffer offset 0 的 OPEN/WRITE/READ/QUERY_INFORMATION(class 5)/CLOSE；
 未验证 AArch64 端 PnP、Storport、真实硬件、其他 `.sys`、MDL/direct 或
-UserBuffer-only I/O；AArch64-host `.ko` runner 的 clock/workqueue/delayed-work
-验收见前文，其余 `.ko` 场景仍未验证。runner、manifest、driver-module 与
-客户端为本地 staging，未纳入默认 AArch64 构建。
+UserBuffer-only I/O；AArch64-host `.ko` runner 的七个合成 fixture 验收见前文，
+真实 `.ko`、硬件等场景仍未验证。runner、manifest、driver-module 与客户端为
+本地 staging，未纳入默认 AArch64 构建。
 
 ## volume.sys 与软件 PnP START/REMOVE（2026-12-24）
 
