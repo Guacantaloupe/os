@@ -1,4 +1,5 @@
 param(
+    [ValidateSet('clock', 'workqueue', 'delayed-work')][string]$Fixture = 'clock',
     [string]$BaseEsp = 'build/aarch64-robust-query/esp-aarch64',
     [string]$Firmware = 'build/aarch64-getcpu/edk2-aarch64-code.fd',
     [string]$KernelBtf = 'build/linux-btf-cache/vmlinux-6.8.0-31-generic',
@@ -8,6 +9,41 @@ param(
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
+$fixtureSpecs = @{
+    clock = @{
+        Source = 'tests/linux_clock_ko_fixture.c'
+        Allowlist = @('module_layout', 'ktime_get_real_ts64',
+                      'ktime_get_with_offset')
+        DriverId = 65010
+        AutoStopTicks = 250
+        ManifestName = 'linux-ko-clock-aarch64'
+    }
+    workqueue = @{
+        Source = 'tests/linux_workqueue_ko_fixture.c'
+        Allowlist = @('module_layout', 'alloc_workqueue', 'queue_work_on',
+                      '__flush_workqueue', 'destroy_workqueue')
+        DriverId = 65011
+        AutoStopTicks = 250
+        ManifestName = 'linux-ko-workqueue-aarch64'
+    }
+    'delayed-work' = @{
+        Source = 'tests/linux_delayed_work_ko_fixture.c'
+        Allowlist = @('module_layout', 'alloc_workqueue', 'destroy_workqueue',
+                      'init_timer_key', 'delayed_work_timer_fn',
+                      'queue_delayed_work_on', 'mod_delayed_work_on',
+                      'cancel_delayed_work_sync')
+        DriverId = 65012
+        AutoStopTicks = 500
+        ManifestName = 'linux-ko-delayed-work-aarch64'
+    }
+}
+$fixtureSpec = $fixtureSpecs[$Fixture]
+$moduleTag = "driver:$($fixtureSpec.ManifestName)"
+$manifestTag = "manifest:$moduleTag"
+$driverId = [uint32]$fixtureSpec.DriverId
+$runnerFileName = "$Fixture-test-runner.elf"
+$manifestFileName = "$Fixture-runner.manifest"
+$koFileName = "$Fixture-test.ko"
 $llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
 $clang = Join-Path $llvm 'clang.exe'
 $readobj = Join-Path $llvm 'llvm-readobj.exe'
@@ -16,60 +52,60 @@ $firmwarePath = (Resolve-Path -LiteralPath $Firmware).Path
 $btfPath = (Resolve-Path -LiteralPath $KernelBtf).Path
 $symvers = 'build/real-linux-ko-ubuntu-6.8.0-31/root/usr/src/linux-headers-6.8.0-31-generic/Module.symvers'
 $kernelConfig = 'build/real-linux-ko-ubuntu-6.8.0-31/root/boot/config-6.8.0-31-generic'
-$fixture = Join-Path $root 'tests/linux_clock_ko_fixture.c'
+$fixtureSource = Join-Path $root $fixtureSpec.Source
 $label = [DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff')
 $run = Join-Path $root "build/aarch64-linux-ko-qemu/$label"
 $esp = Join-Path $run 'esp-aarch64'
 $log = Join-Path $run 'serial.log'
 New-Item -ItemType Directory -Force -Path $run | Out-Null
 foreach ($required in @($base, $firmwarePath, $btfPath, $symvers, $kernelConfig,
-                        $fixture, $clang, $readobj)) {
+                        $fixtureSource, $clang, $readobj)) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Required AArch64 Linux .ko test input is missing: $required"
     }
 }
-$ko = Join-Path $run 'clock-test.ko'
+$ko = Join-Path $run $koFileName
 & $clang '--target=x86_64-unknown-linux-gnu' '-O2' '-ffreestanding' `
     '-fno-stack-protector' '-fno-pic' '-fno-pie' '-mno-red-zone' `
     '-fno-asynchronous-unwind-tables' '-fno-unwind-tables' '-c' `
-    $fixture '-o' $ko
-if ($LASTEXITCODE) { throw 'AArch64 Linux .ko clock fixture compilation failed.' }
+    $fixtureSource '-o' $ko
+if ($LASTEXITCODE) { throw "AArch64 Linux .ko $Fixture fixture compilation failed." }
 $allowlist = Join-Path $run 'allowlist.txt'
 [IO.File]::WriteAllLines(
     $allowlist,
-    [string[]]@('module_layout', 'ktime_get_real_ts64', 'ktime_get_with_offset'),
+    [string[]]$fixtureSpec.Allowlist,
     [Text.UTF8Encoding]::new($false))
-$runner = Join-Path $run 'clock-test-runner.elf'
+$runner = Join-Path $run $runnerFileName
 python 'scripts/package-linux-driver-compat.py' $ko $symvers `
     --allowlist $allowlist `
     --vermagic '6.8.0-31-generic SMP preempt mod_unload modversions ' `
     --profile-id 0x680031 --target-isa aarch64 `
     --kernel-config $kernelConfig --fentry-no-consumer `
-    --test-auto-stop-after-ticks 250 --kernel-btf $btfPath `
-    --output $runner
-if ($LASTEXITCODE) { throw 'AArch64 Linux .ko runner packaging failed.' }
+    --test-auto-stop-after-ticks $fixtureSpec.AutoStopTicks `
+    --kernel-btf $btfPath --output $runner
+if ($LASTEXITCODE) { throw "AArch64 Linux .ko $Fixture runner packaging failed." }
 $headerText = (& $readobj '--file-headers' $runner) -join "`n"
 if ($headerText -notmatch '(?m)^\s*Entry: 0x([0-9a-fA-F]+)\s*$') {
     throw 'Could not read the AArch64 Linux .ko runner entry address.'
 }
 $entry = [Convert]::ToUInt64($Matches[1], 16)
-$manifestConfig = Join-Path $run 'clock-runner.manifest.json'
+$manifestConfig = Join-Path $run "$Fixture-runner.manifest.json"
 @{
-    id = 65010
-    name = 'linux-ko-clock-aarch64'
-    image_module = 'driver:linux-ko-clock-aarch64'
+    id = $driverId
+    name = $fixtureSpec.ManifestName
+    image_module = $moduleTag
     entry = $entry
     user_stack = 2147483648
     resources = @(
         @{ type = 'mem_broker'; rights = @('write'); arg0 = 4 }
     )
 } | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath $manifestConfig -Encoding ASCII
-$manifest = Join-Path $run 'clock-runner.manifest'
+$manifest = Join-Path $run $manifestFileName
 node 'scripts/make-driver-manifest.js' --arch aarch64 $manifestConfig $manifest
-if ($LASTEXITCODE) { throw 'AArch64 Linux .ko driver manifest generation failed.' }
+if ($LASTEXITCODE) { throw "AArch64 Linux .ko $Fixture driver manifest generation failed." }
 Copy-Item -LiteralPath $base -Destination $esp -Recurse -Force
-Copy-Item -LiteralPath $runner -Destination (Join-Path $esp 'clock-test-runner.elf') -Force
-Copy-Item -LiteralPath $manifest -Destination (Join-Path $esp 'clock-runner.manifest') -Force
+Copy-Item -LiteralPath $runner -Destination (Join-Path $esp $runnerFileName) -Force
+Copy-Item -LiteralPath $manifest -Destination (Join-Path $esp $manifestFileName) -Force
 $config = Join-Path $esp 'limine.conf'
 $text = [IO.File]::ReadAllText($config)
 $template = [regex]::Replace(
@@ -77,10 +113,10 @@ $template = [regex]::Replace(
     '(?m)^([ \t]*(?:path|module_path|dtb_path):[ \t]*\S+)#[0-9a-f]{128}([ \t]*\r?$)',
     '$1$2')
 $extra = @(
-    'module_path: boot():/clock-test-runner.elf',
-    'module_string: driver:linux-ko-clock-aarch64',
-    'module_path: boot():/clock-runner.manifest',
-    'module_string: manifest:driver:linux-ko-clock-aarch64'
+    "module_path: boot():/$runnerFileName",
+    "module_string: $moduleTag",
+    "module_path: boot():/$manifestFileName",
+    "module_string: $manifestTag"
 ) -join "`n"
 [IO.File]::WriteAllText(
     (Join-Path $run 'limine-template.conf'),
@@ -110,7 +146,7 @@ $arguments = @(
 $process = Start-Process -FilePath $qemu -ArgumentList $arguments -PassThru -WindowStyle Hidden
 $markers = @(
     'aarch64 driver stop test: PASS',
-    'a64-driver-manager: accepted manifest:driver:linux-ko-clock-aarch64 (id 65010)',
+    "a64-driver-manager: accepted manifest:$moduleTag (id $driverId)",
     'driver-compat: guest init completed',
     'driver-compat: orderly stop completed',
     'driver-compat runner exit status = 0',
@@ -151,11 +187,11 @@ try {
     foreach ($marker in $markers) {
         if (-not $text.Contains($marker)) { $all = $false }
     }
-    Write-Output "accepted_seen=$($text.Contains('driver:linux-ko-clock-aarch64')) init_seen=$($text.Contains('driver-compat: guest init completed')) orderly_seen=$($text.Contains('driver-compat: orderly stop completed')) exit0_seen=$($text.Contains('driver-compat runner exit status = 0')) m11_seen=$($text.Contains('M11-OK')) pl031_test_seen=$($text.Contains('aarch64 driver stop test: PASS')) all=$all bad=$bad"
+    Write-Output "fixture=$Fixture accepted_seen=$($text.Contains($moduleTag)) init_seen=$($text.Contains('driver-compat: guest init completed')) orderly_seen=$($text.Contains('driver-compat: orderly stop completed')) exit0_seen=$($text.Contains('driver-compat runner exit status = 0')) m11_seen=$($text.Contains('M11-OK')) pl031_test_seen=$($text.Contains('aarch64 driver stop test: PASS')) all=$all bad=$bad"
     if ($bad -or -not $all) {
-        throw "AArch64-host Linux .ko runner did not pass; inspect $log"
+        throw "AArch64-host Linux .ko runner ($Fixture) did not pass; inspect $log"
     }
-    Write-Output "AArch64-host Linux .ko runner QEMU PASS; serial log: $log"
+    Write-Output "AArch64-host Linux .ko runner ($Fixture) QEMU PASS; serial log: $log"
 } finally {
     if ($process -and -not $process.HasExited) {
         Stop-Process -Id $process.Id -Force -ErrorAction SilentlyContinue
