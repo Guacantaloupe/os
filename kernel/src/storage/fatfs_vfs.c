@@ -42,6 +42,90 @@ typedef struct {
     uint8_t read_only;
 } fatfs_file_t;
 
+static int fatfs_is_leap_year(int year) {
+    return (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+}
+
+static int fatfs_days_in_month(int year, int month) {
+    static const int days[12] = {
+        31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31
+    };
+    if (month < 1 || month > 12) return 0;
+    return days[month - 1] + (month == 2 && fatfs_is_leap_year(year) ? 1 : 0);
+}
+
+static uint64_t fatfs_datetime_to_unix(uint16_t date, uint16_t time) {
+    int year = 1980 + ((date >> 9) & 0x7FU);
+    int month = (date >> 5) & 0x0FU;
+    int day = date & 0x1FU;
+    int hour = (time >> 11) & 0x1FU;
+    int minute = (time >> 5) & 0x3FU;
+    int second = (time & 0x1FU) * 2;
+    if (!date || month < 1 || month > 12 || day < 1 ||
+        day > fatfs_days_in_month(year, month) || hour > 23 ||
+        minute > 59 || second > 59)
+        return 0;
+    uint64_t days = 0;
+    for (int y = 1970; y < year; ++y)
+        days += 365U + (fatfs_is_leap_year(y) ? 1U : 0U);
+    for (int m = 1; m < month; ++m)
+        days += (uint64_t)fatfs_days_in_month(year, m);
+    days += (uint64_t)(day - 1);
+    return ((days * 24U + (uint64_t)hour) * 60U + (uint64_t)minute) * 60U +
+           (uint64_t)second;
+}
+
+static int fatfs_unix_to_datetime(uint64_t seconds, uint16_t *date,
+                                  uint16_t *time) {
+    if (!date || !time || seconds < 315532800ULL) return -1;
+    uint64_t days = seconds / 86400U;
+    uint64_t remainder = seconds % 86400U;
+    int year = 1970;
+    while (year <= 2107) {
+        uint64_t year_days = 365U + (fatfs_is_leap_year(year) ? 1U : 0U);
+        if (days < year_days) break;
+        days -= year_days;
+        ++year;
+    }
+    if (year < 1980 || year > 2107) return -1;
+    int month = 1;
+    while (month <= 12) {
+        uint64_t month_days =
+            (uint64_t)fatfs_days_in_month(year, month);
+        if (days < month_days) break;
+        days -= month_days;
+        ++month;
+    }
+    if (month > 12) return -1;
+    int day = (int)days + 1;
+    int hour = (int)(remainder / 3600U);
+    remainder %= 3600U;
+    int minute = (int)(remainder / 60U);
+    int second = (int)(remainder % 60U);
+    *date = (uint16_t)(((year - 1980) << 9) | (month << 5) | day);
+    *time = (uint16_t)((hour << 11) | (minute << 5) | (second / 2));
+    return 0;
+}
+
+static uint32_t fatfs_mode_from_attrs(uint8_t attributes) {
+    int is_directory = (attributes & AM_DIR) != 0;
+    int read_only = (attributes & AM_RDO) != 0;
+    uint32_t type = is_directory ? 0040000U : 0100000U;
+    uint32_t permissions = is_directory
+        ? (read_only ? 0555U : 0755U)
+        : (read_only ? 0444U : 0644U);
+    return type | permissions;
+}
+
+static void fatfs_set_node_times(vfs_node_info_t *info, uint16_t date,
+                                 uint16_t time) {
+    uint64_t stamp = fatfs_datetime_to_unix(date, time);
+    info->atime = stamp;
+    info->mtime = stamp;
+    info->ctime = stamp;
+    info->birthtime = 0;
+}
+
 /* FAT has no inode numbers. The short directory entry's sector and offset
  * identify an open file. FatFs rejects renaming or deleting open files when
  * FF_FS_LOCK is enabled. Capture the location before its window is reused. */
@@ -139,6 +223,10 @@ static int fatfs_stat(void *context, const char *path, vfs_node_info_t *info) {
         info->flags = VFS_NODE_DIRECTORY;
         info->inode = 0;
         info->mode = 0040000U | 0755U;
+        info->atime = 0;
+        info->mtime = 0;
+        info->ctime = 0;
+        info->birthtime = 0;
         return 0;
     }
     char *drive_path = fatfs_path(context, path);
@@ -150,8 +238,8 @@ static int fatfs_stat(void *context, const char *path, vfs_node_info_t *info) {
     info->size = stat.fsize;
     info->flags = (stat.fattrib & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
     info->inode = 0;
-    info->mode = (stat.fattrib & AM_DIR) ? 0040000U | 0755U
-                                         : 0100000U | 0644U;
+    info->mode = fatfs_mode_from_attrs(stat.fattrib);
+    fatfs_set_node_times(info, stat.fdate, stat.ftime);
     return 0;
 }
 
@@ -161,8 +249,11 @@ static int fatfs_fstat(void *opaque, vfs_node_info_t *info) {
     info->size = file->obj.objsize;
     info->flags = (file->obj.attr & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
     info->inode = ((fatfs_file_t *)opaque)->inode;
-    info->mode = (file->obj.attr & AM_DIR) ? 0040000U | 0755U
-                                           : 0100000U | 0644U;
+    info->mode = fatfs_mode_from_attrs(file->obj.attr);
+    info->atime = 0;
+    info->mtime = 0;
+    info->ctime = 0;
+    info->birthtime = 0;
     return 0;
 }
 
@@ -170,6 +261,36 @@ static int fatfs_sync(void *opaque, int data_only) {
     (void)data_only;
     if (!opaque) return -1;
     return f_sync(&((fatfs_file_t *)opaque)->file) == FR_OK ? 0 : -1;
+}
+
+static int fatfs_chmod(void *context, const char *path, uint32_t mode) {
+    fatfs_mount_context_t *mount = context;
+    if (!mount || mount->read_only || !path) return -1;
+    char *drive_path = fatfs_path(context, path);
+    if (!drive_path) return -1;
+    BYTE attributes = (mode & 0222U) ? 0 : AM_RDO;
+    FRESULT result = f_chmod(drive_path, attributes, AM_RDO);
+    kfree(drive_path);
+    return result == FR_OK ? 0 : -1;
+}
+
+static int fatfs_set_times(void *context, const char *path,
+                           const vfs_node_info_t *times) {
+    fatfs_mount_context_t *mount = context;
+    if (!mount || mount->read_only || !path || !times) return -1;
+    uint16_t date = 0;
+    uint16_t time = 0;
+    if (fatfs_unix_to_datetime(times->mtime, &date, &time) != 0)
+        return -1;
+    char *drive_path = fatfs_path(context, path);
+    if (!drive_path) return -1;
+    FILINFO info;
+    memset(&info, 0, sizeof(info));
+    info.fdate = date;
+    info.ftime = time;
+    FRESULT result = f_utime(drive_path, &info);
+    kfree(drive_path);
+    return result == FR_OK ? 0 : -1;
 }
 
 static int fatfs_truncate(void *opaque, uint64_t size) {
@@ -213,8 +334,8 @@ static int fatfs_readdir(void *opaque, vfs_dirent_t *entry) {
     entry->node.size = info.fsize;
     entry->node.flags = (info.fattrib & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
     entry->node.inode = 0;
-    entry->node.mode = (info.fattrib & AM_DIR) ? 0040000U | 0755U
-                                               : 0100000U | 0644U;
+    entry->node.mode = fatfs_mode_from_attrs(info.fattrib);
+    fatfs_set_node_times(&entry->node, info.fdate, info.ftime);
     return 1;
 }
 
@@ -296,6 +417,8 @@ static const vfs_backend_t fatfs_backend = {
     .readdir = fatfs_readdir,
     .closedir = fatfs_closedir,
     .mkdir = fatfs_mkdir,
+    .chmod = fatfs_chmod,
+    .set_times = fatfs_set_times,
     .unlink = fatfs_unlink,
     .rename = fatfs_rename,
     .fstat = fatfs_fstat,

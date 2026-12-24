@@ -152,6 +152,10 @@ static int module_info_path(const char *path, vfs_node_info_t *info) {
         info->inode = 1;
         info->mode = 0040555U;
         info->flags = VFS_NODE_DIRECTORY;
+        info->atime = 0;
+        info->mtime = 0;
+        info->ctime = 0;
+        info->birthtime = 0;
         return 0;
     }
     char tag[128];
@@ -164,6 +168,10 @@ static int module_info_path(const char *path, vfs_node_info_t *info) {
     info->inode = inode;
     info->mode = 0100444U;
     info->flags = 0;
+    info->atime = 0;
+    info->mtime = 0;
+    info->ctime = 0;
+    info->birthtime = 0;
     return 0;
 }
 
@@ -180,6 +188,10 @@ static int module_fstat(void *opaque, vfs_node_info_t *info) {
     info->inode = file->inode;
     info->mode = 0100444U;
     info->flags = 0;
+    info->atime = 0;
+    info->mtime = 0;
+    info->ctime = 0;
+    info->birthtime = 0;
     return 0;
 }
 

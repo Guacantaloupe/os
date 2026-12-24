@@ -146,6 +146,47 @@ static int verify_lwext4_vfs_write(const char *path) {
     return ok ? 0 : -1;
 }
 
+static int verify_fatfs_vfs_metadata(const char *path) {
+    static const char payload[] = "fatfs metadata verified\r\n";
+    vfs_file_t *file = 0;
+    size_t done = 0;
+    int ok = vfs_open(path, VFS_OPEN_WRITE | VFS_OPEN_CREATE |
+                             VFS_OPEN_TRUNCATE, &file) == 0;
+    if (ok) {
+        ok = vfs_write(file, payload, sizeof(payload) - 1, &done) == 0 &&
+             done == sizeof(payload) - 1 && vfs_sync(file, 0) == 0;
+        if (vfs_close(file) != 0) ok = 0;
+    }
+    vfs_node_info_t info;
+    memset(&info, 0, sizeof(info));
+    if (ok) ok = vfs_stat(path, &info) == 0;
+    if (ok) {
+        vfs_node_info_t times = info;
+        times.mtime = 1700000000ULL;
+        times.atime = times.mtime;
+        times.ctime = times.mtime;
+        times.birthtime = 0;
+        ok = vfs_set_times(path, &times) == 0;
+    }
+    if (ok) {
+        memset(&info, 0, sizeof(info));
+        ok = vfs_stat(path, &info) == 0 && info.mtime == 1700000000ULL;
+    }
+    uint32_t writable_mode = info.mode;
+    if (ok) ok = vfs_chmod(path, writable_mode & ~0222U) == 0;
+    if (ok) {
+        memset(&info, 0, sizeof(info));
+        ok = vfs_stat(path, &info) == 0 && (info.mode & 0222U) == 0;
+    }
+    if (ok) ok = vfs_chmod(path, writable_mode | 0200U) == 0;
+    if (ok) {
+        memset(&info, 0, sizeof(info));
+        ok = vfs_stat(path, &info) == 0 && (info.mode & 0200U) != 0;
+    }
+    if (vfs_unlink(path) != 0) ok = 0;
+    return ok ? 0 : -1;
+}
+
 /* Home directories are created by the supervisor before applications start. */
 static int prepare_home_directory(const char *path) {
     vfs_node_info_t info;
@@ -2568,6 +2609,10 @@ void kmain(void) {
         FRESULT fat_result = fatfs_mount_root();
         if (fat_result == FR_OK && fatfs_vfs_register_root() == 0) {
             kprintf("storage: FatFs FAT12 RAM boot volume mounted at /\n");
+            if (verify_fatfs_vfs_metadata("/fatfs-metadata-test.txt") == 0)
+                kprintf("storage: FatFs VFS timestamp/attribute PASS\n");
+            else
+                kprintf("storage: FatFs VFS timestamp/attribute FAIL\n");
         } else {
             fatfs_unmount_root();
             kprintf("storage: FAT12 boot volume could not mount (FatFs=%u)\n",

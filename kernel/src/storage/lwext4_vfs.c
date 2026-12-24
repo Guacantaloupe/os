@@ -330,6 +330,10 @@ static int lwext4_fstat(void *opaque, vfs_node_info_t *info) {
     info->flags = (file->mode & EXT4_INODE_MODE_TYPE_MASK) ==
                           EXT4_INODE_MODE_DIRECTORY
                       ? VFS_NODE_DIRECTORY : 0;
+    info->atime = 0;
+    info->mtime = 0;
+    info->ctime = 0;
+    info->birthtime = 0;
     return 0;
 }
 
@@ -464,6 +468,10 @@ static int lwext4_read_dir(void *opaque, vfs_dirent_t *entry) {
                            : EXT4_INODE_MODE_FILE | 0644U;
     entry->node.flags = source->inode_type == EXT4_DE_DIR
                             ? VFS_NODE_DIRECTORY : 0;
+    entry->node.atime = 0;
+    entry->node.mtime = 0;
+    entry->node.ctime = 0;
+    entry->node.birthtime = 0;
     return 1;
 }
 

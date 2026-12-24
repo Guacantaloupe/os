@@ -76,7 +76,7 @@ compatibility. The machine-readable component inventory is
   a result mismatch or panic. This is bounded: absolute ASCII paths only (up to
   260 wide characters), eight concurrent searches, no relative/drive/UNC/reparse
   handling, no 8.3 alternate names, and timestamps come from VFS for lwext4
-  files (FAT/other backends and directories created by mkdir can be zero). The
+  files (other backends and directories created by mkdir can be zero). The
   Win32 smoke stack was enlarged from one 4 KiB page to 16 pages
   (64 KiB) for the deeper test call chain; general Windows process stack sizing
   is unchanged.
@@ -93,7 +93,7 @@ compatibility. The machine-readable component inventory is
   Limits: only Standard/Basic, NameMatch and a null filter; the three additional
   flags do not alter behavior; Basic does not change field layout or truncate
   alternate names; the existing eight search contexts, ASCII paths and VFS
-  timestamps still apply (FAT/other backends zero); no new kernel syscall; only
+  timestamps still apply (other backends zero); no new kernel syscall; only
   x86-64 Win32; the existing
   smoke result mask is unchanged.
 - The Win32 file subset exports `SetFileAttributesW/A` (kernel32 exports 141)
@@ -116,9 +116,31 @@ compatibility. The machine-readable component inventory is
   mapped to VFS mode; restoring writable only adds owner-write 0200 and does
   not restore group/other write bits or ACLs; other attributes are not
   persisted; directory readonly behavior, real read-only open/write denial and
-  FAT chmod (backend unsupported) were not runtime-tested; no ACL/security
+  FAT paths were not runtime-tested through Win32; no ACL/security
   descriptor/hidden/system/reparse support; only x86-64 Win32; the existing
   smoke result mask is unchanged.
+- FAT VFS metadata now exposes timestamps and read-only attributes. FatFs was
+  built with FF_USE_CHMOD=1 so f_chmod/f_utime exist in the x86_64 and AArch64
+  archives. fatfs_stat converts FILINFO fdate/ftime (1980-2107, two-second
+  resolution) to Unix seconds for atime/mtime/ctime and maps AM_RDO into the
+  readonly mode bits; fatfs_chmod calls f_chmod and fatfs_set_times calls
+  f_utime (mtime only). fatfs_fstat/readdir and lwext4 fstat/readdir plus
+  module_vfs stat/fstat explicitly initialize the timestamp fields. A boot
+  self-test creates /fatfs-metadata-test.txt on the root FAT12 volume, sets
+  mtime=1700000000, reads it back, toggles read-only and restores write mode,
+  removes the file, and prints
+  `storage: FatFs VFS timestamp/attribute PASS`. Two full QEMU boots passed the
+  marker, UCRT-loaded-15-modules/PASS, M9/M10 with no panic or result mismatch;
+  the AArch64 kernel compiled. Evidence: build/fatfs-meta/run-fatfs-meta-pass1.log
+  and pass2.log, serial-fatfs-meta-pass1.log and pass2.log,
+  build/kernel-fatfs-meta.log, build/aarch64-kernel-fatfs-meta.log, and the
+  build/fatfs-rebuild-{x86,aarch64}.err logs. Limits: FAT timestamps are
+  two-second resolution, atime/ctime derive from mtime and birthtime is zero;
+  f_utime writes only mtime; fatfs_fstat still reports zero times; FAT writes
+  use FF_FS_NORTC default dates unless explicitly set; Win32 GetFileTime/
+  SetFileTime/SetFileAttributes on FAT paths were not end-to-end tested because
+  the Win32 smoke scope remains /ext; FAT FindFirst attributes come from
+  kernel32 enumeration/vfs_stat, not directly from DIR entries.
 - The Win32 user-mode file subset now exports `GetFileAttributesExW` and
   `GetFileAttributesExA`. `win32_find.h` defines the AMD64 36-byte
   `win32_file_attribute_data_t` layout; the shim reuses `FindFirstFileW` to copy
@@ -134,7 +156,7 @@ compatibility. The machine-readable component inventory is
   kernel32 and smoke pass all existing markers plus the new marker and M10 with
   no result mismatch or panic. Limits: standard info level only; the existing
   eight search contexts, ASCII paths and FindFirstFile timestamp semantics
-  apply; timestamps come from the VFS enumeration (FAT/other backends zero); no
+  apply; timestamps come from the VFS enumeration (other backends zero); no
   ACL/security descriptors or AArch64 Win32.
 - The Win32 user-mode file subset also exports the legacy `GetFileSize` and
   `SetFilePointer` wrappers (kernel32 exports 129). `GetFileSize` delegates to
@@ -196,7 +218,8 @@ compatibility. The machine-readable component inventory is
   serial-filetime-pass1.log and pass2.log, build-evidence.txt,
   build/kernel-win32-filetime.log, build/build-lwext4-x86_64-timestamps.log,
   build/build-lwext4-aarch64-timestamps.log, and
-  build/aarch64-kernel-timestamps.log. Limits: lwext4 only (FAT/other backends
+  build/aarch64-kernel-timestamps.log. Limits: lwext4 and FAT provide times
+  (FAT uses 2-second resolution and only mtime is writable; other backends
   return zero); timestamps update at write/create/truncate/append open rather
   than every write/close or read; 32-bit Unix seconds without subsecond/timezone/
   leap-second handling; path-stat lookup means rename may lose handle times;
@@ -245,7 +268,8 @@ compatibility. The machine-readable component inventory is
   serial-settime-pass1.log and pass2.log, build-evidence.txt,
   build/kernel-win32-settime.log, build/build-lwext4-x86_64-settime.log,
   build/build-lwext4-aarch64-settime.log, and build/aarch64-kernel-settime.log.
-  Limits: lwext4 only (FAT/other backends fail); ext2 creation uses a ctime
+  Limits: lwext4 and FAT support set_times (FAT writes mtime only); other
+  backends fail; ext2 creation uses a ctime
   alias and crtime write failure is ignored; normal write-open ctime updates can
   shift creation that relies on the ctime fallback; SetFileTime does not
   independently advance ctime (only writes it with creation); only process
