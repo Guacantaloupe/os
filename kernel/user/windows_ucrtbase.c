@@ -54,6 +54,12 @@ extern void __cdecl ExitProcess(uint32_t exit_code);
 #define UCRT_FLOAT_PRECISION_MAX 128
 #define UCRT_FLOAT_CONTENT_MAX 256
 #define UCRT_FLOAT_DIGIT_MAX (UCRT_FLOAT_PRECISION_MAX + 2U)
+#define UCRT_LONG_MAX 2147483647L
+#define UCRT_LONG_MIN (-2147483647L - 1L)
+#define UCRT_ULONG_MAX 4294967295UL
+#define UCRT_LLONG_MAX 9223372036854775807LL
+#define UCRT_LLONG_MIN (-9223372036854775807LL - 1LL)
+#define UCRT_ULLONG_MAX 18446744073709551615ULL
 
 #define UCRT_STREAM_MAGIC 0x55435254U
 #define UCRT_STREAM_READ 1U
@@ -1057,6 +1063,133 @@ UCRT_API void *__cdecl bsearch(const void *key, const void *base,
             return (void *)(bytes + middle * size);
     }
     return 0;
+}
+
+static int ucrt_convert_digit(char character) {
+    if (character >= '0' && character <= '9') return character - '0';
+    if (character >= 'a' && character <= 'z') return character - 'a' + 10;
+    if (character >= 'A' && character <= 'Z') return character - 'A' + 10;
+    return -1;
+}
+
+static int ucrt_convert_space(char character) {
+    return character == ' ' || character == '\t' || character == '\n' ||
+           character == '\v' || character == '\f' || character == '\r';
+}
+
+static uint64_t ucrt_convert_parse(const char *text, int base, char **endptr,
+                                   int *negative, int *overflow) {
+    const char *start = text;
+    *negative = 0;
+    *overflow = 0;
+    if (!text || base < 0 || base == 1 || base > 36) {
+        if (endptr) *endptr = (char *)text;
+        return 0;
+    }
+    while (ucrt_convert_space(*text)) ++text;
+    if (*text == '+' || *text == '-') {
+        *negative = *text == '-';
+        ++text;
+    }
+    if (base == 0) {
+        if (text[0] == '0' && (text[1] == 'x' || text[1] == 'X') &&
+            ucrt_convert_digit(text[2]) >= 0 &&
+            ucrt_convert_digit(text[2]) < 16) {
+            base = 16;
+            text += 2;
+        } else if (text[0] == '0') {
+            base = 8;
+        } else {
+            base = 10;
+        }
+    } else if (base == 16 && text[0] == '0' &&
+               (text[1] == 'x' || text[1] == 'X') &&
+               ucrt_convert_digit(text[2]) >= 0 &&
+               ucrt_convert_digit(text[2]) < 16) {
+        text += 2;
+    }
+    uint64_t value = 0;
+    int any = 0;
+    for (;;) {
+        int digit = ucrt_convert_digit(*text);
+        if (digit < 0 || digit >= base) break;
+        any = 1;
+        if (value > (UINT64_MAX - (uint64_t)digit) / (uint64_t)base) {
+            *overflow = 1;
+        } else {
+            value = value * (uint64_t)base + (uint64_t)digit;
+        }
+        ++text;
+    }
+    if (!any) {
+        if (endptr) *endptr = (char *)start;
+        return 0;
+    }
+    if (endptr) *endptr = (char *)text;
+    return value;
+}
+
+UCRT_API long __cdecl strtol(const char *text, char **endptr, int base) {
+    int negative = 0;
+    int overflow = 0;
+    uint64_t value =
+        ucrt_convert_parse(text, base, endptr, &negative, &overflow);
+    if (overflow) return negative ? UCRT_LONG_MIN : UCRT_LONG_MAX;
+    if (negative) {
+        if (value >= 0x80000000ULL) return UCRT_LONG_MIN;
+        return -(long)value;
+    }
+    if (value > 0x7FFFFFFFULL) return UCRT_LONG_MAX;
+    return (long)value;
+}
+
+UCRT_API unsigned long __cdecl strtoul(const char *text, char **endptr,
+                                       int base) {
+    int negative = 0;
+    int overflow = 0;
+    uint64_t value =
+        ucrt_convert_parse(text, base, endptr, &negative, &overflow);
+    if (overflow || value > 0xFFFFFFFFULL) return UCRT_ULONG_MAX;
+    uint32_t result = (uint32_t)value;
+    if (negative) result = (uint32_t)(0U - result);
+    return (unsigned long)result;
+}
+
+UCRT_API long long __cdecl strtoll(const char *text, char **endptr, int base) {
+    int negative = 0;
+    int overflow = 0;
+    uint64_t value =
+        ucrt_convert_parse(text, base, endptr, &negative, &overflow);
+    if (overflow) return negative ? UCRT_LLONG_MIN : UCRT_LLONG_MAX;
+    if (negative) {
+        if (value >= 0x8000000000000000ULL) return UCRT_LLONG_MIN;
+        return -(long long)value;
+    }
+    if (value > 0x7FFFFFFFFFFFFFFFULL) return UCRT_LLONG_MAX;
+    return (long long)value;
+}
+
+UCRT_API unsigned long long __cdecl strtoull(const char *text, char **endptr,
+                                             int base) {
+    int negative = 0;
+    int overflow = 0;
+    uint64_t value =
+        ucrt_convert_parse(text, base, endptr, &negative, &overflow);
+    if (overflow) return UCRT_ULLONG_MAX;
+    if (negative) value = 0U - value;
+    return (unsigned long long)value;
+}
+
+UCRT_API int __cdecl atoi(const char *text) {
+    return (int)strtol(text, 0, 10);
+}
+
+UCRT_API long __cdecl atol(const char *text) {
+    return strtol(text, 0, 10);
+}
+
+UCRT_API long long __cdecl atoll(const char *text) {
+    return strtoll(text, 0, 10);
 }
 
 static void ucrt_write_integer(ucrt_writer_t *writer, uint64_t value,

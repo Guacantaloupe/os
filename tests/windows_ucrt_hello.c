@@ -210,6 +210,34 @@ static const char *ucrt_float_format_check(void) {
     return 0;
 }
 
+static const char *ucrt_convert_check(void) {
+    char *end = 0;
+    if (atoi("  -42xyz") != -42) return "atoi";
+    if (atol("123456") != 123456L) return "atol";
+    if (atoll("-1234567890123") != -1234567890123LL) return "atoll";
+    if (strtol("0x1f", &end, 0) != 31 || *end != 0) return "strtol hex";
+    if (strtol("077", &end, 0) != 63 || *end != 0) return "strtol octal";
+    if (strtol("123abc", &end, 10) != 123 || *end != 'a')
+        return "strtol endptr";
+    if (strtol("  +2a", &end, 16) != 42 || *end != 0)
+        return "strtol hex sign";
+    if (strtoul("4294967295", &end, 10) != 4294967295UL)
+        return "strtoul max";
+    if (strtoul("-1", &end, 10) != 4294967295UL)
+        return "strtoul negative";
+    if (strtoull("18446744073709551615", &end, 10) !=
+        18446744073709551615ULL) return "strtoull max";
+    if (strtoll("-9223372036854775808", &end, 10) !=
+        (-9223372036854775807LL - 1LL)) return "strtoll min";
+    if (strtoll("9223372036854775807", &end, 10) !=
+        9223372036854775807LL) return "strtoll max";
+    if (strtol("999999999999999999999", &end, 10) != 2147483647L)
+        return "strtol overflow";
+    if (strtol("-999999999999999999999", &end, 10) !=
+        (-2147483647L - 1L)) return "strtol negative overflow";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -321,6 +349,10 @@ int main(int argc, char **argv) {
     const char *float_error = ucrt_float_format_check();
     if (float_error) return fail(float_error);
     printf("ucrt features: float\n");
+
+    const char *convert_error = ucrt_convert_check();
+    if (convert_error) return fail(convert_error);
+    printf("ucrt features: convert\n");
 
     printf("ucrt features: PASS\n");
     return 0;

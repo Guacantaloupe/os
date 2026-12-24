@@ -96,7 +96,10 @@ $sets = @(
     @{ Name = 'api-ms-win-crt-time-l1-1-0'; Base = '0x208000000';
        Exports = @('__daylight', '__timezone', '__tzname', '_tzset') },
     @{ Name = 'api-ms-win-crt-utility-l1-1-0'; Base = '0x209000000';
-       Exports = @('bsearch', 'qsort') }
+       Exports = @('bsearch', 'qsort') },
+    @{ Name = 'api-ms-win-crt-convert-l1-1-0'; Base = '0x20A000000';
+       Exports = @('atoi', 'atol', 'atoll', 'strtol', 'strtoll', 'strtoul',
+                   'strtoull') }
 )
 
 foreach ($set in $sets) {
@@ -124,13 +127,14 @@ $requiredExports = @(
     '_initialize_narrow_environment', '_initialize_wide_environment',
     '_initterm', '_initterm_e', '_set_app_type',
     '_set_invalid_parameter_handler', '_set_new_mode', '_tzset',
-    'abort', 'bsearch', 'calloc', 'clearerr', 'exit', 'fclose', 'feof',
+    'abort', 'atoi', 'atol', 'atoll', 'bsearch', 'calloc', 'clearerr', 'exit',
+    'fclose', 'feof',
     'ferror', 'fflush', 'fgetc', 'fgets', 'fopen', 'free', 'fputc', 'fputs',
     'fread', 'fseek', 'ftell', 'fwrite', 'malloc', 'memchr', 'memcmp',
     'memcpy', 'memmove', 'memset', 'puts', 'qsort', 'rewind', 'setvbuf',
     'signal', 'strcat', 'strchr',
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
-    'strrchr', 'strstr'
+    'strrchr', 'strstr', 'strtol', 'strtoll', 'strtoul', 'strtoull'
 )
 if ($ucrtReport -notmatch '(?m)^Format: COFF-x86-64\s*$' -or
     $ucrtReport -notmatch 'IMAGE_FILE_DLL') {
