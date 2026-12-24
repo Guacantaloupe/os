@@ -35,6 +35,8 @@ typedef enum {
     DESKTOP_SHORTCUT_MINIMIZE,
     /* Reserved Meta+I fallback; not a configurable shortcut slot. */
     DESKTOP_SHORTCUT_SETTINGS,
+    /* Reserved Meta+A fallback; not a configurable shortcut slot. */
+    DESKTOP_SHORTCUT_NOTIFICATION_CENTER,
 } desktop_shortcut_action_t;
 
 typedef struct {

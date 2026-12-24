@@ -270,16 +270,17 @@ in [the shortcut table](../kernel/user/desktop_shortcuts.h). It retains each
 consumed press until release, including when focus or shortcut inhibition
 changes. Only window switching repeats while its original chord remains held.
 The compositor supports Meta+Space and Alt+Space for the launcher, Meta+E for
-File Manager, Meta+I for Settings, Meta+D for Show Desktop, Alt+Tab and
-Alt+Shift+Tab for window switching, Alt+F4 for closing, Alt+F10 for maximizing,
-Alt+F3 for the window menu, Alt+F7/F8 for moving and resizing, Meta+Left/Right
-for tiling, and Ctrl+Alt+Left/Right for switching workspaces. Meta+Up toggles
-maximize/restore for the focused window, while Meta+Down restores a maximized
-window and otherwise minimizes it. Meta+Up, Meta+Down, and Meta+I are reserved
-fallbacks outside the configurable table: a user-configured binding for the
-same chord takes precedence. The window-management pair acts only on
-non-fullscreen, focused, non-minimized windows; Meta+I launches Settings
-through the App Manager catalog/launch path. Adding Shift to the workspace chord
+File Manager, Meta+I for Settings, Meta+A for Notification Center, Meta+D for
+Show Desktop, Alt+Tab and Alt+Shift+Tab for window switching, Alt+F4 for
+closing, Alt+F10 for maximizing, Alt+F3 for the window menu, Alt+F7/F8 for
+moving and resizing, Meta+Left/Right for tiling, and Ctrl+Alt+Left/Right for
+switching workspaces. Meta+Up toggles maximize/restore for the focused window,
+while Meta+Down restores a maximized window and otherwise minimizes it. Meta+Up,
+Meta+Down, Meta+I, and Meta+A are reserved fallbacks outside the configurable
+table: a user-configured binding for the same chord takes precedence. The
+window-management pair acts only on non-fullscreen, focused, non-minimized
+windows; Meta+I launches Settings and Meta+A opens Notification Center through
+the App Manager catalog/launch path. Adding Shift to the workspace chord
 moves the focused window. Pressing and releasing either Meta/Windows key by
 itself also toggles the launcher, provided no other key is pressed during that
 hold; this is a reserved action rather than a configurable table slot.
@@ -315,9 +316,14 @@ Meta+I Settings acceptance is `-FileManagerOnly -SettingsShortcutTest`; it
 passed twice with `build/desktop-settings-shortcut-pass1.log` and
 `build/desktop-settings-shortcut-pass2.log`, showing the App Manager Settings
 launch, Settings window auto-activation, window-count increase, and
-`Settings keyboard focus entered`. The host shortcut test still passes. The
-AArch64 compositor and Settings client build. Interactive AArch64 shortcut
-acceptance remains unverified.
+`Settings keyboard focus entered`. The x86-64 Meta+A Notification Center
+acceptance is `-FileManagerOnly -NotificationShortcutTest`; it passed twice with
+`build/desktop-notification-shortcut-pass1.log` and
+`build/desktop-notification-shortcut-pass2.log`, showing the App Manager
+Notification Center launch, Notification Center window auto-activation,
+window-count increase, and `Notification Center: keyboard focus entered`. The
+host shortcut test still passes. The AArch64 compositor and Settings client
+build. Interactive AArch64 shortcut acceptance remains unverified.
 
 ## Desktop application presentation
 
