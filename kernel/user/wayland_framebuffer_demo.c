@@ -32804,11 +32804,11 @@ static int xdg_toplevel_icon_smoke_dock_center_pixel(
         return -1;
     uint32_t width = (uint32_t)compositor->screen.width;
     uint32_t height = (uint32_t)compositor->screen.height;
-    surface_state_t *windows[WL_DEMO_MAX_SURFACES];
-    uint32_t count = window_collect(compositor, windows);
+    dock_item_t items[WL_DEMO_MAX_DOCK_ITEMS];
+    uint32_t count = dock_item_collect(compositor, items);
     uint32_t target_index = count;
     for (uint32_t i = 0; i < count; ++i)
-        if (windows[i] == target) {
+        if (items[i].window == target) {
             target_index = i;
             break;
         }
@@ -32817,21 +32817,32 @@ static int xdg_toplevel_icon_smoke_dock_center_pixel(
     uint32_t top, start_x, button_width, gap;
     uint32_t bar_height = dock_height(height);
     dock_layout(width, height, count, &top, &start_x, &button_width, &gap);
-    uint32_t button_h = bar_height > 30U ? bar_height - 12U : bar_height - 4U;
-    if (button_h <= 8U || button_width < 40U) return -1;
-    uint32_t icon_size = button_h - 8U;
-    if (icon_size > 24U) icon_size = 24U;
-    if (icon_size + 16U > button_width) return -1;
-    uint32_t button_x = start_x + target_index * (button_width + gap);
     uint32_t button_y = top + (bar_height > 30U ? 6U : 2U);
-    uint32_t icon_x = button_x + 4U + icon_size / 2U;
-    uint32_t icon_y = button_y + (button_h - icon_size) / 2U + icon_size / 2U;
-    if (icon_x >= width || icon_y >= height) return -1;
+    uint32_t button_h = bar_height > 30U ? bar_height - 12U : bar_height - 4U;
+    uint32_t button_x = start_x + target_index * (button_width + gap);
+    uint32_t icon_size, icon_x, icon_y;
+    if (dock_status_available(width, height) && button_width >= 24U) {
+        /* Mirror render_dock's standard centered-icon branch. */
+        icon_size = button_width >= 36U ? 26U : button_width - 4U;
+        icon_x = button_x + (button_width - icon_size) / 2U;
+        icon_y = button_y + (button_h - icon_size) / 2U;
+    } else {
+        /* Mirror render_dock's compact text/icon branch. */
+        if (button_h <= 8U || button_width < 56U) return -1;
+        icon_size = button_h - 8U;
+        if (icon_size > 24U) icon_size = 24U;
+        if (icon_size + 16U > button_width) return -1;
+        icon_x = button_x + 4U;
+        icon_y = button_y + (button_h - icon_size) / 2U;
+    }
+    uint32_t sample_x = icon_x + icon_size / 2U;
+    uint32_t sample_y = icon_y + icon_size / 2U;
+    if (sample_x >= width || sample_y >= height) return -1;
 
     render_scene(compositor);
-    *pixel_out = compositor->scene_pixels[(size_t)icon_y * width + icon_x];
+    *pixel_out = compositor->scene_pixels[(size_t)sample_y * width + sample_x];
     uint32_t presented_pixel = compositor->present_pixels[
-        (size_t)icon_y * width + icon_x];
+        (size_t)sample_y * width + sample_x];
     return compositor->display_presented &&
            presented_pixel == framebuffer_pack(compositor, *pixel_out)
         ? 0 : -1;

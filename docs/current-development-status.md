@@ -4,6 +4,7 @@
 
 ## 2026-12-23 更新
 
+- 桌面构建链在本机恢复（共享 mlibc、libffi、Wayland 静态库、framebuffer/compositor/welcome/input method 均可重新构建）。修复 `xdg_toplevel_icon` smoke 在 Dock 存在固定应用时的取样错误：改用 `dock_item_collect` 获取实际 Dock 槽位，并对齐 `render_dock` 的标准/紧凑图标中心几何。x86-64 QEMU 上 `-WaylandOnly` 与持久 `-DesktopSession` 启动均通过；日志同时确认 Win32 五个 smoke、Linux `prctl`、整体 Linux syscall 与 `execve` 标记通过。证据见 `build/qemu-x86-wayland-only-rebuilt3.log`、`build/qemu-x86-desktop-session-rebuilt.log`。共享 mlibc 的完整构建步骤目前依赖本地 UAPI/编译器包装器等环境准备，尚未固化为仓库脚本。
 - Win32 用户态文件兼容层增加 `CreateDirectoryA/W` 和 `RemoveDirectoryA/W`，内核新增对应 Win32 目录系统调用；启动期测试进程的 `/ext` 读/写范围已显式授予，PE Win32 smoke 验证 ANSI/UTF-16 目录创建、目录属性、删除和删除后属性失败，同时保留 `/ext` 之外写入被拒绝的检查。结果位扩展到 `0xFFFFF` 后通过，标记为 `Win32 CreateDirectoryA/W/RemoveDirectoryA/W bridge PASS`；证据见 `build/win32-ansi/win32-dir-qemu-serial.log`。
 - Linux ABI 增加 `prctl(2)` 的受限实现：`PR_SET_NAME`/`PR_GET_NAME`、`PR_SET_DUMPABLE`/`PR_GET_DUMPABLE`、`PR_SET_NO_NEW_PRIVS`/`PR_GET_NO_NEW_PRIVS` 和 `PR_GET_SECCOMP`。线程名和 prctl 状态保存在每线程字段，`PR_SET_NAME` 不改变内核内部角色名；未支持的 prctl 选项返回 `EINVAL`。x86-64 无 libc 原始 syscall smoke 通过并输出 `Linux x86-64 prctl compatibility: PASS`，整体 Linux syscall smoke 通过；AArch64 的 `syscall.c`、`sched.c` 编译通过、运行时验收仍待完成。证据见 `build/win32-ansi/linux-prctl-qemu-serial.log`。
 - Win32 用户态兼容层进一步提供 `GetEnvironmentVariableA/W`，并在 Win32 进程参数环境块中设置最小兼容变量 `PATH=/ext`、`TEMP=/ext`、`TMP=/ext`、`USERPROFILE=/ext`。启动期 PE Win32 自检已覆盖 `TEMP` 的 ANSI/UTF-16 查询，结果低位扩展到 `0x3FFFF` 后通过；环境值使用当前 OS 文件系统命名空间，不是 Windows 盘符模型。证据见 `build/win32-ansi/win32-ansi-qemu-serial.log`。
