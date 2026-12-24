@@ -1,0 +1,63 @@
+# Validation gates
+
+`scripts/verify-gates.ps1` runs the gates declared in `config/validation-gates.json` (described by `config/validation-gates.schema.json`). It wraps existing build/test scripts; it does not replace their internal checks.
+
+## Running
+
+```powershell
+# show configured gates
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -List
+
+# inspect commands without executing them
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate host-desktop -DryRun
+
+# run one gate
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate support-matrix
+
+# continue after a failed gate to collect other gate summaries
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate all -ContinueOnFailure
+```
+
+The runner exits non-zero if any selected gate fails. By default it stops after the first failure. `-Gate` accepts one gate ID, a comma-separated list, or `all`.
+
+## Configuration schema
+
+Each gate has:
+
+- `id`: stable gate ID.
+- `phase`: roadmap gate (currently `G0`).
+- `description`: what the gate proves.
+- `architectures`: informational list (`host`, `x86_64`, `aarch64`).
+- `runs` (optional, default 1): number of times the `steps` list is repeated. Use `runs: 2` for critical desktop gates.
+- `setup` (optional): steps run once before the repeated `steps`, normally builds/staging.
+- `steps`: steps repeated `runs` times.
+
+Each step has:
+
+- `name`: display name and log-file component.
+- `command`: non-empty string array, e.g. `["powershell", "-NoProfile", "-File", "scripts/test-desktop-launcher-host.ps1"]`.
+- `workingDirectory` (optional): relative to the repository root; default is the root.
+- `requiredMarkers` (optional): regular expressions that must each appear in the step's captured output. Existing scripts normally return non-zero on failure, so markers are an additional guard for scripts that may print failure text while still returning zero.
+
+Every command's combined stdout/stderr is written to a per-step log. A gate fails if a command returns non-zero or a required marker is missing. Setup failure prevents the gate's test runs.
+
+## Output
+
+For a gate `host-desktop` started at `2026-12-24T20:00:00Z`:
+
+```text
+build/validation/host-desktop/20261224-200000/
+  summary.json
+  summary.md
+  01-run1-test-desktop-launcher-host.log
+  ...
+```
+
+The summary records commit, dirty state, host, timestamps, every step/run command, exit code, missing markers and log paths. `summary.md` also lists the command line for each step; raw logs remain local and are not committed.
+
+## Initial gates
+
+- `support-matrix`: runs `scripts/check-support-matrix.py`; protects the matrix schema and evidence fields.
+- `host-desktop`: runs the current desktop host test set. It requires `gcc` on `PATH` and the existing test sources; it does not run QEMU.
+
+Desktop/core QEMU gates, the AArch64 toolchain bootstrap and twice-run acceptance are added during G0 after the baseline commands are pinned. Future desktop gates put build/staging steps in `setup`, the QEMU test script in `steps`, and set `runs: 2`.

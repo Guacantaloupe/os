@@ -1,0 +1,126 @@
+{
+  "$schema": "./validation-gates.schema.json",
+  "schemaVersion": 1,
+  "gates": [
+    {
+      "id": "support-matrix",
+      "phase": "G0",
+      "architectures": [
+        "host"
+      ],
+      "runs": 1,
+      "description": "Validate the support matrix and its evidence requirements.",
+      "steps": [
+        {
+          "name": "check-support-matrix",
+          "command": [
+            "python",
+            "scripts/check-support-matrix.py"
+          ],
+          "requiredMarkers": [
+            "support matrix: OK"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "host-desktop",
+      "phase": "G0",
+      "architectures": [
+        "host"
+      ],
+      "runs": 1,
+      "description": "Build and run the current desktop host test set without QEMU.",
+      "steps": [
+        {
+          "name": "launcher",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-launcher-host.ps1"
+          ]
+        },
+        {
+          "name": "shortcuts",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-shortcuts-host.ps1"
+          ]
+        },
+        {
+          "name": "notification-store",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-notification-store-host.ps1"
+          ]
+        },
+        {
+          "name": "launcher-layout",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-launcher-layout-host.ps1"
+          ]
+        },
+        {
+          "name": "window-layout",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-window-layout-host.ps1"
+          ]
+        },
+        {
+          "name": "taskbar-layout",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-taskbar-layout-host.ps1"
+          ]
+        },
+        {
+          "name": "dock-pins",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-dock-pins-host.ps1"
+          ]
+        },
+        {
+          "name": "window-snap",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-desktop-window-snap-host.ps1"
+          ]
+        }
+      ]
+    }
+  ]
+}
