@@ -60,5 +60,6 @@ The summary records commit, dirty state, host, timestamps, every step/run comman
 - `support-matrix`: runs `scripts/check-support-matrix.py`; protects the matrix schema and evidence fields.
 - `host-desktop`: runs the current desktop host test set. It requires `gcc` on `PATH` and the existing test sources; it does not run QEMU.
 - `desktop-aarch64`: rebuilds the AArch64 Wayland desktop in `setup`, then runs the current `-RequireInput` QEMU profile twice (`runs: 2`) over the prebuilt `build/aarch64-desktop-current-base` and AArch64 test kernel. This is a desktop-binary baseline; it exposes the untracked AArch64 toolchain/base inputs instead of hiding them. The full source/toolchain build gate is added after the AArch64 bootstrap work.
+- `desktop-x86_64`: builds the current-source x86-64 kernel and Linux smoke in `setup`, rebuilds the x86-64 Wayland ELFs, then runs `-WaylandOnly` twice (`runs: 2`) over `build/desktop-settings-base` with explicit current kernel/Linux-smoke overrides. Required Linux markers plus the Wayland acceptance line prevent the older checked-in Linux smoke image from passing. The Win32-compatible desktop base is still an untracked staging input; the full source/toolchain build gate is pending.
 
-Core and x86-64 QEMU gates are added during G0 after their baseline commands and required inputs are pinned. Future desktop gates put build/staging steps in `setup`, the QEMU test script in `steps`, and set `runs: 2`.
+Future desktop gates put build/staging steps in `setup`, the QEMU test script in `steps`, and set `runs: 2`.

@@ -168,6 +168,89 @@
           ]
         }
       ]
+    },
+    {
+      "id": "desktop-x86_64",
+      "phase": "G0",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current-source x86-64 kernel and Linux smoke, rebuild the current x86-64 Wayland desktop, then run the Wayland-only QEMU profile twice over build/desktop-settings-base. Required Linux markers prevent a stale smoke image from passing the gate.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/x86-wayland-current-kernel"
+          ]
+        },
+        {
+          "name": "build-x86-linux-smoke",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-linux-smoke.ps1",
+            "-OutputDirectory",
+            "build/x86-wayland-current-linux-smoke"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "wayland-and-linux-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-wayland-qemu.ps1",
+            "-WaylandOnly",
+            "-WaitSeconds",
+            "420",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/x86-wayland-current-kernel/kernel.elf",
+            "-LinuxSmokeImage",
+            "build/x86-wayland-current-linux-smoke/linux-smoke.elf",
+            "-StageLabel",
+            "current-source"
+          ],
+          "requiredMarkers": [
+            "Linux /dev/null contract: PASS",
+            "Linux x86-64 prctl compatibility: PASS",
+            "Linux x86-64 getcpu and robust-list compatibility: PASS",
+            "Linux x86-64 robust-list exit cleanup: PASS",
+            "Linux x86-64 syscall \\+ FatFs/lwext4 \\+ Null\\.sys contract: PASS",
+            "Linux execve argv/envp: PASS",
+            "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
     }
   ]
 }
