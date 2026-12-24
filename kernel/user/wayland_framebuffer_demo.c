@@ -16749,10 +16749,10 @@ typedef struct {
 #define DESKTOP_SHORTCUT_CONFIG_MAGIC 0x3153434fU
 
 static const char *desktop_shortcut_config_path(unsigned slot, int writing) {
-    const char *persistent = slot ? "/data/system/.shortcuts-v1b"
-                                  : "/data/system/.shortcuts-v1a";
-    const char *fallback = slot ? "/ext/system/.shortcuts-v1b"
-                                : "/ext/system/.shortcuts-v1a";
+    const char *persistent = slot ? "/data/system/.shortcuts-v2b"
+                                  : "/data/system/.shortcuts-v2a";
+    const char *fallback = slot ? "/ext/system/.shortcuts-v2b"
+                                : "/ext/system/.shortcuts-v2a";
     return writing ? desktop_settings_storage_path(persistent, fallback)
                    : desktop_settings_read_path(persistent, fallback);
 }
@@ -16772,7 +16772,7 @@ static int desktop_shortcut_config_read(unsigned slot,
     if (fd < 0) return 0;
     int valid = keyboard_settings_read_exact(fd, config, sizeof(*config)) == 0 &&
         keyboard_settings_file_has_exact_size(fd) == 0 &&
-        config->magic == DESKTOP_SHORTCUT_CONFIG_MAGIC && config->version == 1U &&
+        config->magic == DESKTOP_SHORTCUT_CONFIG_MAGIC && config->version == 2U &&
         config->generation != 0 && config->reserved == 0 &&
         config->checksum == desktop_shortcut_config_checksum(config) &&
         desktop_shortcut_map_valid(config->bindings);
@@ -16802,7 +16802,7 @@ static int desktop_shortcuts_store(compositor_state_t *state,
         !desktop_shortcut_map_valid(bindings)) return -1;
     unsigned slot = state->shortcut_active_slot ^ 1U;
     desktop_shortcut_config_t config = {
-        .magic = DESKTOP_SHORTCUT_CONFIG_MAGIC, .version = 1U,
+        .magic = DESKTOP_SHORTCUT_CONFIG_MAGIC, .version = 2U,
         .generation = state->shortcut_generation + 1U,
     };
     memcpy(config.bindings, bindings, sizeof(config.bindings));
@@ -19968,6 +19968,22 @@ static void desktop_shortcut_execute(compositor_state_t *state,
     case DESKTOP_SHORTCUT_LOCK:
         session_lock_enter(state, 0);
         break;
+    case DESKTOP_SHORTCUT_FILE_MANAGER: {
+        if (state->dock_launcher_open) {
+            state->dock_launcher_open = 0;
+            state->dock_launcher_hover_row = -1;
+        }
+        window_menu_clear(state);
+        int file_manager_index = desktop_application_index_for_entry(
+            state, OS_APP_ENTRY_FILE_MANAGER);
+        if (file_manager_index >= 0 &&
+            dock_application_launch(state, (uint32_t)file_manager_index) == 0) {
+            puts("Global shortcut File Manager launched");
+            fflush(stdout);
+        }
+        render_scene(state);
+        break;
+    }
     case DESKTOP_SHORTCUT_LAUNCHER:
         window_menu_clear(state);
         if (state->dock_launcher_open) {

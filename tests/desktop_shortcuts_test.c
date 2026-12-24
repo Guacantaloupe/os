@@ -11,6 +11,10 @@ int main(void) {
         desktop_shortcut_binding_t b = desktop_shortcut_default(i);
         assert(desktop_shortcut_match(&state, b.key, b.modifiers) == b.action);
     }
+    assert(desktop_shortcut_match(&state, 18, DESKTOP_MOD_META)
+           == DESKTOP_SHORTCUT_FILE_MANAGER);
+    assert(desktop_shortcut_default(DESKTOP_SHORTCUT_BINDING_COUNT - 1U).action
+           == DESKTOP_SHORTCUT_FILE_MANAGER);
     assert(desktop_shortcut_match(&state, 62, DESKTOP_MOD_ALT | DESKTOP_MOD_CTRL)
            == DESKTOP_SHORTCUT_NONE);
     assert(desktop_shortcut_set(&state, 0, 0, 0) == -1);

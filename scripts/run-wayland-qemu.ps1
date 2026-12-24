@@ -16,6 +16,7 @@ param(
     [switch]$RequireCherryUsbPosix,
     [switch]$DockOnly,
     [switch]$FileManagerOnly,
+    [switch]$FileManagerShortcutTest,
     [switch]$DesktopSession,
     [switch]$SessionLockTest,
     [switch]$SessionLockResumeTest,
@@ -104,6 +105,9 @@ if ($CherryUsbHid -and -not $CherryUsbOnly) {
 }
 if ($CherryUsbHid -and ($ShowDisplay -or $VirtioVgaFramebuffer -or $VirtioGpu)) {
     throw '-CherryUsbHid uses its own VGA console for QMP input.'
+}
+if ($FileManagerShortcutTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
+    throw '-FileManagerShortcutTest requires -FileManagerOnly and -DataDisk.'
 }
 if ($FileClipboardTest -and (-not $FileManagerOnly -or -not $DataDisk -or
     $FileTransferTest -or $FileHistoryTest -or $BmpPreviewTest -or $WindowSnapTest -or
@@ -1476,11 +1480,11 @@ function Send-QmpShortcutChord([int]$port, [string]$key) {
     ) 'shortcut-chord-up'
 }
 function Test-QmpShortcutEditor([int]$port, [string]$path) {
-    # Catalog order is Welcome, generated packages, Settings.
+    # Search by name so this test is independent of catalog/package ordering.
     Send-QmpShortcutChord $port 'spc'
     Start-Sleep -Milliseconds 250
-    for ($i = 0; $i -lt (2 + [int]$packageCountLine.Matches[0].Groups[1].Value); $i++) {
-        Send-QmpKeyTap $port 'down' 'shortcut-settings-select'
+    foreach ($key in @('s', 'e', 't', 't', 'i', 'n', 'g', 's')) {
+        Send-QmpKeyTap $port $key 'shortcut-settings-search'
     }
     Send-QmpKeyTap $port 'ret' 'shortcut-settings-launch'
     Wait-SessionLockMarker $path 'Settings keyboard focus entered'
@@ -3304,7 +3308,10 @@ $sdlPassed = $false
                     $fileManagerTestPassed = $true
                     $waylandPassed = $true
                 } elseif ($DesktopShellBootTest) { Test-QmpDesktopShellBoot $qmpPort $log }
-                else { Send-QmpFileManagerLaunch $qmpPort }
+                elseif ($FileManagerShortcutTest) {
+                    Send-QmpShortcutChord $qmpPort 'e'
+                    Wait-SessionLockMarker $log 'Global shortcut File Manager launched'
+                } else { Send-QmpFileManagerLaunch $qmpPort }
                 $fileManagerLaunchInjected = $true
             }
             if ($FileManagerOnly -and $fileManagerLaunchInjected -and
@@ -4270,6 +4277,9 @@ $sdlPassed = $false
               $DesktopIconsTest -or $DesktopIconsResumeTest -or $DesktopIconsRemovedTest) {
         if (-not $fileManagerTestPassed) { throw "Desktop icon acceptance failed; inspect $log" }
         Write-Output "Desktop icon QEMU acceptance passed; serial log: $log"
+    } elseif ($FileManagerShortcutTest) {
+        if (-not $fileManagerTestPassed) { throw "File Manager shortcut acceptance failed; inspect $log" }
+        Write-Output "File Manager shortcut (Meta+E) QEMU acceptance passed; serial log: $log"
     } elseif ($FileManagerOnly) {
         if (-not $fileManagerTestPassed) { throw "File Manager acceptance failed; inspect $log" }
         Write-Output "File Manager QEMU acceptance passed; serial log: $log"
