@@ -1,9 +1,12 @@
 # G3 milestone: Linux fork/exec/exit/wait process slice
 
 > Status: **verified in x86-64 QEMU** (2026-12-24) for a dynamic glibc 2.39
-> probe using `fork`, `waitpid`, `execve`, `_exit` and `getppid`. This is a
-> process-creation slice only; it is not a Wine, WoW64, 32-bit Windows or
-> SteamSetup claim.
+> probe using `fork`, `waitpid`, `execve`, `_exit` and `getppid`. The
+> registered `linux-glibc-fork` G3 gate passed twice at commit `92ab9610`
+> (`dirty: True` because other agents' uncommitted work was present); evidence:
+> [linux-glibc-fork summary](../evidence/linux-glibc-fork/20261224-233815.md).
+> This is a process-creation slice only; it is not a Wine, WoW64, 32-bit
+> Windows or SteamSetup claim.
 
 ## Verified slice
 

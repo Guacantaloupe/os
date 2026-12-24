@@ -12,14 +12,14 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 | --- | ---: |
 | Features | 4 |
 | Applications | 2 |
-| Compatibility | 6 |
+| Compatibility | 7 |
 | Drivers | 0 |
 | Hardware | 0 |
 
 | Status | Entries |
 | --- | ---: |
 | `implemented` | 6 |
-| `qemu-verified` | 6 |
+| `qemu-verified` | 7 |
 
 ## Entries
 
@@ -135,6 +135,23 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
   - The recorded gate run was dirty because concurrent agents' uncommitted work was present; the /lib64 module_vfs change was also isolated in a clean detached worktree at 7e449f40 and the dynamic QEMU probe passed twice there.
   - The gate uses build/desktop-settings-base for remaining modules; AArch64 has no equivalent dynamic glibc gate.
 - Doc: [third-party-integration.md](third-party-integration.md)
+
+#### `linux-glibc-fork` — Linux fork/exec/wait process slice (G3)
+
+- Status: **`qemu-verified`**
+- Version: `current-source`
+- Architectures: `x86_64`
+- Scope: x86-64 QEMU dynamic glibc 2.39 PIE fork/exec/wait probe: fork-style clone with a separate address space, wait4 exit status, execve of the static Linux fixture and child getppid; the existing Wayland acceptance must also pass.
+- Test commands:
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-fork`
+- Evidence:
+  - `docs/evidence/linux-glibc-fork/20261224-233815.md`
+- Limitations:
+  - First process slice only: no vfork/posix_spawn/clone3, no SIGCHLD delivery on child exit, waitid still returns ECHILD, and no pidfd, process-group waits, stopped/continued states or core dumps. Wine, WoW64 and SteamSetup remain unsupported.
+  - The recorded fork gate run was dirty because other agents' uncommitted work was present in the shared tree; the slice's own shared-tree run and marker output are recorded in the target document.
+  - 32-bit Linux personality fork, huge-page mappings and display-mapped Linux processes are rejected/unsupported; file-descriptor inheritance is retained but not exercised by the stdio-only probe.
+  - The probe verifies fork/exec/exit/wait behavior only; it is not a complete POSIX process or signal support claim.
+- Doc: [glibc-fork-exec.md](targets/glibc-fork-exec.md)
 
 #### `linux-glibc-static` — Linux glibc static probe (G3 baseline)
 

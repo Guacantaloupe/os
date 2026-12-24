@@ -199,6 +199,30 @@
     },
     {
       "kind": "compat",
+      "id": "linux-glibc-fork",
+      "name": "Linux fork/exec/wait process slice (G3)",
+      "version": "current-source",
+      "architectures": [
+        "x86_64"
+      ],
+      "status": "qemu-verified",
+      "scope": "x86-64 QEMU dynamic glibc 2.39 PIE fork/exec/wait probe: fork-style clone with a separate address space, wait4 exit status, execve of the static Linux fixture and child getppid; the existing Wayland acceptance must also pass.",
+      "testCommands": [
+        "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-fork"
+      ],
+      "evidence": [
+        "docs/evidence/linux-glibc-fork/20261224-233815.md"
+      ],
+      "limitations": [
+        "First process slice only: no vfork/posix_spawn/clone3, no SIGCHLD delivery on child exit, waitid still returns ECHILD, and no pidfd, process-group waits, stopped/continued states or core dumps. Wine, WoW64 and SteamSetup remain unsupported.",
+        "The recorded fork gate run was dirty because other agents' uncommitted work was present in the shared tree; the slice's own shared-tree run and marker output are recorded in the target document.",
+        "32-bit Linux personality fork, huge-page mappings and display-mapped Linux processes are rejected/unsupported; file-descriptor inheritance is retained but not exercised by the stdio-only probe.",
+        "The probe verifies fork/exec/exit/wait behavior only; it is not a complete POSIX process or signal support claim."
+      ],
+      "doc": "docs/targets/glibc-fork-exec.md"
+    },
+    {
+      "kind": "compat",
       "id": "linux-ko-runtime",
       "name": "Linux .ko isolated DBT runtime (single-module profiles)",
       "version": "current-source",
