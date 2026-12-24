@@ -121,6 +121,11 @@ function Invoke-GateStep {
     $startedAt = Get-Date
     $exitCode = 127
     $invocationError = ''
+    # Native commands may emit warnings on stderr. With Stop, PowerShell 5.1
+    # turns the first warning into a terminating error and can leave the child
+    # process running. Keep the child's exit code authoritative instead.
+    $previousErrorActionPreference = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
     Push-Location -LiteralPath $workDir
     try {
         & $exe @argList *> $logPath
@@ -136,6 +141,7 @@ function Invoke-GateStep {
         }
     } finally {
         Pop-Location
+        $ErrorActionPreference = $previousErrorActionPreference
     }
     $durationSeconds = ((Get-Date) - $startedAt).TotalSeconds
 
