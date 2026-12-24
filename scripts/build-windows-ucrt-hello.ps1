@@ -35,7 +35,7 @@ if ($outputDirectory) {
     New-Item -ItemType Directory -Force -Path $outputDirectory | Out-Null
 }
 
-& $Compiler '-O2' $source '-o' $output
+& $Compiler '-O2' '-fno-builtin' $source '-o' $output
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $report = (& $readobj '--file-headers' '--coff-imports' $output) -join "`n"
@@ -59,4 +59,4 @@ if ($report -match '(?m)^\s+Name: (VCRUNTIME|MSVCP)' ) {
     throw 'hello.exe unexpectedly imports MSVC C++ runtime DLLs.'
 }
 Write-Output "Built real UCRT console executable: $output"
-Write-Output "Imports eight UCRT API-set DLLs plus KERNEL32.dll; import report follows."
+Write-Output "Imports eight UCRT API-set DLLs plus KERNEL32.dll."

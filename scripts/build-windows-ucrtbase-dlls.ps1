@@ -61,11 +61,14 @@ if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 # for lld-link to emit; the stub is never imported or called.
 $sets = @(
     @{ Name = 'api-ms-win-crt-private-l1-1-0'; Base = '0x200000000';
-       Exports = @('__C_specific_handler', 'memcpy') },
+       Exports = @('__C_specific_handler', 'memcpy', 'memmove', 'memset',
+                   'memcmp', 'memchr', 'strlen', 'strnlen', 'strcmp',
+                   'strncmp', 'strcpy', 'strncpy', 'strcat', 'strncat',
+                   'strchr', 'strrchr', 'strstr') },
     @{ Name = 'api-ms-win-crt-stdio-l1-1-0'; Base = '0x201000000';
        Exports = @('__acrt_iob_func', '__p__commode', '__p__fmode',
                    '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
-                   'fflush', 'setvbuf', 'fwrite') },
+                   'fflush', 'setvbuf', 'fwrite', 'puts') },
     @{ Name = 'api-ms-win-crt-runtime-l1-1-0'; Base = '0x202000000';
        Exports = @('__p___argc', '__p___argv', '__p___wargv', '_cexit',
                    '_configure_narrow_argv', '_configure_wide_argv',
@@ -79,7 +82,10 @@ $sets = @(
     @{ Name = 'api-ms-win-crt-heap-l1-1-0'; Base = '0x204000000';
        Exports = @('_set_new_mode', 'calloc', 'free', 'malloc') },
     @{ Name = 'api-ms-win-crt-string-l1-1-0'; Base = '0x205000000';
-       Exports = @('memcpy', 'strlen', 'strncmp') },
+       Exports = @('memcpy', 'memmove', 'memset', 'memcmp', 'memchr',
+                   'strlen', 'strnlen', 'strcmp', 'strncmp', 'strcpy',
+                   'strncpy', 'strcat', 'strncat', 'strchr', 'strrchr',
+                   'strstr') },
     @{ Name = 'api-ms-win-crt-math-l1-1-0'; Base = '0x206000000';
        Exports = @('__setusermatherr') },
     @{ Name = 'api-ms-win-crt-environment-l1-1-0'; Base = '0x207000000';
@@ -113,7 +119,9 @@ $requiredExports = @(
     '_initterm', '_initterm_e', '_set_app_type',
     '_set_invalid_parameter_handler', '_set_new_mode', '_tzset',
     'abort', 'calloc', 'exit', 'fflush', 'free', 'fwrite', 'malloc',
-    'memcpy', 'setvbuf', 'signal', 'strlen', 'strncmp'
+    'memchr', 'memcmp', 'memcpy', 'memmove', 'memset', 'puts', 'setvbuf',
+    'signal', 'strcat', 'strchr', 'strcmp', 'strcpy', 'strlen', 'strncat',
+    'strncmp', 'strncpy', 'strnlen', 'strrchr', 'strstr'
 )
 if ($ucrtReport -notmatch '(?m)^Format: COFF-x86-64\s*$' -or
     $ucrtReport -notmatch 'IMAGE_FILE_DLL') {

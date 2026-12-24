@@ -328,6 +328,130 @@ UCRT_API int __cdecl strncmp(const char *left, const char *right,
     return (int)(unsigned char)*left - (int)(unsigned char)*right;
 }
 
+UCRT_API void *__cdecl memmove(void *destination, const void *source,
+                               size_t size) {
+    unsigned char *dst = (unsigned char *)destination;
+    const unsigned char *src = (const unsigned char *)source;
+    if ((uintptr_t)dst < (uintptr_t)src) {
+        for (size_t i = 0; i < size; ++i) dst[i] = src[i];
+    } else if ((uintptr_t)dst > (uintptr_t)src) {
+        for (size_t i = size; i > 0; --i) dst[i - 1] = src[i - 1];
+    }
+    return destination;
+}
+
+UCRT_API void *__cdecl memset(void *destination, int value, size_t size) {
+    unsigned char *dst = (unsigned char *)destination;
+    unsigned char byte = (unsigned char)value;
+    for (size_t i = 0; i < size; ++i) dst[i] = byte;
+    return destination;
+}
+
+UCRT_API int __cdecl memcmp(const void *left, const void *right,
+                            size_t size) {
+    const unsigned char *a = (const unsigned char *)left;
+    const unsigned char *b = (const unsigned char *)right;
+    for (size_t i = 0; i < size; ++i) {
+        if (a[i] != b[i])
+            return (int)a[i] - (int)b[i];
+    }
+    return 0;
+}
+
+UCRT_API void *__cdecl memchr(const void *memory, int value, size_t size) {
+    const unsigned char *bytes = (const unsigned char *)memory;
+    unsigned char wanted = (unsigned char)value;
+    for (size_t i = 0; i < size; ++i) {
+        if (bytes[i] == wanted) return (void *)(bytes + i);
+    }
+    return 0;
+}
+
+UCRT_API int __cdecl strcmp(const char *left, const char *right) {
+    const unsigned char *a = (const unsigned char *)left;
+    const unsigned char *b = (const unsigned char *)right;
+    while (*a && *a == *b) {
+        ++a;
+        ++b;
+    }
+    return (int)*a - (int)*b;
+}
+
+UCRT_API char *__cdecl strcpy(char *destination, const char *source) {
+    char *write = destination;
+    while ((*write++ = *source++) != 0) {}
+    return destination;
+}
+
+UCRT_API char *__cdecl strncpy(char *destination, const char *source,
+                               size_t count) {
+    size_t index = 0;
+    while (index < count && source[index]) {
+        destination[index] = source[index];
+        ++index;
+    }
+    while (index < count) destination[index++] = 0;
+    return destination;
+}
+
+UCRT_API char *__cdecl strcat(char *destination, const char *source) {
+    char *write = destination;
+    while (*write) ++write;
+    while ((*write++ = *source++) != 0) {}
+    return destination;
+}
+
+UCRT_API char *__cdecl strncat(char *destination, const char *source,
+                               size_t count) {
+    char *write = destination;
+    while (*write) ++write;
+    size_t index = 0;
+    while (index < count && source[index]) {
+        write[index] = source[index];
+        ++index;
+    }
+    write[index] = 0;
+    return destination;
+}
+
+UCRT_API char *__cdecl strchr(const char *text, int value) {
+    char wanted = (char)value;
+    for (;; ++text) {
+        if (*text == wanted) return (char *)text;
+        if (!*text) return 0;
+    }
+}
+
+UCRT_API char *__cdecl strrchr(const char *text, int value) {
+    char wanted = (char)value;
+    const char *found = 0;
+    for (;; ++text) {
+        if (*text == wanted) found = text;
+        if (!*text) break;
+    }
+    return (char *)found;
+}
+
+UCRT_API char *__cdecl strstr(const char *text, const char *needle) {
+    if (!*needle) return (char *)text;
+    for (; *text; ++text) {
+        const char *a = text;
+        const char *b = needle;
+        while (*a && *b && *a == *b) {
+            ++a;
+            ++b;
+        }
+        if (!*b) return (char *)text;
+    }
+    return 0;
+}
+
+UCRT_API size_t __cdecl strnlen(const char *text, size_t maximum) {
+    size_t length = 0;
+    while (length < maximum && text[length]) ++length;
+    return length;
+}
+
 /* ------------------------------------------------------------------ */
 /* Initializer arrays and exit                                         */
 /* ------------------------------------------------------------------ */
@@ -474,6 +598,16 @@ UCRT_API size_t __cdecl fwrite(const void *data, size_t size, size_t count,
     ucrt_writer_init(&writer, stream_index);
     ucrt_writer_write(&writer, (const char *)data, (size_t)total);
     return writer.failed ? 0 : count;
+}
+
+UCRT_API int __cdecl puts(const char *text) {
+    if (!text) return -1;
+    ucrt_writer_t writer;
+    ucrt_writer_init(&writer, 1);
+    if (writer.failed) return -1;
+    ucrt_writer_write(&writer, text, ucrt_length(text));
+    ucrt_writer_write(&writer, "\n", 1U);
+    return writer.failed ? -1 : 0;
 }
 
 static void ucrt_write_integer(ucrt_writer_t *writer, uint64_t value,
