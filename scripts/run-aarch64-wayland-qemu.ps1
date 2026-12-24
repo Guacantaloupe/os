@@ -1598,7 +1598,8 @@ try {
                 $text.Contains('Wayland xdg_activation smoke failed:') -or
                 $text.Contains('Wayland DnD failed:'))) -or
             (($RequireLinuxSmoke -or $RequireMesa) -and
-                $text.Contains('AArch64 Linux syscall subset FAIL')) -or
+                ($text.Contains('AArch64 Linux syscall subset FAIL') -or
+                 $text.Contains('AArch64 Linux robust-list exit cleanup: FAIL'))) -or
             ($RequireMesa -and ($text.Contains('AArch64 mmap process limit:') -or
                 $text.Contains('AArch64 mmap request exceeds per-call cap:') -or
                 $text.Contains('__ensure(!mlibc::sysdep<AnonAllocate>(size, &ptr)) failed'))) -or

@@ -438,7 +438,7 @@ _start:
     mov x2, #getcpu_robust_pass_length
     mov x8, #64
     svc #0
-    b after_getcpu_robust
+    b robust_cleanup_test
 
 fail_getcpu_robust_stack:
     add sp, sp, #64
@@ -450,6 +450,108 @@ fail_getcpu_robust_stack:
     mov x0, #1
     mov x8, #94
     svc #0
+
+robust_cleanup_test:
+    adrp x9, robust_cleanup_head
+    add x9, x9, :lo12:robust_cleanup_head
+    adrp x10, robust_cleanup_node
+    add x10, x10, :lo12:robust_cleanup_node
+    str x10, [x9]
+    mov x11, #8
+    str x11, [x9, #8]
+    str xzr, [x9, #16]
+    str x9, [x10]
+    str wzr, [x10, #8]
+    adrp x9, robust_cleanup_error_flag
+    add x9, x9, :lo12:robust_cleanup_error_flag
+    str wzr, [x9]
+    adrp x1, robust_cleanup_stack
+    add x1, x1, :lo12:robust_cleanup_stack
+    mov x9, #16384
+    add x1, x1, x9
+    movz x0, #0x0F00
+    movk x0, #0x0001, lsl #16
+    mov x2, xzr
+    mov x3, xzr
+    mov x4, xzr
+    mov x8, #220
+    svc #0
+    cmp x0, #0
+    b.lt robust_cleanup_fail
+    cbz x0, robust_cleanup_child
+    mov x19, #0
+    movz x20, #0x10, lsl #16
+robust_cleanup_poll:
+    adrp x9, robust_cleanup_node
+    add x9, x9, :lo12:robust_cleanup_node
+    ldr w10, [x9, #8]
+    tst w10, #0x40000000
+    b.ne robust_cleanup_success
+    adrp x9, robust_cleanup_error_flag
+    add x9, x9, :lo12:robust_cleanup_error_flag
+    ldr w9, [x9]
+    cbnz w9, robust_cleanup_fail
+    add x19, x19, #1
+    cmp x19, x20
+    b.hs robust_cleanup_fail
+    mov x8, #124
+    svc #0
+    b robust_cleanup_poll
+
+robust_cleanup_child:
+    mov x8, #178
+    svc #0
+    cmp x0, #0
+    b.le robust_cleanup_child_error
+    adrp x9, robust_cleanup_node
+    add x9, x9, :lo12:robust_cleanup_node
+    str w0, [x9, #8]
+    adrp x10, robust_cleanup_head
+    add x10, x10, :lo12:robust_cleanup_head
+    mov x0, x10
+    mov x1, #24
+    mov x2, xzr
+    mov x8, #99
+    svc #0
+    cbnz x0, robust_cleanup_child_error
+    mov x0, #0
+    mov x8, #93
+    svc #0
+    b robust_cleanup_child_error
+
+robust_cleanup_child_error:
+    adrp x9, robust_cleanup_error_flag
+    add x9, x9, :lo12:robust_cleanup_error_flag
+    mov w10, #1
+    str w10, [x9]
+    mov x0, #1
+    mov x8, #93
+    svc #0
+    b robust_cleanup_fail
+
+robust_cleanup_success:
+    adrp x9, robust_cleanup_node
+    add x9, x9, :lo12:robust_cleanup_node
+    ldr w10, [x9, #8]
+    and w10, w10, #0x3FFFFFFF
+    cbnz w10, robust_cleanup_fail
+    adr x1, robust_cleanup_pass_text
+    mov x0, #1
+    mov x2, #robust_cleanup_pass_length
+    mov x8, #64
+    svc #0
+    b after_getcpu_robust
+
+robust_cleanup_fail:
+    adr x1, robust_cleanup_fail_text
+    mov x0, #2
+    mov x2, #robust_cleanup_fail_length
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #94
+    svc #0
+    b after_getcpu_robust
 
 after_getcpu_robust:
     /* Linux AArch64 prctl compatibility (syscall 167). */
@@ -663,6 +765,12 @@ getcpu_robust_pass:
 getcpu_robust_fail:
     .ascii "AArch64 Linux getcpu and robust-list compatibility: FAIL\n"
 .set getcpu_robust_fail_length, . - getcpu_robust_fail
+robust_cleanup_pass_text:
+    .ascii "AArch64 Linux robust-list exit cleanup: PASS\n"
+.set robust_cleanup_pass_length, . - robust_cleanup_pass_text
+robust_cleanup_fail_text:
+    .ascii "AArch64 Linux robust-list exit cleanup: FAIL\n"
+.set robust_cleanup_fail_length, . - robust_cleanup_fail_text
 prctl_name:
     .asciz "a64prctl"
 prctl_pass:
@@ -708,3 +816,17 @@ memory_alloc_failed:
 memory_unmap_failed:
     .ascii "AArch64 mmap budget unmap failed\n"
 .set memory_unmap_failed_length, . - memory_unmap_failed
+
+    .section .bss
+    .balign 16
+robust_cleanup_head:
+    .skip 24
+    .balign 16
+robust_cleanup_node:
+    .skip 16
+    .balign 16
+robust_cleanup_stack:
+    .skip 16384
+    .balign 4
+robust_cleanup_error_flag:
+    .skip 4

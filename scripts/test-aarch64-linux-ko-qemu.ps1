@@ -205,6 +205,7 @@ $badPatterns = @(
     'a64-driver-manager: launch failed',
     'aarch64 driver stop test: FAIL',
     'AArch64 Linux getcpu and robust-list compatibility: FAIL',
+    'AArch64 Linux robust-list exit cleanup: FAIL',
     'AArch64 Linux prctl compatibility: FAIL')
 function Test-Bad([string]$text) {
     foreach ($pattern in $badPatterns) {
