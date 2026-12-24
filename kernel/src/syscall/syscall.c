@@ -15301,6 +15301,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_ENUM_DIRECTORY_W &&
         num != SYS_WIN32_GET_DISK_SPACE_W &&
         num != SYS_WIN32_GET_FILE_INFORMATION &&
+        num != SYS_WIN32_FLUSH_FILE &&
+        num != SYS_WIN32_SET_END_OF_FILE &&
         num != SYS_CPU_INFO &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
@@ -15993,6 +15995,62 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             }
             windows_set_last_error(t, 0);
             return 1;
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_FLUSH_FILE:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return 0;
+        if (!(t->windows_vfs_rights & THREAD_WINDOWS_VFS_WRITE)) {
+            windows_set_last_error(t, 5U);
+            return 0;
+        }
+        {
+            uint64_t flags = linux_vfs_lock_acquire();
+            int slot = windows_file_slot(t, a1);
+            int allowed = slot >= 0 &&
+                (t->windows_vfs_file_access[slot] & 2U);
+            int sync_result = allowed
+                ? vfs_sync(t->windows_vfs_files[slot], 0) : -1;
+            linux_vfs_lock_release(flags);
+            if (slot < 0) windows_set_last_error(t, 6U);
+            else if (!allowed) windows_set_last_error(t, 5U);
+            else if (sync_result != 0) windows_set_last_error(t, 30U);
+            else windows_set_last_error(t, 0);
+            return slot >= 0 && allowed && sync_result == 0;
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_SET_END_OF_FILE:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return 0;
+        if (!(t->windows_vfs_rights & THREAD_WINDOWS_VFS_WRITE)) {
+            windows_set_last_error(t, 5U);
+            return 0;
+        }
+        {
+            uint64_t flags = linux_vfs_lock_acquire();
+            int slot = windows_file_slot(t, a1);
+            int allowed = slot >= 0 &&
+                (t->windows_vfs_file_access[slot] & 2U);
+            uint64_t position = UINT64_MAX;
+            int truncate_result = -1;
+            if (allowed) {
+                position = vfs_tell(t->windows_vfs_files[slot]);
+                if (position != UINT64_MAX)
+                    truncate_result = vfs_truncate(
+                        t->windows_vfs_files[slot], position);
+            }
+            linux_vfs_lock_release(flags);
+            if (slot < 0) windows_set_last_error(t, 6U);
+            else if (!allowed) windows_set_last_error(t, 5U);
+            else if (truncate_result != 0) windows_set_last_error(t, 30U);
+            else windows_set_last_error(t, 0);
+            return slot >= 0 && allowed && truncate_result == 0;
         }
 #else
         return 0;

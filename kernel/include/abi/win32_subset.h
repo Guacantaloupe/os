@@ -213,6 +213,8 @@ KERNEL_WIN32_IMPORT win32_dword_t SetFilePointer(
     int32_t *distance_high, win32_dword_t move_method);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileInformationByHandle(
     win32_handle_t handle, win32_file_information_t *information);
+KERNEL_WIN32_IMPORT win32_bool_t FlushFileBuffers(win32_handle_t handle);
+KERNEL_WIN32_IMPORT win32_bool_t SetEndOfFile(win32_handle_t handle);
 KERNEL_WIN32_IMPORT win32_handle_t GetProcessHeap(void);
 KERNEL_WIN32_IMPORT void *HeapAlloc(win32_handle_t heap, win32_dword_t flags,
                                     win32_size_t bytes);

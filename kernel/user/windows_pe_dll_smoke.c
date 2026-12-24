@@ -1363,6 +1363,16 @@ __declspec(dllexport) int GetFileInformationByHandle(
     return result != 0;
 }
 
+__declspec(dllexport) int FlushFileBuffers(void *handle) {
+    return syscall1(SYS_WIN32_FLUSH_FILE,
+                    (uint64_t)(uintptr_t)handle) != 0;
+}
+
+__declspec(dllexport) int SetEndOfFile(void *handle) {
+    return syscall1(SYS_WIN32_SET_END_OF_FILE,
+                    (uint64_t)(uintptr_t)handle) != 0;
+}
+
 __declspec(dllexport) int pe_smoke_dll_export_twice(int value) {
     return value * 2;
 }

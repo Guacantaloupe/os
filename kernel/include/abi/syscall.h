@@ -104,6 +104,10 @@ enum {
     SYS_WIN32_GET_DISK_SPACE_W = 111,
     /* Win32 handle file information: (handle, win32_file_information_t buffer). */
     SYS_WIN32_GET_FILE_INFORMATION = 112,
+    /* Win32 FlushFileBuffers(handle). */
+    SYS_WIN32_FLUSH_FILE = 113,
+    /* Win32 SetEndOfFile(handle), truncating at the current position. */
+    SYS_WIN32_SET_END_OF_FILE = 114,
     /* Update only PCI Command Memory Space Enable and INTx Disable bits. */
     SYS_DEVICE_PCI_COMMAND_UPDATE = 61,
     /* SYS_DMA_MAP_AUTO_ALIGNED(..., permissions, packed_options) returns an

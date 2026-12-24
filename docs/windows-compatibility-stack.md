@@ -131,6 +131,23 @@ compatibility. The machine-readable component inventory is
   points or real timestamps; nonzero high file-index bits and files above 4 GB
   were not runtime-tested; only x86-64 Win32; the existing Win32 smoke result
   mask is unchanged.
+- The Win32 file subset now exports `FlushFileBuffers` and `SetEndOfFile`
+  (kernel32 exports 132) through x86-64 Win32 syscalls 113/114. FlushFileBuffers
+  validates global write and handle write access, then calls `vfs_sync(file, 0)`
+  under the VFS lock. SetEndOfFile validates write access, reads the current
+  `vfs_tell` position and truncates to it with `vfs_truncate`. Invalid handles
+  return `ERROR_INVALID_HANDLE`, read-only handles return `ERROR_ACCESS_DENIED`,
+  backend failures return error 30, and success clears last error. The Win32
+  smoke's `win32_flush_end_of_file_test` creates a five-byte file, verifies a
+  flush, truncates it to two bytes and checks size 2, then checks read-only and
+  invalid-handle failures; it prints `Win32 FlushFileBuffers/SetEndOfFile bridge
+  PASS`. Two full QEMU boots with the rebuilt kernel, kernel32 and smoke passed
+  the new marker, UCRT-multibyte/Win32 markers, M9/M10 and no result mismatch or
+  panic. Limits: flush maps only to the VFS backend sync (not real-media
+  durability or directory/volume handles); SetEndOfFile truncates only at the
+  current pointer; no GetFileTime/SetFileTime, file locking, overlapped I/O or
+  GetFileInformationByHandleEx; only x86-64 Win32; the existing smoke result mask
+  is unchanged.
 - The Win32 user-mode path layer now supports a process-local current directory
   and relative paths. It exports `GetCurrentDirectoryW/A` and
   `SetCurrentDirectoryW/A`, and resolves inputs before each W file syscall

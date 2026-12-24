@@ -1163,6 +1163,57 @@ __attribute__((used)) int win32_file_information_test(void) {
     return 1;
 }
 
+__attribute__((used)) int win32_flush_end_of_file_test(void) {
+    static const char pass_message[] =
+        "Win32 FlushFileBuffers/SetEndOfFile bridge PASS\n";
+    static const uint16_t path[] = L"/ext/win32-flush-end.txt";
+    void *handle = WIN32_INVALID_HANDLE_VALUE;
+    uint32_t written = 0;
+    int ok = 0;
+
+    if (!win32_find_test_make_file(path)) return 0;
+    handle = CreateFileW(path, WIN32_GENERIC_READ | WIN32_GENERIC_WRITE, 0, 0,
+                         WIN32_OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    SetLastError(0);
+    if (!FlushFileBuffers(handle) || GetLastError() != 0U) goto cleanup;
+    if (SetFilePointer(handle, 2, 0, 0) != 2U) goto cleanup;
+    if (!SetEndOfFile(handle) || GetLastError() != 0U) goto cleanup;
+    if (GetFileSize(handle, 0) != 2U) goto cleanup;
+    if (!CloseHandle(handle)) {
+        handle = WIN32_INVALID_HANDLE_VALUE;
+        return 0;
+    }
+    handle = WIN32_INVALID_HANDLE_VALUE;
+
+    handle = CreateFileW(path, WIN32_GENERIC_READ, 0, 0, WIN32_OPEN_EXISTING,
+                         WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    SetLastError(0);
+    if (FlushFileBuffers(handle)) goto cleanup;
+    if (GetLastError() != WIN32_ERROR_ACCESS_DENIED) goto cleanup;
+    SetLastError(0);
+    if (SetEndOfFile(handle)) goto cleanup;
+    if (GetLastError() != WIN32_ERROR_ACCESS_DENIED) goto cleanup;
+    SetLastError(0);
+    if (FlushFileBuffers((void *)(intptr_t)-1)) goto cleanup;
+    if (GetLastError() != WIN32_ERROR_INVALID_HANDLE) goto cleanup;
+    SetLastError(0);
+    if (SetEndOfFile((void *)(intptr_t)-1)) goto cleanup;
+    if (GetLastError() != WIN32_ERROR_INVALID_HANDLE) goto cleanup;
+    ok = 1;
+
+cleanup:
+    if (handle != WIN32_INVALID_HANDLE_VALUE) (void)CloseHandle(handle);
+    if (!ok) return 0;
+    (void)DeleteFileW(path);
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -1248,6 +1299,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_disk_space_test()) return 0;
     if (!win32_legacy_file_test()) return 0;
     if (!win32_file_information_test()) return 0;
+    if (!win32_flush_end_of_file_test()) return 0;
     return 1;
 }
 
