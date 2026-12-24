@@ -41,6 +41,7 @@ typedef int64_t win32_long64_t;
 #define WIN32_ERROR_NOT_SAME_DEVICE 17U
 #define WIN32_ERROR_ALREADY_EXISTS 183U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
+#define WIN32_ERROR_NO_MORE_ITEMS 259U
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
 #define WIN32_ERROR_PROC_NOT_FOUND 127U
 #define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
@@ -55,6 +56,9 @@ typedef int64_t win32_long64_t;
 #define WIN32_STARTF_USESTDHANDLES 0x00000100U
 /* STARTUPINFOW/A layout size on AMD64. */
 #define WIN32_STARTUPINFO_SIZE 104U
+/* TLS shim: one process-wide slot table; Win32 thread creation is absent. */
+#define WIN32_TLS_OUT_OF_INDEXES 0xFFFFFFFFU
+#define WIN32_TLS_SLOT_COUNT 64U
 
 typedef void (*win32_proc_address_t)(void);
 
@@ -215,6 +219,13 @@ KERNEL_WIN32_IMPORT void EnterCriticalSection(void *critical_section);
 KERNEL_WIN32_IMPORT win32_bool_t TryEnterCriticalSection(void *critical_section);
 KERNEL_WIN32_IMPORT void LeaveCriticalSection(void *critical_section);
 KERNEL_WIN32_IMPORT void DeleteCriticalSection(void *critical_section);
+/* Process-wide TLS shim; per-thread isolation requires Win32 thread support. */
+KERNEL_WIN32_IMPORT win32_dword_t TlsAlloc(void);
+KERNEL_WIN32_IMPORT win32_bool_t TlsFree(win32_dword_t index);
+KERNEL_WIN32_IMPORT void *TlsGetValue(win32_dword_t index);
+KERNEL_WIN32_IMPORT win32_bool_t TlsSetValue(win32_dword_t index, void *value);
+/* Stores the filter for future exception dispatch; no exception delivery yet. */
+KERNEL_WIN32_IMPORT void *SetUnhandledExceptionFilter(void *filter);
 
 #undef KERNEL_WIN32_IMPORT
 #endif

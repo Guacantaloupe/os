@@ -227,6 +227,80 @@ __attribute__((used)) int win32_critical_section_test(void) {
     return 1;
 }
 
+static const char tls_exception_pass_message[] =
+    "Win32 TLS and exception-filter API bridge PASS\n";
+
+__attribute__((used)) int win32_tls_exception_test(void) {
+    uint32_t written = 0;
+    uint32_t slot_a = TlsAlloc();
+    uint32_t slot_b = TlsAlloc();
+    uint32_t allocated_slots[WIN32_TLS_SLOT_COUNT];
+    uint32_t allocated_count = 0;
+    void *value_a = (void *)(uintptr_t)0x1111U;
+    void *value_b = (void *)(uintptr_t)0x2222U;
+    void *previous_filter;
+
+    if (slot_a == WIN32_TLS_OUT_OF_INDEXES ||
+        slot_b == WIN32_TLS_OUT_OF_INDEXES)
+        return 0;
+    if (slot_a == slot_b) return 0;
+    if (TlsGetValue(slot_a) != 0 || TlsGetValue(slot_b) != 0) return 0;
+    if (!TlsSetValue(slot_a, value_a)) return 0;
+    if (!TlsSetValue(slot_b, value_b)) return 0;
+    if (TlsGetValue(slot_a) != value_a ||
+        TlsGetValue(slot_b) != value_b)
+        return 0;
+    if (!TlsSetValue(slot_a, 0)) return 0;
+    if (TlsGetValue(slot_a) != 0) return 0;
+    if (GetLastError() != 0) return 0;
+    if (TlsGetValue(WIN32_TLS_SLOT_COUNT) != 0) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (TlsGetValue(slot_a) != 0) return 0;
+    if (GetLastError() != 0) return 0;
+    if (TlsGetValue(slot_b) != value_b) return 0;
+    if (GetLastError() != 0) return 0;
+    if (!TlsFree(slot_a)) return 0;
+    if (TlsSetValue(slot_a, value_a)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (TlsGetValue(slot_a) != 0) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (TlsFree(slot_a)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (TlsGetValue(WIN32_TLS_SLOT_COUNT) != 0) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (TlsSetValue(WIN32_TLS_SLOT_COUNT, value_a)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (TlsFree(WIN32_TLS_SLOT_COUNT)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (!TlsFree(slot_b)) return 0;
+
+    for (;;) {
+        uint32_t slot = TlsAlloc();
+        if (slot == WIN32_TLS_OUT_OF_INDEXES) break;
+        if (slot >= WIN32_TLS_SLOT_COUNT ||
+            allocated_count >= WIN32_TLS_SLOT_COUNT)
+            return 0;
+        allocated_slots[allocated_count++] = slot;
+    }
+    if (allocated_count != WIN32_TLS_SLOT_COUNT) return 0;
+    if (GetLastError() != WIN32_ERROR_NO_MORE_ITEMS) return 0;
+    for (uint32_t i = 0; i < allocated_count; ++i)
+        if (!TlsFree(allocated_slots[i])) return 0;
+
+    previous_filter = SetUnhandledExceptionFilter(value_a);
+    if (SetUnhandledExceptionFilter(value_b) != value_a) return 0;
+    if (SetUnhandledExceptionFilter(previous_filter) != value_b) return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), tls_exception_pass_message,
+                   (uint32_t)(sizeof(tls_exception_pass_message) - 1U),
+                   &written, 0))
+        return 0;
+    if (written !=
+        (uint32_t)(sizeof(tls_exception_pass_message) - 1U))
+        return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -294,6 +368,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!AreFileApisANSI()) return 0;
     if (IsDebuggerPresent()) return 0;
 
+    if (!win32_tls_exception_test()) return 0;
     if (!win32_critical_section_test()) return 0;
     if (!win32_codepage_test()) return 0;
     if (!WriteFile(GetStdHandle((uint32_t)-11), extension_pass_message,

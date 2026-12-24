@@ -12,6 +12,9 @@
 #define WIN32_ERROR_NO_UNICODE_TRANSLATION 1113U
 #define WIN32_ERROR_INVALID_FLAGS 1004U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
+#define WIN32_ERROR_NO_MORE_ITEMS 259U
+#define WIN32_TLS_SLOT_COUNT 64U
+#define WIN32_TLS_OUT_OF_INDEXES 0xFFFFFFFFU
 #define WIN32_CP_ACP 0U
 #define WIN32_CP_UTF8 65001U
 #define WIN32_MB_ERR_INVALID_CHARS 0x00000008U
@@ -1837,4 +1840,67 @@ __declspec(dllexport) void LeaveCriticalSection(void *critical_section) {
 __declspec(dllexport) void DeleteCriticalSection(void *critical_section) {
     if (!critical_section) return;
     win32_critical_section_initialize(critical_section, 0U);
+}
+
+/* Process-wide TLS slot table. Win32 thread creation is not implemented, so
+ * one process has one kernel32 TLS view; per-thread arrays would become
+ * necessary once multiple Win32 threads can share a process. */
+static uint64_t win32_tls_used;
+static void *win32_tls_values[WIN32_TLS_SLOT_COUNT];
+static void *win32_unhandled_exception_filter;
+
+_Static_assert(WIN32_TLS_SLOT_COUNT <= 64U,
+               "Win32 TLS shim tracks allocated slots in a 64-bit mask");
+
+static int win32_tls_slot_is_used(uint32_t index) {
+    return index < WIN32_TLS_SLOT_COUNT &&
+           (win32_tls_used & (UINT64_C(1) << index)) != 0;
+}
+
+__declspec(dllexport) uint32_t TlsAlloc(void) {
+    for (uint32_t index = 0; index < WIN32_TLS_SLOT_COUNT; ++index) {
+        uint64_t bit = UINT64_C(1) << index;
+        if ((win32_tls_used & bit) == 0) {
+            win32_tls_used |= bit;
+            win32_tls_values[index] = NULL;
+            return index;
+        }
+    }
+    SetLastError(WIN32_ERROR_NO_MORE_ITEMS);
+    return WIN32_TLS_OUT_OF_INDEXES;
+}
+
+__declspec(dllexport) int TlsFree(uint32_t index) {
+    if (!win32_tls_slot_is_used(index)) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    win32_tls_used &= ~(UINT64_C(1) << index);
+    win32_tls_values[index] = NULL;
+    return 1;
+}
+
+__declspec(dllexport) void *TlsGetValue(uint32_t index) {
+    if (!win32_tls_slot_is_used(index)) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return NULL;
+    }
+    void *value = win32_tls_values[index];
+    SetLastError(0U);
+    return value;
+}
+
+__declspec(dllexport) int TlsSetValue(uint32_t index, void *value) {
+    if (!win32_tls_slot_is_used(index)) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    win32_tls_values[index] = value;
+    return 1;
+}
+
+__declspec(dllexport) void *SetUnhandledExceptionFilter(void *filter) {
+    void *previous = win32_unhandled_exception_filter;
+    win32_unhandled_exception_filter = filter;
+    return previous;
 }

@@ -88,6 +88,23 @@ compatibility. The machine-readable component inventory is
   `build/win32-api-qemu/serial-win32-api.log` and
   `build/win32-api-qemu/run-win32-api.log`. This is not complete Win32
   synchronization or threading support.
+- The Win32 user-mode subset adds `TlsAlloc`, `TlsFree`, `TlsGetValue`,
+  `TlsSetValue`, and `SetUnhandledExceptionFilter`. TLS is a process-wide 64-slot
+  table with NULL initial values; invalid or freed slots fail with
+  `ERROR_INVALID_PARAMETER`, exhaustion returns `TLS_OUT_OF_INDEXES` with
+  `ERROR_NO_MORE_ITEMS`, and successful `TlsGetValue` clears last error to
+  `ERROR_SUCCESS`. The exception-filter API only stores and returns the previous
+  pointer; no Win32 exception dispatch exists. The smoke tests slot allocation,
+  set/get/clear/free, invalid-slot errors, full slot exhaustion, successful
+  `TlsGetValue` last-error clearing, and filter pointer save/restore, then prints
+  `Win32 TLS and exception-filter API bridge PASS`.
+  Per-thread TLS isolation, TLS callbacks, and real SEH filtering remain
+  unsupported because Win32 thread creation and exception dispatch are not
+  implemented. The full x86-64 QEMU boot reaches M10 with all prior markers and no
+  result mismatch or panic. Evidence:
+  `build/win32-api-qemu/serial-win32-api.log` and
+  `build/win32-api-qemu/run-win32-api.log`. This is a bounded single-thread
+  process-level TLS/exception-filter shim, not a complete CRT or SEH layer.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies
