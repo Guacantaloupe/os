@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "abi/gpu_output.h"
+#include "abi/win64_process.h"
 #include "../limine.h"
 #include "app_manager.h"
 #include "boot.h"
@@ -1314,6 +1315,278 @@ static void windows_pe_msvcrt_selftest(void) {
     kpanic("Windows msvcrt PE process failed to quiesce");
 }
 
+/* Bounded static TLS data/index setup for the Windows UCRT boot selftest.
+ * It handles IMAGE_DIRECTORY_ENTRY_TLS data blocks, AddressOfIndex, a 64-entry
+ * TLS pointer array, and the TEB thread_local_storage pointer. TLS callbacks
+ * and LoadConfig/CFG are not handled. */
+#define WIN64_PE_TLS_DIRECTORY 9U
+#define WIN64_PE_TLS_BYTES_MAX (64U * 1024U)
+#define WIN64_PE_TLS_PAGE_MAX 256U
+
+typedef struct {
+    uint64_t start;
+    uint64_t end;
+    uint64_t address_of_index;
+    uint64_t address_of_callbacks;
+    uint32_t size_of_zero_fill;
+    uint32_t characteristics;
+} win64_pe_tls_directory_t;
+
+typedef struct {
+    uint64_t start_va;
+    uint64_t index_va;
+    uint64_t block_va;
+    uint64_t raw_size;
+    uint32_t zero_fill;
+    uint32_t index;
+    uint32_t block_pages;
+} win64_pe_tls_record_t;
+
+static int win64_tls_align_up(uint64_t value, uint64_t alignment,
+                              uint64_t *out) {
+    if (!out || !alignment || (alignment & (alignment - 1U))) return -1;
+    if (value > UINT64_MAX - (alignment - 1U)) return -1;
+    *out = (value + alignment - 1U) & ~(alignment - 1U);
+    return 0;
+}
+
+static int win64_tls_read_user(uint64_t pml4, uint64_t address, void *buffer,
+                               uint64_t size) {
+    uint8_t *destination = (uint8_t *)buffer;
+    if (!pml4 || (!buffer && size)) return -1;
+    while (size) {
+        uint64_t page = address & ~(PAGE_SIZE - 1U);
+        uint64_t offset = address & (PAGE_SIZE - 1U);
+        uint64_t chunk = PAGE_SIZE - offset;
+        uint64_t phys = 0;
+        if (chunk > size) chunk = size;
+        if (vmm_user_owned_phys(pml4, page, 0, &phys) != 0 || !phys)
+            return -1;
+        memcpy(destination, (const uint8_t *)pmm_phys_to_virt(phys) + offset,
+               (size_t)chunk);
+        address += chunk;
+        destination += chunk;
+        size -= chunk;
+    }
+    return 0;
+}
+
+static int win64_tls_write_user(uint64_t pml4, uint64_t address,
+                                const void *buffer, uint64_t size) {
+    const uint8_t *source = (const uint8_t *)buffer;
+    if (!pml4 || (!buffer && size)) return -1;
+    while (size) {
+        uint64_t page = address & ~(PAGE_SIZE - 1U);
+        uint64_t offset = address & (PAGE_SIZE - 1U);
+        uint64_t chunk = PAGE_SIZE - offset;
+        uint64_t phys = 0;
+        if (chunk > size) chunk = size;
+        if (vmm_user_owned_phys(pml4, page, 1, &phys) != 0 || !phys)
+            return -1;
+        memcpy((uint8_t *)pmm_phys_to_virt(phys) + offset, source,
+               (size_t)chunk);
+        address += chunk;
+        source += chunk;
+        size -= chunk;
+    }
+    return 0;
+}
+
+static int win64_tls_copy_user(uint64_t pml4, uint64_t destination,
+                               uint64_t source, uint64_t size) {
+    if (!pml4) return -1;
+    while (size) {
+        uint64_t source_page = source & ~(PAGE_SIZE - 1U);
+        uint64_t destination_page = destination & ~(PAGE_SIZE - 1U);
+        uint64_t source_offset = source & (PAGE_SIZE - 1U);
+        uint64_t destination_offset = destination & (PAGE_SIZE - 1U);
+        uint64_t chunk = PAGE_SIZE - source_offset;
+        uint64_t destination_room = PAGE_SIZE - destination_offset;
+        uint64_t source_phys = 0;
+        uint64_t destination_phys = 0;
+        if (chunk > destination_room) chunk = destination_room;
+        if (chunk > size) chunk = size;
+        if (vmm_user_owned_phys(pml4, source_page, 0, &source_phys) != 0 ||
+            !source_phys ||
+            vmm_user_owned_phys(pml4, destination_page, 1,
+                                &destination_phys) != 0 ||
+            !destination_phys)
+            return -1;
+        memcpy((uint8_t *)pmm_phys_to_virt(destination_phys) +
+                   destination_offset,
+               (const uint8_t *)pmm_phys_to_virt(source_phys) + source_offset,
+               (size_t)chunk);
+        source += chunk;
+        destination += chunk;
+        size -= chunk;
+    }
+    return 0;
+}
+
+static int win64_tls_find_free(uint64_t pml4, uint64_t pages,
+                               uint64_t *base_out) {
+    if (!pml4 || !pages || !base_out ||
+        pages > UINT64_MAX / PAGE_SIZE)
+        return -1;
+    uint64_t bytes = pages * PAGE_SIZE;
+    uint64_t limit = vmm_user_space_top();
+    uint64_t cursor = 0x0000000010000000ULL;
+    while (cursor < limit) {
+        uint64_t region_base = 0, region_size = 0;
+        unsigned int protection = 0;
+        int mapped = 0;
+        if (vmm_query_user_region(pml4, cursor, &region_base, &region_size,
+                                  &protection, &mapped) != 0)
+            return -1;
+        if (region_size > UINT64_MAX - region_base) return -1;
+        uint64_t region_end = region_base + region_size;
+        if (mapped) {
+            uint64_t next = 0;
+            if (region_end <= cursor ||
+                win64_tls_align_up(region_end, PAGE_SIZE, &next) != 0 ||
+                next <= cursor)
+                return -1;
+            cursor = next;
+            continue;
+        }
+        uint64_t candidate = 0;
+        if (win64_tls_align_up(cursor, PAGE_SIZE, &candidate) != 0) return -1;
+        if (candidate < region_end && region_end - candidate >= bytes) {
+            *base_out = candidate;
+            return 0;
+        }
+        if (region_end <= cursor) return -1;
+        uint64_t next = 0;
+        if (win64_tls_align_up(region_end, PAGE_SIZE, &next) != 0 ||
+            next <= cursor)
+            return -1;
+        cursor = next;
+    }
+    return -1;
+}
+
+static int win64_pe_tls_prepare(uint64_t pml4,
+                                const pe64_loaded_module_t *modules,
+                                uint32_t module_count, uint64_t *array_out,
+                                uint32_t *tls_count_out) {
+    win64_pe_tls_record_t records[PE64_LOADED_MODULE_LIMIT];
+    uint32_t count = 0;
+    uint64_t total_pages = 1U;
+    if (!pml4 || !modules || !module_count || !array_out ||
+        module_count > PE64_LOADED_MODULE_LIMIT)
+        return -1;
+    *array_out = 0;
+    if (tls_count_out) *tls_count_out = 0;
+    for (uint32_t i = 0; i < module_count; ++i) {
+        const pe64_loaded_module_t *module = &modules[i];
+        pe64_directory_t tls_data =
+            module->info.directories[WIN64_PE_TLS_DIRECTORY];
+        if (!tls_data.rva) continue;
+        if (!module->image.image || !module->image.load_base ||
+            !module->info.image_size ||
+            module->info.image_size < sizeof(win64_pe_tls_directory_t) ||
+            tls_data.size < sizeof(win64_pe_tls_directory_t) ||
+            tls_data.rva >
+                module->info.image_size - sizeof(win64_pe_tls_directory_t))
+            return -1;
+        uint64_t load_base = module->image.load_base;
+        if (load_base > UINT64_MAX - module->info.image_size) return -1;
+        uint64_t image_end = load_base + module->info.image_size;
+        win64_pe_tls_directory_t directory;
+        if (win64_tls_read_user(pml4, load_base + tls_data.rva, &directory,
+                                sizeof(directory)) != 0)
+            return -1;
+        if (directory.end < directory.start) return -1;
+        uint64_t raw_size = directory.end - directory.start;
+        if (raw_size > WIN64_PE_TLS_BYTES_MAX ||
+            directory.size_of_zero_fill >
+                WIN64_PE_TLS_BYTES_MAX - raw_size)
+            return -1;
+        if (raw_size &&
+            (directory.start < load_base || directory.end > image_end))
+            return -1;
+        if (!directory.address_of_index ||
+            (directory.address_of_index & 3U) ||
+            directory.address_of_index < load_base ||
+            directory.address_of_index > image_end - sizeof(uint32_t))
+            return -1;
+        uint64_t total_bytes = raw_size + directory.size_of_zero_fill;
+        uint64_t block_pages =
+            (total_bytes + PAGE_SIZE - 1U) / PAGE_SIZE;
+        if (!block_pages) block_pages = 1U;
+        if (block_pages > WIN64_PE_TLS_PAGE_MAX ||
+            total_pages > WIN64_PE_TLS_PAGE_MAX - block_pages)
+            return -1;
+        records[count] = (win64_pe_tls_record_t){
+            .start_va = directory.start,
+            .index_va = directory.address_of_index,
+            .block_va = 0,
+            .raw_size = raw_size,
+            .zero_fill = directory.size_of_zero_fill,
+            .index = count,
+            .block_pages = (uint32_t)block_pages,
+        };
+        total_pages += block_pages;
+        ++count;
+    }
+    if (!count) return 0;
+    uint64_t base = 0;
+    if (win64_tls_find_free(pml4, total_pages, &base) != 0) return -1;
+    uint64_t mapped_pages = 0;
+    for (uint64_t page = 0; page < total_pages; ++page) {
+        uint64_t frame = pmm_alloc_user_frames(1);
+        if (!frame) {
+            if (mapped_pages)
+                (void)vmm_unmap_user_owned_pages(pml4, base, mapped_pages);
+            return -1;
+        }
+        if (vmm_map_user_owned(pml4, base + page * PAGE_SIZE, frame, 1) != 0) {
+            pmm_free_user_owned_frame(frame);
+            if (mapped_pages)
+                (void)vmm_unmap_user_owned_pages(pml4, base, mapped_pages);
+            return -1;
+        }
+        ++mapped_pages;
+    }
+    uint64_t next_block_page = 1U;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint64_t block_va = base + next_block_page * PAGE_SIZE;
+        uint64_t pointer = block_va;
+        uint32_t index = records[i].index;
+        records[i].block_va = block_va;
+        if (win64_tls_write_user(
+                pml4, base + (uint64_t)records[i].index * sizeof(uint64_t),
+                &pointer, sizeof(pointer)) != 0 ||
+            win64_tls_write_user(pml4, records[i].index_va, &index,
+                                 sizeof(index)) != 0) {
+            (void)vmm_unmap_user_owned_pages(pml4, base, total_pages);
+            return -1;
+        }
+        if (records[i].raw_size &&
+            win64_tls_copy_user(pml4, block_va, records[i].start_va,
+                                records[i].raw_size) != 0) {
+            (void)vmm_unmap_user_owned_pages(pml4, base, total_pages);
+            return -1;
+        }
+        next_block_page += records[i].block_pages;
+    }
+    *array_out = base;
+    if (tls_count_out) *tls_count_out = count;
+    return 0;
+}
+
+static int win64_teb_attach_tls(thread_t *thread, uint64_t tls_array) {
+    uint64_t phys = 0;
+    if (!thread || !thread->pml4 || !thread->gs_base) return -1;
+    if (vmm_user_owned_phys(thread->pml4, thread->gs_base, 1, &phys) != 0 ||
+        !phys)
+        return -1;
+    win64_teb_prefix_t *teb =
+        (win64_teb_prefix_t *)pmm_phys_to_virt(phys);
+    teb->thread_local_storage = tls_array;
+    return 0;
+}
+
 static void windows_pe_ucrt_selftest(void) {
     const char *exe_image = 0;
     uint64_t exe_size = 0;
@@ -1349,6 +1622,18 @@ static void windows_pe_ucrt_selftest(void) {
     kprintf("Windows UCRT hello loaded %u modules\n",
             (uint64_t)module_count);
 
+    uint64_t tls_array = 0;
+    uint32_t tls_count = 0;
+    if (win64_pe_tls_prepare(pml4, modules, module_count, &tls_array,
+                             &tls_count) != 0) {
+        vmm_destroy_addrspace(pml4);
+        kpanic("Windows UCRT hello TLS setup failed");
+    }
+    if (tls_count) {
+        kprintf("Windows UCRT hello TLS modules %u\n",
+                (uint64_t)tls_count);
+    }
+
     const uint64_t stack_top = 0x80000000ULL;
     uint64_t stack = pmm_alloc_user_frames(1);
     if (!stack) {
@@ -1380,6 +1665,9 @@ static void windows_pe_ucrt_selftest(void) {
     thread_t *process = thread_create_windows_x64_user(
         "windows-ucrt-hello", entry, entry_rsp, pml4, exe_info.preferred_base,
         "hello.exe", win_modules, module_count);
+    if (process && tls_array &&
+        win64_teb_attach_tls(process, tls_array) != 0)
+        kpanic("Windows UCRT hello TLS TEB setup failed");
     if (!process || thread_start(process) != 0) {
         if (process) {
             sched_lock();

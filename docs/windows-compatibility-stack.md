@@ -161,25 +161,35 @@ compatibility. The machine-readable component inventory is
   API-set DLLs, and `windows_pe_ucrt_selftest` loads and runs a hello when the
   image provides `windows:ucrt-hello`; the test hello imports eight API-set
   DLLs plus `KERNEL32.dll`, so 11 modules are mapped. The expanded test checks
-  `puts`, `fwrite`, calloc zeroing, the memory/string routines, and
-  `snprintf`/`sprintf` formatting (including truncation and return values),
-  printing `ucrt features: puts`, `ucrt features: fwrite`,
-  `ucrt features: snprintf`, and `ucrt features: PASS` (only when every check
-  passes). QEMU logs `Windows UCRT hello loaded 11 modules`,
+  `puts`, `fwrite`, calloc zeroing, the memory/string routines,
+  `snprintf`/`sprintf` formatting (including truncation and return values), and
+  a `_Thread_local` variable (initial 40, updated to 42) through noinline reads
+  and writes, printing `ucrt features: puts`, `ucrt features: fwrite`,
+  `ucrt features: snprintf`, `ucrt features: tls`, and `ucrt features: PASS`
+  (only when every check passes). For this test the UCRT startup path parses each
+  mapped module's PE TLS directory, allocates zero-initialized TLS blocks and a
+  64-entry TLS pointer array, copies the raw TLS data, writes each module's
+  `AddressOfIndex`, and sets the TEB `thread_local_storage` pointer. QEMU logs
+  `Windows UCRT hello loaded 11 modules`, `Windows UCRT hello TLS modules 1`,
   `hello from ucrt: argc=1 argv0=hello.exe`, and
   `Windows UCRT hello process completed`; all existing Win32/PE/msvcrt markers
   and M10 still pass with no mismatch or panic. Evidence:
   `build/win32-api-qemu/serial-win32-api.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-snprintf.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-snprintf-second.log`,
-  `build/ucrtbase-build-round34.log`, and
-  `build/ucrtbase-hello-build-round34.log`. The implementation is single-threaded
+  `build/win32-api-qemu/run-win32-api-ucrt-tls.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-tls-second.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-tls-final2.log`,
+  `build/kernel-round35-tls.log`, and
+  `build/ucrtbase-hello-build-round35.log`. The implementation is single-threaded
   and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
   bounded formatter (floating conversions and wide stdio are not implemented),
   wide argv/environment and locale/timezone are
-  placeholders, and SEH, TLS, dynamic DLL loading, and real thread support remain
-  absent. The PE loader still does not process TLS directories/callbacks,
-  LoadConfig, or CFG; this hello did not need its TLS callbacks. The tested
+  placeholders, and SEH, dynamic DLL loading, and real thread support remain
+  absent. Static TLS data/index is prepared only by the UCRT self-test startup
+  path (per-module raw+zero data is capped at 64 KiB, total TLS pages at 256,
+  and TLS indices at 64); other Windows launch paths do not invoke it. TLS
+  callbacks (`AddressOfCallbacks`) are still not executed, LoadConfig/CFG are
+  still not processed, and per-thread TLS isolation and dynamic TLS are not
+  implemented. The tested
   binary was built with clang64, not the work-order's original MinGW GCC hello,
   and these modules are staged only in a dedicated test image, not yet the default
   full build.

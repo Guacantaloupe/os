@@ -13,6 +13,16 @@
 #include <stdlib.h>
 #include <string.h>
 
+_Thread_local int ucrt_tls_value = 40;
+
+static __attribute__((noinline)) int ucrt_tls_read(void) {
+    return ucrt_tls_value;
+}
+
+static __attribute__((noinline)) void ucrt_tls_write(int value) {
+    ucrt_tls_value = value;
+}
+
 static int fail(const char *what) {
     printf("ucrt features: FAIL %s\n", what);
     return 1;
@@ -88,6 +98,11 @@ int main(int argc, char **argv) {
     if (written != 3 || strcmp(formatted, "x=7") != 0)
         return fail("sprintf");
     printf("ucrt features: snprintf\n");
+
+    if (ucrt_tls_read() != 40) return fail("tls initial");
+    ucrt_tls_write(42);
+    if (ucrt_tls_read() != 42) return fail("tls update");
+    printf("ucrt features: tls\n");
 
     printf("ucrt features: PASS\n");
     return 0;
