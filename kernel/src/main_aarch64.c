@@ -1903,6 +1903,40 @@ void kmain(void) {
                     kpanic("AArch64: failed to provision app manager capability");
                 endpoint_release(wayland_app_manager_endpoint);
                 wayland_app_manager_endpoint = 0;
+                const char *driver_stop_test_image = 0;
+                uint64_t driver_stop_test_size = 0;
+                if (boot_module_find("user:aarch64-driver-stop-test",
+                                     &driver_stop_test_image,
+                                     &driver_stop_test_size) == 0) {
+                    const char *stop_test_argv[] = {"aarch64-driver-stop-test"};
+                    uint64_t stop_test_entry = 0, stop_test_stack = 0;
+                    uint64_t stop_test_pt = load_elf64_aarch64_image_args(
+                        driver_stop_test_image, driver_stop_test_size,
+                        "/system/tests/aarch64-driver-stop-test",
+                        stop_test_argv, 1, 0, 0, 0,
+                        &stop_test_entry, &stop_test_stack, 0, 0);
+                    thread_t *stop_test_thread = stop_test_pt
+                        ? thread_create_user("aarch64-driver-stop-test",
+                                             stop_test_entry, stop_test_stack,
+                                             stop_test_pt, 0, 0)
+                        : 0;
+                    int stop_test_handle = stop_test_thread
+                        ? cap_install(stop_test_thread, OBJ_ENDPOINT,
+                                      driver_control_endpoint,
+                                      CAP_READ | CAP_WRITE)
+                        : -1;
+                    if (!stop_test_pt || !stop_test_thread ||
+                        stop_test_handle != 0) {
+                        kprintf("a64-driver-stop-test: provisioning failed (pt=%lu thread=%d handle=%d)\n",
+                                stop_test_pt, stop_test_thread ? 1 : 0,
+                                stop_test_handle);
+                    } else if (thread_start(stop_test_thread) != 0) {
+                        kprintf("a64-driver-stop-test: thread start failed\n");
+                    } else {
+                        kprintf("a64-driver-stop-test: launched with driver-control endpoint handle %d\n",
+                                stop_test_handle);
+                    }
+                }
                 endpoint_release(driver_control_endpoint);
                 /* Only the trusted compositor receives each provider endpoint
                  * and its separate frame broker. Preserve the firmware path
