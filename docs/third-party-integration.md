@@ -445,15 +445,19 @@ child-TID clearing. It prints
 smoke uses syscall numbers 168/99/100 and prints
 `AArch64 Linux getcpu and robust-list compatibility: PASS`. After that
 registration contract it creates a raw-clone child thread with the required
-VM|FS|FILES|SIGHAND|THREAD flags; the child obtains its TID, registers a 24-byte
-head with one linked node whose futex holds that TID, and exits with thread
-exit; the parent observes `FUTEX_OWNER_DIED` set and the TID field cleared, and
-prints `AArch64 Linux robust-list exit cleanup: PASS`. Two tracked QEMU boots
+VM|FS|FILES|SIGHAND|THREAD flags; the child obtains its TID and registers a
+24-byte head containing two linked nodes plus a third unlinked
+`list_op_pending` node, with all three futex words holding its TID. After the
+child exits, the parent verifies for all three that `FUTEX_OWNER_DIED` is set
+and the TID field is cleared, and prints
+`AArch64 Linux robust-list exit cleanup: PASS` and
+`AArch64 Linux robust-list pending/multi-node: PASS`. Two tracked QEMU boots
 with the standard `virt,gic-version=2,iommu=smmuv3` machine and matching DTB
 reach M11 and also pass the existing mmap/FatFs/lwext4/Null.sys, prctl, execve
-and PL031 markers. The AArch64 path covers mark/TID-clear for one node; it does
-not block a waiter on `FUTEX_WAIT`, so wakeup delivery, the same-group query and
-`list_op_pending` remain x86-64-only runtime evidence.
+and PL031 markers. The AArch64 path covers mark/TID-clear for two linked nodes
+and a pending node; it does not block a waiter on `FUTEX_WAIT`, so wakeup
+delivery and same-group cross-thread queries remain x86-64-only runtime
+evidence; PI/shared futexes and external-supervisor kills remain unsupported.
 `clone` now accepts the restricted x86-64 pthread flag set used by mlibc
 (`CLONE_VM|FS|FILES|SIGHAND|THREAD`, optional `SYSVSEM`, `SETTLS`, and TID
 options). It gives the child the prepared user stack and restores the saved
