@@ -10,7 +10,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 
 | Kind | Entries |
 | --- | ---: |
-| Features | 3 |
+| Features | 4 |
 | Applications | 2 |
 | Compatibility | 4 |
 | Drivers | 0 |
@@ -19,7 +19,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 | Status | Entries |
 | --- | ---: |
 | `implemented` | 6 |
-| `qemu-verified` | 3 |
+| `qemu-verified` | 4 |
 
 ## Entries
 
@@ -35,6 +35,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
   - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate desktop-aarch64`
 - Evidence:
   - `docs/evidence/desktop-aarch64/20261224-203511.md`
+  - `docs/evidence/desktop-aarch64/20261224-212442.md`
   - `build/aarch64-wayland-touchfix-serial-pass1.log`
   - `build/aarch64-wayland-touchfix-serial-pass2.log`
   - `build/aarch64-wayland-touchfix-pass1.log`
@@ -42,7 +43,6 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 - Limitations:
   - AArch64 -AppLaunchOnly still fails at cross-client clipboard (ClipboardCrossClient=False); this entry covers the -RequireInput profile only.
   - The gate rebuilds current desktop ELFs but uses a prebuilt AArch64 base/kernel and locally staged mlibc/Wayland inputs; the full source/toolchain gate is still pending.
-  - The x86-64 current-source full Wayland gate has not yet been rerun in this G0 baseline.
 - Doc: [window-manager-compositor-design.md](window-manager-compositor-design.md)
 
 #### `desktop-wayland-shell-x86_64` — Wayland compositor and desktop shell (x86-64 QEMU)
@@ -60,6 +60,24 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
   - This is a Wayland/Linux-smoke baseline, not the full app-launch, Win32, or core/QEMU gate.
   - The gate passes explicit current LinuxSmokeImage and requires current Linux markers because the older checked-in esp/linux-smoke.elf image is stale.
 - Doc: [window-manager-compositor-design.md](window-manager-compositor-design.md)
+
+#### `file-manager-properties` — File Manager read-only Properties panel
+
+- Status: **`qemu-verified`**
+- Version: `current-source`
+- Architectures: `x86_64`
+- Scope: x86-64 QEMU File Manager search/sort/properties profile; panel opened for a file in read-only /data/.fixtures
+- Test commands:
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate file-manager-properties`
+- Evidence:
+  - `docs/evidence/file-manager-properties/20261224-212230.md`
+  - `docs/evidence/host-desktop/20261224-212433.md`
+  - `docs/evidence/desktop-aarch64/20261224-212442.md`
+- Limitations:
+  - Read-only and single-selection only; recursive folder size, multi-item properties and editable attributes remain out of scope.
+  - The Properties UI is runtime-tested on x86-64 QEMU. The AArch64 build and -RequireInput desktop gate pass as regression, but Properties itself is not separately exercised on AArch64.
+  - The QMP gate uses the untracked build/desktop-settings-base for remaining base modules; the wrapper builds the current x86-64 kernel and desktop.
+- Doc: [native-file-manager.md](native-file-manager.md)
 
 #### `software-framebuffer` — Firmware framebuffer and software compositing
 

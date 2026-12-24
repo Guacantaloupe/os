@@ -18,6 +18,7 @@
       ],
       "evidence": [
         "docs/evidence/desktop-aarch64/20261224-203511.md",
+        "docs/evidence/desktop-aarch64/20261224-212442.md",
         "build/aarch64-wayland-touchfix-serial-pass1.log",
         "build/aarch64-wayland-touchfix-serial-pass2.log",
         "build/aarch64-wayland-touchfix-pass1.log",
@@ -25,8 +26,7 @@
       ],
       "limitations": [
         "AArch64 -AppLaunchOnly still fails at cross-client clipboard (ClipboardCrossClient=False); this entry covers the -RequireInput profile only.",
-        "The gate rebuilds current desktop ELFs but uses a prebuilt AArch64 base/kernel and locally staged mlibc/Wayland inputs; the full source/toolchain gate is still pending.",
-        "The x86-64 current-source full Wayland gate has not yet been rerun in this G0 baseline."
+        "The gate rebuilds current desktop ELFs but uses a prebuilt AArch64 base/kernel and locally staged mlibc/Wayland inputs; the full source/toolchain gate is still pending."
       ],
       "doc": "docs/window-manager-compositor-design.md"
     },
@@ -68,6 +68,31 @@
         "This entry is not a physical display-hardware claim."
       ],
       "doc": "docs/graphics.md"
+    },
+    {
+      "kind": "feature",
+      "id": "file-manager-properties",
+      "name": "File Manager read-only Properties panel",
+      "version": "current-source",
+      "architectures": [
+        "x86_64"
+      ],
+      "status": "qemu-verified",
+      "scope": "x86-64 QEMU File Manager search/sort/properties profile; panel opened for a file in read-only /data/.fixtures",
+      "testCommands": [
+        "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate file-manager-properties"
+      ],
+      "evidence": [
+        "docs/evidence/file-manager-properties/20261224-212230.md",
+        "docs/evidence/host-desktop/20261224-212433.md",
+        "docs/evidence/desktop-aarch64/20261224-212442.md"
+      ],
+      "limitations": [
+        "Read-only and single-selection only; recursive folder size, multi-item properties and editable attributes remain out of scope.",
+        "The Properties UI is runtime-tested on x86-64 QEMU. The AArch64 build and -RequireInput desktop gate pass as regression, but Properties itself is not separately exercised on AArch64.",
+        "The QMP gate uses the untracked build/desktop-settings-base for remaining base modules; the wrapper builds the current x86-64 kernel and desktop."
+      ],
+      "doc": "docs/native-file-manager.md"
     },
     {
       "kind": "app",
