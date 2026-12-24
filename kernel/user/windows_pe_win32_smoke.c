@@ -1338,6 +1338,71 @@ cleanup:
     return 1;
 }
 
+__attribute__((used)) int win32_find_ex_test(void) {
+    static const char pass_message[] = "Win32 FindFirstFileEx bridge PASS\n";
+    static const uint16_t path[] = L"/ext/win32-findex.txt";
+    win32_find_data_w_t data;
+    win32_find_data_a_t ansi_data;
+    uint32_t written = 0;
+
+    if (!win32_find_test_make_file(path)) return 0;
+    void *handle = FindFirstFileExW(
+        path, WIN32_FIND_EX_INFO_STANDARD, &data,
+        WIN32_FIND_EX_SEARCH_NAME_MATCH, 0, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE ||
+        lstrcmpiW(data.cFileName, (const uint16_t *)L"win32-findex.txt") != 0) {
+        if (handle != WIN32_INVALID_HANDLE_VALUE) (void)FindClose(handle);
+        return 0;
+    }
+    if (!FindClose(handle)) return 0;
+    handle = FindFirstFileExW(
+        path, WIN32_FIND_EX_INFO_BASIC, &data,
+        WIN32_FIND_EX_SEARCH_NAME_MATCH, 0, WIN32_FIND_EX_FLAG_LARGE_FETCH);
+    if (handle == WIN32_INVALID_HANDLE_VALUE ||
+        lstrcmpiW(data.cFileName, (const uint16_t *)L"win32-findex.txt") != 0) {
+        if (handle != WIN32_INVALID_HANDLE_VALUE) (void)FindClose(handle);
+        return 0;
+    }
+    if (!FindClose(handle)) return 0;
+    handle = FindFirstFileExA(
+        "/ext/win32-findex.txt", WIN32_FIND_EX_INFO_STANDARD, &ansi_data,
+        WIN32_FIND_EX_SEARCH_NAME_MATCH, 0, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE ||
+        lstrcmpiA(ansi_data.cFileName, "win32-findex.txt") != 0) {
+        if (handle != WIN32_INVALID_HANDLE_VALUE) (void)FindClose(handle);
+        return 0;
+    }
+    if (!FindClose(handle)) return 0;
+
+    SetLastError(0);
+    handle = FindFirstFileExW(path, 2U, &data,
+                              WIN32_FIND_EX_SEARCH_NAME_MATCH, 0, 0);
+    if (handle != WIN32_INVALID_HANDLE_VALUE ||
+        GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    SetLastError(0);
+    handle = FindFirstFileExW(path, WIN32_FIND_EX_INFO_STANDARD, &data,
+                              1U, 0, 0);
+    if (handle != WIN32_INVALID_HANDLE_VALUE ||
+        GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    SetLastError(0);
+    handle = FindFirstFileExW(path, WIN32_FIND_EX_INFO_STANDARD, &data,
+                              WIN32_FIND_EX_SEARCH_NAME_MATCH, &data, 0);
+    if (handle != WIN32_INVALID_HANDLE_VALUE ||
+        GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    SetLastError(0);
+    handle = FindFirstFileExW(path, WIN32_FIND_EX_INFO_STANDARD, &data,
+                              WIN32_FIND_EX_SEARCH_NAME_MATCH, 0, 8U);
+    if (handle != WIN32_INVALID_HANDLE_VALUE ||
+        GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+
+    (void)DeleteFileW(path);
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -1417,6 +1482,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (written != (uint32_t)(sizeof(extension_pass_message) - 1U)) return 0;
     if (!win32_time_conversion_test()) return 0;
     if (!win32_find_file_test()) return 0;
+    if (!win32_find_ex_test()) return 0;
     if (!win32_current_directory_test()) return 0;
     if (!win32_system_info_test()) return 0;
     if (!win32_fullpath_temp_test()) return 0;

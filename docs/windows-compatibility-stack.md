@@ -74,10 +74,25 @@ compatibility. The machine-readable component inventory is
   runs pass all existing UCRT/Win32 markers plus the new marker and M10 without
   a result mismatch or panic. This is bounded: absolute ASCII paths only (up to
   260 wide characters), eight concurrent searches, no relative/drive/UNC/reparse
-  handling, no `FindFirstFileEx`, no 8.3 alternate names, and all timestamps are
-  zero. The Win32 smoke stack was enlarged from one 4 KiB page to 16 pages
+  handling, no 8.3 alternate names, and all timestamps are zero. The Win32 smoke
+  stack was enlarged from one 4 KiB page to 16 pages
   (64 KiB) for the deeper test call chain; general Windows process stack sizing
   is unchanged.
+- The Win32 file subset exports `FindFirstFileExW/A` (kernel32 exports 137) as
+  bounded wrappers over `FindFirstFileW/A`. They accept FindExInfoStandard/Basic,
+  FindExSearchNameMatch and a null search filter, and accept the
+  CASE_SENSITIVE/LARGE_FETCH/ON_DISK flag bits without changing behavior. Other
+  info levels, LimitToDirectories/LimitToDevices search operations, non-null
+  filters or unknown flags return `ERROR_INVALID_PARAMETER`. The Win32 smoke's
+  `win32_find_ex_test` checks Standard, Basic, ANSI, null filter, accepted flags
+  and invalid arguments, printing `Win32 FindFirstFileEx bridge PASS`. Two full
+  QEMU boots with the existing kernel, new kernel32 and smoke passed the new
+  marker, UCRT-multibyte/Win32 markers, M9/M10 and no result mismatch or panic.
+  Limits: only Standard/Basic, NameMatch and a null filter; the three additional
+  flags do not alter behavior; Basic does not change field layout or truncate
+  alternate names; the existing eight search contexts, ASCII paths and zero
+  timestamps still apply; no new kernel syscall; only x86-64 Win32; the existing
+  smoke result mask is unchanged.
 - The Win32 user-mode file subset now exports `GetFileAttributesExW` and
   `GetFileAttributesExA`. `win32_find.h` defines the AMD64 36-byte
   `win32_file_attribute_data_t` layout; the shim reuses `FindFirstFileW` to copy

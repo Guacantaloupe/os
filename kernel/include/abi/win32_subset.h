@@ -173,6 +173,12 @@ KERNEL_WIN32_IMPORT win32_handle_t FindFirstFileW(
     const uint16_t *path, win32_find_data_w_t *find_data);
 KERNEL_WIN32_IMPORT win32_handle_t FindFirstFileA(
     const char *path, win32_find_data_a_t *find_data);
+KERNEL_WIN32_IMPORT win32_handle_t FindFirstFileExW(
+    const uint16_t *path, uint32_t info_level, win32_find_data_w_t *find_data,
+    uint32_t search_op, void *search_filter, uint32_t flags);
+KERNEL_WIN32_IMPORT win32_handle_t FindFirstFileExA(
+    const char *path, uint32_t info_level, win32_find_data_a_t *find_data,
+    uint32_t search_op, void *search_filter, uint32_t flags);
 KERNEL_WIN32_IMPORT win32_bool_t FindNextFileW(
     win32_handle_t handle, win32_find_data_w_t *find_data);
 KERNEL_WIN32_IMPORT win32_bool_t FindNextFileA(

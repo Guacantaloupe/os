@@ -2667,6 +2667,38 @@ __declspec(dllexport) void * FindFirstFileA(
     return handle;
 }
 
+__declspec(dllexport) void * FindFirstFileExW(
+    const uint16_t *path, uint32_t info_level, win32_find_data_w_t *data,
+    uint32_t search_op, void *search_filter, uint32_t flags) {
+    if (!path || !data ||
+        (info_level != WIN32_FIND_EX_INFO_STANDARD &&
+         info_level != WIN32_FIND_EX_INFO_BASIC) ||
+        search_op != WIN32_FIND_EX_SEARCH_NAME_MATCH || search_filter ||
+        (flags & ~(WIN32_FIND_EX_FLAG_CASE_SENSITIVE |
+                   WIN32_FIND_EX_FLAG_LARGE_FETCH |
+                   WIN32_FIND_EX_FLAG_ON_DISK))) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return (void *)(intptr_t)-1;
+    }
+    return FindFirstFileW(path, data);
+}
+
+__declspec(dllexport) void * FindFirstFileExA(
+    const char *path, uint32_t info_level, win32_find_data_a_t *data,
+    uint32_t search_op, void *search_filter, uint32_t flags) {
+    if (!path || !data ||
+        (info_level != WIN32_FIND_EX_INFO_STANDARD &&
+         info_level != WIN32_FIND_EX_INFO_BASIC) ||
+        search_op != WIN32_FIND_EX_SEARCH_NAME_MATCH || search_filter ||
+        (flags & ~(WIN32_FIND_EX_FLAG_CASE_SENSITIVE |
+                   WIN32_FIND_EX_FLAG_LARGE_FETCH |
+                   WIN32_FIND_EX_FLAG_ON_DISK))) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return (void *)(intptr_t)-1;
+    }
+    return FindFirstFileA(path, data);
+}
+
 __declspec(dllexport) int FindNextFileW(
     void * handle, win32_find_data_w_t *data) {
     if (!data) {
