@@ -238,6 +238,13 @@ KERNEL_WIN32_IMPORT win32_size_t VirtualQuery(
 KERNEL_WIN32_IMPORT win32_bool_t VirtualProtect(
     void *address, win32_size_t size, win32_dword_t new_protect,
     win32_dword_t *old_protect);
+/* Bounded x86-64 VirtualAlloc/VirtualFree: reserve+commit allocations can be
+ * released as a whole; reserve-only and decommit operations are unsupported. */
+KERNEL_WIN32_IMPORT void *VirtualAlloc(
+    void *address, win32_size_t size, win32_dword_t allocation_type,
+    win32_dword_t protect);
+KERNEL_WIN32_IMPORT win32_bool_t VirtualFree(
+    void *address, win32_size_t size, win32_dword_t free_type);
 
 #undef KERNEL_WIN32_IMPORT
 #endif

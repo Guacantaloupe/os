@@ -125,8 +125,25 @@ compatibility. The machine-readable component inventory is
   reaches M10 with all prior markers and no result mismatch or panic. Evidence:
   `build/win32-api-qemu/serial-win32-api.log` and
   `build/win32-api-qemu/run-win32-api.log`. The implementation is x86-64 Win32
-  only and does not add `VirtualAlloc`/`VirtualFree` or
-  `MEM_IMAGE`/`MEM_MAPPED` classification.
+  only and does not add `MEM_IMAGE`/`MEM_MAPPED` classification.
+- The Win32 user-mode subset adds `VirtualAlloc` and `VirtualFree` through
+  x86-64 Win32 syscalls 108 and 109. `VirtualAlloc` supports only a combined
+  `MEM_RESERVE|MEM_COMMIT` allocation of at most 128 MiB, chooses a free
+  64 KiB-aligned range from 4 GiB upward, honors a free non-null address hint,
+  and uses zero-filled contiguous owned pages with the same protection set as
+  `VirtualProtect`. kernel32 tracks at most 128 active allocations per process
+  and records their page-rounded sizes; `VirtualFree` supports only a full
+  `MEM_RELEASE` with a zero size, and rejects reserve-only, commit-only,
+  decommit, partial release, `MEM_TOP_DOWN`, and oversized requests. The smoke
+  checks zero fill, alignment, VirtualQuery/VirtualProtect interop, hint reuse
+  and conflict, invalid arguments/protections/sizes/free types, and PAGE_NOACCESS
+  allocation and release, then prints `Win32 VirtualAlloc/VirtualFree API bridge
+  PASS`. Two consecutive x86-64 QEMU boots with rebuilt isolated kernels reach
+  M10 with all prior markers and no result mismatch or panic. Evidence:
+  `build/win32-api-qemu/serial-win32-api.log`, `build/win32-api-qemu/run-win32-api.log`,
+  and `build/win32-api-qemu/run-win32-api-valloc-second.log`. This remains a
+  bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
+  management or CRT support.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

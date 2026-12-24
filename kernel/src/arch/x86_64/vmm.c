@@ -893,6 +893,10 @@ int vmm_query_user_region(uint64_t root, uint64_t address,
     return 0;
 }
 
+uint64_t vmm_user_space_top(void) {
+    return USER_SPACE_TOP;
+}
+
 static int owned_user_phys_locked(uint64_t pml4, uint64_t virt,
                                  uint64_t *phys_out) {
     uint64_t *table = table_at(pml4);

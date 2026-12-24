@@ -15010,6 +15010,68 @@ static int windows_virtual_query_region(thread_t *t, uint64_t address,
     info->type = mapped ? WIN32_MEM_PRIVATE : 0U;
     return 0;
 }
+
+/* Windows VirtualAlloc returns 64 KiB-aligned addresses. Start the free-range
+ * probe at 4 GiB and cap one allocation at the VMM's 32768-page owned mapping
+ * limit (128 MiB). */
+#define WINDOWS_VIRTUAL_GRANULARITY 0x00010000ULL
+#define WINDOWS_VIRTUAL_SEARCH_BASE 0x0000000100000000ULL
+#define WINDOWS_VIRTUAL_MAX_PAGES 32768ULL
+
+static int windows_virtual_find_base(thread_t *t, uint64_t hint,
+                                     uint64_t bytes, uint64_t *base_out) {
+    if (!t || !base_out || !bytes) return -1;
+    uint64_t limit = vmm_user_space_top();
+    if (hint) {
+        uint64_t candidate =
+            hint & ~(WINDOWS_VIRTUAL_GRANULARITY - 1U);
+        if (candidate < WINDOWS_VIRTUAL_GRANULARITY ||
+            candidate >= limit) return -1;
+        uint64_t region_base = 0, region_size = 0;
+        unsigned int protection = 0;
+        int mapped = 0;
+        if (vmm_query_user_region(t->pml4, candidate, &region_base,
+                                  &region_size, &protection, &mapped) != 0 ||
+            mapped || candidate < region_base)
+            return -1;
+        uint64_t offset = candidate - region_base;
+        if (offset > region_size || bytes > region_size - offset)
+            return -1;
+        *base_out = candidate;
+        return 0;
+    }
+    uint64_t cursor = WINDOWS_VIRTUAL_SEARCH_BASE;
+    while (cursor < limit) {
+        uint64_t region_base = 0, region_size = 0;
+        unsigned int protection = 0;
+        int mapped = 0;
+        if (vmm_query_user_region(t->pml4, cursor, &region_base,
+                                  &region_size, &protection, &mapped) != 0)
+            return -1;
+        if (region_size > UINT64_MAX - region_base) return -1;
+        uint64_t region_end = region_base + region_size;
+        if (mapped) {
+            if (region_end <= cursor) return -1;
+        } else {
+            if (region_end <= cursor) return -1;
+            if (cursor <= UINT64_MAX - (WINDOWS_VIRTUAL_GRANULARITY - 1U)) {
+                uint64_t aligned =
+                    (cursor + WINDOWS_VIRTUAL_GRANULARITY - 1U) &
+                    ~(WINDOWS_VIRTUAL_GRANULARITY - 1U);
+                if (aligned >= cursor && aligned < region_end &&
+                    region_end - aligned >= bytes) {
+                    *base_out = aligned;
+                    return 0;
+                }
+            }
+        }
+        if (region_end > UINT64_MAX - (WINDOWS_VIRTUAL_GRANULARITY - 1U))
+            return -1;
+        cursor = (region_end + WINDOWS_VIRTUAL_GRANULARITY - 1U) &
+                 ~(WINDOWS_VIRTUAL_GRANULARITY - 1U);
+    }
+    return -1;
+}
 #endif
 
 /* SYSRET faults at CPL0 when RCX is non-canonical. Validate the user return
@@ -15076,6 +15138,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_GET_SYSTEM_TIME_AS_FILETIME &&
         num != SYS_WIN32_VIRTUAL_QUERY &&
         num != SYS_WIN32_VIRTUAL_PROTECT &&
+        num != SYS_WIN32_VIRTUAL_ALLOC &&
+        num != SYS_WIN32_VIRTUAL_FREE &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
 #endif
@@ -15859,6 +15923,85 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             }
             if (copy_to_user(t, a4, &old_protect, sizeof(old_protect)) != 0) {
                 windows_set_last_error(t, 998U);
+                return 0;
+            }
+            return 1;
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_VIRTUAL_ALLOC:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return 0;
+        if (!a2 || a2 > UINT64_MAX - (PAGE_SIZE - 1U) ||
+            a3 != (WIN32_MEM_RESERVE | WIN32_MEM_COMMIT)) {
+            windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+            return 0;
+        }
+        {
+            int writable = 0, executable = 0, accessible = 0;
+            if (windows_os_protect_from_page(
+                    (uint32_t)a4, &writable, &executable, &accessible) != 0) {
+                windows_set_last_error(t, 87U);
+                return 0;
+            }
+            uint64_t pages = (a2 + PAGE_SIZE - 1U) / PAGE_SIZE;
+            if (!pages || pages > WINDOWS_VIRTUAL_MAX_PAGES) {
+                windows_set_last_error(t, 8U); /* ERROR_NOT_ENOUGH_MEMORY */
+                return 0;
+            }
+            uint64_t bytes = pages * PAGE_SIZE;
+            uint64_t base = 0;
+            if (windows_virtual_find_base(t, a1, bytes, &base) != 0) {
+                windows_set_last_error(t, a1 ? 487U : 8U);
+                return 0;
+            }
+            uint64_t phys = pmm_alloc_user_frames(pages);
+            if (!phys) {
+                windows_set_last_error(t, 8U);
+                return 0;
+            }
+            if (vmm_map_user_owned_range(t->pml4, base, phys, pages,
+                                         0, 0) != 0) {
+                pmm_free_frames(phys, pages);
+                windows_set_last_error(t, 8U);
+                return 0;
+            }
+            if (vmm_protect_windows_user_range(t->pml4, base, pages,
+                                               writable, executable,
+                                               accessible) != 0) {
+                (void)vmm_unmap_user_owned_pages(t->pml4, base, pages);
+                windows_set_last_error(t, 8U);
+                return 0;
+            }
+            return base;
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_VIRTUAL_FREE:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return 0;
+        if (!a1 || !a2 || a3 != WIN32_MEM_RELEASE ||
+            (a1 & (PAGE_SIZE - 1U)) != 0 || (a2 & (PAGE_SIZE - 1U)) != 0 ||
+            a1 > UINT64_MAX - a2) {
+            windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+            return 0;
+        }
+        {
+            uint64_t pages = a2 / PAGE_SIZE;
+            if (!pages || pages > WINDOWS_VIRTUAL_MAX_PAGES) {
+                windows_set_last_error(t, 487U); /* ERROR_INVALID_ADDRESS */
+                return 0;
+            }
+            /* PAGE_NOACCESS clears ENTRY_USER; make the pages accessible
+             * before the owned unmap path can validate and free them. */
+            if (vmm_protect_user_owned_range(t->pml4, a1, pages, 0, 0, 1) !=
+                    0 ||
+                vmm_unmap_user_owned_pages(t->pml4, a1, pages) != 0) {
+                windows_set_last_error(t, 487U);
                 return 0;
             }
             return 1;

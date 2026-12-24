@@ -120,6 +120,7 @@ int vmm_next_user_region(uint64_t root, uint64_t cursor, uint64_t *start,
 int vmm_query_user_region(uint64_t root, uint64_t address,
                           uint64_t *base, uint64_t *size,
                           unsigned int *protection, int *mapped);
+uint64_t vmm_user_space_top(void);
 /* Windows VirtualProtect permits PAGE_EXECUTE_READWRITE. Keep that exception
  * confined to the Win32 personality; normal PE image mapping still rejects
  * writable executable sections. */

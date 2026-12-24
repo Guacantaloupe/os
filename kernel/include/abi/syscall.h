@@ -93,6 +93,10 @@ enum {
     SYS_WIN32_VIRTUAL_QUERY = 106,
     /* Win32 VirtualProtect(address, size, new protect, old protect ptr). */
     SYS_WIN32_VIRTUAL_PROTECT = 107,
+    /* Win32 VirtualAlloc(hint, size, allocation_type, protect). */
+    SYS_WIN32_VIRTUAL_ALLOC = 108,
+    /* Win32 VirtualFree(address, actual_size, free_type); kernel32 tracks size. */
+    SYS_WIN32_VIRTUAL_FREE = 109,
     /* Update only PCI Command Memory Space Enable and INTx Disable bits. */
     SYS_DEVICE_PCI_COMMAND_UPDATE = 61,
     /* SYS_DMA_MAP_AUTO_ALIGNED(..., permissions, packed_options) returns an

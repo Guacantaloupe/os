@@ -14,7 +14,10 @@
 #define WIN32_ERROR_INVALID_FLAGS 1004U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
 #define WIN32_ERROR_NO_MORE_ITEMS 259U
+#define WIN32_ERROR_INVALID_ADDRESS 487U
+#define WIN32_ERROR_NOACCESS 998U
 #define WIN32_TLS_SLOT_COUNT 64U
+#define WIN32_VIRTUAL_ALLOCATION_LIMIT 128U
 #define WIN32_TLS_OUT_OF_INDEXES 0xFFFFFFFFU
 #define WIN32_CP_ACP 0U
 #define WIN32_CP_UTF8 65001U
@@ -1921,4 +1924,67 @@ __declspec(dllexport) int VirtualProtect(void *address, uint64_t size,
                          (uint64_t)(uintptr_t)address, size,
                          (uint64_t)new_protect,
                          (uint64_t)(uintptr_t)old_protect);
+}
+
+typedef struct {
+    uintptr_t base;
+    uint64_t size;
+} windows_virtual_allocation_t;
+
+static windows_virtual_allocation_t
+    windows_virtual_allocations[WIN32_VIRTUAL_ALLOCATION_LIMIT];
+
+__declspec(dllexport) void *VirtualAlloc(void *address, uint64_t size,
+                                         uint32_t allocation_type,
+                                         uint32_t protect) {
+    if (!size || size > UINT64_MAX - (4096U - 1U)) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint32_t slot = WIN32_VIRTUAL_ALLOCATION_LIMIT;
+    for (uint32_t i = 0; i < WIN32_VIRTUAL_ALLOCATION_LIMIT; ++i) {
+        if (!windows_virtual_allocations[i].base) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == WIN32_VIRTUAL_ALLOCATION_LIMIT) {
+        SetLastError(WIN32_ERROR_NOT_ENOUGH_MEMORY);
+        return 0;
+    }
+    uint64_t base = syscall4(SYS_WIN32_VIRTUAL_ALLOC,
+                             (uint64_t)(uintptr_t)address, size,
+                             allocation_type, protect);
+    if (!base) return 0;
+    windows_virtual_allocations[slot].base = (uintptr_t)base;
+    windows_virtual_allocations[slot].size =
+        ((size + (4096U - 1U)) / 4096U) * 4096U;
+    return (void *)(uintptr_t)base;
+}
+
+__declspec(dllexport) int VirtualFree(void *address, uint64_t size,
+                                      uint32_t free_type) {
+    if (!address || size != 0 || free_type != WIN32_MEM_RELEASE) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint32_t slot = WIN32_VIRTUAL_ALLOCATION_LIMIT;
+    for (uint32_t i = 0; i < WIN32_VIRTUAL_ALLOCATION_LIMIT; ++i) {
+        if (windows_virtual_allocations[i].base == (uintptr_t)address) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == WIN32_VIRTUAL_ALLOCATION_LIMIT) {
+        SetLastError(WIN32_ERROR_INVALID_ADDRESS);
+        return 0;
+    }
+    uint64_t mapped_size = windows_virtual_allocations[slot].size;
+    int result = (int)syscall3(SYS_WIN32_VIRTUAL_FREE,
+                                (uint64_t)(uintptr_t)address, mapped_size,
+                                free_type);
+    if (!result) return 0;
+    windows_virtual_allocations[slot].base = 0;
+    windows_virtual_allocations[slot].size = 0;
+    return 1;
 }

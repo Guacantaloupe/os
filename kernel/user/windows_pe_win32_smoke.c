@@ -408,6 +408,94 @@ __attribute__((used)) int win32_virtual_memory_test(void) {
     return 1;
 }
 
+static const char virtual_allocation_pass_message[] =
+    "Win32 VirtualAlloc/VirtualFree API bridge PASS\n";
+
+__attribute__((used)) int win32_virtual_allocation_test(void) {
+    uint32_t written = 0;
+    uint32_t old_protect = 0;
+    win32_memory_basic_information_t info;
+    void *allocation = VirtualAlloc(
+        0, 8192U, WIN32_MEM_RESERVE | WIN32_MEM_COMMIT,
+        WIN32_PAGE_READWRITE);
+    if (!allocation) return 0;
+    uintptr_t base = (uintptr_t)allocation;
+    if (base & (0x10000U - 1U)) return 0;
+    volatile unsigned char *bytes = (volatile unsigned char *)allocation;
+    if (bytes[0] != 0 || bytes[4096] != 0) return 0;
+    bytes[0] = 0x5A;
+    bytes[4096] = 0xA5;
+    if (bytes[0] != 0x5A || bytes[4096] != 0xA5) return 0;
+
+    if (VirtualQuery(allocation, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.state != WIN32_MEM_COMMIT ||
+        info.protect != WIN32_PAGE_READWRITE)
+        return 0;
+    if ((uintptr_t)info.base_address > base ||
+        (uintptr_t)info.base_address + info.region_size < base + 8192U)
+        return 0;
+
+    if (!VirtualProtect(allocation, 8192U, WIN32_PAGE_READONLY,
+                        &old_protect))
+        return 0;
+    if (old_protect != WIN32_PAGE_READWRITE) return 0;
+    if (VirtualQuery(allocation, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.protect != WIN32_PAGE_READONLY) return 0;
+    if (!VirtualProtect(allocation, 8192U, WIN32_PAGE_READWRITE,
+                        &old_protect))
+        return 0;
+    if (old_protect != WIN32_PAGE_READONLY) return 0;
+
+    if (!VirtualFree(allocation, 0, WIN32_MEM_RELEASE)) return 0;
+    void *reused = VirtualAlloc((void *)base, 8192U,
+                                WIN32_MEM_RESERVE | WIN32_MEM_COMMIT,
+                                WIN32_PAGE_READWRITE);
+    if (reused != (void *)base) return 0;
+
+    if (VirtualAlloc((void *)base, 8192U,
+                     WIN32_MEM_RESERVE | WIN32_MEM_COMMIT,
+                     WIN32_PAGE_READWRITE) != 0)
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_ADDRESS) return 0;
+
+    if (VirtualAlloc(0, 4096U, WIN32_MEM_COMMIT, WIN32_PAGE_READWRITE) != 0)
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (VirtualAlloc(0, 4096U, WIN32_MEM_RESERVE | WIN32_MEM_COMMIT, 0U) != 0)
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+
+    void *noaccess = VirtualAlloc(
+        0, 4096U, WIN32_MEM_RESERVE | WIN32_MEM_COMMIT,
+        WIN32_PAGE_NOACCESS);
+    if (!noaccess) return 0;
+    if (VirtualQuery(noaccess, &info, sizeof(info)) != sizeof(info)) return 0;
+    if (info.state != WIN32_MEM_COMMIT ||
+        info.protect != WIN32_PAGE_NOACCESS)
+        return 0;
+    if (!VirtualFree(noaccess, 0, WIN32_MEM_RELEASE)) return 0;
+
+    if (VirtualFree(reused, 4096U, WIN32_MEM_RELEASE)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (VirtualFree(reused, 0, WIN32_MEM_DECOMMIT)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (!VirtualFree(reused, 0, WIN32_MEM_RELEASE)) return 0;
+    if (VirtualFree((void *)base, 0, WIN32_MEM_RELEASE)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_ADDRESS) return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11),
+                   virtual_allocation_pass_message,
+                   (uint32_t)(sizeof(virtual_allocation_pass_message) - 1U),
+                   &written, 0))
+        return 0;
+    if (written !=
+        (uint32_t)(sizeof(virtual_allocation_pass_message) - 1U))
+        return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -477,6 +565,7 @@ __attribute__((used)) int win32_extensions_test(void) {
 
     if (!win32_tls_exception_test()) return 0;
     if (!win32_virtual_memory_test()) return 0;
+    if (!win32_virtual_allocation_test()) return 0;
     if (!win32_critical_section_test()) return 0;
     if (!win32_codepage_test()) return 0;
     if (!WriteFile(GetStdHandle((uint32_t)-11), extension_pass_message,
