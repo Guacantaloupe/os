@@ -280,6 +280,71 @@ static const char *ucrt_errno_check(void) {
     return 0;
 }
 
+static const char *ucrt_float_parse_check(void) {
+    char input[16] = "xyz";
+    char *end = 0;
+    char output[64];
+    if (strtod(input, &end) != 0.0 || end != input)
+        return "strtod no conversion";
+    if (strtod("  -2.5x", &end) != -2.5 || *end != 'x')
+        return "strtod negative fraction";
+    if (strtod("0.125", &end) != 0.125 || *end != 0)
+        return "strtod exact fraction";
+    if (strtod("1024.5", &end) != 1024.5 || *end != 0)
+        return "strtod decimal";
+    if (strtod(".5", &end) != 0.5 || *end != 0)
+        return "strtod leading point";
+    if (strtod("5.", &end) != 5.0 || *end != 0)
+        return "strtod trailing point";
+    if (strtod("1e3", &end) != 1000.0 || *end != 0)
+        return "strtod exponent";
+    if (strtod("1e", &end) != 1.0 || *end != 'e')
+        return "strtod incomplete exponent";
+    if (atof("  -12.5") != -12.5) return "atof";
+    if (snprintf(output, sizeof(output), "%.5f", strtod("3.14159", &end)) < 0 ||
+        strcmp(output, "3.14159") != 0) return "strtod 3.14159";
+    if (snprintf(output, sizeof(output), "%.5f", strtod("0.00123", &end)) < 0 ||
+        strcmp(output, "0.00123") != 0) return "strtod small";
+    if (snprintf(output, sizeof(output), "%.4f", strtod("2.5e-2", &end)) < 0 ||
+        strcmp(output, "0.0250") != 0) return "strtod exponent small";
+    if (snprintf(output, sizeof(output), "%.3f", strtod("123.456", &end)) < 0 ||
+        strcmp(output, "123.456") != 0) return "strtod 123.456";
+    double infinity = strtod("infinity!", &end);
+    if (*end != '!' || snprintf(output, sizeof(output), "%f", infinity) < 0 ||
+        strcmp(output, "inf") != 0) return "strtod infinity";
+    double not_a_number = strtod("NaN", &end);
+    if (not_a_number == not_a_number) return "strtod nan";
+    errno = 0;
+    double huge = strtod("1e400", &end);
+    union {
+        double value;
+        uint64_t bits;
+    } huge_parts;
+    huge_parts.value = huge;
+    if (((huge_parts.bits >> 52) & 0x7FFU) != 0x7FFU ||
+        (huge_parts.bits & 0x000FFFFFFFFFFFFFULL) != 0 ||
+        errno != ERANGE) return "strtod overflow";
+    errno = 0;
+    if (strtod("1e-400", &end) != 0.0 || errno != ERANGE)
+        return "strtod underflow";
+    if (strtof("0.125", &end) != 0.125f) return "strtof";
+    errno = 0;
+    float overflow = strtof("1e100", &end);
+    union {
+        float value;
+        uint32_t bits;
+    } float_parts;
+    float_parts.value = overflow;
+    if ((float_parts.bits & 0x7F800000U) != 0x7F800000U ||
+        (float_parts.bits & 0x007FFFFFU) != 0 || errno != ERANGE)
+        return "strtof overflow";
+    errno = 0;
+    if (strtof("1e-50", &end) != 0.0f || errno != ERANGE)
+        return "strtof underflow";
+    errno = 0;
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -399,6 +464,10 @@ int main(int argc, char **argv) {
     const char *errno_error = ucrt_errno_check();
     if (errno_error) return fail(errno_error);
     printf("ucrt features: errno\n");
+
+    const char *float_parse_error = ucrt_float_parse_check();
+    if (float_parse_error) return fail(float_parse_error);
+    printf("ucrt features: strtod\n");
 
     printf("ucrt features: PASS\n");
     return 0;

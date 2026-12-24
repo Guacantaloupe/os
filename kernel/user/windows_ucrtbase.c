@@ -75,6 +75,7 @@ extern uint32_t __cdecl GetLastError(void);
 #define UCRT_EROFS 30
 #define UCRT_ERANGE 34
 #define UCRT_ENAMETOOLONG 38
+#define UCRT_FLT_MAX 3.4028234663852886e38F
 
 #define UCRT_STREAM_MAGIC 0x55435254U
 #define UCRT_STREAM_READ 1U
@@ -1404,6 +1405,208 @@ UCRT_API long __cdecl atol(const char *text) {
 
 UCRT_API long long __cdecl atoll(const char *text) {
     return strtoll(text, 0, 10);
+}
+
+static char ucrt_ascii_lower(char character) {
+    if (character >= 'A' && character <= 'Z')
+        return (char)(character + ('a' - 'A'));
+    return character;
+}
+
+static int ucrt_prefix_ci(const char *text, const char *word) {
+    while (*word) {
+        if (!*text) return 0;
+        if (ucrt_ascii_lower(*text) != *word) return 0;
+        ++text;
+        ++word;
+    }
+    return 1;
+}
+
+static int ucrt_nchar(char character) {
+    return (character >= '0' && character <= '9') ||
+           (character >= 'a' && character <= 'z') ||
+           (character >= 'A' && character <= 'Z') || character == '_';
+}
+
+static double ucrt_double_from_bits(uint64_t bits) {
+    union {
+        uint64_t bits;
+        double value;
+    } parts;
+    parts.bits = bits;
+    return parts.value;
+}
+
+static uint64_t ucrt_double_to_bits(double value) {
+    union {
+        uint64_t bits;
+        double value;
+    } parts;
+    parts.value = value;
+    return parts.bits;
+}
+
+static int ucrt_double_is_infinite(double value) {
+    uint64_t bits = ucrt_double_to_bits(value);
+    return ((bits >> 52) & 0x7FFU) == 0x7FFU &&
+           (bits & 0x000FFFFFFFFFFFFFULL) == 0;
+}
+
+static int ucrt_double_is_subnormal(double value) {
+    uint64_t bits = ucrt_double_to_bits(value);
+    return ((bits >> 52) & 0x7FFU) == 0 &&
+           (bits & 0x000FFFFFFFFFFFFFULL) != 0;
+}
+
+static double ucrt_scale_double10(double value, int exponent) {
+    static const double positive[] = {
+        1e1, 1e2, 1e4, 1e8, 1e16, 1e32, 1e64, 1e128, 1e256
+    };
+    static const double negative[] = {
+        1e-1, 1e-2, 1e-4, 1e-8, 1e-16, 1e-32, 1e-64, 1e-128, 1e-256
+    };
+    if (exponent > 0) {
+        unsigned int magnitude = (unsigned int)exponent;
+        if (magnitude > 511U)
+            return ucrt_double_from_bits(0x7FF0000000000000ULL);
+        int bit = 0;
+        while (magnitude) {
+            if (magnitude & 1U) value *= positive[bit];
+            magnitude >>= 1U;
+            ++bit;
+        }
+    } else if (exponent < 0) {
+        unsigned int magnitude = (unsigned int)(-exponent);
+        if (magnitude > 511U) return 0.0;
+        int bit = 0;
+        while (magnitude) {
+            if (magnitude & 1U) value *= negative[bit];
+            magnitude >>= 1U;
+            ++bit;
+        }
+    }
+    return value;
+}
+
+static double ucrt_parse_decimal_double(const char *text, char **endptr) {
+    const char *original = text;
+    if (!text) {
+        if (endptr) *endptr = 0;
+        return 0.0;
+    }
+    while (ucrt_convert_space(*text)) ++text;
+    int negative = 0;
+    if (*text == '+' || *text == '-') {
+        negative = *text == '-';
+        ++text;
+    }
+    if (ucrt_prefix_ci(text, "inf")) {
+        const char *cursor = text + 3;
+        if (ucrt_prefix_ci(cursor, "inity")) cursor += 5;
+        if (endptr) *endptr = (char *)cursor;
+        return ucrt_double_from_bits(negative ? 0xFFF0000000000000ULL
+                                              : 0x7FF0000000000000ULL);
+    }
+    if (ucrt_prefix_ci(text, "nan")) {
+        const char *cursor = text + 3;
+        if (*cursor == '(') {
+            const char *scan = cursor + 1;
+            while (*scan && ucrt_nchar(*scan)) ++scan;
+            if (*scan == ')') cursor = scan + 1;
+        }
+        if (endptr) *endptr = (char *)cursor;
+        return ucrt_double_from_bits(negative ? 0xFFF8000000000000ULL
+                                              : 0x7FF8000000000000ULL);
+    }
+    uint64_t mantissa = 0;
+    int stored = 0;
+    int total = 0;
+    int fraction = 0;
+    int any = 0;
+    int saw_point = 0;
+    for (;;) {
+        char character = *text;
+        if (character == '.' && !saw_point) {
+            saw_point = 1;
+            ++text;
+            continue;
+        }
+        int digit = ucrt_convert_digit(character);
+        if (digit < 0 || digit > 9) break;
+        any = 1;
+        if (saw_point && fraction < 1000000) ++fraction;
+        if (mantissa != 0 || digit != 0) {
+            if (total < 1000000) ++total;
+            if (stored < 19) {
+                mantissa = mantissa * 10U + (uint64_t)digit;
+                ++stored;
+            }
+        }
+        ++text;
+    }
+    int explicit_exponent = 0;
+    if (*text == 'e' || *text == 'E') {
+        const char *cursor = text + 1;
+        int exponent_negative = 0;
+        if (*cursor == '+' || *cursor == '-') {
+            exponent_negative = *cursor == '-';
+            ++cursor;
+        }
+        int exponent_digit = ucrt_convert_digit(*cursor);
+        if (exponent_digit >= 0 && exponent_digit <= 9) {
+            int exponent_value = 0;
+            for (;;) {
+                int digit = ucrt_convert_digit(*cursor);
+                if (digit < 0 || digit > 9) break;
+                if (exponent_value < 1000000) {
+                    exponent_value = exponent_value * 10 + digit;
+                    if (exponent_value > 1000000) exponent_value = 1000000;
+                }
+                ++cursor;
+            }
+            explicit_exponent =
+                exponent_negative ? -exponent_value : exponent_value;
+            text = cursor;
+        }
+    }
+    if (!any) {
+        if (endptr) *endptr = (char *)original;
+        return 0.0;
+    }
+    if (endptr) *endptr = (char *)text;
+    if (mantissa == 0) return negative ? -0.0 : 0.0;
+    int exponent10 = total - stored - fraction + explicit_exponent;
+    double value = (double)mantissa;
+    value = ucrt_scale_double10(value, exponent10);
+    if (ucrt_double_is_infinite(value)) {
+        ucrt_errno_value = UCRT_ERANGE;
+    } else if (value == 0.0 || ucrt_double_is_subnormal(value)) {
+        ucrt_errno_value = UCRT_ERANGE;
+    }
+    if (negative) value = -value;
+    return value;
+}
+
+UCRT_API double __cdecl strtod(const char *text, char **endptr) {
+    return ucrt_parse_decimal_double(text, endptr);
+}
+
+UCRT_API float __cdecl strtof(const char *text, char **endptr) {
+    double value = ucrt_parse_decimal_double(text, endptr);
+    float result = (float)value;
+    if (value == value && !ucrt_double_is_infinite(value)) {
+        if (result > UCRT_FLT_MAX || result < -UCRT_FLT_MAX) {
+            ucrt_errno_value = UCRT_ERANGE;
+        } else if (value != 0.0 && result == 0.0F) {
+            ucrt_errno_value = UCRT_ERANGE;
+        }
+    }
+    return result;
+}
+
+UCRT_API double __cdecl atof(const char *text) {
+    return strtod(text, 0);
 }
 
 static void ucrt_write_integer(ucrt_writer_t *writer, uint64_t value,
