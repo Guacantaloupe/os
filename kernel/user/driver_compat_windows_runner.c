@@ -5969,8 +5969,9 @@ static int runner_handle_device_control(const ipc_msg_t *request,
     return 0;
 }
 
-static int runner_handle_read_write(const ipc_msg_t *request,
+static int runner_handle_io_request(const ipc_msg_t *request,
                                     uint32_t token, uint32_t operation,
+                                    uint32_t control_or_class,
                                     uint32_t input_bytes,
                                     uint32_t output_bytes) {
     runner_session_t *session =
@@ -5984,6 +5985,7 @@ static int runner_handle_read_write(const ipc_msg_t *request,
 
     uint32_t major_function;
     uint32_t transfer_bytes;
+    uint32_t dispatch_control = 0U;
     if (operation == OS_WINDOWS_DRIVER_IO_READ) {
         if (input_bytes != 0U) {
             (void)discard_request_capability(request, 0);
@@ -6002,6 +6004,16 @@ static int runner_handle_read_write(const ipc_msg_t *request,
         }
         major_function = DRIVER_COMPAT_WINDOWS_MAJOR_WRITE;
         transfer_bytes = input_bytes;
+    } else if (operation == OS_WINDOWS_DRIVER_IO_QUERY_INFORMATION) {
+        if (input_bytes != 0U || output_bytes == 0U) {
+            (void)discard_request_capability(request, 0);
+            runner_reply_error(request, operation, token,
+                DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+            return 0;
+        }
+        major_function = DRIVER_COMPAT_WINDOWS_MAJOR_QUERY_INFORMATION;
+        transfer_bytes = output_bytes;
+        dispatch_control = control_or_class;
     } else {
         (void)discard_request_capability(request, 0);
         runner_reply_error(request, operation, token,
@@ -6083,7 +6095,8 @@ static int runner_handle_read_write(const ipc_msg_t *request,
 
     driver_compat_windows_request_result_t result = {0};
     int rc = runner_dispatch(session->device_object, session->file_object,
-        major_function, 0U, input_bytes, output_bytes, system_buffer, &result);
+        major_function, dispatch_control, input_bytes, output_bytes,
+        system_buffer, &result);
     if (rc != 0) {
         if (system_buffer && rc > 0)
             (void)driver_compat_x64_guest_heap_free_quiescent(
@@ -6098,7 +6111,9 @@ static int runner_handle_read_write(const ipc_msg_t *request,
     if (result.major_function != major_function ||
         result.information > transfer_bytes ||
         result.information > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
-        (operation == OS_WINDOWS_DRIVER_IO_READ && result.information &&
+        ((operation == OS_WINDOWS_DRIVER_IO_READ ||
+          operation == OS_WINDOWS_DRIVER_IO_QUERY_INFORMATION) &&
+         result.information &&
          (!system_buffer || driver_compat_x64_guest_copy_from(
              &guest, system_buffer,
              (void *)(uintptr_t)DRIVER_COMPAT_RUNNER_REQUEST_BASE,
@@ -6207,15 +6222,20 @@ static __attribute__((noreturn)) void runner_serve_requests(void) {
                 runner_exit(13);
             }
         } else if (operation == OS_WINDOWS_DRIVER_IO_READ ||
-                   operation == OS_WINDOWS_DRIVER_IO_WRITE) {
-            if (request.data[1] != 0) {
+                   operation == OS_WINDOWS_DRIVER_IO_WRITE ||
+                   operation == OS_WINDOWS_DRIVER_IO_QUERY_INFORMATION) {
+            int bad_control =
+                operation == OS_WINDOWS_DRIVER_IO_QUERY_INFORMATION
+                    ? (request.data[1] >> 32U) != 0U
+                    : request.data[1] != 0U;
+            if (bad_control) {
                 (void)discard_request_capability(&request, 0);
                 runner_reply_error(&request, operation, key,
                     DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
                 continue;
             }
-            int rc = runner_handle_read_write(
-                &request, key, operation,
+            int rc = runner_handle_io_request(
+                &request, key, operation, (uint32_t)request.data[1],
                 os_windows_driver_io_input_bytes(request.data[2]),
                 os_windows_driver_io_output_bytes(request.data[2]));
             if (rc < 0) {

@@ -1,7 +1,7 @@
 /* Ring 3 client for the Windows DBT runner device endpoint. The manifest
  * grants endpoint handle 0 (a delegated private endpoint) and Memory Broker
  * handle 1. The test opens device 0, writes and reads an 8-byte SystemBuffer,
- * then closes the session. */
+ * queries FileStandardInformation (class 5), then closes the session. */
 
 #include "../include/abi/syscall.h"
 #include "../include/abi/windows_driver_io.h"
@@ -152,13 +152,45 @@ void _start(void) {
     for (u32 i = 0; i < TEST_TRANSFER_BYTES; ++i)
         if (buffer[i] != 0xA5U) fail(11U);
 
+    for (u32 i = 0; i < 24U; ++i) buffer[i] = 0xEEU;
+    clear_message(&message);
+    message.label = OS_WINDOWS_DRIVER_IO_LABEL;
+    message.data[0] = os_windows_driver_io_request_key(
+        OS_WINDOWS_DRIVER_IO_QUERY_INFORMATION, token);
+    message.data[1] = 5U;
+    message.data[2] = os_windows_driver_io_pack_lengths(0U, 24U);
+    message.cap_handle = (int32_t)memory_object;
+    message.cap_rights = CAP_READ | CAP_WRITE;
+    message.cap_flags = IPC_CAP_PRESENT;
+    if (call_endpoint(&message) != 0 ||
+        !reply_matches(&message, OS_WINDOWS_DRIVER_IO_QUERY_INFORMATION,
+                       token))
+        fail(12U);
+    int32_t query_dispatch =
+        os_windows_driver_io_dispatch_status(message.data[1]);
+    int32_t query_io = os_windows_driver_io_status(message.data[1]);
+    u64 query_information = message.data[2];
+    print_value("windows driver endpoint IO test query dispatch status",
+                (u32)query_dispatch);
+    print_value("windows driver endpoint IO test query io status",
+                (u32)query_io);
+    print_value("windows driver endpoint IO test query information",
+                query_information);
+    if (query_dispatch < 0 || query_io < 0 || query_information != 24U)
+        fail(13U);
+    for (u32 i = 0; i < 16U; ++i)
+        if (buffer[i] != 0U) fail(14U);
+    if (buffer[16] != 1U) fail(14U);
+    for (u32 i = 17U; i < 22U; ++i)
+        if (buffer[i] != 0U) fail(14U);
+
     clear_message(&message);
     message.label = OS_WINDOWS_DRIVER_IO_LABEL;
     message.data[0] =
         os_windows_driver_io_request_key(OS_WINDOWS_DRIVER_IO_CLOSE, token);
     if (call_endpoint(&message) != 0 ||
         !reply_matches(&message, OS_WINDOWS_DRIVER_IO_CLOSE, token))
-        fail(12U);
+        fail(15U);
     int32_t close_dispatch =
         os_windows_driver_io_dispatch_status(message.data[1]);
     int32_t close_io = os_windows_driver_io_status(message.data[1]);
@@ -166,14 +198,14 @@ void _start(void) {
                 (u32)close_dispatch);
     print_value("windows driver endpoint IO test close io status",
                 (u32)close_io);
-    if (close_dispatch < 0 || close_io < 0) fail(13U);
+    if (close_dispatch < 0 || close_io < 0) fail(16U);
 
     if (syscall2(SYS_MEMOBJ_UNMAP, (u64)memory_object,
                  TEST_BUFFER_VIRT) != 0U)
-        fail(14U);
+        fail(17U);
     if (syscall2(SYS_CAP_REVOKE, (u64)memory_object,
                  CAP_READ | CAP_WRITE | CAP_GRANT) != 0U)
-        fail(15U);
+        fail(18U);
 
     print_text("windows driver endpoint IO test: PASS");
     (void)syscall1(SYS_THREAD_EXIT_GROUP, 0U);

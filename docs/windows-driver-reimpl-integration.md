@@ -168,13 +168,13 @@ namespace), post-DriverEntry device finalization clearing
 a serialized single-vCPU
 spinlock/IRQL subset, and a module-library API for synchronous, single-stack
 `IRP_MJ_CREATE`, `IRP_MJ_CLEANUP`, `IRP_MJ_CLOSE`, buffered
-`IRP_MJ_DEVICE_CONTROL`, and system-buffer `IRP_MJ_READ`/`IRP_MJ_WRITE`
-callbacks.
+`IRP_MJ_DEVICE_CONTROL`, system-buffer `IRP_MJ_READ`/`IRP_MJ_WRITE`, and
+`IRP_MJ_QUERY_INFORMATION` callbacks.
 The callback API requires one `IofCompleteRequest` and rejects pending requests.
 The boot runner now exposes a bounded synchronous endpoint service for device
-discovery, open/close, buffered device-control, and system-buffer READ/WRITE
-requests; an x86-64 Ring 3 client test exercises Null.sys OPEN/WRITE/READ/CLOSE
-through this endpoint. The first PnP
+discovery, open/close, buffered device-control, system-buffer READ/WRITE, and
+QUERY_INFORMATION requests; an x86-64 Ring 3 client test exercises Null.sys
+OPEN/WRITE/READ/QUERY_INFORMATION/CLOSE through this endpoint. The first PnP
 prototype creates one guest-only synthetic PDO, invokes one verified
 `DriverExtension.AddDevice` callback, and permits one FDO attachment. It then
 builds a two-stack `IRP_MN_START_DEVICE` whose raw and translated resource lists
@@ -487,35 +487,39 @@ bounded guest SID/ACL/security-descriptor structures; they do not enforce
 object access control. The host test `windows_null_se_exports` loads the local
 `Null.sys` into a DBT guest, seeds its security cookie, executes `DriverEntry`,
 and observes NTSTATUS 0 with the module in the ACTIVE state; CREATE, CLOSE,
-READ, WRITE, and DriverUnload callbacks are captured. After successful entry
+READ, WRITE, QUERY_INFORMATION, and DriverUnload callbacks are captured. After successful entry
 the module finalizes the driver's device chain by clearing
 `DO_DEVICE_INITIALIZING`, matching the Windows I/O manager, and the test
 validates the flag removal and rejects malformed chains. It then dispatches
 CREATE and CLOSE requests through the bounded synchronous IRP service, both
-completing with NT_SUCCESS, and executes a CREATE→WRITE→READ→CLOSE sequence:
-WRITE of an 8-byte SystemBuffer succeeds with Information=8, while READ
-completes with `STATUS_END_OF_FILE` (`0xC0000011`) and Information=0. Invalid
-READ/WRITE buffer, length, and control-code combinations are rejected; the
-path is limited to a validated SystemBuffer at offset zero and does not model
-MDL/direct or UserBuffer-only I/O. An x86-64 Ring 3 client process in a
+completing with NT_SUCCESS, and executes a
+CREATE→WRITE→READ→QUERY_INFORMATION→CLOSE sequence: WRITE of an 8-byte
+SystemBuffer succeeds with Information=8; READ completes with
+`STATUS_END_OF_FILE` (`0xC0000011`) and Information=0; class-5 query of 24
+bytes succeeds with Information=24 and reports zero allocation/EOF, one link,
+and no delete-pending/directory flags. Invalid READ/WRITE/query buffer, length,
+and control-code combinations are rejected; READ/WRITE are limited to a
+validated SystemBuffer at offset zero and do not model MDL/direct or
+UserBuffer-only I/O. An x86-64 Ring 3 client process in a
 QEMU/OVMF OS test image then connected to the runner endpoint: the driver
 manager accepted `manifest:driver:windows-null` (id 65001) and the client
 manifest `manifest:driver:windows-null-io-test` (id 65002, with an
 `endpoint_manifest` grant for Null's private slot 1 and a grantable memory
 broker). The client queried one device and completed OPEN (dispatch/io 0/0),
 WRITE (0/0, Information=8), READ (`STATUS_END_OF_FILE`/`0xC0000011`,
-Information=0), and CLOSE (0/0), ending with
-`windows driver endpoint IO test: PASS`; the system reached M9/M10. Evidence is
-in `build/windows-null-import-audit-seexports.txt`,
+Information=0), QUERY_INFORMATION (0/0, Information=24), and CLOSE (0/0),
+ending with `windows driver endpoint IO test: PASS`; the system reached M9/M10.
+Evidence is in `build/windows-null-import-audit-seexports.txt`,
 `build/windows-null-seexports-driverentry.log`,
-`build/windows-driver-compat-host-round19.log`, and
+`build/windows-driver-compat-host-round22.log`, and
 `build/windows-null-qemu/serial-null-io.log`. The QEMU test used an existing
 full test image, a temporarily staged runner, and a test client that is not
 yet integrated into the default startup/build profile; conflicting built-in
 `ahci-dma-test`/`cherryusb-host` manifests were removed. The OS path verified
-OPEN/WRITE/READ/CLOSE with a validated SystemBuffer at offset zero only; other
-read/write semantics, device-control callbacks, unloading, and AArch64-host
-execution remain unexercised. An
+OPEN/WRITE/READ/QUERY_INFORMATION/CLOSE with a validated SystemBuffer; READ/
+WRITE are limited to offset zero and QUERY_INFORMATION was verified only for
+class 5. Other read/write semantics, device-control callbacks, unloading, and
+AArch64-host execution remain unexercised. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
 registered and 56 missing, including
 `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and

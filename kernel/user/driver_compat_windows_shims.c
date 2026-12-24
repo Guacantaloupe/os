@@ -186,6 +186,7 @@
 #define WINDOWS_IRP_MJ_CLOSE 0x02U
 #define WINDOWS_IRP_MJ_READ 0x03U
 #define WINDOWS_IRP_MJ_WRITE 0x04U
+#define WINDOWS_IRP_MJ_QUERY_INFORMATION 0x05U
 #define WINDOWS_IRP_MJ_DEVICE_CONTROL 0x0EU
 #define WINDOWS_IRP_MJ_POWER DRIVER_COMPAT_WINDOWS_MAJOR_POWER
 #define WINDOWS_IRP_MJ_CLEANUP 0x12U
@@ -2597,6 +2598,7 @@ int driver_compat_windows_shim_prepare_dispatch_irp(
          major_function != WINDOWS_IRP_MJ_CLEANUP &&
          major_function != WINDOWS_IRP_MJ_READ &&
          major_function != WINDOWS_IRP_MJ_WRITE &&
+         major_function != WINDOWS_IRP_MJ_QUERY_INFORMATION &&
          major_function != WINDOWS_IRP_MJ_DEVICE_CONTROL) ||
         !driver_compat_x64_guest_range_accessible(
             guest, device_object, WINDOWS_DEVICE_OBJECT_SIZE,
@@ -2633,6 +2635,10 @@ int driver_compat_windows_shim_prepare_dispatch_irp(
         if (control_code || output_bytes ||
             input_bytes > WINDOWS_IO_BUFFER_LIMIT ||
             ((input_bytes != 0U) != (system_buffer != 0U))) return -1;
+    } else if (major_function == WINDOWS_IRP_MJ_QUERY_INFORMATION) {
+        if (input_bytes || output_bytes == 0U ||
+            output_bytes > WINDOWS_IO_BUFFER_LIMIT || !system_buffer)
+            return -1;
     } else if (control_code || input_bytes || output_bytes || system_buffer) {
         return -1;
     }
@@ -2685,6 +2691,10 @@ int driver_compat_windows_shim_prepare_dispatch_irp(
         write_u32(stack + WINDOWS_IO_STACK_PARAMETERS_OFFSET, output_bytes);
     } else if (major_function == WINDOWS_IRP_MJ_WRITE) {
         write_u32(stack + WINDOWS_IO_STACK_PARAMETERS_OFFSET, input_bytes);
+    } else if (major_function == WINDOWS_IRP_MJ_QUERY_INFORMATION) {
+        write_u32(stack + WINDOWS_IO_STACK_PARAMETERS_OFFSET, output_bytes);
+        write_u32(stack + WINDOWS_IO_STACK_PARAMETERS_OFFSET + 8U,
+                  control_code);
     }
     if (driver_compat_x64_guest_copy_to(
             guest, irp_address, irp, sizeof(irp)) != 0 ||
@@ -4538,6 +4548,7 @@ int driver_compat_windows_shim_validate_dispatch_request(
          major_function != WINDOWS_IRP_MJ_CLEANUP &&
          major_function != WINDOWS_IRP_MJ_READ &&
          major_function != WINDOWS_IRP_MJ_WRITE &&
+         major_function != WINDOWS_IRP_MJ_QUERY_INFORMATION &&
          major_function != WINDOWS_IRP_MJ_DEVICE_CONTROL) ||
         read_guest_driver_prefix(guest, driver_object, &driver_prefix) != 0 ||
         driver_prefix.type != WINDOWS_IO_TYPE_DRIVER ||
@@ -4695,6 +4706,32 @@ int driver_compat_windows_shim_validate_dispatch_request(
               !driver_compat_x64_guest_range_accessible(
                   guest, system_buffer, length,
                   DRIVER_COMPAT_X64_MEMORY_WRITE))))
+            return -1;
+        information_limit = length;
+    } else if (major_function == WINDOWS_IRP_MJ_QUERY_INFORMATION) {
+        uint64_t parameters = WINDOWS_IO_STACK_PARAMETERS_OFFSET;
+        uint32_t length = read_u32(stack + parameters);
+        system_buffer = read_u64(
+            irp + WINDOWS_IRP_SYSTEM_BUFFER_OFFSET);
+        if (!length || length > WINDOWS_IO_BUFFER_LIMIT || !system_buffer ||
+            guest_ranges_overlap(system_buffer, length,
+                                 irp_address, sizeof(irp)) ||
+            guest_ranges_overlap(system_buffer, length,
+                                 stack_address, sizeof(stack)) ||
+            guest_ranges_overlap(system_buffer, length,
+                                 current_file, WINDOWS_FILE_OBJECT_SIZE) ||
+            guest_ranges_overlap(system_buffer, length,
+                                 device_object,
+                                 WINDOWS_DEVICE_OBJECT_SIZE) ||
+            guest_ranges_overlap(system_buffer, length,
+                                 driver_object,
+                                 WINDOWS_DRIVER_OBJECT_SIZE) ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, system_buffer, length,
+                DRIVER_COMPAT_X64_MEMORY_READ) ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, system_buffer, length,
+                DRIVER_COMPAT_X64_MEMORY_WRITE))
             return -1;
         information_limit = length;
     }

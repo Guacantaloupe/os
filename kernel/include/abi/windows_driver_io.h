@@ -10,8 +10,10 @@
  * data[2] is (input_bytes << 32) | output_bytes. READ uses only output_bytes
  * and WRITE uses only input_bytes, with data[1] zero; both carry the
  * SystemBuffer in one read/write MemoryObject capability for nonzero lengths.
- * QUERY, OPEN, and CLOSE require data[1] and data[2] to be zero. OPEN uses a
- * device index as key and returns a per-caller session token there; CLOSE,
+ * QUERY_INFORMATION uses data[1] as FileInformationClass and output_bytes as
+ * its output length, with a read/write MemoryObject capability. QUERY, OPEN,
+ * and CLOSE require data[1] and data[2] to be zero. OPEN uses a device index as
+ * key and returns a per-caller session token there; CLOSE, QUERY_INFORMATION,
  * READ, WRITE, and DEVICE_CONTROL use that token. For regular replies data[1] packs
  * dispatch NTSTATUS in its high word and IoStatus.Status in its low word,
  * while data[2] is the full Information value. QUERY replies put device count
@@ -26,6 +28,7 @@ typedef enum {
     OS_WINDOWS_DRIVER_IO_DEVICE_CONTROL = 4,
     OS_WINDOWS_DRIVER_IO_READ = 5,
     OS_WINDOWS_DRIVER_IO_WRITE = 6,
+    OS_WINDOWS_DRIVER_IO_QUERY_INFORMATION = 7,
 } os_windows_driver_io_operation_t;
 
 static inline uint64_t os_windows_driver_io_request_key(

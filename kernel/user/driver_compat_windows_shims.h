@@ -11,6 +11,7 @@
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE 2U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_READ 3U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_WRITE 4U
+#define DRIVER_COMPAT_WINDOWS_MAJOR_QUERY_INFORMATION 5U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_DEVICE_CONTROL 14U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_POWER 22U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CLEANUP 18U
@@ -770,6 +771,9 @@ int driver_compat_windows_shim_finalize_driver_entry_devices(
 int driver_compat_windows_shim_prepare_file_object(
     const driver_compat_x64_instance_t *guest, uint64_t device_object,
     uint64_t file_object_address);
+/* Prepare one IRP/stack pair for the supported dispatch majors. For
+ * QUERY_INFORMATION, control_code carries FileInformationClass and
+ * output_bytes/system_buffer describe the output SystemBuffer. */
 int driver_compat_windows_shim_prepare_dispatch_irp(
     const driver_compat_x64_instance_t *guest, uint64_t device_object,
     uint64_t file_object, uint32_t major_function, uint32_t control_code,

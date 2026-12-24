@@ -157,29 +157,32 @@ The local Windows `Null.sys` image now has all 27 imports registered in the
 synthetic read-only guest data symbol, and the host test loads the image,
 seeds its security cookie, runs `DriverEntry`, and observes NTSTATUS success
 with the module ACTIVE. The test also verifies the IAT data slot, the SID
-table, captured CREATE/CLOSE/READ/WRITE/DriverUnload callbacks, and that the
-post-entry device finalization clears `DO_DEVICE_INITIALIZING`; it then
-dispatches CREATE and CLOSE requests through the bounded synchronous IRP
-service, both completing with NT_SUCCESS, and runs CREATE→WRITE→READ→CLOSE:
-WRITE of an 8-byte SystemBuffer succeeds with Information=8, while READ
-completes with `STATUS_END_OF_FILE` (`0xC0000011`) and Information=0. Invalid
-READ/WRITE buffer, length, and control-code combinations are rejected; the
-READ/WRITE path is SystemBuffer-only at offset zero and does not model
-MDL/direct or UserBuffer-only I/O. An x86-64 Ring 3 client manifest (id 65002,
-with an `endpoint_manifest` grant to Null runner 65001 slot 1 and a grantable
-memory broker) then connected to the runner endpoint in a QEMU/OVMF OS test
-image: the driver manager accepted both manifests, the client queried one
-device and completed OPEN (0/0), WRITE (0/0, Information=8), READ
-(`STATUS_END_OF_FILE`/`0xC0000011`, Information=0), and CLOSE (0/0), ending
-with `windows driver endpoint IO test: PASS`; the system reached M9/M10. The
-test used an existing full test image, a temporarily staged runner, and a
-client that is not yet integrated into the default startup/build profile;
-conflicting built-in `ahci-dma-test`/`cherryusb-host` manifests were removed. A
-full source rebuild was not completed because a Mesa prerequisite is missing
-locally. The QEMU path verifies SystemBuffer READ/WRITE at offset zero only;
-other read/write semantics, device-control callbacks, unload, and AArch64-host
-execution remain unverified. Evidence:
-`build/windows-driver-compat-host-round19.log` and
+table, captured CREATE/CLOSE/READ/WRITE/QUERY_INFORMATION/DriverUnload
+callbacks, and that the post-entry device finalization clears
+`DO_DEVICE_INITIALIZING`; it then dispatches CREATE and CLOSE requests through
+the bounded synchronous IRP service, both completing with NT_SUCCESS, and runs
+CREATE→WRITE→READ→QUERY_INFORMATION→CLOSE: WRITE of an 8-byte SystemBuffer
+succeeds with Information=8; READ completes with `STATUS_END_OF_FILE`
+(`0xC0000011`) and Information=0; class-5 query of 24 bytes succeeds with
+Information=24 and reports zero allocation/EOF, one link, and no
+delete-pending/directory flags. Invalid READ/WRITE/query buffer, length, and
+control-code combinations are rejected; READ/WRITE are SystemBuffer-only at
+offset zero and do not model MDL/direct or UserBuffer-only I/O. An x86-64 Ring 3
+client manifest (id 65002, with an `endpoint_manifest` grant to Null runner
+65001 slot 1 and a grantable memory broker) then connected to the runner
+endpoint in a QEMU/OVMF OS test image: the driver manager accepted both
+manifests, the client queried one device and completed OPEN (0/0), WRITE (0/0,
+Information=8), READ (`STATUS_END_OF_FILE`/`0xC0000011`, Information=0),
+QUERY_INFORMATION (0/0, Information=24), and CLOSE (0/0), ending with
+`windows driver endpoint IO test: PASS`; the system reached M9/M10. The test
+used an existing full test image, a temporarily staged runner, and a client
+that is not yet integrated into the default startup/build profile; conflicting
+built-in `ahci-dma-test`/`cherryusb-host` manifests were removed. A full source
+rebuild was not completed because a Mesa prerequisite is missing locally. The
+QEMU path verifies SystemBuffer READ/WRITE at offset zero and class-5
+QUERY_INFORMATION only; other read/write semantics, other query classes,
+device-control callbacks, unload, and AArch64-host execution remain unverified.
+Evidence: `build/windows-driver-compat-host-round22.log` and
 `build/windows-null-qemu/serial-null-io.log`.
 
 ## StorAHCI QEMU checkpoint
