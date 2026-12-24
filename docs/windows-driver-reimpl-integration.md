@@ -167,11 +167,14 @@ namespace), post-DriverEntry device finalization clearing
 `DO_DEVICE_INITIALIZING` for linked devices, manifest-scoped single-BAR MMIO,
 a serialized single-vCPU
 spinlock/IRQL subset, and a module-library API for synchronous, single-stack
-`IRP_MJ_CREATE`, `IRP_MJ_CLEANUP`, `IRP_MJ_CLOSE`, and buffered
-`IRP_MJ_DEVICE_CONTROL` callbacks.
+`IRP_MJ_CREATE`, `IRP_MJ_CLEANUP`, `IRP_MJ_CLOSE`, buffered
+`IRP_MJ_DEVICE_CONTROL`, and system-buffer `IRP_MJ_READ`/`IRP_MJ_WRITE`
+callbacks.
 The callback API requires one `IofCompleteRequest` and rejects pending requests.
 The boot runner now exposes a bounded synchronous endpoint service for device
-discovery, open/close, and buffered device-control requests. The first PnP
+discovery, open/close, and buffered device-control requests; the module library
+also supports host-verified synchronous READ/WRITE, but the runner endpoint
+does not yet carry those request types. The first PnP
 prototype creates one guest-only synthetic PDO, invokes one verified
 `DriverExtension.AddDevice` callback, and permits one FDO attachment. It then
 builds a two-stack `IRP_MN_START_DEVICE` whose raw and translated resource lists
@@ -180,8 +183,8 @@ contain only the manifest-authorized PCI BAR subrange. A single synchronous
 completion routines and pending/asynchronous paths are rejected. A successful
 start with `DO_DEVICE_INITIALIZING` cleared unlocks the bounded request endpoint.
 This is not a complete operating device service. Remove/power IRPs, resource
-rebalance, a real bus-driver stack, namespace, read/write, general WDM DMA,
-and general WDM interrupt dispatch remain unavailable. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
+rebalance, a real bus-driver stack, namespace, OS-endpoint read/write, general
+WDM DMA, and general WDM interrupt dispatch remain unavailable. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
 callback prototype is described below. The resource-list and forwarding model follows
 Microsoft's [`IRP_MN_START_DEVICE`
 contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/irp-mn-start-device)
@@ -488,19 +491,24 @@ the module finalizes the driver's device chain by clearing
 `DO_DEVICE_INITIALIZING`, matching the Windows I/O manager, and the test
 validates the flag removal and rejects malformed chains. It then dispatches
 CREATE and CLOSE requests through the bounded synchronous IRP service, both
-completing with NT_SUCCESS. A freshly packaged runner with that finalization
+completing with NT_SUCCESS, and executes a CREATE→WRITE→READ→CLOSE sequence:
+WRITE of an 8-byte SystemBuffer succeeds with Information=8, while READ
+completes with `STATUS_END_OF_FILE` (`0xC0000011`) and Information=0. Invalid
+READ/WRITE buffer, length, and control-code combinations are rejected; the
+path is limited to a validated SystemBuffer at offset zero and does not model
+MDL/direct or UserBuffer-only I/O. A freshly packaged runner with these changes
 was booted in a QEMU/OVMF x86-64 OS test image: the driver manager accepted
 `manifest:driver:windows-null` (id 65001), the system reached M9/M10, and the
 `user:Null` process logged cookie setup=1, `DriverEntry completed; guest
 isolated`, and `endpoint request service active`. Evidence is in
 `build/windows-null-import-audit-seexports.txt`,
 `build/windows-null-seexports-driverentry.log`,
-`build/windows-driver-compat-host-round18.log`, and
-`build/windows-null-qemu/serial-null-finalize.log`. The QEMU run used an
+`build/windows-driver-compat-host-round19.log`, and
+`build/windows-null-qemu/serial-null-rw.log`. The QEMU run used an
 existing full test image with conflicting built-in
 `ahci-dma-test`/`cherryusb-host` manifests removed. The QEMU process itself
-did not perform device I/O; host dispatch covers only synchronous CREATE/CLOSE,
-and read/write, device-control, unloading, and AArch64-host execution remain
+did not perform device I/O; host dispatch covers synchronous CREATE/WRITE/READ/
+CLOSE only, and device-control, unloading, and AArch64-host execution remain
 unexercised. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
 registered and 56 missing, including

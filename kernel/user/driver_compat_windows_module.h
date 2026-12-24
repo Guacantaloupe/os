@@ -259,10 +259,12 @@ int driver_compat_windows_module_take_storport_request_completion(
 int driver_compat_windows_module_storport_mark_quiesced(
     driver_compat_windows_module_t *module);
 
-/* Start one synchronous, single-stack create/cleanup/close or buffered
- * device-control dispatch. The trusted I/O manager prepares the guest
- * IRP and FILE_OBJECT; asynchronous completion and direct/neither IOCTL
- * methods are rejected. */
+/* Start one synchronous, single-stack create/cleanup/close, system-buffer
+ * READ/WRITE, or buffered device-control dispatch. The trusted I/O manager
+ * prepares the guest IRP and FILE_OBJECT; READ supplies an output buffer and
+ * WRITE supplies an input buffer, both via Irp->AssociatedIrp.SystemBuffer at
+ * offset zero. MDL/direct and UserBuffer-only semantics, asynchronous
+ * completion, and non-buffered IOCTL methods are rejected. */
 int driver_compat_windows_module_dispatch(
     driver_compat_windows_module_t *module, uint32_t major_function,
     uint64_t device_object, uint64_t irp_address, uint64_t fuel);

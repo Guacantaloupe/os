@@ -160,18 +160,23 @@ with the module ACTIVE. The test also verifies the IAT data slot, the SID
 table, captured CREATE/CLOSE/READ/WRITE/DriverUnload callbacks, and that the
 post-entry device finalization clears `DO_DEVICE_INITIALIZING`; it then
 dispatches CREATE and CLOSE requests through the bounded synchronous IRP
-service, both completing with NT_SUCCESS. A newly packaged runner with that
-finalization was booted in a QEMU/OVMF x86-64 OS test image: the driver manager
-accepted `manifest:driver:windows-null` (id 65001), the system reached M9/M10,
-and the `user:Null` process logged cookie setup=1, `DriverEntry completed;
-guest isolated`, and `endpoint request service active`. The test used an
-existing full test image and an isolated boot configuration with conflicting
-built-in `ahci-dma-test`/`cherryusb-host` manifests removed. A full source
-rebuild was not completed because a Mesa prerequisite is missing locally. The
-QEMU process did not perform device I/O; read/write, device-control, unload,
-and AArch64-host execution remain unverified. Evidence:
-`build/windows-driver-compat-host-round18.log` and
-`build/windows-null-qemu/serial-null-finalize.log`.
+service, both completing with NT_SUCCESS, and runs CREATE→WRITE→READ→CLOSE:
+WRITE of an 8-byte SystemBuffer succeeds with Information=8, while READ
+completes with `STATUS_END_OF_FILE` (`0xC0000011`) and Information=0. Invalid
+READ/WRITE buffer, length, and control-code combinations are rejected; the
+READ/WRITE path is SystemBuffer-only at offset zero and does not model
+MDL/direct or UserBuffer-only I/O. A newly packaged runner with these changes
+was booted in a QEMU/OVMF x86-64 OS test image: the driver manager accepted
+`manifest:driver:windows-null` (id 65001), the system reached M9/M10, and the
+`user:Null` process logged cookie setup=1, `DriverEntry completed; guest
+isolated`, and `endpoint request service active`. The test used an existing
+full test image and an isolated boot configuration with conflicting built-in
+`ahci-dma-test`/`cherryusb-host` manifests removed. A full source rebuild was
+not completed because a Mesa prerequisite is missing locally. The QEMU process
+did not perform device I/O; host tests cover only synchronous CREATE/WRITE/
+READ/CLOSE, and device-control, unload, and AArch64-host execution remain
+unverified. Evidence: `build/windows-driver-compat-host-round19.log` and
+`build/windows-null-qemu/serial-null-rw.log`.
 
 ## StorAHCI QEMU checkpoint
 

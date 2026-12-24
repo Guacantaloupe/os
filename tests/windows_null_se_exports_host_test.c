@@ -67,7 +67,8 @@ static int read_guest_u64(const driver_compat_x64_instance_t *instance,
 
 static int run_request(driver_compat_windows_module_t *module,
                        uint64_t device_object, uint64_t file_object,
-                       uint32_t major_function,
+                       uint32_t major_function, uint32_t input_bytes,
+                       uint32_t output_bytes, uint64_t system_buffer,
                        driver_compat_windows_request_result_t *result) {
     uint64_t irp_address = 0;
     if (!module || !device_object || !file_object || !result)
@@ -77,7 +78,7 @@ static int run_request(driver_compat_windows_module_t *module,
         return -1;
     if (driver_compat_windows_shim_prepare_dispatch_irp(
             module->instance, device_object, file_object, major_function, 0U,
-            0U, 0U, 0U, irp_address) != 0 ||
+            input_bytes, output_bytes, system_buffer, irp_address) != 0 ||
         driver_compat_windows_module_dispatch(
             module, major_function, device_object, irp_address,
             DRIVER_COMPAT_X64_FUEL_MAX) != 0) {
@@ -283,16 +284,83 @@ int main(void) {
               module.instance, device_object, file_object) == 0);
     driver_compat_windows_request_result_t request = {0};
     CHECK(run_request(&module, device_object, file_object,
-                      DRIVER_COMPAT_WINDOWS_MAJOR_CREATE, &request) == 0);
+                      DRIVER_COMPAT_WINDOWS_MAJOR_CREATE, 0U, 0U, 0U,
+                      &request) == 0);
     CHECK(request.major_function == DRIVER_COMPAT_WINDOWS_MAJOR_CREATE);
     CHECK(request.dispatch_status >= 0);
     CHECK(request.io_status >= 0);
+
+    uint64_t data_buffer = 0;
+    CHECK(driver_compat_x64_guest_heap_alloc_quiescent(
+              module.instance, 8U, &data_buffer) == 0);
+    static const uint8_t write_pattern[8] = {
+        0x4E, 0x55, 0x4C, 0x4C, 0x24, 0x00, 0x00, 0x00,
+    };
+    CHECK(driver_compat_x64_guest_copy_to(
+              module.instance, data_buffer, write_pattern,
+              sizeof(write_pattern)) == 0);
+    uint64_t invalid_irp = 0;
+    CHECK(driver_compat_x64_guest_heap_alloc_quiescent(
+              module.instance, 0x118U, &invalid_irp) == 0);
+    CHECK(driver_compat_windows_shim_prepare_dispatch_irp(
+              module.instance, device_object, file_object,
+              DRIVER_COMPAT_WINDOWS_MAJOR_READ, 0U, 0U, 8U, 0U,
+              invalid_irp) != 0);
+    CHECK(driver_compat_windows_shim_prepare_dispatch_irp(
+              module.instance, device_object, file_object,
+              DRIVER_COMPAT_WINDOWS_MAJOR_READ, 0U, 0U, 0U, data_buffer,
+              invalid_irp) != 0);
+    CHECK(driver_compat_windows_shim_prepare_dispatch_irp(
+              module.instance, device_object, file_object,
+              DRIVER_COMPAT_WINDOWS_MAJOR_READ, 0U, 1U, 8U, data_buffer,
+              invalid_irp) != 0);
+    CHECK(driver_compat_windows_shim_prepare_dispatch_irp(
+              module.instance, device_object, file_object,
+              DRIVER_COMPAT_WINDOWS_MAJOR_WRITE, 0U, 8U, 0U, 0U,
+              invalid_irp) != 0);
+    CHECK(driver_compat_windows_shim_prepare_dispatch_irp(
+              module.instance, device_object, file_object,
+              DRIVER_COMPAT_WINDOWS_MAJOR_WRITE, 0U, 8U, 8U, data_buffer,
+              invalid_irp) != 0);
+    CHECK(driver_compat_windows_shim_prepare_dispatch_irp(
+              module.instance, device_object, file_object,
+              DRIVER_COMPAT_WINDOWS_MAJOR_WRITE, 0x222000U, 8U, 0U,
+              data_buffer, invalid_irp) != 0);
+    CHECK(driver_compat_windows_shim_prepare_dispatch_irp(
+              module.instance, device_object, file_object,
+              DRIVER_COMPAT_WINDOWS_MAJOR_WRITE, 0U, 8U, 0U, data_buffer,
+              invalid_irp) == 0);
+    CHECK(driver_compat_x64_guest_heap_free_quiescent(
+              module.instance, invalid_irp) == 0);
     memset(&request, 0, sizeof(request));
     CHECK(run_request(&module, device_object, file_object,
-                      DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE, &request) == 0);
+                      DRIVER_COMPAT_WINDOWS_MAJOR_WRITE, 8U, 0U,
+                      data_buffer, &request) == 0);
+    CHECK(request.major_function == DRIVER_COMPAT_WINDOWS_MAJOR_WRITE);
+    CHECK(request.dispatch_status == 0);
+    CHECK(request.io_status == 0);
+    CHECK(request.information == 8U);
+    CHECK(request.system_buffer == data_buffer);
+
+    memset(&request, 0, sizeof(request));
+    CHECK(run_request(&module, device_object, file_object,
+                      DRIVER_COMPAT_WINDOWS_MAJOR_READ, 0U, 8U,
+                      data_buffer, &request) == 0);
+    CHECK(request.major_function == DRIVER_COMPAT_WINDOWS_MAJOR_READ);
+    CHECK((uint32_t)request.dispatch_status == 0xC0000011U);
+    CHECK((uint32_t)request.io_status == 0xC0000011U);
+    CHECK(request.information == 0U);
+    CHECK(request.system_buffer == data_buffer);
+
+    memset(&request, 0, sizeof(request));
+    CHECK(run_request(&module, device_object, file_object,
+                      DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE, 0U, 0U, 0U,
+                      &request) == 0);
     CHECK(request.major_function == DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE);
     CHECK(request.dispatch_status >= 0);
     CHECK(request.io_status >= 0);
+    CHECK(driver_compat_x64_guest_heap_free_quiescent(
+              module.instance, data_buffer) == 0);
     CHECK(driver_compat_x64_guest_heap_free_quiescent(
               module.instance, file_object) == 0);
 
@@ -301,6 +369,6 @@ int main(void) {
     free(boundaries);
     free(instance);
     free(driver_image);
-    puts("PASS Null.sys SeExports + DriverEntry: data slot, named device, zero-tag free, callback capture, device finalization, and CREATE/CLOSE dispatch");
+    puts("PASS Null.sys SeExports + DriverEntry: data slot, named device, zero-tag free, callback capture, device finalization, and CREATE/WRITE/READ/CLOSE dispatch");
     return 0;
 }

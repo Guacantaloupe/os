@@ -1,5 +1,31 @@
 # 原始内核驱动二进制兼容沙箱
 
+## 受限同步 READ/WRITE 分发（2026-12-24）
+
+受限同步 IRP 服务在 create/cleanup/close 和 buffered device-control 之外
+新增 READ/WRITE：
+
+- READ 只接受输出长度和输出缓冲区；WRITE 只接受输入长度和输入缓冲区。
+- 非零长度要求 `Irp->AssociatedIrp.SystemBuffer` 指向 guest 可读写、且不与
+  IRP、IO stack、`FILE_OBJECT`、`DEVICE_OBJECT`、`DRIVER_OBJECT` 重叠的
+  缓冲区；零长度要求没有缓冲区。两者长度上限为 1 MiB，当前要求 Key 和
+  ByteOffset 为 0，完成 Information 不得超过请求长度。
+- 未支持 MDL/direct、仅 `UserBuffer`、异步完成和非 buffered IOCTL 语义。
+- 真实 `Null.sys` 宿主测试执行 CREATE→WRITE（8 字节 SystemBuffer）→READ
+  （8 字节输出缓冲区）→CLOSE：WRITE 的 dispatch 状态和 IO status 均为 0、
+  Information=8；READ 两者均为 `STATUS_END_OF_FILE`（`0xC0000011`）、
+  Information=0。缺少缓冲区、错误方向长度和非零 control code 等无效
+  prepare 组合被拒绝。
+- 完整 host 套件通过，x86-64 与 AArch64-host runner 打包编译通过。使用新
+  runner 的 QEMU 启动仍通过 M9/M10，并输出 `DriverEntry completed; guest
+  isolated` 与 `endpoint request service active`；但 runner endpoint protocol
+  仍没有 READ/WRITE 请求类型，因此这些请求只在宿主模块库服务中验证。
+  AArch64-host runner 未运行。
+
+证据见 `build/windows-driver-compat-host-round19.log`、
+`build/windows-null-seexports-driverentry.log` 和
+`build/windows-null-qemu/serial-null-rw.log`。
+
 ## DriverEntry 设备 finalization 与 CREATE/CLOSE（2026-12-24）
 
 Windows I/O manager 会在 `DriverEntry` 成功后清除由 `DriverEntry` 创建设备的
@@ -17,8 +43,9 @@ profile 做同样的 finalization：先校验 `DRIVER_OBJECT` 和完整
 两个请求均以 NT_SUCCESS 完成。重新打包的 x86-64 runner 在
 既有完整测试镜像的 QEMU 启动中仍达到 M9/M10，并输出
 `DriverEntry completed; guest isolated` 与 `endpoint request service active`。
-OS runner endpoint 仍未接入用户态设备 I/O；READ/WRITE、QUERY_INFORMATION、
-设备控制和卸载未验证；AArch64-host runner 只完成打包编译。证据见
+OS runner endpoint 仍未接入用户态设备 I/O；宿主 READ/WRITE 分发见上节，
+OS endpoint 的 READ/WRITE、QUERY_INFORMATION、设备控制和卸载未验证；
+AArch64-host runner 只完成打包编译。证据见
 `build/windows-driver-compat-host-round18.log`、
 `build/windows-device-stack-host-round18.log` 和
 `build/windows-null-qemu/serial-null-finalize.log`。
@@ -526,11 +553,11 @@ The runner has one serialized guest CPU and no NT dispatcher wait queue. An unsi
 
 ### 受限的同步 WDM 回调分派
 
-`driver_compat_windows_module_dispatch()` 与 `take_request_result()` 提供一个受限的请求入口：可信调用方为已注册设备准备一个单层 guest IRP/FILE_OBJECT，模块核验对象归属、IRP/栈布局、guest 范围和缓冲区不重叠后，调用已验证的 `DRIVER_OBJECT.MajorFunction`。当前支持同步 `IRP_MJ_CREATE`、`IRP_MJ_CLEANUP`、`IRP_MJ_CLOSE` 和 `METHOD_BUFFERED` 的 `IRP_MJ_DEVICE_CONTROL`，单个传输缓冲最多 1 MiB；`IofCompleteRequest` 只允许完成当前 IRP 一次，并捕获 `IoStatus.Status/Information`，信息长度不得超过输出长度。请求必须同步完成；pending、取消、read/write、direct/neither IOCTL、PnP power、completion routine 链和真实下层 bus dispatch 尚未实现；START_DEVICE 只支持本文所述的单次同步合成 PDO 响应；REMOVE_DEVICE 已接入 x86 manager 的显式 SYS_DRIVER_STOP 生命周期。
+`driver_compat_windows_module_dispatch()` 与 `take_request_result()` 提供一个受限的请求入口：可信调用方为已注册设备准备一个单层 guest IRP/FILE_OBJECT，模块核验对象归属、IRP/栈布局、guest 范围和缓冲区不重叠后，调用已验证的 `DRIVER_OBJECT.MajorFunction`。当前支持同步 `IRP_MJ_CREATE`、`IRP_MJ_CLEANUP`、`IRP_MJ_CLOSE`、`METHOD_BUFFERED` 的 `IRP_MJ_DEVICE_CONTROL`，以及以 `Irp->AssociatedIrp.SystemBuffer` 提供缓冲的 `IRP_MJ_READ`/`IRP_MJ_WRITE`，单个传输缓冲最多 1 MiB；`IofCompleteRequest` 只允许完成当前 IRP 一次，并捕获 `IoStatus.Status/Information`，信息长度不得超过请求/输出长度。请求必须同步完成；pending、取消、MDL/direct I/O、仅 `UserBuffer`、非 buffered IOCTL、PnP power、completion routine 链和真实下层 bus dispatch 尚未实现；START_DEVICE 只支持本文所述的单次同步合成 PDO 响应；REMOVE_DEVICE 已接入 x86 manager 的显式 SYS_DRIVER_STOP 生命周期。
 
-`driver_compat_windows_runner` 已开始消费自己的 manifest endpoint，并把模块库接成串行 IPC 服务：支持查询 guest 设备对象、按发送方 group 创建/关闭独立 `FILE_OBJECT` 会话，以及 `METHOD_BUFFERED` device-control。IPC 请求身份由内核写入 `sender_group_id`；不能用客户端自报字段冒充其他 app group。每个 runner 最多保留 32 个打开会话；控制缓冲最大 1 MiB，客户端通过一个读写 MemoryObject capability 传入，runner 查询对象真实页数后映射并在边界处复制到 2 MiB guest heap，宿主地址不会交给 guest。manifest 间的 `endpoint_manifest` 资源负责明确授权访问该 endpoint。Microsoft 文档说明驱动从 IRP 的 I/O stack location 读取 major function 和 `IoControlCode`，可参考 [IO_STACK_LOCATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_io_stack_location)、[检查 I/O stack location](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/when-to-check-the-i-o-stack-location) 和 [DeviceControl 分派](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/dispatchdevicecontrol-and-dispatchinternaldevicecontrol-routines)。
+`driver_compat_windows_runner` 已开始消费自己的 manifest endpoint，并把模块库接成串行 IPC 服务：支持查询 guest 设备对象、按发送方 group 创建/关闭独立 `FILE_OBJECT` 会话，以及 `METHOD_BUFFERED` device-control。IPC 请求身份由内核写入 `sender_group_id`；不能用客户端自报字段冒充其他 app group。每个 runner 最多保留 32 个打开会话；控制缓冲最大 1 MiB，客户端通过一个读写 MemoryObject capability 传入，runner 查询对象真实页数后映射并在边界处复制到 2 MiB guest heap，宿主地址不会交给 guest。manifest 间的 `endpoint_manifest` 资源负责明确授权访问该 endpoint。当前 runner IPC 仍没有 READ/WRITE 请求类型；受限同步 READ/WRITE 只在模块库的宿主测试中验证。Microsoft 文档说明驱动从 IRP 的 I/O stack location 读取 major function 和 `IoControlCode`，可参考 [IO_STACK_LOCATION](https://learn.microsoft.com/en-us/windows-hardware/drivers/ddi/wdm/ns-wdm-_io_stack_location)、[检查 I/O stack location](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/when-to-check-the-i-o-stack-location) 和 [DeviceControl 分派](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/dispatchdevicecontrol-and-dispatchinternaldevicecontrol-routines)。
 
-这是仍处于原型阶段的用户态设备服务，不是完整 NT I/O manager：设备只通过 runner 暴露的序号查询，尚无 Windows 名称空间、符号链接、完整 PnP 生命周期（仅有单 PDO/单 FDO attach、AddDevice 与受限 START_DEVICE）、PnP remove 已接入 x86 manager 的受限 stop/start 生命周期；AArch64 manager 的常驻 user:supervisor 持有 manager capability，可处理 SYS_DRIVER_STOP 与 SYS_DRIVER_START；旧线程组 quiesce 后才能重启，设置服务 IPC 尚未接入。仍缺少 power、read/write、异步取消及通用 WDM DMA/中断服务；另有 x86-64 Storport 专用的单请求 MSI/DMA 子集，不能泛化到任意 WDM 驱动。OS 应用包/权限系统也尚未自动发现或授予此 endpoint。guest 一次只执行一个请求；每个 runner 最多 32 个跟踪会话。显式 CLOSE、runner orderly stop，或 manifest 订阅的内核 group-exit 通知都会按 CLEANUP→CLOSE 回收 FILE_OBJECT；group-exit 通知在进程组完全静默后发出。shim 表现在可按 profile 扩展，但每个新 profile/export 都必须在可信代码中实现并审核；当前实际注册的 NT API 是四个 Unicode 字符串函数、`RtlCompareMemory` 和四个有界 guest 内存复制/填充函数、五个受限池 API、只在绑定 NT build 的 profile 中提供的 `RtlGetVersion`、`IoCreateDevice`/`IoDeleteDevice` 与单层 `IoAttachDeviceToDeviceStack`/`IoDetachDevice`、受限同步 `IoCallDriver`/`IofCallDriver` 和 `IofCompleteRequest`。IRP 的 `RequestorMode` 偏移按项目 NT 10.0.26100.9974 PDB 记录为 `0x40`；`IO_STACK_LOCATION` 的 `0x48` 大小仍来自本机 WDM 头文件，尚未通过目标 NT build 的 PDB 核验。
+这是仍处于原型阶段的用户态设备服务，不是完整 NT I/O manager：设备只通过 runner 暴露的序号查询，尚无 Windows 名称空间、符号链接、完整 PnP 生命周期（仅有单 PDO/单 FDO attach、AddDevice 与受限 START_DEVICE）、PnP remove 已接入 x86 manager 的受限 stop/start 生命周期；AArch64 manager 的常驻 user:supervisor 持有 manager capability，可处理 SYS_DRIVER_STOP 与 SYS_DRIVER_START；旧线程组 quiesce 后才能重启，设置服务 IPC 尚未接入。runner endpoint 仍缺少 READ/WRITE；power、异步取消及通用 WDM DMA/中断服务仍有缺口；另有 x86-64 Storport 专用的单请求 MSI/DMA 子集，不能泛化到任意 WDM 驱动。OS 应用包/权限系统也尚未自动发现或授予此 endpoint。guest 一次只执行一个请求；每个 runner 最多 32 个跟踪会话。显式 CLOSE、runner orderly stop，或 manifest 订阅的内核 group-exit 通知都会按 CLEANUP→CLOSE 回收 FILE_OBJECT；group-exit 通知在进程组完全静默后发出。shim 表现在可按 profile 扩展，但每个新 profile/export 都必须在可信代码中实现并审核；当前实际注册的 NT API 是四个 Unicode 字符串函数、`RtlCompareMemory` 和四个有界 guest 内存复制/填充函数、五个受限池 API、只在绑定 NT build 的 profile 中提供的 `RtlGetVersion`、`IoCreateDevice`/`IoDeleteDevice` 与单层 `IoAttachDeviceToDeviceStack`/`IoDetachDevice`、受限同步 `IoCallDriver`/`IofCallDriver` 和 `IofCompleteRequest`。IRP 的 `RequestorMode` 偏移按项目 NT 10.0.26100.9974 PDB 记录为 `0x40`；`IO_STACK_LOCATION` 的 `0x48` 大小仍来自本机 WDM 头文件，尚未通过目标 NT build 的 PDB 核验。
 
 `scripts/package-windows-driver-compat.py` 会把 AMD64 Native `.sys` 作为独立只读启动模块输出，并生成单独的 Ring 3 runner ELF、manifest、配置和 staging 描述。驱动管理器校验启动模块 tag 中的 SHA-256，再把 `.sys` 复制到只读、不可执行映射的 MemoryObject capability；runner 加载 guest 映像后立即解除原始模块映射。打包器按 PE `SizeOfImage` 加 2 MiB guest heap 与 64 KiB guest stack 计算存储页数，由 manifest 的 Memory Broker 明确授予额度；runner 把 guest 存储映射为 RW/NX，并以 16 MiB 为一个 MemoryObject 分块。Memory Broker 固定为 capability handle 0，私有 endpoint 固定为 handle 1。x86-64 宿主可显式传入 `--native-dbt` 开启 DBT 原生块；默认关闭，AArch64 宿主拒绝该选项。开启时打包器为 guest 页数之外额外授予 16 页，并预留一个 capability 槽，供最高 64 KiB 的 W^X 缓存块使用。runner 对新传入的 IPC 缓冲 capability 预留一个 capability table 槽。runner 只获得 manifest 明确配置的 PCI/MMIO capability 与受限请求 endpoint；目前没有 IRQ 或快照 capability，endpoint 也不能直接配置硬件。
 
