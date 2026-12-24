@@ -563,6 +563,35 @@ static const char *ucrt_wide_format_check(void) {
     return 0;
 }
 
+static int ucrt_test_vwprintf(const wchar_t *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = vwprintf(format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+static int ucrt_test_vfwprintf(FILE *stream, const wchar_t *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = vfwprintf(stream, format, arguments);
+    va_end(arguments);
+    return result;
+}
+
+static const char *ucrt_wide_stream_check(void) {
+    if (wprintf(L"wide stream wprintf=%d %s\n", 42, L"ok") < 0)
+        return "wprintf";
+    if (fwprintf(stdout, L"wide stream fwprintf=%d\n", 7) < 0)
+        return "fwprintf";
+    if (ucrt_test_vwprintf(L"wide stream vwprintf=%d\n", 11) < 0)
+        return "vwprintf";
+    if (ucrt_test_vfwprintf(stdout, L"wide stream vfwprintf=%d\n", 13) < 0)
+        return "vfwprintf";
+    if (fflush(stdout) != 0) return "wide stream flush";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -623,6 +652,9 @@ int main(int argc, char **argv) {
     const char *wide_format_error = ucrt_wide_format_check();
     if (wide_format_error) return fail(wide_format_error);
     printf("ucrt features: wide format\n");
+    const char *wide_stream_error = ucrt_wide_stream_check();
+    if (wide_stream_error) return fail(wide_stream_error);
+    printf("ucrt features: wide stream\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");

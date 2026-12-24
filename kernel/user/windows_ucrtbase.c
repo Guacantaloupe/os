@@ -1005,10 +1005,16 @@ static void ucrt_writer_init_wide_buffer(ucrt_writer_t *writer,
     }
 }
 
+static void ucrt_writer_init_wide_stream(ucrt_writer_t *writer,
+                                         ucrt_stream_t *stream) {
+    ucrt_writer_init(writer, stream);
+    if (!writer->failed) writer->wide_mode = 2;
+}
+
 static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
                               size_t size) {
     if (!writer || writer->failed || !size) return;
-    if (writer->wide_mode) {
+    if (writer->wide_mode == 1) {
         if (writer->wide_buffer && writer->wide_capacity > 0) {
             uint64_t limit = (uint64_t)writer->wide_capacity - 1U;
             uint64_t used = writer->total < limit ? writer->total : limit;
@@ -1057,7 +1063,22 @@ static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
 static void ucrt_writer_write_wide(ucrt_writer_t *writer,
                                    const uint16_t *data, size_t size) {
     if (!writer || writer->failed || !size) return;
-    if (!writer->wide_mode) {
+    if (writer->wide_mode == 2) {
+        char bytes[256];
+        size_t used = 0;
+        for (size_t i = 0; i < size; ++i) {
+            uint16_t code = data[i];
+            bytes[used++] = code < 0x80U ? (char)code : '?';
+            if (used == sizeof(bytes)) {
+                ucrt_writer_write(writer, bytes, used);
+                used = 0;
+                if (writer->failed) return;
+            }
+        }
+        if (used) ucrt_writer_write(writer, bytes, used);
+        return;
+    }
+    if (writer->wide_mode != 1) {
         writer->failed = 1;
         ucrt_errno_value = UCRT_EINVAL;
         return;
@@ -2972,11 +2993,42 @@ UCRT_API int __cdecl __stdio_common_vfwprintf(
     uint64_t options, void *stream, const uint16_t *format, void *locale,
     va_list arguments) {
     (void)options;
-    (void)stream;
-    (void)format;
     (void)locale;
-    (void)arguments;
-    return -1;
+    if (!format) return -1;
+    ucrt_stream_t *output = ucrt_stream_resolve(stream);
+    ucrt_writer_t writer;
+    ucrt_writer_init_wide_stream(&writer, output);
+    if (writer.failed) return -1;
+    return ucrt_wide_format(&writer, format, arguments);
+}
+
+UCRT_API int __cdecl vfwprintf(void *stream, const wchar_t *format,
+                               va_list arguments) {
+    return __stdio_common_vfwprintf(0, stream, (const uint16_t *)format, 0,
+                                    arguments);
+}
+
+UCRT_API int __cdecl fwprintf(void *stream, const wchar_t *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = __stdio_common_vfwprintf(
+        0, stream, (const uint16_t *)format, 0, arguments);
+    va_end(arguments);
+    return result;
+}
+
+UCRT_API int __cdecl vwprintf(const wchar_t *format, va_list arguments) {
+    return __stdio_common_vfwprintf(
+        0, __acrt_iob_func(1), (const uint16_t *)format, 0, arguments);
+}
+
+UCRT_API int __cdecl wprintf(const wchar_t *format, ...) {
+    va_list arguments;
+    va_start(arguments, format);
+    int result = __stdio_common_vfwprintf(
+        0, __acrt_iob_func(1), (const uint16_t *)format, 0, arguments);
+    va_end(arguments);
+    return result;
 }
 
 UCRT_API int __cdecl __C_specific_handler(void *exception_record,
