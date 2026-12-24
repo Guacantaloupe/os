@@ -1363,6 +1363,64 @@ __declspec(dllexport) int GetFileInformationByHandle(
     return result != 0;
 }
 
+static void win32_copy_user_bytes(void *destination, const void *source,
+                                  size_t size) {
+    uint8_t *out = (uint8_t *)destination;
+    const uint8_t *in = (const uint8_t *)source;
+    for (size_t i = 0; i < size; ++i) out[i] = in[i];
+}
+
+__declspec(dllexport) int GetFileInformationByHandleEx(
+    void *handle, uint32_t information_class, void *buffer,
+    uint32_t buffer_size) {
+    size_t required = 0;
+    if (information_class == WIN32_FILE_BASIC_INFO)
+        required = sizeof(win32_file_basic_info_t);
+    else if (information_class == WIN32_FILE_STANDARD_INFO)
+        required = sizeof(win32_file_standard_info_t);
+    else if (information_class == WIN32_FILE_ID_INFO)
+        required = sizeof(win32_file_id_info_t);
+    else {
+        SetLastError(87U);
+        return 0;
+    }
+    if (!buffer || buffer_size < required) {
+        SetLastError(24U);
+        return 0;
+    }
+    win32_file_information_t info;
+    if (!GetFileInformationByHandle(handle, &info)) return 0;
+    if (information_class == WIN32_FILE_BASIC_INFO) {
+        win32_file_basic_info_t basic = {0};
+        basic.FileAttributes = info.dwFileAttributes;
+        win32_copy_user_bytes(buffer, &basic, sizeof(basic));
+    } else if (information_class == WIN32_FILE_STANDARD_INFO) {
+        win32_file_standard_info_t standard = {0};
+        uint64_t size = ((uint64_t)info.nFileSizeHigh << 32) |
+                        info.nFileSizeLow;
+        standard.AllocationSize = size;
+        standard.EndOfFile = size;
+        standard.NumberOfLinks = info.nNumberOfLinks;
+        standard.DeletePending = 0;
+        standard.Directory =
+            (info.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) ? 1U : 0U;
+        win32_copy_user_bytes(buffer, &standard, sizeof(standard));
+    } else {
+        win32_file_id_info_t identity = {0};
+        identity.VolumeSerialNumber = info.dwVolumeSerialNumber;
+        identity.FileId[0] = (uint8_t)(info.nFileIndexLow & 0xFFU);
+        identity.FileId[1] = (uint8_t)((info.nFileIndexLow >> 8) & 0xFFU);
+        identity.FileId[2] = (uint8_t)((info.nFileIndexLow >> 16) & 0xFFU);
+        identity.FileId[3] = (uint8_t)((info.nFileIndexLow >> 24) & 0xFFU);
+        identity.FileId[4] = (uint8_t)(info.nFileIndexHigh & 0xFFU);
+        identity.FileId[5] = (uint8_t)((info.nFileIndexHigh >> 8) & 0xFFU);
+        identity.FileId[6] = (uint8_t)((info.nFileIndexHigh >> 16) & 0xFFU);
+        identity.FileId[7] = (uint8_t)((info.nFileIndexHigh >> 24) & 0xFFU);
+        win32_copy_user_bytes(buffer, &identity, sizeof(identity));
+    }
+    return 1;
+}
+
 __declspec(dllexport) int FlushFileBuffers(void *handle) {
     return syscall1(SYS_WIN32_FLUSH_FILE,
                     (uint64_t)(uintptr_t)handle) != 0;

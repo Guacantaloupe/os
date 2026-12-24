@@ -78,6 +78,36 @@ typedef struct {
 } win32_file_information_t;
 
 #define WIN32_FILE_INFORMATION_SIZE 52U
+
+/* AMD64 GetFileInformationByHandleEx classes/layouts. */
+#define WIN32_FILE_BASIC_INFO 0U
+#define WIN32_FILE_STANDARD_INFO 1U
+#define WIN32_FILE_NAME_INFO 2U
+#define WIN32_FILE_ID_INFO 18U
+
+typedef struct {
+    int64_t CreationTime;
+    int64_t LastAccessTime;
+    int64_t LastWriteTime;
+    int64_t ChangeTime;
+    uint32_t FileAttributes;
+    uint32_t Reserved;
+} win32_file_basic_info_t;
+
+typedef struct {
+    uint64_t AllocationSize;
+    uint64_t EndOfFile;
+    uint32_t NumberOfLinks;
+    uint8_t DeletePending;
+    uint8_t Directory;
+    uint16_t Reserved;
+} win32_file_standard_info_t;
+
+typedef struct {
+    uint64_t VolumeSerialNumber;
+    uint8_t FileId[16];
+} win32_file_id_info_t;
+
 #define WIN32_FILE_EX_INFO_STANDARD 0U
 #define WIN32_FILE_EX_INFO_MAX 1U
 

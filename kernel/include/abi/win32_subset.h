@@ -41,6 +41,7 @@ typedef int64_t win32_long64_t;
 #define WIN32_HEAP_NO_SERIALIZE 0x00000001U
 #define WIN32_HEAP_ZERO_MEMORY 0x00000008U
 #define WIN32_ERROR_INVALID_PARAMETER 87U
+#define WIN32_ERROR_BAD_LENGTH 24U
 #define WIN32_ERROR_ACCESS_DENIED 5U
 #define WIN32_ERROR_FILE_NOT_FOUND 2U
 #define WIN32_ERROR_PATH_NOT_FOUND 3U
@@ -213,6 +214,9 @@ KERNEL_WIN32_IMPORT win32_dword_t SetFilePointer(
     int32_t *distance_high, win32_dword_t move_method);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileInformationByHandle(
     win32_handle_t handle, win32_file_information_t *information);
+KERNEL_WIN32_IMPORT win32_bool_t GetFileInformationByHandleEx(
+    win32_handle_t handle, uint32_t information_class, void *buffer,
+    win32_dword_t buffer_size);
 KERNEL_WIN32_IMPORT win32_bool_t FlushFileBuffers(win32_handle_t handle);
 KERNEL_WIN32_IMPORT win32_bool_t SetEndOfFile(win32_handle_t handle);
 KERNEL_WIN32_IMPORT win32_dword_t GetFinalPathNameByHandleW(

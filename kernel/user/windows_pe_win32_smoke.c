@@ -1266,6 +1266,78 @@ cleanup:
     return 1;
 }
 
+__attribute__((used)) int win32_file_information_ex_test(void) {
+    static const char pass_message[] =
+        "Win32 GetFileInformationByHandleEx bridge PASS\n";
+    static const uint16_t path[] = L"/ext/win32-file-info-ex.txt";
+    win32_file_basic_info_t basic;
+    win32_file_standard_info_t standard;
+    win32_file_id_info_t identity;
+    uint32_t written = 0;
+    int ok = 0;
+
+    if (sizeof(win32_file_basic_info_t) != 40U ||
+        sizeof(win32_file_standard_info_t) != 24U ||
+        sizeof(win32_file_id_info_t) != 24U)
+        return 0;
+    if (!win32_find_test_make_file(path)) return 0;
+    void *handle = CreateFileW(path, WIN32_GENERIC_READ, 0, 0,
+                               WIN32_OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+
+    SetLastError(0);
+    if (!GetFileInformationByHandleEx(handle, WIN32_FILE_BASIC_INFO,
+                                      &basic, sizeof(basic)) ||
+        basic.FileAttributes != 0x20U ||
+        basic.CreationTime != 0 || basic.LastAccessTime != 0 ||
+        basic.LastWriteTime != 0 || basic.ChangeTime != 0)
+        goto cleanup;
+    if (!GetFileInformationByHandleEx(handle, WIN32_FILE_STANDARD_INFO,
+                                      &standard, sizeof(standard)) ||
+        standard.AllocationSize != 5U || standard.EndOfFile != 5U ||
+        standard.NumberOfLinks != 1U || standard.DeletePending != 0U ||
+        standard.Directory != 0U)
+        goto cleanup;
+    if (!GetFileInformationByHandleEx(handle, WIN32_FILE_ID_INFO,
+                                      &identity, sizeof(identity)) ||
+        identity.VolumeSerialNumber != 0U ||
+        (identity.FileId[0] == 0U && identity.FileId[1] == 0U &&
+         identity.FileId[2] == 0U && identity.FileId[3] == 0U))
+        goto cleanup;
+    SetLastError(0);
+    if (GetFileInformationByHandleEx(handle, WIN32_FILE_STANDARD_INFO,
+                                     &standard, sizeof(standard) - 1U) ||
+        GetLastError() != WIN32_ERROR_BAD_LENGTH)
+        goto cleanup;
+    SetLastError(0);
+    if (GetFileInformationByHandleEx(handle, WIN32_FILE_NAME_INFO,
+                                     &standard, sizeof(standard)) ||
+        GetLastError() != WIN32_ERROR_INVALID_PARAMETER)
+        goto cleanup;
+    SetLastError(0);
+    if (GetFileInformationByHandleEx(handle, WIN32_FILE_STANDARD_INFO, 0,
+                                     sizeof(standard)) ||
+        GetLastError() != WIN32_ERROR_BAD_LENGTH)
+        goto cleanup;
+    SetLastError(0);
+    if (GetFileInformationByHandleEx((void *)(intptr_t)-1,
+                                     WIN32_FILE_STANDARD_INFO,
+                                     &standard, sizeof(standard)) ||
+        GetLastError() != WIN32_ERROR_INVALID_HANDLE)
+        goto cleanup;
+    ok = 1;
+
+cleanup:
+    (void)CloseHandle(handle);
+    (void)DeleteFileW(path);
+    if (!ok) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -1353,6 +1425,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_file_information_test()) return 0;
     if (!win32_flush_end_of_file_test()) return 0;
     if (!win32_final_path_test()) return 0;
+    if (!win32_file_information_ex_test()) return 0;
     return 1;
 }
 
