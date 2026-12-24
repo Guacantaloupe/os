@@ -3,6 +3,7 @@
 
 #include "../include/abi/syscall.h"
 #include "../include/abi/win32_memory.h"
+#include "../include/abi/win32_time.h"
 #include "../include/abi/win64_process.h"
 
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
@@ -174,6 +175,194 @@ __declspec(dllexport) void GetSystemTimeAsFileTime(void *file_time) {
 
 __declspec(dllexport) void GetSystemTimePreciseAsFileTime(void *file_time) {
     GetSystemTimeAsFileTime(file_time);
+}
+
+/* UTC-only Win32 time conversion shim.  The OS exposes a UTC realtime clock;
+ * local time therefore equals UTC and the timezone information has zero bias
+ * and no daylight-saving transition. */
+#define WIN32_TIME_TICKS_PER_DAY 864000000000ULL
+
+static int win32_time_is_leap_year(uint32_t year) {
+    return (year % 4U) == 0U &&
+           ((year % 100U) != 0U || (year % 400U) == 0U);
+}
+
+static uint32_t win32_time_days_in_month(uint32_t year, uint32_t month) {
+    switch (month) {
+    case 1: case 3: case 5: case 7: case 8: case 10: case 12:
+        return 31U;
+    case 4: case 6: case 9: case 11:
+        return 30U;
+    case 2:
+        return win32_time_is_leap_year(year) ? 29U : 28U;
+    default:
+        return 0U;
+    }
+}
+
+static void win32_time_zero_system_time(win32_system_time_t *value) {
+    value->wYear = 0;
+    value->wMonth = 0;
+    value->wDayOfWeek = 0;
+    value->wDay = 0;
+    value->wHour = 0;
+    value->wMinute = 0;
+    value->wSecond = 0;
+    value->wMilliseconds = 0;
+}
+
+static int win32_time_filetime_to_systemtime(
+    const win32_file_time_t *file_time, win32_system_time_t *system_time) {
+    if (!file_time || !system_time) return 0;
+    uint64_t ticks = ((uint64_t)file_time->dwHighDateTime << 32) |
+                     (uint64_t)file_time->dwLowDateTime;
+    uint64_t days = ticks / WIN32_TIME_TICKS_PER_DAY;
+    uint64_t remainder = ticks % WIN32_TIME_TICKS_PER_DAY;
+    uint64_t cycles = days / 146097ULL;
+    uint64_t day_in_cycle = days % 146097ULL;
+    uint32_t year = 1601U + (uint32_t)(cycles * 400ULL);
+    if (year > 30827U) return 0;
+    for (;;) {
+        uint32_t year_days = 365U + (win32_time_is_leap_year(year) ? 1U : 0U);
+        if (day_in_cycle < year_days) break;
+        day_in_cycle -= year_days;
+        ++year;
+        if (year > 30827U) return 0;
+    }
+    uint32_t month = 1U;
+    while (month <= 12U) {
+        uint32_t month_days = win32_time_days_in_month(year, month);
+        if (day_in_cycle < month_days) break;
+        day_in_cycle -= month_days;
+        ++month;
+    }
+    if (month > 12U) return 0;
+    uint64_t total_ms = remainder / 10000ULL;
+    uint64_t total_seconds = total_ms / 1000ULL;
+    uint64_t total_minutes = total_seconds / 60ULL;
+    system_time->wYear = (uint16_t)year;
+    system_time->wMonth = (uint16_t)month;
+    system_time->wDayOfWeek = (uint16_t)((days + 1ULL) % 7ULL);
+    system_time->wDay = (uint16_t)(day_in_cycle + 1ULL);
+    system_time->wHour = (uint16_t)((total_minutes / 60ULL) % 24ULL);
+    system_time->wMinute = (uint16_t)(total_minutes % 60ULL);
+    system_time->wSecond = (uint16_t)(total_seconds % 60ULL);
+    system_time->wMilliseconds = (uint16_t)(total_ms % 1000ULL);
+    return 1;
+}
+
+static int win32_time_systemtime_to_filetime(
+    const win32_system_time_t *system_time, win32_file_time_t *file_time) {
+    if (!system_time || !file_time) return 0;
+    uint32_t year = system_time->wYear;
+    if (year < 1601U || year > 30827U ||
+        system_time->wMonth < 1U || system_time->wMonth > 12U ||
+        system_time->wHour > 23U || system_time->wMinute > 59U ||
+        system_time->wSecond > 59U || system_time->wMilliseconds > 999U)
+        return 0;
+    uint32_t month = system_time->wMonth;
+    uint32_t month_days = win32_time_days_in_month(year, month);
+    if (system_time->wDay < 1U || system_time->wDay > month_days) return 0;
+    uint32_t years_since_1601 = year - 1601U;
+    uint64_t cycles = years_since_1601 / 400U;
+    uint32_t year_in_cycle = years_since_1601 % 400U;
+    uint32_t base_year = year - year_in_cycle;
+    uint64_t days = cycles * 146097ULL;
+    for (uint32_t y = base_year; y < year; ++y)
+        days += 365U + (win32_time_is_leap_year(y) ? 1U : 0U);
+    for (uint32_t m = 1U; m < month; ++m)
+        days += win32_time_days_in_month(year, m);
+    days += (uint64_t)(system_time->wDay - 1U);
+    uint64_t total_ms = ((uint64_t)system_time->wHour * 3600ULL +
+                         (uint64_t)system_time->wMinute * 60ULL +
+                         (uint64_t)system_time->wSecond) * 1000ULL +
+                        (uint64_t)system_time->wMilliseconds;
+    uint64_t ticks = days * WIN32_TIME_TICKS_PER_DAY + total_ms * 10000ULL;
+    file_time->dwLowDateTime = (uint32_t)(ticks & 0xFFFFFFFFULL);
+    file_time->dwHighDateTime = (uint32_t)(ticks >> 32);
+    return 1;
+}
+
+__declspec(dllexport) void GetSystemTime(win32_system_time_t *system_time) {
+    if (!system_time) return;
+    win32_file_time_t file_time;
+    GetSystemTimeAsFileTime(&file_time);
+    if (!win32_time_filetime_to_systemtime(&file_time, system_time))
+        win32_time_zero_system_time(system_time);
+}
+
+__declspec(dllexport) void GetLocalTime(win32_system_time_t *system_time) {
+    GetSystemTime(system_time);
+}
+
+__declspec(dllexport) int FileTimeToSystemTime(
+    const win32_file_time_t *file_time, win32_system_time_t *system_time) {
+    if (!file_time || !system_time) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (!win32_time_filetime_to_systemtime(file_time, system_time)) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return 1;
+}
+
+__declspec(dllexport) int SystemTimeToFileTime(
+    const win32_system_time_t *system_time, win32_file_time_t *file_time) {
+    if (!system_time || !file_time) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (!win32_time_systemtime_to_filetime(system_time, file_time)) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return 1;
+}
+
+__declspec(dllexport) int FileTimeToLocalFileTime(
+    const win32_file_time_t *file_time, win32_file_time_t *local_file_time) {
+    if (!file_time || !local_file_time) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    local_file_time->dwLowDateTime = file_time->dwLowDateTime;
+    local_file_time->dwHighDateTime = file_time->dwHighDateTime;
+    return 1;
+}
+
+__declspec(dllexport) int LocalFileTimeToFileTime(
+    const win32_file_time_t *local_file_time, win32_file_time_t *file_time) {
+    if (!local_file_time || !file_time) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    file_time->dwLowDateTime = local_file_time->dwLowDateTime;
+    file_time->dwHighDateTime = local_file_time->dwHighDateTime;
+    return 1;
+}
+
+__declspec(dllexport) uint32_t GetTimeZoneInformation(
+    win32_time_zone_information_t *time_zone_information) {
+    if (!time_zone_information) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return WIN32_TIME_ZONE_ID_INVALID;
+    }
+    time_zone_information->Bias = 0;
+    for (uint32_t i = 0; i < 32U; ++i) {
+        uint16_t c = 0;
+        if (i == 0U) c = 'U';
+        else if (i == 1U) c = 'T';
+        else if (i == 2U) c = 'C';
+        time_zone_information->StandardName[i] = c;
+        time_zone_information->DaylightName[i] = c;
+    }
+    win32_time_zero_system_time(&time_zone_information->StandardDate);
+    win32_time_zero_system_time(&time_zone_information->DaylightDate);
+    time_zone_information->StandardBias = 0;
+    time_zone_information->DaylightBias = 0;
+    return WIN32_TIME_ZONE_ID_UNKNOWN;
 }
 
 /* Read the normalized process parameters through the standard Win64 TEB/PEB

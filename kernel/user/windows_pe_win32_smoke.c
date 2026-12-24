@@ -496,6 +496,165 @@ __attribute__((used)) int win32_virtual_allocation_test(void) {
     return 1;
 }
 
+static int win32_system_time_fields_equal(const win32_system_time_t *left,
+                                          const win32_system_time_t *right) {
+    return left->wYear == right->wYear &&
+           left->wMonth == right->wMonth &&
+           left->wDayOfWeek == right->wDayOfWeek &&
+           left->wDay == right->wDay &&
+           left->wHour == right->wHour &&
+           left->wMinute == right->wMinute &&
+           left->wSecond == right->wSecond &&
+           left->wMilliseconds == right->wMilliseconds;
+}
+
+__attribute__((used)) int win32_time_conversion_test(void) {
+    static const char time_conversion_pass_message[] =
+        "Win32 time conversion API bridge PASS\n";
+    uint32_t written = 0;
+    uint32_t index = 0;
+    win32_system_time_t current_time;
+    win32_system_time_t current_back;
+    win32_system_time_t local_time;
+    win32_system_time_t fixed_time;
+    win32_system_time_t fixed_back;
+    win32_system_time_t epoch_time;
+    win32_system_time_t invalid_time;
+    win32_file_time_t file_time;
+    win32_file_time_t later_file_time;
+    win32_file_time_t round_trip;
+    win32_file_time_t invalid_file_time;
+    win32_time_zone_information_t zone;
+
+    if (sizeof(win32_system_time_t) != 16U ||
+        sizeof(win32_file_time_t) != 8U ||
+        sizeof(win32_time_zone_information_t) != 172U)
+        return 0;
+
+    GetSystemTime(&current_time);
+    if (current_time.wYear < 2020U || current_time.wYear > 30827U ||
+        current_time.wMonth < 1U || current_time.wMonth > 12U ||
+        current_time.wDay < 1U || current_time.wDay > 31U ||
+        current_time.wDayOfWeek > 6U || current_time.wHour > 23U ||
+        current_time.wMinute > 59U || current_time.wSecond > 59U ||
+        current_time.wMilliseconds > 999U)
+        return 0;
+    if (!SystemTimeToFileTime(&current_time, &file_time)) return 0;
+    if (!FileTimeToSystemTime(&file_time, &current_back)) return 0;
+    if (!win32_system_time_fields_equal(&current_time, &current_back))
+        return 0;
+
+    GetLocalTime(&local_time);
+    if (local_time.wYear < 2020U || local_time.wYear > 30827U ||
+        local_time.wMonth < 1U || local_time.wMonth > 12U ||
+        local_time.wDay < 1U || local_time.wHour > 23U ||
+        local_time.wMinute > 59U || local_time.wSecond > 59U ||
+        local_time.wMilliseconds > 999U)
+        return 0;
+    if (!SystemTimeToFileTime(&local_time, &file_time)) return 0;
+
+    /* 1970-01-01T00:00:00Z is 0x019DB1DED53E8000 in FILETIME ticks and was
+     * a Thursday (wDayOfWeek == 4, with Sunday == 0). */
+    epoch_time.wYear = 1970U;
+    epoch_time.wMonth = 1U;
+    epoch_time.wDayOfWeek = 0U;
+    epoch_time.wDay = 1U;
+    epoch_time.wHour = 0U;
+    epoch_time.wMinute = 0U;
+    epoch_time.wSecond = 0U;
+    epoch_time.wMilliseconds = 0U;
+    invalid_file_time.dwLowDateTime = 0xD53E8000U;
+    invalid_file_time.dwHighDateTime = 0x019DB1DEU;
+    if (!FileTimeToSystemTime(&invalid_file_time, &epoch_time)) return 0;
+    if (epoch_time.wYear != 1970U || epoch_time.wMonth != 1U ||
+        epoch_time.wDay != 1U || epoch_time.wHour != 0U ||
+        epoch_time.wMinute != 0U || epoch_time.wSecond != 0U ||
+        epoch_time.wMilliseconds != 0U || epoch_time.wDayOfWeek != 4U)
+        return 0;
+    if (!SystemTimeToFileTime(&epoch_time, &round_trip)) return 0;
+    if (round_trip.dwLowDateTime != 0xD53E8000U ||
+        round_trip.dwHighDateTime != 0x019DB1DEU)
+        return 0;
+
+    fixed_time.wYear = 2024U;
+    fixed_time.wMonth = 2U;
+    fixed_time.wDayOfWeek = 0U;
+    fixed_time.wDay = 29U;
+    fixed_time.wHour = 12U;
+    fixed_time.wMinute = 34U;
+    fixed_time.wSecond = 56U;
+    fixed_time.wMilliseconds = 789U;
+    if (!SystemTimeToFileTime(&fixed_time, &file_time)) return 0;
+    if (!FileTimeToSystemTime(&file_time, &fixed_back)) return 0;
+    if (fixed_back.wYear != 2024U || fixed_back.wMonth != 2U ||
+        fixed_back.wDay != 29U || fixed_back.wHour != 12U ||
+        fixed_back.wMinute != 34U || fixed_back.wSecond != 56U ||
+        fixed_back.wMilliseconds != 789U || fixed_back.wDayOfWeek != 4U)
+        return 0;
+
+    if (!FileTimeToLocalFileTime(&file_time, &later_file_time)) return 0;
+    if (later_file_time.dwLowDateTime != file_time.dwLowDateTime ||
+        later_file_time.dwHighDateTime != file_time.dwHighDateTime)
+        return 0;
+    if (!LocalFileTimeToFileTime(&later_file_time, &round_trip)) return 0;
+    if (round_trip.dwLowDateTime != file_time.dwLowDateTime ||
+        round_trip.dwHighDateTime != file_time.dwHighDateTime)
+        return 0;
+
+    if (GetTimeZoneInformation(&zone) != 0U) return 0;
+    if (zone.Bias != 0 || zone.StandardBias != 0 || zone.DaylightBias != 0)
+        return 0;
+    for (index = 0; index < 32U; ++index) {
+        uint16_t expected = 0;
+        if (index == 0U) expected = 'U';
+        else if (index == 1U) expected = 'T';
+        else if (index == 2U) expected = 'C';
+        if (zone.StandardName[index] != expected ||
+            zone.DaylightName[index] != expected)
+            return 0;
+    }
+    if (zone.StandardDate.wYear != 0 ||
+        zone.StandardDate.wMonth != 0 ||
+        zone.DaylightDate.wYear != 0 ||
+        zone.DaylightDate.wMonth != 0)
+        return 0;
+
+    invalid_file_time.dwLowDateTime = 0xFFFFFFFFU;
+    invalid_file_time.dwHighDateTime = 0xFFFFFFFFU;
+    if (FileTimeToSystemTime(&invalid_file_time, &current_back)) return 0;
+
+    invalid_time.wYear = 1600U;
+    invalid_time.wMonth = 1U;
+    invalid_time.wDayOfWeek = 0U;
+    invalid_time.wDay = 1U;
+    invalid_time.wHour = 0U;
+    invalid_time.wMinute = 0U;
+    invalid_time.wSecond = 0U;
+    invalid_time.wMilliseconds = 0U;
+    if (SystemTimeToFileTime(&invalid_time, &file_time)) return 0;
+    invalid_time.wYear = 2024U;
+    invalid_time.wMonth = 2U;
+    invalid_time.wDay = 30U;
+    if (SystemTimeToFileTime(&invalid_time, &file_time)) return 0;
+
+    if (FileTimeToSystemTime(0, &current_back) ||
+        FileTimeToSystemTime(&file_time, 0) ||
+        SystemTimeToFileTime(0, &file_time) ||
+        SystemTimeToFileTime(&fixed_time, 0) ||
+        FileTimeToLocalFileTime(0, &later_file_time) ||
+        LocalFileTimeToFileTime(&later_file_time, 0))
+        return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), time_conversion_pass_message,
+                   (uint32_t)(sizeof(time_conversion_pass_message) - 1U),
+                   &written, 0))
+        return 0;
+    if (written !=
+        (uint32_t)(sizeof(time_conversion_pass_message) - 1U))
+        return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -573,6 +732,7 @@ __attribute__((used)) int win32_extensions_test(void) {
                    &written, 0))
         return 0;
     if (written != (uint32_t)(sizeof(extension_pass_message) - 1U)) return 0;
+    if (!win32_time_conversion_test()) return 0;
     return 1;
 }
 

@@ -4,6 +4,7 @@
 #include <stdint.h>
 
 #include "win32_memory.h"
+#include "win32_time.h"
 
 #if defined(_WIN32) && !defined(KERNEL_WIN32_SHIM_BUILD)
 #define KERNEL_WIN32_IMPORT __declspec(dllimport)
@@ -96,6 +97,20 @@ KERNEL_WIN32_IMPORT win32_bool_t QueryPerformanceFrequency(uint64_t *value);
 KERNEL_WIN32_IMPORT win32_bool_t QueryPerformanceCounter(uint64_t *value);
 KERNEL_WIN32_IMPORT void GetSystemTimeAsFileTime(void *file_time);
 KERNEL_WIN32_IMPORT void GetSystemTimePreciseAsFileTime(void *file_time);
+/* UTC-only time conversion shim. GetLocalTime equals GetSystemTime and
+ * GetTimeZoneInformation reports Bias 0 / TIME_ZONE_ID_UNKNOWN. */
+KERNEL_WIN32_IMPORT void GetSystemTime(win32_system_time_t *system_time);
+KERNEL_WIN32_IMPORT void GetLocalTime(win32_system_time_t *system_time);
+KERNEL_WIN32_IMPORT win32_bool_t FileTimeToSystemTime(
+    const win32_file_time_t *file_time, win32_system_time_t *system_time);
+KERNEL_WIN32_IMPORT win32_bool_t SystemTimeToFileTime(
+    const win32_system_time_t *system_time, win32_file_time_t *file_time);
+KERNEL_WIN32_IMPORT win32_bool_t FileTimeToLocalFileTime(
+    const win32_file_time_t *file_time, win32_file_time_t *local_file_time);
+KERNEL_WIN32_IMPORT win32_bool_t LocalFileTimeToFileTime(
+    const win32_file_time_t *local_file_time, win32_file_time_t *file_time);
+KERNEL_WIN32_IMPORT win32_dword_t GetTimeZoneInformation(
+    win32_time_zone_information_t *time_zone_information);
 KERNEL_WIN32_IMPORT const uint16_t *GetCommandLineW(void);
 KERNEL_WIN32_IMPORT const char *GetCommandLineA(void);
 KERNEL_WIN32_IMPORT void GetStartupInfoW(void *startup_info);

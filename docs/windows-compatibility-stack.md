@@ -43,6 +43,22 @@ compatibility. The machine-readable component inventory is
   full-configuration x86-64 QEMU boot reaches M10 with no mismatch or panic.
   Evidence: `build/win32-time/qemu-full.log`. This is not a high-resolution
   timer and does not make arbitrary `.exe` applications runnable.
+
+- The Win32 user-mode timing subset also exports `GetSystemTime`, `GetLocalTime`,
+  `FileTimeToSystemTime`, `SystemTimeToFileTime`, `FileTimeToLocalFileTime`,
+  `LocalFileTimeToFileTime`, and `GetTimeZoneInformation`. These reuse the
+  existing `GetSystemTimeAsFileTime` syscall; no new kernel call is added.
+  Local time equals UTC, both local file-time conversions are identity, and
+  timezone information reports zero bias, zero daylight bias, names `UTC`, and
+  `TIME_ZONE_ID_UNKNOWN`. Conversions cover years 1601 through 30827, including
+  leap years and day-of-week. The Win32 smoke checks the SYSTEMTIME/FILETIME/
+  TIME_ZONE_INFORMATION layouts, current-time and epoch round trips, a leap day,
+  local identity, timezone fields, invalid inputs, and null pointers, then
+  prints `Win32 time conversion API bridge PASS`. Two full QEMU runs pass all
+  existing UCRT/Win32 markers and the new marker with no result mismatch or
+  panic. This is a UTC-only conversion shim, not a timezone/DST database, and it
+  does not provide `GetDynamicTimeZoneInformation`,
+  `SystemTimeToTzSpecificLocalTime`, or other full Win32 time APIs.
 - The Win32 user-mode subset now exports 25 additional kernel32 primitives:
   32/64-bit `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/
   `InterlockedExchangeAdd`/`InterlockedCompareExchange`, the pointer variants
