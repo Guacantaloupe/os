@@ -727,6 +727,46 @@ static const char *ucrt_utility_check(void) {
         fclose(stale);
         return "remove remains";
     }
+
+    unsigned char *memory = (unsigned char *)malloc(4);
+    if (!memory) return "realloc malloc";
+    memory[0] = 'a';
+    memory[1] = 'b';
+    memory[2] = 'c';
+    memory[3] = 'd';
+    memory = (unsigned char *)realloc(memory, 8);
+    if (!memory || memory[0] != 'a' || memory[1] != 'b' ||
+        memory[2] != 'c' || memory[3] != 'd')
+        return "realloc grow";
+    memory[4] = 'e';
+    memory = (unsigned char *)realloc(memory, 2);
+    if (!memory || memory[0] != 'a' || memory[1] != 'b')
+        return "realloc shrink";
+    void *realloc_zero = realloc(memory, 0);
+    if (realloc_zero) {
+        free(realloc_zero);
+        return "realloc zero";
+    }
+    void *fresh = realloc(0, 16);
+    if (!fresh) return "realloc null";
+    free(fresh);
+    srand(1);
+    int first_random = rand();
+    int second_random = rand();
+    if (first_random < 0 || first_random > 32767 ||
+        second_random < 0 || second_random > 32767)
+        return "rand range";
+    srand(1);
+    if (rand() != first_random || rand() != second_random)
+        return "srand repeat";
+    char *duplicate = strdup("ucrt duplicate");
+    if (!duplicate || strcmp(duplicate, "ucrt duplicate") != 0)
+        return "strdup";
+    free(duplicate);
+    char *duplicate2 = _strdup("ucrt duplicate 2");
+    if (!duplicate2 || strcmp(duplicate2, "ucrt duplicate 2") != 0)
+        return "_strdup";
+    free(duplicate2);
     return 0;
 }
 

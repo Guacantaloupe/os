@@ -25,6 +25,8 @@ int _fltused = 0;
 extern void *__cdecl GetProcessHeap(void);
 extern void *__cdecl HeapAlloc(void *heap, uint32_t flags, uint64_t bytes);
 extern int __cdecl HeapFree(void *heap, uint32_t flags, void *memory);
+extern uint64_t __cdecl HeapSize(void *heap, uint32_t flags,
+                                 const void *memory);
 extern const char *__cdecl GetCommandLineA(void);
 extern char *__cdecl GetEnvironmentStringsA(void);
 extern int __cdecl FreeEnvironmentStringsA(char *environment);
@@ -154,6 +156,7 @@ static uint16_t **ucrt_wide_environment = ucrt_wide_environment_storage;
 
 static int ucrt_errno_value;
 static int ucrt_commode;
+static uint32_t ucrt_rand_state = 1U;
 static int ucrt_fmode;
 static volatile int ucrt_app_type;
 static int ucrt_new_mode;
@@ -813,6 +816,35 @@ UCRT_API void __cdecl free(void *memory) {
     (void)HeapFree(GetProcessHeap(), 0, memory);
 }
 
+UCRT_API void *__cdecl realloc(void *memory, size_t size) {
+    if (!memory) return malloc(size);
+    if (size == 0) {
+        free(memory);
+        return 0;
+    }
+    void *heap = GetProcessHeap();
+    if (!heap) {
+        ucrt_errno_value = UCRT_ENOMEM;
+        return 0;
+    }
+    uint64_t old_size = HeapSize(heap, 0, memory);
+    if (old_size == UINT64_MAX) {
+        ucrt_errno_value = UCRT_ENOMEM;
+        return 0;
+    }
+    void *result = HeapAlloc(heap, 0, (uint64_t)size);
+    if (!result) {
+        ucrt_errno_value = UCRT_ENOMEM;
+        return 0;
+    }
+    size_t copy = old_size < (uint64_t)size ? (size_t)old_size : size;
+    const unsigned char *source = (const unsigned char *)memory;
+    unsigned char *destination = (unsigned char *)result;
+    for (size_t i = 0; i < copy; ++i) destination[i] = source[i];
+    (void)HeapFree(heap, 0, memory);
+    return result;
+}
+
 UCRT_API void *__cdecl calloc(size_t count, size_t size) {
     if (size != 0 && count > (size_t)-1 / size) {
         ucrt_errno_value = UCRT_ENOMEM;
@@ -828,6 +860,15 @@ UCRT_API void *__cdecl calloc(size_t count, size_t size) {
     void *result = HeapAlloc(heap, 8U /* HEAP_ZERO_MEMORY */, total);
     if (!result) ucrt_errno_value = UCRT_ENOMEM;
     return result;
+}
+
+UCRT_API void __cdecl srand(unsigned int seed) {
+    ucrt_rand_state = seed;
+}
+
+UCRT_API int __cdecl rand(void) {
+    ucrt_rand_state = ucrt_rand_state * 214013U + 2531011U;
+    return (int)((ucrt_rand_state >> 16) & 0x7FFFU);
 }
 
 UCRT_API void *__cdecl memcpy(void *destination, const void *source,
@@ -973,6 +1014,22 @@ UCRT_API size_t __cdecl strnlen(const char *text, size_t maximum) {
     size_t length = 0;
     while (length < maximum && text[length]) ++length;
     return length;
+}
+
+UCRT_API char *__cdecl _strdup(const char *text) {
+    if (!text) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
+    size_t length = ucrt_length(text);
+    char *copy = (char *)malloc(length + 1U);
+    if (!copy) return 0;
+    for (size_t i = 0; i <= length; ++i) copy[i] = text[i];
+    return copy;
+}
+
+UCRT_API char *__cdecl strdup(const char *text) {
+    return _strdup(text);
 }
 
 static int ucrt_byte_in_set(unsigned char value, const char *set) {
