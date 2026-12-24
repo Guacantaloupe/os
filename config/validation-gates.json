@@ -370,6 +370,91 @@
           ]
         }
       ]
+    },
+    {
+      "id": "linux-glibc-dynamic",
+      "phase": "G3",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel, the pinned glibc 2.39 dynamic PIE probe and its boot-module runtime tree, and current x86-64 Wayland, then run the Wayland-only profile twice. Required markers prove PT_INTERP/ld.so, libc.so.6 and libm.so.6 loading under the OS Linux ABI plus the existing Wayland acceptance. This is still single-threaded dynamic startup only; no Wine, WoW64 or SteamSetup claim.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-dynamic-gate-kernel"
+          ]
+        },
+        {
+          "name": "build-glibc-dynamic-probe",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-linux-glibc-probe.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-dynamic-probe",
+            "-Dynamic"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "glibc-dynamic-and-wayland-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-wayland-qemu.ps1",
+            "-WaylandOnly",
+            "-WaitSeconds",
+            "420",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/x86-glibc-dynamic-gate-kernel/kernel.elf",
+            "-LinuxSmokeImage",
+            "build/x86-glibc-dynamic-probe/glibc-dynamic-probe.elf",
+            "-GlibcRuntimeDirectory",
+            "build/x86-glibc-dynamic-probe/runtime",
+            "-StageLabel",
+            "glibc-dynamic"
+          ],
+          "requiredMarkers": [
+            "glibc x86-64 dynamic Linux runtime probe: main PASS",
+            "glibc dynamic probe: AT_BASE=0x60000000 sin=0[.]479426",
+            "glibc dynamic probe loaded: base=0x[0-9a-f]+ /lib/libc[.]so[.]6",
+            "glibc dynamic probe loaded: base=0x[0-9a-f]+ /lib/libm[.]so[.]6",
+            "glibc dynamic probe loaded: base=0x60000000 /lib64/ld-linux-x86-64[.]so[.]2",
+            "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
     }
   ]
 }

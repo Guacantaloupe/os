@@ -288,5 +288,10 @@ static const vfs_backend_t module_backend = {
 };
 
 int module_vfs_mount(void) {
-    return vfs_mount("/lib", &module_backend, 0);
+    if (vfs_mount("/lib", &module_backend, 0) != 0) return -1;
+    /* glibc's x86-64 PT_INTERP names /lib64/ld-linux-x86-64.so.2. Expose the
+     * same immutable module namespace there instead of rewriting interpreter
+     * paths in real binaries. Library names that differ from the mlibc
+     * runtime (for example libc.so.6 vs libc.so) coexist as distinct tags. */
+    return vfs_mount("/lib64", &module_backend, 0);
 }

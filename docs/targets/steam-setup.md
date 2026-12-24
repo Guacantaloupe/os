@@ -56,12 +56,13 @@ S2 is the minimum answer to “install this file”. S3 is required before claim
 
 ## Progress toward S0 (2026-12-24)
 
-The first G3 runtime step is now verified, but S0 itself is still not met:
+The G3 runtime has advanced, but S0 itself is still not met:
 
 - A pinned static `glibc 2.39-0ubuntu8.14` probe reaches `main` under the OS x86-64 Linux ABI in QEMU and prints `glibc x86-64 static Linux runtime probe: main PASS`.
 - This needed two kernel fixes: static ELF images with `PT_TLS` are accepted without requiring a dynamic interpreter, and `mprotect` now works on loader-created ELF/interpreter mappings (keeping the existing checks for tracked `mmap` ranges).
 - The `linux-glibc-static` G3 gate passed twice on clean commit `bfa2d9ff`, with both the glibc marker and the existing Wayland acceptance. See [the gate summary](../evidence/linux-glibc-static/20261224-222034.md).
-- Still missing: dynamic glibc (`ld.so` and shared libraries), signals, threads, futex/epoll, Wine, `wineserver`, and the complete 32-bit Windows/WoW64 path. This probe runs no SteamSetup code and the target remains blocked.
+- Dynamic glibc is now verified too: on x86-64 QEMU a pinned glibc 2.39 PIE with `PT_INTERP=/lib64/ld-linux-x86-64.so.2` loads `libc.so.6` and `libm.so.6`, reaches `main`, and enumerates loaded objects; see [glibc dynamic runtime milestone](glibc-dynamic-runtime.md). The `linux-glibc-dynamic` G3 gate is registered for repeated verification.
+- Still missing: signals and user signal frames, threads, futex/robust lists, epoll/eventfd/timerfd, sockets/dlopen, a complete read-only glibc runtime filesystem, Wine/`wineserver`, and the complete 32-bit Windows/WoW64 path. Neither glibc probe runs SteamSetup code and the target remains blocked.
 
 ## What does not count
 
@@ -72,4 +73,4 @@ The first G3 runtime step is now verified, but S0 itself is still not met:
 
 ## First actionable work
 
-The shortest honest path is to complete G3 and add the G5 32-bit Windows/WoW64 sub-gate. Until then, no native `kernel32`/UCRT export additions or 64-bit PE changes will make this i386 installer run. The Steam target should be prioritized only if the project chooses to move G3/G5 ahead of the current G0/G1 desktop work.
+The shortest honest path is to complete G3 and add the G5 32-bit Windows/WoW64 sub-gate. Until then, no native `kernel32`/UCRT export additions or 64-bit PE changes will make this i386 installer run. The project has now made this target the priority ahead of remaining G0/G1 desktop work; the G3 host-interface milestones (process creation and user signal frames first) are the active critical path.

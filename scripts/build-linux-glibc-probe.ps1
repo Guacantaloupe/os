@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory = $true)][string]$OutputDirectory
+    [Parameter(Mandatory = $true)][string]$OutputDirectory,
+    [switch]$Dynamic
 )
 
 $ErrorActionPreference = 'Stop'
@@ -76,6 +77,15 @@ $requiredFiles = @(
     'usr/lib/gcc/x86_64-linux-gnu/13/libgcc.a',
     'usr/lib/gcc/x86_64-linux-gnu/13/libgcc_eh.a'
 )
+if ($Dynamic) {
+    $requiredFiles += @(
+        'usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2',
+        'usr/lib/x86_64-linux-gnu/libc.so.6',
+        'usr/lib/x86_64-linux-gnu/libc_nonshared.a',
+        'usr/lib/x86_64-linux-gnu/libm.so.6',
+        'usr/lib/x86_64-linux-gnu/Scrt1.o'
+    )
+}
 $haveSysroot = $true
 foreach ($relative in $requiredFiles) {
     if (-not (Test-Path -LiteralPath (Join-Path $sysroot $relative) -PathType Leaf)) {
@@ -121,19 +131,49 @@ if ($missing.Count) {
     throw "Glibc probe sysroot is incomplete: $($missing -join ', ')."
 }
 
-$source = Join-Path $root 'tests/linux_glibc_probe.c'
-$image = Join-Path $output 'glibc-probe.elf'
-$compileLog = Join-Path $output 'glibc-probe-build.log'
+# Ubuntu's libc6 linker scripts name /lib/x86_64-linux-gnu and /lib64 paths.
+# The Debian packages are merged-/usr, so expose the same tree to lld's sysroot
+# lookup without duplicating package contents.
+if ($Dynamic) {
+    $sysrootLib = Join-Path $sysroot 'lib'
+    $sysrootLib64 = Join-Path $sysroot 'lib64'
+    if (-not (Test-Path -LiteralPath $sysrootLib)) {
+        New-Item -ItemType Junction -Path $sysrootLib `
+            -Target (Join-Path $sysroot 'usr\lib') | Out-Null
+    }
+    if (-not (Test-Path -LiteralPath $sysrootLib64)) {
+        New-Item -ItemType Junction -Path $sysrootLib64 `
+            -Target (Join-Path $sysroot 'usr\lib\x86_64-linux-gnu') | Out-Null
+    }
+}
+
+if ($Dynamic) {
+    $source = Join-Path $root 'tests/linux_glibc_dynamic_probe.c'
+    $image = Join-Path $output 'glibc-dynamic-probe.elf'
+    $compileLog = Join-Path $output 'glibc-dynamic-probe-build.log'
+    $compileArguments = @(
+        '--target=x86_64-unknown-linux-gnu', "--sysroot=$sysroot",
+        '-fPIE', '-pie', '-fno-stack-protector', '-O2', '-static-libgcc',
+        '-o', $image, $source, '-lm', '-fuse-ld=lld'
+    )
+} else {
+    $source = Join-Path $root 'tests/linux_glibc_probe.c'
+    $image = Join-Path $output 'glibc-probe.elf'
+    $compileLog = Join-Path $output 'glibc-probe-build.log'
+    $compileArguments = @(
+        '--target=x86_64-unknown-linux-gnu', "--sysroot=$sysroot",
+        '-static', '-fno-pie', '-fno-stack-protector', '-O2',
+        '-o', $image, $source, '-fuse-ld=lld'
+    )
+}
 $oldPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
-& $clang '--target=x86_64-unknown-linux-gnu' "--sysroot=$sysroot" `
-    '-static' '-fno-pie' '-fno-stack-protector' '-O2' `
-    '-o' $image $source '-fuse-ld=lld' *> $compileLog
+& $clang @compileArguments *> $compileLog
 $compileResult = $LASTEXITCODE
 $ErrorActionPreference = $oldPreference
 if ($compileResult -or -not (Test-Path -LiteralPath $image -PathType Leaf)) {
     Get-Content -LiteralPath $compileLog -Tail 30
-    throw 'The static glibc probe compile failed.'
+    throw 'The glibc probe compile failed.'
 }
 if (-not (Test-Path -LiteralPath $readobj -PathType Leaf)) {
     throw 'llvm-readobj was not found; set LLVM to the LLVM bin directory.'
@@ -145,19 +185,67 @@ $fileHeaders = & $readobj --file-headers $image 2>&1 | Out-String
 $readobjResult = $LASTEXITCODE
 $ErrorActionPreference = $oldPreference
 if ($readobjResult) { throw 'Could not inspect the glibc probe ELF.' }
-if ($programHeaders -match 'PT_INTERP' -or $fileHeaders -notmatch 'Type: Executable') {
-    throw 'The glibc probe is not a static ET_EXEC image.'
+if ($Dynamic) {
+    $neededLibraries = & $readobj --needed-libs $image 2>&1 | Out-String
+    $neededResult = $LASTEXITCODE
+    $interpreterDump = & $readobj --string-dump=.interp $image 2>&1 | Out-String
+    $interpreterResult = $LASTEXITCODE
+    $interpreterMatch = [regex]::Match($interpreterDump, '\[\s*\d+\]\s*(\S+)')
+    if ($neededResult -or $interpreterResult -or
+        -not ($programHeaders -match 'PT_INTERP') -or
+        -not $interpreterMatch.Success -or
+        $fileHeaders -notmatch 'Type: SharedObject' -or
+        $neededLibraries -notmatch 'libc\.so\.6' -or
+        $neededLibraries -notmatch 'libm\.so\.6') {
+        throw 'The glibc probe is not a dynamic PIE image with PT_INTERP and shared libraries.'
+    }
+    $interpreter = $interpreterMatch.Groups[1].Value
+    if ($interpreter -ne '/lib64/ld-linux-x86-64.so.2') {
+        throw "Unexpected glibc dynamic probe interpreter: $interpreter"
+    }
+} else {
+    if ($programHeaders -match 'PT_INTERP' -or $fileHeaders -notmatch 'Type: Executable') {
+        throw 'The glibc probe is not a static ET_EXEC image.'
+    }
+    $interpreter = 'none (static ET_EXEC)'
 }
 $probeHash = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash
+$manifestKind = if ($Dynamic) { 'dynamic' } else { 'static' }
 $manifest = @(
-    'Target: x86_64 Linux static ELF',
+    "Target: x86_64 Linux $manifestKind ELF",
     'glibc package: libc6 2.39-0ubuntu8.14 (amd64)',
     'glibc development package: libc6-dev 2.39-0ubuntu8.14 (amd64)',
     'GCC runtime package: libgcc-13-dev 13.2.0-23ubuntu4 (amd64)',
     'Linux UAPI package: linux-libc-dev 6.8.0-31.31 (amd64)',
     "Probe SHA-256: $probeHash",
-    'Interpreter: none (static ET_EXEC)'
+    "Interpreter: $interpreter"
 )
-$manifest | Set-Content -LiteralPath (Join-Path $output 'glibc-probe.manifest.txt') -Encoding ascii
-Write-Output "Built static glibc probe: $image"
+if ($Dynamic) {
+    $manifest += 'Shared libraries: libc.so.6 libm.so.6 ld-linux-x86-64.so.2'
+    $runtime = Join-Path $output 'runtime'
+    New-Item -ItemType Directory -Force -Path $runtime | Out-Null
+    $runtimeFiles = @(
+        @{ Source = 'usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'; Name = 'glibc-ld-linux-x86-64.so.2' },
+        @{ Source = 'usr/lib/x86_64-linux-gnu/libc.so.6'; Name = 'glibc-libc.so.6' },
+        @{ Source = 'usr/lib/x86_64-linux-gnu/libm.so.6'; Name = 'glibc-libm.so.6' }
+    )
+    $runtimeManifest = @(
+        'Glibc x86-64 dynamic runtime tree for boot-module staging',
+        'glibc package: libc6 2.39-0ubuntu8.14 (amd64)',
+        'Source sysroot: build/glibc-probe-cache/sysroot'
+    )
+    foreach ($runtimeFile in $runtimeFiles) {
+        $source = Join-Path $sysroot $runtimeFile.Source
+        $destination = Join-Path $runtime $runtimeFile.Name
+        Copy-Item -LiteralPath $source -Destination $destination -Force
+        $runtimeHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
+        $runtimeManifest += "$($runtimeFile.Name) SHA-256: $runtimeHash"
+    }
+    $runtimeManifest | Set-Content -LiteralPath (Join-Path $runtime 'glibc-runtime.manifest.txt') -Encoding ascii
+    Write-Output "Staged dynamic glibc runtime tree: $runtime"
+}
+$manifestName = if ($Dynamic) { 'glibc-dynamic-probe.manifest.txt' } else { 'glibc-probe.manifest.txt' }
+$manifest | Set-Content -LiteralPath (Join-Path $output $manifestName) -Encoding ascii
+Write-Output "Built $manifestKind glibc probe: $image"
+Write-Output "Interpreter: $interpreter"
 Write-Output "Probe SHA-256: $probeHash"

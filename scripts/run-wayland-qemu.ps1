@@ -9,6 +9,7 @@ param(
     [string]$InputMethodImage,
     [string]$LinuxSmokeImage,
     [string]$MlibcAppImage,
+    [string]$GlibcRuntimeDirectory,
     [string]$DataDisk,
     [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$StageLabel,
     [switch]$RequireMesa,
@@ -531,6 +532,27 @@ if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
                 -PathType Leaf)) {
             throw "Wayland profile requires runtime module $($module.File)."
         }
+        $templateLines += "module_path: boot():/$($module.File)"
+        $templateLines += "module_string: $($module.Id)"
+    }
+}
+# The glibc dynamic runtime uses distinct module tags (libc.so.6,
+# ld-linux-x86-64.so.2) so it can coexist with the mlibc runtime above. The
+# kernel exposes the same immutable modules at /lib64 for PT_INTERP lookup.
+if ($GlibcRuntimeDirectory) {
+    $resolvedGlibcRuntime = [IO.Path]::GetFullPath($GlibcRuntimeDirectory)
+    foreach ($module in @(
+        @{ File = 'glibc-ld-linux-x86-64.so.2'; Id = 'lib:ld-linux-x86-64.so.2' },
+        @{ File = 'glibc-libc.so.6'; Id = 'lib:libc.so.6' },
+        @{ File = 'glibc-libm.so.6'; Id = 'lib:libm.so.6' }
+    )) {
+        if ($templateLines -contains "module_string: $($module.Id)") { continue }
+        $glibcSource = Join-Path $resolvedGlibcRuntime $module.File
+        if (-not (Test-Path -LiteralPath $glibcSource -PathType Leaf)) {
+            throw "Glibc runtime module not found: $glibcSource"
+        }
+        Copy-Item -LiteralPath $glibcSource `
+            -Destination (Join-Path $bootRoot $module.File) -Force
         $templateLines += "module_path: boot():/$($module.File)"
         $templateLines += "module_string: $($module.Id)"
     }
