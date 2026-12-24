@@ -80,7 +80,7 @@ compatibility. The machine-readable component inventory is
   Win32 smoke stack was enlarged from one 4 KiB page to 16 pages
   (64 KiB) for the deeper test call chain; general Windows process stack sizing
   is unchanged.
-- The Win32 file subset exports `FindFirstFileExW/A` (kernel32 exports 140) as
+- The Win32 file subset exports `FindFirstFileExW/A` (kernel32 exports 141) as
   bounded wrappers over `FindFirstFileW/A`. They accept FindExInfoStandard/Basic,
   FindExSearchNameMatch and a null search filter, and accept the
   CASE_SENSITIVE/LARGE_FETCH/ON_DISK flag bits without changing behavior. Other
@@ -96,7 +96,7 @@ compatibility. The machine-readable component inventory is
   timestamps still apply (FAT/other backends zero); no new kernel syscall; only
   x86-64 Win32; the existing
   smoke result mask is unchanged.
-- The Win32 file subset exports `SetFileAttributesW/A` (kernel32 exports 140)
+- The Win32 file subset exports `SetFileAttributesW/A` (kernel32 exports 141)
   through x86-64 Win32 syscall 116 (`SYS_WIN32_SET_FILE_ATTRIBUTES_W`, added to
   the x64 whitelist). The kernel checks Win32 personality, write rights, path
   conversion and the write root, then uses vfs_chmod to map
@@ -155,7 +155,7 @@ compatibility. The machine-readable component inventory is
   offsets were not runtime-tested; the existing Win32 smoke result mask is
   unchanged; no AArch64 Win32.
 - The Win32 file subset now exports `GetFileInformationByHandle` (kernel32
-  exports 140) through x86-64 Win32 syscall 112
+  exports 141) through x86-64 Win32 syscall 112
   (`SYS_WIN32_GET_FILE_INFORMATION`). The kernel validates the personality,
   read rights, handle and a 52-byte writable output buffer, reads VFS `fstat`
   and fills `win32_file_information_t`: attributes map directories, writable
@@ -174,7 +174,7 @@ compatibility. The machine-readable component inventory is
   lwext4 timestamps (other backends are zero) and are not updated on every
   write/read; creation falls back to ctime; subsecond/timezone/leap-second
   handling is absent; handle times are read via the path stat and may be lost
-  after rename; no SetFileTime; FAT inodes may be zero; no ACL/security
+  after rename; SetFileTime is described in a later bullet; FAT inodes may be zero; no ACL/security
   descriptors or reparse points; nonzero high file-index bits and files above
   4 GB were not runtime-tested; only x86-64 Win32; the existing Win32 smoke
   result mask is unchanged.
@@ -183,7 +183,7 @@ compatibility. The machine-readable component inventory is
   write/create/truncate/append handle uses the kernel realtime clock to set
   atime/mtime/ctime, and sets crtime only when the file did not exist before
   the open. Win32 syscall 112 copies these times into FILETIMEs, and kernel32
-  adds `GetFileTime` (kernel32 exports 140), filling three optional output
+  adds `GetFileTime` (kernel32 exports 141), filling three optional output
   pointers from `GetFileInformationByHandle` and accepting NULL pointers. The
   Win32 smoke's `win32_get_file_time_test` creates a file, verifies all three
   times are nonzero and match GetFileInformationByHandle, checks all-NULL
@@ -201,7 +201,7 @@ compatibility. The machine-readable component inventory is
   than every write/close or read; 32-bit Unix seconds without subsecond/timezone/
   leap-second handling; path-stat lookup means rename may lose handle times;
   GetFileInformationByHandleEx Basic ChangeTime and directory mkdir timestamps
-  remain zero; no SetFileTime, read-side atime updates or timestamp validation;
+  remain zero; SetFileTime is described in a later bullet; no read-side atime updates or timestamp validation;
   AArch64 Win32 is not built.
 - Win32 directory and attribute times now propagate from VFS. The
   win32_find_entry_t record grew from 272 to 296 bytes with creation/access/write
@@ -219,8 +219,38 @@ compatibility. The machine-readable component inventory is
   serial-timeprop-pass1.log and pass2.log, build-evidence.txt, and
   build/kernel-win32-timeprop.log. Limits: lwext4 timestamps only (FAT/other
   backends zero); directory mkdir does not update timestamps; Basic ChangeTime
-  remains zero; time lookup still depends on path stat; no SetFileTime; AArch64
+  remains zero; time lookup still depends on path stat; SetFileTime is described below; AArch64
   Win32 is not built.
+- Win32 `SetFileTime` and VFS time writes: kernel32 exports SetFileTime
+  (kernel32 exports 141) through x86-64 Win32 syscall 117
+  (SYS_WIN32_SET_FILE_TIME, added to the x64 whitelist). The VFS backend gains
+  set_times and a vfs_set_times helper; lwext4 writes atime/mtime/ctime with the
+  ext4 setters and ignores ext4_crtime_set failure (ext2-style inodes lack
+  crtime). The kernel validates personality, write rights, write root, handle
+  and registered path, copies optional creation/access/write FILETIME user
+  pointers, converts them to Unix seconds and merges them into the current VFS
+  times. Creation writes both birthtime and ctime; ext4 reads birthtime while
+  ext2-style inodes fall back to ctime so the requested creation time is still
+  readable. Setting only access/write preserves ctime. FILETIME values before
+  the Unix epoch return ERROR_INVALID_PARAMETER; FILETIME 0 maps to VFS time 0.
+  The Win32 smoke's win32_set_file_time_test sets creation/access/write to
+  baseline minus 3/2/1 seconds, verifies exact GetFileTime readback, verifies a
+  partial write-only set preserves creation/access, and checks invalid-handle
+  ERROR_INVALID_HANDLE, printing `Win32 SetFileTime bridge PASS`. Two full QEMU
+  boots with the rebuilt x86_64 lwext4 archive, kernel, kernel32 and smoke
+  passed the new marker, existing GetFileTime/time-propagation/Win32/UCRT
+  markers, M9/M10 and no panic or result mismatch; the AArch64 lwext4 archive
+  was rebuilt and the AArch64 kernel compiled. Evidence:
+  build/win32-settime-api/run-settime-pass1.log and pass2.log,
+  serial-settime-pass1.log and pass2.log, build-evidence.txt,
+  build/kernel-win32-settime.log, build/build-lwext4-x86_64-settime.log,
+  build/build-lwext4-aarch64-settime.log, and build/aarch64-kernel-settime.log.
+  Limits: lwext4 only (FAT/other backends fail); ext2 creation uses a ctime
+  alias and crtime write failure is ignored; normal write-open ctime updates can
+  shift creation that relies on the ctime fallback; SetFileTime does not
+  independently advance ctime (only writes it with creation); only process
+  write scope/root are checked, not handle-specific write access; no
+  subsecond/timezone/ACL; only x86-64 Win32, AArch64 Win32 unbuilt.
 - The Win32 file subset now exports `FlushFileBuffers` and `SetEndOfFile`
   (kernel32 exports 132) through x86-64 Win32 syscalls 113/114. FlushFileBuffers
   validates global write and handle write access, then calls `vfs_sync(file, 0)`
@@ -257,7 +287,7 @@ compatibility. The machine-readable component inventory is
   volume/network path normalization; only x86-64 Win32; the existing smoke
   result mask is unchanged.
 - The Win32 file subset exports `GetFileInformationByHandleEx` (kernel32
-  exports 140), reusing `GetFileInformationByHandle` (syscall 112) and
+  exports 141), reusing `GetFileInformationByHandle` (syscall 112) and
   `GetFinalPathNameByHandleW` (syscall 115) without a new kernel syscall. It
   supports FileBasicInfo (40 bytes), FileStandardInfo (24 bytes),
   FileAttributeTagInfo (8 bytes), FileNameInfo (variable) and FileIdInfo

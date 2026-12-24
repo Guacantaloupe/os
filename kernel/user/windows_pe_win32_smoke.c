@@ -1408,6 +1408,88 @@ cleanup:
     return 1;
 }
 
+static uint64_t win32_test_filetime_pack(const win32_file_time_t *value) {
+    return ((uint64_t)value->dwHighDateTime << 32) | value->dwLowDateTime;
+}
+
+static win32_file_time_t win32_test_filetime_unpack(uint64_t value) {
+    win32_file_time_t result;
+    result.dwLowDateTime = (uint32_t)value;
+    result.dwHighDateTime = (uint32_t)(value >> 32);
+    return result;
+}
+
+__attribute__((used)) int win32_set_file_time_test(void) {
+    static const char pass_message[] = "Win32 SetFileTime bridge PASS\n";
+    static const uint16_t path[] = L"/ext/win32-set-file-time.txt";
+    win32_file_time_t creation = {0, 0};
+    win32_file_time_t access = {0, 0};
+    win32_file_time_t write = {0, 0};
+    win32_file_time_t expected_creation = {0, 0};
+    win32_file_time_t expected_access = {0, 0};
+    win32_file_time_t expected_write = {0, 0};
+    uint32_t written = 0;
+    int ok = 0;
+
+    if (!win32_find_test_make_file(path)) return 0;
+    void *handle = CreateFileW(path, WIN32_GENERIC_WRITE, 0, 0,
+                               WIN32_OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+    if (!GetFileTime(handle, &creation, &access, &write)) goto cleanup;
+    uint64_t creation_value = win32_test_filetime_pack(&creation);
+    uint64_t access_value = win32_test_filetime_pack(&access);
+    uint64_t write_value = win32_test_filetime_pack(&write);
+    if (creation_value < 30000000ULL || access_value < 20000000ULL ||
+        write_value < 10000000ULL)
+        goto cleanup;
+    expected_creation = win32_test_filetime_unpack(creation_value - 30000000ULL);
+    expected_access = win32_test_filetime_unpack(access_value - 20000000ULL);
+    expected_write = win32_test_filetime_unpack(write_value - 10000000ULL);
+    SetLastError(0);
+    if (!SetFileTime(handle, &expected_creation, &expected_access,
+                     &expected_write) ||
+        GetLastError() != 0U)
+        goto cleanup;
+    if (!GetFileTime(handle, &creation, &access, &write) ||
+        win32_test_filetime_pack(&creation) !=
+            win32_test_filetime_pack(&expected_creation) ||
+        win32_test_filetime_pack(&access) !=
+            win32_test_filetime_pack(&expected_access) ||
+        win32_test_filetime_pack(&write) !=
+            win32_test_filetime_pack(&expected_write))
+        goto cleanup;
+    win32_file_time_t partial_write =
+        win32_test_filetime_unpack(win32_test_filetime_pack(&expected_write) +
+                                   10000000ULL);
+    SetLastError(0);
+    if (!SetFileTime(handle, 0, 0, &partial_write) || GetLastError() != 0U)
+        goto cleanup;
+    if (!GetFileTime(handle, &creation, &access, &write) ||
+        win32_test_filetime_pack(&creation) !=
+            win32_test_filetime_pack(&expected_creation) ||
+        win32_test_filetime_pack(&access) !=
+            win32_test_filetime_pack(&expected_access) ||
+        win32_test_filetime_pack(&write) !=
+            win32_test_filetime_pack(&partial_write))
+        goto cleanup;
+    SetLastError(0);
+    if (SetFileTime((void *)(intptr_t)-1, &expected_creation, &expected_access,
+                    &expected_write) ||
+        GetLastError() != WIN32_ERROR_INVALID_HANDLE)
+        goto cleanup;
+    ok = 1;
+
+cleanup:
+    (void)CloseHandle(handle);
+    (void)DeleteFileW(path);
+    if (!ok) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_get_file_time_test(void) {
     static const char pass_message[] = "Win32 GetFileTime bridge PASS\n";
     static const uint16_t path[] = L"/ext/win32-get-file-time.txt";
@@ -1648,6 +1730,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_final_path_test()) return 0;
     if (!win32_file_information_ex_test()) return 0;
     if (!win32_get_file_time_test()) return 0;
+    if (!win32_set_file_time_test()) return 0;
     if (!win32_set_attributes_test()) return 0;
     return 1;
 }

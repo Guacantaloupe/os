@@ -1394,6 +1394,17 @@ __declspec(dllexport) int GetFileTime(void *handle,
     return 1;
 }
 
+__declspec(dllexport) int SetFileTime(void *handle,
+                                      const win32_file_time_t *creation,
+                                      const win32_file_time_t *access,
+                                      const win32_file_time_t *write) {
+    return syscall4(SYS_WIN32_SET_FILE_TIME,
+                    (uint64_t)(uintptr_t)handle,
+                    (uint64_t)(uintptr_t)creation,
+                    (uint64_t)(uintptr_t)access,
+                    (uint64_t)(uintptr_t)write) != 0;
+}
+
 static void win32_copy_user_bytes(void *destination, const void *source,
                                   size_t size) {
     uint8_t *out = (uint8_t *)destination;

@@ -15113,6 +15113,19 @@ static win32_file_time_t windows_filetime_from_unix_seconds(uint64_t seconds) {
     return value;
 }
 
+static int windows_unix_seconds_from_filetime(const win32_file_time_t *value,
+                                               uint64_t *seconds) {
+    uint64_t ticks = ((uint64_t)value->dwHighDateTime << 32) |
+                     value->dwLowDateTime;
+    if (!ticks) {
+        *seconds = 0;
+        return 0;
+    }
+    if (ticks < 116444736000000000ULL) return -1;
+    *seconds = (ticks - 116444736000000000ULL) / 10000000ULL;
+    return 0;
+}
+
 static uint32_t windows_page_protect_from_os(unsigned int protection) {
     if (!(protection & 1U)) return WIN32_PAGE_NOACCESS;
     int writable = (protection & 2U) != 0;
@@ -15289,6 +15302,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_EXIT_PROCESS &&
         num != SYS_WIN32_GET_FILE_ATTRIBUTES_W &&
         num != SYS_WIN32_SET_FILE_ATTRIBUTES_W &&
+        num != SYS_WIN32_SET_FILE_TIME &&
         num != SYS_WIN32_DELETE_FILE_W &&
         num != SYS_WIN32_MOVE_FILE_W &&
         num != SYS_WIN32_CREATE_DIRECTORY_W &&
@@ -15420,6 +15434,96 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                 return 0;
             }
             if (chmod_result != 0) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            windows_set_last_error(t, 0);
+            return 1;
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_SET_FILE_TIME:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64 ||
+            !(t->windows_vfs_rights & THREAD_WINDOWS_VFS_WRITE) || !a1) {
+            if (t) windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+            return 0;
+        }
+        {
+            win32_file_time_t creation_time = {0, 0};
+            win32_file_time_t access_time = {0, 0};
+            win32_file_time_t write_time = {0, 0};
+            int set_creation = a2 != 0U;
+            int set_access = a3 != 0U;
+            int set_write = a4 != 0U;
+            if ((set_creation &&
+                 copy_from_user(t, a2, &creation_time, sizeof(creation_time)) != 0) ||
+                (set_access &&
+                 copy_from_user(t, a3, &access_time, sizeof(access_time)) != 0) ||
+                (set_write &&
+                 copy_from_user(t, a4, &write_time, sizeof(write_time)) != 0)) {
+                windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+                return 0;
+            }
+            uint64_t creation_seconds = 0;
+            uint64_t access_seconds = 0;
+            uint64_t write_seconds = 0;
+            if ((set_creation &&
+                 windows_unix_seconds_from_filetime(&creation_time,
+                                                    &creation_seconds) != 0) ||
+                (set_access &&
+                 windows_unix_seconds_from_filetime(&access_time,
+                                                    &access_seconds) != 0) ||
+                (set_write &&
+                 windows_unix_seconds_from_filetime(&write_time,
+                                                   &write_seconds) != 0)) {
+                windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+                return 0;
+            }
+            uint64_t flags = linux_vfs_lock_acquire();
+            int slot = windows_file_slot(t, a1);
+            int stat_result = -1;
+            int set_result = -1;
+            int denied = 0;
+            if (slot >= 0 && t->windows_vfs_file_paths[slot]) {
+                const char *path = t->windows_vfs_file_paths[slot]->path;
+                if (!windows_vfs_write_path_in_root(path,
+                                                    t->windows_vfs_write_root)) {
+                    denied = 1;
+                } else {
+                    vfs_node_info_t times;
+                    stat_result = vfs_stat(path, &times);
+                    if (stat_result == 0) {
+                        if (set_creation || set_access || set_write) {
+                            if (set_creation) {
+                                times.birthtime = creation_seconds;
+                                /* Filesystems without crtime read creation from ctime. */
+                                times.ctime = creation_seconds;
+                            }
+                            if (set_access) times.atime = access_seconds;
+                            if (set_write) times.mtime = write_seconds;
+                            set_result = vfs_set_times(path, &times);
+                        } else {
+                            set_result = 0;
+                        }
+                    }
+                }
+            }
+            linux_vfs_lock_release(flags);
+            if (slot < 0) {
+                windows_set_last_error(t, 6U); /* ERROR_INVALID_HANDLE */
+                return 0;
+            }
+            if (denied) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            if (stat_result != 0) {
+                windows_set_last_error(t, 2U); /* ERROR_FILE_NOT_FOUND */
+                return 0;
+            }
+            if (set_result != 0) {
                 windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
                 return 0;
             }

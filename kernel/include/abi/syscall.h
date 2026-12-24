@@ -112,6 +112,8 @@ enum {
     SYS_WIN32_GET_FILE_PATH = 115,
     /* Win32 SetFileAttributesW(wide path, attributes). */
     SYS_WIN32_SET_FILE_ATTRIBUTES_W = 116,
+    /* Win32 SetFileTime(handle, optional creation/access/write FILETIMEs). */
+    SYS_WIN32_SET_FILE_TIME = 117,
     /* Update only PCI Command Memory Space Enable and INTx Disable bits. */
     SYS_DEVICE_PCI_COMMAND_UPDATE = 61,
     /* SYS_DMA_MAP_AUTO_ALIGNED(..., permissions, packed_options) returns an

@@ -925,6 +925,16 @@ int vfs_chmod(const char *path, uint32_t mode) {
     return mount->backend->chmod(mount->context, relative, mode);
 }
 
+int vfs_set_times(const char *path, const vfs_node_info_t *times) {
+    if (!times) return -1;
+    vfs_mount_t *mount = find_mount(path);
+    if (!mount || !mount->backend->set_times) return -1;
+    size_t n = strlen(mount->path);
+    const char *relative = path + n;
+    if (!*relative) relative = "/";
+    return mount->backend->set_times(mount->context, relative, times);
+}
+
 int vfs_statfs(const char *path, vfs_fs_info_t *info) {
     if (!info) return -1;
     vfs_mount_t *mount = find_mount(path);

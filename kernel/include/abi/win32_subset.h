@@ -228,6 +228,9 @@ KERNEL_WIN32_IMPORT win32_bool_t GetFileInformationByHandle(
 KERNEL_WIN32_IMPORT win32_bool_t GetFileTime(
     win32_handle_t handle, win32_file_time_t *creation,
     win32_file_time_t *access, win32_file_time_t *write);
+KERNEL_WIN32_IMPORT win32_bool_t SetFileTime(
+    win32_handle_t handle, const win32_file_time_t *creation,
+    const win32_file_time_t *access, const win32_file_time_t *write);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileInformationByHandleEx(
     win32_handle_t handle, uint32_t information_class, void *buffer,
     win32_dword_t buffer_size);

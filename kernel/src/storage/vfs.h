@@ -76,6 +76,8 @@ typedef struct vfs_backend {
     int (*closedir)(void *private_dir);
     int (*mkdir)(void *mount_context, const char *path);
     int (*chmod)(void *mount_context, const char *path, uint32_t mode);
+    int (*set_times)(void *mount_context, const char *path,
+                     const vfs_node_info_t *times);
     int (*unlink)(void *mount_context, const char *path);
     /* Return VFS_RENAME_EXISTS when no_replace encounters a destination. */
     int (*rename)(void *mount_context, const char *old_path,
@@ -154,6 +156,7 @@ int vfs_truncate(vfs_file_t *file, uint64_t size);
 int vfs_allocate(vfs_file_t *file, uint64_t offset, uint64_t length);
 int vfs_stat(const char *path, vfs_node_info_t *info);
 int vfs_chmod(const char *path, uint32_t mode);
+int vfs_set_times(const char *path, const vfs_node_info_t *times);
 int vfs_statfs(const char *path, vfs_fs_info_t *info);
 int vfs_opendir(const char *path, vfs_dir_t **out_dir);
 int vfs_dir_retain(vfs_dir_t *dir);

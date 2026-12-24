@@ -504,6 +504,29 @@ static int lwext4_chmod(void *context, const char *relative, uint32_t mode) {
     return rc == 0 ? 0 : -1;
 }
 
+static int lwext4_set_times(void *context, const char *relative,
+                            const vfs_node_info_t *times) {
+    lwext4_mount_state_t *mount = context;
+    if (!mount || !mount->active || mount->read_only || !times ||
+        times->atime > UINT32_MAX || times->mtime > UINT32_MAX ||
+        times->ctime > UINT32_MAX || times->birthtime > UINT32_MAX)
+        return -1;
+    char *path = kmalloc(4096);
+    if (!path) return -1;
+    if (lwext4_path(context, relative, path) != 0) {
+        kfree(path);
+        return -1;
+    }
+    int rc = 0;
+    if (ext4_atime_set(path, (uint32_t)times->atime) != 0) rc = -1;
+    if (ext4_mtime_set(path, (uint32_t)times->mtime) != 0) rc = -1;
+    if (ext4_ctime_set(path, (uint32_t)times->ctime) != 0) rc = -1;
+    /* ext2-style inodes have no crtime; GetFileTime then reads ctime. */
+    (void)ext4_crtime_set(path, (uint32_t)times->birthtime);
+    kfree(path);
+    return rc;
+}
+
 static int lwext4_unlink(void *context, const char *relative) {
     lwext4_mount_state_t *mount = context;
     if (!mount || !mount->active || mount->read_only) return -1;
@@ -632,6 +655,7 @@ static const vfs_backend_t lwext4_vfs_backend = {
     .closedir = lwext4_close_dir,
     .mkdir = lwext4_mkdir,
     .chmod = lwext4_chmod,
+    .set_times = lwext4_set_times,
     .unlink = lwext4_unlink,
     .rename = lwext4_rename,
     .fstat = lwext4_fstat,
