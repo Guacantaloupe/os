@@ -8,10 +8,10 @@ x86-64 desktop in QEMU.
 ```
 
 The desktop starts without a test window. Use the taskbar or Meta+Space to
-launch applications; Meta+E opens File Manager and Meta+D toggles Show Desktop.
-Closing the QEMU window ends the session. The script builds the kernel and
-desktop from the current source tree and uses the available base ESP and build
-prerequisites.
+launch applications; Meta+E opens File Manager, Meta+D toggles Show Desktop, and
+double-clicking a window title bar toggles maximize/restore. Closing the QEMU
+window ends the session. The script builds the kernel and desktop from the
+current source tree and uses the available base ESP and build prerequisites.
 
 The default writable data image is `build/desktop-session/data-gpt.img`.
 It is created once and reused across sessions. To use a different existing

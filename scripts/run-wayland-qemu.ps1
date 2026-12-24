@@ -18,6 +18,7 @@ param(
     [switch]$FileManagerOnly,
     [switch]$FileManagerShortcutTest,
     [switch]$ShowDesktopTest,
+    [switch]$TitlebarDoubleClickTest,
     [switch]$DesktopSession,
     [switch]$SessionLockTest,
     [switch]$SessionLockResumeTest,
@@ -112,6 +113,9 @@ if ($FileManagerShortcutTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
 }
 if ($ShowDesktopTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
     throw '-ShowDesktopTest requires -FileManagerOnly and -DataDisk.'
+}
+if ($TitlebarDoubleClickTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
+    throw '-TitlebarDoubleClickTest requires -FileManagerOnly and -DataDisk.'
 }
 if ($FileClipboardTest -and (-not $FileManagerOnly -or -not $DataDisk -or
     $FileTransferTest -or $FileHistoryTest -or $BmpPreviewTest -or $WindowSnapTest -or
@@ -880,6 +884,50 @@ function Send-QmpCoordinateClick([int]$port, [int]$pointerX, [int]$pointerY,
     $script:lastQmpPointerX = $targetX
     $script:lastQmpPointerY = $targetY
 }
+function Send-QmpDoubleClick([int]$port, [int]$pointerX, [int]$pointerY,
+                             [int]$targetX, [int]$targetY, [string]$name) {
+    $deltaX = $targetX - $pointerX
+    $deltaY = $targetY - $pointerY
+    # Let the previous click's release and any pointer-focus update settle,
+    # then absorb a potentially dropped first relative event with a tiny
+    # out-and-back warmup before the real movement.
+    Start-Sleep -Milliseconds 300
+    Send-QmpEvents $port @(
+        @{ type = 'rel'; data = @{ axis = 'x'; value = 1 } },
+        @{ type = 'rel'; data = @{ axis = 'y'; value = 1 } }
+    ) "$name-warmup"
+    Start-Sleep -Milliseconds 80
+    Send-QmpEvents $port @(
+        @{ type = 'rel'; data = @{ axis = 'x'; value = -1 } },
+        @{ type = 'rel'; data = @{ axis = 'y'; value = -1 } }
+    ) "$name-warmup-cancel"
+    Start-Sleep -Milliseconds 80
+    while ($deltaX -ne 0 -or $deltaY -ne 0) {
+        $stepX = [Math]::Max(-16, [Math]::Min(16, $deltaX))
+        $stepY = [Math]::Max(-16, [Math]::Min(16, $deltaY))
+        $events = @()
+        if ($stepX -ne 0) {
+            $events += @{ type = 'rel'; data = @{ axis = 'x'; value = $stepX } }
+        }
+        if ($stepY -ne 0) {
+            $events += @{ type = 'rel'; data = @{ axis = 'y'; value = $stepY } }
+        }
+        Send-QmpEvents $port $events "$name-motion-$([Guid]::NewGuid().ToString('N'))"
+        $deltaX -= $stepX
+        $deltaY -= $stepY
+        Start-Sleep -Milliseconds 140
+    }
+    Start-Sleep -Milliseconds 500
+    foreach ($click in 1..2) {
+        Send-QmpLeftButtonDown $port "$name-$click"
+        Start-Sleep -Milliseconds 60
+        Send-QmpLeftButtonUp $port "$name-$click"
+        Start-Sleep -Milliseconds 80
+    }
+    Start-Sleep -Milliseconds 150
+    $script:lastQmpPointerX = $targetX
+    $script:lastQmpPointerY = $targetY
+}
 function Send-QmpSlowCoordinateClick([int]$port, [int]$pointerX, [int]$pointerY,
                                       [int]$targetX, [int]$targetY, [string]$name) {
     # Large resized surfaces can delay input processing on software QEMU.
@@ -1210,6 +1258,15 @@ function Send-QmpRelativeMove([int]$port, [int]$dx, [int]$dy,
         $step++
         Start-Sleep -Milliseconds 120
     }
+}
+function Send-QmpPointerHome([int]$port, [int]$width, [int]$height,
+                             [string]$name) {
+    if ($width -le 0 -or $height -le 0) { throw 'Pointer home needs a valid screen size.' }
+    # Saturate at the top-left corner to remove accumulated relative-motion drift.
+    Send-QmpRelativeMove $port (-3 * $width) (-3 * $height) $name
+    Start-Sleep -Milliseconds 400
+    $script:lastQmpPointerX = 0
+    $script:lastQmpPointerY = 0
 }
 function Send-QmpLeftButtonDown([int]$port, [string]$name) {
     Send-QmpEvents $port @(
@@ -1712,6 +1769,40 @@ function Test-QmpNativeWindowControls([int]$port, [string]$path) {
         ($x + $windowWidth - 20) ($y - 20) 'native-close'
     Wait-SessionLockMarker $path 'Wayland welcome: toplevel close received'
     Write-Output 'Native window maximize, restore, minimize and close PASS.'
+}
+function Test-QmpTitlebarDoubleClick([int]$port, [string]$path) {
+    Send-QmpLaunchSearch $port $path 'clock' 'org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+    Wait-SessionLockMarker $path 'Wayland Dock windows ready: count=3 '
+    $text = Read-SerialLog $path
+    $window = [regex]::Match($text,
+        'auto-activated instance \d+ window (\d+) \(Clock\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    $screen = [regex]::Match($text,
+        'Wayland Dock windows ready: count=3 focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $window.Success -or -not $screen.Success) {
+        throw 'Titlebar double-click window geometry unavailable.'
+    }
+    $clockWindow = [int]$window.Groups[1].Value
+    $x = [int]$window.Groups[2].Value
+    $y = [int]$window.Groups[3].Value
+    $windowWidth = [int]$window.Groups[4].Value
+    $width = [int]$screen.Groups[3].Value
+    $height = [int]$screen.Groups[4].Value
+    Send-QmpPointerHome $port $width $height 'titlebar-double-home-normal'
+    Send-QmpDoubleClick $port 0 0 ($x + [int][Math]::Floor($windowWidth / 2)) `
+        ($y - 20) 'titlebar-double-maximize'
+    Wait-SessionLockMarker $path "Wayland titlebar double-click toggled window=$clockWindow"
+    Wait-SessionLockMarker $path "Wayland window decoration maximize window=$clockWindow"
+    Wait-SessionLockMarker $path 'Wayland welcome: window maximized'
+    Wait-SessionLockMarker $path "Wayland welcome: resized SHM buffer to ${width}x$($height - 88)"
+    Start-Sleep -Seconds 2
+    Send-QmpPointerHome $port $width $height 'titlebar-double-home-maximized'
+    Send-QmpDoubleClick $port 0 0 ([int][Math]::Floor($width / 2)) 18 `
+        'titlebar-double-restore'
+    Wait-SessionLockMarker $path "Wayland titlebar double-click toggled window=$clockWindow" 2
+    Wait-SessionLockMarker $path "Wayland window decoration maximize window=$clockWindow" 2
+    Wait-SessionLockMarker $path 'Wayland welcome: window restored'
+    Write-Output 'Titlebar double-click maximize/restore PASS.'
 }
 function Test-QmpSnapPicker([int]$port, [string]$path) {
     Send-QmpLaunchSearch $port $path 'clock' 'org.os.system.clock'
@@ -3333,8 +3424,16 @@ $sdlPassed = $false
                 $fileManagerTestPassed = $true
                 $waylandPassed = $true
             }
+            if ($TitlebarDoubleClickTest -and $FileManagerOnly -and
+                $fileManagerLaunchInjected -and -not $fileManagerTestPassed -and
+                $text.Contains('File Manager: keyboard focus entered')) {
+                Test-QmpTitlebarDoubleClick $qmpPort $log
+                $fileManagerTestPassed = $true
+                $waylandPassed = $true
+            }
             if ($FileManagerOnly -and $fileManagerLaunchInjected -and
-                -not $ShowDesktopTest -and -not $fileManagerTestPassed -and
+                -not $ShowDesktopTest -and -not $TitlebarDoubleClickTest -and
+                -not $fileManagerTestPassed -and
                 $text.Contains('File Manager: keyboard focus entered')) {
                 if (-not $FileManagerIconViewTest) {
                     Send-QmpControlChord $qmpPort '1'
@@ -4302,6 +4401,9 @@ $sdlPassed = $false
     } elseif ($ShowDesktopTest) {
         if (-not $fileManagerTestPassed) { throw "Show Desktop acceptance failed; inspect $log" }
         Write-Output "Show Desktop (Meta+D) QEMU acceptance passed; serial log: $log"
+    } elseif ($TitlebarDoubleClickTest) {
+        if (-not $fileManagerTestPassed) { throw "Titlebar double-click acceptance failed; inspect $log" }
+        Write-Output "Titlebar double-click QEMU acceptance passed; serial log: $log"
     } elseif ($FileManagerOnly) {
         if (-not $fileManagerTestPassed) { throw "File Manager acceptance failed; inspect $log" }
         Write-Output "File Manager QEMU acceptance passed; serial log: $log"

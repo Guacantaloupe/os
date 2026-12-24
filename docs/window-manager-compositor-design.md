@@ -177,13 +177,23 @@ Built-in Wayland clients request server-side decorations through
 `xdg-decoration`. The compositor renders and handles the title bar buttons,
 reserves their height when maximizing or tiling, and preserves the normal
 window geometry when restoring. Clients that request client-side decorations
-retain their own frame handling.
+retain their own frame handling. Double-clicking a server-side title bar
+toggles maximize/restore with a 500 ms, 4-pixel press match; this also works
+for an already-maximized window. A simple title-bar press consumes its matching
+release, so a client window beneath the server-drawn caption does not take
+focus from the title-bar click.
 
 Run `scripts/test-desktop-window-controls-qemu.ps1` to exercise maximize,
 restore, minimize, Dock restoration and close using QEMU pointer input.
 The test creates an isolated data disk and records a serial log under `build`.
-The x86-64 test passed. AArch64 builds successfully, with interactive acceptance
-still pending.
+The x86-64 profile previously passed. In the latest regression attempt after
+the title-bar release change, its maximize/restore steps passed but the
+subsequent minimize activation timed out; that attempt did not confirm the
+minimize path. The focused title-bar double-click path is covered by
+`scripts/run-wayland-qemu.ps1 -FileManagerOnly -TitlebarDoubleClickTest`; the
+x86-64 run passed with
+`build/qemu-x86-wayland-file-manager-titlebar-dedicated.log`. AArch64 builds
+successfully, with interactive acceptance still pending.
 
 ## Target window model
 

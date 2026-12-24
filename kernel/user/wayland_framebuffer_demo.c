@@ -122,6 +122,8 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_MAX_SINGLE_PIXEL_BUFFERS 128U
 #define WL_DEMO_DECORATION_TITLEBAR_HEIGHT 40U
 #define WL_DEMO_DECORATION_BORDER 4U
+#define WL_DEMO_TITLE_DOUBLE_CLICK_MS 500U
+#define WL_DEMO_TITLE_DOUBLE_CLICK_SLOP 4
 #define WL_DEMO_DECORATION_BUTTON_WIDTH 40U
 /* Legacy smoke probes use this name for the rightmost control's bounds. */
 #define WL_DEMO_DECORATION_CLOSE_SIZE WL_DEMO_DECORATION_BUTTON_WIDTH
@@ -975,6 +977,11 @@ struct compositor_state {
         WL_DEMO_MAX_ACTIVATION_RECORDS];
     uint64_t show_desktop_focus_id;
     uint8_t show_desktop_active;
+    uint64_t title_click_window_id;
+    uint32_t title_click_time_ms;
+    int32_t title_click_x;
+    int32_t title_click_y;
+    uint8_t title_press_active;
 };
 
 struct activation_request_state {
@@ -22172,6 +22179,17 @@ static void pointer_deliver(compositor_state_t *state,
             else
                 state->pointer_buttons_down &= ~button_bit;
         }
+        int title_simple_release = 0;
+        if (!event->value && is_left_button && state->title_press_active) {
+            int32_t title_dx = state->pointer_x - state->title_click_x;
+            int32_t title_dy = state->pointer_y - state->title_click_y;
+            if (title_dx < 0) title_dx = -title_dx;
+            if (title_dy < 0) title_dy = -title_dy;
+            if (title_dx <= WL_DEMO_TITLE_DOUBLE_CLICK_SLOP &&
+                title_dy <= WL_DEMO_TITLE_DOUBLE_CLICK_SLOP)
+                title_simple_release = 1;
+            state->title_press_active = 0;
+        }
         if (menu_waiting_release && event->value && button_bit)
             state->window_menu_wait_release_mask |= button_bit;
         if (!event->value && button_index >= 0) {
@@ -22295,11 +22313,20 @@ static void pointer_deliver(compositor_state_t *state,
             int decoration_hit = window_decoration_hit_test(
                 state, state->pointer_x, state->pointer_y,
                 &decorated_window, &resize_edges);
+            if (!decorated_window ||
+                decoration_hit != WINDOW_DECORATION_HIT_TITLE) {
+                state->title_click_window_id = 0;
+                state->title_click_time_ms = 0;
+                state->title_press_active = 0;
+            }
             if (decorated_window &&
                 decoration_hit != WINDOW_DECORATION_HIT_NONE) {
                 surface_state_t *modal = modal_dialog_for_surface(
                     state, decorated_window);
                 if (modal) {
+                    state->title_click_window_id = 0;
+                    state->title_click_time_ms = 0;
+                    state->title_press_active = 0;
                     window_raise(state, window_surface_root(modal));
                     keyboard_focus_set(state, modal);
                     render_scene(state);
@@ -22317,6 +22344,43 @@ static void pointer_deliver(compositor_state_t *state,
                 }
                 window_raise(state, decorated_window);
                 keyboard_focus_set(state, decorated_window);
+                int title_double_click = 0;
+                if (decoration_hit == WINDOW_DECORATION_HIT_TITLE) {
+                    uint32_t press_time = input_time_milliseconds();
+                    if (state->title_click_window_id &&
+                        state->title_click_window_id ==
+                            decorated_window->desktop_window_id &&
+                        (uint32_t)(press_time - state->title_click_time_ms) <=
+                            WL_DEMO_TITLE_DOUBLE_CLICK_MS) {
+                        int32_t delta_x = state->pointer_x - state->title_click_x;
+                        int32_t delta_y = state->pointer_y - state->title_click_y;
+                        if (delta_x < 0) delta_x = -delta_x;
+                        if (delta_y < 0) delta_y = -delta_y;
+                        if (delta_x <= WL_DEMO_TITLE_DOUBLE_CLICK_SLOP &&
+                            delta_y <= WL_DEMO_TITLE_DOUBLE_CLICK_SLOP)
+                            title_double_click = 1;
+                    }
+                    if (title_double_click) {
+                        state->title_click_window_id = 0;
+                        state->title_click_time_ms = 0;
+                    } else {
+                        state->title_click_window_id =
+                            decorated_window->desktop_window_id;
+                        state->title_click_time_ms = press_time;
+                        state->title_click_x = state->pointer_x;
+                        state->title_click_y = state->pointer_y;
+                    }
+                    state->title_press_active = 1;
+                }
+                if (title_double_click) {
+                    printf("Wayland titlebar double-click toggled window=%llu\n",
+                           (unsigned long long)decorated_window->desktop_window_id);
+                    fflush(stdout);
+                    window_decoration_button_activate(
+                        state, decorated_window,
+                        WINDOW_DECORATION_HIT_MAXIMIZE);
+                    return;
+                }
                 if (decoration_hit == WINDOW_DECORATION_HIT_MINIMIZE ||
                     decoration_hit == WINDOW_DECORATION_HIT_MAXIMIZE ||
                     decoration_hit == WINDOW_DECORATION_HIT_CLOSE) {
@@ -22440,6 +22504,7 @@ static void pointer_deliver(compositor_state_t *state,
             is_left_button &&
             state->interactive_resize_surface)
             state->interactive_resize_surface = NULL;
+        if (title_simple_release) return;
         if (!event->value &&
             state->last_pointer_press_button == event->code) {
             state->last_pointer_press_serial = 0;
