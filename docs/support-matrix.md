@@ -12,14 +12,14 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 | --- | ---: |
 | Features | 4 |
 | Applications | 2 |
-| Compatibility | 4 |
+| Compatibility | 5 |
 | Drivers | 0 |
 | Hardware | 0 |
 
 | Status | Entries |
 | --- | ---: |
 | `implemented` | 6 |
-| `qemu-verified` | 4 |
+| `qemu-verified` | 5 |
 
 ## Entries
 
@@ -118,6 +118,23 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 
 ### Compatibility
 
+#### `linux-glibc-static` — Linux glibc static probe (G3 baseline)
+
+- Status: **`qemu-verified`**
+- Version: `current-source`
+- Architectures: `x86_64`
+- Scope: x86-64 QEMU static ET_EXEC glibc 2.39 probe loaded as linux:smoke in the Wayland-only profile; Wayland acceptance must also pass.
+- Test commands:
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-static`
+- Evidence:
+  - `docs/evidence/linux-glibc-static/20261224-222034.md`
+- Limitations:
+  - Static ET_EXEC only; no dynamic glibc ld.so/shared libraries, threads, signals, futex/epoll, Wine, WoW64 or 32-bit Windows. SteamSetup remains unsupported.
+  - The probe reaches glibc main and exercises malloc/snprintf/strlen/write; it is not a Linux application support list.
+  - The AArch64 mprotect change is built but this gate is x86-64 only; no AArch64 glibc runtime gate exists yet.
+  - The probe build downloads pinned Ubuntu glibc/libgcc/linux-libc-dev packages and the QEMU profile uses build/desktop-settings-base for remaining modules.
+- Doc: [third-party-integration.md](third-party-integration.md)
+
 #### `linux-ko-runtime` — Linux .ko isolated DBT runtime (single-module profiles)
 
 - Status: **`implemented`**
@@ -134,7 +151,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 - Version: `current-source`
 - Architectures: `x86_64, aarch64`
 - Limitations:
-  - Not a Linux application support list; there is no pinned glibc runtime or XWayland/D-Bus Tier 1 baseline yet.
+  - Not a Linux application support list; there is no dynamic glibc runtime or XWayland/D-Bus Tier 1 baseline yet. Only a pinned static glibc probe has passed on x86-64 QEMU.
   - Only the syscalls and behaviors recorded in current status and feature tests are covered; many POSIX paths remain incomplete.
 - Doc: [third-party-integration.md](third-party-integration.md)
 

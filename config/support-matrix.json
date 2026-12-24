@@ -143,8 +143,32 @@
       ],
       "status": "implemented",
       "limitations": [
-        "Not a Linux application support list; there is no pinned glibc runtime or XWayland/D-Bus Tier 1 baseline yet.",
+        "Not a Linux application support list; there is no dynamic glibc runtime or XWayland/D-Bus Tier 1 baseline yet. Only a pinned static glibc probe has passed on x86-64 QEMU.",
         "Only the syscalls and behaviors recorded in current status and feature tests are covered; many POSIX paths remain incomplete."
+      ],
+      "doc": "docs/third-party-integration.md"
+    },
+    {
+      "kind": "compat",
+      "id": "linux-glibc-static",
+      "name": "Linux glibc static probe (G3 baseline)",
+      "version": "current-source",
+      "architectures": [
+        "x86_64"
+      ],
+      "status": "qemu-verified",
+      "scope": "x86-64 QEMU static ET_EXEC glibc 2.39 probe loaded as linux:smoke in the Wayland-only profile; Wayland acceptance must also pass.",
+      "testCommands": [
+        "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-static"
+      ],
+      "evidence": [
+        "docs/evidence/linux-glibc-static/20261224-222034.md"
+      ],
+      "limitations": [
+        "Static ET_EXEC only; no dynamic glibc ld.so/shared libraries, threads, signals, futex/epoll, Wine, WoW64 or 32-bit Windows. SteamSetup remains unsupported.",
+        "The probe reaches glibc main and exercises malloc/snprintf/strlen/write; it is not a Linux application support list.",
+        "The AArch64 mprotect change is built but this gate is x86-64 only; no AArch64 glibc runtime gate exists yet.",
+        "The probe build downloads pinned Ubuntu glibc/libgcc/linux-libc-dev packages and the QEMU profile uses build/desktop-settings-base for remaining modules."
       ],
       "doc": "docs/third-party-integration.md"
     },

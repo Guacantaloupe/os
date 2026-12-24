@@ -54,6 +54,15 @@ This follows the roadmap decisions in [roadmap.md](../roadmap.md) and the Window
 
 S2 is the minimum answer to “install this file”. S3 is required before claiming Steam itself works.
 
+## Progress toward S0 (2026-12-24)
+
+The first G3 runtime step is now verified, but S0 itself is still not met:
+
+- A pinned static `glibc 2.39-0ubuntu8.14` probe reaches `main` under the OS x86-64 Linux ABI in QEMU and prints `glibc x86-64 static Linux runtime probe: main PASS`.
+- This needed two kernel fixes: static ELF images with `PT_TLS` are accepted without requiring a dynamic interpreter, and `mprotect` now works on loader-created ELF/interpreter mappings (keeping the existing checks for tracked `mmap` ranges).
+- The `linux-glibc-static` G3 gate passed twice on clean commit `bfa2d9ff`, with both the glibc marker and the existing Wayland acceptance. See [the gate summary](../evidence/linux-glibc-static/20261224-222034.md).
+- Still missing: dynamic glibc (`ld.so` and shared libraries), signals, threads, futex/epoll, Wine, `wineserver`, and the complete 32-bit Windows/WoW64 path. This probe runs no SteamSetup code and the target remains blocked.
+
 ## What does not count
 
 - Extracting the NSIS payload on the host with 7-Zip and copying files into the OS is analysis/staging only, not proof that the installer runs.
