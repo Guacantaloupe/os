@@ -131,7 +131,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 - Limitations:
   - Static ET_EXEC only; no dynamic glibc ld.so/shared libraries, threads, signals, futex/epoll, Wine, WoW64 or 32-bit Windows. SteamSetup remains unsupported.
   - The probe reaches glibc main and exercises malloc/snprintf/strlen/write; it is not a Linux application support list.
-  - The AArch64 mprotect change is built but this gate is x86-64 only; no AArch64 glibc runtime gate exists yet.
+  - The AArch64 mprotect change is built and an AArch64 -RequireInput QEMU run with the rebuilt kernel passed; this gate is x86-64 only and no AArch64 glibc runtime gate exists yet.
   - The probe build downloads pinned Ubuntu glibc/libgcc/linux-libc-dev packages and the QEMU profile uses build/desktop-settings-base for remaining modules.
 - Doc: [third-party-integration.md](third-party-integration.md)
 
