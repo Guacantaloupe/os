@@ -535,8 +535,10 @@ shim does not model. The x86-64 QEMU path now verifies manager-requested orderly
 stop/remove/DriverUnload for volume.sys through the Ring 3 driver-control service
 (runner orderly stop completed and exit status 0), and then verifies an OP_START
 restart after the old group quiesces (manager started manifest, second
-DriverEntry/endpoint-active cycle, RUNNING restored); other software PnP drivers,
-repeated stop/restart cycles, and AArch64-host execution remain untested.
+DriverEntry/endpoint-active cycle, RUNNING restored). The test client now repeats
+that stop/start lifecycle for three full cycles, yielding four DriverEntry and
+endpoint-active cycles in total (initial plus three restarts); other software PnP
+drivers and AArch64-host execution remain untested.
 Evidence is in
 `build/windows-driver-compat-host-round23.log`,
 `build/windows-driver-compat-host-round31.log`,
@@ -550,8 +552,12 @@ Evidence is in
 `build/windows-volume-qemu/run-volume-stop-second.log`,
 `build/windows-volume-qemu/run-volume-restart.log`,
 `build/windows-volume-qemu/run-volume-restart-second.log`,
+`build/windows-volume-multicycle/serial-volume-multicycle-pass1.log`,
+`build/windows-volume-multicycle/serial-volume-multicycle-pass2.log`,
+`build/windows-volume-multicycle/run-volume-multicycle-pass1.log`,
+`build/windows-volume-multicycle/run-volume-multicycle-pass2.log`,
 `build/kernel-round44-driver-stop.log`, and
-`build/windows-driver-stop-test-build-round45.log`. An
+`build/windows-driver-stop-test-build-multicycle.log`. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
 registered and 56 missing, including
 `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and

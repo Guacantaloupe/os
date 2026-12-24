@@ -456,9 +456,13 @@ then retries `OS_DRIVER_MANAGER_OP_START` until the old runner group is fully
 quiesced; the manager reopens the endpoint, logs
 `started manifest 65100 (volume)`, and the client observes PRESENT|RUNNING again
 while a second `DriverEntry completed; guest isolated` and
-`endpoint request service active` pair appears. volume.sys non-PnP I/O remains
+`endpoint request service active` pair appears. The test client now repeats this
+stop/start lifecycle for three full cycles; the x86-64 QEMU run reaches four
+DriverEntry/endpoint-active pairs (initial boot plus three restarts), three
+manager-requested orderly stops, three runner exits, and a final client PASS.
+volume.sys non-PnP I/O remains
 unsupported because its common dispatch forwards to a lower PDO that the bounded
-shim does not model; repeated stop/restart cycles, other software PnP drivers,
+shim does not model; other software PnP drivers,
 hardware-driver QEMU regressions, and AArch64-host execution remain unverified.
 Evidence:
 `build/windows-driver-compat-host-round23.log`,
@@ -472,8 +476,12 @@ Evidence:
 `build/windows-volume-qemu/run-volume-stop-second.log`,
 `build/windows-volume-qemu/run-volume-restart.log`,
 `build/windows-volume-qemu/run-volume-restart-second.log`,
+`build/windows-volume-multicycle/serial-volume-multicycle-pass1.log`,
+`build/windows-volume-multicycle/serial-volume-multicycle-pass2.log`,
+`build/windows-volume-multicycle/run-volume-multicycle-pass1.log`,
+`build/windows-volume-multicycle/run-volume-multicycle-pass2.log`,
 `build/kernel-round44-driver-stop.log`, and
-`build/windows-driver-stop-test-build-round45.log`.
+`build/windows-driver-stop-test-build-multicycle.log`.
 
 ## StorAHCI QEMU checkpoint
 
