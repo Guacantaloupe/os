@@ -43,6 +43,10 @@ $cases = @(
     @{ Name = 'windows_irp_allocation'; Test = 'tests/windows_irp_allocation_host_test.c';
        Sources = $peSources + @('kernel/user/driver_compat_code_cache.c',
            'kernel/user/driver_compat_windows_module.c',
+           'kernel/user/driver_compat_windows_shims.c') },
+    @{ Name = 'windows_security_shims'; Test = 'tests/windows_security_shims_host_test.c';
+       Sources = $peSources + @('kernel/user/driver_compat_code_cache.c',
+           'kernel/user/driver_compat_windows_module.c',
            'kernel/user/driver_compat_windows_shims.c') }
 )
 Push-Location $repoRoot

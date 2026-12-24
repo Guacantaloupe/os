@@ -107,6 +107,28 @@
 #define WINDOWS_STATUS_INSUFFICIENT_RESOURCES 0xC000009AU
 #define WINDOWS_STATUS_NOT_SUPPORTED 0xC00000BBU
 #define WINDOWS_STATUS_BUFFER_TOO_SMALL 0xC0000023U
+#define WINDOWS_STATUS_UNKNOWN_REVISION 0xC0000058U
+#define WINDOWS_STATUS_INVALID_SECURITY_DESCR 0xC000007AU
+#define WINDOWS_STATUS_INVALID_ACL 0xC0000077U
+#define WINDOWS_STATUS_INVALID_SID 0xC0000078U
+#define WINDOWS_SECURITY_DESCRIPTOR_REVISION 1U
+#define WINDOWS_SECURITY_DESCRIPTOR_SIZE 40U
+#define WINDOWS_ACL_HEADER_SIZE 8U
+#define WINDOWS_ACE_HEADER_SIZE 4U
+#define WINDOWS_ACL_REVISION 2U
+#define WINDOWS_ACL_REVISION_DS 4U
+#define WINDOWS_SID_HEADER_SIZE 8U
+#define WINDOWS_SID_MAX_SUBAUTHORITIES 15U
+#define WINDOWS_SID_MAX_SIZE \
+    (WINDOWS_SID_HEADER_SIZE + WINDOWS_SID_MAX_SUBAUTHORITIES * 4U)
+#define WINDOWS_SE_OWNER_DEFAULTED 0x0001U
+#define WINDOWS_SE_GROUP_DEFAULTED 0x0002U
+#define WINDOWS_SE_DACL_PRESENT 0x0004U
+#define WINDOWS_SE_DACL_DEFAULTED 0x0008U
+#define WINDOWS_SE_SACL_PRESENT 0x0010U
+#define WINDOWS_SE_SACL_DEFAULTED 0x0020U
+#define WINDOWS_SE_SELF_RELATIVE 0x8000U
+#define WINDOWS_SECURITY_INFORMATION_SUPPORTED 0x0000001FU
 #define WINDOWS_STORPORT_STATUS_SUCCESS 0x00000000U
 #define WINDOWS_STORPORT_STATUS_UNSUCCESSFUL 0xC1000001U
 #define WINDOWS_STORPORT_STATUS_NOT_IMPLEMENTED 0xC1000002U
@@ -963,6 +985,409 @@ static int shim_rtl_get_version(
     if (driver_compat_x64_guest_copy_to(
             guest, information_address, information, structure_size) != 0)
         return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+/* Security-descriptor shims validate only the bounded guest structures the
+ * inspected Null.sys build touches. They do not enforce object access; the
+ * driver sandbox's capability model remains the authorization boundary. */
+static int windows_read_sid(const driver_compat_x64_instance_t *guest,
+                            uint64_t address, uint8_t *sid_out,
+                            uint32_t *length_out) {
+    uint8_t header[WINDOWS_SID_HEADER_SIZE];
+    if (!guest || !sid_out || !length_out) return -1;
+    if (!address) return 1;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, address, sizeof(header), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(
+            guest, address, header, sizeof(header)) != 0)
+        return -1;
+    if (header[0] != 1U || header[1] > WINDOWS_SID_MAX_SUBAUTHORITIES)
+        return 1;
+    uint32_t length = WINDOWS_SID_HEADER_SIZE + (uint32_t)header[1] * 4U;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, address, length, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(
+            guest, address, sid_out, length) != 0)
+        return -1;
+    *length_out = length;
+    return 0;
+}
+
+static int windows_read_security_descriptor(
+    const driver_compat_x64_instance_t *guest, uint64_t address,
+    uint8_t *descriptor_out, int require_absolute, uint32_t *status_out) {
+    if (!guest || !descriptor_out || !status_out) return -1;
+    if (!address) {
+        *status_out = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, address, WINDOWS_SECURITY_DESCRIPTOR_SIZE,
+            DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(
+            guest, address, descriptor_out,
+            WINDOWS_SECURITY_DESCRIPTOR_SIZE) != 0)
+        return -1;
+    if (descriptor_out[0] != WINDOWS_SECURITY_DESCRIPTOR_REVISION) {
+        *status_out = WINDOWS_STATUS_UNKNOWN_REVISION;
+        return 0;
+    }
+    if (require_absolute &&
+        (read_u16(descriptor_out + 2U) & WINDOWS_SE_SELF_RELATIVE)) {
+        *status_out = WINDOWS_STATUS_INVALID_SECURITY_DESCR;
+        return 0;
+    }
+    *status_out = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int windows_acl_append_ace(
+    const driver_compat_x64_instance_t *guest, uint64_t acl_address,
+    uint8_t ace_type, uint8_t ace_flags, uint32_t access_mask,
+    const uint8_t *sid, uint32_t sid_length, uint64_t *return_value) {
+    uint8_t header[WINDOWS_ACL_HEADER_SIZE];
+    uint8_t ace[WINDOWS_ACE_HEADER_SIZE + 4U + WINDOWS_SID_MAX_SIZE];
+    if (!guest || !return_value || !sid) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_ACL;
+    if (!acl_address) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, acl_address, sizeof(header),
+            DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(
+            guest, acl_address, header, sizeof(header)) != 0)
+        return -1;
+    uint8_t revision = header[0];
+    uint16_t acl_size = read_u16(header + 2U);
+    uint16_t ace_count = read_u16(header + 4U);
+    if ((revision != WINDOWS_ACL_REVISION &&
+         revision != WINDOWS_ACL_REVISION_DS) ||
+        acl_size < WINDOWS_ACL_HEADER_SIZE ||
+        ace_count > (uint32_t)(acl_size - WINDOWS_ACL_HEADER_SIZE) / 4U)
+        return 0;
+    uint32_t used = WINDOWS_ACL_HEADER_SIZE;
+    for (uint32_t i = 0; i < ace_count; ++i) {
+        uint8_t ace_header[WINDOWS_ACE_HEADER_SIZE];
+        if (acl_size - used < sizeof(ace_header) ||
+            ace_count > (uint32_t)(acl_size - WINDOWS_ACL_HEADER_SIZE) / 4U)
+            return 0;
+        if (!driver_compat_x64_guest_range_accessible(
+                guest, acl_address + used, sizeof(ace_header),
+                DRIVER_COMPAT_X64_MEMORY_READ) ||
+            driver_compat_x64_guest_copy_from(
+                guest, acl_address + used, ace_header,
+                sizeof(ace_header)) != 0)
+            return -1;
+        uint16_t ace_size = read_u16(ace_header + 2U);
+        if (ace_size < WINDOWS_ACL_HEADER_SIZE ||
+            ace_size > acl_size - used)
+            return 0;
+        used += ace_size;
+    }
+    uint32_t new_ace_size = WINDOWS_ACL_HEADER_SIZE + sid_length;
+    if (ace_count == UINT16_MAX ||
+        new_ace_size > UINT16_MAX ||
+        new_ace_size > (uint32_t)acl_size - used) {
+        *return_value = WINDOWS_STATUS_BUFFER_TOO_SMALL;
+        return 0;
+    }
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, acl_address + used, new_ace_size,
+            DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return -1;
+    ace[0] = ace_type;
+    ace[1] = ace_flags;
+    write_u16(ace + 2U, (uint16_t)new_ace_size);
+    write_u32(ace + 4U, access_mask);
+    for (uint32_t i = 0; i < sid_length; ++i) ace[8U + i] = sid[i];
+    if (driver_compat_x64_guest_copy_to(
+            guest, acl_address + used, ace, new_ace_size) != 0)
+        return -1;
+    write_u16(header + 4U, (uint16_t)(ace_count + 1U));
+    if (driver_compat_x64_guest_copy_to(
+            guest, acl_address, header, sizeof(header)) != 0)
+        return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_mm_page_entire_driver(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)guest;
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = 0U;
+    return 0;
+}
+
+static int shim_rtl_length_sid(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint8_t sid[WINDOWS_SID_MAX_SIZE];
+    uint32_t length = 0;
+    (void)operation_context;
+    if (!return_value) return -1;
+    int read = windows_read_sid(
+        guest, guest->gpr[DRIVER_COMPAT_X64_RCX], sid, &length);
+    if (read < 0) return -1;
+    *return_value = read == 0 ? length : 0U;
+    return 0;
+}
+
+static int shim_rtl_create_security_descriptor(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint64_t descriptor_address = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t revision = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint8_t descriptor[WINDOWS_SECURITY_DESCRIPTOR_SIZE] = {0};
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (!descriptor_address) return 0;
+    if (revision != WINDOWS_SECURITY_DESCRIPTOR_REVISION) {
+        *return_value = WINDOWS_STATUS_UNKNOWN_REVISION;
+        return 0;
+    }
+    descriptor[0] = WINDOWS_SECURITY_DESCRIPTOR_REVISION;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, descriptor_address, sizeof(descriptor),
+            DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_to(
+            guest, descriptor_address, descriptor, sizeof(descriptor)) != 0)
+        return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_rtl_set_owner_security_descriptor(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint64_t descriptor_address = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t owner = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t defaulted = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint8_t descriptor[WINDOWS_SECURITY_DESCRIPTOR_SIZE];
+    uint32_t status = 0;
+    (void)operation_context;
+    if (!return_value) return -1;
+    if (windows_read_security_descriptor(
+            guest, descriptor_address, descriptor, 1, &status) != 0)
+        return -1;
+    if (status) { *return_value = status; return 0; }
+    uint16_t control = read_u16(descriptor + 2U);
+    control &= (uint16_t)~WINDOWS_SE_OWNER_DEFAULTED;
+    if (defaulted & 0xFFU) control |= WINDOWS_SE_OWNER_DEFAULTED;
+    write_u16(descriptor + 2U, control);
+    write_u64(descriptor + 8U, owner);
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, descriptor_address, sizeof(descriptor),
+            DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_to(
+            guest, descriptor_address, descriptor, sizeof(descriptor)) != 0)
+        return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_rtl_set_group_security_descriptor(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint64_t descriptor_address = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t group = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t defaulted = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint8_t descriptor[WINDOWS_SECURITY_DESCRIPTOR_SIZE];
+    uint32_t status = 0;
+    (void)operation_context;
+    if (!return_value) return -1;
+    if (windows_read_security_descriptor(
+            guest, descriptor_address, descriptor, 1, &status) != 0)
+        return -1;
+    if (status) { *return_value = status; return 0; }
+    uint16_t control = read_u16(descriptor + 2U);
+    control &= (uint16_t)~WINDOWS_SE_GROUP_DEFAULTED;
+    if (defaulted & 0xFFU) control |= WINDOWS_SE_GROUP_DEFAULTED;
+    write_u16(descriptor + 2U, control);
+    write_u64(descriptor + 16U, group);
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, descriptor_address, sizeof(descriptor),
+            DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_to(
+            guest, descriptor_address, descriptor, sizeof(descriptor)) != 0)
+        return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_rtl_set_acl_security_descriptor(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    int sacl) {
+    uint64_t descriptor_address = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t present = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint64_t acl = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint32_t defaulted = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R9];
+    uint8_t descriptor[WINDOWS_SECURITY_DESCRIPTOR_SIZE];
+    uint32_t status = 0;
+    uint32_t present_bit = sacl ? WINDOWS_SE_SACL_PRESENT
+                                : WINDOWS_SE_DACL_PRESENT;
+    uint32_t defaulted_bit = sacl ? WINDOWS_SE_SACL_DEFAULTED
+                                  : WINDOWS_SE_DACL_DEFAULTED;
+    uint32_t pointer_offset = sacl ? 24U : 32U;
+    if (windows_read_security_descriptor(
+            guest, descriptor_address, descriptor, 1, &status) != 0)
+        return -1;
+    if (status) { *return_value = status; return 0; }
+    uint16_t control = read_u16(descriptor + 2U);
+    control &= (uint16_t)~present_bit;
+    control &= (uint16_t)~defaulted_bit;
+    if (present & 0xFFU) control |= (uint16_t)present_bit;
+    if (defaulted & 0xFFU) control |= (uint16_t)defaulted_bit;
+    write_u16(descriptor + 2U, control);
+    write_u64(descriptor + pointer_offset,
+              (present & 0xFFU) ? acl : 0U);
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, descriptor_address, sizeof(descriptor),
+            DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_to(
+            guest, descriptor_address, descriptor, sizeof(descriptor)) != 0)
+        return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_rtl_set_dacl_security_descriptor(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)operation_context;
+    if (!return_value) return -1;
+    return shim_rtl_set_acl_security_descriptor(guest, return_value, 0);
+}
+
+static int shim_rtl_set_sacl_security_descriptor(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)operation_context;
+    if (!return_value) return -1;
+    return shim_rtl_set_acl_security_descriptor(guest, return_value, 1);
+}
+
+static int shim_rtl_create_acl(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint64_t acl_address = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t acl_length = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t revision = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint8_t header[WINDOWS_ACL_HEADER_SIZE] = {0};
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (!acl_address || acl_length < WINDOWS_ACL_HEADER_SIZE ||
+        acl_length > UINT16_MAX ||
+        (revision != WINDOWS_ACL_REVISION &&
+         revision != WINDOWS_ACL_REVISION_DS))
+        return 0;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, acl_address, sizeof(header),
+            DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_to(
+            guest, acl_address, header, sizeof(header)) != 0)
+        return -1;
+    header[0] = (uint8_t)revision;
+    write_u16(header + 2U, (uint16_t)acl_length);
+    if (driver_compat_x64_guest_copy_to(
+            guest, acl_address, header, sizeof(header)) != 0)
+        return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_rtl_add_access_allowed_ace(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint64_t acl_address = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t revision = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t access_mask = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t sid_address = guest->gpr[DRIVER_COMPAT_X64_R9];
+    uint8_t sid[WINDOWS_SID_MAX_SIZE];
+    uint32_t sid_length = 0;
+    uint64_t status = 0;
+    (void)operation_context;
+    if (!return_value) return -1;
+    if (revision != WINDOWS_ACL_REVISION &&
+        revision != WINDOWS_ACL_REVISION_DS) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    int read = windows_read_sid(guest, sid_address, sid, &sid_length);
+    if (read < 0) return -1;
+    if (read > 0) {
+        *return_value = WINDOWS_STATUS_INVALID_SID;
+        return 0;
+    }
+    if (windows_acl_append_ace(
+            guest, acl_address, 0U, 0U, access_mask, sid, sid_length,
+            &status) != 0)
+        return -1;
+    *return_value = status;
+    return 0;
+}
+
+static int shim_rtl_add_mandatory_ace(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint64_t arguments[6];
+    (void)operation_context;
+    if (!return_value) return -1;
+    for (uint32_t i = 0; i < 6U; ++i) {
+        if (windows_argument(guest, i, &arguments[i]) != 0) return -1;
+    }
+    uint32_t revision = (uint32_t)arguments[1];
+    uint32_t ace_flags = (uint32_t)arguments[2];
+    uint8_t ace_type = (uint8_t)arguments[4];
+    uint32_t access_mask = (uint32_t)arguments[5];
+    uint8_t sid[WINDOWS_SID_MAX_SIZE];
+    uint32_t sid_length = 0;
+    if (revision != WINDOWS_ACL_REVISION &&
+        revision != WINDOWS_ACL_REVISION_DS) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    int read = windows_read_sid(
+        guest, arguments[3], sid, &sid_length);
+    if (read < 0) return -1;
+    if (read > 0) {
+        *return_value = WINDOWS_STATUS_INVALID_SID;
+        return 0;
+    }
+    if (windows_acl_append_ace(
+            guest, arguments[0], ace_type, (uint8_t)ace_flags,
+            access_mask, sid, sid_length, return_value) != 0)
+        return -1;
+    return 0;
+}
+
+static int shim_ob_set_security_object_by_pointer(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint64_t object = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t information = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint64_t descriptor_address = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint8_t descriptor[WINDOWS_SECURITY_DESCRIPTOR_SIZE];
+    uint32_t status = 0;
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (!object || !descriptor_address ||
+        (information & ~WINDOWS_SECURITY_INFORMATION_SUPPORTED))
+        return 0;
+    if (windows_read_security_descriptor(
+            guest, descriptor_address, descriptor, 0, &status) != 0)
+        return -1;
+    if (status) { *return_value = status; return 0; }
+    /* No host-visible object security state is mutated in this sandbox. */
     *return_value = WINDOWS_STATUS_SUCCESS;
     return 0;
 }
@@ -7507,6 +7932,43 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      shim_ke_initialize_mutex},
     {"KeReleaseMutex", sizeof("KeReleaseMutex") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_KE_RELEASE_MUTEX, shim_ke_release_mutex},
+    {"MmPageEntireDriver", sizeof("MmPageEntireDriver") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_PAGE_ENTIRE_DRIVER,
+     shim_mm_page_entire_driver},
+    {"RtlLengthSid", sizeof("RtlLengthSid") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_LENGTH_SID, shim_rtl_length_sid},
+    {"RtlCreateSecurityDescriptor",
+     sizeof("RtlCreateSecurityDescriptor") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_CREATE_SECURITY_DESCRIPTOR,
+     shim_rtl_create_security_descriptor},
+    {"RtlSetOwnerSecurityDescriptor",
+     sizeof("RtlSetOwnerSecurityDescriptor") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_SET_OWNER_SECURITY_DESCRIPTOR,
+     shim_rtl_set_owner_security_descriptor},
+    {"RtlSetGroupSecurityDescriptor",
+     sizeof("RtlSetGroupSecurityDescriptor") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_SET_GROUP_SECURITY_DESCRIPTOR,
+     shim_rtl_set_group_security_descriptor},
+    {"RtlSetDaclSecurityDescriptor",
+     sizeof("RtlSetDaclSecurityDescriptor") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_SET_DACL_SECURITY_DESCRIPTOR,
+     shim_rtl_set_dacl_security_descriptor},
+    {"RtlSetSaclSecurityDescriptor",
+     sizeof("RtlSetSaclSecurityDescriptor") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_SET_SACL_SECURITY_DESCRIPTOR,
+     shim_rtl_set_sacl_security_descriptor},
+    {"RtlCreateAcl", sizeof("RtlCreateAcl") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_CREATE_ACL, shim_rtl_create_acl},
+    {"RtlAddAccessAllowedAce", sizeof("RtlAddAccessAllowedAce") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_ADD_ACCESS_ALLOWED_ACE,
+     shim_rtl_add_access_allowed_ace},
+    {"RtlAddMandatoryAce", sizeof("RtlAddMandatoryAce") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_ADD_MANDATORY_ACE,
+     shim_rtl_add_mandatory_ace},
+    {"ObSetSecurityObjectByPointer",
+     sizeof("ObSetSecurityObjectByPointer") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_OB_SET_SECURITY_OBJECT_BY_POINTER,
+     shim_ob_set_security_object_by_pointer},
 };
 
 /* Only profile entries with an explicitly reviewed no-op/failure-shaped

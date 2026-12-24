@@ -1,5 +1,23 @@
 # 原始内核驱动二进制兼容沙箱
 
+## Null.sys 安全描述符与分页导入（2026-12-23）
+
+Windows driver shim ABI 升至 v30，`NT_IO_DEVICE_10_0_26100_9974` profile
+新增 11 个 `ntoskrnl.exe` 函数导入：`MmPageEntireDriver`、`RtlLengthSid`、
+`RtlCreateSecurityDescriptor`、`RtlSetOwnerSecurityDescriptor`、
+`RtlSetGroupSecurityDescriptor`、`RtlSetDaclSecurityDescriptor`、
+`RtlSetSaclSecurityDescriptor`、`RtlCreateAcl`、
+`RtlAddAccessAllowedAce`、`RtlAddMandatoryAce` 和
+`ObSetSecurityObjectByPointer`。SID、ACL、ACE 和 security descriptor 的读写
+都限定在 guest 可访问内存与固定上限内；ACL 追加会核对已有 ACE 链和剩余空间，
+非法 SID/ACL/SD 返回对应 NTSTATUS。`ObSetSecurityObjectByPointer` 只验证
+security descriptor，不保存或实施对象访问控制；对象授权仍由 DBT sandbox
+的能力模型负责。宿主测试 `scripts/test-windows-driver-compat-host.ps1` 新增
+SID/ACL/SD 构造、guest 边界、profile 分离和失败路径用例并通过，日志位于
+`build/windows-driver-compat-host.log`。以本机 `Null.sys` 计算，静态导入审计
+由 15/27 升至 26/27，仅剩 `SeExports` 数据导入；因此本轮仍不能加载真实
+`Null.sys`，也没有运行 guest 回调或 QEMU。
+
 DBT 现在支持共享别名上的 `CMPXCHG16B`。解释器对完整 16 字节操作持有
 共享别名锁，检查对齐、读写权限并排除 MMIO/DMA。映射的私有 RAM 由单实例
 串行访问，调用方必须在实例运行时避免直接访问其 backing。合成 CPUID 对

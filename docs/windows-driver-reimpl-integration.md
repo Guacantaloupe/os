@@ -469,16 +469,20 @@ establish device safety. An import marked registered only means its name is
 present in that profile; the shim's limited semantics and runtime preconditions
 still apply.
 
-On the development host, the Windows `Null.sys` image has 27 imports; 15 are
-registered in `NT_IO_DEVICE_10_0_26100_9974` and 12 are missing. Feature
+On the development host, the Windows `Null.sys` image has 27 imports; 26 are
+registered in `NT_IO_DEVICE_10_0_26100_9974` and 1 is missing. Feature
 configuration and usage imports resolve to a disabled-feature profile:
 queries and provider registrations return `STATUS_NOT_SUPPORTED`, while
 reporting, unregister, and change-stamp operations are guest-local no-ops.
-The remaining gaps include ACL/security-descriptor APIs, the `SeExports` data
-import, and `MmPageEntireDriver`. The WDK
-`virtualstoragevss.sys` image has 71 imports; 15 are registered and 56 are
-missing, including `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs,
-work items, and resource APIs. Neither image has been executed by the OS.
+The remaining unresolved import is the `SeExports` data symbol, which blocks
+loading even though its surrounding ACL/security-descriptor and
+`MmPageEntireDriver` function imports are registered. Those shims validate
+bounded guest SID/ACL/security-descriptor structures; they do not enforce
+object access control. An earlier WDK `virtualstoragevss.sys` audit covered 71
+imports, of which 15 were registered and 56 missing, including
+`WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and
+resource APIs; that sample was not re-audited after the security shim
+addition. Neither image has been executed by the OS.
 
 These images also showed that a native `.sys` must not be required to carry
 the PE `IMAGE_FILE_DLL` flag. The package gate and DBT image preparer now
