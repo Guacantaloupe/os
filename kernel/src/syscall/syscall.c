@@ -15279,6 +15279,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_GET_STD_HANDLE && num != SYS_WIN32_WRITE_FILE &&
         num != SYS_WIN32_EXIT_PROCESS &&
         num != SYS_WIN32_GET_FILE_ATTRIBUTES_W &&
+        num != SYS_WIN32_SET_FILE_ATTRIBUTES_W &&
         num != SYS_WIN32_DELETE_FILE_W &&
         num != SYS_WIN32_MOVE_FILE_W &&
         num != SYS_WIN32_CREATE_DIRECTORY_W &&
@@ -15375,6 +15376,49 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         }
 #else
         return UINT32_MAX;
+#endif
+    case SYS_WIN32_SET_FILE_ATTRIBUTES_W:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64 ||
+            !(t->windows_vfs_rights & THREAD_WINDOWS_VFS_WRITE) || !a1) {
+            if (t) windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+            return 0;
+        }
+        {
+            char path[WINDOWS_PATH_MAX];
+            if (windows_copy_vfs_path(t, a1, path) != 0) {
+                windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+                return 0;
+            }
+            if (!windows_vfs_write_path_in_root(path, t->windows_vfs_write_root)) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            uint32_t attributes = (uint32_t)a2;
+            uint64_t flags = linux_vfs_lock_acquire();
+            vfs_node_info_t info;
+            int stat_result = vfs_stat(path, &info);
+            int chmod_result = -1;
+            if (stat_result == 0) {
+                uint32_t mode = info.mode;
+                if (attributes & 1U) mode &= ~0222U;
+                else mode |= 0200U;
+                chmod_result = vfs_chmod(path, mode);
+            }
+            linux_vfs_lock_release(flags);
+            if (stat_result != 0) {
+                windows_set_last_error(t, 2U); /* ERROR_FILE_NOT_FOUND */
+                return 0;
+            }
+            if (chmod_result != 0) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return 0;
+            }
+            windows_set_last_error(t, 0);
+            return 1;
+        }
+#else
+        return 0;
 #endif
     case SYS_WIN32_DELETE_FILE_W:
 #if defined(__x86_64__)

@@ -1394,6 +1394,44 @@ cleanup:
     return 1;
 }
 
+__attribute__((used)) int win32_set_attributes_test(void) {
+    static const char pass_message[] =
+        "Win32 SetFileAttributes bridge PASS\n";
+    static const uint16_t path[] = L"/ext/win32-set-attrs.txt";
+    static const char ansi_path[] = "/ext/win32-set-attrs.txt";
+    uint32_t written = 0;
+    int ok = 0;
+
+    if (!win32_find_test_make_file(path)) return 0;
+    if (GetFileAttributesW(path) != 0x20U) goto cleanup;
+    SetLastError(0);
+    if (!SetFileAttributesW(path, WIN32_FILE_ATTRIBUTE_READONLY) ||
+        GetLastError() != 0U ||
+        GetFileAttributesW(path) != WIN32_FILE_ATTRIBUTE_READONLY)
+        goto cleanup;
+    SetLastError(0);
+    if (!SetFileAttributesA(ansi_path, WIN32_FILE_ATTRIBUTE_NORMAL) ||
+        GetLastError() != 0U ||
+        GetFileAttributesA(ansi_path) != 0x20U)
+        goto cleanup;
+    SetLastError(0);
+    if (SetFileAttributesW(L"/ext/win32-set-attrs-missing.txt",
+                           WIN32_FILE_ATTRIBUTE_NORMAL) ||
+        GetLastError() != WIN32_ERROR_FILE_NOT_FOUND)
+        goto cleanup;
+    ok = 1;
+
+cleanup:
+    (void)SetFileAttributesW(path, WIN32_FILE_ATTRIBUTE_NORMAL);
+    (void)DeleteFileW(path);
+    if (!ok) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_find_ex_test(void) {
     static const char pass_message[] = "Win32 FindFirstFileEx bridge PASS\n";
     static const uint16_t path[] = L"/ext/win32-findex.txt";
@@ -1548,6 +1586,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_flush_end_of_file_test()) return 0;
     if (!win32_final_path_test()) return 0;
     if (!win32_file_information_ex_test()) return 0;
+    if (!win32_set_attributes_test()) return 0;
     return 1;
 }
 

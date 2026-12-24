@@ -1138,6 +1138,25 @@ __declspec(dllexport) uint32_t GetFileAttributesA(const char *path) {
     return GetFileAttributesW(wide_path);
 }
 
+__declspec(dllexport) int SetFileAttributesW(const uint16_t *path,
+                                             uint32_t attributes) {
+    if (win32_resolve_path_w(path, win32_path_scratch_a) != 0) return 0;
+    uint64_t result = syscall2(
+        SYS_WIN32_SET_FILE_ATTRIBUTES_W,
+        (uint64_t)(uintptr_t)win32_path_scratch_a, attributes);
+    return result != 0;
+}
+
+__declspec(dllexport) int SetFileAttributesA(const char *path,
+                                             uint32_t attributes) {
+    uint16_t wide_path[260];
+    if (win32_ansi_path_to_wide(
+            path, wide_path,
+            (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0]))) != 0)
+        return 0;
+    return SetFileAttributesW(wide_path, attributes);
+}
+
 __declspec(dllexport) int DeleteFileA(const char *path) {
     uint16_t wide_path[260];
     if (win32_ansi_path_to_wide(

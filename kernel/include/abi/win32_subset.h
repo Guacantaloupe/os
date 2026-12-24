@@ -135,6 +135,10 @@ KERNEL_WIN32_IMPORT win32_dword_t GetEnvironmentVariableA(
     const char *name, char *buffer, win32_dword_t size);
 KERNEL_WIN32_IMPORT win32_dword_t GetFileAttributesW(const uint16_t *path);
 KERNEL_WIN32_IMPORT win32_dword_t GetFileAttributesA(const char *path);
+KERNEL_WIN32_IMPORT win32_bool_t SetFileAttributesW(
+    const uint16_t *path, win32_dword_t attributes);
+KERNEL_WIN32_IMPORT win32_bool_t SetFileAttributesA(
+    const char *path, win32_dword_t attributes);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileAttributesExW(
     const uint16_t *path, win32_dword_t info_level,
     win32_file_attribute_data_t *data);

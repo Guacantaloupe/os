@@ -110,6 +110,8 @@ enum {
     SYS_WIN32_SET_END_OF_FILE = 114,
     /* Win32 handle path: (handle, buffer, capacity); returns path length. */
     SYS_WIN32_GET_FILE_PATH = 115,
+    /* Win32 SetFileAttributesW(wide path, attributes). */
+    SYS_WIN32_SET_FILE_ATTRIBUTES_W = 116,
     /* Update only PCI Command Memory Space Enable and INTx Disable bits. */
     SYS_DEVICE_PCI_COMMAND_UPDATE = 61,
     /* SYS_DMA_MAP_AUTO_ALIGNED(..., permissions, packed_options) returns an

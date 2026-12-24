@@ -78,7 +78,7 @@ compatibility. The machine-readable component inventory is
   stack was enlarged from one 4 KiB page to 16 pages
   (64 KiB) for the deeper test call chain; general Windows process stack sizing
   is unchanged.
-- The Win32 file subset exports `FindFirstFileExW/A` (kernel32 exports 137) as
+- The Win32 file subset exports `FindFirstFileExW/A` (kernel32 exports 139) as
   bounded wrappers over `FindFirstFileW/A`. They accept FindExInfoStandard/Basic,
   FindExSearchNameMatch and a null search filter, and accept the
   CASE_SENSITIVE/LARGE_FETCH/ON_DISK flag bits without changing behavior. Other
@@ -92,6 +92,29 @@ compatibility. The machine-readable component inventory is
   flags do not alter behavior; Basic does not change field layout or truncate
   alternate names; the existing eight search contexts, ASCII paths and zero
   timestamps still apply; no new kernel syscall; only x86-64 Win32; the existing
+  smoke result mask is unchanged.
+- The Win32 file subset exports `SetFileAttributesW/A` (kernel32 exports 139)
+  through x86-64 Win32 syscall 116 (`SYS_WIN32_SET_FILE_ATTRIBUTES_W`, added to
+  the x64 whitelist). The kernel checks Win32 personality, write rights, path
+  conversion and the write root, then uses vfs_chmod to map
+  FILE_ATTRIBUTE_READONLY by clearing mode bits 0222 and maps other attribute
+  values by adding owner-write 0200; HIDDEN/SYSTEM/ARCHIVE/DIRECTORY and other
+  attribute bits are not persisted. Missing paths return ERROR_FILE_NOT_FOUND,
+  permission/root/chmod failures return ERROR_ACCESS_DENIED, invalid paths
+  return ERROR_INVALID_PARAMETER, and success clears last error. The Win32
+  smoke's win32_set_attributes_test checks W read-only setting and
+  GetFileAttributesW observation, A restore/observation and a missing-path
+  error, printing `Win32 SetFileAttributes bridge PASS`. Two full QEMU boots
+  with the rebuilt kernel, kernel32 and smoke passed the new marker, existing
+  Win32/UCRT markers, M9/M10 and no result mismatch or panic. Evidence:
+  build/win32-setattrs-api/run-setattrs-pass1.log and pass2.log,
+  serial-setattrs-pass1.log and pass2.log, build-evidence.txt, and
+  build/kernel-win32-setattrs.log. Limits: only the read-only attribute is
+  mapped to VFS mode; restoring writable only adds owner-write 0200 and does
+  not restore group/other write bits or ACLs; other attributes are not
+  persisted; directory readonly behavior, real read-only open/write denial and
+  FAT chmod (backend unsupported) were not runtime-tested; no ACL/security
+  descriptor/hidden/system/reparse support; only x86-64 Win32; the existing
   smoke result mask is unchanged.
 - The Win32 user-mode file subset now exports `GetFileAttributesExW` and
   `GetFileAttributesExA`. `win32_find.h` defines the AMD64 36-byte
@@ -182,7 +205,7 @@ compatibility. The machine-readable component inventory is
   volume/network path normalization; only x86-64 Win32; the existing smoke
   result mask is unchanged.
 - The Win32 file subset exports `GetFileInformationByHandleEx` (kernel32
-  exports 137), reusing `GetFileInformationByHandle` (syscall 112) and
+  exports 139), reusing `GetFileInformationByHandle` (syscall 112) and
   `GetFinalPathNameByHandleW` (syscall 115) without a new kernel syscall. It
   supports FileBasicInfo (40 bytes), FileStandardInfo (24 bytes),
   FileAttributeTagInfo (8 bytes), FileNameInfo (variable) and FileIdInfo
