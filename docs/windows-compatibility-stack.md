@@ -144,6 +144,33 @@ compatibility. The machine-readable component inventory is
   and `build/win32-api-qemu/run-win32-api-valloc-second.log`. This remains a
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
+- The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
+  exports 42 functions: the 38 functions imported by the work-order hello plus
+  `fflush`, `setvbuf`, `_initterm_e`, and `_configthreadlocale`. Nine
+  `api-ms-win-crt-*` DLLs redirect their exports to `ucrtbase.dll`. The new
+  host scripts `scripts/build-windows-ucrtbase-dlls.ps1` and
+  `scripts/build-windows-ucrt-hello.ps1` build the DLLs and a real UCRT CUI hello
+  from `tests/windows_ucrt_hello.c` with the MSYS2 clang64 toolchain. The guest
+  PE loader's boot-module whitelist now recognizes `ucrtbase.dll` and the
+  API-set DLLs, and `windows_pe_ucrt_selftest` loads and runs a hello when the
+  image provides `windows:ucrt-hello`; the test hello imports eight API-set
+  DLLs plus `KERNEL32.dll`, so 11 modules are mapped. QEMU logs
+  `Windows UCRT hello loaded 11 modules`, `hello from ucrt: argc=1 argv0=hello.exe`,
+  and `Windows UCRT hello process completed`; all existing Win32/PE/msvcrt
+  markers and M10 still pass with no mismatch or panic. Evidence:
+  `build/win32-api-qemu/serial-win32-api.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-script-build.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-final.log`,
+  `build/ucrtbase-build-round32.log`, and
+  `build/ucrtbase-hello-build-round32.log`. The implementation is single-threaded
+  and bounded: narrow printf supports only a subset (floating conversions and
+  wide stdio are not implemented), wide argv/environment and locale/timezone are
+  placeholders, and SEH, TLS, dynamic DLL loading, and real thread support remain
+  absent. The PE loader still does not process TLS directories/callbacks,
+  LoadConfig, or CFG; this hello did not need its TLS callbacks. The tested
+  binary was built with clang64, not the work-order's original MinGW GCC hello,
+  and these modules are staged only in a dedicated test image, not yet the default
+  full build.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

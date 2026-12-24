@@ -1,0 +1,142 @@
+param(
+    [string]$OutputDirectory = 'build/windows-ucrtbase',
+    [string]$Kernel32ImportLibrary = ''
+)
+
+$ErrorActionPreference = 'Stop'
+Set-Location (Join-Path $PSScriptRoot '..')
+$llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
+$clang = Join-Path $llvm 'clang.exe'
+$linker = Join-Path $llvm 'lld-link.exe'
+$readobj = Join-Path $llvm 'llvm-readobj.exe'
+$ucrtSource = 'kernel/user/windows_ucrtbase.c'
+$stubSource = 'kernel/user/windows_apiset_stub.c'
+
+$output = if ([IO.Path]::IsPathRooted($OutputDirectory)) {
+    [IO.Path]::GetFullPath($OutputDirectory)
+} else {
+    [IO.Path]::GetFullPath((Join-Path (Get-Location) $OutputDirectory))
+}
+New-Item -ItemType Directory -Force -Path $output | Out-Null
+
+if (-not $Kernel32ImportLibrary) {
+    foreach ($candidate in @('build/x86_64/user/kernel32.lib',
+                             'build/win32-api-test/kernel32.lib')) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+            $Kernel32ImportLibrary = $candidate
+            break
+        }
+    }
+}
+foreach ($required in @($clang, $linker, $readobj, $ucrtSource, $stubSource,
+                        $Kernel32ImportLibrary)) {
+    if (-not (Test-Path -LiteralPath $required -PathType Leaf)) {
+        throw "Required UCRT build input is missing: $required"
+    }
+}
+
+$ucrtObject = Join-Path $output 'ucrtbase.obj'
+$ucrtDll = Join-Path $output 'ucrtbase.dll'
+$ucrtLib = Join-Path $output 'ucrtbase.lib'
+$stubObject = Join-Path $output 'apiset_stub.obj'
+$apisetDirectory = Join-Path $output 'apiset'
+New-Item -ItemType Directory -Force -Path $apisetDirectory | Out-Null
+
+& $clang '--target=x86_64-pc-windows-msvc' '-std=c11' '-O2' `
+    '-ffreestanding' '-fno-builtin' '-fno-stack-protector' `
+    '-Wall' '-Wextra' '-Werror' '-c' $ucrtSource '-o' $ucrtObject
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+& $linker '/dll' '/noentry' '/nodefaultlib' '/machine:x64' `
+    '/base:0x1E0000000' '/dynamicbase' "/implib:$ucrtLib" `
+    "/out:$ucrtDll" $ucrtObject $Kernel32ImportLibrary
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+& $clang '--target=x86_64-pc-windows-msvc' '-ffreestanding' `
+    '-fno-builtin' '-fno-stack-protector' '-c' $stubSource '-o' $stubObject
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+# Every API-set DLL is a small PE DLL with forward-only exports.  A stub
+# .text section is needed because a forwarder-only PE image has no section
+# for lld-link to emit; the stub is never imported or called.
+$sets = @(
+    @{ Name = 'api-ms-win-crt-private-l1-1-0'; Base = '0x200000000';
+       Exports = @('__C_specific_handler', 'memcpy') },
+    @{ Name = 'api-ms-win-crt-stdio-l1-1-0'; Base = '0x201000000';
+       Exports = @('__acrt_iob_func', '__p__commode', '__p__fmode',
+                   '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
+                   'fflush', 'setvbuf', 'fwrite') },
+    @{ Name = 'api-ms-win-crt-runtime-l1-1-0'; Base = '0x202000000';
+       Exports = @('__p___argc', '__p___argv', '__p___wargv', '_cexit',
+                   '_configure_narrow_argv', '_configure_wide_argv',
+                   '_crt_atexit', '_crt_at_quick_exit', '_exit',
+                   '_initialize_narrow_environment',
+                   '_initialize_wide_environment', '_initterm', '_initterm_e',
+                   '_set_app_type', '_set_invalid_parameter_handler',
+                   'abort', 'exit', 'signal') },
+    @{ Name = 'api-ms-win-crt-locale-l1-1-0'; Base = '0x203000000';
+       Exports = @('_configthreadlocale') },
+    @{ Name = 'api-ms-win-crt-heap-l1-1-0'; Base = '0x204000000';
+       Exports = @('_set_new_mode', 'calloc', 'free', 'malloc') },
+    @{ Name = 'api-ms-win-crt-string-l1-1-0'; Base = '0x205000000';
+       Exports = @('memcpy', 'strlen', 'strncmp') },
+    @{ Name = 'api-ms-win-crt-math-l1-1-0'; Base = '0x206000000';
+       Exports = @('__setusermatherr') },
+    @{ Name = 'api-ms-win-crt-environment-l1-1-0'; Base = '0x207000000';
+       Exports = @('__p__environ', '__p__wenviron') },
+    @{ Name = 'api-ms-win-crt-time-l1-1-0'; Base = '0x208000000';
+       Exports = @('__daylight', '__timezone', '__tzname', '_tzset') }
+)
+
+foreach ($set in $sets) {
+    $def = Join-Path $apisetDirectory ($set.Name + '.def')
+    $dll = Join-Path $apisetDirectory ($set.Name + '.dll')
+    $lines = @("LIBRARY $($set.Name)", 'EXPORTS')
+    foreach ($export in $set.Exports) {
+        $lines += "    $export = ucrtbase.dll.$export"
+    }
+    Set-Content -LiteralPath $def -Value $lines -Encoding ASCII
+    & $linker '/dll' '/noentry' '/nodefaultlib' '/machine:x64' `
+        "/base:$($set.Base)" "/def:$def" "/out:$dll" $stubObject
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
+
+$ucrtReport = (& $readobj '--file-headers' '--coff-exports' $ucrtDll) -join "`n"
+$requiredExports = @(
+    '__C_specific_handler', '__acrt_iob_func', '__daylight',
+    '__p___argc', '__p___argv', '__p___wargv', '__p__commode',
+    '__p__environ', '__p__fmode', '__p__wenviron', '__setusermatherr',
+    '__stdio_common_vfprintf', '__stdio_common_vfwprintf', '__timezone',
+    '__tzname', '_cexit', '_configthreadlocale', '_configure_narrow_argv',
+    '_configure_wide_argv', '_crt_at_quick_exit', '_crt_atexit', '_exit',
+    '_initialize_narrow_environment', '_initialize_wide_environment',
+    '_initterm', '_initterm_e', '_set_app_type',
+    '_set_invalid_parameter_handler', '_set_new_mode', '_tzset',
+    'abort', 'calloc', 'exit', 'fflush', 'free', 'fwrite', 'malloc',
+    'memcpy', 'setvbuf', 'signal', 'strlen', 'strncmp'
+)
+if ($ucrtReport -notmatch '(?m)^Format: COFF-x86-64\s*$' -or
+    $ucrtReport -notmatch 'IMAGE_FILE_DLL') {
+    throw "ucrtbase.dll is not an AMD64 PE DLL: $ucrtDll"
+}
+foreach ($export in $requiredExports) {
+    if ($ucrtReport -notmatch
+        "(?m)^\s+Name: $([regex]::Escape($export))\s*$") {
+        throw "Expected ucrtbase export is missing: $export"
+    }
+}
+
+foreach ($set in $sets) {
+    $dll = Join-Path $apisetDirectory ($set.Name + '.dll')
+    $report = (& $readobj '--coff-exports' $dll) -join "`n"
+    foreach ($export in $set.Exports) {
+        if ($report -notmatch
+            "(?m)^\s+ForwardedTo: ucrtbase\.dll\.$([regex]::Escape($export))\s*$") {
+            throw "API-set forwarder is missing from $($set.Name): $export"
+        }
+    }
+}
+
+Write-Output "Built AMD64 ucrtbase.dll with $($requiredExports.Count) exports: $ucrtDll"
+Write-Output "Built $($sets.Count) UCRT API-set forwarder DLLs under: $apisetDirectory"
+Write-Output 'Boot module tags: windows:ucrtbase plus windows:<api-set basename> for each DLL.'

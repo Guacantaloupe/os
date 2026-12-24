@@ -1,0 +1,760 @@
+/*
+ * Guest ucrtbase.dll subset for the UCRT-based Windows console smoke.
+ *
+ * This DLL owns the small UCRT runtime pieces a program built against the
+ * Windows Universal CRT needs before and after main(): argument and
+ * environment access, the narrow stdio FILE shims, a bounded printf
+ * formatter, heap allocation through kernel32, atexit and a few startup
+ * hooks.  It deliberately does not link Microsoft's runtime, ntdll, or a
+ * complete CRT.  The behavior is single-threaded and errno/locale-free.
+ */
+
+#include <stdarg.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#define UCRT_API __declspec(dllexport)
+#define UCRT_NORETURN __attribute__((noreturn))
+
+/* Successful imports are resolved by the guest PE loader from kernel32.dll. */
+extern void *__cdecl GetProcessHeap(void);
+extern void *__cdecl HeapAlloc(void *heap, uint32_t flags, uint64_t bytes);
+extern int __cdecl HeapFree(void *heap, uint32_t flags, void *memory);
+extern const char *__cdecl GetCommandLineA(void);
+extern char *__cdecl GetEnvironmentStringsA(void);
+extern int __cdecl FreeEnvironmentStringsA(char *environment);
+extern void *__cdecl GetStdHandle(int32_t standard_handle);
+extern int __cdecl WriteFile(void *handle, const void *buffer,
+                             uint32_t bytes_to_write,
+                             uint32_t *bytes_written, void *overlapped);
+extern void __cdecl ExitProcess(uint32_t exit_code);
+
+#define UCRT_ARG_STORAGE_MAX 64U
+#define UCRT_ENV_STORAGE_MAX 64U
+#define UCRT_ATEXIT_MAX 64U
+#define UCRT_QUICK_EXIT_MAX 64U
+#define UCRT_SIGNAL_MAX 32U
+#define UCRT_FORMAT_WIDTH_MAX 4096
+#define UCRT_FORMAT_PRECISION_MAX 4096
+
+typedef void (__cdecl *ucrt_void_fn)(void);
+typedef int (__cdecl *ucrt_int_fn)(void);
+
+typedef struct {
+    uint32_t index;
+} ucrt_stream_t;
+
+typedef struct {
+    void *handle;
+    int failed;
+    uint64_t total;
+} ucrt_writer_t;
+
+/* ------------------------------------------------------------------ */
+/* Process-wide state                                                  */
+/* ------------------------------------------------------------------ */
+
+static int ucrt_argc;
+static char **ucrt_argv;
+static int ucrt_args_ready;
+static char ucrt_command_line[1024];
+static char *ucrt_argv_storage[UCRT_ARG_STORAGE_MAX];
+
+static char **ucrt_environ;
+static int ucrt_environment_ready;
+static char *ucrt_environment_storage[UCRT_ENV_STORAGE_MAX];
+
+static uint16_t *ucrt_wide_argv_storage[1];
+static uint16_t **ucrt_wide_argv = ucrt_wide_argv_storage;
+static uint16_t *ucrt_wide_environment_storage[1];
+static uint16_t **ucrt_wide_environment = ucrt_wide_environment_storage;
+
+static int ucrt_commode;
+static int ucrt_fmode;
+static volatile int ucrt_app_type;
+static int ucrt_new_mode;
+static int ucrt_thread_locale_mode;
+static void *ucrt_invalid_parameter_handler;
+static void *volatile ucrt_math_error_handler;
+static void *ucrt_signal_handlers[UCRT_SIGNAL_MAX];
+
+static int ucrt_daylight;
+static long ucrt_timezone;
+static char ucrt_tzname_utc0[] = "UTC";
+static char ucrt_tzname_utc1[] = "UTC";
+static char *ucrt_tzname[2] = {ucrt_tzname_utc0, ucrt_tzname_utc1};
+
+static ucrt_void_fn ucrt_atexit_handlers[UCRT_ATEXIT_MAX];
+static uint32_t ucrt_atexit_count;
+static ucrt_void_fn ucrt_quick_exit_handlers[UCRT_QUICK_EXIT_MAX];
+static uint32_t ucrt_quick_exit_count;
+static int ucrt_atexit_ran;
+
+static ucrt_stream_t ucrt_streams[3] = {{0}, {1}, {2}};
+
+/* ------------------------------------------------------------------ */
+/* Small internal helpers (no dependency on the exported functions)    */
+/* ------------------------------------------------------------------ */
+
+static void ucrt_copy(void *destination, const void *source, size_t size) {
+    unsigned char *dst = (unsigned char *)destination;
+    const unsigned char *src = (const unsigned char *)source;
+    for (size_t i = 0; i < size; ++i) dst[i] = src[i];
+}
+
+static size_t ucrt_length(const char *text) {
+    const char *cursor = text;
+    while (*cursor) ++cursor;
+    return (size_t)(cursor - text);
+}
+
+static size_t ucrt_bounded_length(const char *text, size_t limit) {
+    size_t length = 0;
+    while (length < limit && text[length]) ++length;
+    return length;
+}
+
+static int ucrt_digit(int character) {
+    return character >= '0' && character <= '9';
+}
+
+/* ------------------------------------------------------------------ */
+/* Command line, environment, and wide-argv stubs                      */
+/* ------------------------------------------------------------------ */
+
+static void ucrt_initialize_arguments(void) {
+    if (ucrt_args_ready) return;
+    ucrt_args_ready = 1;
+    const char *command = GetCommandLineA();
+    uint32_t argc = 0;
+    if (!command) {
+        ucrt_argc = 0;
+        ucrt_argv = ucrt_argv_storage;
+        ucrt_argv_storage[0] = 0;
+        return;
+    }
+    size_t length = ucrt_length(command);
+    if (length >= sizeof(ucrt_command_line))
+        length = sizeof(ucrt_command_line) - 1U;
+    ucrt_copy(ucrt_command_line, command, length);
+    ucrt_command_line[length] = 0;
+
+    char *src = ucrt_command_line;
+    char *dst = ucrt_command_line;
+    while (*src && argc + 1U < UCRT_ARG_STORAGE_MAX) {
+        while (*src == ' ' || *src == '\t') ++src;
+        if (!*src) break;
+        char *token = dst;
+        if (*src == '"') {
+            ++src;
+            while (*src && *src != '"') *dst++ = *src++;
+            if (*src == '"') ++src;
+        } else {
+            while (*src && *src != ' ' && *src != '\t')
+                *dst++ = *src++;
+        }
+        while (*src == ' ' || *src == '\t') ++src;
+        *dst++ = 0;
+        ucrt_argv_storage[argc++] = token;
+    }
+    ucrt_argv_storage[argc] = 0;
+    ucrt_argc = (int)argc;
+    ucrt_argv = ucrt_argv_storage;
+}
+
+static void ucrt_initialize_environment(void) {
+    if (ucrt_environment_ready) return;
+    ucrt_environment_ready = 1;
+    uint32_t count = 0;
+    char *block = GetEnvironmentStringsA();
+    if (block) {
+        char *cursor = block;
+        while (*cursor && count + 1U < UCRT_ENV_STORAGE_MAX) {
+            ucrt_environment_storage[count++] = cursor;
+            while (*cursor) ++cursor;
+            ++cursor;
+        }
+    }
+    ucrt_environment_storage[count] = 0;
+    ucrt_environ = ucrt_environment_storage;
+}
+
+UCRT_API int *__cdecl __p___argc(void) {
+    ucrt_initialize_arguments();
+    return &ucrt_argc;
+}
+
+UCRT_API char ***__cdecl __p___argv(void) {
+    ucrt_initialize_arguments();
+    return &ucrt_argv;
+}
+
+UCRT_API uint16_t ***__cdecl __p___wargv(void) {
+    return &ucrt_wide_argv;
+}
+
+UCRT_API char ***__cdecl __p__environ(void) {
+    ucrt_initialize_environment();
+    return &ucrt_environ;
+}
+
+UCRT_API uint16_t ***__cdecl __p__wenviron(void) {
+    return &ucrt_wide_environment;
+}
+
+UCRT_API int __cdecl _configure_narrow_argv(int mode) {
+    (void)mode;
+    ucrt_initialize_arguments();
+    return 0;
+}
+
+UCRT_API int __cdecl _configure_wide_argv(int mode) {
+    (void)mode;
+    return 0;
+}
+
+UCRT_API int __cdecl _initialize_narrow_environment(void) {
+    ucrt_initialize_environment();
+    return 0;
+}
+
+UCRT_API int __cdecl _initialize_wide_environment(void) {
+    return 0;
+}
+
+UCRT_API int *__cdecl __p__commode(void) {
+    return &ucrt_commode;
+}
+
+UCRT_API int *__cdecl __p__fmode(void) {
+    return &ucrt_fmode;
+}
+
+UCRT_API int *__cdecl __daylight(void) {
+    return &ucrt_daylight;
+}
+
+UCRT_API long *__cdecl __timezone(void) {
+    return &ucrt_timezone;
+}
+
+UCRT_API char **__cdecl __tzname(void) {
+    return ucrt_tzname;
+}
+
+UCRT_API void __cdecl _tzset(void) {
+    /* The guest has no timezone database; keep the fixed UTC names. */
+}
+
+/* ------------------------------------------------------------------ */
+/* Startup and handler state                                           */
+/* ------------------------------------------------------------------ */
+
+UCRT_API void __cdecl _set_app_type(int type) {
+    ucrt_app_type = type;
+}
+
+UCRT_API int __cdecl _set_new_mode(int mode) {
+    int previous = ucrt_new_mode;
+    ucrt_new_mode = mode;
+    return previous;
+}
+
+UCRT_API void __cdecl __setusermatherr(void *handler) {
+    ucrt_math_error_handler = handler;
+}
+
+UCRT_API void *__cdecl _set_invalid_parameter_handler(void *handler) {
+    void *previous = ucrt_invalid_parameter_handler;
+    ucrt_invalid_parameter_handler = handler;
+    return previous;
+}
+
+UCRT_API int __cdecl _configthreadlocale(int flag) {
+    int previous = ucrt_thread_locale_mode;
+    ucrt_thread_locale_mode = flag;
+    return previous;
+}
+
+UCRT_API void *__cdecl signal(int signal_number, void *handler) {
+    if (signal_number < 0 || signal_number >= (int)UCRT_SIGNAL_MAX)
+        return (void *)(intptr_t)-1;
+    void *previous = ucrt_signal_handlers[signal_number];
+    ucrt_signal_handlers[signal_number] = handler;
+    return previous;
+}
+
+/* ------------------------------------------------------------------ */
+/* Heap and primitive string functions                                 */
+/* ------------------------------------------------------------------ */
+
+UCRT_API void *__cdecl malloc(size_t size) {
+    void *heap = GetProcessHeap();
+    if (!heap) return 0;
+    if (size == 0) size = 1;
+    return HeapAlloc(heap, 0, (uint64_t)size);
+}
+
+UCRT_API void __cdecl free(void *memory) {
+    if (!memory) return;
+    (void)HeapFree(GetProcessHeap(), 0, memory);
+}
+
+UCRT_API void *__cdecl calloc(size_t count, size_t size) {
+    if (size != 0 && count > (size_t)-1 / size) return 0;
+    uint64_t total = (uint64_t)count * (uint64_t)size;
+    if (total == 0) total = 1;
+    return HeapAlloc(GetProcessHeap(), 8U /* HEAP_ZERO_MEMORY */, total);
+}
+
+UCRT_API void *__cdecl memcpy(void *destination, const void *source,
+                              size_t size) {
+    ucrt_copy(destination, source, size);
+    return destination;
+}
+
+UCRT_API size_t __cdecl strlen(const char *text) {
+    return ucrt_length(text);
+}
+
+UCRT_API int __cdecl strncmp(const char *left, const char *right,
+                             size_t count) {
+    while (count && *left && *left == *right) {
+        ++left;
+        ++right;
+        --count;
+    }
+    if (!count) return 0;
+    return (int)(unsigned char)*left - (int)(unsigned char)*right;
+}
+
+/* ------------------------------------------------------------------ */
+/* Initializer arrays and exit                                         */
+/* ------------------------------------------------------------------ */
+
+UCRT_API void __cdecl _initterm(ucrt_void_fn *first, ucrt_void_fn *last) {
+    if (!first || !last) return;
+    for (ucrt_void_fn *cursor = first; cursor < last; ++cursor) {
+        if (*cursor) (*cursor)();
+    }
+}
+
+UCRT_API int __cdecl _initterm_e(ucrt_int_fn *first, ucrt_int_fn *last) {
+    if (!first || !last) return 0;
+    for (ucrt_int_fn *cursor = first; cursor < last; ++cursor) {
+        if (*cursor) {
+            int result = (*cursor)();
+            if (result) return result;
+        }
+    }
+    return 0;
+}
+
+UCRT_API int __cdecl _crt_atexit(ucrt_void_fn function) {
+    if (!function || ucrt_atexit_count >= UCRT_ATEXIT_MAX) return -1;
+    ucrt_atexit_handlers[ucrt_atexit_count++] = function;
+    return 0;
+}
+
+UCRT_API int __cdecl _crt_at_quick_exit(ucrt_void_fn function) {
+    if (!function || ucrt_quick_exit_count >= UCRT_QUICK_EXIT_MAX) return -1;
+    ucrt_quick_exit_handlers[ucrt_quick_exit_count++] = function;
+    return 0;
+}
+
+static void ucrt_run_atexit(void) {
+    if (ucrt_atexit_ran) return;
+    ucrt_atexit_ran = 1;
+    while (ucrt_atexit_count) {
+        ucrt_void_fn function = ucrt_atexit_handlers[--ucrt_atexit_count];
+        if (function) function();
+    }
+}
+
+UCRT_API void __cdecl _cexit(void) {
+    ucrt_run_atexit();
+}
+
+UCRT_API UCRT_NORETURN void __cdecl _exit(int status) {
+    ExitProcess((uint32_t)status);
+    __builtin_unreachable();
+}
+
+UCRT_API UCRT_NORETURN void __cdecl exit(int status) {
+    ucrt_run_atexit();
+    ExitProcess((uint32_t)status);
+    __builtin_unreachable();
+}
+
+UCRT_API UCRT_NORETURN void __cdecl abort(void) {
+    ExitProcess(3U);
+    __builtin_unreachable();
+}
+
+/* ------------------------------------------------------------------ */
+/* Narrow stdio stream storage                                         */
+/* ------------------------------------------------------------------ */
+
+UCRT_API void *__cdecl __acrt_iob_func(unsigned index) {
+    if (index >= 3U) return 0;
+    return (void *)&ucrt_streams[index];
+}
+
+static int ucrt_stream_index(void *stream) {
+    uintptr_t address = (uintptr_t)stream;
+    uintptr_t first = (uintptr_t)&ucrt_streams[0];
+    uintptr_t last = (uintptr_t)&ucrt_streams[3];
+    if (address < first || address >= last) return -1;
+    if ((address - first) % sizeof(ucrt_streams[0]) != 0) return -1;
+    return (int)((address - first) / sizeof(ucrt_streams[0]));
+}
+
+static void ucrt_writer_init(ucrt_writer_t *writer, int stream_index) {
+    writer->handle = 0;
+    writer->failed = 1;
+    writer->total = 0;
+    if (stream_index == 1)
+        writer->handle = GetStdHandle(-11);
+    else if (stream_index == 2)
+        writer->handle = GetStdHandle(-12);
+    if (writer->handle) writer->failed = 0;
+}
+
+static void ucrt_writer_write(ucrt_writer_t *writer, const char *data,
+                              size_t size) {
+    if (!writer || writer->failed || !size) return;
+    uint64_t offset = 0;
+    while (offset < size) {
+        uint64_t remaining = size - offset;
+        uint32_t chunk = remaining > 0xFFFFFFFFULL
+            ? 0xFFFFFFFFU : (uint32_t)remaining;
+        uint32_t written = 0;
+        if (!WriteFile(writer->handle, data + offset, chunk, &written, 0) ||
+            written != chunk) {
+            writer->failed = 1;
+            return;
+        }
+        writer->total += written;
+        offset += written;
+    }
+}
+
+static void ucrt_writer_repeat(ucrt_writer_t *writer, char value, int count) {
+    char buffer[32];
+    for (uint32_t i = 0; i < sizeof(buffer); ++i) buffer[i] = value;
+    while (count > 0) {
+        int chunk = count > (int)sizeof(buffer) ? (int)sizeof(buffer) : count;
+        ucrt_writer_write(writer, buffer, (size_t)chunk);
+        count -= chunk;
+        if (writer->failed) return;
+    }
+}
+
+UCRT_API int __cdecl fflush(void *stream) {
+    (void)stream;
+    return 0;
+}
+
+UCRT_API int __cdecl setvbuf(void *stream, char *buffer, int mode,
+                             size_t size) {
+    (void)stream;
+    (void)buffer;
+    (void)mode;
+    (void)size;
+    return 0;
+}
+
+UCRT_API size_t __cdecl fwrite(const void *data, size_t size, size_t count,
+                               void *stream) {
+    if (size != 0 && count > (size_t)-1 / size) return 0;
+    uint64_t total = (uint64_t)size * (uint64_t)count;
+    if (!total) return count;
+    int stream_index = ucrt_stream_index(stream);
+    ucrt_writer_t writer;
+    ucrt_writer_init(&writer, stream_index);
+    ucrt_writer_write(&writer, (const char *)data, (size_t)total);
+    return writer.failed ? 0 : count;
+}
+
+static void ucrt_write_integer(ucrt_writer_t *writer, uint64_t value,
+                               unsigned base, int upper, int negative,
+                               int plus, int space, int alternate, int left,
+                               int zero, int width, int precision) {
+    char digits[64];
+    int digit_count = 0;
+    if (value == 0) {
+        if (precision != 0) digits[digit_count++] = '0';
+    } else {
+        while (value != 0) {
+            unsigned digit = (unsigned)(value % base);
+            value /= base;
+            digits[digit_count++] = (char)(digit < 10U
+                ? (unsigned)'0' + digit
+                : (unsigned)(upper ? 'A' : 'a') + digit - 10U);
+        }
+        for (int i = 0; i < digit_count / 2; ++i) {
+            char temporary = digits[i];
+            digits[i] = digits[digit_count - 1 - i];
+            digits[digit_count - 1 - i] = temporary;
+        }
+    }
+    char sign = 0;
+    if (negative) sign = '-';
+    else if (plus) sign = '+';
+    else if (space) sign = ' ';
+    int sign_length = sign ? 1 : 0;
+    char prefix[2];
+    int prefix_length = 0;
+    if (alternate && base == 16U) {
+        prefix[0] = '0';
+        prefix[1] = upper ? 'X' : 'x';
+        prefix_length = 2;
+    } else if (alternate && base == 8U) {
+        if (digit_count == 0 || digits[0] != '0') {
+            prefix[0] = '0';
+            prefix_length = 1;
+        }
+    }
+    int precision_zeros = precision > digit_count
+        ? precision - digit_count : 0;
+    int content_length = sign_length + prefix_length + precision_zeros +
+        digit_count;
+    int padding = width > content_length ? width - content_length : 0;
+    if (left) {
+        if (sign_length) ucrt_writer_write(writer, &sign, 1U);
+        if (prefix_length)
+            ucrt_writer_write(writer, prefix, (size_t)prefix_length);
+        if (precision_zeros)
+            ucrt_writer_repeat(writer, '0', precision_zeros);
+        if (digit_count)
+            ucrt_writer_write(writer, digits, (size_t)digit_count);
+        if (padding) ucrt_writer_repeat(writer, ' ', padding);
+    } else if (zero && precision < 0) {
+        if (sign_length) ucrt_writer_write(writer, &sign, 1U);
+        if (prefix_length)
+            ucrt_writer_write(writer, prefix, (size_t)prefix_length);
+        if (padding) ucrt_writer_repeat(writer, '0', padding);
+        if (precision_zeros)
+            ucrt_writer_repeat(writer, '0', precision_zeros);
+        if (digit_count)
+            ucrt_writer_write(writer, digits, (size_t)digit_count);
+    } else {
+        if (padding) ucrt_writer_repeat(writer, ' ', padding);
+        if (sign_length) ucrt_writer_write(writer, &sign, 1U);
+        if (prefix_length)
+            ucrt_writer_write(writer, prefix, (size_t)prefix_length);
+        if (precision_zeros)
+            ucrt_writer_repeat(writer, '0', precision_zeros);
+        if (digit_count)
+            ucrt_writer_write(writer, digits, (size_t)digit_count);
+    }
+}
+
+static void ucrt_write_string(ucrt_writer_t *writer, const char *text,
+                              int left, int width, int precision) {
+    if (!text) text = "(null)";
+    size_t length = precision >= 0
+        ? ucrt_bounded_length(text, (size_t)precision)
+        : ucrt_length(text);
+    int padding = length < (size_t)width
+        ? width - (int)length : 0;
+    if (!left && padding) ucrt_writer_repeat(writer, ' ', padding);
+    ucrt_writer_write(writer, text, length);
+    if (left && padding) ucrt_writer_repeat(writer, ' ', padding);
+}
+
+UCRT_API int __cdecl __stdio_common_vfprintf(
+    uint64_t options, void *stream, const char *format, void *locale,
+    va_list arguments) {
+    (void)options;
+    (void)locale;
+    if (!format) return -1;
+    int stream_index = ucrt_stream_index(stream);
+    ucrt_writer_t writer;
+    ucrt_writer_init(&writer, stream_index);
+    if (writer.failed) return -1;
+    const char *cursor = format;
+
+    while (*cursor) {
+        if (*cursor != '%') {
+            const char *run = cursor;
+            while (*cursor && *cursor != '%') ++cursor;
+            size_t length = (size_t)(cursor - run);
+            ucrt_writer_write(&writer, run, length);
+            if (writer.failed) return -1;
+            continue;
+        }
+        ++cursor;
+        if (*cursor == '%') {
+            ucrt_writer_write(&writer, "%", 1U);
+            ++cursor;
+            continue;
+        }
+        int left = 0, plus = 0, space = 0, alternate = 0, zero = 0;
+        for (;;) {
+            if (*cursor == '-') { left = 1; ++cursor; }
+            else if (*cursor == '+') { plus = 1; ++cursor; }
+            else if (*cursor == ' ') { space = 1; ++cursor; }
+            else if (*cursor == '#') { alternate = 1; ++cursor; }
+            else if (*cursor == '0') { zero = 1; ++cursor; }
+            else break;
+        }
+        int width = 0;
+        if (*cursor == '*') {
+            width = va_arg(arguments, int);
+            ++cursor;
+            if (width < 0) {
+                left = 1;
+                width = -width;
+            }
+        } else {
+            while (ucrt_digit((unsigned char)*cursor)) {
+                width = width * 10 + (*cursor - '0');
+                ++cursor;
+            }
+        }
+        if (width > UCRT_FORMAT_WIDTH_MAX) width = UCRT_FORMAT_WIDTH_MAX;
+        int precision = -1;
+        if (*cursor == '.') {
+            ++cursor;
+            precision = 0;
+            if (*cursor == '*') {
+                precision = va_arg(arguments, int);
+                ++cursor;
+                if (precision < 0) precision = -1;
+            } else {
+                while (ucrt_digit((unsigned char)*cursor)) {
+                    precision = precision * 10 + (*cursor - '0');
+                    ++cursor;
+                }
+            }
+            if (precision > UCRT_FORMAT_PRECISION_MAX)
+                precision = UCRT_FORMAT_PRECISION_MAX;
+        }
+        int length = 0; /* 0 int, 1 long, 2 long long, 3 short, 4 char,
+                           5 size_t, 6 ptrdiff_t, 7 intmax_t, 8 __int64 */
+        if (*cursor == 'h') {
+            ++cursor;
+            if (*cursor == 'h') { length = 4; ++cursor; }
+            else length = 3;
+        } else if (*cursor == 'l') {
+            ++cursor;
+            if (*cursor == 'l') { length = 2; ++cursor; }
+            else length = 1;
+        } else if (*cursor == 'z') {
+            length = 5;
+            ++cursor;
+        } else if (*cursor == 't') {
+            length = 6;
+            ++cursor;
+        } else if (*cursor == 'j') {
+            length = 7;
+            ++cursor;
+        } else if (*cursor == 'I') {
+            ++cursor;
+            if (*cursor == '6' && cursor[1] == '4') {
+                length = 8;
+                cursor += 2;
+            }
+        }
+        if (!*cursor) {
+            ucrt_writer_write(&writer, "%", 1U);
+            break;
+        }
+        char conversion = *cursor++;
+
+        if (conversion == 'd' || conversion == 'i') {
+            int64_t value;
+            if (length == 2 || length == 5 || length == 6 ||
+                length == 7 || length == 8) {
+                value = va_arg(arguments, int64_t);
+            } else {
+                value = (int64_t)(int32_t)va_arg(arguments, int);
+                if (length == 3) value = (int16_t)value;
+                else if (length == 4) value = (int8_t)value;
+            }
+            int negative = value < 0;
+            uint64_t magnitude = negative
+                ? (uint64_t)(-(value + 1)) + 1U : (uint64_t)value;
+            ucrt_write_integer(&writer, magnitude, 10U, 0, negative,
+                               plus, space, 0, left, zero, width, precision);
+        } else if (conversion == 'u' || conversion == 'o' ||
+                   conversion == 'x' || conversion == 'X') {
+            uint64_t value;
+            if (length == 2 || length == 5 || length == 7 ||
+                length == 8) {
+                value = va_arg(arguments, uint64_t);
+            } else {
+                value = (uint64_t)(uint32_t)va_arg(arguments, unsigned int);
+                if (length == 3) value = (uint16_t)value;
+                else if (length == 4) value = (uint8_t)value;
+            }
+            unsigned base = conversion == 'o' ? 8U
+                : conversion == 'u' ? 10U : 16U;
+            ucrt_write_integer(&writer, value, base, conversion == 'X',
+                               0, 0, 0, alternate, left, zero, width,
+                               precision);
+        } else if (conversion == 'p') {
+            uint64_t value = (uint64_t)(uintptr_t)va_arg(arguments, void *);
+            ucrt_write_integer(&writer, value, 16U, 0, 0, 0, 0, 1,
+                               left, zero, width, precision);
+        } else if (conversion == 's') {
+            const char *text = va_arg(arguments, const char *);
+            ucrt_write_string(&writer, text, left, width, precision);
+        } else if (conversion == 'c') {
+            char character = (char)va_arg(arguments, int);
+            int padding = width > 1 ? width - 1 : 0;
+            if (!left && padding) ucrt_writer_repeat(&writer, ' ', padding);
+            ucrt_writer_write(&writer, &character, 1U);
+            if (left && padding) ucrt_writer_repeat(&writer, ' ', padding);
+        } else if (conversion == 'f' || conversion == 'F' ||
+                   conversion == 'e' || conversion == 'E' ||
+                   conversion == 'g' || conversion == 'G' ||
+                   conversion == 'a' || conversion == 'A') {
+            /* Floating point is intentionally outside this bounded formatter.
+             * Consume the argument so later conversions stay aligned. */
+            (void)va_arg(arguments, double);
+            ucrt_writer_write(&writer, "<float>", 7U);
+        } else if (conversion == 'S' || conversion == 'C') {
+            (void)va_arg(arguments, void *);
+            ucrt_writer_write(&writer, "<?>", 3U);
+        } else if (conversion == 'n') {
+            void *target = va_arg(arguments, void *);
+            if (target) {
+                if (length == 2 || length == 5 || length == 6 ||
+                    length == 7 || length == 8)
+                    *(int64_t *)target = (int64_t)writer.total;
+                else
+                    *(int *)target = (int)writer.total;
+            }
+        } else {
+            ucrt_writer_write(&writer, "%", 1U);
+            ucrt_writer_write(&writer, &conversion, 1U);
+            continue;
+        }
+        if (writer.failed) return -1;
+    }
+    return writer.failed ? -1 : (int)writer.total;
+}
+
+UCRT_API int __cdecl __stdio_common_vfwprintf(
+    uint64_t options, void *stream, const uint16_t *format, void *locale,
+    va_list arguments) {
+    (void)options;
+    (void)stream;
+    (void)format;
+    (void)locale;
+    (void)arguments;
+    return -1;
+}
+
+UCRT_API int __cdecl __C_specific_handler(void *exception_record,
+                                          void *establisher_frame,
+                                          void *context_record,
+                                          void *dispatcher_context) {
+    (void)exception_record;
+    (void)establisher_frame;
+    (void)context_record;
+    (void)dispatcher_context;
+    return 1; /* ExceptionContinueSearch; no SEH dispatch is implemented. */
+}

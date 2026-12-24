@@ -693,19 +693,59 @@ static int pe64_smoke_choose_dll_base(void *opaque, const char *module_name,
     return 0;
 }
 
+typedef struct {
+    const char *module_name;
+    const char *tag;
+} pe64_windows_boot_module_t;
+
+static const pe64_windows_boot_module_t pe64_windows_boot_modules[] = {
+    {"kernel32.dll", "windows:kernel32"},
+    {"msvcrt.dll", "windows:msvcrt"},
+    {"ucrtbase.dll", "windows:ucrtbase"},
+    {"api-ms-win-crt-private-l1-1-0.dll",
+     "windows:api-ms-win-crt-private-l1-1-0"},
+    {"api-ms-win-crt-stdio-l1-1-0.dll",
+     "windows:api-ms-win-crt-stdio-l1-1-0"},
+    {"api-ms-win-crt-runtime-l1-1-0.dll",
+     "windows:api-ms-win-crt-runtime-l1-1-0"},
+    {"api-ms-win-crt-locale-l1-1-0.dll",
+     "windows:api-ms-win-crt-locale-l1-1-0"},
+    {"api-ms-win-crt-heap-l1-1-0.dll",
+     "windows:api-ms-win-crt-heap-l1-1-0"},
+    {"api-ms-win-crt-string-l1-1-0.dll",
+     "windows:api-ms-win-crt-string-l1-1-0"},
+    {"api-ms-win-crt-math-l1-1-0.dll",
+     "windows:api-ms-win-crt-math-l1-1-0"},
+    {"api-ms-win-crt-environment-l1-1-0.dll",
+     "windows:api-ms-win-crt-environment-l1-1-0"},
+    {"api-ms-win-crt-time-l1-1-0.dll",
+     "windows:api-ms-win-crt-time-l1-1-0"},
+};
+
+static const pe64_windows_boot_module_t *pe64_windows_boot_module_for(
+    const char *module_name) {
+    if (!module_name) return 0;
+    for (uint32_t i = 0;
+         i < sizeof(pe64_windows_boot_modules) /
+                 sizeof(pe64_windows_boot_modules[0]);
+         ++i) {
+        if (pe64_smoke_ascii_equal(module_name,
+                                   pe64_windows_boot_modules[i].module_name))
+            return &pe64_windows_boot_modules[i];
+    }
+    return 0;
+}
+
 static int pe64_boot_windows_module(void *opaque, const char *module_name,
                                    const void **image_out,
                                    uint64_t *image_size_out) {
     (void)opaque;
     if (!module_name || !image_out || !image_size_out) return -1;
-    const char *tag = 0;
-    if (pe64_smoke_ascii_equal(module_name, "msvcrt.dll"))
-        tag = "windows:msvcrt";
-    else if (pe64_smoke_ascii_equal(module_name, "kernel32.dll"))
-        tag = "windows:kernel32";
-    else
-        return -1;
-    return boot_module_find(tag, (const char **)image_out, image_size_out);
+    const pe64_windows_boot_module_t *module =
+        pe64_windows_boot_module_for(module_name);
+    if (!module) return -1;
+    return boot_module_find(module->tag, (const char **)image_out,
+                            image_size_out);
 }
 
 static int pe64_boot_windows_dll_base(void *opaque, const char *module_name,
@@ -713,8 +753,7 @@ static int pe64_boot_windows_dll_base(void *opaque, const char *module_name,
                                       uint64_t *load_base_out) {
     (void)opaque;
     if (!module_name || !info || !load_base_out ||
-        (!pe64_smoke_ascii_equal(module_name, "msvcrt.dll") &&
-         !pe64_smoke_ascii_equal(module_name, "kernel32.dll")))
+        !pe64_windows_boot_module_for(module_name))
         return -1;
     *load_base_out = info->preferred_base;
     return 0;
@@ -1273,6 +1312,101 @@ static void windows_pe_msvcrt_selftest(void) {
         sched_yield();
     }
     kpanic("Windows msvcrt PE process failed to quiesce");
+}
+
+static void windows_pe_ucrt_selftest(void) {
+    const char *exe_image = 0;
+    uint64_t exe_size = 0;
+    if (boot_module_find("windows:ucrt-hello", &exe_image, &exe_size) != 0)
+        return;
+    if (!exe_image || !exe_size)
+        kpanic("Windows UCRT hello image unavailable");
+    pe64_image_info_t exe_info;
+    if (pe64_inspect_image(exe_image, exe_size, &exe_info) != 0)
+        kpanic("Windows UCRT hello image invalid");
+
+    uint64_t pml4 = vmm_create_addrspace();
+    pe64_loaded_module_t modules[PE64_LOADED_MODULE_LIMIT];
+    uint32_t module_count = 0;
+    uint64_t entry = 0;
+    if (!pml4 || pe64_load_executable(
+            pml4, "hello.exe", exe_image, exe_size, exe_info.preferred_base,
+            pe64_boot_windows_module, pe64_boot_windows_dll_base, 0,
+            modules, PE64_LOADED_MODULE_LIMIT, &module_count, &entry) != 0) {
+        if (pml4) vmm_destroy_addrspace(pml4);
+        kpanic("Windows UCRT hello dependency loading failed");
+    }
+    int ucrtbase_loaded = 0;
+    for (uint32_t i = 0; i < module_count; ++i) {
+        if (modules[i].module_name &&
+            pe64_smoke_ascii_equal(modules[i].module_name, "ucrtbase.dll"))
+            ucrtbase_loaded = 1;
+    }
+    if (!ucrtbase_loaded || !entry) {
+        vmm_destroy_addrspace(pml4);
+        kpanic("Windows UCRT hello import resolution incomplete");
+    }
+    kprintf("Windows UCRT hello loaded %u modules\n",
+            (uint64_t)module_count);
+
+    const uint64_t stack_top = 0x80000000ULL;
+    uint64_t stack = pmm_alloc_user_frames(1);
+    if (!stack) {
+        vmm_destroy_addrspace(pml4);
+        kpanic("Windows UCRT hello stack allocation failed");
+    }
+    if (vmm_map_user_owned(pml4, stack_top - PAGE_SIZE, stack, 1) != 0) {
+        pmm_free_user_owned_frame(stack);
+        vmm_destroy_addrspace(pml4);
+        kpanic("Windows UCRT hello stack mapping failed");
+    }
+    const uint64_t entry_rsp = stack_top - 5U * sizeof(uint64_t);
+    uint8_t *stack_alias = (uint8_t *)pmm_phys_to_virt(stack);
+    memset(stack_alias, 0, PAGE_SIZE);
+    *(uint64_t *)(stack_alias + PAGE_SIZE - 5U * sizeof(uint64_t)) =
+        UINT64_MAX;
+
+    win64_loaded_image_t win_modules[PE64_LOADED_MODULE_LIMIT];
+    for (uint32_t i = 0; i < module_count; ++i) {
+        win_modules[i] = (win64_loaded_image_t){
+            .name = modules[i].module_name,
+            .image_base = modules[i].image.load_base,
+            .entry_point = modules[i].info.entry_rva ? modules[i].entry : 0,
+            .image_size = modules[i].info.image_size,
+            .initialization_order = modules[i].initialization_order,
+            .is_dll = (modules[i].info.characteristics & PE64_FILE_DLL) != 0,
+        };
+    }
+    thread_t *process = thread_create_windows_x64_user(
+        "windows-ucrt-hello", entry, entry_rsp, pml4, exe_info.preferred_base,
+        "hello.exe", win_modules, module_count);
+    if (!process || thread_start(process) != 0) {
+        if (process) {
+            sched_lock();
+            (void)sched_kill_user_group_locked(process->group_id);
+            sched_unlock();
+        } else {
+            vmm_destroy_addrspace(pml4);
+        }
+        kpanic("Windows UCRT hello process could not start");
+    }
+    uint64_t group_id = process->group_id;
+    uint64_t deadline = apic_ticks() + 2000U;
+    int quiesced = 0;
+    while (apic_ticks() < deadline) {
+        sched_lock();
+        quiesced = sched_user_thread_quiesced_locked(group_id);
+        sched_unlock();
+        if (quiesced) break;
+        sched_yield();
+    }
+    if (!quiesced) {
+        sched_lock();
+        (void)sched_kill_user_group_locked(group_id);
+        sched_unlock();
+        kpanic("Windows UCRT hello process failed to quiesce");
+    }
+    kprintf("Windows UCRT hello process completed\n");
 }
 
 static void windows_pe_win32_console_selftest(void) {
@@ -2151,6 +2285,7 @@ void kmain(void) {
     driver_portio_sandbox_selftest();
     windows_pe_execution_selftest();
     windows_pe_msvcrt_selftest();
+    windows_pe_ucrt_selftest();
     if (null_vfs_mount() != 0)
         kpanic("failed to mount /dev/null for Win32 device integration");
     windows_pe_win32_console_selftest();
