@@ -119,28 +119,31 @@ compatibility. The machine-readable component inventory is
   FAT paths were not runtime-tested through Win32; no ACL/security
   descriptor/hidden/system/reparse support; only x86-64 Win32; the existing
   smoke result mask is unchanged.
-- FAT VFS metadata now exposes timestamps and read-only attributes. FatFs was
-  built with FF_USE_CHMOD=1 so f_chmod/f_utime exist in the x86_64 and AArch64
-  archives. fatfs_stat converts FILINFO fdate/ftime (1980-2107, two-second
-  resolution) to Unix seconds for atime/mtime/ctime and maps AM_RDO into the
-  readonly mode bits; fatfs_chmod calls f_chmod and fatfs_set_times calls
-  f_utime (mtime only). fatfs_fstat/readdir and lwext4 fstat/readdir plus
-  module_vfs stat/fstat explicitly initialize the timestamp fields. A boot
-  self-test creates /fatfs-metadata-test.txt on the root FAT12 volume, sets
-  mtime=1700000000, reads it back, toggles read-only and restores write mode,
-  removes the file, and prints
-  `storage: FatFs VFS timestamp/attribute PASS`. Two full QEMU boots passed the
-  marker, UCRT-loaded-15-modules/PASS, M9/M10 with no panic or result mismatch;
-  the AArch64 kernel compiled. Evidence: build/fatfs-meta/run-fatfs-meta-pass1.log
-  and pass2.log, serial-fatfs-meta-pass1.log and pass2.log,
-  build/kernel-fatfs-meta.log, build/aarch64-kernel-fatfs-meta.log, and the
-  build/fatfs-rebuild-{x86,aarch64}.err logs. Limits: FAT timestamps are
-  two-second resolution, atime/ctime derive from mtime and birthtime is zero;
-  f_utime writes only mtime; fatfs_fstat still reports zero times; FAT writes
-  use FF_FS_NORTC default dates unless explicitly set; Win32 GetFileTime/
+- FAT VFS metadata now exposes real-time timestamps and read-only attributes.
+  FatFs was built with FF_USE_CHMOD=1 and FF_FS_NORTC=0 so f_chmod/f_utime
+  exist and fatfs_vfs.c provides get_fattime from the kernel RTC (fixed UTC).
+  fatfs_stat converts FILINFO fdate/ftime (1980-2107, two-second resolution) to
+  Unix seconds for atime/mtime/ctime and maps AM_RDO into the readonly mode
+  bits; fatfs_chmod calls f_chmod, fatfs_set_times calls f_utime (mtime only),
+  and fatfs_fstat/readdir plus lwext4 fstat/readdir and module_vfs stat/fstat
+  explicitly initialize timestamp fields. A boot self-test creates
+  /fatfs-metadata-test.txt on the root FAT12 volume, first asserts its initial
+  mtime is greater than 1700000000, sets mtime=1700000000, reads it back,
+  toggles read-only and restores write mode, removes the file, and prints
+  `storage: FatFs VFS timestamp/attribute PASS`. Two full QEMU boots with the
+  realtime hook passed the marker, UCRT-loaded-15-modules/PASS, M9/M10 with no
+  panic or result mismatch; the AArch64 kernel compiled. Evidence:
+  build/fatfs-rtc/run-fatfs-rtc-pass1.log and pass2.log,
+  serial-fatfs-rtc-pass1.log and pass2.log, build/kernel-fatfs-rtc.log,
+  build/aarch64-kernel-fatfs-rtc.log, and the
+  build/fatfs-rebuild-{x86,aarch64}.err logs. Limits: get_fattime uses fixed
+  UTC and returns 0 if the RTC is unavailable; FAT timestamps have two-second
+  resolution, atime/ctime derive from mtime and birthtime is zero; f_utime
+  writes only mtime; fatfs_fstat still reports zero times; Win32 GetFileTime/
   SetFileTime/SetFileAttributes on FAT paths were not end-to-end tested because
   the Win32 smoke scope remains /ext; FAT FindFirst attributes come from
-  kernel32 enumeration/vfs_stat, not directly from DIR entries.
+  kernel32 enumeration/vfs_stat, not directly from DIR entries; AArch64 FAT
+  timestamps were compile-checked only, not runtime-tested.
 - The Win32 user-mode file subset now exports `GetFileAttributesExW` and
   `GetFileAttributesExA`. `win32_find.h` defines the AMD64 36-byte
   `win32_file_attribute_data_t` layout; the shim reuses `FindFirstFileW` to copy

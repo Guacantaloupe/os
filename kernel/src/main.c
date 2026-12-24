@@ -159,7 +159,7 @@ static int verify_fatfs_vfs_metadata(const char *path) {
     }
     vfs_node_info_t info;
     memset(&info, 0, sizeof(info));
-    if (ok) ok = vfs_stat(path, &info) == 0;
+    if (ok) ok = vfs_stat(path, &info) == 0 && info.mtime > 1700000000ULL;
     if (ok) {
         vfs_node_info_t times = info;
         times.mtime = 1700000000ULL;

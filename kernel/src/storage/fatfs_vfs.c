@@ -4,6 +4,9 @@
 #include "../../../third_party/fatfs/include/ff.h"
 #include "../mm/kmalloc.h"
 #include "../string.h"
+#include "../time/clock.h"
+
+extern uint64_t apic_ticks(void);
 
 #define FATFS_PATH_LIMIT 4096U
 
@@ -105,6 +108,25 @@ static int fatfs_unix_to_datetime(uint64_t seconds, uint16_t *date,
     *date = (uint16_t)(((year - 1980) << 9) | (month << 5) | day);
     *time = (uint16_t)((hour << 11) | (minute << 5) | (second / 2));
     return 0;
+}
+
+DWORD get_fattime(void) {
+    kernel_timespec64_t now;
+    if (kernel_clock_get_realtime(apic_ticks(), &now) != 0 ||
+        now.tv_sec < 315532800)
+        return 0;
+    uint16_t date = 0;
+    uint16_t time = 0;
+    if (fatfs_unix_to_datetime((uint64_t)now.tv_sec, &date, &time) != 0)
+        return 0;
+    uint32_t year = 1980U + ((date >> 9) & 0x7FU);
+    uint32_t month = (date >> 5) & 0x0FU;
+    uint32_t day = date & 0x1FU;
+    uint32_t hour = (time >> 11) & 0x1FU;
+    uint32_t minute = (time >> 5) & 0x3FU;
+    uint32_t second_pair = time & 0x1FU;
+    return ((year - 1980U) << 25) | (month << 21) | (day << 16) |
+           (hour << 11) | (minute << 5) | second_pair;
 }
 
 static uint32_t fatfs_mode_from_attrs(uint8_t attributes) {
