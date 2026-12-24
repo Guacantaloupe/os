@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #define WIN64_LOADER_MODULE_LIMIT 64U
+#define WIN64_TLS_CALLBACK_LIMIT 32U
 
 /* The subset of the Win64 process environment installed by this kernel.
  * Keep these layouts shared by the kernel initializer and user shim. */
@@ -78,6 +79,11 @@ typedef struct {
     uint32_t initialization_order;
     uint8_t is_dll;
 } win64_loaded_image_t;
+
+typedef struct {
+    uint64_t image_base;
+    uint64_t callback;
+} win64_tls_callback_t;
 
 typedef struct {
     uint64_t flink;

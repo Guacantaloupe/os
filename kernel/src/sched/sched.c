@@ -1160,10 +1160,15 @@ done:
 static int win64_build_startup_thunk(uint8_t *code, size_t capacity,
                                      const win64_loaded_image_t *modules,
                                      uint32_t module_count,
+                                     const win64_tls_callback_t *tls_callbacks,
+                                     uint32_t tls_callback_count,
                                      uint64_t executable_entry,
                                      size_t *code_size_out) {
     if (!code || !modules || module_count == 0 || !executable_entry ||
         !code_size_out) return -1;
+    if (tls_callback_count > WIN64_TLS_CALLBACK_LIMIT ||
+        (tls_callback_count && !tls_callbacks))
+        return -1;
     size_t used = 0;
     size_t failure_jumps[WIN64_LOADER_MODULE_LIMIT];
     uint32_t jump_count = 0;
@@ -1215,6 +1220,25 @@ static int win64_build_startup_thunk(uint8_t *code, size_t capacity,
         WIN64_EMIT_U32(0);
     }
 
+    /* TLS callbacks use process-attach arguments and run after the DLL entry
+     * points, before the executable entry. Exact per-DLL callback ordering
+     * and thread attach/detach reasons are not modeled yet. */
+    for (uint32_t i = 0; i < tls_callback_count; ++i) {
+        if (!tls_callbacks[i].callback || !tls_callbacks[i].image_base)
+            return -1;
+        WIN64_EMIT_BYTE(0x48); WIN64_EMIT_BYTE(0xB8);
+        WIN64_EMIT_U64(tls_callbacks[i].callback);
+        WIN64_EMIT_BYTE(0x48); WIN64_EMIT_BYTE(0xB9);
+        WIN64_EMIT_U64(tls_callbacks[i].image_base);
+        WIN64_EMIT_BYTE(0xBA); WIN64_EMIT_U32(1U);
+        WIN64_EMIT_BYTE(0x45); WIN64_EMIT_BYTE(0x31); WIN64_EMIT_BYTE(0xC0);
+        WIN64_EMIT_BYTE(0x48); WIN64_EMIT_BYTE(0x83);
+        WIN64_EMIT_BYTE(0xEC); WIN64_EMIT_BYTE(0x28);
+        WIN64_EMIT_BYTE(0xFF); WIN64_EMIT_BYTE(0xD0);
+        WIN64_EMIT_BYTE(0x48); WIN64_EMIT_BYTE(0x83);
+        WIN64_EMIT_BYTE(0xC4); WIN64_EMIT_BYTE(0x28);
+    }
+
     /* Tail jump preserves the original Win64 entry stack and return slot. */
     WIN64_EMIT_BYTE(0x48); WIN64_EMIT_BYTE(0xB8);
     WIN64_EMIT_U64(executable_entry);
@@ -1246,7 +1270,9 @@ thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
                                          uint64_t image_base,
                                          const char *image_path,
                                          const win64_loaded_image_t *modules,
-                                         uint32_t module_count) {
+                                         uint32_t module_count,
+                                         const win64_tls_callback_t *tls_callbacks,
+                                         uint32_t tls_callback_count) {
 #if defined(__x86_64__)
     const uint64_t teb_address = 0x00007FFFFF000000ULL;
     const uint64_t peb_address = teb_address - PAGE_SIZE;
@@ -1254,6 +1280,9 @@ thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
     if (user_rsp > UINT64_MAX - (PAGE_SIZE - 1U)) return NULL;
     if (!image_base || !image_path || !modules || !module_count ||
         module_count > WIN64_LOADER_MODULE_LIMIT) return NULL;
+    if (tls_callback_count > WIN64_TLS_CALLBACK_LIMIT ||
+        (tls_callback_count && !tls_callbacks))
+        return NULL;
     size_t image_path_length = 0;
     while (image_path_length <= 260U && image_path[image_path_length]) {
         if ((unsigned char)image_path[image_path_length] < 0x20U ||
@@ -1354,7 +1383,8 @@ thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
     uint8_t startup_code[PAGE_SIZE];
     size_t startup_code_size = 0;
     if (win64_build_startup_thunk(startup_code, sizeof(startup_code),
-                                  modules, module_count, user_rip,
+                                  modules, module_count,
+                                  tls_callbacks, tls_callback_count, user_rip,
                                   &startup_code_size) != 0) {
         (void)vmm_unmap_user_owned_pages(pml4, loader_address, loader_pages);
         (void)vmm_unmap_user_owned_pages(pml4, parameters_address, 3);
@@ -1416,6 +1446,7 @@ thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
 #else
     (void)name; (void)user_rip; (void)user_rsp; (void)pml4;
     (void)image_base; (void)image_path; (void)modules; (void)module_count;
+    (void)tls_callbacks; (void)tls_callback_count;
     return NULL;
 #endif
 }

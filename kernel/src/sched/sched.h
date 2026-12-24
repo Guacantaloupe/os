@@ -48,7 +48,9 @@ thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
                                          uint64_t image_base,
                                          const char *image_path,
                                          const win64_loaded_image_t *modules,
-                                         uint32_t module_count);
+                                         uint32_t module_count,
+                                         const win64_tls_callback_t *tls_callbacks,
+                                         uint32_t tls_callback_count);
 int thread_set_windows_x64_vfs_rights(thread_t *t, uint8_t rights);
 int thread_set_windows_x64_vfs_scope(thread_t *t, const char *read_root,
                                      const char *write_root);

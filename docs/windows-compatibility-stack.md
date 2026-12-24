@@ -98,9 +98,10 @@ compatibility. The machine-readable component inventory is
   set/get/clear/free, invalid-slot errors, full slot exhaustion, successful
   `TlsGetValue` last-error clearing, and filter pointer save/restore, then prints
   `Win32 TLS and exception-filter API bridge PASS`.
-  Per-thread TLS isolation, TLS callbacks, and real SEH filtering remain
-  unsupported because Win32 thread creation and exception dispatch are not
-  implemented. The full x86-64 QEMU boot reaches M10 with all prior markers and no
+  Per-thread TLS isolation, thread attach/detach TLS callbacks, and real SEH
+  filtering remain unsupported because Win32 thread creation and exception
+  dispatch are not implemented; separate PE process-attach TLS callbacks are
+  handled in the UCRT boot path described below. The full x86-64 QEMU boot reaches M10 with all prior markers and no
   result mismatch or panic. Evidence:
   `build/win32-api-qemu/serial-win32-api.log` and
   `build/win32-api-qemu/run-win32-api.log`. This is a bounded single-thread
@@ -162,34 +163,40 @@ compatibility. The machine-readable component inventory is
   image provides `windows:ucrt-hello`; the test hello imports eight API-set
   DLLs plus `KERNEL32.dll`, so 11 modules are mapped. The expanded test checks
   `puts`, `fwrite`, calloc zeroing, the memory/string routines,
-  `snprintf`/`sprintf` formatting (including truncation and return values), and
+  `snprintf`/`sprintf` formatting (including truncation and return values),
   a `_Thread_local` variable (initial 40, updated to 42) through noinline reads
-  and writes, printing `ucrt features: puts`, `ucrt features: fwrite`,
-  `ucrt features: snprintf`, `ucrt features: tls`, and `ucrt features: PASS`
-  (only when every check passes). For this test the UCRT startup path parses each
+  and writes, and a custom process-attach TLS callback that must set a flag
+  before `main`; the program prints `ucrt features: puts`,
+  `ucrt features: fwrite`, `ucrt features: snprintf`, `ucrt features: tls`,
+  `ucrt features: tls callback`, and `ucrt features: PASS` (only when every
+  check passes). For this test the UCRT startup path parses each
   mapped module's PE TLS directory, allocates zero-initialized TLS blocks and a
   64-entry TLS pointer array, copies the raw TLS data, writes each module's
-  `AddressOfIndex`, and sets the TEB `thread_local_storage` pointer. QEMU logs
-  `Windows UCRT hello loaded 11 modules`, `Windows UCRT hello TLS modules 1`,
+  `AddressOfIndex`, sets the TEB `thread_local_storage` pointer, and collects
+  the module `AddressOfCallbacks` entries. The startup thunk invokes those
+  callbacks with process-attach arguments after DLL entry points and before the
+  executable entry. QEMU logs `Windows UCRT hello loaded 11 modules`,
+  `Windows UCRT hello TLS modules 1`, `Windows UCRT hello TLS callbacks 3`,
   `hello from ucrt: argc=1 argv0=hello.exe`, and
   `Windows UCRT hello process completed`; all existing Win32/PE/msvcrt markers
   and M10 still pass with no mismatch or panic. Evidence:
   `build/win32-api-qemu/serial-win32-api.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-tls.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-tls-second.log`,
-  `build/win32-api-qemu/run-win32-api-ucrt-tls-final2.log`,
-  `build/kernel-round35-tls.log`, and
-  `build/ucrtbase-hello-build-round35.log`. The implementation is single-threaded
+  `build/win32-api-qemu/run-win32-api-ucrt-tls-callbacks.log`,
+  `build/win32-api-qemu/run-win32-api-ucrt-tls-callbacks-second.log`,
+  `build/kernel-round36-tls-callbacks.log`, and
+  `build/ucrtbase-hello-build-round36.log`. The implementation is single-threaded
   and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
   bounded formatter (floating conversions and wide stdio are not implemented),
   wide argv/environment and locale/timezone are
   placeholders, and SEH, dynamic DLL loading, and real thread support remain
-  absent. Static TLS data/index is prepared only by the UCRT self-test startup
-  path (per-module raw+zero data is capped at 64 KiB, total TLS pages at 256,
-  and TLS indices at 64); other Windows launch paths do not invoke it. TLS
-  callbacks (`AddressOfCallbacks`) are still not executed, LoadConfig/CFG are
-  still not processed, and per-thread TLS isolation and dynamic TLS are not
-  implemented. The tested
+  absent. Static TLS data/index and process-attach TLS callbacks are prepared
+  only by the UCRT self-test startup path (per-module raw+zero data is capped
+  at 64 KiB, total TLS pages at 256, TLS indices at 64, and the callback list
+  at 32 entries whose callbacks must lie inside the module image); other
+  Windows launch paths do not pass callbacks. The callback list is flat and
+  invoked after DLL entry points and before the executable entry, so exact
+  per-DLL ordering, thread attach/detach reasons, LoadConfig/CFG, per-thread
+  TLS isolation, and dynamic TLS are not implemented. The tested
   binary was built with clang64, not the work-order's original MinGW GCC hello,
   and these modules are staged only in a dedicated test image, not yet the default
   full build.

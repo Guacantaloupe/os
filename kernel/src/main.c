@@ -1154,7 +1154,7 @@ static void windows_pe_execution_selftest(void) {
     }
     thread_t *process = thread_create_windows_x64_user(
         "windows-pe-smoke", entry, entry_rsp, pml4, exe_base,
-        "windows-pe-smoke.exe", windows_modules, loaded_module_count);
+        "windows-pe-smoke.exe", windows_modules, loaded_module_count, 0, 0U);
     if (!process || thread_start(process) != 0) {
         if (process) {
             sched_lock();
@@ -1266,7 +1266,7 @@ static void windows_pe_msvcrt_selftest(void) {
     thread_t *process = thread_create_windows_x64_user(
         "windows-pe-msvcrt-smoke", entry, entry_rsp, pml4,
         exe_info.preferred_base, "windows-pe-msvcrt-smoke.exe",
-        win_modules, module_count);
+        win_modules, module_count, 0, 0U);
     if (!process || thread_start(process) != 0) {
         if (process) {
             sched_lock();
@@ -1317,8 +1317,9 @@ static void windows_pe_msvcrt_selftest(void) {
 
 /* Bounded static TLS data/index setup for the Windows UCRT boot selftest.
  * It handles IMAGE_DIRECTORY_ENTRY_TLS data blocks, AddressOfIndex, a 64-entry
- * TLS pointer array, and the TEB thread_local_storage pointer. TLS callbacks
- * and LoadConfig/CFG are not handled. */
+ * TLS pointer array, the TEB thread_local_storage pointer, and collects
+ * AddressOfCallbacks entries for the startup thunk. LoadConfig/CFG and exact
+ * per-DLL callback ordering are not handled. */
 #define WIN64_PE_TLS_DIRECTORY 9U
 #define WIN64_PE_TLS_BYTES_MAX (64U * 1024U)
 #define WIN64_PE_TLS_PAGE_MAX 256U
@@ -1468,15 +1469,20 @@ static int win64_tls_find_free(uint64_t pml4, uint64_t pages,
 static int win64_pe_tls_prepare(uint64_t pml4,
                                 const pe64_loaded_module_t *modules,
                                 uint32_t module_count, uint64_t *array_out,
-                                uint32_t *tls_count_out) {
+                                uint32_t *tls_count_out,
+                                win64_tls_callback_t *callbacks,
+                                uint32_t callback_capacity,
+                                uint32_t *callback_count_out) {
     win64_pe_tls_record_t records[PE64_LOADED_MODULE_LIMIT];
     uint32_t count = 0;
     uint64_t total_pages = 1U;
     if (!pml4 || !modules || !module_count || !array_out ||
-        module_count > PE64_LOADED_MODULE_LIMIT)
+        module_count > PE64_LOADED_MODULE_LIMIT || !callbacks ||
+        !callback_capacity || !callback_count_out)
         return -1;
     *array_out = 0;
     if (tls_count_out) *tls_count_out = 0;
+    *callback_count_out = 0;
     for (uint32_t i = 0; i < module_count; ++i) {
         const pe64_loaded_module_t *module = &modules[i];
         pe64_directory_t tls_data =
@@ -1510,6 +1516,32 @@ static int win64_pe_tls_prepare(uint64_t pml4,
             directory.address_of_index < load_base ||
             directory.address_of_index > image_end - sizeof(uint32_t))
             return -1;
+        if (directory.address_of_callbacks) {
+            uint64_t callback_array = directory.address_of_callbacks;
+            if ((callback_array & 7U) || callback_array < load_base ||
+                callback_array > image_end - sizeof(uint64_t))
+                return -1;
+            for (uint32_t slot = 0;; ++slot) {
+                uint64_t array_slot =
+                    callback_array + (uint64_t)slot * sizeof(uint64_t);
+                uint64_t callback_address = 0;
+                if (array_slot < callback_array ||
+                    array_slot > image_end - sizeof(uint64_t))
+                    return -1;
+                if (win64_tls_read_user(pml4, array_slot, &callback_address,
+                                        sizeof(callback_address)) != 0)
+                    return -1;
+                if (!callback_address) break;
+                if (callback_address < load_base || callback_address >= image_end)
+                    return -1;
+                if (*callback_count_out >= callback_capacity) return -1;
+                callbacks[*callback_count_out] = (win64_tls_callback_t){
+                    .image_base = load_base,
+                    .callback = callback_address,
+                };
+                ++*callback_count_out;
+            }
+        }
         uint64_t total_bytes = raw_size + directory.size_of_zero_fill;
         uint64_t block_pages =
             (total_bytes + PAGE_SIZE - 1U) / PAGE_SIZE;
@@ -1624,14 +1656,20 @@ static void windows_pe_ucrt_selftest(void) {
 
     uint64_t tls_array = 0;
     uint32_t tls_count = 0;
+    win64_tls_callback_t tls_callbacks[WIN64_TLS_CALLBACK_LIMIT];
+    uint32_t tls_callback_count = 0;
     if (win64_pe_tls_prepare(pml4, modules, module_count, &tls_array,
-                             &tls_count) != 0) {
+                             &tls_count, tls_callbacks,
+                             WIN64_TLS_CALLBACK_LIMIT,
+                             &tls_callback_count) != 0) {
         vmm_destroy_addrspace(pml4);
         kpanic("Windows UCRT hello TLS setup failed");
     }
     if (tls_count) {
         kprintf("Windows UCRT hello TLS modules %u\n",
                 (uint64_t)tls_count);
+        kprintf("Windows UCRT hello TLS callbacks %u\n",
+                (uint64_t)tls_callback_count);
     }
 
     const uint64_t stack_top = 0x80000000ULL;
@@ -1664,7 +1702,8 @@ static void windows_pe_ucrt_selftest(void) {
     }
     thread_t *process = thread_create_windows_x64_user(
         "windows-ucrt-hello", entry, entry_rsp, pml4, exe_info.preferred_base,
-        "hello.exe", win_modules, module_count);
+        "hello.exe", win_modules, module_count, tls_callbacks,
+        tls_callback_count);
     if (process && tls_array &&
         win64_teb_attach_tls(process, tls_array) != 0)
         kpanic("Windows UCRT hello TLS TEB setup failed");
@@ -1784,7 +1823,7 @@ static void windows_pe_win32_console_selftest(void) {
     thread_t *process = thread_create_windows_x64_user(
         "windows-pe-win32-smoke", entry, entry_rsp, pml4, exe_base,
         "windows-pe-win32-smoke.exe", windows_modules,
-        loaded_module_count);
+        loaded_module_count, 0, 0U);
     if (!process ||
         thread_set_windows_x64_vfs_rights(
             process, THREAD_WINDOWS_VFS_READ | THREAD_WINDOWS_VFS_WRITE) != 0 ||

@@ -15,6 +15,15 @@
 
 _Thread_local int ucrt_tls_value = 40;
 
+typedef void (*ucrt_tls_callback_t)(void *, unsigned long, void *);
+static volatile unsigned long ucrt_tls_callback_seen;
+static void ucrt_tls_callback(void *handle, unsigned long reason, void *reserved) {
+    if (handle && reason == 1UL && !reserved)
+        ucrt_tls_callback_seen = 0x5A5AUL;
+}
+static ucrt_tls_callback_t const ucrt_tls_callback_entry
+    __attribute__((section(".CRT$XLC"), used)) = ucrt_tls_callback;
+
 static __attribute__((noinline)) int ucrt_tls_read(void) {
     return ucrt_tls_value;
 }
@@ -103,6 +112,8 @@ int main(int argc, char **argv) {
     ucrt_tls_write(42);
     if (ucrt_tls_read() != 42) return fail("tls update");
     printf("ucrt features: tls\n");
+    if (ucrt_tls_callback_seen != 0x5A5AUL) return fail("tls callback");
+    printf("ucrt features: tls callback\n");
 
     printf("ucrt features: PASS\n");
     return 0;
