@@ -33,6 +33,8 @@ typedef enum {
     DESKTOP_SHORTCUT_SHOW_DESKTOP,
     /* Reserved built-in action; not yet a configurable shortcut slot. */
     DESKTOP_SHORTCUT_MINIMIZE,
+    /* Reserved Meta+I fallback; not a configurable shortcut slot. */
+    DESKTOP_SHORTCUT_SETTINGS,
 } desktop_shortcut_action_t;
 
 typedef struct {

@@ -9,11 +9,20 @@ x86-64 desktop in QEMU.
 
 The desktop starts without a test window. Use the taskbar or Meta+Space to
 launch applications; a bare Windows/Meta key tap also toggles the launcher.
-Meta+E opens File Manager, Meta+D toggles Show Desktop, Meta+Up toggles
-maximize/restore, Meta+Down restores a maximized window or minimizes it, and
-double-clicking a window title bar toggles maximize/restore. Closing the QEMU window ends the
+Meta+E opens File Manager, Meta+D toggles Show Desktop, Meta+I opens Settings,
+Meta+Up toggles maximize/restore, Meta+Down restores a maximized window or
+minimizes it, and double-clicking a window title bar toggles maximize/restore.
+Closing the QEMU window ends the
 session. The script builds the kernel and desktop from the current source tree
 and uses the available base ESP and build prerequisites.
+
+The Meta+I Settings shortcut has a focused QEMU acceptance profile:
+`scripts/run-wayland-qemu.ps1 -FileManagerOnly -SettingsShortcutTest` with a
+data disk, or the wrapper
+`scripts/test-desktop-window-controls-qemu.ps1 -SettingsShortcut`. The test
+injects Meta+I after File Manager focus and waits for the app-manager Settings
+launch, the Settings window, and Settings keyboard focus. The base ESP must
+contain Win32 smoke modules that match the current kernel.
 
 The default writable data image is `build/desktop-session/data-gpt.img`.
 It is created once and reused across sessions. To use a different existing

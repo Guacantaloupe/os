@@ -270,18 +270,19 @@ in [the shortcut table](../kernel/user/desktop_shortcuts.h). It retains each
 consumed press until release, including when focus or shortcut inhibition
 changes. Only window switching repeats while its original chord remains held.
 The compositor supports Meta+Space and Alt+Space for the launcher, Meta+E for
-File Manager, Meta+D for Show Desktop, Alt+Tab and Alt+Shift+Tab for window
-switching, Alt+F4 for closing, Alt+F10 for maximizing, Alt+F3 for the window
-menu, Alt+F7/F8 for moving and resizing, Meta+Left/Right for tiling, and
-Ctrl+Alt+Left/Right for switching workspaces. Meta+Up toggles maximize/restore
-for the focused window, while Meta+Down restores a maximized window and
-otherwise minimizes it. These two chords are reserved fallbacks outside the
-configurable table: a user-configured binding for the same chord takes
-precedence, and only non-fullscreen, focused, non-minimized windows are acted
-on. Adding Shift to the workspace chord moves the focused window. Pressing and
-releasing either Meta/Windows key by itself also toggles the launcher, provided
-no other key is pressed during that hold; this is a reserved action rather than
-a configurable table slot.
+File Manager, Meta+I for Settings, Meta+D for Show Desktop, Alt+Tab and
+Alt+Shift+Tab for window switching, Alt+F4 for closing, Alt+F10 for maximizing,
+Alt+F3 for the window menu, Alt+F7/F8 for moving and resizing, Meta+Left/Right
+for tiling, and Ctrl+Alt+Left/Right for switching workspaces. Meta+Up toggles
+maximize/restore for the focused window, while Meta+Down restores a maximized
+window and otherwise minimizes it. Meta+Up, Meta+Down, and Meta+I are reserved
+fallbacks outside the configurable table: a user-configured binding for the
+same chord takes precedence. The window-management pair acts only on
+non-fullscreen, focused, non-minimized windows; Meta+I launches Settings
+through the App Manager catalog/launch path. Adding Shift to the workspace chord
+moves the focused window. Pressing and releasing either Meta/Windows key by
+itself also toggles the launcher, provided no other key is pressed during that
+hold; this is a reserved action rather than a configurable table slot.
 Print Screen and Ctrl+Alt+Esc remain compositor-owned screenshot and
 input-recovery actions.
 
@@ -309,9 +310,14 @@ does not act as a tap when Meta is released. The x86-64 `-FileManagerOnly
 -NativeWindowControlsTest` profile was extended to inject Meta+Up, Meta+Down and
 the native maximize/minimize/close button sequence; it passed with
 `build/qemu-x86-wayland-file-manager-controls-20261224-083302-577.log`, including
-the shortcut markers, Dock restore and File Manager acceptance. The AArch64
-compositor and Settings client build. Interactive AArch64 shortcut acceptance
-remains unverified.
+the shortcut markers, Dock restore and File Manager acceptance. The x86-64
+Meta+I Settings acceptance is `-FileManagerOnly -SettingsShortcutTest`; it
+passed twice with `build/desktop-settings-shortcut-pass1.log` and
+`build/desktop-settings-shortcut-pass2.log`, showing the App Manager Settings
+launch, Settings window auto-activation, window-count increase, and
+`Settings keyboard focus entered`. The host shortcut test still passes. The
+AArch64 compositor and Settings client build. Interactive AArch64 shortcut
+acceptance remains unverified.
 
 ## Desktop application presentation
 

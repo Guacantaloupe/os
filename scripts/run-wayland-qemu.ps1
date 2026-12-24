@@ -20,6 +20,7 @@ param(
     [switch]$ShowDesktopTest,
     [switch]$TitlebarDoubleClickTest,
     [switch]$WindowsKeyTest,
+    [switch]$SettingsShortcutTest,
     [switch]$DesktopSession,
     [switch]$SessionLockTest,
     [switch]$SessionLockResumeTest,
@@ -120,6 +121,9 @@ if ($TitlebarDoubleClickTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
 }
 if ($WindowsKeyTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
     throw '-WindowsKeyTest requires -FileManagerOnly and -DataDisk.'
+}
+if ($SettingsShortcutTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
+    throw '-SettingsShortcutTest requires -FileManagerOnly and -DataDisk.'
 }
 if ($FileClipboardTest -and (-not $FileManagerOnly -or -not $DataDisk -or
     $FileTransferTest -or $FileHistoryTest -or $BmpPreviewTest -or $WindowSnapTest -or
@@ -1578,6 +1582,20 @@ function Test-QmpWindowsKeyLauncher([int]$port, [string]$path) {
         throw 'Meta+Space closed the launcher on Meta release.'
     }
     Write-Output 'Windows key tap launcher toggle PASS.'
+}
+function Test-QmpSettingsShortcut([int]$port, [string]$path) {
+    $before = Read-SerialLog $path
+    $launchedBefore = ([regex]::Matches($before,
+        'Global shortcut Settings launched')).Count
+    $managerBefore = ([regex]::Matches($before,
+        [regex]::Escape('app-manager: launched org.os.system.settings instance'))).Count
+    $focusBefore = ([regex]::Matches($before,
+        'Settings keyboard focus entered')).Count
+    Send-QmpShortcutChord $port 'i'
+    Wait-SessionLockMarker $path 'Global shortcut Settings launched' ($launchedBefore + 1)
+    Wait-SessionLockMarker $path 'app-manager: launched org.os.system.settings instance' ($managerBefore + 1)
+    Wait-SessionLockMarker $path 'Settings keyboard focus entered' ($focusBefore + 1)
+    Write-Output 'Settings shortcut (Meta+I) PASS.'
 }
 function Test-QmpShortcutEditor([int]$port, [string]$path) {
     # Search by name so this test is independent of catalog/package ordering.
@@ -3501,9 +3519,16 @@ $sdlPassed = $false
                 $fileManagerTestPassed = $true
                 $waylandPassed = $true
             }
+            if ($SettingsShortcutTest -and $FileManagerOnly -and
+                $fileManagerLaunchInjected -and -not $fileManagerTestPassed -and
+                $text.Contains('File Manager: keyboard focus entered')) {
+                Test-QmpSettingsShortcut $qmpPort $log
+                $fileManagerTestPassed = $true
+                $waylandPassed = $true
+            }
             if ($FileManagerOnly -and $fileManagerLaunchInjected -and
                 -not $ShowDesktopTest -and -not $TitlebarDoubleClickTest -and
-                -not $WindowsKeyTest -and
+                -not $WindowsKeyTest -and -not $SettingsShortcutTest -and
                 -not $fileManagerTestPassed -and
                 $text.Contains('File Manager: keyboard focus entered')) {
                 if (-not $FileManagerIconViewTest) {
@@ -4478,6 +4503,9 @@ $sdlPassed = $false
     } elseif ($WindowsKeyTest) {
         if (-not $fileManagerTestPassed) { throw "Windows key tap acceptance failed; inspect $log" }
         Write-Output "Windows key tap launcher QEMU acceptance passed; serial log: $log"
+    } elseif ($SettingsShortcutTest) {
+        if (-not $fileManagerTestPassed) { throw "Settings shortcut acceptance failed; inspect $log" }
+        Write-Output "Settings shortcut (Meta+I) QEMU acceptance passed; serial log: $log"
     } elseif ($FileManagerOnly) {
         if (-not $fileManagerTestPassed) { throw "File Manager acceptance failed; inspect $log" }
         Write-Output "File Manager QEMU acceptance passed; serial log: $log"

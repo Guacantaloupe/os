@@ -20069,6 +20069,22 @@ static void desktop_shortcut_execute(compositor_state_t *state,
         render_scene(state);
         break;
     }
+    case DESKTOP_SHORTCUT_SETTINGS: {
+        if (state->dock_launcher_open) {
+            state->dock_launcher_open = 0;
+            state->dock_launcher_hover_row = -1;
+        }
+        window_menu_clear(state);
+        int settings_index = desktop_application_index_for_entry(
+            state, OS_APP_ENTRY_SETTINGS);
+        if (settings_index >= 0 &&
+            dock_application_launch(state, (uint32_t)settings_index) == 0) {
+            puts("Global shortcut Settings launched");
+            fflush(stdout);
+        }
+        render_scene(state);
+        break;
+    }
     case DESKTOP_SHORTCUT_SHOW_DESKTOP:
         desktop_show_desktop_toggle(state);
         break;
@@ -20526,12 +20542,17 @@ static void keyboard_deliver(compositor_state_t *state,
         /* User-configured bindings are matched above; these Meta chords are
          * reserved fallbacks that still participate in release suppression. */
         if (event->value == 1U && modifiers == DESKTOP_MOD_META &&
-            (code == 103U || code == 108U)) {
+            (code == 103U || code == 108U || code == 23U)) {
             desktop_shortcut_action_t reserved =
                 code == 103U ? DESKTOP_SHORTCUT_MAXIMIZE
-                             : DESKTOP_SHORTCUT_MINIMIZE;
-            if (desktop_shortcut_claim(&state->shortcuts, code, reserved))
-                window_meta_arrow_shortcut_activate(state, code);
+                : code == 108U ? DESKTOP_SHORTCUT_MINIMIZE
+                               : DESKTOP_SHORTCUT_SETTINGS;
+            if (desktop_shortcut_claim(&state->shortcuts, code, reserved)) {
+                if (reserved == DESKTOP_SHORTCUT_SETTINGS)
+                    desktop_shortcut_execute(state, reserved);
+                else
+                    window_meta_arrow_shortcut_activate(state, code);
+            }
             return;
         }
         if (!state->dock_launcher_open && !state->dock_group_entry_id &&

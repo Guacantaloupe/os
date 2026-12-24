@@ -3,7 +3,8 @@ param(
     [string]$KernelImage,
     [switch]$Snap,
     [switch]$SnapPicker,
-    [switch]$SplitResize
+    [switch]$SplitResize,
+    [switch]$SettingsShortcut
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -34,8 +35,10 @@ $disk = Join-Path $run 'data-gpt.img'
 if ($LASTEXITCODE) { throw 'Seed creation failed' }
 & python scripts/make-os-data-gpt-image.py --seed $seed --output $disk
 if ($LASTEXITCODE) { throw 'GPT creation failed' }
-if (@([bool]$Snap, [bool]$SnapPicker, [bool]$SplitResize).Where({ $_ }).Count -gt 1) { throw 'Choose one window test.' }
-$testMode = if ($SplitResize) { @{ SplitResizeTest = $true } } `
+if (@([bool]$Snap, [bool]$SnapPicker, [bool]$SplitResize,
+        [bool]$SettingsShortcut).Where({ $_ }).Count -gt 1) { throw 'Choose one window test.' }
+$testMode = if ($SettingsShortcut) { @{ SettingsShortcutTest = $true } } `
+    elseif ($SplitResize) { @{ SplitResizeTest = $true } } `
     elseif ($SnapPicker) { @{ SnapPickerTest = $true } } `
     elseif ($Snap) { @{ WindowSnapTest = $true } } else { @{ NativeWindowControlsTest = $true } }
 & .\scripts\run-wayland-qemu.ps1 -BaseEsp $base -KernelImage $KernelImage `
@@ -43,5 +46,9 @@ $testMode = if ($SplitResize) { @{ SplitResizeTest = $true } } `
     -WelcomeImage (Join-Path $run 'desktop/os-wayland-welcome.elf') `
     -InputMethodImage (Join-Path $run 'desktop/os-wayland-input-method.elf') `
     -DataDisk $disk -FileManagerOnly @testMode -StageLabel "controls-$label" -WaitSeconds 240
-if ($LASTEXITCODE) { throw 'Native window controls QEMU test failed' }
-Write-Output "Native window controls test passed. Artifacts: $run"
+if ($LASTEXITCODE) { throw 'Desktop window/shortcut QEMU test failed' }
+if ($SettingsShortcut) {
+    Write-Output "Settings shortcut test passed. Artifacts: $run"
+} else {
+    Write-Output "Native window controls test passed. Artifacts: $run"
+}
