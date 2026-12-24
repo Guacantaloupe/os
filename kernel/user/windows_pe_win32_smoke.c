@@ -1575,6 +1575,56 @@ cleanup:
     return 1;
 }
 
+__attribute__((used)) int win32_fat_metadata_test(void) {
+    static const char pass_message[] = "Win32 FAT metadata bridge PASS\n";
+    static const uint16_t path[] = L"/ext/fat/win32-fat-metadata.txt";
+    static const uint64_t expected_write_value = 133444736000000000ULL;
+    win32_file_time_t creation = {0, 0};
+    win32_file_time_t access = {0, 0};
+    win32_file_time_t write = {0, 0};
+    win32_file_time_t expected_write =
+        win32_test_filetime_unpack(expected_write_value);
+    uint32_t written = 0;
+    int ok = 0;
+
+    if (!win32_find_test_make_file(path)) return 0;
+    void *handle = CreateFileW(path, WIN32_GENERIC_WRITE, 0, 0,
+                               WIN32_OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) goto cleanup;
+    if (!GetFileTime(handle, &creation, &access, &write) ||
+        (creation.dwLowDateTime == 0U && creation.dwHighDateTime == 0U) ||
+        (access.dwLowDateTime == 0U && access.dwHighDateTime == 0U) ||
+        (write.dwLowDateTime == 0U && write.dwHighDateTime == 0U))
+        goto cleanup;
+    SetLastError(0);
+    if (!SetFileTime(handle, 0, 0, &expected_write) || GetLastError() != 0U)
+        goto cleanup;
+    if (!GetFileTime(handle, &creation, &access, &write) ||
+        win32_test_filetime_pack(&write) != expected_write_value)
+        goto cleanup;
+    SetLastError(0);
+    if (!SetFileAttributesW(path, WIN32_FILE_ATTRIBUTE_READONLY) ||
+        GetLastError() != 0U ||
+        GetFileAttributesW(path) != WIN32_FILE_ATTRIBUTE_READONLY)
+        goto cleanup;
+    SetLastError(0);
+    if (!SetFileAttributesW(path, WIN32_FILE_ATTRIBUTE_NORMAL) ||
+        GetLastError() != 0U || GetFileAttributesW(path) != 0x20U)
+        goto cleanup;
+    ok = 1;
+
+cleanup:
+    if (handle != WIN32_INVALID_HANDLE_VALUE) (void)CloseHandle(handle);
+    (void)SetFileAttributesW(path, WIN32_FILE_ATTRIBUTE_NORMAL);
+    (void)DeleteFileW(path);
+    if (!ok) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_find_ex_test(void) {
     static const char pass_message[] = "Win32 FindFirstFileEx bridge PASS\n";
     static const uint16_t path[] = L"/ext/win32-findex.txt";
@@ -1732,6 +1782,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_get_file_time_test()) return 0;
     if (!win32_set_file_time_test()) return 0;
     if (!win32_set_attributes_test()) return 0;
+    if (!win32_fat_metadata_test()) return 0;
     return 1;
 }
 

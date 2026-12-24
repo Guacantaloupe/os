@@ -130,20 +130,28 @@ compatibility. The machine-readable component inventory is
   /fatfs-metadata-test.txt on the root FAT12 volume, first asserts its initial
   mtime is greater than 1700000000, sets mtime=1700000000, reads it back,
   toggles read-only and restores write mode, removes the file, and prints
-  `storage: FatFs VFS timestamp/attribute PASS`. Two full QEMU boots with the
-  realtime hook passed the marker, UCRT-loaded-15-modules/PASS, M9/M10 with no
+  `storage: FatFs VFS timestamp/attribute PASS`. x86-64 boot also registers the
+  same drive 0 at the nested mount `/ext/fat`, so the `/ext`-scoped Win32 smoke
+  can reach FAT. Its new win32_fat_metadata_test creates
+  /ext/fat/win32-fat-metadata.txt, checks nonzero initial GetFileTime, writes
+  LastWrite FILETIME 133444736000000000 (Unix 1700000000) and reads it back,
+  sets read-only and observes 0x1, restores NORMAL and observes 0x20, then
+  removes the file, printing `Win32 FAT metadata bridge PASS`. Two full QEMU
+  boots passed the FAT markers, existing Win32/UCRT markers, M9/M10 with no
   panic or result mismatch; the AArch64 kernel compiled. Evidence:
-  build/fatfs-rtc/run-fatfs-rtc-pass1.log and pass2.log,
-  serial-fatfs-rtc-pass1.log and pass2.log, build/kernel-fatfs-rtc.log,
-  build/aarch64-kernel-fatfs-rtc.log, and the
-  build/fatfs-rebuild-{x86,aarch64}.err logs. Limits: get_fattime uses fixed
-  UTC and returns 0 if the RTC is unavailable; FAT timestamps have two-second
-  resolution, atime/ctime derive from mtime and birthtime is zero; f_utime
-  writes only mtime; fatfs_fstat still reports zero times; Win32 GetFileTime/
-  SetFileTime/SetFileAttributes on FAT paths were not end-to-end tested because
-  the Win32 smoke scope remains /ext; FAT FindFirst attributes come from
-  kernel32 enumeration/vfs_stat, not directly from DIR entries; AArch64 FAT
-  timestamps were compile-checked only, not runtime-tested.
+  build/win32-fat/run-win32-fat-pass1.log and pass2.log,
+  serial-win32-fat-pass1.log and pass2.log, build/kernel-win32-fat.log,
+  build/win32-fat-smoke-build.log, build/fatfs-rtc/run-fatfs-rtc-pass1.log and
+  pass2.log, build/kernel-fatfs-rtc.log, build/aarch64-kernel-fatfs-rtc.log,
+  and the build/fatfs-rebuild-{x86,aarch64}.err logs. Limits: get_fattime uses
+  fixed UTC and returns 0 if the RTC is unavailable; FAT timestamps have
+  two-second resolution, atime/ctime derive from mtime and birthtime is zero;
+  f_utime/Win32 SetFileTime write only mtime; fatfs_fstat still reports zero
+  times; Win32 tests do not cover FindFirst read-only attributes or directory
+  times; `/ext/fat` is a boot-time nested mount and does not appear in the
+  lwext4 /ext enumeration; FAT FindFirst attributes come from kernel32
+  enumeration/vfs_stat, not directly from DIR entries; AArch64 FAT timestamps
+  were compile-checked only and there is no AArch64 Win32 personality.
 - The Win32 user-mode file subset now exports `GetFileAttributesExW` and
   `GetFileAttributesExA`. `win32_find.h` defines the AMD64 36-byte
   `win32_file_attribute_data_t` layout; the shim reuses `FindFirstFileW` to copy

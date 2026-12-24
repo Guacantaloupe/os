@@ -2605,9 +2605,11 @@ void kmain(void) {
     if (cherryusb_osal_selftest() != 0)
         kpanic("CherryUSB OSAL startup check failed");
     kprintf("CherryUSB OSAL sem/mutex/mqueue wakeup PASS\n");
+    int fat_root_mounted = 0;
     if (bootdisk_register_module("fs:fat-demo", 0) == 0) {
         FRESULT fat_result = fatfs_mount_root();
         if (fat_result == FR_OK && fatfs_vfs_register_root() == 0) {
+            fat_root_mounted = 1;
             kprintf("storage: FatFs FAT12 RAM boot volume mounted at /\n");
             if (verify_fatfs_vfs_metadata("/fatfs-metadata-test.txt") == 0)
                 kprintf("storage: FatFs VFS timestamp/attribute PASS\n");
@@ -2636,6 +2638,8 @@ void kmain(void) {
         kprintf("storage: lwext4 ext volume mounted read-write on RAM at /ext\n");
         if (prepare_home_directory("/ext/home") != 0)
             kprintf("storage: volatile home directory unavailable\n");
+        if (fat_root_mounted && fatfs_vfs_register_drive(0U, "/ext/fat") == 0)
+            kprintf("storage: boot FAT volume mounted at /ext/fat\n");
         if (verify_lwext4_vfs_write("/ext/.lwext4-write-check") == 0)
             kprintf("storage: lwext4 VFS create/write/sync/read/unlink PASS\n");
         else
