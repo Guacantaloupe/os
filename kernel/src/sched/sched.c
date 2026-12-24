@@ -1303,8 +1303,13 @@ thread_t *thread_create_windows_x64_user(const char *name, uint64_t user_rip,
     path_buffer[image_path_length] = 0;
     command_line[image_path_length] = 0;
     uint16_t *environment = command_line + image_path_length + 1U;
-    environment[0] = 0;
-    environment[1] = 0;
+    /* The bounded image path leaves ample room in the parameter page for this
+     * minimal Win32 environment. Values use the current OS filesystem
+     * namespace; this is not a Windows drive-letter environment model. */
+    static const char win32_default_environment[] =
+        "PATH=/ext\0TEMP=/ext\0TMP=/ext\0USERPROFILE=/ext\0";
+    for (size_t i = 0; i < sizeof(win32_default_environment); ++i)
+        environment[i] = (uint8_t)win32_default_environment[i];
     *parameters = (win64_process_parameters_t){
         .maximum_length = PAGE_SIZE,
         .length = (uint32_t)sizeof(*parameters),

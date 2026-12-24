@@ -17,6 +17,11 @@ compatibility. The machine-readable component inventory is
   PE smoke checks ANSI file attributes, file open and the ANSI command line
   alongside the UTF-16 path; general ANSI CRT startup, code pages and arbitrary
   `.exe` compatibility remain outside this slice.
+- Win32 process parameters now include a minimal environment block with
+  `PATH=/ext`, `TEMP=/ext`, `TMP=/ext` and `USERPROFILE=/ext`, and the shim
+  implements `GetEnvironmentVariableW`/`GetEnvironmentVariableA`. Environment
+  lookup is case-insensitive; the ANSI conversion is ASCII-only. These paths use
+  the current OS filesystem namespace rather than Windows drive letters.
 - Wine and Proton sources are not vendored or built. The Linux ELF ABI is still
   a limited slice, so it does not yet provide the process, signal, threading,
   filesystem, and POSIX services needed by a broad Wine port.

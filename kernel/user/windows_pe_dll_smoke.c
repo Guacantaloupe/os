@@ -7,6 +7,7 @@
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
 #define WIN32_ERROR_PROC_NOT_FOUND 127U
 #define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
+#define WIN32_ERROR_ENVVAR_NOT_FOUND 203U
 #define WIN32_ERROR_INVALID_PARAMETER 87U
 #define WIN32_ERROR_NO_UNICODE_TRANSLATION 1113U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
@@ -738,6 +739,88 @@ __declspec(dllexport) void *CreateFileA(
     return CreateFileW(wide_path, desired_access, share_mode,
                        security_attributes, creation_disposition,
                        flags_and_attributes, template_file);
+}
+
+static int win32_environment_char_equal(uint16_t left, uint16_t right) {
+    if (left >= 'a' && left <= 'z') left = (uint16_t)(left - 32U);
+    if (right >= 'a' && right <= 'z') right = (uint16_t)(right - 32U);
+    return left == right;
+}
+
+static int win32_environment_name_equals(const uint16_t *entry,
+                                         const uint16_t *name) {
+    for (uint32_t i = 0;; ++i) {
+        if (!name[i]) return entry[i] == '=';
+        if (!entry[i]) return 0;
+        if (!win32_environment_char_equal(entry[i], name[i])) return 0;
+    }
+}
+
+__declspec(dllexport) uint32_t GetEnvironmentVariableW(
+    const uint16_t *name, uint16_t *buffer, uint32_t size) {
+    if (!name || !name[0]) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint16_t *environment = GetEnvironmentStringsW();
+    if (!environment) {
+        SetLastError(WIN32_ERROR_ENVVAR_NOT_FOUND);
+        return 0;
+    }
+    uint16_t *entry = environment;
+    while (*entry) {
+        if (win32_environment_name_equals(entry, name)) {
+            uint16_t *value = entry;
+            while (*value != '=') ++value;
+            ++value;
+            uint32_t length = 0;
+            while (value[length]) ++length;
+            if (!buffer || !size) return length;
+            if (size <= length) {
+                SetLastError(WIN32_ERROR_INSUFFICIENT_BUFFER);
+                return length;
+            }
+            for (uint32_t i = 0; i < length; ++i) buffer[i] = value[i];
+            buffer[length] = 0;
+            return length;
+        }
+        while (*entry) ++entry;
+        ++entry;
+    }
+    SetLastError(WIN32_ERROR_ENVVAR_NOT_FOUND);
+    return 0;
+}
+
+__declspec(dllexport) uint32_t GetEnvironmentVariableA(
+    const char *name, char *buffer, uint32_t size) {
+    uint16_t wide_name[260];
+    uint16_t wide_value[1024];
+    if (win32_ansi_path_to_wide(
+            name, wide_name,
+            (uint32_t)(sizeof(wide_name) / sizeof(wide_name[0]))) != 0)
+        return 0;
+    uint32_t length = GetEnvironmentVariableW(
+        wide_name, wide_value,
+        (uint32_t)(sizeof(wide_value) / sizeof(wide_value[0])));
+    if (!length) return 0;
+    if (length >= (uint32_t)(sizeof(wide_value) / sizeof(wide_value[0]))) {
+        SetLastError(WIN32_ERROR_INSUFFICIENT_BUFFER);
+        return length;
+    }
+    if (!buffer || !size) return length;
+    if (size <= length) {
+        SetLastError(WIN32_ERROR_INSUFFICIENT_BUFFER);
+        return length;
+    }
+    for (uint32_t i = 0; i < length; ++i) {
+        if (wide_value[i] > 0x7FU) {
+            SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+            return 0;
+        }
+        buffer[i] = (char)wide_value[i];
+    }
+    buffer[length] = 0;
+    return length;
 }
 
 __declspec(dllexport) int ReadFile(void *handle, void *buffer,

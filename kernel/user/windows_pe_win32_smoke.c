@@ -6,6 +6,12 @@ __declspec(align(2)) __declspec(dllexport) const uint16_t readme_path[] = {
     '/', 'e', 'x', 't', '/', 'R', 'E', 'A', 'D', 'M', 'E', '.', 'T', 'X', 'T', 0
 };
 __declspec(dllexport) const char readme_path_ansi[] = "/ext/README.TXT";
+__declspec(dllexport) const char env_name_ansi[] = "TEMP";
+__declspec(align(2)) __declspec(dllexport) const uint16_t env_name_wide[] = {
+    'T', 'E', 'M', 'P', 0
+};
+__declspec(dllexport) char env_value_ansi[8];
+__declspec(align(2)) __declspec(dllexport) uint16_t env_value_wide[8];
 __declspec(align(2)) __declspec(dllexport) const uint16_t null_device_path[] = {
     '\\', '\\', '.', '\\', 'N', 'U', 'L', 0
 };
@@ -201,6 +207,28 @@ __attribute__((naked)) void pe_win32_smoke_entry(void) {
         "jne 9f\n\t"
         "orl $32768, %r12d\n\t"
         "9:\n\t"
+        "leaq env_name_ansi(%rip), %rcx\n\t"
+        "leaq env_value_ansi(%rip), %rdx\n\t"
+        "movl $8, %r8d\n\t"
+        "callq GetEnvironmentVariableA\n\t"
+        "cmpl $4, %eax\n\t"
+        "jne 10f\n\t"
+        "cmpl $0x7478652f, env_value_ansi(%rip)\n\t"
+        "jne 10f\n\t"
+        "orl $65536, %r12d\n\t"
+        "10:\n\t"
+        "leaq env_name_wide(%rip), %rcx\n\t"
+        "leaq env_value_wide(%rip), %rdx\n\t"
+        "movl $8, %r8d\n\t"
+        "callq GetEnvironmentVariableW\n\t"
+        "cmpl $4, %eax\n\t"
+        "jne 11f\n\t"
+        "cmpl $0x0065002f, env_value_wide(%rip)\n\t"
+        "jne 11f\n\t"
+        "cmpl $0x00740078, env_value_wide+4(%rip)\n\t"
+        "jne 11f\n\t"
+        "orl $131072, %r12d\n\t"
+        "11:\n\t"
         "leaq denied_probe(%rip), %rdi\n\t"
         "xorl %eax, %eax\n\t" /* native SYS_DEBUG_LOG is not Win32 ABI */
         "syscall\n\t"

@@ -75,6 +75,10 @@ KERNEL_WIN32_IMPORT const uint16_t *GetCommandLineW(void);
 KERNEL_WIN32_IMPORT const char *GetCommandLineA(void);
 KERNEL_WIN32_IMPORT uint16_t *GetEnvironmentStringsW(void);
 KERNEL_WIN32_IMPORT win32_bool_t FreeEnvironmentStringsW(uint16_t *environment);
+KERNEL_WIN32_IMPORT win32_dword_t GetEnvironmentVariableW(
+    const uint16_t *name, uint16_t *buffer, win32_dword_t size);
+KERNEL_WIN32_IMPORT win32_dword_t GetEnvironmentVariableA(
+    const char *name, char *buffer, win32_dword_t size);
 KERNEL_WIN32_IMPORT win32_dword_t GetFileAttributesW(const uint16_t *path);
 KERNEL_WIN32_IMPORT win32_dword_t GetFileAttributesA(const char *path);
 KERNEL_WIN32_IMPORT win32_bool_t DeleteFileW(const uint16_t *path);

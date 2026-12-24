@@ -4,6 +4,7 @@
 
 ## 2026-12-23 更新
 
+- Win32 用户态兼容层进一步提供 `GetEnvironmentVariableA/W`，并在 Win32 进程参数环境块中设置最小兼容变量 `PATH=/ext`、`TEMP=/ext`、`TMP=/ext`、`USERPROFILE=/ext`。启动期 PE Win32 自检已覆盖 `TEMP` 的 ANSI/UTF-16 查询，结果低位扩展到 `0x3FFFF` 后通过；环境值使用当前 OS 文件系统命名空间，不是 Windows 盘符模型。证据见 `build/win32-ansi/win32-ansi-qemu-serial.log`。
 - Win32 用户态兼容层增加 ANSI 命令行接口和路径封装：`GetCommandLineA`、`GetFileAttributesA`、`CreateFileA`、`DeleteFileA`、`MoveFileA`。转换仅支持 ASCII，非 ASCII 输入以 `ERROR_NO_UNICODE_TRANSLATION` 拒绝；底层复用现有 UTF-16 Win32 系统调用。启动期 PE Win32 自检已覆盖 ANSI 文件属性、文件打开和命令行访问，`windows-pe-win32-smoke.exe` 的结果位扩展到 `0xFFFF` 后通过；证据见 `build/win32-ansi/win32-ansi-qemu-serial.log`。这不是通用 ANSI CRT 或任意 `.exe` 兼容。
 - 左右分屏的 configure 携带共同版本。合成器在首个提交后最多等待 100 ms，以便两个窗口同帧显示；超时恢复呈现，锁屏立即显示。宿主测试和 x86-64 QEMU 拖动、替换、键盘调整及取消测试通过，AArch64 桌面编译通过。通用多窗口事务仍待实现。
 
