@@ -1088,6 +1088,14 @@ static int runner_service_one_deferred(uint32_t timer) {
 }
 
 static int runner_service_one_work(void) {
+    /* Delayed-work timers are tracked as delayed work items, not as ordinary
+     * timer_list entries. The guest may be idle between callbacks, so the
+     * active loop must mature expired delayed work before taking a work item;
+     * otherwise service_timers() only runs when some other event steps the
+     * guest and a timer-only driver never wakes. */
+    if (driver_compat_linux_shim_service_timers(
+            &binding, runner_active_guest) != 0)
+        return -1;
     int timer = runner_service_one_deferred(1U);
     if (timer < 0) return timer;
     int work = runner_service_one_deferred(0U);

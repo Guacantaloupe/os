@@ -1123,3 +1123,36 @@ do not consume a new record for a busy guest lock word.
 multiple readers, failed trylocks and nested IRQ save/restore. The real Ubuntu
 `e1000.ko` QEMU regression also covers initialization, DHCP and unload.
 Blocking contention and multiple concurrent guest CPUs remain unimplemented.
+
+### Linux delayed-work timers in the active runner loop
+
+`scripts/test-linux-delayed-work-ko-qemu.ps1` now runs a synthetic Ubuntu
+6.8.0-31 delayed-work module through the generic Ring 3 runner. The fixture
+uses exact `work_struct`, `timer_list` and `delayed_work` layouts, allocates a
+custom workqueue, calls `init_timer_key` with the imported
+`delayed_work_timer_fn` thunk and `TIMER_IRQSAFE`, queues a long-delay work
+and cancels it synchronously, then queues a one-jiffy work. Its only work
+callback is at guest `.text` offset zero. `cleanup_module` requires exactly one
+callback and destroys the queue; the generic runner then reports the module
+initialized, ran, executed its unload path, and released resources.
+
+The test exposed a runner-active-loop gap. Delayed-work timers are tracked as
+work items, not as ordinary `timer_list` entries, and `service_timers()` ran
+only while some other event stepped the guest. A timer-only module therefore
+never matured delayed work while idle. `runner_service_one_work()` now calls
+`driver_compat_linux_shim_service_timers()` before taking ordinary timers or
+work, so every active-loop iteration and the pre-stop work drain advance
+delayed work. The existing workqueue `.ko` QEMU regression still passes after
+this change.
+
+Two delayed-work QEMU runs pass; evidence is in
+`build/linux-delayed-work-ko-pass1.log`,
+`build/linux-delayed-work-ko-pass2.log`,
+`build/linux-ko-delayed-work-test/serial-pass1.log`,
+`build/linux-ko-delayed-work-test/serial-pass2.log`, and the workqueue
+regression in `build/linux-ko-workqueue-regression-round62.log`. The tests use
+the latest kernel image and temporarily staged current Win32 test modules in
+`esp` (restored afterward). Limits: one delayed work with queue/cancel/requeue
+and expiry; `mod_delayed_work_on`, `flush_delayed_work`, delayed use of
+`system_wq`, multiple CPUs, real hardware drivers, the group runner, and the
+AArch64-host `.ko` runner remain unverified.
