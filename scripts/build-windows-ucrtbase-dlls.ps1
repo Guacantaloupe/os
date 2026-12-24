@@ -97,7 +97,7 @@ $sets = @(
                    'wcscmp', 'wcscpy', 'wcscspn', 'wcslen', 'wcsncat',
                    'wcsncmp', 'wcsncpy', 'wcsnlen', 'wcsrchr', 'wcsspn',
                    'wcsstr', 'wmemchr', 'wmemcmp', 'wmemcpy', 'wmemmove',
-                   'wmemset') },
+                   'wmemset', '_wcsdup', 'wcsdup', '_wcslwr', '_wcsupr') },
     @{ Name = 'api-ms-win-crt-math-l1-1-0'; Base = '0x206000000';
        Exports = @('__setusermatherr') },
     @{ Name = 'api-ms-win-crt-environment-l1-1-0'; Base = '0x207000000';
@@ -110,7 +110,7 @@ $sets = @(
        Exports = @('atof', 'atoi', 'atol', 'atoll', 'strtod', 'strtof',
                    'strtol', 'strtoll', 'strtoul', 'strtoull',
                    'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',
-                   'wcstoull') }
+                   'wcstoull', '_wtof', '_wtoi', '_wtoi64', '_wtol') }
 )
 
 foreach ($set in $sets) {
@@ -148,7 +148,9 @@ $requiredExports = @(
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
     'strrchr', 'strstr', 'strtod', 'strtof', 'strtol', 'strtoll', 'strtoul',
     'strtoull', 'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',
-    'wcstoull', '_wcsicmp', '_wcsnicmp', 'wcscat', 'wcschr', 'wcscmp',
+    'wcstoull', '_wtof', '_wtoi', '_wtoi64', '_wtol', '_wcsicmp',
+    '_wcsnicmp', '_wcsdup', 'wcsdup', '_wcslwr', '_wcsupr', 'wcscat',
+    'wcschr', 'wcscmp',
     'wcscpy', 'wcscspn', 'wcslen', 'wcsncat', 'wcsncmp', 'wcsncpy',
     'wcsnlen', 'wcsrchr', 'wcsspn', 'wcsstr', 'wmemchr', 'wmemcmp',
     'wmemcpy', 'wmemmove', 'wmemset'

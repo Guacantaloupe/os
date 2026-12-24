@@ -1948,6 +1948,51 @@ UCRT_API float __cdecl wcstof(const wchar_t *text, wchar_t **endptr) {
     return result;
 }
 
+UCRT_API int __cdecl _wtoi(const wchar_t *text) {
+    return (int)wcstol(text, 0, 10);
+}
+
+UCRT_API long __cdecl _wtol(const wchar_t *text) {
+    return wcstol(text, 0, 10);
+}
+
+UCRT_API long long __cdecl _wtoi64(const wchar_t *text) {
+    return wcstoll(text, 0, 10);
+}
+
+UCRT_API double __cdecl _wtof(const wchar_t *text) {
+    return wcstod(text, 0);
+}
+
+UCRT_API wchar_t *__cdecl _wcsdup(const wchar_t *text) {
+    if (!text) return 0;
+    size_t length = wcslen(text);
+    wchar_t *copy = (wchar_t *)malloc((length + 1U) * sizeof(wchar_t));
+    if (!copy) return 0;
+    for (size_t i = 0; i <= length; ++i) copy[i] = text[i];
+    return copy;
+}
+
+UCRT_API wchar_t *__cdecl wcsdup(const wchar_t *text) {
+    return _wcsdup(text);
+}
+
+UCRT_API wchar_t *__cdecl _wcslwr(wchar_t *text) {
+    if (!text) return 0;
+    for (wchar_t *cursor = text; *cursor; ++cursor)
+        if (*cursor >= L'A' && *cursor <= L'Z')
+            *cursor = (wchar_t)(*cursor + (L'a' - L'A'));
+    return text;
+}
+
+UCRT_API wchar_t *__cdecl _wcsupr(wchar_t *text) {
+    if (!text) return 0;
+    for (wchar_t *cursor = text; *cursor; ++cursor)
+        if (*cursor >= L'a' && *cursor <= L'z')
+            *cursor = (wchar_t)(*cursor - (L'a' - L'A'));
+    return text;
+}
+
 static void ucrt_write_integer(ucrt_writer_t *writer, uint64_t value,
                                unsigned base, int upper, int negative,
                                int plus, int space, int alternate, int left,

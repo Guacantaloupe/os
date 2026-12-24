@@ -429,6 +429,38 @@ static const char *ucrt_wide_numeric_check(void) {
     return 0;
 }
 
+static const char *ucrt_wide_helper_check(void) {
+    if (_wtoi(L" -123tail") != -123) return "_wtoi";
+    if (_wtol(L"123456789") != 123456789L) return "_wtol";
+    if (_wtoi64(L"4294967296") != 4294967296LL) return "_wtoi64";
+    if (_wtof(L"3.5x") != 3.5) return "_wtof";
+    wchar_t lower[16];
+    if (wcscpy(lower, L"MiXeD 123") != lower || _wcslwr(lower) != lower ||
+        wcscmp(lower, L"mixed 123") != 0)
+        return "_wcslwr";
+    wchar_t upper[16];
+    if (wcscpy(upper, L"MiXeD 123") != upper || _wcsupr(upper) != upper ||
+        wcscmp(upper, L"MIXED 123") != 0)
+        return "_wcsupr";
+    const wchar_t source[16] = L"wide copy";
+    wchar_t *copy = _wcsdup(source);
+    if (!copy || copy == source || wcscmp(copy, source) != 0) {
+        free(copy);
+        return "_wcsdup";
+    }
+    free(copy);
+    wchar_t second[16];
+    wcscpy(second, L"second copy");
+    wchar_t *second_copy = wcsdup(second);
+    if (!second_copy || second_copy == second ||
+        wcscmp(second_copy, second) != 0) {
+        free(second_copy);
+        return "wcsdup";
+    }
+    free(second_copy);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -480,6 +512,9 @@ int main(int argc, char **argv) {
     const char *wide_numeric_error = ucrt_wide_numeric_check();
     if (wide_numeric_error) return fail(wide_numeric_error);
     printf("ucrt features: wide numeric\n");
+    const char *wide_helper_error = ucrt_wide_helper_check();
+    if (wide_helper_error) return fail(wide_helper_error);
+    printf("ucrt features: wide helpers\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");
