@@ -68,9 +68,10 @@ $sets = @(
     @{ Name = 'api-ms-win-crt-stdio-l1-1-0'; Base = '0x201000000';
        Exports = @('__acrt_iob_func', '__p__commode', '__p__fmode',
                    '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
-                   '__stdio_common_vsprintf', 'fclose', 'feof', 'ferror',
-                   'fflush', 'fgetc', 'fgets', 'fopen', 'fputc', 'fputs',
-                   'fread', 'fwrite', 'puts', 'setvbuf') },
+                   '__stdio_common_vsprintf', 'clearerr', 'fclose', 'feof',
+                   'ferror', 'fflush', 'fgetc', 'fgets', 'fopen', 'fputc',
+                   'fputs', 'fread', 'fseek', 'ftell', 'fwrite', 'puts',
+                   'rewind', 'setvbuf') },
     @{ Name = 'api-ms-win-crt-runtime-l1-1-0'; Base = '0x202000000';
        Exports = @('__p___argc', '__p___argv', '__p___wargv', '_cexit',
                    '_configure_narrow_argv', '_configure_wide_argv',
@@ -121,11 +122,12 @@ $requiredExports = @(
     '_initialize_narrow_environment', '_initialize_wide_environment',
     '_initterm', '_initterm_e', '_set_app_type',
     '_set_invalid_parameter_handler', '_set_new_mode', '_tzset',
-    'abort', 'calloc', 'exit', 'fclose', 'feof', 'ferror', 'fflush',
-    'fgetc', 'fgets', 'fopen', 'free', 'fputc', 'fputs', 'fread', 'fwrite',
-    'malloc', 'memchr', 'memcmp', 'memcpy', 'memmove', 'memset', 'puts',
-    'setvbuf', 'signal', 'strcat', 'strchr', 'strcmp', 'strcpy', 'strlen',
-    'strncat', 'strncmp', 'strncpy', 'strnlen', 'strrchr', 'strstr'
+    'abort', 'calloc', 'clearerr', 'exit', 'fclose', 'feof', 'ferror', 'fflush',
+    'fgetc', 'fgets', 'fopen', 'free', 'fputc', 'fputs', 'fread', 'fseek',
+    'ftell', 'fwrite', 'malloc', 'memchr', 'memcmp', 'memcpy', 'memmove',
+    'memset', 'puts', 'rewind', 'setvbuf', 'signal', 'strcat', 'strchr',
+    'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
+    'strrchr', 'strstr'
 )
 if ($ucrtReport -notmatch '(?m)^Format: COFF-x86-64\s*$' -or
     $ucrtReport -notmatch 'IMAGE_FILE_DLL') {

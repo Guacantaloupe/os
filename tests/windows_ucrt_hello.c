@@ -65,10 +65,44 @@ static const char *ucrt_file_io_check(void) {
     file = fopen(path, "r");
     if (!file) return "fopen read";
     char buffer[64];
+    if (ftell(file) != 0) {
+        fclose(file);
+        return "ftell start";
+    }
+    if (fseek(file, 0, SEEK_END) != 0) {
+        fclose(file);
+        return "fseek end";
+    }
+    if (ftell(file) != 22) {
+        fclose(file);
+        return "ftell end";
+    }
+    if (fgetc(file) != EOF) {
+        fclose(file);
+        return "fgetc at end";
+    }
+    if (!feof(file)) {
+        fclose(file);
+        return "feof at end";
+    }
+    clearerr(file);
+    if (feof(file)) {
+        fclose(file);
+        return "clearerr";
+    }
+    rewind(file);
+    if (ftell(file) != 0) {
+        fclose(file);
+        return "rewind";
+    }
     if (!fgets(buffer, sizeof(buffer), file) ||
         strcmp(buffer, "ucrt file line\n") != 0) {
         fclose(file);
         return "fgets";
+    }
+    if (ftell(file) != 15) {
+        fclose(file);
+        return "ftell after fgets";
     }
     if (fgetc(file) != 'x') {
         fclose(file);
@@ -180,6 +214,7 @@ int main(int argc, char **argv) {
     const char *file_error = ucrt_file_io_check();
     if (file_error) return fail(file_error);
     printf("ucrt features: file io\n");
+    printf("ucrt features: file seek\n");
 
     printf("ucrt features: PASS\n");
     return 0;

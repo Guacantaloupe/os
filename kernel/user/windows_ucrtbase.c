@@ -885,6 +885,65 @@ UCRT_API size_t __cdecl fread(void *buffer, size_t size, size_t count,
     return (size_t)(done / (uint64_t)size);
 }
 
+UCRT_API int __cdecl fseek(void *stream, long offset, int origin) {
+    ucrt_stream_t *file = ucrt_stream_resolve(stream);
+    if (!file || origin < 0 || origin > 2) return -1;
+    void *handle = ucrt_stream_handle(file);
+    if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        file->error = 1;
+        return -1;
+    }
+    int64_t distance = (int64_t)offset;
+    if (!SetFilePointerEx(handle, &distance, 0, (uint32_t)origin)) {
+        file->error = 1;
+        return -1;
+    }
+    file->eof = 0;
+    return 0;
+}
+
+UCRT_API long __cdecl ftell(void *stream) {
+    ucrt_stream_t *file = ucrt_stream_resolve(stream);
+    if (!file) return -1;
+    void *handle = ucrt_stream_handle(file);
+    if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        file->error = 1;
+        return -1;
+    }
+    int64_t distance = 0;
+    int64_t position = 0;
+    if (!SetFilePointerEx(handle, &distance, &position, 1U)) {
+        file->error = 1;
+        return -1;
+    }
+    if (position < 0 || position > 0x7FFFFFFFLL) return -1;
+    return (long)position;
+}
+
+UCRT_API void __cdecl rewind(void *stream) {
+    ucrt_stream_t *file = ucrt_stream_resolve(stream);
+    if (!file) return;
+    void *handle = ucrt_stream_handle(file);
+    if (!handle || handle == UCRT_INVALID_HANDLE_VALUE) {
+        file->error = 1;
+        return;
+    }
+    int64_t distance = 0;
+    if (!SetFilePointerEx(handle, &distance, 0, 0U)) {
+        file->error = 1;
+        return;
+    }
+    file->eof = 0;
+    file->error = 0;
+}
+
+UCRT_API void __cdecl clearerr(void *stream) {
+    ucrt_stream_t *file = ucrt_stream_resolve(stream);
+    if (!file) return;
+    file->eof = 0;
+    file->error = 0;
+}
+
 UCRT_API int __cdecl fgetc(void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
     if (!file || !(file->flags & UCRT_STREAM_READ)) return -1;
