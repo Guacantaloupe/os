@@ -184,11 +184,52 @@ int main(void) {
     CHECK(driver_compat_x64_guest_heap_free_quiescent(
               module.instance, start_irp) == 0);
 
-    CHECK(driver_compat_windows_module_abort(&module) == 0);
+    uint64_t remove_irp = 0;
+    CHECK(driver_compat_x64_guest_heap_alloc_quiescent(
+              module.instance, 0x1A8U, &remove_irp) == 0);
+    CHECK(driver_compat_windows_module_remove_device(
+              &module, remove_irp, DRIVER_COMPAT_X64_FUEL_MAX) == 0);
+    for (uint32_t steps = 0; steps < 1000000U; ++steps) {
+        pnp_step = driver_compat_windows_module_step(&module);
+        if (pnp_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED ||
+            pnp_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_ERROR)
+            break;
+        if (pnp_step ==
+            DRIVER_COMPAT_WINDOWS_MODULE_STEP_REMOVE_DEVICE_COMPLETE)
+            break;
+    }
+    CHECK(pnp_step ==
+          DRIVER_COMPAT_WINDOWS_MODULE_STEP_REMOVE_DEVICE_COMPLETE);
+    int32_t remove_device_status = -1;
+    CHECK(module.state == DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE);
+    CHECK(driver_compat_windows_module_take_remove_device_result(
+              &module, &remove_device_status) == 0);
+    CHECK(remove_device_status == 0);
+    CHECK(context.pnp_started == 4U);
+    CHECK(driver_compat_x64_guest_heap_free_quiescent(
+              module.instance, remove_irp) == 0);
+
+    CHECK(driver_compat_windows_module_stop(
+              &module, DRIVER_COMPAT_X64_FUEL_MAX) == 0);
+    driver_compat_windows_module_step_result_t unload_step =
+        DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED;
+    for (uint32_t steps = 0; steps < 1000000U; ++steps) {
+        unload_step = driver_compat_windows_module_step(&module);
+        if (unload_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED ||
+            unload_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_ERROR)
+            break;
+        if (unload_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_STOPPED)
+            break;
+    }
+    CHECK(unload_step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_STOPPED);
+    CHECK(module.state == DRIVER_COMPAT_WINDOWS_MODULE_STOPPED);
+    CHECK(module.instance->fault == DRIVER_COMPAT_X64_FAULT_NONE);
+    CHECK(driver_compat_windows_module_destroy(&module) == 0);
+
     free(guest_storage);
     free(boundaries);
     free(instance);
     free(driver_image);
-    puts("PASS volume.sys: DriverEntry ACTIVE, AddDevice, software-only PnP START via IoForwardIrpSynchronously, and initialized FDO");
+    puts("PASS volume.sys: DriverEntry ACTIVE, AddDevice, software-only PnP START via IoForwardIrpSynchronously, PnP REMOVE and DriverUnload");
     return 0;
 }

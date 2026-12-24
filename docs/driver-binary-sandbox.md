@@ -1,11 +1,12 @@
 # 原始内核驱动二进制兼容沙箱
 
-## volume.sys 与软件 PnP START（2026-12-24）
+## volume.sys 与软件 PnP START/REMOVE（2026-12-24）
 
-本机 `volume.sys` 新增为可加载并通过软件 PnP 启动的真实 `.sys` 检查点：宿主测试加载并执行
+本机 `volume.sys` 新增为可加载并通过软件 PnP 启动/移除的真实 `.sys` 检查点：宿主测试加载并执行
 `DriverEntry`，验证 `AddDevice` 创建 FDO、附加合成 PDO，并通过
-`IRP_MN_START_DEVICE` 完成启动；x86-64 QEMU runner 也输出
-`DriverEntry completed` 与 `endpoint request service active`。
+`IRP_MN_START_DEVICE` 完成启动；宿主用例还验证软件 PnP REMOVE 与
+DriverUnload。x86-64 QEMU runner 输出 `DriverEntry completed` 与
+`endpoint request service active`。
 
 - 导入审计从 6/7 提升到 7/7，新增的 `IoForwardIrpSynchronously` 是受限 shim：
   它复用现有单 PDO 的同步完成模型，仅对 FDO/PDO 的 start/remove 请求成功返回
@@ -19,13 +20,18 @@
   SERVICING_HOSTCALL 的版本会失败。该修复同时解锁真实 AddDevice 检查。
 - 新增宿主用例 `tests/windows_volume_host_test.c`（`windows_volume`），断言
   DriverEntry ACTIVE、回调捕获、AddDevice、start device 成功和 FDO 初始化标志
-  清除；完整 host 套件通过。AArch64-host runner 只完成打包编译，未运行。
+  清除，并继续验证软件 PnP REMOVE（经 `IoForwardIrpSynchronously`）与
+  `DriverUnload`：remove 后 `pnp_started` 为 4；unload 后 guest 进入 STOPPED
+  且无 fault；随后 destroy 成功。完整 host 套件通过。AArch64-host runner 只完成
+  打包编译，未运行。
 - 当前限制：volume.sys 的非 PnP 请求由公共分派转发到下层 PDO，而 shim 只支持
-  该 PDO 的 start/remove，因此目前不能通过 volume.sys 完成设备 I/O；remove/
-  unload、非空资源/真实 bus 驱动、其它软件 PnP 驱动和硬件驱动的 QEMU 回归未
-  验证。测试使用既有完整镜像和临时 staged runner。
+  该 PDO 的 start/remove，因此目前不能通过 volume.sys 完成设备 I/O；软件 PnP
+  REMOVE 和 DriverUnload 已在宿主 DBT 用例验证，但 QEMU 中 driver manager
+  请求的有序 stop/remove/unload、非空资源/真实 bus 驱动、其它软件 PnP 驱动
+  和硬件驱动的 QEMU 回归未验证。测试使用既有完整镜像和临时 staged runner。
 
 证据见 `build/windows-driver-compat-host-round23.log`、
+`build/windows-driver-compat-host-round31.log`、
 `build/windows-volume-import-audit.txt`、
 `build/windows-volume-qemu/serial-volume.log` 和
 `build/windows-volume-qemu/run-volume.log`。

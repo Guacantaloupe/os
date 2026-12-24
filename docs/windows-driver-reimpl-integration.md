@@ -188,7 +188,7 @@ unlocks the bounded request endpoint.
 This is not a complete operating device service. Remove/power IRPs, resource
 rebalance, a real bus-driver stack, namespace, general MDL/direct or
 UserBuffer-only read/write semantics, general WDM DMA, and general WDM
-interrupt dispatch remain unavailable. Software-only PnP is supported: with no PCI/MMIO/DMA capability the runner synthesizes a guest PDO and uses empty resource lists, without adding general lower-bus dispatch or making a hardware-free driver's non-PnP I/O serviceable. A new software-PnP checkpoint is local `volume.sys`; host DBT tests complete DriverEntry, AddDevice, and software-only START_DEVICE via `IoForwardIrpSynchronously`, and the x86-64 QEMU runner reaches DriverEntry completed and endpoint request service active. Its 7 imports are fully registered (the added `IoForwardIrpSynchronously` is bounded to the synthetic-PDO start/remove path), but its non-PnP dispatch still forwards to a lower PDO not modeled by the shim. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
+interrupt dispatch remain unavailable. Software-only PnP is supported: with no PCI/MMIO/DMA capability the runner synthesizes a guest PDO and uses empty resource lists, without adding general lower-bus dispatch or making a hardware-free driver's non-PnP I/O serviceable. A new software-PnP checkpoint is local `volume.sys`; host DBT tests complete DriverEntry, AddDevice, software-only START_DEVICE via `IoForwardIrpSynchronously`, and restricted PnP REMOVE plus DriverUnload, and the x86-64 QEMU runner reaches DriverEntry completed and endpoint request service active. Its 7 imports are fully registered (the added `IoForwardIrpSynchronously` is bounded to the synthetic-PDO start/remove path), but its non-PnP dispatch still forwards to a lower PDO not modeled by the shim. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
 callback prototype is described below. The resource-list and forwarding model follows
 Microsoft's [`IRP_MN_START_DEVICE`
 contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/irp-mn-start-device)
@@ -524,14 +524,17 @@ WRITE are limited to offset zero and QUERY_INFORMATION was verified only for
 class 5. Other read/write semantics, device-control callbacks, unloading, and
 AArch64-host execution remain unexercised. Another local driver, `volume.sys`,
 now reaches ACTIVE in host DBT with all 7 imports resolved; the host test runs
-AddDevice and a software-only START_DEVICE through `IoForwardIrpSynchronously`.
+AddDevice, a software-only START_DEVICE through `IoForwardIrpSynchronously`,
+and restricted PnP REMOVE plus DriverUnload, then destroys the guest.
 The x86-64 QEMU runner accepts `manifest:driver:windows-volume` (id 65100), logs
 DriverEntry completed and endpoint request service active, and reaches M9/M10.
 Software-only PnP synthesizes a PDO with empty resource lists; host-side bus/PDO
 tagged allocations now use HALTED-permitted quiescent heap helpers. volume.sys
 non-PnP I/O is not supported because it forwards to a lower PDO that the bounded
-shim does not model; remove/unload and other software PnP drivers remain
-untested. Evidence is in `build/windows-driver-compat-host-round23.log`,
+shim does not model; QEMU manager-requested orderly stop/remove/unload and other
+software PnP drivers remain untested. Evidence is in
+`build/windows-driver-compat-host-round23.log`,
+`build/windows-driver-compat-host-round31.log`,
 `build/windows-volume-import-audit.txt`, and
 `build/windows-volume-qemu/serial-volume.log`. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
