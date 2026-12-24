@@ -1,0 +1,66 @@
+# Target application: SteamSetup.exe
+
+> Status: **blocked** as of 2026-12-24. This document records a specific user-requested target and its prerequisites. The installer has not been executed by the OS; this is not a support claim.
+
+## Exact target
+
+The requested file is `C:\Users\scree\Downloads\SteamSetup.exe` (not copied into this repository):
+
+- Size: 2,380,800 bytes
+- SHA-256: `7D3654531C32D941B8CAE81C4137FC542172BFA9635F169CB392F245A0A12BCB`
+- FileVersion/ProductVersion: `2.10.91.91`
+- ProductName: `Steam`
+- PE image: COFF i386 (`IMAGE_FILE_MACHINE_I386`), 32-bit, `IMAGE_SUBSYSTEM_WINDOWS_GUI`
+- Container: NSIS-3 Unicode installer using LZMA.
+
+## What the installer contains
+
+`7z l -slt C:\Users\scree\Downloads\SteamSetup.exe` reports the installer stub plus these payload entries (among others):
+
+- `Steam.exe` — 4,379,496 bytes; COFF i386, Windows GUI.
+- `bin\SteamService.exe` — 2,654,568 bytes; COFF i386, Windows console.
+- `uninstall.exe`
+- Public language text files under `public\steambootstrapper_*.txt`.
+- `$PLUGINSDIR\System.dll`, `nsProcess.dll`, `StdUtils.dll`, `nsDialogs.dll`, `nsExec.dll` — 32-bit NSIS plugin DLLs (architecture checked for representative DLLs).
+- Modern UI wizard bitmaps.
+
+The installer stub itself imports 166 symbols across KERNEL32.DLL (66), USER32.DLL (65), ADVAPI32.DLL (13), GDI32.DLL (8), SHELL32.DLL (6), COMCTL32.DLL (4) and ole32.dll (4). Running it therefore needs 32-bit Windows process support and a substantial Win32 GUI/installer runtime, not only a file-copy routine. `/S` silent mode still executes the same 32-bit NSIS stub and its plugins.
+
+## Current OS blockers
+
+- The native x86-64 PE loader accepts only AMD64 images: `kernel/src/arch/x86_64/pe_format.c` enforces `PE64_MACHINE_AMD64` and rejects this i386 image.
+- The native Win32 compatibility layer has no 32-bit user mode and does not provide the general Win32 GUI/installer stack (`user32`, `gdi32`, `comctl32`, `shell32`, `ole32`, NSIS plugin loading, installer script semantics).
+- There is no Wine runtime. The native-only compatibility route chosen on 2026-12-24 requires the G3 Linux userland runtime plus a pinned Wine build before general Windows userland can be attempted.
+- The embedded `Steam.exe` and `SteamService.exe` are themselves 32-bit. Even a completed installer would leave a Steam installation that needs the same 32-bit Windows runtime plus network, GUI and self-update behavior.
+
+## Compatible implementation route
+
+Under the current native-only route (no real Linux/Windows kernel compatibility VM), the maintainable path is:
+
+1. **G3**: complete the Linux userland compatibility environment and pass the Wine feasibility gate.
+2. **G5**: pin Wine and pass a 32-bit Windows/WoW64 sub-gate. That sub-gate must first run unmodified minimal 32-bit Windows console and GUI test programs and determine the exact host interfaces (including whether any 32-bit Linux personality is required). The 64-bit-only 32-bit scope decision does not cover this sub-gate; SteamSetup is the first explicitly registered 32-bit target.
+3. **SteamSetup acceptance**: run the exact hash above under Wine with 32-bit WoW64, using an isolated per-user prefix and capability-scoped filesystem access. The installation stage must be checked for silent and/or normal UI behavior, created files, registry side effects, uninstaller behavior and clean exit. The installed payload remains 32-bit; only then can a Steam launch/self-update follow-up be attempted.
+4. Add an explicit support-matrix entry only after the gate passes. Do not list SteamSetup as installable before then.
+
+This follows the roadmap decisions in [roadmap.md](../roadmap.md) and the Windows stack constraints in [windows-compatibility-stack.md](../windows-compatibility-stack.md).
+
+## Acceptance staging
+
+- **S0 — runtime**: G3 Linux runtime and Wine feasibility gate pass on x86-64 QEMU.
+- **S1 — 32-bit Windows**: an unmodified 32-bit Windows console program and a minimal GUI program run under Wine without a Linux/Windows kernel VM; crash/fault and capability boundaries are recorded.
+- **S2 — installer (primary target)**: the exact `SteamSetup.exe` hash above installs under Wine; record installer mode, files, registry, uninstaller and clean exit. Installer-invoked Steam startup may be recorded but does not by itself establish Steam runtime support.
+- **S3 — Steam launch (follow-up)**: installed `Steam.exe` starts and reaches a defined state with network and GUI requirements documented. This is a separate claim and remains blocked until verified.
+- **S4 — matrix**: only after S2 (and separately S3 if claimed) add a matrix entry with the exact file hash, Wine version, host/runtime version, architecture, prefix, evidence and limitations.
+
+S2 is the minimum answer to “install this file”. S3 is required before claiming Steam itself works.
+
+## What does not count
+
+- Extracting the NSIS payload on the host with 7-Zip and copying files into the OS is analysis/staging only, not proof that the installer runs.
+- A 64-bit Win32 loader that rejects the i386 stub does not satisfy this target.
+- A Linux or Windows VM fallback is explicitly outside the approved route; if it is reconsidered, that is a plan change, not an implementation detail.
+- A future success with a different SteamSetup hash must be re-recorded separately.
+
+## First actionable work
+
+The shortest honest path is to complete G3 and add the G5 32-bit Windows/WoW64 sub-gate. Until then, no native `kernel32`/UCRT export additions or 64-bit PE changes will make this i386 installer run. The Steam target should be prioritized only if the project chooses to move G3/G5 ahead of the current G0/G1 desktop work.

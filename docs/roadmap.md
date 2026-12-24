@@ -38,7 +38,7 @@
 5. **Windows `.sys` 与 Linux `.ko` 路线**：继续使用隔离的 Ring 3 DBT runner 和能力化设备/DMA/IRQ 边界，不把真实 `.ko`/`.sys` 装进特权内核。多模块组在共享 VM、资源所有权、事务回滚和撤销测试完成前保持禁用。
 6. **启动、更新与数据**：安装后采用 ESP + A/B 系统槽 + 持久数据分区；系统槽只读，更新写非活动槽，签名校验后再切换；ESP 保留启动所需的最小内核/引导束和恢复镜像。启动成功由用户态健康检查确认，用户态失败可回滚，内核级失败通过启动菜单或恢复镜像恢复。
 7. **账户与身份**：账户、密码、会话和权限是用户态 identity service 的职责；内核不引入 UID。每个用户有独立 home 和用户数据，管理操作、系统范围安装和更新需要管理员权限。密码使用内存困难 KDF（Argon2id），不保存明文。
-8. **首批范围**：x86-64 UEFI 和 AArch64 UEFI/ACPI（沿用现有 FDT 路径）为第一目标；不在第一轮支持 Legacy BIOS、32 位 Linux/Windows 或 AArch64 Windows 用户态。Windows `.exe`/`.sys` 第一档为 AMD64。QEMU 通过和真实硬件通过分开记录。
+8. **首批范围**：x86-64 UEFI 和 AArch64 UEFI/ACPI（沿用现有 FDT 路径）为第一目标；不在第一轮支持 Legacy BIOS、32 位 Linux/Windows 或 AArch64 Windows 用户态。Windows `.exe`/`.sys` 第一档为 AMD64；2026-12-24 登记的 SteamSetup 目标（[targets/steam-setup.md](targets/steam-setup.md)）要求 G5 增加独立的 32 位 Windows/WoW64 子门（i386 NSIS 安装器 + 32 位 Steam），该子门不在首批 64 位 gate 内；是否需要 32 位 Linux 支持由 Wine WoW64 实测决定。QEMU 通过和真实硬件通过分开记录。
 9. **兼容域路线（2026-12-24）**：采用原生兼容层路线，不把真实 Linux/Windows 内核的 VM 兼容域作为后备。Linux 用户态由本机 Linux ABI + glibc 运行时承载；Windows 用户态由 Wine 运行其上，`.sys` 由隔离的 Ring 3 NT 运行时承载。兼容范围以支持矩阵为准，不承诺任意应用或驱动；G3 的 Wine 可行性检查是 G5 的前置门。如果未来重新考虑 VM 路线，必须作为计划变更重新评审。
 
 ## 4. 工程控制面、接口与证据
@@ -107,7 +107,7 @@
 - 建立应用兼容分级：L1 为固定命令行集合（候选 bash、coreutils、grep/sed/awk、git），L2 为至少一个经过选择的 Wayland/X11 GUI 应用；L3（浏览器、办公、大型工具链）只在 L1/L2 和 syscall 覆盖达标后另设清单。
 - 每个 Linux 应用在支持矩阵中有版本、依赖运行时、启动参数、桌面集成能力和已知限制；自动测试覆盖安装、启动、文件读写、退出和重复运行。
 - 音频用户态（PipeWire/ALSA 兼容层）在 G4 的原生音频设备路径可用后接入并列项验证，不能以软件测试音代替应用音频。
-- Wine 可行性检查（G5 前置）：在固定的 Linux 运行时上构建并打包一个 pin 住的 Wine，先运行未修改的最小 Win32 控制台程序，再运行最小 Win32 GUI 程序；验证进程/线程、信号、mmap、glibc 动态加载、`wineserver`/Unix socket、文件与注册表、Wayland/XWayland、字体和干净退出。若失败，G5 不启动；不得以未声明的替代或兼容 VM 绕过。
+- Wine 可行性检查（G5 前置）：在固定的 Linux 运行时上构建并打包一个 pin 住的 Wine，先运行未修改的最小 Win32 控制台程序，再运行最小 Win32 GUI 程序；验证进程/线程、信号、mmap、glibc 动态加载、`wineserver`/Unix socket、文件与注册表、Wayland/XWayland、字体和干净退出。同时评估 32 位 Windows/WoW64 所需的宿主接口（包括是否需要 32 位 Linux 支持），产出明确的补丁/工作量记录。若失败，G5 不启动；不得以未声明的替代或兼容 VM 绕过。
 - 出口：L1 清单全部两次通过；至少一个 L2 GUI 应用在 Wayland 和 XWayland 路径上完成真实窗口/文件交互；Linux 应用不能越过其能力边界；提供固定的 Linux 运行时版本和升级/回滚路径；Wine 可行性检查有明确通过/失败记录。
 
 ### G4 — 真实硬件基线与 Linux `.ko`
@@ -125,8 +125,9 @@
 - 建立未修改 Windows 应用测试集：至少包含命令行与 GUI 两类；记录精确版本、哈希、启动参数、前缀和失败原因。Wine 应用不因“能够安装”而进入支持清单，必须完成实际工作流和干净退出。
 - 扩展 Windows `.sys` 隔离 runner 的 NT/WDM/WDF 对象、IRP、MDL/直接缓冲、异步 I/O、取消、PnP 和卸载路径；以现有 Null/Volume/StorAHCI 路径为回归基线，按驱动版本、设备 ID、功能和限制建立 profile 与负向测试。
 - 第一档 Windows 支持限定 AMD64；AArch64 Windows 用户态/驱动兼容另立项目，不在 G5 承诺。
+- 32 位 Windows/WoW64 子门（SteamSetup 目标）：SteamSetup.exe 是 i386 NSIS-3 Unicode GUI 安装器，内嵌 32 位 Steam.exe/SteamService.exe。在 G3/G5 的 Wine 上先通过未修改的最小 32 位 Win32 控制台和 GUI 程序，再运行指定哈希的 SteamSetup 安装、校验文件/注册表/卸载器，最后单独评估 Steam.exe 启动。该子门是 G5 内的独立目标，不在首轮 AMD64 64 位 gate 中，也不改变第一档支持声明；通过前不得声明 Steam 可安装或通用 32 位 Windows 支持。详细分析见 [targets/steam-setup.md](targets/steam-setup.md)。
 - DXVK/Proton 不在 G5 宣称；只有在 G6 的原生 Vulkan/GPU 通过后才建立 Windows 游戏兼容门槛。
-- 出口：一批未修改 Windows 应用完成真实工作流；选定 `.sys` 驱动在隔离 runner 中通过启动、I/O、停止/卸载和错误路径；任何支持声明都来自支持矩阵并排除未测试请求。
+- 出口：一批未修改 Windows 应用完成真实工作流；选定 `.sys` 驱动在隔离 runner 中通过启动、I/O、停止/卸载和错误路径；任何支持声明都来自支持矩阵并排除未测试请求。SteamSetup 目标按独立 32 位/WoW64 子门验收，不在 AMD64 初始出口内。
 
 ### G6 — GPU、硬件扩展与生产发布
 
@@ -148,6 +149,7 @@
 
 - **桌面巨型文件难以维护**：先建边界清单和 gate，再按应用/模块逐步抽取，不做一次性重写；新功能不得继续扩大单体。
 - **兼容性范围失控**：应用和驱动都按清单/版本/硬件逐项纳入；Linux 使用固定用户态基线，Windows 使用固定 Wine/pin，驱动按 profile；未测试即拒绝或标未支持。Wine 可行性不成立时，G5 保持未启动，只保留受限 PE/Win32/UCRT 子集；不用兼容 VM 隐瞒这一缺口。
+- **32 位 Windows/Steam 目标**：SteamSetup 是 32 位 i386 NSIS GUI 安装器，当前原生 64 位 PE/Win32 层无法执行。必须先通过 G3/G5 的 Wine/WoW64 子门；不得用宿主解包后的文件复制冒充安装，也不使用 VM 后备。
 - **GPU 难度高**：软件合成、VirtIO 和现有 framebuffer 保持可用；厂商 GPU 分任务推进，禁止以探测代替支持，也不让 GPU 阻塞桌面和系统基础 gate。
 - **`.ko`/`.sys` 隔离漏洞**：继续禁用到共享 VM、资源所有权、事务回滚和撤销测试齐全；所有设备/DMA/IRQ 通过能力 broker。
 - **启动/更新导致不可启动**：A/B、签名、健康检查、恢复镜像和启动菜单回退同时设计；先实现并测试回滚，再开放正式更新。
