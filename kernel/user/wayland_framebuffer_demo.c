@@ -38,6 +38,8 @@
 #include "desktop_icon_layout.h"
 #include "desktop_file_icons.h"
 #include "desktop_launcher_layout.h"
+#include "desktop_launcher_sections.h"
+#include "desktop_recent_apps.h"
 #include "desktop_installed_catalog.h"
 #include "os_shell_font.h"
 #include "session_lock.h"
@@ -726,6 +728,8 @@ struct compositor_state {
     uint32_t app_network_permissions[OS_BUILTIN_APP_COUNT];
     desktop_dock_pins_t dock_pins;
     unsigned dock_pins_slot;
+    desktop_recent_apps_t recent_apps;
+    unsigned recent_apps_slot;
     os_desktop_notification_record_v1_t notifications[
         OS_DESKTOP_NOTIFICATION_HISTORY_MAX];
     uint32_t notification_count;
@@ -947,6 +951,7 @@ struct compositor_state {
     uint32_t snap_first;
     int dock_launcher_open;
     int32_t dock_launcher_hover_row;
+    uint32_t dock_launcher_hover_section;
     uint32_t dock_launcher_first_row;
     desktop_launcher_query_t dock_launcher_query;
     uint32_t dock_window_ready_count;
@@ -1478,6 +1483,13 @@ static int desktop_files_commit(compositor_state_t *state,
                                 const desktop_file_layout_t *next);
 static int desktop_dock_pin_toggle(compositor_state_t *state, uint32_t index);
 static int desktop_dock_pin_launch(compositor_state_t *state, uint64_t entry_id);
+static int desktop_launcher_recent_load(compositor_state_t *state);
+static int desktop_launcher_recent_record(compositor_state_t *state,
+                                          uint64_t entry_id);
+static void dock_launcher_geometry(const compositor_state_t *state,
+                                   uint32_t *x_out, uint32_t *y_out,
+                                   uint32_t *width_out,
+                                   uint32_t *height_out);
 static void render_dock(compositor_state_t *state, uint32_t width,
                         uint32_t height);
 static void render_dock_group(compositor_state_t *state, uint32_t width,
@@ -4330,6 +4342,46 @@ static int dock_launcher_grid(const compositor_state_t *state) {
     return dock_launcher_wide(state) && !state->dock_launcher_query.length;
 }
 
+/* Resolve persisted pin and recent entry IDs against the live catalog. Recent
+ * entries that are already pinned are omitted so one application does not
+ * occupy two Start menu rows. The section region is bounded to the space above
+ * the application grid; the grid keeps its existing bottom-anchored size. */
+static void dock_launcher_sections_for(const compositor_state_t *state,
+                                       desktop_launcher_sections_t *sections) {
+    if (!sections) return;
+    memset(sections, 0, sizeof(*sections));
+    if (!state || !dock_launcher_grid(state) || state->desktop_icon_picker)
+        return;
+    int32_t pinned[DESKTOP_DOCK_PIN_LIMIT];
+    uint32_t pinned_count = 0;
+    for (uint32_t i = 0; i < state->dock_pins.count &&
+         i < DESKTOP_DOCK_PIN_LIMIT; ++i) {
+        int32_t index = desktop_application_index_for_entry(
+            state, state->dock_pins.entries[i]);
+        if (index >= 0) pinned[pinned_count++] = index;
+    }
+    int32_t recent[DESKTOP_RECENT_APP_LIMIT];
+    uint32_t recent_count = 0;
+    for (uint32_t i = 0; i < state->recent_apps.count &&
+         i < DESKTOP_RECENT_APP_LIMIT; ++i) {
+        int32_t index = desktop_application_index_for_entry(
+            state, state->recent_apps.entries[i]);
+        if (index < 0) continue;
+        int pinned_duplicate = 0;
+        for (uint32_t j = 0; j < pinned_count; ++j)
+            if (pinned[j] == index) pinned_duplicate = 1;
+        if (!pinned_duplicate) recent[recent_count++] = index;
+    }
+    uint32_t height = (uint32_t)state->screen.height;
+    uint32_t dock = dock_height(height);
+    uint32_t app_height = os_launcher_wide_height(height, dock,
+        WL_DEMO_APP_MENU_HEADER_HEIGHT, desktop_application_count(state));
+    uint32_t available = height > dock + 4U ? height - dock - 4U : 0U;
+    uint32_t budget = available > app_height ? available - app_height : 0U;
+    desktop_launcher_sections_build(sections, pinned, pinned_count,
+                                    recent, recent_count, budget);
+}
+
 static uint32_t dock_launcher_row_limit(const compositor_state_t *state) {
     uint32_t height = (uint32_t)state->screen.height;
     if (dock_launcher_wide(state)) {
@@ -4363,6 +4415,160 @@ static void dock_launcher_reveal_row(compositor_state_t *state, uint32_t row) {
         state->dock_launcher_first_row = row - limit + 1U;
 }
 
+/* Arrow keys keep the original application-grid mapping while nothing is
+ * selected, so existing keyboard launches are unchanged. Once a pinned or
+ * recent row is selected, arrows move inside that section and vertical
+ * movement at a boundary crosses to the neighbouring section. */
+static void dock_launcher_keyboard_navigate(compositor_state_t *state,
+                                            uint32_t code) {
+    if (!state) return;
+    uint32_t app_count = dock_launcher_match_count(state);
+    if (!app_count) return;
+    if (!dock_launcher_grid(state)) {
+        int32_t row = dock_launcher_match_row(state, state->dock_launcher_hover_row);
+        if (row < 0)
+            row = (code == 108U || code == 106U) ? 0 : (int32_t)app_count - 1;
+        else if (code == 108U || code == 106U)
+            row = (row + 1) % (int32_t)app_count;
+        else row = (row + (int32_t)app_count - 1) % (int32_t)app_count;
+        state->dock_launcher_hover_row =
+            dock_launcher_match_index(state, (uint32_t)row);
+        state->dock_launcher_hover_section = DESKTOP_LAUNCHER_SECTION_APPS;
+        dock_launcher_reveal_row(state, (uint32_t)row);
+        return;
+    }
+    desktop_launcher_sections_t sections;
+    dock_launcher_sections_for(state, &sections);
+    uint32_t pinned_visible = desktop_launcher_sections_visible(&sections,
+        DESKTOP_LAUNCHER_SECTION_PINNED);
+    uint32_t recent_visible = desktop_launcher_sections_visible(&sections,
+        DESKTOP_LAUNCHER_SECTION_RECENT);
+    uint32_t section = state->dock_launcher_hover_row >= 0
+        ? state->dock_launcher_hover_section : DESKTOP_LAUNCHER_SECTION_APPS;
+    if (section == DESKTOP_LAUNCHER_SECTION_PINNED && !pinned_visible)
+        section = DESKTOP_LAUNCHER_SECTION_APPS;
+    if (section == DESKTOP_LAUNCHER_SECTION_RECENT && !recent_visible)
+        section = DESKTOP_LAUNCHER_SECTION_APPS;
+    if (section != DESKTOP_LAUNCHER_SECTION_PINNED &&
+        section != DESKTOP_LAUNCHER_SECTION_RECENT)
+        section = DESKTOP_LAUNCHER_SECTION_APPS;
+
+    if (section == DESKTOP_LAUNCHER_SECTION_APPS) {
+        int32_t row = dock_launcher_match_row(state,
+                                              state->dock_launcher_hover_row);
+        if (row < 0) {
+            row = (code == 108U || code == 106U) ? 0 : (int32_t)app_count - 1;
+        } else if (code == 108U) {
+            int32_t next = row + (int32_t)WL_DEMO_APP_GRID_COLUMNS;
+            row = next < (int32_t)app_count ? next :
+                row % (int32_t)WL_DEMO_APP_GRID_COLUMNS;
+        } else if (code == 103U) {
+            int32_t previous = row - (int32_t)WL_DEMO_APP_GRID_COLUMNS;
+            if (previous >= 0) {
+                row = previous;
+            } else if (recent_visible || pinned_visible) {
+                uint32_t column = (uint32_t)row % WL_DEMO_APP_GRID_COLUMNS;
+                if (recent_visible) {
+                    uint32_t last_row = (recent_visible - 1U) /
+                                        WL_DEMO_APP_GRID_COLUMNS;
+                    uint32_t target = last_row * WL_DEMO_APP_GRID_COLUMNS +
+                                      column;
+                    if (target >= recent_visible) target = recent_visible - 1U;
+                    state->dock_launcher_hover_section =
+                        DESKTOP_LAUNCHER_SECTION_RECENT;
+                    state->dock_launcher_hover_row = sections.recent[target];
+                } else {
+                    uint32_t last_row = (pinned_visible - 1U) /
+                                        WL_DEMO_APP_GRID_COLUMNS;
+                    uint32_t target = last_row * WL_DEMO_APP_GRID_COLUMNS +
+                                      column;
+                    if (target >= pinned_visible) target = pinned_visible - 1U;
+                    state->dock_launcher_hover_section =
+                        DESKTOP_LAUNCHER_SECTION_PINNED;
+                    state->dock_launcher_hover_row = sections.pinned[target];
+                }
+                return;
+            } else {
+                row = (int32_t)app_count - 1;
+            }
+        } else if (code == 106U) {
+            row = (row + 1) % (int32_t)app_count;
+        } else if (code == 105U) {
+            row = (row + (int32_t)app_count - 1) % (int32_t)app_count;
+        }
+        state->dock_launcher_hover_row =
+            dock_launcher_match_index(state, (uint32_t)row);
+        state->dock_launcher_hover_section = DESKTOP_LAUNCHER_SECTION_APPS;
+        dock_launcher_reveal_row(state, (uint32_t)row);
+        return;
+    }
+
+    uint32_t visible = section == DESKTOP_LAUNCHER_SECTION_PINNED
+        ? pinned_visible : recent_visible;
+    const int32_t *items = desktop_launcher_section_items(&sections, section);
+    int32_t position = desktop_launcher_sections_find(&sections, section,
+        state->dock_launcher_hover_row);
+    if (position < 0)
+        position = (code == 108U || code == 106U) ? 0 : (int32_t)visible - 1;
+    int32_t target = position;
+    if (code == 106U) {
+        target = (position + 1) % (int32_t)visible;
+    } else if (code == 105U) {
+        target = (position + (int32_t)visible - 1) % (int32_t)visible;
+    } else if (code == 108U) {
+        int32_t next = position + (int32_t)WL_DEMO_APP_GRID_COLUMNS;
+        if (next < (int32_t)visible) {
+            target = next;
+        } else if (section == DESKTOP_LAUNCHER_SECTION_PINNED &&
+                   recent_visible) {
+            uint32_t column = (uint32_t)position % WL_DEMO_APP_GRID_COLUMNS;
+            uint32_t first = column < recent_visible ? column :
+                             recent_visible - 1U;
+            state->dock_launcher_hover_section =
+                DESKTOP_LAUNCHER_SECTION_RECENT;
+            state->dock_launcher_hover_row = sections.recent[first];
+            return;
+        } else {
+            uint32_t column = (uint32_t)position % WL_DEMO_APP_GRID_COLUMNS;
+            int32_t row = column < app_count ? (int32_t)column : 0;
+            state->dock_launcher_hover_row =
+                dock_launcher_match_index(state, (uint32_t)row);
+            state->dock_launcher_hover_section =
+                DESKTOP_LAUNCHER_SECTION_APPS;
+            dock_launcher_reveal_row(state, (uint32_t)row);
+            return;
+        }
+    } else if (code == 103U) {
+        int32_t previous = position - (int32_t)WL_DEMO_APP_GRID_COLUMNS;
+        if (previous >= 0) {
+            target = previous;
+        } else if (section == DESKTOP_LAUNCHER_SECTION_RECENT &&
+                   pinned_visible) {
+            uint32_t column = (uint32_t)position % WL_DEMO_APP_GRID_COLUMNS;
+            uint32_t last_row = (pinned_visible - 1U) /
+                                WL_DEMO_APP_GRID_COLUMNS;
+            uint32_t item = last_row * WL_DEMO_APP_GRID_COLUMNS + column;
+            if (item >= pinned_visible) item = pinned_visible - 1U;
+            state->dock_launcher_hover_section =
+                DESKTOP_LAUNCHER_SECTION_PINNED;
+            state->dock_launcher_hover_row = sections.pinned[item];
+            return;
+        } else {
+            int32_t row = (int32_t)app_count - 1;
+            state->dock_launcher_hover_row =
+                dock_launcher_match_index(state, (uint32_t)row);
+            state->dock_launcher_hover_section =
+                DESKTOP_LAUNCHER_SECTION_APPS;
+            dock_launcher_reveal_row(state, (uint32_t)row);
+            return;
+        }
+    }
+    if (target >= 0 && target < (int32_t)visible) {
+        state->dock_launcher_hover_row = items[target];
+        state->dock_launcher_hover_section = section;
+    }
+}
+
 static void dock_launcher_open(compositor_state_t *state) {
     if (!state) return;
     state->desktop_icon_picker = 0;
@@ -4373,8 +4579,21 @@ static void dock_launcher_open(compositor_state_t *state) {
         state->dock_launcher_catalog_generation = 0;
     state->dock_launcher_open = 1;
     state->dock_launcher_hover_row = -1;
+    state->dock_launcher_hover_section = DESKTOP_LAUNCHER_SECTION_NONE;
     state->dock_launcher_first_row = 0;
     desktop_launcher_query_clear(&state->dock_launcher_query);
+    desktop_launcher_sections_t sections;
+    dock_launcher_sections_for(state, &sections);
+    printf("Dock launcher opened pinned=%u recent=%u\n",
+           sections.pinned_count, sections.recent_count);
+    uint32_t layout_x, layout_y, layout_width, layout_height;
+    dock_launcher_geometry(state, &layout_x, &layout_y, &layout_width,
+                           &layout_height);
+    printf("Dock launcher layout x=%u y=%u width=%u height=%u "
+           "pinned_height=%u recent_height=%u\n",
+           layout_x, layout_y, layout_width, layout_height,
+           sections.pinned_height, sections.recent_height);
+    fflush(stdout);
 }
 
 static int desktop_dock_visible(const compositor_state_t *state) {
@@ -4440,6 +4659,9 @@ static void dock_launcher_geometry(const compositor_state_t *state,
         ? os_launcher_wide_height(screen_height, dock_height(screen_height),
               WL_DEMO_APP_MENU_HEADER_HEIGHT, desktop_application_count(state))
         : 4U + WL_DEMO_APP_MENU_HEADER_HEIGHT + rows * WL_DEMO_APP_MENU_ROW_HEIGHT;
+    desktop_launcher_sections_t sections;
+    dock_launcher_sections_for(state, &sections);
+    menu_height += desktop_launcher_sections_height(&sections);
     uint32_t x = screen_width > menu_width + 16U ? 8U : 0U;
     uint32_t y = dock_top > menu_height + 4U
         ? dock_top - menu_height - 4U : 0U;
@@ -4449,9 +4671,11 @@ static void dock_launcher_geometry(const compositor_state_t *state,
     if (height_out) *height_out = menu_height;
 }
 
-static int dock_launcher_row_at(const compositor_state_t *state,
-                                int32_t x, int32_t y) {
+static int32_t dock_launcher_hit_at(const compositor_state_t *state,
+                                    int32_t x, int32_t y,
+                                    uint32_t *section_out) {
     uint32_t menu_x, menu_y, menu_width, menu_height;
+    if (section_out) *section_out = DESKTOP_LAUNCHER_SECTION_NONE;
     if (!state || !state->dock_launcher_open) return -1;
     dock_launcher_geometry(state, &menu_x, &menu_y,
                            &menu_width, &menu_height);
@@ -4461,34 +4685,80 @@ static int dock_launcher_row_at(const compositor_state_t *state,
         y >= (int32_t)(menu_y + menu_height - 2U))
         return -1;
     if (dock_launcher_grid(state)) {
-        uint32_t grid_y = menu_y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
+        desktop_launcher_sections_t sections;
+        dock_launcher_sections_for(state, &sections);
+        uint32_t sections_height = desktop_launcher_sections_height(&sections);
+        uint32_t sections_top = menu_y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT;
+        uint32_t cell_width = (menu_width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
+        if (y < (int32_t)(sections_top + sections_height)) {
+            if (y < (int32_t)sections_top ||
+                x < (int32_t)(menu_x + 8U) ||
+                x >= (int32_t)(menu_x + menu_width - 8U)) return -1;
+            uint32_t column = ((uint32_t)x - menu_x - 8U) / cell_width;
+            uint32_t section = DESKTOP_LAUNCHER_SECTION_NONE;
+            int32_t app_index = -1;
+            if (!desktop_launcher_sections_hit(&sections,
+                    (uint32_t)y - sections_top, column, &section,
+                    &app_index, NULL)) return -1;
+            if (section_out) *section_out = section;
+            return app_index;
+        }
+        uint32_t grid_y = sections_top + sections_height +
                           WL_DEMO_APP_GRID_HEADING_HEIGHT;
         if (y < (int32_t)grid_y || x < (int32_t)(menu_x + 8U) ||
             x >= (int32_t)(menu_x + menu_width - 8U)) return -1;
-        uint32_t cell_width = (menu_width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
         uint32_t column = ((uint32_t)x - menu_x - 8U) / cell_width;
         uint32_t row = ((uint32_t)y - grid_y) / WL_DEMO_APP_GRID_CELL_HEIGHT;
         if (column >= WL_DEMO_APP_GRID_COLUMNS) return -1;
+        if (section_out) *section_out = DESKTOP_LAUNCHER_SECTION_APPS;
         return dock_launcher_match_index(state, state->dock_launcher_first_row +
                                           row * WL_DEMO_APP_GRID_COLUMNS + column);
     }
     uint32_t row = (uint32_t)((y - (int32_t)menu_y - 2 -
         (int32_t)WL_DEMO_APP_MENU_HEADER_HEIGHT) /
         (int32_t)WL_DEMO_APP_MENU_ROW_HEIGHT);
+    if (section_out) *section_out = DESKTOP_LAUNCHER_SECTION_APPS;
     return dock_launcher_match_index(state, state->dock_launcher_first_row + row);
 }
 
+static int32_t dock_launcher_row_at(const compositor_state_t *state,
+                                    int32_t x, int32_t y) {
+    return dock_launcher_hit_at(state, x, y, NULL);
+}
+
+/* The header ends at the first clickable row: pinned/recent cells and the
+ * application grid are actions, while the search field and section headings
+ * keep the launcher open. */
 static int dock_launcher_header_at(const compositor_state_t *state,
                                     int32_t x, int32_t y) {
     uint32_t left, top, width, height;
     if (!state || !state->dock_launcher_open) return 0;
     dock_launcher_geometry(state, &left, &top, &width, &height);
     (void)height;
-    uint32_t header_height = WL_DEMO_APP_MENU_HEADER_HEIGHT +
-        (dock_launcher_grid(state) ? WL_DEMO_APP_GRID_HEADING_HEIGHT : 0U);
-    return x >= (int32_t)left && x < (int32_t)(left + width) &&
-           y >= (int32_t)top &&
-           y < (int32_t)(top + 2U + header_height);
+    if (x < (int32_t)left || x >= (int32_t)(left + width) ||
+        y < (int32_t)top) return 0;
+    uint32_t sections_top = top + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT;
+    if ((uint32_t)y < sections_top) return 1;
+    desktop_launcher_sections_t sections;
+    dock_launcher_sections_for(state, &sections);
+    uint32_t sections_height = desktop_launcher_sections_height(&sections);
+    if (dock_launcher_grid(state)) {
+        if ((uint32_t)y < sections_top + sections_height) {
+            if (x < (int32_t)(left + 8U) ||
+                x >= (int32_t)(left + width - 8U)) return 1;
+            uint32_t cell_width = (width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
+            uint32_t column = ((uint32_t)x - left - 8U) / cell_width;
+            uint32_t section = DESKTOP_LAUNCHER_SECTION_NONE;
+            int32_t app_index = -1;
+            if (desktop_launcher_sections_hit(&sections,
+                    (uint32_t)y - sections_top, column, &section,
+                    &app_index, NULL)) return 0;
+            return 1;
+        }
+        return (uint32_t)y < sections_top + sections_height +
+            WL_DEMO_APP_GRID_HEADING_HEIGHT;
+    }
+    return 0;
 }
 
 static int dock_launcher_pin_at(const compositor_state_t *state, int32_t x,
@@ -4499,8 +4769,29 @@ static int dock_launcher_pin_at(const compositor_state_t *state, int32_t x,
     if (dock_launcher_grid(state)) {
         uint32_t cell_width = (width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
         uint32_t within_x = ((uint32_t)x - left - 8U) % cell_width;
-        uint32_t within_y = ((uint32_t)y - top - 2U - WL_DEMO_APP_MENU_HEADER_HEIGHT -
-                             WL_DEMO_APP_GRID_HEADING_HEIGHT) % WL_DEMO_APP_GRID_CELL_HEIGHT;
+        desktop_launcher_sections_t sections;
+        dock_launcher_sections_for(state, &sections);
+        uint32_t sections_top = top + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT;
+        if ((uint32_t)y < sections_top + desktop_launcher_sections_height(&sections)) {
+            uint32_t local = (uint32_t)y - sections_top;
+            uint32_t base = 0, rows = 0;
+            if (local < sections.pinned_height) {
+                rows = sections.pinned_rows;
+            } else if (local < sections.pinned_height + sections.recent_height) {
+                base = sections.pinned_height;
+                rows = sections.recent_rows;
+            }
+            if (!rows || local < base +
+                    WL_DEMO_APP_GRID_HEADING_HEIGHT) return 0;
+            uint32_t cell_y = local - base - WL_DEMO_APP_GRID_HEADING_HEIGHT;
+            if (cell_y / WL_DEMO_APP_GRID_CELL_HEIGHT >= rows) return 0;
+            uint32_t within_y = cell_y % WL_DEMO_APP_GRID_CELL_HEIGHT;
+            return within_x >= cell_width - 24U && within_y < 24U;
+        }
+        uint32_t within_y = ((uint32_t)y - sections_top -
+                             desktop_launcher_sections_height(&sections) -
+                             WL_DEMO_APP_GRID_HEADING_HEIGHT) %
+                            WL_DEMO_APP_GRID_CELL_HEIGHT;
         return within_x >= cell_width - 24U && within_y < 24U;
     }
     (void)top;
@@ -4536,6 +4827,36 @@ static void dock_grid_draw_label(compositor_state_t *state, uint32_t width,
         os_shell_font_draw(state->scene_pixels, width, height, second,
             (int32_t)(x + (max_width > second_width ? (max_width - second_width) / 2U : 0U)),
             (int32_t)(y + OS_SHELL_FONT_HEIGHT), max_width, 0xffedf4fbU);
+    }
+}
+
+static void dock_launcher_draw_cell(compositor_state_t *state,
+                                    uint32_t screen_width,
+                                    uint32_t screen_height, uint32_t cx,
+                                    uint32_t cy, uint32_t cell_width,
+                                    int32_t index, int hovered) {
+    if (!state || index < 0) return;
+    if (hovered)
+        dock_fill_round_rect(state, screen_width, screen_height, cx + 2U, cy + 2U,
+                             cell_width - 4U, WL_DEMO_APP_GRID_CELL_HEIGHT - 4U,
+                             8U, os_desktop_accent_colors(state->desktop_accent).selection);
+    uint32_t icon_x = cx + (cell_width - 36U) / 2U;
+    os_desktop_icon_draw(state->scene_pixels, screen_width, screen_height,
+        desktop_application_entry_id(state, (uint32_t)index), icon_x, cy + 6U, 36U);
+    dock_grid_draw_label(state, screen_width, screen_height,
+        desktop_application_name(state, (uint32_t)index), cx + 6U, cy + 45U,
+        cell_width - 12U);
+    int pinned = desktop_dock_pins_index(&state->dock_pins,
+        desktop_application_entry_id(state, (uint32_t)index)) >= 0;
+    if (!state->desktop_icon_picker && (pinned || hovered)) {
+        uint32_t pin_x = cx + cell_width - 19U;
+        uint32_t color = pinned ? 0xff74c7f3U : 0xff9eacbdU;
+        dock_fill_round_rect(state, screen_width, screen_height, pin_x, cy + 5U,
+                             10U, 8U, 3U, color);
+        dock_fill_round_rect(state, screen_width, screen_height, pin_x - 1U, cy + 12U,
+                             12U, 3U, 1U, color);
+        dock_fill_round_rect(state, screen_width, screen_height, pin_x + 4U, cy + 14U,
+                             2U, 5U, 1U, color);
     }
 }
 
@@ -4585,43 +4906,57 @@ static void render_dock_launcher(compositor_state_t *state,
         return;
     }
     if (dock_launcher_grid(state)) {
+        desktop_launcher_sections_t sections;
+        dock_launcher_sections_for(state, &sections);
+        uint32_t sections_height = desktop_launcher_sections_height(&sections);
+        uint32_t sections_top = y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT;
+        uint32_t cell_width = (width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
+        for (uint32_t section = DESKTOP_LAUNCHER_SECTION_PINNED;
+             section <= DESKTOP_LAUNCHER_SECTION_RECENT; ++section) {
+            uint32_t rows = section == DESKTOP_LAUNCHER_SECTION_PINNED
+                ? sections.pinned_rows : sections.recent_rows;
+            if (!rows) continue;
+            uint32_t base = section == DESKTOP_LAUNCHER_SECTION_PINNED
+                ? 0U : sections.pinned_height;
+            uint32_t visible = desktop_launcher_sections_visible(&sections, section);
+            const int32_t *items = desktop_launcher_section_items(&sections, section);
+            uint32_t top = sections_top + base;
+            os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
+                section == DESKTOP_LAUNCHER_SECTION_PINNED ? "Pinned" : "Recent",
+                (int32_t)(x + 14U),
+                (int32_t)(top + 2U), 200U, 0xffedf4fbU);
+            for (uint32_t cell = 0; cell < visible; ++cell) {
+                uint32_t cx = x + 8U +
+                    (cell % WL_DEMO_APP_GRID_COLUMNS) * cell_width;
+                uint32_t cy = top + WL_DEMO_APP_GRID_HEADING_HEIGHT +
+                    (cell / WL_DEMO_APP_GRID_COLUMNS) * WL_DEMO_APP_GRID_CELL_HEIGHT;
+                int hovered = state->dock_launcher_hover_section == section &&
+                    items[cell] == state->dock_launcher_hover_row;
+                dock_launcher_draw_cell(state, screen_width, screen_height,
+                    cx, cy, cell_width, items[cell], hovered);
+            }
+        }
+        uint32_t heading_y = sections_top + sections_height;
         os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
             state->desktop_icon_picker ? "Add desktop shortcut" : "Applications",
-            (int32_t)(x + 14U), (int32_t)(y + WL_DEMO_APP_MENU_HEADER_HEIGHT + 2U),
+            (int32_t)(x + 14U), (int32_t)(heading_y + 2U),
             200U, 0xffedf4fbU);
         os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
             state->desktop_icon_picker ? "Choose an app" : "Right-click to pin",
-            (int32_t)(x + width - 164U), (int32_t)(y + WL_DEMO_APP_MENU_HEADER_HEIGHT + 2U),
+            (int32_t)(x + width - 164U), (int32_t)(heading_y + 2U),
             156U, 0xff9eacbdU);
-        uint32_t cell_width = (width - 16U) / WL_DEMO_APP_GRID_COLUMNS;
-        uint32_t grid_y = y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT + WL_DEMO_APP_GRID_HEADING_HEIGHT;
+        uint32_t grid_y = heading_y + WL_DEMO_APP_GRID_HEADING_HEIGHT;
         for (uint32_t cell = 0; cell < dock_launcher_row_limit(state) &&
              cell + state->dock_launcher_first_row < count; ++cell) {
             int32_t index = dock_launcher_match_index(state, state->dock_launcher_first_row + cell);
             if (index < 0) break;
             uint32_t cx = x + 8U + (cell % WL_DEMO_APP_GRID_COLUMNS) * cell_width;
             uint32_t cy = grid_y + (cell / WL_DEMO_APP_GRID_COLUMNS) * WL_DEMO_APP_GRID_CELL_HEIGHT;
-            if (index == state->dock_launcher_hover_row)
-                dock_fill_round_rect(state, screen_width, screen_height, cx + 2U, cy + 2U,
-                                     cell_width - 4U, WL_DEMO_APP_GRID_CELL_HEIGHT - 4U,
-                                     8U, os_desktop_accent_colors(state->desktop_accent).selection);
-            uint32_t icon_x = cx + (cell_width - 36U) / 2U;
-            os_desktop_icon_draw(state->scene_pixels, screen_width, screen_height,
-                desktop_application_entry_id(state, (uint32_t)index), icon_x, cy + 6U, 36U);
-            dock_grid_draw_label(state, screen_width, screen_height,
-                desktop_application_name(state, (uint32_t)index), cx + 6U, cy + 45U, cell_width - 12U);
-            int pinned = desktop_dock_pins_index(&state->dock_pins,
-                desktop_application_entry_id(state, (uint32_t)index)) >= 0;
-            if (!state->desktop_icon_picker && (pinned || index == state->dock_launcher_hover_row)) {
-                uint32_t pin_x = cx + cell_width - 19U;
-                uint32_t color = pinned ? 0xff74c7f3U : 0xff9eacbdU;
-                dock_fill_round_rect(state, screen_width, screen_height, pin_x, cy + 5U,
-                                     10U, 8U, 3U, color);
-                dock_fill_round_rect(state, screen_width, screen_height, pin_x - 1U, cy + 12U,
-                                     12U, 3U, 1U, color);
-                dock_fill_round_rect(state, screen_width, screen_height, pin_x + 4U, cy + 14U,
-                                     2U, 5U, 1U, color);
-            }
+            int hovered = state->dock_launcher_hover_section ==
+                    DESKTOP_LAUNCHER_SECTION_APPS &&
+                index == state->dock_launcher_hover_row;
+            dock_launcher_draw_cell(state, screen_width, screen_height,
+                cx, cy, cell_width, index, hovered);
         }
         return;
     }
@@ -4632,7 +4967,9 @@ static void render_dock_launcher(compositor_state_t *state,
         if (index < 0) break;
         uint32_t row_y = y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
             row * WL_DEMO_APP_MENU_ROW_HEIGHT;
-        if (index == state->dock_launcher_hover_row && width > 12U)
+        if (index == state->dock_launcher_hover_row && width > 12U &&
+            state->dock_launcher_hover_section ==
+                DESKTOP_LAUNCHER_SECTION_APPS)
             dock_fill_round_rect(state, screen_width, screen_height, x + 6U,
                 row_y + 1U, width - 12U, WL_DEMO_APP_MENU_ROW_HEIGHT - 2U,
                 7U, 0xff385a78U);
@@ -4684,6 +5021,9 @@ static int dock_application_launch(compositor_state_t *state, uint32_t index) {
         request.data[0] == OS_APP_MANAGER_STATUS_OK &&
         request.data[1] != 0) {
         desktop_launch_activation_enqueue(state, request.data[1]);
+        /* Persist the history before announcing the launch so a test or
+         * client that reacts to the marker cannot race the store write. */
+        (void)desktop_launcher_recent_record(state, entry_id);
         printf("Wayland Dock launched %s instance %llu\n",
                desktop_application_id(state, index),
                (unsigned long long)request.data[1]);
@@ -4746,6 +5086,7 @@ static int desktop_file_launch(compositor_state_t *state, unsigned slot, unsigne
     pending->item = item;
     desktop_launch_activation_enqueue(state, request.data[1]);
     state->desktop_icon_selected = 0;
+    (void)desktop_launcher_recent_record(state, OS_APP_ENTRY_FILE_MANAGER);
     printf("Desktop file action launched action=%u instance=%llu\n",
            action, (unsigned long long)request.data[1]);
     fflush(stdout);
@@ -16252,6 +16593,78 @@ static int desktop_dock_pin_launch(compositor_state_t *state, uint64_t entry_id)
     return 0;
 }
 
+static const char *desktop_launcher_recent_path(unsigned slot) {
+    return slot ? "/data/system/.launcher-recent-v1b"
+                : "/data/system/.launcher-recent-v1a";
+}
+
+static int desktop_launcher_recent_read(unsigned slot,
+                                        desktop_recent_apps_t *recent) {
+    int fd = open(desktop_launcher_recent_path(slot), O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    int valid = keyboard_settings_read_exact(fd, recent, sizeof(*recent)) == 0 &&
+        keyboard_settings_file_has_exact_size(fd) == 0 &&
+        desktop_recent_apps_valid(recent);
+    (void)close(fd);
+    return valid ? 1 : -1;
+}
+
+static int desktop_launcher_recent_write(unsigned slot,
+                                         const desktop_recent_apps_t *recent) {
+    int fd = open(desktop_launcher_recent_path(slot),
+                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    size_t offset = 0;
+    while (offset < sizeof(*recent)) {
+        ssize_t n = write(fd, (const uint8_t *)recent + offset,
+                          sizeof(*recent) - offset);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) { (void)close(fd); return -1; }
+        offset += (size_t)n;
+    }
+    int synced = fsync(fd);
+    int closed = close(fd);
+    return synced == 0 && closed == 0 ? 0 : -1;
+}
+
+/* The launcher history uses the same two-slot, generation-ordered storage as
+ * the Dock pins. It is advisory UI state: an invalid store starts empty. */
+static int desktop_launcher_recent_load(compositor_state_t *state) {
+    if (!state || desktop_notification_volume() != 1) return 0;
+    desktop_recent_apps_t slots[2];
+    int valid[2] = {desktop_launcher_recent_read(0, &slots[0]),
+                    desktop_launcher_recent_read(1, &slots[1])};
+    if (valid[0] != 1 && valid[1] != 1)
+        return valid[0] < 0 || valid[1] < 0 ? -1 : 0;
+    unsigned slot = valid[1] == 1 &&
+        (valid[0] != 1 || slots[1].generation > slots[0].generation);
+    state->recent_apps = slots[slot];
+    state->recent_apps_slot = slot;
+    return 1;
+}
+
+static int desktop_launcher_recent_record(compositor_state_t *state,
+                                          uint64_t entry_id) {
+    if (!state || !entry_id) return -1;
+    desktop_recent_apps_t next = state->recent_apps;
+    if (desktop_recent_apps_record(&next, entry_id) != 0) return -1;
+    int volume = desktop_notification_volume();
+    if (volume < 0) return -1;
+    if (volume > 0) {
+        /* Alternate between the two slots like the Dock pin store. The other
+         * slot keeps the previous valid generation as a recovery copy, so one
+         * write is enough and launch handling stays off a second fsync. */
+        unsigned slot = state->recent_apps_slot ^ 1U;
+        if (desktop_launcher_recent_write(slot, &next) != 0) return -1;
+        state->recent_apps_slot = slot;
+    }
+    state->recent_apps = next;
+    printf("Launcher recent recorded entry=%llu count=%u\n",
+           (unsigned long long)entry_id, state->recent_apps.count);
+    fflush(stdout);
+    return 0;
+}
+
 static uint32_t desktop_wallpaper_config_checksum(
     const wayland_wallpaper_settings_config_v1_t *config) {
     if (!config) return 0;
@@ -20481,22 +20894,7 @@ static void keyboard_deliver(compositor_state_t *state,
                 render_scene(state);
             } else if (code == 103U || code == 108U ||
                        (dock_launcher_grid(state) && (code == 105U || code == 106U))) {
-                int32_t row = dock_launcher_match_row(
-                    state, state->dock_launcher_hover_row);
-                int32_t app_count = (int32_t)dock_launcher_match_count(state);
-                if (!app_count) return;
-                if (row < 0) row = (code == 108U || code == 106U) ? 0 : app_count - 1;
-                else if (dock_launcher_grid(state) && code == 108U) {
-                    int32_t next = row + (int32_t)WL_DEMO_APP_GRID_COLUMNS;
-                    row = next < app_count ? next : row % (int32_t)WL_DEMO_APP_GRID_COLUMNS;
-                } else if (dock_launcher_grid(state) && code == 103U) {
-                    int32_t previous = row - (int32_t)WL_DEMO_APP_GRID_COLUMNS;
-                    row = previous >= 0 ? previous : app_count - 1;
-                } else if (code == 108U || code == 106U) row = (row + 1) % app_count;
-                else row = (row + app_count - 1) % app_count;
-                state->dock_launcher_hover_row =
-                    dock_launcher_match_index(state, (uint32_t)row);
-                dock_launcher_reveal_row(state, (uint32_t)row);
+                dock_launcher_keyboard_navigate(state, code);
                 render_scene(state);
             } else if (code == 28U || code == 96U) {
                 int32_t row = state->dock_launcher_hover_row < 0
@@ -20528,6 +20926,8 @@ static void keyboard_deliver(compositor_state_t *state,
                 }
                 if (changed) {
                     state->dock_launcher_hover_row = -1;
+                    state->dock_launcher_hover_section =
+                        DESKTOP_LAUNCHER_SECTION_NONE;
                     state->dock_launcher_first_row = 0;
                     render_scene(state);
                 }
@@ -21257,7 +21657,8 @@ static int touch_shell_down(compositor_state_t *state,
     }
 
     if (state->dock_launcher_open) {
-        int32_t row = dock_launcher_row_at(state, x, y);
+        uint32_t section = DESKTOP_LAUNCHER_SECTION_NONE;
+        int32_t row = dock_launcher_hit_at(state, x, y, &section);
         int valid_row = row >= 0 &&
             row < (int32_t)desktop_application_count(state);
         touch_shell_point_begin(point, id,
@@ -21269,6 +21670,8 @@ static int touch_shell_down(compositor_state_t *state,
         if (!valid_row && !dock_launcher_header_at(state, x, y))
             state->dock_launcher_open = 0;
         state->dock_launcher_hover_row = valid_row ? row : -1;
+        state->dock_launcher_hover_section = valid_row ? section :
+            DESKTOP_LAUNCHER_SECTION_NONE;
         render_scene(state);
         return 1;
     }
@@ -21446,12 +21849,16 @@ static void touch_shell_motion(compositor_state_t *state,
     }
     if (point->shell_action == TOUCH_SHELL_ACTION_LAUNCHER_ROW ||
         point->shell_action == TOUCH_SHELL_ACTION_LAUNCHER_PIN) {
+        uint32_t section = DESKTOP_LAUNCHER_SECTION_NONE;
         int32_t row = state->dock_launcher_open
-            ? dock_launcher_row_at(state, x, y) : -1;
+            ? dock_launcher_hit_at(state, x, y, &section) : -1;
         if (row < 0 || row >= (int32_t)desktop_application_count(state))
             row = -1;
-        if (row != state->dock_launcher_hover_row) {
+        if (row != state->dock_launcher_hover_row ||
+            (row >= 0 && section != state->dock_launcher_hover_section)) {
             state->dock_launcher_hover_row = row;
+            state->dock_launcher_hover_section = row >= 0 ? section :
+                DESKTOP_LAUNCHER_SECTION_NONE;
             render_scene(state);
         }
     } else if (point->shell_action == TOUCH_SHELL_ACTION_WINDOW_MENU_ROW) {
@@ -21835,10 +22242,15 @@ static void pointer_deliver(compositor_state_t *state,
             return;
         }
         if (state->dock_launcher_open) {
-            int32_t hover = dock_launcher_row_at(
-                state, state->pointer_x, state->pointer_y);
-            if (hover != state->dock_launcher_hover_row) {
+            uint32_t hover_section = DESKTOP_LAUNCHER_SECTION_NONE;
+            int32_t hover = dock_launcher_hit_at(
+                state, state->pointer_x, state->pointer_y, &hover_section);
+            if (hover != state->dock_launcher_hover_row ||
+                (hover >= 0 && hover_section !=
+                    state->dock_launcher_hover_section)) {
                 state->dock_launcher_hover_row = hover;
+                state->dock_launcher_hover_section = hover >= 0
+                    ? hover_section : DESKTOP_LAUNCHER_SECTION_NONE;
                 render_scene(state);
             } else render_pointer_update(state);
             return;
@@ -22240,8 +22652,9 @@ static void pointer_deliver(compositor_state_t *state,
             window_menu_clear(state);
             keyboard_shortcuts_force_release(state);
             dock_launcher_open(state);
-            state->dock_launcher_hover_row = dock_launcher_row_at(
-                state, state->pointer_x, state->pointer_y);
+            state->dock_launcher_hover_row = dock_launcher_hit_at(
+                state, state->pointer_x, state->pointer_y,
+                &state->dock_launcher_hover_section);
             state->dock_pointer_grab = 1;
             render_scene(state);
             return;
@@ -24662,6 +25075,8 @@ notification_post_done:     ;
                             state->last_launched_app_entry_id =
                                 handler->entry_id;
                             state->last_launched_app_index = handler_index;
+                            (void)desktop_launcher_recent_record(
+                                state, handler->entry_id);
                             reply.data[0] = OS_DESKTOP_STATUS_OK;
                             reply.data[1] = launch.data[1];
                         } else if (launch_rc == 0 &&
@@ -24741,6 +25156,8 @@ notification_post_done:     ;
                             state->last_launched_app_entry_id =
                                 handler->entry_id;
                             state->last_launched_app_index = handler_index;
+                            (void)desktop_launcher_recent_record(
+                                state, handler->entry_id);
                             reply.data[0] = OS_DESKTOP_STATUS_OK;
                             reply.data[1] = launch.data[1];
                         } else if (launch_rc == 0 &&
@@ -24887,6 +25304,7 @@ notification_post_done:     ;
                         state->last_launched_app_instance_id = launch.data[1];
                         state->last_launched_app_entry_id = entry_id;
                         state->last_launched_app_index = app_index;
+                        (void)desktop_launcher_recent_record(state, entry_id);
                         reply.data[0] = OS_DESKTOP_STATUS_OK;
                         reply.data[1] = launch.data[1];
                     } else if (launch_rc == 0 &&
@@ -36261,6 +36679,15 @@ int main(int argc, char **argv) {
             printf("Dock pins restored count=%u\n", g_compositor.dock_pins.count);
         } else if (pins_status < 0) {
             puts("Dock pins unavailable or invalid");
+        }
+        int recent_status = desktop_launcher_recent_load(&g_compositor);
+        if (recent_status > 0) {
+            (void)desktop_installed_catalog_refresh(&g_compositor);
+            printf("Launcher recent apps restored count=%u\n",
+                   g_compositor.recent_apps.count);
+            fflush(stdout);
+        } else if (recent_status < 0) {
+            puts("Launcher recent apps unavailable or invalid");
         }
         if (pins_status <= 0 && !no_default_dock_pins) {
             static const uint64_t defaults[] = {

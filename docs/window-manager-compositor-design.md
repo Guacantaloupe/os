@@ -32,7 +32,19 @@ moving the search field, and the pin controls manage taskbar pins. Compact
 displays retain the list launcher. Run
 `scripts/test-desktop-launcher-layout-host.ps1` for layout bounds and
 `scripts/test-desktop-launcher-grid-qemu.ps1` for keyboard and pointer input.
-Separate Start-menu pins and a recent-items section remain unimplemented.
+When room remains above the application grid, the launcher also shows a
+**Pinned** section with the real persisted Dock pins and a **Recent** section
+with bounded recently launched applications. Recent history is a most-recent-
+first, eight-entry list of App Manager catalog entry IDs written to its own
+two-slot `/data/system` store on successful launches from the launcher, Dock,
+desktop shortcuts, file actions and desktop-session operations. Rows are
+validated against the live catalog; entries that are already pinned are not
+repeated in Recent. Sections shrink to the available height so the application
+grid keeps its existing position and scrolling. Host tests are
+`scripts/test-desktop-recent-apps-host.ps1` and
+`scripts/test-desktop-launcher-sections-host.ps1`; the two-boot QEMU profile is
+`scripts/test-desktop-launcher-start-menu-qemu.ps1`. A separate Start-menu-only
+pin set, distinct from the Dock pins, remains unimplemented.
 Right-clicking an uncovered desktop area opens the desktop menu. It can refresh
 the scene or launch System Settings and File Manager. Arrow keys and Enter
 activate menu items, and Escape dismisses the menu.

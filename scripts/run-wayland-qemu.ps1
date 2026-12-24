@@ -32,6 +32,8 @@ param(
     [switch]$ShortcutEditorResumeTest,
     [switch]$LauncherSearchTest,
     [switch]$LauncherGridTest,
+    [switch]$LauncherStartMenuTest,
+    [switch]$LauncherStartMenuResumeTest,
     [switch]$DesktopContextTest,
     [switch]$FileManagerIconViewTest,
     [switch]$FileMultiSelectTest,
@@ -167,6 +169,14 @@ $accentTests = @([bool]$AccentTest, [bool]$AccentResumeTest).Where({ $_ }).Count
 if ($LauncherGridTest -and (-not $FileManagerOnly -or -not $DataDisk -or
     $LauncherSearchTest -or $AccentTest -or $AccentResumeTest)) {
     throw 'Launcher grid test requires -FileManagerOnly, -DataDisk and an exclusive test mode.'
+}
+$launcherStartMenuTests = @([bool]$LauncherStartMenuTest,
+    [bool]$LauncherStartMenuResumeTest).Where({ $_ }).Count
+if ($launcherStartMenuTests -gt 0 -and
+    (-not $FileManagerOnly -or -not $DataDisk -or $launcherStartMenuTests -ne 1 -or
+     $LauncherSearchTest -or $LauncherGridTest -or $ShortcutEditorTest -or
+     $ShortcutEditorResumeTest -or $SessionLockTest -or $SessionLockResumeTest)) {
+    throw 'Launcher Start menu tests require -FileManagerOnly, -DataDisk, and one test mode.'
 }
 if ($accentTests -and (-not $FileManagerOnly -or -not $DataDisk -or $accentTests -ne 1 -or
     $windowSnapSettingsTests -or $WindowSnapTest -or $NativeWindowControlsTest -or
@@ -2202,6 +2212,124 @@ function Test-QmpDesktopLauncherGrid([int]$port, [string]$path) {
     Send-QmpKeyTap $port 'esc' 'launcher-grid-close'
     Write-Output 'Desktop launcher grid keyboard, pointer and pin controls PASS.'
 }
+function Get-QmpLauncherLayout([string]$path) {
+    $text = Read-SerialLog $path
+    $matches = [regex]::Matches($text,
+        'Dock launcher layout x=(\d+) y=(\d+) width=(\d+) height=(\d+) pinned_height=(\d+) recent_height=(\d+)')
+    if (-not $matches.Count) { throw 'Launcher layout unavailable.' }
+    $m = $matches[$matches.Count - 1]
+    $x = [int]$m.Groups[1].Value; $y = [int]$m.Groups[2].Value
+    $width = [int]$m.Groups[3].Value
+    $pinnedHeight = [int]$m.Groups[5].Value
+    $cellWidth = [int][Math]::Truncate(($width - 16) / 4)
+    $sectionsTop = $y + 2 + 48
+    return @{
+        X = $x; Y = $y; CellWidth = $cellWidth
+        PinnedX = $x + 8 + [int][Math]::Truncate($cellWidth / 2)
+        PinnedY = $sectionsTop + 28 + 42
+        RecentX = $x + 8 + [int][Math]::Truncate($cellWidth / 2)
+        RecentY = $sectionsTop + $pinnedHeight + 28 + 42
+    }
+}
+function Get-QmpLauncherScreenSize([string]$path) {
+    $text = Read-SerialLog $path
+    $matches = [regex]::Matches($text,
+        'Wayland Dock windows ready: count=\d+ focused=-?\d+ pointer_x=-?\d+ pointer_y=-?\d+ width=(\d+) height=(\d+)')
+    if (-not $matches.Count) { throw 'Launcher screen geometry unavailable.' }
+    $m = $matches[$matches.Count - 1]
+    $pointer = [regex]::Match($text,
+        'Wayland Dock windows ready: count=\d+ focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+)')
+    if (-not $pointer.Success) { throw 'Launcher pointer geometry unavailable.' }
+    return @{ Width = [int]$m.Groups[1].Value; Height = [int]$m.Groups[2].Value
+              PointerX = [int]$pointer.Groups[1].Value
+              PointerY = [int]$pointer.Groups[2].Value }
+}
+function Test-QmpLauncherStartMenu([int]$port, [string]$path, [bool]$resume) {
+    $helloEntry = [uint64]0x70B39CE6B6A37CE7
+    if ($resume) {
+        Wait-SessionLockMarker $path 'Dock pins restored count=1'
+        Wait-SessionLockMarker $path 'Launcher recent apps restored count=3'
+        Wait-SessionLockMarker $path 'Launcher recent recorded entry=6 count=3'
+    } else {
+        Wait-SessionLockMarker $path 'Launcher recent recorded entry=6 count=1'
+    }
+    Wait-SessionLockMarker $path 'File Manager: keyboard focus entered'
+    $screen = Get-QmpLauncherScreenSize $path
+    $width = $screen.Width; $height = $screen.Height
+    # The QEMU profile starts without default Dock pins. Cell coordinates come
+    # from the compositor's own launcher layout line for each open. Relative
+    # motion can lose a large first step while a just-launched app is still
+    # starting, so each click re-homes to the top-left and moves slowly.
+    if ($resume) {
+        # Restored pinned: Clock. Restored recent: File Manager, Hello (Clock is
+        # omitted from Recent while it is pinned).
+        Send-QmpShortcutChord $port 'spc'
+        Wait-SessionLockMarker $path 'Dock launcher opened pinned=1 recent=2' 2
+        $layout = Get-QmpLauncherLayout $path
+        Send-QmpPointerHome $port $width $height 'start-menu-resume-home-one'
+        Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+            $layout.RecentX $layout.RecentY 'start-menu-resume-recent-first'
+        Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.file-manager' 2
+        Start-Sleep -Milliseconds 1500
+        Send-QmpShortcutChord $port 'spc'
+        Wait-SessionLockMarker $path 'Dock launcher opened pinned=1 recent=2' 3
+        $layout = Get-QmpLauncherLayout $path
+        Send-QmpPointerHome $port $width $height 'start-menu-resume-home-two'
+        Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+            ($layout.RecentX + $layout.CellWidth) $layout.RecentY `
+            'start-menu-resume-recent-second'
+        Wait-SessionLockMarker $path 'Wayland Dock launched org.os.example.hello'
+        Write-Output 'Start menu pinned/recent apps restored after reboot PASS.'
+        return
+    }
+    # Pin Clock through the existing launcher search and F2 Dock-pin control.
+    Send-QmpShortcutChord $port 'spc'
+    Wait-SessionLockMarker $path 'Dock launcher opened pinned=0 recent=1'
+    foreach ($key in @('c', 'l', 'o', 'c', 'k')) {
+        Send-QmpKeyTap $port $key 'start-menu-pin-search'
+    }
+    Send-QmpKeyTap $port 'f2' 'start-menu-pin-toggle'
+    Wait-SessionLockMarker $path 'Dock pin added entry=7'
+    Send-QmpKeyTap $port 'esc' 'start-menu-pin-close'
+    Wait-SessionLockMarker $path 'Wayland Dock keyboard dismissal handled'
+    # The pinned section now holds the real persisted Clock pin.
+    Send-QmpShortcutChord $port 'spc'
+    Wait-SessionLockMarker $path 'Dock launcher opened pinned=1 recent=1'
+    $layout = Get-QmpLauncherLayout $path
+    Send-QmpPointerHome $port $width $height 'start-menu-pinned-home'
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $layout.PinnedX $layout.PinnedY 'start-menu-pinned-first'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.clock'
+    Wait-SessionLockMarker $path '(Clock) bounds'
+    Wait-SessionLockMarker $path 'Launcher recent recorded entry=7 count=2'
+    Start-Sleep -Milliseconds 1500
+    Send-QmpShortcutChord $port 'spc'
+    Wait-SessionLockMarker $path 'Dock launcher opened pinned=1 recent=1' 2
+    $layout = Get-QmpLauncherLayout $path
+    Send-QmpPointerHome $port $width $height 'start-menu-recent-home'
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        $layout.RecentX $layout.RecentY 'start-menu-recent-first'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.file-manager' 2
+    Wait-SessionLockMarker $path '(File Manager) bounds' 2
+    Start-Sleep -Milliseconds 1500
+    Send-QmpShortcutChord $port 'spc'
+    Wait-SessionLockMarker $path 'Dock launcher opened pinned=1 recent=1' 3
+    Send-QmpKeyTap $port 'down' 'start-menu-apps-first'
+    Send-QmpKeyTap $port 'right' 'start-menu-apps-second'
+    Send-QmpKeyTap $port 'ret' 'start-menu-apps-launch'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.example.hello'
+    Wait-SessionLockMarker $path "Launcher recent recorded entry=$helloEntry count=3"
+    Start-Sleep -Milliseconds 1500
+    Send-QmpShortcutChord $port 'spc'
+    Wait-SessionLockMarker $path 'Dock launcher opened pinned=1 recent=2'
+    $layout = Get-QmpLauncherLayout $path
+    Send-QmpPointerHome $port $width $height 'start-menu-recent-second-home'
+    Send-QmpSlowCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
+        ($layout.RecentX + $layout.CellWidth) $layout.RecentY `
+        'start-menu-recent-second'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.file-manager' 3
+    Write-Output 'Start menu pinned section, recent section, search and persistence write PASS.'
+}
 function Test-QmpDesktopContext([int]$port, [string]$path) {
     $serial = Read-SerialLog $path
     $matches = [regex]::Matches($serial, 'Wayland Dock windows ready: count=\d+ focused=-?\d+ pointer_x=(-?\d+) pointer_y=(-?\d+) width=(\d+) height=(\d+)')
@@ -3766,6 +3894,8 @@ $sdlPassed = $false
                 if ($AccentTest) { Test-QmpDesktopAccent $qmpPort $log $false }
                 if ($AccentResumeTest) { Test-QmpDesktopAccent $qmpPort $log $true }
                 if ($LauncherGridTest) { Test-QmpDesktopLauncherGrid $qmpPort $log }
+                if ($LauncherStartMenuTest) { Test-QmpLauncherStartMenu $qmpPort $log $false }
+                if ($LauncherStartMenuResumeTest) { Test-QmpLauncherStartMenu $qmpPort $log $true }
                 if ($DesktopContextTest) { Test-QmpDesktopContext $qmpPort $log }
                 if ($DefaultHandlersTest) { Test-QmpDefaultHandlers $qmpPort $log $false }
                 if ($DefaultHandlersResumeTest) { Test-QmpDefaultHandlers $qmpPort $log $true }
