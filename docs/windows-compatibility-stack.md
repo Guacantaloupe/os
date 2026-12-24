@@ -78,6 +78,22 @@ compatibility. The machine-readable component inventory is
   zero. The Win32 smoke stack was enlarged from one 4 KiB page to 16 pages
   (64 KiB) for the deeper test call chain; general Windows process stack sizing
   is unchanged.
+- The Win32 user-mode file subset now exports `GetFileAttributesExW` and
+  `GetFileAttributesExA`. `win32_find.h` defines the AMD64 36-byte
+  `win32_file_attribute_data_t` layout; the shim reuses `FindFirstFileW` to copy
+  attributes, the three FILETIME fields and the 64-bit size, then closes the
+  search handle. Only the standard info level is accepted; null arguments or
+  unsupported levels return `ERROR_INVALID_PARAMETER`, and missing paths retain
+  `ERROR_FILE_NOT_FOUND`. The ANSI wrapper reuses the existing ASCII/CP_ACP
+  conversion. The Win32 smoke's find test now also covers the 36-byte layout,
+  file and directory attributes/size, ANSI, missing-path, invalid-level and
+  null-argument cases, and prints `Win32 GetFileAttributesEx bridge PASS`. Two
+  full QEMU boots using the current-kernel/UCRT-wide image, the rebuilt
+  kernel32 and smoke pass all existing markers plus the new marker and M10 with
+  no result mismatch or panic. Limits: standard info level only; the existing
+  eight search contexts, ASCII paths and FindFirstFile timestamp semantics
+  apply; timestamps are currently zero; no `GetFileInformationByHandleEx`,
+  ACL/security descriptors or AArch64 Win32.
 - The Win32 user-mode path layer now supports a process-local current directory
   and relative paths. It exports `GetCurrentDirectoryW/A` and
   `SetCurrentDirectoryW/A`, and resolves inputs before each W file syscall

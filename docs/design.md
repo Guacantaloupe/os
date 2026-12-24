@@ -432,7 +432,7 @@ x86-64 构建证据，启动样例没有写权限，也无 ring-3 运行验证�
 `HeapSize`；它们共享一个 DLL 内锁保护的 4 MiB 首次适配堆，支持块拆分/合并及零初始化，
 但尚未加入运行回归。另有 `GetCurrentProcess`/`GetCurrentThread` 伪句柄和 `GetFileType`
 （识别标准字符句柄及 VFS 磁盘文件句柄）。`kernel/include/abi/win32_subset.h` 提供 shim API
-的导入声明与常量。shim 总共导出 125 个 Win32 API，包括基于 100 Hz 调度 tick 的 `Sleep`
+的导入声明与常量。shim 总共导出 127 个 Win32 API，包括基于 100 Hz 调度 tick 的 `Sleep`
 （毫秒向上取整，零延迟让出 CPU）、单调启动时间 `GetTickCount64`、固定 1000 Hz 并复用
 毫秒 tick 的 `QueryPerformanceFrequency`/`QueryPerformanceCounter`、基于内核实时时钟的
 `GetSystemTimeAsFileTime`/`GetSystemTimePreciseAsFileTime`、通过 TEB/PEB 读取的
@@ -456,7 +456,9 @@ kernel32 另导出 `GetSystemInfo` 和 `GetNativeSystemInfo`（导出总数 119�
 
 kernel32 另导出 `GetFullPathNameW/A` 和 `GetTempPathW/A`（导出总数 123）。`GetFullPathName` 复用当前目录/相对路径解析器，进行词法路径补全、`.`/`..` 折叠、绝对路径规范化和 `lpFilePart` 计算，并在缓冲区不足或为空时返回所需长度；A 版本通过 ASCII/CP_ACP 转换复用 W 实现。`GetTempPath` 按 `TMP`、`TEMP`、`USERPROFILE` 顺序读取环境值并保证末尾 `/`，无可用值时回退 `/ext/`。Win32 smoke 的 `win32_fullpath_temp_test` 验证相对/绝对路径、点段、文件部分指针、缓冲区不足查询、A 版本和临时路径，输出 `Win32 full-path and temp-path API bridge PASS`；两次完整 QEMU 运行通过。限制：使用 OS 原生 `/` 分隔符而非 Windows 反斜杠，`GetTempPath` 以 `/` 结尾；不规范化盘符/UNC/`\\?\`（普通盘符路径被拒绝）、不解析符号链接或网络路径；路径上限 260 宽字符；A 版本限 ASCII 输入并按 CP_ACP 转换；未实现 `GetTempFileName`、`GetLongPathName`/`GetShortPathName` 或卷相关临时目录。
 
-kernel32 另导出 `GetDiskFreeSpaceExW/A`（导出总数 125），对应 x86-64 Win32 系统调用 111。内核验证路径属于读根目录并用 `vfs_stat` 确认存在，再读取 `vfs_statfs`，用饱和乘法换算总字节/free/available 字节，并把 free/available 限制在 total 以内；路径不存在返回 `ERROR_FILE_NOT_FOUND`。kernel32 复用相对路径解析器，允许输出指针为空，A 版本经 ASCII/CP_ACP 转换后复用 W 实现。Win32 smoke 的 `win32_disk_space_test` 验证非零总量、字节关系、相对路径一致性、A 版本、空输出指针和不存在路径失败，输出 `Win32 disk-space API bridge PASS`；两次完整 QEMU 运行通过。限制：仅 Ex 版本；未实现旧版 `GetDiskFreeSpace`、卷信息、配额、卷标、簇大小或每用户可用空间；available/free 当前相同且来自 VFS statfs；不验证网络/远程文件系统。
+kernel32 另导出 `GetDiskFreeSpaceExW/A`（导出总数 127），对应 x86-64 Win32 系统调用 111。内核验证路径属于读根目录并用 `vfs_stat` 确认存在，再读取 `vfs_statfs`，用饱和乘法换算总字节/free/available 字节，并把 free/available 限制在 total 以内；路径不存在返回 `ERROR_FILE_NOT_FOUND`。kernel32 复用相对路径解析器，允许输出指针为空，A 版本经 ASCII/CP_ACP 转换后复用 W 实现。Win32 smoke 的 `win32_disk_space_test` 验证非零总量、字节关系、相对路径一致性、A 版本、空输出指针和不存在路径失败，输出 `Win32 disk-space API bridge PASS`；两次完整 QEMU 运行通过。限制：仅 Ex 版本；未实现旧版 `GetDiskFreeSpace`、卷信息、配额、卷标、簇大小或每用户可用空间；available/free 当前相同且来自 VFS statfs；不验证网络/远程文件系统。
+
+kernel32 另导出 `GetFileAttributesExW/A`（导出总数 127）。`win32_find.h` 定义 AMD64 36 字节 `win32_file_attribute_data_t`（一个 `DWORD` 属性字段、三个 `FILETIME` 和两个 `DWORD` 大小字段）；实现复用有界 `FindFirstFileW`，复制属性、创建/访问/写入时间和 64 位文件大小后关闭搜索句柄。仅接受 `GetFileExInfoStandard`，空参数或非法 info level 返回 `ERROR_INVALID_PARAMETER`，缺失路径沿用 `ERROR_FILE_NOT_FOUND`；A 版本经现有 ASCII/CP_ACP 转换复用 W。Win32 smoke 的 `win32_find_file_test` 检查布局、文件/目录属性与大小、A 版本、缺失路径、非法 info level 和空指针，输出 `Win32 GetFileAttributesEx bridge PASS`；两次完整 QEMU 运行通过，保留 UCRT/Win32 markers 和 M10。限制：只支持标准 info level；依赖现有 8 个搜索句柄、ASCII 路径和 `FindFirstFileW` 的时间戳语义（当前为 0）；未实现 `GetFileInformationByHandleEx`、ACL/安全描述符、访问失败细分类或 AArch64 Win32；不新增内核 syscall，既有 smoke 结果掩码不变。
 
 `VirtualQuery` 和 `VirtualProtect` 通过新的 x86-64 Win32 系统调用 106/107 访问当前线程页表：前者枚举用户映射区域并返回 48 字节 AMD64 `MEMORY_BASIC_INFORMATION`，后者按页取整并修改页表权限。支持 `PAGE_NOACCESS`、`PAGE_READONLY`、`PAGE_READWRITE`、`PAGE_EXECUTE_READ` 和 `PAGE_EXECUTE_READWRITE`；不支持仅执行、写时复制及 guard/cache 修饰，非法参数返回 `ERROR_INVALID_PARAMETER`，未映射范围返回 `ERROR_NOACCESS`。为兼容 Windows，VirtualProtect 允许 `PAGE_EXECUTE_READWRITE`，这是限定在 Win32 personality 的例外；普通 PE 映像装载仍拒绝 W+X section。VirtualQuery 的 `AllocationBase`/`AllocationProtect` 以当前页表区域近似，已提交区域统一报告 `MEM_PRIVATE`，不区分 `MEM_IMAGE`/`MEM_MAPPED`，空闲区域按页表映射间隙计算、不按 64 KiB 粒度对齐，并要求完整的 48 字节输出缓冲区。smoke 覆盖 RW 数据页、RX 代码页、空闲区域、READONLY/NOACCESS/RWX/RW 往返及旧保护值、非对齐取整和非法参数，输出 `Win32 VirtualProtect/VirtualQuery API bridge PASS`；完整 x86-64 QEMU 启动使用重建的隔离内核并到达 M10，无 mismatch 或 panic。AArch64 Win32 内存人格仍未实现。
 

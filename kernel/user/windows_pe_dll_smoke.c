@@ -2557,6 +2557,41 @@ __declspec(dllexport) int FindClose(void * handle) {
     return 1;
 }
 
+__declspec(dllexport) int GetFileAttributesExW(
+    const uint16_t *path, uint32_t info_level,
+    win32_file_attribute_data_t *data) {
+    if (!path || !data || info_level != WIN32_FILE_EX_INFO_STANDARD) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    win32_find_data_w_t find_data;
+    void *handle = FindFirstFileW(path, &find_data);
+    if (handle == (void *)(intptr_t)-1) return 0;
+    data->dwFileAttributes = find_data.dwFileAttributes;
+    data->ftCreationTime = find_data.ftCreationTime;
+    data->ftLastAccessTime = find_data.ftLastAccessTime;
+    data->ftLastWriteTime = find_data.ftLastWriteTime;
+    data->nFileSizeHigh = find_data.nFileSizeHigh;
+    data->nFileSizeLow = find_data.nFileSizeLow;
+    if (!FindClose(handle)) return 0;
+    return 1;
+}
+
+__declspec(dllexport) int GetFileAttributesExA(
+    const char *path, uint32_t info_level,
+    win32_file_attribute_data_t *data) {
+    if (!path || !data) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint16_t wide_path[260];
+    if (win32_ansi_path_to_wide(
+            path, wide_path,
+            (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0]))) != 0)
+        return 0;
+    return GetFileAttributesExW(wide_path, info_level, data);
+}
+
 __declspec(dllexport) uint32_t GetCurrentDirectoryW(
     uint32_t buffer_length, uint16_t *buffer) {
     uint32_t length = 0;

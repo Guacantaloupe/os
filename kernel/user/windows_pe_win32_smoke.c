@@ -669,13 +669,17 @@ static int win32_find_test_make_file(const uint16_t *path) {
 __attribute__((used)) int win32_find_file_test(void) {
     static const char find_pass_message[] =
         "Win32 FindFirstFile/FindNextFile/FindClose bridge PASS\n";
+    static const char attributes_pass_message[] =
+        "Win32 GetFileAttributesEx bridge PASS\n";
     uint32_t written = 0;
     win32_find_data_w_t data;
     win32_find_data_a_t ansi_data;
+    win32_file_attribute_data_t attribute_data;
 
     if (sizeof(win32_find_data_w_t) != 592U ||
         sizeof(win32_find_data_a_t) != 320U ||
-        sizeof(win32_find_entry_t) != 272U)
+        sizeof(win32_find_entry_t) != 272U ||
+        sizeof(win32_file_attribute_data_t) != 36U)
         return 0;
 
     if (!CreateDirectoryW((const uint16_t *)L"/ext/win32-find", 0) &&
@@ -744,6 +748,50 @@ __attribute__((used)) int win32_find_file_test(void) {
         return 0;
     if (!FindClose(handle)) return 0;
 
+    if (!GetFileAttributesExW(
+            (const uint16_t *)L"/ext/win32-find/alpha.txt",
+            WIN32_FILE_EX_INFO_STANDARD, &attribute_data))
+        return 0;
+    if ((attribute_data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) ||
+        attribute_data.nFileSizeHigh != 0U ||
+        attribute_data.nFileSizeLow != 5U)
+        return 0;
+    if (!GetFileAttributesExW(
+            (const uint16_t *)L"/ext/win32-find/sub",
+            WIN32_FILE_EX_INFO_STANDARD, &attribute_data))
+        return 0;
+    if (!(attribute_data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY))
+        return 0;
+    if (!GetFileAttributesExA(
+            "/ext/win32-find/alpha.txt", WIN32_FILE_EX_INFO_STANDARD,
+            &attribute_data))
+        return 0;
+    if ((attribute_data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) ||
+        attribute_data.nFileSizeLow != 5U)
+        return 0;
+    SetLastError(0);
+    if (GetFileAttributesExW(
+            (const uint16_t *)L"/ext/win32-find/missing.txt",
+            WIN32_FILE_EX_INFO_STANDARD, &attribute_data))
+        return 0;
+    if (GetLastError() != WIN32_ERROR_FILE_NOT_FOUND) return 0;
+    SetLastError(0);
+    if (GetFileAttributesExW(
+            (const uint16_t *)L"/ext/win32-find/alpha.txt",
+            WIN32_FILE_EX_INFO_MAX, &attribute_data))
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    SetLastError(0);
+    if (GetFileAttributesExW(
+            (const uint16_t *)L"/ext/win32-find/alpha.txt",
+            WIN32_FILE_EX_INFO_STANDARD, 0))
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    SetLastError(0);
+    if (GetFileAttributesExW(
+            0, WIN32_FILE_EX_INFO_STANDARD, &attribute_data))
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
     handle = FindFirstFileW(
         (const uint16_t *)L"/ext/win32-find/missing*", &data);
     if (handle != WIN32_INVALID_HANDLE_VALUE) return 0;
@@ -764,6 +812,12 @@ __attribute__((used)) int win32_find_file_test(void) {
                    (uint32_t)(sizeof(find_pass_message) - 1U), &written, 0))
         return 0;
     if (written != (uint32_t)(sizeof(find_pass_message) - 1U)) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), attributes_pass_message,
+                   (uint32_t)(sizeof(attributes_pass_message) - 1U),
+                   &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(attributes_pass_message) - 1U))
+        return 0;
     return 1;
 }
 
