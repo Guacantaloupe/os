@@ -301,6 +301,113 @@ __attribute__((used)) int win32_tls_exception_test(void) {
     return 1;
 }
 
+static unsigned char virtual_memory_probe[4096] __attribute__((aligned(4096)));
+static __attribute__((used, noinline)) int virtual_memory_code_probe(void) {
+    return 7;
+}
+static const char virtual_memory_pass_message[] =
+    "Win32 VirtualProtect/VirtualQuery API bridge PASS\n";
+
+__attribute__((used)) int win32_virtual_memory_test(void) {
+    uint32_t written = 0;
+    uint32_t old_protect = 0;
+    win32_memory_basic_information_t info;
+    uintptr_t probe = (uintptr_t)virtual_memory_probe;
+    uintptr_t code = (uintptr_t)&virtual_memory_code_probe;
+
+    if (probe & 4095U) return 0;
+    if (VirtualQuery((const void *)probe, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.state != WIN32_MEM_COMMIT ||
+        info.protect != WIN32_PAGE_READWRITE)
+        return 0;
+    if ((uintptr_t)info.base_address > probe ||
+        (uintptr_t)info.base_address + info.region_size <= probe ||
+        info.region_size < 4096U)
+        return 0;
+
+    if (VirtualQuery((const void *)code, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.state != WIN32_MEM_COMMIT ||
+        info.protect != WIN32_PAGE_EXECUTE_READ)
+        return 0;
+
+    if (VirtualQuery((const void *)(uintptr_t)0x10000U, &info, sizeof(info)) !=
+        sizeof(info))
+        return 0;
+    if (info.state != WIN32_MEM_FREE ||
+        info.protect != WIN32_PAGE_NOACCESS ||
+        info.type != 0U || info.allocation_base != 0 ||
+        info.allocation_protect != 0U || info.region_size == 0U)
+        return 0;
+
+    if (!VirtualProtect((void *)probe, 4096U, WIN32_PAGE_READONLY,
+                        &old_protect))
+        return 0;
+    if (old_protect != WIN32_PAGE_READWRITE) return 0;
+    if (VirtualQuery((const void *)probe, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.protect != WIN32_PAGE_READONLY ||
+        (uintptr_t)info.base_address != probe ||
+        info.region_size != 4096U)
+        return 0;
+
+    if (!VirtualProtect((void *)probe, 4096U, WIN32_PAGE_NOACCESS,
+                        &old_protect))
+        return 0;
+    if (old_protect != WIN32_PAGE_READONLY) return 0;
+    if (VirtualQuery((const void *)probe, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.state != WIN32_MEM_COMMIT ||
+        info.protect != WIN32_PAGE_NOACCESS)
+        return 0;
+
+    if (!VirtualProtect((void *)probe, 4096U, WIN32_PAGE_EXECUTE_READWRITE,
+                        &old_protect))
+        return 0;
+    if (old_protect != WIN32_PAGE_NOACCESS) return 0;
+    if (VirtualQuery((const void *)probe, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.protect != WIN32_PAGE_EXECUTE_READWRITE) return 0;
+    if (!VirtualProtect((void *)probe, 4096U, WIN32_PAGE_READWRITE,
+                        &old_protect))
+        return 0;
+    if (old_protect != WIN32_PAGE_EXECUTE_READWRITE) return 0;
+
+    if (!VirtualProtect((void *)(probe + 100U), 100U, WIN32_PAGE_READONLY,
+                        &old_protect))
+        return 0;
+    if (old_protect != WIN32_PAGE_READWRITE) return 0;
+    if (VirtualQuery((const void *)probe, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.protect != WIN32_PAGE_READONLY) return 0;
+    if (!VirtualProtect((void *)probe, 4096U, WIN32_PAGE_READWRITE,
+                        &old_protect))
+        return 0;
+    if (old_protect != WIN32_PAGE_READONLY) return 0;
+
+    if (VirtualProtect((void *)probe, 4096U, 0U, &old_protect)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (VirtualProtect((void *)probe, 4096U, WIN32_PAGE_READONLY, 0)) return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (VirtualQuery((const void *)probe, &info,
+                     (win32_size_t)sizeof(info) - 1U) != 0)
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) return 0;
+    if (VirtualQuery((const void *)probe, &info, sizeof(info)) != sizeof(info))
+        return 0;
+    if (info.protect != WIN32_PAGE_READWRITE) return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), virtual_memory_pass_message,
+                   (uint32_t)(sizeof(virtual_memory_pass_message) - 1U),
+                   &written, 0))
+        return 0;
+    if (written !=
+        (uint32_t)(sizeof(virtual_memory_pass_message) - 1U))
+        return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -369,6 +476,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (IsDebuggerPresent()) return 0;
 
     if (!win32_tls_exception_test()) return 0;
+    if (!win32_virtual_memory_test()) return 0;
     if (!win32_critical_section_test()) return 0;
     if (!win32_codepage_test()) return 0;
     if (!WriteFile(GetStdHandle((uint32_t)-11), extension_pass_message,

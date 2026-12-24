@@ -792,6 +792,16 @@ int vmm_protect_linux_user_range(uint64_t root, uint64_t virt, uint64_t pages,
                               accessible, 1);
 }
 
+int vmm_protect_windows_user_range(uint64_t root, uint64_t virt,
+                                   uint64_t pages, int writable,
+                                   int executable, int accessible) {
+    /* PAGE_EXECUTE_READWRITE is part of the Windows protection contract. The
+     * exception stays behind the Win32 syscall; normal image loading keeps
+     * its no-W+X invariant. */
+    return protect_user_range(root, virt, pages, writable, executable,
+                              accessible, 1);
+}
+
 /* Return the next leaf or the end of a missing page-table subtree. */
 static int user_region_leaf(uint64_t root, uint64_t va, uint64_t *next,
                             unsigned int *prot) {
@@ -836,6 +846,51 @@ int vmm_next_user_region(uint64_t root, uint64_t cursor, uint64_t *start,
     if (found) { *end = cursor; *protection = first; }
     spin_unlock_irqrestore(&vmm_lock, flags);
     return found;
+}
+
+int vmm_query_user_region(uint64_t root, uint64_t address,
+                          uint64_t *base, uint64_t *size,
+                          unsigned int *protection, int *mapped) {
+    if (!root || root == pml4_phys || !base || !size || !protection ||
+        !mapped || address >= USER_SPACE_TOP)
+        return -1;
+    uint64_t previous_end = 0;
+    uint64_t cursor = 0;
+    while (cursor < USER_SPACE_TOP) {
+        uint64_t start = 0, end = 0;
+        unsigned int prot = 0;
+        if (!vmm_next_user_region(root, cursor, &start, &end, &prot)) {
+            if (address < previous_end) return -1;
+            *base = previous_end;
+            *size = USER_SPACE_TOP - previous_end;
+            *protection = 0;
+            *mapped = 0;
+            return 0;
+        }
+        if (end <= start || start < cursor) return -1;
+        if (address < start) {
+            *base = previous_end;
+            *size = start - previous_end;
+            *protection = 0;
+            *mapped = 0;
+            return 0;
+        }
+        if (address < end) {
+            *base = start;
+            *size = end - start;
+            *protection = prot;
+            *mapped = 1;
+            return 0;
+        }
+        previous_end = end;
+        cursor = end;
+    }
+    if (address < previous_end) return -1;
+    *base = previous_end;
+    *size = USER_SPACE_TOP - previous_end;
+    *protection = 0;
+    *mapped = 0;
+    return 0;
 }
 
 static int owned_user_phys_locked(uint64_t pml4, uint64_t virt,

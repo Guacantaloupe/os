@@ -113,6 +113,20 @@ int vmm_protect_linux_user_range(uint64_t root, uint64_t virt, uint64_t pages,
  * The cursor may start at zero. Permissions use Linux PROT_* bit values. */
 int vmm_next_user_region(uint64_t root, uint64_t cursor, uint64_t *start,
                          uint64_t *end, unsigned int *protection);
+#if defined(__x86_64__)
+/* Return the committed region containing address, or the free gap containing
+ * it. `mapped` is 0 for a free gap; the free region is bounded by the nearest
+ * page-table mappings, not by Windows allocation granularity. */
+int vmm_query_user_region(uint64_t root, uint64_t address,
+                          uint64_t *base, uint64_t *size,
+                          unsigned int *protection, int *mapped);
+/* Windows VirtualProtect permits PAGE_EXECUTE_READWRITE. Keep that exception
+ * confined to the Win32 personality; normal PE image mapping still rejects
+ * writable executable sections. */
+int vmm_protect_windows_user_range(uint64_t root, uint64_t virt,
+                                   uint64_t pages, int writable,
+                                   int executable, int user_accessible);
+#endif
 uint64_t vmm_user_owned_page_count(void);
 /* Kernel copy between owned mappings, including pages protected from users. */
 int vmm_copy_user_owned_bytes(uint64_t pml4, uint64_t dst, uint64_t src,

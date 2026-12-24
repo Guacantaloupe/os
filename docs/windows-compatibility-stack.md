@@ -105,6 +105,28 @@ compatibility. The machine-readable component inventory is
   `build/win32-api-qemu/serial-win32-api.log` and
   `build/win32-api-qemu/run-win32-api.log`. This is a bounded single-thread
   process-level TLS/exception-filter shim, not a complete CRT or SEH layer.
+- The Win32 user-mode subset now implements `VirtualProtect` and `VirtualQuery`
+  on real x86-64 page tables through kernel Win32 syscalls 106 and 107.
+  `VirtualQuery` returns the full 48-byte AMD64 `MEMORY_BASIC_INFORMATION`.
+  `VirtualProtect` rounds the address and length to pages and supports
+  `PAGE_NOACCESS`, `PAGE_READONLY`, `PAGE_READWRITE`, `PAGE_EXECUTE_READ`, and
+  `PAGE_EXECUTE_READWRITE`. Execute-only, write-copy, and guard/cache modifiers
+  are rejected with `ERROR_INVALID_PARAMETER`; unmapped ranges fail with
+  `ERROR_NOACCESS`. `PAGE_EXECUTE_READWRITE` is permitted for Windows
+  compatibility as a bounded exception to the default W^X image policy; normal
+  PE section loading still rejects W+X sections. Queries report
+  `MEM_COMMIT`/`MEM_FREE` and use `MEM_PRIVATE` for mapped regions;
+  AllocationBase and AllocationProtect are approximated by the current
+  page-table region, free ranges are page-table bounded rather than 64 KiB
+  aligned, and `VirtualQuery` requires a full 48-byte buffer. The smoke checks
+  RW/RX/free queries, protection round trips, old-protect values, unaligned
+  rounding, and invalid arguments, then prints `Win32 VirtualProtect/VirtualQuery
+  API bridge PASS`. The full x86-64 QEMU boot with the rebuilt isolated kernel
+  reaches M10 with all prior markers and no result mismatch or panic. Evidence:
+  `build/win32-api-qemu/serial-win32-api.log` and
+  `build/win32-api-qemu/run-win32-api.log`. The implementation is x86-64 Win32
+  only and does not add `VirtualAlloc`/`VirtualFree` or
+  `MEM_IMAGE`/`MEM_MAPPED` classification.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

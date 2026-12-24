@@ -3,6 +3,8 @@
 
 #include <stdint.h>
 
+#include "win32_memory.h"
+
 #if defined(_WIN32) && !defined(KERNEL_WIN32_SHIM_BUILD)
 #define KERNEL_WIN32_IMPORT __declspec(dllimport)
 #else
@@ -42,6 +44,8 @@ typedef int64_t win32_long64_t;
 #define WIN32_ERROR_ALREADY_EXISTS 183U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
 #define WIN32_ERROR_NO_MORE_ITEMS 259U
+#define WIN32_ERROR_INVALID_ADDRESS 487U
+#define WIN32_ERROR_NOACCESS 998U
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
 #define WIN32_ERROR_PROC_NOT_FOUND 127U
 #define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
@@ -226,6 +230,14 @@ KERNEL_WIN32_IMPORT void *TlsGetValue(win32_dword_t index);
 KERNEL_WIN32_IMPORT win32_bool_t TlsSetValue(win32_dword_t index, void *value);
 /* Stores the filter for future exception dispatch; no exception delivery yet. */
 KERNEL_WIN32_IMPORT void *SetUnhandledExceptionFilter(void *filter);
+/* x86-64 page-table-backed memory query/protection. VirtualQuery requires a
+ * full 48-byte MEMORY_BASIC_INFORMATION buffer. */
+KERNEL_WIN32_IMPORT win32_size_t VirtualQuery(
+    const void *address, win32_memory_basic_information_t *buffer,
+    win32_size_t length);
+KERNEL_WIN32_IMPORT win32_bool_t VirtualProtect(
+    void *address, win32_size_t size, win32_dword_t new_protect,
+    win32_dword_t *old_protect);
 
 #undef KERNEL_WIN32_IMPORT
 #endif

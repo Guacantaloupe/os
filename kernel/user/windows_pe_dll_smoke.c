@@ -2,6 +2,7 @@
 #include <stddef.h>
 
 #include "../include/abi/syscall.h"
+#include "../include/abi/win32_memory.h"
 #include "../include/abi/win64_process.h"
 
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
@@ -1903,4 +1904,21 @@ __declspec(dllexport) void *SetUnhandledExceptionFilter(void *filter) {
     void *previous = win32_unhandled_exception_filter;
     win32_unhandled_exception_filter = filter;
     return previous;
+}
+
+__declspec(dllexport) uint64_t VirtualQuery(
+    const void *address, win32_memory_basic_information_t *buffer,
+    uint64_t length) {
+    return syscall3(SYS_WIN32_VIRTUAL_QUERY,
+                    (uint64_t)(uintptr_t)address,
+                    (uint64_t)(uintptr_t)buffer, length);
+}
+
+__declspec(dllexport) int VirtualProtect(void *address, uint64_t size,
+                                         uint32_t new_protect,
+                                         uint32_t *old_protect) {
+    return (int)syscall4(SYS_WIN32_VIRTUAL_PROTECT,
+                         (uint64_t)(uintptr_t)address, size,
+                         (uint64_t)new_protect,
+                         (uint64_t)(uintptr_t)old_protect);
 }

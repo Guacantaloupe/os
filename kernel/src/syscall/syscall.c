@@ -4,6 +4,7 @@
 #include "../kprintf.h"
 #include "../time/clock.h"
 #include "../../include/abi/syscall.h"
+#include "../../include/abi/win32_memory.h"
 #include "../../include/abi/linux_stack.h"
 #include "../../include/abi/driver_manager_service.h"
 
@@ -14944,6 +14945,71 @@ static void windows_set_last_error(thread_t *t, uint32_t error) {
     if (t->gs_base && t->gs_base <= UINT64_MAX - 0x68U)
         (void)copy_to_user(t, t->gs_base + 0x68U, &error, sizeof(error));
 }
+
+static uint32_t windows_page_protect_from_os(unsigned int protection) {
+    if (!(protection & 1U)) return WIN32_PAGE_NOACCESS;
+    int writable = (protection & 2U) != 0;
+    int executable = (protection & 4U) != 0;
+    if (writable && executable) return WIN32_PAGE_EXECUTE_READWRITE;
+    if (writable) return WIN32_PAGE_READWRITE;
+    if (executable) return WIN32_PAGE_EXECUTE_READ;
+    return WIN32_PAGE_READONLY;
+}
+
+/* PAGE_EXECUTE and the copy-on-write protections are intentionally rejected:
+ * this subset cannot represent execute-only pages or enforce copy-on-write. */
+static int windows_os_protect_from_page(uint32_t protect,
+                                        int *writable, int *executable,
+                                        int *accessible) {
+    if (!writable || !executable || !accessible) return -1;
+    *writable = 0;
+    *executable = 0;
+    *accessible = 0;
+    switch (protect) {
+    case WIN32_PAGE_NOACCESS:
+        return 0;
+    case WIN32_PAGE_READONLY:
+        *accessible = 1;
+        return 0;
+    case WIN32_PAGE_READWRITE:
+        *accessible = 1;
+        *writable = 1;
+        return 0;
+    case WIN32_PAGE_EXECUTE_READ:
+        *accessible = 1;
+        *executable = 1;
+        return 0;
+    case WIN32_PAGE_EXECUTE_READWRITE:
+        *accessible = 1;
+        *writable = 1;
+        *executable = 1;
+        return 0;
+    default:
+        return -1;
+    }
+}
+
+static int windows_virtual_query_region(thread_t *t, uint64_t address,
+                                        win32_memory_basic_information_t *info) {
+    if (!t || !info) return -1;
+    uint64_t base = 0, size = 0;
+    unsigned int os_protect = 0;
+    int mapped = 0;
+    if (vmm_query_user_region(t->pml4, address, &base, &size,
+                              &os_protect, &mapped) != 0 || !size)
+        return -1;
+    memset(info, 0, sizeof(*info));
+    info->base_address = (void *)(uintptr_t)base;
+    info->allocation_base = mapped ? (void *)(uintptr_t)base : NULL;
+    info->allocation_protect = mapped
+        ? windows_page_protect_from_os(os_protect) : 0U;
+    info->region_size = size;
+    info->state = mapped ? WIN32_MEM_COMMIT : WIN32_MEM_FREE;
+    info->protect = mapped
+        ? windows_page_protect_from_os(os_protect) : WIN32_PAGE_NOACCESS;
+    info->type = mapped ? WIN32_MEM_PRIVATE : 0U;
+    return 0;
+}
 #endif
 
 /* SYSRET faults at CPL0 when RCX is non-canonical. Validate the user return
@@ -15008,6 +15074,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_GET_CURRENT_PROCESS_ID &&
         num != SYS_WIN32_SLEEP && num != SYS_WIN32_GET_TICK_COUNT64 &&
         num != SYS_WIN32_GET_SYSTEM_TIME_AS_FILETIME &&
+        num != SYS_WIN32_VIRTUAL_QUERY &&
+        num != SYS_WIN32_VIRTUAL_PROTECT &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
 #endif
@@ -15718,6 +15786,86 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         }
 #endif
         return UINT64_MAX;
+    case SYS_WIN32_VIRTUAL_QUERY:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return 0;
+        if (!a2 || a3 < sizeof(win32_memory_basic_information_t) ||
+            !user_range(t, a2, sizeof(win32_memory_basic_information_t), 1)) {
+            windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+            return 0;
+        }
+        {
+            win32_memory_basic_information_t info;
+            if (windows_virtual_query_region(t, a1, &info) != 0) {
+                windows_set_last_error(t, 487U); /* ERROR_INVALID_ADDRESS */
+                return 0;
+            }
+            if (copy_to_user(t, a2, &info, sizeof(info)) != 0) {
+                windows_set_last_error(t, 998U); /* ERROR_NOACCESS */
+                return 0;
+            }
+            return sizeof(info);
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_VIRTUAL_PROTECT:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return 0;
+        if (!a2 || !a4 || !user_range(t, a4, sizeof(uint32_t), 1)) {
+            windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+            return 0;
+        }
+        {
+            int writable = 0, executable = 0, accessible = 0;
+            if (windows_os_protect_from_page(
+                    (uint32_t)a3, &writable, &executable, &accessible) != 0) {
+                windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+                return 0;
+            }
+            if (a1 > UINT64_MAX - a2) {
+                windows_set_last_error(t, 87U);
+                return 0;
+            }
+            uint64_t last = a1 + a2;
+            if (last > UINT64_MAX - (PAGE_SIZE - 1U)) {
+                windows_set_last_error(t, 87U);
+                return 0;
+            }
+            uint64_t start = a1 & ~(PAGE_SIZE - 1U);
+            uint64_t end = (last + PAGE_SIZE - 1U) & ~(PAGE_SIZE - 1U);
+            if (end <= start) {
+                windows_set_last_error(t, 87U);
+                return 0;
+            }
+            uint64_t pages = (end - start) / PAGE_SIZE;
+            uint64_t base = 0, size = 0;
+            unsigned int os_protect = 0;
+            int mapped = 0;
+            if (vmm_query_user_region(t->pml4, start, &base, &size,
+                                      &os_protect, &mapped) != 0 ||
+                !mapped) {
+                windows_set_last_error(t, 998U); /* ERROR_NOACCESS */
+                return 0;
+            }
+            uint32_t old_protect = windows_page_protect_from_os(os_protect);
+            if (vmm_protect_windows_user_range(
+                    t->pml4, start, pages, writable, executable,
+                    accessible) != 0) {
+                windows_set_last_error(t, 998U);
+                return 0;
+            }
+            if (copy_to_user(t, a4, &old_protect, sizeof(old_protect)) != 0) {
+                windows_set_last_error(t, 998U);
+                return 0;
+            }
+            return 1;
+        }
+#else
+        return 0;
+#endif
     case SYS_YIELD:
         sched_yield();
         return 0;
