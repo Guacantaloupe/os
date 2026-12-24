@@ -150,15 +150,24 @@ dependencies, NTFS-3G, msitools, FAudio, Wine Mono, MinGW-w64, and .NET Runtime:
 [MinGW-w64 source](https://www.mingw-w64.org/source/), and
 [.NET Runtime](https://github.com/dotnet/runtime).
 
-## Null.sys host DBT checkpoint
+## Null.sys DBT and Ring 3 runner checkpoint
 
 The local Windows `Null.sys` image now has all 27 imports registered in the
 `NT_IO_DEVICE_10_0_26100_9974` profile. The loader resolves `SeExports` as a
 synthetic read-only guest data symbol, and the host test loads the image,
 seeds its security cookie, runs `DriverEntry`, and observes NTSTATUS success
-with the module ACTIVE. The test also verifies the IAT data slot and SID
-table. This is host-side DBT evidence only; the driver has not run through the
-OS Ring 3 runner or QEMU, and device IRP/read-write behavior is not verified.
+with the module ACTIVE. The test also verifies the IAT data slot, the SID
+table, and captured CREATE/CLOSE/READ/WRITE/DriverUnload callbacks. The same
+runner was then booted in a QEMU/OVMF x86-64 OS test image: the driver manager
+accepted `manifest:driver:windows-null` (id 65001), the system reached M9/M10,
+and the `user:Null` process logged cookie setup=1, `DriverEntry completed;
+guest isolated`, and `endpoint request service active`. The test used an
+existing full test image and an isolated boot configuration with conflicting
+built-in `ahci-dma-test`/`cherryusb-host` manifests removed. A full source
+rebuild was not completed because a Mesa prerequisite is missing locally.
+Device IRP/read-write/unload behavior and AArch64-host execution are not
+verified. Evidence: `build/windows-null-qemu/serial-null.log` and
+`build/windows-null-qemu/run-null.log`.
 
 ## StorAHCI QEMU checkpoint
 

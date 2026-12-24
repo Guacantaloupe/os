@@ -2,6 +2,10 @@
 
 本报告依据当前工作区、已有测试记录和本次执行的主机测试整理。功能状态以实际验证范围为准。QEMU 历史通过记录仅覆盖对应镜像、配置和设备。
 
+## 2026-12-24 更新
+
+- Windows `.sys` 兼容层完成 x86-64 OS Ring 3 runner/QEMU 启动验证。把包含 v31 shims 和 `SeExports` 数据区的本机 `Null.sys` runner 加入既有完整测试 ESP/内核隔离启动配置后，driver-manager 接受 `manifest:driver:windows-null`（id 65001），系统达到 M9/M10，随后 `user:Null` 输出 cookie setup=1、`DriverEntry completed; guest isolated` 和 `endpoint request service active`。该启动配置移除了会与后续 manifest 冲突的内置 `ahci-dma-test`/`cherryusb-host` 驱动对，保留了 `uart-echo`；测试沿用既有完整测试镜像，本机全量源码构建因缺少 Mesa 所需 `libgcc_eh.a` 前置件未完成。宿主测试新增对 `Null.sys` 捕获的 `CREATE`、`CLOSE`、`READ`、`WRITE` 和 `DriverUnload` 回调的非空断言。尚未验证设备枚举后的 IRP/CREATE/READ/WRITE、设备 I/O 或卸载，也未运行 AArch64-host runner。证据见 `build/windows-null-qemu/serial-null.log`、`build/windows-null-qemu/run-null.log`。
+
 ## 2026-12-23 更新
 
 - Windows `.sys` 兼容层新增 `SeExports` 数据导入并跑通真实 `Null.sys` 的 `DriverEntry`。装载器以带高位数据标记的 shim ID 指向固定 guest 数据槽（`0x180000000`），模块加载器扫描内核导入并安装 1 KiB 只读 host-backed `SE_EXPORTS`/SID 数据区；`IoCreateDevice` 现在校验并接受非空 `DeviceName`，但不注册全局 NT 名称空间；`ExFreePoolWithTag` 接受 tag=0 的未标记释放，非零 tag 仍须匹配。Windows driver shim ABI 30→31。本机 `Null.sys` 静态导入审计 27/27；新增宿主测试 `windows_null_se_exports` 加载真实 `Null.sys`、校验 IAT 数据槽和 SID 表、注入安全 cookie、执行 `DriverEntry`，断言 NTSTATUS=0 且模块进入 ACTIVE。证据见 `build/windows-null-import-audit-seexports.txt`、`build/windows-null-seexports-driverentry.log`、`build/windows-driver-compat-host-seexports.log`。这是宿主 DBT guest 的加载/入口执行证据；x86-64 与 AArch64-host 的 `Null.sys` Ring 3 runner 打包编译通过，但尚未经 OS runner/QEMU 执行，设备 IRP 读写、名称空间和符号链接仍未实现。
@@ -90,7 +94,7 @@ OS 已具备可启动的双架构内核、用户态服务、基础图形桌面�
 | --- | --- | --- |
 | Linux 用户态 | ELF、部分系统调用、mlibc、线程、文件系统、网络和 Wayland 已有运行记录 | Linux ABI/POSIX 仍不完整 |
 | Linux `.ko` | Ring 3 隔离、DBT、ELF 装载和 ABI 检查已有实现；指定 `e1000.ko` 有 QEMU 网络验证 | 多模块组目前禁用，任意 `.ko` 和通用硬件适配未完成 |
-| Windows `.sys` | PE 装载、部分内核/Storport 兼容与隔离路径；指定 StorAHCI 在 QEMU 完成 READ/WRITE 和读回；本机 Null.sys 在宿主 DBT 测试完成加载和 DriverEntry（ACTIVE） | Null.sys 尚无 OS Ring 3 runner/QEMU 运行与设备 IRP 验证；StorNVMe 仍有未建模功能，任意 `.sys` 兼容未完成 |
+| Windows `.sys` | PE 装载、部分内核/Storport 兼容与隔离路径；指定 StorAHCI 在 QEMU 完成 READ/WRITE 和读回；本机 Null.sys 在宿主 DBT 测试完成加载和 DriverEntry（ACTIVE），并在 x86-64 OS Ring 3 runner 的 QEMU 启动中进入 endpoint 服务 | Null.sys 尚未验证设备 IRP/I/O 与卸载，AArch64-host runner 未运行；StorNVMe 仍有未建模功能，任意 `.sys` 兼容未完成 |
 | Windows `.exe`/DLL | 有限 AMD64 PE/Win32 装载与部分 API 桥接 | Wine、Proton、DXVK 等完整栈未集成，通用应用兼容未完成 |
 
 参考 [驱动隔离](driver-binary-sandbox.md)、[Linux 模块组](linux-ko-module-groups.md)、[Windows 驱动边界](windows-driver-reimpl-integration.md)、[应用兼容栈](windows-compatibility-stack.md)。

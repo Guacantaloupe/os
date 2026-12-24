@@ -184,6 +184,17 @@ int main(void) {
     CHECK(module.state == DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE);
     CHECK(module.entry_status == 0);
     CHECK(module.instance->fault == DRIVER_COMPAT_X64_FAULT_NONE);
+    CHECK(module.entry_result.add_device == 0);
+    CHECK(module.entry_result.unload != 0);
+    CHECK(module.entry_result.major_function[
+              DRIVER_COMPAT_WINDOWS_MAJOR_CREATE] != 0);
+    CHECK(module.entry_result.major_function[
+              DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE] != 0);
+    /* Null.sys installs READ/WRITE callbacks; capture is checked even though
+     * the current bounded I/O service does not dispatch those majors yet. */
+    enum { NULL_IRP_MJ_READ = 3, NULL_IRP_MJ_WRITE = 4 };
+    CHECK(module.entry_result.major_function[NULL_IRP_MJ_READ] != 0);
+    CHECK(module.entry_result.major_function[NULL_IRP_MJ_WRITE] != 0);
 
     CHECK(driver_compat_windows_module_abort(&module) == 0);
     free(guest_storage);

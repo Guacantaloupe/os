@@ -480,11 +480,18 @@ The ACL/security-descriptor and `MmPageEntireDriver` function shims validate
 bounded guest SID/ACL/security-descriptor structures; they do not enforce
 object access control. The host test `windows_null_se_exports` loads the local
 `Null.sys` into a DBT guest, seeds its security cookie, executes `DriverEntry`,
-and observes NTSTATUS 0 with the module in the ACTIVE state. Evidence is in
-`build/windows-null-import-audit-seexports.txt` and
-`build/windows-null-seexports-driverentry.log`. This is host-side DBT evidence
-only; the driver has not run through the OS Ring 3 runner or QEMU, and device
-IRP dispatch, read/write behavior, and unloading were not exercised. An
+and observes NTSTATUS 0 with the module in the ACTIVE state; CREATE, CLOSE,
+READ, WRITE, and DriverUnload callbacks are captured. The same runner was
+booted in a QEMU/OVMF x86-64 OS test image: the driver manager accepted
+`manifest:driver:windows-null` (id 65001), the system reached M9/M10, and the
+`user:Null` process logged cookie setup=1, `DriverEntry completed; guest
+isolated`, and `endpoint request service active`. Evidence is in
+`build/windows-null-import-audit-seexports.txt`,
+`build/windows-null-seexports-driverentry.log`, and
+`build/windows-null-qemu/serial-null.log`. The QEMU run used an existing full
+test image with conflicting built-in `ahci-dma-test`/`cherryusb-host`
+manifests removed; device IRP dispatch, read/write behavior, and unloading
+were not exercised, and the AArch64-host runner was not executed. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
 registered and 56 missing, including
 `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and
