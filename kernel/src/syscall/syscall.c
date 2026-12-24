@@ -15303,6 +15303,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_GET_FILE_INFORMATION &&
         num != SYS_WIN32_FLUSH_FILE &&
         num != SYS_WIN32_SET_END_OF_FILE &&
+        num != SYS_WIN32_GET_FILE_PATH &&
         num != SYS_CPU_INFO &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
@@ -15998,6 +15999,49 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         }
 #else
         return 0;
+#endif
+    case SYS_WIN32_GET_FILE_PATH:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return UINT64_MAX;
+        {
+            char path[WINDOWS_PATH_MAX];
+            size_t length = 0;
+            int valid = 0;
+            uint64_t flags = linux_vfs_lock_acquire();
+            int slot = windows_file_slot(t, a1);
+            if (slot >= 0 && t->windows_vfs_file_paths[slot]) {
+                const char *source = t->windows_vfs_file_paths[slot]->path;
+                while (length + 1U < sizeof(path) && source[length]) {
+                    path[length] = source[length];
+                    ++length;
+                }
+                if (source[length] == '\0') {
+                    path[length] = '\0';
+                    valid = 1;
+                }
+            }
+            linux_vfs_lock_release(flags);
+            if (slot < 0) {
+                windows_set_last_error(t, 6U);
+                return UINT64_MAX;
+            }
+            if (!valid) {
+                windows_set_last_error(t, 206U);
+                return UINT64_MAX;
+            }
+            if (a2 && a3 > length) {
+                if (!user_range(t, a2, length + 1U, 1) ||
+                    copy_to_user(t, a2, path, length + 1U) != 0) {
+                    windows_set_last_error(t, 87U);
+                    return UINT64_MAX;
+                }
+            }
+            windows_set_last_error(t, 0);
+            return length;
+        }
+#else
+        return UINT64_MAX;
 #endif
     case SYS_WIN32_FLUSH_FILE:
 #if defined(__x86_64__)

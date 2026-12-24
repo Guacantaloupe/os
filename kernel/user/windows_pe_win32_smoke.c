@@ -1214,6 +1214,58 @@ cleanup:
     return 1;
 }
 
+__attribute__((used)) int win32_final_path_test(void) {
+    static const char pass_message[] =
+        "Win32 GetFinalPathNameByHandle bridge PASS\n";
+    static const uint16_t path[] = L"/ext/win32-final-path.txt";
+    static const uint16_t expected_wide[] = u"/ext/win32-final-path.txt";
+    static const char expected_ansi[] = "/ext/win32-final-path.txt";
+    static const uint32_t expected_length =
+        (uint32_t)(sizeof(expected_wide) / sizeof(expected_wide[0]) - 1U);
+    uint16_t wide_buffer[128] = {0};
+    char ansi_buffer[128] = {0};
+    char tiny_buffer[4] = {'x', 'x', 'x', 'x'};
+    uint32_t written = 0;
+    int ok = 0;
+
+    if (!win32_find_test_make_file(path)) return 0;
+    void *handle = CreateFileW(path, WIN32_GENERIC_READ, 0, 0,
+                               WIN32_OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+
+    SetLastError(0);
+    if (GetFinalPathNameByHandleW(handle, wide_buffer, 128, 0) !=
+            expected_length ||
+        lstrcmpW(wide_buffer, expected_wide) != 0 ||
+        GetLastError() != 0U)
+        goto cleanup;
+    if (GetFinalPathNameByHandleA(handle, ansi_buffer, 128, 0) !=
+            expected_length ||
+        lstrcmpA(ansi_buffer, expected_ansi) != 0)
+        goto cleanup;
+    if (GetFinalPathNameByHandleA(handle, tiny_buffer, sizeof(tiny_buffer), 0) !=
+            expected_length + 1U)
+        goto cleanup;
+    if (GetFinalPathNameByHandleW(handle, 0, 0, 0) != expected_length + 1U)
+        goto cleanup;
+    SetLastError(0);
+    if (GetFinalPathNameByHandleW((void *)(intptr_t)-1, wide_buffer, 128, 0) !=
+            0U ||
+        GetLastError() != WIN32_ERROR_INVALID_HANDLE)
+        goto cleanup;
+    ok = 1;
+
+cleanup:
+    (void)CloseHandle(handle);
+    (void)DeleteFileW(path);
+    if (!ok) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -1300,6 +1352,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_legacy_file_test()) return 0;
     if (!win32_file_information_test()) return 0;
     if (!win32_flush_end_of_file_test()) return 0;
+    if (!win32_final_path_test()) return 0;
     return 1;
 }
 

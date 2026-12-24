@@ -1373,6 +1373,47 @@ __declspec(dllexport) int SetEndOfFile(void *handle) {
                     (uint64_t)(uintptr_t)handle) != 0;
 }
 
+static uint64_t win32_final_path_name(void *handle, char *path,
+                                      uint32_t capacity) {
+    return syscall3(SYS_WIN32_GET_FILE_PATH, (uint64_t)(uintptr_t)handle,
+                    (uint64_t)(uintptr_t)path, capacity);
+}
+
+__declspec(dllexport) uint32_t GetFinalPathNameByHandleW(
+    void *handle, uint16_t *buffer, uint32_t capacity, uint32_t flags) {
+    (void)flags;
+    char path[1024];
+    uint64_t result = win32_final_path_name(handle, path, sizeof(path));
+    if (result == UINT64_MAX) return 0;
+    if (result >= sizeof(path)) {
+        SetLastError(206U);
+        return 0;
+    }
+    uint32_t length = (uint32_t)result;
+    uint32_t required = length + 1U;
+    if (!buffer || capacity < required) return required;
+    for (uint32_t i = 0; i <= length; ++i)
+        buffer[i] = (uint16_t)(unsigned char)path[i];
+    return length;
+}
+
+__declspec(dllexport) uint32_t GetFinalPathNameByHandleA(
+    void *handle, char *buffer, uint32_t capacity, uint32_t flags) {
+    (void)flags;
+    char path[1024];
+    uint64_t result = win32_final_path_name(handle, path, sizeof(path));
+    if (result == UINT64_MAX) return 0;
+    if (result >= sizeof(path)) {
+        SetLastError(206U);
+        return 0;
+    }
+    uint32_t length = (uint32_t)result;
+    uint32_t required = length + 1U;
+    if (!buffer || capacity < required) return required;
+    for (uint32_t i = 0; i <= length; ++i) buffer[i] = path[i];
+    return length;
+}
+
 __declspec(dllexport) int pe_smoke_dll_export_twice(int value) {
     return value * 2;
 }

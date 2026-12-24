@@ -148,6 +148,25 @@ compatibility. The machine-readable component inventory is
   current pointer; no GetFileTime/SetFileTime, file locking, overlapped I/O or
   GetFileInformationByHandleEx; only x86-64 Win32; the existing smoke result mask
   is unchanged.
+- The Win32 file subset exports `GetFinalPathNameByHandleW/A` (kernel32 exports
+  134) through x86-64 Win32 syscall 115 (`SYS_WIN32_GET_FILE_PATH`). The kernel
+  copies the canonical path registered for the handle into a bounded 512-byte
+  local buffer under the VFS lock and returns its length; it writes a
+  NUL-terminated path only when the caller's capacity is sufficient. The W
+  wrapper converts the ASCII path to UTF-16, the A wrapper copies bytes, and
+  both return the required length including NUL when the buffer is null or too
+  small, or the path length excluding NUL on success. Flags are currently
+  ignored; invalid handles and overlong paths use kernel last-error codes. The
+  Win32 smoke's `win32_final_path_test` checks W/A output, too-small and null
+  buffer length queries, and invalid-handle failure, printing
+  `Win32 GetFinalPathNameByHandle bridge PASS`. Two full QEMU boots with the
+  rebuilt kernel, kernel32 and smoke passed the new marker, UCRT-multibyte/Win32
+  markers, M9/M10 and no result mismatch or panic. Limits: returns OS-native
+  `/ext/...` paths, not `\\?\C:\...`; FILE_NAME_NORMALIZED/OPENED and
+  VOLUME_NAME_* flags are unimplemented; Win32 paths are currently ASCII
+  absolute paths only; no non-ASCII/UTF-16 or long-path coverage; no
+  GetFileInformationByHandleEx or volume/network path normalization; only
+  x86-64 Win32; the existing smoke result mask is unchanged.
 - The Win32 user-mode path layer now supports a process-local current directory
   and relative paths. It exports `GetCurrentDirectoryW/A` and
   `SetCurrentDirectoryW/A`, and resolves inputs before each W file syscall

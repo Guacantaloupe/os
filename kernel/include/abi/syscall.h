@@ -108,6 +108,8 @@ enum {
     SYS_WIN32_FLUSH_FILE = 113,
     /* Win32 SetEndOfFile(handle), truncating at the current position. */
     SYS_WIN32_SET_END_OF_FILE = 114,
+    /* Win32 handle path: (handle, buffer, capacity); returns path length. */
+    SYS_WIN32_GET_FILE_PATH = 115,
     /* Update only PCI Command Memory Space Enable and INTx Disable bits. */
     SYS_DEVICE_PCI_COMMAND_UPDATE = 61,
     /* SYS_DMA_MAP_AUTO_ALIGNED(..., permissions, packed_options) returns an
