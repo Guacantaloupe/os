@@ -3319,6 +3319,40 @@ void kmain(void) {
                             endpoint_handle, broker_handle);
                 }
             }
+            const char *driver_stop_test_image = 0;
+            uint64_t driver_stop_test_size = 0;
+            if (boot_module_find("user:windows-driver-stop-test",
+                                 &driver_stop_test_image,
+                                 &driver_stop_test_size) == 0) {
+                uint64_t stop_test_entry = 0, stop_test_stack = 0;
+                uint64_t stop_test_brk_base = 0, stop_test_brk_limit = 0;
+                uint64_t stop_test_pml4 = load_elf64_user_image(
+                    driver_stop_test_image, driver_stop_test_size,
+                    "windows-driver-stop-test", &stop_test_entry,
+                    &stop_test_stack, &stop_test_brk_base,
+                    &stop_test_brk_limit);
+                thread_t *stop_test_thread = stop_test_pml4
+                    ? thread_create_user("windows-driver-stop-test",
+                                         stop_test_entry, stop_test_stack,
+                                         stop_test_pml4, 0, 0)
+                    : 0;
+                int stop_test_handle = stop_test_thread
+                    ? cap_install(stop_test_thread, OBJ_ENDPOINT,
+                                  driver_control_endpoint,
+                                  CAP_READ | CAP_WRITE)
+                    : -1;
+                if (!stop_test_pml4 || !stop_test_thread ||
+                    stop_test_handle != 0) {
+                    kprintf("driver-stop-test: provisioning failed (pml4=%lu thread=%d handle=%d)\n",
+                            stop_test_pml4, stop_test_thread ? 1 : 0,
+                            stop_test_handle);
+                } else if (thread_start(stop_test_thread) != 0) {
+                    kprintf("driver-stop-test: thread start failed\n");
+                } else {
+                    kprintf("driver-stop-test: launched with driver-control endpoint handle %d\n",
+                            stop_test_handle);
+                }
+            }
             endpoint_release(driver_control_endpoint);
         }
         int wayland_start_rc = thread_start(wayland_demo);

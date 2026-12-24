@@ -394,13 +394,25 @@ with empty resource lists; host-side tagged heap allocations for the bus/PDO use
 quiescent (HALTED) variants. In the x86-64 QEMU/OVMF image, the driver manager
 accepted `manifest:driver:windows-volume` (id 65100), the runner logged
 `DriverEntry completed; guest isolated` and `endpoint request service active`,
-and the system reached M9/M10. volume.sys non-PnP I/O remains unsupported because
-its common dispatch forwards to a lower PDO that the bounded shim does not model;
-remove/unload, other software PnP drivers, hardware-driver QEMU regressions, and
-AArch64-host execution remain unverified. Evidence:
+and the system reached M9/M10. The x86-64 QEMU path now also verifies
+manager-requested orderly stop through the Ring 3 driver-control service: a
+test client (`kernel/user/windows_driver_stop_test.c`, boot tag
+`user:windows-driver-stop-test`) waits for the driver to be RUNNING, sends
+`OS_DRIVER_MANAGER_OP_STOP`, the manager requests orderly stop, and the runner
+completes restricted PnP REMOVE and `DriverUnload` and exits 0. volume.sys
+non-PnP I/O remains unsupported because its common dispatch forwards to a lower
+PDO that the bounded shim does not model; stop-to-start/restart, other software
+PnP drivers, hardware-driver QEMU regressions, and AArch64-host execution remain
+unverified. Evidence:
 `build/windows-driver-compat-host-round23.log`,
-`build/windows-volume-import-audit.txt`, and
-`build/windows-volume-qemu/serial-volume.log`.
+`build/windows-volume-import-audit.txt`,
+`build/windows-volume-qemu/serial-volume.log`,
+`build/windows-volume-qemu/serial-volume-stop.log`,
+`build/windows-volume-qemu/serial-volume-stop-second.log`,
+`build/windows-volume-qemu/run-volume-stop.log`,
+`build/windows-volume-qemu/run-volume-stop-second.log`,
+`build/kernel-round44-driver-stop.log`, and
+`build/windows-driver-stop-test-build.log`.
 
 ## StorAHCI QEMU checkpoint
 

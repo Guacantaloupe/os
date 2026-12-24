@@ -188,7 +188,7 @@ unlocks the bounded request endpoint.
 This is not a complete operating device service. Remove/power IRPs, resource
 rebalance, a real bus-driver stack, namespace, general MDL/direct or
 UserBuffer-only read/write semantics, general WDM DMA, and general WDM
-interrupt dispatch remain unavailable. Software-only PnP is supported: with no PCI/MMIO/DMA capability the runner synthesizes a guest PDO and uses empty resource lists, without adding general lower-bus dispatch or making a hardware-free driver's non-PnP I/O serviceable. A new software-PnP checkpoint is local `volume.sys`; host DBT tests complete DriverEntry, AddDevice, software-only START_DEVICE via `IoForwardIrpSynchronously`, and restricted PnP REMOVE plus DriverUnload, and the x86-64 QEMU runner reaches DriverEntry completed and endpoint request service active. Its 7 imports are fully registered (the added `IoForwardIrpSynchronously` is bounded to the synthetic-PDO start/remove path), but its non-PnP dispatch still forwards to a lower PDO not modeled by the shim. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
+interrupt dispatch remain unavailable. Software-only PnP is supported: with no PCI/MMIO/DMA capability the runner synthesizes a guest PDO and uses empty resource lists, without adding general lower-bus dispatch or making a hardware-free driver's non-PnP I/O serviceable. A new software-PnP checkpoint is local `volume.sys`; host DBT tests complete DriverEntry, AddDevice, software-only START_DEVICE via `IoForwardIrpSynchronously`, and restricted PnP REMOVE plus DriverUnload, and the x86-64 QEMU runner reaches DriverEntry completed and endpoint request service active; a follow-up x86-64 QEMU run also verifies driver-control-service-requested orderly stop, restricted PnP REMOVE, and DriverUnload, with the runner exiting 0. Its 7 imports are fully registered (the added `IoForwardIrpSynchronously` is bounded to the synthetic-PDO start/remove path), but its non-PnP dispatch still forwards to a lower PDO not modeled by the shim. Tracked runner FILE_OBJECT sessions support synchronous CLEANUP followed by CLOSE on explicit close, orderly stop, and opted-in group exit. A separate Storport-only x86 MSI
 callback prototype is described below. The resource-list and forwarding model follows
 Microsoft's [`IRP_MN_START_DEVICE`
 contract](https://learn.microsoft.com/en-us/windows-hardware/drivers/kernel/irp-mn-start-device)
@@ -531,12 +531,20 @@ DriverEntry completed and endpoint request service active, and reaches M9/M10.
 Software-only PnP synthesizes a PDO with empty resource lists; host-side bus/PDO
 tagged allocations now use HALTED-permitted quiescent heap helpers. volume.sys
 non-PnP I/O is not supported because it forwards to a lower PDO that the bounded
-shim does not model; QEMU manager-requested orderly stop/remove/unload and other
-software PnP drivers remain untested. Evidence is in
+shim does not model. The x86-64 QEMU path now verifies manager-requested orderly
+stop/remove/DriverUnload for volume.sys through the Ring 3 driver-control service
+(runner orderly stop completed and exit status 0); other software PnP drivers,
+stop-to-start/restart, and AArch64-host execution remain untested. Evidence is in
 `build/windows-driver-compat-host-round23.log`,
 `build/windows-driver-compat-host-round31.log`,
-`build/windows-volume-import-audit.txt`, and
-`build/windows-volume-qemu/serial-volume.log`. An
+`build/windows-volume-import-audit.txt`,
+`build/windows-volume-qemu/serial-volume.log`,
+`build/windows-volume-qemu/serial-volume-stop.log`,
+`build/windows-volume-qemu/serial-volume-stop-second.log`,
+`build/windows-volume-qemu/run-volume-stop.log`,
+`build/windows-volume-qemu/run-volume-stop-second.log`,
+`build/kernel-round44-driver-stop.log`, and
+`build/windows-driver-stop-test-build.log`. An
 earlier WDK `virtualstoragevss.sys` audit covered 71 imports, of which 15 were
 registered and 56 missing, including
 `WMILIB.SYS!WmiSystemControl`, power/PnP, events, MDLs, work items, and
