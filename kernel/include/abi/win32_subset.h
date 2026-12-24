@@ -14,6 +14,8 @@ typedef int32_t win32_bool_t;
 typedef uint32_t win32_dword_t;
 typedef uint64_t win32_size_t;
 typedef int64_t win32_large_integer_t;
+typedef int32_t win32_long_t;
+typedef int64_t win32_long64_t;
 
 #define WIN32_INVALID_HANDLE_VALUE ((win32_handle_t)(intptr_t)-1)
 #define WIN32_STD_INPUT_HANDLE ((win32_dword_t)-10)
@@ -139,6 +141,51 @@ KERNEL_WIN32_IMPORT void *HeapReAlloc(win32_handle_t heap,
 KERNEL_WIN32_IMPORT win32_size_t HeapSize(win32_handle_t heap,
                                           win32_dword_t flags,
                                           const void *memory);
+
+/* User-mode atomic, string, and trivial query helpers. */
+KERNEL_WIN32_IMPORT win32_long_t InterlockedIncrement(
+    volatile win32_long_t *addend);
+KERNEL_WIN32_IMPORT win32_long_t InterlockedDecrement(
+    volatile win32_long_t *addend);
+KERNEL_WIN32_IMPORT win32_long_t InterlockedExchange(
+    volatile win32_long_t *target, win32_long_t value);
+KERNEL_WIN32_IMPORT win32_long_t InterlockedExchangeAdd(
+    volatile win32_long_t *addend, win32_long_t value);
+KERNEL_WIN32_IMPORT win32_long_t InterlockedCompareExchange(
+    volatile win32_long_t *destination, win32_long_t exchange,
+    win32_long_t comparand);
+KERNEL_WIN32_IMPORT win32_long64_t InterlockedIncrement64(
+    volatile win32_long64_t *addend);
+KERNEL_WIN32_IMPORT win32_long64_t InterlockedDecrement64(
+    volatile win32_long64_t *addend);
+KERNEL_WIN32_IMPORT win32_long64_t InterlockedExchange64(
+    volatile win32_long64_t *target, win32_long64_t value);
+KERNEL_WIN32_IMPORT win32_long64_t InterlockedExchangeAdd64(
+    volatile win32_long64_t *addend, win32_long64_t value);
+KERNEL_WIN32_IMPORT win32_long64_t InterlockedCompareExchange64(
+    volatile win32_long64_t *destination, win32_long64_t exchange,
+    win32_long64_t comparand);
+KERNEL_WIN32_IMPORT void *InterlockedExchangePointer(
+    void *volatile *target, void *value);
+KERNEL_WIN32_IMPORT void *InterlockedCompareExchangePointer(
+    void *volatile *destination, void *exchange, void *comparand);
+KERNEL_WIN32_IMPORT win32_dword_t GetTickCount(void);
+KERNEL_WIN32_IMPORT win32_bool_t AreFileApisANSI(void);
+KERNEL_WIN32_IMPORT win32_bool_t IsDebuggerPresent(void);
+KERNEL_WIN32_IMPORT int32_t lstrlenA(const char *string);
+KERNEL_WIN32_IMPORT int32_t lstrlenW(const uint16_t *string);
+KERNEL_WIN32_IMPORT char *lstrcpyA(char *destination, const char *source);
+KERNEL_WIN32_IMPORT uint16_t *lstrcpyW(uint16_t *destination,
+                                        const uint16_t *source);
+KERNEL_WIN32_IMPORT char *lstrcatA(char *destination, const char *source);
+KERNEL_WIN32_IMPORT uint16_t *lstrcatW(uint16_t *destination,
+                                        const uint16_t *source);
+KERNEL_WIN32_IMPORT int32_t lstrcmpA(const char *left, const char *right);
+KERNEL_WIN32_IMPORT int32_t lstrcmpW(const uint16_t *left,
+                                      const uint16_t *right);
+KERNEL_WIN32_IMPORT int32_t lstrcmpiA(const char *left, const char *right);
+KERNEL_WIN32_IMPORT int32_t lstrcmpiW(const uint16_t *left,
+                                       const uint16_t *right);
 
 #undef KERNEL_WIN32_IMPORT
 #endif

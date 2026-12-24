@@ -43,6 +43,23 @@ compatibility. The machine-readable component inventory is
   full-configuration x86-64 QEMU boot reaches M10 with no mismatch or panic.
   Evidence: `build/win32-time/qemu-full.log`. This is not a high-resolution
   timer and does not make arbitrary `.exe` applications runnable.
+- The Win32 user-mode subset now exports 25 additional kernel32 primitives:
+  32/64-bit `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/
+  `InterlockedExchangeAdd`/`InterlockedCompareExchange`, the pointer variants
+  `InterlockedExchangePointer`/`InterlockedCompareExchangePointer`,
+  `lstrlenA/W`, `lstrcpyA/W`, `lstrcatA/W`, `lstrcmpA/W`, `lstrcmpiA/W`,
+  `GetTickCount`, `AreFileApisANSI`, and `IsDebuggerPresent`. The interlocked
+  helpers use guest CPU atomic instructions; the string helpers use
+  NUL-terminated ANSI/UTF-16 scans with ASCII-only case folding. They are
+  implemented in the guest `kernel32.dll` without new kernel syscalls. The boot
+  Win32 smoke exercises them without changing the existing `0x7FFFFFF` result
+  mask and prints `Win32 atomic and string API bridge PASS`. A full x86-64 QEMU
+  boot with the rebuilt DLL and smoke executable reaches M10 with all prior Win32
+  PASS lines, no result mismatch, and no panic. Evidence:
+  `build/win32-api-qemu/serial-win32-api.log` and
+  `build/win32-api-qemu/run-win32-api.log`. This remains a bounded kernel32
+  subset, not a full CRT, a general code-page layer, or arbitrary `.exe`
+  compatibility.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

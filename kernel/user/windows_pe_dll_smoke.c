@@ -1240,3 +1240,174 @@ __declspec(dllexport) int FreeEnvironmentStringsA(char *environment) {
     }
     return HeapFree(GetProcessHeap(), 0, environment);
 }
+
+/* User-mode-compatible replacements for common kernel32 primitives. The
+ * interlocked helpers use the guest CPU's atomic instructions; the string
+ * helpers implement the Windows ASCII/UTF-16 case-folding subset directly. */
+__declspec(dllexport) uint32_t GetTickCount(void) {
+    return (uint32_t)GetTickCount64();
+}
+
+__declspec(dllexport) int AreFileApisANSI(void) {
+    return 1;
+}
+
+__declspec(dllexport) int IsDebuggerPresent(void) {
+    return 0;
+}
+
+__declspec(dllexport) int32_t InterlockedIncrement(volatile int32_t *addend) {
+    return __atomic_add_fetch(addend, 1, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) int32_t InterlockedDecrement(volatile int32_t *addend) {
+    return __atomic_sub_fetch(addend, 1, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) int32_t InterlockedExchange(volatile int32_t *target,
+                                                  int32_t value) {
+    return __atomic_exchange_n(target, value, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) int32_t InterlockedExchangeAdd(volatile int32_t *addend,
+                                                     int32_t value) {
+    return __atomic_fetch_add(addend, value, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) int32_t InterlockedCompareExchange(
+    volatile int32_t *destination, int32_t exchange, int32_t comparand) {
+    int32_t expected = comparand;
+    (void)__atomic_compare_exchange_n(
+        destination, &expected, exchange, 0, __ATOMIC_SEQ_CST,
+        __ATOMIC_SEQ_CST);
+    return expected;
+}
+
+__declspec(dllexport) int64_t InterlockedIncrement64(
+    volatile int64_t *addend) {
+    return __atomic_add_fetch(addend, 1, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) int64_t InterlockedDecrement64(
+    volatile int64_t *addend) {
+    return __atomic_sub_fetch(addend, 1, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) int64_t InterlockedExchange64(
+    volatile int64_t *target, int64_t value) {
+    return __atomic_exchange_n(target, value, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) int64_t InterlockedExchangeAdd64(
+    volatile int64_t *addend, int64_t value) {
+    return __atomic_fetch_add(addend, value, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) int64_t InterlockedCompareExchange64(
+    volatile int64_t *destination, int64_t exchange, int64_t comparand) {
+    int64_t expected = comparand;
+    (void)__atomic_compare_exchange_n(
+        destination, &expected, exchange, 0, __ATOMIC_SEQ_CST,
+        __ATOMIC_SEQ_CST);
+    return expected;
+}
+
+__declspec(dllexport) void *InterlockedExchangePointer(
+    void *volatile *target, void *value) {
+    return __atomic_exchange_n(target, value, __ATOMIC_SEQ_CST);
+}
+
+__declspec(dllexport) void *InterlockedCompareExchangePointer(
+    void *volatile *destination, void *exchange, void *comparand) {
+    void *expected = comparand;
+    (void)__atomic_compare_exchange_n(
+        destination, &expected, exchange, 0, __ATOMIC_SEQ_CST,
+        __ATOMIC_SEQ_CST);
+    return expected;
+}
+
+__declspec(dllexport) int32_t lstrlenA(const char *string) {
+    int32_t length = 0;
+    while (string[length]) ++length;
+    return length;
+}
+
+__declspec(dllexport) int32_t lstrlenW(const uint16_t *string) {
+    int32_t length = 0;
+    while (string[length]) ++length;
+    return length;
+}
+
+__declspec(dllexport) char *lstrcpyA(char *destination,
+                                     const char *source) {
+    char *result = destination;
+    while ((*destination++ = *source++) != 0) {
+    }
+    return result;
+}
+
+__declspec(dllexport) uint16_t *lstrcpyW(uint16_t *destination,
+                                          const uint16_t *source) {
+    uint16_t *result = destination;
+    while ((*destination++ = *source++) != 0) {
+    }
+    return result;
+}
+
+__declspec(dllexport) char *lstrcatA(char *destination,
+                                     const char *source) {
+    char *end = destination;
+    while (*end) ++end;
+    while ((*end++ = *source++) != 0) {
+    }
+    return destination;
+}
+
+__declspec(dllexport) uint16_t *lstrcatW(uint16_t *destination,
+                                          const uint16_t *source) {
+    uint16_t *end = destination;
+    while (*end) ++end;
+    while ((*end++ = *source++) != 0) {
+    }
+    return destination;
+}
+
+__declspec(dllexport) int32_t lstrcmpA(const char *left, const char *right) {
+    for (;; ++left, ++right) {
+        unsigned char a = (unsigned char)*left;
+        unsigned char b = (unsigned char)*right;
+        if (a != b) return (int32_t)a - (int32_t)b;
+        if (!a) return 0;
+    }
+}
+
+__declspec(dllexport) int32_t lstrcmpW(const uint16_t *left,
+                                        const uint16_t *right) {
+    for (;; ++left, ++right) {
+        uint16_t a = *left;
+        uint16_t b = *right;
+        if (a != b) return (int32_t)(a - b);
+        if (!a) return 0;
+    }
+}
+
+__declspec(dllexport) int32_t lstrcmpiA(const char *left, const char *right) {
+    for (;; ++left, ++right) {
+        unsigned char a = (unsigned char)win32_fold_ascii(
+            (uint16_t)(unsigned char)*left);
+        unsigned char b = (unsigned char)win32_fold_ascii(
+            (uint16_t)(unsigned char)*right);
+        if (a != b) return (int32_t)a - (int32_t)b;
+        if (!a) return 0;
+    }
+}
+
+__declspec(dllexport) int32_t lstrcmpiW(const uint16_t *left,
+                                         const uint16_t *right) {
+    for (;; ++left, ++right) {
+        uint16_t a = win32_fold_ascii(*left);
+        uint16_t b = win32_fold_ascii(*right);
+        if (a != b) return (int32_t)(a - b);
+        if (!a) return 0;
+    }
+}

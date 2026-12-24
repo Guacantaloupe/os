@@ -54,6 +54,96 @@ __declspec(align(8)) __declspec(dllexport)
 __declspec(align(8)) __declspec(dllexport)
     volatile uint64_t precise_time_later;
 
+static char extension_ansi_buffer[16];
+static const char extension_ansi_alpha[] = "Abc";
+static const char extension_ansi_lower[] = "abc";
+static const char extension_ansi_later[] = "abd";
+static const char extension_ansi_append[] = "d";
+static const char extension_ansi_joined[] = "Abcd";
+static uint16_t extension_wide_buffer[8];
+static const uint16_t extension_wide_alpha[] = {'A', 'b', 'c', 0};
+static const uint16_t extension_wide_lower[] = {'a', 'b', 'c', 0};
+static const uint16_t extension_wide_later[] = {'a', 'b', 'd', 0};
+static const uint16_t extension_wide_append[] = {'d', 0};
+static const uint16_t extension_wide_joined[] = {'A', 'b', 'c', 'd', 0};
+static const char extension_pass_message[] =
+    "Win32 atomic and string API bridge PASS\n";
+
+__attribute__((used)) int win32_extensions_test(void) {
+    volatile int32_t value32 = 0;
+    volatile int64_t value64 = 0;
+    int slot_a = 0, slot_b = 0, slot_c = 0;
+    void *volatile pointer = &slot_a;
+    uint32_t tick_before, tick_after, written = 0;
+
+    if (InterlockedIncrement(&value32) != 1) return 0;
+    if (InterlockedIncrement(&value32) != 2) return 0;
+    if (InterlockedDecrement(&value32) != 1) return 0;
+    if (InterlockedExchangeAdd(&value32, 4) != 1) return 0;
+    if (value32 != 5) return 0;
+    if (InterlockedExchange(&value32, 3) != 5) return 0;
+    if (InterlockedCompareExchange(&value32, 7, 3) != 3) return 0;
+    if (value32 != 7) return 0;
+    if (InterlockedCompareExchange(&value32, 11, 3) != 7) return 0;
+    if (value32 != 7) return 0;
+
+    if (InterlockedIncrement64(&value64) != 1) return 0;
+    if (InterlockedIncrement64(&value64) != 2) return 0;
+    if (InterlockedDecrement64(&value64) != 1) return 0;
+    if (InterlockedExchangeAdd64(&value64, 5) != 1) return 0;
+    if (value64 != 6) return 0;
+    if (InterlockedExchange64(&value64, 9) != 6) return 0;
+    if (InterlockedCompareExchange64(&value64, 11, 9) != 9) return 0;
+    if (value64 != 11) return 0;
+    if (InterlockedCompareExchange64(&value64, 13, 9) != 11) return 0;
+    if (value64 != 11) return 0;
+
+    if (InterlockedCompareExchangePointer(
+            &pointer, &slot_b, &slot_a) != &slot_a)
+        return 0;
+    if (pointer != &slot_b) return 0;
+    if (InterlockedExchangePointer(&pointer, &slot_c) != &slot_b) return 0;
+    if (pointer != &slot_c) return 0;
+
+    if (lstrlenA(extension_ansi_alpha) != 3) return 0;
+    if (lstrcpyA(extension_ansi_buffer, extension_ansi_alpha) !=
+        extension_ansi_buffer)
+        return 0;
+    if (lstrcmpA(extension_ansi_buffer, extension_ansi_alpha) != 0) return 0;
+    if (lstrcmpiA(extension_ansi_alpha, extension_ansi_lower) != 0) return 0;
+    if (lstrcmpA(extension_ansi_alpha, extension_ansi_later) >= 0) return 0;
+    if (lstrcatA(extension_ansi_buffer, extension_ansi_append) !=
+        extension_ansi_buffer)
+        return 0;
+    if (lstrcmpA(extension_ansi_buffer, extension_ansi_joined) != 0) return 0;
+
+    if (lstrlenW(extension_wide_alpha) != 3) return 0;
+    if (lstrcpyW(extension_wide_buffer, extension_wide_alpha) !=
+        extension_wide_buffer)
+        return 0;
+    if (lstrcmpW(extension_wide_buffer, extension_wide_alpha) != 0) return 0;
+    if (lstrcmpiW(extension_wide_alpha, extension_wide_lower) != 0) return 0;
+    if (lstrcmpW(extension_wide_alpha, extension_wide_later) >= 0) return 0;
+    if (lstrcatW(extension_wide_buffer, extension_wide_append) !=
+        extension_wide_buffer)
+        return 0;
+    if (lstrcmpW(extension_wide_buffer, extension_wide_joined) != 0) return 0;
+
+    tick_before = GetTickCount();
+    Sleep(30);
+    tick_after = GetTickCount();
+    if (tick_after <= tick_before) return 0;
+    if (!AreFileApisANSI()) return 0;
+    if (IsDebuggerPresent()) return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), extension_pass_message,
+                   (uint32_t)(sizeof(extension_pass_message) - 1U),
+                   &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(extension_pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((naked)) void pe_win32_smoke_entry(void) {
     __asm__ volatile(
         "subq $72, %rsp\n\t"
@@ -396,6 +486,11 @@ __attribute__((naked)) void pe_win32_smoke_entry(void) {
         "movzbl %r13b, %r13d\n\t"
         "shll $1, %r13d\n\t"
         "orl %r13d, %r12d\n\t"
+        "callq win32_extensions_test\n\t"
+        "testl %eax, %eax\n\t"
+        "jnz 23f\n\t"
+        "xorl %r12d, %r12d\n\t"
+        "23:\n\t"
         "movl %r12d, win32_smoke_result(%rip)\n\t"
         "movl bytes_written(%rip), %edx\n\t"
         "movl %edx, win32_smoke_result+4(%rip)\n\t"
