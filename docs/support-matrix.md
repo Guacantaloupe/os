@@ -12,14 +12,14 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 | --- | ---: |
 | Features | 4 |
 | Applications | 2 |
-| Compatibility | 5 |
+| Compatibility | 6 |
 | Drivers | 0 |
 | Hardware | 0 |
 
 | Status | Entries |
 | --- | ---: |
 | `implemented` | 6 |
-| `qemu-verified` | 5 |
+| `qemu-verified` | 6 |
 
 ## Entries
 
@@ -118,6 +118,24 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 
 ### Compatibility
 
+#### `linux-glibc-dynamic` — Linux glibc dynamic probe (G3 ld.so baseline)
+
+- Status: **`qemu-verified`**
+- Version: `current-source`
+- Architectures: `x86_64`
+- Scope: x86-64 QEMU dynamic PIE glibc 2.39 probe with PT_INTERP /lib64/ld-linux-x86-64.so.2 loaded as linux:smoke; ld.so maps libc.so.6 and libm.so.6 through the boot-module VFS; the existing Wayland acceptance must also pass.
+- Test commands:
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-dynamic`
+- Evidence:
+  - `docs/evidence/linux-glibc-dynamic/20261224-225953.md`
+- Limitations:
+  - Single-threaded dynamic startup only; no threads, signals/user signal frames, futex/robust lists, epoll/eventfd/timerfd, sockets, dlopen, NSS/locale/gconv data, Wine, WoW64 or 32-bit Windows. SteamSetup remains unsupported.
+  - The flat boot-module VFS also mounts at /lib64 and stages only ld-linux-x86-64.so.2, libc.so.6 and libm.so.6 with distinct module tags; no /lib/x86_64-linux-gnu tree, ld.so.cache or complete glibc runtime package yet.
+  - The probe reaches glibc main, uses malloc/snprintf/sin and enumerates loaded objects; it is not a Linux application support list.
+  - The recorded gate run was dirty because concurrent agents' uncommitted work was present; the /lib64 module_vfs change was also isolated in a clean detached worktree at 7e449f40 and the dynamic QEMU probe passed twice there.
+  - The gate uses build/desktop-settings-base for remaining modules; AArch64 has no equivalent dynamic glibc gate.
+- Doc: [third-party-integration.md](third-party-integration.md)
+
 #### `linux-glibc-static` — Linux glibc static probe (G3 baseline)
 
 - Status: **`qemu-verified`**
@@ -151,7 +169,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 - Version: `current-source`
 - Architectures: `x86_64, aarch64`
 - Limitations:
-  - Not a Linux application support list; there is no dynamic glibc runtime or XWayland/D-Bus Tier 1 baseline yet. Only a pinned static glibc probe has passed on x86-64 QEMU.
+  - Not a Linux application support list; pinned static and dynamic glibc probes now run on x86-64 QEMU, but there is no complete glibc runtime filesystem, XWayland/D-Bus Tier 1 baseline, Wine, WoW64 or 32-bit Windows.
   - Only the syscalls and behaviors recorded in current status and feature tests are covered; many POSIX paths remain incomplete.
 - Doc: [third-party-integration.md](third-party-integration.md)
 

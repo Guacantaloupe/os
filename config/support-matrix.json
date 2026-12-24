@@ -143,7 +143,7 @@
       ],
       "status": "implemented",
       "limitations": [
-        "Not a Linux application support list; there is no dynamic glibc runtime or XWayland/D-Bus Tier 1 baseline yet. Only a pinned static glibc probe has passed on x86-64 QEMU.",
+        "Not a Linux application support list; pinned static and dynamic glibc probes now run on x86-64 QEMU, but there is no complete glibc runtime filesystem, XWayland/D-Bus Tier 1 baseline, Wine, WoW64 or 32-bit Windows.",
         "Only the syscalls and behaviors recorded in current status and feature tests are covered; many POSIX paths remain incomplete."
       ],
       "doc": "docs/third-party-integration.md"
@@ -169,6 +169,31 @@
         "The probe reaches glibc main and exercises malloc/snprintf/strlen/write; it is not a Linux application support list.",
         "The AArch64 mprotect change is built and an AArch64 -RequireInput QEMU run with the rebuilt kernel passed; this gate is x86-64 only and no AArch64 glibc runtime gate exists yet.",
         "The probe build downloads pinned Ubuntu glibc/libgcc/linux-libc-dev packages and the QEMU profile uses build/desktop-settings-base for remaining modules."
+      ],
+      "doc": "docs/third-party-integration.md"
+    },
+    {
+      "kind": "compat",
+      "id": "linux-glibc-dynamic",
+      "name": "Linux glibc dynamic probe (G3 ld.so baseline)",
+      "version": "current-source",
+      "architectures": [
+        "x86_64"
+      ],
+      "status": "qemu-verified",
+      "scope": "x86-64 QEMU dynamic PIE glibc 2.39 probe with PT_INTERP /lib64/ld-linux-x86-64.so.2 loaded as linux:smoke; ld.so maps libc.so.6 and libm.so.6 through the boot-module VFS; the existing Wayland acceptance must also pass.",
+      "testCommands": [
+        "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-dynamic"
+      ],
+      "evidence": [
+        "docs/evidence/linux-glibc-dynamic/20261224-225953.md"
+      ],
+      "limitations": [
+        "Single-threaded dynamic startup only; no threads, signals/user signal frames, futex/robust lists, epoll/eventfd/timerfd, sockets, dlopen, NSS/locale/gconv data, Wine, WoW64 or 32-bit Windows. SteamSetup remains unsupported.",
+        "The flat boot-module VFS also mounts at /lib64 and stages only ld-linux-x86-64.so.2, libc.so.6 and libm.so.6 with distinct module tags; no /lib/x86_64-linux-gnu tree, ld.so.cache or complete glibc runtime package yet.",
+        "The probe reaches glibc main, uses malloc/snprintf/sin and enumerates loaded objects; it is not a Linux application support list.",
+        "The recorded gate run was dirty because concurrent agents' uncommitted work was present; the /lib64 module_vfs change was also isolated in a clean detached worktree at 7e449f40 and the dynamic QEMU probe passed twice there.",
+        "The gate uses build/desktop-settings-base for remaining modules; AArch64 has no equivalent dynamic glibc gate."
       ],
       "doc": "docs/third-party-integration.md"
     },

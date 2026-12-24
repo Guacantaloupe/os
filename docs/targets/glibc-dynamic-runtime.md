@@ -113,10 +113,12 @@ Note: the working-tree kernel build included other agents' uncommitted kernel
 changes (GDT/IDT/context/syscall and PE changes). The clean-worktree run is the
 attribution baseline for this milestone.
 
-## Proposed gate entry
+## Gate entry
 
-`config/validation-gates.json` is owned by the lead; the smallest matching gate
-is:
+The lead registered `linux-glibc-dynamic` in `config/validation-gates.json`;
+the registered command uses `build/x86-glibc-dynamic-gate-kernel` for the
+kernel output to avoid sharing the static gate's directory. The proposal that
+was integrated is:
 
 ```json
 {
