@@ -10,7 +10,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 
 | Kind | Entries |
 | --- | ---: |
-| Features | 2 |
+| Features | 3 |
 | Applications | 2 |
 | Compatibility | 4 |
 | Drivers | 0 |
@@ -19,7 +19,7 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 | Status | Entries |
 | --- | ---: |
 | `implemented` | 6 |
-| `qemu-verified` | 2 |
+| `qemu-verified` | 3 |
 
 ## Entries
 
@@ -43,6 +43,22 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
   - AArch64 -AppLaunchOnly still fails at cross-client clipboard (ClipboardCrossClient=False); this entry covers the -RequireInput profile only.
   - The gate rebuilds current desktop ELFs but uses a prebuilt AArch64 base/kernel and locally staged mlibc/Wayland inputs; the full source/toolchain gate is still pending.
   - The x86-64 current-source full Wayland gate has not yet been rerun in this G0 baseline.
+- Doc: [window-manager-compositor-design.md](window-manager-compositor-design.md)
+
+#### `desktop-wayland-shell-x86_64` — Wayland compositor and desktop shell (x86-64 QEMU)
+
+- Status: **`qemu-verified`**
+- Version: `current-source`
+- Architectures: `x86_64`
+- Scope: x86-64 QEMU Wayland-only profile over build/desktop-settings-base with current-source kernel and Linux smoke
+- Test commands:
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate desktop-x86_64`
+- Evidence:
+  - `docs/evidence/desktop-x86_64/20261224-210917.md`
+- Limitations:
+  - The gate builds current kernel, Linux smoke and Wayland ELFs but uses the untracked build/desktop-settings-base for remaining modules; full base reproducibility is pending.
+  - This is a Wayland/Linux-smoke baseline, not the full app-launch, Win32, or core/QEMU gate.
+  - The gate passes explicit current LinuxSmokeImage and requires current Linux markers because the older checked-in esp/linux-smoke.elf image is stale.
 - Doc: [window-manager-compositor-design.md](window-manager-compositor-design.md)
 
 #### `software-framebuffer` — Firmware framebuffer and software compositing

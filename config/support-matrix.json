@@ -32,6 +32,29 @@
     },
     {
       "kind": "feature",
+      "id": "desktop-wayland-shell-x86_64",
+      "name": "Wayland compositor and desktop shell (x86-64 QEMU)",
+      "version": "current-source",
+      "architectures": [
+        "x86_64"
+      ],
+      "status": "qemu-verified",
+      "scope": "x86-64 QEMU Wayland-only profile over build/desktop-settings-base with current-source kernel and Linux smoke",
+      "testCommands": [
+        "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate desktop-x86_64"
+      ],
+      "evidence": [
+        "docs/evidence/desktop-x86_64/20261224-210917.md"
+      ],
+      "limitations": [
+        "The gate builds current kernel, Linux smoke and Wayland ELFs but uses the untracked build/desktop-settings-base for remaining modules; full base reproducibility is pending.",
+        "This is a Wayland/Linux-smoke baseline, not the full app-launch, Win32, or core/QEMU gate.",
+        "The gate passes explicit current LinuxSmokeImage and requires current Linux markers because the older checked-in esp/linux-smoke.elf image is stale."
+      ],
+      "doc": "docs/window-manager-compositor-design.md"
+    },
+    {
+      "kind": "feature",
       "id": "software-framebuffer",
       "name": "Firmware framebuffer and software compositing",
       "version": "current-source",
