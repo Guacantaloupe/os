@@ -554,8 +554,23 @@ manifest endpoint-link support. Evidence:
 manifests are locally staged and staged automatically by
 `scripts/test-aarch64-windows-null-qemu.ps1`; two full script runs passed.
 AArch64 endpoint I/O remains limited to Null SystemBuffer offset 0 and
-QUERY_INFORMATION class 5; PnP, Storport, hardware drivers and other `.sys`
-paths remain unverified.
+QUERY_INFORMATION class 5; PnP, Storport and hardware drivers remain
+unverified, and AArch64 `.sys` coverage beyond Null endpoint I/O and the
+volume.sys startup check remains unverified.
+
+AArch64-host volume.sys startup was verified separately with a freshly packaged
+`EM_AARCH64` volume runner (manifest id 65100). The AArch64 driver manager
+accepted `driver:windows-volume`, and the runner logged cookie setup result 1,
+`DriverEntry completed; guest isolated`, and `endpoint request service active`;
+the same boots passed the PL031 three-cycle test, M11 and AArch64 Linux markers.
+`scripts/test-aarch64-windows-volume-qemu.ps1` stages the runner package and
+recomputes the Limine hashes; two tracked-script runs passed. Evidence:
+`build/aarch64-windows-volume/script-run1.log`, `script-run2.log`,
+`serial-script-pass1.log`, `serial-script-pass2.log`, and
+`build/windows-volume-runner-current-aarch64/package.log`. Limits: only
+startup, DriverEntry and endpoint-active; AArch64 volume PnP START/REMOVE,
+non-PnP I/O, endpoint client, orderly stop/restart, Storport and hardware
+remain unverified.
 
 ## volume.sys software-PnP checkpoint
 

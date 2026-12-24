@@ -539,9 +539,11 @@ restart after the old group quiesces (manager started manifest, second
 DriverEntry/endpoint-active cycle, RUNNING restored). The test client now repeats
 that stop/start lifecycle for three full cycles, yielding four DriverEntry and
 endpoint-active cycles in total (initial plus three restarts); other software PnP
-drivers and AArch64-host volume paths remain untested. AArch64-host Null.sys
-startup and SystemBuffer endpoint I/O are verified separately in the Null.sys
-section; other AArch64 driver paths remain unverified.
+drivers and AArch64-host volume PnP/I/O paths remain untested. AArch64-host
+Null.sys startup and SystemBuffer endpoint I/O are verified separately in the
+Null.sys section; AArch64-host volume.sys startup/DriverEntry/endpoint-active is
+verified separately in the volume.sys section; remaining AArch64 driver paths
+remain unverified.
 Evidence is in
 `build/windows-driver-compat-host-round23.log`,
 `build/windows-driver-compat-host-round31.log`,

@@ -90,10 +90,39 @@ QEMU；默认基镜像需包含 PL031 driver-stop 测试，脚本同时检查其
 
 限制：仅验证 Null.sys 的 AArch64 宿主启动、DriverEntry、endpoint-active 和
 SystemBuffer offset 0 的 OPEN/WRITE/READ/QUERY_INFORMATION(class 5)/CLOSE；
-未验证 AArch64 端 PnP、Storport、真实硬件、其他 `.sys`、MDL/direct 或
-UserBuffer-only I/O；AArch64-host `.ko` runner 的七个合成 fixture 验收见前文，
-真实 `.ko`、硬件等场景仍未验证。runner、manifest、driver-module 与客户端为
-本地 staging，未纳入默认 AArch64 构建。
+未验证 AArch64 端 PnP、Storport、真实硬件、除 Null/volume 启动外的其他
+`.sys`、MDL/direct 或 UserBuffer-only I/O；AArch64-host `.ko` runner 的七个
+合成 fixture 验收见前文，真实 `.ko`、硬件等场景仍未验证。runner、manifest、
+driver-module 与客户端为本地 staging，未纳入默认 AArch64 构建。
+
+## AArch64-host volume.sys Windows 驱动 runner 启动验收（2026-12-24）
+
+AArch64 宿主 `volume.sys` runner 完成启动验收。使用从当前源码重新打包的
+`build\windows-volume-runner-current-aarch64`（manifest id 65100；资源为一个
+`mem_broker`、一个 `endpoint_private` 和一个外部 `driver_module_image`）。
+新增脚本 `scripts/test-aarch64-windows-volume-qemu.ps1`：将 runner、manifest 和
+`.sys` 加入当前 AArch64 测试镜像副本并重算 Limine hash，然后启动标准
+`virt,gic-version=2,iommu=smmuv3` + ramfb QEMU。串口记录：
+
+- `a64-driver-manager: accepted manifest:driver:windows-volume (id 65100)`
+- `[user:volume] windows driver cookie setup result = 1`
+- `[user:volume] windows-driver-compat: DriverEntry completed; guest isolated`
+- `[user:volume] windows-driver-compat: endpoint request service active`
+
+同一启动还通过 PL031 3-cycle driver stop/restart、`M11-OK` 和既有 AArch64
+Linux syscall markers；两次 tracked-script 运行均通过，无 panic、guest fault、
+driver-manager start/launch failed 或 runner exit。证据：
+`build\aarch64-windows-volume\script-run1.log`、
+`build\aarch64-windows-volume\script-run2.log`、
+`build\aarch64-windows-volume\serial-script-pass1.log`、
+`build\aarch64-windows-volume\serial-script-pass2.log`；runner 包构建日志见
+`build\windows-volume-runner-current-aarch64\package.log`。
+
+限制：仅验证 volume.sys 的 AArch64 宿主启动、DriverEntry 和 endpoint-active；
+未验证 AArch64 端 volume PnP START/REMOVE、非 PnP I/O、endpoint 客户端、
+orderly stop/restart、Storport 或真实硬件（volume.sys 的非 PnP 下层 PDO I/O
+在 x86 也仍不支持）；runner、manifest、driver-module 和镜像模块为本地
+staging，未纳入默认 AArch64 构建。
 
 ## volume.sys 与软件 PnP START/REMOVE（2026-12-24）
 
