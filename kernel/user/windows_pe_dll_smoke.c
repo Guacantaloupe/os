@@ -10,7 +10,13 @@
 #define WIN32_ERROR_ENVVAR_NOT_FOUND 203U
 #define WIN32_ERROR_INVALID_PARAMETER 87U
 #define WIN32_ERROR_NO_UNICODE_TRANSLATION 1113U
+#define WIN32_ERROR_INVALID_FLAGS 1004U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
+#define WIN32_CP_ACP 0U
+#define WIN32_CP_UTF8 65001U
+#define WIN32_MB_ERR_INVALID_CHARS 0x00000008U
+#define WIN32_WC_ERR_INVALID_CHARS 0x00000080U
+#define WIN32_WC_NO_BEST_FIT_CHARS 0x00000400U
 #define WIN32_STARTF_USESHOWWINDOW 0x00000001U
 #define WIN32_STARTF_USESTDHANDLES 0x00000100U
 #define WIN32_STARTUPINFO_SIZE 104U
@@ -1410,4 +1416,302 @@ __declspec(dllexport) int32_t lstrcmpiW(const uint16_t *left,
         if (a != b) return (int32_t)(a - b);
         if (!a) return 0;
     }
+}
+
+/* Win32 code-page conversion subset: valid UTF-8 (including surrogate pairs)
+ * and 7-bit ASCII CP_ACP. CP_ACP wide output uses the default character for
+ * unrepresentable code points. Other code pages and best-fit mappings are not
+ * implemented. */
+static int win32_utf8_decode_one(const unsigned char *source,
+                                 int32_t length, uint32_t *codepoint_out,
+                                 int32_t *consumed_out) {
+    if (!source || !codepoint_out || !consumed_out || length <= 0) return -1;
+    unsigned char first = source[0];
+    if (first < 0x80U) {
+        *codepoint_out = first;
+        *consumed_out = 1;
+        return 0;
+    }
+    if (first >= 0xC2U && first <= 0xDFU) {
+        if (length < 2) return -1;
+        unsigned char second = source[1];
+        if ((second & 0xC0U) != 0x80U) return -1;
+        *codepoint_out = ((uint32_t)(first & 0x1FU) << 6) |
+                         (uint32_t)(second & 0x3FU);
+        *consumed_out = 2;
+        return 0;
+    }
+    if (first >= 0xE0U && first <= 0xEFU) {
+        if (length < 3) return -1;
+        unsigned char second = source[1];
+        unsigned char third = source[2];
+        if ((second & 0xC0U) != 0x80U || (third & 0xC0U) != 0x80U)
+            return -1;
+        if (first == 0xE0U && second < 0xA0U) return -1;
+        if (first == 0xEDU && second >= 0xA0U) return -1;
+        uint32_t codepoint = ((uint32_t)(first & 0x0FU) << 12) |
+                             ((uint32_t)(second & 0x3FU) << 6) |
+                             (uint32_t)(third & 0x3FU);
+        if (codepoint >= 0xD800U && codepoint <= 0xDFFFU) return -1;
+        *codepoint_out = codepoint;
+        *consumed_out = 3;
+        return 0;
+    }
+    if (first >= 0xF0U && first <= 0xF4U) {
+        if (length < 4) return -1;
+        unsigned char second = source[1];
+        unsigned char third = source[2];
+        unsigned char fourth = source[3];
+        if ((second & 0xC0U) != 0x80U || (third & 0xC0U) != 0x80U ||
+            (fourth & 0xC0U) != 0x80U)
+            return -1;
+        if (first == 0xF0U && second < 0x90U) return -1;
+        if (first == 0xF4U && second >= 0x90U) return -1;
+        uint32_t codepoint = ((uint32_t)(first & 0x07U) << 18) |
+                             ((uint32_t)(second & 0x3FU) << 12) |
+                             ((uint32_t)(third & 0x3FU) << 6) |
+                             (uint32_t)(fourth & 0x3FU);
+        if (codepoint < 0x10000U || codepoint > 0x10FFFFU) return -1;
+        *codepoint_out = codepoint;
+        *consumed_out = 4;
+        return 0;
+    }
+    return -1;
+}
+
+static int32_t win32_utf8_width(uint32_t codepoint) {
+    if (codepoint < 0x80U) return 1;
+    if (codepoint < 0x800U) return 2;
+    if (codepoint < 0x10000U) return 3;
+    if (codepoint <= 0x10FFFFU) return 4;
+    return 0;
+}
+
+static void win32_utf8_encode(uint32_t codepoint, unsigned char *out) {
+    if (codepoint < 0x80U) {
+        out[0] = (unsigned char)codepoint;
+    } else if (codepoint < 0x800U) {
+        out[0] = (unsigned char)(0xC0U | (codepoint >> 6));
+        out[1] = (unsigned char)(0x80U | (codepoint & 0x3FU));
+    } else if (codepoint < 0x10000U) {
+        out[0] = (unsigned char)(0xE0U | (codepoint >> 12));
+        out[1] = (unsigned char)(0x80U | ((codepoint >> 6) & 0x3FU));
+        out[2] = (unsigned char)(0x80U | (codepoint & 0x3FU));
+    } else {
+        out[0] = (unsigned char)(0xF0U | (codepoint >> 18));
+        out[1] = (unsigned char)(0x80U | ((codepoint >> 12) & 0x3FU));
+        out[2] = (unsigned char)(0x80U | ((codepoint >> 6) & 0x3FU));
+        out[3] = (unsigned char)(0x80U | (codepoint & 0x3FU));
+    }
+}
+
+__declspec(dllexport) int32_t MultiByteToWideChar(
+    uint32_t code_page, uint32_t flags, const char *multi_byte,
+    int32_t multi_byte_length, uint16_t *wide_char,
+    int32_t wide_char_length) {
+    const unsigned char *source = (const unsigned char *)multi_byte;
+    if (!multi_byte || multi_byte_length < -1 || wide_char_length < 0) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (code_page != WIN32_CP_ACP && code_page != WIN32_CP_UTF8) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if ((flags & ~WIN32_MB_ERR_INVALID_CHARS) != 0U) {
+        SetLastError(WIN32_ERROR_INVALID_FLAGS);
+        return 0;
+    }
+    int32_t source_length = multi_byte_length;
+    if (source_length == -1) {
+        source_length = 0;
+        while (source[source_length]) ++source_length;
+        ++source_length;
+    }
+    int32_t required = 0;
+    for (int32_t index = 0; index < source_length;) {
+        uint32_t codepoint = 0;
+        int32_t consumed = 1;
+        if (code_page == WIN32_CP_UTF8) {
+            if (win32_utf8_decode_one(
+                    source + index, source_length - index,
+                    &codepoint, &consumed) != 0) {
+                if ((flags & WIN32_MB_ERR_INVALID_CHARS) != 0U) {
+                    SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+                    return 0;
+                }
+                codepoint = 0xFFFDU;
+                consumed = 1;
+            }
+        } else {
+            unsigned char byte = source[index];
+            if (byte < 0x80U) {
+                codepoint = byte;
+            } else {
+                if ((flags & WIN32_MB_ERR_INVALID_CHARS) != 0U) {
+                    SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+                    return 0;
+                }
+                codepoint = 0xFFFDU;
+            }
+            consumed = 1;
+        }
+        required += codepoint > 0xFFFFU ? 2 : 1;
+        index += consumed;
+    }
+    if (!wide_char || wide_char_length == 0) return required;
+    if (required > wide_char_length) {
+        SetLastError(WIN32_ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    int32_t out = 0;
+    for (int32_t index = 0; index < source_length;) {
+        uint32_t codepoint = 0;
+        int32_t consumed = 1;
+        if (code_page == WIN32_CP_UTF8) {
+            if (win32_utf8_decode_one(
+                    source + index, source_length - index,
+                    &codepoint, &consumed) != 0) {
+                codepoint = 0xFFFDU;
+                consumed = 1;
+            }
+        } else {
+            unsigned char byte = source[index];
+            codepoint = byte < 0x80U ? byte : 0xFFFDU;
+        }
+        if (codepoint > 0xFFFFU) {
+            uint32_t value = codepoint - 0x10000U;
+            wide_char[out++] = (uint16_t)(0xD800U + (value >> 10));
+            wide_char[out++] = (uint16_t)(0xDC00U + (value & 0x3FFU));
+        } else {
+            wide_char[out++] = (uint16_t)codepoint;
+        }
+        index += consumed;
+    }
+    return required;
+}
+
+__declspec(dllexport) int32_t WideCharToMultiByte(
+    uint32_t code_page, uint32_t flags, const uint16_t *wide_char,
+    int32_t wide_char_length, char *multi_byte, int32_t multi_byte_length,
+    const char *default_char, int32_t *used_default_char) {
+    if (!wide_char || wide_char_length < -1 || multi_byte_length < 0) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (code_page != WIN32_CP_ACP && code_page != WIN32_CP_UTF8) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (code_page == WIN32_CP_UTF8) {
+        if ((flags & ~WIN32_WC_ERR_INVALID_CHARS) != 0U) {
+            SetLastError(WIN32_ERROR_INVALID_FLAGS);
+            return 0;
+        }
+        if (default_char || used_default_char) {
+            SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+            return 0;
+        }
+    } else if ((flags & ~(WIN32_WC_ERR_INVALID_CHARS |
+                          WIN32_WC_NO_BEST_FIT_CHARS)) != 0U) {
+        SetLastError(WIN32_ERROR_INVALID_FLAGS);
+        return 0;
+    }
+    int32_t source_length = wide_char_length;
+    if (source_length == -1) {
+        source_length = 0;
+        while (wide_char[source_length]) ++source_length;
+        ++source_length;
+    }
+    if (used_default_char) *used_default_char = 0;
+    int32_t required = 0;
+    int used_default = 0;
+    for (int32_t index = 0; index < source_length;) {
+        uint16_t unit = wide_char[index];
+        uint32_t codepoint = unit;
+        int32_t consumed = 1;
+        int invalid = 0;
+        if (unit >= 0xD800U && unit <= 0xDBFFU) {
+            if (index + 1 < source_length) {
+                uint16_t low = wide_char[index + 1];
+                if (low >= 0xDC00U && low <= 0xDFFFU) {
+                    codepoint = 0x10000U +
+                                (((uint32_t)(unit - 0xD800U)) << 10) +
+                                (uint32_t)(low - 0xDC00U);
+                    consumed = 2;
+                } else {
+                    invalid = 1;
+                }
+            } else {
+                invalid = 1;
+            }
+        } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+            invalid = 1;
+        }
+        if (invalid) {
+            if ((flags & WIN32_WC_ERR_INVALID_CHARS) != 0U) {
+                SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+                return 0;
+            }
+            if (code_page == WIN32_CP_UTF8) {
+                codepoint = 0xFFFDU;
+            } else {
+                used_default = 1;
+                codepoint = 0;
+            }
+        }
+        if (code_page == WIN32_CP_UTF8) {
+            required += win32_utf8_width(codepoint);
+        } else {
+            required += 1;
+            if (!invalid && codepoint > 0x7FU) used_default = 1;
+        }
+        index += consumed;
+    }
+    if (used_default_char)
+        *used_default_char = used_default ? 1 : 0;
+    if (!multi_byte || multi_byte_length == 0) return required;
+    if (required > multi_byte_length) {
+        SetLastError(WIN32_ERROR_INSUFFICIENT_BUFFER);
+        return 0;
+    }
+    unsigned char fallback = default_char
+        ? (unsigned char)default_char[0] : (unsigned char)'?';
+    int32_t out = 0;
+    for (int32_t index = 0; index < source_length;) {
+        uint16_t unit = wide_char[index];
+        uint32_t codepoint = unit;
+        int32_t consumed = 1;
+        int invalid = 0;
+        if (unit >= 0xD800U && unit <= 0xDBFFU) {
+            if (index + 1 < source_length) {
+                uint16_t low = wide_char[index + 1];
+                if (low >= 0xDC00U && low <= 0xDFFFU) {
+                    codepoint = 0x10000U +
+                                (((uint32_t)(unit - 0xD800U)) << 10) +
+                                (uint32_t)(low - 0xDC00U);
+                    consumed = 2;
+                } else {
+                    invalid = 1;
+                }
+            } else {
+                invalid = 1;
+            }
+        } else if (unit >= 0xDC00U && unit <= 0xDFFFU) {
+            invalid = 1;
+        }
+        if (code_page == WIN32_CP_UTF8) {
+            if (invalid) codepoint = 0xFFFDU;
+            int32_t width = win32_utf8_width(codepoint);
+            win32_utf8_encode(codepoint, (unsigned char *)multi_byte + out);
+            out += width;
+        } else {
+            if (invalid || codepoint > 0x7FU)
+                multi_byte[out++] = (char)fallback;
+            else
+                multi_byte[out++] = (char)codepoint;
+        }
+        index += consumed;
+    }
+    return required;
 }

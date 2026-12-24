@@ -432,7 +432,7 @@ x86-64 构建证据，启动样例没有写权限，也无 ring-3 运行验证�
 `HeapSize`；它们共享一个 DLL 内锁保护的 4 MiB 首次适配堆，支持块拆分/合并及零初始化，
 但尚未加入运行回归。另有 `GetCurrentProcess`/`GetCurrentThread` 伪句柄和 `GetFileType`
 （识别标准字符句柄及 VFS 磁盘文件句柄）。`kernel/include/abi/win32_subset.h` 提供 shim API
-的导入声明与常量。shim 总共导出 80 个 Win32 API，包括基于 100 Hz 调度 tick 的 `Sleep`
+的导入声明与常量。shim 总共导出 82 个 Win32 API，包括基于 100 Hz 调度 tick 的 `Sleep`
 （毫秒向上取整，零延迟让出 CPU）、单调启动时间 `GetTickCount64`、固定 1000 Hz 并复用
 毫秒 tick 的 `QueryPerformanceFrequency`/`QueryPerformanceCounter`、基于内核实时时钟的
 `GetSystemTimeAsFileTime`/`GetSystemTimePreciseAsFileTime`、通过 TEB/PEB 读取的
@@ -444,7 +444,7 @@ x86-64 构建证据，启动样例没有写权限，也无 ring-3 运行验证�
 `kernel/include/abi/win64_process.h`，内核和 shim 共用编译期偏移/尺寸断言。当前命令行只含映像路径，环境包含最小 `PATH=/ext`、`TEMP=/ext`、`TMP=/ext`、`USERPROFILE=/ext` 变量；路径仅支持 ASCII，重叠 I/O、共享模式、
 路径范围授权、文件共享/重叠 I/O、`ExitProcess` 退出码保存和一般 `kernel32.dll` 调用集合仍不支持。
 
-新增的 kernel32 用户态导出包括 32/64 位 `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/`InterlockedExchangeAdd`/`InterlockedCompareExchange`、`InterlockedExchangePointer`/`InterlockedCompareExchangePointer`、`GetTickCount`、`AreFileApisANSI`、`IsDebuggerPresent`，以及 `lstrlenA/W`、`lstrcpyA/W`、`lstrcatA/W`、`lstrcmpA/W`、`lstrcmpiA/W`。Interlocked 操作使用 guest CPU 的原子指令；字符串函数按 NUL 终止语义实现，`lstrcmpiA/W` 只做 ASCII A–Z 大小写折叠。这些接口不新增内核 syscall，也不改变既有 Win32 smoke 的结果掩码；完整 x86-64 QEMU 启动中 smoke 会输出 `Win32 atomic and string API bridge PASS`。
+新增的 kernel32 用户态导出包括 32/64 位 `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/`InterlockedExchangeAdd`/`InterlockedCompareExchange`、`InterlockedExchangePointer`/`InterlockedCompareExchangePointer`、`GetTickCount`、`AreFileApisANSI`、`IsDebuggerPresent`，以及 `lstrlenA/W`、`lstrcpyA/W`、`lstrcatA/W`、`lstrcmpA/W`、`lstrcmpiA/W`。还提供支持 `CP_UTF8` 与 7-bit ASCII `CP_ACP` 的 `MultiByteToWideChar`/`WideCharToMultiByte`，覆盖长度查询、缓冲区不足、surrogate pair、默认字符和非法字符错误路径，但不实现 best-fit、预组合/分解或其他代码页。Interlocked 操作使用 guest CPU 的原子指令；字符串函数按 NUL 终止语义实现，`lstrcmpiA/W` 只做 ASCII A–Z 大小写折叠；编码转换也不进行 best-fit 或其他代码页映射。这些接口不新增内核 syscall，也不改变既有 Win32 smoke 的结果掩码；完整 x86-64 QEMU 启动中 smoke 会输出 `Win32 atomic and string API bridge PASS` 和 `Win32 UTF-8/ANSI conversion API bridge PASS`。
 
 仍没有通用 Windows 进程创建接口、动态 DLL 加载/卸载或大部分系统 API。DLL 附加初始化目前
 仅覆盖启动时已装载模块的基本入口调用，尚无运行验证，也没有 TLS 回调、异常展开或进程分离

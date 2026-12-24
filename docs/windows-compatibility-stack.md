@@ -60,6 +60,18 @@ compatibility. The machine-readable component inventory is
   `build/win32-api-qemu/run-win32-api.log`. This remains a bounded kernel32
   subset, not a full CRT, a general code-page layer, or arbitrary `.exe`
   compatibility.
+- The Win32 user-mode subset now implements `MultiByteToWideChar` and
+  `WideCharToMultiByte` for `CP_UTF8` and a 7-bit ASCII `CP_ACP` subset. The
+  implementation handles null-terminated and explicit-length inputs, length
+  queries, buffer-size failures, UTF-8 2/3/4-byte sequences, surrogate pairs,
+  invalid-input flags, and ANSI default-character reporting. It does not
+  implement best-fit mapping, precomposition/decomposition, or other code pages.
+  The boot Win32 smoke checks these conversions and prints `Win32 UTF-8/ANSI
+  conversion API bridge PASS`; a full x86-64 QEMU boot with the rebuilt DLL and
+  smoke executable reaches M10 with all prior markers and no result mismatch or
+  panic. Evidence: `build/win32-api-qemu/serial-win32-api.log` and
+  `build/win32-api-qemu/run-win32-api.log`. This is a bounded conversion subset,
+  not general code-page or arbitrary `.exe` support.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

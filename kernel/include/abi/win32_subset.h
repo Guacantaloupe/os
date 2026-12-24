@@ -45,6 +45,12 @@ typedef int64_t win32_long64_t;
 #define WIN32_ERROR_PROC_NOT_FOUND 127U
 #define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
 #define WIN32_ERROR_NO_UNICODE_TRANSLATION 1113U
+#define WIN32_ERROR_INVALID_FLAGS 1004U
+#define WIN32_CP_ACP 0U
+#define WIN32_CP_UTF8 65001U
+#define WIN32_MB_ERR_INVALID_CHARS 0x00000008U
+#define WIN32_WC_ERR_INVALID_CHARS 0x00000080U
+#define WIN32_WC_NO_BEST_FIT_CHARS 0x00000400U
 #define WIN32_STARTF_USESHOWWINDOW 0x00000001U
 #define WIN32_STARTF_USESTDHANDLES 0x00000100U
 /* STARTUPINFOW/A layout size on AMD64. */
@@ -186,6 +192,16 @@ KERNEL_WIN32_IMPORT int32_t lstrcmpW(const uint16_t *left,
 KERNEL_WIN32_IMPORT int32_t lstrcmpiA(const char *left, const char *right);
 KERNEL_WIN32_IMPORT int32_t lstrcmpiW(const uint16_t *left,
                                        const uint16_t *right);
+/* Code-page subset: CP_UTF8, and CP_ACP limited to 7-bit ASCII. */
+KERNEL_WIN32_IMPORT int32_t MultiByteToWideChar(
+    win32_dword_t code_page, win32_dword_t flags,
+    const char *multi_byte, int32_t multi_byte_length,
+    uint16_t *wide_char, int32_t wide_char_length);
+KERNEL_WIN32_IMPORT int32_t WideCharToMultiByte(
+    win32_dword_t code_page, win32_dword_t flags,
+    const uint16_t *wide_char, int32_t wide_char_length,
+    char *multi_byte, int32_t multi_byte_length,
+    const char *default_char, win32_bool_t *used_default_char);
 
 #undef KERNEL_WIN32_IMPORT
 #endif

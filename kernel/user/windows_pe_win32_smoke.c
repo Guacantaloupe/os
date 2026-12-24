@@ -69,6 +69,119 @@ static const uint16_t extension_wide_joined[] = {'A', 'b', 'c', 'd', 0};
 static const char extension_pass_message[] =
     "Win32 atomic and string API bridge PASS\n";
 
+static const unsigned char codepage_utf8_text[] = {
+    'A', 0xC3, 0xA9, 0xE2, 0x82, 0xAC, 0xF0, 0x9F, 0x98, 0x80, 0
+};
+static const uint16_t codepage_utf16_text[] = {
+    'A', 0x00E9, 0x20AC, 0xD83D, 0xDE00, 0
+};
+static const unsigned char codepage_utf8_invalid[] = {
+    0xF0, 0x28, 0x8C, 0x28, 0
+};
+static const uint16_t codepage_utf16_unpaired[] = {0xD800, 'A', 0};
+static const char codepage_ansi_ascii[] = "Hi";
+static const uint16_t codepage_utf16_ascii[] = {'H', 'i', 0};
+static const uint16_t codepage_utf16_accented[] = {0x00E9, 0};
+static const char codepage_default_char[] = "?";
+static const char codepage_pass_message[] =
+    "Win32 UTF-8/ANSI conversion API bridge PASS\n";
+static uint16_t codepage_wide_buffer[8];
+static char codepage_byte_buffer[16];
+
+__attribute__((used)) int win32_codepage_test(void) {
+    int32_t count;
+    int32_t used = -1;
+    uint32_t written = 0;
+
+    count = MultiByteToWideChar(
+        WIN32_CP_UTF8, WIN32_MB_ERR_INVALID_CHARS,
+        (const char *)codepage_utf8_text, -1, 0, 0);
+    if (count != 6) return 0;
+    if (MultiByteToWideChar(
+            WIN32_CP_UTF8, WIN32_MB_ERR_INVALID_CHARS,
+            (const char *)codepage_utf8_text, -1,
+            codepage_wide_buffer, 5) != 0)
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INSUFFICIENT_BUFFER) return 0;
+    count = MultiByteToWideChar(
+        WIN32_CP_UTF8, WIN32_MB_ERR_INVALID_CHARS,
+        (const char *)codepage_utf8_text, -1,
+        codepage_wide_buffer, 8);
+    if (count != 6) return 0;
+    for (int32_t i = 0; i < 6; ++i)
+        if (codepage_wide_buffer[i] != codepage_utf16_text[i]) return 0;
+    count = MultiByteToWideChar(
+        WIN32_CP_UTF8, WIN32_MB_ERR_INVALID_CHARS,
+        (const char *)codepage_utf8_text, 10,
+        codepage_wide_buffer, 8);
+    if (count != 5) return 0;
+
+    count = MultiByteToWideChar(
+        WIN32_CP_ACP, 0, codepage_ansi_ascii, -1,
+        codepage_wide_buffer, 8);
+    if (count != 3) return 0;
+    if (codepage_wide_buffer[0] != 'H' ||
+        codepage_wide_buffer[1] != 'i' ||
+        codepage_wide_buffer[2] != 0)
+        return 0;
+
+    if (MultiByteToWideChar(
+            WIN32_CP_UTF8, WIN32_MB_ERR_INVALID_CHARS,
+            (const char *)codepage_utf8_invalid, -1,
+            codepage_wide_buffer, 8) != 0)
+        return 0;
+    if (GetLastError() != WIN32_ERROR_NO_UNICODE_TRANSLATION) return 0;
+
+    count = WideCharToMultiByte(
+        WIN32_CP_UTF8, 0, codepage_utf16_text, -1, 0, 0, 0, 0);
+    if (count != 11) return 0;
+    if (WideCharToMultiByte(
+            WIN32_CP_UTF8, 0, codepage_utf16_text, -1,
+            codepage_byte_buffer, 10, 0, 0) != 0)
+        return 0;
+    if (GetLastError() != WIN32_ERROR_INSUFFICIENT_BUFFER) return 0;
+    count = WideCharToMultiByte(
+        WIN32_CP_UTF8, 0, codepage_utf16_text, -1,
+        codepage_byte_buffer, 16, 0, 0);
+    if (count != 11) return 0;
+    for (int32_t i = 0; i < 11; ++i)
+        if ((unsigned char)codepage_byte_buffer[i] !=
+            codepage_utf8_text[i])
+            return 0;
+
+    count = WideCharToMultiByte(
+        WIN32_CP_ACP, 0, codepage_utf16_ascii, -1,
+        codepage_byte_buffer, 16, 0, 0);
+    if (count != 3) return 0;
+    if (codepage_byte_buffer[0] != 'H' ||
+        codepage_byte_buffer[1] != 'i' ||
+        codepage_byte_buffer[2] != 0)
+        return 0;
+
+    count = WideCharToMultiByte(
+        WIN32_CP_ACP, 0, codepage_utf16_accented, -1,
+        codepage_byte_buffer, 16, codepage_default_char, &used);
+    if (count != 2 || !used) return 0;
+    if (codepage_byte_buffer[0] != '?' ||
+        codepage_byte_buffer[1] != 0)
+        return 0;
+
+    if (WideCharToMultiByte(
+            WIN32_CP_UTF8, WIN32_WC_ERR_INVALID_CHARS,
+            codepage_utf16_unpaired, -1,
+            codepage_byte_buffer, 16, 0, 0) != 0)
+        return 0;
+    if (GetLastError() != WIN32_ERROR_NO_UNICODE_TRANSLATION) return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), codepage_pass_message,
+                   (uint32_t)(sizeof(codepage_pass_message) - 1U),
+                   &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(codepage_pass_message) - 1U))
+        return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -136,6 +249,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!AreFileApisANSI()) return 0;
     if (IsDebuggerPresent()) return 0;
 
+    if (!win32_codepage_test()) return 0;
     if (!WriteFile(GetStdHandle((uint32_t)-11), extension_pass_message,
                    (uint32_t)(sizeof(extension_pass_message) - 1U),
                    &written, 0))
