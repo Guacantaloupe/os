@@ -42,6 +42,8 @@ static char *fatfs_path(void *context, const char *path) {
 typedef struct {
     FIL file;
     uint64_t inode;
+    uint64_t timestamp;
+    char *drive_path;
     uint8_t read_only;
 } fatfs_file_t;
 
@@ -192,7 +194,11 @@ static int fatfs_open(void *context, const char *path, uint32_t flags,
         kfree(file);
         return -1;
     }
-    kfree(drive_path);
+    FILINFO stat;
+    memset(&stat, 0, sizeof(stat));
+    if (f_stat(drive_path, &stat) == FR_OK)
+        file->timestamp = fatfs_datetime_to_unix(stat.fdate, stat.ftime);
+    file->drive_path = drive_path;
     file->inode = fatfs_file_inode(&file->file);
     *out = file;
     return 0;
@@ -232,6 +238,7 @@ static int fatfs_close(void *opaque) {
     if (!opaque) return -1;
     fatfs_file_t *file = opaque;
     FRESULT result = f_close(&file->file);
+    kfree(file->drive_path);
     kfree(file);
     return result == FR_OK ? 0 : -1;
 }
@@ -267,14 +274,24 @@ static int fatfs_stat(void *context, const char *path, vfs_node_info_t *info) {
 
 static int fatfs_fstat(void *opaque, vfs_node_info_t *info) {
     if (!opaque || !info) return -1;
-    FIL *file = &((fatfs_file_t *)opaque)->file;
+    fatfs_file_t *handle = opaque;
+    FIL *file = &handle->file;
+    uint8_t attributes = file->obj.attr;
+    if (handle->drive_path) {
+        FILINFO stat;
+        if (f_stat(handle->drive_path, &stat) == FR_OK) {
+            attributes = stat.fattrib;
+            uint64_t stamp = fatfs_datetime_to_unix(stat.fdate, stat.ftime);
+            if (stamp) handle->timestamp = stamp;
+        }
+    }
     info->size = file->obj.objsize;
-    info->flags = (file->obj.attr & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
-    info->inode = ((fatfs_file_t *)opaque)->inode;
-    info->mode = fatfs_mode_from_attrs(file->obj.attr);
-    info->atime = 0;
-    info->mtime = 0;
-    info->ctime = 0;
+    info->flags = (attributes & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
+    info->inode = handle->inode;
+    info->mode = fatfs_mode_from_attrs(attributes);
+    info->atime = handle->timestamp;
+    info->mtime = handle->timestamp;
+    info->ctime = handle->timestamp;
     info->birthtime = 0;
     return 0;
 }

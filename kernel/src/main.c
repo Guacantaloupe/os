@@ -172,6 +172,17 @@ static int verify_fatfs_vfs_metadata(const char *path) {
         memset(&info, 0, sizeof(info));
         ok = vfs_stat(path, &info) == 0 && info.mtime == 1700000000ULL;
     }
+    if (ok) {
+        vfs_node_info_t fstat_info;
+        memset(&fstat_info, 0, sizeof(fstat_info));
+        file = 0;
+        ok = vfs_open(path, VFS_OPEN_READ, &file) == 0;
+        if (ok) {
+            ok = vfs_fstat(file, &fstat_info) == 0 &&
+                 fstat_info.mtime == 1700000000ULL;
+            if (vfs_close(file) != 0) ok = 0;
+        }
+    }
     uint32_t writable_mode = info.mode;
     if (ok) ok = vfs_chmod(path, writable_mode & ~0222U) == 0;
     if (ok) {

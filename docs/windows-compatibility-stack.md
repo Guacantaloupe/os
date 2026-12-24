@@ -128,12 +128,15 @@ compatibility. The machine-readable component inventory is
   fatfs_stat converts FILINFO fdate/ftime (1980-2107, two-second resolution) to
   Unix seconds for atime/mtime/ctime and maps AM_RDO into the readonly mode
   bits; fatfs_chmod calls f_chmod, fatfs_set_times calls f_utime (mtime only),
-  and fatfs_fstat/readdir, lwext4 readdir and module_vfs stat/fstat still
-  initialize timestamp fields to zero; lwext4 fstat now supplies timestamps
-  through the path/snapshot logic in the following bullet. A boot self-test creates
+  and fatfs_fstat/readdir now fill times (fstat refreshes through a stored
+  drive path and falls back to an open-time timestamp); lwext4 readdir and
+  module_vfs stat/fstat still initialize timestamp fields to zero; lwext4 fstat
+  supplies timestamps through the path/snapshot logic in the following bullet.
+  A boot self-test creates
   /fatfs-metadata-test.txt on the root FAT12 volume, first asserts its initial
-  mtime is greater than 1700000000, sets mtime=1700000000, reads it back,
-  toggles read-only and restores write mode, removes the file, and prints
+  mtime is greater than 1700000000, sets mtime=1700000000, reads it back through
+  path stat and also reopens the file and asserts vfs_fstat reports the same
+  mtime, toggles read-only and restores write mode, removes the file, and prints
   `storage: FatFs VFS timestamp/attribute PASS`. x86-64 boot also registers the
   same drive 0 at the nested mount `/ext/fat`, so the `/ext`-scoped Win32 smoke
   can reach FAT. Its new win32_fat_metadata_test creates
@@ -149,13 +152,17 @@ compatibility. The machine-readable component inventory is
   build/win32-fat-attrs/run-win32-fat-attrs-pass1.log and pass2.log,
   serial-win32-fat-attrs-pass1.log and pass2.log,
   build/kernel-win32-fat-attrs.log, build/win32-fat-attrs-smoke-build.log,
-  build/aarch64-kernel-win32-attrs.log, build/fatfs-rtc/run-fatfs-rtc-pass1.log
-  and pass2.log, build/kernel-fatfs-rtc.log, and the
+  build/aarch64-kernel-win32-attrs.log, build/fatfs-fstat/run-fatfs-fstat-pass1.log
+  and pass2.log, serial-fatfs-fstat-pass1.log and pass2.log,
+  build/kernel-fatfs-fstat.log, build/aarch64-kernel-fatfs-fstat.log,
+  build/fatfs-rtc/run-fatfs-rtc-pass1.log and pass2.log,
+  build/kernel-fatfs-rtc.log, and the
   build/fatfs-rebuild-{x86,aarch64}.err logs. Limits: get_fattime uses fixed UTC
   and returns 0 if the RTC is unavailable; FAT timestamps have two-second
   resolution, atime/ctime derive from mtime and birthtime is zero;
-  f_utime/Win32 SetFileTime write only mtime; fatfs_fstat still reports zero
-  times; Win32 tests cover file read-only and write time but not directory
+  f_utime/Win32 SetFileTime write only mtime; FAT fstat falls back to the
+  open-time timestamp when the path disappears; Win32 tests cover file read-only
+  and write time but not directory
   times or HIDDEN/SYSTEM/ARCHIVE; FindFirst reports normal files as 0x80 while
   GetFileAttributes reports writable files as 0x20 (existing semantic split);
   `/ext/fat` is a boot-time nested mount and does not appear in the lwext4 /ext
