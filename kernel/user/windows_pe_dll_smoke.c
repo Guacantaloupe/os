@@ -11,6 +11,9 @@
 #define WIN32_ERROR_INVALID_PARAMETER 87U
 #define WIN32_ERROR_NO_UNICODE_TRANSLATION 1113U
 #define WIN32_ERROR_NOT_ENOUGH_MEMORY 8U
+#define WIN32_STARTF_USESHOWWINDOW 0x00000001U
+#define WIN32_STARTF_USESTDHANDLES 0x00000100U
+#define WIN32_STARTUPINFO_SIZE 104U
 
 __declspec(dllexport) int pe_smoke_dll_export(int value) {
     return value + 1;
@@ -614,6 +617,67 @@ __declspec(dllexport) const char *GetCommandLineA(void) {
     return win32_ansi_command_line;
 }
 
+typedef struct __attribute__((packed)) {
+    uint32_t cb;
+    uint32_t reserved0;
+    uint64_t lp_reserved;
+    uint64_t lp_desktop;
+    uint64_t lp_title;
+    uint32_t dw_x;
+    uint32_t dw_y;
+    uint32_t dw_x_size;
+    uint32_t dw_y_size;
+    uint32_t dw_x_count_chars;
+    uint32_t dw_y_count_chars;
+    uint32_t dw_fill_attribute;
+    uint32_t dw_flags;
+    uint16_t w_show_window;
+    uint16_t cb_reserved2;
+    uint32_t reserved1;
+    uint64_t lp_reserved2;
+    uint64_t h_std_input;
+    uint64_t h_std_output;
+    uint64_t h_std_error;
+} win32_startup_info_x64_t;
+
+_Static_assert(sizeof(win32_startup_info_x64_t) == WIN32_STARTUPINFO_SIZE,
+               "STARTUPINFO AMD64 layout");
+
+static void win32_startup_info_fill(void *startup_info) {
+    if (!startup_info) return;
+    win32_startup_info_x64_t *info =
+        (win32_startup_info_x64_t *)startup_info;
+    info->cb = WIN32_STARTUPINFO_SIZE;
+    info->reserved0 = 0;
+    info->lp_reserved = 0;
+    info->lp_desktop = 0;
+    info->lp_title = 0;
+    info->dw_x = 0;
+    info->dw_y = 0;
+    info->dw_x_size = 0;
+    info->dw_y_size = 0;
+    info->dw_x_count_chars = 0;
+    info->dw_y_count_chars = 0;
+    info->dw_fill_attribute = 0;
+    info->dw_flags = WIN32_STARTF_USESHOWWINDOW |
+                     WIN32_STARTF_USESTDHANDLES;
+    info->w_show_window = 10U;
+    info->cb_reserved2 = 0;
+    info->reserved1 = 0;
+    info->lp_reserved2 = 0;
+    info->h_std_input = (uint64_t)(uintptr_t)GetStdHandle(-10);
+    info->h_std_output = (uint64_t)(uintptr_t)GetStdHandle(-11);
+    info->h_std_error = (uint64_t)(uintptr_t)GetStdHandle(-12);
+}
+
+__declspec(dllexport) void GetStartupInfoW(void *startup_info) {
+    win32_startup_info_fill(startup_info);
+}
+
+__declspec(dllexport) void GetStartupInfoA(void *startup_info) {
+    win32_startup_info_fill(startup_info);
+}
+
 __declspec(dllexport) uint16_t *GetEnvironmentStringsW(void) {
     const win64_process_parameters_t *parameters = win32_process_parameters();
     if (!parameters) return 0;
@@ -1111,4 +1175,35 @@ __declspec(dllexport) uint64_t HeapSize(void *heap, uint32_t flags,
     windows_heap_lock_release();
     if (size == UINT64_MAX) SetLastError(87U);
     return size;
+}
+
+__declspec(dllexport) char *GetEnvironmentStringsA(void) {
+    const uint16_t *wide = GetEnvironmentStringsW();
+    if (!wide) return 0;
+    uint64_t bytes = 0;
+    for (uint64_t i = 0;; ++i) {
+        uint16_t character = wide[i];
+        if (character > 0x7FU) {
+            SetLastError(WIN32_ERROR_NO_UNICODE_TRANSLATION);
+            return 0;
+        }
+        ++bytes;
+        if (!character && !wide[i + 1U]) {
+            ++bytes;
+            break;
+        }
+    }
+    char *ansi = (char *)HeapAlloc(GetProcessHeap(), 0, bytes);
+    if (!ansi) return 0;
+    for (uint64_t i = 0; i < bytes; ++i)
+        ansi[i] = (char)wide[i];
+    return ansi;
+}
+
+__declspec(dllexport) int FreeEnvironmentStringsA(char *environment) {
+    if (!environment) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    return HeapFree(GetProcessHeap(), 0, environment);
 }

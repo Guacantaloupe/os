@@ -22,6 +22,14 @@ compatibility. The machine-readable component inventory is
   implements `GetEnvironmentVariableW`/`GetEnvironmentVariableA`. Environment
   lookup is case-insensitive; the ANSI conversion is ASCII-only. These paths use
   the current OS filesystem namespace rather than Windows drive letters.
+- The Win32 subset now exposes the basic CRT-facing startup API:
+  `GetStartupInfoW`/`GetStartupInfoA` fill the AMD64 `STARTUPINFO` size,
+  standard-handle/show flags, and standard handles; `GetEnvironmentStringsA`
+  allocates and converts the double-NUL environment block from kernel32's heap,
+  and `FreeEnvironmentStringsA` releases it. The boot-time Win32 PE smoke passes
+  its extended result mask `0xFFFFFF`. Conversion remains ASCII-only and the
+  structures are fixed to the AMD64 layout; this is not a complete CRT,
+  process-creation, or arbitrary `.exe` implementation.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

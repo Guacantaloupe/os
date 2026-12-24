@@ -15,6 +15,10 @@ __declspec(align(2)) __declspec(dllexport) const uint16_t env_name_wide[] = {
 };
 __declspec(dllexport) char env_value_ansi[8];
 __declspec(align(2)) __declspec(dllexport) uint16_t env_value_wide[8];
+__declspec(align(8)) __declspec(dllexport)
+    unsigned char startup_info_w[WIN32_STARTUPINFO_SIZE];
+__declspec(align(8)) __declspec(dllexport)
+    unsigned char startup_info_a[WIN32_STARTUPINFO_SIZE];
 __declspec(dllexport) const char ansi_dir_path[] = "/ext/win32-ansi-dir";
 __declspec(align(2)) __declspec(dllexport) const uint16_t wide_dir_path[] = {
     '/', 'e', 'x', 't', '/', 'w', 'i', 'n', '3', '2', '-', 'w', 'i', 'd', 'e',
@@ -275,6 +279,48 @@ __attribute__((naked)) void pe_win32_smoke_entry(void) {
         "jne 15f\n\t"
         "orl $524288, %r12d\n\t"
         "15:\n\t"
+        "leaq startup_info_w(%rip), %rcx\n\t"
+        "callq GetStartupInfoW\n\t"
+        "cmpl $104, startup_info_w(%rip)\n\t"
+        "jne 16f\n\t"
+        "cmpl $0x101, startup_info_w+60(%rip)\n\t"
+        "jne 16f\n\t"
+        "cmpq $0, startup_info_w+80(%rip)\n\t"
+        "je 16f\n\t"
+        "cmpq $0, startup_info_w+88(%rip)\n\t"
+        "je 16f\n\t"
+        "cmpq $0, startup_info_w+96(%rip)\n\t"
+        "je 16f\n\t"
+        "orl $0x100000, %r12d\n\t"
+        "16:\n\t"
+        "leaq startup_info_a(%rip), %rcx\n\t"
+        "callq GetStartupInfoA\n\t"
+        "cmpl $104, startup_info_a(%rip)\n\t"
+        "jne 17f\n\t"
+        "cmpl $0x101, startup_info_a+60(%rip)\n\t"
+        "jne 17f\n\t"
+        "orl $0x200000, %r12d\n\t"
+        "17:\n\t"
+        "callq GetEnvironmentStringsA\n\t"
+        "testq %rax, %rax\n\t"
+        "jz 19f\n\t"
+        "movq %rax, %rbx\n\t"
+        "cmpl $0x48544150, (%rbx)\n\t"
+        "jne 18f\n\t"
+        "cmpl $0x78652f3d, 4(%rbx)\n\t"
+        "jne 18f\n\t"
+        "cmpb $0x74, 8(%rbx)\n\t"
+        "jne 18f\n\t"
+        "cmpb $0, 9(%rbx)\n\t"
+        "jne 18f\n\t"
+        "orl $0x400000, %r12d\n\t"
+        "18:\n\t"
+        "movq %rbx, %rcx\n\t"
+        "callq FreeEnvironmentStringsA\n\t"
+        "testl %eax, %eax\n\t"
+        "jz 19f\n\t"
+        "orl $0x800000, %r12d\n\t"
+        "19:\n\t"
         "leaq denied_probe(%rip), %rdi\n\t"
         "xorl %eax, %eax\n\t" /* native SYS_DEBUG_LOG is not Win32 ABI */
         "syscall\n\t"

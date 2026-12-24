@@ -42,6 +42,11 @@ typedef int64_t win32_large_integer_t;
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
 #define WIN32_ERROR_PROC_NOT_FOUND 127U
 #define WIN32_ERROR_INSUFFICIENT_BUFFER 122U
+#define WIN32_ERROR_NO_UNICODE_TRANSLATION 1113U
+#define WIN32_STARTF_USESHOWWINDOW 0x00000001U
+#define WIN32_STARTF_USESTDHANDLES 0x00000100U
+/* STARTUPINFOW/A layout size on AMD64. */
+#define WIN32_STARTUPINFO_SIZE 104U
 
 typedef void (*win32_proc_address_t)(void);
 
@@ -73,8 +78,12 @@ KERNEL_WIN32_IMPORT void Sleep(win32_dword_t milliseconds);
 KERNEL_WIN32_IMPORT uint64_t GetTickCount64(void);
 KERNEL_WIN32_IMPORT const uint16_t *GetCommandLineW(void);
 KERNEL_WIN32_IMPORT const char *GetCommandLineA(void);
+KERNEL_WIN32_IMPORT void GetStartupInfoW(void *startup_info);
+KERNEL_WIN32_IMPORT void GetStartupInfoA(void *startup_info);
 KERNEL_WIN32_IMPORT uint16_t *GetEnvironmentStringsW(void);
 KERNEL_WIN32_IMPORT win32_bool_t FreeEnvironmentStringsW(uint16_t *environment);
+KERNEL_WIN32_IMPORT char *GetEnvironmentStringsA(void);
+KERNEL_WIN32_IMPORT win32_bool_t FreeEnvironmentStringsA(char *environment);
 KERNEL_WIN32_IMPORT win32_dword_t GetEnvironmentVariableW(
     const uint16_t *name, uint16_t *buffer, win32_dword_t size);
 KERNEL_WIN32_IMPORT win32_dword_t GetEnvironmentVariableA(
