@@ -923,6 +923,7 @@ struct compositor_state {
     int32_t wm_keyboard_resize_width;
     int32_t wm_keyboard_resize_height;
     uint32_t wm_meta_down;
+    uint8_t wm_meta_tap_pending;
     int show_dock;
     int dock_auto_hide;
     uint32_t window_snap_distance;
@@ -19861,6 +19862,7 @@ static void session_lock_enter(compositor_state_t *state, int change_password) {
     keyboard_focus_set(state, NULL);
     desktop_shortcut_reset(&state->shortcuts);
     state->wm_meta_down = 0;
+    state->wm_meta_tap_pending = 0;
     state->wm_keyboard_move_surface = NULL;
     state->wm_keyboard_resize_surface = NULL;
     state->wm_task_switcher_visible = 0;
@@ -20075,6 +20077,8 @@ static void desktop_shortcut_execute(compositor_state_t *state,
         if (state->dock_launcher_open) {
             state->dock_launcher_open = 0;
             state->dock_launcher_hover_row = -1;
+            puts("Global shortcut launcher closed");
+            fflush(stdout);
         } else {
             dock_launcher_open(state);
             puts("Global shortcut launcher opened");
@@ -20156,6 +20160,11 @@ static void keyboard_deliver(compositor_state_t *state,
     if (event->type == OS_LINUX_INPUT_EVENT_KEY) {
         uint32_t code = set1_to_evdev(event->code);
         if (!code) return;
+        /* A Windows-key tap toggles the launcher only when no other key is
+         * pressed during that Meta hold. */
+        if (event->value == 1U && state->wm_meta_tap_pending &&
+            code != 125U && code != 126U)
+            state->wm_meta_tap_pending = 0;
         if (code < sizeof(state->desktop_icon_key_owned) &&
             state->desktop_icon_key_owned[code] &&
             desktop_icon_key(state, code, event->value, 0)) return;
@@ -20202,7 +20211,21 @@ static void keyboard_deliver(compositor_state_t *state,
         if ((code == 125U || code == 126U) && state->wm_meta_down) {
             uint32_t bit = code == 125U ? 1U : 2U;
             if (state->wm_meta_down & bit) {
-                if (!event->value) state->wm_meta_down &= ~bit;
+                if (!event->value) {
+                    state->wm_meta_down &= ~bit;
+                    if (!state->wm_meta_down && state->wm_meta_tap_pending) {
+                        state->wm_meta_tap_pending = 0;
+                        if (state->pressed_key_count == 0 &&
+                            (desktop_shortcut_modifiers(state) &
+                             (DESKTOP_MOD_SHIFT | DESKTOP_MOD_CTRL |
+                              DESKTOP_MOD_ALT)) == 0) {
+                            puts("Wayland Windows key tap toggled launcher");
+                            fflush(stdout);
+                            desktop_shortcut_execute(
+                                state, DESKTOP_SHORTCUT_LAUNCHER);
+                        }
+                    }
+                }
                 return;
             }
         }
@@ -20272,6 +20295,11 @@ static void keyboard_deliver(compositor_state_t *state,
         }
         if ((state->show_dock || state->desktop_settings_persistence_enabled) &&
             (code == 125U || code == 126U) && event->value == 1U) {
+            if (!state->wm_meta_down)
+                state->wm_meta_tap_pending =
+                    state->pressed_key_count == 0 &&
+                    (modifiers & (DESKTOP_MOD_SHIFT | DESKTOP_MOD_CTRL |
+                                  DESKTOP_MOD_ALT)) == 0;
             state->wm_meta_down |= code == 125U ? 1U : 2U;
             return;
         }
@@ -20519,6 +20547,7 @@ deliver_key:
         state->wm_keyboard_resize_surface = NULL;
         state->wm_task_switcher_visible = 0;
         state->wm_meta_down = 0;
+        state->wm_meta_tap_pending = 0;
         desktop_shortcut_reset(&state->shortcuts);
         state->desktop_icon_pressed = state->desktop_icon_dragging = 0;
         state->desktop_icon_drop = state->desktop_icon_last = 0;
@@ -34003,6 +34032,7 @@ static int run_keyboard_shortcuts_inhibit_smoke(
     compositor->dock_launcher_open = 0;
     compositor->dock_launcher_hover_row = -1;
     compositor->wm_meta_down = 0;
+    compositor->wm_meta_tap_pending = 0;
     compositor->show_dock = saved_show_dock;
     render_scene(compositor);
 
@@ -34071,6 +34101,7 @@ cleanup:
     compositor->dock_launcher_open = 0;
     compositor->dock_launcher_hover_row = -1;
     compositor->wm_meta_down = 0;
+    compositor->wm_meta_tap_pending = 0;
     if (smoke.inhibitor) {
         zwp_keyboard_shortcuts_inhibitor_v1_destroy(smoke.inhibitor);
         smoke.inhibitor = NULL;

@@ -19,6 +19,7 @@ param(
     [switch]$FileManagerShortcutTest,
     [switch]$ShowDesktopTest,
     [switch]$TitlebarDoubleClickTest,
+    [switch]$WindowsKeyTest,
     [switch]$DesktopSession,
     [switch]$SessionLockTest,
     [switch]$SessionLockResumeTest,
@@ -116,6 +117,9 @@ if ($ShowDesktopTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
 }
 if ($TitlebarDoubleClickTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
     throw '-TitlebarDoubleClickTest requires -FileManagerOnly and -DataDisk.'
+}
+if ($WindowsKeyTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
+    throw '-WindowsKeyTest requires -FileManagerOnly and -DataDisk.'
 }
 if ($FileClipboardTest -and (-not $FileManagerOnly -or -not $DataDisk -or
     $FileTransferTest -or $FileHistoryTest -or $BmpPreviewTest -or $WindowSnapTest -or
@@ -1539,6 +1543,41 @@ function Send-QmpShortcutChord([int]$port, [string]$key) {
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = $key } } },
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'meta_l' } } }
     ) 'shortcut-chord-up'
+}
+function Send-QmpMetaTap([int]$port, [string]$name) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'meta_l' } } }
+    ) "$name-down"
+    Start-Sleep -Milliseconds 100
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'meta_l' } } }
+    ) "$name-up"
+    Start-Sleep -Milliseconds 150
+}
+function Test-QmpWindowsKeyLauncher([int]$port, [string]$path) {
+    $before = Read-SerialLog $path
+    $openedBefore = ([regex]::Matches($before, 'Global shortcut launcher opened')).Count
+    $closedBefore = ([regex]::Matches($before, 'Global shortcut launcher closed')).Count
+    Send-QmpMetaTap $port 'windows-key-open'
+    Wait-SessionLockMarker $path 'Wayland Windows key tap toggled launcher'
+    Wait-SessionLockMarker $path 'Global shortcut launcher opened' ($openedBefore + 1)
+    Send-QmpMetaTap $port 'windows-key-close'
+    Wait-SessionLockMarker $path 'Wayland Windows key tap toggled launcher' 2
+    Wait-SessionLockMarker $path 'Global shortcut launcher closed' ($closedBefore + 1)
+    # A chord's Meta release must not act like a bare Windows-key tap.
+    Send-QmpShortcutChord $port 'spc'
+    Wait-SessionLockMarker $path 'Global shortcut launcher opened' ($openedBefore + 2)
+    Start-Sleep -Milliseconds 500
+    $after = Read-SerialLog $path
+    if (([regex]::Matches($after,
+            'Wayland Windows key tap toggled launcher')).Count -ne 2) {
+        throw 'Meta+Space unexpectedly triggered the Windows key tap action.'
+    }
+    if (([regex]::Matches($after,
+            'Global shortcut launcher closed')).Count -ne ($closedBefore + 1)) {
+        throw 'Meta+Space closed the launcher on Meta release.'
+    }
+    Write-Output 'Windows key tap launcher toggle PASS.'
 }
 function Test-QmpShortcutEditor([int]$port, [string]$path) {
     # Search by name so this test is independent of catalog/package ordering.
@@ -3431,8 +3470,16 @@ $sdlPassed = $false
                 $fileManagerTestPassed = $true
                 $waylandPassed = $true
             }
+            if ($WindowsKeyTest -and $FileManagerOnly -and
+                $fileManagerLaunchInjected -and -not $fileManagerTestPassed -and
+                $text.Contains('File Manager: keyboard focus entered')) {
+                Test-QmpWindowsKeyLauncher $qmpPort $log
+                $fileManagerTestPassed = $true
+                $waylandPassed = $true
+            }
             if ($FileManagerOnly -and $fileManagerLaunchInjected -and
                 -not $ShowDesktopTest -and -not $TitlebarDoubleClickTest -and
+                -not $WindowsKeyTest -and
                 -not $fileManagerTestPassed -and
                 $text.Contains('File Manager: keyboard focus entered')) {
                 if (-not $FileManagerIconViewTest) {
@@ -4404,6 +4451,9 @@ $sdlPassed = $false
     } elseif ($TitlebarDoubleClickTest) {
         if (-not $fileManagerTestPassed) { throw "Titlebar double-click acceptance failed; inspect $log" }
         Write-Output "Titlebar double-click QEMU acceptance passed; serial log: $log"
+    } elseif ($WindowsKeyTest) {
+        if (-not $fileManagerTestPassed) { throw "Windows key tap acceptance failed; inspect $log" }
+        Write-Output "Windows key tap launcher QEMU acceptance passed; serial log: $log"
     } elseif ($FileManagerOnly) {
         if (-not $fileManagerTestPassed) { throw "File Manager acceptance failed; inspect $log" }
         Write-Output "File Manager QEMU acceptance passed; serial log: $log"
