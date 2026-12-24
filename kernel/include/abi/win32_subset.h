@@ -6,6 +6,7 @@
 #include "win32_memory.h"
 #include "win32_time.h"
 #include "win32_find.h"
+#include "win32_system.h"
 
 #if defined(_WIN32) && !defined(KERNEL_WIN32_SHIM_BUILD)
 #define KERNEL_WIN32_IMPORT __declspec(dllimport)
@@ -176,6 +177,8 @@ KERNEL_WIN32_IMPORT win32_dword_t GetCurrentDirectoryA(
     win32_dword_t buffer_length, char *buffer);
 KERNEL_WIN32_IMPORT win32_bool_t SetCurrentDirectoryW(const uint16_t *path);
 KERNEL_WIN32_IMPORT win32_bool_t SetCurrentDirectoryA(const char *path);
+KERNEL_WIN32_IMPORT void GetSystemInfo(win32_system_info_t *system_info);
+KERNEL_WIN32_IMPORT void GetNativeSystemInfo(win32_system_info_t *system_info);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileSizeEx(
     win32_handle_t handle, win32_large_integer_t *size_out);
 KERNEL_WIN32_IMPORT win32_bool_t SetFilePointerEx(

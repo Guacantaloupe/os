@@ -5,6 +5,7 @@
 #include "../include/abi/win32_memory.h"
 #include "../include/abi/win32_time.h"
 #include "../include/abi/win32_find.h"
+#include "../include/abi/win32_system.h"
 #include "../include/abi/win64_process.h"
 
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
@@ -2608,4 +2609,68 @@ __declspec(dllexport) int SetCurrentDirectoryA(const char *path) {
     if (win32_ansi_path_to_wide(path, wide_path, WIN32_PATH_CHARS) != 0)
         return 0;
     return SetCurrentDirectoryW(wide_path);
+}
+
+static uint64_t win32_cpu_info(void) {
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_CPU_INFO)
+                     : "rcx", "r11", "memory");
+    return result;
+}
+
+static void win32_cpuid_leaf(uint32_t leaf, uint32_t *eax, uint32_t *ebx,
+                             uint32_t *ecx, uint32_t *edx) {
+    uint32_t a, b, c, d;
+    __asm__ volatile("cpuid"
+                     : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                     : "a"(leaf));
+    *eax = a;
+    *ebx = b;
+    *ecx = c;
+    *edx = d;
+}
+
+static void win32_fill_system_info(win32_system_info_t *info) {
+    uint64_t cpu_info = win32_cpu_info();
+    uint32_t count = cpu_info != UINT64_MAX
+                         ? (uint32_t)(cpu_info >> 32)
+                         : 0U;
+    uint32_t family = 0U, model = 0U, stepping = 0U;
+    uint32_t eax = 0U, ebx = 0U, ecx = 0U, edx = 0U;
+    win32_cpuid_leaf(1U, &eax, &ebx, &ecx, &edx);
+    uint32_t base_family = (eax >> 8U) & 0x0FU;
+    uint32_t extended_family = (eax >> 20U) & 0xFFU;
+    uint32_t base_model = (eax >> 4U) & 0x0FU;
+    uint32_t extended_model = (eax >> 16U) & 0x0FU;
+    family = base_family == 0x0FU
+                 ? base_family + extended_family
+                 : base_family;
+    model = (base_family == 0x06U || base_family == 0x0FU)
+                ? base_model + (extended_model << 4U)
+                : base_model;
+    stepping = eax & 0x0FU;
+    info->dwOemId = 9U; /* PROCESSOR_ARCHITECTURE_AMD64, higher half reserved */
+    info->dwPageSize = 4096U;
+    info->lpMinimumApplicationAddress = (void *)(uintptr_t)0x10000ULL;
+    info->lpMaximumApplicationAddress =
+        (void *)(uintptr_t)0x00007FFFFFFEFFFFULL;
+    info->dwActiveProcessorMask =
+        count >= 64U ? ~0ULL : (count ? ((1ULL << count) - 1ULL) : 0ULL);
+    info->dwNumberOfProcessors = count;
+    info->dwProcessorType = 8664U; /* PROCESSOR_AMD_X8664 */
+    info->dwAllocationGranularity = 0x10000U;
+    info->wProcessorLevel = (uint16_t)family;
+    info->wProcessorRevision =
+        (uint16_t)(((model & 0xFFU) << 8U) | (stepping & 0x0FU));
+}
+
+__declspec(dllexport) void GetSystemInfo(win32_system_info_t *info) {
+    if (!info) return;
+    win32_fill_system_info(info);
+}
+
+__declspec(dllexport) void GetNativeSystemInfo(win32_system_info_t *info) {
+    GetSystemInfo(info);
 }

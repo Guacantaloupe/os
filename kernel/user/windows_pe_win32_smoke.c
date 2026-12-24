@@ -859,6 +859,53 @@ __attribute__((used)) int win32_current_directory_test(void) {
     return 1;
 }
 
+__attribute__((used)) int win32_system_info_test(void) {
+    static const char pass_message[] =
+        "Win32 system-information API bridge PASS\n";
+    uint32_t written = 0;
+    win32_system_info_t info;
+    win32_system_info_t native;
+
+    if (sizeof(win32_system_info_t) != 48U) return 0;
+    GetSystemInfo(&info);
+    if ((info.dwOemId & 0xFFFFU) != 9U || (info.dwOemId >> 16) != 0U)
+        return 0;
+    if (info.dwPageSize != 4096U) return 0;
+    if ((uintptr_t)info.lpMinimumApplicationAddress != 0x10000ULL) return 0;
+    if ((uintptr_t)info.lpMaximumApplicationAddress !=
+        0x00007FFFFFFEFFFFULL)
+        return 0;
+    if (info.dwNumberOfProcessors == 0U ||
+        info.dwNumberOfProcessors > 64U)
+        return 0;
+    uint64_t expected_mask = info.dwNumberOfProcessors == 64U
+        ? ~0ULL
+        : ((1ULL << info.dwNumberOfProcessors) - 1ULL);
+    if (info.dwActiveProcessorMask != expected_mask) return 0;
+    if (info.dwProcessorType != 8664U) return 0;
+    if (info.dwAllocationGranularity != 0x10000U) return 0;
+    if (info.wProcessorLevel < 6U || info.wProcessorLevel > 15U) return 0;
+
+    GetNativeSystemInfo(&native);
+    if (native.dwOemId != info.dwOemId ||
+        native.dwPageSize != info.dwPageSize ||
+        native.lpMinimumApplicationAddress != info.lpMinimumApplicationAddress ||
+        native.lpMaximumApplicationAddress != info.lpMaximumApplicationAddress ||
+        native.dwActiveProcessorMask != info.dwActiveProcessorMask ||
+        native.dwNumberOfProcessors != info.dwNumberOfProcessors ||
+        native.dwProcessorType != info.dwProcessorType ||
+        native.dwAllocationGranularity != info.dwAllocationGranularity ||
+        native.wProcessorLevel != info.wProcessorLevel ||
+        native.wProcessorRevision != info.wProcessorRevision)
+        return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -939,6 +986,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_time_conversion_test()) return 0;
     if (!win32_find_file_test()) return 0;
     if (!win32_current_directory_test()) return 0;
+    if (!win32_system_info_test()) return 0;
     return 1;
 }
 

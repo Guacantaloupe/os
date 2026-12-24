@@ -15172,6 +15172,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_VIRTUAL_ALLOC &&
         num != SYS_WIN32_VIRTUAL_FREE &&
         num != SYS_WIN32_ENUM_DIRECTORY_W &&
+        num != SYS_CPU_INFO &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
 #endif

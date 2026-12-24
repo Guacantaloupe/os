@@ -95,6 +95,24 @@ compatibility. The machine-readable component inventory is
   Win32 threads or per-thread directories, it is not inherited from the kernel
   or a parent process, and drive/UNC/`\\?\`/symlink/reparse resolution is not
   implemented.
+- The Win32 user-mode subset now also exports `GetSystemInfo` and
+  `GetNativeSystemInfo`. The 48-byte AMD64 `SYSTEM_INFO` layout is defined in
+  `kernel/include/abi/win32_system.h`. kernel32 obtains the online CPU count
+  through the native `SYS_CPU_INFO` syscall (now admitted by the x86-64 Win32
+  syscall whitelist), reads CPUID leaf 1 for processor family/model/stepping,
+  and reports AMD64 architecture 9, 4096-byte pages, minimum application address
+  `0x10000`, maximum application address `0x7FFFFFFEFFFF`, an active-processor
+  mask derived from the CPU count, processor type 8664, and allocation
+  granularity `0x10000`. `GetNativeSystemInfo` shares the implementation. The
+  Win32 smoke checks the structure layout, architecture/reserved bits, page
+  size, address range, CPU-count/mask consistency, processor type, granularity,
+  processor level, and Native parity, then prints `Win32 system-information API
+  bridge PASS`; two complete QEMU runs pass all existing markers plus the new
+  marker and M10. This is x86-64-only; there is no WoW64 or AArch64 Win32
+  personality, the mask covers at most 64 processors with no processor-group
+  API, no logical-processor/cache/NUMA/memory-status APIs are provided, and the
+  address range and granularity are fixed x64 constants. A failed CPU-info
+  syscall reports zero processors rather than inventing a topology.
 - The Win32 user-mode subset now exports 25 additional kernel32 primitives:
   32/64-bit `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/
   `InterlockedExchangeAdd`/`InterlockedCompareExchange`, the pointer variants
