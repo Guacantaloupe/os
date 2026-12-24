@@ -15,6 +15,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wchar.h>
 
 _Thread_local int ucrt_tls_value = 40;
 
@@ -345,6 +346,63 @@ static const char *ucrt_float_parse_check(void) {
     return 0;
 }
 
+static const char *ucrt_wide_string_check(void) {
+    if (wcslen(L"") != 0 || wcslen(L"wide") != 4) return "wcslen";
+    if (wcsnlen(L"wide", 3) != 3 || wcsnlen(L"wide", 8) != 4)
+        return "wcsnlen";
+
+    wchar_t text[32];
+    wcscpy(text, L"hello");
+    if (wcscmp(text, L"hello") != 0) return "wcscpy/wcscmp";
+    wcscat(text, L" wide");
+    if (wcscmp(text, L"hello wide") != 0) return "wcscat";
+    wcsncat(text, L" strings", 4);
+    if (wcscmp(text, L"hello wide str") != 0) return "wcsncat";
+
+    wchar_t padded[16];
+    for (unsigned int i = 0; i < 16; ++i) padded[i] = L'q';
+    wcsncpy(padded, L"ab", 4);
+    if (padded[0] != L'a' || padded[1] != L'b' ||
+        padded[2] != 0 || padded[3] != 0 || padded[4] != L'q')
+        return "wcsncpy";
+
+    if (wcsncmp(L"alpha", L"alpine", 2) != 0 ||
+        wcsncmp(L"alpha", L"alpine", 3) != 0 ||
+        wcsncmp(L"alpha", L"alpine", 4) >= 0)
+        return "wcsncmp";
+    if (_wcsicmp(L"MiXeD", L"mixed") != 0 ||
+        _wcsnicmp(L"Alpha", L"ALPHA", 5) != 0 ||
+        _wcsnicmp(L"Alpha", L"ALPHB", 5) >= 0)
+        return "_wcsicmp";
+
+    wchar_t search[16];
+    wcscpy(search, L"abcabc");
+    if (wcschr(search, L'b') != search + 1) return "wcschr";
+    if (wcsrchr(search, L'b') != search + 4) return "wcsrchr";
+    if (wcsstr(search, L"cab") != search + 2) return "wcsstr";
+    if (wcsstr(search, L"") != search) return "wcsstr empty";
+    if (wcsstr(search, L"xyz") != 0) return "wcsstr absent";
+    if (wcsspn(L"aaabbb", L"a") != 3) return "wcsspn";
+    if (wcscspn(L"aaabbb", L"b") != 3) return "wcscspn";
+
+    wchar_t source[6] = { L'a', L'b', L'c', L'd', L'e', L'f' };
+    wchar_t destination[6] = { 0, 0, 0, 0, 0, 0 };
+    if (wmemcpy(destination, source, 4) != destination ||
+        wmemcmp(destination, source, 4) != 0 ||
+        wmemchr(destination, L'c', 4) != destination + 2 ||
+        wmemchr(destination, L'z', 4) != 0)
+        return "wmemcpy/wmemcmp/wmemchr";
+    if (wmemset(destination, L'z', 2) != destination ||
+        destination[0] != L'z' || destination[1] != L'z' ||
+        destination[2] != L'c')
+        return "wmemset";
+    if (wmemmove(source + 1, source, 4) != source + 1 ||
+        source[0] != L'a' || source[1] != L'a' || source[2] != L'b' ||
+        source[3] != L'c' || source[4] != L'd' || source[5] != L'f')
+        return "wmemmove";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -389,6 +447,10 @@ int main(int argc, char **argv) {
     if (strstr(buffer, "qux") != 0) return fail("strstr absent");
     if (strnlen(buffer, 4) != 4) return fail("strnlen limit");
     if (strnlen(buffer, 64) != 8) return fail("strnlen length");
+
+    const char *wide_error = ucrt_wide_string_check();
+    if (wide_error) return fail(wide_error);
+    printf("ucrt features: wide strings\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");

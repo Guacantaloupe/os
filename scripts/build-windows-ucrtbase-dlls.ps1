@@ -64,7 +64,11 @@ $sets = @(
        Exports = @('__C_specific_handler', 'memcpy', 'memmove', 'memset',
                    'memcmp', 'memchr', 'strlen', 'strnlen', 'strcmp',
                    'strncmp', 'strcpy', 'strncpy', 'strcat', 'strncat',
-                   'strchr', 'strrchr', 'strstr') },
+                   'strchr', 'strrchr', 'strstr', '_wcsicmp', '_wcsnicmp',
+                   'wcscat', 'wcschr', 'wcscmp', 'wcscpy', 'wcscspn',
+                   'wcslen', 'wcsncat', 'wcsncmp', 'wcsncpy', 'wcsnlen',
+                   'wcsrchr', 'wcsspn', 'wcsstr', 'wmemchr', 'wmemcmp',
+                   'wmemcpy', 'wmemmove', 'wmemset') },
     @{ Name = 'api-ms-win-crt-stdio-l1-1-0'; Base = '0x201000000';
        Exports = @('__acrt_iob_func', '__p__commode', '__p__fmode',
                    '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
@@ -88,7 +92,11 @@ $sets = @(
        Exports = @('memcpy', 'memmove', 'memset', 'memcmp', 'memchr',
                    'strlen', 'strnlen', 'strcmp', 'strncmp', 'strcpy',
                    'strncpy', 'strcat', 'strncat', 'strchr', 'strrchr',
-                   'strstr') },
+                   'strstr', '_wcsicmp', '_wcsnicmp', 'wcscat', 'wcschr',
+                   'wcscmp', 'wcscpy', 'wcscspn', 'wcslen', 'wcsncat',
+                   'wcsncmp', 'wcsncpy', 'wcsnlen', 'wcsrchr', 'wcsspn',
+                   'wcsstr', 'wmemchr', 'wmemcmp', 'wmemcpy', 'wmemmove',
+                   'wmemset') },
     @{ Name = 'api-ms-win-crt-math-l1-1-0'; Base = '0x206000000';
        Exports = @('__setusermatherr') },
     @{ Name = 'api-ms-win-crt-environment-l1-1-0'; Base = '0x207000000';
@@ -136,7 +144,10 @@ $requiredExports = @(
     'signal', 'strcat', 'strchr',
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
     'strrchr', 'strstr', 'strtod', 'strtof', 'strtol', 'strtoll', 'strtoul',
-    'strtoull'
+    'strtoull', '_wcsicmp', '_wcsnicmp', 'wcscat', 'wcschr', 'wcscmp',
+    'wcscpy', 'wcscspn', 'wcslen', 'wcsncat', 'wcsncmp', 'wcsncpy',
+    'wcsnlen', 'wcsrchr', 'wcsspn', 'wcsstr', 'wmemchr', 'wmemcmp',
+    'wmemcpy', 'wmemmove', 'wmemset'
 )
 if ($ucrtReport -notmatch '(?m)^Format: COFF-x86-64\s*$' -or
     $ucrtReport -notmatch 'IMAGE_FILE_DLL') {

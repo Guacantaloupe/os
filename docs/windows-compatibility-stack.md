@@ -244,7 +244,7 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 85 functions: the 38 functions imported by the work-order hello, plus
+  exports 105 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
@@ -252,7 +252,11 @@ compatibility. The machine-readable component inventory is
   the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
   `fputc`, `feof`, `ferror`, `fseek`, `ftell`, `rewind`, `clearerr`, `qsort`,
   `bsearch`, `atoi`, `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, `strtoull`,
-  `strtod`, `strtof`, `atof`, `_errno`, `_get_errno`, and `_set_errno`. Eleven
+  `strtod`, `strtof`, `atof`, `_errno`, `_get_errno`, and `_set_errno`, plus the
+  wide-character routines `_wcsicmp`, `_wcsnicmp`, `wcscat`, `wcschr`, `wcscmp`,
+  `wcscpy`, `wcscspn`, `wcslen`, `wcsncat`, `wcsncmp`, `wcsncpy`, `wcsnlen`,
+  `wcsrchr`, `wcsspn`, `wcsstr`, `wmemchr`, `wmemcmp`, `wmemcpy`, `wmemmove`, and
+  `wmemset`. Eleven
   `api-ms-win-crt-*` DLLs redirect their exports to `ucrtbase.dll`; memory/string routines are
   forwarded by both private and string API-set DLLs to accommodate import-lib
   mapping differences, and the runtime API-set forwards the errno accessors. The new
@@ -273,7 +277,7 @@ compatibility. The machine-readable component inventory is
   and seek/position/error-flag handling using
   fopen/fclose/fputs/fgets/fread/fgetc/fputc/fprintf/fwrite/fseek/ftell/rewind/
   clearerr and feof/ferror); the program prints `ucrt features: puts`,
-  `ucrt features: fwrite`, `ucrt features: snprintf`, `ucrt features: tls`,
+  `ucrt features: fwrite`, `ucrt features: wide strings`, `ucrt features: snprintf`, `ucrt features: tls`,
   `ucrt features: tls callback`, `ucrt features: file io`,
   `ucrt features: file seek`, `ucrt features: qsort`, `ucrt features: float`,
   `ucrt features: convert`, `ucrt features: errno`, `ucrt features: strtod`,
@@ -302,7 +306,19 @@ compatibility. The machine-readable component inventory is
   `build/win32-api-qemu/run-win32-api-ucrt-strtod.log`,
   `build/win32-api-qemu/run-win32-api-ucrt-strtod-second.log`,
   `build/ucrtbase-build-round43.log`, and
-  `build/ucrtbase-hello-build-round43.log`. The implementation is single-threaded
+  `build/ucrtbase-hello-build-round43.log`. The later wide-character addition
+  exported 20 wide string/memory functions (105 exports total). Two full-image
+  QEMU boots with locally staged UCRT modules and the current kernel produced
+  `ucrt features: wide strings`, `ucrt features: PASS`, and `Windows UCRT hello
+  process completed`; the 15 directly imported wide string functions were
+  executed, while the clang64 headers lowered the wmem calls so those five
+  exports are covered by the build script's export/forwarding checks. Evidence:
+  `build/win32-ucrt-wide/run-ucrt-wide-pass1.log`,
+  `build/win32-ucrt-wide/run-ucrt-wide-pass2.log`,
+  `build/win32-ucrt-wide/serial-ucrt-wide-pass1.log`,
+  `build/win32-ucrt-wide/serial-ucrt-wide-pass2.log`, and build logs
+  `build/ucrtbase-wide-build-round65.log` and
+  `build/ucrtbase-wide-hello-build-round65.log`. The implementation is single-threaded
   and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
   bounded formatter. Float f/F/e/E/g/G formatting is implemented for double with
   width, precision, and flags, but %a/%A, wide stdio, and %Lf/long double are not;

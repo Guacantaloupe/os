@@ -607,6 +607,212 @@ UCRT_API size_t __cdecl strnlen(const char *text, size_t maximum) {
 }
 
 /* ------------------------------------------------------------------ */
+/* Wide-character strings and memory                                   */
+/* ------------------------------------------------------------------ */
+
+_Static_assert(sizeof(wchar_t) == 2, "UCRT expects a 16-bit wchar_t");
+
+static unsigned short ucrt_wide_lower(unsigned short value) {
+    return value >= (unsigned short)'A' && value <= (unsigned short)'Z'
+        ? (unsigned short)(value + ((unsigned short)'a' - (unsigned short)'A'))
+        : value;
+}
+
+static int ucrt_wide_in_set(wchar_t value, const wchar_t *set) {
+    while (*set) {
+        if (*set == value) return 1;
+        ++set;
+    }
+    return 0;
+}
+
+UCRT_API size_t __cdecl wcslen(const wchar_t *text) {
+    size_t length = 0;
+    while (text[length]) ++length;
+    return length;
+}
+
+UCRT_API size_t __cdecl wcsnlen(const wchar_t *text, size_t maximum) {
+    size_t length = 0;
+    while (length < maximum && text[length]) ++length;
+    return length;
+}
+
+UCRT_API wchar_t *__cdecl wcscpy(wchar_t *destination,
+                                  const wchar_t *source) {
+    wchar_t *write = destination;
+    while ((*write++ = *source++) != 0) {}
+    return destination;
+}
+
+UCRT_API wchar_t *__cdecl wcsncpy(wchar_t *destination,
+                                   const wchar_t *source, size_t count) {
+    size_t index = 0;
+    while (index < count && source[index]) {
+        destination[index] = source[index];
+        ++index;
+    }
+    while (index < count) destination[index++] = 0;
+    return destination;
+}
+
+UCRT_API wchar_t *__cdecl wcscat(wchar_t *destination,
+                                  const wchar_t *source) {
+    wchar_t *write = destination;
+    while (*write) ++write;
+    while ((*write++ = *source++) != 0) {}
+    return destination;
+}
+
+UCRT_API wchar_t *__cdecl wcsncat(wchar_t *destination,
+                                   const wchar_t *source, size_t count) {
+    wchar_t *write = destination;
+    while (*write) ++write;
+    size_t index = 0;
+    while (index < count && source[index]) {
+        write[index] = source[index];
+        ++index;
+    }
+    write[index] = 0;
+    return destination;
+}
+
+UCRT_API int __cdecl wcscmp(const wchar_t *left, const wchar_t *right) {
+    while (*left && *left == *right) {
+        ++left;
+        ++right;
+    }
+    return (int)(unsigned short)*left - (int)(unsigned short)*right;
+}
+
+UCRT_API int __cdecl wcsncmp(const wchar_t *left, const wchar_t *right,
+                              size_t count) {
+    while (count && *left && *left == *right) {
+        ++left;
+        ++right;
+        --count;
+    }
+    if (!count) return 0;
+    return (int)(unsigned short)*left - (int)(unsigned short)*right;
+}
+
+UCRT_API wchar_t *__cdecl wcschr(const wchar_t *text, wchar_t value) {
+    for (;; ++text) {
+        if (*text == value) return (wchar_t *)text;
+        if (!*text) return 0;
+    }
+}
+
+UCRT_API wchar_t *__cdecl wcsrchr(const wchar_t *text, wchar_t value) {
+    const wchar_t *found = 0;
+    for (;; ++text) {
+        if (*text == value) found = text;
+        if (!*text) break;
+    }
+    return (wchar_t *)found;
+}
+
+UCRT_API wchar_t *__cdecl wcsstr(const wchar_t *text,
+                                  const wchar_t *needle) {
+    if (!*needle) return (wchar_t *)text;
+    for (; *text; ++text) {
+        const wchar_t *a = text;
+        const wchar_t *b = needle;
+        while (*a && *b && *a == *b) {
+            ++a;
+            ++b;
+        }
+        if (!*b) return (wchar_t *)text;
+    }
+    return 0;
+}
+
+UCRT_API size_t __cdecl wcsspn(const wchar_t *text,
+                                const wchar_t *accept) {
+    size_t length = 0;
+    while (text[length] && ucrt_wide_in_set(text[length], accept)) ++length;
+    return length;
+}
+
+UCRT_API size_t __cdecl wcscspn(const wchar_t *text,
+                                 const wchar_t *reject) {
+    size_t length = 0;
+    while (text[length] && !ucrt_wide_in_set(text[length], reject)) ++length;
+    return length;
+}
+
+UCRT_API int __cdecl _wcsicmp(const wchar_t *left,
+                               const wchar_t *right) {
+    for (;;) {
+        unsigned short a = ucrt_wide_lower((unsigned short)*left);
+        unsigned short b = ucrt_wide_lower((unsigned short)*right);
+        if (a != b || !a)
+            return (int)a - (int)b;
+        ++left;
+        ++right;
+    }
+}
+
+UCRT_API int __cdecl _wcsnicmp(const wchar_t *left, const wchar_t *right,
+                                size_t count) {
+    while (count) {
+        unsigned short a = ucrt_wide_lower((unsigned short)*left);
+        unsigned short b = ucrt_wide_lower((unsigned short)*right);
+        if (a != b || !a)
+            return (int)a - (int)b;
+        ++left;
+        ++right;
+        --count;
+    }
+    return 0;
+}
+
+UCRT_API wchar_t *__cdecl wmemcpy(wchar_t *destination,
+                                   const wchar_t *source, size_t count) {
+    for (size_t index = 0; index < count; ++index)
+        destination[index] = source[index];
+    return destination;
+}
+
+UCRT_API wchar_t *__cdecl wmemmove(wchar_t *destination,
+                                    const wchar_t *source, size_t count) {
+    if ((uintptr_t)destination < (uintptr_t)source) {
+        for (size_t index = 0; index < count; ++index)
+            destination[index] = source[index];
+    } else if ((uintptr_t)destination > (uintptr_t)source) {
+        for (size_t index = count; index > 0; --index)
+            destination[index - 1U] = source[index - 1U];
+    }
+    return destination;
+}
+
+UCRT_API wchar_t *__cdecl wmemset(wchar_t *destination, wchar_t value,
+                                   size_t count) {
+    for (size_t index = 0; index < count; ++index)
+        destination[index] = value;
+    return destination;
+}
+
+UCRT_API int __cdecl wmemcmp(const wchar_t *left, const wchar_t *right,
+                              size_t count) {
+    for (size_t index = 0; index < count; ++index) {
+        if (left[index] != right[index])
+            return (int)(unsigned short)left[index] -
+                (int)(unsigned short)right[index];
+    }
+    return 0;
+}
+
+UCRT_API wchar_t *__cdecl wmemchr(const wchar_t *memory, wchar_t value,
+                                   size_t count) {
+    for (size_t index = 0; index < count; ++index) {
+        if (memory[index] == value)
+            return (wchar_t *)(memory + index);
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------------ */
 /* Initializer arrays and exit                                         */
 /* ------------------------------------------------------------------ */
 
