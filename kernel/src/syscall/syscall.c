@@ -15799,6 +15799,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                             (entry.node.flags & VFS_NODE_DIRECTORY) != 0;
                         record.size = is_directory ? 0 : entry.node.size;
                         char child[WINDOWS_PATH_MAX];
+                        vfs_node_info_t child_info;
+                        int have_child_info = 0;
                         size_t directory_length = strlen(path);
                         size_t needed = directory_length +
                                         (directory_length == 1U ? 0U : 1U) +
@@ -15809,8 +15811,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                             if (directory_length != 1U) child[offset++] = '/';
                             memcpy(child + offset, entry.name,
                                    name_length + 1U);
-                            vfs_node_info_t child_info;
                             if (vfs_stat(child, &child_info) == 0) {
+                                have_child_info = 1;
                                 is_directory =
                                     (child_info.flags & VFS_NODE_DIRECTORY) != 0;
                                 record.size = is_directory
@@ -15832,6 +15834,9 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         record.attributes = is_directory
                                                 ? WIN32_FILE_ATTRIBUTE_DIRECTORY
                                                 : WIN32_FILE_ATTRIBUTE_NORMAL;
+                        if (have_child_info &&
+                            (child_info.mode & 0222U) == 0)
+                            record.attributes |= WIN32_FILE_ATTRIBUTE_READONLY;
                         found = 1;
                         break;
                     }

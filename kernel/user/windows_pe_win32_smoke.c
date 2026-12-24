@@ -1584,6 +1584,7 @@ __attribute__((used)) int win32_fat_metadata_test(void) {
     win32_file_time_t write = {0, 0};
     win32_file_time_t expected_write =
         win32_test_filetime_unpack(expected_write_value);
+    win32_find_data_w_t find_data;
     uint32_t written = 0;
     int ok = 0;
 
@@ -1607,10 +1608,30 @@ __attribute__((used)) int win32_fat_metadata_test(void) {
         GetLastError() != 0U ||
         GetFileAttributesW(path) != WIN32_FILE_ATTRIBUTE_READONLY)
         goto cleanup;
+    void *find_handle = FindFirstFileW(path, &find_data);
+    if (find_handle == WIN32_INVALID_HANDLE_VALUE ||
+        (find_data.dwFileAttributes & WIN32_FILE_ATTRIBUTE_READONLY) == 0U ||
+        win32_test_filetime_pack(&find_data.ftLastWriteTime) !=
+            expected_write_value) {
+        if (find_handle != WIN32_INVALID_HANDLE_VALUE)
+            (void)FindClose(find_handle);
+        goto cleanup;
+    }
+    if (!FindClose(find_handle)) goto cleanup;
     SetLastError(0);
     if (!SetFileAttributesW(path, WIN32_FILE_ATTRIBUTE_NORMAL) ||
         GetLastError() != 0U || GetFileAttributesW(path) != 0x20U)
         goto cleanup;
+    find_handle = FindFirstFileW(path, &find_data);
+    if (find_handle == WIN32_INVALID_HANDLE_VALUE ||
+        find_data.dwFileAttributes != WIN32_FILE_ATTRIBUTE_NORMAL ||
+        win32_test_filetime_pack(&find_data.ftLastWriteTime) !=
+            expected_write_value) {
+        if (find_handle != WIN32_INVALID_HANDLE_VALUE)
+            (void)FindClose(find_handle);
+        goto cleanup;
+    }
+    if (!FindClose(find_handle)) goto cleanup;
     ok = 1;
 
 cleanup:

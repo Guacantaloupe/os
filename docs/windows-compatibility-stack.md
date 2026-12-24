@@ -63,8 +63,9 @@ compatibility. The machine-readable component inventory is
 - The Win32 user-mode file subset now exports `FindFirstFileW`,
   `FindFirstFileA`, `FindNextFileW`, `FindNextFileA`, and `FindClose`. The
   x86-64 kernel adds syscall 110 for indexed enumeration of an absolute ASCII
-  directory path; it returns UTF-8 names, directory/normal attributes, file
-  size and three FILETIMEs (from `vfs_stat`) while skipping `.` and `..`. kernel32 keeps eight fixed
+  directory path; it returns UTF-8 names, directory/normal/read-only attributes
+  (read-only derived from the child `vfs_stat` mode when no write bit is set),
+  file size and three FILETIMEs (from `vfs_stat`) while skipping `.` and `..`. kernel32 keeps eight fixed
   search contexts, supports case-insensitive ASCII `*`/`?` matching plus `*.*`,
   and implements the Windows no-match/no-more-files/invalid-handle error paths.
   The Win32 smoke checks the 592/320/296-byte FIND_DATA and record layouts,
@@ -75,8 +76,10 @@ compatibility. The machine-readable component inventory is
   runs pass all existing UCRT/Win32 markers plus the new marker and M10 without
   a result mismatch or panic. This is bounded: absolute ASCII paths only (up to
   260 wide characters), eight concurrent searches, no relative/drive/UNC/reparse
-  handling, no 8.3 alternate names, and timestamps come from VFS for lwext4
-  files (other backends and directories created by mkdir can be zero). The
+  handling, no 8.3 alternate names, only READONLY plus directory/normal
+  attributes (HIDDEN/SYSTEM/ARCHIVE are not mapped), and timestamps come from
+  VFS for lwext4/FAT files (other backends and directories created by mkdir can
+  be zero). The
   Win32 smoke stack was enlarged from one 4 KiB page to 16 pages
   (64 KiB) for the deeper test call chain; general Windows process stack sizing
   is unchanged.
@@ -135,23 +138,29 @@ compatibility. The machine-readable component inventory is
   can reach FAT. Its new win32_fat_metadata_test creates
   /ext/fat/win32-fat-metadata.txt, checks nonzero initial GetFileTime, writes
   LastWrite FILETIME 133444736000000000 (Unix 1700000000) and reads it back,
-  sets read-only and observes 0x1, restores NORMAL and observes 0x20, then
-  removes the file, printing `Win32 FAT metadata bridge PASS`. Two full QEMU
-  boots passed the FAT markers, existing Win32/UCRT markers, M9/M10 with no
-  panic or result mismatch; the AArch64 kernel compiled. Evidence:
-  build/win32-fat/run-win32-fat-pass1.log and pass2.log,
-  serial-win32-fat-pass1.log and pass2.log, build/kernel-win32-fat.log,
-  build/win32-fat-smoke-build.log, build/fatfs-rtc/run-fatfs-rtc-pass1.log and
-  pass2.log, build/kernel-fatfs-rtc.log, build/aarch64-kernel-fatfs-rtc.log,
-  and the build/fatfs-rebuild-{x86,aarch64}.err logs. Limits: get_fattime uses
-  fixed UTC and returns 0 if the RTC is unavailable; FAT timestamps have
-  two-second resolution, atime/ctime derive from mtime and birthtime is zero;
+  sets read-only and observes 0x1, calls FindFirstFileW to verify the READONLY
+  bit and LastWrite time, restores NORMAL and observes 0x20, calls
+  FindFirstFileW again to verify WIN32_FILE_ATTRIBUTE_NORMAL (0x80) with the
+  time unchanged, then removes the file, printing
+  `Win32 FAT metadata bridge PASS`. Two full QEMU boots passed the FAT markers,
+  existing Win32/UCRT markers, M9/M10 with no panic or result mismatch; the
+  AArch64 kernel compiled. Evidence:
+  build/win32-fat-attrs/run-win32-fat-attrs-pass1.log and pass2.log,
+  serial-win32-fat-attrs-pass1.log and pass2.log,
+  build/kernel-win32-fat-attrs.log, build/win32-fat-attrs-smoke-build.log,
+  build/aarch64-kernel-win32-attrs.log, build/fatfs-rtc/run-fatfs-rtc-pass1.log
+  and pass2.log, build/kernel-fatfs-rtc.log, and the
+  build/fatfs-rebuild-{x86,aarch64}.err logs. Limits: get_fattime uses fixed UTC
+  and returns 0 if the RTC is unavailable; FAT timestamps have two-second
+  resolution, atime/ctime derive from mtime and birthtime is zero;
   f_utime/Win32 SetFileTime write only mtime; fatfs_fstat still reports zero
-  times; Win32 tests do not cover FindFirst read-only attributes or directory
-  times; `/ext/fat` is a boot-time nested mount and does not appear in the
-  lwext4 /ext enumeration; FAT FindFirst attributes come from kernel32
-  enumeration/vfs_stat, not directly from DIR entries; AArch64 FAT timestamps
-  were compile-checked only and there is no AArch64 Win32 personality.
+  times; Win32 tests cover file read-only and write time but not directory
+  times or HIDDEN/SYSTEM/ARCHIVE; FindFirst reports normal files as 0x80 while
+  GetFileAttributes reports writable files as 0x20 (existing semantic split);
+  `/ext/fat` is a boot-time nested mount and does not appear in the lwext4 /ext
+  enumeration; FAT FindFirst attributes come from kernel32 enumeration/vfs_stat,
+  not directly from DIR entries; AArch64 FAT timestamps were compile-checked
+  only and there is no AArch64 Win32 personality.
 - The Win32 user-mode file subset now exports `GetFileAttributesExW` and
   `GetFileAttributesExA`. `win32_find.h` defines the AMD64 36-byte
   `win32_file_attribute_data_t` layout; the shim reuses `FindFirstFileW` to copy
