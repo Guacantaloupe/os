@@ -187,6 +187,12 @@ KERNEL_WIN32_IMPORT win32_dword_t GetTempPathW(
     win32_dword_t buffer_length, uint16_t *buffer);
 KERNEL_WIN32_IMPORT win32_dword_t GetTempPathA(
     win32_dword_t buffer_length, char *buffer);
+KERNEL_WIN32_IMPORT win32_bool_t GetDiskFreeSpaceExW(
+    const uint16_t *path, uint64_t *available_bytes,
+    uint64_t *total_bytes, uint64_t *total_free_bytes);
+KERNEL_WIN32_IMPORT win32_bool_t GetDiskFreeSpaceExA(
+    const char *path, uint64_t *available_bytes,
+    uint64_t *total_bytes, uint64_t *total_free_bytes);
 KERNEL_WIN32_IMPORT void GetSystemInfo(win32_system_info_t *system_info);
 KERNEL_WIN32_IMPORT void GetNativeSystemInfo(win32_system_info_t *system_info);
 KERNEL_WIN32_IMPORT win32_bool_t GetFileSizeEx(

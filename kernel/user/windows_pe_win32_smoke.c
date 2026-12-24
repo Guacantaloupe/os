@@ -965,6 +965,41 @@ __attribute__((used)) int win32_fullpath_temp_test(void) {
     return 1;
 }
 
+__attribute__((used)) int win32_disk_space_test(void) {
+    static const char pass_message[] =
+        "Win32 disk-space API bridge PASS\n";
+    uint32_t written = 0;
+    uint64_t available = 0, total = 0, total_free = 0;
+
+    if (!SetCurrentDirectoryW((const uint16_t *)L"/ext")) return 0;
+    if (!GetDiskFreeSpaceExW((const uint16_t *)L"/ext", &available, &total,
+                             &total_free))
+        return 0;
+    if (total == 0U || available > total || total_free > total) return 0;
+
+    uint64_t relative_available = 0, relative_total = 0, relative_free = 0;
+    if (!GetDiskFreeSpaceExW((const uint16_t *)L".", &relative_available,
+                             &relative_total, &relative_free))
+        return 0;
+    if (relative_available != available || relative_total != total ||
+        relative_free != total_free)
+        return 0;
+
+    uint64_t ansi_total = 0;
+    if (!GetDiskFreeSpaceExA("/ext", 0, &ansi_total, 0) || ansi_total != total)
+        return 0;
+    if (!GetDiskFreeSpaceExW((const uint16_t *)L"/ext", 0, 0, 0)) return 0;
+    if (GetDiskFreeSpaceExW((const uint16_t *)L"/ext/does-not-exist",
+                            &available, &total, &total_free))
+        return 0;
+
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -1047,6 +1082,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_current_directory_test()) return 0;
     if (!win32_system_info_test()) return 0;
     if (!win32_fullpath_temp_test()) return 0;
+    if (!win32_disk_space_test()) return 0;
     return 1;
 }
 

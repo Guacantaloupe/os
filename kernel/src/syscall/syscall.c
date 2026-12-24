@@ -6,6 +6,7 @@
 #include "../../include/abi/syscall.h"
 #include "../../include/abi/win32_memory.h"
 #include "../../include/abi/win32_find.h"
+#include "../../include/abi/win32_disk.h"
 #include "../../include/abi/linux_stack.h"
 #include "../../include/abi/driver_manager_service.h"
 
@@ -15172,6 +15173,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_VIRTUAL_ALLOC &&
         num != SYS_WIN32_VIRTUAL_FREE &&
         num != SYS_WIN32_ENUM_DIRECTORY_W &&
+        num != SYS_WIN32_GET_DISK_SPACE_W &&
         num != SYS_CPU_INFO &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
@@ -15539,6 +15541,60 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                 return UINT64_MAX;
             }
             return 1;
+        }
+#else
+        return UINT64_MAX;
+#endif
+    case SYS_WIN32_GET_DISK_SPACE_W:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64)
+            return UINT64_MAX;
+        if (!(t->windows_vfs_rights & THREAD_WINDOWS_VFS_READ)) {
+            windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+            return UINT64_MAX;
+        }
+        {
+            char path[WINDOWS_PATH_MAX];
+            if (windows_copy_vfs_path(t, a1, path) != 0) {
+                windows_set_last_error(t, 87U); /* ERROR_INVALID_PARAMETER */
+                return UINT64_MAX;
+            }
+            if (!windows_vfs_path_in_root(path, t->windows_vfs_read_root)) {
+                windows_set_last_error(t, 5U); /* ERROR_ACCESS_DENIED */
+                return UINT64_MAX;
+            }
+            vfs_node_info_t node;
+            vfs_fs_info_t info;
+            uint64_t vfs_flags = linux_vfs_lock_acquire();
+            int stat_result = vfs_stat(path, &node);
+            int statfs_result = stat_result == 0 ? vfs_statfs(path, &info) : -1;
+            linux_vfs_lock_release(vfs_flags);
+            if (stat_result != 0 || statfs_result != 0 || info.block_size == 0) {
+                windows_set_last_error(t, 2U); /* ERROR_FILE_NOT_FOUND */
+                return UINT64_MAX;
+            }
+            uint64_t unit = info.block_size;
+            uint64_t total = info.blocks > UINT64_MAX / unit
+                                 ? UINT64_MAX
+                                 : info.blocks * unit;
+            uint64_t total_free = info.free_blocks > UINT64_MAX / unit
+                                      ? UINT64_MAX
+                                      : info.free_blocks * unit;
+            uint64_t available = info.available_blocks > UINT64_MAX / unit
+                                     ? UINT64_MAX
+                                     : info.available_blocks * unit;
+            if (total_free > total) total_free = total;
+            if (available > total) available = total;
+            win32_disk_space_info_t result = {
+                .available_bytes = available,
+                .total_bytes = total,
+                .total_free_bytes = total_free,
+            };
+            if (copy_to_user(t, a2, &result, sizeof(result)) != 0) {
+                windows_set_last_error(t, 487U); /* ERROR_INVALID_ADDRESS */
+                return UINT64_MAX;
+            }
+            return 0;
         }
 #else
         return UINT64_MAX;

@@ -128,6 +128,19 @@ compatibility. The machine-readable component inventory is
   symlink/network resolution, `GetTempFileName`, long/short path names, and
   volume-specific temp directories are not implemented. Paths remain limited to
   260 wide characters and ANSI inputs remain ASCII-only.
+- The Win32 file API subset also exports `GetDiskFreeSpaceExW/A` (exports 125).
+  x86-64 Win32 syscall 111 resolves the path, requires it to exist, verifies it
+  is under the read root, and converts `vfs_statfs` block counts and block size
+  into total/free/available byte counts with saturating multiplication. The
+  shim supports relative paths through the common resolver and permits null
+  output pointers; ANSI variants reuse the wide implementation. The smoke checks
+  nonzero totals, byte-count relationships, relative-path consistency, the ANSI
+  variant, null output pointers, and nonexistent-path failure, then prints
+  `Win32 disk-space API bridge PASS`; two complete QEMU runs pass all existing
+  markers plus the new marker and M10. Only the Ex API is implemented: legacy
+  `GetDiskFreeSpace`, volume labels/serial numbers, quotas, cluster-size detail,
+  per-user availability, and network/remote filesystem validation remain
+  absent; available and free currently use the same VFS free-block count.
 - The Win32 user-mode subset now exports 25 additional kernel32 primitives:
   32/64-bit `InterlockedIncrement`/`InterlockedDecrement`/`InterlockedExchange`/
   `InterlockedExchangeAdd`/`InterlockedCompareExchange`, the pointer variants

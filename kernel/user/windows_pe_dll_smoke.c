@@ -6,6 +6,7 @@
 #include "../include/abi/win32_time.h"
 #include "../include/abi/win32_find.h"
 #include "../include/abi/win32_system.h"
+#include "../include/abi/win32_disk.h"
 #include "../include/abi/win64_process.h"
 
 #define WIN32_ERROR_MOD_NOT_FOUND 126U
@@ -2803,4 +2804,41 @@ __declspec(dllexport) uint32_t GetTempPathA(uint32_t buffer_length,
         WIN32_CP_ACP, 0, path, -1, buffer, capacity, 0, 0);
     if (converted <= 0) return 0;
     return (uint32_t)(converted - 1);
+}
+
+__declspec(dllexport) int GetDiskFreeSpaceExW(
+    const uint16_t *path, uint64_t *available_bytes, uint64_t *total_bytes,
+    uint64_t *total_free_bytes) {
+    if (!path) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    if (win32_resolve_path_w(path, win32_path_scratch_a) != 0) return 0;
+    win32_disk_space_info_t info;
+    uint64_t result;
+    __asm__ volatile("syscall"
+                     : "=a"(result)
+                     : "a"((uint64_t)SYS_WIN32_GET_DISK_SPACE_W),
+                       "D"((uint64_t)(uintptr_t)win32_path_scratch_a),
+                       "S"((uint64_t)(uintptr_t)&info)
+                     : "rcx", "r11", "memory");
+    if (result != 0) return 0;
+    if (available_bytes) *available_bytes = info.available_bytes;
+    if (total_bytes) *total_bytes = info.total_bytes;
+    if (total_free_bytes) *total_free_bytes = info.total_free_bytes;
+    return 1;
+}
+
+__declspec(dllexport) int GetDiskFreeSpaceExA(
+    const char *path, uint64_t *available_bytes, uint64_t *total_bytes,
+    uint64_t *total_free_bytes) {
+    if (!path) {
+        SetLastError(WIN32_ERROR_INVALID_PARAMETER);
+        return 0;
+    }
+    uint16_t wide_path[WIN32_PATH_CHARS];
+    if (win32_ansi_path_to_wide(path, wide_path, WIN32_PATH_CHARS) != 0)
+        return 0;
+    return GetDiskFreeSpaceExW(wide_path, available_bytes, total_bytes,
+                               total_free_bytes);
 }
