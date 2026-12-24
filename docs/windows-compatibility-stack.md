@@ -108,10 +108,29 @@ compatibility. The machine-readable component inventory is
   `Win32 GetFileSize/SetFilePointer bridge PASS`. Two full QEMU boots using the
   UCRT-multibyte image, rebuilt kernel32 and smoke passed with existing
   UCRT/Win32 markers, M9/M10 and no result mismatch or panic. Limits: only the
-  two legacy wrappers; no new kernel syscall; no `GetFileInformationByHandle`,
-  `GetFileTime`/`SetFileTime`, `FlushFileBuffers` or `SetEndOfFile`; files above
-  4 GB and real high-32-bit offsets were not runtime-tested; the existing
-  Win32 smoke result mask is unchanged; no AArch64 Win32.
+  two legacy wrappers; no new kernel syscall; no `GetFileTime`/`SetFileTime`,
+  `FlushFileBuffers` or `SetEndOfFile`; files above 4 GB and real high-32-bit
+  offsets were not runtime-tested; the existing Win32 smoke result mask is
+  unchanged; no AArch64 Win32.
+- The Win32 file subset now exports `GetFileInformationByHandle` (kernel32
+  exports 130) through x86-64 Win32 syscall 112
+  (`SYS_WIN32_GET_FILE_INFORMATION`). The kernel validates the personality,
+  read rights, handle and a 52-byte writable output buffer, reads VFS `fstat`
+  and fills `win32_file_information_t`: attributes map directories, writable
+  files and read-only entries; the 64-bit size and VFS inode are split into
+  high/low DWORDs; `nNumberOfLinks` is fixed at 1; volume serial and creation/
+  access/write FILETIMEs are zero because VFS does not expose timestamps. The
+  Win32 smoke's `win32_file_information_test` checks the 52-byte layout,
+  attributes/size/zero times/volume serial/link count/nonzero inode index,
+  null output pointer and invalid handle, and prints
+  `Win32 GetFileInformationByHandle bridge PASS`. Two full QEMU boots used the
+  rebuilt kernel with new kernel32 and smoke and passed the new marker, existing
+  UCRT-multibyte/Win32 markers, M9/M10 and no result mismatch or panic. Limits:
+  three FILETIMEs, volume serial and link count are fixed values; FAT inodes may
+  be zero; no `GetFileInformationByHandleEx`, ACL/security descriptors, reparse
+  points or real timestamps; nonzero high file-index bits and files above 4 GB
+  were not runtime-tested; only x86-64 Win32; the existing Win32 smoke result
+  mask is unchanged.
 - The Win32 user-mode path layer now supports a process-local current directory
   and relative paths. It exports `GetCurrentDirectoryW/A` and
   `SetCurrentDirectoryW/A`, and resolves inputs before each W file syscall

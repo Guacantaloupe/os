@@ -63,6 +63,21 @@ typedef struct {
     uint32_t nFileSizeLow;
 } win32_file_attribute_data_t;
 
+/* AMD64 BY_HANDLE_FILE_INFORMATION layout (52 bytes). */
+typedef struct {
+    uint32_t dwFileAttributes;
+    win32_file_time_t ftCreationTime;
+    win32_file_time_t ftLastAccessTime;
+    win32_file_time_t ftLastWriteTime;
+    uint32_t dwVolumeSerialNumber;
+    uint32_t nFileSizeHigh;
+    uint32_t nFileSizeLow;
+    uint32_t nNumberOfLinks;
+    uint32_t nFileIndexHigh;
+    uint32_t nFileIndexLow;
+} win32_file_information_t;
+
+#define WIN32_FILE_INFORMATION_SIZE 52U
 #define WIN32_FILE_EX_INFO_STANDARD 0U
 #define WIN32_FILE_EX_INFO_MAX 1U
 

@@ -1115,6 +1115,54 @@ cleanup:
     return 1;
 }
 
+__attribute__((used)) int win32_file_information_test(void) {
+    static const char pass_message[] =
+        "Win32 GetFileInformationByHandle bridge PASS\n";
+    static const uint16_t path[] = L"/ext/win32-file-information.txt";
+    win32_file_information_t info;
+    uint32_t written = 0;
+    int ok = 0;
+
+    if (sizeof(win32_file_information_t) != WIN32_FILE_INFORMATION_SIZE ||
+        WIN32_FILE_INFORMATION_SIZE != 52U)
+        return 0;
+    if (!win32_find_test_make_file(path)) return 0;
+    void *handle = CreateFileW(path, WIN32_GENERIC_READ, 0, 0,
+                               WIN32_OPEN_EXISTING, WIN32_FILE_ATTRIBUTE_NORMAL, 0);
+    if (handle == WIN32_INVALID_HANDLE_VALUE) return 0;
+
+    SetLastError(0);
+    if (GetFileInformationByHandle(handle, &info)) {
+        ok = info.nFileSizeHigh == 0U && info.nFileSizeLow == 5U &&
+             info.dwFileAttributes == 0x20U &&
+             info.ftCreationTime.dwLowDateTime == 0U &&
+             info.ftCreationTime.dwHighDateTime == 0U &&
+             info.ftLastAccessTime.dwLowDateTime == 0U &&
+             info.ftLastAccessTime.dwHighDateTime == 0U &&
+             info.ftLastWriteTime.dwLowDateTime == 0U &&
+             info.ftLastWriteTime.dwHighDateTime == 0U &&
+             info.dwVolumeSerialNumber == 0U &&
+             info.nNumberOfLinks == 1U &&
+             (info.nFileIndexHigh != 0U || info.nFileIndexLow != 0U) &&
+             GetLastError() == 0U;
+    }
+    SetLastError(0);
+    if (GetFileInformationByHandle(handle, 0)) ok = 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_PARAMETER) ok = 0;
+    SetLastError(0);
+    if (GetFileInformationByHandle((void *)(intptr_t)-1, &info)) ok = 0;
+    if (GetLastError() != WIN32_ERROR_INVALID_HANDLE) ok = 0;
+
+    (void)CloseHandle(handle);
+    (void)DeleteFileW(path);
+    if (!ok) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), pass_message,
+                   (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    return 1;
+}
+
 __attribute__((used)) int win32_extensions_test(void) {
     volatile int32_t value32 = 0;
     volatile int64_t value64 = 0;
@@ -1199,6 +1247,7 @@ __attribute__((used)) int win32_extensions_test(void) {
     if (!win32_fullpath_temp_test()) return 0;
     if (!win32_disk_space_test()) return 0;
     if (!win32_legacy_file_test()) return 0;
+    if (!win32_file_information_test()) return 0;
     return 1;
 }
 

@@ -1351,6 +1351,18 @@ __declspec(dllexport) uint32_t SetFilePointer(void *handle,
     return (uint32_t)(uint64_t)new_position;
 }
 
+__declspec(dllexport) int GetFileInformationByHandle(
+    void *handle, win32_file_information_t *information) {
+    if (!information) {
+        SetLastError(87U);
+        return 0;
+    }
+    uint64_t result = syscall2(SYS_WIN32_GET_FILE_INFORMATION,
+                               (uint64_t)(uintptr_t)handle,
+                               (uint64_t)(uintptr_t)information);
+    return result != 0;
+}
+
 __declspec(dllexport) int pe_smoke_dll_export_twice(int value) {
     return value * 2;
 }

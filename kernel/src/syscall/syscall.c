@@ -15300,6 +15300,7 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
         num != SYS_WIN32_VIRTUAL_FREE &&
         num != SYS_WIN32_ENUM_DIRECTORY_W &&
         num != SYS_WIN32_GET_DISK_SPACE_W &&
+        num != SYS_WIN32_GET_FILE_INFORMATION &&
         num != SYS_CPU_INFO &&
         num != SYS_THREAD_EXIT_SELF && num != SYS_YIELD)
         return UINT64_MAX;
@@ -15951,6 +15952,43 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
             if (slot < 0 || stat_result != 0 ||
                 copy_to_user(t, a2, &info.size, sizeof(info.size)) != 0) {
                 windows_set_last_error(t, slot < 0 ? 6U : 30U);
+                return 0;
+            }
+            windows_set_last_error(t, 0);
+            return 1;
+        }
+#else
+        return 0;
+#endif
+    case SYS_WIN32_GET_FILE_INFORMATION:
+#if defined(__x86_64__)
+        if (!t || t->syscall_personality != THREAD_SYSCALL_WINDOWS_X64 ||
+            !(t->windows_vfs_rights & THREAD_WINDOWS_VFS_READ) ||
+            !a2 || !user_range(t, a2, sizeof(win32_file_information_t), 1)) {
+            if (t) windows_set_last_error(t, 87U);
+            return 0;
+        }
+        {
+            vfs_node_info_t info;
+            uint64_t flags = linux_vfs_lock_acquire();
+            int slot = windows_file_slot(t, a1);
+            int stat_result = slot >= 0
+                ? vfs_fstat(t->windows_vfs_files[slot], &info) : -1;
+            linux_vfs_lock_release(flags);
+            if (slot < 0 || stat_result != 0) {
+                windows_set_last_error(t, slot < 0 ? 6U : 30U);
+                return 0;
+            }
+            win32_file_information_t result = {0};
+            result.dwFileAttributes = (info.flags & VFS_NODE_DIRECTORY) ? 0x10U
+                : (info.mode & 0222U) ? 0x20U : 0x1U;
+            result.nFileSizeHigh = (uint32_t)(info.size >> 32);
+            result.nFileSizeLow = (uint32_t)info.size;
+            result.nNumberOfLinks = 1U;
+            result.nFileIndexHigh = (uint32_t)(info.inode >> 32);
+            result.nFileIndexLow = (uint32_t)info.inode;
+            if (copy_to_user(t, a2, &result, sizeof(result)) != 0) {
+                windows_set_last_error(t, 87U);
                 return 0;
             }
             windows_set_last_error(t, 0);
