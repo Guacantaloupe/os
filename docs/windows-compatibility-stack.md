@@ -260,7 +260,7 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 105 functions: the 38 functions imported by the work-order hello, plus
+  exports 113 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
@@ -272,7 +272,9 @@ compatibility. The machine-readable component inventory is
   wide-character routines `_wcsicmp`, `_wcsnicmp`, `wcscat`, `wcschr`, `wcscmp`,
   `wcscpy`, `wcscspn`, `wcslen`, `wcsncat`, `wcsncmp`, `wcsncpy`, `wcsnlen`,
   `wcsrchr`, `wcsspn`, `wcsstr`, `wmemchr`, `wmemcmp`, `wmemcpy`, `wmemmove`, and
-  `wmemset`. Eleven
+  `wmemset`, plus the wide numeric conversions `wcstod`, `wcstof`, `wcstol`,
+  `wcstoll`, `wcstoul`, `wcstoull` and the minimal locale helpers
+  `___lc_codepage_func` and `___mb_cur_max_func`. Eleven
   `api-ms-win-crt-*` DLLs redirect their exports to `ucrtbase.dll`; memory/string routines are
   forwarded by both private and string API-set DLLs to accommodate import-lib
   mapping differences, and the runtime API-set forwards the errno accessors. The new
@@ -323,7 +325,7 @@ compatibility. The machine-readable component inventory is
   `build/win32-api-qemu/run-win32-api-ucrt-strtod-second.log`,
   `build/ucrtbase-build-round43.log`, and
   `build/ucrtbase-hello-build-round43.log`. The later wide-character addition
-  exported 20 wide string/memory functions (105 exports total). Two full-image
+  exported 20 wide string/memory functions (105 exports at that checkpoint). Two full-image
   QEMU boots with locally staged UCRT modules and the current kernel produced
   `ucrt features: wide strings`, `ucrt features: PASS`, and `Windows UCRT hello
   process completed`; the 15 directly imported wide string functions were
@@ -334,7 +336,28 @@ compatibility. The machine-readable component inventory is
   `build/win32-ucrt-wide/serial-ucrt-wide-pass1.log`,
   `build/win32-ucrt-wide/serial-ucrt-wide-pass2.log`, and build logs
   `build/ucrtbase-wide-build-round65.log` and
-  `build/ucrtbase-wide-hello-build-round65.log`. The implementation is single-threaded
+  `build/ucrtbase-wide-hello-build-round65.log`. The wide-numeric addition exports
+  the six conversions plus `___lc_codepage_func` and `___mb_cur_max_func` (113
+  exports total); convert and locale API-set forwarders were extended
+  accordingly. The real UCRT hello's conversion paths import the wide numeric
+  symbols and the two locale helpers; the shim maps wide text to a same-position
+  ASCII buffer, delegates to the existing narrow parsers, and maps `endptr`
+  back, preserving narrow whitespace/sign/base/overflow/errno behavior. The
+  program prints `ucrt features: wide numeric` after verifying 32/64-bit signed
+  and unsigned, base-0 octal/hex, double/float, endptr, and non-ASCII-stop
+  cases. Two full-image QEMU boots produced `ucrt features: wide strings`,
+  `ucrt features: wide numeric`, `ucrt features: PASS`, and `Windows UCRT hello
+  process completed` with M10 and no failure marker. Evidence:
+  `build/win32-ucrt-wide-numbers/run-ucrt-numbers-pass1.log`,
+  `build/win32-ucrt-wide-numbers/run-ucrt-numbers-pass2.log`,
+  `build/win32-ucrt-wide-numbers/serial-ucrt-numbers-pass1.log`,
+  `build/win32-ucrt-wide-numbers/serial-ucrt-numbers-pass2.log`,
+  `build/windows-ucrtbase-numbers-build.log`, and
+  `build/win32-ucrt-wide-numbers-hello-build.log`. Limits: ASCII-only
+  conversion, no locale-specific digits or grouping; allocation via malloc;
+  no wide stdio, `wcstold`, `_wtoi` aliases, wide argv/environment or full
+  locale; the two locale helpers return only constants 0 and 1. The
+  implementation is single-threaded
   and bounded: narrow printf and the in-memory `__stdio_common_vsprintf` share a
   bounded formatter. Float f/F/e/E/g/G formatting is implemented for double with
   width, precision, and flags, but %a/%A, wide stdio, and %Lf/long double are not;

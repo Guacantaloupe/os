@@ -415,6 +415,17 @@ UCRT_API int __cdecl _configthreadlocale(int flag) {
     return previous;
 }
 
+/* The C-locale/ASCII-only subset reports the ACP-less default code page and a
+ * one-byte multibyte character set.  Wide CRT headers import these helpers
+ * when their conversion paths are used. */
+UCRT_API int __cdecl ___lc_codepage_func(void) {
+    return 0;
+}
+
+UCRT_API int __cdecl ___mb_cur_max_func(void) {
+    return 1;
+}
+
 UCRT_API void *__cdecl signal(int signal_number, void *handler) {
     if (signal_number < 0 || signal_number >= (int)UCRT_SIGNAL_MAX)
         return (void *)(intptr_t)-1;
@@ -1813,6 +1824,128 @@ UCRT_API float __cdecl strtof(const char *text, char **endptr) {
 
 UCRT_API double __cdecl atof(const char *text) {
     return strtod(text, 0);
+}
+
+/* The numeric parsers above are ASCII/locale-free.  Wide conversion therefore
+ * uses a same-position ASCII buffer (non-ASCII becomes an invalid delimiter),
+ * delegates to the narrow parser, and maps the end pointer back to the wide
+ * input.  This preserves errno, overflow and endptr behavior of the bounded
+ * narrow implementation. */
+static char *ucrt_wide_ascii_alloc(const wchar_t *text) {
+    size_t length = wcslen(text);
+    char *ascii = (char *)malloc(length + 1U);
+    if (!ascii) return 0;
+    for (size_t i = 0; i < length; ++i) {
+        uint32_t character = (uint32_t)text[i];
+        ascii[i] = character < 0x80U ? (char)character : '?';
+    }
+    ascii[length] = 0;
+    return ascii;
+}
+
+UCRT_API long __cdecl wcstol(const wchar_t *text, wchar_t **endptr, int base) {
+    if (!text) {
+        if (endptr) *endptr = 0;
+        return 0;
+    }
+    char *ascii = ucrt_wide_ascii_alloc(text);
+    if (!ascii) {
+        if (endptr) *endptr = (wchar_t *)text;
+        return 0;
+    }
+    char *narrow_end = 0;
+    long result = strtol(ascii, &narrow_end, base);
+    if (endptr) *endptr = (wchar_t *)(text + (size_t)(narrow_end - ascii));
+    free(ascii);
+    return result;
+}
+
+UCRT_API unsigned long __cdecl wcstoul(const wchar_t *text, wchar_t **endptr,
+                                       int base) {
+    if (!text) {
+        if (endptr) *endptr = 0;
+        return 0;
+    }
+    char *ascii = ucrt_wide_ascii_alloc(text);
+    if (!ascii) {
+        if (endptr) *endptr = (wchar_t *)text;
+        return 0;
+    }
+    char *narrow_end = 0;
+    unsigned long result = strtoul(ascii, &narrow_end, base);
+    if (endptr) *endptr = (wchar_t *)(text + (size_t)(narrow_end - ascii));
+    free(ascii);
+    return result;
+}
+
+UCRT_API long long __cdecl wcstoll(const wchar_t *text, wchar_t **endptr,
+                                   int base) {
+    if (!text) {
+        if (endptr) *endptr = 0;
+        return 0;
+    }
+    char *ascii = ucrt_wide_ascii_alloc(text);
+    if (!ascii) {
+        if (endptr) *endptr = (wchar_t *)text;
+        return 0;
+    }
+    char *narrow_end = 0;
+    long long result = strtoll(ascii, &narrow_end, base);
+    if (endptr) *endptr = (wchar_t *)(text + (size_t)(narrow_end - ascii));
+    free(ascii);
+    return result;
+}
+
+UCRT_API unsigned long long __cdecl wcstoull(const wchar_t *text,
+                                             wchar_t **endptr, int base) {
+    if (!text) {
+        if (endptr) *endptr = 0;
+        return 0;
+    }
+    char *ascii = ucrt_wide_ascii_alloc(text);
+    if (!ascii) {
+        if (endptr) *endptr = (wchar_t *)text;
+        return 0;
+    }
+    char *narrow_end = 0;
+    unsigned long long result = strtoull(ascii, &narrow_end, base);
+    if (endptr) *endptr = (wchar_t *)(text + (size_t)(narrow_end - ascii));
+    free(ascii);
+    return result;
+}
+
+UCRT_API double __cdecl wcstod(const wchar_t *text, wchar_t **endptr) {
+    if (!text) {
+        if (endptr) *endptr = 0;
+        return 0.0;
+    }
+    char *ascii = ucrt_wide_ascii_alloc(text);
+    if (!ascii) {
+        if (endptr) *endptr = (wchar_t *)text;
+        return 0.0;
+    }
+    char *narrow_end = 0;
+    double result = strtod(ascii, &narrow_end);
+    if (endptr) *endptr = (wchar_t *)(text + (size_t)(narrow_end - ascii));
+    free(ascii);
+    return result;
+}
+
+UCRT_API float __cdecl wcstof(const wchar_t *text, wchar_t **endptr) {
+    if (!text) {
+        if (endptr) *endptr = 0;
+        return 0.0F;
+    }
+    char *ascii = ucrt_wide_ascii_alloc(text);
+    if (!ascii) {
+        if (endptr) *endptr = (wchar_t *)text;
+        return 0.0F;
+    }
+    char *narrow_end = 0;
+    float result = strtof(ascii, &narrow_end);
+    if (endptr) *endptr = (wchar_t *)(text + (size_t)(narrow_end - ascii));
+    free(ascii);
+    return result;
 }
 
 static void ucrt_write_integer(ucrt_writer_t *writer, uint64_t value,

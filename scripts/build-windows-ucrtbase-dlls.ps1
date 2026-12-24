@@ -85,7 +85,8 @@ $sets = @(
                    '_set_app_type', '_set_errno', '_set_invalid_parameter_handler',
                    'abort', 'exit', 'signal') },
     @{ Name = 'api-ms-win-crt-locale-l1-1-0'; Base = '0x203000000';
-       Exports = @('_configthreadlocale') },
+       Exports = @('___lc_codepage_func', '___mb_cur_max_func',
+                   '_configthreadlocale') },
     @{ Name = 'api-ms-win-crt-heap-l1-1-0'; Base = '0x204000000';
        Exports = @('_set_new_mode', 'calloc', 'free', 'malloc') },
     @{ Name = 'api-ms-win-crt-string-l1-1-0'; Base = '0x205000000';
@@ -107,7 +108,9 @@ $sets = @(
        Exports = @('bsearch', 'qsort') },
     @{ Name = 'api-ms-win-crt-convert-l1-1-0'; Base = '0x20A000000';
        Exports = @('atof', 'atoi', 'atol', 'atoll', 'strtod', 'strtof',
-                   'strtol', 'strtoll', 'strtoul', 'strtoull') }
+                   'strtol', 'strtoll', 'strtoul', 'strtoull',
+                   'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',
+                   'wcstoull') }
 )
 
 foreach ($set in $sets) {
@@ -126,7 +129,7 @@ foreach ($set in $sets) {
 $ucrtReport = (& $readobj '--file-headers' '--coff-exports' $ucrtDll) -join "`n"
 $requiredExports = @(
     '__C_specific_handler', '__acrt_iob_func', '__daylight',
-    '__p___argc', '__p___argv', '__p___wargv', '__p__commode',
+    '___lc_codepage_func', '___mb_cur_max_func', '__p___argc', '__p___argv', '__p___wargv', '__p__commode',
     '__p__environ', '__p__fmode', '__p__wenviron', '__setusermatherr',
     '__stdio_common_vfprintf', '__stdio_common_vfwprintf',
     '__stdio_common_vsprintf', '__timezone',
@@ -144,7 +147,8 @@ $requiredExports = @(
     'signal', 'strcat', 'strchr',
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
     'strrchr', 'strstr', 'strtod', 'strtof', 'strtol', 'strtoll', 'strtoul',
-    'strtoull', '_wcsicmp', '_wcsnicmp', 'wcscat', 'wcschr', 'wcscmp',
+    'strtoull', 'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',
+    'wcstoull', '_wcsicmp', '_wcsnicmp', 'wcscat', 'wcschr', 'wcscmp',
     'wcscpy', 'wcscspn', 'wcslen', 'wcsncat', 'wcsncmp', 'wcsncpy',
     'wcsnlen', 'wcsrchr', 'wcsspn', 'wcsstr', 'wmemchr', 'wmemcmp',
     'wmemcpy', 'wmemmove', 'wmemset'

@@ -403,6 +403,32 @@ static const char *ucrt_wide_string_check(void) {
     return 0;
 }
 
+static const char *ucrt_wide_numeric_check(void) {
+    wchar_t *end = 0;
+    if (wcstol(L"  -123tail", &end, 10) != -123L ||
+        wcscmp(end, L"tail") != 0)
+        return "wcstol";
+    if (wcstoul(L"0x1f!", &end, 0) != 31UL || wcscmp(end, L"!") != 0)
+        return "wcstoul";
+    if (wcstoll(L"9223372036854775807", &end, 10) !=
+            9223372036854775807LL || wcscmp(end, L"") != 0)
+        return "wcstoll";
+    if (wcstoull(L"18446744073709551615", &end, 10) !=
+            18446744073709551615ULL || wcscmp(end, L"") != 0)
+        return "wcstoull";
+    if (wcstol(L"077x", &end, 0) != 63L || wcscmp(end, L"x") != 0)
+        return "wcstol octal";
+    if (wcstod(L"3.5e2rest", &end) != 350.0 ||
+        wcscmp(end, L"rest") != 0)
+        return "wcstod";
+    if (wcstof(L"-2.5x", &end) != -2.5F || wcscmp(end, L"x") != 0)
+        return "wcstof";
+    if (wcstol(L"12\u00E93", &end, 10) != 12L ||
+        wcscmp(end, L"\u00E93") != 0)
+        return "wcstol non-ascii";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -451,6 +477,9 @@ int main(int argc, char **argv) {
     const char *wide_error = ucrt_wide_string_check();
     if (wide_error) return fail(wide_error);
     printf("ucrt features: wide strings\n");
+    const char *wide_numeric_error = ucrt_wide_numeric_check();
+    if (wide_numeric_error) return fail(wide_numeric_error);
+    printf("ucrt features: wide numeric\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");
