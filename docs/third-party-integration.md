@@ -419,8 +419,10 @@ does not implement dynamic ELF TLS module loading.
 `PR_GET_NO_NEW_PRIVS`, and `PR_GET_SECCOMP`; the process comm and prctl state
 are inherited by Linux clones, and `PR_SET_NAME` is kept separate from the
 kernel's internal thread role name. Unsupported options return `EINVAL`.
-The x86-64 raw-syscall smoke exercises these options; the AArch64 path is
-compiled but has no runtime acceptance yet.
+The x86-64 raw-syscall smoke exercises these options; the AArch64 raw-syscall
+smoke covers the same PR_SET/GET_NAME, dumpable, no-new-privs, seccomp, and
+invalid-option cases and prints `AArch64 Linux prctl compatibility: PASS` in
+two QEMU runs.
 Linux x86-64 and AArch64 also implement `getcpu`, `set_robust_list`, and
 `get_robust_list`. `getcpu` returns the current per-CPU index and NUMA node 0.
 `set_robust_list` accepts only a 24-byte `robust_list_head` and stores the

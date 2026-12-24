@@ -446,6 +446,144 @@ fail_getcpu_robust_stack:
     svc #0
 
 after_getcpu_robust:
+    /* Linux AArch64 prctl compatibility (syscall 167). */
+    sub sp, sp, #32
+    adr x1, prctl_name
+    mov x0, #15 /* PR_SET_NAME */
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, fail_prctl_stack
+    mov x0, #16 /* PR_GET_NAME */
+    mov x1, sp
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, fail_prctl_stack
+    ldr x9, [sp]
+    adr x10, prctl_name
+    ldr x10, [x10]
+    cmp x9, x10
+    b.ne fail_prctl_stack
+    ldr x9, [sp, #8]
+    cbnz x9, fail_prctl_stack
+    mov x0, #3 /* PR_GET_DUMPABLE */
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cmp x0, #1
+    b.ne fail_prctl_stack
+    mov x0, #4 /* PR_SET_DUMPABLE */
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, fail_prctl_stack
+    mov x0, #3
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, fail_prctl_stack
+    mov x0, #4
+    mov x1, #1
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, fail_prctl_stack
+    mov x0, #3
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cmp x0, #1
+    b.ne fail_prctl_stack
+    mov x0, #39 /* PR_GET_NO_NEW_PRIVS */
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, fail_prctl_stack
+    mov x0, #38 /* PR_SET_NO_NEW_PRIVS */
+    mov x1, #1
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, fail_prctl_stack
+    mov x0, #39
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cmp x0, #1
+    b.ne fail_prctl_stack
+    mov x0, #21 /* PR_GET_SECCOMP */
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cbnz x0, fail_prctl_stack
+    mov x0, #4 /* invalid PR_SET_DUMPABLE value */
+    mov x1, #3
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cmn x0, #22
+    b.ne fail_prctl_stack
+    mov x0, #0x1234 /* unsupported option */
+    mov x1, #0
+    mov x2, #0
+    mov x3, #0
+    mov x4, #0
+    mov x8, #167
+    svc #0
+    cmn x0, #22
+    b.ne fail_prctl_stack
+    add sp, sp, #32
+    adr x1, prctl_pass
+    mov x0, #1
+    mov x2, #prctl_pass_length
+    mov x8, #64
+    svc #0
+    b after_prctl
+
+fail_prctl_stack:
+    add sp, sp, #32
+    adr x1, prctl_fail
+    mov x0, #2
+    mov x2, #prctl_fail_length
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #94
+    svc #0
+
+after_prctl:
     adr x1, passed
     mov x0, #1
     mov x2, #passed_length
@@ -519,6 +657,14 @@ getcpu_robust_pass:
 getcpu_robust_fail:
     .ascii "AArch64 Linux getcpu and robust-list compatibility: FAIL\n"
 .set getcpu_robust_fail_length, . - getcpu_robust_fail
+prctl_name:
+    .asciz "a64prctl"
+prctl_pass:
+    .ascii "AArch64 Linux prctl compatibility: PASS\n"
+.set prctl_pass_length, . - prctl_pass
+prctl_fail:
+    .ascii "AArch64 Linux prctl compatibility: FAIL\n"
+.set prctl_fail_length, . - prctl_fail
 passed:
     .ascii "AArch64 Linux mmap + FatFs/lwext4 + Null.sys PASS\n"
 .set passed_length, . - passed
