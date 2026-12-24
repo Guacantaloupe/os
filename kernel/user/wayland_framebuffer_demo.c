@@ -973,6 +973,8 @@ struct compositor_state {
         WL_DEMO_MAX_ACTIVATION_REQUESTS];
     activation_record_t activation_records[
         WL_DEMO_MAX_ACTIVATION_RECORDS];
+    uint64_t show_desktop_focus_id;
+    uint8_t show_desktop_active;
 };
 
 struct activation_request_state {
@@ -1121,6 +1123,7 @@ struct surface_state {
     int pending_attach;
     int has_surface_commit;
     int minimized;
+    uint8_t show_desktop_hidden;
     uint32_t decoration_mode;
     int pending_decoration_destroy;
     int maximized;
@@ -10298,10 +10301,8 @@ static void server_xdg_toplevel_unset_fullscreen(struct wl_client *client,
     (void)client;
 }
 
-static void server_xdg_toplevel_set_minimized(struct wl_client *client,
-                                               struct wl_resource *resource) {
-    surface_state_t *surface = wl_resource_get_user_data(resource);
-    compositor_state_t *state = surface ? surface->compositor : NULL;
+static void window_minimize_now(compositor_state_t *state,
+                                surface_state_t *surface) {
     if (!surface || !state || surface->minimized) return;
     if (state->window_menu_surface &&
         window_surface_root(state->window_menu_surface) == surface)
@@ -10344,6 +10345,14 @@ static void server_xdg_toplevel_set_minimized(struct wl_client *client,
     };
     pointer_deliver(state, &reevaluate);
 #endif
+}
+
+static void server_xdg_toplevel_set_minimized(struct wl_client *client,
+                                               struct wl_resource *resource) {
+    surface_state_t *surface = wl_resource_get_user_data(resource);
+    compositor_state_t *state = surface ? surface->compositor : NULL;
+    if (!surface || !state) return;
+    window_minimize_now(state, surface);
     render_scene(state);
     (void)client;
 }
@@ -16749,10 +16758,10 @@ typedef struct {
 #define DESKTOP_SHORTCUT_CONFIG_MAGIC 0x3153434fU
 
 static const char *desktop_shortcut_config_path(unsigned slot, int writing) {
-    const char *persistent = slot ? "/data/system/.shortcuts-v2b"
-                                  : "/data/system/.shortcuts-v2a";
-    const char *fallback = slot ? "/ext/system/.shortcuts-v2b"
-                                : "/ext/system/.shortcuts-v2a";
+    const char *persistent = slot ? "/data/system/.shortcuts-v3b"
+                                  : "/data/system/.shortcuts-v3a";
+    const char *fallback = slot ? "/ext/system/.shortcuts-v3b"
+                                : "/ext/system/.shortcuts-v3a";
     return writing ? desktop_settings_storage_path(persistent, fallback)
                    : desktop_settings_read_path(persistent, fallback);
 }
@@ -16772,7 +16781,7 @@ static int desktop_shortcut_config_read(unsigned slot,
     if (fd < 0) return 0;
     int valid = keyboard_settings_read_exact(fd, config, sizeof(*config)) == 0 &&
         keyboard_settings_file_has_exact_size(fd) == 0 &&
-        config->magic == DESKTOP_SHORTCUT_CONFIG_MAGIC && config->version == 2U &&
+        config->magic == DESKTOP_SHORTCUT_CONFIG_MAGIC && config->version == 3U &&
         config->generation != 0 && config->reserved == 0 &&
         config->checksum == desktop_shortcut_config_checksum(config) &&
         desktop_shortcut_map_valid(config->bindings);
@@ -16802,7 +16811,7 @@ static int desktop_shortcuts_store(compositor_state_t *state,
         !desktop_shortcut_map_valid(bindings)) return -1;
     unsigned slot = state->shortcut_active_slot ^ 1U;
     desktop_shortcut_config_t config = {
-        .magic = DESKTOP_SHORTCUT_CONFIG_MAGIC, .version = 2U,
+        .magic = DESKTOP_SHORTCUT_CONFIG_MAGIC, .version = 3U,
         .generation = state->shortcut_generation + 1U,
     };
     memcpy(config.bindings, bindings, sizeof(config.bindings));
@@ -19958,6 +19967,73 @@ static void session_lock_keyboard(compositor_state_t *state,
     render_scene(state);
 }
 
+static void desktop_show_desktop_toggle(compositor_state_t *state) {
+    if (!state) return;
+    surface_state_t *windows[WL_DEMO_MAX_SURFACES];
+    uint32_t count = window_collect(state, windows);
+    if (state->show_desktop_active) {
+        uint32_t restored = 0;
+        surface_state_t *focus = NULL;
+        for (uint32_t i = 0; i < count; ++i) {
+            surface_state_t *window = windows[i];
+            if (!window->show_desktop_hidden) continue;
+            window->show_desktop_hidden = 0;
+            window_minimized_set(window, 0);
+            ++restored;
+            if (window->desktop_window_id == state->show_desktop_focus_id)
+                focus = window;
+        }
+        state->show_desktop_active = 0;
+        state->show_desktop_focus_id = 0;
+        if (focus && focus->workspace_id != state->active_workspace)
+            focus = NULL;
+        if (focus) {
+            window_raise(state, focus);
+            keyboard_focus_set(state, focus);
+        } else {
+            surface_state_t *fallback = NULL;
+            for (uint32_t i = count; i > 0; --i) {
+                surface_state_t *candidate = windows[i - 1U];
+                if (!candidate->minimized &&
+                    candidate->workspace_id == state->active_workspace) {
+                    fallback = candidate;
+                    break;
+                }
+            }
+            if (fallback) keyboard_focus_set(state, fallback);
+        }
+        printf("Show desktop restored %u windows\n", restored);
+        fflush(stdout);
+        render_scene(state);
+        return;
+    }
+    if (state->dock_launcher_open) {
+        state->dock_launcher_open = 0;
+        state->dock_launcher_hover_row = -1;
+    }
+    window_menu_clear(state);
+    uint32_t hidden = 0;
+    surface_state_t *focused = window_surface_root(state->keyboard_focus);
+    state->show_desktop_focus_id = 0;
+    if (focused && focused->desktop_window_id)
+        state->show_desktop_focus_id = focused->desktop_window_id;
+    for (uint32_t i = 0; i < count; ++i) {
+        surface_state_t *window = windows[i];
+        if (window->minimized ||
+            window->workspace_id != state->active_workspace)
+            continue;
+        window->show_desktop_hidden = 1;
+        window_minimize_now(state, window);
+        ++hidden;
+    }
+    if (!hidden) return;
+    state->show_desktop_active = 1;
+    keyboard_focus_set(state, NULL);
+    printf("Show desktop minimized %u windows\n", hidden);
+    fflush(stdout);
+    render_scene(state);
+}
+
 static void desktop_shortcut_execute(compositor_state_t *state,
                                      desktop_shortcut_action_t action) {
     surface_state_t *window = window_surface_root(state->keyboard_focus);
@@ -19984,6 +20060,9 @@ static void desktop_shortcut_execute(compositor_state_t *state,
         render_scene(state);
         break;
     }
+    case DESKTOP_SHORTCUT_SHOW_DESKTOP:
+        desktop_show_desktop_toggle(state);
+        break;
     case DESKTOP_SHORTCUT_LAUNCHER:
         window_menu_clear(state);
         if (state->dock_launcher_open) {

@@ -17,6 +17,7 @@ param(
     [switch]$DockOnly,
     [switch]$FileManagerOnly,
     [switch]$FileManagerShortcutTest,
+    [switch]$ShowDesktopTest,
     [switch]$DesktopSession,
     [switch]$SessionLockTest,
     [switch]$SessionLockResumeTest,
@@ -108,6 +109,9 @@ if ($CherryUsbHid -and ($ShowDisplay -or $VirtioVgaFramebuffer -or $VirtioGpu)) 
 }
 if ($FileManagerShortcutTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
     throw '-FileManagerShortcutTest requires -FileManagerOnly and -DataDisk.'
+}
+if ($ShowDesktopTest -and (-not $FileManagerOnly -or -not $DataDisk)) {
+    throw '-ShowDesktopTest requires -FileManagerOnly and -DataDisk.'
 }
 if ($FileClipboardTest -and (-not $FileManagerOnly -or -not $DataDisk -or
     $FileTransferTest -or $FileHistoryTest -or $BmpPreviewTest -or $WindowSnapTest -or
@@ -1507,6 +1511,14 @@ function Test-QmpShortcutResume([int]$port, [string]$path) {
     Send-QmpShortcutChord $port 'f1'
     Wait-SessionLockMarker $path 'Global shortcut launcher opened'
     Write-Output 'Global shortcut restored and invoked after reboot PASS.'
+}
+function Test-QmpShowDesktop([int]$port, [string]$path) {
+    Send-QmpShortcutChord $port 'd'
+    Wait-SessionLockMarker $path 'Show desktop minimized'
+    Send-QmpShortcutChord $port 'd'
+    Wait-SessionLockMarker $path 'Show desktop restored'
+    Wait-SessionLockMarker $path 'File Manager: keyboard focus entered' 2
+    Write-Output 'Show Desktop (Meta+D) minimize/restore PASS.'
 }
 function Test-QmpLauncherSearch([int]$port, [string]$path) {
     Send-QmpShortcutChord $port 'spc'
@@ -3314,8 +3326,15 @@ $sdlPassed = $false
                 } else { Send-QmpFileManagerLaunch $qmpPort }
                 $fileManagerLaunchInjected = $true
             }
+            if ($ShowDesktopTest -and $FileManagerOnly -and
+                $fileManagerLaunchInjected -and -not $fileManagerTestPassed -and
+                $text.Contains('File Manager: keyboard focus entered')) {
+                Test-QmpShowDesktop $qmpPort $log
+                $fileManagerTestPassed = $true
+                $waylandPassed = $true
+            }
             if ($FileManagerOnly -and $fileManagerLaunchInjected -and
-                -not $fileManagerTestPassed -and
+                -not $ShowDesktopTest -and -not $fileManagerTestPassed -and
                 $text.Contains('File Manager: keyboard focus entered')) {
                 if (-not $FileManagerIconViewTest) {
                     Send-QmpControlChord $qmpPort '1'
@@ -4280,6 +4299,9 @@ $sdlPassed = $false
     } elseif ($FileManagerShortcutTest) {
         if (-not $fileManagerTestPassed) { throw "File Manager shortcut acceptance failed; inspect $log" }
         Write-Output "File Manager shortcut (Meta+E) QEMU acceptance passed; serial log: $log"
+    } elseif ($ShowDesktopTest) {
+        if (-not $fileManagerTestPassed) { throw "Show Desktop acceptance failed; inspect $log" }
+        Write-Output "Show Desktop (Meta+D) QEMU acceptance passed; serial log: $log"
     } elseif ($FileManagerOnly) {
         if (-not $fileManagerTestPassed) { throw "File Manager acceptance failed; inspect $log" }
         Write-Output "File Manager QEMU acceptance passed; serial log: $log"

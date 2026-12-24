@@ -5720,7 +5720,7 @@ static const char *welcome_shortcut_action_name(uint32_t slot) {
         "PREVIOUS WINDOW", "CLOSE WINDOW", "MAXIMIZE WINDOW", "WINDOW MENU",
         "MOVE WINDOW", "RESIZE WINDOW", "TILE LEFT", "TILE RIGHT",
         "PREVIOUS WORKSPACE", "NEXT WORKSPACE", "MOVE TO PREVIOUS WORKSPACE",
-        "MOVE TO NEXT WORKSPACE", "FILE MANAGER",
+        "MOVE TO NEXT WORKSPACE", "FILE MANAGER", "SHOW DESKTOP",
     };
     return slot < DESKTOP_SHORTCUT_BINDING_COUNT ? names[slot] : "";
 }

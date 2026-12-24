@@ -260,12 +260,12 @@ in [the shortcut table](../kernel/user/desktop_shortcuts.h). It retains each
 consumed press until release, including when focus or shortcut inhibition
 changes. Only window switching repeats while its original chord remains held.
 The compositor supports Meta+Space and Alt+Space for the launcher, Meta+E for
-File Manager, Alt+Tab and Alt+Shift+Tab for window switching, Alt+F4 for
-closing, Alt+F10 for maximizing, Alt+F3 for the window menu, Alt+F7/F8 for
-moving and resizing, Meta+Left/Right for tiling, and Ctrl+Alt+Left/Right for
-switching workspaces. Adding Shift to the workspace chord moves the focused
-window. Print Screen and Ctrl+Alt+Esc remain compositor-owned screenshot and
-input-recovery actions.
+File Manager, Meta+D for Show Desktop, Alt+Tab and Alt+Shift+Tab for window
+switching, Alt+F4 for closing, Alt+F10 for maximizing, Alt+F3 for the window
+menu, Alt+F7/F8 for moving and resizing, Meta+Left/Right for tiling, and
+Ctrl+Alt+Left/Right for switching workspaces. Adding Shift to the workspace
+chord moves the focused window. Print Screen and Ctrl+Alt+Esc remain
+compositor-owned screenshot and input-recovery actions.
 
 Clients can request shortcut inhibition for the focused surface. System Settings
 provides a Global Shortcuts page for editing or disabling bindings, checking
@@ -278,12 +278,15 @@ The x86-64 Alt+Tab, Alt+F4, keyboard move and Dock QEMU acceptance profiles
 passed with the updated compositor and an isolated kernel build. The x86-64
 shortcut editor and reboot restoration passed using `-FileManagerOnly` with
 `-ShortcutEditorTest` and `-ShortcutEditorResumeTest` on the same data disk.
-Meta+E is the last default slot and invokes App Manager through the same
-catalog/launch path as the Dock. The x86-64 File Manager shortcut acceptance
-passes with `-FileManagerOnly -FileManagerShortcutTest`, which injects Meta+E
-through QMP before running the normal File Manager checks. The AArch64
-compositor and Settings client build. Interactive AArch64 shortcut acceptance
-remains unverified.
+Meta+E invokes App Manager through the same catalog/launch path as the Dock,
+and Meta+D is the last default slot: it minimizes the non-minimized windows of
+the active workspace, records the prior focus, and restores only those windows
+and that focus on the next press. The x86-64 File Manager shortcut acceptance
+passes with `-FileManagerOnly -FileManagerShortcutTest`; the combined path in
+that test also injects Meta+D with `-ShowDesktopTest` before verifying the
+minimize/restore markers and File Manager focus. The AArch64 compositor and
+Settings client build. Interactive AArch64 shortcut acceptance remains
+unverified.
 
 ## Desktop application presentation
 

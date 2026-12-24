@@ -13,8 +13,12 @@ int main(void) {
     }
     assert(desktop_shortcut_match(&state, 18, DESKTOP_MOD_META)
            == DESKTOP_SHORTCUT_FILE_MANAGER);
-    assert(desktop_shortcut_default(DESKTOP_SHORTCUT_BINDING_COUNT - 1U).action
+    assert(desktop_shortcut_match(&state, 32, DESKTOP_MOD_META)
+           == DESKTOP_SHORTCUT_SHOW_DESKTOP);
+    assert(desktop_shortcut_default(DESKTOP_SHORTCUT_BINDING_COUNT - 2U).action
            == DESKTOP_SHORTCUT_FILE_MANAGER);
+    assert(desktop_shortcut_default(DESKTOP_SHORTCUT_BINDING_COUNT - 1U).action
+           == DESKTOP_SHORTCUT_SHOW_DESKTOP);
     assert(desktop_shortcut_match(&state, 62, DESKTOP_MOD_ALT | DESKTOP_MOD_CTRL)
            == DESKTOP_SHORTCUT_NONE);
     assert(desktop_shortcut_set(&state, 0, 0, 0) == -1);

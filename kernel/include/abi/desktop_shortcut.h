@@ -30,6 +30,7 @@ typedef enum {
     DESKTOP_SHORTCUT_MOVE_WORKSPACE_RIGHT,
     DESKTOP_SHORTCUT_LOCK,
     DESKTOP_SHORTCUT_FILE_MANAGER,
+    DESKTOP_SHORTCUT_SHOW_DESKTOP,
 } desktop_shortcut_action_t;
 
 typedef struct {
@@ -39,7 +40,7 @@ typedef struct {
 } desktop_shortcut_binding_t;
 
 #define DESKTOP_SHORTCUT_KEY_COUNT 768U
-#define DESKTOP_SHORTCUT_BINDING_COUNT 17U
+#define DESKTOP_SHORTCUT_BINDING_COUNT 18U
 #define DESKTOP_SHORTCUT_LOCK_SLOT 0U
 #define DESKTOP_SHORTCUT_CHORD(key, mods) \
     ((uint32_t)(key) | ((uint32_t)(mods) << 16))
@@ -67,6 +68,7 @@ static inline desktop_shortcut_binding_t desktop_shortcut_default(unsigned slot)
         {106, DESKTOP_MOD_CTRL | DESKTOP_MOD_ALT | DESKTOP_MOD_SHIFT,
          DESKTOP_SHORTCUT_MOVE_WORKSPACE_RIGHT},
         {18, DESKTOP_MOD_META, DESKTOP_SHORTCUT_FILE_MANAGER},
+        {32, DESKTOP_MOD_META, DESKTOP_SHORTCUT_SHOW_DESKTOP},
     };
     return slot < DESKTOP_SHORTCUT_BINDING_COUNT ? defaults[slot] :
         (desktop_shortcut_binding_t){0, 0, DESKTOP_SHORTCUT_NONE};
