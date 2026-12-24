@@ -592,6 +592,20 @@ static const char *ucrt_wide_stream_check(void) {
     return 0;
 }
 
+static const char *ucrt_output_helper_check(void) {
+    if (putchar('A') != 'A') return "putchar";
+    if (putchar('\n') < 0) return "putchar newline";
+    if (fputws(L"wide fputws line\n", stdout) < 0) return "fputws";
+    if (putwchar(L'Z') != (wint_t)L'Z') return "putwchar";
+    if (putchar('\n') < 0) return "putwchar newline";
+    if (fputwc(L'Y', stdout) != (wint_t)L'Y') return "fputwc";
+    if (putchar('\n') < 0) return "fputwc newline";
+    if (putwc(L'X', stdout) != (wint_t)L'X') return "putwc";
+    if (putchar('\n') < 0) return "putwc newline";
+    if (fflush(stdout) != 0) return "output helper flush";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -655,6 +669,9 @@ int main(int argc, char **argv) {
     const char *wide_stream_error = ucrt_wide_stream_check();
     if (wide_stream_error) return fail(wide_stream_error);
     printf("ucrt features: wide stream\n");
+    const char *output_helper_error = ucrt_output_helper_check();
+    if (output_helper_error) return fail(output_helper_error);
+    printf("ucrt features: output helpers\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");

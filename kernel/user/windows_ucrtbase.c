@@ -1476,6 +1476,55 @@ UCRT_API int __cdecl fputc(int character, void *stream) {
     return writer.failed ? -1 : (int)(unsigned char)character;
 }
 
+UCRT_API int __cdecl putchar(int character) {
+    return fputc(character, __acrt_iob_func(1));
+}
+
+static uint16_t ucrt_fputwc_stream(wchar_t character, void *stream) {
+    ucrt_stream_t *file = ucrt_stream_resolve(stream);
+    if (!file || !(file->flags & UCRT_STREAM_WRITE)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return 0xFFFFU;
+    }
+    ucrt_writer_t writer;
+    ucrt_writer_init_wide_stream(&writer, file);
+    if (writer.failed) return 0xFFFFU;
+    uint16_t code = (uint16_t)character;
+    ucrt_writer_write_wide(&writer, &code, 1U);
+    return writer.failed ? 0xFFFFU : code;
+}
+
+UCRT_API uint16_t __cdecl fputwc(wchar_t character, void *stream) {
+    return ucrt_fputwc_stream(character, stream);
+}
+
+UCRT_API uint16_t __cdecl putwc(wchar_t character, void *stream) {
+    return fputwc(character, stream);
+}
+
+UCRT_API uint16_t __cdecl putwchar(wchar_t character) {
+    return ucrt_fputwc_stream(character, __acrt_iob_func(1));
+}
+
+UCRT_API int __cdecl fputws(const wchar_t *text, void *stream) {
+    if (!text) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return (int)0xFFFFU;
+    }
+    ucrt_stream_t *file = ucrt_stream_resolve(stream);
+    if (!file || !(file->flags & UCRT_STREAM_WRITE)) {
+        ucrt_errno_value = UCRT_EBADF;
+        return (int)0xFFFFU;
+    }
+    ucrt_writer_t writer;
+    ucrt_writer_init_wide_stream(&writer, file);
+    if (writer.failed) return (int)0xFFFFU;
+    size_t length = 0;
+    while (text[length]) ++length;
+    ucrt_writer_write_wide(&writer, (const uint16_t *)text, length);
+    return writer.failed ? (int)0xFFFFU : 0;
+}
+
 UCRT_API int __cdecl feof(void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
     return file && file->eof ? 1 : 0;
