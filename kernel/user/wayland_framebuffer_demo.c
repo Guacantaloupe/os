@@ -28219,9 +28219,20 @@ static int run_touch_protocol_smoke(client_state_t *client,
         !compositor->dock_launcher_open)
         goto cleanup;
 
-    int32_t outside_x = (int32_t)(compositor->screen.width / 2U);
-    int32_t outside_y = (int32_t)(compositor->screen.height / 2U);
-    if (dock_launcher_row_at(compositor, outside_x, outside_y) >= 0)
+    uint32_t outside_menu_x = 0, outside_menu_y = 0;
+    uint32_t outside_menu_width = 0, outside_menu_height = 0;
+    dock_launcher_geometry(compositor, &outside_menu_x, &outside_menu_y,
+                           &outside_menu_width, &outside_menu_height);
+    int32_t outside_x =
+        (int32_t)(outside_menu_x + outside_menu_width / 2U);
+    int32_t outside_y = outside_menu_y > 8U
+        ? (int32_t)(outside_menu_y - 8U)
+        : (int32_t)(outside_menu_y + outside_menu_height + 8U);
+    if (outside_y < 0) outside_y = 0;
+    if (outside_y >= (int32_t)compositor->screen.height)
+        outside_y = (int32_t)compositor->screen.height - 1;
+    if (dock_launcher_row_at(compositor, outside_x, outside_y) >= 0 ||
+        dock_launcher_header_at(compositor, outside_x, outside_y))
         goto cleanup;
     os_linux_input_event_t dismiss_tap[] = {
         touch_smoke_shell_event(13U,
