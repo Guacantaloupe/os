@@ -1,0 +1,551 @@
+{
+  "schemaVersion": 1,
+  "id": "wine-11.0-wow64",
+  "status": "blocked",
+  "supportClaim": false,
+  "summary": "Pinned Wine 11.0 new-WoW64 plan for the G3 Linux/glibc runtime and the G5 32-bit Windows sub-gate. A console-only Wine 11.0 package was built in an isolated WSL2 builder and passed x86_64 and i386 console probes there. No Wine has been run under the OS Linux ABI yet; SteamSetup is not supported.",
+  "baselineCommit": "92ab9610",
+  "decision": {
+    "route": "G3 Linux ABI with glibc 2.39 -> G5 pinned Wine 11.0 new WoW64 -> unmodified x86-64 and i386 Windows PE",
+    "wineWow64Mode": "new",
+    "configureArchs": "i386,x86_64",
+    "unixHostArchitecture": "x86_64",
+    "peArchitectures": [
+      "x86_64",
+      "i386"
+    ],
+    "requires32BitUnixLibraries": false,
+    "requires32BitLinuxElfLoader": false,
+    "requiresX86CompatMode": true,
+    "compatModeReason": "New WoW64 runs 32-bit Windows PE code in the same x86-64 Linux process. It needs 32-bit user code execution, far transfers between CS=0x23 and CS=0x33, an LDT/set_thread_area/modify_ldt path, and compat-aware signal delivery. It does not need 32-bit Linux ELF, 32-bit glibc, 32-bit X11 or a 32-bit Wine Unix build.",
+    "kernelVmFallback": "excluded by docs/roadmap.md decision 9; host-side payload unpacking is analysis only and is not acceptance"
+  },
+  "upstream": {
+    "project": "Wine",
+    "version": "11.0",
+    "releaseDate": "2026-01-13",
+    "sourceArchive": "https://dl.winehq.org/wine/source/11.0/wine-11.0.tar.xz",
+    "sourceSha256": "C07A6857933C1FC60DFF5448D79F39C92481C1E9DB5AA628DB9D0358446E0701",
+    "sourceSha512": "A2C3DB14F8CF0D19927466805C8F17C68EE7E93D1196D1162DD2279AF497C21EC611A63F7A9DE59953BBDFDB44C87D7BF55373C6533224A5D54E434C29428D1B",
+    "sha512Sums": "https://dl.winehq.org/wine/source/11.0/sha512sums.asc",
+    "detachedSignature": "https://dl.winehq.org/wine/source/11.0/wine-11.0.tar.xz.sign",
+    "releaseNotes": "https://gitlab.winehq.org/wine/wine/-/releases/wine-11.0",
+    "license": "LGPL-2.1-or-later",
+    "pinRationale": "Wine 11.0 is the first stable release whose release notes declare the new WoW64 mode fully supported with feature parity, remove the separate wine64 loader, and require a single new-WoW64 build for 32-bit Windows applications without 32-bit Unix libraries. Earlier stable releases keep new WoW64 experimental.",
+    "signatureVerifiedOnHost": false,
+    "signatureNote": "The downloaded tarball SHA-256 and SHA-512 were computed locally and the SHA-512 matches the upstream sha512sums.asc text. No OpenPGP verifier is installed on this Windows host, so the detached signature was not verified."
+  },
+  "builder": {
+    "kind": "isolated WSL2 Linux build environment (build host only; not an OS runtime fallback)",
+    "distribution": "os-wine-builder",
+    "location": "build/wine-builder/wsl",
+    "rootfs": {
+      "name": "ubuntu-base-24.04.5-base-amd64.tar.gz",
+      "url": "https://cdimage.ubuntu.com/ubuntu-base/releases/24.04/release/ubuntu-base-24.04.5-base-amd64.tar.gz",
+      "sha256": "e77b6f10c2590cef872b33ee9f635a0e3fd1f57fb074c0e52b5c7f56147a0c86"
+    },
+    "importCommand": "wsl --import os-wine-builder <repo>/build/wine-builder/wsl <repo>/build/wine-builder/ubuntu-base-24.04.5-base-amd64.tar.gz --version 2",
+    "kernel": "6.18.33.1-microsoft-standard-WSL2 x86_64",
+    "glibc": "2.39-0ubuntu8.14",
+    "toolchain": {
+      "clang": "Ubuntu clang version 20.1.2 (0ubuntu1~24.04.3)",
+      "lld": "Ubuntu LLD 20.1.2",
+      "llvmDlltool": "llvm-dlltool-20",
+      "buildPackages": [
+        "build-essential",
+        "clang",
+        "lld",
+        "llvm",
+        "clang-20",
+        "lld-20",
+        "llvm-20",
+        "flex",
+        "bison",
+        "perl",
+        "pkg-config",
+        "python3",
+        "ca-certificates",
+        "xz-utils",
+        "binutils"
+      ],
+      "toolchainNote": "The base builder installs Ubuntu noble's clang/lld/llvm 18.1.3, but Wine 11.0 make crashed compiling dlls/msvcirt/x86_64-windows/msvcirt.o with clang 18 (frontend exit 139). clang-20, lld-20 and llvm-20 (20.1.2) were installed from noble-updates; /usr/local/bin symlinks for clang, clang++, lld-link, ld.lld, llvm-dlltool, llvm-strip, llvm-ar, llvm-lib and llvm-nm point to the *-20 tools. The successful build used clang 20.1.2."
+    },
+    "buildDirectory": "/root/wine-builder",
+    "buildScript": "scripts/build-wine-wow64.sh",
+    "status": "built-console-only-then-unregistered-to-reclaim-disk",
+    "disposedAfterBuild": true,
+    "rootfsRetained": "build/wine-builder/ubuntu-base-24.04.5-base-amd64.tar.gz",
+    "disposalNote": "The isolated builder's ext4.vhdx was unregistered after the package, manifest, logs and WSL smoke log were copied out, because host C: free space fell below 1 GiB during concurrent QEMU testing. The rootfs tar, Wine source tar, configure args, build script and smoke script remain under build/. Recreate the builder with the documented import command and packages for the xwayland-gui profile or further runs."
+  },
+  "buildResult": {
+    "status": "built-and-wsl-linux-smoke-passed",
+    "profile": "console-only",
+    "builtUtc": "2026-12-24T23:32:00Z",
+    "artifact": "build/wine-wow64/wine-11.0-wow64-console-only.tar.gz",
+    "artifactSha256": "eba55a6d22f40737d768430c3d869168ef7039f28750fd12cd7111df0b1d860f",
+    "artifactBytes": 132282425,
+    "artifactExtractAt": "/",
+    "installRoot": "/system/wine/11.0",
+    "elfBuildId": "21d5eee007c3b386368c01bf28c0334cad97e326",
+    "wineBinarySha256": "713fa997b85cc0a1c6ad0e7d3ce703d962a12d3823776d6034a107e92fbf87ec",
+    "wineserverSha256": "de2c18410a7b231bd9287d3eef7679d9c61f10ea700f087a36b439ce0db55745",
+    "moduleDirectories": [
+      "i386-windows",
+      "x86_64-unix",
+      "x86_64-windows"
+    ],
+    "i386UnixPresent": false,
+    "manifest": "build/wine-wow64/build-manifest-console-only.txt",
+    "logsDirectory": "build/wine-wow64/logs/console-only",
+    "wslSmoke": {
+      "status": "passed-in-wsl2-not-under-os",
+      "log": "build/wine-wow64/wsl-runtime-smoke.log",
+      "wineVersion": "wine-11.0",
+      "winebootExitCode": 0,
+      "consoleX86_64": "PASS, exit 0",
+      "consoleI386": "PASS, exit 0",
+      "note": "Executed against the built stage tree through the /system/wine/11.0 path in the isolated WSL2 builder. The package contains the same wine and wineserver hashes (verified by streaming from the tar). This is Linux build validation, not OS Linux ABI acceptance (W3/W5)."
+    },
+    "notYetBuilt": [
+      "xwayland-gui profile",
+      "GUI probes under Wine",
+      "SteamSetup"
+    ]
+  },
+  "build": {
+    "host": {
+      "os": "Linux x86_64",
+      "glibc": "2.39 (Ubuntu 24.04 noble baseline used by the G3 probe)",
+      "mustMatchRuntimeBaseline": true,
+      "notAvailableOnCurrentWindowsHost": false,
+      "builder": "Isolated WSL2 distribution os-wine-builder was used for the console-only build and then unregistered to reclaim disk; it can be recreated from the pinned Ubuntu Base rootfs. The Windows host itself has no native Linux toolchain and no Wine runtime.",
+      "currentHostBlocker": "Console-only build is complete. Building the xwayland-gui profile requires recreating the isolated WSL builder and installing X11/font development packages; host C: free space was about 5.3 GiB after cleanup and must be watched. The OS runtime still lacks the Linux ABI features in linuxAbiRequirements."
+    },
+    "requiredTools": [
+      "GNU make",
+      "C compiler for the 64-bit Linux host (clang or gcc); the successful build used clang 20.1.2",
+      "clang 20.1.2 with i386-windows and x86_64-windows targets (clang 18.1.3 crashed on dlls/msvcirt as noted under builder.toolchain)",
+      "lld-link",
+      "llvm-dlltool",
+      "llvm-strip",
+      "flex",
+      "bison",
+      "perl",
+      "pkg-config",
+      "python3 (build helpers)"
+    ],
+    "notRequired": [
+      "i686-w64-mingw32-gcc",
+      "32-bit Linux libc, libX11, freetype, fontconfig or other i386 Unix development packages",
+      "a 32-bit Linux ELF personality"
+    ],
+    "configureCoreArguments": [
+      "--prefix=/system/wine/11.0",
+      "--libdir=/system/wine/11.0/lib",
+      "--enable-archs=i386,x86_64",
+      "--disable-tests",
+      "--disable-win16"
+    ],
+    "profiles": {
+      "console-only": {
+        "purpose": "Earliest G3 Wine feasibility build: only the 64-bit Unix host, 64-bit PE and 32-bit PE Windows modules; no display driver and no optional libraries.",
+        "buildEnvironment": "Builder without X11, Wayland, freetype/fontconfig or audio development packages.",
+        "extraConfigureArguments": [
+          "--without-x",
+          "--without-wayland",
+          "--without-opengl",
+          "--without-vulkan",
+          "--without-sdl",
+          "--without-gstreamer",
+          "--without-gnutls",
+          "--without-gssapi",
+          "--without-krb5",
+          "--without-sane",
+          "--without-cups",
+          "--without-alsa",
+          "--without-pulse",
+          "--without-oss",
+          "--without-coreaudio",
+          "--without-capi",
+          "--without-dbus",
+          "--without-udev",
+          "--without-usb",
+          "--without-v4l2",
+          "--without-pcap",
+          "--without-opencl",
+          "--without-fontconfig",
+          "--without-freetype",
+          "--without-unwind",
+          "--without-inotify"
+        ],
+        "runtimeDependencies": [
+          "glibc 2.39 x86_64 dynamic loader and shared libraries from the pinned G3 baseline",
+          "libgcc_s.so.1 only if the produced ELF dependency closure names it"
+        ],
+        "tests": [
+          "win32-console-x86_64",
+          "win32-console-i386"
+        ]
+      },
+      "xwayland-gui": {
+        "purpose": "G5 packaging build: same new-WoW64 PE set plus the X11 display driver, used through XWayland. Wayland-native Wine driver is a separate later profile.",
+        "buildEnvironment": "Add X11 and font development packages to the builder: libx11-dev, libxext-dev, libxrender-dev, libxrandr-dev, libxinerama-dev, libxcursor-dev, libxi-dev, libxfixes-dev, libxcomposite-dev, libfreetype-dev, libfontconfig-dev.",
+        "extraConfigureArguments": [
+          "--without-wayland",
+          "--without-opengl",
+          "--without-vulkan",
+          "--without-sdl",
+          "--without-gstreamer",
+          "--without-gnutls",
+          "--without-gssapi",
+          "--without-krb5",
+          "--without-sane",
+          "--without-cups",
+          "--without-alsa",
+          "--without-pulse",
+          "--without-oss",
+          "--without-coreaudio",
+          "--without-capi",
+          "--without-dbus",
+          "--without-udev",
+          "--without-usb",
+          "--without-v4l2",
+          "--without-pcap",
+          "--without-opencl",
+          "--without-unwind",
+          "--without-inotify"
+        ],
+        "runtimeDependencies": [
+          "glibc 2.39 x86_64 dynamic loader, libc.so.6, libm.so.6, libdl.so.2, libpthread.so.0 and librt.so.1 as present in the pinned baseline",
+          "X11 client libraries required by the enabled extensions: libX11, libXext, libXrender, libXrandr, libXinerama, libXcursor, libXi, libXfixes, libXcomposite and their transitive X11/XCB dependencies",
+          "libfreetype6 and libfontconfig1 plus a packaged font family (fonts-dejavu-core or an explicitly pinned font set)",
+          "libgcc_s.so.1 and any other soname reported by readelf -d of the produced Wine ELF files"
+        ],
+        "tests": [
+          "win32-console-x86_64",
+          "win32-console-i386",
+          "win32-gui-x86_64",
+          "win32-gui-i386"
+        ]
+      }
+    },
+    "postBuildChecks": [
+      "The install tree must contain bin/wine, bin/wineserver, lib/wine/x86_64-unix/, lib/wine/x86_64-windows/ and lib/wine/i386-windows/.",
+      "The install tree must not contain lib/wine/i386-unix/; that directory would mean an old WoW64/32-bit Unix build.",
+      "The configure summary and installed tree must prove both i386-windows and x86_64-windows PE modules were built.",
+      "Record SHA-256 of the tarball, the exact clang/lld/llvm package versions, the configure command, the full build log and readelf -d closure for bin/wine, bin/wineserver and every Unix library.",
+      "The xwayland-gui profile must show that the X11 driver was compiled; a console-only build must not claim GUI support."
+    ],
+    "installLayout": {
+      "systemRoot": "/system/wine/11.0",
+      "bin": [
+        "bin/wine",
+        "bin/wineserver"
+      ],
+      "unixHostModules": "lib/wine/x86_64-unix/",
+      "windowsPeModules": [
+        "lib/wine/x86_64-windows/",
+        "lib/wine/i386-windows/"
+      ],
+      "absent": [
+        "lib/wine/i386-unix/"
+      ],
+      "readOnly": true
+    }
+  },
+  "runtime": {
+    "prefixTemplate": "/data/users/<uid>/wineprefixes/<app-id>",
+    "wineArch": "wow64",
+    "prefixMustBe64Bit": true,
+    "perUserPerAppPrefix": true,
+    "environment": {
+      "WINEARCH": "wow64",
+      "WINEPREFIX": "/data/users/<uid>/wineprefixes/<app-id>",
+      "WINESERVER": "/system/wine/11.0/bin/wineserver",
+      "WINEDLLPATH": "/system/wine/11.0/lib/wine/x86_64-windows:/system/wine/11.0/lib/wine/i386-windows",
+      "WINEDEBUG": "-all",
+      "DISPLAY": ":0",
+      "WINEDLLOVERRIDES": "mscoree,mshtml="
+    },
+    "environmentNotes": "DISPLAY is only for the XWayland profile. Do not put arbitrary host paths in the prefix; the Linux ABI capability/VFS policy must project only the app prefix and user-approved files. WINEDLLOVERRIDES above disables Wine Mono and Gecko prompts for the minimal probes; it is not a general Steam profile.",
+    "prefixCreation": "Create the 64-bit prefix before tests with: WINEARCH=wow64 WINEPREFIX=<prefix> <wineRoot>/bin/wineboot --init",
+    "serverRequirements": [
+      "Unix-domain stream socket under a 0700 per-user directory",
+      "fork/posix_spawn + execve to start wineserver",
+      "waitpid and SIGCHLD semantics",
+      "SCM_RIGHTS file-descriptor passing and credential checks used by the Wine server protocol"
+    ]
+  },
+  "linuxAbiRequirements": [
+    {
+      "id": "dynamic-glibc",
+      "requiredBy": "64-bit Unix host",
+      "requirement": "Dynamic glibc 2.39 ld-linux-x86-64.so.2, libc.so.6, libm.so.6, libdl.so.2, libpthread.so.0, librt.so.1, PIE/PT_INTERP, relocations, IFUNC, TLS and dlopen of Wine Unix libraries.",
+      "status": "partial",
+      "evidence": "The linux-glibc-static G3 gate proves a static ET_EXEC glibc probe reaches main (commit bfa2d9ff). The linux-glibc-dynamic G3 gate passed twice at commit 8e521ba2: the kernel resolves /lib64/ld-linux-x86-64.so.2, ld.so maps libc.so.6 and libm.so.6, AT_BASE=0x60000000, sin=0.479426 and the probe reaches main (docs/evidence/linux-glibc-dynamic/20261224-225953.md). Threads, user signal frames, signals and full process creation remain unproven."
+    },
+    {
+      "id": "process-creation",
+      "requiredBy": "64-bit Unix host",
+      "requirement": "Linux clone()/fork()/vfork()/posix_spawn with CLONE_VM clear, execve, wait4/waitid, PID/TID/TGID and parent/child relationships, plus cross-process kill.",
+      "status": "partial",
+      "evidence": "The first process slice is committed at 92ab9610 and the linux-glibc-fork G3 gate passed twice: fork-style clone with a separate address space, wait4 exit status 42, execve of the static Linux fixture, child getppid and the existing Wayland acceptance (docs/evidence/linux-glibc-fork/20261224-233815.md; build/qemu-x86-wayland-only-glibc-fork-final.log). vfork/posix_spawn/clone3, SIGCHLD delivery, waitid and full process-group/32-bit Linux process semantics are still missing."
+    },
+    {
+      "id": "signals",
+      "requiredBy": "64-bit Unix host and 32-bit WoW64",
+      "requirement": "rt_sigaction with SA_SIGINFO|SA_ONSTACK|SA_RESTART, sigaltstack, rt_sigreturn, user signal frames with complete x86-64/32-bit register, segment and FPU/XSAVE context; per-thread masks and pending sets; cross-thread tgkill and cross-process kill; interruption of blocking syscalls; SIGSEGV/SIGILL/SIGFPE/SIGBUS/SIGUSR1/SIGUSR2/SIGCHLD delivery.",
+      "status": "missing",
+      "evidence": "docs/linux-signals.md states custom sigaction handlers and userspace signal frames are unsupported. syscall.c implements only rt_sigprocmask, signalfd, kill/tgkill restricted to the caller and default-fatal termination. Wine's dlls/ntdll/unix/signal_x86_64.c installs SIGSEGV, SIGILL, SIGFPE, SIGBUS, SIGTRAP, SIGUSR1 and SIGINT handlers with SA_SIGINFO|SA_ONSTACK|SA_RESTART and reads/writes the full ucontext."
+    },
+    {
+      "id": "threads-tls-futex",
+      "requiredBy": "64-bit Unix host and 32-bit WoW64",
+      "requirement": "CLONE_THREAD plus CLONE_SETTLS/CLONE_CHILD_SETTID/CLONE_CHILD_CLEARTID, futex wait/wake (private/shared, robust list), set_robust_list, per-thread FS and GS bases, arch_prctl ARCH_SET_FS/GET_FS/SET_GS/GET_GS.",
+      "status": "partial",
+      "evidence": "Clone-thread, futex, robust-list and per-thread FS/GS bases exist. Commit 2c1cee22 (landed during preparation) adds ARCH_SET_GS/GET_GS and int 0x80 set_thread_area/get_thread_area using per-thread GDT TLS descriptors. Wine's signal_x86_64.c sets the TEB with ARCH_SET_GS and alloc_fs_sel calls set_thread_area; compat signal frames remain missing."
+    },
+    {
+      "id": "x86-compat-mode",
+      "requiredBy": "32-bit Windows/WoW64 only",
+      "requirement": "32-bit ring-3 execution inside an x86-64 Linux process (CS=0x23, data/stack SS=0x2B, 64-bit CS=0x33), far transfers in both directions, save/restore of compat registers and segment state, compat-aware exception/signal delivery, and low-4GiB mappings for 32-bit PE modules and wow64cpu.",
+      "status": "partial",
+      "evidence": "Commit 2c1cee22 (landed during preparation) adds Linux-style GDT selectors, usermode_enter_compat32, int 0x80 acceptance from CS=0x23 and CS=0x33, set/get_thread_area using per-thread GDT TLS slots, ARCH_SET_GS and an x86_compat32 selftest. There is no OS Wine/runtime acceptance yet: far-transfer/context-switch handling, low-4GiB mapping, modify_ldt and compat signal delivery remain to verify or implement. Wine's dlls/wow64cpu/cpu.c requires wow64cpu below 4 GiB and uses ljmp/iretq between 0x23 and cs64_sel; Wine hardcodes cs32_sel=0x23 for Linux."
+    },
+    {
+      "id": "int80-set-thread-area-ldt",
+      "requiredBy": "32-bit Windows/WoW64 only",
+      "requirement": "int 0x80 compat syscall ABI, including calls made from 64-bit code: SYS_set_thread_area (243) and SYS_modify_ldt (123), with per-thread LDT entries, descriptor allocation and base/limit handling for the 32-bit TEB FS selector.",
+      "status": "partial",
+      "evidence": "Wine 11.0 dlls/ntdll/unix/signal_x86_64.c defines alloc_fs_sel() using int $0x80 with eax=0xf3 (set_thread_area) and modify_ldt() using eax=0x7b. Commit 2c1cee22 implements int 0x80 from CS=0x23 and CS=0x33 and set_thread_area/get_thread_area via per-thread GDT TLS slots, plus ARCH_SET_GS. modify_ldt (eax=0x7b) and an LDT are still not implemented (x86_compat.h states this); selector allocation and base/limit semantics still need Wine-level validation."
+    },
+    {
+      "id": "mmap-low-address",
+      "requiredBy": "32-bit Windows/WoW64",
+      "requirement": "mmap/mprotect/mremap/madvise that honor MAP_FIXED below 4 GiB, support PROT_NONE, shared file mappings and large reserved regions, and let the loader place i386 PE modules and wow64cpu in the low 32-bit address range.",
+      "status": "partial",
+      "evidence": "mmap, mprotect, mremap, madvise and MAP_FIXED support exist, but no low-address or Wine layout test has been run. New WoW64 refuses a wow64cpu image above 4 GiB (dlls/wow64cpu/cpu.c BTCpuProcessInit)."
+    },
+    {
+      "id": "unix-sockets-server",
+      "requiredBy": "64-bit Unix host",
+      "requirement": "AF_UNIX filesystem sockets (bind/connect/listen/accept), SCM_RIGHTS fd passing, SO_PASSCRED/peer credentials, server directory ownership/mode checks and fcntl record locks for wineserver and its clients.",
+      "status": "partial",
+      "evidence": "AF_UNIX sockets, socketpair, SCM_RIGHTS and record locks exist. Wine's dlls/ntdll/unix/server.c checks the server directory owner and rejects group/other permissions, uses SO_PASSCRED when available, and requires 0700 directory semantics. No Wine server has exercised these paths; uid/mode/umask semantics remain to verify."
+    },
+    {
+      "id": "procfs-and-dev",
+      "requiredBy": "64-bit Unix host and 32-bit WoW64",
+      "requirement": "At minimum /proc/self/exe, /proc/self/maps, /proc/self/stat, /proc/self/status, /proc/mounts, /proc/cpuinfo, /proc/stat, /proc/uptime, /proc/meminfo, /proc/<pid>/stat, /proc/<pid>/task/<tid>/stat and /dev/null; other files must degrade without aborting.",
+      "status": "partial",
+      "evidence": "The Linux ABI special-cases /proc/self/maps and /proc/thread-self/maps and emulates /dev/null. It has no general procfs. Wine's loader/main.c uses /proc/self/exe to locate its build tree and shared libraries; ntdll/unix and the server also read the other listed files."
+    },
+    {
+      "id": "posix-file-semantics",
+      "requiredBy": "64-bit Unix host",
+      "requirement": "A writable per-user prefix with 0700 directory creation, ownership/mode/umask reporting, chmod, rename/unlink, file-backed mmap, fsync and Unix path length; read-only /system/wine tree.",
+      "status": "partial",
+      "evidence": "The VFS exposes these operations for the Linux persona, but mode/ownership are single-credential/informational in places (fchmod is a no-op) and Wine refuses a server directory not owned by the user or accessible by others. This must be exercised during prefix creation."
+    },
+    {
+      "id": "xwayland-display",
+      "requiredBy": "GUI tests only",
+      "requirement": "A working XWayland server with an X11 socket and the X11 client libraries, or a verified Wayland Wine driver, plus input/window integration.",
+      "status": "missing",
+      "evidence": "The repository has XWayland dependency pins and build scripts but no verified XWayland runtime or X11-client test in a gate. docs/support-matrix.json records no XWayland/D-Bus Tier 1 baseline. The G5 GUI tests cannot run until this and the X11 Wine driver exist."
+    },
+    {
+      "id": "fonts",
+      "requiredBy": "GUI tests and SteamSetup UI only",
+      "requirement": "FreeType + fontconfig and at least one packaged font family accessible to Wine.",
+      "status": "missing",
+      "evidence": "The repository contains FreeType sources but no verified Wine font path or packaged font set for the Linux runtime. Console tests do not need it; the NSIS GUI installer does."
+    }
+  ],
+  "explicitlyOutOfScopeForMinimal": [
+    "NTSync (Linux 6.14+ ioctl interface); Wine 11.0 falls back to futex synchronization on a 6.8 UAPI baseline.",
+    "userfaultfd write watches (optional optimization).",
+    "OpenGL/Vulkan/DXVK/Proton/wined3d (G6 only; the minimal GUI and installer use GDI/User32).",
+    "Audio, printers, scanners, USB, udev, D-Bus device enumeration, Kerberos, GnuTLS and networking stack integration (Steam S3/network is a separate follow-up).",
+    "winedbg/ptrace/process_vm_readv unless needed for acceptance.",
+    "Windows 16-bit applications, WinRT, .NET/Mono and MSHTML/Gecko for the minimal probes."
+  ],
+  "testPrograms": {
+    "buildScript": "scripts/build-win32-wine-tests.ps1",
+    "sourceDirectory": "tests/win32",
+    "buildOutputDirectory": "build/win32-wine-tests",
+    "deterministicLinkerFlag": "/Brepro",
+    "toolchain": "LLVM clang 23.1.6 + lld-link + llvm-dlltool on this Windows host; no CRT, no Windows SDK and no 32-bit MinGW compiler",
+    "definitions": [
+      {
+        "id": "win32-console-x86_64",
+        "file": "wine-console-x86_64.exe",
+        "architecture": "x86_64",
+        "peMachine": "IMAGE_FILE_MACHINE_AMD64",
+        "subsystem": "console",
+        "sha256": "56EAB7CCDACA1183C79057A41983BA79EAD0BB3DE58DFA6158341DDCCC406994",
+        "size": 2048,
+        "imports": [
+          "KERNEL32.dll:ExitProcess",
+          "KERNEL32.dll:GetStdHandle",
+          "KERNEL32.dll:WriteFile"
+        ],
+        "run": "wine <testDir>/wine-console-x86_64.exe",
+        "expectedStdout": "wine wow64 console test PASS",
+        "expectedExitCode": 0,
+        "gate": "G3 Wine feasibility"
+      },
+      {
+        "id": "win32-console-i386",
+        "file": "wine-console-i386.exe",
+        "architecture": "x86",
+        "peMachine": "IMAGE_FILE_MACHINE_I386",
+        "subsystem": "console",
+        "sha256": "F53B7CD4FE23AC9F0A51393F192A274F9FB6EF0CE784881881802758EDF45622",
+        "size": 2560,
+        "imports": [
+          "KERNEL32.dll:ExitProcess",
+          "KERNEL32.dll:GetStdHandle",
+          "KERNEL32.dll:WriteFile"
+        ],
+        "run": "wine <testDir>/wine-console-i386.exe",
+        "expectedStdout": "wine wow64 console test PASS",
+        "expectedExitCode": 0,
+        "gate": "G5 32-bit Windows/WoW64 sub-gate (S1)"
+      },
+      {
+        "id": "win32-gui-x86_64",
+        "file": "wine-gui-x86_64.exe",
+        "architecture": "x86_64",
+        "peMachine": "IMAGE_FILE_MACHINE_AMD64",
+        "subsystem": "gui",
+        "sha256": "D8BA70E0D37B9378FB7F5953D67D087A56425C1EE31FAE02C3808633164E8E15",
+        "size": 3072,
+        "imports": [
+          "KERNEL32.dll:CloseHandle",
+          "KERNEL32.dll:CreateFileA",
+          "KERNEL32.dll:ExitProcess",
+          "KERNEL32.dll:GetModuleHandleA",
+          "KERNEL32.dll:WriteFile",
+          "USER32.dll:CreateWindowExA",
+          "USER32.dll:DestroyWindow",
+          "USER32.dll:DispatchMessageA",
+          "USER32.dll:GetMessageA",
+          "USER32.dll:PostQuitMessage",
+          "USER32.dll:SetTimer",
+          "USER32.dll:ShowWindow",
+          "USER32.dll:TranslateMessage",
+          "USER32.dll:UpdateWindow"
+        ],
+        "run": "wine <testDir>/wine-gui-x86_64.exe",
+        "expectedMarkerFile": "wine-gui-test.marker",
+        "expectedMarkerText": "wine wow64 gui test PASS",
+        "expectedWindowVisibleMs": 1500,
+        "expectedExitCode": 0,
+        "gate": "G3 Wine feasibility with XWayland"
+      },
+      {
+        "id": "win32-gui-i386",
+        "file": "wine-gui-i386.exe",
+        "architecture": "x86",
+        "peMachine": "IMAGE_FILE_MACHINE_I386",
+        "subsystem": "gui",
+        "sha256": "25C926D3917788D480367738A8238CE6A86E998D4A37EBCB200010A0B67E0D6D",
+        "size": 3072,
+        "imports": [
+          "KERNEL32.dll:CloseHandle",
+          "KERNEL32.dll:CreateFileA",
+          "KERNEL32.dll:ExitProcess",
+          "KERNEL32.dll:GetModuleHandleA",
+          "KERNEL32.dll:WriteFile",
+          "USER32.dll:CreateWindowExA",
+          "USER32.dll:DestroyWindow",
+          "USER32.dll:DispatchMessageA",
+          "USER32.dll:GetMessageA",
+          "USER32.dll:PostQuitMessage",
+          "USER32.dll:SetTimer",
+          "USER32.dll:ShowWindow",
+          "USER32.dll:TranslateMessage",
+          "USER32.dll:UpdateWindow"
+        ],
+        "run": "wine <testDir>/wine-gui-i386.exe",
+        "expectedMarkerFile": "wine-gui-test.marker",
+        "expectedMarkerText": "wine wow64 gui test PASS",
+        "expectedWindowVisibleMs": 1500,
+        "expectedExitCode": 0,
+        "gate": "G5 32-bit Windows/WoW64 sub-gate (S1)"
+      }
+    ]
+  },
+  "acceptance": {
+    "state": "console-profile-built-outside-os-no-os-runtime-acceptance",
+    "stages": [
+      {
+        "id": "W0",
+        "name": "host artifacts",
+        "status": "passed-on-host",
+        "criteria": "Four minimal PE probes build deterministically with verified machine type, subsystem and undecorated imports; pinned Wine tarball hash verified. All four PEs also ran natively on the Windows host (32-bit through Windows WoW64).",
+        "evidence": "scripts/build-win32-wine-tests.ps1 and build/win32-wine-tests/manifest.json"
+      },
+      {
+        "id": "W0b",
+        "name": "Wine 11.0 console-only build plus WSL2 Linux smoke",
+        "status": "passed-outside-os",
+        "criteria": "Pinned Wine 11.0 configures, builds, installs and packages with the expected new-WoW64 module layout; wine-11.0, x86_64 console and i386 console probes pass on the WSL2 Linux host.",
+        "evidence": "build/wine-wow64/wine-11.0-wow64-console-only.tar.gz, build/wine-wow64/build-manifest-console-only.txt, build/wine-wow64/wsl-runtime-smoke.log"
+      },
+      {
+        "id": "W1",
+        "name": "G3 dynamic glibc",
+        "status": "passed-single-thread-gate",
+        "criteria": "Dynamic glibc 2.39 ld.so + shared libs run under the OS Linux ABI; the linux-glibc-dynamic gate passed twice at commit 8e521ba2 and the initial fork/exec/wait slice passed the linux-glibc-fork gate at 92ab9610. Threads, user signal frames and full process/signal semantics are still pending.",
+        "evidence": "docs/evidence/linux-glibc-dynamic/20261224-225953.md; docs/evidence/linux-glibc-fork/20261224-233815.md"
+      },
+      {
+        "id": "W2",
+        "name": "Linux ABI for Wine",
+        "status": "blocked",
+        "criteria": "process-creation, signals, threads-tls-futex, mmap-low-address, unix-sockets-server, procfs-and-dev and posix-file-semantics requirements pass with dedicated tests."
+      },
+      {
+        "id": "W3",
+        "name": "Wine 64-bit console in OS",
+        "status": "blocked",
+        "criteria": "Pinned Wine 11.0 starts under the OS with a per-user wow64 prefix; win32-console-x86_64 prints the marker and exits 0 cleanly (no wineserver left behind)."
+      },
+      {
+        "id": "W4",
+        "name": "Wine 64-bit GUI in OS",
+        "status": "blocked",
+        "criteria": "win32-gui-x86_64 shows a real window through XWayland, writes wine-gui-test.marker, exits 0 and captures evidence."
+      },
+      {
+        "id": "W5",
+        "name": "Wine 32-bit Windows console via new WoW64",
+        "status": "blocked",
+        "criteria": "win32-console-i386 runs in the same 64-bit prefix under new WoW64, prints the marker, exits 0; 32-bit TEB FS/LDT and set_thread_area/modify_ldt have passed kernel tests."
+      },
+      {
+        "id": "W6",
+        "name": "Wine 32-bit Windows GUI via new WoW64",
+        "status": "blocked",
+        "criteria": "win32-gui-i386 displays a real window through XWayland, writes the marker and exits 0."
+      },
+      {
+        "id": "W7",
+        "name": "SteamSetup S2",
+        "status": "blocked",
+        "criteria": "Exact SHA-256 7D3654531C32D941B8CAE81C4137FC542172BFA9635F169CB392F245A0A12BCB installer executes under Wine, creates the expected files and registry, and uninstalls; per docs/targets/steam-setup.md. Not achieved."
+      }
+    ]
+  },
+  "blockers": [
+    "Wine 11.0 console-only build succeeded and passed x86_64/i386 console probes inside the isolated WSL2 Linux builder, but no Wine has run under the OS Linux ABI. W3 and W5 remain blocked.",
+    "G3 runtime/ABI: the dynamic glibc gate is committed (8e521ba2) and an initial fork/exec/wait slice passed its gate (92ab9610), but Wine still needs vfork/posix_spawn/clone3, SIGCHLD delivery, user signal frames, cross-thread signals and full thread/TLS/GS semantics; no Wine process has run under the OS.",
+    "New-WoW64 kernel interface is partial: commit 2c1cee22 adds compat32 entry, set/get_thread_area GDT TLS, ARCH_SET_GS and int 0x80 from 64-bit code; modify_ldt/LDT, compat signal delivery and OS-level verification remain.",
+    "The xwayland-gui Wine profile has not been built; no verified XWayland runtime, X11 Wine driver or font package exists. GUI probes and SteamSetup GUI cannot run yet.",
+    "No Wine process has been executed under the OS; W3-W6 evidence does not exist and the WSL2 pull is build/Linux-host validation only.",
+    "SteamSetup itself has not been run. It is an i386 NSIS installer that additionally needs the Win32 GUI/installer stack; its S2 acceptance remains blocked until W5/W6 and then S2 are recorded."
+  ],
+  "notAProvenClaim": "The Wine 11.0 console-only package and WSL2 smoke do not establish that Wine runs under the OS or that SteamSetup works. SteamSetup support is blocked and unverified."
+}
