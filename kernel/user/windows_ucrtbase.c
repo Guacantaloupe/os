@@ -621,6 +621,81 @@ UCRT_API size_t __cdecl strnlen(const char *text, size_t maximum) {
     return length;
 }
 
+static int ucrt_byte_in_set(unsigned char value, const char *set) {
+    while (*set) {
+        if ((unsigned char)*set == value) return 1;
+        ++set;
+    }
+    return 0;
+}
+
+UCRT_API size_t __cdecl strspn(const char *text, const char *set) {
+    size_t count = 0;
+    while (text[count] && ucrt_byte_in_set((unsigned char)text[count], set))
+        ++count;
+    return count;
+}
+
+UCRT_API size_t __cdecl strcspn(const char *text, const char *set) {
+    size_t count = 0;
+    while (text[count] && !ucrt_byte_in_set((unsigned char)text[count], set))
+        ++count;
+    return count;
+}
+
+UCRT_API char *__cdecl strpbrk(const char *text, const char *set) {
+    while (*text) {
+        if (ucrt_byte_in_set((unsigned char)*text, set))
+            return (char *)text;
+        ++text;
+    }
+    return 0;
+}
+
+static char *ucrt_strtok_next;
+
+UCRT_API char *__cdecl strtok(char *text, const char *delimiters) {
+    char *cursor = text ? text : ucrt_strtok_next;
+    if (!cursor) return 0;
+    while (*cursor && ucrt_byte_in_set((unsigned char)*cursor, delimiters))
+        ++cursor;
+    if (!*cursor) {
+        ucrt_strtok_next = 0;
+        return 0;
+    }
+    char *token = cursor;
+    while (*cursor && !ucrt_byte_in_set((unsigned char)*cursor, delimiters))
+        ++cursor;
+    if (*cursor) {
+        *cursor++ = 0;
+        ucrt_strtok_next = cursor;
+    } else {
+        ucrt_strtok_next = 0;
+    }
+    return token;
+}
+
+UCRT_API char *__cdecl strerror(int error) {
+    switch (error) {
+    case 0: return "No error";
+    case UCRT_ENOENT: return "No such file or directory";
+    case UCRT_EIO: return "Input/output error";
+    case UCRT_EBADF: return "Bad file descriptor";
+    case UCRT_ENOMEM: return "Cannot allocate memory";
+    case UCRT_EACCES: return "Permission denied";
+    case UCRT_EEXIST: return "File exists";
+    case UCRT_EXDEV: return "Invalid cross-device link";
+    case UCRT_ENOTDIR: return "Not a directory";
+    case UCRT_EINVAL: return "Invalid argument";
+    case UCRT_ENOSPC: return "No space left on device";
+    case UCRT_EROFS: return "Read-only file system";
+    case UCRT_ERANGE: return "Numerical result out of range";
+    case UCRT_ENAMETOOLONG: return "File name too long";
+    case UCRT_EILSEQ: return "Illegal byte sequence";
+    default: return "Unknown error";
+    }
+}
+
 /* ------------------------------------------------------------------ */
 /* Wide-character strings and memory                                   */
 /* ------------------------------------------------------------------ */
@@ -1407,6 +1482,29 @@ UCRT_API long __cdecl ftell(void *stream) {
     return (long)position;
 }
 
+UCRT_API int __cdecl fgetpos(void *stream, long long *position) {
+    if (!position) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
+    long value = ftell(stream);
+    if (value < 0) return -1;
+    *position = (long long)value;
+    return 0;
+}
+
+UCRT_API int __cdecl fsetpos(void *stream, const long long *position) {
+    if (!position) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return -1;
+    }
+    if (*position < 0 || *position > 0x7FFFFFFFLL) {
+        ucrt_errno_value = UCRT_ERANGE;
+        return -1;
+    }
+    return fseek(stream, (long)*position, 0) == 0 ? 0 : -1;
+}
+
 UCRT_API void __cdecl rewind(void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
     if (!file) {
@@ -1521,6 +1619,17 @@ UCRT_API int __cdecl fputc(int character, void *stream) {
     char byte = (char)(unsigned char)character;
     ucrt_writer_write(&writer, &byte, 1U);
     return writer.failed ? -1 : (int)(unsigned char)character;
+}
+
+UCRT_API void __cdecl perror(const char *prefix) {
+    ucrt_stream_t *stream = ucrt_stream_resolve(__acrt_iob_func(2));
+    if (!stream) return;
+    if (prefix && *prefix) {
+        (void)fputs(prefix, stream);
+        (void)fputs(": ", stream);
+    }
+    (void)fputs(strerror(ucrt_errno_value), stream);
+    (void)fputc('\n', stream);
 }
 
 UCRT_API int __cdecl putchar(int character) {

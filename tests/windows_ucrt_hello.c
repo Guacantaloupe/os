@@ -651,6 +651,58 @@ static const char *ucrt_wide_input_check(void) {
     return 0;
 }
 
+static const char *ucrt_utility_check(void) {
+    if (strspn("abc123", "abc") != 3) return "strspn";
+    if (strcspn("abc123", "123") != 3) return "strcspn";
+    char *found = strpbrk("hello", "l");
+    if (!found || *found != 'l') return "strpbrk";
+    if (strpbrk("hello", "xyz") != 0) return "strpbrk absent";
+    char tokens[] = "alpha,beta;gamma";
+    if (strcmp(strtok(tokens, ",;"), "alpha") != 0) return "strtok first";
+    if (strcmp(strtok(0, ",;"), "beta") != 0) return "strtok second";
+    if (strcmp(strtok(0, ",;"), "gamma") != 0) return "strtok third";
+    if (strtok(0, ",;") != 0) return "strtok end";
+    if (strcmp(strerror(EINVAL), "Invalid argument") != 0)
+        return "strerror";
+    if (strcmp(strerror(9999), "Unknown error") != 0)
+        return "strerror unknown";
+    _set_errno(EINVAL);
+    perror("ucrt utility perror");
+    _set_errno(0);
+
+    static const char path[] = "/ext/ucrt-utility.txt";
+    FILE *file = fopen(path, "w+");
+    if (!file) return "utility create";
+    if (fputs("abcdef", file) < 0) {
+        fclose(file);
+        return "utility write";
+    }
+    rewind(file);
+    if (fgetc(file) != 'a') {
+        fclose(file);
+        return "utility first character";
+    }
+    long long position = 0;
+    if (fgetpos(file, &position) != 0) {
+        fclose(file);
+        return "fgetpos";
+    }
+    if (fgetc(file) != 'b') {
+        fclose(file);
+        return "utility second character";
+    }
+    if (fsetpos(file, &position) != 0) {
+        fclose(file);
+        return "fsetpos";
+    }
+    if (fgetc(file) != 'b') {
+        fclose(file);
+        return "fsetpos verification";
+    }
+    if (fclose(file) != 0) return "utility close";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -720,6 +772,9 @@ int main(int argc, char **argv) {
     const char *wide_input_error = ucrt_wide_input_check();
     if (wide_input_error) return fail(wide_input_error);
     printf("ucrt features: wide input\n");
+    const char *utility_error = ucrt_utility_check();
+    if (utility_error) return fail(utility_error);
+    printf("ucrt features: utility\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");
