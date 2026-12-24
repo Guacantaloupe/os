@@ -1462,6 +1462,53 @@ UCRT_API int __cdecl fgetc(void *stream) {
     return (int)character;
 }
 
+UCRT_API int __cdecl getc(void *stream) {
+    return fgetc(stream);
+}
+
+UCRT_API int __cdecl getchar(void) {
+    return fgetc(__acrt_iob_func(0));
+}
+
+UCRT_API uint16_t __cdecl fgetwc(void *stream) {
+    int character = fgetc(stream);
+    if (character < 0) return 0xFFFFU;
+    if (character > 0x7F) {
+        ucrt_errno_value = UCRT_EILSEQ;
+        return 0xFFFFU;
+    }
+    return (uint16_t)character;
+}
+
+UCRT_API uint16_t __cdecl getwc(void *stream) {
+    return fgetwc(stream);
+}
+
+UCRT_API uint16_t __cdecl getwchar(void) {
+    return fgetwc(__acrt_iob_func(0));
+}
+
+UCRT_API wchar_t * __cdecl fgetws(wchar_t *buffer, int count,
+                                  void *stream) {
+    if (!buffer || count <= 0) {
+        ucrt_errno_value = UCRT_EINVAL;
+        return 0;
+    }
+    int length = 0;
+    while (length < count - 1) {
+        uint16_t character = fgetwc(stream);
+        if (character == 0xFFFFU) {
+            ucrt_stream_t *file = ucrt_stream_resolve(stream);
+            if (length == 0 || (file && file->error)) return 0;
+            break;
+        }
+        buffer[length++] = (wchar_t)character;
+        if (character == (uint16_t)'\n') break;
+    }
+    buffer[length] = 0;
+    return buffer;
+}
+
 UCRT_API int __cdecl fputc(int character, void *stream) {
     ucrt_stream_t *file = ucrt_stream_resolve(stream);
     if (!file || !(file->flags & UCRT_STREAM_WRITE)) {

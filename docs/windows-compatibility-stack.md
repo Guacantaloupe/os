@@ -377,7 +377,7 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 147 functions: the 38 functions imported by the work-order hello, plus
+  exports 153 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
@@ -387,7 +387,8 @@ compatibility. The machine-readable component inventory is
   `wprintf`, `vwprintf`, `fwprintf`, `vfwprintf`, the public narrow formatters
   `printf`, `vprintf`, `fprintf`, `vfprintf`, `sprintf`, `vsprintf`, `snprintf`,
   `vsnprintf`, the output helpers `fputwc`, `fputws`, `putchar`, `putwc`,
-  `putwchar`, and the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
+  `putwchar`, the input helpers `fgetwc`, `fgetws`, `getc`, `getchar`, `getwc`,
+  `getwchar`, and the file-stream functions `fopen`, `fclose`, `fputs`, `fgets`, `fread`, `fgetc`,
   `fputc`, `feof`, `ferror`, `fseek`, `ftell`, `rewind`, `clearerr`, `qsort`,
   `bsearch`, `atoi`, `atol`, `atoll`, `strtol`, `strtoul`, `strtoll`, `strtoull`,
   `strtod`, `strtof`, `atof`, `_errno`, `_get_errno`, and `_set_errno`, plus the
@@ -419,7 +420,7 @@ compatibility. The machine-readable component inventory is
   and seek/position/error-flag handling using
   fopen/fclose/fputs/fgets/fread/fgetc/fputc/fprintf/fwrite/fseek/ftell/rewind/
   clearerr and feof/ferror); the program prints `ucrt features: puts`,
-  `ucrt features: fwrite`, `ucrt features: wide strings`, `ucrt features: snprintf`, `ucrt features: wide format`, `ucrt features: wide stream`, `ucrt features: output helpers`, `ucrt features: tls`,
+  `ucrt features: fwrite`, `ucrt features: wide strings`, `ucrt features: snprintf`, `ucrt features: wide format`, `ucrt features: wide stream`, `ucrt features: output helpers`, `ucrt features: wide input`, `ucrt features: tls`,
   `ucrt features: tls callback`, `ucrt features: file io`,
   `ucrt features: file seek`, `ucrt features: qsort`, `ucrt features: float`,
   `ucrt features: convert`, `ucrt features: errno`, `ucrt features: strtod`,
@@ -533,7 +534,8 @@ compatibility. The machine-readable component inventory is
 - The UCRT now exports the buffer-based wide formatters `swprintf`,
   `vswprintf`, `_snwprintf`, `_vsnwprintf` and `__stdio_common_vswprintf`
   (130 exports at that round; the wide-stream, public-stdio and output-helper
-  additions below bring the total to 147); the stdio API-set forwards all five. `ucrt_writer_t` gains
+  output-helper and wide-input additions below bring the total to 153); the
+  stdio API-set forwards all five. `ucrt_writer_t` gains
   a 16-bit wide-buffer mode and `ucrt_writer_write_wide`, while a separate
   `ucrt_wide_format` parses wide format strings and reuses the existing
   integer/float/string helpers. In the wide functions, `%s` and `%c` read wide
@@ -560,7 +562,8 @@ compatibility. The machine-readable component inventory is
 - The UCRT wide-stream path now implements `__stdio_common_vfwprintf` and
   exports the public wrappers `wprintf`, `vwprintf`, `fwprintf` and
   `vfwprintf` (134 exports at that round; the public-stdio and output-helper
-  additions below bring the total to 147); the stdio API-set forwards all four public
+  output-helper and wide-input additions below bring the total to 153); the
+  stdio API-set forwards all four public
   wrappers and already forwarded the low-level entry. `ucrt_writer_t` adds a
   wide stream mode (`wide_mode=2`) with `ucrt_writer_init_wide_stream`: narrow
   helper bytes go directly to the existing stream writer, while wide code
@@ -587,7 +590,8 @@ compatibility. The machine-readable component inventory is
 - The UCRT now exports public narrow formatting wrappers `printf`, `vprintf`,
   `fprintf`, `vfprintf`, `sprintf`, `vsprintf`, `snprintf` and `vsnprintf`
   (142 exports at that round; the output-helper addition below brings the
-  total to 147); the stdio API-set forwards all eight. Each wrapper
+  total to 153 after the output-helper and wide-input additions below); the
+  stdio API-set forwards all eight. Each wrapper
   delegates to the existing `__stdio_common_vfprintf` or
   `__stdio_common_vsprintf`: `printf`/`vprintf` use the stdout stream from
   `__acrt_iob_func(1)`, `fprintf`/`vfprintf` use the caller stream,
@@ -606,12 +610,12 @@ compatibility. The machine-readable component inventory is
   directly execute these eight public wrappers; the link probe validates
   import resolution and the build validates exports/forwarders; `sprintf` and
   `vsprintf` use `SIZE_MAX` without overflow checking; no `_snprintf`/
-  `_vsnprintf`, `getchar`, `scanf` family or other public stdio names;
+  `_vsnprintf`, `scanf` family or other public stdio names;
   existing formatting and locale limits remain; UCRT remains dedicated
   test-image staging; AArch64 Win32/UCRT is not built.
 - The UCRT now exports the output helpers `fputwc`, `fputws`, `putchar`,
-  `putwc` and `putwchar` (147 exports total); the stdio API-set forwards all
-  five. `putchar` calls the existing `fputc` on stdout. `fputwc`, `putwc` and
+  `putwc` and `putwchar` (147 exports at that round; the wide-input addition
+  below brings the total to 153); the stdio API-set forwards all five. `putchar` calls the existing `fputc` on stdout. `fputwc`, `putwc` and
   `putwchar` use the wide stream writer for one code unit, mapping non-ASCII
   units to `?`; `fputws` iterates a NUL-terminated wide string and writes it
   through the same wide stream. Errors return `WEOF` (`0xFFFF`). The real
@@ -625,11 +629,32 @@ compatibility. The machine-readable component inventory is
   pass2.log, serial-ucrt-output-helpers-pass1.log and pass2.log,
   build-evidence.txt, `build/ucrt-output-helpers-build.log`, and
   `build/ucrt-output-helpers-hello-build.log`. Limits: wide-character output is
-  ASCII-only and maps other units to `?`; no `fgetwc`/`fgetws`/`getwchar` input,
-  stream orientation/encoding state or locale; `fputwc`/`putwc`/`putwchar`
-  report only `WEOF` on error; `putwc`/`putwchar` lack separate runtime imports;
-  no `_putws` alias; UCRT remains test-image staging; AArch64 Win32/UCRT is not
-  built.
+  ASCII-only and maps other units to `?`; wide input is described below;
+  stream orientation/encoding state or locale is absent; `fputwc`/`putwc`/
+  `putwchar` report only `WEOF` on error; `putwc`/`putwchar` lack separate
+  runtime imports; no `_putws` alias; UCRT remains test-image staging; AArch64
+  Win32/UCRT is not built.
+- The UCRT now exports the input helpers `fgetwc`, `fgetws`, `getwc`,
+  `getwchar`, `getc` and `getchar` (153 exports total); the stdio API-set
+  forwards all six. `fgetwc` calls the existing `fgetc`, returns `WEOF` at EOF,
+  and sets EILSEQ and returns `WEOF` for bytes above 0x7F. `fgetws` reads
+  through `fgetwc` until newline or count-1 wide units and appends a NUL;
+  `getwc`/`getwchar` reuse the wide read and `getc`/`getchar` reuse `fgetc` for
+  stdin/files. The real hello's `ucrt_wide_input_check` writes
+  `/ext/ucrt-wide-input.txt`, verifies two `fgetws` lines plus EOF, rewinds and
+  checks `fgetwc`/`getwc`/`getc`/`fgetc`, then prints
+  `ucrt features: wide input`; the hello imports `fgetc`, `fgetwc`, `fgetws`
+  and `getc`, and the remaining names are covered by exports/API-set
+  validation. Two full QEMU runs passed the new marker and prior UCRT/M9/M10
+  markers with no failure marker or panic. Evidence:
+  `build/ucrt-wide-input/run-ucrt-wide-input-pass1.log` and pass2.log,
+  serial-ucrt-wide-input-pass1.log and pass2.log, build-evidence.txt,
+  `build/ucrt-wide-input-build.log`, and `build/ucrt-wide-input-hello-build.log`.
+  Limits: ASCII C-locale read only; bytes above 0x7F return WEOF/EILSEQ; fgetws
+  widens narrow bytes one-for-one; getchar/getwchar depend on stdin and were not
+  runtime-tested; no `ungetwc`/`ungetc`, `wscanf`/`fwscanf`, stream
+  orientation/encoding state or locale; UCRT remains test-image staging; AArch64
+  Win32/UCRT is not built.
 - The Win32 file subset now includes `CreateDirectoryW/A` and
   `RemoveDirectoryW/A`, backed by new native Win32 directory syscalls. The
   boot-time PE Win32 smoke process has read/write scope on `/ext`; it verifies

@@ -606,6 +606,51 @@ static const char *ucrt_output_helper_check(void) {
     return 0;
 }
 
+static const char *ucrt_wide_input_check(void) {
+    static const char path[] = "/ext/ucrt-wide-input.txt";
+    FILE *file = fopen(path, "w");
+    if (!file) return "wide input create";
+    if (fputs("alpha\nbeta\n", file) < 0) {
+        fclose(file);
+        return "wide input write";
+    }
+    if (fclose(file) != 0) return "wide input close";
+    file = fopen(path, "r");
+    if (!file) return "wide input open";
+    wchar_t line[16];
+    if (!fgetws(line, 16, file) || wcscmp(line, L"alpha\n") != 0) {
+        fclose(file);
+        return "fgetws alpha";
+    }
+    if (!fgetws(line, 16, file) || wcscmp(line, L"beta\n") != 0) {
+        fclose(file);
+        return "fgetws beta";
+    }
+    if (fgetws(line, 16, file) != 0) {
+        fclose(file);
+        return "fgetws eof";
+    }
+    rewind(file);
+    if (fgetwc(file) != L'a') {
+        fclose(file);
+        return "fgetwc";
+    }
+    if (getwc(file) != L'l') {
+        fclose(file);
+        return "getwc";
+    }
+    if (getc(file) != 'p') {
+        fclose(file);
+        return "getc";
+    }
+    if (fgetc(file) != 'h') {
+        fclose(file);
+        return "fgetc";
+    }
+    if (fclose(file) != 0) return "wide input close read";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -672,6 +717,9 @@ int main(int argc, char **argv) {
     const char *output_helper_error = ucrt_output_helper_check();
     if (output_helper_error) return fail(output_helper_error);
     printf("ucrt features: output helpers\n");
+    const char *wide_input_error = ucrt_wide_input_check();
+    if (wide_input_error) return fail(wide_input_error);
+    printf("ucrt features: wide input\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");
