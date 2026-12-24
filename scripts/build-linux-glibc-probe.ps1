@@ -1,9 +1,11 @@
 param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
-    [switch]$Dynamic
+    [switch]$Dynamic,
+    [switch]$ForkProbe
 )
 
 $ErrorActionPreference = 'Stop'
+if ($ForkProbe -and -not $Dynamic) { throw '-ForkProbe requires -Dynamic.' }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $root
 $output = [IO.Path]::GetFullPath($OutputDirectory)
@@ -151,11 +153,18 @@ if ($Dynamic) {
     $source = Join-Path $root 'tests/linux_glibc_dynamic_probe.c'
     $image = Join-Path $output 'glibc-dynamic-probe.elf'
     $compileLog = Join-Path $output 'glibc-dynamic-probe-build.log'
+    if ($ForkProbe) {
+        $source = Join-Path $root 'tests/linux_glibc_fork_probe.c'
+        $image = Join-Path $output 'glibc-fork-probe.elf'
+        $compileLog = Join-Path $output 'glibc-fork-probe-build.log'
+    }
     $compileArguments = @(
         '--target=x86_64-unknown-linux-gnu', "--sysroot=$sysroot",
         '-fPIE', '-pie', '-fno-stack-protector', '-O2', '-static-libgcc',
-        '-o', $image, $source, '-lm', '-fuse-ld=lld'
+        '-o', $image, $source
     )
+    if (-not $ForkProbe) { $compileArguments += '-lm' }
+    $compileArguments += '-fuse-ld=lld'
 } else {
     $source = Join-Path $root 'tests/linux_glibc_probe.c'
     $image = Join-Path $output 'glibc-probe.elf'
@@ -196,7 +205,7 @@ if ($Dynamic) {
         -not $interpreterMatch.Success -or
         $fileHeaders -notmatch 'Type: SharedObject' -or
         $neededLibraries -notmatch 'libc\.so\.6' -or
-        $neededLibraries -notmatch 'libm\.so\.6') {
+        (-not $ForkProbe -and $neededLibraries -notmatch 'libm\.so\.6')) {
         throw 'The glibc probe is not a dynamic PIE image with PT_INTERP and shared libraries.'
     }
     $interpreter = $interpreterMatch.Groups[1].Value
@@ -221,7 +230,11 @@ $manifest = @(
     "Interpreter: $interpreter"
 )
 if ($Dynamic) {
-    $manifest += 'Shared libraries: libc.so.6 libm.so.6 ld-linux-x86-64.so.2'
+    if ($ForkProbe) {
+        $manifest += 'Shared libraries: libc.so.6 ld-linux-x86-64.so.2'
+    } else {
+        $manifest += 'Shared libraries: libc.so.6 libm.so.6 ld-linux-x86-64.so.2'
+    }
     $runtime = Join-Path $output 'runtime'
     New-Item -ItemType Directory -Force -Path $runtime | Out-Null
     $runtimeFiles = @(
@@ -244,7 +257,7 @@ if ($Dynamic) {
     $runtimeManifest | Set-Content -LiteralPath (Join-Path $runtime 'glibc-runtime.manifest.txt') -Encoding ascii
     Write-Output "Staged dynamic glibc runtime tree: $runtime"
 }
-$manifestName = if ($Dynamic) { 'glibc-dynamic-probe.manifest.txt' } else { 'glibc-probe.manifest.txt' }
+$manifestName = if ($ForkProbe) { 'glibc-fork-probe.manifest.txt' } elseif ($Dynamic) { 'glibc-dynamic-probe.manifest.txt' } else { 'glibc-probe.manifest.txt' }
 $manifest | Set-Content -LiteralPath (Join-Path $output $manifestName) -Encoding ascii
 Write-Output "Built $manifestKind glibc probe: $image"
 Write-Output "Interpreter: $interpreter"

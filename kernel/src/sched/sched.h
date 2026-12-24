@@ -106,6 +106,13 @@ int sched_kill_user_thread_locked(uint64_t id);
 int sched_kill_user_group_locked(uint64_t group_id);
 /* Caller holds the scheduler lock; terminate every group member except keep. */
 int sched_kill_user_group_except_locked(uint64_t group_id, thread_t *keep);
+#if defined(__x86_64__)
+struct thread_linux_process;
+/* Caller holds the scheduler lock and owns child_process (refs == 1). */
+thread_t *thread_create_linux_fork_locked(
+    thread_t *parent, const thread_linux_clone_context_t *context,
+    uint64_t fs_base, struct thread_linux_process *child_process);
+#endif
 void lwip_sys_thread_exit_locked(thread_t *thread);
 void cherryusb_osal_thread_exit_locked(thread_t *thread);
 void acpica_os_thread_exit_locked(thread_t *thread);

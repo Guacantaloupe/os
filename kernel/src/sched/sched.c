@@ -1534,6 +1534,60 @@ thread_t *thread_create_linux_clone_locked(
 #endif
 }
 
+#if defined(__x86_64__)
+/* Fork creates a new thread group in a private address space. The caller has
+ * already cloned the Linux process resources and supplied a one-reference
+ * process object whose pml4 is the child address space. Linux children keep
+ * running if their parent exits, so the scheduler's parent_id ownership tree
+ * deliberately remains empty here; wait4 bookkeeping lives in the syscall
+ * layer keyed by the child's pid (its thread-group id). */
+thread_t *thread_create_linux_fork_locked(
+    thread_t *parent, const thread_linux_clone_context_t *context,
+    uint64_t fs_base, thread_linux_process_t *child_process) {
+    if (!parent || !context || !parent->linux_process || !child_process ||
+        parent->address_space || !child_process->pml4 ||
+        child_process->pml4 == vmm_kernel_pml4() ||
+        child_process->refs != 1 || !context->rip ||
+        !context->rsp || !vmm_user_exec_ok(child_process->pml4, context->rip) ||
+        !vmm_user_range_ok(child_process->pml4, context->rsp - 1, 1, 1))
+        return 0;
+    uint32_t user_slots = 0;
+    for (int i = 0; i < thread_count; ++i) {
+        thread_t *member = threads[i];
+        if (!member->user_rip || member->state == THREAD_DEAD) continue;
+        ++user_slots;
+    }
+    if (user_slots >= THREAD_USER_TABLE_LIMIT ||
+        thread_table_slot_available_locked() != 0) return 0;
+    thread_t *child = thread_alloc("linux-fork");
+    if (!child) return 0;
+    child->pml4 = child_process->pml4;
+    child->group_id = child->id;
+    child->cpu_affinity_mask = parent->cpu_affinity_mask;
+    child->group_vruntime = parent->group_vruntime;
+    child->parent_id = 0;
+    child->user_rip = context->rip;
+    child->user_rsp = context->rsp;
+    child->user_rflags = context->rflags | 2U;
+    child->fs_base = fs_base;
+    child->gs_base = parent->gs_base;
+    child->syscall_personality = THREAD_SYSCALL_LINUX_X86_64;
+    child->linux_process = child_process;
+    child->linux_clone_context = *context;
+    child->linux_clone_context.rflags |= 2U;
+    child->linux_clone_resume = 1;
+    memcpy(child->linux_prctl_name, parent->linux_prctl_name,
+           sizeof(child->linux_prctl_name));
+    child->linux_prctl_name_set = parent->linux_prctl_name_set;
+    child->linux_prctl_dumpable = parent->linux_prctl_dumpable;
+    child->linux_prctl_no_new_privs = parent->linux_prctl_no_new_privs;
+    memcpy(child->fp_state, parent->fp_state, sizeof(child->fp_state));
+    child->linux_signal_mask = parent->linux_signal_mask;
+    threads[thread_count++] = child;
+    return child;
+}
+#endif
+
 #if defined(__aarch64__)
 thread_t *thread_create_linux_aarch64_clone_locked(
     thread_t *parent, const thread_linux_aarch64_clone_frame_t *frame,

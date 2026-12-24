@@ -52,6 +52,12 @@ int vmm_kernel_stack_guard_fault(void *base, uint64_t size, uint64_t address);
  * space, with an empty user half. */
 uint64_t vmm_kernel_pml4(void);
 uint64_t vmm_create_addrspace(void);
+#if defined(__x86_64__)
+/* Copy a Linux user address space for fork: owned pages get fresh frames,
+ * unowned shared leaves (for example MAP_SHARED or framebuffer mappings)
+ * stay aliased. Returns 0 on success and stores the new PML4. */
+int vmm_clone_user_addrspace(uint64_t parent_pml4, uint64_t *child_pml4_out);
+#endif
 /* Atomically validate an unmapped user range, then map contiguous frames. */
 int vmm_map_user_range(uint64_t pml4, uint64_t virt, uint64_t phys,
                        uint64_t pages, int writable);

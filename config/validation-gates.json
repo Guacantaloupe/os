@@ -455,6 +455,93 @@
           ]
         }
       ]
+    },
+    {
+      "id": "linux-glibc-fork",
+      "phase": "G3",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel, the pinned glibc 2.39 dynamic fork/exec/wait probe and its boot-module runtime tree, and current x86-64 Wayland, then run the Wayland-only profile twice. Required markers prove fork with a separate address space, wait exit status, execve of a static Linux fixture, child getppid and the existing Wayland acceptance. vfork/posix_spawn/clone3 and user signal frames remain missing; no Wine, WoW64 or SteamSetup claim.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-fork-gate-kernel"
+          ]
+        },
+        {
+          "name": "build-glibc-fork-probe",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-linux-glibc-probe.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-fork-probe",
+            "-Dynamic",
+            "-ForkProbe"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "glibc-fork-and-wayland-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-wayland-qemu.ps1",
+            "-WaylandOnly",
+            "-WaitSeconds",
+            "420",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/x86-glibc-fork-gate-kernel/kernel.elf",
+            "-LinuxSmokeImage",
+            "build/x86-glibc-fork-probe/glibc-fork-probe.elf",
+            "-GlibcRuntimeDirectory",
+            "build/x86-glibc-fork-probe/runtime",
+            "-StageLabel",
+            "glibc-fork"
+          ],
+          "requiredMarkers": [
+            "glibc fork probe: fork PASS",
+            "glibc fork probe: wait exit status 42 PASS",
+            "Linux execve argv/envp: PASS",
+            "glibc fork probe: fork[+]exec[+]wait child PASS",
+            "glibc fork probe: child getppid PASS",
+            "glibc fork probe: PASS",
+            "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
     }
   ]
 }

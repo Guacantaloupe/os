@@ -477,6 +477,65 @@ uint64_t vmm_create_addrspace(void) {
 
 #define USER_SPACE_TOP 0x0000800000000000ULL
 
+/* Levels: 3 = PML4, 2 = PDPT, 1 = PD, 0 = PT with page leaves. The caller
+ * holds vmm_lock. User-owned leaves are copied into new frames; non-owned
+ * leaves (shared file/device mappings) keep their physical frame. Huge
+ * leaves are rejected until a Linux caller needs them. */
+static int clone_user_table_locked(uint64_t parent_table, uint64_t child_table,
+                                   int level) {
+    uint64_t *parent = table_at(parent_table);
+    uint64_t *child = table_at(child_table);
+    uint64_t limit = level == 3 ? 256U : 512U;
+    for (uint64_t i = 0; i < limit; ++i) {
+        uint64_t entry = parent[i];
+        if (!(entry & ENTRY_PRESENT)) continue;
+        if (level == 0) {
+            if (entry & ENTRY_LARGE) return -1;
+            if (entry & ENTRY_OWNED) {
+                if (user_owned_pages >= VMM_USER_OWNED_PAGE_LIMIT) return -1;
+                uint64_t frame = pmm_alloc_user_frames(1);
+                if (!frame) return -1;
+                memcpy((void *)pmm_phys_to_virt(frame),
+                       (const void *)pmm_phys_to_virt(entry & ADDR_MASK),
+                       PAGE_SIZE);
+                child[i] = frame | ENTRY_PRESENT |
+                           (entry & (ENTRY_USER | ENTRY_WRITABLE |
+                                     ENTRY_NO_EXECUTE | ENTRY_OWNED |
+                                     ENTRY_MMIO_FLAGS));
+                user_owned_pages++;
+            } else {
+                child[i] = (entry & ~ENTRY_OWNED);
+            }
+        } else {
+            if (!(entry & ENTRY_USER) || (entry & ENTRY_LARGE)) return -1;
+            if (user_table_pages >= VMM_USER_TABLE_PAGE_LIMIT) return -1;
+            uint64_t frame = pmm_alloc_user_frames(1);
+            if (!frame) return -1;
+            user_table_pages++;
+            child[i] = frame | ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_USER;
+            if (clone_user_table_locked(entry & ADDR_MASK, frame,
+                                        level - 1) != 0) return -1;
+        }
+    }
+    return 0;
+}
+
+int vmm_clone_user_addrspace(uint64_t parent, uint64_t *child_out) {
+    if (!parent || parent == pml4_phys || !child_out) return -1;
+    *child_out = 0;
+    uint64_t child = vmm_create_addrspace();
+    if (!child) return -1;
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    int result = clone_user_table_locked(parent, child, 3);
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    if (result != 0) {
+        vmm_destroy_addrspace(child);
+        return -1;
+    }
+    *child_out = child;
+    return 0;
+}
+
 static int user_page_mapped(uint64_t pml4, uint64_t virt) {
     uint64_t *table = table_at(pml4);
     for (int shift = 39; shift >= 12; shift -= 9) {

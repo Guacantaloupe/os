@@ -816,6 +816,17 @@ static int linux_signalfd4(thread_t *thread, uint64_t fd_argument,
     return (int)fd;
 }
 
+#if defined(__x86_64__)
+static void linux_x86_64_mark_signal_exit(thread_t *thread,
+                                          uint32_t signal_number);
+#else
+static void linux_x86_64_mark_signal_exit(thread_t *thread,
+                                          uint32_t signal_number) {
+    (void)thread;
+    (void)signal_number;
+}
+#endif
+
 static int linux_signal_queue(thread_t *thread, int64_t pid,
                               uint32_t signal_number, int thread_directed) {
     if (!thread || !thread->linux_process) return -LINUX_ESRCH;
@@ -832,16 +843,20 @@ static int linux_signal_queue(thread_t *thread, int64_t pid,
      * signals below, apply their default action when they are unblocked.
      * Exit statuses use the shell convention 128 + signal. SIGKILL is
      * unmaskable even if state was inherited or otherwise corrupted. */
-    if (signal_number == LINUX_SIGKILL)
+    if (signal_number == LINUX_SIGKILL) {
+        linux_x86_64_mark_signal_exit(thread, signal_number);
         thread_exit_group_with_status((int32_t)(128U + signal_number));
+    }
 
     uint64_t bit = 1ULL << (signal_number - 1U);
     if (!(thread->linux_signal_mask & bit)) {
         if (signal_number == LINUX_SIGINT ||
             signal_number == LINUX_SIGABRT ||
-            signal_number == LINUX_SIGTERM)
+            signal_number == LINUX_SIGTERM) {
+            linux_x86_64_mark_signal_exit(thread, signal_number);
             thread_exit_group_with_status(
                 (int32_t)(128U + signal_number));
+        }
         return -LINUX_EOPNOTSUPP;
     }
 
@@ -10766,10 +10781,528 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                               uint64_t a5, uint64_t a6,
                                               thread_x86_64_syscall_frame_t *saved_regs);
 
+/* Minimal Linux fork/wait bookkeeping. Records live forked children from fork
+ * until their parent reaps them. The scheduler remains the authority for
+ * thread liveness; this table only remembers parentage and exit status. */
+#define LINUX_CHILD_TRACK_LIMIT 128U
+#define LINUX_WAIT_RUSAGE_BYTES 144U
+#define LINUX_WAIT_WNOHANG 0x00000001U
+
+typedef struct {
+    uint64_t pid;
+    uint64_t ppid;
+    uint32_t wait_status;
+    uint8_t used;
+    uint8_t exited;
+} linux_child_record_t;
+
+static linux_child_record_t linux_child_records[LINUX_CHILD_TRACK_LIMIT];
+static spinlock_t linux_child_lock = SPINLOCK_INIT;
+
+static uint64_t linux_x86_64_tgid(const thread_t *thread) {
+    return thread && thread->group_id ? thread->group_id : (thread ? thread->id : 0);
+}
+
+static int linux_wait_exit_status(uint64_t code) {
+    return (int)((code & 0xffULL) << 8);
+}
+
+static int linux_wait_signal_status(uint64_t signal_number) {
+    return (int)(signal_number & 0x7fULL);
+}
+
+static int linux_child_has_free_slot(void) {
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    int found = 0;
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        if (!linux_child_records[i].used) {
+            found = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+    return found;
+}
+
+static int linux_child_register(uint64_t pid, uint64_t ppid) {
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        if (linux_child_records[i].used) continue;
+        linux_child_records[i].pid = pid;
+        linux_child_records[i].ppid = ppid;
+        linux_child_records[i].wait_status = 0;
+        linux_child_records[i].used = 1;
+        linux_child_records[i].exited = 0;
+        spin_unlock_irqrestore(&linux_child_lock, flags);
+        return 0;
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+    return -1;
+}
+
+static void linux_child_remove(uint64_t pid) {
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        if (linux_child_records[i].used &&
+            linux_child_records[i].pid == pid)
+            linux_child_records[i].used = 0;
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+}
+
+static int linux_group_alive(uint64_t group_id) {
+    if (!group_id) return 0;
+    sched_lock();
+    int quiesced = sched_user_thread_quiesced_locked(group_id);
+    sched_unlock();
+    return !quiesced;
+}
+
+/* Orphaned children have no waitable parent in this OS (there is no pid 1).
+ * Their zombies are reaped lazily here; live orphans simply lose their ppid. */
+static void linux_child_orphan_dead_parents(void) {
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        uint64_t pid = 0, ppid = 0;
+        int used = 0;
+        uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+        if (linux_child_records[i].used) {
+            pid = linux_child_records[i].pid;
+            ppid = linux_child_records[i].ppid;
+            used = 1;
+        }
+        spin_unlock_irqrestore(&linux_child_lock, flags);
+        if (!used || !ppid || linux_group_alive(ppid)) continue;
+        flags = spin_lock_irqsave(&linux_child_lock);
+        linux_child_record_t *record = &linux_child_records[i];
+        if (record->used && record->pid == pid && record->ppid == ppid) {
+            if (record->exited) record->used = 0;
+            else record->ppid = 0;
+        }
+        spin_unlock_irqrestore(&linux_child_lock, flags);
+    }
+}
+
+static void linux_child_detach_children(uint64_t ppid) {
+    if (!ppid) return;
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        linux_child_record_t *record = &linux_child_records[i];
+        if (!record->used || record->ppid != ppid) continue;
+        if (record->exited) record->used = 0;
+        else record->ppid = 0;
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+}
+
+static void linux_child_mark_exited(uint64_t pid, int wait_status) {
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        linux_child_record_t *record = &linux_child_records[i];
+        if (!record->used || record->pid != pid) continue;
+        record->wait_status = (uint32_t)wait_status;
+        record->exited = 1;
+        break;
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+    linux_child_orphan_dead_parents();
+}
+
+static void linux_x86_64_mark_signal_exit(thread_t *thread,
+                                          uint32_t signal_number) {
+    if (!thread) return;
+    uint64_t tgid = linux_x86_64_tgid(thread);
+    linux_child_mark_exited(tgid, linux_wait_signal_status(signal_number));
+    linux_child_detach_children(tgid);
+}
+
+/* Release a partially or fully populated fork process that never became a
+ * thread. The scheduler owns this cleanup once the child is published. */
+static void linux_fork_process_abandon(thread_linux_process_t *child) {
+    if (!child) return;
+    uint64_t vfs_flags = linux_vfs_lock_acquire();
+    for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd) {
+        if (child->fds[fd]) {
+            (void)vfs_close(child->fds[fd]);
+            child->fds[fd] = 0;
+        }
+        if (child->dir_fds[fd]) {
+            (void)vfs_closedir(child->dir_fds[fd]);
+            child->dir_fds[fd] = 0;
+        }
+        if (child->sockets[fd]) {
+            thread_linux_socket_t *retired =
+                linux_socket_drop_locked(child->sockets[fd]);
+            child->sockets[fd] = 0;
+            if (retired) linux_socket_close_deferred(retired);
+        }
+        if (child->epolls[fd]) {
+            thread_linux_epoll_t *epoll = child->epolls[fd];
+            child->epolls[fd] = 0;
+            if (linux_epoll_drop(epoll)) kfree(epoll);
+        }
+        if (child->eventfds[fd]) {
+            thread_linux_eventfd_t *eventfd = child->eventfds[fd];
+            child->eventfds[fd] = 0;
+            if (linux_eventfd_drop(eventfd)) kfree(eventfd);
+        }
+    }
+    if (child->mmaps) {
+        for (uint32_t slot = 0; slot < child->mmap_capacity; ++slot) {
+            if (!child->mmaps[slot].backing_file) continue;
+            (void)vfs_close(child->mmaps[slot].backing_file);
+            child->mmaps[slot].backing_file = 0;
+        }
+    }
+    linux_vfs_lock_release(vfs_flags);
+    kfree(child->mmaps);
+    kfree(child);
+}
+
+/* Snapshot the parent's Linux process resources into an independent process
+ * object. The caller holds the new (empty) address space and has frozen the
+ * parent's VM modifications with linux_mmap_busy_begin(). The child gets its
+ * own open-file table (with retained references), its own mmap metadata and a
+ * fresh brk accounting, matching fork semantics. */
+static thread_linux_process_t *linux_fork_process(
+    thread_linux_process_t *parent, uint64_t child_pml4) {
+    if (!parent || !child_pml4) return 0;
+    thread_linux_process_t *child = kmalloc(sizeof(*child));
+    if (!child) return 0;
+    memset(child, 0, sizeof(*child));
+    child->pml4 = child_pml4;
+    child->refs = 1;
+
+    memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
+    memcpy(child->vfs_path_root, parent->vfs_path_root,
+           sizeof(child->vfs_path_root));
+    memcpy(child->vfs_path_data_roots, parent->vfs_path_data_roots,
+           sizeof(child->vfs_path_data_roots));
+    memcpy(child->vfs_read_roots, parent->vfs_read_roots,
+           sizeof(child->vfs_read_roots));
+    memcpy(child->vfs_exec_roots, parent->vfs_exec_roots,
+           sizeof(child->vfs_exec_roots));
+    memcpy(child->vfs_write_roots, parent->vfs_write_roots,
+           sizeof(child->vfs_write_roots));
+    child->vfs_read_root_count = parent->vfs_read_root_count;
+    child->vfs_exec_root_count = parent->vfs_exec_root_count;
+    child->vfs_write_root_count = parent->vfs_write_root_count;
+    child->vfs_scoped_roots_enabled = parent->vfs_scoped_roots_enabled;
+    child->stdio_open_mask = parent->stdio_open_mask;
+    child->vfs_rights = parent->vfs_rights;
+    child->network_rights = parent->network_rights;
+    child->display_allowed = parent->display_allowed;
+    child->input_allowed = parent->input_allowed;
+    child->session_credential_allowed = parent->session_credential_allowed;
+    child->wayland_socket_rights = parent->wayland_socket_rights;
+    child->display_mapped = 0;
+    child->display_mapping_base = 0;
+    child->brk_base = parent->brk_base;
+    child->brk_current = parent->brk_current;
+    child->brk_limit = parent->brk_limit;
+    child->brk_pages = parent->brk_pages;
+    child->wayland_socket_trace = parent->wayland_socket_trace;
+    child->locked_page_count = parent->locked_page_count;
+    memcpy(child->locked_pages, parent->locked_pages,
+           sizeof(child->locked_pages));
+    /* Pending signals are not inherited across fork. */
+
+    uint64_t mmap_flags = spin_lock_irqsave(&parent->mmap_lock);
+    uint32_t capacity = parent->mmap_capacity;
+    child->mmap_count = parent->mmap_count;
+    child->mmap_pages = parent->mmap_pages;
+    child->mmap_next_address = parent->mmap_next_address;
+    child->mmap_generation = parent->mmap_generation;
+    spin_unlock_irqrestore(&parent->mmap_lock, mmap_flags);
+    if (capacity) {
+        child->mmaps = kmalloc((size_t)capacity * sizeof(*child->mmaps));
+        if (!child->mmaps) {
+            kfree(child);
+            return 0;
+        }
+        memset(child->mmaps, 0, (size_t)capacity * sizeof(*child->mmaps));
+        child->mmap_capacity = capacity;
+        mmap_flags = spin_lock_irqsave(&parent->mmap_lock);
+        int mmap_failed = parent->mmap_capacity != capacity;
+        for (uint32_t i = 0; !mmap_failed && i < capacity; ++i) {
+            child->mmaps[i] = parent->mmaps[i];
+            if (child->mmaps[i].backing_file &&
+                vfs_file_retain(child->mmaps[i].backing_file) != 0) {
+                child->mmaps[i].backing_file = 0;
+                mmap_failed = 1;
+            }
+        }
+        spin_unlock_irqrestore(&parent->mmap_lock, mmap_flags);
+        if (mmap_failed) {
+            linux_fork_process_abandon(child);
+            return 0;
+        }
+    }
+    uint64_t fd_flags = spin_lock_irqsave(&parent->lock);
+    int fd_failed = 0;
+    for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd) {
+        child->fd_open_flags[fd] = parent->fd_open_flags[fd];
+        child->fd_flags[fd] = parent->fd_flags[fd];
+        if (parent->fds[fd]) {
+            if (vfs_file_retain(parent->fds[fd]) != 0) {
+                fd_failed = 1;
+                break;
+            }
+            child->fds[fd] = parent->fds[fd];
+        } else if (parent->dir_fds[fd]) {
+            if (vfs_dir_retain(parent->dir_fds[fd]) != 0) {
+                fd_failed = 1;
+                break;
+            }
+            child->dir_fds[fd] = parent->dir_fds[fd];
+        } else if (parent->sockets[fd]) {
+            if (linux_socket_reference_add(parent->sockets[fd]) != 0) {
+                fd_failed = 1;
+                break;
+            }
+            child->sockets[fd] = parent->sockets[fd];
+        } else if (parent->epolls[fd]) {
+            if (linux_epoll_retain(parent->epolls[fd]) != 0) {
+                fd_failed = 1;
+                break;
+            }
+            child->epolls[fd] = parent->epolls[fd];
+        } else if (parent->eventfds[fd]) {
+            if (linux_eventfd_retain(parent->eventfds[fd]) != 0) {
+                fd_failed = 1;
+                break;
+            }
+            child->eventfds[fd] = parent->eventfds[fd];
+        }
+    }
+    spin_unlock_irqrestore(&parent->lock, fd_flags);
+    if (fd_failed) {
+        linux_fork_process_abandon(child);
+        return 0;
+    }
+    return child;
+}
+
+static uint64_t linux_x86_64_fork(thread_t *t, uint64_t flags,
+                                  uint64_t child_stack, uint64_t parent_tid,
+                                  uint64_t child_tid, uint64_t tls,
+                                  const thread_x86_64_syscall_frame_t *raw) {
+    if (!t || !raw || !t->linux_process || t->address_space ||
+        t->user_compat32 ||
+        t->syscall_personality != THREAD_SYSCALL_LINUX_X86_64)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    thread_linux_process_t *parent = t->linux_process;
+    /* Keep clone's supported fork flags; sharing selections (CLONE_VM/FS/
+     * FILES/SIGHAND/THREAD/PARENT/VFORK) are not fork and remain unsupported
+     * until their semantics are implemented. */
+    const uint64_t allowed = LINUX_X86_64_CLONE_CHILD_SETTID |
+        LINUX_X86_64_CLONE_CHILD_CLEARTID |
+        LINUX_X86_64_CLONE_PARENT_SETTID |
+        LINUX_X86_64_CLONE_SETTLS;
+    uint64_t signal_number = flags & 0xffULL;
+    if ((flags & ~allowed & ~0xffULL) != 0 || signal_number > 64)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (t->linux_exec_reap_process) {
+        linux_retry_exec_reap(t);
+        if (t->linux_exec_reap_process)
+            return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    }
+    if ((flags & LINUX_X86_64_CLONE_PARENT_SETTID) &&
+        ((parent_tid & 3U) ||
+         !user_range(t, parent_tid, sizeof(uint32_t), 1)))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    if ((flags & (LINUX_X86_64_CLONE_CHILD_SETTID |
+                  LINUX_X86_64_CLONE_CHILD_CLEARTID)) &&
+        ((child_tid & 3U) ||
+         !user_range(t, child_tid, sizeof(uint32_t), 1)))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    if ((flags & LINUX_X86_64_CLONE_SETTLS) &&
+        tls >= 0x0000800000000000ULL)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (parent->display_mapped)
+        return (uint64_t)(int64_t)-LINUX_EOPNOTSUPP;
+    if (child_stack &&
+        ((child_stack & 15U) != 0 || child_stack >= 0x0000800000000000ULL ||
+         !user_range(t, child_stack - 1, 1, 1)))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+
+    thread_linux_clone_context_t context = {
+        .rbx = raw->rbx, .rbp = raw->rbp,
+        .r12 = raw->r12, .r13 = raw->r13,
+        .r14 = raw->r14, .r15 = raw->r15,
+        .rdi = raw->rdi, .rsi = raw->rsi, .rdx = raw->rdx,
+        .r10 = raw->r10, .r8 = raw->r8, .r9 = raw->r9,
+        .rip = raw->rcx,
+        .rsp = child_stack ? child_stack : t->syscall_rsp,
+        .rflags = raw->r11,
+    };
+    if (!context.rip || context.rsp < PAGE_SIZE ||
+        context.rsp >= 0x0000800000000000ULL ||
+        !vmm_user_exec_ok(parent->pml4, context.rip) ||
+        !vmm_user_range_ok(parent->pml4, context.rsp - 1, 1, 1))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    if (!linux_child_has_free_slot())
+        return (uint64_t)(int64_t)-LINUX_EAGAIN;
+
+    if (linux_mmap_busy_begin(parent) != 0)
+        return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    uint64_t child_pml4 = 0;
+    if (vmm_clone_user_addrspace(parent->pml4, &child_pml4) != 0) {
+        linux_mmap_busy_clear(parent);
+        return (uint64_t)(int64_t)-LINUX_ENOMEM;
+    }
+    thread_linux_process_t *child_process =
+        linux_fork_process(parent, child_pml4);
+    linux_mmap_busy_clear(parent);
+    if (!child_process) {
+        vmm_destroy_addrspace(child_pml4);
+        return (uint64_t)(int64_t)-LINUX_ENOMEM;
+    }
+
+    uint64_t fs_base = (flags & LINUX_X86_64_CLONE_SETTLS)
+        ? tls : t->fs_base;
+    sched_lock();
+    thread_t *child = thread_create_linux_fork_locked(
+        t, &context, fs_base, child_process);
+    if (!child) {
+        sched_unlock();
+        linux_fork_process_abandon(child_process);
+        vmm_destroy_addrspace(child_pml4);
+        return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    }
+    if (linux_child_register(child->id, linux_x86_64_tgid(t)) != 0) {
+        (void)sched_kill_user_thread_locked(child->id);
+        sched_unlock();
+        return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    }
+    uint32_t tid = (uint32_t)child->id;
+    int tid_failed = 0;
+    if ((flags & LINUX_X86_64_CLONE_PARENT_SETTID) &&
+        copy_to_user_sched_locked(t, parent_tid, &tid, sizeof(tid)) != 0)
+        tid_failed = 1;
+    if (!tid_failed && (flags & LINUX_X86_64_CLONE_CHILD_SETTID)) {
+        /* The active CR3 is still the parent's. Owned child pages were copied
+         * during fork, so a generic copy_to_user would corrupt the parent's
+         * copy. Address the child frame through the direct map; an unowned
+         * shared mapping keeps the same physical frame in both spaces. */
+        uint64_t child_phys = 0;
+        if (vmm_user_owned_phys(child->pml4, child_tid, 1, &child_phys) == 0) {
+            uint32_t value = tid;
+            memcpy((void *)pmm_phys_to_virt(child_phys), &value, sizeof(value));
+        } else if (copy_to_user_sched_locked(t, child_tid, &tid,
+                                             sizeof(tid)) != 0) {
+            tid_failed = 1;
+        }
+    }
+    if (tid_failed) {
+        linux_child_remove(child->id);
+        (void)sched_kill_user_thread_locked(child->id);
+        sched_unlock();
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    }
+    if (flags & LINUX_X86_64_CLONE_CHILD_CLEARTID)
+        child->linux_clear_tid_address = child_tid;
+    child->linux_signal_mask = t->linux_signal_mask;
+    child->state = THREAD_READY;
+    sched_unlock();
+    return tid;
+}
+
+static uint64_t linux_x86_64_getppid(thread_t *t) {
+    if (!t || !t->linux_process) return 0;
+    uint64_t ppid = 0;
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        linux_child_record_t *record = &linux_child_records[i];
+        if (record->used && record->pid == linux_x86_64_tgid(t)) {
+            ppid = record->ppid;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+    if (ppid && !linux_group_alive(ppid)) return 0;
+    return ppid;
+}
+
+static int linux_wait_requested_pid(int64_t requested, uint64_t child_pid) {
+    /* Process-group waits are approximated as "any child" until setpgid /
+     * process groups exist; pid > 0 and -1 are exact. */
+    if (requested > 0) return (uint64_t)requested == child_pid;
+    return requested == -1 || requested == 0 || requested < -1;
+}
+
+static uint64_t linux_x86_64_wait4(thread_t *t, uint64_t a1, uint64_t a2,
+                                   uint64_t a3, uint64_t a4) {
+    if (!t || !t->linux_process) return (uint64_t)(int64_t)-LINUX_EINVAL;
+    int64_t requested = (int64_t)a1;
+    const uint64_t supported = 1U | 2U | 8U | 0x20000000U |
+                               0x40000000U | 0x80000000U;
+    if (requested < INT32_MIN || requested > INT32_MAX ||
+        (a3 & ~supported))
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (a2 && !user_range(t, a2, sizeof(int32_t), 1))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    if (a4 && !user_range(t, a4, LINUX_WAIT_RUSAGE_BYTES, 1))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    int nohang = (a3 & LINUX_WAIT_WNOHANG) != 0;
+    uint64_t parent_tgid = linux_x86_64_tgid(t);
+    for (;;) {
+        linux_child_orphan_dead_parents();
+        uint64_t child_pid = 0;
+        uint32_t wait_status = 0;
+        int exited = 0, found = 0;
+        uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+        for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+            linux_child_record_t *record = &linux_child_records[i];
+            if (!record->used || record->ppid != parent_tgid ||
+                !linux_wait_requested_pid(requested, record->pid))
+                continue;
+            child_pid = record->pid;
+            wait_status = record->wait_status;
+            exited = record->exited != 0;
+            found = 1;
+            break;
+        }
+        spin_unlock_irqrestore(&linux_child_lock, flags);
+        if (!found) return (uint64_t)(int64_t)-LINUX_ECHILD;
+        if (!exited && linux_group_alive(child_pid)) {
+            if (nohang) return 0;
+            sched_sleep_ticks(1);
+            continue;
+        }
+        if (!exited) {
+            /* The group died without a recorded exit syscall (for example a
+             * user fault): report SIGSEGV rather than hanging the parent. */
+            wait_status = (uint32_t)linux_wait_signal_status(11);
+            linux_child_mark_exited(child_pid, (int)wait_status);
+            linux_child_detach_children(child_pid);
+        } else if (linux_group_alive(child_pid)) {
+            /* exit_group has been requested but a CPU is still switching the
+             * last threads out; do not report the child as reaped yet. */
+            if (nohang) return 0;
+            sched_sleep_ticks(1);
+            continue;
+        }
+        int32_t status = (int32_t)wait_status;
+        if (a2 && copy_to_user(t, a2, &status, sizeof(status)) != 0)
+            return (uint64_t)(int64_t)-LINUX_EFAULT;
+        if (a4) {
+            uint8_t zero_rusage[LINUX_WAIT_RUSAGE_BYTES] = {0};
+            if (copy_to_user(t, a4, zero_rusage, sizeof(zero_rusage)) != 0)
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+        }
+        linux_child_detach_children(child_pid);
+        linux_child_remove(child_pid);
+        return child_pid;
+    }
+}
+
 static uint64_t linux_x86_64_clone(thread_t *t, uint64_t flags,
                                   uint64_t child_stack, uint64_t parent_tid,
                                   uint64_t child_tid, uint64_t tls,
                                   const thread_x86_64_syscall_frame_t *raw) {
+    if (!(flags & LINUX_X86_64_CLONE_THREAD))
+        return linux_x86_64_fork(t, flags, child_stack, parent_tid,
+                                 child_tid, tls, raw);
     const uint64_t required = LINUX_X86_64_CLONE_VM |
         LINUX_X86_64_CLONE_FS | LINUX_X86_64_CLONE_FILES |
         LINUX_X86_64_CLONE_SIGHAND | LINUX_X86_64_CLONE_THREAD;
@@ -14682,7 +15215,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         return t->group_id ? t->group_id : t->id;
     case LINUX_X86_64_SYS_GETPPID:
         /* Boot-launched Linux tasks have the kernel as their parent. */
-        return 0;
+        return linux_x86_64_getppid(t);
     case LINUX_X86_64_SYS_GETTID:
         return t->id;
     case LINUX_X86_64_SYS_SET_ROBUST_LIST:
@@ -14838,23 +15371,23 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         return copy_to_user(t, a2, &resolution, sizeof(resolution)) == 0
                    ? 0 : (uint64_t)(int64_t)-LINUX_EFAULT;
     }
-    case LINUX_X86_64_SYS_EXIT:
+    case LINUX_X86_64_SYS_EXIT: {
+        linux_child_mark_exited(linux_x86_64_tgid(t),
+                                linux_wait_exit_status(a1));
         thread_exit_linux();
-    case LINUX_X86_64_SYS_WAIT4: {
-        int64_t pid = (int64_t)a1;
-        const uint32_t supported = 1U | 2U | 8U | 0x20000000U |
-                                   0x40000000U | 0x80000000U;
-        if (pid < INT32_MIN || pid > INT32_MAX || (a3 & ~supported))
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
-        return (uint64_t)(int64_t)-LINUX_ECHILD;
     }
+    case LINUX_X86_64_SYS_WAIT4:
+        return linux_x86_64_wait4(t, a1, a2, a3, a4);
     case LINUX_X86_64_SYS_WAITID: {
         const uint32_t supported = 1U | 2U | 4U | 8U | 0x01000000U;
         if (a1 > 2 || (a4 & ~supported) || !(a4 & (2U | 4U | 8U)))
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         return (uint64_t)(int64_t)-LINUX_ECHILD;
     }
-    case LINUX_X86_64_SYS_EXIT_GROUP:
+    case LINUX_X86_64_SYS_EXIT_GROUP: {
+        uint64_t tgid = linux_x86_64_tgid(t);
+        linux_child_mark_exited(tgid, linux_wait_exit_status(a1));
+        linux_child_detach_children(tgid);
         if (t->name && strcmp(t->name, "linux-mlibc") == 0)
             kprintf("mlibc: dynamic sample exited with status %lu\n", a1);
         if (t->name && strcmp(t->name, "linux-sdl3-framebuffer") == 0)
@@ -14864,6 +15397,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (t->name && strcmp(t->name, "linux-dbus-send-smoke") == 0)
             kprintf("dbus-send-smoke: exited with status %lu\n", a1);
         thread_exit_group_with_status((int32_t)(uint32_t)a1);
+    }
     default:
         return (uint64_t)(int64_t)-LINUX_ENOSYS;
     }
@@ -17787,6 +18321,14 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             num == LINUX_X86_64_SYS_RECVMSG ||
             num == LINUX_X86_64_SYS_READ ||
             num == LINUX_X86_64_SYS_WRITE ||
+            /* wait4 blocks until a child changes state and must not hold the
+             * process lock across the sleep. */
+            num == LINUX_X86_64_SYS_WAIT4 ||
+            /* A fork clone builds a separate process/address space and takes
+             * the parent's descriptor lock itself; CLONE_THREAD keeps the
+             * outer process lock so thread-only clone behavior is unchanged. */
+            (num == LINUX_X86_64_SYS_CLONE &&
+             (a1 & LINUX_X86_64_CLONE_THREAD) == 0) ||
             /* Both WAIT variants can block. Futex queue operations use the
              * scheduler lock and must leave the process lock available to
              * a sibling that wakes the waiter or performs VM operations. */
