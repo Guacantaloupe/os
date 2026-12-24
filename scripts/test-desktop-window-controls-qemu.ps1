@@ -6,7 +6,8 @@ param(
     [switch]$SplitResize,
     [switch]$SettingsShortcut,
     [switch]$NotificationShortcut,
-    [switch]$FileManagerSearch
+    [switch]$FileManagerSearch,
+    [switch]$AltTab
 )
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
@@ -39,20 +40,26 @@ if ($LASTEXITCODE) { throw 'Seed creation failed' }
 if ($LASTEXITCODE) { throw 'GPT creation failed' }
 if (@([bool]$Snap, [bool]$SnapPicker, [bool]$SplitResize,
         [bool]$SettingsShortcut, [bool]$NotificationShortcut,
-        [bool]$FileManagerSearch).Where({ $_ }).Count -gt 1) { throw 'Choose one window test.' }
-$testMode = if ($FileManagerSearch) { @{ FileManagerSearchTest = $true } } `
+        [bool]$FileManagerSearch, [bool]$AltTab).Where({ $_ }).Count -gt 1) {
+    throw 'Choose one window test.'
+}
+$testMode = if ($AltTab) { @{} } `
+    elseif ($FileManagerSearch) { @{ FileManagerSearchTest = $true } } `
     elseif ($NotificationShortcut) { @{ NotificationShortcutTest = $true } } `
     elseif ($SettingsShortcut) { @{ SettingsShortcutTest = $true } } `
     elseif ($SplitResize) { @{ SplitResizeTest = $true } } `
     elseif ($SnapPicker) { @{ SnapPickerTest = $true } } `
     elseif ($Snap) { @{ WindowSnapTest = $true } } else { @{ NativeWindowControlsTest = $true } }
+$modeSwitch = if ($AltTab) { @{ AltTabOnly = $true } } else { @{ FileManagerOnly = $true } }
 & .\scripts\run-wayland-qemu.ps1 -BaseEsp $base -KernelImage $KernelImage `
     -CompositorImage (Join-Path $run 'desktop/os-wayland-framebuffer-demo.elf') `
     -WelcomeImage (Join-Path $run 'desktop/os-wayland-welcome.elf') `
     -InputMethodImage (Join-Path $run 'desktop/os-wayland-input-method.elf') `
-    -DataDisk $disk -FileManagerOnly @testMode -StageLabel "controls-$label" -WaitSeconds 240
+    -DataDisk $disk @modeSwitch @testMode -StageLabel "controls-$label" -WaitSeconds 240
 if ($LASTEXITCODE) { throw 'Desktop window/shortcut QEMU test failed' }
-if ($FileManagerSearch) {
+if ($AltTab) {
+    Write-Output "Alt+Tab/Meta+Tab task switcher test passed. Artifacts: $run"
+} elseif ($FileManagerSearch) {
     Write-Output "File Manager search and name-sort test passed. Artifacts: $run"
 } elseif ($NotificationShortcut) {
     Write-Output "Notification Center shortcut test passed. Artifacts: $run"

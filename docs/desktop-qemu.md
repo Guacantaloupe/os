@@ -11,8 +11,11 @@ The desktop starts without a test window. Use the taskbar or Meta+Space to
 launch applications; a bare Windows/Meta key tap also toggles the launcher.
 Meta+E opens File Manager, Meta+D toggles Show Desktop, Meta+I opens Settings,
 Meta+A opens Notification Center, Meta+Up toggles maximize/restore, Meta+Down
-restores a maximized window or minimizes it, and double-clicking a window title
-bar toggles maximize/restore.
+restores a maximized window or minimizes it, and Meta+Tab cycles windows in the
+task switcher overlay (Meta+Shift+Tab reverses). The task switcher stays visible
+while Meta is held and is dismissed when the last Meta key is released without
+Alt held; Alt+Tab keeps its own Alt-release dismissal. Double-clicking a window
+title bar toggles maximize/restore.
 Closing the QEMU window ends the
 session. The script builds the kernel and desktop from the current source tree
 and uses the available base ESP and build prerequisites.
@@ -62,6 +65,20 @@ per File Manager instance and is not persisted. Width/height below 480x270 hides
 the top-bar control, but the keyboard shortcut remains available. The QMP path
 covers the shortcut; the top-bar click shares the same toggle function but is
 not separately mouse-tested.
+
+The task switcher has a focused QEMU acceptance profile:
+`scripts/run-wayland-qemu.ps1 -AltTabOnly` or the wrapper
+`scripts/test-desktop-window-controls-qemu.ps1 -AltTab`. The test starts two
+isolated Welcome clients, sends three Alt+Tab cycles and releases Alt, then
+sends one Meta+Tab cycle and releases Meta. It requires four focus-cycle
+markers, focus-entry callbacks from both clients, both dismissal markers
+(`Wayland task switcher dismissed on Alt release` and
+`Wayland task switcher dismissed on Meta release`), and
+`Wayland Meta+Tab task switcher cycle`. Meta+Tab reuses the window-list
+switcher rather than a persistent thumbnail Task View; mouse/Enter selection,
+previews, pinning, reverse Shift+Meta+Tab and user-configured Meta+Tab
+precedence are not separately runtime-tested. The same base-ESP requirement
+applies.
 
 The default writable data image is `build/desktop-session/data-gpt.img`.
 It is created once and reused across sessions. To use a different existing

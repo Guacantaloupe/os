@@ -275,9 +275,12 @@ Show Desktop, Alt+Tab and Alt+Shift+Tab for window switching, Alt+F4 for
 closing, Alt+F10 for maximizing, Alt+F3 for the window menu, Alt+F7/F8 for
 moving and resizing, Meta+Left/Right for tiling, and Ctrl+Alt+Left/Right for
 switching workspaces. Meta+Up toggles maximize/restore for the focused window,
-while Meta+Down restores a maximized window and otherwise minimizes it. Meta+Up,
-Meta+Down, Meta+I, and Meta+A are reserved fallbacks outside the configurable
-table: a user-configured binding for the same chord takes precedence. The
+while Meta+Down restores a maximized window and otherwise minimizes it. Meta+Tab
+and Meta+Shift+Tab enter the same task switcher overlay (forward or reverse) and
+dismiss when the last Meta key is released without Alt held; Alt+Tab retains its
+Alt-release dismissal. Meta+Up, Meta+Down, Meta+I, Meta+A, Meta+Tab and
+Meta+Shift+Tab are reserved fallbacks outside the configurable table: a
+user-configured binding for the same chord takes precedence. The
 window-management pair acts only on non-fullscreen, focused, non-minimized
 windows; Meta+I launches Settings and Meta+A opens Notification Center through
 the App Manager catalog/launch path. Adding Shift to the workspace chord

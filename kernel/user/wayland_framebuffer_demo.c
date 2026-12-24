@@ -20294,6 +20294,15 @@ static void keyboard_deliver(compositor_state_t *state,
                                 state, DESKTOP_SHORTCUT_LAUNCHER);
                         }
                     }
+                    if (!state->wm_meta_down &&
+                        state->wm_task_switcher_visible &&
+                        !key_is_pressed(state, 56U) &&
+                        !key_is_pressed(state, 100U)) {
+                        state->wm_task_switcher_visible = 0;
+                        puts("Wayland task switcher dismissed on Meta release");
+                        fflush(stdout);
+                        render_scene(state);
+                    }
                 }
                 return;
             }
@@ -20557,6 +20566,22 @@ static void keyboard_deliver(compositor_state_t *state,
         }
         /* User-configured bindings are matched above; these Meta chords are
          * reserved fallbacks that still participate in release suppression. */
+        if (event->value == 1U &&
+            (modifiers == DESKTOP_MOD_META ||
+             modifiers == (DESKTOP_MOD_META | DESKTOP_MOD_SHIFT)) &&
+            code == 15U) {
+            state->wm_meta_tap_pending = 0;
+            desktop_shortcut_action_t reserved =
+                (modifiers & DESKTOP_MOD_SHIFT) != 0
+                    ? DESKTOP_SHORTCUT_CYCLE_PREVIOUS
+                    : DESKTOP_SHORTCUT_CYCLE_NEXT;
+            if (desktop_shortcut_claim(&state->shortcuts, code, reserved)) {
+                desktop_shortcut_execute(state, reserved);
+                puts("Wayland Meta+Tab task switcher cycle");
+                fflush(stdout);
+            }
+            return;
+        }
         if (event->value == 1U && modifiers == DESKTOP_MOD_META &&
             (code == 103U || code == 108U || code == 23U || code == 30U)) {
             desktop_shortcut_action_t reserved =

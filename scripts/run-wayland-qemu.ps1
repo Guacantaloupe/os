@@ -3212,6 +3212,28 @@ function Send-QmpAltTab([int]$port, [int]$cycles = 3) {
     ) 'alt-tab-alt-up'
     Write-Output "QMP cycled $cycles times with Alt+Tab and released Alt."
 }
+function Send-QmpMetaTab([int]$port, [int]$cycles = 1) {
+    Start-Sleep -Milliseconds 400
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'meta_l' } } }
+    ) 'meta-tab-meta-down'
+    Start-Sleep -Milliseconds 150
+    for ($cycle = 0; $cycle -lt $cycles; $cycle++) {
+        Send-QmpEvents $port @(
+            @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'tab' } } }
+        ) "meta-tab-cycle-$cycle-down"
+        Start-Sleep -Milliseconds 120
+        Send-QmpEvents $port @(
+            @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'tab' } } }
+        ) "meta-tab-cycle-$cycle-up"
+        Start-Sleep -Milliseconds 300
+    }
+    Start-Sleep -Milliseconds 500
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'meta_l' } } }
+    ) 'meta-tab-meta-up'
+    Write-Output "QMP cycled $cycles times with Meta+Tab and released Meta."
+}
 function Send-QmpAltF10([int]$port) {
     foreach ($toggle in 1..2) {
         Send-QmpEvents $port @(
@@ -4073,6 +4095,7 @@ $sdlPassed = $false
                 $altTabFocusEntriesBefore = [regex]::Matches(
                     $text, 'Wayland task switcher client focus enter: role=(?:primary|secondary) count=\d+').Count
                 Send-QmpAltTab $qmpPort
+                Send-QmpMetaTab $qmpPort
                 $altTabInjected = $true
             }
             if ($AltF10Only -and -not $altF10Injected -and
@@ -4102,9 +4125,15 @@ $sdlPassed = $false
                     $text, 'Wayland task switcher client focus enter: role=(?:primary|secondary) count=\d+').Count
                 $dismissals = [regex]::Matches(
                     $text, 'Wayland task switcher dismissed on Alt release').Count
-                if ($cycles -ge 3 -and
-                    $focusEntries -ge $altTabFocusEntriesBefore + 3 -and
-                    $dismissals -ge 1) {
+                $metaCycles = [regex]::Matches(
+                    $text, 'Wayland Meta\+Tab task switcher cycle').Count
+                $metaDismissals = [regex]::Matches(
+                    $text, 'Wayland task switcher dismissed on Meta release').Count
+                if ($cycles -ge 4 -and
+                    $focusEntries -ge $altTabFocusEntriesBefore + 4 -and
+                    $dismissals -ge 1 -and
+                    $metaCycles -ge 1 -and
+                    $metaDismissals -ge 1) {
                     $altTabPassed = $true
                     $waylandPassed = $true
                 }
@@ -4576,9 +4605,9 @@ $sdlPassed = $false
         Write-Output "Wayland Alt+F4 QEMU acceptance passed; serial log: $log"
     } elseif ($AltTabOnly) {
         if (-not $altTabPassed) {
-            throw "Wayland Alt+Tab focus cycling/dismissal did not pass; inspect $log"
+            throw "Wayland Alt+Tab/Meta+Tab focus cycling/dismissal did not pass; inspect $log"
         }
-        Write-Output "Wayland Alt+Tab QEMU acceptance passed; serial log: $log"
+        Write-Output "Wayland Alt+Tab and Meta+Tab QEMU acceptance passed; serial log: $log"
     } elseif ($DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest -or
               $DesktopIconsTest -or $DesktopIconsResumeTest -or $DesktopIconsRemovedTest) {
         if (-not $fileManagerTestPassed) { throw "Desktop icon acceptance failed; inspect $log" }
