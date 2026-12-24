@@ -264,6 +264,28 @@ _start:
     cmp x0, #0
     b.ne fail
     mov x28, #7
+    sub sp, sp, #128
+    mov x0, x20
+    mov x1, sp
+    mov x8, #80 /* fstat */
+    svc #0
+    cmp x0, #0
+    b.ne fail_fstat
+    ldr x9, [sp, #72]
+    ldr x10, [sp, #88]
+    ldr x11, [sp, #104]
+    cmp x9, #0
+    b.le fail_fstat
+    cmp x10, #0
+    b.le fail_fstat
+    cmp x11, #0
+    b.le fail_fstat
+    add sp, sp, #128
+    adr x1, fstat_pass
+    mov x0, #1
+    mov x2, #fstat_pass_length
+    mov x8, #64
+    svc #0
     mov x0, x20
     mov x8, #57
     svc #0
@@ -855,6 +877,17 @@ fail_io_stack:
     add sp, sp, #48
     b fail
 
+fail_fstat:
+    add sp, sp, #128
+    adr x1, fstat_fail
+    mov x0, #2
+    mov x2, #fstat_fail_length
+    mov x8, #64
+    svc #0
+    mov x0, #1
+    mov x8, #94
+    svc #0
+
 fail_stat:
     add sp, sp, #256
     adr x1, stat_fail
@@ -914,6 +947,12 @@ stat_pass:
 stat_fail:
     .ascii "AArch64 Linux stat/statx timestamps: FAIL\n"
 .set stat_fail_length, . - stat_fail
+fstat_pass:
+    .ascii "AArch64 Linux fstat timestamps: PASS\n"
+.set fstat_pass_length, . - fstat_pass
+fstat_fail:
+    .ascii "AArch64 Linux fstat timestamps: FAIL\n"
+.set fstat_fail_length, . - fstat_fail
 message:
     .ascii "AArch64 Linux ABI smoke started\n"
 .set message_length, . - message

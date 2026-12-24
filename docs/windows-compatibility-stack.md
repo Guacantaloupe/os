@@ -128,8 +128,9 @@ compatibility. The machine-readable component inventory is
   fatfs_stat converts FILINFO fdate/ftime (1980-2107, two-second resolution) to
   Unix seconds for atime/mtime/ctime and maps AM_RDO into the readonly mode
   bits; fatfs_chmod calls f_chmod, fatfs_set_times calls f_utime (mtime only),
-  and fatfs_fstat/readdir plus lwext4 fstat/readdir and module_vfs stat/fstat
-  explicitly initialize timestamp fields. A boot self-test creates
+  and fatfs_fstat/readdir, lwext4 readdir and module_vfs stat/fstat still
+  initialize timestamp fields to zero; lwext4 fstat now supplies timestamps
+  through the path/snapshot logic in the following bullet. A boot self-test creates
   /fatfs-metadata-test.txt on the root FAT12 volume, first asserts its initial
   mtime is greater than 1700000000, sets mtime=1700000000, reads it back,
   toggles read-only and restores write mode, removes the file, and prints
@@ -161,6 +162,38 @@ compatibility. The machine-readable component inventory is
   enumeration; FAT FindFirst attributes come from kernel32 enumeration/vfs_stat,
   not directly from DIR entries; AArch64 FAT timestamps were compile-checked
   only and there is no AArch64 Win32 personality.
+- Linux lwext4 fstat timestamps are now populated. lwext4_file_t records the
+  VFS-relative path and an open-time node snapshot; lwext4_fstat refreshes times
+  through lwext4_stat_path while the path is readable and falls back to the
+  snapshot when the path fails or its times are all zero. Write/create/truncate/
+  append opens capture kernel RTC seconds and fill node times if the immediate
+  stat cannot yet observe the inode timestamp changes. linux_aarch64_smoke.S
+  calls fstat (80) after fsync and before close, verifies atime/mtime/ctime at
+  offsets 72/88/104 of the AArch64 stat structure are nonzero, and prints
+  `AArch64 Linux fstat timestamps: PASS`. The test script adds the fstat marker,
+  FAIL pattern and fstat_seen summary. The prebuilt x86_64/AArch64 lwext4
+  archives were rebuilt because isolated kernels link that archive containing
+  lwext4_vfs.o, then the kernels were rebuilt. Two full AArch64 QEMU boots with
+  the rebuilt kernel passed fstat/stat/statx, robust-list, prctl, mmap/lwext4,
+  execve, PL031 and M11 with all=True/bad=False. Two x86-64 QEMU boots with the
+  rebuilt x86-64 kernel and UCRT/Win32 image passed GetFileInformationByHandle,
+  GetFileTime, SetFileTime, FAT metadata and UCRT markers with no mismatch or
+  panic, confirming the lwext4 fstat change did not regress the desktop/Win32
+  image. Evidence: build/aarch64-fstat-final-pass1.log and
+  build/aarch64-fstat-final-pass2.log, build/aarch64-fstat-final-serial-pass1.log
+  and build/aarch64-fstat-final-serial-pass2.log,
+  build/x86-lwext4-fstat/run-x86-lwext4-fstat-pass1.log and pass2.log,
+  serial-x86-lwext4-fstat-pass1.log and pass2.log,
+  build/aarch64-kernel-lwext4-fstat3.log, build/kernel-lwext4-fstat3.log,
+  build/lwext4-rebuild-x86-fstat.log,
+  build/lwext4-rebuild-aarch64-fstat.log. Limits: fstat uses path stat first
+  and falls back to a potentially stale open-time snapshot after rename/unlink;
+  the open-time fill applies only to write/create/truncate/append opens with a
+  valid RTC; timestamps remain second-resolution with no subsecond/timezone;
+  only a single AArch64 lwext4 file is runtime-tested, x86-64 Linux fstat has no
+  direct syscall assertion (x86-64 only has full-boot Win32/UCRT regression),
+  and FAT fstat still returns zero times; AArch64 desktop build dependencies
+  remain unresolved.
 - The Win32 user-mode file subset now exports `GetFileAttributesExW` and
   `GetFileAttributesExA`. `win32_find.h` defines the AMD64 36-byte
   `win32_file_attribute_data_t` layout; the shim reuses `FindFirstFileW` to copy

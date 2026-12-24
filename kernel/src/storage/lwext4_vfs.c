@@ -46,6 +46,8 @@ typedef struct {
     ext4_file file;
     lwext4_mount_state_t *mount;
     uint32_t mode;
+    char *path;
+    vfs_node_info_t node;
 } lwext4_file_t;
 
 typedef struct {
@@ -255,31 +257,50 @@ static int lwext4_open_file(void *context, const char *relative,
         return -1;
     }
     file->mount = mount;
+    file->path = 0;
+    file->node = (vfs_node_info_t){0};
+    size_t relative_length = strlen(relative);
+    char *relative_copy = kmalloc(relative_length + 1U);
+    if (relative_copy) {
+        memcpy(relative_copy, relative, relative_length + 1U);
+        file->path = relative_copy;
+    }
     int open_rc = ext4_fopen2(&file->file, path, ext4_flags);
+    uint32_t current_time = 0;
     if (open_rc == 0 && !mount->read_only &&
         (flags & (VFS_OPEN_WRITE | VFS_OPEN_CREATE | VFS_OPEN_TRUNCATE |
                   VFS_OPEN_APPEND))) {
-        uint32_t now = lwext4_now_seconds();
-        if (now) {
-            (void)ext4_atime_set(path, now);
-            (void)ext4_mtime_set(path, now);
-            (void)ext4_ctime_set(path, now);
+        current_time = lwext4_now_seconds();
+        if (current_time) {
+            (void)ext4_atime_set(path, current_time);
+            (void)ext4_mtime_set(path, current_time);
+            (void)ext4_ctime_set(path, current_time);
             if ((flags & VFS_OPEN_CREATE) && !existed)
-                (void)ext4_crtime_set(path, now);
+                (void)ext4_crtime_set(path, current_time);
         }
     }
     kfree(path);
     if (open_rc != 0) {
+        kfree(file->path);
         kfree(file);
         return -1;
     }
     vfs_node_info_t node;
     if (lwext4_stat_path(mount, relative, &node) != 0) {
         (void)ext4_fclose(&file->file);
+        kfree(file->path);
         kfree(file);
         return -1;
     }
+    if (current_time) {
+        if (!node.atime) node.atime = current_time;
+        if (!node.mtime) node.mtime = current_time;
+        if (!node.ctime) node.ctime = current_time;
+        if ((flags & VFS_OPEN_CREATE) && !existed && !node.birthtime)
+            node.birthtime = current_time;
+    }
     file->mode = node.mode;
+    file->node = node;
     *out = file;
     return 0;
 }
@@ -312,6 +333,7 @@ static int lwext4_close_file(void *opaque) {
     lwext4_file_t *file = opaque;
     if (!file) return -1;
     int rc = ext4_fclose(&file->file);
+    kfree(file->path);
     kfree(file);
     return rc == 0 ? 0 : -1;
 }
@@ -324,16 +346,25 @@ static int lwext4_stat(void *context, const char *relative,
 static int lwext4_fstat(void *opaque, vfs_node_info_t *info) {
     lwext4_file_t *file = opaque;
     if (!file || !info) return -1;
+    if (file->path) {
+        vfs_node_info_t fresh;
+        if (lwext4_stat_path(file->mount, file->path, &fresh) == 0 &&
+            (fresh.atime || fresh.mtime || fresh.ctime)) {
+            *info = fresh;
+            info->inode = file->file.inode;
+            return 0;
+        }
+    }
     info->size = ext4_fsize(&file->file);
     info->inode = file->file.inode;
     info->mode = file->mode;
     info->flags = (file->mode & EXT4_INODE_MODE_TYPE_MASK) ==
                           EXT4_INODE_MODE_DIRECTORY
                       ? VFS_NODE_DIRECTORY : 0;
-    info->atime = 0;
-    info->mtime = 0;
-    info->ctime = 0;
-    info->birthtime = 0;
+    info->atime = file->node.atime;
+    info->mtime = file->node.mtime;
+    info->ctime = file->node.ctime;
+    info->birthtime = file->node.birthtime;
     return 0;
 }
 
