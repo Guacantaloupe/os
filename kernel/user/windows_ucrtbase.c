@@ -45,6 +45,8 @@ extern int __cdecl SetFilePointerEx(void *handle, const int64_t *distance,
                                     uint32_t move_method);
 extern void __cdecl ExitProcess(uint32_t exit_code);
 extern uint32_t __cdecl GetLastError(void);
+extern void __cdecl GetSystemTimeAsFileTime(void *file_time);
+extern uint64_t __cdecl GetTickCount64(void);
 extern int __cdecl DeleteFileA(const char *path);
 extern int __cdecl MoveFileA(const char *existing_path, const char *new_path);
 extern int __cdecl RemoveDirectoryA(const char *path);
@@ -368,6 +370,21 @@ UCRT_API int __cdecl _initialize_wide_environment(void) {
     return 0;
 }
 
+UCRT_API char *__cdecl getenv(const char *name) {
+    if (!name || !*name) return 0;
+    ucrt_initialize_environment();
+    size_t length = ucrt_length(name);
+    for (uint32_t i = 0; i < UCRT_ENV_STORAGE_MAX &&
+                         ucrt_environment_storage[i] != 0; ++i) {
+        const char *entry = ucrt_environment_storage[i];
+        size_t index = 0;
+        while (index < length && entry[index] == name[index]) ++index;
+        if (index == length && entry[index] == '=')
+            return (char *)entry + index + 1U;
+    }
+    return 0;
+}
+
 UCRT_API int *__cdecl __p__commode(void) {
     return &ucrt_commode;
 }
@@ -390,6 +407,42 @@ UCRT_API char **__cdecl __tzname(void) {
 
 UCRT_API void __cdecl _tzset(void) {
     /* The guest has no timezone database; keep the fixed UTC names. */
+}
+
+UCRT_API char *__cdecl setlocale(int category, const char *locale) {
+    if (category < 0 || category > 5) return 0;
+    if (!locale) return "C";
+    if (locale[0] == 0 || (locale[0] == 'C' && locale[1] == 0))
+        return "C";
+    return 0;
+}
+
+typedef struct {
+    uint32_t low;
+    uint32_t high;
+} ucrt_win32_filetime_t;
+
+static long long ucrt_time64_now(void) {
+    ucrt_win32_filetime_t file_time = {0, 0};
+    GetSystemTimeAsFileTime(&file_time);
+    uint64_t ticks = ((uint64_t)file_time.high << 32) | file_time.low;
+    if (ticks < 116444736000000000ULL) return -1;
+    return (long long)((ticks - 116444736000000000ULL) / 10000000ULL);
+}
+
+UCRT_API long long __cdecl _time64(long long *result) {
+    long long value = ucrt_time64_now();
+    if (value < 0) return -1;
+    if (result) *result = value;
+    return value;
+}
+
+UCRT_API long long __cdecl time(long long *result) {
+    return _time64(result);
+}
+
+UCRT_API long __cdecl clock(void) {
+    return (long)GetTickCount64();
 }
 
 /* ------------------------------------------------------------------ */

@@ -93,7 +93,7 @@ $sets = @(
                    'abort', 'exit', 'signal', 'perror', 'strerror') },
     @{ Name = 'api-ms-win-crt-locale-l1-1-0'; Base = '0x203000000';
        Exports = @('___lc_codepage_func', '___mb_cur_max_func',
-                   '_configthreadlocale') },
+                   '_configthreadlocale', 'setlocale') },
     @{ Name = 'api-ms-win-crt-heap-l1-1-0'; Base = '0x204000000';
        Exports = @('_set_new_mode', 'calloc', 'free', 'malloc') },
     @{ Name = 'api-ms-win-crt-string-l1-1-0'; Base = '0x205000000';
@@ -109,9 +109,10 @@ $sets = @(
     @{ Name = 'api-ms-win-crt-math-l1-1-0'; Base = '0x206000000';
        Exports = @('__setusermatherr') },
     @{ Name = 'api-ms-win-crt-environment-l1-1-0'; Base = '0x207000000';
-       Exports = @('__p__environ', '__p__wenviron') },
+       Exports = @('__p__environ', '__p__wenviron', 'getenv') },
     @{ Name = 'api-ms-win-crt-time-l1-1-0'; Base = '0x208000000';
-       Exports = @('__daylight', '__timezone', '__tzname', '_tzset') },
+       Exports = @('__daylight', '__timezone', '__tzname', '_tzset',
+                   '_time64', 'clock', 'time') },
     @{ Name = 'api-ms-win-crt-utility-l1-1-0'; Base = '0x209000000';
        Exports = @('bsearch', 'qsort') },
     @{ Name = 'api-ms-win-crt-convert-l1-1-0'; Base = '0x20A000000';
@@ -163,6 +164,7 @@ $requiredExports = @(
     'fread', 'fseek', 'ftell', 'fwrite', 'malloc', 'memchr', 'memcmp',
     'memcpy', 'memmove', 'memset', 'puts', 'qsort', 'remove', 'rename',
     'rewind', 'setvbuf', 'signal', 'strcat', 'strchr',
+    '_time64', 'clock', 'getenv', 'setlocale', 'time',
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
     'strrchr', 'strstr', 'strtod', 'strtof', 'strtol', 'strtoll', 'strtoul',
     'strtoull', 'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',

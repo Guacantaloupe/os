@@ -61,4 +61,4 @@ if ($report -match '(?m)^\s+Name: (VCRUNTIME|MSVCP)' ) {
     throw 'hello.exe unexpectedly imports MSVC C++ runtime DLLs.'
 }
 Write-Output "Built real UCRT console executable: $output"
-Write-Output "Imports ten UCRT API-set DLLs plus KERNEL32.dll."
+Write-Output "Imports the required UCRT API-set DLLs plus KERNEL32.dll."

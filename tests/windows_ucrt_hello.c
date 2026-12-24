@@ -11,11 +11,13 @@
  */
 
 #include <errno.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 #include <wchar.h>
 
 _Thread_local int ucrt_tls_value = 40;
@@ -728,6 +730,21 @@ static const char *ucrt_utility_check(void) {
     return 0;
 }
 
+static const char *ucrt_runtime_check(void) {
+    char *temp = getenv("TEMP");
+    if (!temp || strcmp(temp, "/ext") != 0) return "getenv TEMP";
+    if (getenv("UCRT_MISSING_ENV") != 0) return "getenv missing";
+    if (!setlocale(LC_ALL, "C")) return "setlocale C";
+    char *current = setlocale(LC_ALL, 0);
+    if (!current || strcmp(current, "C") != 0) return "setlocale query";
+    if (setlocale(LC_ALL, "zz_ZZ") != 0) return "setlocale unsupported";
+    time_t now = 0;
+    if (time(&now) != now || now < 1700000000) return "time";
+    if (time(0) < 1700000000) return "time null";
+    if (clock() < 0) return "clock";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -800,6 +817,9 @@ int main(int argc, char **argv) {
     const char *utility_error = ucrt_utility_check();
     if (utility_error) return fail(utility_error);
     printf("ucrt features: utility\n");
+    const char *runtime_error = ucrt_runtime_check();
+    if (runtime_error) return fail(runtime_error);
+    printf("ucrt features: env time locale\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");
