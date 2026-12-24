@@ -556,8 +556,9 @@ def main() -> int:
                   "StorPortGetDeviceBase/StorPortFreeDeviceBase pair; other "
                   "device resources remain unavailable.")
         elif not has_pci:
-            print("No hardware capability is delegated; PnP, MMIO, DMA and interrupts "
-                  "are unavailable.")
+            print("No hardware capability is delegated; MMIO, DMA and interrupts "
+                  "are unavailable. PnP may use a synthetic guest PDO with no "
+                  "hardware resources.")
         else:
             print("PCI configuration reads are available for the assigned function; "
                   "MMIO, DMA and interrupts are unavailable.")

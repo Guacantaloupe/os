@@ -5306,6 +5306,15 @@ int driver_compat_x64_guest_heap_alloc_tagged(
         DRIVER_COMPAT_X64_SERVICING_HOSTCALL);
 }
 
+int driver_compat_x64_guest_heap_alloc_tagged_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint32_t allocation_tag, uint64_t *guest_address_out) {
+    if (!allocation_tag) return -1;
+    return guest_heap_alloc_for_state(
+        instance, size, allocation_tag, guest_address_out, 16U,
+        DRIVER_COMPAT_X64_HALTED);
+}
+
 int driver_compat_x64_guest_heap_alloc_staged(
     const driver_compat_x64_instance_t *instance, uint64_t size,
     uint64_t *guest_address_out) {
@@ -5420,6 +5429,15 @@ int driver_compat_x64_guest_heap_free_tagged(
     return guest_heap_free_for_state(
         instance, guest_address, allocation_tag, 1,
         DRIVER_COMPAT_X64_SERVICING_HOSTCALL);
+}
+
+int driver_compat_x64_guest_heap_free_tagged_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint32_t allocation_tag) {
+    if (!allocation_tag) return -1;
+    return guest_heap_free_for_state(
+        instance, guest_address, allocation_tag, 1,
+        DRIVER_COMPAT_X64_HALTED);
 }
 
 int driver_compat_x64_guest_heap_free_staged(

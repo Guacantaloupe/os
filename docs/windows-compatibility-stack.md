@@ -185,6 +185,28 @@ device-control callbacks, unload, and AArch64-host execution remain unverified.
 Evidence: `build/windows-driver-compat-host-round22.log` and
 `build/windows-null-qemu/serial-null-io.log`.
 
+## volume.sys software-PnP checkpoint
+
+The local Windows `volume.sys` image imports seven kernel functions; all are now
+registered after adding a bounded `IoForwardIrpSynchronously` shim. The host test
+loads the image, runs `DriverEntry` to ACTIVE (common callbacks, AddDevice, and
+DriverUnload captured), calls AddDevice, and dispatches a software-only
+`IRP_MN_START_DEVICE`; the driver forwards it synchronously to the synthetic PDO
+and the FDO initialization flag is cleared. The shim reuses the bounded
+single-PDO completion model and returns FALSE for other IRPs. To support a
+manifest without PCI/MMIO/DMA resources, the runner now creates a synthetic PDO
+with empty resource lists; host-side tagged heap allocations for the bus/PDO use
+quiescent (HALTED) variants. In the x86-64 QEMU/OVMF image, the driver manager
+accepted `manifest:driver:windows-volume` (id 65100), the runner logged
+`DriverEntry completed; guest isolated` and `endpoint request service active`,
+and the system reached M9/M10. volume.sys non-PnP I/O remains unsupported because
+its common dispatch forwards to a lower PDO that the bounded shim does not model;
+remove/unload, other software PnP drivers, hardware-driver QEMU regressions, and
+AArch64-host execution remain unverified. Evidence:
+`build/windows-driver-compat-host-round23.log`,
+`build/windows-volume-import-audit.txt`, and
+`build/windows-volume-qemu/serial-volume.log`.
+
 ## StorAHCI QEMU checkpoint
 
 The original Windows StorAHCI driver initialized against QEMU's AHCI device.

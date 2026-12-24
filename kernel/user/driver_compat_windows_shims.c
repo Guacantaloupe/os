@@ -1785,7 +1785,12 @@ int driver_compat_windows_shim_prepare_physical_device(
         guest->state != DRIVER_COMPAT_X64_HALTED ||
         !(context = binding->driver_context) ||
         !windows_driver_context_valid(context) ||
-        context->device_cap_handle >= CAP_HANDLE_LIMIT ||
+        /* Hardware-free PnP is allowed only when no MMIO/DMA resource state exists. */
+        (context->device_cap_handle >= CAP_HANDLE_LIMIT &&
+         (context->mmio_cap_handle < CAP_HANDLE_LIMIT ||
+          context->bar_index != UINT32_MAX || context->mmio_pages ||
+          context->bar_offset_pages || context->physical_base ||
+          context->dma_page_quota || context->active_mapping_count)) ||
         !context->driver_object || context->bus_driver_object ||
         context->physical_device_object || context->lower_device_object ||
         context->attached_device_object ||
@@ -1808,12 +1813,12 @@ int driver_compat_windows_shim_prepare_physical_device(
         return -1;
 
     *physical_device_out = 0;
-    if (driver_compat_x64_guest_heap_alloc_tagged(
+    if (driver_compat_x64_guest_heap_alloc_tagged_quiescent(
             guest, sizeof(bus_object), WINDOWS_SYNTHETIC_BUS_POOL_TAG,
             &bus_object_address) != 0)
         goto cleanup;
     bus_allocated = 1;
-    if (driver_compat_x64_guest_heap_alloc_tagged(
+    if (driver_compat_x64_guest_heap_alloc_tagged_quiescent(
             guest, sizeof(physical_device), WINDOWS_SYNTHETIC_PDO_POOL_TAG,
             &physical_device_address) != 0)
         goto cleanup;
@@ -1859,11 +1864,11 @@ int driver_compat_windows_shim_prepare_physical_device(
 cleanup:
     if (result != 0) {
         if (pdo_allocated)
-            (void)driver_compat_x64_guest_heap_free_tagged(
+            (void)driver_compat_x64_guest_heap_free_tagged_quiescent(
                 guest, physical_device_address,
                 WINDOWS_SYNTHETIC_PDO_POOL_TAG);
         if (bus_allocated)
-            (void)driver_compat_x64_guest_heap_free_tagged(
+            (void)driver_compat_x64_guest_heap_free_tagged_quiescent(
                 guest, bus_object_address, WINDOWS_SYNTHETIC_BUS_POOL_TAG);
     }
     return result;
@@ -1877,9 +1882,21 @@ static int windows_pnp_resource_lists(
     const kernel_device_bar_info_t *bar;
     uint64_t offset_bytes, mapping_bytes;
     uint16_t resource_flags = WINDOWS_CM_RESOURCE_MEMORY_BAR;
-    if (!windows_driver_context_valid(context) ||
-        context->device_cap_handle >= CAP_HANDLE_LIMIT ||
-        context->mmio_cap_handle >= CAP_HANDLE_LIMIT ||
+    if (!windows_driver_context_valid(context)) return -1;
+    /* A hardware-free software PnP PDO has no resources to report. */
+    if (context->device_cap_handle >= CAP_HANDLE_LIMIT) {
+        if (context->mmio_cap_handle < CAP_HANDLE_LIMIT ||
+            context->bar_index != UINT32_MAX || context->mmio_pages ||
+            context->bar_offset_pages || context->physical_base ||
+            context->dma_page_quota || context->active_mapping_count)
+            return -1;
+        for (uint32_t i = 0; i < WINDOWS_CM_RESOURCE_LIST_SIZE; ++i) {
+            raw[i] = 0U;
+            translated[i] = 0U;
+        }
+        return 0;
+    }
+    if (context->mmio_cap_handle >= CAP_HANDLE_LIMIT ||
         context->bar_index >= 6U || !context->mmio_pages ||
         context->mmio_pages > 4096U ||
         driver_pci_get_info(context->device_cap_handle, &info) != 0)
@@ -3089,6 +3106,25 @@ static int shim_io_call_driver(
     return 0;
 }
 
+/* IoForwardIrpSynchronously is the synchronous variant used by filter drivers
+ * to pass a PnP request to the lower device. Reuse the bounded single-PDO
+ * synchronous completion path and translate its status result to the BOOLEAN
+ * return ABI. Only the same single FDO/PDO start/remove requests are
+ * forwarded; other IRPs return FALSE. */
+static int shim_io_forward_irp_synchronously(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    uint64_t status = 0;
+    if (!guest || !return_value) return -1;
+    if (shim_io_call_driver(guest, &status, operation_context) != 0 ||
+        status != WINDOWS_STATUS_SUCCESS) {
+        *return_value = 0U; /* BOOLEAN FALSE: not forwarded synchronously. */
+        return 0;
+    }
+    *return_value = 1U; /* BOOLEAN TRUE: lower PDO completed synchronously. */
+    return 0;
+}
+
 /* NT 6.0 and later retain this legacy export as a no-op. Tie the no-op to
  * the active, trusted power IRP so it cannot bless another request path. */
 static int shim_po_start_next_power_irp(
@@ -3484,7 +3520,12 @@ static int windows_driver_context_valid(
           context->uncached_extension.active)) ||
         (context->bus_driver_object &&
          (!context->driver_object ||
-          context->device_cap_handle >= CAP_HANDLE_LIMIT ||
+          /* Software PnP may hold a synthetic PDO without hardware resources. */
+          (context->device_cap_handle >= CAP_HANDLE_LIMIT &&
+           (context->mmio_cap_handle < CAP_HANDLE_LIMIT ||
+            context->bar_index != UINT32_MAX || context->mmio_pages ||
+            context->bar_offset_pages || context->physical_base ||
+            context->dma_page_quota || context->active_mapping_count)) ||
           (context->driver_object & 7U) ||
           context->driver_object > UINT32_MAX -
               WINDOWS_DRIVER_OBJECT_SIZE ||
@@ -8115,6 +8156,9 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      DRIVER_COMPAT_WINDOWS_SHIM_IO_CALL_DRIVER, shim_io_call_driver},
     {"IofCallDriver", sizeof("IofCallDriver") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IOF_CALL_DRIVER, shim_io_call_driver},
+    {"IoForwardIrpSynchronously", sizeof("IoForwardIrpSynchronously") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_FORWARD_IRP_SYNCHRONOUS,
+     shim_io_forward_irp_synchronously},
     {"PoCallDriver", sizeof("PoCallDriver") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_PO_CALL_DRIVER, shim_po_call_driver},
     {"PoStartNextPowerIrp", sizeof("PoStartNextPowerIrp") - 1U,

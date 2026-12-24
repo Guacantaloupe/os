@@ -690,9 +690,12 @@ int driver_compat_x64_guest_heap_alias_size_quiescent(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     uint64_t *size_out);
 
-/* Bounded per-instance heap for trusted ABI hostcalls. Mutations are accepted
- * only while servicing a hostcall. Allocations are 16-byte aligned, zeroed,
- * and limited by the fixed heap region and allocation table. */
+/* Bounded per-instance heap for trusted ABI hostcalls. The default mutations
+ * are accepted only while servicing a hostcall; the *_quiescent variants are
+ * for trusted host-side setup while the guest is HALTED, and the *_staged
+ * variants are for trusted loader staging while it is READY. Allocations are
+ * 16-byte aligned, zeroed, and limited by the fixed heap region and allocation
+ * table. */
 int driver_compat_x64_guest_heap_alloc(
     const driver_compat_x64_instance_t *instance, uint64_t size,
     uint64_t *guest_address_out);
@@ -701,9 +704,16 @@ int driver_compat_x64_guest_heap_alloc(
 int driver_compat_x64_guest_heap_alloc_tagged(
     const driver_compat_x64_instance_t *instance, uint64_t size,
     uint32_t allocation_tag, uint64_t *guest_address_out);
+/* Trusted host-side PnP object setup runs while the guest is halted. */
+int driver_compat_x64_guest_heap_alloc_tagged_quiescent(
+    const driver_compat_x64_instance_t *instance, uint64_t size,
+    uint32_t allocation_tag, uint64_t *guest_address_out);
 int driver_compat_x64_guest_heap_free(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address);
 int driver_compat_x64_guest_heap_free_tagged(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_address,
+    uint32_t allocation_tag);
+int driver_compat_x64_guest_heap_free_tagged_quiescent(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     uint32_t allocation_tag);
 

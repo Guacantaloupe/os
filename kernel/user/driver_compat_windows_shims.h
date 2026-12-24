@@ -187,6 +187,7 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_SHIM_RTL_ADD_MANDATORY_ACE = 0x57494E5FU,
     DRIVER_COMPAT_WINDOWS_SHIM_OB_SET_SECURITY_OBJECT_BY_POINTER =
         0x57494E60U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_FORWARD_IRP_SYNCHRONOUS = 0x57494E61U,
 } driver_compat_windows_builtin_shim_id_t;
 
 typedef int (*driver_compat_windows_shim_handler_t)(
@@ -674,15 +675,17 @@ int driver_compat_windows_storport_pause_state(
     driver_compat_windows_driver_context_t *driver_context,
     uint64_t now_ticks, uint8_t *paused_out);
 
-/* Create a guest-owned synthetic PCI bus driver/PDO pair for one manifest
- * assigned device. The objects are valid only inside this compatibility VM. */
+/* Create a guest-owned synthetic bus driver/PDO pair, either for one
+ * manifest-assigned PCI device or for a hardware-free software PnP manifest.
+ * The objects are valid only inside this compatibility VM. */
 int driver_compat_windows_shim_prepare_physical_device(
     driver_compat_windows_shim_binding_t *binding,
     driver_compat_x64_instance_t *guest, uint64_t *physical_device_out);
 
 /* Build a two-stack synchronous IRP_MN_START_DEVICE with raw and translated
- * resources limited to the manifest-authorized PCI BAR slice. The whole
- * packet resides in one guest heap allocation beginning at irp_address. */
+ * resources limited to the manifest-authorized PCI BAR slice, or empty lists
+ * when a software PnP manifest has no hardware resources. The whole packet
+ * resides in one guest heap allocation beginning at irp_address. */
 int driver_compat_windows_shim_prepare_pnp_start_request(
     const driver_compat_windows_shim_binding_t *binding,
     const driver_compat_x64_instance_t *guest, uint64_t fdo_address,
