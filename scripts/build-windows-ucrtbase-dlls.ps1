@@ -110,7 +110,8 @@ $sets = @(
        Exports = @('atof', 'atoi', 'atol', 'atoll', 'strtod', 'strtof',
                    'strtol', 'strtoll', 'strtoul', 'strtoull',
                    'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',
-                   'wcstoull', '_wtof', '_wtoi', '_wtoi64', '_wtol') }
+                   'wcstoull', '_wtof', '_wtoi', '_wtoi64', '_wtol',
+                   'mbtowc', 'mbstowcs', 'wctomb', 'wcstombs') }
 )
 
 foreach ($set in $sets) {
@@ -148,7 +149,8 @@ $requiredExports = @(
     'strcmp', 'strcpy', 'strlen', 'strncat', 'strncmp', 'strncpy', 'strnlen',
     'strrchr', 'strstr', 'strtod', 'strtof', 'strtol', 'strtoll', 'strtoul',
     'strtoull', 'wcstod', 'wcstof', 'wcstol', 'wcstoll', 'wcstoul',
-    'wcstoull', '_wtof', '_wtoi', '_wtoi64', '_wtol', '_wcsicmp',
+    'wcstoull', '_wtof', '_wtoi', '_wtoi64', '_wtol', 'mbtowc', 'mbstowcs',
+    'wctomb', 'wcstombs', '_wcsicmp',
     '_wcsnicmp', '_wcsdup', 'wcsdup', '_wcslwr', '_wcsupr', 'wcscat',
     'wcschr', 'wcscmp',
     'wcscpy', 'wcscspn', 'wcslen', 'wcsncat', 'wcsncmp', 'wcsncpy',

@@ -461,6 +461,56 @@ static const char *ucrt_wide_helper_check(void) {
     return 0;
 }
 
+static const char *ucrt_multibyte_check(void) {
+    wchar_t wide[8];
+    if (mbtowc(0, 0, 0) != 0) return "mbtowc reset";
+    if (mbtowc(wide, "A", 1) != 1 || wide[0] != L'A') return "mbtowc ascii";
+    if (mbtowc(wide, "", 1) != 0 || wide[0] != 0) return "mbtowc nul";
+    char invalid_one[1] = {(char)0x80};
+    _set_errno(0);
+    if (mbtowc(wide, invalid_one, 1) != -1) return "mbtowc invalid";
+    int error = 0;
+    _get_errno(&error);
+    if (error != 42) return "mbtowc errno";
+    char byte[2] = {0, 0};
+    if (wctomb(0, 0) != 0) return "wctomb reset";
+    if (wctomb(byte, L'Z') != 1 || byte[0] != 'Z') return "wctomb ascii";
+    _set_errno(0);
+    if (wctomb(byte, (wchar_t)0x80) != -1) return "wctomb invalid";
+    _get_errno(&error);
+    if (error != 42) return "wctomb errno";
+    if (mbstowcs(wide, "abc", sizeof(wide)) != 3 ||
+        wcscmp(wide, L"abc") != 0)
+        return "mbstowcs ascii";
+    if (mbstowcs(0, "abc", 0) != 3) return "mbstowcs length";
+    wchar_t limited[2] = {L'x', L'y'};
+    if (mbstowcs(limited, "abc", 2) != 2 ||
+        limited[0] != L'a' || limited[1] != L'b')
+        return "mbstowcs limit";
+    char invalid_mb[2] = {'a', (char)0x80};
+    _set_errno(0);
+    if (mbstowcs(wide, invalid_mb, sizeof(wide)) != (size_t)-1)
+        return "mbstowcs invalid";
+    _get_errno(&error);
+    if (error != 42) return "mbstowcs errno";
+    char narrow[8];
+    if (wcstombs(narrow, L"xy", sizeof(narrow)) != 2 ||
+        strcmp(narrow, "xy") != 0)
+        return "wcstombs ascii";
+    if (wcstombs(0, L"xy", 0) != 2) return "wcstombs length";
+    char limited_mb[2] = {'?', '?'};
+    if (wcstombs(limited_mb, L"xyz", 2) != 2 ||
+        limited_mb[0] != 'x' || limited_mb[1] != 'y')
+        return "wcstombs limit";
+    wchar_t invalid_wide[3] = {L'x', (wchar_t)0x80, 0};
+    _set_errno(0);
+    if (wcstombs(narrow, invalid_wide, sizeof(narrow)) != (size_t)-1)
+        return "wcstombs invalid";
+    _get_errno(&error);
+    if (error != 42) return "wcstombs errno";
+    return 0;
+}
+
 int main(int argc, char **argv) {
     printf("hello from ucrt: argc=%d argv0=%s\n", argc,
            argv && argv[0] ? argv[0] : "(null)");
@@ -515,6 +565,9 @@ int main(int argc, char **argv) {
     const char *wide_helper_error = ucrt_wide_helper_check();
     if (wide_helper_error) return fail(wide_helper_error);
     printf("ucrt features: wide helpers\n");
+    const char *multibyte_error = ucrt_multibyte_check();
+    if (multibyte_error) return fail(multibyte_error);
+    printf("ucrt features: multibyte\n");
 
     unsigned char *block = (unsigned char *)calloc(4, 8);
     if (!block) return fail("calloc");

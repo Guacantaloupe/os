@@ -260,7 +260,7 @@ compatibility. The machine-readable component inventory is
   bounded x86-64 Win32 allocation subset, not complete Windows virtual-memory
   management or CRT support.
 - The Win32 user-mode subset now includes a bounded UCRT layer. `ucrtbase.dll`
-  exports 121 functions: the 38 functions imported by the work-order hello, plus
+  exports 125 functions: the 38 functions imported by the work-order hello, plus
   `fflush`, `setvbuf`, `_initterm_e`, `_configthreadlocale`, the common
   memory/string/puts routines `memmove`, `memset`, `memcmp`, `memchr`, `strcmp`,
   `strcpy`, `strncpy`, `strcat`, `strncat`, `strchr`, `strrchr`, `strstr`,
@@ -275,8 +275,8 @@ compatibility. The machine-readable component inventory is
   `wmemset`, the wide numeric conversions `wcstod`, `wcstof`, `wcstol`,
   `wcstoll`, `wcstoul`, `wcstoull`, the minimal locale helpers
   `___lc_codepage_func` and `___mb_cur_max_func`, and the wide helpers
-  `_wtof`, `_wtoi`, `_wtoi64`, `_wtol`, `_wcsdup`, `wcsdup`, `_wcslwr`, and
-  `_wcsupr`. Eleven
+  `_wtof`, `_wtoi`, `_wtoi64`, `_wtol`, `_wcsdup`, `wcsdup`, `_wcslwr`,
+  `_wcsupr`, `mbtowc`, `mbstowcs`, `wctomb`, and `wcstombs`. Eleven
   `api-ms-win-crt-*` DLLs redirect their exports to `ucrtbase.dll`; memory/string routines are
   forwarded by both private and string API-set DLLs to accommodate import-lib
   mapping differences, and the runtime API-set forwards the errno accessors. The new
@@ -360,7 +360,11 @@ compatibility. The machine-readable component inventory is
   no wide stdio, `wcstold`, wide argv/environment or full locale; the two
   locale helpers return only constants 0 and 1. The later wide-helper addition
   exports `_wtoi`, `_wtoi64`, `_wtol`, `_wtof`, `_wcsdup`, `wcsdup`, `_wcslwr`
-  and `_wcsupr` (121 exports total). Convert and string API-set forwarders and
+  and `_wcsupr` (121 exports at that checkpoint). A subsequent multibyte
+  addition exports `mbtowc`, `mbstowcs`, `wctomb` and `wcstombs` (125
+  exports total), forwarded by the convert API-set; the real hello imports all
+  four and prints `ucrt features: multibyte` after covering ASCII, NUL,
+  length-query, limit and EILSEQ/errno paths. Convert and string API-set forwarders and
   the hello import mapping cover the new symbols; the real UCRT hello validates
   them and prints `ucrt features: wide helpers`, with two full-image QEMU boots
   passing (`build/win32-ucrt-wide-helpers/run-ucrt-helpers-pass1.log`,

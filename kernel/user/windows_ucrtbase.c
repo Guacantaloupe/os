@@ -75,6 +75,7 @@ extern uint32_t __cdecl GetLastError(void);
 #define UCRT_EROFS 30
 #define UCRT_ERANGE 34
 #define UCRT_ENAMETOOLONG 38
+#define UCRT_EILSEQ 42
 #define UCRT_FLT_MAX 3.4028234663852886e38F
 
 #define UCRT_STREAM_MAGIC 0x55435254U
@@ -1991,6 +1992,93 @@ UCRT_API wchar_t *__cdecl _wcsupr(wchar_t *text) {
         if (*cursor >= L'a' && *cursor <= L'z')
             *cursor = (wchar_t)(*cursor - (L'a' - L'A'));
     return text;
+}
+
+UCRT_API int __cdecl mbtowc(wchar_t *destination, const char *source,
+                            size_t count) {
+    if (!source) return 0;
+    if (!count) return 0;
+    unsigned char byte = (unsigned char)source[0];
+    if (byte >= 0x80U) {
+        ucrt_errno_value = UCRT_EILSEQ;
+        return -1;
+    }
+    if (destination) *destination = (wchar_t)byte;
+    return byte ? 1 : 0;
+}
+
+UCRT_API int __cdecl wctomb(char *destination, wchar_t value) {
+    if (!destination) return 0;
+    if ((uint32_t)value > 0x7FU) {
+        ucrt_errno_value = UCRT_EILSEQ;
+        return -1;
+    }
+    destination[0] = (char)value;
+    return 1;
+}
+
+UCRT_API size_t __cdecl mbstowcs(wchar_t *destination, const char *source,
+                                 size_t count) {
+    if (!source) return 0;
+    size_t produced = 0;
+    if (!destination) {
+        for (size_t index = 0;; ++index) {
+            unsigned char byte = (unsigned char)source[index];
+            if (byte >= 0x80U) {
+                ucrt_errno_value = UCRT_EILSEQ;
+                return (size_t)-1;
+            }
+            if (!byte) return produced;
+            ++produced;
+        }
+    }
+    if (!count) return 0;
+    for (size_t index = 0;; ++index) {
+        unsigned char byte = (unsigned char)source[index];
+        if (byte >= 0x80U) {
+            ucrt_errno_value = UCRT_EILSEQ;
+            return (size_t)-1;
+        }
+        if (!byte) {
+            destination[produced] = 0;
+            return produced;
+        }
+        destination[produced] = (wchar_t)byte;
+        ++produced;
+        if (produced == count) return produced;
+    }
+}
+
+UCRT_API size_t __cdecl wcstombs(char *destination, const wchar_t *source,
+                                 size_t count) {
+    if (!source) return 0;
+    size_t produced = 0;
+    if (!destination) {
+        for (size_t index = 0;; ++index) {
+            wchar_t value = source[index];
+            if ((uint32_t)value > 0x7FU) {
+                ucrt_errno_value = UCRT_EILSEQ;
+                return (size_t)-1;
+            }
+            if (!value) return produced;
+            ++produced;
+        }
+    }
+    if (!count) return 0;
+    for (size_t index = 0;; ++index) {
+        wchar_t value = source[index];
+        if ((uint32_t)value > 0x7FU) {
+            ucrt_errno_value = UCRT_EILSEQ;
+            return (size_t)-1;
+        }
+        if (!value) {
+            destination[produced] = 0;
+            return produced;
+        }
+        destination[produced] = (char)value;
+        ++produced;
+        if (produced == count) return produced;
+    }
 }
 
 static void ucrt_write_integer(ucrt_writer_t *writer, uint64_t value,
