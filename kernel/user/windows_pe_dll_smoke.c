@@ -1370,14 +1370,46 @@ static void win32_copy_user_bytes(void *destination, const void *source,
     for (size_t i = 0; i < size; ++i) out[i] = in[i];
 }
 
+__declspec(dllexport) uint32_t GetFinalPathNameByHandleW(
+    void *handle, uint16_t *buffer, uint32_t capacity, uint32_t flags);
+
 __declspec(dllexport) int GetFileInformationByHandleEx(
     void *handle, uint32_t information_class, void *buffer,
     uint32_t buffer_size) {
+    if (information_class == WIN32_FILE_NAME_INFO) {
+        uint16_t wide_path[512];
+        uint32_t length = GetFinalPathNameByHandleW(
+            handle, wide_path, (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0])),
+            0U);
+        if (length == 0U) return 0;
+        if (length >= (uint32_t)(sizeof(wide_path) / sizeof(wide_path[0]))) {
+            SetLastError(206U);
+            return 0;
+        }
+        uint32_t name_bytes = length * 2U;
+        if (!buffer || buffer_size < (uint32_t)sizeof(uint32_t)) {
+            SetLastError(24U);
+            return 0;
+        }
+        if (buffer_size < (uint32_t)sizeof(uint32_t) + name_bytes) {
+            win32_copy_user_bytes(buffer, &name_bytes,
+                                  sizeof(name_bytes));
+            SetLastError(234U);
+            return 0;
+        }
+        win32_copy_user_bytes(buffer, &name_bytes, sizeof(name_bytes));
+        win32_copy_user_bytes((uint8_t *)buffer + sizeof(uint32_t),
+                              wide_path, name_bytes);
+        SetLastError(0);
+        return 1;
+    }
     size_t required = 0;
     if (information_class == WIN32_FILE_BASIC_INFO)
         required = sizeof(win32_file_basic_info_t);
     else if (information_class == WIN32_FILE_STANDARD_INFO)
         required = sizeof(win32_file_standard_info_t);
+    else if (information_class == WIN32_FILE_ATTRIBUTE_TAG_INFO)
+        required = sizeof(win32_file_attribute_tag_info_t);
     else if (information_class == WIN32_FILE_ID_INFO)
         required = sizeof(win32_file_id_info_t);
     else {
@@ -1405,6 +1437,10 @@ __declspec(dllexport) int GetFileInformationByHandleEx(
         standard.Directory =
             (info.dwFileAttributes & WIN32_FILE_ATTRIBUTE_DIRECTORY) ? 1U : 0U;
         win32_copy_user_bytes(buffer, &standard, sizeof(standard));
+    } else if (information_class == WIN32_FILE_ATTRIBUTE_TAG_INFO) {
+        win32_file_attribute_tag_info_t tag = {0};
+        tag.FileAttributes = info.dwFileAttributes;
+        win32_copy_user_bytes(buffer, &tag, sizeof(tag));
     } else {
         win32_file_id_info_t identity = {0};
         identity.VolumeSerialNumber = info.dwVolumeSerialNumber;

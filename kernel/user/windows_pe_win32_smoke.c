@@ -1269,16 +1269,27 @@ cleanup:
 __attribute__((used)) int win32_file_information_ex_test(void) {
     static const char pass_message[] =
         "Win32 GetFileInformationByHandleEx bridge PASS\n";
+    static const char extended_pass_message[] =
+        "Win32 GetFileInformationByHandleEx FileNameInfo/AttributeTag PASS\n";
     static const uint16_t path[] = L"/ext/win32-file-info-ex.txt";
     win32_file_basic_info_t basic;
     win32_file_standard_info_t standard;
     win32_file_id_info_t identity;
+    win32_file_attribute_tag_info_t tag;
+    struct {
+        uint32_t length;
+        uint16_t name[256];
+    } name_info;
+    uint16_t expected_name[128];
+    uint8_t small_name[8];
+    uint8_t tiny_name[3];
     uint32_t written = 0;
     int ok = 0;
 
     if (sizeof(win32_file_basic_info_t) != 40U ||
         sizeof(win32_file_standard_info_t) != 24U ||
-        sizeof(win32_file_id_info_t) != 24U)
+        sizeof(win32_file_id_info_t) != 24U ||
+        sizeof(win32_file_attribute_tag_info_t) != 8U)
         return 0;
     if (!win32_find_test_make_file(path)) return 0;
     void *handle = CreateFileW(path, WIN32_GENERIC_READ, 0, 0,
@@ -1304,15 +1315,56 @@ __attribute__((used)) int win32_file_information_ex_test(void) {
         (identity.FileId[0] == 0U && identity.FileId[1] == 0U &&
          identity.FileId[2] == 0U && identity.FileId[3] == 0U))
         goto cleanup;
+    if (!GetFileInformationByHandleEx(handle, WIN32_FILE_ATTRIBUTE_TAG_INFO,
+                                      &tag, sizeof(tag)) ||
+        tag.FileAttributes != 0x20U || tag.ReparseTag != 0U)
+        goto cleanup;
+    uint32_t expected_length = GetFinalPathNameByHandleW(
+        handle, expected_name, 128U, 0U);
+    if (expected_length == 0U || expected_length >= 128U)
+        goto cleanup;
+    SetLastError(0);
+    if (!GetFileInformationByHandleEx(handle, WIN32_FILE_NAME_INFO,
+                                      &name_info, sizeof(name_info)) ||
+        name_info.length != expected_length * 2U)
+        goto cleanup;
+    for (uint32_t i = 0; i < expected_length; ++i) {
+        if (name_info.name[i] != expected_name[i]) goto cleanup;
+    }
+    SetLastError(0);
+    if (GetFileInformationByHandleEx(handle, WIN32_FILE_NAME_INFO,
+                                     small_name, sizeof(small_name)) ||
+        GetLastError() != WIN32_ERROR_MORE_DATA)
+        goto cleanup;
+    uint32_t reported_bytes = (uint32_t)small_name[0] |
+                              ((uint32_t)small_name[1] << 8) |
+                              ((uint32_t)small_name[2] << 16) |
+                              ((uint32_t)small_name[3] << 24);
+    if (reported_bytes != expected_length * 2U) goto cleanup;
+    SetLastError(0);
+    if (GetFileInformationByHandleEx(handle, WIN32_FILE_NAME_INFO,
+                                     tiny_name, sizeof(tiny_name)) ||
+        GetLastError() != WIN32_ERROR_BAD_LENGTH)
+        goto cleanup;
+    SetLastError(0);
+    if (GetFileInformationByHandleEx(handle, WIN32_FILE_NAME_INFO, 0, 512U) ||
+        GetLastError() != WIN32_ERROR_BAD_LENGTH)
+        goto cleanup;
     SetLastError(0);
     if (GetFileInformationByHandleEx(handle, WIN32_FILE_STANDARD_INFO,
                                      &standard, sizeof(standard) - 1U) ||
         GetLastError() != WIN32_ERROR_BAD_LENGTH)
         goto cleanup;
     SetLastError(0);
-    if (GetFileInformationByHandleEx(handle, WIN32_FILE_NAME_INFO,
+    if (GetFileInformationByHandleEx(handle, 3U,
                                      &standard, sizeof(standard)) ||
         GetLastError() != WIN32_ERROR_INVALID_PARAMETER)
+        goto cleanup;
+    SetLastError(0);
+    if (GetFileInformationByHandleEx((void *)(intptr_t)-1,
+                                     WIN32_FILE_NAME_INFO,
+                                     &name_info, sizeof(name_info)) ||
+        GetLastError() != WIN32_ERROR_INVALID_HANDLE)
         goto cleanup;
     SetLastError(0);
     if (GetFileInformationByHandleEx(handle, WIN32_FILE_STANDARD_INFO, 0,
@@ -1335,6 +1387,10 @@ cleanup:
                    (uint32_t)(sizeof(pass_message) - 1U), &written, 0))
         return 0;
     if (written != (uint32_t)(sizeof(pass_message) - 1U)) return 0;
+    if (!WriteFile(GetStdHandle((uint32_t)-11), extended_pass_message,
+                   (uint32_t)(sizeof(extended_pass_message) - 1U), &written, 0))
+        return 0;
+    if (written != (uint32_t)(sizeof(extended_pass_message) - 1U)) return 0;
     return 1;
 }
 

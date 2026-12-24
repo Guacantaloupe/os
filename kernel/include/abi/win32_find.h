@@ -83,6 +83,7 @@ typedef struct {
 #define WIN32_FILE_BASIC_INFO 0U
 #define WIN32_FILE_STANDARD_INFO 1U
 #define WIN32_FILE_NAME_INFO 2U
+#define WIN32_FILE_ATTRIBUTE_TAG_INFO 9U
 #define WIN32_FILE_ID_INFO 18U
 
 typedef struct {
@@ -107,6 +108,11 @@ typedef struct {
     uint64_t VolumeSerialNumber;
     uint8_t FileId[16];
 } win32_file_id_info_t;
+
+typedef struct {
+    uint32_t FileAttributes;
+    uint32_t ReparseTag;
+} win32_file_attribute_tag_info_t;
 
 #define WIN32_FILE_EX_INFO_STANDARD 0U
 #define WIN32_FILE_EX_INFO_MAX 1U

@@ -182,23 +182,33 @@ compatibility. The machine-readable component inventory is
   volume/network path normalization; only x86-64 Win32; the existing smoke
   result mask is unchanged.
 - The Win32 file subset exports `GetFileInformationByHandleEx` (kernel32
-  exports 135), reusing `GetFileInformationByHandle` without a new kernel
-  syscall. It supports FileBasicInfo (40 bytes), FileStandardInfo (24 bytes)
-  and FileIdInfo (24 bytes). Basic returns attributes with zero times; Standard
-  sets AllocationSize/EndOfFile to the file size, NumberOfLinks 1,
-  DeletePending 0 and Directory from the attribute; Id has volume serial 0 and
-  stores the inode in the first 8 file-ID bytes. A null or undersized fixed
-  class buffer returns `ERROR_BAD_LENGTH` (24), unsupported classes return
-  `ERROR_INVALID_PARAMETER`, and invalid handles inherit the underlying error.
-  The Win32 smoke's `win32_file_information_ex_test` checks the three layouts
-  and fields, undersized/empty buffers, an unsupported class and an invalid
-  handle, printing `Win32 GetFileInformationByHandleEx bridge PASS`. Two full
-  QEMU boots with the existing kernel, new kernel32 and smoke passed the new
-  marker, UCRT-multibyte/Win32 markers, M9/M10 and no result mismatch or panic.
-  Limits: only Basic/Standard/Id shapes; no FileNameInfo, FileStreamInfo,
-  FileCompressionInfo or FileAttributeTagInfo; times, volume serial and
-  ChangeTime are fixed; AllocationSize is not cluster-rounded; FileId carries
-  only the low 64 bits of an inode; directory handles, files over 4 GB and real
+  exports 137), reusing `GetFileInformationByHandle` (syscall 112) and
+  `GetFinalPathNameByHandleW` (syscall 115) without a new kernel syscall. It
+  supports FileBasicInfo (40 bytes), FileStandardInfo (24 bytes),
+  FileAttributeTagInfo (8 bytes), FileNameInfo (variable) and FileIdInfo
+  (24 bytes). Basic returns attributes with zero times; Standard sets
+  AllocationSize/EndOfFile to the file size, NumberOfLinks 1, DeletePending 0
+  and Directory from the attribute; AttributeTagInfo returns the attributes
+  and a fixed ReparseTag 0; Id has volume serial 0 and stores the inode in the
+  first 8 file-ID bytes. FileNameInfo returns a 4-byte FileNameLength followed
+  by the UTF-16 OS-native path without NUL; a buffer with at least 4 bytes but
+  too small for the path receives the required length and the call fails with
+  `ERROR_MORE_DATA` (234); null buffers or sizes below 4 fail with
+  `ERROR_BAD_LENGTH` (24). Fixed classes return `ERROR_BAD_LENGTH` for null or
+  undersized buffers, unsupported classes return `ERROR_INVALID_PARAMETER`,
+  and invalid handles inherit the underlying error. The Win32 smoke's
+  `win32_file_information_ex_test` checks the five layouts/fields, FileNameInfo
+  content/length and more-data paths, tiny/null buffers, an unsupported class
+  and invalid handles, printing `Win32 GetFileInformationByHandleEx bridge PASS`
+  and `Win32 GetFileInformationByHandleEx FileNameInfo/AttributeTag PASS`. Two
+  full QEMU boots with a kernel providing syscalls 112/115, new kernel32 and
+  smoke passed both markers, the UCRT-multibyte/Win32 markers, M9/M10, and no
+  result mismatch or panic. Limits: FileNameInfo returns `/ext/...` native
+  paths without `\\?\C:\...` or volume-name normalization and excludes NUL from
+  FileNameLength; no FileStreamInfo, FileCompressionInfo or FileRenameInfo;
+  ReparseTag is fixed to 0; times, volume serial and ChangeTime are fixed;
+  AllocationSize is not cluster-rounded; FileId carries only the low 64 bits of
+  an inode; directory handles, long/non-ASCII paths, files over 4 GB and real
   high-64-bit IDs were not runtime-tested; only x86-64 Win32; no new kernel
   syscall and the smoke result mask is unchanged.
 - The Win32 user-mode path layer now supports a process-local current directory
