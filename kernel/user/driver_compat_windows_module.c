@@ -2019,8 +2019,10 @@ int driver_compat_windows_module_dispatch(
     if (!dispatch_entry || dispatch_entry > UINT32_MAX ||
         !driver_compat_x64_is_verified_entry(module->instance,
                                              dispatch_entry) ||
-        request_valid != 0)
+        request_valid != 0) {
+        module->io_context = (driver_compat_windows_io_context_t){0};
         return -1;
+    }
 
     module->io_context.active = 1U;
     module->binding.operation_context = &module->io_context;

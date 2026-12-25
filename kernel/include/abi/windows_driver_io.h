@@ -29,8 +29,9 @@ typedef enum {
     OS_WINDOWS_DRIVER_IO_READ = 5,
     OS_WINDOWS_DRIVER_IO_WRITE = 6,
     OS_WINDOWS_DRIVER_IO_QUERY_INFORMATION = 7,
-    /* Test RPC extension (not a Windows user-mode API): open a device via one
-     * symbolic link in the runner's bounded sandbox namespace. Request:
+    /* Test RPC extension (not a Windows user-mode API): open a device via a
+     * symbolic link (\DosDevices\...) or a direct device object name
+     * (\Device\...) in the runner's bounded sandbox namespace. Request:
      * data[0] = (0 << 32) | OS_WINDOWS_DRIVER_IO_OPEN_NAMED, data[1] = 0,
      * data[2] = UTF-16LE name byte length (even, 2..256), carrying one
      * read/write MemoryObject capability (cap_rights = CAP_READ|CAP_WRITE).

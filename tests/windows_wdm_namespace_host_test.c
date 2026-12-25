@@ -221,9 +221,43 @@ int main(int argc, char **argv) {
     CHECK(run_one(&module, dev1, DRIVER_COMPAT_WINDOWS_MAJOR_CREATE) == 0);
     puts("PASS HOST MODEL OPEN_NAMED resolution maps link to device index 1 (not head index 0)");
 
+    static const uint16_t mixed_dev_name[] = {
+        0x5C, 'd', 'E', 'V', 'i', 'C', 'e', 0x5C,
+        'k', 'I', 'm', 'I', 'w', 'D', 'm', 'N', 's',
+    };
+    CHECK(driver_compat_windows_shim_resolve_named_device(
+              &binding, inst, module.entry_context.driver_object,
+              mixed_dev_name, ARR_UNITS(mixed_dev_name), &st_out, &idx_out) == 0);
+    CHECK(st_out == 0U && idx_out == 1U);
+    static const uint16_t missing_dev_name[] = {
+        0x5C, 'D', 'e', 'v', 'i', 'c', 'e', 0x5C, 'M', 'i', 's', 's', 'i', 'n', 'g',
+    };
+    idx_out = 0xFFU;
+    CHECK(driver_compat_windows_shim_resolve_named_device(
+              &binding, inst, module.entry_context.driver_object,
+              missing_dev_name, ARR_UNITS(missing_dev_name), &st_out, &idx_out) == 0);
+    CHECK(st_out == 0xC0000034U && idx_out == 0U);
+    static const uint16_t trailing_dev_slash[] = {
+        0x5C, 'D', 'e', 'v', 'i', 'c', 'e', 0x5C, 'X', 0x5C,
+    };
+    CHECK(driver_compat_windows_shim_resolve_named_device(
+              &binding, inst, module.entry_context.driver_object,
+              trailing_dev_slash, ARR_UNITS(trailing_dev_slash), &st_out, &idx_out) == 0);
+    CHECK(st_out == 0xC0000033U && idx_out == 0U);
+    CHECK(driver_compat_windows_shim_resolve_named_device(
+              &binding, inst, module.entry_context.driver_object + 0x150ULL,
+              mixed_dev_name, ARR_UNITS(mixed_dev_name), &st_out, &idx_out) == 0);
+    CHECK(st_out == 0xC0000034U);
+    puts("PASS HOST MODEL OPEN_NAMED direct \\Device\\ lookup (mixed case, scope, negatives)");
+
     g_entry_rip = (uint32_t)module.entry_result.major_function[
         DRIVER_COMPAT_WINDOWS_MAJOR_DEVICE_CONTROL];
     CHECK(g_entry_rip && driver_compat_x64_is_verified_entry(inst, g_entry_rip));
+    uint64_t bug_ret = 0x11111111ULL;
+    CHECK(invoke_shim2(&binding, inst,
+                       DRIVER_COMPAT_WINDOWS_SHIM_KE_BUG_CHECK_EX,
+                       0xdead0001ULL, 0U, &bug_ret) != 0);
+    puts("PASS HOST MODEL KeBugCheckEx fail-closed (never returns to guest)");
     /* Scratch guest memory for UNICODE_STRING descriptors and buffers. */
     uint64_t scratch = 0;
     CHECK(driver_compat_x64_guest_heap_alloc_quiescent(inst, 16384U, &scratch) == 0);
@@ -333,6 +367,37 @@ int main(int argc, char **argv) {
     puts("PASS HOST MODEL old context ABI version rejected");
 
     CHECK(driver_compat_x64_guest_heap_free_quiescent(inst, scratch) == 0);
+
+    /* Refused dispatch (NULL or unverified MajorFunction entry) must not leave
+     * io_context.magic populated, otherwise later IRPs and module_stop wedge. */
+    {
+        uint64_t rfo = 0, rirp = 0, rbuf = 0;
+        CHECK(driver_compat_x64_guest_heap_alloc_quiescent(inst, 0xD8U, &rfo) == 0);
+        CHECK(driver_compat_x64_guest_heap_alloc_quiescent(inst, 0x118U, &rirp) == 0);
+        CHECK(driver_compat_x64_guest_heap_alloc_quiescent(inst, 64U, &rbuf) == 0);
+        uint32_t major_dc = DRIVER_COMPAT_WINDOWS_MAJOR_DEVICE_CONTROL;
+        uint64_t saved_cb = module.entry_result.major_function[major_dc];
+        CHECK(saved_cb != 0);
+        CHECK(driver_compat_windows_shim_prepare_file_object(inst, dev1, rfo) == 0);
+        CHECK(driver_compat_windows_shim_prepare_dispatch_irp(
+                  inst, dev1, rfo, major_dc, 0x222800U, 16U, 16U, rbuf, rirp) == 0);
+        module.entry_result.major_function[major_dc] = 0U;
+        CHECK(driver_compat_windows_module_dispatch(
+                  &module, major_dc, dev1, rirp, DRIVER_COMPAT_X64_FUEL_MAX) == -1);
+        CHECK(module.io_context.magic == 0U &&
+              module.state == DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE &&
+              module.binding.operation_context == 0);
+        module.entry_result.major_function[major_dc] = rirp; /* unverified entry */
+        CHECK(driver_compat_windows_module_dispatch(
+                  &module, major_dc, dev1, rirp, DRIVER_COMPAT_X64_FUEL_MAX) == -1);
+        CHECK(module.io_context.magic == 0U &&
+              module.state == DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE);
+        module.entry_result.major_function[major_dc] = saved_cb;
+        CHECK(driver_compat_x64_guest_heap_free_quiescent(inst, rbuf) == 0);
+        CHECK(driver_compat_x64_guest_heap_free_quiescent(inst, rirp) == 0);
+        CHECK(driver_compat_x64_guest_heap_free_quiescent(inst, rfo) == 0);
+    }
+    puts("PASS HOST MODEL refused NULL/unverified dispatch leaves io_context clean");
 
     /* Clean unload via module_stop: DriverUnload removes link and both devices. */
     int close_rc = run_one(&module, dev1, DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE);
