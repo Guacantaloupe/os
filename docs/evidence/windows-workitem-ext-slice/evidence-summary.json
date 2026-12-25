@@ -19,9 +19,11 @@
   "qemu_run_dir": "C:\\Users\\scree\\Desktop\\os-kimi-win-r14\\build\\windows-ext-work-item-qemu\\20261225-104031-756",
   "xreg_summary_logs": [
     "summary-addendum.log",
-    "summary.log"
+    "summary-embedded-result.log",
+    "summary.log",
+    "work-item-embedded-suite-run.log"
   ],
-  "archived_file_count": 140,
+  "archived_file_count": 160,
   "archived_files": [
     {
       "path": "all-host-scripts.log",
@@ -264,6 +266,11 @@
       "sha256": "fd33c350de6fb5952eaf2b3810867d38e66beb56d9c413d71f811075508c893b"
     },
     {
+      "path": "cross-regression/summary-embedded-result.log",
+      "bytes": 90,
+      "sha256": "9ce3d1f15081ae34d322c6acaf1c0dd706223f5a6c1ff964a0b67423be6d982f"
+    },
+    {
       "path": "cross-regression/summary.log",
       "bytes": 411,
       "sha256": "36faee254b2648fb3a3792cde7c3414c1bebf026d4cc82b5550bb6bc3b2f4f26"
@@ -322,6 +329,101 @@
       "path": "cross-regression/wdm-namespace.log",
       "bytes": 6976,
       "sha256": "d36273b769ee578fcef3c1a7e8672102c24d39044fb5763abe06dc84ebdf3b09"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-0.log",
+      "bytes": 1047,
+      "sha256": "f6ea2769f7aa43bcae3dd008afd9397a2f63e010872aaa501b6e198d4e144eda"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-1.log",
+      "bytes": 1051,
+      "sha256": "2c4426c0d30920325da98506043bc82c99b5ee817785ba63dcdacf6139b945ad"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-2.log",
+      "bytes": 1053,
+      "sha256": "63bcf961b95ebf4fbab2819473217e780a0a93f1d219cb947eebdafb38704203"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-3.log",
+      "bytes": 1063,
+      "sha256": "464cd96e9b2a65f5ae5506c3fe4082b2a34bc33ebc6a4d69e2646d21898ff6a2"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-4.log",
+      "bytes": 1053,
+      "sha256": "69f5d7f131ab0692cc566b2ff4b51293a6ea455637a8278c4b8e7e3c39d8af14"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-5.log",
+      "bytes": 1055,
+      "sha256": "1e5cdb342017b5bb04df513632e5b5f2b9581d4d6c18483437ee67d3954e76f3"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-6.log",
+      "bytes": 788,
+      "sha256": "49db4952e9bb23d3f7f6feb39c03b7fa6d9cd61dade04553ccf87109af56d647"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-7.log",
+      "bytes": 1053,
+      "sha256": "6f11daf8d7770acd75172645f0b39d090578798c44dac722d6fb1f6ef2262ebf"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-run-8.log",
+      "bytes": 2302,
+      "sha256": "d06adbc4865dded238fcd569d9eae3f81fdb8e185262018d4e5a42202a53a4fc"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-0.log",
+      "bytes": 19662,
+      "sha256": "1ad1f3fd1e53089a84788385aea01a3614e3a41a32f21d8109f039d1fec8fa8e"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-1.log",
+      "bytes": 19662,
+      "sha256": "4e278c1a24dc4137aa68e8c4c00fcf1b49148d175c696f791e91dde632b00af2"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-2.log",
+      "bytes": 19660,
+      "sha256": "64495f3999ab656c5e3251019f2e42d0c7b34b8b6a357baf0fb8b08e6ba245d7"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-3.log",
+      "bytes": 19656,
+      "sha256": "fb055b7a36691861b6984a321cd0c44e6c7dc462f703c93bcaedf77e79e2a134"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-4.log",
+      "bytes": 19661,
+      "sha256": "c78b98b419275377c1117102e4e498051308b8d79b9fa68a6d1b2fadb19b7f8d"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-5.log",
+      "bytes": 19663,
+      "sha256": "d4dd4c9d4d682deda9b480b59645a37e17f97f09452ed052988030069e202cd8"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-6.log",
+      "bytes": 19382,
+      "sha256": "f128140fd07915fb909b3c71d644f0a767424021c15b31292657d1c0bdd1255a"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-7.log",
+      "bytes": 19662,
+      "sha256": "f3e0c2abc0ef5157da2f2cf3a610395404c77258b8d3518a7bd83dc701045345"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-serial-8.log",
+      "bytes": 21574,
+      "sha256": "cda69f12d3146df583deee39d3fcc707557a5b0b91f9e54d3392bab5be45f623"
+    },
+    {
+      "path": "cross-regression/work-item-embedded-suite-run.log",
+      "bytes": 24612,
+      "sha256": "7b0b140489013a0f68b4be74d9d10ef4c5111789e872238994fe029f03577e19"
     },
     {
       "path": "cross-regression/work-item-run-0.log",

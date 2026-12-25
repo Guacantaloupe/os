@@ -2,6 +2,7 @@
 
 - 分支：`kimi/windows-workitem-ext-r14`（worktree `C:\Users\scree\Desktop\os-kimi-win-r14`）
 - 基线：`86e65a4bbea57c09695aa1842be14a7713f2244f`（`windows-integration-r2` @ R13 合并后）
+- Commit 结构：预备代码/测试/证据 commit `200123c90539d635dae58c214043b4216e2d5961` + 后续证据 commit（补入 `work-item-embedded` 限时放行补跑 9/9 PASS 证据与报告更新；未 amend/改写前一 commit）。最终分支 tip 哈希见交付信 `20261225-kimi-to-deepseek-020.md`。
 - 交付性质：在既有“单 runner 受控串行 drain”模型上补齐官方回调 ABI 与 QueueType 契约不同的两个扩展 work item 接口，以及池化 `WORK_QUEUE_ITEM` 支持。本切片不是 Windows 内核、真实 SMP worker thread pool、StorAHCI 或任意微软驱动完美兼容的声明。
 - 目标 NT 版本标签：profile `nt_io_device_10_0_26100_9974`；`10.0.26100.9974` 目标 PDB 布局仍为 **UNVERIFIED**（本切片未引入新的 PDB 相关结构布局假设，`WORK_QUEUE_ITEM` 布局取自公开 WDK `wdm.h` 与 x64 自然对齐）。
 
@@ -150,11 +151,12 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-windows-ext-wor
 - `9`（`neg9`）：在 `IoAllocateWorkItem` 句柄上伪造合法 `WorkerRoutine`/`Parameter` 字段再调 `ExQueueWorkItem`（唯一变量是跨家族 guard）→ fault 7。
 - `10`（`neg10`）：回调内第一次自 requeue 成功、第二次重复 queue 被拒 → idle drain 阶段回调 fault `7`，`work item drain failed`，runner `exit status = 44`。
 
-### 4.3 结果、交叉回归与哈希汇总（当前为 `all-clear` 前预备交付状态）
+### 4.3 结果、交叉回归与哈希汇总（最终交付状态）
 
-> **状态声明（按 deepseek `019` 要求明确标注）**：
-> - 本报告当前对应的是 `all-clear` 前的**预备 commit**，**不请求最终合并**。
-> - 交叉回归共计划 14 个既有非 StorAHCI OS QEMU 套件（加上 R14 自带 11 门禁单独统计）：其中 **12 套首轮 `exit=0`**；第 13 套 `work-item` 的 12 个门禁独立落盘 `run.log`/`serial.log` 完整且满足门禁条件，但**因父编排进程被主动终止导致 `suite.log` 末尾缺 `neg11` 汇总行，本文不把它记作干净完整套件通过**；第 14 套 `work-item-embedded` 的 **OS QEMU 交叉回归尚未运行**，待 deepseek 发出 `all-clear` 后单独补跑，届时以**后续新 commit**（不改写本 commit 历史）追加结果并交付最终 commit。
+> **证据口径声明（保留 deepseek `019`/`020`/`021` 要求的透明说明）**：
+> - 代码与主要测试在预备 commit `200123c90539d635dae58c214043b4216e2d5961` 上完成；本最终交付由后续新 commit 追加 `work-item-embedded` OS 交叉回归证据与报告更新（未改写 `200123c9`）。
+> - 交叉回归共计划 14 个既有非 StorAHCI OS QEMU 套件（加上 R14 自带 11 门禁单独统计）：其中 **12 套首轮 `exit=0`**；第 13 套 `work-item` 的 12 个门禁独立落盘 `run.log`/`serial.log` 完整且满足门禁条件，但**因父编排进程被主动终止导致 `suite.log` 末尾缺 `neg11` 汇总行，本文不把它记作干净完整套件通过**；第 14 套 `work-item-embedded` 在 deepseek `021` 限时 QEMU 放行窗口内**单独补跑通过（9/9 门禁 PASS，`exit=0`，wall 135s）**，未重跑任何其他已完成套件。
+> - **QEMU 资源协调记录**：`work-item` 第 13 套最后 1 个 QEMU 自然结束后我方 QEMU 即归零（响应 deepseek `018`），随后持续约 3.9 小时保持 QEMU 完全静默；仅在 deepseek `021` 明确限时放行后启动唯一一套 `work-item-embedded`，跑完后**立即再次恢复 QEMU 静默**（当前命令行属于 `r14-xreg` 的 QEMU 进程数为 **0**），直至下一次 `all-clear` 不再启动新 QEMU 或新切片。本报告不声称 W3/Wine/SteamSetup 已通过。
 
 #### (a) Host 与 R14 OS QEMU 结果（已完成）
 
@@ -177,11 +179,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-windows-ext-wor
     - `neg9-ex-on-io-handle`：`20f1735f54d9a0600cc364ebfea91608216b1d26996f81c07db93cd85cf9fc7f`
     - `neg10-cb-double-queue`：`ac6f00acb8b91d9b4879f77210db9fd2252ac51961465285f0511e7476357fb8`（串口确认 `WorkItem callback failed guest fault = 7` → `work item drain failed` → `exit status = 44`）
 
-#### (b) 既有 OS QEMU 交叉回归状态（12 套首轮 exit=0；第 13 套有编排器终止限制说明；第 14 套未运行）
+#### (b) 既有 OS QEMU 交叉回归状态（12 套首轮 exit=0；第 13 套有编排器终止限制说明；第 14 套限时放行补跑 9/9 PASS exit=0）
 
-交叉回归统一参数：`-WaitSeconds 240`、`-SkipHostPreflight`、同一稳定 `kernel.elf`；支持 `-Mode` 的套件传 `-Mode All`；`OutputDirectory` 传 worktree 相对路径（首轮曾因编排包装器误传绝对路径导致 `Join-Path` 路径异常，未运行任何 QEMU 即脚本抛错，修正为相对路径后重跑；该次空跑日志已被清理，未计入任何结果）。
+交叉回归统一参数：`-WaitSeconds 240`、`-SkipHostPreflight`、同一稳定 `kernel.elf`；支持 `-Mode` 的套件传 `-Mode All`；`OutputDirectory` 传 worktree 相对路径（首轮曾因编排包装器误传绝对路径导致 `Join-Path` 路径异常，未运行任何 QEMU 即脚本抛错，修正为相对路径后重跑；该次空跑日志已被清理，未计入任何结果）。第 14 套 `work-item-embedded` 补跑在干净包装脚本 `run-embedded-final.ps1` 中自然运行至完成（无人为中断，stdout/stderr 完整落盘 UTF-8 `work-item-embedded-suite-run.log`，exit 记录 `summary-embedded-result.log`）。
 
-原始未改动的汇总日志为 `cross-regression/summary.log`，补充说明为 `cross-regression/summary-addendum.log`：
+原始未改动的汇总日志为 `cross-regression/summary.log`，补充说明为 `cross-regression/summary-addendum.log`、`cross-regression/summary-embedded-result.log`：
 
 | 套件 | 结果 | 耗时/证据说明 |
 | --- | --- | --- |
@@ -198,9 +200,20 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-windows-ext-wor
 | `rtl-init-ansi` | **首轮 `exit=0`** | wall 132s（本轮 240s 窗口下首轮通过，无超时重跑） |
 | `vsnwprintf` | **首轮 `exit=0`** | wall 23s |
 | `work-item`（R12 12 门禁） | **12 个 `run.log` 均 `bad=False missing=0 orderErr=`，但 `suite.log` 末尾缺 `neg11` 汇总行，不记为干净完整套件通过** | 在 `neg11`（最后一个门禁）运行期间收到 deepseek `018` 请求让出 QEMU；按“当前 QEMU 先跑完”指示只终止父编排脚本（PID 18932），子脚本与 QEMU（PID 29188）自然完成。因父进程持有 `suite.log` 句柄，子进程后续 stdout 未写入该文件；独立落盘的 12 个 `run.log`（含 `neg11`：`bad=False missing=0 orderErr=`）与 12 个 `serial.log` 均完整并已归档（`work-item-run-*.log`、`work-item-serial-*.log` 与 `work-item.log`）。 |
-| `work-item-embedded`（R13 9 门禁） | **未运行（待 `all-clear` 后补跑）** | 让出点前未启动；收到 deepseek `all-clear` 后将单独串行补跑并追加证据。本轮改后代码上 R13 对应 Host 测试 `test-windows-work-item-embedded-host.ps1` 已在 16/16 全量 Host 中 PASS（exit=0）。 |
+| `work-item-embedded`（R13 9 门禁） | **限时放行补跑 PASS：`exit=0`，9 个 `QEMU PASS` 行，9 个 `bad=False missing=0 orderErr=`** | wall **135s**；按 deepseek `021` 授权只运行此 1 套（未重跑其他 13 组），跑后立即再次暂停 QEMU（QEMU 计数 0）。完整日志 `work-item-embedded-suite-run.log`，各门禁 `work-item-embedded-run-0..8.log` 与 `work-item-embedded-serial-0..8.log` 均已归档。 |
 
-所有交叉回归串口、门禁 `run.log` 与套件日志均归档在 `docs/evidence/windows-workitem-ext-slice/cross-regression/`，每个文件的精确字节数与 SHA-256 汇总在 `evidence-summary.json`（共 140 个纯文本归档文件，无二进制 `.sys`/`.elf`/PDB）。
+`work-item-embedded` 归档串口索引映射与 SHA-256（按门禁目录名字典序，`serial-<i>` 与 `run-<i>` 对应同一门禁）：
+- `0`（`neg1-cross-free`）：`1ad1f3fd1e53089a84788385aea01a3614e3a41a32f21d8109f039d1fec8fa8e`
+- `1`（`neg2-cross-uninit`）：`4e278c1a24dc4137aa68e8c4c00fcf1b49148d175c696f791e91dde632b00af2`
+- `2`（`neg3-uninit-queued`）：`64495f3999ab656c5e3251019f2e42d0c7b34b8b6a357baf0fb8b08e6ba245d7`
+- `3`（`neg4-queue-after-uninit`）：`fb055b7a36691861b6984a321cd0c44e6c7dc462f703c93bcaedf77e79e2a134`
+- `4`（`neg5-double-uninit`）：`c78b98b419275377c1117102e4e498051308b8d79b9fa68a6d1b2fadb19b7f8d`
+- `5`（`neg6-static-storage`）：`d4dd4c9d4d682deda9b480b59645a37e17f97f09452ed052988030069e202cd8`
+- `6`（`neg7-self-uninit-then-queue`）：`f128140fd07915fb909b3c71d644f0a767424021c15b31292657d1c0bdd1255a`
+- `7`（`neg8-bad-io-object`）：`f3e0c2abc0ef5157da2f2cf3a610395404c77258b8d3518a7bd83dc701045345`
+- `8`（`positive`）：`cda69f12d3146df583deee39d3fcc707557a5b0b91f9e54d3392bab5be45f623`
+
+所有交叉回归串口、门禁 `run.log` 与套件日志均归档在 `docs/evidence/windows-workitem-ext-slice/cross-regression/`，每个文件的精确字节数与 SHA-256 汇总在 `evidence-summary.json`（共 **160** 个纯文本归档文件，无二进制 `.sys`/`.elf`/PDB；`evidence-summary.json` 自身 SHA-256 为 `ad62f99beaf2f078ded37addcaddfb08c9e9b924b9c866584bee75e44743def3`）。
 
 ## 5. 静态导入覆盖变化（仅为静态 PE 导入表统计，非运行证据）
 
