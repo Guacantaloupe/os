@@ -5695,6 +5695,73 @@ static int runner_handle_open(const ipc_msg_t *request, uint32_t device_index) {
     return 0;
 }
 
+/* Open via a runner-local symbolic-link name. Request carries UTF-16LE name
+ * bytes in one read/write MemoryObject; replies use OS_WINDOWS_DRIVER_IO_OPEN. */
+static int runner_handle_open_named(const ipc_msg_t *request) {
+    uint16_t name_buf[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t name_bytes, name_units, status = 0, device_index = 0;
+    uint64_t object_pages;
+    int mapped = 0;
+
+    if (!request) return -1;
+    name_bytes = (uint32_t)request->data[2];
+    if (request->data[0] >> 32U || request->data[1] != 0U ||
+        name_bytes < 2U || name_bytes > 256U || (name_bytes & 1U) ||
+        request->cap_flags != IPC_CAP_PRESENT ||
+        request->cap_handle < 0 ||
+        (uint32_t)request->cap_handle >= CAP_HANDLE_LIMIT ||
+        request->cap_rights != (CAP_READ | CAP_WRITE)) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0,
+                           DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+    object_pages = syscall1(SYS_MEMOBJ_GET_PAGES, (uint64_t)request->cap_handle);
+    if (!object_pages || object_pages == UINT64_MAX ||
+        (uint64_t)name_bytes > object_pages * 4096U) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0,
+                           DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+    if (syscall3(SYS_MEMOBJ_MAP, (uint64_t)request->cap_handle,
+                 DRIVER_COMPAT_RUNNER_REQUEST_BASE, MEMOBJ_MAP_WRITE) != 0U) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0,
+                           DRIVER_COMPAT_RUNNER_STATUS_INSUFFICIENT_RESOURCES);
+        return 0;
+    }
+    mapped = 1;
+    volatile uint8_t *dst = (volatile uint8_t *)name_buf;
+    const volatile uint8_t *src =
+        (const volatile uint8_t *)(uintptr_t)DRIVER_COMPAT_RUNNER_REQUEST_BASE;
+    for (uint32_t i = 0; i < name_bytes; ++i) dst[i] = src[i];
+    if (discard_request_capability(request, mapped) != 0) return -1;
+
+    name_units = name_bytes / 2U;
+    if (driver_compat_windows_shim_resolve_named_device(
+            &binding, &guest, module.entry_context.driver_object,
+            name_buf, name_units, &status, &device_index) != 0) {
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0,
+                           DRIVER_COMPAT_RUNNER_STATUS_NOT_SUPPORTED);
+        return 0;
+    }
+    if (status != DRIVER_COMPAT_RUNNER_STATUS_SUCCESS) {
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0, status);
+        return 0;
+    }
+
+    ipc_msg_t open_request = *request;
+    open_request.data[0] = os_windows_driver_io_request_key(
+        OS_WINDOWS_DRIVER_IO_OPEN, device_index);
+    open_request.data[1] = 0U;
+    open_request.data[2] = 0U;
+    open_request.cap_handle = -1;
+    open_request.cap_rights = 0;
+    open_request.cap_flags = 0;
+    return runner_handle_open(&open_request, device_index);
+}
+
 static int runner_handle_close(const ipc_msg_t *request, uint32_t token) {
     runner_session_t *session =
         runner_session_find(request->sender_group_id, token);
@@ -5831,6 +5898,12 @@ static __attribute__((noreturn)) void runner_orderly_stop(void) {
     int mmio_cleanup_result = storport_workspace_address
         ? runner_storport_workspace_release()
         : driver_compat_windows_shim_cleanup_mmio(&binding, &guest);
+    int namespace_links_remaining = 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i)
+        if (driver_context.namespace_links[i].active)
+            namespace_links_remaining = 1U;
+    if (namespace_links_remaining)
+        runner_log("windows-driver-compat: namespace links leaked at unload");
     if (module.state != DRIVER_COMPAT_WINDOWS_MODULE_STOPPED ||
         driver_compat_windows_shim_dpc_has_pending(&driver_context) != 0 ||
         mmio_cleanup_result != 0 ||
@@ -6209,6 +6282,12 @@ static __attribute__((noreturn)) void runner_serve_requests(void) {
             if (rc < 0) {
                 (void)runner_abort_module();
                 runner_exit(11);
+            }
+        } else if (operation == OS_WINDOWS_DRIVER_IO_OPEN_NAMED) {
+            int rc = runner_handle_open_named(&request);
+            if (rc < 0) {
+                (void)runner_abort_module();
+                runner_exit(30);
             }
         } else if (operation == OS_WINDOWS_DRIVER_IO_CLOSE &&
                    request.data[1] == 0 && request.data[2] == 0 &&

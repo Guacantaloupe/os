@@ -108,6 +108,9 @@
 #define WINDOWS_STATUS_NOT_SUPPORTED 0xC00000BBU
 #define WINDOWS_STATUS_BUFFER_TOO_SMALL 0xC0000023U
 #define WINDOWS_STATUS_UNKNOWN_REVISION 0xC0000058U
+#define WINDOWS_STATUS_OBJECT_NAME_INVALID 0xC0000033U
+#define WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034U
+#define WINDOWS_STATUS_OBJECT_NAME_COLLISION 0xC0000035U
 #define WINDOWS_STATUS_INVALID_SECURITY_DESCR 0xC000007AU
 #define WINDOWS_STATUS_INVALID_ACL 0xC0000077U
 #define WINDOWS_STATUS_INVALID_SID 0xC0000078U
@@ -2744,6 +2747,8 @@ static int shim_io_create_device(
     int allocation_result;
     uint8_t object_storage[WINDOWS_DEVICE_OBJECT_SIZE] = {0};
     windows_guest_driver_object_prefix_t driver_prefix;
+    uint16_t dev_name_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t dev_name_units = 0;
 
     if (windows_argument(guest, 4U, &characteristics_argument) != 0 ||
         windows_argument(guest, 5U, &exclusive_argument) != 0 ||
@@ -2756,8 +2761,6 @@ static int shim_io_create_device(
     if (write_guest_u64(guest, output_pointer, 0) != 0) return -1;
     if (device_name) {
         windows_guest_unicode_string_t name;
-        /* Named devices are validated but not registered in a global NT
-         * namespace. The driver still owns the guest-local device object. */
         if (read_guest_unicode_string(guest, device_name, &name) != 0 ||
             (name.length &&
              !driver_compat_x64_guest_range_accessible(
@@ -2765,6 +2768,25 @@ static int shim_io_create_device(
                  DRIVER_COMPAT_X64_MEMORY_READ))) {
             *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
             return 0;
+        }
+        /* Device names outside bounded ASCII rules still create the device
+         * as before, but are not addressable through symbolic links. */
+        if (name.length > 0U &&
+            name.length <= 2U * DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX &&
+            !(name.buffer & 1U)) {
+            uint8_t raw[2U * DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+            uint32_t units = (uint32_t)name.length / 2U;
+            int ascii_ok = 1;
+            if (driver_compat_x64_guest_copy_from(
+                    guest, name.buffer, raw, name.length) != 0)
+                return -1;
+            for (uint32_t i = 0; i < units; ++i) {
+                uint16_t c = read_u16(raw + i * 2U);
+                if (c < 0x20U || c > 0x7EU) ascii_ok = 0;
+                dev_name_folded[i] = c >= (uint16_t)'a' && c <= (uint16_t)'z'
+                    ? (uint16_t)(c - ('a' - 'A')) : c;
+            }
+            if (ascii_ok) dev_name_units = units;
         }
     }
     if (context && context->driver_object &&
@@ -2844,6 +2866,23 @@ static int shim_io_create_device(
         return -1;
     }
 
+    if (context && dev_name_units) {
+        for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+            driver_compat_windows_device_name_entry_t *slot =
+                &context->namespace_devices[i];
+            if (slot->active) continue;
+            slot->device_object = device_object;
+            slot->driver_object = driver_object;
+            slot->name_units = dev_name_units;
+            for (uint32_t k = 0; k < dev_name_units; ++k)
+                slot->name[k] = dev_name_folded[k];
+            slot->reserved8[0] = slot->reserved8[1] = slot->reserved8[2] = 0U;
+            slot->reserved32 = 0U;
+            slot->active = 1U;
+            break;
+        }
+    }
+
     if (write_guest_u64(guest, output_pointer, device_object) != 0)
         return -1;
     *return_value = WINDOWS_STATUS_SUCCESS;
@@ -2921,12 +2960,330 @@ static int shim_io_delete_device(
                 write_guest_u64(
                     guest, link_address, current_prefix.next_device) != 0)
                 return -1;
+            if (context) {
+                for (uint32_t i = 0;
+                     i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+                    if (context->namespace_devices[i].active &&
+                        context->namespace_devices[i].device_object == target)
+                        context->namespace_devices[i] =
+                            (driver_compat_windows_device_name_entry_t){0};
+                }
+            }
             return 0;
         }
         previous = current;
         current = current_prefix.next_device;
     }
     return -1;
+}
+
+static uint16_t namespace_ascii_fold(uint16_t c) {
+    return (c >= (uint16_t)'a' && c <= (uint16_t)'z')
+        ? (uint16_t)(c - ((uint16_t)'a' - (uint16_t)'A')) : c;
+}
+
+static int namespace_char_allowed(uint16_t c) {
+    uint16_t upper = namespace_ascii_fold(c);
+    return (upper >= (uint16_t)'A' && upper <= (uint16_t)'Z') ||
+           (c >= (uint16_t)'0' && c <= (uint16_t)'9') ||
+           c == 0x5CU || c == (uint16_t)'_' || c == (uint16_t)'.';
+}
+
+/* Returns 1 valid, 0 invalid. link_name=1 applies the DosDevices link rule. */
+static int namespace_fold_validate(const uint16_t *in, uint32_t units,
+                                  int link_name, uint16_t out_folded[]) {
+    static const uint16_t link_prefix[12] = {
+        0x5CU, (uint16_t)'D', (uint16_t)'o', (uint16_t)'s',
+        (uint16_t)'D', (uint16_t)'e', (uint16_t)'v', (uint16_t)'i',
+        (uint16_t)'c', (uint16_t)'e', (uint16_t)'s', 0x5CU,
+    };
+    if (!in || !units ||
+        units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX)
+        return 0;
+    if (link_name && units <= 12U) return 0;
+    if (in[units - 1U] == 0x5CU) return 0;
+    for (uint32_t i = 0; i < units; ++i) {
+        if (!namespace_char_allowed(in[i])) return 0;
+        out_folded[i] = namespace_ascii_fold(in[i]);
+    }
+    if (link_name) {
+        for (uint32_t i = 0; i < 12U; ++i)
+            if (out_folded[i] != namespace_ascii_fold(link_prefix[i])) return 0;
+    }
+    return 1;
+}
+
+static int namespace_folded_eq(const uint16_t *a, uint32_t a_units,
+                               const uint16_t *b, uint32_t b_units) {
+    if (a_units != b_units) return 0;
+    for (uint32_t i = 0; i < a_units; ++i)
+        if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+/* Reads a guest UNICODE_STRING for symbolic link API arguments. Returns 0 on
+ * success, 1 parameter invalid (STATUS_INVALID_PARAMETER), or 2 name invalid
+ * (STATUS_OBJECT_NAME_INVALID). */
+static int namespace_read_string_folded(
+    const driver_compat_x64_instance_t *guest, uint64_t string_address,
+    int link_name, uint16_t out_folded[], uint32_t *units_out) {
+    windows_guest_unicode_string_t us;
+    uint8_t raw[2U * DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint16_t units[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    if (!units_out) return 1;
+    *units_out = 0U;
+    if (!string_address ||
+        read_guest_unicode_string(guest, string_address, &us) != 0 ||
+        !us.length || (us.length & 1U) ||
+        us.length > 2U * DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX ||
+        (us.buffer & 1U) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, us.buffer, us.length, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, us.buffer, raw, us.length) != 0)
+        return 1;
+    uint32_t count = (uint32_t)us.length / 2U;
+    for (uint32_t i = 0; i < count; ++i) units[i] = read_u16(raw + i * 2U);
+    if (!namespace_fold_validate(units, count, link_name, out_folded)) return 2;
+    *units_out = count;
+    return 0;
+}
+
+static int namespace_device_on_driver_chain(
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    uint64_t target_device) {
+    windows_guest_driver_object_prefix_t driver_prefix;
+    uint64_t current;
+    if (!guest || !driver_object || !target_device ||
+        read_guest_driver_prefix(guest, driver_object, &driver_prefix) != 0 ||
+        driver_prefix.type != WINDOWS_IO_TYPE_DRIVER ||
+        driver_prefix.size != WINDOWS_DRIVER_OBJECT_SIZE)
+        return 0;
+    current = driver_prefix.device_object;
+    for (uint32_t count = 0;
+         current && count < WINDOWS_DRIVER_DEVICE_LIMIT; ++count) {
+        windows_guest_device_object_prefix_t prefix;
+        if (current == target_device) return 1;
+        if (read_guest_device_prefix(guest, current, &prefix) != 0 ||
+            prefix.type != WINDOWS_IO_TYPE_DEVICE ||
+            prefix.size != WINDOWS_DEVICE_OBJECT_SIZE ||
+            prefix.driver_object != driver_object)
+            return 0;
+        current = prefix.next_device;
+    }
+    return 0;
+}
+
+static int namespace_tables_valid(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!context) return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+        const driver_compat_windows_device_name_entry_t *d =
+            &context->namespace_devices[i];
+        if (d->active > 1U || d->reserved8[0] || d->reserved8[1] ||
+            d->reserved8[2] || d->reserved32 ||
+            d->name_units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX)
+            return 0;
+        if (!d->active) {
+            if (d->name_units || d->device_object || d->driver_object) return 0;
+        } else if (!d->name_units || !d->device_object || !d->driver_object ||
+                   (d->device_object & 7U) || (d->driver_object & 7U) ||
+                   d->device_object > UINT32_MAX - WINDOWS_DEVICE_OBJECT_SIZE ||
+                   d->driver_object > UINT32_MAX - WINDOWS_DRIVER_OBJECT_SIZE)
+            return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+        const driver_compat_windows_symbolic_link_entry_t *l =
+            &context->namespace_links[i];
+        if (l->active > 1U || l->reserved8[0] || l->reserved8[1] ||
+            l->reserved8[2] || l->reserved32 ||
+            l->link_name_units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX ||
+            l->target_name_units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX)
+            return 0;
+        if (!l->active) {
+            if (l->link_name_units || l->target_name_units ||
+                l->target_device_object)
+                return 0;
+        } else if (l->link_name_units <= 12U || !l->target_name_units ||
+                   !l->target_device_object || (l->target_device_object & 7U) ||
+                   l->target_device_object >
+                       UINT32_MAX - WINDOWS_DEVICE_OBJECT_SIZE)
+            return 0;
+    }
+    return 1;
+}
+
+static int shim_io_create_symbolic_link(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t link_arg = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t device_arg = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint16_t link_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint16_t device_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t link_units = 0, device_units = 0;
+    int32_t target_index = -1, free_link = -1;
+    int rc_link, rc_dev;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    rc_link = namespace_read_string_folded(guest, link_arg, 1, link_folded,
+                                           &link_units);
+    if (rc_link != 0) {
+        *return_value = rc_link == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                     : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    rc_dev = namespace_read_string_folded(guest, device_arg, 0, device_folded,
+                                          &device_units);
+    if (rc_dev != 0) {
+        *return_value = rc_dev == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                    : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+        const driver_compat_windows_symbolic_link_entry_t *l =
+            &context->namespace_links[i];
+        if (l->active &&
+            namespace_folded_eq(l->link_name, l->link_name_units,
+                                link_folded, link_units)) {
+            *return_value = WINDOWS_STATUS_OBJECT_NAME_COLLISION;
+            return 0;
+        }
+        if (!l->active && free_link < 0) free_link = (int32_t)i;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+        const driver_compat_windows_device_name_entry_t *d =
+            &context->namespace_devices[i];
+        if (d->active &&
+            namespace_folded_eq(d->name, d->name_units,
+                                device_folded, device_units)) {
+            target_index = (int32_t)i;
+            break;
+        }
+    }
+    if (target_index < 0 ||
+        !namespace_device_on_driver_chain(
+            guest, context->namespace_devices[target_index].driver_object,
+            context->namespace_devices[target_index].device_object) ||
+        (context->driver_object &&
+         context->namespace_devices[target_index].driver_object !=
+             context->driver_object)) {
+        *return_value = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    if (free_link < 0) {
+        *return_value = WINDOWS_STATUS_INSUFFICIENT_RESOURCES;
+        return 0;
+    }
+
+    driver_compat_windows_symbolic_link_entry_t *slot =
+        &context->namespace_links[free_link];
+    slot->link_name_units = link_units;
+    slot->target_name_units = device_units;
+    slot->target_device_object =
+        context->namespace_devices[target_index].device_object;
+    for (uint32_t i = 0; i < link_units; ++i)
+        slot->link_name[i] = link_folded[i];
+    for (uint32_t i = 0; i < device_units; ++i)
+        slot->target_device_name[i] = device_folded[i];
+    slot->reserved8[0] = slot->reserved8[1] = slot->reserved8[2] = 0U;
+    slot->reserved32 = 0U;
+    slot->active = 1U;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_io_delete_symbolic_link(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t link_arg = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint16_t link_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t link_units = 0;
+    int rc_link;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    rc_link = namespace_read_string_folded(guest, link_arg, 1, link_folded,
+                                           &link_units);
+    if (rc_link != 0) {
+        *return_value = rc_link == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                     : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+        driver_compat_windows_symbolic_link_entry_t *l =
+            &context->namespace_links[i];
+        if (l->active &&
+            namespace_folded_eq(l->link_name, l->link_name_units,
+                                link_folded, link_units)) {
+            *l = (driver_compat_windows_symbolic_link_entry_t){0};
+            *return_value = WINDOWS_STATUS_SUCCESS;
+            return 0;
+        }
+    }
+    *return_value = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+    return 0;
+}
+
+int driver_compat_windows_shim_resolve_named_device(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    const uint16_t *name_utf16, uint32_t name_units, uint32_t *status_out,
+    uint32_t *device_index_out) {
+    uint16_t link_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    const driver_compat_windows_driver_context_t *context =
+        binding ? binding->driver_context : 0;
+    int found = -1;
+
+    if (!binding || !guest || !name_utf16 || !status_out || !device_index_out ||
+        !driver_object || !name_units ||
+        name_units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX ||
+        !driver_compat_windows_shim_binding_validate(binding) ||
+        !context || !windows_driver_context_valid(context))
+        return -1;
+    *status_out = WINDOWS_STATUS_SUCCESS;
+    *device_index_out = 0U;
+    if (!namespace_fold_validate(name_utf16, name_units, 1, link_folded)) {
+        *status_out = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+        const driver_compat_windows_symbolic_link_entry_t *l =
+            &context->namespace_links[i];
+        if (l->active &&
+            namespace_folded_eq(l->link_name, l->link_name_units,
+                                link_folded, name_units)) {
+            found = (int)i;
+            break;
+        }
+    }
+    if (found < 0) {
+        *status_out = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+        return 0;
+    }
+    uint64_t target = context->namespace_links[found].target_device_object;
+    for (uint32_t index = 0; index < WINDOWS_DRIVER_DEVICE_LIMIT; ++index) {
+        uint64_t dev = 0;
+        uint32_t count = 0, type = 0, characteristics = 0, flags = 0;
+        int rc = driver_compat_windows_shim_device_info(
+            binding, guest, driver_object, index, &dev, &count, &type,
+            &characteristics, &flags);
+        if (rc == 1) break;
+        if (rc != 0) return -1;
+        if (dev == target) {
+            *status_out = WINDOWS_STATUS_SUCCESS;
+            *device_index_out = index;
+            return 0;
+        }
+    }
+    *status_out = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+    return 0;
 }
 
 static int shim_io_complete_request(
@@ -3760,6 +4117,7 @@ static int windows_driver_context_valid(
             (i && context->irql_stack[i] < context->irql_stack[i - 1U]))
             return 0;
     }
+    if (!namespace_tables_valid(context)) return 0;
     return 1;
 }
 
@@ -8137,6 +8495,12 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      DRIVER_COMPAT_WINDOWS_SHIM_IO_CREATE_DEVICE, shim_io_create_device},
     {"IoDeleteDevice", sizeof("IoDeleteDevice") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_DELETE_DEVICE, shim_io_delete_device},
+    {"IoCreateSymbolicLink", sizeof("IoCreateSymbolicLink") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_CREATE_SYMBOLIC_LINK,
+     shim_io_create_symbolic_link},
+    {"IoDeleteSymbolicLink", sizeof("IoDeleteSymbolicLink") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_DELETE_SYMBOLIC_LINK,
+     shim_io_delete_symbolic_link},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
