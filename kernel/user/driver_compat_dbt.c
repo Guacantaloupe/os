@@ -5422,6 +5422,50 @@ int driver_compat_x64_guest_heap_free_alias_quiescent(
         instance, guest_address, 0U, 0, DRIVER_COMPAT_X64_HALTED);
 }
 
+int driver_compat_x64_guest_backing_alias_install(
+    const driver_compat_x64_instance_t *instance, uint32_t backing_offset,
+    uint64_t guest_base, uint32_t size, uint8_t permissions) {
+    if (!instance || !size ||
+        (guest_base & (DRIVER_COMPAT_X64_MMIO_PAGE_SIZE - 1ULL)) ||
+        guest_base <= UINT32_MAX ||
+        (instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL &&
+         instance->state != DRIVER_COMPAT_X64_HALTED) ||
+        instance->heap_allocation_count >
+            DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return -1;
+    int backing_live = 0;
+    for (uint32_t i = 0; i < instance->heap_allocation_count; ++i) {
+        const driver_compat_x64_heap_allocation_t *allocation =
+            &instance->heap_allocations[i];
+        if (allocation->guest_offset == backing_offset) {
+            if (size > allocation->size) return -1;
+            backing_live = 1;
+            break;
+        }
+    }
+    if (!backing_live) return -1;
+    return guest_heap_alias_install(
+        (driver_compat_x64_instance_t *)(uintptr_t)instance, guest_base,
+        backing_offset, size, permissions);
+}
+
+int driver_compat_x64_guest_backing_alias_remove(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_base) {
+    if (!instance || guest_base <= UINT32_MAX ||
+        (instance->state != DRIVER_COMPAT_X64_SERVICING_HOSTCALL &&
+         instance->state != DRIVER_COMPAT_X64_HALTED) ||
+        instance->alias_region_count > DRIVER_COMPAT_X64_ALIAS_REGION_MAX)
+        return -1;
+    for (uint32_t i = 0; i < instance->alias_region_count; ++i) {
+        const driver_compat_x64_alias_region_t *region =
+            &instance->alias_regions[i];
+        if (region->guest_base == guest_base && !region->shared_host_base)
+            return guest_heap_alias_remove(
+                (driver_compat_x64_instance_t *)(uintptr_t)instance, i);
+    }
+    return -1;
+}
+
 int driver_compat_x64_guest_heap_free_tagged(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address,
     uint32_t allocation_tag) {
