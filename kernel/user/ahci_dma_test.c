@@ -53,6 +53,35 @@ typedef unsigned char u8;
 #define ATA_CMD_WRITE_DMA_EXT 0x35U
 #define ATA_CMD_FLUSH_CACHE_EXT 0xEAU
 
+#ifndef AHCI_IO_DIAG
+#define AHCI_IO_DIAG 0
+#endif
+enum {
+    AHCI_DIAG_WAIT_CR = 0,
+    AHCI_DIAG_WAIT_FR = 1,
+    AHCI_DIAG_WAIT_PXCI = 2,
+    AHCI_DIAG_WAIT_OTHER = 3
+};
+#if AHCI_IO_DIAG
+#define AHCI_DIAG_SLOW_TICKS 50ULL
+#define AHCI_DIAG_MAX_LOGS 8U
+static u64 diag_req_tick;
+static u64 diag_map_tick;
+static u64 diag_ata_tick;
+static u64 diag_unmap_tick;
+static u64 diag_serve_end_tick;
+static u64 diag_reply_end_tick;
+static u64 diag_phase_ticks[4];
+static u32 diag_phase_loops[4];
+static u32 diag_phase_timeouts[4];
+static u32 diag_sequence;
+static u32 diag_logs;
+static u32 diag_ata_commands;
+static u64 diag_operation;
+static u64 diag_first;
+static u64 diag_count;
+#endif
+
 static u32 device_valid;
 static driver_mmio_mapping_t hba_mmio = DRIVER_MMIO_MAPPING_INITIALIZER;
 static u32 irq_cap = UINT32_MAX;
@@ -62,7 +91,8 @@ static u64 command_dma_iova;
 static u64 data_dma_iova;
 static volatile u32 *active_port;
 static volatile u32 *active_hba;
-static int wait_clear(volatile u32 *reg, u32 mask, u64 timeout_ticks);
+static int wait_clear(volatile u32 *reg, u32 mask, u64 timeout_ticks,
+                      u32 phase);
 static int stop_engine(volatile u32 *port);
 
 /* Tear down device authority before releasing any memory the controller could
@@ -95,21 +125,154 @@ static u64 ticks(void) {
     return syscall1(SYS_CLOCK_TICKS, 0);
 }
 
-static int wait_clear(volatile u32 *reg, u32 mask, u64 timeout_ticks) {
+#if AHCI_IO_DIAG
+static void diag_reset_request(u64 operation, u64 first, u64 count) {
+    diag_sequence++;
+    diag_operation = operation;
+    diag_first = first;
+    diag_count = count;
+    for (u32 i = 0; i < 4; ++i) {
+        diag_phase_ticks[i] = 0;
+        diag_phase_loops[i] = 0;
+        diag_phase_timeouts[i] = 0;
+    }
+    diag_req_tick = ticks();
+    diag_map_tick = diag_req_tick;
+    diag_ata_tick = diag_req_tick;
+    diag_unmap_tick = diag_req_tick;
+    diag_ata_commands = 0;
+}
+
+static void diag_record_wait(u32 phase, u64 elapsed, u32 loops,
+                             u32 timeouts) {
+    if (phase >= 4) return;
+    diag_phase_ticks[phase] += elapsed;
+    diag_phase_loops[phase] += loops;
+    diag_phase_timeouts[phase] += timeouts;
+}
+
+static char *diag_append_text(char *p, const char *s) {
+    while (*s) *p++ = *s++;
+    return p;
+}
+
+static char *diag_append_u64(char *p, u64 value) {
+    char reversed[24];
+    u32 count = 0;
+    if (!value) {
+        *p++ = '0';
+        return p;
+    }
+    while (value) {
+        reversed[count++] = (char)('0' + (u32)(value % 10U));
+        value /= 10U;
+    }
+    while (count) *p++ = reversed[--count];
+    return p;
+}
+
+static void diag_emit(char *message) {
+    *message = '\0';
+    syscall1(SYS_DEBUG_LOG, (u64)message);
+}
+
+static void diag_finish_request(void) {
+    if (!diag_sequence || diag_logs >= AHCI_DIAG_MAX_LOGS) return;
+    diag_reply_end_tick = ticks();
+    u64 total = diag_reply_end_tick - diag_req_tick;
+    if (total < AHCI_DIAG_SLOW_TICKS) return;
+    diag_logs++;
+    u64 serve = diag_serve_end_tick - diag_req_tick;
+    u64 reply = diag_reply_end_tick - diag_serve_end_tick;
+    char message[80];
+    char *p = message;
+    p = diag_append_text(p, "DIAG r=");
+    p = diag_append_u64(p, diag_sequence);
+    p = diag_append_text(p, " o=");
+    p = diag_append_u64(p, diag_operation);
+    p = diag_append_text(p, " f=");
+    p = diag_append_u64(p, diag_first);
+    p = diag_append_text(p, " c=");
+    p = diag_append_u64(p, diag_count);
+    p = diag_append_text(p, " t=");
+    p = diag_append_u64(p, diag_req_tick);
+    p = diag_append_text(p, " sv=");
+    p = diag_append_u64(p, serve);
+    p = diag_append_text(p, " rp=");
+    p = diag_append_u64(p, reply);
+    p = diag_append_text(p, " tot=");
+    p = diag_append_u64(p, total);
+    diag_emit(p);
+    p = message;
+    p = diag_append_text(p, "DIAG map=");
+    p = diag_append_u64(p, diag_map_tick - diag_req_tick);
+    p = diag_append_text(p, " ata=");
+    p = diag_append_u64(p, diag_ata_tick - diag_map_tick);
+    p = diag_append_text(p, " unm=");
+    p = diag_append_u64(p, diag_unmap_tick - diag_ata_tick);
+    p = diag_append_text(p, " cmd=");
+    p = diag_append_u64(p, diag_ata_commands);
+    diag_emit(p);
+    p = message;
+    p = diag_append_text(p, "DIAG wait cr=");
+    p = diag_append_u64(p, diag_phase_ticks[AHCI_DIAG_WAIT_CR]);
+    p = diag_append_text(p, "/");
+    p = diag_append_u64(p, diag_phase_loops[AHCI_DIAG_WAIT_CR]);
+    p = diag_append_text(p, "/");
+    p = diag_append_u64(p, diag_phase_timeouts[AHCI_DIAG_WAIT_CR]);
+    p = diag_append_text(p, " fr=");
+    p = diag_append_u64(p, diag_phase_ticks[AHCI_DIAG_WAIT_FR]);
+    p = diag_append_text(p, "/");
+    p = diag_append_u64(p, diag_phase_loops[AHCI_DIAG_WAIT_FR]);
+    p = diag_append_text(p, "/");
+    p = diag_append_u64(p, diag_phase_timeouts[AHCI_DIAG_WAIT_FR]);
+    p = diag_append_text(p, " px=");
+    p = diag_append_u64(p, diag_phase_ticks[AHCI_DIAG_WAIT_PXCI]);
+    p = diag_append_text(p, "/");
+    p = diag_append_u64(p, diag_phase_loops[AHCI_DIAG_WAIT_PXCI]);
+    p = diag_append_text(p, "/");
+    p = diag_append_u64(p, diag_phase_timeouts[AHCI_DIAG_WAIT_PXCI]);
+    diag_emit(p);
+}
+#endif
+
+static int wait_clear(volatile u32 *reg, u32 mask, u64 timeout_ticks,
+                      u32 phase) {
+#if AHCI_IO_DIAG
+    u64 start = ticks();
+    u64 deadline = start + timeout_ticks;
+    u32 loops = 0;
+#else
+    (void)phase;
     u64 deadline = ticks() + timeout_ticks;
+#endif
     while (*reg & mask) {
+#if AHCI_IO_DIAG
+        loops++;
+        u64 now = ticks();
+        if (now >= deadline) {
+            diag_record_wait(phase, now - start, loops, 1);
+            return -1;
+        }
+#else
         if (ticks() >= deadline) return -1;
+#endif
         syscall1(SYS_YIELD, 0);
     }
+#if AHCI_IO_DIAG
+    diag_record_wait(phase, ticks() - start, loops, 0);
+#endif
     return 0;
 }
 
 /* AHCI requires stopping the command engine before the FIS receive engine. */
 static int stop_engine(volatile u32 *port) {
     port[PXCMD / 4] &= ~PXCMD_ST;
-    if (wait_clear(&port[PXCMD / 4], PXCMD_CR, 200) != 0) return -1;
+    if (wait_clear(&port[PXCMD / 4], PXCMD_CR, 200,
+                   AHCI_DIAG_WAIT_CR) != 0) return -1;
     port[PXCMD / 4] &= ~PXCMD_FRE;
-    return wait_clear(&port[PXCMD / 4], PXCMD_FR, 200);
+    return wait_clear(&port[PXCMD / 4], PXCMD_FR, 200,
+                      AHCI_DIAG_WAIT_FR);
 }
 
 static int issue_read(volatile u32 *hba, volatile u32 *port,
@@ -234,6 +397,9 @@ static int issue_ata_poll(volatile u32 *hba, volatile u32 *port,
         sectors > BLOCK_MAX_SECTORS || lba > 0x0000FFFFFFFFFFFFULL ||
         (uint64_t)sectors > 0x0001000000000000ULL - lba)
         return -1;
+#if AHCI_IO_DIAG
+    diag_ata_commands++;
+#endif
     if (stop_engine(port) != 0) return -1;
     for (u32 i = 0; i < PAGE_BYTES; ++i) command_page[i] = 0;
 
@@ -278,7 +444,8 @@ static int issue_ata_poll(volatile u32 *hba, volatile u32 *port,
     port[PXCMD / 4] |= PXCMD_FRE | PXCMD_ST;
     __asm__ volatile("mfence" ::: "memory");
     port[PXCI / 4] = 1U;
-    int completed = wait_clear(&port[PXCI / 4], 1U, 500U) == 0;
+    int completed = wait_clear(&port[PXCI / 4], 1U, 500U,
+                               AHCI_DIAG_WAIT_PXCI) == 0;
     u32 status = port[PXIS / 4];
     u32 task_file = port[PXTFD / 4];
     if (completed) {
@@ -304,6 +471,10 @@ static int serve_block_request(ipc_msg_t *message, volatile u32 *hba,
         status = issue_ata_poll(hba, port, (u8 *)dma_arena.cpu_address,
                                 command_dma_iova, ATA_CMD_FLUSH_CACHE_EXT,
                                 0, 0, 0, 0);
+#if AHCI_IO_DIAG
+        diag_ata_tick = ticks();
+        diag_unmap_tick = diag_ata_tick;
+#endif
         if (status != 0) fatal = 1;
     } else if ((operation == BLOCK_DRIVER_READ ||
                 operation == BLOCK_DRIVER_WRITE) &&
@@ -316,6 +487,9 @@ static int serve_block_request(ipc_msg_t *message, volatile u32 *hba,
         u32 map_flags = operation == BLOCK_DRIVER_READ ? MEMOBJ_MAP_WRITE : 0;
         if (syscall3(SYS_MEMOBJ_MAP, (u64)message->cap_handle,
                      BLOCK_IO_VIRT, map_flags) == 0) {
+#if AHCI_IO_DIAG
+            diag_map_tick = ticks();
+#endif
             u8 *request_data = (u8 *)BLOCK_IO_VIRT;
             volatile u8 *bounce =
                 (volatile u8 *)((u8 *)dma_arena.cpu_address + PAGE_BYTES);
@@ -346,11 +520,17 @@ static int serve_block_request(ipc_msg_t *message, volatile u32 *hba,
                 }
                 completed += chunk;
             }
+#if AHCI_IO_DIAG
+            diag_ata_tick = ticks();
+#endif
             if (syscall2(SYS_MEMOBJ_UNMAP, (u64)message->cap_handle,
                          BLOCK_IO_VIRT) != 0) {
                 status = -1;
                 fatal = 1;
             }
+#if AHCI_IO_DIAG
+            diag_unmap_tick = ticks();
+#endif
             if (status != 0) fatal = 1;
         } else {
             syscall2(SYS_DEBUG_U64,
@@ -551,10 +731,20 @@ void _start(void) {
         if (syscall2(SYS_EP_RECV, IRQ_ENDPOINT_CAP, (u64)&request) != 0)
             fail("AHCI block service: endpoint receive failed", 0);
         if (request.label == BLOCK_DRIVER_REQUEST_LABEL) {
+#if AHCI_IO_DIAG
+            diag_reset_request(request.data[0], request.data[1],
+                               request.data[2]);
+#endif
             int fatal = serve_block_request(&request, hba, port, sectors);
+#if AHCI_IO_DIAG
+            diag_serve_end_tick = ticks();
+#endif
             if (syscall2(SYS_EP_REPLY, IRQ_ENDPOINT_CAP,
                          (u64)&request) != 0)
                 fail("AHCI block service: reply failed", request.data[0]);
+#if AHCI_IO_DIAG
+            diag_finish_request();
+#endif
             if (fatal) {
                 syscall2(SYS_DEBUG_U64,
                          (u64)"AHCI block service stopped after I/O failure",

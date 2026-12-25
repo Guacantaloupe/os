@@ -5,7 +5,7 @@
 #include "../string.h"
 #include "../sync.h"
 
-#define VFS_MOUNT_LIMIT 12
+#define VFS_MOUNT_LIMIT 16
 
 typedef struct {
     char path[64];
@@ -446,6 +446,169 @@ static vfs_mount_t *find_mount(const char *path) {
     }
     spin_unlock_irqrestore(&vfs_mount_lock, flags);
     return best;
+}
+
+/* Linux AF_UNIX pathname bind() needs a directory entry even though the
+ * underlying FAT/ext4 backends cannot represent S_IFSOCK nodes. Keep a small
+ * synthetic node table in the VFS layer so path stat, chmod and unlink agree
+ * with the in-memory socket listener. The table is independent of the
+ * mount serialization; the Linux socket layer creates/removes entries when a
+ * listener binds or closes. */
+#define VFS_SOCKET_NODE_LIMIT 32U
+#define VFS_SOCKET_NODE_TYPE 0140000U
+
+typedef struct {
+    uint8_t used;
+    uint32_t mode;
+    uint64_t id;
+    char *path;
+} vfs_socket_node_t;
+
+static vfs_socket_node_t vfs_socket_nodes[VFS_SOCKET_NODE_LIMIT];
+static spinlock_t vfs_socket_node_lock = SPINLOCK_INIT;
+static uint64_t vfs_socket_node_next_id = 0x534f434b00000001ULL;
+
+int vfs_socket_node_add(const char *path, uint32_t mode, uint64_t *id) {
+    if (!path || !id) return -1;
+    size_t length = bounded_length(path, 4096);
+    if (length <= 1 || length >= 4096 ||
+        !canonical_path(path, length)) return -1;
+    char *copy = kmalloc(length + 1);
+    if (!copy) return -1;
+    memcpy(copy, path, length + 1);
+
+    int result = 0;
+    uint64_t flags = spin_lock_irqsave(&vfs_socket_node_lock);
+    for (uint32_t i = 0; i < VFS_SOCKET_NODE_LIMIT; ++i) {
+        if (vfs_socket_nodes[i].used &&
+            strcmp(vfs_socket_nodes[i].path, path) == 0) {
+            result = -1;
+            break;
+        }
+    }
+    if (!result) {
+        uint32_t slot;
+        for (slot = 0; slot < VFS_SOCKET_NODE_LIMIT; ++slot)
+            if (!vfs_socket_nodes[slot].used) break;
+        if (slot == VFS_SOCKET_NODE_LIMIT) {
+            result = -1;
+        } else {
+            uint64_t node_id = vfs_socket_node_next_id++;
+            if (!node_id) node_id = vfs_socket_node_next_id++;
+            vfs_socket_nodes[slot].used = 1;
+            vfs_socket_nodes[slot].mode = mode & 07777U;
+            vfs_socket_nodes[slot].id = node_id;
+            vfs_socket_nodes[slot].path = copy;
+            *id = node_id;
+            copy = NULL;
+        }
+    }
+    spin_unlock_irqrestore(&vfs_socket_node_lock, flags);
+    if (copy) kfree(copy);
+    return result;
+}
+
+int vfs_socket_node_remove_id(uint64_t id) {
+    char *removed = NULL;
+    int result = -1;
+    uint64_t flags = spin_lock_irqsave(&vfs_socket_node_lock);
+    for (uint32_t i = 0; i < VFS_SOCKET_NODE_LIMIT; ++i) {
+        if (vfs_socket_nodes[i].used && vfs_socket_nodes[i].id == id) {
+            removed = vfs_socket_nodes[i].path;
+            vfs_socket_nodes[i].used = 0;
+            vfs_socket_nodes[i].mode = 0;
+            vfs_socket_nodes[i].id = 0;
+            vfs_socket_nodes[i].path = NULL;
+            result = 0;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&vfs_socket_node_lock, flags);
+    if (removed) kfree(removed);
+    return result;
+}
+
+int vfs_socket_node_exists_id(uint64_t id) {
+    int found = 0;
+    uint64_t flags = spin_lock_irqsave(&vfs_socket_node_lock);
+    for (uint32_t i = 0; i < VFS_SOCKET_NODE_LIMIT; ++i) {
+        if (vfs_socket_nodes[i].used && vfs_socket_nodes[i].id == id) {
+            found = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&vfs_socket_node_lock, flags);
+    return found;
+}
+
+int vfs_socket_node_exists(const char *path) {
+    int found = 0;
+    if (!path) return 0;
+    uint64_t flags = spin_lock_irqsave(&vfs_socket_node_lock);
+    for (uint32_t i = 0; i < VFS_SOCKET_NODE_LIMIT; ++i) {
+        if (vfs_socket_nodes[i].used &&
+            strcmp(vfs_socket_nodes[i].path, path) == 0) {
+            found = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&vfs_socket_node_lock, flags);
+    return found;
+}
+
+static int vfs_socket_node_stat(const char *path, vfs_node_info_t *info) {
+    int found = 0;
+    if (!path || !info) return 0;
+    uint64_t flags = spin_lock_irqsave(&vfs_socket_node_lock);
+    for (uint32_t i = 0; i < VFS_SOCKET_NODE_LIMIT; ++i) {
+        if (!vfs_socket_nodes[i].used ||
+            strcmp(vfs_socket_nodes[i].path, path) != 0) continue;
+        memset(info, 0, sizeof(*info));
+        info->inode = vfs_socket_nodes[i].id;
+        info->mode = VFS_SOCKET_NODE_TYPE | vfs_socket_nodes[i].mode;
+        found = 1;
+        break;
+    }
+    spin_unlock_irqrestore(&vfs_socket_node_lock, flags);
+    return found;
+}
+
+static int vfs_socket_node_chmod(const char *path, uint32_t mode) {
+    int found = 0;
+    if (!path) return 0;
+    uint64_t flags = spin_lock_irqsave(&vfs_socket_node_lock);
+    for (uint32_t i = 0; i < VFS_SOCKET_NODE_LIMIT; ++i) {
+        if (vfs_socket_nodes[i].used &&
+            strcmp(vfs_socket_nodes[i].path, path) == 0) {
+            vfs_socket_nodes[i].mode = mode & 07777U;
+            found = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&vfs_socket_node_lock, flags);
+    return found;
+}
+
+static int vfs_socket_node_unlink(const char *path) {
+    char *removed = NULL;
+    int found = 0;
+    if (!path) return 0;
+    uint64_t flags = spin_lock_irqsave(&vfs_socket_node_lock);
+    for (uint32_t i = 0; i < VFS_SOCKET_NODE_LIMIT; ++i) {
+        if (vfs_socket_nodes[i].used &&
+            strcmp(vfs_socket_nodes[i].path, path) == 0) {
+            removed = vfs_socket_nodes[i].path;
+            vfs_socket_nodes[i].used = 0;
+            vfs_socket_nodes[i].mode = 0;
+            vfs_socket_nodes[i].id = 0;
+            vfs_socket_nodes[i].path = NULL;
+            found = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&vfs_socket_node_lock, flags);
+    if (removed) kfree(removed);
+    return found;
 }
 
 int vfs_is_mount_point(const char *path) {
@@ -908,6 +1071,7 @@ int vfs_allocate(vfs_file_t *file, uint64_t offset, uint64_t length) {
 
 int vfs_stat(const char *path, vfs_node_info_t *info) {
     if (!info) return -1;
+    if (vfs_socket_node_stat(path, info)) return 0;
     vfs_mount_t *mount = find_mount(path);
     if (!mount) return -1;
     size_t n = strlen(mount->path);
@@ -917,6 +1081,7 @@ int vfs_stat(const char *path, vfs_node_info_t *info) {
 }
 
 int vfs_chmod(const char *path, uint32_t mode) {
+    if (vfs_socket_node_chmod(path, mode)) return 0;
     vfs_mount_t *mount = find_mount(path);
     if (!mount || !mount->backend->chmod) return -1;
     size_t n = strlen(mount->path);
@@ -1041,12 +1206,210 @@ int vfs_mkdir(const char *path) {
 }
 
 int vfs_unlink(const char *path) {
+    if (vfs_socket_node_unlink(path)) return 0;
     vfs_mount_t *mount = find_mount(path);
     if (!mount || !mount->backend->unlink) return -1;
     size_t n = strlen(mount->path);
     const char *relative = path + n;
     if (!*relative) return -1; /* never remove a mount root */
     return mount->backend->unlink(mount->context, relative);
+}
+
+/* Split a canonical absolute path into its parent directory and final
+ * component. "/" has no parent. */
+static int vfs_parent_path(const char *path, char parent[4096],
+                           const char **base) {
+    if (!path || !parent || path[0] != '/') return -1;
+    size_t length = strlen(path);
+    if (!length || length >= 4096) return -1;
+    if (length == 1) {
+        parent[0] = '/';
+        parent[1] = '\0';
+        if (base) *base = path + 1;
+        return 0;
+    }
+    size_t slash = length;
+    while (slash > 1 && path[slash - 1] != '/') --slash;
+    /* For "/foo" the separator is at index 0: slash == 1. */
+    size_t parent_length = slash == 1 ? 1 : slash - 1;
+    if (parent_length >= 4096) return -1;
+    memcpy(parent, path, parent_length);
+    parent[parent_length] = '\0';
+    if (base) *base = path + slash;
+    return 0;
+}
+
+int vfs_symlink(const char *target, const char *path) {
+    if (!target || !target[0] || !path) return -1;
+    char parent[4096];
+    if (vfs_parent_path(path, parent, NULL) != 0) return -1;
+    vfs_node_info_t existing;
+    /* POSIX symlink() fails with EEXIST when the final name already exists,
+     * including a dangling symlink. */
+    if (vfs_stat(path, &existing) == 0) return -1;
+    /* Refuse to let the ext4 open helper create missing parent directories. */
+    if (vfs_stat(parent, &existing) != 0 ||
+        !(existing.flags & VFS_NODE_DIRECTORY))
+        return -1;
+    vfs_mount_t *mount = find_mount(path);
+    if (!mount || !mount->backend->symlink) return -1;
+    size_t n = strlen(mount->path);
+    const char *relative = path + n;
+    if (!*relative) return -1;
+    return mount->backend->symlink(mount->context, target, relative);
+}
+
+int vfs_readlink(const char *path, char *buffer, size_t capacity,
+                 size_t *length) {
+    if (!path || !buffer || !capacity || !length) return -1;
+    vfs_mount_t *mount = find_mount(path);
+    if (!mount || !mount->backend->readlink) return -1;
+    size_t n = strlen(mount->path);
+    const char *relative = path + n;
+    if (!*relative) return -1;
+    return mount->backend->readlink(mount->context, relative, buffer,
+                                    capacity, length);
+}
+
+/* Resolve symlinks in an already canonical absolute path. The caller holds
+ * the VFS serialization lock. Returns -2 for a resolution loop. */
+static int vfs_resolve_full(const char *path, char output[4096]) {
+    char *pending = kmalloc(4096);
+    char *result = kmalloc(4096);
+    char *candidate = kmalloc(4096);
+    char *target = kmalloc(4096);
+    int rc = -1;
+    if (!pending || !result || !candidate || !target) goto done;
+    size_t length = strlen(path);
+    if (!length || length >= 4096 || path[0] != '/') goto done;
+    memcpy(pending, path, length + 1);
+    result[0] = '/';
+    result[1] = '\0';
+    size_t result_length = 1;
+    uint32_t follows = 0;
+    for (;;) {
+        char *cursor = pending;
+        while (*cursor == '/') ++cursor;
+        if (!*cursor) break;
+        char *component = cursor;
+        while (*cursor && *cursor != '/') ++cursor;
+        size_t component_length = (size_t)(cursor - component);
+        char *rest = cursor;
+        if (component_length == 1 && component[0] == '.') {
+            memmove(pending, rest, strlen(rest) + 1);
+            continue;
+        }
+        if (component_length == 2 && component[0] == '.' &&
+            component[1] == '.') {
+            if (result_length > 1) {
+                while (result_length > 1 && result[result_length - 1] != '/')
+                    --result_length;
+                if (result_length > 1) --result_length;
+                result[result_length] = '\0';
+            }
+            memmove(pending, rest, strlen(rest) + 1);
+            continue;
+        }
+        size_t candidate_length = result_length;
+        /* candidate is a separate scratch buffer: start from the resolved
+         * prefix so the leading '/' and previous components are present. */
+        memcpy(candidate, result, result_length);
+        if (candidate_length > 1) candidate[candidate_length++] = '/';
+        if (candidate_length + component_length >= 4096) goto done;
+        memcpy(candidate + candidate_length, component, component_length);
+        candidate_length += component_length;
+        candidate[candidate_length] = '\0';
+        vfs_node_info_t info;
+        int stat_rc = vfs_stat(candidate, &info);
+        if (stat_rc == 0 &&
+            (info.mode & 0170000U) == 0120000U) {
+            if (++follows > 40) {
+                rc = -2;
+                goto done;
+            }
+            size_t target_length = 0;
+            if (vfs_readlink(candidate, target, 4096, &target_length) != 0 ||
+                !target_length || target_length >= 4096) goto done;
+            target[target_length] = '\0';
+            int absolute = target[0] == '/';
+            size_t rest_length = strlen(rest);
+            if (target_length + rest_length >= 4096) goto done;
+            /* Reuse candidate as the splice buffer: target + remaining
+             * components. Absolute targets restart at the VFS root. */
+            memcpy(candidate, target, target_length);
+            memcpy(candidate + target_length, rest, rest_length + 1);
+            memcpy(pending, candidate, target_length + rest_length + 1);
+            if (absolute) {
+                result[0] = '/';
+                result[1] = '\0';
+                result_length = 1;
+            }
+            continue;
+        }
+        /* Component is not a symlink (or does not exist yet): append it. */
+        if (result_length > 1) {
+            if (result_length + 1 >= 4096) goto done;
+            result[result_length++] = '/';
+        }
+        if (result_length + component_length >= 4096) goto done;
+        memcpy(result + result_length, component, component_length);
+        result_length += component_length;
+        result[result_length] = '\0';
+        memmove(pending, rest, strlen(rest) + 1);
+    }
+    memcpy(output, result, result_length + 1);
+    rc = 0;
+done:
+    if (pending) kfree(pending);
+    if (result) kfree(result);
+    if (candidate) kfree(candidate);
+    if (target) kfree(target);
+    return rc;
+}
+
+int vfs_resolve_path(const char *path, int follow_final, char output[4096]) {
+    if (!path || !output || (follow_final != 0 && follow_final != 1))
+        return -1;
+    size_t length = strlen(path);
+    if (!length || length >= 4096 || path[0] != '/') return -1;
+    if (follow_final) return vfs_resolve_full(path, output);
+    if (length == 1) {
+        output[0] = '/';
+        output[1] = '\0';
+        return 0;
+    }
+    char *input = kmalloc(4096);
+    if (!input) return -1;
+    memcpy(input, path, length + 1);
+    char *slash = 0;
+    for (char *cursor = input + length; cursor > input; --cursor) {
+        if (cursor[-1] == '/') {
+            slash = cursor - 1;
+            break;
+        }
+    }
+    if (!slash) {
+        kfree(input);
+        return -1;
+    }
+    *slash = '\0';
+    const char *base = slash + 1;
+    const char *parent = input[0] ? input : "/";
+    int rc = vfs_resolve_full(parent, output);
+    if (rc == 0) {
+        size_t output_length = strlen(output);
+        size_t base_length = strlen(base);
+        if (output_length > 1) {
+            if (output_length + 1 + base_length >= 4096) rc = -1;
+            else output[output_length++] = '/';
+        }
+        if (rc == 0) {
+            if (output_length + base_length >= 4096) rc = -1;
+            else memcpy(output + output_length, base, base_length + 1);
+        }
+    }
+    kfree(input);
+    return rc;
 }
 
 static int vfs_rename_flags(const char *old_path, const char *new_path,

@@ -907,6 +907,45 @@ int vmm_next_user_region(uint64_t root, uint64_t cursor, uint64_t *start,
     return found;
 }
 
+static uint64_t user_mapped_pages_level(uint64_t *table, int level) {
+    uint64_t count = 0;
+    for (uint64_t i = 0; i < 512; ++i) {
+        uint64_t entry = table[i];
+        if (!(entry & ENTRY_PRESENT)) continue;
+        if (level == 2 && (entry & ENTRY_LARGE)) {
+            count += 512ULL * 512ULL; /* 1 GiB leaf counts as 4 KiB pages */
+            continue;
+        }
+        if (level == 1 && (entry & ENTRY_LARGE)) {
+            count += 512ULL; /* 2 MiB leaf */
+            continue;
+        }
+        if (level == 0) {
+            count++;
+            continue;
+        }
+        if (!(entry & ENTRY_USER)) continue;
+        count += user_mapped_pages_level(
+            table_at(entry & ADDR_MASK), level - 1);
+    }
+    return count;
+}
+
+uint64_t vmm_user_mapped_pages(uint64_t root) {
+    if (!root || root == pml4_phys) return 0;
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    uint64_t *pml4 = table_at(root);
+    uint64_t count = 0;
+    for (uint64_t i = 0; i < 256; ++i) {
+        uint64_t entry = pml4[i];
+        if (!(entry & ENTRY_PRESENT) || !(entry & ENTRY_USER)) continue;
+        count += user_mapped_pages_level(
+            table_at(entry & ADDR_MASK), 2);
+    }
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return count;
+}
+
 int vmm_query_user_region(uint64_t root, uint64_t address,
                           uint64_t *base, uint64_t *size,
                           unsigned int *protection, int *mapped) {

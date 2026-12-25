@@ -1,6 +1,13 @@
 # Target application: SteamSetup.exe
 
 > Status: **blocked** as of 2026-12-24. This document records a specific user-requested target and its prerequisites. The installer has not been executed by the OS; this is not a support claim.
+>
+> **S2 staging update (2026-12-25):** a separate S2 data image, clean normal/silent
+> prefixes and normal/`/S` launchers are staged from the exact installer, with
+> the SHA-256 verified by reading the file back from the final image. No OS or
+> host execution was performed. See
+> [steam-setup-s2-staging.md](steam-setup-s2-staging.md) and
+> [staging evidence](../evidence/steam-setup-s2/20261225-staging.md).
 
 ## Exact target
 

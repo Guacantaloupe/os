@@ -1642,6 +1642,10 @@ foreach ($program in $userPrograms) {
         $env:OS_AHCI_DMA_FAULT_PROBE -eq '1') {
         $programFlags += '-DAHCI_DMA_FAULT_PROBE=1'
     }
+    if ($program.Name -eq 'ahci_dma_test' -and
+        $env:OS_IO_DIAG -eq '1') {
+        $programFlags += '-DAHCI_IO_DIAG=1'
+    }
     & $clang @programFlags '-o' $object $program.Source
     if ($LASTEXITCODE) { exit $LASTEXITCODE }
     & $linker '-T' 'kernel/user/user.ld' '-o' $elf $object
@@ -1793,6 +1797,7 @@ $kernelFlags = @('--target=x86_64-unknown-none', '-std=c11', '-O2', '-g',
     '-mgeneral-regs-only', '-nostdlib', '-Ikernel/include', '-Ikernel/src',
     '-Ithird_party/lwip/src/include',
     '-Ikernel/src/net/lwip', '-c')
+if ($env:OS_IO_DIAG -eq '1') { $kernelFlags += '-DBLOCK_IO_DIAG=1' }
 $sources = @(
     'kernel/src/main.c', 'kernel/src/app_manager.c',
     'kernel/src/process_metrics.c',

@@ -186,26 +186,55 @@ behavior for the titlebar, Dock, keyboard shortcuts, and settings UI.
 ## Native window decorations
 
 Built-in Wayland clients request server-side decorations through
-`xdg-decoration`. The compositor renders and handles the title bar buttons,
-reserves their height when maximizing or tiling, and preserves the normal
-window geometry when restoring. Clients that request client-side decorations
-retain their own frame handling. Double-clicking a server-side title bar
-toggles maximize/restore with a 500 ms, 4-pixel press match; this also works
-for an already-maximized window. A simple title-bar press consumes its matching
-release, so a client window beneath the server-drawn caption does not take
-focus from the title-bar click.
+`xdg-decoration`. Server-drawn windows use Windows-style chrome: a 32-pixel
+caption, three 46-by-32 caption buttons at the right, 10-pixel glyphs, and a
+compact 13-pixel title using the shell UI font after a 16-pixel catalog or
+client icon. Minimize draws a centered bar, maximize a square outline that
+switches to two overlapping restore squares while maximized or tiled, and close
+a one-pixel diagonal X. The close control hovers to Windows red (`#E81123`) and
+presses to `#F1707A`; minimize and maximize lighten the accent caption on hover
+and press. Inactive windows use a neutral dark caption and border.
+Non-maximized windows draw a one-pixel active/inactive frame and a soft layered
+drop shadow; maximized and tiled windows use a full-width square title bar with
+no border or shadow. The visible frame sits one pixel inside the existing
+four-pixel resize grab border, so pointer and touch edge resizing keep their
+previous geometry. The caption reserves 32 pixels of work area (previously
+40), so maximized client height grows by eight pixels; x86-64 and AArch64
+acceptance expectations use that size.
+
+The compositor renders and handles the title bar buttons, reserves their height
+when maximizing or tiling, and preserves the normal window geometry when
+restoring. Clients that request client-side decorations retain their own frame
+handling. Double-clicking a server-side title bar toggles maximize/restore with
+a 500 ms, 4-pixel press match; this also works for an already-maximized window.
+A simple title-bar press consumes its matching release, so a client window
+beneath the server-drawn caption does not take focus from the title-bar click.
+The xdg-decoration protocol smoke additionally verifies hover and pressed
+caption pixels, the reset to the accent caption when the pointer leaves, and
+the maximize-to-restore glyph switch in addition to its existing close
+rendering, hit-test, touch close, touch move/resize and decoration-destruction
+checks.
 
 Run `scripts/test-desktop-window-controls-qemu.ps1` to exercise maximize,
 restore, minimize, Dock restoration and close using QEMU pointer input.
 The test creates an isolated data disk and records a serial log under `build`.
-The x86-64 profile previously passed. In the latest regression attempt after
-the title-bar release change, its maximize/restore steps passed but the
-subsequent minimize activation timed out; that attempt did not confirm the
-minimize path. The focused title-bar double-click path is covered by
+A 2026-12-25 x86-64 run passed with
+`build/qemu-x86-wayland-file-manager-chrome-controls-002002.log` (maximize,
+restore, Meta+Up/Down, minimize, Dock restore and close); an earlier attempt
+after the title-bar release change had timed out at the minimize activation
+step. The focused title-bar double-click path is covered by
 `scripts/run-wayland-qemu.ps1 -FileManagerOnly -TitlebarDoubleClickTest`; the
-x86-64 run passed with
-`build/qemu-x86-wayland-file-manager-titlebar-dedicated.log`. AArch64 builds
-successfully, with interactive acceptance still pending.
+2026-12-25 run passed with
+`build/qemu-x86-wayland-file-manager-chrome-titlebar-001852.log` and captured
+`*.titlebar-normal.ppm`, `*.titlebar-close-hover.ppm` and
+`*.titlebar-maximized.ppm` snapshots of the server-drawn chrome for visual
+review. The `-WaylandOnly` x86-64 protocol smoke passed with
+`build/qemu-x86-wayland-only-chrome-wayland-002551.log`, including the
+`Wayland decoration caption hover/pressed rendering PASS` and
+`Wayland decoration maximize/restore glyph switch PASS` markers preceding the
+existing `Wayland xdg-decoration negotiation/render/hit-test/commit-destroy
+PASS`. AArch64 compositor, welcome and input-method ELFs build; interactive
+acceptance on AArch64 is still pending.
 
 ## Target window model
 

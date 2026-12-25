@@ -67,7 +67,10 @@ procfs:
 
 - `/proc/<pid>/stat` fields other than PID, comm, state, PPID, thread count,
   `utime`, `vsize`, `rss`, `rsslim`, stack/brk starts are zero. `utime` is the
-  group's accumulated scheduling runtime; `stime` is zero.
+  group's accumulated scheduling runtime; `stime` is zero. The Task Manager
+  process metrics do not use this procfs approximation: they use scheduler
+  per-thread/group CPU tick accounting (the process row shows the group total)
+  and a present-user-page page-table walk; see [system-apps.md](system-apps.md).
 - `VmSize`/`VmPeak`/`VmHWM`/`VmRSS`/`RssAnon` are
   `(mmap_pages + brk_pages + 128 stack pages) * 4 KiB`. All mapped pages are
   treated as resident; file-backed and shared memory are reported as zero.

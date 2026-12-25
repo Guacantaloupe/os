@@ -33,6 +33,7 @@
 #include "rng.h"
 #include "sched/sched.h"
 #include "sched/smp_progress_selftest.h"
+#include "sched/process_metrics_selftest.h"
 #include "serial.h"
 #include "stack_guard.h"
 #include "smp.h"
@@ -42,6 +43,7 @@
 #include "storage/lwext4_vfs.h"
 #include "storage/module_vfs.h"
 #include "storage/null_vfs.h"
+#include "storage/tmpfs_vfs.h"
 #include "storage/vfs.h"
 #include "storage/storage_smp_selftest.h"
 #include "time/clock.h"
@@ -2636,6 +2638,16 @@ void kmain(void) {
     } else {
         kprintf("storage: no valid fs:fat-demo boot module; continuing without root volume\n");
     }
+    /* The root FAT volume cannot implement POSIX unlink-while-open for
+     * multi-cluster files (FatFs frees the cluster chain at unlink) and its
+     * path-hash inode is not stable for an unlinked descriptor. Provide the
+     * Linux /tmp namespace with a real in-memory filesystem so Wine's
+     * server temp files survive unlink for their open descriptors and
+     * MAP_SHARED mappings. */
+    if (tmpfs_vfs_mount("/tmp") == 0)
+        kprintf("storage: tmpfs mounted at /tmp\n");
+    else
+        kprintf("storage: tmpfs /tmp mount failed; root FAT /tmp remains\n");
     const char *ext_image = 0;
     uint64_t ext_size = 0;
     int ext_module_found =
@@ -2694,6 +2706,7 @@ void kmain(void) {
         kpanic("failed to mount /dev/null for Win32 device integration");
     windows_pe_win32_console_selftest();
     driver_remote_kill_selftest();
+    sched_process_metrics_selftest();
     int storage_check = storage_smp_selftest();
     if (storage_check == 0)
         kprintf("storage: lwext4 two-worker file operation check PASS\n");

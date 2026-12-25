@@ -55,6 +55,10 @@ $cases = @(
     @{ Name = 'windows_volume'; Test = 'tests/windows_volume_host_test.c';
        Sources = $peSources + @('kernel/user/driver_compat_code_cache.c',
            'kernel/user/driver_compat_windows_module.c',
+           'kernel/user/driver_compat_windows_shims.c') },
+    @{ Name = 'windows_wdm_ioctl'; Test = 'tests/windows_wdm_ioctl_host_test.c';
+       Sources = $peSources + @('kernel/user/driver_compat_code_cache.c',
+           'kernel/user/driver_compat_windows_module.c',
            'kernel/user/driver_compat_windows_shims.c') }
 )
 Push-Location $repoRoot

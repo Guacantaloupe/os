@@ -27,6 +27,14 @@ $workspace = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location -LiteralPath $workspace
 $buildRoot = [IO.Path]::GetFullPath((Join-Path $workspace 'build'))
 $cacheRoot = Join-Path $buildRoot 'aarch64-bootstrap-cache'
+# Some managed Windows sessions deny writes to the per-user TEMP directory when
+# an image launched from the checkout spawns a compiler child process. Keep
+# compiler temporary files inside the ignored build tree instead; this also
+# makes the bootstrap independent of the host's TEMP location.
+$bootstrapTemp = Join-Path $buildRoot 'aarch64-bootstrap-tmp'
+New-Item -ItemType Directory -Force -Path $bootstrapTemp | Out-Null
+$env:TMP = $bootstrapTemp
+$env:TEMP = $bootstrapTemp
 $windowsTar = Join-Path $env:SystemRoot 'System32\tar.exe'
 $git = (Get-Command git.exe -ErrorAction Stop).Source
 

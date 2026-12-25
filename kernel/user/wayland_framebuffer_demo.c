@@ -42,6 +42,7 @@
 #include "desktop_recent_apps.h"
 #include "desktop_installed_catalog.h"
 #include "os_shell_font.h"
+#include "os_ui_font.h"
 #include "session_lock.h"
 
 #include <wayland-server-core.h>
@@ -122,11 +123,24 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_MAX_BUFFER_WIDTH OS_WAYLAND_MAX_BUFFER_EDGE
 #define WL_DEMO_MAX_BUFFER_HEIGHT OS_WAYLAND_MAX_BUFFER_EDGE
 #define WL_DEMO_MAX_SINGLE_PIXEL_BUFFERS 128U
-#define WL_DEMO_DECORATION_TITLEBAR_HEIGHT 40U
+/* Windows-style chrome: a 32-pixel caption, three 46x32 caption buttons and a
+ * 1-pixel visible frame with a soft shadow. The 4-pixel hit border stays wider
+ * than the visible frame so edge resizing and the touch-resize smoke retain
+ * their generous grab area. */
+#define WL_DEMO_DECORATION_TITLEBAR_HEIGHT 32U
 #define WL_DEMO_DECORATION_BORDER 4U
 #define WL_DEMO_TITLE_DOUBLE_CLICK_MS 500U
 #define WL_DEMO_TITLE_DOUBLE_CLICK_SLOP 4
-#define WL_DEMO_DECORATION_BUTTON_WIDTH 40U
+#define WL_DEMO_DECORATION_BUTTON_WIDTH 46U
+#define WL_DEMO_DECORATION_GLYPH_SIZE 10U
+#define WL_DEMO_DECORATION_CAPTION_INACTIVE 0xff2b3038U
+#define WL_DEMO_DECORATION_BORDER_INACTIVE 0xff3c424bU
+#define WL_DEMO_DECORATION_TEXT_ACTIVE 0xfff2f4f7U
+#define WL_DEMO_DECORATION_TEXT_INACTIVE 0xffaeb6bfU
+#define WL_DEMO_DECORATION_CLOSE_HOVER 0xffe81123U
+#define WL_DEMO_DECORATION_CLOSE_PRESSED 0xfff1707aU
+#define WL_DEMO_DECORATION_BUTTON_HOVER 0x1fffffffU
+#define WL_DEMO_DECORATION_BUTTON_PRESSED 0x33ffffffU
 /* Legacy smoke probes use this name for the rightmost control's bounds. */
 #define WL_DEMO_DECORATION_CLOSE_SIZE WL_DEMO_DECORATION_BUTTON_WIDTH
 #define WL_DEMO_WINDOW_MENU_WIDTH 136U
@@ -792,6 +806,8 @@ struct compositor_state {
     uint32_t window_decoration_press_action;
     uint32_t window_decoration_press_button;
     int window_decoration_press_inside;
+    surface_state_t *window_decoration_hover_surface;
+    uint32_t window_decoration_hover_action;
     surface_state_t *window_menu_surface;
     int32_t window_menu_x;
     int32_t window_menu_y;
@@ -1185,6 +1201,9 @@ struct surface_state {
     int32_t max_width, max_height;
     char title[64];
     char app_id[64];
+    /* Narrow W4 Wine/GUI acceptance hook: one compositor serial marker when
+     * the exact test title first has both a mapped buffer and xdg-toplevel. */
+    int wine_gui_marker;
     uint64_t desktop_window_id;
     uint32_t workspace_id;
     uint64_t app_instance_id;
@@ -1471,6 +1490,8 @@ static void window_raise(compositor_state_t *state,
                          surface_state_t *root);
 static uint32_t window_collect(compositor_state_t *state,
                               surface_state_t **windows);
+static uint32_t window_cycle_collect(compositor_state_t *state,
+                                     surface_state_t **windows);
 static uint32_t dock_item_collect(compositor_state_t *state,
                                  dock_item_t *items);
 static int desktop_dock_pins_load(compositor_state_t *state);
@@ -3857,7 +3878,7 @@ static void render_task_switcher(compositor_state_t *state,
     if (!state || !state->wm_task_switcher_visible || width < 40U ||
         height < 224U)
         return;
-    count = window_collect(state, windows);
+    count = window_cycle_collect(state, windows);
     if (!count) return;
 
     panel_width = width >= 560U ? 520U : width - 24U;
@@ -4005,6 +4026,132 @@ static void window_decoration_press_clear(compositor_state_t *state) {
     state->window_decoration_press_inside = 0;
 }
 
+static void window_decoration_blend_rect(compositor_state_t *state,
+                                         uint32_t screen_width,
+                                         uint32_t screen_height,
+                                         int64_t x, int64_t y,
+                                         uint32_t width, uint32_t height,
+                                         uint32_t color) {
+    if (!state || !state->scene_pixels || !width || !height) return;
+    int64_t right = x + width;
+    int64_t bottom = y + height;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (right > (int64_t)screen_width) right = screen_width;
+    if (bottom > (int64_t)screen_height) bottom = screen_height;
+    if (x >= right || y >= bottom) return;
+    for (int64_t row = y; row < bottom; ++row) {
+        uint32_t *pixels = state->scene_pixels + (size_t)row * screen_width;
+        for (int64_t column = x; column < right; ++column)
+            pixels[column] = blend_wayland_pixel(color, pixels[column]);
+    }
+}
+
+static void window_decoration_blend_round_rect(compositor_state_t *state,
+                                               uint32_t screen_width,
+                                               uint32_t screen_height,
+                                               int64_t x, int64_t y,
+                                               uint32_t width, uint32_t height,
+                                               uint32_t radius, uint32_t color) {
+    if (!width || !height) return;
+    if (radius > width / 2U) radius = width / 2U;
+    if (radius > height / 2U) radius = height / 2U;
+    for (uint32_t row = 0; row < height; ++row) {
+        uint32_t edge = row < radius ? row : height - row - 1U;
+        uint32_t inset = 0;
+        if (edge < radius) {
+            uint32_t dy = radius - edge;
+            while (inset < radius) {
+                uint32_t dx = radius - inset;
+                if (dx * dx + dy * dy <= radius * radius) break;
+                ++inset;
+            }
+        }
+        window_decoration_blend_rect(state, screen_width, screen_height,
+                                     x + (int64_t)inset, (int64_t)y + row,
+                                     width - 2U * inset, 1U, color);
+    }
+}
+
+/* A soft, layered drop shadow. It is composited under the visible frame and
+ * never changes hit testing or the client geometry. */
+static void window_decoration_shadow(compositor_state_t *state,
+                                     uint32_t screen_width,
+                                     uint32_t screen_height,
+                                     int64_t x, int64_t y,
+                                     uint32_t width, uint32_t height) {
+    static const struct {
+        int32_t grow;
+        int32_t drop;
+        uint32_t radius;
+        uint32_t color;
+    } layers[] = {
+        {10, 4, 18U, 0x14000000U},
+        {5, 2, 12U, 0x1e000000U},
+        {2, 1, 8U, 0x28000000U},
+    };
+    for (size_t i = 0; i < sizeof(layers) / sizeof(layers[0]); ++i) {
+        int64_t left = x - layers[i].grow;
+        int64_t top = y - layers[i].grow + layers[i].drop;
+        uint32_t w = width + 2U * (uint32_t)layers[i].grow;
+        uint32_t h = height + 2U * (uint32_t)layers[i].grow;
+        window_decoration_blend_round_rect(state, screen_width, screen_height,
+            left, top, w, h, layers[i].radius, layers[i].color);
+    }
+}
+
+/* Windows 10-style 10-pixel caption glyphs drawn with the shell's primitives:
+ * a centered line, a square outline, two overlapping restore squares, and a
+ * one-pixel diagonal X for close. */
+static void window_decoration_draw_glyph(compositor_state_t *state,
+                                         uint32_t screen_width,
+                                         uint32_t screen_height,
+                                         uint32_t action, int maximized_icon,
+                                         int64_t x, int64_t y,
+                                         uint32_t color, uint32_t background) {
+    const uint32_t size = WL_DEMO_DECORATION_GLYPH_SIZE;
+    if (!state) return;
+    if (action == WINDOW_DECORATION_HIT_MINIMIZE) {
+        dock_fill_rect(state, screen_width, screen_height, x, y + 5,
+                       size, 1U, color);
+    } else if (action == WINDOW_DECORATION_HIT_MAXIMIZE) {
+        if (!maximized_icon) {
+            dock_fill_rect(state, screen_width, screen_height, x, y,
+                           size, 1U, color);
+            dock_fill_rect(state, screen_width, screen_height, x,
+                           y + (int64_t)size - 1, size, 1U, color);
+            dock_fill_rect(state, screen_width, screen_height, x, y,
+                           1U, size, color);
+            dock_fill_rect(state, screen_width, screen_height,
+                           x + (int64_t)size - 1, y, 1U, size, color);
+        } else {
+            /* Front square covers the lower-right of the back outline. */
+            dock_fill_rect(state, screen_width, screen_height, x + 2, y + 2,
+                           8U, 8U, background);
+            dock_fill_rect(state, screen_width, screen_height, x, y,
+                           8U, 1U, color);
+            dock_fill_rect(state, screen_width, screen_height, x, y,
+                           1U, 8U, color);
+            dock_fill_rect(state, screen_width, screen_height, x + 2, y + 2,
+                           8U, 1U, color);
+            dock_fill_rect(state, screen_width, screen_height, x + 2,
+                           y + 9, 8U, 1U, color);
+            dock_fill_rect(state, screen_width, screen_height, x + 2, y + 2,
+                           1U, 8U, color);
+            dock_fill_rect(state, screen_width, screen_height, x + 9, y + 2,
+                           1U, 8U, color);
+        }
+    } else if (action == WINDOW_DECORATION_HIT_CLOSE) {
+        for (uint32_t i = 0; i < size; ++i) {
+            dock_fill_rect(state, screen_width, screen_height,
+                           x + (int64_t)i, y + (int64_t)i, 1U, 1U, color);
+            dock_fill_rect(state, screen_width, screen_height,
+                           x + (int64_t)size - 1 - (int64_t)i,
+                           y + (int64_t)i, 1U, 1U, color);
+        }
+    }
+}
+
 static void render_window_decoration(compositor_state_t *state,
                                      surface_state_t *surface,
                                      uint32_t width, uint32_t height) {
@@ -4025,128 +4172,125 @@ static void render_window_decoration(compositor_state_t *state,
                     !visible.fullscreen;
     int active = window_surface_root(state->keyboard_focus) == surface;
     os_desktop_accent_colors_t accent = os_desktop_accent_colors(state->desktop_accent);
+    uint32_t caption_color = active ? accent.caption :
+        WL_DEMO_DECORATION_CAPTION_INACTIVE;
+    uint32_t border_color = active ? accent.border :
+        WL_DEMO_DECORATION_BORDER_INACTIVE;
+    uint32_t text_color = active ? WL_DEMO_DECORATION_TEXT_ACTIVE :
+        WL_DEMO_DECORATION_TEXT_INACTIVE;
     int64_t caption_top = window_y - WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
-    uint32_t inset = maximized ? 0U : WL_DEMO_DECORATION_BORDER;
-    uint32_t caption_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT - inset;
+    int64_t titlebar_top = caption_top;
+    uint32_t titlebar_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
     if (!maximized) {
-        int64_t frame_x = window_x - WL_DEMO_DECORATION_BORDER;
-        int64_t frame_y = caption_top;
-        uint32_t frame_width = (uint32_t)geometry_width +
-                               2U * WL_DEMO_DECORATION_BORDER;
-        uint32_t frame_height = (uint32_t)geometry_height +
-            WL_DEMO_DECORATION_TITLEBAR_HEIGHT + WL_DEMO_DECORATION_BORDER;
-        dock_fill_round_rect(state, width, height, frame_x, frame_y,
-                             frame_width, frame_height, 10U,
-                             active ? accent.border : 0xff344354U);
-        if (frame_width > 20U && frame_height > 20U) {
-            uint32_t inner = active ? accent.caption : 0xff29333fU;
-            dock_fill_rect(state, width, height, frame_x + 10, frame_y + 1,
-                           frame_width - 20U, WL_DEMO_DECORATION_BORDER - 1U, inner);
-            dock_fill_rect(state, width, height, frame_x + 1, frame_y + 10,
-                           WL_DEMO_DECORATION_BORDER - 1U, frame_height - 20U, inner);
-            dock_fill_rect(state, width, height,
-                           frame_x + frame_width - WL_DEMO_DECORATION_BORDER + 1,
-                           frame_y + 10, WL_DEMO_DECORATION_BORDER - 1U,
-                           frame_height - 20U, inner);
-            dock_fill_rect(state, width, height, frame_x + 10,
-                           frame_y + frame_height - WL_DEMO_DECORATION_BORDER + 1,
-                           frame_width - 20U, WL_DEMO_DECORATION_BORDER - 1U, inner);
-        }
+        int64_t visible_x = window_x - 1;
+        int64_t visible_y = caption_top;
+        uint32_t visible_width = (uint32_t)geometry_width + 2U;
+        uint32_t visible_height = (uint32_t)geometry_height +
+                                  WL_DEMO_DECORATION_TITLEBAR_HEIGHT + 1U;
+        window_decoration_shadow(state, width, height, visible_x, visible_y,
+                                 visible_width, visible_height);
+        /* One-pixel active/inactive frame. The remaining three pixels of the
+         * four-pixel grab border carry only the drop shadow. */
+        dock_fill_rect(state, width, height, visible_x, visible_y,
+                       visible_width, visible_height, border_color);
+        titlebar_top = caption_top + 1;
+        titlebar_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT - 1U;
+        dock_fill_rect(state, width, height, window_x, titlebar_top,
+                       (uint32_t)geometry_width, titlebar_height, caption_color);
+    } else {
+        /* Maximized/tiled windows keep a full-width title bar with square
+         * corners and no border or shadow, matching Windows work-area chrome. */
+        dock_fill_rect(state, width, height, window_x, caption_top,
+                       (uint32_t)geometry_width,
+                       WL_DEMO_DECORATION_TITLEBAR_HEIGHT, caption_color);
     }
-    dock_fill_rect(state, width, height, window_x, caption_top + inset,
-                   (uint32_t)geometry_width, caption_height,
-                   active ? accent.caption : 0xff29333fU);
 
     uint32_t button_width = window_decoration_control_width(
         (uint32_t)geometry_width);
-    uint32_t icon_width = button_width >= 20U ? 12U :
-        button_width > 4U ? button_width - 4U : 1U;
-    uint32_t icon_height = icon_width;
-    uint32_t pressed_action = window_decoration_pressed_action(state,
-                                                                surface);
-    int64_t button_top = caption_top + inset;
-    int64_t buttons_left = window_x + geometry_width -
-                           3U * button_width;
+    int64_t buttons_left = window_x + geometry_width - 3U * button_width;
+    uint32_t pressed_action = window_decoration_pressed_action(state, surface);
+    uint32_t hover_action = WINDOW_DECORATION_HIT_NONE;
+    if ((int64_t)state->pointer_y >= caption_top &&
+        (int64_t)state->pointer_y < caption_top +
+            (int64_t)WL_DEMO_DECORATION_TITLEBAR_HEIGHT &&
+        (int64_t)state->pointer_x >= buttons_left &&
+        (int64_t)state->pointer_x < window_x + geometry_width) {
+        surface_state_t *hover_window = NULL;
+        uint32_t hover_edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+        int pointer_hit = window_decoration_hit_test(state, state->pointer_x,
+            state->pointer_y, &hover_window, &hover_edges);
+        if (hover_window == surface) hover_action = (uint32_t)pointer_hit;
+    }
     for (uint32_t index = 0; index < 3U; ++index) {
         uint32_t action = index == 0U
             ? WINDOW_DECORATION_HIT_MINIMIZE
             : index == 1U ? WINDOW_DECORATION_HIT_MAXIMIZE
                           : WINDOW_DECORATION_HIT_CLOSE;
         int64_t button_x = buttons_left + (int64_t)index * button_width;
-        uint32_t background = active ? accent.caption : 0xff29333fU;
-        if (pressed_action == action)
+        int hovered = hover_action == action;
+        int pressed = pressed_action == action;
+        uint32_t background = caption_color;
+        if (pressed) {
             background = action == WINDOW_DECORATION_HIT_CLOSE
-                ? 0xffa52b38U : 0xff526b82U;
-        dock_fill_rect(state, width, height, button_x, button_top,
-                       button_width, caption_height, background);
-        uint32_t icon_x = button_x >= 0
-            ? (uint32_t)button_x + (button_width - icon_width) / 2U : 0U;
-        uint32_t icon_y = button_top >= 0
-            ? (uint32_t)button_top + (caption_height - icon_height) / 2U : 0U;
-        if (action == WINDOW_DECORATION_HIT_MINIMIZE) {
-            dock_fill_rect(state, width, height, icon_x,
-                           (int64_t)icon_y + icon_height - 2U,
-                           icon_width, 2U, 0xfff2f6faU);
-        } else if (action == WINDOW_DECORATION_HIT_MAXIMIZE) {
-            if (!visible.maximized) {
-                dock_fill_rect(state, width, height, icon_x, icon_y,
-                               icon_width, 2U, 0xfff2f6faU);
-                dock_fill_rect(state, width, height, icon_x,
-                               (int64_t)icon_y + icon_height - 2U,
-                               icon_width, 2U, 0xfff2f6faU);
-                dock_fill_rect(state, width, height, icon_x, icon_y,
-                               2U, icon_height, 0xfff2f6faU);
-                dock_fill_rect(state, width, height,
-                               (int64_t)icon_x + icon_width - 2U, icon_y,
-                               2U, icon_height, 0xfff2f6faU);
-            } else {
-                dock_fill_rect(state, width, height,
-                               (int64_t)icon_x + 3U, icon_y,
-                               icon_width - 3U, 2U, 0xfff2f6faU);
-                dock_fill_rect(state, width, height,
-                               (int64_t)icon_x + icon_width - 2U, icon_y,
-                               2U, icon_height - 3U, 0xfff2f6faU);
-                dock_fill_rect(state, width, height, icon_x,
-                               (int64_t)icon_y + 3U, 2U,
-                               icon_height - 3U, 0xfff2f6faU);
-                dock_fill_rect(state, width, height, icon_x,
-                               (int64_t)icon_y + 3U, icon_width - 3U,
-                               2U, 0xfff2f6faU);
-            }
-        } else {
-            dock_draw_text(state, width, height, "X",
-                           icon_x + (icon_width > 7U ? 2U : 0U),
-                           icon_y + (icon_height > 7U ? 2U : 0U),
-                           icon_width, 0xfff2f6faU);
+                ? WL_DEMO_DECORATION_CLOSE_PRESSED
+                : blend_wayland_pixel(WL_DEMO_DECORATION_BUTTON_PRESSED,
+                                      caption_color);
+        } else if (hovered) {
+            background = action == WINDOW_DECORATION_HIT_CLOSE
+                ? WL_DEMO_DECORATION_CLOSE_HOVER
+                : blend_wayland_pixel(WL_DEMO_DECORATION_BUTTON_HOVER,
+                                      caption_color);
+        }
+        if (background != caption_color)
+            dock_fill_rect(state, width, height, button_x, titlebar_top,
+                           button_width, titlebar_height, background);
+        if (button_width >= WL_DEMO_DECORATION_GLYPH_SIZE + 6U &&
+            titlebar_height >= WL_DEMO_DECORATION_GLYPH_SIZE + 4U) {
+            uint32_t glyph_color = action == WINDOW_DECORATION_HIT_CLOSE &&
+                (hovered || pressed) ? 0xffffffffU : text_color;
+            int64_t glyph_x = button_x +
+                ((int64_t)button_width -
+                 (int64_t)WL_DEMO_DECORATION_GLYPH_SIZE) / 2;
+            int64_t glyph_y = titlebar_top +
+                ((int64_t)titlebar_height -
+                 (int64_t)WL_DEMO_DECORATION_GLYPH_SIZE) / 2;
+            window_decoration_draw_glyph(state, width, height, action,
+                visible.maximized, glyph_x, glyph_y, glyph_color, background);
         }
     }
+
     const os_builtin_app_entry_v1_t *application =
         desktop_app_by_entry_id(surface->app_entry_id);
     const char *title = surface->title[0] ? surface->title :
         application ? application->display_name :
         surface->app_id[0] ? surface->app_id : "WINDOW";
-    uint32_t title_x = window_x >= 0
-        ? (uint32_t)window_x + 5U : 5U;
-    uint32_t reserved = 3U * button_width + 10U;
-    if (window_x >= 0 && caption_top + inset >= 0 && caption_height >= 20U &&
-        geometry_width > (int32_t)(reserved + 34U)) {
-        uint32_t icon_y = (uint32_t)(caption_top + inset) + (caption_height - 20U) / 2U;
-        if (application)
-            os_desktop_icon_draw(state->scene_pixels, width, height,
-                                 surface->app_entry_id, title_x, icon_y, 20U);
-        else if (surface->toplevel_icon_pixels)
-            dock_draw_icon(state, width, height, surface, title_x, icon_y, 20U);
-        else
-            os_desktop_icon_draw(state->scene_pixels, width, height, 0, title_x, icon_y, 20U);
-        title_x += 26U;
-        reserved += 26U;
+    if (window_x >= 0 && titlebar_top >= 0 &&
+        buttons_left > window_x + 24 && titlebar_height >= OS_UI_FONT_HEIGHT) {
+        int64_t icon_x = window_x + 8;
+        int64_t icon_y = titlebar_top +
+            ((int64_t)titlebar_height - 16) / 2;
+        if (icon_x + 16 <= (int64_t)width && icon_y + 16 <= (int64_t)height) {
+            if (application)
+                os_desktop_icon_draw(state->scene_pixels, width, height,
+                    surface->app_entry_id, (uint32_t)icon_x,
+                    (uint32_t)icon_y, 16U);
+            else if (surface->toplevel_icon_pixels)
+                dock_draw_icon(state, width, height, surface,
+                               (uint32_t)icon_x, (uint32_t)icon_y, 16U);
+            else
+                os_desktop_icon_draw(state->scene_pixels, width, height, 0,
+                    (uint32_t)icon_x, (uint32_t)icon_y, 16U);
+        }
+        int64_t text_x = icon_x + 16 + 8;
+        int64_t text_right = buttons_left - 6;
+        if (text_right > (int64_t)width) text_right = width;
+        if (text_x < text_right && text_right > 0) {
+            uint32_t text_y = (uint32_t)(titlebar_top +
+                ((int64_t)titlebar_height - OS_UI_FONT_HEIGHT) / 2);
+            os_ui_font_draw(state->scene_pixels, width, height, title,
+                (uint32_t)text_x, text_y, (uint32_t)text_right, text_color, 0);
+        }
     }
-    uint32_t title_width = geometry_width > (int32_t)(reserved + 5U)
-        ? (uint32_t)geometry_width - reserved - 5U : 0U;
-    if (caption_top + inset >= 0 && caption_height >= OS_SHELL_FONT_HEIGHT)
-        os_shell_font_draw(state->scene_pixels, width, height, title, (int32_t)title_x,
-            (int32_t)(caption_top + inset + (caption_height - OS_SHELL_FONT_HEIGHT) / 2U),
-            title_width, 0xffedf4fbU);
 }
 
 static void dock_layout(uint32_t screen_width, uint32_t screen_height,
@@ -8064,6 +8208,23 @@ static __attribute__((noinline)) void surface_apply_window_configures(
     }
 }
 
+/* W4 Wine Wayland GUI acceptance marker. This is deliberately conditional on
+ * the unmodified win32-gui-x86_64 probe title so every other desktop path is
+ * unchanged. It fires once, when the toplevel has both its title and a mapped
+ * buffer, regardless of whether the title or the buffer commit arrives first. */
+static void wayland_wine_gui_marker(surface_state_t *surface) {
+    if (!surface || surface->wine_gui_marker || !surface->xdg_toplevel_resource ||
+        !surface->pixels || !surface->width || !surface->height ||
+        strcmp(surface->title, "Wine WoW64 GUI test") != 0)
+        return;
+    surface->wine_gui_marker = 1;
+    printf("wayland-wine-gui: mapped title=\"%s\" app_id=\"%s\" "
+           "width=%u height=%u x=%d y=%d configure_serial=%u\n",
+           surface->title, surface->app_id, surface->width, surface->height,
+           surface->x, surface->y, surface->configure_serial);
+    fflush(stdout);
+}
+
 static void surface_commit_apply(struct wl_client *client,
                                  surface_state_t *surface) {
     if (!surface) return;
@@ -8372,6 +8533,7 @@ static void surface_commit_apply(struct wl_client *client,
                surface->x, surface->y, surface->width, surface->height);
         fflush(stdout);
     }
+    wayland_wine_gui_marker(surface);
     (void)activation_pending_apply(state, surface);
     desktop_launch_activation_apply(state, surface);
     render_scene(state);
@@ -10368,6 +10530,7 @@ static void server_xdg_toplevel_set_title(struct wl_client *client,
         desktop_generation_advance(surface->compositor);
     (void)snprintf(surface->title, sizeof(surface->title), "%s",
                    title ? title : "");
+    wayland_wine_gui_marker(surface);
 }
 
 static void server_xdg_toplevel_set_app_id(struct wl_client *client,
@@ -18359,6 +18522,28 @@ static uint32_t window_collect(compositor_state_t *state,
     return count;
 }
 
+/* The task switcher uses a stable launch/creation order (toplevel window id).
+ * window_raise() intentionally reorders state->surfaces for stacking and
+ * hit-testing. Walking that mutable array here made every Alt+Tab cycle raise
+ * its target and change the order for the next cycle, so a held or repeated
+ * chord bounced between the last two raised windows instead of visiting the
+ * rest of the desktop. */
+static uint32_t window_cycle_collect(compositor_state_t *state,
+                                     surface_state_t **windows) {
+    uint32_t count = window_collect(state, windows);
+    for (uint32_t i = 1; i < count; ++i) {
+        surface_state_t *entry = windows[i];
+        uint32_t j = i;
+        while (j && windows[j - 1U]->desktop_window_id >
+                        entry->desktop_window_id) {
+            windows[j] = windows[j - 1U];
+            --j;
+        }
+        windows[j] = entry;
+    }
+    return count;
+}
+
 static uint32_t dock_item_collect(compositor_state_t *state,
                                  dock_item_t *items) {
     if (!state || !items) return 0;
@@ -19549,7 +19734,7 @@ static void render_snap_assist(compositor_state_t *state, uint32_t width, uint32
 static int window_cycle_focus_direction(compositor_state_t *state, int reverse) {
     surface_state_t *windows[WL_DEMO_MAX_SURFACES];
     if (!state) return 0;
-    uint32_t count = window_collect(state, windows);
+    uint32_t count = window_cycle_collect(state, windows);
     if (!count) return 0;
     surface_state_t *focused = window_surface_root(state->keyboard_focus);
     uint32_t current = count;
@@ -22448,6 +22633,30 @@ static void pointer_deliver(compositor_state_t *state,
                 render_pointer_update(state);
             return;
         }
+        /* Caption hover is compositor-drawn state, so a motion onto or away
+         * from a caption button needs a full scene update rather than only a
+         * software-cursor blit. Track the hovered button to redraw exactly on
+         * transitions. */
+        int decoration_hover_changed = 0;
+        {
+            surface_state_t *hover_window = NULL;
+            uint32_t hover_edges = XDG_TOPLEVEL_RESIZE_EDGE_NONE;
+            int hover_hit = window_decoration_hit_test(state,
+                state->pointer_x, state->pointer_y, &hover_window,
+                &hover_edges);
+            uint32_t hover_action = (uint32_t)hover_hit;
+            if (hover_action != WINDOW_DECORATION_HIT_MINIMIZE &&
+                hover_action != WINDOW_DECORATION_HIT_MAXIMIZE &&
+                hover_action != WINDOW_DECORATION_HIT_CLOSE)
+                hover_action = WINDOW_DECORATION_HIT_NONE;
+            if (hover_window != state->window_decoration_hover_surface ||
+                hover_action != state->window_decoration_hover_action) {
+                state->window_decoration_hover_surface = hover_window;
+                state->window_decoration_hover_action = hover_action;
+                decoration_hover_changed = 1;
+            }
+        }
+        if (decoration_hover_changed) render_scene(state);
         surface_state_t *target = surface_at(state, state->pointer_x,
                                              state->pointer_y);
         if (modal_dialog_for_surface(state, target)) target = NULL;
@@ -22518,8 +22727,9 @@ static void pointer_deliver(compositor_state_t *state,
             relative_pointer_send_motion(state, owner, dx, dy,
                                          event->x, event->y);
         }
-        if (cursor_was_active || state->cursor_surface ||
-            !state->cursor_hidden)
+        if (!decoration_hover_changed &&
+            (cursor_was_active || state->cursor_surface ||
+             !state->cursor_hidden))
             render_pointer_update(state);
     } else if (event->type == OS_LINUX_INPUT_EVENT_MOUSE_BUTTON) {
         if (event->value && dock_hover_clear(state)) render_scene(state);
@@ -32875,6 +33085,92 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
                hit_window == server_surface);
         goto cleanup;
     }
+
+    /* Caption button states: hover turns close red, hover lightens the other
+     * controls, press strengthens that overlay, and leaving restores the
+     * caption color. The maximize icon must not look like the restore glyph
+     * until the window actually maximizes. */
+    phase = "decoration caption hover/pressed rendering";
+    os_desktop_accent_colors_t smoke_accent =
+        os_desktop_accent_colors(compositor->desktop_accent);
+    int32_t saved_pointer_x = compositor->pointer_x;
+    int32_t saved_pointer_y = compositor->pointer_y;
+    int32_t close_hover_x = window_x + geometry_width - 23;
+    int32_t close_hover_y = window_y - 16;
+    int32_t close_bg_x = window_x + geometry_width - 40;
+    int32_t close_bg_y = window_y - 20;
+    int32_t maximize_hover_x = window_x + geometry_width - 69;
+    int32_t maximize_hover_y = window_y - 16;
+    int32_t maximize_bg_x = window_x + geometry_width - 86;
+    int32_t maximize_bg_y = window_y - 20;
+    uint32_t smoke_button_width = window_decoration_control_width(
+        (uint32_t)geometry_width);
+    int32_t normal_max_glyph_x = (int32_t)(window_x + geometry_width -
+        2 * (int64_t)smoke_button_width) +
+        ((int32_t)smoke_button_width -
+         (int32_t)WL_DEMO_DECORATION_GLYPH_SIZE) / 2;
+    int32_t normal_max_glyph_y = (int32_t)(window_y -
+        WL_DEMO_DECORATION_TITLEBAR_HEIGHT + 1) +
+        ((int32_t)(WL_DEMO_DECORATION_TITLEBAR_HEIGHT - 1) -
+         (int32_t)WL_DEMO_DECORATION_GLYPH_SIZE) / 2;
+    compositor->pointer_x = close_hover_x;
+    compositor->pointer_y = close_hover_y;
+    render_scene(compositor);
+    if (xdg_decoration_scene_pixel(compositor, close_bg_x, close_bg_y) !=
+            WL_DEMO_DECORATION_CLOSE_HOVER) {
+        printf("Wayland decoration close hover rendering failed: pixel=%08x\n",
+               xdg_decoration_scene_pixel(compositor, close_bg_x, close_bg_y));
+        goto cleanup;
+    }
+    compositor->pointer_x = maximize_hover_x;
+    compositor->pointer_y = maximize_hover_y;
+    render_scene(compositor);
+    uint32_t maximize_hover_expected = blend_wayland_pixel(
+        WL_DEMO_DECORATION_BUTTON_HOVER, smoke_accent.caption);
+    if (xdg_decoration_scene_pixel(compositor, maximize_bg_x,
+            maximize_bg_y) != maximize_hover_expected) {
+        printf("Wayland decoration maximize hover rendering failed: pixel=%08x expected=%08x\n",
+               xdg_decoration_scene_pixel(compositor, maximize_bg_x,
+                                          maximize_bg_y),
+               maximize_hover_expected);
+        goto cleanup;
+    }
+    compositor->window_decoration_press_surface = server_surface;
+    compositor->window_decoration_press_action =
+        WINDOW_DECORATION_HIT_MAXIMIZE;
+    compositor->window_decoration_press_button =
+        OS_LINUX_MOUSE_BUTTON_LEFT;
+    compositor->window_decoration_press_inside = 1;
+    render_scene(compositor);
+    uint32_t maximize_pressed_expected = blend_wayland_pixel(
+        WL_DEMO_DECORATION_BUTTON_PRESSED, smoke_accent.caption);
+    if (xdg_decoration_scene_pixel(compositor, maximize_bg_x,
+            maximize_bg_y) != maximize_pressed_expected) {
+        printf("Wayland decoration maximize pressed rendering failed: pixel=%08x expected=%08x\n",
+               xdg_decoration_scene_pixel(compositor, maximize_bg_x,
+                                          maximize_bg_y),
+               maximize_pressed_expected);
+        goto cleanup;
+    }
+    compositor->window_decoration_press_surface = NULL;
+    compositor->window_decoration_press_action = WINDOW_DECORATION_HIT_NONE;
+    compositor->window_decoration_press_button = 0;
+    compositor->window_decoration_press_inside = 0;
+    compositor->pointer_x = saved_pointer_x;
+    compositor->pointer_y = saved_pointer_y;
+    render_scene(compositor);
+    if (xdg_decoration_scene_pixel(compositor, close_bg_x, close_bg_y) !=
+            smoke_accent.caption ||
+        xdg_decoration_scene_pixel(compositor, normal_max_glyph_x + 2,
+            normal_max_glyph_y + 2) == WL_DEMO_DECORATION_TEXT_ACTIVE) {
+        printf("Wayland decoration caption state reset failed: close=%08x maxglyph=%08x\n",
+               xdg_decoration_scene_pixel(compositor, close_bg_x, close_bg_y),
+               xdg_decoration_scene_pixel(compositor,
+                   normal_max_glyph_x + 2, normal_max_glyph_y + 2));
+        goto cleanup;
+    }
+    puts("Wayland decoration caption hover/pressed rendering PASS");
+    fflush(stdout);
     phase = "window maximize configure";
     int32_t original_x = server_surface->x, original_y = server_surface->y;
     xdg_toplevel_set_maximized(client->xdg_toplevel);
@@ -32901,6 +33197,36 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
         !window_visible_mode(server_surface).maximized ||
         server_surface->window_transition.pending)
         goto cleanup;
+    /* The maximize control must switch to the overlapping restore glyph. */
+    render_scene(compositor);
+    int32_t max_geometry_x = 0, max_geometry_y = 0;
+    int32_t max_geometry_width = 0, max_geometry_height = 0;
+    surface_window_geometry_get(server_surface, &max_geometry_x,
+        &max_geometry_y, &max_geometry_width, &max_geometry_height);
+    int32_t max_window_x = server_surface->x + max_geometry_x;
+    int32_t max_window_y = server_surface->y + max_geometry_y;
+    uint32_t max_button_width = window_decoration_control_width(
+        (uint32_t)max_geometry_width);
+    int32_t restore_glyph_x = (int32_t)((int64_t)max_window_x +
+        max_geometry_width - 2 * (int64_t)max_button_width) +
+        ((int32_t)max_button_width -
+         (int32_t)WL_DEMO_DECORATION_GLYPH_SIZE) / 2;
+    int32_t restore_glyph_y = (int32_t)(max_window_y -
+        WL_DEMO_DECORATION_TITLEBAR_HEIGHT) +
+        (((int32_t)WL_DEMO_DECORATION_TITLEBAR_HEIGHT -
+          (int32_t)WL_DEMO_DECORATION_GLYPH_SIZE) / 2);
+    if (xdg_decoration_scene_pixel(compositor, restore_glyph_x + 2,
+            restore_glyph_y + 2) != WL_DEMO_DECORATION_TEXT_ACTIVE) {
+        printf("Wayland decoration maximize/restore glyph switch failed: pixel=%08x at=%d,%d geometry=%d,%d %dx%d\n",
+               xdg_decoration_scene_pixel(compositor, restore_glyph_x + 2,
+                                          restore_glyph_y + 2),
+               restore_glyph_x + 2, restore_glyph_y + 2,
+               max_window_x, max_window_y, max_geometry_width,
+               max_geometry_height);
+        goto cleanup;
+    }
+    puts("Wayland decoration maximize/restore glyph switch PASS");
+    fflush(stdout);
     int32_t maximized_x = server_surface->x, maximized_y = server_surface->y;
     phase = "window restore configure";
     xdg_toplevel_unset_maximized(client->xdg_toplevel);
@@ -33067,6 +33393,13 @@ static int run_xdg_decoration_smoke(compositor_state_t *compositor) {
     wl_surface_commit(surface);
     if (wl_display_roundtrip(client->display) < 0)
         goto cleanup;
+    /* The pointer close-button test left the pointer over the close control;
+     * move it away so the restoration pixel check observes the resting
+     * caption color instead of the hover highlight and software cursor. */
+    compositor->pointer_x = saved_pointer_x;
+    compositor->pointer_y = saved_pointer_y;
+    compositor->window_decoration_hover_surface = NULL;
+    compositor->window_decoration_hover_action = WINDOW_DECORATION_HIT_NONE;
     render_scene(compositor);
     if (
         server_surface->decoration_mode !=
@@ -35948,6 +36281,139 @@ static void xdg_minimized_smoke_destroy_window(
     memset(window, 0, sizeof(*window));
 }
 
+static int run_window_cycle_order_smoke(compositor_state_t *compositor) {
+    const char *first_title = "Wayland cycle smoke first";
+    const char *second_title = "Wayland cycle smoke second";
+    const char *third_title = "Wayland cycle smoke third";
+    xdg_decoration_smoke_registry_t registry_state = {0};
+    client_state_t *client = &registry_state.client;
+    struct wl_registry *registry = NULL;
+    xdg_parent_smoke_window_t first = {0};
+    xdg_parent_smoke_window_t second = {0};
+    xdg_parent_smoke_window_t third = {0};
+    surface_state_t *server_first = NULL;
+    surface_state_t *server_second = NULL;
+    surface_state_t *server_third = NULL;
+    surface_state_t *windows[WL_DEMO_MAX_SURFACES];
+    surface_state_t *expected[WL_DEMO_MAX_SURFACES];
+    uint32_t expected_count = 0;
+    uint32_t start_index = 0;
+    uint32_t current_index = 0;
+    uint32_t distinct = 0;
+    uint8_t visited[WL_DEMO_MAX_SURFACES] = {0};
+    int result = -1;
+
+    if (!compositor || compositor->surface_count > WL_DEMO_MAX_SURFACES - 3U ||
+        compositor->wm_task_switcher_visible)
+        return -1;
+    client->requested_xdg_wm_base_version = 5U;
+    client->display = wl_display_connect(WAYLAND_SOCKET_PATH);
+    if (!client->display) goto cleanup;
+    registry = wl_display_get_registry(client->display);
+    if (!registry || wl_registry_add_listener(registry,
+            &g_xdg_decoration_smoke_registry_listener,
+            &registry_state) != 0 ||
+        wl_display_roundtrip(client->display) < 0 ||
+        !client->compositor || !client->shm || !client->wm_base ||
+        client_wm_base_listener_install(client) != 0)
+        goto cleanup;
+    if (xdg_parent_smoke_create_window(client, &first, first_title,
+            0xff3050c0U) != 0 ||
+        xdg_parent_smoke_create_window(client, &second, second_title,
+            0xff20b080U) != 0 ||
+        xdg_parent_smoke_create_window(client, &third, third_title,
+            0xffc08020U) != 0)
+        goto cleanup;
+    server_first = xdg_parent_smoke_find_surface(compositor, first_title);
+    server_second = xdg_parent_smoke_find_surface(compositor, second_title);
+    server_third = xdg_parent_smoke_find_surface(compositor, third_title);
+    if (!server_first || !server_second || !server_third) goto cleanup;
+
+    uint32_t window_count = window_cycle_collect(compositor, windows);
+    for (uint32_t i = 0; i < window_count; ++i) {
+        if (windows[i]->workspace_id != compositor->active_workspace) continue;
+        expected[expected_count++] = windows[i];
+    }
+    if (expected_count < 3U) goto cleanup;
+    for (uint32_t i = 1; i < expected_count; ++i) {
+        if (expected[i - 1U]->desktop_window_id >=
+            expected[i]->desktop_window_id) {
+            printf("Wayland window cycle order failed: switcher order %llu before %llu\n",
+                   (unsigned long long)expected[i - 1U]->desktop_window_id,
+                   (unsigned long long)expected[i]->desktop_window_id);
+            goto cleanup;
+        }
+    }
+    start_index = expected_count;
+    for (uint32_t i = 0; i < expected_count; ++i) {
+        if (expected[i] == server_third) {
+            start_index = i;
+            break;
+        }
+    }
+    if (start_index == expected_count) goto cleanup;
+
+    /* The minimised-window smoke only exercises two windows, where an order
+     * change after window_raise() is invisible. With three or more windows
+     * the raised target must stay at its launch-order position, otherwise the
+     * next press returns to the previous target and the rest are unreachable. */
+    window_raise(compositor, server_third);
+    keyboard_focus_set(compositor, server_third);
+    if (window_surface_root(compositor->keyboard_focus) != server_third)
+        goto cleanup;
+    compositor->wm_task_switcher_visible = 1;
+    current_index = start_index;
+    for (uint32_t step = 1; step <= expected_count; ++step) {
+        uint32_t next_index =
+            (current_index + expected_count - 1U) % expected_count;
+        if (!window_cycle_focus_direction(compositor, 0)) {
+            printf("Wayland window cycle order failed: step=%u cycle unavailable\n",
+                   step);
+            goto cleanup;
+        }
+        surface_state_t *focused =
+            window_surface_root(compositor->keyboard_focus);
+        if (focused != expected[next_index]) {
+            printf("Wayland window cycle order failed: step=%u focused=%llu expected=%llu\n",
+                   step,
+                   (unsigned long long)(focused
+                       ? focused->desktop_window_id : 0),
+                   (unsigned long long)expected[next_index]->desktop_window_id);
+            goto cleanup;
+        }
+        if (!visited[next_index]) {
+            visited[next_index] = 1;
+            ++distinct;
+        }
+        current_index = next_index;
+    }
+    if (distinct != expected_count || current_index != start_index) {
+        printf("Wayland window cycle order failed: distinct=%u expected=%u final=%u start=%u\n",
+               distinct, expected_count, current_index, start_index);
+        goto cleanup;
+    }
+    printf("Wayland window cycle creation-order traversal PASS\n");
+    fflush(stdout);
+    result = 0;
+
+cleanup:
+    if (compositor) compositor->wm_task_switcher_visible = 0;
+    xdg_minimized_smoke_destroy_window(&third);
+    xdg_minimized_smoke_destroy_window(&second);
+    xdg_minimized_smoke_destroy_window(&first);
+    if (registry_state.manager)
+        zxdg_decoration_manager_v1_destroy(registry_state.manager);
+    if (client->wm_base) xdg_wm_base_destroy(client->wm_base);
+    if (client->shm) wl_shm_destroy(client->shm);
+    if (client->compositor) wl_compositor_destroy(client->compositor);
+    if (registry) wl_registry_destroy(registry);
+    if (client->display) {
+        (void)wl_display_roundtrip(client->display);
+        wl_display_disconnect(client->display);
+    }
+    return result;
+}
+
 static int run_xdg_minimized_smoke(compositor_state_t *compositor) {
     const char *fallback_title = "Wayland minimized smoke fallback";
     const char *target_title = "Wayland minimized smoke target";
@@ -36894,6 +37360,8 @@ int main(int argc, char **argv) {
         result = run_fractional_scale_smoke(&g_compositor);
     if (result == 0)
         result = run_xdg_minimized_smoke(&g_compositor);
+    if (result == 0)
+        result = run_window_cycle_order_smoke(&g_compositor);
     __atomic_store_n(&g_compositor.stop_requested, 1, __ATOMIC_RELEASE);
     wl_display_terminate(g_compositor.display);
     (void)pthread_join(server, NULL);

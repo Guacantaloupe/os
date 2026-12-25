@@ -227,6 +227,51 @@
           "win32-gui-x86_64",
           "win32-gui-i386"
         ]
+      },
+      "wayland-gui": {
+        "purpose": "Smallest verified GUI profile for this OS: same new-WoW64 PE set plus Wine's native Wayland display driver, FreeType and fontconfig; no X11, XWayland or X11 client libraries. The OS compositor advertises wl_compositor v7, xdg_wm_base v7, wl_shm, wl_subcompositor v1, wp_viewporter v1, zxdg_output_manager_v1, wl_output v4 and wl_seat v8, which satisfy the Wine 11.0 Wayland driver's required globals (wl_compositor, xdg_wm_base, wl_shm, wl_subcompositor, wp_viewporter).",
+        "buildEnvironment": "Add Wayland and font development packages to the builder: libwayland-dev, libxkbcommon-dev, libxkbregistry-dev, libfreetype-dev, libfontconfig-dev. X11 development packages are not required.",
+        "extraConfigureArguments": [
+          "--without-x",
+          "--with-wayland",
+          "--with-fontconfig",
+          "--with-freetype",
+          "--without-opengl",
+          "--without-vulkan",
+          "--without-sdl",
+          "--without-gstreamer",
+          "--without-gnutls",
+          "--without-gssapi",
+          "--without-krb5",
+          "--without-sane",
+          "--without-cups",
+          "--without-alsa",
+          "--without-pulse",
+          "--without-oss",
+          "--without-coreaudio",
+          "--without-capi",
+          "--without-dbus",
+          "--without-udev",
+          "--without-usb",
+          "--without-v4l2",
+          "--without-pcap",
+          "--without-opencl",
+          "--without-unwind",
+          "--without-inotify"
+        ],
+        "runtimeDependencies": [
+          "glibc 2.39 x86_64 dynamic loader and shared libraries from the pinned G3 baseline",
+          "libgcc_s.so.1 if the produced ELF closure names it",
+          "Wayland driver runtime: libwayland-client.so.0, libxkbcommon.so.0, libxkbregistry.so.0 and their transitive DSOs (computed by the pinned-Wine ELF closure, not guessed)",
+          "font runtime: libfreetype.so.6, libfontconfig.so.1 and their transitive DSOs, plus at least one packaged font family (fonts-dejavu-core or an explicitly pinned font set)",
+          "no X11, XCB, GL, Vulkan, audio, GnuTLS, GStreamer, D-Bus or udev runtime libraries for this minimal profile"
+        ],
+        "tests": [
+          "win32-console-x86_64",
+          "win32-console-i386",
+          "win32-gui-x86_64",
+          "win32-gui-i386"
+        ]
       }
     },
     "postBuildChecks": [
@@ -265,9 +310,11 @@
       "WINEDLLPATH": "/system/wine/11.0/lib/wine/x86_64-windows:/system/wine/11.0/lib/wine/i386-windows",
       "WINEDEBUG": "-all",
       "DISPLAY": ":0",
+      "WAYLAND_DISPLAY": "/os-wayland-0",
+      "FONTCONFIG_FILE": "/data/system/fontconfig/fonts.conf",
       "WINEDLLOVERRIDES": "mscoree,mshtml="
     },
-    "environmentNotes": "DISPLAY is only for the XWayland profile. Do not put arbitrary host paths in the prefix; the Linux ABI capability/VFS policy must project only the app prefix and user-approved files. WINEDLLOVERRIDES above disables Wine Mono and Gecko prompts for the minimal probes; it is not a general Steam profile.",
+    "environmentNotes": "DISPLAY is only for an XWayland profile; the wayland-gui profile unsets DISPLAY and uses WAYLAND_DISPLAY=/os-wayland-0. FONTCONFIG_FILE is the minimal /data font configuration for the packaged DejaVu family. Do not put arbitrary host paths in the prefix; the Linux ABI capability/VFS policy must project only the app prefix and user-approved files. WINEDLLOVERRIDES above disables Wine Mono and Gecko prompts for the minimal probes; it is not a general Steam profile.",
     "prefixCreation": "Create the 64-bit prefix before tests with: WINEARCH=wow64 WINEPREFIX=<prefix> <wineRoot>/bin/wineboot --init",
     "serverRequirements": [
       "Unix-domain stream socket under a 0700 per-user directory",
@@ -517,7 +564,7 @@
         "id": "W4",
         "name": "Wine 64-bit GUI in OS",
         "status": "blocked",
-        "criteria": "win32-gui-x86_64 shows a real window through XWayland, writes wine-gui-test.marker, exits 0 and captures evidence."
+        "criteria": "win32-gui-x86_64 shows a real window through a verified display path (Wine's Wayland driver on the OS compositor, or XWayland when that path is verified), the compositor observes the window, wine-gui-test.marker is written, the probe exits 0, and evidence is captured."
       },
       {
         "id": "W5",

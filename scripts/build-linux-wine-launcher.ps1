@@ -1,6 +1,9 @@
 param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
-    [switch]$WineDebug
+    [switch]$WineDebug,
+    [switch]$WineLoaderDebug,
+    [string]$WineDebugChannels,
+    [switch]$StateDiagnostic
 )
 
 # Build the static glibc x86-64 Linux launcher used as the OS boot module
@@ -47,6 +50,11 @@ $compileArguments = @(
     '-static', '-fno-pie', '-fno-stack-protector', '-O2'
 )
 if ($WineDebug) { $compileArguments += '-DW3_WINE_DEBUG_LEVEL=1' }
+if ($WineLoaderDebug) { $compileArguments += '-DW3_WINE_LOADER_DEBUG=1' }
+if ($WineDebugChannels) {
+    $compileArguments += ('-DW3_WINE_DEBUG_CHANNELS=' + $WineDebugChannels)
+}
+if ($StateDiagnostic) { $compileArguments += '-DW3_STATE_DIAGNOSTIC=1' }
 $compileArguments += @('-o', $image, $source, '-fuse-ld=lld')
 $oldPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'

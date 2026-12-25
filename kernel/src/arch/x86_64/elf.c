@@ -22,8 +22,14 @@
 #define ELF64_MAX_ARG_BYTES (128U * 1024U)
 #define ELF64_MAX_PHDRS 64U
 #define ELF64_MAX_IMAGE_BYTES (16ULL * 1024 * 1024)
+/* Dynamic PIEs and their interpreter keep the low, gate-visible layout. A
+ * static PIE has no interpreter and is the Linux form used by Wine's
+ * wine-preloader; Linux places it well outside the Windows low-address
+ * ranges. Keep it high so the preloader can reserve 0x110000-0x68000000
+ * for WoW64/Windows instead of overlapping its own image. */
 #define ELF64_PIE_BASE 0x40000000ULL
 #define ELF64_INTERPRETER_BASE 0x60000000ULL
+#define ELF64_STATIC_PIE_BASE 0x0000555555554000ULL
 #define ELF64_INTERPRETER_PATH_MAX 128U
 #define ELF64_PT_LOAD 1U
 #define ELF64_PT_DYNAMIC 2U
@@ -577,7 +583,8 @@ uint64_t load_elf64_user_image_args(
     if (have_interpreter && header.type != ELF64_ET_DYN &&
         header.type != ELF64_ET_EXEC) return 0;
 
-    uint64_t load_bias = header.type == ELF64_ET_DYN ? ELF64_PIE_BASE : 0;
+    uint64_t load_bias = header.type == ELF64_ET_DYN
+        ? (have_interpreter ? ELF64_PIE_BASE : ELF64_STATIC_PIE_BASE) : 0;
     if (header.entry > UINT64_MAX - load_bias) return 0;
     uint64_t entry_address = header.entry + load_bias;
 
@@ -750,10 +757,22 @@ uint64_t load_elf64_user_image_args(
                         ~(PAGE_SIZE - 1);
     uint64_t stack_pages = ELF64_STACK_PAGES;
     uint64_t stack_base = ELF64_STACK_TOP - stack_pages * PAGE_SIZE;
-    /* Keep the heap ceiling at its previous low-address boundary; the high
-     * stack no longer bounds brk. */
-    uint64_t brk_limit = ELF64_LOW_STACK_TOP -
-                         (stack_pages + 1U) * PAGE_SIZE;
+    /* Keep the low-PIE heap ceiling at its previous low-address boundary so
+     * heap growth cannot enter the Linux mmap area at 0x100000000. A high
+     * static PIE cannot use that ceiling; give it the same heap budget above
+     * its own image, bounded by the high stack. */
+    uint64_t low_brk_limit = ELF64_LOW_STACK_TOP -
+                             (stack_pages + 1U) * PAGE_SIZE;
+    uint64_t brk_limit = low_brk_limit;
+    if (header.type == ELF64_ET_DYN && !have_interpreter) {
+        uint64_t guard = (stack_pages + 1U) * PAGE_SIZE;
+        uint64_t stack_ceiling = stack_base > guard ? stack_base - guard : 0;
+        if (brk_base <= UINT64_MAX - low_brk_limit)
+            brk_limit = brk_base + low_brk_limit;
+        else
+            brk_limit = 0;
+        if (brk_limit > stack_ceiling) brk_limit = stack_ceiling;
+    }
     if (!phdr_vaddr) {
         /* ELF permits the program-header table to sit outside PT_LOAD file
          * ranges. Map a read-only copy just above the image and reserve that

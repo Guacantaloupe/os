@@ -1,6 +1,7 @@
 #include "x86_compat.h"
 
 #include "gdt.h"
+#include "x86_ldt.h"
 #include "../../mm/vmm.h"
 #include "../../sched/sched.h"
 #include "../../smp.h"
@@ -8,6 +9,7 @@
 
 #define COMPAT_SYS_EXIT 1U
 #define COMPAT_SYS_GETPID 20U
+#define COMPAT_SYS_MODIFY_LDT 123U
 #define COMPAT_SYS_SET_THREAD_AREA 243U
 #define COMPAT_SYS_GET_THREAD_AREA 244U
 #define COMPAT_ENOSYS 38
@@ -191,6 +193,11 @@ void x86_compat_int80_dispatch(x86_compat_syscall_frame_t *frame) {
          * unreachable after the scheduler switches away. */
         thread_exit_group_with_status((int32_t)(uint32_t)frame->rbx);
         break;
+    case COMPAT_SYS_MODIFY_LDT:
+        frame->rax = (uint64_t)x86_modify_ldt(
+            self, (uint32_t)frame->rbx, (uint32_t)frame->rcx,
+            (uint32_t)frame->rdx);
+        break;
     case COMPAT_SYS_SET_THREAD_AREA:
         frame->rax = (uint64_t)compat_set_thread_area(
             self, (uint32_t)frame->rbx);
@@ -203,4 +210,5 @@ void x86_compat_int80_dispatch(x86_compat_syscall_frame_t *frame) {
         frame->rax = (uint32_t)COMPAT_ENOSYS;
         break;
     }
+    linux_x86_64_compat_int80_complete(self, frame);
 }

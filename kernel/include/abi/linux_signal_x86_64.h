@@ -36,6 +36,7 @@
 #define LINUX_X86_64_RFLAGS_TF 0x0000000000000100ULL
 #define LINUX_X86_64_RFLAGS_RF 0x0000000000010000ULL
 #define LINUX_X86_64_USER_CS 0x33U
+#define LINUX_X86_64_USER32_CS 0x23U
 #define LINUX_X86_64_USER_SS 0x2BU
 
 /* Linux si_code values used by the first x86-64 handler slice. */
@@ -137,8 +138,12 @@ typedef struct {
     uint64_t rax, rbx, rcx, rdx, rsi, rdi, rbp;
     uint64_t r8, r9, r10, r11, r12, r13, r14, r15;
     uint64_t rsp, rip, rflags;
+    /* Interrupted user selectors. The handler is entered with CS=0x33 and
+     * SS/DS=0x2b; the rt_sigreturn path restores either 64-bit (0x33) or
+     * compatibility-mode (0x23) CS and the FS/GS selectors. */
+    uint64_t cs, ss, fs, gs;
 } linux_x86_64_user_context_t;
-_Static_assert(sizeof(linux_x86_64_user_context_t) == 144,
+_Static_assert(sizeof(linux_x86_64_user_context_t) == 176,
                "Linux x86-64 user context layout");
 
 /* Stack image built by the x86-64 user-exception entry wrappers. */

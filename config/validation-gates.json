@@ -130,6 +130,58 @@
             "-File",
             "scripts/test-desktop-file-properties-host.ps1"
           ]
+        },
+        {
+          "name": "process-metrics",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-process-metrics-host.ps1"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "aarch64-bootstrap",
+      "phase": "G0",
+      "architectures": [
+        "aarch64"
+      ],
+      "runs": 1,
+      "description": "Bootstrap the pinned AArch64 desktop toolchain/runtime and Wayland ELFs, then verify the materialized outputs, without the prebuilt desktop base/kernel or QEMU.",
+      "setup": [
+        {
+          "name": "bootstrap-aarch64",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/bootstrap-aarch64.ps1"
+          ],
+          "requiredMarkers": [
+            "AArch64 desktop bootstrap completed"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "verify-aarch64-bootstrap",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/bootstrap-aarch64-verify.ps1"
+          ],
+          "requiredMarkers": [
+            "AArch64 bootstrap verification passed"
+          ]
         }
       ]
     },
@@ -140,8 +192,54 @@
         "aarch64"
       ],
       "runs": 2,
-      "description": "Rebuild the AArch64 Wayland desktop and run the current -RequireInput QEMU profile twice over the prebuilt AArch64 desktop base and kernel. This is a desktop-binary baseline; the full AArch64 source/toolchain build belongs to the bootstrap and core gate work.",
+      "description": "Run the pinned AArch64 toolchain bootstrap, rebuild the AArch64 Wayland desktop, and run the current -RequireInput QEMU profile twice over the prebuilt AArch64 desktop base and kernel. The bootstrap/runtime and Wayland ELF path is reproducible from a clean checkout; the desktop base and test kernel images are still host-staged inputs.",
       "setup": [
+        {
+          "name": "bootstrap-aarch64",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/bootstrap-aarch64.ps1"
+          ],
+          "requiredMarkers": [
+            "AArch64 desktop bootstrap completed"
+          ]
+        },
+        {
+          "name": "verify-aarch64-bootstrap",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/bootstrap-aarch64-verify.ps1"
+          ],
+          "requiredMarkers": [
+            "AArch64 bootstrap verification passed"
+          ]
+        },
+        {
+          "name": "stage-aarch64-desktop-base",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/stage-aarch64-desktop-base.ps1",
+            "-BaseEsp",
+            "build/aarch64-desktop-current-base",
+            "-OutputEsp",
+            "build/aarch64-desktop-bootstrap-base"
+          ],
+          "requiredMarkers": [
+            "AArch64 desktop base staging completed"
+          ]
+        },
         {
           "name": "build-aarch64-wayland",
           "command": [
@@ -167,7 +265,7 @@
             "-File",
             "scripts/run-aarch64-wayland-qemu.ps1",
             "-BaseEsp",
-            "build/aarch64-desktop-current-base",
+            "build/aarch64-desktop-bootstrap-base",
             "-KernelImage",
             "build/aarch64-kernel-fatfs-fstat/kernel.elf",
             "-RequireInput",
@@ -289,6 +387,75 @@
             "File Manager: properties name=large-30.bin type=File size=30 B modified=2001-09-09 01:50 UTC attributes=Visible, Writable",
             "File Manager: properties closed",
             "File Manager search, sorting, hidden-files and properties test passed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "task-manager-metrics",
+      "phase": "G1",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel and Wayland desktop, run the boot process-metrics selftest, and drive the native Task Manager over QMP. The test verifies real per-thread/group CPU ticks, live thread count, page-table mapped page counts, Task Manager metrics rows for Task Manager/Input Method/Settings, self and system-service termination protection, and windowed Settings termination.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/task-manager-metrics-kernel"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64",
+            "-OutputDirectory",
+            "build/task-manager-metrics-desktop"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "task-manager-metrics-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-task-manager-metrics-qemu.ps1",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/task-manager-metrics-kernel/kernel.elf",
+            "-CompositorImage",
+            "build/task-manager-metrics-desktop/os-wayland-framebuffer-demo.elf",
+            "-WelcomeImage",
+            "build/task-manager-metrics-desktop/os-wayland-welcome.elf",
+            "-InputMethodImage",
+            "build/task-manager-metrics-desktop/os-wayland-input-method.elf"
+          ],
+          "requiredMarkers": [
+            "Task Manager: termination refused self",
+            "Task Manager: termination refused service",
+            "Task Manager: metrics instance=[0-9]+ cpu_ticks=[1-9][0-9]* threads=[1-9][0-9]* pages=[1-9][0-9]* flags=7 name=Settings",
+            "Task Manager: app force quit",
+            "Task Manager metrics QEMU acceptance passed"
           ]
         }
       ]
@@ -819,6 +986,86 @@
             "glibc runtime probe: pthread[+]TLS PASS",
             "glibc runtime probe: PASS",
             "mlibc pthread [+] per-thread TLS PASS",
+            "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "linux-static-pie-layout",
+      "phase": "G3",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel, a freestanding glibc-independent static PIE layout probe, and current x86-64 Wayland, then run the Wayland-only profile twice. Required markers prove the OS maps static PIE images (Wine's wine-preloader) above 4 GiB, the preloader's exact 0x110000-0x68000000 PROT_NONE/MAP_FIXED reservation succeeds, and the existing Wayland acceptance still passes. Dynamic PIE main at 0x40000000 and interpreter at 0x60000000 are covered by the existing glibc gates; this is not a Wine runtime claim.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/x86-static-pie-layout-kernel"
+          ]
+        },
+        {
+          "name": "build-static-pie-layout-probe",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-linux-static-pie-layout-probe.ps1",
+            "-OutputDirectory",
+            "build/x86-static-pie-layout-probe"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "static-pie-layout-and-wayland-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-wayland-qemu.ps1",
+            "-WaylandOnly",
+            "-WaitSeconds",
+            "420",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/x86-static-pie-layout-kernel/kernel.elf",
+            "-LinuxSmokeImage",
+            "build/x86-static-pie-layout-probe/static-pie-layout-probe.elf",
+            "-StageLabel",
+            "static-pie-layout"
+          ],
+          "requiredMarkers": [
+            "static pie layout probe: base high PASS",
+            "static pie layout probe: wine low reservation PASS",
+            "static pie layout probe: PASS",
             "Wayland QEMU acceptance passed"
           ]
         }

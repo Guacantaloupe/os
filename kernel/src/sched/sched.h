@@ -42,6 +42,34 @@ int thread_set_linux_exec_path(thread_t *t, const char *path);
 /* Count live Linux threads in a process group; caller holds the scheduler lock. */
 uint32_t sched_linux_group_thread_count_locked(uint64_t tgid);
 
+/* Read-only per-group user-thread accounting for the Task Manager. Caller
+ * holds the scheduler lock. Counts user threads (user_rip != 0) whose group is
+ * this process/thread-group ID; cpu_ticks is the shared group total
+ * (group_vruntime), pml4 is a live member's address space (zero if only dead
+ * members remain), and the state counts cover live members. */
+typedef struct {
+    uint64_t cpu_ticks;
+    uint64_t pml4;
+    uint32_t thread_count;
+    uint32_t running_threads;
+    uint32_t ready_threads;
+    uint32_t blocked_threads;
+} sched_user_group_metrics_t;
+int sched_user_group_metrics_locked(uint64_t group_id,
+                                    sched_user_group_metrics_t *out);
+
+/* Caller holds the scheduler lock. Fills up to capacity live user-thread
+ * records in scheduler-table order and returns the total number of live user
+ * threads in the group (which may exceed capacity). */
+#define SCHED_USER_THREAD_METRIC_LIMIT 64U
+typedef struct {
+    uint64_t thread_id;
+    uint64_t cpu_ticks;
+    uint32_t state;
+} sched_user_thread_metrics_t;
+uint32_t sched_user_group_thread_metrics_locked(
+    uint64_t group_id, sched_user_thread_metrics_t *out, uint32_t capacity);
+
 /* Create a user thread with an optional x86 port-I/O range grant. IOPL stays 0. */
 thread_t *thread_create_user(const char *name, uint64_t user_rip,
                              uint64_t user_rsp, uint64_t pml4,

@@ -8,6 +8,17 @@
 > artifacts, not a support claim.
 > **SteamSetup.exe is not installable or runnable, and general 32-bit Windows
 > support is not claimed.**
+>
+> **GUI closure update (2026-12-25):** a `wayland-gui` profile, an exact
+> 17-DSO external closure, DejaVu/fontconfig staging and a host-only Weston
+> window pass now exist. No Wine window has been observed under the OS. W3's
+> stable symlink kernel removes the earlier Wine-prefix/kernel32 blocker; the
+> latest W4 OS attempt reaches `wineboot --init` and the GUI probe with exit
+> status 0 but is blocked by directory-fd `SCM_RIGHTS` forwarding in the Linux
+> ABI. The chosen minimum path is Wine's native Wayland driver, not
+> XWayland/X11. See [w4-wine-wayland-gui.md](w4-wine-wayland-gui.md).
+> The 32-bit module/readiness audit for W5/W6 is in
+> [w5-w6-wow64-requirements.md](w5-w6-wow64-requirements.md).
 
 This document answers the open question in
 [roadmap.md](../roadmap.md) (G3 Wine feasibility) and defines the G5

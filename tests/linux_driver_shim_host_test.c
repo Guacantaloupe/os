@@ -438,6 +438,70 @@ static int test_ethtool_link(driver_compat_linux_runner_context_t *runner,
     return 0;
 }
 
+static int test_string_section_tail(void) {
+    static driver_compat_x64_instance_t guest =
+        DRIVER_COMPAT_X64_INSTANCE_INIT;
+    static uint8_t image[18] = {
+        0x90U,
+        'h', 'e', 'l', 'l', 'o', 0,
+        'w', 'o', 'r', 'l', 'd', 0,
+        'h', 'e', 'l', 'l', 'o',
+    };
+    static const driver_compat_x64_code_range_t code[] = {
+        { .guest_offset = 0U, .size = 1U },
+    };
+    static const driver_compat_x64_memory_region_t regions[] = {
+        { .guest_offset = 0U, .size = 1U,
+          .permissions = DRIVER_COMPAT_X64_MEMORY_READ |
+                         DRIVER_COMPAT_X64_MEMORY_EXECUTE },
+        { .guest_offset = 1U, .size = 6U,
+          .permissions = DRIVER_COMPAT_X64_MEMORY_READ },
+        { .guest_offset = 7U, .size = 6U,
+          .permissions = DRIVER_COMPAT_X64_MEMORY_READ },
+        { .guest_offset = 13U, .size = 5U,
+          .permissions = DRIVER_COMPAT_X64_MEMORY_READ },
+    };
+    uint64_t length = 0, result = 0;
+    if (driver_compat_x64_init_mapped(
+            &guest, image, sizeof(image), code,
+            sizeof(code) / sizeof(code[0]), regions,
+            sizeof(regions) / sizeof(regions[0]), NULL, 0U) != 0) {
+        fputs("FAIL section-tail: mapped init\n", stderr);
+        return 1;
+    }
+    /* A short string that ends at the final byte of its RO region must not
+     * require a fixed 256-byte readable window past the section boundary. */
+    if (shim_guest_string_length(&guest, 1U, 64U, 1, &length) != 0 ||
+        length != 5U) {
+        fprintf(stderr, "FAIL section-tail: length=%llu\n",
+                (unsigned long long)length);
+        return 2;
+    }
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 1U;
+    guest.gpr[DRIVER_COMPAT_X64_RSI] = 7U;
+    if (shim_strcmp(NULL, 0U, &guest, &result) != 0 || result == 0U) {
+        fprintf(stderr, "FAIL section-tail: compare=%llu\n",
+                (unsigned long long)result);
+        return 3;
+    }
+    guest.gpr[DRIVER_COMPAT_X64_RSI] = 1U;
+    if (shim_strcmp(NULL, 0U, &guest, &result) != 0 || result != 0U) {
+        fprintf(stderr, "FAIL section-tail: self compare=%llu\n",
+                (unsigned long long)result);
+        return 4;
+    }
+    /* A string that reaches the end of the mapped image without a NUL still
+     * fails closed instead of accepting an unterminated comparison. */
+    guest.gpr[DRIVER_COMPAT_X64_RDI] = 13U;
+    guest.gpr[DRIVER_COMPAT_X64_RSI] = 1U;
+    if (shim_strcmp(NULL, 0U, &guest, &result) == 0) {
+        fputs("FAIL section-tail: unterminated region accepted\n", stderr);
+        return 5;
+    }
+    driver_compat_x64_destroy(&guest);
+    return 0;
+}
+
 int main(void) {
     if (test_lock_record_reuse() != 0) {
         fputs("FAIL Linux lock record reuse\n", stderr);
@@ -554,6 +618,11 @@ int main(void) {
         return 11;
     }
     puts("PASS textsearch registry ownership and validation");
+    if (test_string_section_tail() != 0) {
+        fputs("FAIL string helper section-tail reads\n", stderr);
+        return 13;
+    }
+    puts("PASS string helpers accept RO-region tail strings and fail closed without NUL");
 #ifdef OS_LINUX_DRIVER_DMA_DEVICE_CAP_HANDLE
     if (test_dma_instance_ownership(&runner, &binding) != 0) {
         fputs("FAIL DMA instance ownership\n", stderr);

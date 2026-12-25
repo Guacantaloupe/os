@@ -165,6 +165,22 @@ static uint64_t fatfs_file_inode(const FIL *file) {
     return (uint64_t)file->dir_sect * (FF_MAX_SS / 32U) + slot + 1U;
 }
 
+/* FAT does not expose an inode, but Linux stat/fstat and advisory-lock
+ * identity both need a nonzero, stable number. Use the canonical FatFs drive
+ * path (for example "0:/tmp/.wine-0/server/lock") as a deterministic fallback.
+ * It matches path stat and open-file fstat while the path is unchanged; a
+ * rename while open is a documented FAT limitation. */
+static uint64_t fatfs_path_inode(const char *drive_path) {
+    if (!drive_path) return 1;
+    uint64_t hash = 1469598103934665603ULL;
+    for (const unsigned char *cursor = (const unsigned char *)drive_path;
+         *cursor; ++cursor) {
+        hash ^= *cursor;
+        hash *= 1099511628211ULL;
+    }
+    return hash ? hash : 1;
+}
+
 typedef struct {
     DIR dir;
 } fatfs_dir_t;
@@ -248,9 +264,15 @@ static int fatfs_stat(void *context, const char *path, vfs_node_info_t *info) {
     /* FatFs f_stat() does not consistently return a FILINFO for the volume
      * root. The VFS mount root is always a directory, so report it directly. */
     if (path[0] == '/' && path[1] == '\0') {
+        char root_path[4] = { '0', ':', '/', '\0' };
+        if (context) {
+            fatfs_mount_context_t *mount = context;
+            root_path[0] = (char)('0' + (mount->drive < FF_VOLUMES
+                                             ? mount->drive : 0));
+        }
         info->size = 0;
         info->flags = VFS_NODE_DIRECTORY;
-        info->inode = 0;
+        info->inode = fatfs_path_inode(root_path);
         info->mode = 0040000U | 0755U;
         info->atime = 0;
         info->mtime = 0;
@@ -261,12 +283,13 @@ static int fatfs_stat(void *context, const char *path, vfs_node_info_t *info) {
     char *drive_path = fatfs_path(context, path);
     FILINFO stat;
     if (!drive_path) return -1;
+    uint64_t inode = fatfs_path_inode(drive_path);
     FRESULT result = f_stat(drive_path, &stat);
     kfree(drive_path);
     if (result != FR_OK) return -1;
     info->size = stat.fsize;
     info->flags = (stat.fattrib & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
-    info->inode = 0;
+    info->inode = inode;
     info->mode = fatfs_mode_from_attrs(stat.fattrib);
     fatfs_set_node_times(info, stat.fdate, stat.ftime);
     return 0;
@@ -287,11 +310,9 @@ static int fatfs_fstat(void *opaque, vfs_node_info_t *info) {
     }
     info->size = file->obj.objsize;
     info->flags = (attributes & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
-    /* fatfs_stat() reports inode 0 for every FAT node (it cannot recover the
-     * directory slot from f_stat()). Keep fstat identity consistent so
-     * path-vs-fd checks such as Wine's server-directory chdir verification
-     * compare equal. */
-    info->inode = 0;
+    info->inode = handle->drive_path
+        ? fatfs_path_inode(handle->drive_path)
+        : (handle->inode ? handle->inode : 1);
     info->mode = fatfs_mode_from_attrs(attributes);
     info->atime = handle->timestamp;
     info->mtime = handle->timestamp;
@@ -343,6 +364,19 @@ static int fatfs_truncate(void *opaque, uint64_t size) {
     FIL *file = &handle->file;
     if (f_lseek(file, (FSIZE_t)size) != FR_OK) return -1;
     return f_truncate(file) == FR_OK ? 0 : -1;
+}
+
+/* MAP_SHARED of a regular FAT file (for example Wine's anonymous section
+ * temp file) requires the backend to grow the file plus vfs_shared_get_pages.
+ * FAT grows through ftruncate; extend to cover the requested range. */
+static int fatfs_allocate(void *opaque, uint64_t offset, uint64_t length) {
+    if (!opaque || !length || offset > (uint64_t)((FSIZE_t)~(FSIZE_t)0) ||
+        length > (uint64_t)((FSIZE_t)~(FSIZE_t)0) - offset) return -1;
+    fatfs_file_t *handle = opaque;
+    if (handle->read_only) return -1;
+    uint64_t end = offset + length;
+    if (end <= handle->file.obj.objsize) return 0;
+    return fatfs_truncate(opaque, end);
 }
 
 static int fatfs_opendir(void *context, const char *path, void **out) {
@@ -467,7 +501,8 @@ static const vfs_backend_t fatfs_backend = {
     .fstat = fatfs_fstat,
     .statfs = fatfs_statfs,
     .sync = fatfs_sync,
-    .truncate = fatfs_truncate
+    .truncate = fatfs_truncate,
+    .allocate = fatfs_allocate
 };
 
 int fatfs_vfs_register_root(void) {

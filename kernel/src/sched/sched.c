@@ -6,6 +6,7 @@
 
 #if defined(__x86_64__)
 #include "../arch/x86_64/gdt.h"
+#include "../arch/x86_64/x86_ldt.h"
 #endif
 #include "../io.h"
 #include "../kprintf.h"
@@ -1780,6 +1781,48 @@ thread_t *sched_linux_wake_signal_target_locked(uint64_t tgid,
 }
 #endif
 
+int sched_user_group_metrics_locked(uint64_t group_id,
+                                    sched_user_group_metrics_t *out) {
+    if (!group_id || !out) return -1;
+    memset(out, 0, sizeof(*out));
+    int found = 0;
+    for (int i = 0; i < thread_count; ++i) {
+        thread_t *member = threads[i];
+        if (!member->user_rip) continue;
+        uint64_t group = member->group_id ? member->group_id : member->id;
+        if (group != group_id) continue;
+        found = 1;
+        /* All members of a group share the propagated total. */
+        out->cpu_ticks = member->group_vruntime;
+        if (member->state == THREAD_DEAD) continue;
+        out->thread_count++;
+        if (member->state == THREAD_RUNNING) out->running_threads++;
+        else if (member->state == THREAD_READY) out->ready_threads++;
+        else if (member->state == THREAD_BLOCKED) out->blocked_threads++;
+        if (!out->pml4) out->pml4 = member->pml4;
+    }
+    return found ? 0 : -1;
+}
+
+uint32_t sched_user_group_thread_metrics_locked(
+    uint64_t group_id, sched_user_thread_metrics_t *out, uint32_t capacity) {
+    if (!group_id) return 0;
+    uint32_t total = 0;
+    for (int i = 0; i < thread_count; ++i) {
+        thread_t *member = threads[i];
+        if (!member->user_rip) continue;
+        uint64_t group = member->group_id ? member->group_id : member->id;
+        if (group != group_id || member->state == THREAD_DEAD) continue;
+        if (out && total < capacity) {
+            out[total].thread_id = member->id;
+            out[total].cpu_ticks = member->cpu_ticks;
+            out[total].state = (uint32_t)member->state;
+        }
+        total++;
+    }
+    return total;
+}
+
 int sched_grant_child_io_locked(thread_t *parent, uint64_t child_id,
                                 uint16_t first_port, uint16_t port_count) {
 #if defined(__aarch64__)
@@ -2010,6 +2053,8 @@ static void charge_group_tick(thread_t *current) {
         if (member->group_id == current->group_id)
             member->group_vruntime = next;
     }
+    if (current->cpu_ticks != UINT64_MAX)
+        current->cpu_ticks++;
 }
 
 static void schedule_locked_internal(uint64_t irq_flags,
@@ -2072,6 +2117,10 @@ static void schedule_locked_internal(uint64_t irq_flags,
     uint16_t prev_fs_selector;
     __asm__ volatile("mov %%fs, %0" : "=r"(prev_fs_selector));
     prev->x86_fs_selector = prev_fs_selector;
+    /* Install the incoming process's LDT and LDTR before a user selector
+     * (GDT TLS or LDT) is loaded below. A missing LDT clears LDTR so a dead
+     * process's table cannot remain visible on this CPU. */
+    x86_ldt_activate_process(next->linux_process);
     /* Install the incoming thread's set_thread_area descriptors before any
      * segment load can reference them. */
     for (unsigned int i = 0; i < GDT_TLS_ENTRY_COUNT; ++i)

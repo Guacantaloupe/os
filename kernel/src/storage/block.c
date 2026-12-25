@@ -15,6 +15,16 @@
 #include "../sync.h"
 #include "../../include/abi/block.h"
 
+#ifndef BLOCK_IO_DIAG
+#define BLOCK_IO_DIAG 0
+#endif
+#if BLOCK_IO_DIAG
+extern uint64_t apic_ticks(void);
+#define BLOCK_IO_DIAG_MAX_LOGS 16U
+#define BLOCK_IO_DIAG_SLOW_TICKS 50U
+static uint32_t block_io_diag_logs;
+#endif
+
 #define BLOCK_SNAPSHOT_MAX_BYTES (4ULL * 1024 * 1024)
 #define BLOCK_RPC_MAX_BYTES (1ULL * 1024 * 1024)
 /* Leave room for a driver to hit its own device timeout and still reply with
@@ -109,6 +119,10 @@ static int block_endpoint_rpc(block_endpoint_service_t *service,
     int object_handle = -1;
     thread_t *caller = sched_current();
     if (!caller) return -1;
+#if BLOCK_IO_DIAG
+    uint64_t diag_start = apic_ticks();
+    uint64_t diag_send = 0, diag_ack = 0, diag_revoked = 0, diag_done = 0;
+#endif
 
     if (operation == BLOCK_DRIVER_READ || operation == BLOCK_DRIVER_WRITE) {
         if (!buffer || count > BLOCK_RPC_MAX_BYTES / service->sector_size)
@@ -163,8 +177,14 @@ static int block_endpoint_rpc(block_endpoint_service_t *service,
         .cap_flags = object ? IPC_CAP_PRESENT : 0,
         .reserved = 0,
     };
+#if BLOCK_IO_DIAG
+    diag_send = apic_ticks();
+#endif
     int rc = endpoint_call_object_timeout(caller, endpoint, &message,
                                           BLOCK_RPC_TIMEOUT_TICKS);
+#if BLOCK_IO_DIAG
+    diag_ack = apic_ticks();
+#endif
     sched_lock();
     endpoint_release(endpoint);
     sched_unlock();
@@ -179,12 +199,30 @@ static int block_endpoint_rpc(block_endpoint_service_t *service,
                          CAP_READ | CAP_WRITE | CAP_GRANT);
         sched_unlock();
     }
+#if BLOCK_IO_DIAG
+    diag_revoked = apic_ticks();
+#endif
     int success = rc == 0 && message.label == BLOCK_DRIVER_REPLY_LABEL &&
                   message.data[0] == 0;
     if (success && operation == BLOCK_DRIVER_READ)
         memcpy(buffer, (const void *)pmm_phys_to_virt(object->phys),
                (size_t)bytes);
     if (object) memobj_release(object);
+#if BLOCK_IO_DIAG
+    diag_done = apic_ticks();
+    if (diag_done - diag_start >= BLOCK_IO_DIAG_SLOW_TICKS &&
+        block_io_diag_logs < BLOCK_IO_DIAG_MAX_LOGS) {
+        block_io_diag_logs++;
+        kprintf("BLOCKIO n=%u op=%lu first=%lu count=%u send=%lu ack=%lu "
+                "setup=%lu wait=%lu cleanup=%lu copy=%lu total=%lu rc=%d "
+                "reply=%lu\n",
+                (unsigned)block_io_diag_logs, operation, first,
+                (unsigned)count, diag_send, diag_ack,
+                diag_send - diag_start, diag_ack - diag_send,
+                diag_revoked - diag_ack, diag_done - diag_revoked,
+                diag_done - diag_start, rc, message.data[0]);
+    }
+#endif
     return success ? 0 : -1;
 }
 

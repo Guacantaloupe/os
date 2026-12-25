@@ -12,32 +12,75 @@
     .text
 
 /* void x86_64_linux_enter_user_context(thread_t *t, const context *ctx)
- * rdi = thread_t (fp_state at +48, gs_base at +560), rsi = 144-byte context.
- * The context register order is defined by linux_x86_64_user_context_t. */
+ * rdi = thread_t (fp_state at +48, fs_base at +40, gs_base at +560),
+ * rsi = 176-byte context. The context register order, including the
+ * interrupted selectors at +144..+168, is defined by
+ * linux_x86_64_user_context_t.
+ *
+ * The signal handler itself is always entered with CS=0x33. An rt_sigreturn
+ * frame may instead name CS=0x23; IRETQ then resumes compatibility mode with
+ * the low 32 bits of RIP/RSP. FS/GS selectors are installed before their
+ * bases (the MSR base is used for null/0x2b selectors; GDT/LDT descriptors
+ * supply their own base). */
     .globl x86_64_linux_enter_user_context
 x86_64_linux_enter_user_context:
     cli
+    /* Capture the per-CPU pointer while kernel GS is still active. */
     mov r8, qword ptr gs:0
     mov ecx, 0xC0000102
     mov rax, r8
     mov rdx, rax
     shr rdx, 32
     wrmsr
+    mov ax, 0x2B
+    mov ds, ax
+    mov es, ax
+    /* Load the target FS/GS selectors before installing their bases. */
+    mov cx, word ptr [rsi + 160]
+    mov ax, cx
+    mov fs, ax
+    mov r9w, word ptr [rsi + 168]
+    mov ax, r9w
+    mov gs, ax
+    /* FS_BASE is authoritative for null/0x2b; a TLS or LDT selector keeps
+     * the base loaded from its descriptor. */
+    cmp cx, 0
+    je .Lfs_base
+    cmp cx, 0x2B
+    jne .Lfs_done
+.Lfs_base:
+    mov ecx, 0xC0000100
+    mov rax, qword ptr [rdi + 40]
+    mov rdx, rax
+    shr rdx, 32
+    wrmsr
+.Lfs_done:
+    cmp r9w, 0
+    je .Lgs_base
+    cmp r9w, 0x2B
+    jne .Lgs_done
+.Lgs_base:
     mov ecx, 0xC0000101
     mov rax, qword ptr [rdi + 560]
     mov rdx, rax
     shr rdx, 32
     wrmsr
+.Lgs_done:
     fxrstor64 [rdi + 48]
-    mov ax, 0x2B
-    mov ds, ax
-    mov es, ax
-    /* iret frame: SS, RSP, RFLAGS, CS, RIP. */
-    push 0x2B
-    push qword ptr [rsi + 120]
+    /* iret frame: SS, RSP, RFLAGS, CS, RIP. Compatibility-mode targets use
+     * the low 32 bits of the saved RSP/RIP and a 64-bit frame slot. */
+    mov rax, qword ptr [rsi + 120]
+    mov rdx, qword ptr [rsi + 128]
+    cmp word ptr [rsi + 144], 0x23
+    jne .Lenter_iret
+    mov eax, eax
+    mov edx, edx
+.Lenter_iret:
+    push qword ptr [rsi + 152]
+    push rax
     push qword ptr [rsi + 136]
-    push 0x33
-    push qword ptr [rsi + 128]
+    push qword ptr [rsi + 144]
+    push rdx
     /* Use the context pointer as a base until the final RDI load. */
     mov rdi, rsi
     mov rax, qword ptr [rdi + 0]

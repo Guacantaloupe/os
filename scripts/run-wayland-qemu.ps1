@@ -10,6 +10,7 @@ param(
     [string]$LinuxSmokeImage,
     [string]$MlibcAppImage,
     [string]$GlibcRuntimeDirectory,
+    [string]$WineGuiRuntimeDirectory,
     [string]$DataDisk,
     [ValidatePattern('^[A-Za-z0-9_-]{1,64}$')][string]$StageLabel,
     [switch]$RequireMesa,
@@ -582,6 +583,34 @@ if ($GlibcRuntimeDirectory) {
             $templateLines += 'module_path: boot():/glibc-libgcc_s.so.1'
             $templateLines += "module_string: $libgccId"
         }
+    }
+}
+if ($WineGuiRuntimeDirectory) {
+    # Extra DSOs for the Wine Wayland/font closure. Each file is named
+    # gui-<soname> and becomes Limine module lib:<soname>, matching the
+    # kernel's flat immutable /lib namespace. These are additive; the
+    # baseline glibc runtime above remains the only loader/libc source.
+    $resolvedWineGuiRuntime = [IO.Path]::GetFullPath($WineGuiRuntimeDirectory)
+    if (-not (Test-Path -LiteralPath $resolvedWineGuiRuntime -PathType Container)) {
+        throw "Wine GUI runtime directory not found: $resolvedWineGuiRuntime"
+    }
+    $wineGuiModules = @(Get-ChildItem -LiteralPath $resolvedWineGuiRuntime -File |
+        Where-Object { $_.Name -like 'gui-*.so*' } | Sort-Object Name)
+    if ($wineGuiModules.Count -eq 0) {
+        throw "Wine GUI runtime directory has no gui-*.so* files: $resolvedWineGuiRuntime"
+    }
+    foreach ($wineGuiModule in $wineGuiModules) {
+        $guiSoname = $wineGuiModule.Name.Substring(4)
+        if ($guiSoname -notmatch '^[A-Za-z0-9._+-]{1,64}$') {
+            throw "Wine GUI runtime module name is not a valid lib: tag: $($wineGuiModule.Name)"
+        }
+        $guiModuleId = "lib:$guiSoname"
+        if ($templateLines -contains "module_string: $guiModuleId") { continue }
+        $guiModuleBootPath = Join-Path $bootRoot $wineGuiModule.Name
+        Copy-Item -LiteralPath $wineGuiModule.FullName `
+            -Destination $guiModuleBootPath -Force
+        $templateLines += "module_path: boot():/$($wineGuiModule.Name)"
+        $templateLines += "module_string: $guiModuleId"
     }
 }
 if ($VirtioGpu) {
@@ -1865,7 +1894,7 @@ function Test-QmpNativeWindowControls([int]$port, [string]$path) {
     Send-QmpCoordinateClick $port 0 0 `
         ($x + $windowWidth - 60) ($y - 20) 'native-maximize'
     Wait-SessionLockMarker $path 'Wayland welcome: window maximized'
-    Wait-SessionLockMarker $path "Wayland welcome: resized SHM buffer to ${width}x$($height - 88)"
+    Wait-SessionLockMarker $path "Wayland welcome: resized SHM buffer to ${width}x$($height - 80)"
     Start-Sleep -Seconds 2
     Send-QmpPointerHome $port $width $height 'native-restore-home'
     Send-QmpSlowCoordinateClick $port 0 0 `
@@ -1947,14 +1976,24 @@ function Test-QmpTitlebarDoubleClick([int]$port, [string]$path) {
     $windowWidth = [int]$window.Groups[4].Value
     $width = [int]$screen.Groups[3].Value
     $height = [int]$screen.Groups[4].Value
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Start-Sleep -Milliseconds 600
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.titlebar-normal.ppm"
+    # Hover (without clicking) the close control to capture its Windows-style
+    # red hover state on the server-drawn title bar.
+    Send-QmpPointerHome $port $width $height 'titlebar-hover-home'
+    Send-QmpRelativeMove $port ($x + $windowWidth - 23) ($y - 16) 'titlebar-hover-close'
+    Start-Sleep -Milliseconds 500
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.titlebar-close-hover.ppm"
     Send-QmpPointerHome $port $width $height 'titlebar-double-home-normal'
     Send-QmpDoubleClick $port 0 0 ($x + [int][Math]::Floor($windowWidth / 2)) `
         ($y - 20) 'titlebar-double-maximize'
     Wait-SessionLockMarker $path "Wayland titlebar double-click toggled window=$clockWindow"
     Wait-SessionLockMarker $path "Wayland window decoration maximize window=$clockWindow"
     Wait-SessionLockMarker $path 'Wayland welcome: window maximized'
-    Wait-SessionLockMarker $path "Wayland welcome: resized SHM buffer to ${width}x$($height - 88)"
+    Wait-SessionLockMarker $path "Wayland welcome: resized SHM buffer to ${width}x$($height - 80)"
     Start-Sleep -Seconds 2
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.titlebar-maximized.ppm"
     Send-QmpPointerHome $port $width $height 'titlebar-double-home-maximized'
     Send-QmpDoubleClick $port 0 0 ([int][Math]::Floor($width / 2)) 18 `
         'titlebar-double-restore'

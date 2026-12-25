@@ -283,7 +283,13 @@
 */
 
 
-#define FF_FS_LOCK		32
+#define FF_FS_LOCK		0
+/* Linux VFS serializes open/read/write and requires POSIX duplicate opens;
+ * Wine's competing wineserver processes must be able to open the same lock
+ * file and let fcntl() arbitrate. FatFs's sharing table rejects a second
+ * writable open, so it stays disabled. Open-object unlink/rename protection is
+ * therefore not provided by FatFs; a real POSIX filesystem remains the cleaner
+ * long-term replacement for writable runtime paths. */
 /* The option FF_FS_LOCK switches file lock function to control duplicated file open
 /  and illegal operation to open objects. This option must be 0 when FF_FS_READONLY
 /  is 1.

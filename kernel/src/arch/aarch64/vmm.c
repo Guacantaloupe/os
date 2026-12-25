@@ -789,6 +789,36 @@ int vmm_next_user_region(uint64_t root, uint64_t cursor, uint64_t *start,
     return found;
 }
 
+static uint64_t user_mapped_pages_level(uint64_t *table, int level) {
+    uint64_t count = 0;
+    for (uint64_t i = 0; i < 512; ++i) {
+        uint64_t entry = table[i];
+        if ((entry & 3) != PTE_TABLE) continue;
+        if (level == 0) {
+            count++;
+            continue;
+        }
+        count += user_mapped_pages_level(
+            table_at(entry & PTE_ADDR), level - 1);
+    }
+    return count;
+}
+
+uint64_t vmm_user_mapped_pages(uint64_t root) {
+    if (!root || root == kernel_ttbr0) return 0;
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    uint64_t *root_table = table_at(root);
+    uint64_t count = 0;
+    for (uint64_t i = 0; i < 256; ++i) {
+        uint64_t entry = root_table[i];
+        if ((entry & 3) != PTE_TABLE) continue;
+        count += user_mapped_pages_level(
+            table_at(entry & PTE_ADDR), 2);
+    }
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return count;
+}
+
 static void destroy_user_table(uint64_t table_phys, int level) {
     uint64_t *table = table_at(table_phys);
     for (uint64_t i = 0; i < 512; ++i) {

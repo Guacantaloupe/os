@@ -1,5 +1,9 @@
 # Linux `.ko` module groups: status and implementation boundary
 
+See [Linux `.ko` support contract and feasibility](targets/linux-ko-support-contract.md)
+for the audited support boundary, the Ring 3 DBT execution model, stock-module
+evidence status, and the 2026-12-25 header-built `.ko` vertical slice.
+
 ## Current status
 
 The group loader is deliberately disabled. `driver_compat_linux_group_prepare()`

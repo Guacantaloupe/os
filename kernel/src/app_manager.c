@@ -1544,10 +1544,24 @@ int app_manager_process_snapshot(app_manager_process_snapshot_entry_t *entries,
                             instance->process_group_id)
             ? OS_PROCESS_METRICS_STATE_EXITED
             : OS_PROCESS_METRICS_STATE_RUNNING;
-        /* CPU time, thread count and per-process memory need scheduler and
-         * address-space accounting that is not exposed to App Manager yet. We
-         * leave those values zero and the valid bits clear rather than
-         * reporting invented numbers. */
+        /* Real scheduler/address-space accounting: group CPU ticks, live user
+         * thread count, and present user pages in a live member's address
+         * space. The scheduler lock keeps the group and its page tables alive
+         * while the vmm walk runs. */
+        sched_user_group_metrics_t stats;
+        if (sched_user_group_metrics_locked(instance->process_group_id,
+                                            &stats) == 0) {
+            entry->cpu_ticks = stats.cpu_ticks;
+            entry->thread_count = stats.thread_count;
+            entry->metric_flags |=
+                OS_PROCESS_METRICS_RECORD_CPU_TICKS_VALID |
+                OS_PROCESS_METRICS_RECORD_THREAD_COUNT_VALID;
+            if (stats.pml4) {
+                entry->memory_pages = vmm_user_mapped_pages(stats.pml4);
+                entry->metric_flags |=
+                    OS_PROCESS_METRICS_RECORD_MEMORY_PAGES_VALID;
+            }
+        }
         const os_builtin_app_entry_v1_t *builtin =
             app_manager_find_builtin_entry(instance->app_entry_id);
         if (builtin) {

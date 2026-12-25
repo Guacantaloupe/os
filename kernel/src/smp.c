@@ -183,6 +183,13 @@ void smp_tlb_shootdown_user_range(uint64_t root, uint64_t start,
     uint64_t seq = __atomic_add_fetch(&tlb_next_seq, 1, __ATOMIC_RELAXED);
     if (seq == 0) kpanic("smp: TLB shootdown sequence wrapped");
 
+    /* The remote loop below skips the requesting CPU, so flush our own
+     * translation before returning. Callers update leaf PTEs under VMM
+     * locking; without this invalidate, a subsequent user access on this CPU
+     * can still use the pre-update translation (mprotect write faults,
+     * stale read-only entries, and huge-page remaps). */
+    vmm_tlb_invalidate_local(root, start, pages);
+
     percpu_t *self = percpu_self();
     for (int i = 0; i < cpu_count; ++i) {
         percpu_t *pc = &cpus[i];

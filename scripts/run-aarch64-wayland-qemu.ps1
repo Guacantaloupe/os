@@ -668,9 +668,6 @@ function Send-SerialDockLauncherGridSmoke([IO.Stream]$stream, [int]$row,
 function Send-SerialClipboardExampleLaunchSmoke([IO.Stream]$stream) {
     Send-SerialDockLauncherGridSmoke $stream 3 'Clipboard Example'
 }
-function Send-SerialSettingsLaunchSmoke([IO.Stream]$stream) {
-    Send-SerialDockLauncherGridSmoke $stream 2 'System Settings'
-}
 function Send-SerialSettingsWorkspaceSmoke([IO.Stream]$stream) {
     [byte[]]$tab = @(0x09)
     [byte[]]$down = @(0x1B, 0x5B, 0x42)
@@ -937,8 +934,8 @@ try {
     $forceQuitClientDisconnected = $false
     $forceQuitSurfaceReclaimed = $false
     $forceQuitPassed = $false
-    $settingsKeyboardFocusCountBefore = 0
-    $settingsDockLaunchCountBefore = 0
+    $settingsFocusChordSentAt = [DateTime]::MinValue
+    $settingsFocusEnterSeenAt = [DateTime]::MinValue
     $kernelFailed = $false
     $smpOnlinePassed = $false
     $smpProgressPassed = $false
@@ -994,7 +991,8 @@ try {
             $text.Contains('Wayland xdg_foreign_v2 handle/revoke/cross-client/destroy PASS') -and
             $text.Contains('Wayland wl_data_device_manager per-client source/device quota and slot-reuse PASS') -and
             $text.Contains('Wayland wp_fractional_scale_v1 preferred_scale=120/lifecycle PASS') -and
-            $text.Contains('Wayland xdg minimized hide/focus/Alt+Tab-cycle restore PASS')
+            $text.Contains('Wayland xdg minimized hide/focus/Alt+Tab-cycle restore PASS') -and
+            $text.Contains('Wayland window cycle creation-order traversal PASS')
         if ($AppLaunchOnly -or $KeyboardLayoutOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or
             $KeyboardMoveOnly -or $AltF10Only -or $AltTabOnly -or $AltF4Only) {
             $waylandPassed = $text.Contains(
@@ -1126,43 +1124,47 @@ try {
             'Wayland ext_data_control_v1 Settings received ordinary clipboard data from an unprivileged Linux app PASS') -or
             $text.Contains(
                 'Wayland ext_data_control_v1 unprivileged clipboard receive FAIL')
-        if ($AppLaunchOnly -and $dockLauncherEscapePassed -and
-            $clipboardExampleInputInjected -and $clipboardReceiveFinished -and
+        $settingsKeyboardFocused =
+            $text.LastIndexOf('Settings keyboard focus entered') -gt
+            $text.LastIndexOf('Settings keyboard focus left')
+        if ($settingsKeyboardFocused) {
+            if ($settingsFocusEnterSeenAt -eq [DateTime]::MinValue) {
+                $settingsFocusEnterSeenAt = [DateTime]::UtcNow
+            }
+        } else {
+            $settingsFocusEnterSeenAt = [DateTime]::MinValue
+        }
+        $settingsKeyboardSettled = $settingsKeyboardFocused -and
+            ([DateTime]::UtcNow - $settingsFocusEnterSeenAt).TotalMilliseconds -ge 2000
+        if ((($AppLaunchOnly -and $dockLauncherEscapePassed -and
+              $clipboardExampleInputInjected -and $clipboardReceiveFinished) -or
+             ($KeyboardLayoutOnly -and
+              ($text -match 'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\)') -and
+              ($text -match 'Desktop Session: auto-activated instance \d+ window \d+ \(Clipboard Example\)'))) -and
             -not $settingsFocusSwitchInjected) {
-            # AppLaunchOnly used to rely on Alt+Tab landing on the launch-smoke
-            # Settings window. With this many windows that is not reliable:
-            # window_cycle_focus_direction raises its target, and window_raise
-            # reorders state->surfaces (the same array window_collect walks),
-            # so repeated Alt+Tab bounces between the last two raised windows.
-            # Launch a fresh Settings through the Dock instead; its launch
-            # activation deterministically focuses it, and the workspace,
-            # layout, pointer and clipboard controls still exercise the same
-            # Settings product paths. (Alt+Tab focus cycling itself is covered
-            # by the dedicated -AltTabOnly/-AltF4Only modes.)
-            $settingsKeyboardFocusCountBefore = [regex]::Matches(
-                $text, 'Settings keyboard focus entered').Count
-            $settingsDockLaunchCountBefore = [regex]::Matches(
-                $text, 'Wayland Dock launched org.os.system.settings instance').Count
-            Send-SerialSettingsLaunchSmoke $serialStream
+            # Find Settings through the real compositor task-switcher cycle.
+            # Walk one chord at a time; do not assume where a launched window
+            # sits in the cycle, only that the product cycle reaches every
+            # window. The settings client reports keyboard focus
+            # asynchronously, so wait a settle interval after each chord and
+            # require the latest enter/leave event to be an enter before using
+            # the settled window for the Settings controls.
+            $settingsFocusChordSentAt = [DateTime]::MinValue
             $settingsFocusSwitchInjected = $true
         }
-        if ($KeyboardLayoutOnly -and -not $settingsFocusSwitchInjected -and
-            ($text -match 'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\)') -and
-            ($text -match 'Desktop Session: auto-activated instance \d+ window \d+ \(Clipboard Example\)')) {
-            $settingsKeyboardFocusCountBefore = [regex]::Matches(
-                $text, 'Settings keyboard focus entered').Count
+        if (($AppLaunchOnly -or $KeyboardLayoutOnly) -and
+            $settingsFocusSwitchInjected -and -not $settingsWorkspaceInjected -and
+            -not $settingsKeyboardFocused -and
+            ([DateTime]::UtcNow - $settingsFocusChordSentAt).TotalMilliseconds -ge 2500) {
             Send-SerialAltTabSmoke $serialStream 1
-            $settingsFocusSwitchInjected = $true
+            $settingsFocusChordSentAt = [DateTime]::UtcNow
         }
         if ((($AppLaunchOnly -and $dockLauncherEscapePassed) -or
              ($KeyboardLayoutOnly -and $settingsFocusSwitchInjected)) -and
             -not $settingsWorkspaceInjected -and
             $settingsFocusSwitchInjected -and
-            (-not $AppLaunchOnly -or [regex]::Matches($text,
-                'Wayland Dock launched org.os.system.settings instance').Count -gt $settingsDockLaunchCountBefore) -and
+            $settingsKeyboardSettled -and
             $text.Contains('Settings Desktop: selected window') -and
-            [regex]::Matches($text,
-                'Settings keyboard focus entered').Count -gt $settingsKeyboardFocusCountBefore -and
             ($text -match 'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\)')) {
             Start-Sleep -Milliseconds 300
             Send-SerialSettingsWorkspaceSmoke $serialStream
@@ -1274,7 +1276,7 @@ try {
         }
         if ($WindowMenuOnly -and $windowMenuRestoreInjected -and
             $text.Contains('Wayland welcome: window restored') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x688') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
             [regex]::Matches($text,
                 'Wayland OS window actions menu opened').Count -ge 2) {
@@ -1297,7 +1299,7 @@ try {
         }
         if ($WindowMenuOnly -and $windowMenuDockRestorePassed -and
             $text.Contains('Wayland welcome: window restored') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x688') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
             [regex]::Matches($text,
                 'Wayland OS window actions menu opened').Count -ge 3) {
@@ -1343,14 +1345,14 @@ try {
         }
         if ($AltF10Only -and $altF10Injected -and
             $text.Contains('Wayland welcome: window maximized') -and
-            $text.Contains('Wayland welcome: resized SHM buffer to 1024x680') -and
+            $text.Contains('Wayland welcome: resized SHM buffer to 1024x688') -and
             $text.Contains('Wayland welcome: retired SHM buffer reclaimed 320x180')) {
             $altF10MaximizePassed = $true
         }
         if ($AltF10Only -and $altF10Injected -and $altF10MaximizePassed -and
             $text.Contains('Wayland welcome: window restored') -and
             $text.Contains('Wayland welcome: resized SHM buffer to 320x180') -and
-            $text.Contains('Wayland welcome: retired SHM buffer reclaimed 1024x680')) {
+            $text.Contains('Wayland welcome: retired SHM buffer reclaimed 1024x688')) {
             $altF10RestorePassed = $true
             $altF10Passed = $true
             $waylandPassed = $true
@@ -1648,6 +1650,7 @@ try {
             $text.Contains('Wayland xdg minimize hide/focus transfer failed:') -or
             $text.Contains('Wayland xdg minimize task-switcher restore failed:') -or
             $text.Contains('Wayland xdg minimized smoke failed:') -or
+            $text.Contains('Wayland window cycle order failed:') -or
             $text.Contains('Wayland xdg-decoration smoke failed:') -or
             $text.Contains('Wayland xdg decoration rendering/hit-test failed:') -or
             $text.Contains('Wayland xdg decoration destroy applied before surface commit:') -or

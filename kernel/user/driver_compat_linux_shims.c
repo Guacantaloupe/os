@@ -1699,7 +1699,12 @@ static int shim_guest_string_length(
     for (uint64_t offset = 0; offset < scan_limit;) {
         uint32_t chunk = (uint32_t)(scan_limit - offset);
         if (chunk > sizeof(scratch)) chunk = sizeof(scratch);
-        if (!guest_span_ok(guest, address + offset, chunk, 0) ||
+        /* A string may end near the end of one protected section. Do not
+         * require a fixed 256-byte window that would cross into the next
+         * section; shrink only the tail read at a section boundary. */
+        while (chunk && !guest_span_ok(guest, address + offset, chunk, 0))
+            chunk >>= 1;
+        if (!chunk ||
             driver_compat_x64_guest_copy_from(
                 guest, address + offset, scratch, chunk) != 0)
             return -1;
@@ -1888,8 +1893,14 @@ static int shim_string_compare(
         uint64_t chunk64 = limit - offset;
         if (chunk64 > sizeof(left_scratch)) chunk64 = sizeof(left_scratch);
         uint32_t chunk = (uint32_t)chunk64;
-        if (!guest_span_ok(guest, left + offset, chunk, 0) ||
-            !guest_span_ok(guest, right + offset, chunk, 0) ||
+        /* Both strings may end near the end of a protected section. Use the
+         * largest readable window for both rather than rejecting a valid
+         * comparison just because a fixed window would cross a section end. */
+        while (chunk &&
+               (!guest_span_ok(guest, left + offset, chunk, 0) ||
+                !guest_span_ok(guest, right + offset, chunk, 0)))
+            chunk >>= 1;
+        if (!chunk ||
             driver_compat_x64_guest_copy_from(
                 guest, left + offset, left_scratch, chunk) != 0 ||
             driver_compat_x64_guest_copy_from(

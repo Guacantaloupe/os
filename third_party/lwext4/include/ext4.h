@@ -387,6 +387,14 @@ uint64_t ext4_ftell(ext4_file *file);
  * @return  File size. */
 uint64_t ext4_fsize(ext4_file *file);
 
+/**@brief Refresh an open file's inode metadata without traversing its path.
+ *
+ * @param file  Open file handle.
+ * @param inode Destination for the current raw inode.
+ *
+ * @return Standard error code. */
+int ext4_file_inode_fill(ext4_file *file, struct ext4_inode *inode);
+
 
 /**@brief Get inode of file/directory/link.
  *

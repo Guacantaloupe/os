@@ -2126,6 +2126,24 @@ uint64_t ext4_fsize(ext4_file *file)
 	return file->fsize;
 }
 
+int ext4_file_inode_fill(ext4_file *file, struct ext4_inode *inode)
+{
+	if (!file || !file->mp || !inode)
+		return EINVAL;
+
+	struct ext4_mountpoint *mp = file->mp;
+	EXT4_MP_LOCK(mp);
+	struct ext4_inode_ref inode_ref;
+	int r = ext4_fs_get_inode_ref(&mp->fs, file->inode, &inode_ref);
+	if (r == EOK) {
+		memcpy(inode, inode_ref.inode, sizeof(*inode));
+		file->fsize = ext4_inode_get_size(&mp->fs.sb, inode_ref.inode);
+		r = ext4_fs_put_inode_ref(&inode_ref);
+	}
+	EXT4_MP_UNLOCK(mp);
+	return r;
+}
+
 
 static int ext4_trans_get_inode_ref(const char *path,
 				    struct ext4_mountpoint *mp,
@@ -2715,19 +2733,19 @@ int ext4_readlink(const char *path, char *buf, size_t bufsize, size_t *rcnt)
 
 	filetype = EXT4_DE_SYMLINK;
 
+	/* ext4_fread() takes the mountpoint lock itself. Open the symlink
+	 * inode while holding the lock, then release it before reading the
+	 * target so the lock is not acquired recursively. */
 	EXT4_MP_LOCK(mp);
 	ext4_block_cache_write_back(mp->fs.bdev, 1);
 	r = ext4_generic_open2(&f, path, O_RDONLY, filetype, NULL, NULL);
-	if (r == EOK)
-		r = ext4_fread(&f, buf, bufsize, rcnt);
-	else
-		goto Finish;
-
-	ext4_fclose(&f);
-
-Finish:
 	ext4_block_cache_write_back(mp->fs.bdev, 0);
 	EXT4_MP_UNLOCK(mp);
+	if (r != EOK)
+		return r;
+
+	r = ext4_fread(&f, buf, bufsize, rcnt);
+	ext4_fclose(&f);
 	return r;
 }
 

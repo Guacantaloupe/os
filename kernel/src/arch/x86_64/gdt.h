@@ -18,6 +18,11 @@
 #define GDT_USER_DATA_SELECTOR 0x2b
 #define GDT_USER64_CODE_SELECTOR 0x33
 #define GDT_TSS_SELECTOR 0x38
+/* GDT entries 9-10 hold the kernel-installed 16-byte LDT system descriptor.
+ * Selector 0x48 is privileged kernel state only; user code addresses an LDT
+ * entry with TI=1 selectors such as (entry << 3) | 7. */
+#define GDT_LDT_FIRST_ENTRY 9
+#define GDT_LDT_SELECTOR 0x48
 /* Linux x86-64's three per-thread TLS slots (selectors 0x63, 0x6b, 0x73).
  * They are the GDT entries modified by i386 set_thread_area, which Wine's
  * new WoW64 uses for the 32-bit FS (WOW TEB) base. */
@@ -52,6 +57,11 @@ void gdt_load_cpu(uint64_t *gdt, tss_t *tss);
  * four-bit descriptor flags nibble (G, D/B, L, AVL). */
 uint64_t gdt_encode_descriptor(uint32_t base, uint32_t limit, uint8_t access,
                                uint8_t flags);
+
+/* Install an LDT base in this CPU's GDT and load LDTR, or clear LDTR when
+ * base is zero. The LDT uses the full Linux 8192-entry limit. The caller
+ * must exclude concurrent context switches on this CPU. */
+void gdt_set_ldt(uint64_t base);
 
 /* Stack the current CPU switches to on ring3 -> ring0 interrupts. */
 void tss_set_rsp0(uint64_t top);

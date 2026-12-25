@@ -1,4 +1,5 @@
 #include "x86_compat.h"
+#include "x86_wow64_compat_selftest.h"
 
 #include "apic.h"
 #include "../../kprintf.h"
@@ -246,4 +247,5 @@ static void compat64_arch_prctl_gs_selftest(void) {
 void x86_compat_selftest(void) {
     compat32_selftest();
     compat64_arch_prctl_gs_selftest();
+    x86_wow64_compat_selftest();
 }

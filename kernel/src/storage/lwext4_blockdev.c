@@ -9,6 +9,30 @@
 
 #define LWEXT4_READ_CACHE_BYTES (64U * 1024U)
 
+#ifndef BLOCK_IO_DIAG
+#define BLOCK_IO_DIAG 0
+#endif
+#if BLOCK_IO_DIAG
+static uint64_t lwext4_diag_reads;
+static uint64_t lwext4_diag_hits;
+static uint64_t lwext4_diag_misses;
+static uint64_t lwext4_diag_direct_reads;
+static uint64_t lwext4_diag_fill_sectors;
+
+int lwext4_blockdev_diag_read_stats(uint64_t *reads, uint64_t *hits,
+                                    uint64_t *misses, uint64_t *direct_reads,
+                                    uint64_t *fill_sectors) {
+    if (!reads || !hits || !misses || !direct_reads || !fill_sectors)
+        return -1;
+    *reads = lwext4_diag_reads;
+    *hits = lwext4_diag_hits;
+    *misses = lwext4_diag_misses;
+    *direct_reads = lwext4_diag_direct_reads;
+    *fill_sectors = lwext4_diag_fill_sectors;
+    return 0;
+}
+#endif
+
 typedef struct {
     struct ext4_blockdev_iface iface;
     uint32_t device_id;
@@ -38,6 +62,9 @@ static int lwext4_read(struct ext4_blockdev *bdev, void *buffer,
                        uint64_t first, uint32_t count) {
     lwext4_blockdev_state_t *state = state_from_bdev(bdev);
     if (!state || !buffer || !count) return -1;
+#if BLOCK_IO_DIAG
+    lwext4_diag_reads++;
+#endif
     /* Coalesce small reads within the partition. lwext4 operations on this
      * device are serialized by its filesystem lock. Writes invalidate the
      * cache before reaching the device. */
@@ -52,9 +79,17 @@ static int lwext4_read(struct ext4_blockdev *bdev, void *buffer,
         uint32_t sectors = available < window ? (uint32_t)available : window;
         if (count <= sectors - offset) {
             uint64_t cache_first = state->first_sector + base;
+#if BLOCK_IO_DIAG
+            int diag_cache_hit = state->cache_sectors == sectors &&
+                                 state->cache_first == cache_first;
+#endif
             if (state->cache_sectors != sectors ||
                 state->cache_first != cache_first) {
                 state->cache_sectors = 0;
+#if BLOCK_IO_DIAG
+                lwext4_diag_misses++;
+                lwext4_diag_fill_sectors += sectors;
+#endif
                 if (block_device_read(state->device_id, cache_first, sectors,
                                       state->read_cache) == 0) {
                     state->cache_first = cache_first;
@@ -62,6 +97,9 @@ static int lwext4_read(struct ext4_blockdev *bdev, void *buffer,
                 }
             }
             if (state->cache_sectors) {
+#if BLOCK_IO_DIAG
+                if (diag_cache_hit) lwext4_diag_hits++;
+#endif
                 memcpy(buffer, state->read_cache + offset * state->sector_size,
                        (size_t)count * state->sector_size);
                 return 0;
@@ -69,6 +107,9 @@ static int lwext4_read(struct ext4_blockdev *bdev, void *buffer,
             /* A failed read-ahead may include an unrelated bad sector. */
         }
     }
+#if BLOCK_IO_DIAG
+    lwext4_diag_direct_reads++;
+#endif
     return block_device_read(state->device_id, first, count, buffer) == 0
         ? 0 : -1;
 }

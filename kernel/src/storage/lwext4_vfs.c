@@ -76,8 +76,12 @@ static void lwext4_lock(void) {
         sched_unlock();
         return;
     }
-    if (lwext4_lock_owner == self)
+    if (lwext4_lock_owner == self) {
+        kprintf("lwext4: recursive lock thread=%s pc=%lx\n",
+                self->name ? self->name : "?",
+                (uint64_t)(uintptr_t)__builtin_return_address(0));
         kpanic("lwext4: recursive filesystem lock");
+    }
 
     thread_waiter_node_t *waiter = &self->lwext4_waiter;
     if (waiter->queued || waiter->object)
@@ -228,6 +232,8 @@ static int lwext4_stat_path(lwext4_mount_state_t *mount, const char *relative,
     return 0;
 }
 
+static int lwext4_fstat(void *opaque, vfs_node_info_t *info);
+
 static int lwext4_open_file(void *context, const char *relative,
                             uint32_t flags, void **out) {
     lwext4_mount_state_t *mount = context;
@@ -236,15 +242,34 @@ static int lwext4_open_file(void *context, const char *relative,
         (flags & (VFS_OPEN_WRITE | VFS_OPEN_CREATE | VFS_OPEN_TRUNCATE |
                   VFS_OPEN_APPEND)))
         return -1;
+#if BLOCK_IO_DIAG
+    uint64_t diag_start = apic_ticks();
+    uint64_t diag_reads0 = 0, diag_hits0 = 0, diag_misses0 = 0;
+    uint64_t diag_direct0 = 0, diag_fill0 = 0;
+    int diag_stats = lwext4_blockdev_diag_read_stats(
+        &diag_reads0, &diag_hits0, &diag_misses0, &diag_direct0,
+        &diag_fill0);
+    int diag_pre_stat = 0;
+#endif
     char *path = kmalloc(4096);
     if (!path) return -1;
     if (lwext4_path(mount, relative, path) != 0) {
         kfree(path);
         return -1;
     }
-    vfs_node_info_t before;
-    int existed = lwext4_stat_path(mount, relative, &before) == 0;
-    (void)before;
+    /* Only creation needs to know whether the entry existed (for crtime).
+     * Read-only opens and opens of existing files go straight to lwext4;
+     * its open result carries the open error and truncate behavior, so an
+     * extra pre-open path walk is redundant. Permissions remain enforced by
+     * the VFS/syscall layer, not by this pre-stat. */
+    int existed = 0;
+    if (flags & VFS_OPEN_CREATE) {
+#if BLOCK_IO_DIAG
+        diag_pre_stat = 1;
+#endif
+        vfs_node_info_t before;
+        existed = lwext4_stat_path(mount, relative, &before) == 0;
+    }
     /* Allocation may need to preserve existing bytes even for a write-only
      * VFS handle. The VFS wrapper still enforces the requested access mode. */
     int ext4_flags = (flags & VFS_OPEN_WRITE) ? O_RDWR : O_RDONLY;
@@ -286,7 +311,9 @@ static int lwext4_open_file(void *context, const char *relative,
         return -1;
     }
     vfs_node_info_t node;
-    if (lwext4_stat_path(mount, relative, &node) != 0) {
+    /* Metadata comes from the inode that was actually opened. A second path
+     * walk could race with truncate/rename and was the dominant open cost. */
+    if (lwext4_fstat(file, &node) != 0) {
         (void)ext4_fclose(&file->file);
         kfree(file->path);
         kfree(file);
@@ -301,6 +328,28 @@ static int lwext4_open_file(void *context, const char *relative,
     }
     file->mode = node.mode;
     file->node = node;
+#if BLOCK_IO_DIAG
+    if (diag_stats == 0) {
+        static uint32_t diag_open_logs;
+        uint64_t diag_reads1 = 0, diag_hits1 = 0, diag_misses1 = 0;
+        uint64_t diag_direct1 = 0, diag_fill1 = 0;
+        if (lwext4_blockdev_diag_read_stats(
+                &diag_reads1, &diag_hits1, &diag_misses1,
+                &diag_direct1, &diag_fill1) == 0 &&
+            diag_open_logs < 64) {
+            diag_open_logs++;
+            kprintf("IODIAG vfsopen flags=%lu pre_stat=%d post_inode=1 "
+                    "elapsed=%lu reads=%lu hits=%lu misses=%lu direct=%lu "
+                    "fill_sectors=%lu\n",
+                    (unsigned long)flags, diag_pre_stat,
+                    apic_ticks() - diag_start,
+                    diag_reads1 - diag_reads0, diag_hits1 - diag_hits0,
+                    diag_misses1 - diag_misses0,
+                    diag_direct1 - diag_direct0,
+                    diag_fill1 - diag_fill0);
+        }
+    }
+#endif
     *out = file;
     return 0;
 }
@@ -308,9 +357,39 @@ static int lwext4_open_file(void *context, const char *relative,
 static int lwext4_read_file(void *opaque, void *buffer, size_t length,
                             size_t *done) {
     lwext4_file_t *file = opaque;
-    return file && done && (!length || buffer) &&
-                   ext4_fread(&file->file, buffer, length, done) == 0
-               ? 0 : -1;
+#if BLOCK_IO_DIAG
+    uint64_t diag_start = apic_ticks();
+    uint64_t diag_reads0 = 0, diag_hits0 = 0, diag_misses0 = 0;
+    uint64_t diag_direct0 = 0, diag_fill0 = 0;
+    int diag_stats = lwext4_blockdev_diag_read_stats(
+        &diag_reads0, &diag_hits0, &diag_misses0, &diag_direct0,
+        &diag_fill0);
+#endif
+    int result = file && done && (!length || buffer) &&
+                         ext4_fread(&file->file, buffer, length, done) == 0
+                     ? 0 : -1;
+#if BLOCK_IO_DIAG
+    if (diag_stats == 0 && length >= 32768) {
+        static uint32_t diag_vfs_read_logs;
+        uint64_t diag_reads1 = 0, diag_hits1 = 0, diag_misses1 = 0;
+        uint64_t diag_direct1 = 0, diag_fill1 = 0;
+        if (lwext4_blockdev_diag_read_stats(
+                &diag_reads1, &diag_hits1, &diag_misses1,
+                &diag_direct1, &diag_fill1) == 0 &&
+            diag_vfs_read_logs < 32) {
+            uint64_t elapsed = apic_ticks() - diag_start;
+            diag_vfs_read_logs++;
+            kprintf("IODIAG vfsread len=%lu elapsed=%lu reads=%lu "
+                    "hits=%lu misses=%lu direct=%lu fill_sectors=%lu\n",
+                    (unsigned long)length, elapsed,
+                    diag_reads1 - diag_reads0, diag_hits1 - diag_hits0,
+                    diag_misses1 - diag_misses0,
+                    diag_direct1 - diag_direct0,
+                    diag_fill1 - diag_fill0);
+        }
+    }
+#endif
+    return result;
 }
 
 static int lwext4_write_file(void *opaque, const void *buffer, size_t length,
@@ -345,26 +424,34 @@ static int lwext4_stat(void *context, const char *relative,
 
 static int lwext4_fstat(void *opaque, vfs_node_info_t *info) {
     lwext4_file_t *file = opaque;
-    if (!file || !info) return -1;
-    if (file->path) {
-        vfs_node_info_t fresh;
-        if (lwext4_stat_path(file->mount, file->path, &fresh) == 0 &&
-            (fresh.atime || fresh.mtime || fresh.ctime)) {
-            *info = fresh;
-            info->inode = file->file.inode;
-            return 0;
-        }
-    }
-    info->size = ext4_fsize(&file->file);
-    info->inode = file->file.inode;
-    info->mode = file->mode;
-    info->flags = (file->mode & EXT4_INODE_MODE_TYPE_MASK) ==
+    if (!file || !info || !file->mount || !file->mount->active) return -1;
+    /* Refresh by inode number rather than by path. The generic VFS calls
+     * fstat before each read chunk; a full lwext4_stat_path traversal there
+     * walks every directory and thrashes the metadata caches. The inode is
+     * stable for the open handle and reflects external truncate/extend. */
+    struct ext4_inode inode;
+    if (ext4_file_inode_fill(&file->file, &inode) != 0) return -1;
+    struct ext4_sblock *superblock = 0;
+    if (ext4_get_sblock(file->mount->ext4_mount_path, &superblock) != 0 ||
+        !superblock)
+        return -1;
+    uint32_t mode = ext4_inode_get_mode(superblock, &inode);
+    vfs_node_info_t fresh;
+    memset(&fresh, 0, sizeof(fresh));
+    fresh.size = ext4_inode_get_size(superblock, &inode);
+    fresh.inode = file->file.inode;
+    fresh.mode = mode;
+    fresh.flags = (mode & EXT4_INODE_MODE_TYPE_MASK) ==
                           EXT4_INODE_MODE_DIRECTORY
                       ? VFS_NODE_DIRECTORY : 0;
-    info->atime = file->node.atime;
-    info->mtime = file->node.mtime;
-    info->ctime = file->node.ctime;
-    info->birthtime = file->node.birthtime;
+    fresh.atime = ext4_inode_get_access_time(&inode);
+    fresh.mtime = ext4_inode_get_modif_time(&inode);
+    fresh.ctime = ext4_inode_get_change_inode_time(&inode);
+    fresh.birthtime = ext4_inode_get_crtime(&inode);
+    file->node = fresh;
+    file->mode = mode;
+    file->file.fsize = fresh.size;
+    *info = fresh;
     return 0;
 }
 
@@ -658,6 +745,44 @@ static int lwext4_rename(void *context, const char *old_relative,
     return rc == 0 ? 0 : -1;
 }
 
+static int lwext4_symlink(void *context, const char *target,
+                          const char *relative) {
+    lwext4_mount_state_t *mount = context;
+    if (!mount || !mount->active || mount->read_only || !target || !relative)
+        return -1;
+    size_t target_length = strlen(target);
+    if (!target_length || target_length >= 4096) return -1;
+    char *path = kmalloc(4096);
+    if (!path) return -1;
+    if (lwext4_path(mount, relative, path) != 0) {
+        kfree(path);
+        return -1;
+    }
+    int rc = ext4_fsymlink(target, path);
+    kfree(path);
+    return rc == EOK ? 0 : -1;
+}
+
+static int lwext4_readlink(void *context, const char *relative, char *buffer,
+                           size_t capacity, size_t *length) {
+    lwext4_mount_state_t *mount = context;
+    if (!mount || !mount->active || !relative || !buffer || !capacity ||
+        !length)
+        return -1;
+    char *path = kmalloc(4096);
+    if (!path) return -1;
+    if (lwext4_path(mount, relative, path) != 0) {
+        kfree(path);
+        return -1;
+    }
+    size_t read = 0;
+    int rc = ext4_readlink(path, buffer, capacity, &read);
+    kfree(path);
+    if (rc != EOK) return -1;
+    *length = read;
+    return 0;
+}
+
 static int lwext4_statfs(void *context, vfs_fs_info_t *info) {
     lwext4_mount_state_t *mount = context;
     if (!mount || !mount->active || !info) return -1;
@@ -696,6 +821,8 @@ static const vfs_backend_t lwext4_vfs_backend = {
     .chmod = lwext4_chmod,
     .set_times = lwext4_set_times,
     .unlink = lwext4_unlink,
+    .symlink = lwext4_symlink,
+    .readlink = lwext4_readlink,
     .rename = lwext4_rename,
     .fstat = lwext4_fstat,
     .statfs = lwext4_statfs,

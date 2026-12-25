@@ -12,6 +12,8 @@
 #define GDT_ACCESS_USER_DATA (0xf2ULL << 40)
 #define GDT_FLAGS_GRANULAR_64 (0x00afULL << 48)
 #define GDT_FLAGS_GRANULAR_32 (0x00cfULL << 48)
+/* Linux's maximum LDT is 8192 eight-byte descriptors. */
+#define GDT_LDT_LIMIT_BYTES (8192ULL * 8ULL - 1ULL)
 
 uint64_t gdt_encode_descriptor(uint32_t base, uint32_t limit, uint8_t access,
                                uint8_t flags) {
@@ -57,9 +59,10 @@ void gdt_build(uint64_t *gdt, tss_t *tss, uint64_t df_ist_top,
     gdt[7] = limit | ((base & 0xFFFFFF) << 16) | (0x89ULL << 40) |
              (((base >> 24) & 0xFF) << 56);
     gdt[8] = base >> 32;
-    /* 0x48..0x58 are reserved so the TLS selectors match Linux; 0x60..0x78
-     * are the per-thread set_thread_area slots installed on context switch. */
-    for (int i = 9; i < GDT_ENTRY_COUNT; ++i) gdt[i] = 0;
+    /* 0x48..0x50 are the per-CPU 16-byte LDT system descriptor, loaded on
+     * demand by gdt_set_ldt(); 0x58 stays reserved; 0x60..0x78 are the
+     * per-thread set_thread_area slots installed on context switch. */
+    for (int i = GDT_LDT_FIRST_ENTRY; i < GDT_ENTRY_COUNT; ++i) gdt[i] = 0;
 }
 
 void gdt_load_cpu(uint64_t *gdt, tss_t *tss) {
@@ -85,6 +88,27 @@ void gdt_load_cpu(uint64_t *gdt, tss_t *tss) {
           "r"((uint16_t)GDT_KERNEL_DATA_SELECTOR)
         : "rax");
     __asm__ volatile("ltr %0" : : "r"((uint16_t)GDT_TSS_SELECTOR));
+    __asm__ volatile("lldt %0" : : "r"((uint16_t)0));
+}
+
+void gdt_set_ldt(uint64_t base) {
+    if (!percpu_self()) return;
+    uint64_t *gdt = percpu_self()->gdt;
+    if (!base) {
+        gdt[GDT_LDT_FIRST_ENTRY] = 0;
+        gdt[GDT_LDT_FIRST_ENTRY + 1] = 0;
+        __asm__ volatile("lldt %0" : : "r"((uint16_t)0) : "memory");
+        return;
+    }
+    uint64_t limit = GDT_LDT_LIMIT_BYTES;
+    uint64_t low = (limit & 0xFFFFULL) |
+                   ((base & 0xFFFFFFULL) << 16) |
+                   (0x82ULL << 40) | /* present, DPL0, system, LDT */
+                   (((limit >> 16) & 0xFULL) << 48) |
+                   (((base >> 24) & 0xFFULL) << 56);
+    gdt[GDT_LDT_FIRST_ENTRY] = low;
+    gdt[GDT_LDT_FIRST_ENTRY + 1] = base >> 32;
+    __asm__ volatile("lldt %0" : : "r"((uint16_t)GDT_LDT_SELECTOR) : "memory");
 }
 
 void tss_clear_io_range(tss_t *tss, uint16_t *active_base,

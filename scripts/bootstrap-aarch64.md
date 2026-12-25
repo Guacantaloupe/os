@@ -27,6 +27,11 @@ Windows system `tar.exe`. The host LLVM compiler is used by
 and the libffi/Wayland archives. With `-SkipToolVersionCheck`, a different
 toolchain is allowed, but the result is no longer the pinned build.
 
+Some managed Windows sessions deny writes to the per-user `TEMP` directory when
+an executable under the checkout spawns a compiler. The bootstrap sets `TMP`
+and `TEMP` to `build/aarch64-bootstrap-tmp` for its own process tree, so it does
+not depend on that host policy or on the location of the user's temp directory.
+
 ## Usage
 
 ```powershell
@@ -46,6 +51,17 @@ Pinned archives are cached under `build/aarch64-bootstrap-cache`. A SHA-256
 mismatch is fatal. The script also writes
 `build/aarch64-bootstrap-report.json` with the manifest hash, selected tool
 versions, and the SHA-256 of every produced artifact.
+
+A read-only output verifier is available separately:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap-aarch64-verify.ps1
+```
+
+It checks the cached pins, extracted package roots, the materialized mlibc
+source marker and C++23 header patch, the repository-local versus MSYS
+clang-resource references in `build.ninja`, and every expected artifact's
+report hash and AArch64 ELF header.
 
 ## Pinned inputs
 
@@ -103,47 +119,72 @@ expected library/ELF is missing.
 - `build/aarch64/os-wayland-welcome.elf`
 - `build/aarch64/os-wayland-input-method.elf`
 
+## Gate integration
+
+- `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate aarch64-bootstrap`
+  runs the documented bootstrap and then the verifier from a clean checkout. It
+  does not need QEMU, the desktop base, or a kernel image.
+- `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate desktop-aarch64`
+  runs bootstrap, verifier, `scripts/stage-aarch64-desktop-base.ps1`, and the
+  Wayland build before its two QEMU runs. The staging helper copies the
+  host-staged `build/aarch64-desktop-current-base` template to
+  `build/aarch64-desktop-bootstrap-base` and replaces the template's mlibc
+  runtime with the freshly bootstrapped `ld.so`, `libc.so`, `libpthread.so`,
+  `libm.so`, `libdl.so`, and `librt.so`. The gate therefore exercises the
+  bootstrapped runtime while leaving the base template untouched.
+
 ## Verification performed
 
-On 2026-12-24, from a clean `git worktree` of HEAD `7e449f40`, a full
-`powershell -NoProfile -ExecutionPolicy Bypass -File scripts/bootstrap-aarch64.ps1`
-run completed with exit code 0:
+On 2026-12-24 through 2026-12-25, in a clean `git worktree` of HEAD
+`52e01438`:
 
-- Both pinned Ubuntu packages and all four GitHub archives were fetched,
-  SHA-256 checked, and extracted.
-- 542 `abi-bits` placeholders were resolved and the four subprojects plus the
-  C++23 patch were materialized.
-- mlibc 7.0.0, libffi 3.8.2, the Wayland 1.26 host scanner and AArch64 static
-  libraries, and the three AArch64 Wayland ELFs were rebuilt.
-- `llvm-readobj --file-headers` reported `Format: elf64-littleaarch64`,
-  `Arch: aarch64`, `Machine: EM_AARCH64 (0xB7)` for all three ELFs.
-- The generated mlibc `build.ninja` referenced
-  `build/aarch64-clang-resource/lib/aarch64-unknown-linux-gnu/libclang_rt.builtins.a`
-  and had zero references to the machine-global
-  `msys64/clang64/lib/clang/22/lib/aarch64-unknown-linux-gnu` path.
-- A second run completed with exit code 0, reusing the cached archives and the
-  marked mlibc source tree, and reconfigured/relinked incrementally.
+- The first clean bootstrap attempt failed at the Meson C++23 compiler probe:
+  a workspace-resident wrapper child process could not write its output to the
+  per-user `TEMP` directory. Pointing `TMP`/`TEMP` at
+  `build/aarch64-bootstrap-tmp` fixed this. A full clean run then completed
+  with exit code 0 in 181.7 seconds, fetching and SHA-256 checking both Ubuntu
+  packages and all four GitHub archives, resolving 542 `abi-bits` headers,
+  materializing the four subprojects and C++23 patch, and rebuilding mlibc
+  7.0.0, libffi 3.8.2, the Wayland 1.26 scanner/static libraries, and the three
+  Wayland ELFs.
+- `verify-gates.ps1 -Gate aarch64-bootstrap`: **PASS**, 107.8 seconds total
+  (incremental bootstrap 105.73 s, verifier 0.94 s). The verifier matched 15
+  artifact hashes, reported 10 AArch64 ELF images, and found 4 references to
+  the repository-local clang-resource builtins and 0 references to the MSYS
+  overlay path.
+- `verify-gates.ps1 -Gate desktop-aarch64` from a clean checkout without the
+  host-staged base: bootstrap and verifier PASSED, then the gate failed at
+  `stage-aarch64-desktop-base` because
+  `build/aarch64-desktop-current-base` is missing. This is the remaining
+  untracked gate input.
+- With the host-staged base template and kernel copied from the main workspace,
+  `verify-gates.ps1 -Gate desktop-aarch64` **PASSED** in 589.2 seconds:
+  bootstrap 161.49 s, verifier 2.06 s, base staging 1.07 s, Wayland build
+  21.92 s, QEMU run 1 208.40 s, and QEMU run 2 192.80 s. Both runs emitted the
+  required `AArch64 Wayland UART keyboard QEMU acceptance passed` marker.
+- The full `scripts/build-aarch64.ps1` from a clean checkout failed after
+  136.1 seconds at `scripts/build-mesa.ps1:123` because the host-staged
+  `build/mesa-python-deps/mako` (and `yaml`) Python dependencies are missing.
+  The focused bootstrap gate does not need Mesa.
+- One QEMU attempt failed quickly (13.52 s, `Wayland=False`, no kernel panic)
+  while another agent's AArch64 QEMU run was active. Re-running the identical
+  `-RequireInput` command passed in 161.6 seconds, and the final gate then
+  passed both runs.
 
-Evidence was copied to `build/aarch64-bootstrap-verification/`:
-`clean-run.log`, `incremental-rerun.log`, `bootstrap-report.json` (artifact
-sizes and SHA-256 values), and `elf-headers.txt`.
+Evidence from this round is under
+`build/aarch64-bootstrap-verification/round2/` in the main workspace.
 
 ## Remaining work after this bootstrap
 
-- Gate wiring: `config/validation-gates.json`'s `desktop-aarch64` setup still
-  invokes only `build-wayland-framebuffer-demo.ps1`. A clean-checkout gate run
-  needs a bootstrap step (or an auto-bootstrap fallback in that build script)
-  before its setup can succeed. That gate configuration was not changed here.
-- The kernel/ESP build is separate: run
-  `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-aarch64.ps1`
-  if the full `esp_aarch64/` image and current kernel are needed. That script
-  also needs Node.js and Python, and it invokes several library build scripts;
-  it is outside this bootstrap's verified slice.
-- The G0 `desktop-aarch64` gate still consumes the prebuilt, untracked
-  `build/aarch64-desktop-current-base` ESP and
-  `build/aarch64-kernel-fatfs-fstat/kernel.elf`. Those two test images are not
-  produced by this script, so the gate remains only partly reproducible until a
-  tracked recipe for those images exists.
-- This script performs no QEMU run. After a kernel/base image is available,
-  use `scripts/verify-gates.ps1 -Gate desktop-aarch64` (the gate starts
+- `desktop-aarch64` still consumes the host-staged
+  `build/aarch64-desktop-current-base` ESP template and
+  `build/aarch64-kernel-fatfs-fstat/kernel.elf`. The gate now refreshes the
+  runtime libs from the bootstrap, but those two images are not produced by
+  this script; the focused `aarch64-bootstrap` gate is the clean-checkout gate.
+- The full kernel/ESP path (`scripts/build-aarch64.ps1`) additionally needs a
+  tracked recipe for `build/mesa-python-deps/{mako,yaml}` (and likely the Mesa
+  host tools) before it can run from a clean checkout. It also needs Node.js,
+  Python, QEMU (for DTB generation), and the other host tools listed above.
+- This script performs no QEMU run. After the host-staged base/kernel inputs
+  exist, use `scripts/verify-gates.ps1 -Gate desktop-aarch64` (the gate starts
   `run-aarch64-wayland-qemu.ps1`).

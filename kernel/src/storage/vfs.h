@@ -79,6 +79,11 @@ typedef struct vfs_backend {
     int (*set_times)(void *mount_context, const char *path,
                      const vfs_node_info_t *times);
     int (*unlink)(void *mount_context, const char *path);
+    /* Create a symbolic link at path with the raw target string. */
+    int (*symlink)(void *mount_context, const char *target, const char *path);
+    /* Read a symbolic link without following its final component. */
+    int (*readlink)(void *mount_context, const char *path, char *buffer,
+                    size_t capacity, size_t *length);
     /* Return VFS_RENAME_EXISTS when no_replace encounters a destination. */
     int (*rename)(void *mount_context, const char *old_path,
                   const char *new_path, int no_replace);
@@ -155,6 +160,22 @@ int vfs_sync(vfs_file_t *file, int data_only);
 int vfs_truncate(vfs_file_t *file, uint64_t size);
 int vfs_allocate(vfs_file_t *file, uint64_t offset, uint64_t length);
 int vfs_stat(const char *path, vfs_node_info_t *info);
+/* Create/read a symbolic link. readlink returns the link target up to
+ * capacity bytes; it fails when the path is not a symbolic link. */
+int vfs_symlink(const char *target, const char *path);
+int vfs_readlink(const char *path, char *buffer, size_t capacity,
+                 size_t *length);
+/* Resolve symbolic links in a canonical absolute path. follow_final == 0
+ * leaves the final component unresolved (lstat/readlink/unlink semantics).
+ * Returns 0 on success, -1 for an invalid/overlong path, and -2 for a loop. */
+int vfs_resolve_path(const char *path, int follow_final, char output[4096]);
+/* Linux AF_UNIX pathname socket nodes. bind() creates an S_IFSOCK VFS view;
+ * vfs_stat/vfs_chmod/vfs_unlink consult it. Node lifetime is owned by the
+ * Linux socket bind/close path; nodes are not directory-listed. */
+int vfs_socket_node_add(const char *path, uint32_t mode, uint64_t *id);
+int vfs_socket_node_remove_id(uint64_t id);
+int vfs_socket_node_exists(const char *path);
+int vfs_socket_node_exists_id(uint64_t id);
 int vfs_chmod(const char *path, uint32_t mode);
 int vfs_set_times(const char *path, const vfs_node_info_t *times);
 int vfs_statfs(const char *path, vfs_fs_info_t *info);

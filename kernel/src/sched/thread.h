@@ -59,6 +59,7 @@ enum {
 #define THREAD_WINDOWS_VFS_ROOT_MAX 256U
 
 struct vfs_file;
+struct vfs_dir;
 struct lwip_sys_sem;
 struct thread_linux_socket;
 
@@ -68,6 +69,7 @@ typedef struct thread_linux_fd_batch {
     uint16_t count;
     uint16_t reserved;
     struct vfs_file *files[THREAD_LINUX_FD_PASS_LIMIT];
+    struct vfs_dir *dirs[THREAD_LINUX_FD_PASS_LIMIT];
     struct thread_linux_socket *pipes[THREAD_LINUX_FD_PASS_LIMIT];
     uint32_t open_flags[THREAD_LINUX_FD_PASS_LIMIT];
 } thread_linux_fd_batch_t;
@@ -101,6 +103,9 @@ typedef struct thread_linux_socket {
     uint8_t local_bound;
     uint16_t local_accept_count;
     char local_name[108];
+    /* Synthetic VFS pathname-socket node owned by this listener. */
+    uint64_t local_node_id;
+    char *local_node_path;
     struct thread_linux_socket *local_accept_head;
     struct thread_linux_socket *local_accept_tail;
     struct thread_linux_socket *local_accept_next;
@@ -203,6 +208,11 @@ typedef struct thread_linux_process {
     linux_x86_64_sigaction_t linux_sigactions[LINUX_X86_64_NSIG];
     int32_t linux_pending_signal_code[LINUX_X86_64_NSIG];
     int32_t linux_pending_signal_status[LINUX_X86_64_NSIG];
+    /* Per-mm Linux LDT, allocated as a contiguous 64 KiB table on the first
+     * modify_ldt(2) call. CLONE_THREAD siblings share this record; fork and
+     * vfork snapshot it into an independent process object. */
+    uint64_t ldt_phys;
+    uint32_t ldt_pages;
 #endif
     char cwd[4096];
     /* Canonical path of the image reported by /proc/self/exe. */
@@ -383,6 +393,10 @@ typedef struct thread {
     uint64_t parent_id; /* creator; authorizes direct-child lifecycle syscalls */
     uint64_t group_id; /* shared failure/resource domain for user threads */
     uint64_t group_vruntime; /* accumulated CPU ticks shared by this group */
+    /* CPU ticks charged only to this thread. Never inherited by clone/fork
+     * children, so it is a real per-thread total even though group_vruntime is
+     * the shared process/thread-group total. Protected by the scheduler lock. */
+    uint64_t cpu_ticks;
     uint64_t wake_deadline_tick; /* nonzero for a timed scheduler sleep */
     /* Linux private-futex wait state; protected by the scheduler lock. */
     struct thread *linux_futex_next;

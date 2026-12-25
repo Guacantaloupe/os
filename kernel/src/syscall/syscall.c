@@ -1,8 +1,14 @@
 #include "syscall.h"
+#include "linux_file_read.h"
 
 #include "../boot.h"
 #include "../kprintf.h"
 #include "../time/clock.h"
+#if defined(__x86_64__)
+#include "../arch/x86_64/gdt.h"
+#include "../arch/x86_64/x86_ldt.h"
+#include "../arch/x86_64/x86_compat.h"
+#endif
 #include "../../include/abi/syscall.h"
 #include "../../include/abi/win32_memory.h"
 #include "../../include/abi/win32_find.h"
@@ -22,6 +28,12 @@
 #define LINUX_EADDRINUSE 98
 #define LINUX_ENOSPC 28
 #define LINUX_ELOOP 40
+#ifndef LINUX_ENODEV
+#define LINUX_ENODEV 19
+#endif
+#ifndef LINUX_ENAMETOOLONG
+#define LINUX_ENAMETOOLONG 36
+#endif
 /* The VFS reports POSIX inode modes, including the final link type. */
 #define LINUX_MODE_TYPE_MASK 0xf000U
 #define LINUX_MODE_SYMLINK 0xa000U
@@ -136,6 +148,12 @@
 #define LINUX_CMSG_ALIGNMENT 8U
 #define LINUX_SCM_MAX_FD THREAD_LINUX_FD_PASS_LIMIT
 #define LINUX_FILE_IO_MAX 65536ULL
+/* Regular-file read/pread staging. Small reads use a page-sized stack buffer;
+ * larger requests get a bounded heap buffer so a 64 KiB read is one VFS call
+ * instead of 256 tiny calls. The 64 KiB request cap stays for sockets,
+ * readv/writev and getdents. */
+#define LINUX_FILE_READ_STACK_CHUNK 4096U
+#define LINUX_FILE_READ_LARGE_CHUNK (64U * 1024U)
 #define LINUX_FD_LIMIT THREAD_LINUX_FD_LIMIT
 #define LINUX_CMSG_ALIGN(value) \
     (((value) + (LINUX_CMSG_ALIGNMENT - 1U)) & ~(LINUX_CMSG_ALIGNMENT - 1U))
@@ -1824,6 +1842,9 @@ static void linux_retry_exec_reap(thread_t *thread) {
     thread->linux_exec_reap_pml4 = 0;
     linux_mm_release_pml4(retired_pml4);
     sched_unlock();
+#if defined(__x86_64__)
+    x86_ldt_free_process(retired);
+#endif
     kfree(retired->mmaps);
     kfree(retired);
 }
@@ -2264,6 +2285,7 @@ static void linux_local_fd_batches_release(thread_linux_fd_batch_t *batch) {
         thread_linux_fd_batch_t *next = batch->next;
         for (uint16_t i = 0; i < batch->count; ++i) {
             if (batch->files[i]) (void)vfs_close(batch->files[i]);
+            if (batch->dirs[i]) (void)vfs_closedir(batch->dirs[i]);
             if (batch->pipes[i]) linux_pipe_reference_release(batch->pipes[i]);
         }
         kfree(batch);
@@ -2410,6 +2432,67 @@ static int32_t linux_local_process_id(const thread_t *thread) {
     return id <= INT32_MAX ? (int32_t)id : 0;
 }
 
+/* VFS socket nodes are pathname nodes: canonicalize the relative/absolute
+ * sockaddr name against the caller's cwd before creating or looking up a node.
+ * This helper is shared by x86-64 and AArch64 (the x86-only syscall path
+ * helpers below are not available to the common local-socket code). */
+static int linux_local_socket_normalize_path(char path[4096]) {
+    size_t read = 0;
+    size_t written = 1;
+    path[0] = '/';
+    while (path[read]) {
+        while (path[read] == '/') ++read;
+        if (!path[read]) break;
+        size_t start = read;
+        while (path[read] && path[read] != '/') ++read;
+        size_t length = read - start;
+        if (length == 1 && path[start] == '.') continue;
+        if (length == 2 && path[start] == '.' && path[start + 1] == '.') {
+            if (written > 1) {
+                while (written > 1 && path[written - 1] != '/') --written;
+                if (written > 1) --written;
+            }
+            continue;
+        }
+        size_t separator = written > 1 ? 1 : 0;
+        if (written + separator >= 4096 ||
+            length > 4095 - written - separator)
+            return -LINUX_EINVAL;
+        if (separator) path[written++] = '/';
+        memmove(path + written, path + start, length);
+        written += length;
+    }
+    path[written] = '\0';
+    return 0;
+}
+
+static int linux_local_socket_node_path(thread_t *thread, const char *name,
+                                        char output[4096]) {
+    if (!thread || !thread->linux_process || !name || !output)
+        return -LINUX_EINVAL;
+    size_t name_length = strlen(name);
+    if (!name_length || name_length >= 4096U) return -LINUX_EINVAL;
+    if (name[0] == '/') {
+        memcpy(output, name, name_length + 1);
+    } else {
+        uint64_t flags = linux_vfs_lock_acquire();
+        const char *cwd = thread->linux_process->cwd;
+        size_t cwd_length = cwd ? strlen(cwd) : 0;
+        if (!cwd_length || cwd_length + 1U + name_length >= 4096U) {
+            linux_vfs_lock_release(flags);
+            return -LINUX_EINVAL;
+        }
+        memcpy(output, cwd, cwd_length);
+        output[cwd_length] = '/';
+        memcpy(output + cwd_length + 1, name, name_length + 1);
+        linux_vfs_lock_release(flags);
+    }
+    if (linux_local_socket_normalize_path(output) != 0)
+        return -LINUX_EINVAL;
+    if (strcmp(output, "/") == 0) return -LINUX_EINVAL;
+    return 0;
+}
+
 enum {
     LINUX_LOCAL_READY_READ = 1U << 0,
     LINUX_LOCAL_READY_WRITE = 1U << 1,
@@ -2504,25 +2587,52 @@ static int linux_local_socket_bind_name(thread_linux_socket_t *socket,
          !(thread->linux_process->wayland_socket_rights &
            THREAD_LINUX_WAYLAND_BIND)))
         return -LINUX_LOCAL_EACCES;
+    char *node_path = kmalloc(4096);
+    if (!node_path) return -LINUX_LOCAL_ENOMEM;
+    rc = linux_local_socket_node_path(thread, name, node_path);
+    if (rc) {
+        kfree(node_path);
+        return rc;
+    }
+    /* A pathname bind creates the directory node before the listener becomes
+     * visible to connect(). Keep the node id tied to this socket object so
+     * close/unlink can invalidate the right entry. */
+    uint64_t node_id = 0;
+    if (vfs_socket_node_add(node_path, 0777U, &node_id) != 0) {
+        kfree(node_path);
+        return -LINUX_EADDRINUSE;
+    }
     uint64_t flags = spin_lock_irqsave(&linux_local_socket_lock);
     if (socket->local_bound || socket->local_closed) rc = -LINUX_LOCAL_EINVAL;
-    for (uint32_t i = 0; !rc && i < LINUX_LOCAL_SOCKET_NAMESPACE_LIMIT; ++i) {
-        thread_linux_socket_t *entry = linux_local_socket_namespace[i];
-        if (entry && !memcmp(entry->local_name, name, sizeof(name)))
-            rc = -LINUX_EADDRINUSE;
-    }
     if (!rc) {
+        /* If a previous listener unlinked this pathname but is still open,
+         * its in-memory namespace entry is stale. Drop the entry so a new bind
+         * can reuse the pathname; the old listener keeps any accepted peers. */
+        for (uint32_t i = 0; i < LINUX_LOCAL_SOCKET_NAMESPACE_LIMIT; ++i) {
+            thread_linux_socket_t *entry = linux_local_socket_namespace[i];
+            if (!entry || !entry->local_node_path) continue;
+            if (!strcmp(entry->local_node_path, node_path) &&
+                !vfs_socket_node_exists_id(entry->local_node_id))
+                linux_local_socket_namespace[i] = NULL;
+        }
         uint32_t slot;
         for (slot = 0; slot < LINUX_LOCAL_SOCKET_NAMESPACE_LIMIT; ++slot)
             if (!linux_local_socket_namespace[slot]) break;
         if (slot == LINUX_LOCAL_SOCKET_NAMESPACE_LIMIT) rc = -LINUX_ENOSPC;
         else {
             memcpy(socket->local_name, name, sizeof(name));
+            socket->local_node_id = node_id;
+            socket->local_node_path = node_path;
             socket->local_bound = 1;
             linux_local_socket_namespace[slot] = socket;
+            node_path = NULL;
         }
     }
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
+    if (rc != 0) {
+        vfs_socket_node_remove_id(node_id);
+        kfree(node_path);
+    }
     if (rc == 0 && thread && thread->linux_process &&
         thread->linux_process->wayland_socket_trace) {
         kprintf("wayland socket: bound local socket %s\n", name);
@@ -2568,14 +2678,35 @@ static int linux_local_socket_connect(thread_t *thread,
          !(thread->linux_process->wayland_socket_rights &
            THREAD_LINUX_WAYLAND_CONNECT)))
         return -LINUX_LOCAL_EACCES;
+    char *node_path = kmalloc(4096);
+    if (!node_path) return -LINUX_LOCAL_ENOMEM;
+    rc = linux_local_socket_node_path(thread, name, node_path);
+    if (rc) {
+        kfree(node_path);
+        return rc;
+    }
+    /* A pathname socket is connectable only while its VFS node exists.
+     * unlink() removes the node while an open listener may remain in the
+     * in-memory namespace, so check the node before matching the listener. */
+    if (!vfs_socket_node_exists(node_path)) {
+        kfree(node_path);
+        return -LINUX_ECONNREFUSED;
+    }
     thread_linux_socket_t *server = linux_local_socket_create(NULL, 0);
-    if (!server) return -LINUX_LOCAL_ENOMEM;
+    if (!server) {
+        kfree(node_path);
+        return -LINUX_LOCAL_ENOMEM;
+    }
     uint64_t flags = spin_lock_irqsave(&linux_local_socket_lock);
     thread_linux_socket_t *listener = NULL;
     for (uint32_t i = 0; i < LINUX_LOCAL_SOCKET_NAMESPACE_LIMIT; ++i) {
         thread_linux_socket_t *entry = linux_local_socket_namespace[i];
-        if (entry && entry->local_listening &&
-            !memcmp(entry->local_name, name, sizeof(name))) {
+        if (!entry || !entry->local_listening) continue;
+        int path_match = entry->local_node_path &&
+            strcmp(entry->local_node_path, node_path) == 0;
+        int legacy_match = !entry->local_node_path &&
+            !memcmp(entry->local_name, name, sizeof(name));
+        if (path_match || legacy_match) {
             listener = entry;
             break;
         }
@@ -2607,6 +2738,7 @@ static int linux_local_socket_connect(thread_t *thread,
         server = NULL;
     }
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
+    kfree(node_path);
     if (rc == 0 && thread && thread->linux_process &&
         thread->linux_process->wayland_socket_trace)
         kprintf("wayland socket: connected to %s (thread %s)\n",
@@ -2695,6 +2827,10 @@ static void linux_local_socket_close(thread_linux_socket_t *socket) {
     socket->local_listening = 0;
     socket->local_closed = 1;
     socket->local_peer = NULL;
+    uint64_t node_id = socket->local_node_id;
+    char *node_path = socket->local_node_path;
+    socket->local_node_id = 0;
+    socket->local_node_path = NULL;
     if (socket->local_accept_sem) sys_sem_signal(&socket->local_accept_sem);
     if (peer && peer->local_peer == socket) {
         peer->local_peer = NULL;
@@ -2704,6 +2840,8 @@ static void linux_local_socket_close(thread_linux_socket_t *socket) {
     linux_local_socket_refresh_generations_locked(socket, socket_state);
     if (peer) linux_local_socket_refresh_generations_locked(peer, peer_state);
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
+    if (node_id) (void)vfs_socket_node_remove_id(node_id);
+    if (node_path) kfree(node_path);
     linux_local_fd_batches_release(rights);
     while (pending) {
         thread_linux_socket_t *next = pending->local_accept_next;
@@ -3155,6 +3293,10 @@ static void linux_local_socket_close(thread_linux_socket_t *socket) {
     socket->local_listening = 0;
     socket->local_closed = 1;
     socket->local_peer = NULL;
+    uint64_t node_id = socket->local_node_id;
+    char *node_path = socket->local_node_path;
+    socket->local_node_id = 0;
+    socket->local_node_path = NULL;
     if (socket->local_accept_sem) sys_sem_signal(&socket->local_accept_sem);
     if (peer && peer->local_peer == socket) {
         peer->local_peer = NULL;
@@ -3164,6 +3306,8 @@ static void linux_local_socket_close(thread_linux_socket_t *socket) {
     linux_local_socket_refresh_generations_locked(socket, socket_state);
     if (peer) linux_local_socket_refresh_generations_locked(peer, peer_state);
     spin_unlock_irqrestore(&linux_local_socket_lock, flags);
+    if (node_id) (void)vfs_socket_node_remove_id(node_id);
+    if (node_path) kfree(node_path);
     linux_local_fd_batches_release(rights);
     while (pending) {
         thread_linux_socket_t *next = pending->local_accept_next;
@@ -3668,6 +3812,77 @@ static int linux_mmap_isolate_private(thread_linux_process_t *process,
     }
     return 0;
 }
+
+#if defined(__x86_64__)
+static int linux_mmap_is_private_anonymous(
+    const thread_linux_mmap_region_t *region) {
+    return region && region->pages && !region->backing_file &&
+           (region->flags & ~THREAD_LINUX_MMAP_LAZY) ==
+               THREAD_LINUX_MMAP_ANONYMOUS;
+}
+
+/* True when address is strictly inside a private-anonymous interval. */
+static int linux_mmap_private_boundary(thread_linux_process_t *process,
+                                       uint64_t address) {
+    if (!process || (address & (PAGE_SIZE - 1))) return 0;
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+        thread_linux_mmap_region_t *region = &process->mmaps[i];
+        if (!linux_mmap_is_private_anonymous(region)) continue;
+        uint64_t region_end = region->address + region->pages * PAGE_SIZE;
+        if (address > region->address && address < region_end) return 1;
+    }
+    return 0;
+}
+
+/* Split a private-anonymous interval at address so mprotect can keep the
+ * per-VMA protection state accurate. Caller holds mmap_lock and has reserved
+ * enough region slots. Lazy and committed private intervals both split. */
+static int linux_mmap_split_private_at(thread_linux_process_t *process,
+                                       uint64_t address) {
+    if (!process || (address & (PAGE_SIZE - 1))) return -LINUX_EINVAL;
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+        thread_linux_mmap_region_t *region = &process->mmaps[i];
+        if (!linux_mmap_is_private_anonymous(region)) continue;
+        uint64_t region_end = region->address + region->pages * PAGE_SIZE;
+        if (address <= region->address || address >= region_end) continue;
+        uint32_t slot = THREAD_LINUX_MMAP_LIMIT;
+        for (uint32_t j = 0; j < process->mmap_capacity; ++j) {
+            if (!process->mmaps[j].pages) {
+                slot = j;
+                break;
+            }
+        }
+        if (slot == THREAD_LINUX_MMAP_LIMIT) return -LINUX_ENOMEM;
+        thread_linux_mmap_region_t right = *region;
+        region->pages = (address - region->address) / PAGE_SIZE;
+        right.address = address;
+        right.pages = (region_end - address) / PAGE_SIZE;
+        process->mmaps[slot] = right;
+        process->mmap_count++;
+        process->mmap_generation++;
+        return 0;
+    }
+    return 0;
+}
+
+/* Roll back pages materialized for a lazy interval. Lazy intervals have no
+ * pre-existing page tables, so attempting to unmap each target page and
+ * ignoring already-unmapped pages is safe and avoids a frame list. */
+static void linux_mmap_unmap_lazy_pages(thread_t *thread, uint64_t address,
+                                        uint64_t end) {
+    thread_linux_process_t *process = thread->linux_process;
+    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+        thread_linux_mmap_region_t *region = &process->mmaps[i];
+        if (!region->pages || !(region->flags & THREAD_LINUX_MMAP_LAZY))
+            continue;
+        uint64_t region_end = region->address + region->pages * PAGE_SIZE;
+        if (region->address < address || region_end > end) continue;
+        for (uint64_t page = region->address; page < region_end;
+             page += PAGE_SIZE)
+            (void)vmm_unmap_user_owned_pages(thread->pml4, page, 1);
+    }
+}
+#endif /* __x86_64__ */
 
 /* Restore a single interval when mprotect makes adjacent private pages equal. */
 static void linux_mmap_join_private(thread_linux_process_t *process,
@@ -9101,6 +9316,58 @@ static int linux_x86_64_user_gap_state(uint64_t pml4, uint64_t address,
     return (!mapped && size >= bytes) ? 1 : 0;
 }
 
+/* Validate a MAP_FIXED target before allocating or unmapping anything.
+ * VMM-mapped pages in the target must belong to non-lazy tracked regions that
+ * this mmap will replace. Free gaps and tracked lazy reservations are fine.
+ * ELF images, stacks and other kernel-managed mappings outside the Linux mmap
+ * table are not, so a high fixed mapping cannot silently cover them. */
+static int linux_x86_64_fixed_target_safe(thread_linux_process_t *process,
+                                          uint64_t pml4, uint64_t address,
+                                          uint64_t bytes,
+                                          uint64_t *bad_page_out) {
+    if (!process || !pml4 || !bytes || address > UINT64_MAX - bytes)
+        return -1;
+    uint64_t end = address + bytes;
+    uint64_t cursor = address;
+    if (bad_page_out) *bad_page_out = 0;
+    while (cursor < end) {
+        uint64_t base = 0, size = 0;
+        unsigned int protection = 0;
+        int mapped = 0;
+        if (vmm_query_user_region(pml4, cursor, &base, &size, &protection,
+                                  &mapped) != 0)
+            return -1;
+        uint64_t next = base + size;
+        if (next <= cursor) return -1;
+        if (!mapped) {
+            cursor = next < end ? next : end;
+            continue;
+        }
+        uint64_t mapped_end = next < end ? next : end;
+        for (uint64_t page = cursor; page < mapped_end; page += PAGE_SIZE) {
+            int covered = 0;
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+                thread_linux_mmap_region_t *region = &process->mmaps[i];
+                if (!region->pages ||
+                    (region->flags & THREAD_LINUX_MMAP_LAZY))
+                    continue;
+                uint64_t region_end =
+                    region->address + region->pages * PAGE_SIZE;
+                if (page >= region->address && page < region_end) {
+                    covered = 1;
+                    break;
+                }
+            }
+            if (!covered) {
+                if (bad_page_out) *bad_page_out = page;
+                return 0;
+            }
+        }
+        cursor = mapped_end;
+    }
+    return 1;
+}
+
 static int linux_mmap_busy_begin(thread_linux_process_t *process) {
     if (!process) return -1;
     for (;;) {
@@ -9192,6 +9459,9 @@ static void linux_file_release(vfs_file_t *file) {
     linux_vfs_lock_release(flags);
 }
 
+static void linux_tmp_directory_mode_override(const char *path,
+                                              vfs_node_info_t *info);
+
 /* Snapshot a descriptor under the process lock, then perform filesystem work
  * after releasing it. Filesystem operations may block on a user-mode driver. */
 static int linux_stat_fd(thread_t *thread, uint64_t fd, vfs_node_info_t *info) {
@@ -9235,7 +9505,10 @@ static int linux_stat_fd(thread_t *thread, uint64_t fd, vfs_node_info_t *info) {
             linux_vfs_lock_release(flags);
             return -LINUX_EACCES;
         }
-        if (!rc) rc = vfs_stat(path, info);
+        if (!rc) {
+            rc = vfs_stat(path, info);
+            if (!rc) linux_tmp_directory_mode_override(path, info);
+        }
         (void)vfs_closedir(directory);
     }
     linux_vfs_lock_release(flags);
@@ -10313,8 +10586,34 @@ static int linux_append_relative_path(const char *relative,
     return 0;
 }
 
-static int linux_copy_path_at(thread_t *t, uint64_t dirfd,
-                              uint64_t path_address, char output[4096]) {
+/* Resolve symbolic links after the pathname has been copied and normalized.
+ * The caller must not hold the Linux VFS lock. The post-resolution path is
+ * checked against the process's read roots again so a symlink cannot escape
+ * the sandbox. */
+static int linux_resolve_copied_path(thread_t *t, char output[4096],
+                                     int follow_final) {
+    char *resolved = kmalloc(4096);
+    if (!resolved) return -LINUX_ENOMEM;
+    uint64_t flags = linux_vfs_lock_acquire();
+    int rc = vfs_resolve_path(output, follow_final, resolved);
+    linux_vfs_lock_release(flags);
+    if (rc == -2) {
+        kfree(resolved);
+        return -LINUX_ELOOP;
+    }
+    if (rc != 0) {
+        kfree(resolved);
+        return -LINUX_ENAMETOOLONG;
+    }
+    memcpy(output, resolved, strlen(resolved) + 1);
+    kfree(resolved);
+    return linux_vfs_path_allowed(t->linux_process, output)
+        ? 0 : -LINUX_ERRNO_EACCES;
+}
+
+static int linux_copy_path_at_flags(thread_t *t, uint64_t dirfd,
+                                    uint64_t path_address, int follow_final,
+                                    char output[4096]) {
     char relative[4096];
     if (copy_user_string(t, path_address, relative, sizeof(relative)) != 0)
         return -LINUX_EFAULT;
@@ -10323,8 +10622,7 @@ static int linux_copy_path_at(thread_t *t, uint64_t dirfd,
         memcpy(output, relative, strlen(relative) + 1);
         int rc = linux_normalize_path(output);
         if (rc != 0) return rc;
-        return linux_vfs_path_allowed(t->linux_process, output)
-            ? 0 : -LINUX_ERRNO_EACCES;
+        return linux_resolve_copied_path(t, output, follow_final);
     }
 
     /* Linux dirfd arguments are 32-bit ints. The x86-64 glibc wrappers for
@@ -10349,8 +10647,15 @@ static int linux_copy_path_at(thread_t *t, uint64_t dirfd,
     if (rc != 0) return rc;
     rc = linux_append_relative_path(relative, output);
     if (rc != 0) return rc;
-    return linux_vfs_path_allowed(t->linux_process, output)
-        ? 0 : -LINUX_ERRNO_EACCES;
+    return linux_resolve_copied_path(t, output, follow_final);
+}
+
+/* Default Linux pathname semantics follow the final symlink. Callers that
+ * implement lstat/readlink/unlink/mkdir/rename use the _flags variant with
+ * follow_final == 0. */
+static int linux_copy_path_at(thread_t *t, uint64_t dirfd,
+                              uint64_t path_address, char output[4096]) {
+    return linux_copy_path_at_flags(t, dirfd, path_address, 1, output);
 }
 
 /* linux_vfs_lock must be held by callers. */
@@ -10661,6 +10966,11 @@ static uint64_t linux_x86_64_execve(
     t->x86_fs_selector = 0;
     uint16_t fs_null = 0;
     __asm__ volatile("movw %0, %%fs" : : "r"(fs_null) : "memory");
+#if defined(__x86_64__)
+    /* The new image starts without an LDT; do not leave this CPU's LDTR
+     * pointing at the retired address space's table. */
+    x86_ldt_activate_process(0);
+#endif
     t->linux_clear_tid_address = 0;
     t->linux_robust_list_head = 0;
     t->linux_robust_list_length = 0;
@@ -10804,6 +11114,85 @@ static int linux_duplicate_fd(thread_t *thread, uint32_t source,
     return (int)target;
 }
 
+typedef struct {
+    thread_t *thread;
+    vfs_file_t *file;
+    uint64_t base_offset;
+    int use_base_offset;
+} linux_x86_file_read_context_t;
+
+static int linux_x86_file_read_stage(void *opaque, uint64_t consumed,
+                                     void *staging, size_t length,
+                                     size_t *received) {
+    linux_x86_file_read_context_t *context = opaque;
+    if (!context || !context->file || !staging || !received || !length) {
+        if (received) *received = 0;
+        return LINUX_FILE_READ_EIO;
+    }
+    *received = 0;
+    uint64_t lock_flags = linux_vfs_lock_acquire();
+    int rc;
+    if (context->use_base_offset) {
+        if (context->base_offset > UINT64_MAX - consumed) {
+            rc = -1;
+        } else {
+            uint64_t saved_position = vfs_tell(context->file);
+            rc = saved_position == UINT64_MAX ? -1
+                : vfs_seek(context->file, context->base_offset + consumed);
+            if (rc == 0)
+                rc = vfs_read(context->file, staging, length, received);
+            if (saved_position != UINT64_MAX &&
+                vfs_seek(context->file, saved_position) != 0)
+                rc = -1;
+        }
+    } else {
+        rc = vfs_read(context->file, staging, length, received);
+    }
+    linux_vfs_lock_release(lock_flags);
+    if (rc != 0) return LINUX_FILE_READ_EIO;
+    if (*received > length) {
+        *received = 0;
+        return LINUX_FILE_READ_EIO;
+    }
+    return 0;
+}
+
+static int linux_x86_file_read_copy(void *opaque, uint64_t destination,
+                                    const void *staging, size_t length) {
+    linux_x86_file_read_context_t *context = opaque;
+    if (!context || !context->thread) return LINUX_FILE_READ_EFAULT;
+    return copy_to_user(context->thread, destination, staging, length) != 0
+        ? LINUX_FILE_READ_EFAULT : 0;
+}
+
+static const linux_file_read_ops_t linux_x86_file_read_ops = {
+    .read = linux_x86_file_read_stage,
+    .copy = linux_x86_file_read_copy,
+};
+
+/* Choose the bounded staging buffer without making the kernel stack large.
+ * Requests up to 4 KiB use the caller's stack buffer. Larger requests use a
+ * page-rounded heap buffer capped at 64 KiB; if the allocation fails the
+ * caller falls back to the 4 KiB stack buffer and remains correct. */
+static uint8_t *linux_x86_file_read_staging(uint64_t length,
+                                            uint8_t *stack_buffer,
+                                            size_t stack_size,
+                                            size_t *chunk_size) {
+    *chunk_size = stack_size;
+    if (length > stack_size) {
+        uint64_t rounded = (length + (LINUX_FILE_READ_STACK_CHUNK - 1U)) &
+                           ~(uint64_t)(LINUX_FILE_READ_STACK_CHUNK - 1U);
+        size_t wanted = rounded > LINUX_FILE_READ_LARGE_CHUNK
+            ? LINUX_FILE_READ_LARGE_CHUNK : (size_t)rounded;
+        uint8_t *buffer = kmalloc(wanted);
+        if (buffer) {
+            *chunk_size = wanted;
+            return buffer;
+        }
+    }
+    return stack_buffer;
+}
+
 static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
                                            uint64_t user_buffer,
                                            uint64_t length, uint64_t offset,
@@ -10813,10 +11202,14 @@ static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
            ERR_EISDIR = 21, ERR_EINVAL = 22, ERR_ESPIPE = 29 };
     if (!t || !t->linux_process)
         return (uint64_t)(int64_t)-ERR_EBADF;
-    if (length > IO_MAX || user_buffer > UINT64_MAX - length ||
+    uint64_t max_length = is_write ? IO_MAX : LINUX_FILE_READ_MAX;
+    if (length > max_length || user_buffer > UINT64_MAX - length ||
         offset > (uint64_t)INT64_MAX - length)
         return (uint64_t)(int64_t)-ERR_EINVAL;
-    if (length && !user_range(t, user_buffer, length, is_write ? 0 : 1))
+    /* Reads are validated by copy_to_user for the bytes actually received, so
+     * an EOF short read only needs as much of the guest buffer as it returns.
+     * Writes keep their existing whole-buffer validation and 64KiB staging. */
+    if (is_write && length && !user_range(t, user_buffer, length, 0))
         return (uint64_t)(int64_t)-ERR_EFAULT;
     if (!(t->linux_process->vfs_rights &
           (is_write ? THREAD_LINUX_VFS_WRITE : THREAD_LINUX_VFS_READ)))
@@ -10844,6 +11237,27 @@ static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
         return (uint64_t)(int64_t)-ERR_EBADF;
     }
 
+    if (!is_write) {
+        uint8_t stack_buffer[LINUX_FILE_READ_STACK_CHUNK];
+        size_t chunk_size = 0;
+        uint8_t *read_buffer = linux_x86_file_read_staging(
+            length, stack_buffer, sizeof(stack_buffer), &chunk_size);
+        linux_x86_file_read_context_t read_context = {
+            .thread = t,
+            .file = file,
+            .base_offset = offset,
+            .use_base_offset = 1,
+        };
+        int read_error = 0;
+        uint64_t total = linux_file_read_chunks(
+            &linux_x86_file_read_ops, &read_context, user_buffer, length,
+            read_buffer, chunk_size, &read_error);
+        if (read_buffer != stack_buffer) kfree(read_buffer);
+        linux_file_release(file);
+        if (read_error && !total)
+            return (uint64_t)(int64_t)-read_error;
+        return total;
+    }
     uint8_t buffer[CHUNK];
     uint64_t total = 0;
     while (total < length) {
@@ -11589,9 +12003,24 @@ static int linux_x86_64_altstack_state(thread_t *thread,
     return 0;
 }
 
+static uint16_t linux_x86_64_user_fs_selector(void) {
+    uint16_t selector = 0;
+    __asm__ volatile("mov %%fs, %0" : "=r"(selector));
+    return selector;
+}
+
+static uint16_t linux_x86_64_user_gs_selector(void) {
+    uint16_t selector = 0;
+    __asm__ volatile("mov %%gs, %0" : "=r"(selector));
+    return selector;
+}
+
 /* Build a Linux x86-64 rt_sigframe below the interrupted user stack (or the
  * registered alternate stack). FPU state is captured before the handler runs;
- * the handler starts with the architectural default FPU state, as Linux does. */
+ * the handler starts with the architectural default FPU state, as Linux does.
+ * A compatibility-mode interrupted context keeps its EIP/ESP/CS/SS and FS/GS
+ * selectors in this 64-bit frame; the handler itself is entered in 64-bit
+ * mode and rt_sigreturn may restore either CS=0x33 or CS=0x23. */
 static int linux_x86_64_build_signal_frame(
     thread_t *thread, const linux_x86_64_sigaction_t *action,
     uint32_t signal_number, const linux_x86_64_siginfo_t *info,
@@ -11600,6 +12029,13 @@ static int linux_x86_64_build_signal_frame(
     linux_x86_64_user_context_t *handler) {
     if (!thread || !action || !info || !interrupted || !handler ||
         action->handler <= 1)
+        return -1;
+    if (((interrupted->cs & 0xFFFFU) != LINUX_X86_64_USER_CS &&
+         (interrupted->cs & 0xFFFFU) != LINUX_X86_64_USER32_CS) ||
+        (interrupted->ss & 0xFFFFU) != LINUX_X86_64_USER_SS)
+        return -1;
+    if ((interrupted->cs & 0xFFFFU) == LINUX_X86_64_USER32_CS &&
+        (interrupted->rip > UINT32_MAX || interrupted->rsp > UINT32_MAX))
         return -1;
     if (!(action->flags & LINUX_X86_64_SA_RESTORER) ||
         !action->restorer ||
@@ -11663,10 +12099,10 @@ static int linux_x86_64_build_signal_frame(
     sc->rsp = interrupted->rsp;
     sc->rip = interrupted->rip;
     sc->rflags = interrupted->rflags;
-    sc->cs = LINUX_X86_64_USER_CS;
-    sc->ss = LINUX_X86_64_USER_SS;
-    sc->gs = 0;
-    sc->fs = 0;
+    sc->cs = (uint16_t)interrupted->cs;
+    sc->ss = (uint16_t)interrupted->ss;
+    sc->gs = (uint16_t)interrupted->gs;
+    sc->fs = (uint16_t)interrupted->fs;
     sc->err = error_code;
     sc->trapno = trapno;
     sc->oldmask = oldmask;
@@ -11682,6 +12118,13 @@ static int linux_x86_64_build_signal_frame(
     if (use_altstack) thread->linux_altstack_on = 1;
 
     *handler = *interrupted;
+    /* The registered Wine handler is a 64-bit function even when the
+     * interrupted code used CS=0x23. Its own FS/GS use the flat selectors and
+     * per-thread MSR bases; the interrupted selectors live in the frame. */
+    handler->cs = LINUX_X86_64_USER_CS;
+    handler->ss = LINUX_X86_64_USER_SS;
+    handler->fs = LINUX_X86_64_USER_SS;
+    handler->gs = LINUX_X86_64_USER_SS;
     handler->rax = 0;
     handler->rdi = signal_number;
     handler->rsi = frame_address + 8U + sizeof(linux_x86_64_ucontext_t);
@@ -11755,6 +12198,29 @@ static int linux_x86_64_restore_altstack(thread_t *thread,
     return 0;
 }
 
+static int linux_x86_64_user_selector_valid(thread_t *thread,
+                                             uint16_t selector) {
+    if (selector == 0 || selector == LINUX_X86_64_USER_SS) return 1;
+    if ((selector & 3U) != 3U) return 0; /* user RPL only */
+    uint32_t index = selector >> 3;
+    if ((selector & 4U) == 0U) {
+        if (index < GDT_TLS_FIRST_ENTRY ||
+            index >= GDT_TLS_FIRST_ENTRY + GDT_TLS_ENTRY_COUNT)
+            return 0;
+        uint64_t descriptor =
+            thread->x86_tls_descriptors[index - GDT_TLS_FIRST_ENTRY];
+        return (descriptor & (1ULL << 47)) != 0; /* descriptor present */
+    }
+    thread_linux_process_t *process = thread->linux_process;
+    if (!process || !process->ldt_phys || index >= X86_LDT_ENTRIES)
+        return 0;
+    uint64_t flags = spin_lock_irqsave(&process->lock);
+    uint64_t descriptor =
+        ((const uint64_t *)pmm_phys_to_virt(process->ldt_phys))[index];
+    spin_unlock_irqrestore(&process->lock, flags);
+    return (descriptor & (1ULL << 47)) != 0;
+}
+
 static int linux_x86_64_signal_rt_sigreturn_restore(
     thread_t *thread, linux_x86_64_user_context_t *context) {
     if (!thread || !thread->linux_process || !context) return -1;
@@ -11768,13 +12234,19 @@ static int linux_x86_64_signal_rt_sigreturn_restore(
     if (copy_from_user(thread, frame_address, &frame, sizeof(frame)) != 0)
         return -1;
     linux_x86_64_sigcontext_t *sc = &frame.context.mcontext;
-    if ((sc->cs & 0xffffU) != LINUX_X86_64_USER_CS ||
+    uint16_t user_cs = (uint16_t)sc->cs;
+    if ((user_cs != LINUX_X86_64_USER_CS &&
+         user_cs != LINUX_X86_64_USER32_CS) ||
         (sc->ss & 0xffffU) != LINUX_X86_64_USER_SS)
         return -1;
-    if (!sc->rip || sc->rip >= 0x0000800000000000ULL ||
-        !vmm_user_exec_ok(thread->pml4, sc->rip) ||
-        !sc->rsp || sc->rsp >= 0x0000800000000000ULL ||
-        !user_range(thread, sc->rsp - 1, 1, 1))
+    if (!sc->rip || !vmm_user_exec_ok(thread->pml4, sc->rip) ||
+        !sc->rsp || !user_range(thread, sc->rsp - 1, 1, 1))
+        return -1;
+    if (user_cs == LINUX_X86_64_USER32_CS &&
+        (sc->rip > UINT32_MAX || sc->rsp > UINT32_MAX))
+        return -1;
+    if (!linux_x86_64_user_selector_valid(thread, sc->fs) ||
+        !linux_x86_64_user_selector_valid(thread, sc->gs))
         return -1;
 
     uint8_t fpu_state[512] __attribute__((aligned(16)));
@@ -11811,6 +12283,10 @@ static int linux_x86_64_signal_rt_sigreturn_restore(
     context->r15 = sc->r15;
     context->rsp = sc->rsp;
     context->rip = sc->rip;
+    context->cs = user_cs;
+    context->ss = (uint16_t)sc->ss;
+    context->fs = (uint16_t)sc->fs;
+    context->gs = (uint16_t)sc->gs;
     /* Keep only user-settable flags: IOPL, NT, VM and RF must not be restored
      * from an unprivileged frame. IF remains enabled after a signal return. */
     context->rflags = (sc->rflags & 0x0000000000240FD5ULL) | 0x202U;
@@ -11825,6 +12301,7 @@ static int linux_x86_64_signal_rt_sigreturn_restore(
     thread->user_rsp = context->rsp;
     thread->user_rflags = context->rflags;
     thread->syscall_rsp = context->rsp;
+    thread->x86_fs_selector = (uint16_t)context->fs;
     return 0;
 }
 
@@ -11868,6 +12345,33 @@ static void linux_x86_64_signal_context_from_syscall(
     context->rsp = thread->syscall_rsp;
     context->rip = saved->rcx;
     context->rflags = saved->r11;
+    context->cs = LINUX_X86_64_USER_CS;
+    context->ss = LINUX_X86_64_USER_SS;
+    context->fs = linux_x86_64_user_fs_selector();
+    context->gs = linux_x86_64_user_gs_selector();
+}
+
+/* Deliver queued standard signals before returning to the interrupted user
+ * context. A handler entry or fatal default never returns. */
+static void linux_x86_64_signal_deliver_pending(
+    thread_t *thread, const linux_x86_64_user_context_t *context) {
+    for (;;) {
+        linux_x86_64_pending_signal_t pending;
+        if (!linux_x86_64_signal_dequeue(thread, &pending)) break;
+        if (pending.signal_number == LINUX_SIGKILL)
+            linux_x86_64_signal_exit(thread, pending.signal_number);
+        if (pending.action.handler == 1) continue;
+        if (pending.action.handler == 0) {
+            if (linux_x86_64_signal_default_ignored(pending.signal_number))
+                continue;
+            linux_x86_64_signal_exit(thread, pending.signal_number);
+        }
+        linux_x86_64_siginfo_t info;
+        linux_x86_64_signal_info_from_pending(&pending, &info);
+        linux_x86_64_signal_enter_handler(
+            thread, &pending.action, pending.signal_number, &info, context,
+            pending.oldmask, 0, 0, 0);
+    }
 }
 
 static void linux_x86_64_signal_complete_syscall(
@@ -11889,23 +12393,7 @@ static void linux_x86_64_signal_complete_syscall(
                                                  &context);
     }
 
-    for (;;) {
-        linux_x86_64_pending_signal_t pending;
-        if (!linux_x86_64_signal_dequeue(thread, &pending)) break;
-        if (pending.signal_number == LINUX_SIGKILL)
-            linux_x86_64_signal_exit(thread, pending.signal_number);
-        if (pending.action.handler == 1) continue;
-        if (pending.action.handler == 0) {
-            if (linux_x86_64_signal_default_ignored(pending.signal_number))
-                continue;
-            linux_x86_64_signal_exit(thread, pending.signal_number);
-        }
-        linux_x86_64_siginfo_t info;
-        linux_x86_64_signal_info_from_pending(&pending, &info);
-        linux_x86_64_signal_enter_handler(
-            thread, &pending.action, pending.signal_number, &info, &context,
-            pending.oldmask, 0, 0, 0);
-    }
+    linux_x86_64_signal_deliver_pending(thread, &context);
 
     if (restored_context) {
         thread->user_rip = context.rip;
@@ -11914,6 +12402,53 @@ static void linux_x86_64_signal_complete_syscall(
         thread->syscall_rsp = context.rsp;
         x86_64_linux_enter_user_context(thread, &context);
     }
+}
+
+/* int 0x80 returns to the interrupted context directly through the assembly
+ * wrapper. Check for a queued signal here too, so a signal pending on a
+ * 32-bit compat caller is delivered with CS=0x23 in the frame rather than
+ * waiting for some later exception. The handler path never returns. */
+void linux_x86_64_compat_int80_complete(struct thread *opaque_thread,
+                                        x86_compat_syscall_frame_t *frame) {
+    if (!opaque_thread || !frame) return;
+    thread_t *thread = (thread_t *)opaque_thread;
+    if (!thread->linux_process ||
+        thread->syscall_personality != THREAD_SYSCALL_LINUX_X86_64)
+        return;
+    uint16_t user_cs = (uint16_t)frame->cs;
+    if ((user_cs != LINUX_X86_64_USER_CS &&
+         user_cs != LINUX_X86_64_USER32_CS) ||
+        (frame->ss & 0xffffU) != LINUX_X86_64_USER_SS)
+        return;
+    if (user_cs == LINUX_X86_64_USER32_CS &&
+        (frame->rip > UINT32_MAX || frame->rsp > UINT32_MAX))
+        return;
+    __asm__ volatile("cli" ::: "memory");
+    linux_x86_64_user_context_t context;
+    memset(&context, 0, sizeof(context));
+    context.rax = frame->rax;
+    context.rbx = frame->rbx;
+    context.rcx = frame->rcx;
+    context.rdx = frame->rdx;
+    context.rsi = frame->rsi;
+    context.rdi = frame->rdi;
+    context.rbp = frame->rbp;
+    context.r8 = frame->r8;
+    context.r9 = frame->r9;
+    context.r10 = frame->r10;
+    context.r11 = frame->r11;
+    context.r12 = frame->r12;
+    context.r13 = frame->r13;
+    context.r14 = frame->r14;
+    context.r15 = frame->r15;
+    context.rsp = frame->rsp;
+    context.rip = frame->rip;
+    context.rflags = frame->rflags;
+    context.cs = user_cs;
+    context.ss = (uint16_t)frame->ss;
+    context.fs = linux_x86_64_user_fs_selector();
+    context.gs = linux_x86_64_user_gs_selector();
+    linux_x86_64_signal_deliver_pending(thread, &context);
 }
 
 static int linux_x86_64_exception_signal(uint32_t vector, uint32_t *signal,
@@ -12037,11 +12572,21 @@ void linux_x86_64_user_exception(linux_x86_64_exception_frame_t *frame,
         linux_x86_64_report_user_fault(thread, frame, vector);
         thread_fault_exit();
     }
-    /* A 32-bit compat-mode exception needs an i386 signal frame and a
-     * compat-aware rt_sigreturn. Keep that fail-closed until the separate
-     * compat-selector work lands. */
-    if ((frame->cs & 0xffffU) != LINUX_X86_64_USER_CS ||
+    /* A WoW64 process runs 32-bit Windows PE code with CS=0x23 inside a
+     * 64-bit Linux process. Linux delivers that exception to the registered
+     * 64-bit handler using a 64-bit rt_sigframe that records the interrupted
+     * EIP/ESP/CS/SS and FS/GS; rt_sigreturn can then resume compatibility
+     * mode. Reject only genuinely malformed frames here. */
+    uint16_t user_cs = (uint16_t)frame->cs;
+    if ((user_cs != LINUX_X86_64_USER_CS &&
+         user_cs != LINUX_X86_64_USER32_CS) ||
+        (frame->ss & 0xffffU) != LINUX_X86_64_USER_SS ||
         thread->syscall_personality != THREAD_SYSCALL_LINUX_X86_64) {
+        linux_x86_64_report_user_fault(thread, frame, vector);
+        thread_fault_exit();
+    }
+    if (user_cs == LINUX_X86_64_USER32_CS &&
+        (frame->rip > UINT32_MAX || frame->rsp > UINT32_MAX)) {
         linux_x86_64_report_user_fault(thread, frame, vector);
         thread_fault_exit();
     }
@@ -12087,6 +12632,10 @@ void linux_x86_64_user_exception(linux_x86_64_exception_frame_t *frame,
     interrupted.rsp = frame->rsp;
     interrupted.rip = frame->rip;
     interrupted.rflags = frame->rflags;
+    interrupted.cs = user_cs;
+    interrupted.ss = (uint16_t)frame->ss;
+    interrupted.fs = linux_x86_64_user_fs_selector();
+    interrupted.gs = linux_x86_64_user_gs_selector();
     linux_x86_64_signal_enter_handler(
         thread, &action, signal_number, &info, &interrupted,
         thread->linux_signal_mask, vector, frame->error, cr2);
@@ -12132,6 +12681,9 @@ static void linux_fork_process_abandon(thread_linux_process_t *child) {
         }
     }
     linux_vfs_lock_release(vfs_flags);
+#if defined(__x86_64__)
+    x86_ldt_free_process(child);
+#endif
     kfree(child->mmaps);
     kfree(child);
 }
@@ -12266,6 +12818,17 @@ static thread_linux_process_t *linux_fork_process(
         linux_fork_process_abandon(child);
         return 0;
     }
+#if defined(__x86_64__)
+    {
+        uint64_t ldt_flags = spin_lock_irqsave(&parent->lock);
+        int ldt_failed = x86_ldt_copy_process(child, parent) != 0;
+        spin_unlock_irqrestore(&parent->lock, ldt_flags);
+        if (ldt_failed) {
+            linux_fork_process_abandon(child);
+            return 0;
+        }
+    }
+#endif
     return child;
 }
 
@@ -13556,7 +14119,7 @@ static uint64_t linux_x86_64_readlink(thread_t *thread, uint64_t dirfd,
     if (!(thread->linux_process->vfs_rights & THREAD_LINUX_VFS_READ))
         return (uint64_t)(int64_t)-LINUX_EACCES;
     char path[4096];
-    int rc = linux_copy_path_at(thread, dirfd, path_address, path);
+    int rc = linux_copy_path_at_flags(thread, dirfd, path_address, 0, path);
     if (rc != 0) return (uint64_t)(int64_t)rc;
     linux_proc_path_t proc;
     if (linux_proc_parse_path(thread, path, &proc)) {
@@ -13579,12 +14142,29 @@ static uint64_t linux_x86_64_readlink(thread_t *thread, uint64_t dirfd,
         }
         return (uint64_t)(int64_t)-LINUX_EINVAL;
     }
-    vfs_node_info_t info;
+    char *target = kmalloc(4096);
+    if (!target) return (uint64_t)(int64_t)-LINUX_ENOMEM;
+    size_t length = 0;
     uint64_t vfs_flags = linux_vfs_lock_acquire();
-    rc = vfs_stat(path, &info);
+    int read_rc = vfs_readlink(path, target, 4096, &length);
     linux_vfs_lock_release(vfs_flags);
-    if (rc != 0) return (uint64_t)(int64_t)-LINUX_ENOENT;
-    return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (read_rc != 0) {
+        vfs_node_info_t info;
+        vfs_flags = linux_vfs_lock_acquire();
+        int stat_rc = vfs_stat(path, &info);
+        linux_vfs_lock_release(vfs_flags);
+        kfree(target);
+        return (uint64_t)(int64_t)(stat_rc == 0
+                                       ? -LINUX_EINVAL : -LINUX_ENOENT);
+    }
+    size_t copy = length < (size_t)size ? length : (size_t)size;
+    int copy_rc = 0;
+    if (copy && !user_range(thread, buffer_address, copy, 1))
+        copy_rc = -LINUX_EFAULT;
+    else if (copy && copy_to_user(thread, buffer_address, target, copy) != 0)
+        copy_rc = -LINUX_EFAULT;
+    kfree(target);
+    return copy_rc != 0 ? (uint64_t)(int64_t)copy_rc : (uint64_t)copy;
 }
 
 static int linux_wait_requested_pid(int64_t requested, uint64_t child_pid) {
@@ -13839,6 +14419,19 @@ static void linux_socket_fd_table_unlock(thread_linux_process_t *process,
     spin_unlock_irqrestore(&process->lock, flags);
 }
 
+/* Linux stdio fds 0/1/2 are represented by stdio_open_mask rather than a
+ * vfs_file_t. SCM_RIGHTS still has to transfer them (Wine passes its initial
+ * stdin/stdout/stderr to wineserver). Open the /dev/console character node so
+ * the receiver gets a real, writable console file description. */
+static vfs_file_t *linux_socket_console_file(uint32_t fd) {
+    uint32_t flags = fd == 0 ? VFS_OPEN_READ : VFS_OPEN_WRITE;
+    vfs_file_t *file = NULL;
+    uint64_t lock_flags = linux_vfs_lock_acquire();
+    int rc = vfs_open("/dev/console", flags, &file);
+    linux_vfs_lock_release(lock_flags);
+    return rc == 0 ? file : NULL;
+}
+
 static int linux_local_socket_rights_from_control(
     thread_t *thread, const uint8_t *control, size_t control_length,
     thread_linux_fd_batch_t **out_batch) {
@@ -13870,8 +14463,11 @@ static int linux_local_socket_rights_from_control(
             header.length > remaining)
             return -LINUX_EINVAL;
         if (header.level != LINUX_SOL_SOCKET ||
-            header.type != LINUX_SCM_RIGHTS)
+            header.type != LINUX_SCM_RIGHTS) {
+            kprintf("linux SCM_RIGHTS send: unsupported cmsg level=%u type=%u\n",
+                    (unsigned)header.level, (unsigned)header.type);
             return -LINUX_EOPNOTSUPP;
+        }
         size_t payload_length = (size_t)header.length -
                                 LINUX_CMSG_HEADER_SIZE;
         if (!payload_length || payload_length % sizeof(int32_t))
@@ -13896,21 +14492,61 @@ static int linux_local_socket_rights_from_control(
     thread_linux_fd_batch_t *batch = kmalloc(sizeof(*batch));
     if (!batch) return -LINUX_ENOMEM;
     memset(batch, 0, sizeof(*batch));
+    uint8_t console_needed[THREAD_LINUX_FD_PASS_LIMIT];
+    memset(console_needed, 0, sizeof(console_needed));
     uint64_t lock_flags = linux_socket_fd_table_lock(thread->linux_process);
     int error = 0;
+    int error_fd = -1;
+    int error_kind = 0;
+    int error_socket_backend = -1;
+    int error_socket_pipe_end = -1;
     for (uint16_t i = 0; i < descriptor_count; ++i) {
         int32_t fd = descriptor_numbers[i];
+        /* Console-only stdio has no vfs_file_t yet. Mark it and open
+         * /dev/console after releasing the descriptor-table lock. */
+        if (fd >= 0 && fd < 3 &&
+            !linux_fd_in_use(thread->linux_process, (uint32_t)fd) &&
+            (thread->linux_process->stdio_open_mask & (1U << fd))) {
+            console_needed[batch->count] = 1;
+            batch->open_flags[batch->count] = fd == 0 ? 0U : 1U;
+            batch->count++;
+            continue;
+        }
         if (fd < 0 || fd >= (int32_t)LINUX_FD_LIMIT ||
             !linux_fd_in_use(thread->linux_process, (uint32_t)fd)) {
             error = -LINUX_EBADF;
             break;
         }
         vfs_file_t *file = thread->linux_process->fds[fd];
-        if (!file) {
+        vfs_dir_t *directory = thread->linux_process->dir_fds[fd];
+        if (file) {
+            if (vfs_file_retain(file) != 0) {
+                error = -LINUX_EIO;
+                break;
+            }
+            batch->files[batch->count] = file;
+        } else if (directory) {
+            /* Wine's process startup forwards a directory fd alongside
+             * stdio and socketpair ends. Directory descriptors are
+             * reference-counted vfs_dir handles just like files. */
+            if (vfs_dir_retain(directory) != 0) {
+                error = -LINUX_EIO;
+                break;
+            }
+            batch->dirs[batch->count] = directory;
+        } else {
             thread_linux_socket_t *pipe = thread->linux_process->sockets[fd];
-            /* Pipes cannot carry ancillary data themselves, so retaining a
-             * pipe here cannot create an SCM_RIGHTS socket reference cycle. */
-            if (!pipe || !pipe->local_pipe_end) {
+            /* Local AF_UNIX sockets (including pipes and the connected
+             * socketpair end Wine passes when creating a process) are
+             * transferable file descriptions. lwIP sockets, epoll and
+             * eventfd objects are not part of this slice. */
+            if (!pipe || pipe->backend != LINUX_LOCAL_SOCKET_BACKEND) {
+                error_fd = fd;
+                error_kind = pipe ? 2 :
+                             thread->linux_process->epolls[fd] ? 3 :
+                             thread->linux_process->eventfds[fd] ? 4 : 5;
+                error_socket_backend = pipe ? (int)pipe->backend : -1;
+                error_socket_pipe_end = pipe ? (int)pipe->local_pipe_end : -1;
                 error = -LINUX_EOPNOTSUPP;
                 break;
             }
@@ -13919,18 +14555,29 @@ static int linux_local_socket_rights_from_control(
                 break;
             }
             batch->pipes[batch->count] = pipe;
-        } else {
-            if (vfs_file_retain(file) != 0) {
-                error = -LINUX_EIO;
-                break;
-            }
-            batch->files[batch->count] = file;
         }
         batch->open_flags[batch->count] =
             thread->linux_process->fd_open_flags[fd];
         batch->count++;
     }
     linux_socket_fd_table_unlock(thread->linux_process, lock_flags);
+    if (error == -LINUX_EOPNOTSUPP && error_fd >= 0)
+        kprintf("linux SCM_RIGHTS send: unsupported fd=%d kind=%d "
+                "socket_backend=%d pipe_end=%d\n",
+                error_fd, error_kind, error_socket_backend,
+                error_socket_pipe_end);
+    if (!error) {
+        for (uint16_t i = 0; i < batch->count; ++i) {
+            if (!console_needed[i]) continue;
+            vfs_file_t *console = linux_socket_console_file(
+                (uint32_t)descriptor_numbers[i]);
+            if (!console) {
+                error = -LINUX_ENODEV;
+                break;
+            }
+            batch->files[i] = console;
+        }
+    }
     if (error) {
         linux_local_fd_batches_release(batch);
         return error;
@@ -13941,10 +14588,11 @@ static int linux_local_socket_rights_from_control(
 
 static void linux_socket_rights_close_installed(
     thread_t *thread, const uint32_t *fds, vfs_file_t *const *files,
-    thread_linux_socket_t *const *pipes,
+    vfs_dir_t *const *dirs, thread_linux_socket_t *const *pipes,
     uint32_t count) {
     uint32_t close_count = 0;
     vfs_file_t *close_files[LINUX_SCM_MAX_FD];
+    vfs_dir_t *close_dirs[LINUX_SCM_MAX_FD];
     thread_linux_socket_t *close_pipes[LINUX_SCM_MAX_FD];
     if (count > LINUX_SCM_MAX_FD) kpanic("Linux SCM_RIGHTS count overflow");
     uint64_t lock_flags = linux_socket_fd_table_lock(thread->linux_process);
@@ -13952,12 +14600,15 @@ static void linux_socket_rights_close_installed(
         uint32_t fd = fds[i];
         if (fd >= 3 && fd < LINUX_FD_LIMIT &&
             ((files[i] && thread->linux_process->fds[fd] == files[i]) ||
+             (dirs[i] && thread->linux_process->dir_fds[fd] == dirs[i]) ||
              (pipes[i] && thread->linux_process->sockets[fd] == pipes[i]))) {
             thread->linux_process->fds[fd] = NULL;
+            thread->linux_process->dir_fds[fd] = NULL;
             thread->linux_process->sockets[fd] = NULL;
             thread->linux_process->fd_open_flags[fd] = 0;
             thread->linux_process->fd_flags[fd] = 0;
             close_files[close_count] = files[i];
+            close_dirs[close_count] = dirs[i];
             close_pipes[close_count++] = pipes[i];
         }
     }
@@ -13968,7 +14619,8 @@ static void linux_socket_rights_close_installed(
             continue;
         }
         uint64_t vfs_flags = linux_vfs_lock_acquire();
-        (void)vfs_close(close_files[i]);
+        if (close_files[i]) (void)vfs_close(close_files[i]);
+        if (close_dirs[i]) (void)vfs_closedir(close_dirs[i]);
         linux_vfs_lock_release(vfs_flags);
     }
 }
@@ -14252,6 +14904,7 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
         }
         uint32_t received_fds[LINUX_SCM_MAX_FD];
         vfs_file_t *received_files[LINUX_SCM_MAX_FD];
+        vfs_dir_t *received_dirs[LINUX_SCM_MAX_FD];
         thread_linux_socket_t *received_pipes[LINUX_SCM_MAX_FD];
         uint32_t received_count = 0;
         uint64_t control_capacity = header.control_length;
@@ -14273,8 +14926,9 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                  batch; batch = batch->next) {
                 for (uint16_t i = 0; i < batch->count; ++i) {
                     vfs_file_t *file = batch->files[i];
+                    vfs_dir_t *directory = batch->dirs[i];
                     thread_linux_socket_t *pipe = batch->pipes[i];
-                    if (!file && !pipe) continue;
+                    if (!file && !directory && !pipe) continue;
                     uint32_t target;
                     for (target = 3; target < LINUX_FD_LIMIT; ++target)
                         if (!linux_fd_in_use(t->linux_process, target))
@@ -14285,6 +14939,7 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                         continue;
                     }
                     t->linux_process->fds[target] = file;
+                    t->linux_process->dir_fds[target] = directory;
                     t->linux_process->sockets[target] = pipe;
                     t->linux_process->fd_open_flags[target] =
                         batch->open_flags[i];
@@ -14293,9 +14948,11 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
                             ? 1U : 0;
                     received_fds[received_count] = target;
                     received_files[received_count] = file;
+                    received_dirs[received_count] = directory;
                     received_pipes[received_count] = pipe;
                     received_count++;
                     batch->files[i] = NULL;
+                    batch->dirs[i] = NULL;
                     batch->pipes[i] = NULL;
                 }
             }
@@ -14323,7 +14980,8 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
             if (copy_to_user(t, header.control, control_out,
                              control_output_length) != 0) {
                 linux_socket_rights_close_installed(
-                    t, received_fds, received_files, received_pipes, received_count);
+                    t, received_fds, received_files, received_dirs,
+                    received_pipes, received_count);
                 kfree(buffer);
                 return (uint64_t)(int64_t)-LINUX_EFAULT;
             }
@@ -14333,7 +14991,8 @@ static uint64_t linux_socket_message(thread_t *t, uint64_t fd,
         if (copy_to_user(t, user_header, &header, sizeof(header)) != 0) {
             if (received_count)
                 linux_socket_rights_close_installed(
-                    t, received_fds, received_files, received_pipes, received_count);
+                    t, received_fds, received_files, received_dirs,
+                    received_pipes, received_count);
             kfree(buffer);
             return (uint64_t)(int64_t)-LINUX_EFAULT;
         }
@@ -15339,7 +15998,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 if (!linux_vfs_path_allowed(t->linux_process, path))
                     return (uint64_t)(int64_t)-LINUX_EACCES;
             } else {
-                rc = linux_copy_path_at(t, dirfd, path_address, path);
+                rc = linux_copy_path_at_flags(
+                    t, dirfd, path_address,
+                    (flags & LINUX_X86_64_AT_SYMLINK_NOFOLLOW) ? 0 : 1, path);
                 if (rc) return (uint64_t)(int64_t)rc;
             }
             if (!strcmp(path, "/proc/self/maps") ||
@@ -15406,8 +16067,12 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         linux_vfs_lock_release(flags);
         size_t length = strlen(cwd) + 1;
         if (length > a2) return (uint64_t)(int64_t)-LINUX_ERANGE;
+        /* The Linux getcwd syscall returns the buffer length including the
+         * NUL, not the user pointer. glibc's wrapper rejects a pointer return
+         * whose low 32 bits look negative on a high stack. */
         return copy_to_user(t, a1, cwd, length) == 0
-                   ? a1 : (uint64_t)(int64_t)-LINUX_EFAULT;
+                   ? (uint64_t)length
+                   : (uint64_t)(int64_t)-LINUX_EFAULT;
     }
     case LINUX_X86_64_SYS_CHDIR: {
         if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_READ))
@@ -15501,6 +16166,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return copy_to_user(t, a2, &t->gs_base, sizeof(t->gs_base)) == 0
                        ? 0 : (uint64_t)(int64_t)-LINUX_EFAULT;
         return (uint64_t)(int64_t)-LINUX_EINVAL;
+    case LINUX_X86_64_SYS_MODIFY_LDT:
+        return (uint64_t)x86_modify_ldt(t, (uint32_t)a1, a2, a3);
     case LINUX_X86_64_SYS_MKDIR:
     case LINUX_X86_64_SYS_MKDIRAT: {
         if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_WRITE))
@@ -15510,7 +16177,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                              : a1;
         uint64_t path_address = number == LINUX_X86_64_SYS_MKDIR ? a1 : a2;
         char path[4096];
-        int path_rc = linux_copy_path_at(t, dirfd, path_address, path);
+        int path_rc = linux_copy_path_at_flags(t, dirfd, path_address, 0, path);
         if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
         if (!linux_vfs_write_path_allowed(t->linux_process, path))
             return (uint64_t)(int64_t)-LINUX_EACCES;
@@ -15544,7 +16211,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (flags & ~LINUX_X86_64_AT_REMOVEDIR)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         char path[4096];
-        int path_rc = linux_copy_path_at(t, dirfd, path_address, path);
+        int path_rc = linux_copy_path_at_flags(t, dirfd, path_address, 0, path);
         if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
         if (!linux_vfs_write_path_allowed(t->linux_process, path))
             return (uint64_t)(int64_t)-LINUX_EACCES;
@@ -15588,12 +16255,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (!paths) return (uint64_t)(int64_t)-LINUX_ENOMEM;
         char *old_path = paths;
         char *new_path = paths + 4096;
-        int old_rc = linux_copy_path_at(t, old_dirfd, old_address, old_path);
+        int old_rc = linux_copy_path_at_flags(
+            t, old_dirfd, old_address, 0, old_path);
         if (old_rc != 0) {
             kfree(paths);
             return (uint64_t)(int64_t)old_rc;
         }
-        int new_rc = linux_copy_path_at(t, new_dirfd, new_address, new_path);
+        int new_rc = linux_copy_path_at_flags(
+            t, new_dirfd, new_address, 0, new_path);
         if (new_rc != 0) {
             kfree(paths);
             return (uint64_t)(int64_t)new_rc;
@@ -15706,7 +16375,10 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 if (rc < 0) return (uint64_t)(int64_t)rc;
             }
         } else {
-            int path_rc = linux_copy_path_at(t, a1, a2, supplied_path);
+            int path_rc = linux_copy_path_at_flags(
+                t, a1, a2,
+                (a3 & LINUX_X86_64_AT_SYMLINK_NOFOLLOW) ? 0 : 1,
+                supplied_path);
             if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
             int proc_rc = linux_proc_stat_path(
                 t, supplied_path,
@@ -15777,7 +16449,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 if (rc < 0) return (uint64_t)(int64_t)rc;
             }
         } else {
-            int path_rc = linux_copy_path_at(t, dirfd, path_address, path);
+            int path_rc = linux_copy_path_at_flags(
+                t, dirfd, path_address,
+                (flags & LINUX_X86_64_AT_SYMLINK_NOFOLLOW) ? 0 : 1, path);
             if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
             int proc_rc = linux_proc_stat_path(
                 t, path,
@@ -15805,7 +16479,10 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         int rc = linux_stat_fd(t, a1, &info);
         if (rc) return (uint64_t)(int64_t)rc;
         linux_x86_64_stat_t stat;
-        rc = linux_stat_from_info(&info, a1, &stat);
+        /* Backends that have no inode (FAT) must use the same stable fallback
+         * for path stat and descriptor fstat; otherwise Wine's server-dir
+         * identity check compares inode 1 against the fd number. */
+        rc = linux_stat_from_info(&info, 1, &stat);
         if (rc) return (uint64_t)(int64_t)rc;
         if ((info.mode & 0170000U) == LINUX_S_IFCHR && a1 < 3) {
             stat.st_dev = 1;
@@ -15866,6 +16543,91 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         return linux_x86_64_readlink(t, dirfd, path_address,
                                      buffer_address, size);
     }
+    case LINUX_X86_64_SYS_SYMLINK:
+    case LINUX_X86_64_SYS_SYMLINKAT: {
+        if (!(t->linux_process->vfs_rights & THREAD_LINUX_VFS_WRITE))
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        uint64_t dirfd, target_address, link_address;
+        if (number == LINUX_X86_64_SYS_SYMLINK) {
+            dirfd = (uint64_t)(int64_t)LINUX_X86_64_AT_FDCWD;
+            target_address = a1;
+            link_address = a2;
+        } else {
+            target_address = a1;
+            dirfd = a2;
+            link_address = a3;
+        }
+        char *target = kmalloc(4096);
+        char *path = kmalloc(4096);
+        if (!target || !path) {
+            if (target) kfree(target);
+            if (path) kfree(path);
+            return (uint64_t)(int64_t)-LINUX_ENOMEM;
+        }
+        if (copy_user_string(t, target_address, target, 4096) != 0) {
+            kfree(target);
+            kfree(path);
+            return (uint64_t)(int64_t)-LINUX_EFAULT;
+        }
+        if (!target[0]) {
+            kfree(target);
+            kfree(path);
+            return (uint64_t)(int64_t)-LINUX_ENOENT;
+        }
+        int path_rc = linux_copy_path_at_flags(t, dirfd, link_address, 0, path);
+        if (path_rc != 0) {
+            kfree(target);
+            kfree(path);
+            return (uint64_t)(int64_t)path_rc;
+        }
+        if (!linux_vfs_write_path_allowed(t->linux_process, path)) {
+            kfree(target);
+            kfree(path);
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        }
+        uint64_t lock_flags = linux_vfs_lock_acquire();
+        vfs_node_info_t existing;
+        int result = 0;
+        if (vfs_stat(path, &existing) == 0) {
+            result = -LINUX_EEXIST;
+        } else {
+            char *parent = kmalloc(4096);
+            if (!parent) result = -LINUX_ENOMEM;
+            else {
+                size_t path_length = strlen(path);
+                memcpy(parent, path, path_length + 1);
+                char *slash = 0;
+                for (char *cursor = parent + path_length; cursor > parent;
+                     --cursor) {
+                    if (cursor[-1] == '/') {
+                        slash = cursor - 1;
+                        break;
+                    }
+                }
+                if (!slash) {
+                    result = -LINUX_EINVAL;
+                } else {
+                    *slash = '\0';
+                    if (!parent[0]) {
+                        parent[0] = '/';
+                        parent[1] = '\0';
+                    }
+                    if (vfs_stat(parent, &existing) != 0)
+                        result = -LINUX_ENOENT;
+                    else if (!(existing.flags & VFS_NODE_DIRECTORY))
+                        result = -LINUX_ENOTDIR;
+                    else
+                        result = vfs_symlink(target, path) == 0
+                                     ? 0 : -LINUX_EIO;
+                }
+                kfree(parent);
+            }
+        }
+        linux_vfs_lock_release(lock_flags);
+        kfree(target);
+        kfree(path);
+        return (uint64_t)(int64_t)result;
+    }
     case LINUX_X86_64_SYS_OPEN:
     case LINUX_X86_64_SYS_OPENAT: {
         uint64_t path_address, flags, dirfd;
@@ -15912,7 +16674,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
          * frames while openat is on the syscall stack. */
         char *path = kmalloc(4096);
         if (!path) return (uint64_t)(int64_t)-LINUX_ENOMEM;
-        int path_rc = linux_copy_path_at(t, dirfd, path_address, path);
+        int path_rc = linux_copy_path_at_flags(
+            t, dirfd, path_address,
+            (flags & LINUX_X86_64_O_NOFOLLOW) ? 0 : 1, path);
         if (path_rc != 0) {
             kfree(path);
             return (uint64_t)(int64_t)path_rc;
@@ -15957,36 +16721,60 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t lock_flags = (proc_maps || proc_special) ? 0
                                                           : linux_vfs_lock_acquire();
         vfs_node_info_t node;
-        int stat_result = (proc_maps || proc_special)
-            ? -1 : vfs_stat(path, &node);
-        int is_directory = stat_result == 0 &&
-                           (node.flags & VFS_NODE_DIRECTORY);
+        int stat_result = -1;
+        int is_directory = 0;
         int open_result;
+        /* Ordinary read-only opens of existing files do not need the
+         * pre-open vfs_stat. vfs_open's own path walk is authoritative for
+         * regular files, and a failed open falls back to opendir for the
+         * read-only-directory case. Only an exact O_RDONLY access mode with
+         * O_CLOEXEC/O_LARGEFILE/O_NONBLOCK may take this path; O_CREAT,
+         * O_EXCL, O_NOFOLLOW, O_DIRECTORY, O_TRUNC/O_APPEND, write modes and
+         * proc/proc_special keep the full pre-stat validation path. */
+        uint64_t fast_read_flags = LINUX_X86_64_O_CLOEXEC |
+                                   LINUX_X86_64_O_LARGEFILE |
+                                   LINUX_X86_64_O_NONBLOCK;
+        int fast_read_open = !proc_maps && !proc_special &&
+            (flags & 3ULL) == 0 && (flags & ~fast_read_flags) == 0;
         if (proc_maps) {
             open_result = linux_proc_maps_open(t, &file);
         } else if (proc_special) {
             open_result = linux_proc_open_path(t, &proc_path, flags, &file);
-        } else if ((flags & (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_EXCL)) ==
-                (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_EXCL) &&
-            stat_result == 0) {
-            open_result = -2;
-        } else if ((flags & LINUX_X86_64_O_NOFOLLOW) && stat_result == 0 &&
-                   (node.mode & LINUX_MODE_TYPE_MASK) == LINUX_MODE_SYMLINK) {
-            open_result = -3;
-        } else if (is_directory) {
-            if ((flags & 3ULL) != 0 ||
-                (flags & (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_TRUNC |
-                          LINUX_X86_64_O_APPEND))) {
-                open_result = -1;
-            } else {
+        } else if (fast_read_open) {
+            open_result = vfs_open(path, vflags, &file);
+            if (open_result != 0) {
+                /* A read-only open of a directory returns a directory fd.
+                 * The VFS backends reject directories through vfs_open, so
+                 * try opendir only after that failure; no extra pre-stat. */
                 open_result = vfs_opendir(path, &directory);
             }
-        } else if ((flags & LINUX_X86_64_O_DIRECTORY) ||
-                   (stat_result != 0 &&
-                    !(flags & LINUX_X86_64_O_CREAT))) {
-            open_result = -1;
         } else {
-            open_result = vfs_open(path, vflags, &file);
+            stat_result = vfs_stat(path, &node);
+            is_directory = stat_result == 0 &&
+                           (node.flags & VFS_NODE_DIRECTORY);
+            if ((flags & (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_EXCL)) ==
+                    (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_EXCL) &&
+                stat_result == 0) {
+                open_result = -2;
+            } else if ((flags & LINUX_X86_64_O_NOFOLLOW) && stat_result == 0 &&
+                       (node.mode & LINUX_MODE_TYPE_MASK) ==
+                           LINUX_MODE_SYMLINK) {
+                open_result = -3;
+            } else if (is_directory) {
+                if ((flags & 3ULL) != 0 ||
+                    (flags & (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_TRUNC |
+                              LINUX_X86_64_O_APPEND))) {
+                    open_result = -1;
+                } else {
+                    open_result = vfs_opendir(path, &directory);
+                }
+            } else if ((flags & LINUX_X86_64_O_DIRECTORY) ||
+                       (stat_result != 0 &&
+                        !(flags & LINUX_X86_64_O_CREAT))) {
+                open_result = -1;
+            } else {
+                open_result = vfs_open(path, vflags, &file);
+            }
         }
         if (open_result == 0 && (flags & LINUX_X86_64_O_NONBLOCK)) {
             vfs_file_set_nonblocking(file, 1);
@@ -16618,7 +17406,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         vfs_file_t *file = NULL;
         int acquire_rc = linux_file_acquire(t, a1, &file, NULL);
         if (acquire_rc != 0) return (uint64_t)(int64_t)acquire_rc;
-        if (a3 > LINUX_FILE_IO_MAX) {
+        if (a3 > LINUX_FILE_READ_MAX) {
             linux_file_release(file);
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         }
@@ -16626,28 +17414,24 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_file_release(file);
             return (uint64_t)(int64_t)-LINUX_EFAULT;
         }
-        uint8_t buffer[256];
-        uint64_t total = 0;
-        while (total < a3) {
-            size_t amount = (size_t)(a3 - total);
-            if (amount > sizeof(buffer)) amount = sizeof(buffer);
-            size_t received = 0;
-            uint64_t lock_flags = linux_vfs_lock_acquire();
-            int rc = vfs_read(file, buffer, amount, &received);
-            linux_vfs_lock_release(lock_flags);
-            if (rc != 0) {
-                linux_file_release(file);
-                return total ? total : (uint64_t)(int64_t)-LINUX_EIO;
-            }
-            if (!received) break;
-            if (copy_to_user(t, a2 + total, buffer, received) != 0) {
-                linux_file_release(file);
-                return total ? total : (uint64_t)(int64_t)-LINUX_EFAULT;
-            }
-            total += received;
-            if (received < amount) break;
-        }
+        uint8_t stack_buffer[LINUX_FILE_READ_STACK_CHUNK];
+        size_t chunk_size = 0;
+        uint8_t *read_buffer = linux_x86_file_read_staging(
+            a3, stack_buffer, sizeof(stack_buffer), &chunk_size);
+        linux_x86_file_read_context_t read_context = {
+            .thread = t,
+            .file = file,
+            .base_offset = 0,
+            .use_base_offset = 0,
+        };
+        int read_error = 0;
+        uint64_t total = linux_file_read_chunks(
+            &linux_x86_file_read_ops, &read_context, a2, a3, read_buffer,
+            chunk_size, &read_error);
+        if (read_buffer != stack_buffer) kfree(read_buffer);
         linux_file_release(file);
+        if (read_error && !total)
+            return (uint64_t)(int64_t)-read_error;
         return total;
     }
     case LINUX_X86_64_SYS_PREAD64:
@@ -16868,8 +17652,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (!fixed && (candidate < LINUX_MMAP_BASE ||
                        candidate > LINUX_MMAP_TOP - bytes))
             candidate = LINUX_MMAP_BASE;
-        uint32_t replace_slot = THREAD_LINUX_MMAP_LIMIT;
         uint32_t split_slot = THREAD_LINUX_MMAP_LIMIT;
+        uint64_t fixed_replaced_backed_pages = 0;
         if (no_replace) {
             /* MAP_FIXED_NOREPLACE: never replace anything, and return EEXIST
              * for both tracked mmap regions and kernel-managed ELF/stack
@@ -16889,39 +17673,51 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             if (!gap) X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EEXIST);
         } else if (fixed) {
             uint64_t requested_end = candidate + bytes;
+            int inside_split = 0;
             for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                 thread_linux_mmap_region_t *region = &t->linux_process->mmaps[i];
                 if (!region->pages) continue;
                 uint64_t region_end = region->address + region->pages * PAGE_SIZE;
                 if (candidate >= region_end || region->address >= requested_end)
                     continue;
-                if (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
-                    X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
-                /* Only replace a fully tracked region interval. This keeps
-                 * MAP_FIXED away from ELF images, stacks, and other mappings
-                 * whose ownership is managed by a different kernel path. */
-                if (replace_slot != THREAD_LINUX_MMAP_LIMIT ||
-                    candidate < region->address || requested_end > region_end)
-                    X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
-                replace_slot = i;
-            }
-            if (replace_slot != THREAD_LINUX_MMAP_LIMIT) {
-                thread_linux_mmap_region_t *region =
-                    &t->linux_process->mmaps[replace_slot];
-                uint64_t region_end =
-                    region->address + region->pages * PAGE_SIZE;
-                uint64_t left_pages = (candidate - region->address) / PAGE_SIZE;
-                uint64_t right_pages = (region_end - requested_end) / PAGE_SIZE;
-                if (left_pages && right_pages) {
-                    for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
-                        if (!t->linux_process->mmaps[i].pages && i != slot) {
-                            split_slot = i;
-                            break;
-                        }
-                    }
-                    if (split_slot == THREAD_LINUX_MMAP_LIMIT)
+                uint64_t overlap_start =
+                    candidate > region->address ? candidate : region->address;
+                uint64_t overlap_end =
+                    requested_end < region_end ? requested_end : region_end;
+                if (overlap_end <= overlap_start) continue;
+                if (!(region->flags & THREAD_LINUX_MMAP_LAZY)) {
+                    uint64_t overlap_pages =
+                        (overlap_end - overlap_start) / PAGE_SIZE;
+                    if (fixed_replaced_backed_pages >
+                        UINT64_MAX - overlap_pages)
                         X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
+                    fixed_replaced_backed_pages += overlap_pages;
                 }
+                /* A target strictly inside one region needs a slot for the
+                 * right fragment. A target spanning region boundaries has at
+                 * most a left and a right fragment and no both-sided split. */
+                if (candidate > region->address && requested_end < region_end)
+                    inside_split = 1;
+            }
+            uint64_t bad_page = 0;
+            int target_safe = linux_x86_64_fixed_target_safe(
+                process, t->pml4, candidate, bytes, &bad_page);
+            if (target_safe != 1) {
+                kprintf("linux mmap fixed reject: hint=%lx bytes=%lu flags=%lx reason=%s bad=%lx\n",
+                        candidate, bytes, a4,
+                        target_safe < 0 ? "vmm-query" : "unmanaged-vmm",
+                        bad_page);
+                X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
+            }
+            if (inside_split) {
+                for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+                    if (!t->linux_process->mmaps[i].pages && i != slot) {
+                        split_slot = i;
+                        break;
+                    }
+                }
+                if (split_slot == THREAD_LINUX_MMAP_LIMIT)
+                    X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
             }
         } else {
             int found = 0;
@@ -16950,22 +17746,6 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             }
         }
 
-        /* A lazy reservation installs no page tables, so unlike an ordinary
-         * MAP_FIXED mapping it cannot rely on the VMM rejecting a collision at
-         * mapping time. Refuse to record a reservation that would cover an ELF
-         * image or stack mapping; such a layout needs an explicit loader policy
-         * change instead of silently claiming the range. */
-        if (fixed && lazy_mapping &&
-            replace_slot == THREAD_LINUX_MMAP_LIMIT) {
-            int gap = linux_x86_64_user_gap_state(t->pml4, candidate, bytes);
-            if (gap != 1) X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
-        }
-
-        if (slot == THREAD_LINUX_MMAP_LIMIT &&
-            replace_slot != THREAD_LINUX_MMAP_LIMIT &&
-            process->mmaps[replace_slot].address == candidate &&
-            process->mmaps[replace_slot].pages == pages)
-            slot = replace_slot;
         int can_merge_private = !lazy_mapping && !fixed && !a1 && anonymous &&
             sharing_flags == LINUX_X86_64_MAP_PRIVATE;
         mmap_stage = "regions";
@@ -16976,11 +17756,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
 
         /* mmap_pages tracks backed pages only. Lazy PROT_NONE reservations do
          * not consume the per-process committed-page budget. */
-        uint64_t replaced_backed_pages = 0;
-        if (replace_slot != THREAD_LINUX_MMAP_LIMIT &&
-            !(t->linux_process->mmaps[replace_slot].flags &
-              THREAD_LINUX_MMAP_LAZY))
-            replaced_backed_pages = pages;
+        uint64_t replaced_backed_pages = fixed_replaced_backed_pages;
         mmap_stage = "budget";
         if (process->mmap_pages < replaced_backed_pages ||
             (!lazy_mapping &&
@@ -17100,46 +17876,98 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             map_file = NULL;
         }
         }
-        if (replace_slot != THREAD_LINUX_MMAP_LIMIT) {
-            thread_linux_mmap_region_t *old =
-                &t->linux_process->mmaps[replace_slot];
-            uint64_t old_end = old->address + old->pages * PAGE_SIZE;
+        if (fixed) {
             uint64_t requested_end = candidate + bytes;
-            uint64_t left_pages = (candidate - old->address) / PAGE_SIZE;
-            uint64_t right_pages = (old_end - requested_end) / PAGE_SIZE;
-            int old_lazy =
-                (old->flags & THREAD_LINUX_MMAP_LAZY) != 0;
-            if (!old_lazy &&
-                vmm_unmap_user_owned_pages(t->pml4, candidate, pages) != 0) {
-                if (phys) pmm_free_frames(phys, pages);
-                if (shared_phys) kfree(shared_phys);
-                if (scatter_phys) {
-                    for (uint64_t i = 0; i < pages; ++i)
-                        pmm_free_frames(scatter_phys[i], 1);
-                    kfree(scatter_phys);
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+                thread_linux_mmap_region_t *old =
+                    &t->linux_process->mmaps[i];
+                if (!old->pages) continue;
+                uint64_t old_end = old->address + old->pages * PAGE_SIZE;
+                if (candidate >= old_end || old->address >= requested_end)
+                    continue;
+                uint64_t overlap_start =
+                    candidate > old->address ? candidate : old->address;
+                uint64_t overlap_end =
+                    requested_end < old_end ? requested_end : old_end;
+                uint64_t overlap_pages =
+                    (overlap_end - overlap_start) / PAGE_SIZE;
+                uint64_t left_pages = candidate > old->address
+                    ? (candidate - old->address) / PAGE_SIZE : 0;
+                uint64_t right_pages = requested_end < old_end
+                    ? (old_end - requested_end) / PAGE_SIZE : 0;
+                int old_lazy =
+                    (old->flags & THREAD_LINUX_MMAP_LAZY) != 0;
+                int old_file_shared =
+                    (old->flags & THREAD_LINUX_MMAP_FILE_SHARED) != 0;
+                vfs_file_t *split_backing = NULL;
+                if (left_pages && right_pages && old->backing_file) {
+                    if (vfs_file_retain(old->backing_file) != 0) {
+                        if (phys) pmm_free_frames(phys, pages);
+                        if (shared_phys) kfree(shared_phys);
+                        if (scatter_phys) {
+                            for (uint64_t j = 0; j < pages; ++j)
+                                pmm_free_frames(scatter_phys[j], 1);
+                            kfree(scatter_phys);
+                        }
+                        X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
+                    }
+                    split_backing = old->backing_file;
                 }
-                X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
-            }
-            if (!old_lazy) {
-                if (t->linux_process->mmap_pages < pages)
-                    kpanic("x86-64 MAP_FIXED mmap page accounting underflow");
-                t->linux_process->mmap_pages -= pages;
-            }
-            if (left_pages && right_pages) {
-                thread_linux_mmap_region_t right = *old;
-                old->pages = left_pages;
-                right.address = requested_end;
-                right.pages = right_pages;
-                t->linux_process->mmaps[split_slot] = right;
-                t->linux_process->mmap_count++;
-            } else if (left_pages) {
-                old->pages = left_pages;
-            } else if (right_pages) {
-                old->address = requested_end;
-                old->pages = right_pages;
-            } else {
-                memset(old, 0, sizeof(*old));
-                t->linux_process->mmap_count--;
+                if (!old_lazy) {
+                    int unmap_rc = old_file_shared
+                        ? vmm_unmap_user_range(t->pml4, overlap_start,
+                                               overlap_pages)
+                        : vmm_unmap_user_owned_pages(t->pml4, overlap_start,
+                                                     overlap_pages);
+                    if (unmap_rc != 0) {
+                        if (split_backing) linux_file_release(split_backing);
+                        if (phys) pmm_free_frames(phys, pages);
+                        if (shared_phys) kfree(shared_phys);
+                        if (scatter_phys) {
+                            for (uint64_t j = 0; j < pages; ++j)
+                                pmm_free_frames(scatter_phys[j], 1);
+                            kfree(scatter_phys);
+                        }
+                        X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
+                    }
+                    if (t->linux_process->mmap_pages < overlap_pages)
+                        kpanic("x86-64 MAP_FIXED mmap page accounting underflow");
+                    t->linux_process->mmap_pages -= overlap_pages;
+                }
+                if (left_pages && right_pages) {
+                    if (split_slot == THREAD_LINUX_MMAP_LIMIT) {
+                        if (split_backing) linux_file_release(split_backing);
+                        if (phys) pmm_free_frames(phys, pages);
+                        if (shared_phys) kfree(shared_phys);
+                        if (scatter_phys) {
+                            for (uint64_t j = 0; j < pages; ++j)
+                                pmm_free_frames(scatter_phys[j], 1);
+                            kfree(scatter_phys);
+                        }
+                        X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
+                    }
+                    thread_linux_mmap_region_t right = *old;
+                    right.backing_file = split_backing;
+                    if (right.backing_file)
+                        right.file_offset += requested_end - old->address;
+                    old->pages = left_pages;
+                    right.address = requested_end;
+                    right.pages = right_pages;
+                    t->linux_process->mmaps[split_slot] = right;
+                    t->linux_process->mmap_count++;
+                } else if (left_pages) {
+                    old->pages = left_pages;
+                } else if (right_pages) {
+                    if (old->backing_file)
+                        old->file_offset += requested_end - old->address;
+                    old->address = requested_end;
+                    old->pages = right_pages;
+                } else {
+                    vfs_file_t *release = old->backing_file;
+                    memset(old, 0, sizeof(*old));
+                    t->linux_process->mmap_count--;
+                    if (release) linux_file_release(release);
+                }
             }
         }
         if (!lazy_mapping) {
@@ -17522,114 +18350,199 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (range_end < a1) return (uint64_t)(int64_t)-LINUX_EINVAL;
         thread_linux_process_t *process = t->linux_process;
         uint64_t mmap_flags = linux_mmap_lock_idle(process);
-        int isolate = linux_mmap_isolate_private(process, a1, pages);
-        if (isolate < 0) {
-            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-            return (uint64_t)(int64_t)isolate;
-        }
-        int inside_mapping = 0;
-        int overlaps_mapping = 0;
-        uint32_t mapping_slot = THREAD_LINUX_MMAP_LIMIT;
+        int writable = (a3 & LINUX_X86_64_PROT_WRITE) != 0;
+        int executable = (a3 & LINUX_X86_64_PROT_EXEC) != 0;
+        int materialize = a3 != 0;
+        uint32_t overlap_count = 0;
+        int image_like = 0;
+        int file_shared_denied = 0;
+        uint64_t lazy_pages = 0;
         for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
             thread_linux_mmap_region_t *region = &t->linux_process->mmaps[i];
             if (!region->pages) continue;
             uint64_t region_end = region->address + region->pages * PAGE_SIZE;
-            if (a1 < region_end && range_end > region->address)
-                overlaps_mapping = 1;
-            if (a1 >= region->address && range_end <= region_end) {
-                inside_mapping = 1;
-                mapping_slot = i;
-                break;
+            if (a1 >= region_end || range_end <= region->address) continue;
+            overlap_count++;
+            if ((region->flags & (THREAD_LINUX_MMAP_FILE_SHARED |
+                                  THREAD_LINUX_MMAP_LAZY)) ||
+                !(region->flags & THREAD_LINUX_MMAP_ANONYMOUS))
+                image_like = 1;
+            if (writable &&
+                (region->flags & THREAD_LINUX_MMAP_FILE_SHARED) &&
+                !vfs_file_allows_shared_write(region->backing_file))
+                file_shared_denied = 1;
+            if (region->flags & THREAD_LINUX_MMAP_LAZY) {
+                uint64_t start = a1 > region->address ? a1 : region->address;
+                uint64_t stop = range_end < region_end ? range_end : region_end;
+                if (stop > start) lazy_pages += (stop - start) / PAGE_SIZE;
             }
         }
-        if (inside_mapping && (a3 & LINUX_X86_64_PROT_WRITE) &&
-            (process->mmaps[mapping_slot].flags & THREAD_LINUX_MMAP_FILE_SHARED) &&
-            !vfs_file_allows_shared_write(process->mmaps[mapping_slot].backing_file)) {
-            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-            return (uint64_t)(int64_t)-LINUX_EACCES;
-        }
-        /* mprotect must also work on ELF image and interpreter mappings. They
-         * are created by the loader, not by mmap(), so they have no interval
-         * metadata. The VMM call validates that every page is mapped; only
-         * ranges that are outside all tracked intervals take this path. */
-        if (!inside_mapping && overlaps_mapping) {
-            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
-        }
-        if (inside_mapping &&
-            (process->mmaps[mapping_slot].flags & THREAD_LINUX_MMAP_LAZY)) {
-            thread_linux_mmap_region_t *region =
-                &t->linux_process->mmaps[mapping_slot];
-            if (a3 == 0) {
-                region->prot = 0;
-                process->mmap_generation++;
-                spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-                return 0;
+#define X86_MPROTECT_RETURN(value, reason) do { \
+            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags); \
+            kprintf("linux mprotect failed: address=%lx bytes=%lu prot=%lx regions=%u reason=%s errno=%ld\n", \
+                    a1, pages * PAGE_SIZE, a3, overlap_count, reason, \
+                    (long)(-(int64_t)(value))); \
+            return (uint64_t)(int64_t)(value); \
+        } while (0)
+        if (file_shared_denied)
+            X86_MPROTECT_RETURN((uint64_t)(int64_t)-LINUX_EACCES,
+                                 "file-shared-write");
+        if (materialize && lazy_pages &&
+            !linux_process_memory_budget_ok(process->mmap_pages,
+                                            process->brk_pages, lazy_pages))
+            X86_MPROTECT_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM, "budget");
+        int needed = 0;
+        if (linux_mmap_private_boundary(process, a1)) needed++;
+        if (linux_mmap_private_boundary(process, range_end)) needed++;
+        if (needed && linux_mmap_reserve_slots(process, (uint32_t)needed) != 0)
+            X86_MPROTECT_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM, "slots");
+        if (linux_mmap_split_private_at(process, a1) < 0 ||
+            linux_mmap_split_private_at(process, range_end) < 0)
+            X86_MPROTECT_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM, "split");
+        uint64_t mapped_lazy = 0;
+        if (materialize && lazy_pages) {
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+                thread_linux_mmap_region_t *region =
+                    &t->linux_process->mmaps[i];
+                if (!region->pages ||
+                    !(region->flags & THREAD_LINUX_MMAP_LAZY))
+                    continue;
+                uint64_t region_end =
+                    region->address + region->pages * PAGE_SIZE;
+                if (region->address < a1 || region_end > range_end)
+                    continue;
+                for (uint64_t page = region->address; page < region_end;
+                     page += PAGE_SIZE) {
+                    if (mapped_lazy >= lazy_pages) break;
+                    uint64_t frame = pmm_alloc_user_frames(1);
+                    if (!frame) {
+                        linux_mmap_unmap_lazy_pages(t, a1, range_end);
+                        X86_MPROTECT_RETURN(
+                            (uint64_t)(int64_t)-LINUX_ENOMEM,
+                            "lazy-frame");
+                    }
+                    if (vmm_map_user_owned(t->pml4, page, frame,
+                                           writable) != 0) {
+                        pmm_free_frames(frame, 1);
+                        linux_mmap_unmap_lazy_pages(t, a1, range_end);
+                        X86_MPROTECT_RETURN(
+                            (uint64_t)(int64_t)-LINUX_ENOMEM,
+                            "lazy-map");
+                    }
+                    mapped_lazy++;
+                }
             }
-            /* Linux would leave the pages demand-zero. Materialize the
-             * requested range now; large PROT_NONE reservations stay lazy
-             * until a caller actually makes part of them accessible. */
-            if (!linux_process_memory_budget_ok(
-                    process->mmap_pages, process->brk_pages, pages)) {
-                spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-                return (uint64_t)(int64_t)-LINUX_ENOMEM;
+            if (mapped_lazy != lazy_pages) {
+                linux_mmap_unmap_lazy_pages(t, a1, range_end);
+                X86_MPROTECT_RETURN((uint64_t)(int64_t)-LINUX_EINVAL,
+                                     "lazy-count");
             }
-            int writable = (a3 & LINUX_X86_64_PROT_WRITE) != 0;
-            int executable = (a3 & LINUX_X86_64_PROT_EXEC) != 0;
-            uint64_t mapped = 0;
-            while (mapped < pages) {
-                uint64_t frame = pmm_alloc_user_frames(1);
-                if (!frame) break;
-                if (vmm_map_user_owned(
-                        t->pml4, a1 + mapped * PAGE_SIZE, frame,
-                        writable) != 0) {
-                    pmm_free_frames(frame, 1);
+        }
+        if (materialize) {
+            if (vmm_protect_linux_user_range(t->pml4, a1, pages, writable,
+                                             executable, 1) != 0) {
+                if (lazy_pages)
+                    linux_mmap_unmap_lazy_pages(t, a1, range_end);
+                X86_MPROTECT_RETURN((uint64_t)(int64_t)-LINUX_EINVAL,
+                                     "vmm-protect");
+            }
+        } else if (!lazy_pages) {
+            if (vmm_protect_linux_user_range(t->pml4, a1, pages, 0, 0,
+                                             0) != 0)
+                X86_MPROTECT_RETURN((uint64_t)(int64_t)-LINUX_EINVAL,
+                                     "vmm-protect");
+        } else {
+            uint64_t cursor = a1;
+            int protect_ok = 1;
+            while (cursor < range_end) {
+                uint64_t next_lazy = UINT64_MAX;
+                for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+                    thread_linux_mmap_region_t *region =
+                        &t->linux_process->mmaps[i];
+                    if (!region->pages ||
+                        !(region->flags & THREAD_LINUX_MMAP_LAZY))
+                        continue;
+                    if (region->address >= cursor &&
+                        region->address < range_end &&
+                        region->address < next_lazy)
+                        next_lazy = region->address;
+                }
+                if (next_lazy == UINT64_MAX) {
+                    if (vmm_protect_linux_user_range(
+                            t->pml4, cursor,
+                            (range_end - cursor) / PAGE_SIZE, 0, 0,
+                            0) != 0)
+                        protect_ok = 0;
                     break;
                 }
-                ++mapped;
+                if (next_lazy > cursor &&
+                    vmm_protect_linux_user_range(
+                        t->pml4, cursor,
+                        (next_lazy - cursor) / PAGE_SIZE, 0, 0, 0) != 0) {
+                    protect_ok = 0;
+                    break;
+                }
+                uint64_t lazy_end = 0;
+                for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+                    thread_linux_mmap_region_t *region =
+                        &t->linux_process->mmaps[i];
+                    if (!region->pages ||
+                        !(region->flags & THREAD_LINUX_MMAP_LAZY))
+                        continue;
+                    if (region->address == next_lazy) {
+                        lazy_end = region->address +
+                                   region->pages * PAGE_SIZE;
+                        break;
+                    }
+                }
+                if (!lazy_end || lazy_end <= cursor) {
+                    protect_ok = 0;
+                    break;
+                }
+                cursor = lazy_end;
             }
-            if (mapped != pages) {
-                if (mapped && vmm_unmap_user_owned_pages(
-                        t->pml4, a1, mapped) != 0)
-                    kpanic("linux mprotect: lazy rollback failed");
-                spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-                return (uint64_t)(int64_t)-LINUX_ENOMEM;
-            }
-            if (vmm_protect_linux_user_range(
-                    t->pml4, a1, pages, writable, executable, 1) != 0) {
-                (void)vmm_unmap_user_owned_pages(t->pml4, a1, pages);
-                spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-                return (uint64_t)(int64_t)-LINUX_EINVAL;
-            }
-            if (process->mmap_pages > UINT64_MAX - pages)
+            if (!protect_ok)
+                X86_MPROTECT_RETURN((uint64_t)(int64_t)-LINUX_EINVAL,
+                                     "vmm-protect");
+        }
+        if (materialize && lazy_pages) {
+            if (process->mmap_pages > UINT64_MAX - lazy_pages)
                 kpanic("x86-64 mprotect lazy accounting overflow");
-            process->mmap_pages += pages;
-            region->flags &= ~THREAD_LINUX_MMAP_LAZY;
-            region->prot = (uint32_t)a3;
-            linux_mmap_join_private(process, region);
-            process->mmap_generation++;
-            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-            return 0;
+            process->mmap_pages += lazy_pages;
         }
-        if (vmm_protect_linux_user_range(
-                t->pml4, a1, pages,
-                (a3 & LINUX_X86_64_PROT_WRITE) != 0,
-                (a3 & LINUX_X86_64_PROT_EXEC) != 0, a3 != 0) != 0) {
-            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
-        }
-        if (inside_mapping) {
-            thread_linux_mmap_region_t *region =
-                &t->linux_process->mmaps[mapping_slot];
-            if (a1 == region->address &&
-                range_end == region->address + region->pages * PAGE_SIZE)
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+            thread_linux_mmap_region_t *region = &t->linux_process->mmaps[i];
+            if (!region->pages) continue;
+            uint64_t region_end = region->address + region->pages * PAGE_SIZE;
+            if (a1 >= region_end || range_end <= region->address) continue;
+            if (region->flags & THREAD_LINUX_MMAP_LAZY) {
+                if (materialize) {
+                    region->flags &= ~THREAD_LINUX_MMAP_LAZY;
+                    region->prot = (uint32_t)a3;
+                } else {
+                    region->prot = 0;
+                }
+            } else if (a1 <= region->address &&
+                       range_end >= region_end) {
                 region->prot = (uint32_t)a3;
-            else
+            } else {
                 region->prot = UINT32_MAX;
-            linux_mmap_join_private(process, region);
-            process->mmap_generation++;
+            }
         }
+        for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+            thread_linux_mmap_region_t *region = &t->linux_process->mmaps[i];
+            if (!linux_mmap_is_private_anonymous(region) ||
+                (region->flags & THREAD_LINUX_MMAP_LAZY) ||
+                region->prot == UINT32_MAX)
+                continue;
+            linux_mmap_join_private(process, region);
+        }
+        process->mmap_generation++;
         spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
+        if (image_like || overlap_count > 1)
+            kprintf("linux mprotect: address=%lx bytes=%lu prot=%lx regions=%u result=0\n",
+                    a1, pages * PAGE_SIZE, a3, overlap_count);
+#undef X86_MPROTECT_RETURN
         return 0;
     }
     case LINUX_X86_64_SYS_WRITE: {
@@ -18195,6 +19108,9 @@ int syscall_cleanup_thread_vfs_resources(struct thread *opaque_thread) {
             thread->reap_linux_process = process;
             return 0;
         }
+#if defined(__x86_64__)
+        x86_ldt_free_process(process);
+#endif
         kfree(process->mmaps);
         kfree(process);
     }
@@ -18246,6 +19162,9 @@ void syscall_abandon_thread_vfs_resources(struct thread *opaque_thread) {
         thread->reap_linux_process = process;
         return;
     }
+#if defined(__x86_64__)
+    x86_ldt_free_process(process);
+#endif
     kfree(process->mmaps);
     kfree(process);
     linux_retry_exec_reap(thread);
@@ -20893,6 +21812,9 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
     if (thread && thread->syscall_personality == THREAD_SYSCALL_LINUX_X86_64) {
         int dispatch_without_process_lock = num == OS_LINUX_SYS_SESSION_CREDENTIAL ||
             num == LINUX_X86_64_SYS_PRCTL ||
+            /* modify_ldt serializes its per-mm LDT allocation/update with
+             * linux_process->lock itself. */
+            num == LINUX_X86_64_SYS_MODIFY_LDT ||
             num == LINUX_X86_64_SYS_SCHED_YIELD ||
             num == LINUX_X86_64_SYS_IOCTL ||
             /* These operations can wait for a sibling's VM or VFS work. */
@@ -20902,6 +21824,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             num == LINUX_X86_64_SYS_ACCESS ||
             num == LINUX_X86_64_SYS_FACCESSAT || num == LINUX_X86_64_SYS_FACCESSAT2 ||
             num == LINUX_X86_64_SYS_READLINK || num == LINUX_X86_64_SYS_READLINKAT ||
+            num == LINUX_X86_64_SYS_SYMLINK || num == LINUX_X86_64_SYS_SYMLINKAT ||
             num == LINUX_X86_64_SYS_STAT || num == LINUX_X86_64_SYS_STATFS ||
             /* These operations can wait for VFS or socket work. Their
              * descriptor snapshots and updates take the process lock locally. */

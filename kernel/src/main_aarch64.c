@@ -16,6 +16,7 @@
 #include "rng.h"
 #include "sched/sched.h"
 #include "sched/smp_progress_selftest.h"
+#include "sched/process_metrics_selftest.h"
 #include "serial.h"
 #include "stack_guard.h"
 #include "smp.h"
@@ -28,6 +29,7 @@
 #include "storage/lwext4_vfs.h"
 #include "storage/module_vfs.h"
 #include "storage/null_vfs.h"
+#include "storage/tmpfs_vfs.h"
 #include "storage/vfs.h"
 #include "storage/storage_smp_selftest.h"
 #include "arch/aarch64/fdt.h"
@@ -1423,6 +1425,10 @@ void kmain(void) {
     } else {
         kprintf("storage: no valid fs:fat-demo module; continuing without root volume\n");
     }
+    if (tmpfs_vfs_mount("/tmp") == 0)
+        kprintf("storage: AArch64 tmpfs mounted at /tmp\n");
+    else
+        kprintf("storage: AArch64 tmpfs /tmp mount failed; root FAT /tmp remains\n");
     const char *ext_image = 0;
     uint64_t ext_size = 0;
     if (boot_module_find("fs:ext-demo", &ext_image, &ext_size) == 0 &&
@@ -1463,6 +1469,7 @@ void kmain(void) {
         kprintf("storage: AArch64 lwext4 SMP file check skipped (no ext volume)\n");
     else
         kpanic("AArch64 lwext4 SMP file operation check failed");
+    sched_process_metrics_selftest();
     if (lwip_service_start() == 0)
         kprintf("network: lwIP NO_SYS core and loopback service started\n");
     else

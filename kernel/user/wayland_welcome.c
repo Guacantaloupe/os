@@ -5104,6 +5104,21 @@ static int welcome_task_manager_refresh(welcome_app_t *app) {
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  have_processes ? "NO PROCESSES" : "NO GUI APPLICATIONS");
     }
+    if (have_processes) {
+        /* Stable per-row observation line for the Task Manager QEMU gate.
+         * CPU ticks are scheduler ticks, pages are present user mappings. */
+        for (uint32_t i = 0; i < merged_count; ++i) {
+            const welcome_task_record_t *record = &app->task_records[i];
+            if (!record->has_process) continue;
+            printf("Task Manager: metrics instance=%lu cpu_ticks=%lu "
+                   "threads=%u pages=%lu flags=%u name=%s\n",
+                   record->instance_id, record->cpu_ticks,
+                   record->thread_count, record->memory_pages,
+                   record->metric_flags,
+                   welcome_task_manager_record_name(record));
+        }
+        fflush(stdout);
+    }
     return 0;
 }
 
@@ -5194,6 +5209,8 @@ static int welcome_task_manager_process_terminate(
     (void)welcome_task_manager_refresh(app);
     snprintf(app->desktop_status, sizeof(app->desktop_status),
              "PROCESS ENDED");
+    puts("Task Manager: process ended");
+    fflush(stdout);
     return 0;
 }
 
@@ -5209,6 +5226,8 @@ static int welcome_task_manager_force_quit(welcome_app_t *app) {
         app->task_confirm_instance_id = 0;
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  "CANNOT END TASK MANAGER");
+        puts("Task Manager: termination refused self");
+        fflush(stdout);
         return -1;
     }
     if (record->has_process &&
@@ -5216,6 +5235,8 @@ static int welcome_task_manager_force_quit(welcome_app_t *app) {
         app->task_confirm_instance_id = 0;
         snprintf(app->desktop_status, sizeof(app->desktop_status),
                  "SYSTEM SERVICE PROTECTED");
+        puts("Task Manager: termination refused service");
+        fflush(stdout);
         return -1;
     }
     if (app->task_confirm_instance_id != record->instance_id) {
@@ -5256,6 +5277,8 @@ static int welcome_task_manager_force_quit(welcome_app_t *app) {
     (void)welcome_task_manager_refresh(app);
     snprintf(app->desktop_status, sizeof(app->desktop_status),
              "APP FORCE QUIT");
+    puts("Task Manager: app force quit");
+    fflush(stdout);
     return 0;
 }
 

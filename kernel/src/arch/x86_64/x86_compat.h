@@ -17,10 +17,15 @@ typedef struct x86_compat_syscall_frame {
  * callers (CS=0x23) and 64-bit callers that use a low 32-bit stack (CS=0x33,
  * as Wine's new WoW64 alloc_fs_sel does). The dispatcher updates frame->rax
  * with the result; the assembly entry restores every register and IRETQs to
- * the recorded frame. Implemented: getpid, exit, set_thread_area and
- * get_thread_area (GDT TLS slots 12..14). modify_ldt/LDT is not implemented
- * yet; it returns -ENOSYS. */
+ * the recorded frame. Implemented: getpid, exit, modify_ldt, set_thread_area
+ * and get_thread_area (GDT TLS slots 12..14). */
 void x86_compat_int80_dispatch(x86_compat_syscall_frame_t *frame);
+
+struct thread;
+/* Complete a queued signal after an int 0x80 syscall; enters a 64-bit handler
+ * or terminates the group and therefore may not return. */
+void linux_x86_64_compat_int80_complete(struct thread *thread,
+                                         x86_compat_syscall_frame_t *frame);
 
 /* Ring-3 compatibility tests. Phase 1 enters a low-address 32-bit code page
  * through iretq, executes 32-bit instructions, checks int 0x80/getpid round

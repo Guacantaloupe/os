@@ -1,5 +1,5 @@
 param(
-    [ValidateSet('console-only', 'xwayland-gui')]
+    [ValidateSet('console-only', 'xwayland-gui', 'wayland-gui')]
     [string]$Profile = 'console-only',
     [string]$OutputDirectory = 'build/wine-wow64',
     [switch]$RunWslBuild,

@@ -135,6 +135,12 @@ int vmm_protect_windows_user_range(uint64_t root, uint64_t virt,
                                    int executable, int user_accessible);
 #endif
 uint64_t vmm_user_owned_page_count(void);
+/* Count present user leaf pages in one user address space. This includes
+ * private/owned pages, shared MemoryObject mappings, and device/user mappings;
+ * large user pages contribute their full span. The caller must keep the
+ * address space alive (for a live thread group, holding the scheduler lock is
+ * sufficient). Returns zero for the kernel or an invalid root. */
+uint64_t vmm_user_mapped_pages(uint64_t root);
 /* Kernel copy between owned mappings, including pages protected from users. */
 int vmm_copy_user_owned_bytes(uint64_t pml4, uint64_t dst, uint64_t src,
                               uint64_t length);

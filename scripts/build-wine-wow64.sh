@@ -67,7 +67,7 @@ done
 [ -f "$ARCHIVE" ] || die "source archive not found: $ARCHIVE"
 [ -f "$ARGS_FILE" ] || die "configure arguments file not found: $ARGS_FILE"
 case "$PROFILE" in
-    console-only|xwayland-gui) ;;
+    console-only|xwayland-gui|wayland-gui) ;;
     *) die "unsupported profile: $PROFILE" ;;
 esac
 
@@ -205,6 +205,12 @@ done
 if [ "$PROFILE" = "xwayland-gui" ]; then
     find "$STAGE_PREFIX/lib/wine" -type f -name 'winex11.so' -print -quit | grep -q . || \
         die "xwayland-gui profile was requested but winex11.so was not built"
+fi
+if [ "$PROFILE" = "wayland-gui" ]; then
+    find "$STAGE_PREFIX/lib/wine" -type f -name 'winewayland.so' -print -quit | grep -q . || \
+        die "wayland-gui profile was requested but winewayland.so was not built"
+    find "$STAGE_PREFIX/lib/wine" -type f -name 'winex11.so' -print -quit | grep -q . && \
+        die "wayland-gui profile unexpectedly built winex11.so; review the configure profile"
 fi
 
 # Record the ELF dependency closure. The package verification step must
