@@ -2197,6 +2197,10 @@ static void module_clear_driver_context(driver_compat_windows_module_t *module) 
     for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i)
         context->namespace_links[i] =
             (driver_compat_windows_symbolic_link_entry_t){0};
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX; ++i)
+        context->registry_key_handles[i] =
+            (driver_compat_windows_registry_key_handle_t){0};
 }
 
 static int module_namespace_links_present(
