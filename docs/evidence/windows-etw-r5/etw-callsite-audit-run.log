@@ -1,0 +1,9 @@
+processed 40/248 ETW-importing drivers
+processed 80/248 ETW-importing drivers
+processed 120/248 ETW-importing drivers
+processed 160/248 ETW-importing drivers
+processed 200/248 ETW-importing drivers
+processed 240/248 ETW-importing drivers
+summary: {"EtwRegister": {"branches_on_status": 230, "return_ignored_or_clobbered": 157, "stores_status_register": 2}, "EtwSetInformation": {"return_ignored_or_clobbered": 186}, "EtwUnregister": {"branches_on_status": 4, "return_ignored_or_clobbered": 654, "stores_status_register": 1}, "EtwWriteTransfer": {"return_ignored_or_clobbered": 652, "stores_status_register": 3}}
+wrote build\etw-callsite-audit-full.json
+exit=0

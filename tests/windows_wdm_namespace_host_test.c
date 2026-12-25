@@ -175,7 +175,7 @@ int main(int argc, char **argv) {
     dctx.bar_index = UINT32_MAX;
     dctx.dma_broker_cap_handle = UINT32_MAX;
     dctx.dma_address_bits = 32U;
-    CHECK(dctx.abi_version == 28U);
+    CHECK(dctx.abi_version == 29U);
     CHECK(driver_compat_windows_shim_binding_set_driver_context(
               &binding, &dctx) == 0);
 

@@ -2201,6 +2201,10 @@ static void module_clear_driver_context(driver_compat_windows_module_t *module) 
          i < DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX; ++i)
         context->registry_key_handles[i] =
             (driver_compat_windows_registry_key_handle_t){0};
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_ETW_REG_MAX; ++i)
+        context->etw_registrations[i] =
+            (driver_compat_windows_etw_registration_t){0};
 }
 
 static int module_namespace_links_present(
