@@ -4018,6 +4018,43 @@ fail:
     return 0;
 }
 
+#define WINDOWS_APC_LEVEL_IRQL 1U
+
+/* VOID routines: on invalid IRQL or unbalanced Leave fail closed via -1
+ * hostcall rejection (DBT HOSTCALL_REJECTED guest fault) instead of touching
+ * counters. No pending APCs are delivered on depth reaching zero because this
+ * DBT sandbox has no APC delivery engine. */
+static int shim_ke_enter_critical_region(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    (void)guest;
+    if (!context || !return_value) return -1;
+    if (context->current_irql > WINDOWS_APC_LEVEL_IRQL ||
+        context->critical_region_depth >=
+            DRIVER_COMPAT_WINDOWS_CRIT_REGION_MAX_DEPTH)
+        return -1;
+    context->critical_region_depth++;
+    *return_value = 0U;
+    return 0;
+}
+
+static int shim_ke_leave_critical_region(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    (void)guest;
+    if (!context || !return_value) return -1;
+    if (context->current_irql > WINDOWS_APC_LEVEL_IRQL ||
+        context->critical_region_depth == 0U)
+        return -1;
+    context->critical_region_depth--;
+    *return_value = 0U;
+    return 0;
+}
+
 static int shim_io_create_symbolic_link(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -5087,6 +5124,10 @@ static int windows_driver_context_valid(
     if (!registry_key_handles_valid(context)) return 0;
     if (!etw_registrations_valid(context)) return 0;
     if (!dbg_trace_valid(context)) return 0;
+    if (context->critical_region_depth >
+            DRIVER_COMPAT_WINDOWS_CRIT_REGION_MAX_DEPTH ||
+        context->critical_region_reserved)
+        return 0;
     return 1;
 }
 
@@ -9498,6 +9539,12 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      shim_mm_get_system_routine_address},
     {"DbgPrintEx", sizeof("DbgPrintEx") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_DBG_PRINT_EX, shim_dbg_print_ex},
+    {"KeEnterCriticalRegion", sizeof("KeEnterCriticalRegion") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_KE_ENTER_CRITICAL_REGION,
+     shim_ke_enter_critical_region},
+    {"KeLeaveCriticalRegion", sizeof("KeLeaveCriticalRegion") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_KE_LEAVE_CRITICAL_REGION,
+     shim_ke_leave_critical_region},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,

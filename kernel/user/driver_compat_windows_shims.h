@@ -54,7 +54,7 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 30U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 31U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX 16U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX 128U
@@ -205,6 +205,8 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_SHIM_MM_GET_SYSTEM_ROUTINE_ADDRESS =
         0x57494E6DU,
     DRIVER_COMPAT_WINDOWS_SHIM_DBG_PRINT_EX = 0x57494E6EU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_ENTER_CRITICAL_REGION = 0x57494E6FU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_LEAVE_CRITICAL_REGION = 0x57494E70U,
 } driver_compat_windows_builtin_shim_id_t;
 
 typedef int (*driver_compat_windows_shim_handler_t)(
@@ -611,7 +613,13 @@ typedef struct {
     uint32_t dbg_trace_reserved; /* must be zero */
     driver_compat_windows_dbg_trace_entry_t
         dbg_trace[DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS];
+    /* Per-runner single guest thread normal-kernel/user APC disable depth
+     * (critical-region bookkeeping only; no APC delivery engine in DBT). */
+    uint32_t critical_region_depth;
+    uint32_t critical_region_reserved;
 } driver_compat_windows_driver_context_t;
+
+#define DRIVER_COMPAT_WINDOWS_CRIT_REGION_MAX_DEPTH 64U
 
 typedef struct {
     uint64_t magic;

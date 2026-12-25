@@ -137,9 +137,9 @@ int main(int argc, char **argv) {
     dctx.bar_index = UINT32_MAX;
     dctx.dma_broker_cap_handle = UINT32_MAX;
     dctx.dma_address_bits = 32U;
-    CHECK(dctx.abi_version == 30U);
+    CHECK(dctx.abi_version == 31U);
 
-    bad = dctx; bad.abi_version = 29U;
+    bad = dctx; bad.abi_version = 30U;
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&b_bad, &bad) != 0);
     bad = dctx; bad.dbg_trace_head = 4U;
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&b_bad, &bad) != 0);
@@ -151,7 +151,7 @@ int main(int argc, char **argv) {
     bad.dbg_trace[0].active = 1U; bad.dbg_trace[0].length_chars = 1U;
     bad.dbg_trace[0].text[0] = 0x01; /* non-printable in ring */
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&b_bad, &bad) != 0);
-    puts("PASS HOST context ABI 30 and DbgPrint ring invariants validated");
+    puts("PASS HOST context ABI 31 and DbgPrint ring invariants validated");
 
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&binding, &dctx) == 0);
     CHECK(driver_compat_windows_module_load(&module, &binding, inst, gstore, cap,
