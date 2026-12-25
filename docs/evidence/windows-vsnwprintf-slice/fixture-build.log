@@ -1,0 +1,8 @@
+﻿source: tests/fixtures/windows_wdm_vsnwprintf_driver.c
+
+variant wdm_vsnw audit: wdm_vsnw.sys: 4 imports; 4 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!_vsnwprintf: registered import; runtime semantics remain profile-limited
+variant wdm_vsnw sha256: 8b05ceb196a0f6ae9b2ff174579ca7e23fac12299290a270c4776dbe2541e479

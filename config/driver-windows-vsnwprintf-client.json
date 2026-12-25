@@ -1,0 +1,20 @@
+{
+  "id": 65181,
+  "name": "win-vsnwprintf",
+  "image_module": "driver:windows-vsnwprintf-client",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "endpoint_manifest",
+      "rights": ["read", "write"],
+      "arg0": 65180,
+      "arg1": 1
+    },
+    {
+      "type": "mem_broker",
+      "rights": ["write", "grant"],
+      "arg0": 4
+    }
+  ]
+}
