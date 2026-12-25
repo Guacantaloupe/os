@@ -1,0 +1,16 @@
+Built wdm_ansi: SHA-256 d8034133246bef600f6a0e4e7222740e5bff49d0c1413e70fd561c50b0bdb661
+Built wdm_ansi_neg1: SHA-256 45536da947aa67b0d62634ada3a360038bfafc9ae5b1a1284e9659301029e960
+Built wdm_ansi_neg2: SHA-256 bdffcdea6680e0b633b8d6d0386f5c39279b1c3c74bb1315c7d1e79bf1e83f53
+Built wdm_ansi_neg3: SHA-256 ec3568b193d33429cfc4ddc88807220d1762323606328f2c0e22ef6019429138
+PASS HOST RtlInitAnsiString positive bytes/empty/NULL/overlap/DISPATCH-IRQL cases
+PASS HOST negative read-only DestinationString (PE header page) (HOSTCALL_REJECTED, destination unchanged)
+PASS HOST negative NULL DestinationString (HOSTCALL_REJECTED, destination unchanged)
+PASS HOST negative unmapped DestinationString (HOSTCALL_REJECTED, destination unchanged)
+PASS HOST negative unmapped SourceString (HOSTCALL_REJECTED, destination unchanged)
+PASS HOST negative wrapping SourceString near UINT64_MAX (HOSTCALL_REJECTED, destination unchanged)
+PASS HOST negative Length=65535 would overflow MaximumLength USHORT (HOSTCALL_REJECTED, destination unchanged)
+PASS HOST negative unterminated SourceString hits unmapped hole after readable prefix (HOSTCALL_REJECTED, destination unchanged)
+PASS HOST negative IRQL 3 exceeds WDK DISPATCH_LEVEL max (HOSTCALL_REJECTED, destination unchanged)
+PASS HOST MmGetSystemRoutineAddress whitelist unchanged for RtlInitAnsiString
+RtlInitAnsiString HOST model checks passed (not OS runtime evidence)
+host_exit=0
