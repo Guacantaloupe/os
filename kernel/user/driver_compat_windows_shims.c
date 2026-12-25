@@ -791,6 +791,283 @@ static int shim_rtl_init_ansi_string(
     return 0;
 }
 
+#define WINDOWS_VSNWPRINTF_MAX_CCH 1024U
+#define WINDOWS_VSNWPRINTF_MAX_FMT_UNITS 1024U
+#define WINDOWS_VSNWPRINTF_MAX_STR_UNITS 256U
+#define WINDOWS_VSNWPRINTF_MAX_ARG_SLOTS 16U
+#define WINDOWS_VSNWPRINTF_MAX_WIDTH 64U
+
+static int vsnw_read_u16(const driver_compat_x64_instance_t *guest,
+                         uint64_t addr, uint16_t *out) {
+    uint8_t b[2];
+    if (!addr || addr > UINT64_MAX - 2U ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, addr, 2U, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, addr, b, 2U) != 0)
+        return -1;
+    *out = (uint16_t)(b[0] | ((uint16_t)b[1] << 8));
+    return 0;
+}
+
+static int vsnw_fmt_peek(const driver_compat_x64_instance_t *guest,
+                         uint64_t fmt_base, uint32_t pos, uint16_t *out) {
+    if (pos > WINDOWS_VSNWPRINTF_MAX_FMT_UNITS) return -1;
+    return vsnw_read_u16(guest, fmt_base + (uint64_t)pos * 2U, out);
+}
+
+static int vsnw_vararg_slot(const driver_compat_x64_instance_t *guest,
+                            uint64_t arg_list, uint32_t *slots_used,
+                            uint64_t *value_out) {
+    uint8_t b[8];
+    uint32_t k;
+    uint64_t addr;
+    if (!arg_list || arg_list > UINT64_MAX - 136ULL ||
+        *slots_used >= WINDOWS_VSNWPRINTF_MAX_ARG_SLOTS)
+        return -1;
+    k = *slots_used;
+    addr = arg_list + (uint64_t)k * 8U;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, addr, sizeof(b), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, addr, b, sizeof(b)) != 0)
+        return -1;
+    *value_out = read_u64(b);
+    (*slots_used)++;
+    return 0;
+}
+
+/* Returns 1 once out_len reaches limit (caller treats as truncation), 0 otherwise. */
+static int vsnw_emit(uint16_t *out, uint32_t *out_len, uint32_t limit,
+                     uint16_t ch) {
+    if (*out_len >= limit) return 1;
+    out[(*out_len)++] = ch;
+    return *out_len >= limit ? 1 : 0;
+}
+
+static int vsnw_emit_spaces(uint16_t *out, uint32_t *out_len, uint32_t limit,
+                            uint32_t count, uint16_t ch) {
+    for (uint32_t i = 0; i < count; ++i)
+        if (vsnw_emit(out, out_len, limit, ch) != 0) return 1;
+    return 0;
+}
+
+static int vsnw_emit_uint(uint16_t *out, uint32_t *out_len, uint32_t limit,
+                          uint32_t width, int left_align, int zero_pad,
+                          int negative, uint64_t mag, uint32_t base,
+                          int upper, uint32_t min_digits) {
+    uint16_t digits[24];
+    uint32_t nd = 0, sig_digits, clen, pad;
+    do {
+        uint32_t rem = (uint32_t)(mag % base);
+        digits[nd++] = (uint16_t)(rem < 10U ? ('0' + rem)
+                           : ((upper ? 'A' : 'a') + (rem - 10U)));
+        mag /= base;
+    } while (mag != 0ULL);
+
+    sig_digits = nd < min_digits ? min_digits : nd;
+    clen = sig_digits + (negative ? 1U : 0U);
+    pad = width > clen ? width - clen : 0U;
+
+    if (!left_align && !zero_pad &&
+        vsnw_emit_spaces(out, out_len, limit, pad, ' ') != 0)
+        return 1;
+    if (negative && vsnw_emit(out, out_len, limit, '-') != 0) return 1;
+    if (!left_align && zero_pad &&
+        vsnw_emit_spaces(out, out_len, limit, pad, '0') != 0)
+        return 1;
+    if (vsnw_emit_spaces(out, out_len, limit, sig_digits - nd, '0') != 0)
+        return 1;
+    while (nd)
+        if (vsnw_emit(out, out_len, limit, digits[--nd]) != 0) return 1;
+    if (left_align &&
+        vsnw_emit_spaces(out, out_len, limit, pad, ' ') != 0)
+        return 1;
+    return 0;
+}
+
+/* _vsnwprintf (int, guest CRT va_list pointer in R9): approved bounded subset
+ * (D1-D7 proposal A + %p). Returns wide units written excluding NUL on fit;
+ * -1 on truncation, unsupported/bad input or Count outside [1, MAX_CCH], via
+ * *return_value WITHOUT hostcall rejection. Atomic commit from host stack
+ * buffer: errors never modify guest String; truncation writes exactly Count
+ * u16 without NUL. No pool allocation, no guest errno or source writes. */
+static int shim_vsnwprintf(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)operation_context;
+    uint16_t out[WINDOWS_VSNWPRINTF_MAX_CCH];
+    uint64_t string_addr, format_addr, arg_list, count;
+    uint32_t out_len = 0, pos = 0, slots_used = 0, limit;
+
+    if (!guest || !return_value) return -1;
+    *return_value = (uint64_t)(int64_t)-1;
+
+    count = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    string_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    format_addr = guest->gpr[DRIVER_COMPAT_X64_R8];
+    arg_list = guest->gpr[DRIVER_COMPAT_X64_R9];
+    if (count == 0U || count > WINDOWS_VSNWPRINTF_MAX_CCH) return 0;
+    limit = (uint32_t)count;
+    if (!string_addr || !format_addr ||
+        format_addr > UINT64_MAX -
+                          ((uint64_t)WINDOWS_VSNWPRINTF_MAX_FMT_UNITS + 2ULL) * 2ULL)
+        return 0;
+
+    for (;;) {
+        uint16_t c = 0, p = 0;
+        uint32_t left_align = 0, zero_pad = 0, width = 0, len_mod = 0;
+        if (vsnw_fmt_peek(guest, format_addr, pos, &c) != 0) goto fail;
+        if (c == 0U) break;
+        pos++;
+        if (c != '%') {
+            if (vsnw_emit(out, &out_len, limit, c) != 0) goto truncated;
+            continue;
+        }
+        if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0 || p == 0U) goto fail;
+        if (p == '%') {
+            pos++;
+            if (vsnw_emit(out, &out_len, limit, '%') != 0) goto truncated;
+            continue;
+        }
+
+        for (;;) {
+            if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0 || p == 0U)
+                goto fail;
+            if (p == '-') { left_align = 1U; pos++; }
+            else if (p == '0') { zero_pad = 1U; pos++; }
+            else break;
+        }
+        for (;;) {
+            if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0) goto fail;
+            if (p < '0' || p > '9') break;
+            width = width * 10U + (uint32_t)(p - '0');
+            if (width > WINDOWS_VSNWPRINTF_MAX_WIDTH) goto fail;
+            pos++;
+        }
+        if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0) goto fail;
+        if (p == 'l') {
+            pos++;
+            if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0) goto fail;
+            if (p == 'l') { len_mod = 2U; pos++; }
+            else len_mod = 1U;
+        } else if (p == 'I') {
+            uint16_t p1 = 0, p2 = 0;
+            if (vsnw_fmt_peek(guest, format_addr, pos + 1U, &p1) != 0 ||
+                vsnw_fmt_peek(guest, format_addr, pos + 2U, &p2) != 0)
+                goto fail;
+            if (p1 != '6' || p2 != '4') goto fail;
+            len_mod = 2U;
+            pos += 3U;
+        }
+        if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0 || p == 0U) goto fail;
+        pos++;
+
+        if (p == 's') {
+            uint64_t raw = 0, sp;
+            uint16_t sbuf[WINDOWS_VSNWPRINTF_MAX_STR_UNITS];
+            uint32_t slen = 0, spad;
+            int sterm = 0;
+            if (len_mod == 2U) goto fail;
+            if (vsnw_vararg_slot(guest, arg_list, &slots_used, &raw) != 0)
+                goto fail;
+            sp = raw;
+            if (!sp || sp > UINT64_MAX -
+                                    (uint64_t)WINDOWS_VSNWPRINTF_MAX_STR_UNITS * 2U)
+                goto fail;
+            for (uint32_t k = 0; k < WINDOWS_VSNWPRINTF_MAX_STR_UNITS; ++k) {
+                uint16_t su = 0;
+                if (vsnw_read_u16(guest, sp + (uint64_t)k * 2U, &su) != 0)
+                    goto fail;
+                if (su == 0U) { sterm = 1; break; }
+                sbuf[slen++] = su;
+            }
+            if (!sterm) goto fail;
+            spad = width > slen ? width - slen : 0U;
+            if (!left_align &&
+                vsnw_emit_spaces(out, &out_len, limit, spad, ' ') != 0)
+                goto truncated;
+            for (uint32_t i = 0; i < slen; ++i)
+                if (vsnw_emit(out, &out_len, limit, sbuf[i]) != 0)
+                    goto truncated;
+            if (left_align &&
+                vsnw_emit_spaces(out, &out_len, limit, spad, ' ') != 0)
+                goto truncated;
+            continue;
+        }
+
+        if (p == 'c' || p == 'p' ||
+            p == 'd' || p == 'i' || p == 'u' || p == 'x' || p == 'X') {
+            uint64_t raw = 0, mag = 0;
+            uint32_t base = 10U, min_digits = 0U;
+            int negative = 0, upper = 0;
+            if ((p == 'c' || p == 'p') && len_mod != 0U) goto fail;
+            if (vsnw_vararg_slot(guest, arg_list, &slots_used, &raw) != 0)
+                goto fail;
+            if (p == 'c') {
+                if (vsnw_emit(out, &out_len, limit, (uint16_t)(raw & 0xFFFFU)) != 0)
+                    goto truncated;
+                continue;
+            }
+            if (p == 'p') {
+                mag = raw; base = 16U; upper = 1; min_digits = 16U;
+            } else if (p == 'd' || p == 'i') {
+                if (len_mod == 2U) {
+                    int64_t sv = (int64_t)raw;
+                    negative = sv < 0 ? 1 : 0;
+                    mag = negative ? (0ULL - raw) : raw;
+                } else {
+                    uint32_t v32 = (uint32_t)(raw & 0xFFFFFFFFULL);
+                    int32_t sv32 = (int32_t)v32;
+                    negative = sv32 < 0 ? 1 : 0;
+                    mag = negative ? (uint64_t)(0U - v32) : (uint64_t)v32;
+                }
+            } else {
+                if (len_mod == 2U) mag = raw;
+                else mag = (uint64_t)(uint32_t)(raw & 0xFFFFFFFFULL);
+                if (p == 'x' || p == 'X') {
+                    base = 16U;
+                    upper = p == 'X' ? 1 : 0;
+                }
+            }
+            if (vsnw_emit_uint(out, &out_len, limit, width, (int)left_align,
+                               (int)zero_pad, negative, mag, base, upper,
+                               min_digits) != 0)
+                goto truncated;
+            continue;
+        }
+        goto fail;
+    }
+
+    out[out_len] = 0U;
+    {
+        uint32_t commit_bytes = (out_len + 1U) * 2U;
+        if (!string_addr || string_addr > UINT64_MAX - commit_bytes ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, string_addr, commit_bytes, DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+            driver_compat_x64_guest_copy_to(guest, string_addr, out,
+                                            commit_bytes) != 0)
+            goto fail;
+        *return_value = (uint64_t)out_len;
+        return 0;
+    }
+
+truncated:
+    {
+        uint32_t trunc_bytes = limit * 2U;
+        if (!string_addr || string_addr > UINT64_MAX - trunc_bytes ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, string_addr, trunc_bytes, DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+            driver_compat_x64_guest_copy_to(guest, string_addr, out,
+                                            trunc_bytes) != 0)
+            goto fail;
+        *return_value = (uint64_t)(int64_t)-1;
+        return 0;
+    }
+
+fail:
+    *return_value = (uint64_t)(int64_t)-1;
+    return 0;
+}
+
 static int read_guest_unicode_string(
     const driver_compat_x64_instance_t *guest, uint64_t address,
     windows_guest_unicode_string_t *string_out) {
@@ -9691,6 +9968,8 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      sizeof("RtlInitAnsiString") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_RTL_INIT_ANSI_STRING,
      shim_rtl_init_ansi_string},
+    {"_vsnwprintf", sizeof("_vsnwprintf") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_VSNWPRINTF, shim_vsnwprintf},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
