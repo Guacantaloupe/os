@@ -1735,6 +1735,75 @@ static int shim_ex_free_pool_with_tag(
         guest, address, (uint32_t)tag_argument);
 }
 
+/* RtlFreeUnicodeString (VOID, PASSIVE_LEVEL): frees only a proven live guest
+ * pool block base recorded in the host-owned heap_allocations table. Stack,
+ * static, interior, foreign and stale pointers fail closed via -1 hostcall
+ * rejection BEFORE any pool or UNICODE_STRING mutation. Length/MaximumLength
+ * are never used to read Buffer. On success Buffer block is freed and the
+ * 16-byte UNICODE_STRING is cleared to {0, 0, NULL} per Windows semantics. */
+static int shim_rtl_free_unicode_string(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    uint64_t us_addr, buffer = 0;
+    uint8_t us_bytes[16];
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql != 0U) return -1;
+
+    us_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    if (!us_addr || (us_addr & 1U) || us_addr > UINT64_MAX - 16U ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, us_addr, sizeof(us_bytes), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, us_addr, sizeof(us_bytes), DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_from(guest, us_addr, us_bytes,
+                                          sizeof(us_bytes)) != 0)
+        return -1;
+
+    buffer = read_u64(us_bytes + 8U);
+    if (!buffer) {
+        uint8_t zero_us[16] = {0};
+        return driver_compat_x64_guest_copy_to(guest, us_addr, zero_us,
+                                               sizeof(zero_us)) == 0 ? 0 : -1;
+    }
+
+    if (windows_storport_pool_allocation_find(context, buffer, 0))
+        return -1;
+    if (buffer == context->bus_driver_object ||
+        buffer == context->physical_device_object ||
+        buffer == context->attached_device_object)
+        return -1;
+    if (context->driver_object &&
+        windows_driver_owns_device(guest, context->driver_object, buffer, 0) != 0)
+        return -1;
+
+    if (buffer > UINT32_MAX ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return -1;
+    uint32_t found_index = guest->heap_allocation_count;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        if (guest->heap_allocations[i].guest_offset == (uint32_t)buffer) {
+            found_index = i;
+            break;
+        }
+    }
+    if (found_index >= guest->heap_allocation_count) return -1;
+
+    uint64_t block_start = guest->heap_allocations[found_index].guest_offset;
+    uint64_t block_end = block_start + guest->heap_allocations[found_index].size;
+    if (us_addr < block_end && (us_addr + 16U) > block_start) return -1;
+
+    int freed = driver_compat_x64_guest_heap_free(guest, buffer);
+    if (freed != 0) return -1;
+
+    uint8_t zero_us[16] = {0};
+    return driver_compat_x64_guest_copy_to(guest, us_addr, zero_us,
+                                           sizeof(zero_us)) == 0 ? 0 : -1;
+}
+
 static int shim_ex_free_pool(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -9545,6 +9614,10 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
     {"KeLeaveCriticalRegion", sizeof("KeLeaveCriticalRegion") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_KE_LEAVE_CRITICAL_REGION,
      shim_ke_leave_critical_region},
+    {"RtlFreeUnicodeString",
+     sizeof("RtlFreeUnicodeString") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_FREE_UNICODE_STRING,
+     shim_rtl_free_unicode_string},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
