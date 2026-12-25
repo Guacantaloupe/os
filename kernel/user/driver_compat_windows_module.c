@@ -310,12 +310,24 @@ int driver_compat_windows_module_load(
         return -1;
 
     binding_copy = *binding;
-    if (driver_compat_windows_pe_load(
+    static const uint32_t mgsra_allowlist_shim_ids[] = {
+        DRIVER_COMPAT_WINDOWS_SHIM_RTL_GET_VERSION,
+        DRIVER_COMPAT_WINDOWS_SHIM_KE_GET_CURRENT_IRQL,
+    };
+    int use_mgsra_prealloc =
+        binding_copy.profile_id ==
+        DRIVER_COMPAT_WINDOWS_PROFILE_NT_IO_DEVICE_10_0_26100_9974_V2;
+    if (driver_compat_windows_pe_load_ex(
             instance, guest_storage, guest_storage_capacity,
             boundary_storage, boundary_storage_capacity, file_image,
             file_size, binding_copy.profile_id,
             driver_compat_windows_shim_resolve, &binding_copy,
-            &entry_rva) != 0)
+            &entry_rva,
+            use_mgsra_prealloc ? mgsra_allowlist_shim_ids : NULL,
+            use_mgsra_prealloc
+                ? (uint32_t)(sizeof(mgsra_allowlist_shim_ids) /
+                             sizeof(mgsra_allowlist_shim_ids[0]))
+                : 0U) != 0)
         return -1;
 
     int se_exports_imported =
