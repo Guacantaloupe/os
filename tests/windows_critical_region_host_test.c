@@ -93,7 +93,7 @@ int main(int argc, char **argv) {
     dctx.bar_index = UINT32_MAX;
     dctx.dma_broker_cap_handle = UINT32_MAX;
     dctx.dma_address_bits = 32U;
-    CHECK(dctx.abi_version == 31U);
+    CHECK(dctx.abi_version == 32U);
 
     bad = dctx; bad.abi_version = 30U;
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&b_bad, &bad) != 0);
@@ -101,7 +101,7 @@ int main(int argc, char **argv) {
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&b_bad, &bad) != 0);
     bad = dctx; bad.critical_region_reserved = 1U;
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&b_bad, &bad) != 0);
-    puts("PASS HOST context ABI 31 and critical-region counter invariants");
+    puts("PASS HOST context ABI 32 and critical-region counter invariants");
 
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&binding, &dctx) == 0);
     CHECK(driver_compat_windows_module_load(&module, &binding, inst, gstore, cap,

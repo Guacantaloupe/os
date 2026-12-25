@@ -28,6 +28,7 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_CONTROL_RUNNING,
     DRIVER_COMPAT_WINDOWS_MODULE_STOPPED,
     DRIVER_COMPAT_WINDOWS_MODULE_FAILED,
+    DRIVER_COMPAT_WINDOWS_MODULE_WORK_ITEM_RUNNING,
 } driver_compat_windows_module_state_t;
 
 typedef enum {
@@ -48,6 +49,7 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_PASSIVE_INITIALIZE_COMPLETE = 13,
     DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_TIMER_COMPLETE = 14,
     DRIVER_COMPAT_WINDOWS_MODULE_STEP_STORPORT_CONTROL_COMPLETE = 15,
+    DRIVER_COMPAT_WINDOWS_MODULE_STEP_WORK_ITEM_COMPLETE = 16,
 } driver_compat_windows_module_step_result_t;
 
 typedef struct {
@@ -234,6 +236,11 @@ int driver_compat_windows_module_invoke_dpc_passive(
     driver_compat_windows_module_t *module,
     const driver_compat_windows_dpc_entry_t *dpc, uint64_t fuel,
     driver_compat_x64_interrupt_frame_t *frame);
+/* Run one queued work item callback at serialized PASSIVE_LEVEL with
+ * RCX=DeviceObject and RDX=Context from a quiescent halted guest. */
+int driver_compat_windows_module_invoke_work_item(
+    driver_compat_windows_module_t *module, uint64_t routine,
+    uint64_t device_object, uint64_t context_arg, uint64_t fuel);
 
 /* Start one serialized HwStartIo callback for a runner-owned x64
  * SCSI_REQUEST_BLOCK (Length 0x58, SRB_FUNCTION_EXECUTE_SCSI). A data request

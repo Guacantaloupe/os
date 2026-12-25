@@ -1,0 +1,14 @@
+=== START real-drivers 09:30:21 ===
+=== END real-drivers rc=0 09:31:17 ===
+=== START wdm-namespace 09:31:17 ===
+=== END wdm-namespace rc=0 09:31:56 ===
+=== START registry 09:31:56 ===
+=== END registry rc=0 09:32:28 ===
+=== START etw 09:32:28 ===
+=== END etw rc=0 09:33:03 ===
+=== START mgsra 09:33:03 ===
+=== END mgsra rc=0 09:33:31 ===
+=== START dbg-print 09:33:31 ===
+=== END dbg-print rc=0 09:33:55 ===
+=== START critical-region 09:33:55 ===
+=== END critical-region rc=0 09:34:41 ===
