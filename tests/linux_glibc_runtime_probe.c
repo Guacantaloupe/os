@@ -26,6 +26,8 @@ static const char libpthread_marker[] =
 static const char librt_marker[] = "glibc runtime probe: dlopen librt PASS\n";
 static const char libresolv_marker[] =
     "glibc runtime probe: dlopen libresolv PASS\n";
+static const char libgcc_marker[] =
+    "glibc runtime probe: dlopen libgcc_s PASS\n";
 static const char tls_marker[] = "glibc runtime probe: pthread+TLS PASS\n";
 static const char final_pass[] = "glibc runtime probe: PASS\n";
 static const char fail_marker[] = "glibc runtime probe: FAIL\n";
@@ -105,6 +107,7 @@ int main(void) {
     if (open_library("libpthread.so.0", libpthread_marker) != 0) return 1;
     if (open_library("librt.so.1", librt_marker) != 0) return 1;
     if (open_library("libresolv.so.2", libresolv_marker) != 0) return 1;
+    if (open_library("libgcc_s.so.1", libgcc_marker) != 0) return 1;
 
     main_thread = pthread_self();
     main_tid = (pid_t)syscall(SYS_gettid);

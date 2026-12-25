@@ -740,7 +740,7 @@
         "x86_64"
       ],
       "runs": 2,
-      "description": "Build the current x86-64 kernel, the pinned glibc 2.39 dynamic runtime-closure probe with libdl/libpthread/librt boot modules, and current x86-64 Wayland, then run the Wayland-only profile twice. Required markers prove dlopen of the staged glibc DSOs, pthread create/join with per-thread TLS and the existing Wayland acceptance. libgcc_s is not staged by the pinned package set; Wine, WoW64 and SteamSetup remain unverified.",
+      "description": "Build the current x86-64 kernel, the pinned glibc 2.39 dynamic runtime-closure probe with libdl/libpthread/librt/libresolv and libgcc_s (pinned libgcc-s1 14.2.0-4ubuntu2~24.04.1) boot modules, and current x86-64 Wayland, then run the Wayland-only profile twice. Required markers prove dlopen of the staged glibc DSOs including libgcc_s, pthread create/join with per-thread TLS and the existing Wayland acceptance. Wine, WoW64 and SteamSetup remain unverified.",
       "setup": [
         {
           "name": "build-x86-kernel",
@@ -814,6 +814,8 @@
             "glibc runtime probe: dlopen libdl PASS",
             "glibc runtime probe: dlopen libpthread PASS",
             "glibc runtime probe: dlopen librt PASS",
+            "glibc runtime probe: dlopen libresolv PASS",
+            "glibc runtime probe: dlopen libgcc_s PASS",
             "glibc runtime probe: pthread[+]TLS PASS",
             "glibc runtime probe: PASS",
             "mlibc pthread [+] per-thread TLS PASS",
