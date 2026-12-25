@@ -193,7 +193,9 @@
 #define WINDOWS_IRP_MJ_PNP DRIVER_COMPAT_WINDOWS_MAJOR_PNP
 #define WINDOWS_IRP_MN_START_DEVICE \
     DRIVER_COMPAT_WINDOWS_PNP_MINOR_START_DEVICE
-#define WINDOWS_IOCTL_METHOD_MASK 0x03U
+/* CTL_CODE places the transfer method in bits 14..15. Bits 0..1 are the
+ * required access mask and must not be mistaken for the method. */
+#define WINDOWS_IOCTL_METHOD_MASK (0x03U << 14U)
 #define WINDOWS_IOCTL_METHOD_BUFFERED 0U
 #define WINDOWS_IO_BUFFER_LIMIT (1024U * 1024U)
 #define WINDOWS_KEVENT_SIZE 0x18U
