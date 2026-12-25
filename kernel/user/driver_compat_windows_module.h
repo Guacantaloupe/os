@@ -236,11 +236,12 @@ int driver_compat_windows_module_invoke_dpc_passive(
     driver_compat_windows_module_t *module,
     const driver_compat_windows_dpc_entry_t *dpc, uint64_t fuel,
     driver_compat_x64_interrupt_frame_t *frame);
-/* Run one queued work item callback at serialized PASSIVE_LEVEL with
- * RCX=DeviceObject and RDX=Context from a quiescent halted guest. */
+/* Run one queued work item callback at serialized PASSIVE_LEVEL from a
+ * quiescent halted guest with RCX=arg1, RDX=arg2, R8=arg3 (arg flavor chosen
+ * by runner per entry kind). */
 int driver_compat_windows_module_invoke_work_item(
     driver_compat_windows_module_t *module, uint64_t routine,
-    uint64_t device_object, uint64_t context_arg, uint64_t fuel);
+    uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t fuel);
 
 /* Start one serialized HwStartIo callback for a runner-owned x64
  * SCSI_REQUEST_BLOCK (Length 0x58, SRB_FUNCTION_EXECUTE_SCSI). A data request

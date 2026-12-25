@@ -1501,7 +1501,7 @@ int driver_compat_windows_module_invoke_dpc_passive(
 
 int driver_compat_windows_module_invoke_work_item(
     driver_compat_windows_module_t *module, uint64_t routine,
-    uint64_t device_object, uint64_t context_arg, uint64_t fuel) {
+    uint64_t arg1, uint64_t arg2, uint64_t arg3, uint64_t fuel) {
     driver_compat_windows_driver_context_t *driver_context;
     if (!module_binding_valid(module) || !module_instance_disjoint(module) ||
         module->state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
@@ -1512,8 +1512,8 @@ int driver_compat_windows_module_invoke_work_item(
         module->storport_initialize_result_ready ||
         module->storport_interrupt_result_ready ||
         module->storport_start_io_result_ready || module->io_context.magic ||
-        module->binding.operation_context || !fuel || !device_object ||
-        device_object > UINT32_MAX || !routine || routine > UINT32_MAX ||
+        module->binding.operation_context || !fuel ||
+        !routine || routine > UINT32_MAX ||
         !(driver_context = module->binding.driver_context) ||
         driver_context->current_irql || driver_context->spinlock_depth ||
         driver_context->irql_depth)
@@ -1525,8 +1525,8 @@ int driver_compat_windows_module_invoke_work_item(
                                              (uint32_t)routine))
         return -1;
     if (driver_compat_x64_restart_windows_abi(
-            module->instance, (uint32_t)routine, device_object, context_arg,
-            0U, 0U, fuel) != 0) {
+            module->instance, (uint32_t)routine, arg1, arg2, arg3,
+            0U, fuel) != 0) {
         module_mark_failed(module);
         return -1;
     }

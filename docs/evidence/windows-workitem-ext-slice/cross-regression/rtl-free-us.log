@@ -1,0 +1,134 @@
+Built wdm_usfree: SHA-256 dbcae71575f48d97ee8aee9c51ab562162416a8ab87a65b79f161f9d0d74b04e
+Built wdm_usfree_neg1: SHA-256 3e6a527fe5ddaf778ed3005dd1837bd029a642e77bda683b551ccfa01d990d28
+Built wdm_usfree_neg2: SHA-256 a6e4194c46c0f6f93c24151ce4de2712dc252a99ed9e036513f58aecb871ba95
+Built wdm_usfree_neg3: SHA-256 05e2c35d62870189e36d6c1be418d608adc50152c40d6906a480cbb9c6d25d10
+C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-pos\usfree.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-pos\usfree-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-pos\usfree.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-pos\driver-module-0000fe88-dbcae71575f48d97ee8aee9c51ab562162416a8ab87a65b79f161f9d0d74b04e.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-pos\usfree-runner.staging.json
+Runner loadable memory: 2696842 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\positive\usfree-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\positive
+bad=False missing=0 orderErr=
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-rtl-free-us] windows RtlFreeUnicodeString client: starting
+[user:KimiUsFree] windows driver cookie setup result = 0
+[user:KimiUsFree] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiUsFree] windows-driver-compat: endpoint request service active
+[user:win-rtl-free-us] windows RtlFreeUnicodeString bad ioctl status = 3221225488
+[user:win-rtl-free-us] windows RtlFreeUnicodeString client: initial phase PASS
+driver-manager: orderly stop requested for KimiUsFree (id 65160)
+[user:KimiUsFree] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiUsFree] windows-driver-compat: DriverUnload starting
+[user:KimiUsFree] windows-driver-compat: DriverUnload completed
+[user:KimiUsFree] windows-driver-compat: orderly stop completed
+[user:KimiUsFree] windows driver runner exit status = 0
+driver-manager: started manifest 65160 (KimiUsFree)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiUsFree] windows driver cookie setup result = 0
+[user:KimiUsFree] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiUsFree] windows-driver-compat: endpoint request service active
+[user:win-rtl-free-us] windows RtlFreeUnicodeString test: post-restart IOCTL PASS
+[user:win-rtl-free-us] windows RtlFreeUnicodeString client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows RtlFreeUnicodeString positive QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-wild-static\usfree.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-wild-static\usfree-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-wild-static\usfree.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-wild-static\driver-module-0000fe8a-3e6a527fe5ddaf778ed3005dd1837bd029a642e77bda683b551ccfa01d990d28.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-wild-static\usfree-runner.staging.json
+Runner loadable memory: 2696842 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: wild-static run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\wild-static
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiUsFreeN1] windows driver cookie setup result = 0
+[user:KimiUsFreeN1] windows-driver-compat: DriverEntry execution failed
+[user:KimiUsFreeN1] windows driver guest RIP = 24604
+[user:KimiUsFreeN1] windows driver guest fault = 7
+[user:KimiUsFreeN1] windows driver entry NTSTATUS = 0
+[user:KimiUsFreeN1] windows StorPortInitialize rejection = 0
+[user:KimiUsFreeN1] StorPortInitialize reject reason = 0
+[user:KimiUsFreeN1] StorPortInitialize feature flags = 0
+[user:KimiUsFreeN1] StorPortInitialize SRB/address flags = 0
+[user:KimiUsFreeN1] StorPortInitialize ext sizes = 0
+[user:KimiUsFreeN1] StorPortInitialize access/map/booleans = 0
+[user:KimiUsFreeN1] windows driver guest state = 6
+[user:KimiUsFreeN1] windows driver runner exit status = 9
+Windows RtlFreeUnicodeString non-pool Buffer negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-double-free\usfree.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-double-free\usfree-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-double-free\usfree.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-double-free\driver-module-0000fe8b-a6e4194c46c0f6f93c24151ce4de2712dc252a99ed9e036513f58aecb871ba95.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-double-free\usfree-runner.staging.json
+Runner loadable memory: 2696842 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: double-free run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\double-free
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiUsFreeN2] windows driver cookie setup result = 0
+[user:KimiUsFreeN2] windows-driver-compat: DriverEntry execution failed
+[user:KimiUsFreeN2] windows driver guest RIP = 24604
+[user:KimiUsFreeN2] windows driver guest fault = 7
+[user:KimiUsFreeN2] windows driver entry NTSTATUS = 0
+[user:KimiUsFreeN2] windows StorPortInitialize rejection = 0
+[user:KimiUsFreeN2] StorPortInitialize reject reason = 0
+[user:KimiUsFreeN2] StorPortInitialize feature flags = 0
+[user:KimiUsFreeN2] StorPortInitialize SRB/address flags = 0
+[user:KimiUsFreeN2] StorPortInitialize ext sizes = 0
+[user:KimiUsFreeN2] StorPortInitialize access/map/booleans = 0
+[user:KimiUsFreeN2] windows driver guest state = 6
+[user:KimiUsFreeN2] windows driver runner exit status = 9
+Windows RtlFreeUnicodeString stale double-free negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-device-buffer\usfree.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-device-buffer\usfree-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-device-buffer\usfree.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-device-buffer\driver-module-0000fe8c-05e2c35d62870189e36d6c1be418d608adc50152c40d6906a480cbb9c6d25d10.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\pkg-device-buffer\usfree-runner.staging.json
+Runner loadable memory: 2696842 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: device-buffer run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\rtl-free-us\20261225-104829-069\device-buffer
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiUsFreeN3] windows driver cookie setup result = 0
+[user:KimiUsFreeN3] windows-driver-compat: DriverEntry execution failed
+[user:KimiUsFreeN3] windows driver guest RIP = 24604
+[user:KimiUsFreeN3] windows driver guest fault = 7
+[user:KimiUsFreeN3] windows driver entry NTSTATUS = 0
+[user:KimiUsFreeN3] windows StorPortInitialize rejection = 0
+[user:KimiUsFreeN3] StorPortInitialize reject reason = 0
+[user:KimiUsFreeN3] StorPortInitialize feature flags = 0
+[user:KimiUsFreeN3] StorPortInitialize SRB/address flags = 0
+[user:KimiUsFreeN3] StorPortInitialize ext sizes = 0
+[user:KimiUsFreeN3] StorPortInitialize access/map/booleans = 0
+[user:KimiUsFreeN3] windows driver guest state = 6
+[user:KimiUsFreeN3] windows driver runner exit status = 9
+Windows RtlFreeUnicodeString DeviceObject Buffer guard negative QEMU PASS

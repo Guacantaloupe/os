@@ -217,6 +217,8 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_SHIM_IO_SIZEOF_WORK_ITEM = 0x57494E77U,
     DRIVER_COMPAT_WINDOWS_SHIM_IO_INITIALIZE_WORK_ITEM = 0x57494E78U,
     DRIVER_COMPAT_WINDOWS_SHIM_IO_UNINITIALIZE_WORK_ITEM = 0x57494E79U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_QUEUE_WORK_ITEM_EX = 0x57494E7AU,
+    DRIVER_COMPAT_WINDOWS_SHIM_EX_QUEUE_WORK_ITEM = 0x57494E7BU,
 } driver_compat_windows_builtin_shim_id_t;
 
 typedef int (*driver_compat_windows_shim_handler_t)(
@@ -480,14 +482,14 @@ typedef struct {
 
 typedef struct {
     uint64_t handle;          /* guest pool block base offset */
-    uint64_t device_object;   /* associated guest DEVICE_OBJECT */
+    uint64_t device_object;   /* IoObject/DeviceObject for Io kinds; 0 for Ex WQI */
     uint64_t callback;        /* queued WorkerRoutine entry (0 if not queued) */
     uint64_t context_arg;     /* queued Context argument (0 if not queued) */
     uint64_t queue_order;     /* nonzero monotonic order iff queued == 1 */
     uint32_t queued;          /* 0 or 1 */
     uint32_t running;         /* 0 or 1 */
     uint32_t freed_pending;   /* self-freed/uninit while running; removed at complete */
-    uint32_t kind;            /* 0 = IoAllocateWorkItem pool, 1 = IoInitializeWorkItem storage */
+    uint32_t kind;            /* origin:0=IoAlloc,1=IoInit,2=ExWQI; |0x100 = Io Ex routine */
 } driver_compat_windows_work_item_entry_t;
 
 typedef struct {

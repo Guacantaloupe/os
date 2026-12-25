@@ -1270,8 +1270,19 @@ static int runner_work_item_service_one(uint64_t deadline_ticks) {
     if (!deadline_ticks || callback_deadline < deadline_ticks)
         deadline_ticks = callback_deadline;
     if (syscall0(SYS_CLOCK_TICKS) >= deadline_ticks) return -1;
+    uint64_t cb_a1, cb_a2, cb_a3;
+    if (item.kind == 2U) {
+        /* ExQueueWorkItem PWORKER_THREAD_ROUTINE(Parameter) in RCX. */
+        cb_a1 = item.context_arg; cb_a2 = 0U; cb_a3 = 0U;
+    } else if (item.kind & 0x100U) {
+        /* IO_WORKITEM_ROUTINE_EX(IoObject, Context, IoWorkItem). */
+        cb_a1 = item.device_object; cb_a2 = item.context_arg; cb_a3 = item.handle;
+    } else {
+        /* IO_WORKITEM_ROUTINE(DeviceObject, Context). */
+        cb_a1 = item.device_object; cb_a2 = item.context_arg; cb_a3 = 0U;
+    }
     if (driver_compat_windows_module_invoke_work_item(
-            &module, item.callback, item.device_object, item.context_arg,
+            &module, item.callback, cb_a1, cb_a2, cb_a3,
             DRIVER_COMPAT_RUNNER_FUEL) != 0) {
         (void)syscall2(SYS_DEBUG_U64,
                        (uint64_t)"WorkItem callback invoke failed RIP", guest.rip);

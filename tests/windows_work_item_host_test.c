@@ -270,7 +270,7 @@ int main(int argc, char **argv) {
               dctx->active_work_item_handle == boot_h);
         CHECK(driver_compat_windows_shim_work_item_take_next(dctx, &dummy) == 0);
         CHECK(driver_compat_windows_module_invoke_work_item(module, boot_cb, dev_obj,
-                  0x1234ABCDULL, DRIVER_COMPAT_X64_FUEL_MAX) == 0);
+                  0x1234ABCDULL, 0U, DRIVER_COMPAT_X64_FUEL_MAX) == 0);
         CHECK(module->state == DRIVER_COMPAT_WINDOWS_MODULE_WORK_ITEM_RUNNING &&
               inst->state == DRIVER_COMPAT_X64_RUNNING && dctx->current_irql == 0U);
         CHECK(inst->gpr[DRIVER_COMPAT_X64_RCX] == dev_obj &&

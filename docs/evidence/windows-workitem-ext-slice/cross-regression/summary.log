@@ -1,0 +1,13 @@
+﻿suite count = 14 start = 2026-12-25T10:45:04.8239959Z
+real-drivers exit=0 wall_s=47
+wdm-lifecycle exit=0 wall_s=17
+wdm-namespace exit=0 wall_s=32
+registry exit=0 wall_s=15
+etw exit=0 wall_s=16
+mgsra exit=0 wall_s=16
+dbg-print exit=0 wall_s=15
+critical-region exit=0 wall_s=28
+ioctl-access exit=0 wall_s=16
+rtl-free-us exit=0 wall_s=55
+rtl-init-ansi exit=0 wall_s=132
+vsnwprintf exit=0 wall_s=23

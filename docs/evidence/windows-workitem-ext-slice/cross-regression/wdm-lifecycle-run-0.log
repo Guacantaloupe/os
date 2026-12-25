@@ -1,0 +1,43 @@
+﻿run directory: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\wdm-lifecycle\20261225-104552-317
+serial log: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\wdm-lifecycle\20261225-104552-317\serial.log
+bad=False missing=0 orderErr=
+USER FAULT general protection error=0: terminating group 7 after driver-portio-deny-selftest (id 7) rip=400006
+driver-manager: accepted boot manifest manifest:driver:windows-wdm-life (id 65030)
+driver-manager: accepted boot manifest manifest:driver:windows-wdm-life-client (id 65031)
+driver-stop-test: launched with driver-control endpoint handle 0
+[user:windows-driver-stop-test] windows WDM lifecycle control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-wdm-life] windows WDM lifecycle client: starting
+[user:windows-driver-stop-test] windows WDM lifecycle control test initial flags = 3
+[user:KimiWdmLife] windows driver cookie setup result = 0
+[user:KimiWdmLife] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmLife] windows-driver-compat: endpoint request service active
+[user:win-wdm-life] windows WDM lifecycle client: OPEN 1 PASS
+[user:win-wdm-life] windows WDM lifecycle client: ECHO IOCTL PASS
+[user:win-wdm-life] windows WDM lifecycle client extension bytes = 24
+[user:win-wdm-life] windows WDM lifecycle client: short IOCTL rejection PASS
+[user:win-wdm-life] windows WDM lifecycle client: unknown IOCTL rejection PASS
+[user:win-wdm-life] windows WDM lifecycle client: IOCTL PASS
+[user:win-wdm-life] windows WDM lifecycle client: session left open
+[user:Null] windows-driver-compat: DriverEntry completed; guest isolated
+[user:Null] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for KimiWdmLife (id 65030)
+[user:KimiWdmLife] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows WDM lifecycle control test: STOP accepted
+[user:KimiWdmLife] windows-driver-compat: DriverUnload starting
+[user:KimiWdmLife] windows-driver-compat: DriverUnload completed
+[user:win-wdm-life] windows WDM lifecycle client: old session invalidated
+[user:KimiWdmLife] windows-driver-compat: orderly stop completed
+[user:KimiWdmLife] windows driver runner exit status = 0
+driver-manager: started manifest 65030 (KimiWdmLife)
+[user:windows-driver-stop-test] windows WDM lifecycle control test: RESTART accepted
+[user:windows-driver-stop-test] windows WDM lifecycle control test restart flags = 3
+[user:KimiWdmLife] windows driver cookie setup result = 0
+[user:KimiWdmLife] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmLife] windows-driver-compat: endpoint request service active
+[user:win-wdm-life] windows WDM lifecycle client: restart IOCTL PASS
+[user:win-wdm-life] windows WDM lifecycle client: PASS
+[user:windows-driver-stop-test] windows WDM lifecycle control test: PASS
