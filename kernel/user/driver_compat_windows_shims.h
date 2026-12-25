@@ -54,7 +54,7 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 29U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 30U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX 16U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX 128U
@@ -204,6 +204,7 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_SHIM_ETW_SET_INFORMATION = 0x57494E6CU,
     DRIVER_COMPAT_WINDOWS_SHIM_MM_GET_SYSTEM_ROUTINE_ADDRESS =
         0x57494E6DU,
+    DRIVER_COMPAT_WINDOWS_SHIM_DBG_PRINT_EX = 0x57494E6EU,
 } driver_compat_windows_builtin_shim_id_t;
 
 typedef int (*driver_compat_windows_shim_handler_t)(
@@ -453,6 +454,18 @@ typedef struct {
     uint8_t provider_guid[16];
 } driver_compat_windows_etw_registration_t;
 
+#define DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS 4U
+#define DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT 80U
+
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t length_chars; /* 0..79, text[length_chars] == 0 */
+    uint32_t component_id;
+    uint32_t level;
+    char text[DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT];
+} driver_compat_windows_dbg_trace_entry_t;
+
 typedef struct {
     uint32_t abi_version;
     uint32_t device_cap_handle;
@@ -592,6 +605,12 @@ typedef struct {
         registry_key_handles[DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX];
     driver_compat_windows_etw_registration_t
         etw_registrations[DRIVER_COMPAT_WINDOWS_ETW_REG_MAX];
+    uint32_t dbg_trace_head; /* next ring slot to overwrite, < DBG_TRACE_SLOTS */
+    uint32_t dbg_trace_count; /* active ring entries, <= DBG_TRACE_SLOTS */
+    uint32_t dbg_trace_accepted_total; /* modulo-uint32 accepted write counter */
+    uint32_t dbg_trace_reserved; /* must be zero */
+    driver_compat_windows_dbg_trace_entry_t
+        dbg_trace[DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS];
 } driver_compat_windows_driver_context_t;
 
 typedef struct {

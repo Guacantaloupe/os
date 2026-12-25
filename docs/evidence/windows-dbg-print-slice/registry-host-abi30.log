@@ -1,0 +1,11 @@
+Built wdm_ns: SHA-256 625162ddc4ee45daf4b10b19127c0c9dfeaf1adb4c4de7a3c5e3bf0c93af4152
+Built wdm_ns_leak: SHA-256 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+PASS HOST context ABI 28 enforced and key-handle table invariants validated
+PASS HOST registry open and KeyValuePartialInformation DWORD/SZ/QWORD values
+PASS HOST ZwOpenKey path/length/attribute/RootDirectory/access/IRQL negatives
+PASS HOST ZwQueryValueKey handle/class/value/buffer/overlap/IRQL negatives
+PASS HOST ZwClose non-key/double-close and 8-handle limit/slot-reuse
+PASS HOST module_destroy clears open key-handle context entries
+Registry HOST model checks passed (not OS runtime evidence)
+
+exit=0

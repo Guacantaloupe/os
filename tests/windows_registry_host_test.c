@@ -197,7 +197,7 @@ int main(int argc, char **argv) {
     dctx.bar_index = UINT32_MAX;
     dctx.dma_broker_cap_handle = UINT32_MAX;
     dctx.dma_address_bits = 32U;
-    CHECK(dctx.abi_version == 29U);
+    CHECK(dctx.abi_version == 30U);
 
     driver_compat_windows_shim_binding_t b_bad;
     driver_compat_windows_driver_context_t bad_ctx;
@@ -206,7 +206,7 @@ int main(int argc, char **argv) {
               DRIVER_COMPAT_WINDOWS_PROFILE_NT_IO_DEVICE_10_0_26100_9974_V2) == 0);
     memset(&bad_ctx, 0, sizeof(bad_ctx));
     bad_ctx = dctx;
-    bad_ctx.abi_version = 28U;
+    bad_ctx.abi_version = 29U;
     CHECK(driver_compat_windows_shim_binding_set_driver_context(
               &b_bad, &bad_ctx) != 0);
     bad_ctx = dctx;

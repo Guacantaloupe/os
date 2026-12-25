@@ -122,7 +122,7 @@ int main(int argc, char **argv) {
     driver_compat_windows_driver_context_t dctx;
     memset(&dctx, 0, sizeof(dctx));
     dctx.abi_version = DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION;
-    CHECK(dctx.abi_version == 29U); /* context ABI unchanged at 29 */
+    CHECK(dctx.abi_version == 30U); /* context ABI unchanged at 29 */
     dctx.device_cap_handle = UINT32_MAX;
     dctx.mmio_cap_handle = UINT32_MAX;
     dctx.bar_index = UINT32_MAX;

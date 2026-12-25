@@ -2217,6 +2217,14 @@ static void module_clear_driver_context(driver_compat_windows_module_t *module) 
          i < DRIVER_COMPAT_WINDOWS_ETW_REG_MAX; ++i)
         context->etw_registrations[i] =
             (driver_compat_windows_etw_registration_t){0};
+    context->dbg_trace_head = 0U;
+    context->dbg_trace_count = 0U;
+    context->dbg_trace_accepted_total = 0U;
+    context->dbg_trace_reserved = 0U;
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS; ++i)
+        context->dbg_trace[i] =
+            (driver_compat_windows_dbg_trace_entry_t){0};
 }
 
 static int module_namespace_links_present(
