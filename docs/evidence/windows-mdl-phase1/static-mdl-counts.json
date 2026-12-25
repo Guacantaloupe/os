@@ -1,0 +1,78 @@
+{
+  "note": "Static PE import scan only; not OS runtime execution evidence. MmMapLockedPagesSpecifyCache and MmUnmapLockedPages are FAIL-CLOSED exports (no real mapping/unmapping).",
+  "scanned_amd64_native_sys": 485,
+  "ntoskrnl_export_count_before": 106,
+  "ntoskrnl_export_count_after": 111,
+  "missing_driver_count_before": {
+    "IoAllocateMdl": 148,
+    "IoFreeMdl": 152,
+    "MmBuildMdlForNonPagedPool": 115,
+    "MmMapLockedPagesSpecifyCache": 183,
+    "MmUnmapLockedPages": 78,
+    "MmProbeAndLockPages": 84,
+    "IoBuildDeviceIoControlRequest": 140
+  },
+  "missing_driver_count_after": {
+    "IoAllocateMdl": 0,
+    "IoFreeMdl": 0,
+    "MmBuildMdlForNonPagedPool": 0,
+    "MmMapLockedPagesSpecifyCache": 0,
+    "MmUnmapLockedPages": 0,
+    "MmProbeAndLockPages": 84,
+    "IoBuildDeviceIoControlRequest": 140
+  },
+  "zero_missing_before": [
+    "WdBoot.sys",
+    "hwpolicy.sys",
+    "null.sys",
+    "volume.sys"
+  ],
+  "zero_missing_after": [
+    "WdBoot.sys",
+    "hwpolicy.sys",
+    "null.sys",
+    "volume.sys"
+  ],
+  "top_missing_after_top10": [
+    {
+      "symbol": "IoWMIRegistrationControl",
+      "driver_count": 250
+    },
+    {
+      "symbol": "ObReferenceObjectByHandle",
+      "driver_count": 190
+    },
+    {
+      "symbol": "ObfReferenceObject",
+      "driver_count": 143
+    },
+    {
+      "symbol": "IoBuildDeviceIoControlRequest",
+      "driver_count": 140
+    },
+    {
+      "symbol": "ZwSetValueKey",
+      "driver_count": 140
+    },
+    {
+      "symbol": "KeDelayExecutionThread",
+      "driver_count": 138
+    },
+    {
+      "symbol": "KeCancelTimer",
+      "driver_count": 132
+    },
+    {
+      "symbol": "KfRaiseIrql",
+      "driver_count": 126
+    },
+    {
+      "symbol": "ZwCreateKey",
+      "driver_count": 122
+    },
+    {
+      "symbol": "KeInitializeTimer",
+      "driver_count": 117
+    }
+  ]
+}
