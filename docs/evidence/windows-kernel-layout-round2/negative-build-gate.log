@@ -1,0 +1,7 @@
+mingw-w64-ddk: MISMATCH_FAIL matched=42 mismatches=1 missing=0
+msys2-mingw64-ddk: MISMATCH_FAIL matched=42 mismatches=1 missing=0
+microsoft-official-wdk-nuget-headers: HEADER_FULL_SHIM_SET_VERIFIED matched=43 mismatches=0 missing=0
+ntkrnlmp.pdb (PE FileVersion=10.0.26100.10248, is_9974=False): PDB_LAYOUT_FAIL identity_ok=True matched=42 mismatches=0 missing=1
+LAYOUT VERIFICATION REPORT WRITTEN: C:\Users\scree\Desktop\os-kimi-win-r2\build\windows-kernel-layout-negative-buildtest\layout-verification.json
+NOTE: MinGW DDK header alignment divergences recorded (see summary section)
+LAYOUT VERIFICATION FAILED (Microsoft authoritative reference mismatch or PDB check failure)
