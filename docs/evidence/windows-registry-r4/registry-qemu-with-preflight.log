@@ -1,0 +1,49 @@
+Built wdm_ns: SHA-256 625162ddc4ee45daf4b10b19127c0c9dfeaf1adb4c4de7a3c5e3bf0c93af4152
+Built wdm_ns_leak: SHA-256 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+PASS HOST context ABI 28 enforced and key-handle table invariants validated
+PASS HOST registry open and KeyValuePartialInformation DWORD/SZ/QWORD values
+PASS HOST ZwOpenKey path/length/attribute/RootDirectory/access/IRQL negatives
+PASS HOST ZwQueryValueKey handle/class/value/buffer/overlap/IRQL negatives
+PASS HOST ZwClose non-key/double-close and 8-handle limit/slot-reuse
+PASS HOST module_destroy clears open key-handle context entries
+Registry HOST model checks passed (not OS runtime evidence)
+PASS HOST __C_specific_handler import resolved and fails closed (guest faulted, no fake disposition)
+smclib.sys: 18 imports; 14 registered; 4 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!__C_specific_handler: registered import; runtime semantics remain profile-limited
+C-specific-handler HOST fail-closed checks passed (not OS runtime evidence)
+Built wdm_reg: SHA-256 87cff956e4394afb3f3911b6c5bee3e1f732287badc20990ad14242d047bb41e (3 imports; 3 registered; 0 unsupported)
+C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-registry-runner\reg.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-registry-runner\reg-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-registry-runner\reg.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-registry-runner\driver-module-0000fe42-87cff956e4394afb3f3911b6c5bee3e1f732287badc20990ad14242d047bb41e.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-registry-runner\reg-runner.staging.json
+Runner loadable memory: 2668202 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 35 Limine boot paths
+label: registry run dir: C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-registry-qemu\20261225-071529-130
+bad=False missing=0 orderErr= entryCount=2
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWdmReg] windows driver cookie setup result = 0
+[user:KimiWdmReg] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmReg] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for KimiWdmReg (id 65090)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWdmReg] windows-driver-compat: manager requested orderly stop
+[user:KimiWdmReg] windows-driver-compat: DriverUnload starting
+[user:KimiWdmReg] windows-driver-compat: DriverUnload completed
+[user:KimiWdmReg] windows-driver-compat: orderly stop completed
+[user:KimiWdmReg] windows driver runner exit status = 0
+driver-manager: started manifest 65090 (KimiWdmReg)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWdmReg] windows driver cookie setup result = 0
+[user:KimiWdmReg] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmReg] windows-driver-compat: endpoint request service active
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows read-only registry fixture QEMU PASS (guest self-checks + unload + restart)
+exit=0

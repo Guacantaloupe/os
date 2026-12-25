@@ -111,6 +111,8 @@
 #define WINDOWS_STATUS_OBJECT_NAME_INVALID 0xC0000033U
 #define WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034U
 #define WINDOWS_STATUS_OBJECT_NAME_COLLISION 0xC0000035U
+#define WINDOWS_STATUS_INVALID_HANDLE 0xC0000008U
+#define WINDOWS_STATUS_ACCESS_DENIED 0xC0000022U
 #define WINDOWS_STATUS_INVALID_SECURITY_DESCR 0xC000007AU
 #define WINDOWS_STATUS_INVALID_ACL 0xC0000077U
 #define WINDOWS_STATUS_INVALID_SID 0xC0000078U
@@ -550,6 +552,17 @@ static int write_guest_u64(const driver_compat_x64_instance_t *guest,
             guest, address, sizeof(bytes), DRIVER_COMPAT_X64_MEMORY_WRITE))
         return -1;
     write_u64(bytes, value);
+    return driver_compat_x64_guest_copy_to(guest, address, bytes,
+                                           sizeof(bytes));
+}
+
+static int write_guest_u32(const driver_compat_x64_instance_t *guest,
+                           uint64_t address, uint32_t value) {
+    uint8_t bytes[4];
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, address, sizeof(bytes), DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return -1;
+    write_u32(bytes, value);
     return driver_compat_x64_guest_copy_to(guest, address, bytes,
                                            sizeof(bytes));
 }
@@ -3112,6 +3125,342 @@ static int namespace_tables_valid(
     return 1;
 }
 
+#define WINDOWS_REG_SZ_TYPE 1U
+#define WINDOWS_REG_DWORD_TYPE 4U
+#define WINDOWS_REG_QWORD_TYPE 11U
+#define WINDOWS_KEY_QUERY_VALUE_ACCESS 0x0001U
+#define WINDOWS_OBJ_CASE_INSENSITIVE_FLAG 0x0040U
+#define WINDOWS_KEY_VALUE_PARTIAL_INFO_CLASS 2U
+
+typedef struct {
+    const char *name_ascii;
+    uint32_t type;
+    const uint8_t *data;
+    uint32_t data_bytes;
+} windows_sandbox_reg_value_t;
+
+typedef struct {
+    const char *path_ascii;
+    const windows_sandbox_reg_value_t *values;
+    uint32_t value_count;
+} windows_sandbox_reg_key_t;
+
+static const uint8_t sandbox_reg_dword_data[4] = {0x78U, 0x56U, 0x34U, 0x12U};
+static const uint8_t sandbox_reg_qword_data[8] = {
+    0x88U, 0x77U, 0x66U, 0x55U, 0x44U, 0x33U, 0x22U, 0x11U,
+};
+static const uint8_t sandbox_reg_str_data[28] = {
+    'R', 0, 'e', 0, 'g', 0, 'i', 0, 's', 0, 't', 0, 'r', 0, 'y', 0,
+    'S', 0, 'l', 0, 'i', 0, 'c', 0, 'e', 0, 0, 0,
+};
+
+static const windows_sandbox_reg_value_t sandbox_reg_root_values[] = {
+    {"DwordValue", WINDOWS_REG_DWORD_TYPE, sandbox_reg_dword_data, 4U},
+    {"StringValue", WINDOWS_REG_SZ_TYPE, sandbox_reg_str_data,
+     sizeof(sandbox_reg_str_data)},
+    {"QwordValue", WINDOWS_REG_QWORD_TYPE, sandbox_reg_qword_data, 8U},
+};
+
+static const windows_sandbox_reg_key_t sandbox_reg_key_table[] = {
+    {"\\Registry\\Machine\\Software\\KimiWdmSandbox",
+     sandbox_reg_root_values,
+     sizeof(sandbox_reg_root_values) / sizeof(sandbox_reg_root_values[0])},
+    {"\\Registry\\Machine\\Software\\KimiWdmSandbox\\EmptyKey", 0, 0U},
+};
+
+#define SANDBOX_REG_KEY_COUNT \
+    (sizeof(sandbox_reg_key_table) / sizeof(sandbox_reg_key_table[0]))
+
+static int registry_key_handles_valid(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!context) return 0;
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX; ++i) {
+        const driver_compat_windows_registry_key_handle_t *h =
+            &context->registry_key_handles[i];
+        if (h->active > 1U || h->reserved8[0] || h->reserved8[1] ||
+            h->reserved8[2] || h->reserved32)
+            return 0;
+        if (!h->active) {
+            if (h->handle || h->key_index) return 0;
+        } else if (h->key_index >= SANDBOX_REG_KEY_COUNT ||
+                   h->handle != (i + 1U) * 4U) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int registry_units_eq_ascii(const uint16_t *units, uint32_t count,
+                                   const char *ascii) {
+    if (!units || !ascii) return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!ascii[i] ||
+            namespace_ascii_fold(units[i]) !=
+                namespace_ascii_fold((uint16_t)(uint8_t)ascii[i]))
+            return 0;
+    }
+    return ascii[count] == '\0';
+}
+
+static int registry_read_name_units(
+    const driver_compat_x64_instance_t *guest, uint64_t string_address,
+    uint32_t max_units, int allow_empty, uint16_t units_out[],
+    uint32_t *count_out) {
+    windows_guest_unicode_string_t us;
+    uint8_t raw[2U * DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX];
+    if (!string_address || !units_out || !count_out ||
+        read_guest_unicode_string(guest, string_address, &us) != 0)
+        return 1;
+    *count_out = 0U;
+    if (!us.length) return allow_empty ? 0 : 2;
+    if ((us.length & 1U) || !us.buffer || (us.buffer & 1U)) return 1;
+    if (us.length > 2U * max_units) return 2;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, us.buffer, us.length, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, us.buffer, raw, us.length) != 0)
+        return 1;
+    for (uint32_t i = 0; i < (uint32_t)us.length / 2U; ++i) {
+        uint16_t c = read_u16(raw + i * 2U);
+        if (c < 0x20U || c > 0x7EU) return 2;
+        units_out[i] = c;
+    }
+    *count_out = (uint32_t)us.length / 2U;
+    return 0;
+}
+
+static int registry_key_path_syntax_valid(const uint16_t *units,
+                                          uint32_t count) {
+    static const uint16_t prefix[10] = {
+        0x5CU, 'R', 'e', 'g', 'i', 's', 't', 'r', 'y', 0x5CU,
+    };
+    if (count <= 10U || count > DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX)
+        return 0;
+    for (uint32_t i = 0; i < 10U; ++i)
+        if (namespace_ascii_fold(units[i]) != namespace_ascii_fold(prefix[i]))
+            return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (units[i] == 0x5CU &&
+            (i + 1U == count || units[i + 1U] == 0x5CU))
+            return 0;
+    }
+    return 1;
+}
+
+static int registry_find_handle_slot(
+    const driver_compat_windows_driver_context_t *context, uint64_t handle) {
+    if (!handle || handle > UINT32_MAX) return -1;
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX; ++i)
+        if (context->registry_key_handles[i].active &&
+            context->registry_key_handles[i].handle == (uint32_t)handle)
+            return (int)i;
+    return -1;
+}
+
+static int shim_zw_open_key(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle_out = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t desired_access =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_RDX] & 0xFFFFFFFFU);
+    uint64_t oa_addr = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint8_t oa[48];
+    uint16_t units[DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX];
+    uint32_t count = 0;
+    int found_key = -1, free_slot = -1;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+
+    if (!handle_out || write_guest_u64(guest, handle_out, 0) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (!oa_addr ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, oa_addr, sizeof(oa), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, oa_addr, oa, sizeof(oa)) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (read_u32(oa) != 48U) return 0;
+
+    uint64_t root_dir = read_u64(oa + 8U);
+    if (root_dir) {
+        *return_value = registry_find_handle_slot(context, root_dir) >= 0
+            ? WINDOWS_STATUS_NOT_SUPPORTED : WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    if (read_u32(oa + 0x18U) & ~WINDOWS_OBJ_CASE_INSENSITIVE_FLAG) return 0;
+    if (read_u64(oa + 0x20U) || read_u64(oa + 0x28U)) return 0;
+    if (!(desired_access & WINDOWS_KEY_QUERY_VALUE_ACCESS)) {
+        *return_value = WINDOWS_STATUS_ACCESS_DENIED;
+        return 0;
+    }
+
+    int rc = registry_read_name_units(
+        guest, read_u64(oa + 0x10U), DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX,
+        0, units, &count);
+    if (rc != 0) {
+        *return_value = rc == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    if (!registry_key_path_syntax_valid(units, count)) {
+        *return_value = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    for (uint32_t i = 0; i < SANDBOX_REG_KEY_COUNT; ++i) {
+        if (registry_units_eq_ascii(units, count,
+                                    sandbox_reg_key_table[i].path_ascii)) {
+            found_key = (int)i;
+            break;
+        }
+    }
+    if (found_key < 0) {
+        *return_value = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+        return 0;
+    }
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX; ++i) {
+        if (!context->registry_key_handles[i].active) {
+            free_slot = (int)i;
+            break;
+        }
+    }
+    if (free_slot < 0) {
+        *return_value = WINDOWS_STATUS_INSUFFICIENT_RESOURCES;
+        return 0;
+    }
+
+    driver_compat_windows_registry_key_handle_t *slot =
+        &context->registry_key_handles[free_slot];
+    slot->handle = (uint32_t)(free_slot + 1) * 4U;
+    slot->key_index = (uint32_t)found_key;
+    slot->active = 1U;
+    if (write_guest_u64(guest, handle_out, slot->handle) != 0) {
+        *slot = (driver_compat_windows_registry_key_handle_t){0};
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_zw_query_value_key(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t key_handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t value_name_addr = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t info_class =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_R8] & 0xFFFFFFFFU);
+    uint64_t info_buf = guest->gpr[DRIVER_COMPAT_X64_R9];
+    uint64_t length_arg = 0, result_length_addr = 0;
+    uint16_t units[DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX];
+    uint32_t count = 0;
+    uint8_t header[12];
+    const windows_sandbox_reg_value_t *value = 0;
+    const windows_sandbox_reg_key_t *key = 0;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    if (windows_argument(guest, 4U, &length_arg) != 0 ||
+        windows_argument(guest, 5U, &result_length_addr) != 0 ||
+        !result_length_addr ||
+        write_guest_u32(guest, result_length_addr, 0) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+
+    int slot_index = registry_find_handle_slot(context, key_handle);
+    if (slot_index < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    if (info_class != WINDOWS_KEY_VALUE_PARTIAL_INFO_CLASS) return 0;
+
+    int rc = registry_read_name_units(
+        guest, value_name_addr, DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX,
+        1, units, &count);
+    if (rc != 0) {
+        *return_value = rc == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+
+    uint32_t key_index =
+        context->registry_key_handles[slot_index].key_index;
+    if (key_index >= SANDBOX_REG_KEY_COUNT) return -1;
+    key = &sandbox_reg_key_table[key_index];
+    for (uint32_t i = 0; i < key->value_count; ++i) {
+        if (registry_units_eq_ascii(units, count,
+                                    key->values[i].name_ascii)) {
+            value = &key->values[i];
+            break;
+        }
+    }
+    if (!value) {
+        *return_value = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+        return 0;
+    }
+
+    uint32_t needed = 12U + value->data_bytes;
+    uint32_t length = (uint32_t)(length_arg & 0xFFFFFFFFU);
+    if (length < needed) {
+        if (write_guest_u32(guest, result_length_addr, needed) != 0)
+            return -1;
+        *return_value = WINDOWS_STATUS_BUFFER_TOO_SMALL;
+        return 0;
+    }
+    if (!info_buf ||
+        guest_ranges_overlap(info_buf, needed, result_length_addr, 4U) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, info_buf, needed, DRIVER_COMPAT_X64_MEMORY_WRITE)) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+
+    write_u32(header, 0U);
+    write_u32(header + 4U, value->type);
+    write_u32(header + 8U, value->data_bytes);
+    if (driver_compat_x64_guest_copy_to(guest, info_buf, header,
+                                        sizeof(header)) != 0 ||
+        driver_compat_x64_guest_copy_to(guest, info_buf + 12U, value->data,
+                                        value->data_bytes) != 0 ||
+        write_guest_u32(guest, result_length_addr, needed) != 0)
+        return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_zw_close(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    int slot = registry_find_handle_slot(context, handle);
+    if (slot < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    context->registry_key_handles[slot] =
+        (driver_compat_windows_registry_key_handle_t){0};
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
 static int shim_io_create_symbolic_link(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -3235,6 +3584,20 @@ static int shim_io_delete_symbolic_link(
  * returning to guest code; fail the hostcall so the DBT runner aborts the
  * guest instead of continuing after a bugcheck. */
 static int shim_ke_bug_check_ex(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)guest;
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = 0U;
+    return -1;
+}
+
+/* __C_specific_handler dispatches SEH unwind handlers. This sandbox has no
+ * SEH unwind engine; reject the hostcall instead of returning an
+ * EXCEPTION_DISPOSITION (0/1) that would pretend unwind or continuation
+ * succeeded. */
+static int shim_c_specific_handler(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
     (void)guest;
@@ -4164,6 +4527,7 @@ static int windows_driver_context_valid(
             return 0;
     }
     if (!namespace_tables_valid(context)) return 0;
+    if (!registry_key_handles_valid(context)) return 0;
     return 1;
 }
 
@@ -8549,6 +8913,16 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      shim_io_delete_symbolic_link},
     {"KeBugCheckEx", sizeof("KeBugCheckEx") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_KE_BUG_CHECK_EX, shim_ke_bug_check_ex},
+    {"__C_specific_handler", sizeof("__C_specific_handler") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_C_SPECIFIC_HANDLER,
+     shim_c_specific_handler},
+    {"ZwOpenKey", sizeof("ZwOpenKey") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ZW_OPEN_KEY, shim_zw_open_key},
+    {"ZwQueryValueKey", sizeof("ZwQueryValueKey") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ZW_QUERY_VALUE_KEY,
+     shim_zw_query_value_key},
+    {"ZwClose", sizeof("ZwClose") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ZW_CLOSE, shim_zw_close},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
