@@ -3244,6 +3244,20 @@ static int shim_ke_bug_check_ex(
     return -1;
 }
 
+/* __C_specific_handler dispatches SEH unwind handlers. This sandbox has no
+ * SEH unwind engine; reject the hostcall instead of returning an
+ * EXCEPTION_DISPOSITION (0/1) that would pretend unwind or continuation
+ * succeeded. */
+static int shim_c_specific_handler(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)guest;
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = 0U;
+    return -1;
+}
+
 int driver_compat_windows_shim_resolve_named_device(
     const driver_compat_windows_shim_binding_t *binding,
     const driver_compat_x64_instance_t *guest, uint64_t driver_object,
@@ -8549,6 +8563,9 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      shim_io_delete_symbolic_link},
     {"KeBugCheckEx", sizeof("KeBugCheckEx") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_KE_BUG_CHECK_EX, shim_ke_bug_check_ex},
+    {"__C_specific_handler", sizeof("__C_specific_handler") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_C_SPECIFIC_HANDLER,
+     shim_c_specific_handler},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
