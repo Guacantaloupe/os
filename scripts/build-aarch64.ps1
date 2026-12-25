@@ -576,6 +576,7 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
 $sources = @(
     'kernel/src/main_aarch64.c', 'kernel/src/app_manager.c',
+    'kernel/src/process_metrics.c',
     'kernel/src/rng.c', 'kernel/src/stack_guard.c',
     'kernel/src/iommu/smmuv3.c',
     'kernel/src/display/framebuffer.c',

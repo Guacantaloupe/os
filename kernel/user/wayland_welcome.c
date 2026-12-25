@@ -24,6 +24,9 @@
 #include "../include/abi/linux_ipc.h"
 #include "../include/abi/linux_display.h"
 #include "../include/abi/app_manager.h"
+#include "../include/abi/process_metrics.h"
+#include "process_metrics_format.h"
+#include "process_metrics_snapshot.h"
 #include "../include/abi/desktop_session.h"
 #include "../include/abi/desktop_shortcut.h"
 #include "../include/abi/audio_output.h"
@@ -63,7 +66,7 @@
 #define FILE_MANAGER_PATH_LIMIT OS_FILE_HISTORY_PATH_CAPACITY
 #define FILE_MANAGER_WALLPAPER_MAX_BYTES (8U * 1024U * 1024U)
 #define TASK_MANAGER_ENTRY_LIMIT 48U
-#define TASK_MANAGER_VISIBLE_ENTRY_COUNT 6U
+#define TASK_MANAGER_VISIBLE_ENTRY_COUNT 5U
 #define TERMINAL_LINE_LIMIT 12U
 #define TERMINAL_VISIBLE_LINES 8U
 #define TERMINAL_LINE_LENGTH 64U
@@ -122,8 +125,18 @@ typedef struct {
 typedef struct {
     uint64_t instance_id;
     uint64_t window_id;
+    uint64_t process_group_id;
+    uint64_t app_entry_id;
+    uint64_t cpu_ticks;
+    uint64_t memory_pages;
+    uint32_t thread_count;
     uint32_t state_flags;
+    uint32_t process_state;
+    uint32_t metric_flags;
+    uint32_t has_process;
+    uint32_t has_window;
     char title[48];
+    char process_name[64];
 } welcome_task_record_t;
 
 typedef struct {
@@ -496,6 +509,12 @@ struct welcome_app {
     uint32_t task_record_count;
     uint32_t task_selected;
     uint64_t task_confirm_instance_id;
+    int process_metrics_endpoint_handle;
+    uint64_t task_process_generation;
+    uint32_t task_process_count;
+    uint32_t task_process_flags;
+    uint32_t task_cpu_tick_hz;
+    int task_process_available;
     char terminal_lines[TERMINAL_LINE_LIMIT][TERMINAL_LINE_LENGTH];
     uint32_t terminal_line_count;
     uint32_t terminal_scroll_offset;
@@ -3060,7 +3079,8 @@ static int welcome_app_directory_store(
     welcome_app_t *app, const uint8_t *bytes,
     const os_desktop_snapshot_header_v2_t *header);
 
-static int welcome_session_query(welcome_app_t *app, uint64_t operation) {
+static int welcome_session_query(welcome_app_t *app, uint64_t operation,
+                                 int quiet) {
     if (!app || app->desktop_endpoint_handle < 0) return -1;
     ipc_msg_t message = {0};
     message.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
@@ -3073,7 +3093,7 @@ static int welcome_session_query(welcome_app_t *app, uint64_t operation) {
         message.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
         message.cap_handle < 0 ||
         message.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT)) {
-        if (!app->session_bootstrap_pending)
+        if (!quiet && !app->session_bootstrap_pending)
             printf("Welcome: desktop session query failed\n");
         return -1;
     }
@@ -3117,10 +3137,11 @@ static int welcome_session_query(welcome_app_t *app, uint64_t operation) {
             welcome_app_directory_store(app, bytes, header) == 0;
     }
     if (valid) {
-        printf("Welcome: desktop catalog returned %u entries\n",
-               header->record_count);
+        if (!quiet)
+            printf("Welcome: desktop catalog returned %u entries\n",
+                   header->record_count);
     } else {
-        if (!app->session_bootstrap_pending)
+        if (!quiet && !app->session_bootstrap_pending)
             printf("Welcome: desktop catalog snapshot was malformed\n");
     }
     (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
@@ -4685,6 +4706,127 @@ static void welcome_terminal_execute(welcome_app_t *app) {
     }
 }
 
+/* Ask the dedicated Task Manager metrics service for the App Manager instance
+ * list. The endpoint is optional so an older kernel or a launch without the
+ * endpoint still shows compositor-visible windows. */
+static int welcome_task_manager_process_query(
+    welcome_app_t *app, process_metrics_process_t *processes,
+    uint32_t *count_out, uint32_t *flags_out, uint32_t *tick_hz_out,
+    uint64_t *generation_out) {
+    if (!app || !processes || !count_out || !flags_out || !tick_hz_out ||
+        !generation_out)
+        return -1;
+    *count_out = 0;
+    *flags_out = 0;
+    *tick_hz_out = 0;
+    *generation_out = 0;
+    if (app->process_metrics_endpoint_handle < 0) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_PROCESS_METRICS_REQUEST_LABEL;
+    request.data[0] = OS_PROCESS_METRICS_OP_GET_SNAPSHOT;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->process_metrics_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_PROCESS_METRICS_REPLY_LABEL ||
+        request.data[0] != OS_PROCESS_METRICS_STATUS_OK ||
+        request.cap_flags != OS_LINUX_IPC_CAP_PRESENT ||
+        request.cap_handle < 0 ||
+        request.cap_rights != (OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT))
+        return -1;
+    int snapshot_handle = request.cap_handle;
+    if (!welcome_snapshot_drop_grant(snapshot_handle)) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)snapshot_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_GRANT);
+        return -1;
+    }
+    int mapped = syscall(OS_LINUX_SYS_MEMOBJ_MAP,
+                         (uint64_t)snapshot_handle,
+                         OS_LINUX_MEMOBJ_MAP_BASE, 0) == 0;
+    int valid = 0;
+    if (mapped) {
+        const uint8_t *bytes =
+            (const uint8_t *)(uintptr_t)OS_LINUX_MEMOBJ_MAP_BASE;
+        const os_process_metrics_snapshot_v1_t *header =
+            (const os_process_metrics_snapshot_v1_t *)(const void *)bytes;
+        valid = process_metrics_snapshot_decode(
+            bytes, (size_t)OS_PROCESS_METRICS_SNAPSHOT_PAGES * 4096U,
+            request.data[1], request.data[2],
+            OS_PROCESS_METRICS_CPU_TICK_HZ, processes) == 0;
+        if (valid) {
+            *count_out = header->record_count;
+            *flags_out = header->snapshot_flags;
+            *tick_hz_out = header->cpu_tick_hz;
+            *generation_out = header->generation;
+        }
+        if (syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                    (uint64_t)snapshot_handle,
+                    OS_LINUX_MEMOBJ_MAP_BASE, 0) != 0)
+            valid = 0;
+    }
+    if (syscall(OS_LINUX_SYS_CAP_REVOKE, (uint64_t)snapshot_handle,
+                OS_LINUX_CAP_READ) != 0)
+        valid = 0;
+    return valid ? 0 : -1;
+}
+
+/* Installed-app names are never copied from the mutable App Manager registry
+ * by the kernel snapshot; resolve them through the Desktop Session catalog. */
+static void welcome_task_manager_resolve_process_name(
+    welcome_app_t *app, welcome_task_record_t *record) {
+    if (!app || !record || record->process_name[0] ||
+        !record->app_entry_id)
+        return;
+    for (uint32_t i = 0; i < app->app_directory_count; ++i) {
+        if (app->app_directory_entry_ids[i] != record->app_entry_id) continue;
+        snprintf(record->process_name, sizeof(record->process_name), "%s",
+                 app->app_directory_names[i]);
+        return;
+    }
+    snprintf(record->process_name, sizeof(record->process_name), "APP %lu",
+             record->app_entry_id);
+}
+
+static const char *welcome_task_manager_record_name(
+    const welcome_task_record_t *record) {
+    if (!record) return "UNKNOWN";
+    if (record->process_name[0]) return record->process_name;
+    if (record->title[0]) return record->title;
+    return "UNKNOWN PROCESS";
+}
+
+static int welcome_task_manager_metrics_known(
+    const welcome_task_record_t *records, uint32_t count) {
+    for (uint32_t i = 0; i < count; ++i)
+        if (records[i].metric_flags &
+            (OS_PROCESS_METRICS_RECORD_CPU_TICKS_VALID |
+             OS_PROCESS_METRICS_RECORD_THREAD_COUNT_VALID |
+             OS_PROCESS_METRICS_RECORD_MEMORY_PAGES_VALID))
+            return 1;
+    return 0;
+}
+
+static void welcome_task_manager_system_refresh(welcome_app_t *app) {
+    if (!app) return;
+    app->system_info.memory_available = 0;
+    os_linux_system_info_t kernel_info = {
+        .size = sizeof(kernel_info),
+        .version = OS_LINUX_SYSTEM_INFO_VERSION,
+    };
+    long rc = syscall(OS_LINUX_SYS_SYSTEM_INFO, (uintptr_t)&kernel_info,
+                      sizeof(kernel_info));
+    if (rc == (long)sizeof(kernel_info) &&
+        kernel_info.size == sizeof(kernel_info) &&
+        kernel_info.version == OS_LINUX_SYSTEM_INFO_VERSION &&
+        kernel_info.total_ram_bytes != 0 &&
+        kernel_info.available_ram_bytes <= kernel_info.total_ram_bytes) {
+        app->system_info.online_cpu_count = kernel_info.online_cpu_count;
+        app->system_info.total_memory_bytes = kernel_info.total_ram_bytes;
+        app->system_info.available_memory_bytes =
+            kernel_info.available_ram_bytes;
+        app->system_info.memory_available = 1;
+    }
+}
+
 static int welcome_task_manager_refresh(welcome_app_t *app) {
     if (!app || !app->task_manager_mode ||
         app->desktop_endpoint_handle < 0) {
@@ -4695,6 +4837,8 @@ static int welcome_task_manager_refresh(welcome_app_t *app) {
     uint64_t previous_selection = app->task_record_count &&
         app->task_selected < app->task_record_count
         ? app->task_records[app->task_selected].instance_id : 0;
+    (void)welcome_session_query(app, OS_DESKTOP_OP_GET_APP_CATALOG, 1);
+    welcome_task_manager_system_refresh(app);
     ipc_msg_t request = {0};
     request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
     request.data[0] = OS_DESKTOP_OP_GET_WINDOW_CATALOG;
@@ -4810,22 +4954,108 @@ static int welcome_task_manager_refresh(welcome_app_t *app) {
         return -1;
     }
 
+    process_metrics_process_t processes[OS_PROCESS_METRICS_RECORD_LIMIT];
+    memset(processes, 0, sizeof(processes));
+    uint32_t process_count = 0;
+    uint32_t process_flags = 0;
+    uint32_t process_tick_hz = 0;
+    uint64_t process_generation = 0;
+    int have_processes = welcome_task_manager_process_query(
+        app, processes, &process_count, &process_flags, &process_tick_hz,
+        &process_generation) == 0;
+    app->task_process_available = have_processes;
+    app->task_process_count = have_processes ? process_count : 0;
+    app->task_process_flags = have_processes ? process_flags : 0;
+    app->task_cpu_tick_hz = have_processes ? process_tick_hz : 0;
+    app->task_process_generation = have_processes ? process_generation : 0;
+    if (have_processes &&
+        (process_flags & OS_PROCESS_METRICS_SNAPSHOT_TRUNCATED))
+        truncated = 1;
+
+    /* Process instances come first so headless processes remain visible; the
+     * window catalog is then attached by App Manager instance ID. Windows
+     * without a live process record (for example a snapshot race) are kept as
+     * window-only rows. */
+    welcome_task_record_t merged[TASK_MANAGER_ENTRY_LIMIT] = {0};
+    uint32_t merged_count = 0;
+    if (have_processes) {
+        for (uint32_t i = 0; i < process_count; ++i) {
+            if (merged_count == TASK_MANAGER_ENTRY_LIMIT) {
+                truncated = 1;
+                break;
+            }
+            const process_metrics_process_t *process = &processes[i];
+            welcome_task_record_t *record = &merged[merged_count++];
+            record->instance_id = process->instance_id;
+            record->process_group_id = process->process_group_id;
+            record->app_entry_id = process->app_entry_id;
+            record->cpu_ticks = process->cpu_ticks;
+            record->memory_pages = process->memory_pages;
+            record->thread_count = process->thread_count;
+            record->process_state = process->state;
+            record->metric_flags = process->metric_flags;
+            record->has_process = 1;
+            const char *name = process->display_name[0]
+                ? process->display_name : process->application_id;
+            snprintf(record->process_name, sizeof(record->process_name),
+                     "%s", name);
+            welcome_task_manager_resolve_process_name(app, record);
+            for (uint32_t w = 0; w < record_count; ++w) {
+                if (records[w].instance_id != process->instance_id) continue;
+                record->window_id = records[w].window_id;
+                record->state_flags |= records[w].state_flags;
+                memcpy(record->title, records[w].title,
+                       sizeof(record->title));
+                record->has_window = 1;
+                break;
+            }
+        }
+        for (uint32_t w = 0; w < record_count; ++w) {
+            if (merged_count == TASK_MANAGER_ENTRY_LIMIT) {
+                truncated = 1;
+                break;
+            }
+            int present = 0;
+            for (uint32_t i = 0; i < merged_count; ++i)
+                if (merged[i].instance_id == records[w].instance_id) {
+                    present = 1;
+                    break;
+                }
+            if (present) continue;
+            merged[merged_count] = records[w];
+            merged[merged_count].has_window = 1;
+            ++merged_count;
+        }
+    } else {
+        for (uint32_t i = 0; i < record_count; ++i) {
+            if (i == TASK_MANAGER_ENTRY_LIMIT) {
+                truncated = 1;
+                break;
+            }
+            merged[i] = records[i];
+            merged[i].has_window = 1;
+        }
+        merged_count = record_count > TASK_MANAGER_ENTRY_LIMIT
+            ? TASK_MANAGER_ENTRY_LIMIT : record_count;
+    }
+
     memset(app->task_records, 0, sizeof(app->task_records));
-    memcpy(app->task_records, records,
-           (size_t)record_count * sizeof(records[0]));
-    app->task_record_count = record_count;
+    memcpy(app->task_records, merged,
+           (size_t)merged_count * sizeof(merged[0]));
+    app->task_record_count = merged_count;
     app->task_selected = 0;
     int selection_restored = 0;
-    for (uint32_t i = 0; i < record_count; ++i) {
-        if (records[i].instance_id == previous_selection) {
+    for (uint32_t i = 0; i < merged_count; ++i) {
+        if (merged[i].instance_id == previous_selection) {
             app->task_selected = i;
             selection_restored = 1;
             break;
         }
     }
     if (!selection_restored) {
-        for (uint32_t i = 0; i < record_count; ++i) {
-            if (!(records[i].state_flags & OS_DESKTOP_WINDOW_ACTIVE)) {
+        for (uint32_t i = 0; i < merged_count; ++i) {
+            if (merged[i].has_process &&
+                !(merged[i].state_flags & OS_DESKTOP_WINDOW_ACTIVE)) {
                 app->task_selected = i;
                 break;
             }
@@ -4836,23 +5066,43 @@ static int welcome_task_manager_refresh(welcome_app_t *app) {
     app->desktop_window_count = request.data[2] > UINT32_MAX
         ? UINT32_MAX : (uint32_t)request.data[2];
     app->task_confirm_instance_id = 0;
-    if (record_count) {
+    if (merged_count) {
         const welcome_task_record_t *selected =
             &app->task_records[app->task_selected];
         app->desktop_target_window = selected->window_id;
         app->desktop_target_instance_id = selected->instance_id;
         app->desktop_target_workspace = 0;
-        memcpy(app->desktop_target_title, selected->title,
-               sizeof(app->desktop_target_title));
-        snprintf(app->desktop_status, sizeof(app->desktop_status),
-                 truncated ? "LIST TRUNCATED (%u+)" : "GUI APPS: %u",
-                 record_count);
+        snprintf(app->desktop_target_title,
+                 sizeof(app->desktop_target_title), "%.39s",
+                 selected->title[0] ? selected->title
+                                    : welcome_task_manager_record_name(selected));
+        if (have_processes) {
+            int metrics_known =
+                welcome_task_manager_metrics_known(merged, merged_count);
+            if (truncated && metrics_known)
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "PROCS: %u+ TRUNCATED", merged_count);
+            else if (truncated)
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "PROCS: %u+ METRICS N/A", merged_count);
+            else if (metrics_known)
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "PROCS: %u", merged_count);
+            else
+                snprintf(app->desktop_status, sizeof(app->desktop_status),
+                         "PROCS: %u METRICS N/A", merged_count);
+        } else {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     truncated ? "WINDOWS: %u+ PROC N/A"
+                               : "WINDOWS: %u PROC N/A",
+                     merged_count);
+        }
     } else {
         app->desktop_target_window = 0;
         app->desktop_target_instance_id = 0;
         app->desktop_target_title[0] = '\0';
         snprintf(app->desktop_status, sizeof(app->desktop_status),
-                 "NO GUI APPLICATIONS");
+                 have_processes ? "NO PROCESSES" : "NO GUI APPLICATIONS");
     }
     return 0;
 }
@@ -4868,7 +5118,9 @@ static void welcome_task_manager_select(welcome_app_t *app,
     app->desktop_target_generation = app->desktop_generation;
     app->desktop_target_workspace = 0;
     snprintf(app->desktop_target_title, sizeof(app->desktop_target_title),
-             "%s", record->title);
+             "%.39s", record->title[0]
+                 ? record->title
+                 : welcome_task_manager_record_name(record));
 }
 
 static int welcome_task_manager_activate(welcome_app_t *app) {
@@ -4878,6 +5130,11 @@ static int welcome_task_manager_activate(welcome_app_t *app) {
         return -1;
     const welcome_task_record_t *record =
         &app->task_records[app->task_selected];
+    if (!record->has_window || !record->window_id) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NO WINDOW TO ACTIVATE");
+        return -1;
+    }
     ipc_msg_t request = {0};
     request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
     request.data[0] = OS_DESKTOP_OP_ACTIVATE_WINDOW;
@@ -4895,7 +5152,48 @@ static int welcome_task_manager_activate(welcome_app_t *app) {
         return -1;
     }
     snprintf(app->desktop_status, sizeof(app->desktop_status),
-             "ACTIVATED: %.24s", record->title);
+             "ACTIVATED: %.24s", welcome_task_manager_record_name(record));
+    return 0;
+}
+
+/* Termination for instances without a compositor window: the App Manager
+ * instance table is the authority boundary, so the request names only the
+ * opaque instance ID validated by the dedicated metrics service. */
+static int welcome_task_manager_process_terminate(
+    welcome_app_t *app, const welcome_task_record_t *record) {
+    if (!app || !record || !record->instance_id ||
+        app->process_metrics_endpoint_handle < 0) {
+        if (app) snprintf(app->desktop_status,
+                          sizeof(app->desktop_status),
+                          "NO PROCESS AUTHORITY");
+        return -1;
+    }
+    ipc_msg_t request = {0};
+    request.label = OS_PROCESS_METRICS_REQUEST_LABEL;
+    request.data[0] = OS_PROCESS_METRICS_OP_TERMINATE_INSTANCE;
+    request.data[1] = record->instance_id;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->process_metrics_endpoint_handle,
+                      (uintptr_t)&request);
+    app->task_confirm_instance_id = 0;
+    if (rc != 0 || request.label != OS_PROCESS_METRICS_REPLY_LABEL) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "END PROCESS FAILED");
+        return -1;
+    }
+    if (request.data[0] != OS_PROCESS_METRICS_STATUS_OK) {
+        uint64_t status = request.data[0];
+        (void)welcome_task_manager_refresh(app);
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 status == OS_PROCESS_METRICS_STATUS_NOT_FOUND
+                     ? "PROCESS ALREADY EXITED"
+                     : status == OS_PROCESS_METRICS_STATUS_NOT_AUTHORIZED
+                         ? "PROCESS IS PROTECTED" : "END PROCESS FAILED");
+        return -1;
+    }
+    (void)welcome_task_manager_refresh(app);
+    snprintf(app->desktop_status, sizeof(app->desktop_status),
+             "PROCESS ENDED");
     return 0;
 }
 
@@ -4906,11 +5204,33 @@ static int welcome_task_manager_force_quit(welcome_app_t *app) {
         return -1;
     const welcome_task_record_t *record =
         &app->task_records[app->task_selected];
+    if (record->process_group_id &&
+        record->process_group_id == (uint64_t)(uint32_t)getpid()) {
+        app->task_confirm_instance_id = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CANNOT END TASK MANAGER");
+        return -1;
+    }
+    if (record->has_process &&
+        (record->app_entry_id & 0x8000000000000000ULL)) {
+        app->task_confirm_instance_id = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "SYSTEM SERVICE PROTECTED");
+        return -1;
+    }
     if (app->task_confirm_instance_id != record->instance_id) {
         app->task_confirm_instance_id = record->instance_id;
         snprintf(app->desktop_status, sizeof(app->desktop_status),
-                 "PRESS AGAIN TO END APP");
+                 "PRESS AGAIN TO END");
         return 0;
+    }
+    if (!record->has_window || !record->window_id) {
+        if (record->has_process && app->process_metrics_endpoint_handle >= 0)
+            return welcome_task_manager_process_terminate(app, record);
+        app->task_confirm_instance_id = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "NO PROCESS AUTHORITY");
+        return -1;
     }
 
     ipc_msg_t request = {0};
@@ -4930,7 +5250,7 @@ static int welcome_task_manager_force_quit(welcome_app_t *app) {
                  status == OS_DESKTOP_STATUS_STALE_SNAPSHOT
                      ? "LIST CHANGED - SELECT AGAIN"
                      : status == OS_DESKTOP_STATUS_NOT_AUTHORIZED
-                         ? "SYSTEM APP PROTECTED" : "END APP FAILED");
+                         ? "CANNOT END TASK MANAGER" : "END APP FAILED");
         return -1;
     }
     (void)welcome_task_manager_refresh(app);
@@ -6925,7 +7245,7 @@ static void welcome_paint(welcome_app_t *app) {
                 if (design_y >= 30U && design_y < 47U &&
                     design_x >= 24U && design_x < 92U)
                     color = 0xff35485cU;
-                else if (design_y >= 52U && design_y < 138U &&
+                else if (design_y >= 52U && design_y < 122U &&
                          design_x >= 24U && design_x < 296U) {
                     uint32_t row = (design_y - 52U) / 14U;
                     if (row < TASK_MANAGER_VISIBLE_ENTRY_COUNT &&
@@ -7848,11 +8168,28 @@ static void welcome_paint(welcome_app_t *app) {
     if (app->task_manager_mode) {
         welcome_draw_text(app, "TASK MANAGER", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), 0xffe7f0f8U);
+        char memory_summary[40];
+        if (app->system_info.memory_available &&
+            app->system_info.total_memory_bytes >=
+                app->system_info.available_memory_bytes) {
+            uint64_t total_mb = app->system_info.total_memory_bytes /
+                (1024U * 1024U);
+            uint64_t used_mb = (app->system_info.total_memory_bytes -
+                app->system_info.available_memory_bytes) / (1024U * 1024U);
+            snprintf(memory_summary, sizeof(memory_summary),
+                     "RAM %lu/%luM CPU %u", used_mb, total_mb,
+                     app->system_info.online_cpu_count);
+        } else {
+            snprintf(memory_summary, sizeof(memory_summary), "RAM n/a");
+        }
+        welcome_draw_text(app, memory_summary, welcome_scale_x(app, 140U),
+                          welcome_scale_y(app, 14U), 0xffb8caddU);
         welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 34U),
                           welcome_scale_y(app, 35U), 0xffe7f0f8U);
-        welcome_draw_text(app, "GUI APPLICATIONS",
-                          welcome_scale_x(app, 112U),
-                          welcome_scale_y(app, 35U), 0xffb8caddU);
+        welcome_draw_text(app, app->task_process_available
+                ? "PROCESSES" : "WINDOWS (NO PROC API)",
+            welcome_scale_x(app, 112U), welcome_scale_y(app, 35U),
+            0xffb8caddU);
         uint32_t first = app->task_selected >=
                 TASK_MANAGER_VISIBLE_ENTRY_COUNT
             ? app->task_selected - TASK_MANAGER_VISIBLE_ENTRY_COUNT + 1U
@@ -7864,23 +8201,47 @@ static void welcome_paint(welcome_app_t *app) {
         for (uint32_t row = 0; row < visible; ++row) {
             uint32_t index = first + row;
             char label[64];
-            snprintf(label, sizeof(label), "%c %02u  %.38s",
+            snprintf(label, sizeof(label), "%c %02u %.22s",
                      app->task_records[index].state_flags &
                              OS_DESKTOP_WINDOW_ACTIVE ? '*' : ' ',
-                     index + 1U, app->task_records[index].title);
+                     index + 1U,
+                     welcome_task_manager_record_name(&app->task_records[index]));
             welcome_draw_text(app, label, welcome_scale_x(app, 30U),
                 welcome_scale_y(app, 55U + row * 14U),
                 index == app->task_selected
                     ? 0xfff4f8fcU : 0xffb8caddU);
         }
+        if (app->task_selected < app->task_record_count) {
+            const welcome_task_record_t *record =
+                &app->task_records[app->task_selected];
+            char id_line[64];
+            if (record->has_process)
+                snprintf(id_line, sizeof(id_line), "ID %lu  PID %lu  %s",
+                         record->instance_id, record->process_group_id,
+                         record->process_state ==
+                                 OS_PROCESS_METRICS_STATE_EXITED
+                             ? "EXIT" : "RUN");
+            else
+                snprintf(id_line, sizeof(id_line), "ID %lu  WINDOW ONLY",
+                         record->instance_id);
+            welcome_draw_text(app, id_line, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 126U), 0xffd2e3f2U);
+            char metric_line[80];
+            process_metrics_format_line(record->cpu_ticks,
+                record->thread_count, record->memory_pages,
+                record->metric_flags, app->task_cpu_tick_hz,
+                metric_line, sizeof(metric_line));
+            welcome_draw_text(app, metric_line, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 135U), 0xffb8caddU);
+        }
         welcome_draw_text(app, "ACTIVATE", welcome_scale_x(app, 56U),
                           welcome_scale_y(app, 151U), 0xfff4f8fcU);
         welcome_draw_text(app, app->task_confirm_instance_id
-                ? "CONFIRM END" : "END APP",
-            welcome_scale_x(app, 195U), welcome_scale_y(app, 151U),
+                ? "CONFIRM END" : "END PROCESS",
+            welcome_scale_x(app, 190U), welcome_scale_y(app, 151U),
             0xfff4f8fcU);
         welcome_draw_text(app, app->desktop_status[0]
-                ? app->desktop_status : "GUI TASKS ONLY",
+                ? app->desktop_status : "PROCESS VIEW",
             welcome_scale_x(app, 24U), welcome_scale_y(app, 168U),
             0xffa9c5b0U);
         return;
@@ -8681,7 +9042,7 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         if (design_y >= 30 && design_y < 47 &&
             design_x >= 24 && design_x < 92) {
             (void)welcome_task_manager_refresh(app);
-        } else if (design_y >= 52 && design_y < 138 &&
+        } else if (design_y >= 52 && design_y < 122 &&
                    design_x >= 24 && design_x < 296) {
             uint32_t first = app->task_selected >=
                     TASK_MANAGER_VISIBLE_ENTRY_COUNT
@@ -10916,6 +11277,7 @@ int main(int argc, char **argv) {
     app.driver_control_endpoint_handle = -1;
     app.app_manager_endpoint_handle = -1;
     app.app_install_broker_handle = -1;
+    app.process_metrics_endpoint_handle = -1;
     app.settings_mode = argc > 0 && argv[0] &&
                         strcmp(argv[0], "/system/apps/settings") == 0;
     app.settings_category_directory = app.settings_mode;
@@ -10989,6 +11351,10 @@ int main(int argc, char **argv) {
                    welcome_parse_named_handle(
                        argv[i], "--app-install-broker=",
                        &app.app_install_broker_handle)) {
+        } else if (app.process_metrics_endpoint_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--process-metrics-endpoint=",
+                       &app.process_metrics_endpoint_handle)) {
         } else if ((app.text_viewer_mode || app.image_viewer_mode) && data_cap_handle < 0 &&
                    welcome_parse_named_handle(
                        argv[i], "--os-app-data-cap=", &data_cap_handle)) {
@@ -11030,6 +11396,9 @@ int main(int argc, char **argv) {
         puts("Task Manager: desktop-session capability is missing");
         return 2;
     }
+    if (app.task_manager_mode && app.process_metrics_endpoint_handle < 0)
+        puts("Task Manager: process metrics service unavailable; "
+             "showing compositor windows only");
     if (app.terminal_mode && app.desktop_endpoint_handle < 0) {
         puts("Terminal: desktop-session capability is missing");
         return 2;
@@ -11116,13 +11485,13 @@ int main(int argc, char **argv) {
         (void)welcome_notification_center_refresh(&app);
     } else if (app.terminal_mode) {
         app.session_bootstrap_pending = app.desktop_endpoint_handle >= 0 &&
-            welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG) != 0;
+            welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG, 0) != 0;
         welcome_terminal_append(&app, "OS Terminal ready.");
         welcome_terminal_append(&app, "Type help for available commands.");
     } else if (!app.text_viewer_mode && !app.image_viewer_mode && !app.file_manager_mode &&
                !app.clock_mode) {
         app.session_bootstrap_pending = app.desktop_endpoint_handle >= 0 &&
-            welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG) != 0;
+            welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG, 0) != 0;
         (void)welcome_session_refresh(&app, 0);
     }
     if (app.launch_settings_smoke) {
@@ -11219,7 +11588,7 @@ int main(int argc, char **argv) {
                 : app.session_bootstrap_retry_ms;
             if (now_ms < app.session_bootstrap_retry_ms) continue;
             app.session_bootstrap_retry_ms = now_ms + 1000U;
-            if (welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG) == 0) {
+            if (welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG, 0) == 0) {
                 app.session_bootstrap_pending = 0;
                 if (!app.terminal_mode) (void)welcome_session_refresh(&app, 0);
                 welcome_present(&app);

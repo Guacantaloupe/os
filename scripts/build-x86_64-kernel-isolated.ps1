@@ -30,7 +30,8 @@ $flags = @('--target=x86_64-unknown-none', '-std=c11', '-O2', '-Wall', '-Wextra'
     '-mcmodel=kernel', '-mno-red-zone', '-mno-mmx', '-mno-sse', '-mno-sse2', '-mno-avx',
     '-msoft-float', '-mgeneral-regs-only', '-nostdlib', '-Ikernel/include', '-Ikernel/src',
     '-Ithird_party/lwip/src/include', '-Ikernel/src/net/lwip', '-c')
-$sources = @('kernel/src/main.c', 'kernel/src/app_manager.c', 'kernel/src/rng.c',
+$sources = @('kernel/src/main.c', 'kernel/src/app_manager.c',
+    'kernel/src/process_metrics.c', 'kernel/src/rng.c',
     'kernel/src/stack_guard.c', 'kernel/src/string.c', 'kernel/src/kprintf.c', 'kernel/src/smp.c')
 $sourceRoot = [IO.Path]::GetFullPath('kernel/src') + [IO.Path]::DirectorySeparatorChar
 foreach ($directory in @('mm', 'sched', 'storage', 'syscall', 'obj', 'iommu',

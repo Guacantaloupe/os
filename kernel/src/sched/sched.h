@@ -37,6 +37,10 @@ int thread_set_linux_x86_64_vfs_path_root(thread_t *t, const char *root);
 int thread_set_linux_vfs_data_root(thread_t *t, uint32_t slot,
                                    const char *root);
 int thread_set_linux_x86_64_brk(thread_t *t, uint64_t base, uint64_t limit);
+/* Record the canonical executable path exposed through /proc/self/exe. */
+int thread_set_linux_exec_path(thread_t *t, const char *path);
+/* Count live Linux threads in a process group; caller holds the scheduler lock. */
+uint32_t sched_linux_group_thread_count_locked(uint64_t tgid);
 
 /* Create a user thread with an optional x86 port-I/O range grant. IOPL stays 0. */
 thread_t *thread_create_user(const char *name, uint64_t user_rip,

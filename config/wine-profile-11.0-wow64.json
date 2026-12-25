@@ -338,7 +338,7 @@
       "requiredBy": "64-bit Unix host and 32-bit WoW64",
       "requirement": "At minimum /proc/self/exe, /proc/self/maps, /proc/self/stat, /proc/self/status, /proc/mounts, /proc/cpuinfo, /proc/stat, /proc/uptime, /proc/meminfo, /proc/<pid>/stat, /proc/<pid>/task/<tid>/stat and /dev/null; other files must degrade without aborting.",
       "status": "partial",
-      "evidence": "The Linux ABI special-cases /proc/self/maps and /proc/thread-self/maps and emulates /dev/null. It has no general procfs. Wine's loader/main.c uses /proc/self/exe to locate its build tree and shared libraries; ntdll/unix and the server also read the other listed files."
+      "evidence": "The x86-64 Linux ABI now has readlink/readlinkat plus a bounded synthetic procfs: /proc/self/exe, maps, stat, status, mounts, cpuinfo, /proc/stat, uptime, meminfo, /proc/<pid>/stat, /proc/<pid>/status and /proc/<pid>/task/<tid>/stat, with unknown paths failing safely. Existing /proc/self/maps, /proc/thread-self/maps and /dev/null behavior is preserved. Values are synthetic/approximate, no Wine W3 gate has passed yet, scoped App Manager roots still gate /proc and /dev, and /proc/self/fd, pagemap, net, <pid>/maps, thread comm and AArch64 procfs remain absent; see docs/linux-procfs.md."
     },
     {
       "id": "posix-file-semantics",

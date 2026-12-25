@@ -1,6 +1,7 @@
 #include <stdint.h>
 
 #include "app_manager.h"
+#include "process_metrics.h"
 #include "boot.h"
 #include "drivers/manager.h"
 #include "kprintf.h"
@@ -89,6 +90,9 @@ typedef struct {
     uint32_t installed_catalog_generation;
     uint32_t completed_cursor;
     uint8_t exit_wakeup_pending;
+    /* Monotonic generation of live instance-table membership; written only
+     * while holding the scheduler lock. */
+    uint64_t instance_generation;
 } app_manager_state_t;
 
 /* Request caps are copied descendants of sender-held capabilities. All
@@ -1249,6 +1253,8 @@ static void app_manager_prune_instances_locked(app_manager_state_t *state) {
         sched_clear_user_group_exit_status_locked(instance->process_group_id);
         if (instance->process_group_id)
             memset(instance, 0, sizeof(*instance));
+        if (++state->instance_generation == 0)
+            state->instance_generation = 1U;
     }
 }
 
@@ -1340,6 +1346,8 @@ static int app_manager_record_instance(app_manager_state_t *state,
             .process_group_id = process_group_id,
             .app_entry_id = app_entry_id,
         };
+        if (++state->instance_generation == 0)
+            state->instance_generation = 1U;
         int exited = 0;
         int32_t exit_status = 0;
         (void)sched_user_group_exit_status_locked(
@@ -1447,6 +1455,125 @@ static int app_manager_terminate_app_instances(
     return found ? OS_APP_MANAGER_STATUS_OK : OS_APP_MANAGER_STATUS_NOT_FOUND;
 }
 
+/* Immutable boot application/service lookup used by the Task Manager process
+ * snapshot. Installed-app names are deliberately not read here: the installed
+ * registry is mutated only by the App Manager server thread, so the snapshot
+ * leaves those names empty for the caller to resolve through the Desktop
+ * Session app catalog by entry ID. */
+static const os_builtin_app_entry_v1_t *app_manager_find_builtin_entry(
+    uint64_t entry_id) {
+    for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i)
+        if (g_builtin_apps[i].entry_id == entry_id)
+            return &g_builtin_apps[i];
+    for (uint32_t i = 0; i < OS_BUILTIN_SERVICE_COUNT; ++i)
+        if (g_builtin_services[i].entry_id == entry_id)
+            return &g_builtin_services[i];
+    return NULL;
+}
+
+int app_manager_sender_instance_for_entry(uint64_t sender_group_id,
+                                          uint64_t app_entry_id,
+                                          uint64_t *instance_id_out) {
+    if (instance_id_out) *instance_id_out = 0;
+    if (!sender_group_id || !app_entry_id || !instance_id_out ||
+        app_entry_id >= 0x8000000000000000ULL)
+        return 0;
+    int allowed = 0;
+    sched_lock();
+    for (uint32_t i = 0; i < APP_MANAGER_INSTANCE_LIMIT; ++i) {
+        const app_manager_instance_t *instance = &g_app_manager.instances[i];
+        if (instance->process_group_id == sender_group_id &&
+            instance->app_entry_id == app_entry_id) {
+            *instance_id_out = instance->instance_id;
+            allowed = 1;
+            break;
+        }
+    }
+    sched_unlock();
+    return allowed;
+}
+
+int app_manager_terminate_tracked_instance(uint64_t instance_id) {
+    if (!instance_id) return OS_APP_MANAGER_STATUS_INVALID;
+    int status = OS_APP_MANAGER_STATUS_NOT_FOUND;
+    sched_lock();
+    app_manager_prune_instances_locked(&g_app_manager);
+    for (uint32_t i = 0; i < APP_MANAGER_INSTANCE_LIMIT; ++i) {
+        const app_manager_instance_t *instance = &g_app_manager.instances[i];
+        if (instance->instance_id != instance_id ||
+            !instance->process_group_id)
+            continue;
+        /* System services use the high entry-ID range. The Task Manager may
+         * inspect them but may not stop kernel-launched session services. */
+        status = (instance->app_entry_id & 0x8000000000000000ULL)
+            ? OS_APP_MANAGER_STATUS_NOT_AUTHORIZED
+            : OS_APP_MANAGER_STATUS_OK;
+        break;
+    }
+    sched_unlock();
+    if (status != OS_APP_MANAGER_STATUS_OK) return status;
+    return app_manager_terminate_instance(&g_app_manager, instance_id);
+}
+
+int app_manager_process_snapshot(app_manager_process_snapshot_entry_t *entries,
+                                 uint32_t capacity, uint32_t *count_out,
+                                 int *truncated_out, uint64_t *generation_out) {
+    if (!entries || !capacity || !count_out || !truncated_out ||
+        !generation_out)
+        return -1;
+    *count_out = 0;
+    *truncated_out = 0;
+    *generation_out = 0;
+    uint32_t count = 0;
+    int truncated = 0;
+    sched_lock();
+    app_manager_prune_instances_locked(&g_app_manager);
+    for (uint32_t i = 0; i < APP_MANAGER_INSTANCE_LIMIT; ++i) {
+        const app_manager_instance_t *instance = &g_app_manager.instances[i];
+        if (!instance->instance_id || !instance->process_group_id) continue;
+        if (count == capacity) {
+            truncated = 1;
+            continue;
+        }
+        app_manager_process_snapshot_entry_t *entry = &entries[count++];
+        memset(entry, 0, sizeof(*entry));
+        entry->instance_id = instance->instance_id;
+        entry->process_group_id = instance->process_group_id;
+        entry->app_entry_id = instance->app_entry_id;
+        entry->state = sched_user_thread_quiesced_locked(
+                            instance->process_group_id)
+            ? OS_PROCESS_METRICS_STATE_EXITED
+            : OS_PROCESS_METRICS_STATE_RUNNING;
+        /* CPU time, thread count and per-process memory need scheduler and
+         * address-space accounting that is not exposed to App Manager yet. We
+         * leave those values zero and the valid bits clear rather than
+         * reporting invented numbers. */
+        const os_builtin_app_entry_v1_t *builtin =
+            app_manager_find_builtin_entry(instance->app_entry_id);
+        if (builtin) {
+            size_t app_id_length = builtin->application_id
+                ? strlen(builtin->application_id) : 0U;
+            size_t name_length = builtin->display_name
+                ? strlen(builtin->display_name) : 0U;
+            if (app_id_length > OS_PROCESS_METRICS_NAME_MAX)
+                app_id_length = OS_PROCESS_METRICS_NAME_MAX;
+            if (name_length > OS_PROCESS_METRICS_NAME_MAX)
+                name_length = OS_PROCESS_METRICS_NAME_MAX;
+            if (app_id_length)
+                memcpy(entry->application_id, builtin->application_id,
+                       app_id_length);
+            if (name_length)
+                memcpy(entry->display_name, builtin->display_name,
+                       name_length);
+        }
+    }
+    *generation_out = g_app_manager.instance_generation;
+    sched_unlock();
+    *count_out = count;
+    *truncated_out = truncated;
+    return 0;
+}
+
 static int app_manager_launch_entry(app_manager_state_t *state,
                                     const os_builtin_app_entry_v1_t *app,
                                     uint32_t requested_app_permissions,
@@ -1548,6 +1675,13 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     uint64_t argc = 1;
     int settings_installer = app->entry_id == OS_APP_ENTRY_SETTINGS &&
         app->runtime == OS_APP_RUNTIME_LINUX_ELF;
+    /* The immutable Task Manager receives the dedicated process metrics
+     * endpoint; no other application can inherit it from this launch. */
+    int task_manager_metrics =
+        app->entry_id == OS_APP_ENTRY_TASK_MANAGER &&
+        app->runtime == OS_APP_RUNTIME_LINUX_ELF;
+    uint32_t process_metrics_handle = UINT32_MAX;
+    char process_metrics_arg[48];
     uint32_t base_capability_count =
         (uint32_t)((app->capability_flags &
                     OS_APP_CAPABILITY_DRIVER_CONTROL) != 0) +
@@ -1580,6 +1714,17 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             return -1;
         argv[argc++] = settings_manager_arg;
         argv[argc++] = settings_broker_arg;
+    }
+    if (task_manager_metrics && process_metrics_endpoint()) {
+        /* Keep this handle assignment in the same order as the capability
+         * installation below (after the base and settings handles). */
+        process_metrics_handle = base_capability_count++;
+        if (app_manager_format_cap_argument(
+                process_metrics_arg, sizeof(process_metrics_arg),
+                "--process-metrics-endpoint=", process_metrics_handle) != 0 ||
+            argc + 1U >= sizeof(argv) / sizeof(argv[0]))
+            return -1;
+        argv[argc++] = process_metrics_arg;
     }
     uint32_t file_data_broker_handle = UINT32_MAX;
     char file_data_broker_arg[40];
@@ -1726,6 +1871,9 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             thread_set_linux_aarch64_vfs_rights(
                 process, THREAD_LINUX_VFS_READ) == 0;
 #endif
+        if (configured) {
+            configured = thread_set_linux_exec_path(process, app->execfn) == 0;
+        }
         if (configured && file_browse) {
             static const char *const read_roots[] = {"/lib", "/ext", "/data"};
             static const char *const exec_roots[] = {"/lib"};
@@ -1800,6 +1948,14 @@ static int app_manager_launch_entry(app_manager_state_t *state,
                              broker_handle == next_cap_handle++;
             }
         }
+    }
+    if (configured && task_manager_metrics &&
+        process_metrics_handle != UINT32_MAX && process_metrics_endpoint()) {
+        int metrics_handle = cap_install(
+            process, OBJ_ENDPOINT, process_metrics_endpoint(),
+            CAP_READ | CAP_WRITE);
+        configured = metrics_handle == (int)process_metrics_handle &&
+                     metrics_handle == next_cap_handle++;
     }
     if (configured &&
         (app->capability_flags & OS_APP_CAPABILITY_FILE_DATA_HANDOFF)) {
@@ -2216,6 +2372,9 @@ endpoint_t *app_manager_start(endpoint_t *driver_control_endpoint,
     g_app_manager.printer_service_endpoint = printer_service_endpoint;
     g_app_manager.desktop_launcher_group_id = desktop_launcher_group_id;
     g_app_manager.installed_catalog_generation = 1U;
+    g_app_manager.instance_generation = 1U;
+    if (process_metrics_start() != 0)
+        kprintf("app-manager: process metrics service unavailable\n");
     if (app_manager_restore_installed_apps(&g_app_manager) != 0)
         kprintf("app-manager: installed app registry could not be restored\n");
 

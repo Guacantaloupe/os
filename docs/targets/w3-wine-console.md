@@ -1,13 +1,15 @@
 # W3: first OS-side Wine 11.0 console attempt
 
-> Status: **blocked; not passed.** Date: 2026-12-24. The OS boots the staged
-> Wine 11.0 package from `/data`, but Wine fails while reserving its Windows
-> address-space ranges and mapping the shared user data page at `0x7ffe0000`.
-> No Wine console marker has been produced under the OS. SteamSetup remains
-> unsupported.
+> Status: **blocked; not passed.** Latest update: 2026-12-24 layout-slice rerun.
+> The OS boots the staged Wine 11.0 package from `/data`; the earlier low-stack,
+> `MAP_FIXED_NOREPLACE` and shared-user-data blockers are resolved by the layout
+> slice. Wine now reaches the Wine server and fails at the POSIX permission
+> check for `/tmp/.wine-0`. No Wine console marker has been produced under the
+> OS. SteamSetup remains unsupported.
 
-This is an attempt report for the first W3 slice, not a support claim and not a
-passed gate. No kernel code was changed for this attempt.
+This is an attempt report for the W3 slice, not a support claim and not a passed
+gate. No kernel code was changed by the W3 tester; the procfs/readlink and
+layout-slice kernel work was done by other agents.
 
 ## Staged inputs
 
@@ -131,7 +133,7 @@ concurrent, uncommitted procfs/readlink work (it also added
 `thread_set_linux_exec_path` for `/proc/self/exe`). The second attempt used
 that code.
 
-## Attempt 2 — current procfs/readlink kernel
+## Attempt 2 — procfs/readlink kernel (pre-layout-slice)
 
 Kernel: working tree at HEAD `776a8a1c` plus the uncommitted
 procfs/readlink/process-metrics work; built at 21:58:46. Later commits
@@ -168,7 +170,94 @@ linux-wine: W3 console probe FAILED
 Both the clean and debug launchers fail identically; `WINEDEBUG=-all` simply
 suppressed the `err:virtual` lines.
 
-## Root causes / missing OS interfaces
+## Attempt 3 — layout slice + dirfd normalization
+
+Kernel: `build/x86-w3-kernel-layout/kernel.elf`, SHA-256
+`3f19401ef7f6aad9a69b740c5f01fe79444c57072a0b0fc1c8e2aec24e91df2d`, built at
+22:53:54 from the tree at HEAD `d90df6d6` plus the uncommitted layout slice and
+the `linux_copy_path_at` dirfd normalization (zero-extended `AT_FDCWD`).
+Serial log: `build/wine-wow64/w3-serial-layout-slice.log` (33,335 bytes,
+SHA-256 `46066876f0c5924e4f010341451439ad1d9f86ae557423e29806dd8fe6309c31`).
+Same staged data disk, debug launcher and glibc runtime as Attempt 2. The
+runner's warm Wayland QMP acceptance did not complete (`Wayland=False`) and the
+wrapper exited 1; the W3 result is read from the serial markers above, before
+that and independent of the Wayland test.
+
+The boot-time layout selftests passed:
+
+```text
+linux layout: lazy PROT_NONE/MAP_NORESERVE reservation PASS (base=1000000000 bytes=67ef0000)
+linux layout: MAP_FIXED_NOREPLACE EEXIST-on-collision/free-map PASS
+linux layout: MAP_FIXED commit/mprotect/munmap of lazy reservation PASS
+```
+
+The earlier blockers are gone. There is no `wine: cannot get path to ntdll.so`,
+no `err:virtual:...shared user data` failure, no warning for the
+`0x7f000000-0x7fff0000` range, and no dirfd `EBADF` failure. `/tmp` is created
+by the launcher (`mkdir` result 0), and Wine reaches the Wine server.
+
+### Remaining preloader warning (non-fatal)
+
+```text
+linux mmap failed: stage=address bytes=1743716352 hint=110000 flags=4032 pages=425712 regions=1 mapped_pages=0 brk_pages=0 global_pages=11450 pmm_used=14012 pmm_total=497045 errno=22
+preloader: Warning: failed to reserve range 0000000000110000-0000000068000000
+```
+
+It appears once for `wineboot --init` and once for the console probe. The range
+is the preloader's low-memory reservation `0x110000-0x68000000`; the remaining
+failure is at the `address` stage with `EINVAL`.
+
+Cause: `lib/wine/x86_64-unix/wine-preloader` is an ELF PIE (`ET_DYN`). The OS
+Linux ELF loader maps PIE images at `ELF64_PIE_BASE = 0x40000000`
+(`kernel/src/arch/x86_64/elf.c`), which lies inside the requested
+`0x110000-0x68000000` range. The new lazy-fixed path rejects a reservation that
+would overlap an ELF mapping
+(`fixed && lazy_mapping` → `linux_x86_64_user_gap_state` must be all free).
+This is a loader-policy issue (where the PIE preloader is placed), not an
+`mmap` missing-feature issue anymore. Wine treats this warning as non-fatal and
+continues to the Wine server. No loader-policy change was made in this rerun.
+
+### Next exact failure — POSIX permission check on /tmp
+
+Both Wine invocations, and the final `wineserver -k`, end at the same check:
+
+```text
+sock_init: ERROR in sock_check_pollhup()
+wineserver: /tmp/.wine-0 must not be accessible by other users
+linux-wine: wineboot --init exit status 1
+...
+wineserver: /tmp/.wine-0 must not be accessible by other users
+linux-wine: x86_64 console probe exit status 1
+...
+wineserver: /tmp/.wine-0 must not be accessible by other users
+linux-wine: W3 console probe FAILED
+```
+
+The failing path is the **base server directory `/tmp/.wine-0`**, not yet the
+per-prefix `/tmp/.wine-0/server-<dev>-<ino>` directory. The launcher created
+`/tmp` as a directory on the root FAT. Wine's server calls `mkdir(..., 0700)`
+for `/tmp/.wine-0`, but FAT directories report mode `0755`
+(`fatfs_mode_from_attrs` in `kernel/src/storage/fatfs_vfs.c`), so
+`create_dir()` rejects it at its `st_mode & 077` check. The Wine server and
+prefix were never initialized. The prefix-local redirection question is
+addressed in the next section: stock Wine has no env/config/CLI override.
+
+### Other non-fatal diagnostics observed
+
+- `sock_init: ERROR in sock_check_pollhup()` comes from the Wine server's
+  `socketpair`/`shutdown`/`poll` probe (`server/sock.c`); it falls back to
+  `SOCK_SHUTDOWN_EOF` and is non-fatal, but it indicates a Unix-socket
+  `poll`/`shutdown` semantic difference to track.
+- Wine's address probing produces many
+  `linux mmap noreplace miss: stage=address ... hint=<very high> ... errno=22`
+  lines. These are out-of-range `MAP_FIXED_NOREPLACE` probes (hints such as
+  `0x8000000000000000`) and did not stop startup. The in-range collision
+  selftests returned `EEXIST` and passed.
+
+## Root causes / missing OS interfaces (pre-layout-slice history)
+
+Items 1-3 were addressed by the layout slice and the Attempt 3 rerun; item 4 is
+now the observed failure. The details remain for provenance.
 
 1. **Linux stack occupies the Windows low-address range.**
    `kernel/include/abi/linux_stack.h` defines 128 stack pages and
@@ -192,19 +281,18 @@ suppressed the `err:virtual` lines.
    reservation at `0x7f000000` fails in `stage=page-tables` with `ENOMEM`.
    These reservations must not eagerly allocate physical pages/page tables, and
    the OS must tolerate the Windows address-space reservation sizes.
-4. **POSIX `/tmp` is required for unmodified Linux Wine.** This was not
-   reached because Wine failed earlier, but it remains a blocker. The launcher
-   created `/tmp` on the root FAT; FAT directories report mode `0755`
-   (`fatfs_mode_from_attrs`), while Wine's server directory
-   `/tmp/.wine-<uid>/server-*` must be mode `0700` and owned by the user. The
-   current `/proc/mounts` text lists `/tmp tmpfs`, but there is no actual
-   tmpfs or POSIX `/tmp` mount. The expected Wine error is
-   `'/tmp/.wine-0/server-<dev>-<ino>' must not be accessible by other users`.
-   Wine has no env/config/CLI redirection for this path; see the
-   server-directory investigation below.
+4. **POSIX `/tmp` is required for unmodified Linux Wine.** In the layout-slice
+   rerun this is the observed failure: Wine 11.0 stops at
+   `wineserver: /tmp/.wine-0 must not be accessible by other users`. The
+   launcher created `/tmp` on the root FAT; FAT directories report mode `0755`
+   (`fatfs_mode_from_attrs`), while Wine's base server directory must be mode
+   `0700` and owned by the user. The current `/proc/mounts` text lists
+   `/tmp tmpfs`, but there is no actual tmpfs or POSIX `/tmp` mount. Wine has no
+   env/config/CLI redirection for this path; see the server-directory
+   investigation below.
 
-The Wine server and prefix were never reached in this attempt. The
-`wineserver -k` step failed with
+In Attempt 2 (before the layout slice), the Wine server and prefix were never
+reached. The `wineserver -k` step failed with
 `wineserver: open /data/users/w3/wineprefixes/w3: Bad file descriptor` because
 the prefix was never initialized by the failed Wine process.
 
@@ -319,23 +407,32 @@ The data image was generated by `scripts/lwext4-journal-image` from
 `build/wine-wow64/w3-data-manifest.txt` and wrapped with
 `scripts/make-os-data-gpt-image.py`. The launcher was compiled by
 `scripts/build-linux-wine-launcher.ps1` against the pinned glibc 2.39 sysroot.
+The layout-slice rerun used the same QEMU command with
+`-KernelImage build/x86-w3-kernel-layout/kernel.elf` and
+`-StageLabel w3-console-layout`; its serial log is
+`build/wine-wow64/w3-serial-layout-slice.log`.
 
 ## Next minimal unblock actions
 
-1. Move the Linux x86-64 ELF stack out of the low 2GiB region (to high
-   canonical user space) without breaking the existing glibc/mlibc acceptance
-   tests.
-2. Support `MAP_FIXED_NOREPLACE` (return `EEXIST` on collision) and lazy
-   `PROT_NONE`/`MAP_NORESERVE` reservations for large Windows layout ranges.
-3. Add a POSIX `/tmp` view (real tmpfs or equivalent), or otherwise make
-   `/tmp/.wine-*` usable with mode `0700`. There is no stock Wine env/config/CLI
-   redirect; the alternative is a tracked source patch to the two server-dir
-   sites (use `<prefix>/.wineserver`) plus a rebuild of `ntdll.so` and
-   `wineserver`. A POSIX `/tmp` is recommended because other Unix components
-   need it too.
-4. Re-run W3. Only after Wine reaches the console PE should the `/tmp` server
-   check and the next failure be captured. W5/W6 and SteamSetup remain
-   separate and unachieved.
+1. **Add a POSIX `/tmp` view** (real tmpfs or equivalent) so Wine's
+   `/tmp/.wine-<uid>` and per-prefix server directories can be mode `0700`.
+   This is the observed W3 blocker. There is no stock Wine env/config/CLI
+   redirect; the source-patch alternative is a tracked patch to the two
+   server-dir sites (use `<prefix>/.wineserver`) plus a rebuild of `ntdll.so`
+   and `wineserver`. A POSIX `/tmp` is recommended because other Unix
+   components need it too.
+2. If the remaining low-range preloader warning matters for later Windows
+   address layout, revisit where PIE images are loaded (the OS maps the
+   Wine preloader PIE at `0x40000000`, inside Wine's
+   `0x110000-0x68000000` reservation). This is a loader-policy change, not an
+   mmap feature; the warning is currently non-fatal.
+3. Track the `sock_init: ERROR in sock_check_pollhup()` Unix-socket
+   `poll`/`shutdown` semantic difference (non-fatal in this run).
+4. Re-run W3 after POSIX `/tmp`; capture the next failure (prefix/server
+   startup and console PE). W5/W6 and SteamSetup remain separate and
+   unachieved.
 
-No kernel code was changed for these attempts. The only kernel-related work used
-here was the concurrent, uncommitted procfs/readlink/process-metrics tree.
+The layout slice (stack at `0x7ff000000000`, `MAP_FIXED_NOREPLACE`, lazy
+`PROT_NONE`/`MAP_NORESERVE` reservations) was landed by the kernel team and is
+uncommitted at the time of this report. No kernel code was changed by the W3
+tester.

@@ -411,6 +411,21 @@ int thread_set_linux_x86_64_abi(thread_t *t) {
 #endif
 }
 
+int thread_set_linux_exec_path(thread_t *t, const char *path) {
+    if (!t || !path || path[0] != '/') return -1;
+    size_t length = 0;
+    while (length < 4096U && path[length]) ++length;
+    if (!length || length >= 4096U) return -1;
+    sched_lock();
+    if (!t->linux_process) {
+        sched_unlock();
+        return -1;
+    }
+    memcpy(t->linux_process->exec_path, path, length + 1U);
+    sched_unlock();
+    return 0;
+}
+
 int thread_set_linux_aarch64_abi(thread_t *t) {
 #if defined(__aarch64__)
     if (!t) return -1;
@@ -1728,6 +1743,20 @@ thread_t *sched_linux_find_thread_locked(uint64_t tgid, uint64_t tid) {
         return candidate;
     }
     return NULL;
+}
+
+uint32_t sched_linux_group_thread_count_locked(uint64_t tgid) {
+    if (!tgid) return 0;
+    uint32_t count = 0;
+    for (int i = 0; i < thread_count; ++i) {
+        thread_t *candidate = threads[i];
+        uint64_t group = candidate->group_id
+            ? candidate->group_id : candidate->id;
+        if (candidate->user_rip && candidate->state != THREAD_DEAD &&
+            group == tgid)
+            ++count;
+    }
+    return count;
 }
 
 thread_t *sched_linux_wake_signal_target_locked(uint64_t tgid,

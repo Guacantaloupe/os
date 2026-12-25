@@ -1,4 +1,4 @@
-﻿#ifndef KERNEL_THREAD_H
+#ifndef KERNEL_THREAD_H
 #define KERNEL_THREAD_H
 
 #include <stddef.h>
@@ -162,6 +162,10 @@ typedef struct {
 #define THREAD_LINUX_MMAP_ANONYMOUS 0x00000001U
 #define THREAD_LINUX_MMAP_SHARED 0x00000002U
 #define THREAD_LINUX_MMAP_FILE_SHARED 0x00000004U
+/* A PROT_NONE|MAP_NORESERVE private reservation. No frames or page tables are
+ * installed until a MAP_FIXED mapping commits a subrange or mprotect makes it
+ * accessible; mmap_pages counts backed pages only. */
+#define THREAD_LINUX_MMAP_LAZY 0x00000008U
 
 /* Linux threads share process resources through this reference-counted
  * object. Per-thread TLS, futex wait, and clear-child-TID state stays in
@@ -201,6 +205,8 @@ typedef struct thread_linux_process {
     int32_t linux_pending_signal_status[LINUX_X86_64_NSIG];
 #endif
     char cwd[4096];
+    /* Canonical path of the image reported by /proc/self/exe. */
+    char exec_path[4096];
     /* Empty means unrestricted VFS path access for explicitly trusted boot
      * tasks. App Manager launches are confined to /lib plus optional
      * catalogued data roots. Extra roots never authorize execve. */

@@ -10,7 +10,13 @@
 
 #define ELF64_USER_TOP 0x0000800000000000ULL
 #define ELF64_USER_MIN 0x0000000000010000ULL
-#define ELF64_STACK_TOP 0x0000000080000000ULL
+/* Wine's x86-64 preloader owns the low Windows-compatible ranges, including
+ * 0x7f000000-0x7fff0000 (shared user data at 0x7ffe0000). Keep the Linux
+ * stack high like a real Linux process, below Wine's top-down reservation at
+ * 0x7ffffe000000. ELF64_LOW_STACK_TOP preserves the previous low brk ceiling
+ * so heap growth cannot enter the Linux mmap area at 0x100000000. */
+#define ELF64_STACK_TOP 0x00007ff000000000ULL
+#define ELF64_LOW_STACK_TOP 0x0000000080000000ULL
 #define ELF64_STACK_PAGES LINUX_USER_STACK_PAGES
 #define ELF64_MAX_ARG_COUNT 64U
 #define ELF64_MAX_ARG_BYTES (128U * 1024U)
@@ -744,7 +750,10 @@ uint64_t load_elf64_user_image_args(
                         ~(PAGE_SIZE - 1);
     uint64_t stack_pages = ELF64_STACK_PAGES;
     uint64_t stack_base = ELF64_STACK_TOP - stack_pages * PAGE_SIZE;
-    uint64_t brk_limit = stack_base - PAGE_SIZE; /* unmapped stack guard */
+    /* Keep the heap ceiling at its previous low-address boundary; the high
+     * stack no longer bounds brk. */
+    uint64_t brk_limit = ELF64_LOW_STACK_TOP -
+                         (stack_pages + 1U) * PAGE_SIZE;
     if (!phdr_vaddr) {
         /* ELF permits the program-header table to sit outside PT_LOAD file
          * ranges. Map a read-only copy just above the image and reserve that

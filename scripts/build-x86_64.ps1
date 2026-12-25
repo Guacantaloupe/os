@@ -1795,6 +1795,7 @@ $kernelFlags = @('--target=x86_64-unknown-none', '-std=c11', '-O2', '-g',
     '-Ikernel/src/net/lwip', '-c')
 $sources = @(
     'kernel/src/main.c', 'kernel/src/app_manager.c',
+    'kernel/src/process_metrics.c',
     'kernel/src/rng.c', 'kernel/src/stack_guard.c', 'kernel/src/string.c',
     'kernel/src/kprintf.c', 'kernel/src/smp.c'
 )

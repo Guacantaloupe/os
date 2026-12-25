@@ -3630,7 +3630,9 @@ static int linux_mmap_isolate_private(thread_linux_process_t *process,
     uint64_t end = address + pages * PAGE_SIZE;
     for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
         thread_linux_mmap_region_t *region = &process->mmaps[i];
-        if (!region->pages || region->flags != THREAD_LINUX_MMAP_ANONYMOUS ||
+        if (!region->pages ||
+            (region->flags & ~THREAD_LINUX_MMAP_LAZY) !=
+                THREAD_LINUX_MMAP_ANONYMOUS ||
             region->backing_file || address < region->address ||
             end > region->address + region->pages * PAGE_SIZE)
             continue;
@@ -3803,14 +3805,19 @@ static int linux_mmap_unmap_range(thread_t *thread, uint64_t address,
         uint64_t stop = end < region_end ? end : region_end;
         if (start >= stop) continue;
         uint64_t count = (stop - start) / PAGE_SIZE;
-        for (uint64_t done = 0; done < count;) {
-            uint64_t chunk = count - done;
-            if (chunk > 32768U) chunk = 32768U;
-            int rc = (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
-                ? vmm_unmap_user_range(thread->pml4, start + done * PAGE_SIZE, chunk)
-                : vmm_unmap_user_owned_pages(thread->pml4, start + done * PAGE_SIZE, chunk);
-            if (rc != 0) kpanic("linux munmap: tracked pages missing");
-            done += chunk;
+        int lazy_region = (region->flags & THREAD_LINUX_MMAP_LAZY) != 0;
+        if (!lazy_region) {
+            for (uint64_t done = 0; done < count;) {
+                uint64_t chunk = count - done;
+                if (chunk > 32768U) chunk = 32768U;
+                int rc = (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
+                    ? vmm_unmap_user_range(thread->pml4,
+                                           start + done * PAGE_SIZE, chunk)
+                    : vmm_unmap_user_owned_pages(
+                          thread->pml4, start + done * PAGE_SIZE, chunk);
+                if (rc != 0) kpanic("linux munmap: tracked pages missing");
+                done += chunk;
+            }
         }
         uint64_t left = (start - region->address) / PAGE_SIZE;
         uint64_t right = (region_end - stop) / PAGE_SIZE;
@@ -3835,8 +3842,11 @@ static int linux_mmap_unmap_range(thread_t *thread, uint64_t address,
             if (!process->mmap_count) kpanic("linux munmap count underflow");
             --process->mmap_count;
         }
-        if (process->mmap_pages < count) kpanic("linux munmap pages underflow");
-        process->mmap_pages -= count;
+        if (!lazy_region) {
+            if (process->mmap_pages < count)
+                kpanic("linux munmap pages underflow");
+            process->mmap_pages -= count;
+        }
         if (release) {
             spin_unlock_irqrestore(&process->mmap_lock, flags);
             uint64_t vfs_flags = linux_vfs_lock_acquire();
@@ -4780,6 +4790,14 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     new_process->brk_base = brk_base;
     new_process->brk_current = brk_base;
     new_process->brk_limit = brk_limit;
+    size_t exec_path_length = strlen(path);
+    if (exec_path_length >= sizeof(new_process->exec_path)) {
+        vmm_destroy_addrspace(new_pml4);
+        kfree(new_process);
+        result = (uint64_t)(int64_t)-EXEC_EINVAL;
+        goto cleanup;
+    }
+    memcpy(new_process->exec_path, path, exec_path_length + 1U);
 
     linux_retired_fds_t *retired_storage = kmalloc(sizeof(*retired_storage));
     if (!retired_storage) {
@@ -9067,6 +9085,22 @@ static int copy_user_string(thread_t *t, uint64_t source, char *dest,
 #define LINUX_MMAP_MAX_PAGES 32768ULL
 #define LINUX_USER_MAP_TOP 0x0000800000000000ULL
 
+/* Classify [address, address + bytes) against the VMM's user mappings. Returns
+ * 1 for a wholly free gap, 0 when any VMM mapping overlaps, and -1 on invalid
+ * address-space state. Used for MAP_FIXED_NOREPLACE and for lazy reservations,
+ * which never install page tables and therefore must not silently cover ELF or
+ * stack mappings outside the Linux mmap interval table. */
+static int linux_x86_64_user_gap_state(uint64_t pml4, uint64_t address,
+                                       uint64_t bytes) {
+    uint64_t base = 0, size = 0;
+    unsigned int protection = 0;
+    int mapped = 0;
+    if (vmm_query_user_region(pml4, address, &base, &size, &protection,
+                              &mapped) != 0)
+        return -1;
+    return (!mapped && size >= bytes) ? 1 : 0;
+}
+
 static int linux_mmap_busy_begin(thread_linux_process_t *process) {
     if (!process) return -1;
     for (;;) {
@@ -10201,6 +10235,20 @@ static int linux_stat_from_info(const vfs_node_info_t *info, uint64_t inode,
     return 0;
 }
 
+/* The root filesystem is FAT and does not store Unix permission bits. Linux
+ * Wine requires its private /tmp/.wine-<uid> directory to be 0700 and rejects
+ * a FAT-reported 0755 before the wine server can start. There is no UID or
+ * multi-user isolation in this OS, so expose directories beneath /tmp as a
+ * private 0700 namespace. A real tmpfs remains the cleaner long-term home for
+ * this policy. */
+static void linux_tmp_directory_mode_override(const char *path,
+                                              vfs_node_info_t *info) {
+    if (!path || !info || !(info->flags & VFS_NODE_DIRECTORY))
+        return;
+    if (strncmp(path, "/tmp/", 5) == 0)
+        info->mode = LINUX_S_IFDIR | 0700U;
+}
+
 /* Collapse dot components in place before a path reaches a filesystem
  * backend. This uses the caller's output buffer to keep syscall stack use
  * bounded. */
@@ -10279,15 +10327,21 @@ static int linux_copy_path_at(thread_t *t, uint64_t dirfd,
             ? 0 : -LINUX_ERRNO_EACCES;
     }
 
-    if (dirfd == (uint64_t)(int64_t)LINUX_X86_64_AT_FDCWD) {
+    /* Linux dirfd arguments are 32-bit ints. The x86-64 glibc wrappers for
+     * some *at syscalls pass a zero-extended 32-bit value, so comparing the
+     * raw 64-bit register with sign-extended AT_FDCWD rejects a valid call as
+     * EBADF. Normalize the low 32 bits before the AT_FDCWD/fd checks. */
+    int32_t dirfd_value = (int32_t)dirfd;
+    if ((int64_t)dirfd_value == (int64_t)LINUX_X86_64_AT_FDCWD) {
         uint64_t flags = linux_vfs_lock_acquire();
         memcpy(output, linux_thread_cwd(t), 4096);
         linux_vfs_lock_release(flags);
     } else {
-        if (dirfd >= LINUX_FD_LIMIT) return -LINUX_EBADF;
+        if (dirfd_value < 0 || (uint64_t)dirfd_value >= LINUX_FD_LIMIT)
+            return -LINUX_EBADF;
         uint64_t flags = spin_lock_irqsave(&t->linux_process->lock);
-        int rc = t->linux_process->dir_fds[dirfd]
-            ? vfs_dir_path(t->linux_process->dir_fds[dirfd], output, 4096) : -1;
+        int rc = t->linux_process->dir_fds[dirfd_value]
+            ? vfs_dir_path(t->linux_process->dir_fds[dirfd_value], output, 4096) : -1;
         spin_unlock_irqrestore(&t->linux_process->lock, flags);
         if (rc != 0) return -LINUX_EBADF;
     }
@@ -10506,6 +10560,14 @@ static uint64_t linux_x86_64_execve(
     new_process->brk_base = brk_base;
     new_process->brk_current = brk_base;
     new_process->brk_limit = brk_limit;
+    size_t exec_path_length = strlen(path);
+    if (exec_path_length >= sizeof(new_process->exec_path)) {
+        vmm_destroy_addrspace(new_pml4);
+        kfree(new_process);
+        result = (uint64_t)(int64_t)-LINUX_EINVAL;
+        goto cleanup_arguments;
+    }
+    memcpy(new_process->exec_path, path, exec_path_length + 1U);
 
     sched_lock();
     if (sched_current() != t || t->state == THREAD_DEAD ||
@@ -12089,6 +12151,7 @@ static thread_linux_process_t *linux_fork_process(
     child->refs = 1;
 
     memcpy(child->cwd, parent->cwd, sizeof(child->cwd));
+    memcpy(child->exec_path, parent->exec_path, sizeof(child->exec_path));
     memcpy(child->vfs_path_root, parent->vfs_path_root,
            sizeof(child->vfs_path_root));
     memcpy(child->vfs_path_data_roots, parent->vfs_path_data_roots,
@@ -12471,6 +12534,1057 @@ static uint64_t linux_x86_64_getppid(thread_t *t) {
     spin_unlock_irqrestore(&linux_child_lock, flags);
     if (ppid && !linux_group_alive(ppid)) return 0;
     return ppid;
+}
+
+/* -------------------------------------------------------------------------
+ * Minimal x86-64 procfs.  A proc file is snapshotted into a private memfd at
+ * open time (the same model the existing /proc/self/maps path uses).  The
+ * existing maps helper and the VFS /dev/null device remain the authoritative
+ * implementations for those two surfaces.
+ * ---------------------------------------------------------------------- */
+#define LINUX_PROC_BUFFER_BYTES (32U * 1024U)
+#define LINUX_PROC_STACK_TOP 0x0000000080000000ULL
+
+typedef enum {
+    LINUX_PROC_NONE = 0,
+    LINUX_PROC_DIR_PROC,
+    LINUX_PROC_DIR_SELF,
+    LINUX_PROC_DIR_THREAD_SELF,
+    LINUX_PROC_DIR_PID,
+    LINUX_PROC_DIR_TASK,
+    LINUX_PROC_DIR_THREAD,
+    LINUX_PROC_MAPS,
+    LINUX_PROC_EXE,
+    LINUX_PROC_STAT,
+    LINUX_PROC_STATUS,
+    LINUX_PROC_MOUNTS,
+    LINUX_PROC_CPUINFO,
+    LINUX_PROC_SYS_STAT,
+    LINUX_PROC_UPTIME,
+    LINUX_PROC_MEMINFO,
+} linux_proc_kind_t;
+
+typedef struct {
+    linux_proc_kind_t kind;
+    uint64_t tgid;
+    uint64_t tid;
+    uint8_t thread_scoped;
+    uint8_t self;
+    uint8_t thread_self;
+} linux_proc_path_t;
+
+typedef struct {
+    uint64_t tgid;
+    uint64_t tid;
+    uint64_t ppid;
+    uint64_t utime_ticks;
+    uint64_t mmap_pages;
+    uint64_t brk_pages;
+    uint64_t brk_base;
+    uint64_t vm_pages;
+    uint64_t cpu_mask;
+    uint64_t signal_mask;
+    uint64_t pending_mask;
+    uint32_t thread_count;
+    uint8_t state;
+    char comm[16];
+} linux_proc_snapshot_t;
+
+typedef struct {
+    char *data;
+    size_t capacity;
+    size_t length;
+    int overflow;
+} linux_proc_builder_t;
+
+static void linux_proc_putc(linux_proc_builder_t *builder, char value) {
+    if (!builder) return;
+    if (builder->length < builder->capacity)
+        builder->data[builder->length++] = value;
+    else
+        builder->overflow = 1;
+}
+
+static void linux_proc_puts(linux_proc_builder_t *builder, const char *value) {
+    if (!builder || !value) return;
+    while (*value) linux_proc_putc(builder, *value++);
+}
+
+static void linux_proc_put_uint_padded(linux_proc_builder_t *builder,
+                                       uint64_t value, unsigned int width,
+                                       char padding) {
+    char digits[24];
+    unsigned int count = 0;
+    do {
+        digits[count++] = (char)('0' + (value % 10U));
+        value /= 10U;
+    } while (value && count < sizeof(digits));
+    while (count < width && count < sizeof(digits))
+        digits[count++] = padding;
+    while (count) linux_proc_putc(builder, digits[--count]);
+}
+
+static void linux_proc_put_uint(linux_proc_builder_t *builder, uint64_t value) {
+    linux_proc_put_uint_padded(builder, value, 0, '0');
+}
+
+static void linux_proc_put_hex(linux_proc_builder_t *builder, uint64_t value,
+                               unsigned int width) {
+    static const char digits[] = "0123456789abcdef";
+    char output[16];
+    unsigned int count = 0;
+    do {
+        output[count++] = digits[value & 15U];
+        value >>= 4;
+    } while (value && count < sizeof(output));
+    while (count < width && count < sizeof(output)) output[count++] = '0';
+    while (count) linux_proc_putc(builder, output[--count]);
+}
+
+static void linux_proc_put_comm(linux_proc_builder_t *builder,
+                                const char comm[16], int for_stat) {
+    if (!builder || !comm) return;
+    for (unsigned int i = 0; i < 15U && comm[i]; ++i) {
+        char value = comm[i];
+        if (value == '\n' || value == '\r' || value == '\t') value = ' ';
+        if (for_stat && value == ')') value = '_';
+        linux_proc_putc(builder, value);
+    }
+}
+
+static int linux_proc_parse_id(const char *text, size_t length,
+                               uint64_t *value_out) {
+    if (!text || !length || !value_out || length > 20U) return 0;
+    uint64_t value = 0;
+    for (size_t i = 0; i < length; ++i) {
+        if (text[i] < '0' || text[i] > '9') return 0;
+        uint64_t digit = (uint64_t)(text[i] - '0');
+        if (value > (UINT64_MAX - digit) / 10U) return 0;
+        value = value * 10U + digit;
+    }
+    if (!value) return 0;
+    *value_out = value;
+    return 1;
+}
+
+static const char *linux_proc_after_prefix(const char *path,
+                                           const char *prefix) {
+    if (!path || !prefix) return 0;
+    size_t length = strlen(prefix);
+    if (strncmp(path, prefix, length) != 0) return 0;
+    if (path[length] != '\0' && path[length] != '/') return 0;
+    return path + length;
+}
+
+static int linux_proc_parse_path(thread_t *thread, const char *path,
+                                 linux_proc_path_t *result) {
+    if (!thread || !thread->linux_process || !path || !result) return 0;
+    memset(result, 0, sizeof(*result));
+    uint64_t current_tgid = linux_x86_64_tgid(thread);
+    uint64_t current_tid = thread->id;
+
+    if (strcmp(path, "/proc") == 0) {
+        result->kind = LINUX_PROC_DIR_PROC;
+        return 1;
+    }
+    if (strcmp(path, "/proc/mounts") == 0) {
+        result->kind = LINUX_PROC_MOUNTS;
+        return 1;
+    }
+    if (strcmp(path, "/proc/cpuinfo") == 0) {
+        result->kind = LINUX_PROC_CPUINFO;
+        return 1;
+    }
+    if (strcmp(path, "/proc/stat") == 0) {
+        result->kind = LINUX_PROC_SYS_STAT;
+        return 1;
+    }
+    if (strcmp(path, "/proc/uptime") == 0) {
+        result->kind = LINUX_PROC_UPTIME;
+        return 1;
+    }
+    if (strcmp(path, "/proc/meminfo") == 0) {
+        result->kind = LINUX_PROC_MEMINFO;
+        return 1;
+    }
+
+    const char *suffix = linux_proc_after_prefix(path, "/proc/self");
+    if (suffix) {
+        result->tgid = current_tgid;
+        result->self = 1;
+        if (!*suffix) {
+            result->kind = LINUX_PROC_DIR_SELF;
+            return 1;
+        }
+        if (strcmp(suffix, "/maps") == 0) {
+            result->kind = LINUX_PROC_MAPS;
+            return 1;
+        }
+        if (strcmp(suffix, "/exe") == 0) {
+            result->kind = LINUX_PROC_EXE;
+            return 1;
+        }
+        if (strcmp(suffix, "/stat") == 0) {
+            result->kind = LINUX_PROC_STAT;
+            return 1;
+        }
+        if (strcmp(suffix, "/status") == 0) {
+            result->kind = LINUX_PROC_STATUS;
+            return 1;
+        }
+        if (strcmp(suffix, "/task") == 0) {
+            result->kind = LINUX_PROC_DIR_TASK;
+            return 1;
+        }
+        if (strncmp(suffix, "/task/", 6U) == 0) {
+            const char *id = suffix + 6;
+            const char *slash = strchr(id, '/');
+            size_t length = slash ? (size_t)(slash - id) : strlen(id);
+            uint64_t tid = 0;
+            if (!linux_proc_parse_id(id, length, &tid)) return 0;
+            if (!slash) {
+                result->kind = LINUX_PROC_DIR_THREAD;
+                result->tid = tid;
+                result->thread_scoped = 1;
+                return 1;
+            }
+            if (strcmp(slash, "/stat") == 0) {
+                result->kind = LINUX_PROC_STAT;
+                result->tid = tid;
+                result->thread_scoped = 1;
+                return 1;
+            }
+        }
+        return 0;
+    }
+
+    suffix = linux_proc_after_prefix(path, "/proc/thread-self");
+    if (suffix) {
+        result->tgid = current_tgid;
+        result->thread_self = 1;
+        if (!*suffix) {
+            result->kind = LINUX_PROC_DIR_THREAD_SELF;
+            result->tid = current_tid;
+            result->thread_scoped = 1;
+            return 1;
+        }
+        if (strcmp(suffix, "/maps") == 0) {
+            result->kind = LINUX_PROC_MAPS;
+            return 1;
+        }
+        if (strcmp(suffix, "/exe") == 0) {
+            result->kind = LINUX_PROC_EXE;
+            return 1;
+        }
+        if (strcmp(suffix, "/stat") == 0) {
+            result->kind = LINUX_PROC_STAT;
+            result->tid = current_tid;
+            result->thread_scoped = 1;
+            return 1;
+        }
+        return 0;
+    }
+
+    if (strncmp(path, "/proc/", 6U) == 0) {
+        const char *component = path + 6;
+        const char *slash = strchr(component, '/');
+        size_t component_length = slash
+            ? (size_t)(slash - component) : strlen(component);
+        uint64_t pid = 0;
+        if (!linux_proc_parse_id(component, component_length, &pid)) return 0;
+        result->tgid = pid;
+        const char *rest = slash ? slash : "";
+        if (!*rest) {
+            result->kind = LINUX_PROC_DIR_PID;
+            return 1;
+        }
+        if (strcmp(rest, "/stat") == 0) {
+            result->kind = LINUX_PROC_STAT;
+            return 1;
+        }
+        if (strcmp(rest, "/status") == 0) {
+            result->kind = LINUX_PROC_STATUS;
+            return 1;
+        }
+        if (strcmp(rest, "/exe") == 0) {
+            result->kind = LINUX_PROC_EXE;
+            return 1;
+        }
+        if (strcmp(rest, "/task") == 0) {
+            result->kind = LINUX_PROC_DIR_TASK;
+            return 1;
+        }
+        if (strncmp(rest, "/task/", 6U) == 0) {
+            const char *id = rest + 6;
+            const char *next = strchr(id, '/');
+            size_t length = next ? (size_t)(next - id) : strlen(id);
+            uint64_t tid = 0;
+            if (!linux_proc_parse_id(id, length, &tid)) return 0;
+            if (!next) {
+                result->kind = LINUX_PROC_DIR_THREAD;
+                result->tid = tid;
+                result->thread_scoped = 1;
+                return 1;
+            }
+            if (strcmp(next, "/stat") == 0) {
+                result->kind = LINUX_PROC_STAT;
+                result->tid = tid;
+                result->thread_scoped = 1;
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
+static void linux_proc_copy_comm_locked(thread_t *thread, char output[16]) {
+    if (!output) return;
+    memset(output, 0, 16U);
+    if (!thread) return;
+    if (thread->linux_prctl_name_set) {
+        memcpy(output, thread->linux_prctl_name, 15U);
+        output[15] = '\0';
+        return;
+    }
+    const char *source = thread->name;
+    if (thread->linux_process && thread->linux_process->exec_path[0]) {
+        source = thread->linux_process->exec_path;
+        for (const char *cursor = source; *cursor; ++cursor)
+            if (*cursor == '/') source = cursor + 1;
+    }
+    if (!source) return;
+    size_t length = strlen(source);
+    if (length > 15U) length = 15U;
+    memcpy(output, source, length);
+    output[length] = '\0';
+}
+
+static uint64_t linux_proc_group_ppid(uint64_t tgid) {
+    if (!tgid) return 0;
+    uint64_t ppid = 0;
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        linux_child_record_t *record = &linux_child_records[i];
+        if (record->used && record->pid == tgid) {
+            ppid = record->ppid;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+    if (ppid && !linux_group_alive(ppid)) return 0;
+    return ppid;
+}
+
+static char linux_proc_state_char(thread_state_t state) {
+    switch (state) {
+    case THREAD_READY:
+    case THREAD_RUNNING:
+        return 'R';
+    case THREAD_BLOCKED:
+        return 'S';
+    case THREAD_DEAD:
+        return 'Z';
+    default:
+        return '?';
+    }
+}
+
+static int linux_proc_snapshot_target(thread_t *self,
+                                      const linux_proc_path_t *path,
+                                      linux_proc_snapshot_t *out) {
+    if (!self || !self->linux_process || !path || !out || !path->tgid)
+        return -LINUX_ESRCH;
+    memset(out, 0, sizeof(*out));
+    sched_lock();
+    thread_t *target = NULL;
+    if (path->thread_scoped) {
+        uint64_t tid = path->tid ? path->tid : self->id;
+        target = sched_linux_find_thread_locked(path->tgid, tid);
+    } else {
+        target = sched_linux_find_thread_locked(path->tgid, path->tgid);
+        if (!target)
+            target = sched_linux_find_thread_locked(path->tgid, 0);
+    }
+    if (!target || !target->linux_process) {
+        sched_unlock();
+        return -LINUX_ESRCH;
+    }
+    out->tgid = path->tgid;
+    out->tid = target->id;
+    out->thread_count = sched_linux_group_thread_count_locked(path->tgid);
+    out->utime_ticks = target->group_vruntime;
+    out->mmap_pages = target->linux_process->mmap_pages;
+    out->brk_pages = target->linux_process->brk_pages;
+    out->brk_base = target->linux_process->brk_base;
+    uint64_t pages = out->mmap_pages;
+    if (pages > UINT64_MAX - out->brk_pages) pages = UINT64_MAX;
+    else pages += out->brk_pages;
+    if (pages > UINT64_MAX - (uint64_t)LINUX_USER_STACK_PAGES)
+        pages = UINT64_MAX;
+    else
+        pages += (uint64_t)LINUX_USER_STACK_PAGES;
+    out->vm_pages = pages;
+    out->cpu_mask = target->cpu_affinity_mask;
+    out->signal_mask = target->linux_signal_mask;
+    out->pending_mask = target->linux_pending_signal_mask |
+        target->linux_process->linux_pending_signal_mask;
+    out->state = (uint8_t)linux_proc_state_char(target->state);
+    linux_proc_copy_comm_locked(target, out->comm);
+    sched_unlock();
+    out->ppid = linux_proc_group_ppid(path->tgid);
+    return 0;
+}
+
+static int linux_proc_copy_exec_path(thread_t *self,
+                                     const linux_proc_path_t *path,
+                                     char output[4096]) {
+    if (!self || !self->linux_process || !path || !output) return -LINUX_EINVAL;
+    sched_lock();
+    thread_t *target = NULL;
+    if (path->thread_scoped)
+        target = sched_linux_find_thread_locked(path->tgid, path->tid);
+    else
+        target = sched_linux_find_thread_locked(path->tgid, 0);
+    if (!target || !target->linux_process) {
+        sched_unlock();
+        return -LINUX_ENOENT;
+    }
+    size_t length = strlen(target->linux_process->exec_path);
+    if (!length || length >= 4096U) {
+        sched_unlock();
+        return -LINUX_ENOENT;
+    }
+    memcpy(output, target->linux_process->exec_path, length + 1U);
+    sched_unlock();
+    return 0;
+}
+
+static int linux_proc_kind_is_global(linux_proc_kind_t kind) {
+    return kind == LINUX_PROC_DIR_PROC || kind == LINUX_PROC_MOUNTS ||
+           kind == LINUX_PROC_CPUINFO || kind == LINUX_PROC_SYS_STAT ||
+           kind == LINUX_PROC_UPTIME || kind == LINUX_PROC_MEMINFO;
+}
+
+static int linux_proc_kind_is_directory(linux_proc_kind_t kind) {
+    return kind == LINUX_PROC_DIR_PROC || kind == LINUX_PROC_DIR_SELF ||
+           kind == LINUX_PROC_DIR_THREAD_SELF || kind == LINUX_PROC_DIR_PID ||
+           kind == LINUX_PROC_DIR_TASK || kind == LINUX_PROC_DIR_THREAD;
+}
+
+static int linux_proc_kind_needs_target(linux_proc_kind_t kind) {
+    if (linux_proc_kind_is_global(kind)) return 0;
+    if (kind == LINUX_PROC_DIR_SELF || kind == LINUX_PROC_DIR_THREAD_SELF ||
+        kind == LINUX_PROC_MAPS)
+        return 0;
+    return 1;
+}
+
+static void linux_proc_fill_node_info(const linux_proc_path_t *path,
+                                      int symlink, uint64_t symlink_size,
+                                      vfs_node_info_t *info) {
+    memset(info, 0, sizeof(*info));
+    info->inode = 0x1000ULL + (uint64_t)path->kind;
+    if (linux_proc_kind_is_directory(path->kind)) {
+        info->mode = LINUX_S_IFDIR | 0555U;
+        info->flags = VFS_NODE_DIRECTORY;
+    } else if (path->kind == LINUX_PROC_EXE && symlink) {
+        info->mode = LINUX_S_IFLNK | 0777U;
+        info->size = symlink_size;
+    } else {
+        info->mode = LINUX_S_IFREG | 0444U;
+    }
+}
+
+static void linux_proc_put_stat_number(linux_proc_builder_t *builder,
+                                       uint64_t value) {
+    linux_proc_putc(builder, ' ');
+    linux_proc_put_uint(builder, value);
+}
+
+static void linux_proc_format_stat(linux_proc_builder_t *builder,
+                                   const linux_proc_snapshot_t *snapshot,
+                                   int thread_scoped) {
+    if (!builder || !snapshot) return;
+    uint64_t pid = thread_scoped ? snapshot->tid : snapshot->tgid;
+    uint64_t vsize = snapshot->vm_pages > UINT64_MAX / PAGE_SIZE
+        ? UINT64_MAX : snapshot->vm_pages * PAGE_SIZE;
+    uint64_t startstack = LINUX_PROC_STACK_TOP -
+        (uint64_t)LINUX_USER_STACK_PAGES * PAGE_SIZE;
+    linux_proc_put_uint(builder, pid);
+    linux_proc_puts(builder, " (");
+    linux_proc_put_comm(builder, snapshot->comm, 1);
+    linux_proc_puts(builder, ") ");
+    linux_proc_putc(builder, (char)snapshot->state);
+    /* Fields 4..52. */
+    linux_proc_put_stat_number(builder, snapshot->ppid);
+    linux_proc_put_stat_number(builder, snapshot->tgid);
+    linux_proc_put_stat_number(builder, snapshot->tgid);
+    linux_proc_put_stat_number(builder, 0); /* tty_nr */
+    linux_proc_put_stat_number(builder, 0); /* tpgid */
+    linux_proc_put_stat_number(builder, 0); /* flags */
+    linux_proc_put_stat_number(builder, 0); /* minflt */
+    linux_proc_put_stat_number(builder, 0); /* cminflt */
+    linux_proc_put_stat_number(builder, 0); /* majflt */
+    linux_proc_put_stat_number(builder, 0); /* cmajflt */
+    linux_proc_put_stat_number(builder, snapshot->utime_ticks);
+    linux_proc_put_stat_number(builder, 0); /* stime */
+    linux_proc_put_stat_number(builder, 0); /* cutime */
+    linux_proc_put_stat_number(builder, 0); /* cstime */
+    linux_proc_put_stat_number(builder, 20); /* priority */
+    linux_proc_put_stat_number(builder, 0); /* nice */
+    linux_proc_put_stat_number(builder, snapshot->thread_count);
+    linux_proc_put_stat_number(builder, 0); /* itrealvalue */
+    linux_proc_put_stat_number(builder, 0); /* starttime */
+    linux_proc_put_stat_number(builder, vsize);
+    linux_proc_put_stat_number(builder, snapshot->vm_pages);
+    linux_proc_put_stat_number(builder, UINT64_MAX); /* rsslim */
+    linux_proc_put_stat_number(builder, 0); /* startcode */
+    linux_proc_put_stat_number(builder, 0); /* endcode */
+    linux_proc_put_stat_number(builder, startstack);
+    linux_proc_put_stat_number(builder, 0); /* kstkesp */
+    linux_proc_put_stat_number(builder, 0); /* kstkeip */
+    linux_proc_put_stat_number(builder, 0); /* signal */
+    linux_proc_put_stat_number(builder, 0); /* blocked */
+    linux_proc_put_stat_number(builder, 0); /* sigignore */
+    linux_proc_put_stat_number(builder, 0); /* sigcatch */
+    linux_proc_put_stat_number(builder, 0); /* wchan */
+    linux_proc_put_stat_number(builder, 0); /* nswap */
+    linux_proc_put_stat_number(builder, 0); /* cnswap */
+    linux_proc_put_stat_number(builder, 17); /* exit_signal */
+    linux_proc_put_stat_number(builder, 0); /* processor */
+    linux_proc_put_stat_number(builder, 0); /* rt_priority */
+    linux_proc_put_stat_number(builder, 0); /* policy */
+    linux_proc_put_stat_number(builder, 0); /* delayacct_blkio_ticks */
+    linux_proc_put_stat_number(builder, 0); /* guest_time */
+    linux_proc_put_stat_number(builder, 0); /* cguest_time */
+    linux_proc_put_stat_number(builder, 0); /* start_data */
+    linux_proc_put_stat_number(builder, 0); /* end_data */
+    linux_proc_put_stat_number(builder, snapshot->brk_base);
+    linux_proc_put_stat_number(builder, 0); /* arg_start */
+    linux_proc_put_stat_number(builder, 0); /* arg_end */
+    linux_proc_put_stat_number(builder, 0); /* env_start */
+    linux_proc_put_stat_number(builder, 0); /* env_end */
+    linux_proc_put_stat_number(builder, 0); /* exit_code */
+    linux_proc_putc(builder, '\n');
+}
+
+static void linux_proc_format_status(linux_proc_builder_t *builder,
+                                     const linux_proc_snapshot_t *snapshot) {
+    if (!builder || !snapshot) return;
+    uint64_t kb_per_page = PAGE_SIZE / 1024U;
+    uint64_t vm_kb = snapshot->vm_pages > UINT64_MAX / kb_per_page
+        ? UINT64_MAX : snapshot->vm_pages * kb_per_page;
+    uint64_t data_pages = snapshot->mmap_pages;
+    if (data_pages > UINT64_MAX - snapshot->brk_pages) data_pages = UINT64_MAX;
+    else data_pages += snapshot->brk_pages;
+    uint64_t data_kb = data_pages > UINT64_MAX / kb_per_page
+        ? UINT64_MAX : data_pages * kb_per_page;
+    uint64_t stack_kb = (uint64_t)LINUX_USER_STACK_PAGES * kb_per_page;
+    uint32_t cpus = (uint32_t)smp_cpu_count();
+    if (!cpus) cpus = 1;
+
+    linux_proc_puts(builder, "Name:\t");
+    linux_proc_put_comm(builder, snapshot->comm, 0);
+    linux_proc_putc(builder, '\n');
+    linux_proc_puts(builder, "Umask:\t0022\n");
+    linux_proc_puts(builder, "State:\t");
+    if (snapshot->state == 'R') linux_proc_puts(builder, "R (running)");
+    else if (snapshot->state == 'S') linux_proc_puts(builder, "S (sleeping)");
+    else if (snapshot->state == 'Z') linux_proc_puts(builder, "Z (zombie)");
+    else linux_proc_puts(builder, "? (unknown)");
+    linux_proc_putc(builder, '\n');
+    linux_proc_puts(builder, "Tgid:\t");
+    linux_proc_put_uint(builder, snapshot->tgid);
+    linux_proc_puts(builder, "\nNgid:\t0\nPid:\t");
+    linux_proc_put_uint(builder, snapshot->tgid);
+    linux_proc_puts(builder, "\nPPid:\t");
+    linux_proc_put_uint(builder, snapshot->ppid);
+    linux_proc_puts(builder, "\nTracerPid:\t0\nUid:\t0\t0\t0\t0\n");
+    linux_proc_puts(builder, "Gid:\t0\t0\t0\t0\nFDSize:\t");
+    linux_proc_put_uint(builder, THREAD_LINUX_FD_LIMIT);
+    linux_proc_puts(builder, "\nGroups:\t0\nNStgid:\t");
+    linux_proc_put_uint(builder, snapshot->tgid);
+    linux_proc_puts(builder, "\nNSpid:\t");
+    linux_proc_put_uint(builder, snapshot->tgid);
+    linux_proc_puts(builder, "\nNSpgid:\t");
+    linux_proc_put_uint(builder, snapshot->tgid);
+    linux_proc_puts(builder, "\nNSsid:\t");
+    linux_proc_put_uint(builder, snapshot->tgid);
+    linux_proc_puts(builder, "\nVmPeak:\t");
+    linux_proc_put_uint(builder, vm_kb);
+    linux_proc_puts(builder, " kB\nVmSize:\t");
+    linux_proc_put_uint(builder, vm_kb);
+    linux_proc_puts(builder, " kB\nVmLck:\t0 kB\nVmPin:\t0 kB\nVmHWM:\t");
+    linux_proc_put_uint(builder, vm_kb);
+    linux_proc_puts(builder, " kB\nVmRSS:\t");
+    linux_proc_put_uint(builder, vm_kb);
+    linux_proc_puts(builder, " kB\nRssAnon:\t");
+    linux_proc_put_uint(builder, vm_kb);
+    linux_proc_puts(builder, " kB\nRssFile:\t0 kB\nRssShmem:\t0 kB\nVmData:\t");
+    linux_proc_put_uint(builder, data_kb);
+    linux_proc_puts(builder, " kB\nVmStk:\t");
+    linux_proc_put_uint(builder, stack_kb);
+    linux_proc_puts(builder, " kB\nVmExe:\t0 kB\nVmLib:\t0 kB\nVmPTE:\t0 kB\n");
+    linux_proc_puts(builder, "VmSwap:\t0 kB\nHugetlbPages:\t0 kB\nCoreDumping:\t0\n");
+    linux_proc_puts(builder, "Threads:\t");
+    linux_proc_put_uint(builder, snapshot->thread_count);
+    linux_proc_puts(builder, "\nSigQ:\t0/0\nSigPnd:\t");
+    linux_proc_put_hex(builder, snapshot->pending_mask, 16);
+    linux_proc_puts(builder, "\nShdPnd:\t");
+    linux_proc_put_hex(builder, snapshot->pending_mask, 16);
+    linux_proc_puts(builder, "\nSigBlk:\t");
+    linux_proc_put_hex(builder, snapshot->signal_mask, 16);
+    linux_proc_puts(builder, "\nSigIgn:\t0000000000000000\nSigCgt:\t0000000000000000\n");
+    linux_proc_puts(builder, "CapInh:\t0000000000000000\nCapPrm:\t0000000000000000\n");
+    linux_proc_puts(builder, "CapEff:\t0000000000000000\nCapBnd:\t0000000000000000\n");
+    linux_proc_puts(builder, "CapAmb:\t0000000000000000\nNoNewPrivs:\t0\nSeccomp:\t0\n");
+    linux_proc_puts(builder, "Cpus_allowed:\t");
+    linux_proc_put_hex(builder, snapshot->cpu_mask, 16);
+    linux_proc_puts(builder, "\nCpus_allowed_list:\t0");
+    if (cpus > 1U) {
+        linux_proc_putc(builder, '-');
+        linux_proc_put_uint(builder, (uint64_t)cpus - 1U);
+    }
+    linux_proc_puts(builder, "\nMems_allowed:\t1\nMems_allowed_list:\t0\n");
+    linux_proc_puts(builder, "voluntary_ctxt_switches:\t0\n");
+    linux_proc_puts(builder, "nonvoluntary_ctxt_switches:\t0\n");
+}
+
+static void linux_proc_put_time_hundredths(linux_proc_builder_t *builder,
+                                           uint64_t ticks) {
+    uint64_t seconds = ticks / APIC_TIMER_HZ;
+    uint64_t hundredths = (ticks % APIC_TIMER_HZ) * 100U / APIC_TIMER_HZ;
+    linux_proc_put_uint(builder, seconds);
+    linux_proc_putc(builder, '.');
+    linux_proc_put_uint_padded(builder, hundredths, 2, '0');
+}
+
+static void linux_proc_format_uptime(linux_proc_builder_t *builder) {
+    uint64_t ticks = apic_ticks();
+    linux_proc_put_time_hundredths(builder, ticks);
+    linux_proc_putc(builder, ' ');
+    linux_proc_put_time_hundredths(builder, ticks);
+    linux_proc_putc(builder, '\n');
+}
+
+static void linux_proc_format_meminfo(linux_proc_builder_t *builder) {
+    uint64_t used = 0, total = 0;
+    pmm_stats(&used, &total);
+    uint64_t free_pages = total > used ? total - used : 0;
+    uint64_t kb_per_page = PAGE_SIZE / 1024U;
+    uint64_t total_kb = total * kb_per_page;
+    uint64_t free_kb = free_pages * kb_per_page;
+    linux_proc_puts(builder, "MemTotal:\t");
+    linux_proc_put_uint(builder, total_kb);
+    linux_proc_puts(builder, " kB\nMemFree:\t");
+    linux_proc_put_uint(builder, free_kb);
+    linux_proc_puts(builder, " kB\nMemAvailable:\t");
+    linux_proc_put_uint(builder, free_kb);
+    linux_proc_puts(builder, " kB\nBuffers:\t0 kB\nCached:\t0 kB\n");
+    linux_proc_puts(builder, "SwapCached:\t0 kB\nSwapTotal:\t0 kB\nSwapFree:\t0 kB\n");
+}
+
+static void linux_proc_format_sys_stat(linux_proc_builder_t *builder) {
+    uint32_t cpus = (uint32_t)smp_cpu_count();
+    if (!cpus) cpus = 1;
+    uint64_t ticks = apic_ticks();
+    uint64_t total_idle = ticks > UINT64_MAX / cpus
+        ? UINT64_MAX : ticks * cpus;
+    linux_proc_puts(builder, "cpu 0 0 0 ");
+    linux_proc_put_uint(builder, total_idle);
+    linux_proc_puts(builder, " 0 0 0 0 0 0\n");
+    for (uint32_t i = 0; i < cpus; ++i) {
+        linux_proc_puts(builder, "cpu");
+        linux_proc_put_uint(builder, i);
+        linux_proc_puts(builder, " 0 0 0 ");
+        linux_proc_put_uint(builder, ticks);
+        linux_proc_puts(builder, " 0 0 0 0 0 0\n");
+    }
+    uint64_t uptime_seconds = ticks / APIC_TIMER_HZ;
+    uint64_t btime = 0;
+    kernel_timespec64_t now;
+    if (kernel_clock_get_realtime(ticks, &now) == 0 && now.tv_sec >= 0 &&
+        (uint64_t)now.tv_sec >= uptime_seconds)
+        btime = (uint64_t)now.tv_sec - uptime_seconds;
+    linux_proc_puts(builder, "btime ");
+    linux_proc_put_uint(builder, btime);
+    linux_proc_puts(builder, "\nprocesses ");
+    linux_proc_put_uint(builder, sched_user_process_count());
+    linux_proc_puts(builder, "\nprocs_running 1\nprocs_blocked 0\n");
+}
+
+static void linux_proc_put_flag(linux_proc_builder_t *builder, int present,
+                                const char *name) {
+    if (!present || !builder || !name) return;
+    if (builder->length) linux_proc_putc(builder, ' ');
+    linux_proc_puts(builder, name);
+}
+
+static void linux_proc_cpuid(uint32_t leaf, uint32_t subleaf, uint32_t out[4]) {
+    uint32_t a = 0, b = 0, c = 0, d = 0;
+    __asm__ volatile("cpuid"
+                     : "=a"(a), "=b"(b), "=c"(c), "=d"(d)
+                     : "a"(leaf), "c"(subleaf)
+                     : "memory");
+    out[0] = a; out[1] = b; out[2] = c; out[3] = d;
+}
+
+static void linux_proc_format_cpuinfo(linux_proc_builder_t *builder) {
+    uint32_t leaf0[4] = {0, 0, 0, 0};
+    uint32_t leaf1[4] = {0, 0, 0, 0};
+    uint32_t ext0[4] = {0, 0, 0, 0};
+    uint32_t ext1[4] = {0, 0, 0, 0};
+    linux_proc_cpuid(0, 0, leaf0);
+    if (leaf0[0] >= 1U) linux_proc_cpuid(1, 0, leaf1);
+    linux_proc_cpuid(0x80000000U, 0, ext0);
+    if (ext0[0] >= 0x80000001U) linux_proc_cpuid(0x80000001U, 0, ext1);
+
+    char vendor[13];
+    memcpy(vendor, &leaf0[1], 4U);
+    memcpy(vendor + 4, &leaf0[3], 4U);
+    memcpy(vendor + 8, &leaf0[2], 4U);
+    vendor[12] = '\0';
+
+    char model_name[64];
+    model_name[0] = '\0';
+    if (ext0[0] >= 0x80000004U) {
+        char raw[49];
+        for (uint32_t i = 0; i < 3U; ++i) {
+            uint32_t part[4];
+            linux_proc_cpuid(0x80000002U + i, 0, part);
+            memcpy(raw + i * 16U, part, 16U);
+        }
+        raw[48] = '\0';
+        size_t begin = 0;
+        while (raw[begin] == ' ') ++begin;
+        size_t end = strlen(raw);
+        while (end > begin && (raw[end - 1] == ' ' || raw[end - 1] == '\t'))
+            raw[--end] = '\0';
+        size_t length = end - begin;
+        if (length >= sizeof(model_name)) length = sizeof(model_name) - 1U;
+        if (length) memcpy(model_name, raw + begin, length);
+        model_name[length] = '\0';
+    }
+    if (!model_name[0]) {
+        memcpy(model_name, vendor, sizeof(vendor));
+    }
+
+    uint32_t family = 0, model = 0, stepping = 0;
+    if (leaf0[0] >= 1U) {
+        uint32_t eax = leaf1[0];
+        stepping = eax & 0xFU;
+        model = (eax >> 4) & 0xFU;
+        family = (eax >> 8) & 0xFU;
+        uint32_t ext_model = (eax >> 16) & 0xFU;
+        uint32_t ext_family = (eax >> 20) & 0xFFU;
+        if (family == 0xFU) family += ext_family;
+        if (family == 0x6U || family == 0xFU) model += (ext_model << 4);
+    }
+
+    uint32_t edx = leaf1[3], ecx = leaf1[2], ext_edx = ext1[3];
+    char features[1024];
+    linux_proc_builder_t feature_builder = {
+        .data = features,
+        .capacity = sizeof(features) - 1U,
+        .length = 0,
+        .overflow = 0,
+    };
+    if (leaf0[0] >= 1U) {
+        linux_proc_put_flag(&feature_builder, edx & (1U << 0), "fpu");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 1), "vme");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 2), "de");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 3), "pse");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 4), "tsc");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 5), "msr");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 6), "pae");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 7), "mce");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 8), "cx8");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 9), "apic");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 11), "sep");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 12), "mtrr");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 13), "pge");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 14), "mca");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 15), "cmov");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 16), "pat");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 17), "pse36");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 19), "clflush");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 23), "mmx");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 24), "fxsr");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 25), "sse");
+        linux_proc_put_flag(&feature_builder, edx & (1U << 26), "sse2");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 0), "sse3");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 1), "pclmulqdq");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 9), "ssse3");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 13), "cx16");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 19), "sse4_1");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 20), "sse4_2");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 22), "movbe");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 23), "popcnt");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 25), "aes");
+        linux_proc_put_flag(&feature_builder, ecx & (1U << 31), "hypervisor");
+    }
+    if (ext0[0] >= 0x80000001U) {
+        linux_proc_put_flag(&feature_builder, ext_edx & (1U << 0), "lahf_lm");
+        linux_proc_put_flag(&feature_builder, ext_edx & (1U << 11), "syscall");
+        linux_proc_put_flag(&feature_builder, ext_edx & (1U << 20), "nx");
+        linux_proc_put_flag(&feature_builder, ext_edx & (1U << 27), "rdtscp");
+        linux_proc_put_flag(&feature_builder, ext_edx & (1U << 29), "lm");
+    }
+    features[feature_builder.length] = '\0';
+
+    uint64_t tsc_hz = apic_tsc_hz();
+    uint64_t mhz = tsc_hz / 1000000U;
+    uint64_t mhz_fraction = (tsc_hz / 1000U) % 1000U;
+    uint32_t cpus = (uint32_t)smp_cpu_count();
+    if (!cpus) cpus = 1;
+
+    for (uint32_t cpu = 0; cpu < cpus; ++cpu) {
+        linux_proc_puts(builder, "processor\t: ");
+        linux_proc_put_uint(builder, cpu);
+        linux_proc_puts(builder, "\nvendor_id\t: ");
+        linux_proc_puts(builder, vendor);
+        linux_proc_puts(builder, "\ncpu family\t: ");
+        linux_proc_put_uint(builder, family);
+        linux_proc_puts(builder, "\nmodel\t\t: ");
+        linux_proc_put_uint(builder, model);
+        linux_proc_puts(builder, "\nmodel name\t: ");
+        linux_proc_puts(builder, model_name);
+        linux_proc_puts(builder, "\nstepping\t: ");
+        linux_proc_put_uint(builder, stepping);
+        linux_proc_puts(builder, "\ncpu MHz\t\t: ");
+        linux_proc_put_uint(builder, mhz);
+        linux_proc_putc(builder, '.');
+        linux_proc_put_uint_padded(builder, mhz_fraction, 3, '0');
+        linux_proc_puts(builder, "\nphysical id\t: 0\nsiblings\t: ");
+        linux_proc_put_uint(builder, cpus);
+        linux_proc_puts(builder, "\ncore id\t\t: ");
+        linux_proc_put_uint(builder, cpu);
+        linux_proc_puts(builder, "\ncpu cores\t: ");
+        linux_proc_put_uint(builder, cpus);
+        linux_proc_puts(builder, "\nflags\t\t: ");
+        linux_proc_puts(builder, features);
+        linux_proc_puts(builder, "\n\n");
+    }
+}
+
+static void linux_proc_format_mounts(linux_proc_builder_t *builder) {
+    static const struct {
+        const char *path;
+        const char *device;
+        const char *type;
+        const char *options;
+    } known_mounts[] = {
+        { "/dev", "devtmpfs", "devtmpfs", "rw,nosuid,relatime" },
+        { "/lib", "modules", "modules", "rw,relatime" },
+        { "/lib64", "modules", "modules", "rw,relatime" },
+        { "/ext", "/dev/ext", "ext4", "rw,relatime" },
+        { "/data", "/dev/data", "ext4", "rw,relatime" },
+        { "/sata", "/dev/sata", "ext4", "ro,relatime" },
+        { "/tmp", "tmpfs", "tmpfs", "rw,nosuid,nodev,relatime" },
+        { "/sys", "sysfs", "sysfs", "rw,nosuid,nodev,noexec,relatime" },
+    };
+    linux_proc_puts(builder, "rootfs / vfat rw,relatime 0 0\n");
+    linux_proc_puts(builder, "proc /proc proc rw,nosuid,nodev,noexec,relatime 0 0\n");
+    for (uint32_t i = 0;
+         i < (uint32_t)(sizeof(known_mounts) / sizeof(known_mounts[0]));
+         ++i) {
+        if (!vfs_is_mount_point(known_mounts[i].path)) continue;
+        linux_proc_puts(builder, known_mounts[i].device);
+        linux_proc_putc(builder, ' ');
+        linux_proc_puts(builder, known_mounts[i].path);
+        linux_proc_putc(builder, ' ');
+        linux_proc_puts(builder, known_mounts[i].type);
+        linux_proc_putc(builder, ' ');
+        linux_proc_puts(builder, known_mounts[i].options);
+        linux_proc_puts(builder, " 0 0\n");
+    }
+}
+
+static int linux_proc_create_text_file(const char *data, size_t length,
+                                       vfs_file_t **out_file) {
+    if (!out_file) return -LINUX_EINVAL;
+    *out_file = 0;
+    uint64_t vfs_flags = linux_vfs_lock_acquire();
+    vfs_file_t *file = 0;
+    int rc = vfs_create_memfd(VFS_OPEN_READ | VFS_OPEN_WRITE, &file);
+    if (rc != 0) {
+        rc = -LINUX_ENOMEM;
+    } else {
+        size_t written = 0;
+        if (vfs_write(file, data, length, &written) != 0 ||
+            written != length)
+            rc = -LINUX_ENOMEM;
+    }
+    if (rc == 0 && vfs_seek(file, 0) != 0) rc = -LINUX_ENOMEM;
+    if (rc != 0 && file) {
+        (void)vfs_close(file);
+        file = 0;
+    }
+    linux_vfs_lock_release(vfs_flags);
+    if (rc != 0) return rc;
+    *out_file = file;
+    return 0;
+}
+
+static int linux_proc_open_exec(thread_t *thread,
+                                const linux_proc_path_t *path,
+                                vfs_file_t **out_file) {
+    char exec_path[4096];
+    int rc = linux_proc_copy_exec_path(thread, path, exec_path);
+    if (rc != 0) return rc;
+    if (!linux_vfs_path_allowed(thread->linux_process, exec_path))
+        return -LINUX_EACCES;
+    uint64_t vfs_flags = linux_vfs_lock_acquire();
+    vfs_file_t *file = 0;
+    rc = vfs_open(exec_path, VFS_OPEN_READ, &file);
+    linux_vfs_lock_release(vfs_flags);
+    if (rc != 0 || !file) return -LINUX_ENOENT;
+    *out_file = file;
+    return 0;
+}
+
+static int linux_proc_stat_path(thread_t *thread, const char *path,
+                                int follow, vfs_node_info_t *info) {
+    linux_proc_path_t proc;
+    if (!thread || !thread->linux_process || !path || !info) return 0;
+    if (!linux_proc_parse_path(thread, path, &proc)) return 0;
+    if (proc.kind == LINUX_PROC_EXE) {
+        char exec_path[4096];
+        int rc = linux_proc_copy_exec_path(thread, &proc, exec_path);
+        if (rc != 0) return rc;
+        if (!follow) {
+            linux_proc_fill_node_info(&proc, 1, strlen(exec_path), info);
+            return 1;
+        }
+        if (!linux_vfs_path_allowed(thread->linux_process, exec_path))
+            return -LINUX_EACCES;
+        uint64_t vfs_flags = linux_vfs_lock_acquire();
+        rc = vfs_stat(exec_path, info);
+        linux_vfs_lock_release(vfs_flags);
+        return rc == 0 ? 1 : -LINUX_ENOENT;
+    }
+    if (linux_proc_kind_needs_target(proc.kind)) {
+        linux_proc_snapshot_t snapshot;
+        int rc = linux_proc_snapshot_target(thread, &proc, &snapshot);
+        if (rc != 0) return -LINUX_ENOENT;
+    }
+    linux_proc_fill_node_info(&proc, 0, 0, info);
+    return 1;
+}
+
+static int linux_proc_access_path(thread_t *thread, const char *path,
+                                  uint64_t mode) {
+    if (!thread || !thread->linux_process || !path) return 0;
+    if ((mode & 2U) &&
+        !(thread->linux_process->vfs_rights & THREAD_LINUX_VFS_WRITE))
+        return -LINUX_EACCES;
+    vfs_node_info_t info;
+    int rc = linux_proc_stat_path(thread, path, 1, &info);
+    if (rc == 0) return 0;
+    if (rc < 0) return rc;
+    if ((mode & 2U) && !(info.mode & 0222U)) return -LINUX_EACCES;
+    if ((mode & 1U) && !(info.mode & 0111U)) return -LINUX_EACCES;
+    return 1;
+}
+
+static int linux_proc_open_path(thread_t *thread, const linux_proc_path_t *path,
+                                uint64_t flags, vfs_file_t **out_file) {
+    if (!thread || !thread->linux_process || !path || !out_file)
+        return -LINUX_EINVAL;
+    *out_file = 0;
+    if (path->kind == LINUX_PROC_EXE) {
+        if (flags & LINUX_X86_64_O_NOFOLLOW) return -LINUX_ELOOP;
+        return linux_proc_open_exec(thread, path, out_file);
+    }
+    if (linux_proc_kind_is_directory(path->kind)) return -LINUX_EACCES;
+    if (path->kind == LINUX_PROC_MAPS)
+        return linux_proc_maps_open(thread, out_file);
+
+    char *text = kmalloc(LINUX_PROC_BUFFER_BYTES);
+    if (!text) return -LINUX_ENOMEM;
+    linux_proc_builder_t builder = {
+        .data = text,
+        .capacity = LINUX_PROC_BUFFER_BYTES,
+        .length = 0,
+        .overflow = 0,
+    };
+    linux_proc_snapshot_t snapshot;
+    int rc = 0;
+    switch (path->kind) {
+    case LINUX_PROC_STAT:
+        rc = linux_proc_snapshot_target(thread, path, &snapshot);
+        if (rc == 0)
+            linux_proc_format_stat(&builder, &snapshot, path->thread_scoped);
+        break;
+    case LINUX_PROC_STATUS:
+        rc = linux_proc_snapshot_target(thread, path, &snapshot);
+        if (rc == 0)
+            linux_proc_format_status(&builder, &snapshot);
+        break;
+    case LINUX_PROC_MOUNTS:
+        linux_proc_format_mounts(&builder);
+        break;
+    case LINUX_PROC_CPUINFO:
+        linux_proc_format_cpuinfo(&builder);
+        break;
+    case LINUX_PROC_SYS_STAT:
+        linux_proc_format_sys_stat(&builder);
+        break;
+    case LINUX_PROC_UPTIME:
+        linux_proc_format_uptime(&builder);
+        break;
+    case LINUX_PROC_MEMINFO:
+        linux_proc_format_meminfo(&builder);
+        break;
+    default:
+        rc = -LINUX_EINVAL;
+        break;
+    }
+    if (rc == -LINUX_ESRCH) rc = -LINUX_ENOENT;
+    if (rc == 0 && builder.overflow) rc = -LINUX_ENOMEM;
+    if (rc == 0)
+        rc = linux_proc_create_text_file(builder.data, builder.length, out_file);
+    kfree(text);
+    return rc;
+}
+
+static uint64_t linux_x86_64_readlink(thread_t *thread, uint64_t dirfd,
+                                      uint64_t path_address,
+                                      uint64_t buffer_address, uint64_t size) {
+    if (!thread || !thread->linux_process) return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (!size) return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (!(thread->linux_process->vfs_rights & THREAD_LINUX_VFS_READ))
+        return (uint64_t)(int64_t)-LINUX_EACCES;
+    char path[4096];
+    int rc = linux_copy_path_at(thread, dirfd, path_address, path);
+    if (rc != 0) return (uint64_t)(int64_t)rc;
+    linux_proc_path_t proc;
+    if (linux_proc_parse_path(thread, path, &proc)) {
+        if (proc.kind == LINUX_PROC_EXE) {
+            char target[4096];
+            rc = linux_proc_copy_exec_path(thread, &proc, target);
+            if (rc != 0) return (uint64_t)(int64_t)rc;
+            size_t length = strlen(target);
+            size_t copy = length < (size_t)size ? length : (size_t)size;
+            if (copy && !user_range(thread, buffer_address, copy, 1))
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+            if (copy && copy_to_user(thread, buffer_address, target, copy) != 0)
+                return (uint64_t)(int64_t)-LINUX_EFAULT;
+            return (uint64_t)copy;
+        }
+        if (linux_proc_kind_needs_target(proc.kind)) {
+            linux_proc_snapshot_t snapshot;
+            rc = linux_proc_snapshot_target(thread, &proc, &snapshot);
+            if (rc != 0) return (uint64_t)(int64_t)-LINUX_ENOENT;
+        }
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    }
+    vfs_node_info_t info;
+    uint64_t vfs_flags = linux_vfs_lock_acquire();
+    rc = vfs_stat(path, &info);
+    linux_vfs_lock_release(vfs_flags);
+    if (rc != 0) return (uint64_t)(int64_t)-LINUX_ENOENT;
+    return (uint64_t)(int64_t)-LINUX_EINVAL;
 }
 
 static int linux_wait_requested_pid(int64_t requested, uint64_t child_pid) {
@@ -14231,6 +15345,10 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             if (!strcmp(path, "/proc/self/maps") ||
                 !strcmp(path, "/proc/thread-self/maps"))
                 return (mode & 3U) ? (uint64_t)(int64_t)-LINUX_EACCES : 0;
+            int proc_access = linux_proc_access_path(t, path, mode);
+            if (proc_access < 0)
+                return (uint64_t)(int64_t)proc_access;
+            if (proc_access > 0) return 0;
             uint64_t lock = linux_vfs_lock_acquire();
             rc = vfs_stat(path, &info);
             linux_vfs_lock_release(lock);
@@ -14590,11 +15708,21 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         } else {
             int path_rc = linux_copy_path_at(t, a1, a2, supplied_path);
             if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
-            uint64_t lock_flags = linux_vfs_lock_acquire();
-            rc = vfs_stat(supplied_path, &info);
-            linux_vfs_lock_release(lock_flags);
+            int proc_rc = linux_proc_stat_path(
+                t, supplied_path,
+                (a3 & LINUX_X86_64_AT_SYMLINK_NOFOLLOW) ? 0 : 1, &info);
+            if (proc_rc > 0) {
+                rc = 0;
+            } else if (proc_rc < 0) {
+                return (uint64_t)(int64_t)proc_rc;
+            } else {
+                uint64_t lock_flags = linux_vfs_lock_acquire();
+                rc = vfs_stat(supplied_path, &info);
+                linux_vfs_lock_release(lock_flags);
+            }
         }
         if (rc != 0) return (uint64_t)(int64_t)-error;
+        linux_tmp_directory_mode_override(supplied_path, &info);
         linux_statx_t result;
         rc = linux_statx_from_info(&info, 1, &result);
         if (rc != 0) return (uint64_t)(int64_t)rc;
@@ -14651,11 +15779,21 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         } else {
             int path_rc = linux_copy_path_at(t, dirfd, path_address, path);
             if (path_rc != 0) return (uint64_t)(int64_t)path_rc;
-            uint64_t lock_flags = linux_vfs_lock_acquire();
-            rc = vfs_stat(path, &info);
-            linux_vfs_lock_release(lock_flags);
+            int proc_rc = linux_proc_stat_path(
+                t, path,
+                (flags & LINUX_X86_64_AT_SYMLINK_NOFOLLOW) ? 0 : 1, &info);
+            if (proc_rc > 0) {
+                rc = 0;
+            } else if (proc_rc < 0) {
+                return (uint64_t)(int64_t)proc_rc;
+            } else {
+                uint64_t lock_flags = linux_vfs_lock_acquire();
+                rc = vfs_stat(path, &info);
+                linux_vfs_lock_release(lock_flags);
+            }
         }
         if (rc != 0) return (uint64_t)(int64_t)-error;
+        if (!empty_path) linux_tmp_directory_mode_override(path, &info);
         linux_x86_64_stat_t stat;
         rc = linux_stat_from_info(&info, 1, &stat);
         if (rc != 0) return (uint64_t)(int64_t)rc;
@@ -14710,6 +15848,23 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)-LINUX_ENOMEM;
         }
         return fd;
+    }
+    case LINUX_X86_64_SYS_READLINK:
+    case LINUX_X86_64_SYS_READLINKAT: {
+        uint64_t dirfd, path_address, buffer_address, size;
+        if (number == LINUX_X86_64_SYS_READLINK) {
+            dirfd = (uint64_t)(int64_t)LINUX_X86_64_AT_FDCWD;
+            path_address = a1;
+            buffer_address = a2;
+            size = a3;
+        } else {
+            dirfd = a1;
+            path_address = a2;
+            buffer_address = a3;
+            size = a4;
+        }
+        return linux_x86_64_readlink(t, dirfd, path_address,
+                                     buffer_address, size);
     }
     case LINUX_X86_64_SYS_OPEN:
     case LINUX_X86_64_SYS_OPENAT: {
@@ -14770,6 +15925,24 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             kfree(path);
             return (uint64_t)(int64_t)-LINUX_EACCES;
         }
+        linux_proc_path_t proc_path;
+        int proc_special = proc_maps ? 0 :
+            linux_proc_parse_path(t, path, &proc_path);
+        if (proc_special && (flags & (3ULL | LINUX_X86_64_O_CREAT |
+                LINUX_X86_64_O_TRUNC | LINUX_X86_64_O_APPEND |
+                LINUX_X86_64_O_DIRECTORY))) {
+            kfree(path);
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        }
+        if (proc_special && proc_path.kind == LINUX_PROC_EXE &&
+            (flags & LINUX_X86_64_O_NOFOLLOW)) {
+            kfree(path);
+            return (uint64_t)(int64_t)-LINUX_ELOOP;
+        }
+        if (proc_special && linux_proc_kind_is_directory(proc_path.kind)) {
+            kfree(path);
+            return (uint64_t)(int64_t)-LINUX_EACCES;
+        }
         if (strcmp(path, "/dev/udmabuf") == 0)
             kprintf("linux /dev/udmabuf open: thread=%s\n",
                     t && t->name ? t->name : "?");
@@ -14781,14 +15954,18 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         }
         vfs_file_t *file = 0;
         vfs_dir_t *directory = 0;
-        uint64_t lock_flags = proc_maps ? 0 : linux_vfs_lock_acquire();
+        uint64_t lock_flags = (proc_maps || proc_special) ? 0
+                                                          : linux_vfs_lock_acquire();
         vfs_node_info_t node;
-        int stat_result = proc_maps ? -1 : vfs_stat(path, &node);
+        int stat_result = (proc_maps || proc_special)
+            ? -1 : vfs_stat(path, &node);
         int is_directory = stat_result == 0 &&
                            (node.flags & VFS_NODE_DIRECTORY);
         int open_result;
         if (proc_maps) {
             open_result = linux_proc_maps_open(t, &file);
+        } else if (proc_special) {
+            open_result = linux_proc_open_path(t, &proc_path, flags, &file);
         } else if ((flags & (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_EXCL)) ==
                 (LINUX_X86_64_O_CREAT | LINUX_X86_64_O_EXCL) &&
             stat_result == 0) {
@@ -14815,10 +15992,12 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             vfs_file_set_nonblocking(file, 1);
             vfs_dir_set_nonblocking(directory, 1);
         }
-        if (!proc_maps) linux_vfs_lock_release(lock_flags);
+        if (!proc_maps && !proc_special)
+            linux_vfs_lock_release(lock_flags);
         if (open_result != 0) {
             kfree(path);
-            if (proc_maps) return (uint64_t)(int64_t)open_result;
+            if (proc_maps || proc_special)
+                return (uint64_t)(int64_t)open_result;
             if (open_result == -2)
                 return (uint64_t)(int64_t)-LINUX_EEXIST;
             if (open_result == -3)
@@ -15572,11 +16751,24 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                        LINUX_X86_64_MAP_DENYWRITE |
                                        LINUX_X86_64_MAP_EXECUTABLE |
                                        LINUX_X86_64_MAP_NORESERVE |
-                                       LINUX_X86_64_MAP_POPULATE;
+                                       LINUX_X86_64_MAP_POPULATE |
+                                       LINUX_X86_64_MAP_FIXED_NOREPLACE;
         uint64_t sharing_flags = a4 & (LINUX_X86_64_MAP_PRIVATE |
                                        LINUX_X86_64_MAP_SHARED);
-        if (!a2 || a2 > LINUX_MMAP_MAX_PAGES * PAGE_SIZE ||
+        int no_replace = (a4 & LINUX_X86_64_MAP_FIXED_NOREPLACE) != 0;
+        int anonymous = (a4 & LINUX_X86_64_MAP_ANONYMOUS) != 0;
+        int private_anonymous = anonymous &&
+            sharing_flags == LINUX_X86_64_MAP_PRIVATE;
+        /* Wine's preloader reserves huge Windows ranges with PROT_NONE,
+         * MAP_NORESERVE and MAP_FIXED. They commit subranges later with
+         * MAP_FIXED or mprotect; until then do not charge frames or build
+         * page tables for them. */
+        int lazy_mapping = private_anonymous && a3 == 0 &&
+            (a4 & LINUX_X86_64_MAP_NORESERVE) != 0;
+        if (!a2 ||
+            (!lazy_mapping && a2 > LINUX_MMAP_MAX_PAGES * PAGE_SIZE) ||
             a2 > UINT64_MAX - (PAGE_SIZE - 1) ||
+            (no_replace && (a4 & LINUX_X86_64_MAP_FIXED)) ||
             (a3 & ~(LINUX_X86_64_PROT_READ | LINUX_X86_64_PROT_WRITE |
                     LINUX_X86_64_PROT_EXEC)) ||
             !sharing_flags ||
@@ -15585,7 +16777,6 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             (a4 & ~allowed_flags))
             return (uint64_t)(int64_t)-LINUX_EINVAL;
 
-        int anonymous = (a4 & LINUX_X86_64_MAP_ANONYMOUS) != 0;
         int file_shared = !anonymous &&
                           sharing_flags == LINUX_X86_64_MAP_SHARED;
         vfs_file_t *map_file = 0;
@@ -15637,9 +16828,12 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             uint64_t mmap_result = (value); \
             if ((int64_t)mmap_result < 0) { \
                 uint64_t used_pages = 0, total_pages = 0; \
+                const char *mmap_status = \
+                    (a4 & LINUX_X86_64_MAP_FIXED_NOREPLACE) \
+                        ? "noreplace miss" : "failed"; \
                 pmm_stats(&used_pages, &total_pages); \
-                kprintf("linux mmap failed: stage=%s bytes=%lu hint=%lx flags=%lx pages=%lu regions=%u mapped_pages=%lu brk_pages=%lu global_pages=%lu pmm_used=%lu pmm_total=%lu errno=%ld\n", \
-                        mmap_stage, \
+                kprintf("linux mmap %s: stage=%s bytes=%lu hint=%lx flags=%lx pages=%lu regions=%u mapped_pages=%lu brk_pages=%lu global_pages=%lu pmm_used=%lu pmm_total=%lu errno=%ld\n", \
+                        mmap_status, mmap_stage, \
                         a2, a1, a4, pages, process->mmap_count, \
                         process->mmap_pages, process->brk_pages, \
                         vmm_user_owned_page_count(), used_pages, total_pages, \
@@ -15657,7 +16851,12 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
 
         mmap_stage = "address";
         uint64_t bytes = pages * PAGE_SIZE;
-        int fixed = (a4 & LINUX_X86_64_MAP_FIXED) != 0;
+        if (bytes > LINUX_USER_MAP_TOP - PAGE_SIZE)
+            X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
+        int fixed = (a4 & (LINUX_X86_64_MAP_FIXED |
+                           LINUX_X86_64_MAP_FIXED_NOREPLACE)) != 0;
+        if (!fixed && bytes > LINUX_MMAP_TOP - LINUX_MMAP_BASE)
+            X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
         uint64_t hint = a1 & ~(PAGE_SIZE - 1);
         uint64_t candidate = fixed ? a1 :
             (hint >= LINUX_MMAP_BASE && hint <= LINUX_MMAP_TOP - bytes
@@ -15671,7 +16870,24 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             candidate = LINUX_MMAP_BASE;
         uint32_t replace_slot = THREAD_LINUX_MMAP_LIMIT;
         uint32_t split_slot = THREAD_LINUX_MMAP_LIMIT;
-        if (fixed) {
+        if (no_replace) {
+            /* MAP_FIXED_NOREPLACE: never replace anything, and return EEXIST
+             * for both tracked mmap regions and kernel-managed ELF/stack
+             * mappings when the requested interval is occupied. */
+            uint64_t requested_end = candidate + bytes;
+            for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
+                thread_linux_mmap_region_t *region =
+                    &t->linux_process->mmaps[i];
+                if (!region->pages) continue;
+                uint64_t region_end =
+                    region->address + region->pages * PAGE_SIZE;
+                if (candidate < region_end && region->address < requested_end)
+                    X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EEXIST);
+            }
+            int gap = linux_x86_64_user_gap_state(t->pml4, candidate, bytes);
+            if (gap < 0) X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
+            if (!gap) X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EEXIST);
+        } else if (fixed) {
             uint64_t requested_end = candidate + bytes;
             for (uint32_t i = 0; i < process->mmap_capacity; ++i) {
                 thread_linux_mmap_region_t *region = &t->linux_process->mmaps[i];
@@ -15734,12 +16950,23 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             }
         }
 
+        /* A lazy reservation installs no page tables, so unlike an ordinary
+         * MAP_FIXED mapping it cannot rely on the VMM rejecting a collision at
+         * mapping time. Refuse to record a reservation that would cover an ELF
+         * image or stack mapping; such a layout needs an explicit loader policy
+         * change instead of silently claiming the range. */
+        if (fixed && lazy_mapping &&
+            replace_slot == THREAD_LINUX_MMAP_LIMIT) {
+            int gap = linux_x86_64_user_gap_state(t->pml4, candidate, bytes);
+            if (gap != 1) X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
+        }
+
         if (slot == THREAD_LINUX_MMAP_LIMIT &&
             replace_slot != THREAD_LINUX_MMAP_LIMIT &&
             process->mmaps[replace_slot].address == candidate &&
             process->mmaps[replace_slot].pages == pages)
             slot = replace_slot;
-        int can_merge_private = !fixed && !a1 && anonymous &&
+        int can_merge_private = !lazy_mapping && !fixed && !a1 && anonymous &&
             sharing_flags == LINUX_X86_64_MAP_PRIVATE;
         mmap_stage = "regions";
         if (slot == THREAD_LINUX_MMAP_LIMIT &&
@@ -15747,18 +16974,25 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                  process, candidate, pages, (uint32_t)a3)))
             X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
 
-        uint64_t replaced_pages = replace_slot != THREAD_LINUX_MMAP_LIMIT
-            ? pages : 0;
+        /* mmap_pages tracks backed pages only. Lazy PROT_NONE reservations do
+         * not consume the per-process committed-page budget. */
+        uint64_t replaced_backed_pages = 0;
+        if (replace_slot != THREAD_LINUX_MMAP_LIMIT &&
+            !(t->linux_process->mmaps[replace_slot].flags &
+              THREAD_LINUX_MMAP_LAZY))
+            replaced_backed_pages = pages;
         mmap_stage = "budget";
-        if (process->mmap_pages < replaced_pages ||
-            !linux_process_memory_budget_ok(
-                process->mmap_pages - replaced_pages,
-                process->brk_pages, pages))
+        if (process->mmap_pages < replaced_backed_pages ||
+            (!lazy_mapping &&
+             !linux_process_memory_budget_ok(
+                 process->mmap_pages - replaced_backed_pages,
+                 process->brk_pages, pages)))
             X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
 
         uint64_t phys = 0;
         uint64_t *scatter_phys = NULL;
         uint64_t *shared_phys = NULL;
+        if (!lazy_mapping) {
         mmap_stage = "backing";
         if (file_shared) {
             shared_phys = kmalloc((size_t)pages * sizeof(*shared_phys));
@@ -15865,6 +17099,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_file_release(map_file);
             map_file = NULL;
         }
+        }
         if (replace_slot != THREAD_LINUX_MMAP_LIMIT) {
             thread_linux_mmap_region_t *old =
                 &t->linux_process->mmaps[replace_slot];
@@ -15872,7 +17107,10 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             uint64_t requested_end = candidate + bytes;
             uint64_t left_pages = (candidate - old->address) / PAGE_SIZE;
             uint64_t right_pages = (old_end - requested_end) / PAGE_SIZE;
-            if (vmm_unmap_user_owned_pages(t->pml4, candidate, pages) != 0) {
+            int old_lazy =
+                (old->flags & THREAD_LINUX_MMAP_LAZY) != 0;
+            if (!old_lazy &&
+                vmm_unmap_user_owned_pages(t->pml4, candidate, pages) != 0) {
                 if (phys) pmm_free_frames(phys, pages);
                 if (shared_phys) kfree(shared_phys);
                 if (scatter_phys) {
@@ -15882,9 +17120,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 }
                 X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_EINVAL);
             }
-            if (t->linux_process->mmap_pages < pages)
-                kpanic("x86-64 MAP_FIXED mmap page accounting underflow");
-            t->linux_process->mmap_pages -= pages;
+            if (!old_lazy) {
+                if (t->linux_process->mmap_pages < pages)
+                    kpanic("x86-64 MAP_FIXED mmap page accounting underflow");
+                t->linux_process->mmap_pages -= pages;
+            }
             if (left_pages && right_pages) {
                 thread_linux_mmap_region_t right = *old;
                 old->pages = left_pages;
@@ -15902,6 +17142,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 t->linux_process->mmap_count--;
             }
         }
+        if (!lazy_mapping) {
         int writable = (a3 & LINUX_X86_64_PROT_WRITE) != 0;
         int executable = (a3 & LINUX_X86_64_PROT_EXEC) != 0;
         int initial_executable = executable && !writable;
@@ -15953,7 +17194,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
         }
         if (shared_phys) kfree(shared_phys);
-        int merge_private = !fixed && !a1 && anonymous &&
+        }
+        int merge_private = !lazy_mapping && !fixed && !a1 && anonymous &&
             sharing_flags == LINUX_X86_64_MAP_PRIVATE;
         if (!merge_private || !linux_mmap_merge_private_tail(
                                   process, candidate, pages, (uint32_t)a3)) {
@@ -15965,6 +17207,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     (sharing_flags == LINUX_X86_64_MAP_SHARED
                         ? THREAD_LINUX_MMAP_SHARED : 0)
                 : 0;
+            if (lazy_mapping)
+                process->mmaps[slot].flags |= THREAD_LINUX_MMAP_LAZY;
             if (file_shared) {
                 process->mmaps[slot].backing_file = map_file;
                 process->mmaps[slot].file_offset = a6;
@@ -15974,9 +17218,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             }
             process->mmap_count++;
         }
-        if (t->linux_process->mmap_pages > UINT64_MAX - pages)
-            kpanic("x86-64 mmap page accounting overflow");
-        t->linux_process->mmap_pages += pages;
+        if (!lazy_mapping) {
+            if (t->linux_process->mmap_pages > UINT64_MAX - pages)
+                kpanic("x86-64 mmap page accounting overflow");
+            t->linux_process->mmap_pages += pages;
+        }
         if (candidate < 0x00100000ULL)
             kprintf("linux mmap low: address=%lx bytes=%lx hint=%lx flags=%lx\n",
                     candidate, bytes, a1, a4);
@@ -16096,6 +17342,12 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (region->flags & THREAD_LINUX_MMAP_FILE_SHARED) {
             spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
             return (uint64_t)(int64_t)-LINUX_ENOSYS;
+        }
+        /* Lazy PROT_NONE reservations have no backing pages to move. Wine
+         * commits subranges with MAP_FIXED instead of mremap. */
+        if (region->flags & THREAD_LINUX_MMAP_LAZY) {
+            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
         }
         uint64_t old_bytes = old_pages * PAGE_SIZE;
         uint64_t new_bytes = new_pages * PAGE_SIZE;
@@ -16303,6 +17555,61 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (!inside_mapping && overlaps_mapping) {
             spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
             return (uint64_t)(int64_t)-LINUX_EINVAL;
+        }
+        if (inside_mapping &&
+            (process->mmaps[mapping_slot].flags & THREAD_LINUX_MMAP_LAZY)) {
+            thread_linux_mmap_region_t *region =
+                &t->linux_process->mmaps[mapping_slot];
+            if (a3 == 0) {
+                region->prot = 0;
+                process->mmap_generation++;
+                spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
+                return 0;
+            }
+            /* Linux would leave the pages demand-zero. Materialize the
+             * requested range now; large PROT_NONE reservations stay lazy
+             * until a caller actually makes part of them accessible. */
+            if (!linux_process_memory_budget_ok(
+                    process->mmap_pages, process->brk_pages, pages)) {
+                spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
+                return (uint64_t)(int64_t)-LINUX_ENOMEM;
+            }
+            int writable = (a3 & LINUX_X86_64_PROT_WRITE) != 0;
+            int executable = (a3 & LINUX_X86_64_PROT_EXEC) != 0;
+            uint64_t mapped = 0;
+            while (mapped < pages) {
+                uint64_t frame = pmm_alloc_user_frames(1);
+                if (!frame) break;
+                if (vmm_map_user_owned(
+                        t->pml4, a1 + mapped * PAGE_SIZE, frame,
+                        writable) != 0) {
+                    pmm_free_frames(frame, 1);
+                    break;
+                }
+                ++mapped;
+            }
+            if (mapped != pages) {
+                if (mapped && vmm_unmap_user_owned_pages(
+                        t->pml4, a1, mapped) != 0)
+                    kpanic("linux mprotect: lazy rollback failed");
+                spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
+                return (uint64_t)(int64_t)-LINUX_ENOMEM;
+            }
+            if (vmm_protect_linux_user_range(
+                    t->pml4, a1, pages, writable, executable, 1) != 0) {
+                (void)vmm_unmap_user_owned_pages(t->pml4, a1, pages);
+                spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
+                return (uint64_t)(int64_t)-LINUX_EINVAL;
+            }
+            if (process->mmap_pages > UINT64_MAX - pages)
+                kpanic("x86-64 mprotect lazy accounting overflow");
+            process->mmap_pages += pages;
+            region->flags &= ~THREAD_LINUX_MMAP_LAZY;
+            region->prot = (uint32_t)a3;
+            linux_mmap_join_private(process, region);
+            process->mmap_generation++;
+            spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
+            return 0;
         }
         if (vmm_protect_linux_user_range(
                 t->pml4, a1, pages,
@@ -19594,6 +20901,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
              * relative paths and must leave the process spinlock available. */
             num == LINUX_X86_64_SYS_ACCESS ||
             num == LINUX_X86_64_SYS_FACCESSAT || num == LINUX_X86_64_SYS_FACCESSAT2 ||
+            num == LINUX_X86_64_SYS_READLINK || num == LINUX_X86_64_SYS_READLINKAT ||
             num == LINUX_X86_64_SYS_STAT || num == LINUX_X86_64_SYS_STATFS ||
             /* These operations can wait for VFS or socket work. Their
              * descriptor snapshots and updates take the process lock locally. */

@@ -35,6 +35,9 @@ enum {
     OS_APP_MANAGER_STATUS_UNAVAILABLE = 3,
     OS_APP_MANAGER_STATUS_RUNNING = 4,
     OS_APP_MANAGER_STATUS_EXITED = 5,
+    /* The named instance exists but this caller/operation may not control it
+     * (for example the Task Manager metrics path refusing a system service). */
+    OS_APP_MANAGER_STATUS_NOT_AUTHORIZED = 6,
 };
 
 #define OS_APP_MANAGER_SIDELOAD_MAGIC 0x314544495341534FULL /* OSASIDE1 */

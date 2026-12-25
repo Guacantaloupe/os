@@ -33,6 +33,7 @@ if ($NoDebugInfo) { $flags = @($flags | Where-Object { $_ -ne '-g' }) }
 # Keep this source list in sync with scripts/build-aarch64.ps1.
 $sources = @(
     'kernel/src/main_aarch64.c', 'kernel/src/app_manager.c',
+    'kernel/src/process_metrics.c',
     'kernel/src/rng.c', 'kernel/src/stack_guard.c',
     'kernel/src/iommu/smmuv3.c', 'kernel/src/display/framebuffer.c',
     'kernel/src/input/keyboard.c',

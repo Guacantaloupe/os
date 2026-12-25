@@ -287,7 +287,11 @@ static int fatfs_fstat(void *opaque, vfs_node_info_t *info) {
     }
     info->size = file->obj.objsize;
     info->flags = (attributes & AM_DIR) ? VFS_NODE_DIRECTORY : 0;
-    info->inode = handle->inode;
+    /* fatfs_stat() reports inode 0 for every FAT node (it cannot recover the
+     * directory slot from f_stat()). Keep fstat identity consistent so
+     * path-vs-fd checks such as Wine's server-directory chdir verification
+     * compare equal. */
+    info->inode = 0;
     info->mode = fatfs_mode_from_attrs(attributes);
     info->atime = handle->timestamp;
     info->mtime = handle->timestamp;

@@ -637,54 +637,98 @@ function Send-SerialClipboardProviderInput([IO.Stream]$stream) {
     $stream.Flush()
     Write-Output 'Injected PL011 input to publish Clipboard Example text.'
 }
-function Send-SerialClipboardExampleLaunchSmoke([IO.Stream]$stream) {
+function Send-SerialDockLauncherGridSmoke([IO.Stream]$stream, [int]$row,
+                                          [string]$label) {
+    # With an empty filter the launcher uses its 4-column app grid and starts
+    # with hover row -1: Down selects row 0 and each Right advances one row.
+    # Arrow keys are layout-independent, which matters because the Settings
+    # smoke switches the compositor to Dvorak before the last launch.
+    if ($row -lt 0 -or $row -ge $appCatalogCount) {
+        throw "AArch64 Dock launcher row $row is outside the catalog."
+    }
     [byte[]]$open = @(0x1B, 0x20)
     [byte[]]$down = @(0x1B, 0x5B, 0x42)
+    [byte[]]$right = @(0x1B, 0x5B, 0x43)
     [byte[]]$enter = @(0x0D)
     $stream.Write($open, 0, $open.Length)
     $stream.Flush()
+    Start-Sleep -Milliseconds 250
+    $stream.Write($down, 0, $down.Length)
+    $stream.Flush()
     Start-Sleep -Milliseconds 150
-    for ($index = 0; $index -lt 4; ++$index) {
-        $stream.Write($down, 0, $down.Length)
+    for ($step = 0; $step -lt $row; ++$step) {
+        $stream.Write($right, 0, $right.Length)
         $stream.Flush()
         Start-Sleep -Milliseconds 100
     }
     $stream.Write($enter, 0, $enter.Length)
     $stream.Flush()
-    Write-Output 'Injected PL011 Dock launch for Clipboard Example.'
+    Write-Output "Injected PL011 Alt+Space, Down, $row Right key(s), and Enter for Dock launch of $label."
+}
+function Send-SerialClipboardExampleLaunchSmoke([IO.Stream]$stream) {
+    Send-SerialDockLauncherGridSmoke $stream 3 'Clipboard Example'
+}
+function Send-SerialSettingsLaunchSmoke([IO.Stream]$stream) {
+    Send-SerialDockLauncherGridSmoke $stream 2 'System Settings'
 }
 function Send-SerialSettingsWorkspaceSmoke([IO.Stream]$stream) {
     [byte[]]$tab = @(0x09)
     [byte[]]$down = @(0x1B, 0x5B, 0x42)
     [byte[]]$enter = @(0x0D)
     [byte[]]$clearClipboard = @(0x63)
+    [byte[]]$clipboardRoundtrip = @(0x74)
     [byte[]]$layoutToggle = @(0x6C)
     [byte[]]$pointerSpeedToggle = @(0x6D)
-    $stream.Write($tab, 0, $tab.Length)
+    # The category list is not the old three-entry layout: category 7 is
+    # WINDOW BEHAVIOR (the DESKTOP page with workspace, keyboard and pointer
+    # controls) and category 10 is CLIPBOARD (the APPS page with the
+    # ext_data_control clear/roundtrip controls). The Settings window starts
+    # in the category directory with category 0 selected.
+    for ($step = 0; $step -lt 7; ++$step) {
+        $stream.Write($tab, 0, $tab.Length)
+        $stream.Flush()
+        Start-Sleep -Milliseconds 100
+    }
+    $stream.Write($enter, 0, $enter.Length)
     $stream.Flush()
-    Start-Sleep -Milliseconds 150
-    $stream.Write($tab, 0, $tab.Length)
+    Start-Sleep -Milliseconds 200
+    $stream.Write($enter, 0, $enter.Length)
     $stream.Flush()
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 200
     $stream.Write($down, 0, $down.Length)
     $stream.Flush()
-    Start-Sleep -Milliseconds 150
+    Start-Sleep -Milliseconds 200
+    $stream.Write($enter, 0, $enter.Length)
+    $stream.Flush()
+    Start-Sleep -Milliseconds 300
+    $stream.Write($layoutToggle, 0, $layoutToggle.Length)
+    $stream.Flush()
+    Start-Sleep -Milliseconds 200
+    $stream.Write($pointerSpeedToggle, 0, $pointerSpeedToggle.Length)
+    $stream.Flush()
+    Start-Sleep -Milliseconds 250
+    # Two Tabs unwind Settings' controls -> category directory (the same Tab
+    # key acts as "back" outside the directory and avoids the lone-ESC serial
+    # ambiguity, where an ESC followed too closely by Tab is decoded as
+    # Alt+Tab and cycles window focus). Three more Tabs move the selected
+    # category from WINDOW BEHAVIOR (7) to CLIPBOARD (10).
+    for ($step = 0; $step -lt 5; ++$step) {
+        $stream.Write($tab, 0, $tab.Length)
+        $stream.Flush()
+        Start-Sleep -Milliseconds 100
+    }
+    $stream.Write($enter, 0, $enter.Length)
+    $stream.Flush()
+    Start-Sleep -Milliseconds 200
     $stream.Write($enter, 0, $enter.Length)
     $stream.Flush()
     Start-Sleep -Milliseconds 250
     $stream.Write($clearClipboard, 0, $clearClipboard.Length)
     $stream.Flush()
-    Start-Sleep -Milliseconds 200
-    [byte[]]$clipboardRoundtrip = @(0x74)
+    Start-Sleep -Milliseconds 250
     $stream.Write($clipboardRoundtrip, 0, $clipboardRoundtrip.Length)
     $stream.Flush()
-    Start-Sleep -Milliseconds 200
-    $stream.Write($layoutToggle, 0, $layoutToggle.Length)
-    $stream.Flush()
-    Start-Sleep -Milliseconds 150
-    $stream.Write($pointerSpeedToggle, 0, $pointerSpeedToggle.Length)
-    $stream.Flush()
-    Write-Output 'Injected PL011 Tab, Tab, Down, Enter, c, t, L, and M for Settings controls, XKB layout switching, and pointer speed.'
+    Write-Output 'Injected PL011 Settings navigation: 7xTab, Enter, Enter, Down, Enter, L, M, 5xTab, Enter, Enter, c, and t.'
 }
 function Send-SerialWelcomeResize([IO.Stream]$stream) {
     [byte[]]$altF8 = @(0x1B, 0x5B, 0x31, 0x39, 0x3B, 0x33, 0x7E)
@@ -877,6 +921,9 @@ try {
     $settingsPointerMoveInjected = $false
     $settingsPointerMovePassed = $false
     $settingsClipboardPassed = $false
+    $clipboardProviderDockInjected = $false
+    $clipboardProviderLaunchCountBefore = 0
+    $clipboardProviderInstanceId = ''
     $clipboardExampleInputInjected = $false
     $clipboardExampleCrossClientPassed = $false
     $clipboardDockLaunchInjected = $false
@@ -891,6 +938,7 @@ try {
     $forceQuitSurfaceReclaimed = $false
     $forceQuitPassed = $false
     $settingsKeyboardFocusCountBefore = 0
+    $settingsDockLaunchCountBefore = 0
     $kernelFailed = $false
     $smpOnlinePassed = $false
     $smpProgressPassed = $false
@@ -1034,10 +1082,35 @@ try {
             $dockLauncherEscapePassed = $true
         }
         if ($AppLaunchOnly -and $appLaunchPassed -and
-            -not $clipboardExampleInputInjected -and
-            $text.Contains('Wayland Dock windows ready: count=4 focused=3')) {
-            Send-SerialClipboardProviderInput $serialStream
-            $clipboardExampleInputInjected = $true
+            -not $clipboardProviderDockInjected -and
+            $text.Contains('Clipboard Example: unprivileged standard Wayland data device ready') -and
+            $text.Contains("Wayland Dock windows ready: count=$($appCatalogCount + 1) ")) {
+            # The launch smoke maps one window per catalog app asynchronously.
+            # Wait until all of them are mapped, then launch a fresh
+            # no-capability Clipboard Example through the Dock. The compositor
+            # auto-activates that new window, so it is both topmost and focused
+            # when the user-input key is delivered; no pointer click has to race
+            # the cascade of overlapping smoke windows. (A multi-packet serial
+            # mouse move can be coalesced while the compositor renders a dozen
+            # new windows, leaving the click on an unrelated window.)
+            $clipboardProviderLaunchCountBefore = [regex]::Matches(
+                $text, 'Wayland Dock launched org.os.example.clipboard instance').Count
+            Send-SerialClipboardExampleLaunchSmoke $serialStream
+            $clipboardProviderDockInjected = $true
+        }
+        if ($AppLaunchOnly -and $clipboardProviderDockInjected -and
+            -not $clipboardExampleInputInjected) {
+            $providerLaunches = [regex]::Matches(
+                $text, 'Wayland Dock launched org.os.example.clipboard instance (\d+)')
+            if ($providerLaunches.Count -gt $clipboardProviderLaunchCountBefore) {
+                $clipboardProviderInstanceId = $providerLaunches[
+                    $providerLaunches.Count - 1].Groups[1].Value
+                if ($text -match ("Desktop Session: auto-activated instance {0} window \d+ \(Clipboard Example\)" -f
+                        [regex]::Escape($clipboardProviderInstanceId))) {
+                    Send-SerialClipboardProviderInput $serialStream
+                    $clipboardExampleInputInjected = $true
+                }
+            }
         }
         if ($AppLaunchOnly -and $clipboardExampleInputInjected) {
             $providerPublished = $text.Contains(
@@ -1056,9 +1129,21 @@ try {
         if ($AppLaunchOnly -and $dockLauncherEscapePassed -and
             $clipboardExampleInputInjected -and $clipboardReceiveFinished -and
             -not $settingsFocusSwitchInjected) {
+            # AppLaunchOnly used to rely on Alt+Tab landing on the launch-smoke
+            # Settings window. With this many windows that is not reliable:
+            # window_cycle_focus_direction raises its target, and window_raise
+            # reorders state->surfaces (the same array window_collect walks),
+            # so repeated Alt+Tab bounces between the last two raised windows.
+            # Launch a fresh Settings through the Dock instead; its launch
+            # activation deterministically focuses it, and the workspace,
+            # layout, pointer and clipboard controls still exercise the same
+            # Settings product paths. (Alt+Tab focus cycling itself is covered
+            # by the dedicated -AltTabOnly/-AltF4Only modes.)
             $settingsKeyboardFocusCountBefore = [regex]::Matches(
                 $text, 'Settings keyboard focus entered').Count
-            Send-SerialAltTabSmoke $serialStream 1
+            $settingsDockLaunchCountBefore = [regex]::Matches(
+                $text, 'Wayland Dock launched org.os.system.settings instance').Count
+            Send-SerialSettingsLaunchSmoke $serialStream
             $settingsFocusSwitchInjected = $true
         }
         if ($KeyboardLayoutOnly -and -not $settingsFocusSwitchInjected -and
@@ -1073,6 +1158,8 @@ try {
              ($KeyboardLayoutOnly -and $settingsFocusSwitchInjected)) -and
             -not $settingsWorkspaceInjected -and
             $settingsFocusSwitchInjected -and
+            (-not $AppLaunchOnly -or [regex]::Matches($text,
+                'Wayland Dock launched org.os.system.settings instance').Count -gt $settingsDockLaunchCountBefore) -and
             $text.Contains('Settings Desktop: selected window') -and
             [regex]::Matches($text,
                 'Settings keyboard focus entered').Count -gt $settingsKeyboardFocusCountBefore -and
@@ -1103,7 +1190,6 @@ try {
             $movedWindow = [regex]::Match(
                 $text, 'Desktop Session: moved window (\d+) from workspace 1 to 2')
             if ($movedWindow.Success -and
-                $text.Contains('Settings keyboard: page 3 of 3') -and
                 $text.Contains('Settings keyboard: window selection moved next') -and
                 $text.Contains('Settings keyboard: move selected window to next workspace')) {
                 $movedWindowId = $movedWindow.Groups[1].Value

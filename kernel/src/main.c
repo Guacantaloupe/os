@@ -13,6 +13,7 @@
 #include "arch/x86_64/pe.h"
 #include "arch/x86_64/rtc.h"
 #include "arch/x86_64/x86_compat.h"
+#include "arch/x86_64/linux_layout_selftest.h"
 #include "drivers/manager.h"
 #include "drivers/manifest.h"
 #include "display/framebuffer.h"
@@ -2685,6 +2686,7 @@ void kmain(void) {
     smp_start_aps(); /* bring all APs online before spawning work */
     driver_portio_sandbox_selftest();
     x86_compat_selftest();
+    linux_layout_selftest();
     windows_pe_execution_selftest();
     windows_pe_msvcrt_selftest();
     windows_pe_ucrt_selftest();
@@ -2863,11 +2865,15 @@ void kmain(void) {
     if (!linux_pml4) kpanic("could not load Linux ABI smoke image");
     thread_t *linux_smoke = thread_create_user(
         "linux-smoke", linux_entry, linux_stack, linux_pml4, 0, 0);
+    /* The Limine smoke module is not a VFS file. Advertise an existing VFS
+     * ELF so /proc/self/exe target-following paths are testable here; App
+     * Manager and execve record the real image path. */
     if (!linux_smoke || thread_set_linux_x86_64_abi(linux_smoke) != 0 ||
         thread_set_linux_x86_64_vfs_rights(
             linux_smoke, THREAD_LINUX_VFS_READ | THREAD_LINUX_VFS_WRITE) != 0 ||
         thread_set_linux_x86_64_brk(linux_smoke, linux_brk_base,
                                     linux_brk_limit) != 0 ||
+        thread_set_linux_exec_path(linux_smoke, "/ext/linux-exec-child") != 0 ||
         thread_start(linux_smoke) != 0)
         kpanic("failed to start Linux ABI smoke image");
     uint64_t linux_smoke_id = linux_smoke->id;

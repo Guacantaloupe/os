@@ -1,0 +1,132 @@
+{
+  "schemaVersion": 1,
+  "name": "aarch64-desktop-bootstrap",
+  "target": "aarch64-unknown-linux-gnu",
+  "description": "Pinned external inputs for scripts/bootstrap-aarch64.ps1. The script fetches and verifies each archive, materializes the ignored build/ staging trees, and rebuilds mlibc, libffi, Wayland, and the Wayland desktop ELFs.",
+  "toolchain": {
+    "msysRoot": "C:/msys64",
+    "msysClang": "C:/msys64/clang64/bin/clang.exe",
+    "msysClangVersion": "22.1.1",
+    "msysMeson": "C:/msys64/mingw64/bin/meson.exe",
+    "msysMesonVersion": "1.11.1",
+    "msysNinja": "C:/msys64/mingw64/bin/ninja.exe",
+    "msysNinjaVersion": "1.13.2",
+    "hostLlvm": "C:/Program Files/LLVM/bin",
+    "hostLlvmVersion": "23.1.6",
+    "hostMingwGcc": "C:/mingw64/bin/gcc.exe",
+    "hostMingwGccVersion": "15.1.0",
+    "clangResourceInclude": "C:/msys64/clang64/lib/clang/22/include",
+    "wrapper": {
+      "source": "scripts/bootstrap-aarch64-clang-wrapper.c",
+      "c": "build/clang-aarch64-linux-wrapper.exe",
+      "cpp": "build/clang++-aarch64-linux-wrapper.exe"
+    },
+    "clangResource": {
+      "directory": "build/aarch64-clang-resource",
+      "include": "build/aarch64-clang-resource/include",
+      "builtinsSource": "build/libgcc-aarch64-root/usr/lib/gcc-cross/aarch64-linux-gnu/14/libgcc.a",
+      "builtinsSha256": "f6bcb6049f93a6731e510a053087fe5ae12daf4b70000b31637279aaeeb6b453",
+      "builtinsDestination": "build/aarch64-clang-resource/lib/aarch64-unknown-linux-gnu/libclang_rt.builtins.a"
+    }
+  },
+  "packages": [
+    {
+      "name": "libgcc-14-dev-arm64-cross",
+      "version": "14.2.0-19ubuntu2cross1",
+      "architecture": "all",
+      "filename": "libgcc-14-dev-arm64-cross_14.2.0-19ubuntu2cross1_all.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/g/gcc-14-cross/libgcc-14-dev-arm64-cross_14.2.0-19ubuntu2cross1_all.deb",
+      "sha256": "e390504d9593c89cecec69b749ed21c4a5bed21c7572100775f4ba38bb503238",
+      "extractTo": "build/libgcc-aarch64-root",
+      "excludeMembers": [
+        "./usr/lib/gcc-cross/aarch64-linux-gnu/14/libasan.so",
+        "./usr/lib/gcc-cross/aarch64-linux-gnu/14/libatomic.so",
+        "./usr/lib/gcc-cross/aarch64-linux-gnu/14/libgomp.so",
+        "./usr/lib/gcc-cross/aarch64-linux-gnu/14/libhwasan.so",
+        "./usr/lib/gcc-cross/aarch64-linux-gnu/14/libitm.so",
+        "./usr/lib/gcc-cross/aarch64-linux-gnu/14/liblsan.so",
+        "./usr/lib/gcc-cross/aarch64-linux-gnu/14/libtsan.so",
+        "./usr/lib/gcc-cross/aarch64-linux-gnu/14/libubsan.so",
+        "./usr/share/doc/libgcc-14-dev-arm64-cross"
+      ],
+      "verifyFiles": [
+        {
+          "path": "usr/lib/gcc-cross/aarch64-linux-gnu/14/libgcc.a",
+          "sha256": "f6bcb6049f93a6731e510a053087fe5ae12daf4b70000b31637279aaeeb6b453"
+        }
+      ]
+    },
+    {
+      "name": "linux-libc-dev-arm64-cross",
+      "version": "6.8.0-25.25cross1",
+      "architecture": "all",
+      "filename": "linux-libc-dev-arm64-cross_6.8.0-25.25cross1_all.deb",
+      "url": "https://archive.ubuntu.com/ubuntu/pool/main/c/cross-toolchain-base/linux-libc-dev-arm64-cross_6.8.0-25.25cross1_all.deb",
+      "sha256": "6a5a00b8ba8de66862e05493def87a5cbbb23b949601e45a5e3cbde56505cb6b",
+      "extractTo": "build/linux-libc-dev-arm64-root",
+      "verifyFiles": [
+        {
+          "path": "usr/aarch64-linux-gnu/include/linux/version.h",
+          "sha256": "52f519b436b8a60201369c77cd70cc3c0c1e0c7ae756845587ef6222c9580a48"
+        }
+      ]
+    }
+  ],
+  "mlibc": {
+    "source": "third_party/mlibc",
+    "version": "7.0.0",
+    "stageDirectory": "build/mlibc-aarch64-source",
+    "buildDirectory": "build/mlibc-aarch64-shared",
+    "installDirectory": "build/mlibc-aarch64-shared-stage",
+    "crossFile": "build/mlibc-aarch64-shared.cross",
+    "nativeFile": "build/mlibc-x86_64-native.ini",
+    "linuxKernelHeaders": "build/linux-libc-dev-arm64-root/usr/aarch64-linux-gnu/include",
+    "expectedAbiBitsPlaceholders": 542,
+    "subprojects": [
+      {
+        "name": "freestanding-c-hdrs",
+        "revision": "5e951873194cf131d00abe4978426e5aaaf6e379",
+        "url": "https://github.com/osdev0/freestanding-c-hdrs/archive/5e951873194cf131d00abe4978426e5aaaf6e379.tar.gz",
+        "sha256": "1e506787dcc18eef047505f29e56e911a6841f48995fdc7865613fc5d1ca7863",
+        "packageFiles": "third_party/mlibc/subprojects/packagefiles/freestanding-c-hdrs"
+      },
+      {
+        "name": "freestanding-cxx-hdrs",
+        "revision": "a1787cd05a88eed4548002fa1f6c80ab2d80d9e5",
+        "url": "https://github.com/osdev0/freestanding-cxx-hdrs/archive/a1787cd05a88eed4548002fa1f6c80ab2d80d9e5.tar.gz",
+        "sha256": "a432fbc6227523f60bfee7f835a43dfccd32e59648873f8fbed218dce4db06f1",
+        "packageFiles": "third_party/mlibc/subprojects/packagefiles/freestanding-cxx-hdrs",
+        "patch": "third_party/mlibc/subprojects/packagefiles/freestanding-cxx-hdrs-cxx23.patch"
+      },
+      {
+        "name": "frigg",
+        "revision": "b9ce1199489f25add06d66c5cc355e2c17dbe027",
+        "url": "https://github.com/managarm/frigg/archive/b9ce1199489f25add06d66c5cc355e2c17dbe027.tar.gz",
+        "sha256": "d252a2a2ed56f5d256cf4c91f8fc3bc7b64dfaebf05cdb6cb227f3668d887b35"
+      },
+      {
+        "name": "libsmarter",
+        "revision": "f7d061bc37d485418344452c7ceb28d5df3ba85d",
+        "url": "https://github.com/managarm/libsmarter/archive/f7d061bc37d485418344452c7ceb28d5df3ba85d.tar.gz",
+        "sha256": "1426e24f3c3c2a08983fad71d461faa415f0ccc1ca432dd80bebe1dac9cc7bce"
+      }
+    ]
+  },
+  "expectedArtifacts": [
+    "build/mlibc-aarch64-shared/ld.so",
+    "build/mlibc-aarch64-shared/libc.so",
+    "build/mlibc-aarch64-shared/libpthread.so",
+    "build/mlibc-aarch64-shared/libm.so",
+    "build/mlibc-aarch64-shared/libdl.so",
+    "build/mlibc-aarch64-shared/librt.so",
+    "build/mlibc-aarch64-shared-stage/include/stdio.h",
+    "build/mlibc-aarch64-shared-stage/lib/libc.so",
+    "build/libffi-aarch64-stage/usr/lib/libffi.a",
+    "build/wayland-scanner/src/wayland-scanner.exe",
+    "build/wayland-aarch64-stage/usr/lib/libwayland-server.a",
+    "build/wayland-aarch64-stage/usr/lib/libwayland-client.a",
+    "build/aarch64/os-wayland-framebuffer-demo.elf",
+    "build/aarch64/os-wayland-welcome.elf",
+    "build/aarch64/os-wayland-input-method.elf"
+  ]
+}
