@@ -732,6 +732,95 @@
           ]
         }
       ]
+    },
+    {
+      "id": "linux-glibc-runtime",
+      "phase": "G3",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel, the pinned glibc 2.39 dynamic runtime-closure probe with libdl/libpthread/librt boot modules, and current x86-64 Wayland, then run the Wayland-only profile twice. Required markers prove dlopen of the staged glibc DSOs, pthread create/join with per-thread TLS and the existing Wayland acceptance. libgcc_s is not staged by the pinned package set; Wine, WoW64 and SteamSetup remain unverified.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-runtime-gate-kernel"
+          ]
+        },
+        {
+          "name": "build-glibc-runtime-probe",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-linux-glibc-probe.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-runtime-probe",
+            "-Dynamic",
+            "-RuntimeProbe"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "glibc-runtime-and-wayland-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-wayland-qemu.ps1",
+            "-WaylandOnly",
+            "-WaitSeconds",
+            "420",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/x86-glibc-runtime-gate-kernel/kernel.elf",
+            "-LinuxSmokeImage",
+            "build/x86-glibc-runtime-probe/glibc-runtime-probe.elf",
+            "-GlibcRuntimeDirectory",
+            "build/x86-glibc-runtime-probe/runtime",
+            "-StageLabel",
+            "glibc-runtime"
+          ],
+          "requiredMarkers": [
+            "glibc runtime probe: dlopen libm PASS",
+            "glibc runtime probe: dlsym sin PASS",
+            "glibc runtime probe: dlopen libdl PASS",
+            "glibc runtime probe: dlopen libpthread PASS",
+            "glibc runtime probe: dlopen librt PASS",
+            "glibc runtime probe: pthread+TLS PASS",
+            "glibc runtime probe: PASS",
+            "mlibc pthread + per-thread TLS PASS",
+            "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
     }
   ]
 }

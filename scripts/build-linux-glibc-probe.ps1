@@ -3,16 +3,19 @@ param(
     [switch]$Dynamic,
     [switch]$ForkProbe,
     [switch]$SpawnProbe,
-    [switch]$SignalProbe
+    [switch]$SignalProbe,
+    [switch]$RuntimeProbe
 )
 
 $ErrorActionPreference = 'Stop'
-if (($ForkProbe -or $SpawnProbe -or $SignalProbe) -and -not $Dynamic) {
-    throw '-ForkProbe, -SpawnProbe and -SignalProbe require -Dynamic.'
+if (($ForkProbe -or $SpawnProbe -or $SignalProbe -or $RuntimeProbe) -and
+    -not $Dynamic) {
+    throw '-ForkProbe, -SpawnProbe, -SignalProbe and -RuntimeProbe require -Dynamic.'
 }
-$probeKinds = @($ForkProbe, $SpawnProbe, $SignalProbe) | Where-Object { $_ }
+$probeKinds = @($ForkProbe, $SpawnProbe, $SignalProbe, $RuntimeProbe) |
+    Where-Object { $_ }
 if ($probeKinds.Count -gt 1) {
-    throw 'Choose only one of -ForkProbe, -SpawnProbe or -SignalProbe.'
+    throw 'Choose only one of -ForkProbe, -SpawnProbe, -SignalProbe or -RuntimeProbe.'
 }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $root
@@ -176,15 +179,20 @@ if ($Dynamic) {
         $image = Join-Path $output 'glibc-signal-probe.elf'
         $compileLog = Join-Path $output 'glibc-signal-probe-build.log'
     }
+    if ($RuntimeProbe) {
+        $source = Join-Path $root 'tests/linux_glibc_runtime_probe.c'
+        $image = Join-Path $output 'glibc-runtime-probe.elf'
+        $compileLog = Join-Path $output 'glibc-runtime-probe-build.log'
+    }
     $compileArguments = @(
         '--target=x86_64-unknown-linux-gnu', "--sysroot=$sysroot",
         '-fPIE', '-pie', '-fno-stack-protector', '-O2', '-static-libgcc',
         '-o', $image, $source
     )
-    if (-not ($ForkProbe -or $SpawnProbe -or $SignalProbe)) {
+    if (-not ($ForkProbe -or $SpawnProbe -or $SignalProbe -or $RuntimeProbe)) {
         $compileArguments += '-lm'
     }
-    if ($SignalProbe) { $compileArguments += '-pthread' }
+    if ($SignalProbe -or $RuntimeProbe) { $compileArguments += '-pthread' }
     $compileArguments += '-fuse-ld=lld'
 } else {
     $source = Join-Path $root 'tests/linux_glibc_probe.c'
@@ -226,7 +234,8 @@ if ($Dynamic) {
         -not $interpreterMatch.Success -or
         $fileHeaders -notmatch 'Type: SharedObject' -or
         $neededLibraries -notmatch 'libc\.so\.6' -or
-        (-not ($ForkProbe -or $SpawnProbe -or $SignalProbe) -and
+        (-not ($ForkProbe -or $SpawnProbe -or $SignalProbe -or
+               $RuntimeProbe) -and
          $neededLibraries -notmatch 'libm\.so\.6')) {
         throw 'The glibc probe is not a dynamic PIE image with PT_INTERP and shared libraries.'
     }
@@ -252,7 +261,7 @@ $manifest = @(
     "Interpreter: $interpreter"
 )
 if ($Dynamic) {
-    if ($ForkProbe -or $SpawnProbe -or $SignalProbe) {
+    if ($ForkProbe -or $SpawnProbe -or $SignalProbe -or $RuntimeProbe) {
         $manifest += 'Shared libraries: libc.so.6 ld-linux-x86-64.so.2'
     } else {
         $manifest += 'Shared libraries: libc.so.6 libm.so.6 ld-linux-x86-64.so.2'
@@ -262,7 +271,11 @@ if ($Dynamic) {
     $runtimeFiles = @(
         @{ Source = 'usr/lib/x86_64-linux-gnu/ld-linux-x86-64.so.2'; Name = 'glibc-ld-linux-x86-64.so.2' },
         @{ Source = 'usr/lib/x86_64-linux-gnu/libc.so.6'; Name = 'glibc-libc.so.6' },
-        @{ Source = 'usr/lib/x86_64-linux-gnu/libm.so.6'; Name = 'glibc-libm.so.6' }
+        @{ Source = 'usr/lib/x86_64-linux-gnu/libm.so.6'; Name = 'glibc-libm.so.6' },
+        @{ Source = 'usr/lib/x86_64-linux-gnu/libdl.so.2'; Name = 'glibc-libdl.so.2' },
+        @{ Source = 'usr/lib/x86_64-linux-gnu/libpthread.so.0'; Name = 'glibc-libpthread.so.0' },
+        @{ Source = 'usr/lib/x86_64-linux-gnu/librt.so.1'; Name = 'glibc-librt.so.1' },
+        @{ Source = 'usr/lib/x86_64-linux-gnu/libresolv.so.2'; Name = 'glibc-libresolv.so.2' }
     )
     $runtimeManifest = @(
         'Glibc x86-64 dynamic runtime tree for boot-module staging',
@@ -276,10 +289,19 @@ if ($Dynamic) {
         $runtimeHash = (Get-FileHash -LiteralPath $destination -Algorithm SHA256).Hash
         $runtimeManifest += "$($runtimeFile.Name) SHA-256: $runtimeHash"
     }
+    $libgccRuntime = Join-Path $sysroot 'usr/lib/x86_64-linux-gnu/libgcc_s.so.1'
+    if (Test-Path -LiteralPath $libgccRuntime -PathType Leaf) {
+        $libgccDestination = Join-Path $runtime 'glibc-libgcc_s.so.1'
+        Copy-Item -LiteralPath $libgccRuntime -Destination $libgccDestination -Force
+        $libgccHash = (Get-FileHash -LiteralPath $libgccDestination -Algorithm SHA256).Hash
+        $runtimeManifest += "glibc-libgcc_s.so.1 SHA-256: $libgccHash"
+    } else {
+        $runtimeManifest += 'libgcc_s.so.1: not staged (pinned package set has no libgcc-s1 runtime DSO; only the libgcc-13-dev linker script)'
+    }
     $runtimeManifest | Set-Content -LiteralPath (Join-Path $runtime 'glibc-runtime.manifest.txt') -Encoding ascii
     Write-Output "Staged dynamic glibc runtime tree: $runtime"
 }
-$manifestName = if ($ForkProbe) { 'glibc-fork-probe.manifest.txt' } elseif ($SpawnProbe) { 'glibc-spawn-probe.manifest.txt' } elseif ($SignalProbe) { 'glibc-signal-probe.manifest.txt' } elseif ($Dynamic) { 'glibc-dynamic-probe.manifest.txt' } else { 'glibc-probe.manifest.txt' }
+$manifestName = if ($ForkProbe) { 'glibc-fork-probe.manifest.txt' } elseif ($SpawnProbe) { 'glibc-spawn-probe.manifest.txt' } elseif ($SignalProbe) { 'glibc-signal-probe.manifest.txt' } elseif ($RuntimeProbe) { 'glibc-runtime-probe.manifest.txt' } elseif ($Dynamic) { 'glibc-dynamic-probe.manifest.txt' } else { 'glibc-probe.manifest.txt' }
 $manifest | Set-Content -LiteralPath (Join-Path $output $manifestName) -Encoding ascii
 Write-Output "Built $manifestKind glibc probe: $image"
 Write-Output "Interpreter: $interpreter"

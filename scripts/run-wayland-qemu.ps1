@@ -554,7 +554,11 @@ if ($GlibcRuntimeDirectory) {
     foreach ($module in @(
         @{ File = 'glibc-ld-linux-x86-64.so.2'; Id = 'lib:ld-linux-x86-64.so.2' },
         @{ File = 'glibc-libc.so.6'; Id = 'lib:libc.so.6' },
-        @{ File = 'glibc-libm.so.6'; Id = 'lib:libm.so.6' }
+        @{ File = 'glibc-libm.so.6'; Id = 'lib:libm.so.6' },
+        @{ File = 'glibc-libdl.so.2'; Id = 'lib:libdl.so.2' },
+        @{ File = 'glibc-libpthread.so.0'; Id = 'lib:libpthread.so.0' },
+        @{ File = 'glibc-librt.so.1'; Id = 'lib:librt.so.1' },
+        @{ File = 'glibc-libresolv.so.2'; Id = 'lib:libresolv.so.2' }
     )) {
         if ($templateLines -contains "module_string: $($module.Id)") { continue }
         $glibcSource = Join-Path $resolvedGlibcRuntime $module.File
@@ -565,6 +569,19 @@ if ($GlibcRuntimeDirectory) {
             -Destination (Join-Path $bootRoot $module.File) -Force
         $templateLines += "module_path: boot():/$($module.File)"
         $templateLines += "module_string: $($module.Id)"
+    }
+    # libgcc_s.so.1 is staged by the build script only when the pinned package
+    # set actually provides the runtime DSO (libgcc-s1); keep the optional
+    # module out of older base ESPs until then.
+    $glibcLibgccSource = Join-Path $resolvedGlibcRuntime 'glibc-libgcc_s.so.1'
+    if (Test-Path -LiteralPath $glibcLibgccSource -PathType Leaf) {
+        $libgccId = 'lib:libgcc_s.so.1'
+        if (-not ($templateLines -contains "module_string: $libgccId")) {
+            Copy-Item -LiteralPath $glibcLibgccSource `
+                -Destination (Join-Path $bootRoot 'glibc-libgcc_s.so.1') -Force
+            $templateLines += 'module_path: boot():/glibc-libgcc_s.so.1'
+            $templateLines += "module_string: $libgccId"
+        }
     }
 }
 if ($VirtioGpu) {
