@@ -36206,6 +36206,7 @@ static int run_wayland_epoll_mode_smoke(void) {
     uint8_t socket_byte = 0x5a;
     uint8_t socket_received = 0;
     sigset_t signal_set;
+    sigset_t empty_signal_set;
     sigset_t previous_signal_mask;
     struct signalfd_siginfo signal_info = {0};
     struct sockaddr_in network_address = {0};
@@ -36317,6 +36318,7 @@ static int run_wayland_epoll_mode_smoke(void) {
 local_signal_smoke:
     failed_stage = "block signalfd test signal";
     if (sigemptyset(&signal_set) != 0 ||
+        sigemptyset(&empty_signal_set) != 0 ||
         sigaddset(&signal_set, SIGUSR1) != 0 ||
         sigprocmask(SIG_BLOCK, &signal_set, &previous_signal_mask) != 0)
         goto cleanup;
@@ -36340,26 +36342,45 @@ local_signal_smoke:
         goto cleanup;
     failed_stage = "suppress delivered signalfd edge";
     if (epoll_wait(epoll_fd, events, 2, 0) != 0) goto cleanup;
-    failed_stage = "queue signal for mask-transition smoke";
+    failed_stage = "queue second signalfd signal";
     if (kill(getpid(), SIGUSR1) != 0) goto cleanup;
     failed_stage = "deliver second queued signalfd edge";
     if (epoll_wait(epoll_fd, events, 2, 0) != 1 ||
         events[0].data.u64 != signalfd_tag || !(events[0].events & EPOLLIN))
         goto cleanup;
-    failed_stage = "unblock pending signalfd signal";
-    if (sigprocmask(SIG_UNBLOCK, &signal_set, NULL) != 0) goto cleanup;
-    failed_stage = "reblock pending signalfd signal";
-    if (sigprocmask(SIG_BLOCK, &signal_set, NULL) != 0) goto cleanup;
-    failed_stage = "deliver signalfd mask-change edge";
-    if (epoll_wait(epoll_fd, events, 2, 0) != 1 ||
-        events[0].data.u64 != signalfd_tag || !(events[0].events & EPOLLIN))
-        goto cleanup;
-    failed_stage = "drain signal after mask-change edge";
+    failed_stage = "drain second signalfd signal";
     memset(&signal_info, 0, sizeof(signal_info));
     if (read(signal_fd, &signal_info, sizeof(signal_info)) !=
             (ssize_t)sizeof(signal_info) || signal_info.ssi_signo != SIGUSR1)
         goto cleanup;
-    failed_stage = "suppress duplicate after mask-change edge";
+    failed_stage = "suppress duplicate after second signalfd drain";
+    if (epoll_wait(epoll_fd, events, 2, 0) != 0) goto cleanup;
+    /* Keep SIGUSR1 blocked: an unblock would deliver this pending signal.
+     * Exercise the signalfd watch-mask transition while the thread mask holds
+     * the signal instead of relying on the pre-signal implementation leaving it
+     * pending across SIG_UNBLOCK. */
+    failed_stage = "clear signalfd watch mask";
+    if (signalfd(signal_fd, &empty_signal_set,
+                 SFD_CLOEXEC | SFD_NONBLOCK) != signal_fd)
+        goto cleanup;
+    failed_stage = "queue signal outside signalfd mask";
+    if (kill(getpid(), SIGUSR1) != 0) goto cleanup;
+    failed_stage = "suppress signalfd edge while masked";
+    if (epoll_wait(epoll_fd, events, 2, 0) != 0) goto cleanup;
+    failed_stage = "restore signalfd watch mask";
+    if (signalfd(signal_fd, &signal_set,
+                 SFD_CLOEXEC | SFD_NONBLOCK) != signal_fd)
+        goto cleanup;
+    failed_stage = "deliver signalfd mask-change edge";
+    if (epoll_wait(epoll_fd, events, 2, 0) != 1 ||
+        events[0].data.u64 != signalfd_tag || !(events[0].events & EPOLLIN))
+        goto cleanup;
+    failed_stage = "drain signal after signalfd mask-change edge";
+    memset(&signal_info, 0, sizeof(signal_info));
+    if (read(signal_fd, &signal_info, sizeof(signal_info)) !=
+            (ssize_t)sizeof(signal_info) || signal_info.ssi_signo != SIGUSR1)
+        goto cleanup;
+    failed_stage = "suppress duplicate after signalfd mask-change edge";
     if (epoll_wait(epoll_fd, events, 2, 0) != 0) goto cleanup;
     if (close(signal_fd) != 0) goto cleanup;
     signal_fd = -1;

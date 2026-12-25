@@ -1,4 +1,4 @@
-#ifndef KERNEL_THREAD_H
+﻿#ifndef KERNEL_THREAD_H
 #define KERNEL_THREAD_H
 
 #include <stddef.h>
@@ -9,6 +9,7 @@
 #include "../../include/abi/ipc.h"
 #if defined(__x86_64__)
 #include "../arch/x86_64/gdt.h"
+#include "../../include/abi/linux_signal_x86_64.h"
 #endif
 
 /* Scheduler pointer storage grows from this initial allocation; the limit is
@@ -192,6 +193,13 @@ typedef struct thread_linux_process {
     /* Standard process-directed signals coalesce into one pending bit each. */
     uint64_t linux_pending_signal_mask;
     uint32_t linux_pending_signal_sender[65];
+#if defined(__x86_64__)
+    /* Process-shared Linux x86-64 signal actions and per-signal si_code /
+     * si_status metadata. Signal masks and alternate stacks remain per-thread. */
+    linux_x86_64_sigaction_t linux_sigactions[LINUX_X86_64_NSIG];
+    int32_t linux_pending_signal_code[LINUX_X86_64_NSIG];
+    int32_t linux_pending_signal_status[LINUX_X86_64_NSIG];
+#endif
     char cwd[4096];
     /* Empty means unrestricted VFS path access for explicitly trusted boot
      * tasks. App Manager launches are confined to /lib plus optional
@@ -473,10 +481,18 @@ typedef struct thread {
 
     /* lwIP's socket errno is per-thread, like the Linux ABI requires. */
     int lwip_errno;
-    /* Linux signal state. Custom asynchronous handler delivery is separate. */
+    /* Linux signal state. Handler frames and alternate stacks are x86-64. */
     uint64_t linux_signal_mask;
     uint64_t linux_pending_signal_mask;
     uint32_t linux_pending_signal_sender[65];
+#if defined(__x86_64__)
+    int32_t linux_pending_signal_code[LINUX_X86_64_NSIG];
+    int32_t linux_pending_signal_status[LINUX_X86_64_NSIG];
+    uint64_t linux_altstack_sp;
+    uint64_t linux_altstack_size;
+    uint32_t linux_altstack_flags;
+    uint8_t linux_altstack_on;
+#endif
     /* Online logical CPUs on which this task may run; low MAX_CPUS bits used. */
     uint64_t cpu_affinity_mask;
     /* Linux per-thread comm and prctl state. These remain separate from the

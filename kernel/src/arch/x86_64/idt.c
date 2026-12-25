@@ -292,29 +292,47 @@ extern void isr_stack_segment_entry(void), isr_control_protection_entry(void);
 extern void isr_virtualization_entry(void), isr_vmm_communication_entry(void);
 extern void isr_security_exception_entry(void);
 
+/* User exceptions use full-register wrappers that deliver Linux signal
+ * frames. Kernel-mode exceptions continue through the original ISR entries. */
+extern void isr_divide_error_user_entry(void), isr_debug_user_entry(void);
+extern void isr_breakpoint_user_entry(void), isr_overflow_user_entry(void);
+extern void isr_bound_range_user_entry(void);
+extern void isr_invalid_opcode_user_entry(void);
+extern void isr_device_not_available_user_entry(void);
+extern void isr_invalid_tss_user_entry(void);
+extern void isr_segment_not_present_user_entry(void);
+extern void isr_stack_segment_user_entry(void);
+extern void isr_general_protection_user_entry(void);
+extern void isr_page_fault_user_entry(void), isr_x87_user_entry(void);
+extern void isr_alignment_check_user_entry(void), isr_simd_user_entry(void);
+extern void isr_virtualization_user_entry(void);
+extern void isr_control_protection_user_entry(void);
+extern void isr_vmm_communication_user_entry(void);
+extern void isr_security_exception_user_entry(void);
+
 void idt_init(void) {
-    idt_set_gate(0, isr_divide_error_entry, 0);
-    idt_set_gate(1, isr_debug_entry, 0);
+    idt_set_gate(0, isr_divide_error_user_entry, 0);
+    idt_set_gate(1, isr_debug_user_entry, 0);
     idt_set_gate(2, isr_nmi_entry, NMI_IST);
-    idt_set_gate(3, isr_breakpoint_entry, 0);
-    idt_set_gate(4, isr_overflow_entry, 0);
-    idt_set_gate(5, isr_bound_range_entry, 0);
-    idt_set_gate(6, isr_invalid_opcode_entry, 0);
-    idt_set_gate(7, isr_device_not_available_entry, 0);
+    idt_set_gate_user(3, isr_breakpoint_user_entry, 0);
+    idt_set_gate(4, isr_overflow_user_entry, 0);
+    idt_set_gate(5, isr_bound_range_user_entry, 0);
+    idt_set_gate(6, isr_invalid_opcode_user_entry, 0);
+    idt_set_gate(7, isr_device_not_available_user_entry, 0);
     idt_set_gate(8, isr_double_fault_entry, DOUBLE_FAULT_IST);
-    idt_set_gate(10, isr_invalid_tss_entry, 0);
-    idt_set_gate(11, isr_segment_not_present_entry, 0);
-    idt_set_gate(12, isr_stack_segment_entry, 0);
-    idt_set_gate(13, isr_general_protection_entry, 0);
-    idt_set_gate(14, isr_page_fault_entry, PAGE_FAULT_IST);
-    idt_set_gate(16, isr_x87_entry, 0);
-    idt_set_gate(17, isr_alignment_check_entry, 0);
+    idt_set_gate(10, isr_invalid_tss_user_entry, 0);
+    idt_set_gate(11, isr_segment_not_present_user_entry, 0);
+    idt_set_gate(12, isr_stack_segment_user_entry, 0);
+    idt_set_gate(13, isr_general_protection_user_entry, 0);
+    idt_set_gate(14, isr_page_fault_user_entry, PAGE_FAULT_IST);
+    idt_set_gate(16, isr_x87_user_entry, 0);
+    idt_set_gate(17, isr_alignment_check_user_entry, 0);
     idt_set_gate(18, isr_machine_check_entry, 0);
-    idt_set_gate(19, isr_simd_entry, 0);
-    idt_set_gate(20, isr_virtualization_entry, 0);
-    idt_set_gate(21, isr_control_protection_entry, 0);
-    idt_set_gate(29, isr_vmm_communication_entry, 0);
-    idt_set_gate(30, isr_security_exception_entry, 0);
+    idt_set_gate(19, isr_simd_user_entry, 0);
+    idt_set_gate(20, isr_virtualization_user_entry, 0);
+    idt_set_gate(21, isr_control_protection_user_entry, 0);
+    idt_set_gate(29, isr_vmm_communication_user_entry, 0);
+    idt_set_gate(30, isr_security_exception_user_entry, 0);
     for (int vector = 32; vector < IDT_ENTRIES; ++vector)
         idt_set_gate(vector, isr_unexpected_interrupt_entry, 0);
 

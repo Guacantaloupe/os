@@ -8,6 +8,7 @@
 #include "../../include/abi/win32_find.h"
 #include "../../include/abi/win32_disk.h"
 #include "../../include/abi/linux_stack.h"
+#include "../../include/abi/linux_signal_x86_64.h"
 #include "../../include/abi/driver_manager_service.h"
 
 #define LINUX_ERRNO_EACCES 13
@@ -92,6 +93,17 @@
 #define LINUX_SIGINT 2U
 #define LINUX_SIGABRT 6U
 #define LINUX_SIGTERM 15U
+#define LINUX_SIGILL 4U
+#define LINUX_SIGTRAP 5U
+#define LINUX_SIGBUS 7U
+#define LINUX_SIGFPE 8U
+#define LINUX_SIGUSR1 10U
+#define LINUX_SIGSEGV 11U
+#define LINUX_SIGUSR2 12U
+#define LINUX_SIGCHLD 17U
+#define LINUX_SIGCONT 18U
+#define LINUX_SIGURG 23U
+#define LINUX_SIGWINCH 28U
 #define LINUX_TFD_NONBLOCK 04000U
 #define LINUX_TFD_CLOEXEC 02000000U
 #define LINUX_TFD_TIMER_ABSTIME 1U
@@ -234,6 +246,98 @@ _Static_assert(sizeof(linux_signalfd_siginfo_t) == 128,
 #include "../../include/abi/linux_prctl.h"
 #if defined(__aarch64__)
 #include "../../include/abi/linux_aarch64.h"
+#endif
+
+#if defined(__x86_64__)
+extern __attribute__((noreturn)) void x86_64_linux_enter_user_context(
+    thread_t *thread, const linux_x86_64_user_context_t *context);
+/* Assembly user-exception wrappers call this non-static entry point. */
+void linux_x86_64_user_exception(linux_x86_64_exception_frame_t *frame,
+                                 uint32_t vector);
+static void linux_x86_64_signal_notify_sigchld(uint64_t parent_tgid,
+                                               uint64_t child_pid,
+                                               int wait_status);
+static void linux_x86_64_signal_complete_syscall(
+    thread_t *thread, uint64_t number,
+    struct thread_x86_64_syscall_frame *saved_regs, uint64_t result);
+#endif
+
+#if defined(__x86_64__)
+/* A CLONE_VM (vfork/CLONE_VFORK) child has a separate process identity but
+ * shares its parent's address space. Track the number of process objects that
+ * own each shared PML4 so exec/exit in the child never destroys the parent's
+ * mappings. Address spaces never shared keep the existing direct-destroy path. */
+#define LINUX_MM_TRACK_LIMIT 64U
+typedef struct {
+    uint64_t pml4;
+    uint32_t refs;
+} linux_mm_record_t;
+static linux_mm_record_t linux_mm_records[LINUX_MM_TRACK_LIMIT];
+static spinlock_t linux_mm_lock = SPINLOCK_INIT;
+
+/* Account one additional owner of pml4. A first share records both the
+ * existing owner and the new child (refs = 2). */
+static int linux_mm_share(uint64_t pml4) {
+    if (!pml4) return -1;
+    uint64_t flags = spin_lock_irqsave(&linux_mm_lock);
+    for (uint32_t i = 0; i < LINUX_MM_TRACK_LIMIT; ++i) {
+        if (linux_mm_records[i].pml4 != pml4) continue;
+        if (linux_mm_records[i].refs == UINT32_MAX) {
+            spin_unlock_irqrestore(&linux_mm_lock, flags);
+            return -1;
+        }
+        linux_mm_records[i].refs++;
+        spin_unlock_irqrestore(&linux_mm_lock, flags);
+        return 0;
+    }
+    for (uint32_t i = 0; i < LINUX_MM_TRACK_LIMIT; ++i) {
+        if (linux_mm_records[i].pml4) continue;
+        linux_mm_records[i].pml4 = pml4;
+        linux_mm_records[i].refs = 2;
+        spin_unlock_irqrestore(&linux_mm_lock, flags);
+        return 0;
+    }
+    spin_unlock_irqrestore(&linux_mm_lock, flags);
+    return -1;
+}
+
+/* Undo a share when no child thread was ever created. The parent's ownership
+ * remains represented by the entry (or is absent if the table was full). */
+static void linux_mm_undo_share(uint64_t pml4) {
+    if (!pml4) return;
+    uint64_t flags = spin_lock_irqsave(&linux_mm_lock);
+    for (uint32_t i = 0; i < LINUX_MM_TRACK_LIMIT; ++i) {
+        if (linux_mm_records[i].pml4 != pml4 || !linux_mm_records[i].refs)
+            continue;
+        linux_mm_records[i].refs--;
+        break;
+    }
+    spin_unlock_irqrestore(&linux_mm_lock, flags);
+}
+
+void linux_mm_release_pml4(uint64_t pml4) {
+    if (!pml4) return;
+    uint64_t flags = spin_lock_irqsave(&linux_mm_lock);
+    for (uint32_t i = 0; i < LINUX_MM_TRACK_LIMIT; ++i) {
+        if (linux_mm_records[i].pml4 != pml4) continue;
+        if (linux_mm_records[i].refs > 1) {
+            linux_mm_records[i].refs--;
+            spin_unlock_irqrestore(&linux_mm_lock, flags);
+            return;
+        }
+        linux_mm_records[i].pml4 = 0;
+        linux_mm_records[i].refs = 0;
+        spin_unlock_irqrestore(&linux_mm_lock, flags);
+        vmm_destroy_addrspace(pml4);
+        return;
+    }
+    spin_unlock_irqrestore(&linux_mm_lock, flags);
+    vmm_destroy_addrspace(pml4);
+}
+#else
+void linux_mm_release_pml4(uint64_t pml4) {
+    vmm_destroy_addrspace(pml4);
+}
 #endif
 
 static int linux_system_info_snapshot(os_linux_system_info_t *info) {
@@ -819,6 +923,7 @@ static int linux_signalfd4(thread_t *thread, uint64_t fd_argument,
 #if defined(__x86_64__)
 static void linux_x86_64_mark_signal_exit(thread_t *thread,
                                           uint32_t signal_number);
+static void linux_child_mark_vfork_done(uint64_t pid);
 #else
 static void linux_x86_64_mark_signal_exit(thread_t *thread,
                                           uint32_t signal_number) {
@@ -827,6 +932,7 @@ static void linux_x86_64_mark_signal_exit(thread_t *thread,
 }
 #endif
 
+#if defined(__aarch64__)
 static int linux_signal_queue(thread_t *thread, int64_t pid,
                               uint32_t signal_number, int thread_directed) {
     if (!thread || !thread->linux_process) return -LINUX_ESRCH;
@@ -892,6 +998,7 @@ static int linux_tgkill_self(thread_t *thread, int64_t tgid, int64_t tid,
     return linux_signal_queue(thread, (int64_t)self_tgid,
                               signal_number, 1);
 }
+#endif /* __aarch64__ */
 
 static int linux_rt_sigprocmask(thread_t *thread, uint64_t how,
                                 uint64_t user_set, uint64_t user_oldset,
@@ -1715,8 +1822,9 @@ static void linux_retry_exec_reap(thread_t *thread) {
     sched_lock();
     thread->linux_exec_reap_process = 0;
     thread->linux_exec_reap_pml4 = 0;
-    vmm_destroy_addrspace(retired_pml4);
+    linux_mm_release_pml4(retired_pml4);
     sched_unlock();
+    kfree(retired->mmaps);
     kfree(retired);
 }
 
@@ -10496,6 +10604,14 @@ static uint64_t linux_x86_64_execve(
     t->linux_robust_list_length = 0;
     t->linux_clone_resume = 0;
     t->lwip_errno = 0;
+#if defined(__x86_64__)
+    /* execve resets every caught signal to SIG_DFL (the new process object is
+     * zeroed) and disables the alternate signal stack. */
+    t->linux_altstack_sp = 0;
+    t->linux_altstack_size = 0;
+    t->linux_altstack_flags = LINUX_X86_64_SS_DISABLE;
+    t->linux_altstack_on = 0;
+#endif
     t->fp_state[0] = 0x7F;
     t->fp_state[1] = 0x03;
     t->fp_state[24] = 0x80;
@@ -10512,6 +10628,7 @@ static uint64_t linux_x86_64_execve(
     saved_regs->r11 = 0x202U;
     sched_unlock();
     result = 0;
+    linux_child_mark_vfork_done(t->group_id ? t->group_id : t->id);
 
 cleanup_arguments:
     kfree(path);
@@ -10794,6 +10911,7 @@ typedef struct {
     uint32_t wait_status;
     uint8_t used;
     uint8_t exited;
+    uint8_t vfork_done;
 } linux_child_record_t;
 
 static linux_child_record_t linux_child_records[LINUX_CHILD_TRACK_LIMIT];
@@ -10833,6 +10951,7 @@ static int linux_child_register(uint64_t pid, uint64_t ppid) {
         linux_child_records[i].wait_status = 0;
         linux_child_records[i].used = 1;
         linux_child_records[i].exited = 0;
+        linux_child_records[i].vfork_done = 0;
         spin_unlock_irqrestore(&linux_child_lock, flags);
         return 0;
     }
@@ -10895,16 +11014,49 @@ static void linux_child_detach_children(uint64_t ppid) {
 }
 
 static void linux_child_mark_exited(uint64_t pid, int wait_status) {
+    uint64_t parent = 0;
+    int first_exit = 0;
     uint64_t flags = spin_lock_irqsave(&linux_child_lock);
     for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
         linux_child_record_t *record = &linux_child_records[i];
         if (!record->used || record->pid != pid) continue;
+        first_exit = !record->exited;
+        parent = record->ppid;
         record->wait_status = (uint32_t)wait_status;
         record->exited = 1;
+        record->vfork_done = 1;
         break;
     }
     spin_unlock_irqrestore(&linux_child_lock, flags);
     linux_child_orphan_dead_parents();
+#if defined(__x86_64__)
+    if (first_exit && parent)
+        linux_x86_64_signal_notify_sigchld(parent, pid, wait_status);
+#endif
+}
+
+static void linux_child_mark_vfork_done(uint64_t pid) {
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        linux_child_record_t *record = &linux_child_records[i];
+        if (!record->used || record->pid != pid) continue;
+        record->vfork_done = 1;
+        break;
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+}
+
+static int linux_child_vfork_complete(uint64_t pid) {
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    int done = 1;
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        linux_child_record_t *record = &linux_child_records[i];
+        if (!record->used || record->pid != pid) continue;
+        done = record->vfork_done || record->exited;
+        break;
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+    return done;
 }
 
 static void linux_x86_64_mark_signal_exit(thread_t *thread,
@@ -10914,6 +11066,970 @@ static void linux_x86_64_mark_signal_exit(thread_t *thread,
     linux_child_mark_exited(tgid, linux_wait_signal_status(signal_number));
     linux_child_detach_children(tgid);
 }
+
+#if defined(__x86_64__)
+#define LINUX_X86_64_SIG_BIT(sig) (1ULL << ((sig) - 1U))
+#define LINUX_X86_64_SIG_UNBLOCKABLE \
+    (LINUX_X86_64_SIG_BIT(LINUX_SIGKILL) | LINUX_X86_64_SIG_BIT(LINUX_SIGSTOP))
+
+static int linux_x86_64_signal_supported(uint32_t signal_number) {
+    if (signal_number > LINUX_SIGNAL_STANDARD_MAX) return 0;
+    if (signal_number == LINUX_SIGSTOP || signal_number == 20U ||
+        signal_number == 21U || signal_number == 22U)
+        return 0;
+    return 1;
+}
+
+static int linux_x86_64_signal_default_ignored(uint32_t signal_number) {
+    return signal_number == LINUX_SIGCHLD || signal_number == LINUX_SIGCONT ||
+           signal_number == LINUX_SIGURG || signal_number == LINUX_SIGWINCH;
+}
+
+static _Noreturn void linux_x86_64_signal_exit(thread_t *thread,
+                                               uint32_t signal_number) {
+    linux_x86_64_mark_signal_exit(thread, signal_number);
+    thread_exit_group_with_status((int32_t)(128U + signal_number));
+}
+
+static int linux_x86_64_signal_queue_local(thread_t *thread,
+                                           uint32_t signal_number,
+                                           int thread_directed,
+                                           uint32_t sender, int32_t code,
+                                           int32_t status) {
+    if (!thread || !thread->linux_process) return -LINUX_ESRCH;
+    if (!signal_number) return 0;
+    if (!linux_x86_64_signal_supported(signal_number))
+        return -LINUX_EOPNOTSUPP;
+    uint64_t bit = LINUX_X86_64_SIG_BIT(signal_number);
+    thread_linux_process_t *process = thread->linux_process;
+    uint64_t flags = spin_lock_irqsave(&process->lock);
+    if (thread_directed) {
+        __atomic_store_n(&thread->linux_pending_signal_sender[signal_number],
+                         sender, __ATOMIC_RELAXED);
+        __atomic_store_n(&thread->linux_pending_signal_code[signal_number],
+                         code, __ATOMIC_RELAXED);
+        __atomic_store_n(&thread->linux_pending_signal_status[signal_number],
+                         status, __ATOMIC_RELAXED);
+        uint64_t previous = __atomic_fetch_or(
+            &thread->linux_pending_signal_mask, bit, __ATOMIC_RELEASE);
+        if (!(previous & bit))
+            linux_signalfd_advance_generation_locked(process, bit);
+    } else {
+        __atomic_store_n(&process->linux_pending_signal_sender[signal_number],
+                         sender, __ATOMIC_RELAXED);
+        __atomic_store_n(&process->linux_pending_signal_code[signal_number],
+                         code, __ATOMIC_RELAXED);
+        __atomic_store_n(&process->linux_pending_signal_status[signal_number],
+                         status, __ATOMIC_RELAXED);
+        uint64_t previous = __atomic_fetch_or(
+            &process->linux_pending_signal_mask, bit, __ATOMIC_RELEASE);
+        if (!(previous & bit))
+            linux_signalfd_advance_generation_locked(process, bit);
+    }
+    spin_unlock_irqrestore(&process->lock, flags);
+    return 0;
+}
+
+static int linux_x86_64_signal_queue_remote_process(uint64_t tgid,
+                                                    uint32_t signal_number,
+                                                    uint32_t sender,
+                                                    int32_t code,
+                                                    int32_t status) {
+    if (!tgid || !signal_number) return -LINUX_ESRCH;
+    uint64_t bit = LINUX_X86_64_SIG_BIT(signal_number);
+    sched_lock();
+    thread_t *target = sched_linux_find_thread_locked(tgid, 0);
+    if (!target || !target->linux_process) {
+        sched_unlock();
+        return -LINUX_ESRCH;
+    }
+    thread_linux_process_t *process = target->linux_process;
+    __atomic_store_n(&process->linux_pending_signal_sender[signal_number],
+                     sender, __ATOMIC_RELAXED);
+    __atomic_store_n(&process->linux_pending_signal_code[signal_number],
+                     code, __ATOMIC_RELAXED);
+    __atomic_store_n(&process->linux_pending_signal_status[signal_number],
+                     status, __ATOMIC_RELAXED);
+    __atomic_fetch_or(&process->linux_pending_signal_mask, bit,
+                      __ATOMIC_RELEASE);
+    (void)sched_linux_wake_signal_target_locked(
+        tgid, bit, signal_number == LINUX_SIGKILL);
+    sched_unlock();
+    return 0;
+}
+
+static int linux_x86_64_signal_queue_remote_thread(uint64_t tgid,
+                                                   uint64_t tid,
+                                                   uint32_t signal_number,
+                                                   uint32_t sender,
+                                                   int32_t code) {
+    if (!tgid || !tid || !signal_number) return -LINUX_ESRCH;
+    uint64_t bit = LINUX_X86_64_SIG_BIT(signal_number);
+    sched_lock();
+    thread_t *target = sched_linux_find_thread_locked(tgid, tid);
+    if (!target) {
+        sched_unlock();
+        return -LINUX_ESRCH;
+    }
+    __atomic_store_n(&target->linux_pending_signal_sender[signal_number],
+                     sender, __ATOMIC_RELAXED);
+    __atomic_store_n(&target->linux_pending_signal_code[signal_number],
+                     code, __ATOMIC_RELAXED);
+    __atomic_store_n(&target->linux_pending_signal_status[signal_number], 0,
+                     __ATOMIC_RELAXED);
+    __atomic_fetch_or(&target->linux_pending_signal_mask, bit,
+                      __ATOMIC_RELEASE);
+    if (target->state == THREAD_BLOCKED &&
+        (signal_number == LINUX_SIGKILL ||
+         !(target->linux_signal_mask & bit)))
+        sched_wake_locked(target);
+    sched_unlock();
+    return 0;
+}
+
+static void linux_x86_64_signal_notify_sigchld(uint64_t parent_tgid,
+                                               uint64_t child_pid,
+                                               int wait_status) {
+    if (!parent_tgid || !child_pid) return;
+    int signal_number = wait_status & 0x7f;
+    int32_t code;
+    int32_t status;
+    if (!signal_number) {
+        code = LINUX_X86_64_CLD_EXITED;
+        status = (wait_status >> 8) & 0xff;
+    } else if (wait_status & 0x80) {
+        code = LINUX_X86_64_CLD_DUMPED;
+        status = signal_number;
+    } else {
+        code = LINUX_X86_64_CLD_KILLED;
+        status = signal_number;
+    }
+    (void)linux_x86_64_signal_queue_remote_process(
+        parent_tgid, LINUX_SIGCHLD, (uint32_t)child_pid, code, status);
+}
+
+static int linux_x86_64_signal_group_exists(uint64_t tgid) {
+    if (!tgid) return 0;
+    sched_lock();
+    thread_t *target = sched_linux_find_thread_locked(tgid, 0);
+    sched_unlock();
+    return target != 0;
+}
+
+/* There is no user/uid identity model here. Permit cross-process signals only
+ * between a direct parent and child; same-group signals need no check. This
+ * keeps the arbitrary cross-application signaling surface closed for now. */
+static int linux_x86_64_signal_permission(thread_t *caller,
+                                          uint64_t target_tgid) {
+    if (!caller) return -LINUX_EPERM;
+    uint64_t self_tgid = linux_x86_64_tgid(caller);
+    if (target_tgid == self_tgid) return 0;
+    int allowed = 0;
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        linux_child_record_t *record = &linux_child_records[i];
+        if (!record->used) continue;
+        if ((record->pid == target_tgid && record->ppid == self_tgid) ||
+            (record->pid == self_tgid && record->ppid == target_tgid)) {
+            allowed = 1;
+            break;
+        }
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+    return allowed ? 0 : -LINUX_EPERM;
+}
+
+static int linux_x86_64_signal_check_sender(thread_t *caller, uint64_t tgid) {
+    if (!linux_x86_64_signal_group_exists(tgid)) return -LINUX_ESRCH;
+    return linux_x86_64_signal_permission(caller, tgid);
+}
+
+static int linux_x86_64_signal_validate_number(uint32_t signal_number) {
+    if (signal_number > LINUX_SIGNAL_MAX) return -LINUX_EINVAL;
+    if (!signal_number) return 0;
+    if (signal_number > LINUX_SIGNAL_STANDARD_MAX)
+        return -LINUX_EOPNOTSUPP;
+    if (!linux_x86_64_signal_supported(signal_number))
+        return -LINUX_EOPNOTSUPP;
+    return 0;
+}
+
+static uint64_t linux_x86_64_kill(thread_t *t, int64_t pid,
+                                  uint32_t signal_number) {
+    if (!t || !t->linux_process) return (uint64_t)(int64_t)-LINUX_ESRCH;
+    if (pid < 0) return (uint64_t)(int64_t)-LINUX_EINVAL;
+    int check = linux_x86_64_signal_validate_number(signal_number);
+    if (check) return (uint64_t)(int64_t)check;
+    uint64_t self_tgid = linux_x86_64_tgid(t);
+    uint64_t target = pid ? (uint64_t)pid : self_tgid;
+    if (target != self_tgid) {
+        if ((uint64_t)pid > UINT32_MAX)
+            return (uint64_t)(int64_t)-LINUX_ESRCH;
+        check = linux_x86_64_signal_check_sender(t, target);
+        if (check) return (uint64_t)(int64_t)check;
+    }
+    if (!signal_number) return 0;
+    if (target == self_tgid)
+        return (uint64_t)(int64_t)linux_x86_64_signal_queue_local(
+            t, signal_number, 0, (uint32_t)self_tgid, LINUX_X86_64_SI_USER, 0);
+    return (uint64_t)(int64_t)linux_x86_64_signal_queue_remote_process(
+        target, signal_number, (uint32_t)self_tgid, LINUX_X86_64_SI_USER, 0);
+}
+
+static uint64_t linux_x86_64_tgkill(thread_t *t, int64_t tgid, int64_t tid,
+                                    uint32_t signal_number) {
+    if (!t || !t->linux_process || tgid <= 0 || tid <= 0)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    int check = linux_x86_64_signal_validate_number(signal_number);
+    if (check) return (uint64_t)(int64_t)check;
+    uint64_t self_tgid = linux_x86_64_tgid(t);
+    uint64_t target_tgid = (uint64_t)tgid;
+    if (target_tgid != self_tgid) {
+        check = linux_x86_64_signal_check_sender(t, target_tgid);
+        if (check) return (uint64_t)(int64_t)check;
+    }
+    if (!signal_number) {
+        sched_lock();
+        thread_t *target = sched_linux_find_thread_locked(target_tgid,
+                                                          (uint64_t)tid);
+        sched_unlock();
+        return target ? 0 : (uint64_t)(int64_t)-LINUX_ESRCH;
+    }
+    if (target_tgid == self_tgid && (uint64_t)tid == t->id)
+        return (uint64_t)(int64_t)linux_x86_64_signal_queue_local(
+            t, signal_number, 1, (uint32_t)self_tgid,
+            LINUX_X86_64_SI_TKILL, 0);
+    return (uint64_t)(int64_t)linux_x86_64_signal_queue_remote_thread(
+        target_tgid, (uint64_t)tid, signal_number, (uint32_t)self_tgid,
+        LINUX_X86_64_SI_TKILL);
+}
+
+typedef struct {
+    linux_x86_64_sigaction_t action;
+    uint32_t signal_number;
+    uint32_t sender;
+    int32_t code;
+    int32_t status;
+    uint64_t oldmask;
+} linux_x86_64_pending_signal_t;
+
+static int linux_x86_64_rt_sigaction(thread_t *thread, uint64_t signal_number,
+                                     uint64_t user_action,
+                                     uint64_t user_old_action,
+                                     uint64_t set_size) {
+    if (!thread || !thread->linux_process ||
+        set_size != LINUX_X86_64_SIGSET_BYTES)
+        return -LINUX_EINVAL;
+    if (!signal_number || signal_number > LINUX_SIGNAL_MAX)
+        return -LINUX_EINVAL;
+    if (user_action &&
+        !user_range(thread, user_action, sizeof(linux_x86_64_sigaction_t), 0))
+        return -LINUX_EFAULT;
+    if (user_old_action &&
+        !user_range(thread, user_old_action, sizeof(linux_x86_64_sigaction_t), 1))
+        return -LINUX_EFAULT;
+    linux_x86_64_sigaction_t replacement;
+    if (user_action) {
+        if (copy_from_user(thread, user_action, &replacement,
+                           sizeof(replacement)) != 0)
+            return -LINUX_EFAULT;
+        if (signal_number == LINUX_SIGKILL ||
+            signal_number == LINUX_SIGSTOP)
+            return -LINUX_EINVAL;
+        if (replacement.mask & LINUX_X86_64_SIG_UNBLOCKABLE)
+            replacement.mask &= ~LINUX_X86_64_SIG_UNBLOCKABLE;
+    }
+    thread_linux_process_t *process = thread->linux_process;
+    if (user_old_action) {
+        linux_x86_64_sigaction_t previous =
+            process->linux_sigactions[signal_number];
+        if (copy_to_user(thread, user_old_action, &previous,
+                         sizeof(previous)) != 0)
+            return -LINUX_EFAULT;
+    }
+    if (user_action)
+        process->linux_sigactions[signal_number] = replacement;
+    return 0;
+}
+
+static int linux_x86_64_sigaltstack(thread_t *thread, uint64_t new_stack,
+                                    uint64_t old_stack) {
+    if (!thread) return -LINUX_EINVAL;
+    if (new_stack &&
+        !user_range(thread, new_stack, sizeof(linux_x86_64_stack_t), 0))
+        return -LINUX_EFAULT;
+    if (old_stack &&
+        !user_range(thread, old_stack, sizeof(linux_x86_64_stack_t), 1))
+        return -LINUX_EFAULT;
+
+    linux_x86_64_stack_t current;
+    memset(&current, 0, sizeof(current));
+    if ((thread->linux_altstack_flags & LINUX_X86_64_SS_DISABLE) ||
+        !thread->linux_altstack_size) {
+        current.flags = LINUX_X86_64_SS_DISABLE;
+    } else {
+        current.sp = thread->linux_altstack_sp;
+        current.size = thread->linux_altstack_size;
+        current.flags = (int32_t)thread->linux_altstack_flags;
+        if (thread->linux_altstack_on)
+            current.flags |= LINUX_X86_64_SS_ONSTACK;
+    }
+    if (old_stack && copy_to_user(thread, old_stack, &current,
+                                  sizeof(current)) != 0)
+        return -LINUX_EFAULT;
+    if (!new_stack) return 0;
+
+    linux_x86_64_stack_t replacement;
+    if (copy_from_user(thread, new_stack, &replacement,
+                       sizeof(replacement)) != 0)
+        return -LINUX_EFAULT;
+    if (replacement.flags & ~(LINUX_X86_64_SS_DISABLE |
+                              LINUX_X86_64_SS_ONSTACK |
+                              LINUX_X86_64_SS_AUTODISARM))
+        return -LINUX_EINVAL;
+    if (replacement.flags & LINUX_X86_64_SS_ONSTACK)
+        return -LINUX_EINVAL;
+    if ((replacement.flags & LINUX_X86_64_SS_DISABLE) &&
+        (replacement.flags & ~LINUX_X86_64_SS_DISABLE))
+        return -LINUX_EINVAL;
+    if (thread->linux_altstack_on &&
+        !(replacement.flags & LINUX_X86_64_SS_DISABLE))
+        return -LINUX_EPERM;
+    if (replacement.flags & LINUX_X86_64_SS_DISABLE) {
+        thread->linux_altstack_sp = 0;
+        thread->linux_altstack_size = 0;
+        thread->linux_altstack_flags = LINUX_X86_64_SS_DISABLE;
+        thread->linux_altstack_on = 0;
+        return 0;
+    }
+    if (!replacement.size || replacement.size < 2048U ||
+        replacement.sp > UINT64_MAX - replacement.size ||
+        !user_range(thread, replacement.sp, replacement.size, 1))
+        return -LINUX_ENOMEM;
+    thread->linux_altstack_sp = replacement.sp;
+    thread->linux_altstack_size = replacement.size;
+    thread->linux_altstack_flags =
+        (uint32_t)(replacement.flags & LINUX_X86_64_SS_AUTODISARM);
+    thread->linux_altstack_on = 0;
+    return 0;
+}
+
+static void linux_x86_64_fxsave_state(void *buffer) {
+    __asm__ volatile("fxsave64 (%0)" : : "r"(buffer) : "memory");
+}
+
+static void linux_x86_64_fxrstor_state(const void *buffer) {
+    __asm__ volatile("fxrstor64 (%0)" : : "r"(buffer) : "memory");
+}
+
+static void linux_x86_64_reset_fp_state(thread_t *thread) {
+    memset(thread->fp_state, 0, sizeof(thread->fp_state));
+    thread->fp_state[0] = 0x7F;
+    thread->fp_state[1] = 0x03;
+    thread->fp_state[24] = 0x80;
+    thread->fp_state[25] = 0x1F;
+}
+
+static int linux_x86_64_signal_dequeue(thread_t *thread,
+                                       linux_x86_64_pending_signal_t *out) {
+    thread_linux_process_t *process = thread->linux_process;
+    uint64_t flags = spin_lock_irqsave(&process->lock);
+    uint64_t pending = __atomic_load_n(&thread->linux_pending_signal_mask,
+                                       __ATOMIC_ACQUIRE) |
+                       __atomic_load_n(&process->linux_pending_signal_mask,
+                                       __ATOMIC_ACQUIRE);
+    uint64_t eligible = pending & ~thread->linux_signal_mask;
+    uint64_t kill_bit = LINUX_X86_64_SIG_BIT(LINUX_SIGKILL);
+    if (pending & kill_bit) eligible |= kill_bit;
+    for (uint32_t signal_number = 1;
+         signal_number <= LINUX_SIGNAL_STANDARD_MAX; ++signal_number) {
+        uint64_t bit = LINUX_X86_64_SIG_BIT(signal_number);
+        if (!(eligible & bit)) continue;
+        uint64_t thread_pending = __atomic_load_n(
+            &thread->linux_pending_signal_mask, __ATOMIC_ACQUIRE);
+        if (thread_pending & bit) {
+            (void)__atomic_fetch_and(&thread->linux_pending_signal_mask,
+                                     ~bit, __ATOMIC_ACQ_REL);
+            out->sender = __atomic_load_n(
+                &thread->linux_pending_signal_sender[signal_number],
+                __ATOMIC_RELAXED);
+            out->code = __atomic_load_n(
+                &thread->linux_pending_signal_code[signal_number],
+                __ATOMIC_RELAXED);
+            out->status = __atomic_load_n(
+                &thread->linux_pending_signal_status[signal_number],
+                __ATOMIC_RELAXED);
+        } else {
+            (void)__atomic_fetch_and(&process->linux_pending_signal_mask,
+                                     ~bit, __ATOMIC_ACQ_REL);
+            out->sender = __atomic_load_n(
+                &process->linux_pending_signal_sender[signal_number],
+                __ATOMIC_RELAXED);
+            out->code = __atomic_load_n(
+                &process->linux_pending_signal_code[signal_number],
+                __ATOMIC_RELAXED);
+            out->status = __atomic_load_n(
+                &process->linux_pending_signal_status[signal_number],
+                __ATOMIC_RELAXED);
+        }
+        out->signal_number = signal_number;
+        out->oldmask = thread->linux_signal_mask;
+        out->action = process->linux_sigactions[signal_number];
+        if (out->action.handler > 1 &&
+            (out->action.flags & LINUX_X86_64_SA_RESETHAND))
+            process->linux_sigactions[signal_number].handler = 0;
+        spin_unlock_irqrestore(&process->lock, flags);
+        return 1;
+    }
+    spin_unlock_irqrestore(&process->lock, flags);
+    return 0;
+}
+
+static void linux_x86_64_signal_action_for_exception(
+    thread_t *thread, uint32_t signal_number,
+    linux_x86_64_sigaction_t *action) {
+    thread_linux_process_t *process = thread->linux_process;
+    uint64_t flags = spin_lock_irqsave(&process->lock);
+    *action = process->linux_sigactions[signal_number];
+    if (action->handler > 1 &&
+        (action->flags & LINUX_X86_64_SA_RESETHAND))
+        process->linux_sigactions[signal_number].handler = 0;
+    spin_unlock_irqrestore(&process->lock, flags);
+}
+
+static void linux_x86_64_signal_set_mask(thread_t *thread,
+                                         uint64_t new_mask) {
+    new_mask &= ~LINUX_X86_64_SIG_UNBLOCKABLE;
+    uint64_t old_mask = thread->linux_signal_mask;
+    if (old_mask == new_mask) return;
+    thread->linux_signal_mask = new_mask;
+    thread_linux_process_t *process = thread->linux_process;
+    if (!process) return;
+    uint64_t flags = spin_lock_irqsave(&process->lock);
+    linux_signalfd_mask_changed_locked(thread, old_mask, new_mask);
+    spin_unlock_irqrestore(&process->lock, flags);
+}
+
+static int linux_x86_64_altstack_state(thread_t *thread,
+                                       linux_x86_64_stack_t *out) {
+    memset(out, 0, sizeof(*out));
+    if ((thread->linux_altstack_flags & LINUX_X86_64_SS_DISABLE) ||
+        !thread->linux_altstack_size) {
+        out->flags = LINUX_X86_64_SS_DISABLE;
+        return 0;
+    }
+    out->sp = thread->linux_altstack_sp;
+    out->size = thread->linux_altstack_size;
+    out->flags = (int32_t)(thread->linux_altstack_flags &
+                           LINUX_X86_64_SS_AUTODISARM);
+    if (thread->linux_altstack_on)
+        out->flags |= LINUX_X86_64_SS_ONSTACK;
+    return 0;
+}
+
+/* Build a Linux x86-64 rt_sigframe below the interrupted user stack (or the
+ * registered alternate stack). FPU state is captured before the handler runs;
+ * the handler starts with the architectural default FPU state, as Linux does. */
+static int linux_x86_64_build_signal_frame(
+    thread_t *thread, const linux_x86_64_sigaction_t *action,
+    uint32_t signal_number, const linux_x86_64_siginfo_t *info,
+    const linux_x86_64_user_context_t *interrupted, uint64_t oldmask,
+    uint64_t trapno, uint64_t error_code, uint64_t cr2,
+    linux_x86_64_user_context_t *handler) {
+    if (!thread || !action || !info || !interrupted || !handler ||
+        action->handler <= 1)
+        return -1;
+    if (!(action->flags & LINUX_X86_64_SA_RESTORER) ||
+        !action->restorer ||
+        action->restorer >= 0x0000800000000000ULL ||
+        action->handler >= 0x0000800000000000ULL ||
+        !vmm_user_exec_ok(thread->pml4, action->handler) ||
+        !vmm_user_exec_ok(thread->pml4, action->restorer))
+        return -1;
+
+    int alt_enabled = !(thread->linux_altstack_flags &
+                        LINUX_X86_64_SS_DISABLE) &&
+                      thread->linux_altstack_size != 0;
+    int use_altstack = (action->flags & LINUX_X86_64_SA_ONSTACK) &&
+                       alt_enabled && !thread->linux_altstack_on;
+    uint64_t stack_top = interrupted->rsp;
+    if (use_altstack) {
+        if (thread->linux_altstack_sp >
+            UINT64_MAX - thread->linux_altstack_size)
+            return -1;
+        stack_top = thread->linux_altstack_sp + thread->linux_altstack_size;
+    }
+    const uint64_t frame_size = sizeof(linux_x86_64_rt_sigframe_t);
+    if (stack_top < 128U + 512U + frame_size + 16U) return -1;
+    uint64_t fp_address = (stack_top - 128U - 512U) & ~63ULL;
+    if (fp_address < frame_size + 16U) return -1;
+    uint64_t frame_address = ((fp_address - frame_size) & ~15ULL) - 8U;
+    if (frame_address >= 0x0000800000000000ULL ||
+        fp_address >= 0x0000800000000000ULL ||
+        (use_altstack &&
+         frame_address < thread->linux_altstack_sp) ||
+        !user_range(thread, frame_address, frame_size, 1) ||
+        !user_range(thread, fp_address, 512U, 1))
+        return -1;
+
+    uint8_t fpu_state[512] __attribute__((aligned(16)));
+    linux_x86_64_fxsave_state(fpu_state);
+
+    linux_x86_64_rt_sigframe_t frame;
+    memset(&frame, 0, sizeof(frame));
+    frame.pretcode = action->restorer;
+    frame.context.flags = LINUX_X86_64_UC_SIGCONTEXT_SS |
+                          LINUX_X86_64_UC_STRICT_RESTORE_SS;
+    frame.context.link = 0;
+    (void)linux_x86_64_altstack_state(thread, &frame.context.stack);
+    linux_x86_64_sigcontext_t *sc = &frame.context.mcontext;
+    sc->r8 = interrupted->r8;
+    sc->r9 = interrupted->r9;
+    sc->r10 = interrupted->r10;
+    sc->r11 = interrupted->r11;
+    sc->r12 = interrupted->r12;
+    sc->r13 = interrupted->r13;
+    sc->r14 = interrupted->r14;
+    sc->r15 = interrupted->r15;
+    sc->rdi = interrupted->rdi;
+    sc->rsi = interrupted->rsi;
+    sc->rbp = interrupted->rbp;
+    sc->rbx = interrupted->rbx;
+    sc->rdx = interrupted->rdx;
+    sc->rax = interrupted->rax;
+    sc->rcx = interrupted->rcx;
+    sc->rsp = interrupted->rsp;
+    sc->rip = interrupted->rip;
+    sc->rflags = interrupted->rflags;
+    sc->cs = LINUX_X86_64_USER_CS;
+    sc->ss = LINUX_X86_64_USER_SS;
+    sc->gs = 0;
+    sc->fs = 0;
+    sc->err = error_code;
+    sc->trapno = trapno;
+    sc->oldmask = oldmask;
+    sc->cr2 = cr2;
+    sc->fpstate = fp_address;
+    frame.context.sigmask = oldmask;
+    frame.info = *info;
+
+    if (copy_to_user(thread, frame_address, &frame, sizeof(frame)) != 0 ||
+        copy_to_user(thread, fp_address, fpu_state, sizeof(fpu_state)) != 0)
+        return -1;
+
+    if (use_altstack) thread->linux_altstack_on = 1;
+
+    *handler = *interrupted;
+    handler->rax = 0;
+    handler->rdi = signal_number;
+    handler->rsi = frame_address + 8U + sizeof(linux_x86_64_ucontext_t);
+    handler->rdx = frame_address + 8U;
+    handler->rsp = frame_address;
+    handler->rip = action->handler;
+    handler->rflags = (interrupted->rflags &
+                       ~(LINUX_X86_64_RFLAGS_DF |
+                         LINUX_X86_64_RFLAGS_TF |
+                         LINUX_X86_64_RFLAGS_RF)) | 2U;
+    /* The default FPU state is active in the handler. The interrupted state
+     * lives in the signal frame and is restored by rt_sigreturn. */
+    linux_x86_64_reset_fp_state(thread);
+    return 0;
+}
+
+static _Noreturn void linux_x86_64_signal_bad_frame(thread_t *thread) {
+    linux_x86_64_signal_exit(thread, LINUX_SIGSEGV);
+}
+
+static _Noreturn void linux_x86_64_signal_enter_handler(
+    thread_t *thread, const linux_x86_64_sigaction_t *action,
+    uint32_t signal_number, const linux_x86_64_siginfo_t *info,
+    const linux_x86_64_user_context_t *interrupted, uint64_t oldmask,
+    uint64_t trapno, uint64_t error_code, uint64_t cr2) {
+    linux_x86_64_user_context_t handler;
+    if (linux_x86_64_build_signal_frame(
+            thread, action, signal_number, info, interrupted, oldmask,
+            trapno, error_code, cr2, &handler) != 0)
+        linux_x86_64_signal_bad_frame(thread);
+    uint64_t new_mask = oldmask | action->mask;
+    if (!(action->flags & LINUX_X86_64_SA_NODEFER))
+        new_mask |= LINUX_X86_64_SIG_BIT(signal_number);
+    linux_x86_64_signal_set_mask(thread, new_mask);
+    thread->user_rip = handler.rip;
+    thread->user_rsp = handler.rsp;
+    thread->user_rflags = handler.rflags;
+    thread->syscall_rsp = handler.rsp;
+    x86_64_linux_enter_user_context(thread, &handler);
+}
+
+static int linux_x86_64_restore_altstack(thread_t *thread,
+                                         const linux_x86_64_stack_t *stack,
+                                         uint64_t return_rsp) {
+    uint32_t flags = (uint32_t)stack->flags;
+    if (flags & ~(LINUX_X86_64_SS_DISABLE | LINUX_X86_64_SS_ONSTACK |
+                  LINUX_X86_64_SS_AUTODISARM))
+        return -1;
+    if (flags & LINUX_X86_64_SS_DISABLE) {
+        if (flags & ~LINUX_X86_64_SS_DISABLE) return -1;
+        thread->linux_altstack_sp = 0;
+        thread->linux_altstack_size = 0;
+        thread->linux_altstack_flags = LINUX_X86_64_SS_DISABLE;
+        thread->linux_altstack_on = 0;
+        return 0;
+    }
+    if (!stack->size || stack->size < 2048U ||
+        stack->sp > UINT64_MAX - stack->size ||
+        !user_range(thread, stack->sp, stack->size, 1))
+        return -1;
+    int on_altstack = (flags & LINUX_X86_64_SS_ONSTACK) != 0;
+    if (on_altstack &&
+        (return_rsp < stack->sp ||
+         return_rsp >= stack->sp + stack->size))
+        return -1;
+    thread->linux_altstack_sp = stack->sp;
+    thread->linux_altstack_size = stack->size;
+    thread->linux_altstack_flags =
+        flags & LINUX_X86_64_SS_AUTODISARM;
+    thread->linux_altstack_on = (uint8_t)on_altstack;
+    return 0;
+}
+
+static int linux_x86_64_signal_rt_sigreturn_restore(
+    thread_t *thread, linux_x86_64_user_context_t *context) {
+    if (!thread || !thread->linux_process || !context) return -1;
+    uint64_t return_rsp = thread->syscall_rsp;
+    if (return_rsp < sizeof(uint64_t)) return -1;
+    uint64_t frame_address = return_rsp - sizeof(uint64_t);
+    if (!user_range(thread, frame_address,
+                    sizeof(linux_x86_64_rt_sigframe_t), 0))
+        return -1;
+    linux_x86_64_rt_sigframe_t frame;
+    if (copy_from_user(thread, frame_address, &frame, sizeof(frame)) != 0)
+        return -1;
+    linux_x86_64_sigcontext_t *sc = &frame.context.mcontext;
+    if ((sc->cs & 0xffffU) != LINUX_X86_64_USER_CS ||
+        (sc->ss & 0xffffU) != LINUX_X86_64_USER_SS)
+        return -1;
+    if (!sc->rip || sc->rip >= 0x0000800000000000ULL ||
+        !vmm_user_exec_ok(thread->pml4, sc->rip) ||
+        !sc->rsp || sc->rsp >= 0x0000800000000000ULL ||
+        !user_range(thread, sc->rsp - 1, 1, 1))
+        return -1;
+
+    uint8_t fpu_state[512] __attribute__((aligned(16)));
+    int has_fpu = sc->fpstate != 0;
+    if (has_fpu) {
+        if (sc->fpstate >= 0x0000800000000000ULL ||
+            !user_range(thread, sc->fpstate, sizeof(fpu_state), 0) ||
+            copy_from_user(thread, sc->fpstate, fpu_state,
+                           sizeof(fpu_state)) != 0)
+            return -1;
+    }
+
+    uint64_t new_mask = frame.context.sigmask & ((1ULL << 31) - 1ULL);
+    new_mask &= ~LINUX_X86_64_SIG_UNBLOCKABLE;
+    if (linux_x86_64_restore_altstack(
+            thread, &frame.context.stack, sc->rsp) != 0)
+        return -1;
+
+    memset(context, 0, sizeof(*context));
+    context->rax = sc->rax;
+    context->rbx = sc->rbx;
+    context->rcx = sc->rcx;
+    context->rdx = sc->rdx;
+    context->rsi = sc->rsi;
+    context->rdi = sc->rdi;
+    context->rbp = sc->rbp;
+    context->r8 = sc->r8;
+    context->r9 = sc->r9;
+    context->r10 = sc->r10;
+    context->r11 = sc->r11;
+    context->r12 = sc->r12;
+    context->r13 = sc->r13;
+    context->r14 = sc->r14;
+    context->r15 = sc->r15;
+    context->rsp = sc->rsp;
+    context->rip = sc->rip;
+    /* Keep only user-settable flags: IOPL, NT, VM and RF must not be restored
+     * from an unprivileged frame. IF remains enabled after a signal return. */
+    context->rflags = (sc->rflags & 0x0000000000240FD5ULL) | 0x202U;
+
+    if (has_fpu)
+        memcpy(thread->fp_state, fpu_state, sizeof(fpu_state));
+    else
+        linux_x86_64_reset_fp_state(thread);
+    linux_x86_64_signal_set_mask(thread, new_mask);
+    linux_x86_64_fxrstor_state(thread->fp_state);
+    thread->user_rip = context->rip;
+    thread->user_rsp = context->rsp;
+    thread->user_rflags = context->rflags;
+    thread->syscall_rsp = context->rsp;
+    return 0;
+}
+
+static void linux_x86_64_signal_info_from_pending(
+    const linux_x86_64_pending_signal_t *pending,
+    linux_x86_64_siginfo_t *info) {
+    memset(info, 0, sizeof(*info));
+    info->signo = (int32_t)pending->signal_number;
+    info->code = pending->code;
+    if (pending->signal_number == LINUX_SIGCHLD &&
+        pending->code >= LINUX_X86_64_CLD_EXITED &&
+        pending->code <= LINUX_X86_64_CLD_DUMPED) {
+        info->fields.child.pid = (int32_t)pending->sender;
+        info->fields.child.uid = 0;
+        info->fields.child.status = pending->status;
+    } else {
+        info->fields.kill.pid = (int32_t)pending->sender;
+        info->fields.kill.uid = 0;
+    }
+}
+
+static void linux_x86_64_signal_context_from_syscall(
+    thread_t *thread, const struct thread_x86_64_syscall_frame *saved,
+    uint64_t result, linux_x86_64_user_context_t *context) {
+    memset(context, 0, sizeof(*context));
+    context->r8 = saved->r8;
+    context->r9 = saved->r9;
+    context->r10 = saved->r10;
+    context->r11 = saved->r11;
+    context->r12 = saved->r12;
+    context->r13 = saved->r13;
+    context->r14 = saved->r14;
+    context->r15 = saved->r15;
+    context->rdi = saved->rdi;
+    context->rsi = saved->rsi;
+    context->rbp = saved->rbp;
+    context->rbx = saved->rbx;
+    context->rdx = saved->rdx;
+    context->rax = result;
+    context->rcx = saved->rcx;
+    context->rsp = thread->syscall_rsp;
+    context->rip = saved->rcx;
+    context->rflags = saved->r11;
+}
+
+static void linux_x86_64_signal_complete_syscall(
+    thread_t *thread, uint64_t number,
+    struct thread_x86_64_syscall_frame *saved_regs, uint64_t result) {
+    if (!thread || !thread->linux_process || !saved_regs ||
+        thread->syscall_personality != THREAD_SYSCALL_LINUX_X86_64)
+        return;
+
+    __asm__ volatile("cli" ::: "memory");
+    linux_x86_64_user_context_t context;
+    int restored_context = 0;
+    if (number == LINUX_X86_64_SYS_RT_SIGRETURN) {
+        if (linux_x86_64_signal_rt_sigreturn_restore(thread, &context) != 0)
+            linux_x86_64_signal_bad_frame(thread);
+        restored_context = 1;
+    } else {
+        linux_x86_64_signal_context_from_syscall(thread, saved_regs, result,
+                                                 &context);
+    }
+
+    for (;;) {
+        linux_x86_64_pending_signal_t pending;
+        if (!linux_x86_64_signal_dequeue(thread, &pending)) break;
+        if (pending.signal_number == LINUX_SIGKILL)
+            linux_x86_64_signal_exit(thread, pending.signal_number);
+        if (pending.action.handler == 1) continue;
+        if (pending.action.handler == 0) {
+            if (linux_x86_64_signal_default_ignored(pending.signal_number))
+                continue;
+            linux_x86_64_signal_exit(thread, pending.signal_number);
+        }
+        linux_x86_64_siginfo_t info;
+        linux_x86_64_signal_info_from_pending(&pending, &info);
+        linux_x86_64_signal_enter_handler(
+            thread, &pending.action, pending.signal_number, &info, &context,
+            pending.oldmask, 0, 0, 0);
+    }
+
+    if (restored_context) {
+        thread->user_rip = context.rip;
+        thread->user_rsp = context.rsp;
+        thread->user_rflags = context.rflags;
+        thread->syscall_rsp = context.rsp;
+        x86_64_linux_enter_user_context(thread, &context);
+    }
+}
+
+static int linux_x86_64_exception_signal(uint32_t vector, uint32_t *signal,
+                                         int32_t *code, uint64_t *address,
+                                         uint64_t cr2, uint64_t rip) {
+    *signal = LINUX_SIGSEGV;
+    *code = LINUX_X86_64_SEGV_MAPERR;
+    *address = rip;
+    switch (vector) {
+    case 0:
+        *signal = LINUX_SIGFPE;
+        *code = LINUX_X86_64_FPE_INTDIV;
+        break;
+    case 1:
+        *signal = LINUX_SIGTRAP;
+        *code = LINUX_X86_64_TRAP_TRACE;
+        break;
+    case 3:
+        *signal = LINUX_SIGTRAP;
+        *code = LINUX_X86_64_TRAP_BRKPT;
+        break;
+    case 4:
+    case 5:
+        *signal = LINUX_SIGSEGV;
+        *code = LINUX_X86_64_SEGV_MAPERR;
+        break;
+    case 6:
+        *signal = LINUX_SIGILL;
+        *code = LINUX_X86_64_ILL_ILLOPC;
+        break;
+    case 7:
+        *signal = LINUX_SIGFPE;
+        *code = LINUX_X86_64_FPE_FLTINV;
+        break;
+    case 10:
+    case 11:
+    case 12:
+    case 13:
+    case 20:
+    case 21:
+    case 29:
+    case 30:
+        *signal = LINUX_SIGSEGV;
+        *code = LINUX_X86_64_SEGV_MAPERR;
+        break;
+    case 14:
+        *signal = LINUX_SIGSEGV;
+        *code = LINUX_X86_64_SEGV_MAPERR;
+        *address = cr2;
+        break;
+    case 16:
+    case 19:
+        *signal = LINUX_SIGFPE;
+        *code = LINUX_X86_64_FPE_FLTINV;
+        break;
+    case 17:
+        *signal = LINUX_SIGBUS;
+        *code = LINUX_X86_64_BUS_ADRALN;
+        *address = rip;
+        break;
+    default:
+        return -1;
+    }
+    return 0;
+}
+
+static const char *linux_x86_64_exception_name(uint32_t vector) {
+    switch (vector) {
+    case 0: return "divide error";
+    case 1: return "debug";
+    case 3: return "breakpoint";
+    case 4: return "overflow";
+    case 5: return "bound range exceeded";
+    case 6: return "invalid opcode";
+    case 7: return "device not available";
+    case 10: return "invalid TSS";
+    case 11: return "segment not present";
+    case 12: return "stack segment";
+    case 13: return "general protection";
+    case 14: return "page fault";
+    case 16: return "x87 floating point";
+    case 17: return "alignment check";
+    case 19: return "simd floating point";
+    case 20: return "virtualization exception";
+    case 21: return "control protection";
+    case 29: return "virtualization communication";
+    case 30: return "security exception";
+    default: return "exception";
+    }
+}
+
+/* Native user tasks and unhandled Linux faults keep the diagnostic format
+ * used by the existing driver/fault QEMU gates: a USER FAULT line carrying
+ * the thread name and RIP, followed by group termination. */
+static void linux_x86_64_report_user_fault(
+    thread_t *thread, const linux_x86_64_exception_frame_t *frame,
+    uint32_t vector) {
+    const char *name = linux_x86_64_exception_name(vector);
+    uint64_t group = thread ? (thread->group_id ? thread->group_id : thread->id)
+                            : 0;
+    if (vector == 14) {
+        uint64_t cr2;
+        __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+        kprintf("USER FAULT page fault at %lx error=%lx: terminating group %lu after %s (id %lu) rip=%lx\n",
+                cr2, frame->error, group,
+                thread && thread->name ? thread->name : "?",
+                thread ? thread->id : 0, frame->rip);
+    } else {
+        kprintf("USER FAULT %s error=%lx: terminating group %lu after %s (id %lu) rip=%lx\n",
+                name, frame->error, group,
+                thread && thread->name ? thread->name : "?",
+                thread ? thread->id : 0, frame->rip);
+    }
+}
+
+void linux_x86_64_user_exception(linux_x86_64_exception_frame_t *frame,
+                                 uint32_t vector) {
+    if (!frame) return;
+    thread_t *thread = sched_current();
+    if (!thread || !thread->linux_process || !thread->user_rip) {
+        linux_x86_64_report_user_fault(thread, frame, vector);
+        thread_fault_exit();
+    }
+    /* A 32-bit compat-mode exception needs an i386 signal frame and a
+     * compat-aware rt_sigreturn. Keep that fail-closed until the separate
+     * compat-selector work lands. */
+    if ((frame->cs & 0xffffU) != LINUX_X86_64_USER_CS ||
+        thread->syscall_personality != THREAD_SYSCALL_LINUX_X86_64) {
+        linux_x86_64_report_user_fault(thread, frame, vector);
+        thread_fault_exit();
+    }
+    uint64_t cr2 = 0;
+    if (vector == 14) __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    uint32_t signal_number;
+    int32_t code;
+    uint64_t address;
+    if (linux_x86_64_exception_signal(vector, &signal_number, &code, &address,
+                                      cr2, frame->rip) != 0) {
+        linux_x86_64_report_user_fault(thread, frame, vector);
+        thread_fault_exit();
+    }
+    linux_x86_64_sigaction_t action;
+    linux_x86_64_signal_action_for_exception(thread, signal_number, &action);
+    if (action.handler == 0 || action.handler == 1) {
+        linux_x86_64_report_user_fault(thread, frame, vector);
+        linux_x86_64_signal_exit(thread, signal_number);
+    }
+    linux_x86_64_siginfo_t info;
+    memset(&info, 0, sizeof(info));
+    info.signo = (int32_t)signal_number;
+    info.code = code;
+    info.fields.fault.address = address;
+    info.fields.fault.trapno = vector;
+    linux_x86_64_user_context_t interrupted;
+    memset(&interrupted, 0, sizeof(interrupted));
+    interrupted.rax = frame->rax;
+    interrupted.rbx = frame->rbx;
+    interrupted.rcx = frame->rcx;
+    interrupted.rdx = frame->rdx;
+    interrupted.rsi = frame->rsi;
+    interrupted.rdi = frame->rdi;
+    interrupted.rbp = frame->rbp;
+    interrupted.r8 = frame->r8;
+    interrupted.r9 = frame->r9;
+    interrupted.r10 = frame->r10;
+    interrupted.r11 = frame->r11;
+    interrupted.r12 = frame->r12;
+    interrupted.r13 = frame->r13;
+    interrupted.r14 = frame->r14;
+    interrupted.r15 = frame->r15;
+    interrupted.rsp = frame->rsp;
+    interrupted.rip = frame->rip;
+    interrupted.rflags = frame->rflags;
+    linux_x86_64_signal_enter_handler(
+        thread, &action, signal_number, &info, &interrupted,
+        thread->linux_signal_mask, vector, frame->error, cr2);
+}
+#endif /* __x86_64__ */
 
 /* Release a partially or fully populated fork process that never became a
  * thread. The scheduler owns this cleanup once the child is published. */
@@ -11004,6 +12120,14 @@ static thread_linux_process_t *linux_fork_process(
     child->locked_page_count = parent->locked_page_count;
     memcpy(child->locked_pages, parent->locked_pages,
            sizeof(child->locked_pages));
+#if defined(__x86_64__)
+    /* Signal dispositions are process-wide and inherited across fork.
+     * Pending signals and per-thread alternate stacks are not process state. */
+    uint64_t signal_flags = spin_lock_irqsave(&parent->lock);
+    memcpy(child->linux_sigactions, parent->linux_sigactions,
+           sizeof(child->linux_sigactions));
+    spin_unlock_irqrestore(&parent->lock, signal_flags);
+#endif
     /* Pending signals are not inherited across fork. */
 
     uint64_t mmap_flags = spin_lock_irqsave(&parent->mmap_lock);
@@ -11207,6 +12331,132 @@ static uint64_t linux_x86_64_fork(thread_t *t, uint64_t flags,
     return tid;
 }
 
+/* vfork/CLONE_VM|CLONE_VFORK: create a child process that shares the parent's
+ * address space, then keep the calling thread blocked until the child execs or
+ * exits. The child has its own pid/tgid and process object, but the PML4 is
+ * retained through the shared-mm reference table. */
+static uint64_t linux_x86_64_vfork(thread_t *t, uint64_t flags,
+                                   uint64_t child_stack, uint64_t parent_tid,
+                                   uint64_t child_tid, uint64_t tls,
+                                   const thread_x86_64_syscall_frame_t *raw) {
+    if (!t || !raw || !t->linux_process || t->address_space ||
+        t->user_compat32 ||
+        t->syscall_personality != THREAD_SYSCALL_LINUX_X86_64)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    thread_linux_process_t *parent = t->linux_process;
+    const uint64_t required = LINUX_X86_64_CLONE_VM |
+                              LINUX_X86_64_CLONE_VFORK;
+    const uint64_t allowed = required |
+        LINUX_X86_64_CLONE_CHILD_SETTID |
+        LINUX_X86_64_CLONE_CHILD_CLEARTID |
+        LINUX_X86_64_CLONE_PARENT_SETTID |
+        LINUX_X86_64_CLONE_SETTLS |
+        LINUX_X86_64_CLONE_CLEAR_SIGHAND;
+    uint64_t signal_number = flags & 0xffULL;
+    if ((flags & required) != required ||
+        (flags & ~allowed & ~0xffULL) != 0 || signal_number > 64)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (t->linux_exec_reap_process) {
+        linux_retry_exec_reap(t);
+        if (t->linux_exec_reap_process)
+            return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    }
+    if ((flags & LINUX_X86_64_CLONE_PARENT_SETTID) &&
+        ((parent_tid & 3U) ||
+         !user_range(t, parent_tid, sizeof(uint32_t), 1)))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    if ((flags & (LINUX_X86_64_CLONE_CHILD_SETTID |
+                  LINUX_X86_64_CLONE_CHILD_CLEARTID)) &&
+        ((child_tid & 3U) ||
+         !user_range(t, child_tid, sizeof(uint32_t), 1)))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    if ((flags & LINUX_X86_64_CLONE_SETTLS) &&
+        tls >= 0x0000800000000000ULL)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (parent->display_mapped)
+        return (uint64_t)(int64_t)-LINUX_EOPNOTSUPP;
+    if (child_stack &&
+        ((child_stack & 15U) != 0 || child_stack >= 0x0000800000000000ULL ||
+         !user_range(t, child_stack - 1, 1, 1)))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+
+    thread_linux_clone_context_t context = {
+        .rbx = raw->rbx, .rbp = raw->rbp,
+        .r12 = raw->r12, .r13 = raw->r13,
+        .r14 = raw->r14, .r15 = raw->r15,
+        .rdi = raw->rdi, .rsi = raw->rsi, .rdx = raw->rdx,
+        .r10 = raw->r10, .r8 = raw->r8, .r9 = raw->r9,
+        .rip = raw->rcx,
+        .rsp = child_stack ? child_stack : t->syscall_rsp,
+        .rflags = raw->r11,
+    };
+    if (!context.rip || context.rsp < PAGE_SIZE ||
+        context.rsp >= 0x0000800000000000ULL ||
+        !vmm_user_exec_ok(parent->pml4, context.rip) ||
+        !vmm_user_range_ok(parent->pml4, context.rsp - 1, 1, 1))
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    if (!linux_child_has_free_slot()) return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    if (linux_mm_share(parent->pml4) != 0)
+        return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    if (linux_mmap_busy_begin(parent) != 0) {
+        linux_mm_undo_share(parent->pml4);
+        return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    }
+    thread_linux_process_t *child_process =
+        linux_fork_process(parent, parent->pml4);
+    linux_mmap_busy_clear(parent);
+    if (!child_process) {
+        linux_mm_undo_share(parent->pml4);
+        return (uint64_t)(int64_t)-LINUX_ENOMEM;
+    }
+
+    uint64_t fs_base = (flags & LINUX_X86_64_CLONE_SETTLS)
+        ? tls : t->fs_base;
+    sched_lock();
+    thread_t *child = thread_create_linux_fork_locked(
+        t, &context, fs_base, child_process);
+    if (!child) {
+        sched_unlock();
+        linux_fork_process_abandon(child_process);
+        linux_mm_undo_share(parent->pml4);
+        return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    }
+    if (linux_child_register(child->id, linux_x86_64_tgid(t)) != 0) {
+        (void)sched_kill_user_thread_locked(child->id);
+        sched_unlock();
+        return (uint64_t)(int64_t)-LINUX_EAGAIN;
+    }
+    uint32_t tid = (uint32_t)child->id;
+    int tid_failed = 0;
+    /* The address space is shared, so the active parent CR3 already maps the
+     * child's child_tid/TLS memory. */
+    if ((flags & LINUX_X86_64_CLONE_PARENT_SETTID) &&
+        copy_to_user_sched_locked(t, parent_tid, &tid, sizeof(tid)) != 0)
+        tid_failed = 1;
+    if (!tid_failed && (flags & LINUX_X86_64_CLONE_CHILD_SETTID) &&
+        copy_to_user_sched_locked(t, child_tid, &tid, sizeof(tid)) != 0)
+        tid_failed = 1;
+    if (tid_failed) {
+        linux_child_remove(child->id);
+        (void)sched_kill_user_thread_locked(child->id);
+        sched_unlock();
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    }
+    if (flags & LINUX_X86_64_CLONE_CHILD_CLEARTID)
+        child->linux_clear_tid_address = child_tid;
+    child->linux_signal_mask = t->linux_signal_mask;
+    child->state = THREAD_READY;
+    uint64_t child_pid = child->id;
+    sched_unlock();
+
+    /* Linux CLONE_VFORK blocks the parent until the child execs or exits. The
+     * child may be reaped while we poll, so only use the stable pid. */
+    while (!linux_child_vfork_complete(child_pid) &&
+           linux_group_alive(child_pid))
+        sched_sleep_ticks(1);
+    return child_pid;
+}
+
 static uint64_t linux_x86_64_getppid(thread_t *t) {
     if (!t || !t->linux_process) return 0;
     uint64_t ppid = 0;
@@ -11300,9 +12550,13 @@ static uint64_t linux_x86_64_clone(thread_t *t, uint64_t flags,
                                   uint64_t child_stack, uint64_t parent_tid,
                                   uint64_t child_tid, uint64_t tls,
                                   const thread_x86_64_syscall_frame_t *raw) {
-    if (!(flags & LINUX_X86_64_CLONE_THREAD))
+    if (!(flags & LINUX_X86_64_CLONE_THREAD)) {
+        if (flags & (LINUX_X86_64_CLONE_VM | LINUX_X86_64_CLONE_VFORK))
+            return linux_x86_64_vfork(t, flags, child_stack, parent_tid,
+                                      child_tid, tls, raw);
         return linux_x86_64_fork(t, flags, child_stack, parent_tid,
                                  child_tid, tls, raw);
+    }
     const uint64_t required = LINUX_X86_64_CLONE_VM |
         LINUX_X86_64_CLONE_FS | LINUX_X86_64_CLONE_FILES |
         LINUX_X86_64_CLONE_SIGHAND | LINUX_X86_64_CLONE_THREAD;
@@ -11366,6 +12620,90 @@ static uint64_t linux_x86_64_clone(thread_t *t, uint64_t flags,
     child->state = THREAD_READY;
     sched_unlock();
     return tid;
+}
+
+/* Linux clone3 argument layout (Linux 6.8 x86-64, size 88). */
+typedef struct {
+    uint64_t flags;
+    uint64_t pidfd;
+    uint64_t child_tid;
+    uint64_t parent_tid;
+    uint64_t exit_signal;
+    uint64_t stack;
+    uint64_t stack_size;
+    uint64_t tls;
+    uint64_t set_tid;
+    uint64_t set_tid_size;
+    uint64_t cgroup;
+} linux_x86_64_clone_args_t;
+_Static_assert(sizeof(linux_x86_64_clone_args_t) == 88,
+               "Linux x86-64 clone_args layout must be 88 bytes");
+
+static uint64_t linux_x86_64_clone3(
+    thread_t *t, uint64_t user_args, uint64_t size,
+    const thread_x86_64_syscall_frame_t *raw) {
+    if (!t || !raw || !t->linux_process || t->address_space ||
+        t->user_compat32 ||
+        t->syscall_personality != THREAD_SYSCALL_LINUX_X86_64)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if (size < 64 || size > sizeof(linux_x86_64_clone_args_t) || !user_args)
+        return (uint64_t)(int64_t)(user_args ? -LINUX_EINVAL : -LINUX_EFAULT);
+    linux_x86_64_clone_args_t args;
+    memset(&args, 0, sizeof(args));
+    if (copy_from_user(t, user_args, &args, (size_t)size) != 0)
+        return (uint64_t)(int64_t)-LINUX_EFAULT;
+    uint64_t flags = args.flags;
+    if (args.set_tid || args.set_tid_size ||
+        (flags & (LINUX_X86_64_CLONE_PIDFD | LINUX_X86_64_CLONE_PARENT)))
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    if ((flags & LINUX_X86_64_CLONE_INTO_CGROUP) || args.cgroup)
+        return (uint64_t)(int64_t)-LINUX_EOPNOTSUPP;
+    if (args.exit_signal > 64)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    uint64_t child_stack = 0;
+    if (args.stack) {
+        if (!args.stack_size || args.stack > UINT64_MAX - args.stack_size)
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        child_stack = args.stack + args.stack_size;
+        if (child_stack >= 0x0000800000000000ULL)
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+    } else if (args.stack_size) {
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    }
+
+    if (flags & LINUX_X86_64_CLONE_THREAD) {
+        if (args.exit_signal)
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        uint64_t thread_flags = flags & ~LINUX_X86_64_CLONE_CLEAR_SIGHAND;
+        if (t->linux_exec_reap_process) {
+            linux_retry_exec_reap(t);
+            if (t->linux_exec_reap_process)
+                return (uint64_t)(int64_t)-LINUX_EAGAIN;
+        }
+        /* clone(2) with CLONE_THREAD runs under the outer process lock. The
+         * clone3 syscall is excluded from that outer lock so vfork/fork can
+         * block and take locks itself; restore the same protection here. */
+        uint64_t lock_flags = spin_lock_irqsave(&t->linux_process->lock);
+        uint64_t result = linux_x86_64_clone(
+            t, thread_flags, child_stack, args.parent_tid, args.child_tid,
+            args.tls, raw);
+        spin_unlock_irqrestore(&t->linux_process->lock, lock_flags);
+        return result;
+    }
+    if (flags & LINUX_X86_64_CLONE_VM) {
+        if (!(flags & LINUX_X86_64_CLONE_VFORK))
+            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        uint64_t vfork_flags = (flags & ~LINUX_X86_64_CLONE_CLEAR_SIGHAND) |
+                               (args.exit_signal & 0xffULL);
+        return linux_x86_64_vfork(t, vfork_flags, child_stack, args.parent_tid,
+                                  args.child_tid, args.tls, raw);
+    }
+    if (flags & LINUX_X86_64_CLONE_VFORK)
+        return (uint64_t)(int64_t)-LINUX_EINVAL;
+    uint64_t fork_flags = (flags & ~LINUX_X86_64_CLONE_CLEAR_SIGHAND) |
+                          (args.exit_signal & 0xffULL);
+    return linux_x86_64_fork(t, fork_flags, child_stack, args.parent_tid,
+                             args.child_tid, args.tls, raw);
 }
 
 #endif /* x86-only Linux syscall implementation */
@@ -11926,16 +13264,22 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         return (uint64_t)(int64_t)linux_signalfd4(
             t, a1, a2, a3, (uint32_t)a4);
+    case LINUX_X86_64_SYS_RT_SIGACTION:
+        return (uint64_t)(int64_t)linux_x86_64_rt_sigaction(
+            t, a1, a2, a3, a4);
+    case LINUX_X86_64_SYS_RT_SIGRETURN:
+        /* The return context is restored after the syscall wrapper has
+         * released the process lock and before returning to user mode. */
+        (void)a1; (void)a2; (void)a3; (void)a4; (void)a5; (void)a6;
+        return 0;
     case LINUX_X86_64_SYS_KILL:
-        if (a2 > LINUX_SIGNAL_MAX)
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
-        return (uint64_t)(int64_t)linux_signal_queue(
-            t, (int64_t)a1, (uint32_t)a2, 0);
+        return linux_x86_64_kill(t, (int64_t)a1, (uint32_t)a2);
     case LINUX_X86_64_SYS_TGKILL:
-        if (a3 > LINUX_SIGNAL_MAX)
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
-        return (uint64_t)(int64_t)linux_tgkill_self(
+        return linux_x86_64_tgkill(
             t, (int64_t)a1, (int64_t)a2, (uint32_t)a3);
+    case LINUX_X86_64_SYS_SIGALTSTACK:
+        return (uint64_t)(int64_t)linux_x86_64_sigaltstack(
+            t, a1, a2);
     case LINUX_X86_64_SYS_RT_SIGPROCMASK:
         return (uint64_t)(int64_t)linux_rt_sigprocmask(
             t, a1, a2, a3, a4);
@@ -12832,6 +14176,14 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             t, (uint32_t)a1, a2, (int32_t)a3, (int32_t)a4, a5, a6, NULL);
     case LINUX_X86_64_SYS_CLONE:
         return linux_x86_64_clone(t, a1, a2, a3, a4, a5, saved_regs);
+    case LINUX_X86_64_SYS_FORK:
+        return linux_x86_64_fork(t, 17U, 0, 0, 0, 0, saved_regs);
+    case LINUX_X86_64_SYS_VFORK:
+        return linux_x86_64_vfork(t, LINUX_X86_64_CLONE_VM |
+                                      LINUX_X86_64_CLONE_VFORK | 17U,
+                                  0, 0, 0, 0, saved_regs);
+    case LINUX_X86_64_SYS_CLONE3:
+        return linux_x86_64_clone3(t, a1, a2, saved_regs);
     case LINUX_X86_64_SYS_GETUID:
     case LINUX_X86_64_SYS_GETEUID:
     case LINUX_X86_64_SYS_GETGID:
@@ -18329,6 +19681,12 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
              * outer process lock so thread-only clone behavior is unchanged. */
             (num == LINUX_X86_64_SYS_CLONE &&
              (a1 & LINUX_X86_64_CLONE_THREAD) == 0) ||
+            /* clone3 may block the parent for CLONE_VFORK and must parse its
+             * flags from user memory; its CLONE_THREAD branch takes the
+             * parent process lock explicitly. */
+            num == LINUX_X86_64_SYS_CLONE3 ||
+            num == LINUX_X86_64_SYS_FORK ||
+            num == LINUX_X86_64_SYS_VFORK ||
             /* Both WAIT variants can block. Futex queue operations use the
              * scheduler lock and must leave the process lock available to
              * a sibling that wakes the waiter or performs VM operations. */
@@ -18339,6 +19697,8 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             uint64_t result = linux_x86_64_syscall_dispatch(
                 thread, num, a1, a2, a3, a4, a5, a6, saved_regs);
             linux_retry_exec_reap(thread);
+            linux_x86_64_signal_complete_syscall(thread, num, saved_regs,
+                                                 result);
             return result;
         }
         thread_linux_process_t *locked_process = thread->linux_process;
@@ -18347,6 +19707,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             thread, num, a1, a2, a3, a4, a5, a6, saved_regs);
         spin_unlock_irqrestore(&locked_process->lock, lock_flags);
         linux_retry_exec_reap(thread);
+        linux_x86_64_signal_complete_syscall(thread, num, saved_regs, result);
         return result;
     }
 #else

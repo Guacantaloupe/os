@@ -542,6 +542,196 @@
           ]
         }
       ]
+    },
+    {
+      "id": "linux-glibc-spawn",
+      "phase": "G3",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel, the pinned glibc 2.39 dynamic posix_spawn/vfork probe and its boot-module runtime tree, and current x86-64 Wayland, then run the Wayland-only profile twice. Required markers prove glibc posix_spawn via clone3 and vfork via SYS_vfork each exec the static Linux fixture and wait, plus the existing Wayland acceptance. This is a process-creation slice only; user signals and compat32 signal frames, Wine, WoW64 and SteamSetup remain separate.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-spawn-gate-kernel"
+          ]
+        },
+        {
+          "name": "build-glibc-spawn-probe",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-linux-glibc-probe.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-spawn-probe",
+            "-Dynamic",
+            "-SpawnProbe"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "glibc-spawn-and-wayland-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-wayland-qemu.ps1",
+            "-WaylandOnly",
+            "-WaitSeconds",
+            "420",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/x86-glibc-spawn-gate-kernel/kernel.elf",
+            "-LinuxSmokeImage",
+            "build/x86-glibc-spawn-probe/glibc-spawn-probe.elf",
+            "-GlibcRuntimeDirectory",
+            "build/x86-glibc-spawn-probe/runtime",
+            "-StageLabel",
+            "glibc-spawn"
+          ],
+          "requiredMarkers": [
+            "glibc spawn probe: posix_spawn PASS",
+            "glibc spawn probe: posix_spawn wait PASS",
+            "glibc spawn probe: vfork PASS",
+            "glibc spawn probe: vfork wait PASS",
+            "glibc spawn probe: PASS",
+            "Linux execve argv/envp: PASS",
+            "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "linux-glibc-signal",
+      "phase": "G3",
+      "architectures": [
+        "x86_64"
+      ],
+      "runs": 2,
+      "description": "Build the current x86-64 kernel, the pinned glibc 2.39 dynamic signal-frame probe and its boot-module runtime tree, and current x86-64 Wayland, then run the Wayland-only profile twice. Required markers prove rt_sigaction/signalfd, siginfo/ucontext/mask, altstack, rt_sigreturn, fatal defaults, SIGCHLD, cross-process and tgkill cross-thread delivery, plus the corrected signalfd and existing Wayland acceptance. This is a first x86-64 signal slice only; SA_RESTART/EINTR, compat32 frames, Wine, WoW64 and SteamSetup remain separate.",
+      "setup": [
+        {
+          "name": "build-x86-kernel",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-x86_64-kernel-isolated.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-signal-gate-kernel"
+          ]
+        },
+        {
+          "name": "build-glibc-signal-probe",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-linux-glibc-probe.ps1",
+            "-OutputDirectory",
+            "build/x86-glibc-signal-probe",
+            "-Dynamic",
+            "-SignalProbe"
+          ]
+        },
+        {
+          "name": "build-x86-wayland",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/build-wayland-framebuffer-demo.ps1",
+            "-Architecture",
+            "x86_64"
+          ]
+        }
+      ],
+      "steps": [
+        {
+          "name": "glibc-signal-and-wayland-qemu",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/run-wayland-qemu.ps1",
+            "-WaylandOnly",
+            "-WaitSeconds",
+            "420",
+            "-BaseEsp",
+            "build/desktop-settings-base",
+            "-KernelImage",
+            "build/x86-glibc-signal-gate-kernel/kernel.elf",
+            "-LinuxSmokeImage",
+            "build/x86-glibc-signal-probe/glibc-signal-probe.elf",
+            "-GlibcRuntimeDirectory",
+            "build/x86-glibc-signal-probe/runtime",
+            "-StageLabel",
+            "glibc-signal"
+          ],
+          "requiredMarkers": [
+            "glibc signal probe: sigaction roundtrip PASS",
+            "glibc signal probe: SIGUSR1 siginfo/ucontext/mask PASS",
+            "glibc signal probe: blocked pending SIGUSR1/unblock PASS",
+            "glibc signal probe: SIGUSR2 altstack handler PASS",
+            "glibc signal probe: ucontext R12/rt_sigreturn PASS",
+            "glibc signal probe: SIGINT handler PASS",
+            "glibc signal probe: SIGSEGV handler PASS",
+            "glibc signal probe: SIGILL handler PASS",
+            "glibc signal probe: SIGFPE handler PASS",
+            "glibc signal probe: SIGTRAP handler PASS",
+            "glibc signal probe: SIGBUS handler PASS",
+            "glibc signal probe: SIGSEGV rt_sigreturn RIP resume PASS",
+            "glibc signal probe: default fatal SIGUSR1 PASS",
+            "glibc signal probe: default fatal pending SIGUSR1 unblock PASS",
+            "glibc signal probe: SIGCHLD handler PASS",
+            "glibc signal probe: cross-process SIGUSR1 PASS",
+            "glibc signal probe: cross-process SIGUSR1 both directions PASS",
+            "glibc signal probe: tgkill cross-thread PASS",
+            "glibc signal probe: PASS",
+            "mlibc signalfd blocked SIGUSR1 poll/read PASS",
+            "Wayland Linux epoll edge-trigger and one-shot rearm PASS",
+            "Wayland wl_event_loop_add_signal signalfd dispatch PASS",
+            "Wayland QEMU acceptance passed"
+          ]
+        }
+      ]
     }
   ]
 }

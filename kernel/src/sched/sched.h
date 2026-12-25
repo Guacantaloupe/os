@@ -84,6 +84,16 @@ int sched_grant_child_io_locked(thread_t *parent, uint64_t child_id,
 thread_t *sched_find_child_locked(thread_t *parent, uint64_t child_id);
 /* Resolve a live member of caller's failure/resource group. */
 thread_t *sched_find_group_member_locked(thread_t *caller, uint64_t thread_id);
+#if defined(__x86_64__)
+/* Caller holds scheduler_lock. Resolve a live Linux user thread by thread
+ * group and, when nonzero, TID. Used for cross-thread signal delivery. */
+thread_t *sched_linux_find_thread_locked(uint64_t tgid, uint64_t tid);
+/* Caller holds scheduler_lock. Wake one blocked member of tgid that does not
+ * block signal_bit. SIGKILL callers pass ignore_mask=1. */
+thread_t *sched_linux_wake_signal_target_locked(uint64_t tgid,
+                                                uint64_t signal_bit,
+                                                int ignore_mask);
+#endif
 
 thread_t *sched_current(void);
 uint16_t sched_user_process_count(void);
@@ -120,6 +130,9 @@ void acpica_os_thread_exit_locked(thread_t *thread);
 int sched_user_thread_dead_locked(uint64_t id);
 /* True after a direct child has stopped using its user/kernel stacks. */
 int sched_user_child_quiesced_locked(thread_t *parent, uint64_t child_id);
+/* Release one process's ownership of a Linux address space. A vfork/CLONE_VM
+ * child shares its parent's pmL4, so only the final owner destroys it. */
+void linux_mm_release_pml4(uint64_t pml4);
 /* Caller holds the scheduler lock. True only when the user thread group
  * identified by `id` has no live or switching-out threads on any CPU. */
 int sched_user_thread_quiesced_locked(uint64_t id);

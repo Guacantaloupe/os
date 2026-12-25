@@ -1583,6 +1583,12 @@ thread_t *thread_create_linux_fork_locked(
     child->linux_prctl_no_new_privs = parent->linux_prctl_no_new_privs;
     memcpy(child->fp_state, parent->fp_state, sizeof(child->fp_state));
     child->linux_signal_mask = parent->linux_signal_mask;
+#if defined(__x86_64__)
+    child->linux_altstack_sp = parent->linux_altstack_sp;
+    child->linux_altstack_size = parent->linux_altstack_size;
+    child->linux_altstack_flags = parent->linux_altstack_flags;
+    child->linux_altstack_on = parent->linux_altstack_on;
+#endif
     threads[thread_count++] = child;
     return child;
 }
@@ -1708,6 +1714,42 @@ thread_t *sched_find_group_member_locked(thread_t *caller, uint64_t thread_id) {
     }
     return 0;
 }
+
+#if defined(__x86_64__)
+thread_t *sched_linux_find_thread_locked(uint64_t tgid, uint64_t tid) {
+    if (!tgid) return NULL;
+    for (int i = 0; i < thread_count; ++i) {
+        thread_t *candidate = threads[i];
+        uint64_t group = candidate->group_id
+            ? candidate->group_id : candidate->id;
+        if (!candidate->user_rip || candidate->state == THREAD_DEAD ||
+            group != tgid || (tid && candidate->id != tid))
+            continue;
+        return candidate;
+    }
+    return NULL;
+}
+
+thread_t *sched_linux_wake_signal_target_locked(uint64_t tgid,
+                                                uint64_t signal_bit,
+                                                int ignore_mask) {
+    if (!tgid) return NULL;
+    for (int i = 0; i < thread_count; ++i) {
+        thread_t *candidate = threads[i];
+        uint64_t group = candidate->group_id
+            ? candidate->group_id : candidate->id;
+        if (!candidate->user_rip || candidate->state != THREAD_BLOCKED ||
+            group != tgid)
+            continue;
+        if (!ignore_mask && signal_bit &&
+            (candidate->linux_signal_mask & signal_bit))
+            continue;
+        sched_wake_locked(candidate);
+        return candidate;
+    }
+    return NULL;
+}
+#endif
 
 int sched_grant_child_io_locked(thread_t *parent, uint64_t child_id,
                                 uint16_t first_port, uint16_t port_count) {
@@ -1891,7 +1933,7 @@ static _Noreturn void reaper_loop(void *arg) {
         if (dead->address_space) {
             addrspace_cap_release(OBJ_ADDRSPACE, dead->address_space);
         } else if (linux_process_release != 1) {
-            vmm_destroy_addrspace(dead->pml4);
+            linux_mm_release_pml4(dead->pml4);
         }
         vmm_kernel_stack_free(dead->stack_base, dead->stack_size);
         kfree(dead);
