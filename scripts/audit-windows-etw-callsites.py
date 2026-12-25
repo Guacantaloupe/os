@@ -24,7 +24,7 @@ ETW_SYMBOLS = (
 )
 
 
-def parse_sections_and_imports(data):
+def parse_sections_and_imports(data, symbols=ETW_SYMBOLS):
     pe = struct.unpack_from("<I", data, 0x3C)[0]
     if data[pe:pe + 4] != b"PE\0\0":
         raise ValueError("not PE")
@@ -65,7 +65,7 @@ def parse_sections_and_imports(data):
                 if not (val & (1 << 63)):
                     noff = r2o(val & 0x7FFFFFFF)
                     nm = data[noff + 2:data.index(b"\0", noff + 2)].decode("ascii", errors="replace")
-                    if nm in ETW_SYMBOLS:
+                    if nm in symbols:
                         iat.setdefault(nm, []).append(ft + i * 8)
                 i += 1
             d += 20
@@ -164,17 +164,19 @@ def main():
     ap.add_argument("--driver-dir", default="C:/Windows/System32/drivers")
     ap.add_argument("--objdump", default="C:/Program Files/LLVM/bin/llvm-objdump.exe")
     ap.add_argument("--output", required=True, type=pathlib.Path)
-    ap.add_argument("--max-drivers", type=int, default=0, help="0 = all ETW importers")
+    ap.add_argument("--max-drivers", type=int, default=0, help="0 = all matching importers")
+    ap.add_argument("--symbols", default=",".join(ETW_SYMBOLS), help="comma-separated import symbols")
     args = ap.parse_args()
 
-    totals = {s: collections.Counter() for s in ETW_SYMBOLS}
+    symbols = tuple(x.strip() for x in args.symbols.split(",") if x.strip())
+    totals = {s: collections.Counter() for s in symbols}
     drivers_out = []
     driver_dir = pathlib.Path(args.driver_dir)
     candidates = []
     for p in sorted(driver_dir.glob("*.sys")):
         try:
             data = p.read_bytes()
-            _base, _secs, iat = parse_sections_and_imports(data)
+            _base, _secs, iat = parse_sections_and_imports(data, symbols)
         except Exception:
             continue
         if iat:
@@ -190,7 +192,7 @@ def main():
             continue
         index_by_addr = {a: i for i, (a, _m, _o) in enumerate(insns)}
         drv_rec = {"file": p.name, "symbols": {}}
-        for sym in ETW_SYMBOLS:
+        for sym in symbols:
             slots = iat.get(sym, [])
             if not slots:
                 continue
@@ -218,7 +220,7 @@ def main():
             }
         drivers_out.append(drv_rec)
         if idx % 40 == 0:
-            print(f"processed {idx}/{len(candidates)} ETW-importing drivers", flush=True)
+            print(f"processed {idx}/{len(candidates)} matching drivers", flush=True)
 
     summary = {
         "note": "Static call-site return-value heuristic only. Not OS runtime evidence and not a proof of driver behavior.",

@@ -1,0 +1,415 @@
+{
+  "note": "Static import coverage only; not OS runtime execution evidence.",
+  "driver_dir": "C:\\Windows\\System32\\drivers",
+  "profile": "nt_io_device_10_0_26100_9974",
+  "scanned_amd64_native_sys": 485,
+  "skipped_non_matching_or_unparsed": 0,
+  "ntoskrnl_only_zero_missing_drivers": [
+    {
+      "file": "WdBoot.sys",
+      "import_count": 1,
+      "missing_ntoskrnl": [],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "hwpolicy.sys",
+      "import_count": 0,
+      "missing_ntoskrnl": [],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "null.sys",
+      "import_count": 27,
+      "missing_ntoskrnl": [],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "volume.sys",
+      "import_count": 7,
+      "missing_ntoskrnl": [],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    }
+  ],
+  "symlink_importing_driver_count": 92,
+  "smallest_missing_import_symlink_importer": {
+    "file": "smclib.sys",
+    "import_count": 18,
+    "missing_ntoskrnl": [
+      "IoAllocateErrorLogEntry",
+      "IoStartPacket",
+      "IoWriteErrorLogEntry",
+      "_vsnwprintf"
+    ],
+    "other_module_missing_count": 0,
+    "non_nt_modules": [],
+    "ordinal_missing_count": 0
+  },
+  "lowest_ntoskrnl_only_gaps": [
+    {
+      "file": "hidparse.sys",
+      "import_count": 24,
+      "missing_ntoskrnl": [
+        "DbgkWerCaptureLiveKernelDump",
+        "RtlInitAnsiString"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "vmnet.sys",
+      "import_count": 13,
+      "missing_ntoskrnl": [
+        "IoAllocateErrorLogEntry",
+        "IoWriteErrorLogEntry",
+        "_vsnprintf"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "wmilib.sys",
+      "import_count": 7,
+      "missing_ntoskrnl": [
+        "IoWMIDeviceObjectToProviderId",
+        "IoWMIWriteEvent",
+        "ObfReferenceObject"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "smclib.sys",
+      "import_count": 18,
+      "missing_ntoskrnl": [
+        "IoAllocateErrorLogEntry",
+        "IoStartPacket",
+        "IoWriteErrorLogEntry",
+        "_vsnwprintf"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "fs_rec.sys",
+      "import_count": 19,
+      "missing_ntoskrnl": [
+        "IoBuildDeviceIoControlRequest",
+        "IoBuildSynchronousFsdRequest",
+        "IoRegisterFileSystem",
+        "IoUnregisterFileSystem",
+        "ZwCreateFile",
+        "ZwLoadDriver"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "tbs.sys",
+      "import_count": 24,
+      "missing_ntoskrnl": [
+        "NtQueryInformationFile",
+        "RtlGetPersistedStateLocation",
+        "RtlNtStatusToDosError",
+        "ZwCreateEvent",
+        "ZwCreateFile",
+        "ZwDeviceIoControlFile",
+        "ZwWaitForSingleObject"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "cmimcext.sys",
+      "import_count": 26,
+      "missing_ntoskrnl": [
+        "ZwCreateKey",
+        "ZwEnumerateKey",
+        "ZwEnumerateValueKey",
+        "ZwQuerySecurityObject",
+        "ZwSetValueKey",
+        "ZwUnloadKey",
+        "_wcsnicmp",
+        "wcscspn"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "isapnp.sys",
+      "import_count": 25,
+      "missing_ntoskrnl": [
+        "HalDispatchTable",
+        "IoGetDeviceProperty",
+        "IoOpenDeviceRegistryKey",
+        "PoRequestPowerIrp",
+        "PoSetPowerState",
+        "RtlClearAllBits",
+        "RtlClearBits",
+        "RtlFindClearBitsAndSet",
+        "RtlInitializeBitMap"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "usbd.sys",
+      "import_count": 38,
+      "missing_ntoskrnl": [
+        "IoCancelIrp",
+        "IoGetLowerDeviceObject",
+        "IoOpenDeviceRegistryKey",
+        "IoReleaseCancelSpinLock",
+        "IoWMIRegistrationControl",
+        "RtlClearBits",
+        "RtlFindClearBitsAndSet",
+        "RtlInitializeBitMap",
+        "RtlSetBits"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "kmpdc.sys",
+      "import_count": 34,
+      "missing_ntoskrnl": [
+        "ExAcquirePushLockExclusiveEx",
+        "ExAcquireRundownProtection",
+        "ExInitializeRundownProtection",
+        "ExReleasePushLockEx",
+        "ExReleaseRundownProtection",
+        "ExRundownCompleted",
+        "ExWaitForRundownProtectionRelease",
+        "KeDelayExecutionThread",
+        "KeResetEvent",
+        "RtlAvlInsertNodeEx",
+        "RtlAvlRemoveNode",
+        "ZwPowerInformation"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "rootmdm.sys",
+      "import_count": 33,
+      "missing_ntoskrnl": [
+        "ExAcquireResourceExclusiveLite",
+        "ExDeleteResourceLite",
+        "ExInitializeResourceLite",
+        "ExReleaseResourceLite",
+        "IoBuildDeviceIoControlRequest",
+        "IoGetDeviceObjectPointer",
+        "IoOpenDeviceRegistryKey",
+        "ObfReferenceObject",
+        "PoRequestPowerIrp",
+        "PoSetPowerState",
+        "RtlAppendUnicodeToString",
+        "RtlQueryRegistryValues"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    },
+    {
+      "file": "rasacd.sys",
+      "import_count": 32,
+      "missing_ntoskrnl": [
+        "DbgPrint",
+        "ExCreateCallback",
+        "ExRegisterCallback",
+        "ExUnregisterCallback",
+        "IoAcquireCancelSpinLock",
+        "IoInitializeTimer",
+        "IoIs32bitProcess",
+        "IoReleaseCancelSpinLock",
+        "IoStartTimer",
+        "ObReferenceObjectByHandle",
+        "PsCreateSystemThread",
+        "PsGetCurrentProcessId",
+        "RtlQueryRegistryValues"
+      ],
+      "other_module_missing_count": 0,
+      "non_nt_modules": [],
+      "ordinal_missing_count": 0
+    }
+  ],
+  "top_missing_ntoskrnl_symbols": [
+    {
+      "symbol": "IoWMIRegistrationControl",
+      "driver_count": 250
+    },
+    {
+      "symbol": "RtlFreeUnicodeString",
+      "driver_count": 200
+    },
+    {
+      "symbol": "ObReferenceObjectByHandle",
+      "driver_count": 190
+    },
+    {
+      "symbol": "MmMapLockedPagesSpecifyCache",
+      "driver_count": 183
+    },
+    {
+      "symbol": "_vsnwprintf",
+      "driver_count": 172
+    },
+    {
+      "symbol": "IoAllocateWorkItem",
+      "driver_count": 164
+    },
+    {
+      "symbol": "IoFreeWorkItem",
+      "driver_count": 162
+    },
+    {
+      "symbol": "IoFreeMdl",
+      "driver_count": 152
+    },
+    {
+      "symbol": "IoAllocateMdl",
+      "driver_count": 148
+    },
+    {
+      "symbol": "ObfReferenceObject",
+      "driver_count": 143
+    },
+    {
+      "symbol": "IoBuildDeviceIoControlRequest",
+      "driver_count": 140
+    },
+    {
+      "symbol": "ZwSetValueKey",
+      "driver_count": 140
+    },
+    {
+      "symbol": "KeDelayExecutionThread",
+      "driver_count": 138
+    },
+    {
+      "symbol": "IoQueueWorkItem",
+      "driver_count": 136
+    },
+    {
+      "symbol": "KeCancelTimer",
+      "driver_count": 132
+    },
+    {
+      "symbol": "KfRaiseIrql",
+      "driver_count": 126
+    },
+    {
+      "symbol": "ZwCreateKey",
+      "driver_count": 122
+    },
+    {
+      "symbol": "KeInitializeTimer",
+      "driver_count": 117
+    },
+    {
+      "symbol": "MmBuildMdlForNonPagedPool",
+      "driver_count": 115
+    },
+    {
+      "symbol": "PsCreateSystemThread",
+      "driver_count": 114
+    },
+    {
+      "symbol": "RtlInitAnsiString",
+      "driver_count": 109
+    },
+    {
+      "symbol": "RtlCompareUnicodeString",
+      "driver_count": 106
+    },
+    {
+      "symbol": "RtlEqualUnicodeString",
+      "driver_count": 103
+    },
+    {
+      "symbol": "ExAcquirePushLockExclusiveEx",
+      "driver_count": 102
+    },
+    {
+      "symbol": "ExInitializeNPagedLookasideList",
+      "driver_count": 96
+    },
+    {
+      "symbol": "ExAcquireFastMutex",
+      "driver_count": 95
+    },
+    {
+      "symbol": "ExReleaseFastMutex",
+      "driver_count": 95
+    },
+    {
+      "symbol": "_vsnprintf",
+      "driver_count": 95
+    },
+    {
+      "symbol": "KeResetEvent",
+      "driver_count": 95
+    },
+    {
+      "symbol": "KeSetTimer",
+      "driver_count": 94
+    },
+    {
+      "symbol": "IoFileObjectType",
+      "driver_count": 94
+    },
+    {
+      "symbol": "ObOpenObjectByPointer",
+      "driver_count": 94
+    },
+    {
+      "symbol": "ExReleasePushLockExclusiveEx",
+      "driver_count": 94
+    },
+    {
+      "symbol": "IoReleaseCancelSpinLock",
+      "driver_count": 93
+    },
+    {
+      "symbol": "ExDeleteNPagedLookasideList",
+      "driver_count": 92
+    },
+    {
+      "symbol": "RtlAppendUnicodeToString",
+      "driver_count": 91
+    },
+    {
+      "symbol": "ExQueueWorkItem",
+      "driver_count": 90
+    },
+    {
+      "symbol": "MmUnlockPages",
+      "driver_count": 88
+    },
+    {
+      "symbol": "ExAllocateFromNPagedLookasideList",
+      "driver_count": 86
+    },
+    {
+      "symbol": "ExFreeToNPagedLookasideList",
+      "driver_count": 86
+    }
+  ]
+}
