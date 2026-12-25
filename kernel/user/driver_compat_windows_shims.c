@@ -3231,6 +3231,19 @@ static int shim_io_delete_symbolic_link(
     return 0;
 }
 
+/* KeBugCheckEx is NORETURN in NT. The sandbox never emulates a kernel crash by
+ * returning to guest code; fail the hostcall so the DBT runner aborts the
+ * guest instead of continuing after a bugcheck. */
+static int shim_ke_bug_check_ex(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)guest;
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = 0U;
+    return -1;
+}
+
 int driver_compat_windows_shim_resolve_named_device(
     const driver_compat_windows_shim_binding_t *binding,
     const driver_compat_x64_instance_t *guest, uint64_t driver_object,
@@ -3249,25 +3262,58 @@ int driver_compat_windows_shim_resolve_named_device(
         return -1;
     *status_out = WINDOWS_STATUS_SUCCESS;
     *device_index_out = 0U;
-    if (!namespace_fold_validate(name_utf16, name_units, 1, link_folded)) {
-        *status_out = WINDOWS_STATUS_OBJECT_NAME_INVALID;
-        return 0;
-    }
-    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
-        const driver_compat_windows_symbolic_link_entry_t *l =
-            &context->namespace_links[i];
-        if (l->active &&
-            namespace_folded_eq(l->link_name, l->link_name_units,
-                                link_folded, name_units)) {
-            found = (int)i;
-            break;
+    static const uint16_t dev_prefix[8] = {
+        0x5CU, (uint16_t)'D', (uint16_t)'e', (uint16_t)'v',
+        (uint16_t)'i', (uint16_t)'c', (uint16_t)'e', 0x5CU,
+    };
+    uint64_t target = 0;
+    int direct_device = name_units > 8U;
+    if (direct_device) {
+        for (uint32_t i = 0; i < 8U; ++i) {
+            if (namespace_ascii_fold(name_utf16[i]) !=
+                namespace_ascii_fold(dev_prefix[i])) {
+                direct_device = 0;
+                break;
+            }
         }
     }
-    if (found < 0) {
+    if (direct_device) {
+        if (!namespace_fold_validate(name_utf16, name_units, 0, link_folded)) {
+            *status_out = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+            return 0;
+        }
+        for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+            const driver_compat_windows_device_name_entry_t *d =
+                &context->namespace_devices[i];
+            if (d->active && d->driver_object == driver_object &&
+                namespace_folded_eq(d->name, d->name_units,
+                                    link_folded, name_units)) {
+                target = d->device_object;
+                break;
+            }
+        }
+    } else {
+        if (!namespace_fold_validate(name_utf16, name_units, 1, link_folded)) {
+            *status_out = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+            return 0;
+        }
+        for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+            const driver_compat_windows_symbolic_link_entry_t *l =
+                &context->namespace_links[i];
+            if (l->active &&
+                namespace_folded_eq(l->link_name, l->link_name_units,
+                                    link_folded, name_units)) {
+                found = (int)i;
+                break;
+            }
+        }
+        if (found >= 0)
+            target = context->namespace_links[found].target_device_object;
+    }
+    if (!target) {
         *status_out = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
         return 0;
     }
-    uint64_t target = context->namespace_links[found].target_device_object;
     for (uint32_t index = 0; index < WINDOWS_DRIVER_DEVICE_LIMIT; ++index) {
         uint64_t dev = 0;
         uint32_t count = 0, type = 0, characteristics = 0, flags = 0;
@@ -8501,6 +8547,8 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
     {"IoDeleteSymbolicLink", sizeof("IoDeleteSymbolicLink") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_DELETE_SYMBOLIC_LINK,
      shim_io_delete_symbolic_link},
+    {"KeBugCheckEx", sizeof("KeBugCheckEx") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_KE_BUG_CHECK_EX, shim_ke_bug_check_ex},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
