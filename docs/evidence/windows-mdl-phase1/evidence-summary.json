@@ -1,0 +1,142 @@
+{
+  "round": "R15 MDL group phase 1 (design/risk + fail-closed map + nonpaged MDL core; Host only)",
+  "context_abi_version": 32,
+  "driver_context_size_bytes": 32648,
+  "work_item_entry_size_bytes": 56,
+  "base_commit": "6e5eb91703ac7b733979f861163df1184eba69dd",
+  "os_qemu_run": false,
+  "os_qemu_note": "QEMU silent per deepseek 022. OS QEMU scripts prepared and compile/AST checked only; zero OS QEMU gates run.",
+  "fixture_sha256": {
+    "wdm_mdl.sys": "77ccdebe49a38197ae58b39311ae0465a4017997cb3333da86f6103c76b677eb",
+    "wdm_mdl_neg1.sys": "421d0134bcccf4e9df5d78dfd9a60f10d2082be40fb37e4600dafc1e68a2bd49",
+    "wdm_mdl_neg2.sys": "b6e719ba592044573b35296f2554a74b4ff06d4ca098f2cec01f75eafb510db3",
+    "wdm_mdl_neg3.sys": "0f2ccb5dd1ce11955f03cd46605e4c6f65be35a19481ba5c1d2d71546be63eb9",
+    "wdm_mdl_neg4.sys": "2b97393be433276ba73d9572c5bd63d18837162e109c5f81d24aca770e0dfb14",
+    "wdm_mdl_neg5.sys": "5472b6106aca6a3b313cc4b75e5047fc4fb99267f499701e306205d7a5011c88",
+    "wdm_mdl_neg6.sys": "454cb4ec04d0f4b2c9ab050670ddbb4daeee6e8c7f090ca98387663aba37cce9",
+    "wdm_mdl_neg7.sys": "7bb6dd41c1032265f71101e047cb7f4ac6e40d4db921e601c40071a57926ed6b"
+  },
+  "archived_file_count": 24,
+  "archived_files": [
+    {
+      "path": "all-host-scripts.log",
+      "bytes": 865,
+      "sha256": "6d0929d289c8bdd93329c9ad5b2fdf8e7843d6e2fa50a13ddb11406df0c5a19b"
+    },
+    {
+      "path": "driver-import-scan-after-mdl.json",
+      "bytes": 10233,
+      "sha256": "a239e7b12f766ad4850b7bae4469ed0666ddde19774eb365626c826483829458"
+    },
+    {
+      "path": "driver-import-scan-before-mdl.json",
+      "bytes": 10235,
+      "sha256": "f0731d2d361b953d8b3e591d5d379d14477f31ae3ea2e98b13106d4c80a32adf"
+    },
+    {
+      "path": "fixture-build.log",
+      "bytes": 9982,
+      "sha256": "2c040db65a8575e2478db506d33497741b3c2651ca8b44b5106a10b26661aeca"
+    },
+    {
+      "path": "host-model.log",
+      "bytes": 2138,
+      "sha256": "eb4e151893884c4fb41ab9f6f97e07fad77dcdd63800a48b9c45aebef4361ee1"
+    },
+    {
+      "path": "host-suites/test-windows-c-specific-handler-host.log",
+      "bytes": 372,
+      "sha256": "4ebd2e746e6ee156bb812ff2681d37b53b7a58e5d621174b0458168764ff0f7a"
+    },
+    {
+      "path": "host-suites/test-windows-critical-region-host.log",
+      "bytes": 638,
+      "sha256": "9806f4cd68bb7f9c2888f89d08921e4d4649efe250cccfb311ab3587b4b12b2d"
+    },
+    {
+      "path": "host-suites/test-windows-dbg-print-host.log",
+      "bytes": 566,
+      "sha256": "284c49451ae59ea9e3f7677751a7360bd46a905639f0353dcd349567a0984ee9"
+    },
+    {
+      "path": "host-suites/test-windows-driver-compat-host.log",
+      "bytes": 1188,
+      "sha256": "bec7426e16f180e1870eba1cae01892723495dc98779895483cb63918005e2e4"
+    },
+    {
+      "path": "host-suites/test-windows-etw-host.log",
+      "bytes": 742,
+      "sha256": "2f4b8f9ea0881d1287f3c640f1fb98f84ce0b7dd0fe39f6c26d9d7f63a9062ed"
+    },
+    {
+      "path": "host-suites/test-windows-ioctl-access-host.log",
+      "bytes": 475,
+      "sha256": "14d8b398593bd2ff623c4fa565110f618bd6764d8850b64a5302787f11d04f09"
+    },
+    {
+      "path": "host-suites/test-windows-mdl-host.log",
+      "bytes": 2138,
+      "sha256": "eb4e151893884c4fb41ab9f6f97e07fad77dcdd63800a48b9c45aebef4361ee1"
+    },
+    {
+      "path": "host-suites/test-windows-mgsra-host.log",
+      "bytes": 638,
+      "sha256": "736ba4f46f5873ddd493962dc0454f336bb0478f711c25ab9e7b47eaf0dd0d4f"
+    },
+    {
+      "path": "host-suites/test-windows-registry-host.log",
+      "bytes": 696,
+      "sha256": "10043a4d16325652d83eb2b4813e4e7e900f84a6575cda4e94bc214c99934f45"
+    },
+    {
+      "path": "host-suites/test-windows-rtl-free-us-host.log",
+      "bytes": 526,
+      "sha256": "9250ce4fe70487317d9b611f4d906c8050ad51690a43b64664f8090db1a52d58"
+    },
+    {
+      "path": "host-suites/test-windows-rtl-init-ansi-host.log",
+      "bytes": 1435,
+      "sha256": "cefbd5ec53d35bd110099f30a85d1546bd34797afe44d9336176100b6e20d735"
+    },
+    {
+      "path": "host-suites/test-windows-vsnwprintf-host.log",
+      "bytes": 706,
+      "sha256": "008390f950787c4079713721847b2646f9074ee68451771717f52e6a21270340"
+    },
+    {
+      "path": "host-suites/test-windows-wdm-lifecycle-host.log",
+      "bytes": 554,
+      "sha256": "d8eff51e5dc8a16c91c7098e2817ed7ebbb5b3501a740964880344208eddc80d"
+    },
+    {
+      "path": "host-suites/test-windows-wdm-namespace-host.log",
+      "bytes": 897,
+      "sha256": "df76c2005b587436a9d6b8bdfdf0ac0897682b94d40628b0a623c06a46203518"
+    },
+    {
+      "path": "host-suites/test-windows-work-item-embedded-host.log",
+      "bytes": 1704,
+      "sha256": "146e011e18074f1172903b624079272528effa43db26b28ac64108ad06de7263"
+    },
+    {
+      "path": "host-suites/test-windows-work-item-ext-host.log",
+      "bytes": 1828,
+      "sha256": "62ed8e40cc091ee9150a25331c71c4857b02e31548288a26680ba50c09633418"
+    },
+    {
+      "path": "host-suites/test-windows-work-item-host.log",
+      "bytes": 2004,
+      "sha256": "205fc722fba74bd980bf9f1bcfabea40b2c87842e0157f956be98617c0201592"
+    },
+    {
+      "path": "os-client-compile-check.log",
+      "bytes": 335,
+      "sha256": "80d7251636197a4382add4ab8f5b5b28ba14da17ccaae3eaa9516b33d443a6f0"
+    },
+    {
+      "path": "static-mdl-counts.json",
+      "bytes": 1915,
+      "sha256": "36dbaf762102657db043e3bbb2c43c6a6751e3879bb3580667e16be3687a7303"
+    }
+  ]
+}

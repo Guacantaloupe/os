@@ -1,0 +1,28 @@
+label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\rtl-free-us\20261225-190919-178\positive
+bad=False missing=0 orderErr=
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-rtl-free-us] windows RtlFreeUnicodeString client: starting
+[user:KimiUsFree] windows driver cookie setup result = 0
+[user:KimiUsFree] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiUsFree] windows-driver-compat: endpoint request service active
+[user:win-rtl-free-us] windows RtlFreeUnicodeString bad ioctl status = 3221225488
+[user:win-rtl-free-us] windows RtlFreeUnicodeString client: initial phase PASS
+driver-manager: orderly stop requested for KimiUsFree (id 65160)
+[user:KimiUsFree] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiUsFree] windows-driver-compat: DriverUnload starting
+[user:KimiUsFree] windows-driver-compat: DriverUnload completed
+[user:KimiUsFree] windows-driver-compat: orderly stop completed
+[user:KimiUsFree] windows driver runner exit status = 0
+driver-manager: started manifest 65160 (KimiUsFree)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiUsFree] windows driver cookie setup result = 0
+[user:KimiUsFree] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiUsFree] windows-driver-compat: endpoint request service active
+[user:win-rtl-free-us] windows RtlFreeUnicodeString test: post-restart IOCTL PASS
+[user:win-rtl-free-us] windows RtlFreeUnicodeString client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS

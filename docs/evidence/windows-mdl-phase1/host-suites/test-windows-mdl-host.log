@@ -1,0 +1,25 @@
+Built wdm_mdl: SHA-256 77ccdebe49a38197ae58b39311ae0465a4017997cb3333da86f6103c76b677eb
+Built wdm_mdl_neg1: SHA-256 421d0134bcccf4e9df5d78dfd9a60f10d2082be40fb37e4600dafc1e68a2bd49
+Built wdm_mdl_neg2: SHA-256 b6e719ba592044573b35296f2554a74b4ff06d4ca098f2cec01f75eafb510db3
+Built wdm_mdl_neg3: SHA-256 0f2ccb5dd1ce11955f03cd46605e4c6f65be35a19481ba5c1d2d71546be63eb9
+Built wdm_mdl_neg4: SHA-256 2b97393be433276ba73d9572c5bd63d18837162e109c5f81d24aca770e0dfb14
+Built wdm_mdl_neg5: SHA-256 5472b6106aca6a3b313cc4b75e5047fc4fb99267f499701e306205d7a5011c88
+Built wdm_mdl_neg6: SHA-256 454cb4ec04d0f4b2c9ab050670ddbb4daeee6e8c7f090ca98387663aba37cce9
+Built wdm_mdl_neg7: SHA-256 7bb6dd41c1032265f71101e047cb7f4ac6e40d4db921e601c40071a57926ed6b
+PASS HOST MDL real guest DriverEntry nonpaged build + inline MmGetSystemAddressForMdlSafe shared VA
+PASS HOST MDL real guest alloc->build->map inline->alias write->IoFreeMdl cycles keep buffer alive
+PASS HOST MDL real guest 6-arg MmMapLockedPagesSpecifyCache(KernelMode,no-bugcheck) returns NULL cleanly
+PASS HOST MDL IoAllocateMdl header, parameter rules, IRP chain link/unlink and cross-free guards
+PASS HOST MDL MmBuildMdlForNonPagedPool header/flags/MappedSystemVa and non-pool rejection
+PASS HOST MDL MmMapLockedPagesSpecifyCache fail-closed and stack arg5/arg6 precision
+PASS HOST MDL MmUnmapLockedPages fail-closed and IoFreeMdl(buffer-ownership preserved)
+PASS HOST MDL real guest DriverUnload frees g_m1 MDL and pool buffer cleanly
+PASS HOST MDL neg1 real guest DriverEntry hostcall fault = 7
+PASS HOST MDL neg2 real guest DriverEntry hostcall fault = 7
+PASS HOST MDL neg3 real guest DriverEntry hostcall fault = 7
+PASS HOST MDL neg4 real guest DriverEntry hostcall fault = 7
+PASS HOST MDL neg5 real guest DriverEntry hostcall fault = 7
+PASS HOST MDL neg6 real guest DriverEntry hostcall fault = 7
+PASS HOST MDL neg7 real guest DriverEntry hostcall fault = 7
+ALL HOST MDL model checks passed (context ABI 32 / context size unchanged; NOT OS QEMU evidence)
+MDL group HOST model checks passed (context ABI 32 unchanged, not OS QEMU evidence)

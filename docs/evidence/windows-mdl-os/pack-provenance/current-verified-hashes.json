@@ -1,0 +1,9 @@
+{
+  "kernel_elf_sha256": "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+  "kernel_elf_expected": "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+  "ovmf_fd_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+  "ovmf_fd_expected": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+  "run_mdl_os_validation_ps1_sha256": "005dfe8fbcce437de56274681f76fce2d7dd506f635d77454f7602d6c8f06f76",
+  "collect_mdl_os_evidence_py_sha256": "15bf7f883034f47c5ffe29e6b67946e2e4ddcf0f78e3026010d36c7feb3f817e",
+  "dual_collector_note": "Archiving done by build/mdl-os-pack/collect-mdl-os-evidence-dual.py (dual-record per deepseek 035) so fixed4 failure records are preserved alongside solo rerun and never overwritten."
+}

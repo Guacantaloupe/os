@@ -1,0 +1,151 @@
+third_party/fatfs/ffunicode.c:10622:7: warning: unused variable 'hb' [-Wunused-variable]
+ 10622 |         BYTE hb = (WORD)uni >> 8, lb = uni & 0xFF;
+       |              ^~
+third_party/fatfs/ffunicode.c:10622:28: warning: unused variable 'lb' [-Wunused-variable]
+ 10622 |         BYTE hb = (WORD)uni >> 8, lb = uni & 0xFF;
+       |                                   ^~
+2 warnings generated.
+build/x86_64/lwip.a
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\clean-src-a\third_party\lwext4\src\ext4_dir_idx.c:996:11: warning: variable 'real_size' set but not used [-Wunused-but-set-variable]
+  996 |         uint32_t real_size = 0;
+      |                  ^
+1 warning generated.
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\clean-src-a\third_party\lwext4\src\ext4_journal.c:2029:16: warning: variable 'i' set but not used [-Wunused-but-set-variable]
+ 2029 |         int rc = EOK, i = 0;
+      |                       ^
+1 warning generated.
+build/x86_64/lwext4.a
+build/x86_64/cherryusb.a
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\clean-src-a\third_party\acpica\upstream\source\components\executer\extrace.c:166:63: warning: format specifies type 'unsigned long' but the argument has type 'UINT64' (aka 'unsigned long long') [-Wformat]
+  166 |             ACPI_DEBUG_PRINT_RAW((ACPI_DB_TRACE_POINT, "%lx", obj_desc->Integer.Value));
+      |                                                         ~~~   ^~~~~~~~~~~~~~~~~~~~~~~
+      |                                                         %llx
+third_party/acpica/upstream/source/include\acoutput.h:325:63: note: expanded from macro 'ACPI_DEBUG_PRINT_RAW'
+  325 | #define ACPI_DEBUG_PRINT_RAW(plist)     ACPI_ACTUAL_DEBUG_RAW plist
+      |                                                               ^~~~~
+third_party/acpica/upstream/source/include\acoutput.h:322:42: note: expanded from macro 'ACPI_ACTUAL_DEBUG_RAW'
+  322 |         Filename, Modulename, Component, __VA_ARGS__)
+      |                                          ^~~~~~~~~~~
+third_party/acpica/upstream/source/include\acoutput.h:312:69: note: expanded from macro 'ACPI_DO_DEBUG_PRINT'
+  312 |             Function (Level, Line, Filename, Modulename, Component, __VA_ARGS__); \
+      |                                                                     ^~~~~~~~~~~
+third_party/acpica/upstream/source/include\acoutput.h:294:41: note: expanded from macro 'ACPI_DO_WHILE0'
+  294 | #define ACPI_DO_WHILE0(a)               a
+      |                                         ^
+1 warning generated.
+ACPICA x86_64 core archive assembled (164 objects): build/x86_64/acpica.a
+build/x86_64/acpica.a
+fixed 3218 COFF REL32 -> ELF PC32 addends
+Built x86-64 native test object: build/x86_64/ntoskrnl-round1-native.o
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\clean-src-a\kernel\src\main.c:1706:24: warning: address of array 'modules[i].module_name' will always evaluate to 'true' [-Wpointer-bool-conversion]
+ 1706 |         if (modules[i].module_name &&
+      |             ~~~~~~~~~~~^~~~~~~~~~~ ~~
+1 warning generated.
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\clean-src-a\kernel\src\iommu\vtd.c:73:17: warning: unused variable 'storahci_pte_trace_count' [-Wunused-variable]
+   73 | static uint32_t storahci_pte_trace_count;
+      |                 ^~~~~~~~~~~~~~~~~~~~~~~~
+1 warning generated.
+In file included from C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\clean-src-a\kernel\src\arch\x86_64\acpica_init.c:3:
+In file included from third_party/acpica/upstream/source/include\acpi.h:35:
+third_party/acpica/upstream/source/include\acpixf.h:1268:29: warning: unused parameter 'RequestedDebugLevel' [-Wunused-parameter]
+ 1268 |     UINT32                  RequestedDebugLevel,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1269:29: warning: unused parameter 'LineNumber' [-Wunused-parameter]
+ 1269 |     UINT32                  LineNumber,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1270:30: warning: unused parameter 'FunctionName' [-Wunused-parameter]
+ 1270 |     const char              *FunctionName,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1271:30: warning: unused parameter 'ModuleName' [-Wunused-parameter]
+ 1271 |     const char              *ModuleName,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1272:29: warning: unused parameter 'ComponentId' [-Wunused-parameter]
+ 1272 |     UINT32                  ComponentId,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1273:30: warning: unused parameter 'Format' [-Wunused-parameter]
+ 1273 |     const char              *Format,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1280:29: warning: unused parameter 'RequestedDebugLevel' [-Wunused-parameter]
+ 1280 |     UINT32                  RequestedDebugLevel,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1281:29: warning: unused parameter 'LineNumber' [-Wunused-parameter]
+ 1281 |     UINT32                  LineNumber,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1282:30: warning: unused parameter 'FunctionName' [-Wunused-parameter]
+ 1282 |     const char              *FunctionName,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1283:30: warning: unused parameter 'ModuleName' [-Wunused-parameter]
+ 1283 |     const char              *ModuleName,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1284:29: warning: unused parameter 'ComponentId' [-Wunused-parameter]
+ 1284 |     UINT32                  ComponentId,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1285:30: warning: unused parameter 'Format' [-Wunused-parameter]
+ 1285 |     const char              *Format,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1291:29: warning: unused parameter 'Type' [-Wunused-parameter]
+ 1291 |     ACPI_TRACE_EVENT_TYPE   Type,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1292:29: warning: unused parameter 'Begin' [-Wunused-parameter]
+ 1292 |     BOOLEAN                 Begin,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1293:30: warning: unused parameter 'Aml' [-Wunused-parameter]
+ 1293 |     UINT8                   *Aml,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1294:30: warning: unused parameter 'Pathname' [-Wunused-parameter]
+ 1294 |     char                    *Pathname))
+      |                              ^
+16 warnings generated.
+In file included from C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\clean-src-a\kernel\src\arch\x86_64\acpica_osl.c:4:
+In file included from third_party/acpica/upstream/source/include\acpi.h:35:
+third_party/acpica/upstream/source/include\acpixf.h:1268:29: warning: unused parameter 'RequestedDebugLevel' [-Wunused-parameter]
+ 1268 |     UINT32                  RequestedDebugLevel,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1269:29: warning: unused parameter 'LineNumber' [-Wunused-parameter]
+ 1269 |     UINT32                  LineNumber,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1270:30: warning: unused parameter 'FunctionName' [-Wunused-parameter]
+ 1270 |     const char              *FunctionName,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1271:30: warning: unused parameter 'ModuleName' [-Wunused-parameter]
+ 1271 |     const char              *ModuleName,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1272:29: warning: unused parameter 'ComponentId' [-Wunused-parameter]
+ 1272 |     UINT32                  ComponentId,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1273:30: warning: unused parameter 'Format' [-Wunused-parameter]
+ 1273 |     const char              *Format,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1280:29: warning: unused parameter 'RequestedDebugLevel' [-Wunused-parameter]
+ 1280 |     UINT32                  RequestedDebugLevel,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1281:29: warning: unused parameter 'LineNumber' [-Wunused-parameter]
+ 1281 |     UINT32                  LineNumber,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1282:30: warning: unused parameter 'FunctionName' [-Wunused-parameter]
+ 1282 |     const char              *FunctionName,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1283:30: warning: unused parameter 'ModuleName' [-Wunused-parameter]
+ 1283 |     const char              *ModuleName,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1284:29: warning: unused parameter 'ComponentId' [-Wunused-parameter]
+ 1284 |     UINT32                  ComponentId,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1285:30: warning: unused parameter 'Format' [-Wunused-parameter]
+ 1285 |     const char              *Format,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1291:29: warning: unused parameter 'Type' [-Wunused-parameter]
+ 1291 |     ACPI_TRACE_EVENT_TYPE   Type,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1292:29: warning: unused parameter 'Begin' [-Wunused-parameter]
+ 1292 |     BOOLEAN                 Begin,
+      |                             ^
+third_party/acpica/upstream/source/include\acpixf.h:1293:30: warning: unused parameter 'Aml' [-Wunused-parameter]
+ 1293 |     UINT8                   *Aml,
+      |                              ^
+third_party/acpica/upstream/source/include\acpixf.h:1294:30: warning: unused parameter 'Pathname' [-Wunused-parameter]
+ 1294 |     char                    *Pathname))
+      |                              ^
+16 warnings generated.
+Built isolated x86-64 kernel C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\clean-src-a\build\mdl-os-clean-kernel-A\kernel.elf
+CLEAN BUILD OK tag=A kernel_sha256=a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535

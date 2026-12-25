@@ -1,0 +1,271 @@
+Built wdm_mdl: SHA-256 77ccdebe49a38197ae58b39311ae0465a4017997cb3333da86f6103c76b677eb
+Built wdm_mdl_neg1: SHA-256 421d0134bcccf4e9df5d78dfd9a60f10d2082be40fb37e4600dafc1e68a2bd49
+Built wdm_mdl_neg2: SHA-256 b6e719ba592044573b35296f2554a74b4ff06d4ca098f2cec01f75eafb510db3
+Built wdm_mdl_neg3: SHA-256 0f2ccb5dd1ce11955f03cd46605e4c6f65be35a19481ba5c1d2d71546be63eb9
+Built wdm_mdl_neg4: SHA-256 2b97393be433276ba73d9572c5bd63d18837162e109c5f81d24aca770e0dfb14
+Built wdm_mdl_neg5: SHA-256 5472b6106aca6a3b313cc4b75e5047fc4fb99267f499701e306205d7a5011c88
+Built wdm_mdl_neg6: SHA-256 454cb4ec04d0f4b2c9ab050670ddbb4daeee6e8c7f090ca98387663aba37cce9
+Built wdm_mdl_neg7: SHA-256 7bb6dd41c1032265f71101e047cb7f4ac6e40d4db921e601c40071a57926ed6b
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-pos\mdl.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-pos\mdl-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-pos\mdl.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-pos\driver-module-0000ff00-77ccdebe49a38197ae58b39311ae0465a4017997cb3333da86f6103c76b677eb.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-pos\mdl-runner.staging.json
+Runner loadable memory: 2700794 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\positive\mdl-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\positive
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-mdl (id 65280)
+driver-manager: accepted boot manifest manifest:driver:windows-mdl-client (id 65281)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-mdl] windows MDL client: starting
+[user:KimiMdl] windows driver cookie setup result = 0
+[user:KimiMdl] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiMdl] windows-driver-compat: endpoint request service active
+[user:win-mdl] windows MDL nonpaged build inline-sys-VA selfcheck PASS
+[user:win-mdl] windows MDL IOCTL cycle IoFreeMdl keeps pool buffer alive PASS
+[user:win-mdl] windows MDL KernelMode map no-bugcheck NULL fail-closed PASS
+[user:win-mdl] windows MDL bad ioctl status = 3221225488
+[user:win-mdl] windows MDL client: initial phase PASS
+driver-manager: orderly stop requested for KimiMdl (id 65280)
+[user:KimiMdl] windows-driver-compat: manager requested orderly stop
+[user:KimiMdl] windows-driver-compat: DriverUnload starting
+[user:KimiMdl] windows-driver-compat: DriverUnload completed
+[user:KimiMdl] windows-driver-compat: orderly stop completed
+[user:KimiMdl] windows driver runner exit status = 0
+driver-manager: started manifest 65280 (KimiMdl)
+[user:KimiMdl] windows driver cookie setup result = 0
+[user:KimiMdl] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiMdl] windows-driver-compat: endpoint request service active
+[user:win-mdl] windows MDL nonpaged build inline-sys-VA selfcheck PASS
+[user:win-mdl] windows MDL IOCTL cycle IoFreeMdl keeps pool buffer alive PASS
+[user:win-mdl] windows MDL KernelMode map no-bugcheck NULL fail-closed PASS
+[user:win-mdl] windows MDL test: post-restart IOCTL PASS
+[user:win-mdl] windows MDL client: PASS
+Windows MDL positive QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg1\mdl.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg1\mdl-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg1\mdl.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg1\driver-module-0000ff0a-421d0134bcccf4e9df5d78dfd9a60f10d2082be40fb37e4600dafc1e68a2bd49.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg1\mdl-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg1-quota-true run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\neg1-quota-true
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-mdl-neg1 (id 65290)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiMdlN1] windows driver cookie setup result = 0
+[user:KimiMdlN1] windows-driver-compat: DriverEntry execution failed
+[user:KimiMdlN1] windows driver guest RIP = 24590
+[user:KimiMdlN1] windows driver guest fault = 7
+[user:KimiMdlN1] windows driver entry NTSTATUS = 0
+[user:KimiMdlN1] windows StorPortInitialize rejection = 0
+[user:KimiMdlN1] StorPortInitialize reject reason = 0
+[user:KimiMdlN1] StorPortInitialize feature flags = 0
+[user:KimiMdlN1] StorPortInitialize SRB/address flags = 0
+[user:KimiMdlN1] StorPortInitialize ext sizes = 0
+[user:KimiMdlN1] StorPortInitialize access/map/booleans = 0
+[user:KimiMdlN1] windows driver guest state = 6
+[user:KimiMdlN1] windows driver runner exit status = 9
+Windows MDL IoAllocateMdl ChargeQuota negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg2\mdl.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg2\mdl-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg2\mdl.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg2\driver-module-0000ff0b-b6e719ba592044573b35296f2554a74b4ff06d4ca098f2cec01f75eafb510db3.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg2\mdl-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg2-secondary-no-irp run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\neg2-secondary-no-irp
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-mdl-neg2 (id 65291)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiMdlN2] windows driver cookie setup result = 0
+[user:KimiMdlN2] windows-driver-compat: DriverEntry execution failed
+[user:KimiMdlN2] windows driver guest RIP = 24590
+[user:KimiMdlN2] windows driver guest fault = 7
+[user:KimiMdlN2] windows driver entry NTSTATUS = 0
+[user:KimiMdlN2] windows StorPortInitialize rejection = 0
+[user:KimiMdlN2] StorPortInitialize reject reason = 0
+[user:KimiMdlN2] StorPortInitialize feature flags = 0
+[user:KimiMdlN2] StorPortInitialize SRB/address flags = 0
+[user:KimiMdlN2] StorPortInitialize ext sizes = 0
+[user:KimiMdlN2] StorPortInitialize access/map/booleans = 0
+[user:KimiMdlN2] windows driver guest state = 6
+[user:KimiMdlN2] windows driver runner exit status = 9
+Windows MDL SecondaryBuffer without Irp negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg3\mdl.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg3\mdl-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg3\mdl.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg3\driver-module-0000ff0c-0f2ccb5dd1ce11955f03cd46605e4c6f65be35a19481ba5c1d2d71546be63eb9.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg3\mdl-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg3-static-buffer-build run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\neg3-static-buffer-build
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-mdl-neg3 (id 65292)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiMdlN3] windows driver cookie setup result = 0
+[user:KimiMdlN3] windows-driver-compat: DriverEntry execution failed
+[user:KimiMdlN3] windows driver guest RIP = 24632
+[user:KimiMdlN3] windows driver guest fault = 7
+[user:KimiMdlN3] windows driver entry NTSTATUS = 0
+[user:KimiMdlN3] windows StorPortInitialize rejection = 0
+[user:KimiMdlN3] StorPortInitialize reject reason = 0
+[user:KimiMdlN3] StorPortInitialize feature flags = 0
+[user:KimiMdlN3] StorPortInitialize SRB/address flags = 0
+[user:KimiMdlN3] StorPortInitialize ext sizes = 0
+[user:KimiMdlN3] StorPortInitialize access/map/booleans = 0
+[user:KimiMdlN3] windows driver guest state = 6
+[user:KimiMdlN3] windows driver runner exit status = 9
+Windows MDL non-pool static buffer build negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg4\mdl.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg4\mdl-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg4\mdl.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg4\driver-module-0000ff0d-2b97393be433276ba73d9572c5bd63d18837162e109c5f81d24aca770e0dfb14.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg4\mdl-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg4-free-pool-as-mdl run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\neg4-free-pool-as-mdl
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-mdl-neg4 (id 65293)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiMdlN4] windows driver cookie setup result = 0
+[user:KimiMdlN4] windows-driver-compat: DriverEntry execution failed
+[user:KimiMdlN4] windows driver guest RIP = 24611
+[user:KimiMdlN4] windows driver guest fault = 7
+[user:KimiMdlN4] windows driver entry NTSTATUS = 0
+[user:KimiMdlN4] windows StorPortInitialize rejection = 0
+[user:KimiMdlN4] StorPortInitialize reject reason = 0
+[user:KimiMdlN4] StorPortInitialize feature flags = 0
+[user:KimiMdlN4] StorPortInitialize SRB/address flags = 0
+[user:KimiMdlN4] StorPortInitialize ext sizes = 0
+[user:KimiMdlN4] StorPortInitialize access/map/booleans = 0
+[user:KimiMdlN4] windows driver guest state = 6
+[user:KimiMdlN4] windows driver runner exit status = 9
+Windows MDL IoFreeMdl non-MDL pool buffer negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg5\mdl.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg5\mdl-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg5\mdl.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg5\driver-module-0000ff0e-5472b6106aca6a3b313cc4b75e5047fc4fb99267f499701e306205d7a5011c88.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg5\mdl-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg5-unmap-nonpaged-mdl run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\neg5-unmap-nonpaged-mdl
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-mdl-neg5 (id 65294)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiMdlN5] windows driver cookie setup result = 0
+[user:KimiMdlN5] windows-driver-compat: DriverEntry execution failed
+[user:KimiMdlN5] windows driver guest RIP = 24646
+[user:KimiMdlN5] windows driver guest fault = 7
+[user:KimiMdlN5] windows driver entry NTSTATUS = 0
+[user:KimiMdlN5] windows StorPortInitialize rejection = 0
+[user:KimiMdlN5] StorPortInitialize reject reason = 0
+[user:KimiMdlN5] StorPortInitialize feature flags = 0
+[user:KimiMdlN5] StorPortInitialize SRB/address flags = 0
+[user:KimiMdlN5] StorPortInitialize ext sizes = 0
+[user:KimiMdlN5] StorPortInitialize access/map/booleans = 0
+[user:KimiMdlN5] windows driver guest state = 6
+[user:KimiMdlN5] windows driver runner exit status = 9
+Windows MDL MmUnmapLockedPages on nonpaged MDL negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg6\mdl.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg6\mdl-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg6\mdl.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg6\driver-module-0000ff0f-454cb4ec04d0f4b2c9ab050670ddbb4daeee6e8c7f090ca98387663aba37cce9.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg6\mdl-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg6-map-bugcheck-true run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\neg6-map-bugcheck-true
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-mdl-neg6 (id 65295)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiMdlN6] windows driver cookie setup result = 0
+[user:KimiMdlN6] windows-driver-compat: DriverEntry execution failed
+[user:KimiMdlN6] windows driver guest RIP = 24639
+[user:KimiMdlN6] windows driver guest fault = 7
+[user:KimiMdlN6] windows driver entry NTSTATUS = 0
+[user:KimiMdlN6] windows StorPortInitialize rejection = 0
+[user:KimiMdlN6] StorPortInitialize reject reason = 0
+[user:KimiMdlN6] StorPortInitialize feature flags = 0
+[user:KimiMdlN6] StorPortInitialize SRB/address flags = 0
+[user:KimiMdlN6] StorPortInitialize ext sizes = 0
+[user:KimiMdlN6] StorPortInitialize access/map/booleans = 0
+[user:KimiMdlN6] windows driver guest state = 6
+[user:KimiMdlN6] windows driver runner exit status = 9
+Windows MDL map BugCheckOnFailure TRUE fail-closed negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg7\mdl.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg7\mdl-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg7\mdl.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg7\driver-module-0000ff10-7bb6dd41c1032265f71101e047cb7f4ac6e40d4db921e601c40071a57926ed6b.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\pkg-neg7\mdl-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg7-map-usermode run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\mdl\20261225-185754-945\neg7-map-usermode
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-mdl-neg7 (id 65296)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiMdlN7] windows driver cookie setup result = 0
+[user:KimiMdlN7] windows-driver-compat: DriverEntry execution failed
+[user:KimiMdlN7] windows driver guest RIP = 24639
+[user:KimiMdlN7] windows driver guest fault = 7
+[user:KimiMdlN7] windows driver entry NTSTATUS = 0
+[user:KimiMdlN7] windows StorPortInitialize rejection = 0
+[user:KimiMdlN7] StorPortInitialize reject reason = 0
+[user:KimiMdlN7] StorPortInitialize feature flags = 0
+[user:KimiMdlN7] StorPortInitialize SRB/address flags = 0
+[user:KimiMdlN7] StorPortInitialize ext sizes = 0
+[user:KimiMdlN7] StorPortInitialize access/map/booleans = 0
+[user:KimiMdlN7] windows driver guest state = 6
+[user:KimiMdlN7] windows driver runner exit status = 9
+Windows MDL map UserMode fail-closed negative QEMU PASS
+
+--- STDERR ---

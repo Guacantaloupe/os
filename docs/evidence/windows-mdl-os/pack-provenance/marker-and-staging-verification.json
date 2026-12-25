@@ -1,0 +1,160 @@
+{
+  "note": "Offline source/marker/staging determinism verification only. Zero QEMU executed in this step.",
+  "all_ok": true,
+  "pos_marker_results": [
+    {
+      "marker": "driver-manager: accepted boot manifest manifest:driver:windows-mdl (id 65280)",
+      "ok": true,
+      "via": "manager.c format template + prior OS serial"
+    },
+    {
+      "marker": "windows MDL nonpaged build inline-sys-VA selfcheck PASS",
+      "ok": true,
+      "via": "windows_mdl_client.c literal"
+    },
+    {
+      "marker": "windows MDL IOCTL cycle IoFreeMdl keeps pool buffer alive PASS",
+      "ok": true,
+      "via": "windows_mdl_client.c literal"
+    },
+    {
+      "marker": "windows MDL KernelMode map no-bugcheck NULL fail-closed PASS",
+      "ok": true,
+      "via": "windows_mdl_client.c literal"
+    },
+    {
+      "marker": "windows MDL bad ioctl status = 3221225488",
+      "ok": true,
+      "via": "client pval label + SYS_DEBUG_U64 format + prior OS serial"
+    },
+    {
+      "marker": "windows MDL client: initial phase PASS",
+      "ok": true,
+      "via": "windows_mdl_client.c literal"
+    },
+    {
+      "marker": "windows-driver-compat: DriverUnload starting",
+      "ok": true,
+      "via": "in_src=True, in_prior_os_serial=True"
+    },
+    {
+      "marker": "windows-driver-compat: DriverUnload completed",
+      "ok": true,
+      "via": "in_src=True, in_prior_os_serial=True"
+    },
+    {
+      "marker": "windows-driver-compat: orderly stop completed",
+      "ok": true,
+      "via": "in_src=True, in_prior_os_serial=True"
+    },
+    {
+      "marker": "windows driver runner exit status = 0",
+      "ok": true,
+      "via": "in_src=True, in_prior_os_serial=True"
+    },
+    {
+      "marker": "driver-manager: started manifest 65280 (KimiMdl)",
+      "ok": true,
+      "via": "manager.c format template + prior OS serial"
+    },
+    {
+      "marker": "windows MDL test: post-restart IOCTL PASS",
+      "ok": true,
+      "via": "windows_mdl_client.c literal"
+    },
+    {
+      "marker": "windows MDL client: PASS",
+      "ok": true,
+      "via": "windows_mdl_client.c literal"
+    },
+    {
+      "marker": "windows real driver control test: PASS",
+      "ok": true,
+      "via": "windows_mdl_control_test.c literal"
+    },
+    {
+      "marker": "M9-OK",
+      "ok": true,
+      "via": "in_src=True, in_prior_os_serial=True"
+    },
+    {
+      "marker": "M10 driver isolation active",
+      "ok": true,
+      "via": "in_src=True, in_prior_os_serial=True"
+    }
+  ],
+  "neg_marker_results": [
+    {
+      "name": "KimiMdlN1",
+      "driver_id": 65290,
+      "manifest_tag": "manifest:driver:windows-mdl-neg1",
+      "staging_ok": true,
+      "prior_os_neg_format_empirical": true,
+      "ok": true
+    },
+    {
+      "name": "KimiMdlN2",
+      "driver_id": 65291,
+      "manifest_tag": "manifest:driver:windows-mdl-neg2",
+      "staging_ok": true,
+      "prior_os_neg_format_empirical": true,
+      "ok": true
+    },
+    {
+      "name": "KimiMdlN3",
+      "driver_id": 65292,
+      "manifest_tag": "manifest:driver:windows-mdl-neg3",
+      "staging_ok": true,
+      "prior_os_neg_format_empirical": true,
+      "ok": true
+    },
+    {
+      "name": "KimiMdlN4",
+      "driver_id": 65293,
+      "manifest_tag": "manifest:driver:windows-mdl-neg4",
+      "staging_ok": true,
+      "prior_os_neg_format_empirical": true,
+      "ok": true
+    },
+    {
+      "name": "KimiMdlN5",
+      "driver_id": 65294,
+      "manifest_tag": "manifest:driver:windows-mdl-neg5",
+      "staging_ok": true,
+      "prior_os_neg_format_empirical": true,
+      "ok": true
+    },
+    {
+      "name": "KimiMdlN6",
+      "driver_id": 65295,
+      "manifest_tag": "manifest:driver:windows-mdl-neg6",
+      "staging_ok": true,
+      "prior_os_neg_format_empirical": true,
+      "ok": true
+    },
+    {
+      "name": "KimiMdlN7",
+      "driver_id": 65296,
+      "manifest_tag": "manifest:driver:windows-mdl-neg7",
+      "staging_ok": true,
+      "prior_os_neg_format_empirical": true,
+      "ok": true
+    }
+  ],
+  "staging_all8_ok": true,
+  "sys_debug_log_buf_check": {
+    "max_pstr_plus_nul": 63,
+    "buf": 80,
+    "ok": true
+  },
+  "sys_debug_u64_label_check": {
+    "max_label_plus_nul": 29,
+    "buf": 64,
+    "ok": true
+  },
+  "ioctl_constants_and_lengths_ok": true,
+  "runner_elf_sha256": "a96613623d5839976ea2160e7aff1b9b86b338155428546fd5e55ee5601d5d27",
+  "runner_elf_deterministic_across_three_packages": true,
+  "fixture_positive_sha256": "77ccdebe49a38197ae58b39311ae0465a4017997cb3333da86f6103c76b677eb",
+  "prior_empirical_serial_used": "C:\\Users\\scree\\Desktop\\os-kimi-win-r14\\build\\windows-ext-work-item-qemu\\20261225-104031-756\\positive\\serial.log"
+}

@@ -1,0 +1,43 @@
+label: null run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\real-drivers\20261225-190518-559\null
+bad=False missing=0 orderErr=
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+driver-manager: accepted boot manifest manifest:driver:windows-real-null (id 65060)
+driver-manager: accepted boot manifest manifest:driver:windows-real-null-client (id 65061)
+Linux /dev/null contract: PASS
+Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-real-null] windows real Null client: starting
+[user:Null] windows driver cookie setup result = 1
+[user:Null] windows-driver-compat: DriverEntry completed; guest isolated
+[user:Null] windows-driver-compat: endpoint request service active
+[user:win-real-null] windows real Null device count = 1
+[user:win-real-null] windows real Null test: WRITE/READ/QUERY_INFORMATION PASS
+[user:win-real-null] windows real Null IOCTL unregistered major status = 3221225488
+[user:win-real-null] windows real Null test: unregistered IOCTL and session survival PASS
+[user:win-real-null] windows real Null test: OPEN_NAMED direct \Device\Null PASS
+[user:win-real-null] windows real Null no symlink OPEN_NAMED status = 3221225524
+[user:win-real-null] windows real Null test: no fabricated DosDevices symlink PASS
+[user:win-real-null] windows real Null client: initial phase PASS
+[user:win-real-null] windows real Null client: session left open
+driver-manager: orderly stop requested for Null (id 65060)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:Null] windows-driver-compat: manager requested orderly stop
+[user:Null] windows-driver-compat: DriverUnload starting
+[user:win-real-null] windows real Null client: old session invalidated
+[user:Null] windows-driver-compat: DriverUnload completed
+[user:Null] windows-driver-compat: orderly stop completed
+[user:Null] windows driver runner exit status = 0
+driver-manager: started manifest 65060 (Null)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:Null] windows driver cookie setup result = 1
+[user:Null] windows-driver-compat: DriverEntry completed; guest isolated
+[user:Null] windows-driver-compat: endpoint request service active
+[user:win-real-null] windows real Null test: post-restart OPEN_NAMED PASS
+[user:win-real-null] windows real Null client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS

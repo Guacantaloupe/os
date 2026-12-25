@@ -1,0 +1,106 @@
+source: tests/fixtures/windows_mdl_driver.c
+
+variant wdm_mdl audit: wdm_mdl.sys: 10 imports; 10 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmBuildMdlForNonPagedPool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmMapLockedPagesSpecifyCache: registered import; runtime semantics remain profile-limited
+variant wdm_mdl sha256: 77ccdebe49a38197ae58b39311ae0465a4017997cb3333da86f6103c76b677eb
+
+variant wdm_mdl_neg1 audit: wdm_mdl_neg1.sys: 10 imports; 10 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmBuildMdlForNonPagedPool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmMapLockedPagesSpecifyCache: registered import; runtime semantics remain profile-limited
+variant wdm_mdl_neg1 sha256: 421d0134bcccf4e9df5d78dfd9a60f10d2082be40fb37e4600dafc1e68a2bd49
+
+variant wdm_mdl_neg2 audit: wdm_mdl_neg2.sys: 10 imports; 10 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmBuildMdlForNonPagedPool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmMapLockedPagesSpecifyCache: registered import; runtime semantics remain profile-limited
+variant wdm_mdl_neg2 sha256: b6e719ba592044573b35296f2554a74b4ff06d4ca098f2cec01f75eafb510db3
+
+variant wdm_mdl_neg3 audit: wdm_mdl_neg3.sys: 10 imports; 10 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmBuildMdlForNonPagedPool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmMapLockedPagesSpecifyCache: registered import; runtime semantics remain profile-limited
+variant wdm_mdl_neg3 sha256: 0f2ccb5dd1ce11955f03cd46605e4c6f65be35a19481ba5c1d2d71546be63eb9
+
+variant wdm_mdl_neg4 audit: wdm_mdl_neg4.sys: 10 imports; 10 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmBuildMdlForNonPagedPool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmMapLockedPagesSpecifyCache: registered import; runtime semantics remain profile-limited
+variant wdm_mdl_neg4 sha256: 2b97393be433276ba73d9572c5bd63d18837162e109c5f81d24aca770e0dfb14
+
+variant wdm_mdl_neg5 audit: wdm_mdl_neg5.sys: 11 imports; 11 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmBuildMdlForNonPagedPool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmMapLockedPagesSpecifyCache: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmUnmapLockedPages: registered import; runtime semantics remain profile-limited
+variant wdm_mdl_neg5 sha256: 5472b6106aca6a3b313cc4b75e5047fc4fb99267f499701e306205d7a5011c88
+
+variant wdm_mdl_neg6 audit: wdm_mdl_neg6.sys: 10 imports; 10 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmBuildMdlForNonPagedPool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmMapLockedPagesSpecifyCache: registered import; runtime semantics remain profile-limited
+variant wdm_mdl_neg6 sha256: 454cb4ec04d0f4b2c9ab050670ddbb4daeee6e8c7f090ca98387663aba37cce9
+
+variant wdm_mdl_neg7 audit: wdm_mdl_neg7.sys: 10 imports; 10 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeMdl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmBuildMdlForNonPagedPool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmMapLockedPagesSpecifyCache: registered import; runtime semantics remain profile-limited
+variant wdm_mdl_neg7 sha256: 7bb6dd41c1032265f71101e047cb7f4ac6e40d4db921e601c40071a57926ed6b

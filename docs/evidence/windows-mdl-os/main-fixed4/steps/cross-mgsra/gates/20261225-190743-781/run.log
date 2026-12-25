@@ -1,0 +1,23 @@
+label: mgsra run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\mgsra\20261225-190743-781
+bad=False missing=0 orderErr= entryCount=2
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWdmMgsra] windows driver cookie setup result = 0
+[user:KimiWdmMgsra] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmMgsra] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for KimiWdmMgsra (id 65120)
+[user:KimiWdmMgsra] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWdmMgsra] windows-driver-compat: DriverUnload starting
+[user:KimiWdmMgsra] windows-driver-compat: DriverUnload completed
+[user:KimiWdmMgsra] windows-driver-compat: orderly stop completed
+[user:KimiWdmMgsra] windows driver runner exit status = 0
+driver-manager: started manifest 65120 (KimiWdmMgsra)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWdmMgsra] windows driver cookie setup result = 0
+[user:KimiWdmMgsra] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmMgsra] windows-driver-compat: endpoint request service active
+[user:windows-driver-stop-test] windows real driver control test: PASS
