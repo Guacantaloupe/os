@@ -1,0 +1,5 @@
+Built Windows WDM PE32+ Native lifecycle fixture: C:\Users\scree\Desktop\os-kimi-win-r15\build\windows-wdm-lifecycle-fixture\wdm_lifecycle.sys
+SHA-256: 3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284
+Build log: C:\Users\scree\Desktop\os-kimi-win-r15\build\windows-wdm-lifecycle-fixture\build.log
+PASS HOST MODEL WDM lifecycle fixture: PE32+/imports, named device + extension, CREATE/IOCTL/error paths/CLEANUP/CLOSE, DriverUnload/IoDeleteDevice (not OS evidence)
+WDM lifecycle HOST model checks passed (not OS runtime evidence)

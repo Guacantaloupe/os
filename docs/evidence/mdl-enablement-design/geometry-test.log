@@ -1,0 +1,5 @@
+PASS MDL alias map/unmap x3 cycle on non-page-aligned ByteOffset=0x120 (same VA reuse, backing preserved)
+PASS MDL MdlMappingNoWrite READ-only alias write denied and unmap clean
+PASS MDL map_span > backing block size rejected (size <= allocation->size enforced)
+PASS MDL backing freed after all unmaps with zero residual alias or heap blocks
+ALL MDL enablement geometry Host checks passed (design validation only, not OS evidence)

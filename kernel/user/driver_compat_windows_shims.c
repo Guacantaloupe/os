@@ -165,7 +165,21 @@
 #define WINDOWS_IRP_STACK_COUNT_OFFSET 0x42U
 #define WINDOWS_IRP_CURRENT_LOCATION_OFFSET 0x43U
 #define WINDOWS_IRP_SYSTEM_BUFFER_OFFSET 0x18U
+#define WINDOWS_IRP_MDL_ADDRESS_OFFSET 0x08U
 #define WINDOWS_IRP_CURRENT_STACK_OFFSET 0xB8U
+#define WINDOWS_MDL_HEADER_SIZE 48U
+#define WINDOWS_MDL_TRAILER_SIZE 32U
+#define WINDOWS_MDL_PAGE_SIZE 4096U
+#define WINDOWS_MDL_PAGE_MASK 0xFFFULL
+#define WINDOWS_MDL_POOL_TAG 0x544C4449U /* 'IDLT' */
+#define WINDOWS_MDL_TRAILER_MAGIC 0x544C444DU /* 'MDLT' */
+#define WINDOWS_MDL_STATE_ALLOCATED 1U
+#define WINDOWS_MDL_STATE_NONPAGED 2U
+#define WINDOWS_MDL_MAX_CHAIN 32U
+#define WINDOWS_MDL_FLAG_MAPPED_TO_SYSTEM_VA 0x0001U
+#define WINDOWS_MDL_FLAG_PAGES_LOCKED 0x0002U
+#define WINDOWS_MDL_FLAG_SOURCE_IS_NONPAGED_POOL 0x0004U
+#define WINDOWS_MDL_FLAG_PARTIAL 0x0010U
 #define WINDOWS_IO_STACK_LOCATION_SIZE 0x48U
 #define WINDOWS_IO_STACK_MAJOR_OFFSET 0x00U
 #define WINDOWS_IO_STACK_DEVICE_OFFSET 0x28U
@@ -2052,6 +2066,19 @@ static int windows_storport_pool_allocation_remove(
     return 0;
 }
 
+static int windows_mdl_is_pool_block(
+    const driver_compat_x64_instance_t *guest, uint64_t address) {
+    if (!guest || !address || address > UINT32_MAX ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return 0;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        if (guest->heap_allocations[i].guest_offset == (uint32_t)address &&
+            guest->heap_allocations[i].allocation_tag == WINDOWS_MDL_POOL_TAG)
+            return 1;
+    }
+    return 0;
+}
+
 static int shim_ex_free_pool_with_tag(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -2060,6 +2087,8 @@ static int shim_ex_free_pool_with_tag(
     driver_compat_windows_driver_context_t *context =
         windows_call_driver_context(operation_context);
     *return_value = 0;
+    if (windows_mdl_is_pool_block(guest, address))
+        return -1;
     if (context && windows_storport_pool_allocation_find(
                        context, address, 0))
         return -1;
@@ -2157,6 +2186,8 @@ static int shim_ex_free_pool(
     driver_compat_windows_driver_context_t *context =
         windows_call_driver_context(operation_context);
     *return_value = 0;
+    if (windows_mdl_is_pool_block(guest, address))
+        return -1;
     if (context && windows_storport_pool_allocation_find(
                        context, address, 0))
         return -1;
@@ -6127,6 +6158,445 @@ static int shim_ex_queue_work_item(
     entry->queue_order = ++context->work_item_queue_order;
     entry->queued = 1U;
     return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+typedef struct {
+    uint64_t linked_irp;
+    uint64_t orig_vaddr;
+    uint32_t block_size;
+    uint32_t trailer_off;
+    uint32_t mdl_bytes;
+    uint32_t orig_byte_count;
+    uint32_t state;
+    uint8_t header[WINDOWS_MDL_HEADER_SIZE];
+} windows_mdl_info_t;
+
+/* Validates a live IoAllocateMdl pool block via host-owned heap_allocations
+ * (exact base + dedicated pool tag) plus a 32-byte private trailer stored
+ * beyond guest-visible MDL.Size (after the PFN array, never overlapping it).
+ * Guest-writable Size/ByteCount/StartVa/ByteOffset must match trailer values. */
+static int windows_mdl_load_live(
+    const driver_compat_x64_instance_t *guest, uint64_t mdl_addr,
+    windows_mdl_info_t *info_out) {
+    if (!guest || !info_out || !mdl_addr || (mdl_addr & 15U) ||
+        mdl_addr > UINT32_MAX ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return -1;
+    *info_out = (windows_mdl_info_t){0};
+    uint32_t index = guest->heap_allocation_count;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        if (guest->heap_allocations[i].guest_offset == (uint32_t)mdl_addr) {
+            index = i;
+            break;
+        }
+    }
+    if (index >= guest->heap_allocation_count ||
+        guest->heap_allocations[index].allocation_tag != WINDOWS_MDL_POOL_TAG)
+        return -1;
+
+    uint32_t block_size = guest->heap_allocations[index].size;
+    if (block_size < WINDOWS_MDL_HEADER_SIZE + WINDOWS_MDL_TRAILER_SIZE ||
+        block_size > 8192U || (block_size & 15U) ||
+        mdl_addr > UINT64_MAX - block_size ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, mdl_addr, block_size, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, mdl_addr, block_size, DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return -1;
+
+    uint8_t trailer[WINDOWS_MDL_TRAILER_SIZE];
+    uint32_t trailer_off = block_size - WINDOWS_MDL_TRAILER_SIZE;
+    if (driver_compat_x64_guest_copy_from(
+            guest, mdl_addr, info_out->header, sizeof(info_out->header)) != 0 ||
+        driver_compat_x64_guest_copy_from(
+            guest, mdl_addr + trailer_off, trailer, sizeof(trailer)) != 0)
+        return -1;
+
+    if (read_u32(trailer) != WINDOWS_MDL_TRAILER_MAGIC)
+        return -1;
+    uint32_t state = read_u32(trailer + 4U);
+    if (state != WINDOWS_MDL_STATE_ALLOCATED && state != WINDOWS_MDL_STATE_NONPAGED)
+        return -1;
+    uint32_t mdl_bytes = read_u32(trailer + 28U);
+    if (mdl_bytes < WINDOWS_MDL_HEADER_SIZE || (mdl_bytes & 7U) ||
+        mdl_bytes > trailer_off || (trailer_off - mdl_bytes) >= 16U ||
+        read_u16(info_out->header + 8U) != mdl_bytes ||
+        read_u64(info_out->header + 16U) != 0U)
+        return -1;
+
+    uint64_t orig_vaddr = read_u64(trailer + 16U);
+    uint32_t orig_byte_count = read_u32(trailer + 24U);
+    if (!orig_byte_count || orig_byte_count > WINDOWS_IO_BUFFER_LIMIT ||
+        orig_vaddr > UINT64_MAX - orig_byte_count ||
+        read_u32(info_out->header + 40U) != orig_byte_count ||
+        read_u64(info_out->header + 32U) != (orig_vaddr & ~WINDOWS_MDL_PAGE_MASK) ||
+        read_u32(info_out->header + 44U) !=
+            (uint32_t)(orig_vaddr & WINDOWS_MDL_PAGE_MASK))
+        return -1;
+
+    info_out->linked_irp = read_u64(trailer + 8U);
+    info_out->orig_vaddr = orig_vaddr;
+    info_out->block_size = block_size;
+    info_out->trailer_off = trailer_off;
+    info_out->mdl_bytes = mdl_bytes;
+    info_out->orig_byte_count = orig_byte_count;
+    info_out->state = state;
+    return 0;
+}
+
+static int windows_mdl_write_trailer(
+    const driver_compat_x64_instance_t *guest, uint64_t mdl_addr,
+    const windows_mdl_info_t *info, uint32_t state, uint64_t linked_irp) {
+    uint8_t trailer[WINDOWS_MDL_TRAILER_SIZE] = {0};
+    write_u32(trailer + 0U, WINDOWS_MDL_TRAILER_MAGIC);
+    write_u32(trailer + 4U, state);
+    write_u64(trailer + 8U, linked_irp);
+    write_u64(trailer + 16U, info->orig_vaddr);
+    write_u32(trailer + 24U, info->orig_byte_count);
+    write_u32(trailer + 28U, info->mdl_bytes);
+    return driver_compat_x64_guest_copy_to(
+        guest, mdl_addr + info->trailer_off, trailer, sizeof(trailer));
+}
+
+static int windows_mdl_irp_validate(
+    const driver_compat_x64_instance_t *guest, uint64_t irp_addr) {
+    uint8_t hdr[16];
+    if (!irp_addr || (irp_addr & 7U) ||
+        irp_addr > UINT32_MAX - WINDOWS_IRP_SIZE ||
+        windows_mdl_is_pool_block(guest, irp_addr) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, irp_addr, WINDOWS_IRP_SIZE, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, irp_addr, WINDOWS_IRP_SIZE, DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_from(guest, irp_addr, hdr, sizeof(hdr)) != 0 ||
+        read_u16(hdr) != WINDOWS_IRP_TYPE)
+        return -1;
+    return 0;
+}
+
+/* Walks Irp->MdlAddress chain (bounded, every node verified as a live model
+ * MDL block) and returns tail node and length. Returns 0 even if head==0. */
+static int windows_mdl_irp_chain_tail(
+    const driver_compat_x64_instance_t *guest, uint64_t irp_addr,
+    uint64_t *tail_out, uint32_t *length_out) {
+    uint64_t cur = 0;
+    if (read_guest_u64(guest, irp_addr + WINDOWS_IRP_MDL_ADDRESS_OFFSET, &cur) != 0)
+        return -1;
+    uint64_t tail = 0;
+    uint32_t count = 0;
+    while (cur) {
+        windows_mdl_info_t node_info;
+        if (count >= WINDOWS_MDL_MAX_CHAIN ||
+            windows_mdl_load_live(guest, cur, &node_info) != 0)
+            return -1;
+        ++count;
+        tail = cur;
+        cur = read_u64(node_info.header); /* MDL.Next @0 */
+    }
+    *tail_out = tail;
+    *length_out = count;
+    return 0;
+}
+
+/* IoAllocateMdl (PMDL): builds real 48-byte MDL header + PFN array + private
+ * trailer in pool. Does not touch the described VirtualAddress buffer. */
+static int shim_io_allocate_mdl(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+
+    uint64_t vaddr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t length = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t sec = (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_R8] & 0xFFU);
+    uint32_t quota = (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_R9] & 0xFFU);
+    uint64_t irp_addr = 0U;
+    if (windows_argument(guest, 4U, &irp_addr) != 0)
+        return -1;
+
+    if (!length || vaddr > UINT64_MAX - length ||
+        sec > 1U || quota != 0U || (sec && !irp_addr))
+        return -1; /* Violates documented driver parameter rules. */
+    /* Model bounded allocation ceiling returns NULL like pool exhaustion. */
+    if (length > WINDOWS_IO_BUFFER_LIMIT) return 0;
+
+    uint64_t tail_node = 0U;
+    uint32_t chain_len = 0U;
+    if (irp_addr) {
+        if (windows_mdl_irp_validate(guest, irp_addr) != 0)
+            return -1;
+        if (sec) {
+            if (windows_mdl_irp_chain_tail(
+                    guest, irp_addr, &tail_node, &chain_len) != 0 ||
+                !tail_node || chain_len >= WINDOWS_MDL_MAX_CHAIN)
+                return -1;
+        }
+    }
+
+    uint32_t pages = (uint32_t)(((vaddr & WINDOWS_MDL_PAGE_MASK) + length +
+                                 WINDOWS_MDL_PAGE_SIZE - 1U) >>
+                                12U);
+    uint32_t mdl_bytes = WINDOWS_MDL_HEADER_SIZE + pages * 8U;
+    uint32_t trailer_off = (mdl_bytes + 15U) & ~15U;
+    uint32_t alloc_size = trailer_off + WINDOWS_MDL_TRAILER_SIZE;
+
+    uint64_t mdl_addr = 0U;
+    int allocated = driver_compat_x64_guest_heap_alloc_tagged(
+        guest, alloc_size, WINDOWS_MDL_POOL_TAG, &mdl_addr);
+    if (allocated < 0) return -1;
+    if (allocated != 0 || !mdl_addr) return 0; /* Return NULL on exhaustion. */
+
+    uint8_t hdr[WINDOWS_MDL_HEADER_SIZE] = {0};
+    write_u64(hdr + 0U, 0U);                         /* Next */
+    write_u16(hdr + 8U, (uint16_t)mdl_bytes);        /* Size (header + PFNs) */
+    write_u16(hdr + 10U, 0U);                       /* MdlFlags (pool MDL) */
+    write_u64(hdr + 16U, 0U);                       /* Process = NULL */
+    write_u64(hdr + 24U, 0U);                       /* MappedSystemVa = NULL */
+    write_u64(hdr + 32U, vaddr & ~WINDOWS_MDL_PAGE_MASK); /* StartVa */
+    write_u32(hdr + 40U, length);                   /* ByteCount */
+    write_u32(hdr + 44U, (uint32_t)(vaddr & WINDOWS_MDL_PAGE_MASK)); /* ByteOffset */
+
+    windows_mdl_info_t info = {0};
+    info.trailer_off = trailer_off;
+    info.orig_vaddr = vaddr;
+    info.orig_byte_count = length;
+    info.mdl_bytes = mdl_bytes;
+
+    int ok = driver_compat_x64_guest_copy_to(
+        guest, mdl_addr, hdr, sizeof(hdr)) == 0 &&
+        windows_mdl_write_trailer(
+            guest, mdl_addr, &info, WINDOWS_MDL_STATE_ALLOCATED,
+            irp_addr) == 0;
+    if (ok && irp_addr) {
+        if (!sec)
+            ok = write_guest_u64(
+                guest, irp_addr + WINDOWS_IRP_MDL_ADDRESS_OFFSET,
+                mdl_addr) == 0;
+        else
+            ok = write_guest_u64(guest, tail_node + 0U, mdl_addr) == 0;
+    }
+    if (!ok) {
+        (void)driver_compat_x64_guest_heap_free_tagged(
+            guest, mdl_addr, WINDOWS_MDL_POOL_TAG);
+        return -1;
+    }
+    *return_value = mdl_addr;
+    return 0;
+}
+
+/* IoFreeMdl (VOID): frees ONLY this IoAllocateMdl MDL block, unlinks it from a
+ * linked IRP chain if still present. Rejects mapped/partial/probe-locked MDLs
+ * and non-MDL/foreign/stale pointers before touching pool state. Never frees
+ * chained MDLs or the buffer described by the MDL. */
+static int shim_io_free_mdl(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+
+    uint64_t mdl_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    windows_mdl_info_t info;
+    if (windows_mdl_load_live(guest, mdl_addr, &info) != 0)
+        return -1;
+    uint16_t flags = read_u16(info.header + 10U);
+    if (flags & (WINDOWS_MDL_FLAG_MAPPED_TO_SYSTEM_VA |
+                 WINDOWS_MDL_FLAG_PARTIAL |
+                 WINDOWS_MDL_FLAG_PAGES_LOCKED))
+        return -1;
+
+    if (info.linked_irp) {
+        if (windows_mdl_irp_validate(guest, info.linked_irp) != 0)
+            return -1;
+        uint64_t cur = 0U;
+        if (read_guest_u64(
+                guest, info.linked_irp + WINDOWS_IRP_MDL_ADDRESS_OFFSET,
+                &cur) != 0)
+            return -1;
+        uint64_t prev = 0U;
+        uint32_t walked = 0U;
+        while (cur) {
+            windows_mdl_info_t node_info;
+            if (walked++ >= WINDOWS_MDL_MAX_CHAIN ||
+                windows_mdl_load_live(guest, cur, &node_info) != 0)
+                return -1;
+            uint64_t next = read_u64(node_info.header);
+            if (cur == mdl_addr) {
+                if (prev) {
+                    if (write_guest_u64(guest, prev + 0U, next) != 0) return -1;
+                } else if (write_guest_u64(
+                               guest, info.linked_irp +
+                                   WINDOWS_IRP_MDL_ADDRESS_OFFSET,
+                               next) != 0) {
+                    return -1;
+                }
+                break;
+            }
+            prev = cur;
+            cur = next;
+        }
+    }
+
+    if (driver_compat_x64_guest_heap_free_tagged(
+            guest, mdl_addr, WINDOWS_MDL_POOL_TAG) != 0)
+        return -1;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+/* MmBuildMdlForNonPagedPool (VOID): official contract maps pages that are
+ * ALREADY in nonpaged system memory. Sets MDL_SOURCE_IS_NONPAGED_POOL (and
+ * leaves MDL_PAGES_LOCKED / MDL_MAPPED_TO_SYSTEM_VA clear per WDK), sets
+ * MappedSystemVa = StartVa + ByteOffset (= original VirtualAddress), so WDK
+ * inline MmGetSystemAddressForMdlSafe returns the real buffer VA directly.
+ * No copy, no fake mapping, buffer bytes untouched. */
+static int shim_mm_build_mdl_for_nonpaged_pool(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+
+    uint64_t mdl_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    windows_mdl_info_t info;
+    if (windows_mdl_load_live(guest, mdl_addr, &info) != 0 ||
+        info.state != WINDOWS_MDL_STATE_ALLOCATED)
+        return -1;
+    uint16_t flags = read_u16(info.header + 10U);
+    if (flags & (WINDOWS_MDL_FLAG_PAGES_LOCKED |
+                 WINDOWS_MDL_FLAG_MAPPED_TO_SYSTEM_VA |
+                 WINDOWS_MDL_FLAG_SOURCE_IS_NONPAGED_POOL |
+                 WINDOWS_MDL_FLAG_PARTIAL))
+        return -1;
+
+    uint64_t start = info.orig_vaddr;
+    uint64_t end = start + info.orig_byte_count;
+    if (start > UINT32_MAX || end > (uint64_t)UINT32_MAX + 1ULL ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return -1;
+    int in_pool = 0;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        uint64_t bs = guest->heap_allocations[i].guest_offset;
+        uint64_t be = bs + guest->heap_allocations[i].size;
+        if (start < bs || end > be)
+            continue;
+        if (guest->heap_allocations[i].allocation_tag == WINDOWS_MDL_POOL_TAG)
+            return -1; /* MDL must describe target buffer, not another MDL block */
+        if (guest->heap_allocations[i].allocation_tag ==
+                WINDOWS_DEVICE_OBJECT_POOL_TAG &&
+            start < bs + WINDOWS_DEVICE_OBJECT_SIZE)
+            return -1;
+        in_pool = 1;
+        break;
+    }
+    if (!in_pool)
+        return -1; /* Excludes stack, static .data and freed/non-pool memory. */
+    if (context->driver_object &&
+        start < context->driver_object + WINDOWS_DRIVER_OBJECT_SIZE &&
+        context->driver_object < end)
+        return -1;
+
+    /* Note: heap_allocations does not distinguish NonPaged vs Paged pool type
+     * (documented model boundary, same as R13/R14 storage checks). PFN array
+     * is left zero: flat DBT guest RAM has no physical PFN database and these
+     * model PFNs are never valid DMA bus addresses. */
+    write_u64(info.header + 16U, 0U); /* Process = NULL */
+    write_u64(info.header + 24U, start); /* StartVa + ByteOffset == orig_vaddr */
+    write_u16(info.header + 10U, (uint16_t)(flags |
+        WINDOWS_MDL_FLAG_SOURCE_IS_NONPAGED_POOL));
+
+    if (driver_compat_x64_guest_copy_to(
+            guest, mdl_addr, info.header, sizeof(info.header)) != 0 ||
+        windows_mdl_write_trailer(
+            guest, mdl_addr, &info, WINDOWS_MDL_STATE_NONPAGED,
+            info.linked_irp) != 0)
+        return -1;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+/* MmMapLockedPagesSpecifyCache (PVOID, 6 args): fail-closed. This model does
+ * NOT create additional system-space or user-space mappings (MS Learn forbids
+ * KernelMode remap of MmBuildMdlForNonPagedPool MDLs; UserMode requires a user
+ * process VA space and SEH raise semantics). For KernelMode + BugCheckOnFailure
+ * == FALSE returns NULL exactly per official failure contract; for
+ * BugCheckOnFailure != 0 (official bugcheck) or UserMode (official SEH raise)
+ * fails closed via hostcall rejection (-1), never returning a fake/copy VA. */
+static int shim_mm_map_locked_pages_specify_cache(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context) return -1;
+
+    uint64_t mdl_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t access_mode = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t cache_type = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t bugcheck_arg = 0U, priority_arg = 0U, requested_addr = 0U;
+    if (windows_argument(guest, 3U, &requested_addr) != 0 ||
+        windows_argument(guest, 4U, &bugcheck_arg) != 0 ||
+        windows_argument(guest, 5U, &priority_arg) != 0)
+        return -1;
+    (void)requested_addr;
+    uint32_t bugcheck_on_failure = (uint32_t)bugcheck_arg;
+    uint32_t priority = (uint32_t)priority_arg;
+
+    windows_mdl_info_t info;
+    if (windows_mdl_load_live(guest, mdl_addr, &info) != 0)
+        return -1;
+    if (access_mode != 0U && access_mode != 1U)
+        return -1; /* KPROCESSOR_MODE: only KernelMode(0) or UserMode(1). */
+    if (access_mode == 0U) {
+        if (context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+            return -1;
+    } else if (context->current_irql > 1U) {
+        return -1; /* UserMode IRQL <= APC_LEVEL (1). */
+    }
+    if (cache_type >= 6U) /* MmMaximumCacheType == 6 in WDK. */
+        return -1;
+    if ((priority & ~(0xC0000000U | 0x0000FFFFU)) != 0U)
+        return -1; /* Only MdlMappingNoWrite / MdlMappingNoExecute allowed. */
+    uint32_t base_priority = priority & 0xFFFFU;
+    if (base_priority != 0U && base_priority != 16U && base_priority != 32U)
+        return -1; /* Low=0, Normal=16, High=32. */
+
+    if (access_mode == 0U) {
+        if (bugcheck_on_failure == 0U) {
+            *return_value = 0U; /* Official failure return NULL. */
+            return 0;
+        }
+        return -1; /* BugCheckOnFailure != 0: refuse fault injection into host. */
+    }
+    return -1; /* UserMode: official failure is SEH exception, not NULL return. */
+}
+
+/* MmUnmapLockedPages (VOID): fail-closed. Model creates zero unmap-capable
+ * mappings; on nonpaged-pool MDLs unmapping is explicitly illegal per MS Learn.
+ * Never returns fake success, never frees or alters underlying pool storage. */
+static int shim_mm_unmap_locked_pages(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+    windows_mdl_info_t info;
+    if (windows_mdl_load_live(guest, guest->gpr[DRIVER_COMPAT_X64_RDX], &info) != 0)
+        return -1;
+    (void)guest->gpr[DRIVER_COMPAT_X64_RCX]; /* BaseAddress: never mapped here. */
+    return -1;
 }
 
 int driver_compat_windows_shim_work_item_take_next(
@@ -10726,6 +11196,22 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
     {"ExQueueWorkItem", sizeof("ExQueueWorkItem") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_EX_QUEUE_WORK_ITEM,
      shim_ex_queue_work_item},
+    {"IoAllocateMdl", sizeof("IoAllocateMdl") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_ALLOCATE_MDL,
+     shim_io_allocate_mdl},
+    {"IoFreeMdl", sizeof("IoFreeMdl") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_FREE_MDL,
+     shim_io_free_mdl},
+    {"MmBuildMdlForNonPagedPool", sizeof("MmBuildMdlForNonPagedPool") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_BUILD_MDL_FOR_NONPAGED_POOL,
+     shim_mm_build_mdl_for_nonpaged_pool},
+    {"MmMapLockedPagesSpecifyCache",
+     sizeof("MmMapLockedPagesSpecifyCache") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_MAP_LOCKED_PAGES_SPECIFY_CACHE,
+     shim_mm_map_locked_pages_specify_cache},
+    {"MmUnmapLockedPages", sizeof("MmUnmapLockedPages") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_UNMAP_LOCKED_PAGES,
+     shim_mm_unmap_locked_pages},
 };
 
 /* Only profile entries with an explicitly reviewed no-op/failure-shaped

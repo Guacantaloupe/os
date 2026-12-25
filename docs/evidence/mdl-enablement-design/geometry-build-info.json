@@ -1,0 +1,11 @@
+{
+  "compiler": "C:\\mingw64\\bin\\gcc.exe -std=c11 -O2 -Wall -Wextra -Werror -Ikernel/user -Ikernel/include",
+  "linked_dbt_source": "C:\\Users\\scree\\Desktop\\os-kimi-dbt-alias\\kernel\\user\\driver_compat_dbt.c",
+  "linked_dbt_worktree_commit": "def60b928ead2a2cd0751cdad034b29096ed0f71",
+  "linked_dbt_source_sha256": "416d4fc483f0e8c7f58b7b62b9cad0e34079208a51d3aae739b50bcf154cbaad",
+  "test_source_sha256": "305af64d273028884057b4b8c5d56f998af616cec799aea88bb870c480226b18",
+  "test_binary_sha256": "b80efafb28f26ad84917505a7eae1efcaa608902028453ba9f30503e433ef930",
+  "run_exit_code": 0,
+  "os_qemu_run": false,
+  "note": "Host DBT geometry verification only; not OS evidence and not production enablement."
+}
