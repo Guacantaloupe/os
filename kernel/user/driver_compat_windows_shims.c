@@ -3671,6 +3671,70 @@ static int shim_etw_write_transfer(
     return 0;
 }
 
+static int shim_mm_get_system_routine_address(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t name_addr = guest ? guest->gpr[DRIVER_COMPAT_X64_RCX] : 0U;
+    windows_guest_unicode_string_t us;
+    uint8_t raw[64];
+    uint16_t units[32];
+    uint32_t target_shim_id = 0;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    if (!context || context->current_irql != 0U) return 0;
+    if (!name_addr || read_guest_unicode_string(guest, name_addr, &us) != 0)
+        return 0;
+    if (!us.length || (us.length & 1U) || us.length > us.maximum_length ||
+        us.length > sizeof(raw)) return 0;
+    if (!us.buffer || (us.buffer & 1U) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, us.buffer, us.length, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, us.buffer, raw, us.length) != 0)
+        return 0;
+    uint32_t count = (uint32_t)us.length / 2U;
+    for (uint32_t i = 0; i < count; ++i) units[i] = read_u16(raw + i * 2U);
+
+    static const uint16_t rtl_get_version_units[13] = {
+        'R', 't', 'l', 'G', 'e', 't', 'V', 'e', 'r', 's', 'i', 'o', 'n',
+    };
+    static const uint16_t ke_get_current_irql_units[16] = {
+        'K', 'e', 'G', 'e', 't', 'C', 'u', 'r', 'r',
+        'e', 'n', 't', 'I', 'r', 'q', 'l',
+    };
+    if (count == 13U) {
+        uint32_t match = 1U;
+        for (uint32_t i = 0; i < 13U; ++i)
+            if (units[i] != rtl_get_version_units[i]) match = 0U;
+        if (match) target_shim_id = DRIVER_COMPAT_WINDOWS_SHIM_RTL_GET_VERSION;
+    } else if (count == 16U) {
+        uint32_t match = 1U;
+        for (uint32_t i = 0; i < 16U; ++i)
+            if (units[i] != ke_get_current_irql_units[i]) match = 0U;
+        if (match) target_shim_id = DRIVER_COMPAT_WINDOWS_SHIM_KE_GET_CURRENT_IRQL;
+    }
+    if (!target_shim_id) return 0;
+
+    uint32_t found = guest->hostcall_count;
+    if (found > DRIVER_COMPAT_X64_HOSTCALL_MAX)
+        found = DRIVER_COMPAT_X64_HOSTCALL_MAX;
+    for (uint32_t i = 0; i < found; ++i)
+        if (guest->hostcall_ids[i] == target_shim_id) {
+            if (!guest->hostcall_thunk_start) return 0;
+            uint64_t thunk_addr =
+                guest->hostcall_thunk_start +
+                (uint64_t)i * DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
+            if (thunk_addr >= guest->code_size || thunk_addr > UINT32_MAX ||
+                !driver_compat_x64_is_verified_entry(guest, thunk_addr))
+                return 0;
+            *return_value = thunk_addr;
+            return 0;
+        }
+    return 0;
+}
+
 static int shim_io_create_symbolic_link(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -9144,6 +9208,10 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
     {"EtwSetInformation", sizeof("EtwSetInformation") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_ETW_SET_INFORMATION,
      shim_etw_set_information},
+    {"MmGetSystemRoutineAddress",
+     sizeof("MmGetSystemRoutineAddress") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_GET_SYSTEM_ROUTINE_ADDRESS,
+     shim_mm_get_system_routine_address},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
