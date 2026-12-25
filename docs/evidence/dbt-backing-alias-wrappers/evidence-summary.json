@@ -1,0 +1,109 @@
+{
+  "scope": "Two pure-additive DBT backing alias wrapper functions, NOT enabled in production",
+  "base_commit": "6e5eb91703ac7b733979f861163df1184eba69dd",
+  "production_callers": 0,
+  "qemu_runs": 0,
+  "archived_file_count": 20,
+  "archived_files": [
+    {
+      "path": "code-diff-stat.txt",
+      "bytes": 217,
+      "sha256": "d589d1197bfc7a57ff247fef90adfa681df8efb4184944bde9a7be89147593a9"
+    },
+    {
+      "path": "dbt-host.log",
+      "bytes": 1443,
+      "sha256": "5f01061660d5a433a1dc38a891050e494b2df924fc3e8c53042591fdeb3226a2"
+    },
+    {
+      "path": "host-regress-summary.log",
+      "bytes": 884,
+      "sha256": "204f0ff481a4a0cfb0967a4f9a6d2c3d81a48ea53298c11e682b6e31489ba32c"
+    },
+    {
+      "path": "non-enabled-check.txt",
+      "bytes": 354,
+      "sha256": "92f779d0d3be7b17580def1b601e04aab7ae827b2f8655c66e312d8fc98db86a"
+    },
+    {
+      "path": "windows-host/test-windows-c-specific-handler-host.log",
+      "bytes": 372,
+      "sha256": "4ebd2e746e6ee156bb812ff2681d37b53b7a58e5d621174b0458168764ff0f7a"
+    },
+    {
+      "path": "windows-host/test-windows-critical-region-host.log",
+      "bytes": 638,
+      "sha256": "9806f4cd68bb7f9c2888f89d08921e4d4649efe250cccfb311ab3587b4b12b2d"
+    },
+    {
+      "path": "windows-host/test-windows-dbg-print-host.log",
+      "bytes": 566,
+      "sha256": "284c49451ae59ea9e3f7677751a7360bd46a905639f0353dcd349567a0984ee9"
+    },
+    {
+      "path": "windows-host/test-windows-driver-compat-host.log",
+      "bytes": 1188,
+      "sha256": "bec7426e16f180e1870eba1cae01892723495dc98779895483cb63918005e2e4"
+    },
+    {
+      "path": "windows-host/test-windows-etw-host.log",
+      "bytes": 742,
+      "sha256": "2f4b8f9ea0881d1287f3c640f1fb98f84ce0b7dd0fe39f6c26d9d7f63a9062ed"
+    },
+    {
+      "path": "windows-host/test-windows-ioctl-access-host.log",
+      "bytes": 477,
+      "sha256": "5674b1f18bc6df47ca940942ba5cf12fff848c89b97b7c8a9e271c794b850f97"
+    },
+    {
+      "path": "windows-host/test-windows-mgsra-host.log",
+      "bytes": 638,
+      "sha256": "736ba4f46f5873ddd493962dc0454f336bb0478f711c25ab9e7b47eaf0dd0d4f"
+    },
+    {
+      "path": "windows-host/test-windows-registry-host.log",
+      "bytes": 696,
+      "sha256": "10043a4d16325652d83eb2b4813e4e7e900f84a6575cda4e94bc214c99934f45"
+    },
+    {
+      "path": "windows-host/test-windows-rtl-free-us-host.log",
+      "bytes": 526,
+      "sha256": "9250ce4fe70487317d9b611f4d906c8050ad51690a43b64664f8090db1a52d58"
+    },
+    {
+      "path": "windows-host/test-windows-rtl-init-ansi-host.log",
+      "bytes": 1435,
+      "sha256": "cefbd5ec53d35bd110099f30a85d1546bd34797afe44d9336176100b6e20d735"
+    },
+    {
+      "path": "windows-host/test-windows-vsnwprintf-host.log",
+      "bytes": 706,
+      "sha256": "008390f950787c4079713721847b2646f9074ee68451771717f52e6a21270340"
+    },
+    {
+      "path": "windows-host/test-windows-wdm-lifecycle-host.log",
+      "bytes": 558,
+      "sha256": "c9088ef0206158415a27e91e86820721bfd634e8ecb67666d03f75559b5a8eb1"
+    },
+    {
+      "path": "windows-host/test-windows-wdm-namespace-host.log",
+      "bytes": 897,
+      "sha256": "df76c2005b587436a9d6b8bdfdf0ac0897682b94d40628b0a623c06a46203518"
+    },
+    {
+      "path": "windows-host/test-windows-work-item-embedded-host.log",
+      "bytes": 1704,
+      "sha256": "146e011e18074f1172903b624079272528effa43db26b28ac64108ad06de7263"
+    },
+    {
+      "path": "windows-host/test-windows-work-item-ext-host.log",
+      "bytes": 1828,
+      "sha256": "62ed8e40cc091ee9150a25331c71c4857b02e31548288a26680ba50c09633418"
+    },
+    {
+      "path": "windows-host/test-windows-work-item-host.log",
+      "bytes": 2004,
+      "sha256": "205fc722fba74bd980bf9f1bcfabea40b2c87842e0157f956be98617c0201592"
+    }
+  ]
+}

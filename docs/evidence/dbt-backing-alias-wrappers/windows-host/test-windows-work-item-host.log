@@ -1,0 +1,22 @@
+Built wdm_workitem: SHA-256 1d859509565326248df21854c82bbf6c224be8f0fe1fe68048022f991d0d9e92
+Built wdm_workitem_neg1: SHA-256 14b8c495866ba3cc91c522395c5219807c6291845e28755097230bb6a0a46650
+Built wdm_workitem_neg2: SHA-256 fb7464fe88d2c10086250e44212220e5dd83a29474d84a81d1f669ddd17a6adc
+Built wdm_workitem_neg3: SHA-256 caf12106071ab4ab7fb02044b2fe094d841a7402ffd6eadba7b25e34a1e65803
+Built wdm_workitem_neg4: SHA-256 01357d3854432c559170fa6650fc6b85dfa42ec3a13a1763b2968ca62fad1b70
+Built wdm_workitem_neg5: SHA-256 46b2b8b8ee65d5a39eb9e055347f717cb8df9a44bfda10fb2ec483d0d0cf6f59
+Built wdm_workitem_neg6: SHA-256 ceaa1960edd25e284856d1b93e5a6593bd7d2ebe1fb03dd64b9be169c37343eb
+Built wdm_workitem_neg7: SHA-256 e2038ea51513b7a7a573ad0191a35d4b9e4ffb6871419f7f50f494d33c4f7b36
+Built wdm_workitem_neg8: SHA-256 34fc4b4017fb325886fe3ed57e66ec72e967c6038e18771aa4ca5d47ed9bdd31
+Built wdm_workitem_neg9: SHA-256 ac1988320b707e73f779cf88c6909c43fc968a759704743317d1f95b3e14b41f
+Built wdm_workitem_neg10: SHA-256 b274957e28ebb50f249a3a582539277a78add2f3265c6ff496b0ed4aa0ac925e
+Built wdm_workitem_neg11: SHA-256 2d1d90c23b27843234a0b0b33a29cc1db6fd1883a2eafba22c7007642fec3db2
+PASS HOST work item context ABI 32 accepted, ABI 31/33 rejected
+PASS HOST real guest work item callback: RCX/RDX/IRQL exact, drain->free clean
+PASS HOST queue-after-free/double-free rejected and hostcall maps to HOSTCALL_REJECTED
+PASS HOST work item ownership/IRQL/QueueType/callback/dup-queue/free-queued guards
+PASS HOST work item self-requeue non-reentrant/updated-Context semantics
+PASS HOST work item self-free during callback + post-self-free queue/free rejected
+PASS HOST work item quiescing/capacity NULL/host-pointer/non-workitem pool guards
+PASS HOST work item 11 table-invariant corruption cases rejected and restored
+ALL HOST work item model checks passed (context ABI 32, not OS runtime evidence)
+Work item HOST model checks passed (context ABI 32, not OS runtime evidence)

@@ -1,0 +1,12 @@
+Built wdm_ns: SHA-256 625162ddc4ee45daf4b10b19127c0c9dfeaf1adb4c4de7a3c5e3bf0c93af4152
+Built wdm_ns_leak: SHA-256 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+PASS HOST MODEL 5 ntoskrnl imports resolved in profile
+PASS HOST MODEL OPEN_NAMED resolution maps link to device index 1 (not head index 0)
+PASS HOST MODEL OPEN_NAMED direct \Device\ lookup (mixed case, scope, negatives)
+PASS HOST MODEL KeBugCheckEx fail-closed (never returns to guest)
+PASS HOST MODEL collision/target-mismatch/param/IRQL/table-full negatives
+PASS HOST MODEL old context ABI version rejected
+PASS HOST MODEL refused NULL/unverified dispatch leaves io_context clean
+PASS HOST MODEL module_destroy link-leak refusal and clear on destroy
+PASS HOST MODEL WDM namespace/symbolic-link slice (not OS runtime evidence)
+WDM namespace HOST model checks passed (not OS runtime evidence)

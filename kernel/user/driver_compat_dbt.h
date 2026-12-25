@@ -675,6 +675,26 @@ int driver_compat_x64_guest_heap_free_alias(
 /* Runner teardown may release an alias after its guest has halted. */
 int driver_compat_x64_guest_heap_free_alias_quiescent(
     const driver_compat_x64_instance_t *instance, uint64_t guest_address);
+/* Map a second guest VA alias to an ALREADY-LIVE private guest heap backing
+ * block without allocating or owning the backing. backing_offset must equal
+ * the exact guest_offset of a live heap_allocations entry and size must be
+ * non-zero and <= that entry's size. guest_base must be a page-aligned
+ * (4096-byte) canonical high guest VA (> UINT32_MAX, above guest_memory_size)
+ * not overlapping MMIO/DMA/existing aliases. Allowed only while servicing a
+ * hostcall or HALTED. Sets alias_ever_mapped (native/JIT blocks stay disabled
+ * for this image generation, same as other private-heap aliases). */
+int driver_compat_x64_guest_backing_alias_install(
+    const driver_compat_x64_instance_t *instance, uint32_t backing_offset,
+    uint64_t guest_base, uint32_t size, uint8_t permissions);
+/* Remove ONLY the alias VMA mapping installed by backing_alias_install (or
+ * another non-shared private-heap alias at this exact guest_base). Never
+ * zeroes or frees backing storage, never touches heap_allocations, and leaves
+ * alias_ever_mapped set. After removal, accesses to the old VA fail existing
+ * guest range checks. Pair exclusively with backing_alias_install; do NOT use
+ * on guest_heap_alloc_alias* aliases whose backing lifetime belongs to
+ * free_alias. Allowed while servicing a hostcall or HALTED. */
+int driver_compat_x64_guest_backing_alias_remove(
+    const driver_compat_x64_instance_t *instance, uint64_t guest_base);
 /* Trusted runner helpers may build a guest object (for example, one TX skb)
  * while the guest is halted. This is the halted-state counterpart of the
  * hostcall-gated alias allocator. */

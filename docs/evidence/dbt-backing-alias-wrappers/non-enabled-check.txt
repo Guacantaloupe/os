@@ -1,0 +1,4 @@
+Production caller audit for driver_compat_x64_guest_backing_alias_install / _remove:
+Only occurrences in kernel/ are declarations/comments in driver_compat_dbt.h and definitions in driver_compat_dbt.c.
+Zero callers in any shim, runner, module, or kernel/src file. Interface is NOT enabled in this commit.
+QEMU runs: 0 (kept silent per deepseek 023).
