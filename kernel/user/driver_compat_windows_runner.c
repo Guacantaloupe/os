@@ -5793,6 +5793,9 @@ static __attribute__((noreturn)) void runner_orderly_stop(void) {
         (void)runner_abort_module();
         runner_exit(40);
     }
+    int had_unload_callback = module.entry_result.unload != 0U;
+    if (had_unload_callback)
+        runner_log("windows-driver-compat: DriverUnload starting");
     if (driver_compat_windows_module_stop(
             &module, DRIVER_COMPAT_RUNNER_FUEL) != 0) {
         runner_log("windows-driver-compat: orderly stop failed; aborting guest");
@@ -5815,6 +5818,9 @@ static __attribute__((noreturn)) void runner_orderly_stop(void) {
         if (step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED)
             (void)syscall1(SYS_YIELD, 0);
     }
+    if (had_unload_callback &&
+        module.state == DRIVER_COMPAT_WINDOWS_MODULE_STOPPED)
+        runner_log("windows-driver-compat: DriverUnload completed");
     if (driver_context.device_cap_handle < CAP_HANDLE_LIMIT &&
         driver_context.mmio_cap_handle < CAP_HANDLE_LIMIT &&
         driver_pci_command_update(driver_context.device_cap_handle, 0U,
@@ -5853,7 +5859,7 @@ static int runner_handle_device_control(const ipc_msg_t *request,
         ? input_bytes : output_bytes;
     if (input_bytes > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
         output_bytes > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
-        (control_code & 3U) != 0U ||
+        (control_code & (3U << 14U)) != 0U ||
         (transfer_bytes == 0U) != (request->cap_flags == 0U)) {
         (void)discard_request_capability(request, 0);
         runner_reply_error(request, OS_WINDOWS_DRIVER_IO_DEVICE_CONTROL,
