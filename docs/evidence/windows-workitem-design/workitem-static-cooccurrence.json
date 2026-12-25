@@ -1,0 +1,124 @@
+{
+  "note": "Static import coverage only; not OS runtime execution evidence. Same filter as scripts/audit-windows-real-driver-gaps.py.",
+  "scanned_amd64_native_sys": 485,
+  "missing_driver_counts": {
+    "IoAllocateWorkItem": 164,
+    "IoFreeWorkItem": 162,
+    "IoQueueWorkItem": 136,
+    "IoSizeofWorkItem": 37,
+    "IoInitializeWorkItem": 35,
+    "IoUninitializeWorkItem": 28,
+    "ExQueueWorkItem": 90,
+    "IoQueueWorkItemEx": 68,
+    "IoTryQueueWorkItem": 9,
+    "IoWMIRegistrationControl": 250,
+    "ObReferenceObjectByHandle": 190,
+    "MmMapLockedPagesSpecifyCache": 183,
+    "IoAllocateMdl": 148,
+    "IoFreeMdl": 152,
+    "MmBuildMdlForNonPagedPool": 115
+  },
+  "co_missing_driver_counts": {
+    "IoWMIRegistrationControl": {
+      "IoWMIRegistrationControl": 250,
+      "ObReferenceObjectByHandle": 102,
+      "MmMapLockedPagesSpecifyCache": 110,
+      "IoAllocateMdl": 95,
+      "IoFreeMdl": 97,
+      "MmBuildMdlForNonPagedPool": 76,
+      "IoAllocateWorkItem": 118,
+      "IoFreeWorkItem": 117,
+      "IoQueueWorkItem": 101
+    },
+    "ObReferenceObjectByHandle": {
+      "IoWMIRegistrationControl": 102,
+      "ObReferenceObjectByHandle": 190,
+      "MmMapLockedPagesSpecifyCache": 120,
+      "IoAllocateMdl": 100,
+      "IoFreeMdl": 103,
+      "MmBuildMdlForNonPagedPool": 70,
+      "IoAllocateWorkItem": 97,
+      "IoFreeWorkItem": 95,
+      "IoQueueWorkItem": 79
+    },
+    "MmMapLockedPagesSpecifyCache": {
+      "IoWMIRegistrationControl": 110,
+      "ObReferenceObjectByHandle": 120,
+      "MmMapLockedPagesSpecifyCache": 183,
+      "IoAllocateMdl": 121,
+      "IoFreeMdl": 122,
+      "MmBuildMdlForNonPagedPool": 93,
+      "IoAllocateWorkItem": 91,
+      "IoFreeWorkItem": 89,
+      "IoQueueWorkItem": 73
+    },
+    "IoAllocateMdl": {
+      "IoWMIRegistrationControl": 95,
+      "ObReferenceObjectByHandle": 100,
+      "MmMapLockedPagesSpecifyCache": 121,
+      "IoAllocateMdl": 148,
+      "IoFreeMdl": 148,
+      "MmBuildMdlForNonPagedPool": 107,
+      "IoAllocateWorkItem": 81,
+      "IoFreeWorkItem": 80,
+      "IoQueueWorkItem": 65
+    },
+    "IoFreeMdl": {
+      "IoWMIRegistrationControl": 97,
+      "ObReferenceObjectByHandle": 103,
+      "MmMapLockedPagesSpecifyCache": 122,
+      "IoAllocateMdl": 148,
+      "IoFreeMdl": 152,
+      "MmBuildMdlForNonPagedPool": 107,
+      "IoAllocateWorkItem": 83,
+      "IoFreeWorkItem": 82,
+      "IoQueueWorkItem": 65
+    },
+    "MmBuildMdlForNonPagedPool": {
+      "IoWMIRegistrationControl": 76,
+      "ObReferenceObjectByHandle": 70,
+      "MmMapLockedPagesSpecifyCache": 93,
+      "IoAllocateMdl": 107,
+      "IoFreeMdl": 107,
+      "MmBuildMdlForNonPagedPool": 115,
+      "IoAllocateWorkItem": 63,
+      "IoFreeWorkItem": 62,
+      "IoQueueWorkItem": 50
+    },
+    "IoAllocateWorkItem": {
+      "IoWMIRegistrationControl": 118,
+      "ObReferenceObjectByHandle": 97,
+      "MmMapLockedPagesSpecifyCache": 91,
+      "IoAllocateMdl": 81,
+      "IoFreeMdl": 83,
+      "MmBuildMdlForNonPagedPool": 63,
+      "IoAllocateWorkItem": 164,
+      "IoFreeWorkItem": 162,
+      "IoQueueWorkItem": 134
+    },
+    "IoFreeWorkItem": {
+      "IoWMIRegistrationControl": 117,
+      "ObReferenceObjectByHandle": 95,
+      "MmMapLockedPagesSpecifyCache": 89,
+      "IoAllocateMdl": 80,
+      "IoFreeMdl": 82,
+      "MmBuildMdlForNonPagedPool": 62,
+      "IoAllocateWorkItem": 162,
+      "IoFreeWorkItem": 162,
+      "IoQueueWorkItem": 132
+    },
+    "IoQueueWorkItem": {
+      "IoWMIRegistrationControl": 101,
+      "ObReferenceObjectByHandle": 79,
+      "MmMapLockedPagesSpecifyCache": 73,
+      "IoAllocateMdl": 65,
+      "IoFreeMdl": 65,
+      "MmBuildMdlForNonPagedPool": 50,
+      "IoAllocateWorkItem": 134,
+      "IoFreeWorkItem": 132,
+      "IoQueueWorkItem": 136
+    }
+  },
+  "drivers_missing_only_workitem_apis": [],
+  "drivers_missing_only_ioallocateworkitem_trio": []
+}
