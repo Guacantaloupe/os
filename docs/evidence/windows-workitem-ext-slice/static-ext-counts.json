@@ -1,0 +1,26 @@
+{
+  "note": "Static PE import scan only; not OS runtime execution evidence.",
+  "scanned_amd64_native_sys": 485,
+  "ntoskrnl_profile_export_count_before": 104,
+  "ntoskrnl_profile_export_count_after": 106,
+  "missing_driver_count_before": {
+    "IoQueueWorkItemEx": 68,
+    "ExQueueWorkItem": 90,
+    "IoTryQueueWorkItem": 9,
+    "IoQueueWorkItem": 0,
+    "IoAllocateWorkItem": 0,
+    "IoInitializeWorkItem": 0,
+    "IoSizeofWorkItem": 0,
+    "IoUninitializeWorkItem": 0
+  },
+  "missing_driver_count_after": {
+    "IoQueueWorkItemEx": 0,
+    "ExQueueWorkItem": 0,
+    "IoTryQueueWorkItem": 9,
+    "IoQueueWorkItem": 0,
+    "IoAllocateWorkItem": 0,
+    "IoInitializeWorkItem": 0,
+    "IoSizeofWorkItem": 0,
+    "IoUninitializeWorkItem": 0
+  }
+}

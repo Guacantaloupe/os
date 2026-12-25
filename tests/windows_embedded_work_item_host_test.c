@@ -245,7 +245,7 @@ int main(int argc, char **argv) {
         driver_compat_windows_work_item_entry_t item = {0};
         CHECK(driver_compat_windows_shim_work_item_take_next(dctx, &item) == 1 && item.handle == ext1_h);
         CHECK(driver_compat_windows_module_invoke_work_item(module, item.callback,
-                  item.device_object, item.context_arg, DRIVER_COMPAT_X64_FUEL_MAX) == 0);
+                  item.device_object, item.context_arg, 0U, DRIVER_COMPAT_X64_FUEL_MAX) == 0);
         CHECK(dctx->current_irql == 0U && inst->gpr[DRIVER_COMPAT_X64_RCX] == item.device_object &&
               inst->gpr[DRIVER_COMPAT_X64_RDX] == item.context_arg);
         CHECK(step_guest_until_done(module) == DRIVER_COMPAT_WINDOWS_MODULE_STEP_WORK_ITEM_COMPLETE);

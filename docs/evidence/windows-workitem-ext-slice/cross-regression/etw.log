@@ -1,0 +1,35 @@
+Built wdm_etw: SHA-256 36b0a450dcbf4417bb03f981748f5300a203c940b0f0029c81d5270c959ce157 (4 imports; 4 registered; 0 unsupported)
+C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-etw-runner\etw.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-etw-runner\etw-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-etw-runner\etw.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-etw-runner\driver-module-0000fe56-36b0a450dcbf4417bb03f981748f5300a203c940b0f0029c81d5270c959ce157.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-etw-runner\etw-runner.staging.json
+Runner loadable memory: 2696842 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 35 Limine boot paths
+label: etw run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\etw\20261225-104656-764
+bad=False missing=0 orderErr= entryCount=2
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWdmEtw] windows driver cookie setup result = 0
+[user:KimiWdmEtw] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmEtw] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for KimiWdmEtw (id 65110)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWdmEtw] windows-driver-compat: manager requested orderly stop
+[user:KimiWdmEtw] windows-driver-compat: DriverUnload starting
+[user:KimiWdmEtw] windows-driver-compat: DriverUnload completed
+[user:KimiWdmEtw] windows-driver-compat: orderly stop completed
+[user:KimiWdmEtw] windows driver runner exit status = 0
+driver-manager: started manifest 65110 (KimiWdmEtw)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWdmEtw] windows driver cookie setup result = 0
+[user:KimiWdmEtw] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmEtw] windows-driver-compat: endpoint request service active
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows minimal ETW model fixture QEMU PASS (guest self-checks + context clear across restart)

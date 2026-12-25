@@ -1,0 +1,18 @@
+﻿host suite count = 16
+test-windows-critical-region-host exit=0 wall_s=10
+test-windows-c-specific-handler-host exit=0 wall_s=7
+test-windows-dbg-print-host exit=0 wall_s=9
+test-windows-driver-compat-host exit=0 wall_s=64
+test-windows-etw-host exit=0 wall_s=10
+test-windows-ioctl-access-host exit=0 wall_s=9
+test-windows-mgsra-host exit=0 wall_s=8
+test-windows-registry-host exit=0 wall_s=10
+test-windows-rtl-free-us-host exit=0 wall_s=10
+test-windows-rtl-init-ansi-host exit=0 wall_s=10
+test-windows-vsnwprintf-host exit=0 wall_s=8
+test-windows-wdm-lifecycle-host exit=0 wall_s=8
+test-windows-wdm-namespace-host exit=0 wall_s=9
+test-windows-work-item-embedded-host exit=0 wall_s=11
+test-windows-work-item-ext-host exit=0 wall_s=12
+test-windows-work-item-host exit=0 wall_s=12
+HOST_FAIL_COUNT=0
