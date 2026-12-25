@@ -1,0 +1,49 @@
+Built wdm_ns: SHA-256 625162ddc4ee45daf4b10b19127c0c9dfeaf1adb4c4de7a3c5e3bf0c93af4152
+Built wdm_ns_leak: SHA-256 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+PASS HOST context ABI 32 and DbgPrint ring invariants validated
+PASS HOST DbgPrintEx format/width/64-bit/%s sanitize and elevated-IRQL ring writes
+PASS HOST DbgPrintEx 16 invalid/overlong inputs return error NTSTATUS with zero context mutation
+PASS HOST DbgPrint ring wrap order and module_destroy ring cleanup
+DbgPrintEx HOST model checks passed (not OS runtime evidence)
+Built wdm_dbg: SHA-256 e4d9519971f650f6fe6f1459ef831822c13919546f1d88cab9a5766a36f9f2a8 (4 imports; 4 registered; 0 unsupported)
+C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-dbg-print-runner\dbg.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-dbg-print-runner\dbg-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-dbg-print-runner\dbg.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-dbg-print-runner\driver-module-0000fe6a-e4d9519971f650f6fe6f1459ef831822c13919546f1d88cab9a5766a36f9f2a8.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-dbg-print-runner\dbg-runner.staging.json
+Runner loadable memory: 2694890 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r13\build\r13-xreg\dbg-print\20261225-100127-092\dbg-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: dbgprint run dir: C:\Users\scree\Desktop\os-kimi-win-r13\build\r13-xreg\dbg-print\20261225-100127-092
+bad=False missing=0 orderErr=
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-dbg-print] windows DbgPrintEx client: starting
+[user:KimiWdmDbg] windows driver cookie setup result = 0
+[user:KimiWdmDbg] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmDbg] windows-driver-compat: endpoint request service active
+[user:win-dbg-print] windows DbgPrintEx bad ioctl status = 3221225488
+[user:win-dbg-print] windows DbgPrintEx test: IOCTL and functional rejection PASS
+[user:win-dbg-print] windows DbgPrintEx client: initial phase PASS
+driver-manager: orderly stop requested for KimiWdmDbg (id 65130)
+[user:KimiWdmDbg] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWdmDbg] windows-driver-compat: DriverUnload starting
+[user:KimiWdmDbg] windows-driver-compat: DriverUnload completed
+[user:KimiWdmDbg] windows-driver-compat: orderly stop completed
+[user:KimiWdmDbg] windows driver runner exit status = 0
+driver-manager: started manifest 65130 (KimiWdmDbg)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWdmDbg] windows driver cookie setup result = 0
+[user:KimiWdmDbg] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmDbg] windows-driver-compat: endpoint request service active
+[user:win-dbg-print] windows DbgPrintEx test: post-restart IOCTL PASS
+[user:win-dbg-print] windows DbgPrintEx client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows DbgPrintEx fixture IOCTL+lifecycle+restart QEMU PASS
