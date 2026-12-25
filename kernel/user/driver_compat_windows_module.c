@@ -427,6 +427,7 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
          module->state !=
              DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_BUILD_IO_RUNNING &&
          module->state != DRIVER_COMPAT_WINDOWS_MODULE_DPC_RUNNING &&
+         module->state != DRIVER_COMPAT_WINDOWS_MODULE_WORK_ITEM_RUNNING &&
          module->state !=
              DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_CONTROL_RUNNING))
         return DRIVER_COMPAT_WINDOWS_MODULE_STEP_ERROR;
@@ -762,6 +763,19 @@ static driver_compat_windows_module_step_result_t windows_module_step_impl(
             }
             module->state = DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE;
             return DRIVER_COMPAT_WINDOWS_MODULE_STEP_DPC_COMPLETE;
+        }
+        if (module->state == DRIVER_COMPAT_WINDOWS_MODULE_WORK_ITEM_RUNNING) {
+            driver_compat_windows_driver_context_t *driver_context =
+                module->binding.driver_context;
+            if (!driver_context || driver_context->current_irql != 0U ||
+                driver_context->spinlock_depth ||
+                driver_context->irql_depth ||
+                !(module->instance->rflags & X64_RFLAGS_IF)) {
+                module_mark_failed(module);
+                return DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED;
+            }
+            module->state = DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE;
+            return DRIVER_COMPAT_WINDOWS_MODULE_STEP_WORK_ITEM_COMPLETE;
         }
         if (module->state ==
                 DRIVER_COMPAT_WINDOWS_MODULE_STORPORT_START_IO_RUNNING ||
@@ -1483,6 +1497,41 @@ int driver_compat_windows_module_invoke_dpc_passive(
     driver_compat_x64_interrupt_frame_t *frame) {
     if (!frame) return -1;
     return module_invoke_dpc(module, dpc, fuel, frame);
+}
+
+int driver_compat_windows_module_invoke_work_item(
+    driver_compat_windows_module_t *module, uint64_t routine,
+    uint64_t device_object, uint64_t context_arg, uint64_t fuel) {
+    driver_compat_windows_driver_context_t *driver_context;
+    if (!module_binding_valid(module) || !module_instance_disjoint(module) ||
+        module->state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
+        module->instance->state != DRIVER_COMPAT_X64_HALTED ||
+        module->dispatch_result_ready || module->add_device_result_ready ||
+        module->start_device_result_ready || module->remove_device_result_ready ||
+        module->storport_find_adapter_result_ready ||
+        module->storport_initialize_result_ready ||
+        module->storport_interrupt_result_ready ||
+        module->storport_start_io_result_ready || module->io_context.magic ||
+        module->binding.operation_context || !fuel || !device_object ||
+        device_object > UINT32_MAX || !routine || routine > UINT32_MAX ||
+        !(driver_context = module->binding.driver_context) ||
+        driver_context->current_irql || driver_context->spinlock_depth ||
+        driver_context->irql_depth)
+        return -1;
+    if (module->instance->hostcall_count &&
+        routine >= module->instance->hostcall_thunk_start)
+        return -1;
+    if (!driver_compat_x64_is_verified_entry(module->instance,
+                                             (uint32_t)routine))
+        return -1;
+    if (driver_compat_x64_restart_windows_abi(
+            module->instance, (uint32_t)routine, device_object, context_arg,
+            0U, 0U, fuel) != 0) {
+        module_mark_failed(module);
+        return -1;
+    }
+    module->state = DRIVER_COMPAT_WINDOWS_MODULE_WORK_ITEM_RUNNING;
+    return 0;
 }
 
 int driver_compat_windows_module_storport_start_io(
@@ -2227,6 +2276,15 @@ static void module_clear_driver_context(driver_compat_windows_module_t *module) 
             (driver_compat_windows_dbg_trace_entry_t){0};
     context->critical_region_depth = 0U;
     context->critical_region_reserved = 0U;
+    context->work_item_count = 0U;
+    context->work_item_reserved = 0U;
+    context->work_item_queue_order = 0U;
+    context->active_work_item_handle = 0U;
+    context->work_item_quiescing = 0U;
+    context->work_item_quiescing_reserved = 0U;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX; ++i)
+        context->work_items[i] =
+            (driver_compat_windows_work_item_entry_t){0};
 }
 
 static int module_namespace_links_present(
@@ -2245,6 +2303,7 @@ int driver_compat_windows_module_destroy(
         (module->binding.driver_context->attached_device_object ||
          (module->binding.driver_context->bus_driver_object &&
           module->binding.driver_context->pnp_started != 4U) ||
+         module->binding.driver_context->work_item_count != 0U ||
          module_namespace_links_present(module->binding.driver_context) ||
          !module_mmio_quiescent(module->binding.driver_context)))
         return -1;

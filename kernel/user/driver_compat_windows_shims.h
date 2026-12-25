@@ -6,7 +6,7 @@
 #include "driver_compat_windows_pe.h"
 #include "../include/abi/irq.h"
 
-#define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 31U
+#define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 32U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CREATE 0U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE 2U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_READ 3U
@@ -35,6 +35,7 @@
 #define DRIVER_COMPAT_WINDOWS_SPINLOCK_DEPTH_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_IRQL_DEPTH_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_DPC_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_TIMER_MAX 64U
 #define DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL 2U
 #define DRIVER_COMPAT_WINDOWS_HIGH_LEVEL 15U
@@ -54,7 +55,7 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 31U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 32U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX 16U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX 128U
@@ -210,6 +211,9 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_SHIM_RTL_FREE_UNICODE_STRING = 0x57494E71U,
     DRIVER_COMPAT_WINDOWS_SHIM_RTL_INIT_ANSI_STRING = 0x57494E72U,
     DRIVER_COMPAT_WINDOWS_SHIM_VSNWPRINTF = 0x57494E73U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_ALLOCATE_WORK_ITEM = 0x57494E74U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_FREE_WORK_ITEM = 0x57494E75U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_QUEUE_WORK_ITEM = 0x57494E76U,
 } driver_compat_windows_builtin_shim_id_t;
 
 typedef int (*driver_compat_windows_shim_handler_t)(
@@ -472,6 +476,18 @@ typedef struct {
 } driver_compat_windows_dbg_trace_entry_t;
 
 typedef struct {
+    uint64_t handle;          /* guest pool block base offset */
+    uint64_t device_object;   /* associated guest DEVICE_OBJECT */
+    uint64_t callback;        /* queued WorkerRoutine entry (0 if not queued) */
+    uint64_t context_arg;     /* queued Context argument (0 if not queued) */
+    uint64_t queue_order;     /* nonzero monotonic order iff queued == 1 */
+    uint32_t queued;          /* 0 or 1 */
+    uint32_t running;         /* 0 or 1 */
+    uint32_t freed_pending;   /* self-freed while running; slot removed at complete */
+    uint32_t reserved;        /* must be 0 */
+} driver_compat_windows_work_item_entry_t;
+
+typedef struct {
     uint32_t abi_version;
     uint32_t device_cap_handle;
     uint32_t mmio_cap_handle;
@@ -620,6 +636,15 @@ typedef struct {
      * (critical-region bookkeeping only; no APC delivery engine in DBT). */
     uint32_t critical_region_depth;
     uint32_t critical_region_reserved;
+    /* Host-owned controlled work item table (never guest-writable metadata). */
+    uint32_t work_item_count;
+    uint32_t work_item_reserved;
+    uint64_t work_item_queue_order;
+    uint64_t active_work_item_handle;
+    uint32_t work_item_quiescing;
+    uint32_t work_item_quiescing_reserved;
+    driver_compat_windows_work_item_entry_t
+        work_items[DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX];
 } driver_compat_windows_driver_context_t;
 
 #define DRIVER_COMPAT_WINDOWS_CRIT_REGION_MAX_DEPTH 64U
@@ -761,6 +786,14 @@ int driver_compat_windows_shim_dpc_complete(
     driver_compat_windows_driver_context_t *driver_context,
     uint64_t guest_dpc_address);
 int driver_compat_windows_shim_dpc_has_pending(
+    const driver_compat_windows_driver_context_t *driver_context);
+int driver_compat_windows_shim_work_item_take_next(
+    driver_compat_windows_driver_context_t *driver_context,
+    driver_compat_windows_work_item_entry_t *entry_out);
+int driver_compat_windows_shim_work_item_complete(
+    driver_compat_windows_driver_context_t *driver_context,
+    uint64_t work_handle);
+int driver_compat_windows_shim_work_item_has_pending(
     const driver_compat_windows_driver_context_t *driver_context);
 
 /* Profile-bound Storport adapter pause state. timeout_seconds==0 requests an

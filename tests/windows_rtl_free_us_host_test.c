@@ -134,7 +134,7 @@ int main(int argc, char **argv) {
     dctx.bar_index = UINT32_MAX;
     dctx.dma_broker_cap_handle = UINT32_MAX;
     dctx.dma_address_bits = 32U;
-    CHECK(dctx.abi_version == 31U); /* context ABI unchanged at 31 */
+    CHECK(dctx.abi_version == 32U); /* context ABI 32 */
     CHECK(driver_compat_windows_shim_binding_set_driver_context(&binding, &dctx) == 0);
     CHECK(driver_compat_windows_module_load(&module, &binding, inst, gstore, cap,
               bounds, bcap, image, (uint64_t)flen) == 0);

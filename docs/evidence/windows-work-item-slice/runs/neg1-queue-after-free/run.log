@@ -1,0 +1,20 @@
+﻿label: neg1-queue-after-free run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg1-queue-after-free
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg1 (id 65210)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN1] windows driver cookie setup result = 0
+[user:KimiWIN1] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN1] windows driver guest RIP = 24604
+[user:KimiWIN1] windows driver guest fault = 7
+[user:KimiWIN1] windows driver entry NTSTATUS = 0
+[user:KimiWIN1] windows StorPortInitialize rejection = 0
+[user:KimiWIN1] StorPortInitialize reject reason = 0
+[user:KimiWIN1] StorPortInitialize feature flags = 0
+[user:KimiWIN1] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN1] StorPortInitialize ext sizes = 0
+[user:KimiWIN1] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN1] windows driver guest state = 6
+[user:KimiWIN1] windows driver runner exit status = 9
