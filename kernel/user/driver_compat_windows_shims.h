@@ -54,7 +54,10 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 26U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 27U
+#define DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX 16U
+#define DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX 128U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX 8U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL 5U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_BASE \
@@ -188,6 +191,8 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_SHIM_OB_SET_SECURITY_OBJECT_BY_POINTER =
         0x57494E60U,
     DRIVER_COMPAT_WINDOWS_SHIM_IO_FORWARD_IRP_SYNCHRONOUS = 0x57494E61U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_CREATE_SYMBOLIC_LINK = 0x57494E62U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_DELETE_SYMBOLIC_LINK = 0x57494E63U,
 } driver_compat_windows_builtin_shim_id_t;
 
 typedef int (*driver_compat_windows_shim_handler_t)(
@@ -390,6 +395,30 @@ typedef struct {
 } driver_compat_windows_storport_notification_trace_t;
 
 /* Trusted per-runner BAR lease metadata; it never resides in guest memory. */
+/* Bounded runner-scoped device name and symbolic-link tables stored directly
+ * inside driver_context (no host heap pointers) so clear/copy and context
+ * validity checks cover them. Names stored here are folded ASCII UTF-16 units. */
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t name_units; /* 1..NAMESPACE_NAME_UNITS_MAX */
+    uint64_t device_object; /* guest DEVICE_OBJECT offset */
+    uint64_t driver_object; /* owning guest DRIVER_OBJECT offset */
+    uint16_t name[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t reserved32;
+} driver_compat_windows_device_name_entry_t;
+
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t link_name_units;
+    uint32_t target_name_units;
+    uint64_t target_device_object; /* guest DEVICE_OBJECT offset */
+    uint16_t link_name[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint16_t target_device_name[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t reserved32;
+} driver_compat_windows_symbolic_link_entry_t;
+
 typedef struct {
     uint32_t abi_version;
     uint32_t device_cap_handle;
@@ -521,6 +550,10 @@ typedef struct {
     /* Trusted runner clock, used by time-sensitive hostcalls. Host tests may
      * omit it and supply storport_clock_ticks directly. */
     uint64_t (*read_clock_ticks)(void);
+    driver_compat_windows_device_name_entry_t
+        namespace_devices[DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX];
+    driver_compat_windows_symbolic_link_entry_t
+        namespace_links[DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX];
 } driver_compat_windows_driver_context_t;
 
 typedef struct {
@@ -765,6 +798,16 @@ int driver_compat_windows_shim_device_info(
  * linked from the driver object when DriverEntry returns success. The helper
  * is restricted to the NT IO device profile and validates the complete device
  * chain before writing any flags. Returns 0 on success. */
+/* Resolve one runner-local symbolic-link name to the index of its target device
+ * on driver_object's current DeviceObject chain. Returns 0 when lookup ran (and
+ * writes *status_out, which is 0 on success or an NT status such as
+ * STATUS_OBJECT_NAME_NOT_FOUND), or -1 for invalid host arguments/binding. */
+int driver_compat_windows_shim_resolve_named_device(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    const uint16_t *name_utf16, uint32_t name_units, uint32_t *status_out,
+    uint32_t *device_index_out);
+
 int driver_compat_windows_shim_finalize_driver_entry_devices(
     const driver_compat_windows_shim_binding_t *binding,
     const driver_compat_x64_instance_t *guest, uint64_t driver_object);

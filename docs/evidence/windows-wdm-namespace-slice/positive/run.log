@@ -1,0 +1,38 @@
+﻿label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-sym\build\windows-wdm-namespace-qemu\20261225-062930-020\positive
+bad=False missing=0 orderErr=
+Final data object initialization: Namespace contains 280 (0x118) objects
+acpica: tables, SCI event routing, and namespace objects initialized
+[user:windows-driver-stop-test] windows WDM namespace control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-wdm-ns] windows WDM namespace client: starting
+[user:KimiWdmNs] windows driver cookie setup result = 0
+[user:KimiWdmNs] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmNs] windows-driver-compat: endpoint request service active
+[user:win-wdm-ns] windows WDM namespace test: OPEN_BY_NAME mixed-case PASS
+[user:win-wdm-ns] windows WDM namespace test: symlink IOCTL PASS
+[user:win-wdm-ns] windows WDM namespace test unknown link status = 3221225524
+[user:win-wdm-ns] windows WDM namespace test: unknown name rejected 3221225524 PASS
+[user:win-wdm-ns] windows WDM namespace test: invalid link name rejected PASS
+[user:win-wdm-ns] windows WDM namespace test: odd name bytes rejected PASS
+[user:win-wdm-ns] windows WDM namespace client: initial phase PASS
+[user:win-wdm-ns] windows WDM namespace client: session left open
+[user:Null] windows-driver-compat: DriverEntry completed; guest isolated
+driver-manager: orderly stop requested for KimiWdmNs (id 65050)
+[user:KimiWdmNs] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows WDM namespace control test: STOP accepted
+[user:KimiWdmNs] windows-driver-compat: DriverUnload starting
+[user:win-wdm-ns] windows WDM namespace client: old session invalidated
+[user:KimiWdmNs] windows-driver-compat: DriverUnload completed
+[user:KimiWdmNs] windows-driver-compat: orderly stop completed
+[user:KimiWdmNs] windows driver runner exit status = 0
+driver-manager: started manifest 65050 (KimiWdmNs)
+[user:windows-driver-stop-test] windows WDM namespace control test: RESTART accepted
+[user:KimiWdmNs] windows driver cookie setup result = 0
+[user:KimiWdmNs] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmNs] windows-driver-compat: endpoint request service active
+[user:win-wdm-ns] windows WDM namespace test: post-restart OPEN_BY_NAME PASS
+[user:win-wdm-ns] windows WDM namespace client: PASS
+[user:windows-driver-stop-test] windows WDM namespace control test: PASS
