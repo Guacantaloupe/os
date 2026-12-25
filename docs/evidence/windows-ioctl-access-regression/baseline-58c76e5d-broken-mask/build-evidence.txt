@@ -1,0 +1,10 @@
+﻿run directory: C:\Users\scree\Desktop\os-kimi-win-int\build\windows-ioctl-access-qemu\20261225-060508-792
+git HEAD: 58c76e5da19454b47503b20c5ab4302c62a2a1ae
+clang version: clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4) | Target: x86_64-pc-windows-msvc | Thread model: posix | InstalledDir: C:\Program Files\LLVM\bin | Build config: +alloc:rpmalloc
+staged SHA-256:
+  kernel.elf : ec639a29be0a431e7f5d828c3740d8202aa90eff1670789cc6075f1c278b1688
+  ioctl-access-runner.elf : 9c90bbcb1e8a8a3eebeddb601b889ce29fea5c4e5f8b9ed2a6f8fc7170dcb61f
+  ioctl-access.manifest : 9158e3d3fa172689aa8aa5f09220ef9b7b9f2a23ea2eb38db0c94c60a7e7d42a
+  driver-module-0000fe10-d7015cc642fe25e73c13cf3c0da724fac99f00f62dabce5e9621e5378ebb8626.sys : d7015cc642fe25e73c13cf3c0da724fac99f00f62dabce5e9621e5378ebb8626
+  windows-ioctl-access-client.elf : 7ec81ce27d4749a1829fd30e8aae9490b87993f561a540c83f0934a40783b758
+  windows-ioctl-access-client.manifest : 6f2ac316f9d7929d6358363dffd9644c97f54fa44714179746c49d42236d85ca
