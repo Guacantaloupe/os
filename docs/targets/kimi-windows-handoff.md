@@ -158,3 +158,83 @@ Windows/Linux 内核或改用 VM 的方案（那与本项目约束不符）。Wi
 4. 本次代码/补丁（文件清单、分支/提交、构建与测试命令）；
 5. 未验证内容和不能声称兼容的范围；
 6. 需要本地 OS 团队提供的接口、文件或测试协助。
+
+## 7. 第二轮任务：Windows `.sys` + `.exe` 兼容
+
+### 7.1 目标与边界
+
+项目追求的是**可验证的最大兼容覆盖**，不是口头宣称“完美”。任意未修改的
+Windows 应用/驱动要完全兼容，最终仍需覆盖 Windows 内核和大量用户态行为；
+本项目的路线已经确定：
+
+- `.sys`：在 Ring 3 DBT guest + Windows 内核 API shim + driver manager
+  受控设备能力中执行；**不是**加载进 OS Ring 0，也**不是** Windows 内核或
+  Windows VM。
+- `.exe`：走 **Wine + WoW64**，由 Wine 提供 Windows 用户态 API，自研 OS
+  负责 i386/Compat32 执行、Linux ABI、VFS、显示和 GUI 语义。不要另建第二套
+  原生 Win32/NT 用户态实现，除非项目明确另行立项。
+
+Kimi 主要负责 `.sys`/Windows 内核态 DBT 兼容、Windows 行为审计和 Windows
+兼容测试；`.exe`/Wine 的运行时主线由本地 W3/WoW64/GUI 团队负责，双方通过
+行为规格、测试和报告协作。
+
+### 7.2 立即任务（按顺序）
+
+1. **保留并交回 Round 1**
+   - 保留 `kimi/windows-compat-r1` 的 `e13bc3c2`，不要 rebase 或改写历史；
+     本地会在独立的 integration 分支合入。
+   - 合入时必须同时保留：
+     - main 的 `driver_compat_windows_shims.c` 中
+       `WINDOWS_IOCTL_METHOD_MASK = (0x03U << 14U)` 修复；
+     - Kimi 分支的 `driver_compat_windows_runner.c` 中
+       `(control_code & (3U << 14U))` 修复。
+   - 合入完成后，Kimi 的后续提交基于合并后的 main，不要覆盖别人的改动。
+
+2. **IOCTL 访问位回归**
+   - 在双方修复合并后，加入 `FILE_READ_ACCESS`/`FILE_WRITE_ACCESS` 非零的
+     buffered IOCTL 正向和负向测试；同时保留三种非 `METHOD_BUFFERED` 未支持
+     的负向断言。
+
+3. **Windows 结构/PDB 核验**
+   - 用公开 WDK 头文件/Pdb 或可信工具核对 Windows 10.0.26100.9974 的
+     `IO_STACK_LOCATION`（0x48）和 IRP union/tail 精确偏移，以及
+     `DRIVER_OBJECT`/`DEVICE_OBJECT` 目标布局。
+   - 把版本/profile 策略写入文档；不要用未核验结构推断真实驱动行为。
+
+4. **继续 `.sys` shim 垂直切片**
+   - 可按以下顺序逐个交付，每个切片都要有真实 OS QEMU marker、host 回归、
+     支持矩阵和负向边界：
+     - 命名设备/符号链接、`IoCreateDevice`/`IoDeleteDevice`、设备命名空间；
+     - 注册表 API（`ZwOpenKey`/`ZwQueryValueKey` 等）；
+     - 线程/定时器/DPC/APC 基础、IRQL/spinlock 规则；
+     - 异步 IRP/取消、`IofCompleteRequest` 的 pending 路径；
+     - PnP/Power 设备栈、DMA/IOMMU/MMIO 的受控映射；
+     - WDF/KMDF 的最小必要子集（先做真实 WDF 驱动验证）。
+   - 真实驱动测试应分层记录：Null/volume 生命周期、StorAHCI、StorNVMe、
+     WDF 样本等。只有完整 OS 内证据和范围说明才能写入支持矩阵。
+   - 单模块 `.ko` 不是你的范围；模块组禁用状态保持不变。
+
+5. **`.exe` 方向（与本地 Wine 团队协作）**
+   - **不要**重写一套 Win32/NT 用户态或 PE32 原生加载器；当前 `.exe`
+     路线是 Wine + WoW64。
+   - 提供 Windows `.exe` 兼容测试语料和行为规格（32/64 位控制台、GUI、
+     安装器、注册表/服务、Shell/COM），供本地 Wine/WoW64 团队驱动缺口。
+   - 在本地 W3 console 和 32 位 WoW64 基线就绪后，参与原始 32 位
+     `SteamSetup.exe`（SHA-256 `7D365453...A0A12BCB`）的验收：
+     - 原始 PE32、固定 ImageBase `0x400000`、无重定位；
+     - 首窗口与 `/S` 静默安装分开记录；
+     - 需要真实窗口内容/控件文本/截图，不接受空外层框或错误弹窗。
+   - 32 位 Wine/i386/LDT/WoW64 需要本地团队提供可运行基线和测试 ESP；
+     Kimi 不要直接修改这些未提交的在途文件，先给出测试计划/补丁建议。
+
+6. **支持矩阵与“完美”的判定**
+   - 每轮必须更新：已支持驱动/API、已测真实驱动、未验证项、已知差异。
+   - “完美兼容”只能由覆盖矩阵和可复现测试逼近；禁止把单个测试驱动、
+     仿真 shim 或 host 模型测试写成对任意 `.sys`/`.exe` 的支持结论。
+
+### 7.3 本地团队将提供
+
+- 合并后的 main 提交（包含 Kimi Round 1 和 ioctl mask 修复）
+- 当前内核/QEMU 构建命令、基础 ESP 入口和 W3/WoW64 状态
+- 如需目标 PDB 布局工具或数据来源，会单独提供；Kimi 可先给出验证方法
+- Wine/WoW64 基线就绪后通知 Kimi 进行 32 位 SteamSetup 测试
