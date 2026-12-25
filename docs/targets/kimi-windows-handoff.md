@@ -180,20 +180,34 @@ Kimi 主要负责 `.sys`/Windows 内核态 DBT 兼容、Windows 行为审计和 
 
 ### 7.2 立即任务（按顺序）
 
-1. **保留并交回 Round 1**
-   - 保留 `kimi/windows-compat-r1` 的 `e13bc3c2`，不要 rebase 或改写历史；
-     本地会在独立的 integration 分支合入。
-   - 合入时必须同时保留：
-     - main 的 `driver_compat_windows_shims.c` 中
-       `WINDOWS_IOCTL_METHOD_MASK = (0x03U << 14U)` 修复；
-     - Kimi 分支的 `driver_compat_windows_runner.c` 中
-       `(control_code & (3U << 14U))` 修复。
-   - 合入完成后，Kimi 的后续提交基于合并后的 main，不要覆盖别人的改动。
+1. **保留并交回 Round 1，并修正 IOCTL 掩码**
+   - 保留 `kimi/windows-compat-r1` 的 `e13bc3c2` 作为历史，不要 rebase 或
+     改写历史；本地会在独立 integration 工作树中处理后续修正。
+   - **2026-12-25 重要更正（Kimi 主动发现）**：Windows 官方 `CTL_CODE` 公式为
+     `(DeviceType << 16) | (Access << 14) | (Function << 2) | Method`。
+     `Method` 在 bits 0..1，`Access` 在 bits 14..15。因此基线
+     `WINDOWS_IOCTL_METHOD_MASK 0x03U` 和
+     `(control_code & 3U)` 本来就是正确的方法位检查；把掩码改成
+     `(0x03U << 14U)` / `(3U << 14U)` 检查的是访问位，是错误改动。
+   - 合并前必须在修正提交中恢复：
+     - `driver_compat_windows_shims.c` 的
+       `WINDOWS_IOCTL_METHOD_MASK = 0x03U`；
+     - `driver_compat_windows_runner.c` 的 `(control_code & 3U)`；
+     - 检查 `prepare_dispatch_irp` 等所有等价位置。
+   - `e13bc3c2` 中的错误掩码改动静默保留在历史里，不进入修正后的运行基线；
+     因该错误写成“已修复”的 Round 1 报告由 Round 2 勘误说明。
+   - 修正提交由 Kimi 在 `kimi/windows-ioctl-access-regression` 或后续分支完成
+     并验证后，本地再更新 integration 分支。`windows-integration-r1` 的
+     `58c76e5d` 不是可用基线。
 
-2. **IOCTL 访问位回归**
-   - 在双方修复合并后，加入 `FILE_READ_ACCESS`/`FILE_WRITE_ACCESS` 非零的
+2. **IOCTL 访问位/方法位回归**
+   - 在修正掩码后，加入 `FILE_READ_ACCESS`/`FILE_WRITE_ACCESS` 非零的
      buffered IOCTL 正向和负向测试；同时保留三种非 `METHOD_BUFFERED` 未支持
      的负向断言。
+   - host 模型至少覆盖 4 method × 4 access 组合；OS QEMU 必须证明：
+     - `METHOD_BUFFERED` 且访问位非零的 IOCTL 能进入 guest 回调；
+     - `METHOD_IN_DIRECT`/`OUT_DIRECT`/`NEITHER`（尤其 Access=0）在进入 guest
+       前被拒绝，且 guest 回调计数不变。
 
 3. **Windows 结构/PDB 核验**
    - 用公开 WDK 头文件/Pdb 或可信工具核对 Windows 10.0.26100.9974 的
