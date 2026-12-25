@@ -1,0 +1,10 @@
+Built IOCTL access fixture: C:\Users\scree\Desktop\os-kimi-win-int\build\windows-ioctl-access-fixture\ioctl_access.sys
+SHA-256: d7015cc642fe25e73c13cf3c0da724fac99f00f62dabce5e9621e5378ebb8626
+FAIL line 194: prc == 0
+host model test failed: 1
+ËùÔÚÎ»ÖÃ C:\Users\scree\Desktop\os-kimi-win-int\scripts\test-windows-ioctl-access-host.ps1:24 ×Ö·û: 28
++ ... LASTEXITCODE -ne 0) { throw "host model test failed: $LASTEXITCODE" }
++                           ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (host model test failed: 1:String) [], RuntimeException
+    + FullyQualifiedErrorId : host model test failed: 1
+ 

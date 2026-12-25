@@ -4,6 +4,7 @@ param(
     [string]$RunnerPackage = 'build/windows-wdm-lifecycle-runner',
     [string]$Firmware = 'build/win32-ansi/ovmf.fd',
     [string]$LibraryDirectory = 'build/x86_64',
+    [string]$KernelImage = '',
     [ValidateRange(60, 900)][int]$WaitSeconds = 360,
     [string]$LLVM = $(if ($env:LLVM) { $env:LLVM } else {
         'C:\Program Files\LLVM\bin'
@@ -17,21 +18,27 @@ param(
 )
 
 # End-to-end OS evidence for the WDM lifecycle fixture. Uses QEMU booting this
-# OS, a freshly built isolated x86-64 kernel from this checkout, and a fresh DBT
-# runner. Never executes the .sys through a Windows host kernel.
+# OS, an isolated x86-64 kernel (freshly built by default or supplied via
+# -KernelImage), and a fresh DBT runner. Never executes the .sys via host kernel.
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
 Set-Location $root
 $base = (Resolve-Path -LiteralPath $BaseEsp).Path
 $firmwarePath = (Resolve-Path -LiteralPath $Firmware).Path
-$libDir = (Resolve-Path -LiteralPath $LibraryDirectory).Path
+$libDir = ''
 $packagePath = [IO.Path]::GetFullPath((Join-Path $root $RunnerPackage))
 $clientConfig = 'config/driver-windows-wdm-lifecycle-client.json'
 $linkerScript = 'kernel/user/user.ld'
 $clang = Join-Path $LLVM 'clang.exe'
 $linker = Join-Path $LLVM 'ld.lld.exe'
-foreach ($required in @($base, $firmwarePath, $libDir, $clientConfig,
-                        $linkerScript, $clang, $linker, $Qemu)) {
+$requiredInputs = @($base, $firmwarePath, $clientConfig, $linkerScript, $clang, $linker, $Qemu)
+if ($KernelImage) {
+    $requiredInputs += $KernelImage
+} else {
+    $libDir = (Resolve-Path -LiteralPath $LibraryDirectory).Path
+    $requiredInputs += $libDir
+}
+foreach ($required in $requiredInputs) {
     if (-not (Test-Path -LiteralPath $required)) {
         throw "Required x86-64 WDM lifecycle test input is missing: $required"
     }
@@ -68,13 +75,20 @@ if (-not $SkipHostPreflight) {
     }
 }
 
-$kernelDir = Join-Path $run 'kernel-build'
-Invoke-Logged 'isolated kernel build' {
-    & powershell -NoProfile -ExecutionPolicy Bypass -File `
-        'scripts/build-x86_64-kernel-isolated.ps1' `
-        -OutputDirectory $kernelDir -LibraryDirectory $libDir -LLVM $LLVM
+if ($KernelImage) {
+    $prebuiltSourcePath = (Resolve-Path -LiteralPath $KernelImage).Path
+    $kernelImage = Join-Path $run 'supplied-kernel.elf'
+    Copy-Item -LiteralPath $prebuiltSourcePath -Destination $kernelImage -Force
+    Write-Output "Using supplied prebuilt kernel image: $kernelImage"
+} else {
+    $kernelDir = Join-Path $run 'kernel-build'
+    Invoke-Logged 'isolated kernel build' {
+        & powershell -NoProfile -ExecutionPolicy Bypass -File `
+            'scripts/build-x86_64-kernel-isolated.ps1' `
+            -OutputDirectory $kernelDir -LibraryDirectory $libDir -LLVM $LLVM
+    }
+    $kernelImage = Join-Path $kernelDir 'kernel.elf'
 }
-$kernelImage = Join-Path $kernelDir 'kernel.elf'
 if (-not (Test-Path -LiteralPath $kernelImage)) {
     throw "isolated kernel image missing: $kernelImage"
 }

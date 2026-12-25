@@ -5859,7 +5859,7 @@ static int runner_handle_device_control(const ipc_msg_t *request,
         ? input_bytes : output_bytes;
     if (input_bytes > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
         output_bytes > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
-        (control_code & (3U << 14U)) != 0U ||
+        (control_code & 0x03U) != 0U ||
         (transfer_bytes == 0U) != (request->cap_flags == 0U)) {
         (void)discard_request_capability(request, 0);
         runner_reply_error(request, OS_WINDOWS_DRIVER_IO_DEVICE_CONTROL,
