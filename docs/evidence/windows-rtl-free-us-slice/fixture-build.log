@@ -1,0 +1,34 @@
+﻿source: tests/fixtures/windows_wdm_rtl_free_us_driver.c
+
+variant wdm_usfree audit: wdm_usfree.sys: 6 imports; 6 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExAllocatePoolWithTag: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlFreeUnicodeString: registered import; runtime semantics remain profile-limited
+variant wdm_usfree sha256: dbcae71575f48d97ee8aee9c51ab562162416a8ab87a65b79f161f9d0d74b04e
+
+variant wdm_usfree_neg1 audit: wdm_usfree_neg1.sys: 5 imports; 5 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlFreeUnicodeString: registered import; runtime semantics remain profile-limited
+variant wdm_usfree_neg1 sha256: 3e6a527fe5ddaf778ed3005dd1837bd029a642e77bda683b551ccfa01d990d28
+
+variant wdm_usfree_neg2 audit: wdm_usfree_neg2.sys: 5 imports; 5 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlFreeUnicodeString: registered import; runtime semantics remain profile-limited
+variant wdm_usfree_neg2 sha256: a6e4194c46c0f6f93c24151ce4de2712dc252a99ed9e036513f58aecb871ba95
+
+variant wdm_usfree_neg3 audit: wdm_usfree_neg3.sys: 5 imports; 5 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlFreeUnicodeString: registered import; runtime semantics remain profile-limited
+variant wdm_usfree_neg3 sha256: 05e2c35d62870189e36d6c1be418d608adc50152c40d6906a480cbb9c6d25d10

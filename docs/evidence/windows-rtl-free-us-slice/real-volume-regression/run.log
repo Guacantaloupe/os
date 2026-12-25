@@ -1,0 +1,29 @@
+﻿label: volume run dir: C:\Users\scree\Desktop\os-kimi-win-pool\build\windows-real-drivers-qemu\20261225-081539-871\volume
+bad=False missing=0 orderErr=
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+driver-manager: accepted boot manifest manifest:driver:windows-real-volume (id 65070)
+Linux /dev/null contract: PASS
+Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:volume] windows driver cookie setup result = 1
+[user:volume] windows-driver-compat: DriverEntry completed; guest isolated
+[user:volume] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for volume (id 65070)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:volume] windows-driver-compat: manager requested orderly stop
+[user:volume] windows-driver-compat: DriverUnload starting
+[user:volume] windows-driver-compat: DriverUnload completed
+[user:volume] windows-driver-compat: orderly stop completed
+[user:volume] windows driver runner exit status = 0
+driver-manager: started manifest 65070 (volume)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:volume] windows driver cookie setup result = 1
+[user:volume] windows-driver-compat: DriverEntry completed; guest isolated
+[user:volume] windows-driver-compat: endpoint request service active
+[user:windows-driver-stop-test] windows real driver control test: PASS

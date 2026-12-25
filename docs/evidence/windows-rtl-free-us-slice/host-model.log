@@ -1,0 +1,8 @@
+Built wdm_ns: SHA-256 625162ddc4ee45daf4b10b19127c0c9dfeaf1adb4c4de7a3c5e3bf0c93af4152
+Built wdm_ns_leak: SHA-256 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+PASS HOST RtlFreeUnicodeString positive pool2/tagged/garbage-Length/NULL-idempotent cases
+PASS HOST wild/interior/stale-double-free rejected without pool or neighbor corruption
+PASS HOST device-guard/IRQL/misaligned/overlapping-US fail-closed with pool preserved
+RtlFreeUnicodeString HOST model checks passed (not OS runtime evidence)
+
+exit=0
