@@ -360,13 +360,13 @@ but that profile has not been built. A successful script run produces
 
 | Area | Requirement | Status at this baseline |
 | --- | --- | --- |
-| Dynamic glibc | `ld-linux-x86-64.so.2` + shared libc/libm/libdl/libpthread/librt, PIE/PT_INTERP relocations, IFUNC, TLS, `dlopen` of Wine Unix libraries | **Partial, substantially verified.** `linux-glibc-dynamic` (commit `8e521ba2`, [evidence](../evidence/linux-glibc-dynamic/20261224-225953.md)) proves `/lib64/ld-linux-x86-64.so.2`, `libc.so.6`, `libm.so.6`, `AT_BASE=0x60000000` and the probe reaching `main`. `linux-glibc-runtime` (commit `776a8a1c`, [evidence](../evidence/linux-glibc-runtime/20261225-025156.md)) adds staged `libdl.so.2`, `libpthread.so.0`, `librt.so.1`, `libresolv.so.2`, `dlopen`/`dlsym` and pthread/TLS. `libgcc_s.so.1` is missing from the pinned packages and is a Wine `ntdll.so` NEEDED dependency; module VFS is flat and the X11/font closure is not staged. |
+| Dynamic glibc | `ld-linux-x86-64.so.2` + shared libc/libm/libdl/libpthread/librt, PIE/PT_INTERP relocations, IFUNC, TLS, `dlopen` of Wine Unix libraries | **Partial, substantially verified.** `linux-glibc-dynamic` (commit `8e521ba2`, [evidence](../evidence/linux-glibc-dynamic/20261224-225953.md)) proves `/lib64/ld-linux-x86-64.so.2`, `libc.so.6`, `libm.so.6`, `AT_BASE=0x60000000` and the probe reaching `main`. `linux-glibc-runtime` (commit `07fd6c0f`, [evidence](../evidence/linux-glibc-runtime/20261225-030542.md)) adds staged `libdl.so.2`, `libpthread.so.0`, `librt.so.1`, `libresolv.so.2` and `libgcc_s.so.1` (pinned `libgcc-s1`), plus `dlopen`/`dlsym` and pthread/TLS. Module VFS is flat and the X11/font closure is not staged. |
 | Process creation | `clone`/`fork`/`vfork`/`posix_spawn` with `CLONE_VM` clear, `execve`, `wait4`/`waitid`, correct PID/TID/TGID parent/child relations, cross-process `kill` | **Partial.** fork/exec/wait at `92ab9610` (`linux-glibc-fork`) and posix_spawn/vfork/clone3 at `6ae19cf3` (`linux-glibc-spawn`) are verified ([fork evidence](../evidence/linux-glibc-fork/20261224-233815.md), [spawn evidence](../evidence/linux-glibc-spawn/20261225-004241.md)). `waitid`, process groups, stop/continue, `CLONE_PIDFD`/CGROUP/namespace flags and 32-bit Linux process creation remain missing. Wine uses `posix_spawn` for `wineserver` and `fork`+`execv` for Windows processes. |
 | Signals | `rt_sigaction` with `SA_SIGINFO`, `SA_ONSTACK`, `SA_RESTART`; `sigaltstack`; `rt_sigreturn`; complete user signal frames (registers, segment state, FPU/XSAVE); per-thread masks/pending; `tgkill` across threads; cross-process `kill`; interrupted blocking syscalls; SIGSEGV/SIGILL/SIGFPE/SIGBUS/SIGTRAP/SIGUSR1/SIGUSR2/SIGCHLD/SIGINT | **Partial.** The x86-64 signal slice at `6ae19cf3` passed `linux-glibc-signal` ([evidence](../evidence/linux-glibc-signal/20261225-004241.md), [details](../linux-signals.md)): `rt_sigaction`/signalfd, siginfo/ucontext/mask, altstack, `rt_sigreturn`, fatal defaults, SIGCHLD, cross-process signals and `tgkill` cross-thread delivery. `SA_RESTART`/EINTR wiring, asynchronous delivery to spinning user threads, queued delivery for signals 32-64, stop/continue, compat32 frames and full UID/process-group permissions still remain. |
 | Threads, TLS, sync | `clone` with `CLONE_THREAD` plus `CLONE_SETTLS`/`CLONE_CHILD_SETTID`/`CLONE_CHILD_CLEARTID`, futex wait/wake (private/shared/robust), `set_robust_list`, per-thread FS base and GS base, `arch_prctl` `ARCH_SET_FS/GET_FS/SET_GS/GET_GS` | Partial. Thread clone, futex, robust-list and per-thread FS/GS bases exist; commit `2c1cee22` adds `ARCH_SET_GS`/`GET_GS` and int 0x80 set/get_thread_area GDT TLS. The `linux-glibc-runtime` gate verifies glibc pthread create/join with per-thread TLS for the staged DSOs; full thread/signal/futex interactions and compat signal frames remain unverified. |
 | Memory | `mmap`/`mprotect`/`mremap`/`madvise`, `MAP_FIXED` below 4 GiB, `PROT_NONE`, file-backed shared mappings, low-address allocation for i386 PE modules and `wow64cpu` | Partial. The syscalls exist; low-address layout and compatibility-mode mapping are untested. |
 | Unix sockets | AF_UNIX filesystem sockets, `SCM_RIGHTS` fd passing, peer credentials/`SO_PASSCRED` when enabled, server directory ownership/mode checks, record locks | Partial. Socket and fd-passing support exists; Wine's 0700 server-directory ownership checks, uid/mode/umask and `SO_PASSCRED` behavior have not been exercised. |
-| procfs and `/dev` | At least `/proc/self/exe`, `/proc/self/maps`, `/proc/self/status`, `/proc/mounts`, `/proc/cpuinfo`, `/proc/stat`, `/proc/uptime`, `/proc/meminfo`, `/proc/<pid>/stat`, `/proc/<pid>/task/<tid>/stat`; `/dev/null`; others degrade safely | Partial. Only `/proc/self/maps` and `/dev/null` are special-cased. Wine's loader uses `/proc/self/exe` to locate its runtime; a missing procfs can break startup. |
+| procfs and `/dev` | At least `/proc/self/exe`, `/proc/self/maps`, `/proc/self/stat`, `/proc/self/status`, `/proc/mounts`, `/proc/cpuinfo`, `/proc/stat`, `/proc/uptime`, `/proc/meminfo`, `/proc/<pid>/stat`, `/proc/<pid>/task/<tid>/stat`; `/dev/null`; others degrade safely | **Partial, x86-64 slice implemented.** The Linux persona now provides `readlink`/`readlinkat`, `/proc/self/exe`, all listed files plus `/proc/<pid>/status`, and preserved `/proc/self/maps`/`/proc/thread-self/maps` and `/dev/null` behavior. Most proc values are synthetic/approximate; `/proc/self/fd`, pagemap, net, `<pid>/maps`, thread `comm`, and AArch64 procfs are absent, and scoped App Manager roots still gate `/proc` and `/dev`. See [linux-procfs.md](../linux-procfs.md). No Wine W3 run has passed yet; the current W3 blocker is Wine's low-address stack/reservation layout, not `/proc/self/exe`. |
 | POSIX file semantics | Writable per-user prefix, 0700 directory semantics, ownership/mode/umask reporting, `chmod`, rename/unlink, file-backed mmap, fsync; read-only system tree | Partial. The VFS implements the operations, but modes/ownership are informational in places (`fchmod` is a no-op). Wine refuses a server directory with wrong owner or group/other permissions, so prefix creation must be tested. |
 | XWayland/display | Working XWayland server with X11 socket and X11 client libraries (or a verified Wayland Wine driver), input/window integration | **Missing** as a verified G3 baseline. The repository pins XWayland sources/scripts but has no XWayland runtime gate; the G5 GUI tests require this. |
 | Fonts | FreeType + fontconfig and a packaged font family | **Missing** for the runtime. Only needed for GUI/SteamSetup, not console tests. |
@@ -535,9 +535,13 @@ failure, not a pass.
 
 ## 6. Blockers
 
-1. **No Wine under the OS Linux ABI.** The Wine 11.0 console-only package was
-   built and passed x86_64/i386 console probes in the WSL2 builder, but no
-   Wine process has run under the OS. W3 and W5 remain blocked.
+1. **No Wine under the OS Linux ABI yet.** The Wine 11.0 console-only package
+   was built and passed x86_64/i386 console probes in the WSL2 builder; the
+   first staged W3 attempt under the OS now executes `wineboot`/`wine` but fails
+   before the Wine server in preloader/shared-user-data address-space setup.
+   The exact stack/`MAP_FIXED_NOREPLACE`/lazy-reservation blockers and staged
+   artifacts are in [w3-wine-console.md](w3-wine-console.md). W3 and W5 remain
+   blocked.
 2. **OS process creation is still partial.** fork/exec/wait and
    posix_spawn/vfork/clone3 are verified, but `waitid`, process groups,
    stop/continue, 32-bit Linux process creation and full SIGCHLD/wait semantics
@@ -551,8 +555,7 @@ failure, not a pass.
    compat32 entry, `set_thread_area`/`get_thread_area` GDT TLS,
    `ARCH_SET_GS` and `int 0x80` from a 64-bit CS; `modify_ldt`/LDT, compat
    signal delivery and OS-level verification remain.
-5. **Remaining G3 host interfaces are missing.** `libgcc_s.so.1` is not in the
-   pinned packages but Wine `ntdll.so` needs it; procfs, a complete glibc
+5. **Remaining G3 host interfaces are missing.** procfs, a complete glibc
    runtime filesystem, XWayland/font runtime, socket/VFS semantics and full
    thread/TLS/GS interactions still need OS-level proof. No Wine process has
    run under the OS.
@@ -570,8 +573,9 @@ failure, not a pass.
 ## 7. First actionable order
 
 1. Complete the remaining x86-64 signal semantics (`SA_RESTART`/EINTR,
-   async delivery, stop/continue, 32-64 signal delivery) and pin/stage
-   `libgcc_s.so.1` (Wine's `ntdll.so` NEEDED dependency).
+   async delivery, stop/continue, 32-64 signal delivery) and the W3 Linux
+   stack/MAP_FIXED_NOREPLACE/lazy-reservation blockers recorded in
+   [w3-wine-console.md](w3-wine-console.md).
 2. Finish and commit the x86 compat32 kernel work: LDT, `set_thread_area`,
    `modify_ldt`, `ARCH_SET_GS`, compat signal delivery, low-address mmap, and
    add tests for both 32-bit and 64-bit `int 0x80` entry.

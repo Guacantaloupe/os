@@ -2,10 +2,11 @@
 
 > Status: **verified in x86-64 QEMU** (2026-12-24) for a dynamic glibc 2.39
 > probe that dlopens the additional glibc DSOs and exercises pthread/TLS.
-> The registered `linux-glibc-runtime` G3 gate passed twice at commit `776a8a1c`
-> before libgcc_s was added; the gate markers now include libresolv and
-> libgcc_s, but the updated gate has not yet been re-run twice by the lead.
-> Evidence for the libgcc_s probe run:
+> The registered `linux-glibc-runtime` G3 gate passed twice with libgcc_s at
+> commit `07fd6c0f` (`dirty: True` because other agents' uncommitted work was
+> present); evidence:
+> [linux-glibc-runtime summary](../evidence/linux-glibc-runtime/20261225-030542.md).
+> The earlier single-probe libgcc_s run is
 > `build/qemu-x86-wayland-only-glibc-runtime-libgcc.log`.
 > This is not a Wine, WoW64, 32-bit Windows or SteamSetup claim.
 
