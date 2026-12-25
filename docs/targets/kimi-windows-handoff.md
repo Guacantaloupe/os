@@ -60,6 +60,30 @@ API 需求需要与这些成员通过交接/审查协调，但不要改 Linux/Wi
   构建与运行时脚本、compositor/桌面文件。Kimi 的改动应尽量放在 Windows
   相关的新文件/测试/文档中；确需公共钩子时，先给出最小接口方案和影响范围。
 
+## 2.1 DBT 架构（重要）
+
+本仓库的 Linux/Windows **内核驱动**兼容路线是 **DBT（Dynamic Binary
+Translation）隔离执行**，不是把 `.ko`/`.sys` 直接链接进原生内核，也不是运行
+Linux/Windows 内核虚拟机：
+
+- `.ko` / `.sys` 作为外部驱动二进制进入 per-driver 的 DBT guest；
+- 指令和内存访问通过 DBT/软件沙箱翻译和隔离；驱动调用的内核 API 由
+  `driver_compat_*` 的 shim 实现；
+- MMIO、IRQ、DMA、内存等由 driver manager/manifest 和受控设备能力提供；
+- Windows `.sys` 已有一些真实驱动的 DBT guest 验证（例如 `Null.sys`、
+  `volume.sys` 的 AArch64-host 启动/endpoint I/O/停止重启；以及 x86 下的
+  Storport/StorNVMe 工作），但这不代表任意 `.sys` 或完整 WDF/KMDF 兼容；
+- Linux `.ko` 使用单模块 DBT guest；模块组因为每个成员有独立 guest 地址
+  空间、跨模块指针/共享堆问题尚未解决，目前禁用；当前验证包含合成 ABI
+  fixture，不等同于真实 `.ko` 的完整兼容；
+- 现有 `ntoskrnl.c` 是模型/导出清单，`kernel/user/driver_compat_windows_*` 是
+  实际驱动兼容运行时的一部分；两者不能混为一谈。
+
+所以 Kimi 应在 **DBT 驱动 guest + 内核 API shim** 这个既有架构中补 Windows
+内核结构、API、IRP/WDM/KMDF、对象/内存/电源语义和测试；不要提出新建
+Windows/Linux 内核或改用 VM 的方案（那与本项目约束不符）。Windows 用户态
+仍走 Wine + Win32/UCRT 兼容；DBT 驱动架构不等同于 Windows 用户态兼容。
+
 ## 3. 第一轮要做什么
 
 按以下顺序交付，先理解再动手：
