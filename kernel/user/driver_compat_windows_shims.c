@@ -3461,6 +3461,216 @@ static int shim_zw_close(
     return 0;
 }
 
+#define WINDOWS_ETW_HANDLE_TOKEN_BASE 0x45540000ULL
+#define WINDOWS_ETW_USER_DATA_COUNT_MAX 64U
+#define WINDOWS_ETW_SET_INFO_MAX_BYTES (64U * 1024U)
+#define WINDOWS_EVENT_INFO_CLASS_MAX 4U
+
+static int etw_registrations_valid(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!context) return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_ETW_REG_MAX; ++i) {
+        const driver_compat_windows_etw_registration_t *r =
+            &context->etw_registrations[i];
+        if (r->active > 1U || r->reserved8[0] || r->reserved8[1] ||
+            r->reserved8[2] || r->reserved32)
+            return 0;
+        if (!r->active) {
+            if (r->reg_handle || r->enable_callback || r->callback_context)
+                return 0;
+            for (uint32_t b = 0; b < 16U; ++b)
+                if (r->provider_guid[b]) return 0;
+        } else {
+            if (r->reg_handle != WINDOWS_ETW_HANDLE_TOKEN_BASE + i ||
+                r->enable_callback > UINT32_MAX)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int etw_find_active_slot(
+    const driver_compat_windows_driver_context_t *context, uint64_t handle) {
+    if (!handle) return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_ETW_REG_MAX; ++i) {
+        if (context->etw_registrations[i].active &&
+            context->etw_registrations[i].reg_handle == handle)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int shim_etw_register(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t provider_id_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t callback = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint64_t callback_context = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t reg_handle_out = guest->gpr[DRIVER_COMPAT_X64_R9];
+    uint8_t guid[16];
+    int free_slot = -1;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (!reg_handle_out || write_guest_u64(guest, reg_handle_out, 0) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (context->current_irql != 0U) return 0;
+    if (!provider_id_addr ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, provider_id_addr, sizeof(guid), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, provider_id_addr, guid,
+                                          sizeof(guid)) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    int guid_nonzero = 0;
+    for (uint32_t b = 0; b < 16U; ++b)
+        if (guid[b]) guid_nonzero = 1;
+    if (!guid_nonzero) return 0;
+    if (callback &&
+        (callback > UINT32_MAX ||
+         !driver_compat_x64_is_verified_entry(guest, (uint32_t)callback))) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_ETW_REG_MAX; ++i) {
+        if (!context->etw_registrations[i].active) {
+            free_slot = (int)i;
+            break;
+        }
+    }
+    if (free_slot < 0) {
+        *return_value = WINDOWS_STATUS_INSUFFICIENT_RESOURCES;
+        return 0;
+    }
+
+    driver_compat_windows_etw_registration_t *slot =
+        &context->etw_registrations[free_slot];
+    slot->reg_handle = WINDOWS_ETW_HANDLE_TOKEN_BASE + (uint64_t)free_slot;
+    slot->enable_callback = callback;
+    slot->callback_context = callback_context;
+    for (uint32_t b = 0; b < 16U; ++b) slot->provider_guid[b] = guid[b];
+    slot->active = 1U;
+    if (write_guest_u64(guest, reg_handle_out, slot->reg_handle) != 0) {
+        *slot = (driver_compat_windows_etw_registration_t){0};
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_etw_unregister(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    int slot = etw_find_active_slot(context, handle);
+    if (slot < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    context->etw_registrations[slot] =
+        (driver_compat_windows_etw_registration_t){0};
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_etw_set_information(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t info_class =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_RDX] & 0xFFFFFFFFU);
+    uint64_t info_ptr = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint32_t info_len =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_R9] & 0xFFFFFFFFU);
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    if (etw_find_active_slot(context, handle) < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    if (info_class >= WINDOWS_EVENT_INFO_CLASS_MAX) return 0;
+    if (!info_ptr || !info_len || info_len > WINDOWS_ETW_SET_INFO_MAX_BYTES ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, info_ptr, info_len, DRIVER_COMPAT_X64_MEMORY_READ)) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    /* Minimal model never applies traits, binary track info or descriptor
+     * type settings: return an explicit unsupported status, never success. */
+    *return_value = WINDOWS_STATUS_NOT_SUPPORTED;
+    return 0;
+}
+
+static int shim_etw_write_transfer(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t desc_addr = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint64_t activity_id = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t related_id = guest->gpr[DRIVER_COMPAT_X64_R9];
+    uint64_t count_arg = 0, user_data = 0;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    /* WDK marks EtwWriteTransfer _IRQL_requires_max_(HIGH_LEVEL); context
+     * validation already bounds current_irql to HIGH_LEVEL. */
+    if (windows_argument(guest, 4U, &count_arg) != 0 ||
+        windows_argument(guest, 5U, &user_data) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (etw_find_active_slot(context, handle) < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    uint32_t count = (uint32_t)(count_arg & 0xFFFFFFFFU);
+    if (!desc_addr ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, desc_addr, 16U, DRIVER_COMPAT_X64_MEMORY_READ)) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if ((activity_id &&
+         !driver_compat_x64_guest_range_accessible(
+             guest, activity_id, 16U, DRIVER_COMPAT_X64_MEMORY_READ)) ||
+        (related_id &&
+         !driver_compat_x64_guest_range_accessible(
+             guest, related_id, 16U, DRIVER_COMPAT_X64_MEMORY_READ))) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (count > WINDOWS_ETW_USER_DATA_COUNT_MAX ||
+        (count &&
+         (!user_data ||
+          !driver_compat_x64_guest_range_accessible(
+              guest, user_data, (uint64_t)count * 16U,
+              DRIVER_COMPAT_X64_MEMORY_READ)))) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    /* Never fake event delivery to a trace session or consumer. */
+    *return_value = WINDOWS_STATUS_NOT_SUPPORTED;
+    return 0;
+}
+
 static int shim_io_create_symbolic_link(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -4528,6 +4738,7 @@ static int windows_driver_context_valid(
     }
     if (!namespace_tables_valid(context)) return 0;
     if (!registry_key_handles_valid(context)) return 0;
+    if (!etw_registrations_valid(context)) return 0;
     return 1;
 }
 
@@ -8923,6 +9134,16 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      shim_zw_query_value_key},
     {"ZwClose", sizeof("ZwClose") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_ZW_CLOSE, shim_zw_close},
+    {"EtwRegister", sizeof("EtwRegister") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ETW_REGISTER, shim_etw_register},
+    {"EtwUnregister", sizeof("EtwUnregister") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ETW_UNREGISTER, shim_etw_unregister},
+    {"EtwWriteTransfer", sizeof("EtwWriteTransfer") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ETW_WRITE_TRANSFER,
+     shim_etw_write_transfer},
+    {"EtwSetInformation", sizeof("EtwSetInformation") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ETW_SET_INFORMATION,
+     shim_etw_set_information},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,

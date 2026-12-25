@@ -1,0 +1,158 @@
+C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\null-pkg\real-null.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\null-pkg\real-null-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\null-pkg\real-null.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\null-pkg\driver-module-0000fe24-b757d1e19876aa235fe7fcbcb2676a0e5dbc35f434e61bda723e2c78ed8a4b91.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\null-pkg\real-null-runner.staging.json
+Runner loadable memory: 2674250 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+null.sys: 27 imports; 27 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!RtlRegisterFeatureUsageProvider: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlSetSaclSecurityDescriptor: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlSetOwnerSecurityDescriptor: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlRegisterFeatureConfigurationChangeNotification: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlQueryFeatureConfiguration: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlSetDaclSecurityDescriptor: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlArmFeatureUsageProviderFlushNotification: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlInitUnicodeString: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ObSetSecurityObjectByPointer: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlQueryFeatureConfigurationChangeStamp: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlLengthSid: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlAddAccessAllowedAce: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlUnregisterFeatureUsageProvider: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlUnregisterFeatureConfigurationChangeNotification: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlRecordFeatureUsage: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlAddMandatoryAce: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlCreateAcl: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePoolWithTag: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!MmPageEntireDriver: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlSetGroupSecurityDescriptor: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlCreateSecurityDescriptor: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!SeExports: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlNotifyFeatureUsage: registered import; runtime semantics remain profile-limited
+C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\null\real-null-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: null run dir: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\null
+bad=False missing=0 orderErr=
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+driver-manager: accepted boot manifest manifest:driver:windows-real-null (id 65060)
+driver-manager: accepted boot manifest manifest:driver:windows-real-null-client (id 65061)
+Linux /dev/null contract: PASS
+Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-real-null] windows real Null client: starting
+[user:Null] windows driver cookie setup result = 1
+[user:Null] windows-driver-compat: DriverEntry completed; guest isolated
+[user:Null] windows-driver-compat: endpoint request service active
+[user:win-real-null] windows real Null device count = 1
+[user:win-real-null] windows real Null test: WRITE/READ/QUERY_INFORMATION PASS
+[user:win-real-null] windows real Null IOCTL unregistered major status = 3221225488
+[user:win-real-null] windows real Null test: unregistered IOCTL and session survival PASS
+[user:win-real-null] windows real Null test: OPEN_NAMED direct \Device\Null PASS
+[user:win-real-null] windows real Null no symlink OPEN_NAMED status = 3221225524
+[user:win-real-null] windows real Null test: no fabricated DosDevices symlink PASS
+[user:win-real-null] windows real Null client: initial phase PASS
+[user:win-real-null] windows real Null client: session left open
+driver-manager: orderly stop requested for Null (id 65060)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:Null] windows-driver-compat: manager requested orderly stop
+[user:win-real-null] windows real Null client: old session invalidated
+[user:Null] windows-driver-compat: DriverUnload starting
+[user:Null] windows-driver-compat: DriverUnload completed
+[user:Null] windows-driver-compat: orderly stop completed
+[user:Null] windows driver runner exit status = 0
+driver-manager: started manifest 65060 (Null)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:Null] windows driver cookie setup result = 1
+[user:Null] windows-driver-compat: DriverEntry completed; guest isolated
+[user:Null] windows-driver-compat: endpoint request service active
+[user:win-real-null] windows real Null test: post-restart OPEN_NAMED PASS
+[user:win-real-null] windows real Null client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows real Null.sys lifecycle+namespace+IOCTL QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\volume-pkg\real-volume.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\volume-pkg\real-volume-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\volume-pkg\real-volume.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\volume-pkg\driver-module-0000fe2e-42e63746060e7698bddf08ffb22905e11ef9a329181c06930784238ade49506f.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\volume-pkg\real-volume-runner.staging.json
+Runner loadable memory: 2673242 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+volume.sys: 7 imports; 7 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoForwardIrpSynchronously: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAttachDeviceToDeviceStack: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCallDriver: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDetachDevice: registered import; runtime semantics remain profile-limited
+hashed and verified 35 Limine boot paths
+label: volume run dir: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\volume
+bad=False missing=0 orderErr=
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+driver-manager: accepted boot manifest manifest:driver:windows-real-volume (id 65070)
+Linux /dev/null contract: PASS
+Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:volume] windows driver cookie setup result = 1
+[user:volume] windows-driver-compat: DriverEntry completed; guest isolated
+[user:volume] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for volume (id 65070)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:volume] windows-driver-compat: manager requested orderly stop
+[user:volume] windows-driver-compat: DriverUnload starting
+[user:volume] windows-driver-compat: DriverUnload completed
+[user:volume] windows-driver-compat: orderly stop completed
+[user:volume] windows driver runner exit status = 0
+driver-manager: started manifest 65070 (volume)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:volume] windows driver cookie setup result = 1
+[user:volume] windows-driver-compat: DriverEntry completed; guest isolated
+[user:volume] windows-driver-compat: endpoint request service active
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows real volume.sys lifecycle QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\wdboot-pkg\real-wdboot.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\wdboot-pkg\real-wdboot-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\wdboot-pkg\real-wdboot.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\wdboot-pkg\driver-module-0000fe38-fae9e12e8f5d1ac08d2570bf338204d20f271d416e3a814bbcd7516c8e4f3c50.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\wdboot-pkg\real-wdboot-runner.staging.json
+Runner loadable memory: 2672218 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+WdBoot.sys: 1 imports; 1 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!KeBugCheckEx: registered import; runtime semantics remain profile-limited
+hashed and verified 35 Limine boot paths
+label: wdboot-boundary run dir: C:\Users\scree\Desktop\os-kimi-win-etw\build\windows-real-drivers-qemu\20261225-073036-009\wdboot
+bad=False missing=0 orderErr=
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+Linux /dev/null contract: PASS
+Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:WdBoot] windows driver runner exit status = 7
+Windows WdBoot.sys PE fail-closed boundary QEMU PASS (DriverEntry NOT executed)
+exit=0

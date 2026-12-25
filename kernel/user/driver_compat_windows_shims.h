@@ -54,7 +54,7 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 28U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 29U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX 16U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX 128U
@@ -198,6 +198,10 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_SHIM_ZW_OPEN_KEY = 0x57494E66U,
     DRIVER_COMPAT_WINDOWS_SHIM_ZW_QUERY_VALUE_KEY = 0x57494E67U,
     DRIVER_COMPAT_WINDOWS_SHIM_ZW_CLOSE = 0x57494E68U,
+    DRIVER_COMPAT_WINDOWS_SHIM_ETW_REGISTER = 0x57494E69U,
+    DRIVER_COMPAT_WINDOWS_SHIM_ETW_UNREGISTER = 0x57494E6AU,
+    DRIVER_COMPAT_WINDOWS_SHIM_ETW_WRITE_TRANSFER = 0x57494E6BU,
+    DRIVER_COMPAT_WINDOWS_SHIM_ETW_SET_INFORMATION = 0x57494E6CU,
 } driver_compat_windows_builtin_shim_id_t;
 
 typedef int (*driver_compat_windows_shim_handler_t)(
@@ -435,6 +439,18 @@ typedef struct {
     uint32_t reserved32;
 } driver_compat_windows_registry_key_handle_t;
 
+#define DRIVER_COMPAT_WINDOWS_ETW_REG_MAX 4U
+
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t reserved32;
+    uint64_t reg_handle; /* token 0x45540000 + slot index */
+    uint64_t enable_callback; /* 0 or verified guest entry RVA */
+    uint64_t callback_context; /* opaque value, never dereferenced by model */
+    uint8_t provider_guid[16];
+} driver_compat_windows_etw_registration_t;
+
 typedef struct {
     uint32_t abi_version;
     uint32_t device_cap_handle;
@@ -572,6 +588,8 @@ typedef struct {
         namespace_links[DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX];
     driver_compat_windows_registry_key_handle_t
         registry_key_handles[DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX];
+    driver_compat_windows_etw_registration_t
+        etw_registrations[DRIVER_COMPAT_WINDOWS_ETW_REG_MAX];
 } driver_compat_windows_driver_context_t;
 
 typedef struct {
