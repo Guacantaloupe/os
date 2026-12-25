@@ -1,12 +1,12 @@
 # Linux open pre-stat reduction (candidate)
 
-> Status: **candidate implemented and built; controlled benchmark and QEMU
-> semantics probe are pending the exclusive slot**. The kernel is frozen at
-> `build/x86-open-syscall-kernel-final/kernel.elf`, SHA-256
-> `C19635E239D473C895B492E5C65570D0F24C8229679D90437F620D947D56FB12`.
-> No performance claim is made until the compat32 FCF2-vs-C19635E pair and the
-> missing controls are measured. This is not a Wine, WoW64, W3-pass or
-> SteamSetup claim.
+> Status: **candidate implemented and clean-built; controlled benchmark and
+> QEMU semantics probe are pending the exclusive slot**. The kernel is frozen
+> at `build/x86-open-syscall-kernel-clean/kernel.elf`, SHA-256
+> `E93D57EA6756CE8C93087BF5292F0BCD86D7BA3FC47E582FF3DAE4D1C783AB01`.
+> No performance claim is made until the compat32 matched 2EC0-vs-E93D57EA
+> pair and the missing controls are measured. This is not a Wine, WoW64,
+> W3-pass or SteamSetup claim.
 
 ## Problem
 
@@ -70,11 +70,17 @@ extra walk for ordinary read-only opens.
   `EISDIR`, `/dev/null`, `/proc/self/maps`, `/proc`/`/dev` ENOENT, and
   `openat` with a directory fd. Pending QEMU run in the coordinated slot.
 - Clean default-off candidate:
-  `build/x86-open-syscall-kernel-final/kernel.elf`, SHA-256
-  `C19635E239D473C895B492E5C65570D0F24C8229679D90437F620D947D56FB12`.
-  compat32-kernel is benchmarking it against the open-fix FCF2 kernel using
-  the guest I/O open protocol with fresh data disks and missing-prefix/
-  missing-file controls.
+  `build/x86-open-syscall-kernel-clean/kernel.elf`, SHA-256
+  `E93D57EA6756CE8C93087BF5292F0BCD86D7BA3FC47E582FF3DAE4D1C783AB01`.
+  It was rebuilt by compat32-kernel from the frozen syscall source with
+  `OS_IO_DIAG` unset and the then-current bcache128 default, and verified to
+  contain no IODIAG/BLOCKIO/AHCI-DIAG strings or diagnostic symbols. The
+  build script default has since been restored to lwext4's 8 blocks; the
+  prebuilt candidate remains a frozen bcache128 binary. The
+  matched no-fast-path control is `build/x86-bcache128-kernel/kernel.elf`
+  (SHA-256 `2EC0A1E7...`, open fix + bcache128); compat32-kernel will benchmark
+  E93D57EA against it with fresh data disks and missing-prefix/missing-file
+  controls.
 - Existing read-staging/large-read behavior is unchanged by this slice; the
   controlled guest benchmark includes the `read64k-data` and `read1m-data`
   labels.
@@ -82,12 +88,11 @@ extra walk for ordinary read-only opens.
 ## Limits
 
 - x86-64 only; AArch64 open retains its existing path.
-- The candidate does not combine with the bcache128 candidate for the first
-  controlled pair; lead's sequence characterizes them separately. Note that
-  C19635E was built at 11:26 after the working-tree lwext4 build default had
-  already moved to bcache 128, while the open-fix FCF2 kernel was built at
-  11:03 before that default change. A matched baseline/candidate build at the
-  same bcache size is required for a clean open-path comparison.
+- The original C19635E builds were discarded: they linked a diagnostic lwext4
+  archive and contained IODIAG strings/diagnostic symbols. The syscall source
+  was unchanged; only the clean rebuild produced E93D57EA. E93D57EA and 2EC0
+  are both bcache128 and clean, so the controlled pair isolates the syscall
+  fast path. FCF2 (bcache8) is not the matched baseline for that pair.
 - Missing/denied open latency is expected to increase by one path traversal
   per open until a VFS distinct result is available. Do not claim a win until
   the missing controls are measured.
