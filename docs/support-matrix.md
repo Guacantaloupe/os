@@ -12,14 +12,14 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 | --- | ---: |
 | Features | 4 |
 | Applications | 2 |
-| Compatibility | 7 |
+| Compatibility | 9 |
 | Drivers | 0 |
 | Hardware | 0 |
 
 | Status | Entries |
 | --- | ---: |
 | `implemented` | 6 |
-| `qemu-verified` | 7 |
+| `qemu-verified` | 9 |
 
 ## Entries
 
@@ -152,6 +152,40 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
   - 32-bit Linux personality fork, huge-page mappings and display-mapped Linux processes are rejected/unsupported; file-descriptor inheritance is retained but not exercised by the stdio-only probe.
   - The probe verifies fork/exec/exit/wait behavior only; it is not a complete POSIX process or signal support claim.
 - Doc: [glibc-fork-exec.md](targets/glibc-fork-exec.md)
+
+#### `linux-glibc-signal` — Linux x86-64 user signal frames (G3)
+
+- Status: **`qemu-verified`**
+- Version: `current-source`
+- Architectures: `x86_64`
+- Scope: x86-64 QEMU dynamic glibc 2.39 PIE signal probe: rt_sigaction/signalfd, siginfo/ucontext/mask, altstack, rt_sigreturn, fatal default delivery, SIGCHLD, cross-process and tgkill cross-thread delivery; the corrected signalfd smoke and existing Wayland acceptance must also pass.
+- Test commands:
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-signal`
+- Evidence:
+  - `docs/evidence/linux-glibc-signal/20261225-004241.md`
+- Limitations:
+  - First x86-64 signal slice only: SA_RESTART is stored but blocking syscalls are not interrupted/restarted; EINTR wiring, asynchronous delivery to user-spinning threads, queued delivery for signals 32-64, signal stop/continue job control, rt_sigpending/pause/sigsuspend/sigtimedwait and compat32 signal frames remain missing. Wine, WoW64 and SteamSetup remain unsupported.
+  - Cross-process signaling permissions are limited to the same TGID or direct parent/child; there is no UID/session model, process-group broadcast, core dump or full SIGCHLD wait-status semantics.
+  - The recorded gate run was dirty because other agents' uncommitted work was present in the shared tree; the signal slice's own signal/fork/spawn regression runs are described in docs/linux-signals.md.
+  - The combined spawn and signal commit also includes posix_spawn/vfork work; this entry claims only x86-64 user signal frames.
+- Doc: [linux-signals.md](linux-signals.md)
+
+#### `linux-glibc-spawn` — Linux posix_spawn/vfork process creation (G3)
+
+- Status: **`qemu-verified`**
+- Version: `current-source`
+- Architectures: `x86_64`
+- Scope: x86-64 QEMU dynamic glibc 2.39 PIE posix_spawn (clone3) and vfork (SYS_vfork) probes: each execs the static Linux fixture and waits; the existing Wayland acceptance must also pass.
+- Test commands:
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-spawn`
+- Evidence:
+  - `docs/evidence/linux-glibc-spawn/20261225-004241.md`
+- Limitations:
+  - Process-creation slice only: covers successful posix_spawn/vfork exec and wait. posix_spawn file actions/attributes and exec-failure return, waitid, process groups, stop/continue, CLONE_PIDFD/CGROUP/namespaces and 32-bit Linux process creation remain missing. Wine, WoW64 and SteamSetup remain unsupported.
+  - vfork shares the parent PML4 through a bounded 64-entry table; mmap/brk metadata is copied, VM changes before exec are not reflected in the parent, and huge-page/display-mapped forks are rejected.
+  - The recorded gate run was dirty because other agents' uncommitted work was present in the shared tree; the slice's source changes and own verification runs are in the target document.
+  - The combined spawn and x86-64 signal-frame commit also includes separate signal-frame work; this entry claims only posix_spawn/vfork process creation.
+- Doc: [glibc-clone3-vfork.md](targets/glibc-clone3-vfork.md)
 
 #### `linux-glibc-static` — Linux glibc static probe (G3 baseline)
 

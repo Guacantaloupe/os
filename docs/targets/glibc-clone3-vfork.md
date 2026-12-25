@@ -2,6 +2,9 @@
 
 > Status: **verified in x86-64 QEMU** (2026-12-24) for glibc `posix_spawn`
 > (clone3) and glibc `vfork` (SYS_vfork) against the static Linux exec fixture.
+> The registered `linux-glibc-spawn` G3 gate passed twice at commit `6ae19cf3`
+> (`dirty: True` because other agents' uncommitted work was present); evidence:
+> [linux-glibc-spawn summary](../evidence/linux-glibc-spawn/20261225-004241.md).
 > This is still not a Wine, WoW64, 32-bit Windows or SteamSetup claim.
 
 ## Verified slice

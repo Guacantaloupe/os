@@ -89,14 +89,16 @@ this slice's source changes.
 
 ## Not implemented (blockers for Wine/posix_spawn)
 
-- `SYS_vfork` (58) and `SYS_fork` (57) are not exposed; glibc's `vfork()` uses
-  syscall 58, and its `posix_spawn` uses **clone3** (435), which is not
-  implemented. Neither may be reported as supported until implemented and
-  tested (with real parent/child suspension semantics for vfork if required).
-- No `SIGCHLD` delivery to the parent on child exit; wait4 works by polling a
-  scheduler tick. `waitid` still returns `ECHILD`.
-- No `SYS_clone3`, no pidfd, no setpgid/process-group waits (pid <= 0 is
-  approximated as "any child"), no core-dump/stopped/continued wait statuses.
+- A later committed slice (`6ae19cf3`) implements `SYS_fork`, `SYS_vfork` and
+  `SYS_clone3`, including glibc `posix_spawn` via clone3 and glibc `vfork` via
+  SYS_vfork (see [glibc-clone3-vfork.md](glibc-clone3-vfork.md) and its
+  `linux-glibc-spawn` gate). `waitid` still returns `ECHILD`; process-group and
+  32-bit Linux fork semantics remain missing.
+- The x86-64 signal slice (`6ae19cf3`) now emits `SIGCHLD` for child exit/kill,
+  but wait4/vfork completion still use scheduler-tick polling and `waitid`
+  remains `ECHILD`.
+- pidfd, setpgid/process-group waits (pid <= 0 is approximated as "any child")
+  and full stopped/continued/core-dump wait statuses remain missing.
 - 32-bit Linux personality fork is rejected (`user_compat32`); huge-page user
   mappings and display-mapped Linux processes cannot fork yet.
 - File-descriptor and pipe inheritance is implemented (references retained)
