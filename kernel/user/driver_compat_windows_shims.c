@@ -14,6 +14,7 @@
 #define OS_STORAHCI_VERBOSE_TRACE 0
 #endif
 #define WINDOWS_SHIM_MAX_UNICODE_BYTES 0xFFFEU
+#define WINDOWS_SHIM_MAX_ANSI_SOURCE_BYTES 65535U
 #define WINDOWS_SHIM_MEMORY_LIMIT (16U * 1024U * 1024U)
 #define WINDOWS_OSVERSIONINFO_SIZE 0x114U
 #define WINDOWS_OSVERSIONINFOEX_SIZE 0x11CU
@@ -719,6 +720,74 @@ static int shim_rtl_init_unicode_string(
         return -1;
 
     *return_value = 0;
+    return 0;
+}
+
+/* RtlInitAnsiString (VOID, WDK max IRQL DISPATCH_LEVEL=2): writes
+ * {Length, MaximumLength=Length+1, Buffer=SourceString} for a NUL-terminated
+ * ANSI byte string, or {0, 0, NULL} when SourceString is NULL. Never allocates,
+ * frees or modifies SourceString. Guest source scan is bounded to 65535 bytes
+ * so Length <= 0xFFFE and MaximumLength <= 0xFFFF; unterminated/overlong input
+ * or unreadable/unwritable pointers fail closed (-1 hostcall rejection) BEFORE
+ * the single 16-byte DestinationString write (destination unchanged). */
+static int shim_rtl_init_ansi_string(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    uint8_t descriptor[16] = {0};
+    uint8_t scratch[WINDOWS_SHIM_COPY_CHUNK];
+    uint64_t destination, source;
+    uint32_t length_bytes = 0;
+    int terminated = 0;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > 2U) return -1;
+
+    destination = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    source = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    if (!destination || destination > UINT64_MAX - sizeof(descriptor) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, destination, sizeof(descriptor),
+            DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return -1;
+
+    if (source) {
+        if (source > UINT64_MAX - WINDOWS_SHIM_MAX_ANSI_SOURCE_BYTES)
+            return -1;
+        while (length_bytes < WINDOWS_SHIM_MAX_ANSI_SOURCE_BYTES) {
+            uint32_t chunk = WINDOWS_SHIM_MAX_ANSI_SOURCE_BYTES - length_bytes;
+            uint32_t copied = 0;
+            if (chunk > sizeof(scratch)) chunk = (uint32_t)sizeof(scratch);
+            while (chunk >= 1U) {
+                if (driver_compat_x64_guest_copy_from(
+                        guest, source + length_bytes, scratch, chunk) == 0) {
+                    copied = chunk;
+                    break;
+                }
+                chunk >>= 1U;
+            }
+            if (!copied) return -1;
+            for (uint32_t offset = 0; offset < copied; ++offset) {
+                if (scratch[offset] == 0U) {
+                    length_bytes += offset;
+                    terminated = 1;
+                    break;
+                }
+            }
+            if (terminated) break;
+            length_bytes += copied;
+        }
+        if (!terminated) return -1;
+        write_u16(descriptor, (uint16_t)length_bytes);
+        write_u16(descriptor + 2U, (uint16_t)(length_bytes + 1U));
+        write_u64(descriptor + 8U, source);
+    }
+
+    if (driver_compat_x64_guest_copy_to(
+            guest, destination, descriptor, sizeof(descriptor)) != 0)
+        return -1;
     return 0;
 }
 
@@ -9618,6 +9687,10 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      sizeof("RtlFreeUnicodeString") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_RTL_FREE_UNICODE_STRING,
      shim_rtl_free_unicode_string},
+    {"RtlInitAnsiString",
+     sizeof("RtlInitAnsiString") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_INIT_ANSI_STRING,
+     shim_rtl_init_ansi_string},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
