@@ -814,9 +814,9 @@
             "glibc runtime probe: dlopen libdl PASS",
             "glibc runtime probe: dlopen libpthread PASS",
             "glibc runtime probe: dlopen librt PASS",
-            "glibc runtime probe: pthread+TLS PASS",
+            "glibc runtime probe: pthread[+]TLS PASS",
             "glibc runtime probe: PASS",
-            "mlibc pthread + per-thread TLS PASS",
+            "mlibc pthread [+] per-thread TLS PASS",
             "Wayland QEMU acceptance passed"
           ]
         }
