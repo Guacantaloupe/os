@@ -5063,7 +5063,7 @@ static int windows_work_item_entry_is_zero(
            entry->callback == 0U && entry->context_arg == 0U &&
            entry->queue_order == 0U && entry->queued == 0U &&
            entry->running == 0U && entry->freed_pending == 0U &&
-           entry->reserved == 0U;
+           entry->kind == 0U;
 }
 
 static int windows_work_item_table_valid(
@@ -5082,10 +5082,12 @@ static int windows_work_item_table_valid(
             if (!windows_work_item_entry_is_zero(entry)) return 0;
             continue;
         }
-        if (!entry->handle || entry->handle > UINT32_MAX || (entry->handle & 15U) ||
+        if (!entry->handle || entry->handle > UINT32_MAX ||
+            entry->kind > 1U ||
+            (entry->kind == 0U ? (entry->handle & 15U) : (entry->handle & 7U)) ||
             !entry->device_object || entry->device_object > UINT32_MAX ||
             entry->queued > 1U || entry->running > 1U ||
-            entry->freed_pending > 1U || entry->reserved != 0U)
+            entry->freed_pending > 1U)
             return 0;
         if (entry->queued) {
             if (!entry->callback || !entry->queue_order ||
@@ -5099,8 +5101,12 @@ static int windows_work_item_table_valid(
              entry->handle != context->active_work_item_handle))
             return 0;
         if (entry->running) ++running_count;
-        for (uint32_t j = 0; j < i; ++j)
-            if (context->work_items[j].handle == entry->handle) return 0;
+        for (uint32_t j = 0; j < i; ++j) {
+            uint64_t h = context->work_items[j].handle;
+            if (entry->handle < h + WINDOWS_WORK_ITEM_POOL_BYTES &&
+                h < entry->handle + WINDOWS_WORK_ITEM_POOL_BYTES)
+                return 0;
+        }
     }
     if (running_count > 1U) return 0;
     if (!context->active_work_item_handle)
@@ -5752,7 +5758,7 @@ static int shim_io_allocate_work_item(
         .queued = 0U,
         .running = 0U,
         .freed_pending = 0U,
-        .reserved = 0U,
+        .kind = 0U,
     };
     context->work_items[context->work_item_count++] = entry;
     *return_value = address;
@@ -5775,7 +5781,7 @@ static int shim_io_free_work_item(
     handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
     if (!windows_work_item_find_index(context, handle, &index)) return -1;
     entry = &context->work_items[index];
-    if (entry->queued || entry->freed_pending ||
+    if (entry->kind != 0U || entry->queued || entry->freed_pending ||
         (entry->running && handle != context->active_work_item_handle) ||
         !windows_work_item_pool_block_live(guest, handle))
         return -1;
@@ -5826,6 +5832,127 @@ static int shim_io_queue_work_item(
     entry->context_arg = context_arg;
     entry->queue_order = ++context->work_item_queue_order;
     entry->queued = 1U;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+/* Returns 1 if 64-byte [addr, addr+64) lies in one live guest pool allocation,
+ * is guest-writable and does not overlap driver/device object headers or any
+ * other registered work item's storage span. Never dereferences storage
+ * content (IO_WORKITEM is opaque). */
+static int windows_work_item_caller_storage_valid(
+    const driver_compat_x64_instance_t *guest,
+    const driver_compat_windows_driver_context_t *context,
+    uint64_t addr) {
+    if (!guest || !context || !addr || (addr & 7U) ||
+        addr > UINT32_MAX - WINDOWS_WORK_ITEM_POOL_BYTES ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return 0;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, addr, WINDOWS_WORK_ITEM_POOL_BYTES,
+            DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return 0;
+    uint64_t end = addr + WINDOWS_WORK_ITEM_POOL_BYTES;
+    int in_pool = 0;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        uint64_t bs = guest->heap_allocations[i].guest_offset;
+        uint64_t be = bs + guest->heap_allocations[i].size;
+        if (addr >= bs && end <= be) in_pool = 1;
+        /* Never overlap any live DEVICE_OBJECT header (first 0x150 bytes of
+         * device pool blocks); DeviceExtension interior offsets remain valid. */
+        if (guest->heap_allocations[i].allocation_tag ==
+                WINDOWS_DEVICE_OBJECT_POOL_TAG &&
+            addr < bs + WINDOWS_DEVICE_OBJECT_SIZE && bs < end)
+            return 0;
+    }
+    if (!in_pool) return 0;
+    if (context->driver_object &&
+        addr < context->driver_object + WINDOWS_DRIVER_OBJECT_SIZE &&
+        context->driver_object < end)
+        return 0;
+    for (uint32_t i = 0; i < context->work_item_count; ++i) {
+        uint64_t h = context->work_items[i].handle;
+        if (addr < h + WINDOWS_WORK_ITEM_POOL_BYTES && h < end) return 0;
+    }
+    return 1;
+}
+
+static int shim_io_sizeof_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!guest || !return_value || !context ||
+        !windows_driver_context_valid(context))
+        return -1;
+    /* Fixed model storage size; IRQL Any level per MS Learn, no guest memory IO. */
+    *return_value = WINDOWS_WORK_ITEM_POOL_BYTES;
+    return 0;
+}
+
+static int shim_io_initialize_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    uint64_t io_object, storage_addr;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    /* WDK/MS Learn: IoInitializeWorkItem IRQL = Any level (no IRQL cap check). */
+    if (!context || !windows_driver_context_valid(context)) return -1;
+    io_object = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    storage_addr = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    if (!io_object || (io_object & 7U) || io_object > UINT32_MAX ||
+        !context->driver_object ||
+        windows_driver_owns_device(guest, context->driver_object,
+                                   io_object, 0) != 1 ||
+        context->work_item_quiescing ||
+        context->work_item_count >= DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX ||
+        !windows_work_item_caller_storage_valid(guest, context, storage_addr))
+        return -1;
+    driver_compat_windows_work_item_entry_t entry = {
+        .handle = storage_addr,
+        .device_object = io_object,
+        .callback = 0U,
+        .context_arg = 0U,
+        .queue_order = 0U,
+        .queued = 0U,
+        .running = 0U,
+        .freed_pending = 0U,
+        .kind = 1U,
+    };
+    context->work_items[context->work_item_count++] = entry;
+    /* Caller pool storage bytes are untouched; all metadata is host-owned. */
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+static int shim_io_uninitialize_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    driver_compat_windows_work_item_entry_t *entry;
+    uint64_t handle;
+    uint32_t index = 0;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    /* IRQL Any level per MS Learn. */
+    if (!context || !windows_driver_context_valid(context)) return -1;
+    handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    if (!windows_work_item_find_index(context, handle, &index)) return -1;
+    entry = &context->work_items[index];
+    if (entry->kind != 1U || entry->queued || entry->freed_pending ||
+        (entry->running && handle != context->active_work_item_handle))
+        return -1;
+    if (entry->running) {
+        /* Callback self-uninitialize (dequeued before callback started): keep
+         * slot with freed_pending until complete removes it; storage not freed. */
+        entry->freed_pending = 1U;
+    } else {
+        windows_work_item_remove_at(context, index);
+    }
+    /* Never free or write caller's pool storage on uninitialize. */
     return windows_driver_context_valid(context) ? 0 : -1;
 }
 
@@ -10409,6 +10536,15 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
     {"IoQueueWorkItem", sizeof("IoQueueWorkItem") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_QUEUE_WORK_ITEM,
      shim_io_queue_work_item},
+    {"IoSizeofWorkItem", sizeof("IoSizeofWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_SIZEOF_WORK_ITEM,
+     shim_io_sizeof_work_item},
+    {"IoInitializeWorkItem", sizeof("IoInitializeWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_INITIALIZE_WORK_ITEM,
+     shim_io_initialize_work_item},
+    {"IoUninitializeWorkItem", sizeof("IoUninitializeWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_UNINITIALIZE_WORK_ITEM,
+     shim_io_uninitialize_work_item},
 };
 
 /* Only profile entries with an explicitly reviewed no-op/failure-shaped
