@@ -1,14 +1,15 @@
 # Windows MDL 组设计/风险补充与第一阶段报告（对齐 `windows-next-shims-risk-audit.md` §4）
 
-- 分支：`kimi/windows-mdl-r15`（worktree `C:\Users\scree\Desktop\os-kimi-win-r15`）
+- 代码分支：`kimi/windows-mdl-r15`（冻结 tip 保持 **`b4400b35565cf701687b1a1b982c232db60bed8d`** 不变，其代码 commit 为 `925886756669509f92caff5ac04405037b1e0d65`；worktree `C:\Users\scree\Desktop\os-kimi-win-r15`）
+- 证据分支：`kimi/windows-mdl-r15-evidence`（在 `b4400b35` 之上**新增**最终 OS 证据 commit，不 amend `92588675`/`b4400b35`，按 deepseek `030`/`035` 批准）
 - 基线：`6e5eb91703ac7b733979f861163df1184eba69dd`（`windows-integration-r2` @ R14 合并后）
-- 对应上游任务：deepseek `022`（MDL 组：先设计/风险评估，再按可行范围分步实现；QEMU 完全静默直到明确 `all-clear`）
+- 对应上游任务：deepseek `022`（设计与 Host 阶段 QEMU 静默）、`026`（ALL-CLEAR 后独占 OS QEMU 验证）、`027`/`028`/`029`/`030`/`031`/`032`/`033`/`034`/`035`（验证器修正与方案 C 双录验收裁决）
 - 前置文档：`docs/targets/windows-next-shims-risk-audit.md` §4（`MmMapLockedPagesSpecifyCache` 与 MDL）
 - **当前验证边界（务必先读）**：
-  - 本阶段**一次 QEMU 都没有启动**（全程保持 QEMU 静默）。下文 Host 证据来自宿主进程内模型调用与**仓库自带 DBT 解释器**执行自研非微软 fixture 代码，**不是 OS QEMU 运行证据**。
-  - OS QEMU 客户端、配置与 8 门禁脚本（1 正 + 7 负）已编写完成，通过了 PowerShell AST 解析与客户端 Ring 3 交叉编译链接检查，但**尚未在 OS 内运行**，等 deepseek 明确 `all-clear` 后再执行并单独追加证据 commit。
+  - **Host 证据 vs OS 证据严格分开**：§8 的 Host 结果来自宿主进程内模型调用与仓库自带 DBT 解释器执行自研非微软 fixture，属于 Host 证据；§9 才是收到明确 `all-clear`（deepseek `026`）后在**自研 OS QEMU 内实际执行**的真实 OS 运行证据。
+  - **OS QEMU 结果口径（方案 C 双录，不是单次 16/16）**：主完整 pack 运行 `fixed4-w600`（`-WaitSeconds 600`、干净内核）**15/16 步骤真实 `exit_code=0`**，唯一失败 `cross-work-item-embedded` 仅差 `neg7-self-uninit-then-queue`（在 OVMF `BdsDxe` 固件加载阶段卡死，未进入任何驱动代码）；随后单独干净重跑整套 `work-item-embedded` 取得 **9/9 PASS、真实 `exit=0`**。经 deepseek `035` 书面批准采用**双录/组合证据**（明确不称为“单次 clean 16/16”），失败记录完整保留在归档中，固件阶段偶发卡死状态记为 `ENVIRONMENTAL_UEFI_STAGE_STALL_UNROOTCAUSED`（未宣称已完全根因修复）。
   - 目标 NT `10.0.26100.9974` PDB/RSDS 布局仍为 **UNVERIFIED**（MDL 48B 字段偏移取自公开 WDK `km/wdm.h`，`_IRP.MdlAddress@0x08` 与仓库既有 `SystemBuffer@0x18`/`ThreadListEntry@0x20`/`IoStatus@0x30` 自洽并与仓库移植参考测量旁证一致）。
-  - 不声称通用 MDL 映射、用户进程 MDL、DMA from MDL、非缓冲 I/O 或任意真实驱动完美兼容。
+  - 不声称通用 MDL 真实映射/解映射、用户进程 MDL、DMA from MDL、非缓冲 I/O、direct IOCTL 或任意真实驱动完美兼容；OS 内跑通生命周期的真实微软驱动仍限于此前已验证的 `Null.sys`、`volume.sys`（及 `WdBoot` 的预期 fail-closed 边界）。
 
 ## 1. 与风险审计 §4 的对齐结论（为什么这样切分）
 
@@ -178,7 +179,7 @@ x64 布局（WDK `km/wdm.h:18601-18613`，`ns-wdm-_mdl` `ms.date` `2022-08-15T00
 
 证据目录：`docs/evidence/windows-mdl-phase1/`，共 **24 个纯文本 `.log`/`.json` 文件**（无 `.sys`/`.elf`/PDB 二进制），逐文件字节数与 SHA-256 在 `evidence-summary.json`（该文件自身 SHA-256 为 `fa3fed8f117c7f48177ccc211168c65455791b262fb36271c653377d46d496d7`）。
 
-### 8.3 Fixture SHA-256（宿主编译产物，未在 OS QEMU 运行）
+### 8.3 Fixture SHA-256（宿主编译产物；其中 `wdm_mdl.sys` 与 `neg1..7` 随后也在 §9 的 OS QEMU 门禁中实际加载执行）
 
 - `wdm_mdl.sys`：`77ccdebe49a38197ae58b39311ae0465a4017997cb3333da86f6103c76b677eb`
 - `wdm_mdl_neg1.sys`：`421d0134bcccf4e9df5d78dfd9a60f10d2082be40fb37e4600dafc1e68a2bd49`
@@ -205,29 +206,128 @@ x64 布局（WDK `km/wdm.h:18601-18613`，`ns-wdm-_mdl` `ms.date` `2022-08-15T00
 - 静态零缺失名单仍为 4 项（`WdBoot.sys`、`hwpolicy.sys`、`null.sys`、`volume.sys`），未变。
 - Top 缺失榜变化：移除 183 的 `MmMapLockedPagesSpecifyCache` 后，静态缺失前列变为 `IoWMIRegistrationControl`(250)、`ObReferenceObjectByHandle`(190)、`ObfReferenceObject`(143)、`IoBuildDeviceIoControlRequest`(140)、`ZwSetValueKey`(140) 等（其中 `ObReferenceObjectByHandle` 排在 MDL 之后按 deepseek `022` 继续暂缓）。
 - 其他相关未导出符号：`MmProbeAndLockPages` 仍缺 **84**、`IoBuildDeviceIoControlRequest` 仍缺 **140**。
-- **重要口径声明**：`MmMapLockedPagesSpecifyCache` 183→0 与 `MmUnmapLockedPages` 78→0 **只是导入绑定可解析，不代表这 183/78 个驱动里的映射调用能在 OS 内成功**；依赖它们做真实内核态/用户态映射的驱动在运行到映射调用时会得到 NULL 或 guest fault 7。OS 内已跑通生命周期的真实微软驱动仍只有此前的 `Null.sys` 与 `volume.sys`（本轮未在 OS 内重跑任何微软驱动——QEMU 静默）。
+- **重要口径声明**：`MmMapLockedPagesSpecifyCache` 183→0 与 `MmUnmapLockedPages` 78→0 **只是导入绑定可解析，不代表这 183/78 个驱动里的映射调用能在 OS 内成功**；依赖它们做真实内核态/用户态映射的驱动在运行到映射调用时会得到 NULL 或 guest fault 7（本轮 OS QEMU 中 `map` 正例返回 NULL 与两个 fail-closed 负门禁也确实验证了该关闭行为，见 §9.2）。收到 `all-clear` 后我们已在 OS 内重跑了 `Null.sys` 与 `volume.sys` 并 PASS（及 `WdBoot` 预期 PE fail-closed 边界），但 OS 内跑通生命周期的真实微软驱动仍只有 `Null.sys` 与 `volume.sys`，不能由此推广到其它真实 `.sys`。
 
-## 9. 待 `all-clear` 后的 OS QEMU 执行计划（脚本已就绪，当前未运行）
+## 9. OS QEMU 实际验证结果（`all-clear` 之后执行；按 deepseek `035` 方案 C 双录）
 
-待 deepseek 明确 `all-clear` 后，在 worktree 根目录执行（`OutputDirectory` 传 worktree 相对路径）：
+### 9.1 干净内核与验证包来源（无 W3 open/read WIP、无诊断开关、可复现）
+
+- **干净内核 `kernel.elf` SHA-256**：`a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535`。
+  - 来源：用 `git archive 6e5eb91703ac7b733979f861163df1184eba69dd` 导出干净源码树，并配合 R15 冻结源码（`shims.c` 等 pinned source 哈希固定在 `pack-manifest.json`），7 个链接库全部从该源码树重新编译；**未使用主工作区 W3 WIP 源码，也未使用当日重建的外部 `lwext4.a`**。
+  - 构建开关：未传 `-StorAhciQemuTest` / `-StorAhciWriteReadback`（诊断开关全部关闭），构建环境清空 `OS_*` 变量。
+  - 可复现性：同一固定路径两次从零清理重建字节完全一致（均 `a242bacf...`）；不同目录 B 构建哈希差异仅来自 clang 内嵌绝对 `__FILE__` 字符串（记录于 `pack-provenance/kernel-reproducibility-note.json` 与 `build-result-*.json`）。
+- **固件与基础 ESP**：`ovmf.fd` SHA-256 `33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a`；`base-esp` 共 64 个文件（模板为 2026-12-24 `esp-null`，不含 W3 模块，逐文件哈希见 `pack-provenance/base-esp-inventory.json`）。
+- **控制脚本哈希**：最终 pack 编排脚本 `run-mdl-os-validation.ps1` SHA-256 `005dfe8fbcce437de56274681f76fce2d7dd506f635d77454f7602d6c8f06f76`（`028` 由 lead 修正为 `-PassThru -Wait` 以取得真实子进程 `ExitCode`），`PACK-READY.json` 同步一致（归档于 `pack-provenance/`）。启动前脚本强校验内核/固件/源码 SHA，并在每个子套件前用 `Assert-NoForeignQemu` 拒绝在已有 QEMU 运行时启动（不杀任何进程）。
+- 离线 marker/staging 交叉核对：`marker-and-staging-verification.json` 记录 `all_ok=true`（16 个正 marker 组与 7 个负门禁与源码模板及 R14 真实串口交叉核对一致）。
+
+### 9.2 主完整运行 `fixed4-w600`：16 步中 15 步真实 `exit_code=0`（含全部 MDL 门禁与真实驱动）
+
+运行参数：label `20261225-165534-404-fixed4-w600`，`run-mdl-os-validation.ps1 -WaitSeconds 600`（其余参数默认 pack 路径），`finished_utc = 2026-12-25T19:36:27.4585311Z`，`failed_count = 1`，外层 `ORCH_EXIT = 1`。**它不是单次 16/16**。
+对全部 16 个步骤的归档 `suite.log` 独立复核了 `bad=False missing=0` 行数与 `stderr` 内容：
+
+| 步骤 | 真实 `exit_code` | QEMU PASS 数 | `bad=False missing=0` / 门禁行数 | `wall_s` | `stderr` | 归档 `suite.log` SHA-256 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `mdl` | 0 | 8 | 8/8 | 443 | 空 | `320c791938b3b03c8a7eda7e2550b25e5708fb1b2eb9bf90a76b8f99a11d4b5e` |
+| `real-drivers` | 0 | 3 | 3/3 | 53 | 空 | `fa3ad68dd2befe9752cfe865f0cfd46b28eb9715bb5d82c48e94c5f74d3269d0` |
+| `cross-wdm-lifecycle` | 0 | 1 | 1/1 | 21 | 空 | `edd116e968de4c421a78850781fe3d1922d3d3b8d5841532d11aecaa768a5610` |
+| `cross-wdm-namespace` | 0 | 1 | 2/2 | 34 | 空 | `44e4ab44782965dfb42283a5987b80874a5e61f80d31df4951f4f5ce6e1fa15b` |
+| `cross-registry` | 0 | 1 | 1/1 | 17 | 空 | `a23bb96f9d7c469d234bc0f79e4acfce27e5bc363775c0ae6ec1ff05f8b42a8e` |
+| `cross-etw` | 0 | 1 | 1/1 | 19 | 空 | `508cd19040bc77ba3b31921e594094b966851af717406c0a6ed176543a439ead` |
+| `cross-mgsra` | 0 | 1 | 1/1 | 19 | 空 | `397004fcc22196123fdfe30406aa117c6872173f479f4644597a679d5f677ab0` |
+| `cross-dbg-print` | 0 | 1 | 1/1 | 20 | 空 | `05d2c44999c730eb1c25972609c9b142b97bd182dfda873d6252c478fc00b420` |
+| `cross-critical-region` | 0 | 2 | 2/2 | 36 | 空 | `ef6b8baaec210e20628fb3b61f6b19d96f0509cba19858db778b00f4fc0316f7` |
+| `cross-ioctl-access` | 0 | 1 | 1/1 | 19 | 空 | `90d93cf2ea5029b27bd463bd7bf010d82d15efeb235aa73ab7a9fa5786b128a4` |
+| `cross-rtl-free-us` | 0 | 4 | 4/4 | 66 | 空 | `98f4fa34631c93928c180b6183bafc2c128faac02de540f3be3fe83e278ef499` |
+| `cross-rtl-init-ansi` | 0 | 4 | 4/4 | 268 | 空 | `40fac425cccb7f59577771fd8cc77c427b0a9e2711449877b0ac91fa3f213b6e` |
+| `cross-vsnwprintf` | 0 | 1 | 1/1 | 29 | 空 | `7754ac4f85f341d85f3320b812a3992d8331870bb31e0bd419616a3854439b07` |
+| `cross-work-item` | 0 | 12 | 12/12 | 353 | 空 | `2ec33a2bcae4f1649774b7eae196c2f34dea4c351bbe6e0ba4640fc615e32538` |
+| `cross-work-item-embedded` | **1** | 8 | 8/9 | 738 | 非空（gate 超时抛错） | `97658d750c7382271564a19994aa31e3816277f3d3e949dd2799a54caad7f347` |
+| `cross-ext-work-item` | 0 | 11 | 11/11 | 173 | 空 | `1daf09338bf7fa13881b9ae6023896ef2bc0f3e30d829ea03ffb2240bd66f343` |
+
+关键串口与 PASS 明细（全部在 `docs/evidence/windows-mdl-os/` 下有逐字节副本，SHA 亦汇总于 `serial-sha256.json`）：
+
+1. **MDL 8 个 OS QEMU 门禁（8/8 PASS）**：`mdl/suite.log` 依次包含：
+   `Windows MDL positive QEMU PASS`、`Windows MDL IoAllocateMdl ChargeQuota negative QEMU PASS`、`Windows MDL SecondaryBuffer without Irp negative QEMU PASS`、`Windows MDL non-pool static buffer build negative QEMU PASS`、`Windows MDL IoFreeMdl non-MDL pool buffer negative QEMU PASS`、`Windows MDL MmUnmapLockedPages on nonpaged MDL negative QEMU PASS`、`Windows MDL map BugCheckOnFailure TRUE fail-closed negative QEMU PASS`、`Windows MDL map UserMode fail-closed negative QEMU PASS`。
+   - 正门禁 `serial.log`（SHA-256 `51095c1750ab861f8073273b700e80ec2d410f14aa02b65ee58ab03742fe7502`）在 OS 内验证了：boot 非分页构建 `MappedSystemVa==原VA` 自检 PASS、4 轮 IOCTL `IoFreeMdl` 后原池缓冲存活、`KernelMode`+`BugCheckOnFailure=FALSE` 6 参 map 返回 NULL 且 MDL 不变 fail-closed、非法 IOCTL `status = 3221225488`（`0xC0000010`）、`initial phase PASS`、STOP → `DriverUnload starting/completed` → `orderly stop completed` → `exit status = 0` → 自动重启 manifest `65280` → `post-restart IOCTL PASS` → `windows MDL client: PASS`（真实小写串）与 `control test: PASS`、`M9-OK`/`M10`。
+   - 7 个负门禁各自在 OS 内 `DriverEntry` 触发 `windows driver guest fault = 7`（`HOSTCALL_REJECTED`）与 `windows driver runner exit status = 9`，各门禁完整 `serial.log` 的精确 SHA-256 在 `serial-sha256.json` 的 `main-fixed4/steps/mdl/gates/...` 下逐一可查。
+2. **真实微软驱动（3/3 PASS）**：`Windows real Null.sys lifecycle+namespace+IOCTL QEMU PASS`、`Windows real volume.sys lifecycle QEMU PASS`、`Windows WdBoot.sys PE fail-closed boundary QEMU PASS (DriverEntry NOT executed)`。三者 `serial.log` SHA-256 分别为 `613033fad9e5040cb6a0a0acbe58f18babbb1b50c780136c7ec7c5d28df40d69`（`null`）、`b8623a4e2112577e19718a477ccafda0cc544a5d69d77a9db705242c8d295f24`（`volume`）、`4d2a9372dea6968ddf195d75a3487a208d3c367d58fa9a24cb1d39ef906f83c0`（`wdboot`）。
+3. **`work-item` 干净完整 `suite.log`（满足可选补全项）**：12 条 `QEMU PASS`（1 正 + 11 负，每条前 `bad=False missing=0 orderErr=`），最后一行正是此前 R14 截断缺失的 `Windows WorkItem STOP drain budget fail-closed negative QEMU PASS`（`neg11-requeue-storm` 完整跑完并重启后再判 PASS）。14 个交叉套件也首次全部具有完整的 `suite.log` 归档。
+
+### 9.3 唯一失败门禁 `neg7` 的性质判定与纯观测诊断
+
+- **失败现场**：`fixed4` 中 `cross-work-item-embedded` 的 `neg7-self-uninit-then-queue` 在 QEMU 启动后串口只有 **380 字节**，停在 `BdsDxe: loading Boot0001 ... Sata(0x0,0xFFFF,0x0)` 和 `BdsDxe: starting Boot0001 ...`，随后到 600s 窗口超时仍无任何新增串口（`serial.log` SHA-256 `c312cf7179b89e1e2c5863887ce7d2c62a9d973bb075a67b4cb88105882ea335`，完整保留在 `main-fixed4/steps/cross-work-item-embedded/gates/...`）。即**尚未进入 Limine、内核或任何驱动代码**。
+- **排除输入与环境压力因素**：该冻结 `neg7/esp` 与 `fixed2` 中同门禁 PASS 的 `neg7/esp` 全部 **65 个文件逐字节 SHA-256 一致**；宿主直接读取其中 `BOOTX64.EFI`（0.0 ms）和 `kernel.elf`（1.0 ms）无锁阻塞；运行时磁盘可用 >25 GB、FreeRAM >3.9 GB、无 `WizTree64`。
+- **纯观测诊断（deepseek `033` 批准）**：把该冻结 `neg7/esp` 复制两份独立副本（不改原证据），用与原脚本逐字相同的 QEMU 参数，仅额外加 `-d guest_errors,cpu_reset -D <file>`：
+  - 两次均在 **9.09s** 与 **9.08s** 内命中全部 6 项预期 marker（含 `WorkItem callback failed guest fault = 7`、`work item drain failed`、`runner exit status = 44`）而 PASS；
+  - 两份 `serial.log` SHA-256 分别为 `6a3c5af1f20bf3add05b072da4acc78d4fbf4ffc56e3c5e36a93b9379ce304f7`（19380B）与 `fb4b6a8fe3145941571b32d019ef5bb5b7ac9430965bddcebec9233919cd9e15`（19375B）；
+  - 两份 `qemu-diag.log` 均为 39962B / 812 行，仅含 29 个正常开机/SMM `CPU Reset (CPU x)` 寄存器块，**0 条 `guest_errors` 异常事件**。
+- **诊断脚本失误如实双录**：第一版 `v1` 诊断脚本误把 `-d` 项写成 `guest_error`（QEMU 11.1.0 合法名为 `guest_errors`），QEMU 启动即报错 `rc=1` 退出，**未创建 `serial.log`/`qemu-diag.log`、实际启动 VM 数为 0**；v1 循环漏查 `proc.poll()` 空等 90s 并误标 `timeout_90s`。发现文件不存在后查明修正为 `v2` 重跑。v1 的 `attempt-result.json` 保留在归档 `neg7-diagnostic-v1-audit/` 供审计，不与成功结果混同。
+- **结论边界**：可确认 `neg7` fixture/runner/干净内核/模型逻辑本身健康；`fixed4` 中该门禁失败属于**固件加载阶段的环境性偶发卡死**。由于诊断副本未复现该冻结，冻结当刻的内部机理未直接捕获，状态如实记为 **`ENVIRONMENTAL_UEFI_STAGE_STALL_UNROOTCAUSED`**，不声称已完全根因修复。
+
+### 9.4 方案 C 补齐：单独干净整套 `work-item-embedded` 重跑（9/9 PASS，真实 `exit=0`）
+
+经 deepseek `035` 批准，以 `fixed4-w600` 为主体证据 + 单独整套 `work-item-embedded` 干净重跑组成**双录证据**（明确非单次 16/16）。执行命令：
+
 ```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File scripts/test-windows-mdl-qemu.ps1 `
-  -Mode All -SkipHostPreflight -WaitSeconds 240 `
-  -BaseEsp 'C:\Users\scree\Desktop\os\build\windows-null-qemu\esp-null' `
-  -Firmware 'C:\Users\scree\Desktop\os\build\win32-ansi\ovmf.fd' `
-  -KernelImage 'C:\Users\scree\Desktop\os-kimi-win\build\windows-wdm-lifecycle-qemu\20261225-052057-893\esp\kernel.elf' `
-  -OutputDirectory 'build/r15-mdl-qemu'
+powershell -NoProfile -ExecutionPolicy Bypass -Command "& scripts/test-windows-work-item-embedded-qemu.ps1 -Mode All -WaitSeconds 600 -SkipHostPreflight -BaseEsp 'C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\base-esp' -Firmware 'C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\ovmf.fd' -KernelImage 'C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\kernel.elf' -OutputDirectory 'build/mdl-os-pack/runs/work-item-embedded-solo-w600'"
 ```
-- **共 8 个门禁（1 正 + 7 负）**：
-  - 正门禁（ID `65280`，`KimiMdl`）：客户端核对 boot 构建自检（`MappedSystemVa==原VA`、IRQL=0、`MdlFlags=4`、`Size` 动态匹配）、4 轮 IOCTL 内 alloc→build→inline sys VA→别名写→`IoFreeMdl` 且缓冲继续存活、`op=3` 6 参 `KernelMode` map 返回 NULL 且 MDL 不变、非法 IOCTL `0xC0000010`；随后控制端 STOP → `DriverUnload`（释放剩余 MDL/池/设备）→ `orderly stop completed`（`exit status = 0`）→ 自动重启 manifest `65280` → 新实例重跑全过 → 数据与控制双客户端 PASS、`M9-OK`/`M10`。
-  - 负门禁 1..7（ID `65290`–`65296`）：均在 `DriverEntry` 触发预期 hostcall fault，要求按序出现 `DriverEntry execution failed` → `windows driver guest fault = 7` → `windows driver entry NTSTATUS = 0` → `windows driver runner exit status = 9`，且含 `M9-OK`/`M10`，不含 `KERNEL PANIC`、`orderly stop completed`、`DriverEntry completed`。Host 测试已证明这 7 个路径在 DBT 中 fault 值恰为 7。
-- 另需按 deepseek 指令跑真实 `Null`/`volume` 与全部 Windows OS 交叉回归（届时串行、必要时对负载超时单独 240s 重跑并双录日志），完成后再交最终 OS 证据 commit。
+
+- 结果：**真实退出码 `0`**（bash 原生进程退出码 `SOLO_REAL_EXIT=0` 且后台任务记录 `exit_code=0`，不经过 PowerShell `Start-Process` 的 `ExitCode` 空值问题），`wall_s = 135.361s`，**9/9 PASS**，9/9 行均为 `bad=False missing=0 orderErr=`，`stderr.log` 为 **0 字节**。
+- 9 条 `QEMU PASS` 原文（完整文件见 `solo-work-item-embedded/suite.log`）：
+  - `Windows EmbeddedWI positive QEMU PASS`
+  - `Windows EmbeddedWI cross-free (free on initialized) negative QEMU PASS`
+  - `Windows EmbeddedWI cross-uninit (uninit on allocated) negative QEMU PASS`
+  - `Windows EmbeddedWI uninitialize-while-queued negative QEMU PASS`
+  - `Windows EmbeddedWI queue-after-uninitialize negative QEMU PASS`
+  - `Windows EmbeddedWI double-uninitialize negative QEMU PASS`
+  - `Windows EmbeddedWI non-pool static storage negative QEMU PASS`
+  - `Windows EmbeddedWI IoObject non-device ownership negative QEMU PASS`
+  - `Windows EmbeddedWI callback self-uninit-then-queue negative QEMU PASS`
+- 关键哈希：
+  - 完整 `solo-work-item-embedded/suite.log` SHA-256：`173fdaa8389548cf868b77097f86e5df4d9f30431203807148b8111daccd9aa6`（由原始 `stdout.log` + `\n--- STDERR ---\n` + `stderr.log` 按编排器同格式拼接生成，原始两个文件也已逐字节归档）；
+  - 单独重跑 `positive` `serial.log` SHA-256：`a2f591dff854c14cb5368b38650b105b34985d5bedab8dd9a32cc4e99b2e101f`；
+  - 单独重跑 **`neg7-self-uninit-then-queue` `serial.log` SHA-256**：`23d664ddcf44af2b9f286a6707fdc9a8b09f342062904f0b0504562e431b75b1`（OS 内正常完成预期负向闭环并重启校验）。
+- 全部 9 个门禁 `serial.log` 哈希均列于 `serial-sha256.json` 的 `solo-work-item-embedded/...` 项下。
+
+### 9.5 过程审计记录（为何中间几轮未作为成功证据）
+
+如实记录全部轮次，确保没有任何失败或人工中止记录被隐藏：
+
+1. **首轮 `20261225-165534-404`（被 lead 主动中止）**：收到 `026` `all-clear` 后首次启动 OS QEMU。干净内核在自研 OS 内成功启动，MDL 正门禁已通过（正串口出现 `Windows MDL ...` 自检 PASS 与客户端 PASS）。lead 的独立 merge-preflight 发现验证包有两处缺陷（期望串大小写 `Windows MDL client: PASS` vs 实际 `windows MDL client: PASS`、collector 选择条件），为防假失败主动中止该轮（外层 `ORCH_EXIT=127`）。按 `027` 要求该目录只在磁盘留作审计，**未归档**。
+2. **首轮重跑 `...-fixed`**：lead 现场修正上述两处后运行（`027`）。发现两层验证器记录问题：
+   - PowerShell 5.1 `Start-Process -PassThru`（无 `-Wait`）+ 重定向下 `$p.ExitCode` 全部返回 `$null`，使 `$_.exit_code -ne 0` 对 `$null` 也成立，导致外层 `failed_count=16` 误报；
+   - 同时我逐行核查 `suite.log` 发现 `cross-rtl-init-ansi` 的 `no-nul-64k` 门禁实际超时失败（缺 4 marker、stderr 有 `RuntimeException`），但外层对 cross 套件默认 `expectedPassLines=0` 且 `requireInStdout=''`，把 `summary_ok` 标成了 True。该轮不作为证据。
+3. **`...-fixed2`（lead 用 `005dfe8f...` 修好 `ExitCode` 捕获后）**：完整跑完，真实 `exit_code` 全部捕获，**15/16 步真实 `exit=0`**（MDL 8/8、real-drivers 3/3、13 个交叉套件含 `work-item` 12/12 全过，`failed_count=1`）。唯一失败 `cross-rtl-init-ansi`（`exit=1`）仅为 `no-nul-64k` 在 240s 窗口超时。
+4. **240s 超时根因定量确认**：单独以 `-WaitSeconds 600` 跑 `rtl-init-ansi`（绑定干净内核与 pack ESP）得到 **4/4 PASS、`ANSI600_EXIT=0`**（wall 319s）。以门禁目录创建时间计，`no-nul-64k` 串口完成时刻在 **267.3s**（`run.log` 268.8s），比 240s 默认窗口多约 28s——证明是超时窗口不足而非死锁（该次 `no-nul-64k` `serial.log` SHA `ce1556475a0e48c4d390c800f6f8a276c88b025bc8a9412deb389f13b1dfc695`，`guest RIP=24604`、`fault=7`、`exit status=9`）。该单独套件日志留在磁盘 `build/mdl-os-pack/rtl-init-ansi-long600.log` 供审计，最终主体证据以 `fixed4` 内 `exit=0` 的 `rtl-init-ansi` 为准。
+5. **`...-fixed3-w600`（磁盘写满 + 内存挤占事件）**：`-WaitSeconds 600` 下前 13 个完成步骤（MDL 8/8、`real-drivers` 3/3、`rtl-init-ansi` 4/4、`work-item` 12/12 等）全部 `exit=0`，但运行期间 C: 盘被写满至仅剩约 0.4 GB（`031` 由 lead 清理约 28.2 GB 旧诊断镜像恢复至约 29 GB），叠加 `WizTree64`（约 3.87 GB 工作集扫盘）将宿主 FreeRAM 压到约 0.74 GB；后段出现 `work-item-embedded/neg7` UEFI 冻结与 `ext-work-item/neg3` 掉入 UEFI `Shell>`。按 `032`（选 B）lead 授权只停止本方 `fixed3` 编排器与子进程（外层 `ORCH_EXIT=127`），保留审计、未归档。
+6. **`...-fixed4-w600`（清理后）**：内存 FreeRAM 约 4.71 GB、磁盘约 29 GB、无 `WizTree64` 下完整跑完得到 §9.2 的 15/16 结果；唯一失败 `neg7` 在排除磁盘/内存/输入后按 `033` 做了 §9.3 诊断，最终按 `035` 方案 C 补跑 §9.4 整套 9/9 PASS 形成双录。
+7. 另注：lead 在 `030` 提到其对 `kimi/windows-mdl-r15` 与 `kimi/dbt-backing-alias-wrappers` 的本地 trial 合并树做过联合 Host 回归 18/18 PASS——那是 lead 本地结果，不写入本报告冒充我方独立运行结果；我方独立 Host 结果为 §8.2 的 **17/17**（R15 单分支）。
+
+### 9.6 可复现执行命令与最终证据清单哈希
+
+- 主完整 pack 重跑命令（独占 QEMU、确认无其它 QEMU 后执行）：
+  ```powershell
+  $env:MDL_OS_RUN_LABEL = '<new-label>'
+  powershell -NoProfile -ExecutionPolicy Bypass -File 'C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\run-mdl-os-validation.ps1' -WaitSeconds 600
+  ```
+  （注意 pack 位于 worktree 未跟踪目录 `build/mdl-os-pack/`，随本地工作区保留、不入 git；仓库内对应子脚本为 `scripts/test-windows-mdl-qemu.ps1` 等，HEAD 分支 `kimi/windows-mdl-r15` 已包含这些仓库脚本与 fixture。）
+- 归档目录：`docs/evidence/windows-mdl-os/`，共 **298 个纯文本 `.log`/`.txt`/`.json` 文件**（297 个逐文件列入 `os-evidence-summary.json` 的 `archived_files` 清单，加 `os-evidence-summary.json` 自身），已核对：
+  - 零 `.sys`/`.elf`/`.img`/PDB 二进制文件，零 NUL 字节；
+  - 清单中每个文件的字节数与 SHA-256 与磁盘实测逐一匹配；
+  - 所有归档 `serial.log` 在归档时断言了 UTF-8 重编码后字节与原始文件逐字节相同，故 `serial-sha256.json` 即原始串口字节哈希；
+  - `archive-source-sha256.json` 与 `archive-encodings.json` 记录每个归档文件的原始来源路径、读取编码（仅对含 PowerShell GBK 中文错误输出的个别文件使用 `cp936` 转 UTF-8，`serial.log` 全部为原生 UTF-8/ASCII）与原始文件 SHA-256。
+- 顶层哈希文件：
+  - `docs/evidence/windows-mdl-os/os-evidence-summary.json` 自身 SHA-256：`bc2c8af824ed5c68e219de2b50f866f5a55b994ef005cbedaa3a0b33beecdc89`；
+  - `docs/evidence/windows-mdl-os/serial-sha256.json` 自身 SHA-256：`d7a9896a58edc7a4d27c3e3ae6426bf4fe7cd31ec7806dfc28f5af7b7906e1c2`（记录全部归档 `serial.log` 的 SHA-256）。
 
 ## 10. 明确未验证/不支持范围汇总
 
-1. **OS 内运行证据缺失（当前阶段刻意未跑 QEMU）**：本切片 OS QEMU 门禁、真实 `Null`/`volume` OS 回归与全部 OS 交叉回归均**未运行**，等待 `all-clear`；目前仅有 Host 模型/DBT 证据。不声称 W3/Wine/SteamSetup 通过。
-2. `MmMapLockedPagesSpecifyCache`/`MmUnmapLockedPages` **未实现真实映射/解映射**（fail-closed）；`UserMode` AccessMode、多系统 VA 映射、用户进程映射全部不支持。
-3. `MmProbeAndLockPages`/`MmUnlockPages`/`IoBuildPartialMdl`/`MmAllocatePagesForMdl*`/`IoBuildDeviceIoControlRequest`/`IoBuildSynchronousFsdRequest` 未导出；非缓冲 `IRP_MJ_READ`/`WRITE` 与 `METHOD_IN_DIRECT`/`OUT_DIRECT`/`METHOD_NEITHER` IOCTL 保持关闭；`IoCallDriver` 仍限 PnP 转发。
+1. **OS 验证范围与组合证据限制（重要）**：
+   - 本轮 OS QEMU 已实际覆盖：MDL 8 门禁（正生命周期/IOCTL/重启 + 7 个负向）、真实 `Null.sys`/`volume.sys` 与 `WdBoot` fail-closed 边界、以及 14 个非 StorAHCI 交叉回归套件（其中 13 个在 `fixed4` 单次运行通过，`work-item-embedded` 整套在单独干净重跑 9/9 通过）。最终验收依据为 deepseek `035` 批准的**双录组合证据**，**不是单次完整 pack `16/16`（`fixed4` 的 `failed_count=1` 已如实保留在证据中）**。
+   - `work-item-embedded/neg7` 在 pack 内两次（`fixed3`/`fixed4`）发生于 OVMF `BdsDxe` 固件加载阶段的冻结原因未完全根因定位（状态 `ENVIRONMENTAL_UEFI_STAGE_STALL_UNROOTCAUSED`）；脱离 `fat:rw` 改用预构建原始 FAT 镜像属于 merge 后另行评估的 harness 改进（`035` §5），本轮未实施。
+   - OS 内跑通生命周期的真实微软驱动仍**只有 `Null.sys` 与 `volume.sys`**（`WdBoot` 仅验证 fail-closed 不执行 `DriverEntry`）；自研 fixture 通过不等于任意真实 `.sys` 驱动可加载运行。StorAHCI 与 full profile 未跑；W3/Wine/WoW64/32 位 `SteamSetup` 未验证。
+2. `MmMapLockedPagesSpecifyCache`/`MmUnmapLockedPages` **未实现真实映射/解映射**（严格 fail-closed：前者仅 `KernelMode`+`BugCheckOnFailure=FALSE` 返回 NULL，其余含 `BugCheckOnFailure=TRUE`、`UserMode`、非法 CacheType/Priority、IRQL 违规等均拒绝或触发 guest fault 7）；第三阶段“runner-owned locked MDL 的 KernelMode 真实 alias 映射 + `METHOD_IN_DIRECT`/`METHOD_OUT_DIRECT` direct IOCTL”**必须在 MDL 阶段一通过合并验收并拿到 lead 单独书面批准后才会开始，本轮保持关闭**。
+3. `MmProbeAndLockPages`/`MmUnlockPages`/`IoBuildPartialMdl`/`MmAllocatePagesForMdl*`/`IoBuildDeviceIoControlRequest`/`IoBuildSynchronousFsdRequest` 未导出；非缓冲 `IRP_MJ_READ`/`WRITE` 与 `METHOD_NEITHER` 保持关闭；`IoCallDriver` 仍限 PnP 转发。
 4. PFN 数组在模型中保持 0（扁平 DBT guest 无物理 PFN 数据库），不支持基于 MDL PFN 数组的 DMA/总线地址计算。
 5. 池 NonPaged vs Paged 类型元数据未区分（与 R13/R14 已知边界一致），`MmBuildMdlForNonPagedPool` 依赖池块 live 与头部保护约束但不单独验证 NonPaged 分配类型；MDL 池块本身由模型分配在池区（模型不细分其 NonPaged 属性但驱动可正常用 MDL 语义访问）。
-6. 目标 `10.0.26100.9974` PDB 仍 `UNVERIFIED`；MDL 块有界上限 `Length <= 1MiB`（Windows 官方上限大得多，模型为安全有界模型）；IRP MDL 链上限 32；未实现 lookaside MDL 列表（统一池分配，`MdlFlags` 初始 0）。`IoWMIRegistrationControl` 与 `ObReferenceObjectByHandle` 按 `022` 排在 MDL 之后，未实现。
+6. 目标 `10.0.26100.9974` PDB 仍 `UNVERIFIED`；MDL 块有界上限 `Length <= 1MiB`（Windows 官方上限大得多，模型为安全有界模型）；IRP MDL 链上限 32；未实现 lookaside MDL 列表（统一池分配，`MdlFlags` 初始 0）。`IoWMIRegistrationControl` 与 `ObReferenceObjectByHandle`/`ObfReferenceObject` 未实现（按 lead 指示排在后续阶段且需设计→Host→OS 流程），`IoTryQueueWorkItem` 继续暂缓。

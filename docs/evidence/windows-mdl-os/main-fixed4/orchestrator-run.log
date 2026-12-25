@@ -1,0 +1,18 @@
+STEP mdl exit=0 wall_s=443 pass_lines=8 summary_ok=True
+STEP real-drivers exit=0 wall_s=53 pass_lines=3 summary_ok=True
+STEP cross-wdm-lifecycle exit=0 wall_s=21 pass_lines=1 summary_ok=True
+STEP cross-wdm-namespace exit=0 wall_s=34 pass_lines=1 summary_ok=True
+STEP cross-registry exit=0 wall_s=17 pass_lines=1 summary_ok=True
+STEP cross-etw exit=0 wall_s=19 pass_lines=1 summary_ok=True
+STEP cross-mgsra exit=0 wall_s=19 pass_lines=1 summary_ok=True
+STEP cross-dbg-print exit=0 wall_s=20 pass_lines=1 summary_ok=True
+STEP cross-critical-region exit=0 wall_s=36 pass_lines=2 summary_ok=True
+STEP cross-ioctl-access exit=0 wall_s=19 pass_lines=1 summary_ok=True
+STEP cross-rtl-free-us exit=0 wall_s=66 pass_lines=4 summary_ok=True
+STEP cross-rtl-init-ansi exit=0 wall_s=268 pass_lines=4 summary_ok=True
+STEP cross-vsnwprintf exit=0 wall_s=29 pass_lines=1 summary_ok=True
+STEP cross-work-item exit=0 wall_s=353 pass_lines=12 summary_ok=True
+STEP cross-work-item-embedded exit=1 wall_s=738 pass_lines=8 summary_ok=True
+STEP cross-ext-work-item exit=0 wall_s=173 pass_lines=11 summary_ok=True
+MDL OS VALIDATION COMPLETED WITH FAILURES: 1
+ORCH_EXIT=1

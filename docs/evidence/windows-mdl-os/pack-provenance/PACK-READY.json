@@ -1,0 +1,19 @@
+{
+  "pack_ready_offline": true,
+  "qemu_started_by_pack": false,
+  "branches": {
+    "kimi/windows-mdl-r15": "b4400b35565cf701687b1a1b982c232db60bed8d",
+    "kimi/dbt-backing-alias-wrappers": "def60b928ead2a2cd0751cdad034b29096ed0f71"
+  },
+  "kernel_sha256": "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+  "ovmf_sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a",
+  "control_files_sha256": {
+    "pack-manifest.json": "d2a0e692ee5c5ae46966df3b09b3507c825d5cd00472d7a44b91d580b52b9ae7",
+    "run-mdl-os-validation.ps1": "005dfe8fbcce437de56274681f76fce2d7dd506f635d77454f7602d6c8f06f76",
+    "collect-mdl-os-evidence.py": "15bf7f883034f47c5ffe29e6b67946e2e4ddcf0f78e3026010d36c7feb3f817e",
+    "README.md": "b6ade7a5082c647af3ffde23c2a493f699b4d5e4d65d98cffcaaa8ddff356dfb",
+    "base-esp-inventory.json": "14978153fbb836af8773b95cf0d5f4d09e849165e82c9a21f82eaf77abca419e",
+    "marker-and-staging-verification.json": "641da799b01622495d847071d34a33b0a8904432dc71ffd94637b646f3cf781d",
+    "kernel-reproducibility-note.json": "b3ef6987cffc9148c5a9d6ae226d2408b08d7e9f574c8c8310608ff9a43a17a5"
+  }
+}

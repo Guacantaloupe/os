@@ -1,0 +1,72 @@
+Built wdm_crit: SHA-256 0f8739867e1a5cf5916bf08b32d170b4f1bde8880185ad5a54e3093d7f7074ec (6 imports; 6 registered; 0 unsupported)
+Built wdm_crit_unbalanced: SHA-256 2d471b4a921c6f488b1d10f3d8b0f227a169d9c4a402e0114226b8a1101d159b (5 imports; 5 registered; 0 unsupported)
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-pos\crit.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-pos\crit-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-pos\crit.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-pos\driver-module-0000fe74-0f8739867e1a5cf5916bf08b32d170b4f1bde8880185ad5a54e3093d7f7074ec.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-pos\crit-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\positive\crit-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\positive
+bad=False missing=0 orderErr=
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWdmCrit] windows driver cookie setup result = 0
+[user:win-crit-region] windows critical region client: starting
+[user:KimiWdmCrit] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmCrit] windows-driver-compat: endpoint request service active
+[user:win-crit-region] windows critical region bad ioctl status = 3221225488
+[user:win-crit-region] windows critical region client: initial phase PASS
+driver-manager: orderly stop requested for KimiWdmCrit (id 65140)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWdmCrit] windows-driver-compat: manager requested orderly stop
+[user:KimiWdmCrit] windows-driver-compat: DriverUnload starting
+[user:KimiWdmCrit] windows-driver-compat: DriverUnload completed
+[user:KimiWdmCrit] windows-driver-compat: orderly stop completed
+[user:KimiWdmCrit] windows driver runner exit status = 0
+driver-manager: started manifest 65140 (KimiWdmCrit)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWdmCrit] windows driver cookie setup result = 0
+[user:KimiWdmCrit] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmCrit] windows-driver-compat: endpoint request service active
+[user:win-crit-region] windows critical region test: post-restart IOCTL PASS
+[user:win-crit-region] windows critical region client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows critical-region positive QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-neg\crit.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-neg\crit-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-neg\crit.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-neg\driver-module-0000fe76-2d471b4a921c6f488b1d10f3d8b0f227a169d9c4a402e0114226b8a1101d159b.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\pkg-neg\crit-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: negative run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\critical-region\20261225-190823-441\negative
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWdmCritU] windows driver cookie setup result = 0
+[user:KimiWdmCritU] windows-driver-compat: DriverEntry execution failed
+[user:KimiWdmCritU] windows driver guest RIP = 24604
+[user:KimiWdmCritU] windows driver guest fault = 7
+[user:KimiWdmCritU] windows driver entry NTSTATUS = 0
+[user:KimiWdmCritU] windows StorPortInitialize rejection = 0
+[user:KimiWdmCritU] StorPortInitialize reject reason = 0
+[user:KimiWdmCritU] StorPortInitialize feature flags = 0
+[user:KimiWdmCritU] StorPortInitialize SRB/address flags = 0
+[user:KimiWdmCritU] StorPortInitialize ext sizes = 0
+[user:KimiWdmCritU] StorPortInitialize access/map/booleans = 0
+[user:KimiWdmCritU] windows driver guest state = 6
+[user:KimiWdmCritU] windows driver runner exit status = 9
+Windows unbalanced KeLeaveCriticalRegion fail-closed QEMU PASS

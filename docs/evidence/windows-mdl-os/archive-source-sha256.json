@@ -1,0 +1,1447 @@
+{
+  "main-fixed4/run-results.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\results.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "faad237cf7f85c0ad5b3cbcbc3bbd4b57ac80baa17e8a908e3baa3bfeeee1dc2"
+  },
+  "main-fixed4/run-summary.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\summary.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b39650b8c0e8834c41dda544def6db50223511207fc3f88ffbf794579ed863a4"
+  },
+  "main-fixed4/orchestrator-run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\orchestrator-run-fixed4-w600.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "851e8d3bacbe9ad724933d3679bfb9ef2eca8254c08002f636c6fa5f5c942c96"
+  },
+  "main-fixed4/steps/mdl/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "320c791938b3b03c8a7eda7e2550b25e5708fb1b2eb9bf90a76b8f99a11d4b5e"
+  },
+  "main-fixed4/steps/mdl/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "cbf793a3c1108789b0c9591ae49c492e8aef305df219a0faeb157ee57224ceec"
+  },
+  "main-fixed4/steps/mdl/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg1-quota-true/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg1-quota-true\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "4a941c463dccb82cbcf1613e555d15b1ae32b727306318c4c65714f90c9e4d48"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg1-quota-true/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg1-quota-true\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "49c6201b60bec2622d2dbf9c81761ddadb0b63ba2272c5da564360176276882b"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg1-quota-true/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg1-quota-true\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "53bf1b361c281577e35c5d09efb2f6a8fc8b217a51852e8976ff55d3d7e3c901"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg2-secondary-no-irp/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg2-secondary-no-irp\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e094fdfb9b77f9da8c43038c94fcfac02ca5a8ad155c5e4651ecdb73702b6676"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg2-secondary-no-irp/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg2-secondary-no-irp\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "64233512c908ec04442483cba50b5ccaca0364ace4551e7918d47455263cd8a5"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg2-secondary-no-irp/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg2-secondary-no-irp\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "df0590efb8f4057807dca6d5e06498d3a68278a2d35ca2b38551e3b367898b11"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg3-static-buffer-build/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg3-static-buffer-build\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "485849d2cc44747f23e9f1864a74872b9129c20ae541f2578cc6853cd962ea8e"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg3-static-buffer-build/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg3-static-buffer-build\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c05afd8a95fbfe9ebb2a34ac0485af9586ee3b761a91ba0af68f0edbd298a262"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg3-static-buffer-build/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg3-static-buffer-build\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "583492a60e3e63e087af2ecb47597effbfe74ba43cbf042921439ef507be27a0"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg4-free-pool-as-mdl/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg4-free-pool-as-mdl\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "880ecffe6f4f6135b2b1d2a2b5848ac87e103588500c1038488e16a6e02dada1"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg4-free-pool-as-mdl/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg4-free-pool-as-mdl\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "24f8c616977e45423d7e102d139e02b5914d1fb047270222f31dc4e2269fd002"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg4-free-pool-as-mdl/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg4-free-pool-as-mdl\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "845f14086b6d0f85c572bfee2ac815990b257f407717669c900caa954bda0af6"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg5-unmap-nonpaged-mdl/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg5-unmap-nonpaged-mdl\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a0d6cd791706c65f27d9a897062974509370a55028d0b8057b1b98b824222545"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg5-unmap-nonpaged-mdl/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg5-unmap-nonpaged-mdl\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "fc15e7dd36c1b9d5b090305d24c45837479a6bb8fced7b21bc0985569ee35808"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg5-unmap-nonpaged-mdl/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg5-unmap-nonpaged-mdl\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "4a374c64f3ce872e72244c3dab052e5433226635cdef442a6b0c30a93ac25c1a"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg6-map-bugcheck-true/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg6-map-bugcheck-true\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "60ab7fa3c204c85c1015888cc2accbb23fa720f15171aab860b3bbc8a3bc73dc"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg6-map-bugcheck-true/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg6-map-bugcheck-true\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3ee684542d264ad6e6d7d265a226bb3c246e0f1db0c1963eeee5f9900c857336"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg6-map-bugcheck-true/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg6-map-bugcheck-true\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "90614723127fcedecf6d4feb460da3c412e0193f4b586fd92716b3fd7fde063d"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg7-map-usermode/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg7-map-usermode\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "9f6ca3485518b5e243bb897a7d722a691a2e9129b921f7dc35d4135e4e8b6e72"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg7-map-usermode/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg7-map-usermode\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "ddebca45230835ba2211a7d1c6e5062945b3be367ccba13610715e9d88a4b4c5"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__neg7-map-usermode/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\neg7-map-usermode\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "cc39eacbba201e6d948dd467704b776329b17b6d76404a051ac5698057f06b15"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "51095c1750ab861f8073273b700e80ec2d410f14aa02b65ee58ab03742fe7502"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "187c311c0eafc5da31de9e7f2f95b81d1f7be6fa0c438a44ba73c787c728b2fd"
+  },
+  "main-fixed4/steps/mdl/gates/20261225-185754-945__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\mdl\\20261225-185754-945\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "87e79761b0bdb7212b3e5d887927f0fb495a8a1454d0c3e3238283fc14a4ff28"
+  },
+  "main-fixed4/steps/real-drivers/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "fa3ad68dd2befe9752cfe865f0cfd46b28eb9715bb5d82c48e94c5f74d3269d0"
+  },
+  "main-fixed4/steps/real-drivers/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "fadfdbf113508b77f47cd9fad7fd46e3c26be80a4eef35e0ff6060bfa7d801fd"
+  },
+  "main-fixed4/steps/real-drivers/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__null/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\null\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "613033fad9e5040cb6a0a0acbe58f18babbb1b50c780136c7ec7c5d28df40d69"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__null/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\null\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "435a4d5d966a732c5c4ba1bf6db6b4d6c9b916efc01b33811f2902337b87c199"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__null/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\null\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "26b95931d35c251b1ecd65ab767ea7036aec8e9dff7b2006840fad109079ff1a"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__volume/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\volume\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b8623a4e2112577e19718a477ccafda0cc544a5d69d77a9db705242c8d295f24"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__volume/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\volume\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "42a851e3e354ace3b1b079e3142f06e4752b657815219ccac42a49556f57b6d4"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__volume/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\volume\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3117c22e7a17e12066eb5bcea6cb3761b22d5e71b75ea3d60a18cd7416bb493a"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__wdboot/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\wdboot\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "4d2a9372dea6968ddf195d75a3487a208d3c367d58fa9a24cb1d39ef906f83c0"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__wdboot/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\wdboot\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c1ba6bb46a6e3c43fea72158b81662d0869afe371b16a7b4d7e2f5560ca145fe"
+  },
+  "main-fixed4/steps/real-drivers/gates/20261225-190518-559__wdboot/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\real-drivers\\20261225-190518-559\\wdboot\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d16fcd9b65cc2c654d6c38c49c2dd031d51a017a40d22774ac2634823bf0e4b7"
+  },
+  "main-fixed4/steps/cross-wdm-lifecycle/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-lifecycle\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "edd116e968de4c421a78850781fe3d1922d3d3b8d5841532d11aecaa768a5610"
+  },
+  "main-fixed4/steps/cross-wdm-lifecycle/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-lifecycle\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "438bebd0b261079d591a0d0acee94b701b42e5c08a0c5e33637ff92750ef271f"
+  },
+  "main-fixed4/steps/cross-wdm-lifecycle/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-lifecycle\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-wdm-lifecycle/gates/20261225-190611-204/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-lifecycle\\20261225-190611-204\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "de8418f582d1590183ac884f2a9bc2e52f1a3422d380407b1c244cc7d11e76f8"
+  },
+  "main-fixed4/steps/cross-wdm-lifecycle/gates/20261225-190611-204/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-lifecycle\\20261225-190611-204\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "8f0596452cb5e3222363b5ee5e72763f1c80d7fabad53fc0e83296213eb280e1"
+  },
+  "main-fixed4/steps/cross-wdm-lifecycle/gates/20261225-190611-204/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-lifecycle\\20261225-190611-204\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "bd654ef722319a2e1e3d459f71a5d02f314f5cc0f83b208d4298d0ec34d4bec7"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "44e4ab44782965dfb42283a5987b80874a5e61f80d31df4951f4f5ce6e1fa15b"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "cd930673b2f3754f610a09ed5ead7123165ad4c1327f2ec0925963e971b4b6de"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/gates/20261225-190632-502__leak/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\20261225-190632-502\\leak\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7e110a4e052b102b7c988e5e07ea67f8fbdb91a0e6de6b27d72c2fff8d06974e"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/gates/20261225-190632-502__leak/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\20261225-190632-502\\leak\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "fc116ad47a365c3d1c74e402918361bbed95ada15670cb5168fed6c6cbc839ec"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/gates/20261225-190632-502__leak/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\20261225-190632-502\\leak\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "272918e7c44b0ae4a1eaca107b639e378df38440c7f4864b560b61de0b084e65"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/gates/20261225-190632-502__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\20261225-190632-502\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "145d9a13ff19e39e614fa0d613b9e623bacaf733ac9539b7622a6b724c5ece3a"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/gates/20261225-190632-502__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\20261225-190632-502\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "78cd229027727c86f2fde7b5ea516d1d6ec4a3951a94e2b93419d7d9d19c75ad"
+  },
+  "main-fixed4/steps/cross-wdm-namespace/gates/20261225-190632-502__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\wdm-namespace\\20261225-190632-502\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "1ad2a3c4a5371b09acbe22028f2a2e304a6f98f17bf4547ef1b4b1e712374177"
+  },
+  "main-fixed4/steps/cross-registry/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\registry\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a23bb96f9d7c469d234bc0f79e4acfce27e5bc363775c0ae6ec1ff05f8b42a8e"
+  },
+  "main-fixed4/steps/cross-registry/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\registry\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "be0c93310b0a569732ec2839ae06ef7afcd9af2e9d29be56824c5c4b7337806f"
+  },
+  "main-fixed4/steps/cross-registry/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\registry\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-registry/gates/20261225-190707-005/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\registry\\20261225-190707-005\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "88858a159f9cb3c865547aafd65650befd0f0b2017138d71291a03d401c3f8d7"
+  },
+  "main-fixed4/steps/cross-registry/gates/20261225-190707-005/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\registry\\20261225-190707-005\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "4b16bbffc60c486092c55233c6bb44c13bf04de00acfcefb247ad0d827a382ce"
+  },
+  "main-fixed4/steps/cross-registry/gates/20261225-190707-005/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\registry\\20261225-190707-005\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "75a590acf6a9aab93ec422b87075a5b1fa69ed22dba7212796b2965782634a14"
+  },
+  "main-fixed4/steps/cross-etw/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\etw\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "508cd19040bc77ba3b31921e594094b966851af717406c0a6ed176543a439ead"
+  },
+  "main-fixed4/steps/cross-etw/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\etw\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c1e0f8b73dea125d1b3cd098fe86229ae8056e67bd01ebb9edb41a829c447e47"
+  },
+  "main-fixed4/steps/cross-etw/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\etw\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-etw/gates/20261225-190724-408/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\etw\\20261225-190724-408\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "f157984e4892e74938dbd17ad2b6a4c468e5dbda20aada3ff855e88297eecbfb"
+  },
+  "main-fixed4/steps/cross-etw/gates/20261225-190724-408/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\etw\\20261225-190724-408\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "34aea9ecac6935e903441af11062b3533f94326ec2814412d0eb823516956f05"
+  },
+  "main-fixed4/steps/cross-etw/gates/20261225-190724-408/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\etw\\20261225-190724-408\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a09f6ad1cea80dfc7f8ed116dd764e0bc71f08aae796fe338eeecb47ca4f746c"
+  },
+  "main-fixed4/steps/cross-mgsra/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\mgsra\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "397004fcc22196123fdfe30406aa117c6872173f479f4644597a679d5f677ab0"
+  },
+  "main-fixed4/steps/cross-mgsra/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\mgsra\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "293906af5d39e832d3c3af9d84eda403d41ca43dc3e6c0042bc1f1c77c45e66e"
+  },
+  "main-fixed4/steps/cross-mgsra/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\mgsra\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-mgsra/gates/20261225-190743-781/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\mgsra\\20261225-190743-781\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "673c15d9ac3f4d420309fe95f15b08d8aeaf421acdf0e5362e407b73a453f820"
+  },
+  "main-fixed4/steps/cross-mgsra/gates/20261225-190743-781/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\mgsra\\20261225-190743-781\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7ea88c5f60bb1f89b82c80e20b1e2821030885776ff46ee723aee6ce23abda3f"
+  },
+  "main-fixed4/steps/cross-mgsra/gates/20261225-190743-781/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\mgsra\\20261225-190743-781\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7d56f965311a87feae4444eee231d14bfdd02a9b1751051da87f9c65873805fa"
+  },
+  "main-fixed4/steps/cross-dbg-print/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\dbg-print\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "05d2c44999c730eb1c25972609c9b142b97bd182dfda873d6252c478fc00b420"
+  },
+  "main-fixed4/steps/cross-dbg-print/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\dbg-print\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2ce89d3c4539ecd9c01ba3379004f4a821db7bbcc6630d0225ed5c9afee4d33b"
+  },
+  "main-fixed4/steps/cross-dbg-print/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\dbg-print\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-dbg-print/gates/20261225-190803-088/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\dbg-print\\20261225-190803-088\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b7a9b6735e70d58c1fa4e62c8a70828dae7fb1800246aea30653e5547438fd00"
+  },
+  "main-fixed4/steps/cross-dbg-print/gates/20261225-190803-088/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\dbg-print\\20261225-190803-088\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "442a7b37fa66efb6cca0867bfd2af817d86e7945c2d3ffcd1cba38bbfecba267"
+  },
+  "main-fixed4/steps/cross-dbg-print/gates/20261225-190803-088/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\dbg-print\\20261225-190803-088\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "55dd2646b173d1b02b84674d367b20779e71496f5c5d7fe40bcc8deb2c38bb4d"
+  },
+  "main-fixed4/steps/cross-critical-region/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "ef6b8baaec210e20628fb3b61f6b19d96f0509cba19858db778b00f4fc0316f7"
+  },
+  "main-fixed4/steps/cross-critical-region/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "cb516b5d66e4c32170483fbb1c81457100f25ccf880e1b90cd88f205ba9f6de0"
+  },
+  "main-fixed4/steps/cross-critical-region/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-critical-region/gates/20261225-190823-441__negative/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\20261225-190823-441\\negative\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e0ac5b9118cb8936bac14e8265dcf0ed76283eef6283854c42726f1216ec2c70"
+  },
+  "main-fixed4/steps/cross-critical-region/gates/20261225-190823-441__negative/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\20261225-190823-441\\negative\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "9e657fc1ff1fcc37c805dd421dea4d8a825039a8b407f7b25dd2e17aa1999fb5"
+  },
+  "main-fixed4/steps/cross-critical-region/gates/20261225-190823-441__negative/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\20261225-190823-441\\negative\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b88bde0eae2d302dc2e00b4cb333d1405a2d7da59b6a6a16853c64e9c4178206"
+  },
+  "main-fixed4/steps/cross-critical-region/gates/20261225-190823-441__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\20261225-190823-441\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3cff0a11c6f6c257a06e29f3098d2e0333213c2c9f6908832d969997b8f922d8"
+  },
+  "main-fixed4/steps/cross-critical-region/gates/20261225-190823-441__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\20261225-190823-441\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "44c14ecd63041b72c21fd50b15348094020757e921193cfed3241335b394f235"
+  },
+  "main-fixed4/steps/cross-critical-region/gates/20261225-190823-441__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\critical-region\\20261225-190823-441\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "ddcf23047cb785798c6713a39cb5b594c16a74a881e1093fca9683760c5095b0"
+  },
+  "main-fixed4/steps/cross-ioctl-access/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ioctl-access\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "90d93cf2ea5029b27bd463bd7bf010d82d15efeb235aa73ab7a9fa5786b128a4"
+  },
+  "main-fixed4/steps/cross-ioctl-access/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ioctl-access\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "859171bc34dfadef699e4f2aa4f8d47a5a098f43feb766d25b05f4ec14701a05"
+  },
+  "main-fixed4/steps/cross-ioctl-access/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ioctl-access\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-ioctl-access/gates/20261225-190859-860/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ioctl-access\\20261225-190859-860\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d4e3e356d0604f49d81bce96948781c1aa3ed99b8472469e146fc79e4876c6e4"
+  },
+  "main-fixed4/steps/cross-ioctl-access/gates/20261225-190859-860/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ioctl-access\\20261225-190859-860\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c089a1cb88593113d592b8a1da1a40abe64e4a7249e88a4bf49dbe70acf45275"
+  },
+  "main-fixed4/steps/cross-ioctl-access/gates/20261225-190859-860/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ioctl-access\\20261225-190859-860\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "36b1e7e0cbffcdc00a66c62615bbccada49397b251ac82af1865cb37e1423f52"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "98f4fa34631c93928c180b6183bafc2c128faac02de540f3be3fe83e278ef499"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d1bb64f28c6c7684352570113c5b3a73777d0aeaaffe0933370c05dd4f42fb95"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__device-buffer/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\device-buffer\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "aa667d77233230acc146ff83c66eb358c10647c915962990996213119ab68ead"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__device-buffer/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\device-buffer\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c7d6ec55c149c4a9f6c5a4fedc86006bf0fb469869252c0123fdf5fbdddf30de"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__device-buffer/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\device-buffer\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "26948adc4c6e9d81cbdb7547a649c73685893da35f7b8105caeed6e0774e2dbc"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__double-free/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\double-free\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a0a8dd691bd0c11c52dfcaa732910d156fe485f1b35426c18317cdc4f7bab604"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__double-free/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\double-free\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "4160bc0196d9509937a0cf35af9f068e3bf777348b78cc9dc4f20ecbbe8f6e64"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__double-free/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\double-free\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "299d240113bb96d78a3bc842250b58a1647b1efcee88dc1b6310460165c42f06"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "72572d6948f7db57452a296c959eabadd7e80cf1690d60b9cdfb41962911365e"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b6f1998b874c5a5a224e70575c3d2c99c73e7f651dc82af60d4d5726ad0e6afd"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "0502b2fe39477621fbe228c976b876939b6a36a11259aa845773da54d2cb0b62"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__wild-static/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\wild-static\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c6c9b9cab11951cd6ce9112b8deedf951bc04a9445d4cb56e38ddf5878b816b3"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__wild-static/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\wild-static\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c83996d738377cea8c8dd33fac7a1e03397daf108f9524c6a8fa997f7f2117e5"
+  },
+  "main-fixed4/steps/cross-rtl-free-us/gates/20261225-190919-178__wild-static/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-free-us\\20261225-190919-178\\wild-static\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "75d80c00974062a8b8f229e60eb585224698d1cb8ec48ed5268c1463de77f7d3"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "40fac425cccb7f59577771fd8cc77c427b0a9e2711449877b0ac91fa3f213b6e"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e13e41b06f7ae7482040cc33711d7d56e589ad9c9c08144da8a6e76b5ebcb3c9"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__bad-src/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\bad-src\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7118f6b7861e98e4e873a746a30b25de0b03ace2b4cda385aa529ec4c4581797"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__bad-src/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\bad-src\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2a3eed0c91ec85936c21e8a50151c154aeafdf260b4b1cb6332557f67dc38bb0"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__bad-src/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\bad-src\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3fb6ddf6670691c982139016da9610cc47cd7b29bf62b96afcc79901f4614ceb"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__no-nul-64k/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\no-nul-64k\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7548a289fed12984557c0df40ddcfc4cfcd15f39c404f9723787701a7c871825"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__no-nul-64k/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\no-nul-64k\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "6174ac118774a37999a38acf60dba6d050fb370437fa7f21f17ed3541fef29bc"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__no-nul-64k/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\no-nul-64k\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "bafc53bf9395392ed29fe40bcff8da71a57b88d29dc25d163ba9d452d46b4d54"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__null-dest/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\null-dest\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "200d265bc212f1945b4454bb30094193b8f0cdc20411a200630eaf38dd7f4c27"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__null-dest/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\null-dest\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c762dd5840b2f28f8463522b2e3dde24fc92de904552e27f4495d640b7e9ef42"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__null-dest/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\null-dest\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "8103280861fcb0e695484f7ab961c6eb4227461f649a16a614201271fae0a60d"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "59689c474aa11629b65b5ba7751802bbb8a9b5f7ef764846cdb461c4d023b039"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a206090e7d60b399258acf51a21ae3f77937563e8f4bf768ebff38bb83bb712a"
+  },
+  "main-fixed4/steps/cross-rtl-init-ansi/gates/20261225-191024-878__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\rtl-init-ansi\\20261225-191024-878\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "5024ff3d64c410b12c19b8c9a1bad230dd73f0d20729c96726eae387812d7eed"
+  },
+  "main-fixed4/steps/cross-vsnwprintf/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\vsnwprintf\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7754ac4f85f341d85f3320b812a3992d8331870bb31e0bd419616a3854439b07"
+  },
+  "main-fixed4/steps/cross-vsnwprintf/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\vsnwprintf\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a6b517fdb649e6c007803bc6bed96caa82e65cdce3b4660a3b9781634c6e6a88"
+  },
+  "main-fixed4/steps/cross-vsnwprintf/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\vsnwprintf\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-vsnwprintf/gates/20261225-191453-224__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\vsnwprintf\\20261225-191453-224\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "792584436abc002edf1c307565690087350e6b0cb564db0ba816afd7cdc831ba"
+  },
+  "main-fixed4/steps/cross-vsnwprintf/gates/20261225-191453-224__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\vsnwprintf\\20261225-191453-224\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "73e152df08a9c3fa5d118c4df8cb8ac30c6e05f59698ccedb692945425d6777d"
+  },
+  "main-fixed4/steps/cross-vsnwprintf/gates/20261225-191453-224__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\vsnwprintf\\20261225-191453-224\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b0c0b05bac29a559560e99b41f290dc138b6b9d3ab60efb2b1375178d57ef55b"
+  },
+  "main-fixed4/steps/cross-work-item/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2ec33a2bcae4f1649774b7eae196c2f34dea4c351bbe6e0ba4640fc615e32538"
+  },
+  "main-fixed4/steps/cross-work-item/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "04ab4807a2dad49d861f5e5b768aa365499b0b37960cdfddcd1052dc8878625f"
+  },
+  "main-fixed4/steps/cross-work-item/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg1-queue-after-free/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg1-queue-after-free\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "ed939eb0d45e9735e04d7f22779b6d8a9bd6f91418292ce917c556bdfc67f033"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg1-queue-after-free/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg1-queue-after-free\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "f6122c616e79a1c14061975ebbbf94f01c5d589560e54b0cef57c51c659046c6"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg1-queue-after-free/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg1-queue-after-free\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3a18fc286b252819d9c47b54c13e3a3591dfa37cf372334d574655ae8a10cab4"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg10-unload-leak/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg10-unload-leak\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3b81f179a9cd650382969cc4137f6ec914218fb5bbaeacd40ceb9bc5eb5e4e28"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg10-unload-leak/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg10-unload-leak\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "aadc9bdca78c7e0c22264bb24ca02b1a13df92a5c1dbb13aac6b1274d6eed38c"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg10-unload-leak/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg10-unload-leak\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "fbb2baa48d439f342b935f80dbeb7a443a54e81db109f6115037f833322feb94"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg11-requeue-storm/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg11-requeue-storm\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "4411d4e6eb725990c1f7f7bad4d048076d7bb53a217d779d79bca0bc65f83ce2"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg11-requeue-storm/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg11-requeue-storm\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "348ca35b77dd61081f52ce061d656827e5945fd23542c3e60e9d095e6541df5b"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg11-requeue-storm/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg11-requeue-storm\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c2ca17863a3c730c74976a90ef0e9f91f2314c0a135b2290860c951dbc0ce90e"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg2-double-free/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg2-double-free\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3e404cd4b81d98da9803fd3fed70db2e4ad03600920deabf1f5bdef86f59b9d7"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg2-double-free/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg2-double-free\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "89b7c5c9e1d5ca446b832c56de6f087ccfa62495b4d5f3c982ac1cfdb19d51e3"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg2-double-free/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg2-double-free\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "0d2b093b80e51addd654747393e8f9bb76a5721feaed14ba291fd9e508999d8e"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg3-duplicate-queue/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg3-duplicate-queue\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2ceb7b882c164745b5c1b76db5622b3759fb5d0280621fa0562e1c8891ab5844"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg3-duplicate-queue/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg3-duplicate-queue\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d3251ec850c121d0a52a86201d7805043c3393c81489635b047964e937c12df3"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg3-duplicate-queue/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg3-duplicate-queue\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "38f90357a4dcbe9ef6436c7f5f4e064f4cb8f8e4be37fc7ef7da813a7dd85cf0"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg4-free-queued/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg4-free-queued\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3acd7cce94de121cd6f6371d57d0acc82f9c7b392571e8513d1d8cff7b853868"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg4-free-queued/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg4-free-queued\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "9de98fabd1694c31adb83061ef1f5354d6ac2663ec688e0bd933fb5ddb9f501b"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg4-free-queued/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg4-free-queued\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d6a22e64c9994c9d013a71cc7bf5b6d5db9617163e38b72b263f15a1e3020da7"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg5-bad-qtype/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg5-bad-qtype\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "059f6392d36c428a2c7c0374fa3bcc84b0ca6977438da0daf76c1dec48cecaad"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg5-bad-qtype/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg5-bad-qtype\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e93c94c66238a1a774826d324ec520b7cffe44a02b7a28ec7bc9329200aa547d"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg5-bad-qtype/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg5-bad-qtype\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "6d5fe70471b5a6abffe8c383e4f31a6d83a1de5e21d6e94e2a82eb22a3441372"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg6-bad-callback/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg6-bad-callback\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "0a096e5d838dda272a32feadc77e0601babe710d1a4e80dffe5c43b327d21788"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg6-bad-callback/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg6-bad-callback\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "964f7c39412e5afa867d8f30dc7ec24915b884caf5d632a0d0e5cdae1f8d4923"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg6-bad-callback/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg6-bad-callback\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "200971f2365267b258f3de6352ff30540d99fec0ab7d1485f27c6729369f0356"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg7-bad-owner/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg7-bad-owner\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7c1d4c0a3b6046ee398051def11ecc1bb8f006bc63525d6ecce64e1ad18135f9"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg7-bad-owner/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg7-bad-owner\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2208a44ed0bb98be7881332ca4fbc00986f99439b263e0af97e3689f5d7e3323"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg7-bad-owner/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg7-bad-owner\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e8ef2879d4b43c5b86dc7c4ca105d02372cdd7b68bd7deb025889e459a16efd4"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg8-self-free-then-queue/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg8-self-free-then-queue\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "9de9b74f959a48d4be6c3725da27dfb0c280e201d47b09fe7a9642da603df57d"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg8-self-free-then-queue/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg8-self-free-then-queue\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "505113de8796628c5e1176c96b10f555adaf6b9e33fb4c8ab63a0841298a146b"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg8-self-free-then-queue/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg8-self-free-then-queue\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7bfb76a0ccc2adbcb01999522120752405ae329cbbaeca119583223ef55db06d"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg9-non-passive-return/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg9-non-passive-return\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e8a42e8b986850d9247e3b17762a014c8d75c0170cb40c9414d209fe82b32680"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg9-non-passive-return/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg9-non-passive-return\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "8e4b339b7f0869b9539c27c242374822d67e6a8936e8056e4f33d5d7064d163b"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__neg9-non-passive-return/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\neg9-non-passive-return\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "1fc7c98d269d0526e9cd6313cd7520a1c620b33fba520cecd1bfda33b5250e03"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "f1123da63f64296d42a433a970bf45c0f0b4aaa1f6af46dfbadc738467734ac7"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2caff76cf82fe002434d4971a6f2d4ac61c255322b5960a2b451b29b7b552580"
+  },
+  "main-fixed4/steps/cross-work-item/gates/20261225-191522-583__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item\\20261225-191522-583\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "349e1a9526fe1ecf2e38186deac0e837eb95da7f95ab86130542b4992ec1d021"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "97658d750c7382271564a19994aa31e3816277f3d3e949dd2799a54caad7f347"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d3a5128d8b5525ad8a81abe731dd2f03e1931a89f97a14a1ba83b40ed9246a2f"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\stderr.log",
+    "encoding_read": "cp936",
+    "raw_source_sha256": "4858053ebc5cb0745ee7301e68a439b8bd41461abe51126c84b7240749af2b26"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg1-cross-free/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg1-cross-free\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "cde9b237dfd6cd5fcb1422402d075901749187ec730c5027b77d89282ce450ec"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg1-cross-free/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg1-cross-free\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d3098c0a95bc96d93122d8fad71a58865a191fe410a1ffcd925cac0be298e81c"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg1-cross-free/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg1-cross-free\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "5a8194b638ea0f814200326c864ac9ce4c50da07c8df738ee039fecbe77fd2dd"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg2-cross-uninit/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg2-cross-uninit\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "87c27f5d76e0c8cd19717f1cb695bc4b86ee1599f802e9b3ef74b471a472c9f8"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg2-cross-uninit/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg2-cross-uninit\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "9217e171e6a59203cedc9a8fc9bb110d061169ec9c5e1464b5c8ed7345092c6a"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg2-cross-uninit/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg2-cross-uninit\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a6dbc16cc95997af7caa174e5deee417a5237574a075cf9c146ef833795559e6"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg3-uninit-queued/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg3-uninit-queued\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "9cdf08ca637c251d3d443344b07866b2cf4f47c1e4695d1bfbcfc3a84c8ddaa6"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg3-uninit-queued/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg3-uninit-queued\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "4fd6b0e4cafb35e7c37ce16ee300814c8b06d37d4bc8bda49ec222c934387140"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg3-uninit-queued/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg3-uninit-queued\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "bd0c050aee1b611b44726979d437a5e6a51653421cde5b9588ab73c4a2195667"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg4-queue-after-uninit/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg4-queue-after-uninit\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a704fae2ca1f72330f6d9498308384f85cc4c4294e970e83c8e927724af61ea9"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg4-queue-after-uninit/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg4-queue-after-uninit\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d4e38901ab6aa22d503b5d90ba7ac4c7b2664e32d1c842c4ec8054ddff0f834f"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg4-queue-after-uninit/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg4-queue-after-uninit\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "efeb1287ec828e1e47e4adb9e4374c67f856daec798c783b40649a30fc305df7"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg5-double-uninit/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg5-double-uninit\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "dad75777630aef5fd9dee55cd5e772779c50908046602142313c460c39b3d20b"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg5-double-uninit/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg5-double-uninit\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "6219d288a61d6c1dda8177f62a911522c5f9b42cd9c4e8c2c9d636b9e977e680"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg5-double-uninit/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg5-double-uninit\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "160571de931c38fb2e8b8767915c13a0e7eabeaee20d00d77ee6e5f9cfa88ae0"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg6-static-storage/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg6-static-storage\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "540d2ea85db2c7dc0ab00bb5b9e9483642ace5565630e9aae411c901afed1582"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg6-static-storage/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg6-static-storage\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "557c7824bd3302687f6ffa317e5360eb95f4761f4384c24813c2088b71ed9f7b"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg6-static-storage/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg6-static-storage\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "f252e847a0ed575492b5fcb991a686feb7d63413b77bb713fc857ba4c90563cd"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg7-self-uninit-then-queue/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg7-self-uninit-then-queue\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c312cf7179b89e1e2c5863887ce7d2c62a9d973bb075a67b4cb88105882ea335"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg7-self-uninit-then-queue/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg7-self-uninit-then-queue\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "0a6fe509155aa2058cd66db35abfa3cc3c53610643b5de8c4b6e7620f892b9d3"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg7-self-uninit-then-queue/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg7-self-uninit-then-queue\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "40dc79fa3b40b45de48fb5ae8abfd93e56ee34d92e2ba233b2336956644f39a7"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg8-bad-io-object/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg8-bad-io-object\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "012aa5f5251f18762d50997984b33aac10d3f5941b3727d10a3999b5d6427531"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg8-bad-io-object/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg8-bad-io-object\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a2104269f0f633b5ddfdc048d362590bed1c5af17fd383f6b839642a552e3e42"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__neg8-bad-io-object/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\neg8-bad-io-object\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b0a306a02b2b6ec0590f95250ca42b2f6c72bd215664acd3255ef6f1930b1fd2"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "958a918b86cedb13a32877b6ff037280aaf0de4e7a2e73dbab1838e0d22ff446"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "0ea47d2e6fc0621d0a668878aeb028620af9dfba09b0cdabd9b8123f22f686f3"
+  },
+  "main-fixed4/steps/cross-work-item-embedded/gates/20261225-192115-763__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\work-item-embedded\\20261225-192115-763\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "ca97a76b16eb1a22c37ff3d5ca6c17b7ee9d16e65fd53829091d0b19224ed864"
+  },
+  "main-fixed4/steps/cross-ext-work-item/suite.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\suite.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "1daf09338bf7fa13881b9ae6023896ef2bc0f3e30d829ea03ffb2240bd66f343"
+  },
+  "main-fixed4/steps/cross-ext-work-item/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b07b6ebf0acfdf28f536df3ec632ab0de3ee096f5a3783ed9673baf2552027b6"
+  },
+  "main-fixed4/steps/cross-ext-work-item/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg1-ioex-queue-type/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg1-ioex-queue-type\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "9d842ce1b29898cfb4dce909c3318a625a23eb3680f0b6a02f419355754b2660"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg1-ioex-queue-type/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg1-ioex-queue-type\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "fbeb63e54751343cdd8d0ce5e73987d9c71ef7f0da5527669e2293e8f95c3095"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg1-ioex-queue-type/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg1-ioex-queue-type\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "519d96099a1669122023b8dfb5647e985f26ea2c8896a5a30cd5bd0f96c52837"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg10-cb-double-queue/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg10-cb-double-queue\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b251f0254b6de6627c172df9697107231eb82b32c4fb56b735540634661e2e49"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg10-cb-double-queue/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg10-cb-double-queue\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d54502ec7d493483ec7c17b8a6e80a0824302f679404ec7751abd86e67a2c25d"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg10-cb-double-queue/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg10-cb-double-queue\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "85036530631d0685041bb3b7194ee944c801f3dc41ee3dfc1231510c9b579e8e"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg2-ex-hypercritical/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg2-ex-hypercritical\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "40d77421b29a31d6db28b390b40a12a153dbcaf6b874e39f7ea94d00d860ee73"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg2-ex-hypercritical/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg2-ex-hypercritical\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "4213d1d627995398004652e0241db0581d968b107fe3b78d15ba73554bfa9fd4"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg2-ex-hypercritical/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg2-ex-hypercritical\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2c0d2591d545cb44b183e6132245a266699e5a2e56d2538af4bec641ed4e3f3b"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg3-ex-double-queue/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg3-ex-double-queue\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "50b94f188185030d46caa76d4e9d2225c4cc44225ddb662aa27dd4479c136ee2"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg3-ex-double-queue/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg3-ex-double-queue\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "35b16099de533843386c119ee1b8bc7f9ced85c8ee11da5f0b1de41cab1fba32"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg3-ex-double-queue/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg3-ex-double-queue\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "eca8499045b60c74ee13c7565172eb2fd0dd35d9812c6b485e4f5c660e2edbd9"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg4-ioex-bad-cb/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg4-ioex-bad-cb\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3d71d4d284183031b064b988f4b869980dc8af323be8e7ffd2cb74a9dc8e5ea0"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg4-ioex-bad-cb/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg4-ioex-bad-cb\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "8f577f49672dd375ac4272f376c95ebf4c08102c1d61cffbd9f90354a490b372"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg4-ioex-bad-cb/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg4-ioex-bad-cb\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "81411b26bd12593d0a51f465ac373c36076b63d7d5b88a9bb23bd0ae23799b5d"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg5-wqi-bad-routine/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg5-wqi-bad-routine\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "8c3c60de75c5e1353333f46583c260c7058f8523e8ac2dffba5e3f999ca9ced3"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg5-wqi-bad-routine/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg5-wqi-bad-routine\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "6ef861b45a91f67a530d500fd9a17ad551e15fd69f2bac9743c69f19b7809b9d"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg5-wqi-bad-routine/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg5-wqi-bad-routine\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "da11331302008d6933fcb31e9a1270bb4f8c56f33a0173a958378cbe52a19f6d"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg6-plain-on-ex-wqi/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg6-plain-on-ex-wqi\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "381639025908bbb9943ee690206d23c38815a452fcb06ec991796840f8670cef"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg6-plain-on-ex-wqi/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg6-plain-on-ex-wqi\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "00e1e81b8bc8a7677a5c79900b242fcc51b33ed763d009f9c1a8a4bff03b4254"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg6-plain-on-ex-wqi/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg6-plain-on-ex-wqi\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "24cba591edf5f82a2f1014b5040f356f0ddee93df983ac26aa51735efa8b179f"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg7-static-wqi/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg7-static-wqi\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2de3e3416126d011e99071506877d6dc0a73ea4f6a7071dd7e4180822f3fe41a"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg7-static-wqi/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg7-static-wqi\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d82a9c754eb2110ccd6a8c420a423d4366c8649a22dbf15571409e463b019d46"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg7-static-wqi/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg7-static-wqi\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a9c5cc9661a5086e5e73c50332d1016e9dc3a465014fc5b8f52f6144dc395ab2"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg8-ioex-on-ex-wqi/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg8-ioex-on-ex-wqi\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "fd21f875e396ec405ef0f7659dad1857636129c95ed7c839fe1d6ef8325de5e4"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg8-ioex-on-ex-wqi/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg8-ioex-on-ex-wqi\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7ab6d28ff60005af1c6d4c22c6adf4f5084e4b818104b964f42b9498a82780ba"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg8-ioex-on-ex-wqi/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg8-ioex-on-ex-wqi\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a2242baf25caa3ed9819e1d1a451735e18a6fa32c8f162ddf86358821f0cb6f9"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg9-ex-on-io-handle/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg9-ex-on-io-handle\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "5e14fca94e4a4bbc934b7cb80799ae75369a67e8e0d8cd7147ebf1929b58fcdc"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg9-ex-on-io-handle/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg9-ex-on-io-handle\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a95c4e0a6b46a4e5812a9a271f468b61576444e189ddc930106292351c559f64"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__neg9-ex-on-io-handle/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\neg9-ex-on-io-handle\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "2055f0b922045d9ca7371c49f938b02d86745904c5eece387de9c33a5f48cc3e"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3e01f4a401525f1792fb69eb08b52ecc08c7a909cd76baa530784f327b8a7ca7"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "caeedb6fae9092e564137512498d6852b3ca22cce9c4ce28288eb7db3e351c34"
+  },
+  "main-fixed4/steps/cross-ext-work-item/gates/20261225-193334-362__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600\\cross\\ext-work-item\\20261225-193334-362\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "56325992ae332613c0b315d01b5f7a978aff16549bb95fb4e9f727d56321e5f2"
+  },
+  "solo-work-item-embedded/stdout.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\solo-embedded-stdout.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "8a78e85bdc0e8e371de3fc48d64c98e5f17961e6c70506b95e754402f366fe39"
+  },
+  "solo-work-item-embedded/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\solo-embedded-stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg1-cross-free/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg1-cross-free\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a045ce19d71d4ce13a40b0b8b107114ba4293339909ffa48dacd12d3b9c63727"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg1-cross-free/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg1-cross-free\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "c0bfd37979703b5d2db05014027b1554cdf8b7f7cb203fccd053cb0afb5ea372"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg1-cross-free/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg1-cross-free\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "5a8194b638ea0f814200326c864ac9ce4c50da07c8df738ee039fecbe77fd2dd"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg2-cross-uninit/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg2-cross-uninit\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "6d77f32350642e68164beda8d017be3f65130b6d1c42d209fc6523eef5d76249"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg2-cross-uninit/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg2-cross-uninit\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3697ea6df9d361d0495467f1f20e8fa65ce031413549e68ef77c47f2e54426d5"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg2-cross-uninit/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg2-cross-uninit\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a6dbc16cc95997af7caa174e5deee417a5237574a075cf9c146ef833795559e6"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg3-uninit-queued/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg3-uninit-queued\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "6ff73211e7bc2c1b6c28a3aedca8e8fc076fc1e7d7a2c39467c1892881939f40"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg3-uninit-queued/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg3-uninit-queued\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "84d1ea9cda3afc9653e15404ba87aa4f8d25b826b02477c0ca5d27a54ed4fbf0"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg3-uninit-queued/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg3-uninit-queued\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "bd0c050aee1b611b44726979d437a5e6a51653421cde5b9588ab73c4a2195667"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg4-queue-after-uninit/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg4-queue-after-uninit\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "610cc615e78141fc1b0e28bae39a5754980357b023ae66bfc815a500a73c1420"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg4-queue-after-uninit/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg4-queue-after-uninit\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "151a17f3ba4e5d651bb850b2e7f3de05bbb181ab2b2e5ece3d19edd473105ab1"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg4-queue-after-uninit/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg4-queue-after-uninit\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "efeb1287ec828e1e47e4adb9e4374c67f856daec798c783b40649a30fc305df7"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg5-double-uninit/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg5-double-uninit\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e1c1c26c0a8a01666b329feb73df23ddadb470f7ef98af57e4107ba259ab7480"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg5-double-uninit/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg5-double-uninit\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "0e6b3690fa34abbcdade9a49cc4ae8eab1785d792d3bfa7226f07f10346a6ad1"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg5-double-uninit/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg5-double-uninit\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "160571de931c38fb2e8b8767915c13a0e7eabeaee20d00d77ee6e5f9cfa88ae0"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg6-static-storage/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg6-static-storage\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "79530cedbcd3fc36fa12ea9967e4127d2718e809b5a680c86f1296ec43ff5385"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg6-static-storage/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg6-static-storage\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d35f9602bc1c63c5eed270086badf37386af622c5adb52c8aeb7885338c65f8e"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg6-static-storage/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg6-static-storage\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "f252e847a0ed575492b5fcb991a686feb7d63413b77bb713fc857ba4c90563cd"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg7-self-uninit-then-queue/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg7-self-uninit-then-queue\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "23d664ddcf44af2b9f286a6707fdc9a8b09f342062904f0b0504562e431b75b1"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg7-self-uninit-then-queue/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg7-self-uninit-then-queue\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e33d26e00731e0a0ee422a21647ac08c75a8befa4d4c25880aff0c66829ed347"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg7-self-uninit-then-queue/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg7-self-uninit-then-queue\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "40dc79fa3b40b45de48fb5ae8abfd93e56ee34d92e2ba233b2336956644f39a7"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg8-bad-io-object/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg8-bad-io-object\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "71d01a24cfe710a0f51fc41af960fd0eb7181667934eee14d5ffcbaef97ef0f0"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg8-bad-io-object/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg8-bad-io-object\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "198a2e38bd7a052c91373bde7076db972346cff557dda4e227aac9c356f318f5"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__neg8-bad-io-object/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\neg8-bad-io-object\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b0a306a02b2b6ec0590f95250ca42b2f6c72bd215664acd3255ef6f1930b1fd2"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__positive/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\positive\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a2f591dff854c14cb5368b38650b105b34985d5bedab8dd9a32cc4e99b2e101f"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__positive/run.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\positive\\run.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "63e26712a3c8545ad4d1ff736929c34b6d967bb8e69ae8e6cd7aff06a0697d59"
+  },
+  "solo-work-item-embedded/full-suite-output/gates/20261225-194843-918__positive/build-evidence.txt": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\work-item-embedded-solo-w600\\20261225-194843-918\\positive\\build-evidence.txt",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "ca97a76b16eb1a22c37ff3d5ca6c17b7ee9d16e65fd53829091d0b19224ed864"
+  },
+  "neg7-diagnostic-v2/diag-summary.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\diag-summary.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "869b0a127322069da0aeabde124dc7e4219bf451d8dcc8b2a0476bae04afaf2d"
+  },
+  "neg7-diagnostic-v2/attempt_1/attempt-result.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\attempt_1\\attempt-result.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d058376bb6dee2ff67cc5556271378d8ddaf282e1b06933af660bbdb64503930"
+  },
+  "neg7-diagnostic-v2/attempt_1/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\attempt_1\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "6a3c5af1f20bf3add05b072da4acc78d4fbf4ffc56e3c5e36a93b9379ce304f7"
+  },
+  "neg7-diagnostic-v2/attempt_1/qemu-diag.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\attempt_1\\qemu-diag.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3637f4b64e209c5a198cb386dfa8e1f076e3187a21f8abbfdd3b9d9e3a95656d"
+  },
+  "neg7-diagnostic-v2/attempt_1/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\attempt_1\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "neg7-diagnostic-v2/attempt_2/attempt-result.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\attempt_2\\attempt-result.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d31b809861c642c8559ff42d267947abaa732f771b5c5a467b2fa17b13ee23fd"
+  },
+  "neg7-diagnostic-v2/attempt_2/serial.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\attempt_2\\serial.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "fb4b6a8fe3145941571b32d019ef5bb5b7ac9430965bddcebec9233919cd9e15"
+  },
+  "neg7-diagnostic-v2/attempt_2/qemu-diag.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\attempt_2\\qemu-diag.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "11086813f2d3a36fc293a68917722e2ecd61073b0f26d20bf034b5c2d1e2889f"
+  },
+  "neg7-diagnostic-v2/attempt_2/stderr.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe-v2\\attempt_2\\stderr.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+  },
+  "neg7-diagnostic-v1-audit/attempt_1-attempt-result.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe\\attempt_1\\attempt-result.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7c44e23272e04eca52f72e3b57d32ee599ad448ec0858281fb8f07f7575b62ce"
+  },
+  "neg7-diagnostic-v1-audit/attempt_2-attempt-result.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe\\attempt_2\\attempt-result.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "7f93fff13c22d6dda073f445b0b46f689b5c52f5b713ff5e4b282166dd6b476d"
+  },
+  "neg7-diagnostic-v1-audit/attempt_3-attempt-result.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\diag-neg7-observe\\attempt_3\\attempt-result.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "3e5311d73ed5da6a9468d484b3dc64ce0948ae4f84dc4c35225ff6bb3862da02"
+  },
+  "pack-provenance/pack-manifest.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\pack-manifest.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "d2a0e692ee5c5ae46966df3b09b3507c825d5cd00472d7a44b91d580b52b9ae7"
+  },
+  "pack-provenance/PACK-READY.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\PACK-READY.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "cd578e4c5624d836f3ad247d6051b0fb3970fbe7bf44afeb6e21c1ae1265a4ca"
+  },
+  "pack-provenance/marker-and-staging-verification.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\marker-and-staging-verification.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "641da799b01622495d847071d34a33b0a8904432dc71ffd94637b646f3cf781d"
+  },
+  "pack-provenance/kernel-reproducibility-note.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\kernel-reproducibility-note.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "b3ef6987cffc9148c5a9d6ae226d2408b08d7e9f574c8c8310608ff9a43a17a5"
+  },
+  "pack-provenance/build-result-A.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\build-result-A.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "0b938a0ceb9da781a6273fade5145d237c0f2c9e38aafa6b371445d5b9ebede6"
+  },
+  "pack-provenance/build-result-A2.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\build-result-A2.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "0b938a0ceb9da781a6273fade5145d237c0f2c9e38aafa6b371445d5b9ebede6"
+  },
+  "pack-provenance/build-result-B.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\build-result-B.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "131a16e56d63f981d6e9be547c6d05f09c99cb305db2265bbfa3992724ebd75e"
+  },
+  "pack-provenance/base-esp-inventory.json": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\base-esp-inventory.json",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "14978153fbb836af8773b95cf0d5f4d09e849165e82c9a21f82eaf77abca419e"
+  },
+  "pack-provenance/clean-build-A.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\clean-build-A.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a3332440b80dfeb6934d59424eafb647bbc097afc892d82b0d6033abd299069c"
+  },
+  "pack-provenance/clean-build-A2.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\clean-build-A2.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "a3332440b80dfeb6934d59424eafb647bbc097afc892d82b0d6033abd299069c"
+  },
+  "pack-provenance/clean-build-B.log": {
+    "source_path": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\clean-build-B.log",
+    "encoding_read": "utf-8-sig",
+    "raw_source_sha256": "ebfccc6bc0f3a0520f2b5be40f61b80adf4b78de325758aac733fcf28f3329c4"
+  }
+}

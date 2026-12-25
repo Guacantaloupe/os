@@ -1,0 +1,22 @@
+{
+    "tag":  "A",
+    "source_commit":  "6e5eb91703ac7b733979f861163df1184eba69dd",
+    "export_method":  "git archive 6e5eb917 (pristine committed tree, zero uncommitted WIP)",
+    "storahci_qemu_test_switch":  false,
+    "storahci_write_readback_switch":  false,
+    "os_env_vars_present_after_sanitize":  1,
+    "kernel_elf_path":  "build\\mdl-os-clean-kernel-A\\kernel.elf",
+    "kernel_elf_sha256":  "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+    "kernel_src_tree_sha256":  "d07169036e02a2bfa8db5b165a4b6aecb08a520497641644363de5b7844b9875",
+    "kernel_src_file_count":  164,
+    "libraries_sha256":  {
+                             "ntoskrnl-round1-native.o":  "e63a982658bbcf61e70d4452722746f68762737fa6e28141f0b42b986a3b3eaf",
+                             "libfdt.a":  "826425056184e201d112017779c6e960292073ca51564c946bbaefd1bf514fc0",
+                             "fatfs.a":  "d0f12e0b4d5954d46cdd3d39b6e799e945790a4a2b4fbb0888ab1e3d5b6427d6",
+                             "lwip.a":  "2877ed1f542b23acb4138f5c847cb8fafd5f1be39ca1d5ad027b940049659bae",
+                             "lwext4.a":  "341e196e51d6e19addbdd8c072d4b995a182fff94feb28fbe868fcbe9f854a2f",
+                             "cherryusb.a":  "a063cf2c4650e2d186523facb8a4d8f3a15d20ad9be2d06a99ffec4d8818ede8",
+                             "acpica.a":  "a4db30551203e68cb4c403303728380c2b77641a4d741c1ec199e5c3e3a548b3"
+                         },
+    "clang_version":  "clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)"
+}

@@ -1,0 +1,7 @@
+git HEAD: b4400b35565cf701687b1a1b982c232db60bed8d
+kernel src: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\kernel.elf
+  driver-module-0000fe1a-5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389.sys : 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+  kernel.elf : a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535
+  ns-control.elf : 226c7aaa0c0961f42a84513c3f17187c7843164e4461746a724ad54576aa2f87
+  wdm-ns-leak.manifest : 14fdc0be87f65638fbcec24f493766658dcba2862fd42288c2fbf33f2f6046c4
+  wdm-ns-leak-runner.elf : a8a1a6c88003daa4eb492be31acbf1c8b29a1196bfb4fbc448401f1316a85a86

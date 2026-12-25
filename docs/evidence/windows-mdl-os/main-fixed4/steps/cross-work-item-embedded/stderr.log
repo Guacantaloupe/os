@@ -1,0 +1,7 @@
+EmbeddedWI QEMU gate failed: neg7-self-uninit-then-queue
+所在位置 C:\Users\scree\Desktop\os-kimi-win-r15\scripts\test-windows-work-item-embedded-qemu.ps1:209 字符: 60
++ ...  0 -or $orderErr) { throw "EmbeddedWI QEMU gate failed: $gateLabel" }
++                         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (EmbeddedWI QEMU...init-then-queue:String) [], RuntimeException
+    + FullyQualifiedErrorId : EmbeddedWI QEMU gate failed: neg7-self-uninit-then-queue
+ 

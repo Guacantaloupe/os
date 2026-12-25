@@ -1,0 +1,18 @@
+kernel_sha256: a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535
+out_root: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600
+mdl exit=0 wall_s=443 pass_lines=8 summary_ok=True
+real-drivers exit=0 wall_s=53 pass_lines=3 summary_ok=True
+cross-wdm-lifecycle exit=0 wall_s=21 pass_lines=1 summary_ok=True
+cross-wdm-namespace exit=0 wall_s=34 pass_lines=1 summary_ok=True
+cross-registry exit=0 wall_s=17 pass_lines=1 summary_ok=True
+cross-etw exit=0 wall_s=19 pass_lines=1 summary_ok=True
+cross-mgsra exit=0 wall_s=19 pass_lines=1 summary_ok=True
+cross-dbg-print exit=0 wall_s=20 pass_lines=1 summary_ok=True
+cross-critical-region exit=0 wall_s=36 pass_lines=2 summary_ok=True
+cross-ioctl-access exit=0 wall_s=19 pass_lines=1 summary_ok=True
+cross-rtl-free-us exit=0 wall_s=66 pass_lines=4 summary_ok=True
+cross-rtl-init-ansi exit=0 wall_s=268 pass_lines=4 summary_ok=True
+cross-vsnwprintf exit=0 wall_s=29 pass_lines=1 summary_ok=True
+cross-work-item exit=0 wall_s=353 pass_lines=12 summary_ok=True
+cross-work-item-embedded exit=1 wall_s=738 pass_lines=8 summary_ok=True
+cross-ext-work-item exit=0 wall_s=173 pass_lines=11 summary_ok=True

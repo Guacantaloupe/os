@@ -1,0 +1,263 @@
+{
+    "started_utc":  "2026-12-25T18:57:54.4626503Z",
+    "worktree":  "C:\\Users\\scree\\Desktop\\os-kimi-win-r15",
+    "out_root":  "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\runs\\20261225-165534-404-fixed4-w600",
+    "kernel_sha256":  "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+    "wait_seconds":  600,
+    "steps":  [
+                  {
+                      "step_name":  "mdl",
+                      "script":  "scripts/test-windows-mdl-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/mdl",
+                      "exit_code":  0,
+                      "wall_s":  443,
+                      "pass_lines":  8,
+                      "expected_pass_lines":  8,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows MDL positive QEMU PASS",
+                                                 "Windows MDL IoAllocateMdl ChargeQuota negative QEMU PASS",
+                                                 "Windows MDL SecondaryBuffer without Irp negative QEMU PASS",
+                                                 "Windows MDL non-pool static buffer build negative QEMU PASS",
+                                                 "Windows MDL IoFreeMdl non-MDL pool buffer negative QEMU PASS",
+                                                 "Windows MDL MmUnmapLockedPages on nonpaged MDL negative QEMU PASS",
+                                                 "Windows MDL map BugCheckOnFailure TRUE fail-closed negative QEMU PASS",
+                                                 "Windows MDL map UserMode fail-closed negative QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "real-drivers",
+                      "script":  "scripts/test-windows-real-drivers-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/real-drivers",
+                      "exit_code":  0,
+                      "wall_s":  53,
+                      "pass_lines":  3,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows real Null.sys lifecycle+namespace+IOCTL QEMU PASS",
+                                                 "Windows real volume.sys lifecycle QEMU PASS",
+                                                 "Windows WdBoot.sys PE fail-closed boundary QEMU PASS (DriverEntry NOT executed)"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-wdm-lifecycle",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-wdm-lifecycle-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/wdm-lifecycle",
+                      "exit_code":  0,
+                      "wall_s":  21,
+                      "pass_lines":  1,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows WDM lifecycle QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-wdm-namespace",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-wdm-namespace-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/wdm-namespace",
+                      "exit_code":  0,
+                      "wall_s":  34,
+                      "pass_lines":  1,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows WDM namespace leak negative QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-registry",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-registry-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/registry",
+                      "exit_code":  0,
+                      "wall_s":  17,
+                      "pass_lines":  1,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows read-only registry fixture QEMU PASS (guest self-checks + unload + restart)"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-etw",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-etw-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/etw",
+                      "exit_code":  0,
+                      "wall_s":  19,
+                      "pass_lines":  1,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows minimal ETW model fixture QEMU PASS (guest self-checks + context clear across restart)"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-mgsra",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-mgsra-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/mgsra",
+                      "exit_code":  0,
+                      "wall_s":  19,
+                      "pass_lines":  1,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows MmGetSystemRoutineAddress fixture QEMU PASS (dynamic thunk calls + NULL negatives + restart)"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-dbg-print",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-dbg-print-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/dbg-print",
+                      "exit_code":  0,
+                      "wall_s":  20,
+                      "pass_lines":  1,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows DbgPrintEx fixture IOCTL+lifecycle+restart QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-critical-region",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-critical-region-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/critical-region",
+                      "exit_code":  0,
+                      "wall_s":  36,
+                      "pass_lines":  2,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows critical-region positive QEMU PASS",
+                                                 "Windows unbalanced KeLeaveCriticalRegion fail-closed QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-ioctl-access",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-ioctl-access-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/ioctl-access",
+                      "exit_code":  0,
+                      "wall_s":  19,
+                      "pass_lines":  1,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows IOCTL access QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-rtl-free-us",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-rtl-free-us-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/rtl-free-us",
+                      "exit_code":  0,
+                      "wall_s":  66,
+                      "pass_lines":  4,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows RtlFreeUnicodeString positive QEMU PASS",
+                                                 "Windows RtlFreeUnicodeString non-pool Buffer negative QEMU PASS",
+                                                 "Windows RtlFreeUnicodeString stale double-free negative QEMU PASS",
+                                                 "Windows RtlFreeUnicodeString DeviceObject Buffer guard negative QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-rtl-init-ansi",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-rtl-init-ansi-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/rtl-init-ansi",
+                      "exit_code":  0,
+                      "wall_s":  268,
+                      "pass_lines":  4,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows RtlInitAnsiString positive QEMU PASS",
+                                                 "Windows RtlInitAnsiString NULL DestinationString negative QEMU PASS",
+                                                 "Windows RtlInitAnsiString unreadable SourceString negative QEMU PASS",
+                                                 "Windows RtlInitAnsiString unterminated 64KiB SourceString negative QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-vsnwprintf",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-vsnwprintf-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/vsnwprintf",
+                      "exit_code":  0,
+                      "wall_s":  29,
+                      "pass_lines":  1,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows _vsnwprintf positive+negative-input QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-work-item",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-work-item-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/work-item",
+                      "exit_code":  0,
+                      "wall_s":  353,
+                      "pass_lines":  12,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows WorkItem positive QEMU PASS",
+                                                 "Windows WorkItem negative QEMU PASS: queue after free",
+                                                 "Windows WorkItem negative QEMU PASS: double free",
+                                                 "Windows WorkItem negative QEMU PASS: duplicate queue",
+                                                 "Windows WorkItem negative QEMU PASS: free still-queued item",
+                                                 "Windows WorkItem negative QEMU PASS: non DelayedWorkQueue",
+                                                 "Windows WorkItem negative QEMU PASS: unverified callback",
+                                                 "Windows WorkItem negative QEMU PASS: non-device owner pointer",
+                                                 "Windows WorkItem callback self-free-then-queue negative QEMU PASS",
+                                                 "Windows WorkItem non-PASSIVE callback return negative QEMU PASS",
+                                                 "Windows WorkItem unload leak fail-closed negative QEMU PASS",
+                                                 "Windows WorkItem STOP drain budget fail-closed negative QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-work-item-embedded",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-work-item-embedded-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/work-item-embedded",
+                      "exit_code":  1,
+                      "wall_s":  738,
+                      "pass_lines":  8,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows EmbeddedWI positive QEMU PASS",
+                                                 "Windows EmbeddedWI cross-free (free on initialized) negative QEMU PASS",
+                                                 "Windows EmbeddedWI cross-uninit (uninit on allocated) negative QEMU PASS",
+                                                 "Windows EmbeddedWI uninitialize-while-queued negative QEMU PASS",
+                                                 "Windows EmbeddedWI queue-after-uninitialize negative QEMU PASS",
+                                                 "Windows EmbeddedWI double-uninitialize negative QEMU PASS",
+                                                 "Windows EmbeddedWI non-pool static storage negative QEMU PASS",
+                                                 "Windows EmbeddedWI IoObject non-device ownership negative QEMU PASS"
+                                             ]
+                  },
+                  {
+                      "step_name":  "cross-ext-work-item",
+                      "script":  "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-ext-work-item-qemu.ps1",
+                      "output_dir_rel":  "build/mdl-os-pack/runs/20261225-165534-404-fixed4-w600/cross/ext-work-item",
+                      "exit_code":  0,
+                      "wall_s":  173,
+                      "pass_lines":  11,
+                      "expected_pass_lines":  0,
+                      "summary_ok":  true,
+                      "pass_line_examples":  [
+                                                 "Windows ExtWI positive QEMU PASS",
+                                                 "Windows ExtWI IoQueueWorkItemEx non-Delayed QueueType negative QEMU PASS",
+                                                 "Windows ExtWI ExQueueWorkItem HyperCritical QueueType negative QEMU PASS",
+                                                 "Windows ExtWI duplicate ExQueueWorkItem negative QEMU PASS",
+                                                 "Windows ExtWI IoQueueWorkItemEx bad callback negative QEMU PASS",
+                                                 "Windows ExtWI WORK_QUEUE_ITEM bad WorkerRoutine negative QEMU PASS",
+                                                 "Windows ExtWI plain IoQueueWorkItem on Ex WQI negative QEMU PASS",
+                                                 "Windows ExtWI static non-pool WORK_QUEUE_ITEM negative QEMU PASS",
+                                                 "Windows ExtWI IoQueueWorkItemEx on Ex WQI negative QEMU PASS",
+                                                 "Windows ExtWI ExQueueWorkItem on Io work item handle negative QEMU PASS",
+                                                 "Windows ExtWI callback duplicate queue negative QEMU PASS"
+                                             ]
+                  }
+              ],
+    "finished_utc":  "2026-12-25T19:36:27.4585311Z",
+    "failed_count":  1
+}

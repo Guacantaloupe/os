@@ -1,0 +1,1 @@
+v1 used invalid -d item 'guest_error' instead of 'guest_errors' for QEMU 11.1.0; QEMU exited rc=1 before creating any serial.log or qemu-diag.log (zero VMs ran). v1 loop omitted proc.poll() check and recorded misleading timeout_90s. Preserved attempt-result.json files here for audit; corrected v2 results are in neg7-diagnostic-v2/.
