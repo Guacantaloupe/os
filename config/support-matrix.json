@@ -271,6 +271,30 @@
     },
     {
       "kind": "compat",
+      "id": "linux-glibc-runtime",
+      "name": "Linux glibc runtime closure (dlopen/pthread/TLS)",
+      "version": "current-source",
+      "architectures": [
+        "x86_64"
+      ],
+      "status": "qemu-verified",
+      "scope": "x86-64 QEMU dynamic glibc 2.39 runtime-closure probe with boot-module libdl.so.2, libpthread.so.0, librt.so.1 and libresolv.so.2: dlopen/dlsym libm and staged DSOs, pthread create/join with per-thread TLS; the existing Wayland acceptance must also pass.",
+      "testCommands": [
+        "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-runtime"
+      ],
+      "evidence": [
+        "docs/evidence/linux-glibc-runtime/20261225-025156.md"
+      ],
+      "limitations": [
+        "libgcc_s.so.1 is not provided by the pinned package set and is a Wine ntdll.so NEEDED dependency; Wine's X11/XCB/fontconfig/freetype closure is not staged. Wine, WoW64 and SteamSetup remain unsupported.",
+        "module_vfs remains flat: only exact /lib/<soname> names are available, with no subdirectories, symlink resolution, $ORIGIN/RPATH trees or ld.so.cache; glibc relies on its default /lib search.",
+        "libdl.so.2, libpthread.so.0 and librt.so.1 are compatibility shims in glibc 2.39; the probe covers only the staged libraries and pthread/TLS behavior, not Wine.",
+        "The recorded gate run was dirty because other agents' uncommitted work was present; an earlier marker-matching failure was fixed and the gate rerun passed twice."
+      ],
+      "doc": "docs/targets/glibc-runtime-closure.md"
+    },
+    {
+      "kind": "compat",
       "id": "linux-ko-runtime",
       "name": "Linux .ko isolated DBT runtime (single-module profiles)",
       "version": "current-source",

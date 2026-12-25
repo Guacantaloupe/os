@@ -282,7 +282,7 @@
       "requiredBy": "64-bit Unix host",
       "requirement": "Dynamic glibc 2.39 ld-linux-x86-64.so.2, libc.so.6, libm.so.6, libdl.so.2, libpthread.so.0, librt.so.1, PIE/PT_INTERP, relocations, IFUNC, TLS and dlopen of Wine Unix libraries.",
       "status": "partial",
-      "evidence": "The linux-glibc-static G3 gate proves a static ET_EXEC glibc probe reaches main (commit bfa2d9ff). The linux-glibc-dynamic G3 gate passed twice at commit 8e521ba2: the kernel resolves /lib64/ld-linux-x86-64.so.2, ld.so maps libc.so.6 and libm.so.6, AT_BASE=0x60000000, sin=0.479426 and the probe reaches main (docs/evidence/linux-glibc-dynamic/20261224-225953.md). Threads, user signal frames, signals and full process creation remain unproven."
+      "evidence": "The linux-glibc-static G3 gate proves a static ET_EXEC glibc probe reaches main (commit bfa2d9ff). The linux-glibc-dynamic G3 gate passed twice at commit 8e521ba2: the kernel resolves /lib64/ld-linux-x86-64.so.2, ld.so maps libc.so.6 and libm.so.6, AT_BASE=0x60000000, sin=0.479426 and the probe reaches main (docs/evidence/linux-glibc-dynamic/20261224-225953.md). The linux-glibc-runtime G3 gate passed twice at commit 776a8a1c: libdl.so.2, libpthread.so.0, librt.so.1 and libresolv.so.2 are staged, and dlopen/dlsym plus glibc pthread/TLS pass (docs/evidence/linux-glibc-runtime/20261225-025156.md). libgcc_s.so.1 is missing from the pinned package set and is a Wine ntdll.so NEEDED dependency; module VFS remains flat and the X11/font closure is not staged."
     },
     {
       "id": "process-creation",
@@ -303,7 +303,7 @@
       "requiredBy": "64-bit Unix host and 32-bit WoW64",
       "requirement": "CLONE_THREAD plus CLONE_SETTLS/CLONE_CHILD_SETTID/CLONE_CHILD_CLEARTID, futex wait/wake (private/shared, robust list), set_robust_list, per-thread FS and GS bases, arch_prctl ARCH_SET_FS/GET_FS/SET_GS/GET_GS.",
       "status": "partial",
-      "evidence": "Clone-thread, futex, robust-list and per-thread FS/GS bases exist. Commit 2c1cee22 (landed during preparation) adds ARCH_SET_GS/GET_GS and int 0x80 set_thread_area/get_thread_area using per-thread GDT TLS descriptors. Wine's signal_x86_64.c sets the TEB with ARCH_SET_GS and alloc_fs_sel calls set_thread_area; compat signal frames remain missing."
+      "evidence": "Clone-thread, futex, robust-list and per-thread FS/GS bases exist. Commit 2c1cee22 (landed during preparation) adds ARCH_SET_GS/GET_GS and int 0x80 set_thread_area/get_thread_area using per-thread GDT TLS descriptors. The linux-glibc-runtime gate (commit 776a8a1c) verifies glibc pthread create/join with per-thread TLS for the staged DSOs. Wine's signal_x86_64.c sets the TEB with ARCH_SET_GS and alloc_fs_sel calls set_thread_area; full thread/signal/futex interactions and compat signal frames remain unverified/missing."
     },
     {
       "id": "x86-compat-mode",
@@ -497,9 +497,9 @@
       {
         "id": "W1",
         "name": "G3 dynamic glibc",
-        "status": "passed-single-thread-gate",
-        "criteria": "Dynamic glibc 2.39 ld.so + shared libs run under the OS Linux ABI; the linux-glibc-dynamic gate passed twice at commit 8e521ba2 and the initial fork/exec/wait slice passed the linux-glibc-fork gate at 92ab9610. Threads, user signal frames and full process/signal semantics are still pending.",
-        "evidence": "docs/evidence/linux-glibc-dynamic/20261224-225953.md; docs/evidence/linux-glibc-fork/20261224-233815.md"
+        "status": "passed-runtime-process-signal-gates",
+        "criteria": "Dynamic glibc 2.39 ld.so + shared libs, the staged dlopen/pthread/TLS closure, fork/exec/wait, posix_spawn/vfork/clone3 and initial x86-64 user signal frames run under the OS Linux ABI. Gates passed at commits 8e521ba2, 92ab9610 and 6ae19cf3, and linux-glibc-runtime at 776a8a1c. libgcc_s.so.1, remaining signal/thread semantics, procfs and Wine runtime staging remain pending.",
+        "evidence": "docs/evidence/linux-glibc-dynamic/20261224-225953.md; docs/evidence/linux-glibc-fork/20261224-233815.md; docs/evidence/linux-glibc-spawn/20261225-004241.md; docs/evidence/linux-glibc-signal/20261225-004241.md; docs/evidence/linux-glibc-runtime/20261225-025156.md"
       },
       {
         "id": "W2",
@@ -541,7 +541,7 @@
   },
   "blockers": [
     "Wine 11.0 console-only build succeeded and passed x86_64/i386 console probes inside the isolated WSL2 Linux builder, but no Wine has run under the OS Linux ABI. W3 and W5 remain blocked.",
-    "G3 runtime/ABI: dynamic glibc, fork/exec, posix_spawn/vfork and x86-64 user signal frames are gated at commits 8e521ba2, 92ab9610 and 6ae19cf3, but Wine still needs remaining signal semantics (SA_RESTART/EINTR, async delivery, stop/continue, 32-64 delivery), compat32 signal frames, procfs, dlopen/complete runtime files, XWayland/fonts and full thread/TLS/GS interactions; no Wine process has run under the OS.",
+    "G3 runtime/ABI: dynamic glibc, the staged runtime closure (libdl/libpthread/librt/libresolv with dlopen and pthread/TLS), fork/exec, posix_spawn/vfork and x86-64 user signal frames are gated at commits 8e521ba2, 92ab9610, 6ae19cf3 and 776a8a1c, but libgcc_s.so.1 is missing (Wine ntdll.so NEEDED), and Wine still needs remaining signal semantics (SA_RESTART/EINTR, async delivery, stop/continue, 32-64 delivery), compat32 signal frames, procfs, complete runtime files, XWayland/fonts and full thread/TLS/GS interactions. No Wine process has run under the OS.",
     "New-WoW64 kernel interface is partial: commit 2c1cee22 adds compat32 entry, set/get_thread_area GDT TLS, ARCH_SET_GS and int 0x80 from 64-bit code; modify_ldt/LDT, compat signal delivery and OS-level verification remain.",
     "The xwayland-gui Wine profile has not been built; no verified XWayland runtime, X11 Wine driver or font package exists. GUI probes and SteamSetup GUI cannot run yet.",
     "No Wine process has been executed under the OS; W3-W6 evidence does not exist and the WSL2 pull is build/Linux-host validation only.",

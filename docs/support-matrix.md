@@ -12,14 +12,14 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 | --- | ---: |
 | Features | 4 |
 | Applications | 2 |
-| Compatibility | 9 |
+| Compatibility | 10 |
 | Drivers | 0 |
 | Hardware | 0 |
 
 | Status | Entries |
 | --- | ---: |
 | `implemented` | 6 |
-| `qemu-verified` | 9 |
+| `qemu-verified` | 10 |
 
 ## Entries
 
@@ -152,6 +152,23 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
   - 32-bit Linux personality fork, huge-page mappings and display-mapped Linux processes are rejected/unsupported; file-descriptor inheritance is retained but not exercised by the stdio-only probe.
   - The probe verifies fork/exec/exit/wait behavior only; it is not a complete POSIX process or signal support claim.
 - Doc: [glibc-fork-exec.md](targets/glibc-fork-exec.md)
+
+#### `linux-glibc-runtime` — Linux glibc runtime closure (dlopen/pthread/TLS)
+
+- Status: **`qemu-verified`**
+- Version: `current-source`
+- Architectures: `x86_64`
+- Scope: x86-64 QEMU dynamic glibc 2.39 runtime-closure probe with boot-module libdl.so.2, libpthread.so.0, librt.so.1 and libresolv.so.2: dlopen/dlsym libm and staged DSOs, pthread create/join with per-thread TLS; the existing Wayland acceptance must also pass.
+- Test commands:
+  - `powershell -NoProfile -ExecutionPolicy Bypass -File scripts/verify-gates.ps1 -Gate linux-glibc-runtime`
+- Evidence:
+  - `docs/evidence/linux-glibc-runtime/20261225-025156.md`
+- Limitations:
+  - libgcc_s.so.1 is not provided by the pinned package set and is a Wine ntdll.so NEEDED dependency; Wine's X11/XCB/fontconfig/freetype closure is not staged. Wine, WoW64 and SteamSetup remain unsupported.
+  - module_vfs remains flat: only exact /lib/<soname> names are available, with no subdirectories, symlink resolution, $ORIGIN/RPATH trees or ld.so.cache; glibc relies on its default /lib search.
+  - libdl.so.2, libpthread.so.0 and librt.so.1 are compatibility shims in glibc 2.39; the probe covers only the staged libraries and pthread/TLS behavior, not Wine.
+  - The recorded gate run was dirty because other agents' uncommitted work was present; an earlier marker-matching failure was fixed and the gate rerun passed twice.
+- Doc: [glibc-runtime-closure.md](targets/glibc-runtime-closure.md)
 
 #### `linux-glibc-signal` — Linux x86-64 user signal frames (G3)
 
