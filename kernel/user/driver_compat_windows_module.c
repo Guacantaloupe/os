@@ -2189,6 +2189,20 @@ static void module_clear_driver_context(driver_compat_windows_module_t *module) 
     context->storport_pause_deadline_ticks = 0U;
     context->storport =
         (driver_compat_windows_storport_registration_t){0};
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i)
+        context->namespace_devices[i] =
+            (driver_compat_windows_device_name_entry_t){0};
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i)
+        context->namespace_links[i] =
+            (driver_compat_windows_symbolic_link_entry_t){0};
+}
+
+static int module_namespace_links_present(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!context) return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i)
+        if (context->namespace_links[i].active) return 1;
+    return 0;
 }
 
 int driver_compat_windows_module_destroy(
@@ -2199,6 +2213,7 @@ int driver_compat_windows_module_destroy(
         (module->binding.driver_context->attached_device_object ||
          (module->binding.driver_context->bus_driver_object &&
           module->binding.driver_context->pnp_started != 4U) ||
+         module_namespace_links_present(module->binding.driver_context) ||
          !module_mmio_quiescent(module->binding.driver_context)))
         return -1;
     driver_compat_x64_destroy(module->instance);
