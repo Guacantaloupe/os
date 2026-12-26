@@ -66,6 +66,20 @@ int vmm_map_user_pages(uint64_t pml4, uint64_t virt,
                        const uint64_t *phys_pages, uint64_t pages,
                        int writable, int executable);
 #if defined(__x86_64__)
+/* Map file page-cache frames as copy-on-write user pages. The leaf is kept
+ * read-only; `writable` records that the logical mapping permits writes so a
+ * write fault can acquire a private frame. */
+int vmm_map_user_cow_pages(uint64_t pml4, uint64_t virt,
+                           const uint64_t *phys_pages, uint64_t pages,
+                           int writable, int executable);
+/* Resolve a write fault on a private file mapping by copying the current file
+ * page into an owned frame and making the leaf writable. Returns 1 when the
+ * fault was handled, 0 when the leaf is not an eligible COW page. */
+int vmm_user_cow_page(uint64_t pml4, uint64_t virt);
+/* Unmap a private file mapping range, freeing only frames that have been
+ * copied by COW and leaving file page-cache frames intact. */
+int vmm_unmap_user_file_private_pages(uint64_t pml4, uint64_t virt,
+                                      uint64_t pages);
 /* Map externally owned, contiguous memory with 2 MiB user page leaves. */
 int vmm_map_user_huge_range(uint64_t pml4, uint64_t virt, uint64_t phys,
                             uint64_t pages, int writable);

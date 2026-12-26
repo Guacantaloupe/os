@@ -35,6 +35,10 @@ int syscall_vfs_lock_acquire_kernel(void);
 void syscall_vfs_lock_release_kernel(void);
 /* Starts the worker that closes lwIP sockets during process teardown. */
 int syscall_lwip_socket_service_start(void);
+/* Resolve a write fault on a file-backed MAP_PRIVATE page by copy-on-write.
+ * Returns 1 when the fault was handled, 0 when it is not an eligible COW
+ * page. Safe to call from the page-fault exception path. */
+int syscall_linux_mmap_cow_page_fault(struct thread *thread, uint64_t address);
 /* Scheduler timeout hook; caller holds the scheduler lock. */
 void syscall_futex_timeout_locked(struct thread *thread);
 /* Called before a user thread is marked dead; caller holds scheduler lock. */

@@ -4025,11 +4025,16 @@ static int linux_mmap_unmap_range(thread_t *thread, uint64_t address,
             for (uint64_t done = 0; done < count;) {
                 uint64_t chunk = count - done;
                 if (chunk > 32768U) chunk = 32768U;
-                int rc = (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
-                    ? vmm_unmap_user_range(thread->pml4,
-                                           start + done * PAGE_SIZE, chunk)
-                    : vmm_unmap_user_owned_pages(
-                          thread->pml4, start + done * PAGE_SIZE, chunk);
+                int rc;
+                if (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
+                    rc = vmm_unmap_user_range(thread->pml4,
+                                              start + done * PAGE_SIZE, chunk);
+                else if (region->flags & THREAD_LINUX_MMAP_FILE_PRIVATE)
+                    rc = vmm_unmap_user_file_private_pages(
+                        thread->pml4, start + done * PAGE_SIZE, chunk);
+                else
+                    rc = vmm_unmap_user_owned_pages(
+                        thread->pml4, start + done * PAGE_SIZE, chunk);
                 if (rc != 0) kpanic("linux munmap: tracked pages missing");
                 done += chunk;
             }
@@ -15015,6 +15020,13 @@ static uint64_t linux_socket_message_traced(thread_t *t, uint64_t fd,
 }
 
 #if defined(__x86_64__)
+int syscall_linux_mmap_cow_page_fault(struct thread *opaque_thread,
+                                       uint64_t address) {
+    thread_t *thread = (thread_t *)opaque_thread;
+    if (!thread || !thread->linux_process || !thread->pml4) return 0;
+    return vmm_user_cow_page(thread->pml4, address & ~(PAGE_SIZE - 1));
+}
+
 static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                               uint64_t a1, uint64_t a2,
                                               uint64_t a3, uint64_t a4,
@@ -17563,6 +17575,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
 
         int file_shared = !anonymous &&
                           sharing_flags == LINUX_X86_64_MAP_SHARED;
+        int file_private = !anonymous &&
+                           sharing_flags == LINUX_X86_64_MAP_PRIVATE;
         vfs_file_t *map_file = 0;
         /* Linux ignores fd and offset for MAP_ANONYMOUS mappings, including
          * guard-page reservations with an irrelevant fd value. */
@@ -17768,25 +17782,32 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t phys = 0;
         uint64_t *scatter_phys = NULL;
         uint64_t *shared_phys = NULL;
+        int file_private_ok = 0;
         if (!lazy_mapping) {
         mmap_stage = "backing";
-        if (file_shared) {
+        if (file_shared || file_private) {
             shared_phys = kmalloc((size_t)pages * sizeof(*shared_phys));
             if (!shared_phys)
                 X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
             uint64_t lock_flags = linux_vfs_lock_acquire();
-            int page_rc = (a3 & LINUX_X86_64_PROT_WRITE) &&
-                          !vfs_file_allows_shared_write(map_file)
+            int page_rc = (file_shared &&
+                           (a3 & LINUX_X86_64_PROT_WRITE) &&
+                           !vfs_file_allows_shared_write(map_file))
                 ? -2 : vfs_shared_get_pages(map_file, a6, pages, shared_phys);
             linux_vfs_lock_release(lock_flags);
             if (page_rc != 0) {
                 kfree(shared_phys);
                 shared_phys = NULL;
-                X86_MMAP_RETURN((uint64_t)(int64_t)(page_rc == -2
-                    ? -LINUX_EACCES : -LINUX_EINVAL));
+                if (file_shared)
+                    X86_MMAP_RETURN((uint64_t)(int64_t)(page_rc == -2
+                        ? -LINUX_EACCES : -LINUX_EINVAL));
+                /* Unsupported file/backend or a mapping past EOF: preserve the
+                 * legacy eager-copy fallback below. */
+            } else if (file_private) {
+                file_private_ok = 1;
             }
         }
-        if (!file_shared) {
+        if (!file_shared && !file_private_ok) {
             phys = pmm_alloc_user_frames(pages);
             if (!phys) {
                 if (pages > SIZE_MAX / sizeof(*scatter_phys))
@@ -17809,7 +17830,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 }
             }
         }
-        if (map_file && !file_shared) {
+        if (map_file && !file_shared && !file_private_ok) {
             const size_t map_io_chunk = 64U * 1024U;
             uint8_t *map_io_buffer = kmalloc(map_io_chunk);
             if (!map_io_buffer) {
@@ -17899,6 +17920,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     (old->flags & THREAD_LINUX_MMAP_LAZY) != 0;
                 int old_file_shared =
                     (old->flags & THREAD_LINUX_MMAP_FILE_SHARED) != 0;
+                int old_file_private =
+                    (old->flags & THREAD_LINUX_MMAP_FILE_PRIVATE) != 0;
                 vfs_file_t *split_backing = NULL;
                 if (left_pages && right_pages && old->backing_file) {
                     if (vfs_file_retain(old->backing_file) != 0) {
@@ -17914,11 +17937,16 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     split_backing = old->backing_file;
                 }
                 if (!old_lazy) {
-                    int unmap_rc = old_file_shared
-                        ? vmm_unmap_user_range(t->pml4, overlap_start,
-                                               overlap_pages)
-                        : vmm_unmap_user_owned_pages(t->pml4, overlap_start,
-                                                     overlap_pages);
+                    int unmap_rc;
+                    if (old_file_shared)
+                        unmap_rc = vmm_unmap_user_range(
+                            t->pml4, overlap_start, overlap_pages);
+                    else if (old_file_private)
+                        unmap_rc = vmm_unmap_user_file_private_pages(
+                            t->pml4, overlap_start, overlap_pages);
+                    else
+                        unmap_rc = vmm_unmap_user_owned_pages(
+                            t->pml4, overlap_start, overlap_pages);
                     if (unmap_rc != 0) {
                         if (split_backing) linux_file_release(split_backing);
                         if (phys) pmm_free_frames(phys, pages);
@@ -17980,6 +18008,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (file_shared) {
             map_rc = vmm_map_user_pages(t->pml4, candidate, shared_phys,
                                         pages, writable, initial_executable);
+        } else if (file_private_ok) {
+            map_rc = vmm_map_user_cow_pages(t->pml4, candidate, shared_phys,
+                                            pages, writable, executable);
         } else if (scatter_phys) {
             for (; scatter_mapped < pages; ++scatter_mapped) {
                 int rc = initial_executable
@@ -18014,7 +18045,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if ((!a3 || (writable && executable)) &&
             vmm_protect_linux_user_range(t->pml4, candidate, pages,
                                          writable, executable, a3 != 0) != 0) {
-            if (file_shared)
+            if (file_shared || file_private_ok)
                 (void)vmm_unmap_user_range(t->pml4, candidate, pages);
             else
                 (void)vmm_unmap_user_owned_pages(t->pml4, candidate, pages);
@@ -18042,6 +18073,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 process->mmaps[slot].file_offset = a6;
                 process->mmaps[slot].flags |=
                     THREAD_LINUX_MMAP_FILE_SHARED | THREAD_LINUX_MMAP_SHARED;
+                map_file = NULL;
+            } else if (file_private_ok) {
+                process->mmaps[slot].backing_file = map_file;
+                process->mmaps[slot].file_offset = a6;
+                process->mmaps[slot].flags |= THREAD_LINUX_MMAP_FILE_PRIVATE;
                 map_file = NULL;
             }
             process->mmap_count++;
@@ -18167,7 +18203,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         }
         thread_linux_mmap_region_t *region = &process->mmaps[slot];
-        if (region->flags & THREAD_LINUX_MMAP_FILE_SHARED) {
+        if (region->flags & (THREAD_LINUX_MMAP_FILE_SHARED |
+                             THREAD_LINUX_MMAP_FILE_PRIVATE)) {
             spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
             return (uint64_t)(int64_t)-LINUX_ENOSYS;
         }

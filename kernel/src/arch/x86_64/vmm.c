@@ -17,6 +17,8 @@ static spinlock_t vmm_lock = SPINLOCK_INIT;
 #define ENTRY_CACHE_DISABLE (1ULL << 4)
 #define ENTRY_MMIO_FLAGS (ENTRY_WRITE_THROUGH | ENTRY_CACHE_DISABLE)
 #define ENTRY_OWNED (1ULL << 9) /* software: leaf frame owned by address space */
+#define ENTRY_COW (1ULL << 10) /* software: private file leaf still aliases file */
+#define ENTRY_CAN_WRITE (1ULL << 11) /* software: logical mapping permits writes */
 #define ENTRY_NO_EXECUTE (1ULL << 63)
 #define ADDR_MASK 0x000FFFFFFFFFF000ULL
 #define IA32_EFER 0xC0000080
@@ -640,6 +642,85 @@ int vmm_map_user_pages(uint64_t pml4, uint64_t virt,
     return 0;
 }
 
+int vmm_map_user_cow_pages(uint64_t pml4, uint64_t virt,
+                           const uint64_t *phys_pages, uint64_t pages,
+                           int writable, int executable) {
+    const uint64_t phys_top = ADDR_MASK + PAGE_SIZE;
+    if (!pml4 || pml4 == pml4_phys || !phys_pages || !pages ||
+        virt < PAGE_SIZE || (virt & (PAGE_SIZE - 1)) ||
+        virt >= USER_SPACE_TOP || pages > USER_MAPPING_MAX_PAGES ||
+        pages > (USER_SPACE_TOP - virt) / PAGE_SIZE) return -1;
+    for (uint64_t i = 0; i < pages; ++i)
+        if ((phys_pages[i] & (PAGE_SIZE - 1)) || phys_pages[i] >= phys_top)
+            return -1;
+
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    user_table_reclaim_count = 0;
+    for (uint64_t i = 0; i < pages; ++i) {
+        if (user_page_mapped(pml4, virt + i * PAGE_SIZE)) {
+            spin_unlock_irqrestore(&vmm_lock, flags);
+            return -1;
+        }
+    }
+    for (uint64_t i = 0; i < pages; ++i) {
+        if (map_page_in(pml4, virt + i * PAGE_SIZE, phys_pages[i],
+                        ENTRY_COW | (writable ? ENTRY_CAN_WRITE : 0) |
+                            (executable ? 0 : ENTRY_NO_EXECUTE), 1) != 0) {
+            for (uint64_t j = 0; j <= i; ++j)
+                unmap_page_in(pml4, virt + j * PAGE_SIZE);
+            unlink_empty_user_tables(pml4, virt, i + 1);
+            smp_tlb_shootdown_user_range(pml4, virt, i + 1);
+            free_reclaimed_user_tables();
+            spin_unlock_irqrestore(&vmm_lock, flags);
+            return -1;
+        }
+    }
+    smp_tlb_shootdown_user_range(pml4, virt, pages);
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return 0;
+}
+
+int vmm_user_cow_page(uint64_t pml4, uint64_t virt) {
+    if (!pml4 || pml4 == pml4_phys || virt < PAGE_SIZE ||
+        (virt & (PAGE_SIZE - 1)) || virt >= USER_SPACE_TOP) return 0;
+    uint64_t new_phys = pmm_alloc_user_frames(1);
+    if (!new_phys) return 0;
+
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    uint64_t *table = table_at(pml4);
+    for (int shift = 39; shift > 12; shift -= 9) {
+        uint64_t entry = table[(virt >> shift) & 0x1FF];
+        if (!(entry & ENTRY_PRESENT) || !(entry & ENTRY_USER) ||
+            (entry & ENTRY_LARGE)) {
+            spin_unlock_irqrestore(&vmm_lock, flags);
+            pmm_free_frames(new_phys, 1);
+            return 0;
+        }
+        table = table_at(entry & ADDR_MASK);
+    }
+    uint64_t *leaf = &table[(virt >> 12) & 0x1FF];
+    uint64_t old = *leaf;
+    if (!(old & ENTRY_PRESENT) || (old & ENTRY_LARGE) ||
+        !(old & ENTRY_USER) || !(old & ENTRY_COW) ||
+        !(old & ENTRY_CAN_WRITE) || (old & ENTRY_OWNED) ||
+        user_owned_pages >= VMM_USER_OWNED_PAGE_LIMIT) {
+        spin_unlock_irqrestore(&vmm_lock, flags);
+        pmm_free_frames(new_phys, 1);
+        return 0;
+    }
+    /* The source is a file page-cache frame. The mapping retains the file
+     * reference, and unmapping/truncating this range would need vmm_lock, so
+     * it stays valid while the copy runs. */
+    memcpy((void *)pmm_phys_to_virt(new_phys),
+           (const void *)pmm_phys_to_virt(old & ADDR_MASK), PAGE_SIZE);
+    *leaf = new_phys | ENTRY_PRESENT | ENTRY_USER | ENTRY_OWNED |
+            ENTRY_WRITABLE | (old & (ENTRY_NO_EXECUTE | ENTRY_MMIO_FLAGS));
+    user_owned_pages++;
+    smp_tlb_shootdown_user_range(pml4, virt, 1);
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return 1;
+}
+
 static int map_user_large_page(uint64_t pml4, uint64_t virt, uint64_t phys,
                                int writable) {
     uint64_t mid_flags = ENTRY_PRESENT | ENTRY_WRITABLE | ENTRY_USER;
@@ -829,8 +910,17 @@ static int protect_user_range(uint64_t pml4, uint64_t virt,
         uint64_t *leaf = &table[(va >> 12) & 0x1FF];
         if (user_accessible) *leaf |= ENTRY_USER;
         else *leaf &= ~ENTRY_USER;
-        if (writable) *leaf |= ENTRY_WRITABLE;
-        else *leaf &= ~ENTRY_WRITABLE;
+        if (*leaf & ENTRY_COW) {
+            /* File-backed private pages become writable only through a COW
+             * fault; remember the logical write permission in software. */
+            *leaf &= ~ENTRY_WRITABLE;
+            if (writable) *leaf |= ENTRY_CAN_WRITE;
+            else *leaf &= ~ENTRY_CAN_WRITE;
+        } else {
+            *leaf &= ~ENTRY_CAN_WRITE;
+            if (writable) *leaf |= ENTRY_WRITABLE;
+            else *leaf &= ~ENTRY_WRITABLE;
+        }
         if (executable) *leaf &= ~ENTRY_NO_EXECUTE;
         else *leaf |= ENTRY_NO_EXECUTE;
     }
@@ -871,13 +961,18 @@ static int user_region_leaf(uint64_t root, uint64_t va, uint64_t *next,
         uint64_t span = 1ULL << shift;
         *next = (va & ~(span - 1)) + span;
         if (!(entry & ENTRY_PRESENT)) return 0;
-        writable &= (entry & ENTRY_WRITABLE) != 0;
-        executable &= (entry & ENTRY_NO_EXECUTE) == 0;
+        int entry_writable = (entry & ENTRY_WRITABLE) != 0 ||
+            ((entry & (ENTRY_COW | ENTRY_CAN_WRITE)) ==
+             (ENTRY_COW | ENTRY_CAN_WRITE));
+        int entry_executable = (entry & ENTRY_NO_EXECUTE) == 0;
         if (shift == 12 || (entry & ENTRY_LARGE)) {
             *prot = !(entry & ENTRY_USER) ? 0U :
-                1U | (writable ? 2U : 0U) | (executable ? 4U : 0U);
+                1U | ((writable && entry_writable) ? 2U : 0U) |
+                ((executable && entry_executable) ? 4U : 0U);
             return 1;
         }
+        writable &= entry_writable;
+        executable &= entry_executable;
         if (!(entry & ENTRY_USER)) return 0;
         table = table_at(entry & ADDR_MASK);
     }
@@ -1088,7 +1183,7 @@ static int user_page_ok(uint64_t pml4, uint64_t virt, int need_write) {
         if (!(e & ENTRY_PRESENT) || !(e & ENTRY_USER)) {
             return 0;
         }
-        if (need_write && !(e & ENTRY_WRITABLE)) {
+        if (need_write && !(e & (ENTRY_WRITABLE | ENTRY_CAN_WRITE))) {
             return 0;
         }
         if (shift == 12) {
@@ -1288,6 +1383,47 @@ int vmm_unmap_user_owned_pages(uint64_t pml4, uint64_t virt,
     free_reclaimed_user_tables();
     for (uint64_t i = 0; i < pages; ++i)
         pmm_free_user_owned_frame(user_unmap_frames[i]);
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return 0;
+}
+
+int vmm_unmap_user_file_private_pages(uint64_t pml4, uint64_t virt,
+                                      uint64_t pages) {
+    if (!pml4 || pml4 == pml4_phys || !pages || virt < PAGE_SIZE ||
+        (virt & (PAGE_SIZE - 1)) || virt >= USER_SPACE_TOP ||
+        pages > USER_MAPPING_MAX_PAGES ||
+        pages > (USER_SPACE_TOP - virt) / PAGE_SIZE) return -1;
+
+    uint64_t flags = spin_lock_irqsave(&vmm_lock);
+    user_table_reclaim_count = 0;
+    for (uint64_t i = 0; i < pages; ++i) {
+        uint64_t va = virt + i * PAGE_SIZE;
+        uint64_t *table = table_at(pml4);
+        for (int shift = 39; shift > 12; shift -= 9) {
+            uint64_t entry = table[(va >> shift) & 0x1FF];
+            if (!(entry & ENTRY_PRESENT) || !(entry & ENTRY_USER) ||
+                (entry & ENTRY_LARGE)) {
+                spin_unlock_irqrestore(&vmm_lock, flags);
+                return -1;
+            }
+            table = table_at(entry & ADDR_MASK);
+        }
+        uint64_t leaf = table[(va >> 12) & 0x1FF];
+        if (!(leaf & ENTRY_PRESENT) || (leaf & ENTRY_LARGE)) {
+            spin_unlock_irqrestore(&vmm_lock, flags);
+            return -1;
+        }
+        user_unmap_frames[i] = (leaf & ENTRY_OWNED)
+            ? (leaf & ADDR_MASK) : 0;
+    }
+    for (uint64_t i = 0; i < pages; ++i)
+        unmap_page_in(pml4, virt + i * PAGE_SIZE);
+    unlink_empty_user_tables(pml4, virt, pages);
+    smp_tlb_shootdown_user_range(pml4, virt, pages);
+    free_reclaimed_user_tables();
+    for (uint64_t i = 0; i < pages; ++i)
+        if (user_unmap_frames[i])
+            pmm_free_user_owned_frame(user_unmap_frames[i]);
     spin_unlock_irqrestore(&vmm_lock, flags);
     return 0;
 }

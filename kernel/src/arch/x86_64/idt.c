@@ -5,6 +5,7 @@
 #include "../../mm/pmm.h"
 #include "../../mm/vmm.h"
 #include "../../sched/sched.h"
+#include "../../syscall/syscall.h"
 #include "../../smp.h"
 #include "apic.h"
 #include "gdt.h"
@@ -183,13 +184,20 @@ ISR void isr_general_protection_c(interrupt_frame_t *f, uint64_t error) {
 ISR void isr_page_fault_c(interrupt_frame_t *f, uint64_t error) {
     uint64_t cr2;
     __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    thread_t *t = sched_current();
+    /* A private file page is mapped read-only until its first write. Retry
+     * the instruction after installing an owned private frame. This path also
+     * covers kernel copy_to_user windows, where the fault has U=0 but the
+     * logical mapping still carries the software write permission bit. */
+    if (t && t->linux_process && (error & 3U) == 3U &&
+        syscall_linux_mmap_cow_page_fault(t, cr2) != 0)
+        return;
     if ((f->cs & 3) == 3) {
         uint32_t fs_low, fs_high;
         __asm__ volatile("rdmsr"
                          : "=a"(fs_low), "=d"(fs_high)
                          : "c"(0xC0000100U));
         uint64_t hardware_fs = ((uint64_t)fs_high << 32) | fs_low;
-        thread_t *t = sched_current();
         kprintf("USER FAULT page fault at %lx error=%lx fs=%lx: terminating group %lu after %s (id %lu) rip=%lx\n",
                 cr2, error, hardware_fs,
                 t ? (t->group_id ? t->group_id : t->id) : 0,
