@@ -12597,6 +12597,13 @@ void linux_x86_64_user_exception(linux_x86_64_exception_frame_t *frame,
     }
     uint64_t cr2 = 0;
     if (vector == 14) __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    /* User-mode write faults arrive here through the Linux signal-entry
+     * wrappers, not through isr_page_fault_c. Resolve a file-private COW
+     * fault before converting it into a signal; the wrapper's iret path
+     * retries the faulting instruction when this returns. */
+    if (vector == 14 && (frame->error & 3U) == 3U &&
+        syscall_linux_mmap_cow_page_fault(thread, cr2) != 0)
+        return;
     uint32_t signal_number;
     int32_t code;
     uint64_t address;
