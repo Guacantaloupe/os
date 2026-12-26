@@ -1,9 +1,10 @@
 # Linux write/pwrite64 bounded staging
 
 > Status: **candidate on branch `glibc/write-chunking`; host tests pass and the
-> x86-64 kernel compiles. The single-request >64 KiB limit fix is included;
-> QEMU and W5 validation are pending the lead/W5 slot.** No merge or
-> W5/WoW64/SteamSetup pass claim is made.
+> x86-64 kernel compiles. The single-request >64 KiB limit fix is included and
+> the combined A906/2EC0-base + MAP_PRIVATE + write kernel has been built and
+> verified clean. QEMU and W5 validation are pending the lead/W5 slot.** No
+> merge or W5/WoW64/SteamSetup pass claim is made.
 
 ## Problem
 
@@ -109,10 +110,18 @@ staging loop still uses at most 64 KiB chunks.
   SHA-256 `D74502D97D277D6D94F5B4E354DC29D46C20D14CDD75C17E519EAD0E91C1037C`.
   It is built from parent commit `40146066`; candidate-vs-baseline isolates the
   write/pwrite change. E93D57EA is not the matched baseline for this pair.
-- Combined A906/2EC0-base build: pending compat32-kernel integration of this
-  follow-up commit onto `compat32/map-private-coherence` (MAP_PRIVATE + write,
-  frozen 2EC0 objects, no E93D fastpath). The current combined `4FE457EB`
-  artifact predates the >64 KiB request fix.
+- Combined A906/2EC0-base build (compat32-kernel): 64ac7b68 cherry-picked onto
+  `compat32/map-private-coherence` as 78ff5d84. `build/map-private-writecap-2ec0-kernel/kernel.elf`,
+  SHA-256 `E87011B2BD1325C7C0CFC52A73AD54D98B323622EB627053F5CE38D5AC99E05D`
+  (frozen 2EC0 objects, pre-fastpath open + MAP_PRIVATE + write). The
+  current-source combined build is `build/map-private-writecap-kernel/kernel.elf`,
+  SHA-256 `E0F46A26693305605B6CC67394E9468489AC36FB165C15D9F0AE27330CE9E696`.
+  Both have no IODIAG/BLOCKIO/AHCI-DIAG strings or lwext4 diagnostic symbol,
+  and the probe EED0403B... host test passes. ESPs (kernel E87011B2...):
+  `map-private-writecap-writeprobe-esp`, `map-private-writecap-probe-patched-esp`,
+  `map-private-writecap-w3-esp`, `map-private-writecap-w5-noinf-v3f-esp` under
+  `os-map-private/build/`. The prior combined `4FE457EB` predates the >64 KiB
+  request fix and must not be used for the next test.
 - Planned QEMU (not run by this slice; lead is stopping the current run): the
   single-call probe, then W3 first-run wineboot and W5 noinf helper-copy checks
   with the combined candidate. No full profile is planned.
