@@ -5075,7 +5075,10 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     new_process->stdio_open_mask = old_process->stdio_open_mask;
     new_process->display_allowed = old_process->display_allowed;
     new_process->input_allowed = 0; /* Raw input authority is not exec-inherited. */
-    new_process->wayland_socket_rights = 0;
+    /* Preserve the client-connect right across exec; server bind authority is
+     * not exec-inherited. */
+    new_process->wayland_socket_rights =
+        old_process->wayland_socket_rights & THREAD_LINUX_WAYLAND_CONNECT;
     for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd) {
         if (old_process->fd_flags[fd] & LINUX_AARCH64_FD_CLOEXEC) {
             if (fd < 3) {
@@ -10927,7 +10930,10 @@ static uint64_t linux_x86_64_execve(
     new_process->stdio_open_mask = old_process->stdio_open_mask;
     new_process->display_allowed = old_process->display_allowed;
     new_process->input_allowed = 0; /* Raw input authority is not exec-inherited. */
-    new_process->wayland_socket_rights = 0;
+    /* The Wayland client-connect right follows a trusted launcher and its
+     * fork/exec'd Wine children. Server bind authority is not exec-inherited. */
+    new_process->wayland_socket_rights =
+        old_process->wayland_socket_rights & THREAD_LINUX_WAYLAND_CONNECT;
     for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd) {
         if (old_process->fd_flags[fd] & LINUX_X86_64_FD_CLOEXEC) {
             if (old_process->fds[fd] || old_process->dir_fds[fd] ||
