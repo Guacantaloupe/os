@@ -151,8 +151,9 @@
 #define LINUX_FILE_IO_MAX 65536ULL
 /* Regular-file read/pread and write/pwrite staging. Small transfers use a
  * page-sized stack buffer; larger requests get a bounded heap buffer so a
- * 64 KiB operation is one VFS call instead of 256 tiny calls. The 64 KiB
- * request cap stays for write/pwrite, sockets, readv/writev and getdents. */
+ * 64 KiB operation is one VFS call instead of 256 tiny calls. Regular-file
+ * read/write requests may be up to MAX_RW_COUNT; the 64 KiB request cap stays
+ * for sockets, console writes, readv/writev and getdents. */
 #define LINUX_FILE_READ_STACK_CHUNK 4096U
 #define LINUX_FILE_READ_LARGE_CHUNK (64U * 1024U)
 #define LINUX_FILE_WRITE_STACK_CHUNK 4096U
@@ -11292,14 +11293,14 @@ static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
            ERR_EISDIR = 21, ERR_EINVAL = 22, ERR_ESPIPE = 29 };
     if (!t || !t->linux_process)
         return (uint64_t)(int64_t)-ERR_EBADF;
-    uint64_t max_length = is_write ? IO_MAX : LINUX_FILE_READ_MAX;
+    uint64_t max_length = is_write ? LINUX_FILE_WRITE_MAX : LINUX_FILE_READ_MAX;
     if (length > max_length || user_buffer > UINT64_MAX - length ||
         offset > (uint64_t)INT64_MAX - length)
         return (uint64_t)(int64_t)-ERR_EINVAL;
     /* Reads are validated by copy_to_user for the bytes actually received, so
      * an EOF short read only needs as much of the guest buffer as it returns.
      * Pwrite keeps its existing whole-buffer validation; both directions use
-     * the bounded staging loops below with the same 64 KiB request cap. */
+     * the bounded staging loops below with the MAX_RW_COUNT request cap. */
     if (is_write && length && !user_range(t, user_buffer, length, 0))
         return (uint64_t)(int64_t)-ERR_EFAULT;
     if (!(t->linux_process->vfs_rights &
@@ -11311,10 +11312,16 @@ static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
     int is_directory = fd < THREAD_LINUX_FD_LIMIT &&
                        process->dir_fds[fd] != NULL;
     spin_unlock_irqrestore(&process->lock, process_flags);
-    if (is_directory) return (uint64_t)(int64_t)-ERR_EISDIR;
+    if (is_directory) {
+        if (is_write && length > IO_MAX)
+            return (uint64_t)(int64_t)-ERR_EINVAL;
+        return (uint64_t)(int64_t)-ERR_EISDIR;
+    }
     thread_linux_socket_t *socket = linux_socket_acquire(t, fd);
     if (socket) {
         linux_socket_release(socket, 1);
+        if (is_write && length > IO_MAX)
+            return (uint64_t)(int64_t)-ERR_EINVAL;
         return (uint64_t)(int64_t)-ERR_ESPIPE;
     }
 
@@ -18691,7 +18698,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_file_release(file);
             return 0;
         }
-        if (a3 > LINUX_FILE_IO_MAX) {
+        if (console ? a3 > LINUX_FILE_IO_MAX
+                    : a3 > LINUX_FILE_WRITE_MAX) {
             linux_file_release(file);
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         }

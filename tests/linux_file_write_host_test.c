@@ -169,6 +169,7 @@ static void run_error_case(const char *label, size_t length, size_t staging_size
 }
 
 int main(void) {
+    assert(LINUX_FILE_WRITE_MAX == 0x7ffff000ULL);
     run_case("64KiB one 64KiB chunk", 64u * 1024u, 64u * 1024u,
              64u * 1024u, 0, 1, 1, 64u * 1024u);
     run_case("64KiB with 4KiB fallback", 64u * 1024u, 4096u,
@@ -177,6 +178,12 @@ int main(void) {
              4097u, 0, 2, 2, 4096u);
     run_case("100 bytes one chunk", 100u, 64u * 1024u,
              100u, 0, 1, 1, 100u);
+    run_case("128KiB single-request staging", 128u * 1024u, 64u * 1024u,
+             128u * 1024u, 0, 2, 2, 64u * 1024u);
+    run_case("256KiB single-request staging", 256u * 1024u, 64u * 1024u,
+             256u * 1024u, 0, 4, 4, 64u * 1024u);
+    run_case("557KiB single-request staging", 557u * 1024u, 64u * 1024u,
+             557u * 1024u, 0, 9, 9, 64u * 1024u);
     run_case("1MiB loop policy", 1024u * 1024u, 64u * 1024u,
              1024u * 1024u, 0, 16, 16, 64u * 1024u);
     run_case("zero length", 0, 64u * 1024u, 0, 0, 0, 0, 0);
