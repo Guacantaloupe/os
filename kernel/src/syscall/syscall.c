@@ -1,5 +1,6 @@
 #include "syscall.h"
 #include "linux_file_read.h"
+#include "linux_file_write.h"
 
 #include "../boot.h"
 #include "../kprintf.h"
@@ -148,12 +149,14 @@
 #define LINUX_CMSG_ALIGNMENT 8U
 #define LINUX_SCM_MAX_FD THREAD_LINUX_FD_PASS_LIMIT
 #define LINUX_FILE_IO_MAX 65536ULL
-/* Regular-file read/pread staging. Small reads use a page-sized stack buffer;
- * larger requests get a bounded heap buffer so a 64 KiB read is one VFS call
- * instead of 256 tiny calls. The 64 KiB request cap stays for sockets,
- * readv/writev and getdents. */
+/* Regular-file read/pread and write/pwrite staging. Small transfers use a
+ * page-sized stack buffer; larger requests get a bounded heap buffer so a
+ * 64 KiB operation is one VFS call instead of 256 tiny calls. The 64 KiB
+ * request cap stays for write/pwrite, sockets, readv/writev and getdents. */
 #define LINUX_FILE_READ_STACK_CHUNK 4096U
 #define LINUX_FILE_READ_LARGE_CHUNK (64U * 1024U)
+#define LINUX_FILE_WRITE_STACK_CHUNK 4096U
+#define LINUX_FILE_WRITE_LARGE_CHUNK (64U * 1024U)
 #define LINUX_FD_LIMIT THREAD_LINUX_FD_LIMIT
 #define LINUX_CMSG_ALIGN(value) \
     (((value) + (LINUX_CMSG_ALIGNMENT - 1U)) & ~(LINUX_CMSG_ALIGNMENT - 1U))
@@ -11193,11 +11196,98 @@ static uint8_t *linux_x86_file_read_staging(uint64_t length,
     return stack_buffer;
 }
 
+typedef struct {
+    thread_t *thread;
+    vfs_file_t *file;
+    uint64_t base_offset;
+    int use_base_offset;
+    int console;
+} linux_x86_file_write_context_t;
+
+static int linux_x86_file_write_copy(void *opaque, uint64_t source,
+                                     void *staging, size_t length) {
+    linux_x86_file_write_context_t *context = opaque;
+    if (!context || !context->thread || !staging || !length)
+        return LINUX_FILE_WRITE_EFAULT;
+    return copy_from_user(context->thread, source, staging, length) != 0
+        ? LINUX_FILE_WRITE_EFAULT : 0;
+}
+
+static int linux_x86_file_write_stage(void *opaque, uint64_t consumed,
+                                      const void *staging, size_t length,
+                                      size_t *written) {
+    linux_x86_file_write_context_t *context = opaque;
+    if (written) *written = 0;
+    if (!context || !staging || !written || !length)
+        return LINUX_FILE_WRITE_EIO;
+    if (context->console) {
+        *written = kconsole_try_write(staging, length);
+        if (*written > length) {
+            *written = 0;
+            return LINUX_FILE_WRITE_EIO;
+        }
+        return 0;
+    }
+    if (!context->file) return LINUX_FILE_WRITE_EIO;
+    uint64_t lock_flags = linux_vfs_lock_acquire();
+    int rc;
+    if (context->use_base_offset) {
+        uint64_t saved_position = vfs_tell(context->file);
+        int saved_append = vfs_file_get_append(context->file);
+        rc = context->base_offset > UINT64_MAX - consumed ||
+             saved_position == UINT64_MAX || saved_append < 0
+            ? -1 : vfs_seek(context->file, context->base_offset + consumed);
+        if (rc == 0) rc = vfs_file_set_append(context->file, 0);
+        if (rc == 0)
+            rc = vfs_write(context->file, staging, length, written);
+        if (saved_append >= 0 &&
+            vfs_file_set_append(context->file, saved_append) != 0) rc = -1;
+        if (saved_position != UINT64_MAX &&
+            vfs_seek(context->file, saved_position) != 0) rc = -1;
+    } else {
+        rc = vfs_write(context->file, staging, length, written);
+    }
+    linux_vfs_lock_release(lock_flags);
+    if (rc != 0 || *written > length) {
+        *written = 0;
+        return LINUX_FILE_WRITE_EIO;
+    }
+    return 0;
+}
+
+static const linux_file_write_ops_t linux_x86_file_write_ops = {
+    .copy = linux_x86_file_write_copy,
+    .write = linux_x86_file_write_stage,
+};
+
+/* The write side uses the same bounded staging policy as reads: a 4 KiB stack
+ * buffer for small requests and a page-rounded heap buffer capped at 64 KiB
+ * for larger requests, with the stack buffer as the allocation-failure
+ * fallback. */
+static uint8_t *linux_x86_file_write_staging(uint64_t length,
+                                             uint8_t *stack_buffer,
+                                             size_t stack_size,
+                                             size_t *chunk_size) {
+    *chunk_size = stack_size;
+    if (length > stack_size) {
+        uint64_t rounded = (length + (LINUX_FILE_WRITE_STACK_CHUNK - 1U)) &
+                           ~(uint64_t)(LINUX_FILE_WRITE_STACK_CHUNK - 1U);
+        size_t wanted = rounded > LINUX_FILE_WRITE_LARGE_CHUNK
+            ? LINUX_FILE_WRITE_LARGE_CHUNK : (size_t)rounded;
+        uint8_t *buffer = kmalloc(wanted);
+        if (buffer) {
+            *chunk_size = wanted;
+            return buffer;
+        }
+    }
+    return stack_buffer;
+}
+
 static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
                                            uint64_t user_buffer,
                                            uint64_t length, uint64_t offset,
                                            int is_write) {
-    enum { IO_MAX = 64 * 1024, CHUNK = 256, ERR_EBADF = 9,
+    enum { IO_MAX = 64 * 1024, ERR_EBADF = 9,
            ERR_EFAULT = 14, ERR_EACCES = 13, ERR_EIO = 5,
            ERR_EISDIR = 21, ERR_EINVAL = 22, ERR_ESPIPE = 29 };
     if (!t || !t->linux_process)
@@ -11208,7 +11298,8 @@ static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
         return (uint64_t)(int64_t)-ERR_EINVAL;
     /* Reads are validated by copy_to_user for the bytes actually received, so
      * an EOF short read only needs as much of the guest buffer as it returns.
-     * Writes keep their existing whole-buffer validation and 64KiB staging. */
+     * Pwrite keeps its existing whole-buffer validation; both directions use
+     * the bounded staging loops below with the same 64 KiB request cap. */
     if (is_write && length && !user_range(t, user_buffer, length, 0))
         return (uint64_t)(int64_t)-ERR_EFAULT;
     if (!(t->linux_process->vfs_rights &
@@ -11258,49 +11349,24 @@ static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
             return (uint64_t)(int64_t)-read_error;
         return total;
     }
-    uint8_t buffer[CHUNK];
-    uint64_t total = 0;
-    while (total < length) {
-        size_t amount = (size_t)(length - total);
-        if (amount > sizeof(buffer)) amount = sizeof(buffer);
-        if (is_write && copy_from_user(t, user_buffer + total, buffer,
-                                       amount) != 0) {
-            linux_file_release(file);
-            return total ? total : (uint64_t)(int64_t)-ERR_EFAULT;
-        }
-
-        size_t transferred = 0;
-        uint64_t vfs_flags = linux_vfs_lock_acquire();
-        uint64_t saved_position = vfs_tell(file);
-        int saved_append = is_write ? vfs_file_get_append(file) : 0;
-        int io_rc = saved_position == UINT64_MAX || saved_append < 0
-            ? -1 : vfs_seek(file, offset + total);
-        if (io_rc == 0 && is_write)
-            io_rc = vfs_file_set_append(file, 0);
-        if (io_rc == 0) {
-            io_rc = is_write
-                ? vfs_write(file, buffer, amount, &transferred)
-                : vfs_read(file, buffer, amount, &transferred);
-        }
-        if (is_write && saved_append >= 0 &&
-            vfs_file_set_append(file, saved_append) != 0) io_rc = -1;
-        if (saved_position != UINT64_MAX &&
-            vfs_seek(file, saved_position) != 0) io_rc = -1;
-        linux_vfs_lock_release(vfs_flags);
-        if (io_rc != 0 || transferred > amount) {
-            linux_file_release(file);
-            return total ? total : (uint64_t)(int64_t)-ERR_EIO;
-        }
-
-        if (!is_write && transferred &&
-            copy_to_user(t, user_buffer + total, buffer, transferred) != 0) {
-            linux_file_release(file);
-            return total ? total : (uint64_t)(int64_t)-ERR_EFAULT;
-        }
-        total += transferred;
-        if (!transferred || transferred < amount) break;
-    }
+    uint8_t stack_buffer[LINUX_FILE_WRITE_STACK_CHUNK];
+    size_t chunk_size = 0;
+    uint8_t *write_buffer = linux_x86_file_write_staging(
+        length, stack_buffer, sizeof(stack_buffer), &chunk_size);
+    linux_x86_file_write_context_t write_context = {
+        .thread = t,
+        .file = file,
+        .base_offset = offset,
+        .use_base_offset = 1,
+    };
+    int write_error = 0;
+    uint64_t total = linux_file_write_chunks(
+        &linux_x86_file_write_ops, &write_context, user_buffer, length,
+        write_buffer, chunk_size, &write_error);
+    if (write_buffer != stack_buffer) kfree(write_buffer);
     linux_file_release(file);
+    if (write_error && !total)
+        return (uint64_t)(int64_t)-write_error;
     return total;
 }
 
@@ -18633,33 +18699,26 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_file_release(file);
             return (uint64_t)(int64_t)-LINUX_EFAULT;
         }
-        uint8_t buffer[256];
-        uint64_t total = 0;
-        while (total < a3) {
-            size_t amount = (size_t)(a3 - total);
-            if (amount > sizeof(buffer)) amount = sizeof(buffer);
-            if (copy_from_user(t, a2 + total, buffer, amount) != 0) {
-                linux_file_release(file);
-                return total ? total : (uint64_t)(int64_t)-LINUX_EFAULT;
-            }
-            if (console) {
-                size_t written = kconsole_try_write(buffer, amount);
-                total += written;
-                if (written < amount) break;
-            } else {
-                size_t written = 0;
-                uint64_t lock_flags = linux_vfs_lock_acquire();
-                int rc = vfs_write(file, buffer, amount, &written);
-                linux_vfs_lock_release(lock_flags);
-                if (rc != 0) {
-                    linux_file_release(file);
-                    return total ? total : (uint64_t)(int64_t)-LINUX_EIO;
-                }
-                total += written;
-                if (written < amount) break;
-            }
+        uint8_t stack_buffer[LINUX_FILE_WRITE_STACK_CHUNK];
+        uint8_t *write_buffer = stack_buffer;
+        size_t chunk_size = 256U;
+        if (!console) {
+            write_buffer = linux_x86_file_write_staging(
+                a3, stack_buffer, sizeof(stack_buffer), &chunk_size);
         }
+        linux_x86_file_write_context_t write_context = {
+            .thread = t,
+            .file = file,
+            .console = console,
+        };
+        int write_error = 0;
+        uint64_t total = linux_file_write_chunks(
+            &linux_x86_file_write_ops, &write_context, a2, a3,
+            write_buffer, chunk_size, &write_error);
+        if (write_buffer != stack_buffer) kfree(write_buffer);
         linux_file_release(file);
+        if (write_error && !total)
+            return (uint64_t)(int64_t)-write_error;
         if (!total && a3) return (uint64_t)(int64_t)-LINUX_EIO;
         return total;
     }
