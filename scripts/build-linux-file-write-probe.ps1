@@ -31,6 +31,7 @@ $required = @(
     'usr/include/fcntl.h',
     'usr/include/time.h',
     'usr/include/unistd.h',
+    'usr/include/x86_64-linux-gnu/sys/socket.h',
     'usr/include/x86_64-linux-gnu/sys/stat.h',
     'usr/include/x86_64-linux-gnu/sys/types.h',
     'usr/lib/x86_64-linux-gnu/libc.a',

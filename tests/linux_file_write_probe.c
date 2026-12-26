@@ -10,13 +10,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
 
 #define PROBE_CHUNK (64u * 1024u)
-#define PROBE_MAX (64u * 1024u)
+#define PROBE_WRITE_MAX 0x7ffff000ULL
 #define PROBE_BYTES (560u * 1024u)
 
 static void marker(const char *text) {
@@ -132,10 +133,69 @@ static void expect_cap_failure(int fd, const uint8_t *data, const char *where,
                                int use_pwrite) {
     errno = 0;
     ssize_t result = use_pwrite
-        ? pwrite(fd, data, (size_t)PROBE_MAX + 1u, 0)
-        : write(fd, data, (size_t)PROBE_MAX + 1u);
+        ? pwrite(fd, data, (size_t)PROBE_WRITE_MAX + 1u, 0)
+        : write(fd, data, (size_t)PROBE_WRITE_MAX + 1u);
     if (result != -1 || errno != EINVAL)
         fail_where(where, errno);
+}
+
+static void single_request_case(const char *base, size_t size,
+                                const uint8_t *data, int use_pwrite) {
+    char path[320];
+    char label[64];
+    snprintf(path, sizeof(path), "%s/%s-%zu.bin", base,
+             use_pwrite ? "single-pwrite" : "single-write", size);
+    snprintf(label, sizeof(label), "%s-%zu",
+             use_pwrite ? "single-pwrite" : "single-write", size);
+    int flags = use_pwrite ? (O_RDWR | O_CREAT | O_EXCL)
+                           : (O_WRONLY | O_CREAT | O_EXCL);
+    int fd = open(path, flags, 0600);
+    if (fd < 0) fail_where("create single file", errno);
+    errno = 0;
+    ssize_t result = use_pwrite
+        ? pwrite(fd, data, size, 0)
+        : write(fd, data, size);
+    if (result != (ssize_t)size) {
+        int error = errno;
+        close(fd);
+        fail_where(label, error);
+    }
+    if (use_pwrite) {
+        off_t position = lseek(fd, 0, SEEK_CUR);
+        if (position != 0) {
+            close(fd);
+            fail_where("single pwrite position", errno);
+        }
+    }
+    if (close(fd) != 0) fail_where("close single file", errno);
+    fd = open(path, O_RDONLY, 0);
+    if (fd < 0) fail_where("reopen single file", errno);
+    verify_fd(fd, data, size, label);
+    close(fd);
+    (void)unlink(path);
+}
+
+static void expect_socket_caps(const uint8_t *data) {
+    int pair[2];
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, pair) != 0)
+        fail_where("socketpair", errno);
+    errno = 0;
+    ssize_t result = write(pair[0], data, 65537);
+    if (result != -1 || errno != EINVAL)
+        fail_where("socket write large cap", errno);
+    errno = 0;
+    result = pwrite(pair[0], data, 65537, 0);
+    if (result != -1 || errno != EINVAL)
+        fail_where("socket pwrite large cap", errno);
+    result = write(pair[0], data, 4096);
+    if (result != 4096)
+        fail_where("socket small write", errno);
+    errno = 0;
+    result = pwrite(pair[0], data, 4096, 0);
+    if (result != -1 || errno != ESPIPE)
+        fail_where("socket pwrite small", errno);
+    close(pair[0]);
+    close(pair[1]);
 }
 
 static void expect_fault(int fd, const char *where, int use_pwrite) {
@@ -167,6 +227,19 @@ int main(void) {
     snprintf(cap_path, sizeof(cap_path), "%s/cap.bin", base);
     snprintf(fault_path, sizeof(fault_path), "%s/fault.bin", base);
     fill_pattern(data, PROBE_BYTES);
+
+    {
+        static const size_t single_sizes[] = {
+            128u * 1024u, 256u * 1024u, 557u * 1024u
+        };
+        for (size_t i = 0; i < sizeof(single_sizes) / sizeof(single_sizes[0]); ++i) {
+            single_request_case(base, single_sizes[i], data, 0);
+            single_request_case(base, single_sizes[i], data, 1);
+        }
+    }
+    marker("glibc file write probe: single-call 128/256/557 KiB write+pwrite PASS\n");
+    expect_socket_caps(data);
+    marker("glibc file write probe: socket caps PASS\n");
 
     int fd = open(write_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
     if (fd < 0) fail_where("create write file", errno);

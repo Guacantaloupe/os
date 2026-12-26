@@ -4,6 +4,12 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* Linux MAX_RW_COUNT. Regular-file write/pwrite requests may be this large;
+ * the bounded staging loop below still allocates by the 64 KiB chunk, not by
+ * request size. Sockets, console writes, readv/writev and getdents keep the
+ * older 64 KiB policy. */
+#define LINUX_FILE_WRITE_MAX 0x7ffff000ULL
+
 /* Values used by the pure chunk loop; callers map them to Linux errno. */
 #define LINUX_FILE_WRITE_EIO 5
 #define LINUX_FILE_WRITE_EFAULT 14

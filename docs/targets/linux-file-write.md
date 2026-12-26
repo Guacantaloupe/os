@@ -1,40 +1,54 @@
 # Linux write/pwrite64 bounded staging
 
 > Status: **candidate on branch `glibc/write-chunking`; host tests pass and the
-> x86-64 kernel compiles. QEMU and W5 validation are pending the lead/W5 slot.**
-> No merge or W5/WoW64/SteamSetup pass claim is made.
+> x86-64 kernel compiles. The single-request >64 KiB limit fix is included;
+> QEMU and W5 validation are pending the lead/W5 slot.** No merge or
+> W5/WoW64/SteamSetup pass claim is made.
 
 ## Problem
 
-The W5 noinf helper copy writes about 560 KiB through `SYS_WRITE`/`pwrite64`.
-The x86-64 write paths staged only 256 bytes per `vfs_write`, so lwext4 started
-and stopped a filesystem transaction for every 256-byte chunk. The observed
-copy rate was roughly 1.5-1.7 KiB/s; the partial destination data was correct,
-so this was write amplification rather than corruption or a hard stall. The
-read/pread path was already changed to 4 KiB/64 KiB staging in
-`linux-large-file-read.md`; this slice applies the equivalent bounded policy to
-write/pwrite64.
+The W5 noinf helper copy initially wrote about 560 KiB through
+`SYS_WRITE`/`pwrite64`. The x86-64 write paths staged only 256 bytes per
+`vfs_write`, so lwext4 started and stopped a filesystem transaction for every
+256-byte chunk. The observed copy rate was roughly 1.5-1.7 KiB/s; the partial
+destination data was correct, so this was write amplification rather than
+corruption or a hard stall. The read/pread path was already changed to
+4 KiB/64 KiB staging in `linux-large-file-read.md`.
+
+The combined W3 tsdebug run then exposed a second blocker: 53
+`err:setupapi:install_fake_dll failed to write ... (error=87)` failures, with
+every failing source file larger than 65,536 bytes. Wine's setupapi passes the
+whole file to `WriteFile`; the 64 KiB syscall request cap returned `EINVAL`
+(Linux mapping to Wine error 87). The earlier 560 KiB probe used nine
+64 KiB calls and did not exercise a single >64 KiB request. Regular-file
+write/pwrite requests are therefore extended to Linux `MAX_RW_COUNT`; the
+staging loop still uses at most 64 KiB chunks.
 
 ## Patch scope
 
 - `kernel/src/syscall/linux_file_write.h` (new): a pure, host-testable
-  source-copy/write chunk loop. The copy callback runs before the write callback
-  and no guest pointer is passed to a VFS backend.
+  source-copy/write chunk loop and `LINUX_FILE_WRITE_MAX` (`0x7ffff000`). The
+  copy callback runs before the write callback and no guest pointer is passed
+  to a VFS backend.
 - `kernel/src/syscall/syscall.c` (x86-64 only):
-  - `SYS_WRITE` regular-file path uses the write chunk helper. Requests up to
-    4 KiB use a 4 KiB stack buffer; larger requests use a page-rounded heap
-    buffer capped at 64 KiB, with the 4 KiB stack buffer as the allocation
-    failure fallback.
-  - `PWRITE64`'s write path uses the same helper and staging. It preserves the
-    existing pwrite seek/append save-and-restore behavior around each chunk.
-  - Console `write` keeps its old 256-byte staging (the helper is called with a
-    256-byte chunk), preserving console partial-write behavior. The W5 copy is
-    a regular-file write.
-  - The `LINUX_FILE_IO_MAX` 64 KiB request cap for write/pwrite is unchanged.
-  - The read/pread helper, AArch64 paths, `writev`, sockets, `getdents`, VFS and
-    lwext4 are unchanged.
-- No VFS/lwext4 code is changed. The lwext4/bcache and open-fast-path work
-  remain separate.
+  - `SYS_WRITE` regular-file path accepts requests up to `LINUX_FILE_WRITE_MAX`
+    and uses the write chunk helper. Requests up to 4 KiB use a 4 KiB stack
+    buffer; larger requests use a page-rounded heap buffer capped at 64 KiB,
+    with the 4 KiB stack buffer as the allocation failure fallback. One large
+    syscall loops internally over 64 KiB staging chunks.
+  - `PWRITE64`'s write path uses the same helper, max and staging. It preserves
+    the existing pwrite seek/append save-and-restore behavior around each
+    chunk.
+  - Sockets keep their existing 64 KiB `SYS_WRITE` cap. The pwrite path keeps
+    the old 64 KiB `EINVAL` handling for socket and directory descriptors
+    before its `ESPIPE`/`EISDIR` results.
+  - Console `write` keeps its old 64 KiB request cap and 256-byte staging,
+    preserving console partial-write behavior.
+  - The read/pread helper, AArch64 paths, `writev`, `getdents`, VFS and lwext4
+    are unchanged.
+- No VFS/lwext4 code is changed. The lwext4/bcache, MAP_PRIVATE and
+  open-fast-path work remain separate; the combined A906/2EC0-base kernel is
+  built by compat32-kernel.
 
 ## Semantics and invariants
 
@@ -46,9 +60,11 @@ write/pwrite64.
    partial-write policy: if the VFS reports a short but successful write, the
    helper stops and reports the short count; callers retain their previous
    zero-byte mapping (`SYS_WRITE` returns `EIO`, `pwrite64` returns 0).
-3. The 64 KiB request limit stays in force. The staging policy never allocates
-   more than 64 KiB and falls back to a 4 KiB stack buffer if heap allocation
-   fails.
+3. Regular-file write/pwrite requests may be up to `MAX_RW_COUNT`
+   (`0x7ffff000`); larger lengths return `EINVAL`. The staging policy never
+   allocates more than 64 KiB and falls back to a 4 KiB stack buffer if heap
+   allocation fails. A single large request is internally chunked; it is not a
+   single unbounded copy or VFS write.
 4. `PWRITE64` saves and restores the file position and append flag around each
    chunk, including on write/restore failure, matching the old path. It keeps
    the whole-buffer `user_range` validation. `SYS_WRITE` keeps lazy per-chunk
@@ -58,54 +74,54 @@ write/pwrite64.
    committed. The 4 KiB fallback gives finer granularity. This is analogous to
    the read path's window granularity and is called out as a limit.
 6. The VFS lock is held for one VFS write per chunk, so fewer lock acquisitions
-   and fewer lwext4 transactions occur. A 64 KiB write is one VFS write instead
-   of 256; a 4 KiB fallback is one VFS write instead of 16.
-7. No ABI/request-limit change is made. Rollback is a single branch revert; the
-   helper is isolated and the read path is untouched.
+   and fewer lwext4 transactions occur. A 64 KiB chunk is one VFS write instead
+   of 256; a 4 KiB fallback is one VFS write instead of 16. A 557 KiB
+   single call becomes nine 64 KiB VFS writes.
+7. Rollback is a single branch revert; the helper is isolated and the read path
+   is untouched. No VFS/ABI structure change is made.
 
 ## Tests and benchmark
 
 - Host test `tests/linux_file_write_host_test.c` and
   `scripts/test-linux-file-write-host.ps1`: mock chunk loop with 64 KiB one
-  chunk, 4 KiB fallback (16 chunks), 4097-byte tail, 1 MiB loop policy, zero
-  length, short writes (including zero), backing-store errors, oversize writes,
-  copy errors before/after a chunk, source overflow and invalid ops. Current
-  result: `Linux file write chunk tests PASS`.
+  chunk, 4 KiB fallback (16 chunks), 4097-byte tail, single-request 128 KiB /
+  256 KiB / 557 KiB cases, 1 MiB loop policy, zero length, short writes
+  (including zero), backing-store errors, oversize writes, copy errors
+  before/after a chunk, source overflow and invalid ops. Current result:
+  `Linux file write chunk tests PASS`.
 - Guest probe `tests/linux_file_write_probe.c`, built by
   `scripts/build-linux-file-write-probe.ps1` (local sysroot override supported):
-  checks 560 KiB `write` and `pwrite64` in 64 KiB calls on the `/ext` lwext4
-  volume, pwrite position restoration, readback contents, `O_APPEND`, the
-  unchanged 64 KiB cap (`65537` returns `EINVAL`), and a bad guest buffer
-  (`EFAULT`). It prints `WRITE-BENCH` lines with elapsed microseconds and call
-  count. Build artifact: `build/x86-file-write-probe/file-write-probe.elf`,
-  SHA-256 `2230A3F6C1207999642DE1D4F7CA5E8D7CC4EB1B06DF022D8ABED799CCB04C01`.
+  - single-call 128 KiB, 256 KiB and 557 KiB `write` and `pwrite64` requests,
+    with readback and pwrite position restoration;
+  - 560 KiB `write`/`pwrite64` benchmark in nine 64 KiB calls on the `/ext`
+    lwext4 volume; `WRITE-BENCH` lines include elapsed microseconds and call
+    count;
+  - `O_APPEND`, new-cap check (`MAX_RW_COUNT + 1` returns `EINVAL`),
+    bad-buffer `EFAULT`, and socket caps (`65537`-byte socket write and pwrite
+    still `EINVAL`; a 4096-byte socket write works and pwrite is `ESPIPE`).
+  - Build artifact: `build/x86-file-write-probe/file-write-probe.elf`,
+    SHA-256 `EED0403BF7E91D68A1749F362B1D952BD5A63309DA4061506498628F4AF4BBD7`.
 - Candidate kernel build (default-off, local worktree, clean shared libraries):
-  `build/x86-write-kernel/kernel.elf`, SHA-256
-  `35270D711A76DF0EC4F7CFEA7DC2D1B005F81E9173583EE27492F9439E2E3A2E`.
-  No IODIAG/BLOCKIO/AHCI-DIAG strings.
+  `build/x86-write-kernel-v2/kernel.elf`, SHA-256
+  `B98C9341498B61C313304523AF7E82F1FFE10BCCF31D703C389A2339052A51FA`.
 - Matched parent baseline (same shared libraries, no write changes):
   `C:/Users/scree/Desktop/os-write-baseline/build/x86-write-baseline-kernel/kernel.elf`,
   SHA-256 `D74502D97D277D6D94F5B4E354DC29D46C20D14CDD75C17E519EAD0E91C1037C`.
-  This baseline is built from parent commit `40146066`; candidate-vs-baseline
-  therefore isolates the write/pwrite staging change. The earlier shared-tree
-  E93D57EA kernel was built at a different time/library state and is not used
-  for this controlled pair.
-- Planned QEMU (not run by this slice while w3 owns the W5 slot): run the probe
-  on the base ESP with the candidate kernel, then run the W5 noinf launcher
-  copy with the candidate and compare the helper-copy completion and timing
-  against the baseline. The controlled write comparison should use the same
-  base ESP/data disk and should not combine with unrelated bcache/open changes.
-- Probe's 560 KiB old-path baseline is intentionally slow (the symptom itself);
-  a short old/new pair may use the W5 copy or a smaller request, while the new
-  path is measured with this probe.
+  It is built from parent commit `40146066`; candidate-vs-baseline isolates the
+  write/pwrite change. E93D57EA is not the matched baseline for this pair.
+- Combined A906/2EC0-base build: pending compat32-kernel integration of this
+  follow-up commit onto `compat32/map-private-coherence` (MAP_PRIVATE + write,
+  frozen 2EC0 objects, no E93D fastpath). The current combined `4FE457EB`
+  artifact predates the >64 KiB request fix.
+- Planned QEMU (not run by this slice; lead is stopping the current run): the
+  single-call probe, then W3 first-run wineboot and W5 noinf helper-copy checks
+  with the combined candidate. No full profile is planned.
 
 ## Limits
 
-- x86-64 `SYS_WRITE`/`PWRITE64` regular-file staging only. AArch64 and
-  `writev`/socket/console chunking are not enlarged; console explicitly retains
-  256-byte staging.
-- Request size above 64 KiB still returns `EINVAL`; this is not a MAX_RW_COUNT
-  write expansion.
+- x86-64 regular-file `SYS_WRITE`/`PWRITE64` only. AArch64 and `writev`
+  remain at their old request cap; socket and console behavior remain 64 KiB.
+- Regular-file requests above `MAX_RW_COUNT` return `EINVAL`.
 - Guest copy validation granularity is the staging window, not the whole
   request, for `SYS_WRITE`. A page fault inside a 64 KiB window loses the valid
   bytes in that window (they are not written); earlier windows remain.
@@ -115,5 +131,5 @@ write/pwrite64.
   and pwrite save/restore, but larger chunks can make a VFS short/limit error
   occur at coarser granularity than the old 256-byte loop. No new shared-mapping
   guarantee is claimed.
-- No QEMU or performance result is claimed yet. No merge is performed without
-  lead review.
+- No QEMU/performance or W3/W5 pass result is claimed yet. No merge is
+  performed without lead review.
