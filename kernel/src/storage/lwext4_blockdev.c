@@ -124,7 +124,10 @@ static int lwext4_write(struct ext4_blockdev *bdev, const void *buffer,
         state->cache_sectors = 0;
     if (block_device_write(state->device_id, first, count, buffer) != 0)
         return -1;
-    return block_device_flush(state->device_id) == 0 ? 0 : -1;
+    /* Durability is provided by file close/sync and the block-device close
+     * path. Flushing after every block write serializes the whole write on
+     * each 4 KiB block and makes first-run fake-DLL installs unusable. */
+    return 0;
 }
 
 static int lwext4_close(struct ext4_blockdev *bdev) {

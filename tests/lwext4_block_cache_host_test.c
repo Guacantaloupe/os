@@ -73,7 +73,7 @@ static void test_sector_size(uint32_t sector_size) {
     assert(lwext4_write(&bdev, replacement, 250, 1) == 0);
     assert(lwext4_read(&bdev, result, 9, 1) == 0 && reads == 1);
     assert(lwext4_write(&bdev, replacement, 9, 1) == 0);
-    assert(writes == 2 && flushes == 2);
+    assert(writes == 2 && flushes == 0);
     assert(lwext4_read(&bdev, result, 9, 1) == 0 && reads == 2);
     assert(memcmp(result, replacement, sector_size) == 0);
     fail_write = true;
@@ -88,6 +88,7 @@ static void test_sector_size(uint32_t sector_size) {
     fail_readahead = true;
     assert(lwext4_read(&bdev, result, 8, 1) == 0);
     assert(last_first == 8 && last_count == 1);
+    assert(lwext4_close(&bdev) == 0 && flushes == 1);
     assert(lwext4_blockdev_fini(&bdev) == 0);
 
     fail_readahead = false;
@@ -95,12 +96,13 @@ static void test_sector_size(uint32_t sector_size) {
     assert(lwext4_blockdev_init(&bdev, 1, 7, 300, true) == 0);
     assert(lwext4_read(&bdev, result, 8, 1) == 0 && last_count == 1);
     assert(lwext4_write(&bdev, replacement, 9, 1) != 0);
+    assert(lwext4_close(&bdev) == 0 && flushes == 1);
     assert(lwext4_blockdev_fini(&bdev) == 0);
 }
 
 int main(void) {
     test_sector_size(512);
     test_sector_size(4096);
-    puts("PASS lwext4 read-ahead, invalidation, boundaries and fallback");
+    puts("PASS lwext4 read-ahead, invalidation, boundaries, fallback and flush policy");
     return 0;
 }

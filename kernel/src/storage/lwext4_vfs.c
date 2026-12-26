@@ -2,6 +2,7 @@
 
 #include "vfs.h"
 #include "lwext4_blockdev.h"
+#include "block.h"
 #include "../mm/kmalloc.h"
 #include "../sched/sched.h"
 #include "../sched/thread.h"
@@ -411,7 +412,17 @@ static int lwext4_seek_file(void *opaque, uint64_t offset) {
 static int lwext4_close_file(void *opaque) {
     lwext4_file_t *file = opaque;
     if (!file) return -1;
+    lwext4_mount_state_t *mount = file->mount;
+    /* ext4_fclose clears the handle flags. Capture them first so read-only
+     * closes do not trigger a filesystem-wide cache/device flush. */
+    uint32_t handle_flags = file->file.flags;
     int rc = ext4_fclose(&file->file);
+    if (rc == 0 && mount && mount->active && !mount->read_only &&
+        (handle_flags & (O_WRONLY | O_RDWR)) != 0) {
+        if (ext4_cache_flush(mount->ext4_mount_path) != 0 ||
+            block_device_flush(mount->device_id) != 0)
+            rc = -1;
+    }
     kfree(file->path);
     kfree(file);
     return rc == 0 ? 0 : -1;
@@ -460,7 +471,8 @@ static int lwext4_sync_file(void *opaque, int data_only) {
     lwext4_file_t *file = opaque;
     if (!file || !file->mount || !file->mount->active) return -1;
     if (file->mount->read_only) return 0;
-    return ext4_cache_flush(file->mount->ext4_mount_path) == 0 ? 0 : -1;
+    if (ext4_cache_flush(file->mount->ext4_mount_path) != 0) return -1;
+    return block_device_flush(file->mount->device_id) == 0 ? 0 : -1;
 }
 
 static int lwext4_truncate_file(void *opaque, uint64_t size) {
