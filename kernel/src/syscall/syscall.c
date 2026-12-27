@@ -1,5 +1,6 @@
 #include "syscall.h"
 #include "linux_file_read.h"
+#include "linux_file_write.h"
 
 #include "../boot.h"
 #include "../kprintf.h"
@@ -148,12 +149,15 @@
 #define LINUX_CMSG_ALIGNMENT 8U
 #define LINUX_SCM_MAX_FD THREAD_LINUX_FD_PASS_LIMIT
 #define LINUX_FILE_IO_MAX 65536ULL
-/* Regular-file read/pread staging. Small reads use a page-sized stack buffer;
- * larger requests get a bounded heap buffer so a 64 KiB read is one VFS call
- * instead of 256 tiny calls. The 64 KiB request cap stays for sockets,
- * readv/writev and getdents. */
+/* Regular-file read/pread and write/pwrite staging. Small transfers use a
+ * page-sized stack buffer; larger requests get a bounded heap buffer so a
+ * 64 KiB operation is one VFS call instead of 256 tiny calls. Regular-file
+ * read/write requests may be up to MAX_RW_COUNT; the 64 KiB request cap stays
+ * for sockets, console writes, readv/writev and getdents. */
 #define LINUX_FILE_READ_STACK_CHUNK 4096U
 #define LINUX_FILE_READ_LARGE_CHUNK (64U * 1024U)
+#define LINUX_FILE_WRITE_STACK_CHUNK 4096U
+#define LINUX_FILE_WRITE_LARGE_CHUNK (64U * 1024U)
 #define LINUX_FD_LIMIT THREAD_LINUX_FD_LIMIT
 #define LINUX_CMSG_ALIGN(value) \
     (((value) + (LINUX_CMSG_ALIGNMENT - 1U)) & ~(LINUX_CMSG_ALIGNMENT - 1U))
@@ -4025,11 +4029,16 @@ static int linux_mmap_unmap_range(thread_t *thread, uint64_t address,
             for (uint64_t done = 0; done < count;) {
                 uint64_t chunk = count - done;
                 if (chunk > 32768U) chunk = 32768U;
-                int rc = (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
-                    ? vmm_unmap_user_range(thread->pml4,
-                                           start + done * PAGE_SIZE, chunk)
-                    : vmm_unmap_user_owned_pages(
-                          thread->pml4, start + done * PAGE_SIZE, chunk);
+                int rc;
+                if (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
+                    rc = vmm_unmap_user_range(thread->pml4,
+                                              start + done * PAGE_SIZE, chunk);
+                else if (region->flags & THREAD_LINUX_MMAP_FILE_PRIVATE)
+                    rc = vmm_unmap_user_file_private_pages(
+                        thread->pml4, start + done * PAGE_SIZE, chunk);
+                else
+                    rc = vmm_unmap_user_owned_pages(
+                        thread->pml4, start + done * PAGE_SIZE, chunk);
                 if (rc != 0) kpanic("linux munmap: tracked pages missing");
                 done += chunk;
             }
@@ -5066,7 +5075,10 @@ static uint64_t linux_aarch64_execve(thread_t *thread, uint64_t user_path,
     new_process->stdio_open_mask = old_process->stdio_open_mask;
     new_process->display_allowed = old_process->display_allowed;
     new_process->input_allowed = 0; /* Raw input authority is not exec-inherited. */
-    new_process->wayland_socket_rights = 0;
+    /* Preserve the client-connect right across exec; server bind authority is
+     * not exec-inherited. */
+    new_process->wayland_socket_rights =
+        old_process->wayland_socket_rights & THREAD_LINUX_WAYLAND_CONNECT;
     for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd) {
         if (old_process->fd_flags[fd] & LINUX_AARCH64_FD_CLOEXEC) {
             if (fd < 3) {
@@ -10918,7 +10930,10 @@ static uint64_t linux_x86_64_execve(
     new_process->stdio_open_mask = old_process->stdio_open_mask;
     new_process->display_allowed = old_process->display_allowed;
     new_process->input_allowed = 0; /* Raw input authority is not exec-inherited. */
-    new_process->wayland_socket_rights = 0;
+    /* The Wayland client-connect right follows a trusted launcher and its
+     * fork/exec'd Wine children. Server bind authority is not exec-inherited. */
+    new_process->wayland_socket_rights =
+        old_process->wayland_socket_rights & THREAD_LINUX_WAYLAND_CONNECT;
     for (uint32_t fd = 0; fd < THREAD_LINUX_FD_LIMIT; ++fd) {
         if (old_process->fd_flags[fd] & LINUX_X86_64_FD_CLOEXEC) {
             if (old_process->fds[fd] || old_process->dir_fds[fd] ||
@@ -11193,22 +11208,110 @@ static uint8_t *linux_x86_file_read_staging(uint64_t length,
     return stack_buffer;
 }
 
+typedef struct {
+    thread_t *thread;
+    vfs_file_t *file;
+    uint64_t base_offset;
+    int use_base_offset;
+    int console;
+} linux_x86_file_write_context_t;
+
+static int linux_x86_file_write_copy(void *opaque, uint64_t source,
+                                     void *staging, size_t length) {
+    linux_x86_file_write_context_t *context = opaque;
+    if (!context || !context->thread || !staging || !length)
+        return LINUX_FILE_WRITE_EFAULT;
+    return copy_from_user(context->thread, source, staging, length) != 0
+        ? LINUX_FILE_WRITE_EFAULT : 0;
+}
+
+static int linux_x86_file_write_stage(void *opaque, uint64_t consumed,
+                                      const void *staging, size_t length,
+                                      size_t *written) {
+    linux_x86_file_write_context_t *context = opaque;
+    if (written) *written = 0;
+    if (!context || !staging || !written || !length)
+        return LINUX_FILE_WRITE_EIO;
+    if (context->console) {
+        *written = kconsole_try_write(staging, length);
+        if (*written > length) {
+            *written = 0;
+            return LINUX_FILE_WRITE_EIO;
+        }
+        return 0;
+    }
+    if (!context->file) return LINUX_FILE_WRITE_EIO;
+    uint64_t lock_flags = linux_vfs_lock_acquire();
+    int rc;
+    if (context->use_base_offset) {
+        uint64_t saved_position = vfs_tell(context->file);
+        int saved_append = vfs_file_get_append(context->file);
+        rc = context->base_offset > UINT64_MAX - consumed ||
+             saved_position == UINT64_MAX || saved_append < 0
+            ? -1 : vfs_seek(context->file, context->base_offset + consumed);
+        if (rc == 0) rc = vfs_file_set_append(context->file, 0);
+        if (rc == 0)
+            rc = vfs_write(context->file, staging, length, written);
+        if (saved_append >= 0 &&
+            vfs_file_set_append(context->file, saved_append) != 0) rc = -1;
+        if (saved_position != UINT64_MAX &&
+            vfs_seek(context->file, saved_position) != 0) rc = -1;
+    } else {
+        rc = vfs_write(context->file, staging, length, written);
+    }
+    linux_vfs_lock_release(lock_flags);
+    if (rc != 0 || *written > length) {
+        *written = 0;
+        return LINUX_FILE_WRITE_EIO;
+    }
+    return 0;
+}
+
+static const linux_file_write_ops_t linux_x86_file_write_ops = {
+    .copy = linux_x86_file_write_copy,
+    .write = linux_x86_file_write_stage,
+};
+
+/* The write side uses the same bounded staging policy as reads: a 4 KiB stack
+ * buffer for small requests and a page-rounded heap buffer capped at 64 KiB
+ * for larger requests, with the stack buffer as the allocation-failure
+ * fallback. */
+static uint8_t *linux_x86_file_write_staging(uint64_t length,
+                                             uint8_t *stack_buffer,
+                                             size_t stack_size,
+                                             size_t *chunk_size) {
+    *chunk_size = stack_size;
+    if (length > stack_size) {
+        uint64_t rounded = (length + (LINUX_FILE_WRITE_STACK_CHUNK - 1U)) &
+                           ~(uint64_t)(LINUX_FILE_WRITE_STACK_CHUNK - 1U);
+        size_t wanted = rounded > LINUX_FILE_WRITE_LARGE_CHUNK
+            ? LINUX_FILE_WRITE_LARGE_CHUNK : (size_t)rounded;
+        uint8_t *buffer = kmalloc(wanted);
+        if (buffer) {
+            *chunk_size = wanted;
+            return buffer;
+        }
+    }
+    return stack_buffer;
+}
+
 static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
                                            uint64_t user_buffer,
                                            uint64_t length, uint64_t offset,
                                            int is_write) {
-    enum { IO_MAX = 64 * 1024, CHUNK = 256, ERR_EBADF = 9,
+    enum { IO_MAX = 64 * 1024, ERR_EBADF = 9,
            ERR_EFAULT = 14, ERR_EACCES = 13, ERR_EIO = 5,
            ERR_EISDIR = 21, ERR_EINVAL = 22, ERR_ESPIPE = 29 };
     if (!t || !t->linux_process)
         return (uint64_t)(int64_t)-ERR_EBADF;
-    uint64_t max_length = is_write ? IO_MAX : LINUX_FILE_READ_MAX;
+    uint64_t max_length = is_write ? LINUX_FILE_WRITE_MAX : LINUX_FILE_READ_MAX;
     if (length > max_length || user_buffer > UINT64_MAX - length ||
         offset > (uint64_t)INT64_MAX - length)
         return (uint64_t)(int64_t)-ERR_EINVAL;
     /* Reads are validated by copy_to_user for the bytes actually received, so
      * an EOF short read only needs as much of the guest buffer as it returns.
-     * Writes keep their existing whole-buffer validation and 64KiB staging. */
+     * Pwrite keeps its existing whole-buffer validation; both directions use
+     * the bounded staging loops below with the MAX_RW_COUNT request cap. */
     if (is_write && length && !user_range(t, user_buffer, length, 0))
         return (uint64_t)(int64_t)-ERR_EFAULT;
     if (!(t->linux_process->vfs_rights &
@@ -11220,10 +11323,16 @@ static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
     int is_directory = fd < THREAD_LINUX_FD_LIMIT &&
                        process->dir_fds[fd] != NULL;
     spin_unlock_irqrestore(&process->lock, process_flags);
-    if (is_directory) return (uint64_t)(int64_t)-ERR_EISDIR;
+    if (is_directory) {
+        if (is_write && length > IO_MAX)
+            return (uint64_t)(int64_t)-ERR_EINVAL;
+        return (uint64_t)(int64_t)-ERR_EISDIR;
+    }
     thread_linux_socket_t *socket = linux_socket_acquire(t, fd);
     if (socket) {
         linux_socket_release(socket, 1);
+        if (is_write && length > IO_MAX)
+            return (uint64_t)(int64_t)-ERR_EINVAL;
         return (uint64_t)(int64_t)-ERR_ESPIPE;
     }
 
@@ -11258,49 +11367,24 @@ static uint64_t linux_x86_64_pread_write(thread_t *t, uint64_t fd,
             return (uint64_t)(int64_t)-read_error;
         return total;
     }
-    uint8_t buffer[CHUNK];
-    uint64_t total = 0;
-    while (total < length) {
-        size_t amount = (size_t)(length - total);
-        if (amount > sizeof(buffer)) amount = sizeof(buffer);
-        if (is_write && copy_from_user(t, user_buffer + total, buffer,
-                                       amount) != 0) {
-            linux_file_release(file);
-            return total ? total : (uint64_t)(int64_t)-ERR_EFAULT;
-        }
-
-        size_t transferred = 0;
-        uint64_t vfs_flags = linux_vfs_lock_acquire();
-        uint64_t saved_position = vfs_tell(file);
-        int saved_append = is_write ? vfs_file_get_append(file) : 0;
-        int io_rc = saved_position == UINT64_MAX || saved_append < 0
-            ? -1 : vfs_seek(file, offset + total);
-        if (io_rc == 0 && is_write)
-            io_rc = vfs_file_set_append(file, 0);
-        if (io_rc == 0) {
-            io_rc = is_write
-                ? vfs_write(file, buffer, amount, &transferred)
-                : vfs_read(file, buffer, amount, &transferred);
-        }
-        if (is_write && saved_append >= 0 &&
-            vfs_file_set_append(file, saved_append) != 0) io_rc = -1;
-        if (saved_position != UINT64_MAX &&
-            vfs_seek(file, saved_position) != 0) io_rc = -1;
-        linux_vfs_lock_release(vfs_flags);
-        if (io_rc != 0 || transferred > amount) {
-            linux_file_release(file);
-            return total ? total : (uint64_t)(int64_t)-ERR_EIO;
-        }
-
-        if (!is_write && transferred &&
-            copy_to_user(t, user_buffer + total, buffer, transferred) != 0) {
-            linux_file_release(file);
-            return total ? total : (uint64_t)(int64_t)-ERR_EFAULT;
-        }
-        total += transferred;
-        if (!transferred || transferred < amount) break;
-    }
+    uint8_t stack_buffer[LINUX_FILE_WRITE_STACK_CHUNK];
+    size_t chunk_size = 0;
+    uint8_t *write_buffer = linux_x86_file_write_staging(
+        length, stack_buffer, sizeof(stack_buffer), &chunk_size);
+    linux_x86_file_write_context_t write_context = {
+        .thread = t,
+        .file = file,
+        .base_offset = offset,
+        .use_base_offset = 1,
+    };
+    int write_error = 0;
+    uint64_t total = linux_file_write_chunks(
+        &linux_x86_file_write_ops, &write_context, user_buffer, length,
+        write_buffer, chunk_size, &write_error);
+    if (write_buffer != stack_buffer) kfree(write_buffer);
     linux_file_release(file);
+    if (write_error && !total)
+        return (uint64_t)(int64_t)-write_error;
     return total;
 }
 
@@ -12592,6 +12676,13 @@ void linux_x86_64_user_exception(linux_x86_64_exception_frame_t *frame,
     }
     uint64_t cr2 = 0;
     if (vector == 14) __asm__ volatile("mov %%cr2, %0" : "=r"(cr2));
+    /* User-mode write faults arrive here through the Linux signal-entry
+     * wrappers, not through isr_page_fault_c. Resolve a file-private COW
+     * fault before converting it into a signal; the wrapper's iret path
+     * retries the faulting instruction when this returns. */
+    if (vector == 14 && (frame->error & 3U) == 3U &&
+        syscall_linux_mmap_cow_page_fault(thread, cr2) != 0)
+        return;
     uint32_t signal_number;
     int32_t code;
     uint64_t address;
@@ -15015,6 +15106,13 @@ static uint64_t linux_socket_message_traced(thread_t *t, uint64_t fd,
 }
 
 #if defined(__x86_64__)
+int syscall_linux_mmap_cow_page_fault(struct thread *opaque_thread,
+                                       uint64_t address) {
+    thread_t *thread = (thread_t *)opaque_thread;
+    if (!thread || !thread->linux_process || !thread->pml4) return 0;
+    return vmm_user_cow_page(thread->pml4, address & ~(PAGE_SIZE - 1));
+}
+
 static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                               uint64_t a1, uint64_t a2,
                                               uint64_t a3, uint64_t a4,
@@ -17563,6 +17661,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
 
         int file_shared = !anonymous &&
                           sharing_flags == LINUX_X86_64_MAP_SHARED;
+        int file_private = !anonymous &&
+                           sharing_flags == LINUX_X86_64_MAP_PRIVATE;
         vfs_file_t *map_file = 0;
         /* Linux ignores fd and offset for MAP_ANONYMOUS mappings, including
          * guard-page reservations with an irrelevant fd value. */
@@ -17768,25 +17868,32 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         uint64_t phys = 0;
         uint64_t *scatter_phys = NULL;
         uint64_t *shared_phys = NULL;
+        int file_private_ok = 0;
         if (!lazy_mapping) {
         mmap_stage = "backing";
-        if (file_shared) {
+        if (file_shared || file_private) {
             shared_phys = kmalloc((size_t)pages * sizeof(*shared_phys));
             if (!shared_phys)
                 X86_MMAP_RETURN((uint64_t)(int64_t)-LINUX_ENOMEM);
             uint64_t lock_flags = linux_vfs_lock_acquire();
-            int page_rc = (a3 & LINUX_X86_64_PROT_WRITE) &&
-                          !vfs_file_allows_shared_write(map_file)
+            int page_rc = (file_shared &&
+                           (a3 & LINUX_X86_64_PROT_WRITE) &&
+                           !vfs_file_allows_shared_write(map_file))
                 ? -2 : vfs_shared_get_pages(map_file, a6, pages, shared_phys);
             linux_vfs_lock_release(lock_flags);
             if (page_rc != 0) {
                 kfree(shared_phys);
                 shared_phys = NULL;
-                X86_MMAP_RETURN((uint64_t)(int64_t)(page_rc == -2
-                    ? -LINUX_EACCES : -LINUX_EINVAL));
+                if (file_shared)
+                    X86_MMAP_RETURN((uint64_t)(int64_t)(page_rc == -2
+                        ? -LINUX_EACCES : -LINUX_EINVAL));
+                /* Unsupported file/backend or a mapping past EOF: preserve the
+                 * legacy eager-copy fallback below. */
+            } else if (file_private) {
+                file_private_ok = 1;
             }
         }
-        if (!file_shared) {
+        if (!file_shared && !file_private_ok) {
             phys = pmm_alloc_user_frames(pages);
             if (!phys) {
                 if (pages > SIZE_MAX / sizeof(*scatter_phys))
@@ -17809,7 +17916,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 }
             }
         }
-        if (map_file && !file_shared) {
+        if (map_file && !file_shared && !file_private_ok) {
             const size_t map_io_chunk = 64U * 1024U;
             uint8_t *map_io_buffer = kmalloc(map_io_chunk);
             if (!map_io_buffer) {
@@ -17899,6 +18006,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     (old->flags & THREAD_LINUX_MMAP_LAZY) != 0;
                 int old_file_shared =
                     (old->flags & THREAD_LINUX_MMAP_FILE_SHARED) != 0;
+                int old_file_private =
+                    (old->flags & THREAD_LINUX_MMAP_FILE_PRIVATE) != 0;
                 vfs_file_t *split_backing = NULL;
                 if (left_pages && right_pages && old->backing_file) {
                     if (vfs_file_retain(old->backing_file) != 0) {
@@ -17914,11 +18023,16 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     split_backing = old->backing_file;
                 }
                 if (!old_lazy) {
-                    int unmap_rc = old_file_shared
-                        ? vmm_unmap_user_range(t->pml4, overlap_start,
-                                               overlap_pages)
-                        : vmm_unmap_user_owned_pages(t->pml4, overlap_start,
-                                                     overlap_pages);
+                    int unmap_rc;
+                    if (old_file_shared)
+                        unmap_rc = vmm_unmap_user_range(
+                            t->pml4, overlap_start, overlap_pages);
+                    else if (old_file_private)
+                        unmap_rc = vmm_unmap_user_file_private_pages(
+                            t->pml4, overlap_start, overlap_pages);
+                    else
+                        unmap_rc = vmm_unmap_user_owned_pages(
+                            t->pml4, overlap_start, overlap_pages);
                     if (unmap_rc != 0) {
                         if (split_backing) linux_file_release(split_backing);
                         if (phys) pmm_free_frames(phys, pages);
@@ -17980,6 +18094,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (file_shared) {
             map_rc = vmm_map_user_pages(t->pml4, candidate, shared_phys,
                                         pages, writable, initial_executable);
+        } else if (file_private_ok) {
+            map_rc = vmm_map_user_cow_pages(t->pml4, candidate, shared_phys,
+                                            pages, writable, executable);
         } else if (scatter_phys) {
             for (; scatter_mapped < pages; ++scatter_mapped) {
                 int rc = initial_executable
@@ -18014,7 +18131,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if ((!a3 || (writable && executable)) &&
             vmm_protect_linux_user_range(t->pml4, candidate, pages,
                                          writable, executable, a3 != 0) != 0) {
-            if (file_shared)
+            if (file_shared || file_private_ok)
                 (void)vmm_unmap_user_range(t->pml4, candidate, pages);
             else
                 (void)vmm_unmap_user_owned_pages(t->pml4, candidate, pages);
@@ -18042,6 +18159,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 process->mmaps[slot].file_offset = a6;
                 process->mmaps[slot].flags |=
                     THREAD_LINUX_MMAP_FILE_SHARED | THREAD_LINUX_MMAP_SHARED;
+                map_file = NULL;
+            } else if (file_private_ok) {
+                process->mmaps[slot].backing_file = map_file;
+                process->mmaps[slot].file_offset = a6;
+                process->mmaps[slot].flags |= THREAD_LINUX_MMAP_FILE_PRIVATE;
                 map_file = NULL;
             }
             process->mmap_count++;
@@ -18167,7 +18289,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         }
         thread_linux_mmap_region_t *region = &process->mmaps[slot];
-        if (region->flags & THREAD_LINUX_MMAP_FILE_SHARED) {
+        if (region->flags & (THREAD_LINUX_MMAP_FILE_SHARED |
+                             THREAD_LINUX_MMAP_FILE_PRIVATE)) {
             spin_unlock_irqrestore(&process->mmap_lock, mmap_flags);
             return (uint64_t)(int64_t)-LINUX_ENOSYS;
         }
@@ -18625,7 +18748,8 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_file_release(file);
             return 0;
         }
-        if (a3 > LINUX_FILE_IO_MAX) {
+        if (console ? a3 > LINUX_FILE_IO_MAX
+                    : a3 > LINUX_FILE_WRITE_MAX) {
             linux_file_release(file);
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         }
@@ -18633,33 +18757,26 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             linux_file_release(file);
             return (uint64_t)(int64_t)-LINUX_EFAULT;
         }
-        uint8_t buffer[256];
-        uint64_t total = 0;
-        while (total < a3) {
-            size_t amount = (size_t)(a3 - total);
-            if (amount > sizeof(buffer)) amount = sizeof(buffer);
-            if (copy_from_user(t, a2 + total, buffer, amount) != 0) {
-                linux_file_release(file);
-                return total ? total : (uint64_t)(int64_t)-LINUX_EFAULT;
-            }
-            if (console) {
-                size_t written = kconsole_try_write(buffer, amount);
-                total += written;
-                if (written < amount) break;
-            } else {
-                size_t written = 0;
-                uint64_t lock_flags = linux_vfs_lock_acquire();
-                int rc = vfs_write(file, buffer, amount, &written);
-                linux_vfs_lock_release(lock_flags);
-                if (rc != 0) {
-                    linux_file_release(file);
-                    return total ? total : (uint64_t)(int64_t)-LINUX_EIO;
-                }
-                total += written;
-                if (written < amount) break;
-            }
+        uint8_t stack_buffer[LINUX_FILE_WRITE_STACK_CHUNK];
+        uint8_t *write_buffer = stack_buffer;
+        size_t chunk_size = 256U;
+        if (!console) {
+            write_buffer = linux_x86_file_write_staging(
+                a3, stack_buffer, sizeof(stack_buffer), &chunk_size);
         }
+        linux_x86_file_write_context_t write_context = {
+            .thread = t,
+            .file = file,
+            .console = console,
+        };
+        int write_error = 0;
+        uint64_t total = linux_file_write_chunks(
+            &linux_x86_file_write_ops, &write_context, a2, a3,
+            write_buffer, chunk_size, &write_error);
+        if (write_buffer != stack_buffer) kfree(write_buffer);
         linux_file_release(file);
+        if (write_error && !total)
+            return (uint64_t)(int64_t)-write_error;
         if (!total && a3) return (uint64_t)(int64_t)-LINUX_EIO;
         return total;
     }

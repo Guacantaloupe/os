@@ -2896,6 +2896,11 @@ void kmain(void) {
     if (!linux_smoke || thread_set_linux_x86_64_abi(linux_smoke) != 0 ||
         thread_set_linux_x86_64_vfs_rights(
             linux_smoke, THREAD_LINUX_VFS_READ | THREAD_LINUX_VFS_WRITE) != 0 ||
+        /* The Limine Linux smoke module is the trusted Wine/Wayland launcher.
+         * Wine children inherit this client-connect right across fork and
+         * exec so their Wayland driver can open /os-wayland-0. */
+        thread_set_linux_wayland_socket_rights(
+            linux_smoke, THREAD_LINUX_WAYLAND_CONNECT) != 0 ||
         thread_set_linux_x86_64_brk(linux_smoke, linux_brk_base,
                                     linux_brk_limit) != 0 ||
         thread_set_linux_exec_path(linux_smoke, "/ext/linux-exec-child") != 0 ||

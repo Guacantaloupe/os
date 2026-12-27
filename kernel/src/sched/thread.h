@@ -167,6 +167,9 @@ typedef struct {
 #define THREAD_LINUX_MMAP_ANONYMOUS 0x00000001U
 #define THREAD_LINUX_MMAP_SHARED 0x00000002U
 #define THREAD_LINUX_MMAP_FILE_SHARED 0x00000004U
+/* A file-backed MAP_PRIVATE mapping whose file-covered pages retain the
+ * file's page-cache frames. Writes are handled by copy-on-write. */
+#define THREAD_LINUX_MMAP_FILE_PRIVATE 0x00000010U
 /* A PROT_NONE|MAP_NORESERVE private reservation. No frames or page tables are
  * installed until a MAP_FIXED mapping commits a subrange or mprotect makes it
  * accessible; mmap_pages counts backed pages only. */
