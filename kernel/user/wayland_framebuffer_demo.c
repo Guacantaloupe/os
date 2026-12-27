@@ -109,6 +109,7 @@ _Static_assert(SESSION_LOCK_SALT_SIZE == 16 && SESSION_LOCK_DIGEST_SIZE == 32,
 #include "desktop_window_layout.h"
 #include "desktop_window_snap.h"
 #include "desktop_accent.h"
+#include "desktop_dwm.h"
 #include "desktop_taskbar_layout.h"
 
 _Static_assert(OS_WINDOW_SNAP_DISTANCE == OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE,
@@ -948,6 +949,8 @@ struct compositor_state {
     int dock_auto_hide;
     uint32_t window_snap_distance;
     uint32_t desktop_accent;
+    uint32_t dwm_theme;
+    int dwm_dark;
     char dock_clock_time[16];
     char dock_clock_date[16];
     uint32_t dock_clock_poll_ticks;
@@ -1106,6 +1109,7 @@ struct surface_state {
     int32_t drag_icon_offset_y;
     int32_t cursor_hotspot_x;
     int32_t cursor_hotspot_y;
+    uint32_t rounded_bottom_radius;
     int window_geometry_set;
     int pending_window_geometry;
     int window_geometry_cached;
@@ -3437,6 +3441,29 @@ static uint32_t blend_wayland_pixel(uint32_t source, uint32_t below) {
     return result;
 }
 
+static int surface_bottom_corner_clipped(const surface_state_t *surface,
+                                         int64_t x, int64_t y) {
+    uint32_t radius = surface ? surface->rounded_bottom_radius : 0U;
+    int64_t dx, dy;
+    if (!radius || x < 0 || y < 0 || x >= (int64_t)surface->width ||
+        y >= (int64_t)surface->height)
+        return 0;
+    if (radius > surface->width / 2U) radius = surface->width / 2U;
+    if (radius > surface->height / 2U) radius = surface->height / 2U;
+    if (!radius || y < (int64_t)surface->height - (int64_t)radius)
+        return 0;
+    dy = y - ((int64_t)surface->height - (int64_t)radius);
+    if (x < (int64_t)radius) {
+        dx = x - (int64_t)radius;
+        return dx * dx + dy * dy > (int64_t)radius * radius;
+    }
+    if (x >= (int64_t)surface->width - (int64_t)radius) {
+        dx = x - ((int64_t)surface->width - (int64_t)radius);
+        return dx * dx + dy * dy > (int64_t)radius * radius;
+    }
+    return 0;
+}
+
 static void render_surface_pixels(compositor_state_t *state,
                                   surface_state_t *surface,
                                   uint32_t width, uint32_t height) {
@@ -3472,7 +3499,11 @@ static void render_surface_pixels(compositor_state_t *state,
         uint32_t pixel = 0xff000000U | (surface->pixels[0] & 0x00ffffffU);
         for (int64_t y = top; y < bottom; ++y) {
             uint32_t *dst = state->scene_pixels + (size_t)y * width;
-            for (int64_t x = left; x < right; ++x) dst[x] = pixel;
+            for (int64_t x = left; x < right; ++x) {
+                if (!surface_bottom_corner_clipped(surface,
+                        x - surface->x, y - surface->y))
+                    dst[x] = pixel;
+            }
         }
         return;
     }
@@ -3482,8 +3513,13 @@ static void render_surface_pixels(compositor_state_t *state,
             const uint32_t *src = surface->pixels +
                 (size_t)(y - surface->y) * surface->buffer_width +
                 (size_t)(left - surface->x);
-            for (int64_t x = left; x < right; ++x)
-                *dst++ = 0xff000000U | (*src++ & 0x00ffffffU);
+            for (int64_t x = left; x < right; ++x) {
+                if (!surface_bottom_corner_clipped(surface,
+                        x - surface->x, y - surface->y))
+                    *dst = 0xff000000U | (*src & 0x00ffffffU);
+                ++dst;
+                ++src;
+            }
         }
         return;
     }
@@ -3492,6 +3528,9 @@ static void render_surface_pixels(compositor_state_t *state,
         const uint32_t *src = direct ? surface->pixels +
             (size_t)(y - surface->y) * surface->buffer_width : NULL;
         for (int64_t x = left; x < right; ++x) {
+            if (surface_bottom_corner_clipped(surface,
+                    x - surface->x, y - surface->y))
+                continue;
             uint32_t pixel = src ? src[x - surface->x] :
                 surface_pixel_at(surface, (uint32_t)(x - surface->x),
                                  (uint32_t)(y - surface->y));
@@ -4100,6 +4139,105 @@ static void window_decoration_shadow(compositor_state_t *state,
     }
 }
 
+static uint32_t window_decoration_lerp_color(uint32_t top, uint32_t bottom,
+                                             uint32_t row, uint32_t height) {
+    if (height <= 1U) return top;
+    uint32_t a = (top >> 24) & 0xffU;
+    uint32_t ar = (top >> 16) & 0xffU;
+    uint32_t ag = (top >> 8) & 0xffU;
+    uint32_t ab = top & 0xffU;
+    uint32_t br = (bottom >> 16) & 0xffU;
+    uint32_t bg = (bottom >> 8) & 0xffU;
+    uint32_t bb = bottom & 0xffU;
+    uint32_t r = (ar * (height - 1U - row) + br * row) / (height - 1U);
+    uint32_t g = (ag * (height - 1U - row) + bg * row) / (height - 1U);
+    uint32_t b = (ab * (height - 1U - row) + bb * row) / (height - 1U);
+    uint32_t ba = (a * (height - 1U - row) +
+                   ((bottom >> 24) & 0xffU) * row) / (height - 1U);
+    return (ba << 24) | (r << 16) | (g << 8) | b;
+}
+
+/* Fill a rectangle whose top corners are rounded. The bottom edge stays
+ * square, matching DWM non-client frames whose client area starts below the
+ * caption. */
+static void window_decoration_fill_span(compositor_state_t *state,
+                                        uint32_t screen_width,
+                                        uint32_t screen_height,
+                                        int64_t x, int64_t y,
+                                        uint32_t width, uint32_t height,
+                                        uint32_t color) {
+    if ((color >> 24) == 0xffU)
+        dock_fill_rect(state, screen_width, screen_height, x, y,
+                       width, height, color);
+    else
+        window_decoration_blend_rect(state, screen_width, screen_height,
+                                     x, y, width, height, color);
+}
+
+static void window_decoration_fill_top_rounded(compositor_state_t *state,
+                                                uint32_t screen_width,
+                                                uint32_t screen_height,
+                                                int64_t x, int64_t y,
+                                                uint32_t width, uint32_t height,
+                                                uint32_t radius,
+                                                uint32_t color) {
+    if (!width || !height) return;
+    if (radius > width / 2U) radius = width / 2U;
+    if (radius > height) radius = height;
+    if (!radius) {
+        window_decoration_fill_span(state, screen_width, screen_height, x, y,
+                                    width, height, color);
+        return;
+    }
+    for (uint32_t row = 0; row < height; ++row) {
+        uint32_t inset = 0;
+        if (row < radius) {
+            uint32_t dy = radius - row;
+            while (inset < radius) {
+                uint32_t dx = radius - inset;
+                if (dx * dx + dy * dy <= radius * radius) break;
+                ++inset;
+            }
+        }
+        window_decoration_fill_span(state, screen_width, screen_height,
+                                    x + (int64_t)inset, y + (int64_t)row,
+                                    width - 2U * inset, 1U, color);
+    }
+}
+
+static void window_decoration_fill_caption(compositor_state_t *state,
+                                            uint32_t screen_width,
+                                            uint32_t screen_height,
+                                            int64_t x, int64_t y,
+                                            uint32_t width, uint32_t height,
+                                            uint32_t radius, int gradient,
+                                            uint32_t top_color,
+                                            uint32_t bottom_color) {
+    if (!gradient || top_color == bottom_color) {
+        window_decoration_fill_top_rounded(state, screen_width, screen_height,
+                                           x, y, width, height, radius,
+                                           top_color);
+        return;
+    }
+    if (radius > width / 2U) radius = width / 2U;
+    for (uint32_t row = 0; row < height; ++row) {
+        uint32_t inset = 0;
+        if (row < radius) {
+            uint32_t dy = radius - row;
+            while (inset < radius) {
+                uint32_t dx = radius - inset;
+                if (dx * dx + dy * dy <= radius * radius) break;
+                ++inset;
+            }
+        }
+        uint32_t color = window_decoration_lerp_color(top_color, bottom_color,
+                                                      row, height);
+        window_decoration_fill_span(state, screen_width, screen_height,
+                                    x + (int64_t)inset, y + (int64_t)row,
+                                    width - 2U * inset, 1U, color);
+    }
+}
+
 /* Windows 10-style 10-pixel caption glyphs drawn with the shell's primitives:
  * a centered line, a square outline, two overlapping restore squares, and a
  * one-pixel diagonal X for close. */
@@ -4172,12 +4310,18 @@ static void render_window_decoration(compositor_state_t *state,
                     !visible.fullscreen;
     int active = window_surface_root(state->keyboard_focus) == surface;
     os_desktop_accent_colors_t accent = os_desktop_accent_colors(state->desktop_accent);
-    uint32_t caption_color = active ? accent.caption :
-        WL_DEMO_DECORATION_CAPTION_INACTIVE;
-    uint32_t border_color = active ? accent.border :
-        WL_DEMO_DECORATION_BORDER_INACTIVE;
-    uint32_t text_color = active ? WL_DEMO_DECORATION_TEXT_ACTIVE :
-        WL_DEMO_DECORATION_TEXT_INACTIVE;
+    const os_desktop_dwm_style_t *dwm =
+        os_desktop_dwm_style_mode(state->dwm_theme, state->dwm_dark);
+    surface->rounded_bottom_radius = (!maximized && !visible.fullscreen &&
+        dwm->corner_radius > 0U) ? dwm->corner_radius : 0U;
+    uint32_t caption_color = active ? dwm->caption_active_top :
+        dwm->caption_inactive_top;
+    uint32_t caption_bottom = active ? dwm->caption_active_bottom :
+        dwm->caption_inactive_bottom;
+    uint32_t border_color = active
+        ? (dwm->use_accent_border ? accent.highlight : dwm->border_active)
+        : dwm->border_inactive;
+    uint32_t text_color = active ? dwm->text_active : dwm->text_inactive;
     int64_t caption_top = window_y - WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
     int64_t titlebar_top = caption_top;
     uint32_t titlebar_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
@@ -4189,20 +4333,44 @@ static void render_window_decoration(compositor_state_t *state,
                                   WL_DEMO_DECORATION_TITLEBAR_HEIGHT + 1U;
         window_decoration_shadow(state, width, height, visible_x, visible_y,
                                  visible_width, visible_height);
-        /* One-pixel active/inactive frame. The remaining three pixels of the
-         * four-pixel grab border carry only the drop shadow. */
-        dock_fill_rect(state, width, height, visible_x, visible_y,
-                       visible_width, visible_height, border_color);
-        titlebar_top = caption_top + 1;
-        titlebar_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT - 1U;
-        dock_fill_rect(state, width, height, window_x, titlebar_top,
-                       (uint32_t)geometry_width, titlebar_height, caption_color);
+        if (dwm->corner_radius > 0U) {
+            /* Win11 Mica-style caption: let the translucent caption see the
+             * desktop/scene instead of filling a solid frame underneath. The
+             * side and bottom border are drawn after the caption so the
+             * material stays visible in the title bar. */
+            titlebar_top = visible_y;
+            titlebar_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
+            window_decoration_fill_caption(state, width, height,
+                visible_x, visible_y, visible_width, titlebar_height,
+                dwm->corner_radius, 0, caption_color, caption_bottom);
+            uint32_t side_height = (uint32_t)geometry_height + 1U;
+            if (side_height > dwm->corner_radius)
+                side_height -= dwm->corner_radius;
+            dock_fill_rect(state, width, height, visible_x, window_y,
+                           1U, side_height, border_color);
+            dock_fill_rect(state, width, height,
+                visible_x + (int64_t)visible_width - 1, window_y,
+                1U, side_height, border_color);
+        } else {
+            /* One-pixel active/inactive frame. The remaining three pixels of
+             * the four-pixel grab border carry only the drop shadow. */
+            window_decoration_fill_top_rounded(state, width, height,
+                visible_x, visible_y, visible_width, visible_height,
+                dwm->corner_radius, border_color);
+            titlebar_top = caption_top + 1;
+            titlebar_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT - 1U;
+            window_decoration_fill_caption(state, width, height,
+                window_x, titlebar_top, (uint32_t)geometry_width,
+                titlebar_height, 0U, dwm->caption_gradient, caption_color,
+                caption_bottom);
+        }
     } else {
         /* Maximized/tiled windows keep a full-width title bar with square
          * corners and no border or shadow, matching Windows work-area chrome. */
-        dock_fill_rect(state, width, height, window_x, caption_top,
-                       (uint32_t)geometry_width,
-                       WL_DEMO_DECORATION_TITLEBAR_HEIGHT, caption_color);
+        window_decoration_fill_caption(state, width, height,
+            window_x, caption_top, (uint32_t)geometry_width,
+            WL_DEMO_DECORATION_TITLEBAR_HEIGHT, 0U, dwm->caption_gradient,
+            caption_color, caption_bottom);
     }
 
     uint32_t button_width = window_decoration_control_width(
@@ -4232,14 +4400,12 @@ static void render_window_decoration(compositor_state_t *state,
         uint32_t background = caption_color;
         if (pressed) {
             background = action == WINDOW_DECORATION_HIT_CLOSE
-                ? WL_DEMO_DECORATION_CLOSE_PRESSED
-                : blend_wayland_pixel(WL_DEMO_DECORATION_BUTTON_PRESSED,
-                                      caption_color);
+                ? dwm->close_pressed
+                : blend_wayland_pixel(dwm->button_pressed, caption_color);
         } else if (hovered) {
             background = action == WINDOW_DECORATION_HIT_CLOSE
-                ? WL_DEMO_DECORATION_CLOSE_HOVER
-                : blend_wayland_pixel(WL_DEMO_DECORATION_BUTTON_HOVER,
-                                      caption_color);
+                ? dwm->close_hover
+                : blend_wayland_pixel(dwm->button_hover, caption_color);
         }
         if (background != caption_color)
             dock_fill_rect(state, width, height, button_x, titlebar_top,
@@ -4255,7 +4421,8 @@ static void render_window_decoration(compositor_state_t *state,
                 ((int64_t)titlebar_height -
                  (int64_t)WL_DEMO_DECORATION_GLYPH_SIZE) / 2;
             window_decoration_draw_glyph(state, width, height, action,
-                visible.maximized, glyph_x, glyph_y, glyph_color, background);
+                visible.maximized, glyph_x, glyph_y, glyph_color,
+                background | 0xff000000U);
         }
     }
 
@@ -16067,6 +16234,10 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
     "/data/system/.desktop-settings-v7b"
 #define WL_DEMO_DESKTOP_SETTINGS_V7_SLOT_B_FALLBACK_PATH \
     "/ext/system/.desktop-settings-v7b"
+#define WL_DEMO_DWM_THEME_PATH "/data/system/.dwm-theme"
+#define WL_DEMO_DWM_THEME_FALLBACK_PATH "/ext/system/.dwm-theme"
+#define WL_DEMO_DWM_MODE_PATH "/data/system/.dwm-mode"
+#define WL_DEMO_DWM_MODE_FALLBACK_PATH "/ext/system/.dwm-mode"
 #define WL_DEMO_TIME_FORMAT_SLOT_A_PATH \
     "/data/system/.time-format-v1a"
 #define WL_DEMO_TIME_FORMAT_SLOT_A_FALLBACK_PATH \
@@ -17506,6 +17677,78 @@ static int desktop_handlers_store(compositor_state_t *state, uint32_t type,
     state->default_handler_generation = config.generation;
     state->default_handler_active_slot = slot;
     return 0;
+}
+
+static int desktop_dwm_theme_load(compositor_state_t *state) {
+    state->dwm_theme = OS_DESKTOP_DWM_DEFAULT;
+    int fd = open(desktop_settings_read_path(WL_DEMO_DWM_THEME_PATH,
+                                             WL_DEMO_DWM_THEME_FALLBACK_PATH),
+                  O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    char name[32];
+    ssize_t count = read(fd, name, sizeof(name) - 1U);
+    (void)close(fd);
+    if (count <= 0) return -1;
+    while (count > 0 && (name[count - 1] == '\n' ||
+                         name[count - 1] == '\r' ||
+                         name[count - 1] == ' ' ||
+                         name[count - 1] == '\t')) count--;
+    name[count] = '\0';
+    state->dwm_theme = os_desktop_dwm_from_name(name);
+    printf("DWM window theme restored: %s\n",
+           os_desktop_dwm_name(state->dwm_theme));
+    fflush(stdout);
+    return 1;
+}
+
+static int desktop_dwm_theme_store(compositor_state_t *state, uint32_t theme) {
+    if (!state || theme >= OS_DESKTOP_DWM_COUNT) return -1;
+    const char *name = os_desktop_dwm_name(theme);
+    int fd = open(desktop_settings_storage_path(WL_DEMO_DWM_THEME_PATH,
+                                                WL_DEMO_DWM_THEME_FALLBACK_PATH),
+                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    size_t length = strlen(name);
+    ssize_t written = write(fd, name, length);
+    int synced = fsync(fd);
+    int closed = close(fd);
+    return written == (ssize_t)length && synced == 0 && closed == 0 ? 0 : -1;
+}
+
+static int desktop_dwm_mode_load(compositor_state_t *state) {
+    state->dwm_dark = 0;
+    int fd = open(desktop_settings_read_path(WL_DEMO_DWM_MODE_PATH,
+                                             WL_DEMO_DWM_MODE_FALLBACK_PATH),
+                  O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    char name[16];
+    ssize_t count = read(fd, name, sizeof(name) - 1U);
+    (void)close(fd);
+    if (count <= 0) return -1;
+    while (count > 0 && (name[count - 1] == '\n' ||
+                         name[count - 1] == '\r' ||
+                         name[count - 1] == ' ' ||
+                         name[count - 1] == '\t')) count--;
+    name[count] = '\0';
+    state->dwm_dark = os_desktop_dwm_mode_from_name(name);
+    printf("DWM window mode restored: %s\n",
+           os_desktop_dwm_mode_name(state->dwm_dark));
+    fflush(stdout);
+    return 1;
+}
+
+static int desktop_dwm_mode_store(compositor_state_t *state, int dark) {
+    if (!state) return -1;
+    const char *name = os_desktop_dwm_mode_name(dark);
+    int fd = open(desktop_settings_storage_path(WL_DEMO_DWM_MODE_PATH,
+                                                WL_DEMO_DWM_MODE_FALLBACK_PATH),
+                  O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return -1;
+    size_t length = strlen(name);
+    ssize_t written = write(fd, name, length);
+    int synced = fsync(fd);
+    int closed = close(fd);
+    return written == (ssize_t)length && synced == 0 && closed == 0 ? 0 : -1;
 }
 
 static int desktop_settings_config_load(compositor_state_t *state) {
@@ -24767,6 +25010,68 @@ notification_post_done:     ;
                         reply.data[1] = requested;
                         if (requested != previous) {
                             printf("Settings: desktop accent changed to %u\n", requested);
+                            fflush(stdout);
+                            render_scene(state);
+                        }
+                    }
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_DWM_THEME ||
+                       operation == OS_DESKTOP_OP_SET_DWM_THEME) {
+                int set = operation == OS_DESKTOP_OP_SET_DWM_THEME;
+                if (request.data[1] >= (set ? OS_DESKTOP_DWM_COUNT : 1U) ||
+                    request.data[2] || request.cap_handle >= 0 ||
+                    request.cap_rights || request.reserved) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (set && !state->desktop_settings_persistence_enabled) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    uint32_t previous = state->dwm_theme;
+                    uint32_t requested = set ? (uint32_t)request.data[1] : previous;
+                    if (requested >= OS_DESKTOP_DWM_COUNT) requested =
+                        OS_DESKTOP_DWM_DEFAULT;
+                    state->dwm_theme = requested;
+                    if (requested != previous &&
+                        desktop_dwm_theme_store(state, requested) != 0) {
+                        state->dwm_theme = previous;
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = requested;
+                        if (requested != previous) {
+                            printf("Settings: DWM window theme changed to %s\n",
+                                   os_desktop_dwm_name(requested));
+                            fflush(stdout);
+                            render_scene(state);
+                        }
+                    }
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_DWM_DARK ||
+                       operation == OS_DESKTOP_OP_SET_DWM_DARK) {
+                int set = operation == OS_DESKTOP_OP_SET_DWM_DARK;
+                if (request.data[1] > (set ? 1U : 0U) ||
+                    request.data[2] || request.cap_handle >= 0 ||
+                    request.cap_rights || request.reserved) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (set && !state->desktop_settings_persistence_enabled) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    int previous = state->dwm_dark;
+                    int requested = set ? (int)request.data[1] : previous;
+                    state->dwm_dark = requested;
+                    if (requested != previous &&
+                        desktop_dwm_mode_store(state, requested) != 0) {
+                        state->dwm_dark = previous;
+                        reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = (uint32_t)requested;
+                        if (requested != previous) {
+                            printf("Settings: DWM window mode changed to %s\n",
+                                   os_desktop_dwm_mode_name(requested));
                             fflush(stdout);
                             render_scene(state);
                         }
@@ -37118,6 +37423,8 @@ int main(int argc, char **argv) {
     }
     os_display_info_t *screen = &g_compositor.screen;
     memset(&g_compositor, 0, sizeof(g_compositor));
+    g_compositor.dwm_theme = OS_DESKTOP_DWM_DEFAULT;
+    g_compositor.dwm_dark = 0;
     g_compositor.desktop_endpoint_handle = desktop_endpoint_handle;
     g_compositor.app_launcher_endpoint_handle = app_launcher_endpoint_handle;
     g_compositor.memobj_broker_handle = memobj_broker_handle;
@@ -37207,6 +37514,18 @@ int main(int argc, char **argv) {
         } else if (config_status < 0) {
             printf("Wayland desktop settings invalid; using defaults\n");
         }
+        int dwm_theme_status = desktop_dwm_theme_load(&g_compositor);
+        if (dwm_theme_status == 0)
+            printf("DWM window theme default: %s\n",
+                   os_desktop_dwm_name(g_compositor.dwm_theme));
+        else if (dwm_theme_status < 0)
+            puts("DWM window theme invalid; using Windows 11 style");
+        int dwm_mode_status = desktop_dwm_mode_load(&g_compositor);
+        if (dwm_mode_status == 0)
+            printf("DWM window mode default: %s\n",
+                   os_desktop_dwm_mode_name(g_compositor.dwm_dark));
+        else if (dwm_mode_status < 0)
+            puts("DWM window mode invalid; using light mode");
         int wallpaper_status = desktop_wallpaper_config_load(&g_compositor);
         int time_format_status =
             desktop_time_format_config_load(&g_compositor);

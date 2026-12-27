@@ -23,7 +23,8 @@
 #define WDM_DRIVER_PATH "build/windows-wdm-ioctl-fixture/wdm_ioctl.sys"
 #define WDM_IOCTL_XOR 0x00222004U
 #define WDM_IOCTL_UNKNOWN 0x00222008U
-#define WDM_IOCTL_METHOD_NEITHER 0x0022E004U
+/* Same device/function as XOR but METHOD_NEITHER (bits 0..1 = 3). */
+#define WDM_IOCTL_METHOD_NEITHER 0x00222007U
 #define WDM_IOCTL_XOR_INPUT_BYTES 8U
 #define WDM_IOCTL_XOR_MASK 0x5AU
 #define WDM_IRP_MJ_DEVICE_CONTROL 14U

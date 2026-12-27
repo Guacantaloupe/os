@@ -85,6 +85,12 @@ enum {
     OS_DESKTOP_OP_SET_ACCENT = 54,
     /* File Manager retrieves a one-use desktop item for its own launch instance. */
     OS_DESKTOP_OP_GET_FILE_MANAGER_START_ITEM = 55,
+    /* Settings-only DWM-style window treatment selection. */
+    OS_DESKTOP_OP_GET_DWM_THEME = 56,
+    OS_DESKTOP_OP_SET_DWM_THEME = 57,
+    /* Settings-only DWM light/dark appearance selection. */
+    OS_DESKTOP_OP_GET_DWM_DARK = 58,
+    OS_DESKTOP_OP_SET_DWM_DARK = 59,
 };
 
 enum {

@@ -9,11 +9,20 @@ is not currently technically justified.
 
 ## Bottom line
 
-- Linux `.ko` code is **not executed in the OS kernel**. It is loaded by a
-  per-driver Ring 3 user-mode runner and executed as a guest of the dynamic
-  binary translator (DBT). Linux kernel services are emulated by a versioned
-  shim/hostcall table; hardware authority is granted through manifest
-  capabilities.
+- The default supported Linux `.ko` path does **not execute module code in the
+  OS kernel**. It is loaded by a per-driver Ring 3 user-mode runner and
+  executed as a guest of the dynamic binary translator (DBT). Linux kernel
+  services are emulated by a versioned shim/hostcall table; hardware authority
+  is granted through manifest capabilities.
+- A separate, compile-time-gated **test-only Ring 0 stage** now exists for two
+  trusted boot-tagged Linux 6.8 identities: the synthetic
+  `linux_ko_kernel_probe` (clean-booted successfully) and the real stock Ubuntu
+  `nls_iso8859-1.ko` (host-tested, kernel-linked, fresh ESP staged, not yet
+  booted). Its ABI adapter table is limited to `_printk`,
+  `__x86_return_thunk`, `__fentry__`, `__register_nls`/`unregister_nls`, and
+  the `module_layout` marker. It is not a user load path and does not replace
+  the Ring 3 contract. See
+  [linux-ko-kernel-stage1.md](linux-ko-kernel-stage1.md).
 - The only validated target ABI is the pinned Ubuntu `6.8.0-31-generic`
   x86-64 profile (profile id `0x680031`), with that kernel's exact `vermagic`,
   `Module.symvers` CRCs, `.config`, and selected layout/BTF data. The DBT guest

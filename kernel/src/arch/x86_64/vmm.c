@@ -210,6 +210,110 @@ static void unmap_page_in(uint64_t pml4, uint64_t virt) {
     __asm__ volatile("invlpg (%0)" : : "r"(virt) : "memory");
 }
 
+static int kernel_module_range_valid(uint64_t virt, uint64_t pages) {
+    if (!pages || (virt & (PAGE_SIZE - 1ULL)) != 0ULL ||
+        virt < VMM_KERNEL_MODULE_BASE || virt >= VMM_KERNEL_MODULE_LIMIT)
+        return 0;
+    if (pages > (VMM_KERNEL_MODULE_LIMIT - virt) / PAGE_SIZE) return 0;
+    if (virt > UINT64_MAX - pages * PAGE_SIZE) return 0;
+    return 1;
+}
+
+/* Walk to the 4 KiB leaf for a kernel-module virtual address. Must hold
+ * vmm_lock. Rejects missing and non-leaf entries and a user leaf.
+ *
+ * Limine's get_next_level() creates every intermediate table with
+ * PT_TABLE_FLAGS = VALID | WRITE | USER, including for supervisor-only kernel
+ * mappings. x86-64 grants user access only when the U/S bit is set in every
+ * entry, so a non-user leaf remains supervisor-only even when its parent
+ * tables carry USER. Reject USER only at the leaf; otherwise every kernel
+ * mapping created under Limine's parent PML4 entry fails protect/unmap. */
+static int kernel_module_leaf_locked(uint64_t virt, uint64_t **leaf_out) {
+    uint64_t *table = table_at(pml4_phys);
+    for (int shift = 39; shift > 12; shift -= 9) {
+        uint64_t entry = table[(virt >> shift) & 0x1FFU];
+        if (!(entry & ENTRY_PRESENT) || (entry & ENTRY_LARGE))
+            return -1;
+        table = table_at(entry & ADDR_MASK);
+    }
+    if (!(table[(virt >> 12) & 0x1FFU] & ENTRY_PRESENT)) return -1;
+    if (table[(virt >> 12) & 0x1FFU] & ENTRY_USER) return -1;
+    *leaf_out = &table[(virt >> 12) & 0x1FFU];
+    return 0;
+}
+
+int vmm_map_kernel_module_range(uint64_t virt, uint64_t phys,
+                                uint64_t pages) {
+    uint64_t flags, mapped = 0;
+    if (!pml4_phys || !kernel_module_range_valid(virt, pages) ||
+        (phys & (PAGE_SIZE - 1ULL)) != 0ULL ||
+        phys > UINT64_MAX - pages * PAGE_SIZE)
+        return -1;
+    flags = spin_lock_irqsave(&vmm_lock);
+    while (mapped < pages) {
+        if (map_page_in(pml4_phys, virt + mapped * PAGE_SIZE,
+                        phys + mapped * PAGE_SIZE,
+                        ENTRY_WRITABLE | ENTRY_NO_EXECUTE, 0) != 0)
+            break;
+        ++mapped;
+    }
+    if (mapped != pages) {
+        for (uint64_t i = 0; i < mapped; ++i)
+            unmap_page_in(pml4_phys, virt + i * PAGE_SIZE);
+    }
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return mapped == pages ? 0 : -1;
+}
+
+int vmm_protect_kernel_module_range(uint64_t virt, uint64_t pages,
+                                    int writable, int executable) {
+    uint64_t flags;
+    int ok = 1;
+    if ((writable && executable) || !kernel_module_range_valid(virt, pages))
+        return -1;
+    flags = spin_lock_irqsave(&vmm_lock);
+    /* Validate every leaf before changing any mapping. */
+    for (uint64_t i = 0; i < pages && ok; ++i) {
+        uint64_t *leaf = 0;
+        if (kernel_module_leaf_locked(virt + i * PAGE_SIZE, &leaf) != 0 ||
+            (*leaf & ENTRY_OWNED))
+            ok = 0;
+    }
+    for (uint64_t i = 0; i < pages && ok; ++i) {
+        uint64_t *leaf = 0;
+        if (kernel_module_leaf_locked(virt + i * PAGE_SIZE, &leaf) != 0) {
+            ok = 0;
+            break;
+        }
+        if (writable) *leaf |= ENTRY_WRITABLE;
+        else *leaf &= ~ENTRY_WRITABLE;
+        if (executable) *leaf &= ~ENTRY_NO_EXECUTE;
+        else *leaf |= ENTRY_NO_EXECUTE;
+        __asm__ volatile("invlpg (%0)" : : "r"(virt + i * PAGE_SIZE)
+                         : "memory");
+    }
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return ok ? 0 : -1;
+}
+
+int vmm_unmap_kernel_module_range(uint64_t virt, uint64_t pages) {
+    uint64_t flags;
+    int ok = 1;
+    if (!pml4_phys || !kernel_module_range_valid(virt, pages)) return -1;
+    flags = spin_lock_irqsave(&vmm_lock);
+    for (uint64_t i = 0; i < pages; ++i) {
+        uint64_t *leaf = 0;
+        if (kernel_module_leaf_locked(virt + i * PAGE_SIZE, &leaf) != 0 ||
+            (*leaf & ENTRY_OWNED)) {
+            ok = 0;
+            continue;
+        }
+        unmap_page_in(pml4_phys, virt + i * PAGE_SIZE);
+    }
+    spin_unlock_irqrestore(&vmm_lock, flags);
+    return ok ? 0 : -1;
+}
+
 /* Page-table pages cannot be freed until remote CPUs acknowledge the TLB
  * shootdown. They may still be walking those tables after leaf entries have
  * been cleared. */

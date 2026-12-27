@@ -36,6 +36,7 @@ $amdGpuLeaseManifestConfig = $null
 $nvmeQemuTest = $env:OS_NVME_QEMU_TEST -eq '1'
 $windowsStorAhciQemuTest = $env:OS_WINDOWS_STORAHCI_QEMU_TEST -eq '1'
 $windowsStorAhciQemuRwTest = $env:OS_WINDOWS_STORAHCI_QEMU_RW_TEST -eq '1'
+$linuxKoKernelStage1 = $env:OS_LINUX_KO_KERNEL_STAGE1 -eq '1'
 $preserveExt2DemoImage = $env:OS_PRESERVE_EXT2_DEMO_IMAGE -eq '1'
 $baseLimineConfig = Get-Content 'bootloader/limine.conf' -Raw
 if ($windowsStorAhciQemuTest) {
@@ -1798,6 +1799,7 @@ $kernelFlags = @('--target=x86_64-unknown-none', '-std=c11', '-O2', '-g',
     '-Ithird_party/lwip/src/include',
     '-Ikernel/src/net/lwip', '-c')
 if ($env:OS_IO_DIAG -eq '1') { $kernelFlags += '-DBLOCK_IO_DIAG=1' }
+if ($linuxKoKernelStage1) { $kernelFlags += '-DOS_LINUX_KO_KERNEL_STAGE1=1' }
 $sources = @(
     'kernel/src/main.c', 'kernel/src/app_manager.c',
     'kernel/src/process_metrics.c',

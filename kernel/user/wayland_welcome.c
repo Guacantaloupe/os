@@ -44,6 +44,7 @@
 #include "desktop_file_properties.h"
 #include "desktop_data_handlers.h"
 #include "desktop_accent.h"
+#include "desktop_dwm.h"
 #include "desktop_zip.h"
 #include "os_bmp24.h"
 #include "os_image_view.h"
@@ -176,6 +177,7 @@ enum {
     SETTINGS_PAGE_SESSION_PASSWORD = 13,
     SETTINGS_PAGE_DEFAULT_APPS = 14,
     SETTINGS_PAGE_COLOR = 15,
+    SETTINGS_PAGE_THEME = 16,
     SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
     SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
 };
@@ -193,7 +195,7 @@ static const welcome_settings_category_t g_settings_categories[] = {
     {"MULTI DISPLAY", "Arrange screens, select a primary output and handle hotplug.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"RESOLUTION RATE", "Inspect and apply supported resolution and refresh choices.", SETTINGS_PAGE_DISPLAY},
     {"FONTS", "Install and select fonts, families and rendering preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"THEME", "Choose shared light or dark style and control appearance.", SETTINGS_PAGE_UNIMPLEMENTED},
+    {"THEME", "Choose the DWM window decoration style: Windows 11, 10 or 7.", SETTINGS_PAGE_THEME},
     {"WALLPAPER", "Choose a built-in background; custom image import is unavailable.", SETTINGS_PAGE_WALLPAPER},
     {"COLOR", "Choose a desktop accent color. Light and dark modes are unavailable.", SETTINGS_PAGE_COLOR},
     {"WINDOW BEHAVIOR", "Switch workspaces and move windows.", SETTINGS_PAGE_DESKTOP},
@@ -435,6 +437,10 @@ struct welcome_app {
     int window_snap_known;
     uint32_t desktop_accent;
     int desktop_accent_known;
+    uint32_t dwm_theme;
+    int dwm_theme_known;
+    int dwm_dark;
+    int dwm_dark_known;
     uint32_t session_lock_state;
     int session_lock_known;
     uint32_t time_format;
@@ -5775,6 +5781,88 @@ static void welcome_accent_step(welcome_app_t *app, int direction) {
     (void)welcome_accent_request(app, OS_DESKTOP_OP_SET_ACCENT, next);
 }
 
+static int welcome_dwm_theme_request(welcome_app_t *app, uint32_t operation,
+                                     uint32_t theme) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_DWM_THEME &&
+         operation != OS_DESKTOP_OP_SET_DWM_THEME) ||
+        theme >= OS_DESKTOP_DWM_COUNT) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_DWM_THEME) request.data[1] = theme;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle, (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags || request.cap_handle >= 0 || request.cap_rights ||
+        request.reserved || request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] >= OS_DESKTOP_DWM_COUNT || request.data[2] ||
+        (operation == OS_DESKTOP_OP_SET_DWM_THEME && request.data[1] != theme)) {
+        app->dwm_theme_known = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "THEME UPDATE FAILED");
+        return -1;
+    }
+    app->dwm_theme = (uint32_t)request.data[1];
+    app->dwm_theme_known = 1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_DWM_THEME
+                 ? "THEME SAVED" : "THEME READY");
+    if (operation == OS_DESKTOP_OP_GET_DWM_THEME) {
+        printf("Settings DWM theme: loaded=%s (%u)\n",
+               os_desktop_dwm_name(app->dwm_theme), app->dwm_theme);
+        fflush(stdout);
+    }
+    return 0;
+}
+
+static void welcome_dwm_theme_step(welcome_app_t *app, int direction) {
+    if (!app) return;
+    if (!app->dwm_theme_known) {
+        (void)welcome_dwm_theme_request(app, OS_DESKTOP_OP_GET_DWM_THEME, 0);
+        return;
+    }
+    uint32_t next = (app->dwm_theme + OS_DESKTOP_DWM_COUNT + direction) %
+                    OS_DESKTOP_DWM_COUNT;
+    (void)welcome_dwm_theme_request(app, OS_DESKTOP_OP_SET_DWM_THEME, next);
+}
+
+static int welcome_dwm_dark_request(welcome_app_t *app, uint32_t operation,
+                                    int dark) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_DWM_DARK &&
+         operation != OS_DESKTOP_OP_SET_DWM_DARK) ||
+        (dark != 0 && dark != 1)) return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_DWM_DARK) request.data[1] = (uint32_t)dark;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle, (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags || request.cap_handle >= 0 || request.cap_rights ||
+        request.reserved || request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] > 1U || request.data[2] ||
+        (operation == OS_DESKTOP_OP_SET_DWM_DARK &&
+         request.data[1] != (uint32_t)dark)) {
+        app->dwm_dark_known = 0;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "APPEARANCE UPDATE FAILED");
+        return -1;
+    }
+    app->dwm_dark = (int)request.data[1];
+    app->dwm_dark_known = 1;
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_DWM_DARK
+                 ? "APPEARANCE SAVED" : "APPEARANCE READY");
+    if (operation == OS_DESKTOP_OP_GET_DWM_DARK) {
+        printf("Settings DWM mode: loaded=%s\n",
+               os_desktop_dwm_mode_name(app->dwm_dark));
+        fflush(stdout);
+    }
+    return 0;
+}
+
 static int welcome_session_password_request(welcome_app_t *app, int change) {
     if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0) return -1;
     ipc_msg_t request = {0};
@@ -6513,6 +6601,9 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
             app, OS_DESKTOP_OP_GET_WALLPAPER, 0);
     } else if (app->settings_page == SETTINGS_PAGE_COLOR) {
         (void)welcome_accent_request(app, OS_DESKTOP_OP_GET_ACCENT, 0);
+    } else if (app->settings_page == SETTINGS_PAGE_THEME) {
+        (void)welcome_dwm_theme_request(app, OS_DESKTOP_OP_GET_DWM_THEME, 0);
+        (void)welcome_dwm_dark_request(app, OS_DESKTOP_OP_GET_DWM_DARK, 0);
     } else if (app->settings_page == SETTINGS_PAGE_DOCK) {
         (void)welcome_dock_visibility_request(
             app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
@@ -7214,6 +7305,19 @@ static void welcome_paint(welcome_app_t *app) {
                     os_desktop_accent_colors_t accent = os_desktop_accent_colors(id);
                     color = app->desktop_accent_known && app->desktop_accent == id
                         ? accent.border : accent.caption;
+                } else if (app->settings_page == SETTINGS_PAGE_THEME &&
+                           design_x >= 24U && design_x < 296U &&
+                           design_y >= 72U && design_y < 104U) {
+                    uint32_t id = (design_x - 24U) / 90U;
+                    if (id >= OS_DESKTOP_DWM_COUNT) id = OS_DESKTOP_DWM_DEFAULT;
+                    color = app->dwm_theme_known && app->dwm_theme == id
+                        ? 0xff2869a8U : 0xff35485cU;
+                } else if (app->settings_page == SETTINGS_PAGE_THEME &&
+                           design_x >= 24U && design_x < 296U &&
+                           design_y >= 110U && design_y < 142U) {
+                    int selected = design_x >= 160U ? 1 : 0;
+                    color = app->dwm_dark_known && app->dwm_dark == selected
+                        ? 0xff2869a8U : 0xff35485cU;
                 }
                 else if (app->settings_page == SETTINGS_PAGE_WINDOW_BEHAVIOR &&
                          ((design_y >= 102U && design_y < 130U) ||
@@ -7956,6 +8060,21 @@ static void welcome_paint(welcome_app_t *app) {
                               "SELECT A COLOR OR USE LEFT / RIGHT",
                               welcome_scale_x(app, 24U), welcome_scale_y(app, 119U),
                               0xffe7f0f8U);
+            welcome_draw_text(app, app->desktop_status, welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 169U), 0xffd2e3f2U);
+        } else if (app->settings_page == SETTINGS_PAGE_THEME) {
+            static const char *const names[OS_DESKTOP_DWM_COUNT] = {
+                "WIN 11", "WIN 10", "WIN 7",
+            };
+            welcome_draw_text(app, "DWM WINDOW STYLE", welcome_scale_x(app, 24U),
+                              welcome_scale_y(app, 53U), 0xffb8caddU);
+            for (uint32_t i = 0; i < OS_DESKTOP_DWM_COUNT; ++i)
+                welcome_draw_text(app, names[i], welcome_scale_x(app, 30U + 90U * i),
+                                  welcome_scale_y(app, 84U), 0xfff4f8fcU);
+            welcome_draw_text(app, "LIGHT", welcome_scale_x(app, 70U),
+                              welcome_scale_y(app, 119U), 0xfff4f8fcU);
+            welcome_draw_text(app, "DARK", welcome_scale_x(app, 208U),
+                              welcome_scale_y(app, 119U), 0xfff4f8fcU);
             welcome_draw_text(app, app->desktop_status, welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 169U), 0xffd2e3f2U);
         } else if (app->settings_page == SETTINGS_PAGE_SESSION_PASSWORD) {
@@ -9595,6 +9714,20 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         } else if (app->settings_page == SETTINGS_PAGE_COLOR &&
                    design_x >= 24 && design_x < 296 && design_y >= 110 && design_y < 142) {
             welcome_accent_step(app, design_x < 160 ? -1 : 1);
+        } else if (app->settings_page == SETTINGS_PAGE_THEME &&
+                   design_x >= 24 && design_x < 296 && design_y >= 72 && design_y < 104) {
+            uint32_t id = (design_x - 24U) / 90U;
+            if (app->dwm_theme_known && id < OS_DESKTOP_DWM_COUNT)
+                (void)welcome_dwm_theme_request(app, OS_DESKTOP_OP_SET_DWM_THEME, id);
+            else
+                (void)welcome_dwm_theme_request(app, OS_DESKTOP_OP_GET_DWM_THEME, 0);
+        } else if (app->settings_page == SETTINGS_PAGE_THEME &&
+                   design_x >= 24 && design_x < 296 && design_y >= 110 && design_y < 142) {
+            int dark = design_x >= 160 ? 1 : 0;
+            if (app->dwm_dark_known)
+                (void)welcome_dwm_dark_request(app, OS_DESKTOP_OP_SET_DWM_DARK, dark);
+            else
+                (void)welcome_dwm_dark_request(app, OS_DESKTOP_OP_GET_DWM_DARK, 0);
         } else if (app->settings_page == SETTINGS_PAGE_SESSION_PASSWORD &&
                    design_x >= 24 && design_x < 296 && design_y >= 108 && design_y < 140) {
             if (app->session_lock_known &&
@@ -9967,6 +10100,10 @@ static int welcome_settings_keyboard_action(welcome_app_t *app,
     }
     if (app->settings_page == SETTINGS_PAGE_COLOR && (key == 105U || key == 106U)) {
         welcome_accent_step(app, key == 105U ? -1 : 1);
+        return 1;
+    }
+    if (app->settings_page == SETTINGS_PAGE_THEME && (key == 105U || key == 106U)) {
+        welcome_dwm_theme_step(app, key == 105U ? -1 : 1);
         return 1;
     }
     if (app->settings_page == SETTINGS_PAGE_SESSION_PASSWORD &&

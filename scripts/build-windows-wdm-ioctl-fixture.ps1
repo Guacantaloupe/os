@@ -43,7 +43,8 @@ New-Item -ItemType Directory -Force -Path $output | Out-Null
 $compile = @(
     '-c', '-O2', '-std=gnu11', '-Wall', '-Wextra', '-Werror',
     '-ffreestanding', '-fno-builtin', '-fno-stack-protector',
-    '-mno-stack-arg-probe', '-D_AMD64_', '-DWIN64', '-D_WIN32_WINNT=0x0A00',
+    '-fno-tree-vectorize', '-mno-stack-arg-probe',
+    '-D_AMD64_', '-DWIN64', '-D_WIN32_WINNT=0x0A00',
     "-I$DDKInclude", $source, '-o', $object
 )
 # LLD's COFF linker emits a minimal, spec-shaped import descriptor table

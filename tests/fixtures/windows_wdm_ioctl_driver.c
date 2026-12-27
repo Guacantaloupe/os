@@ -25,6 +25,16 @@
 #include <ntddk.h>
 
 /*
+ * The kernel executes this fixture at CPL0 with -mgeneral-regs-only and does
+ * not save XMM state around kernel callbacks. Keep the generated driver code
+ * integer-only. The pragma is placed after the DDK headers so their intrinsic
+ * declarations still parse with the default target.
+ */
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC target("no-sse,no-sse2,no-mmx,no-avx")
+#endif
+
+/*
  * CTL_CODE(FILE_DEVICE_UNKNOWN, 0x801, METHOD_BUFFERED, FILE_ANY_ACCESS),
  * expanded here so the fixture depends on only the DDK's NT types and the
  * three ntoskrnl imports. The value is checked by the host and endpoint
@@ -47,8 +57,20 @@ static NTSTATUS WdmIoctlCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp) {
     return STATUS_SUCCESS;
 }
 
+/*
+ * Kept volatile so the compiler emits a real DIR64 relocation for the
+ * dispatch pointer. This exercises PE relocation handling in both the Ring 3
+ * stack and the kernel stage-1 loader instead of relying on an optimization
+ * artifact.
+ */
+static PDRIVER_DISPATCH volatile g_create_close_handler =
+    WdmIoctlCreateClose;
+
 static NTSTATUS WdmIoctlDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp) {
-    PIO_STACK_LOCATION stack = IoGetCurrentIrpStackLocation(Irp);
+    /* Equivalent to IoGetCurrentIrpStackLocation(Irp); the DDK inline helper
+     * is compiled with the default target and cannot be inlined into this
+     * integer-only function. */
+    PIO_STACK_LOCATION stack = Irp->Tail.Overlay.CurrentStackLocation;
     ULONG control_code = stack->Parameters.DeviceIoControl.IoControlCode;
     ULONG input_bytes = stack->Parameters.DeviceIoControl.InputBufferLength;
     ULONG output_bytes = stack->Parameters.DeviceIoControl.OutputBufferLength;
@@ -88,8 +110,9 @@ NTSTATUS DriverEntry(PDRIVER_OBJECT DriverObject, PUNICODE_STRING RegistryPath) 
         return status;
 
     DriverObject->DriverUnload = WdmIoctlUnload;
-    DriverObject->MajorFunction[IRP_MJ_CREATE] = WdmIoctlCreateClose;
-    DriverObject->MajorFunction[IRP_MJ_CLOSE] = WdmIoctlCreateClose;
+    PDRIVER_DISPATCH create_close = g_create_close_handler;
+    DriverObject->MajorFunction[IRP_MJ_CREATE] = create_close;
+    DriverObject->MajorFunction[IRP_MJ_CLOSE] = create_close;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = WdmIoctlDeviceControl;
     return STATUS_SUCCESS;
 }

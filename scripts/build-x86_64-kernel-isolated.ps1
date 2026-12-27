@@ -31,6 +31,9 @@ $flags = @('--target=x86_64-unknown-none', '-std=c11', '-O2', '-Wall', '-Wextra'
     '-msoft-float', '-mgeneral-regs-only', '-nostdlib', '-Ikernel/include', '-Ikernel/src',
     '-Ithird_party/lwip/src/include', '-Ikernel/src/net/lwip', '-c')
 if ($env:OS_IO_DIAG -eq '1') { $flags += '-DBLOCK_IO_DIAG=1' }
+if ($env:OS_LINUX_KO_KERNEL_STAGE1 -eq '1') {
+    $flags += '-DOS_LINUX_KO_KERNEL_STAGE1=1'
+}
 $sources = @('kernel/src/main.c', 'kernel/src/app_manager.c',
     'kernel/src/process_metrics.c', 'kernel/src/rng.c',
     'kernel/src/stack_guard.c', 'kernel/src/string.c', 'kernel/src/kprintf.c', 'kernel/src/smp.c')

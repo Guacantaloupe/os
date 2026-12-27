@@ -11,7 +11,8 @@ param(
     [string]$Linker,
     [string]$LlvmNm,
     [string]$LlvmReadobj,
-    [string]$LlvmObjcopy
+    [string]$LlvmObjcopy,
+    [switch]$NoStackProtector
 )
 
 # Build a genuine Linux ELF64 ET_REL module against the explicit pinned Ubuntu
@@ -161,7 +162,7 @@ $compileFlags = @(
     '-mno-sse', '-mno-mmx', '-mno-sse2', '-mno-3dnow', '-mno-avx',
     '-mno-80387', '-mno-fp-ret-in-387', '-mno-red-zone',
     '-mcmodel=kernel', '-fno-asynchronous-unwind-tables',
-    '-fno-unwind-tables', '-fstack-protector-strong', '-mfentry',
+    '-fno-unwind-tables', '-mfentry',
     '-mfunction-return=thunk-extern', '-Wno-unused-function',
     '-Wno-address-of-packed-member',
     '-I', (Join-Path $commonHeaders 'arch/x86/include'),
@@ -175,6 +176,9 @@ $compileFlags = @(
     '-include', (Join-Path $commonHeaders 'include/linux/kconfig.h'),
     '-include', (Join-Path $commonHeaders 'include/linux/compiler_types.h')
 )
+if (-not $NoStackProtector) {
+    $compileFlags += '-fstack-protector-strong'
+}
 
 $sourceObject = Join-Path $outputPath "$ModuleName.o"
 $moduleC = Join-Path $outputPath "$ModuleName.mod.c"

@@ -91,6 +91,7 @@ param(
     [switch]$MesaOnly,
     [switch]$SdlOnly,
     [switch]$VirtioGpu,
+    [switch]$VirtioGpu3D,
     [switch]$SimulateGpuHotplug,
     [switch]$VirtioSound,
     [ValidateSet('none', 'dsound', 'sdl', 'alsa', 'pa', 'pipewire', 'coreaudio')]
@@ -286,6 +287,9 @@ if ($notificationTests -gt 0 -and
 }
 if ($VirtioGpu -and $VirtioVgaFramebuffer) {
     throw '-VirtioGpu and -VirtioVgaFramebuffer use the same PCIe root port; choose one.'
+}
+if ($VirtioGpu3D -and -not $VirtioGpu) {
+    throw '-VirtioGpu3D requires -VirtioGpu.'
 }
 if ($SimulateGpuHotplug -and -not $VirtioGpu) {
     throw '-SimulateGpuHotplug requires -VirtioGpu.'
@@ -753,6 +757,10 @@ if ($CherryUsbHid) {
     }
     if ($usbVncDisplay -lt 0) { throw 'No loopback VNC port available for USB HID testing.' }
     $arguments += @('-display', "vnc=127.0.0.1:$usbVncDisplay")
+} elseif ($VirtioGpu3D) {
+    # virtio-gpu-gl-pci needs a GL-capable host display backend. egl-headless
+    # keeps the 3D test headless while still creating a render context.
+    $arguments += @('-display', 'egl-headless')
 } elseif ($ShowDisplay) {
     $arguments += @('-display', 'gtk')
 } else {
@@ -771,9 +779,16 @@ if ($VirtioVgaFramebuffer) {
 if ($VirtioGpu) {
     # This is the explicit opt-in path: stage the isolated driver and manifest
     # above, then expose the VirtIO function behind its own IOMMU root port.
+    # -VirtioGpu3D selects the GL-capable function; the guest driver still
+    # keeps its existing 2D display path.
+    $gpuDevice = if ($VirtioGpu3D) {
+        'virtio-gpu-gl-pci,bus=rp3,iommu_platform=on,vectors=0'
+    } else {
+        'virtio-gpu-pci,bus=rp3,iommu_platform=on,vectors=0'
+    }
     $arguments += @(
         '-device', 'pcie-root-port,id=rp3,chassis=3,slot=3',
-        '-device', 'virtio-gpu-pci,bus=rp3,iommu_platform=on,vectors=0'
+        '-device', $gpuDevice
     )
 }
 if ($VirtioSound) {
@@ -3785,6 +3800,8 @@ $sdlPassed = $false
     $virtioGpuInitPassed = $false
     $virtioGpuProviderPassed = $false
     $virtioGpuPresentPassed = $false
+    $virtioGpu3DPassed = -not $VirtioGpu3D
+    $virtioGpu3DCleanupPassed = -not $VirtioGpu3D
     $virtioGpuHotplugPassed = -not $SimulateGpuHotplug
     while ([DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 500
@@ -3798,6 +3815,12 @@ $sdlPassed = $false
                     'Wayland compositor service: GPU output endpoint active')
                 $virtioGpuPresentPassed = $text.Contains(
                     'virtio-gpu: first frame presented')
+                if ($VirtioGpu3D) {
+                    $virtioGpu3DPassed = $text.Contains(
+                        'virtio-gpu: 3D draw verify passed')
+                    $virtioGpu3DCleanupPassed = $text.Contains(
+                        'virtio-gpu: 3D context cleanup passed')
+                }
                 if ($SimulateGpuHotplug) {
                     $virtioGpuHotplugPassed = Test-VirtioGpuHotplug $text
                 }
@@ -4700,6 +4723,7 @@ $sdlPassed = $false
             if ($profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
                  (-not $VirtioGpu -or ($virtioGpuInitPassed -and
                     $virtioGpuProviderPassed -and $virtioGpuPresentPassed)) -and
+                 (-not $VirtioGpu3D -or ($virtioGpu3DPassed -and $virtioGpu3DCleanupPassed)) -and
                  (-not $SdlOnly -or $sdlPassed) -and
                  (-not $RequireMesa -or $mesaPassed) -and
                  (-not $RequireDpdkEal -or $dpdkEalPassed) -and
@@ -4807,7 +4831,8 @@ $sdlPassed = $false
         $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
     }
     $virtioGpuPassed = -not $VirtioGpu -or ($virtioGpuInitPassed -and
-        $virtioGpuProviderPassed -and $virtioGpuPresentPassed -and $virtioGpuHotplugPassed)
+        $virtioGpuProviderPassed -and $virtioGpuPresentPassed -and $virtioGpuHotplugPassed -and
+        (-not $VirtioGpu3D -or ($virtioGpu3DPassed -and $virtioGpu3DCleanupPassed)))
     $passed = $profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
         $virtioGpuPassed -and
         (-not $SdlOnly -or $sdlPassed) -and

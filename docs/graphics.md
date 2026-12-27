@@ -31,6 +31,58 @@ and a first 1280x800 frame. A separate simulated hotplug test exercises
 disconnection, a 1024x768 reconnection, and restoration to 1280x800.
 Physical monitors and 3D acceleration still need hardware validation.
 
+### VirtIO-GPU 3D status (in progress)
+
+An opt-in `virtio-gpu-gl-pci` path now negotiates `VIRGL` and creates a virgl
+context. The driver can query capsets, create a 3D render-target/scanout
+resource with a backing, submit a surface/framebuffer/CLEAR virgl stream, read
+the result back with `TRANSFER_FROM_HOST_3D`, and use a 3D SCANOUT resource for
+display. QEMU `egl-headless` has verified red and blue CLEAR readbacks, a
+guest-pattern upload/readback with `TRANSFER_TO_HOST_3D`, a resource-to-resource
+virgl BLIT readback, minimal TGSI vertex/fragment shaders with vertex-buffer,
+index-buffer, vertex-elements, rasterizer/blend/DSA/viewport state, a texture
+resource with two sampler state/view units, a resource-backed fragment
+uniform buffer, and an indexed DRAW_VBO triangle using a TGSI `TEX` fragment
+shader whose left/right texture samples are read back. An invalid 3D resource-create request is rejected by
+the host without breaking the provider. A GPU-presented frame is also
+verified. There is still no general draw/shader pipeline or userspace API.
+
+Both offered capsets are enumerated: VIRGL (id 1, version 1, 308 bytes) and
+VIRGL2 (id 2, version 2, 1408 bytes). The indexed draw path uses a 32-bit
+index buffer (index type 4); 16-bit indices were verified earlier. The first texture has two mip levels
+and linear min/mag filtering; a 2x minified draw selects the solid-green
+mip 1 and all sampled pixels read back green. The vertex shader also reads
+the resource-backed uniform buffer and scales the triangle to 0.5, leaving
+the background pattern outside the smaller triangle. A scissor rectangle
+limited to the left 40 pixels clips the right-side sample back to the
+background pattern, and RT0 alpha blending with constant alpha 0.5 blends the
+drawn green with that background. A narrower x viewport (scale/translate 16,
+16) clips the center sample back to the background pattern while the left
+sample remains blended. A second draw with rasterizer back-face culling is
+rejected, and a third draw with DSA alpha testing (ALWAYS) passes and blends
+the left pixel a second time while the viewport still clips the center. A
+previous LESS/ref=1.0 run verified alpha-test rejection. RT0 RGB blend
+factors CONST_COLOR/INV_CONST_COLOR were verified with blend color
+(0.25, 0.5, 0.75, 0.5), and the UV vertex attribute uses RG32F. The second
+texture uses `R8G8B8A8_UNORM` and an orange fill; its channels were verified
+through the blended readback. A depth-stencil framebuffer experiment was
+removed after the depth pass path could not be verified reliably on this
+QEMU virgl setup; no depth-test support is claimed. This is still not a
+general 3D stack: there is no general draw/shader pipeline (fixed test
+shaders/state/resources only), no MRT path, no depth/stencil path, no
+userspace 3D/DRM API, no Mesa virgl/Venus integration, and no fault-recovery
+or fuzz test. The full 2D+3D acceptance also passes against
+the standard `build/wayland-qemu-esp` product ESP base rather than only the
+hybrid test base. A deferred lifecycle test destroys the 3D test objects and the
+virgl context after the first frame, then recreates the context; it does not
+run during startup. Explicit resource unrefs are avoided because the host
+virgl path can hang while resources are still referenced; context teardown
+releases them. The existing 2D `virtio-gpu-pci` path remains the default, and
+general applications do not yet get GPU 3D acceleration.
+The GPU output call timeout was raised from 1200 to 6000 ticks so a provider
+running heavy deferred test sequences does not immediately trigger a firmware
+framebuffer fallback at the compositor.
+
 The compositor and driver communicate through the vendor-neutral GPU Output
 ABI in `kernel/include/abi/gpu_output.h`. ABI v1 remains supported, while v2
 adds bounded output and mode enumeration, generation-based stale-object
@@ -67,8 +119,9 @@ Wayland output resources are updated after a successful switch. QEMU first-frame
 acceptance covers simulated hotplug and resize using a test-only event source.
 Physical hotplug, multi-monitor composition, persistent mode preferences, and
 hardware cursor support still need implementation or validation. Intel, AMD, and NVIDIA drivers do not yet
-implement this contract. The VirtIO path remains CPU-rendered 2D presentation,
-without 3D hardware acceleration.
+implement this contract. The default VirtIO-GPU path remains CPU-rendered 2D
+presentation; the opt-in GL path currently provides only the partial 3D
+support described above.
 
 To try an x86-64 QEMU session with VirtIO-VGA as the only display device, run:
 
@@ -241,8 +294,8 @@ Intel, AMD, or NVIDIA support.
   archives are not linked into a runtime library or packaged. None can talk to
   hardware without a matching native OS GPU ABI and kernel backend. This is a
   userspace build milestone, not Intel/AMD/NVIDIA driver support.
-- DRM/KMS mode setting, hardware cursor, GPU memory management, 3D command
-  submission, Mesa virgl, and hardware-accelerated rendering.
+- DRM/KMS mode setting, hardware cursor, GPU memory management, a general 3D
+  draw/shader command pipeline, Mesa virgl, and hardware-accelerated rendering.
 - AArch64 physical GPU drivers and accelerated rendering.
 
 The opt-in AArch64 VirtIO-GPU 2D service now uses a per-device SMMUv3

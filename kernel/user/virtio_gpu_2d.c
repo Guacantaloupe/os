@@ -54,6 +54,113 @@ void *memset(void *destination, int value, u64 length) {
 #endif
 #define GPU_QUEUE_MAX 16U
 #define GPU_RESOURCE_ID 1U
+#define GPU_CONTEXT_ID 1U
+#define GPU_3D_RESOURCE_ID 100U
+#define GPU_3D_DEST_RESOURCE_ID 101U
+#define GPU_3D_VERTEX_RESOURCE_ID 102U
+#define GPU_3D_INDEX_RESOURCE_ID 103U
+#define GPU_3D_TEXTURE_RESOURCE_ID 104U
+#define GPU_3D_UNIFORM_RESOURCE_ID 105U
+#define GPU_3D_TEXTURE2_RESOURCE_ID 106U
+#define GPU_3D_DEPTH_RESOURCE_ID 107U
+#define GPU_3D_RESOURCE_WIDTH 64U
+#define GPU_3D_RESOURCE_HEIGHT 64U
+#define GPU_3D_RESOURCE_BYTES (GPU_3D_RESOURCE_WIDTH * GPU_3D_RESOURCE_HEIGHT * 4U)
+#define GPU_3D_TEXTURE_WIDTH 128U
+#define GPU_3D_TEXTURE_HEIGHT 128U
+#define GPU_3D_TEXTURE_LEVEL0_BYTES (GPU_3D_TEXTURE_WIDTH * GPU_3D_TEXTURE_HEIGHT * 4U)
+#define GPU_3D_TEXTURE_LEVEL1_BYTES (GPU_3D_RESOURCE_WIDTH * GPU_3D_RESOURCE_HEIGHT * 4U)
+#define GPU_3D_TEXTURE_TOTAL_BYTES \
+    (GPU_3D_TEXTURE_LEVEL0_BYTES + GPU_3D_TEXTURE_LEVEL1_BYTES)
+#define GPU_VIRGL_FORMAT_B8G8R8A8_UNORM 1U
+#define GPU_VIRGL_TARGET_2D 2U
+#define GPU_VIRGL_BIND_RENDER_TARGET 2U
+#define GPU_VIRGL_BIND_SCANOUT (1U << 18)
+#define GPU_VIRGL_FORMAT_B8G8R8X8_UNORM 2U
+#define GPU_VIRGL_CCMD_NOP 0U
+#define GPU_VIRGL_CCMD_CREATE_OBJECT 1U
+#define GPU_VIRGL_CCMD_BIND_OBJECT 2U
+#define GPU_VIRGL_CCMD_DESTROY_OBJECT 3U
+#define GPU_VIRGL_CCMD_SET_VIEWPORT_STATE 4U
+#define GPU_VIRGL_CCMD_SET_VERTEX_BUFFERS 6U
+#define GPU_VIRGL_CCMD_DRAW_VBO 8U
+#define GPU_VIRGL_CCMD_SET_INDEX_BUFFER 11U
+#define GPU_VIRGL_CCMD_SET_SAMPLER_VIEWS 10U
+#define GPU_VIRGL_CCMD_SET_CONSTANT_BUFFER 12U
+#define GPU_VIRGL_CCMD_SET_BLEND_COLOR 14U
+#define GPU_VIRGL_SET_BLEND_COLOR_SIZE 4U
+#define GPU_VIRGL_CCMD_BIND_SAMPLER_STATES 18U
+#define GPU_VIRGL_CCMD_SET_UNIFORM_BUFFER 27U
+#define GPU_VIRGL_SET_UNIFORM_BUFFER_SIZE 5U
+#define GPU_VIRGL_CCMD_SET_SCISSOR_STATE 15U
+#define GPU_VIRGL_CCMD_SET_FRAMEBUFFER_STATE 5U
+#define GPU_VIRGL_CCMD_CLEAR 7U
+#define GPU_VIRGL_CCMD_BLIT 16U
+#define GPU_VIRGL_CCMD_BIND_SHADER 31U
+#define GPU_VIRGL_OBJECT_SHADER 4U
+#define GPU_VIRGL_OBJ_SHADER_HDR_SIZE 5U
+#define GPU_VIRGL_BLIT_SIZE 21U
+#define GPU_VIRGL_BLIT_MASK_RGBA 0xFU
+#define GPU_VIRGL_SHADER_VERTEX 0U
+#define GPU_VIRGL_SHADER_FRAGMENT 1U
+#define GPU_VIRGL_VERTEX_SHADER_HANDLE 10U
+#define GPU_VIRGL_FRAGMENT_SHADER_HANDLE 11U
+#define GPU_VIRGL_SHADER_NUM_TOKENS 256U
+#define GPU_VIRGL_OBJECT_SURFACE 8U
+#define GPU_VIRGL_OBJECT_VERTEX_ELEMENTS 5U
+#define GPU_VIRGL_OBJECT_BLEND 1U
+#define GPU_VIRGL_OBJECT_RASTERIZER 2U
+#define GPU_VIRGL_OBJECT_DSA 3U
+#define GPU_VIRGL_OBJECT_SAMPLER_VIEW 6U
+#define GPU_VIRGL_OBJECT_SAMPLER_STATE 7U
+#define GPU_VIRGL_OBJ_SAMPLER_VIEW_SIZE 6U
+#define GPU_VIRGL_OBJ_SAMPLER_STATE_SIZE 9U
+#define GPU_VIRGL_SAMPLER_STATE_HANDLE 40U
+#define GPU_VIRGL_SAMPLER_VIEW_HANDLE 41U
+#define GPU_VIRGL_SURFACE_HANDLE2 2U
+#define GPU_VIRGL_SURFACE_HANDLE3 3U
+#define GPU_VIRGL_SAMPLER_STATE_HANDLE2 42U
+#define GPU_VIRGL_SAMPLER_VIEW_HANDLE2 43U
+#define GPU_VIRGL_SAMPLER_VIEW_SWIZZLE 0x688U
+#define GPU_VIRGL_SET_SAMPLER_VIEWS_SIZE 3U
+#define GPU_VIRGL_BIND_SAMPLER_STATES_SIZE 3U
+#define GPU_VIRGL_OBJ_RASTERIZER_SIZE 9U
+#define GPU_VIRGL_OBJ_BLEND_SIZE 11U
+#define GPU_VIRGL_OBJ_DSA_SIZE 5U
+#define GPU_VIRGL_RS_S0_DEFAULT 0x6000C000U
+#define GPU_VIRGL_RASTERIZER_HANDLE 30U
+#define GPU_VIRGL_RASTERIZER_CULL_HANDLE 34U
+#define GPU_VIRGL_DSA_ALPHA_HANDLE 35U
+#define GPU_VIRGL_DSA_HANDLE 31U
+#define GPU_VIRGL_DSA_DEPTH_HANDLE 33U
+#define GPU_VIRGL_FORMAT_Z24_UNORM_S8_UINT 19U
+#define GPU_VIRGL_BIND_DEPTH_STENCIL 1U
+#define GPU_VIRGL_BLEND_HANDLE 32U
+#define GPU_VIRGL_BLEND_COLORMASK_RGBA 0x78000000U
+#define GPU_VIRGL_OBJ_SURFACE_SIZE 5U
+#define GPU_VIRGL_OBJ_VERTEX_ELEMENTS_SIZE(n) ((u32)(n) * 4U + 1U)
+#define GPU_VIRGL_DRAW_VBO_SIZE 12U
+#define GPU_VIRGL_SET_INDEX_BUFFER_SIZE 3U
+#define GPU_VIRGL_SET_VERTEX_BUFFERS_SIZE(n) ((u32)(n) * 3U)
+#define GPU_VIRGL_SET_VIEWPORT_SIZE 7U
+#define GPU_VIRGL_SET_SCISSOR_SIZE 3U
+#define GPU_VIRGL_VERTEX_RESOURCE_STRIDE 32U
+#define GPU_VIRGL_VERTEX_ELEMENTS_HANDLE 20U
+#define GPU_VIRGL_FORMAT_R8_UNORM 64U
+#define GPU_VIRGL_FORMAT_R32G32_FLOAT 29U
+#define GPU_VIRGL_FORMAT_R8G8B8A8_UNORM 67U
+#define GPU_VIRGL_FORMAT_R32G32B32A32_FLOAT 31U
+#define GPU_VIRGL_BIND_VERTEX_BUFFER (1U << 4)
+#define GPU_VIRGL_BIND_INDEX_BUFFER (1U << 5)
+#define GPU_VIRGL_BIND_SAMPLER_VIEW (1U << 3)
+#define GPU_VIRGL_BIND_CONSTANT_BUFFER (1U << 6)
+#define GPU_VIRGL_TRIANGLES 4U
+#define GPU_VIRGL_SET_FRAMEBUFFER_SIZE 3U
+#define GPU_VIRGL_CLEAR_SIZE 8U
+#define GPU_VIRGL_SURFACE_HANDLE 1U
+#define GPU_VIRGL_CLEAR_COLOR0 4U
+#define GPU_VIRGL_CMD0(cmd, obj, len) \
+    ((u32)(cmd) | ((u32)(obj) << 8) | ((u32)(len) << 16))
 #define GPU_MAX_SCANOUTS 16U
 #define GPU_MAX_MODES 64U
 #define GPU_EDID_BLOCK_BYTES 128U
@@ -80,6 +187,9 @@ void *memset(void *destination, int value, u64 length) {
 #define VIRTIO_F_VERSION_1 32U
 #define VIRTIO_F_ACCESS_PLATFORM 33U
 #define VIRTIO_GPU_F_EDID 1U
+#define VIRTIO_GPU_F_VIRGL 0U
+#define VIRTIO_GPU_F_RESOURCE_BLOB 3U
+#define VIRTIO_GPU_F_CONTEXT_INIT 4U
 #define VIRTIO_GPU_EVENT_DISPLAY (1U << 0)
 
 #define GPU_CMD_GET_DISPLAY_INFO 0x0100U
@@ -89,8 +199,19 @@ void *memset(void *destination, int value, u64 length) {
 #define GPU_CMD_RESOURCE_FLUSH 0x0104U
 #define GPU_CMD_TRANSFER_TO_HOST_2D 0x0105U
 #define GPU_CMD_RESOURCE_ATTACH_BACKING 0x0106U
+#define GPU_CMD_GET_CAPSET_INFO 0x0108U
+#define GPU_CMD_GET_CAPSET 0x0109U
 #define GPU_CMD_GET_EDID 0x010AU
+#define GPU_CMD_CTX_CREATE 0x0200U
+#define GPU_CMD_CTX_DESTROY 0x0201U
+#define GPU_CMD_CTX_ATTACH_RESOURCE 0x0202U
+#define GPU_CMD_CTX_DETACH_RESOURCE 0x0203U
+#define GPU_CMD_RESOURCE_CREATE_3D 0x0204U
+#define GPU_CMD_TRANSFER_TO_HOST_3D 0x0205U
+#define GPU_CMD_TRANSFER_FROM_HOST_3D 0x0206U
+#define GPU_CMD_SUBMIT_3D 0x0207U
 #define GPU_RESP_OK_NODATA 0x1100U
+#define GPU_RESP_OK_CAPSET_INFO 0x1102U
 #define GPU_RESP_OK_DISPLAY_INFO 0x1101U
 #define GPU_RESP_OK_EDID 0x1104U
 
@@ -182,11 +303,111 @@ typedef struct {
 } gpu_transfer_2d_t;
 
 typedef struct {
+    u32 x, y, z;
+    u32 w, h, d;
+} gpu_box_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    gpu_box_t box;
+    u64 offset;
+    u32 resource_id;
+    u32 level;
+    u32 stride;
+    u32 layer_stride;
+} gpu_transfer_host_3d_t;
+
+typedef struct {
     gpu_ctrl_header_t header;
     gpu_rect_t rect;
     u32 resource_id;
     u32 padding;
 } gpu_resource_flush_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 resource_id;
+    u32 target;
+    u32 format;
+    u32 bind;
+    u32 width;
+    u32 height;
+    u32 depth;
+    u32 array_size;
+    u32 last_level;
+    u32 nr_samples;
+    u32 flags;
+    u32 padding;
+} gpu_resource_create_3d_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 nlen;
+    u32 context_init;
+    char debug_name[64];
+} gpu_ctx_create_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 size;
+    u32 padding;
+    u32 payload;
+} gpu_submit_3d_nop_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 resource_id;
+    u32 padding;
+} gpu_ctx_resource_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 capset_index;
+    u32 padding;
+} gpu_get_capset_info_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 capset_id;
+    u32 capset_max_version;
+    u32 capset_max_size;
+    u32 padding;
+} gpu_resp_capset_info_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 size;
+    u32 padding;
+    u32 payload[19];
+} gpu_submit_3d_clear_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 size;
+    u32 padding;
+    u32 payload[9];
+} gpu_submit_3d_clear_short_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 size;
+    u32 padding;
+    u32 payload[22];
+} gpu_submit_3d_blit_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 size;
+    u32 padding;
+    u32 payload[96];
+} gpu_submit_3d_shader_t;
+
+typedef struct {
+    gpu_ctrl_header_t header;
+    u32 size;
+    u32 padding;
+    u32 payload[256];
+} gpu_submit_3d_draw_t;
 
 typedef os_virtq_desc_t virtq_desc_t;
 
@@ -233,11 +454,28 @@ typedef struct {
     driver_dma_region_t queue_region;
     driver_dma_region_t command_region;
     driver_dma_region_t frame_region;
+    driver_dma_region_t test3d_region;
+    driver_dma_region_t test3d_region2;
+    driver_dma_region_t test3d_vertex_region;
+    driver_dma_region_t test3d_index_region;
+    driver_dma_region_t test3d_texture_region;
+    driver_dma_region_t test3d_uniform_region;
+    driver_dma_region_t test3d_texture2_region;
     driver_mmio_mapping_t mmio;
     u32 device_started;
     u32 queue_faulted;
     u32 provider_failed;
     u32 edid_enabled;
+    u32 virgl_enabled;
+    u32 context_created;
+    u32 context_id;
+    u32 context_init_supported;
+    u32 capset_id;
+    u32 capset_version;
+    u32 capset_max_size;
+    u32 pending_3d_cleanup;
+    u32 pending_3d_context_cleanup;
+    u32 pending_3d_init;
     u64 next_fence_id;
     u32 resource_created;
     u32 backing_attached;
@@ -267,6 +505,13 @@ static gpu_state_t gpu = {
     .queue_region = DRIVER_DMA_REGION_INITIALIZER,
     .command_region = DRIVER_DMA_REGION_INITIALIZER,
     .frame_region = DRIVER_DMA_REGION_INITIALIZER,
+    .test3d_region = DRIVER_DMA_REGION_INITIALIZER,
+    .test3d_region2 = DRIVER_DMA_REGION_INITIALIZER,
+    .test3d_vertex_region = DRIVER_DMA_REGION_INITIALIZER,
+    .test3d_index_region = DRIVER_DMA_REGION_INITIALIZER,
+    .test3d_texture_region = DRIVER_DMA_REGION_INITIALIZER,
+    .test3d_uniform_region = DRIVER_DMA_REGION_INITIALIZER,
+    .test3d_texture2_region = DRIVER_DMA_REGION_INITIALIZER,
     .mmio = DRIVER_MMIO_MAPPING_INITIALIZER,
 };
 
@@ -646,7 +891,7 @@ static int virtio_command(const void *command, u32 command_length,
     const gpu_ctrl_header_t *input_header =
         (const gpu_ctrl_header_t *)command;
     if (input_header->flags || input_header->fence_id ||
-        input_header->context_id || input_header->padding)
+        input_header->padding)
         return -1;
     u8 *command_page = (u8 *)gpu.command_region.cpu_address;
     if (!command_page ||
@@ -1015,20 +1260,40 @@ static int virtio_resource_create(u32 resource_id, u32 width, u32 height,
         frame_bytes > gpu.frame_region.length)
         return -1;
     *created_out = 0;
-    gpu_resource_create_2d_t create = {
-        .header.type = GPU_CMD_RESOURCE_CREATE_2D,
-        .resource_id = resource_id,
-        .format = GPU_FORMAT_B8G8R8X8_UNORM,
-        .width = width,
-        .height = height,
-    };
     gpu_ctrl_header_t response = {0};
     u32 response_bytes = 0;
-    if (virtio_command(&create, sizeof(create), &response, sizeof(response),
-                       &response_bytes) != 0 ||
-        response_bytes < sizeof(response) ||
-        response.type != GPU_RESP_OK_NODATA)
-        return -1;
+    if (gpu.virgl_enabled) {
+        gpu_resource_create_3d_t create3d = {0};
+        create3d.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+        create3d.resource_id = resource_id;
+        create3d.target = GPU_VIRGL_TARGET_2D;
+        create3d.format = GPU_VIRGL_FORMAT_B8G8R8X8_UNORM;
+        create3d.bind = GPU_VIRGL_BIND_RENDER_TARGET | GPU_VIRGL_BIND_SCANOUT;
+        create3d.width = width;
+        create3d.height = height;
+        create3d.depth = 1U;
+        create3d.array_size = 1U;
+        create3d.last_level = 0U;
+        create3d.nr_samples = 0U;
+        if (virtio_command(&create3d, sizeof(create3d), &response,
+                           sizeof(response), &response_bytes) != 0 ||
+            response_bytes < sizeof(response) ||
+            response.type != GPU_RESP_OK_NODATA)
+            return -1;
+    } else {
+        gpu_resource_create_2d_t create = {
+            .header.type = GPU_CMD_RESOURCE_CREATE_2D,
+            .resource_id = resource_id,
+            .format = GPU_FORMAT_B8G8R8X8_UNORM,
+            .width = width,
+            .height = height,
+        };
+        if (virtio_command(&create, sizeof(create), &response,
+                           sizeof(response), &response_bytes) != 0 ||
+            response_bytes < sizeof(response) ||
+            response.type != GPU_RESP_OK_NODATA)
+            return -1;
+    }
     *created_out = 1;
     if (frame_bytes > UINT32_MAX) return -1;
     gpu_resource_attach_backing_t attach = {
@@ -1071,6 +1336,1373 @@ static void virtio_discard_resource(u32 resource_id, int created) {
     if (!created) return;
     if (gpu.queue_faulted || virtio_resource_unref(resource_id) != 0)
         gpu.provider_failed = 1U;
+}
+
+static void virtio_query_capsets(void) {
+    if (!gpu.virgl_enabled) return;
+    u32 count = gpu.device_config
+        ? mmio_read32(gpu.device_config + 3U) : 0U;
+    if (count > 4U) count = 4U;
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset count", count);
+    for (u32 i = 0; i < count; ++i) {
+        gpu_get_capset_info_t request = {0};
+        gpu_resp_capset_info_t response = {0};
+        u32 response_bytes = 0;
+        request.header.type = GPU_CMD_GET_CAPSET_INFO;
+        request.capset_index = i;
+        if (virtio_command(&request, sizeof(request), &response,
+                           sizeof(response), &response_bytes) != 0 ||
+            response_bytes < sizeof(response) ||
+            response.header.type != GPU_RESP_OK_CAPSET_INFO) {
+            syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capset query failed", i);
+            continue;
+        }
+        if (!gpu.capset_id) {
+            gpu.capset_id = response.capset_id;
+            gpu.capset_version = response.capset_max_version;
+            gpu.capset_max_size = response.capset_max_size;
+        }
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capset index", i);
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capset id",
+                 response.capset_id);
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capset max version",
+                 response.capset_max_version);
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capset max size",
+                 response.capset_max_size);
+    }
+}
+
+static int virtio_reserve_3d_test_buffers(void) {
+    if (!gpu.virgl_enabled) return 0;
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_3D_RESOURCE_BYTES, GPU_PAGE_SIZE,
+                              &gpu.test3d_region) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D backing allocation failed",
+                 0U);
+        return -1;
+    }
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_3D_RESOURCE_BYTES, GPU_PAGE_SIZE,
+                              &gpu.test3d_region2) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D second backing allocation failed", 0U);
+        return -1;
+    }
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_PAGE_SIZE, GPU_PAGE_SIZE,
+                              &gpu.test3d_vertex_region) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D vertex backing allocation failed", 0U);
+        return -1;
+    }
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_PAGE_SIZE, GPU_PAGE_SIZE,
+                              &gpu.test3d_index_region) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D index backing allocation failed", 0U);
+        return -1;
+    }
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_3D_TEXTURE_TOTAL_BYTES, GPU_PAGE_SIZE,
+                              &gpu.test3d_texture_region) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D texture backing allocation failed", 0U);
+        return -1;
+    }
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_PAGE_SIZE, GPU_PAGE_SIZE,
+                              &gpu.test3d_uniform_region) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D uniform backing allocation failed", 0U);
+        return -1;
+    }
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_3D_RESOURCE_BYTES, GPU_PAGE_SIZE,
+                              &gpu.test3d_texture2_region) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D texture2 backing allocation failed", 0U);
+        return -1;
+    }
+    u64 reserved = 3U * ((GPU_3D_RESOURCE_BYTES + GPU_PAGE_SIZE - 1U) &
+                         ~(GPU_PAGE_SIZE - 1U)) + 3U * GPU_PAGE_SIZE +
+                    ((GPU_3D_TEXTURE_TOTAL_BYTES + GPU_PAGE_SIZE - 1U) &
+                     ~(GPU_PAGE_SIZE - 1U));
+    if (gpu.max_frame_bytes <= reserved) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D frame budget failed",
+                 gpu.max_frame_bytes);
+        return -1;
+    }
+    gpu.max_frame_bytes -= reserved;
+    return 0;
+}
+
+static int virtio_create_3d_context(void) {
+    if (!gpu.virgl_enabled) return 0;
+    virtio_query_capsets();
+    gpu_ctx_create_t request = {0};
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    request.header.type = GPU_CMD_CTX_CREATE;
+    request.header.context_id = GPU_CONTEXT_ID;
+    request.nlen = 0U;
+    request.context_init = 0U;
+    if (virtio_command(&request, sizeof(request), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D context create failed",
+                 response.type);
+        return -1;
+    }
+    gpu.context_id = GPU_CONTEXT_ID;
+    gpu.context_created = 1U;
+    gpu_resource_create_3d_t create3d = {0};
+    create3d.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+    create3d.resource_id = GPU_3D_RESOURCE_ID;
+    create3d.target = GPU_VIRGL_TARGET_2D;
+    create3d.format = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    create3d.bind = GPU_VIRGL_BIND_RENDER_TARGET;
+    create3d.width = GPU_3D_RESOURCE_WIDTH;
+    create3d.height = GPU_3D_RESOURCE_HEIGHT;
+    create3d.depth = 1U;
+    create3d.array_size = 1U;
+    create3d.last_level = 0U;
+    create3d.nr_samples = 0U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&create3d, sizeof(create3d), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D resource create failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_attach_backing_t attach = {0};
+    attach.header.type = GPU_CMD_RESOURCE_ATTACH_BACKING;
+    attach.resource_id = GPU_3D_RESOURCE_ID;
+    attach.entries = 1U;
+    attach.address = gpu.test3d_region.iova;
+    attach.length = GPU_3D_RESOURCE_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&attach, sizeof(attach), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D backing attach failed",
+                 response.type);
+        return -1;
+    }
+    gpu_submit_3d_nop_t submit = {0};
+    submit.header.type = GPU_CMD_SUBMIT_3D;
+    submit.header.context_id = GPU_CONTEXT_ID;
+    submit.size = 4U;
+    submit.payload = 0U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&submit, sizeof(submit), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D submit failed",
+                 response.type);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D virgl submit ready",
+             GPU_CONTEXT_ID);
+    gpu_ctx_resource_t ctx_attach = {0};
+    ctx_attach.header.type = GPU_CMD_CTX_ATTACH_RESOURCE;
+    ctx_attach.header.context_id = GPU_CONTEXT_ID;
+    ctx_attach.resource_id = GPU_3D_RESOURCE_ID;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&ctx_attach, sizeof(ctx_attach), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D context attach failed",
+                 response.type);
+        return -1;
+    }
+    return 0;
+}
+
+static int virtio_test_3d_clear(void) {
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    gpu_submit_3d_clear_t clear_submit = {0};
+    u32 *stream = clear_submit.payload;
+    clear_submit.header.type = GPU_CMD_SUBMIT_3D;
+    clear_submit.header.context_id = GPU_CONTEXT_ID;
+    clear_submit.size = 19U * 4U;
+    stream[0] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                               GPU_VIRGL_OBJECT_SURFACE,
+                               GPU_VIRGL_OBJ_SURFACE_SIZE);
+    stream[1] = GPU_VIRGL_SURFACE_HANDLE;
+    stream[2] = GPU_3D_RESOURCE_ID;
+    stream[3] = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    stream[4] = 0U;
+    stream[5] = 0U;
+    stream[6] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_FRAMEBUFFER_STATE,
+                               0U, GPU_VIRGL_SET_FRAMEBUFFER_SIZE);
+    stream[7] = 1U;
+    stream[8] = 0U;
+    stream[9] = GPU_VIRGL_SURFACE_HANDLE;
+    stream[10] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CLEAR, 0U,
+                                GPU_VIRGL_CLEAR_SIZE);
+    stream[11] = GPU_VIRGL_CLEAR_COLOR0;
+    stream[12] = 0x3f800000U;
+    stream[13] = 0U;
+    stream[14] = 0U;
+    stream[15] = 0x3f800000U;
+    stream[16] = 0U;
+    stream[17] = 0U;
+    stream[18] = 0U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&clear_submit, sizeof(clear_submit), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D clear submit failed",
+                 response.type);
+        return -1;
+    }
+    gpu_transfer_host_3d_t readback = {0};
+    readback.header.type = GPU_CMD_TRANSFER_FROM_HOST_3D;
+    readback.box = (gpu_box_t){.x = 0, .y = 0, .z = 0,
+                               .w = GPU_3D_RESOURCE_WIDTH,
+                               .h = GPU_3D_RESOURCE_HEIGHT, .d = 1U};
+    readback.resource_id = GPU_3D_RESOURCE_ID;
+    readback.stride = GPU_3D_RESOURCE_WIDTH * 4U;
+    readback.layer_stride = GPU_3D_RESOURCE_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&readback, sizeof(readback), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA ||
+        gpu_dma_sync_range(gpu.test3d_region.cpu_address,
+                           GPU_3D_RESOURCE_BYTES, DMA_SYNC_FOR_CPU) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D readback failed",
+                 response.type);
+        return -1;
+    }
+    u32 pixel = *(volatile u32 *)gpu.test3d_region.cpu_address;
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D clear pixel", pixel);
+    if (pixel != 0xFFFF0000U) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D clear red verify failed",
+                 pixel);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D clear red verify passed",
+             0xFFFF0000U);
+    gpu_submit_3d_clear_short_t clear_blue = {0};
+    clear_blue.header.type = GPU_CMD_SUBMIT_3D;
+    clear_blue.header.context_id = GPU_CONTEXT_ID;
+    clear_blue.size = 9U * 4U;
+    u32 *blue_stream = clear_blue.payload;
+    blue_stream[0] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CLEAR, 0U,
+                                    GPU_VIRGL_CLEAR_SIZE);
+    blue_stream[1] = GPU_VIRGL_CLEAR_COLOR0;
+    blue_stream[2] = 0U;
+    blue_stream[3] = 0U;
+    blue_stream[4] = 0x3f800000U;
+    blue_stream[5] = 0x3f800000U;
+    blue_stream[6] = 0U;
+    blue_stream[7] = 0U;
+    blue_stream[8] = 0U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&clear_blue, sizeof(clear_blue), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blue clear failed",
+                 response.type);
+        return -1;
+    }
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&readback, sizeof(readback), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA ||
+        gpu_dma_sync_range(gpu.test3d_region.cpu_address,
+                           GPU_3D_RESOURCE_BYTES, DMA_SYNC_FOR_CPU) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blue readback failed",
+                 response.type);
+        return -1;
+    }
+    pixel = *(volatile u32 *)gpu.test3d_region.cpu_address;
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blue pixel", pixel);
+    if (pixel != 0xFF0000FFU) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blue verify failed",
+                 pixel);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blue verify passed",
+             0xFF0000FFU);
+    return 0;
+}
+
+static int virtio_test_3d_upload(void) {
+    volatile u32 *pixels = (volatile u32 *)gpu.test3d_region.cpu_address;
+    u32 pattern_count = GPU_3D_RESOURCE_BYTES / 4U;
+    for (u32 i = 0; i < pattern_count; ++i)
+        pixels[i] = 0xA5A50000U + i;
+    if (gpu_dma_sync_range(gpu.test3d_region.cpu_address,
+                           GPU_3D_RESOURCE_BYTES, DMA_SYNC_FOR_DEVICE) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D upload sync failed", 0U);
+        return -1;
+    }
+    gpu_transfer_host_3d_t upload = {0};
+    upload.header.type = GPU_CMD_TRANSFER_TO_HOST_3D;
+    upload.box = (gpu_box_t){.x = 0, .y = 0, .z = 0,
+                             .w = GPU_3D_RESOURCE_WIDTH,
+                             .h = GPU_3D_RESOURCE_HEIGHT, .d = 1U};
+    upload.resource_id = GPU_3D_RESOURCE_ID;
+    upload.stride = GPU_3D_RESOURCE_WIDTH * 4U;
+    upload.layer_stride = GPU_3D_RESOURCE_BYTES;
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&upload, sizeof(upload), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D upload failed",
+                 response.type);
+        return -1;
+    }
+    gpu_transfer_host_3d_t readback = {0};
+    readback.header.type = GPU_CMD_TRANSFER_FROM_HOST_3D;
+    readback.box = (gpu_box_t){.x = 0, .y = 0, .z = 0,
+                               .w = GPU_3D_RESOURCE_WIDTH,
+                               .h = GPU_3D_RESOURCE_HEIGHT, .d = 1U};
+    readback.resource_id = GPU_3D_RESOURCE_ID;
+    readback.stride = GPU_3D_RESOURCE_WIDTH * 4U;
+    readback.layer_stride = GPU_3D_RESOURCE_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&readback, sizeof(readback), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA ||
+        gpu_dma_sync_range(gpu.test3d_region.cpu_address,
+                           GPU_3D_RESOURCE_BYTES, DMA_SYNC_FOR_CPU) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D upload readback failed",
+                 response.type);
+        return -1;
+    }
+    if (pixels[0] != 0xA5A50000U ||
+        pixels[pattern_count - 1U] != 0xA5A50000U + pattern_count - 1U) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D upload verify failed",
+                 pixels[0]);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D upload verify passed",
+             pixels[pattern_count - 1U]);
+    return 0;
+}
+
+static int virtio_create_test_3d_dest(void) {
+    gpu_resource_create_3d_t create3d = {0};
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    create3d.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+    create3d.resource_id = GPU_3D_DEST_RESOURCE_ID;
+    create3d.target = GPU_VIRGL_TARGET_2D;
+    create3d.format = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    create3d.bind = GPU_VIRGL_BIND_RENDER_TARGET;
+    create3d.width = GPU_3D_RESOURCE_WIDTH;
+    create3d.height = GPU_3D_RESOURCE_HEIGHT;
+    create3d.depth = 1U;
+    create3d.array_size = 1U;
+    if (virtio_command(&create3d, sizeof(create3d), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D dest create failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_attach_backing_t attach = {0};
+    attach.header.type = GPU_CMD_RESOURCE_ATTACH_BACKING;
+    attach.resource_id = GPU_3D_DEST_RESOURCE_ID;
+    attach.entries = 1U;
+    attach.address = gpu.test3d_region2.iova;
+    attach.length = GPU_3D_RESOURCE_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&attach, sizeof(attach), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D dest attach failed",
+                 response.type);
+        return -1;
+    }
+    gpu_ctx_resource_t ctx_attach = {0};
+    ctx_attach.header.type = GPU_CMD_CTX_ATTACH_RESOURCE;
+    ctx_attach.header.context_id = GPU_CONTEXT_ID;
+    ctx_attach.resource_id = GPU_3D_DEST_RESOURCE_ID;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&ctx_attach, sizeof(ctx_attach), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D dest ctx attach failed",
+                 response.type);
+        return -1;
+    }
+    return 0;
+}
+
+static int virtio_test_3d_blit(void) {
+    if (virtio_create_test_3d_dest() != 0) return -1;
+    gpu_submit_3d_blit_t blit = {0};
+    u32 *stream = blit.payload;
+    blit.header.type = GPU_CMD_SUBMIT_3D;
+    blit.header.context_id = GPU_CONTEXT_ID;
+    blit.size = 22U * 4U;
+    stream[0] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BLIT, 0U,
+                               GPU_VIRGL_BLIT_SIZE);
+    stream[1] = GPU_VIRGL_BLIT_MASK_RGBA;
+    stream[2] = 0U;
+    stream[3] = 0U;
+    stream[4] = GPU_3D_DEST_RESOURCE_ID;
+    stream[5] = 0U;
+    stream[6] = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    stream[7] = 0U;
+    stream[8] = 0U;
+    stream[9] = 0U;
+    stream[10] = GPU_3D_RESOURCE_WIDTH;
+    stream[11] = GPU_3D_RESOURCE_HEIGHT;
+    stream[12] = 1U;
+    stream[13] = GPU_3D_RESOURCE_ID;
+    stream[14] = 0U;
+    stream[15] = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    stream[16] = 0U;
+    stream[17] = 0U;
+    stream[18] = 0U;
+    stream[19] = GPU_3D_RESOURCE_WIDTH;
+    stream[20] = GPU_3D_RESOURCE_HEIGHT;
+    stream[21] = 1U;
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&blit, sizeof(blit), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blit submit failed",
+                 response.type);
+        return -1;
+    }
+    gpu_transfer_host_3d_t readback = {0};
+    readback.header.type = GPU_CMD_TRANSFER_FROM_HOST_3D;
+    readback.box = (gpu_box_t){.x = 0, .y = 0, .z = 0,
+                               .w = GPU_3D_RESOURCE_WIDTH,
+                               .h = GPU_3D_RESOURCE_HEIGHT, .d = 1U};
+    readback.resource_id = GPU_3D_DEST_RESOURCE_ID;
+    readback.stride = GPU_3D_RESOURCE_WIDTH * 4U;
+    readback.layer_stride = GPU_3D_RESOURCE_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&readback, sizeof(readback), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA ||
+        gpu_dma_sync_range(gpu.test3d_region2.cpu_address,
+                           GPU_3D_RESOURCE_BYTES, DMA_SYNC_FOR_CPU) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blit readback failed",
+                 response.type);
+        return -1;
+    }
+    volatile u32 *pixels = (volatile u32 *)gpu.test3d_region2.cpu_address;
+    u32 pattern_count = GPU_3D_RESOURCE_BYTES / 4U;
+    if (pixels[0] != 0xA5A50000U ||
+        pixels[pattern_count - 1U] != 0xA5A50000U + pattern_count - 1U) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blit verify failed",
+                 pixels[0]);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blit verify passed",
+             pixels[pattern_count - 1U]);
+    return 0;
+}
+
+static const char gpu_3d_vertex_shader[] =
+    "VERT\n"
+    "DCL IN[0]\n"
+    "DCL IN[1]\n"
+    "DCL OUT[0], POSITION\n"
+    "DCL OUT[1], GENERIC[0]\n"
+    "DCL CONST[1][0]\n"
+    "  0: MUL OUT[0], IN[0], CONST[1][0]\n"
+    "  1: MOV OUT[1], IN[1]\n"
+    "  2: END\n";
+
+static const char gpu_3d_fragment_shader[] =
+    "FRAG\n"
+    "DCL IN[0], GENERIC[0], PERSPECTIVE\n"
+    "DCL OUT[0], COLOR\n"
+    "DCL SAMP[0]\n"
+    "DCL SAMP[1]\n"
+    "DCL SVIEW[0], 2D, FLOAT\n"
+    "DCL SVIEW[1], 2D, FLOAT\n"
+    "DCL CONST[1][0]\n"
+    "DCL TEMP[0..2]\n"
+    "  0: TEX TEMP[0], IN[0], SAMP[0], 2D\n"
+    "  1: TEX TEMP[1], IN[0], SAMP[1], 2D\n"
+    "  2: ADD TEMP[2], TEMP[0], TEMP[1]\n"
+    "  3: MUL OUT[0], TEMP[2], CONST[1][0]\n"
+    "  4: END\n";
+
+static int virtio_submit_test_3d_shader(u32 handle, u32 stage,
+                                        const char *text, u32 text_len) {
+    if (text_len > 320U) return -1;
+    gpu_submit_3d_shader_t submit = {0};
+    u32 string_dwords = (text_len + 3U) / 4U;
+    u32 *stream = submit.payload;
+    submit.header.type = GPU_CMD_SUBMIT_3D;
+    submit.header.context_id = GPU_CONTEXT_ID;
+    submit.size = (9U + string_dwords) * 4U;
+    stream[0] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                               GPU_VIRGL_OBJECT_SHADER,
+                               GPU_VIRGL_OBJ_SHADER_HDR_SIZE + string_dwords);
+    stream[1] = handle;
+    stream[2] = stage;
+    stream[3] = text_len;
+    stream[4] = GPU_VIRGL_SHADER_NUM_TOKENS;
+    stream[5] = 0U;
+    u8 *text_bytes = (u8 *)&stream[6];
+    for (u32 i = 0; i < text_len; ++i)
+        text_bytes[i] = (u8)text[i];
+    u32 bind = 6U + string_dwords;
+    stream[bind] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_SHADER, 0U, 2U);
+    stream[bind + 1U] = handle;
+    stream[bind + 2U] = stage;
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&submit, sizeof(submit), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D shader submit failed",
+                 response.type);
+        return -1;
+    }
+    return 0;
+}
+
+static int virtio_test_3d_shaders(void) {
+    if (virtio_submit_test_3d_shader(
+            GPU_VIRGL_VERTEX_SHADER_HANDLE, GPU_VIRGL_SHADER_VERTEX,
+            gpu_3d_vertex_shader, (u32)sizeof(gpu_3d_vertex_shader)) != 0)
+        return -1;
+    if (virtio_submit_test_3d_shader(
+            GPU_VIRGL_FRAGMENT_SHADER_HANDLE, GPU_VIRGL_SHADER_FRAGMENT,
+            gpu_3d_fragment_shader, (u32)sizeof(gpu_3d_fragment_shader)) != 0)
+        return -1;
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D shaders bound",
+             ((u64)GPU_VIRGL_VERTEX_SHADER_HANDLE << 32) |
+             GPU_VIRGL_FRAGMENT_SHADER_HANDLE);
+    return 0;
+}
+
+static int virtio_test_3d_draw(void) {
+    gpu_resource_create_3d_t vertex_create = {0};
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    vertex_create.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+    vertex_create.resource_id = GPU_3D_VERTEX_RESOURCE_ID;
+    vertex_create.target = 0U; /* PIPE_BUFFER */
+    vertex_create.format = GPU_VIRGL_FORMAT_R8_UNORM;
+    vertex_create.bind = GPU_VIRGL_BIND_VERTEX_BUFFER;
+    vertex_create.width = 96U;
+    vertex_create.height = 1U;
+    vertex_create.depth = 1U;
+    vertex_create.array_size = 1U;
+    if (virtio_command(&vertex_create, sizeof(vertex_create), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D vertex buffer create failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_attach_backing_t attach = {0};
+    attach.header.type = GPU_CMD_RESOURCE_ATTACH_BACKING;
+    attach.resource_id = GPU_3D_VERTEX_RESOURCE_ID;
+    attach.entries = 1U;
+    attach.address = gpu.test3d_vertex_region.iova;
+    attach.length = 96U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&attach, sizeof(attach), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D vertex attach failed",
+                 response.type);
+        return -1;
+    }
+    gpu_ctx_resource_t ctx_attach = {0};
+    ctx_attach.header.type = GPU_CMD_CTX_ATTACH_RESOURCE;
+    ctx_attach.header.context_id = GPU_CONTEXT_ID;
+    ctx_attach.resource_id = GPU_3D_VERTEX_RESOURCE_ID;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&ctx_attach, sizeof(ctx_attach), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D vertex ctx attach failed",
+                 response.type);
+        return -1;
+    }
+    volatile u32 *vertices = (volatile u32 *)gpu.test3d_vertex_region.cpu_address;
+    const u32 vertex_data[24] = {
+        0xbf800000U, 0xbf800000U, 0x00000000U, 0x3f800000U,
+        0x00000000U, 0x00000000U, 0x00000000U, 0x00000000U,
+        0x40400000U, 0xbf800000U, 0x00000000U, 0x3f800000U,
+        0x3ffc0fc1U, 0x00000000U, 0x00000000U, 0x00000000U,
+        0xbf800000U, 0x40400000U, 0x00000000U, 0x3f800000U,
+        0x00000000U, 0x40000000U, 0x00000000U, 0x00000000U,
+    };
+    for (u32 i = 0; i < 24U; ++i) vertices[i] = vertex_data[i];
+    if (gpu_dma_sync_range(gpu.test3d_vertex_region.cpu_address, 96U,
+                           DMA_SYNC_FOR_DEVICE) != 0) return -1;
+    gpu_transfer_host_3d_t upload = {0};
+    upload.header.type = GPU_CMD_TRANSFER_TO_HOST_3D;
+    upload.box = (gpu_box_t){.x = 0, .y = 0, .z = 0, .w = 96U,
+                             .h = 1U, .d = 1U};
+    upload.resource_id = GPU_3D_VERTEX_RESOURCE_ID;
+    upload.stride = 96U;
+    upload.layer_stride = 96U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&upload, sizeof(upload), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D vertex upload failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_create_3d_t index_create = {0};
+    index_create.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+    index_create.resource_id = GPU_3D_INDEX_RESOURCE_ID;
+    index_create.target = 0U;
+    index_create.format = GPU_VIRGL_FORMAT_R8_UNORM;
+    index_create.bind = GPU_VIRGL_BIND_INDEX_BUFFER;
+    index_create.width = 12U;
+    index_create.height = 1U;
+    index_create.depth = 1U;
+    index_create.array_size = 1U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&index_create, sizeof(index_create), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D index buffer create failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_attach_backing_t index_attach = {0};
+    index_attach.header.type = GPU_CMD_RESOURCE_ATTACH_BACKING;
+    index_attach.resource_id = GPU_3D_INDEX_RESOURCE_ID;
+    index_attach.entries = 1U;
+    index_attach.address = gpu.test3d_index_region.iova;
+    index_attach.length = 12U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&index_attach, sizeof(index_attach), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D index attach failed",
+                 response.type);
+        return -1;
+    }
+    gpu_ctx_resource_t index_ctx = {0};
+    index_ctx.header.type = GPU_CMD_CTX_ATTACH_RESOURCE;
+    index_ctx.header.context_id = GPU_CONTEXT_ID;
+    index_ctx.resource_id = GPU_3D_INDEX_RESOURCE_ID;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&index_ctx, sizeof(index_ctx), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D index ctx attach failed",
+                 response.type);
+        return -1;
+    }
+    volatile u32 *indices = (volatile u32 *)gpu.test3d_index_region.cpu_address;
+    indices[0] = 0U;
+    indices[1] = 1U;
+    indices[2] = 2U;
+    if (gpu_dma_sync_range(gpu.test3d_index_region.cpu_address, 12U,
+                           DMA_SYNC_FOR_DEVICE) != 0) return -1;
+    gpu_transfer_host_3d_t index_upload = {0};
+    index_upload.header.type = GPU_CMD_TRANSFER_TO_HOST_3D;
+    index_upload.box = (gpu_box_t){.x = 0, .y = 0, .z = 0, .w = 12U,
+                                   .h = 1U, .d = 1U};
+    index_upload.resource_id = GPU_3D_INDEX_RESOURCE_ID;
+    index_upload.stride = 12U;
+    index_upload.layer_stride = 12U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&index_upload, sizeof(index_upload), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D index upload failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_create_3d_t texture_create = {0};
+    texture_create.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+    texture_create.resource_id = GPU_3D_TEXTURE_RESOURCE_ID;
+    texture_create.target = GPU_VIRGL_TARGET_2D;
+    texture_create.format = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    texture_create.bind = GPU_VIRGL_BIND_SAMPLER_VIEW;
+    texture_create.width = GPU_3D_TEXTURE_WIDTH;
+    texture_create.height = GPU_3D_TEXTURE_HEIGHT;
+    texture_create.depth = 1U;
+    texture_create.array_size = 1U;
+    texture_create.last_level = 1U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture_create, sizeof(texture_create), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D texture create failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_attach_backing_t texture_attach = {0};
+    texture_attach.header.type = GPU_CMD_RESOURCE_ATTACH_BACKING;
+    texture_attach.resource_id = GPU_3D_TEXTURE_RESOURCE_ID;
+    texture_attach.entries = 1U;
+    texture_attach.address = gpu.test3d_texture_region.iova;
+    texture_attach.length = GPU_3D_TEXTURE_TOTAL_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture_attach, sizeof(texture_attach), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D texture attach failed",
+                 response.type);
+        return -1;
+    }
+    gpu_ctx_resource_t texture_ctx = {0};
+    texture_ctx.header.type = GPU_CMD_CTX_ATTACH_RESOURCE;
+    texture_ctx.header.context_id = GPU_CONTEXT_ID;
+    texture_ctx.resource_id = GPU_3D_TEXTURE_RESOURCE_ID;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture_ctx, sizeof(texture_ctx), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D texture ctx attach failed",
+                 response.type);
+        return -1;
+    }
+    volatile u32 *tex_pixels = (volatile u32 *)gpu.test3d_texture_region.cpu_address;
+    for (u32 y = 0; y < GPU_3D_TEXTURE_HEIGHT; ++y) {
+        for (u32 x = 0; x < GPU_3D_TEXTURE_WIDTH; ++x) {
+            tex_pixels[y * GPU_3D_TEXTURE_WIDTH + x] =
+                x < GPU_3D_TEXTURE_WIDTH / 2U ? 0xFFFF0000U : 0xFF0000FFU;
+        }
+    }
+    volatile u32 *mip1_pixels =
+        (volatile u32 *)(gpu.test3d_texture_region.cpu_address +
+                         GPU_3D_TEXTURE_LEVEL0_BYTES);
+    for (u32 i = 0; i < GPU_3D_RESOURCE_BYTES / 4U; ++i)
+        mip1_pixels[i] = 0xFF00FF00U;
+    if (gpu_dma_sync_range(gpu.test3d_texture_region.cpu_address,
+                           GPU_3D_TEXTURE_TOTAL_BYTES,
+                           DMA_SYNC_FOR_DEVICE) != 0)
+        return -1;
+    gpu_transfer_host_3d_t texture_upload = {0};
+    texture_upload.header.type = GPU_CMD_TRANSFER_TO_HOST_3D;
+    texture_upload.box = (gpu_box_t){.x = 0, .y = 0, .z = 0,
+                                     .w = GPU_3D_TEXTURE_WIDTH,
+                                     .h = GPU_3D_TEXTURE_HEIGHT, .d = 1U};
+    texture_upload.resource_id = GPU_3D_TEXTURE_RESOURCE_ID;
+    texture_upload.stride = GPU_3D_TEXTURE_WIDTH * 4U;
+    texture_upload.layer_stride = GPU_3D_TEXTURE_LEVEL0_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture_upload, sizeof(texture_upload), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D texture upload failed",
+                 response.type);
+        return -1;
+    }
+    gpu_transfer_host_3d_t texture_upload_mip1 = {0};
+    texture_upload_mip1.header.type = GPU_CMD_TRANSFER_TO_HOST_3D;
+    texture_upload_mip1.box = (gpu_box_t){.x = 0, .y = 0, .z = 0,
+                                          .w = GPU_3D_RESOURCE_WIDTH,
+                                          .h = GPU_3D_RESOURCE_HEIGHT, .d = 1U};
+    texture_upload_mip1.offset = GPU_3D_TEXTURE_LEVEL0_BYTES;
+    texture_upload_mip1.resource_id = GPU_3D_TEXTURE_RESOURCE_ID;
+    texture_upload_mip1.level = 1U;
+    texture_upload_mip1.stride = GPU_3D_RESOURCE_WIDTH * 4U;
+    texture_upload_mip1.layer_stride = GPU_3D_TEXTURE_LEVEL1_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture_upload_mip1, sizeof(texture_upload_mip1),
+                       &response, sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D texture mip1 upload failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_create_3d_t texture2_create = {0};
+    texture2_create.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+    texture2_create.resource_id = GPU_3D_TEXTURE2_RESOURCE_ID;
+    texture2_create.target = GPU_VIRGL_TARGET_2D;
+    texture2_create.format = GPU_VIRGL_FORMAT_R8G8B8A8_UNORM;
+    texture2_create.bind = GPU_VIRGL_BIND_SAMPLER_VIEW;
+    texture2_create.width = GPU_3D_RESOURCE_WIDTH;
+    texture2_create.height = GPU_3D_RESOURCE_HEIGHT;
+    texture2_create.depth = 1U;
+    texture2_create.array_size = 1U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture2_create, sizeof(texture2_create), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D texture2 create failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_attach_backing_t texture2_attach = {0};
+    texture2_attach.header.type = GPU_CMD_RESOURCE_ATTACH_BACKING;
+    texture2_attach.resource_id = GPU_3D_TEXTURE2_RESOURCE_ID;
+    texture2_attach.entries = 1U;
+    texture2_attach.address = gpu.test3d_texture2_region.iova;
+    texture2_attach.length = GPU_3D_RESOURCE_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture2_attach, sizeof(texture2_attach), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D texture2 attach failed",
+                 response.type);
+        return -1;
+    }
+    gpu_ctx_resource_t texture2_ctx = {0};
+    texture2_ctx.header.type = GPU_CMD_CTX_ATTACH_RESOURCE;
+    texture2_ctx.header.context_id = GPU_CONTEXT_ID;
+    texture2_ctx.resource_id = GPU_3D_TEXTURE2_RESOURCE_ID;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture2_ctx, sizeof(texture2_ctx), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D texture2 ctx attach failed",
+                 response.type);
+        return -1;
+    }
+    volatile u32 *tex2_pixels =
+        (volatile u32 *)gpu.test3d_texture2_region.cpu_address;
+    for (u32 i = 0; i < GPU_3D_RESOURCE_BYTES / 4U; ++i)
+        tex2_pixels[i] = 0xFF0080FFU;
+    if (gpu_dma_sync_range(gpu.test3d_texture2_region.cpu_address,
+                           GPU_3D_RESOURCE_BYTES, DMA_SYNC_FOR_DEVICE) != 0)
+        return -1;
+    gpu_transfer_host_3d_t texture2_upload = {0};
+    texture2_upload.header.type = GPU_CMD_TRANSFER_TO_HOST_3D;
+    texture2_upload.box = (gpu_box_t){.x = 0, .y = 0, .z = 0,
+                                      .w = GPU_3D_RESOURCE_WIDTH,
+                                      .h = GPU_3D_RESOURCE_HEIGHT, .d = 1U};
+    texture2_upload.resource_id = GPU_3D_TEXTURE2_RESOURCE_ID;
+    texture2_upload.stride = GPU_3D_RESOURCE_WIDTH * 4U;
+    texture2_upload.layer_stride = GPU_3D_RESOURCE_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&texture2_upload, sizeof(texture2_upload), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D texture2 upload failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_create_3d_t uniform_create = {0};
+    uniform_create.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+    uniform_create.resource_id = GPU_3D_UNIFORM_RESOURCE_ID;
+    uniform_create.target = 0U;
+    uniform_create.format = GPU_VIRGL_FORMAT_R8_UNORM;
+    uniform_create.bind = GPU_VIRGL_BIND_CONSTANT_BUFFER;
+    uniform_create.width = 16U;
+    uniform_create.height = 1U;
+    uniform_create.depth = 1U;
+    uniform_create.array_size = 1U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&uniform_create, sizeof(uniform_create), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D uniform create failed",
+                 response.type);
+        return -1;
+    }
+    gpu_resource_attach_backing_t uniform_attach = {0};
+    uniform_attach.header.type = GPU_CMD_RESOURCE_ATTACH_BACKING;
+    uniform_attach.resource_id = GPU_3D_UNIFORM_RESOURCE_ID;
+    uniform_attach.entries = 1U;
+    uniform_attach.address = gpu.test3d_uniform_region.iova;
+    uniform_attach.length = 16U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&uniform_attach, sizeof(uniform_attach), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D uniform attach failed",
+                 response.type);
+        return -1;
+    }
+    gpu_ctx_resource_t uniform_ctx = {0};
+    uniform_ctx.header.type = GPU_CMD_CTX_ATTACH_RESOURCE;
+    uniform_ctx.header.context_id = GPU_CONTEXT_ID;
+    uniform_ctx.resource_id = GPU_3D_UNIFORM_RESOURCE_ID;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&uniform_ctx, sizeof(uniform_ctx), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D uniform ctx attach failed",
+                 response.type);
+        return -1;
+    }
+    volatile u32 *uniform = (volatile u32 *)gpu.test3d_uniform_region.cpu_address;
+    uniform[0] = 0x3f000000U;
+    uniform[1] = 0x3f000000U;
+    uniform[2] = 0x3f000000U;
+    uniform[3] = 0x3f800000U;
+    if (gpu_dma_sync_range(gpu.test3d_uniform_region.cpu_address, 16U,
+                           DMA_SYNC_FOR_DEVICE) != 0) return -1;
+    gpu_transfer_host_3d_t uniform_upload = {0};
+    uniform_upload.header.type = GPU_CMD_TRANSFER_TO_HOST_3D;
+    uniform_upload.box = (gpu_box_t){.x = 0, .y = 0, .z = 0, .w = 16U,
+                                     .h = 1U, .d = 1U};
+    uniform_upload.resource_id = GPU_3D_UNIFORM_RESOURCE_ID;
+    uniform_upload.stride = 16U;
+    uniform_upload.layer_stride = 16U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&uniform_upload, sizeof(uniform_upload), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D uniform upload failed",
+                 response.type);
+        return -1;
+    }
+    gpu_submit_3d_draw_t draw = {0};
+    u32 *stream = draw.payload;
+    u32 pos = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_RASTERIZER,
+                                   GPU_VIRGL_OBJ_RASTERIZER_SIZE);
+    stream[pos++] = GPU_VIRGL_RASTERIZER_HANDLE;
+    stream[pos++] = GPU_VIRGL_RS_S0_DEFAULT;
+    stream[pos++] = 0x3f800000U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0x3f800000U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_OBJECT,
+                                   GPU_VIRGL_OBJECT_RASTERIZER, 1U);
+    stream[pos++] = GPU_VIRGL_RASTERIZER_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_DSA,
+                                   GPU_VIRGL_OBJ_DSA_SIZE);
+    stream[pos++] = GPU_VIRGL_DSA_HANDLE;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_OBJECT,
+                                   GPU_VIRGL_OBJECT_DSA, 1U);
+    stream[pos++] = GPU_VIRGL_DSA_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_BLEND,
+                                   GPU_VIRGL_OBJ_BLEND_SIZE);
+    stream[pos++] = GPU_VIRGL_BLEND_HANDLE;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0x7E102E71U;
+    for (u32 i = 1U; i < 8U; ++i)
+        stream[pos++] = GPU_VIRGL_BLEND_COLORMASK_RGBA;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_OBJECT,
+                                   GPU_VIRGL_OBJECT_BLEND, 1U);
+    stream[pos++] = GPU_VIRGL_BLEND_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_BLEND_COLOR, 0U,
+                                   GPU_VIRGL_SET_BLEND_COLOR_SIZE);
+    stream[pos++] = 0x3e800000U;
+    stream[pos++] = 0x3f000000U;
+    stream[pos++] = 0x3f400000U;
+    stream[pos++] = 0x3f000000U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_SAMPLER_VIEW,
+                                   GPU_VIRGL_OBJ_SAMPLER_VIEW_SIZE);
+    stream[pos++] = GPU_VIRGL_SAMPLER_VIEW_HANDLE;
+    stream[pos++] = GPU_3D_TEXTURE_RESOURCE_ID;
+    stream[pos++] = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U | (1U << 8U);
+    stream[pos++] = GPU_VIRGL_SAMPLER_VIEW_SWIZZLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_SAMPLER_STATE,
+                                   GPU_VIRGL_OBJ_SAMPLER_STATE_SIZE);
+    stream[pos++] = GPU_VIRGL_SAMPLER_STATE_HANDLE;
+    stream[pos++] = 0x2A00U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0x447A0000U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_SAMPLER_VIEWS, 0U,
+                                   GPU_VIRGL_SET_SAMPLER_VIEWS_SIZE);
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_SAMPLER_VIEW_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_SAMPLER_STATES, 0U,
+                                   GPU_VIRGL_BIND_SAMPLER_STATES_SIZE);
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_SAMPLER_STATE_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_SAMPLER_VIEW,
+                                   GPU_VIRGL_OBJ_SAMPLER_VIEW_SIZE);
+    stream[pos++] = GPU_VIRGL_SAMPLER_VIEW_HANDLE2;
+    stream[pos++] = GPU_3D_TEXTURE2_RESOURCE_ID;
+    stream[pos++] = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_SAMPLER_VIEW_SWIZZLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_SAMPLER_STATE,
+                                   GPU_VIRGL_OBJ_SAMPLER_STATE_SIZE);
+    stream[pos++] = GPU_VIRGL_SAMPLER_STATE_HANDLE2;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_SAMPLER_VIEWS, 0U,
+                                   GPU_VIRGL_SET_SAMPLER_VIEWS_SIZE);
+    stream[pos++] = 1U;
+    stream[pos++] = 1U;
+    stream[pos++] = GPU_VIRGL_SAMPLER_VIEW_HANDLE2;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_SAMPLER_STATES, 0U,
+                                   GPU_VIRGL_BIND_SAMPLER_STATES_SIZE);
+    stream[pos++] = 1U;
+    stream[pos++] = 1U;
+    stream[pos++] = GPU_VIRGL_SAMPLER_STATE_HANDLE2;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_UNIFORM_BUFFER, 0U,
+                                   GPU_VIRGL_SET_UNIFORM_BUFFER_SIZE);
+    stream[pos++] = 0U;
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = 16U;
+    stream[pos++] = GPU_3D_UNIFORM_RESOURCE_ID;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_UNIFORM_BUFFER, 0U,
+                                   GPU_VIRGL_SET_UNIFORM_BUFFER_SIZE);
+    stream[pos++] = 1U;
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = 16U;
+    stream[pos++] = GPU_3D_UNIFORM_RESOURCE_ID;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_VERTEX_ELEMENTS,
+                                   GPU_VIRGL_OBJ_VERTEX_ELEMENTS_SIZE(2U));
+    stream[pos++] = GPU_VIRGL_VERTEX_ELEMENTS_HANDLE;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_FORMAT_R32G32B32A32_FLOAT;
+    stream[pos++] = 16U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_FORMAT_R32G32_FLOAT;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_OBJECT,
+                                   GPU_VIRGL_OBJECT_VERTEX_ELEMENTS, 1U);
+    stream[pos++] = GPU_VIRGL_VERTEX_ELEMENTS_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_VERTEX_BUFFERS, 0U,
+                                   GPU_VIRGL_SET_VERTEX_BUFFERS_SIZE(1U));
+    stream[pos++] = GPU_VIRGL_VERTEX_RESOURCE_STRIDE;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_3D_VERTEX_RESOURCE_ID;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_INDEX_BUFFER, 0U,
+                                   GPU_VIRGL_SET_INDEX_BUFFER_SIZE);
+    stream[pos++] = GPU_3D_INDEX_RESOURCE_ID;
+    stream[pos++] = 4U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_VIEWPORT_STATE, 0U,
+                                   GPU_VIRGL_SET_VIEWPORT_SIZE);
+    stream[pos++] = 0U;
+    stream[pos++] = 0x41800000U;
+    stream[pos++] = 0x42000000U;
+    stream[pos++] = 0x3f000000U;
+    stream[pos++] = 0x41800000U;
+    stream[pos++] = 0x42000000U;
+    stream[pos++] = 0x3f000000U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_SCISSOR_STATE, 0U,
+                                   GPU_VIRGL_SET_SCISSOR_SIZE);
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 40U | (64U << 16U);
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_DRAW_VBO, 0U,
+                                   GPU_VIRGL_DRAW_VBO_SIZE);
+    stream[pos++] = 0U;
+    stream[pos++] = 3U;
+    stream[pos++] = GPU_VIRGL_TRIANGLES;
+    stream[pos++] = 1U;
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0xffffffffU;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_RASTERIZER,
+                                   GPU_VIRGL_OBJ_RASTERIZER_SIZE);
+    stream[pos++] = GPU_VIRGL_RASTERIZER_CULL_HANDLE;
+    stream[pos++] = GPU_VIRGL_RS_S0_DEFAULT | (2U << 8U);
+    stream[pos++] = 0x3f800000U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0x3f800000U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_OBJECT,
+                                   GPU_VIRGL_OBJECT_RASTERIZER, 1U);
+    stream[pos++] = GPU_VIRGL_RASTERIZER_CULL_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_DRAW_VBO, 0U,
+                                   GPU_VIRGL_DRAW_VBO_SIZE);
+    stream[pos++] = 0U;
+    stream[pos++] = 3U;
+    stream[pos++] = GPU_VIRGL_TRIANGLES;
+    stream[pos++] = 1U;
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0xffffffffU;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_CREATE_OBJECT,
+                                   GPU_VIRGL_OBJECT_DSA,
+                                   GPU_VIRGL_OBJ_DSA_SIZE);
+    stream[pos++] = GPU_VIRGL_DSA_ALPHA_HANDLE;
+    stream[pos++] = 0xF00U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0x3f800000U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_OBJECT,
+                                   GPU_VIRGL_OBJECT_RASTERIZER, 1U);
+    stream[pos++] = GPU_VIRGL_RASTERIZER_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_BIND_OBJECT,
+                                   GPU_VIRGL_OBJECT_DSA, 1U);
+    stream[pos++] = GPU_VIRGL_DSA_ALPHA_HANDLE;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_DRAW_VBO, 0U,
+                                   GPU_VIRGL_DRAW_VBO_SIZE);
+    stream[pos++] = 0U;
+    stream[pos++] = 3U;
+    stream[pos++] = GPU_VIRGL_TRIANGLES;
+    stream[pos++] = 1U;
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0xffffffffU;
+    stream[pos++] = 0U;
+    draw.header.type = GPU_CMD_SUBMIT_3D;
+    draw.header.context_id = GPU_CONTEXT_ID;
+    draw.size = pos * 4U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&draw, sizeof(draw), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D draw submit failed",
+                 response.type);
+        return -1;
+    }
+    gpu_transfer_host_3d_t readback = {0};
+    readback.header.type = GPU_CMD_TRANSFER_FROM_HOST_3D;
+    readback.box = (gpu_box_t){.x = 0, .y = 0, .z = 0,
+                               .w = GPU_3D_RESOURCE_WIDTH,
+                               .h = GPU_3D_RESOURCE_HEIGHT, .d = 1U};
+    readback.resource_id = GPU_3D_RESOURCE_ID;
+    readback.stride = GPU_3D_RESOURCE_WIDTH * 4U;
+    readback.layer_stride = GPU_3D_RESOURCE_BYTES;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&readback, sizeof(readback), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA ||
+        gpu_dma_sync_range(gpu.test3d_region.cpu_address,
+                           GPU_3D_RESOURCE_BYTES, DMA_SYNC_FOR_CPU) != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D draw readback failed",
+                 response.type);
+        return -1;
+    }
+    volatile u32 *pixels = (volatile u32 *)gpu.test3d_region.cpu_address;
+    u32 left = pixels[(32U * GPU_3D_RESOURCE_WIDTH) + 16U];
+    u32 right = pixels[(32U * GPU_3D_RESOURCE_WIDTH) + 48U];
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D draw left pixel", left);
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D draw right pixel", right);
+    u32 center = pixels[(32U * GPU_3D_RESOURCE_WIDTH) + 32U];
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D draw center pixel", center);
+    u32 left_red = (left >> 16U) & 0xffU;
+    u32 left_green = (left >> 8U) & 0xffU;
+    u32 left_blue = left & 0xffU;
+    u32 left_alpha = (left >> 24U) & 0xffU;
+    if (left_alpha < 230U || left_alpha > 234U ||
+        left_red < 145U || left_red > 151U ||
+        left_green < 142U || left_green > 148U ||
+        left_blue < 0U || left_blue > 3U ||
+        center != 0xA5A50820U ||
+        right != 0xA5A50830U) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D draw verify failed",
+                 right);
+        return -1;
+    }
+    u32 corner = pixels[(60U * GPU_3D_RESOURCE_WIDTH) + 60U];
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D draw corner pixel", corner);
+    if (corner != 0xA5A50F3CU) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D vertex transform verify failed",
+                 corner);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D alpha test pass passed", 0U);
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D draw verify passed", center);
+    return 0;
+}
+
+static int virtio_test_3d_negative(void) {
+    gpu_resource_create_3d_t invalid_create = {0};
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    invalid_create.header.type = GPU_CMD_RESOURCE_CREATE_3D;
+    invalid_create.resource_id = 0U;
+    invalid_create.target = GPU_VIRGL_TARGET_2D;
+    invalid_create.format = GPU_VIRGL_FORMAT_B8G8R8A8_UNORM;
+    invalid_create.bind = GPU_VIRGL_BIND_RENDER_TARGET;
+    invalid_create.width = GPU_3D_RESOURCE_WIDTH;
+    invalid_create.height = GPU_3D_RESOURCE_HEIGHT;
+    invalid_create.depth = 1U;
+    invalid_create.array_size = 1U;
+    if (virtio_command(&invalid_create, sizeof(invalid_create), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response)) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D invalid command transport failed",
+                 0U);
+        return -1;
+    }
+    if (response.type == GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D invalid resource accepted",
+                 0U);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D invalid resource rejected",
+             response.type);
+    return 0;
+}
+
+static int virtio_destroy_test_3d_objects(void) {
+    gpu_submit_3d_draw_t submit = {0};
+    u32 *stream = submit.payload;
+    u32 pos = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_VERTEX_BUFFERS, 0U, 0U);
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_INDEX_BUFFER, 0U, 1U);
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_UNIFORM_BUFFER, 0U,
+                                   GPU_VIRGL_SET_UNIFORM_BUFFER_SIZE);
+    stream[pos++] = 0U;
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_SET_UNIFORM_BUFFER, 0U,
+                                   GPU_VIRGL_SET_UNIFORM_BUFFER_SIZE);
+    stream[pos++] = 1U;
+    stream[pos++] = 1U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    stream[pos++] = 0U;
+    const u32 objects[12][2] = {
+        {GPU_VIRGL_OBJECT_SAMPLER_VIEW, GPU_VIRGL_SAMPLER_VIEW_HANDLE2},
+        {GPU_VIRGL_OBJECT_SAMPLER_STATE, GPU_VIRGL_SAMPLER_STATE_HANDLE2},
+        {GPU_VIRGL_OBJECT_SAMPLER_VIEW, GPU_VIRGL_SAMPLER_VIEW_HANDLE},
+        {GPU_VIRGL_OBJECT_SAMPLER_STATE, GPU_VIRGL_SAMPLER_STATE_HANDLE},
+        {GPU_VIRGL_OBJECT_SHADER, GPU_VIRGL_FRAGMENT_SHADER_HANDLE},
+        {GPU_VIRGL_OBJECT_SHADER, GPU_VIRGL_VERTEX_SHADER_HANDLE},
+        {GPU_VIRGL_OBJECT_VERTEX_ELEMENTS, GPU_VIRGL_VERTEX_ELEMENTS_HANDLE},
+        {GPU_VIRGL_OBJECT_RASTERIZER, GPU_VIRGL_RASTERIZER_HANDLE},
+        {GPU_VIRGL_OBJECT_RASTERIZER, GPU_VIRGL_RASTERIZER_CULL_HANDLE},
+        {GPU_VIRGL_OBJECT_DSA, GPU_VIRGL_DSA_HANDLE},
+        {GPU_VIRGL_OBJECT_DSA, GPU_VIRGL_DSA_ALPHA_HANDLE},
+        {GPU_VIRGL_OBJECT_BLEND, GPU_VIRGL_BLEND_HANDLE},
+    };
+    for (u32 i = 0; i < 12U; ++i) {
+        stream[pos++] = GPU_VIRGL_CMD0(GPU_VIRGL_CCMD_DESTROY_OBJECT,
+                                       objects[i][0], 1U);
+        stream[pos++] = objects[i][1];
+    }
+    submit.header.type = GPU_CMD_SUBMIT_3D;
+    submit.header.context_id = GPU_CONTEXT_ID;
+    submit.size = pos * 4U;
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&submit, sizeof(submit), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D object destroy failed",
+                 response.type);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D object cleanup passed", 12U);
+    return 0;
+}
+
+static int virtio_cleanup_test_3d_resource(void) {
+    if (virtio_destroy_test_3d_objects() != 0) return -1;
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D resource cleanup passed", 0U);
+    return 0;
+}
+
+static int virtio_cleanup_test_3d_context(void) {
+    gpu_ctrl_header_t destroy_context = {0};
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    destroy_context.type = GPU_CMD_CTX_DESTROY;
+    destroy_context.context_id = GPU_CONTEXT_ID;
+    if (virtio_command(&destroy_context, sizeof(destroy_context), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D context destroy failed",
+                 response.type);
+        return -1;
+    }
+    gpu.context_created = 0U;
+    gpu_ctx_create_t recreate = {0};
+    recreate.header.type = GPU_CMD_CTX_CREATE;
+    recreate.header.context_id = GPU_CONTEXT_ID;
+    recreate.nlen = 0U;
+    response = (gpu_ctrl_header_t){0};
+    if (virtio_command(&recreate, sizeof(recreate), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D context recreate failed",
+                 response.type);
+        return -1;
+    }
+    gpu.context_created = 1U;
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D context cleanup passed",
+             GPU_CONTEXT_ID);
+    return 0;
 }
 
 static int virtio_create_surface(void) {
@@ -1116,22 +2748,40 @@ static int virtio_transfer_and_flush(u32 resource_id, u32 width, u32 height,
                                     u32 pitch, u64 frame_bytes) {
     gpu_rect_t full = {.x = 0, .y = 0, .width = width,
                        .height = height};
-    gpu_transfer_2d_t transfer = {
-        .header.type = GPU_CMD_TRANSFER_TO_HOST_2D,
-        .rect = full,
-        .offset = 0,
-        .resource_id = resource_id,
-    };
     gpu_ctrl_header_t response = {0};
     u32 response_bytes = 0;
     if (frame_bytes > gpu.frame_region.length || pitch < width * 4U ||
         gpu_dma_sync_range(gpu.frame_region.cpu_address, frame_bytes,
-                           DMA_SYNC_FOR_DEVICE) != 0 ||
-        virtio_command(&transfer, sizeof(transfer), &response,
-                       sizeof(response), &response_bytes) != 0 ||
-        response_bytes < sizeof(response) ||
-        response.type != GPU_RESP_OK_NODATA)
+                           DMA_SYNC_FOR_DEVICE) != 0)
         return -1;
+    if (gpu.virgl_enabled) {
+        gpu_transfer_host_3d_t transfer = {
+            .header.type = GPU_CMD_TRANSFER_TO_HOST_3D,
+            .box = {.x = 0, .y = 0, .z = 0, .w = width, .h = height, .d = 1},
+            .offset = 0,
+            .resource_id = resource_id,
+            .level = 0,
+            .stride = pitch,
+            .layer_stride = (u32)frame_bytes,
+        };
+        if (virtio_command(&transfer, sizeof(transfer), &response,
+                           sizeof(response), &response_bytes) != 0 ||
+            response_bytes < sizeof(response) ||
+            response.type != GPU_RESP_OK_NODATA)
+            return -1;
+    } else {
+        gpu_transfer_2d_t transfer = {
+            .header.type = GPU_CMD_TRANSFER_TO_HOST_2D,
+            .rect = full,
+            .offset = 0,
+            .resource_id = resource_id,
+        };
+        if (virtio_command(&transfer, sizeof(transfer), &response,
+                           sizeof(response), &response_bytes) != 0 ||
+            response_bytes < sizeof(response) ||
+            response.type != GPU_RESP_OK_NODATA)
+            return -1;
+    }
     gpu_resource_flush_t flush = {
         .header.type = GPU_CMD_RESOURCE_FLUSH,
         .rect = full,
@@ -1306,6 +2956,9 @@ rollback:
 
 static int gpu_present_request(ipc_msg_t *request) {
     if (!request || !gpu.connected || !gpu.current_resource_id) return -1;
+    if (!gpu.first_present_logged)
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: present request entered",
+                 ((u64)gpu.width << 32) | gpu.height);
     uint64_t dimensions = request->data[0];
     uint64_t metadata = request->data[2];
     uint32_t width = os_gpu_output_width(dimensions);
@@ -1324,6 +2977,9 @@ static int gpu_present_request(ipc_msg_t *request) {
         gpu.pitch < width * 4U || stride < width * 4U ||
         height > UINT64_MAX / stride)
         return -1;
+    if (!gpu.first_present_logged)
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: present validation passed",
+                 ((u64)gpu.width << 32) | gpu.height);
     u64 source_bytes = (u64)height * stride;
     u64 pages = syscall1(SYS_MEMOBJ_GET_PAGES,
                          (u64)(u32)request->cap_handle);
@@ -1332,6 +2988,8 @@ static int gpu_present_request(ipc_msg_t *request) {
         syscall3(SYS_MEMOBJ_MAP, (u64)(u32)request->cap_handle,
                  GPU_FRAME_SOURCE_VIRT, 0) != 0)
         return -1;
+    if (!gpu.first_present_logged)
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: present map passed", pages);
     const u8 *source = (const u8 *)(uintptr_t)GPU_FRAME_SOURCE_VIRT;
     u8 *destination = (u8 *)gpu.frame_region.cpu_address;
     u32 row_bytes = width * 4U;
@@ -1347,14 +3005,26 @@ static int gpu_present_request(ipc_msg_t *request) {
                                  (u64)(u32)request->cap_handle,
                                  GPU_FRAME_SOURCE_VIRT);
     if (unmap_rc != 0) return -1;
+    if (!gpu.first_present_logged)
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: present unmap passed", 0U);
     if (virtio_transfer_and_flush(gpu.current_resource_id, gpu.width,
                                   gpu.height, gpu.pitch,
-                                  gpu.frame_bytes) != 0)
+                                  gpu.frame_bytes) != 0) {
+        if (!gpu.first_present_logged)
+            syscall2(SYS_DEBUG_U64,
+                     (u64)"virtio-gpu: present transfer failed",
+                     ((u64)gpu.width << 32) | gpu.height);
         return -1;
+    }
     if (!gpu.scanout_selected &&
         virtio_select_scanout(gpu.current_resource_id, gpu.width,
-                              gpu.height) != 0)
+                              gpu.height) != 0) {
+        if (!gpu.first_present_logged)
+            syscall2(SYS_DEBUG_U64,
+                     (u64)"virtio-gpu: present scanout failed",
+                     ((u64)gpu.width << 32) | gpu.height);
         return -1;
+    }
     if (!gpu.first_present_logged) {
         gpu.first_present_logged = 1U;
         syscall2(SYS_DEBUG_U64,
@@ -1469,11 +3139,19 @@ static int virtio_enable_device(void) {
         !(features_high & (1U << (VIRTIO_F_ACCESS_PLATFORM - 32U))))
         return -1;
 
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: features low", features_low);
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: features high", features_high);
     u32 selected_features_low = 0U;
     if (features_low & (1U << VIRTIO_GPU_F_EDID)) {
         selected_features_low |= 1U << VIRTIO_GPU_F_EDID;
         gpu.edid_enabled = 1U;
     }
+    if (features_low & (1U << VIRTIO_GPU_F_VIRGL)) {
+        selected_features_low |= 1U << VIRTIO_GPU_F_VIRGL;
+        gpu.virgl_enabled = 1U;
+    }
+    if (features_low & (1U << VIRTIO_GPU_F_CONTEXT_INIT))
+        gpu.context_init_supported = 1U;
 
     mmio_write32((volatile u32 *)(common + 8U), 0U);
     mmio_write32((volatile u32 *)(common + 12U), selected_features_low);
@@ -1559,9 +3237,21 @@ static int virtio_gpu_start(void) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: EDID mode request failed", 0U);
         return -1;
     }
+    if (virtio_reserve_3d_test_buffers() != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D reservation failed", 0U);
+        return -1;
+    }
+    if (virtio_create_3d_context() != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D setup failed", 0U);
+        return -1;
+    }
     if (virtio_create_surface() != 0) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: surface setup failed", 0U);
         return -1;
+    }
+    if (gpu.virgl_enabled) {
+        gpu.pending_3d_cleanup = 1U;
+        gpu.pending_3d_context_cleanup = 1U;
     }
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 2D control queue ready",
              ((u64)gpu.width << 32) | gpu.height);
@@ -1731,6 +3421,25 @@ void _start(void) {
         if (syscall2(SYS_EP_REPLY, GPU_ENDPOINT_CAP,
                      (u64)(uintptr_t)&request) != 0)
             syscall1(SYS_YIELD, 0U);
+        if (gpu.pending_3d_cleanup && gpu.first_present_logged) {
+            gpu.pending_3d_cleanup = 0U;
+            if (gpu_ready) {
+                int cleanup_failed = 0;
+                if (virtio_test_3d_clear() != 0) cleanup_failed = 1;
+                if (virtio_test_3d_upload() != 0) cleanup_failed = 1;
+                if (virtio_test_3d_blit() != 0) cleanup_failed = 1;
+                if (virtio_test_3d_shaders() != 0) cleanup_failed = 1;
+                if (virtio_test_3d_draw() != 0) cleanup_failed = 1;
+                if (virtio_test_3d_negative() != 0) cleanup_failed = 1;
+                if (virtio_cleanup_test_3d_resource() != 0) cleanup_failed = 1;
+                if (cleanup_failed) gpu.provider_failed = 1U;
+            }
+        }
+        if (gpu.pending_3d_context_cleanup && gpu.first_present_logged) {
+            gpu.pending_3d_context_cleanup = 0U;
+            if (gpu_ready && virtio_cleanup_test_3d_context() != 0)
+                gpu.provider_failed = 1U;
+        }
     }
 }
 

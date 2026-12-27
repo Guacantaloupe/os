@@ -48,6 +48,19 @@ void vmm_kernel_stack_free(void *base, uint64_t size);
 void vmm_kernel_stack_invalidate_local(void *base, uint64_t size);
 int vmm_kernel_stack_guard_fault(void *base, uint64_t size, uint64_t address);
 
+#if defined(__x86_64__)
+/* Trusted kernel-module stage-1 mapping arena. These helpers are only for the
+ * single-CPU, trusted-image test loader; they are not exposed to user mode.
+ * The range is supervisor-only and lies within +/-2 GiB of the kernel image
+ * so x86-64 PC32/PLT32 relocations can reach kernel ABI adapters. */
+#define VMM_KERNEL_MODULE_BASE 0xFFFFFFFFC0000000ULL
+#define VMM_KERNEL_MODULE_LIMIT (VMM_KERNEL_MODULE_BASE + 0x01000000ULL)
+int vmm_map_kernel_module_range(uint64_t virt, uint64_t phys, uint64_t pages);
+int vmm_protect_kernel_module_range(uint64_t virt, uint64_t pages,
+                                    int writable, int executable);
+int vmm_unmap_kernel_module_range(uint64_t virt, uint64_t pages);
+#endif
+
 /* Address spaces: a new PML4 sharing the kernel half of the boot address
  * space, with an empty user half. */
 uint64_t vmm_kernel_pml4(void);

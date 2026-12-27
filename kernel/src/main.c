@@ -14,6 +14,10 @@
 #include "arch/x86_64/rtc.h"
 #include "arch/x86_64/x86_compat.h"
 #include "arch/x86_64/linux_layout_selftest.h"
+#include "arch/x86_64/windows_sys_kernel_stage1.h"
+#ifdef OS_LINUX_KO_KERNEL_STAGE1
+#include "drivers/linux_ko_kernel_stage1.h"
+#endif
 #include "drivers/manager.h"
 #include "drivers/manifest.h"
 #include "display/framebuffer.h"
@@ -2695,6 +2699,14 @@ void kmain(void) {
     }
     if (acpica_init() != 0)
         kprintf("acpica: unavailable; keeping validated early ACPI parser\n");
+#ifdef OS_LINUX_KO_KERNEL_STAGE1
+    /* Stage 1 maps transient supervisor pages without a cross-CPU TLB
+     * shootdown; run before any application processor is online. */
+    (void)linux_ko_kernel_stage1_selftest();
+#endif
+    /* The Windows stage-1 loader shares the transient single-CPU supervisor
+     * mapping arena; run before any application processor is online. */
+    windows_sys_kernel_stage1_boot_selftest();
     smp_start_aps(); /* bring all APs online before spawning work */
     driver_portio_sandbox_selftest();
     x86_compat_selftest();
