@@ -1,0 +1,129 @@
+/* Offline Host geometry/lifecycle verification for MDL enablement design.
+ * Uses ONLY public driver_compat_dbt.h APIs (alloc_alias_at + approved
+ * backing_alias_install/remove wrappers). Zero production code changes, zero QEMU.
+ */
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "driver_compat_dbt.h"
+
+#define CHECK(c) do { if (!(c)) { fprintf(stderr, "CHECK failed line %d: %s\n", __LINE__, #c); exit(1); } } while (0)
+
+static void w64(uint8_t *b, uint64_t v) { for (int i = 0; i < 8; ++i) b[i] = (uint8_t)(v >> (i * 8)); }
+static uint64_t r64(const uint8_t *b) {
+    uint64_t v = 0; for (int i = 0; i < 8; ++i) v |= (uint64_t)b[i] << (i * 8); return v;
+}
+
+int main(void) {
+    static const uint8_t code[] = { 0xC3 };
+    driver_compat_x64_instance_t *inst =
+        (driver_compat_x64_instance_t *)calloc(1U, sizeof(*inst));
+    CHECK(inst != NULL);
+    CHECK(driver_compat_x64_init(inst, code, sizeof(code), NULL, 0U) == 0);
+    inst->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+
+    /* Workload MDL geometry: original buffer has ByteOffset != 0 (non-page-aligned). */
+    const uint32_t byte_offset = 0x120U;
+    const uint32_t byte_count = 0x2F50U; /* ByteOffset+ByteCount = 0x3070 -> 4 pages span */
+    const uint32_t page_count = (byte_offset + byte_count + 4095U) >> 12U;
+    const uint32_t map_span = page_count * 4096U;
+    CHECK(page_count == 4U && map_span == 16384U);
+
+    /* Option 1 (zero new DBT API): allocate page-aligned, page-multiple backing block
+     * via alloc_alias_at(alignment=4096), then detach initial alias via approved
+     * backing_alias_remove (which never touches backing). */
+    const uint64_t scratch_va = 0xFFFF900010000000ULL; /* canonical48 high VA */
+    uint64_t tmp_alias_ret = 0;
+    CHECK(driver_compat_x64_guest_heap_alloc_alias_at(
+              inst, map_span, scratch_va,
+              DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE,
+              4096U, &tmp_alias_ret) == 0);
+    CHECK(tmp_alias_ret == scratch_va);
+    CHECK(driver_compat_x64_guest_backing_alias_remove(inst, scratch_va) == 0);
+    CHECK(inst->alias_region_count == 0U);
+
+    /* Find backing block in host heap_allocations (exact page-aligned guest_offset). */
+    uint64_t backing_base = 0, backing_size = 0;
+    for (uint32_t i = 0; i < inst->heap_allocation_count; ++i) {
+        if (inst->heap_allocations[i].size == map_span) {
+            backing_base = inst->heap_allocations[i].guest_offset;
+            backing_size = inst->heap_allocations[i].size;
+        }
+    }
+    CHECK(backing_base != 0U && (backing_base & 0xFFFU) == 0U &&
+          backing_size == map_span);
+    const uint64_t orig_vaddr = backing_base + byte_offset;
+    CHECK((orig_vaddr & ~0xFFFULL) == backing_base); /* StartVa == exact heap guest_offset */
+
+    /* StartVa == exact guest_offset proves backing_alias_install exact-base guard passes. */
+    uint32_t heap_count_during = inst->heap_allocation_count;
+    for (uint32_t cycle = 0; cycle < 3U; ++cycle) {
+        uint64_t alias_base = 0xFFFF900020000000ULL + (uint64_t)cycle * 0x10000ULL;
+        /* Keep VA stable in real model (we also test reusing exact same VA after unmap). */
+        alias_base = 0xFFFF900020000000ULL;
+        uint32_t perms = DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE;
+        CHECK(driver_compat_x64_guest_backing_alias_install(
+                  inst, (uint32_t)backing_base, alias_base, map_span, perms) == 0);
+        uint64_t mapped_va = alias_base + byte_offset; /* StartVa alias + ByteOffset */
+
+        /* MS Learn: MappedSystemVa / return value has same offset as MDL virtual address. */
+        CHECK((mapped_va & 0xFFFU) == byte_offset);
+        CHECK(alias_base == (mapped_va - byte_offset)); /* Unmap round-trip recovers exact alias guest_base */
+
+        /* Write via mapped VA -> immediately visible at original low VA (no copy). */
+        uint64_t token = 0xAABBCCDD00000000ULL | (uint64_t)(cycle + 1U);
+        uint8_t tb[8];
+        w64(tb, token);
+        CHECK(driver_compat_x64_guest_copy_to(inst, mapped_va, tb, 8U) == 0);
+        uint8_t rb[8];
+        CHECK(driver_compat_x64_guest_copy_from(inst, orig_vaddr, rb, 8U) == 0);
+        CHECK(r64(rb) == token);
+
+        /* Range [MappedSystemVa, MappedSystemVa + ByteCount) fits inside mapped span. */
+        CHECK(byte_offset + byte_count <= map_span);
+        CHECK(driver_compat_x64_guest_range_accessible(inst, mapped_va, byte_count, DRIVER_COMPAT_X64_MEMORY_READ) == 1);
+
+        /* MmUnmapLockedPages(BaseAddress = returned MappedSystemVa, Mdl):
+         * recover exact alias_base = BaseAddress - ByteOffset, remove VMA only. */
+        uint64_t unmap_base_arg = mapped_va;
+        uint64_t recover_alias_base = unmap_base_arg - byte_offset;
+        CHECK(driver_compat_x64_guest_backing_alias_remove(inst, recover_alias_base) == 0);
+        CHECK(inst->alias_region_count == 0U);
+        CHECK(!driver_compat_x64_guest_range_accessible(inst, mapped_va, 8U, DRIVER_COMPAT_X64_MEMORY_READ));
+        /* Backing bytes preserved after unmap (not zeroed, not freed). */
+        CHECK(driver_compat_x64_guest_copy_from(inst, orig_vaddr, rb, 8U) == 0 && r64(rb) == token);
+        CHECK(inst->heap_allocation_count == heap_count_during);
+    }
+    printf("PASS MDL alias map/unmap x3 cycle on non-page-aligned ByteOffset=0x%x (same VA reuse, backing preserved)\n", byte_offset);
+
+    /* MdlMappingNoWrite: READ-only alias permissions deny writes but allow unmap. */
+    CHECK(driver_compat_x64_guest_backing_alias_install(
+              inst, (uint32_t)backing_base,
+              0xFFFF900020000000ULL, map_span,
+              DRIVER_COMPAT_X64_MEMORY_READ) == 0);
+    uint64_t mapped_ro = 0xFFFF900020000000ULL + byte_offset;
+    uint8_t z8[8] = {0};
+    CHECK(driver_compat_x64_guest_copy_to(inst, mapped_ro, z8, 8U) != 0);
+    CHECK(driver_compat_x64_guest_range_accessible(inst, mapped_ro, byte_count, DRIVER_COMPAT_X64_MEMORY_READ) == 1);
+    CHECK(driver_compat_x64_guest_backing_alias_remove(inst, mapped_ro - byte_offset) == 0);
+    printf("PASS MDL MdlMappingNoWrite READ-only alias write denied and unmap clean\n");
+
+    /* Overlong map_span exceeding backing block size is rejected by wrapper size guard. */
+    CHECK(driver_compat_x64_guest_backing_alias_install(
+              inst, (uint32_t)backing_base, 0xFFFF900020000000ULL,
+              map_span + 4096U, 3U) != 0);
+    printf("PASS MDL map_span > backing block size rejected (size <= allocation->size enforced)\n");
+
+    /* Free backing once no aliases reference it -> heap table back to zero allocations. */
+    CHECK(driver_compat_x64_guest_heap_free(inst, backing_base) == 0);
+    CHECK(inst->heap_allocation_count == 0U);
+    CHECK(inst->alias_region_count == 0U);
+    printf("PASS MDL backing freed after all unmaps with zero residual alias or heap blocks\n");
+
+    driver_compat_x64_destroy(inst);
+    free(inst);
+    puts("ALL MDL enablement geometry Host checks passed (design validation only, not OS evidence)");
+    return 0;
+}

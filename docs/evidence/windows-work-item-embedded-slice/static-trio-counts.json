@@ -1,0 +1,13 @@
+{
+  "before": {
+    "iosizeofworkitem": 37,
+    "ioinitializeworkitem": 35,
+    "iouninitializeworkitem": 28
+  },
+  "after": {
+    "iosizeofworkitem": 0,
+    "ioinitializeworkitem": 0,
+    "iouninitializeworkitem": 0
+  },
+  "scanned_note": "Same filter as audit-windows-real-driver-gaps.py (AMD64 Native .sys under C:/Windows/System32/drivers)"
+}

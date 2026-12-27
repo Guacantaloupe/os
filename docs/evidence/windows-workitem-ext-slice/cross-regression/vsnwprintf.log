@@ -1,0 +1,43 @@
+Built wdm_vsnw: SHA-256 8b05ceb196a0f6ae9b2ff174579ca7e23fac12299290a270c4776dbe2541e479
+C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\vsnwprintf\20261225-105135-951\pkg-pos\vsnw.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\vsnwprintf\20261225-105135-951\pkg-pos\vsnw-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\vsnwprintf\20261225-105135-951\pkg-pos\vsnw.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\vsnwprintf\20261225-105135-951\pkg-pos\driver-module-0000fe9c-8b05ceb196a0f6ae9b2ff174579ca7e23fac12299290a270c4776dbe2541e479.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\vsnwprintf\20261225-105135-951\pkg-pos\vsnw-runner.staging.json
+Runner loadable memory: 2696826 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\vsnwprintf\20261225-105135-951\positive\vsnw-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\vsnwprintf\20261225-105135-951\positive
+bad=False missing=0 orderErr=
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-vsnwprintf] windows _vsnwprintf client: starting
+[user:KimiVsnw] windows driver cookie setup result = 0
+[user:KimiVsnw] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiVsnw] windows-driver-compat: endpoint request service active
+[user:win-vsnwprintf] windows _vsnwprintf last ioctl sr = 0
+[user:win-vsnwprintf] windows _vsnwprintf last ioctl status = 3221225488
+[user:win-vsnwprintf] windows _vsnwprintf bad ioctl status = 3221225488
+[user:win-vsnwprintf] windows _vsnwprintf client: initial phase PASS
+driver-manager: orderly stop requested for KimiVsnw (id 65180)
+[user:KimiVsnw] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiVsnw] windows-driver-compat: DriverUnload starting
+[user:KimiVsnw] windows-driver-compat: DriverUnload completed
+[user:KimiVsnw] windows-driver-compat: orderly stop completed
+[user:KimiVsnw] windows driver runner exit status = 0
+driver-manager: started manifest 65180 (KimiVsnw)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiVsnw] windows driver cookie setup result = 0
+[user:KimiVsnw] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiVsnw] windows-driver-compat: endpoint request service active
+[user:win-vsnwprintf] windows _vsnwprintf test: post-restart IOCTL PASS
+[user:win-vsnwprintf] windows _vsnwprintf client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows _vsnwprintf positive+negative-input QEMU PASS

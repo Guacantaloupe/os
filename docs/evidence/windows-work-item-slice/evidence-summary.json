@@ -1,0 +1,130 @@
+{
+  "kernel_sha256": "ec639a29be0a431e7f5d828c3740d8202aa90eff1670789cc6075f1c278b1688",
+  "runner_sha256": "900470892209d5bf7705e105d5301f50f33abb8f8531c95437568a07ca48be3e",
+  "fixture_sha256": {
+    "wdm_workitem": "1d859509565326248df21854c82bbf6c224be8f0fe1fe68048022f991d0d9e92",
+    "wdm_workitem_neg1": "14b8c495866ba3cc91c522395c5219807c6291845e28755097230bb6a0a46650",
+    "wdm_workitem_neg10": "b274957e28ebb50f249a3a582539277a78add2f3265c6ff496b0ed4aa0ac925e",
+    "wdm_workitem_neg11": "2d1d90c23b27843234a0b0b33a29cc1db6fd1883a2eafba22c7007642fec3db2",
+    "wdm_workitem_neg2": "fb7464fe88d2c10086250e44212220e5dd83a29474d84a81d1f669ddd17a6adc",
+    "wdm_workitem_neg3": "caf12106071ab4ab7fb02044b2fe094d841a7402ffd6eadba7b25e34a1e65803",
+    "wdm_workitem_neg4": "01357d3854432c559170fa6650fc6b85dfa42ec3a13a1763b2968ca62fad1b70",
+    "wdm_workitem_neg5": "46b2b8b8ee65d5a39eb9e055347f717cb8df9a44bfda10fb2ec483d0d0cf6f59",
+    "wdm_workitem_neg6": "ceaa1960edd25e284856d1b93e5a6593bd7d2ebe1fb03dd64b9be169c37343eb",
+    "wdm_workitem_neg7": "e2038ea51513b7a7a573ad0191a35d4b9e4ffb6871419f7f50f494d33c4f7b36",
+    "wdm_workitem_neg8": "34fc4b4017fb325886fe3ed57e66ec72e967c6038e18771aa4ca5d47ed9bdd31",
+    "wdm_workitem_neg9": "ac1988320b707e73f779cf88c6909c43fc968a759704743317d1f95b3e14b41f"
+  },
+  "workitem_run_serial_sha256": {
+    "neg1-queue-after-free": "ed32bc7b99fe7cd67fa8faeda675ed6fb02d76882d821c6493a6e5cd0eed4a1a",
+    "neg10-unload-leak": "2eb087183e958a3f61d7e34d3fbc46038a4d0ba9cdefaf39e826abbd7cdb5af6",
+    "neg11-requeue-storm": "d10e9ca0d9a2dd49995a34f38afc2f1b18a37cccabaf998379ff73ee03a2b79d",
+    "neg2-double-free": "ffeb08b6e61881794bfdb8bd3ae38f3f22fa994b5d7ae6dda735ad416f119077",
+    "neg3-duplicate-queue": "e818bf75b3f8e17e235130134e0bd78134c2d0cd5cf81d8be0cd0d21414ce0ec",
+    "neg4-free-queued": "d720b44b79775126d5af26acecc64b1b297a5bb08f5092534c1b8084d8231069",
+    "neg5-bad-qtype": "9845b16954015caec77a4ab20a2b35feee2e11487f74190197c7d8f21a00da44",
+    "neg6-bad-callback": "4ca0fe075913e2e6791ed8ec243d4521fff3b28f9419eec47f4f29fb4ef041df",
+    "neg7-bad-owner": "94fa51ea80923313fd1023cd892a627bf572affff83624940cf91eddc954269c",
+    "neg8-self-free-then-queue": "5d15123a2b35557513a116322f2ac69ac525b1f05abfaa3a9ef9b108ea92cd19",
+    "neg9-non-passive-return": "e257c20a206e252a9131583172d36a62a68009f71bcea924f0ad7fba3352063e",
+    "positive": "ecca5e0463ad7b1219977e4adb9cd03da09c4909dcb4b7bb1e4e793aa6fbbb54"
+  },
+  "workitem_gate_pass_lines": [
+    "Windows WorkItem positive QEMU PASS",
+    "Windows WorkItem negative QEMU PASS: queue after free",
+    "Windows WorkItem negative QEMU PASS: double free",
+    "Windows WorkItem negative QEMU PASS: duplicate queue",
+    "Windows WorkItem negative QEMU PASS: free still-queued item",
+    "Windows WorkItem negative QEMU PASS: non DelayedWorkQueue",
+    "Windows WorkItem negative QEMU PASS: unverified callback",
+    "Windows WorkItem negative QEMU PASS: non-device owner pointer",
+    "Windows WorkItem callback self-free-then-queue negative QEMU PASS",
+    "Windows WorkItem non-PASSIVE callback return negative QEMU PASS",
+    "Windows WorkItem unload leak fail-closed negative QEMU PASS",
+    "Windows WorkItem STOP drain budget fail-closed negative QEMU PASS"
+  ],
+  "cross_regression_rcs": [
+    [
+      "real-drivers",
+      "0"
+    ],
+    [
+      "wdm-namespace",
+      "0"
+    ],
+    [
+      "registry",
+      "0"
+    ],
+    [
+      "etw",
+      "0"
+    ],
+    [
+      "mgsra",
+      "0"
+    ],
+    [
+      "dbg-print",
+      "0"
+    ],
+    [
+      "critical-region",
+      "0"
+    ]
+  ],
+  "cross_regression_serial_sha256": [
+    [
+      "real-drivers-serial-0.log",
+      "91045b37846c019bc3a4f8f6501c371dba42c153c37f8f62436ed9252429b6a8"
+    ],
+    [
+      "real-drivers-serial-1.log",
+      "b0dae93077869608307f0361f70abc282c9c7b91390d90a0273eed8f35d2c955"
+    ],
+    [
+      "real-drivers-serial-2.log",
+      "49cc70c6d9a89adab1b41b99c544eab7bbd3da8999d8a43630307c4d4f76984d"
+    ],
+    [
+      "wdm-namespace-serial-0.log",
+      "337a6680639a3ccac88486a4898356c9270b980fda13fe4d714cd32a059464b9"
+    ],
+    [
+      "wdm-namespace-serial-1.log",
+      "4c839002ef0034d9bbc9c261a37c32017e4115f6dbe6ff6bdbd967041266ee4b"
+    ],
+    [
+      "registry-serial-0.log",
+      "a740b3eb3b41eb26feb6626e57be763d4d1a3270f8d7220399f1864ee0033c92"
+    ],
+    [
+      "etw-serial-0.log",
+      "489dc06395560e47c644700592fe6f3118cd29cf09e12dc251578188acfc1893"
+    ],
+    [
+      "mgsra-serial-0.log",
+      "45f57ad2b2e2d6cb4798eedb5ae136763c250a7d1255d1d083dd5e8c55ea64e7"
+    ],
+    [
+      "dbg-print-serial-0.log",
+      "76e80cc5d8def269e1a232330f61e2dc586de747436a4959bb68cc303f0f823d"
+    ],
+    [
+      "critical-region-serial-0.log",
+      "d71531543ad405580de5e8b4cb983464189125eefd2bb3dd81dc83b2e5e1cacd"
+    ],
+    [
+      "critical-region-serial-1.log",
+      "f25e7b3834106eeb1e631d8c0dc148f9166ec3636fc8771f97044b53f033ae2e"
+    ]
+  ],
+  "neg8_lines": [
+    "[user:KimiWIN8] WorkItem callback failed guest fault = 7",
+    "[user:KimiWIN8] WorkItem callback failed IRQL = 0"
+  ],
+  "neg9_lines": [
+    "[user:KimiWIN9] WorkItem callback failed guest fault = 0",
+    "[user:KimiWIN9] WorkItem callback failed IRQL = 2"
+  ]
+}

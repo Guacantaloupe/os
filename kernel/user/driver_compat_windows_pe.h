@@ -74,6 +74,20 @@ int driver_compat_windows_pe_load(
     driver_compat_windows_import_resolver_t import_resolver,
     void *resolver_context, uint32_t *entry_rva_out);
 
+/* Same as driver_compat_windows_pe_load, plus deduplicating a small fixed
+ * caller-supplied list of optional shim_ids into hostcall_ids before guest
+ * initialization so each receives a verified guest hostcall thunk even when
+ * not statically imported. Uses only per-call local metadata. */
+int driver_compat_windows_pe_load_ex(
+    driver_compat_x64_instance_t *instance,
+    uint8_t *guest_storage, uint32_t guest_storage_capacity,
+    uint8_t *boundary_storage, uint32_t boundary_storage_capacity,
+    const void *file_image, uint64_t file_size,
+    uint64_t hostcall_profile_id,
+    driver_compat_windows_import_resolver_t import_resolver,
+    void *resolver_context, uint32_t *entry_rva_out,
+    const uint32_t *prealloc_shim_ids, uint32_t prealloc_shim_count);
+
 /* Initialize an AMD64 PE load-config security cookie before guest entry.
  * `cookie` must come from the kernel CSPRNG; the helper applies the MSVC x64
  * 48-bit cookie representation and rejects zero/default results. Images

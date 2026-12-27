@@ -1,0 +1,14 @@
+{
+  "note": "Reproducibility explanation for clean kernel builds from pristine git archive 6e5eb917.",
+  "source_commit": "6e5eb91703ac7b733979f861163df1184eba69dd",
+  "kernel_src_identical_to_92588675": "git diff 6e5eb917 92588675 -- kernel/src kernel/include kernel/linker.ld is empty (shims.c is linked into runner ELF, not kernel.elf).",
+  "src_tree_sha256_A": "d07169036e02a2bfa8db5b165a4b6aecb08a520497641644363de5b7844b9875",
+  "all_7_libraries_sha256_equal_across_A_B_A2": true,
+  "A1_kernel_sha256": "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+  "A2_rebuild_same_fixed_path_kernel_sha256": "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+  "A1_equals_A2_byte_identical": true,
+  "B_in_different_dir_kernel_sha256": "85cbd04393f1ac79df81a78f46460b31c1b86280fa97c56ab6446471d6dcec0a",
+  "A_vs_B_difference_cause": "build-x86_64-kernel-isolated.ps1 passes absolute source file paths to clang; __FILE__ strings embed clean-src-a vs clean-src-b path prefixes. With identical fixed path (A1 vs A2 clean rebuild after deleting build/x86_64), kernel.elf is byte-identical.",
+  "diagnostic_switches": "StorAhciQemuTest and StorAhciWriteReadback switches NOT passed (both false); all OS_* env vars removed before build.",
+  "pinned_kernel_for_validation": "kernel.elf (copied from A build), sha256 a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535"
+}

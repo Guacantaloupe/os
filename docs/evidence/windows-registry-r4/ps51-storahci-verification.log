@@ -1,0 +1,16 @@
+PowerShell 5.1 (powershell.exe) verification of scripts/test-windows-storahci-isolated-qemu.ps1
+============================================================
+parse_error_count=0
+bitmapOffset=3327 mask=64
+math_ok=True
+
+Strict default preflight exit=1 new_run_dirs_created=0
+StorAHCI requires the 10.0.26100.9974 profile, got 10.0.26100.10248 (WinBuild.160101.0800)
+所在位置 C:\Users\scree\Desktop\os-kimi-win-reg\scripts\test-windows-storahci-isolated-qemu.ps1:24 字符: 9
++         throw "StorAHCI requires the 10.0.26100.9974 profile, got $ve ...
++         ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (StorAHCI requir...ld.160101.0800):String) [], RuntimeException
+    + FullyQualifiedErrorId : StorAHCI requires the 10.0.26100.9974 profile, got 10.0.26100.10248 (WinBuild.160101.080 
+   0)
+
+Note: -Allow10248LayeredTest opt-in parameter was verified by AST parse; it was NOT run into QEMU because 10.0.26100.10248 StorAHCI requires a -StorAhciQemuTest kernel not linked against W3 WIP lwext4.a.

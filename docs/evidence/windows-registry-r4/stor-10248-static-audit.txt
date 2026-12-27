@@ -1,0 +1,32 @@
+Storport 10.0.26100.10248 static layered audit (NO OS runtime run performed this round)
+================================================================================
+Why not run OS QEMU this round: Storport block/DMA tests require -StorAhciQemuTest kernel
+which links build/x86_64/lwext4.a (currently W3 WIP rebuilt 00:56). Per deepseek-007 section 3,
+wait for local non-WIP stable Storport test kernel; do not use WIP lwext4.a for evidence kernels.
+
+storahci.sys (C:/Windows/System32/drivers/storahci.sys):
+  FileVersion: 10.0.26100.10248 (WinBuild.160101.0800)
+  SHA-256: 888bb409f43ed4ca0593e2c924dfa19a76bc06376ba0421c7af40e0ee2d436e1
+  storahci.sys: storahci.sys: 24 imports; 24 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+  StorPortInitialize IAT call RVA: 0x1625d (VA 0x14001625d)
+  HW_INITIALIZATION_DATA.Size = 0xd0 (movl $0xd0 at RVA 0x161cd)
+  FeatureSupport = 0x000112FE (orl $0x112fe, 0x3f(%rbp) at RVA 0x161b0)
+  -> FeatureSupport bits ALL inside public mask 0x0003FFFF (unlike StorNVMe).
+  Expected StorPortInitialize feature-mask gate: PASS statically, BUT hardware/adapter
+  path still needs manifest PCI 02:00.0 BAR5 MMIO + 128 DMA pages + block-device-id 2 model
+  and the -StorAhciQemuTest kernel block-device read hook (unverified in OS this round).
+
+stornvme.sys (C:/Windows/System32/drivers/stornvme.sys):
+  FileVersion: 10.0.26100.10248 (WinBuild.160101.0800)
+  SHA-256: 18d7cfe67802266baa662a3ebf3eda4b0a4b79b2fd8ee14a3e82fde31e58b200
+  stornvme.sys: stornvme.sys: 25 imports; 25 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+  StorPortInitialize callsite region RVA 0x12d60..; FeatureSupport OR instruction:
+    RVA 0x12d9c: orl $0xc003b1b8, 0x3f(%rbp) ; movl $0xd0 (size 0xD0)
+  -> FeatureSupport=0xC003B1B8 has opaque high bits 30 and 31 outside 0x0003FFFF; current
+     normal-profile StorPortInitialize fails closed with registration reason 3 (unchanged
+     from .9974 static/audit boundary; not observed in a new OS run this round).
+
+Script status: scripts/test-windows-storahci-isolated-qemu.ps1 PS 5.1 ParserError FIXED and
+verified on Windows PowerShell 5.1 (see ps51-storahci-verification.log). Added explicit
+-Allow10248LayeredTest opt-in switch (default remains strict .9974 version+hash pin).
+run-windows-stornvme-qemu.ps1 default .9974 strict gate left unchanged.

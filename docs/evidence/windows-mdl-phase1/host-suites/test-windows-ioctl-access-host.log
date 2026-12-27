@@ -1,0 +1,6 @@
+Built IOCTL access fixture: C:\Users\scree\Desktop\os-kimi-win-r15\build\windows-ioctl-access-fixture\ioctl_access.sys
+SHA-256: d7015cc642fe25e73c13cf3c0da724fac99f00f62dabce5e9621e5378ebb8626
+PASS HOST MODEL 4x4 Method/Access prepare_dispatch_irp matrix
+PASS HOST MODEL guest access-bit counter delta=4 (3 positive + 1 unknown)
+PASS HOST MODEL IOCTL access/method fixture (not OS runtime evidence)
+IOCTL access HOST model checks passed (not OS runtime evidence)

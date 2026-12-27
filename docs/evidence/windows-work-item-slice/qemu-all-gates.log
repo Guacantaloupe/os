@@ -1,0 +1,413 @@
+Built wdm_workitem: SHA-256 1d859509565326248df21854c82bbf6c224be8f0fe1fe68048022f991d0d9e92
+Built wdm_workitem_neg1: SHA-256 14b8c495866ba3cc91c522395c5219807c6291845e28755097230bb6a0a46650
+Built wdm_workitem_neg2: SHA-256 fb7464fe88d2c10086250e44212220e5dd83a29474d84a81d1f669ddd17a6adc
+Built wdm_workitem_neg3: SHA-256 caf12106071ab4ab7fb02044b2fe094d841a7402ffd6eadba7b25e34a1e65803
+Built wdm_workitem_neg4: SHA-256 01357d3854432c559170fa6650fc6b85dfa42ec3a13a1763b2968ca62fad1b70
+Built wdm_workitem_neg5: SHA-256 46b2b8b8ee65d5a39eb9e055347f717cb8df9a44bfda10fb2ec483d0d0cf6f59
+Built wdm_workitem_neg6: SHA-256 ceaa1960edd25e284856d1b93e5a6593bd7d2ebe1fb03dd64b9be169c37343eb
+Built wdm_workitem_neg7: SHA-256 e2038ea51513b7a7a573ad0191a35d4b9e4ffb6871419f7f50f494d33c4f7b36
+Built wdm_workitem_neg8: SHA-256 34fc4b4017fb325886fe3ed57e66ec72e967c6038e18771aa4ca5d47ed9bdd31
+Built wdm_workitem_neg9: SHA-256 ac1988320b707e73f779cf88c6909c43fc968a759704743317d1f95b3e14b41f
+Built wdm_workitem_neg10: SHA-256 b274957e28ebb50f249a3a582539277a78add2f3265c6ff496b0ed4aa0ac925e
+Built wdm_workitem_neg11: SHA-256 2d1d90c23b27843234a0b0b33a29cc1db6fd1883a2eafba22c7007642fec3db2
+PASS HOST work item context ABI 32 accepted, ABI 31/33 rejected
+PASS HOST real guest work item callback: RCX/RDX/IRQL exact, drain->free clean
+PASS HOST queue-after-free/double-free rejected and hostcall maps to HOSTCALL_REJECTED
+PASS HOST work item ownership/IRQL/QueueType/callback/dup-queue/free-queued guards
+PASS HOST work item self-requeue non-reentrant/updated-Context semantics
+PASS HOST work item self-free during callback + post-self-free queue/free rejected
+PASS HOST work item quiescing/capacity NULL/host-pointer/non-workitem pool guards
+PASS HOST work item 11 table-invariant corruption cases rejected and restored
+ALL HOST work item model checks passed (context ABI 32, not OS runtime evidence)
+Work item HOST model checks passed (context ABI 32, not OS runtime evidence)
+Built wdm_workitem: SHA-256 1d859509565326248df21854c82bbf6c224be8f0fe1fe68048022f991d0d9e92
+Built wdm_workitem_neg1: SHA-256 14b8c495866ba3cc91c522395c5219807c6291845e28755097230bb6a0a46650
+Built wdm_workitem_neg2: SHA-256 fb7464fe88d2c10086250e44212220e5dd83a29474d84a81d1f669ddd17a6adc
+Built wdm_workitem_neg3: SHA-256 caf12106071ab4ab7fb02044b2fe094d841a7402ffd6eadba7b25e34a1e65803
+Built wdm_workitem_neg4: SHA-256 01357d3854432c559170fa6650fc6b85dfa42ec3a13a1763b2968ca62fad1b70
+Built wdm_workitem_neg5: SHA-256 46b2b8b8ee65d5a39eb9e055347f717cb8df9a44bfda10fb2ec483d0d0cf6f59
+Built wdm_workitem_neg6: SHA-256 ceaa1960edd25e284856d1b93e5a6593bd7d2ebe1fb03dd64b9be169c37343eb
+Built wdm_workitem_neg7: SHA-256 e2038ea51513b7a7a573ad0191a35d4b9e4ffb6871419f7f50f494d33c4f7b36
+Built wdm_workitem_neg8: SHA-256 34fc4b4017fb325886fe3ed57e66ec72e967c6038e18771aa4ca5d47ed9bdd31
+Built wdm_workitem_neg9: SHA-256 ac1988320b707e73f779cf88c6909c43fc968a759704743317d1f95b3e14b41f
+Built wdm_workitem_neg10: SHA-256 b274957e28ebb50f249a3a582539277a78add2f3265c6ff496b0ed4aa0ac925e
+Built wdm_workitem_neg11: SHA-256 2d1d90c23b27843234a0b0b33a29cc1db6fd1883a2eafba22c7007642fec3db2
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-pos\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-pos\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-pos\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-pos\driver-module-0000feb0-1d859509565326248df21854c82bbf6c224be8f0fe1fe68048022f991d0d9e92.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-pos\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\positive\wi-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\positive
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem (id 65200)
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-work-item] windows WorkItem client: starting
+[user:KimiWI] windows driver cookie setup result = 0
+[user:KimiWI] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWI] windows-driver-compat: endpoint request service active
+[user:win-work-item] windows WorkItem boot not-inline and PASSIVE drain PASS
+[user:win-work-item] windows WorkItem queue-returned-before-callback PASS
+[user:win-work-item] windows WorkItem bad ioctl status = 3221225488
+[user:win-work-item] windows WorkItem client: initial phase PASS
+driver-manager: orderly stop requested for KimiWI (id 65200)
+[user:KimiWI] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWI] windows-driver-compat: DriverUnload starting
+[user:KimiWI] windows-driver-compat: DriverUnload completed
+[user:KimiWI] windows-driver-compat: orderly stop completed
+[user:KimiWI] windows driver runner exit status = 0
+driver-manager: started manifest 65200 (KimiWI)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWI] windows driver cookie setup result = 0
+[user:KimiWI] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWI] windows-driver-compat: endpoint request service active
+[user:win-work-item] windows WorkItem boot not-inline and PASSIVE drain PASS
+[user:win-work-item] windows WorkItem queue-returned-before-callback PASS
+[user:win-work-item] windows WorkItem test: post-restart IOCTL PASS
+[user:win-work-item] windows WorkItem client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows WorkItem positive QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg1\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg1\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg1\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg1\driver-module-0000feba-14b8c495866ba3cc91c522395c5219807c6291845e28755097230bb6a0a46650.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg1\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg1-queue-after-free run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg1-queue-after-free
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg1 (id 65210)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN1] windows driver cookie setup result = 0
+[user:KimiWIN1] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN1] windows driver guest RIP = 24604
+[user:KimiWIN1] windows driver guest fault = 7
+[user:KimiWIN1] windows driver entry NTSTATUS = 0
+[user:KimiWIN1] windows StorPortInitialize rejection = 0
+[user:KimiWIN1] StorPortInitialize reject reason = 0
+[user:KimiWIN1] StorPortInitialize feature flags = 0
+[user:KimiWIN1] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN1] StorPortInitialize ext sizes = 0
+[user:KimiWIN1] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN1] windows driver guest state = 6
+[user:KimiWIN1] windows driver runner exit status = 9
+Windows WorkItem negative QEMU PASS: queue after free
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg2\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg2\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg2\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg2\driver-module-0000febb-fb7464fe88d2c10086250e44212220e5dd83a29474d84a81d1f669ddd17a6adc.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg2\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg2-double-free run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg2-double-free
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg2 (id 65211)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN2] windows driver cookie setup result = 0
+[user:KimiWIN2] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN2] windows driver guest RIP = 24597
+[user:KimiWIN2] windows driver guest fault = 7
+[user:KimiWIN2] windows driver entry NTSTATUS = 0
+[user:KimiWIN2] windows StorPortInitialize rejection = 0
+[user:KimiWIN2] StorPortInitialize reject reason = 0
+[user:KimiWIN2] StorPortInitialize feature flags = 0
+[user:KimiWIN2] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN2] StorPortInitialize ext sizes = 0
+[user:KimiWIN2] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN2] windows driver guest state = 6
+[user:KimiWIN2] windows driver runner exit status = 9
+Windows WorkItem negative QEMU PASS: double free
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg3\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg3\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg3\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg3\driver-module-0000febc-caf12106071ab4ab7fb02044b2fe094d841a7402ffd6eadba7b25e34a1e65803.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg3\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg3-duplicate-queue run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg3-duplicate-queue
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg3 (id 65212)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN3] windows driver cookie setup result = 0
+[user:KimiWIN3] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN3] windows driver guest RIP = 24604
+[user:KimiWIN3] windows driver guest fault = 7
+[user:KimiWIN3] windows driver entry NTSTATUS = 0
+[user:KimiWIN3] windows StorPortInitialize rejection = 0
+[user:KimiWIN3] StorPortInitialize reject reason = 0
+[user:KimiWIN3] StorPortInitialize feature flags = 0
+[user:KimiWIN3] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN3] StorPortInitialize ext sizes = 0
+[user:KimiWIN3] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN3] windows driver guest state = 6
+[user:KimiWIN3] windows driver runner exit status = 9
+Windows WorkItem negative QEMU PASS: duplicate queue
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg4\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg4\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg4\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg4\driver-module-0000febd-01357d3854432c559170fa6650fc6b85dfa42ec3a13a1763b2968ca62fad1b70.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg4\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg4-free-queued run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg4-free-queued
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg4 (id 65213)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN4] windows driver cookie setup result = 0
+[user:KimiWIN4] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN4] windows driver guest RIP = 24597
+[user:KimiWIN4] windows driver guest fault = 7
+[user:KimiWIN4] windows driver entry NTSTATUS = 0
+[user:KimiWIN4] windows StorPortInitialize rejection = 0
+[user:KimiWIN4] StorPortInitialize reject reason = 0
+[user:KimiWIN4] StorPortInitialize feature flags = 0
+[user:KimiWIN4] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN4] StorPortInitialize ext sizes = 0
+[user:KimiWIN4] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN4] windows driver guest state = 6
+[user:KimiWIN4] windows driver runner exit status = 9
+Windows WorkItem negative QEMU PASS: free still-queued item
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg5\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg5\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg5\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg5\driver-module-0000febe-46b2b8b8ee65d5a39eb9e055347f717cb8df9a44bfda10fb2ec483d0d0cf6f59.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg5\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg5-bad-qtype run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg5-bad-qtype
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg5 (id 65214)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN5] windows driver cookie setup result = 0
+[user:KimiWIN5] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN5] windows driver guest RIP = 24604
+[user:KimiWIN5] windows driver guest fault = 7
+[user:KimiWIN5] windows driver entry NTSTATUS = 0
+[user:KimiWIN5] windows StorPortInitialize rejection = 0
+[user:KimiWIN5] StorPortInitialize reject reason = 0
+[user:KimiWIN5] StorPortInitialize feature flags = 0
+[user:KimiWIN5] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN5] StorPortInitialize ext sizes = 0
+[user:KimiWIN5] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN5] windows driver guest state = 6
+[user:KimiWIN5] windows driver runner exit status = 9
+Windows WorkItem negative QEMU PASS: non DelayedWorkQueue
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg6\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg6\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg6\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg6\driver-module-0000febf-ceaa1960edd25e284856d1b93e5a6593bd7d2ebe1fb03dd64b9be169c37343eb.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg6\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg6-bad-callback run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg6-bad-callback
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg6 (id 65215)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN6] windows driver cookie setup result = 0
+[user:KimiWIN6] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN6] windows driver guest RIP = 24604
+[user:KimiWIN6] windows driver guest fault = 7
+[user:KimiWIN6] windows driver entry NTSTATUS = 0
+[user:KimiWIN6] windows StorPortInitialize rejection = 0
+[user:KimiWIN6] StorPortInitialize reject reason = 0
+[user:KimiWIN6] StorPortInitialize feature flags = 0
+[user:KimiWIN6] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN6] StorPortInitialize ext sizes = 0
+[user:KimiWIN6] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN6] windows driver guest state = 6
+[user:KimiWIN6] windows driver runner exit status = 9
+Windows WorkItem negative QEMU PASS: unverified callback
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg7\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg7\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg7\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg7\driver-module-0000fec0-e2038ea51513b7a7a573ad0191a35d4b9e4ffb6871419f7f50f494d33c4f7b36.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg7\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg7-bad-owner run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg7-bad-owner
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg7 (id 65216)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN7] windows driver cookie setup result = 0
+[user:KimiWIN7] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN7] windows driver guest RIP = 24576
+[user:KimiWIN7] windows driver guest fault = 7
+[user:KimiWIN7] windows driver entry NTSTATUS = 0
+[user:KimiWIN7] windows StorPortInitialize rejection = 0
+[user:KimiWIN7] StorPortInitialize reject reason = 0
+[user:KimiWIN7] StorPortInitialize feature flags = 0
+[user:KimiWIN7] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN7] StorPortInitialize ext sizes = 0
+[user:KimiWIN7] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN7] windows driver guest state = 6
+[user:KimiWIN7] windows driver runner exit status = 9
+Windows WorkItem negative QEMU PASS: non-device owner pointer
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg8\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg8\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg8\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg8\driver-module-0000fec1-34fc4b4017fb325886fe3ed57e66ec72e967c6038e18771aa4ca5d47ed9bdd31.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg8\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg8-self-free-then-queue run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg8-self-free-then-queue
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg8 (id 65217)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN8] windows driver cookie setup result = 0
+[user:KimiWIN8] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWIN8] windows-driver-compat: endpoint request service active
+[user:KimiWIN8] WorkItem callback failed guest fault = 7
+[user:KimiWIN8] WorkItem callback failed IRQL = 0
+[user:KimiWIN8] windows-driver-compat: work item drain failed
+[user:KimiWIN8] windows driver runner exit status = 44
+Windows WorkItem callback self-free-then-queue negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg9\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg9\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg9\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg9\driver-module-0000fec2-ac1988320b707e73f779cf88c6909c43fc968a759704743317d1f95b3e14b41f.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg9\wi-runner.staging.json
+Runner loadable memory: 2693658 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg9-non-passive-return run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg9-non-passive-return
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg9 (id 65218)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN9] windows driver cookie setup result = 0
+[user:KimiWIN9] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWIN9] windows-driver-compat: endpoint request service active
+[user:KimiWIN9] WorkItem callback failed guest fault = 0
+[user:KimiWIN9] WorkItem callback failed IRQL = 2
+[user:KimiWIN9] windows-driver-compat: work item drain failed
+[user:KimiWIN9] windows driver runner exit status = 44
+Windows WorkItem non-PASSIVE callback return negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg10\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg10\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg10\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg10\driver-module-0000fec3-b274957e28ebb50f249a3a582539277a78add2f3265c6ff496b0ed4aa0ac925e.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg10\wi-runner.staging.json
+Runner loadable memory: 2693674 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 35 Limine boot paths
+label: neg10-unload-leak run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg10-unload-leak
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg10 (id 65219)
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN10] windows driver cookie setup result = 0
+[user:KimiWIN10] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWIN10] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for KimiWIN10 (id 65219)
+[user:KimiWIN10] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWIN10] windows-driver-compat: DriverUnload starting
+[user:KimiWIN10] windows-driver-compat: DriverUnload completed
+[user:KimiWIN10] windows-driver-compat: work items leaked after DriverUnload
+[user:KimiWIN10] windows driver runner exit status = 43
+driver-manager: started manifest 65219 (KimiWIN10)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWIN10] windows driver cookie setup result = 0
+[user:KimiWIN10] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWIN10] windows-driver-compat: endpoint request service active
+Windows WorkItem unload leak fail-closed negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg11\wi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg11\wi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg11\wi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg11\driver-module-0000fec4-2d1d90c23b27843234a0b0b33a29cc1db6fd1883a2eafba22c7007642fec3db2.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\pkg-neg11\wi-runner.staging.json
+Runner loadable memory: 2693674 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 35 Limine boot paths
+label: neg11-requeue-storm run dir: C:\Users\scree\Desktop\os-kimi-win-r12\build\windows-work-item-qemu\20261225-093601-886\neg11-requeue-storm
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg11 (id 65220)
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN11] windows driver cookie setup result = 0
+[user:KimiWIN11] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWIN11] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for KimiWIN11 (id 65220)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWIN11] windows-driver-compat: manager requested orderly stop
+[user:KimiWIN11] windows-driver-compat: orderly stop failed; aborting guest
+[user:KimiWIN11] windows driver runner exit status = 40
+driver-manager: started manifest 65220 (KimiWIN11)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWIN11] windows driver cookie setup result = 0
+[user:KimiWIN11] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWIN11] windows-driver-compat: endpoint request service active
+Windows WorkItem STOP drain budget fail-closed negative QEMU PASS
+exit=0

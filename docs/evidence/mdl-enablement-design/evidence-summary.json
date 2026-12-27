@@ -1,0 +1,19 @@
+{
+  "archived_files": [
+    {
+      "path": "geometry-build-info.json",
+      "bytes": 730,
+      "sha256": "a213b72c430a73c0c16c149f2f2dc86340c3e662faefb28bbb8f5bff63f0b783"
+    },
+    {
+      "path": "geometry-test-source.c.txt",
+      "bytes": 7160,
+      "sha256": "650675ab78b2aedc3c8c0128bd76f41eb96b2456420ac7729624bd6d2e4aee1e"
+    },
+    {
+      "path": "geometry-test.log",
+      "bytes": 436,
+      "sha256": "6572062a504fbf9192bf8a1133c49ca09688eaf4da9657c288952d0a4312c561"
+    }
+  ]
+}

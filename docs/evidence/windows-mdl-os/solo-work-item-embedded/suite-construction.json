@@ -1,0 +1,7 @@
+{
+  "construction": "stdout decoded text + '\\n--- STDERR ---\\n' + stderr decoded text (same layout as pack orchestrator suite.log)",
+  "stdout_source": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\solo-embedded-stdout.log",
+  "stderr_source": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\solo-embedded-stderr.log",
+  "stdout_encoding": "utf-8-sig",
+  "stderr_encoding": "utf-8-sig"
+}

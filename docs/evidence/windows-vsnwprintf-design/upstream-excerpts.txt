@@ -1,0 +1,502 @@
+Upstream evidence excerpts for _vsnwprintf design (not OS runtime evidence).
+Downloaded on 2026-12-25. Commit SHAs and full-file SHA-256 in docs/targets/windows-vsnwprintf-design.md.
+
+=== WDK km/crt/stdio.h (502-502) ===
+502: __DEFINE_CPP_OVERLOAD_STANDARD_NFUNC_0_2_ARGLIST_EX(int, __RETURN_POLICY_SAME, _CRT_STDIO_IMP, _snwprintf, _vsnwprintf, _Pre_notnull_ _Post_maybez_ wchar_t, _Out_writes_(_Count) _Post_maybez_, wchar_t, _Dest, _In_ size_t, _Count, _In_z_ _Printf_format_string_ const wchar_t *, _Format)
+
+=== WDK km/crt/crtdefs.h (1841-1845) ===
+1841: 
+1842: #define __DEFINE_CPP_OVERLOAD_STANDARD_NFUNC_0_2_ARGLIST_EX(_ReturnType, _ReturnPolicy, _DeclSpec, _FuncName, _VFuncName, _SecureDstType, _SalAttributeDst, _DstType, _Dst, _TType1, _TArg1, _TType2, _TArg2) \
+1843:     _CRT_INSECURE_DEPRECATE(_FuncName##_s) _DeclSpec _ReturnType __cdecl _FuncName(_SalAttributeDst _DstType *_Dst, _TType1 _TArg1, _TType2 _TArg2, ...); \
+1844:     _CRT_INSECURE_DEPRECATE(_VFuncName##_s) _DeclSpec _ReturnType __cdecl _VFuncName(_SalAttributeDst _DstType *_Dst, _TType1 _TArg1, _TType2 _TArg2, va_list _Args);
+1845: 
+
+=== WDK km/ntstrsafe.h RtlStringVPrintfWorkerW (12410-12442) ===
+12410: 
+12411: #if (NTSTRSAFE_USE_SECURE_CRT == 1) && !defined(NTSTRSAFE_LIB_IMPL)
+12412:     iRet = _vsnwprintf_s(pszDest, cchDest, cchMax, pszFormat, argList);
+12413: #else
+12414: #pragma warning(push)
+12415: #pragma warning(disable: __WARNING_BANNED_API_USAGE)// "STRSAFE not included"
+12416:     iRet = _vsnwprintf(pszDest, cchMax, pszFormat, argList);
+12417: #pragma warning(pop)
+12418: #endif
+12419:     // ASSERT((iRet < 0) || (((size_t)iRet) <= cchMax));
+12420: 
+12421:     if ((iRet < 0) || (((size_t)iRet) > cchMax))
+12422:     {
+12423:         // need to null terminate the string
+12424:         pszDest += cchMax;
+12425:         *pszDest = L'\0';
+12426: 
+12427:         cchNewDestLength = cchMax;
+12428: 
+12429:         // we have truncated pszDest
+12430:         status = STATUS_BUFFER_OVERFLOW;
+12431:     }
+12432:     else if (((size_t)iRet) == cchMax)
+12433:     {
+12434:         // need to null terminate the string
+12435:         pszDest += cchMax;
+12436:         *pszDest = L'\0';
+12437: 
+12438:         cchNewDestLength = cchMax;
+12439:     }
+12440:     else
+12441:     {
+12442:         cchNewDestLength = (size_t)iRet;
+
+=== WDK km/ntstrsafe.h RtlWideCharArrayVPrintfWorker (12905-12924) ===
+12905:     int iRet;
+12906: 
+12907: #pragma warning(push)
+12908: #pragma warning(disable: __WARNING_BANNED_API_USAGE)// "STRSAFE not included"
+12909:     iRet = _vsnwprintf(pszDest, cchDest, pszFormat, argList);
+12910: #pragma warning(pop)
+12911:     // ASSERT((iRet < 0) || (((size_t)iRet) <= cchMax));
+12912: 
+12913:     if ((iRet < 0) || (((size_t)iRet) > cchDest))
+12914:     {
+12915:         *pcchNewDestLength = cchDest;
+12916: 
+12917:         // we have truncated pszDest
+12918:         status = STATUS_BUFFER_OVERFLOW;
+12919:     }
+12920:     else
+12921:     {
+12922:         *pcchNewDestLength = (size_t)iRet;
+12923:     }
+12924: 
+
+=== ReactOS _vsnwprintf.c (1-20) ===
+1: /*
+2:  * COPYRIGHT:       GNU GPL, see COPYING in the top level directory
+3:  * PROJECT:         ReactOS crt library
+4:  * FILE:            lib/sdk/crt/printf/_vsnwprintf.c
+5:  * PURPOSE:         Implementation of _vsnwprintf
+6:  * PROGRAMMER:      Timo Kreuzer
+7:  */
+8: 
+9: #define _sxprintf _vsnwprintf
+10: #define USE_COUNT 1
+11: #define USE_VARARGS 1
+12: #define _UNICODE
+13: 
+14: #include "_sxprintf.c"
+
+=== ReactOS _sxprintf.c (33-120) ===
+33: _sxprintf(
+34:     _TCHAR *buffer,
+35: #if IS_SECAPI
+36:     size_t sizeOfBuffer,
+37: #endif
+38: #if USE_COUNT
+39:    size_t count,
+40: #endif
+41:     const _TCHAR *format,
+42: #if USE_VARARGS
+43:     va_list argptr)
+44: #else
+45:     ...)
+46: #endif
+47: {
+48: #if !USE_COUNT
+49:     const size_t count = INT_MAX;
+50: #endif
+51: #if !IS_SECAPI
+52:     const size_t sizeOfBuffer = count;
+53: #endif
+54: #if !USE_VARARGS
+55:     va_list argptr;
+56: #endif
+57:     int result;
+58:     FILE stream;
+59: 
+60: #if IS_SECAPI
+61:     /* Validate parameters */
+62:     if (MSVCRT_CHECK_PMT(((buffer == NULL) || (format == NULL) || (sizeOfBuffer <= 0))))
+63:     {
+64:         errno = EINVAL;
+65:         return -1;
+66:     }
+67: 
+68:     /* Limit output to count + 1 characters */
+69:     if (count != -1)
+70:         sizeOfBuffer = min(sizeOfBuffer, count + 1);
+71: #endif
+72: 
+73:     /* Setup the FILE structure */
+74:     stream._base = (char*)buffer;
+75:     stream._ptr = stream._base;
+76:     stream._charbuf = 0;
+77:     stream._cnt = (int)(sizeOfBuffer * sizeof(_TCHAR));
+78:     stream._bufsiz = 0;
+79:     stream._flag = _IOSTRG | _IOWRT;
+80:     stream._tmpfname = 0;
+81: 
+82: #if !USE_VARARGS
+83:     va_start(argptr, format);
+84: #endif
+85:     result = _tstreamout(&stream, format, argptr);
+86: #if !USE_VARARGS
+87:     va_end(argptr);
+88: #endif
+89: 
+90: #if IS_SECAPI
+91:     /* Check for failure or unterminated string */
+92:     if ((result < 0) || (result == sizeOfBuffer))
+93:     {
+94:         /* Null-terminate the buffer at the end */
+95:         buffer[sizeOfBuffer-1] = _T('\0');
+96: 
+97:         /* Check if we can truncate */
+98:         if (count != _TRUNCATE)
+99:         {
+100:             /* We can't, invoke invalid parameter handler */
+101:             MSVCRT_INVALID_PMT("Buffer is too small", ERANGE);
+102: 
+103:             /* If we came back, set the buffer to an empty string */
+104:             *buffer = 0;
+105:         }
+106: 
+107:         /* Return failure */
+108:         return -1;
+109:     }
+110: 
+111:     /* Null-terminate the buffer after the string */
+112:     buffer[result] = _T('\0');
+113: #else
+114:     /* Only zero terminate if there is enough space left */
+115:     if ((stream._cnt >= sizeof(_TCHAR)) && (stream._ptr))
+116:         *(_TCHAR*)stream._ptr = _T('\0');
+117: #endif
+118: 
+119:     return result;
+120: }
+
+=== ReactOS streamout.c streamout_char / astring (227-275) ===
+227: static
+228: int
+229: streamout_char(FILE *stream, int chr)
+230: {
+231: #if !defined(_USER32_WSPRINTF)
+232:      if ((stream->_flag & _IOSTRG) && (stream->_base == NULL))
+233:         return 1;
+234: #endif
+235: #if defined(_USER32_WSPRINTF) || defined(_LIBCNT_)
+236:     /* Check if the buffer is full */
+237:     if (stream->_cnt < sizeof(_TCHAR))
+238:         return 0;
+239: 
+240:     *(_TCHAR*)stream->_ptr = chr;
+241:     stream->_ptr += sizeof(_TCHAR);
+242:     stream->_cnt -= sizeof(_TCHAR);
+243: 
+244:     return 1;
+245: #else
+246:     return _fputtc((_TCHAR)chr, stream) != _TEOF;
+247: #endif
+248: }
+249: 
+250: static
+251: int
+252: streamout_astring(FILE *stream, const char *string, size_t count)
+253: {
+254:     _TCHAR chr;
+255:     int written = 0;
+256: 
+257: #if !defined(_USER32_WSPRINTF)
+258:      if ((stream->_flag & _IOSTRG) && (stream->_base == NULL))
+259:         return count;
+260: #endif
+261: 
+262:     while (count--)
+263:     {
+264: #ifdef _UNICODE
+265:         int len;
+266:         if ((len = mbtowc(&chr, string, MB_CUR_MAX)) < 1) break;
+267:         string += len;
+268: #else
+269:         chr = *string++;
+270: #endif
+271:         if (streamout_char(stream, chr) == 0) return -1;
+272:         written++;
+273:     }
+274: 
+275:     return written;
+
+=== ReactOS streamout.c s/S/C/p/default (485-545) ===
+485:             case _T('C'):
+486: #ifndef _UNICODE
+487:                 if (!(flags & FLAG_SHORT)) flags |= FLAG_WIDECHAR;
+488: #endif
+489:                 goto case_char;
+490: 
+491:             case _T('c'):
+492: #ifdef _UNICODE
+493:                 if (!(flags & FLAG_SHORT)) flags |= FLAG_WIDECHAR;
+494: #endif
+495:             case_char:
+496:                 string = buffer;
+497:                 len = 1;
+498:                 if (flags & FLAG_WIDECHAR)
+499:                 {
+500:                     ((wchar_t*)string)[0] = va_arg(argptr, int);
+501:                     ((wchar_t*)string)[1] = _T('\0');
+502:                 }
+503:                 else
+504:                 {
+505:                     ((char*)string)[0] = va_arg(argptr, int);
+506:                     ((char*)string)[1] = _T('\0');
+507:                 }
+508:                 break;
+509: 
+510:             case _T('Z'):
+511:                 nt_string = va_arg(argptr, void*);
+512:                 if (nt_string && (string = nt_string->Buffer))
+513:                 {
+514:                     len = nt_string->Length;
+515:                     if (flags & FLAG_WIDECHAR) len /= sizeof(wchar_t);
+516:                     break;
+517:                 }
+518:                 string = 0;
+519:                 goto case_string;
+520: 
+521:             case _T('S'):
+522:                 string = va_arg(argptr, void*);
+523: #ifndef _UNICODE
+524:                 if (!(flags & FLAG_SHORT)) flags |= FLAG_WIDECHAR;
+525: #endif
+526:                 goto case_string;
+527: 
+528:             case _T('s'):
+529:                 string = va_arg(argptr, void*);
+530: #ifdef _UNICODE
+531:                 if (!(flags & FLAG_SHORT)) flags |= FLAG_WIDECHAR;
+532: #endif
+533: 
+534:             case_string:
+535:                 if (!string)
+536:                 {
+537:                     string = (_TCHAR*)_nullstring;
+538:                     flags &= ~FLAG_WIDECHAR;
+539:                 }
+540: 
+541:                 if (flags & FLAG_WIDECHAR)
+542:                     len = wcsnlen((wchar_t*)string, (unsigned)precision);
+543:                 else
+544:                     len = strnlen((char*)string, (unsigned)precision);
+545:                 precision = 0;
+
+=== ReactOS streamout.c p tail (590-600) ===
+590:                 }
+591:                 goto case_unsigned;
+592: 
+593:             case _T('p'):
+594:                 precision = 2 * sizeof(void*);
+595:                 flags &= ~FLAG_PAD_ZERO;
+596:                 flags |= FLAG_INTPTR;
+597:                 /* Fall through */
+598: 
+599:             case _T('X'):
+600:                 digits = digits_u;
+
+=== ReactOS apitest _vsnwprintf.c (28-95) ===
+28: #define _vsnwprintf p_vsnwprintf
+29: 
+30: #endif // !TEST_STATIC_CRT
+31: 
+32: static void call_varargs(wchar_t* buf, size_t buf_size, int expected_ret, LPCWSTR formatString, ...)
+33: {
+34:     va_list args;
+35:     int ret;
+36:     /* Test the basic functionality */
+37:     va_start(args, formatString);
+38:     ret = _vsnwprintf(buf, buf_size, formatString, args);
+39:     va_end(args);
+40:     ok(expected_ret == ret, "Test failed for `%ls`: expected %i, got %i.\n", formatString, expected_ret, ret);
+41: }
+42: 
+43: START_TEST(_vsnwprintf)
+44: {
+45:     wchar_t buffer[255];
+46: 
+47: #ifndef TEST_STATIC_CRT
+48:     if (!Init())
+49:     {
+50:         skip("Skipping tests, because _vsnwprintf is not available\n");
+51:         return;
+52:     }
+53: #endif
+54: 
+55:     /* Test basic functionality */
+56:     //call_varargs(buffer, 255, 10, L"%s world!", "hello"); // this test is broken
+57:     call_varargs(buffer, 255, 12, L"%s world!", L"hello");
+58:     call_varargs(buffer, 255, 11, L"%u cookies", 100);
+59:     /* This is how WINE implements _vcsprintf, and they are obviously wrong */
+60:     StartSeh()
+61: #if defined(TEST_CRTDLL)
+62:         call_varargs(NULL, INT_MAX, -1, L"%s it really work?", L"does");
+63: #else
+64:         if (GetNTVersion() >= _WIN32_WINNT_VISTA)
+65:             call_varargs(NULL, INT_MAX, -1, L"%s it really work?", L"does");
+66:         else
+67:             call_varargs(NULL, INT_MAX, 20, L"%s it really work?", L"does");
+68: #endif
+69: 
+70: #if defined(TEST_USER32)
+71:     EndSeh(STATUS_ACCESS_VIOLATION);
+72: #else
+73:     EndSeh(STATUS_SUCCESS);
+74: #endif
+75: 
+76: #if defined(TEST_USER32)
+77:     ok_eq_uint(errno, EINVAL);
+78: #elif defined(TEST_NTDLL) || defined(TEST_CRTDLL)
+79:     ok_eq_uint(errno, 0);
+80: #else
+81:     if (GetNTVersion() >= _WIN32_WINNT_VISTA)
+82:         ok_eq_uint(errno, ERROR_BAD_COMMAND);
+83:     else
+84:         ok_eq_uint(errno, 0);
+85: #endif
+86: 
+87:     /* This one is no better */
+88:     StartSeh()
+89: #if defined(TEST_CRTDLL)
+90:         call_varargs(NULL, 0, -1, L"%s it really work?", L"does");
+91: #else
+92:         call_varargs(NULL, 0, 20, L"%s it really work?", L"does");
+93: #endif
+94:     EndSeh(STATUS_SUCCESS);
+95: #if defined(TEST_NTDLL) || defined(TEST_CRTDLL)
+
+=== Wine ntdll printf.c _vsnwprintf (53-95) ===
+53: /*********************************************************************
+54:  *                  _vsnprintf   (NTDLL.@)
+55:  */
+56: int CDECL _vsnprintf( char *str, size_t len, const char *format, va_list args )
+57: {
+58:     pf_output_a out = { str, len };
+59:     int r = pf_vsnprintf_a( &out, format, args );
+60: 
+61:     if (out.used < len) str[out.used] = 0;
+62:     return r;
+63: }
+64: 
+65: 
+66: /***********************************************************************
+67:  *                  _vsnwprintf   (NTDLL.@)
+68:  */
+69: int CDECL _vsnwprintf( WCHAR *str, size_t len, const WCHAR *format, va_list args )
+70: {
+71:     pf_output_w out = { str, len };
+72:     int r = pf_vsnprintf_w( &out, format, args );
+73: 
+74:     if (out.used < len) str[out.used] = 0;
+75:     return r;
+76: }
+77: 
+78: 
+79: /*********************************************************************
+80:  *                  _vscprintf   (NTDLL.@)
+81:  */
+82: int CDECL _vscprintf( const char *format, va_list valist )
+83: {
+84:     return _vsnprintf( NULL, INT_MAX, format, valist );
+85: }
+86: 
+87: 
+88: /*********************************************************************
+89:  *                  _vscwprintf   (NTDLL.@)
+90:  */
+91: int CDECL _vscwprintf( const wchar_t *format, va_list args )
+92: {
+93:     return _vsnwprintf( NULL, INT_MAX, format, args );
+94: }
+95: 
+
+=== Wine ntdll printf.h pf_output_wstr (32-66) ===
+32: typedef struct
+33: {
+34:     APICHAR *buf;
+35:     SIZE_T   len;
+36:     SIZE_T   used;
+37: } FUNC_NAME(pf_output);
+38: 
+39: /*
+40:  * writes a string of characters to the output
+41:  * returns -1 if the string doesn't fit in the output buffer
+42:  * return the length of the string if all characters were written
+43:  */
+44: static int FUNC_NAME(pf_output_wstr)( FUNC_NAME(pf_output) *out, const WCHAR *str, int len )
+45: {
+46:     SIZE_T space = out->len - out->used;
+47:     APICHAR *p = out->buf + out->used;
+48:     ULONG n;
+49: 
+50:     if (len < 0) len = wcslen( str );
+51: 
+52: #ifdef PRINTF_WIDE
+53:     n = len;
+54:     if (out->buf) memcpy( p, str, min( n, space ) * sizeof(WCHAR) );
+55: #else
+56:     RtlUnicodeToMultiByteSize( &n, str, len * sizeof(WCHAR) );
+57:     if (out->buf) RtlUnicodeToMultiByteN( p, min( n, space ), NULL, str, len * sizeof(WCHAR) );
+58: #endif
+59:     if (out->buf && space < n)  /* overflow */
+60:     {
+61:         out->used = out->len;
+62:         return -1;
+63:     }
+64:     out->used += n;
+65:     return len;
+66: }
+
+=== Wine ntdll printf.h %p and loop (281-307) ===
+281: static int FUNC_NAME(pf_vsnprintf)( FUNC_NAME(pf_output) *out, const APICHAR *format, va_list valist )
+282: {
+283:     int r;
+284:     const APICHAR *q, *p = format;
+285:     pf_flags flags;
+286: 
+287:     while (*p)
+288:     {
+289:         for (q = p; *q; q++) if (*q == '%') break;
+290: 
+291:         if (q != p)
+292:         {
+293:             r = FUNC_NAME(pf_output_string)(out, p, q - p);
+294:             if (r < 0) return r;
+295:             p = q;
+296:             if (!*p) break;
+297:         }
+298:         p++;
+299: 
+300:         /* output a single % character */
+301:         if( *p == '%' )
+302:         {
+303:             r = FUNC_NAME(pf_output_string)(out, p++, 1);
+304:             if( r<0 )
+305:                 return r;
+306:             continue;
+307:         }
+
+=== Wine ntdll printf.h p case (451-466) ===
+451:         }
+452: 
+453:         /* output a pointer */
+454:         else if( flags.Format == 'p' )
+455:         {
+456:             APICHAR pointer[32];
+457:             void *ptr = va_arg( valist, void * );
+458:             int prec = flags.Precision;
+459:             flags.Format = 'X';
+460:             flags.PadZero = TRUE;
+461:             flags.Precision = 2*sizeof(void*);
+462:             FUNC_NAME(pf_integer_conv)( pointer, &flags, (ULONG_PTR)ptr );
+463:             flags.PadZero = FALSE;
+464:             flags.Precision = prec;
+465:             r = FUNC_NAME(pf_output_format)( out, pointer, -1, &flags );
+466:         }
+

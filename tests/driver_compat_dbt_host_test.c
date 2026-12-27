@@ -1803,8 +1803,270 @@ failed:
     return fail(name, "interrupt did not preserve CPU state and shared memory");
 }
 
+
+#define ALIAS_TEST_VA 0xFFFF800000400000ULL
+#define ALIAS_TEST_VA2 0xFFFF800000500000ULL
+
+static int run_alias_slice(driver_compat_x64_instance_t *instance,
+                           uint32_t rip_offset, uint64_t rsp0) {
+    instance->rip = rip_offset;
+    instance->state = DRIVER_COMPAT_X64_RUNNING;
+    instance->fault = DRIVER_COMPAT_X64_FAULT_NONE;
+    instance->fuel_remaining = 64U;
+    instance->gpr[DRIVER_COMPAT_X64_RSP] = rsp0;
+    for (uint32_t i = 0; i < 64U; ++i) {
+        driver_compat_x64_step_t s = driver_compat_x64_step(instance);
+        if (s == DRIVER_COMPAT_X64_STEP_HALTED) return 0;
+        if (s == DRIVER_COMPAT_X64_STEP_FAULTED) return 1;
+        if (s != DRIVER_COMPAT_X64_STEP_BLOCK) return -1;
+    }
+    return -2;
+}
+
+static uint64_t read_backing_u64(driver_compat_x64_instance_t *instance,
+                                 uint64_t addr) {
+    uint8_t b[8];
+    if (driver_compat_x64_guest_copy_from(instance, addr, b, 8U) != 0) return 0U;
+    uint64_t v = 0;
+    for (int i = 0; i < 8; ++i) v |= (uint64_t)b[i] << (i * 8);
+    return v;
+}
+
+static int test_backing_alias_wrappers(void) {
+    static const uint8_t code[] = {
+        0x48, 0x89, 0x01, 0xC3, /* 0: mov [rcx], rax; ret */
+        0x48, 0x8B, 0x01, 0xC3, /* 4: mov rax, [rcx]; ret */
+    };
+    const char *name = "backing-alias-install-remove-wrappers";
+    driver_compat_x64_instance_t *instance = new_instance();
+    if (!instance || driver_compat_x64_init(instance, code, sizeof(code), NULL, 0U) != 0)
+        return fail(name, "init failed");
+
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    uint64_t backing = 0, backing2 = 0, tmp_b = 0;
+    if (driver_compat_x64_guest_heap_alloc_tagged(instance, 4096U, 0x544C5441U, &backing) != 0 ||
+        driver_compat_x64_guest_heap_alloc_tagged(instance, 64U, 0x544C5432U, &backing2) != 0 ||
+        driver_compat_x64_guest_heap_alloc_tagged(instance, 64U, 0x544C5433U, &tmp_b) != 0 ||
+        driver_compat_x64_guest_heap_free_tagged(instance, tmp_b, 0x544C5433U) != 0)
+        return fail(name, "pool setup failed");
+
+    instance->state = DRIVER_COMPAT_X64_READY;
+    if (driver_compat_x64_start(instance, 0U, 64U) != 0) return fail(name, "start failed");
+    uint64_t rsp0 = instance->gpr[DRIVER_COMPAT_X64_RSP];
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+
+    /* 1. Invalid install cases (no mapping created on failure). */
+    if (instance->alias_ever_mapped != 0U || instance->alias_region_count != 0U ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing + 8U, ALIAS_TEST_VA, 16U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, tmp_b, ALIAS_TEST_VA, 16U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, 0U, ALIAS_TEST_VA, 16U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 0U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 4097U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing2, ALIAS_TEST_VA, 65U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA + 8U, 16U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA + 0x100U, 16U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, 0x40000000ULL, 16U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, 0x8000000000000000ULL, 16U, 3U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 16U, 0U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 16U, 2U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 16U, 7U) == 0)
+        return fail(name, "invalid install accepted");
+
+    instance->state = DRIVER_COMPAT_X64_READY;
+    if (driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 16U, 3U) == 0)
+        return fail(name, "install in READY state accepted");
+
+    /* HALTED state is allowed by wrapper contract; remove leaves backing2 alive. */
+    instance->state = DRIVER_COMPAT_X64_HALTED;
+    if (driver_compat_x64_guest_backing_alias_install(instance, backing2, ALIAS_TEST_VA + 0x80000ULL, 64U, 3U) != 0 ||
+        driver_compat_x64_guest_backing_alias_remove(instance, ALIAS_TEST_VA + 0x80000ULL) != 0 ||
+        !driver_compat_x64_guest_range_accessible(instance, backing2, 64U, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_range_accessible(instance, ALIAS_TEST_VA + 0x80000ULL, 8U, DRIVER_COMPAT_X64_MEMORY_READ))
+        return fail(name, "HALTED install/remove failed");
+
+    /* Restore clean alias table / flag via fresh instance for strict ever_mapped checks. */
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    instance = new_instance();
+    if (!instance || driver_compat_x64_init(instance, code, sizeof(code), NULL, 0U) != 0)
+        return fail(name, "re-init failed");
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    if (driver_compat_x64_guest_heap_alloc_tagged(instance, 4096U, 0x544C5441U, &backing) != 0 ||
+        driver_compat_x64_guest_heap_alloc_tagged(instance, 64U, 0x544C5432U, &backing2) != 0)
+        return fail(name, "re-alloc backing failed");
+    instance->state = DRIVER_COMPAT_X64_READY;
+    if (driver_compat_x64_start(instance, 0U, 64U) != 0) return fail(name, "re-start failed");
+    rsp0 = instance->gpr[DRIVER_COMPAT_X64_RSP];
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+
+    /* 2. Real installs on backing (4096B, RW) and backing2 (64B, READ-only). */
+    if (driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 4096U,
+            DRIVER_COMPAT_X64_MEMORY_READ | DRIVER_COMPAT_X64_MEMORY_WRITE) != 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing2, ALIAS_TEST_VA2, 64U,
+            DRIVER_COMPAT_X64_MEMORY_READ) != 0)
+        return fail(name, "valid install failed");
+    if (instance->alias_region_count != 2U || instance->alias_ever_mapped != 1U)
+        return fail(name, "alias count/ever_mapped wrong after install");
+
+    if (driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 64U, 1U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA + 0x800ULL, 4096U, 1U) == 0 ||
+        driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA + 0x1000ULL, 8192U, 1U) == 0)
+        return fail(name, "overlapping alias accepted");
+    if (instance->alias_region_count != 2U)
+        return fail(name, "failed overlap changed alias count");
+
+    if (driver_compat_x64_guest_heap_free_tagged(instance, backing, 0x544C5441U) == 0 ||
+        !driver_compat_x64_guest_range_accessible(instance, backing, 4096U, DRIVER_COMPAT_X64_MEMORY_READ))
+        return fail(name, "aliased backing was freed prematurely");
+
+    /* 3. Guest CPU instruction store via high alias VA, load via original low VA. */
+    instance->gpr[DRIVER_COMPAT_X64_RCX] = ALIAS_TEST_VA + 0x40U;
+    instance->gpr[DRIVER_COMPAT_X64_RAX] = 0x1122334455667788ULL;
+    if (run_alias_slice(instance, 0U, rsp0) != 0)
+        return fail(name, "guest store through alias VA faulted");
+    if (read_backing_u64(instance, backing + 0x40U) != 0x1122334455667788ULL)
+        return fail(name, "alias store did not reach original backing");
+
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    instance->gpr[DRIVER_COMPAT_X64_RCX] = backing + 0x40U;
+    if (run_alias_slice(instance, 4U, rsp0) != 0 || instance->gpr[DRIVER_COMPAT_X64_RAX] != 0x1122334455667788ULL)
+        return fail(name, "guest load from original VA did not see alias write");
+
+    if (!driver_compat_x64_guest_range_accessible(instance, ALIAS_TEST_VA2, 8U, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_range_accessible(instance, ALIAS_TEST_VA2, 8U, DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return fail(name, "READ-only alias permissions wrong");
+
+    /* 4. Remove validation (nonexistent / low VA / bad state). */
+    if (driver_compat_x64_guest_backing_alias_remove(instance, 0x1000U) == 0 ||
+        driver_compat_x64_guest_backing_alias_remove(instance, ALIAS_TEST_VA + 0x10000ULL) == 0)
+        return fail(name, "remove nonexistent alias succeeded");
+    instance->state = DRIVER_COMPAT_X64_READY;
+    if (driver_compat_x64_guest_backing_alias_remove(instance, ALIAS_TEST_VA) == 0)
+        return fail(name, "remove in READY state succeeded");
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+
+    /* 5. Remove first alias (index compaction): backing kept, other alias alive. */
+    if (driver_compat_x64_guest_backing_alias_remove(instance, ALIAS_TEST_VA) != 0)
+        return fail(name, "valid remove failed");
+    if (instance->alias_region_count != 1U || instance->alias_ever_mapped != 1U)
+        return fail(name, "alias count/ever_mapped wrong after remove");
+    {
+        uint8_t scratch8[8];
+        if (driver_compat_x64_guest_range_accessible(instance, ALIAS_TEST_VA, 8U, DRIVER_COMPAT_X64_MEMORY_READ) ||
+            driver_compat_x64_guest_copy_from(instance, ALIAS_TEST_VA + 0x40U, scratch8, 8U) == 0)
+            return fail(name, "unmapped VA still accessible via copy API");
+    }
+
+    if (!driver_compat_x64_guest_range_accessible(instance, backing, 4096U, DRIVER_COMPAT_X64_MEMORY_READ))
+        return fail(name, "backing no longer accessible after unmap");
+    instance->gpr[DRIVER_COMPAT_X64_RCX] = backing + 0x40U;
+    if (run_alias_slice(instance, 4U, rsp0) != 0 || instance->gpr[DRIVER_COMPAT_X64_RAX] != 0x1122334455667788ULL)
+        return fail(name, "backing content lost after unmap");
+
+    /* Unmap后旧 VA guest 指令读取产生 guest memory fault，且地址精确记录。 */
+    instance->gpr[DRIVER_COMPAT_X64_RCX] = ALIAS_TEST_VA + 0x40U;
+    if (run_alias_slice(instance, 4U, rsp0) != 1 ||
+        instance->fault != DRIVER_COMPAT_X64_FAULT_MEMORY_ACCESS ||
+        instance->debug_memory_fault_address != ALIAS_TEST_VA + 0x40U)
+        return fail(name, "unmapped old VA guest load did not fault with memory access fault");
+
+    /* Surviving second alias (backing2) intact after compaction. */
+    uint8_t v2b[8];
+    for (int i = 0; i < 8; ++i) v2b[i] = (uint8_t)(0xABCDULL >> (i * 8));
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    if (driver_compat_x64_guest_copy_to(instance, backing2, v2b, 8U) != 0)
+        return fail(name, "write backing2 failed");
+    instance->gpr[DRIVER_COMPAT_X64_RCX] = ALIAS_TEST_VA2;
+    if (run_alias_slice(instance, 4U, rsp0) != 0 || instance->gpr[DRIVER_COMPAT_X64_RAX] != 0xABCDULL)
+        return fail(name, "surviving alias after compaction not readable");
+
+    /* Re-install at same VA after remove works; final cleanup removes all, then backing frees normally. */
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    if (driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 4096U, 3U) != 0 ||
+        driver_compat_x64_guest_backing_alias_remove(instance, ALIAS_TEST_VA) != 0 ||
+        driver_compat_x64_guest_backing_alias_remove(instance, ALIAS_TEST_VA2) != 0 ||
+        instance->alias_region_count != 0U)
+        return fail(name, "reinstall or final cleanup remove failed");
+
+    if (driver_compat_x64_guest_heap_free_tagged(instance, backing, 0x544C5441U) != 0 ||
+        driver_compat_x64_guest_heap_free_tagged(instance, backing2, 0x544C5432U) != 0)
+        return fail(name, "backing free after unmap failed");
+    if (driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 64U, 3U) == 0)
+        return fail(name, "freed backing accepted new alias install");
+
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    puts("PASS backing-alias-install-remove-wrappers");
+    return 0;
+}
+
+#if defined(__x86_64__)
+static int test_backing_alias_native_flag_unchanged(void) {
+    static const uint8_t code[] = {
+        0xB8, 0x07, 0x00, 0x00, 0x00,       /* mov eax,7 */
+        0xB9, 0x05, 0x00, 0x00, 0x00,       /* mov ecx,5 */
+        0x01, 0xC8,                         /* add eax,ecx */
+        0xEB, 0x00,                         /* jmp to ret */
+        0xC3,
+    };
+    const char *name = "backing-alias-native-disable-unchanged";
+    driver_compat_x64_instance_t *instance = new_instance();
+    if (!instance || driver_compat_x64_init(instance, code, sizeof(code), NULL, 0U) != 0)
+        return fail(name, "init failed");
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    uint64_t backing = 0;
+    if (driver_compat_x64_guest_heap_alloc_tagged(instance, 4096U, 0x544C5441U, &backing) != 0)
+        return fail(name, "alloc failed");
+    instance->state = DRIVER_COMPAT_X64_READY;
+    if (driver_compat_x64_start(instance, 0U, 64U) != 0) return fail(name, "start failed");
+
+    uint8_t *native_buf = (uint8_t *)calloc(1U, DRIVER_COMPAT_X64_NATIVE_BLOCK_MAX);
+    if (!native_buf) return fail(name, "native buf alloc failed");
+    uint32_t native_sz = 0U;
+
+    instance->state = DRIVER_COMPAT_X64_RUNNING;
+    instance->rip = 0U;
+    instance->fuel_remaining = 64U;
+    if (driver_compat_x64_compile_block(instance, native_buf,
+            DRIVER_COMPAT_X64_NATIVE_BLOCK_MAX, &native_sz) != 0 || !native_sz) {
+        return fail(name, "compile_block failed before alias install");
+    }
+
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    if (driver_compat_x64_guest_backing_alias_install(instance, backing, ALIAS_TEST_VA, 4096U, 3U) != 0)
+        return fail(name, "install failed");
+    instance->state = DRIVER_COMPAT_X64_RUNNING;
+    instance->rip = 0U;
+    instance->fuel_remaining = 64U;
+    if (driver_compat_x64_compile_block(instance, native_buf,
+            DRIVER_COMPAT_X64_NATIVE_BLOCK_MAX, &native_sz) == 0)
+        return fail(name, "compile_block succeeded despite alias_ever_mapped");
+
+    instance->state = DRIVER_COMPAT_X64_SERVICING_HOSTCALL;
+    if (driver_compat_x64_guest_backing_alias_remove(instance, ALIAS_TEST_VA) != 0 ||
+        instance->alias_ever_mapped != 1U)
+        return fail(name, "remove failed or cleared alias_ever_mapped");
+    instance->state = DRIVER_COMPAT_X64_RUNNING;
+    instance->rip = 0U;
+    instance->fuel_remaining = 64U;
+    if (driver_compat_x64_compile_block(instance, native_buf,
+            DRIVER_COMPAT_X64_NATIVE_BLOCK_MAX, &native_sz) == 0)
+        return fail(name, "remove reset native/JIT disable behavior");
+
+    free(native_buf);
+    driver_compat_x64_destroy(instance);
+    free(instance);
+    puts("PASS backing-alias-native-disable-unchanged");
+    return 0;
+}
+#endif
+
 int main(void) {
     int failures = 0;
+    failures += test_backing_alias_wrappers();
+#if defined(__x86_64__)
+    failures += test_backing_alias_native_flag_unchanged();
+#endif
     failures += test_arithmetic_branch();
     failures += test_push_pop_flags_direction_flag();
     failures += test_push_immediate_and_cs_call();

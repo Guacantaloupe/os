@@ -1,0 +1,6 @@
+PASS HOST __C_specific_handler import resolved and fails closed (guest faulted, no fake disposition)
+smclib.sys: 18 imports; 14 registered; 4 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!__C_specific_handler: registered import; runtime semantics remain profile-limited
+C-specific-handler HOST fail-closed checks passed (not OS runtime evidence)
+
+exit=0

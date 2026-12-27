@@ -1,0 +1,14 @@
+﻿label: neg8-self-free-then-queue run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\work-item\20261225-105159-344\neg8-self-free-then-queue
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg8 (id 65217)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN8] windows driver cookie setup result = 0
+[user:KimiWIN8] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWIN8] windows-driver-compat: endpoint request service active
+[user:KimiWIN8] WorkItem callback failed guest fault = 7
+[user:KimiWIN8] WorkItem callback failed IRQL = 0
+[user:KimiWIN8] windows-driver-compat: work item drain failed
+[user:KimiWIN8] windows driver runner exit status = 44

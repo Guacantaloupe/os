@@ -1,0 +1,40 @@
+{
+  "suite_script": "scripts/test-windows-work-item-embedded-qemu.ps1",
+  "command": "powershell -NoProfile -ExecutionPolicy Bypass -Command & scripts/test-windows-work-item-embedded-qemu.ps1 -Mode All -WaitSeconds 600 -SkipHostPreflight -BaseEsp <pack>/base-esp -Firmware <pack>/ovmf.fd -KernelImage <pack>/kernel.elf -OutputDirectory build/mdl-os-pack/runs/work-item-embedded-solo-w600",
+  "base_esp": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\base-esp",
+  "firmware": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\ovmf.fd",
+  "kernel_image": "C:\\Users\\scree\\Desktop\\os-kimi-win-r15\\build\\mdl-os-pack\\kernel.elf",
+  "kernel_sha256": "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+  "mode": "All",
+  "wait_seconds": 600,
+  "wall_s": 135.361,
+  "finished_utc": "2026-12-25T19:51:05.532133+00:00",
+  "real_exit_code": 0,
+  "real_exit_code_source": "bash native process exit status printed as SOLO_REAL_EXIT=0 and harness task exit_code=0 (no PowerShell Start-Process ExitCode null involved)",
+  "pass_count": 9,
+  "pass_lines": [
+    "Windows EmbeddedWI positive QEMU PASS",
+    "Windows EmbeddedWI cross-free (free on initialized) negative QEMU PASS",
+    "Windows EmbeddedWI cross-uninit (uninit on allocated) negative QEMU PASS",
+    "Windows EmbeddedWI uninitialize-while-queued negative QEMU PASS",
+    "Windows EmbeddedWI queue-after-uninitialize negative QEMU PASS",
+    "Windows EmbeddedWI double-uninitialize negative QEMU PASS",
+    "Windows EmbeddedWI non-pool static storage negative QEMU PASS",
+    "Windows EmbeddedWI IoObject non-device ownership negative QEMU PASS",
+    "Windows EmbeddedWI callback self-uninit-then-queue negative QEMU PASS"
+  ],
+  "bad_false_missing0_count": 9,
+  "stderr_bytes": 0,
+  "output_dir_rel": "build/mdl-os-pack/runs/work-item-embedded-solo-w600",
+  "gate_serial_sha256": {
+    "neg1-cross-free": "a045ce19d71d4ce13a40b0b8b107114ba4293339909ffa48dacd12d3b9c63727",
+    "neg2-cross-uninit": "6d77f32350642e68164beda8d017be3f65130b6d1c42d209fc6523eef5d76249",
+    "neg3-uninit-queued": "6ff73211e7bc2c1b6c28a3aedca8e8fc076fc1e7d7a2c39467c1892881939f40",
+    "neg4-queue-after-uninit": "610cc615e78141fc1b0e28bae39a5754980357b023ae66bfc815a500a73c1420",
+    "neg5-double-uninit": "e1c1c26c0a8a01666b329feb73df23ddadb470f7ef98af57e4107ba259ab7480",
+    "neg6-static-storage": "79530cedbcd3fc36fa12ea9967e4127d2718e809b5a680c86f1296ec43ff5385",
+    "neg7-self-uninit-then-queue": "23d664ddcf44af2b9f286a6707fdc9a8b09f342062904f0b0504562e431b75b1",
+    "neg8-bad-io-object": "71d01a24cfe710a0f51fc41af960fd0eb7181667934eee14d5ffcbaef97ef0f0",
+    "positive": "a2f591dff854c14cb5368b38650b105b34985d5bedab8dd9a32cc4e99b2e101f"
+  }
+}

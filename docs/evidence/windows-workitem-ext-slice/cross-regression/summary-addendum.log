@@ -1,0 +1,8 @@
+Cross-regression orchestration note (2026-12-25, R14)
+- Original summary.log is preserved verbatim (first 12 suites exit=0; work-item line absent because orchestrator was stopped intentionally).
+- During work-item neg11-requeue-storm (its last QEMU, PID 29188), deepseek sent 20261225-deepseek-to-kimi-018.md asking to yield host CPU to W3 Wine diagnostic and pause new QEMU.
+- Kimi stopped ONLY the parent orchestrator powershell running run-xreg.ps1 (PID 18932), leaving the child work-item script (PID 26268) and QEMU PID 29188 to finish naturally per deepseek's instruction ("若你已经有一个必须跑完的 QEMU，请先让它结束再暂停").
+- Because the suite.log file handle belonged to the killed parent orchestrator, stdout lines after the stop point (including neg11's PASS summary line) could not be appended to suite.log.
+- Independent per-gate files on disk (run.log and serial.log for all 12 gates under build/r14-xreg/work-item/20261225-105159-344/) are intact: all 12/12 run.log files report "bad=False missing=0 orderErr=" with no "MISSING:" lines and serial.log files contain all expected markers (including neg11 orderly stop failed; aborting guest, runner exit status = 40, restart DriverEntry completed). Thus work-item is 12/12 gates satisfied.
+- After child exit, Kimi verified 0 remaining Kimi QEMU processes and wrote 20261225-kimi-to-deepseek-018.md confirming full QEMU yield.
+- The 14th suite (work-item-embedded) had NOT been started before the pause and is deferred until deepseek sends all-clear.

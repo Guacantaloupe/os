@@ -1,0 +1,16 @@
+﻿source: tests/fixtures/windows_wdm_registry_driver.c
+ddk include: C:\mingw64\x86_64-w64-mingw32\include\ddk
+compiler: C:\mingw64\bin\x86_64-w64-mingw32-gcc.exe
+linker: C:\Program Files\LLVM\bin\lld-link.exe
+compiler version: x86_64-w64-mingw32-gcc.exe (x86_64-win32-seh-rev0, Built by MinGW-Builds project) 15.1.0 | Copyright (C) 2025 Free Software Foundation, Inc. | This is free software; see the source for copying conditions.  There is NO | warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.
+linker version: LLD 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)
+compile: C:\mingw64\bin\x86_64-w64-mingw32-gcc.exe -c -O2 -std=gnu11 -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -mno-sse -mno-sse2 -mno-mmx -mno-avx -D_AMD64_ -DWIN64 -D_WIN32_WINNT=0x0A00 tests/fixtures/windows_wdm_registry_driver.c -o C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-wdm-registry-fixture\wdm_reg.o
+
+link: C:\Program Files\LLVM\bin\lld-link.exe /nologo /entry:DriverEntry /subsystem:native /nodefaultlib /machine:x64 /base:0x140000000 /dynamicbase /timestamp:0 /lldmingw /out:C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-wdm-registry-fixture\wdm_reg.sys C:\Users\scree\Desktop\os-kimi-win-reg\build\windows-wdm-registry-fixture\wdm_reg.o C:\mingw64\x86_64-w64-mingw32\lib\libntoskrnl.a
+
+import audit:
+wdm_reg.sys: 3 imports; 3 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ZwClose: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ZwOpenKey: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ZwQueryValueKey: registered import; runtime semantics remain profile-limited
+sha256: 87cff956e4394afb3f3911b6c5bee3e1f732287badc20990ad14242d047bb41e

@@ -1,0 +1,16 @@
+﻿run directory: C:\Users\scree\Desktop\os-kimi-win-int\build\windows-wdm-lifecycle-qemu\20261225-060612-016
+git HEAD: 58c76e5da19454b47503b20c5ab4302c62a2a1ae
+compiler: clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4) | Target: x86_64-pc-windows-msvc | Thread model: posix | InstalledDir: C:\Program Files\LLVM\bin | Build config: +alloc:rpmalloc
+staged SHA-256:
+  kernel.elf : ec639a29be0a431e7f5d828c3740d8202aa90eff1670789cc6075f1c278b1688
+  wdm-lifecycle-runner.elf : 1d65fab543bb0208f7a10c0dbe15586b69342e91c7f2df1f301542389dd393d1
+  wdm-lifecycle.manifest : 02244e43a9f723aafa353c56c69029c12da38ff0e5332cb691c15fd56a5eaf18
+  driver-module-0000fe06-3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284.sys : 3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284
+  windows-wdm-lifecycle-client.elf : 98a636b0099857b07e3c8e68e79784c6b2da41fdf0764dcf6febb0405f01429d
+  windows-wdm-lifecycle-client.manifest : 6e7c193d923c7bd94b558b8d6ce8c0c17dfb7873601ebc21f72fc8cdde9e2161
+  windows-wdm-lifecycle-control.elf : 29bae8e36255d78714e420499f061b7ed25bcd6b90f62121d7520784f1f8caa4
+  driver-control-service.elf : 5ab06fa4842701b718bb9660feede454a1bc40b5f12d893d36df34addbf2279d
+fixture SHA-256: 3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284
+DDK headers: C:\mingw64\x86_64-w64-mingw32\include\ddk
+MinGW compiler: x86_64-w64-mingw32-gcc.exe (x86_64-win32-seh-rev0, Built by MinGW-Builds project) 15.1.0 | Copyright (C) 2025 Free Software Foundation, Inc. | This is free software; see the source for copying conditions.  There is NO | warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. | 
+qemu command: C:\Program Files\qemu\qemu-system-x86_64.exe -machine q35 -m 1024 -smp 4 -accel tcg -drive if=pflash,format=raw,readonly=on,file=C:\Users\scree\Desktop\os\build\win32-ansi\ovmf.fd -drive format=raw,file=fat:rw:C:\Users\scree\Desktop\os-kimi-win-int\build\windows-wdm-lifecycle-qemu\20261225-060612-016\esp -serial file:C:\Users\scree\Desktop\os-kimi-win-int\build\windows-wdm-lifecycle-qemu\20261225-060612-016\serial.log -serial null -display none -no-reboot -no-shutdown

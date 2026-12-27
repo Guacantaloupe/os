@@ -1,0 +1,7 @@
+﻿git HEAD: 84921aa3df6cbe8dfd3557a6268f6bab8641cb14
+kernel src: C:\Users\scree\Desktop\os-kimi-win\build\windows-wdm-lifecycle-qemu\20261225-052057-893\esp\kernel.elf
+  driver-module-0000fe1a-5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389.sys : 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+  kernel.elf : ec639a29be0a431e7f5d828c3740d8202aa90eff1670789cc6075f1c278b1688
+  ns-control.elf : 226c7aaa0c0961f42a84513c3f17187c7843164e4461746a724ad54576aa2f87
+  wdm-ns-leak.manifest : 14fdc0be87f65638fbcec24f493766658dcba2862fd42288c2fbf33f2f6046c4
+  wdm-ns-leak-runner.elf : bdf040e65dee773e19851211beb0c8ee40a024bf06500d0b405ca80f105d67f4

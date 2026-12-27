@@ -1,0 +1,9 @@
+Built wdm_ns: SHA-256 625162ddc4ee45daf4b10b19127c0c9dfeaf1adb4c4de7a3c5e3bf0c93af4152
+Built wdm_ns_leak: SHA-256 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+PASS HOST context ABI 29 and ETW registration table invariants
+PASS HOST EtwRegister positive token handles and arg/IRQL negatives
+PASS HOST ETW fixed 4-slot capacity exhaustion returns STATUS_INSUFFICIENT_RESOURCES
+PASS HOST EtwSetInformation never fakes success (0..3 NOT_SUPPORTED, bad class/buffer INVALID_PARAMETER)
+PASS HOST EtwWriteTransfer never fakes delivery, 6-arg stack checks and HIGH_LEVEL IRQL rule
+PASS HOST EtwUnregister stale-handle and module_destroy ETW context cleanup
+ETW HOST model checks passed (not OS runtime evidence)

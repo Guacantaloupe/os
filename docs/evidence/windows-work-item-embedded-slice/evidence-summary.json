@@ -1,0 +1,231 @@
+{
+  "kernel_sha256": "ec639a29be0a431e7f5d828c3740d8202aa90eff1670789cc6075f1c278b1688",
+  "runner_sha256": "c858272bf58e6cc8cd9a0d09bc2532ab828b87854fce0496a006849dbedb1b95",
+  "fixture_sha256": {
+    "wdm_embwi": "899e59c624b36a2fdef875fe123db501abb03cbb05469f7e84027d12ab7751db",
+    "wdm_embwi_neg1": "4c257eadaf79435e9ba6e07c2f0eb0ea433e6055d680510dd0b46ec4399485a9",
+    "wdm_embwi_neg2": "a3fdcc6556b8757b8c129d32e608454f090ea271a7d6a17970d61a24221a45b2",
+    "wdm_embwi_neg3": "bc9b1adb86b4f97ef89e30f9a2684b358e9a1b2ff122a8700688b46c9e8f95cb",
+    "wdm_embwi_neg4": "28c18ce0cf71e6c65968ae51ccfba895067489903091cf2e4f057a14abf9e0de",
+    "wdm_embwi_neg5": "17ae53d4fe667ab42b93ee651180653dd25ad3ab99b85838a72eea589d13a550",
+    "wdm_embwi_neg6": "0a4b3bc0a9493e78d68a59b40ea4e03f9da6f4cc6c35388fd588eb59e01e3a7e",
+    "wdm_embwi_neg7": "912c540b71230fb42ad4e9b645db579b0c5519753053f42c4ce526c63ac22540",
+    "wdm_embwi_neg8": "c0d73a5058bedbdb8e9f364940e062ebb282d0782d4ad54698be61915b03ef53"
+  },
+  "run_serial_sha256": {
+    "neg1-cross-free": "0012fc08f471ea8fd3a2b32ac9b60bac65b9d45da95318183d1b806bb7ff1faa",
+    "neg2-cross-uninit": "84f362c0edb4fb0ddc4c556d7c035d96fbdc3e67bc9954180f1df60a82b19b4e",
+    "neg3-uninit-queued": "dc6e25a8ba8c25d4666b591cee2a8999ff5dcd7f395d96c911d34a566f1cb55b",
+    "neg4-queue-after-uninit": "224fd93d987c3d5eb917499a0bcd22ecc0ac6a90e54a4a63980270cf66432b11",
+    "neg5-double-uninit": "e8a9e24faae6b574e62cb3ca169a23502c4794853c7a121e5f40fc4b268cf395",
+    "neg6-static-storage": "4abb0bb9b235dd27d5f00aa69a818dc42149cf7d342639c048ad1d504f7e8cf5",
+    "neg7-self-uninit-then-queue": "d7d48ee68b9bc87483e34dc4fe00d9d909739892af162f0600376945391ab54e",
+    "neg8-bad-io-object": "120bba9762496aab5d637832839bffb4258e07a56586107aa8a64bffc0368b96",
+    "positive": "a01d9563a330a76b77ad375f51499120adf21ca6e6c73cf2baef7a260e4644c2"
+  },
+  "xreg_serial_sha256": [
+    [
+      "real-drivers-serial-0.log",
+      "8dfff4f7e7531520c98c09f6922513274d11e1ff66db92263816ca4287409341"
+    ],
+    [
+      "real-drivers-serial-1.log",
+      "66d4ca35c6df966b5adc89ac83c55da999e6e29142553c41102e197521bcbd27"
+    ],
+    [
+      "real-drivers-serial-2.log",
+      "15c45acdb7da8be16d18aea811d8b0ca4d3b338d0087f26bac809abdd100beac"
+    ],
+    [
+      "wdm-lifecycle-serial-0.log",
+      "ccaad978b8e120a7eb627fa6db318b1ca4d68137bc305805c44f299876074cf8"
+    ],
+    [
+      "wdm-namespace-serial-0.log",
+      "85897cadb00f48407a9c497764f827755174a00acd131edb4f861fbf3adcfc48"
+    ],
+    [
+      "wdm-namespace-serial-1.log",
+      "3b9b1d97f74c10e505539fdab90135eb3b75c0386d0e2545de4636f5fc1ce430"
+    ],
+    [
+      "registry-serial-0.log",
+      "15c0cf50cbadb899ee4d38ab226b492d183ae5b78a17ccc1bae4d5603a707c54"
+    ],
+    [
+      "etw-serial-0.log",
+      "f6b28d0b47cdb43be9eb00bb563c12793d61a845998a1422a27919337d4b73f6"
+    ],
+    [
+      "mgsra-serial-0.log",
+      "18c3942024e69f6bba24ff2c0beb91fa4b888aa7a0f26e6559240a9479952217"
+    ],
+    [
+      "dbg-print-serial-0.log",
+      "c5758b915478bd385b513df27ee73f8c706f04d29676cbeccf1f1ce05e12b580"
+    ],
+    [
+      "critical-region-serial-0.log",
+      "7460355ca8cc39fdcd058a0919417842223be63f34b3ae22481b357272cc14b8"
+    ],
+    [
+      "critical-region-serial-1.log",
+      "ba2bb17b587d9fb57b057f37dab560daef4be67906cf325e3575065a8abf4045"
+    ],
+    [
+      "ioctl-access-serial-0.log",
+      "aaa200c63f66980df231281035266700d7de14cc3d51bb6911267fa84648cb8c"
+    ],
+    [
+      "rtl-free-us-serial-0.log",
+      "1b6a2f6f60412d23c5dc532e23a929d9e1c26fe9b83f3dbff2dc59da4c9e59e0"
+    ],
+    [
+      "rtl-free-us-serial-1.log",
+      "2b1a97adca5eca0ef12d0bae4ddce68f67c5544a1a5726440003233502b69934"
+    ],
+    [
+      "rtl-free-us-serial-2.log",
+      "8ad1f4255cf6f5461681ca1db45fa4a54f3cf736abd9e7cc8dba37c0fa1b799d"
+    ],
+    [
+      "rtl-free-us-serial-3.log",
+      "37862e4cb9205016558ab24d3c9ace2d6995d45ec8b1faad3a594139104a49b3"
+    ],
+    [
+      "rtl-init-ansi-serial-0.log",
+      "ced95d74b3a9860b5dad1358563671dfddb69e7dd163903d2282f7633cefe8c8"
+    ],
+    [
+      "rtl-init-ansi-serial-1.log",
+      "6a0de5f88c7fe18d98d804615903e3439937215e55dd7b8dcc806c5746c6ce7b"
+    ],
+    [
+      "rtl-init-ansi-serial-2.log",
+      "2a00cee43b765c20ce4da2e81e33a5b6de4696148d232961157195e28b4fba7b"
+    ],
+    [
+      "rtl-init-ansi-serial-3.log",
+      "9150beeab14121bc30b620a4640c5323cd23e20183b931ec6b4e31661c531e56"
+    ],
+    [
+      "vsnwprintf-serial-0.log",
+      "3ed5ed219a554033650fb5bdad8bc7fa3c070ec5bda0dadf7a9036e3d2e9c7ce"
+    ],
+    [
+      "work-item-serial-0.log",
+      "d7a4214df8407a6f31e2d38097feb99908418082978ba9923438db5eb03bc6c9"
+    ],
+    [
+      "work-item-serial-1.log",
+      "d9672d5252944ecf3a435348e6492e30f2c52f3ca207d76a94b4a76202f8e599"
+    ],
+    [
+      "work-item-serial-2.log",
+      "2dff56c9740b191ded714bcf935695fe3d80df46ba32b004a8465e6585ef2a6e"
+    ],
+    [
+      "work-item-serial-3.log",
+      "9c4a9d01570951612157fea2c9ccfe1b13f4bd1ba8c28c448246e7cc14b1963e"
+    ],
+    [
+      "work-item-serial-4.log",
+      "7f4edd233273f5fed1ba74f0424d42bef7586d22a10f0719546e1e41e7be5eae"
+    ],
+    [
+      "work-item-serial-5.log",
+      "e8165e67f5a05893c20b4c2c28aa1b7c4920817a947a685e12edb8acf884989a"
+    ],
+    [
+      "work-item-serial-6.log",
+      "03aa2412d4c5a4fd52ef981fdcbcaa8111e88c5fa59b52a066a9b5196c5d35c2"
+    ],
+    [
+      "work-item-serial-7.log",
+      "fae0f46286c9bcc2de136e4c02d7cac7266ab118611dd5f6e3efc9e1f175dc03"
+    ],
+    [
+      "work-item-serial-8.log",
+      "8deb581c436a8491bd72243c28056d3241ec505a6ffa9acdcf133337a848c62b"
+    ],
+    [
+      "work-item-serial-9.log",
+      "d69bb8828309eea23457c685869ef9d075e21b17f43028a42f70be7aa0aaed34"
+    ],
+    [
+      "work-item-serial-10.log",
+      "607f75bbad2e84e409e1234f17e5cfdd0cc36a498d969cc2160da8c2c892a8c6"
+    ],
+    [
+      "work-item-serial-11.log",
+      "2adc0509912aec61870247d239e25a488e01c229cbf8d1661a956c3aa3a665e1"
+    ]
+  ],
+  "expected_host_scripts": 15,
+  "host_pass": 15,
+  "trio_static_counts": {
+    "before": {
+      "iosizeofworkitem": 37,
+      "ioinitializeworkitem": 35,
+      "iouninitializeworkitem": 28
+    },
+    "after": {
+      "iosizeofworkitem": 0,
+      "ioinitializeworkitem": 0,
+      "iouninitializeworkitem": 0
+    },
+    "scanned_note": "Same filter as audit-windows-real-driver-gaps.py (AMD64 Native .sys under C:/Windows/System32/drivers)"
+  },
+  "top_missing_after": [
+    [
+      "IoWMIRegistrationControl",
+      250
+    ],
+    [
+      "ObReferenceObjectByHandle",
+      190
+    ],
+    [
+      "MmMapLockedPagesSpecifyCache",
+      183
+    ],
+    [
+      "IoFreeMdl",
+      152
+    ],
+    [
+      "IoAllocateMdl",
+      148
+    ],
+    [
+      "ObfReferenceObject",
+      143
+    ],
+    [
+      "IoBuildDeviceIoControlRequest",
+      140
+    ],
+    [
+      "ZwSetValueKey",
+      140
+    ],
+    [
+      "KeDelayExecutionThread",
+      138
+    ],
+    [
+      "KeCancelTimer",
+      132
+    ]
+  ],
+  "zero_missing_after": [
+    "WdBoot.sys",
+    "hwpolicy.sys",
+    "null.sys",
+    "volume.sys"
+  ],
+  "neg7_lines": [
+    "[user:KimiEmbN7] WorkItem callback failed guest fault = 7",
+    "[user:KimiEmbN7] WorkItem callback failed IRQL = 0"
+  ]
+}

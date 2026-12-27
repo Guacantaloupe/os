@@ -1,0 +1,10 @@
+run directory: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ioctl-access\20261225-190859-860
+git HEAD: b4400b35565cf701687b1a1b982c232db60bed8d
+clang version: clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4) | Target: x86_64-pc-windows-msvc | Thread model: posix | InstalledDir: C:\Program Files\LLVM\bin | Build config: +alloc:rpmalloc
+staged SHA-256:
+  kernel.elf : a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535
+  ioctl-access-runner.elf : 0b07d8f6a3042b740cc0191bb0bd25ea6e7a430ff08db43b2436d73fb36d6fac
+  ioctl-access.manifest : 9158e3d3fa172689aa8aa5f09220ef9b7b9f2a23ea2eb38db0c94c60a7e7d42a
+  driver-module-0000fe10-d7015cc642fe25e73c13cf3c0da724fac99f00f62dabce5e9621e5378ebb8626.sys : d7015cc642fe25e73c13cf3c0da724fac99f00f62dabce5e9621e5378ebb8626
+  windows-ioctl-access-client.elf : d6df7e35d9df8e7c5d2ede59b56eb7bf5d94b94391d3d990312c16917e82a807
+  windows-ioctl-access-client.manifest : 6f2ac316f9d7929d6358363dffd9644c97f54fa44714179746c49d42236d85ca

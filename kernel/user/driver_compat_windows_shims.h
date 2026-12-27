@@ -6,7 +6,7 @@
 #include "driver_compat_windows_pe.h"
 #include "../include/abi/irq.h"
 
-#define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 31U
+#define DRIVER_COMPAT_WINDOWS_SHIM_ABI_VERSION 32U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CREATE 0U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_CLOSE 2U
 #define DRIVER_COMPAT_WINDOWS_MAJOR_READ 3U
@@ -35,6 +35,7 @@
 #define DRIVER_COMPAT_WINDOWS_SPINLOCK_DEPTH_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_IRQL_DEPTH_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_DPC_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX 32U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_TIMER_MAX 64U
 #define DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL 2U
 #define DRIVER_COMPAT_WINDOWS_HIGH_LEVEL 15U
@@ -54,7 +55,10 @@
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_GUEST_BASE \
     0xFFFF690000000000ULL
 #define DRIVER_COMPAT_WINDOWS_SRB_EXTENSION_DMA_OFFSET 0xE0ULL
-#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 26U
+#define DRIVER_COMPAT_WINDOWS_DRIVER_CONTEXT_ABI_VERSION 32U
+#define DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX 16U
+#define DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX 32U
+#define DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX 128U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX 8U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_MESSAGE_IRQL 5U
 #define DRIVER_COMPAT_WINDOWS_STORPORT_DMA_ARENA_BASE \
@@ -188,6 +192,38 @@ typedef enum {
     DRIVER_COMPAT_WINDOWS_SHIM_OB_SET_SECURITY_OBJECT_BY_POINTER =
         0x57494E60U,
     DRIVER_COMPAT_WINDOWS_SHIM_IO_FORWARD_IRP_SYNCHRONOUS = 0x57494E61U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_CREATE_SYMBOLIC_LINK = 0x57494E62U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_DELETE_SYMBOLIC_LINK = 0x57494E63U,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_BUG_CHECK_EX = 0x57494E64U,
+    DRIVER_COMPAT_WINDOWS_SHIM_C_SPECIFIC_HANDLER = 0x57494E65U,
+    DRIVER_COMPAT_WINDOWS_SHIM_ZW_OPEN_KEY = 0x57494E66U,
+    DRIVER_COMPAT_WINDOWS_SHIM_ZW_QUERY_VALUE_KEY = 0x57494E67U,
+    DRIVER_COMPAT_WINDOWS_SHIM_ZW_CLOSE = 0x57494E68U,
+    DRIVER_COMPAT_WINDOWS_SHIM_ETW_REGISTER = 0x57494E69U,
+    DRIVER_COMPAT_WINDOWS_SHIM_ETW_UNREGISTER = 0x57494E6AU,
+    DRIVER_COMPAT_WINDOWS_SHIM_ETW_WRITE_TRANSFER = 0x57494E6BU,
+    DRIVER_COMPAT_WINDOWS_SHIM_ETW_SET_INFORMATION = 0x57494E6CU,
+    DRIVER_COMPAT_WINDOWS_SHIM_MM_GET_SYSTEM_ROUTINE_ADDRESS =
+        0x57494E6DU,
+    DRIVER_COMPAT_WINDOWS_SHIM_DBG_PRINT_EX = 0x57494E6EU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_ENTER_CRITICAL_REGION = 0x57494E6FU,
+    DRIVER_COMPAT_WINDOWS_SHIM_KE_LEAVE_CRITICAL_REGION = 0x57494E70U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_FREE_UNICODE_STRING = 0x57494E71U,
+    DRIVER_COMPAT_WINDOWS_SHIM_RTL_INIT_ANSI_STRING = 0x57494E72U,
+    DRIVER_COMPAT_WINDOWS_SHIM_VSNWPRINTF = 0x57494E73U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_ALLOCATE_WORK_ITEM = 0x57494E74U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_FREE_WORK_ITEM = 0x57494E75U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_QUEUE_WORK_ITEM = 0x57494E76U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_SIZEOF_WORK_ITEM = 0x57494E77U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_INITIALIZE_WORK_ITEM = 0x57494E78U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_UNINITIALIZE_WORK_ITEM = 0x57494E79U,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_QUEUE_WORK_ITEM_EX = 0x57494E7AU,
+    DRIVER_COMPAT_WINDOWS_SHIM_EX_QUEUE_WORK_ITEM = 0x57494E7BU,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_ALLOCATE_MDL = 0x57494E7CU,
+    DRIVER_COMPAT_WINDOWS_SHIM_IO_FREE_MDL = 0x57494E7DU,
+    DRIVER_COMPAT_WINDOWS_SHIM_MM_BUILD_MDL_FOR_NONPAGED_POOL = 0x57494E7EU,
+    DRIVER_COMPAT_WINDOWS_SHIM_MM_MAP_LOCKED_PAGES_SPECIFY_CACHE = 0x57494E7FU,
+    DRIVER_COMPAT_WINDOWS_SHIM_MM_UNMAP_LOCKED_PAGES = 0x57494E80U,
 } driver_compat_windows_builtin_shim_id_t;
 
 typedef int (*driver_compat_windows_shim_handler_t)(
@@ -390,6 +426,77 @@ typedef struct {
 } driver_compat_windows_storport_notification_trace_t;
 
 /* Trusted per-runner BAR lease metadata; it never resides in guest memory. */
+/* Bounded runner-scoped device name and symbolic-link tables stored directly
+ * inside driver_context (no host heap pointers) so clear/copy and context
+ * validity checks cover them. Names stored here are folded ASCII UTF-16 units. */
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t name_units; /* 1..NAMESPACE_NAME_UNITS_MAX */
+    uint64_t device_object; /* guest DEVICE_OBJECT offset */
+    uint64_t driver_object; /* owning guest DRIVER_OBJECT offset */
+    uint16_t name[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t reserved32;
+} driver_compat_windows_device_name_entry_t;
+
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t link_name_units;
+    uint32_t target_name_units;
+    uint64_t target_device_object; /* guest DEVICE_OBJECT offset */
+    uint16_t link_name[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint16_t target_device_name[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t reserved32;
+} driver_compat_windows_symbolic_link_entry_t;
+
+#define DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX 8U
+#define DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX 128U
+
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t handle; /* non-zero small token (slot_index + 1) * 4 */
+    uint32_t key_index; /* index into the built-in read-only sandbox key table */
+    uint32_t reserved32;
+} driver_compat_windows_registry_key_handle_t;
+
+#define DRIVER_COMPAT_WINDOWS_ETW_REG_MAX 4U
+
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t reserved32;
+    uint64_t reg_handle; /* token 0x45540000 + slot index */
+    uint64_t enable_callback; /* 0 or verified guest entry RVA */
+    uint64_t callback_context; /* opaque value, never dereferenced by model */
+    uint8_t provider_guid[16];
+} driver_compat_windows_etw_registration_t;
+
+#define DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS 4U
+#define DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT 80U
+
+typedef struct {
+    uint8_t active; /* 0 or 1 */
+    uint8_t reserved8[3];
+    uint32_t length_chars; /* 0..79, text[length_chars] == 0 */
+    uint32_t component_id;
+    uint32_t level;
+    char text[DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT];
+} driver_compat_windows_dbg_trace_entry_t;
+
+typedef struct {
+    uint64_t handle;          /* guest pool block base offset */
+    uint64_t device_object;   /* IoObject/DeviceObject for Io kinds; 0 for Ex WQI */
+    uint64_t callback;        /* queued WorkerRoutine entry (0 if not queued) */
+    uint64_t context_arg;     /* queued Context argument (0 if not queued) */
+    uint64_t queue_order;     /* nonzero monotonic order iff queued == 1 */
+    uint32_t queued;          /* 0 or 1 */
+    uint32_t running;         /* 0 or 1 */
+    uint32_t freed_pending;   /* self-freed/uninit while running; removed at complete */
+    uint32_t kind;            /* origin:0=IoAlloc,1=IoInit,2=ExWQI; |0x100 = Io Ex routine */
+} driver_compat_windows_work_item_entry_t;
+
 typedef struct {
     uint32_t abi_version;
     uint32_t device_cap_handle;
@@ -521,7 +628,36 @@ typedef struct {
     /* Trusted runner clock, used by time-sensitive hostcalls. Host tests may
      * omit it and supply storport_clock_ticks directly. */
     uint64_t (*read_clock_ticks)(void);
+    driver_compat_windows_device_name_entry_t
+        namespace_devices[DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX];
+    driver_compat_windows_symbolic_link_entry_t
+        namespace_links[DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX];
+    driver_compat_windows_registry_key_handle_t
+        registry_key_handles[DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX];
+    driver_compat_windows_etw_registration_t
+        etw_registrations[DRIVER_COMPAT_WINDOWS_ETW_REG_MAX];
+    uint32_t dbg_trace_head; /* next ring slot to overwrite, < DBG_TRACE_SLOTS */
+    uint32_t dbg_trace_count; /* active ring entries, <= DBG_TRACE_SLOTS */
+    uint32_t dbg_trace_accepted_total; /* modulo-uint32 accepted write counter */
+    uint32_t dbg_trace_reserved; /* must be zero */
+    driver_compat_windows_dbg_trace_entry_t
+        dbg_trace[DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS];
+    /* Per-runner single guest thread normal-kernel/user APC disable depth
+     * (critical-region bookkeeping only; no APC delivery engine in DBT). */
+    uint32_t critical_region_depth;
+    uint32_t critical_region_reserved;
+    /* Host-owned controlled work item table (never guest-writable metadata). */
+    uint32_t work_item_count;
+    uint32_t work_item_reserved;
+    uint64_t work_item_queue_order;
+    uint64_t active_work_item_handle;
+    uint32_t work_item_quiescing;
+    uint32_t work_item_quiescing_reserved;
+    driver_compat_windows_work_item_entry_t
+        work_items[DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX];
 } driver_compat_windows_driver_context_t;
+
+#define DRIVER_COMPAT_WINDOWS_CRIT_REGION_MAX_DEPTH 64U
 
 typedef struct {
     uint64_t magic;
@@ -661,6 +797,14 @@ int driver_compat_windows_shim_dpc_complete(
     uint64_t guest_dpc_address);
 int driver_compat_windows_shim_dpc_has_pending(
     const driver_compat_windows_driver_context_t *driver_context);
+int driver_compat_windows_shim_work_item_take_next(
+    driver_compat_windows_driver_context_t *driver_context,
+    driver_compat_windows_work_item_entry_t *entry_out);
+int driver_compat_windows_shim_work_item_complete(
+    driver_compat_windows_driver_context_t *driver_context,
+    uint64_t work_handle);
+int driver_compat_windows_shim_work_item_has_pending(
+    const driver_compat_windows_driver_context_t *driver_context);
 
 /* Profile-bound Storport adapter pause state. timeout_seconds==0 requests an
  * indefinite pause; now/tick_hz are supplied by the trusted runner clock. */
@@ -765,6 +909,16 @@ int driver_compat_windows_shim_device_info(
  * linked from the driver object when DriverEntry returns success. The helper
  * is restricted to the NT IO device profile and validates the complete device
  * chain before writing any flags. Returns 0 on success. */
+/* Resolve one runner-local symbolic-link name to the index of its target device
+ * on driver_object's current DeviceObject chain. Returns 0 when lookup ran (and
+ * writes *status_out, which is 0 on success or an NT status such as
+ * STATUS_OBJECT_NAME_NOT_FOUND), or -1 for invalid host arguments/binding. */
+int driver_compat_windows_shim_resolve_named_device(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    const uint16_t *name_utf16, uint32_t name_units, uint32_t *status_out,
+    uint32_t *device_index_out);
+
 int driver_compat_windows_shim_finalize_driver_entry_devices(
     const driver_compat_windows_shim_binding_t *binding,
     const driver_compat_x64_instance_t *guest, uint64_t driver_object);

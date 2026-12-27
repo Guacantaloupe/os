@@ -1,0 +1,23 @@
+{
+  "attempt": 3,
+  "started_utc": "2026-12-25T19:39:38.631603+00:00",
+  "wall_s": 90.06,
+  "outcome": "timeout_90s",
+  "pass_found_at_s": null,
+  "qemu_exit_after_terminate": 1,
+  "serial_bytes": 0,
+  "serial_sha256": null,
+  "missing_markers": [
+    "driver-manager: accepted boot manifest manifest:driver:windows-emb-wi-neg7 (id 65257)",
+    "WorkItem callback failed guest fault",
+    "[user:KimiEmbN7] windows-driver-compat: work item drain failed",
+    "[user:KimiEmbN7] windows driver runner exit status = 44",
+    "M9-OK",
+    "M10 driver isolation active"
+  ],
+  "serial_tail_12_lines": [],
+  "qemu_diag_log_bytes": 0,
+  "qemu_diag_reset_or_triple_lines_count": 0,
+  "qemu_diag_first_20_lines": [],
+  "qemu_diag_last_20_lines": []
+}

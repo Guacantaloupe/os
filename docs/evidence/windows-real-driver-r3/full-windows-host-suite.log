@@ -1,0 +1,15 @@
+PASS legacy and extended SRB wire layout, malformed offsets, guards and truncation
+PASS cookie-mask-and-invalid-values
+PASS versioned-and-malformed-load-config
+PASS cookie-range-permission-and-alias
+PASS executable-virtual-size-excludes-raw-padding
+PASS low-preferred-base-cookie-rva
+PASS all Windows PE security-cookie host checks
+PASS StorPortPause/Resume deadline and adapter validation; legacy/extended BuildIo to StartIo and deferred completion at bounded guest IRQL
+PASS Storport discovery DPC ownership, bounds and queue lifecycle
+PASS IO_REMOVE_LOCK and serialized KMUTEX acquire/release state rules
+PASS bounded PDO/FDO references, paired dereference, and refusal paths
+PASS tracked IoAllocateIrp layout, exact free ownership, and profile bounds
+PASS Null.sys security shims: SID/ACL/SD construction, bounded guest memory, and unsupported paths
+PASS Null.sys SeExports + DriverEntry: data slot, named device, zero-tag free, callback capture, device finalization, and CREATE/WRITE/READ/QUERY_INFORMATION/CLOSE dispatch
+PASS volume.sys: DriverEntry ACTIVE, AddDevice, software-only PnP START via IoForwardIrpSynchronously, PnP REMOVE and DriverUnload

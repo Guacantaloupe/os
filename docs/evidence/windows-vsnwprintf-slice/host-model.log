@@ -1,0 +1,10 @@
+Built wdm_vsnw: SHA-256 8b05ceb196a0f6ae9b2ff174579ca7e23fac12299290a270c4776dbe2541e479
+PASS HOST _vsnwprintf literal/%%/va_list-null/wide-string/%c positives
+PASS HOST _vsnwprintf LLP64 32-bit mask and ll/I64 64-bit integers
+PASS HOST _vsnwprintf %p, flags/width and Count truncation/NUL boundaries
+PASS HOST _vsnwprintf string-length/arg-slot/format-unit/Count bounds
+PASS HOST _vsnwprintf 34 unsupported/unknown/malformed format cases all return -1 atomically
+PASS HOST _vsnwprintf hole-boundary argList/Format/%s and partial target writability atomicity
+ALL HOST _vsnwprintf model checks passed (not OS runtime evidence)
+vsnwprintf HOST model checks passed (not OS runtime evidence)
+host_exit=0

@@ -1,0 +1,4 @@
+windows_mdl_client: compile_rc=0 link_rc=0 ok=True (HOST cross-compile only, not OS run)
+windows_mdl_control_test: compile_rc=0 link_rc=0 ok=True (HOST cross-compile only, not OS run)
+test-windows-mdl-qemu.ps1 AST rc=0 out=AST OK (not executed)
+OS QEMU execution status: NOT RUN (QEMU silent per deepseek 022; awaiting all-clear).

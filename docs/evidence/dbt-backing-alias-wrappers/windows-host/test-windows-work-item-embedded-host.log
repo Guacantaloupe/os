@@ -1,0 +1,19 @@
+Built wdm_embwi: SHA-256 899e59c624b36a2fdef875fe123db501abb03cbb05469f7e84027d12ab7751db
+Built wdm_embwi_neg1: SHA-256 4c257eadaf79435e9ba6e07c2f0eb0ea433e6055d680510dd0b46ec4399485a9
+Built wdm_embwi_neg2: SHA-256 a3fdcc6556b8757b8c129d32e608454f090ea271a7d6a17970d61a24221a45b2
+Built wdm_embwi_neg3: SHA-256 bc9b1adb86b4f97ef89e30f9a2684b358e9a1b2ff122a8700688b46c9e8f95cb
+Built wdm_embwi_neg4: SHA-256 28c18ce0cf71e6c65968ae51ccfba895067489903091cf2e4f057a14abf9e0de
+Built wdm_embwi_neg5: SHA-256 17ae53d4fe667ab42b93ee651180653dd25ad3ab99b85838a72eea589d13a550
+Built wdm_embwi_neg6: SHA-256 0a4b3bc0a9493e78d68a59b40ea4e03f9da6f4cc6c35388fd588eb59e01e3a7e
+Built wdm_embwi_neg7: SHA-256 912c540b71230fb42ad4e9b645db579b0c5519753053f42c4ce526c63ac22540
+Built wdm_embwi_neg8: SHA-256 c0d73a5058bedbdb8e9f364940e062ebb282d0782d4ad54698be61915b03ef53
+PASS HOST kind distinction cross-free/cross-uninit/uninit-while-queued rejected
+PASS HOST real guest embedded callback drain then idle uninit + reinit cycle
+PASS HOST IoSizeofWorkItem/Initialize/Uninitialize IRQL Any level incl. 15 and zero storage IO
+PASS HOST caller storage size/alignment/pool-span/header-overlap/IoObject negatives
+PASS HOST cross-free prevented on embedded, uninit never frees storage, use-after-uninit rejected
+PASS HOST callback self-uninitialize lifecycle and embedded self-requeue
+PASS HOST quiescing rules and mixed-kind 32-item capacity with clean pairing
+PASS HOST kind field invariant and ABI 32 unchanged
+ALL HOST embedded work item trio checks passed (context ABI 32, not OS runtime evidence)
+Embedded work item trio HOST model checks passed (context ABI 32, not OS runtime evidence)

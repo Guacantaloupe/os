@@ -1,0 +1,28 @@
+﻿label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\critical-region\20261225-104745-008\positive
+bad=False missing=0 orderErr=
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-crit-region] windows critical region client: starting
+[user:KimiWdmCrit] windows driver cookie setup result = 0
+[user:KimiWdmCrit] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmCrit] windows-driver-compat: endpoint request service active
+[user:win-crit-region] windows critical region bad ioctl status = 3221225488
+[user:win-crit-region] windows critical region client: initial phase PASS
+driver-manager: orderly stop requested for KimiWdmCrit (id 65140)
+[user:KimiWdmCrit] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWdmCrit] windows-driver-compat: DriverUnload starting
+[user:KimiWdmCrit] windows-driver-compat: DriverUnload completed
+[user:KimiWdmCrit] windows-driver-compat: orderly stop completed
+[user:KimiWdmCrit] windows driver runner exit status = 0
+driver-manager: started manifest 65140 (KimiWdmCrit)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWdmCrit] windows driver cookie setup result = 0
+[user:KimiWdmCrit] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmCrit] windows-driver-compat: endpoint request service active
+[user:win-crit-region] windows critical region test: post-restart IOCTL PASS
+[user:win-crit-region] windows critical region client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS

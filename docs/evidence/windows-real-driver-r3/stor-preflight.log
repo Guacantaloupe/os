@@ -1,0 +1,23 @@
+powershell.exe : StorNVMe test requires exact NT profile 10.0.26100.9974; got 10.0.26100.10248 (WinBuild.160101.0800)
+所在位置 行:1 字符: 50
++ ... ing]::UTF8; & powershell -NoProfile -ExecutionPolicy Bypass -File scr ...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : NotSpecified: (StorNVMe test r...ld.160101.0800):String) [], RemoteException
+    + FullyQualifiedErrorId : NativeCommandError
+ 
+At C:\Users\scree\Desktop\os-kimi-win-r3\scripts\run-windows-stornvme-qemu.ps1:55 char:5
++     throw "StorNVMe test requires exact NT profile 10.0.26100.9974; g ...
++     ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+    + CategoryInfo          : OperationStopped: (StorNVMe test r...ld.160101.0800):String) [], RuntimeException
+    + FullyQualifiedErrorId : StorNVMe test requires exact NT profile 10.0.26100.9974; got 10.0.26100.10248 (WinBuild. 
+   160101.0800)
+ 
+
+stornvme_exit=1
+
+StorAHCI pinned script: scripts/test-windows-storahci-isolated-qemu.ps1
+  requires FileVersion 10.0.26100.9974 and SHA-256 E7D3E11341DF38CB8169379C73510D1F4A88674CC6977BC86B2BC99620EE6A8D (lines 15-20).
+  Host current C:/Windows/System32/drivers/storahci.sys is 10.0.26100.10248 SHA-256 888BB409F43ED4CA0593E2C924DFA19A76BC06376BA0421C7AF40E0EE2D436E1.
+  Note: invoking that script under Windows PowerShell 5.1 fails at parse time because lines 85 etc. use PowerShell 7 '1U'/'7U' integer suffix syntax; pwsh (PS7) is not installed on this machine.
+  Also neither .9974 storahci.sys (E7D3E113...) nor .9974 stornvme.sys (0C93C92A...) is present on disk anymore.
+  Storport special QEMU kernel requires building with -StorAhciQemuTest linking build/x86_64/lwext4.a which is currently W3 WIP (rebuilt 00:56). Per team guidance we refused to link WIP lwext4.a into OS evidence.

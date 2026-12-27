@@ -1,0 +1,15 @@
+host_scripts_total=14 fail=0
+PASS test-windows-c-specific-handler-host.ps1
+PASS test-windows-critical-region-host.ps1
+PASS test-windows-dbg-print-host.ps1
+PASS test-windows-driver-compat-host.ps1
+PASS test-windows-etw-host.ps1
+PASS test-windows-ioctl-access-host.ps1
+PASS test-windows-mgsra-host.ps1
+PASS test-windows-registry-host.ps1
+PASS test-windows-rtl-free-us-host.ps1
+PASS test-windows-rtl-init-ansi-host.ps1
+PASS test-windows-vsnwprintf-host.ps1
+PASS test-windows-wdm-lifecycle-host.ps1
+PASS test-windows-wdm-namespace-host.ps1
+PASS test-windows-work-item-host.ps1

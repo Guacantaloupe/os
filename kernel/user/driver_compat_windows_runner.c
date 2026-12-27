@@ -60,6 +60,9 @@ _Static_assert((DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH &
  * caps guest instructions and the callback remains serialized. */
 #define DRIVER_COMPAT_RUNNER_DPC_MAX_TICKS (10U * KERNEL_CLOCK_TICK_HZ)
 #define DRIVER_COMPAT_RUNNER_DPC_DRAIN_MAX_TICKS (10U * KERNEL_CLOCK_TICK_HZ)
+#define DRIVER_COMPAT_RUNNER_WORK_ITEM_MAX_TICKS \
+    (10U * KERNEL_CLOCK_TICK_HZ)
+#define DRIVER_COMPAT_RUNNER_WORK_ITEM_DRAIN_MAX 32U
 #define DRIVER_COMPAT_RUNNER_STORPORT_ISR_MAX_TICKS \
     (10U * KERNEL_CLOCK_TICK_HZ)
 #define DRIVER_COMPAT_RUNNER_STORPORT_DISCOVERY_MAX_TICKS \
@@ -1247,6 +1250,94 @@ static int runner_dpc_drain_until(uint64_t deadline_ticks) {
 
 static int runner_dpc_drain(void) {
     return runner_dpc_drain_until(0U);
+}
+
+static int runner_work_item_service_one(uint64_t deadline_ticks) {
+    driver_compat_windows_work_item_entry_t item = {0};
+    int pending = driver_compat_windows_shim_work_item_has_pending(
+        &driver_context);
+    if (pending < 0) return -1;
+    if (!pending) return 0;
+    if (module.state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
+        guest.state != DRIVER_COMPAT_X64_HALTED ||
+        !runner_guest_irql_quiescent())
+        return 0; /* defer queued item until guest reaches quiescent halt */
+    uint64_t callback_deadline = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_WORK_ITEM_MAX_TICKS);
+    int take_result = driver_compat_windows_shim_work_item_take_next(
+        &driver_context, &item);
+    if (take_result != 1) return take_result < 0 ? -1 : 0;
+    if (!deadline_ticks || callback_deadline < deadline_ticks)
+        deadline_ticks = callback_deadline;
+    if (syscall0(SYS_CLOCK_TICKS) >= deadline_ticks) return -1;
+    uint64_t cb_a1, cb_a2, cb_a3;
+    if (item.kind == 2U) {
+        /* ExQueueWorkItem PWORKER_THREAD_ROUTINE(Parameter) in RCX. */
+        cb_a1 = item.context_arg; cb_a2 = 0U; cb_a3 = 0U;
+    } else if (item.kind & 0x100U) {
+        /* IO_WORKITEM_ROUTINE_EX(IoObject, Context, IoWorkItem). */
+        cb_a1 = item.device_object; cb_a2 = item.context_arg; cb_a3 = item.handle;
+    } else {
+        /* IO_WORKITEM_ROUTINE(DeviceObject, Context). */
+        cb_a1 = item.device_object; cb_a2 = item.context_arg; cb_a3 = 0U;
+    }
+    if (driver_compat_windows_module_invoke_work_item(
+            &module, item.callback, cb_a1, cb_a2, cb_a3,
+            DRIVER_COMPAT_RUNNER_FUEL) != 0) {
+        (void)syscall2(SYS_DEBUG_U64,
+                       (uint64_t)"WorkItem callback invoke failed RIP", guest.rip);
+        return -1;
+    }
+    uint32_t wi_steps = 0U;
+    while (module.state == DRIVER_COMPAT_WINDOWS_MODULE_WORK_ITEM_RUNNING) {
+        if ((wi_steps & (DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH - 1U)) == 0U &&
+            deadline_ticks && syscall0(SYS_CLOCK_TICKS) >= deadline_ticks) {
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"WorkItem callback deadline RIP", guest.rip);
+            return -1;
+        }
+        driver_compat_windows_module_step_result_t step =
+            runner_module_step_cached();
+        ++wi_steps;
+        if (step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_FAILED ||
+            step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_ERROR) {
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"WorkItem callback failed guest fault",
+                           guest.fault);
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"WorkItem callback failed IRQL",
+                           driver_context.current_irql);
+            return -1;
+        }
+        if (step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_WORK_ITEM_COMPLETE) break;
+        if (step != DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED) {
+            (void)syscall2(SYS_DEBUG_U64,
+                           (uint64_t)"WorkItem callback bad step result",
+                           (uint64_t)(int64_t)step);
+            return -1;
+        }
+        if ((wi_steps & (DRIVER_COMPAT_RUNNER_STORPORT_DPC_STEP_BATCH - 1U)) == 0U)
+            (void)syscall1(SYS_YIELD, 0U);
+    }
+    if (module.state != DRIVER_COMPAT_WINDOWS_MODULE_ACTIVE ||
+        guest.state != DRIVER_COMPAT_X64_HALTED ||
+        !runner_guest_irql_quiescent() ||
+        driver_compat_windows_shim_work_item_complete(
+            &driver_context, item.handle) != 0)
+        return -1;
+    return 1;
+}
+
+static int runner_work_item_drain(void) {
+    uint64_t drain_deadline = runner_deadline_after_ticks(
+        DRIVER_COMPAT_RUNNER_DPC_DRAIN_MAX_TICKS);
+    for (uint32_t i = 0; i < DRIVER_COMPAT_RUNNER_WORK_ITEM_DRAIN_MAX; ++i) {
+        int result = runner_work_item_service_one(drain_deadline);
+        if (result < 0) return -1;
+        if (result == 0) return 0;
+    }
+    return driver_compat_windows_shim_work_item_has_pending(
+               &driver_context) == 0 ? 0 : -1;
 }
 
 static int runner_abort_module(void) {
@@ -5695,6 +5786,73 @@ static int runner_handle_open(const ipc_msg_t *request, uint32_t device_index) {
     return 0;
 }
 
+/* Open via a runner-local symbolic-link name. Request carries UTF-16LE name
+ * bytes in one read/write MemoryObject; replies use OS_WINDOWS_DRIVER_IO_OPEN. */
+static int runner_handle_open_named(const ipc_msg_t *request) {
+    uint16_t name_buf[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t name_bytes, name_units, status = 0, device_index = 0;
+    uint64_t object_pages;
+    int mapped = 0;
+
+    if (!request) return -1;
+    name_bytes = (uint32_t)request->data[2];
+    if (request->data[0] >> 32U || request->data[1] != 0U ||
+        name_bytes < 2U || name_bytes > 256U || (name_bytes & 1U) ||
+        request->cap_flags != IPC_CAP_PRESENT ||
+        request->cap_handle < 0 ||
+        (uint32_t)request->cap_handle >= CAP_HANDLE_LIMIT ||
+        request->cap_rights != (CAP_READ | CAP_WRITE)) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0,
+                           DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+    object_pages = syscall1(SYS_MEMOBJ_GET_PAGES, (uint64_t)request->cap_handle);
+    if (!object_pages || object_pages == UINT64_MAX ||
+        (uint64_t)name_bytes > object_pages * 4096U) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0,
+                           DRIVER_COMPAT_RUNNER_STATUS_INVALID_PARAMETER);
+        return 0;
+    }
+    if (syscall3(SYS_MEMOBJ_MAP, (uint64_t)request->cap_handle,
+                 DRIVER_COMPAT_RUNNER_REQUEST_BASE, MEMOBJ_MAP_WRITE) != 0U) {
+        (void)discard_request_capability(request, 0);
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0,
+                           DRIVER_COMPAT_RUNNER_STATUS_INSUFFICIENT_RESOURCES);
+        return 0;
+    }
+    mapped = 1;
+    volatile uint8_t *dst = (volatile uint8_t *)name_buf;
+    const volatile uint8_t *src =
+        (const volatile uint8_t *)(uintptr_t)DRIVER_COMPAT_RUNNER_REQUEST_BASE;
+    for (uint32_t i = 0; i < name_bytes; ++i) dst[i] = src[i];
+    if (discard_request_capability(request, mapped) != 0) return -1;
+
+    name_units = name_bytes / 2U;
+    if (driver_compat_windows_shim_resolve_named_device(
+            &binding, &guest, module.entry_context.driver_object,
+            name_buf, name_units, &status, &device_index) != 0) {
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0,
+                           DRIVER_COMPAT_RUNNER_STATUS_NOT_SUPPORTED);
+        return 0;
+    }
+    if (status != DRIVER_COMPAT_RUNNER_STATUS_SUCCESS) {
+        runner_reply_error(request, OS_WINDOWS_DRIVER_IO_OPEN, 0, status);
+        return 0;
+    }
+
+    ipc_msg_t open_request = *request;
+    open_request.data[0] = os_windows_driver_io_request_key(
+        OS_WINDOWS_DRIVER_IO_OPEN, device_index);
+    open_request.data[1] = 0U;
+    open_request.data[2] = 0U;
+    open_request.cap_handle = -1;
+    open_request.cap_rights = 0;
+    open_request.cap_flags = 0;
+    return runner_handle_open(&open_request, device_index);
+}
+
 static int runner_handle_close(const ipc_msg_t *request, uint32_t token) {
     runner_session_t *session =
         runner_session_find(request->sender_group_id, token);
@@ -5778,8 +5936,16 @@ static __attribute__((noreturn)) void runner_orderly_stop(void) {
         block_endpoint_registered = 0U;
     }
     if (runner_close_sessions_for_stop() != 0 || runner_dpc_drain() != 0 ||
+        runner_work_item_drain() != 0 ||
         runner_remove_pnp_device() != 0 || runner_dpc_drain() != 0) {
         runner_log("windows-driver-compat: orderly stop failed; aborting guest");
+        (void)runner_abort_module();
+        runner_exit(40);
+    }
+    driver_context.work_item_quiescing = 1U;
+    if (driver_compat_windows_shim_work_item_has_pending(
+            &driver_context) != 0) {
+        runner_log("windows-driver-compat: work items pending before remove");
         (void)runner_abort_module();
         runner_exit(40);
     }
@@ -5793,6 +5959,9 @@ static __attribute__((noreturn)) void runner_orderly_stop(void) {
         (void)runner_abort_module();
         runner_exit(40);
     }
+    int had_unload_callback = module.entry_result.unload != 0U;
+    if (had_unload_callback)
+        runner_log("windows-driver-compat: DriverUnload starting");
     if (driver_compat_windows_module_stop(
             &module, DRIVER_COMPAT_RUNNER_FUEL) != 0) {
         runner_log("windows-driver-compat: orderly stop failed; aborting guest");
@@ -5815,6 +5984,16 @@ static __attribute__((noreturn)) void runner_orderly_stop(void) {
         if (step == DRIVER_COMPAT_WINDOWS_MODULE_STEP_YIELDED)
             (void)syscall1(SYS_YIELD, 0);
     }
+    if (had_unload_callback &&
+        module.state == DRIVER_COMPAT_WINDOWS_MODULE_STOPPED)
+        runner_log("windows-driver-compat: DriverUnload completed");
+    if (driver_context.work_item_count != 0U ||
+        driver_compat_windows_shim_work_item_has_pending(
+            &driver_context) != 0) {
+        runner_log("windows-driver-compat: work items leaked after DriverUnload");
+        (void)runner_abort_module();
+        runner_exit(43);
+    }
     if (driver_context.device_cap_handle < CAP_HANDLE_LIMIT &&
         driver_context.mmio_cap_handle < CAP_HANDLE_LIMIT &&
         driver_pci_command_update(driver_context.device_cap_handle, 0U,
@@ -5825,6 +6004,12 @@ static __attribute__((noreturn)) void runner_orderly_stop(void) {
     int mmio_cleanup_result = storport_workspace_address
         ? runner_storport_workspace_release()
         : driver_compat_windows_shim_cleanup_mmio(&binding, &guest);
+    int namespace_links_remaining = 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i)
+        if (driver_context.namespace_links[i].active)
+            namespace_links_remaining = 1U;
+    if (namespace_links_remaining)
+        runner_log("windows-driver-compat: namespace links leaked at unload");
     if (module.state != DRIVER_COMPAT_WINDOWS_MODULE_STOPPED ||
         driver_compat_windows_shim_dpc_has_pending(&driver_context) != 0 ||
         mmio_cleanup_result != 0 ||
@@ -5853,7 +6038,7 @@ static int runner_handle_device_control(const ipc_msg_t *request,
         ? input_bytes : output_bytes;
     if (input_bytes > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
         output_bytes > OS_WINDOWS_DRIVER_IO_BUFFER_MAX ||
-        (control_code & 3U) != 0U ||
+        (control_code & 0x03U) != 0U ||
         (transfer_bytes == 0U) != (request->cap_flags == 0U)) {
         (void)discard_request_capability(request, 0);
         runner_reply_error(request, OS_WINDOWS_DRIVER_IO_DEVICE_CONTROL,
@@ -6148,6 +6333,11 @@ static __attribute__((noreturn)) void runner_serve_requests(void) {
             (void)runner_abort_module();
             runner_exit(22);
         }
+        if (runner_work_item_service_one(0U) < 0) {
+            runner_log("windows-driver-compat: work item drain failed");
+            (void)runner_abort_module();
+            runner_exit(44);
+        }
         if (runner_block_service_one() < 0) {
             runner_log("windows-driver-compat: block request failed closed");
             runner_exit(21);
@@ -6203,6 +6393,12 @@ static __attribute__((noreturn)) void runner_serve_requests(void) {
             if (rc < 0) {
                 (void)runner_abort_module();
                 runner_exit(11);
+            }
+        } else if (operation == OS_WINDOWS_DRIVER_IO_OPEN_NAMED) {
+            int rc = runner_handle_open_named(&request);
+            if (rc < 0) {
+                (void)runner_abort_module();
+                runner_exit(30);
             }
         } else if (operation == OS_WINDOWS_DRIVER_IO_CLOSE &&
                    request.data[1] == 0 && request.data[2] == 0 &&

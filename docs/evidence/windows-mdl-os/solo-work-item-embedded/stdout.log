@@ -1,0 +1,289 @@
+Built wdm_embwi: SHA-256 899e59c624b36a2fdef875fe123db501abb03cbb05469f7e84027d12ab7751db
+Built wdm_embwi_neg1: SHA-256 4c257eadaf79435e9ba6e07c2f0eb0ea433e6055d680510dd0b46ec4399485a9
+Built wdm_embwi_neg2: SHA-256 a3fdcc6556b8757b8c129d32e608454f090ea271a7d6a17970d61a24221a45b2
+Built wdm_embwi_neg3: SHA-256 bc9b1adb86b4f97ef89e30f9a2684b358e9a1b2ff122a8700688b46c9e8f95cb
+Built wdm_embwi_neg4: SHA-256 28c18ce0cf71e6c65968ae51ccfba895067489903091cf2e4f057a14abf9e0de
+Built wdm_embwi_neg5: SHA-256 17ae53d4fe667ab42b93ee651180653dd25ad3ab99b85838a72eea589d13a550
+Built wdm_embwi_neg6: SHA-256 0a4b3bc0a9493e78d68a59b40ea4e03f9da6f4cc6c35388fd588eb59e01e3a7e
+Built wdm_embwi_neg7: SHA-256 912c540b71230fb42ad4e9b645db579b0c5519753053f42c4ce526c63ac22540
+Built wdm_embwi_neg8: SHA-256 c0d73a5058bedbdb8e9f364940e062ebb282d0782d4ad54698be61915b03ef53
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-pos\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-pos\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-pos\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-pos\driver-module-0000fed8-899e59c624b36a2fdef875fe123db501abb03cbb05469f7e84027d12ab7751db.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-pos\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\positive\embwi-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\positive
+bad=False missing=0 orderErr=
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-emb-work-item] windows EmbeddedWI client: starting
+[user:KimiEmbWI] windows driver cookie setup result = 0
+[user:KimiEmbWI] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiEmbWI] windows-driver-compat: endpoint request service active
+[user:win-emb-work-item] windows EmbeddedWI sizeof/storage-preserved/boot-drain PASS
+[user:win-emb-work-item] windows EmbeddedWI uninit-reinit-queue-drain PASS
+[user:win-emb-work-item] windows EmbeddedWI callback self-uninit x2 cycle PASS
+[user:win-emb-work-item] windows EmbeddedWI bad ioctl status = 3221225488
+[user:win-emb-work-item] windows EmbeddedWI client: initial phase PASS
+driver-manager: orderly stop requested for KimiEmbWI (id 65240)
+[user:KimiEmbWI] windows-driver-compat: manager requested orderly stop
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiEmbWI] windows-driver-compat: DriverUnload starting
+[user:KimiEmbWI] windows-driver-compat: DriverUnload completed
+[user:KimiEmbWI] windows-driver-compat: orderly stop completed
+[user:KimiEmbWI] windows driver runner exit status = 0
+driver-manager: started manifest 65240 (KimiEmbWI)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiEmbWI] windows driver cookie setup result = 0
+[user:KimiEmbWI] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiEmbWI] windows-driver-compat: endpoint request service active
+[user:win-emb-work-item] windows EmbeddedWI sizeof/storage-preserved/boot-drain PASS
+[user:win-emb-work-item] windows EmbeddedWI uninit-reinit-queue-drain PASS
+[user:win-emb-work-item] windows EmbeddedWI callback self-uninit x2 cycle PASS
+[user:win-emb-work-item] windows EmbeddedWI test: post-restart IOCTL PASS
+[user:win-emb-work-item] windows EmbeddedWI client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows EmbeddedWI positive QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg1\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg1\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg1\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg1\driver-module-0000fee2-4c257eadaf79435e9ba6e07c2f0eb0ea433e6055d680510dd0b46ec4399485a9.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg1\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg1-cross-free run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\neg1-cross-free
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiEmbN1] windows driver cookie setup result = 0
+[user:KimiEmbN1] windows-driver-compat: DriverEntry execution failed
+[user:KimiEmbN1] windows driver guest RIP = 24590
+[user:KimiEmbN1] windows driver guest fault = 7
+[user:KimiEmbN1] windows driver entry NTSTATUS = 0
+[user:KimiEmbN1] windows StorPortInitialize rejection = 0
+[user:KimiEmbN1] StorPortInitialize reject reason = 0
+[user:KimiEmbN1] StorPortInitialize feature flags = 0
+[user:KimiEmbN1] StorPortInitialize SRB/address flags = 0
+[user:KimiEmbN1] StorPortInitialize ext sizes = 0
+[user:KimiEmbN1] StorPortInitialize access/map/booleans = 0
+[user:KimiEmbN1] windows driver guest state = 6
+[user:KimiEmbN1] windows driver runner exit status = 9
+Windows EmbeddedWI cross-free (free on initialized) negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg2\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg2\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg2\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg2\driver-module-0000fee3-a3fdcc6556b8757b8c129d32e608454f090ea271a7d6a17970d61a24221a45b2.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg2\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg2-cross-uninit run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\neg2-cross-uninit
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiEmbN2] windows driver cookie setup result = 0
+[user:KimiEmbN2] windows-driver-compat: DriverEntry execution failed
+[user:KimiEmbN2] windows driver guest RIP = 24618
+[user:KimiEmbN2] windows driver guest fault = 7
+[user:KimiEmbN2] windows driver entry NTSTATUS = 0
+[user:KimiEmbN2] windows StorPortInitialize rejection = 0
+[user:KimiEmbN2] StorPortInitialize reject reason = 0
+[user:KimiEmbN2] StorPortInitialize feature flags = 0
+[user:KimiEmbN2] StorPortInitialize SRB/address flags = 0
+[user:KimiEmbN2] StorPortInitialize ext sizes = 0
+[user:KimiEmbN2] StorPortInitialize access/map/booleans = 0
+[user:KimiEmbN2] windows driver guest state = 6
+[user:KimiEmbN2] windows driver runner exit status = 9
+Windows EmbeddedWI cross-uninit (uninit on allocated) negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg3\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg3\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg3\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg3\driver-module-0000fee4-bc9b1adb86b4f97ef89e30f9a2684b358e9a1b2ff122a8700688b46c9e8f95cb.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg3\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg3-uninit-queued run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\neg3-uninit-queued
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiEmbN3] windows driver cookie setup result = 0
+[user:KimiEmbN3] windows-driver-compat: DriverEntry execution failed
+[user:KimiEmbN3] windows driver guest RIP = 24611
+[user:KimiEmbN3] windows driver guest fault = 7
+[user:KimiEmbN3] windows driver entry NTSTATUS = 0
+[user:KimiEmbN3] windows StorPortInitialize rejection = 0
+[user:KimiEmbN3] StorPortInitialize reject reason = 0
+[user:KimiEmbN3] StorPortInitialize feature flags = 0
+[user:KimiEmbN3] StorPortInitialize SRB/address flags = 0
+[user:KimiEmbN3] StorPortInitialize ext sizes = 0
+[user:KimiEmbN3] StorPortInitialize access/map/booleans = 0
+[user:KimiEmbN3] windows driver guest state = 6
+[user:KimiEmbN3] windows driver runner exit status = 9
+Windows EmbeddedWI uninitialize-while-queued negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg4\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg4\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg4\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg4\driver-module-0000fee5-28c18ce0cf71e6c65968ae51ccfba895067489903091cf2e4f057a14abf9e0de.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg4\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg4-queue-after-uninit run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\neg4-queue-after-uninit
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiEmbN4] windows driver cookie setup result = 0
+[user:KimiEmbN4] windows-driver-compat: DriverEntry execution failed
+[user:KimiEmbN4] windows driver guest RIP = 24604
+[user:KimiEmbN4] windows driver guest fault = 7
+[user:KimiEmbN4] windows driver entry NTSTATUS = 0
+[user:KimiEmbN4] windows StorPortInitialize rejection = 0
+[user:KimiEmbN4] StorPortInitialize reject reason = 0
+[user:KimiEmbN4] StorPortInitialize feature flags = 0
+[user:KimiEmbN4] StorPortInitialize SRB/address flags = 0
+[user:KimiEmbN4] StorPortInitialize ext sizes = 0
+[user:KimiEmbN4] StorPortInitialize access/map/booleans = 0
+[user:KimiEmbN4] windows driver guest state = 6
+[user:KimiEmbN4] windows driver runner exit status = 9
+Windows EmbeddedWI queue-after-uninitialize negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg5\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg5\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg5\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg5\driver-module-0000fee6-17ae53d4fe667ab42b93ee651180653dd25ad3ab99b85838a72eea589d13a550.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg5\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg5-double-uninit run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\neg5-double-uninit
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiEmbN5] windows driver cookie setup result = 0
+[user:KimiEmbN5] windows-driver-compat: DriverEntry execution failed
+[user:KimiEmbN5] windows driver guest RIP = 24611
+[user:KimiEmbN5] windows driver guest fault = 7
+[user:KimiEmbN5] windows driver entry NTSTATUS = 0
+[user:KimiEmbN5] windows StorPortInitialize rejection = 0
+[user:KimiEmbN5] StorPortInitialize reject reason = 0
+[user:KimiEmbN5] StorPortInitialize feature flags = 0
+[user:KimiEmbN5] StorPortInitialize SRB/address flags = 0
+[user:KimiEmbN5] StorPortInitialize ext sizes = 0
+[user:KimiEmbN5] StorPortInitialize access/map/booleans = 0
+[user:KimiEmbN5] windows driver guest state = 6
+[user:KimiEmbN5] windows driver runner exit status = 9
+Windows EmbeddedWI double-uninitialize negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg6\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg6\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg6\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg6\driver-module-0000fee7-0a4b3bc0a9493e78d68a59b40ea4e03f9da6f4cc6c35388fd588eb59e01e3a7e.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg6\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg6-static-storage run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\neg6-static-storage
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiEmbN6] windows driver cookie setup result = 0
+[user:KimiEmbN6] windows-driver-compat: DriverEntry execution failed
+[user:KimiEmbN6] windows driver guest RIP = 24597
+[user:KimiEmbN6] windows driver guest fault = 7
+[user:KimiEmbN6] windows driver entry NTSTATUS = 0
+[user:KimiEmbN6] windows StorPortInitialize rejection = 0
+[user:KimiEmbN6] StorPortInitialize reject reason = 0
+[user:KimiEmbN6] StorPortInitialize feature flags = 0
+[user:KimiEmbN6] StorPortInitialize SRB/address flags = 0
+[user:KimiEmbN6] StorPortInitialize ext sizes = 0
+[user:KimiEmbN6] StorPortInitialize access/map/booleans = 0
+[user:KimiEmbN6] windows driver guest state = 6
+[user:KimiEmbN6] windows driver runner exit status = 9
+Windows EmbeddedWI non-pool static storage negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg8\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg8\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg8\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg8\driver-module-0000fee8-c0d73a5058bedbdb8e9f364940e062ebb282d0782d4ad54698be61915b03ef53.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg8\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg8-bad-io-object run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\neg8-bad-io-object
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiEmbN8] windows driver cookie setup result = 0
+[user:KimiEmbN8] windows-driver-compat: DriverEntry execution failed
+[user:KimiEmbN8] windows driver guest RIP = 24604
+[user:KimiEmbN8] windows driver guest fault = 7
+[user:KimiEmbN8] windows driver entry NTSTATUS = 0
+[user:KimiEmbN8] windows StorPortInitialize rejection = 0
+[user:KimiEmbN8] StorPortInitialize reject reason = 0
+[user:KimiEmbN8] StorPortInitialize feature flags = 0
+[user:KimiEmbN8] StorPortInitialize SRB/address flags = 0
+[user:KimiEmbN8] StorPortInitialize ext sizes = 0
+[user:KimiEmbN8] StorPortInitialize access/map/booleans = 0
+[user:KimiEmbN8] windows driver guest state = 6
+[user:KimiEmbN8] windows driver runner exit status = 9
+Windows EmbeddedWI IoObject non-device ownership negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg7\embwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg7\embwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg7\embwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg7\driver-module-0000fee9-912c540b71230fb42ad4e9b645db579b0c5519753053f42c4ce526c63ac22540.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\pkg-neg7\embwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg7-self-uninit-then-queue run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\work-item-embedded-solo-w600\20261225-194843-918\neg7-self-uninit-then-queue
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiEmbN7] windows driver cookie setup result = 0
+[user:KimiEmbN7] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiEmbN7] windows-driver-compat: endpoint request service active
+[user:KimiEmbN7] WorkItem callback failed guest fault = 7
+[user:KimiEmbN7] WorkItem callback failed IRQL = 0
+[user:KimiEmbN7] windows-driver-compat: work item drain failed
+[user:KimiEmbN7] windows driver runner exit status = 44
+Windows EmbeddedWI callback self-uninit-then-queue negative QEMU PASS

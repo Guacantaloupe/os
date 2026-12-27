@@ -1,0 +1,8 @@
+label: neg7-self-uninit-then-queue run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\work-item-embedded\20261225-192115-763\neg7-self-uninit-then-queue
+bad=False missing=6 orderErr=missing or out of order: WorkItem callback failed guest fault
+MISSING: driver-manager: accepted boot manifest manifest:driver:windows-emb-wi-neg7 (id 65257)
+MISSING: WorkItem callback failed guest fault
+MISSING: [user:KimiEmbN7] windows-driver-compat: work item drain failed
+MISSING: [user:KimiEmbN7] windows driver runner exit status = 44
+MISSING: M9-OK
+MISSING: M10 driver isolation active

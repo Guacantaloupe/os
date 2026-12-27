@@ -1,0 +1,7 @@
+Built wdm_mgsra: SHA-256 8e2dd846a5d2b73a616488ad8989ae71e6093aaf0e2e21d29d5ae053c2444110 (1 import; 1 registered; 0 unsupported)
+PASS HOST preallocated allowlist thunks present exactly once alongside single static import
+PASS HOST fixture DriverEntry executed and called resolved RtlGetVersion/KeGetCurrentIrql thunks
+PASS HOST resolved pointers point to exact verified 0F0B<shim_id>C3 guest thunks
+PASS HOST MmGetSystemRoutineAddress IRQL/embedded-NUL/odd-align/US-pointer negatives
+PASS HOST pe_load_ex fail-closed bad inputs and shim_id dedup
+MmGetSystemRoutineAddress HOST model checks passed (not OS runtime evidence)

@@ -1,0 +1,20 @@
+﻿label: neg3-duplicate-queue run dir: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\work-item\20261225-105159-344\neg3-duplicate-queue
+bad=False missing=0 orderErr=
+driver-manager: accepted boot manifest manifest:driver:windows-workitem-neg3 (id 65212)
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWIN3] windows driver cookie setup result = 0
+[user:KimiWIN3] windows-driver-compat: DriverEntry execution failed
+[user:KimiWIN3] windows driver guest RIP = 24604
+[user:KimiWIN3] windows driver guest fault = 7
+[user:KimiWIN3] windows driver entry NTSTATUS = 0
+[user:KimiWIN3] windows StorPortInitialize rejection = 0
+[user:KimiWIN3] StorPortInitialize reject reason = 0
+[user:KimiWIN3] StorPortInitialize feature flags = 0
+[user:KimiWIN3] StorPortInitialize SRB/address flags = 0
+[user:KimiWIN3] StorPortInitialize ext sizes = 0
+[user:KimiWIN3] StorPortInitialize access/map/booleans = 0
+[user:KimiWIN3] windows driver guest state = 6
+[user:KimiWIN3] windows driver runner exit status = 9

@@ -1,0 +1,11 @@
+﻿source: tests/fixtures/windows_wdm_mgsra_driver.c
+compiler: C:\mingw64\bin\x86_64-w64-mingw32-gcc.exe
+linker: C:\Program Files\LLVM\bin\lld-link.exe
+compile: C:\mingw64\bin\x86_64-w64-mingw32-gcc.exe -c -O2 -std=gnu11 -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -mno-sse -mno-sse2 -mno-mmx -mno-avx tests/fixtures/windows_wdm_mgsra_driver.c -o C:\Users\scree\Desktop\os-kimi-win-r6\build\windows-wdm-mgsra-fixture\wdm_mgsra.o
+
+link: C:\Program Files\LLVM\bin\lld-link.exe /nologo /entry:DriverEntry /subsystem:native /nodefaultlib /machine:x64 /base:0x140000000 /dynamicbase /timestamp:0 /lldmingw /out:C:\Users\scree\Desktop\os-kimi-win-r6\build\windows-wdm-mgsra-fixture\wdm_mgsra.sys C:\Users\scree\Desktop\os-kimi-win-r6\build\windows-wdm-mgsra-fixture\wdm_mgsra.o C:\Users\scree\Desktop\os-kimi-win-r6\build\windows-wdm-mgsra-fixture\ntoskrnl-mgsra.lib
+
+import audit:
+wdm_mgsra.sys: 1 imports; 1 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!MmGetSystemRoutineAddress: registered import; runtime semantics remain profile-limited
+sha256: 8e2dd846a5d2b73a616488ad8989ae71e6093aaf0e2e21d29d5ae053c2444110

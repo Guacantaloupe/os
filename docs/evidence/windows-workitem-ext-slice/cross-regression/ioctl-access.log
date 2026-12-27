@@ -1,0 +1,44 @@
+Using supplied prebuilt kernel image: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\ioctl-access\20261225-104813-067\supplied-kernel.elf
+Built IOCTL access fixture: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-ioctl-access-fixture\ioctl_access.sys
+SHA-256: d7015cc642fe25e73c13cf3c0da724fac99f00f62dabce5e9621e5378ebb8626
+C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-ioctl-access-runner\ioctl-access.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-ioctl-access-runner\ioctl-access-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-ioctl-access-runner\ioctl-access.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-ioctl-access-runner\driver-module-0000fe10-d7015cc642fe25e73c13cf3c0da724fac99f00f62dabce5e9621e5378ebb8626.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r14\build\windows-ioctl-access-runner\ioctl-access-runner.staging.json
+Runner loadable memory: 2696330 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\ioctl-access\20261225-104813-067\windows-ioctl-access-client.manifest: 240 bytes
+hashed and verified 41 Limine boot paths
+run directory: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\ioctl-access\20261225-104813-067
+serial log: C:\Users\scree\Desktop\os-kimi-win-r14\build\r14-xreg\ioctl-access\20261225-104813-067\serial.log
+bad=False missing=0 orderErr=
+USER FAULT general protection error=0: terminating group 7 after driver-portio-deny-selftest (id 7) rip=400006
+driver-manager: accepted boot manifest manifest:driver:windows-ioctl-access (id 65040)
+driver-manager: accepted boot manifest manifest:driver:windows-ioctl-access-client (id 65041)
+M9-OK
+M10 driver isolation active
+[user:win-ioctl-acc] windows IOCTL access test: starting
+[user:WdmIoctlAccess] windows driver cookie setup result = 0
+[user:WdmIoctlAccess] windows-driver-compat: DriverEntry completed; guest isolated
+[user:WdmIoctlAccess] windows-driver-compat: endpoint request service active
+[user:win-ioctl-acc] windows IOCTL access test baseline non-stats count = 0
+[user:win-ioctl-acc] windows IOCTL access test: FILE_READ_ACCESS buffered IOCTL PASS
+[user:win-ioctl-acc] windows IOCTL access test: FILE_WRITE_ACCESS buffered IOCTL PASS
+[user:win-ioctl-acc] windows IOCTL access test: FILE_READ_WRITE_ACCESS buffered IOCTL PASS
+[user:win-ioctl-acc] windows IOCTL access test guest unknown buffered status = 3221225488
+[user:win-ioctl-acc] windows IOCTL access test: guest-reached unknown buffered IOCTL PASS
+[user:win-ioctl-acc] windows IOCTL access test non-stats count before rejects = 4
+[user:win-ioctl-acc] windows IOCTL access test non-buffered rejected status = 3221225485
+[user:win-ioctl-acc] windows IOCTL access test non-buffered rejected count = 6
+[user:win-ioctl-acc] windows IOCTL access test: METHOD_IN_DIRECT negative PASS
+[user:win-ioctl-acc] windows IOCTL access test: METHOD_OUT_DIRECT negative PASS
+[user:win-ioctl-acc] windows IOCTL access test: METHOD_NEITHER negative PASS
+[user:win-ioctl-acc] windows IOCTL access test non-stats count after rejects = 4
+[user:win-ioctl-acc] windows IOCTL access test: guest callback not entered on non-buffered PASS
+[user:win-ioctl-acc] windows IOCTL access test: PASS
+[user:Null] windows-driver-compat: DriverEntry completed; guest isolated
+[user:Null] windows-driver-compat: endpoint request service active
+Windows IOCTL access QEMU PASS

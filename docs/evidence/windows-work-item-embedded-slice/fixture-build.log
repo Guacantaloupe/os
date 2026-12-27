@@ -1,0 +1,104 @@
+﻿source: tests/fixtures/windows_wdm_embedded_wi_driver.c
+
+variant wdm_embwi audit: wdm_embwi.sys: 10 imports; 10 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoSizeofWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi sha256: 899e59c624b36a2fdef875fe123db501abb03cbb05469f7e84027d12ab7751db
+
+variant wdm_embwi_neg1 audit: wdm_embwi_neg1.sys: 8 imports; 8 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi_neg1 sha256: 4c257eadaf79435e9ba6e07c2f0eb0ea433e6055d680510dd0b46ec4399485a9
+
+variant wdm_embwi_neg2 audit: wdm_embwi_neg2.sys: 9 imports; 9 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi_neg2 sha256: a3fdcc6556b8757b8c129d32e608454f090ea271a7d6a17970d61a24221a45b2
+
+variant wdm_embwi_neg3 audit: wdm_embwi_neg3.sys: 8 imports; 8 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi_neg3 sha256: bc9b1adb86b4f97ef89e30f9a2684b358e9a1b2ff122a8700688b46c9e8f95cb
+
+variant wdm_embwi_neg4 audit: wdm_embwi_neg4.sys: 8 imports; 8 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi_neg4 sha256: 28c18ce0cf71e6c65968ae51ccfba895067489903091cf2e4f057a14abf9e0de
+
+variant wdm_embwi_neg5 audit: wdm_embwi_neg5.sys: 8 imports; 8 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi_neg5 sha256: 17ae53d4fe667ab42b93ee651180653dd25ad3ab99b85838a72eea589d13a550
+
+variant wdm_embwi_neg6 audit: wdm_embwi_neg6.sys: 8 imports; 8 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi_neg6 sha256: 0a4b3bc0a9493e78d68a59b40ea4e03f9da6f4cc6c35388fd588eb59e01e3a7e
+
+variant wdm_embwi_neg7 audit: wdm_embwi_neg7.sys: 8 imports; 8 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi_neg7 sha256: 912c540b71230fb42ad4e9b645db579b0c5519753053f42c4ce526c63ac22540
+
+variant wdm_embwi_neg8 audit: wdm_embwi_neg8.sys: 9 imports; 9 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_embwi_neg8 sha256: c0d73a5058bedbdb8e9f364940e062ebb282d0782d4ad54698be61915b03ef53

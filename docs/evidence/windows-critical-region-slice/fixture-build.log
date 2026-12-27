@@ -1,0 +1,20 @@
+﻿source: tests/fixtures/windows_wdm_crit_driver.c
+
+
+variant wdm_crit import audit: wdm_crit.sys: 6 imports; 6 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeEnterCriticalRegion: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeLeaveCriticalRegion: registered import; runtime semantics remain profile-limited
+variant wdm_crit sha256: 0f8739867e1a5cf5916bf08b32d170b4f1bde8880185ad5a54e3093d7f7074ec
+
+
+variant wdm_crit_unbalanced import audit: wdm_crit_unbalanced.sys: 5 imports; 5 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeEnterCriticalRegion: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeLeaveCriticalRegion: registered import; runtime semantics remain profile-limited
+variant wdm_crit_unbalanced sha256: 2d471b4a921c6f488b1d10f3d8b0f227a169d9c4a402e0114226b8a1101d159b

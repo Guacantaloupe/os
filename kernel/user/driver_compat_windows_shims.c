@@ -14,6 +14,7 @@
 #define OS_STORAHCI_VERBOSE_TRACE 0
 #endif
 #define WINDOWS_SHIM_MAX_UNICODE_BYTES 0xFFFEU
+#define WINDOWS_SHIM_MAX_ANSI_SOURCE_BYTES 65535U
 #define WINDOWS_SHIM_MEMORY_LIMIT (16U * 1024U * 1024U)
 #define WINDOWS_OSVERSIONINFO_SIZE 0x114U
 #define WINDOWS_OSVERSIONINFOEX_SIZE 0x11CU
@@ -108,6 +109,11 @@
 #define WINDOWS_STATUS_NOT_SUPPORTED 0xC00000BBU
 #define WINDOWS_STATUS_BUFFER_TOO_SMALL 0xC0000023U
 #define WINDOWS_STATUS_UNKNOWN_REVISION 0xC0000058U
+#define WINDOWS_STATUS_OBJECT_NAME_INVALID 0xC0000033U
+#define WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND 0xC0000034U
+#define WINDOWS_STATUS_OBJECT_NAME_COLLISION 0xC0000035U
+#define WINDOWS_STATUS_INVALID_HANDLE 0xC0000008U
+#define WINDOWS_STATUS_ACCESS_DENIED 0xC0000022U
 #define WINDOWS_STATUS_INVALID_SECURITY_DESCR 0xC000007AU
 #define WINDOWS_STATUS_INVALID_ACL 0xC0000077U
 #define WINDOWS_STATUS_INVALID_SID 0xC0000078U
@@ -159,7 +165,21 @@
 #define WINDOWS_IRP_STACK_COUNT_OFFSET 0x42U
 #define WINDOWS_IRP_CURRENT_LOCATION_OFFSET 0x43U
 #define WINDOWS_IRP_SYSTEM_BUFFER_OFFSET 0x18U
+#define WINDOWS_IRP_MDL_ADDRESS_OFFSET 0x08U
 #define WINDOWS_IRP_CURRENT_STACK_OFFSET 0xB8U
+#define WINDOWS_MDL_HEADER_SIZE 48U
+#define WINDOWS_MDL_TRAILER_SIZE 32U
+#define WINDOWS_MDL_PAGE_SIZE 4096U
+#define WINDOWS_MDL_PAGE_MASK 0xFFFULL
+#define WINDOWS_MDL_POOL_TAG 0x544C4449U /* 'IDLT' */
+#define WINDOWS_MDL_TRAILER_MAGIC 0x544C444DU /* 'MDLT' */
+#define WINDOWS_MDL_STATE_ALLOCATED 1U
+#define WINDOWS_MDL_STATE_NONPAGED 2U
+#define WINDOWS_MDL_MAX_CHAIN 32U
+#define WINDOWS_MDL_FLAG_MAPPED_TO_SYSTEM_VA 0x0001U
+#define WINDOWS_MDL_FLAG_PAGES_LOCKED 0x0002U
+#define WINDOWS_MDL_FLAG_SOURCE_IS_NONPAGED_POOL 0x0004U
+#define WINDOWS_MDL_FLAG_PARTIAL 0x0010U
 #define WINDOWS_IO_STACK_LOCATION_SIZE 0x48U
 #define WINDOWS_IO_STACK_MAJOR_OFFSET 0x00U
 #define WINDOWS_IO_STACK_DEVICE_OFFSET 0x28U
@@ -193,6 +213,9 @@
 #define WINDOWS_IRP_MJ_PNP DRIVER_COMPAT_WINDOWS_MAJOR_PNP
 #define WINDOWS_IRP_MN_START_DEVICE \
     DRIVER_COMPAT_WINDOWS_PNP_MINOR_START_DEVICE
+/* Official CTL_CODE is (DeviceType<<16)|((Access)<<14)|(Function<<2)|Method
+ * (WDK winioctl.h / devioctl.h / wdm.h). Method occupies bits 0..1; Access
+ * occupies bits 14..15. METHOD_BUFFERED is method value 0. */
 #define WINDOWS_IOCTL_METHOD_MASK 0x03U
 #define WINDOWS_IOCTL_METHOD_BUFFERED 0U
 #define WINDOWS_IO_BUFFER_LIMIT (1024U * 1024U)
@@ -548,6 +571,17 @@ static int write_guest_u64(const driver_compat_x64_instance_t *guest,
                                            sizeof(bytes));
 }
 
+static int write_guest_u32(const driver_compat_x64_instance_t *guest,
+                           uint64_t address, uint32_t value) {
+    uint8_t bytes[4];
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, address, sizeof(bytes), DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return -1;
+    write_u32(bytes, value);
+    return driver_compat_x64_guest_copy_to(guest, address, bytes,
+                                           sizeof(bytes));
+}
+
 static int windows_argument(const driver_compat_x64_instance_t *guest,
                             uint32_t index, uint64_t *value_out) {
     static const uint8_t argument_registers[4] = {
@@ -700,6 +734,351 @@ static int shim_rtl_init_unicode_string(
         return -1;
 
     *return_value = 0;
+    return 0;
+}
+
+/* RtlInitAnsiString (VOID, WDK max IRQL DISPATCH_LEVEL=2): writes
+ * {Length, MaximumLength=Length+1, Buffer=SourceString} for a NUL-terminated
+ * ANSI byte string, or {0, 0, NULL} when SourceString is NULL. Never allocates,
+ * frees or modifies SourceString. Guest source scan is bounded to 65535 bytes
+ * so Length <= 0xFFFE and MaximumLength <= 0xFFFF; unterminated/overlong input
+ * or unreadable/unwritable pointers fail closed (-1 hostcall rejection) BEFORE
+ * the single 16-byte DestinationString write (destination unchanged). */
+static int shim_rtl_init_ansi_string(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    uint8_t descriptor[16] = {0};
+    uint8_t scratch[WINDOWS_SHIM_COPY_CHUNK];
+    uint64_t destination, source;
+    uint32_t length_bytes = 0;
+    int terminated = 0;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > 2U) return -1;
+
+    destination = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    source = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    if (!destination || destination > UINT64_MAX - sizeof(descriptor) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, destination, sizeof(descriptor),
+            DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return -1;
+
+    if (source) {
+        if (source > UINT64_MAX - WINDOWS_SHIM_MAX_ANSI_SOURCE_BYTES)
+            return -1;
+        while (length_bytes < WINDOWS_SHIM_MAX_ANSI_SOURCE_BYTES) {
+            uint32_t chunk = WINDOWS_SHIM_MAX_ANSI_SOURCE_BYTES - length_bytes;
+            uint32_t copied = 0;
+            if (chunk > sizeof(scratch)) chunk = (uint32_t)sizeof(scratch);
+            while (chunk >= 1U) {
+                if (driver_compat_x64_guest_copy_from(
+                        guest, source + length_bytes, scratch, chunk) == 0) {
+                    copied = chunk;
+                    break;
+                }
+                chunk >>= 1U;
+            }
+            if (!copied) return -1;
+            for (uint32_t offset = 0; offset < copied; ++offset) {
+                if (scratch[offset] == 0U) {
+                    length_bytes += offset;
+                    terminated = 1;
+                    break;
+                }
+            }
+            if (terminated) break;
+            length_bytes += copied;
+        }
+        if (!terminated) return -1;
+        write_u16(descriptor, (uint16_t)length_bytes);
+        write_u16(descriptor + 2U, (uint16_t)(length_bytes + 1U));
+        write_u64(descriptor + 8U, source);
+    }
+
+    if (driver_compat_x64_guest_copy_to(
+            guest, destination, descriptor, sizeof(descriptor)) != 0)
+        return -1;
+    return 0;
+}
+
+#define WINDOWS_VSNWPRINTF_MAX_CCH 1024U
+#define WINDOWS_VSNWPRINTF_MAX_FMT_UNITS 1024U
+#define WINDOWS_VSNWPRINTF_MAX_STR_UNITS 256U
+#define WINDOWS_VSNWPRINTF_MAX_ARG_SLOTS 16U
+#define WINDOWS_VSNWPRINTF_MAX_WIDTH 64U
+
+static int vsnw_read_u16(const driver_compat_x64_instance_t *guest,
+                         uint64_t addr, uint16_t *out) {
+    uint8_t b[2];
+    if (!addr || addr > UINT64_MAX - 2U ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, addr, 2U, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, addr, b, 2U) != 0)
+        return -1;
+    *out = (uint16_t)(b[0] | ((uint16_t)b[1] << 8));
+    return 0;
+}
+
+static int vsnw_fmt_peek(const driver_compat_x64_instance_t *guest,
+                         uint64_t fmt_base, uint32_t pos, uint16_t *out) {
+    if (pos > WINDOWS_VSNWPRINTF_MAX_FMT_UNITS) return -1;
+    return vsnw_read_u16(guest, fmt_base + (uint64_t)pos * 2U, out);
+}
+
+static int vsnw_vararg_slot(const driver_compat_x64_instance_t *guest,
+                            uint64_t arg_list, uint32_t *slots_used,
+                            uint64_t *value_out) {
+    uint8_t b[8];
+    uint32_t k;
+    uint64_t addr;
+    if (!arg_list || arg_list > UINT64_MAX - 136ULL ||
+        *slots_used >= WINDOWS_VSNWPRINTF_MAX_ARG_SLOTS)
+        return -1;
+    k = *slots_used;
+    addr = arg_list + (uint64_t)k * 8U;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, addr, sizeof(b), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, addr, b, sizeof(b)) != 0)
+        return -1;
+    *value_out = read_u64(b);
+    (*slots_used)++;
+    return 0;
+}
+
+/* Returns 1 once out_len reaches limit (caller treats as truncation), 0 otherwise. */
+static int vsnw_emit(uint16_t *out, uint32_t *out_len, uint32_t limit,
+                     uint16_t ch) {
+    if (*out_len >= limit) return 1;
+    out[(*out_len)++] = ch;
+    return *out_len >= limit ? 1 : 0;
+}
+
+static int vsnw_emit_spaces(uint16_t *out, uint32_t *out_len, uint32_t limit,
+                            uint32_t count, uint16_t ch) {
+    for (uint32_t i = 0; i < count; ++i)
+        if (vsnw_emit(out, out_len, limit, ch) != 0) return 1;
+    return 0;
+}
+
+static int vsnw_emit_uint(uint16_t *out, uint32_t *out_len, uint32_t limit,
+                          uint32_t width, int left_align, int zero_pad,
+                          int negative, uint64_t mag, uint32_t base,
+                          int upper, uint32_t min_digits) {
+    uint16_t digits[24];
+    uint32_t nd = 0, sig_digits, clen, pad;
+    do {
+        uint32_t rem = (uint32_t)(mag % base);
+        digits[nd++] = (uint16_t)(rem < 10U ? ('0' + rem)
+                           : ((upper ? 'A' : 'a') + (rem - 10U)));
+        mag /= base;
+    } while (mag != 0ULL);
+
+    sig_digits = nd < min_digits ? min_digits : nd;
+    clen = sig_digits + (negative ? 1U : 0U);
+    pad = width > clen ? width - clen : 0U;
+
+    if (!left_align && !zero_pad &&
+        vsnw_emit_spaces(out, out_len, limit, pad, ' ') != 0)
+        return 1;
+    if (negative && vsnw_emit(out, out_len, limit, '-') != 0) return 1;
+    if (!left_align && zero_pad &&
+        vsnw_emit_spaces(out, out_len, limit, pad, '0') != 0)
+        return 1;
+    if (vsnw_emit_spaces(out, out_len, limit, sig_digits - nd, '0') != 0)
+        return 1;
+    while (nd)
+        if (vsnw_emit(out, out_len, limit, digits[--nd]) != 0) return 1;
+    if (left_align &&
+        vsnw_emit_spaces(out, out_len, limit, pad, ' ') != 0)
+        return 1;
+    return 0;
+}
+
+/* _vsnwprintf (int, guest CRT va_list pointer in R9): approved bounded subset
+ * (D1-D7 proposal A + %p). Returns wide units written excluding NUL on fit;
+ * -1 on truncation, unsupported/bad input or Count outside [1, MAX_CCH], via
+ * *return_value WITHOUT hostcall rejection. Atomic commit from host stack
+ * buffer: errors never modify guest String; truncation writes exactly Count
+ * u16 without NUL. No pool allocation, no guest errno or source writes. */
+static int shim_vsnwprintf(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)operation_context;
+    uint16_t out[WINDOWS_VSNWPRINTF_MAX_CCH];
+    uint64_t string_addr, format_addr, arg_list, count;
+    uint32_t out_len = 0, pos = 0, slots_used = 0, limit;
+
+    if (!guest || !return_value) return -1;
+    *return_value = (uint64_t)(int64_t)-1;
+
+    count = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    string_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    format_addr = guest->gpr[DRIVER_COMPAT_X64_R8];
+    arg_list = guest->gpr[DRIVER_COMPAT_X64_R9];
+    if (count == 0U || count > WINDOWS_VSNWPRINTF_MAX_CCH) return 0;
+    limit = (uint32_t)count;
+    if (!string_addr || !format_addr ||
+        format_addr > UINT64_MAX -
+                          ((uint64_t)WINDOWS_VSNWPRINTF_MAX_FMT_UNITS + 2ULL) * 2ULL)
+        return 0;
+
+    for (;;) {
+        uint16_t c = 0, p = 0;
+        uint32_t left_align = 0, zero_pad = 0, width = 0, len_mod = 0;
+        if (vsnw_fmt_peek(guest, format_addr, pos, &c) != 0) goto fail;
+        if (c == 0U) break;
+        pos++;
+        if (c != '%') {
+            if (vsnw_emit(out, &out_len, limit, c) != 0) goto truncated;
+            continue;
+        }
+        if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0 || p == 0U) goto fail;
+        if (p == '%') {
+            pos++;
+            if (vsnw_emit(out, &out_len, limit, '%') != 0) goto truncated;
+            continue;
+        }
+
+        for (;;) {
+            if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0 || p == 0U)
+                goto fail;
+            if (p == '-') { left_align = 1U; pos++; }
+            else if (p == '0') { zero_pad = 1U; pos++; }
+            else break;
+        }
+        for (;;) {
+            if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0) goto fail;
+            if (p < '0' || p > '9') break;
+            width = width * 10U + (uint32_t)(p - '0');
+            if (width > WINDOWS_VSNWPRINTF_MAX_WIDTH) goto fail;
+            pos++;
+        }
+        if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0) goto fail;
+        if (p == 'l') {
+            pos++;
+            if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0) goto fail;
+            if (p == 'l') { len_mod = 2U; pos++; }
+            else len_mod = 1U;
+        } else if (p == 'I') {
+            uint16_t p1 = 0, p2 = 0;
+            if (vsnw_fmt_peek(guest, format_addr, pos + 1U, &p1) != 0 ||
+                vsnw_fmt_peek(guest, format_addr, pos + 2U, &p2) != 0)
+                goto fail;
+            if (p1 != '6' || p2 != '4') goto fail;
+            len_mod = 2U;
+            pos += 3U;
+        }
+        if (vsnw_fmt_peek(guest, format_addr, pos, &p) != 0 || p == 0U) goto fail;
+        pos++;
+
+        if (p == 's') {
+            uint64_t raw = 0, sp;
+            uint16_t sbuf[WINDOWS_VSNWPRINTF_MAX_STR_UNITS];
+            uint32_t slen = 0, spad;
+            int sterm = 0;
+            if (len_mod == 2U) goto fail;
+            if (vsnw_vararg_slot(guest, arg_list, &slots_used, &raw) != 0)
+                goto fail;
+            sp = raw;
+            if (!sp || sp > UINT64_MAX -
+                                    (uint64_t)WINDOWS_VSNWPRINTF_MAX_STR_UNITS * 2U)
+                goto fail;
+            for (uint32_t k = 0; k < WINDOWS_VSNWPRINTF_MAX_STR_UNITS; ++k) {
+                uint16_t su = 0;
+                if (vsnw_read_u16(guest, sp + (uint64_t)k * 2U, &su) != 0)
+                    goto fail;
+                if (su == 0U) { sterm = 1; break; }
+                sbuf[slen++] = su;
+            }
+            if (!sterm) goto fail;
+            spad = width > slen ? width - slen : 0U;
+            if (!left_align &&
+                vsnw_emit_spaces(out, &out_len, limit, spad, ' ') != 0)
+                goto truncated;
+            for (uint32_t i = 0; i < slen; ++i)
+                if (vsnw_emit(out, &out_len, limit, sbuf[i]) != 0)
+                    goto truncated;
+            if (left_align &&
+                vsnw_emit_spaces(out, &out_len, limit, spad, ' ') != 0)
+                goto truncated;
+            continue;
+        }
+
+        if (p == 'c' || p == 'p' ||
+            p == 'd' || p == 'i' || p == 'u' || p == 'x' || p == 'X') {
+            uint64_t raw = 0, mag = 0;
+            uint32_t base = 10U, min_digits = 0U;
+            int negative = 0, upper = 0;
+            if ((p == 'c' || p == 'p') && len_mod != 0U) goto fail;
+            if (vsnw_vararg_slot(guest, arg_list, &slots_used, &raw) != 0)
+                goto fail;
+            if (p == 'c') {
+                if (vsnw_emit(out, &out_len, limit, (uint16_t)(raw & 0xFFFFU)) != 0)
+                    goto truncated;
+                continue;
+            }
+            if (p == 'p') {
+                mag = raw; base = 16U; upper = 1; min_digits = 16U;
+            } else if (p == 'd' || p == 'i') {
+                if (len_mod == 2U) {
+                    int64_t sv = (int64_t)raw;
+                    negative = sv < 0 ? 1 : 0;
+                    mag = negative ? (0ULL - raw) : raw;
+                } else {
+                    uint32_t v32 = (uint32_t)(raw & 0xFFFFFFFFULL);
+                    int32_t sv32 = (int32_t)v32;
+                    negative = sv32 < 0 ? 1 : 0;
+                    mag = negative ? (uint64_t)(0U - v32) : (uint64_t)v32;
+                }
+            } else {
+                if (len_mod == 2U) mag = raw;
+                else mag = (uint64_t)(uint32_t)(raw & 0xFFFFFFFFULL);
+                if (p == 'x' || p == 'X') {
+                    base = 16U;
+                    upper = p == 'X' ? 1 : 0;
+                }
+            }
+            if (vsnw_emit_uint(out, &out_len, limit, width, (int)left_align,
+                               (int)zero_pad, negative, mag, base, upper,
+                               min_digits) != 0)
+                goto truncated;
+            continue;
+        }
+        goto fail;
+    }
+
+    out[out_len] = 0U;
+    {
+        uint32_t commit_bytes = (out_len + 1U) * 2U;
+        if (!string_addr || string_addr > UINT64_MAX - commit_bytes ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, string_addr, commit_bytes, DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+            driver_compat_x64_guest_copy_to(guest, string_addr, out,
+                                            commit_bytes) != 0)
+            goto fail;
+        *return_value = (uint64_t)out_len;
+        return 0;
+    }
+
+truncated:
+    {
+        uint32_t trunc_bytes = limit * 2U;
+        if (!string_addr || string_addr > UINT64_MAX - trunc_bytes ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, string_addr, trunc_bytes, DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+            driver_compat_x64_guest_copy_to(guest, string_addr, out,
+                                            trunc_bytes) != 0)
+            goto fail;
+        *return_value = (uint64_t)(int64_t)-1;
+        return 0;
+    }
+
+fail:
+    *return_value = (uint64_t)(int64_t)-1;
     return 0;
 }
 
@@ -1687,6 +2066,19 @@ static int windows_storport_pool_allocation_remove(
     return 0;
 }
 
+static int windows_mdl_is_pool_block(
+    const driver_compat_x64_instance_t *guest, uint64_t address) {
+    if (!guest || !address || address > UINT32_MAX ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return 0;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        if (guest->heap_allocations[i].guest_offset == (uint32_t)address &&
+            guest->heap_allocations[i].allocation_tag == WINDOWS_MDL_POOL_TAG)
+            return 1;
+    }
+    return 0;
+}
+
 static int shim_ex_free_pool_with_tag(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -1695,6 +2087,8 @@ static int shim_ex_free_pool_with_tag(
     driver_compat_windows_driver_context_t *context =
         windows_call_driver_context(operation_context);
     *return_value = 0;
+    if (windows_mdl_is_pool_block(guest, address))
+        return -1;
     if (context && windows_storport_pool_allocation_find(
                        context, address, 0))
         return -1;
@@ -1716,6 +2110,75 @@ static int shim_ex_free_pool_with_tag(
         guest, address, (uint32_t)tag_argument);
 }
 
+/* RtlFreeUnicodeString (VOID, PASSIVE_LEVEL): frees only a proven live guest
+ * pool block base recorded in the host-owned heap_allocations table. Stack,
+ * static, interior, foreign and stale pointers fail closed via -1 hostcall
+ * rejection BEFORE any pool or UNICODE_STRING mutation. Length/MaximumLength
+ * are never used to read Buffer. On success Buffer block is freed and the
+ * 16-byte UNICODE_STRING is cleared to {0, 0, NULL} per Windows semantics. */
+static int shim_rtl_free_unicode_string(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    uint64_t us_addr, buffer = 0;
+    uint8_t us_bytes[16];
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql != 0U) return -1;
+
+    us_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    if (!us_addr || (us_addr & 1U) || us_addr > UINT64_MAX - 16U ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, us_addr, sizeof(us_bytes), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, us_addr, sizeof(us_bytes), DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_from(guest, us_addr, us_bytes,
+                                          sizeof(us_bytes)) != 0)
+        return -1;
+
+    buffer = read_u64(us_bytes + 8U);
+    if (!buffer) {
+        uint8_t zero_us[16] = {0};
+        return driver_compat_x64_guest_copy_to(guest, us_addr, zero_us,
+                                               sizeof(zero_us)) == 0 ? 0 : -1;
+    }
+
+    if (windows_storport_pool_allocation_find(context, buffer, 0))
+        return -1;
+    if (buffer == context->bus_driver_object ||
+        buffer == context->physical_device_object ||
+        buffer == context->attached_device_object)
+        return -1;
+    if (context->driver_object &&
+        windows_driver_owns_device(guest, context->driver_object, buffer, 0) != 0)
+        return -1;
+
+    if (buffer > UINT32_MAX ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return -1;
+    uint32_t found_index = guest->heap_allocation_count;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        if (guest->heap_allocations[i].guest_offset == (uint32_t)buffer) {
+            found_index = i;
+            break;
+        }
+    }
+    if (found_index >= guest->heap_allocation_count) return -1;
+
+    uint64_t block_start = guest->heap_allocations[found_index].guest_offset;
+    uint64_t block_end = block_start + guest->heap_allocations[found_index].size;
+    if (us_addr < block_end && (us_addr + 16U) > block_start) return -1;
+
+    int freed = driver_compat_x64_guest_heap_free(guest, buffer);
+    if (freed != 0) return -1;
+
+    uint8_t zero_us[16] = {0};
+    return driver_compat_x64_guest_copy_to(guest, us_addr, zero_us,
+                                           sizeof(zero_us)) == 0 ? 0 : -1;
+}
+
 static int shim_ex_free_pool(
     const driver_compat_x64_instance_t *guest, uint64_t *return_value,
     void *operation_context) {
@@ -1723,6 +2186,8 @@ static int shim_ex_free_pool(
     driver_compat_windows_driver_context_t *context =
         windows_call_driver_context(operation_context);
     *return_value = 0;
+    if (windows_mdl_is_pool_block(guest, address))
+        return -1;
     if (context && windows_storport_pool_allocation_find(
                        context, address, 0))
         return -1;
@@ -2741,6 +3206,8 @@ static int shim_io_create_device(
     int allocation_result;
     uint8_t object_storage[WINDOWS_DEVICE_OBJECT_SIZE] = {0};
     windows_guest_driver_object_prefix_t driver_prefix;
+    uint16_t dev_name_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t dev_name_units = 0;
 
     if (windows_argument(guest, 4U, &characteristics_argument) != 0 ||
         windows_argument(guest, 5U, &exclusive_argument) != 0 ||
@@ -2753,8 +3220,6 @@ static int shim_io_create_device(
     if (write_guest_u64(guest, output_pointer, 0) != 0) return -1;
     if (device_name) {
         windows_guest_unicode_string_t name;
-        /* Named devices are validated but not registered in a global NT
-         * namespace. The driver still owns the guest-local device object. */
         if (read_guest_unicode_string(guest, device_name, &name) != 0 ||
             (name.length &&
              !driver_compat_x64_guest_range_accessible(
@@ -2762,6 +3227,25 @@ static int shim_io_create_device(
                  DRIVER_COMPAT_X64_MEMORY_READ))) {
             *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
             return 0;
+        }
+        /* Device names outside bounded ASCII rules still create the device
+         * as before, but are not addressable through symbolic links. */
+        if (name.length > 0U &&
+            name.length <= 2U * DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX &&
+            !(name.buffer & 1U)) {
+            uint8_t raw[2U * DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+            uint32_t units = (uint32_t)name.length / 2U;
+            int ascii_ok = 1;
+            if (driver_compat_x64_guest_copy_from(
+                    guest, name.buffer, raw, name.length) != 0)
+                return -1;
+            for (uint32_t i = 0; i < units; ++i) {
+                uint16_t c = read_u16(raw + i * 2U);
+                if (c < 0x20U || c > 0x7EU) ascii_ok = 0;
+                dev_name_folded[i] = c >= (uint16_t)'a' && c <= (uint16_t)'z'
+                    ? (uint16_t)(c - ('a' - 'A')) : c;
+            }
+            if (ascii_ok) dev_name_units = units;
         }
     }
     if (context && context->driver_object &&
@@ -2841,6 +3325,23 @@ static int shim_io_create_device(
         return -1;
     }
 
+    if (context && dev_name_units) {
+        for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+            driver_compat_windows_device_name_entry_t *slot =
+                &context->namespace_devices[i];
+            if (slot->active) continue;
+            slot->device_object = device_object;
+            slot->driver_object = driver_object;
+            slot->name_units = dev_name_units;
+            for (uint32_t k = 0; k < dev_name_units; ++k)
+                slot->name[k] = dev_name_folded[k];
+            slot->reserved8[0] = slot->reserved8[1] = slot->reserved8[2] = 0U;
+            slot->reserved32 = 0U;
+            slot->active = 1U;
+            break;
+        }
+    }
+
     if (write_guest_u64(guest, output_pointer, device_object) != 0)
         return -1;
     *return_value = WINDOWS_STATUS_SUCCESS;
@@ -2918,12 +3419,1320 @@ static int shim_io_delete_device(
                 write_guest_u64(
                     guest, link_address, current_prefix.next_device) != 0)
                 return -1;
+            if (context) {
+                for (uint32_t i = 0;
+                     i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+                    if (context->namespace_devices[i].active &&
+                        context->namespace_devices[i].device_object == target)
+                        context->namespace_devices[i] =
+                            (driver_compat_windows_device_name_entry_t){0};
+                }
+            }
             return 0;
         }
         previous = current;
         current = current_prefix.next_device;
     }
     return -1;
+}
+
+static uint16_t namespace_ascii_fold(uint16_t c) {
+    return (c >= (uint16_t)'a' && c <= (uint16_t)'z')
+        ? (uint16_t)(c - ((uint16_t)'a' - (uint16_t)'A')) : c;
+}
+
+static int namespace_char_allowed(uint16_t c) {
+    uint16_t upper = namespace_ascii_fold(c);
+    return (upper >= (uint16_t)'A' && upper <= (uint16_t)'Z') ||
+           (c >= (uint16_t)'0' && c <= (uint16_t)'9') ||
+           c == 0x5CU || c == (uint16_t)'_' || c == (uint16_t)'.';
+}
+
+/* Returns 1 valid, 0 invalid. link_name=1 applies the DosDevices link rule. */
+static int namespace_fold_validate(const uint16_t *in, uint32_t units,
+                                  int link_name, uint16_t out_folded[]) {
+    static const uint16_t link_prefix[12] = {
+        0x5CU, (uint16_t)'D', (uint16_t)'o', (uint16_t)'s',
+        (uint16_t)'D', (uint16_t)'e', (uint16_t)'v', (uint16_t)'i',
+        (uint16_t)'c', (uint16_t)'e', (uint16_t)'s', 0x5CU,
+    };
+    if (!in || !units ||
+        units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX)
+        return 0;
+    if (link_name && units <= 12U) return 0;
+    if (in[units - 1U] == 0x5CU) return 0;
+    for (uint32_t i = 0; i < units; ++i) {
+        if (!namespace_char_allowed(in[i])) return 0;
+        out_folded[i] = namespace_ascii_fold(in[i]);
+    }
+    if (link_name) {
+        for (uint32_t i = 0; i < 12U; ++i)
+            if (out_folded[i] != namespace_ascii_fold(link_prefix[i])) return 0;
+    }
+    return 1;
+}
+
+static int namespace_folded_eq(const uint16_t *a, uint32_t a_units,
+                               const uint16_t *b, uint32_t b_units) {
+    if (a_units != b_units) return 0;
+    for (uint32_t i = 0; i < a_units; ++i)
+        if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+/* Reads a guest UNICODE_STRING for symbolic link API arguments. Returns 0 on
+ * success, 1 parameter invalid (STATUS_INVALID_PARAMETER), or 2 name invalid
+ * (STATUS_OBJECT_NAME_INVALID). */
+static int namespace_read_string_folded(
+    const driver_compat_x64_instance_t *guest, uint64_t string_address,
+    int link_name, uint16_t out_folded[], uint32_t *units_out) {
+    windows_guest_unicode_string_t us;
+    uint8_t raw[2U * DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint16_t units[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    if (!units_out) return 1;
+    *units_out = 0U;
+    if (!string_address ||
+        read_guest_unicode_string(guest, string_address, &us) != 0 ||
+        !us.length || (us.length & 1U) ||
+        us.length > 2U * DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX ||
+        (us.buffer & 1U) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, us.buffer, us.length, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, us.buffer, raw, us.length) != 0)
+        return 1;
+    uint32_t count = (uint32_t)us.length / 2U;
+    for (uint32_t i = 0; i < count; ++i) units[i] = read_u16(raw + i * 2U);
+    if (!namespace_fold_validate(units, count, link_name, out_folded)) return 2;
+    *units_out = count;
+    return 0;
+}
+
+static int namespace_device_on_driver_chain(
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    uint64_t target_device) {
+    windows_guest_driver_object_prefix_t driver_prefix;
+    uint64_t current;
+    if (!guest || !driver_object || !target_device ||
+        read_guest_driver_prefix(guest, driver_object, &driver_prefix) != 0 ||
+        driver_prefix.type != WINDOWS_IO_TYPE_DRIVER ||
+        driver_prefix.size != WINDOWS_DRIVER_OBJECT_SIZE)
+        return 0;
+    current = driver_prefix.device_object;
+    for (uint32_t count = 0;
+         current && count < WINDOWS_DRIVER_DEVICE_LIMIT; ++count) {
+        windows_guest_device_object_prefix_t prefix;
+        if (current == target_device) return 1;
+        if (read_guest_device_prefix(guest, current, &prefix) != 0 ||
+            prefix.type != WINDOWS_IO_TYPE_DEVICE ||
+            prefix.size != WINDOWS_DEVICE_OBJECT_SIZE ||
+            prefix.driver_object != driver_object)
+            return 0;
+        current = prefix.next_device;
+    }
+    return 0;
+}
+
+static int namespace_tables_valid(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!context) return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+        const driver_compat_windows_device_name_entry_t *d =
+            &context->namespace_devices[i];
+        if (d->active > 1U || d->reserved8[0] || d->reserved8[1] ||
+            d->reserved8[2] || d->reserved32 ||
+            d->name_units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX)
+            return 0;
+        if (!d->active) {
+            if (d->name_units || d->device_object || d->driver_object) return 0;
+        } else if (!d->name_units || !d->device_object || !d->driver_object ||
+                   (d->device_object & 7U) || (d->driver_object & 7U) ||
+                   d->device_object > UINT32_MAX - WINDOWS_DEVICE_OBJECT_SIZE ||
+                   d->driver_object > UINT32_MAX - WINDOWS_DRIVER_OBJECT_SIZE)
+            return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+        const driver_compat_windows_symbolic_link_entry_t *l =
+            &context->namespace_links[i];
+        if (l->active > 1U || l->reserved8[0] || l->reserved8[1] ||
+            l->reserved8[2] || l->reserved32 ||
+            l->link_name_units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX ||
+            l->target_name_units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX)
+            return 0;
+        if (!l->active) {
+            if (l->link_name_units || l->target_name_units ||
+                l->target_device_object)
+                return 0;
+        } else if (l->link_name_units <= 12U || !l->target_name_units ||
+                   !l->target_device_object || (l->target_device_object & 7U) ||
+                   l->target_device_object >
+                       UINT32_MAX - WINDOWS_DEVICE_OBJECT_SIZE)
+            return 0;
+    }
+    return 1;
+}
+
+#define WINDOWS_REG_SZ_TYPE 1U
+#define WINDOWS_REG_DWORD_TYPE 4U
+#define WINDOWS_REG_QWORD_TYPE 11U
+#define WINDOWS_KEY_QUERY_VALUE_ACCESS 0x0001U
+#define WINDOWS_OBJ_CASE_INSENSITIVE_FLAG 0x0040U
+#define WINDOWS_KEY_VALUE_PARTIAL_INFO_CLASS 2U
+
+typedef struct {
+    const char *name_ascii;
+    uint32_t type;
+    const uint8_t *data;
+    uint32_t data_bytes;
+} windows_sandbox_reg_value_t;
+
+typedef struct {
+    const char *path_ascii;
+    const windows_sandbox_reg_value_t *values;
+    uint32_t value_count;
+} windows_sandbox_reg_key_t;
+
+static const uint8_t sandbox_reg_dword_data[4] = {0x78U, 0x56U, 0x34U, 0x12U};
+static const uint8_t sandbox_reg_qword_data[8] = {
+    0x88U, 0x77U, 0x66U, 0x55U, 0x44U, 0x33U, 0x22U, 0x11U,
+};
+static const uint8_t sandbox_reg_str_data[28] = {
+    'R', 0, 'e', 0, 'g', 0, 'i', 0, 's', 0, 't', 0, 'r', 0, 'y', 0,
+    'S', 0, 'l', 0, 'i', 0, 'c', 0, 'e', 0, 0, 0,
+};
+
+static const windows_sandbox_reg_value_t sandbox_reg_root_values[] = {
+    {"DwordValue", WINDOWS_REG_DWORD_TYPE, sandbox_reg_dword_data, 4U},
+    {"StringValue", WINDOWS_REG_SZ_TYPE, sandbox_reg_str_data,
+     sizeof(sandbox_reg_str_data)},
+    {"QwordValue", WINDOWS_REG_QWORD_TYPE, sandbox_reg_qword_data, 8U},
+};
+
+static const windows_sandbox_reg_key_t sandbox_reg_key_table[] = {
+    {"\\Registry\\Machine\\Software\\KimiWdmSandbox",
+     sandbox_reg_root_values,
+     sizeof(sandbox_reg_root_values) / sizeof(sandbox_reg_root_values[0])},
+    {"\\Registry\\Machine\\Software\\KimiWdmSandbox\\EmptyKey", 0, 0U},
+};
+
+#define SANDBOX_REG_KEY_COUNT \
+    (sizeof(sandbox_reg_key_table) / sizeof(sandbox_reg_key_table[0]))
+
+static int registry_key_handles_valid(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!context) return 0;
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX; ++i) {
+        const driver_compat_windows_registry_key_handle_t *h =
+            &context->registry_key_handles[i];
+        if (h->active > 1U || h->reserved8[0] || h->reserved8[1] ||
+            h->reserved8[2] || h->reserved32)
+            return 0;
+        if (!h->active) {
+            if (h->handle || h->key_index) return 0;
+        } else if (h->key_index >= SANDBOX_REG_KEY_COUNT ||
+                   h->handle != (i + 1U) * 4U) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int registry_units_eq_ascii(const uint16_t *units, uint32_t count,
+                                   const char *ascii) {
+    if (!units || !ascii) return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (!ascii[i] ||
+            namespace_ascii_fold(units[i]) !=
+                namespace_ascii_fold((uint16_t)(uint8_t)ascii[i]))
+            return 0;
+    }
+    return ascii[count] == '\0';
+}
+
+static int registry_read_name_units(
+    const driver_compat_x64_instance_t *guest, uint64_t string_address,
+    uint32_t max_units, int allow_empty, uint16_t units_out[],
+    uint32_t *count_out) {
+    windows_guest_unicode_string_t us;
+    uint8_t raw[2U * DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX];
+    if (!string_address || !units_out || !count_out ||
+        read_guest_unicode_string(guest, string_address, &us) != 0)
+        return 1;
+    *count_out = 0U;
+    if (!us.length) return allow_empty ? 0 : 2;
+    if ((us.length & 1U) || !us.buffer || (us.buffer & 1U)) return 1;
+    if (us.length > 2U * max_units) return 2;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, us.buffer, us.length, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, us.buffer, raw, us.length) != 0)
+        return 1;
+    for (uint32_t i = 0; i < (uint32_t)us.length / 2U; ++i) {
+        uint16_t c = read_u16(raw + i * 2U);
+        if (c < 0x20U || c > 0x7EU) return 2;
+        units_out[i] = c;
+    }
+    *count_out = (uint32_t)us.length / 2U;
+    return 0;
+}
+
+static int registry_key_path_syntax_valid(const uint16_t *units,
+                                          uint32_t count) {
+    static const uint16_t prefix[10] = {
+        0x5CU, 'R', 'e', 'g', 'i', 's', 't', 'r', 'y', 0x5CU,
+    };
+    if (count <= 10U || count > DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX)
+        return 0;
+    for (uint32_t i = 0; i < 10U; ++i)
+        if (namespace_ascii_fold(units[i]) != namespace_ascii_fold(prefix[i]))
+            return 0;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (units[i] == 0x5CU &&
+            (i + 1U == count || units[i + 1U] == 0x5CU))
+            return 0;
+    }
+    return 1;
+}
+
+static int registry_find_handle_slot(
+    const driver_compat_windows_driver_context_t *context, uint64_t handle) {
+    if (!handle || handle > UINT32_MAX) return -1;
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX; ++i)
+        if (context->registry_key_handles[i].active &&
+            context->registry_key_handles[i].handle == (uint32_t)handle)
+            return (int)i;
+    return -1;
+}
+
+static int shim_zw_open_key(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle_out = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t desired_access =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_RDX] & 0xFFFFFFFFU);
+    uint64_t oa_addr = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint8_t oa[48];
+    uint16_t units[DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX];
+    uint32_t count = 0;
+    int found_key = -1, free_slot = -1;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+
+    if (!handle_out || write_guest_u64(guest, handle_out, 0) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (!oa_addr ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, oa_addr, sizeof(oa), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, oa_addr, oa, sizeof(oa)) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (read_u32(oa) != 48U) return 0;
+
+    uint64_t root_dir = read_u64(oa + 8U);
+    if (root_dir) {
+        *return_value = registry_find_handle_slot(context, root_dir) >= 0
+            ? WINDOWS_STATUS_NOT_SUPPORTED : WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    if (read_u32(oa + 0x18U) & ~WINDOWS_OBJ_CASE_INSENSITIVE_FLAG) return 0;
+    if (read_u64(oa + 0x20U) || read_u64(oa + 0x28U)) return 0;
+    if (!(desired_access & WINDOWS_KEY_QUERY_VALUE_ACCESS)) {
+        *return_value = WINDOWS_STATUS_ACCESS_DENIED;
+        return 0;
+    }
+
+    int rc = registry_read_name_units(
+        guest, read_u64(oa + 0x10U), DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX,
+        0, units, &count);
+    if (rc != 0) {
+        *return_value = rc == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    if (!registry_key_path_syntax_valid(units, count)) {
+        *return_value = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    for (uint32_t i = 0; i < SANDBOX_REG_KEY_COUNT; ++i) {
+        if (registry_units_eq_ascii(units, count,
+                                    sandbox_reg_key_table[i].path_ascii)) {
+            found_key = (int)i;
+            break;
+        }
+    }
+    if (found_key < 0) {
+        *return_value = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+        return 0;
+    }
+    for (uint32_t i = 0;
+         i < DRIVER_COMPAT_WINDOWS_KEY_HANDLE_MAX; ++i) {
+        if (!context->registry_key_handles[i].active) {
+            free_slot = (int)i;
+            break;
+        }
+    }
+    if (free_slot < 0) {
+        *return_value = WINDOWS_STATUS_INSUFFICIENT_RESOURCES;
+        return 0;
+    }
+
+    driver_compat_windows_registry_key_handle_t *slot =
+        &context->registry_key_handles[free_slot];
+    slot->handle = (uint32_t)(free_slot + 1) * 4U;
+    slot->key_index = (uint32_t)found_key;
+    slot->active = 1U;
+    if (write_guest_u64(guest, handle_out, slot->handle) != 0) {
+        *slot = (driver_compat_windows_registry_key_handle_t){0};
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_zw_query_value_key(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t key_handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t value_name_addr = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t info_class =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_R8] & 0xFFFFFFFFU);
+    uint64_t info_buf = guest->gpr[DRIVER_COMPAT_X64_R9];
+    uint64_t length_arg = 0, result_length_addr = 0;
+    uint16_t units[DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX];
+    uint32_t count = 0;
+    uint8_t header[12];
+    const windows_sandbox_reg_value_t *value = 0;
+    const windows_sandbox_reg_key_t *key = 0;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    if (windows_argument(guest, 4U, &length_arg) != 0 ||
+        windows_argument(guest, 5U, &result_length_addr) != 0 ||
+        !result_length_addr ||
+        write_guest_u32(guest, result_length_addr, 0) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+
+    int slot_index = registry_find_handle_slot(context, key_handle);
+    if (slot_index < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    if (info_class != WINDOWS_KEY_VALUE_PARTIAL_INFO_CLASS) return 0;
+
+    int rc = registry_read_name_units(
+        guest, value_name_addr, DRIVER_COMPAT_WINDOWS_KEY_NAME_UNITS_MAX,
+        1, units, &count);
+    if (rc != 0) {
+        *return_value = rc == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+
+    uint32_t key_index =
+        context->registry_key_handles[slot_index].key_index;
+    if (key_index >= SANDBOX_REG_KEY_COUNT) return -1;
+    key = &sandbox_reg_key_table[key_index];
+    for (uint32_t i = 0; i < key->value_count; ++i) {
+        if (registry_units_eq_ascii(units, count,
+                                    key->values[i].name_ascii)) {
+            value = &key->values[i];
+            break;
+        }
+    }
+    if (!value) {
+        *return_value = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+        return 0;
+    }
+
+    uint32_t needed = 12U + value->data_bytes;
+    uint32_t length = (uint32_t)(length_arg & 0xFFFFFFFFU);
+    if (length < needed) {
+        if (write_guest_u32(guest, result_length_addr, needed) != 0)
+            return -1;
+        *return_value = WINDOWS_STATUS_BUFFER_TOO_SMALL;
+        return 0;
+    }
+    if (!info_buf ||
+        guest_ranges_overlap(info_buf, needed, result_length_addr, 4U) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, info_buf, needed, DRIVER_COMPAT_X64_MEMORY_WRITE)) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+
+    write_u32(header, 0U);
+    write_u32(header + 4U, value->type);
+    write_u32(header + 8U, value->data_bytes);
+    if (driver_compat_x64_guest_copy_to(guest, info_buf, header,
+                                        sizeof(header)) != 0 ||
+        driver_compat_x64_guest_copy_to(guest, info_buf + 12U, value->data,
+                                        value->data_bytes) != 0 ||
+        write_guest_u32(guest, result_length_addr, needed) != 0)
+        return -1;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_zw_close(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    int slot = registry_find_handle_slot(context, handle);
+    if (slot < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    context->registry_key_handles[slot] =
+        (driver_compat_windows_registry_key_handle_t){0};
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+#define WINDOWS_ETW_HANDLE_TOKEN_BASE 0x45540000ULL
+#define WINDOWS_ETW_USER_DATA_COUNT_MAX 64U
+#define WINDOWS_ETW_SET_INFO_MAX_BYTES (64U * 1024U)
+#define WINDOWS_EVENT_INFO_CLASS_MAX 4U
+
+static int etw_registrations_valid(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!context) return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_ETW_REG_MAX; ++i) {
+        const driver_compat_windows_etw_registration_t *r =
+            &context->etw_registrations[i];
+        if (r->active > 1U || r->reserved8[0] || r->reserved8[1] ||
+            r->reserved8[2] || r->reserved32)
+            return 0;
+        if (!r->active) {
+            if (r->reg_handle || r->enable_callback || r->callback_context)
+                return 0;
+            for (uint32_t b = 0; b < 16U; ++b)
+                if (r->provider_guid[b]) return 0;
+        } else {
+            if (r->reg_handle != WINDOWS_ETW_HANDLE_TOKEN_BASE + i ||
+                r->enable_callback > UINT32_MAX)
+                return 0;
+        }
+    }
+    return 1;
+}
+
+static int etw_find_active_slot(
+    const driver_compat_windows_driver_context_t *context, uint64_t handle) {
+    if (!handle) return -1;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_ETW_REG_MAX; ++i) {
+        if (context->etw_registrations[i].active &&
+            context->etw_registrations[i].reg_handle == handle)
+            return (int)i;
+    }
+    return -1;
+}
+
+static int shim_etw_register(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t provider_id_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t callback = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint64_t callback_context = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t reg_handle_out = guest->gpr[DRIVER_COMPAT_X64_R9];
+    uint8_t guid[16];
+    int free_slot = -1;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (!reg_handle_out || write_guest_u64(guest, reg_handle_out, 0) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (context->current_irql != 0U) return 0;
+    if (!provider_id_addr ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, provider_id_addr, sizeof(guid), DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, provider_id_addr, guid,
+                                          sizeof(guid)) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    int guid_nonzero = 0;
+    for (uint32_t b = 0; b < 16U; ++b)
+        if (guid[b]) guid_nonzero = 1;
+    if (!guid_nonzero) return 0;
+    if (callback &&
+        (callback > UINT32_MAX ||
+         !driver_compat_x64_is_verified_entry(guest, (uint32_t)callback))) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_ETW_REG_MAX; ++i) {
+        if (!context->etw_registrations[i].active) {
+            free_slot = (int)i;
+            break;
+        }
+    }
+    if (free_slot < 0) {
+        *return_value = WINDOWS_STATUS_INSUFFICIENT_RESOURCES;
+        return 0;
+    }
+
+    driver_compat_windows_etw_registration_t *slot =
+        &context->etw_registrations[free_slot];
+    slot->reg_handle = WINDOWS_ETW_HANDLE_TOKEN_BASE + (uint64_t)free_slot;
+    slot->enable_callback = callback;
+    slot->callback_context = callback_context;
+    for (uint32_t b = 0; b < 16U; ++b) slot->provider_guid[b] = guid[b];
+    slot->active = 1U;
+    if (write_guest_u64(guest, reg_handle_out, slot->reg_handle) != 0) {
+        *slot = (driver_compat_windows_etw_registration_t){0};
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_etw_unregister(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    int slot = etw_find_active_slot(context, handle);
+    if (slot < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    context->etw_registrations[slot] =
+        (driver_compat_windows_etw_registration_t){0};
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_etw_set_information(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t info_class =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_RDX] & 0xFFFFFFFFU);
+    uint64_t info_ptr = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint32_t info_len =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_R9] & 0xFFFFFFFFU);
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    if (etw_find_active_slot(context, handle) < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    if (info_class >= WINDOWS_EVENT_INFO_CLASS_MAX) return 0;
+    if (!info_ptr || !info_len || info_len > WINDOWS_ETW_SET_INFO_MAX_BYTES ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, info_ptr, info_len, DRIVER_COMPAT_X64_MEMORY_READ)) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    /* Minimal model never applies traits, binary track info or descriptor
+     * type settings: return an explicit unsupported status, never success. */
+    *return_value = WINDOWS_STATUS_NOT_SUPPORTED;
+    return 0;
+}
+
+static int shim_etw_write_transfer(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t desc_addr = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint64_t activity_id = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t related_id = guest->gpr[DRIVER_COMPAT_X64_R9];
+    uint64_t count_arg = 0, user_data = 0;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    /* WDK marks EtwWriteTransfer _IRQL_requires_max_(HIGH_LEVEL); context
+     * validation already bounds current_irql to HIGH_LEVEL. */
+    if (windows_argument(guest, 4U, &count_arg) != 0 ||
+        windows_argument(guest, 5U, &user_data) != 0) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (etw_find_active_slot(context, handle) < 0) {
+        *return_value = WINDOWS_STATUS_INVALID_HANDLE;
+        return 0;
+    }
+    uint32_t count = (uint32_t)(count_arg & 0xFFFFFFFFU);
+    if (!desc_addr ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, desc_addr, 16U, DRIVER_COMPAT_X64_MEMORY_READ)) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if ((activity_id &&
+         !driver_compat_x64_guest_range_accessible(
+             guest, activity_id, 16U, DRIVER_COMPAT_X64_MEMORY_READ)) ||
+        (related_id &&
+         !driver_compat_x64_guest_range_accessible(
+             guest, related_id, 16U, DRIVER_COMPAT_X64_MEMORY_READ))) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    if (count > WINDOWS_ETW_USER_DATA_COUNT_MAX ||
+        (count &&
+         (!user_data ||
+          !driver_compat_x64_guest_range_accessible(
+              guest, user_data, (uint64_t)count * 16U,
+              DRIVER_COMPAT_X64_MEMORY_READ)))) {
+        *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+        return 0;
+    }
+    /* Never fake event delivery to a trace session or consumer. */
+    *return_value = WINDOWS_STATUS_NOT_SUPPORTED;
+    return 0;
+}
+
+static int shim_mm_get_system_routine_address(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t name_addr = guest ? guest->gpr[DRIVER_COMPAT_X64_RCX] : 0U;
+    windows_guest_unicode_string_t us;
+    uint8_t raw[64];
+    uint16_t units[32];
+    uint32_t target_shim_id = 0;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    if (!context || context->current_irql != 0U) return 0;
+    if (!name_addr || read_guest_unicode_string(guest, name_addr, &us) != 0)
+        return 0;
+    if (!us.length || (us.length & 1U) || us.length > us.maximum_length ||
+        us.length > sizeof(raw)) return 0;
+    if (!us.buffer || (us.buffer & 1U) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, us.buffer, us.length, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        driver_compat_x64_guest_copy_from(guest, us.buffer, raw, us.length) != 0)
+        return 0;
+    uint32_t count = (uint32_t)us.length / 2U;
+    for (uint32_t i = 0; i < count; ++i) units[i] = read_u16(raw + i * 2U);
+
+    static const uint16_t rtl_get_version_units[13] = {
+        'R', 't', 'l', 'G', 'e', 't', 'V', 'e', 'r', 's', 'i', 'o', 'n',
+    };
+    static const uint16_t ke_get_current_irql_units[16] = {
+        'K', 'e', 'G', 'e', 't', 'C', 'u', 'r', 'r',
+        'e', 'n', 't', 'I', 'r', 'q', 'l',
+    };
+    if (count == 13U) {
+        uint32_t match = 1U;
+        for (uint32_t i = 0; i < 13U; ++i)
+            if (units[i] != rtl_get_version_units[i]) match = 0U;
+        if (match) target_shim_id = DRIVER_COMPAT_WINDOWS_SHIM_RTL_GET_VERSION;
+    } else if (count == 16U) {
+        uint32_t match = 1U;
+        for (uint32_t i = 0; i < 16U; ++i)
+            if (units[i] != ke_get_current_irql_units[i]) match = 0U;
+        if (match) target_shim_id = DRIVER_COMPAT_WINDOWS_SHIM_KE_GET_CURRENT_IRQL;
+    }
+    if (!target_shim_id) return 0;
+
+    uint32_t found = guest->hostcall_count;
+    if (found > DRIVER_COMPAT_X64_HOSTCALL_MAX)
+        found = DRIVER_COMPAT_X64_HOSTCALL_MAX;
+    for (uint32_t i = 0; i < found; ++i)
+        if (guest->hostcall_ids[i] == target_shim_id) {
+            if (!guest->hostcall_thunk_start) return 0;
+            uint64_t thunk_addr =
+                guest->hostcall_thunk_start +
+                (uint64_t)i * DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE;
+            if (thunk_addr >= guest->code_size || thunk_addr > UINT32_MAX ||
+                !driver_compat_x64_is_verified_entry(guest, thunk_addr))
+                return 0;
+            *return_value = thunk_addr;
+            return 0;
+        }
+    return 0;
+}
+
+#define WINDOWS_DBG_FORMAT_MAX_BYTES 256U
+#define WINDOWS_DBG_VARARGS_MAX 8U
+#define WINDOWS_DBG_STRING_ARG_MAX 255U
+#define WINDOWS_DBG_WIDTH_MAX 32U
+#define WINDOWS_STATUS_BUFFER_OVERFLOW_U 0x80000005U
+
+static int dbg_trace_valid(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!context || context->dbg_trace_reserved ||
+        context->dbg_trace_head >= DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS ||
+        context->dbg_trace_count > DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS)
+        return 0;
+    uint32_t slots = DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS;
+    uint32_t oldest = (context->dbg_trace_head + slots -
+                       context->dbg_trace_count) % slots;
+    for (uint32_t i = 0; i < slots; ++i) {
+        const driver_compat_windows_dbg_trace_entry_t *e =
+            &context->dbg_trace[i];
+        int expected_active = 0;
+        if (context->dbg_trace_count) {
+            for (uint32_t k = 0; k < context->dbg_trace_count; ++k)
+                if ((oldest + k) % slots == i) expected_active = 1;
+        }
+        if (!expected_active) {
+            if (e->active || e->reserved8[0] || e->reserved8[1] ||
+                e->reserved8[2] || e->length_chars || e->component_id ||
+                e->level)
+                return 0;
+            for (uint32_t b = 0; b < DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT; ++b)
+                if (e->text[b]) return 0;
+        } else {
+            if (e->active != 1U ||
+                e->reserved8[0] || e->reserved8[1] || e->reserved8[2] ||
+                e->length_chars >= DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT)
+                return 0;
+            for (uint32_t b = 0; b < e->length_chars; ++b) {
+                uint8_t c = (uint8_t)e->text[b];
+                if (c < 0x20U || c > 0x7EU) return 0;
+            }
+            if (e->text[e->length_chars] != 0) return 0;
+            for (uint32_t b = e->length_chars + 1U;
+                 b < DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT; ++b)
+                if (e->text[b] != 0) return 0;
+        }
+    }
+    return 1;
+}
+
+static int dbg_out_char(uint8_t out[], uint32_t *len, uint8_t c) {
+    if (*len >= DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT - 1U) return -1;
+    out[(*len)++] = c;
+    return 0;
+}
+
+static uint32_t dbg_format_unsigned(char tmp[], unsigned long long value,
+                                    unsigned int base, int upper) {
+    const char *digits = upper ? "0123456789ABCDEF" : "0123456789abcdef";
+    uint32_t n = 0;
+    do {
+        uint32_t rem = (uint32_t)(value % base);
+        tmp[n++] = digits[rem];
+        value /= base;
+    } while (value && n < 24U);
+    return n;
+}
+
+static int shim_dbg_print_ex(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint32_t component_id =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_RCX] & 0xFFFFFFFFU);
+    uint32_t level =
+        (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_RDX] & 0xFFFFFFFFU);
+    uint64_t format_addr = guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint8_t fmt[WINDOWS_DBG_FORMAT_MAX_BYTES + 1U];
+    uint8_t out[DRIVER_COMPAT_WINDOWS_DBG_TRACE_TEXT];
+    uint32_t out_len = 0, fmt_len = 0, pos = 0, args_used = 0;
+    uint32_t error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+
+    for (; fmt_len < WINDOWS_DBG_FORMAT_MAX_BYTES; ++fmt_len) {
+        if (!format_addr || format_addr > UINT64_MAX - fmt_len ||
+            !driver_compat_x64_guest_range_accessible(
+                guest, format_addr + fmt_len, 1U, DRIVER_COMPAT_X64_MEMORY_READ) ||
+            driver_compat_x64_guest_copy_from(
+                guest, format_addr + fmt_len, fmt + fmt_len, 1U) != 0) {
+            error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+            goto fail;
+        }
+        if (!fmt[fmt_len]) break;
+    }
+    if (fmt_len >= WINDOWS_DBG_FORMAT_MAX_BYTES) {
+        error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+        goto fail;
+    }
+    fmt[fmt_len] = 0U;
+
+    while (pos < fmt_len) {
+        uint8_t c = fmt[pos++];
+        if (c != '%') {
+            uint8_t emit_c = c;
+            if (c == '\r' || c == '\n' || c == '\t') emit_c = ' ';
+            else if (c < 0x20U || c > 0x7EU) {
+                error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+                goto fail;
+            }
+            if (dbg_out_char(out, &out_len, emit_c) != 0) {
+                error_status = WINDOWS_STATUS_BUFFER_OVERFLOW_U;
+                goto fail;
+            }
+            continue;
+        }
+        if (pos < fmt_len && fmt[pos] == '%') {
+            if (dbg_out_char(out, &out_len, '%') != 0) {
+                error_status = WINDOWS_STATUS_BUFFER_OVERFLOW_U;
+                goto fail;
+            }
+            pos++;
+            continue;
+        }
+
+        uint32_t zero_pad = 0, width = 0, is_long = 0;
+        if (pos < fmt_len && fmt[pos] == '0') {
+            zero_pad = 1U;
+            pos++;
+        }
+        while (pos < fmt_len && fmt[pos] >= '0' && fmt[pos] <= '9') {
+            width = width * 10U + (uint32_t)(fmt[pos] - '0');
+            if (width > WINDOWS_DBG_WIDTH_MAX) {
+                error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+                goto fail;
+            }
+            pos++;
+        }
+        if (pos < fmt_len && fmt[pos] == 'l') {
+            is_long = 1U;
+            pos++;
+            if (pos < fmt_len && fmt[pos] == 'l') {
+                is_long = 2U;
+                pos++;
+            }
+        } else if (pos + 2U < fmt_len && fmt[pos] == 'I' &&
+                   fmt[pos + 1U] == '6' && fmt[pos + 2U] == '4') {
+            is_long = 2U;
+            pos += 3U;
+        }
+        if (pos >= fmt_len || fmt[pos] == 0U) {
+            error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+            goto fail;
+        }
+        uint8_t conv = fmt[pos++];
+        if (conv == 's') {
+            if (is_long != 0U || args_used >= WINDOWS_DBG_VARARGS_MAX) {
+                error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+                goto fail;
+            }
+            uint64_t str_addr = 0;
+            if (windows_argument(guest, 3U + args_used, &str_addr) != 0) {
+                error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+                goto fail;
+            }
+            args_used++;
+            if (!str_addr || str_addr > UINT64_MAX - WINDOWS_DBG_STRING_ARG_MAX) {
+                error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+                goto fail;
+            }
+            uint32_t k = 0;
+            int terminated = 0;
+            for (; k < WINDOWS_DBG_STRING_ARG_MAX; ++k) {
+                uint8_t sc = 0;
+                if (!driver_compat_x64_guest_range_accessible(
+                        guest, str_addr + k, 1U, DRIVER_COMPAT_X64_MEMORY_READ) ||
+                    driver_compat_x64_guest_copy_from(guest, str_addr + k,
+                                                      &sc, 1U) != 0) {
+                    error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+                    goto fail;
+                }
+                if (!sc) { terminated = 1; break; }
+                uint8_t clean = (sc >= 0x20U && sc <= 0x7EU) ? sc : '.';
+                if (dbg_out_char(out, &out_len, clean) != 0) {
+                    error_status = WINDOWS_STATUS_BUFFER_OVERFLOW_U;
+                    goto fail;
+                }
+            }
+            if (!terminated) {
+                error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+                goto fail;
+            }
+            continue;
+        }
+        if (conv != 'd' && conv != 'i' && conv != 'u' &&
+            conv != 'x' && conv != 'X' && conv != 'p') {
+            error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+            goto fail;
+        }
+        if (args_used >= WINDOWS_DBG_VARARGS_MAX) {
+            error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+            goto fail;
+        }
+        uint64_t raw_val = 0;
+        if (windows_argument(guest, 3U + args_used, &raw_val) != 0) {
+            error_status = WINDOWS_STATUS_INVALID_PARAMETER;
+            goto fail;
+        }
+        args_used++;
+
+        char digits[24];
+        char body[40];
+        uint32_t nd = 0, blen = 0;
+        int negative = 0;
+        if (conv == 'd' || conv == 'i') {
+            long long sv = (is_long == 2U) ? (long long)raw_val
+                                           : (long long)(int)(uint32_t)raw_val;
+            unsigned long long mag = (sv < 0)
+                ? (0ULL - (unsigned long long)sv) : (unsigned long long)sv;
+            if (sv < 0) negative = 1;
+            nd = dbg_format_unsigned(digits, mag, 10U, 0);
+        } else if (conv == 'u') {
+            unsigned long long uv = is_long == 2U ? raw_val : (uint32_t)raw_val;
+            nd = dbg_format_unsigned(digits, uv, 10U, 0);
+        } else if (conv == 'x' || conv == 'X') {
+            unsigned long long uv = is_long == 2U ? raw_val : (uint32_t)raw_val;
+            nd = dbg_format_unsigned(digits, uv, 16U, conv == 'X');
+        } else { /* 'p' */
+            uint32_t rev[16];
+            for (uint32_t h = 0; h < 16U; ++h)
+                rev[h] = (uint32_t)((raw_val >> (h * 4U)) & 0xFU);
+            body[blen++] = '0';
+            body[blen++] = 'x';
+            for (int h = 15; h >= 0; --h)
+                body[blen++] = (char)(rev[h] < 10U
+                    ? ('0' + rev[h]) : ('a' + (rev[h] - 10U)));
+        }
+        if (conv != 'p') {
+            for (uint32_t d = 0; d < nd; ++d)
+                body[blen++] = digits[nd - 1U - d];
+        }
+        uint32_t natural = blen + (negative ? 1U : 0U);
+        uint32_t pad = (width > natural) ? (width - natural) : 0U;
+        if (!zero_pad) {
+            for (uint32_t d = 0; d < pad; ++d)
+                if (dbg_out_char(out, &out_len, ' ') != 0) goto overflow;
+        }
+        if (negative)
+            if (dbg_out_char(out, &out_len, '-') != 0) goto overflow;
+        if (zero_pad) {
+            for (uint32_t d = 0; d < pad; ++d)
+                if (dbg_out_char(out, &out_len, '0') != 0) goto overflow;
+        }
+        for (uint32_t b = 0; b < blen; ++b)
+            if (dbg_out_char(out, &out_len, (uint8_t)body[b]) != 0) goto overflow;
+    }
+
+    {
+        uint32_t slot = context->dbg_trace_head;
+        driver_compat_windows_dbg_trace_entry_t entry = {0};
+        entry.active = 1U;
+        entry.length_chars = out_len;
+        entry.component_id = component_id;
+        entry.level = level;
+        for (uint32_t i = 0; i < out_len; ++i) entry.text[i] = (char)out[i];
+        entry.text[out_len] = 0;
+        context->dbg_trace[slot] = entry;
+        context->dbg_trace_head = (slot + 1U) %
+            DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS;
+        if (context->dbg_trace_count < DRIVER_COMPAT_WINDOWS_DBG_TRACE_SLOTS)
+            context->dbg_trace_count++;
+        context->dbg_trace_accepted_total++;
+        *return_value = WINDOWS_STATUS_SUCCESS;
+    }
+    return 0;
+
+overflow:
+    error_status = WINDOWS_STATUS_BUFFER_OVERFLOW_U;
+fail:
+    *return_value = error_status;
+    return 0;
+}
+
+#define WINDOWS_APC_LEVEL_IRQL 1U
+
+/* VOID routines: on invalid IRQL or unbalanced Leave fail closed via -1
+ * hostcall rejection (DBT HOSTCALL_REJECTED guest fault) instead of touching
+ * counters. No pending APCs are delivered on depth reaching zero because this
+ * DBT sandbox has no APC delivery engine. */
+static int shim_ke_enter_critical_region(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    (void)guest;
+    if (!context || !return_value) return -1;
+    if (context->current_irql > WINDOWS_APC_LEVEL_IRQL ||
+        context->critical_region_depth >=
+            DRIVER_COMPAT_WINDOWS_CRIT_REGION_MAX_DEPTH)
+        return -1;
+    context->critical_region_depth++;
+    *return_value = 0U;
+    return 0;
+}
+
+static int shim_ke_leave_critical_region(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    (void)guest;
+    if (!context || !return_value) return -1;
+    if (context->current_irql > WINDOWS_APC_LEVEL_IRQL ||
+        context->critical_region_depth == 0U)
+        return -1;
+    context->critical_region_depth--;
+    *return_value = 0U;
+    return 0;
+}
+
+static int shim_io_create_symbolic_link(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t link_arg = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint64_t device_arg = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint16_t link_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint16_t device_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t link_units = 0, device_units = 0;
+    int32_t target_index = -1, free_link = -1;
+    int rc_link, rc_dev;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    rc_link = namespace_read_string_folded(guest, link_arg, 1, link_folded,
+                                           &link_units);
+    if (rc_link != 0) {
+        *return_value = rc_link == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                     : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    rc_dev = namespace_read_string_folded(guest, device_arg, 0, device_folded,
+                                          &device_units);
+    if (rc_dev != 0) {
+        *return_value = rc_dev == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                    : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+        const driver_compat_windows_symbolic_link_entry_t *l =
+            &context->namespace_links[i];
+        if (l->active &&
+            namespace_folded_eq(l->link_name, l->link_name_units,
+                                link_folded, link_units)) {
+            *return_value = WINDOWS_STATUS_OBJECT_NAME_COLLISION;
+            return 0;
+        }
+        if (!l->active && free_link < 0) free_link = (int32_t)i;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+        const driver_compat_windows_device_name_entry_t *d =
+            &context->namespace_devices[i];
+        if (d->active &&
+            namespace_folded_eq(d->name, d->name_units,
+                                device_folded, device_units)) {
+            target_index = (int32_t)i;
+            break;
+        }
+    }
+    if (target_index < 0 ||
+        !namespace_device_on_driver_chain(
+            guest, context->namespace_devices[target_index].driver_object,
+            context->namespace_devices[target_index].device_object) ||
+        (context->driver_object &&
+         context->namespace_devices[target_index].driver_object !=
+             context->driver_object)) {
+        *return_value = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    if (free_link < 0) {
+        *return_value = WINDOWS_STATUS_INSUFFICIENT_RESOURCES;
+        return 0;
+    }
+
+    driver_compat_windows_symbolic_link_entry_t *slot =
+        &context->namespace_links[free_link];
+    slot->link_name_units = link_units;
+    slot->target_name_units = device_units;
+    slot->target_device_object =
+        context->namespace_devices[target_index].device_object;
+    for (uint32_t i = 0; i < link_units; ++i)
+        slot->link_name[i] = link_folded[i];
+    for (uint32_t i = 0; i < device_units; ++i)
+        slot->target_device_name[i] = device_folded[i];
+    slot->reserved8[0] = slot->reserved8[1] = slot->reserved8[2] = 0U;
+    slot->reserved32 = 0U;
+    slot->active = 1U;
+    *return_value = WINDOWS_STATUS_SUCCESS;
+    return 0;
+}
+
+static int shim_io_delete_symbolic_link(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    uint64_t link_arg = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint16_t link_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    uint32_t link_units = 0;
+    int rc_link;
+
+    if (!context || !return_value) return -1;
+    *return_value = WINDOWS_STATUS_INVALID_PARAMETER;
+    if (context->current_irql != 0U) return 0;
+    rc_link = namespace_read_string_folded(guest, link_arg, 1, link_folded,
+                                           &link_units);
+    if (rc_link != 0) {
+        *return_value = rc_link == 1 ? WINDOWS_STATUS_INVALID_PARAMETER
+                                     : WINDOWS_STATUS_OBJECT_NAME_INVALID;
+        return 0;
+    }
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+        driver_compat_windows_symbolic_link_entry_t *l =
+            &context->namespace_links[i];
+        if (l->active &&
+            namespace_folded_eq(l->link_name, l->link_name_units,
+                                link_folded, link_units)) {
+            *l = (driver_compat_windows_symbolic_link_entry_t){0};
+            *return_value = WINDOWS_STATUS_SUCCESS;
+            return 0;
+        }
+    }
+    *return_value = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+    return 0;
+}
+
+/* KeBugCheckEx is NORETURN in NT. The sandbox never emulates a kernel crash by
+ * returning to guest code; fail the hostcall so the DBT runner aborts the
+ * guest instead of continuing after a bugcheck. */
+static int shim_ke_bug_check_ex(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)guest;
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = 0U;
+    return -1;
+}
+
+/* __C_specific_handler dispatches SEH unwind handlers. This sandbox has no
+ * SEH unwind engine; reject the hostcall instead of returning an
+ * EXCEPTION_DISPOSITION (0/1) that would pretend unwind or continuation
+ * succeeded. */
+static int shim_c_specific_handler(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    (void)guest;
+    (void)operation_context;
+    if (!return_value) return -1;
+    *return_value = 0U;
+    return -1;
+}
+
+int driver_compat_windows_shim_resolve_named_device(
+    const driver_compat_windows_shim_binding_t *binding,
+    const driver_compat_x64_instance_t *guest, uint64_t driver_object,
+    const uint16_t *name_utf16, uint32_t name_units, uint32_t *status_out,
+    uint32_t *device_index_out) {
+    uint16_t link_folded[DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX];
+    const driver_compat_windows_driver_context_t *context =
+        binding ? binding->driver_context : 0;
+    int found = -1;
+
+    if (!binding || !guest || !name_utf16 || !status_out || !device_index_out ||
+        !driver_object || !name_units ||
+        name_units > DRIVER_COMPAT_WINDOWS_NAMESPACE_NAME_UNITS_MAX ||
+        !driver_compat_windows_shim_binding_validate(binding) ||
+        !context || !windows_driver_context_valid(context))
+        return -1;
+    *status_out = WINDOWS_STATUS_SUCCESS;
+    *device_index_out = 0U;
+    static const uint16_t dev_prefix[8] = {
+        0x5CU, (uint16_t)'D', (uint16_t)'e', (uint16_t)'v',
+        (uint16_t)'i', (uint16_t)'c', (uint16_t)'e', 0x5CU,
+    };
+    uint64_t target = 0;
+    int direct_device = name_units > 8U;
+    if (direct_device) {
+        for (uint32_t i = 0; i < 8U; ++i) {
+            if (namespace_ascii_fold(name_utf16[i]) !=
+                namespace_ascii_fold(dev_prefix[i])) {
+                direct_device = 0;
+                break;
+            }
+        }
+    }
+    if (direct_device) {
+        if (!namespace_fold_validate(name_utf16, name_units, 0, link_folded)) {
+            *status_out = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+            return 0;
+        }
+        for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_DEVICE_MAX; ++i) {
+            const driver_compat_windows_device_name_entry_t *d =
+                &context->namespace_devices[i];
+            if (d->active && d->driver_object == driver_object &&
+                namespace_folded_eq(d->name, d->name_units,
+                                    link_folded, name_units)) {
+                target = d->device_object;
+                break;
+            }
+        }
+    } else {
+        if (!namespace_fold_validate(name_utf16, name_units, 1, link_folded)) {
+            *status_out = WINDOWS_STATUS_OBJECT_NAME_INVALID;
+            return 0;
+        }
+        for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_NAMESPACE_LINK_MAX; ++i) {
+            const driver_compat_windows_symbolic_link_entry_t *l =
+                &context->namespace_links[i];
+            if (l->active &&
+                namespace_folded_eq(l->link_name, l->link_name_units,
+                                    link_folded, name_units)) {
+                found = (int)i;
+                break;
+            }
+        }
+        if (found >= 0)
+            target = context->namespace_links[found].target_device_object;
+    }
+    if (!target) {
+        *status_out = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+        return 0;
+    }
+    for (uint32_t index = 0; index < WINDOWS_DRIVER_DEVICE_LIMIT; ++index) {
+        uint64_t dev = 0;
+        uint32_t count = 0, type = 0, characteristics = 0, flags = 0;
+        int rc = driver_compat_windows_shim_device_info(
+            binding, guest, driver_object, index, &dev, &count, &type,
+            &characteristics, &flags);
+        if (rc == 1) break;
+        if (rc != 0) return -1;
+        if (dev == target) {
+            *status_out = WINDOWS_STATUS_SUCCESS;
+            *device_index_out = index;
+            return 0;
+        }
+    }
+    *status_out = WINDOWS_STATUS_OBJECT_NAME_NOT_FOUND;
+    return 0;
 }
 
 static int shim_io_complete_request(
@@ -3275,6 +5084,85 @@ enum {
     WINDOWS_STORPORT_MSI_LOCK = 4U,
 };
 
+#define WINDOWS_WORK_ITEM_POOL_TAG 0x6B4F4977U
+#define WINDOWS_WORK_ITEM_POOL_BYTES 64U
+#define WINDOWS_WORK_ITEM_TYPE_DELAYED_QUEUE 1U
+#define WINDOWS_WQI_STRUCT_BYTES 32U
+#define WINDOWS_WI_EX_KIND_FLAG 0x100U
+
+static uint32_t windows_work_item_span_bytes(uint32_t kind) {
+    return (kind & 0xFFU) == 2U ? WINDOWS_WQI_STRUCT_BYTES
+                                : WINDOWS_WORK_ITEM_POOL_BYTES;
+}
+
+static int windows_work_item_entry_is_zero(
+    const driver_compat_windows_work_item_entry_t *entry) {
+    return entry->handle == 0U && entry->device_object == 0U &&
+           entry->callback == 0U && entry->context_arg == 0U &&
+           entry->queue_order == 0U && entry->queued == 0U &&
+           entry->running == 0U && entry->freed_pending == 0U &&
+           entry->kind == 0U;
+}
+
+static int windows_work_item_table_valid(
+    const driver_compat_windows_driver_context_t *context) {
+    uint32_t running_count = 0U;
+    if (!context ||
+        context->work_item_count > DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX ||
+        context->work_item_reserved != 0U ||
+        context->work_item_quiescing > 1U ||
+        context->work_item_quiescing_reserved != 0U)
+        return 0;
+    for (uint32_t i = 0; i < DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX; ++i) {
+        const driver_compat_windows_work_item_entry_t *entry =
+            &context->work_items[i];
+        if (i >= context->work_item_count) {
+            if (!windows_work_item_entry_is_zero(entry)) return 0;
+            continue;
+        }
+        uint32_t origin = entry->kind & 0xFFU;
+        if (!entry->handle || entry->handle > UINT32_MAX ||
+            (entry->kind != 0U && entry->kind != 1U && entry->kind != 2U &&
+             entry->kind != WINDOWS_WI_EX_KIND_FLAG &&
+             entry->kind != (WINDOWS_WI_EX_KIND_FLAG | 1U)) ||
+            (origin == 0U ? (entry->handle & 15U) : (entry->handle & 7U)) ||
+            (origin == 2U
+                ? (entry->device_object != 0U)
+                : (!entry->device_object || entry->device_object > UINT32_MAX)) ||
+            entry->queued > 1U || entry->running > 1U ||
+            entry->freed_pending > 1U)
+            return 0;
+        if (entry->queued) {
+            if (!entry->callback || !entry->queue_order ||
+                entry->queue_order > context->work_item_queue_order)
+                return 0;
+        } else if (entry->callback || entry->context_arg || entry->queue_order) {
+            return 0;
+        }
+        if (entry->freed_pending &&
+            (!entry->running || entry->queued ||
+             entry->handle != context->active_work_item_handle))
+            return 0;
+        if (entry->running) ++running_count;
+        uint32_t span_i = windows_work_item_span_bytes(entry->kind);
+        for (uint32_t j = 0; j < i; ++j) {
+            uint64_t h = context->work_items[j].handle;
+            uint64_t other_end = h + windows_work_item_span_bytes(
+                context->work_items[j].kind);
+            if (entry->handle < other_end && h < entry->handle + span_i)
+                return 0;
+        }
+    }
+    if (running_count > 1U) return 0;
+    if (!context->active_work_item_handle)
+        return running_count == 0U;
+    if (running_count != 1U) return 0;
+    for (uint32_t i = 0; i < context->work_item_count; ++i)
+        if (context->work_items[i].handle == context->active_work_item_handle)
+            return context->work_items[i].running == 1U;
+    return 0;
+}
+
 static int windows_dpc_table_valid(
     const driver_compat_windows_driver_context_t *context) {
     if (!context || context->dpc_count > DRIVER_COMPAT_WINDOWS_DPC_MAX ||
@@ -3313,6 +5201,7 @@ static int windows_driver_context_valid(
     const driver_compat_windows_driver_context_t *context) {
     uint32_t timer_count = 0U;
     if (!context || !windows_dpc_table_valid(context) ||
+        !windows_work_item_table_valid(context) ||
         context->storport_msi_count > DRIVER_COMPAT_WINDOWS_STORPORT_MSI_MAX ||
         context->storport_msi_reserved ||
         context->storport_interrupt_sync_mode >
@@ -3757,6 +5646,14 @@ static int windows_driver_context_valid(
             (i && context->irql_stack[i] < context->irql_stack[i - 1U]))
             return 0;
     }
+    if (!namespace_tables_valid(context)) return 0;
+    if (!registry_key_handles_valid(context)) return 0;
+    if (!etw_registrations_valid(context)) return 0;
+    if (!dbg_trace_valid(context)) return 0;
+    if (context->critical_region_depth >
+            DRIVER_COMPAT_WINDOWS_CRIT_REGION_MAX_DEPTH ||
+        context->critical_region_reserved)
+        return 0;
     return 1;
 }
 
@@ -3827,6 +5724,936 @@ int driver_compat_windows_shim_dpc_has_pending(
     if (!windows_driver_context_valid(context)) return -1;
     for (uint32_t i = 0; i < context->dpc_count; ++i)
         if (context->dpcs[i].pending || context->dpcs[i].running) return 1;
+    return 0;
+}
+
+static int windows_work_item_find_index(
+    const driver_compat_windows_driver_context_t *context,
+    uint64_t handle, uint32_t *index_out) {
+    if (!context || !handle) return 0;
+    for (uint32_t i = 0; i < context->work_item_count; ++i) {
+        if (context->work_items[i].handle == handle) {
+            if (index_out) *index_out = i;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void windows_work_item_remove_at(
+    driver_compat_windows_driver_context_t *context, uint32_t index) {
+    if (!context || index >= context->work_item_count) return;
+    for (uint32_t i = index + 1U; i < context->work_item_count; ++i)
+        context->work_items[i - 1U] = context->work_items[i];
+    context->work_items[context->work_item_count - 1U] =
+        (driver_compat_windows_work_item_entry_t){0};
+    context->work_item_count--;
+}
+
+static int windows_work_item_pool_block_live(
+    const driver_compat_x64_instance_t *guest, uint64_t handle) {
+    if (!guest || !handle || handle > UINT32_MAX ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return 0;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        if (guest->heap_allocations[i].guest_offset == (uint32_t)handle)
+            return guest->heap_allocations[i].allocation_tag ==
+                   WINDOWS_WORK_ITEM_POOL_TAG ? 1 : 0;
+    }
+    return 0;
+}
+
+static int shim_io_allocate_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    uint64_t device_object, address = 0;
+    int allocated;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+    device_object = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    if (!device_object || (device_object & 7U) || device_object > UINT32_MAX ||
+        !context->driver_object ||
+        windows_driver_owns_device(guest, context->driver_object,
+                                   device_object, 0) != 1)
+        return -1;
+    if (!windows_driver_context_valid(context)) return -1;
+    /* Pool/table exhaustion is a legitimate NULL return, not a guest fault. */
+    if (context->work_item_count >= DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX)
+        return 0;
+    allocated = driver_compat_x64_guest_heap_alloc_tagged(
+        guest, WINDOWS_WORK_ITEM_POOL_BYTES, WINDOWS_WORK_ITEM_POOL_TAG,
+        &address);
+    if (allocated < 0) return -1;
+    if (allocated != 0 || !address) {
+        if (address) (void)driver_compat_x64_guest_heap_free(guest, address);
+        *return_value = 0U;
+        return 0;
+    }
+    driver_compat_windows_work_item_entry_t entry = {
+        .handle = address,
+        .device_object = device_object,
+        .callback = 0U,
+        .context_arg = 0U,
+        .queue_order = 0U,
+        .queued = 0U,
+        .running = 0U,
+        .freed_pending = 0U,
+        .kind = 0U,
+    };
+    context->work_items[context->work_item_count++] = entry;
+    *return_value = address;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+static int shim_io_free_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    driver_compat_windows_work_item_entry_t *entry;
+    uint64_t handle;
+    uint32_t index = 0;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+    handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    if (!windows_work_item_find_index(context, handle, &index)) return -1;
+    entry = &context->work_items[index];
+    if ((entry->kind & 0xFFU) != 0U || entry->queued || entry->freed_pending ||
+        (entry->running && handle != context->active_work_item_handle) ||
+        !windows_work_item_pool_block_live(guest, handle))
+        return -1;
+    if (driver_compat_x64_guest_heap_free(guest, handle) != 0) return -1;
+    if (entry->running) {
+        /* Callback freed itself: pool block already freed; mark slot pending
+         * removal at complete so handle cannot be queued or freed again now. */
+        entry->freed_pending = 1U;
+    } else {
+        windows_work_item_remove_at(context, index);
+    }
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+static int shim_io_queue_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    driver_compat_windows_work_item_entry_t *entry;
+    uint64_t handle, routine, context_arg;
+    uint32_t queue_type, index = 0;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+    handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    routine = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    queue_type = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    context_arg = guest->gpr[DRIVER_COMPAT_X64_R9];
+    if (context->work_item_quiescing ||
+        !windows_work_item_find_index(context, handle, &index))
+        return -1;
+    entry = &context->work_items[index];
+    if ((entry->kind & 0xFFU) == 2U ||
+        entry->queued || entry->freed_pending ||
+        queue_type != WINDOWS_WORK_ITEM_TYPE_DELAYED_QUEUE ||
+        !routine || routine > UINT32_MAX ||
+        (guest->hostcall_count && routine >= guest->hostcall_thunk_start) ||
+        !driver_compat_x64_is_verified_entry(guest, (uint32_t)routine) ||
+        (entry->running && handle != context->active_work_item_handle) ||
+        !context->driver_object ||
+        windows_driver_owns_device(guest, context->driver_object,
+                                   entry->device_object, 0) != 1 ||
+        context->work_item_queue_order == UINT64_MAX)
+        return -1;
+    entry->kind = entry->kind & 0xFFU; /* plain Io routine flavor (origin 0 or 1) */
+    entry->callback = routine;
+    entry->context_arg = context_arg;
+    entry->queue_order = ++context->work_item_queue_order;
+    entry->queued = 1U;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+/* Returns 1 if 64-byte [addr, addr+64) lies in one live guest pool allocation,
+ * is guest-writable and does not overlap driver/device object headers or any
+ * other registered work item's storage span. Never dereferences storage
+ * content (IO_WORKITEM is opaque). */
+static int windows_work_item_caller_storage_valid(
+    const driver_compat_x64_instance_t *guest,
+    const driver_compat_windows_driver_context_t *context,
+    uint64_t addr) {
+    if (!guest || !context || !addr || (addr & 7U) ||
+        addr > UINT32_MAX - WINDOWS_WORK_ITEM_POOL_BYTES ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return 0;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, addr, WINDOWS_WORK_ITEM_POOL_BYTES,
+            DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return 0;
+    uint64_t end = addr + WINDOWS_WORK_ITEM_POOL_BYTES;
+    int in_pool = 0;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        uint64_t bs = guest->heap_allocations[i].guest_offset;
+        uint64_t be = bs + guest->heap_allocations[i].size;
+        if (addr >= bs && end <= be) in_pool = 1;
+        /* Never overlap any live DEVICE_OBJECT header (first 0x150 bytes of
+         * device pool blocks); DeviceExtension interior offsets remain valid. */
+        if (guest->heap_allocations[i].allocation_tag ==
+                WINDOWS_DEVICE_OBJECT_POOL_TAG &&
+            addr < bs + WINDOWS_DEVICE_OBJECT_SIZE && bs < end)
+            return 0;
+    }
+    if (!in_pool) return 0;
+    if (context->driver_object &&
+        addr < context->driver_object + WINDOWS_DRIVER_OBJECT_SIZE &&
+        context->driver_object < end)
+        return 0;
+    for (uint32_t i = 0; i < context->work_item_count; ++i) {
+        uint64_t h = context->work_items[i].handle;
+        uint64_t oend = h + windows_work_item_span_bytes(
+            context->work_items[i].kind);
+        if (addr < oend && h < end) return 0;
+    }
+    return 1;
+}
+
+static int shim_io_sizeof_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!guest || !return_value || !context ||
+        !windows_driver_context_valid(context))
+        return -1;
+    /* Fixed model storage size; IRQL Any level per MS Learn, no guest memory IO. */
+    *return_value = WINDOWS_WORK_ITEM_POOL_BYTES;
+    return 0;
+}
+
+static int shim_io_initialize_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    uint64_t io_object, storage_addr;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    /* WDK/MS Learn: IoInitializeWorkItem IRQL = Any level (no IRQL cap check). */
+    if (!context || !windows_driver_context_valid(context)) return -1;
+    io_object = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    storage_addr = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    if (!io_object || (io_object & 7U) || io_object > UINT32_MAX ||
+        !context->driver_object ||
+        windows_driver_owns_device(guest, context->driver_object,
+                                   io_object, 0) != 1 ||
+        context->work_item_quiescing ||
+        context->work_item_count >= DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX ||
+        !windows_work_item_caller_storage_valid(guest, context, storage_addr))
+        return -1;
+    driver_compat_windows_work_item_entry_t entry = {
+        .handle = storage_addr,
+        .device_object = io_object,
+        .callback = 0U,
+        .context_arg = 0U,
+        .queue_order = 0U,
+        .queued = 0U,
+        .running = 0U,
+        .freed_pending = 0U,
+        .kind = 1U,
+    };
+    context->work_items[context->work_item_count++] = entry;
+    /* Caller pool storage bytes are untouched; all metadata is host-owned. */
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+static int shim_io_uninitialize_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    driver_compat_windows_work_item_entry_t *entry;
+    uint64_t handle;
+    uint32_t index = 0;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    /* IRQL Any level per MS Learn. */
+    if (!context || !windows_driver_context_valid(context)) return -1;
+    handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    if (!windows_work_item_find_index(context, handle, &index)) return -1;
+    entry = &context->work_items[index];
+    if ((entry->kind & 0xFFU) != 1U || entry->queued || entry->freed_pending ||
+        (entry->running && handle != context->active_work_item_handle))
+        return -1;
+    if (entry->running) {
+        /* Callback self-uninitialize (dequeued before callback started): keep
+         * slot with freed_pending until complete removes it; storage not freed. */
+        entry->freed_pending = 1U;
+    } else {
+        windows_work_item_remove_at(context, index);
+    }
+    /* Never free or write caller's pool storage on uninitialize. */
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+static int windows_work_item_ex_wqi_storage_valid(
+    const driver_compat_x64_instance_t *guest,
+    const driver_compat_windows_driver_context_t *context,
+    uint64_t addr, uint32_t skip_index) {
+    if (!guest || !context || !addr || (addr & 7U) ||
+        addr > UINT32_MAX - WINDOWS_WQI_STRUCT_BYTES ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return 0;
+    if (!driver_compat_x64_guest_range_accessible(
+            guest, addr, WINDOWS_WQI_STRUCT_BYTES,
+            DRIVER_COMPAT_X64_MEMORY_READ) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, addr, WINDOWS_WQI_STRUCT_BYTES,
+            DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return 0;
+    uint64_t end = addr + WINDOWS_WQI_STRUCT_BYTES;
+    int in_pool = 0;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        uint64_t bs = guest->heap_allocations[i].guest_offset;
+        uint64_t be = bs + guest->heap_allocations[i].size;
+        if (addr >= bs && end <= be) in_pool = 1;
+        if (guest->heap_allocations[i].allocation_tag ==
+                WINDOWS_DEVICE_OBJECT_POOL_TAG &&
+            addr < bs + WINDOWS_DEVICE_OBJECT_SIZE && bs < end)
+            return 0;
+    }
+    if (!in_pool) return 0;
+    if (context->driver_object &&
+        addr < context->driver_object + WINDOWS_DRIVER_OBJECT_SIZE &&
+        context->driver_object < end)
+        return 0;
+    for (uint32_t i = 0; i < context->work_item_count; ++i) {
+        if (i == skip_index) continue;
+        uint64_t h = context->work_items[i].handle;
+        uint64_t oend = h + windows_work_item_span_bytes(
+            context->work_items[i].kind);
+        if (addr < oend && h < end) return 0;
+    }
+    return 1;
+}
+
+/* IoQueueWorkItemEx: only IoAllocate/IoInitialize items (origin 0/1, not kind 2
+ * WQI), DelayedWorkQueue(1) per MS Learn, 3-arg WorkItemEx callback flag set. */
+static int shim_io_queue_work_item_ex(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    driver_compat_windows_work_item_entry_t *entry;
+    uint64_t handle, routine, context_arg;
+    uint32_t queue_type, index = 0, origin;
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+    handle = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    routine = guest->gpr[DRIVER_COMPAT_X64_RDX];
+    queue_type = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    context_arg = guest->gpr[DRIVER_COMPAT_X64_R9];
+    if (context->work_item_quiescing ||
+        !windows_work_item_find_index(context, handle, &index))
+        return -1;
+    entry = &context->work_items[index];
+    origin = entry->kind & 0xFFU;
+    if (origin == 2U || entry->queued || entry->freed_pending ||
+        queue_type != WINDOWS_WORK_ITEM_TYPE_DELAYED_QUEUE ||
+        !routine || routine > UINT32_MAX ||
+        (guest->hostcall_count && routine >= guest->hostcall_thunk_start) ||
+        !driver_compat_x64_is_verified_entry(guest, (uint32_t)routine) ||
+        (entry->running && handle != context->active_work_item_handle) ||
+        !context->driver_object ||
+        windows_driver_owns_device(guest, context->driver_object,
+                                   entry->device_object, 0) != 1 ||
+        context->work_item_queue_order == UINT64_MAX)
+        return -1;
+    entry->kind = origin | WINDOWS_WI_EX_KIND_FLAG;
+    entry->callback = routine;
+    entry->context_arg = context_arg;
+    entry->queue_order = ++context->work_item_queue_order;
+    entry->queued = 1U;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+/* ExQueueWorkItem(PWORK_QUEUE_ITEM, WORK_QUEUE_TYPE): caller WORK_QUEUE_ITEM
+ * (32 bytes, WorkerRoutine @0x10, Parameter @0x18), QueueType Critical(0) or
+ * Delayed(1) only (HyperCritical(2) reserved per MS Learn). Non-device-associated. */
+static int shim_ex_queue_work_item(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    driver_compat_windows_driver_context_t *context;
+    driver_compat_windows_work_item_entry_t *entry;
+    uint64_t wqi_addr, routine = 0, parameter = 0;
+    uint32_t queue_type, index = 0;
+    uint8_t wqi[WINDOWS_WQI_STRUCT_BYTES];
+
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    context = windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+    wqi_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    queue_type = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    if (context->work_item_quiescing ||
+        (queue_type != 0U && queue_type != 1U))
+        return -1;
+
+    int found = windows_work_item_find_index(context, wqi_addr, &index);
+    if (found) {
+        entry = &context->work_items[index];
+        if (entry->kind != 2U || entry->queued || entry->freed_pending ||
+            (entry->running && wqi_addr != context->active_work_item_handle))
+            return -1;
+    }
+    uint32_t skip_idx = found ? index : context->work_item_count;
+    if (!windows_work_item_ex_wqi_storage_valid(guest, context, wqi_addr, skip_idx))
+        return -1;
+    if (!found && context->work_item_count >= DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX)
+        return -1;
+
+    if (driver_compat_x64_guest_copy_from(guest, wqi_addr, wqi,
+                                          WINDOWS_WQI_STRUCT_BYTES) != 0)
+        return -1;
+    routine = read_u64(wqi + 16U);   /* WORK_QUEUE_ITEM.WorkerRoutine @0x10 */
+    parameter = read_u64(wqi + 24U); /* WORK_QUEUE_ITEM.Parameter @0x18 */
+    if (!routine || routine > UINT32_MAX ||
+        (guest->hostcall_count && routine >= guest->hostcall_thunk_start) ||
+        !driver_compat_x64_is_verified_entry(guest, (uint32_t)routine))
+        return -1;
+
+    if (!found) {
+        driver_compat_windows_work_item_entry_t new_entry = {
+            .handle = wqi_addr,
+            .device_object = 0U,
+            .callback = routine,
+            .context_arg = parameter,
+            .queue_order = 0U,
+            .queued = 0U,
+            .running = 0U,
+            .freed_pending = 0U,
+            .kind = 2U,
+        };
+        context->work_items[context->work_item_count++] = new_entry;
+        index = context->work_item_count - 1U;
+    }
+    entry = &context->work_items[index];
+    entry->kind = 2U;
+    entry->device_object = 0U;
+    entry->callback = routine;
+    entry->context_arg = parameter;
+    entry->queue_order = ++context->work_item_queue_order;
+    entry->queued = 1U;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+typedef struct {
+    uint64_t linked_irp;
+    uint64_t orig_vaddr;
+    uint32_t block_size;
+    uint32_t trailer_off;
+    uint32_t mdl_bytes;
+    uint32_t orig_byte_count;
+    uint32_t state;
+    uint8_t header[WINDOWS_MDL_HEADER_SIZE];
+} windows_mdl_info_t;
+
+/* Validates a live IoAllocateMdl pool block via host-owned heap_allocations
+ * (exact base + dedicated pool tag) plus a 32-byte private trailer stored
+ * beyond guest-visible MDL.Size (after the PFN array, never overlapping it).
+ * Guest-writable Size/ByteCount/StartVa/ByteOffset must match trailer values. */
+static int windows_mdl_load_live(
+    const driver_compat_x64_instance_t *guest, uint64_t mdl_addr,
+    windows_mdl_info_t *info_out) {
+    if (!guest || !info_out || !mdl_addr || (mdl_addr & 15U) ||
+        mdl_addr > UINT32_MAX ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return -1;
+    *info_out = (windows_mdl_info_t){0};
+    uint32_t index = guest->heap_allocation_count;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        if (guest->heap_allocations[i].guest_offset == (uint32_t)mdl_addr) {
+            index = i;
+            break;
+        }
+    }
+    if (index >= guest->heap_allocation_count ||
+        guest->heap_allocations[index].allocation_tag != WINDOWS_MDL_POOL_TAG)
+        return -1;
+
+    uint32_t block_size = guest->heap_allocations[index].size;
+    if (block_size < WINDOWS_MDL_HEADER_SIZE + WINDOWS_MDL_TRAILER_SIZE ||
+        block_size > 8192U || (block_size & 15U) ||
+        mdl_addr > UINT64_MAX - block_size ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, mdl_addr, block_size, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, mdl_addr, block_size, DRIVER_COMPAT_X64_MEMORY_WRITE))
+        return -1;
+
+    uint8_t trailer[WINDOWS_MDL_TRAILER_SIZE];
+    uint32_t trailer_off = block_size - WINDOWS_MDL_TRAILER_SIZE;
+    if (driver_compat_x64_guest_copy_from(
+            guest, mdl_addr, info_out->header, sizeof(info_out->header)) != 0 ||
+        driver_compat_x64_guest_copy_from(
+            guest, mdl_addr + trailer_off, trailer, sizeof(trailer)) != 0)
+        return -1;
+
+    if (read_u32(trailer) != WINDOWS_MDL_TRAILER_MAGIC)
+        return -1;
+    uint32_t state = read_u32(trailer + 4U);
+    if (state != WINDOWS_MDL_STATE_ALLOCATED && state != WINDOWS_MDL_STATE_NONPAGED)
+        return -1;
+    uint32_t mdl_bytes = read_u32(trailer + 28U);
+    if (mdl_bytes < WINDOWS_MDL_HEADER_SIZE || (mdl_bytes & 7U) ||
+        mdl_bytes > trailer_off || (trailer_off - mdl_bytes) >= 16U ||
+        read_u16(info_out->header + 8U) != mdl_bytes ||
+        read_u64(info_out->header + 16U) != 0U)
+        return -1;
+
+    uint64_t orig_vaddr = read_u64(trailer + 16U);
+    uint32_t orig_byte_count = read_u32(trailer + 24U);
+    if (!orig_byte_count || orig_byte_count > WINDOWS_IO_BUFFER_LIMIT ||
+        orig_vaddr > UINT64_MAX - orig_byte_count ||
+        read_u32(info_out->header + 40U) != orig_byte_count ||
+        read_u64(info_out->header + 32U) != (orig_vaddr & ~WINDOWS_MDL_PAGE_MASK) ||
+        read_u32(info_out->header + 44U) !=
+            (uint32_t)(orig_vaddr & WINDOWS_MDL_PAGE_MASK))
+        return -1;
+
+    info_out->linked_irp = read_u64(trailer + 8U);
+    info_out->orig_vaddr = orig_vaddr;
+    info_out->block_size = block_size;
+    info_out->trailer_off = trailer_off;
+    info_out->mdl_bytes = mdl_bytes;
+    info_out->orig_byte_count = orig_byte_count;
+    info_out->state = state;
+    return 0;
+}
+
+static int windows_mdl_write_trailer(
+    const driver_compat_x64_instance_t *guest, uint64_t mdl_addr,
+    const windows_mdl_info_t *info, uint32_t state, uint64_t linked_irp) {
+    uint8_t trailer[WINDOWS_MDL_TRAILER_SIZE] = {0};
+    write_u32(trailer + 0U, WINDOWS_MDL_TRAILER_MAGIC);
+    write_u32(trailer + 4U, state);
+    write_u64(trailer + 8U, linked_irp);
+    write_u64(trailer + 16U, info->orig_vaddr);
+    write_u32(trailer + 24U, info->orig_byte_count);
+    write_u32(trailer + 28U, info->mdl_bytes);
+    return driver_compat_x64_guest_copy_to(
+        guest, mdl_addr + info->trailer_off, trailer, sizeof(trailer));
+}
+
+static int windows_mdl_irp_validate(
+    const driver_compat_x64_instance_t *guest, uint64_t irp_addr) {
+    uint8_t hdr[16];
+    if (!irp_addr || (irp_addr & 7U) ||
+        irp_addr > UINT32_MAX - WINDOWS_IRP_SIZE ||
+        windows_mdl_is_pool_block(guest, irp_addr) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, irp_addr, WINDOWS_IRP_SIZE, DRIVER_COMPAT_X64_MEMORY_READ) ||
+        !driver_compat_x64_guest_range_accessible(
+            guest, irp_addr, WINDOWS_IRP_SIZE, DRIVER_COMPAT_X64_MEMORY_WRITE) ||
+        driver_compat_x64_guest_copy_from(guest, irp_addr, hdr, sizeof(hdr)) != 0 ||
+        read_u16(hdr) != WINDOWS_IRP_TYPE)
+        return -1;
+    return 0;
+}
+
+/* Walks Irp->MdlAddress chain (bounded, every node verified as a live model
+ * MDL block) and returns tail node and length. Returns 0 even if head==0. */
+static int windows_mdl_irp_chain_tail(
+    const driver_compat_x64_instance_t *guest, uint64_t irp_addr,
+    uint64_t *tail_out, uint32_t *length_out) {
+    uint64_t cur = 0;
+    if (read_guest_u64(guest, irp_addr + WINDOWS_IRP_MDL_ADDRESS_OFFSET, &cur) != 0)
+        return -1;
+    uint64_t tail = 0;
+    uint32_t count = 0;
+    while (cur) {
+        windows_mdl_info_t node_info;
+        if (count >= WINDOWS_MDL_MAX_CHAIN ||
+            windows_mdl_load_live(guest, cur, &node_info) != 0)
+            return -1;
+        ++count;
+        tail = cur;
+        cur = read_u64(node_info.header); /* MDL.Next @0 */
+    }
+    *tail_out = tail;
+    *length_out = count;
+    return 0;
+}
+
+/* IoAllocateMdl (PMDL): builds real 48-byte MDL header + PFN array + private
+ * trailer in pool. Does not touch the described VirtualAddress buffer. */
+static int shim_io_allocate_mdl(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+
+    uint64_t vaddr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t length = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t sec = (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_R8] & 0xFFU);
+    uint32_t quota = (uint32_t)(guest->gpr[DRIVER_COMPAT_X64_R9] & 0xFFU);
+    uint64_t irp_addr = 0U;
+    if (windows_argument(guest, 4U, &irp_addr) != 0)
+        return -1;
+
+    if (!length || vaddr > UINT64_MAX - length ||
+        sec > 1U || quota != 0U || (sec && !irp_addr))
+        return -1; /* Violates documented driver parameter rules. */
+    /* Model bounded allocation ceiling returns NULL like pool exhaustion. */
+    if (length > WINDOWS_IO_BUFFER_LIMIT) return 0;
+
+    uint64_t tail_node = 0U;
+    uint32_t chain_len = 0U;
+    if (irp_addr) {
+        if (windows_mdl_irp_validate(guest, irp_addr) != 0)
+            return -1;
+        if (sec) {
+            if (windows_mdl_irp_chain_tail(
+                    guest, irp_addr, &tail_node, &chain_len) != 0 ||
+                !tail_node || chain_len >= WINDOWS_MDL_MAX_CHAIN)
+                return -1;
+        }
+    }
+
+    uint32_t pages = (uint32_t)(((vaddr & WINDOWS_MDL_PAGE_MASK) + length +
+                                 WINDOWS_MDL_PAGE_SIZE - 1U) >>
+                                12U);
+    uint32_t mdl_bytes = WINDOWS_MDL_HEADER_SIZE + pages * 8U;
+    uint32_t trailer_off = (mdl_bytes + 15U) & ~15U;
+    uint32_t alloc_size = trailer_off + WINDOWS_MDL_TRAILER_SIZE;
+
+    uint64_t mdl_addr = 0U;
+    int allocated = driver_compat_x64_guest_heap_alloc_tagged(
+        guest, alloc_size, WINDOWS_MDL_POOL_TAG, &mdl_addr);
+    if (allocated < 0) return -1;
+    if (allocated != 0 || !mdl_addr) return 0; /* Return NULL on exhaustion. */
+
+    uint8_t hdr[WINDOWS_MDL_HEADER_SIZE] = {0};
+    write_u64(hdr + 0U, 0U);                         /* Next */
+    write_u16(hdr + 8U, (uint16_t)mdl_bytes);        /* Size (header + PFNs) */
+    write_u16(hdr + 10U, 0U);                       /* MdlFlags (pool MDL) */
+    write_u64(hdr + 16U, 0U);                       /* Process = NULL */
+    write_u64(hdr + 24U, 0U);                       /* MappedSystemVa = NULL */
+    write_u64(hdr + 32U, vaddr & ~WINDOWS_MDL_PAGE_MASK); /* StartVa */
+    write_u32(hdr + 40U, length);                   /* ByteCount */
+    write_u32(hdr + 44U, (uint32_t)(vaddr & WINDOWS_MDL_PAGE_MASK)); /* ByteOffset */
+
+    windows_mdl_info_t info = {0};
+    info.trailer_off = trailer_off;
+    info.orig_vaddr = vaddr;
+    info.orig_byte_count = length;
+    info.mdl_bytes = mdl_bytes;
+
+    int ok = driver_compat_x64_guest_copy_to(
+        guest, mdl_addr, hdr, sizeof(hdr)) == 0 &&
+        windows_mdl_write_trailer(
+            guest, mdl_addr, &info, WINDOWS_MDL_STATE_ALLOCATED,
+            irp_addr) == 0;
+    if (ok && irp_addr) {
+        if (!sec)
+            ok = write_guest_u64(
+                guest, irp_addr + WINDOWS_IRP_MDL_ADDRESS_OFFSET,
+                mdl_addr) == 0;
+        else
+            ok = write_guest_u64(guest, tail_node + 0U, mdl_addr) == 0;
+    }
+    if (!ok) {
+        (void)driver_compat_x64_guest_heap_free_tagged(
+            guest, mdl_addr, WINDOWS_MDL_POOL_TAG);
+        return -1;
+    }
+    *return_value = mdl_addr;
+    return 0;
+}
+
+/* IoFreeMdl (VOID): frees ONLY this IoAllocateMdl MDL block, unlinks it from a
+ * linked IRP chain if still present. Rejects mapped/partial/probe-locked MDLs
+ * and non-MDL/foreign/stale pointers before touching pool state. Never frees
+ * chained MDLs or the buffer described by the MDL. */
+static int shim_io_free_mdl(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+
+    uint64_t mdl_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    windows_mdl_info_t info;
+    if (windows_mdl_load_live(guest, mdl_addr, &info) != 0)
+        return -1;
+    uint16_t flags = read_u16(info.header + 10U);
+    if (flags & (WINDOWS_MDL_FLAG_MAPPED_TO_SYSTEM_VA |
+                 WINDOWS_MDL_FLAG_PARTIAL |
+                 WINDOWS_MDL_FLAG_PAGES_LOCKED))
+        return -1;
+
+    if (info.linked_irp) {
+        if (windows_mdl_irp_validate(guest, info.linked_irp) != 0)
+            return -1;
+        uint64_t cur = 0U;
+        if (read_guest_u64(
+                guest, info.linked_irp + WINDOWS_IRP_MDL_ADDRESS_OFFSET,
+                &cur) != 0)
+            return -1;
+        uint64_t prev = 0U;
+        uint32_t walked = 0U;
+        while (cur) {
+            windows_mdl_info_t node_info;
+            if (walked++ >= WINDOWS_MDL_MAX_CHAIN ||
+                windows_mdl_load_live(guest, cur, &node_info) != 0)
+                return -1;
+            uint64_t next = read_u64(node_info.header);
+            if (cur == mdl_addr) {
+                if (prev) {
+                    if (write_guest_u64(guest, prev + 0U, next) != 0) return -1;
+                } else if (write_guest_u64(
+                               guest, info.linked_irp +
+                                   WINDOWS_IRP_MDL_ADDRESS_OFFSET,
+                               next) != 0) {
+                    return -1;
+                }
+                break;
+            }
+            prev = cur;
+            cur = next;
+        }
+    }
+
+    if (driver_compat_x64_guest_heap_free_tagged(
+            guest, mdl_addr, WINDOWS_MDL_POOL_TAG) != 0)
+        return -1;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+/* MmBuildMdlForNonPagedPool (VOID): official contract maps pages that are
+ * ALREADY in nonpaged system memory. Sets MDL_SOURCE_IS_NONPAGED_POOL (and
+ * leaves MDL_PAGES_LOCKED / MDL_MAPPED_TO_SYSTEM_VA clear per WDK), sets
+ * MappedSystemVa = StartVa + ByteOffset (= original VirtualAddress), so WDK
+ * inline MmGetSystemAddressForMdlSafe returns the real buffer VA directly.
+ * No copy, no fake mapping, buffer bytes untouched. */
+static int shim_mm_build_mdl_for_nonpaged_pool(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+
+    uint64_t mdl_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    windows_mdl_info_t info;
+    if (windows_mdl_load_live(guest, mdl_addr, &info) != 0 ||
+        info.state != WINDOWS_MDL_STATE_ALLOCATED)
+        return -1;
+    uint16_t flags = read_u16(info.header + 10U);
+    if (flags & (WINDOWS_MDL_FLAG_PAGES_LOCKED |
+                 WINDOWS_MDL_FLAG_MAPPED_TO_SYSTEM_VA |
+                 WINDOWS_MDL_FLAG_SOURCE_IS_NONPAGED_POOL |
+                 WINDOWS_MDL_FLAG_PARTIAL))
+        return -1;
+
+    uint64_t start = info.orig_vaddr;
+    uint64_t end = start + info.orig_byte_count;
+    if (start > UINT32_MAX || end > (uint64_t)UINT32_MAX + 1ULL ||
+        guest->heap_allocation_count > DRIVER_COMPAT_X64_HEAP_ALLOCATION_MAX)
+        return -1;
+    int in_pool = 0;
+    for (uint32_t i = 0; i < guest->heap_allocation_count; ++i) {
+        uint64_t bs = guest->heap_allocations[i].guest_offset;
+        uint64_t be = bs + guest->heap_allocations[i].size;
+        if (start < bs || end > be)
+            continue;
+        if (guest->heap_allocations[i].allocation_tag == WINDOWS_MDL_POOL_TAG)
+            return -1; /* MDL must describe target buffer, not another MDL block */
+        if (guest->heap_allocations[i].allocation_tag ==
+                WINDOWS_DEVICE_OBJECT_POOL_TAG &&
+            start < bs + WINDOWS_DEVICE_OBJECT_SIZE)
+            return -1;
+        in_pool = 1;
+        break;
+    }
+    if (!in_pool)
+        return -1; /* Excludes stack, static .data and freed/non-pool memory. */
+    if (context->driver_object &&
+        start < context->driver_object + WINDOWS_DRIVER_OBJECT_SIZE &&
+        context->driver_object < end)
+        return -1;
+
+    /* Note: heap_allocations does not distinguish NonPaged vs Paged pool type
+     * (documented model boundary, same as R13/R14 storage checks). PFN array
+     * is left zero: flat DBT guest RAM has no physical PFN database and these
+     * model PFNs are never valid DMA bus addresses. */
+    write_u64(info.header + 16U, 0U); /* Process = NULL */
+    write_u64(info.header + 24U, start); /* StartVa + ByteOffset == orig_vaddr */
+    write_u16(info.header + 10U, (uint16_t)(flags |
+        WINDOWS_MDL_FLAG_SOURCE_IS_NONPAGED_POOL));
+
+    if (driver_compat_x64_guest_copy_to(
+            guest, mdl_addr, info.header, sizeof(info.header)) != 0 ||
+        windows_mdl_write_trailer(
+            guest, mdl_addr, &info, WINDOWS_MDL_STATE_NONPAGED,
+            info.linked_irp) != 0)
+        return -1;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+/* MmMapLockedPagesSpecifyCache (PVOID, 6 args): fail-closed. This model does
+ * NOT create additional system-space or user-space mappings (MS Learn forbids
+ * KernelMode remap of MmBuildMdlForNonPagedPool MDLs; UserMode requires a user
+ * process VA space and SEH raise semantics). For KernelMode + BugCheckOnFailure
+ * == FALSE returns NULL exactly per official failure contract; for
+ * BugCheckOnFailure != 0 (official bugcheck) or UserMode (official SEH raise)
+ * fails closed via hostcall rejection (-1), never returning a fake/copy VA. */
+static int shim_mm_map_locked_pages_specify_cache(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context) return -1;
+
+    uint64_t mdl_addr = guest->gpr[DRIVER_COMPAT_X64_RCX];
+    uint32_t access_mode = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_RDX];
+    uint32_t cache_type = (uint32_t)guest->gpr[DRIVER_COMPAT_X64_R8];
+    uint64_t bugcheck_arg = 0U, priority_arg = 0U, requested_addr = 0U;
+    if (windows_argument(guest, 3U, &requested_addr) != 0 ||
+        windows_argument(guest, 4U, &bugcheck_arg) != 0 ||
+        windows_argument(guest, 5U, &priority_arg) != 0)
+        return -1;
+    (void)requested_addr;
+    uint32_t bugcheck_on_failure = (uint32_t)bugcheck_arg;
+    uint32_t priority = (uint32_t)priority_arg;
+
+    windows_mdl_info_t info;
+    if (windows_mdl_load_live(guest, mdl_addr, &info) != 0)
+        return -1;
+    if (access_mode != 0U && access_mode != 1U)
+        return -1; /* KPROCESSOR_MODE: only KernelMode(0) or UserMode(1). */
+    if (access_mode == 0U) {
+        if (context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+            return -1;
+    } else if (context->current_irql > 1U) {
+        return -1; /* UserMode IRQL <= APC_LEVEL (1). */
+    }
+    if (cache_type >= 6U) /* MmMaximumCacheType == 6 in WDK. */
+        return -1;
+    if ((priority & ~(0xC0000000U | 0x0000FFFFU)) != 0U)
+        return -1; /* Only MdlMappingNoWrite / MdlMappingNoExecute allowed. */
+    uint32_t base_priority = priority & 0xFFFFU;
+    if (base_priority != 0U && base_priority != 16U && base_priority != 32U)
+        return -1; /* Low=0, Normal=16, High=32. */
+
+    if (access_mode == 0U) {
+        if (bugcheck_on_failure == 0U) {
+            *return_value = 0U; /* Official failure return NULL. */
+            return 0;
+        }
+        return -1; /* BugCheckOnFailure != 0: refuse fault injection into host. */
+    }
+    return -1; /* UserMode: official failure is SEH exception, not NULL return. */
+}
+
+/* MmUnmapLockedPages (VOID): fail-closed. Model creates zero unmap-capable
+ * mappings; on nonpaged-pool MDLs unmapping is explicitly illegal per MS Learn.
+ * Never returns fake success, never frees or alters underlying pool storage. */
+static int shim_mm_unmap_locked_pages(
+    const driver_compat_x64_instance_t *guest, uint64_t *return_value,
+    void *operation_context) {
+    if (!guest || !return_value) return -1;
+    *return_value = 0U;
+    driver_compat_windows_driver_context_t *context =
+        windows_call_driver_context(operation_context);
+    if (!context || context->current_irql > DRIVER_COMPAT_WINDOWS_DISPATCH_LEVEL)
+        return -1;
+    windows_mdl_info_t info;
+    if (windows_mdl_load_live(guest, guest->gpr[DRIVER_COMPAT_X64_RDX], &info) != 0)
+        return -1;
+    (void)guest->gpr[DRIVER_COMPAT_X64_RCX]; /* BaseAddress: never mapped here. */
+    return -1;
+}
+
+int driver_compat_windows_shim_work_item_take_next(
+    driver_compat_windows_driver_context_t *context,
+    driver_compat_windows_work_item_entry_t *entry_out) {
+    uint32_t selected = DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX;
+    uintptr_t out_address = (uintptr_t)entry_out;
+    uintptr_t context_address = (uintptr_t)context;
+    if (!windows_driver_context_valid(context) || !entry_out ||
+        sizeof(*entry_out) > UINTPTR_MAX - out_address ||
+        sizeof(*context) > UINTPTR_MAX - context_address ||
+        (out_address < context_address + sizeof(*context) &&
+         context_address < out_address + sizeof(*entry_out)))
+        return -1;
+    for (uint32_t i = 0; i < context->work_item_count; ++i)
+        if (context->work_items[i].queued && !context->work_items[i].running &&
+            (selected == DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX ||
+             context->work_items[i].queue_order <
+                 context->work_items[selected].queue_order))
+            selected = i;
+    if (selected == DRIVER_COMPAT_WINDOWS_WORK_ITEM_MAX) return 0;
+    driver_compat_windows_work_item_entry_t *entry =
+        &context->work_items[selected];
+    *entry_out = *entry;
+    entry->queued = 0U;
+    entry->callback = 0U;
+    entry->context_arg = 0U;
+    entry->queue_order = 0U;
+    entry->running = 1U;
+    context->active_work_item_handle = entry->handle;
+    return windows_driver_context_valid(context) ? 1 : -1;
+}
+
+int driver_compat_windows_shim_work_item_complete(
+    driver_compat_windows_driver_context_t *context, uint64_t work_handle) {
+    uint32_t index = 0;
+    if (!windows_driver_context_valid(context) || !work_handle ||
+        context->active_work_item_handle != work_handle ||
+        !windows_work_item_find_index(context, work_handle, &index) ||
+        !context->work_items[index].running)
+        return -1;
+    if (context->work_items[index].freed_pending ||
+        (context->work_items[index].kind == 2U &&
+         context->work_items[index].queued == 0U))
+        windows_work_item_remove_at(context, index);
+    else
+        context->work_items[index].running = 0U;
+    context->active_work_item_handle = 0U;
+    return windows_driver_context_valid(context) ? 0 : -1;
+}
+
+int driver_compat_windows_shim_work_item_has_pending(
+    const driver_compat_windows_driver_context_t *context) {
+    if (!windows_driver_context_valid(context)) return -1;
+    for (uint32_t i = 0; i < context->work_item_count; ++i)
+        if (context->work_items[i].queued || context->work_items[i].running)
+            return 1;
     return 0;
 }
 
@@ -8134,6 +10961,56 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
      DRIVER_COMPAT_WINDOWS_SHIM_IO_CREATE_DEVICE, shim_io_create_device},
     {"IoDeleteDevice", sizeof("IoDeleteDevice") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_DELETE_DEVICE, shim_io_delete_device},
+    {"IoCreateSymbolicLink", sizeof("IoCreateSymbolicLink") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_CREATE_SYMBOLIC_LINK,
+     shim_io_create_symbolic_link},
+    {"IoDeleteSymbolicLink", sizeof("IoDeleteSymbolicLink") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_DELETE_SYMBOLIC_LINK,
+     shim_io_delete_symbolic_link},
+    {"KeBugCheckEx", sizeof("KeBugCheckEx") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_KE_BUG_CHECK_EX, shim_ke_bug_check_ex},
+    {"__C_specific_handler", sizeof("__C_specific_handler") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_C_SPECIFIC_HANDLER,
+     shim_c_specific_handler},
+    {"ZwOpenKey", sizeof("ZwOpenKey") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ZW_OPEN_KEY, shim_zw_open_key},
+    {"ZwQueryValueKey", sizeof("ZwQueryValueKey") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ZW_QUERY_VALUE_KEY,
+     shim_zw_query_value_key},
+    {"ZwClose", sizeof("ZwClose") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ZW_CLOSE, shim_zw_close},
+    {"EtwRegister", sizeof("EtwRegister") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ETW_REGISTER, shim_etw_register},
+    {"EtwUnregister", sizeof("EtwUnregister") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ETW_UNREGISTER, shim_etw_unregister},
+    {"EtwWriteTransfer", sizeof("EtwWriteTransfer") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ETW_WRITE_TRANSFER,
+     shim_etw_write_transfer},
+    {"EtwSetInformation", sizeof("EtwSetInformation") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_ETW_SET_INFORMATION,
+     shim_etw_set_information},
+    {"MmGetSystemRoutineAddress",
+     sizeof("MmGetSystemRoutineAddress") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_GET_SYSTEM_ROUTINE_ADDRESS,
+     shim_mm_get_system_routine_address},
+    {"DbgPrintEx", sizeof("DbgPrintEx") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_DBG_PRINT_EX, shim_dbg_print_ex},
+    {"KeEnterCriticalRegion", sizeof("KeEnterCriticalRegion") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_KE_ENTER_CRITICAL_REGION,
+     shim_ke_enter_critical_region},
+    {"KeLeaveCriticalRegion", sizeof("KeLeaveCriticalRegion") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_KE_LEAVE_CRITICAL_REGION,
+     shim_ke_leave_critical_region},
+    {"RtlFreeUnicodeString",
+     sizeof("RtlFreeUnicodeString") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_FREE_UNICODE_STRING,
+     shim_rtl_free_unicode_string},
+    {"RtlInitAnsiString",
+     sizeof("RtlInitAnsiString") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_RTL_INIT_ANSI_STRING,
+     shim_rtl_init_ansi_string},
+    {"_vsnwprintf", sizeof("_vsnwprintf") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_VSNWPRINTF, shim_vsnwprintf},
     {"IoAttachDeviceToDeviceStack",
      sizeof("IoAttachDeviceToDeviceStack") - 1U,
      DRIVER_COMPAT_WINDOWS_SHIM_IO_ATTACH_DEVICE_TO_DEVICE_STACK,
@@ -8295,6 +11172,46 @@ static const driver_compat_windows_shim_export_t nt_io_device_exports[] = {
     {"SeExports", sizeof("SeExports") - 1U,
      DRIVER_COMPAT_WINDOWS_SE_EXPORTS_DATA_SHIM_ID,
      shim_se_exports_data_unreachable},
+    {"IoAllocateWorkItem", sizeof("IoAllocateWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_ALLOCATE_WORK_ITEM,
+     shim_io_allocate_work_item},
+    {"IoFreeWorkItem", sizeof("IoFreeWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_FREE_WORK_ITEM,
+     shim_io_free_work_item},
+    {"IoQueueWorkItem", sizeof("IoQueueWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_QUEUE_WORK_ITEM,
+     shim_io_queue_work_item},
+    {"IoSizeofWorkItem", sizeof("IoSizeofWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_SIZEOF_WORK_ITEM,
+     shim_io_sizeof_work_item},
+    {"IoInitializeWorkItem", sizeof("IoInitializeWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_INITIALIZE_WORK_ITEM,
+     shim_io_initialize_work_item},
+    {"IoUninitializeWorkItem", sizeof("IoUninitializeWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_UNINITIALIZE_WORK_ITEM,
+     shim_io_uninitialize_work_item},
+    {"IoQueueWorkItemEx", sizeof("IoQueueWorkItemEx") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_QUEUE_WORK_ITEM_EX,
+     shim_io_queue_work_item_ex},
+    {"ExQueueWorkItem", sizeof("ExQueueWorkItem") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_EX_QUEUE_WORK_ITEM,
+     shim_ex_queue_work_item},
+    {"IoAllocateMdl", sizeof("IoAllocateMdl") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_ALLOCATE_MDL,
+     shim_io_allocate_mdl},
+    {"IoFreeMdl", sizeof("IoFreeMdl") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_IO_FREE_MDL,
+     shim_io_free_mdl},
+    {"MmBuildMdlForNonPagedPool", sizeof("MmBuildMdlForNonPagedPool") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_BUILD_MDL_FOR_NONPAGED_POOL,
+     shim_mm_build_mdl_for_nonpaged_pool},
+    {"MmMapLockedPagesSpecifyCache",
+     sizeof("MmMapLockedPagesSpecifyCache") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_MAP_LOCKED_PAGES_SPECIFY_CACHE,
+     shim_mm_map_locked_pages_specify_cache},
+    {"MmUnmapLockedPages", sizeof("MmUnmapLockedPages") - 1U,
+     DRIVER_COMPAT_WINDOWS_SHIM_MM_UNMAP_LOCKED_PAGES,
+     shim_mm_unmap_locked_pages},
 };
 
 /* Only profile entries with an explicitly reviewed no-op/failure-shaped

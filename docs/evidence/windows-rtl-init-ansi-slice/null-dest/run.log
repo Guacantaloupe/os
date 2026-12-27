@@ -1,0 +1,19 @@
+﻿label: null-dest run dir: C:\Users\scree\Desktop\os-kimi-win-r9\build\windows-rtl-init-ansi-qemu\20261225-083044-055\null-dest
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiAnsiN1] windows driver cookie setup result = 0
+[user:KimiAnsiN1] windows-driver-compat: DriverEntry execution failed
+[user:KimiAnsiN1] windows driver guest RIP = 24597
+[user:KimiAnsiN1] windows driver guest fault = 7
+[user:KimiAnsiN1] windows driver entry NTSTATUS = 0
+[user:KimiAnsiN1] windows StorPortInitialize rejection = 0
+[user:KimiAnsiN1] StorPortInitialize reject reason = 0
+[user:KimiAnsiN1] StorPortInitialize feature flags = 0
+[user:KimiAnsiN1] StorPortInitialize SRB/address flags = 0
+[user:KimiAnsiN1] StorPortInitialize ext sizes = 0
+[user:KimiAnsiN1] StorPortInitialize access/map/booleans = 0
+[user:KimiAnsiN1] windows driver guest state = 6
+[user:KimiAnsiN1] windows driver runner exit status = 9

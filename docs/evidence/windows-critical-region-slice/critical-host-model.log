@@ -1,0 +1,10 @@
+Built wdm_ns: SHA-256 625162ddc4ee45daf4b10b19127c0c9dfeaf1adb4c4de7a3c5e3bf0c93af4152
+Built wdm_ns_leak: SHA-256 5fe1b82666cc65a5e80d5f18def35cd602770591741f37d8ceac42f526e15389
+PASS HOST context ABI 31 and critical-region counter invariants
+PASS HOST critical-region nesting, pairing and IRQL-unchanged semantics at PASSIVE/APC_LEVEL
+PASS HOST unbalanced Leave and DISPATCH_LEVEL Enter/Leave rejected fail-closed
+PASS HOST critical-region 64-depth bound enforced without counter corruption
+PASS HOST module_destroy clears leftover critical-region depth
+Critical-region HOST model checks passed (not OS runtime evidence)
+
+exit=0

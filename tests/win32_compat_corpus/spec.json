@@ -1,0 +1,236 @@
+{
+  "schema": "os-windows-exe-behavior-corpus-spec-v1",
+  "route": "Wine + WoW64 on this OS; Wine supplies Win32/NT user-mode APIs. No native Win32/PE32 shim and no Windows VM.",
+  "os_execution_status": "NOT_RUN_IN_OS_AWAITING_WINE_WOW64_BASELINE",
+  "host_execution_policy": "Corpus binaries are cross-compiled and statically verified on the host; they are NEVER executed on the host to fabricate results.",
+  "target_scope": {
+    "host_os_reference": "Windows 10/11 x64 semantics as implemented by Wine PE modules",
+    "bitness_variants": ["i386 PE32 (Machine 0x14C, OptionalMagic 0x10B) for WoW64", "x86_64 PE32+ (Machine 0x8664, OptionalMagic 0x20B) for 64-bit Wine"],
+    "prerequisites_linux_layer": [
+      "OS Wine/W3 console baseline PASS and 32-bit Wine new WoW64 launch path working",
+      "wineserver reachable and functional over its Unix socket transport",
+      "Linux-side SCM_RIGHTS socket fd passing (sendmsg with cmsg) working; failures here MUST be reported as PREREQ_LINUX_FAIL, never counted as a Win32 API failure",
+      "Process creation / fork-exec / signals / futex / mmap prerequisites required by Wine (owned by local W3 team)"
+    ]
+  },
+  "common_output_protocol": {
+    "stream": "stdout via GetStdHandle(STD_OUTPUT_HANDLE) + WriteFile; Wine runner must redirect stdout/stderr to a serial-visible log or file",
+    "subcheck_pass_prefix": "CORPUS PASS ",
+    "subcheck_fail_prefix": "CORPUS FAIL ",
+    "suite_pass_format": "CORPUS SUITE PASS <suite_name>",
+    "suite_fail_format": "CORPUS SUITE FAIL <suite_name>",
+    "exit_code_rule": "0 iff all strict subchecks pass and finish_suite printed SUITE PASS; exit code 1 iff any strict subcheck failed",
+    "fail_patterns": ["CORPUS FAIL ", "CORPUS SUITE FAIL "]
+  },
+  "suites": [
+    {
+      "id": "win32_console_file",
+      "suite_name": "win32_console_file",
+      "source": "01_console_file.c",
+      "subsystem": "console",
+      "dlls": ["KERNEL32.dll"],
+      "required_symbols": [
+        "KERNEL32.dll!GetVersion",
+        "KERNEL32.dll!GetCommandLineW",
+        "KERNEL32.dll!MultiByteToWideChar",
+        "KERNEL32.dll!WideCharToMultiByte",
+        "KERNEL32.dll!VirtualAlloc",
+        "KERNEL32.dll!VirtualFree",
+        "KERNEL32.dll!CreateFileW",
+        "KERNEL32.dll!DeleteFileW",
+        "KERNEL32.dll!GetFileSizeEx",
+        "KERNEL32.dll!SetFilePointerEx",
+        "KERNEL32.dll!FlushFileBuffers",
+        "KERNEL32.dll!GetFileAttributesW"
+      ],
+      "extra_variants": [
+        {"name": "win32_console_file_fixed32", "bits": 32, "subsystem": "console", "fixed": true}
+      ],
+      "strict_summary": [
+        "GetVersion major byte in {5,6,10} (version-manifest dependent exact minor is NOT asserted)",
+        "GetModuleHandleW(NULL) non-NULL and GetCommandLineW non-empty",
+        "HEAP_ZERO_MEMORY HeapAlloc block all zero and HeapFree succeeds",
+        "GetSystemInfo page size 4096 and dwAllocationGranularity respected by VirtualAlloc base alignment",
+        "VirtualAlloc MEM_RESERVE|MEM_COMMIT RW, VirtualQuery MEM_COMMIT, full MEM_RELEASE then VirtualQuery MEM_FREE",
+        "UTF-8 Chinese string roundtrip exact; 0xFF invalid sequence with MB_ERR_INVALID_CHARS returns 0 (GetLastError numeric value is diagnostic only)",
+        "GetTempPathW non-empty and trailing backslash per MSDN; CREATE_NEW temp file write/read 32-byte exact payload, size 32, seek/flush/close/delete",
+        "Reopening deleted file fails with INVALID_HANDLE_VALUE and ERROR_FILE_NOT_FOUND (2)",
+        "CreateDirectoryW + FILE_ATTRIBUTE_DIRECTORY, RemoveDirectoryW, GetFileAttributesW returns INVALID_FILE_ATTRIBUTES with LastError in {ERROR_FILE_NOT_FOUND(2), ERROR_PATH_NOT_FOUND(3)}"
+      ],
+      "fixed_variant_assertions": "win32_console_file_fixed32 additionally must have ImageBase=0x400000, IMAGE_FILE_RELOCS_STRIPPED (0x100) set, Base Relocation Directory RVA/Size == 0/0, DYNAMIC_BASE clear (mirrors SteamSetup PE32 fixed-base property)."
+    },
+    {
+      "id": "win32_sync_thread_tls",
+      "suite_name": "win32_sync_thread_tls",
+      "source": "02_sync_thread_tls.c",
+      "subsystem": "console",
+      "dlls": ["KERNEL32.dll"],
+      "required_symbols": [
+        "KERNEL32.dll!CreateMutexW",
+        "KERNEL32.dll!WaitForSingleObject",
+        "KERNEL32.dll!CreateEventW",
+        "KERNEL32.dll!SetEvent",
+        "KERNEL32.dll!ResetEvent",
+        "KERNEL32.dll!TlsAlloc",
+        "KERNEL32.dll!TlsSetValue",
+        "KERNEL32.dll!TlsGetValue",
+        "KERNEL32.dll!CreateThread",
+        "KERNEL32.dll!GetExitCodeThread",
+        "KERNEL32.dll!TryEnterCriticalSection",
+        "KERNEL32.dll!QueryPerformanceCounter"
+      ],
+      "strict_summary": [
+        "Named mutex per-PID unique name: first CreateMutexW not ERROR_ALREADY_EXISTS, second returns new handle with ERROR_ALREADY_EXISTS (183); mutex signaled state per handle ownership rules",
+        "Manual-reset event initial non-signaled WAIT_TIMEOUT (0x102) with 0 timeout, SetEvent stays signaled across two waits, ResetEvent returns to timeout; auto-reset event consumed to unsignaled after one successful wait",
+        "TlsAlloc/TlsSetValue/TlsGetValue/TlsFree; worker thread sets its own TLS value 0x2222 without modifying main thread's 0x1111; worker exit code 42 observed via GetExitCodeThread after WAIT_OBJECT_0 within 10s",
+        "Critical section recursive TryEnterCriticalSection on owning thread succeeds",
+        "QueryPerformanceFrequency > 0 and monotonic non-decreasing QPC across Sleep(20)"
+      ]
+    },
+    {
+      "id": "win32_registry",
+      "suite_name": "win32_registry",
+      "source": "03_registry.c",
+      "subsystem": "console",
+      "dlls": ["KERNEL32.dll", "ADVAPI32.dll"],
+      "required_symbols": [
+        "ADVAPI32.dll!RegCreateKeyExW",
+        "ADVAPI32.dll!RegSetValueExW",
+        "ADVAPI32.dll!RegQueryValueExW",
+        "ADVAPI32.dll!RegEnumValueW",
+        "ADVAPI32.dll!RegCloseKey",
+        "ADVAPI32.dll!RegDeleteKeyW",
+        "ADVAPI32.dll!RegOpenKeyExW"
+      ],
+      "strict_summary": [
+        "Disposable HKCU\\Software\\OSWinCorpusTest<pid> REG_OPTION_NON_VOLATILE key created under HKCU (no HKLM write/elevation required)",
+        "REG_DWORD 0x11223344 roundtrip with type REG_DWORD and cbData 4",
+        "REG_SZ roundtrip including NUL byte count and exact wide string",
+        "RegEnumValueW index 1000 on small key returns ERROR_NO_MORE_ITEMS (259); missing value returns ERROR_FILE_NOT_FOUND (2); RegCloseKey and RegDeleteKeyW cleanup return ERROR_SUCCESS (0)",
+        "HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion opened with KEY_QUERY_VALUE|KEY_WOW64_32KEY and value CurrentVersion readable as non-empty REG_SZ (works for both i386 and x64 binaries on x64 Windows/Wine; never fails due to unelevated user because access is KEY_QUERY_VALUE)"
+      ]
+    },
+    {
+      "id": "win32_com_ole",
+      "suite_name": "win32_com_ole",
+      "source": "04_com_ole.c",
+      "subsystem": "console",
+      "dlls": ["KERNEL32.dll", "ole32.dll"],
+      "required_symbols": [
+        "ole32.dll!OleInitialize",
+        "ole32.dll!OleUninitialize",
+        "ole32.dll!CoCreateInstance",
+        "ole32.dll!CoTaskMemAlloc",
+        "ole32.dll!CoTaskMemFree"
+      ],
+      "strict_summary": [
+        "OleInitialize(NULL) returns S_OK or S_FALSE, paired with exactly one OleUninitialize()",
+        "CoCreateInstance(CLSID_ShellLink {00021401-0000-0000-C000-000000000046}, CLSCTX_INPROC_SERVER, IID_IShellLinkW {000214F9-0000-0000-C000-000000000046}) returns success and non-NULL interface (built-in in-proc COM class, tests real COM activation without registry setup by test)",
+        "IShellLinkW vtable SetPath ASCII path returns S_OK, GetPath(SLGP_RAWPATH) succeeds with non-empty string (exact path normalization/short-path is not over-asserted for nonexistent target)",
+        "QueryInterface(IID_IShellLinkW) succeeds; both interface pointers Released once each (exact refcount integer not asserted because COM implementations may hold internal refs)",
+        "CoTaskMemAlloc(64) non-NULL writable and CoTaskMemFree safe"
+      ]
+    },
+    {
+      "id": "win32_shell",
+      "suite_name": "win32_shell",
+      "source": "05_shell.c",
+      "subsystem": "console",
+      "dlls": ["KERNEL32.dll", "SHELL32.dll", "ole32.dll"],
+      "required_symbols": [
+        "SHELL32.dll!SHGetSpecialFolderLocation",
+        "SHELL32.dll!SHGetPathFromIDListW",
+        "SHELL32.dll!SHGetFileInfoW",
+        "SHELL32.dll!ShellExecuteW",
+        "ole32.dll!CoTaskMemFree"
+      ],
+      "strict_summary": [
+        "SHGetSpecialFolderLocation(NULL, CSIDL_PROGRAM_FILES, &pidl) SUCCEEDED with non-NULL PIDL; SHGetPathFromIDListW returns TRUE with non-empty wide path; PIDL freed with CoTaskMemFree per MSDN",
+        "SHGetFileInfoW(SHGFI_DISPLAYNAME) on real created temp .txt file returns non-zero and non-empty szDisplayName",
+        "SHGetFileInfoW(SHGFI_ATTRIBUTES) on nonexistent .exe path returns FALSE (0)",
+        "ShellExecuteW('open', nonexistent.exe) returns HINSTANCE cast value <= 32 (documented ShellExecute error range, no child process launched)"
+      ]
+    },
+    {
+      "id": "win32_gui_dialog",
+      "suite_name": "win32_gui_dialog",
+      "source": "06_gui_dialog.c",
+      "subsystem": "console",
+      "resource": "corpus_dialog.rc",
+      "dlls": ["KERNEL32.dll", "USER32.dll"],
+      "required_symbols": [
+        "USER32.dll!DialogBoxParamW",
+        "USER32.dll!GetDlgItem",
+        "USER32.dll!SetDlgItemTextW",
+        "USER32.dll!CreateWindowExW",
+        "USER32.dll!SendMessageW",
+        "USER32.dll!PostMessageW",
+        "USER32.dll!GetMessageW",
+        "USER32.dll!DestroyWindow"
+      ],
+      "extra_variants": [
+        {"name": "win32_gui_dialog_gui_x86", "bits": 32, "subsystem": "windows", "fixed": false},
+        {"name": "win32_gui_dialog_gui_x64", "bits": 64, "subsystem": "windows", "fixed": false}
+      ],
+      "strict_summary": [
+        "Resource 101 DIALOGEX loaded via DialogBoxParamW with lParam 0x1234; callback checks lp==0x1234, GetDlgItem(1001) non-NULL, resource LTEXT text exact 'OS_WIN_CORPUS_DIALOG_BODY', SetDlgItemTextW updates to 'OS_WIN_CORPUS_DIALOG_UPDATED' and readback matches, EndDialog(hDlg,0x77) makes DialogBoxParamW return 0x77",
+        "Custom WNDCLASS registration and CreateWindowExW(WS_OVERLAPPEDWINDOW) non-NULL with IsWindow true; GetWindowTextW initial exact title, SetWindowTextW then GetWindowTextW exact 'OS Corpus Renamed'",
+        "Synchronous SendMessageW(WM_USER+1) returns custom window proc 0xCAFE; PostMessageW(WM_USER+3) followed by GetMessageW(filtered) returns >0 with matching message (message already queued so non-blocking)",
+        "DestroyWindow returns nonzero and IsWindow false; UnregisterClassW succeeds",
+        "All window/dialog assertions are programmatic and pass without human mouse/keyboard input; presence of outer window alone is never accepted as success"
+      ],
+      "visual_hold_mode": {
+        "args": "-HoldWindow",
+        "duration_ms": 3000,
+        "required_markers": ["CORPUS INFO visual hold window active for QMP screenshot", "CORPUS SUITE PASS win32_gui_dialog"],
+        "qmp_screenshot_assertions": [
+          "Visible non-empty top-level window with title bar text 'OS Corpus Renamed'",
+          "Client area visibly contains text 'OS_WIN_CORPUS_CUSTOM_CLIENT' (proves WM_PAINT/BeginPaint/DrawTextW/EndPaint path ran, not an empty outer frame)",
+          "Window is NOT an error dialog with title/message 'NSIS Error', Wine crash dialog, or critical error icon"
+        ]
+      }
+    },
+    {
+      "id": "win32_installer_primitives",
+      "suite_name": "win32_installer_primitives",
+      "source": "07_installer_primitives.c",
+      "subsystem": "console",
+      "dlls": ["KERNEL32.dll"],
+      "required_symbols": [
+        "KERNEL32.dll!WritePrivateProfileStringW",
+        "KERNEL32.dll!GetPrivateProfileStringW",
+        "KERNEL32.dll!CopyFileW",
+        "KERNEL32.dll!MoveFileExW",
+        "KERNEL32.dll!SetFileAttributesW",
+        "KERNEL32.dll!ExpandEnvironmentStringsW",
+        "KERNEL32.dll!GetDiskFreeSpaceW"
+      ],
+      "strict_summary": [
+        "Pure NSIS-style token parse helper finds /S and /D= in literal command line; live GetCommandLineW non-empty and live /S presence printed as diagnostic (also supports a parameterized runner mode comparing args='/S' -> diag=1 vs default args='' -> diag=0)",
+        "IN file via WritePrivateProfileStringW/GetPrivateProfileStringW in %TEMP%: value 'C:\\Test\\Steam' (13 chars excluding NUL) exact roundtrip; missing key returns default 'DEFAULT_OK' (10 chars); INI deleted cleanly",
+        "CopyFileW creates destination; second CopyFileW with bFailIfExists=TRUE fails with LastError in {ERROR_FILE_EXISTS(80), ERROR_ALREADY_EXISTS(183)}",
+        "MoveFileExW(MOVEFILE_REPLACE_EXISTING) succeeds; SetFileAttributesW READONLY observed in GetFileAttributesW then restored NORMAL before DeleteFileW",
+        "ExpandEnvironmentStringsW('%TEMP%') non-empty valid length; GetDiskFreeSpaceW sector/cluster counts nonzero and free_clusters <= total_clusters (SteamSetup legacy import GetDiskFreeSpaceW)"
+      ]
+    },
+    {
+      "id": "win32_service_scm",
+      "suite_name": "win32_service_scm",
+      "source": "08_service_scm.c",
+      "subsystem": "console",
+      "dlls": ["KERNEL32.dll", "ADVAPI32.dll"],
+      "required_symbols": [
+        "ADVAPI32.dll!OpenSCManagerW",
+        "ADVAPI32.dll!OpenServiceW",
+        "ADVAPI32.dll!EnumServicesStatusW",
+        "ADVAPI32.dll!CloseServiceHandle"
+      ],
+      "strict_summary": [
+        "OpenSCManagerW(NULL, NULL, SC_MANAGER_CONNECT) succeeds with minimal connect right (no admin elevation assumed); Wine services.exe/SCM service backend must be running in prefix",
+        "OpenServiceW on definitely nonexistent service name with SERVICE_QUERY_STATUS returns NULL and GetLastError == ERROR_SERVICE_DOES_NOT_EXIST (1060) — side-effect-free (test never creates or starts real services)",
+        "EnumServicesStatusW with NULL buffer and cbBufSize=0 returns FALSE with ERROR_MORE_DATA (234) and non-zero bytes_needed reported via diagnostic marker",
+        "CloseServiceHandle returns nonzero"
+      ]
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+WdBoot.sys static + host-model load rejection analysis (static only; OS boundary serial log in wdboot-boundary/)
+
+File: C:\Windows\System32\drivers\WdBoot.sys
+FileVersion: 4.18.25080.5 (aec027e97d1d7ab25370672d0fb4548480483a83)
+File size: 20880 bytes (0x5190)
+SHA-256: fae9e12e8f5d1ac08d2570bf338204d20f271d416e3a814bbcd7516c8e4f3c50
+Characteristics: 0x22, Subsystem: 1 (Native), SizeOfImage: 0x9000, SizeOfHeaders: 0x400
+SectionAlignment: 0x1000, FileAlignment: 0x400, ImageBase: 0x140000000, Entry RVA: 0x6010
+Base Relocation Directory: rva=0x8000 size=0x24 (present)
+
+Sections:
+.text   VA=0x1000 VSize=0xa6 RawSize=0x400 Char=0x68000020 (exec)
+.rdata  VA=0x2000 VSize=0x3f4 RawSize=0x400 Char=0x48000040
+.data   VA=0x3000 VSize=0x10 RawSize=0x400 Char=0xc8000040
+.pdata  VA=0x4000 VSize=0x6c RawSize=0x400 Char=0x48000040
+PAGE    VA=0x5000 VSize=0x4 RawSize=0x400 Char=0x60000020 (exec)
+INIT    VA=0x6000 VSize=0xf6 RawSize=0x400 Char=0x62000020 (exec, discardable)
+.rsrc   VA=0x7000 VSize=0x688 RawSize=0x800 Char=0x42000040
+.reloc  VA=0x8000 VSize=0x5c RawSize=0x400 Char=0x42000040
+
+Data directory [1] Import Directory: rva=0x60a0 size=0x28 -> inside INIT [0x6000, 0x60f6).
+
+Disassembly facts (llvm-objdump, read-only static analysis):
+- 0x6010 (entry stub): calls /GS cookie init at 0x603c, then inner init at 0x6000.
+- 0x6000:
+    leaq 0x5000, %rax          ; PAGE section address
+    movq %rax, 0x68(%rcx)      ; DriverObject->DriverUnload = 0x5000 (offset 0x68 = DriverUnload)
+    xorl %eax, %eax            ; return STATUS_SUCCESS (0)
+    retq
+- 0x5000 (PAGE): retq $0x0 (c2 00 00); 0x5003: int3 (cc)
+- 0x609d..0x609f: cc cc cc (int3 padding); 0x60a0..0x60f5: PE import descriptors and ASCII strings
+  ("KeBugCheckEx", "ntoskrnl.exe") inside INIT virtual_size end 0x60f6.
+
+Import dependency after adding fail-closed KeBugCheckEx shim:
+  WdBoot.sys: 1 imports; 1 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+
+Why DBT loader rejects before DriverEntry:
+- driver_compat_windows_pe_prepare sets each executable code_range.size = section->virtual_size
+  (so INIT code range is [0x6000, 0x60f6)).
+- driver_compat_x64_init_mapped_internal linearly decodes every instruction in each code range
+  and requires each instruction's next_offset <= code_range end.
+- Host probe instrumentation of mapped_image_fail reported:
+    MIF fault=2 rip=60a0   (DRIVER_COMPAT_X64_FAULT_UNSUPPORTED_INSTRUCTION = 2, guest_offset 0x60a0)
+- OS QEMU runner serial (wdboot-boundary/serial.log):
+    [user:WdBoot] windows-driver-compat: Native PE guest rejected
+    [user:WdBoot] windows driver runner exit status = 7
+  DriverEntry never executes. System remains healthy (M9-OK, M10 driver isolation active).
+
+Proposed follow-up (requires DBT owner coordination; NOT hacked around here):
+- Derive guest code_ranges from actual function spans (.pdata RUNTIME_FUNCTION BeginAddress/EndAddress
+  plus leaf thunks/entry thunks verified by decoder) instead of whole-section VirtualSize, leaving
+  embedded import tables, jump tables and data islands outside verified instruction boundaries.
+- Never mark import data bytes (0x60a0+) as verified branch targets.

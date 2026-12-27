@@ -1,0 +1,13 @@
+﻿label: wdboot-boundary run dir: C:\Users\scree\Desktop\os-kimi-win-r3\build\windows-real-drivers-qemu\20261225-065641-323\wdboot
+bad=False missing=0 orderErr=
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+Linux /dev/null contract: PASS
+Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:WdBoot] windows driver runner exit status = 7

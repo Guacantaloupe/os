@@ -628,14 +628,15 @@ done:
     return result;
 }
 
-int driver_compat_windows_pe_load(
+int driver_compat_windows_pe_load_ex(
     driver_compat_x64_instance_t *instance,
     uint8_t *guest_storage, uint32_t guest_storage_capacity,
     uint8_t *boundary_storage, uint32_t boundary_storage_capacity,
     const void *file_image, uint64_t file_size,
     uint64_t hostcall_profile_id,
     driver_compat_windows_import_resolver_t import_resolver,
-    void *resolver_context, uint32_t *entry_rva_out) {
+    void *resolver_context, uint32_t *entry_rva_out,
+    const uint32_t *prealloc_shim_ids, uint32_t prealloc_shim_count) {
     driver_compat_x64_code_range_t code_ranges[
         DRIVER_COMPAT_X64_CODE_RANGE_MAX];
     driver_compat_x64_memory_region_t memory_regions[
@@ -710,11 +711,35 @@ int driver_compat_windows_pe_load(
     /* The loader receives the validated image length from the PE header. */
     pe64_image_info_t info;
     if (pe64_inspect_image(file_image, file_size, &info) != 0 ||
-        driver_compat_x64_init_mapped_with_storage(
+        (prealloc_shim_count &&
+         (!prealloc_shim_ids ||
+          prealloc_shim_count > DRIVER_COMPAT_X64_HOSTCALL_MAX)))
+        goto load_fail;
+    for (uint32_t e = 0; e < prealloc_shim_count; ++e) {
+        uint32_t sid = prealloc_shim_ids[e];
+        if (!sid || sid == DRIVER_COMPAT_X64_HOSTCALL_ID_INVALID)
+            goto load_fail;
+        int present = 0;
+        for (uint32_t k = 0; k < hostcall_count; ++k)
+            if (hostcall_ids[k] == sid) {
+                present = 1;
+                break;
+            }
+        if (present) continue;
+        if (hostcall_count >= DRIVER_COMPAT_X64_HOSTCALL_MAX ||
+            (uint64_t)info.image_size +
+                ((uint64_t)hostcall_count + 1ULL) *
+                    DRIVER_COMPAT_X64_HOSTCALL_THUNK_SIZE >
+                DRIVER_COMPAT_X64_MAPPED_IMAGE_MAX)
+            goto load_fail;
+        hostcall_ids[hostcall_count++] = sid;
+    }
+    if (driver_compat_x64_init_mapped_with_storage(
             instance, guest_storage, guest_storage_capacity,
             boundary_storage, boundary_storage_capacity, guest_storage,
             info.image_size, code_ranges, code_count, memory_regions,
             memory_count, hostcall_ids, hostcall_count) != 0) {
+load_fail:
         driver_compat_x64_destroy(instance);
         windows_pe_wipe(guest_storage, guest_storage_capacity);
         windows_pe_wipe(boundary_storage, boundary_storage_capacity);
@@ -723,6 +748,20 @@ int driver_compat_windows_pe_load(
     instance->hostcall_profile_id = hostcall_profile_id;
     *entry_rva_out = entry_rva;
     return 0;
+}
+
+int driver_compat_windows_pe_load(
+    driver_compat_x64_instance_t *instance,
+    uint8_t *guest_storage, uint32_t guest_storage_capacity,
+    uint8_t *boundary_storage, uint32_t boundary_storage_capacity,
+    const void *file_image, uint64_t file_size,
+    uint64_t hostcall_profile_id,
+    driver_compat_windows_import_resolver_t import_resolver,
+    void *resolver_context, uint32_t *entry_rva_out) {
+    return driver_compat_windows_pe_load_ex(
+        instance, guest_storage, guest_storage_capacity, boundary_storage,
+        boundary_storage_capacity, file_image, file_size, hostcall_profile_id,
+        import_resolver, resolver_context, entry_rva_out, NULL, 0U);
 }
 
 int driver_compat_windows_pe_start_driver_entry(

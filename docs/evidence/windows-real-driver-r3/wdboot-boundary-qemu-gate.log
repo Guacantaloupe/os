@@ -1,0 +1,27 @@
+C:\Users\scree\Desktop\os-kimi-win-r3\build\windows-real-drivers-qemu\20261225-065641-323\wdboot-pkg\real-wdboot.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r3\build\windows-real-drivers-qemu\20261225-065641-323\wdboot-pkg\real-wdboot-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r3\build\windows-real-drivers-qemu\20261225-065641-323\wdboot-pkg\real-wdboot.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r3\build\windows-real-drivers-qemu\20261225-065641-323\wdboot-pkg\driver-module-0000fe38-fae9e12e8f5d1ac08d2570bf338204d20f271d416e3a814bbcd7516c8e4f3c50.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r3\build\windows-real-drivers-qemu\20261225-065641-323\wdboot-pkg\real-wdboot-runner.staging.json
+Runner loadable memory: 2665690 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+WdBoot.sys: 1 imports; 1 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!KeBugCheckEx: registered import; runtime semantics remain profile-limited
+hashed and verified 35 Limine boot paths
+label: wdboot-boundary run dir: C:\Users\scree\Desktop\os-kimi-win-r3\build\windows-real-drivers-qemu\20261225-065641-323\wdboot
+bad=False missing=0 orderErr=
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+Linux /dev/null contract: PASS
+Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:WdBoot] windows driver runner exit status = 7
+Windows WdBoot.sys PE fail-closed boundary QEMU PASS (DriverEntry NOT executed)
+exit=0

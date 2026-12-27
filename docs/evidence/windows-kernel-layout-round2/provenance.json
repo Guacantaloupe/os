@@ -1,0 +1,10 @@
+﻿{
+    "note":  "Offline/online struct layout verification metadata. No Microsoft PDB or PE bytes are stored in this directory. PDB/headers stay in gitignored build/ caches.",
+    "wrapper_exit_code":  0,
+    "kernel_pe":  "C:\\Windows\\System32\\ntoskrnl.exe",
+    "kernel_pdb":  "C:\\Users\\scree\\Desktop\\os-kimi-win-r2\\build\\pdb-cache\\ntkrnlmp.pdb\\21a72870b43de2bd731dcbdaa3a5643f1\\ntkrnlmp.pdb",
+    "symbol_url":  "https://msdl.microsoft.com/download/symbols/ntkrnlmp.pdb/21a72870b43de2bd731dcbdaa3a5643f1/ntkrnlmp.pdb",
+    "wdk_package_version":  "10.0.26100.6584",
+    "wdk_nupkg_provenance_file":  "C:\\Users\\scree\\Desktop\\os-kimi-win-r2\\build\\wdk-cache\\microsoft.windows.wdk.x64.10.0.26100.6584.nupkg",
+    "require_build":  ""
+}

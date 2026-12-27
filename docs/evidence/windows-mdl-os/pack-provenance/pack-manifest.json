@@ -1,0 +1,214 @@
+{
+  "pack_name": "R15 MDL phase-1 OS QEMU verification pack (offline prepared, NOT yet executed in QEMU)",
+  "prepared_offline_no_qemu": true,
+  "branches_preserved": {
+    "kimi/windows-mdl-r15": "b4400b35565cf701687b1a1b982c232db60bed8d",
+    "kimi/dbt-backing-alias-wrappers": "def60b928ead2a2cd0751cdad034b29096ed0f71"
+  },
+  "source_code_commit": "925886756669509f92caff5ac04405037b1e0d65",
+  "base_commit": "6e5eb91703ac7b733979f861163df1184eba69dd",
+  "clean_kernel": {
+    "file": "kernel.elf",
+    "sha256": "a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535",
+    "source_commit": "6e5eb91703ac7b733979f861163df1184eba69dd",
+    "kernel_src_tree_sha256": "d07169036e02a2bfa8db5b165a4b6aecb08a520497641644363de5b7844b9875",
+    "kernel_src_matches_92588675_kernel_src": true,
+    "built_via": "scripts/build-x86_64-kernel-isolated.ps1 with NO diagnostic switches and freshly rebuilt 7 libraries from pristine git archive 6e5eb917",
+    "diagnostic_switches_enabled": [],
+    "reproducible_byte_identical_same_path": true,
+    "libraries_sha256": {
+      "ntoskrnl-round1-native.o": "e63a982658bbcf61e70d4452722746f68762737fa6e28141f0b42b986a3b3eaf",
+      "libfdt.a": "826425056184e201d112017779c6e960292073ca51564c946bbaefd1bf514fc0",
+      "fatfs.a": "d0f12e0b4d5954d46cdd3d39b6e799e945790a4a2b4fbb0888ab1e3d5b6427d6",
+      "lwip.a": "2877ed1f542b23acb4138f5c847cb8fafd5f1be39ca1d5ad027b940049659bae",
+      "lwext4.a": "341e196e51d6e19addbdd8c072d4b995a182fff94feb28fbe868fcbe9f854a2f",
+      "cherryusb.a": "a063cf2c4650e2d186523facb8a4d8f3a15d20ad9be2d06a99ffec4d8818ede8",
+      "acpica.a": "a4db30551203e68cb4c403303728380c2b77641a4d741c1ec199e5c3e3a548b3"
+    },
+    "clang_version": "clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4)",
+    "not_yet_booted_in_qemu": true
+  },
+  "firmware": {
+    "file": "ovmf.fd",
+    "sha256": "33090cc07675baa5190d9f1e84bf5176b33bcbfa9bacac522961150cdb6dbb2a"
+  },
+  "base_esp": {
+    "dir": "base-esp",
+    "source_dir": "C:\\Users\\scree\\Desktop\\os\\build\\windows-null-qemu\\esp-null",
+    "source_template_mtime": "2026-12-24 02:09 (pre-W3-WIP snapshot)",
+    "inventory_file": "base-esp-inventory.json",
+    "inventory_file_sha256": "14978153fbb836af8773b95cf0d5f4d09e849165e82c9a21f82eaf77abca419e",
+    "file_count": 64,
+    "w3_modules_present": false
+  },
+  "pinned_sources": {
+    "kernel/user/driver_compat_windows_shims.c": "01906a97f95229919f990dc3788bf5c4c5f7ad74c99d4c6489d1c89339f09006",
+    "scripts/test-windows-mdl-qemu.ps1": "6bf694f9e6102b0edf0a1668dcea3ea40d0868aa4956f121eac26a65d1c874cf",
+    "scripts/test-windows-real-drivers-qemu.ps1": "d42ce5df9e575b52631c22a2fe7fb1757c4df056b31f63adb360e12cb65b5b2d",
+    "tests/fixtures/windows_mdl_driver.c": "bae6a04b7f41485e624e63816ed2f9f5711ba0280078a0e8d01c8b93e18c6da7",
+    "kernel/user/windows_mdl_client.c": "c2463cd2d8d266dae7b0b27bae07b52ed899857d2e4e8ab33dc262fa9afa1054"
+  },
+  "fixture_positive_sha256": "77ccdebe49a38197ae58b39311ae0465a4017997cb3333da86f6103c76b677eb",
+  "runner_positive_sha256": "a96613623d5839976ea2160e7aff1b9b86b338155428546fd5e55ee5601d5d27",
+  "marker_and_staging_verification_ok": true,
+  "execution_order": [
+    {
+      "step": "mdl",
+      "script": "scripts/test-windows-mdl-qemu.ps1",
+      "mode": "All",
+      "expected_gates": 8,
+      "expected_qemu_pass_lines": 8,
+      "positive_id": 65280,
+      "negative_ids": [
+        65290,
+        65291,
+        65292,
+        65293,
+        65294,
+        65295,
+        65296
+      ],
+      "fixture_sha256s_note": "verified in marker-and-staging-verification.json and fixture-build.log"
+    },
+    {
+      "step": "real-drivers",
+      "script": "scripts/test-windows-real-drivers-qemu.ps1",
+      "mode": "All",
+      "note": "Mode All covers real Null.sys and volume.sys lifecycle plus WdBoot boundary (all prior cross-regression real-drivers definition)"
+    },
+    {
+      "step": "cross-regression",
+      "suites": [
+        {
+          "name": "wdm-lifecycle",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-wdm-lifecycle-qemu.ps1",
+          "has_mode": false,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "517aa741a73d71f17faa732074479aa4ee6f5fc90ebf189a780a2dad98abe6fb"
+        },
+        {
+          "name": "wdm-namespace",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-wdm-namespace-qemu.ps1",
+          "has_mode": true,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "3b88df41af365d3108a822cbe9d497a84b78ad143ae5593c13810c6a7a25703f"
+        },
+        {
+          "name": "registry",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-registry-qemu.ps1",
+          "has_mode": false,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "ac5011f05810aeeac32e676ebe35861bd67a028c9581e2a8275e7c6feaa712f2"
+        },
+        {
+          "name": "etw",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-etw-qemu.ps1",
+          "has_mode": false,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "c292060c94db98d21d0def11a8594c753917313b84c89bf0c3d6b595635852c8"
+        },
+        {
+          "name": "mgsra",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-mgsra-qemu.ps1",
+          "has_mode": false,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "a2a1c33e43a8e2816f3e961f2e2c6172f5107ac0338cc087757697c500535a8a"
+        },
+        {
+          "name": "dbg-print",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-dbg-print-qemu.ps1",
+          "has_mode": false,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "53a0530c11e50925845cfd12839c013bf8e45b92779b2f85894a1c97e6c6dd7c"
+        },
+        {
+          "name": "critical-region",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-critical-region-qemu.ps1",
+          "has_mode": true,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "804bcd016c17af2d557cd8dc0019953a933ba4802bae964b6a5cb4a207ce1a5c"
+        },
+        {
+          "name": "ioctl-access",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-ioctl-access-qemu.ps1",
+          "has_mode": false,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "8d868ab7dada0d11576c966d0359e3959381dbed3c40e9c54911c211b0bf1bb8"
+        },
+        {
+          "name": "rtl-free-us",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-rtl-free-us-qemu.ps1",
+          "has_mode": true,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "c63ec416e2f20c5cac0ba73b595c738c05b580442ee90eaf4d5c18440ac0fabf"
+        },
+        {
+          "name": "rtl-init-ansi",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-rtl-init-ansi-qemu.ps1",
+          "has_mode": true,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "10cd6c000f0732d1a50da2eb9ef37d472d14849a37a82aeaffde7be6b243b846"
+        },
+        {
+          "name": "vsnwprintf",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-vsnwprintf-qemu.ps1",
+          "has_mode": false,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "ed58cda6160f9b37a77ba369309739e59d87345e52359f0b79a4095d4e488e73"
+        },
+        {
+          "name": "work-item",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-work-item-qemu.ps1",
+          "has_mode": true,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "10764b22f4b300f283ebd970b712f792aa71c173cf05bec432e001f9ffedea79"
+        },
+        {
+          "name": "work-item-embedded",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-work-item-embedded-qemu.ps1",
+          "has_mode": true,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "1b214a32f27b612e020356255a8c1582f37901ceac80b6b4602d11952df6a64d"
+        },
+        {
+          "name": "ext-work-item",
+          "script": "C:/Users/scree/Desktop/os-kimi-win-r15/scripts/test-windows-ext-work-item-qemu.ps1",
+          "has_mode": true,
+          "has_skip_host_preflight": true,
+          "has_wait_seconds": true,
+          "has_kernel_image": true,
+          "script_sha256": "022e40db42e1093a0b5cf818054aa000ee6b174cb2fb08c08cf082db1db6ad55"
+        }
+      ],
+      "excluded_suite": "test-windows-storahci-isolated-qemu.ps1 (requires -StorAhciQemuTest diagnostic switch, forbidden by clean non-diagnostic kernel requirement)",
+      "work_item_clean_note": "work-item runs cleanly with Start-Process -Wait (never killed) producing complete suite.log including neg11 summary line"
+    }
+  ],
+  "wait_seconds_default": 240
+}

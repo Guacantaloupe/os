@@ -1,0 +1,42 @@
+Built wdm_mgsra: SHA-256 8e2dd846a5d2b73a616488ad8989ae71e6093aaf0e2e21d29d5ae053c2444110 (1 import; 1 registered; 0 unsupported)
+PASS HOST preallocated allowlist thunks present exactly once alongside single static import
+PASS HOST fixture DriverEntry executed and called resolved RtlGetVersion/KeGetCurrentIrql thunks
+PASS HOST resolved pointers point to exact verified 0F0B<shim_id>C3 guest thunks
+PASS HOST MmGetSystemRoutineAddress IRQL/embedded-NUL/odd-align/US-pointer negatives
+PASS HOST pe_load_ex fail-closed bad inputs and shim_id dedup
+MmGetSystemRoutineAddress HOST model checks passed (not OS runtime evidence)
+Built wdm_mgsra: SHA-256 8e2dd846a5d2b73a616488ad8989ae71e6093aaf0e2e21d29d5ae053c2444110 (1 import; 1 registered; 0 unsupported)
+C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-mgsra-runner\mgsra.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-mgsra-runner\mgsra-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-mgsra-runner\mgsra.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-mgsra-runner\driver-module-0000fe60-8e2dd846a5d2b73a616488ad8989ae71e6093aaf0e2e21d29d5ae053c2444110.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-mgsra-runner\mgsra-runner.staging.json
+Runner loadable memory: 2694890 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 35 Limine boot paths
+label: mgsra run dir: C:\Users\scree\Desktop\os-kimi-win-r13\build\r13-xreg\mgsra\20261225-100100-989
+bad=False missing=0 orderErr= entryCount=2
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiWdmMgsra] windows driver cookie setup result = 0
+[user:KimiWdmMgsra] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmMgsra] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for KimiWdmMgsra (id 65120)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiWdmMgsra] windows-driver-compat: manager requested orderly stop
+[user:KimiWdmMgsra] windows-driver-compat: DriverUnload starting
+[user:KimiWdmMgsra] windows-driver-compat: DriverUnload completed
+[user:KimiWdmMgsra] windows-driver-compat: orderly stop completed
+[user:KimiWdmMgsra] windows driver runner exit status = 0
+driver-manager: started manifest 65120 (KimiWdmMgsra)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiWdmMgsra] windows driver cookie setup result = 0
+[user:KimiWdmMgsra] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmMgsra] windows-driver-compat: endpoint request service active
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows MmGetSystemRoutineAddress fixture QEMU PASS (dynamic thunk calls + NULL negatives + restart)

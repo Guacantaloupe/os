@@ -1,0 +1,12 @@
+﻿source: tests/fixtures/windows_wdm_dbg_print_driver.c
+compile: C:\mingw64\bin\x86_64-w64-mingw32-gcc.exe -c -O2 -std=gnu11 -Wall -Wextra -Werror -ffreestanding -fno-builtin -fno-stack-protector -mno-stack-arg-probe -mno-sse -mno-sse2 -mno-mmx -mno-avx tests/fixtures/windows_wdm_dbg_print_driver.c -o C:\Users\scree\Desktop\os-kimi-win-r7\build\windows-wdm-dbg-print-fixture\wdm_dbg.o
+
+link: C:\Program Files\LLVM\bin\lld-link.exe /nologo /entry:DriverEntry /subsystem:native /nodefaultlib /machine:x64 /base:0x140000000 /dynamicbase /timestamp:0 /lldmingw /out:C:\Users\scree\Desktop\os-kimi-win-r7\build\windows-wdm-dbg-print-fixture\wdm_dbg.sys C:\Users\scree\Desktop\os-kimi-win-r7\build\windows-wdm-dbg-print-fixture\wdm_dbg.o C:\Users\scree\Desktop\os-kimi-win-r7\build\windows-wdm-dbg-print-fixture\ntoskrnl-dbg.lib
+
+import audit:
+wdm_dbg.sys: 4 imports; 4 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!DbgPrintEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+sha256: e4d9519971f650f6fe6f1459ef831822c13919546f1d88cab9a5766a36f9f2a8

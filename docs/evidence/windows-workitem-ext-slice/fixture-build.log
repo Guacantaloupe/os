@@ -1,0 +1,167 @@
+﻿source: tests/fixtures/windows_wdm_ext_work_item_driver.c
+
+variant wdm_extwi audit: wdm_extwi.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi sha256: cc1e824c698f3ab770888f6450cfb2a709236b3bd8febfc4339dcafc070bb88d
+
+variant wdm_extwi_neg1 audit: wdm_extwi_neg1.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg1 sha256: ddeffc38ac97023758ddd3202aef490caca47c75a03083d9f353498d4481806c
+
+variant wdm_extwi_neg2 audit: wdm_extwi_neg2.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg2 sha256: 653ba826d4445ba87acf337096bcc912f5b01f2ed55aa4ff1bbf327df548c2a8
+
+variant wdm_extwi_neg3 audit: wdm_extwi_neg3.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg3 sha256: 55bb60fc6d34047de47e3b26616d6de6d11bf424ed748434db3a2e251e56dc13
+
+variant wdm_extwi_neg4 audit: wdm_extwi_neg4.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg4 sha256: b6fc4e3b3bb7e66f82eb246a162d9ccd07d695258b41f6bed9ad7ec4fff8ab43
+
+variant wdm_extwi_neg5 audit: wdm_extwi_neg5.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg5 sha256: c60a7ac1a4ce370eda0ddd1ac0123712a0e1fe8a3a29b275cfc0fa4ac80cd2dc
+
+variant wdm_extwi_neg6 audit: wdm_extwi_neg6.sys: 13 imports; 13 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg6 sha256: eb51754108bed5f4756bffa429c7cd849a294c4ec8c1d0400afee9b25cc7d3be
+
+variant wdm_extwi_neg7 audit: wdm_extwi_neg7.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg7 sha256: d95f6cbdbf5afa5e16953b250bf82c05d310bae61d6eb71abf0cf43d5ab63ab3
+
+variant wdm_extwi_neg8 audit: wdm_extwi_neg8.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg8 sha256: 3bad46499a078d90ddb4697dc5a8f74ce4eb0d47a202eb0f3d0080e882dd7e41
+
+variant wdm_extwi_neg9 audit: wdm_extwi_neg9.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg9 sha256: 38d5ac2eb6d39912692e1d793dff2aff626c2c6a78468b7ea39785dcbb4b22a1
+
+variant wdm_extwi_neg10 audit: wdm_extwi_neg10.sys: 12 imports; 12 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExFreePool: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!ExQueueWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoAllocateWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoFreeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoInitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoQueueWorkItemEx: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoUninitializeWorkItem: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!KeGetCurrentIrql: registered import; runtime semantics remain profile-limited
+variant wdm_extwi_neg10 sha256: cdeb69e1514147671e42873cb8d6de356b3419f28e9be855a0bb6cfcde9a2bef

@@ -1,0 +1,64 @@
+Built Windows WDM PE32+ Native lifecycle fixture: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-fixture\wdm_lifecycle.sys
+SHA-256: 3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284
+Build log: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-fixture\build.log
+PASS HOST MODEL WDM lifecycle fixture: PE32+/imports, named device + extension, CREATE/IOCTL/error paths/CLEANUP/CLOSE, DriverUnload/IoDeleteDevice (not OS evidence)
+WDM lifecycle HOST model checks passed (not OS runtime evidence)
+Using supplied prebuilt kernel image: C:\Users\scree\Desktop\os-kimi-win-r13\build\r13-xreg\wdm-lifecycle\20261225-095842-145\supplied-kernel.elf
+Built Windows WDM PE32+ Native lifecycle fixture: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-fixture\wdm_lifecycle.sys
+SHA-256: 3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284
+Build log: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-fixture\build.log
+C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-runner\wdm-lifecycle.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-runner\wdm-lifecycle-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-runner\wdm-lifecycle.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-runner\driver-module-0000fe06-3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r13\build\windows-wdm-lifecycle-runner\wdm-lifecycle-runner.staging.json
+Runner loadable memory: 2694890 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r13\build\r13-xreg\wdm-lifecycle\20261225-095842-145\windows-wdm-lifecycle-client.manifest: 240 bytes
+hashed and verified 42 Limine boot paths
+run directory: C:\Users\scree\Desktop\os-kimi-win-r13\build\r13-xreg\wdm-lifecycle\20261225-095842-145
+serial log: C:\Users\scree\Desktop\os-kimi-win-r13\build\r13-xreg\wdm-lifecycle\20261225-095842-145\serial.log
+bad=False missing=0 orderErr=
+USER FAULT general protection error=0: terminating group 7 after driver-portio-deny-selftest (id 7) rip=400006
+driver-manager: accepted boot manifest manifest:driver:windows-wdm-life (id 65030)
+driver-manager: accepted boot manifest manifest:driver:windows-wdm-life-client (id 65031)
+driver-stop-test: launched with driver-control endpoint handle 0
+[user:windows-driver-stop-test] windows WDM lifecycle control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-wdm-life] windows WDM lifecycle client: starting
+[user:windows-driver-stop-test] windows WDM lifecycle control test initial flags = 3
+[user:KimiWdmLife] windows driver cookie setup result = 0
+[user:KimiWdmLife] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmLife] windows-driver-compat: endpoint request service active
+[user:win-wdm-life] windows WDM lifecycle client: OPEN 1 PASS
+[user:win-wdm-life] windows WDM lifecycle client: ECHO IOCTL PASS
+[user:win-wdm-life] windows WDM lifecycle client extension bytes = 24
+[user:win-wdm-life] windows WDM lifecycle client: short IOCTL rejection PASS
+[user:win-wdm-life] windows WDM lifecycle client: unknown IOCTL rejection PASS
+[user:win-wdm-life] windows WDM lifecycle client: IOCTL PASS
+[user:win-wdm-life] windows WDM lifecycle client: session left open
+[user:Null] windows-driver-compat: DriverEntry completed; guest isolated
+[user:Null] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for KimiWdmLife (id 65030)
+[user:windows-driver-stop-test] windows WDM lifecycle control test: STOP accepted
+[user:KimiWdmLife] windows-driver-compat: manager requested orderly stop
+[user:KimiWdmLife] windows-driver-compat: DriverUnload starting
+[user:KimiWdmLife] windows-driver-compat: DriverUnload completed
+[user:win-wdm-life] windows WDM lifecycle client: old session invalidated
+[user:KimiWdmLife] windows-driver-compat: orderly stop completed
+[user:KimiWdmLife] windows driver runner exit status = 0
+driver-manager: started manifest 65030 (KimiWdmLife)
+[user:windows-driver-stop-test] windows WDM lifecycle control test: RESTART accepted
+[user:windows-driver-stop-test] windows WDM lifecycle control test restart flags = 3
+[user:KimiWdmLife] windows driver cookie setup result = 0
+[user:KimiWdmLife] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiWdmLife] windows-driver-compat: endpoint request service active
+[user:win-wdm-life] windows WDM lifecycle client: restart IOCTL PASS
+[user:win-wdm-life] windows WDM lifecycle client: PASS
+[user:windows-driver-stop-test] windows WDM lifecycle control test: PASS
+Windows WDM lifecycle QEMU PASS

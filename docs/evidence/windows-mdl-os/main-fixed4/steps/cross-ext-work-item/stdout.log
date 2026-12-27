@@ -1,0 +1,355 @@
+Built wdm_extwi: SHA-256 cc1e824c698f3ab770888f6450cfb2a709236b3bd8febfc4339dcafc070bb88d
+Built wdm_extwi_neg1: SHA-256 ddeffc38ac97023758ddd3202aef490caca47c75a03083d9f353498d4481806c
+Built wdm_extwi_neg2: SHA-256 653ba826d4445ba87acf337096bcc912f5b01f2ed55aa4ff1bbf327df548c2a8
+Built wdm_extwi_neg3: SHA-256 55bb60fc6d34047de47e3b26616d6de6d11bf424ed748434db3a2e251e56dc13
+Built wdm_extwi_neg4: SHA-256 b6fc4e3b3bb7e66f82eb246a162d9ccd07d695258b41f6bed9ad7ec4fff8ab43
+Built wdm_extwi_neg5: SHA-256 c60a7ac1a4ce370eda0ddd1ac0123712a0e1fe8a3a29b275cfc0fa4ac80cd2dc
+Built wdm_extwi_neg6: SHA-256 eb51754108bed5f4756bffa429c7cd849a294c4ec8c1d0400afee9b25cc7d3be
+Built wdm_extwi_neg7: SHA-256 d95f6cbdbf5afa5e16953b250bf82c05d310bae61d6eb71abf0cf43d5ab63ab3
+Built wdm_extwi_neg8: SHA-256 3bad46499a078d90ddb4697dc5a8f74ce4eb0d47a202eb0f3d0080e882dd7e41
+Built wdm_extwi_neg9: SHA-256 38d5ac2eb6d39912692e1d793dff2aff626c2c6a78468b7ea39785dcbb4b22a1
+Built wdm_extwi_neg10: SHA-256 cdeb69e1514147671e42873cb8d6de356b3419f28e9be855a0bb6cfcde9a2bef
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-pos\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-pos\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-pos\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-pos\driver-module-0000feec-cc1e824c698f3ab770888f6450cfb2a709236b3bd8febfc4339dcafc070bb88d.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-pos\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\positive\extwi-client.manifest: 240 bytes
+hashed and verified 37 Limine boot paths
+label: positive run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\positive
+bad=False missing=0 orderErr=
+[user:windows-driver-stop-test] windows real driver control test: starting
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:win-ext-work-item] windows ExtWI client: starting
+[user:KimiExtWI] windows driver cookie setup result = 0
+[user:KimiExtWI] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiExtWI] windows-driver-compat: endpoint request service active
+[user:win-ext-work-item] windows ExtWI boot IoEx PASSIVE 3-arg drain PASS
+[user:win-ext-work-item] windows ExtWI IOCTL queue-returned-before-callback PASS
+[user:win-ext-work-item] windows ExtWI embedded IoQueueWorkItemEx PASS
+[user:win-ext-work-item] windows ExtWI ExQueueWorkItem Critical/Delayed 1-arg PASS
+[user:win-ext-work-item] windows ExtWI pool WQI self-ExFreePool PASS
+[user:win-ext-work-item] windows ExtWI bad ioctl status = 3221225488
+[user:win-ext-work-item] windows ExtWI client: initial phase PASS
+driver-manager: orderly stop requested for KimiExtWI (id 65260)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:KimiExtWI] windows-driver-compat: manager requested orderly stop
+[user:KimiExtWI] windows-driver-compat: DriverUnload starting
+[user:KimiExtWI] windows-driver-compat: DriverUnload completed
+[user:KimiExtWI] windows-driver-compat: orderly stop completed
+[user:KimiExtWI] windows driver runner exit status = 0
+driver-manager: started manifest 65260 (KimiExtWI)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:KimiExtWI] windows driver cookie setup result = 0
+[user:KimiExtWI] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiExtWI] windows-driver-compat: endpoint request service active
+[user:win-ext-work-item] windows ExtWI boot IoEx PASSIVE 3-arg drain PASS
+[user:win-ext-work-item] windows ExtWI IOCTL queue-returned-before-callback PASS
+[user:win-ext-work-item] windows ExtWI embedded IoQueueWorkItemEx PASS
+[user:win-ext-work-item] windows ExtWI ExQueueWorkItem Critical/Delayed 1-arg PASS
+[user:win-ext-work-item] windows ExtWI pool WQI self-ExFreePool PASS
+[user:win-ext-work-item] windows ExtWI test: post-restart IOCTL PASS
+[user:win-ext-work-item] windows ExtWI client: PASS
+[user:windows-driver-stop-test] windows real driver control test: PASS
+Windows ExtWI positive QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg1\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg1\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg1\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg1\driver-module-0000fef6-ddeffc38ac97023758ddd3202aef490caca47c75a03083d9f353498d4481806c.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg1\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg1-ioex-queue-type run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg1-ioex-queue-type
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN1] windows driver cookie setup result = 0
+[user:KimiExtN1] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN1] windows driver guest RIP = 24632
+[user:KimiExtN1] windows driver guest fault = 7
+[user:KimiExtN1] windows driver entry NTSTATUS = 0
+[user:KimiExtN1] windows StorPortInitialize rejection = 0
+[user:KimiExtN1] StorPortInitialize reject reason = 0
+[user:KimiExtN1] StorPortInitialize feature flags = 0
+[user:KimiExtN1] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN1] StorPortInitialize ext sizes = 0
+[user:KimiExtN1] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN1] windows driver guest state = 6
+[user:KimiExtN1] windows driver runner exit status = 9
+Windows ExtWI IoQueueWorkItemEx non-Delayed QueueType negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg2\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg2\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg2\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg2\driver-module-0000fef7-653ba826d4445ba87acf337096bcc912f5b01f2ed55aa4ff1bbf327df548c2a8.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg2\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg2-ex-hypercritical run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg2-ex-hypercritical
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN2] windows driver cookie setup result = 0
+[user:KimiExtN2] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN2] windows driver guest RIP = 24590
+[user:KimiExtN2] windows driver guest fault = 7
+[user:KimiExtN2] windows driver entry NTSTATUS = 0
+[user:KimiExtN2] windows StorPortInitialize rejection = 0
+[user:KimiExtN2] StorPortInitialize reject reason = 0
+[user:KimiExtN2] StorPortInitialize feature flags = 0
+[user:KimiExtN2] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN2] StorPortInitialize ext sizes = 0
+[user:KimiExtN2] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN2] windows driver guest state = 6
+[user:KimiExtN2] windows driver runner exit status = 9
+Windows ExtWI ExQueueWorkItem HyperCritical QueueType negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg3\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg3\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg3\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg3\driver-module-0000fef8-55bb60fc6d34047de47e3b26616d6de6d11bf424ed748434db3a2e251e56dc13.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg3\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg3-ex-double-queue run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg3-ex-double-queue
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN3] windows driver cookie setup result = 0
+[user:KimiExtN3] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN3] windows driver guest RIP = 24590
+[user:KimiExtN3] windows driver guest fault = 7
+[user:KimiExtN3] windows driver entry NTSTATUS = 0
+[user:KimiExtN3] windows StorPortInitialize rejection = 0
+[user:KimiExtN3] StorPortInitialize reject reason = 0
+[user:KimiExtN3] StorPortInitialize feature flags = 0
+[user:KimiExtN3] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN3] StorPortInitialize ext sizes = 0
+[user:KimiExtN3] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN3] windows driver guest state = 6
+[user:KimiExtN3] windows driver runner exit status = 9
+Windows ExtWI duplicate ExQueueWorkItem negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg4\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg4\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg4\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg4\driver-module-0000fef9-b6fc4e3b3bb7e66f82eb246a162d9ccd07d695258b41f6bed9ad7ec4fff8ab43.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg4\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg4-ioex-bad-cb run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg4-ioex-bad-cb
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN4] windows driver cookie setup result = 0
+[user:KimiExtN4] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN4] windows driver guest RIP = 24632
+[user:KimiExtN4] windows driver guest fault = 7
+[user:KimiExtN4] windows driver entry NTSTATUS = 0
+[user:KimiExtN4] windows StorPortInitialize rejection = 0
+[user:KimiExtN4] StorPortInitialize reject reason = 0
+[user:KimiExtN4] StorPortInitialize feature flags = 0
+[user:KimiExtN4] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN4] StorPortInitialize ext sizes = 0
+[user:KimiExtN4] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN4] windows driver guest state = 6
+[user:KimiExtN4] windows driver runner exit status = 9
+Windows ExtWI IoQueueWorkItemEx bad callback negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg5\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg5\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg5\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg5\driver-module-0000fefa-c60a7ac1a4ce370eda0ddd1ac0123712a0e1fe8a3a29b275cfc0fa4ac80cd2dc.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg5\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg5-wqi-bad-routine run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg5-wqi-bad-routine
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN5] windows driver cookie setup result = 0
+[user:KimiExtN5] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN5] windows driver guest RIP = 24590
+[user:KimiExtN5] windows driver guest fault = 7
+[user:KimiExtN5] windows driver entry NTSTATUS = 0
+[user:KimiExtN5] windows StorPortInitialize rejection = 0
+[user:KimiExtN5] StorPortInitialize reject reason = 0
+[user:KimiExtN5] StorPortInitialize feature flags = 0
+[user:KimiExtN5] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN5] StorPortInitialize ext sizes = 0
+[user:KimiExtN5] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN5] windows driver guest state = 6
+[user:KimiExtN5] windows driver runner exit status = 9
+Windows ExtWI WORK_QUEUE_ITEM bad WorkerRoutine negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg6\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg6\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg6\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg6\driver-module-0000fefb-eb51754108bed5f4756bffa429c7cd849a294c4ec8c1d0400afee9b25cc7d3be.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg6\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg6-plain-on-ex-wqi run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg6-plain-on-ex-wqi
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN6] windows driver cookie setup result = 0
+[user:KimiExtN6] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN6] windows driver guest RIP = 24632
+[user:KimiExtN6] windows driver guest fault = 7
+[user:KimiExtN6] windows driver entry NTSTATUS = 0
+[user:KimiExtN6] windows StorPortInitialize rejection = 0
+[user:KimiExtN6] StorPortInitialize reject reason = 0
+[user:KimiExtN6] StorPortInitialize feature flags = 0
+[user:KimiExtN6] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN6] StorPortInitialize ext sizes = 0
+[user:KimiExtN6] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN6] windows driver guest state = 6
+[user:KimiExtN6] windows driver runner exit status = 9
+Windows ExtWI plain IoQueueWorkItem on Ex WQI negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg7\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg7\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg7\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg7\driver-module-0000fefc-d95f6cbdbf5afa5e16953b250bf82c05d310bae61d6eb71abf0cf43d5ab63ab3.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg7\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg7-static-wqi run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg7-static-wqi
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN7] windows driver cookie setup result = 0
+[user:KimiExtN7] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN7] windows driver guest RIP = 24590
+[user:KimiExtN7] windows driver guest fault = 7
+[user:KimiExtN7] windows driver entry NTSTATUS = 0
+[user:KimiExtN7] windows StorPortInitialize rejection = 0
+[user:KimiExtN7] StorPortInitialize reject reason = 0
+[user:KimiExtN7] StorPortInitialize feature flags = 0
+[user:KimiExtN7] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN7] StorPortInitialize ext sizes = 0
+[user:KimiExtN7] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN7] windows driver guest state = 6
+[user:KimiExtN7] windows driver runner exit status = 9
+Windows ExtWI static non-pool WORK_QUEUE_ITEM negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg8\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg8\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg8\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg8\driver-module-0000fefd-3bad46499a078d90ddb4697dc5a8f74ce4eb0d47a202eb0f3d0080e882dd7e41.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg8\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg8-ioex-on-ex-wqi run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg8-ioex-on-ex-wqi
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN8] windows driver cookie setup result = 0
+[user:KimiExtN8] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN8] windows driver guest RIP = 24632
+[user:KimiExtN8] windows driver guest fault = 7
+[user:KimiExtN8] windows driver entry NTSTATUS = 0
+[user:KimiExtN8] windows StorPortInitialize rejection = 0
+[user:KimiExtN8] StorPortInitialize reject reason = 0
+[user:KimiExtN8] StorPortInitialize feature flags = 0
+[user:KimiExtN8] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN8] StorPortInitialize ext sizes = 0
+[user:KimiExtN8] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN8] windows driver guest state = 6
+[user:KimiExtN8] windows driver runner exit status = 9
+Windows ExtWI IoQueueWorkItemEx on Ex WQI negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg9\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg9\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg9\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg9\driver-module-0000fefe-38d5ac2eb6d39912692e1d793dff2aff626c2c6a78468b7ea39785dcbb4b22a1.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg9\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg9-ex-on-io-handle run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg9-ex-on-io-handle
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN9] windows driver cookie setup result = 0
+[user:KimiExtN9] windows-driver-compat: DriverEntry execution failed
+[user:KimiExtN9] windows driver guest RIP = 24590
+[user:KimiExtN9] windows driver guest fault = 7
+[user:KimiExtN9] windows driver entry NTSTATUS = 0
+[user:KimiExtN9] windows StorPortInitialize rejection = 0
+[user:KimiExtN9] StorPortInitialize reject reason = 0
+[user:KimiExtN9] StorPortInitialize feature flags = 0
+[user:KimiExtN9] StorPortInitialize SRB/address flags = 0
+[user:KimiExtN9] StorPortInitialize ext sizes = 0
+[user:KimiExtN9] StorPortInitialize access/map/booleans = 0
+[user:KimiExtN9] windows driver guest state = 6
+[user:KimiExtN9] windows driver runner exit status = 9
+Windows ExtWI ExQueueWorkItem on Io work item handle negative QEMU PASS
+C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg10\extwi.manifest: 272 bytes
+Built Windows NT ABI guest: 10.0.26100.9974
+Built per-driver Windows DBT runner: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg10\extwi-runner.elf
+Built bounded driver manifest: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg10\extwi.manifest
+Staged external .sys module image: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg10\driver-module-0000feff-cdeb69e1514147671e42873cb8d6de356b3419f28e9be855a0bb6cfcde9a2bef.sys
+Staging metadata: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\pkg-neg10\extwi-runner.staging.json
+Runner loadable memory: 2700810 bytes
+Guest code runs in Ring 3 with RW/NX guest memory. Only registered NT base, pool, serialized single-vCPU spinlock/IRQL, named/unnamed guest-local device objects (no global NT namespace), and profile-bound Storport PCI/BAR/stall imports are available; the endpoint handles bounded synchronous discovery/open/close/buffered-control RPC inside the guest.
+No hardware capability is delegated; MMIO, DMA and interrupts are unavailable. PnP may use a synthetic guest PDO with no hardware resources.
+hashed and verified 34 Limine boot paths
+label: neg10-cb-double-queue run dir: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\ext-work-item\20261225-193334-362\neg10-cb-double-queue
+bad=False missing=0 orderErr=
+driver-manager: started manifest 1 (uart-echo)
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+M9-OK
+M10 driver isolation active
+[user:KimiExtN10] windows driver cookie setup result = 0
+[user:KimiExtN10] windows-driver-compat: DriverEntry completed; guest isolated
+[user:KimiExtN10] windows-driver-compat: endpoint request service active
+[user:KimiExtN10] WorkItem callback failed guest fault = 7
+[user:KimiExtN10] WorkItem callback failed IRQL = 0
+[user:KimiExtN10] windows-driver-compat: work item drain failed
+[user:KimiExtN10] windows driver runner exit status = 44
+Windows ExtWI callback duplicate queue negative QEMU PASS

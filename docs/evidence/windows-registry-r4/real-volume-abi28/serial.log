@@ -1,0 +1,334 @@
+[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01H[2J[01;01H[=3h[2J[01;01HBdsDxe: loading Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+BdsDxe: starting Boot0001 "UEFI QEMU HARDDISK QM00001 " from PciRoot(0x0)/Pci(0x1F,0x2)/Sata(0x0,0xFFFF,0x0)
+[01;01H[01;01H=== kernel m0 (c) : boot ===
+pci early legacy quiescence: 6 functions, 0 failures
+bootloader: Limine 12.11.1
+hhdm offset: ffff800000000000
+kernel: phys 393a7000 virt ffffffff80000000
+display: reserved 1 boot framebuffer range(s) before allocation
+madt iso: bus 0 irq 0 -> gsi 2 flags 0
+madt iso: bus 0 irq 5 -> gsi 5 flags d
+madt iso: bus 0 irq 9 -> gsi 9 flags d
+madt iso: bus 0 irq 10 -> gsi 10 flags d
+madt iso: bus 0 irq 11 -> gsi 11 flags d
+display: RGB framebuffer ready (1280 x 800, 1280 pixels/row)
+Windows PE forwarded-export parse/resolve/depth PASS
+Windows PE ordinal-zero import PASS
+Windows PE32+ DLL/named+ordinal-imports/IAT/ASLR/W^X/reclaim PASS
+pci: MCFG validated 1 regions; 0 nonzero-segment regions are read-only
+pci: reachable topology verified after MCFG quiescence
+display: framebuffer range 80000000+4096000 is uniquely contained by PCI 00:01.0 BAR0 range 80000000+16777216; this does not prove active scanout ownership
+gpu: discovered other PCI 00:01.0 1234:1111 sub=1af4:1100 class=030000 rev=02 hdr=00 (no native driver binding)
+gpu:   firmware BAR0 MMIO 0x80000000 prefetchable
+gpu:   firmware BAR2 MMIO 0x81085000
+iommu: unavailable; PCI bus mastering will remain disabled
+memory map: 103 entries
+  [ 0] 0000000000000000 - 0000000000001000         4 KiB  usable
+  [ 1] 0000000000001000 - 0000000000002000         4 KiB  bootloader-reclaimable
+  [ 2] 0000000000002000 - 0000000000087000       532 KiB  usable
+  [ 3] 0000000000087000 - 0000000000088000         4 KiB  bootloader-reclaimable
+  [ 4] 0000000000088000 - 00000000000a0000        96 KiB  usable
+  [ 5] 0000000000100000 - 0000000000800000      7168 KiB  usable
+  [ 6] 0000000000800000 - 0000000000808000        32 KiB  acpi-nvs
+  [ 7] 0000000000808000 - 000000000080b000        12 KiB  usable
+  [ 8] 000000000080b000 - 000000000080c000         4 KiB  acpi-nvs
+  [ 9] 000000000080c000 - 0000000000811000        20 KiB  usable
+  [10] 0000000000811000 - 0000000000900000       956 KiB  acpi-nvs
+  [11] 0000000000900000 - 0000000001780000     14848 KiB  bootloader-reclaimable
+  [12] 0000000001780000 - 00000000368d9000    869732 KiB  usable
+  [13] 00000000368d9000 - 00000000369fd000      1168 KiB  bootloader-reclaimable
+  [14] 00000000369fd000 - 0000000036a00000        12 KiB  kernel-and-modules
+  [15] 0000000036a00000 - 0000000036a02000         8 KiB  bootloader-reclaimable
+  [16] 0000000036a02000 - 0000000036a10000        56 KiB  kernel-and-modules
+  [17] 0000000036a10000 - 0000000036a12000         8 KiB  bootloader-reclaimable
+  [18] 0000000036a12000 - 0000000036a13000         4 KiB  kernel-and-modules
+  [19] 0000000036a13000 - 0000000036a15000         8 KiB  bootloader-reclaimable
+  [20] 0000000036a15000 - 0000000036a70000       364 KiB  kernel-and-modules
+  [21] 0000000036a70000 - 0000000036a72000         8 KiB  bootloader-reclaimable
+  [22] 0000000036a72000 - 0000000036a73000         4 KiB  kernel-and-modules
+  [23] 0000000036a73000 - 0000000036a75000         8 KiB  bootloader-reclaimable
+  [24] 0000000036a75000 - 0000000036a78000        12 KiB  kernel-and-modules
+  [25] 0000000036a78000 - 0000000036a7a000         8 KiB  bootloader-reclaimable
+  [26] 0000000036a7a000 - 0000000036a7e000        16 KiB  kernel-and-modules
+  [27] 0000000036a7e000 - 0000000036a80000         8 KiB  bootloader-reclaimable
+  [28] 0000000036a80000 - 0000000036a82000         8 KiB  kernel-and-modules
+  [29] 0000000036a82000 - 0000000036a84000         8 KiB  bootloader-reclaimable
+  [30] 0000000036a84000 - 0000000036a87000        12 KiB  kernel-and-modules
+  [31] 0000000036a87000 - 0000000036a89000         8 KiB  bootloader-reclaimable
+  [32] 0000000036a89000 - 0000000036a8a000         4 KiB  kernel-and-modules
+  [33] 0000000036a8a000 - 0000000036a8c000         8 KiB  bootloader-reclaimable
+  [34] 0000000036a8c000 - 0000000036ac2000       216 KiB  kernel-and-modules
+  [35] 0000000036ac2000 - 0000000036ac4000         8 KiB  bootloader-reclaimable
+  [36] 0000000036ac4000 - 0000000036b17000       332 KiB  kernel-and-modules
+  [37] 0000000036b17000 - 0000000036b19000         8 KiB  bootloader-reclaimable
+  [38] 0000000036b19000 - 0000000036bf1000       864 KiB  kernel-and-modules
+  [39] 0000000036bf1000 - 0000000036bf3000         8 KiB  bootloader-reclaimable
+  [40] 0000000036bf3000 - 0000000036ccb000       864 KiB  kernel-and-modules
+  [41] 0000000036ccb000 - 0000000036ccd000         8 KiB  bootloader-reclaimable
+  [42] 0000000036ccd000 - 00000000380cf000     20488 KiB  kernel-and-modules
+  [43] 00000000380cf000 - 00000000380d3000        16 KiB  bootloader-reclaimable
+  [44] 00000000380d3000 - 000000003820c000      1252 KiB  kernel-and-modules
+  [45] 000000003820c000 - 000000003820e000         8 KiB  bootloader-reclaimable
+  [46] 000000003820e000 - 000000003820f000         4 KiB  kernel-and-modules
+  [47] 000000003820f000 - 0000000038211000         8 KiB  bootloader-reclaimable
+  [48] 0000000038211000 - 0000000038212000         4 KiB  kernel-and-modules
+  [49] 0000000038212000 - 0000000038214000         8 KiB  bootloader-reclaimable
+  [50] 0000000038214000 - 000000003838f000      1516 KiB  kernel-and-modules
+  [51] 000000003838f000 - 0000000038391000         8 KiB  bootloader-reclaimable
+  [52] 0000000038391000 - 0000000038396000        20 KiB  kernel-and-modules
+  [53] 0000000038396000 - 0000000038398000         8 KiB  bootloader-reclaimable
+  [54] 0000000038398000 - 0000000038399000         4 KiB  kernel-and-modules
+  [55] 0000000038399000 - 000000003839b000         8 KiB  bootloader-reclaimable
+  [56] 000000003839b000 - 000000003839c000         4 KiB  kernel-and-modules
+  [57] 000000003839c000 - 000000003839d000         4 KiB  bootloader-reclaimable
+  [58] 000000003839d000 - 0000000038ede000     11524 KiB  kernel-and-modules
+  [59] 0000000038ede000 - 0000000038ee1000        12 KiB  bootloader-reclaimable
+  [60] 0000000038ee1000 - 0000000039000000      1148 KiB  kernel-and-modules
+  [61] 0000000039000000 - 0000000039002000         8 KiB  bootloader-reclaimable
+  [62] 0000000039002000 - 0000000039003000         4 KiB  kernel-and-modules
+  [63] 0000000039003000 - 0000000039005000         8 KiB  bootloader-reclaimable
+  [64] 0000000039005000 - 0000000039009000        16 KiB  kernel-and-modules
+  [65] 0000000039009000 - 000000003900b000         8 KiB  bootloader-reclaimable
+  [66] 000000003900b000 - 000000003920b000      2048 KiB  kernel-and-modules
+  [67] 000000003920b000 - 000000003920d000         8 KiB  bootloader-reclaimable
+  [68] 000000003920d000 - 0000000039375000      1440 KiB  kernel-and-modules
+  [69] 0000000039375000 - 0000000039377000         8 KiB  bootloader-reclaimable
+  [70] 0000000039377000 - 000000003937a000        12 KiB  kernel-and-modules
+  [71] 000000003937a000 - 000000003937c000         8 KiB  bootloader-reclaimable
+  [72] 000000003937c000 - 0000000039384000        32 KiB  kernel-and-modules
+  [73] 0000000039384000 - 0000000039386000         8 KiB  bootloader-reclaimable
+  [74] 0000000039386000 - 000000003938a000        16 KiB  kernel-and-modules
+  [75] 000000003938a000 - 000000003938c000         8 KiB  bootloader-reclaimable
+  [76] 000000003938c000 - 0000000039391000        20 KiB  kernel-and-modules
+  [77] 0000000039391000 - 0000000039393000         8 KiB  bootloader-reclaimable
+  [78] 0000000039393000 - 0000000039399000        24 KiB  kernel-and-modules
+  [79] 0000000039399000 - 00000000393a7000        56 KiB  bootloader-reclaimable
+  [80] 00000000393a7000 - 0000000039a4e000      6812 KiB  kernel-and-modules
+  [81] 0000000039a4e000 - 0000000039c3c000      1976 KiB  bootloader-reclaimable
+  [82] 0000000039c3c000 - 000000003bb3c000     31744 KiB  usable
+  [83] 000000003bb3c000 - 000000003bb5d000       132 KiB  bootloader-reclaimable
+  [84] 000000003bb5d000 - 000000003dc54000     33756 KiB  usable
+  [85] 000000003dc54000 - 000000003ea2e000     14184 KiB  bootloader-reclaimable
+  [86] 000000003ea2e000 - 000000003eaef000       772 KiB  mapped-reserved
+  [87] 000000003eaef000 - 000000003f4ed000     10232 KiB  bootloader-reclaimable
+  [88] 000000003f4ed000 - 000000003f6ed000      2048 KiB  mapped-reserved
+  [89] 000000003f6ed000 - 000000003f76d000       512 KiB  reserved
+  [90] 000000003f76d000 - 000000003f77f000        72 KiB  acpi-reclaimable
+  [91] 000000003f77f000 - 000000003f7ff000       512 KiB  acpi-nvs
+  [92] 000000003f7ff000 - 000000003fe15000      6232 KiB  bootloader-reclaimable
+  [93] 000000003fe15000 - 000000003fe16000         4 KiB  usable
+  [94] 000000003fe16000 - 000000003fe80000       424 KiB  bootloader-reclaimable
+  [95] 000000003fe80000 - 000000003fe84000        16 KiB  reserved
+  [96] 000000003fe84000 - 000000003fe86000         8 KiB  acpi-nvs
+  [97] 000000003fe86000 - 000000003fedc000       344 KiB  bootloader-reclaimable
+  [98] 000000003fedc000 - 000000003ff60000       528 KiB  mapped-reserved
+  [99] 000000003ff60000 - 0000000040000000       640 KiB  acpi-nvs
+  [100] 0000000080000000 - 00000000803e8000      4000 KiB  framebuffer
+  [101] 00000000e0000000 - 00000000f0000000    262144 KiB  reserved
+  [102] 000000fd00000000 - 0000010000000000  12582912 KiB  reserved
+usable memory: 920 MiB
+M0-OK
+pmm: 855 / 235767 pages used
+pmm alloc/free ok: 3b9000 3ba000 3b9000
+heap ok: sum 332833500
+M1-OK
+gdt + tss loaded (bsp)
+idt loaded
+kernel breakpoint on cpu0 in thread ? (id 0)
+breakpoint survived
+madt: lapic fee00000, ioapic fec00000, 4 cpus
+lapic timer: ~62901800 ticks/s
+clock: realtime initialized from CMOS RTC (UTC assumed)
+ioapic at fec00000: version 20, 24 redirection entries (all masked)
+input: i8042 keyboard polling initialized (set-1 translation)
+10 timer ticks received (100 Hz)
+M2-OK
+CherryUSB OSAL sem/mutex/mqueue wakeup PASS
+bootdisk: module fs:fat-demo registered (size=1474560 phys=3e9000)
+storage: FatFs FAT12 RAM boot volume mounted at /
+storage: FatFs VFS timestamp/attribute PASS
+bootdisk: module fs:ext-demo registered (size=2097152 phys=551000)
+storage: lwext4 ext volume mounted read-write on RAM at /ext
+storage: boot FAT volume mounted at /ext/fat
+storage: lwext4 VFS create/write/sync/read/unlink PASS
+storage: immutable mlibc runtime modules mounted at /lib
+ACPI: RSDP 0x000000003F77E014 000024 (v02 BOCHS )
+ACPI: XSDT 0x000000003F77D0E8 000054 (v01 BOCHS  BXPC     00000001      01000013)
+ACPI: FACP 0x000000003F779000 0000F4 (v03 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: DSDT 0x000000003F77A000 002232 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: FACS 0x000000003F7DD000 000040
+ACPI: APIC 0x000000003F778000 000090 (v03 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: HPET 0x000000003F777000 000038 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: MCFG 0x000000003F776000 00003C (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: WAET 0x000000003F775000 000028 (v01 BOCHS  BXPC     00000001 BXPC 00000001)
+ACPI: BGRT 0x000000003F774000 000038 (v01 INTEL  EDK2     00000002      01000013)
+Module-level evaluation   :  (Definition Block level)
+Module-level complete     :  (Definition Block level)
+
+ACPI table initialization:
+Table [DSDT: BXPC    ] (id 01) -  271 Objects with  36 Devices,   7 Regions,   80 Methods (24/56/9 Serial/Non/Cvt)
+ACPI: 1 ACPI AML tables successfully acquired and loaded
+Final data object initialization: Namespace contains 280 (0x118) objects
+ evxfevnt-0065 Enable                : System is already in ACPI mode
+Initializing General Purpose Events (GPEs):
+    Initialized GPE 00 to 3F [_GPE] 8 regs on interrupt 0x9 (SCI)
+Initializing Device/Processor/Thermal objects and executing _INI/_STA methods:
+    Executed 0 _INI methods requiring 0 _STA executions (examined 42 objects)
+acpica: tables, SCI event routing, and namespace objects initialized
+[cpu3] online (lapic id 3)
+[cpu2] online (lapic id 2)
+[cpu1] online (lapic id 1)
+smp: 4 cpu(s) online
+USER FAULT general protection error=0: terminating group 7 after driver-portio-deny-selftest (id 7) rip=400006
+driver isolation unauthorized port-I/O group teardown PASS
+compat32: 32-bit ring3 entry/int0x80/iret PASS (pid=8 cs=23 ss=2b ds=2b cf=1 sp=600000)
+compat32: set_thread_area/get_thread_area FS TLS PASS (entry=12 sel=63 base=500000 fs:[0]=11223344)
+compat: arch_prctl ARCH_SET_GS/GET_GS + ARCH_SET_FS/GET_FS + 64-bit SYSRET PASS (base=500000 gs:[0]=11223344 fs:[0]=11223344)
+linux mmap noreplace miss: stage=address bytes=4096 hint=1000000000 flags=100022 pages=1 regions=1 mapped_pages=0 brk_pages=0 global_pages=3 pmm_used=1855 pmm_total=235767 errno=17
+linux mmap noreplace miss: stage=address bytes=4096 hint=2000000000 flags=100022 pages=1 regions=5 mapped_pages=4 brk_pages=0 global_pages=7 pmm_used=1863 pmm_total=235767 errno=17
+linux mmap noreplace miss: stage=address bytes=4096 hint=400000 flags=100022 pages=1 regions=4 mapped_pages=4 brk_pages=0 global_pages=7 pmm_used=1863 pmm_total=235767 errno=17
+linux layout: lazy PROT_NONE/MAP_NORESERVE reservation PASS (base=1000000000 bytes=67ef0000)
+linux layout: MAP_FIXED_NOREPLACE EEXIST-on-collision/free-map PASS
+linux layout: MAP_FIXED commit/mprotect/munmap of lazy reservation PASS
+Windows PE EXE->DLL ring3 call/result/reclaim PASS
+Windows PE -> msvcrt -> kernel32 malloc/free/string ABI PASS
+Win32 WriteFile import bridge PASS
+Win32 GetFileAttributesW/CreateFileW/ReadFile/CloseHandle bridge PASS
+Win32 ANSI GetCommandLineA/GetFileAttributesA/CreateFileA bridge PASS
+Win32 environment GetEnvironmentVariableA/W bridge PASS
+Win32 CreateDirectoryA/W/RemoveDirectoryA/W bridge PASS
+Win32 startup information and ANSI environment strings bridge PASS
+Win32 performance counter and FILETIME bridge PASS
+driver isolation remote kill/IPI-ack/quiesce PASS
+storage: lwext4 two-worker file operation check PASS
+network: lwIP NO_SYS core and loopback service started
+ponger: got label 100 data 0
+pinger: ack 1100
+ponger: got label 101 data 1
+pinger: ack 1101
+ponger: got label 102 data 2
+pinger: ack 1102
+ponger: got label 103 data 3
+pinger: ack 1103
+ponger: got label 104 data 4
+pinger: ack 1104
+ipc ping-pong complete (rendezvous over capability handles)
+M3-OK
+root task image: 22936 bytes
+driver-manager: accepted boot manifest manifest:driver:uart-echo (id 1)
+driver-manager: accepted boot manifest manifest:driver:windows-real-volume (id 65070)
+storage: AHCI block driver unavailable; skipping /sata
+storage: VFS mount table sealed before user services
+[user:root] hello from ring 3
+[user:osapp-hello] Hello from an OS-native application
+echo service: got label 42 data0 c0ffee
+[user:root] reply label = 43
+[user:root] reply data0 = 12648431
+[user:root] ipc roundtrip cycles (2 syscalls + 2 ctx switches, qemu tcg) = 3028416
+[user:root] memobj map rc = 0
+irq_bind: line 0 (gsi 2) -> vector 48, endpoint 0xffff8000001749a0
+irq_dispatch: first interrupt on line 0
+[user:root] irq bind rc = 0
+[user:root] irq message: line = 0
+Linux /dev/null contract: PASS
+echo service: memobj content deadbeefcafe (verified)
+[user:root] memobj ack label = 78
+[user:root] memobj unmap rc = 0
+[user:root] 2 MiB MemoryObject map/unmap PASS
+mlibc: dynamic Linux program entered through /lib/ld.so
+Linux x86-64 prctl compatibility: PASS
+gpu-output: no registered provider started; retaining firmware framebuffer
+[user:root] user framebuffer capability PASS
+[user:root] bad msg ptr rc (expect -1) = 18446744073709551615
+[user:root] bad str ptr rc (expect -1) = 18446744073709551615
+Linux x86-64 getcpu and robust-list compatibility: PASS
+[user:root] ep_call reply label = 201
+[user:root] ep_call roundtrip cycles (qemu tcg) = 1968310
+[user:irq-supervisor] driver exited; IRQ isolated, line = 0
+[user:irq-supervisor] driver thread id = 24
+[user:irq-supervisor] driver restart result = 18446744073709551615
+Linux x86-64 syscall + FatFs/lwext4 + Null.sys contract: PASS
+Linux execve argv/envp: PASS
+e1000: no supported, isolated, unreserved adapter
+e1000: no unreserved supported adapter; loopback only
+app-manager: launched org.os.system.input-method instance 1 (thread 32)
+driver-stop-test: launched with driver-control endpoint handle 0
+wayland: launched persistent system compositor
+wayland: persistent compositor owns framebuffer; skipping display demos
+root task completed its IPC round-trip
+M4-OK
+[user:windows-driver-stop-test] windows real driver control test: starting
+preemption ok: a 7273 -> 90072, b 6676 -> 7283
+M5-OK
+M6-OK
+driver-manager: started manifest 1 (uart-echo)
+[user:uart-echo] uart driver: starting (ring 3)
+irq_bind: line 3 (gsi 3) -> vector 51, endpoint 0xffff800000175640
+[user:uart-echo] uart driver: irq bind rc = 0
+[user:uart-echo] uart driver: lsr after tx = 97
+[user:uart-echo] uart driver: irq message, line = 3
+[user:uart-echo] uart driver: lsr = 97
+[user:uart-echo] uart driver: received byte = 90
+[user:uart-echo] uart driver: irq ack rc = 0
+echo service: uart driver reported success
+M7-OK
+M8-OK
+[user:irq-supervisor] driver exited; IRQ isolated, line = 3
+[user:irq-supervisor] driver thread id = 36
+driver-manager: restarted manifest 1 (uart-echo, attempt 1/3)
+[user:irq-supervisor] driver restart result = 0
+[user:uart-echo] uart driver: starting (ring 3)
+irq_bind: line 3 (gsi 3) -> vector 51, endpoint 0xffff800000175640
+[user:uart-echo] uart driver: irq bind rc = 0
+[user:uart-echo] uart driver: lsr after tx = 97
+[user:uart-echo] uart driver: irq message, line = 3
+[user:uart-echo] uart driver: lsr = 97
+[user:uart-echo] uart driver: received byte = 90
+[user:uart-echo] uart driver: irq ack rc = 0
+mlibc dynamic Linux main entered
+mlibc signalfd blocked SIGUSR1 poll/read PASS
+mlibc clock_nanosleep PASS
+Wayland compositor service: starting
+Wayland compositor service: display present ready
+Wayland server thread: initializing
+Wayland server: seat initialized
+mlibc nanosleep CLOCK_REALTIME relative PASS
+mlibc getdents64 + FatFs/lwext4 directories and fstat PASS
+mlibc relative openat + lwext4 read PASS
+mlibc getcwd/chdir/fchdir PASS
+mlibc FatFs/lwext4 create/write/fsync/read/rename/unlink PASS
+mlibc dynamic TLS PASS
+Wayland compositor service ready at /os-wayland-0 width=1280 height=800 pointer_x=0 pointer_y=0
+Wayland server: entering display event loop
+Wayland server: seat bound v1
+mlibc Linux socket + lwIP loopback PASS
+mlibc pthread + per-thread TLS PASS
+mlibc UDP sendto/recvfrom loopback PASS
+mlibc dynamic Linux program started, pid=27 tls=8
+mlibc printf API PASS
+mlibc fflush API PASS
+mlibc stdio API PASS
+mlibc printf/fflush returned
+mlibc: dynamic sample exited with status 0
+smp ok: spinners ran on 4 cpus (mask f)
+smp migration PASS: 8 switches
+smp pinned progress PASS: 4 CPUs, shared increments=41008054
+M9-OK
+linux x86-64 write/exit syscall slice completed
+M10 driver isolation active
+[user:volume] windows driver cookie setup result = 1
+[user:volume] windows-driver-compat: DriverEntry completed; guest isolated
+[user:volume] windows-driver-compat: endpoint request service active
+driver-manager: orderly stop requested for volume (id 65070)
+[user:windows-driver-stop-test] windows real driver control test: STOP accepted
+[user:volume] windows-driver-compat: manager requested orderly stop
+[user:volume] windows-driver-compat: DriverUnload starting
+[user:volume] windows-driver-compat: DriverUnload completed
+[user:volume] windows-driver-compat: orderly stop completed
+[user:volume] windows driver runner exit status = 0
+driver-manager: started manifest 65070 (volume)
+[user:windows-driver-stop-test] windows real driver control test: RESTART accepted
+[user:volume] windows driver cookie setup result = 1
+[user:volume] windows-driver-compat: DriverEntry completed; guest isolated
+[user:volume] windows-driver-compat: endpoint request service active
+[user:windows-driver-stop-test] windows real driver control test: PASS

@@ -1,0 +1,30 @@
+﻿source: tests/fixtures/windows_wdm_ansi_string_driver.c
+
+variant wdm_ansi audit: wdm_ansi.sys: 4 imports; 4 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlInitAnsiString: registered import; runtime semantics remain profile-limited
+variant wdm_ansi sha256: d8034133246bef600f6a0e4e7222740e5bff49d0c1413e70fd561c50b0bdb661
+
+variant wdm_ansi_neg1 audit: wdm_ansi_neg1.sys: 4 imports; 4 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlInitAnsiString: registered import; runtime semantics remain profile-limited
+variant wdm_ansi_neg1 sha256: 45536da947aa67b0d62634ada3a360038bfafc9ae5b1a1284e9659301029e960
+
+variant wdm_ansi_neg2 audit: wdm_ansi_neg2.sys: 4 imports; 4 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlInitAnsiString: registered import; runtime semantics remain profile-limited
+variant wdm_ansi_neg2 sha256: bdffcdea6680e0b633b8d6d0386f5c39279b1c3c74bb1315c7d1e79bf1e83f53
+
+variant wdm_ansi_neg3 audit: wdm_ansi_neg3.sys: 5 imports; 5 registered; 0 unsupported (nt_io_device_10_0_26100_9974)
+OK      ntoskrnl.exe!ExAllocatePool2: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoCreateDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IoDeleteDevice: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!IofCompleteRequest: registered import; runtime semantics remain profile-limited
+OK      ntoskrnl.exe!RtlInitAnsiString: registered import; runtime semantics remain profile-limited
+variant wdm_ansi_neg3 sha256: ec3568b193d33429cfc4ddc88807220d1762323606328f2c0e22ef6019429138

@@ -1,0 +1,16 @@
+run directory: C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\wdm-lifecycle\20261225-190611-204
+git HEAD: b4400b35565cf701687b1a1b982c232db60bed8d
+compiler: clang version 23.1.6 (https://github.com/llvm/llvm-project 5b10d2d74929eae78912771222c9855af97496f4) | Target: x86_64-pc-windows-msvc | Thread model: posix | InstalledDir: C:\Program Files\LLVM\bin | Build config: +alloc:rpmalloc
+staged SHA-256:
+  kernel.elf : a242bacf4392197dd1f95c6b0b8d12530e16c38d8b03eb29d9305f73f279b535
+  wdm-lifecycle-runner.elf : 1e7c8fe5cf59b36bf8fe9cfeb34f9132f0fabccd2681a0b779f6a6e27a06e411
+  wdm-lifecycle.manifest : 02244e43a9f723aafa353c56c69029c12da38ff0e5332cb691c15fd56a5eaf18
+  driver-module-0000fe06-3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284.sys : 3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284
+  windows-wdm-lifecycle-client.elf : 5156aa910e40c212bc2b539815ccfa783b8988b5d6153bfaec2f252e6faa1371
+  windows-wdm-lifecycle-client.manifest : 6e7c193d923c7bd94b558b8d6ce8c0c17dfb7873601ebc21f72fc8cdde9e2161
+  windows-wdm-lifecycle-control.elf : 903e7e1d298659e74e21c0db893558ca4df4d27a5cbdf5a859b7aede34899d94
+  driver-control-service.elf : 5ab06fa4842701b718bb9660feede454a1bc40b5f12d893d36df34addbf2279d
+fixture SHA-256: 3b516be5becc5f3f8f78593db567fb73b0c670dd243464c5962f0279df9b6284
+DDK headers: C:\mingw64\x86_64-w64-mingw32\include\ddk
+MinGW compiler: x86_64-w64-mingw32-gcc.exe (x86_64-win32-seh-rev0, Built by MinGW-Builds project) 15.1.0 | Copyright (C) 2025 Free Software Foundation, Inc. | This is free software; see the source for copying conditions.  There is NO | warranty; not even for MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. | 
+qemu command: C:\Program Files\qemu\qemu-system-x86_64.exe -machine q35 -m 1024 -smp 4 -accel tcg -drive if=pflash,format=raw,readonly=on,file=C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\ovmf.fd -drive format=raw,file=fat:rw:C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\wdm-lifecycle\20261225-190611-204\esp -serial file:C:\Users\scree\Desktop\os-kimi-win-r15\build\mdl-os-pack\runs\20261225-165534-404-fixed4-w600\cross\wdm-lifecycle\20261225-190611-204\serial.log -serial null -display none -no-reboot -no-shutdown

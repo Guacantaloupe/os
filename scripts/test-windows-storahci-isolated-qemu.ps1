@@ -3,6 +3,9 @@ param(
     [string]$KernelImage = 'build/x86-storahci-isolated-kernel/kernel.elf',
     [string]$DriverPath = 'C:/Windows/System32/drivers/storahci.sys',
     [switch]$WriteReadback,
+    # Explicit opt-in for layered tests on local 10.0.26100.10248 StorAHCI.
+    # Results are never .9974 evidence. Default stays pinned to .9974 hash.
+    [switch]$Allow10248LayeredTest,
     [ValidateSet('tcg', 'whpx')][string]$Accel = 'tcg',
     [ValidateRange(30, 600)][int]$WaitSeconds = 180
 )
@@ -13,12 +16,18 @@ $base = (Resolve-Path -LiteralPath $BaseEsp).Path
 $kernel = (Resolve-Path -LiteralPath $KernelImage).Path
 $driver = (Resolve-Path -LiteralPath $DriverPath).Path
 $version = (Get-Item -LiteralPath $driver).VersionInfo.FileVersion
-if ($version -notmatch '^10\.0\.26100\.9974(?:\s|$)') {
-    throw "StorAHCI requires the 10.0.26100.9974 profile, got $version"
-}
 $hash = (Get-FileHash -LiteralPath $driver -Algorithm SHA256).Hash
-if ($hash -ne 'E7D3E11341DF38CB8169379C73510D1F4A88674CC6977BC86B2BC99620EE6A8D') {
-    throw 'StorAHCI does not match the verified 10.0.26100.9974 image.'
+$allow10248 = $Allow10248LayeredTest -and
+    ($version -match '^10\.0\.26100\.10248(?:\s|$)')
+if (-not $allow10248) {
+    if ($version -notmatch '^10\.0\.26100\.9974(?:\s|$)') {
+        throw "StorAHCI requires the 10.0.26100.9974 profile, got $version"
+    }
+    if ($hash -ne 'E7D3E11341DF38CB8169379C73510D1F4A88674CC6977BC86B2BC99620EE6A8D') {
+        throw 'StorAHCI does not match the verified 10.0.26100.9974 image.'
+    }
+} else {
+    Write-Output "WARNING: opt-in layered test on StorAHCI version=$version SHA-256=$hash (not 10.0.26100.9974 evidence)"
 }
 $run = [IO.Path]::GetFullPath("build/storahci-isolated-qemu/$([DateTime]::UtcNow.ToString('yyyyMMdd-HHmmss-fff'))")
 $boot = Join-Path $run 'boot'
@@ -80,9 +89,9 @@ if ($WriteReadback) {
         $fixture[1080] -ne 0x53 -or $fixture[1081] -ne 0xEF) {
         throw 'StorAHCI write test requires the 2 MiB ext2 fixture.'
     }
-    $bitmapBit = 2046U
-    $bitmapOffset = 3U * 1024U + [int]($bitmapBit -shr 3)
-    $mask = 1U -shl ([int]($bitmapBit -band 7U))
+    $bitmapBit = 2046
+    $bitmapOffset = (3 * 1024) + [int]($bitmapBit -shr 3)
+    $mask = 1 -shl ([int]($bitmapBit -band 7))
     if (($fixture[$bitmapOffset] -band $mask) -ne 0) {
         throw 'StorAHCI test LBA 4095 is allocated in the ext2 fixture.'
     }
