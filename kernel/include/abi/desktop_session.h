@@ -98,6 +98,8 @@ enum {
     OS_DESKTOP_OP_SET_PRIMARY_BUTTON = 63,
     OS_DESKTOP_OP_GET_DOUBLE_CLICK_TIME = 64,
     OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME = 65,
+    OS_DESKTOP_OP_GET_POINTER_STYLE = 66,
+    OS_DESKTOP_OP_SET_POINTER_STYLE = 67,
 };
 
 enum {
@@ -283,6 +285,13 @@ enum {
 };
 
 enum {
+    OS_DESKTOP_POINTER_STYLE_CLASSIC = 0,
+    OS_DESKTOP_POINTER_STYLE_INVERTED = 1,
+    OS_DESKTOP_POINTER_STYLE_DEFAULT = OS_DESKTOP_POINTER_STYLE_CLASSIC,
+    OS_DESKTOP_POINTER_STYLE_COUNT = 2,
+};
+
+enum {
     OS_DESKTOP_STATUS_OK = 0,
     OS_DESKTOP_STATUS_INVALID = 1,
     OS_DESKTOP_STATUS_STALE_SNAPSHOT = 2,
@@ -449,6 +458,8 @@ enum {
  *   SET_PRIMARY_BUTTON: data[1] = 0 left primary, 1 right primary
  *   GET_DOUBLE_CLICK_TIME: no remaining arguments, data[1] in milliseconds
  *   SET_DOUBLE_CLICK_TIME: data[1] = 250, 500, 750 or 1000 ms
+ *   GET_POINTER_STYLE: no remaining arguments
+ *   SET_POINTER_STYLE: data[1] = OS_DESKTOP_POINTER_STYLE_*
  *   GET_WINDOW_SNAP_DISTANCE: no arguments
  *   SET_WINDOW_SNAP_DISTANCE: data[1] = capture distance in pixels, 0 disables.
  *                            Settings only. Release distance is twice capture.

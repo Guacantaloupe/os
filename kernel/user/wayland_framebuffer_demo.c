@@ -135,10 +135,12 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_POINTER_PRIMARY_PREF_BIT 18U
 #define WL_DEMO_POINTER_SCROLL_PREF_SHIFT 19U
 #define WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT 27U
+#define WL_DEMO_POINTER_STYLE_PREF_SHIFT 29U
 #define WL_DEMO_POINTER_NEW_PREF_MASK \
     ((1U << WL_DEMO_POINTER_PRIMARY_PREF_BIT) | \
      (0xffU << WL_DEMO_POINTER_SCROLL_PREF_SHIFT) | \
      (0x3U << WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT))
+#define WL_DEMO_POINTER_STYLE_PREF_MASK (0x3U << WL_DEMO_POINTER_STYLE_PREF_SHIFT)
 #define WL_DEMO_DECORATION_BUTTON_WIDTH 46U
 #define WL_DEMO_DECORATION_GLYPH_SIZE 10U
 #define WL_DEMO_DECORATION_CAPTION_INACTIVE 0xff2b3038U
@@ -910,6 +912,7 @@ struct compositor_state {
     uint32_t pointer_scroll_speed_percent;
     uint32_t pointer_primary_button;
     uint32_t pointer_double_click_index;
+    uint32_t pointer_style;
     int32_t pointer_speed_remainder_x;
     int32_t pointer_speed_remainder_y;
     int pointer_settings_smoke_enabled;
@@ -6627,7 +6630,8 @@ static const os_classic_cursor_image_t *classic_cursor_for_shape(
 static void cursor_blend_classic_asset(
     uint32_t *scene_pixels, uint32_t width, uint32_t height,
     int32_t pointer_x, int32_t pointer_y,
-    const os_classic_cursor_image_t *cursor, uint32_t size_percent) {
+    const os_classic_cursor_image_t *cursor, uint32_t size_percent,
+    uint32_t pointer_style) {
     if (!scene_pixels || !cursor || !cursor->pixels) return;
     if (size_percent < OS_DESKTOP_CURSOR_SIZE_MIN_PERCENT ||
         size_percent > OS_DESKTOP_CURSOR_SIZE_MAX_PERCENT)
@@ -6657,6 +6661,8 @@ static void cursor_blend_classic_asset(
             uint32_t alpha = (alpha6 * 255U + 31U) / 63U;
             uint32_t gray = (encoded >> 6) == 0U ? 0U :
                 (encoded >> 6) == 1U ? 128U : 255U;
+            if (pointer_style == OS_DESKTOP_POINTER_STYLE_INVERTED)
+                gray = 255U - gray;
             uint32_t below = scene_pixels[
                 (size_t)dst_y * width + (size_t)dst_x];
             uint32_t inverse = 255U - alpha;
@@ -6680,7 +6686,7 @@ static int cursor_draw_classic_shape(compositor_state_t *state,
     if (!state || !cursor || !cursor->pixels) return 0;
     cursor_blend_classic_asset(state->scene_pixels, width, height,
         state->pointer_x, state->pointer_y, cursor,
-        state->cursor_size_percent);
+        state->cursor_size_percent, state->pointer_style);
     return 1;
 }
 
@@ -17435,7 +17441,7 @@ static int desktop_settings_v7_slot_read(
         config->magic == WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC &&
         (config->version == 7U || config->version == 8U ||
          config->version == 9U || config->version == 10U ||
-         config->version == 11U) &&
+         config->version == 11U || config->version == 12U) &&
         config->generation != 0 &&
         config->checksum == desktop_settings_v7_checksum(config) &&
         config->layout < OS_DESKTOP_KEYBOARD_LAYOUT_COUNT &&
@@ -17454,7 +17460,8 @@ static int desktop_settings_v7_slot_read(
             : (config->shell_preferences &
                ~(0xff03U |
                  (config->version >= 10U ? OS_DESKTOP_ACCENT_PREF_MASK : 0U) |
-                 (config->version >= 11U ? WL_DEMO_POINTER_NEW_PREF_MASK : 0U))) == 0 &&
+                 (config->version >= 11U ? WL_DEMO_POINTER_NEW_PREF_MASK : 0U) |
+                 (config->version >= 12U ? WL_DEMO_POINTER_STYLE_PREF_MASK : 0U))) == 0 &&
               ((config->shell_preferences >> 8) & 0xffU) <= OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE &&
               os_desktop_accent_from_preferences(config->shell_preferences) < OS_DESKTOP_ACCENT_COUNT &&
               (config->version < 11U ||
@@ -17463,7 +17470,10 @@ static int desktop_settings_v7_slot_read(
                 ((config->shell_preferences >> WL_DEMO_POINTER_SCROLL_PREF_SHIFT) & 0xffU) <=
                     OS_DESKTOP_POINTER_SCROLL_MAX_PERCENT &&
                 ((config->shell_preferences >> WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT) & 0x3U) <
-                    OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT)));
+                    OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT)) &&
+              (config->version < 12U ||
+               ((config->shell_preferences >> WL_DEMO_POINTER_STYLE_PREF_SHIFT) & 0x3U) <
+                   OS_DESKTOP_POINTER_STYLE_COUNT));
     for (uint32_t i = 0; valid &&
          i < WL_DEMO_MAX_SAVED_APP_PERMISSIONS; ++i) {
         const wayland_desktop_app_permission_record_t *record =
@@ -17777,6 +17787,7 @@ static int desktop_settings_config_load(compositor_state_t *state) {
         OS_DESKTOP_POINTER_SCROLL_DEFAULT_PERCENT;
     state->pointer_primary_button = OS_DESKTOP_POINTER_PRIMARY_LEFT;
     state->pointer_double_click_index = 1U;
+    state->pointer_style = OS_DESKTOP_POINTER_STYLE_DEFAULT;
     memset(state->app_network_permissions, 0,
            sizeof(state->app_network_permissions));
     wayland_desktop_settings_config_v7_t slot_v7_a = {0};
@@ -17818,6 +17829,10 @@ static int desktop_settings_config_load(compositor_state_t *state) {
             state->pointer_double_click_index =
                 (selected->shell_preferences >>
                  WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT) & 3U;
+            if (selected->version >= 12U)
+                state->pointer_style =
+                    (selected->shell_preferences >>
+                     WL_DEMO_POINTER_STYLE_PREF_SHIFT) & 3U;
         }
         state->desktop_settings_generation = selected->generation;
         state->desktop_settings_active_slot = active_slot;
@@ -18174,6 +18189,7 @@ static int desktop_settings_store(compositor_state_t *state,
         state->pointer_primary_button > OS_DESKTOP_POINTER_PRIMARY_RIGHT ||
         state->pointer_double_click_index >=
             OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT ||
+        state->pointer_style >= OS_DESKTOP_POINTER_STYLE_COUNT ||
         state->window_snap_distance > OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE ||
         state->desktop_accent >= OS_DESKTOP_ACCENT_COUNT ||
         state->desktop_settings_generation == UINT64_MAX)
@@ -18183,7 +18199,7 @@ static int desktop_settings_store(compositor_state_t *state,
     if (OS_BUILTIN_APP_COUNT > WL_DEMO_MAX_SAVED_APP_PERMISSIONS) return -1;
     wayland_desktop_settings_config_v7_t config = {
         .magic = WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC,
-        .version = 11U,
+        .version = 12U,
         .generation = generation,
         .layout = layout,
         .rate_hz = rate_hz,
@@ -18199,7 +18215,9 @@ static int desktop_settings_store(compositor_state_t *state,
                         (state->pointer_scroll_speed_percent <<
                          WL_DEMO_POINTER_SCROLL_PREF_SHIFT) |
                         (state->pointer_double_click_index <<
-                         WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT),
+                         WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT) |
+                        (state->pointer_style <<
+                         WL_DEMO_POINTER_STYLE_PREF_SHIFT),
     };
     for (uint32_t app_index = 0; app_index < OS_BUILTIN_APP_COUNT;
          ++app_index) {
@@ -18365,6 +18383,27 @@ static int pointer_double_click_time_apply(compositor_state_t *state,
     if (persistence_status != 0)
         printf("Wayland double-click time could not be saved to /ext; current session updated\n");
     fflush(stdout);
+    return 0;
+}
+
+static int pointer_style_apply(compositor_state_t *state,
+                               uint32_t pointer_style) {
+    if (!state || pointer_style >= OS_DESKTOP_POINTER_STYLE_COUNT)
+        return -1;
+    int persistence_status = state->desktop_settings_persistence_enabled
+        ? desktop_settings_store(state, state->keyboard_layout,
+                                  state->keyboard_repeat_rate_hz,
+                                  state->keyboard_repeat_delay_ms,
+                                  state->pointer_speed_percent,
+                                  state->cursor_size_percent) : 0;
+    state->pointer_style = pointer_style;
+    printf("Wayland pointer style changed to %s\n",
+           pointer_style == OS_DESKTOP_POINTER_STYLE_INVERTED
+               ? "inverted" : "classic");
+    if (persistence_status != 0)
+        printf("Wayland pointer style could not be saved to /ext; current session updated\n");
+    fflush(stdout);
+    render_scene(state);
     return 0;
 }
 
@@ -25591,6 +25630,10 @@ notification_post_done:     ;
                        request.data[1] == 0 && request.data[2] == 0) {
                 reply.data[0] = OS_DESKTOP_STATUS_OK;
                 reply.data[1] = pointer_double_click_ms(state);
+            } else if (operation == OS_DESKTOP_OP_GET_POINTER_STYLE &&
+                       request.data[1] == 0 && request.data[2] == 0) {
+                reply.data[0] = OS_DESKTOP_STATUS_OK;
+                reply.data[1] = state->pointer_style;
             } else if (operation == OS_DESKTOP_OP_GET_LAST_APP_STATUS &&
                        request.data[1] == 0 && request.data[2] == 0) {
                 if (!state->last_launched_app_instance_id) {
@@ -25693,6 +25736,17 @@ notification_post_done:     ;
                 } else {
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = pointer_double_click_ms(state);
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_POINTER_STYLE) {
+                if (request.data[2] != 0 || request.data[1] < 0 ||
+                    request.data[1] >= OS_DESKTOP_POINTER_STYLE_COUNT) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (pointer_style_apply(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->pointer_style;
                 }
             } else if (operation == OS_DESKTOP_OP_SWITCH_WORKSPACE) {
                 if (request.data[1] != state->desktop_generation) {
@@ -36114,7 +36168,8 @@ static int cursor_classic_asset_hotspot_smoke(void) {
     cursor_blend_classic_asset(pixels, OS_CLASSIC_CURSOR_SIZE,
         OS_CLASSIC_CURSOR_SIZE, 16, 16,
         classic_cursor_for_shape(4U),
-        OS_DESKTOP_CURSOR_SIZE_DEFAULT_PERCENT);
+        OS_DESKTOP_CURSOR_SIZE_DEFAULT_PERCENT,
+        OS_DESKTOP_POINTER_STYLE_CLASSIC);
     return pixels[16U * OS_CLASSIC_CURSOR_SIZE + 16U] ==
                0xFF808080U && pixels[0] == background ? 0 : -1;
 }

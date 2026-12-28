@@ -1171,7 +1171,7 @@ function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 130)
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 171)
     Start-Sleep -Milliseconds 200
-    foreach ($settingKey in @('s', 'b', 'd')) {
+    foreach ($settingKey in @('s', 'b', 'd', 't')) {
         Send-QmpEvents $port @(
             @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = $settingKey } } },
             @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = $settingKey } } }
@@ -3851,6 +3851,7 @@ $sdlPassed = $false
                 'Wayland pointer scroll speed changed to 125%') -and $text.Contains(
                 'Wayland primary pointer button changed to right') -and $text.Contains(
                 'Wayland double-click time changed to 750 ms') -and $text.Contains(
+                'Wayland pointer style changed to inverted') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {
