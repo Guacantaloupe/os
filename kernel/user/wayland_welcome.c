@@ -5902,8 +5902,9 @@ static int welcome_window_snap_request(welcome_app_t *app, uint32_t operation,
 
 static int welcome_accent_request(welcome_app_t *app, uint32_t operation,
                                   uint32_t accent) {
-    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+    if (!app || app->desktop_endpoint_handle < 0 ||
         (operation != OS_DESKTOP_OP_GET_ACCENT && operation != OS_DESKTOP_OP_SET_ACCENT) ||
+        (operation == OS_DESKTOP_OP_SET_ACCENT && !app->settings_mode) ||
         accent >= OS_DESKTOP_ACCENT_COUNT) return -1;
     ipc_msg_t request = {0};
     request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
@@ -5917,14 +5918,17 @@ static int welcome_accent_request(welcome_app_t *app, uint32_t operation,
         request.data[1] >= OS_DESKTOP_ACCENT_COUNT || request.data[2] ||
         (operation == OS_DESKTOP_OP_SET_ACCENT && request.data[1] != accent)) {
         app->desktop_accent_known = 0;
-        snprintf(app->desktop_status, sizeof(app->desktop_status), "COLOR UPDATE FAILED");
+        if (app->settings_mode)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "COLOR UPDATE FAILED");
         return -1;
     }
     app->desktop_accent = (uint32_t)request.data[1];
     app->desktop_accent_known = 1;
-    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
-             operation == OS_DESKTOP_OP_SET_ACCENT ? "COLOR SAVED" : "COLOR READY");
-    if (operation == OS_DESKTOP_OP_GET_ACCENT) {
+    if (app->settings_mode)
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 operation == OS_DESKTOP_OP_SET_ACCENT ? "COLOR SAVED" : "COLOR READY");
+    if (operation == OS_DESKTOP_OP_GET_ACCENT && app->settings_mode) {
         printf("Settings desktop accent: loaded=%u\n", app->desktop_accent);
         fflush(stdout);
     }
@@ -5990,9 +5994,10 @@ static void welcome_dwm_theme_step(welcome_app_t *app, int direction) {
 
 static int welcome_dwm_dark_request(welcome_app_t *app, uint32_t operation,
                                     int dark) {
-    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+    if (!app || app->desktop_endpoint_handle < 0 ||
         (operation != OS_DESKTOP_OP_GET_DWM_DARK &&
          operation != OS_DESKTOP_OP_SET_DWM_DARK) ||
+        (operation == OS_DESKTOP_OP_SET_DWM_DARK && !app->settings_mode) ||
         (dark != 0 && dark != 1)) return -1;
     ipc_msg_t request = {0};
     request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
@@ -6007,16 +6012,18 @@ static int welcome_dwm_dark_request(welcome_app_t *app, uint32_t operation,
         (operation == OS_DESKTOP_OP_SET_DWM_DARK &&
          request.data[1] != (uint32_t)dark)) {
         app->dwm_dark_known = 0;
-        snprintf(app->desktop_status, sizeof(app->desktop_status),
-                 "APPEARANCE UPDATE FAILED");
+        if (app->settings_mode)
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "APPEARANCE UPDATE FAILED");
         return -1;
     }
     app->dwm_dark = (int)request.data[1];
     app->dwm_dark_known = 1;
-    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
-             operation == OS_DESKTOP_OP_SET_DWM_DARK
-                 ? "APPEARANCE SAVED" : "APPEARANCE READY");
-    if (operation == OS_DESKTOP_OP_GET_DWM_DARK) {
+    if (app->settings_mode)
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 operation == OS_DESKTOP_OP_SET_DWM_DARK
+                     ? "APPEARANCE SAVED" : "APPEARANCE READY");
+    if (operation == OS_DESKTOP_OP_GET_DWM_DARK && app->settings_mode) {
         printf("Settings DWM mode: loaded=%s\n",
                os_desktop_dwm_mode_name(app->dwm_dark));
         fflush(stdout);
@@ -7022,8 +7029,7 @@ static void welcome_draw_bmp_preview(welcome_app_t *app) {
 }
 
 static int welcome_light_mode(const welcome_app_t *app) {
-    return app && app->settings_mode && app->dwm_dark_known &&
-           !app->dwm_dark;
+    return app && app->dwm_dark_known && !app->dwm_dark;
 }
 
 static uint32_t welcome_color_luma(uint32_t color) {
@@ -7155,16 +7161,19 @@ static void welcome_file_manager_edit_draw(welcome_app_t *app, const char *text,
             start == cursor) break;
         ++start;
     }
+    uint32_t text_color = welcome_light_text_color(app, 0xfff1f6ffU, left, y);
     os_ui_font_draw(app->buffer->pixels, app->width, app->height,
-        value + start, left, y, right, 0xfff1f6ffU,
+        value + start, left, y, right, text_color,
         app->width >= 480U && app->height >= 270U);
     if (!select_all) {
         uint32_t caret = left + os_shell_font_measure(prefix);
         uint32_t cell = app->width >= 480U && app->height >= 270U
             ? OS_SHELL_FONT_HEIGHT : OS_UI_FONT_HEIGHT;
         if (caret >= right) return;
+        uint32_t caret_color = welcome_light_text_color(
+            app, OS_FLUENT2_DARK_TEXT, left, y);
         for (uint32_t row = y; row < app->height && row < y + cell; ++row)
-            app->buffer->pixels[(size_t)row * app->width + caret] = OS_FLUENT2_DARK_TEXT;
+            app->buffer->pixels[(size_t)row * app->width + caret] = caret_color;
     }
 }
 
@@ -7631,7 +7640,15 @@ static void welcome_draw_fluent2_system_ram_ring(welcome_app_t *app) {
 static void welcome_paint(welcome_app_t *app) {
     static int light_mode_reported;
     if (welcome_light_mode(app) && !light_mode_reported) {
-        puts("Settings: light app palette active");
+        const char *mode = app->settings_mode ? "Settings" :
+            app->file_manager_mode ? "File Manager" :
+            app->task_manager_mode ? "Task Manager" :
+            app->terminal_mode ? "Terminal" :
+            app->notification_center_mode ? "Notification Center" :
+            app->clock_mode ? "Clock" :
+            app->image_viewer_mode ? "Image Viewer" :
+            app->text_viewer_mode ? "Text Viewer" : "Welcome";
+        printf("Wayland app: light palette active (%s)\n", mode);
         fflush(stdout);
         light_mode_reported = 1;
     }
@@ -9231,9 +9248,11 @@ static void welcome_paint(welcome_app_t *app) {
                         ? (label_width - measured) / 2U : 0U);
                     uint32_t label_bottom = app->height - label_y < OS_SHELL_FONT_HEIGHT
                         ? app->height : label_y + OS_SHELL_FONT_HEIGHT;
+                    uint32_t label_color = welcome_light_text_color(
+                        app, OS_FLUENT2_DARK_TEXT, label_x, label_y);
                     os_ui_font_draw(app->buffer->pixels, app->width, label_bottom,
                         label, label_x, label_y,
-                        px1, OS_FLUENT2_DARK_TEXT, 1);
+                        px1, label_color, 1);
                     continue;
                 }
                 uint32_t icon_size = welcome_scale_y(app, 10U);
@@ -12204,7 +12223,6 @@ int main(int argc, char **argv) {
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
         (void)welcome_accent_request(&app, OS_DESKTOP_OP_GET_ACCENT, 0);
-        (void)welcome_dwm_dark_request(&app, OS_DESKTOP_OP_GET_DWM_DARK, 0);
     } else if (app.task_manager_mode) {
         (void)welcome_task_manager_refresh(&app);
     } else if (app.notification_center_mode) {
@@ -12220,6 +12238,7 @@ int main(int argc, char **argv) {
             welcome_session_query(&app, OS_DESKTOP_OP_GET_APP_CATALOG, 0) != 0;
         (void)welcome_session_refresh(&app, 0);
     }
+    (void)welcome_dwm_dark_request(&app, OS_DESKTOP_OP_GET_DWM_DARK, 0);
     if (app.launch_settings_smoke) {
         for (uint32_t i = 0; i < OS_BUILTIN_APP_COUNT; ++i) {
             if (g_builtin_apps[i].entry_id != OS_APP_ENTRY_SETTINGS) continue;

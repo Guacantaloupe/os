@@ -1213,7 +1213,11 @@ function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
     Start-Sleep -Milliseconds 200
     Send-QmpMetaTap $port 'fluent2-launcher-open'
     Start-Sleep -Milliseconds 500
-    Write-Output "QMP changed pointer settings, selected the Fluent 2 theme, opened the desktop menu and opened the launcher at ($settingsX,$settingsY)."
+    Send-QmpMetaTap $port 'fluent2-launcher-close'
+    Start-Sleep -Milliseconds 300
+    Send-QmpShortcutChord $port 'e'
+    Start-Sleep -Milliseconds 1200
+    Write-Output "QMP changed pointer settings, selected the Fluent 2 theme, opened the desktop menu, opened the launcher and launched File Manager at ($settingsX,$settingsY)."
 }
 function Get-QmpLauncherItemPosition([int]$width, [int]$height, [int]$count, [int]$index) {
     $bar = if ($height -lt 120) { [Math]::Min($height, 28) } elseif ($height -lt 240) { 36 } else { 48 }
@@ -3900,7 +3904,9 @@ $sdlPassed = $false
                 'Fluent 2 Acrylic scene blur applied') -and $text.Contains(
                 'Fluent 2 Dock Acrylic applied') -and $text.Contains(
                 'Fluent 2 Dock launcher Acrylic applied') -and $text.Contains(
-                'Settings: light app palette active') -and $text.Contains(
+                'Wayland app: light palette active (Settings)') -and $text.Contains(
+                'Wayland app: light palette active (File Manager)') -and
+                $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {

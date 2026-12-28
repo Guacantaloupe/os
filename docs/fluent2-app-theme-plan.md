@@ -4,10 +4,11 @@ Audit date: 2026-12-27. Baseline: `main` at `fdff91c7` plus the uncommitted
 Fluent 2 materials/controls work in the working tree.
 
 > Follow-up: the token palette now includes selected/disabled/danger_surface/
-> warning/success surfaces and matching `on_*` roles. The Settings app now has
-> a runtime Light mode (background remapping plus per-label contrast sampling);
-> other built-in apps still use the dark palette, and read authorization for
-> non-Settings `GET_DWM_DARK` has not been relaxed.
+> warning/success surfaces and matching `on_*` roles. Apps with a Desktop
+> Session endpoint can read `GET_DWM_DARK`; Settings, File Manager, Task
+> Manager, Terminal and Notification Center use a runtime Light mode
+> (background remapping plus per-label contrast sampling). SET remains
+> Settings-only, and apps without the endpoint plus system chrome remain dark.
 
 This is a read-only
 audit; it proposes changes rather than implementing them. No QEMU or host

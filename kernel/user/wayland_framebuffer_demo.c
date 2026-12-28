@@ -25669,7 +25669,9 @@ notification_post_done:     ;
                     request.data[2] || request.cap_handle >= 0 ||
                     request.cap_rights || request.reserved) {
                     reply.data[0] = OS_DESKTOP_STATUS_INVALID;
-                } else if (!desktop_requester_is_settings(state, request.sender_group_id)) {
+                } else if (set &&
+                           !desktop_requester_is_settings(state,
+                                                          request.sender_group_id)) {
                     reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
                 } else if (set && !state->desktop_settings_persistence_enabled) {
                     reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
@@ -25732,7 +25734,9 @@ notification_post_done:     ;
                     request.data[2] || request.cap_handle >= 0 ||
                     request.cap_rights || request.reserved) {
                     reply.data[0] = OS_DESKTOP_STATUS_INVALID;
-                } else if (!desktop_requester_is_settings(state, request.sender_group_id)) {
+                } else if (set &&
+                           !desktop_requester_is_settings(state,
+                                                          request.sender_group_id)) {
                     reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
                 } else if (set && !state->desktop_settings_persistence_enabled) {
                     reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
