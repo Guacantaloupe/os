@@ -7431,6 +7431,29 @@ static void welcome_draw_fluent2_filemanager_textbox(welcome_app_t *app) {
                        OS_FLUENT2_BUTTON_REST, 0U);
 }
 
+static void welcome_draw_fluent2_datetime_combo(welcome_app_t *app) {
+    if (!app || !app->settings_mode ||
+        app->settings_page != SETTINGS_PAGE_DATE_TIME || !app->buffer ||
+        !app->buffer->pixels || !app->width || !app->height)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    int32_t x0 = (int32_t)welcome_scale_x(app, 24U);
+    int32_t x1 = (int32_t)welcome_scale_x(app, 296U);
+    int32_t y0 = (int32_t)welcome_scale_y(app, 102U);
+    int32_t y1 = (int32_t)welcome_scale_y(app, 128U);
+    if (x1 <= x0 || y1 <= y0) return;
+    os_fluent2_combobox(&canvas, &palette, x0, y0,
+                        (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                        app->time_format_known ? OS_FLUENT2_BUTTON_REST
+                                               : OS_FLUENT2_BUTTON_DISABLED,
+                        0U);
+}
+
 static void welcome_paint(welcome_app_t *app) {
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -7813,6 +7836,7 @@ static void welcome_paint(welcome_app_t *app) {
     welcome_draw_fluent2_settings_directory(app);
     welcome_draw_fluent2_sideload_infobar(app);
     welcome_draw_fluent2_filemanager_textbox(app);
+    welcome_draw_fluent2_datetime_combo(app);
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
@@ -8479,11 +8503,8 @@ static void welcome_paint(welcome_app_t *app) {
                 !app->time_format_known ? "FORMAT UNAVAILABLE"
                 : app->time_format == OS_DESKTOP_TIME_FORMAT_12_HOUR
                     ? "12 HOUR" : "24 HOUR",
-                welcome_scale_x(app, 24U), welcome_scale_y(app, 94U),
+                welcome_scale_x(app, 38U), welcome_scale_y(app, 110U),
                 app->time_format_known ? OS_FLUENT2_DARK_TEXT : 0xffffd28aU);
-            welcome_draw_text(app, "TOGGLE FORMAT (CLICK / ENTER)",
-                              welcome_scale_x(app, 38U),
-                              welcome_scale_y(app, 113U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "NETWORK TIME SYNC UNAVAILABLE",
                               welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 139U), 0xffffd28aU);

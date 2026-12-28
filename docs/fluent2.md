@@ -34,10 +34,11 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   uses it for the THEME window-style/Light-Dark buttons, the COLOR accent
   buttons, the settings directory's selected row and PREV/NEXT buttons, and
   the Sideload warning bar; selected buttons follow the desktop accent. The
-  Dock hover tooltip uses the Tooltip control under the Fluent 2 theme, and the
+  Dock hover tooltip uses the Tooltip control under the Fluent 2 theme, the
   File Manager path/search field uses the TextBox chrome when not editing
-  (the existing selection highlight is preserved while editing). Other pages
-  and apps are still pending.
+  (the existing selection highlight is preserved while editing), and the
+  Settings Clock Format control uses the ComboBox chrome. Other pages and apps
+  are still pending.
 - Host test: `scripts/test-fluent2-theme-host.ps1` and
   `scripts/test-fluent2-controls-host.ps1`.
 - QEMU Settings acceptance selects the Fluent 2 window theme and requires
