@@ -49,6 +49,10 @@ typedef struct {
 } virtgpu_node_file_t;
 
 typedef struct {
+    uint32_t cursor;
+} vgpu_node_dir_t;
+
+typedef struct {
     endpoint_t *render_endpoint;
     struct memobj_quota *quota;
 } virtgpu_node_state_t;
@@ -56,10 +60,18 @@ typedef struct {
 static virtgpu_node_state_t virtgpu_node;
 static spinlock_t virtgpu_node_endpoint_lock = SPINLOCK_INIT;
 
+static int vgpu_node_provider_available(void) {
+    uint32_t count = 0;
+    if (driver_manager_gpu_render_provider_count(&count) != 0)
+        return 0;
+    return count > 0U;
+}
+
 static int vgpu_node_open(void *mount_context, const char *path,
                           uint32_t flags, void **private_file) {
     (void)mount_context;
-    if (!path || !private_file || strcmp(path, "/renderD128") != 0)
+    if (!path || !private_file || strcmp(path, "/renderD128") != 0 ||
+        !vgpu_node_provider_available())
         return -1;
     virtgpu_node_file_t *file = kmalloc(sizeof(*file));
     if (!file) return -1;
@@ -110,11 +122,58 @@ static int vgpu_node_close(void *private_file) {
 static int vgpu_node_stat(void *mount_context, const char *path,
                           vfs_node_info_t *info) {
     (void)mount_context;
-    (void)path;
-    (void)info;
-    /* Not discoverable through stat/readdir until PRIME and resource mmap are
-     * complete. The Linux open path recognizes the exact render-node name. */
+    if (!path || !info || !vgpu_node_provider_available()) return -1;
+    memset(info, 0, sizeof(*info));
+    if (strcmp(path, "/") == 0) {
+        info->inode = 1U;
+        info->mode = 0040000U | 0755U;
+        info->flags = VFS_NODE_DIRECTORY;
+        return 0;
+    }
+    if (strcmp(path, "/renderD128") == 0) {
+        info->inode = 2U;
+        info->mode = 0020000U | 0666U;
+        info->flags = VFS_NODE_CHARACTER;
+        info->rdev = ((uint64_t)226U << 8) | 128U;
+        return 0;
+    }
     return -1;
+}
+
+static int vgpu_node_opendir(void *mount_context, const char *path,
+                             void **private_dir) {
+    (void)mount_context;
+    if (!path || !private_dir || strcmp(path, "/") != 0 ||
+        !vgpu_node_provider_available())
+        return -1;
+    vgpu_node_dir_t *directory = kmalloc(sizeof(*directory));
+    if (!directory) return -1;
+    directory->cursor = 0U;
+    *private_dir = directory;
+    return 0;
+}
+
+static int vgpu_node_readdir(void *private_dir, vfs_dirent_t *entry) {
+    vgpu_node_dir_t *directory = private_dir;
+    if (!directory || !entry) return -1;
+    if (directory->cursor != 0U) return 0;
+    directory->cursor = 1U;
+    if (!vgpu_node_provider_available()) return 0;
+    memset(entry, 0, sizeof(*entry));
+    const char *name = "renderD128";
+    size_t length = strlen(name);
+    memcpy(entry->name, name, length + 1U);
+    entry->node.inode = 2U;
+    entry->node.mode = 0020000U | 0666U;
+    entry->node.flags = VFS_NODE_CHARACTER;
+    entry->node.rdev = ((uint64_t)226U << 8) | 128U;
+    return 1;
+}
+
+static int vgpu_node_closedir(void *private_dir) {
+    if (!private_dir) return -1;
+    kfree(private_dir);
+    return 0;
 }
 
 static int vgpu_node_fstat(void *private_file, vfs_node_info_t *info) {
@@ -138,7 +197,12 @@ static endpoint_t *vgpu_node_endpoint(void) {
 }
 
 static int vgpu_node_gpu_call(ipc_msg_t *msg) {
-    endpoint_t *ep = vgpu_node_endpoint();
+    endpoint_t *ep = 0;
+    for (uint32_t attempt = 0; attempt < 6000U; ++attempt) {
+        ep = vgpu_node_endpoint();
+        if (ep) break;
+        sched_sleep_ticks(1);
+    }
     if (!ep || !msg) return -VGPU_ENODEV;
     /* Match the trusted render client's blocking call: the provider may be
      * busy with mandatory startup selftests before it services the query. */
@@ -980,6 +1044,9 @@ static const vfs_backend_t virtgpu_node_backend = {
     .seek = vgpu_node_seek,
     .close = vgpu_node_close,
     .stat = vgpu_node_stat,
+    .opendir = vgpu_node_opendir,
+    .readdir = vgpu_node_readdir,
+    .closedir = vgpu_node_closedir,
     .fstat = vgpu_node_fstat,
     .ioctl = vgpu_node_ioctl,
     .shared_pages = vgpu_node_shared_pages,

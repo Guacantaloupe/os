@@ -17,11 +17,16 @@ Resource destroy is deferred because QEMU's virgl RESOURCE_UNREF can stall
 with a live backing. The native capability table is now 128 entries, allowing
 the GPU driver to retain backing capabilities for the full 64-resource ABI
 bound; the boot client verifies 40 simultaneous backings and a transfer on the
-first capacity resource. A hidden `/dev/dri/renderD128` now handles VERSION,
+first capacity resource. A `/dev/dri/renderD128` node now handles VERSION,
 GETPARAM, GET_CAPS, CONTEXT_INIT, RESOURCE_CREATE/INFO, MAP+mmap, EXECBUFFER,
 WAIT, TRANSFER_TO_HOST/FROM_HOST and GEM_CLOSE, verified by the Linux smoke.
-VFS/sysfs device discovery, blobs, PRIME and runtime Mesa/EGL integration are
-still missing. Mesa's opt-in virgl profile builds and links an EGL demo.
+The node is visible through VFS stat/readdir while a render provider is
+registered, and a minimal synthetic `/sys` supplies the DRM/PCI metadata that
+libdrm's `drmGetDevices2` enumerates. The Mesa EGL surfaceless demo now runs
+through this node with `renderer=virgl`, reads back `20,71,184,255`, and emits
+`Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. Blobs, GEM_OPEN/FLINK,
+PRIME, GBM window buffers, Wayland EGL and GL 4.3 remain missing; the current
+QEMU ANGLE host exposes GL 2.1 to the guest.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
 application; it cannot be made GPU-capable by installing a Blender archive or a
@@ -63,34 +68,38 @@ Reference:
 
 ## Current blockers
 
-1. **Userspace 3D execution is still incomplete.** The driver exposes a render
-   endpoint with per-owner contexts, resources, execbuffers, fences, and
-   transfers, and the trusted client verifies them. The DRM node now creates
+1. **Userspace 3D execution still stops short of Blender.** The driver exposes
+   a render endpoint with per-owner contexts, resources, execbuffers, fences,
+   and transfers; the trusted client verifies them. The DRM node now creates
    resources, creates a capset context, submits execbuffers, transfers backing
-   data and waits; but no Mesa/EGL runtime path is running yet.
-2. **Only a partially discoverable DRM/VirtGPU render node.** A hidden
-   `/dev/dri/renderD128` handles Linux open, `fstat` (char 226:128),
-   `DRM_IOCTL_VERSION`, `VIRTGPU_GETPARAM`, `VIRTGPU_GET_CAPS`,
+   data and waits. An offscreen Mesa EGL surfaceless demo runs through the node
+   with a verified virgl clear/readback, but no Blender runtime path exists.
+2. **The DRM/VirtGPU node is still narrow.** `/dev/dri/renderD128` handles Linux
+   open, `fstat` (char 226:128), `VERSION`, `GETPARAM`, `GET_CAPS`,
    `CONTEXT_INIT`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`+mmap,
-   `EXECBUFFER`, `WAIT`, `TRANSFER_*` and `GEM_CLOSE`. A Linux smoke verifies a
-   1408-byte capset-2 blob, mapped resource readback, transfer, execbuffer and
-   wait. The node is still absent from VFS readdir/stat and the OS has no
-   DRM/PCI sysfs metadata, so libdrm's `drmGetDevices2` cannot enumerate it for
-   Mesa. Blob resources, GEM_OPEN/FLINK, PRIME and discovery remain missing.
-3. **No runtime Mesa virgl/EGL/GBM hardware path.** The opt-in `-EnableVirgl`
-   profile builds gallium `virgl`, vendored libdrm, EGL/GLES/GBM and a linkable
-   EGL demo, but no Mesa process has initialized against the node yet. Device
-   discovery and the GPU-backed Wayland/EGL presentation path are still
-   missing; there is no shared buffer/PRIME path either.
-4. **No Blender graphics closure.** Blender needs a full GL 4.3 implementation
+   `EXECBUFFER`, `WAIT`, `TRANSFER_*` and `GEM_CLOSE`. A Linux smoke verifies
+   the 1408-byte capset-2 blob, mapped resource readback, transfer, execbuffer
+   and wait. Discovery uses a gated synthetic `/sys` view; blob resources,
+   GEM_OPEN/FLINK, real PRIME, dynamic sysfs and per-device metadata remain
+   missing.
+3. **No GPU-backed Wayland/EGL or GBM path yet.** The opt-in `-EnableVirgl`
+   profile builds gallium `virgl`, EGL/GLES/GBM, libdrm and an EGL demo. The
+   offscreen EGL surfaceless path now reports `renderer=virgl` and verifies a
+   clear-color readback, but the GBM window path needs Mesa dmabuf/PRIME
+   support, the Wayland EGL platform is not integrated, and no GPU-backed
+   Wayland surface has been verified.
+4. **Host GL level is only 2.1.** The current QEMU ANGLE host exposes GL 2.1
+   to the guest, while Blender 5.2 needs GL 4.3. A host VirGL/GL backend that
+   exposes the required GL 4.3 profile is still needed.
+5. **No Blender graphics closure.** Blender needs a full GL 4.3 implementation
    with depth/stencil, MRT, instancing, buffer textures, shader storage, image
    units, sync/fences and performance sufficient for its UI.
-5. **Linux runtime closure.** The dynamic Linux ABI (glibc, Wayland, EGL,
+6. **Linux runtime closure.** The dynamic Linux ABI (glibc, Wayland, EGL,
    fonts, large library set) must be audited against the exact Blender archive.
-6. **Windows runtime is blocked.** The native Win32 path is a limited AMD64 PE
+7. **Windows runtime is blocked.** The native Win32 path is a limited AMD64 PE
    subset without Win32 GUI/OpenGL. Wine 11.0 W3/W4 has not produced a console
    pass or an observed Wine window. SteamSetup is not a support claim either.
-7. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
+8. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
    Physical Intel/AMD/NVIDIA GPU support and Cycles compute stacks are separate
    large projects.
 
@@ -124,6 +133,11 @@ Reference:
   texture/resource sharing.
 - Acceptance: a Linux EGL test reports a `virgl` renderer and renders to a
   GPU-backed surface; no CPU/softpipe fallback is accepted for the GPU test.
+- Progress: `run-wayland-qemu.ps1 -MesaOnly -VirtioGpu -VirtioGpu3D
+  -MesaVirglSmoke` now reports `renderer=virgl`, verifies the clear-color
+  readback `20,71,184,255`, and emits
+  `Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. This is the EGL
+  surfaceless/pbuffer path; GL 4.3, GBM and Wayland EGL are still open.
 
 ### B3 - Linux Blender (headless then GUI)
 

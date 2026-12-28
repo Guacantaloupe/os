@@ -41,9 +41,15 @@ any stage below.
 > The DRM/VirtGPU node now handles VERSION, GETPARAM, GET_CAPS, CONTEXT_INIT,
 > RESOURCE_CREATE/INFO, MAP+mmap, EXECBUFFER, WAIT, TRANSFER_* and GEM_CLOSE;
 > the Linux smoke verifies context creation, resource mapping, host transfers,
-> an execbuffer and WAIT. The node remains hidden from VFS discovery and the OS
-> has no DRM/PCI sysfs metadata, so Mesa's libdrm enumeration and runtime
-> integration described below are still open.
+> an execbuffer and WAIT. The node is now discoverable through VFS stat/readdir
+> when a render provider is registered, and a minimal `/sys` DRM/PCI metadata
+> view lets libdrm's `drmGetDevices2` enumerate it. The Mesa virgl EGL demo now
+> initializes through the real node, reports `renderer=virgl`, reads back the
+> expected clear pixel and emits `Mesa EGL 1.5 virgl rendered and presented`.
+> The opt-in runner profile is
+> `-MesaOnly -VirtioGpu -VirtioGpu3D -MesaVirglSmoke`. The guest currently
+> reports GL 2.1 through the QEMU ANGLE host; GBM window/PRIME, Wayland EGL,
+> GL 4.3 and Blender remain open.
 
 ## 0. Short version
 
@@ -149,13 +155,14 @@ header and a new label family, not in this one.
   WAIT/TRANSFER_*)` and maps resources with `os_mmap(..., fd, mmap_arg.offset)`
   on the DRM fd (`third_party/mesa-26.3.1/src/gallium/winsys/virgl/drm/
   virgl_drm_winsys.c` ~698-714).
-- The OS Linux personality now has a hidden `/dev/dri/renderD128` node mounted
-  at boot. The Linux open path recognizes that exact name, `fstat` reports
-  character device 226:128, and the generic VFS backend ioctl path reaches the
-  node's `VERSION`, `VIRTGPU_GETPARAM` and `VIRTGPU_GET_CAPS` handlers. It is
-  not yet discoverable through VFS stat/readdir and has no resource/mmap/
-  execbuffer handling. `/dev/udmabuf` remains the only GPU-adjacent node used
-  by the Wayland DMA-BUF import path (`kernel/user/linux_dmabuf_server.c`).
+- The OS Linux personality mounts `/dev/dri/renderD128` at boot. The node
+  becomes stat/readdir discoverable when a GPU render provider is registered,
+  `fstat` reports character device 226:128, and a minimal synthetic `/sys` view
+  provides the DRM/PCI metadata for libdrm enumeration. The generic VFS backend
+  ioctl path reaches VERSION, GETPARAM, GET_CAPS, CONTEXT_INIT, RESOURCE_CREATE/
+  INFO, MAP, EXECBUFFER, WAIT, TRANSFER_* and GEM_CLOSE, and `mmap` maps the
+  resource backing. `/dev/udmabuf` remains the GPU-adjacent node used by the
+  Wayland DMA-BUF import path (`kernel/user/linux_dmabuf_server.c`).
 
 ### 1.5 What the self-tests do not provide
 
@@ -313,11 +320,10 @@ render-node translation), and Venus can reuse the same execbuffer shape later.
 
 A userspace-only shim cannot satisfy Mesa: Mesa calls `drmIoctl()` on the render
 fd and `mmap()` directly on that fd with a driver-provided offset. The OS Linux
-personality now has a hidden `/dev/dri/renderD128` query node (VERSION,
-GETPARAM, GETCAPS), but still has no DRM resource/mmap handling. Therefore the
-recommended path is a **small kernel render-node device** that implements the
-VirtGPU ioctl subset and mmap, and forwards/translates to the P1 render
-endpoint/service. It is not a
+personality now has a `/dev/dri/renderD128` node implementing the VirtGPU ioctl
+subset and mmap, with discovery through VFS and synthetic `/sys` metadata.
+The recommended architecture remains a **small kernel render-node device**
+that forwards/translates to the P1 render endpoint/service; it is not a
 general DRM/KMS implementation.
 
 Files and shape:
@@ -443,10 +449,16 @@ resource/execbuffer path:
 
 ### P2 - Minimal DRM/VirtGPU render node
 
-- Progress: `/dev/dri` is mounted with a hidden `renderD128` file that reports
-  character device 226:128 through `fstat`; the Linux open path currently
-  recognizes the exact node name because VFS stat/readdir discovery is not
-  enabled yet. The node proxies `DRM_IOCTL_VERSION`, `VIRTGPU_GETPARAM` and
+- Progress: `/dev/dri` contains `renderD128` reporting character device
+  226:128 through `fstat`. Its stat/readdir/open visibility is gated on a
+  registered GPU render provider, so profiles without a GPU driver keep the
+  old hidden behavior. The node waits for the render endpoint before serving a
+  GPU call, so an early Mesa probe does not fall back to softpipe. The Linux
+  open path still recognizes the exact node name. A minimal synthetic `/sys`
+  exposes `/sys/dev/char/226:128` and the VirtIO-GPU PCI
+  uevent/vendor/device/subsystem metadata, allowing libdrm's `drmGetDevices2`
+  to enumerate the node. The node proxies `DRM_IOCTL_VERSION`,
+  `VIRTGPU_GETPARAM` and
   `VIRTGPU_GET_CAPS` through the render endpoint (GET_CAPS returns the capset
   blob via a temporary MemoryObject). It now also has a per-open resource
   table, creates GPU resources through RESOURCE_CREATE/ATTACH/INFO, returns the
@@ -461,11 +473,11 @@ resource/execbuffer path:
   `run-wayland-qemu.ps1 -VirtioGpu -VirtioGpu3D -VirtioGpuDrmSmoke` verifies
   version, 3D features, capset IDs, fstat, a 1408-byte capset-2 blob,
   context init, resource create/info/map/mmap, transfer, execbuffer and WAIT.
-  `-SkipGpu3DClient` runs that smoke without the trusted GPU client. PRIME,
-  VFS/sysfs discovery and Mesa runtime integration remain open.
+  `-SkipGpu3DClient` runs that smoke without the trusted GPU client. PRIME and
+  Mesa Wayland/GBM runtime integration remain open.
 - Remaining node work: RESOURCE_CREATE_BLOB, GEM_OPEN/FLINK, PRIME/syncobj
-  only when a workload requires them, VFS + DRM/PCI sysfs discovery, and
-  context/resource capability reclamation.
+  only when a workload requires them, and context/resource capability
+  reclamation.
 - Known interaction: running the node resource smoke and the trusted 3D client
   concurrently currently produces a host transfer failure in the trusted
   client; each passes on its own. Multi-3D-client host-command/transfer
@@ -489,16 +501,18 @@ resource/execbuffer path:
 ### P3 - Mesa virgl/EGL
 
 - Done for the build side: `-EnableVirgl` builds gallium `virgl`, EGL/GLES/GBM
-  and vendored libdrm; `build-mesa-demo.ps1 -EnableVirgl` links the existing
-  EGL demo. Still open: stage the virgl Mesa/demo only in the opt-in OS image
-  profile once the render node exists, and validate it at runtime instead of
-  softpipe.
-- `scripts/run-wayland-qemu.ps1`: add a profile (not a change to existing ones)
-  that requires the virgl renderer plus the new ABI markers and still requires
-  the 2D display markers. Assert the renderer string is virgl, not softpipe.
-- Acceptance: Mesa EGL initializes on the render node, renders and reads back a
-  triangle/frame through virgl, presents, and exits cleanly; softpipe `-RequireMesa`
-  still passes.
+  and vendored libdrm; `build-mesa-demo.ps1 -EnableVirgl` links the EGL demo.
+- Done for the runtime profile:
+  `run-wayland-qemu.ps1 -MesaOnly -VirtioGpu -VirtioGpu3D -MesaVirglSmoke`
+  stages the virgl EGL demo and runtime libraries, lets the kernel launch it
+  from the boot framebuffer, and requires the `virgl` renderer plus the new
+  pixel readback. The Mesa EGL surfaceless pbuffer test now reports
+  `renderer=virgl`, reads back `20,71,184,255`, and emits
+  `Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. This profile skips
+  the compositor-triggered driver-internal 3D selftests; the node-only and
+  trusted-client profiles retain those checks.
+- Still open: GBM window/PRIME presentation, Wayland EGL, GL 4.3 (the current
+  QEMU ANGLE host exposes GL 2.1 to the guest), and Blender.
 
 ### P4 - Depth/stencil, MRT, generic-shader/state conformance
 

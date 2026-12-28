@@ -48,6 +48,7 @@
 #include "storage/lwext4_vfs.h"
 #include "storage/module_vfs.h"
 #include "storage/null_vfs.h"
+#include "storage/sysfs_vfs.h"
 #include "storage/tmpfs_vfs.h"
 #include "storage/vfs.h"
 #include "storage/storage_smp_selftest.h"
@@ -2293,7 +2294,8 @@ static void framebuffer_demo_launcher(void *argument) {
                 thread_set_linux_x86_64_brk(
                     mesa_demo, brk_base, brk_limit) != 0 ||
                 thread_set_linux_x86_64_vfs_rights(
-                    mesa_demo, THREAD_LINUX_VFS_READ) != 0 ||
+                    mesa_demo, THREAD_LINUX_VFS_READ |
+                               THREAD_LINUX_VFS_WRITE) != 0 ||
                 thread_set_linux_display_access(mesa_demo, 1) != 0 ||
                 thread_start(mesa_demo) != 0)
                 kpanic("failed to start Mesa EGL framebuffer application");
@@ -2653,6 +2655,10 @@ void kmain(void) {
         kprintf("storage: tmpfs mounted at /tmp\n");
     else
         kprintf("storage: tmpfs /tmp mount failed; root FAT /tmp remains\n");
+    if (sysfs_vfs_mount("/sys") == 0)
+        kprintf("storage: sysfs mounted at /sys\n");
+    else
+        kprintf("storage: sysfs /sys mount failed\n");
     const char *ext_image = 0;
     uint64_t ext_size = 0;
     int ext_module_found =

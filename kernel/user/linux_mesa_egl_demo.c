@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 typedef void (*gl_clear_color_fn)(float red, float green, float blue,
                                  float alpha);
@@ -13,10 +14,13 @@ typedef void (*gl_read_pixels_fn)(int x, int y, int width, int height,
                                   unsigned int format, unsigned int type,
                                   void *pixels);
 typedef void (*gl_finish_fn)(void);
+typedef const unsigned char *(*gl_get_string_fn)(unsigned int name);
 
 #define GL_COLOR_BUFFER_BIT 0x00004000u
 #define GL_RGBA 0x1908u
 #define GL_UNSIGNED_BYTE 0x1401u
+#define GL_RENDERER 0x1F01u
+#define GL_VERSION 0x1F02u
 
 static int fail(const char *message)
 {
@@ -113,10 +117,20 @@ int main(void)
     gl_read_pixels_fn read_pixels =
         (gl_read_pixels_fn)eglGetProcAddress("glReadPixels");
     gl_finish_fn finish = (gl_finish_fn)eglGetProcAddress("glFinish");
-    if (!clear_color || !clear || !read_pixels || !finish) {
+    gl_get_string_fn get_string =
+        (gl_get_string_fn)eglGetProcAddress("glGetString");
+    if (!clear_color || !clear || !read_pixels || !finish || !get_string) {
         fail("Mesa did not expose the required OpenGL entry points");
         goto cleanup;
     }
+    const unsigned char *renderer = get_string(GL_RENDERER);
+    const unsigned char *version = get_string(GL_VERSION);
+    const char *renderer_text = renderer ? (const char *)renderer : "(null)";
+    fprintf(stderr, "Mesa demo: renderer=%s\n", renderer_text);
+    fprintf(stderr, "Mesa demo: version=%s\n",
+            version ? (const char *)version : "(null)");
+    const char *renderer_tag =
+        renderer && strstr(renderer_text, "virgl") ? "virgl" : "softpipe";
     fprintf(stderr, "Mesa demo: GL entry points resolved\n");
 
     if (surface->w <= 0 || surface->h <= 0 ||
@@ -137,7 +151,16 @@ int main(void)
     finish();
     read_pixels(0, 0, surface->w, surface->h, GL_RGBA, GL_UNSIGNED_BYTE,
                 pixels);
-    fprintf(stderr, "Mesa demo: softpipe render complete\n");
+    fprintf(stderr, "Mesa demo: readback=%u,%u,%u,%u\n",
+            pixels[0], pixels[1], pixels[2], pixels[3]);
+    if (pixels[0] < 18 || pixels[0] > 22 ||
+        pixels[1] < 69 || pixels[1] > 73 ||
+        pixels[2] < 181 || pixels[2] > 185 ||
+        pixels[3] != 255) {
+        fail("unexpected clear-color readback");
+        goto cleanup;
+    }
+    fprintf(stderr, "Mesa demo: %s render complete\n", renderer_tag);
 
     if (!SDL_LockSurface(surface)) {
         fail(SDL_GetError());
@@ -152,8 +175,8 @@ int main(void)
         goto cleanup;
     }
 
-    printf("Mesa EGL %d.%d softpipe rendered and presented %d x %d\n",
-           major, minor, surface->w, surface->h);
+    printf("Mesa EGL %d.%d %s rendered and presented %d x %d\n",
+           major, minor, renderer_tag, surface->w, surface->h);
     fflush(stdout);
     result = 0;
 

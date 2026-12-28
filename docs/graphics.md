@@ -89,15 +89,19 @@ earlier. The driver manifest now reserves a separate GPU render endpoint role at
 stable, and logs `gpu-render: provider count=1`. The in-tree boot client
 (manifest id 65070) is the only manifest allowed to receive that endpoint; it
 runs INFO, CAPSET_INFO and CAPSET_BLOB through the render endpoint and reports
-`virtio-gpu 3D client: query ABI PASS`. A hidden `/dev/dri/renderD128` now
-reports character device 226:128 and proxies Linux `VERSION`, `GETPARAM`,
-`GET_CAPS`, `CONTEXT_INIT`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`,
-`EXECBUFFER`, `WAIT`, `TRANSFER_*` and `GEM_CLOSE`; the Linux smoke verifies
-the 1408-byte capset-2 blob, mapped resource readback, transfer, execbuffer and
-wait. The node is not yet stat/readdir discoverable and the OS has no DRM/PCI
-sysfs metadata for libdrm enumeration. Its smoke and the trusted 3D client pass
-separately; running both concurrently currently exposes a host transfer failure
-that still needs investigation.
+`virtio-gpu 3D client: query ABI PASS`. `/dev/dri/renderD128` reports character
+device 226:128 and proxies Linux `VERSION`, `GETPARAM`, `GET_CAPS`,
+`CONTEXT_INIT`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`, `EXECBUFFER`, `WAIT`,
+`TRANSFER_*` and `GEM_CLOSE`; the Linux smoke verifies the 1408-byte capset-2
+blob, mapped resource readback, transfer, execbuffer and wait. The node becomes
+stat/readdir discoverable when a render provider is registered, and a minimal
+synthetic `/sys` supplies the DRM/PCI metadata needed by libdrm's
+`drmGetDevices2`. The Mesa EGL surfaceless demo now reports `renderer=virgl`,
+reads back the expected clear pixel, and emits
+`Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. GBM/PRIME, Wayland EGL
+and GL 4.3 remain open; the current QEMU ANGLE host exposes GL 2.1. The node
+smoke and trusted 3D client pass separately; running both concurrently still
+exposes a host transfer failure that needs investigation.
 
 The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green
@@ -119,9 +123,9 @@ through the blended readback. A depth-stencil framebuffer experiment was
 removed after the depth pass path could not be verified reliably on this
 QEMU virgl setup; no depth-test support is claimed. This is still not a
 general 3D stack: there is no general draw/shader pipeline (fixed test
-shaders/state/resources only), no MRT path, no depth/stencil path, no
-userspace 3D/DRM API and no runtime Mesa virgl/Venus integration; Mesa's virgl
-profile now builds with libdrm and links an EGL demo, but there is still no
+shaders/state/resources only), no MRT path and no depth/stencil path. The DRM
+node and an offscreen Mesa EGL surfaceless virgl demo now run, but Mesa
+Wayland/GBM, PRIME, GL 4.3, Venus and Blender remain open; there is still no
 fault-recovery or fuzz test. The full 2D+3D acceptance also passes against
 the standard `build/wayland-qemu-esp` product ESP base rather than only the
 hybrid test base. A deferred lifecycle test destroys the 3D test objects and the

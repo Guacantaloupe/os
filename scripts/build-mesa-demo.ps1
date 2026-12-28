@@ -2,6 +2,7 @@ param(
     [ValidateSet('x86_64', 'aarch64')]
     [string]$Architecture = 'x86_64',
     [switch]$SkipSdlBuild,
+    [switch]$SkipMesaBuild,
     [switch]$EnableVirgl
 )
 
@@ -28,8 +29,10 @@ $runtimeLib = Join-Path $output 'lib'
 $demoObject = Join-Path $output 'linux_mesa_egl_demo.o'
 $demoElf = Join-Path $output 'os-mesa-egl-demo.elf'
 
-& 'scripts/build-mesa.ps1' -Architecture $Architecture -EnableEgl -EnableVirgl:$EnableVirgl
-if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if (-not $SkipMesaBuild) {
+    & 'scripts/build-mesa.ps1' -Architecture $Architecture -EnableEgl -EnableVirgl:$EnableVirgl
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
 if (-not $SkipSdlBuild) {
     & 'scripts/build-sdl3.ps1' -Architecture $Architecture
     if ($LASTEXITCODE) { exit $LASTEXITCODE }

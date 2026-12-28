@@ -94,6 +94,7 @@ param(
     [switch]$VirtioGpu3D,
     [switch]$VirtioGpuDrmSmoke,
     [switch]$SkipGpu3DClient,
+    [switch]$MesaVirglSmoke,
     [switch]$SimulateGpuHotplug,
     [switch]$VirtioSound,
     [ValidateSet('none', 'dsound', 'sdl', 'alsa', 'pa', 'pipewire', 'coreaudio')]
@@ -108,6 +109,10 @@ if ($VirtioGpuDrmSmoke -and (-not $VirtioGpu -or -not $VirtioGpu3D)) {
 }
 if ($SkipGpu3DClient -and -not $VirtioGpu3D) {
     throw '-SkipGpu3DClient requires -VirtioGpu3D.'
+}
+if ($MesaVirglSmoke -and
+    (-not $MesaOnly -or -not $VirtioGpu -or -not $VirtioGpu3D)) {
+    throw '-MesaVirglSmoke requires -MesaOnly, -VirtioGpu and -VirtioGpu3D.'
 }
 if ($VirtioGpu3D -and -not $PSBoundParameters.ContainsKey('WaitSeconds')) {
     # The 3D client now verifies 40 concurrent resource backings, which takes
@@ -516,7 +521,8 @@ $templateLines = for ($i = 0; $i -lt $configLines.Count; $i++) {
 # persistent compositor and its separate clients.
 $sessionWaylandProfile = $DesktopSession -or $DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or
     $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or
-    $PointerSpeedOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or $VirtioGpu3D -or
+    $PointerSpeedOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or
+    ($VirtioGpu3D -and -not $MesaOnly) -or
     $SimulateGpuHotplug
 if ($sessionWaylandProfile) {
     foreach ($module in @(
@@ -669,7 +675,7 @@ if ($VirtioGpu) {
         $templateLines += "module_string: $($module.Id)"
     }
     if ($VirtioGpu3D -and -not $SkipGpu3DClient -and
-        -not $SimulateGpuHotplug) {
+        -not $MesaVirglSmoke -and -not $SimulateGpuHotplug) {
         foreach ($artifact in @(
             @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-3d-client.elf'); File = 'driver-virtio-gpu-3d-client.elf' },
             @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-3d-client.manifest'); File = 'driver-virtio-gpu-3d-client.manifest' }
@@ -688,6 +694,68 @@ if ($VirtioGpu) {
             $templateLines += "module_path: boot():/$($module.File)"
             $templateLines += "module_string: $($module.Id)"
         }
+    }
+}
+if ($MesaVirglSmoke) {
+    $mesaBuildRoot = 'build/mesa-x86_64-virgl'
+    $mesaDemoRoot = 'build/mesa-demo-x86_64-virgl'
+    $mesaMesaArtifacts = @(
+        (Join-Path $mesaBuildRoot 'src/egl/libEGL.so.1.0.0'),
+        (Join-Path $mesaBuildRoot 'src/gallium/targets/dri/libgallium-26.3.1.so'),
+        (Join-Path $mesaBuildRoot 'src/gbm/libgbm.so.1.0.0')
+    )
+    $mesaDemoArtifacts = @(
+        (Join-Path $mesaDemoRoot 'os-mesa-egl-demo.elf'),
+        (Join-Path $mesaDemoRoot 'lib/libEGL.so.1'),
+        (Join-Path $mesaDemoRoot 'lib/libgallium-26.3.1.so')
+    )
+    $mesaBuildMissing = ($mesaMesaArtifacts | Where-Object {
+        -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count -gt 0
+    $mesaDemoStale = -not (Test-Path -LiteralPath (Join-Path $mesaDemoRoot 'os-mesa-egl-demo.elf') -PathType Leaf) -or
+        ((Get-Item -LiteralPath 'kernel/user/linux_mesa_egl_demo.c').LastWriteTimeUtc -gt
+         (Get-Item -LiteralPath (Join-Path $mesaDemoRoot 'os-mesa-egl-demo.elf')).LastWriteTimeUtc)
+    $mesaRuntimeMissing = ($mesaDemoArtifacts | Where-Object {
+        -not (Test-Path -LiteralPath $_ -PathType Leaf) }).Count -gt 0
+    if ($mesaBuildMissing -or $mesaDemoStale -or $mesaRuntimeMissing) {
+        if ($mesaBuildMissing) {
+            & 'scripts/build-mesa-demo.ps1' -Architecture 'x86_64' -EnableVirgl -SkipSdlBuild
+        } else {
+            & 'scripts/build-mesa-demo.ps1' -Architecture 'x86_64' -EnableVirgl -SkipSdlBuild -SkipMesaBuild
+        }
+        if ($LASTEXITCODE) { throw 'Could not build the Mesa virgl EGL smoke.' }
+    }
+    foreach ($artifact in @(
+        @{ Source = (Join-Path $mesaDemoRoot 'os-mesa-egl-demo.elf'); File = 'os-mesa-egl-demo.elf' },
+        @{ Source = (Join-Path $mesaDemoRoot 'lib/libEGL.so.1'); File = 'mesa-libEGL.so.1' },
+        @{ Source = (Join-Path $mesaDemoRoot 'lib/libgallium-26.3.1.so'); File = 'mesa-libgallium-26.3.1.so' },
+        @{ Source = (Join-Path $mesaBuildRoot 'src/gbm/libgbm.so.1.0.0'); File = 'mesa-libgbm.so.1' }
+    )) {
+        if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
+            throw "Mesa VirGL smoke build did not produce $($artifact.Source)."
+        }
+        Copy-Item -LiteralPath $artifact.Source `
+            -Destination (Join-Path $bootRoot $artifact.File) -Force
+    }
+    foreach ($module in @(
+        @{ File = 'os-mesa-egl-demo.elf'; Id = 'user:os-mesa-demo' },
+        @{ File = 'mesa-libEGL.so.1'; Id = 'lib:libEGL.so.1' },
+        @{ File = 'mesa-libgallium-26.3.1.so'; Id = 'lib:libgallium-26.3.1.so' },
+        @{ File = 'mesa-libgbm.so.1'; Id = 'lib:libgbm.so.1' }
+    )) {
+        if ($templateLines -contains "module_string: $($module.Id)") { continue }
+        $templateLines += "module_path: boot():/$($module.File)"
+        $templateLines += "module_string: $($module.Id)"
+    }
+    foreach ($runtime in @(
+        @{ File = 'mlibc-libdl.so'; Id = 'lib:libdl.so' },
+        @{ File = 'mlibc-librt.so'; Id = 'lib:librt.so' }
+    )) {
+        if (-not (Test-Path -LiteralPath (Join-Path $bootRoot $runtime.File) -PathType Leaf)) {
+            throw "Mesa VirGL smoke requires runtime module $($runtime.File)."
+        }
+        if ($templateLines -contains "module_string: $($runtime.Id)") { continue }
+        $templateLines += "module_path: boot():/$($runtime.File)"
+        $templateLines += "module_string: $($runtime.Id)"
     }
 }
 if ($VirtioSound) {
@@ -3967,7 +4035,7 @@ $sdlPassed = $false
                         $text.Contains('virtio-gpu: 3D extended command bytes = 2080') -and
                         $text.Contains('virtio-gpu: 3D extended command PASS') -and
                         $text.Contains('gpu-render: provider count=1')
-                    if (-not $SkipGpu3DClient) {
+                    if (-not $SkipGpu3DClient -and -not $MesaVirglSmoke) {
                         $virtioGpu3DPassed = $virtioGpu3DPassed -and
                             $text.Contains('virtio-gpu 3D client: capset blob PASS') -and
                             $text.Contains('virtio-gpu 3D client: context ABI PASS') -and
@@ -4841,7 +4909,14 @@ $sdlPassed = $false
                     'Wayland OS window actions menu opened').Count -ge 3) {
                 $windowMenuPassed = $true
             }
-            if ($text.Contains('Mesa EGL 1.5 softpipe rendered and presented')) {
+            if ($MesaVirglSmoke) {
+                if ($text.Contains('Mesa EGL') -and
+                    $text.Contains('virgl rendered and presented')) {
+                    $mesaPassed = $true
+                }
+            } elseif ($text.Contains('Mesa EGL 1.5 softpipe rendered and presented') -or
+                      ($text.Contains('Mesa EGL') -and
+                       $text.Contains('virgl rendered and presented'))) {
                 $mesaPassed = $true
             }
             if ($text.Contains('SDL3 framebuffer drawing and presentation PASS')) {
@@ -4882,8 +4957,10 @@ $sdlPassed = $false
                 $cherryUsbHidPassed = $true
             }
             $profilePassed = if ($VirtioGpu) {
-                $virtioGpuInitPassed -and $virtioGpuProviderPassed -and
-                    $virtioGpuPresentPassed -and $virtioGpuHotplugPassed
+                $virtioGpuInitPassed -and
+                    ($MesaOnly -or ($virtioGpuProviderPassed -and
+                     $virtioGpuPresentPassed)) -and
+                    $virtioGpuHotplugPassed
             } elseif ($WelcomeResizeOnly) {
                 $welcomeResizePassed
             } elseif ($WindowMenuOnly) {
@@ -4906,8 +4983,10 @@ $sdlPassed = $false
             }
             if ($profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
                  (-not $VirtioGpu -or ($virtioGpuInitPassed -and
-                    $virtioGpuProviderPassed -and $virtioGpuPresentPassed)) -and
-                 (-not $VirtioGpu3D -or ($virtioGpu3DPassed -and $virtioGpu3DCleanupPassed)) -and
+                    ($MesaOnly -or ($virtioGpuProviderPassed -and
+                     $virtioGpuPresentPassed)))) -and
+                 (-not $VirtioGpu3D -or $MesaVirglSmoke -or
+                    ($virtioGpu3DPassed -and $virtioGpu3DCleanupPassed)) -and
                  (-not $VirtioGpuDrmSmoke -or $drmSmokePassed) -and
                  (-not $SdlOnly -or $sdlPassed) -and
                  (-not $RequireMesa -or $mesaPassed) -and
@@ -4997,8 +5076,10 @@ $sdlPassed = $false
         if ($process.HasExited) { break }
     }
     $profilePassed = if ($VirtioGpu) {
-        $virtioGpuInitPassed -and $virtioGpuProviderPassed -and
-            $virtioGpuPresentPassed -and $virtioGpuHotplugPassed
+        $virtioGpuInitPassed -and
+            ($MesaOnly -or ($virtioGpuProviderPassed -and
+             $virtioGpuPresentPassed)) -and
+            $virtioGpuHotplugPassed
     } elseif ($WelcomeResizeOnly) {
         $welcomeResizePassed
     } elseif ($WindowMenuOnly) {
@@ -5020,8 +5101,10 @@ $sdlPassed = $false
         $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
     }
     $virtioGpuPassed = -not $VirtioGpu -or ($virtioGpuInitPassed -and
-        $virtioGpuProviderPassed -and $virtioGpuPresentPassed -and $virtioGpuHotplugPassed -and
-        (-not $VirtioGpu3D -or ($virtioGpu3DPassed -and $virtioGpu3DCleanupPassed)))
+        ($MesaOnly -or ($virtioGpuProviderPassed -and $virtioGpuPresentPassed)) -and
+        $virtioGpuHotplugPassed -and
+        (-not $VirtioGpu3D -or $MesaVirglSmoke -or
+         ($virtioGpu3DPassed -and $virtioGpu3DCleanupPassed)))
     $passed = $profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
         $virtioGpuPassed -and
         (-not $VirtioGpuDrmSmoke -or $drmSmokePassed) -and
