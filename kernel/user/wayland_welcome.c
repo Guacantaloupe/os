@@ -7372,6 +7372,14 @@ static void welcome_draw_fluent2_settings_directory(welcome_app_t *app) {
     }
     uint32_t page = welcome_settings_category_list_page(app);
     uint32_t first = page * SETTINGS_CATEGORY_VISIBLE_COUNT;
+    int32_t pane_x0 = (int32_t)welcome_scale_x(app, 18U);
+    int32_t pane_x1 = (int32_t)welcome_scale_x(app, 302U);
+    int32_t pane_y0 = (int32_t)welcome_scale_y(app, 46U);
+    int32_t pane_y1 = (int32_t)welcome_scale_y(app, 148U);
+    if (pane_x1 > pane_x0 && pane_y1 > pane_y0)
+        os_fluent2_navigation_view(&canvas, &palette, pane_x0, pane_y0,
+                                   (uint32_t)(pane_x1 - pane_x0),
+                                   (uint32_t)(pane_y1 - pane_y0));
     if (app->settings_selected_category < first ||
         app->settings_selected_category >=
             first + SETTINGS_CATEGORY_VISIBLE_COUNT)
@@ -7382,9 +7390,10 @@ static void welcome_draw_fluent2_settings_directory(welcome_app_t *app) {
     int32_t x0 = (int32_t)welcome_scale_x(app, 24U);
     int32_t x1 = (int32_t)welcome_scale_x(app, 296U);
     if (x1 <= x0 || y1 <= y0) return;
-    os_fluent2_list_item(&canvas, &palette, x0, y0,
-                         (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
-                         OS_FLUENT2_LIST_ITEM_SELECTED);
+    os_fluent2_navigation_item(&canvas, &palette, x0, y0,
+                               (uint32_t)(x1 - x0),
+                               (uint32_t)(y1 - y0),
+                               OS_FLUENT2_LIST_ITEM_SELECTED);
 }
 
 static void welcome_draw_fluent2_sideload_infobar(welcome_app_t *app) {
@@ -7904,7 +7913,7 @@ static void welcome_paint(welcome_app_t *app) {
             }
             welcome_draw_text(app, "UP/DOWN SELECT  ENTER OPEN",
                               welcome_scale_x(app, 31U),
-                              welcome_scale_y(app, 146U), OS_FLUENT2_DARK_TEXT_TERTIARY);
+                              welcome_scale_y(app, 152U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             return;
         }
 

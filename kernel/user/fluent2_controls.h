@@ -926,4 +926,46 @@ static inline void os_fluent2_menu_item(os_fluent2_canvas_t *canvas,
     os_fluent2_fill_round_rect(canvas, x, y, width, height, radius, fill);
 }
 
+/*
+ * NavigationView pane and item chrome.  The pane is an 8px layer card with a
+ * subtle outline.  Items use the same state model as list items, plus a 3px
+ * brand marker on the selected row.  Text and icons remain caller-owned.
+ */
+static inline void os_fluent2_navigation_view(os_fluent2_canvas_t *canvas,
+                                              const os_fluent2_palette_t *palette,
+                                              int32_t x, int32_t y,
+                                              uint32_t width, uint32_t height) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    uint32_t limit = width < height ? width : height;
+    uint32_t radius = OS_FLUENT2_RADIUS_MEDIUM;
+    if (radius > limit / 2U) radius = limit / 2U;
+    os_fluent2_fill_round_rect(canvas, x, y, width, height, radius,
+                               palette->layer);
+    os_fluent2_stroke_round_rect(canvas, x, y, width, height, radius, 1U,
+                                 palette->stroke_subtle);
+}
+
+static inline void os_fluent2_navigation_item(os_fluent2_canvas_t *canvas,
+                                              const os_fluent2_palette_t *palette,
+                                              int32_t x, int32_t y,
+                                              uint32_t width, uint32_t height,
+                                              os_fluent2_list_item_state_t state) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    if (state == OS_FLUENT2_LIST_ITEM_REST ||
+        state == OS_FLUENT2_LIST_ITEM_DISABLED)
+        return;
+    uint32_t limit = width < height ? width : height;
+    uint32_t radius = OS_FLUENT2_RADIUS_SMALL;
+    if (radius > limit / 2U) radius = limit / 2U;
+    uint32_t fill = state == OS_FLUENT2_LIST_ITEM_SELECTED ?
+        palette->selected : palette->control_hover;
+    os_fluent2_fill_round_rect(canvas, x, y, width, height, radius, fill);
+    if (state == OS_FLUENT2_LIST_ITEM_SELECTED && width >= 14U &&
+        height >= 12U)
+        os_fluent2_fill_rect(canvas, x + 4, y + 6, 3U, height - 12U,
+                             palette->brand);
+}
+
 #endif

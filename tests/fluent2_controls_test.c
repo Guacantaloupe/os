@@ -960,6 +960,38 @@ static int test_menu_flyout(const os_fluent2_palette_t *palette) {
     return failures;
 }
 
+static int test_navigation(const os_fluent2_palette_t *palette) {
+    int failures = 0;
+    uint32_t background = palette->canvas;
+
+    os_fluent2_canvas_t canvas = clear_canvas(background);
+    os_fluent2_navigation_view(&canvas, palette, 20, 20, 100, 60);
+    failures += expect_pixel(&canvas, 70, 50, palette->layer,
+                             "navigation view pane fill");
+    failures += expect_pixel(&canvas, 70, 20, palette->stroke_subtle,
+                             "navigation view top outline");
+    failures += expect_pixel(&canvas, 20, 20, background,
+                             "navigation view rounded corner is clipped");
+    failures += expect_canvas_guard("navigation view");
+
+    canvas = clear_canvas(background);
+    os_fluent2_navigation_item(&canvas, palette, 30, 30, 80, 24,
+                               OS_FLUENT2_LIST_ITEM_HOVER);
+    failures += expect_pixel(&canvas, 70, 42, palette->control_hover,
+                             "navigation item hover fill");
+    os_fluent2_navigation_item(&canvas, palette, 30, 30, 80, 24,
+                               OS_FLUENT2_LIST_ITEM_SELECTED);
+    failures += expect_pixel(&canvas, 70, 42, palette->selected,
+                             "navigation item selected fill");
+    failures += expect_pixel(&canvas, 35, 42, palette->brand,
+                             "navigation item selected brand marker");
+    failures += expect_pixel(&canvas, 37, 42, palette->selected,
+                             "navigation item marker has a right edge");
+    failures += expect_canvas_guard("navigation item states");
+
+    return failures;
+}
+
 static int test_degenerate(const os_fluent2_palette_t *palette) {
     int failures = 0;
 
@@ -991,6 +1023,9 @@ static int test_degenerate(const os_fluent2_palette_t *palette) {
     os_fluent2_menu_flyout(&canvas, palette, 10, 10, 0, 0);
     os_fluent2_menu_item(&canvas, palette, 10, 10, 0, 0,
                          OS_FLUENT2_LIST_ITEM_SELECTED);
+    os_fluent2_navigation_view(&canvas, palette, 10, 10, 0, 0);
+    os_fluent2_navigation_item(&canvas, palette, 10, 10, 0, 0,
+                               OS_FLUENT2_LIST_ITEM_SELECTED);
     failures += expect_pixel(&canvas, 10, 10, palette->canvas,
                              "degenerate calls leave the canvas untouched");
     failures += expect_pixel(&canvas, 20, 20, palette->canvas,
@@ -1055,6 +1090,7 @@ int main(void) {
     failures += test_tooltip(&light, &dark);
     failures += test_infobar(&light, &dark);
     failures += test_menu_flyout(&light);
+    failures += test_navigation(&light);
     failures += test_degenerate(&light);
     failures += test_clipping(&light);
 
