@@ -24778,7 +24778,8 @@ static int desktop_app_snapshot(compositor_state_t *state, uint8_t *bytes) {
                OS_APP_CAPABILITY_PRINTER_SUBMIT |
                OS_APP_CAPABILITY_FILE_BROWSE |
                OS_APP_CAPABILITY_FILE_DATA_HANDOFF |
-               OS_APP_CAPABILITY_TIME_FORMAT_READ)) != 0 ||
+               OS_APP_CAPABILITY_TIME_FORMAT_READ |
+               OS_APP_CAPABILITY_APPEARANCE_READ)) != 0 ||
             desktop_app_snapshot_append_string(
                 bytes, &used, app->application_id, 128U,
                 &record->app_id_offset, &record->app_id_length) != 0 ||
@@ -25066,17 +25067,18 @@ static void desktop_session_poll(compositor_state_t *state) {
                                               request.sender_group_id)
                 : 0;
         int notification_endpoint_only = 0;
+        int appearance_read = 0;
         for (uint32_t i = 0; requester_entry_id &&
              i < OS_BUILTIN_APP_COUNT; ++i) {
             const os_builtin_app_entry_v1_t *entry = &g_builtin_apps[i];
-            if (entry->entry_id == requester_entry_id &&
-                !(entry->capability_flags &
+            if (entry->entry_id != requester_entry_id) continue;
+            if (entry->capability_flags & OS_APP_CAPABILITY_APPEARANCE_READ)
+                appearance_read = 1;
+            if (!(entry->capability_flags &
                   OS_APP_CAPABILITY_DESKTOP_CONTROL) &&
                 (desktop_app_declared_permissions(entry) &
-                 OS_APP_CAPABILITY_NOTIFICATION_SEND)) {
+                 OS_APP_CAPABILITY_NOTIFICATION_SEND))
                 notification_endpoint_only = 1;
-                break;
-            }
         }
         if (state->session_lock.mode == SESSION_LOCK_OPEN &&
             request.label == OS_DESKTOP_SESSION_REQUEST_LABEL &&
@@ -25091,7 +25093,10 @@ static void desktop_session_poll(compositor_state_t *state) {
                 !desktop_bootstrap_operation(operation)) {
                 reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
             } else if (notification_endpoint_only &&
-                operation != OS_DESKTOP_OP_POST_NOTIFICATION) {
+                operation != OS_DESKTOP_OP_POST_NOTIFICATION &&
+                !(appearance_read &&
+                  (operation == OS_DESKTOP_OP_GET_DWM_DARK ||
+                   operation == OS_DESKTOP_OP_GET_ACCENT))) {
                 reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
             } else if (desktop_requester_is_app(
                     state, request.sender_group_id, OS_APP_ENTRY_CLOCK) &&

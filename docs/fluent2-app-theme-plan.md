@@ -6,11 +6,12 @@ Fluent 2 materials/controls work in the working tree.
 > Follow-up: the token palette now includes selected/disabled/danger_surface/
 > warning/success surfaces and matching `on_*` roles. Apps with a Desktop
 > Session endpoint can read `GET_DWM_DARK`; Settings, File Manager, Task
-> Manager, Terminal, Notification Center and Clock use a runtime Light mode
-> (background remapping plus per-label contrast sampling). Clock reaches the
-> same endpoint through its time-format handle. SET remains Settings-only;
-> Text/Image Viewer and Clipboard Example still lack an appearance handle and
-> remain dark.
+> Manager, Terminal, Notification Center, Clock and Clipboard Example use a
+> runtime Light mode (background remapping plus per-label contrast sampling).
+> Clock reaches the same endpoint through its time-format handle; Clipboard
+> Example uses the new `OS_APP_CAPABILITY_APPEARANCE_READ` handle and catalog
+> generation 15. SET remains Settings-only; Text/Image Viewer still lack an
+> appearance handle and remain dark.
 
 This is a read-only
 audit; it proposes changes rather than implementing them. No QEMU or host

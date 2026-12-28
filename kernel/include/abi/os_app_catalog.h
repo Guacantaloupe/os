@@ -44,6 +44,7 @@ enum {
     OS_APP_CAPABILITY_FILE_DATA_HANDOFF = 1U << 7,
     /* Lets the built-in Clock read the system time display preference only. */
     OS_APP_CAPABILITY_TIME_FORMAT_READ = 1U << 8,
+    OS_APP_CAPABILITY_APPEARANCE_READ = 1U << 11,
     /* Allows a Linux ABI application to post bounded desktop notifications. */
     OS_APP_CAPABILITY_NOTIFICATION_SEND = 1U << 9,
     /* Allows bounded raw transfers to unbound USB interfaces. */
@@ -104,7 +105,7 @@ typedef struct {
 
 #include "os_app_catalog_generated.h"
 
-#define OS_APP_CATALOG_GENERATION_V1 14ULL
+#define OS_APP_CATALOG_GENERATION_V1 15ULL
 
 /* Optional immutable launch policy associated with a boot-catalog entry.
  * Keeping it in a separate catalog preserves the V1 entry macro ABI used by
@@ -153,8 +154,8 @@ typedef struct {
     ENTRY(OS_APP_ENTRY_CLIPBOARD_EXAMPLE, "org.os.example.clipboard", \
           "Clipboard Example", "user:os-wayland-welcome", NULL, \
           "/system/apps/clipboard-example", "os-clipboard-example", \
-          OS_APP_RUNTIME_LINUX_ELF, 0, NULL, 0U, NULL, 0U, \
-          os_clipboard_example_permissions, 1U) \
+          OS_APP_RUNTIME_LINUX_ELF, OS_APP_CAPABILITY_APPEARANCE_READ, \
+          NULL, 0U, NULL, 0U, os_clipboard_example_permissions, 1U) \
     ENTRY(OS_APP_ENTRY_TEXT_VIEWER, "org.os.system.text-viewer", \
           "Text Viewer", "user:os-wayland-welcome", NULL, \
           "/system/apps/text-viewer", "os-text-viewer", \

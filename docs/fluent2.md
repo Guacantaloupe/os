@@ -47,21 +47,22 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   `scripts/test-fluent2-controls-host.ps1`.
 - Built-in apps with a Desktop Session endpoint can read `GET_DWM_DARK`; SET
   remains Settings-only. Settings, File Manager, Task Manager, Terminal,
-  Notification Center and Clock now remap their palette/backgrounds to the
-  light tokens when Light is selected and choose light or dark text per label
-  from its current background. Clock reaches the same Desktop Session endpoint
-  through its time-format handle. Text/Image Viewer and Clipboard Example and
-  system chrome still use the dark palette.
+  Notification Center and Clock remap their palette/backgrounds to the light
+  tokens when Light is selected and choose light or dark text per label from
+  its current background. Clock reaches the same Desktop Session endpoint
+  through its time-format handle; Clipboard Example receives a narrow
+  `OS_APP_CAPABILITY_APPEARANCE_READ` handle (`--appearance-endpoint=`) and
+  catalog generation 15. Text/Image Viewer and system chrome still use the
+  dark palette.
 - QEMU Settings acceptance selects the Fluent 2 window theme and Light mode,
   requires `Settings: DWM window theme changed to fluent2`, and verifies
-  `Wayland app: light palette active (Settings)`, `(File Manager)` and
-  `(Clock)`.
+  `Wayland app: light palette active (Settings)`, `(File Manager)`, `(Clock)`
+  and `(Clipboard Example)`.
 
 ## Not yet implemented
 
 - light mode for apps without a Desktop Session endpoint and for system
-  chrome; Text/Image Viewer, Clipboard Example and window chrome still use the
-  dark palette
+  chrome; Text/Image Viewer and window chrome still use the dark palette
 - integration of the control library beyond the current Settings and File Manager controls
 - full ListView behavior and the remaining Fluent 2 control families;
   TextBox/ComboBox/ListItem/Tooltip/InfoBar/MenuFlyout/NavigationView currently

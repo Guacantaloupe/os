@@ -1610,7 +1610,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
            OS_APP_CAPABILITY_NETWORK_LISTEN |
            OS_APP_CAPABILITY_FILE_BROWSE |
            OS_APP_CAPABILITY_FILE_DATA_HANDOFF |
-           OS_APP_CAPABILITY_TIME_FORMAT_READ)) != 0 ||
+           OS_APP_CAPABILITY_TIME_FORMAT_READ |
+           OS_APP_CAPABILITY_APPEARANCE_READ)) != 0 ||
         ((app->capability_flags & OS_APP_CAPABILITY_FILE_BROWSE) &&
          (app->entry_id != OS_APP_ENTRY_FILE_MANAGER ||
           app->runtime != OS_APP_RUNTIME_LINUX_ELF)) ||
@@ -1623,6 +1624,9 @@ static int app_manager_launch_entry(app_manager_state_t *state,
          (app->entry_id != OS_APP_ENTRY_CLOCK ||
           app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
           app->capability_flags != OS_APP_CAPABILITY_TIME_FORMAT_READ)) ||
+        ((app->capability_flags & OS_APP_CAPABILITY_APPEARANCE_READ) &&
+         (app->entry_id != OS_APP_ENTRY_CLIPBOARD_EXAMPLE ||
+          app->runtime != OS_APP_RUNTIME_LINUX_ELF)) ||
         (app->runtime != OS_APP_RUNTIME_LINUX_ELF &&
          app->runtime != OS_APP_RUNTIME_OS_NATIVE_ELF) ||
         (((app->capability_flags | requested_app_permissions) &
@@ -1639,7 +1643,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
          !state->driver_control_endpoint) ||
         ((app->capability_flags &
           (OS_APP_CAPABILITY_DESKTOP_CONTROL |
-           OS_APP_CAPABILITY_TIME_FORMAT_READ)) != 0 &&
+           OS_APP_CAPABILITY_TIME_FORMAT_READ |
+           OS_APP_CAPABILITY_APPEARANCE_READ)) != 0 &&
          !state->desktop_session_endpoint) ||
         (data_cap_handle >= 0 &&
          (!data_object ||
@@ -1696,13 +1701,17 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         app->runtime == OS_APP_RUNTIME_LINUX_ELF;
     uint32_t process_metrics_handle = UINT32_MAX;
     char process_metrics_arg[48];
+    uint32_t appearance_handle = UINT32_MAX;
+    char appearance_arg[48];
     uint32_t base_capability_count =
         (uint32_t)((app->capability_flags &
                     OS_APP_CAPABILITY_DRIVER_CONTROL) != 0) +
         (uint32_t)((app->capability_flags &
                     OS_APP_CAPABILITY_DESKTOP_CONTROL) != 0) +
         (uint32_t)((app->capability_flags &
-                    OS_APP_CAPABILITY_TIME_FORMAT_READ) != 0);
+                    OS_APP_CAPABILITY_TIME_FORMAT_READ) != 0) +
+        (uint32_t)((app->capability_flags &
+                    OS_APP_CAPABILITY_APPEARANCE_READ) != 0);
     if (app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
         argv[argc++] = "--driver-control-endpoint=0";
     if (app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL)
@@ -1711,6 +1720,15 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             ? "--desktop-endpoint=1" : "--desktop-endpoint=0";
     if (app->capability_flags & OS_APP_CAPABILITY_TIME_FORMAT_READ)
         argv[argc++] = "--time-format-endpoint=0";
+    if (app->capability_flags & OS_APP_CAPABILITY_APPEARANCE_READ) {
+        appearance_handle = base_capability_count - 1U;
+        if (app_manager_format_cap_argument(
+                appearance_arg, sizeof(appearance_arg),
+                "--appearance-endpoint=", appearance_handle) != 0 ||
+            argc + 1U >= sizeof(argv) / sizeof(argv[0]))
+            return -1;
+        argv[argc++] = appearance_arg;
+    }
     uint32_t settings_manager_handle = UINT32_MAX;
     uint32_t settings_install_broker_handle = UINT32_MAX;
     char settings_manager_arg[48];
@@ -1941,6 +1959,14 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             process, OBJ_ENDPOINT, state->desktop_session_endpoint,
             CAP_READ | CAP_WRITE);
         configured = time_format_handle == next_cap_handle++;
+    }
+    if (configured &&
+        (app->capability_flags & OS_APP_CAPABILITY_APPEARANCE_READ)) {
+        int appearance_handle_installed = cap_install(
+            process, OBJ_ENDPOINT, state->desktop_session_endpoint,
+            CAP_READ | CAP_WRITE);
+        configured = appearance_handle_installed == (int)appearance_handle &&
+                     appearance_handle_installed == next_cap_handle++;
     }
     if (configured && settings_installer) {
         int manager_handle = cap_install(

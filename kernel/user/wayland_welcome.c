@@ -475,6 +475,7 @@ struct welcome_app {
     welcome_system_info_t system_info;
     int desktop_endpoint_handle;
     int time_format_endpoint_handle;
+    int appearance_endpoint_handle;
     int file_data_broker_handle;
     int notification_endpoint_handle;
     int notification_broker_handle;
@@ -5904,6 +5905,8 @@ static int welcome_desktop_capability(const welcome_app_t *app) {
     if (!app) return -1;
     if (app->desktop_endpoint_handle >= 0)
         return app->desktop_endpoint_handle;
+    if (app->appearance_endpoint_handle >= 0)
+        return app->appearance_endpoint_handle;
     return app->time_format_endpoint_handle;
 }
 
@@ -7654,6 +7657,7 @@ static void welcome_paint(welcome_app_t *app) {
             app->task_manager_mode ? "Task Manager" :
             app->terminal_mode ? "Terminal" :
             app->notification_center_mode ? "Notification Center" :
+            app->clipboard_provider_mode ? "Clipboard Example" :
             app->clock_mode ? "Clock" :
             app->image_viewer_mode ? "Image Viewer" :
             app->text_viewer_mode ? "Text Viewer" : "Welcome";
@@ -12032,6 +12036,7 @@ int main(int argc, char **argv) {
     app.file_clipboard_read_fd = -1;
     app.desktop_endpoint_handle = -1;
     app.time_format_endpoint_handle = -1;
+    app.appearance_endpoint_handle = -1;
     app.file_data_broker_handle = -1;
     app.notification_endpoint_handle = -1;
     app.notification_broker_handle = -1;
@@ -12088,6 +12093,10 @@ int main(int argc, char **argv) {
                    welcome_parse_named_handle(
                        argv[i], "--time-format-endpoint=",
                        &app.time_format_endpoint_handle)) {
+        } else if (app.appearance_endpoint_handle < 0 &&
+                   welcome_parse_named_handle(
+                       argv[i], "--appearance-endpoint=",
+                       &app.appearance_endpoint_handle)) {
         } else if (app.file_data_broker_handle < 0 &&
                    welcome_parse_named_handle(
                        argv[i], "--file-data-broker=",
