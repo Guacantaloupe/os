@@ -58,8 +58,9 @@ any stage below.
 > window/PRIME, Wayland EGL and clean GL 4.3 remain open. Blender 5.2.6 is now
 > staged in a GLIBC data image; its headless probe reports `virgl`/Mesa 26.3.1
 > and exits 0 using a glibc Mesa vendor built from the OS-pinned Mesa source
-> and the host GLVND runtime. The GL override, self-hosted Mesa/GLVND, GL 4.3
-> conformance and GUI Blender remain open.
+> and self-built libglvnd 1.7.0. The GL override, self-hosted build, host
+> X11/libstdc++/libdrm/expat/zstd DSOs, GL 4.3 conformance and GUI Blender
+> remain open.
 
 ## 0. Short version
 

@@ -3,10 +3,11 @@
 #
 # This produces the OS source's Mesa (not the Ubuntu host Mesa package) as a
 # GLVND EGL vendor (`libEGL_mesa.so.0`) plus libgallium/libgbm for the glibc
-# Blender runtime.  The host GLVND libEGL/libGL/libGLdispatch are still used
-# around that vendor library; replacing those with OS-built GLVND is a later
-# step.  The compiler and glibc are the Ubuntu 24.04 WSL glibc 2.39
-# environment, not a self-hosted build inside the OS.
+# Blender runtime.  The surrounding GLVND runtime is built separately by
+# scripts/build-libglvnd-glibc.sh and merged with this tree by
+# scripts/assemble-linux-blender-glibc-runtime.sh.  The compiler and glibc are
+# the Ubuntu 24.04 WSL glibc 2.39 environment, not a self-hosted build inside
+# the OS.
 #
 # Prerequisites inside the WSL Ubuntu 24.04 builder:
 #   apt-get install ninja-build libdrm-dev libzstd-dev libudev-dev \

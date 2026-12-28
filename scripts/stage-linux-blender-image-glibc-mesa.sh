@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Overlay a glibc Mesa runtime into an existing Blender GPT ext4 data image.
+# Overlay a glibc Mesa + libglvnd runtime into an existing Blender GPT ext4 image.
 #
 # The Blender data image is a GPT disk whose ext4 filesystem starts at 1 MiB.
-# The new libEGL_mesa/libgallium/libgbm replace the Ubuntu host-Mesa bridge
-# vendor files under /blender/lib.  The image's GLVND libEGL/libGL/runtime is
-# retained; the EGL vendor JSON points at the new libEGL_mesa.so.0.  Older
-# host-Mesa files remain in place as an emergency fallback.
+# The new libEGL_mesa/libgallium/libgbm and self-built GLVND libEGL/libGL/...
+# replace the Ubuntu host Mesa/GLVND files under /blender/lib.  The EGL vendor
+# JSON points at the new libEGL_mesa.so.0.  Older host files remain in place as
+# an emergency fallback.
 #
 # Run as root in the WSL builder after scripts/build-mesa-glibc.sh.
 set -euo pipefail

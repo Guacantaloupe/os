@@ -1,11 +1,11 @@
-# OS-source glibc Mesa 26.3.1 for Blender
+# OS-source glibc Mesa 26.3.1 and libglvnd 1.7.0 for Blender
 
-Status: **the pinned Mesa 26.3.1 source tree has been built as a glibc-linked
-GLVND EGL vendor and now runs Blender's headless GPU probe.** This replaces the
-Ubuntu host Mesa 25.2.8 bridge in the Blender data image.  It is not a
-self-hosted OS build yet: the compiler, glibc development environment, GLVND
-runtime, libdrm/expat/zstd/libstdc++ and other system DSOs are still host
-Ubuntu 24.04 artifacts.
+Status: **the pinned Mesa 26.3.1 and libglvnd 1.7.0 source trees have been
+built as a glibc-linked runtime and now run Blender's headless GPU probe.**
+This replaces both the Ubuntu host Mesa 25.2.8 bridge and the host Ubuntu
+libglvnd libraries in the Blender data image.  It is not a self-hosted OS build
+yet: the compiler, glibc development environment, libstdc++, X11/xcb,
+libdrm/expat/zstd and other system DSOs are still host Ubuntu 24.04 artifacts.
 
 ## Build
 
@@ -25,8 +25,8 @@ toolchain and Meson 1.13.1.  The tested configuration is:
 
 The resulting runtimes are:
 
-- `libEGL_mesa.so.0` — Mesa's GLVND EGL vendor, with the standard host GLVND
-  `libEGL.so.1`/`libGL.so.1`/`libGLdispatch.so.0` around it;
+- `libEGL_mesa.so.0` — Mesa's GLVND EGL vendor, with the self-built libglvnd
+  `libEGL.so.1`/`libGL.so.1`/`libGLX.so.0`/`libGLdispatch.so.0` around it;
 - `libgallium-26.3.1.so` and `libgbm.so.1`;
 - `gbm/dri_gbm.so` for the GBM device path;
 - an EGL vendor JSON whose `library_path` points at
@@ -44,6 +44,32 @@ The runtime is overlaid into a Blender GPT/ext4 data image with
 [scripts/stage-linux-blender-image-glibc-mesa.sh](../../scripts/stage-linux-blender-image-glibc-mesa.sh).
 That script requires the image's existing GLVND `libEGL.so.1` and refuses to
 overlay onto a non-GLVND `libEGL` (the failure mode described below).
+
+## libglvnd 1.7.0
+
+The next host dependency, libglvnd, was also replaced.  The vendored source is
+`third_party/libglvnd-1.7.0` (upstream v1.7.0 tarball SHA-256
+`073e7292788d4d3eeb45ea6c7bdcce9bfdb3b3eef8d7dbd47f2f30dce046ef98`).  It is
+built with Meson against the Ubuntu 24.04 glibc 2.39 toolchain with:
+
+```text
+-Dbuildtype=release -Dstrip=true -Dx11=enabled -Dglx=enabled -Degl=true
+```
+
+The resulting `libEGL.so.1`, `libGL.so.1`, `libGLX.so.0`,
+`libGLdispatch.so.0`, `libOpenGL.so.0`, `libGLESv1_CM.so.1` and
+`libGLESv2.so.2` are patched to RUNPATH `$ORIGIN` and installed in
+`/data/blender/lib`, replacing the host Ubuntu libglvnd files.  Build recipe:
+[scripts/build-libglvnd-glibc.sh](../../scripts/build-libglvnd-glibc.sh).
+[scripts/assemble-linux-blender-glibc-runtime.sh](../../scripts/assemble-linux-blender-glibc-runtime.sh)
+merges the Mesa and libglvnd runtime trees for
+`scripts/stage-linux-blender-image-glibc-mesa.sh`.
+
+The image's GLVND and Mesa library hashes were verified against the local
+builds (`libEGL`, `libGL`, `libGLX`, `libGLdispatch`, `libEGL_mesa`,
+`libgallium`, `libgbm`), so the validated run does not load the host Mesa or
+host GLVND libraries even though those files remain in the baseline image as
+fallbacks.
 
 ## GLVND integration finding
 
@@ -63,7 +89,9 @@ The direct EGL vendor and the host GLVND `libGL` did not share a dispatch
 context.  Rebuilding Mesa with `-Dglvnd=enabled` and using the host GLVND
 `libEGL.so.1` fixed both paths: the same probe now reports non-null
 `GLIBC_LIBGL_RENDERER virgl ...` and `GLIBC_LIBGL_VERSION 4.3 (Core Profile)
-Mesa 26.3.1`, and Blender's headless probe completes.
+Mesa 26.3.1`, and Blender's headless probe completes.  That initial fix used
+the host GLVND; the host libraries have since been replaced by the self-built
+libglvnd 1.7.0 described above.
 
 ## Validation
 
@@ -98,21 +126,32 @@ Evidence:
 - `build/round56-glibc-mesa-reproducible-probe.log` (script-built runtime)
 - `build/round56-glibc-mesa-final-probe.log` (committed probe build script)
 - `build/round57-glibc-mesa-probe-ext4-cache.log` (HOME/XDG cache on ext4)
+- `build/round58-libglvnd-egl-probe.log` (self-built GLVND probe)
+- `build/round58-blender-libglvnd-selfbuild-pass.log` (self-built GLVND Blender)
 - `build/round56-glibc-mesa-egl-probe-pass.log` (direct non-GLVND diagnostic)
 - `build/round56-blender-glibc-mesa-fail.log` (direct non-GLVND failure)
 - `build/round56-glibc-mesa-libgl-mismatch.log` (glvnd libGL null proof)
+
+Validation record:
+[libglvnd self-build](../evidence/linux-blender-headless/20261228-libglvnd-selfbuild.md).
 
 The build script was run independently to produce
 `build/mesa-glibc-os-runtime`; that rebuild passed the GLVND EGL/libGL probe.
 The stage script was then used to re-overlay the data image, and the final
 committed probe build passed again.
 
+After replacing host GLVND with the self-built libglvnd 1.7.0 runtime, the same
+EGL/libGL probe and full Blender headless probe passed with the same Mesa
+26.3.1 markers.  The image hash check confirmed that the selected `libEGL`,
+`libGL`, `libGLX`, `libGLdispatch`, `libEGL_mesa`, `libgallium` and `libgbm`
+files were the locally built ones, not the host baseline copies.
+
 ## Limits
 
-- Host GLVND (`libEGL.so.1`, `libGL.so.1`, `libGLX.so.0`,
-  `libGLdispatch.so.0`), libstdc++, X11/xcb, libdrm, libexpat, libzstd and the
-  Ubuntu glibc toolchain/runtime remain host artifacts.  The OS-owned glibc
-  build of Mesa is a bring-up milestone, not a self-hosting claim.
+- libstdc++, X11/xcb, libdrm, libexpat, libzstd and the Ubuntu glibc
+  toolchain/runtime remain host artifacts.  Mesa and libglvnd themselves are
+  built from vendored upstream source; this is still a bring-up milestone, not
+  a self-hosting claim.
 - The guest virgl capset still exposes 13 vertex uniform blocks while GL 4.3
   requires 14.  The launcher still sets the diagnostic
   `MESA_GL_VERSION_OVERRIDE=4.3FC`; a clean GL 4.3 result is not available.
