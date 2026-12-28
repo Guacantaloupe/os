@@ -16,6 +16,7 @@
 
 #include "../include/abi/syscall.h"
 #include "../include/abi/gpu_output.h"
+#include "../include/abi/gpu_3d.h"
 #include "driver_dma_pool.h"
 #include "driver_mmio.h"
 #include "driver_pci.h"
@@ -3336,6 +3337,101 @@ static int gpu_v2_present_request(ipc_msg_t *request) {
         ? OS_GPU_OUTPUT_V2_STATUS_OK : OS_GPU_OUTPUT_V2_STATUS_ERROR;
 }
 
+static u32 gpu_3d_feature_flags(void) {
+    u32 features = OS_GPU_3D_FEATURE_SYNCHRONOUS;
+    if (gpu.capset_blob_valid && gpu.capset_id)
+        features |= OS_GPU_3D_FEATURE_VIRGL;
+    if (gpu.capset2_blob_valid && gpu.capset2_id)
+        features |= OS_GPU_3D_FEATURE_VIRGL2;
+    return features;
+}
+
+static u32 gpu_3d_capset_count(void) {
+    u32 count = 0;
+    if (gpu.capset_blob_valid && gpu.capset_id) ++count;
+    if (gpu.capset2_blob_valid && gpu.capset2_id) ++count;
+    return count;
+}
+
+static int gpu_3d_capset_at(u32 ordinal, u32 *id, u32 *version,
+                            u32 *max_size) {
+    u32 count = 0;
+    if (gpu.capset_blob_valid && gpu.capset_id) {
+        if (ordinal == count++) {
+            *id = gpu.capset_id;
+            *version = gpu.capset_version;
+            *max_size = gpu.capset_max_size;
+            return 1;
+        }
+    }
+    if (gpu.capset2_blob_valid && gpu.capset2_id) {
+        if (ordinal == count) {
+            *id = gpu.capset2_id;
+            *version = gpu.capset2_version;
+            *max_size = gpu.capset2_max_size;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int gpu_3d_info_request(ipc_msg_t *request, int gpu_ready) {
+    if (!request || request->cap_handle != -1 || request->cap_rights ||
+        request->cap_flags || request->reserved ||
+        request->data[0] != os_gpu_3d_info_request_data() ||
+        request->data[1] || request->data[2])
+        return OS_GPU_3D_STATUS_INVALID;
+    if (!gpu_ready) return OS_GPU_3D_STATUS_ERROR;
+    request->data[1] = os_gpu_3d_pack_info(gpu_3d_feature_flags(),
+                                           gpu_3d_capset_count());
+    request->data[2] = os_gpu_3d_pack_limits(2048U, 0U);
+    return OS_GPU_3D_STATUS_OK;
+}
+
+static int gpu_3d_capset_info_request(ipc_msg_t *request, int gpu_ready) {
+    if (!request || request->cap_handle != -1 || request->cap_rights ||
+        request->cap_flags || request->reserved || request->data[1] ||
+        request->data[2] || request->data[0] > OS_GPU_3D_MAX_CAPSETS)
+        return OS_GPU_3D_STATUS_INVALID;
+    if (!gpu_ready) return OS_GPU_3D_STATUS_ERROR;
+    u32 id = 0, version = 0, max_size = 0;
+    if (!gpu_3d_capset_at((u32)request->data[0], &id, &version, &max_size))
+        return OS_GPU_3D_STATUS_NOT_FOUND;
+    request->data[1] = os_gpu_3d_pack_capset_info(id, version);
+    request->data[2] = max_size;
+    return OS_GPU_3D_STATUS_OK;
+}
+
+static void gpu_3d_query_selftest(void) {
+    if (!gpu.virgl_enabled) return;
+    int ok = 1;
+    ipc_msg_t request = {0};
+    request.cap_handle = -1;
+    request.data[0] = os_gpu_3d_info_request_data();
+    ok = ok && gpu_3d_info_request(&request, 1) == OS_GPU_3D_STATUS_OK;
+    ok = ok && os_gpu_3d_info_feature_flags(request.data[1]) ==
+                   gpu_3d_feature_flags();
+    ok = ok && os_gpu_3d_info_capset_count(request.data[1]) ==
+                   gpu_3d_capset_count();
+
+    for (u32 ordinal = 0; ordinal < gpu_3d_capset_count(); ++ordinal) {
+        request = (ipc_msg_t){0};
+        request.cap_handle = -1;
+        request.data[0] = ordinal;
+        u32 expected_id = 0, expected_version = 0, expected_size = 0;
+        ok = ok && gpu_3d_capset_at(ordinal, &expected_id,
+                                    &expected_version, &expected_size);
+        ok = ok && gpu_3d_capset_info_request(&request, 1) ==
+                       OS_GPU_3D_STATUS_OK;
+        ok = ok && os_gpu_3d_capset_info_id(request.data[1]) == expected_id;
+        ok = ok && os_gpu_3d_capset_info_max_version(request.data[1]) ==
+                       expected_version;
+        ok = ok && request.data[2] == expected_size;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D query ABI selftest",
+             ok ? 1U : 0U);
+}
+
 static int virtio_enable_device(void) {
     volatile u8 *common = (volatile u8 *)gpu.common;
     if (!common) return -1;
@@ -3517,6 +3613,7 @@ static int gpu_shutdown(void) {
 
 void _start(void) {
     int gpu_ready = virtio_gpu_start() == 0;
+    if (gpu_ready) gpu_3d_query_selftest();
     if (!gpu_ready) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: initialization rejected",
                  0U);
@@ -3559,6 +3656,11 @@ void _start(void) {
             OS_GPU_OUTPUT_V2_SET_MODE_REQUEST_LABEL;
         int v2_present_opcode = request_label ==
             OS_GPU_OUTPUT_V2_PRESENT_REQUEST_LABEL;
+        int gpu3d_info_opcode = request_label ==
+            OS_GPU_3D_INFO_REQUEST_LABEL;
+        int gpu3d_capset_info_opcode = request_label ==
+            OS_GPU_3D_CAPSET_INFO_REQUEST_LABEL;
+        int gpu3d_opcode = gpu3d_info_opcode || gpu3d_capset_info_opcode;
         int v2_control_opcode = v2_info_opcode || v2_output_opcode ||
             v2_mode_opcode || v2_set_mode_opcode;
         int query = query_opcode &&
@@ -3576,6 +3678,10 @@ void _start(void) {
         } else if (v2_present_opcode) {
             status = gpu_ready ? gpu_v2_present_request(&request)
                                : OS_GPU_OUTPUT_V2_STATUS_ERROR;
+        } else if (gpu3d_info_opcode) {
+            status = gpu_3d_info_request(&request, gpu_ready);
+        } else if (gpu3d_capset_info_opcode) {
+            status = gpu_3d_capset_info_request(&request, gpu_ready);
         }
         if (gpu_ready && (gpu.queue_faulted || gpu.provider_failed)) {
             gpu_ready = 0;
@@ -3599,10 +3705,16 @@ void _start(void) {
             request.label = OS_GPU_OUTPUT_V2_SET_MODE_REPLY_LABEL;
         } else if (v2_present_opcode) {
             request.label = OS_GPU_OUTPUT_V2_PRESENT_REPLY_LABEL;
+        } else if (gpu3d_info_opcode) {
+            request.label = OS_GPU_3D_INFO_REPLY_LABEL;
+        } else if (gpu3d_capset_info_opcode) {
+            request.label = OS_GPU_3D_CAPSET_INFO_REPLY_LABEL;
         }
-        request.data[0] = v2_control_opcode || v2_present_opcode
-            ? os_gpu_output_v2_pack_status(status)
-            : os_gpu_output_pack_status(status);
+        request.data[0] = gpu3d_opcode
+            ? os_gpu_3d_pack_status(status)
+            : (v2_control_opcode || v2_present_opcode
+                ? os_gpu_output_v2_pack_status(status)
+                : os_gpu_output_pack_status(status));
         if (query_opcode) {
             request.data[1] = status == 0
                 ? os_gpu_output_pack_dimensions(gpu.width, gpu.height) : 0U;
@@ -3628,6 +3740,11 @@ void _start(void) {
         } else if (v2_control_opcode) {
             request.data[1] = 0U;
             request.data[2] = 0U;
+        } else if (gpu3d_opcode) {
+            if (status != OS_GPU_3D_STATUS_OK) {
+                request.data[1] = 0U;
+                request.data[2] = 0U;
+            }
         } else if (!query_opcode) {
             request.data[1] = 0U;
             request.data[2] = 0U;

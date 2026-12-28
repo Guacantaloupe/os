@@ -3866,7 +3866,8 @@ $sdlPassed = $false
                         $text.Contains('virtio-gpu: 3D capset blob retained') -and
                         $text.Contains('virtio-gpu: 3D capset 2 blob bytes') -and
                         $text.Contains('virtio-gpu: 3D capset 2 blob checksum') -and
-                        $text.Contains('virtio-gpu: 3D capset 2 blob retained')
+                        $text.Contains('virtio-gpu: 3D capset 2 blob retained') -and
+                        $text.Contains('virtio-gpu: 3D query ABI selftest = 1')
                     $virtioGpu3DCleanupPassed = $text.Contains(
                         'virtio-gpu: 3D context cleanup passed')
                 }
