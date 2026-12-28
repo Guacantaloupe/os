@@ -831,6 +831,9 @@ int vfs_shared_get_pages(vfs_file_t *file, uint64_t offset, uint64_t pages,
         return vfs_memfd_get_pages(buffer->backing, buffer->offset + offset,
                                    pages, physical_pages);
     }
+    if (file && file->backend && file->backend->shared_pages)
+        return file->backend->shared_pages(file->private_file, offset, pages,
+                                           physical_pages);
     if (!file || !physical_pages || !pages || (offset & (PAGE_SIZE - 1)) ||
         !file->backend->allocate || !file->backend->read || !file->backend->seek)
         return -1;

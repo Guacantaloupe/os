@@ -24,11 +24,26 @@
 #define VGPU_ENOTTY 25
 #define VGPU_ENOSPC 28
 
-#define VGPU_NODE_QUOTA_PAGES 8U
+#define VGPU_NODE_QUOTA_PAGES 16384U
 #define VGPU_NODE_MAX_CAPSET_BYTES OS_GPU_3D_MAX_CAPSET_BYTES
+#define VGPU_NODE_MAX_RESOURCES OS_GPU_3D_MAX_RESOURCES
+
+typedef struct {
+    uint32_t in_use;
+    uint32_t gem_handle;
+    uint32_t host_id;
+    uint32_t size;
+    uint32_t stride;
+    uint64_t resource_ref;
+    memobj_t *backing;
+    thread_t *backing_thread;
+    int32_t backing_cap;
+} vgpu_node_resource_t;
 
 typedef struct {
     uint32_t flags;
+    uint32_t next_gem_handle;
+    vgpu_node_resource_t resources[VGPU_NODE_MAX_RESOURCES];
 } virtgpu_node_file_t;
 
 typedef struct {
@@ -46,7 +61,9 @@ static int vgpu_node_open(void *mount_context, const char *path,
         return -1;
     virtgpu_node_file_t *file = kmalloc(sizeof(*file));
     if (!file) return -1;
+    memset(file, 0, sizeof(*file));
     file->flags = flags;
+    file->next_gem_handle = 1U;
     *private_file = file;
     return 0;
 }
@@ -76,8 +93,15 @@ static int vgpu_node_seek(void *private_file, uint64_t offset) {
 }
 
 static int vgpu_node_close(void *private_file) {
-    if (!private_file) return -1;
-    kfree(private_file);
+    virtgpu_node_file_t *file = private_file;
+    if (!file) return -1;
+    /* GPU resources may remain retired in the provider until its lifetime
+     * ends, matching the provider's deferred resource lifecycle. */
+    for (uint32_t i = 0; i < VGPU_NODE_MAX_RESOURCES; ++i) {
+        if (file->resources[i].in_use && file->resources[i].backing)
+            memobj_release(file->resources[i].backing);
+    }
+    kfree(file);
     return 0;
 }
 
@@ -359,11 +383,336 @@ static int vgpu_node_ioctl_getcaps(thread_t *thread, uint64_t argument) {
     return rc;
 }
 
+static vgpu_node_resource_t *vgpu_node_find_resource(
+    virtgpu_node_file_t *file, uint32_t handle) {
+    if (!file || !handle) return 0;
+    for (uint32_t i = 0; i < VGPU_NODE_MAX_RESOURCES; ++i) {
+        if (file->resources[i].in_use &&
+            file->resources[i].gem_handle == handle)
+            return &file->resources[i];
+    }
+    return 0;
+}
+
+static int vgpu_node_temp_object(thread_t *thread, uint8_t cap_rights,
+                                 memobj_t **mo_out, int *cap_out) {
+    if (!virtgpu_node.quota || !mo_out || !cap_out)
+        return -VGPU_ENODEV;
+    memobj_t *mo = memobj_create_from_broker(virtgpu_node.quota, 1U);
+    if (!mo) return -VGPU_ENOMEM;
+    int cap = cap_install(thread, OBJ_MEMOBJ, mo, cap_rights);
+    if (cap < 0) {
+        memobj_release(mo);
+        return -VGPU_ENOMEM;
+    }
+    *mo_out = mo;
+    *cap_out = cap;
+    return 0;
+}
+
+static int vgpu_node_send_resource_destroy(thread_t *thread,
+                                           uint64_t resource_ref) {
+    (void)thread;
+    ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.label = OS_GPU_3D_RESOURCE_DESTROY_REQUEST_LABEL;
+    msg.data[0] = resource_ref;
+    if (vgpu_node_gpu_call(&msg) != 0) return -VGPU_EIO;
+    if (msg.label != OS_GPU_3D_RESOURCE_DESTROY_REPLY_LABEL ||
+        os_gpu_3d_status_version(msg.data[0]) != OS_GPU_3D_ABI_VERSION)
+        return -VGPU_EIO;
+    return vgpu_node_status_errno(os_gpu_3d_status_value(msg.data[0]));
+}
+
+static int vgpu_node_resource_info_call(thread_t *thread,
+                                        uint64_t resource_ref,
+                                        os_gpu_3d_resource_info_t *info_out) {
+    memobj_t *mo = 0;
+    int cap = -1;
+    int rc = vgpu_node_temp_object(thread,
+                                   CAP_READ | CAP_WRITE | CAP_GRANT,
+                                   &mo, &cap);
+    if (rc != 0) return rc;
+    ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.label = OS_GPU_3D_RESOURCE_INFO_REQUEST_LABEL;
+    msg.data[0] = resource_ref;
+    msg.cap_handle = cap;
+    msg.cap_rights = CAP_READ | CAP_WRITE;
+    msg.cap_flags = IPC_CAP_PRESENT;
+    rc = vgpu_node_gpu_call(&msg);
+    if (rc == 0) {
+        if (msg.label != OS_GPU_3D_RESOURCE_INFO_REPLY_LABEL ||
+            os_gpu_3d_status_version(msg.data[0]) != OS_GPU_3D_ABI_VERSION) {
+            rc = -VGPU_EIO;
+        } else {
+            rc = vgpu_node_status_errno(
+                os_gpu_3d_status_value(msg.data[0]));
+            if (rc == 0) {
+                if (msg.data[1] != sizeof(*info_out)) {
+                    rc = -VGPU_EIO;
+                } else {
+                    const uint8_t *source =
+                        (const uint8_t *)pmm_phys_to_virt(mo->phys);
+                    for (uint32_t i = 0; i < sizeof(*info_out); ++i)
+                        ((uint8_t *)info_out)[i] = source[i];
+                }
+            }
+        }
+    }
+    (void)cap_revoke(thread, cap, CAP_READ | CAP_WRITE | CAP_GRANT);
+    memobj_release(mo);
+    return rc;
+}
+
+static int vgpu_node_ioctl_resource_create(virtgpu_node_file_t *file,
+                                           thread_t *thread,
+                                           uint64_t argument) {
+    os_drm_virtgpu_resource_create_t create;
+    if (os_linux_copy_from_user(thread, argument, &create,
+                                sizeof(create)) != 0)
+        return -VGPU_EFAULT;
+    if (!create.size || create.bo_handle)
+        return -VGPU_EINVAL;
+    uint64_t pages = ((uint64_t)create.size + 4095U) / 4096U;
+    if (!pages || pages > VGPU_NODE_QUOTA_PAGES)
+        return -VGPU_ENOMEM;
+    uint32_t slot = VGPU_NODE_MAX_RESOURCES;
+    for (uint32_t i = 0; i < VGPU_NODE_MAX_RESOURCES; ++i) {
+        if (!file->resources[i].in_use) {
+            slot = i;
+            break;
+        }
+    }
+    if (slot == VGPU_NODE_MAX_RESOURCES) return -VGPU_ENOSPC;
+    uint32_t gem = 0;
+    for (uint32_t attempt = 0; attempt < VGPU_NODE_MAX_RESOURCES * 2U;
+         ++attempt) {
+        uint32_t candidate = file->next_gem_handle++;
+        if (!candidate) continue;
+        if (!vgpu_node_find_resource(file, candidate)) {
+            gem = candidate;
+            break;
+        }
+    }
+    if (!gem) return -VGPU_ENOSPC;
+
+    memobj_t *backing = memobj_create_from_broker(virtgpu_node.quota, pages);
+    if (!backing) return -VGPU_ENOMEM;
+    memobj_t *descriptor_mo = 0;
+    int descriptor_cap = -1;
+    int backing_cap = -1;
+    uint64_t resource_ref = 0;
+    uint32_t host_id = 0;
+    int rc = vgpu_node_temp_object(thread, CAP_READ | CAP_GRANT,
+                                   &descriptor_mo, &descriptor_cap);
+    if (rc != 0) goto failure;
+    os_gpu_3d_resource_create_t descriptor;
+    memset(&descriptor, 0, sizeof(descriptor));
+    descriptor.size = (uint32_t)sizeof(descriptor);
+    descriptor.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    descriptor.target = create.target;
+    descriptor.format = create.format;
+    descriptor.bind = create.bind;
+    descriptor.width = create.width;
+    descriptor.height = create.height;
+    descriptor.depth = create.depth;
+    descriptor.array_size = create.array_size;
+    descriptor.last_level = create.last_level;
+    descriptor.nr_samples = create.nr_samples;
+    descriptor.flags = create.flags;
+    descriptor.size_bytes = create.size;
+    descriptor.stride = create.stride;
+    if (!os_gpu_3d_resource_create_descriptor_valid(
+            &descriptor, (uint32_t)sizeof(descriptor))) {
+        rc = -VGPU_EINVAL;
+        goto failure;
+    }
+    uint8_t *descriptor_bytes = (uint8_t *)pmm_phys_to_virt(
+        descriptor_mo->phys);
+    for (uint32_t i = 0; i < sizeof(descriptor); ++i)
+        descriptor_bytes[i] = ((const uint8_t *)&descriptor)[i];
+    ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.label = OS_GPU_3D_RESOURCE_CREATE_REQUEST_LABEL;
+    msg.data[0] = ((uint64_t)OS_GPU_3D_DESCRIPTOR_VERSION << 32) |
+                  OS_GPU_3D_RESOURCE_CREATE_DESCRIPTOR_BYTES;
+    msg.cap_handle = descriptor_cap;
+    msg.cap_rights = CAP_READ;
+    msg.cap_flags = IPC_CAP_PRESENT;
+    rc = vgpu_node_gpu_call(&msg);
+    if (rc == 0) {
+        if (msg.label != OS_GPU_3D_RESOURCE_CREATE_REPLY_LABEL ||
+            os_gpu_3d_status_version(msg.data[0]) != OS_GPU_3D_ABI_VERSION) {
+            rc = -VGPU_EIO;
+        } else {
+            rc = vgpu_node_status_errno(
+                os_gpu_3d_status_value(msg.data[0]));
+            if (rc == 0) resource_ref = msg.data[1];
+            if (rc == 0 && !resource_ref) rc = -VGPU_EIO;
+        }
+    }
+    (void)cap_revoke(thread, descriptor_cap, CAP_READ | CAP_GRANT);
+    descriptor_cap = -1;
+    memobj_release(descriptor_mo);
+    descriptor_mo = 0;
+    if (rc != 0) goto failure;
+
+    backing_cap = cap_install(thread, OBJ_MEMOBJ, backing,
+                              CAP_READ | CAP_WRITE | CAP_GRANT);
+    if (backing_cap < 0) {
+        rc = -VGPU_ENOMEM;
+        goto failure_with_resource;
+    }
+    memset(&msg, 0, sizeof(msg));
+    msg.label = OS_GPU_3D_RESOURCE_ATTACH_REQUEST_LABEL;
+    msg.data[0] = resource_ref;
+    msg.cap_handle = backing_cap;
+    msg.cap_rights = CAP_READ | CAP_WRITE;
+    msg.cap_flags = IPC_CAP_PRESENT;
+    rc = vgpu_node_gpu_call(&msg);
+    if (rc == 0) {
+        if (msg.label != OS_GPU_3D_RESOURCE_ATTACH_REPLY_LABEL ||
+            os_gpu_3d_status_version(msg.data[0]) != OS_GPU_3D_ABI_VERSION) {
+            rc = -VGPU_EIO;
+        } else {
+            rc = vgpu_node_status_errno(
+                os_gpu_3d_status_value(msg.data[0]));
+        }
+    }
+    if (rc != 0) goto failure_after_attach;
+
+    os_gpu_3d_resource_info_t info;
+    memset(&info, 0, sizeof(info));
+    rc = vgpu_node_resource_info_call(thread, resource_ref, &info);
+    if (rc != 0) goto failure_after_attach;
+    host_id = info.resource_handle;
+    if (!host_id) {
+        rc = -VGPU_EIO;
+        goto failure_after_attach;
+    }
+
+    vgpu_node_resource_t *entry = &file->resources[slot];
+    memset(entry, 0, sizeof(*entry));
+    entry->in_use = 1U;
+    entry->gem_handle = gem;
+    entry->host_id = host_id;
+    entry->size = create.size;
+    entry->stride = create.stride;
+    entry->resource_ref = resource_ref;
+    entry->backing = backing;
+    entry->backing_thread = thread;
+    entry->backing_cap = backing_cap;
+    create.bo_handle = gem;
+    create.res_handle = host_id;
+    if (os_linux_copy_to_user(thread, argument, &create,
+                              sizeof(create)) != 0) {
+        memset(entry, 0, sizeof(*entry));
+        rc = -VGPU_EFAULT;
+        goto failure_after_attach;
+    }
+    return 0;
+
+failure_after_attach:
+    if (resource_ref)
+        (void)vgpu_node_send_resource_destroy(thread, resource_ref);
+    if (backing_cap >= 0)
+        (void)cap_revoke(thread, backing_cap,
+                         CAP_READ | CAP_WRITE | CAP_GRANT);
+    backing_cap = -1;
+    goto failure;
+failure_with_resource:
+    if (resource_ref)
+        (void)vgpu_node_send_resource_destroy(thread, resource_ref);
+failure:
+    if (descriptor_cap >= 0)
+        (void)cap_revoke(thread, descriptor_cap, CAP_READ | CAP_GRANT);
+    if (descriptor_mo) memobj_release(descriptor_mo);
+    if (backing_cap >= 0)
+        (void)cap_revoke(thread, backing_cap,
+                         CAP_READ | CAP_WRITE | CAP_GRANT);
+    if (backing) memobj_release(backing);
+    return rc;
+}
+
+static int vgpu_node_ioctl_resource_info(virtgpu_node_file_t *file,
+                                         thread_t *thread,
+                                         uint64_t argument) {
+    os_drm_virtgpu_resource_info_t info;
+    if (os_linux_copy_from_user(thread, argument, &info, sizeof(info)) != 0)
+        return -VGPU_EFAULT;
+    vgpu_node_resource_t *entry =
+        vgpu_node_find_resource(file, info.bo_handle);
+    if (!entry) return -VGPU_ENOENT;
+    info.res_handle = entry->host_id;
+    info.size = entry->size;
+    info.blob_mem = 0;
+    if (os_linux_copy_to_user(thread, argument, &info, sizeof(info)) != 0)
+        return -VGPU_EFAULT;
+    return 0;
+}
+
+static int vgpu_node_ioctl_map(virtgpu_node_file_t *file, thread_t *thread,
+                               uint64_t argument) {
+    os_drm_virtgpu_map_t map;
+    if (os_linux_copy_from_user(thread, argument, &map, sizeof(map)) != 0)
+        return -VGPU_EFAULT;
+    vgpu_node_resource_t *entry =
+        vgpu_node_find_resource(file, map.handle);
+    if (!entry) return -VGPU_ENOENT;
+    map.offset = ((uint64_t)entry->gem_handle) << 12;
+    map.pad = 0;
+    if (os_linux_copy_to_user(thread, argument, &map, sizeof(map)) != 0)
+        return -VGPU_EFAULT;
+    return 0;
+}
+
+static int vgpu_node_ioctl_gem_close(virtgpu_node_file_t *file,
+                                     thread_t *thread, uint64_t argument) {
+    os_drm_gem_close_t close;
+    if (os_linux_copy_from_user(thread, argument, &close,
+                                sizeof(close)) != 0)
+        return -VGPU_EFAULT;
+    vgpu_node_resource_t *entry =
+        vgpu_node_find_resource(file, close.handle);
+    if (!entry) return -VGPU_EINVAL;
+    uint64_t resource_ref = entry->resource_ref;
+    memobj_t *backing = entry->backing;
+    memset(entry, 0, sizeof(*entry));
+    if (resource_ref)
+        (void)vgpu_node_send_resource_destroy(thread, resource_ref);
+    /* The source backing capability remains in the creating thread so the
+     * provider's retained DMA authority stays valid until group teardown. */
+    if (backing) memobj_release(backing);
+    return 0;
+}
+
+static int vgpu_node_shared_pages(void *private_file, uint64_t offset,
+                                  uint64_t pages, uint64_t *physical_pages) {
+    virtgpu_node_file_t *file = private_file;
+    if (!file || !physical_pages || !pages || !virtgpu_node.quota ||
+        (offset & 4095U))
+        return -1;
+    uint64_t handle = offset >> 12;
+    if (!handle || handle > UINT32_MAX) return -1;
+    vgpu_node_resource_t *entry =
+        vgpu_node_find_resource(file, (uint32_t)handle);
+    if (!entry || !entry->backing) return -1;
+    uint64_t resource_pages =
+        ((uint64_t)entry->size + 4095U) / 4096U;
+    if (offset != (((uint64_t)entry->gem_handle) << 12) ||
+        pages > resource_pages)
+        return -1;
+    for (uint64_t i = 0; i < pages; ++i)
+        physical_pages[i] = entry->backing->phys + i * 4096U;
+    return 0;
+}
+
 static int vgpu_node_ioctl(void *private_file, void *context,
                            uint64_t request, uint64_t argument) {
-    (void)private_file;
+    virtgpu_node_file_t *file = private_file;
     thread_t *thread = context;
-    if (!thread || !thread->linux_process) return -VGPU_EFAULT;
+    if (!file || !thread || !thread->linux_process) return -VGPU_EFAULT;
     switch (request) {
     case OS_DRM_IOCTL_VERSION:
         return vgpu_node_ioctl_version(thread, argument);
@@ -371,6 +720,14 @@ static int vgpu_node_ioctl(void *private_file, void *context,
         return vgpu_node_ioctl_getparam(thread, argument);
     case OS_DRM_IOCTL_VIRTGPU_GET_CAPS:
         return vgpu_node_ioctl_getcaps(thread, argument);
+    case OS_DRM_IOCTL_VIRTGPU_RESOURCE_CREATE:
+        return vgpu_node_ioctl_resource_create(file, thread, argument);
+    case OS_DRM_IOCTL_VIRTGPU_RESOURCE_INFO:
+        return vgpu_node_ioctl_resource_info(file, thread, argument);
+    case OS_DRM_IOCTL_VIRTGPU_MAP:
+        return vgpu_node_ioctl_map(file, thread, argument);
+    case OS_DRM_IOCTL_GEM_CLOSE:
+        return vgpu_node_ioctl_gem_close(file, thread, argument);
     default:
         return -VGPU_ENOTTY;
     }
@@ -385,6 +742,7 @@ static const vfs_backend_t virtgpu_node_backend = {
     .stat = vgpu_node_stat,
     .fstat = vgpu_node_fstat,
     .ioctl = vgpu_node_ioctl,
+    .shared_pages = vgpu_node_shared_pages,
 };
 
 int virtgpu_node_mount(void) {

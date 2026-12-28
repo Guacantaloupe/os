@@ -98,6 +98,9 @@ typedef struct vfs_backend {
     /* Optional device-specific ioctl; `context` is the calling thread. */
     int (*ioctl)(void *private_file, void *context, uint64_t request,
                  uint64_t argument);
+    /* Optional shared mapping pages for offset-addressable device files. */
+    int (*shared_pages)(void *private_file, uint64_t offset, uint64_t pages,
+                        uint64_t *physical_pages);
 } vfs_backend_t;
 
 enum {

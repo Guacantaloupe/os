@@ -3,7 +3,7 @@
 
 /* Mount the hidden DRM/VirtGPU render-node namespace. The Linux open path
  * currently recognizes the render node name explicitly; VFS discovery is
- * enabled only after the resource/mmap ABI is complete. */
+ * enabled only after context/execbuffer and PRIME support are complete. */
 int virtgpu_node_mount(void);
 
 #endif

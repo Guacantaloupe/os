@@ -477,6 +477,28 @@ static int resource_capacity_test(void) {
         ((u8 *)(uintptr_t)CLIENT_BUFFER_VIRT)[i] =
             ((const u8 *)&descriptor)[i];
     (void)syscall2(SYS_MEMOBJ_UNMAP, descriptor_mem, CLIENT_BUFFER_VIRT);
+    u64 transfer_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
+                                     CLIENT_MEM_BROKER_CAP, 1U);
+    if (transfer_mem == UINT64_MAX || transfer_mem >= CAP_HANDLE_LIMIT)
+        return -6;
+    if (syscall3(SYS_MEMOBJ_MAP, transfer_mem, CLIENT_BUFFER_VIRT,
+                 MEMOBJ_MAP_WRITE) != 0U)
+        return -6;
+    os_gpu_3d_transfer_t capacity_transfer;
+    for (u32 i = 0U; i < sizeof(capacity_transfer); ++i)
+        ((u8 *)&capacity_transfer)[i] = 0U;
+    capacity_transfer.size = (u32)sizeof(capacity_transfer);
+    capacity_transfer.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    capacity_transfer.w = 32U;
+    capacity_transfer.h = 32U;
+    capacity_transfer.d = 1U;
+    capacity_transfer.stride = 128U;
+    capacity_transfer.layer_stride = 4096U;
+    for (u32 i = 0U; i < sizeof(capacity_transfer); ++i)
+        ((u8 *)(uintptr_t)CLIENT_BUFFER_VIRT)[i] =
+            ((const u8 *)&capacity_transfer)[i];
+    (void)syscall2(SYS_MEMOBJ_UNMAP, transfer_mem, CLIENT_BUFFER_VIRT);
+    u64 first_resource_ref = 0U;
     for (u32 i = 0U; i < 40U; ++i) {
         u64 backing = (u64)syscall2(SYS_MEMOBJ_CREATE,
                                     CLIENT_MEM_BROKER_CAP, 1U);
@@ -497,6 +519,7 @@ static int resource_capacity_test(void) {
             !message.data[1])
             return -4;
         u64 resource_ref = message.data[1];
+        if (i == 0U) first_resource_ref = resource_ref;
         clear_msg(&message);
         message.label = OS_GPU_3D_RESOURCE_ATTACH_REQUEST_LABEL;
         message.data[0] = resource_ref;
@@ -509,6 +532,13 @@ static int resource_capacity_test(void) {
             os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
             return -5;
     }
+    if (!first_resource_ref ||
+        transfer_call(transfer_mem, first_resource_ref, 0,
+                      &capacity_transfer) != 0 ||
+        transfer_call(transfer_mem, first_resource_ref, 1,
+                      &capacity_transfer) != 0)
+        return -7;
+    pstr("virtio-gpu 3D client: capacity transfer ABI PASS");
     pstr("virtio-gpu 3D client: resource capacity 40 PASS");
     return 0;
 }

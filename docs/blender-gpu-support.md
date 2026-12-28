@@ -16,9 +16,11 @@ clients can keep and remap CPU mappings while the GPU owns the resource.
 Resource destroy is deferred because QEMU's virgl RESOURCE_UNREF can stall
 with a live backing. The native capability table is now 128 entries, allowing
 the GPU driver to retain backing capabilities for the full 64-resource ABI
-bound; the boot client verifies 40 simultaneous backings. Mesa's opt-in virgl
-profile now builds and links an EGL demo, but the DRM/VirtGPU node and runtime
-Mesa/EGL integration are still missing.
+bound; the boot client verifies 40 simultaneous backings and a transfer on the
+first capacity resource. A hidden `/dev/dri/renderD128` now handles VERSION,
+GETPARAM, GET_CAPS, RESOURCE_CREATE/INFO, MAP+mmap and GEM_CLOSE, but context
+init, execbuffer, wait, transfer ioctls and runtime Mesa/EGL integration are
+still missing. Mesa's opt-in virgl profile builds and links an EGL demo.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
 application; it cannot be made GPU-capable by installing a Blender archive or a
@@ -60,16 +62,18 @@ Reference:
 
 ## Current blockers
 
-1. **No general userspace 3D execution path.** The driver can run its own fixed
-   VIRGL tests, but it cannot create arbitrary contexts, resources or
-   execbuffers for an application. There is no render endpoint, no application
-   grant and no general command-stream pipeline.
+1. **Userspace 3D execution is still incomplete.** The driver exposes a render
+   endpoint with per-owner contexts, resources, execbuffers, fences, and
+   transfers, and the trusted client verifies them. The DRM node now creates
+   resources and maps their backing, but it has no CONTEXT_INIT, EXECBUFFER,
+   WAIT, or Mesa/EGL runtime path yet.
 2. **Only a partial DRM/VirtGPU render node.** A hidden `/dev/dri/renderD128`
    handles Linux open, `fstat` (char 226:128), `DRM_IOCTL_VERSION`,
-   `VIRTGPU_GETPARAM` and `VIRTGPU_GET_CAPS`; a Linux smoke verifies a
-   1408-byte capset-2 blob. Context/resource/mmap/execbuffer and VFS
-   stat/readdir discovery are not implemented, so Mesa's virgl winsys cannot
-   initialize.
+   `VIRTGPU_GETPARAM`, `VIRTGPU_GET_CAPS`, `RESOURCE_CREATE`, `RESOURCE_INFO`,
+   `MAP`+mmap and `GEM_CLOSE`. A Linux smoke verifies a 1408-byte capset-2
+   blob and a mapped resource readback. Context init, execbuffer, wait,
+   transfer ioctls, and VFS stat/readdir discovery are still missing, so
+   Mesa's virgl winsys cannot initialize.
 3. **No runtime Mesa virgl/EGL/GBM hardware path.** The opt-in `-EnableVirgl`
    profile now builds gallium `virgl`, vendored libdrm, EGL/GLES/GBM and a
    linkable EGL demo, but it cannot initialize without the DRM/VirtGPU render

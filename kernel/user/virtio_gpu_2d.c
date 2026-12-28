@@ -176,7 +176,8 @@ void *memset(void *destination, int value, u64 length) {
 #define GPU_EDID_MAX_BYTES 1024U
 #define GPU_MODE_MAX_WIDTH 8192U
 #define GPU_MODE_MAX_HEIGHT 8192U
-#define GPU_COMMAND_TIMEOUT_TICKS 300U
+/* Host 2D/3D commands may sit behind display traffic under TCG. */
+#define GPU_COMMAND_TIMEOUT_TICKS 1500U
 #define GPU_SYNC_CHUNK_BYTES KERNEL_DMA_SYNC_MAX_BYTES
 #define GPU_CAP_REVOKE_MASK \
     (CAP_READ | CAP_WRITE | CAP_GRANT | CAP_DMA | CAP_INPUT)

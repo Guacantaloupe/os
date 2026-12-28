@@ -93,6 +93,7 @@ param(
     [switch]$VirtioGpu,
     [switch]$VirtioGpu3D,
     [switch]$VirtioGpuDrmSmoke,
+    [switch]$SkipGpu3DClient,
     [switch]$SimulateGpuHotplug,
     [switch]$VirtioSound,
     [ValidateSet('none', 'dsound', 'sdl', 'alsa', 'pa', 'pipewire', 'coreaudio')]
@@ -104,6 +105,9 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($VirtioGpuDrmSmoke -and (-not $VirtioGpu -or -not $VirtioGpu3D)) {
     throw '-VirtioGpuDrmSmoke requires -VirtioGpu and -VirtioGpu3D.'
+}
+if ($SkipGpu3DClient -and -not $VirtioGpu3D) {
+    throw '-SkipGpu3DClient requires -VirtioGpu3D.'
 }
 if ($VirtioGpu3D -and -not $PSBoundParameters.ContainsKey('WaitSeconds')) {
     # The 3D client now verifies 40 concurrent resource backings, which takes
@@ -664,7 +668,8 @@ if ($VirtioGpu) {
         $templateLines += "module_path: boot():/$($module.File)"
         $templateLines += "module_string: $($module.Id)"
     }
-    if ($VirtioGpu3D -and -not $SimulateGpuHotplug) {
+    if ($VirtioGpu3D -and -not $SkipGpu3DClient -and
+        -not $SimulateGpuHotplug) {
         foreach ($artifact in @(
             @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-3d-client.elf'); File = 'driver-virtio-gpu-3d-client.elf' },
             @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-3d-client.manifest'); File = 'driver-virtio-gpu-3d-client.manifest' }
@@ -3961,15 +3966,18 @@ $sdlPassed = $false
                         $text.Contains('virtio-gpu: 3D capset blob selftest = 1') -and
                         $text.Contains('virtio-gpu: 3D extended command bytes = 2080') -and
                         $text.Contains('virtio-gpu: 3D extended command PASS') -and
-                        $text.Contains('gpu-render: provider count=1') -and
-                        $text.Contains('virtio-gpu 3D client: capset blob PASS') -and
-                        $text.Contains('virtio-gpu 3D client: context ABI PASS') -and
-                        $text.Contains('virtio-gpu 3D client: resource ABI PASS') -and
-                        $text.Contains('virtio-gpu 3D client: execbuffer ABI PASS') -and
-                        $text.Contains('virtio-gpu 3D client: shared backing mapping PASS') -and
-                        $text.Contains('virtio-gpu 3D client: transfer ABI PASS') -and
-                        $text.Contains('virtio-gpu 3D client: resource capacity 40 PASS') -and
-                        $text.Contains('virtio-gpu 3D client: query ABI PASS')
+                        $text.Contains('gpu-render: provider count=1')
+                    if (-not $SkipGpu3DClient) {
+                        $virtioGpu3DPassed = $virtioGpu3DPassed -and
+                            $text.Contains('virtio-gpu 3D client: capset blob PASS') -and
+                            $text.Contains('virtio-gpu 3D client: context ABI PASS') -and
+                            $text.Contains('virtio-gpu 3D client: resource ABI PASS') -and
+                            $text.Contains('virtio-gpu 3D client: execbuffer ABI PASS') -and
+                            $text.Contains('virtio-gpu 3D client: shared backing mapping PASS') -and
+                            $text.Contains('virtio-gpu 3D client: transfer ABI PASS') -and
+                            $text.Contains('virtio-gpu 3D client: resource capacity 40 PASS') -and
+                            $text.Contains('virtio-gpu 3D client: query ABI PASS')
+                    }
                     $virtioGpu3DCleanupPassed = $text.Contains(
                         'virtio-gpu: 3D context cleanup passed')
                 }
@@ -4908,6 +4916,8 @@ $sdlPassed = $false
                  (-not $CherryUsbHid -or $cherryUsbHidPassed)) { break }
             if ($VirtioGpuDrmSmoke -and
                 $text.Contains('DRM virtgpu smoke: FAIL')) { break }
+            if ($VirtioGpu3D -and
+                $text.Contains('virtio-gpu 3D client: FAIL')) { break }
             if ($text.Contains('Wayland compositor/client FAIL') -or
                 $text.Contains('Wayland pointer constraint hint smoke failed') -or
                 $text.Contains('Wayland locked-pointer hint warp failed:') -or

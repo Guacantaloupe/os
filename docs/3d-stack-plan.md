@@ -443,14 +443,26 @@ resource/execbuffer path:
   recognizes the exact node name because VFS stat/readdir discovery is not
   enabled yet. The node proxies `DRM_IOCTL_VERSION`, `VIRTGPU_GETPARAM` and
   `VIRTGPU_GET_CAPS` through the render endpoint (GET_CAPS returns the capset
-  blob via a temporary MemoryObject). `scripts/build-linux-drm-virtgpu-smoke.ps1`
-  builds the mlibc Linux test, and
-  `run-wayland-qemu.ps1 -VirtioGpu -VirtioGpu3D -VirtioGpuDrmSmoke` verifies
-  version, 3D features, supported capset IDs, `fstat`, and a 1408-byte capset-2
-  blob. Context/resource/mmap/execbuffer and PRIME/discovery remain open.
-- Implement the node/ioctl/mmap work from section 5, x86-64 first. Start with
-  GETPARAM, GET_CAPS, CONTEXT_INIT, RESOURCE_CREATE/INFO, MAP+mmap, EXECBUFFER,
-  WAIT and GEM_CLOSE. Add PRIME/flink/syncobj only when a workload requires it.
+  blob via a temporary MemoryObject). It now also has a per-open resource
+  table, creates GPU resources through RESOURCE_CREATE/ATTACH/INFO, returns the
+  provider host id as `res_handle`, implements RESOURCE_INFO, MAP and
+  GEM_CLOSE, and supplies `vfs_backend.shared_pages` so Linux mmap maps the
+  resource backing. `scripts/build-linux-drm-virtgpu-smoke.ps1` builds the
+  mlibc Linux test; `run-wayland-qemu.ps1 -VirtioGpu -VirtioGpu3D -VirtioGpuDrmSmoke`
+  verifies version, 3D features, capset IDs, fstat, and a 1408-byte capset-2
+  blob, plus resource create/info/map/mmap read-write/unmap/GEM_CLOSE.
+  `-SkipGpu3DClient` runs that smoke without the trusted GPU client.
+  Context/execbuffer/transfer/WAIT, PRIME, and discovery remain open.
+- Remaining node work: CONTEXT_INIT, RESOURCE_CREATE_BLOB, EXECBUFFER, WAIT,
+  GEM_OPEN/FLINK, PRIME/syncobj only when a workload requires them.
+- Known interaction: running the node resource smoke and the trusted 3D client
+  concurrently currently produces a host transfer failure in the trusted
+  client; each passes on its own. Multi-3D-client host-command/transfer
+  behavior needs investigation before claiming concurrent render clients.
+- Resource teardown remains deferred: node GEM_CLOSE/RESOURCE_DESTROY retires
+  the provider resource, while the source backing capability and host resource
+  stay until group/provider teardown. Reclaiming provider resource slots and
+  backing capabilities is still open.
 - Acceptance: a small Linux test (not Mesa yet) opens `/dev/dri/renderD128`, gets
   capset data, creates a context/resource, submits a known triangle, maps and
   checks pixels, and closes cleanly. A failed ioctl must return an error without

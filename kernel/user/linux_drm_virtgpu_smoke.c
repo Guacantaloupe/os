@@ -1,4 +1,5 @@
 #include <sys/ioctl.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -109,6 +110,79 @@ int main(void) {
         return 1;
     }
     say("DRM virtgpu smoke: getcaps PASS\n");
+
+    os_drm_virtgpu_resource_create_t create;
+    for (size_t i = 0; i < sizeof(create); ++i)
+        ((unsigned char *)&create)[i] = 0;
+    create.target = 2;
+    create.format = 1;
+    create.bind = 2;
+    create.width = 32;
+    create.height = 32;
+    create.depth = 1;
+    create.array_size = 1;
+    create.last_level = 0;
+    create.nr_samples = 0;
+    create.size = 4096;
+    create.stride = 128;
+    if (ioctl(fd, OS_DRM_IOCTL_VIRTGPU_RESOURCE_CREATE, &create) != 0 ||
+        !create.bo_handle || !create.res_handle) {
+        say_errno("resource create");
+        (void)close(fd);
+        return 1;
+    }
+    os_drm_virtgpu_resource_info_t resource_info;
+    resource_info.bo_handle = create.bo_handle;
+    resource_info.res_handle = 0;
+    resource_info.size = 0;
+    resource_info.blob_mem = 0;
+    if (ioctl(fd, OS_DRM_IOCTL_VIRTGPU_RESOURCE_INFO, &resource_info) != 0 ||
+        resource_info.res_handle != create.res_handle ||
+        resource_info.size != 4096) {
+        say_errno("resource info");
+        (void)close(fd);
+        return 1;
+    }
+    os_drm_virtgpu_map_t map;
+    map.offset = 0;
+    map.handle = create.bo_handle;
+    map.pad = 0;
+    if (ioctl(fd, OS_DRM_IOCTL_VIRTGPU_MAP, &map) != 0 ||
+        !map.offset || (map.offset & 4095U)) {
+        say_errno("resource map");
+        (void)close(fd);
+        return 1;
+    }
+    void *mapping = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                         fd, map.offset);
+    if (mapping == MAP_FAILED) {
+        say_errno("resource mmap");
+        (void)close(fd);
+        return 1;
+    }
+    volatile unsigned int *words = (volatile unsigned int *)mapping;
+    words[0] = 0x12345678U;
+    words[1023] = 0x9ABCDEF0U;
+    if (words[0] != 0x12345678U || words[1023] != 0x9ABCDEF0U) {
+        say("DRM virtgpu smoke: FAIL resource mmap readback\n");
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    if (munmap(mapping, 4096) != 0) {
+        say_errno("resource munmap");
+        (void)close(fd);
+        return 1;
+    }
+    os_drm_gem_close_t gem_close;
+    gem_close.handle = create.bo_handle;
+    gem_close.pad = 0;
+    if (ioctl(fd, OS_DRM_IOCTL_GEM_CLOSE, &gem_close) != 0) {
+        say_errno("gem close");
+        (void)close(fd);
+        return 1;
+    }
+    say("DRM virtgpu smoke: resource mmap PASS\n");
 
     (void)close(fd);
     say("DRM virtgpu smoke: PASS\n");
