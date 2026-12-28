@@ -1,8 +1,8 @@
 # Blender GPU target: Windows and Linux
 
 Status: **not complete; Linux Blender's headless GPU probe passes with an
-OS-source glibc Mesa 26.3.1 GLVND vendor, self-built libglvnd 1.7.0 and a
-diagnostic GL-version override.** The official Blender 5.2.6 Linux archive is
+OS-source glibc Mesa 26.3.1 GLVND vendor, self-built libglvnd 1.7.0,
+self-built libdrm 2.4.133 and a diagnostic GL-version override.** The official Blender 5.2.6 Linux archive is
 pinned and host-verified on WSL; it is staged into a 4 GiB `/data` image, and
 Blender 5.2.6 starts inside the OS through a static glibc launcher. In both the
 Wayland-only and headless MesaOnly profiles the GPU provider starts and the
@@ -96,8 +96,9 @@ Reference:
    `virgl (D3D12 ...)`, `4.3 (Core Profile) Mesa 26.3.1`, and exits 0 when the
    GPU 2D provider is started. The glibc Mesa 26.3.1 EGL vendor is built from
    the OS-pinned Mesa source, and the GLVND libEGL/libGL/libGLX/libGLdispatch
-   runtime is now self-built from vendored libglvnd 1.7.0.  libstdc++, X11 and
-   libdrm/expat/zstd remain host artifacts.
+   runtime is now self-built from vendored libglvnd 1.7.0, and libdrm is
+   self-built from vendored libdrm 2.4.133.  libstdc++, X11,
+   libpciaccess/udev and libexpat/zstd remain host artifacts.
    The runs use `MESA_GL_VERSION_OVERRIDE=4.3FC`, emit `EGL_BAD_MATCH`
    warnings, and are not a clean GL 4.3 result. A Wayland-only run and a
    headless MesaOnly run both pass; the kernel starts a render provider for
@@ -129,10 +130,10 @@ Reference:
    units, sync/fences and performance sufficient for its UI.
 6. **Linux runtime closure is only partly OS-owned.** The exact Blender
    archive is staged under `/data/blender`; the pinned glibc baseline plus host
-   X11, libstdc++, libdrm, libexpat and libzstd are loaded from the data image.
-   Mesa 26.3.1 and libglvnd 1.7.0 are now built from vendored OS source, but the
-   compiler/glibc toolchain and those surrounding host DSOs still need
-   OS-owned/self-hosted replacements.
+   X11, libstdc++, libpciaccess/udev, libexpat and libzstd are loaded from the
+   data image.  Mesa 26.3.1, libglvnd 1.7.0 and libdrm 2.4.133 are now built
+   from vendored OS source, but the compiler/glibc toolchain and those
+   surrounding host DSOs still need OS-owned/self-hosted replacements.
 7. **Windows runtime is blocked.** The native Win32 path is a limited AMD64 PE
    subset without Win32 GUI/OpenGL. Wine 11.0 W3/W4 has not produced a console
    pass or an observed Wine window. SteamSetup is not a support claim either.
@@ -216,15 +217,18 @@ Reference:
   exec-read chunk, rebuilding a stale lwext4 VFS backend archive, and x86-64
   `clock_gettime` CPU/thread clocks (Blender/TBB spin on `process_cputime`).
   The glibc Mesa 26.3.1 EGL vendor is built from the OS-pinned Mesa source
-  (GLVND-enabled) and libglvnd 1.7.0 is self-built from vendored source;
-  libstdc++, X11 and libdrm/expat/zstd pieces remain host artifacts. Both the
+  (GLVND-enabled), libglvnd 1.7.0 is self-built from vendored source, and
+  libdrm 2.4.133 is self-built from vendored source; libstdc++, X11,
+  libpciaccess/udev and libexpat/zstd pieces remain host artifacts. Both the
   Wayland-only and headless MesaOnly profiles start the GPU 2D provider and the
   headless probe reports `OPENGL`, `virgl (D3D12 (NVIDIA GeForce RTX 4060
   Laptop GPU))`, `4.3 (Core Profile) Mesa 26.3.1`, exits 0 and logs
   `blender-headless PASS`. The runs use `-cpu Westmere` and diagnostic
   `MESA_GL_VERSION_OVERRIDE=4.3FC`, and emit `EGL_BAD_MATCH` warnings;
-  self-hosted Mesa/libglvnd, clean GL 4.3 and GUI/Windows results remain open.
-  See the closure report, the [glibc graphics report](targets/glibc-mesa.md),
+  self-hosted Mesa/libglvnd/libdrm, clean GL 4.3 and GUI/Windows results remain
+  open. See the closure report, the
+  [glibc graphics report](targets/glibc-mesa.md),
+  `build/round59-blender-libdrm-selfbuild-pass.log`,
   `build/round58-blender-libglvnd-selfbuild-pass.log`,
   `build/round56-blender-glibc-mesa-glvnd-pass.log`, and the earlier
   `build/round53-blender-headless-wayland-pass.log` and

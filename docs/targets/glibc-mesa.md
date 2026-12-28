@@ -1,11 +1,12 @@
-# OS-source glibc Mesa 26.3.1 and libglvnd 1.7.0 for Blender
+# OS-source glibc Mesa 26.3.1, libglvnd 1.7.0 and libdrm 2.4.133 for Blender
 
-Status: **the pinned Mesa 26.3.1 and libglvnd 1.7.0 source trees have been
-built as a glibc-linked runtime and now run Blender's headless GPU probe.**
-This replaces both the Ubuntu host Mesa 25.2.8 bridge and the host Ubuntu
-libglvnd libraries in the Blender data image.  It is not a self-hosted OS build
-yet: the compiler, glibc development environment, libstdc++, X11/xcb,
-libdrm/expat/zstd and other system DSOs are still host Ubuntu 24.04 artifacts.
+Status: **the pinned Mesa 26.3.1, libglvnd 1.7.0 and libdrm 2.4.133 source
+trees have been built as a glibc-linked runtime and now run Blender's headless
+GPU probe.** This replaces the Ubuntu host Mesa 25.2.8 bridge and the host
+Ubuntu libglvnd/libdrm libraries in the Blender data image.  It is not a
+self-hosted OS build yet: the compiler, glibc development environment,
+libstdc++, X11/xcb, libpciaccess/udev, libexpat/zstd and other system DSOs are
+still host Ubuntu 24.04 artifacts.
 
 ## Build
 
@@ -62,14 +63,36 @@ The resulting `libEGL.so.1`, `libGL.so.1`, `libGLX.so.0`,
 `/data/blender/lib`, replacing the host Ubuntu libglvnd files.  Build recipe:
 [scripts/build-libglvnd-glibc.sh](../../scripts/build-libglvnd-glibc.sh).
 [scripts/assemble-linux-blender-glibc-runtime.sh](../../scripts/assemble-linux-blender-glibc-runtime.sh)
-merges the Mesa and libglvnd runtime trees for
+merges the Mesa, libglvnd and libdrm runtime trees for
 `scripts/stage-linux-blender-image-glibc-mesa.sh`.
 
 The image's GLVND and Mesa library hashes were verified against the local
 builds (`libEGL`, `libGL`, `libGLX`, `libGLdispatch`, `libEGL_mesa`,
 `libgallium`, `libgbm`), so the validated run does not load the host Mesa or
 host GLVND libraries even though those files remain in the baseline image as
-fallbacks.
+fallbacks.  After replacing libdrm as well, the EGL/libGL probe and the full
+Blender headless probe again passed; the image's `libdrm.so.2`,
+`libdrm_amdgpu.so.1` and `libdrm_intel.so.1` hashes matched the local build.
+Validation record:
+[libdrm self-build](../evidence/linux-blender-headless/20261228-libdrm-selfbuild.md).
+
+## libdrm 2.4.133
+
+The host libdrm runtime was replaced by a glibc x86-64 build of the vendored
+`third_party/libdrm-2.4.133` source (the same 2.4.133 tree used by the Mesa
+build's libdrm subproject).  Build:
+
+```text
+-Dbuildtype=release -Dstrip=true -Dtests=false \
+-Dman-pages=disabled -Dvalgrind=disabled
+```
+
+Outputs installed under `/data/blender/lib`: `libdrm.so.2`,
+`libdrm_amdgpu.so.1`, `libdrm_intel.so.1`, `libdrm_nouveau.so.2` and
+`libdrm_radeon.so.1`, with RUNPATH `$ORIGIN`.  Build recipe:
+[scripts/build-libdrm-glibc.sh](../../scripts/build-libdrm-glibc.sh).
+`libdrm_intel.so.1` still depends on the host `libpciaccess.so.0`; libdrm's
+other outputs depend only on libc.
 
 ## GLVND integration finding
 
@@ -128,6 +151,8 @@ Evidence:
 - `build/round57-glibc-mesa-probe-ext4-cache.log` (HOME/XDG cache on ext4)
 - `build/round58-libglvnd-egl-probe.log` (self-built GLVND probe)
 - `build/round58-blender-libglvnd-selfbuild-pass.log` (self-built GLVND Blender)
+- `build/round59-libdrm-egl-probe.log` (self-built libdrm probe)
+- `build/round59-blender-libdrm-selfbuild-pass.log` (libdrm Blender pass)
 - `build/round56-glibc-mesa-egl-probe-pass.log` (direct non-GLVND diagnostic)
 - `build/round56-blender-glibc-mesa-fail.log` (direct non-GLVND failure)
 - `build/round56-glibc-mesa-libgl-mismatch.log` (glvnd libGL null proof)
@@ -146,12 +171,30 @@ EGL/libGL probe and full Blender headless probe passed with the same Mesa
 `libGL`, `libGLX`, `libGLdispatch`, `libEGL_mesa`, `libgallium` and `libgbm`
 files were the locally built ones, not the host baseline copies.
 
+## GL 4.3 uniform-block limitation
+
+The guest GL version is still 4.2 because the guest exposes 13 vertex uniform
+blocks while GL 4.3 requires 14.  This is not a simple missing Mesa feature:
+
+- Mesa's `src/mesa/state_tracker/st_extensions.c` sets
+  `MaxUniformBlocks = shader_caps[sh].max_const_buffers - 1`, reserving the
+  first constant buffer for ordinary uniforms.
+- The host virgl caps path reports the host `GL_MAX_VERTEX_UNIFORM_BLOCKS`
+  plus one for that ordinary block and minus one for its own `VirglBlock`
+  helper block.  On the WSL D3D12 host, the host limit is 14, so the guest
+  capset is 14 and Mesa exposes 13.
+- Upstream has the same one-block gap for hosts with exactly 14 vertex uniform
+  blocks.  A clean GL 4.3 result needs a host/virglrenderer path that exposes
+  an additional block (or a change to the helper-block reservation), not a
+  guest-side override.  The current `MESA_GL_VERSION_OVERRIDE=4.3FC` remains
+  diagnostic only.
+
 ## Limits
 
-- libstdc++, X11/xcb, libdrm, libexpat, libzstd and the Ubuntu glibc
-  toolchain/runtime remain host artifacts.  Mesa and libglvnd themselves are
-  built from vendored upstream source; this is still a bring-up milestone, not
-  a self-hosting claim.
+- libstdc++, X11/xcb, libpciaccess/udev, libexpat, libzstd and the Ubuntu
+  glibc toolchain/runtime remain host artifacts.  Mesa, libglvnd and libdrm
+  themselves are built from vendored upstream source; this is still a
+  bring-up milestone, not a self-hosting claim.
 - The guest virgl capset still exposes 13 vertex uniform blocks while GL 4.3
   requires 14.  The launcher still sets the diagnostic
   `MESA_GL_VERSION_OVERRIDE=4.3FC`; a clean GL 4.3 result is not available.

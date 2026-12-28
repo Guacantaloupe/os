@@ -3,10 +3,10 @@
 Status: **official archive pinned, staged into the OS, and Blender 5.2.6's
 headless GPU probe passes through the OS render node using glibc Mesa 26.3.1
 built from the OS-pinned Mesa source (GLVND vendor), with a diagnostic
-GL-version override.** The Ubuntu host Mesa 25.2.8 bridge and host libglvnd
-have been replaced by the OS-source Mesa 26.3.1 and self-built libglvnd 1.7.0;
-host system DSOs/toolchain remain, and this is not a clean GL 4.3, GUI or
-Windows Blender result.
+GL-version override.** The Ubuntu host Mesa 25.2.8 bridge, host libglvnd and
+host libdrm have been replaced by OS-source Mesa 26.3.1, self-built libglvnd
+1.7.0 and self-built libdrm 2.4.133; host system DSOs/toolchain remain, and
+this is not a clean GL 4.3, GUI or Windows Blender result.
 
 ## Pinned archive
 
@@ -96,8 +96,8 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
   Blender is a glibc binary; the OS's existing Mesa artifacts are mlibc-linked
   and cannot be loaded into it. The host Mesa bridge described here was later
   replaced by the glibc Mesa 26.3.1 build below; the remaining host DSOs
-  (libstdc++, X11, libdrm, libexpat, libzstd) are still part of the bring-up
-  closure, while libglvnd is now self-built.
+  (libstdc++, X11, libpciaccess/udev, libexpat, libzstd) are still part of the
+  bring-up closure, while libglvnd and libdrm are now self-built.
 - **OS-source glibc Mesa 26.3.1.** The pinned `third_party/mesa-26.3.1` source
   was built with the Ubuntu 24.04 glibc 2.39 / gcc 13.3 toolchain as a
   glibc-linked, GLVND-enabled headless virgl stack (EGL, GBM, no LLVM, no GLX).
@@ -224,6 +224,14 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
   markers.  Evidence: `build/round58-libglvnd-egl-probe.log` and
   `build/round58-blender-libglvnd-selfbuild-pass.log`; details in
   [glibc-mesa.md](glibc-mesa.md).
+- **Self-built libdrm 2.4.133.** The host libdrm runtime was replaced by a
+  glibc build of the vendored `third_party/libdrm-2.4.133` source.
+  `libdrm.so.2`, `libdrm_amdgpu.so.1`, `libdrm_intel.so.1`,
+  `libdrm_nouveau.so.2` and `libdrm_radeon.so.1` are installed with RUNPATH
+  `$ORIGIN`; recipe: `scripts/build-libdrm-glibc.sh`.  The image hashes match
+  the local build; the EGL/libGL probe and full Blender headless probe pass
+  with the new libdrm (`build/round59-blender-libdrm-selfbuild-pass.log`).
+  `libdrm_intel.so.1` still needs the host `libpciaccess.so.0`.
 - **Diagnostic GL level.** The OS-source Mesa/guest-virgl path still exposes
   GL 4.2 (13 vertex uniform blocks vs 14 required by GL 4.3), so the current
   launcher is built with the diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`. This
@@ -275,11 +283,11 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 
 ## Remaining gaps
 
-1. **Mesa and libglvnd are OS-source but not self-hosted or fully OS-owned.**
-   Mesa 26.3.1 and libglvnd 1.7.0 are built from vendored OS source, but with
-   the Ubuntu 24.04 glibc 2.39/gcc 13 toolchain and host libstdc++, X11,
-   libdrm, libexpat and libzstd.  A self-hosted glibc build and OS-built
-   system closure are still required.
+1. **Mesa, libglvnd and libdrm are OS-source but not self-hosted or fully
+   OS-owned.** They are built from vendored source, but with the Ubuntu 24.04
+   glibc 2.39/gcc 13 toolchain and host libstdc++, X11, libpciaccess/udev,
+   libexpat and libzstd.  A self-hosted glibc build and OS-built system
+   closure are still required.
 2. **The probe passes only with diagnostics.** Both the Wayland-only and the
    headless MesaOnly profiles start a GPU 2D provider process; the probe
    reports `virgl (D3D12 ...)` and exits 0, but with `EGL_BAD_MATCH` warnings
@@ -294,7 +302,11 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
    Blender run likewise had no failure.  Shared writable file mapping on the
    root filesystem remains an OS capability gap.
 3. **GL 4.3 conformance.** The virgl guest still exposes 13 vertex uniform
-   blocks while GL 4.3 requires 14. The current launcher uses the diagnostic
+   blocks while GL 4.3 requires 14.  Mesa reserves one constant buffer for
+   ordinary uniforms and the host virgl caps path reserves another for its
+   helper block; the WSL D3D12 host's 14-block limit therefore yields 13 guest
+   blocks.  A clean result needs a host/virglrenderer path exposing an extra
+   block.  The current launcher uses the diagnostic
    `MESA_GL_VERSION_OVERRIDE=4.3FC`; the default clean path must expose a
    compliant GL 4.3 implementation before Blender can be called conformant.
 4. **GUI presentation is unverified.** The custom Wayland compositor and
@@ -306,8 +318,9 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 
 ## Next steps
 
-1. Self-host the glibc Mesa/libglvnd builds and replace the remaining host
-   libstdc++, X11 and libdrm/expat/zstd runtime pieces with OS-owned builds.
+1. Self-host the glibc Mesa/libglvnd/libdrm builds and replace the remaining
+   host libstdc++, X11, libpciaccess/udev and libexpat/zstd runtime pieces
+   with OS-owned builds.
 2. Keep regression coverage for headless render-provider startup and the
    GLVND/EGL path; remove the `EGL_BAD_MATCH` warnings and implement the
    missing root-filesystem shared-mmap semantics.
@@ -320,6 +333,6 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 6. Keep the Windows Blender/Wine path separate.
 
 Blender's headless GPU probe now passes through the OS GPU driver with the
-OS-source glibc Mesa 26.3.1 vendor, self-built libglvnd 1.7.0 and the remaining
-host system runtime. A self-hosted, clean GL 4.3 pass and the GPU
-window/Windows paths are still not verified.
+OS-source glibc Mesa 26.3.1 vendor, self-built libglvnd 1.7.0, self-built
+libdrm 2.4.133 and the remaining host system runtime. A self-hosted, clean
+GL 4.3 pass and the GPU window/Windows paths are still not verified.
