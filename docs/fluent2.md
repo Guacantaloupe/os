@@ -23,7 +23,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 - Built-in app surfaces use the Fluent 2 dark neutral palette: canvas, layer,
   control, brand, selected, disabled, danger and text colors.
 - Fluent 2 desktop context and window menus use a rounded Acrylic material:
-  cached-wallpaper blur under a translucent dark tint with Fluent 2 stroke.
+  a snapshot of the composited scene is blurred, then an alpha-blended dark
+  tint and Fluent 2 stroke are drawn over it.
 - Host test: `scripts/test-fluent2-theme-host.ps1`.
 - QEMU Settings acceptance selects the Fluent 2 window theme and requires
   `Settings: DWM window theme changed to fluent2`.

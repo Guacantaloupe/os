@@ -3879,7 +3879,7 @@ $sdlPassed = $false
                 'Wayland pointer style changed to inverted') -and $text.Contains(
                 'Settings: DWM window theme changed to fluent2') -and $text.Contains(
                 'Fluent 2 Mica caption backdrop applied') -and $text.Contains(
-                'Fluent 2 Acrylic menu backdrop applied') -and $text.Contains(
+                'Fluent 2 Acrylic scene blur applied') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {

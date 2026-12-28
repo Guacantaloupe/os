@@ -3454,6 +3454,24 @@ static uint32_t blend_wayland_pixel(uint32_t source, uint32_t below) {
     return result;
 }
 
+/* Blend an ordinary (non-premultiplied) ARGB tint. Fluent 2 material colors
+ * are authored as normal RGBA tokens, unlike the legacy caption palette which
+ * uses premultiplied channels. */
+static uint32_t blend_wayland_pixel_unpremultiplied(uint32_t source,
+                                                    uint32_t below) {
+    uint32_t alpha = source >> 24;
+    uint32_t inverse = 255U - alpha;
+    uint32_t result = 0xff000000U;
+    for (uint32_t shift = 0; shift <= 16; shift += 8) {
+        uint32_t channel =
+            (((source >> shift) & 255U) * alpha +
+             (((below >> shift) & 255U) * inverse) + 127U) / 255U;
+        if (channel > 255U) channel = 255U;
+        result |= channel << shift;
+    }
+    return result;
+}
+
 static int surface_bottom_corner_clipped(const surface_state_t *surface,
                                          int64_t x, int64_t y) {
     uint32_t radius = surface ? surface->rounded_bottom_radius : 0U;
@@ -3698,6 +3716,40 @@ static void dock_fill_round_rect(compositor_state_t *state, uint32_t screen_widt
     }
 }
 
+static void dock_blend_round_rect(compositor_state_t *state,
+                                  uint32_t screen_width,
+                                  uint32_t screen_height,
+                                  int64_t x, int64_t y,
+                                  uint32_t width, uint32_t height,
+                                  uint32_t radius, uint32_t color) {
+    if (!width || !height) return;
+    if (radius > width / 2U) radius = width / 2U;
+    if (radius > height / 2U) radius = height / 2U;
+    for (uint32_t row = 0; row < height; ++row) {
+        uint32_t edge = row < radius ? row : height - row - 1U;
+        uint32_t inset = 0;
+        if (edge < radius) {
+            uint32_t dy = radius - edge;
+            while (inset < radius) {
+                uint32_t dx = radius - inset;
+                if (dx * dx + dy * dy <= radius * radius) break;
+                ++inset;
+            }
+        }
+        int64_t dst_y = y + (int64_t)row;
+        for (uint32_t col = inset; col < width - inset; ++col) {
+            int64_t dst_x = x + (int64_t)col;
+            if (dst_x < 0 || dst_y < 0 ||
+                dst_x >= (int64_t)screen_width ||
+                dst_y >= (int64_t)screen_height)
+                continue;
+            uint32_t *pixel = &state->scene_pixels[
+                (size_t)dst_y * screen_width + (size_t)dst_x];
+            *pixel = blend_wayland_pixel_unpremultiplied(color, *pixel);
+        }
+    }
+}
+
 static void dock_draw_text(compositor_state_t *state, uint32_t screen_width,
                            uint32_t screen_height, const char *text,
                            uint32_t x, uint32_t y, uint32_t max_width,
@@ -3832,6 +3884,113 @@ static int desktop_context_show(compositor_state_t *state, int32_t x, int32_t y)
     return 1;
 }
 
+static uint32_t *scene_capture_blur_region(compositor_state_t *state,
+                                           uint32_t screen_width,
+                                           uint32_t screen_height,
+                                           int64_t x, int64_t y,
+                                           uint32_t width, uint32_t height,
+                                           uint32_t padding) {
+    if (!state || !state->scene_pixels || !screen_width || !screen_height ||
+        !width || !height)
+        return NULL;
+    uint64_t capture_width64 = (uint64_t)width + 2U * padding;
+    uint64_t capture_height64 = (uint64_t)height + 2U * padding;
+    if (capture_width64 > SIZE_MAX / capture_height64 / sizeof(uint32_t))
+        return NULL;
+    uint32_t capture_width = (uint32_t)capture_width64;
+    uint32_t capture_height = (uint32_t)capture_height64;
+    uint32_t *capture = malloc((size_t)capture_width * capture_height *
+                               sizeof(uint32_t));
+    if (!capture) return NULL;
+    for (uint32_t row = 0; row < capture_height; ++row) {
+        int64_t source_y = y - (int64_t)padding + (int64_t)row;
+        if (source_y < 0) source_y = 0;
+        if (source_y >= (int64_t)screen_height)
+            source_y = screen_height - 1U;
+        for (uint32_t col = 0; col < capture_width; ++col) {
+            int64_t source_x = x - (int64_t)padding + (int64_t)col;
+            if (source_x < 0) source_x = 0;
+            if (source_x >= (int64_t)screen_width)
+                source_x = screen_width - 1U;
+            capture[(size_t)row * capture_width + col] =
+                state->scene_pixels[(size_t)source_y * screen_width +
+                                    (size_t)source_x];
+        }
+    }
+    return capture;
+}
+
+static void render_acrylic_blur_from_snapshot(compositor_state_t *state,
+                                               uint32_t screen_width,
+                                               uint32_t screen_height,
+                                               int64_t x, int64_t y,
+                                               uint32_t width,
+                                               uint32_t height,
+                                               uint32_t radius,
+                                               const uint32_t *capture,
+                                               uint32_t capture_width,
+                                               uint32_t capture_height,
+                                               uint32_t padding) {
+    if (!state || !state->scene_pixels || !capture || !screen_width ||
+        !screen_height || !width || !height || capture_width <
+            2U * padding || capture_height < 2U * padding)
+        return;
+    if (radius > width / 2U) radius = width / 2U;
+    if (radius > height / 2U) radius = height / 2U;
+    const uint32_t blur = 24U;
+    int applied = 0;
+    for (uint32_t row = 0; row < height; ++row) {
+        uint32_t edge = row < radius ? row : height - row - 1U;
+        uint32_t inset = 0;
+        if (edge < radius) {
+            uint32_t dy = radius - edge;
+            while (inset < radius) {
+                uint32_t dx = radius - inset;
+                if (dx * dx + dy * dy <= radius * radius) break;
+                ++inset;
+            }
+        }
+        int64_t dst_y = y + (int64_t)row;
+        if (dst_y < 0 || dst_y >= (int64_t)screen_height ||
+            inset >= width) continue;
+        for (uint32_t col = inset; col < width - inset; ++col) {
+            int64_t dst_x = x + (int64_t)col;
+            if (dst_x < 0 || dst_x >= (int64_t)screen_width) continue;
+            uint32_t red = 0, green = 0, blue = 0;
+            for (int32_t sample_y = -1; sample_y <= 1; ++sample_y) {
+                uint32_t source_row = row + padding +
+                    (uint32_t)((int32_t)blur * sample_y);
+                if (source_row >= capture_height)
+                    source_row = capture_height - 1U;
+                for (int32_t sample_x = -1; sample_x <= 1; ++sample_x) {
+                    uint32_t source_col = col + padding +
+                        (uint32_t)((int32_t)blur * sample_x);
+                    if (source_col >= capture_width)
+                        source_col = capture_width - 1U;
+                    uint32_t pixel = capture[
+                        (size_t)source_row * capture_width + source_col];
+                    red += (pixel >> 16) & 0xffU;
+                    green += (pixel >> 8) & 0xffU;
+                    blue += pixel & 0xffU;
+                }
+            }
+            state->scene_pixels[(size_t)dst_y * screen_width +
+                                (size_t)dst_x] =
+                0xff000000U | ((red / 9U) << 16) |
+                ((green / 9U) << 8) | (blue / 9U);
+            applied = 1;
+        }
+    }
+    if (applied) {
+        static int reported;
+        if (!reported) {
+            puts("Fluent 2 Acrylic scene blur applied");
+            fflush(stdout);
+            reported = 1;
+        }
+    }
+}
+
 static void render_acrylic_blur_round_rect(compositor_state_t *state,
                                            uint32_t screen_width,
                                            uint32_t screen_height,
@@ -3906,18 +4065,36 @@ static void render_desktop_context(compositor_state_t *state,
     uint32_t y = (uint32_t)state->desktop_context_y;
     uint32_t menu_height = desktop_context_height(state);
     int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
-    dock_fill_round_rect(state, width, height, x + 3U, y + 3U,
-        WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U,
-        fluent2 ? 0x80000000U : 0xff080b10U);
+    uint32_t acrylic_width = WL_DEMO_DESKTOP_MENU_WIDTH + 46U;
+    uint32_t acrylic_height = menu_height + 46U;
+    uint32_t *acrylic_capture = NULL;
+    if (fluent2)
+        acrylic_capture = scene_capture_blur_region(state, width, height,
+            x + 1U, y + 1U, WL_DEMO_DESKTOP_MENU_WIDTH - 2U,
+            menu_height - 2U, 24U);
+    if (fluent2)
+        dock_blend_round_rect(state, width, height, x + 3U, y + 3U,
+            WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, 0x80000000U);
+    else
+        dock_fill_round_rect(state, width, height, x + 3U, y + 3U,
+            WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, 0xff080b10U);
     dock_fill_round_rect(state, width, height, x, y,
         WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U,
         fluent2 ? OS_FLUENT2_DARK_STROKE : 0xff52647aU);
     if (fluent2) {
-        render_acrylic_blur_round_rect(state, width, height, x + 1U, y + 1U,
-            WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U, 9U);
-        dock_fill_round_rect(state, width, height, x + 1U, y + 1U,
+        if (acrylic_capture)
+            render_acrylic_blur_from_snapshot(state, width, height,
+                x + 1U, y + 1U, WL_DEMO_DESKTOP_MENU_WIDTH - 2U,
+                menu_height - 2U, 9U, acrylic_capture, acrylic_width,
+                acrylic_height, 24U);
+        else
+            render_acrylic_blur_round_rect(state, width, height,
+                x + 1U, y + 1U, WL_DEMO_DESKTOP_MENU_WIDTH - 2U,
+                menu_height - 2U, 9U);
+        dock_blend_round_rect(state, width, height, x + 1U, y + 1U,
             WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U,
             9U, 0xcc202020U);
+        free(acrylic_capture);
     } else {
         dock_fill_round_rect(state, width, height, x + 1U, y + 1U,
             WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U,
@@ -3953,19 +4130,33 @@ static void render_window_menu(compositor_state_t *state,
     int64_t x = state->window_menu_x;
     int64_t y = state->window_menu_y;
     int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    uint32_t acrylic_width = WL_DEMO_WINDOW_MENU_WIDTH + 46U;
+    uint32_t acrylic_height = WL_DEMO_WINDOW_MENU_HEIGHT + 46U;
+    uint32_t *acrylic_capture = NULL;
+    if (fluent2)
+        acrylic_capture = scene_capture_blur_region(state, width, height,
+            x + 1, y + 1, WL_DEMO_WINDOW_MENU_WIDTH - 2U,
+            WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 24U);
     if (fluent2) {
-        dock_fill_round_rect(state, width, height, x + 3, y + 3,
+        dock_blend_round_rect(state, width, height, x + 3, y + 3,
             WL_DEMO_WINDOW_MENU_WIDTH, WL_DEMO_WINDOW_MENU_HEIGHT, 10U,
             0x80000000U);
         dock_fill_round_rect(state, width, height, x, y,
             WL_DEMO_WINDOW_MENU_WIDTH, WL_DEMO_WINDOW_MENU_HEIGHT, 10U,
             OS_FLUENT2_DARK_STROKE);
-        render_acrylic_blur_round_rect(state, width, height, x + 1, y + 1,
-            WL_DEMO_WINDOW_MENU_WIDTH - 2U,
-            WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U);
-        dock_fill_round_rect(state, width, height, x + 1, y + 1,
+        if (acrylic_capture)
+            render_acrylic_blur_from_snapshot(state, width, height,
+                x + 1, y + 1, WL_DEMO_WINDOW_MENU_WIDTH - 2U,
+                WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U, acrylic_capture,
+                acrylic_width, acrylic_height, 24U);
+        else
+            render_acrylic_blur_round_rect(state, width, height,
+                x + 1, y + 1, WL_DEMO_WINDOW_MENU_WIDTH - 2U,
+                WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U);
+        dock_blend_round_rect(state, width, height, x + 1, y + 1,
             WL_DEMO_WINDOW_MENU_WIDTH - 2U,
             WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U, 0xcc202020U);
+        free(acrylic_capture);
     } else {
         dock_fill_rect(state, width, height, x + 3, y + 3,
                        WL_DEMO_WINDOW_MENU_WIDTH,
