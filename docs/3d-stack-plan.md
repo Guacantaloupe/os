@@ -11,10 +11,13 @@ any stage below.
 > capset blobs, and the existing private endpoint answers INFO/CAPSET_INFO plus
 > CAPSET_BLOB with a startup self-test. The generic context/resource/attach/
 > execbuffer/fence/session-close ABI is now defined in `gpu_3d.h` with
-> fixed-size descriptors and host validation tests. The separate render
-> endpoint, application capability delivery, driver execution handlers and
-> the DRM/VirtGPU node described below are still open; the driver does not yet
-> advertise the new feature bits or execute these operations.
+> fixed-size descriptors and host validation tests. The driver now also has a
+> driver-private 8 KiB 3D command staging region and 4 KiB response region; an
+> internal 2,080-byte NOP submit passes in QEMU alongside the existing 3D
+> markers. These are not a userspace API: the separate render endpoint,
+> application capability delivery, general execution handlers and the
+> DRM/VirtGPU node described below are still open, and the driver does not yet
+> advertise the new feature bits.
 
 ## 0. Short version
 

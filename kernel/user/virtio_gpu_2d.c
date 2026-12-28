@@ -75,6 +75,11 @@ void *memset(void *destination, int value, u64 length) {
 #define GPU_3D_TEXTURE_LEVEL1_BYTES (GPU_3D_RESOURCE_WIDTH * GPU_3D_RESOURCE_HEIGHT * 4U)
 #define GPU_3D_TEXTURE_TOTAL_BYTES \
     (GPU_3D_TEXTURE_LEVEL0_BYTES + GPU_3D_TEXTURE_LEVEL1_BYTES)
+/* The control queue has a single 4 KiB command page today.  These separate
+ * 3D staging regions are the first step toward bounded client streams larger
+ * than 2 KiB; they are driver-private until the general 3D ABI is implemented. */
+#define GPU_3D_COMMAND_REGION_BYTES (8U * 1024U)
+#define GPU_3D_RESPONSE_REGION_BYTES (4U * 1024U)
 #define GPU_VIRGL_FORMAT_B8G8R8A8_UNORM 1U
 #define GPU_VIRGL_TARGET_2D 2U
 #define GPU_VIRGL_BIND_RENDER_TARGET 2U
@@ -463,6 +468,8 @@ typedef struct {
     driver_dma_pool_t dma;
     driver_dma_region_t queue_region;
     driver_dma_region_t command_region;
+    driver_dma_region_t command3d_region;
+    driver_dma_region_t response3d_region;
     driver_dma_region_t frame_region;
     driver_dma_region_t test3d_region;
     driver_dma_region_t test3d_region2;
@@ -525,6 +532,8 @@ static gpu_state_t gpu = {
     .dma = DRIVER_DMA_POOL_INITIALIZER,
     .queue_region = DRIVER_DMA_REGION_INITIALIZER,
     .command_region = DRIVER_DMA_REGION_INITIALIZER,
+    .command3d_region = DRIVER_DMA_REGION_INITIALIZER,
+    .response3d_region = DRIVER_DMA_REGION_INITIALIZER,
     .frame_region = DRIVER_DMA_REGION_INITIALIZER,
     .test3d_region = DRIVER_DMA_REGION_INITIALIZER,
     .test3d_region2 = DRIVER_DMA_REGION_INITIALIZER,
@@ -900,50 +909,49 @@ static int virtio_notify_control_queue(void) {
     return 0;
 }
 
-static int virtio_command(const void *command, u32 command_length,
-                          void *response, u32 response_capacity,
-                          u32 *response_length) {
+static int virtio_command_submit(const void *command, u32 command_length,
+                                 void *response, u32 response_capacity,
+                                 u32 *response_length,
+                                 u8 *command_buffer,
+                                 u32 command_buffer_capacity,
+                                 u8 *response_buffer,
+                                 u32 response_buffer_capacity) {
     u64 fence_id = gpu.next_fence_id;
     if (gpu.queue_faulted || !gpu.common || !command ||
         command_length < sizeof(gpu_ctrl_header_t) ||
-        command_length > 2048U || !response || !response_capacity ||
+        !command_buffer || command_length > command_buffer_capacity ||
+        !response || !response_capacity ||
         response_capacity < sizeof(gpu_ctrl_header_t) ||
-        response_capacity > 2048U || gpu.queue_size < 2U ||
-        !fence_id || fence_id == UINT64_MAX)
+        !response_buffer || response_capacity > response_buffer_capacity ||
+        gpu.queue_size < 2U || !fence_id || fence_id == UINT64_MAX)
         return -1;
     const gpu_ctrl_header_t *input_header =
         (const gpu_ctrl_header_t *)command;
     if (input_header->flags || input_header->fence_id ||
         input_header->padding)
         return -1;
-    u8 *command_page = (u8 *)gpu.command_region.cpu_address;
-    if (!command_page ||
-        command_length > GPU_PAGE_SIZE / 2U ||
-        response_capacity > GPU_PAGE_SIZE / 2U)
-        return -1;
     for (u32 i = 0; i < command_length; ++i)
-        command_page[i] = ((const u8 *)command)[i];
+        command_buffer[i] = ((const u8 *)command)[i];
     gpu_ctrl_header_t *submitted_header =
-        (gpu_ctrl_header_t *)command_page;
+        (gpu_ctrl_header_t *)command_buffer;
     submitted_header->flags |= VIRTIO_GPU_FLAG_FENCE;
     submitted_header->fence_id = fence_id;
     gpu.next_fence_id = fence_id + 1U;
     for (u32 i = 0; i < response_capacity; ++i)
-        command_page[GPU_PAGE_SIZE / 2U + i] = 0;
+        response_buffer[i] = 0;
 
     u64 command_iova = 0, response_iova = 0;
-    if (driver_dma_iova_for_range(&gpu.dma.backing, command_page,
+    if (driver_dma_iova_for_range(&gpu.dma.backing, command_buffer,
                                   command_length, &command_iova) != 0 ||
-        driver_dma_iova_for_range(&gpu.dma.backing,
-                                  command_page + GPU_PAGE_SIZE / 2U,
+        driver_dma_iova_for_range(&gpu.dma.backing, response_buffer,
                                   response_capacity, &response_iova) != 0) {
         gpu.queue_faulted = 1U;
         return -1;
     }
-    if (gpu_dma_sync_range(command_page, command_length,
+    if (gpu_dma_sync_range(command_buffer, command_length,
                            DMA_SYNC_FOR_DEVICE) != 0 ||
-        gpu_dma_sync_range(command_page + GPU_PAGE_SIZE / 2U,
-                           response_capacity, DMA_SYNC_FOR_DEVICE) != 0) {
+        gpu_dma_sync_range(response_buffer, response_capacity,
+                           DMA_SYNC_FOR_DEVICE) != 0) {
         gpu.queue_faulted = 1U;
         return -1;
     }
@@ -985,14 +993,14 @@ static int virtio_command(const void *command, u32 command_length,
     u16 expected_used = (u16)(gpu.queue.used_index + 1U);
     if (virtio_wait_completion(expected_used, response_capacity,
                                &response_bytes) != 0 ||
-        gpu_dma_sync_range(command_page + GPU_PAGE_SIZE / 2U,
-                           response_capacity, DMA_SYNC_FOR_CPU) != 0) {
+        gpu_dma_sync_range(response_buffer, response_capacity,
+                           DMA_SYNC_FOR_CPU) != 0) {
         /* The device may still own this chain. Never reuse its DMA slots. */
         gpu.queue_faulted = 1U;
         return -1;
     }
     for (u32 i = 0; i < response_capacity; ++i)
-        ((u8 *)response)[i] = command_page[GPU_PAGE_SIZE / 2U + i];
+        ((u8 *)response)[i] = response_buffer[i];
     const gpu_ctrl_header_t *reply_header =
         (const gpu_ctrl_header_t *)response;
     if (response_bytes < sizeof(*reply_header) ||
@@ -1003,6 +1011,33 @@ static int virtio_command(const void *command, u32 command_length,
     }
     if (response_length) *response_length = response_bytes;
     return 0;
+}
+
+static int virtio_command(const void *command, u32 command_length,
+                          void *response, u32 response_capacity,
+                          u32 *response_length) {
+    u8 *command_page = (u8 *)gpu.command_region.cpu_address;
+    if (!command_page || command_length > GPU_PAGE_SIZE / 2U ||
+        response_capacity > GPU_PAGE_SIZE / 2U)
+        return -1;
+    return virtio_command_submit(
+        command, command_length, response, response_capacity, response_length,
+        command_page, (u32)(GPU_PAGE_SIZE / 2U),
+        command_page + GPU_PAGE_SIZE / 2U, (u32)(GPU_PAGE_SIZE / 2U));
+}
+
+static int virtio_command_ext(const void *command, u32 command_length,
+                              void *response, u32 response_capacity,
+                              u32 *response_length) {
+    if (!gpu.command3d_region.cpu_address ||
+        !gpu.response3d_region.cpu_address)
+        return -1;
+    return virtio_command_submit(
+        command, command_length, response, response_capacity, response_length,
+        (u8 *)gpu.command3d_region.cpu_address,
+        GPU_3D_COMMAND_REGION_BYTES,
+        (u8 *)gpu.response3d_region.cpu_address,
+        GPU_3D_RESPONSE_REGION_BYTES);
 }
 
 static int gpu_mode_add(u32 width, u32 height, u32 flags) {
@@ -1554,10 +1589,24 @@ static int virtio_reserve_3d_test_buffers(void) {
                  (u64)"virtio-gpu: 3D texture2 backing allocation failed", 0U);
         return -1;
     }
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_3D_COMMAND_REGION_BYTES,
+                              GPU_PAGE_SIZE, &gpu.command3d_region) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D command staging allocation failed", 0U);
+        return -1;
+    }
+    if (driver_dma_pool_alloc(&gpu.dma, GPU_3D_RESPONSE_REGION_BYTES,
+                              GPU_PAGE_SIZE, &gpu.response3d_region) != 0) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D response staging allocation failed", 0U);
+        return -1;
+    }
     u64 reserved = 3U * ((GPU_3D_RESOURCE_BYTES + GPU_PAGE_SIZE - 1U) &
                          ~(GPU_PAGE_SIZE - 1U)) + 3U * GPU_PAGE_SIZE +
                     ((GPU_3D_TEXTURE_TOTAL_BYTES + GPU_PAGE_SIZE - 1U) &
-                     ~(GPU_PAGE_SIZE - 1U));
+                     ~(GPU_PAGE_SIZE - 1U)) +
+                    GPU_3D_COMMAND_REGION_BYTES +
+                    GPU_3D_RESPONSE_REGION_BYTES;
     if (gpu.max_frame_bytes <= reserved) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D frame budget failed",
                  gpu.max_frame_bytes);
@@ -1654,6 +1703,34 @@ static int virtio_create_3d_context(void) {
                  response.type);
         return -1;
     }
+    return 0;
+}
+
+static int virtio_test_3d_extended_command(void) {
+    u32 stream_bytes = 2048U;
+    u32 command_length = (u32)sizeof(gpu_ctrl_header_t) + 8U + stream_bytes;
+    u8 *buffer = (u8 *)gpu.command3d_region.cpu_address;
+    if (!buffer || command_length <= 2048U) return -1;
+    for (u32 i = 0; i < command_length; ++i) buffer[i] = 0U;
+    gpu_submit_3d_nop_t *submit = (gpu_submit_3d_nop_t *)buffer;
+    submit->header.type = GPU_CMD_SUBMIT_3D;
+    submit->header.context_id = GPU_CONTEXT_ID;
+    submit->size = stream_bytes;
+    submit->padding = 0U;
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command_ext(buffer, command_length, &response,
+                           sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D extended command failed",
+                 response.type);
+        return -1;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D extended command bytes",
+             command_length);
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D extended command PASS", 0U);
     return 0;
 }
 
@@ -3872,6 +3949,8 @@ void _start(void) {
             if (gpu_ready) {
                 int cleanup_failed = 0;
                 if (virtio_test_3d_clear() != 0) cleanup_failed = 1;
+                if (virtio_test_3d_extended_command() != 0)
+                    cleanup_failed = 1;
                 if (virtio_test_3d_upload() != 0) cleanup_failed = 1;
                 if (virtio_test_3d_blit() != 0) cleanup_failed = 1;
                 if (virtio_test_3d_shaders() != 0) cleanup_failed = 1;
