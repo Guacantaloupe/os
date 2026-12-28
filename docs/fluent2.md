@@ -41,9 +41,10 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   File Manager path/search field uses the TextBox chrome when not editing
   (the existing selection highlight is preserved while editing), and the
   Settings Clock Format control uses the ComboBox chrome, the System Hardware
-  Info page uses the ProgressRing for RAM usage, and File Manager's right-click
-  actions menu uses a pointer-anchored MenuFlyout with hover rows. Other pages
-  and apps are still pending.
+  Info page uses the ProgressRing for RAM usage. File Manager's right-click
+  actions menu and Settings' right-click menu (BACK, REFRESH, OPEN SELECTED and
+  LIGHT/DARK) use pointer-anchored MenuFlyouts with hover rows. Other pages and
+  apps are still pending.
 - Host test: `scripts/test-fluent2-theme-host.ps1` and
   `scripts/test-fluent2-controls-host.ps1`.
 - Built-in apps with a Desktop Session endpoint can read `GET_DWM_DARK`; SET
@@ -61,8 +62,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   requires `Settings: DWM window theme changed to fluent2`, and verifies
   `Wayland app: light palette active (Settings)`, `(File Manager)`, `(Clock)`
   and `(Clipboard Example)`. The Image Viewer handoff acceptance also observes
-  `(Image Viewer)`, and the File Manager acceptance verifies
-  `File Manager: context menu opened` / `closed` for a right-click.
+  `(Image Viewer)`. The File Manager and Settings acceptances verify
+  `<app>: context menu opened` / `closed` for a right-click.
 
 ## Not yet implemented
 

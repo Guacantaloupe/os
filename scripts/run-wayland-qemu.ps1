@@ -1193,6 +1193,19 @@ function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 104)
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 130)
     Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 84)
+    Move-QmpPointerToObserved $port $serialLog ($settingsX + 160) ($settingsY + 100)
+    Send-QmpEvents $port @(
+        @{ type = 'btn'; data = @{ down = $true; button = 'right' } }
+    ) 'settings-context-menu-down'
+    Start-Sleep -Milliseconds 250
+    Send-QmpEvents $port @(
+        @{ type = 'btn'; data = @{ down = $false; button = 'right' } }
+    ) 'settings-context-menu-up'
+    Wait-SessionLockMarker $serialLog 'Settings: context menu opened'
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Save-QemuDisplaySnapshot -Port $port -Path "$serialLog.settings-context.ppm"
+    Send-QmpKeyTap $port 'esc' 'settings-context-menu-close'
+    Wait-SessionLockMarker $serialLog 'Settings: context menu closed'
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 126)
     Move-QmpPointerToObserved $port $serialLog 100 500
     Send-QmpEvents $port @(
@@ -3021,6 +3034,8 @@ function Test-QmpFileManagerOperations([int]$port, [string]$path) {
     Send-QmpCoordinateClick $port $px $py $targetX $targetY `
         'file-manager-context-open' 'right'
     Wait-FileManagerMarker $path 'File Manager: context menu opened'
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.file-manager-context.ppm"
     Send-QmpKeyTap $port 'esc' 'file-manager-context-close'
     Wait-FileManagerMarker $path 'File Manager: context menu closed'
     Send-QmpKeyTap $port 'm' 'file-manager-menu'
@@ -3937,6 +3952,8 @@ $sdlPassed = $false
                 'Wayland app: light palette active (Clock)') -and
                 $text.Contains(
                 'Wayland app: light palette active (Clipboard Example)') -and
+                $text.Contains('Settings: context menu opened') -and
+                $text.Contains('Settings: context menu closed') -and
                 $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or

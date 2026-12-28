@@ -401,6 +401,9 @@ struct welcome_app {
     uint32_t file_manager_action;
     int32_t file_menu_anchor_x;
     int32_t file_menu_anchor_y;
+    int settings_menu_open;
+    int32_t settings_menu_anchor_x;
+    int32_t settings_menu_anchor_y;
     desktop_file_properties_t file_properties;
     char file_manager_edit[256];
     size_t file_manager_edit_length;
@@ -7259,6 +7262,123 @@ static void welcome_draw_fluent2_file_manager_menu(welcome_app_t *app) {
 }
 
 static void welcome_draw_text(welcome_app_t *app, const char *text,
+                              uint32_t x, uint32_t y, uint32_t color);
+
+#define SETTINGS_MENU_WIDTH 200U
+#define SETTINGS_MENU_ROW_HEIGHT 16U
+#define SETTINGS_MENU_PADDING 4U
+
+static uint32_t welcome_settings_menu_item_count(
+    const welcome_app_t *app) {
+    return app && app->settings_category_directory ? 2U : 3U;
+}
+
+static const char *welcome_settings_menu_label(const welcome_app_t *app,
+                                                uint32_t row) {
+    int dark = app && app->dwm_dark_known && app->dwm_dark;
+    if (app && app->settings_category_directory) {
+        if (row == 0U) return "OPEN SELECTED";
+        return dark ? "SWITCH TO LIGHT" : "SWITCH TO DARK";
+    }
+    if (row == 0U) return "BACK";
+    if (row == 1U) return "REFRESH";
+    return dark ? "SWITCH TO LIGHT" : "SWITCH TO DARK";
+}
+
+static void welcome_settings_menu_close(welcome_app_t *app) {
+    if (!app || !app->settings_menu_open) return;
+    app->settings_menu_open = 0;
+    puts("Settings: context menu closed");
+    fflush(stdout);
+}
+
+static void welcome_settings_menu_geometry(const welcome_app_t *app,
+                                            int32_t *x, int32_t *y,
+                                            uint32_t *width, uint32_t *height) {
+    uint32_t rows = welcome_settings_menu_item_count(app);
+    uint32_t w = SETTINGS_MENU_WIDTH;
+    uint32_t h = SETTINGS_MENU_PADDING * 2U + rows * SETTINGS_MENU_ROW_HEIGHT;
+    int32_t ax = app->settings_menu_anchor_x;
+    int32_t ay = app->settings_menu_anchor_y;
+    if (ax < 0 || ay < 0) {
+        ax = (int32_t)(WINDOW_WIDTH - w) / 2;
+        ay = (int32_t)(WINDOW_HEIGHT - h) / 2;
+    }
+    if (ax + (int32_t)w + 4 > (int32_t)WINDOW_WIDTH)
+        ax = (int32_t)WINDOW_WIDTH - (int32_t)w - 4;
+    if (ax < 4) ax = 4;
+    if (ay + (int32_t)h + 4 > (int32_t)WINDOW_HEIGHT)
+        ay = (int32_t)WINDOW_HEIGHT - (int32_t)h - 4;
+    if (ay < 4) ay = 4;
+    *x = ax;
+    *y = ay;
+    *width = w;
+    *height = h;
+}
+
+static void welcome_draw_fluent2_settings_menu(welcome_app_t *app) {
+    if (!app || !app->settings_mode || !app->settings_menu_open ||
+        !app->buffer || !app->buffer->pixels || !app->width || !app->height)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
+    int32_t mx, my;
+    uint32_t mw, mh;
+    welcome_settings_menu_geometry(app, &mx, &my, &mw, &mh);
+    int32_t px = -1, py = -1;
+    if (app->pointer_x >= 0 && app->pointer_y >= 0) {
+        px = app->width
+            ? (int32_t)(((int64_t)app->pointer_x * WINDOW_WIDTH) /
+                        app->width)
+            : app->pointer_x;
+        py = app->height
+            ? (int32_t)(((int64_t)app->pointer_y * WINDOW_HEIGHT) /
+                        app->height)
+            : app->pointer_y;
+    }
+    int32_t panel_x0 = (int32_t)welcome_scale_x(app, (uint32_t)mx);
+    int32_t panel_y0 = (int32_t)welcome_scale_y(app, (uint32_t)my);
+    int32_t panel_x1 = (int32_t)welcome_scale_x(
+        app, (uint32_t)(mx + (int32_t)mw));
+    int32_t panel_y1 = (int32_t)welcome_scale_y(
+        app, (uint32_t)(my + (int32_t)mh));
+    if (panel_x1 <= panel_x0 || panel_y1 <= panel_y0) return;
+    os_fluent2_menu_flyout(&canvas, &palette, panel_x0, panel_y0,
+                           (uint32_t)(panel_x1 - panel_x0),
+                           (uint32_t)(panel_y1 - panel_y0));
+    uint32_t rows = welcome_settings_menu_item_count(app);
+    for (uint32_t row = 0; row < rows; ++row) {
+        int32_t x0d = mx + (int32_t)SETTINGS_MENU_PADDING;
+        int32_t y0d = my + (int32_t)SETTINGS_MENU_PADDING +
+                      (int32_t)(row * SETTINGS_MENU_ROW_HEIGHT);
+        int32_t x1d = mx + (int32_t)mw - (int32_t)SETTINGS_MENU_PADDING;
+        int32_t y1d = y0d + (int32_t)SETTINGS_MENU_ROW_HEIGHT;
+        int hovered = px >= x0d && px < x1d && py >= y0d && py < y1d;
+        int32_t x0 = (int32_t)welcome_scale_x(app, (uint32_t)x0d);
+        int32_t y0 = (int32_t)welcome_scale_y(app, (uint32_t)y0d);
+        int32_t x1 = (int32_t)welcome_scale_x(app, (uint32_t)x1d);
+        int32_t y1 = (int32_t)welcome_scale_y(app, (uint32_t)y1d);
+        if (x1 <= x0 || y1 <= y0) continue;
+        os_fluent2_menu_item(&canvas, &palette, x0, y0,
+                             (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                             hovered ? OS_FLUENT2_LIST_ITEM_HOVER
+                                     : OS_FLUENT2_LIST_ITEM_REST);
+    }
+    for (uint32_t row = 0; row < rows; ++row)
+        welcome_draw_text(app, welcome_settings_menu_label(app, row),
+            welcome_scale_x(app,
+                (uint32_t)(mx + (int32_t)SETTINGS_MENU_PADDING + 4)),
+            welcome_scale_y(app,
+                (uint32_t)(my + (int32_t)SETTINGS_MENU_PADDING +
+                           (int32_t)(row * SETTINGS_MENU_ROW_HEIGHT) + 2)),
+            OS_FLUENT2_DARK_TEXT);
+}
+
+static void welcome_draw_text(welcome_app_t *app, const char *text,
                               uint32_t x, uint32_t y, uint32_t color) {
     if (!app || !app->buffer || !app->buffer->pixels) return;
     uint32_t margin = welcome_scale_x(app, 24U);
@@ -8218,6 +8338,7 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, "UP/DOWN SELECT  ENTER OPEN",
                               welcome_scale_x(app, 31U),
                               welcome_scale_y(app, 152U), OS_FLUENT2_DARK_TEXT_TERTIARY);
+            welcome_draw_fluent2_settings_menu(app);
             return;
         }
 
@@ -8979,6 +9100,7 @@ static void welcome_paint(welcome_app_t *app) {
                 ? app->desktop_status : "SYSTEM CATALOG",
                 welcome_scale_x(app, 34U), welcome_scale_y(app, 153U),
                 OS_FLUENT2_DARK_TEXT_SECONDARY);
+        welcome_draw_fluent2_settings_menu(app);
         return;
     }
     if (app->terminal_mode) {
@@ -9813,7 +9935,9 @@ static void pointer_motion(void *data, struct wl_pointer *pointer,
     welcome_app_t *app = data;
     app->pointer_x = wl_fixed_to_int(x);
     app->pointer_y = wl_fixed_to_int(y);
-    if (app->file_manager_mode && app->file_manager_action == FILE_ACTION_MENU)
+    if ((app->file_manager_mode &&
+         app->file_manager_action == FILE_ACTION_MENU) ||
+        (app->settings_mode && app->settings_menu_open))
         welcome_present(app);
 }
 
@@ -9950,8 +10074,8 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         } else {
             os_file_selection_clear(&app->file_selection);
         }
-        app->file_menu_anchor_x = design_x;
-        app->file_menu_anchor_y = design_y;
+        app->file_menu_anchor_x = design_x + 8;
+        app->file_menu_anchor_y = design_y + 8;
         welcome_file_manager_begin_action(app, FILE_ACTION_MENU);
         puts("File Manager: context menu opened");
         fflush(stdout);
@@ -10181,11 +10305,84 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
         return;
     }
     if (app->text_viewer_mode || app->image_viewer_mode || app->clock_mode) return;
+    if (app->settings_mode && button == BUTTON_RIGHT &&
+        state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        if (app->settings_menu_open) {
+            welcome_settings_menu_close(app);
+            welcome_present(app);
+            return;
+        }
+        if (app->settings_category_directory &&
+            design_y >= 48 && design_y < 146 &&
+            design_x >= 24 && design_x < 296) {
+            uint32_t row = (uint32_t)(design_y - 48) / 14U;
+            uint32_t first = welcome_settings_category_list_page(app) *
+                SETTINGS_CATEGORY_VISIBLE_COUNT;
+            uint32_t index = first + row;
+            if (row < SETTINGS_CATEGORY_VISIBLE_COUNT &&
+                index < SETTINGS_CATEGORY_COUNT)
+                app->settings_selected_category = index;
+        }
+        app->settings_menu_anchor_x = design_x + 8;
+        app->settings_menu_anchor_y = design_y + 8;
+        app->settings_menu_open = 1;
+        puts("Settings: context menu opened");
+        fflush(stdout);
+        welcome_present(app);
+        return;
+    }
     if (app->settings_mode && button == BUTTON_LEFT &&
         state == WL_POINTER_BUTTON_STATE_PRESSED) {
         printf("Settings UI: pointer press page=%u x=%d y=%d\n",
                app->settings_page, design_x, design_y);
         fflush(stdout);
+        if (app->settings_menu_open) {
+            int32_t mx, my;
+            uint32_t mw, mh;
+            welcome_settings_menu_geometry(app, &mx, &my, &mw, &mh);
+            if (design_x >= mx && design_x < mx + (int32_t)mw &&
+                design_y >= my && design_y < my + (int32_t)mh) {
+                uint32_t rows = welcome_settings_menu_item_count(app);
+                uint32_t row = design_y >= my + (int32_t)SETTINGS_MENU_PADDING
+                    ? (uint32_t)(design_y - my -
+                        (int32_t)SETTINGS_MENU_PADDING) /
+                        SETTINGS_MENU_ROW_HEIGHT
+                    : rows;
+                welcome_settings_menu_close(app);
+                if (row < rows) {
+                    if (app->settings_category_directory) {
+                        if (row == 0U)
+                            welcome_settings_category_open(app);
+                        else if (app->dwm_dark_known)
+                            welcome_dwm_dark_request(app,
+                                                     OS_DESKTOP_OP_SET_DWM_DARK,
+                                                     !app->dwm_dark);
+                        else
+                            welcome_dwm_dark_request(
+                                app, OS_DESKTOP_OP_GET_DWM_DARK, 0);
+                    } else if (row == 0U) {
+                        welcome_settings_go_back(app);
+                    } else if (row == 1U) {
+                        welcome_settings_page_refresh(app);
+                        snprintf(app->desktop_status,
+                                 sizeof(app->desktop_status),
+                                 "SETTINGS REFRESHED");
+                        puts("Settings: context menu refreshed");
+                        fflush(stdout);
+                    } else if (app->dwm_dark_known) {
+                        welcome_dwm_dark_request(
+                            app, OS_DESKTOP_OP_SET_DWM_DARK, !app->dwm_dark);
+                    } else {
+                        welcome_dwm_dark_request(
+                            app, OS_DESKTOP_OP_GET_DWM_DARK, 0);
+                    }
+                }
+            } else {
+                welcome_settings_menu_close(app);
+            }
+            welcome_present(app);
+            return;
+        }
         if (app->settings_category_directory) {
             if (design_y >= 30 && design_y < 45 &&
                 design_x >= 24 && design_x < 80) {
@@ -10677,6 +10874,10 @@ static void keyboard_leave(void *data, struct wl_keyboard *keyboard,
 static int welcome_settings_keyboard_action(welcome_app_t *app,
                                            uint32_t key) {
     if (!app || !app->settings_mode) return 0;
+    if (app->settings_menu_open) {
+        if (key == 1U) welcome_settings_menu_close(app);
+        return 1;
+    }
     if (key == 1U) {
         welcome_settings_go_back(app);
         return 1;
@@ -12187,6 +12388,8 @@ int main(int argc, char **argv) {
     welcome_app_t app = {0};
     app.file_menu_anchor_x = -1;
     app.file_menu_anchor_y = -1;
+    app.settings_menu_anchor_x = -1;
+    app.settings_menu_anchor_y = -1;
     app.file_clipboard_read_fd = -1;
     app.desktop_endpoint_handle = -1;
     app.time_format_endpoint_handle = -1;
