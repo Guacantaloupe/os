@@ -1,6 +1,8 @@
 param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
-    [switch]$ForceGl43
+    [switch]$ForceGl43,
+    [switch]$WaylandGui,
+    [switch]$WaylandDebug
 )
 
 # Build the static glibc x86-64 Linux launcher used as the OS boot module
@@ -47,6 +49,8 @@ $compileArguments = @(
     '-static', '-fno-pie', '-fno-stack-protector', '-O2'
 )
 if ($ForceGl43) { $compileArguments += '-DBLENDER_FORCE_GL43=1' }
+if ($WaylandGui) { $compileArguments += '-DBLENDER_WAYLAND_GUI=1' }
+if ($WaylandDebug) { $compileArguments += '-DBLENDER_WAYLAND_DEBUG=1' }
 $compileArguments += @('-o', $image, $source, '-fuse-ld=lld')
 $oldPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
@@ -72,15 +76,26 @@ if ($fileHeaders -notmatch 'Type: Executable' -or
 }
 
 $hash = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash
+$probePath = if ($WaylandGui) {
+    '/data/tests/blender_gui_probe.py'
+} else {
+    '/data/tests/blender_gpu_probe.py'
+}
+$modeLine = if ($WaylandGui) {
+    'Mode: Wayland GUI (WAYLAND_DISPLAY=/os-wayland-0, EGL_PLATFORM=wayland)'
+} else {
+    'Mode: --background --factory-startup --gpu-backend opengl'
+}
+$modeLabel = if ($WaylandGui) { 'Wayland GUI' } else { 'headless' }
 $manifest = @(
-    'B3 x86-64 Linux Blender headless launcher',
+    "B3 x86-64 Linux Blender $modeLabel launcher",
     'Target: x86_64 Linux static ET_EXEC (no PT_INTERP)',
     'glibc baseline: libc6 2.39-0ubuntu8.14 (amd64)',
     "Launcher SHA-256: $hash",
     'Boot module: linux:smoke',
     'Blender root: /data/blender (official 5.2.6 archive)',
-    'Probe: /data/tests/blender_gpu_probe.py',
-    'Mode: --background --factory-startup --gpu-backend opengl',
+    "Probe: $probePath",
+    $modeLine,
     "GL43 diagnostic override: $([bool]$ForceGl43)",
     'Expected launcher marker: linux-blender: Blender exit status 0'
 )

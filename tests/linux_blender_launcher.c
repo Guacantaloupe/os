@@ -26,7 +26,14 @@
 #define BLENDER_EXE BLENDER_ROOT "/blender"
 #define BLENDER_LIB BLENDER_ROOT "/lib"
 #define PROBE "/data/tests/blender_gpu_probe.py"
+#define GUI_PROBE "/data/tests/blender_gui_probe.py"
 #define HOME_DIR "/data/users/blender"
+#define WAYLAND_SOCKET "/os-wayland-0"
+#ifdef BLENDER_WAYLAND_GUI
+#define RESULT_MARKER "linux-blender: blender-gui"
+#else
+#define RESULT_MARKER "linux-blender: blender-headless"
+#endif
 
 static void marker(const char *text)
 {
@@ -43,6 +50,16 @@ static int make_dir(const char *path, mode_t mode)
         struct stat info;
         if (stat(path, &info) == 0 && S_ISDIR(info.st_mode)) return 0;
         return -1;
+    }
+    return -1;
+}
+
+static int wait_for_path(const char *path, unsigned attempts)
+{
+    for (unsigned i = 0; i < attempts; ++i) {
+        struct stat info;
+        if (stat(path, &info) == 0) return 0;
+        usleep(250000);
     }
     return -1;
 }
@@ -72,6 +89,7 @@ int main(int argc, char **argv)
         make_dir(HOME_DIR, 0755) != 0 ||
         make_dir(HOME_DIR "/config", 0700) != 0 ||
         make_dir(HOME_DIR "/cache", 0700) != 0 ||
+        make_dir(HOME_DIR "/run", 0700) != 0 ||
         make_dir(HOME_DIR "/tmp", 0700) != 0) {
         printf("linux-blender: home setup failed: %s\n", strerror(errno));
         marker("linux-blender: FAILED home setup\n");
@@ -84,7 +102,9 @@ int main(int argc, char **argv)
     set_env("XDG_CONFIG_HOME", HOME_DIR "/config");
     set_env("XDG_CACHE_HOME", HOME_DIR "/cache");
     set_env("PYTHONUNBUFFERED", "1");
+#ifndef BLENDER_WAYLAND_GUI
     set_env("EGL_PLATFORM", "surfaceless");
+#endif
     set_env("MESA_LOADER_DRIVER_OVERRIDE", "virtio_gpu");
     set_env("LD_LIBRARY_PATH", BLENDER_LIB);
     set_env("LIBGL_DRIVERS_PATH", BLENDER_LIB "/dri");
@@ -99,8 +119,28 @@ int main(int argc, char **argv)
     set_env("MESA_GL_VERSION_OVERRIDE", "4.3FC");
 #endif
     unsetenv("DISPLAY");
+#ifdef BLENDER_WAYLAND_GUI
+    set_env("XDG_RUNTIME_DIR", HOME_DIR "/run");
+    set_env("WAYLAND_DISPLAY", WAYLAND_SOCKET);
+    set_env("EGL_PLATFORM", "wayland");
+    set_env("GBM_BACKENDS_PATH", BLENDER_LIB "/gbm");
+    set_env("XKB_CONFIG_ROOT", BLENDER_ROOT "/share/xkb");
+    set_env("XKB_DEFAULT_LAYOUT", "us");
+#ifdef BLENDER_WAYLAND_DEBUG
+    set_env("WAYLAND_DEBUG", "1");
+#endif
+#else
     unsetenv("WAYLAND_DISPLAY");
+#endif
 
+#ifdef BLENDER_WAYLAND_GUI
+    printf("linux-blender: waiting for %s\n", WAYLAND_SOCKET);
+    fflush(stdout);
+    if (wait_for_path(WAYLAND_SOCKET, 240) != 0) {
+        marker("linux-blender: FAILED wayland socket\n");
+        return 6;
+    }
+#endif
     printf("linux-blender: launching %s\n", BLENDER_EXE);
     fflush(stdout);
     child = fork();
@@ -110,6 +150,17 @@ int main(int argc, char **argv)
         return 3;
     }
     if (child == 0) {
+#ifdef BLENDER_WAYLAND_GUI
+        char *blender_argv[] = {
+            (char *)"blender",
+            (char *)"--factory-startup",
+            (char *)"--debug",
+            (char *)"--debug-gpu",
+            (char *)"--gpu-backend", (char *)"opengl",
+            (char *)"--python", (char *)GUI_PROBE,
+            NULL
+        };
+#else
         char *blender_argv[] = {
             (char *)"blender",
             (char *)"--background",
@@ -120,6 +171,14 @@ int main(int argc, char **argv)
             (char *)"--python", (char *)PROBE,
             NULL
         };
+#endif
+#ifdef BLENDER_WAYLAND_GUI
+        if (chdir(HOME_DIR) != 0) {
+            printf("linux-blender: chdir home failed: %s\n", strerror(errno));
+            fflush(stdout);
+            _exit(126);
+        }
+#endif
         execv(BLENDER_EXE, blender_argv);
         printf("linux-blender: exec failed: %s\n", strerror(errno));
         fflush(stdout);
@@ -134,9 +193,9 @@ int main(int argc, char **argv)
         printf("linux-blender: Blender exit status %d\n", WEXITSTATUS(status));
         fflush(stdout);
         if (WEXITSTATUS(status) == 0)
-            marker("linux-blender: blender-headless PASS\n");
+            marker(RESULT_MARKER " PASS\n");
         else
-            marker("linux-blender: blender-headless FAILED\n");
+            marker(RESULT_MARKER " FAILED\n");
         return WEXITSTATUS(status);
     }
     if (WIFSIGNALED(status)) {

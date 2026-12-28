@@ -47,6 +47,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--package", required=True, type=Path)
     parser.add_argument("--probe", required=True, type=Path)
+    parser.add_argument("--gui-probe", type=Path)
     parser.add_argument("--runtime-directory", type=Path)
     parser.add_argument("--staging-directory", required=True, type=Path)
     parser.add_argument("--manifest", required=True, type=Path)
@@ -61,6 +62,8 @@ def main() -> int:
         fail(f"Blender archive is missing: {args.package}")
     if not args.probe.is_file():
         fail(f"Blender GPU probe is missing: {args.probe}")
+    if args.gui_probe and not args.gui_probe.is_file():
+        fail(f"Blender GUI probe is missing: {args.gui_probe}")
     if args.package.name != EXPECTED_ARCHIVE:
         fail(f"expected archive {EXPECTED_ARCHIVE}, got {args.package.name}")
     actual_hash = sha256(args.package)
@@ -99,9 +102,13 @@ def main() -> int:
         if not runtime.is_dir():
             fail(f"Blender runtime directory is missing: {runtime}")
         for required in ("lib/libEGL.so.1", "lib/libEGL_mesa.so.0",
-                         "lib/dri/virtio_gpu_dri.so", "egl_vendor.json"):
+                         "egl_vendor.json"):
             if not (runtime / required).is_file():
                 fail(f"Blender runtime is missing {required}")
+        if not (runtime / "lib/dri/virtio_gpu_dri.so").is_file() and \
+                not list((runtime / "lib").glob("libgallium-*.so")):
+            fail("Blender runtime lacks a Mesa virgl driver "
+                 "(dri/virtio_gpu_dri.so or libgallium-*.so)")
         shutil.copytree(runtime, blender_root, dirs_exist_ok=True,
                         symlinks=False)
         print(f"Merged runtime closure from {runtime}", flush=True)
@@ -110,11 +117,16 @@ def main() -> int:
     probe_target.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(args.probe, probe_target)
     modes["tests/blender_gpu_probe.py"] = 0o644
+    if args.gui_probe:
+        gui_target = rootfs / "tests" / "blender_gui_probe.py"
+        shutil.copyfile(args.gui_probe, gui_target)
+        modes["tests/blender_gui_probe.py"] = 0o644
     for relative, mode in (
         ("users", 0o755),
         ("users/blender", 0o755),
         ("users/blender/config", 0o700),
         ("users/blender/tmp", 0o700),
+        ("users/blender/run", 0o700),
     ):
         directory = rootfs / relative
         directory.mkdir(parents=True, exist_ok=True)
@@ -169,6 +181,7 @@ def main() -> int:
         "B3 Blender 5.2.6 Linux OS data disk\n"
         f"package: {args.package.resolve()} sha256={actual_hash}\n"
         f"probe: {args.probe.resolve()}\n"
+        f"gui-probe: {args.gui_probe.resolve() if args.gui_probe else 'none'}\n"
         f"staging-directory: {staging}\n"
         f"manifest: {args.manifest.resolve()} entries={len(manifest_lines) - 2}\n"
         f"tree-bytes: {total_bytes}\n"

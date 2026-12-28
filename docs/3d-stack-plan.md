@@ -55,12 +55,17 @@ any stage below.
 > is not a clean conformance path. The kernel VT-d backend now also falls back
 > to 39-bit/3-level second-level paging when the host does not advertise
 > 48-bit (QEMU 8.2/WSL), while preferring 48-bit when available. GBM
-> window/PRIME, Wayland EGL and clean GL 4.3 remain open. Blender 5.2.6 is now
+> window/PRIME and clean GL 4.3 remain open. Blender 5.2.6 is now
 > staged in a GLIBC data image; its headless probe reports `virgl`/Mesa 26.3.1
 > and exits 0 using a glibc Mesa vendor built from the OS-pinned Mesa source
-> and self-built libglvnd 1.7.0/libdrm 2.4.133. The GL override, self-hosted
-> build, host X11/libstdc++/libpciaccess/udev/expat/zstd DSOs, GL 4.3
-> conformance and GUI Blender remain open.
+> and self-built libglvnd 1.7.0/libdrm 2.4.133. Wayland 1.26.0 and
+> wayland-protocols 1.49 are built for glibc, Mesa is built with the Wayland
+> EGL platform, and Blender connects to `/os-wayland-0`, creates an
+> xdg_toplevel window and selects the virgl GPU; its UI render phase still
+> fails with EGL_BAD_MATCH/GL_OUT_OF_MEMORY and no GUI frame completes. The GL
+> override, self-hosted build, host X11/libstdc++/libpciaccess/udev/expat/zstd/
+> xkbcommon DSOs, GL 4.3 conformance, a working GUI Blender and Windows
+> Blender remain open.
 
 ## 0. Short version
 

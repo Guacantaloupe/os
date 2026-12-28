@@ -2,13 +2,17 @@
 
 Status: **not complete; Linux Blender's headless GPU probe passes with an
 OS-source glibc Mesa 26.3.1 GLVND vendor, self-built libglvnd 1.7.0,
-self-built libdrm 2.4.133 and a diagnostic GL-version override.** The official Blender 5.2.6 Linux archive is
+self-built libdrm 2.4.133, a diagnostic GL-version override and a partial
+Wayland GUI bring-up.** The official Blender 5.2.6 Linux archive is
 pinned and host-verified on WSL; it is staged into a 4 GiB `/data` image, and
 Blender 5.2.6 starts inside the OS through a static glibc launcher. In both the
 Wayland-only and headless MesaOnly profiles the GPU provider starts and the
 headless probe reports `virgl (D3D12 ...)`, `Mesa 26.3.1`, and exits 0. A
-self-hosted glibc Mesa/libglvnd build, clean GL 4.3, GUI presentation and
-Windows Blender remain incomplete. The dependency closure and current OS
+self-hosted glibc Mesa/libglvnd build, clean GL 4.3 and Windows Blender remain
+incomplete.  The Wayland GUI path now connects to `/os-wayland-0`, creates an
+xdg_toplevel window, and selects the glibc Mesa virgl GPU, but UI rendering
+still fails with EGL_BAD_MATCH/GL_OUT_OF_MEMORY; no completed GUI frame is
+verified. The dependency closure and current OS
 staging details are recorded in
 [linux-blender-closure.md](targets/linux-blender-closure.md); the Mesa and
 libglvnd builds are in [glibc-mesa.md](targets/glibc-mesa.md).
@@ -114,12 +118,16 @@ Reference:
    and wait. Discovery uses a gated synthetic `/sys` view; blob resources,
    GEM_OPEN/FLINK, real PRIME, dynamic sysfs and per-device metadata remain
    missing.
-3. **No GPU-backed Wayland/EGL or GBM path yet.** The opt-in `-EnableVirgl`
-   profile builds gallium `virgl`, EGL/GLES/GBM, libdrm and an EGL demo. The
-   offscreen EGL surfaceless path now reports `renderer=virgl` and verifies a
-   clear-color readback, but the GBM window path needs Mesa dmabuf/PRIME
-   support, the Wayland EGL platform is not integrated, and no GPU-backed
-   Wayland surface has been verified.
+3. **Wayland EGL window path is only partial; GBM/PRIME remains open.** The
+   opt-in `-EnableVirgl` profile builds gallium `virgl`, EGL/GLES/GBM, libdrm
+   and an EGL demo.  The offscreen EGL surfaceless path reports
+   `renderer=virgl` and verifies a clear-color readback.  glibc Mesa 26.3.1 is
+   now built with `-Dplatforms=wayland` and the glibc Wayland 1.26 runtime is
+   staged; Blender connects to `/os-wayland-0`, creates an xdg_toplevel,
+   negotiates linux-dmabuf, and selects the virgl GPU.  The UI render phase
+   still fails with EGL_BAD_MATCH/GL_OUT_OF_MEMORY and never attaches a main
+   surface buffer, so no GPU-backed Wayland frame is verified yet.  The GBM
+   window path still needs Mesa dmabuf/PRIME support.
 4. **Host GL level / guest virgl caps.** The Windows QEMU ANGLE host exposes
    GL 2.1. A Linux/WSL QEMU with Mesa D3D12 exposes host GL 4.6, but the guest
    virgl path reports GL 4.2 because it exposes 13 vertex uniform blocks while
@@ -130,10 +138,11 @@ Reference:
    units, sync/fences and performance sufficient for its UI.
 6. **Linux runtime closure is only partly OS-owned.** The exact Blender
    archive is staged under `/data/blender`; the pinned glibc baseline plus host
-   X11, libstdc++, libpciaccess/udev, libexpat and libzstd are loaded from the
-   data image.  Mesa 26.3.1, libglvnd 1.7.0 and libdrm 2.4.133 are now built
-   from vendored OS source, but the compiler/glibc toolchain and those
-   surrounding host DSOs still need OS-owned/self-hosted replacements.
+   X11, libstdc++, libpciaccess/udev, libexpat, libzstd and libxkbcommon are
+   loaded from the data image.  Mesa 26.3.1, libglvnd 1.7.0, libdrm 2.4.133 and
+   Wayland 1.26.0 are now built from vendored OS source, but the
+   compiler/glibc toolchain and those surrounding host DSOs still need
+   OS-owned/self-hosted replacements.
 7. **Windows runtime is blocked.** The native Win32 path is a limited AMD64 PE
    subset without Win32 GUI/OpenGL. Wine 11.0 W3/W4 has not produced a console
    pass or an observed Wine window. SteamSetup is not a support claim either.
@@ -193,7 +202,10 @@ Reference:
   -MesaVirglSmoke` now reports `renderer=virgl`, verifies the clear-color
   readback `20,71,184,255`, and emits
   `Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. This is the EGL
-  surfaceless/pbuffer path; GL 4.3, GBM and Wayland EGL are still open.
+  surfaceless/pbuffer path; clean GL 4.3 and the GBM window path remain open.
+  The Wayland EGL platform is now built into the glibc Mesa runtime and reaches
+  xdg_toplevel/GPU-platform selection in Blender, but UI rendering is still
+  failing as described for B3.
 
 ### B3 - Linux Blender (headless then GUI)
 
@@ -224,13 +236,20 @@ Reference:
   headless probe reports `OPENGL`, `virgl (D3D12 (NVIDIA GeForce RTX 4060
   Laptop GPU))`, `4.3 (Core Profile) Mesa 26.3.1`, exits 0 and logs
   `blender-headless PASS`. The runs use `-cpu Westmere` and diagnostic
-  `MESA_GL_VERSION_OVERRIDE=4.3FC`, and emit `EGL_BAD_MATCH` warnings;
-  self-hosted Mesa/libglvnd/libdrm, clean GL 4.3 and GUI/Windows results remain
-  open. See the closure report, the
+  `MESA_GL_VERSION_OVERRIDE=4.3FC`, and emit `EGL_BAD_MATCH` warnings.
+  Wayland 1.26.0 and wayland-protocols 1.49 are now built for glibc and Mesa
+  26.3.1 is built with `-Dplatforms=wayland`.  In a Wayland-only profile,
+  Blender connects to `/os-wayland-0`, creates an xdg_toplevel titled
+  `(Unsaved) - Blender 5.2.6 LTS` with app_id `blender`, and reports
+  `Using GPU "Mesa virgl (D3D12 (...)) 4.3 (Core Profile) Mesa 26.3.1"`, but
+  its UI render phase fails with `EGL_BAD_MATCH`/`GL_OUT_OF_MEMORY` and the GUI
+  probe does not complete.  Clean GL 4.3, a rendered GUI frame and Windows
+  results remain open. See the closure report, the
   [glibc graphics report](targets/glibc-mesa.md),
   `build/round59-blender-libdrm-selfbuild-pass.log`,
   `build/round58-blender-libglvnd-selfbuild-pass.log`,
-  `build/round56-blender-glibc-mesa-glvnd-pass.log`, and the earlier
+  `build/round56-blender-glibc-mesa-glvnd-pass.log`,
+  `build/round60-blender-wayland-gui-attempt.log`, and the earlier
   `build/round53-blender-headless-wayland-pass.log` and
   `build/round55-blender-headless-provider-pass.log` for retained evidence.
 
