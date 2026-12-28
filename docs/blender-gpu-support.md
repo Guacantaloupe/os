@@ -4,11 +4,11 @@ Status: **not complete; Linux Blender's headless GPU probe passes under a
 diagnostic host-Mesa bridge and GL-version override.** The official Blender
 5.2.6 Linux archive is pinned and host-verified on WSL; it is staged into a
 4 GiB `/data` image, and Blender 5.2.6 starts inside the OS through a static
-glibc launcher. With the GPU provider started, the headless probe reports
-`virgl (D3D12 ...)` and exits 0. Clean OS-owned glibc Mesa/GL 4.3, GUI
-presentation and Windows Blender remain incomplete. The dependency closure and
-current OS staging details are recorded in
-[linux-blender-closure.md](targets/linux-blender-closure.md).
+glibc launcher. In both the Wayland-only and headless MesaOnly profiles the GPU
+provider starts and the headless probe reports `virgl (D3D12 ...)` and exits 0.
+Clean OS-owned glibc Mesa/GL 4.3, GUI presentation and Windows Blender remain
+incomplete. The dependency closure and current OS staging details are recorded
+in [linux-blender-closure.md](targets/linux-blender-closure.md).
 The first general-3D ABI descriptors (context, resource, attach, resource
 info, execbuffer and fence/session labels) are defined and host-tested. The
 driver has private 260 KiB command/4 KiB response staging and passes a 2,080-byte
@@ -91,12 +91,12 @@ Reference:
    with a verified virgl clear/readback. Blender 5.2.6 now loads from the
    staged data image and its headless probe reports
    `virgl (D3D12 ...)`, `4.3 (Core Profile) Mesa 25.2.8`, and exits 0 when the
-   GPU 2D provider is started by the Wayland-only profile. The run uses the
-   host glibc Mesa bridge and `MESA_GL_VERSION_OVERRIDE=4.3FC`, emits
-   `EGL_BAD_MATCH` warnings, and is not a clean OS-owned GL 4.3 result. A
-   MesaOnly run blocked in GET_CAPS because no GPU provider process was
-   started; the kernel still needs to start a render provider for headless
-   profiles without a Wayland compositor/demo.
+   GPU 2D provider is started. The runs use the host glibc Mesa bridge and
+   `MESA_GL_VERSION_OVERRIDE=4.3FC`, emit `EGL_BAD_MATCH` warnings, and are
+   not a clean OS-owned GL 4.3 result. A Wayland-only run and a headless
+   MesaOnly run both pass; the kernel now starts a render provider for
+   no-compositor profiles (`gpu-render: started headless provider manifest=12`),
+   so a Wayland compositor is no longer required for the headless probe.
 2. **The DRM/VirtGPU node is still narrow.** `/dev/dri/renderD128` handles Linux
    open, `fstat` (char 226:128), `VERSION`, `GETPARAM`, `GET_CAPS`,
    `CONTEXT_INIT`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`+mmap,
@@ -208,14 +208,15 @@ Reference:
   exec-read chunk, rebuilding a stale lwext4 VFS backend archive, and x86-64
   `clock_gettime` CPU/thread clocks (Blender/TBB spin on `process_cputime`).
   The current glibc runtime includes a host Mesa bridge because the OS Mesa is
-  mlibc-linked. The Wayland-only profile starts the GPU 2D provider and the
-  headless probe now reports `OPENGL`, `virgl (D3D12 (NVIDIA GeForce RTX 4060
-  Laptop GPU))`, `4.3 (Core Profile) Mesa 25.2.8`, exits 0 and logs
-  `blender-headless PASS`. The run uses `-cpu Westmere`, the host glibc Mesa
-  bridge and diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`, and emits
-  `EGL_BAD_MATCH` warnings; clean OS-owned glibc Mesa/GL 4.3 and GUI/Windows
-  results remain open. See the closure report for details and
-  `build/round53-blender-headless-wayland-pass.log` for the retained serial
+  mlibc-linked. Both the Wayland-only and headless MesaOnly profiles start the
+  GPU 2D provider and the headless probe reports `OPENGL`, `virgl (D3D12
+  (NVIDIA GeForce RTX 4060 Laptop GPU))`, `4.3 (Core Profile) Mesa 25.2.8`,
+  exits 0 and logs `blender-headless PASS`. The runs use `-cpu Westmere`, the
+  host glibc Mesa bridge and diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`, and
+  emit `EGL_BAD_MATCH` warnings; clean OS-owned glibc Mesa/GL 4.3 and
+  GUI/Windows results remain open. See the closure report and
+  `build/round53-blender-headless-wayland-pass.log` and
+  `build/round55-blender-headless-provider-pass.log` for retained serial
   evidence.
 
 ### B4 - Windows Blender
