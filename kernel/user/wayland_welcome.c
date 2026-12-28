@@ -5588,7 +5588,7 @@ static const uint32_t welcome_pointer_double_click_levels[] = {
 static int welcome_pointer_extra_request(welcome_app_t *app,
                                          uint32_t operation,
                                          uint32_t value) {
-    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0)
+    if (!app || app->desktop_endpoint_handle < 0)
         return -1;
     uint32_t minimum = 0;
     uint32_t maximum = 0;
@@ -5614,6 +5614,8 @@ static int welcome_pointer_extra_request(welcome_app_t *app,
     int is_set = (operation == OS_DESKTOP_OP_SET_SCROLL_SPEED ||
                   operation == OS_DESKTOP_OP_SET_PRIMARY_BUTTON ||
                   operation == OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME);
+    if (is_set && !app->settings_mode)
+        return -1;
     if (is_set && (value < minimum || value > maximum))
         return -1;
     if (is_set && operation == OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME) {
@@ -5702,6 +5704,15 @@ static int welcome_pointer_double_click_advance(welcome_app_t *app) {
     return welcome_pointer_extra_request(
         app, OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME,
         welcome_pointer_double_click_levels[next]);
+}
+
+static uint32_t welcome_pointer_double_click_ms(welcome_app_t *app) {
+    if (app && !app->pointer_double_click_ms)
+        (void)welcome_pointer_extra_request(
+            app, OS_DESKTOP_OP_GET_DOUBLE_CLICK_TIME, 0);
+    return app && app->pointer_double_click_ms
+        ? app->pointer_double_click_ms
+        : OS_DESKTOP_POINTER_DOUBLE_CLICK_DEFAULT_MS;
 }
 
 static int welcome_wallpaper_request(welcome_app_t *app, uint32_t operation,
@@ -9562,7 +9573,8 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                     welcome_file_manager_report_selection(app);
                 } else if (index < app->file_manager_entry_count) {
                     if (app->file_manager_last_click_index == (int32_t)index &&
-                        (uint32_t)(time - app->file_manager_last_click_time) <= 400U) {
+                        (uint32_t)(time - app->file_manager_last_click_time) <=
+                            welcome_pointer_double_click_ms(app)) {
                         app->file_manager_last_click_index = -1;
                         welcome_file_manager_open(app, index);
                     } else {
