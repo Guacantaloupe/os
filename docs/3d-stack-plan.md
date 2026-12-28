@@ -34,10 +34,11 @@ any stage below.
 > it. The GPU driver maps client backing with `DMA_DEVICE_SHARED`: on coherent
 > x86-64 the client may keep a writable CPU mapping before, during and after
 > the GPU attach and may remap it while the shared DMA lease is live. Query,
-> context, resource, execbuffer and fence labels are accepted only
+> context, resource, execbuffer, fence and transfer labels are accepted only
 > on the render endpoint; display labels remain on the display endpoint.
-> The ABI now advertises all feature bits through FENCE_WAIT. The DRM/VirtGPU
-> node and Mesa integration described below are still open.
+> TRANSFER_TO_HOST/FROM_HOST use the Mesa DRM transfer shape and do not need a
+> context reference. The ABI now advertises all feature bits through TRANSFER.
+> The DRM/VirtGPU node and Mesa integration described below are still open.
 
 ## 0. Short version
 
@@ -215,6 +216,7 @@ Operations:
 | `RESOURCE_CREATE` | packed target/format/bind/width/height/depth/array_size/last_level/nr_samples/flags | one readable+writable MemoryObject | Opaque `resource_ref`; driver validates fields and object size, then creates the host 3D resource and attaches the capability as backing. |
 | `RESOURCE_DESTROY` | `resource_ref` | none | Unrefs safely, or marks deferred while attached to a live context. |
 | `EXECBUFFER` | `context_ref`, command length, resource count, flags | one readable MemoryObject holding `[u32 resource handles..., align8, command bytes...]` | Driver validates every handle, attaches resources to the context on first use, copies the command to bounded DMA staging, submits `SUBMIT_3D`, waits for the host fence, and returns status. v1 has no async fence. |
+| `TRANSFER_TO_HOST` / `FROM_HOST` | `resource_ref`, descriptor | one readable MemoryObject containing the 48-byte `os_gpu_3d_transfer_t` | Mirrors Mesa's `VIRTGPU_TRANSFER_*` ioctl payloads, uses context 0, validates resource ownership/backing and executes the host 3D transfer. |
 
 Deliberate non-goals for v1:
 
@@ -222,8 +224,10 @@ Deliberate non-goals for v1:
   bytes inside the opaque command stream, exactly as Mesa's virgl/virtio backends
   and DRM's `DRM_IOCTL_VIRTGPU_EXECBUFFER` treat them. This keeps virgl and Venus
   behind one boundary and avoids encoding every GL/Vulkan feature in the ABI.
-- No separate transfer op: transfer commands are part of the stream. A later
-  version can add explicit transfer for clients that do not emit virgl commands.
+- The initial slice kept transfers inside the stream. Mesa's virgl DRM winsys
+  separately issues `VIRTGPU_TRANSFER_TO_HOST`/`FROM_HOST` ioctls, so the ABI
+  now includes explicit context-free transfer operations that mirror those
+  ioctl payloads; v1 execbuffer remains synchronous.
 - No PRIME/dma-buf, syncobj, timeline fence, cursor, modeset or multi-display.
 - No device selection: the endpoint is bound to one matched VirtIO-GPU device.
 

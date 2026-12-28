@@ -3944,6 +3944,7 @@ $sdlPassed = $false
                         $text.Contains('virtio-gpu 3D client: resource ABI PASS') -and
                         $text.Contains('virtio-gpu 3D client: execbuffer ABI PASS') -and
                         $text.Contains('virtio-gpu 3D client: shared backing mapping PASS') -and
+                        $text.Contains('virtio-gpu 3D client: transfer ABI PASS') -and
                         $text.Contains('virtio-gpu 3D client: query ABI PASS')
                     $virtioGpu3DCleanupPassed = $text.Contains(
                         'virtio-gpu: 3D context cleanup passed')

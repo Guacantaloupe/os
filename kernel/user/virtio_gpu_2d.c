@@ -537,6 +537,7 @@ typedef struct {
 #define GPU_3D_DESCRIPTOR_VIRT 0x32000000ULL
 #define GPU_3D_INFO_VIRT 0x33000000ULL
 #define GPU_3D_EXECBUFFER_VIRT 0x34000000ULL
+#define GPU_3D_TRANSFER_VIRT 0x35000000ULL
 #define GPU_3D_EXECBUFFER_BYTES_MAX (64U * 1024U)
 
 typedef struct {
@@ -3488,7 +3489,8 @@ static u32 gpu_3d_feature_flags(void) {
                     OS_GPU_3D_FEATURE_RESOURCE_CREATE |
                     OS_GPU_3D_FEATURE_RESOURCE_ATTACH |
                     OS_GPU_3D_FEATURE_EXECBUFFER |
-                    OS_GPU_3D_FEATURE_FENCE_WAIT;
+                    OS_GPU_3D_FEATURE_FENCE_WAIT |
+                    OS_GPU_3D_FEATURE_TRANSFER;
     return features;
 }
 
@@ -4180,6 +4182,77 @@ static int gpu_3d_fence_wait_request(ipc_msg_t *request, int gpu_ready) {
     return OS_GPU_3D_STATUS_OK;
 }
 
+static int gpu_3d_transfer_request(ipc_msg_t *request, int gpu_ready,
+                                   int from_host) {
+    if (!request || request->cap_handle < 0 ||
+        request->cap_flags != IPC_CAP_PRESENT ||
+        request->cap_rights != CAP_READ || request->reserved ||
+        request->data[1] || request->data[2] ||
+        !request->sender_group_id)
+        return OS_GPU_3D_STATUS_INVALID;
+    if (!gpu_ready) return OS_GPU_3D_STATUS_ERROR;
+    int status = OS_GPU_3D_STATUS_OK;
+    gpu_3d_client_resource_t *resource =
+        gpu_3d_client_resource_lookup(request->data[0],
+                                      request->sender_group_id, &status);
+    if (!resource) return status;
+    if (!resource->backing_attached) return OS_GPU_3D_STATUS_INVALID;
+    u64 pages = syscall1(SYS_MEMOBJ_GET_PAGES,
+                         (u64)(u32)request->cap_handle);
+    if (pages == UINT64_MAX || !pages) return OS_GPU_3D_STATUS_INVALID;
+    if (syscall3(SYS_MEMOBJ_MAP, (u64)(u32)request->cap_handle,
+                 GPU_3D_TRANSFER_VIRT, 0U) != 0)
+        return OS_GPU_3D_STATUS_ERROR;
+    os_gpu_3d_transfer_t transfer;
+    for (u32 i = 0; i < sizeof(transfer); ++i)
+        ((u8 *)&transfer)[i] =
+            ((const volatile u8 *)(uintptr_t)GPU_3D_TRANSFER_VIRT)[i];
+    if (syscall2(SYS_MEMOBJ_UNMAP, (u64)(u32)request->cap_handle,
+                 GPU_3D_TRANSFER_VIRT) != 0)
+        return OS_GPU_3D_STATUS_ERROR;
+    if (!os_gpu_3d_transfer_valid(&transfer, (u32)sizeof(transfer)))
+        return OS_GPU_3D_STATUS_INVALID;
+    if (transfer.level > resource->last_level ||
+        transfer.x > resource->width ||
+        transfer.w > resource->width - transfer.x ||
+        transfer.y > resource->height ||
+        transfer.h > resource->height - transfer.y ||
+        transfer.offset >= resource->size_bytes)
+        return OS_GPU_3D_STATUS_INVALID;
+    u32 z_extent = resource->array_size > 1U ? resource->array_size
+                                             : resource->depth;
+    if (!z_extent || transfer.z > z_extent ||
+        transfer.d > z_extent - transfer.z)
+        return OS_GPU_3D_STATUS_INVALID;
+    gpu_transfer_host_3d_t command = {0};
+    command.header.type = from_host ? GPU_CMD_TRANSFER_FROM_HOST_3D
+                                    : GPU_CMD_TRANSFER_TO_HOST_3D;
+    command.box.x = transfer.x;
+    command.box.y = transfer.y;
+    command.box.z = transfer.z;
+    command.box.w = transfer.w;
+    command.box.h = transfer.h;
+    command.box.d = transfer.d;
+    command.offset = transfer.offset;
+    command.resource_id = resource->host_id;
+    command.level = transfer.level;
+    command.stride = transfer.stride;
+    command.layer_stride = transfer.layer_stride;
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&command, sizeof(command), &response,
+                       sizeof(response), &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D client transfer failed",
+                 response.type);
+        return OS_GPU_3D_STATUS_ERROR;
+    }
+    request->data[1] = 0U;
+    request->data[2] = 0U;
+    return OS_GPU_3D_STATUS_OK;
+}
+
 static void gpu_3d_blob_selftest(void) {
     if (!gpu.virgl_enabled ||
         (!gpu.capset_blob_valid && !gpu.capset2_blob_valid))
@@ -4515,12 +4588,18 @@ void _start(void) {
             OS_GPU_3D_EXECBUFFER_REQUEST_LABEL;
         int gpu3d_fence_wait_opcode = render_endpoint && request_label ==
             OS_GPU_3D_FENCE_WAIT_REQUEST_LABEL;
+        int gpu3d_transfer_to_host_opcode = render_endpoint &&
+            request_label == OS_GPU_3D_TRANSFER_TO_HOST_REQUEST_LABEL;
+        int gpu3d_transfer_from_host_opcode = render_endpoint &&
+            request_label == OS_GPU_3D_TRANSFER_FROM_HOST_REQUEST_LABEL;
         int gpu3d_opcode = gpu3d_info_opcode || gpu3d_capset_info_opcode ||
             gpu3d_capset_blob_opcode || gpu3d_context_create_opcode ||
             gpu3d_context_destroy_opcode || gpu3d_session_close_opcode ||
             gpu3d_resource_create_opcode || gpu3d_resource_attach_opcode ||
             gpu3d_resource_info_opcode || gpu3d_resource_destroy_opcode ||
-            gpu3d_execbuffer_opcode || gpu3d_fence_wait_opcode;
+            gpu3d_execbuffer_opcode || gpu3d_fence_wait_opcode ||
+            gpu3d_transfer_to_host_opcode ||
+            gpu3d_transfer_from_host_opcode;
         int v2_control_opcode = v2_info_opcode || v2_output_opcode ||
             v2_mode_opcode || v2_set_mode_opcode;
         int query = query_opcode &&
@@ -4562,6 +4641,10 @@ void _start(void) {
             status = gpu_3d_execbuffer_request(&request, gpu_ready);
         } else if (gpu3d_fence_wait_opcode) {
             status = gpu_3d_fence_wait_request(&request, gpu_ready);
+        } else if (gpu3d_transfer_to_host_opcode) {
+            status = gpu_3d_transfer_request(&request, gpu_ready, 0);
+        } else if (gpu3d_transfer_from_host_opcode) {
+            status = gpu_3d_transfer_request(&request, gpu_ready, 1);
         }
         if (gpu_ready && (gpu.queue_faulted || gpu.provider_failed)) {
             gpu_ready = 0;
@@ -4615,6 +4698,10 @@ void _start(void) {
             request.label = OS_GPU_3D_EXECBUFFER_REPLY_LABEL;
         } else if (gpu3d_fence_wait_opcode) {
             request.label = OS_GPU_3D_FENCE_WAIT_REPLY_LABEL;
+        } else if (gpu3d_transfer_to_host_opcode) {
+            request.label = OS_GPU_3D_TRANSFER_TO_HOST_REPLY_LABEL;
+        } else if (gpu3d_transfer_from_host_opcode) {
+            request.label = OS_GPU_3D_TRANSFER_FROM_HOST_REPLY_LABEL;
         }
         request.data[0] = gpu3d_opcode
             ? os_gpu_3d_pack_status(status)

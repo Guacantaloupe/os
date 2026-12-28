@@ -41,6 +41,10 @@
 #define OS_GPU_3D_FENCE_WAIT_REPLY_LABEL   0x4F534750554F2B01ULL
 #define OS_GPU_3D_SESSION_CLOSE_REQUEST_LABEL 0x4F534750554F2C00ULL
 #define OS_GPU_3D_SESSION_CLOSE_REPLY_LABEL   0x4F534750554F2C01ULL
+#define OS_GPU_3D_TRANSFER_TO_HOST_REQUEST_LABEL 0x4F534750554F2D00ULL
+#define OS_GPU_3D_TRANSFER_TO_HOST_REPLY_LABEL   0x4F534750554F2D01ULL
+#define OS_GPU_3D_TRANSFER_FROM_HOST_REQUEST_LABEL 0x4F534750554F2E00ULL
+#define OS_GPU_3D_TRANSFER_FROM_HOST_REPLY_LABEL   0x4F534750554F2E01ULL
 #define OS_GPU_3D_CALL_TIMEOUT_TICKS 6000ULL
 
 #define OS_GPU_3D_MAX_CAPSETS 8U
@@ -82,6 +86,8 @@ enum {
     OS_GPU_3D_FEATURE_FENCE_WAIT = 1U << 8,
     /* SESSION_CLOSE releases per-sender 3D objects. */
     OS_GPU_3D_FEATURE_SESSION_CLOSE = 1U << 9,
+    /* TRANSFER_TO_HOST/FROM_HOST move bounded rectangles through backing. */
+    OS_GPU_3D_FEATURE_TRANSFER = 1U << 10,
 };
 
 /*
@@ -223,6 +229,12 @@ static inline uint32_t os_gpu_3d_capset_info_max_version(uint64_t value) {
  * SESSION_CLOSE: no object fields; data[0..2]=0.  Releases every 3D object
  * owned by the calling process group.  Reply: data[1]=number released.
  *
+ * TRANSFER_TO_HOST/FROM_HOST: data[0]=resource reference; data[1..2]=0.  Each
+ * carries one readable MemoryObject containing the fixed 48-byte
+ * os_gpu_3d_transfer_t descriptor.  These mirror Mesa's DRM transfer ioctls
+ * and do not need a context reference; the host transfer uses context 0.
+ * Reply has no data.
+ *
  * References are opaque 64-bit values scoped to the sender process group.
  * A reference is packed as a 32-bit handle with a 32-bit generation; a driver
  * must reject a stale generation with STALE and an object owned by another
@@ -233,6 +245,7 @@ static inline uint32_t os_gpu_3d_capset_info_max_version(uint64_t value) {
 #define OS_GPU_3D_RESOURCE_CREATE_DESCRIPTOR_BYTES 64U
 #define OS_GPU_3D_RESOURCE_INFO_BYTES 72U
 #define OS_GPU_3D_EXECBUFFER_HEADER_BYTES 32U
+#define OS_GPU_3D_TRANSFER_BYTES 48U
 
 typedef struct {
     uint32_t size;
@@ -281,6 +294,21 @@ typedef struct {
     uint32_t reserved[2];
 } os_gpu_3d_execbuffer_header_t;
 
+typedef struct {
+    uint32_t size;
+    uint32_t version;
+    uint32_t x;
+    uint32_t y;
+    uint32_t z;
+    uint32_t w;
+    uint32_t h;
+    uint32_t d;
+    uint32_t level;
+    uint32_t offset;
+    uint32_t stride;
+    uint32_t layer_stride;
+} os_gpu_3d_transfer_t;
+
 _Static_assert(sizeof(os_gpu_3d_resource_create_t) ==
                    OS_GPU_3D_RESOURCE_CREATE_DESCRIPTOR_BYTES,
                "GPU 3D resource descriptor size changed");
@@ -290,6 +318,8 @@ _Static_assert(sizeof(os_gpu_3d_resource_info_t) ==
 _Static_assert(sizeof(os_gpu_3d_execbuffer_header_t) ==
                    OS_GPU_3D_EXECBUFFER_HEADER_BYTES,
                "GPU 3D execbuffer header size changed");
+_Static_assert(sizeof(os_gpu_3d_transfer_t) == OS_GPU_3D_TRANSFER_BYTES,
+               "GPU 3D transfer descriptor size changed");
 
 static inline uint64_t os_gpu_3d_pack_object_ref(uint32_t handle,
                                                  uint32_t generation) {
@@ -314,6 +344,15 @@ static inline int os_gpu_3d_resource_create_descriptor_valid(
         !descriptor->array_size || !descriptor->size_bytes)
         return 0;
     return 1;
+}
+
+static inline int os_gpu_3d_transfer_valid(const os_gpu_3d_transfer_t *transfer,
+                                           uint32_t bytes) {
+    if (!transfer || bytes != sizeof(*transfer) ||
+        transfer->size != sizeof(*transfer) ||
+        transfer->version != OS_GPU_3D_DESCRIPTOR_VERSION)
+        return 0;
+    return transfer->w && transfer->h && transfer->d;
 }
 
 static inline int os_gpu_3d_execbuffer_layout_valid(

@@ -267,6 +267,35 @@ static int execbuffer_call(u64 context_ref, u64 resource_ref) {
     return 0;
 }
 
+static int transfer_call(u64 descriptor_mem, u64 resource_ref, int from_host,
+                         const os_gpu_3d_transfer_t *transfer) {
+    if (syscall3(SYS_MEMOBJ_MAP, descriptor_mem, CLIENT_BUFFER_VIRT,
+                 MEMOBJ_MAP_WRITE) != 0U)
+        return -1;
+    u8 *mapped = (u8 *)(uintptr_t)CLIENT_BUFFER_VIRT;
+    for (u32 i = 0U; i < sizeof(*transfer); ++i)
+        mapped[i] = ((const u8 *)transfer)[i];
+    if (syscall2(SYS_MEMOBJ_UNMAP, descriptor_mem, CLIENT_BUFFER_VIRT) != 0)
+        return -2;
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = from_host ? OS_GPU_3D_TRANSFER_FROM_HOST_REQUEST_LABEL
+                              : OS_GPU_3D_TRANSFER_TO_HOST_REQUEST_LABEL;
+    message.data[0] = resource_ref;
+    message.cap_handle = (int32_t)descriptor_mem;
+    message.cap_rights = CAP_READ;
+    message.cap_flags = IPC_CAP_PRESENT;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0)
+        return -3;
+    u64 expected = from_host ? OS_GPU_3D_TRANSFER_FROM_HOST_REPLY_LABEL
+                             : OS_GPU_3D_TRANSFER_TO_HOST_REPLY_LABEL;
+    if (message.label != expected ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
+        return -4;
+    return 0;
+}
+
 static int resource_abi_test(u64 context_ref) {
     u64 descriptor_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
                                        CLIENT_MEM_BROKER_CAP, 1U);
@@ -341,6 +370,26 @@ static int resource_abi_test(u64 context_ref) {
     if (((const volatile u8 *)(uintptr_t)CLIENT_BACKING_VIRT)[0] != 0xA0U)
         return -13;
     pstr("virtio-gpu 3D client: shared backing mapping PASS");
+    os_gpu_3d_transfer_t transfer;
+    for (u32 i = 0U; i < sizeof(transfer); ++i)
+        ((u8 *)&transfer)[i] = 0U;
+    transfer.size = (u32)sizeof(transfer);
+    transfer.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    transfer.w = 32U;
+    transfer.h = 32U;
+    transfer.d = 1U;
+    transfer.stride = 128U;
+    transfer.layer_stride = 4096U;
+    for (u32 i = 0U; i < 4096U; ++i)
+        shared[i] = (u8)((i * 37U + 11U) & 0xFFU);
+    if (transfer_call(descriptor_mem, resource_ref, 0, &transfer) != 0)
+        return -14;
+    for (u32 i = 0U; i < 4096U; ++i) shared[i] = 0U;
+    if (transfer_call(descriptor_mem, resource_ref, 1, &transfer) != 0)
+        return -15;
+    for (u32 i = 0U; i < 4096U; ++i)
+        if (shared[i] != (u8)((i * 37U + 11U) & 0xFFU)) return -16;
+    pstr("virtio-gpu 3D client: transfer ABI PASS");
 
     clear_msg(&message);
     message.label = OS_GPU_3D_RESOURCE_INFO_REQUEST_LABEL;

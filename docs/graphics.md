@@ -76,7 +76,10 @@ verifies both pre-existing and remapped aliases. Kernel ABI 1.58 advertises
 the shared bit pending its cache/SMMU coherence policy. The driver detaches context
 resources before context teardown and the client now passes context and
 resource create/attach/info/destroy, a resource-backed execbuffer submission
-and its synchronous fence in QEMU. The indexed draw
+and its synchronous fence in QEMU. TRANSFER_TO_HOST/FROM_HOST mirror Mesa's
+DRM transfer ioctls without a context reference; the client round-trips a
+4096-byte pattern through a shared mapping while the GPU DMA lease is live.
+The indexed draw
 path uses a 32-bit index buffer (index type 4); 16-bit indices were verified
 earlier. The driver manifest now reserves a separate GPU render endpoint role at slot 2
 (handle 4); the kernel validates the role, keeps the display endpoint handles

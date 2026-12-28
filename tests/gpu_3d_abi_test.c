@@ -73,7 +73,9 @@ int main(void) {
                       sizeof(os_gpu_3d_resource_info_t) ==
                           OS_GPU_3D_RESOURCE_INFO_BYTES &&
                       sizeof(os_gpu_3d_execbuffer_header_t) ==
-                          OS_GPU_3D_EXECBUFFER_HEADER_BYTES,
+                          OS_GPU_3D_EXECBUFFER_HEADER_BYTES &&
+                      sizeof(os_gpu_3d_transfer_t) ==
+                          OS_GPU_3D_TRANSFER_BYTES,
                       "general 3D descriptors remain fixed-size records");
 
     failures += check(
@@ -84,6 +86,10 @@ int main(void) {
         OS_GPU_3D_EXECBUFFER_REQUEST_LABEL !=
             OS_GPU_3D_CAPSET_INFO_REQUEST_LABEL &&
         OS_GPU_3D_FENCE_WAIT_REPLY_LABEL !=
+            OS_GPU_3D_SESSION_CLOSE_REQUEST_LABEL &&
+        OS_GPU_3D_TRANSFER_TO_HOST_REQUEST_LABEL !=
+            OS_GPU_3D_TRANSFER_FROM_HOST_REPLY_LABEL &&
+        OS_GPU_3D_TRANSFER_TO_HOST_REPLY_LABEL !=
             OS_GPU_3D_SESSION_CLOSE_REQUEST_LABEL,
         "general 3D labels are disjoint from query and display labels");
 
@@ -128,6 +134,29 @@ int main(void) {
     failures += check(!os_gpu_3d_resource_create_descriptor_valid(
                           &descriptor, (uint32_t)sizeof(descriptor)),
                       "unknown resource descriptor version is rejected");
+
+    os_gpu_3d_transfer_t transfer;
+    memset(&transfer, 0, sizeof(transfer));
+    transfer.size = (uint32_t)sizeof(transfer);
+    transfer.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    transfer.w = 32U;
+    transfer.h = 32U;
+    transfer.d = 1U;
+    failures += check(os_gpu_3d_transfer_valid(
+                          &transfer, (uint32_t)sizeof(transfer)),
+                      "valid transfer descriptor is accepted");
+    failures += check(!os_gpu_3d_transfer_valid(
+                          &transfer, (uint32_t)sizeof(transfer) - 1U),
+                      "truncated transfer descriptor is rejected");
+    transfer.w = 0U;
+    failures += check(!os_gpu_3d_transfer_valid(
+                          &transfer, (uint32_t)sizeof(transfer)),
+                      "zero-width transfer descriptor is rejected");
+    transfer.w = 32U;
+    transfer.version = 2U;
+    failures += check(!os_gpu_3d_transfer_valid(
+                          &transfer, (uint32_t)sizeof(transfer)),
+                      "unknown transfer descriptor version is rejected");
 
     os_gpu_3d_execbuffer_header_t header;
     memset(&header, 0, sizeof(header));
