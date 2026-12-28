@@ -5900,9 +5900,16 @@ static int welcome_window_snap_request(welcome_app_t *app, uint32_t operation,
     return 0;
 }
 
+static int welcome_desktop_capability(const welcome_app_t *app) {
+    if (!app) return -1;
+    if (app->desktop_endpoint_handle >= 0)
+        return app->desktop_endpoint_handle;
+    return app->time_format_endpoint_handle;
+}
+
 static int welcome_accent_request(welcome_app_t *app, uint32_t operation,
                                   uint32_t accent) {
-    if (!app || app->desktop_endpoint_handle < 0 ||
+    if (!app || welcome_desktop_capability(app) < 0 ||
         (operation != OS_DESKTOP_OP_GET_ACCENT && operation != OS_DESKTOP_OP_SET_ACCENT) ||
         (operation == OS_DESKTOP_OP_SET_ACCENT && !app->settings_mode) ||
         accent >= OS_DESKTOP_ACCENT_COUNT) return -1;
@@ -5911,7 +5918,8 @@ static int welcome_accent_request(welcome_app_t *app, uint32_t operation,
     request.data[0] = operation;
     if (operation == OS_DESKTOP_OP_SET_ACCENT) request.data[1] = accent;
     long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
-                      (uint64_t)app->desktop_endpoint_handle, (uintptr_t)&request);
+                      (uint64_t)welcome_desktop_capability(app),
+                      (uintptr_t)&request);
     if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
         request.cap_flags || request.cap_handle >= 0 || request.cap_rights ||
         request.reserved || request.data[0] != OS_DESKTOP_STATUS_OK ||
@@ -5994,7 +6002,7 @@ static void welcome_dwm_theme_step(welcome_app_t *app, int direction) {
 
 static int welcome_dwm_dark_request(welcome_app_t *app, uint32_t operation,
                                     int dark) {
-    if (!app || app->desktop_endpoint_handle < 0 ||
+    if (!app || welcome_desktop_capability(app) < 0 ||
         (operation != OS_DESKTOP_OP_GET_DWM_DARK &&
          operation != OS_DESKTOP_OP_SET_DWM_DARK) ||
         (operation == OS_DESKTOP_OP_SET_DWM_DARK && !app->settings_mode) ||
@@ -6004,7 +6012,8 @@ static int welcome_dwm_dark_request(welcome_app_t *app, uint32_t operation,
     request.data[0] = operation;
     if (operation == OS_DESKTOP_OP_SET_DWM_DARK) request.data[1] = (uint32_t)dark;
     long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
-                      (uint64_t)app->desktop_endpoint_handle, (uintptr_t)&request);
+                      (uint64_t)welcome_desktop_capability(app),
+                      (uintptr_t)&request);
     if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
         request.cap_flags || request.cap_handle >= 0 || request.cap_rights ||
         request.reserved || request.data[0] != OS_DESKTOP_STATUS_OK ||
@@ -9327,14 +9336,23 @@ static void welcome_paint(welcome_app_t *app) {
         uint32_t scale = app->width >= 640U && app->height >= 360U ? 3U : 2U;
         uint32_t middle = app->height / 2U;
         uint32_t time_top = middle > 15U * scale ? middle - 15U * scale : 0U;
+        uint32_t label_x = app->width / 2U;
+        uint32_t time_color = welcome_light_text_color(
+            app, OS_FLUENT2_DARK_TEXT, label_x, time_top);
         os_ui_font_centered(app->buffer->pixels, app->width, app->height,
             app->clock_time[0] ? app->clock_time : "--:--:--",
-            time_top, OS_FLUENT2_DARK_TEXT, scale);
+            time_top, time_color, scale);
+        uint32_t date_y = middle + 10U * scale;
+        uint32_t date_color = welcome_light_text_color(
+            app, OS_FLUENT2_DARK_TEXT_TERTIARY, label_x, date_y);
         os_ui_font_centered(app->buffer->pixels, app->width, app->height,
             app->clock_date[0] ? app->clock_date : "Time unavailable",
-            middle + 10U * scale, OS_FLUENT2_DARK_TEXT_TERTIARY, 1U);
+            date_y, date_color, 1U);
+        uint32_t utc_y = date_y + 24U;
+        uint32_t utc_color = welcome_light_text_color(
+            app, 0xffffd28aU, label_x, utc_y);
         os_ui_font_centered(app->buffer->pixels, app->width, app->height,
-            "UTC", middle + 10U * scale + 24U, 0xffffd28aU, 1U);
+            "UTC", utc_y, utc_color, 1U);
         return;
     }
     if (app->clipboard_provider_mode) {

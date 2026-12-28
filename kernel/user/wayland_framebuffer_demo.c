@@ -25095,7 +25095,9 @@ static void desktop_session_poll(compositor_state_t *state) {
                 reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
             } else if (desktop_requester_is_app(
                     state, request.sender_group_id, OS_APP_ENTRY_CLOCK) &&
-                operation != OS_DESKTOP_OP_GET_TIME_FORMAT) {
+                operation != OS_DESKTOP_OP_GET_TIME_FORMAT &&
+                operation != OS_DESKTOP_OP_GET_DWM_DARK &&
+                operation != OS_DESKTOP_OP_GET_ACCENT) {
                 reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
             } else if (operation == OS_DESKTOP_OP_GET_FILE_MANAGER_START_ITEM) {
                 uint64_t instance = 0;
