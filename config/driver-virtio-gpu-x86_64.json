@@ -30,6 +30,12 @@
       "rights": ["read", "write"],
       "arg0": 0,
       "arg1": 4
+    },
+    {
+      "type": "endpoint_private",
+      "rights": ["read", "write"],
+      "arg0": 2,
+      "arg1": 32
     }
   ]
 }

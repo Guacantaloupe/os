@@ -10,6 +10,9 @@ struct os_driver_manager_entry_info;
 #ifndef DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX
 #define DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX 4U
 #endif
+#ifndef DRIVER_MANAGER_GPU_RENDER_PROVIDER_MAX
+#define DRIVER_MANAGER_GPU_RENDER_PROVIDER_MAX 1U
+#endif
 
 #define DRIVER_MANIFEST_UART 1ULL
 #define DRIVER_MANIFEST_AHCI_BLOCK 2ULL
@@ -60,6 +63,9 @@ int driver_manager_gpu_output_provider_count(uint32_t *count_out);
 int driver_manager_gpu_output_provider_at(uint32_t index,
                                           uint64_t *manifest_id_out,
                                           uint64_t *endpoint_slot_out);
+/* Count registered render-role private endpoints. There must be at most one;
+ * render endpoints are not exposed through the display provider grant. */
+int driver_manager_gpu_render_provider_count(uint32_t *count_out);
 /* Install a GPU/audio endpoint only when its manifest still owns the selected
  * role and is running and not stopping. */
 int driver_manager_install_service_endpoint(

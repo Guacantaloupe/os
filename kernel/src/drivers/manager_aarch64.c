@@ -260,6 +260,7 @@ static int manifest_owns_rw_endpoint(const a64_manifest_state_t *state,
         const driver_manifest_resource_t *r = &state->resources[i];
         if (r->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
             r->arg0 == slot &&
+            !(r->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) &&
             (r->rights & (CAP_READ | CAP_WRITE)) ==
                 (CAP_READ | CAP_WRITE) &&
             !(r->rights & (CAP_GRANT | CAP_DMA))) return 1;
@@ -542,7 +543,8 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
             const uint64_t service_flags =
                 DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
                 DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
-                DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL;
+                DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL |
+                DRIVER_ENDPOINT_PRIVATE_GPU_RENDER;
             if (!(r->rights & CAP_READ) ||
                 (r->rights & (CAP_GRANT | CAP_DMA | CAP_INPUT)) || r->reserved ||
                 r->parent_resource ||
@@ -566,6 +568,16 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 ((r->arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
                  (r->arg0 !=
                       DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
+                  (r->rights & (CAP_READ | CAP_WRITE)) !=
+                      (CAP_READ | CAP_WRITE))) ||
+                ((r->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) &&
+                 (r->arg0 ==
+                      DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
+                  (r->arg1 &
+                   (lifecycle_flags |
+                    DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                    DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
+                    DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL)) ||
                   (r->rights & (CAP_READ | CAP_WRITE)) !=
                       (CAP_READ | CAP_WRITE))) ||
                 r->arg2)
@@ -684,6 +696,28 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
             required_irq_count++;
     }
     if (irq_resource_count != required_irq_count) return -1;
+    return 0;
+}
+
+int driver_manager_gpu_render_provider_count_aarch64(uint32_t *count_out) {
+    if (!count_out) return -1;
+    *count_out = 0;
+    if (!manager_prepared || !manager_started) return -1;
+
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const a64_manifest_state_t *state = &manifests[i];
+        for (uint32_t r = 0; r < state->wire.resource_count; ++r) {
+            const driver_manifest_resource_t *resource = &state->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            if (++count > DRIVER_MANAGER_GPU_RENDER_PROVIDER_MAX) return -2;
+        }
+    }
+    *count_out = count;
     return 0;
 }
 

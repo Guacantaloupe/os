@@ -35,6 +35,7 @@ const DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY = 2;
 const DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT = 4;
 const DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT = 8;
 const DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL = 16;
+const DRIVER_ENDPOINT_PRIVATE_GPU_RENDER = 32;
 
 function fail(message) {
   throw new Error(message);
@@ -177,7 +178,8 @@ function validateResourceShape(resource, index, resources, rights,
         DRIVER_ENDPOINT_PRIVATE_GROUP_EXIT_NOTIFY;
       const serviceFlags = DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
         DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
-        DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL;
+        DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL |
+        DRIVER_ENDPOINT_PRIVATE_GPU_RENDER;
       if (arg0 >= 32 ||
           (arg1 & ~(lifecycleFlags | serviceFlags)) ||
           ((arg1 & (DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
@@ -197,6 +199,14 @@ function validateResourceShape(resource, index, resources, rights,
              (RIGHTS.read | RIGHTS.write)) ||
           ((arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
            (arg0 !== 1 ||
+            (rights & (RIGHTS.read | RIGHTS.write)) !==
+              (RIGHTS.read | RIGHTS.write))) ||
+          ((arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) &&
+           (arg0 === 1 ||
+            (arg1 & (lifecycleFlags |
+                     DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                     DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
+                     DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL)) ||
             (rights & (RIGHTS.read | RIGHTS.write)) !==
               (RIGHTS.read | RIGHTS.write)))) {
         fail(`resource ${index} private endpoint has an invalid id, role flags, rights, or field`);

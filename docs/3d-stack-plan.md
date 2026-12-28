@@ -14,10 +14,13 @@ any stage below.
 > fixed-size descriptors and host validation tests. The driver now also has a
 > driver-private 8 KiB 3D command staging region and 4 KiB response region; an
 > internal 2,080-byte NOP submit passes in QEMU alongside the existing 3D
-> markers. These are not a userspace API: the separate render endpoint,
-> application capability delivery, general execution handlers and the
-> DRM/VirtGPU node described below are still open, and the driver does not yet
-> advertise the new feature bits.
+> markers. The manifest now reserves a GPU render private endpoint role
+> (`DRIVER_ENDPOINT_PRIVATE_GPU_RENDER`, slot 2, driver handle 4); the kernel
+> validates and counts it (`gpu-render: provider count=1`) and the previous GPU
+> output handles remain unchanged. These are not a userspace API yet: the
+> render endpoint grant to a trusted client, general execution handlers and
+> the DRM/VirtGPU node described below are still open, and the driver does not
+> advertise the new ABI feature bits.
 
 ## 0. Short version
 

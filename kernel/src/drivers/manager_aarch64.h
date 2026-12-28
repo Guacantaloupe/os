@@ -10,6 +10,9 @@ struct os_driver_manager_entry_info;
 #ifndef DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX
 #define DRIVER_MANAGER_GPU_OUTPUT_PROVIDER_MAX 4U
 #endif
+#ifndef DRIVER_MANAGER_GPU_RENDER_PROVIDER_MAX
+#define DRIVER_MANAGER_GPU_RENDER_PROVIDER_MAX 1U
+#endif
 
 /* Validate boot manifests against DTB resources before GIC startup, then
  * launch only those platform drivers after the scheduler is available. */
@@ -47,6 +50,7 @@ int driver_manager_find_service_endpoint_aarch64(
 int driver_manager_gpu_output_provider_count_aarch64(uint32_t *count_out);
 int driver_manager_gpu_output_provider_at_aarch64(
     uint32_t index, uint64_t *manifest_id_out, uint64_t *endpoint_slot_out);
+int driver_manager_gpu_render_provider_count_aarch64(uint32_t *count_out);
 /* Install a live, role-matched GPU/audio service endpoint into a user thread. */
 int driver_manager_install_service_endpoint_aarch64(
     struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,

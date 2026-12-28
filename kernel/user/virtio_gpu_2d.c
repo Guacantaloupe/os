@@ -39,6 +39,7 @@ void *memset(void *destination, int value, u64 length) {
 #define GPU_CONTROL_MMIO_CAP 1U
 #define GPU_BROKER_CAP 2U
 #define GPU_ENDPOINT_CAP 3U
+#define GPU_RENDER_ENDPOINT_CAP 4U
 
 #define GPU_MMIO_VIRT 0x40000000ULL
 #define GPU_DMA_VIRT 0x20000000ULL

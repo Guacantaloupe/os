@@ -3134,6 +3134,13 @@ void kmain(void) {
             }
         }
 
+        uint32_t gpu_render_provider_count = 0;
+        if (driver_manager_gpu_render_provider_count(
+                &gpu_render_provider_count) == 0 &&
+            gpu_render_provider_count)
+            kprintf("gpu-render: provider count=%u\n",
+                    gpu_render_provider_count);
+
         /* Audio output is a compositor-private service. Its manifest role is
          * resolved uniquely, then only the trusted compositor receives the
          * endpoint and a separate small broker for read-only PCM submissions. */

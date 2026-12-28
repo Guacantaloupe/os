@@ -377,7 +377,8 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                 const uint64_t service_flags =
                     DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
                     DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
-                    DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL;
+                    DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL |
+                    DRIVER_ENDPOINT_PRIVATE_GPU_RENDER;
                 if (resource->arg0 >= DRIVER_MANIFEST_RESOURCE_MAX ||
                     (resource->arg1 & ~(lifecycle_flags | service_flags)) ||
                     ((resource->arg1 &
@@ -394,6 +395,17 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                 if ((resource->arg1 & DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL) &&
                     (resource->arg0 !=
                          DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
+                     (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                         (CAP_READ | CAP_WRITE)))
+                    return -1;
+                if ((resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) &&
+                    (resource->arg0 ==
+                         DRIVER_MANIFEST_DRIVER_SERVICE_ENDPOINT_ID ||
+                     (resource->arg1 &
+                      (lifecycle_flags |
+                       DRIVER_ENDPOINT_PRIVATE_GPU_OUTPUT |
+                       DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT |
+                       DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL)) ||
                      (resource->rights & (CAP_READ | CAP_WRITE)) !=
                          (CAP_READ | CAP_WRITE)))
                     return -1;
@@ -824,6 +836,7 @@ static int install_manifest_resource(thread_t *driver,
                 &target->manifest->resources[i];
             if (target_resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
                 target_resource->arg0 == resource->arg1 &&
+                !(target_resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) &&
                 (target_resource->rights & (CAP_READ | CAP_WRITE)) ==
                     (CAP_READ | CAP_WRITE) &&
                 !(target_resource->rights & (CAP_GRANT | CAP_DMA))) {
@@ -1459,6 +1472,29 @@ int driver_manager_find_service_endpoint(uint64_t service_flag,
     if (count != 1U) return -1;
     *manifest_id_out = manifest_id;
     *endpoint_slot_out = endpoint_slot;
+    return 0;
+}
+
+int driver_manager_gpu_render_provider_count(uint32_t *count_out) {
+    if (!count_out) return -1;
+    *count_out = 0;
+    if (!manager_initialized) return -1;
+
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const driver_manifest_t *manifest = manifest_states[i].manifest;
+        if (!manifest) continue;
+        for (uint32_t r = 0; r < manifest->resource_count; ++r) {
+            const manifest_resource_t *resource = &manifest->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            if (++count > DRIVER_MANAGER_GPU_RENDER_PROVIDER_MAX) return -2;
+        }
+    }
+    *count_out = count;
     return 0;
 }
 

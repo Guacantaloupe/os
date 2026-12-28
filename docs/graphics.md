@@ -59,7 +59,12 @@ The existing private GPU endpoint now answers INFO, CAPSET_INFO and CAPSET_BLOB
 blob-copy readback. The driver memory broker quota is 4097 pages so that the
 self-test can allocate one temporary MemoryObject. No new render endpoint or
 application capability delivery exists yet. The indexed draw path uses a 32-bit
-index buffer (index type 4); 16-bit indices were verified earlier. The first texture has two mip levels
+index buffer (index type 4); 16-bit indices were verified earlier. The driver manifest now reserves a separate GPU render endpoint role at slot 2
+(handle 4); the kernel validates the role, keeps the display endpoint handles
+stable, and logs `gpu-render: provider count=1`. No trusted render client has
+been granted this endpoint yet, and the query ABI has not moved to it.
+
+The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green
 mip 1 and all sampled pixels read back green. The vertex shader also reads
 the resource-backed uniform buffer and scales the triangle to 0.5, leaving
