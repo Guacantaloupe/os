@@ -832,6 +832,34 @@ static int test_list_item(const os_fluent2_palette_t *palette,
     return failures;
 }
 
+static int test_tooltip(const os_fluent2_palette_t *palette,
+                        const os_fluent2_palette_t *dark) {
+    int failures = 0;
+    uint32_t background = palette->canvas;
+
+    os_fluent2_canvas_t canvas = clear_canvas(background);
+    os_fluent2_tooltip(&canvas, palette, 20, 20, 80,
+                       OS_FLUENT2_TOOLTIP_HEIGHT);
+    failures += expect_pixel(&canvas, 60, 35, palette->card,
+                             "tooltip card fill");
+    failures += expect_pixel(&canvas, 60, 20, palette->stroke_subtle,
+                             "tooltip top outline");
+    failures += expect_pixel(&canvas, 20, 20, background,
+                             "tooltip rounded corner is clipped");
+    failures += check(pixel_at(&canvas, 60, 50) != background,
+                      "tooltip draws a shadow below the card");
+    failures += expect_canvas_guard("tooltip");
+
+    canvas = clear_canvas(dark->canvas);
+    os_fluent2_tooltip(&canvas, dark, 20, 20, 80,
+                       OS_FLUENT2_TOOLTIP_HEIGHT);
+    failures += expect_pixel(&canvas, 60, 35, dark->card,
+                             "dark tooltip card fill");
+    failures += expect_canvas_guard("dark tooltip");
+
+    return failures;
+}
+
 static int test_degenerate(const os_fluent2_palette_t *palette) {
     int failures = 0;
 
@@ -857,6 +885,7 @@ static int test_degenerate(const os_fluent2_palette_t *palette) {
                         OS_FLUENT2_BUTTON_REST, 0U);
     os_fluent2_list_item(&canvas, palette, 10, 10, 0, 0,
                          OS_FLUENT2_LIST_ITEM_SELECTED);
+    os_fluent2_tooltip(&canvas, palette, 10, 10, 0, 0);
     failures += expect_pixel(&canvas, 10, 10, palette->canvas,
                              "degenerate calls leave the canvas untouched");
     failures += expect_pixel(&canvas, 20, 20, palette->canvas,
@@ -918,6 +947,7 @@ int main(void) {
     failures += test_progress(&light);
     failures += test_text_input(&light);
     failures += test_list_item(&light, &dark);
+    failures += test_tooltip(&light, &dark);
     failures += test_degenerate(&light);
     failures += test_clipping(&light);
 

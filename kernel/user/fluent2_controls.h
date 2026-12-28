@@ -72,6 +72,7 @@ enum {
     OS_FLUENT2_TEXTBOX_HEIGHT = 32U,
     OS_FLUENT2_COMBOBOX_HEIGHT = 32U,
     OS_FLUENT2_LIST_ITEM_HEIGHT = 32U,
+    OS_FLUENT2_TOOLTIP_HEIGHT = 30U,
     OS_FLUENT2_FOCUS_RING_GAP = 2U,
     OS_FLUENT2_FOCUS_RING_WIDTH = 2U
 };
@@ -794,6 +795,28 @@ static inline void os_fluent2_list_item(os_fluent2_canvas_t *canvas,
         height >= 12U)
         os_fluent2_fill_rect(canvas, x + 4, y + 6, 2U, height - 12U,
                              palette->brand);
+}
+
+/*
+ * Tooltip surface.  A two-pixel-offset shadow is drawn from palette->shadow
+ * (which carries its own alpha), then a rounded card and a subtle outline.
+ * The caller draws the label above this chrome.
+ */
+static inline void os_fluent2_tooltip(os_fluent2_canvas_t *canvas,
+                                      const os_fluent2_palette_t *palette,
+                                      int32_t x, int32_t y, uint32_t width,
+                                      uint32_t height) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    uint32_t limit = width < height ? width : height;
+    uint32_t radius = OS_FLUENT2_RADIUS_SMALL;
+    if (radius > limit / 2U) radius = limit / 2U;
+    os_fluent2_fill_round_rect(canvas, x, y + 2, width, height, radius,
+                               palette->shadow);
+    os_fluent2_fill_round_rect(canvas, x, y, width, height, radius,
+                               palette->card);
+    os_fluent2_stroke_round_rect(canvas, x, y, width, height, radius, 1U,
+                                 palette->stroke_subtle);
 }
 
 #endif

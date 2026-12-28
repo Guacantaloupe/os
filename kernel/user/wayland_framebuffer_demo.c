@@ -110,6 +110,7 @@ _Static_assert(SESSION_LOCK_SALT_SIZE == 16 && SESSION_LOCK_DIGEST_SIZE == 32,
 #include "desktop_window_snap.h"
 #include "desktop_accent.h"
 #include "desktop_dwm.h"
+#include "fluent2_controls.h"
 #include "desktop_taskbar_layout.h"
 
 _Static_assert(OS_WINDOW_SNAP_DISTANCE == OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE,
@@ -6496,11 +6497,22 @@ static void render_dock_tooltip(compositor_state_t *state, uint32_t width,
     int64_t box_x = (int64_t)button_x + button_width / 2U - box_width / 2U;
     if (box_x < 0) box_x = 0;
     if (box_x + box_width > width) box_x = width - box_width;
-    dock_fill_round_rect(state, width, height, box_x, top - 34U,
-                         box_width, 30U, 7U, 0xff52647aU);
-    if (box_width > 2U)
-        dock_fill_round_rect(state, width, height, box_x + 1, top - 33U,
-                             box_width - 2U, 28U, 6U, 0xff243142U);
+    if (state->dwm_theme == OS_DESKTOP_DWM_FLUENT2) {
+        os_fluent2_canvas_t canvas = {
+            .pixels = state->scene_pixels,
+            .width = width,
+            .height = height,
+        };
+        os_fluent2_palette_t palette = os_fluent2_palette(1);
+        os_fluent2_tooltip(&canvas, &palette, (int32_t)box_x,
+                           (int32_t)top - 34U, box_width, 30U);
+    } else {
+        dock_fill_round_rect(state, width, height, box_x, top - 34U,
+                             box_width, 30U, 7U, 0xff52647aU);
+        if (box_width > 2U)
+            dock_fill_round_rect(state, width, height, box_x + 1, top - 33U,
+                                 box_width - 2U, 28U, 6U, 0xff243142U);
+    }
     os_shell_font_draw(state->scene_pixels, width, height, label, (int32_t)box_x + 10,
                        (int32_t)top - 29, box_width - 20U, 0xffedf4fbU);
 }
