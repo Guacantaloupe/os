@@ -41,13 +41,25 @@ def safe_member_name(name: str) -> PurePosixPath:
     return relative
 
 
-def extract_materialized(package: Path, rootfs: Path) -> dict[str, int]:
+def extract_materialized(package: Path, rootfs: Path,
+                         strip_components: int = 0) -> dict[str, int]:
     modes: dict[str, int] = {}
     symlinks: list[tuple[PurePosixPath, PurePosixPath, int]] = []
     hardlinks: list[tuple[PurePosixPath, PurePosixPath, int]] = []
-    with tarfile.open(package, "r:gz") as archive:
+
+    def member_path(name: str) -> PurePosixPath | None:
+        relative = safe_member_name(name)
+        if strip_components:
+            if len(relative.parts) <= strip_components:
+                return None
+            relative = PurePosixPath(*relative.parts[strip_components:])
+        return relative
+
+    with tarfile.open(package, "r:*") as archive:
         for member in archive.getmembers():
-            relative = safe_member_name(member.name)
+            relative = member_path(member.name)
+            if relative is None:
+                continue
             target = rootfs.joinpath(*relative.parts)
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
@@ -63,8 +75,10 @@ def extract_materialized(package: Path, rootfs: Path) -> dict[str, int]:
             elif member.issym():
                 symlinks.append((relative, PurePosixPath(member.linkname), member.mode & 0o7777))
             elif member.islnk():
-                hardlinks.append((relative, safe_member_name(member.linkname),
-                                  member.mode & 0o7777))
+                link = member_path(member.linkname)
+                if link is None:
+                    fail(f"hardlink target was stripped: {member.name} -> {member.linkname}")
+                hardlinks.append((relative, link, member.mode & 0o7777))
             else:
                 fail(f"unsupported tar member type: {member.name}")
     for relative, linkname, _mode in hardlinks:

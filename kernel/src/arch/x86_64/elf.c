@@ -21,7 +21,7 @@
 #define ELF64_MAX_ARG_COUNT 64U
 #define ELF64_MAX_ARG_BYTES (128U * 1024U)
 #define ELF64_MAX_PHDRS 64U
-#define ELF64_MAX_IMAGE_BYTES (16ULL * 1024 * 1024)
+#define ELF64_MAX_IMAGE_BYTES (256ULL * 1024 * 1024)
 /* Dynamic PIEs and their interpreter keep the low, gate-visible layout. A
  * static PIE has no interpreter and is the Linux form used by Wine's
  * wine-preloader; Linux places it well outside the Windows low-address

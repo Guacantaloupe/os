@@ -21,6 +21,24 @@ foreach ($library in $libraries) {
         throw "Missing kernel library $library"
     }
 }
+
+# lwext4.a contains the VFS backend wrapper, compiled against storage/vfs.h.
+# Rebuild it whenever its inputs are newer than the archive; otherwise a
+# header-only change can leave a stale backend layout in the kernel (for
+# example a backend object without the trailing shared_pages field).
+$lwext4Archive = Join-Path $LibraryDirectory 'lwext4.a'
+$lwext4Inputs = @()
+$lwext4Inputs += Get-ChildItem 'third_party/lwext4' -Recurse -File
+$lwext4Inputs += Get-ChildItem 'kernel/src/storage' -File -Filter 'lwext4_*'
+$lwext4Inputs += Get-Item 'kernel/src/storage/vfs.h'
+$lwext4Newest = $lwext4Inputs |
+    ForEach-Object { $_.LastWriteTimeUtc } |
+    Sort-Object -Descending | Select-Object -First 1
+if ((Get-Item -LiteralPath $lwext4Archive).LastWriteTimeUtc -lt $lwext4Newest) {
+    & (Join-Path $PSScriptRoot 'build-lwext4.ps1') -Arch x86_64 `
+        -LibraryDirectory $LibraryDirectory
+    if ($LASTEXITCODE) { throw 'Failed to rebuild lwext4.a' }
+}
 $objectsDirectory = Join-Path $output 'objects'
 New-Item -ItemType Directory -Force $objectsDirectory | Out-Null
 $clang = Join-Path $LLVM 'clang.exe'

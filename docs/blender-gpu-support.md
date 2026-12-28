@@ -1,8 +1,11 @@
 # Blender GPU target: Windows and Linux
 
-Status: **not implemented, not runnable on this OS yet.** The official
+Status: **not complete; Linux Blender is in headless bring-up.** The official
 Blender 5.2.6 Linux archive is pinned and host-verified on WSL (headless GPU
-probe); its dependency closure is recorded in
+probe); it is now staged into a 4 GiB `/data` image and Blender 5.2.6 starts
+inside the OS through a static glibc launcher into its embedded Python and
+probe. A `virgl` GPU probe result and the GUI path are still pending. The
+dependency closure and current OS staging details are recorded in
 [linux-blender-closure.md](targets/linux-blender-closure.md).
 The first general-3D ABI descriptors (context, resource, attach, resource
 info, execbuffer and fence/session labels) are defined and host-tested. The
@@ -78,12 +81,16 @@ Reference:
 
 ## Current blockers
 
-1. **Userspace 3D execution still stops short of Blender.** The driver exposes
-   a render endpoint with per-owner contexts, resources, execbuffers, fences,
+1. **Headless Blender GPU execution is not verified.** The driver exposes a
+   render endpoint with per-owner contexts, resources, execbuffers, fences,
    and transfers; the trusted client verifies them. The DRM node now creates
    resources, creates a capset context, submits execbuffers, transfers backing
    data and waits. An offscreen Mesa EGL surfaceless demo runs through the node
-   with a verified virgl clear/readback, but no Blender runtime path exists.
+   with a verified virgl clear/readback. Blender 5.2.6 now loads from the
+   staged data image and reaches its embedded Python and GPU probe, but no
+   `BLENDER_GPU_*` result has passed yet. A MesaOnly run blocked in GET_CAPS
+   because no GPU provider process was started; the Wayland-only profile does
+   start manifest 12 and registers one render provider.
 2. **The DRM/VirtGPU node is still narrow.** `/dev/dri/renderD128` handles Linux
    open, `fstat` (char 226:128), `VERSION`, `GETPARAM`, `GET_CAPS`,
    `CONTEXT_INIT`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`+mmap,
@@ -106,8 +113,12 @@ Reference:
 5. **No Blender graphics closure.** Blender needs a full GL 4.3 implementation
    with depth/stencil, MRT, instancing, buffer textures, shader storage, image
    units, sync/fences and performance sufficient for its UI.
-6. **Linux runtime closure.** The dynamic Linux ABI (glibc, Wayland, EGL,
-   fonts, large library set) must be audited against the exact Blender archive.
+6. **Linux runtime closure is bridged, not OS-owned.** The exact Blender
+   archive is staged under `/data/blender`; the pinned glibc baseline plus a
+   host Ubuntu 24.04 glibc DSO closure (X11, libstdc++, host Mesa EGL/gallium,
+   LLVM, libdrm and the `virtio_gpu_dri` DRI driver) are loaded from the data
+   image. The OS's existing Mesa libraries are mlibc-linked, so a glibc-linked
+   OS Mesa (including libGL for Blender's direct NEEDED) is still required.
 7. **Windows runtime is blocked.** The native Win32 path is a limited AMD64 PE
    subset without Win32 GUI/OpenGL. Wine 11.0 W3/W4 has not produced a console
    pass or an observed Wine window. SteamSetup is not a support claim either.
@@ -181,10 +192,18 @@ Reference:
 - Acceptance markers must identify the exact archive hash, renderer string,
   window presentation and clean exit.
 - Progress: the official 5.2.6 Linux archive is pinned (SHA-256 verified),
-  extracted (1.2 GiB), and host-verified on WSL: `blender --version` reports
-  `Blender 5.2.6 LTS`, and the headless GPU probe reports `OPENGL`,
-  `D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU)`, GL 4.6. It is not yet staged
-  into the OS image or runnable there; see the dependency closure report.
+  host-verified on WSL (`Blender 5.2.6 LTS`; host probe `OPENGL`,
+  `D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU)`, GL 4.6), and staged into a
+  4 GiB ext4/GPT data image. A static glibc launcher boots Blender under
+  `linux:smoke` and Blender now loads through the OS glibc runtime and libEGL
+  into its embedded Python and GPU probe. Enabling this required 256 MiB
+  large-ELF support (the 174 MB main binary, ~198 MiB load segments), pmm-backed
+  large exec images, 512 MiB mapping and 3 GiB per-process bounds, a 256 KiB
+  exec-read chunk, rebuilding a stale lwext4 VFS backend archive, and x86-64
+  `clock_gettime` CPU/thread clocks (Blender/TBB spin on `process_cputime`).
+  The current glibc runtime includes a host Mesa bridge because the OS Mesa is
+  mlibc-linked. The headless `BLENDER_GPU_*` probe is not yet verified; see the
+  closure report for the exact staging, current provider and GL 4.2/4.3 caveats.
 
 ### B4 - Windows Blender
 

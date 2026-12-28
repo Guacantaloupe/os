@@ -271,8 +271,15 @@ _Static_assert(offsetof(linux_x86_64_stat_t, st_mode) == 24 &&
                "Linux x86-64 stat ABI field offsets changed");
 
 enum {
+    LINUX_X86_64_CLOCK_REALTIME = 0,
     LINUX_X86_64_CLOCK_MONOTONIC = 1,
+    LINUX_X86_64_CLOCK_PROCESS_CPUTIME_ID = 2,
+    LINUX_X86_64_CLOCK_THREAD_CPUTIME_ID = 3,
+    LINUX_X86_64_CLOCK_MONOTONIC_RAW = 4,
+    LINUX_X86_64_CLOCK_REALTIME_COARSE = 5,
     LINUX_X86_64_CLOCK_MONOTONIC_COARSE = 6,
+    LINUX_X86_64_CLOCK_BOOTTIME = 7,
+    LINUX_X86_64_CLOCK_BOOTTIME_COARSE = 10,
 };
 
 enum {

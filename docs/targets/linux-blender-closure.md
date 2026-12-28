@@ -1,8 +1,9 @@
 # B3: Linux Blender 5.2.6 dependency closure
 
-Status: **official archive pinned and host-verified; not runnable on this OS
-yet.** This report is a prerequisite for staging Blender into the OS, not an
-OS acceptance result.
+Status: **official archive pinned, staged into the OS, and Blender 5.2.6 now
+starts through the OS glibc runtime into its embedded Python startup.** The
+headless GPU probe is not yet verified; this is not a Blender GPU support
+claim.
 
 ## Pinned archive
 
@@ -51,13 +52,89 @@ large libraries.
 
 Evidence:
 
-- `build/blender-5.2.6-linux-x64.tar.xz` (hash command matched the published
-  SHA-256)
-- `build/blender-5.2.6-linux-x64/`
 - `build/blender-5.2.6-linux-x64.ldd.txt`
 - `build/blender-host-version.log`
 - `build/blender-host-gpu-probe.log`
 - `build/blender_gpu_probe.py`
+- `build/blender-data-gpt.img` (retained OS data image)
+
+The pinned archive and extracted host tree were removed during a disk-space
+cleanup after staging; their SHA-256 and host findings are recorded above. The
+host logs and dependency report were retained.
+
+## OS staging progress
+
+The archive and its extracted tree were removed during a disk-space cleanup
+after the OS image was staged; the pinned hash and host logs remain, and the
+retained 4 GiB image is `build/blender-data-gpt.img`.
+
+- **Data image.** `scripts/stage-linux-blender.py` materializes the official
+  tree under `/data/blender`, installs the probe under `/data/tests`, creates
+  user directories, and builds a 4096 MiB ext4 image wrapped in GPT. The
+  retained image is 4,296,032,768 bytes (SHA-256
+  `04e3cd5d4aabba67e0250e9a47beb8f819225e14002c473d09b8d5478c418d39`).
+- **Linux launcher.** `tests/linux_blender_launcher.c` and
+  `scripts/build-linux-blender-launcher.ps1` build a static glibc
+  x86-64 `ET_EXEC` booted as `linux:smoke`. It sets a headless EGL environment,
+  forks/execs `/data/blender/blender` with `--background --factory-startup
+  --gpu-backend opengl --python /data/tests/blender_gpu_probe.py`, and reports
+  the exit status. The probe file is still the pinned host probe.
+- **glibc runtime closure.** The pinned glibc 2.39 baseline remains in boot
+  modules. `scripts/stage-linux-blender-runtime.sh` builds an external DSO
+  closure under `/data/blender/lib`: libstdc++, X11/xcb/system libraries, and
+  the host Ubuntu 24.04 glibc Mesa EGL stack (libEGL, libEGL_mesa, libgallium,
+  libLLVM, libdrm, libgbm, and the `virtio_gpu_dri.so` DRI driver). Blender is
+  a glibc binary; the OS's existing Mesa artifacts are mlibc-linked and cannot
+  be loaded into it. This host-Mesa bridge is a bring-up path, not a complete
+  OS userspace 3D stack.
+- **Large executable loading.** The Blender executable is 174,314,752 bytes and
+  its PT_LOAD total is about 198 MiB, exceeding the old 16 MiB
+  `LINUX_EXEC_IMAGE_BYTES`/`ELF64_MAX_IMAGE_BYTES` limits and the 64 MiB kernel
+  heap. The Linux exec path now accepts up to 256 MiB, keeps images larger than
+  8 MiB in contiguous pmm frames, and reads large Linux exec images in 256 KiB
+  VFS chunks. The 174 MB ELF and its dynamic linker now load in the OS.
+- **Memory/mmap limits.** The x86-64 Linux ABI now allows 512 MiB per mapping
+  (`LINUX_MMAP_MAX_PAGES = 131072`) and 3 GiB per process, and the x86-64 VMM
+  has a matching 512 MiB mapping bound. This covers the 141.6 MiB libusd
+  mapping, the 512 MiB-class address reservations and the Blender library
+  closure. The frontend range checks and pmm-backed large images are covered
+  by Blender startup; the full objective still needs targeted regression tests.
+- **lwext4 ABI hazard fixed.** `lwext4.a` is a prebuilt archive containing
+  the VFS backend wrapper. A stale backend compiled before the trailing
+  `shared_pages` field was added caused `vfs_shared_get_pages` to read past the
+  object and jump to garbage. The archive was rebuilt (`lwext4_vfs_backend`
+  size 0xb8) and the isolated kernel build now rebuilds lwext4 when its inputs
+  are newer than the archive.
+- **CPU clock compatibility.** Blender/TBB/libiomp5 use
+  `clock_gettime(CLOCK_PROCESS_CPUTIME_ID)` and
+  `CLOCK_THREAD_CPUTIME_ID`. The x86-64 ABI previously returned `EINVAL` for
+  both, causing a `clock_gettime` spin. It now returns `group_vruntime` and
+  `cpu_ticks` at the kernel 100 Hz tick rate, and supports the monotonic-raw,
+  realtime-coarse and boottime clock IDs used by the runtime.
+- **GPU provider startup.** A headless MesaOnly run reached `GET_CAPS` but
+  blocked because the GPU 2D driver process had not been started (its manifest
+  was registered, but the kernel only starts the output/render provider when a
+  Wayland compositor/demo is present and no provider is actually servicing the
+  render endpoint). Staging with the Wayland-only profile starts manifest 12
+  (`driver:virtio-gpu-2d-x86_64`) and logs `gpu-output: started provider` and
+  `gpu-render: provider count=1`; the 2D driver reports both 3D capsets
+  (capset 1: 308 bytes, capset 2: 1384 bytes) and a passing capset-blob selftest.
+  This is the prerequisite for a real GPU probe, not a passing probe itself.
+- **Guest CPU.** The official binary is built for x86-64-v2 and exits with
+  `Blender requires a CPU with SSE42 support` on QEMU's default qemu64 CPU.
+  A WSL/QEMU run needs an SSE4.2-capable model (Westmere was used). `-cpu max`
+  exposed too many features for the boot-time compat32 LDT/signal selftest and
+  caused a panic; a constrained CPU model is required.
+- **Current headless state.** With the Wayland profile and GPU provider
+  running, Blender reaches its startup scripts and Python module loading
+  (`5.2/python`, startup modules, site-packages, add-ons, then
+  `/data/tests/blender_gpu_probe.py` and libEGL). In the MesaOnly provider-less
+  diagnostic run the probe reached EGL/GET_CAPS and then blocked on the
+  missing provider. A full `BLENDER_GPU_*` result is still pending.
+- **Diagnostic GL level.** The host Mesa/guest-virgl path still exposes GL 4.2
+  (13 vertex uniform blocks vs 14 required by GL 4.3), so the current launcher
+  is built with the diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`. This must not
+  be presented as clean GL 4.3 conformance.
 
 ## Closure
 
@@ -103,41 +180,44 @@ Blender 5.2 has a Vulkan backend alternative. No `libEGL.so.1` or
 window-system/EGL and Wayland selections are runtime-loaded paths and need
 separate verification on the OS. The host probe used OpenGL, not Vulkan.
 
-## Gaps before the OS can run Blender
+## Remaining gaps
 
-1. **Flat `/lib` cannot represent this archive.** Blender needs
-   `$ORIGIN/lib` plus the `5.2/` Python/data tree; 5,177 files cannot be mapped
-   into the current flat boot-module namespace. A real filesystem image (for
-   example a ~1.5 GiB ext2 `/data` disk) or directory/symlink support is
-   required.
-2. **glibc runtime closure is incomplete for Blender.** The OS currently
-   stages loader/libc/libm/libdl/libpthread/librt/libresolv/libgcc_s. Blender
-   additionally needs `libstdc++.so.6`, `libutil`, `libbsd`, `libmd`,
-   `libuuid`, the X11/xcb/xkbcommon set, and the libGL/GLX DSOs above.
-3. **No `libGL.so.1` in the current Mesa build.** `scripts/build-mesa.ps1`
-   uses `-Dglx=disabled`, so EGL/GLES/gallium exist but GLX and `libGL` do not.
-   Blender's executable has a direct `libGL.so.1` dependency even when the
-   headless path ultimately uses EGL. A GLX-enabled Mesa build, or an
-   EGL-backed `libGL` compatibility artifact, is needed.
-4. **No OS launcher for Blender.** The current boot path explicitly launches
-   the Mesa EGL demo and Wine probes. App Manager's Linux ABI launch scope is
-   read-only `/lib`; a Blender launcher must run from the data image with
-   access to its own `$ORIGIN/lib` and datafiles.
-5. **GUI presentation is unverified.** X11/Xwayland is absent; the custom
-   Wayland compositor and Mesa Wayland/EGL/GBM path are still incomplete.
-   The first B3 target is therefore the background/headless GPU probe.
+1. **glibc-linked OS Mesa is still missing.** Blender runs with a host Ubuntu
+   24.04 glibc Mesa bridge staged into `/data/blender/lib`. The OS's Mesa
+   build is mlibc-linked and its GLX/libGL path is disabled. A glibc-linked
+   OS Mesa with EGL, GBM, virgl and (for Blender's direct NEEDED) libGL must
+   replace the host bridge before this is an OS userspace 3D result.
+2. **The headless GPU probe has not passed.** Blender reaches its probe script
+   and libEGL, and the Wayland-only profile now starts the GPU 2D provider
+   process with a registered render endpoint. A `BLENDER_GPU_*` result with a
+   `virgl` renderer (not llvmpipe/softpipe) is still required. The MesaOnly
+   run's GET_CAPS block was caused by starting no GPU provider process; the
+   kernel should eventually start a render provider for headless profiles and
+   not depend on a Wayland compositor.
+3. **GL 4.3 conformance.** The virgl guest still exposes 13 vertex uniform
+   blocks while GL 4.3 requires 14. The current launcher uses the diagnostic
+   `MESA_GL_VERSION_OVERRIDE=4.3FC`; the default clean path must expose a
+   compliant GL 4.3 implementation before Blender can be called conformant.
+4. **GUI presentation is unverified.** The custom Wayland compositor and
+   Mesa Wayland/EGL/GBM path are still incomplete for a Blender window. The
+   first B3 target is the background/headless GPU probe.
+5. **Windows Blender remains separate.** It still requires Wine/WoW64 GPU
+   support or the larger native Win32 route; none of this Linux work is a
+   Windows Blender result.
 
 ## Next steps
 
-1. Build the Blender data image from the pinned archive (the Wine staging
-   scripts already use ext2 data disks; adapt that materializer).
-2. Add the missing glibc/C++/X11/libGL closure and a static Linux launcher for
-   the Blender executable.
-3. Run the headless GPU probe in QEMU and require a `virgl` renderer, not
-   llvmpipe/softpipe. Use a host GL stack that exposes at least 14 vertex
-   uniform blocks, or the tested GL version override for bring-up.
-4. After the headless gate, add Blender Wayland window creation and an
-   Eevee/Workbench render.
+1. Obtain a clean headless `BLENDER_GPU_*` result with the Wayland-started GPU
+   provider; require a `virgl` renderer and record the archive hash, version,
+   renderer and GL level.
+2. Build a glibc-linked OS Mesa/EGL/libdrm closure and replace the host Mesa
+   bridge with OS-owned artifacts.
+3. Fix the capset/vertex-uniform exposure or host stack so clean GL 4.3 is
+   available without `MESA_GL_VERSION_OVERRIDE`.
+4. Remove the compiler/debug launcher flags and add a Blender Wayland window
+   and Eevee/Workbench render after the headless gate.
+5. Keep the pinned official archive as the only target; never substitute a
+   custom Blender build for acceptance.
 
-The official archive is pinned and host-verified only; no Blender process has
-yet run inside the OS.
+Blender now starts inside the OS, but the headless GPU probe and the GPU
+window path are still not verified.

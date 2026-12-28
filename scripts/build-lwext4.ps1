@@ -1,5 +1,6 @@
 param(
-    [Parameter(Mandatory = $true)][ValidateSet('x86_64', 'aarch64')][string]$Arch
+    [Parameter(Mandatory = $true)][ValidateSet('x86_64', 'aarch64')][string]$Arch,
+    [string]$LibraryDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
@@ -8,7 +9,8 @@ $llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
 $clang = Join-Path $llvm 'clang.exe'
 $archiver = Join-Path $llvm 'llvm-ar.exe'
 $target = if ($Arch -eq 'x86_64') { 'x86_64-unknown-none' } else { 'aarch64-unknown-none' }
-$out = "build/$Arch/lwext4"
+if (-not $LibraryDirectory) { $LibraryDirectory = "build/$Arch" }
+$out = Join-Path $LibraryDirectory 'lwext4'
 New-Item -ItemType Directory -Force -Path $out | Out-Null
 $flags = @("--target=$target", '-std=c11', '-O2', '-Wall', '-Wextra',
     '-Wno-unused-parameter', '-Wno-unused-function', '-ffreestanding', '-fno-stack-protector',
@@ -53,7 +55,7 @@ $vfsObject = Join-Path $out 'lwext4_vfs.o'
 & $clang @flags '-o' $vfsObject 'kernel/src/storage/lwext4_vfs.c'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 $objects += $vfsObject
-$archive = "build/$Arch/lwext4.a"
+$archive = Join-Path $LibraryDirectory 'lwext4.a'
 if (Test-Path $archive) { Remove-Item -LiteralPath $archive }
 & $archiver 'rcs' $archive @objects
 if ($LASTEXITCODE) { exit $LASTEXITCODE }

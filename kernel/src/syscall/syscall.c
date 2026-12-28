@@ -9328,7 +9328,7 @@ static int copy_user_string(thread_t *t, uint64_t source, char *dest,
 #define LINUX_IA32_KERNEL_GS_BASE 0xC0000102U
 #define LINUX_MMAP_BASE 0x0000000100000000ULL
 #define LINUX_MMAP_TOP 0x0000700000000000ULL
-#define LINUX_MMAP_MAX_PAGES 32768ULL
+#define LINUX_MMAP_MAX_PAGES 131072ULL
 #define LINUX_USER_MAP_TOP 0x0000800000000000ULL
 
 /* Classify [address, address + bytes) against the VMM's user mappings. Returns
@@ -10735,7 +10735,7 @@ static int linux_close_fd_locked(thread_t *t, uint32_t fd) {
 
 #define LINUX_EXEC_ARG_COUNT 64U
 #define LINUX_EXEC_ARG_BYTES (128U * 1024U)
-#define LINUX_EXEC_IMAGE_BYTES (16U * 1024U * 1024U)
+#define LINUX_EXEC_IMAGE_BYTES (256U * 1024U * 1024U)
 
 static int linux_copy_exec_vector(thread_t *t, uint64_t user_vector,
                                   const char **items, uint64_t *count,
@@ -10823,6 +10823,8 @@ static uint64_t linux_x86_64_execve(
 
     void *image = 0;
     uint64_t image_size = 0;
+    uint64_t image_pages = 0;
+    uint64_t image_phys = 0;
     uint64_t new_pml4 = 0;
     uint64_t entry = 0, stack = 0, brk_base = 0, brk_limit = 0;
     uint64_t vfs_flags = linux_vfs_lock_acquire();
@@ -10840,14 +10842,23 @@ static uint64_t linux_x86_64_execve(
             result = (uint64_t)(int64_t)-LINUX_E2BIG;
         } else {
             image_size = info.size;
-            image = kmalloc((size_t)image_size);
+            if (image_size > 8U * 1024U * 1024U) {
+                image_pages = (image_size + PAGE_SIZE - 1U) / PAGE_SIZE;
+                image_phys = pmm_alloc_frames(image_pages);
+                if (image_phys) image = (void *)(uintptr_t)pmm_phys_to_virt(
+                                                  image_phys);
+                if (!image)
+                    result = (uint64_t)(int64_t)-LINUX_ENOMEM;
+            } else {
+                image = kmalloc((size_t)image_size);
+            }
             if (!image) {
                 result = (uint64_t)(int64_t)-LINUX_ENOMEM;
             } else {
                 uint64_t offset = 0;
                 while (offset < image_size) {
                     size_t amount = (size_t)(image_size - offset);
-                    if (amount > 4096U) amount = 4096U;
+                    if (amount > 256U * 1024U) amount = 256U * 1024U;
                     size_t received = 0;
                     if (vfs_read(file, (uint8_t *)image + offset,
                                  amount, &received) != 0 ||
@@ -10876,7 +10887,10 @@ static uint64_t linux_x86_64_execve(
     }
     linux_vfs_lock_release(vfs_flags);
     if (image) {
-        kfree(image);
+        if (image_phys)
+            pmm_free_frames(image_phys, image_pages);
+        else
+            kfree(image);
         image = 0;
     }
 
@@ -16808,6 +16822,7 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             kfree(path);
             return (uint64_t)(int64_t)-LINUX_EACCES;
         }
+
         linux_proc_path_t proc_path;
         int proc_special = proc_maps ? 0 :
             linux_proc_parse_path(t, path, &proc_path);
@@ -19060,11 +19075,30 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         sched_unlock();
         return t->id;
     case LINUX_X86_64_SYS_CLOCK_GETTIME: {
-        if (a1 != 0 && a1 != LINUX_X86_64_CLOCK_MONOTONIC &&
-            a1 != LINUX_X86_64_CLOCK_MONOTONIC_COARSE)
+        uint32_t clock_id = (uint32_t)a1;
+        if (clock_id != LINUX_X86_64_CLOCK_REALTIME &&
+            clock_id != LINUX_X86_64_CLOCK_MONOTONIC &&
+            clock_id != LINUX_X86_64_CLOCK_PROCESS_CPUTIME_ID &&
+            clock_id != LINUX_X86_64_CLOCK_THREAD_CPUTIME_ID &&
+            clock_id != LINUX_X86_64_CLOCK_MONOTONIC_RAW &&
+            clock_id != LINUX_X86_64_CLOCK_REALTIME_COARSE &&
+            clock_id != LINUX_X86_64_CLOCK_MONOTONIC_COARSE &&
+            clock_id != LINUX_X86_64_CLOCK_BOOTTIME &&
+            clock_id != LINUX_X86_64_CLOCK_BOOTTIME_COARSE)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         linux_x86_64_timespec_t now;
-        if (a1 == 0) {
+        if (clock_id == LINUX_X86_64_CLOCK_PROCESS_CPUTIME_ID ||
+            clock_id == LINUX_X86_64_CLOCK_THREAD_CPUTIME_ID) {
+            sched_lock();
+            uint64_t ticks = clock_id ==
+                    LINUX_X86_64_CLOCK_PROCESS_CPUTIME_ID
+                ? t->group_vruntime : t->cpu_ticks;
+            sched_unlock();
+            now.tv_sec = (int64_t)(ticks / APIC_TIMER_HZ);
+            now.tv_nsec = (int64_t)((ticks % APIC_TIMER_HZ) *
+                                    (1000000000ULL / APIC_TIMER_HZ));
+        } else if (clock_id == LINUX_X86_64_CLOCK_REALTIME ||
+                   clock_id == LINUX_X86_64_CLOCK_REALTIME_COARSE) {
             kernel_timespec64_t realtime;
             if (kernel_clock_get_realtime(apic_ticks(), &realtime) != 0)
                 return (uint64_t)(int64_t)-LINUX_EIO;
@@ -19081,7 +19115,13 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
     }
     case LINUX_X86_64_SYS_CLOCK_GETRES: {
         if (a1 != 0 && a1 != LINUX_X86_64_CLOCK_MONOTONIC &&
-            a1 != LINUX_X86_64_CLOCK_MONOTONIC_COARSE)
+            a1 != LINUX_X86_64_CLOCK_PROCESS_CPUTIME_ID &&
+            a1 != LINUX_X86_64_CLOCK_THREAD_CPUTIME_ID &&
+            a1 != LINUX_X86_64_CLOCK_MONOTONIC_RAW &&
+            a1 != LINUX_X86_64_CLOCK_REALTIME_COARSE &&
+            a1 != LINUX_X86_64_CLOCK_MONOTONIC_COARSE &&
+            a1 != LINUX_X86_64_CLOCK_BOOTTIME &&
+            a1 != LINUX_X86_64_CLOCK_BOOTTIME_COARSE)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         if (!a2) return 0;
         const linux_x86_64_timespec_t resolution = {
