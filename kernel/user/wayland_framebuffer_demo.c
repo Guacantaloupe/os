@@ -5562,13 +5562,45 @@ static void render_dock_launcher(compositor_state_t *state,
         return;
     uint32_t x, y, width, height;
     dock_launcher_geometry(state, &x, &y, &width, &height);
-    dock_fill_round_rect(state, screen_width, screen_height, x + 3U, y + 3U,
-                         width, height, 12U, 0xff080b10U);
+    int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    uint32_t *launcher_capture = NULL;
+    if (fluent2)
+        launcher_capture = scene_capture_blur_region(state, screen_width,
+            screen_height, x, y, width, height, 24U);
+    if (fluent2)
+        dock_blend_round_rect(state, screen_width, screen_height, x + 3U,
+            y + 3U, width, height, 12U, 0x80000000U);
+    else
+        dock_fill_round_rect(state, screen_width, screen_height, x + 3U,
+            y + 3U, width, height, 12U, 0xff080b10U);
     dock_fill_round_rect(state, screen_width, screen_height, x, y,
-                         width, height, 12U, 0xff52647aU);
-    if (width > 2U && height > 2U)
-        dock_fill_round_rect(state, screen_width, screen_height, x + 1U, y + 1U,
-                             width - 2U, height - 2U, 11U, 0xff1c2633U);
+                         width, height, 12U,
+                         fluent2 ? OS_FLUENT2_DARK_STROKE : 0xff52647aU);
+    if (width > 2U && height > 2U) {
+        if (fluent2) {
+            if (launcher_capture)
+                render_acrylic_blur_from_snapshot(state, screen_width,
+                    screen_height, x + 1U, y + 1U, width - 2U,
+                    height - 2U, 11U, launcher_capture, width + 46U,
+                    height + 46U, 24U);
+            else
+                render_acrylic_blur_round_rect(state, screen_width,
+                    screen_height, x + 1U, y + 1U, width - 2U,
+                    height - 2U, 11U);
+            dock_blend_round_rect(state, screen_width, screen_height, x + 1U,
+                y + 1U, width - 2U, height - 2U, 11U, 0xcc202020U);
+            static int launcher_reported;
+            if (!launcher_reported) {
+                puts("Fluent 2 Dock launcher Acrylic applied");
+                fflush(stdout);
+                launcher_reported = 1;
+            }
+        } else {
+            dock_fill_round_rect(state, screen_width, screen_height, x + 1U,
+                y + 1U, width - 2U, height - 2U, 11U, 0xff1c2633U);
+        }
+    }
+    free(launcher_capture);
     char search[DESKTOP_LAUNCHER_QUERY_CAPACITY + 3U];
     size_t query_length = state->dock_launcher_query.length;
     const char *query_text = state->dock_launcher_query.text +

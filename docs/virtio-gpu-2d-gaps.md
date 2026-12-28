@@ -12,7 +12,9 @@ no existing file edited, no commit.
 > bounding dynamic 2D resource IDs to 2..99 and avoiding the active resource.
 > The disconnect path now disables the scanout, releases the active 2D
 > resource, and clears the active-resource state; the hotplug QEMU test
-> verifies disconnect, resize and restore. The v2 failure-reporting P0 remains open.
+> verifies disconnect, resize and restore. v2 PRESENT now separates malformed
+> requests (`INVALID`) from provider/mapping/transfer failures (`ERROR`).
+> Terminal provider failure/removal recovery remains open.
 
 Reviewed: `kernel/user/virtio_gpu_2d.c`,
 `kernel/include/abi/gpu_output.h`,

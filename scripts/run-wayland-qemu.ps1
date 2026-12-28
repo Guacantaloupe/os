@@ -1201,7 +1201,17 @@ function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
         @{ type = 'btn'; data = @{ down = $false; button = 'right' } }
     ) 'settings-desktop-context-acrylic-up'
     Start-Sleep -Milliseconds 500
-    Write-Output "QMP changed pointer settings, selected the Fluent 2 theme and opened the desktop menu at ($settingsX,$settingsY)."
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'esc' } } }
+    ) 'settings-close-desktop-menu-down'
+    Start-Sleep -Milliseconds 100
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'esc' } } }
+    ) 'settings-close-desktop-menu-up'
+    Start-Sleep -Milliseconds 200
+    Send-QmpMetaTap $port 'fluent2-launcher-open'
+    Start-Sleep -Milliseconds 500
+    Write-Output "QMP changed pointer settings, selected the Fluent 2 theme, opened the desktop menu and opened the launcher at ($settingsX,$settingsY)."
 }
 function Get-QmpLauncherItemPosition([int]$width, [int]$height, [int]$count, [int]$index) {
     $bar = if ($height -lt 120) { [Math]::Min($height, 28) } elseif ($height -lt 240) { 36 } else { 48 }
@@ -3883,6 +3893,7 @@ $sdlPassed = $false
                 'Fluent 2 Mica caption backdrop applied') -and $text.Contains(
                 'Fluent 2 Acrylic scene blur applied') -and $text.Contains(
                 'Fluent 2 Dock Acrylic applied') -and $text.Contains(
+                'Fluent 2 Dock launcher Acrylic applied') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {

@@ -3281,6 +3281,24 @@ static int gpu_v2_control_request(ipc_msg_t *request, int gpu_ready) {
     return OS_GPU_OUTPUT_V2_STATUS_INVALID;
 }
 
+static int gpu_v2_present_validate(const ipc_msg_t *request) {
+    if (!request || request->sender_group_id == 0 ||
+        request->cap_flags != IPC_CAP_PRESENT || request->cap_handle < 0 ||
+        request->cap_rights != CAP_READ || request->reserved)
+        return 0;
+    uint64_t metadata = request->data[2];
+    uint64_t stride = request->data[1];
+    if (os_gpu_output_present_format(metadata) !=
+            OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888 ||
+        os_gpu_output_present_flags(metadata) != 0U ||
+        !os_gpu_output_present_sequence(metadata) ||
+        gpu.width > UINT32_MAX / 4U || !stride || stride > UINT32_MAX ||
+        gpu.pitch < gpu.width * 4U || stride < gpu.width * 4U ||
+        gpu.height > UINT64_MAX / stride)
+        return 0;
+    return 1;
+}
+
 static int gpu_v2_present_request(ipc_msg_t *request) {
     if (!request || request->label !=
                         OS_GPU_OUTPUT_V2_PRESENT_REQUEST_LABEL ||
@@ -3289,6 +3307,8 @@ static int gpu_v2_present_request(ipc_msg_t *request) {
     if (!gpu.connected || os_gpu_output_v2_output_generation(request->data[0]) !=
         gpu.output_generation)
         return OS_GPU_OUTPUT_V2_STATUS_STALE;
+    if (!gpu_v2_present_validate(request))
+        return OS_GPU_OUTPUT_V2_STATUS_INVALID;
 
     ipc_msg_t v1_request = *request;
     v1_request.label = OS_GPU_OUTPUT_PRESENT_REQUEST_LABEL;

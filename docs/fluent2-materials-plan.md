@@ -8,9 +8,9 @@ is the code reviewed below.
 > Follow-up: the menu compositing and source findings in this audit were
 > addressed after the review: menu Acrylic now snapshots the composited scene
 > and blends a non-premultiplied tint; Fluent 2 caption colors are premultiplied.
-> The Dock background has since been moved to the same scene-snapshot
-> Acrylic path. Low-resolution blur caching, Dock launcher Acrylic and wider
-> material tests remain open.
+> The Dock and Dock launcher have since been moved to the same scene-snapshot
+> Acrylic path. Low-resolution blur caching, wider material tests and the
+> remaining flyouts remain open.
 
 This is a read-only audit and design document. It proposes code changes; it
 does not implement them, and no QEMU or host test was run for this audit.
