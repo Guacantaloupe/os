@@ -1,11 +1,13 @@
 # Blender GPU target: Windows and Linux
 
-Status: **not complete; Linux Blender is in headless bring-up.** The official
-Blender 5.2.6 Linux archive is pinned and host-verified on WSL (headless GPU
-probe); it is now staged into a 4 GiB `/data` image and Blender 5.2.6 starts
-inside the OS through a static glibc launcher into its embedded Python and
-probe. A `virgl` GPU probe result and the GUI path are still pending. The
-dependency closure and current OS staging details are recorded in
+Status: **not complete; Linux Blender's headless GPU probe passes under a
+diagnostic host-Mesa bridge and GL-version override.** The official Blender
+5.2.6 Linux archive is pinned and host-verified on WSL; it is staged into a
+4 GiB `/data` image, and Blender 5.2.6 starts inside the OS through a static
+glibc launcher. With the GPU provider started, the headless probe reports
+`virgl (D3D12 ...)` and exits 0. Clean OS-owned glibc Mesa/GL 4.3, GUI
+presentation and Windows Blender remain incomplete. The dependency closure and
+current OS staging details are recorded in
 [linux-blender-closure.md](targets/linux-blender-closure.md).
 The first general-3D ABI descriptors (context, resource, attach, resource
 info, execbuffer and fence/session labels) are defined and host-tested. The
@@ -81,16 +83,20 @@ Reference:
 
 ## Current blockers
 
-1. **Headless Blender GPU execution is not verified.** The driver exposes a
+1. **Headless Blender passes only with diagnostics.** The driver exposes a
    render endpoint with per-owner contexts, resources, execbuffers, fences,
    and transfers; the trusted client verifies them. The DRM node now creates
    resources, creates a capset context, submits execbuffers, transfers backing
    data and waits. An offscreen Mesa EGL surfaceless demo runs through the node
    with a verified virgl clear/readback. Blender 5.2.6 now loads from the
-   staged data image and reaches its embedded Python and GPU probe, but no
-   `BLENDER_GPU_*` result has passed yet. A MesaOnly run blocked in GET_CAPS
-   because no GPU provider process was started; the Wayland-only profile does
-   start manifest 12 and registers one render provider.
+   staged data image and its headless probe reports
+   `virgl (D3D12 ...)`, `4.3 (Core Profile) Mesa 25.2.8`, and exits 0 when the
+   GPU 2D provider is started by the Wayland-only profile. The run uses the
+   host glibc Mesa bridge and `MESA_GL_VERSION_OVERRIDE=4.3FC`, emits
+   `EGL_BAD_MATCH` warnings, and is not a clean OS-owned GL 4.3 result. A
+   MesaOnly run blocked in GET_CAPS because no GPU provider process was
+   started; the kernel still needs to start a render provider for headless
+   profiles without a Wayland compositor/demo.
 2. **The DRM/VirtGPU node is still narrow.** `/dev/dri/renderD128` handles Linux
    open, `fstat` (char 226:128), `VERSION`, `GETPARAM`, `GET_CAPS`,
    `CONTEXT_INIT`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`+mmap,
@@ -202,8 +208,15 @@ Reference:
   exec-read chunk, rebuilding a stale lwext4 VFS backend archive, and x86-64
   `clock_gettime` CPU/thread clocks (Blender/TBB spin on `process_cputime`).
   The current glibc runtime includes a host Mesa bridge because the OS Mesa is
-  mlibc-linked. The headless `BLENDER_GPU_*` probe is not yet verified; see the
-  closure report for the exact staging, current provider and GL 4.2/4.3 caveats.
+  mlibc-linked. The Wayland-only profile starts the GPU 2D provider and the
+  headless probe now reports `OPENGL`, `virgl (D3D12 (NVIDIA GeForce RTX 4060
+  Laptop GPU))`, `4.3 (Core Profile) Mesa 25.2.8`, exits 0 and logs
+  `blender-headless PASS`. The run uses `-cpu Westmere`, the host glibc Mesa
+  bridge and diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`, and emits
+  `EGL_BAD_MATCH` warnings; clean OS-owned glibc Mesa/GL 4.3 and GUI/Windows
+  results remain open. See the closure report for details and
+  `build/round53-blender-headless-wayland-pass.log` for the retained serial
+  evidence.
 
 ### B4 - Windows Blender
 

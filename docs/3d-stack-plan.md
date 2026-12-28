@@ -55,7 +55,10 @@ any stage below.
 > is not a clean conformance path. The kernel VT-d backend now also falls back
 > to 39-bit/3-level second-level paging when the host does not advertise
 > 48-bit (QEMU 8.2/WSL), while preferring 48-bit when available. GBM
-> window/PRIME, Wayland EGL, clean GL 4.3 and Blender remain open.
+> window/PRIME, Wayland EGL and clean GL 4.3 remain open. Blender 5.2.6 is now
+> staged in a GLIBC data image and its headless probe reports `virgl` and exits
+> 0 under a diagnostic host-Mesa bridge and GL override; clean OS-owned Mesa,
+> GL 4.3 conformance and GUI Blender remain open.
 
 ## 0. Short version
 

@@ -1,9 +1,9 @@
 # B3: Linux Blender 5.2.6 dependency closure
 
-Status: **official archive pinned, staged into the OS, and Blender 5.2.6 now
-starts through the OS glibc runtime into its embedded Python startup.** The
-headless GPU probe is not yet verified; this is not a Blender GPU support
-claim.
+Status: **official archive pinned, staged into the OS, and Blender 5.2.6's
+headless GPU probe passes through the OS render node under a diagnostic host
+glibc Mesa bridge and GL-version override.** This is not yet a clean, OS-owned
+GL 4.3 stack and not a GUI or Windows Blender result.
 
 ## Pinned archive
 
@@ -125,12 +125,33 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
   A WSL/QEMU run needs an SSE4.2-capable model (Westmere was used). `-cpu max`
   exposed too many features for the boot-time compat32 LDT/signal selftest and
   caused a panic; a constrained CPU model is required.
-- **Current headless state.** With the Wayland profile and GPU provider
-  running, Blender reaches its startup scripts and Python module loading
-  (`5.2/python`, startup modules, site-packages, add-ons, then
-  `/data/tests/blender_gpu_probe.py` and libEGL). In the MesaOnly provider-less
-  diagnostic run the probe reached EGL/GET_CAPS and then blocked on the
-  missing provider. A full `BLENDER_GPU_*` result is still pending.
+- **Headless GPU probe passes.** With the Wayland profile and GPU provider
+  running, Blender reached `/data/tests/blender_gpu_probe.py`, loaded libEGL
+  and completed the probe with exit status 0. The retained log records:
+
+  ```text
+  BLENDER_GPU_BACKEND OPENGL
+  BLENDER_GPU_RENDERER virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))
+  BLENDER_GPU_VENDOR Mesa
+  BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa 25.2.8-0ubuntu0.24.04.5
+  BLENDER_GPU_DEVICES [<GPUDevice index=0 identifier="OPENGL" name="virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))">]
+  linux-blender: Blender exit status 0
+  linux-blender: blender-headless PASS
+  ```
+
+  The run used `-cpu Westmere`, the Wayland-only profile (so the kernel started
+  manifest 12), the diagnostic launcher built with `BLENDER_FORCE_GL43`
+  (`MESA_GL_VERSION_OVERRIDE=4.3FC`), and the host Ubuntu 24.04 glibc Mesa
+  bridge in `/data/blender/lib`. It also emitted several `EGL_BAD_MATCH`
+  warnings before the GPU debug callback and probe completed. The GPU chain is
+  Blender -> host glibc Mesa EGL/virgl DRI -> OS `/dev/dri/renderD128` ->
+  virtio-gpu 2D driver -> QEMU virglrenderer -> host Mesa D3D12. This is a
+  real headless Blender GPU result through the OS GPU driver, but not a clean
+  GL 4.3 conformance result, not an OS-owned Mesa result, and not a GUI
+  result. Evidence: `build/round53-blender-headless-wayland-pass.log` and
+  `build/round53-blender-headless-wayland-pass.err` (the serial log has the
+  probe markers and the provider/capset selftest lines). Validation record:
+  [linux-blender-headless 20261228](../evidence/linux-blender-headless/20261228.md).
 - **Diagnostic GL level.** The host Mesa/guest-virgl path still exposes GL 4.2
   (13 vertex uniform blocks vs 14 required by GL 4.3), so the current launcher
   is built with the diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`. This must not
@@ -187,13 +208,13 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
    build is mlibc-linked and its GLX/libGL path is disabled. A glibc-linked
    OS Mesa with EGL, GBM, virgl and (for Blender's direct NEEDED) libGL must
    replace the host bridge before this is an OS userspace 3D result.
-2. **The headless GPU probe has not passed.** Blender reaches its probe script
-   and libEGL, and the Wayland-only profile now starts the GPU 2D provider
-   process with a registered render endpoint. A `BLENDER_GPU_*` result with a
-   `virgl` renderer (not llvmpipe/softpipe) is still required. The MesaOnly
-   run's GET_CAPS block was caused by starting no GPU provider process; the
-   kernel should eventually start a render provider for headless profiles and
-   not depend on a Wayland compositor.
+2. **The headless probe passes only with diagnostics.** The Wayland-only
+   profile starts the GPU 2D provider process; the probe reports
+   `virgl (D3D12 ...)` and exits 0, but with the host Mesa bridge, `EGL_BAD_MATCH`
+   warnings and `MESA_GL_VERSION_OVERRIDE=4.3FC`. A clean headless pass with
+   OS-owned glibc Mesa and without a version override is still required. The
+   kernel also still depends on a Wayland compositor/demo module to start the
+   render provider for this profile; a headless probe should not need one.
 3. **GL 4.3 conformance.** The virgl guest still exposes 13 vertex uniform
    blocks while GL 4.3 requires 14. The current launcher uses the diagnostic
    `MESA_GL_VERSION_OVERRIDE=4.3FC`; the default clean path must expose a
@@ -207,11 +228,11 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 
 ## Next steps
 
-1. Obtain a clean headless `BLENDER_GPU_*` result with the Wayland-started GPU
-   provider; require a `virgl` renderer and record the archive hash, version,
-   renderer and GL level.
-2. Build a glibc-linked OS Mesa/EGL/libdrm closure and replace the host Mesa
-   bridge with OS-owned artifacts.
+1. Preserve the passing diagnostic headless result, then turn it into a clean
+   acceptance: glibc-linked OS Mesa/EGL/libdrm, no host Mesa bridge and no
+   `MESA_GL_VERSION_OVERRIDE`, with a `virgl` renderer and non-zero readback.
+2. Start the GPU provider for headless profiles without requiring a Wayland
+   compositor/demo, and remove the `EGL_BAD_MATCH` warnings.
 3. Fix the capset/vertex-uniform exposure or host stack so clean GL 4.3 is
    available without `MESA_GL_VERSION_OVERRIDE`.
 4. Remove the compiler/debug launcher flags and add a Blender Wayland window
@@ -219,5 +240,6 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 5. Keep the pinned official archive as the only target; never substitute a
    custom Blender build for acceptance.
 
-Blender now starts inside the OS, but the headless GPU probe and the GPU
-window path are still not verified.
+Blender's headless GPU probe now passes through the OS GPU driver under a
+diagnostic host-Mesa/GL-override configuration. A clean OS-owned GL 4.3 pass
+and the GPU window path are still not verified.
