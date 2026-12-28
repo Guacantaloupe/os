@@ -43,6 +43,7 @@ void *memset(void *destination, int value, u64 length) {
 #define GPU_MMIO_VIRT 0x40000000ULL
 #define GPU_DMA_VIRT 0x20000000ULL
 #define GPU_FRAME_SOURCE_VIRT 0x30000000ULL
+#define GPU_CAPSET_BLOB_VIRT 0x31000000ULL
 #define GPU_PAGE_SIZE 4096ULL
 #define GPU_CAPSET_BLOB_MAX 2048U
 #define GPU_MMIO_PAGES 4ULL
@@ -3343,6 +3344,8 @@ static u32 gpu_3d_feature_flags(void) {
         features |= OS_GPU_3D_FEATURE_VIRGL;
     if (gpu.capset2_blob_valid && gpu.capset2_id)
         features |= OS_GPU_3D_FEATURE_VIRGL2;
+    if (gpu.capset_blob_valid || gpu.capset2_blob_valid)
+        features |= OS_GPU_3D_FEATURE_CAPSET_BLOB;
     return features;
 }
 
@@ -3400,6 +3403,106 @@ static int gpu_3d_capset_info_request(ipc_msg_t *request, int gpu_ready) {
     request->data[1] = os_gpu_3d_pack_capset_info(id, version);
     request->data[2] = max_size;
     return OS_GPU_3D_STATUS_OK;
+}
+
+static const u8 *gpu_3d_find_blob(u32 id, u32 version, u32 *size) {
+    if (gpu.capset_blob_valid && gpu.capset_id == id &&
+        gpu.capset_version == version) {
+        *size = gpu.capset_blob_size;
+        return gpu.capset_blob;
+    }
+    if (gpu.capset2_blob_valid && gpu.capset2_id == id &&
+        gpu.capset2_version == version) {
+        *size = gpu.capset2_blob_size;
+        return gpu.capset2_blob;
+    }
+    return 0;
+}
+
+static int gpu_3d_capset_blob_request(ipc_msg_t *request, int gpu_ready) {
+    if (!request || request->cap_handle < 0 ||
+        request->cap_flags != IPC_CAP_PRESENT ||
+        request->cap_rights != CAP_WRITE || request->reserved)
+        return OS_GPU_3D_STATUS_INVALID;
+    if (!gpu_ready) return OS_GPU_3D_STATUS_ERROR;
+    u32 id = os_gpu_3d_capset_ref_id(request->data[0]);
+    u32 version = os_gpu_3d_capset_ref_version(request->data[0]);
+    u32 blob_size = 0;
+    const u8 *blob = gpu_3d_find_blob(id, version, &blob_size);
+    if (!blob) return OS_GPU_3D_STATUS_NOT_FOUND;
+    u64 offset = request->data[1];
+    u64 length = request->data[2];
+    if (offset > blob_size || length > (u64)blob_size - offset)
+        return OS_GPU_3D_STATUS_INVALID;
+    if (!length) {
+        request->data[1] = 0U;
+        request->data[2] = 0U;
+        return OS_GPU_3D_STATUS_OK;
+    }
+    u64 pages = syscall1(SYS_MEMOBJ_GET_PAGES,
+                         (u64)(u32)request->cap_handle);
+    if (pages == UINT64_MAX || !pages ||
+        length > pages * GPU_PAGE_SIZE)
+        return OS_GPU_3D_STATUS_INVALID;
+    if (syscall3(SYS_MEMOBJ_MAP, (u64)(u32)request->cap_handle,
+                 GPU_CAPSET_BLOB_VIRT, MEMOBJ_MAP_WRITE) != 0)
+        return OS_GPU_3D_STATUS_ERROR;
+    u8 *destination = (u8 *)(uintptr_t)GPU_CAPSET_BLOB_VIRT;
+    for (u64 i = 0; i < length; ++i)
+        destination[i] = blob[offset + i];
+    if (syscall2(SYS_MEMOBJ_UNMAP, (u64)(u32)request->cap_handle,
+                 GPU_CAPSET_BLOB_VIRT) != 0) {
+        gpu.provider_failed = 1U;
+        return OS_GPU_3D_STATUS_ERROR;
+    }
+    request->data[1] = length;
+    request->data[2] = 0U;
+    return OS_GPU_3D_STATUS_OK;
+}
+
+static void gpu_3d_blob_selftest(void) {
+    if (!gpu.virgl_enabled ||
+        (!gpu.capset_blob_valid && !gpu.capset2_blob_valid))
+        return;
+    int ok = 1;
+    u64 cap = syscall2(SYS_MEMOBJ_CREATE, GPU_BROKER_CAP, 1U);
+    if (cap == UINT64_MAX || cap >= CAP_HANDLE_LIMIT) {
+        cap = UINT64_MAX;
+        ok = 0;
+    }
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blob selftest cap",
+             ok ? 1U : 0U);
+    if (ok) {
+        u32 id = 0, version = 0, size = 0;
+        if (!gpu_3d_capset_at(0U, &id, &version, &size)) ok = 0;
+        u32 blob_size = 0;
+        const u8 *blob = ok ? gpu_3d_find_blob(id, version, &blob_size) : 0;
+        ipc_msg_t request = {0};
+        request.cap_handle = (int32_t)cap;
+        request.cap_flags = IPC_CAP_PRESENT;
+        request.cap_rights = CAP_WRITE;
+        request.data[0] = os_gpu_3d_pack_capset_ref(id, version);
+        request.data[1] = 0U;
+        request.data[2] = 16U;
+        int status = ok ? gpu_3d_capset_blob_request(&request, 1) : -1;
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D blob selftest handler",
+                 (u64)status);
+        ok = ok && status == OS_GPU_3D_STATUS_OK && request.data[1] == 16U &&
+             blob && blob_size >= 16U;
+        if (ok &&
+            syscall3(SYS_MEMOBJ_MAP, cap, GPU_FRAME_SOURCE_VIRT, 0U) == 0) {
+            const u8 *mapped = (const u8 *)(uintptr_t)GPU_FRAME_SOURCE_VIRT;
+            for (u32 i = 0; i < 16U; ++i)
+                if (mapped[i] != blob[i]) ok = 0;
+            (void)syscall2(SYS_MEMOBJ_UNMAP, cap, GPU_FRAME_SOURCE_VIRT);
+        } else {
+            ok = 0;
+        }
+    }
+    if (cap != UINT64_MAX)
+        (void)syscall2(SYS_CAP_REVOKE, cap, GPU_CAP_REVOKE_MASK);
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset blob selftest",
+             ok ? 1U : 0U);
 }
 
 static void gpu_3d_query_selftest(void) {
@@ -3614,6 +3717,7 @@ static int gpu_shutdown(void) {
 void _start(void) {
     int gpu_ready = virtio_gpu_start() == 0;
     if (gpu_ready) gpu_3d_query_selftest();
+    if (gpu_ready) gpu_3d_blob_selftest();
     if (!gpu_ready) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: initialization rejected",
                  0U);
@@ -3660,7 +3764,10 @@ void _start(void) {
             OS_GPU_3D_INFO_REQUEST_LABEL;
         int gpu3d_capset_info_opcode = request_label ==
             OS_GPU_3D_CAPSET_INFO_REQUEST_LABEL;
-        int gpu3d_opcode = gpu3d_info_opcode || gpu3d_capset_info_opcode;
+        int gpu3d_capset_blob_opcode = request_label ==
+            OS_GPU_3D_CAPSET_BLOB_REQUEST_LABEL;
+        int gpu3d_opcode = gpu3d_info_opcode || gpu3d_capset_info_opcode ||
+            gpu3d_capset_blob_opcode;
         int v2_control_opcode = v2_info_opcode || v2_output_opcode ||
             v2_mode_opcode || v2_set_mode_opcode;
         int query = query_opcode &&
@@ -3682,6 +3789,8 @@ void _start(void) {
             status = gpu_3d_info_request(&request, gpu_ready);
         } else if (gpu3d_capset_info_opcode) {
             status = gpu_3d_capset_info_request(&request, gpu_ready);
+        } else if (gpu3d_capset_blob_opcode) {
+            status = gpu_3d_capset_blob_request(&request, gpu_ready);
         }
         if (gpu_ready && (gpu.queue_faulted || gpu.provider_failed)) {
             gpu_ready = 0;
@@ -3709,6 +3818,8 @@ void _start(void) {
             request.label = OS_GPU_3D_INFO_REPLY_LABEL;
         } else if (gpu3d_capset_info_opcode) {
             request.label = OS_GPU_3D_CAPSET_INFO_REPLY_LABEL;
+        } else if (gpu3d_capset_blob_opcode) {
+            request.label = OS_GPU_3D_CAPSET_BLOB_REPLY_LABEL;
         }
         request.data[0] = gpu3d_opcode
             ? os_gpu_3d_pack_status(status)

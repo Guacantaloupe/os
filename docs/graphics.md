@@ -54,9 +54,11 @@ lengths and FNV-1a checksums (308 and 1408 bytes in the QEMU run). Both
 validated blobs are now retained in driver memory for a future bounded
 `CAPSET_BLOB` copy. `kernel/include/abi/gpu_3d.h` defines the first query-only
 GPU 3D ABI slice (INFO, CAPSET_INFO, CAPSET_BLOB) with a host packing test.
-The existing private GPU endpoint now answers INFO and CAPSET_INFO and runs a
-startup self-test; CAPSET_BLOB is not advertised yet, and no new render endpoint
-or application capability delivery exists. The indexed draw path uses a 32-bit
+The existing private GPU endpoint now answers INFO, CAPSET_INFO and CAPSET_BLOB
+(with a client-writable MemoryObject) and runs startup self-tests, including a
+blob-copy readback. The driver memory broker quota is 4097 pages so that the
+self-test can allocate one temporary MemoryObject. No new render endpoint or
+application capability delivery exists yet. The indexed draw path uses a 32-bit
 index buffer (index type 4); 16-bit indices were verified earlier. The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green
 mip 1 and all sampled pixels read back green. The vertex shader also reads

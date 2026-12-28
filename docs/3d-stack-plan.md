@@ -8,9 +8,10 @@ any stage below.
 
 > Follow-up: `kernel/include/abi/gpu_3d.h` now defines the query-only first
 > slice (INFO/CAPSET_INFO/CAPSET_BLOB), the driver retains both validated
-> capset blobs, and the existing private endpoint answers INFO/CAPSET_INFO
-> with a startup self-test. CAPSET_BLOB, the separate render endpoint,
-> capability delivery and execution operations described below are still open.
+> capset blobs, and the existing private endpoint answers INFO/CAPSET_INFO plus
+> CAPSET_BLOB with a startup self-test. The separate render endpoint,
+> application capability delivery and execution operations described below are
+> still open.
 
 ## 0. Short version
 

@@ -23,7 +23,7 @@
     {
       "type": "mem_broker",
       "rights": ["write"],
-      "arg0": 4096
+      "arg0": 4097
     },
     {
       "type": "endpoint_private",
