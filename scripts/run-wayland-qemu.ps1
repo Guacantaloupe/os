@@ -3946,6 +3946,9 @@ $sdlPassed = $false
                 'Fluent 2 Acrylic scene blur applied') -and $text.Contains(
                 'Fluent 2 Dock Acrylic applied') -and $text.Contains(
                 'Fluent 2 Dock launcher Acrylic applied') -and $text.Contains(
+                'Fluent 2 Dock light palette applied') -and $text.Contains(
+                'Fluent 2 Dock launcher light palette applied') -and
+                $text.Contains(
                 'Wayland app: light palette active (Settings)') -and $text.Contains(
                 'Wayland app: light palette active (File Manager)') -and
                 $text.Contains(

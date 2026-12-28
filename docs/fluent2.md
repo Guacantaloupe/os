@@ -43,8 +43,9 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   Settings Clock Format control uses the ComboBox chrome, the System Hardware
   Info page uses the ProgressRing for RAM usage. File Manager's right-click
   actions menu and Settings' right-click menu (BACK, REFRESH, OPEN SELECTED and
-  LIGHT/DARK) use pointer-anchored MenuFlyouts with hover rows. Other pages and
-  apps are still pending.
+  LIGHT/DARK) use pointer-anchored MenuFlyouts with hover rows. The Fluent 2
+  Dock, Dock launcher, status area and tooltip select light or dark Dock tokens
+  from the current DWM mode. Other pages and apps are still pending.
 - Host test: `scripts/test-fluent2-theme-host.ps1` and
   `scripts/test-fluent2-controls-host.ps1`.
 - Built-in apps with a Desktop Session endpoint can read `GET_DWM_DARK`; SET
@@ -56,19 +57,23 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   Text/Image Viewer and Clipboard Example receive a narrow
   `OS_APP_CAPABILITY_APPEARANCE_READ` handle (`--appearance-endpoint=`) and
   catalog generation 15. For data handlers, the data capability stays at
-  handle 0 and the appearance endpoint is installed at handle 1. System chrome
-  still uses the dark palette.
+  handle 0 and the appearance endpoint is installed at handle 1. The Dock,
+  launcher, status area and tooltip now follow light/dark; the compositor
+  desktop context and window action flyouts still use dark shell tokens.
 - QEMU Settings acceptance selects the Fluent 2 window theme and Light mode,
   requires `Settings: DWM window theme changed to fluent2`, and verifies
   `Wayland app: light palette active (Settings)`, `(File Manager)`, `(Clock)`
   and `(Clipboard Example)`. The Image Viewer handoff acceptance also observes
   `(Image Viewer)`. The File Manager and Settings acceptances verify
-  `<app>: context menu opened` / `closed` for a right-click.
+  `<app>: context menu opened` / `closed` for a right-click. The pointer
+  acceptance also verifies `Fluent 2 Dock light palette applied` and
+  `Fluent 2 Dock launcher light palette applied`.
 
 ## Not yet implemented
 
-- light mode for system chrome; built-in app content now follows the selected
-  light/dark mode, but window chrome and the Dock still use the dark palette
+- light mode for the compositor desktop context and window action flyouts;
+  built-in app content, the Dock, launcher, status area and tooltip now follow
+  the selected light/dark mode
 - integration of the control library beyond the current Settings and File Manager controls
 - full ListView behavior and the remaining Fluent 2 control families;
   TextBox/ComboBox/ListItem/Tooltip/InfoBar/MenuFlyout/NavigationView currently

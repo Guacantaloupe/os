@@ -5494,8 +5494,29 @@ static int dock_launcher_pin_at(const compositor_state_t *state, int32_t x,
     return width >= 56U && x >= (int32_t)(left + width - 48U);
 }
 
+static int dock_light_theme(const compositor_state_t *state) {
+    return state && state->dwm_theme == OS_DESKTOP_DWM_FLUENT2 &&
+           !state->dwm_dark;
+}
+
+static uint32_t dock_primary_text(const compositor_state_t *state) {
+    return dock_light_theme(state) ? OS_FLUENT2_LIGHT_TEXT
+                                   : 0xffedf4fbU;
+}
+
+static uint32_t dock_secondary_text(const compositor_state_t *state) {
+    return dock_light_theme(state) ? OS_FLUENT2_LIGHT_TEXT_SECONDARY
+                                   : 0xffb8c7d8U;
+}
+
+static uint32_t dock_tertiary_text(const compositor_state_t *state) {
+    return dock_light_theme(state) ? OS_FLUENT2_LIGHT_TEXT_TERTIARY
+                                   : 0xff9eacbdU;
+}
+
 static void dock_grid_draw_label(compositor_state_t *state, uint32_t width,
-        uint32_t height, const char *label, uint32_t x, uint32_t y, uint32_t max_width) {
+        uint32_t height, const char *label, uint32_t x, uint32_t y,
+        uint32_t max_width, uint32_t color) {
     char first[96], second[96] = {0};
     (void)snprintf(first, sizeof(first), "%s", label ? label : "Application");
     if (os_shell_font_measure(first) > max_width) {
@@ -5516,12 +5537,12 @@ static void dock_grid_draw_label(compositor_state_t *state, uint32_t width,
     uint32_t first_width = os_shell_font_measure(first);
     os_shell_font_draw(state->scene_pixels, width, height, first,
         (int32_t)(x + (max_width > first_width ? (max_width - first_width) / 2U : 0U)),
-        (int32_t)y, max_width, 0xffedf4fbU);
+        (int32_t)y, max_width, color);
     if (second[0]) {
         uint32_t second_width = os_shell_font_measure(second);
         os_shell_font_draw(state->scene_pixels, width, height, second,
             (int32_t)(x + (max_width > second_width ? (max_width - second_width) / 2U : 0U)),
-            (int32_t)(y + OS_SHELL_FONT_HEIGHT), max_width, 0xffedf4fbU);
+            (int32_t)(y + OS_SHELL_FONT_HEIGHT), max_width, color);
     }
 }
 
@@ -5540,12 +5561,16 @@ static void dock_launcher_draw_cell(compositor_state_t *state,
         desktop_application_entry_id(state, (uint32_t)index), icon_x, cy + 6U, 36U);
     dock_grid_draw_label(state, screen_width, screen_height,
         desktop_application_name(state, (uint32_t)index), cx + 6U, cy + 45U,
-        cell_width - 12U);
+        cell_width - 12U, hovered ? 0xffffffffU : dock_primary_text(state));
     int pinned = desktop_dock_pins_index(&state->dock_pins,
         desktop_application_entry_id(state, (uint32_t)index)) >= 0;
     if (!state->desktop_icon_picker && (pinned || hovered)) {
         uint32_t pin_x = cx + cell_width - 19U;
-        uint32_t color = pinned ? 0xff74c7f3U : 0xff9eacbdU;
+        uint32_t color = pinned
+            ? (dock_light_theme(state) ? os_desktop_accent_colors(
+                                             state->desktop_accent).selection
+                                       : 0xff74c7f3U)
+            : dock_tertiary_text(state);
         dock_fill_round_rect(state, screen_width, screen_height, pin_x, cy + 5U,
                              10U, 8U, 3U, color);
         dock_fill_round_rect(state, screen_width, screen_height, pin_x - 1U, cy + 12U,
@@ -5564,19 +5589,23 @@ static void render_dock_launcher(compositor_state_t *state,
     uint32_t x, y, width, height;
     dock_launcher_geometry(state, &x, &y, &width, &height);
     int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    int light = dock_light_theme(state);
     uint32_t *launcher_capture = NULL;
     if (fluent2)
         launcher_capture = scene_capture_blur_region(state, screen_width,
             screen_height, x, y, width, height, 24U);
     if (fluent2)
         dock_blend_round_rect(state, screen_width, screen_height, x + 3U,
-            y + 3U, width, height, 12U, 0x80000000U);
+            y + 3U, width, height, 12U,
+            light ? 0x55000000U : 0x80000000U);
     else
         dock_fill_round_rect(state, screen_width, screen_height, x + 3U,
             y + 3U, width, height, 12U, 0xff080b10U);
     dock_fill_round_rect(state, screen_width, screen_height, x, y,
                          width, height, 12U,
-                         fluent2 ? OS_FLUENT2_DARK_STROKE : 0xff52647aU);
+                         fluent2 ? (light ? OS_FLUENT2_LIGHT_STROKE
+                                          : OS_FLUENT2_DARK_STROKE)
+                                 : 0xff52647aU);
     if (width > 2U && height > 2U) {
         if (fluent2) {
             if (launcher_capture)
@@ -5589,12 +5618,21 @@ static void render_dock_launcher(compositor_state_t *state,
                     screen_height, x + 1U, y + 1U, width - 2U,
                     height - 2U, 11U);
             dock_blend_round_rect(state, screen_width, screen_height, x + 1U,
-                y + 1U, width - 2U, height - 2U, 11U, 0xcc202020U);
+                y + 1U, width - 2U, height - 2U, 11U,
+                light ? 0xccf3f3f3U : 0xcc202020U);
             static int launcher_reported;
             if (!launcher_reported) {
                 puts("Fluent 2 Dock launcher Acrylic applied");
                 fflush(stdout);
                 launcher_reported = 1;
+            }
+            if (light) {
+                static int launcher_light_reported;
+                if (!launcher_light_reported) {
+                    puts("Fluent 2 Dock launcher light palette applied");
+                    fflush(stdout);
+                    launcher_light_reported = 1;
+                }
             }
         } else {
             dock_fill_round_rect(state, screen_width, screen_height, x + 1U,
@@ -5609,27 +5647,32 @@ static void render_dock_launcher(compositor_state_t *state,
     snprintf(search, sizeof(search), "%s", query_text);
     if (width >= 32U) {
         dock_fill_round_rect(state, screen_width, screen_height, x + 10U, y + 7U,
-                             width - 20U, 34U, 8U, 0xff303f50U);
+                             width - 20U, 34U, 8U,
+                             light ? 0xfff0f0f0U : 0xff303f50U);
         if (width >= 120U) {
+            uint32_t search_icon = light ? OS_FLUENT2_LIGHT_TEXT_SECONDARY
+                                         : 0xffb9caddU;
             dock_fill_round_rect(state, screen_width, screen_height, x + 20U, y + 17U,
-                                 11U, 11U, 5U, 0xffb9caddU);
+                                 11U, 11U, 5U, search_icon);
             dock_fill_round_rect(state, screen_width, screen_height, x + 22U, y + 19U,
-                                 7U, 7U, 3U, 0xff303f50U);
+                                 7U, 7U, 3U,
+                                 light ? 0xfff0f0f0U : 0xff303f50U);
             dock_fill_round_rect(state, screen_width, screen_height, x + 29U, y + 26U,
-                                 3U, 3U, 1U, 0xffb9caddU);
+                                 3U, 3U, 1U, search_icon);
             dock_fill_round_rect(state, screen_width, screen_height, x + 31U, y + 28U,
-                                 3U, 3U, 1U, 0xffb9caddU);
+                                 3U, 3U, 1U, search_icon);
         }
         os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
             state->dock_launcher_query.length ? search : "Search applications",
             (int32_t)(x + (width >= 120U ? 42U : 22U)), (int32_t)(y + 14U),
-            width > 64U ? width - 64U : 0U, 0xffb9caddU);
+            width > 64U ? width - 64U : 0U,
+            light ? OS_FLUENT2_LIGHT_TEXT_SECONDARY : 0xffb9caddU);
     }
     uint32_t count = dock_launcher_match_count(state);
     if (!count) {
         dock_draw_text(state, screen_width, screen_height, "NO MATCHES",
             x + 10U, y + WL_DEMO_APP_MENU_HEADER_HEIGHT + 10U,
-            width > 20U ? width - 20U : 0U, 0xff9eacbdU);
+            width > 20U ? width - 20U : 0U, dock_tertiary_text(state));
         return;
     }
     if (dock_launcher_grid(state)) {
@@ -5651,7 +5694,7 @@ static void render_dock_launcher(compositor_state_t *state,
             os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
                 section == DESKTOP_LAUNCHER_SECTION_PINNED ? "Pinned" : "Recent",
                 (int32_t)(x + 14U),
-                (int32_t)(top + 2U), 200U, 0xffedf4fbU);
+                (int32_t)(top + 2U), 200U, dock_primary_text(state));
             for (uint32_t cell = 0; cell < visible; ++cell) {
                 uint32_t cx = x + 8U +
                     (cell % WL_DEMO_APP_GRID_COLUMNS) * cell_width;
@@ -5667,11 +5710,11 @@ static void render_dock_launcher(compositor_state_t *state,
         os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
             state->desktop_icon_picker ? "Add desktop shortcut" : "Applications",
             (int32_t)(x + 14U), (int32_t)(heading_y + 2U),
-            200U, 0xffedf4fbU);
+            200U, dock_primary_text(state));
         os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
             state->desktop_icon_picker ? "Choose an app" : "Right-click to pin",
             (int32_t)(x + width - 164U), (int32_t)(heading_y + 2U),
-            156U, 0xff9eacbdU);
+            156U, dock_tertiary_text(state));
         uint32_t grid_y = heading_y + WL_DEMO_APP_GRID_HEADING_HEIGHT;
         for (uint32_t cell = 0; cell < dock_launcher_row_limit(state) &&
              cell + state->dock_launcher_first_row < count; ++cell) {
@@ -5694,12 +5737,18 @@ static void render_dock_launcher(compositor_state_t *state,
         if (index < 0) break;
         uint32_t row_y = y + 2U + WL_DEMO_APP_MENU_HEADER_HEIGHT +
             row * WL_DEMO_APP_MENU_ROW_HEIGHT;
-        if (index == state->dock_launcher_hover_row && width > 12U &&
+        int row_hovered = index == state->dock_launcher_hover_row &&
+            width > 12U &&
             state->dock_launcher_hover_section ==
-                DESKTOP_LAUNCHER_SECTION_APPS)
+                DESKTOP_LAUNCHER_SECTION_APPS;
+        if (row_hovered)
             dock_fill_round_rect(state, screen_width, screen_height, x + 6U,
                 row_y + 1U, width - 12U, WL_DEMO_APP_MENU_ROW_HEIGHT - 2U,
-                7U, 0xff385a78U);
+                7U, light ? os_desktop_accent_colors(
+                                state->desktop_accent).selection
+                           : 0xff385a78U);
+        uint32_t row_color = row_hovered ? 0xffffffffU
+                                         : dock_primary_text(state);
         if (width >= 112U) {
             os_desktop_icon_draw(state->scene_pixels, screen_width, screen_height,
                 desktop_application_entry_id(state, (uint32_t)index),
@@ -5707,23 +5756,28 @@ static void render_dock_launcher(compositor_state_t *state,
             os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
                 desktop_application_name(state, (uint32_t)index),
                 (int32_t)(x + 48U), (int32_t)(row_y + 8U), width - 100U,
-                0xffedf4fbU);
+                row_color);
         } else
             dock_draw_text(state, screen_width, screen_height,
                 desktop_application_name(state, (uint32_t)index),
-                x + 10U, row_y + 8U, width > 64U ? width - 64U : 0U, 0xffedf4fbU);
+                x + 10U, row_y + 8U, width > 64U ? width - 64U : 0U,
+                row_color);
         if (width >= 56U && !state->desktop_icon_picker) {
             int pinned = desktop_dock_pins_index(&state->dock_pins,
                 desktop_application_entry_id(state, (uint32_t)index)) >= 0;
+            uint32_t pin_color = pinned
+                ? (light ? os_desktop_accent_colors(
+                               state->desktop_accent).selection
+                         : 0xff74c7f3U)
+                : dock_tertiary_text(state);
             if (width >= 96U)
                 os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
                     pinned ? "Pinned" : "Pin", (int32_t)(x + width - 46U),
-                    (int32_t)(row_y + 8U), 44U,
-                    pinned ? 0xff74c7f3U : 0xff9eacbdU);
+                    (int32_t)(row_y + 8U), 44U, pin_color);
             else
                 dock_draw_text(state, screen_width, screen_height,
                     pinned ? "PINNED" : "PIN", x + width - 44U, row_y + 8U,
-                    42U, pinned ? 0xff74c7f3U : 0xff9eacbdU);
+                    42U, pin_color);
         }
     }
 }
@@ -5899,11 +5953,11 @@ static void render_desktop_icons(compositor_state_t *state, uint32_t width, uint
             os_desktop_file_icon_draw(state->scene_pixels, width, height,
                 kind == DESKTOP_FILE_DIRECTORY, x + 16U, y + 5U, 48U);
             dock_grid_draw_label(state, width, height, state->desktop_files.names[slot],
-                                 x + 3U, y + 57U, 74U);
+                                 x + 3U, y + 57U, 74U, 0xffedf4fbU);
         } else {
             os_desktop_icon_draw(state->scene_pixels, width, height, entry, x + 16U, y + 5U, 48U);
             dock_grid_draw_label(state, width, height, desktop_application_name(state, (uint32_t)index),
-                                 x + 3U, y + 57U, 74U);
+                                 x + 3U, y + 57U, 74U, 0xffedf4fbU);
         }
     }
     if (state->desktop_icon_dragging && state->desktop_icon_drop) {
@@ -6456,22 +6510,27 @@ static void render_dock_status(compositor_state_t *state, uint32_t width,
     if (!state->dock_clock_time[0]) (void)desktop_clock_refresh(state);
     uint32_t left = width - 144U;
     uint32_t center = top + bar_height / 2U;
+    uint32_t status_icon = dock_secondary_text(state);
     dock_fill_rect(state, width, height, left, top + 8U, 1U,
-                   bar_height - 16U, 0xff39495dU);
+                   bar_height - 16U,
+                   dock_light_theme(state) ? OS_FLUENT2_LIGHT_STROKE
+                                           : 0xff39495dU);
     /* Notification bell and unread indicator. */
     dock_fill_round_rect(state, width, height, left + 9U, center - 7U,
-                         14U, 13U, 6U, 0xffb8c7d8U);
+                         14U, 13U, 6U, status_icon);
     dock_fill_rect(state, width, height, left + 8U, center + 3U,
-                   16U, 2U, 0xffb8c7d8U);
+                   16U, 2U, status_icon);
     dock_fill_round_rect(state, width, height, left + 14U, center + 6U,
-                         5U, 3U, 2U, 0xffb8c7d8U);
+                         5U, 3U, 2U, status_icon);
     if (state->notification_unread_count)
         dock_fill_round_rect(state, width, height, left + 20U, center - 9U,
                              7U, 7U, 3U, os_desktop_accent_colors(state->desktop_accent).highlight);
     os_shell_font_draw(state->scene_pixels, width, height, state->dock_clock_time,
-        (int32_t)(left + 32U), (int32_t)(center - 20U), 108U, 0xffedf4fbU);
+        (int32_t)(left + 32U), (int32_t)(center - 20U), 108U,
+        dock_primary_text(state));
     os_shell_font_draw(state->scene_pixels, width, height, state->dock_clock_date,
-        (int32_t)(left + 32U), (int32_t)center, 108U, 0xffb8c7d8U);
+        (int32_t)(left + 32U), (int32_t)center, 108U,
+        dock_secondary_text(state));
 }
 
 static void render_dock_tooltip(compositor_state_t *state, uint32_t width,
@@ -6503,7 +6562,8 @@ static void render_dock_tooltip(compositor_state_t *state, uint32_t width,
             .width = width,
             .height = height,
         };
-        os_fluent2_palette_t palette = os_fluent2_palette(1);
+        os_fluent2_palette_t palette =
+            os_fluent2_palette(dock_light_theme(state) ? 0 : 1);
         os_fluent2_tooltip(&canvas, &palette, (int32_t)box_x,
                            (int32_t)top - 34U, box_width, 30U);
     } else {
@@ -6514,7 +6574,8 @@ static void render_dock_tooltip(compositor_state_t *state, uint32_t width,
                                  box_width - 2U, 28U, 6U, 0xff243142U);
     }
     os_shell_font_draw(state->scene_pixels, width, height, label, (int32_t)box_x + 10,
-                       (int32_t)top - 29, box_width - 20U, 0xffedf4fbU);
+                       (int32_t)top - 29, box_width - 20U,
+                       dock_primary_text(state));
 }
 
 static void render_dock(compositor_state_t *state, uint32_t width,
@@ -6527,6 +6588,7 @@ static void render_dock(compositor_state_t *state, uint32_t width,
     uint32_t bar_height = dock_height(height);
     dock_layout(width, height, count, &top, &start_x, &button_width, &gap);
     int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    int light = dock_light_theme(state);
     if (fluent2) {
         uint32_t *dock_capture = scene_capture_blur_region(state, width,
             height, 0, top, width, bar_height, 24U);
@@ -6535,7 +6597,8 @@ static void render_dock(compositor_state_t *state, uint32_t width,
                 width, bar_height, 0U, dock_capture, width + 48U,
                 bar_height + 48U, 24U);
         dock_blend_round_rect(state, width, height, 0, top, width,
-                              bar_height, 0U, 0xcc202020U);
+                              bar_height, 0U,
+                              light ? 0xccf3f3f3U : 0xcc202020U);
         free(dock_capture);
         static int dock_reported;
         if (!dock_reported) {
@@ -6543,12 +6606,22 @@ static void render_dock(compositor_state_t *state, uint32_t width,
             fflush(stdout);
             dock_reported = 1;
         }
+        if (light) {
+            static int dock_light_reported;
+            if (!dock_light_reported) {
+                puts("Fluent 2 Dock light palette applied");
+                fflush(stdout);
+                dock_light_reported = 1;
+            }
+        }
     } else {
         dock_fill_rect(state, width, height, 0, top, width, bar_height,
                        0xff151c28U);
     }
     dock_fill_rect(state, width, height, 0, top, width, 1U,
-                   fluent2 ? OS_FLUENT2_DARK_STROKE : 0xff39495dU);
+                   fluent2 ? (light ? OS_FLUENT2_LIGHT_STROKE
+                                    : OS_FLUENT2_DARK_STROKE)
+                           : 0xff39495dU);
     render_dock_status(state, width, height, top, bar_height);
     uint32_t launcher_x = dock_launcher_button_x(width);
     uint32_t launcher_width = dock_launcher_button_width(width);
@@ -6557,7 +6630,8 @@ static void render_dock(compositor_state_t *state, uint32_t width,
         ? bar_height - 12U : bar_height - 6U;
     dock_fill_round_rect(state, width, height, launcher_x, launcher_y,
                          launcher_width, launcher_height, 8U,
-                         state->dock_launcher_open ? accent.selection : 0xff283342U);
+                         state->dock_launcher_open ? accent.selection :
+                         (light ? 0xffe9e9e9U : 0xff283342U));
     if (dock_status_available(width, height) && launcher_width >= 32U) {
         uint32_t icon_x = launcher_x + (launcher_width - 18U) / 2U;
         uint32_t icon_y = launcher_y + (launcher_height - 18U) / 2U;
@@ -6572,7 +6646,9 @@ static void render_dock(compositor_state_t *state, uint32_t width,
             (int32_t)(launcher_x + (launcher_width > label_width
                 ? (launcher_width - label_width) / 2U : 0U)),
             (int32_t)(top + (bar_height - OS_SHELL_FONT_HEIGHT) / 2U),
-            launcher_width, 0xffdce8f4U);
+            launcher_width,
+            state->dock_launcher_open ? 0xffffffffU :
+            (light ? OS_FLUENT2_LIGHT_TEXT : 0xffdce8f4U));
     }
     if (!dock_status_available(width, height) && state->notification_unread_count && launcher_width >= 32U &&
         bar_height >= 36U) {
@@ -6598,10 +6674,11 @@ static void render_dock(compositor_state_t *state, uint32_t width,
             os_shell_font_draw(state->scene_pixels, width, height, workspace_label,
                 (int32_t)(launcher_x + launcher_width + 8U),
                 (int32_t)(top + (bar_height - OS_SHELL_FONT_HEIGHT) / 2U),
-                30U, 0xffb8c7d8U);
+                30U, dock_secondary_text(state));
         else
             dock_draw_text(state, width, height, workspace_label,
-                launcher_x + launcher_width + 8U, top, 24U, 0xffb8c7d8U);
+                launcher_x + launcher_width + 8U, top, 24U,
+                dock_secondary_text(state));
     }
     if (!count) {
         uint32_t empty_x = width >= 320U ? 104U :
@@ -6610,7 +6687,7 @@ static void render_dock(compositor_state_t *state, uint32_t width,
         dock_draw_text(state, width, height, "NO WINDOWS", empty_x,
                        top + (bar_height > 7U ? (bar_height - 7U) / 2U : 0U),
                        width > empty_x ? width - empty_x : 0U,
-                       0xff9eacbdU);
+                       dock_tertiary_text(state));
         return;
     }
     surface_state_t *focused = window_surface_root(state->keyboard_focus);
@@ -6623,9 +6700,14 @@ static void render_dock(compositor_state_t *state, uint32_t width,
         dock_fill_round_rect(state, width, height, x, button_y,
                              button_width, button_h, 8U,
                              active ? accent.selection :
-                             window && window->minimized ? 0xff20252eU :
-                             window && window->workspace_id != state->active_workspace
-                                 ? 0xff202a37U : 0xff283342U);
+                             light ? (window && window->minimized
+                                          ? 0xffdededeU
+                                          : window && window->workspace_id !=
+                                                state->active_workspace
+                                                ? 0xffe4e4e4U : 0xffe9e9e9U)
+                             : (window && window->minimized ? 0xff20252eU :
+                                window && window->workspace_id != state->active_workspace
+                                    ? 0xff202a37U : 0xff283342U));
         if (active && button_width >= 12U) {
             uint32_t indicator = button_width > 36U ? 24U : button_width - 8U;
             dock_fill_round_rect(state, width, height, x + (button_width - indicator) / 2U,
@@ -6703,7 +6785,8 @@ static void render_dock(compositor_state_t *state, uint32_t width,
                 text_x += (text_width - label_size) / 2U;
             uint32_t text_y = button_y + (button_h - OS_SHELL_FONT_HEIGHT) / 2U;
             os_shell_font_draw(state->scene_pixels, width, height, label,
-                (int32_t)text_x, (int32_t)text_y, text_width, 0xffedf4fbU);
+                (int32_t)text_x, (int32_t)text_y, text_width,
+                active ? 0xffffffffU : dock_primary_text(state));
         }
         if (!active && items[i].pinned && items[i].window_count && button_h >= 8U)
             dock_fill_rect(state, width, height, x + 2U, button_y + button_h - 2U,
