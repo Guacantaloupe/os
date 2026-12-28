@@ -1,0 +1,124 @@
+# OS-source glibc Mesa 26.3.1 for Blender
+
+Status: **the pinned Mesa 26.3.1 source tree has been built as a glibc-linked
+GLVND EGL vendor and now runs Blender's headless GPU probe.** This replaces the
+Ubuntu host Mesa 25.2.8 bridge in the Blender data image.  It is not a
+self-hosted OS build yet: the compiler, glibc development environment, GLVND
+runtime, libdrm/expat/zstd/libstdc++ and other system DSOs are still host
+Ubuntu 24.04 artifacts.
+
+## Build
+
+The build uses `third_party/mesa-26.3.1` (the same pinned source as the OS
+mlibc Mesa build), compiled with the Ubuntu 24.04 WSL gcc 13.3 / glibc 2.39
+toolchain and Meson 1.13.1.  The tested configuration is:
+
+```text
+-Dbuildtype=release -Dstrip=true
+-Dplatforms=
+-Dgallium-drivers=virgl -Dvulkan-drivers=
+-Dglx=disabled -Degl=enabled -Dgbm=enabled
+-Dllvm=disabled -Dglvnd=enabled
+-Dbuild-tests=false -Dtools=
+-Dgallium-va=disabled -Dvideo-codecs=
+```
+
+The resulting runtimes are:
+
+- `libEGL_mesa.so.0` — Mesa's GLVND EGL vendor, with the standard host GLVND
+  `libEGL.so.1`/`libGL.so.1`/`libGLdispatch.so.0` around it;
+- `libgallium-26.3.1.so` and `libgbm.so.1`;
+- `gbm/dri_gbm.so` for the GBM device path;
+- an EGL vendor JSON whose `library_path` points at
+  `/data/blender/lib/libEGL_mesa.so.0`.
+
+The build recipe is
+[scripts/build-mesa-glibc.sh](../../scripts/build-mesa-glibc.sh).  It requires
+ninja, libdrm-dev, libzstd-dev, libudev-dev, libexpat1-dev, libglvnd-dev,
+patchelf and a Python venv with Meson >=1.5, mako, PyYAML and packaging; the
+prerequisites are listed in the script.  `patchelf --set-rpath '$ORIGIN'` makes
+both the vendor library and the flat runtime find their neighboring
+`libgallium`/`libgbm` instead of Meson's build-tree directory.
+
+The runtime is overlaid into a Blender GPT/ext4 data image with
+[scripts/stage-linux-blender-image-glibc-mesa.sh](../../scripts/stage-linux-blender-image-glibc-mesa.sh).
+That script requires the image's existing GLVND `libEGL.so.1` and refuses to
+overlay onto a non-GLVND `libEGL` (the failure mode described below).
+
+## GLVND integration finding
+
+Building Mesa with `-Dglvnd=disabled` produced a direct `libEGL.so.1`.  The
+lightweight probe could create a GL 4.3 core context through that library, but
+Blender failed with `EGL_BAD_MATCH` followed by
+`std::logic_error: basic_string: construction from null`:
+
+```text
+GLIBC_GL_RENDERER virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))
+GLIBC_GL_VERSION 4.3 (Core Profile) Mesa 26.3.1
+GLIBC_LIBGL_RENDERER (null)
+GLIBC_LIBGL_VERSION (null)
+```
+
+The direct EGL vendor and the host GLVND `libGL` did not share a dispatch
+context.  Rebuilding Mesa with `-Dglvnd=enabled` and using the host GLVND
+`libEGL.so.1` fixed both paths: the same probe now reports non-null
+`GLIBC_LIBGL_RENDERER virgl ...` and `GLIBC_LIBGL_VERSION 4.3 (Core Profile)
+Mesa 26.3.1`, and Blender's headless probe completes.
+
+## Validation
+
+Lightweight glibc EGL/libGL probe (headless MesaOnly profile, no compositor):
+
+```text
+GLIBC_EGL_VERSION 1.5
+GLIBC_EGL_VENDOR Mesa Project
+GLIBC_EGL_CONTEXT 4.3-core
+GLIBC_GL_RENDERER virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))
+GLIBC_GL_VERSION 4.3 (Core Profile) Mesa 26.3.1
+GLIBC_LIBGL_RENDERER virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))
+GLIBC_LIBGL_VERSION 4.3 (Core Profile) Mesa 26.3.1
+GLIBC_EGL_PROBE PASS
+```
+
+Full Blender 5.2.6 headless probe with this Mesa:
+
+```text
+BLENDER_GPU_BACKEND OPENGL
+BLENDER_GPU_RENDERER virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))
+BLENDER_GPU_VENDOR Mesa
+BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa 26.3.1
+linux-blender: Blender exit status 0
+linux-blender: blender-headless PASS
+```
+
+Evidence:
+
+- `build/round56-blender-glibc-mesa-glvnd-pass.log`
+- `build/round56-glibc-mesa-glvnd-egl-probe-pass.log`
+- `build/round56-glibc-mesa-reproducible-probe.log` (script-built runtime)
+- `build/round56-glibc-mesa-final-probe.log` (committed probe build script)
+- `build/round56-glibc-mesa-egl-probe-pass.log` (direct non-GLVND diagnostic)
+- `build/round56-blender-glibc-mesa-fail.log` (direct non-GLVND failure)
+- `build/round56-glibc-mesa-libgl-mismatch.log` (glvnd libGL null proof)
+
+The build script was run independently to produce
+`build/mesa-glibc-os-runtime`; that rebuild passed the GLVND EGL/libGL probe.
+The stage script was then used to re-overlay the data image, and the final
+committed probe build passed again.
+
+## Limits
+
+- Host GLVND (`libEGL.so.1`, `libGL.so.1`, `libGLX.so.0`,
+  `libGLdispatch.so.0`), libstdc++, X11/xcb, libdrm, libexpat, libzstd and the
+  Ubuntu glibc toolchain/runtime remain host artifacts.  The OS-owned glibc
+  build of Mesa is a bring-up milestone, not a self-hosting claim.
+- The guest virgl capset still exposes 13 vertex uniform blocks while GL 4.3
+  requires 14.  The launcher still sets the diagnostic
+  `MESA_GL_VERSION_OVERRIDE=4.3FC`; a clean GL 4.3 result is not available.
+- `EGL_BAD_MATCH` warnings still precede the successful context.
+- The lightweight probe logs a failed `MAP_SHARED|MAP_FIXED` mapping of a
+  regular VFS file (`fd=6`, 513 pages, `EINVAL` at the backing stage); the final
+  Blender pass did not show that message, but the file-backed shared-mmap
+  semantics are not complete.
+- No Blender GUI, Wayland window, Eevee/Workbench viewport render, Cycles GPU
+  backend or Windows Blender result is implied.

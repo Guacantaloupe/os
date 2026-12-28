@@ -1,9 +1,11 @@
 # B3: Linux Blender 5.2.6 dependency closure
 
 Status: **official archive pinned, staged into the OS, and Blender 5.2.6's
-headless GPU probe passes through the OS render node under a diagnostic host
-glibc Mesa bridge and GL-version override.** This is not yet a clean, OS-owned
-GL 4.3 stack and not a GUI or Windows Blender result.
+headless GPU probe passes through the OS render node using glibc Mesa 26.3.1
+built from the OS-pinned Mesa source (GLVND vendor), with a diagnostic
+GL-version override.** The Ubuntu host Mesa 25.2.8 bridge has been replaced;
+host GLVND/system DSOs/toolchain remain, and this is not a clean GL 4.3, GUI
+or Windows Blender result.
 
 ## Pinned archive
 
@@ -71,8 +73,14 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
 - **Data image.** `scripts/stage-linux-blender.py` materializes the official
   tree under `/data/blender`, installs the probe under `/data/tests`, creates
   user directories, and builds a 4096 MiB ext4 image wrapped in GPT. The
-  retained image is 4,296,032,768 bytes (SHA-256
-  `04e3cd5d4aabba67e0250e9a47beb8f819225e14002c473d09b8d5478c418d39`).
+  retained baseline image is 4,296,032,768 bytes (SHA-256
+  `04e3cd5d4aabba67e0250e9a47beb8f819225e14002c473d09b8d5478c418d39`). The
+  glibc Mesa 26.3.1 validation used a WSL-local copy of that image after
+  overlaying the OS-source Mesa runtime; the original host-Mesa image was kept
+  as `/root/blender-data-gpt-hostmesa.img`. The overlay is reproducible with
+  `scripts/stage-linux-blender-image-glibc-mesa.sh` (see
+  [glibc-mesa.md](glibc-mesa.md)); the baseline C image still contains the
+  original host-Mesa vendor files.
 - **Linux launcher.** `tests/linux_blender_launcher.c` and
   `scripts/build-linux-blender-launcher.ps1` build a static glibc
   x86-64 `ET_EXEC` booted as `linux:smoke`. It sets a headless EGL environment,
@@ -82,11 +90,29 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
 - **glibc runtime closure.** The pinned glibc 2.39 baseline remains in boot
   modules. `scripts/stage-linux-blender-runtime.sh` builds an external DSO
   closure under `/data/blender/lib`: libstdc++, X11/xcb/system libraries, and
-  the host Ubuntu 24.04 glibc Mesa EGL stack (libEGL, libEGL_mesa, libgallium,
-  libLLVM, libdrm, libgbm, and the `virtio_gpu_dri.so` DRI driver). Blender is
-  a glibc binary; the OS's existing Mesa artifacts are mlibc-linked and cannot
-  be loaded into it. This host-Mesa bridge is a bring-up path, not a complete
-  OS userspace 3D stack.
+  the initial host Ubuntu 24.04 glibc Mesa EGL stack (libEGL, libEGL_mesa,
+  libgallium, libLLVM, libdrm, libgbm, and the `virtio_gpu_dri.so` DRI driver).
+  Blender is a glibc binary; the OS's existing Mesa artifacts are mlibc-linked
+  and cannot be loaded into it. The host Mesa bridge described here was later
+  replaced by the glibc Mesa 26.3.1 build below; the remaining host DSOs
+  (GLVND runtime, libstdc++, X11, libdrm, libexpat, libzstd) are still part of
+  the bring-up closure.
+- **OS-source glibc Mesa 26.3.1.** The pinned `third_party/mesa-26.3.1` source
+  was built with the Ubuntu 24.04 glibc 2.39 / gcc 13.3 toolchain as a
+  glibc-linked, GLVND-enabled headless virgl stack (EGL, GBM, no LLVM, no GLX).
+  `libEGL_mesa.so.0`, `libgallium-26.3.1.so`, `libgbm.so.1` and the GBM DRI
+  backend now replace the Ubuntu host Mesa 25.2.8 vendor in
+  `/data/blender/lib`; the EGL vendor JSON points at the new vendor.  Build and
+  overlay recipes are `scripts/build-mesa-glibc.sh` and
+  `scripts/stage-linux-blender-image-glibc-mesa.sh`; details are in
+  [glibc-mesa.md](glibc-mesa.md).  A non-GLVND direct `libEGL` build was
+  rejected: its EGL context reported GL 4.3/virgl via
+  `eglGetProcAddress`, but the host GLVND `libGL` returned null for
+  `glGetString`, causing Blender's `basic_string: construction from null`.
+  With the GLVND vendor and host `libEGL.so.1` both EGL and libGL paths report
+  virgl/GL 4.3.  The host GLVND runtime, glibc toolchain/dev DSOs and other
+  system libraries are still host artifacts, so this is not a self-hosted OS
+  build.
 - **Large executable loading.** The Blender executable is 174,314,752 bytes and
   its PT_LOAD total is about 198 MiB, exceeding the old 16 MiB
   `LINUX_EXEC_IMAGE_BYTES`/`ELF64_MAX_IMAGE_BYTES` limits and the 64 MiB kernel
@@ -145,7 +171,7 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
   linux-blender: blender-headless PASS
   ```
 
-  Both runs used `-cpu Westmere`, the diagnostic launcher built with
+  These earlier runs used `-cpu Westmere`, the diagnostic launcher built with
   `BLENDER_FORCE_GL43` (`MESA_GL_VERSION_OVERRIDE=4.3FC`), and the host Ubuntu
   24.04 glibc Mesa bridge in `/data/blender/lib`. The first run used the
   Wayland-only profile (`gpu-output: started provider`); the second used the
@@ -163,10 +189,30 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
   logs). Validation records:
   [Wayland provider pass](../evidence/linux-blender-headless/20261228.md) and
   [headless provider pass](../evidence/linux-blender-headless/20261228-headless-provider.md).
-- **Diagnostic GL level.** The host Mesa/guest-virgl path still exposes GL 4.2
-  (13 vertex uniform blocks vs 14 required by GL 4.3), so the current launcher
-  is built with the diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`. This must not
-  be presented as clean GL 4.3 conformance.
+- **OS-source glibc Mesa Blender pass.** After replacing the host Mesa vendor
+  with the OS-source glibc Mesa 26.3.1 GLVND stack, the headless MesaOnly
+  Blender run completed with:
+
+  ```text
+  BLENDER_GPU_RENDERER virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))
+  BLENDER_GPU_VENDOR Mesa
+  BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa 26.3.1
+  linux-blender: Blender exit status 0
+  linux-blender: blender-headless PASS
+  ```
+
+  The run used `-cpu Westmere`, the diagnostic launcher built with
+  `BLENDER_FORCE_GL43`, the headless MesaOnly profile (no compositor) and the
+  GLVND EGL path with the OS-source `libEGL_mesa.so.0` vendor.  It still emits
+  `EGL_BAD_MATCH` warnings and still requires the GL override.  Evidence:
+  `build/round56-blender-glibc-mesa-glvnd-pass.log` and
+  `build/round56-glibc-mesa-glvnd-egl-probe-pass.log`.  The earlier host-Mesa
+  passes remain in the logs above as history; the host Mesa 25.2.8 vendor is no
+  longer selected.
+- **Diagnostic GL level.** The OS-source Mesa/guest-virgl path still exposes
+  GL 4.2 (13 vertex uniform blocks vs 14 required by GL 4.3), so the current
+  launcher is built with the diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`. This
+  must not be presented as clean GL 4.3 conformance.
 
 ## Closure
 
@@ -214,17 +260,20 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 
 ## Remaining gaps
 
-1. **glibc-linked OS Mesa is still missing.** Blender runs with a host Ubuntu
-   24.04 glibc Mesa bridge staged into `/data/blender/lib`. The OS's Mesa
-   build is mlibc-linked and its GLX/libGL path is disabled. A glibc-linked
-   OS Mesa with EGL, GBM, virgl and (for Blender's direct NEEDED) libGL must
-   replace the host bridge before this is an OS userspace 3D result.
+1. **The glibc Mesa is OS-source but not self-hosted or fully OS-owned.**
+   Mesa 26.3.1 is built from the pinned OS source tree, but with the Ubuntu
+   24.04 glibc 2.39/gcc 13 toolchain, host GLVND (`libEGL.so.1`, `libGL.so.1`,
+   `libGLX.so.0`, `libGLdispatch.so.0`), libstdc++, X11, libdrm, libexpat and
+   libzstd.  A self-hosted glibc build and OS-built GLVND/system closure are
+   still required.
 2. **The probe passes only with diagnostics.** Both the Wayland-only and the
    headless MesaOnly profiles start a GPU 2D provider process; the probe
-   reports `virgl (D3D12 ...)` and exits 0, but with the host Mesa bridge,
-   `EGL_BAD_MATCH` warnings and `MESA_GL_VERSION_OVERRIDE=4.3FC`. A clean
-   pass with OS-owned glibc Mesa and without a version override is still
-   required.
+   reports `virgl (D3D12 ...)` and exits 0, but with `EGL_BAD_MATCH` warnings
+   and `MESA_GL_VERSION_OVERRIDE=4.3FC`. A clean pass without a version
+   override is still required.  The standalone EGL probe also triggers a
+   failed `MAP_SHARED|MAP_FIXED` mapping of a regular VFS file (`fd=6`, 513
+   pages, `EINVAL` in the backing stage); the final Blender pass did not print
+   that failure, but file-backed shared-mmap semantics remain incomplete.
 3. **GL 4.3 conformance.** The virgl guest still exposes 13 vertex uniform
    blocks while GL 4.3 requires 14. The current launcher uses the diagnostic
    `MESA_GL_VERSION_OVERRIDE=4.3FC`; the default clean path must expose a
@@ -238,18 +287,20 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 
 ## Next steps
 
-1. Preserve the passing diagnostic headless result, then turn it into a clean
-   acceptance: glibc-linked OS Mesa/EGL/libdrm, no host Mesa bridge and no
-   `MESA_GL_VERSION_OVERRIDE`, with a `virgl` renderer and non-zero readback.
-2. Keep regression coverage for headless render-provider startup (both Wayland
-   and no-compositor profiles), and remove the `EGL_BAD_MATCH` warnings.
+1. Self-host the glibc Mesa build and replace the remaining host GLVND,
+   libstdc++, X11 and libdrm/expat/zstd runtime pieces with OS-owned builds.
+2. Keep regression coverage for headless render-provider startup and the
+   GLVND/EGL path; remove the `EGL_BAD_MATCH` warnings and implement the
+   missing file-backed shared-mmap semantics.
 3. Fix the capset/vertex-uniform exposure or host stack so clean GL 4.3 is
    available without `MESA_GL_VERSION_OVERRIDE`.
 4. Remove the compiler/debug launcher flags and add a Blender Wayland window
    and Eevee/Workbench render after the headless gate.
 5. Keep the pinned official archive as the only target; never substitute a
    custom Blender build for acceptance.
+6. Keep the Windows Blender/Wine path separate.
 
-Blender's headless GPU probe now passes through the OS GPU driver under a
-diagnostic host-Mesa/GL-override configuration. A clean OS-owned GL 4.3 pass
-and the GPU window path are still not verified.
+Blender's headless GPU probe now passes through the OS GPU driver with the
+OS-source glibc Mesa 26.3.1 GLVND vendor and the host GLVND/system runtime.
+A self-hosted, clean GL 4.3 pass and the GPU window/Windows paths are still
+not verified.

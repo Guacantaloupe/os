@@ -17762,8 +17762,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                     (a4 & LINUX_X86_64_MAP_FIXED_NOREPLACE) \
                         ? "noreplace miss" : "failed"; \
                 pmm_stats(&used_pages, &total_pages); \
-                kprintf("linux mmap %s: stage=%s bytes=%lu hint=%lx flags=%lx pages=%lu regions=%u mapped_pages=%lu brk_pages=%lu global_pages=%lu pmm_used=%lu pmm_total=%lu errno=%ld\n", \
-                        mmap_status, mmap_stage, \
+                kprintf("linux mmap %s: stage=%s fd=%lu file=%s bytes=%lu hint=%lx flags=%lx pages=%lu regions=%u mapped_pages=%lu brk_pages=%lu global_pages=%lu pmm_used=%lu pmm_total=%lu errno=%ld\n", \
+                        mmap_status, mmap_stage, a5, \
+                        !map_file ? "anon" : \
+                        vfs_file_is_memfd(map_file) ? "memfd" : \
+                        vfs_file_is_dmabuf(map_file) ? "dmabuf" : "vfs", \
                         a2, a1, a4, pages, process->mmap_count, \
                         process->mmap_pages, process->brk_pages, \
                         vmm_user_owned_page_count(), used_pages, total_pages, \
