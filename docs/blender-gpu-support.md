@@ -1,0 +1,134 @@
+# Blender GPU target: Windows and Linux
+
+Status: **not implemented, not runnable on this OS yet.**
+
+This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
+application; it cannot be made GPU-capable by installing a Blender archive or a
+graphics library. The OS must first gain a general userspace 3D path, and the
+Windows target additionally depends on Wine/WoW64 or a much larger native Win32
+stack.
+
+## Target application
+
+- Primary target: **Blender 5.2 LTS, x86-64**.
+  - Linux: official `blender-5.2.0-linux-x64.tar.xz` (or the current 5.2 LTS
+    patch release), staged under a build directory and pinned by SHA-256.
+  - Windows: official `blender-5.2.0-windows-x64.zip`, pinned by SHA-256.
+- GPU requirement from Blender's official system requirements: OpenGL 4.3 or
+  newer, including `GL_ARB_shader_draw_parameters` and
+  `GL_ARB_clip_control`; Vulkan 1.3 is the alternative graphics backend.
+- CPU fallback is not the goal. A CPU-only Blender launch would not satisfy
+  "GPU-capable Blender".
+
+Reference:
+- https://www.blender.org/download/requirements/
+- https://ftp.blender.org/release/Blender5.2/
+
+## What must not be claimed
+
+- The existing VirtIO-GPU self-tests are **not** a userspace 3D API.
+- The query-only `gpu_3d.h` endpoint is **not** enough to run a renderer.
+- Mesa `softpipe` is not GPU acceleration.
+- A Blender window rendered through the OS's 2D compositor is not GPU-backed
+  Blender if it internally uses Mesa softpipe.
+- A Wine process that imports Wine DLLs but cannot initialize Wine's server,
+  Wayland driver and OpenGL context is not a Windows Blender result.
+- QEMU VirGL can be evidence for the VirtIO-GPU path, but it is not a real
+  hardware GPU driver claim.
+- Cycles GPU rendering is a separate back-end problem from OpenGL viewport
+  acceleration. The current OS has no CUDA, OptiX, HIP, oneAPI or Metal path.
+  Breaching Cycles GPU requires separately verified compute/backend work; it is
+  not implied by an OpenGL VirGL bring-up.
+
+## Current blockers
+
+1. **No general userspace 3D execution path.** The driver can run its own fixed
+   VIRGL tests, but it cannot create arbitrary contexts, resources or
+   execbuffers for an application. There is no render endpoint, no application
+   grant and no general command-stream pipeline.
+2. **No DRM/VirtGPU render node.** There is no `/dev/dri/renderD128`, no VirtGPU
+   ioctl handling and no per-open GEM/backing state. Mesa's virgl winsys cannot
+   initialize.
+3. **No Mesa virgl/EGL/GBM hardware path.** Mesa is built with `softpipe`; EGL
+   exists only for the software demo path. There is no shared buffer/PRIME path
+   and no verified GPU-backed Wayland EGL surface.
+4. **No Blender graphics closure.** Blender needs a full GL 4.3 implementation
+   with depth/stencil, MRT, instancing, buffer textures, shader storage, image
+   units, sync/fences and performance sufficient for its UI.
+5. **Linux runtime closure.** The dynamic Linux ABI (glibc, Wayland, EGL,
+   fonts, large library set) must be audited against the exact Blender archive.
+6. **Windows runtime is blocked.** The native Win32 path is a limited AMD64 PE
+   subset without Win32 GUI/OpenGL. Wine 11.0 W3/W4 has not produced a console
+   pass or an observed Wine window. SteamSetup is not a support claim either.
+7. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
+   Physical Intel/AMD/NVIDIA GPU support and Cycles compute stacks are separate
+   large projects.
+
+## Implementation order
+
+### B0 - General VirtIO-GPU 3D ABI (Linux first)
+
+- Generalize the driver's fixed 3D tests into an app-independent render
+  endpoint and ABI: context create/destroy, resource create/info/destroy,
+  backing MemoryObject mapping, bounded execbuffer, synchronous completion,
+  and explicit errors.
+- Add the render-endpoint role to the manifest/kernel grant and a trusted
+  in-tree client. Keep the existing 2D/3D self-test markers.
+- Acceptance: the in-tree client creates its own context/resource, submits a
+  triangle, reads it back, sends malformed requests and cleans up; the existing
+  `-VirtioGpu` and `-VirtioGpu3D` profiles still pass.
+
+### B1 - DRM/VirtGPU render node
+
+- Add the minimal `/dev/dri/renderD128` node and VirtGPU ioctl subset:
+  GETPARAM, GET_CAPS, CONTEXT_INIT, RESOURCE_CREATE/INFO, MAP + mmap,
+  EXECBUFFER, WAIT and GEM_CLOSE.
+- Acceptance: a non-Mesa Linux test opens the node, maps a resource, submits
+  the known triangle, checks pixels and exits cleanly.
+
+### B2 - Mesa virgl + EGL/GL
+
+- Build Mesa with `virgl` and a linkable libdrm, package EGL/GLES/GL, and add a
+  GL 4.3 feature query.
+- Gate on the extensions Blender requires, plus depth/stencil, MRT, fences and
+  texture/resource sharing.
+- Acceptance: a Linux EGL test reports a `virgl` renderer and renders to a
+  GPU-backed surface; no CPU/softpipe fallback is accepted for the GPU test.
+
+### B3 - Linux Blender (headless then GUI)
+
+- Stage the pinned official Linux archive in the Blender image and produce a
+  dependency closure report.
+- First launch headless: `blender --background --factory-startup` with a small
+  Python probe that reports the GPU renderer/backend. Require `virgl`, not
+  `llvmpipe`/`softpipe`.
+- Then create a Wayland Blender window, verify input, viewport drawing and a
+  simple Eevee/Workbench render.
+- Acceptance markers must identify the exact archive hash, renderer string,
+  window presentation and clean exit.
+
+### B4 - Windows Blender
+
+- Preferred route: complete Wine 11.0 W3/W4 for an x86-64 Windows prefix with
+  GPU-backed OpenGL/Vulkan, then run the pinned official Windows Blender.
+- Alternative native Win32 route requires dropping the current narrow PE
+  subset and implementing Win32 GUI, GDI/OpenGL/Vulkan, COM and the Blender
+  process/runtime closure; this is much larger and is not the recommended path.
+- Acceptance: the exact `blender.exe` hash runs under Wine (or the documented
+  native path), creates a GPU-backed window, reports a GPU renderer, and
+  completes a viewport render without falling back to software rendering.
+
+### B5 - Cycles GPU and real hardware
+
+- Cycles GPU requires a vendor compute backend and a real GPU driver or a
+  separately implemented compute stack. It is not an OpenGL/VirGL deliverable.
+- Physical GPU support, IOMMU/DMA isolation, firmware, reset/fault recovery and
+  AArch64 parity remain separate milestones.
+
+## Immediate next step
+
+The first implementation slice is **B0**, not Blender. It is the shortest path
+from the current fixed VIRGL tests to a Linux OpenGL/EGL application path and is
+also the prerequisite for any Windows GPU route.
+
+No Blender binary is currently staged or runnable on this OS.
