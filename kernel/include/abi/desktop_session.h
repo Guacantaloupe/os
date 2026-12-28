@@ -91,6 +91,13 @@ enum {
     /* Settings-only DWM light/dark appearance selection. */
     OS_DESKTOP_OP_GET_DWM_DARK = 58,
     OS_DESKTOP_OP_SET_DWM_DARK = 59,
+    /* Pointer settings: scroll scale in percent, primary button, double-click ms. */
+    OS_DESKTOP_OP_GET_SCROLL_SPEED = 60,
+    OS_DESKTOP_OP_SET_SCROLL_SPEED = 61,
+    OS_DESKTOP_OP_GET_PRIMARY_BUTTON = 62,
+    OS_DESKTOP_OP_SET_PRIMARY_BUTTON = 63,
+    OS_DESKTOP_OP_GET_DOUBLE_CLICK_TIME = 64,
+    OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME = 65,
 };
 
 enum {
@@ -258,6 +265,24 @@ enum {
 };
 
 enum {
+    OS_DESKTOP_POINTER_SCROLL_DEFAULT_PERCENT = 100,
+    OS_DESKTOP_POINTER_SCROLL_MIN_PERCENT = 50,
+    OS_DESKTOP_POINTER_SCROLL_MAX_PERCENT = 200,
+};
+
+enum {
+    OS_DESKTOP_POINTER_PRIMARY_LEFT = 0,
+    OS_DESKTOP_POINTER_PRIMARY_RIGHT = 1,
+};
+
+enum {
+    OS_DESKTOP_POINTER_DOUBLE_CLICK_DEFAULT_MS = 500,
+    OS_DESKTOP_POINTER_DOUBLE_CLICK_MIN_MS = 250,
+    OS_DESKTOP_POINTER_DOUBLE_CLICK_MAX_MS = 1000,
+    OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT = 4,
+};
+
+enum {
     OS_DESKTOP_STATUS_OK = 0,
     OS_DESKTOP_STATUS_INVALID = 1,
     OS_DESKTOP_STATUS_STALE_SNAPSHOT = 2,
@@ -418,6 +443,12 @@ enum {
  *   SET_POINTER_SPEED: data[1] = pointer motion scale in percent
  *   GET_CURSOR_SIZE: no remaining arguments
  *   SET_CURSOR_SIZE: data[1] = compositor-owned cursor size in percent
+ *   GET_SCROLL_SPEED: no remaining arguments
+ *   SET_SCROLL_SPEED: data[1] = wheel scale in percent (50..200)
+ *   GET_PRIMARY_BUTTON: no remaining arguments
+ *   SET_PRIMARY_BUTTON: data[1] = 0 left primary, 1 right primary
+ *   GET_DOUBLE_CLICK_TIME: no remaining arguments, data[1] in milliseconds
+ *   SET_DOUBLE_CLICK_TIME: data[1] = 250, 500, 750 or 1000 ms
  *   GET_WINDOW_SNAP_DISTANCE: no arguments
  *   SET_WINDOW_SNAP_DISTANCE: data[1] = capture distance in pixels, 0 disables.
  *                            Settings only. Release distance is twice capture.

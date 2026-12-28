@@ -1165,11 +1165,20 @@ function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
     Send-QmpObservedClick $port $serialLog ($settingsX + 8) ($settingsY + 8)
     Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 37)
     Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 37)
-    # Mouse is the sixth category on the third page of seven categories.
-    Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 125)
+    Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 37)
+    # Page 3 starts at category 21 (MOUSE) in the 50-category directory.
+    Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 55)
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 130)
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 171)
-    Write-Output "QMP clicked the Settings mouse controls at ($settingsX,$settingsY)."
+    Start-Sleep -Milliseconds 200
+    foreach ($settingKey in @('s', 'b', 'd')) {
+        Send-QmpEvents $port @(
+            @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = $settingKey } } },
+            @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = $settingKey } } }
+        ) "settings-pointer-extra-$settingKey"
+        Start-Sleep -Milliseconds 150
+    }
+    Write-Output "QMP clicked the Settings mouse controls and sent S/B/D at ($settingsX,$settingsY)."
 }
 function Get-QmpLauncherItemPosition([int]$width, [int]$height, [int]$count, [int]$index) {
     $bar = if ($height -lt 120) { [Math]::Min($height, 28) } elseif ($height -lt 240) { 36 } else { 48 }
@@ -3839,6 +3848,9 @@ $sdlPassed = $false
                     'Settings Wayland XKB keymap received: US-Dvorak PASS \(event=([2-9]|[1-9][0-9]+)\)')
             $settingsPointerSpeedPassed = $text.Contains(
                 'Wayland pointer speed changed to 125%') -and $text.Contains(
+                'Wayland pointer scroll speed changed to 125%') -and $text.Contains(
+                'Wayland primary pointer button changed to right') -and $text.Contains(
+                'Wayland double-click time changed to 750 ms') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {

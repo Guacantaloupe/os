@@ -132,6 +132,13 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_DECORATION_BORDER 4U
 #define WL_DEMO_TITLE_DOUBLE_CLICK_MS 500U
 #define WL_DEMO_TITLE_DOUBLE_CLICK_SLOP 4
+#define WL_DEMO_POINTER_PRIMARY_PREF_BIT 18U
+#define WL_DEMO_POINTER_SCROLL_PREF_SHIFT 19U
+#define WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT 27U
+#define WL_DEMO_POINTER_NEW_PREF_MASK \
+    ((1U << WL_DEMO_POINTER_PRIMARY_PREF_BIT) | \
+     (0xffU << WL_DEMO_POINTER_SCROLL_PREF_SHIFT) | \
+     (0x3U << WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT))
 #define WL_DEMO_DECORATION_BUTTON_WIDTH 46U
 #define WL_DEMO_DECORATION_GLYPH_SIZE 10U
 #define WL_DEMO_DECORATION_CAPTION_INACTIVE 0xff2b3038U
@@ -900,6 +907,9 @@ struct compositor_state {
     uint32_t keyboard_repeat_delay_ms;
     uint32_t pointer_speed_percent;
     uint32_t cursor_size_percent;
+    uint32_t pointer_scroll_speed_percent;
+    uint32_t pointer_primary_button;
+    uint32_t pointer_double_click_index;
     int32_t pointer_speed_remainder_x;
     int32_t pointer_speed_remainder_y;
     int pointer_settings_smoke_enabled;
@@ -17424,7 +17434,8 @@ static int desktop_settings_v7_slot_read(
         keyboard_settings_file_has_exact_size(fd) == 0 &&
         config->magic == WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC &&
         (config->version == 7U || config->version == 8U ||
-         config->version == 9U || config->version == 10U) &&
+         config->version == 9U || config->version == 10U ||
+         config->version == 11U) &&
         config->generation != 0 &&
         config->checksum == desktop_settings_v7_checksum(config) &&
         config->layout < OS_DESKTOP_KEYBOARD_LAYOUT_COUNT &&
@@ -17441,9 +17452,18 @@ static int desktop_settings_v7_slot_read(
         (config->version < 9U
             ? config->shell_preferences <= (config->version == 7U ? 1U : 3U)
             : (config->shell_preferences &
-               ~(0xff03U | (config->version >= 10U ? OS_DESKTOP_ACCENT_PREF_MASK : 0U))) == 0 &&
+               ~(0xff03U |
+                 (config->version >= 10U ? OS_DESKTOP_ACCENT_PREF_MASK : 0U) |
+                 (config->version >= 11U ? WL_DEMO_POINTER_NEW_PREF_MASK : 0U))) == 0 &&
               ((config->shell_preferences >> 8) & 0xffU) <= OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE &&
-              os_desktop_accent_from_preferences(config->shell_preferences) < OS_DESKTOP_ACCENT_COUNT);
+              os_desktop_accent_from_preferences(config->shell_preferences) < OS_DESKTOP_ACCENT_COUNT &&
+              (config->version < 11U ||
+               (((config->shell_preferences >> WL_DEMO_POINTER_SCROLL_PREF_SHIFT) & 0xffU) >=
+                    OS_DESKTOP_POINTER_SCROLL_MIN_PERCENT &&
+                ((config->shell_preferences >> WL_DEMO_POINTER_SCROLL_PREF_SHIFT) & 0xffU) <=
+                    OS_DESKTOP_POINTER_SCROLL_MAX_PERCENT &&
+                ((config->shell_preferences >> WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT) & 0x3U) <
+                    OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT)));
     for (uint32_t i = 0; valid &&
          i < WL_DEMO_MAX_SAVED_APP_PERMISSIONS; ++i) {
         const wayland_desktop_app_permission_record_t *record =
@@ -17753,6 +17773,10 @@ static int desktop_dwm_mode_store(compositor_state_t *state, int dark) {
 
 static int desktop_settings_config_load(compositor_state_t *state) {
     if (!state) return -1;
+    state->pointer_scroll_speed_percent =
+        OS_DESKTOP_POINTER_SCROLL_DEFAULT_PERCENT;
+    state->pointer_primary_button = OS_DESKTOP_POINTER_PRIMARY_LEFT;
+    state->pointer_double_click_index = 1U;
     memset(state->app_network_permissions, 0,
            sizeof(state->app_network_permissions));
     wayland_desktop_settings_config_v7_t slot_v7_a = {0};
@@ -17784,6 +17808,17 @@ static int desktop_settings_config_load(compositor_state_t *state) {
         state->desktop_accent = selected->version >= 10U
             ? os_desktop_accent_from_preferences(selected->shell_preferences)
             : OS_DESKTOP_ACCENT_BLUE;
+        if (selected->version >= 11U) {
+            state->pointer_primary_button =
+                (selected->shell_preferences >>
+                 WL_DEMO_POINTER_PRIMARY_PREF_BIT) & 1U;
+            state->pointer_scroll_speed_percent =
+                (selected->shell_preferences >>
+                 WL_DEMO_POINTER_SCROLL_PREF_SHIFT) & 0xffU;
+            state->pointer_double_click_index =
+                (selected->shell_preferences >>
+                 WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT) & 3U;
+        }
         state->desktop_settings_generation = selected->generation;
         state->desktop_settings_active_slot = active_slot;
         desktop_settings_apply_permissions(
@@ -18132,6 +18167,13 @@ static int desktop_settings_store(compositor_state_t *state,
         pointer_speed_percent > OS_DESKTOP_POINTER_SPEED_MAX_PERCENT ||
         cursor_size_percent < OS_DESKTOP_CURSOR_SIZE_MIN_PERCENT ||
         cursor_size_percent > OS_DESKTOP_CURSOR_SIZE_MAX_PERCENT ||
+        state->pointer_scroll_speed_percent <
+            OS_DESKTOP_POINTER_SCROLL_MIN_PERCENT ||
+        state->pointer_scroll_speed_percent >
+            OS_DESKTOP_POINTER_SCROLL_MAX_PERCENT ||
+        state->pointer_primary_button > OS_DESKTOP_POINTER_PRIMARY_RIGHT ||
+        state->pointer_double_click_index >=
+            OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT ||
         state->window_snap_distance > OS_DESKTOP_WINDOW_SNAP_MAX_DISTANCE ||
         state->desktop_accent >= OS_DESKTOP_ACCENT_COUNT ||
         state->desktop_settings_generation == UINT64_MAX)
@@ -18141,7 +18183,7 @@ static int desktop_settings_store(compositor_state_t *state,
     if (OS_BUILTIN_APP_COUNT > WL_DEMO_MAX_SAVED_APP_PERMISSIONS) return -1;
     wayland_desktop_settings_config_v7_t config = {
         .magic = WL_DEMO_KEYBOARD_SETTINGS_CONFIG_MAGIC,
-        .version = 10U,
+        .version = 11U,
         .generation = generation,
         .layout = layout,
         .rate_hz = rate_hz,
@@ -18151,7 +18193,13 @@ static int desktop_settings_store(compositor_state_t *state,
         .shell_preferences = (state->show_dock ? 1U : 0U) |
                         (state->dock_auto_hide ? 2U : 0U) |
                         (state->window_snap_distance << 8) |
-                        (state->desktop_accent << OS_DESKTOP_ACCENT_PREF_SHIFT),
+                        (state->desktop_accent << OS_DESKTOP_ACCENT_PREF_SHIFT) |
+                        (state->pointer_primary_button <<
+                         WL_DEMO_POINTER_PRIMARY_PREF_BIT) |
+                        (state->pointer_scroll_speed_percent <<
+                         WL_DEMO_POINTER_SCROLL_PREF_SHIFT) |
+                        (state->pointer_double_click_index <<
+                         WL_DEMO_POINTER_DOUBLE_CLICK_PREF_SHIFT),
     };
     for (uint32_t app_index = 0; app_index < OS_BUILTIN_APP_COUNT;
          ++app_index) {
@@ -18226,6 +18274,96 @@ static int keyboard_repeat_apply(compositor_state_t *state, uint32_t rate_hz,
            rate_hz, delay_ms);
     if (persistence_status != 0)
         printf("Wayland keyboard repeat could not be saved to /ext; current session updated\n");
+    fflush(stdout);
+    return 0;
+}
+
+static const uint32_t pointer_double_click_levels[
+    OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT] = {
+    OS_DESKTOP_POINTER_DOUBLE_CLICK_MIN_MS,
+    OS_DESKTOP_POINTER_DOUBLE_CLICK_DEFAULT_MS,
+    750U,
+    OS_DESKTOP_POINTER_DOUBLE_CLICK_MAX_MS,
+};
+
+static uint32_t pointer_double_click_ms(const compositor_state_t *state) {
+    if (!state ||
+        state->pointer_double_click_index >=
+            OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT)
+        return OS_DESKTOP_POINTER_DOUBLE_CLICK_DEFAULT_MS;
+    return pointer_double_click_levels[state->pointer_double_click_index];
+}
+
+static int pointer_double_click_index_for_ms(uint32_t milliseconds,
+                                             uint32_t *index_out) {
+    for (uint32_t i = 0; i <
+         OS_DESKTOP_POINTER_DOUBLE_CLICK_LEVEL_COUNT; ++i) {
+        if (pointer_double_click_levels[i] == milliseconds) {
+            if (index_out) *index_out = i;
+            return 0;
+        }
+    }
+    return -1;
+}
+
+static int pointer_scroll_speed_apply(compositor_state_t *state,
+                                      uint32_t percent) {
+    if (!state || percent < OS_DESKTOP_POINTER_SCROLL_MIN_PERCENT ||
+        percent > OS_DESKTOP_POINTER_SCROLL_MAX_PERCENT)
+        return -1;
+    int persistence_status = state->desktop_settings_persistence_enabled
+        ? desktop_settings_store(state, state->keyboard_layout,
+                                  state->keyboard_repeat_rate_hz,
+                                  state->keyboard_repeat_delay_ms,
+                                  state->pointer_speed_percent,
+                                  state->cursor_size_percent) : 0;
+    state->pointer_scroll_speed_percent = percent;
+    printf("Wayland pointer scroll speed changed to %u%%\n", percent);
+    if (persistence_status != 0)
+        printf("Wayland pointer scroll speed could not be saved to /ext; current session updated\n");
+    fflush(stdout);
+    return 0;
+}
+
+static int pointer_primary_button_apply(compositor_state_t *state,
+                                        uint32_t primary_button) {
+    if (!state || primary_button > OS_DESKTOP_POINTER_PRIMARY_RIGHT)
+        return -1;
+    int persistence_status = state->desktop_settings_persistence_enabled
+        ? desktop_settings_store(state, state->keyboard_layout,
+                                  state->keyboard_repeat_rate_hz,
+                                  state->keyboard_repeat_delay_ms,
+                                  state->pointer_speed_percent,
+                                  state->cursor_size_percent) : 0;
+    state->pointer_primary_button = primary_button;
+    printf("Wayland primary pointer button changed to %s\n",
+           primary_button == OS_DESKTOP_POINTER_PRIMARY_RIGHT
+               ? "right" : "left");
+    if (persistence_status != 0)
+        printf("Wayland primary pointer button could not be saved to /ext; current session updated\n");
+    fflush(stdout);
+    return 0;
+}
+
+static int pointer_double_click_time_apply(compositor_state_t *state,
+                                           uint32_t milliseconds) {
+    uint32_t index = 0;
+    if (!state ||
+        pointer_double_click_index_for_ms(milliseconds, &index) != 0)
+        return -1;
+    int persistence_status = state->desktop_settings_persistence_enabled
+        ? desktop_settings_store(state, state->keyboard_layout,
+                                  state->keyboard_repeat_rate_hz,
+                                  state->keyboard_repeat_delay_ms,
+                                  state->pointer_speed_percent,
+                                  state->cursor_size_percent) : 0;
+    state->pointer_double_click_index = index;
+    state->title_click_time_ms = 0;
+    state->title_click_window_id = 0;
+    state->title_press_active = 0;
+    printf("Wayland double-click time changed to %u ms\n", milliseconds);
+    if (persistence_status != 0)
+        printf("Wayland double-click time could not be saved to /ext; current session updated\n");
     fflush(stdout);
     return 0;
 }
@@ -22981,6 +23119,14 @@ static void pointer_deliver(compositor_state_t *state,
                    event->code, event->value, state->pointer_x, state->pointer_y);
             fflush(stdout);
         }
+        os_linux_input_event_t swapped_event = *event;
+        if (state->pointer_primary_button == OS_DESKTOP_POINTER_PRIMARY_RIGHT) {
+            if (swapped_event.code == OS_LINUX_MOUSE_BUTTON_LEFT)
+                swapped_event.code = OS_LINUX_MOUSE_BUTTON_RIGHT;
+            else if (swapped_event.code == OS_LINUX_MOUSE_BUTTON_RIGHT)
+                swapped_event.code = OS_LINUX_MOUSE_BUTTON_LEFT;
+        }
+        event = &swapped_event;
         if (event->value && state->wm_keyboard_move_surface)
             window_keyboard_move_end(state, 0);
         if (event->value && state->wm_keyboard_resize_surface)
@@ -23358,7 +23504,7 @@ static void pointer_deliver(compositor_state_t *state,
                         state->title_click_window_id ==
                             decorated_window->desktop_window_id &&
                         (uint32_t)(press_time - state->title_click_time_ms) <=
-                            WL_DEMO_TITLE_DOUBLE_CLICK_MS) {
+                            pointer_double_click_ms(state)) {
                         int32_t delta_x = state->pointer_x - state->title_click_x;
                         int32_t delta_y = state->pointer_y - state->title_click_y;
                         if (delta_x < 0) delta_x = -delta_x;
@@ -23673,7 +23819,9 @@ static void pointer_deliver(compositor_state_t *state,
         if (axis == UINT32_MAX) return;
         struct wl_client *owner = wl_resource_get_client(
             state->pointer_focus->wl_surface_resource);
-        wl_fixed_t value = wl_fixed_from_int(-event->value * 15);
+        int32_t scroll_scaled = event->value *
+            (int32_t)state->pointer_scroll_speed_percent;
+        wl_fixed_t value = wl_fixed_from_int(-(scroll_scaled * 15 / 100));
         for (size_t i = 0; i < WL_DEMO_MAX_INPUT_RESOURCES; ++i) {
             struct wl_resource *pointer = state->pointer_resources[i];
             if (!pointer || wl_resource_get_client(pointer) != owner)
@@ -23684,7 +23832,7 @@ static void pointer_deliver(compositor_state_t *state,
                                             WL_POINTER_AXIS_SOURCE_WHEEL);
             if (pointer_version >= WL_POINTER_AXIS_VALUE120_SINCE_VERSION) {
                 wl_pointer_send_axis_value120(pointer, axis,
-                                              -event->value * 120);
+                                              -(scroll_scaled * 120 / 100));
             } else if (pointer_version >=
                        WL_POINTER_AXIS_DISCRETE_SINCE_VERSION) {
                 wl_pointer_send_axis_discrete(pointer, axis, -event->value);
@@ -25431,6 +25579,18 @@ notification_post_done:     ;
                        request.data[1] == 0 && request.data[2] == 0) {
                 reply.data[0] = OS_DESKTOP_STATUS_OK;
                 reply.data[1] = state->cursor_size_percent;
+            } else if (operation == OS_DESKTOP_OP_GET_SCROLL_SPEED &&
+                       request.data[1] == 0 && request.data[2] == 0) {
+                reply.data[0] = OS_DESKTOP_STATUS_OK;
+                reply.data[1] = state->pointer_scroll_speed_percent;
+            } else if (operation == OS_DESKTOP_OP_GET_PRIMARY_BUTTON &&
+                       request.data[1] == 0 && request.data[2] == 0) {
+                reply.data[0] = OS_DESKTOP_STATUS_OK;
+                reply.data[1] = state->pointer_primary_button;
+            } else if (operation == OS_DESKTOP_OP_GET_DOUBLE_CLICK_TIME &&
+                       request.data[1] == 0 && request.data[2] == 0) {
+                reply.data[0] = OS_DESKTOP_STATUS_OK;
+                reply.data[1] = pointer_double_click_ms(state);
             } else if (operation == OS_DESKTOP_OP_GET_LAST_APP_STATUS &&
                        request.data[1] == 0 && request.data[2] == 0) {
                 if (!state->last_launched_app_instance_id) {
@@ -25493,6 +25653,46 @@ notification_post_done:     ;
                 } else {
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = state->cursor_size_percent;
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_SCROLL_SPEED) {
+                if (request.data[2] != 0 || request.data[1] <
+                        OS_DESKTOP_POINTER_SCROLL_MIN_PERCENT ||
+                    request.data[1] >
+                        OS_DESKTOP_POINTER_SCROLL_MAX_PERCENT) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (pointer_scroll_speed_apply(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->pointer_scroll_speed_percent;
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_PRIMARY_BUTTON) {
+                if (request.data[2] != 0 || request.data[1] >
+                        OS_DESKTOP_POINTER_PRIMARY_RIGHT) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (pointer_primary_button_apply(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->pointer_primary_button;
+                }
+            } else if (operation == OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME) {
+                if (request.data[2] != 0 ||
+                    pointer_double_click_index_for_ms(
+                        (uint32_t)request.data[1], NULL) != 0 ||
+                    request.data[1] <
+                        OS_DESKTOP_POINTER_DOUBLE_CLICK_MIN_MS ||
+                    request.data[1] >
+                        OS_DESKTOP_POINTER_DOUBLE_CLICK_MAX_MS) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (pointer_double_click_time_apply(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = pointer_double_click_ms(state);
                 }
             } else if (operation == OS_DESKTOP_OP_SWITCH_WORKSPACE) {
                 if (request.data[1] != state->desktop_generation) {
