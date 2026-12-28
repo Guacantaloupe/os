@@ -159,8 +159,9 @@ typedef struct {
     ENTRY(OS_APP_ENTRY_TEXT_VIEWER, "org.os.system.text-viewer", \
           "Text Viewer", "user:os-wayland-welcome", NULL, \
           "/system/apps/text-viewer", "os-text-viewer", \
-          OS_APP_RUNTIME_LINUX_ELF, 0, os_text_viewer_actions, 1U, \
-          os_text_viewer_data_types, 1U, NULL, 0U) \
+          OS_APP_RUNTIME_LINUX_ELF, OS_APP_CAPABILITY_APPEARANCE_READ, \
+          os_text_viewer_actions, 1U, os_text_viewer_data_types, 1U, \
+          NULL, 0U) \
     ENTRY(OS_APP_ENTRY_FILE_MANAGER, "org.os.system.file-manager", \
           "File Manager", "user:os-wayland-welcome", NULL, \
           "/system/apps/file-manager", "os-file-manager", \
@@ -192,7 +193,8 @@ typedef struct {
           NULL, 0U, NULL, 0U, NULL, 0U) \
     ENTRY(OS_APP_ENTRY_IMAGE_VIEWER, "org.os.system.image-viewer", "Image Viewer", \
           "user:os-wayland-welcome", NULL, "/system/apps/image-viewer", \
-          "os-image-viewer", OS_APP_RUNTIME_LINUX_ELF, 0, \
+          "os-image-viewer", OS_APP_RUNTIME_LINUX_ELF, \
+          OS_APP_CAPABILITY_APPEARANCE_READ, \
           os_image_viewer_actions, 1U, os_image_viewer_data_types, 1U, NULL, 0U)
 
 static const os_app_action_v1_t os_text_viewer_actions[] = {

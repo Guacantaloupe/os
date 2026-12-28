@@ -1625,8 +1625,10 @@ static int app_manager_launch_entry(app_manager_state_t *state,
           app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
           app->capability_flags != OS_APP_CAPABILITY_TIME_FORMAT_READ)) ||
         ((app->capability_flags & OS_APP_CAPABILITY_APPEARANCE_READ) &&
-         (app->entry_id != OS_APP_ENTRY_CLIPBOARD_EXAMPLE ||
-          app->runtime != OS_APP_RUNTIME_LINUX_ELF)) ||
+         (app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
+          (app->entry_id != OS_APP_ENTRY_CLIPBOARD_EXAMPLE &&
+           app->entry_id != OS_APP_ENTRY_TEXT_VIEWER &&
+           app->entry_id != OS_APP_ENTRY_IMAGE_VIEWER))) ||
         (app->runtime != OS_APP_RUNTIME_LINUX_ELF &&
          app->runtime != OS_APP_RUNTIME_OS_NATIVE_ELF) ||
         (((app->capability_flags | requested_app_permissions) &
@@ -1649,7 +1651,8 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         (data_cap_handle >= 0 &&
          (!data_object ||
           app->runtime != OS_APP_RUNTIME_LINUX_ELF ||
-          app->capability_flags != 0 || requested_app_permissions != 0 ||
+          (app->capability_flags & ~OS_APP_CAPABILITY_APPEARANCE_READ) != 0 ||
+          requested_app_permissions != 0 ||
           data_bytes == 0 ||
           data_bytes > app_manager_data_limit(app, data_type_index))))
         return -1;
@@ -1694,6 +1697,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     uint64_t argc = 1;
     int settings_installer = app->entry_id == OS_APP_ENTRY_SETTINGS &&
         app->runtime == OS_APP_RUNTIME_LINUX_ELF;
+    int data_handler = data_cap_handle >= 0;
     /* The immutable Task Manager receives the dedicated process metrics
      * endpoint; no other application can inherit it from this launch. */
     int task_manager_metrics =
@@ -1711,7 +1715,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         (uint32_t)((app->capability_flags &
                     OS_APP_CAPABILITY_TIME_FORMAT_READ) != 0) +
         (uint32_t)((app->capability_flags &
-                    OS_APP_CAPABILITY_APPEARANCE_READ) != 0);
+                    OS_APP_CAPABILITY_APPEARANCE_READ) != 0 && !data_handler);
     if (app->capability_flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
         argv[argc++] = "--driver-control-endpoint=0";
     if (app->capability_flags & OS_APP_CAPABILITY_DESKTOP_CONTROL)
@@ -1721,7 +1725,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     if (app->capability_flags & OS_APP_CAPABILITY_TIME_FORMAT_READ)
         argv[argc++] = "--time-format-endpoint=0";
     if (app->capability_flags & OS_APP_CAPABILITY_APPEARANCE_READ) {
-        appearance_handle = base_capability_count - 1U;
+        appearance_handle = data_handler ? 1U : base_capability_count - 1U;
         if (app_manager_format_cap_argument(
                 appearance_arg, sizeof(appearance_arg),
                 "--appearance-endpoint=", appearance_handle) != 0 ||
@@ -1960,7 +1964,7 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             CAP_READ | CAP_WRITE);
         configured = time_format_handle == next_cap_handle++;
     }
-    if (configured &&
+    if (configured && !data_handler &&
         (app->capability_flags & OS_APP_CAPABILITY_APPEARANCE_READ)) {
         int appearance_handle_installed = cap_install(
             process, OBJ_ENDPOINT, state->desktop_session_endpoint,
@@ -2091,11 +2095,22 @@ static int app_manager_launch_entry(app_manager_state_t *state,
         if (configured) {
             int destination_handle = cap_transfer(manager, process,
                 data_cap_handle, CAP_READ | CAP_GRANT, 1);
-            /* Data handlers are launched without other capabilities. */
+            /* The data capability is installed at handle 0; a data handler
+             * may additionally receive only an appearance endpoint at
+             * handle 1. */
             configured = destination_handle == 0 &&
                 cap_revoke(process, destination_handle, CAP_GRANT) == 0;
         }
         sched_unlock();
+    }
+    if (configured && data_handler &&
+        (app->capability_flags & OS_APP_CAPABILITY_APPEARANCE_READ)) {
+        int appearance_handle_installed = cap_install(
+            process, OBJ_ENDPOINT, state->desktop_session_endpoint,
+            CAP_READ | CAP_WRITE);
+        configured = appearance_handle_installed == (int)appearance_handle &&
+                     appearance_handle_installed == 1;
+        if (configured) next_cap_handle = 2;
     }
     if (!configured) {
         app_manager_abort_process(process);

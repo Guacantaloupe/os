@@ -19,7 +19,10 @@ The system File Manager opens the persistent `/data/home` directory when an OS d
   place to navigate there, or use Alt+Home to return to Home. Alt+Left and
   Alt+Right traverse the directory history. Narrow windows retain the compact
   layout.
-- Select **ACT**, press **M**, or right-click an item to open the actions menu.
+- Select **ACT**, press **M**, or right-click an item or empty file area to
+  open the actions menu. The menu is a Fluent 2 flyout anchored at the pointer,
+  with hover rows and a separator before Properties; Escape or a click outside
+  closes it.
 - Create a folder or an empty file, rename the selected item, or move it to Trash. Enter confirms and Escape cancels. F2 renames and Delete opens the confirmation.
 - The actions menu accepts keys 1 through 9. Name editing supports typing and Backspace.
 - Select **P PROPERTIES** on the actions menu's bottom row or press **P** to open a

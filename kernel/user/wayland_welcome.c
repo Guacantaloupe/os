@@ -399,6 +399,8 @@ struct welcome_app {
     uint8_t file_sort_mode;
     uint8_t file_show_hidden;
     uint32_t file_manager_action;
+    int32_t file_menu_anchor_x;
+    int32_t file_menu_anchor_y;
     desktop_file_properties_t file_properties;
     char file_manager_edit[256];
     size_t file_manager_edit_length;
@@ -1899,6 +1901,9 @@ static void welcome_file_manager_close_action(welcome_app_t *app) {
     if (!app) return;
     if (app->file_manager_action == FILE_ACTION_PROPERTIES) {
         printf("File Manager: properties closed\n");
+        fflush(stdout);
+    } else if (app->file_manager_action == FILE_ACTION_MENU) {
+        puts("File Manager: context menu closed");
         fflush(stdout);
     }
     app->file_manager_action = FILE_ACTION_NONE;
@@ -7130,6 +7135,129 @@ static os_fluent2_palette_t welcome_ui_palette(const welcome_app_t *app) {
     return os_fluent2_palette(welcome_light_mode(app) ? 0 : 1);
 }
 
+#define FILE_MENU_WIDTH 204U
+#define FILE_MENU_ROW_HEIGHT 12U
+#define FILE_MENU_PADDING 4U
+
+static uint32_t welcome_file_manager_menu_action_count(
+    const welcome_app_t *app) {
+    return welcome_file_manager_in_trash(app) ? 2U : 9U;
+}
+
+static uint32_t welcome_file_manager_menu_row_count(
+    const welcome_app_t *app) {
+    return welcome_file_manager_menu_action_count(app) + 1U;
+}
+
+static const char *welcome_file_manager_menu_label(
+    const welcome_app_t *app, uint32_t row) {
+    static const char *const normal[] = {
+        "NEW FOLDER", "NEW FILE", "RENAME", "MOVE TO TRASH", "COPY",
+        "CUT", "PASTE", "OPEN TRASH", "COMPRESS TO ZIP", "PROPERTIES",
+    };
+    static const char *const trash[] = {
+        "RESTORE", "DELETE PERMANENTLY", "PROPERTIES",
+    };
+    uint32_t actions = welcome_file_manager_menu_action_count(app);
+    if (row < actions)
+        return welcome_file_manager_in_trash(app) ? trash[row] : normal[row];
+    return "PROPERTIES";
+}
+
+static void welcome_file_manager_menu_geometry(const welcome_app_t *app,
+                                                int32_t *x, int32_t *y,
+                                                uint32_t *width,
+                                                uint32_t *height) {
+    uint32_t rows = welcome_file_manager_menu_row_count(app);
+    uint32_t w = FILE_MENU_WIDTH;
+    uint32_t h = FILE_MENU_PADDING * 2U + rows * FILE_MENU_ROW_HEIGHT;
+    int32_t ax = app->file_menu_anchor_x;
+    int32_t ay = app->file_menu_anchor_y;
+    if (ax < 0 || ay < 0) {
+        ax = (int32_t)(WINDOW_WIDTH - w) / 2;
+        ay = (int32_t)(WINDOW_HEIGHT - h) / 2;
+    }
+    if (ax + (int32_t)w + 4 > (int32_t)WINDOW_WIDTH)
+        ax = (int32_t)WINDOW_WIDTH - (int32_t)w - 4;
+    if (ax < 4) ax = 4;
+    if (ay + (int32_t)h + 4 > (int32_t)WINDOW_HEIGHT)
+        ay = (int32_t)WINDOW_HEIGHT - (int32_t)h - 4;
+    if (ay < 4) ay = 4;
+    *x = ax;
+    *y = ay;
+    *width = w;
+    *height = h;
+}
+
+static void welcome_draw_fluent2_file_manager_menu(welcome_app_t *app) {
+    if (!app || !app->file_manager_mode || app->archive_mode ||
+        app->file_manager_action != FILE_ACTION_MENU || !app->buffer ||
+        !app->buffer->pixels || !app->width || !app->height)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
+    int32_t mx, my;
+    uint32_t mw, mh;
+    welcome_file_manager_menu_geometry(app, &mx, &my, &mw, &mh);
+    int32_t px = -1, py = -1;
+    if (app->pointer_x >= 0 && app->pointer_y >= 0) {
+        px = app->width
+            ? (int32_t)(((int64_t)app->pointer_x * WINDOW_WIDTH) /
+                        app->width)
+            : app->pointer_x;
+        py = app->height
+            ? (int32_t)(((int64_t)app->pointer_y * WINDOW_HEIGHT) /
+                        app->height)
+            : app->pointer_y;
+    }
+    int32_t panel_x0 = (int32_t)welcome_scale_x(app, (uint32_t)mx);
+    int32_t panel_y0 = (int32_t)welcome_scale_y(app, (uint32_t)my);
+    int32_t panel_x1 = (int32_t)welcome_scale_x(
+        app, (uint32_t)(mx + (int32_t)mw));
+    int32_t panel_y1 = (int32_t)welcome_scale_y(
+        app, (uint32_t)(my + (int32_t)mh));
+    if (panel_x1 <= panel_x0 || panel_y1 <= panel_y0) return;
+    os_fluent2_menu_flyout(&canvas, &palette, panel_x0, panel_y0,
+                           (uint32_t)(panel_x1 - panel_x0),
+                           (uint32_t)(panel_y1 - panel_y0));
+    uint32_t rows = welcome_file_manager_menu_row_count(app);
+    for (uint32_t row = 0; row < rows; ++row) {
+        int32_t x0d = mx + (int32_t)FILE_MENU_PADDING;
+        int32_t y0d = my + (int32_t)FILE_MENU_PADDING +
+                      (int32_t)(row * FILE_MENU_ROW_HEIGHT);
+        int32_t x1d = mx + (int32_t)mw - (int32_t)FILE_MENU_PADDING;
+        int32_t y1d = y0d + (int32_t)FILE_MENU_ROW_HEIGHT;
+        int hovered = px >= x0d && px < x1d && py >= y0d && py < y1d;
+        int32_t x0 = (int32_t)welcome_scale_x(app, (uint32_t)x0d);
+        int32_t y0 = (int32_t)welcome_scale_y(app, (uint32_t)y0d);
+        int32_t x1 = (int32_t)welcome_scale_x(app, (uint32_t)x1d);
+        int32_t y1 = (int32_t)welcome_scale_y(app, (uint32_t)y1d);
+        if (x1 <= x0 || y1 <= y0) continue;
+        os_fluent2_menu_item(&canvas, &palette, x0, y0,
+                             (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                             hovered ? OS_FLUENT2_LIST_ITEM_HOVER
+                                     : OS_FLUENT2_LIST_ITEM_REST);
+    }
+    uint32_t action_rows = welcome_file_manager_menu_action_count(app);
+    int32_t separator_y = my + (int32_t)FILE_MENU_PADDING +
+        (int32_t)(action_rows * FILE_MENU_ROW_HEIGHT) - 1;
+    if (mw > 16U) {
+        int32_t sep_x0 = (int32_t)welcome_scale_x(app, (uint32_t)(mx + 8));
+        int32_t sep_x1 = (int32_t)welcome_scale_x(
+            app, (uint32_t)(mx + (int32_t)mw - 8));
+        int32_t sep_y = (int32_t)welcome_scale_y(
+            app, (uint32_t)separator_y);
+        if (sep_x1 > sep_x0)
+            os_fluent2_fill_rect(&canvas, sep_x0, sep_y,
+                                 (uint32_t)(sep_x1 - sep_x0), 1U,
+                                 palette.stroke_subtle);
+    }
+}
+
 static void welcome_draw_text(welcome_app_t *app, const char *text,
                               uint32_t x, uint32_t y, uint32_t color) {
     if (!app || !app->buffer || !app->buffer->pixels) return;
@@ -8050,6 +8178,7 @@ static void welcome_paint(welcome_app_t *app) {
     welcome_draw_fluent2_datetime_combo(app);
     welcome_draw_fluent2_dock_buttons(app);
     welcome_draw_fluent2_system_ram_ring(app);
+    welcome_draw_fluent2_file_manager_menu(app);
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
@@ -9061,20 +9190,23 @@ static void welcome_paint(welcome_app_t *app) {
         }
         if (app->file_manager_action && !app->archive_mode) {
             if (app->file_manager_action == FILE_ACTION_MENU) {
-                const char *items[] = {"1  NEW FOLDER", "2  NEW EMPTY FILE",
-                    "3  RENAME SELECTED", "4  MOVE TO TRASH", "5  COPY SELECTED",
-                    "6  CUT SELECTED", "7  PASTE HERE", "8  OPEN TRASH",
-                    "9  COMPRESS TO ZIP"};
-                const char *trash_items[] = {"1  RESTORE SELECTED", "2  DELETE PERMANENTLY"};
-                int in_trash = welcome_file_manager_in_trash(app);
-                for (uint32_t i = 0; i < (in_trash ? 2U : 9U); ++i)
-                    welcome_draw_text(app, in_trash ? trash_items[i] : items[i],
-                        welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 62U + i * 10U), OS_FLUENT2_DARK_TEXT);
-                welcome_draw_text(app, "CANCEL", welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 157U), OS_FLUENT2_DARK_TEXT_TERTIARY);
-                welcome_draw_text(app, "P PROPERTIES", welcome_scale_x(app, 160U),
-                                  welcome_scale_y(app, 157U), OS_FLUENT2_DARK_TEXT);
+                int32_t mx, my;
+                uint32_t mw, mh;
+                welcome_file_manager_menu_geometry(app, &mx, &my, &mw, &mh);
+                (void)mw;
+                (void)mh;
+                uint32_t rows = welcome_file_manager_menu_row_count(app);
+                for (uint32_t row = 0; row < rows; ++row)
+                    welcome_draw_text(app,
+                        welcome_file_manager_menu_label(app, row),
+                        welcome_scale_x(app,
+                            (uint32_t)(mx + 10)),
+                        welcome_scale_y(app,
+                            (uint32_t)(my + (int32_t)FILE_MENU_PADDING +
+                                       (int32_t)(row * FILE_MENU_ROW_HEIGHT) +
+                                       2)),
+                        row + 1U == rows ? OS_FLUENT2_DARK_TEXT_TERTIARY
+                                        : OS_FLUENT2_DARK_TEXT);
             } else if (app->file_manager_action == FILE_ACTION_PROPERTIES) {
                 char line[384];
                 welcome_draw_text(app, "PROPERTIES", welcome_scale_x(app, 24U),
@@ -9681,6 +9813,8 @@ static void pointer_motion(void *data, struct wl_pointer *pointer,
     welcome_app_t *app = data;
     app->pointer_x = wl_fixed_to_int(x);
     app->pointer_y = wl_fixed_to_int(y);
+    if (app->file_manager_mode && app->file_manager_action == FILE_ACTION_MENU)
+        welcome_present(app);
 }
 
 static void pointer_button(void *data, struct wl_pointer *pointer,
@@ -9813,8 +9947,14 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             if (!os_file_selection_contains(&app->file_selection, index))
                 welcome_file_manager_select(app, index, 0, 0);
             else app->file_selection.focus = (int32_t)index;
-            welcome_file_manager_begin_action(app, FILE_ACTION_MENU);
+        } else {
+            os_file_selection_clear(&app->file_selection);
         }
+        app->file_menu_anchor_x = design_x;
+        app->file_menu_anchor_y = design_y;
+        welcome_file_manager_begin_action(app, FILE_ACTION_MENU);
+        puts("File Manager: context menu opened");
+        fflush(stdout);
         welcome_present(app);
         return;
     }
@@ -9841,22 +9981,34 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
                 welcome_present(app);
                 return;
             }
-            if (app->file_manager_action == FILE_ACTION_MENU &&
-                design_x >= 20 && design_x < 300) {
-                if (design_y >= 60 && design_y < 150) {
-                    uint32_t row = (uint32_t)(design_y - 60) / 10U;
-                    if (welcome_file_manager_in_trash(app)) {
-                        if (row < 2U) welcome_file_manager_begin_action(app,
-                            row ? FILE_ACTION_DELETE : FILE_ACTION_RESTORE);
-                    } else if (row < 9U) {
-                        welcome_file_manager_begin_action(app, row == 8U
-                            ? FILE_ACTION_COMPRESS : FILE_ACTION_NEW_FOLDER + row);
+            if (app->file_manager_action == FILE_ACTION_MENU) {
+                int32_t mx, my;
+                uint32_t mw, mh;
+                welcome_file_manager_menu_geometry(app, &mx, &my, &mw, &mh);
+                if (design_x >= mx && design_x < mx + (int32_t)mw &&
+                    design_y >= my && design_y < my + (int32_t)mh) {
+                    uint32_t actions =
+                        welcome_file_manager_menu_action_count(app);
+                    if (design_y >= my + (int32_t)FILE_MENU_PADDING) {
+                        uint32_t row = (uint32_t)(
+                            design_y - my - (int32_t)FILE_MENU_PADDING) /
+                            FILE_MENU_ROW_HEIGHT;
+                        if (row < actions) {
+                            if (welcome_file_manager_in_trash(app))
+                                welcome_file_manager_begin_action(app,
+                                    row ? FILE_ACTION_DELETE
+                                        : FILE_ACTION_RESTORE);
+                            else
+                                welcome_file_manager_begin_action(app,
+                                    row == 8U ? FILE_ACTION_COMPRESS
+                                              : FILE_ACTION_NEW_FOLDER + row);
+                        } else if (row == actions) {
+                            welcome_file_manager_begin_action(
+                                app, FILE_ACTION_PROPERTIES);
+                        }
                     }
-                } else if (design_y >= 154 && design_y < 166) {
-                    if (design_x >= 160 && design_x < 300)
-                        welcome_file_manager_begin_action(app, FILE_ACTION_PROPERTIES);
-                    else
-                        app->file_manager_action = FILE_ACTION_NONE;
+                } else {
+                    app->file_manager_action = FILE_ACTION_NONE;
                 }
             } else if (design_y >= 112 && design_y < 141) {
                 if (design_x >= 20 && design_x < 152)
@@ -12033,6 +12185,8 @@ static void welcome_cleanup(welcome_app_t *app) {
 
 int main(int argc, char **argv) {
     welcome_app_t app = {0};
+    app.file_menu_anchor_x = -1;
+    app.file_menu_anchor_y = -1;
     app.file_clipboard_read_fd = -1;
     app.desktop_endpoint_handle = -1;
     app.time_format_endpoint_handle = -1;

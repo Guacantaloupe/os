@@ -40,29 +40,34 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   Dock hover tooltip uses the Tooltip control under the Fluent 2 theme, the
   File Manager path/search field uses the TextBox chrome when not editing
   (the existing selection highlight is preserved while editing), and the
-  Settings Clock Format control uses the ComboBox chrome, and the System
-  Hardware Info page uses the ProgressRing for RAM usage. Other pages and apps
-  are still pending.
+  Settings Clock Format control uses the ComboBox chrome, the System Hardware
+  Info page uses the ProgressRing for RAM usage, and File Manager's right-click
+  actions menu uses a pointer-anchored MenuFlyout with hover rows. Other pages
+  and apps are still pending.
 - Host test: `scripts/test-fluent2-theme-host.ps1` and
   `scripts/test-fluent2-controls-host.ps1`.
 - Built-in apps with a Desktop Session endpoint can read `GET_DWM_DARK`; SET
   remains Settings-only. Settings, File Manager, Task Manager, Terminal,
-  Notification Center and Clock remap their palette/backgrounds to the light
-  tokens when Light is selected and choose light or dark text per label from
-  its current background. Clock reaches the same Desktop Session endpoint
-  through its time-format handle; Clipboard Example receives a narrow
+  Notification Center, Clock, Text/Image Viewer and Clipboard Example remap
+  their palette/backgrounds to the light tokens when Light is selected and
+  choose light or dark text per label from its current background. Clock
+  reaches the same Desktop Session endpoint through its time-format handle;
+  Text/Image Viewer and Clipboard Example receive a narrow
   `OS_APP_CAPABILITY_APPEARANCE_READ` handle (`--appearance-endpoint=`) and
-  catalog generation 15. Text/Image Viewer and system chrome still use the
-  dark palette.
+  catalog generation 15. For data handlers, the data capability stays at
+  handle 0 and the appearance endpoint is installed at handle 1. System chrome
+  still uses the dark palette.
 - QEMU Settings acceptance selects the Fluent 2 window theme and Light mode,
   requires `Settings: DWM window theme changed to fluent2`, and verifies
   `Wayland app: light palette active (Settings)`, `(File Manager)`, `(Clock)`
-  and `(Clipboard Example)`.
+  and `(Clipboard Example)`. The Image Viewer handoff acceptance also observes
+  `(Image Viewer)`, and the File Manager acceptance verifies
+  `File Manager: context menu opened` / `closed` for a right-click.
 
 ## Not yet implemented
 
-- light mode for apps without a Desktop Session endpoint and for system
-  chrome; Text/Image Viewer and window chrome still use the dark palette
+- light mode for system chrome; built-in app content now follows the selected
+  light/dark mode, but window chrome and the Dock still use the dark palette
 - integration of the control library beyond the current Settings and File Manager controls
 - full ListView behavior and the remaining Fluent 2 control families;
   TextBox/ComboBox/ListItem/Tooltip/InfoBar/MenuFlyout/NavigationView currently
