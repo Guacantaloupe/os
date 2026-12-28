@@ -43,6 +43,7 @@ void *memset(void *destination, int value, u64 length) {
 #define GPU_DMA_VIRT 0x20000000ULL
 #define GPU_FRAME_SOURCE_VIRT 0x30000000ULL
 #define GPU_PAGE_SIZE 4096ULL
+#define GPU_CAPSET_BLOB_MAX 2048U
 #define GPU_MMIO_PAGES 4ULL
 #define GPU_CONTROL_BAR 4U
 #define GPU_DMA_PAGES 4096ULL
@@ -483,12 +484,14 @@ typedef struct {
     u32 capset_blob_valid;
     u32 capset_blob_size;
     u32 capset_blob_checksum;
+    u8 capset_blob[GPU_CAPSET_BLOB_MAX];
     u32 capset2_id;
     u32 capset2_version;
     u32 capset2_max_size;
     u32 capset2_blob_valid;
     u32 capset2_blob_size;
     u32 capset2_blob_checksum;
+    u8 capset2_blob[GPU_CAPSET_BLOB_MAX];
     u32 pending_3d_cleanup;
     u32 pending_3d_context_cleanup;
     u32 pending_3d_init;
@@ -1442,11 +1445,15 @@ static void virtio_query_capset_blob(void) {
     u32 checksum = virtio_capset_checksum(blob, blob_size);
     gpu.capset_blob_size = blob_size;
     gpu.capset_blob_checksum = checksum;
+    for (u32 i = 0; i < blob_size; ++i)
+        gpu.capset_blob[i] = blob[i];
     gpu.capset_blob_valid = 1U;
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset blob bytes",
              blob_size);
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset blob checksum",
              checksum);
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset blob retained",
+             gpu.capset_blob_size);
 }
 
 static void virtio_query_capset2_blob(void) {
@@ -1490,11 +1497,15 @@ static void virtio_query_capset2_blob(void) {
     u32 checksum = virtio_capset_checksum(blob, blob_size);
     gpu.capset2_blob_size = blob_size;
     gpu.capset2_blob_checksum = checksum;
+    for (u32 i = 0; i < blob_size; ++i)
+        gpu.capset2_blob[i] = blob[i];
     gpu.capset2_blob_valid = 1U;
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset 2 blob bytes",
              blob_size);
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset 2 blob checksum",
              checksum);
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset 2 blob retained",
+             gpu.capset2_blob_size);
 }
 
 static int virtio_reserve_3d_test_buffers(void) {

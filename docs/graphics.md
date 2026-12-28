@@ -50,7 +50,12 @@ verified. There is still no general draw/shader pipeline or userspace API.
 Both offered capsets are enumerated: VIRGL (id 1, version 1, 308 bytes) and
 VIRGL2 (id 2, version 2, 1408 bytes). The driver now fetches both VIRGL and
 VIRGL2 capset blobs with `GPU_CMD_GET_CAPSET` and validates their response
-lengths and FNV-1a checksums (308 and 1408 bytes in the QEMU run). The indexed draw path uses a 32-bit
+lengths and FNV-1a checksums (308 and 1408 bytes in the QEMU run). Both
+validated blobs are now retained in driver memory for a future bounded
+`CAPSET_BLOB` copy. `kernel/include/abi/gpu_3d.h` defines the first query-only
+GPU 3D ABI slice (INFO, CAPSET_INFO, CAPSET_BLOB) with a host packing test; the
+driver does not yet serve a render endpoint or expose these operations to
+applications. The indexed draw path uses a 32-bit
 index buffer (index type 4); 16-bit indices were verified earlier. The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green
 mip 1 and all sampled pixels read back green. The vertex shader also reads

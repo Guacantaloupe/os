@@ -6,6 +6,11 @@ the only change made by the audit. The uncommitted Fluent 2 work in the tree
 related files) is unrelated and must not be reverted or overwritten while landing
 any stage below.
 
+> Follow-up: `kernel/include/abi/gpu_3d.h` now defines the query-only first
+> slice (INFO/CAPSET_INFO/CAPSET_BLOB) and the driver retains both validated
+> capset blobs. The render endpoint, capability delivery and execution
+> operations described below are still open.
+
 ## 0. Short version
 
 The current 3D code is a **driver-internal test suite**, not an API. The driver
