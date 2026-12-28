@@ -1,6 +1,10 @@
 # Blender GPU target: Windows and Linux
 
 Status: **not implemented, not runnable on this OS yet.**
+The first general-3D ABI descriptors (context, resource, attach, resource
+info, execbuffer and fence/session labels) are defined and host-tested, but
+there is no render endpoint, driver execution path, DRM node or Mesa virgl
+implementation behind them yet.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
 application; it cannot be made GPU-capable by installing a Blender archive or a

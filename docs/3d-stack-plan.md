@@ -9,9 +9,12 @@ any stage below.
 > Follow-up: `kernel/include/abi/gpu_3d.h` now defines the query-only first
 > slice (INFO/CAPSET_INFO/CAPSET_BLOB), the driver retains both validated
 > capset blobs, and the existing private endpoint answers INFO/CAPSET_INFO plus
-> CAPSET_BLOB with a startup self-test. The separate render endpoint,
-> application capability delivery and execution operations described below are
-> still open.
+> CAPSET_BLOB with a startup self-test. The generic context/resource/attach/
+> execbuffer/fence/session-close ABI is now defined in `gpu_3d.h` with
+> fixed-size descriptors and host validation tests. The separate render
+> endpoint, application capability delivery, driver execution handlers and
+> the DRM/VirtGPU node described below are still open; the driver does not yet
+> advertise the new feature bits or execute these operations.
 
 ## 0. Short version
 
