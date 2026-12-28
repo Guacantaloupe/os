@@ -483,6 +483,12 @@ typedef struct {
     u32 capset_blob_valid;
     u32 capset_blob_size;
     u32 capset_blob_checksum;
+    u32 capset2_id;
+    u32 capset2_version;
+    u32 capset2_max_size;
+    u32 capset2_blob_valid;
+    u32 capset2_blob_size;
+    u32 capset2_blob_checksum;
     u32 pending_3d_cleanup;
     u32 pending_3d_context_cleanup;
     u32 pending_3d_init;
@@ -1374,6 +1380,11 @@ static void virtio_query_capsets(void) {
             gpu.capset_version = response.capset_max_version;
             gpu.capset_max_size = response.capset_max_size;
         }
+        if (response.capset_id == 2U) {
+            gpu.capset2_id = response.capset_id;
+            gpu.capset2_version = response.capset_max_version;
+            gpu.capset2_max_size = response.capset_max_size;
+        }
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capset index", i);
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capset id",
                  response.capset_id);
@@ -1382,6 +1393,15 @@ static void virtio_query_capsets(void) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: capset max size",
                  response.capset_max_size);
     }
+}
+
+static u32 virtio_capset_checksum(const u8 *blob, u32 blob_size) {
+    u32 checksum = 2166136261U;
+    for (u32 i = 0; i < blob_size; ++i) {
+        checksum ^= blob[i];
+        checksum *= 16777619U;
+    }
+    return checksum;
 }
 
 static void virtio_query_capset_blob(void) {
@@ -1418,18 +1438,62 @@ static void virtio_query_capset_blob(void) {
                  (u64)"virtio-gpu: 3D capset blob size invalid", blob_size);
         return;
     }
-    u32 checksum = 2166136261U;
     const u8 *blob = gpu_capset_response + sizeof(gpu_ctrl_header_t);
-    for (u32 i = 0; i < blob_size; ++i) {
-        checksum ^= blob[i];
-        checksum *= 16777619U;
-    }
+    u32 checksum = virtio_capset_checksum(blob, blob_size);
     gpu.capset_blob_size = blob_size;
     gpu.capset_blob_checksum = checksum;
     gpu.capset_blob_valid = 1U;
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset blob bytes",
              blob_size);
     syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset blob checksum",
+             checksum);
+}
+
+static void virtio_query_capset2_blob(void) {
+    if (!gpu.virgl_enabled || gpu.capset2_id != 2U ||
+        !gpu.capset2_max_size) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D capset 2 blob unavailable", 0U);
+        return;
+    }
+    if (gpu.capset2_max_size >
+        sizeof(gpu_capset_response) - sizeof(gpu_ctrl_header_t)) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D capset 2 blob too large",
+                 gpu.capset2_max_size);
+        return;
+    }
+    gpu_get_capset_t request = {0};
+    request.header.type = GPU_CMD_GET_CAPSET;
+    request.capset_id = gpu.capset2_id;
+    request.capset_version = gpu.capset2_version;
+    u32 response_bytes = 0;
+    if (virtio_command(&request, sizeof(request), gpu_capset_response,
+                       sizeof(gpu_capset_response), &response_bytes) != 0 ||
+        response_bytes < sizeof(gpu_ctrl_header_t) ||
+        response_bytes > sizeof(gpu_capset_response) ||
+        ((const gpu_ctrl_header_t *)gpu_capset_response)->type !=
+            GPU_RESP_OK_CAPSET) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D capset 2 blob query failed",
+                 response_bytes);
+        return;
+    }
+    u32 blob_size = response_bytes - sizeof(gpu_ctrl_header_t);
+    if (!blob_size || blob_size > gpu.capset2_max_size) {
+        syscall2(SYS_DEBUG_U64,
+                 (u64)"virtio-gpu: 3D capset 2 blob size invalid",
+                 blob_size);
+        return;
+    }
+    const u8 *blob = gpu_capset_response + sizeof(gpu_ctrl_header_t);
+    u32 checksum = virtio_capset_checksum(blob, blob_size);
+    gpu.capset2_blob_size = blob_size;
+    gpu.capset2_blob_checksum = checksum;
+    gpu.capset2_blob_valid = 1U;
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset 2 blob bytes",
+             blob_size);
+    syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D capset 2 blob checksum",
              checksum);
 }
 
@@ -1494,6 +1558,7 @@ static int virtio_create_3d_context(void) {
     if (!gpu.virgl_enabled) return 0;
     virtio_query_capsets();
     virtio_query_capset_blob();
+    virtio_query_capset2_blob();
     gpu_ctx_create_t request = {0};
     gpu_ctrl_header_t response = {0};
     u32 response_bytes = 0;

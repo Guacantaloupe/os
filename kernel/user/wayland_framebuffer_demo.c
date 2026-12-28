@@ -3832,19 +3832,97 @@ static int desktop_context_show(compositor_state_t *state, int32_t x, int32_t y)
     return 1;
 }
 
+static void render_acrylic_blur_round_rect(compositor_state_t *state,
+                                           uint32_t screen_width,
+                                           uint32_t screen_height,
+                                           int64_t x, int64_t y,
+                                           uint32_t width, uint32_t height,
+                                           uint32_t radius) {
+    if (!state || !state->scene_pixels || !state->wallpaper_cache ||
+        !screen_width || !screen_height || !width || !height ||
+        state->wallpaper_cache_width != screen_width ||
+        state->wallpaper_cache_height != screen_height)
+        return;
+    if (radius > width / 2U) radius = width / 2U;
+    if (radius > height / 2U) radius = height / 2U;
+    const uint32_t blur = 24U;
+    const uint32_t *wallpaper = state->wallpaper_cache;
+    int applied = 0;
+    for (uint32_t row = 0; row < height; ++row) {
+        uint32_t edge = row < radius ? row : height - row - 1U;
+        uint32_t inset = 0;
+        if (edge < radius) {
+            uint32_t dy = radius - edge;
+            while (inset < radius) {
+                uint32_t dx = radius - inset;
+                if (dx * dx + dy * dy <= radius * radius) break;
+                ++inset;
+            }
+        }
+        int64_t dst_y = y + (int64_t)row;
+        if (dst_y < 0 || dst_y >= (int64_t)screen_height ||
+            inset >= width) continue;
+        for (uint32_t col = inset; col < width - inset; ++col) {
+            int64_t dst_x = x + (int64_t)col;
+            if (dst_x < 0 || dst_x >= (int64_t)screen_width) continue;
+            uint32_t red = 0, green = 0, blue = 0;
+            for (int32_t sample_y = -1; sample_y <= 1; ++sample_y) {
+                int64_t sy = dst_y + (int64_t)sample_y * blur;
+                if (sy < 0) sy = 0;
+                if (sy >= (int64_t)screen_height) sy = screen_height - 1U;
+                for (int32_t sample_x = -1; sample_x <= 1; ++sample_x) {
+                    int64_t sx = dst_x + (int64_t)sample_x * blur;
+                    if (sx < 0) sx = 0;
+                    if (sx >= (int64_t)screen_width)
+                        sx = screen_width - 1U;
+                    uint32_t pixel = wallpaper[(size_t)sy * screen_width +
+                                               (size_t)sx];
+                    red += (pixel >> 16) & 0xffU;
+                    green += (pixel >> 8) & 0xffU;
+                    blue += pixel & 0xffU;
+                }
+            }
+            state->scene_pixels[(size_t)dst_y * screen_width +
+                                (size_t)dst_x] =
+                0xff000000U | ((red / 9U) << 16) |
+                ((green / 9U) << 8) | (blue / 9U);
+            applied = 1;
+        }
+    }
+    if (applied) {
+        static int reported;
+        if (!reported) {
+            puts("Fluent 2 Acrylic menu backdrop applied");
+            fflush(stdout);
+            reported = 1;
+        }
+    }
+}
+
 static void render_desktop_context(compositor_state_t *state,
                                    uint32_t width, uint32_t height) {
     if (!state || !state->desktop_context_open) return;
     uint32_t x = (uint32_t)state->desktop_context_x;
     uint32_t y = (uint32_t)state->desktop_context_y;
     uint32_t menu_height = desktop_context_height(state);
+    int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
     dock_fill_round_rect(state, width, height, x + 3U, y + 3U,
-        WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, 0xff080b10U);
+        WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U,
+        fluent2 ? 0x80000000U : 0xff080b10U);
     dock_fill_round_rect(state, width, height, x, y,
-        WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, 0xff52647aU);
-    dock_fill_round_rect(state, width, height, x + 1U, y + 1U,
-        WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U,
-        9U, 0xff1c2633U);
+        WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U,
+        fluent2 ? OS_FLUENT2_DARK_STROKE : 0xff52647aU);
+    if (fluent2) {
+        render_acrylic_blur_round_rect(state, width, height, x + 1U, y + 1U,
+            WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U, 9U);
+        dock_fill_round_rect(state, width, height, x + 1U, y + 1U,
+            WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U,
+            9U, 0xcc202020U);
+    } else {
+        dock_fill_round_rect(state, width, height, x + 1U, y + 1U,
+            WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U,
+            9U, 0xff1c2633U);
+    }
     static const char *const labels[] = {
         "Refresh desktop", "System Settings", "File Manager", "Add app shortcut",
         "Open desktop folder", "New folder"
@@ -3874,15 +3952,31 @@ static void render_window_menu(compositor_state_t *state,
         return;
     int64_t x = state->window_menu_x;
     int64_t y = state->window_menu_y;
-    dock_fill_rect(state, width, height, x + 3, y + 3,
-                   WL_DEMO_WINDOW_MENU_WIDTH,
-                   WL_DEMO_WINDOW_MENU_HEIGHT, 0xff080b10U);
-    dock_fill_rect(state, width, height, x, y,
-                   WL_DEMO_WINDOW_MENU_WIDTH,
-                   WL_DEMO_WINDOW_MENU_HEIGHT, 0xff718196U);
-    dock_fill_rect(state, width, height, x + 1, y + 1,
-                   WL_DEMO_WINDOW_MENU_WIDTH - 2U,
-                   WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 0xff1c232dU);
+    int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    if (fluent2) {
+        dock_fill_round_rect(state, width, height, x + 3, y + 3,
+            WL_DEMO_WINDOW_MENU_WIDTH, WL_DEMO_WINDOW_MENU_HEIGHT, 10U,
+            0x80000000U);
+        dock_fill_round_rect(state, width, height, x, y,
+            WL_DEMO_WINDOW_MENU_WIDTH, WL_DEMO_WINDOW_MENU_HEIGHT, 10U,
+            OS_FLUENT2_DARK_STROKE);
+        render_acrylic_blur_round_rect(state, width, height, x + 1, y + 1,
+            WL_DEMO_WINDOW_MENU_WIDTH - 2U,
+            WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U);
+        dock_fill_round_rect(state, width, height, x + 1, y + 1,
+            WL_DEMO_WINDOW_MENU_WIDTH - 2U,
+            WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U, 0xcc202020U);
+    } else {
+        dock_fill_rect(state, width, height, x + 3, y + 3,
+                       WL_DEMO_WINDOW_MENU_WIDTH,
+                       WL_DEMO_WINDOW_MENU_HEIGHT, 0xff080b10U);
+        dock_fill_rect(state, width, height, x, y,
+                       WL_DEMO_WINDOW_MENU_WIDTH,
+                       WL_DEMO_WINDOW_MENU_HEIGHT, 0xff718196U);
+        dock_fill_rect(state, width, height, x + 1, y + 1,
+                       WL_DEMO_WINDOW_MENU_WIDTH - 2U,
+                       WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 0xff1c232dU);
+    }
 
     const char *labels[WL_DEMO_WINDOW_MENU_ROWS] = {
         surface->maximized || surface->fullscreen ||
@@ -3899,11 +3993,18 @@ static void render_window_menu(compositor_state_t *state,
             row * WL_DEMO_WINDOW_MENU_ROW_HEIGHT;
         if ((int32_t)row == state->window_menu_hover_row ||
             ((int32_t)row == state->window_menu_pressed_row &&
-             state->window_menu_button_down))
-            dock_fill_rect(state, width, height, x + 3, row_y,
-                           WL_DEMO_WINDOW_MENU_WIDTH - 6U,
-                           WL_DEMO_WINDOW_MENU_ROW_HEIGHT,
-                           0xff385a78U);
+             state->window_menu_button_down)) {
+            if (fluent2)
+                dock_fill_round_rect(state, width, height, x + 3, row_y,
+                    WL_DEMO_WINDOW_MENU_WIDTH - 6U,
+                    WL_DEMO_WINDOW_MENU_ROW_HEIGHT, 6U,
+                    OS_FLUENT2_DARK_SELECTED);
+            else
+                dock_fill_rect(state, width, height, x + 3, row_y,
+                               WL_DEMO_WINDOW_MENU_WIDTH - 6U,
+                               WL_DEMO_WINDOW_MENU_ROW_HEIGHT,
+                               0xff385a78U);
+        }
         dock_draw_text(state, width, height, labels[row],
                        (uint32_t)x + 10U, row_y + 6U,
                        WL_DEMO_WINDOW_MENU_WIDTH - 18U,

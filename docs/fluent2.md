@@ -22,6 +22,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 - Settings theme page now exposes `FLUENT 2` alongside Win11, Win10 and Win7.
 - Built-in app surfaces use the Fluent 2 dark neutral palette: canvas, layer,
   control, brand, selected, disabled, danger and text colors.
+- Fluent 2 desktop context and window menus use a rounded Acrylic material:
+  cached-wallpaper blur under a translucent dark tint with Fluent 2 stroke.
 - Host test: `scripts/test-fluent2-theme-host.ps1`.
 - QEMU Settings acceptance selects the Fluent 2 window theme and requires
   `Settings: DWM window theme changed to fluent2`.
@@ -33,8 +35,10 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   NavigationView, ListView, InfoBar, ProgressRing, Tooltip, MenuFlyout)
 - focus rings and keyboard focus styling across every control
 - elevation/shadow tokens for cards, flyouts and dialogs
-- Acrylic material; Mica is currently caption-only with a 3x3 wallpaper
-  sample, not a full-window material or high-quality blur
+- Acrylic is currently limited to desktop context and window menus;
+  Dock launcher and other flyouts still need it
+- Mica/Acrylic use a coarse 3x3 wallpaper sample, not a cached low-resolution
+  blur or full-window material
 - Fluent icon font and the full Segoe/Fluent icon set
 - connected animations, page transitions and motion tokens
 - complete DWM/theme integration across third-party app surfaces

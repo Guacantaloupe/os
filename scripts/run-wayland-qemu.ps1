@@ -1190,7 +1190,16 @@ function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 104)
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 130)
     Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 84)
-    Write-Output "QMP changed pointer settings and selected the Fluent 2 window theme at ($settingsX,$settingsY)."
+    Move-QmpPointerToObserved $port $serialLog 100 500
+    Send-QmpEvents $port @(
+        @{ type = 'btn'; data = @{ down = $true; button = 'right' } }
+    ) 'settings-desktop-context-acrylic-down'
+    Start-Sleep -Milliseconds 250
+    Send-QmpEvents $port @(
+        @{ type = 'btn'; data = @{ down = $false; button = 'right' } }
+    ) 'settings-desktop-context-acrylic-up'
+    Start-Sleep -Milliseconds 500
+    Write-Output "QMP changed pointer settings, selected the Fluent 2 theme and opened the desktop menu at ($settingsX,$settingsY)."
 }
 function Get-QmpLauncherItemPosition([int]$width, [int]$height, [int]$count, [int]$index) {
     $bar = if ($height -lt 120) { [Math]::Min($height, 28) } elseif ($height -lt 240) { 36 } else { 48 }
@@ -3840,7 +3849,9 @@ $sdlPassed = $false
                     $virtioGpu3DPassed = $text.Contains(
                         'virtio-gpu: 3D draw verify passed') -and
                         $text.Contains('virtio-gpu: 3D capset blob bytes') -and
-                        $text.Contains('virtio-gpu: 3D capset blob checksum')
+                        $text.Contains('virtio-gpu: 3D capset blob checksum') -and
+                        $text.Contains('virtio-gpu: 3D capset 2 blob bytes') -and
+                        $text.Contains('virtio-gpu: 3D capset 2 blob checksum')
                     $virtioGpu3DCleanupPassed = $text.Contains(
                         'virtio-gpu: 3D context cleanup passed')
                 }
@@ -3868,6 +3879,7 @@ $sdlPassed = $false
                 'Wayland pointer style changed to inverted') -and $text.Contains(
                 'Settings: DWM window theme changed to fluent2') -and $text.Contains(
                 'Fluent 2 Mica caption backdrop applied') -and $text.Contains(
+                'Fluent 2 Acrylic menu backdrop applied') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {
