@@ -7387,6 +7387,27 @@ static void welcome_draw_fluent2_settings_directory(welcome_app_t *app) {
                          OS_FLUENT2_LIST_ITEM_SELECTED);
 }
 
+static void welcome_draw_fluent2_sideload_infobar(welcome_app_t *app) {
+    if (!app || !app->settings_mode ||
+        app->settings_page != SETTINGS_PAGE_SIDELOAD || !app->buffer ||
+        !app->buffer->pixels || !app->width || !app->height)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    int32_t x0 = (int32_t)welcome_scale_x(app, 20U);
+    int32_t x1 = (int32_t)welcome_scale_x(app, 300U);
+    int32_t y0 = (int32_t)welcome_scale_y(app, 45U);
+    int32_t y1 = (int32_t)welcome_scale_y(app, 57U);
+    if (x1 <= x0 || y1 <= y0) return;
+    os_fluent2_infobar(&canvas, &palette, x0, y0,
+                       (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                       OS_FLUENT2_INFOBAR_WARNING, 0U);
+}
+
 static void welcome_paint(welcome_app_t *app) {
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -7767,6 +7788,7 @@ static void welcome_paint(welcome_app_t *app) {
     welcome_draw_fluent2_theme_buttons(app);
     welcome_draw_fluent2_color_buttons(app);
     welcome_draw_fluent2_settings_directory(app);
+    welcome_draw_fluent2_sideload_infobar(app);
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);

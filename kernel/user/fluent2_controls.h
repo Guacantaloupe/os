@@ -90,6 +90,17 @@ typedef enum {
     OS_FLUENT2_LIST_ITEM_DISABLED
 } os_fluent2_list_item_state_t;
 
+typedef enum {
+    OS_FLUENT2_INFOBAR_INFORMATIONAL = 0,
+    OS_FLUENT2_INFOBAR_SUCCESS,
+    OS_FLUENT2_INFOBAR_WARNING,
+    OS_FLUENT2_INFOBAR_ERROR
+} os_fluent2_infobar_severity_t;
+
+enum {
+    OS_FLUENT2_INFOBAR_CLOSABLE = 1U << 0
+};
+
 typedef struct {
     uint32_t *pixels; /* 0xAARRGGBB, row-major, `width` pixels per row */
     uint32_t width;
@@ -817,6 +828,57 @@ static inline void os_fluent2_tooltip(os_fluent2_canvas_t *canvas,
                                palette->card);
     os_fluent2_stroke_round_rect(canvas, x, y, width, height, radius, 1U,
                                  palette->stroke_subtle);
+}
+
+/*
+ * InfoBar surface.  The severity selects the fill and the left 4px accent
+ * stripe; informational uses the neutral card.  A closable bar draws a small
+ * X at the right edge.  The caller supplies the message and any action text.
+ */
+static inline void os_fluent2_infobar(os_fluent2_canvas_t *canvas,
+                                      const os_fluent2_palette_t *palette,
+                                      int32_t x, int32_t y, uint32_t width,
+                                      uint32_t height,
+                                      os_fluent2_infobar_severity_t severity,
+                                      uint32_t flags) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    uint32_t limit = width < height ? width : height;
+    uint32_t radius = OS_FLUENT2_RADIUS_SMALL;
+    if (radius > limit / 2U) radius = limit / 2U;
+    uint32_t fill = palette->card;
+    uint32_t stripe = palette->brand;
+    switch (severity) {
+    case OS_FLUENT2_INFOBAR_SUCCESS:
+        fill = palette->success;
+        stripe = palette->on_success;
+        break;
+    case OS_FLUENT2_INFOBAR_WARNING:
+        fill = palette->warning;
+        stripe = palette->on_warning;
+        break;
+    case OS_FLUENT2_INFOBAR_ERROR:
+        fill = palette->danger_surface;
+        stripe = palette->danger;
+        break;
+    default:
+        break;
+    }
+    os_fluent2_fill_round_rect(canvas, x, y, width, height, radius, fill);
+    if (width >= 4U)
+        os_fluent2_fill_round_rect(canvas, x, y, 4U, height, radius, stripe);
+    os_fluent2_stroke_round_rect(canvas, x, y, width, height, radius, 1U,
+                                 palette->stroke_subtle);
+    if ((flags & OS_FLUENT2_INFOBAR_CLOSABLE) != 0U && width >= 28U &&
+        height >= 8U) {
+        int32_t cx = x + (int32_t)width - 14;
+        int32_t cy = y + (int32_t)height / 2;
+        uint32_t color = palette->text_secondary;
+        os_fluent2_draw_line(canvas, cx - 4, cy - 4, cx + 4, cy + 4, 1U,
+                             color);
+        os_fluent2_draw_line(canvas, cx + 4, cy - 4, cx - 4, cy + 4, 1U,
+                             color);
+    }
 }
 
 #endif

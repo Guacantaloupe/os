@@ -52,6 +52,15 @@ static int region_has_color(const os_fluent2_canvas_t *canvas, uint32_t x0,
     return 0;
 }
 
+static int region_has_color_other_than(const os_fluent2_canvas_t *canvas,
+                                       uint32_t x0, uint32_t y0, uint32_t x1,
+                                       uint32_t y1, uint32_t color) {
+    for (uint32_t y = y0; y < y1 && y < canvas->height; ++y)
+        for (uint32_t x = x0; x < x1 && x < canvas->width; ++x)
+            if (pixel_at(canvas, x, y) != color) return 1;
+    return 0;
+}
+
 static int expect_canvas_guard(const char *name) {
     size_t count = (size_t)TEST_WIDTH * TEST_HEIGHT;
     for (size_t i = count; i < count + TEST_GUARD; ++i) {
@@ -860,6 +869,56 @@ static int test_tooltip(const os_fluent2_palette_t *palette,
     return failures;
 }
 
+static int test_infobar(const os_fluent2_palette_t *palette,
+                        const os_fluent2_palette_t *dark) {
+    int failures = 0;
+    uint32_t background = palette->canvas;
+
+    os_fluent2_canvas_t canvas = clear_canvas(background);
+    os_fluent2_infobar(&canvas, palette, 20, 20, 100, 24,
+                       OS_FLUENT2_INFOBAR_INFORMATIONAL, 0U);
+    failures += expect_pixel(&canvas, 70, 32, palette->card,
+                             "infobar informational fill");
+    failures += expect_pixel(&canvas, 21, 32, palette->brand,
+                             "infobar informational stripe");
+    failures += expect_pixel(&canvas, 19, 20, background,
+                             "infobar does not paint left of its corner");
+    failures += expect_pixel(&canvas, 20, 19, background,
+                             "infobar does not paint above its corner");
+    failures += expect_canvas_guard("infobar informational");
+
+    canvas = clear_canvas(background);
+    os_fluent2_infobar(&canvas, palette, 20, 20, 100, 24,
+                       OS_FLUENT2_INFOBAR_WARNING, 0U);
+    failures += expect_pixel(&canvas, 70, 32, palette->warning,
+                             "infobar warning fill");
+    failures += expect_pixel(&canvas, 21, 32, palette->on_warning,
+                             "infobar warning stripe");
+
+    canvas = clear_canvas(background);
+    os_fluent2_infobar(&canvas, palette, 20, 20, 100, 24,
+                       OS_FLUENT2_INFOBAR_ERROR,
+                       OS_FLUENT2_INFOBAR_CLOSABLE);
+    failures += expect_pixel(&canvas, 70, 32, palette->danger_surface,
+                             "infobar error fill");
+    failures += expect_pixel(&canvas, 21, 32, palette->danger,
+                             "infobar error stripe");
+    failures += check(region_has_color_other_than(&canvas, 96, 22, 114, 42,
+                                                  palette->danger_surface),
+                      "infobar closable draws an X");
+    failures += expect_canvas_guard("infobar error");
+
+    canvas = clear_canvas(dark->canvas);
+    os_fluent2_infobar(&canvas, dark, 20, 20, 100, 24,
+                       OS_FLUENT2_INFOBAR_SUCCESS, 0U);
+    failures += expect_pixel(&canvas, 70, 32, dark->success,
+                             "dark infobar success fill");
+    failures += expect_pixel(&canvas, 21, 32, dark->on_success,
+                             "dark infobar success stripe");
+
+    return failures;
+}
+
 static int test_degenerate(const os_fluent2_palette_t *palette) {
     int failures = 0;
 
@@ -886,6 +945,8 @@ static int test_degenerate(const os_fluent2_palette_t *palette) {
     os_fluent2_list_item(&canvas, palette, 10, 10, 0, 0,
                          OS_FLUENT2_LIST_ITEM_SELECTED);
     os_fluent2_tooltip(&canvas, palette, 10, 10, 0, 0);
+    os_fluent2_infobar(&canvas, palette, 10, 10, 0, 0,
+                       OS_FLUENT2_INFOBAR_ERROR, 0U);
     failures += expect_pixel(&canvas, 10, 10, palette->canvas,
                              "degenerate calls leave the canvas untouched");
     failures += expect_pixel(&canvas, 20, 20, palette->canvas,
@@ -948,6 +1009,7 @@ int main(void) {
     failures += test_text_input(&light);
     failures += test_list_item(&light, &dark);
     failures += test_tooltip(&light, &dark);
+    failures += test_infobar(&light, &dark);
     failures += test_degenerate(&light);
     failures += test_clipping(&light);
 
