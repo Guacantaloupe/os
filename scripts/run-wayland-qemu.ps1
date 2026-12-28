@@ -837,6 +837,7 @@ function Test-VirtioGpuHotplug([string]$text) {
     foreach ($marker in @(
         'virtio-gpu: display disconnected',
         'virtio-gpu: display resource released',
+        'Wayland compositor service: GPU output frame released',
         'Wayland compositor service: GPU output suspended',
         'Wayland compositor service: GPU output configuration applied (1024x768)',
         "Wayland compositor service: GPU output configuration applied ($($initial.Groups[1].Value))"

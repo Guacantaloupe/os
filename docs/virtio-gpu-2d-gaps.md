@@ -17,8 +17,10 @@ no existing file edited, no commit.
 > Provider initialization now keeps trying later providers after a hotplug
 > provider reports no current output, retaining the first one only as a
 > fallback. The 3D DMA reservation now happens before EDID mode filtering, so
-> advertised modes respect the final frame budget. Terminal provider
-> failure/removal recovery remains open.
+> advertised modes respect the final frame budget. The compositor now releases
+> and revokes its GPU frame MemoryObject when the hotplug provider suspends;
+> the hotplug test checks the frame-release marker and reallocates on resume.
+> Terminal provider failure/removal recovery remains open.
 
 Reviewed: `kernel/user/virtio_gpu_2d.c`,
 `kernel/include/abi/gpu_output.h`,

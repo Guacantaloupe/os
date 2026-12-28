@@ -7255,10 +7255,33 @@ static void compositor_gpu_output_disable(compositor_state_t *state) {
     state->gpu_output_suspended = 0;
 }
 
+static void compositor_gpu_output_release_frame(compositor_state_t *state) {
+    if (!state) return;
+    if (state->gpu_output_frame_mapping &&
+        state->gpu_output_frame_memobj_handle >= 0) {
+        (void)syscall(OS_LINUX_SYS_MEMOBJ_UNMAP,
+                      (uint64_t)state->gpu_output_frame_memobj_handle,
+                      OS_LINUX_MEMOBJ_MAP_BASE, 0);
+    }
+    state->gpu_output_frame_mapping = NULL;
+    if (state->gpu_output_frame_memobj_handle >= 0) {
+        (void)syscall(OS_LINUX_SYS_CAP_REVOKE,
+                      (uint64_t)state->gpu_output_frame_memobj_handle,
+                      OS_LINUX_CAP_READ | OS_LINUX_CAP_WRITE |
+                          OS_LINUX_CAP_GRANT);
+        puts("Wayland compositor service: GPU output frame released");
+        fflush(stdout);
+    }
+    state->gpu_output_frame_memobj_handle = -1;
+    state->gpu_output_frame_bytes = 0;
+    state->gpu_output_sequence = 0;
+}
+
 static void compositor_gpu_output_suspend(compositor_state_t *state) {
     if (state->gpu_output_abi_version == OS_GPU_OUTPUT_ABI_V2_VERSION &&
         (state->gpu_output_provider_flags &
          OS_GPU_OUTPUT_V2_PROVIDER_FLAG_HOTPLUG)) {
+        compositor_gpu_output_release_frame(state);
         state->gpu_output_ready = 0;
         state->gpu_output_suspended = 1;
         printf("Wayland compositor service: GPU output suspended; waiting for display\n");
@@ -8050,6 +8073,7 @@ static void compositor_gpu_output_refresh(compositor_state_t *state) {
         state->gpu_output_frame_mapping = NULL;
     }
     if (!count) {
+        compositor_gpu_output_release_frame(state);
         if (state->gpu_output_ready) {
             printf("Wayland compositor service: GPU output suspended; waiting for display\n");
             fflush(stdout);

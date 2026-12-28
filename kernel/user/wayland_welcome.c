@@ -6773,6 +6773,7 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
     } else if (app->settings_page == SETTINGS_PAGE_THEME) {
         (void)welcome_dwm_theme_request(app, OS_DESKTOP_OP_GET_DWM_THEME, 0);
         (void)welcome_dwm_dark_request(app, OS_DESKTOP_OP_GET_DWM_DARK, 0);
+        (void)welcome_accent_request(app, OS_DESKTOP_OP_GET_ACCENT, 0);
     } else if (app->settings_page == SETTINGS_PAGE_DOCK) {
         (void)welcome_dock_visibility_request(
             app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
@@ -7281,6 +7282,16 @@ static void welcome_draw_fluent2_theme_buttons(welcome_app_t *app) {
         .height = app->height,
     };
     os_fluent2_palette_t palette = os_fluent2_palette(1);
+    if (app->desktop_accent_known) {
+        os_desktop_accent_colors_t accent =
+            os_desktop_accent_colors(app->desktop_accent);
+        palette.brand = accent.selection;
+        palette.brand_hover = accent.border;
+        palette.brand_pressed = accent.caption;
+        palette.selected = accent.selection;
+        palette.selected_hover = accent.border;
+        palette.selected_pressed = accent.caption;
+    }
     for (uint32_t i = 0; i < OS_DESKTOP_DWM_COUNT; ++i) {
         int32_t x0 = (int32_t)welcome_scale_x(app, 24U + 68U * i);
         int32_t y0 = (int32_t)welcome_scale_y(app, 72U);
