@@ -7508,6 +7508,33 @@ static void welcome_draw_fluent2_dock_buttons(welcome_app_t *app) {
     }
 }
 
+static void welcome_draw_fluent2_system_ram_ring(welcome_app_t *app) {
+    if (!app || !app->settings_mode ||
+        app->settings_page != SETTINGS_PAGE_SYSTEM_INFO || !app->buffer ||
+        !app->buffer->pixels || !app->width || !app->height ||
+        !app->system_info.memory_available ||
+        !app->system_info.total_memory_bytes ||
+        app->system_info.available_memory_bytes >
+            app->system_info.total_memory_bytes)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    uint64_t used = app->system_info.total_memory_bytes -
+                    app->system_info.available_memory_bytes;
+    uint32_t percent = (uint32_t)((used * 100U) /
+                                  app->system_info.total_memory_bytes);
+    uint32_t diameter = welcome_scale_x(app, 20U);
+    if (!diameter) return;
+    os_fluent2_progress_ring(&canvas, &palette,
+                             (int32_t)welcome_scale_x(app, 272U),
+                             (int32_t)welcome_scale_y(app, 78U),
+                             diameter, percent, 100U);
+}
+
 static void welcome_paint(welcome_app_t *app) {
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -7892,6 +7919,7 @@ static void welcome_paint(welcome_app_t *app) {
     welcome_draw_fluent2_filemanager_textbox(app);
     welcome_draw_fluent2_datetime_combo(app);
     welcome_draw_fluent2_dock_buttons(app);
+    welcome_draw_fluent2_system_ram_ring(app);
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);

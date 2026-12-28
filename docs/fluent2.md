@@ -40,7 +40,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   Dock hover tooltip uses the Tooltip control under the Fluent 2 theme, the
   File Manager path/search field uses the TextBox chrome when not editing
   (the existing selection highlight is preserved while editing), and the
-  Settings Clock Format control uses the ComboBox chrome. Other pages and apps
+  Settings Clock Format control uses the ComboBox chrome, and the System
+  Hardware Info page uses the ProgressRing for RAM usage. Other pages and apps
   are still pending.
 - Host test: `scripts/test-fluent2-theme-host.ps1` and
   `scripts/test-fluent2-controls-host.ps1`.
@@ -50,7 +51,7 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 ## Not yet implemented
 
 - full light-theme app rendering and a user-selectable app light/dark mode
-- integration of the control library beyond the Settings theme page
+- integration of the control library beyond the current Settings and File Manager controls
 - full ListView behavior and the remaining Fluent 2 control families;
   TextBox/ComboBox/ListItem/Tooltip/InfoBar/MenuFlyout/NavigationView currently
   provide chrome only
