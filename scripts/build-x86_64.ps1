@@ -1808,7 +1808,7 @@ $sources = @(
 )
 $kernelSourceRoot = [IO.Path]::GetFullPath('kernel/src') + [IO.Path]::DirectorySeparatorChar
 foreach ($directory in @('mm', 'sched', 'storage', 'syscall', 'obj', 'iommu',
-                         'drivers', 'display', 'input', 'time',
+                         'drivers', 'display', 'input', 'time', 'drm',
                          'arch/x86_64')) {
     $sources += Get-ChildItem "kernel/src/$directory" -File |
         Where-Object { $_.Extension -eq '.c' -or

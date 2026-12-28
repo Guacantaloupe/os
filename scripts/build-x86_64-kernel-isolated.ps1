@@ -39,7 +39,8 @@ $sources = @('kernel/src/main.c', 'kernel/src/app_manager.c',
     'kernel/src/stack_guard.c', 'kernel/src/string.c', 'kernel/src/kprintf.c', 'kernel/src/smp.c')
 $sourceRoot = [IO.Path]::GetFullPath('kernel/src') + [IO.Path]::DirectorySeparatorChar
 foreach ($directory in @('mm', 'sched', 'storage', 'syscall', 'obj', 'iommu',
-                         'drivers', 'display', 'input', 'time', 'arch/x86_64')) {
+                         'drivers', 'display', 'input', 'time', 'drm',
+                         'arch/x86_64')) {
     $sources += Get-ChildItem "kernel/src/$directory" -File |
         Where-Object { ($_.Extension -eq '.c' -or
                         ($directory -eq 'arch/x86_64' -and $_.Extension -eq '.S')) -and

@@ -92,6 +92,7 @@ param(
     [switch]$SdlOnly,
     [switch]$VirtioGpu,
     [switch]$VirtioGpu3D,
+    [switch]$VirtioGpuDrmSmoke,
     [switch]$SimulateGpuHotplug,
     [switch]$VirtioSound,
     [ValidateSet('none', 'dsound', 'sdl', 'alsa', 'pa', 'pipewire', 'coreaudio')]
@@ -101,6 +102,9 @@ param(
     [switch]$DebugFaultCpu
 )
 $ErrorActionPreference = 'Stop'
+if ($VirtioGpuDrmSmoke -and (-not $VirtioGpu -or -not $VirtioGpu3D)) {
+    throw '-VirtioGpuDrmSmoke requires -VirtioGpu and -VirtioGpu3D.'
+}
 if ($VirtioGpu3D -and -not $PSBoundParameters.ContainsKey('WaitSeconds')) {
     # The 3D client now verifies 40 concurrent resource backings, which takes
     # several minutes after the mandatory GPU driver selftests under TCG.
@@ -541,7 +545,7 @@ if ($sessionWaylandProfile) {
     }
 }
 if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
-    $WindowMenuOnly -or $VirtioGpu3D) {
+    $WindowMenuOnly -or $VirtioGpu3D -or $VirtioGpuDrmSmoke) {
     foreach ($module in @(
         @{ File = 'mlibc-ld.so'; Id = 'lib:ld.so' },
         @{ File = 'mlibc-libc.so'; Id = 'lib:libc.so' },
@@ -555,6 +559,19 @@ if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
         }
         $templateLines += "module_path: boot():/$($module.File)"
         $templateLines += "module_string: $($module.Id)"
+    }
+}
+if ($VirtioGpuDrmSmoke) {
+    $drmSmokeSource = 'build/linux-drm-virtgpu-smoke.elf'
+    $drmSmokeId = 'linux:drm-virtgpu-smoke'
+    if (-not (Test-Path -LiteralPath $drmSmokeSource -PathType Leaf)) {
+        throw "DRM VirtGPU smoke image is missing: $drmSmokeSource. Build it with scripts/build-linux-drm-virtgpu-smoke.ps1."
+    }
+    if (-not ($templateLines -contains "module_string: $drmSmokeId")) {
+        Copy-Item -LiteralPath $drmSmokeSource `
+            -Destination (Join-Path $bootRoot 'linux-drm-virtgpu-smoke.elf') -Force
+        $templateLines += 'module_path: boot():/linux-drm-virtgpu-smoke.elf'
+        $templateLines += "module_string: $drmSmokeId"
     }
 }
 # The glibc dynamic runtime uses distinct module tags (libc.so.6,
@@ -3917,6 +3934,7 @@ $sdlPassed = $false
     $virtioGpuPresentPassed = $false
     $virtioGpu3DPassed = -not $VirtioGpu3D
     $virtioGpu3DCleanupPassed = -not $VirtioGpu3D
+    $drmSmokePassed = -not $VirtioGpuDrmSmoke
     $virtioGpuHotplugPassed = -not $SimulateGpuHotplug
     while ([DateTime]::UtcNow -lt $deadline) {
         Start-Sleep -Milliseconds 500
@@ -3958,6 +3976,9 @@ $sdlPassed = $false
                 if ($SimulateGpuHotplug) {
                     $virtioGpuHotplugPassed = Test-VirtioGpuHotplug $text
                 }
+            }
+            if ($VirtioGpuDrmSmoke) {
+                $drmSmokePassed = $text.Contains('DRM virtgpu smoke: PASS')
             }
             $settingsClipboardPassed = $text.Contains(
                 'Settings Clipboard: cleared regular and primary selections without serial PASS') -and
@@ -4879,11 +4900,14 @@ $sdlPassed = $false
                  (-not $VirtioGpu -or ($virtioGpuInitPassed -and
                     $virtioGpuProviderPassed -and $virtioGpuPresentPassed)) -and
                  (-not $VirtioGpu3D -or ($virtioGpu3DPassed -and $virtioGpu3DCleanupPassed)) -and
+                 (-not $VirtioGpuDrmSmoke -or $drmSmokePassed) -and
                  (-not $SdlOnly -or $sdlPassed) -and
                  (-not $RequireMesa -or $mesaPassed) -and
                  (-not $RequireDpdkEal -or $dpdkEalPassed) -and
                  (-not $RequireCherryUsbPosix -or $cherryUsbPosixPassed) -and
                  (-not $CherryUsbHid -or $cherryUsbHidPassed)) { break }
+            if ($VirtioGpuDrmSmoke -and
+                $text.Contains('DRM virtgpu smoke: FAIL')) { break }
             if ($text.Contains('Wayland compositor/client FAIL') -or
                 $text.Contains('Wayland pointer constraint hint smoke failed') -or
                 $text.Contains('Wayland locked-pointer hint warp failed:') -or
@@ -4990,6 +5014,7 @@ $sdlPassed = $false
         (-not $VirtioGpu3D -or ($virtioGpu3DPassed -and $virtioGpu3DCleanupPassed)))
     $passed = $profilePassed -and $portIoSandboxPassed -and $smpProgressPassed -and
         $virtioGpuPassed -and
+        (-not $VirtioGpuDrmSmoke -or $drmSmokePassed) -and
         (-not $SdlOnly -or $sdlPassed) -and
         (-not $RequireMesa -or $mesaPassed) -and
         (-not $RequireDpdkEal -or $dpdkEalPassed) -and
@@ -5010,6 +5035,9 @@ $sdlPassed = $false
     if (-not $passed) {
         if ($CherryUsbHid -and -not $cherryUsbHidPassed) {
             throw "CherryUSB HID input acceptance failed (Injected=$cherryUsbInputInjected); inspect $log"
+        }
+        if ($VirtioGpuDrmSmoke -and -not $drmSmokePassed) {
+            throw "DRM VirtGPU render-node smoke failed (SmokePassed=$drmSmokePassed); inspect $log"
         }
         if ($VirtioGpu -and -not $virtioGpuPassed) {
             throw "VirtIO-GPU QEMU acceptance failed (Initialized=$virtioGpuInitPassed, CompositorProvider=$virtioGpuProviderPassed, FirstFramePresented=$virtioGpuPresentPassed, Hotplug=$virtioGpuHotplugPassed); inspect $log"
