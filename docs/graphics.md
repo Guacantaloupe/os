@@ -65,9 +65,13 @@ and ownership checks. Resources are created from a client descriptor, backed
 by a client MemoryObject DMA-mapped into the GPU IOMMU, and reported through
 RESOURCE_INFO. QEMU's virgl RESOURCE_UNREF can stall with a live backing, so
 RESOURCE_DESTROY retires the client-visible resource while retaining the host
-id and mapping until device/context teardown (`data[1]=1`). The in-tree client
-passes context and resource create/attach/info/destroy in QEMU. Execbuffer and
-fence operations are still not implemented. The indexed draw
+id and mapping until device/context teardown (`data[1]=1`). The backing
+MemoryObject capability must remain alive while the resource is used: the
+kernel's DMA mapping is authority-derived, so revoking it tears down the
+mapping. The driver detaches context resources before context teardown and the
+client now passes context and resource create/attach/info/destroy, a
+resource-backed execbuffer submission and its synchronous fence in QEMU. The
+indexed draw
 path uses a 32-bit index buffer (index type 4); 16-bit indices were verified
 earlier. The driver manifest now reserves a separate GPU render endpoint role at slot 2
 (handle 4); the kernel validates the role, keeps the display endpoint handles

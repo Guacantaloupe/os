@@ -162,7 +162,111 @@ static int context_destroy_call(u64 reference) {
     return 0;
 }
 
-static int resource_abi_test(void) {
+static int execbuffer_nop_call(u64 context_ref) {
+    u64 exec_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
+                                 CLIENT_MEM_BROKER_CAP, 1U);
+    if (exec_mem == UINT64_MAX || exec_mem >= CAP_HANDLE_LIMIT) return -1;
+    if (syscall3(SYS_MEMOBJ_MAP, exec_mem, CLIENT_BUFFER_VIRT,
+                 MEMOBJ_MAP_WRITE) != 0U)
+        return -2;
+    u8 *buffer = (u8 *)(uintptr_t)CLIENT_BUFFER_VIRT;
+    for (u32 i = 0U; i < 40U; ++i) buffer[i] = 0U;
+    os_gpu_3d_execbuffer_header_t header;
+    for (u32 i = 0U; i < sizeof(header); ++i)
+        ((u8 *)&header)[i] = 0U;
+    header.size = (u32)sizeof(header);
+    header.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    header.command_offset = 32U;
+    header.command_length = 8U;
+    for (u32 i = 0U; i < sizeof(header); ++i)
+        buffer[i] = ((u8 *)&header)[i];
+    (void)syscall2(SYS_MEMOBJ_UNMAP, exec_mem, CLIENT_BUFFER_VIRT);
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_EXECBUFFER_REQUEST_LABEL;
+    message.data[0] = context_ref;
+    message.data[1] = 40U;
+    message.cap_handle = (int32_t)exec_mem;
+    message.cap_rights = CAP_READ;
+    message.cap_flags = IPC_CAP_PRESENT;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0 ||
+        message.label != OS_GPU_3D_EXECBUFFER_REPLY_LABEL ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
+        !message.data[1]) {
+        pval("virtio-gpu 3D client nop status",
+             (u64)os_gpu_3d_status_value(message.data[0]));
+        return -3;
+    }
+    (void)syscall2(SYS_CAP_REVOKE, exec_mem,
+                   CAP_READ | CAP_WRITE | CAP_GRANT);
+    return 0;
+}
+
+static int execbuffer_call(u64 context_ref, u64 resource_ref) {
+    u64 exec_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
+                                 CLIENT_MEM_BROKER_CAP, 1U);
+    if (exec_mem == UINT64_MAX || exec_mem >= CAP_HANDLE_LIMIT) return -1;
+    if (syscall3(SYS_MEMOBJ_MAP, exec_mem, CLIENT_BUFFER_VIRT,
+                 MEMOBJ_MAP_WRITE) != 0U)
+        return -2;
+    u8 *buffer = (u8 *)(uintptr_t)CLIENT_BUFFER_VIRT;
+    for (u32 i = 0U; i < 48U; ++i) buffer[i] = 0U;
+    os_gpu_3d_execbuffer_header_t header;
+    for (u32 i = 0U; i < sizeof(header); ++i)
+        ((u8 *)&header)[i] = 0U;
+    header.size = (u32)sizeof(header);
+    header.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    header.resource_count = 1U;
+    header.command_offset = 40U;
+    header.command_length = 8U;
+    for (u32 i = 0U; i < sizeof(header); ++i)
+        buffer[i] = ((u8 *)&header)[i];
+    u32 handle = os_gpu_3d_object_ref_handle(resource_ref);
+    buffer[32] = (u8)handle;
+    buffer[33] = (u8)(handle >> 8);
+    buffer[34] = (u8)(handle >> 16);
+    buffer[35] = (u8)(handle >> 24);
+    (void)syscall2(SYS_MEMOBJ_UNMAP, exec_mem, CLIENT_BUFFER_VIRT);
+
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_EXECBUFFER_REQUEST_LABEL;
+    message.data[0] = context_ref;
+    message.data[1] = 48U;
+    message.cap_handle = (int32_t)exec_mem;
+    message.cap_rights = CAP_READ;
+    message.cap_flags = IPC_CAP_PRESENT;
+    int64_t exec_call = (int64_t)syscall2(
+        SYS_EP_CALL, CLIENT_ENDPOINT_CAP, (u64)(uintptr_t)&message);
+    pval("virtio-gpu 3D client exec call", (u64)exec_call);
+    pval("virtio-gpu 3D client exec label", message.label);
+    pval("virtio-gpu 3D client exec status",
+         (u64)os_gpu_3d_status_value(message.data[0]));
+    pval("virtio-gpu 3D client exec fence", message.data[1]);
+    if (exec_call != 0 ||
+        message.label != OS_GPU_3D_EXECBUFFER_REPLY_LABEL ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
+        !message.data[1])
+        return -3;
+    u64 fence = message.data[1];
+
+    clear_msg(&message);
+    message.label = OS_GPU_3D_FENCE_WAIT_REQUEST_LABEL;
+    message.data[0] = context_ref;
+    message.data[1] = fence;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0 ||
+        message.label != OS_GPU_3D_FENCE_WAIT_REPLY_LABEL ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
+        message.data[1] != 0U)
+        return -4;
+    (void)syscall2(SYS_CAP_REVOKE, exec_mem,
+                   CAP_READ | CAP_WRITE | CAP_GRANT);
+    return 0;
+}
+
+static int resource_abi_test(u64 context_ref) {
     u64 descriptor_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
                                        CLIENT_MEM_BROKER_CAP, 1U);
     u64 backing_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
@@ -170,6 +274,12 @@ static int resource_abi_test(void) {
     if (descriptor_mem == UINT64_MAX || descriptor_mem >= CAP_HANDLE_LIMIT ||
         backing_mem == UINT64_MAX || backing_mem >= CAP_HANDLE_LIMIT)
         return -1;
+    if (syscall3(SYS_MEMOBJ_MAP, backing_mem, CLIENT_BUFFER_VIRT,
+                 MEMOBJ_MAP_WRITE) != 0U)
+        return -2;
+    for (u32 i = 0U; i < 4096U; ++i)
+        ((u8 *)(uintptr_t)CLIENT_BUFFER_VIRT)[i] = 0U;
+    (void)syscall2(SYS_MEMOBJ_UNMAP, backing_mem, CLIENT_BUFFER_VIRT);
     if (syscall3(SYS_MEMOBJ_MAP, descriptor_mem, CLIENT_BUFFER_VIRT,
                  MEMOBJ_MAP_WRITE) != 0U)
         return -2;
@@ -226,8 +336,14 @@ static int resource_abi_test(void) {
     message.cap_handle = (int32_t)descriptor_mem;
     message.cap_rights = CAP_READ | CAP_WRITE;
     message.cap_flags = IPC_CAP_PRESENT;
-    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
-                          (u64)(uintptr_t)&message) != 0 ||
+    int64_t info_rc = (int64_t)syscall2(
+        SYS_EP_CALL, CLIENT_ENDPOINT_CAP, (u64)(uintptr_t)&message);
+    pval("virtio-gpu 3D client info call", (u64)info_rc);
+    pval("virtio-gpu 3D client info label", message.label);
+    pval("virtio-gpu 3D client info status",
+         (u64)os_gpu_3d_status_value(message.data[0]));
+    pval("virtio-gpu 3D client info bytes", message.data[1]);
+    if (info_rc != 0 ||
         message.label != OS_GPU_3D_RESOURCE_INFO_REPLY_LABEL ||
         os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
         message.data[1] != OS_GPU_3D_RESOURCE_INFO_BYTES)
@@ -246,6 +362,12 @@ static int resource_abi_test(void) {
     } else {
         return -6;
     }
+    int exec_rc = execbuffer_call(context_ref, resource_ref);
+    if (exec_rc != 0) {
+        pval("virtio-gpu 3D client execbuffer stage", (u64)(-exec_rc));
+        return -8;
+    }
+    pstr("virtio-gpu 3D client: execbuffer ABI PASS");
 
     clear_msg(&message);
     message.label = OS_GPU_3D_RESOURCE_DESTROY_REQUEST_LABEL;
@@ -260,10 +382,9 @@ static int resource_abi_test(void) {
         os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
         message.data[1] != 1U)
         return -7;
-    (void)syscall2(SYS_CAP_REVOKE, descriptor_mem,
-                   CAP_READ | CAP_WRITE | CAP_GRANT);
-    (void)syscall2(SYS_CAP_REVOKE, backing_mem,
-                   CAP_READ | CAP_WRITE | CAP_GRANT);
+    /* The driver's DMA mapping is authority-derived from these caps; keep
+     * them alive until the context teardown below, then let process exit
+     * revoke them. */
     return 0;
 }
 
@@ -319,17 +440,19 @@ void _start(void) {
     u64 context_ref = 0U;
     if (context_create_call(capset_id, capset_version, &context_ref) != 0)
         fail(7U);
-    if (context_destroy_call(context_ref) != 0) fail(8U);
-    if (context_create_call(capset_id, capset_version, &context_ref) != 0)
-        fail(9U);
-    if (session_close_call() != 0) fail(10U);
-    pstr("virtio-gpu 3D client: context ABI PASS");
-    int resource_rc = resource_abi_test();
+    if (execbuffer_nop_call(context_ref) != 0) fail(12U);
+    pstr("virtio-gpu 3D client: execbuffer nop PASS");
+    int resource_rc = resource_abi_test(context_ref);
     if (resource_rc != 0) {
         pval("virtio-gpu 3D client resource stage", (u64)(-resource_rc));
         fail(11U);
     }
     pstr("virtio-gpu 3D client: resource ABI PASS");
+    if (context_destroy_call(context_ref) != 0) fail(8U);
+    if (context_create_call(capset_id, capset_version, &context_ref) != 0)
+        fail(9U);
+    if (session_close_call() != 0) fail(10U);
+    pstr("virtio-gpu 3D client: context ABI PASS");
 
     /* A malformed request must be rejected without poisoning the provider. */
     ipc_msg_t bad;

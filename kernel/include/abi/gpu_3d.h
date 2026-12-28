@@ -183,8 +183,9 @@ static inline uint32_t os_gpu_3d_capset_info_max_version(uint64_t value) {
  * CONTEXT_CREATE: data[0]=capset reference from CAPSET_INFO; data[1]=flags (0);
  * data[2]=0.  Reply: data[0]=status; data[1]=context reference.
  *
- * CONTEXT_DESTROY: data[0]=context reference; data[1..2]=0.  Reply:
- * data[1]=1 if attached resources were deferred to context teardown.
+ * CONTEXT_DESTROY: data[0]=context reference; data[1..2]=0.  Attached
+ * resources are detached before the host context is destroyed.  Reply:
+ * data[1]=1 if any attached resources were detached.
  *
  * RESOURCE_CREATE: data[0]=(descriptor version << 32) | descriptor byte size;
  * data[1..2]=0.  It carries one readable MemoryObject containing the fixed
@@ -193,6 +194,9 @@ static inline uint32_t os_gpu_3d_capset_info_max_version(uint64_t value) {
  *
  * RESOURCE_ATTACH: data[0]=resource reference; data[1]=backing offset in pages;
  * data[2]=flags (0).  It carries one readable+writable MemoryObject backing.
+ * The backing capability (and any authority it derives from) must remain
+ * alive while the resource is in use: revoking it tears down the device DMA
+ * mapping even though the host resource still exists.
  *
  * RESOURCE_INFO: data[0]=resource reference; data[1..2]=0.  It carries one
  * readable+writable MemoryObject of os_gpu_3d_resource_info_t bytes (the
@@ -210,8 +214,9 @@ static inline uint32_t os_gpu_3d_capset_info_max_version(uint64_t value) {
  *
  * FENCE_WAIT: data[0]=context reference; data[1]=fence sequence;
  * data[2]=timeout ticks (0 polls, UINT64_MAX means no timeout).  Reply:
- * data[1]=0 for a signaled fence.  v1 execbuffer is synchronous, so a valid
- * reply is already signaled.
+ * data[1]=0 for a signaled fence.  v1 execbuffer is synchronous, so every
+ * valid returned sequence is already signaled; a sequence newer than the
+ * context's last completed fence returns TIMEOUT (the timeout is not polled).
  *
  * SESSION_CLOSE: no object fields; data[0..2]=0.  Releases every 3D object
  * owned by the calling process group.  Reply: data[1]=number released.

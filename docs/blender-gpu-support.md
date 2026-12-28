@@ -8,9 +8,10 @@ NOP submit. Its manifest now carries a validated GPU render endpoint role at
 driver handle 4, and the kernel logs a single registered render provider. The
 in-tree boot render client now receives that endpoint plus a private memory
 broker and passes INFO, CAPSET_INFO, CAPSET_BLOB, per-owner context
-create/destroy/session close and resource create/attach/info/destroy. Resource
-destroy is deferred because QEMU's virgl RESOURCE_UNREF can stall with a live
-backing; execbuffer, DRM node and Mesa virgl implementation are still missing.
+create/destroy/session close, resource create/attach/info/destroy, a
+resource-backed execbuffer and its synchronous fence. Resource destroy is
+deferred because QEMU's virgl RESOURCE_UNREF can stall with a live backing;
+DRM node and Mesa virgl implementation are still missing.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
 application; it cannot be made GPU-capable by installing a Blender archive or a

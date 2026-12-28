@@ -26,11 +26,15 @@ any stage below.
 > info, and retires resources through RESOURCE_DESTROY. QEMU's virgl
 > RESOURCE_UNREF can stall with a live backing, so v1 destroy is deferred: the
 > client reference is released but the host id and backing mapping remain
-> until the device/context lifetime ends. Query, context and resource labels
-> are accepted only on the render endpoint; display labels remain on the
-> display endpoint. Execbuffer and fence handlers and the DRM/VirtGPU node
-> described below are still open; the ABI advertises CONTEXT_CREATE,
-> SESSION_CLOSE, RESOURCE_CREATE and RESOURCE_ATTACH.
+> until the device/context lifetime ends. The client now submits execbuffer
+> command streams after validating its resource handles, waits on the
+> synchronous fence sequence, and detaches context resources before destroying
+> a context. The backing MemoryObject capability must stay alive while the
+> resource is in use because the device DMA mapping is authority-derived from
+> it. Query, context, resource, execbuffer and fence labels are accepted only
+> on the render endpoint; display labels remain on the display endpoint.
+> The ABI now advertises all feature bits through FENCE_WAIT. The DRM/VirtGPU
+> node and Mesa integration described below are still open.
 
 ## 0. Short version
 
@@ -107,8 +111,9 @@ header and a new label family, not in this one.
   (`kernel/src/main.c`, ~3340-3400). A second render endpoint role exists and is
   granted through a typed manifest resource to the in-tree boot client (manifest
   id 65070), which also receives a private MemoryObject broker. The client can
-  create and destroy contexts and create, back, query and retire resources, but
-  execbuffer and `SUBMIT_3D` with its own data are still open.
+  create and destroy contexts, create, back, query and retire resources, submit
+  execbuffer streams and wait on the synchronous fence. The generic stack still
+  lacks the DRM/VirtGPU node and Mesa driving path.
 - Endpoint replies can carry capability transfers (`kernel/src/obj/endpoint.c`
   `deliver_message_caps`/`cap_transfer`). MemoryObjects created from a broker quota
   carry `CAP_READ|CAP_WRITE|CAP_GRANT` (`SYS_MEMOBJ_CREATE`, `syscall.c`), so a
