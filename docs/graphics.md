@@ -58,8 +58,11 @@ The separate render endpoint is granted only to the in-tree boot client and
 answers INFO, CAPSET_INFO and CAPSET_BLOB (with a client-writable MemoryObject);
 startup self-tests include a blob-copy readback. The driver memory broker quota
 is 4097 pages so that the self-test can allocate one temporary MemoryObject.
-The query labels are accepted only on the render endpoint. General context,
-resource and execbuffer operations are still not implemented. The indexed draw
+The query and context labels are accepted only on the render endpoint. The
+driver keeps a bounded per-owner context table and answers CONTEXT_CREATE,
+CONTEXT_DESTROY and SESSION_CLOSE with stale-reference and ownership checks; the
+in-tree client passes context create/destroy/session close in QEMU. Resource,
+attach, execbuffer and fence operations are still not implemented. The indexed draw
 path uses a 32-bit index buffer (index type 4); 16-bit indices were verified
 earlier. The driver manifest now reserves a separate GPU render endpoint role at slot 2
 (handle 4); the kernel validates the role, keeps the display endpoint handles

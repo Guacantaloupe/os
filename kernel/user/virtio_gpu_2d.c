@@ -529,6 +529,19 @@ typedef struct {
     gpu_mode_t modes[GPU_MAX_MODES];
 } gpu_state_t;
 
+#define GPU_3D_CLIENT_CONTEXT_MAX 8U
+#define GPU_3D_CLIENT_CONTEXT_FIRST 2U
+
+typedef struct {
+    u32 used;
+    u32 host_id;
+    u32 generation;
+    u64 owner_group;
+    u32 resource_count;
+} gpu_3d_client_context_t;
+
+static gpu_3d_client_context_t gpu_3d_contexts[GPU_3D_CLIENT_CONTEXT_MAX];
+
 static gpu_state_t gpu = {
     .dma = DRIVER_DMA_POOL_INITIALIZER,
     .queue_region = DRIVER_DMA_REGION_INITIALIZER,
@@ -3424,6 +3437,9 @@ static u32 gpu_3d_feature_flags(void) {
         features |= OS_GPU_3D_FEATURE_VIRGL2;
     if (gpu.capset_blob_valid || gpu.capset2_blob_valid)
         features |= OS_GPU_3D_FEATURE_CAPSET_BLOB;
+    if (gpu.capset_blob_valid || gpu.capset2_blob_valid)
+        features |= OS_GPU_3D_FEATURE_CONTEXT_CREATE |
+                    OS_GPU_3D_FEATURE_SESSION_CLOSE;
     return features;
 }
 
@@ -3534,6 +3550,130 @@ static int gpu_3d_capset_blob_request(ipc_msg_t *request, int gpu_ready) {
         return OS_GPU_3D_STATUS_ERROR;
     }
     request->data[1] = length;
+    request->data[2] = 0U;
+    return OS_GPU_3D_STATUS_OK;
+}
+
+static gpu_3d_client_context_t *gpu_3d_client_context_lookup(
+    u64 reference, u64 owner_group, int *status) {
+    u32 handle = os_gpu_3d_object_ref_handle(reference);
+    u32 generation = os_gpu_3d_object_ref_generation(reference);
+    if (!handle || handle > GPU_3D_CLIENT_CONTEXT_MAX) {
+        if (status) *status = OS_GPU_3D_STATUS_NOT_FOUND;
+        return 0;
+    }
+    gpu_3d_client_context_t *entry = &gpu_3d_contexts[handle - 1U];
+    if (!entry->used || entry->generation != generation) {
+        if (status) *status = OS_GPU_3D_STATUS_STALE;
+        return 0;
+    }
+    if (entry->owner_group != owner_group) {
+        if (status) *status = OS_GPU_3D_STATUS_NOT_FOUND;
+        return 0;
+    }
+    return entry;
+}
+
+static int gpu_3d_context_create_request(ipc_msg_t *request, int gpu_ready) {
+    if (!request || request->cap_handle != -1 || request->cap_rights ||
+        request->cap_flags || request->reserved || request->data[1] ||
+        request->data[2] || !request->sender_group_id)
+        return OS_GPU_3D_STATUS_INVALID;
+    if (!gpu_ready) return OS_GPU_3D_STATUS_ERROR;
+    u32 capset_id = os_gpu_3d_capset_ref_id(request->data[0]);
+    u32 capset_version = os_gpu_3d_capset_ref_version(request->data[0]);
+    u32 blob_size = 0;
+    if (!gpu_3d_find_blob(capset_id, capset_version, &blob_size))
+        return OS_GPU_3D_STATUS_NOT_FOUND;
+    gpu_3d_client_context_t *entry = 0;
+    for (u32 i = 0; i < GPU_3D_CLIENT_CONTEXT_MAX; ++i) {
+        if (!gpu_3d_contexts[i].used) {
+            entry = &gpu_3d_contexts[i];
+            break;
+        }
+    }
+    if (!entry) return OS_GPU_3D_STATUS_LIMIT;
+    gpu_ctx_create_t create = {0};
+    create.header.type = GPU_CMD_CTX_CREATE;
+    create.header.context_id = GPU_3D_CLIENT_CONTEXT_FIRST +
+        (u32)(entry - gpu_3d_contexts);
+    create.nlen = 0U;
+    create.context_init = 0U;
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&create, sizeof(create), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA)
+        return OS_GPU_3D_STATUS_ERROR;
+    entry->used = 1U;
+    entry->host_id = create.header.context_id;
+    entry->generation++;
+    if (!entry->generation) entry->generation = 1U;
+    entry->owner_group = request->sender_group_id;
+    entry->resource_count = 0U;
+    request->data[1] = os_gpu_3d_pack_object_ref(
+        (u32)(entry - gpu_3d_contexts) + 1U, entry->generation);
+    request->data[2] = 0U;
+    return OS_GPU_3D_STATUS_OK;
+}
+
+static int gpu_3d_context_destroy_request(ipc_msg_t *request, int gpu_ready) {
+    if (!request || request->cap_handle != -1 || request->cap_rights ||
+        request->cap_flags || request->reserved || request->data[1] ||
+        request->data[2] || !request->sender_group_id)
+        return OS_GPU_3D_STATUS_INVALID;
+    if (!gpu_ready) return OS_GPU_3D_STATUS_ERROR;
+    int status = OS_GPU_3D_STATUS_OK;
+    gpu_3d_client_context_t *entry = gpu_3d_client_context_lookup(
+        request->data[0], request->sender_group_id, &status);
+    if (!entry) return status;
+    if (entry->resource_count) return OS_GPU_3D_STATUS_BUSY;
+    gpu_ctrl_header_t destroy = {0};
+    destroy.type = GPU_CMD_CTX_DESTROY;
+    destroy.context_id = entry->host_id;
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&destroy, sizeof(destroy), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA)
+        return OS_GPU_3D_STATUS_ERROR;
+    entry->used = 0U;
+    entry->owner_group = 0U;
+    entry->resource_count = 0U;
+    request->data[1] = 0U;
+    request->data[2] = 0U;
+    return OS_GPU_3D_STATUS_OK;
+}
+
+static int gpu_3d_session_close_request(ipc_msg_t *request, int gpu_ready) {
+    if (!request || request->cap_handle != -1 || request->cap_rights ||
+        request->cap_flags || request->reserved || request->data[0] ||
+        request->data[1] || request->data[2] || !request->sender_group_id)
+        return OS_GPU_3D_STATUS_INVALID;
+    if (!gpu_ready) return OS_GPU_3D_STATUS_ERROR;
+    u32 released = 0U;
+    for (u32 i = 0; i < GPU_3D_CLIENT_CONTEXT_MAX; ++i) {
+        gpu_3d_client_context_t *entry = &gpu_3d_contexts[i];
+        if (!entry->used || entry->owner_group != request->sender_group_id)
+            continue;
+        if (entry->resource_count) continue;
+        gpu_ctrl_header_t destroy = {0};
+        destroy.type = GPU_CMD_CTX_DESTROY;
+        destroy.context_id = entry->host_id;
+        gpu_ctrl_header_t response = {0};
+        u32 response_bytes = 0;
+        if (virtio_command(&destroy, sizeof(destroy), &response,
+                           sizeof(response), &response_bytes) != 0 ||
+            response_bytes < sizeof(response) ||
+            response.type != GPU_RESP_OK_NODATA)
+            return OS_GPU_3D_STATUS_ERROR;
+        entry->used = 0U;
+        entry->owner_group = 0U;
+        released++;
+    }
+    request->data[1] = released;
     request->data[2] = 0U;
     return OS_GPU_3D_STATUS_OK;
 }
@@ -3855,8 +3995,15 @@ void _start(void) {
             OS_GPU_3D_CAPSET_INFO_REQUEST_LABEL;
         int gpu3d_capset_blob_opcode = render_endpoint && request_label ==
             OS_GPU_3D_CAPSET_BLOB_REQUEST_LABEL;
+        int gpu3d_context_create_opcode = render_endpoint && request_label ==
+            OS_GPU_3D_CONTEXT_CREATE_REQUEST_LABEL;
+        int gpu3d_context_destroy_opcode = render_endpoint && request_label ==
+            OS_GPU_3D_CONTEXT_DESTROY_REQUEST_LABEL;
+        int gpu3d_session_close_opcode = render_endpoint && request_label ==
+            OS_GPU_3D_SESSION_CLOSE_REQUEST_LABEL;
         int gpu3d_opcode = gpu3d_info_opcode || gpu3d_capset_info_opcode ||
-            gpu3d_capset_blob_opcode;
+            gpu3d_capset_blob_opcode || gpu3d_context_create_opcode ||
+            gpu3d_context_destroy_opcode || gpu3d_session_close_opcode;
         int v2_control_opcode = v2_info_opcode || v2_output_opcode ||
             v2_mode_opcode || v2_set_mode_opcode;
         int query = query_opcode &&
@@ -3880,6 +4027,12 @@ void _start(void) {
             status = gpu_3d_capset_info_request(&request, gpu_ready);
         } else if (gpu3d_capset_blob_opcode) {
             status = gpu_3d_capset_blob_request(&request, gpu_ready);
+        } else if (gpu3d_context_create_opcode) {
+            status = gpu_3d_context_create_request(&request, gpu_ready);
+        } else if (gpu3d_context_destroy_opcode) {
+            status = gpu_3d_context_destroy_request(&request, gpu_ready);
+        } else if (gpu3d_session_close_opcode) {
+            status = gpu_3d_session_close_request(&request, gpu_ready);
         }
         if (gpu_ready && (gpu.queue_faulted || gpu.provider_failed)) {
             gpu_ready = 0;
@@ -3909,6 +4062,12 @@ void _start(void) {
             request.label = OS_GPU_3D_CAPSET_INFO_REPLY_LABEL;
         } else if (gpu3d_capset_blob_opcode) {
             request.label = OS_GPU_3D_CAPSET_BLOB_REPLY_LABEL;
+        } else if (gpu3d_context_create_opcode) {
+            request.label = OS_GPU_3D_CONTEXT_CREATE_REPLY_LABEL;
+        } else if (gpu3d_context_destroy_opcode) {
+            request.label = OS_GPU_3D_CONTEXT_DESTROY_REPLY_LABEL;
+        } else if (gpu3d_session_close_opcode) {
+            request.label = OS_GPU_3D_SESSION_CLOSE_REPLY_LABEL;
         }
         request.data[0] = gpu3d_opcode
             ? os_gpu_3d_pack_status(status)

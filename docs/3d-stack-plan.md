@@ -19,11 +19,13 @@ any stage below.
 > validates and counts it (`gpu-render: provider count=1`) and the previous GPU
 > output handles remain unchanged. The in-tree boot client (manifest id 65070)
 > now receives the render endpoint through a typed manifest grant, owns a
-> private memory broker, and passes INFO, CAPSET_INFO, CAPSET_BLOB and a
-> malformed-request round trip over that endpoint. Query labels are accepted
-> only on the render endpoint; display labels remain on the display endpoint.
-> General execution handlers and the DRM/VirtGPU node described below are still
-> open, and the driver does not advertise the new ABI feature bits.
+> private memory broker, and passes INFO, CAPSET_INFO, CAPSET_BLOB, a
+> malformed-request round trip and per-owner context create/destroy/session
+> close over that endpoint. Query and context labels are accepted only on the
+> render endpoint; display labels remain on the display endpoint. Resource,
+> attach, execbuffer and fence handlers and the DRM/VirtGPU node described
+> below are still open; the new feature bits currently advertise only
+> CONTEXT_CREATE and SESSION_CLOSE.
 
 ## 0. Short version
 
@@ -99,9 +101,9 @@ header and a new label family, not in this one.
 - The compositor gets one frame broker and one endpoint; the kernel grants both
   (`kernel/src/main.c`, ~3340-3400). A second render endpoint role exists and is
   granted through a typed manifest resource to the in-tree boot client (manifest
-  id 65070), which also receives a private MemoryObject broker. There is still
-  no general path that lets a client create a context or reach `SUBMIT_3D` with
-  its own data.
+  id 65070), which also receives a private MemoryObject broker. The client can
+  create and destroy contexts, but resource backing, execbuffer and `SUBMIT_3D`
+  with its own data are still open.
 - Endpoint replies can carry capability transfers (`kernel/src/obj/endpoint.c`
   `deliver_message_caps`/`cap_transfer`). MemoryObjects created from a broker quota
   carry `CAP_READ|CAP_WRITE|CAP_GRANT` (`SYS_MEMOBJ_CREATE`, `syscall.c`), so a

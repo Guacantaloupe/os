@@ -129,6 +129,53 @@ static int capset_blob_call(u32 id, u32 version) {
     return ok ? 0 : -3;
 }
 
+static int context_create_call(u32 capset_id, u32 capset_version,
+                               u64 *ref_out) {
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_CONTEXT_CREATE_REQUEST_LABEL;
+    message.data[0] = os_gpu_3d_pack_capset_ref(capset_id, capset_version);
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0)
+        return -1;
+    if (message.label != OS_GPU_3D_CONTEXT_CREATE_REPLY_LABEL ||
+        os_gpu_3d_status_version(message.data[0]) != OS_GPU_3D_ABI_VERSION ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
+        !message.data[1])
+        return -2;
+    *ref_out = message.data[1];
+    return 0;
+}
+
+static int context_destroy_call(u64 reference) {
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_CONTEXT_DESTROY_REQUEST_LABEL;
+    message.data[0] = reference;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0)
+        return -1;
+    if (message.label != OS_GPU_3D_CONTEXT_DESTROY_REPLY_LABEL ||
+        os_gpu_3d_status_version(message.data[0]) != OS_GPU_3D_ABI_VERSION ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
+        return -2;
+    return 0;
+}
+
+static int session_close_call(void) {
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_SESSION_CLOSE_REQUEST_LABEL;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0)
+        return -1;
+    if (message.label != OS_GPU_3D_SESSION_CLOSE_REPLY_LABEL ||
+        os_gpu_3d_status_version(message.data[0]) != OS_GPU_3D_ABI_VERSION ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
+        return -2;
+    return 0;
+}
+
 static void wait_for_driver(void) {
     for (u32 attempt = 0U; attempt < 20000U; ++attempt) {
         ipc_msg_t message;
@@ -163,6 +210,15 @@ void _start(void) {
     pval("virtio-gpu 3D client capset id", capset_id);
     pval("virtio-gpu 3D client capset version", capset_version);
     if (capset_blob_call(capset_id, capset_version) != 0) fail(4U);
+
+    u64 context_ref = 0U;
+    if (context_create_call(capset_id, capset_version, &context_ref) != 0)
+        fail(7U);
+    if (context_destroy_call(context_ref) != 0) fail(8U);
+    if (context_create_call(capset_id, capset_version, &context_ref) != 0)
+        fail(9U);
+    if (session_close_call() != 0) fail(10U);
+    pstr("virtio-gpu 3D client: context ABI PASS");
 
     /* A malformed request must be rejected without poisoning the provider. */
     ipc_msg_t bad;
