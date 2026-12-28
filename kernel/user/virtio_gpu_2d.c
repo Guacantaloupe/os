@@ -2923,6 +2923,27 @@ static int virtio_transfer_and_flush(u32 resource_id, u32 width, u32 height,
     return 0;
 }
 
+#define GPU_2D_RESOURCE_ID_MIN 2U
+#define GPU_2D_RESOURCE_ID_MAX 99U
+
+static u32 virtio_next_2d_resource_id(void) {
+    u32 candidate = gpu.next_resource_id;
+    if (candidate < GPU_2D_RESOURCE_ID_MIN ||
+        candidate > GPU_2D_RESOURCE_ID_MAX)
+        candidate = GPU_2D_RESOURCE_ID_MIN;
+    if (candidate == gpu.current_resource_id) {
+        ++candidate;
+        if (candidate > GPU_2D_RESOURCE_ID_MAX)
+            candidate = GPU_2D_RESOURCE_ID_MIN;
+    }
+    if (candidate == gpu.current_resource_id)
+        return 0U;
+    gpu.next_resource_id = candidate + 1U;
+    if (gpu.next_resource_id > GPU_2D_RESOURCE_ID_MAX)
+        gpu.next_resource_id = GPU_2D_RESOURCE_ID_MIN;
+    return candidate;
+}
+
 static int virtio_set_mode(u32 mode_index) {
     if (mode_index >= gpu.mode_count)
         return -1;
@@ -2943,7 +2964,8 @@ static int virtio_set_mode(u32 mode_index) {
     if (!gpu.next_resource_id || gpu.output_generation == UINT32_MAX)
         return -1;
 
-    u32 new_resource_id = gpu.next_resource_id++;
+    u32 new_resource_id = virtio_next_2d_resource_id();
+    if (!new_resource_id) return -1;
     int created = 0;
     if (virtio_resource_create(new_resource_id, width, height,
                                (u32)frame_bytes, &created) != 0) {

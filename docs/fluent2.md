@@ -25,15 +25,21 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 - Fluent 2 desktop context and window menus use a rounded Acrylic material:
   a snapshot of the composited scene is blurred, then an alpha-blended dark
   tint and Fluent 2 stroke are drawn over it.
-- Host test: `scripts/test-fluent2-theme-host.ps1`.
+- Host-tested control drawing library in `kernel/user/fluent2_controls.h`:
+  rounded fill/stroke, button, toggle, slider, checkbox, radio, progress bar
+  and focus ring; it is not yet integrated into Settings or the shell.
+- Host test: `scripts/test-fluent2-theme-host.ps1` and
+  `scripts/test-fluent2-controls-host.ps1`.
 - QEMU Settings acceptance selects the Fluent 2 window theme and requires
   `Settings: DWM window theme changed to fluent2`.
 
 ## Not yet implemented
 
 - full light-theme app rendering and a user-selectable app light/dark mode
-- Fluent 2 controls (Button, ToggleSwitch, Slider, ComboBox, TextBox,
-  NavigationView, ListView, InfoBar, ProgressRing, Tooltip, MenuFlyout)
+- integration of the host-tested control library into Settings and every
+  built-in app
+- ComboBox, TextBox, NavigationView, ListView, InfoBar, Tooltip and
+  MenuFlyout; current library covers only the basic controls
 - focus rings and keyboard focus styling across every control
 - elevation/shadow tokens for cards, flyouts and dialogs
 - Acrylic is currently limited to desktop context and window menus;
@@ -46,3 +52,10 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 
 The current work establishes the token and palette layer that the later
 control implementations should consume.
+
+## Planning documents
+
+- [Fluent 2 app theme propagation](fluent2-app-theme-plan.md)
+- [Fluent 2 materials and Dock](fluent2-materials-plan.md)
+- [Complete user-facing 3D stack](3d-stack-plan.md)
+- [VirtIO-GPU 2D completeness gaps](virtio-gpu-2d-gaps.md)
