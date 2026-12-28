@@ -2871,6 +2871,25 @@ static int virtio_select_scanout(u32 resource_id, u32 width, u32 height) {
     return 0;
 }
 
+static int virtio_disable_scanout(void) {
+    if (!gpu.scanout_selected) return 0;
+    gpu_set_scanout_t request = {
+        .header.type = GPU_CMD_SET_SCANOUT,
+        .rect = {.x = 0, .y = 0, .width = 0, .height = 0},
+        .scanout_id = gpu.scanout_id,
+        .resource_id = 0U,
+    };
+    gpu_ctrl_header_t response = {0};
+    u32 response_bytes = 0;
+    if (virtio_command(&request, sizeof(request), &response, sizeof(response),
+                       &response_bytes) != 0 ||
+        response_bytes < sizeof(response) ||
+        response.type != GPU_RESP_OK_NODATA)
+        return -1;
+    gpu.scanout_selected = 0U;
+    return 0;
+}
+
 static int virtio_transfer_and_flush(u32 resource_id, u32 width, u32 height,
                                     u32 pitch, u64 frame_bytes) {
     gpu_rect_t full = {.x = 0, .y = 0, .width = width,
@@ -3031,14 +3050,27 @@ static int virtio_refresh_display(void) {
         return -1;
     }
     if (selected == UINT32_MAX) {
-        gpu.connected = 0U;
+        int cleanup_failed = 0;
+        u32 old_resource_id = gpu.current_resource_id;
+        if (virtio_disable_scanout() != 0) cleanup_failed = 1;
+        if (old_resource_id &&
+            virtio_resource_unref(old_resource_id) != 0)
+            cleanup_failed = 1;
+        gpu.current_resource_id = 0U;
+        gpu.resource_created = 0U;
+        gpu.backing_attached = 0U;
         gpu.scanout_selected = 0U;
+        gpu.connected = 0U;
         gpu.mode_count = 0U;
+        gpu.current_mode_index = 0U;
+        gpu.display_refresh_pending = 0U;
+        if (cleanup_failed) gpu.provider_failed = 1U;
         ++gpu.output_generation;
         ++gpu.topology_generation;
-        gpu.display_refresh_pending = 0U;
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: display disconnected", 0U);
-        return 0;
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: display resource released",
+                 old_resource_id);
+        return cleanup_failed ? -1 : 0;
     }
 
     u32 old_id = gpu.scanout_id, was_connected = gpu.connected;

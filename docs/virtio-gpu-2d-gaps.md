@@ -10,7 +10,9 @@ no existing file edited, no commit.
 
 > Follow-up: the P0 first-display resource ID collision risk was addressed by
 > bounding dynamic 2D resource IDs to 2..99 and avoiding the active resource.
-> Remaining P0 items (disconnect lifecycle and v2 failure reporting) are still open.
+> The disconnect path now disables the scanout, releases the active 2D
+> resource, and clears the active-resource state; the hotplug QEMU test
+> verifies disconnect, resize and restore. The v2 failure-reporting P0 remains open.
 
 Reviewed: `kernel/user/virtio_gpu_2d.c`,
 `kernel/include/abi/gpu_output.h`,

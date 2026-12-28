@@ -503,7 +503,8 @@ $templateLines = for ($i = 0; $i -lt $configLines.Count; $i++) {
 # persistent compositor and its separate clients.
 $sessionWaylandProfile = $DesktopSession -or $DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or
     $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or
-    $PointerSpeedOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or $VirtioGpu3D
+    $PointerSpeedOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or $VirtioGpu3D -or
+    $SimulateGpuHotplug
 if ($sessionWaylandProfile) {
     foreach ($module in @(
         @{ File = 'os-wayland-compositor.elf'; Id = 'user:os-wayland-compositor' },
@@ -835,6 +836,7 @@ function Test-VirtioGpuHotplug([string]$text) {
     $position = 0
     foreach ($marker in @(
         'virtio-gpu: display disconnected',
+        'virtio-gpu: display resource released',
         'Wayland compositor service: GPU output suspended',
         'Wayland compositor service: GPU output configuration applied (1024x768)',
         "Wayland compositor service: GPU output configuration applied ($($initial.Groups[1].Value))"
@@ -3880,6 +3882,7 @@ $sdlPassed = $false
                 'Settings: DWM window theme changed to fluent2') -and $text.Contains(
                 'Fluent 2 Mica caption backdrop applied') -and $text.Contains(
                 'Fluent 2 Acrylic scene blur applied') -and $text.Contains(
+                'Fluent 2 Dock Acrylic applied') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {

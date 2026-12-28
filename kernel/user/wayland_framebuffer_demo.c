@@ -6482,9 +6482,29 @@ static void render_dock(compositor_state_t *state, uint32_t width,
     uint32_t top, start_x, button_width, gap;
     uint32_t bar_height = dock_height(height);
     dock_layout(width, height, count, &top, &start_x, &button_width, &gap);
-    dock_fill_rect(state, width, height, 0, top, width, bar_height,
-                   0xff151c28U);
-    dock_fill_rect(state, width, height, 0, top, width, 1U, 0xff39495dU);
+    int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    if (fluent2) {
+        uint32_t *dock_capture = scene_capture_blur_region(state, width,
+            height, 0, top, width, bar_height, 24U);
+        if (dock_capture)
+            render_acrylic_blur_from_snapshot(state, width, height, 0, top,
+                width, bar_height, 0U, dock_capture, width + 48U,
+                bar_height + 48U, 24U);
+        dock_blend_round_rect(state, width, height, 0, top, width,
+                              bar_height, 0U, 0xcc202020U);
+        free(dock_capture);
+        static int dock_reported;
+        if (!dock_reported) {
+            puts("Fluent 2 Dock Acrylic applied");
+            fflush(stdout);
+            dock_reported = 1;
+        }
+    } else {
+        dock_fill_rect(state, width, height, 0, top, width, bar_height,
+                       0xff151c28U);
+    }
+    dock_fill_rect(state, width, height, 0, top, width, 1U,
+                   fluent2 ? OS_FLUENT2_DARK_STROKE : 0xff39495dU);
     render_dock_status(state, width, height, top, bar_height);
     uint32_t launcher_x = dock_launcher_button_x(width);
     uint32_t launcher_width = dock_launcher_button_width(width);

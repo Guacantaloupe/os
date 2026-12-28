@@ -25,6 +25,7 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 - Fluent 2 desktop context and window menus use a rounded Acrylic material:
   a snapshot of the composited scene is blurred, then an alpha-blended dark
   tint and Fluent 2 stroke are drawn over it.
+- The Fluent 2 Dock uses a scene-sampled Acrylic bar with a translucent tint.
 - Host-tested control drawing library in `kernel/user/fluent2_controls.h`:
   rounded fill/stroke, button, toggle, slider, checkbox, radio, progress bar
   and focus ring; it is not yet integrated into Settings or the shell.
@@ -42,7 +43,7 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   MenuFlyout; current library covers only the basic controls
 - focus rings and keyboard focus styling across every control
 - elevation/shadow tokens for cards, flyouts and dialogs
-- Acrylic is currently limited to desktop context and window menus;
+- Acrylic is currently limited to desktop context/window menus and the Dock;
   Dock launcher and other flyouts still need it
 - Mica/Acrylic use a coarse 3x3 wallpaper sample, not a cached low-resolution
   blur or full-window material
