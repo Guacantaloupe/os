@@ -642,6 +642,26 @@ if ($VirtioGpu) {
         $templateLines += "module_path: boot():/$($module.File)"
         $templateLines += "module_string: $($module.Id)"
     }
+    if ($VirtioGpu3D -and -not $SimulateGpuHotplug) {
+        foreach ($artifact in @(
+            @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-3d-client.elf'); File = 'driver-virtio-gpu-3d-client.elf' },
+            @{ Source = (Join-Path $gpuBuildRoot 'virtio-gpu-3d-client.manifest'); File = 'driver-virtio-gpu-3d-client.manifest' }
+        )) {
+            if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
+                throw "VirtIO-GPU 3D build did not produce $($artifact.Source)."
+            }
+            Copy-Item -LiteralPath $artifact.Source `
+                -Destination (Join-Path $bootRoot $artifact.File) -Force
+        }
+        foreach ($module in @(
+            @{ File = 'driver-virtio-gpu-3d-client.elf'; Id = 'driver:virtio-gpu-3d-client' },
+            @{ File = 'driver-virtio-gpu-3d-client.manifest'; Id = 'manifest:driver:virtio-gpu-3d-client' }
+        )) {
+            if ($templateLines -contains "module_string: $($module.Id)") { continue }
+            $templateLines += "module_path: boot():/$($module.File)"
+            $templateLines += "module_string: $($module.Id)"
+        }
+    }
 }
 if ($VirtioSound) {
     & 'scripts/build-virtio-sound-driver.ps1'
@@ -3918,7 +3938,9 @@ $sdlPassed = $false
                         $text.Contains('virtio-gpu: 3D capset blob selftest = 1') -and
                         $text.Contains('virtio-gpu: 3D extended command bytes = 2080') -and
                         $text.Contains('virtio-gpu: 3D extended command PASS') -and
-                        $text.Contains('gpu-render: provider count=1')
+                        $text.Contains('gpu-render: provider count=1') -and
+                        $text.Contains('virtio-gpu 3D client: capset blob PASS') -and
+                        $text.Contains('virtio-gpu 3D client: query ABI PASS')
                     $virtioGpu3DCleanupPassed = $text.Contains(
                         'virtio-gpu: 3D context cleanup passed')
                 }

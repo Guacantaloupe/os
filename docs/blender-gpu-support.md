@@ -5,9 +5,10 @@ The first general-3D ABI descriptors (context, resource, attach, resource
 info, execbuffer and fence/session labels) are defined and host-tested. The
 driver has private 8 KiB command/4 KiB response staging and passes a 2,080-byte
 NOP submit. Its manifest now carries a validated GPU render endpoint role at
-driver handle 4, and the kernel logs a single registered render provider, but
-there is still no trusted-client grant, general execution path, DRM node or
-Mesa virgl implementation behind them.
+driver handle 4, and the kernel logs a single registered render provider. The
+in-tree boot render client now receives that endpoint plus a private memory
+broker and passes INFO, CAPSET_INFO and CAPSET_BLOB; a general execution path,
+DRM node and Mesa virgl implementation are still missing.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
 application; it cannot be made GPU-capable by installing a Blender archive or a

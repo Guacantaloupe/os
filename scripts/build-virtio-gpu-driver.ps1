@@ -59,4 +59,35 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
     $generatedConfig $manifest
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 
+if ($Architecture -eq 'x86_64' -and -not $SimulateHotplug) {
+    $clientObject = Join-Path $out 'virtio_gpu_3d_client.o'
+    $clientElf = Join-Path $out 'virtio-gpu-3d-client.elf'
+    $clientManifest = Join-Path $out 'virtio-gpu-3d-client.manifest'
+    & $clang @flags '-o' $clientObject 'kernel/user/virtio_gpu_3d_client.c'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    & $linker '-T' $linkerScript '-o' $clientElf $clientObject
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    $clientHeader = [IO.File]::ReadAllBytes($clientElf)
+    if ($clientHeader.Length -lt 64 -or
+        $clientHeader[0] -ne 0x7f -or $clientHeader[1] -ne 0x45 -or
+        $clientHeader[2] -ne 0x4c -or $clientHeader[3] -ne 0x46 -or
+        $clientHeader[4] -ne 2 -or $clientHeader[5] -ne 1) {
+        throw 'VirtIO-GPU 3D client output is not a little-endian ELF64 image.'
+    }
+    $clientEntry = [BitConverter]::ToUInt64($clientHeader, 24)
+    if ($clientEntry -lt [uint64]4194304 -or $clientEntry -ge [uint64]2147483648) {
+        throw ('VirtIO-GPU 3D client ELF entry is outside its image range: 0x{0:X}' -f $clientEntry)
+    }
+    $clientGeneratedConfig = Join-Path $out 'driver-virtio-gpu-3d-client-x86_64.generated.json'
+    $clientConfig = Get-Content 'config/driver-virtio-gpu-3d-client-x86_64.json' -Raw |
+        ConvertFrom-Json
+    $clientConfig.entry = [long]$clientEntry
+    $clientConfig | ConvertTo-Json -Depth 16 |
+        Set-Content -LiteralPath $clientGeneratedConfig -Encoding ascii
+    & node 'scripts/make-driver-manifest.js' '--arch' $Architecture `
+        $clientGeneratedConfig $clientManifest
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    Write-Output ('Built x86-64 GPU 3D client manifest (entry=0x{0:X}).' -f $clientEntry)
+}
+
 Write-Output ('Built opt-in VirtIO-GPU 2D driver artifacts under {0} (entry=0x{1:X}).' -f $out, $elfEntry)

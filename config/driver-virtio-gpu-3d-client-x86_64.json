@@ -1,0 +1,20 @@
+{
+  "id": 65070,
+  "name": "virtio-gpu-3d-client",
+  "image_module": "driver:virtio-gpu-3d-client",
+  "entry": 4194304,
+  "user_stack": 2147483648,
+  "resources": [
+    {
+      "type": "endpoint_manifest",
+      "rights": ["read", "write"],
+      "arg0": 12,
+      "arg1": 2
+    },
+    {
+      "type": "mem_broker",
+      "rights": ["write", "grant"],
+      "arg0": 4
+    }
+  ]
+}

@@ -17,10 +17,13 @@ any stage below.
 > markers. The manifest now reserves a GPU render private endpoint role
 > (`DRIVER_ENDPOINT_PRIVATE_GPU_RENDER`, slot 2, driver handle 4); the kernel
 > validates and counts it (`gpu-render: provider count=1`) and the previous GPU
-> output handles remain unchanged. These are not a userspace API yet: the
-> render endpoint grant to a trusted client, general execution handlers and
-> the DRM/VirtGPU node described below are still open, and the driver does not
-> advertise the new ABI feature bits.
+> output handles remain unchanged. The in-tree boot client (manifest id 65070)
+> now receives the render endpoint through a typed manifest grant, owns a
+> private memory broker, and passes INFO, CAPSET_INFO, CAPSET_BLOB and a
+> malformed-request round trip over that endpoint. Query labels are accepted
+> only on the render endpoint; display labels remain on the display endpoint.
+> General execution handlers and the DRM/VirtGPU node described below are still
+> open, and the driver does not advertise the new ABI feature bits.
 
 ## 0. Short version
 
@@ -94,9 +97,11 @@ header and a new label family, not in this one.
   `manager_aarch64.c` has the same role checks), and
   `scripts/make-driver-manifest.js` (~175-203).
 - The compositor gets one frame broker and one endpoint; the kernel grants both
-  (`kernel/src/main.c`, ~3340-3400). There is no render endpoint role, no render
-  broker grant, and no path that would let a client create a context or reach
-  `SUBMIT_3D` with its own data.
+  (`kernel/src/main.c`, ~3340-3400). A second render endpoint role exists and is
+  granted through a typed manifest resource to the in-tree boot client (manifest
+  id 65070), which also receives a private MemoryObject broker. There is still
+  no general path that lets a client create a context or reach `SUBMIT_3D` with
+  its own data.
 - Endpoint replies can carry capability transfers (`kernel/src/obj/endpoint.c`
   `deliver_message_caps`/`cap_transfer`). MemoryObjects created from a broker quota
   carry `CAP_READ|CAP_WRITE|CAP_GRANT` (`SYS_MEMOBJ_CREATE`, `syscall.c`), so a

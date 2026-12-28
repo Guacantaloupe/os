@@ -98,8 +98,9 @@ enum {
  *
  * CAPSET_BLOB request: data[0]=capset_id in bits 63..32 and version in bits
  * 31..0; data[1]=byte offset; data[2]=byte length.  It carries exactly one
- * writable MemoryObject capability (IPC_CAP_PRESENT, CAP_WRITE) that receives
- * the requested slice starting at byte 0 of the object.  Reply:
+ * writable MemoryObject capability (IPC_CAP_PRESENT, CAP_READ | CAP_WRITE;
+ * the driver needs CAP_READ to validate the object's page count) that
+ * receives the requested slice starting at byte 0 of the object.  Reply:
  * data[0]=versioned status; data[1]=bytes copied; data[2]=0.  Out-of-range
  * offsets and lengths are INVALID; a
  * capset id/version not advertised by CAPSET_INFO is NOT_FOUND.

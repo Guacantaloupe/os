@@ -836,7 +836,10 @@ static int install_manifest_resource(thread_t *driver,
                 &target->manifest->resources[i];
             if (target_resource->type == DRIVER_RESOURCE_ENDPOINT_PRIVATE &&
                 target_resource->arg0 == resource->arg1 &&
-                !(target_resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) &&
+                (!(target_resource->arg1 &
+                   DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) ||
+                 state->manifest->id ==
+                     DRIVER_MANIFEST_GPU_RENDER_CLIENT_ID) &&
                 (target_resource->rights & (CAP_READ | CAP_WRITE)) ==
                     (CAP_READ | CAP_WRITE) &&
                 !(target_resource->rights & (CAP_GRANT | CAP_DMA))) {

@@ -3500,7 +3500,7 @@ static const u8 *gpu_3d_find_blob(u32 id, u32 version, u32 *size) {
 static int gpu_3d_capset_blob_request(ipc_msg_t *request, int gpu_ready) {
     if (!request || request->cap_handle < 0 ||
         request->cap_flags != IPC_CAP_PRESENT ||
-        request->cap_rights != CAP_WRITE || request->reserved)
+        request->cap_rights != (CAP_READ | CAP_WRITE) || request->reserved)
         return OS_GPU_3D_STATUS_INVALID;
     if (!gpu_ready) return OS_GPU_3D_STATUS_ERROR;
     u32 id = os_gpu_3d_capset_ref_id(request->data[0]);
@@ -3558,7 +3558,7 @@ static void gpu_3d_blob_selftest(void) {
         ipc_msg_t request = {0};
         request.cap_handle = (int32_t)cap;
         request.cap_flags = IPC_CAP_PRESENT;
-        request.cap_rights = CAP_WRITE;
+        request.cap_rights = CAP_READ | CAP_WRITE;
         request.data[0] = os_gpu_3d_pack_capset_ref(id, version);
         request.data[1] = 0U;
         request.data[2] = 16U;
@@ -3815,34 +3815,45 @@ void _start(void) {
                 (void)gpu_shutdown();
             }
         }
+        int endpoint_cap = (int)GPU_ENDPOINT_CAP;
         int64_t receive = (int64_t)syscall2(SYS_EP_TRY_RECV, GPU_ENDPOINT_CAP,
                                            (u64)(uintptr_t)&request);
         if (receive != 0) {
-            /* Poll device configuration at most once per tick while idle.
-             * The endpoint remains available for all existing clients. */
+            /* Keep display latency first; only poll the render endpoint when
+             * the display endpoint has no queued request. */
+            request = (ipc_msg_t){0};
+            request.cap_handle = -1;
+            receive = (int64_t)syscall2(SYS_EP_TRY_RECV,
+                                        GPU_RENDER_ENDPOINT_CAP,
+                                        (u64)(uintptr_t)&request);
+            if (receive == 0) endpoint_cap = (int)GPU_RENDER_ENDPOINT_CAP;
+        }
+        if (receive != 0) {
+            /* Poll device configuration at most once per tick while idle. */
             (void)syscall1(SYS_SLEEP_TICKS, receive == -2 ? 1U : 10U);
             continue;
         }
+        int render_endpoint = endpoint_cap == (int)GPU_RENDER_ENDPOINT_CAP;
         u64 request_label = request.label;
-        int query_opcode = request_label ==
+        int query_opcode = !render_endpoint && request_label ==
             OS_GPU_OUTPUT_QUERY_REQUEST_LABEL;
-        int present_opcode = request_label ==
+        int present_opcode = !render_endpoint && request_label ==
             OS_GPU_OUTPUT_PRESENT_REQUEST_LABEL;
-        int v2_info_opcode = request_label ==
+        int v2_info_opcode = !render_endpoint && request_label ==
             OS_GPU_OUTPUT_V2_INFO_REQUEST_LABEL;
-        int v2_output_opcode = request_label ==
+        int v2_output_opcode = !render_endpoint && request_label ==
             OS_GPU_OUTPUT_V2_OUTPUT_AT_REQUEST_LABEL;
-        int v2_mode_opcode = request_label ==
+        int v2_mode_opcode = !render_endpoint && request_label ==
             OS_GPU_OUTPUT_V2_MODE_AT_REQUEST_LABEL;
-        int v2_set_mode_opcode = request_label ==
+        int v2_set_mode_opcode = !render_endpoint && request_label ==
             OS_GPU_OUTPUT_V2_SET_MODE_REQUEST_LABEL;
-        int v2_present_opcode = request_label ==
+        int v2_present_opcode = !render_endpoint && request_label ==
             OS_GPU_OUTPUT_V2_PRESENT_REQUEST_LABEL;
-        int gpu3d_info_opcode = request_label ==
+        int gpu3d_info_opcode = render_endpoint && request_label ==
             OS_GPU_3D_INFO_REQUEST_LABEL;
-        int gpu3d_capset_info_opcode = request_label ==
+        int gpu3d_capset_info_opcode = render_endpoint && request_label ==
             OS_GPU_3D_CAPSET_INFO_REQUEST_LABEL;
-        int gpu3d_capset_blob_opcode = request_label ==
+        int gpu3d_capset_blob_opcode = render_endpoint && request_label ==
             OS_GPU_3D_CAPSET_BLOB_REQUEST_LABEL;
         int gpu3d_opcode = gpu3d_info_opcode || gpu3d_capset_info_opcode ||
             gpu3d_capset_blob_opcode;
@@ -3942,7 +3953,7 @@ void _start(void) {
         request.cap_rights = 0;
         request.cap_flags = 0;
         request.reserved = 0;
-        if (syscall2(SYS_EP_REPLY, GPU_ENDPOINT_CAP,
+        if (syscall2(SYS_EP_REPLY, (u64)(u32)endpoint_cap,
                      (u64)(uintptr_t)&request) != 0)
             syscall1(SYS_YIELD, 0U);
         if (gpu.pending_3d_cleanup && gpu.first_present_logged) {

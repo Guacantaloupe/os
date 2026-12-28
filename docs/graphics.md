@@ -54,15 +54,19 @@ lengths and FNV-1a checksums (308 and 1408 bytes in the QEMU run). Both
 validated blobs are now retained in driver memory for a future bounded
 `CAPSET_BLOB` copy. `kernel/include/abi/gpu_3d.h` defines the first query-only
 GPU 3D ABI slice (INFO, CAPSET_INFO, CAPSET_BLOB) with a host packing test.
-The existing private GPU endpoint now answers INFO, CAPSET_INFO and CAPSET_BLOB
-(with a client-writable MemoryObject) and runs startup self-tests, including a
-blob-copy readback. The driver memory broker quota is 4097 pages so that the
-self-test can allocate one temporary MemoryObject. No new render endpoint or
-application capability delivery exists yet. The indexed draw path uses a 32-bit
-index buffer (index type 4); 16-bit indices were verified earlier. The driver manifest now reserves a separate GPU render endpoint role at slot 2
+The separate render endpoint is granted only to the in-tree boot client and
+answers INFO, CAPSET_INFO and CAPSET_BLOB (with a client-writable MemoryObject);
+startup self-tests include a blob-copy readback. The driver memory broker quota
+is 4097 pages so that the self-test can allocate one temporary MemoryObject.
+The query labels are accepted only on the render endpoint. General context,
+resource and execbuffer operations are still not implemented. The indexed draw
+path uses a 32-bit index buffer (index type 4); 16-bit indices were verified
+earlier. The driver manifest now reserves a separate GPU render endpoint role at slot 2
 (handle 4); the kernel validates the role, keeps the display endpoint handles
-stable, and logs `gpu-render: provider count=1`. No trusted render client has
-been granted this endpoint yet, and the query ABI has not moved to it.
+stable, and logs `gpu-render: provider count=1`. The in-tree boot client
+(manifest id 65070) is the only manifest allowed to receive that endpoint; it
+runs INFO, CAPSET_INFO and CAPSET_BLOB through the render endpoint and reports
+`virtio-gpu 3D client: query ABI PASS`.
 
 The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green

@@ -1,0 +1,184 @@
+/* Ring 3 render-capability client for the VirtIO-GPU 3D query ABI.
+ *
+ * This is a trusted test client launched as a boot driver manifest.  The
+ * kernel grants it the GPU render endpoint (handle 0) and a private memory
+ * broker (handle 1); ordinary applications do not receive these capabilities.
+ */
+
+#include "../include/abi/gpu_3d.h"
+#include "../include/abi/syscall.h"
+#include "../include/abi/ipc.h"
+
+#define CLIENT_ENDPOINT_CAP 0U
+#define CLIENT_MEM_BROKER_CAP 1U
+#define CLIENT_BUFFER_VIRT 0x32000000ULL
+
+typedef unsigned char u8;
+typedef unsigned int u32;
+typedef unsigned long u64;
+
+static void pstr(const char *s) {
+    (void)syscall1(SYS_DEBUG_LOG, (u64)(uintptr_t)s);
+}
+
+static void pval(const char *label, u64 value) {
+    (void)syscall2(SYS_DEBUG_U64, (u64)(uintptr_t)label, value);
+}
+
+static __attribute__((noreturn)) void fail(u32 stage) {
+    pstr("virtio-gpu 3D client: FAIL");
+    pval("virtio-gpu 3D client stage", stage);
+    (void)syscall1(SYS_THREAD_EXIT_GROUP, 1U);
+    for (;;) {
+    }
+}
+
+static void clear_msg(ipc_msg_t *message) {
+    message->label = 0U;
+    message->data[0] = 0U;
+    message->data[1] = 0U;
+    message->data[2] = 0U;
+    message->cap_handle = -1;
+    message->cap_rights = 0U;
+    message->cap_flags = 0U;
+    message->reserved = 0U;
+    message->sender_group_id = 0U;
+}
+
+static int info_call(u64 *features_out, u32 *capsets_out) {
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_INFO_REQUEST_LABEL;
+    message.data[0] = os_gpu_3d_info_request_data();
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0)
+        return -1;
+    if (message.label != OS_GPU_3D_INFO_REPLY_LABEL ||
+        os_gpu_3d_status_version(message.data[0]) != OS_GPU_3D_ABI_VERSION ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
+        return -2;
+    u64 features = os_gpu_3d_info_feature_flags(message.data[1]);
+    u32 capsets = os_gpu_3d_info_capset_count(message.data[1]);
+    if (!(features & OS_GPU_3D_FEATURE_VIRGL) ||
+        !(features & OS_GPU_3D_FEATURE_CAPSET_BLOB) ||
+        !capsets)
+        return -3;
+    *features_out = features;
+    *capsets_out = capsets;
+    return 0;
+}
+
+static int capset_info_call(u32 ordinal, u32 *id_out, u32 *version_out) {
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_CAPSET_INFO_REQUEST_LABEL;
+    message.data[0] = ordinal;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0)
+        return -1;
+    if (message.label != OS_GPU_3D_CAPSET_INFO_REPLY_LABEL ||
+        os_gpu_3d_status_version(message.data[0]) != OS_GPU_3D_ABI_VERSION ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
+        return -2;
+    *id_out = os_gpu_3d_capset_info_id(message.data[1]);
+    *version_out = os_gpu_3d_capset_info_max_version(message.data[1]);
+    if (!*id_out || !*version_out || !message.data[2])
+        return -3;
+    return 0;
+}
+
+static int capset_blob_call(u32 id, u32 version) {
+    u64 mem = (u64)syscall2(SYS_MEMOBJ_CREATE, CLIENT_MEM_BROKER_CAP, 1U);
+    pval("virtio-gpu 3D client blob mem", mem);
+    if (mem == UINT64_MAX || mem >= CAP_HANDLE_LIMIT) return -1;
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_CAPSET_BLOB_REQUEST_LABEL;
+    message.data[0] = os_gpu_3d_pack_capset_ref(id, version);
+    message.data[2] = 16U;
+    message.cap_handle = (int32_t)mem;
+    message.cap_rights = CAP_READ | CAP_WRITE;
+    message.cap_flags = IPC_CAP_PRESENT;
+    int64_t call_rc = (int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                                        (u64)(uintptr_t)&message);
+    pval("virtio-gpu 3D client blob call rc", (u64)call_rc);
+    pval("virtio-gpu 3D client blob label", message.label);
+    pval("virtio-gpu 3D client blob status",
+         (u64)os_gpu_3d_status_value(message.data[0]));
+    pval("virtio-gpu 3D client blob bytes", message.data[1]);
+    if (call_rc != 0) {
+        (void)syscall2(SYS_CAP_REVOKE, mem, CAP_READ | CAP_WRITE | CAP_GRANT);
+        return -2;
+    }
+    int ok = message.label == OS_GPU_3D_CAPSET_BLOB_REPLY_LABEL &&
+        os_gpu_3d_status_version(message.data[0]) == OS_GPU_3D_ABI_VERSION &&
+        os_gpu_3d_status_value(message.data[0]) == OS_GPU_3D_STATUS_OK &&
+        message.data[1] == 16U && message.data[2] == 0U;
+    if (ok && syscall3(SYS_MEMOBJ_MAP, mem, CLIENT_BUFFER_VIRT,
+                       MEMOBJ_MAP_WRITE) == 0U) {
+        const volatile u8 *bytes = (const volatile u8 *)(uintptr_t)
+            CLIENT_BUFFER_VIRT;
+        u64 nonzero = 0U;
+        for (u32 i = 0U; i < 16U; ++i) nonzero += bytes[i];
+        ok = nonzero != 0U;
+        (void)syscall2(SYS_MEMOBJ_UNMAP, mem, CLIENT_BUFFER_VIRT);
+    } else {
+        ok = 0;
+    }
+    (void)syscall2(SYS_CAP_REVOKE, mem, CAP_READ | CAP_WRITE | CAP_GRANT);
+    return ok ? 0 : -3;
+}
+
+static void wait_for_driver(void) {
+    for (u32 attempt = 0U; attempt < 20000U; ++attempt) {
+        ipc_msg_t message;
+        clear_msg(&message);
+        message.label = OS_GPU_3D_INFO_REQUEST_LABEL;
+        message.data[0] = os_gpu_3d_info_request_data();
+        if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                              (u64)(uintptr_t)&message) == 0 &&
+            message.label == OS_GPU_3D_INFO_REPLY_LABEL &&
+            os_gpu_3d_status_version(message.data[0]) ==
+                OS_GPU_3D_ABI_VERSION &&
+            os_gpu_3d_status_value(message.data[0]) ==
+                OS_GPU_3D_STATUS_OK)
+            return;
+        for (u32 i = 0U; i < 100U; ++i) (void)syscall1(SYS_YIELD, 0U);
+    }
+    fail(1U);
+}
+
+void _start(void) {
+    pstr("virtio-gpu 3D client: starting");
+    wait_for_driver();
+
+    u64 features = 0U;
+    u32 capsets = 0U;
+    if (info_call(&features, &capsets) != 0) fail(2U);
+    pval("virtio-gpu 3D client feature flags", features);
+    pval("virtio-gpu 3D client capset count", capsets);
+
+    u32 capset_id = 0U, capset_version = 0U;
+    if (capset_info_call(0U, &capset_id, &capset_version) != 0) fail(3U);
+    pval("virtio-gpu 3D client capset id", capset_id);
+    pval("virtio-gpu 3D client capset version", capset_version);
+    if (capset_blob_call(capset_id, capset_version) != 0) fail(4U);
+
+    /* A malformed request must be rejected without poisoning the provider. */
+    ipc_msg_t bad;
+    clear_msg(&bad);
+    bad.label = OS_GPU_3D_INFO_REQUEST_LABEL;
+    bad.data[0] = (u64)OS_GPU_3D_ABI_VERSION << 32 | 1U;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&bad) != 0 ||
+        bad.label != OS_GPU_3D_INFO_REPLY_LABEL ||
+        os_gpu_3d_status_value(bad.data[0]) != OS_GPU_3D_STATUS_INVALID)
+        fail(5U);
+    if (info_call(&features, &capsets) != 0) fail(6U);
+
+    pstr("virtio-gpu 3D client: capset blob PASS");
+    pstr("virtio-gpu 3D client: query ABI PASS");
+    (void)syscall1(SYS_THREAD_EXIT_GROUP, 0U);
+    for (;;) {
+    }
+}

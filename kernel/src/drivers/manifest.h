@@ -20,6 +20,9 @@
 #define DRIVER_ENDPOINT_PRIVATE_AUDIO_OUTPUT 8ULL
 #define DRIVER_ENDPOINT_PRIVATE_NETDEV_CONTROL 16ULL
 #define DRIVER_ENDPOINT_PRIVATE_GPU_RENDER 32ULL
+/* The in-tree render test client is the only boot manifest allowed to receive
+ * the GPU render endpoint through an endpoint_manifest resource. */
+#define DRIVER_MANIFEST_GPU_RENDER_CLIENT_ID 65070ULL
 #define DRIVER_PCI_MATCH_ANY_ID 0xFFFFULL
 #define DRIVER_PCI_MATCH_ANY_CLASS 0xFFFFFFFFULL
 
