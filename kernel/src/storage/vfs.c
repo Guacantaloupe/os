@@ -1039,6 +1039,13 @@ int vfs_fstatfs(vfs_file_t *file, vfs_fs_info_t *info) {
     return file->backend->statfs(file->mount_context, info);
 }
 
+int vfs_file_ioctl(vfs_file_t *file, void *context, uint64_t request,
+                   uint64_t argument) {
+    if (!file || !file->backend || !file->backend->ioctl) return -1;
+    return file->backend->ioctl(file->private_file, context, request,
+                                argument);
+}
+
 int vfs_sync(vfs_file_t *file, int data_only) {
     if (!file || (data_only != 0 && data_only != 1)) return -1;
     if (vfs_file_is_memfd(file)) return 0;

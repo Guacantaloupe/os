@@ -66,6 +66,9 @@ int driver_manager_gpu_output_provider_at(uint32_t index,
 /* Count registered render-role private endpoints. There must be at most one;
  * render endpoints are not exposed through the display provider grant. */
 int driver_manager_gpu_render_provider_count(uint32_t *count_out);
+/* Retain the unique render-role endpoint for a kernel GPU service. The
+ * provider manifest must be running and not restarting. */
+struct endpoint *driver_manager_gpu_render_endpoint_acquire(void);
 /* Install a GPU/audio endpoint only when its manifest still owns the selected
  * role and is running and not stopping. */
 int driver_manager_install_service_endpoint(

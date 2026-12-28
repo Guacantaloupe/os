@@ -144,12 +144,13 @@ header and a new label family, not in this one.
   WAIT/TRANSFER_*)` and maps resources with `os_mmap(..., fd, mmap_arg.offset)`
   on the DRM fd (`third_party/mesa-26.3.1/src/gallium/winsys/virgl/drm/
   virgl_drm_winsys.c` ~698-714).
-- The OS Linux personality currently has no `/dev/dri` node and no DRM ioctl
-  dispatch. `linux_device_ioctl()` (`kernel/src/syscall/syscall.c` ~1990) handles
-  only `DMA_BUF_IOCTL_SYNC` and `/dev/udmabuf`; `/dev/udmabuf` is the only
-  GPU-adjacent special device in the open path (~16808). Wayland DMA-BUF import
-  uses existing fd and mmap support (`kernel/user/linux_dmabuf_server.c`), not a
-  DRM device.
+- The OS Linux personality now has a hidden `/dev/dri/renderD128` node mounted
+  at boot. The Linux open path recognizes that exact name, `fstat` reports
+  character device 226:128, and the generic VFS backend ioctl path reaches the
+  node's `VERSION`, `VIRTGPU_GETPARAM` and `VIRTGPU_GET_CAPS` handlers. It is
+  not yet discoverable through VFS stat/readdir and has no resource/mmap/
+  execbuffer handling. `/dev/udmabuf` remains the only GPU-adjacent node used
+  by the Wayland DMA-BUF import path (`kernel/user/linux_dmabuf_server.c`).
 
 ### 1.5 What the self-tests do not provide
 
@@ -307,10 +308,11 @@ render-node translation), and Venus can reuse the same execbuffer shape later.
 
 A userspace-only shim cannot satisfy Mesa: Mesa calls `drmIoctl()` on the render
 fd and `mmap()` directly on that fd with a driver-provided offset. The OS Linux
-personality has no `/dev/dri` open path, no DRM ioctl switch in
-`linux_device_ioctl()`, and no DRM mmap handling. Therefore the recommended path
-is a **small kernel render-node device** that implements the VirtGPU ioctl subset
-and mmap, and forwards/translates to the P1 render endpoint/service. It is not a
+personality now has a hidden `/dev/dri/renderD128` query node (VERSION,
+GETPARAM, GETCAPS), but still has no DRM resource/mmap handling. Therefore the
+recommended path is a **small kernel render-node device** that implements the
+VirtGPU ioctl subset and mmap, and forwards/translates to the P1 render
+endpoint/service. It is not a
 general DRM/KMS implementation.
 
 Files and shape:
@@ -436,6 +438,16 @@ resource/execbuffer path:
 
 ### P2 - Minimal DRM/VirtGPU render node
 
+- Progress: `/dev/dri` is mounted with a hidden `renderD128` file that reports
+  character device 226:128 through `fstat`; the Linux open path currently
+  recognizes the exact node name because VFS stat/readdir discovery is not
+  enabled yet. The node proxies `DRM_IOCTL_VERSION`, `VIRTGPU_GETPARAM` and
+  `VIRTGPU_GET_CAPS` through the render endpoint (GET_CAPS returns the capset
+  blob via a temporary MemoryObject). `scripts/build-linux-drm-virtgpu-smoke.ps1`
+  builds the mlibc Linux test, and
+  `run-wayland-qemu.ps1 -VirtioGpu -VirtioGpu3D -VirtioGpuDrmSmoke` verifies
+  version, 3D features, supported capset IDs, `fstat`, and a 1408-byte capset-2
+  blob. Context/resource/mmap/execbuffer and PRIME/discovery remain open.
 - Implement the node/ioctl/mmap work from section 5, x86-64 first. Start with
   GETPARAM, GET_CAPS, CONTEXT_INIT, RESOURCE_CREATE/INFO, MAP+mmap, EXECBUFFER,
   WAIT and GEM_CLOSE. Add PRIME/flink/syncobj only when a workload requires it.

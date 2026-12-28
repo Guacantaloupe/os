@@ -20,6 +20,7 @@
 #endif
 #include "drivers/manager.h"
 #include "drivers/manifest.h"
+#include "drm/virtgpu_node.h"
 #include "display/framebuffer.h"
 #include "input/keyboard.h"
 #include "io.h"
@@ -2716,6 +2717,8 @@ void kmain(void) {
     windows_pe_ucrt_selftest();
     if (null_vfs_mount() != 0)
         kpanic("failed to mount /dev/null for Win32 device integration");
+    if (virtgpu_node_mount() != 0)
+        kprintf("drm: VirtGPU render node mount unavailable\n");
     windows_pe_win32_console_selftest();
     driver_remote_kill_selftest();
     sched_process_metrics_selftest();
@@ -3140,6 +3143,35 @@ void kmain(void) {
             gpu_render_provider_count)
             kprintf("gpu-render: provider count=%u\n",
                     gpu_render_provider_count);
+
+        const char *drm_smoke_image = 0;
+        uint64_t drm_smoke_size = 0;
+        if (boot_module_find("linux:drm-virtgpu-smoke", &drm_smoke_image,
+                             &drm_smoke_size) == 0) {
+            uint64_t drm_entry = 0, drm_stack = 0;
+            uint64_t drm_brk_base = 0, drm_brk_limit = 0;
+            uint64_t drm_pml4 = load_elf64_user_image(
+                drm_smoke_image, drm_smoke_size, "/bin/drm-virtgpu-smoke",
+                &drm_entry, &drm_stack, &drm_brk_base, &drm_brk_limit);
+            thread_t *drm_task = drm_pml4
+                ? thread_create_user("linux-drm-virtgpu", drm_entry,
+                                     drm_stack, drm_pml4, 0, 0)
+                : 0;
+            if (!drm_task) {
+                if (drm_pml4) vmm_destroy_addrspace(drm_pml4);
+                kprintf("drm-smoke: user address space unavailable\n");
+            } else if (thread_set_linux_x86_64_abi(drm_task) != 0 ||
+                       thread_set_linux_x86_64_vfs_rights(
+                           drm_task, THREAD_LINUX_VFS_READ |
+                                     THREAD_LINUX_VFS_WRITE) != 0 ||
+                       thread_set_linux_x86_64_brk(
+                           drm_task, drm_brk_base, drm_brk_limit) != 0 ||
+                       thread_start(drm_task) != 0) {
+                kprintf("drm-smoke: failed to start Linux DRM smoke\n");
+            } else {
+                kprintf("drm-smoke: launched Linux render-node smoke\n");
+            }
+        }
 
         /* Audio output is a compositor-private service. Its manifest role is
          * resolved uniquely, then only the trusted compositor receives the

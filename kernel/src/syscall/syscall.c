@@ -1,6 +1,7 @@
 #include "syscall.h"
 #include "linux_file_read.h"
 #include "linux_file_write.h"
+#include "linux_user_copy.h"
 
 #include "../boot.h"
 #include "../kprintf.h"
@@ -467,6 +468,16 @@ static int copy_from_user(thread_t *t, uint64_t source, void *dest,
                           uint64_t len);
 static int user_range(thread_t *t, uint64_t addr, uint64_t len,
                       int need_write);
+
+int os_linux_copy_to_user(struct thread *t, uint64_t dest,
+                          const void *source, uint64_t len) {
+    return copy_to_user(t, dest, source, len);
+}
+
+int os_linux_copy_from_user(struct thread *t, uint64_t source,
+                            void *dest, uint64_t len) {
+    return copy_from_user(t, source, dest, len);
+}
 
 static uint64_t linux_prctl_common(
     thread_t *t, uint64_t option, uint64_t arg2, uint64_t arg3,
@@ -1603,7 +1614,10 @@ static int linux_statx_from_info(const vfs_node_info_t *info, uint64_t inode,
         : (info->flags & VFS_NODE_DIRECTORY)
             ? 0040000U | 0755U : 0100000U | 0644U);
     statx->inode = info->inode ? info->inode : inode;
-    if ((info->flags & VFS_NODE_CHARACTER) && info->inode == 3) {
+    if (info->rdev) {
+        statx->rdev_major = (uint32_t)((info->rdev >> 8) & 0xfffU);
+        statx->rdev_minor = (uint32_t)(info->rdev & 0xffU);
+    } else if ((info->flags & VFS_NODE_CHARACTER) && info->inode == 3) {
         statx->rdev_major = 10;
         statx->rdev_minor = 200;
     }
@@ -2058,6 +2072,9 @@ static int linux_device_ioctl(thread_t *thread, uint64_t fd, uint64_t request,
                 }
             }
         }
+    } else {
+        int ioctl_result = vfs_file_ioctl(file, thread, request, argument);
+        if (ioctl_result != -1) result = ioctl_result;
     }
     linux_vfs_drop_file(file);
     return result;
@@ -5375,7 +5392,9 @@ static int linux_aarch64_stat_from_info(const vfs_node_info_t *info,
     stat->st_mode = info->mode ? info->mode
         : (info->flags & VFS_NODE_DIRECTORY) ? 0040000U | 0755U
                                              : 0100000U | 0644U;
-    if ((info->flags & VFS_NODE_CHARACTER) && info->inode == 3)
+    if (info->rdev)
+        stat->st_rdev = info->rdev;
+    else if ((info->flags & VFS_NODE_CHARACTER) && info->inode == 3)
         stat->st_rdev = LINUX_UDMABUF_RDEV;
     stat->st_size = (int64_t)info->size;
     stat->st_blksize = PAGE_SIZE;
@@ -10509,7 +10528,9 @@ static int linux_stat_from_info(const vfs_node_info_t *info, uint64_t inode,
                        : (info->flags & VFS_NODE_DIRECTORY)
                              ? LINUX_S_IFDIR | 0755U
                              : LINUX_S_IFREG | 0644U;
-    if ((info->flags & VFS_NODE_CHARACTER) && info->inode == 3)
+    if (info->rdev)
+        stat->st_rdev = info->rdev;
+    else if ((info->flags & VFS_NODE_CHARACTER) && info->inode == 3)
         stat->st_rdev = LINUX_UDMABUF_RDEV;
     stat->st_size = (int64_t)info->size;
     stat->st_blksize = PAGE_SIZE;
@@ -16808,8 +16829,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         if (strcmp(path, "/dev/udmabuf") == 0)
             kprintf("linux /dev/udmabuf open: thread=%s\n",
                     t && t->name ? t->name : "?");
+        int drm_node_open = strcmp(path, "/dev/dri/renderD128") == 0;
         if ((required_rights & THREAD_LINUX_VFS_WRITE) &&
-            strcmp(path, "/dev/udmabuf") != 0 &&
+            strcmp(path, "/dev/udmabuf") != 0 && !drm_node_open &&
             !linux_vfs_write_path_allowed(t->linux_process, path)) {
             kfree(path);
             return (uint64_t)(int64_t)-LINUX_EACCES;
@@ -16834,7 +16856,16 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                                    LINUX_X86_64_O_NONBLOCK;
         int fast_read_open = !proc_maps && !proc_special &&
             (flags & 3ULL) == 0 && (flags & ~fast_read_flags) == 0;
-        if (proc_maps) {
+        uint64_t drm_node_rejected_flags = LINUX_X86_64_O_CREAT |
+            LINUX_X86_64_O_EXCL | LINUX_X86_64_O_TRUNC |
+            LINUX_X86_64_O_APPEND | LINUX_X86_64_O_DIRECTORY |
+            LINUX_X86_64_O_NOFOLLOW;
+        if (drm_node_open && (flags & drm_node_rejected_flags) == 0) {
+            /* The render node is not discoverable through VFS yet, but the
+             * Linux open path recognizes its exact path while the DRM ABI is
+             * being brought up. VFS open still resolves the node mount. */
+            open_result = vfs_open(path, vflags, &file);
+        } else if (proc_maps) {
             open_result = linux_proc_maps_open(t, &file);
         } else if (proc_special) {
             open_result = linux_proc_open_path(t, &proc_path, flags, &file);

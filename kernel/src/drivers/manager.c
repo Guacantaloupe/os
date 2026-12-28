@@ -1501,6 +1501,41 @@ int driver_manager_gpu_render_provider_count(uint32_t *count_out) {
     return 0;
 }
 
+endpoint_t *driver_manager_gpu_render_endpoint_acquire(void) {
+    if (!manager_initialized) return 0;
+    endpoint_t *found = 0;
+    uint32_t count = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        manifest_state_t *state = &manifest_states[i];
+        const driver_manifest_t *manifest = state->manifest;
+        if (!manifest) continue;
+        for (uint32_t r = 0; r < manifest->resource_count; ++r) {
+            const manifest_resource_t *resource = &manifest->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            if (++count > DRIVER_MANAGER_GPU_RENDER_PROVIDER_MAX) {
+                if (found) endpoint_release(found);
+                return 0;
+            }
+            if (!state->started || state->launching || state->stopping ||
+                resource->arg0 >= DRIVER_MANIFEST_RESOURCE_MAX ||
+                !state->private_endpoints[resource->arg0])
+                continue;
+            if (found) {
+                endpoint_release(found);
+                return 0;
+            }
+            found = state->private_endpoints[resource->arg0];
+        }
+    }
+    if (count != 1U || !found) return 0;
+    endpoint_hold(found);
+    return found;
+}
+
 int driver_manager_install_service_endpoint(
     struct thread *target, uint64_t manifest_id, uint64_t endpoint_slot,
     uint64_t service_flag, uint8_t rights) {

@@ -33,6 +33,8 @@ typedef struct {
     uint64_t mtime;
     uint64_t ctime;
     uint64_t birthtime;
+    /* Encoded Linux dev_t for character devices (major << 8 | minor). */
+    uint64_t rdev;
 } vfs_node_info_t;
 
 typedef struct {
@@ -93,6 +95,9 @@ typedef struct vfs_backend {
     int (*truncate)(void *private_file, uint64_t size);
     /* Allocate backing storage without changing existing bytes. */
     int (*allocate)(void *private_file, uint64_t offset, uint64_t length);
+    /* Optional device-specific ioctl; `context` is the calling thread. */
+    int (*ioctl)(void *private_file, void *context, uint64_t request,
+                 uint64_t argument);
 } vfs_backend_t;
 
 enum {
@@ -156,6 +161,9 @@ int vfs_seek(vfs_file_t *file, uint64_t offset);
 int vfs_close(vfs_file_t *file);
 int vfs_fstat(vfs_file_t *file, vfs_node_info_t *info);
 int vfs_fstatfs(vfs_file_t *file, vfs_fs_info_t *info);
+/* Optional backend ioctl. Returns -1 when the file has no ioctl handler. */
+int vfs_file_ioctl(vfs_file_t *file, void *context, uint64_t request,
+                   uint64_t argument);
 int vfs_sync(vfs_file_t *file, int data_only);
 int vfs_truncate(vfs_file_t *file, uint64_t size);
 int vfs_allocate(vfs_file_t *file, uint64_t offset, uint64_t length);

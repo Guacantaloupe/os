@@ -64,8 +64,11 @@ Reference:
    VIRGL tests, but it cannot create arbitrary contexts, resources or
    execbuffers for an application. There is no render endpoint, no application
    grant and no general command-stream pipeline.
-2. **No DRM/VirtGPU render node.** There is no `/dev/dri/renderD128`, no VirtGPU
-   ioctl handling and no per-open GEM/backing state. Mesa's virgl winsys cannot
+2. **Only a partial DRM/VirtGPU render node.** A hidden `/dev/dri/renderD128`
+   handles Linux open, `fstat` (char 226:128), `DRM_IOCTL_VERSION`,
+   `VIRTGPU_GETPARAM` and `VIRTGPU_GET_CAPS`; a Linux smoke verifies a
+   1408-byte capset-2 blob. Context/resource/mmap/execbuffer and VFS
+   stat/readdir discovery are not implemented, so Mesa's virgl winsys cannot
    initialize.
 3. **No runtime Mesa virgl/EGL/GBM hardware path.** The opt-in `-EnableVirgl`
    profile now builds gallium `virgl`, vendored libdrm, EGL/GLES/GBM and a

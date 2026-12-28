@@ -89,7 +89,11 @@ earlier. The driver manifest now reserves a separate GPU render endpoint role at
 stable, and logs `gpu-render: provider count=1`. The in-tree boot client
 (manifest id 65070) is the only manifest allowed to receive that endpoint; it
 runs INFO, CAPSET_INFO and CAPSET_BLOB through the render endpoint and reports
-`virtio-gpu 3D client: query ABI PASS`.
+`virtio-gpu 3D client: query ABI PASS`. A hidden `/dev/dri/renderD128` now
+reports character device 226:128 and proxies Linux `VERSION`, `GETPARAM` and
+`GET_CAPS`; the Linux smoke verifies the 1408-byte capset-2 blob. The node is
+not yet stat/readdir discoverable and has no context/resource/mmap/execbuffer
+ioctls.
 
 The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green
