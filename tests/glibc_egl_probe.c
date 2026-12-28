@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 typedef const unsigned char *(*gl_get_string_fn)(unsigned int);
@@ -55,6 +56,11 @@ int main(void)
     set_env("EGL_PLATFORM", "surfaceless");
     set_env("MESA_LOADER_DRIVER_OVERRIDE", "virtio_gpu");
     set_env("LIBGL_DRIVERS_PATH", "/data/blender/lib/dri");
+    set_env("HOME", "/data/users/blender");
+    set_env("XDG_CACHE_HOME", "/data/users/blender/cache");
+    (void)mkdir("/data/users", 0755);
+    (void)mkdir("/data/users/blender", 0755);
+    (void)mkdir("/data/users/blender/cache", 0700);
     set_env("__EGL_VENDOR_LIBRARY_FILENAMES",
             "/data/blender/egl_vendor.json");
     set_env("EGL_VENDOR_LIBRARY_FILENAMES",
@@ -196,6 +202,18 @@ int main(void)
     printf("GLIBC_GL_RENDERER %s\n", safe_str((const char *)renderer));
     printf("GLIBC_GL_VERSION %s\n",
            safe_str((const char *)get_string(GL_VERSION)));
+
+    for (int fd = 3; fd < 16; ++fd) {
+        struct stat info;
+        if (fstat(fd, &info) == 0) {
+            printf("GLIBC_FD fd=%d mode=%o size=%llu rdev=%llu dev=%llu ino=%llu\n",
+                   fd, (unsigned)info.st_mode,
+                   (unsigned long long)info.st_size,
+                   (unsigned long long)info.st_rdev,
+                   (unsigned long long)info.st_dev,
+                   (unsigned long long)info.st_ino);
+        }
+    }
 
     {
         void *libgl = dlopen("libGL.so.1", RTLD_NOW | RTLD_GLOBAL);

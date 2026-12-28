@@ -97,6 +97,7 @@ Evidence:
 - `build/round56-glibc-mesa-glvnd-egl-probe-pass.log`
 - `build/round56-glibc-mesa-reproducible-probe.log` (script-built runtime)
 - `build/round56-glibc-mesa-final-probe.log` (committed probe build script)
+- `build/round57-glibc-mesa-probe-ext4-cache.log` (HOME/XDG cache on ext4)
 - `build/round56-glibc-mesa-egl-probe-pass.log` (direct non-GLVND diagnostic)
 - `build/round56-blender-glibc-mesa-fail.log` (direct non-GLVND failure)
 - `build/round56-glibc-mesa-libgl-mismatch.log` (glvnd libGL null proof)
@@ -116,9 +117,13 @@ committed probe build passed again.
   requires 14.  The launcher still sets the diagnostic
   `MESA_GL_VERSION_OVERRIDE=4.3FC`; a clean GL 4.3 result is not available.
 - `EGL_BAD_MATCH` warnings still precede the successful context.
-- The lightweight probe logs a failed `MAP_SHARED|MAP_FIXED` mapping of a
-  regular VFS file (`fd=6`, 513 pages, `EINVAL` at the backing stage); the final
-  Blender pass did not show that message, but the file-backed shared-mmap
-  semantics are not complete.
+- The lightweight probe originally logged a failed `MAP_SHARED|MAP_FIXED`
+  mapping of a regular VFS file (`fd=6`, 513 pages, `EINVAL` at the backing
+  stage).  This was Mesa's shader-cache file being placed on the root
+  filesystem when the probe had no home/cache directory.  With
+  `HOME=/data/users/blender` and `XDG_CACHE_HOME=/data/users/blender/cache`
+  on the ext4 data image the mapping succeeds and the probe passes without
+  that message; the final Blender run likewise had no failure.  Shared
+  writable file mapping on the root filesystem remains an OS capability gap.
 - No Blender GUI, Wayland window, Eevee/Workbench viewport render, Cycles GPU
   backend or Windows Blender result is implied.

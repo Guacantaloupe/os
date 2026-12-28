@@ -98,7 +98,12 @@ and the diagnostic launcher with `MESA_GL_VERSION_OVERRIDE=4.3FC` and
   vertex uniform blocks.
 - `EGL_BAD_MATCH` warnings remain.
 - The standalone EGL probe saw a failed file-backed `MAP_SHARED|MAP_FIXED`
-  mapping (`fd=6`, 513 pages, `EINVAL`); the final Blender log did not show it,
-  but the shared file-mmap path remains incomplete.
+  mapping (`fd=6`, 513 pages, `EINVAL`); the final Blender log did not show it.
+  Follow-up (round 57) traced this to Mesa's shader cache being placed on the
+  root filesystem when the probe had no HOME/XDG cache directory.  With
+  `HOME=/data/users/blender` and `XDG_CACHE_HOME=/data/users/blender/cache` on
+  the ext4 data image the mapping succeeds and the probe passes without the
+  message (`build/round57-glibc-mesa-probe-ext4-cache.log`).  Shared writable
+  file mapping on the root filesystem remains an OS capability gap.
 - No Blender GUI, Wayland window, Eevee/Workbench render, Cycles GPU backend or
   Windows Blender result is implied.

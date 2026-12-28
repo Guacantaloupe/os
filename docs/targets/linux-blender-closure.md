@@ -270,10 +270,15 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
    headless MesaOnly profiles start a GPU 2D provider process; the probe
    reports `virgl (D3D12 ...)` and exits 0, but with `EGL_BAD_MATCH` warnings
    and `MESA_GL_VERSION_OVERRIDE=4.3FC`. A clean pass without a version
-   override is still required.  The standalone EGL probe also triggers a
+   override is still required.  The standalone EGL probe initially triggered a
    failed `MAP_SHARED|MAP_FIXED` mapping of a regular VFS file (`fd=6`, 513
-   pages, `EINVAL` in the backing stage); the final Blender pass did not print
-   that failure, but file-backed shared-mmap semantics remain incomplete.
+   pages, `EINVAL` in the backing stage); this was Mesa's shader-cache file
+   being placed on the root filesystem when the probe had no home/cache
+   directory.  With `HOME=/data/users/blender` and
+   `XDG_CACHE_HOME=/data/users/blender/cache` on the ext4 data image the
+   mapping succeeds and the probe passes without the message; the final
+   Blender run likewise had no failure.  Shared writable file mapping on the
+   root filesystem remains an OS capability gap.
 3. **GL 4.3 conformance.** The virgl guest still exposes 13 vertex uniform
    blocks while GL 4.3 requires 14. The current launcher uses the diagnostic
    `MESA_GL_VERSION_OVERRIDE=4.3FC`; the default clean path must expose a
