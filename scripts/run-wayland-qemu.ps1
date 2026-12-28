@@ -1193,6 +1193,7 @@ function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 104)
     Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 130)
     Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 84)
+    Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 126)
     Move-QmpPointerToObserved $port $serialLog 100 500
     Send-QmpEvents $port @(
         @{ type = 'btn'; data = @{ down = $true; button = 'right' } }
@@ -3899,6 +3900,7 @@ $sdlPassed = $false
                 'Fluent 2 Acrylic scene blur applied') -and $text.Contains(
                 'Fluent 2 Dock Acrylic applied') -and $text.Contains(
                 'Fluent 2 Dock launcher Acrylic applied') -and $text.Contains(
+                'Settings: light app palette active') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {

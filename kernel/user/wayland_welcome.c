@@ -7021,12 +7021,104 @@ static void welcome_draw_bmp_preview(welcome_app_t *app) {
     }
 }
 
+static int welcome_light_mode(const welcome_app_t *app) {
+    return app && app->settings_mode && app->dwm_dark_known &&
+           !app->dwm_dark;
+}
+
+static uint32_t welcome_color_luma(uint32_t color) {
+    return (((color >> 16) & 255U) * 77U +
+            ((color >> 8) & 255U) * 150U +
+            (color & 255U) * 29U) >> 8;
+}
+
+static uint32_t welcome_light_background(const welcome_app_t *app,
+                                         uint32_t color) {
+    if (!welcome_light_mode(app)) return color;
+    switch (color) {
+    case OS_FLUENT2_DARK_CANVAS: return OS_FLUENT2_LIGHT_CANVAS;
+    case OS_FLUENT2_DARK_LAYER: return OS_FLUENT2_LIGHT_LAYER;
+    case OS_FLUENT2_DARK_CONTROL: return OS_FLUENT2_LIGHT_CONTROL;
+    case OS_FLUENT2_DARK_CONTROL_HOVER: return OS_FLUENT2_LIGHT_CONTROL_HOVER;
+    case OS_FLUENT2_DARK_CONTROL_PRESSED:
+        return OS_FLUENT2_LIGHT_CONTROL_PRESSED;
+    case OS_FLUENT2_DARK_STROKE: return OS_FLUENT2_LIGHT_STROKE;
+    case OS_FLUENT2_DARK_STROKE_SUBTLE: return OS_FLUENT2_LIGHT_STROKE_SUBTLE;
+    case OS_FLUENT2_DARK_BRAND: return OS_FLUENT2_LIGHT_BRAND;
+    case OS_FLUENT2_DARK_DANGER: return OS_FLUENT2_LIGHT_DANGER;
+    case OS_FLUENT2_DARK_DANGER_HOVER:
+        return OS_FLUENT2_LIGHT_DANGER_HOVER;
+    case OS_FLUENT2_DARK_DANGER_SURFACE:
+        return OS_FLUENT2_LIGHT_DANGER_SURFACE;
+    case OS_FLUENT2_DARK_DISABLED: return OS_FLUENT2_LIGHT_DISABLED;
+    case OS_FLUENT2_DARK_SELECTED: return OS_FLUENT2_LIGHT_SELECTED;
+    case OS_FLUENT2_DARK_SELECTED_HOVER:
+        return OS_FLUENT2_LIGHT_SELECTED_HOVER;
+    case OS_FLUENT2_DARK_SELECTED_PRESSED:
+        return OS_FLUENT2_LIGHT_SELECTED_PRESSED;
+    case OS_FLUENT2_DARK_SHADOW: return OS_FLUENT2_LIGHT_SHADOW;
+    case 0xff805a22U: return OS_FLUENT2_LIGHT_WARNING;
+    case 0xff7b3038U: return OS_FLUENT2_LIGHT_DANGER_SURFACE;
+    case 0xff202c39U: case 0xff26313dU: case 0xff304153U:
+    case 0xff30485fU: case 0xff192b3dU: return OS_FLUENT2_LIGHT_CONTROL;
+    case 0xff365b80U: return OS_FLUENT2_LIGHT_SELECTED;
+    case 0xff243142U: return OS_FLUENT2_LIGHT_LAYER;
+    default: return color;
+    }
+}
+
+static int welcome_text_bright_background(const welcome_app_t *app,
+                                          uint32_t x, uint32_t y) {
+    uint32_t cell = app->width >= 480U && app->height >= 270U
+        ? OS_SHELL_FONT_HEIGHT : OS_UI_FONT_HEIGHT;
+    uint32_t sum = 0, count = 0;
+    for (uint32_t row = 0; row < 3U; ++row) {
+        uint32_t py = y + (cell * (row * 2U + 1U)) / 6U;
+        if (py >= app->height) continue;
+        for (uint32_t col = 0; col < 8U; ++col) {
+            uint32_t px = x + 2U + col * 6U;
+            if (px >= app->width) continue;
+            uint32_t pixel = app->buffer->pixels[
+                (size_t)py * app->width + px];
+            sum += welcome_color_luma(pixel);
+            ++count;
+        }
+    }
+    return count && sum / count > 127U;
+}
+
+static uint32_t welcome_light_text_color(const welcome_app_t *app,
+                                         uint32_t color, uint32_t x,
+                                         uint32_t y) {
+    if (!welcome_light_mode(app) ||
+        !welcome_text_bright_background(app, x, y))
+        return color;
+    switch (color) {
+    case OS_FLUENT2_DARK_TEXT: return OS_FLUENT2_LIGHT_TEXT;
+    case OS_FLUENT2_DARK_TEXT_SECONDARY:
+        return OS_FLUENT2_LIGHT_TEXT_SECONDARY;
+    case OS_FLUENT2_DARK_TEXT_TERTIARY:
+        return OS_FLUENT2_LIGHT_TEXT_TERTIARY;
+    case 0xffffd28aU: case 0xffffd166U: return OS_FLUENT2_LIGHT_ON_WARNING;
+    case 0xffa9c5b0U: return OS_FLUENT2_LIGHT_ON_SUCCESS;
+    case 0xfff4e5e8U: return OS_FLUENT2_LIGHT_ON_DANGER;
+    default: break;
+    }
+    if (welcome_color_luma(color) >= 190U) return OS_FLUENT2_LIGHT_TEXT;
+    return color;
+}
+
+static os_fluent2_palette_t welcome_ui_palette(const welcome_app_t *app) {
+    return os_fluent2_palette(welcome_light_mode(app) ? 0 : 1);
+}
+
 static void welcome_draw_text(welcome_app_t *app, const char *text,
                               uint32_t x, uint32_t y, uint32_t color) {
     if (!app || !app->buffer || !app->buffer->pixels) return;
     uint32_t margin = welcome_scale_x(app, 24U);
     if (margin >= app->width) return;
     int large = app->width >= 480U && app->height >= 270U;
+    color = welcome_light_text_color(app, color, x, y);
     os_ui_font_draw(app->buffer->pixels, app->width, app->height, text,
                     x, y, app->width - margin, color, large);
 }
@@ -7039,6 +7131,7 @@ static void welcome_draw_text_line(welcome_app_t *app, const char *text,
     int large = app->width >= 480U && app->height >= 270U;
     uint32_t cell = large ? OS_SHELL_FONT_HEIGHT : OS_UI_FONT_HEIGHT;
     uint32_t bottom = app->height - y < cell ? app->height : y + cell;
+    color = welcome_light_text_color(app, color, x, y);
     os_ui_font_draw(app->buffer->pixels, app->width, bottom, text,
                     x, y, app->width - margin, color, large);
 }
@@ -7282,7 +7375,7 @@ static void welcome_draw_fluent2_theme_buttons(welcome_app_t *app) {
         .width = app->width,
         .height = app->height,
     };
-    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
     if (app->desktop_accent_known) {
         os_desktop_accent_colors_t accent =
             os_desktop_accent_colors(app->desktop_accent);
@@ -7335,7 +7428,7 @@ static void welcome_draw_fluent2_color_buttons(welcome_app_t *app) {
         int32_t x1 = (int32_t)welcome_scale_x(app, 24U + 68U * i + 64U);
         int32_t y1 = (int32_t)welcome_scale_y(app, 104U);
         if (x1 <= x0 || y1 <= y0) continue;
-        os_fluent2_palette_t palette = os_fluent2_palette(1);
+        os_fluent2_palette_t palette = welcome_ui_palette(app);
         int selected = app->desktop_accent_known && app->desktop_accent == i;
         if (selected) {
             os_desktop_accent_colors_t accent =
@@ -7360,7 +7453,7 @@ static void welcome_draw_fluent2_settings_directory(welcome_app_t *app) {
         .width = app->width,
         .height = app->height,
     };
-    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
     if (app->desktop_accent_known) {
         os_desktop_accent_colors_t accent =
             os_desktop_accent_colors(app->desktop_accent);
@@ -7415,7 +7508,7 @@ static void welcome_draw_fluent2_sideload_infobar(welcome_app_t *app) {
         .width = app->width,
         .height = app->height,
     };
-    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
     int32_t x0 = (int32_t)welcome_scale_x(app, 20U);
     int32_t x1 = (int32_t)welcome_scale_x(app, 300U);
     int32_t y0 = (int32_t)welcome_scale_y(app, 45U);
@@ -7438,7 +7531,7 @@ static void welcome_draw_fluent2_filemanager_textbox(welcome_app_t *app) {
         .width = app->width,
         .height = app->height,
     };
-    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
     int32_t x0 = (int32_t)welcome_scale_x(app, 74U);
     int32_t x1 = (int32_t)welcome_scale_x(app, 312U);
     int32_t y0 = (int32_t)welcome_scale_y(app, 22U);
@@ -7459,7 +7552,7 @@ static void welcome_draw_fluent2_datetime_combo(welcome_app_t *app) {
         .width = app->width,
         .height = app->height,
     };
-    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
     int32_t x0 = (int32_t)welcome_scale_x(app, 24U);
     int32_t x1 = (int32_t)welcome_scale_x(app, 296U);
     int32_t y0 = (int32_t)welcome_scale_y(app, 102U);
@@ -7482,7 +7575,7 @@ static void welcome_draw_fluent2_dock_buttons(welcome_app_t *app) {
         .width = app->width,
         .height = app->height,
     };
-    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
     if (app->desktop_accent_known) {
         os_desktop_accent_colors_t accent =
             os_desktop_accent_colors(app->desktop_accent);
@@ -7522,7 +7615,7 @@ static void welcome_draw_fluent2_system_ram_ring(welcome_app_t *app) {
         .width = app->width,
         .height = app->height,
     };
-    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    os_fluent2_palette_t palette = welcome_ui_palette(app);
     uint64_t used = app->system_info.total_memory_bytes -
                     app->system_info.available_memory_bytes;
     uint32_t percent = (uint32_t)((used * 100U) /
@@ -7536,6 +7629,12 @@ static void welcome_draw_fluent2_system_ram_ring(welcome_app_t *app) {
 }
 
 static void welcome_paint(welcome_app_t *app) {
+    static int light_mode_reported;
+    if (welcome_light_mode(app) && !light_mode_reported) {
+        puts("Settings: light app palette active");
+        fflush(stdout);
+        light_mode_reported = 1;
+    }
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
     int file_places = welcome_file_manager_show_places(app);
@@ -7909,7 +8008,8 @@ static void welcome_paint(welcome_app_t *app) {
                          design_y >= 46U && design_y < 86U)
                     color = OS_FLUENT2_DARK_DANGER_SURFACE;
             }
-            app->buffer->pixels[(size_t)y * app->width + x] = color;
+            app->buffer->pixels[(size_t)y * app->width + x] =
+                welcome_light_background(app, color);
         }
     }
     welcome_draw_fluent2_theme_buttons(app);
@@ -12104,6 +12204,7 @@ int main(int argc, char **argv) {
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
         (void)welcome_accent_request(&app, OS_DESKTOP_OP_GET_ACCENT, 0);
+        (void)welcome_dwm_dark_request(&app, OS_DESKTOP_OP_GET_DWM_DARK, 0);
     } else if (app.task_manager_mode) {
         (void)welcome_task_manager_refresh(&app);
     } else if (app.notification_center_mode) {

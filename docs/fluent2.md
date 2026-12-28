@@ -45,12 +45,19 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   are still pending.
 - Host test: `scripts/test-fluent2-theme-host.ps1` and
   `scripts/test-fluent2-controls-host.ps1`.
-- QEMU Settings acceptance selects the Fluent 2 window theme and requires
-  `Settings: DWM window theme changed to fluent2`.
+- Settings now has a runtime Light mode: selecting Light remaps the Settings
+  palette/backgrounds to the light tokens and chooses light or dark text per
+  label from its current background, so labels on dark brand/accent surfaces
+  remain legible. Other built-in apps and system chrome still use the dark
+  palette.
+- QEMU Settings acceptance selects the Fluent 2 window theme and Light mode,
+  requiring `Settings: DWM window theme changed to fluent2` and
+  `Settings: light app palette active`.
 
 ## Not yet implemented
 
-- full light-theme app rendering and a user-selectable app light/dark mode
+- light mode for the other built-in apps and system chrome; Settings Light is
+  implemented, but other apps still use the dark palette
 - integration of the control library beyond the current Settings and File Manager controls
 - full ListView behavior and the remaining Fluent 2 control families;
   TextBox/ComboBox/ListItem/Tooltip/InfoBar/MenuFlyout/NavigationView currently
