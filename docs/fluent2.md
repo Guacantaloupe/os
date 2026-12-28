@@ -30,10 +30,10 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   with translucent tints.
 - Host-tested control drawing library in `kernel/user/fluent2_controls.h`:
   rounded fill/stroke, button, toggle, slider, checkbox, radio, progress bar,
-  TextBox, ComboBox, ListItem and focus ring. The Settings theme page now uses it for its four window-style
-  buttons and Light/Dark buttons, and the COLOR page accent buttons use the
-  same controls; selected buttons follow the desktop accent. Other pages and
-  apps are still pending.
+  TextBox, ComboBox, ListItem and focus ring. Settings now uses it for the
+  THEME window-style/Light-Dark buttons, the COLOR accent buttons, and the
+  settings directory's selected row and PREV/NEXT buttons; selected buttons
+  follow the desktop accent. Other pages and apps are still pending.
 - Host test: `scripts/test-fluent2-theme-host.ps1` and
   `scripts/test-fluent2-controls-host.ps1`.
 - QEMU Settings acceptance selects the Fluent 2 window theme and requires

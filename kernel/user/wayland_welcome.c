@@ -7350,6 +7350,43 @@ static void welcome_draw_fluent2_color_buttons(welcome_app_t *app) {
     }
 }
 
+static void welcome_draw_fluent2_settings_directory(welcome_app_t *app) {
+    if (!app || !app->settings_mode || !app->settings_category_directory ||
+        !app->buffer || !app->buffer->pixels || !app->width || !app->height)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    for (uint32_t i = 0; i < 2U; ++i) {
+        int32_t x0 = (int32_t)welcome_scale_x(app, i == 0U ? 24U : 240U);
+        int32_t y0 = (int32_t)welcome_scale_y(app, 30U);
+        int32_t x1 = (int32_t)welcome_scale_x(app, i == 0U ? 80U : 296U);
+        int32_t y1 = (int32_t)welcome_scale_y(app, 45U);
+        if (x1 <= x0 || y1 <= y0) continue;
+        os_fluent2_button(&canvas, &palette, x0, y0,
+                          (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                          OS_FLUENT2_BUTTON_REST, 0U);
+    }
+    uint32_t page = welcome_settings_category_list_page(app);
+    uint32_t first = page * SETTINGS_CATEGORY_VISIBLE_COUNT;
+    if (app->settings_selected_category < first ||
+        app->settings_selected_category >=
+            first + SETTINGS_CATEGORY_VISIBLE_COUNT)
+        return;
+    uint32_t row = app->settings_selected_category - first;
+    int32_t y0 = (int32_t)welcome_scale_y(app, 48U + row * 14U);
+    int32_t y1 = (int32_t)welcome_scale_y(app, 48U + row * 14U + 14U);
+    int32_t x0 = (int32_t)welcome_scale_x(app, 24U);
+    int32_t x1 = (int32_t)welcome_scale_x(app, 296U);
+    if (x1 <= x0 || y1 <= y0) return;
+    os_fluent2_list_item(&canvas, &palette, x0, y0,
+                         (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                         OS_FLUENT2_LIST_ITEM_SELECTED);
+}
+
 static void welcome_paint(welcome_app_t *app) {
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -7729,6 +7766,7 @@ static void welcome_paint(welcome_app_t *app) {
     }
     welcome_draw_fluent2_theme_buttons(app);
     welcome_draw_fluent2_color_buttons(app);
+    welcome_draw_fluent2_settings_directory(app);
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
