@@ -6779,6 +6779,7 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
             app, OS_DESKTOP_OP_GET_DOCK_VISIBILITY, 0);
         (void)welcome_dock_auto_hide_request(
             app, OS_DESKTOP_OP_GET_DOCK_AUTO_HIDE, 0);
+        (void)welcome_accent_request(app, OS_DESKTOP_OP_GET_ACCENT, 0);
     } else if (app->settings_page == SETTINGS_PAGE_WINDOW_BEHAVIOR) {
         (void)welcome_window_snap_request(app, OS_DESKTOP_OP_GET_WINDOW_SNAP_DISTANCE, 0);
     } else if (app->settings_page == SETTINGS_PAGE_SESSION_PASSWORD) {
@@ -7360,6 +7361,14 @@ static void welcome_draw_fluent2_settings_directory(welcome_app_t *app) {
         .height = app->height,
     };
     os_fluent2_palette_t palette = os_fluent2_palette(1);
+    if (app->desktop_accent_known) {
+        os_desktop_accent_colors_t accent =
+            os_desktop_accent_colors(app->desktop_accent);
+        palette.brand = accent.selection;
+        palette.selected = accent.selection;
+        palette.selected_hover = accent.border;
+        palette.selected_pressed = accent.caption;
+    }
     for (uint32_t i = 0; i < 2U; ++i) {
         int32_t x0 = (int32_t)welcome_scale_x(app, i == 0U ? 24U : 240U);
         int32_t y0 = (int32_t)welcome_scale_y(app, 30U);
@@ -7474,6 +7483,14 @@ static void welcome_draw_fluent2_dock_buttons(welcome_app_t *app) {
         .height = app->height,
     };
     os_fluent2_palette_t palette = os_fluent2_palette(1);
+    if (app->desktop_accent_known) {
+        os_desktop_accent_colors_t accent =
+            os_desktop_accent_colors(app->desktop_accent);
+        palette.brand = accent.selection;
+        palette.selected = accent.selection;
+        palette.selected_hover = accent.border;
+        palette.selected_pressed = accent.caption;
+    }
     for (uint32_t i = 0; i < 2U; ++i) {
         int known = i == 0U ? app->dock_visibility_known
                             : app->dock_auto_hide_known;
@@ -12058,6 +12075,7 @@ int main(int argc, char **argv) {
         (void)welcome_session_refresh(&app, 0);
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
+        (void)welcome_accent_request(&app, OS_DESKTOP_OP_GET_ACCENT, 0);
     } else if (app.task_manager_mode) {
         (void)welcome_task_manager_refresh(&app);
     } else if (app.notification_center_mode) {

@@ -34,7 +34,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   and focus ring. Settings now uses it for the THEME window-style/Light-Dark
   buttons, the COLOR accent buttons, the settings directory's navigation pane,
   selected row and PREV/NEXT buttons, the Sideload warning bar and the Dock
-  visibility/auto-hide actions; selected buttons follow the desktop accent. The
+  visibility/auto-hide actions; selected buttons, the navigation selection and
+  Dock actions follow the desktop accent. The
   Dock hover tooltip uses the Tooltip control under the Fluent 2 theme, the
   File Manager path/search field uses the TextBox chrome when not editing
   (the existing selection highlight is preserved while editing), and the
