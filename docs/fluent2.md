@@ -17,6 +17,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   - neutral Mica-like caption
   - accent frame around the active window
   - light and dark variants
+  - real Mica caption backdrop: a 3x3 blur sampled from the cached
+    wallpaper, written under the translucent caption tint
 - Settings theme page now exposes `FLUENT 2` alongside Win11, Win10 and Win7.
 - Built-in app surfaces use the Fluent 2 dark neutral palette: canvas, layer,
   control, brand, selected, disabled, danger and text colors.
@@ -31,7 +33,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   NavigationView, ListView, InfoBar, ProgressRing, Tooltip, MenuFlyout)
 - focus rings and keyboard focus styling across every control
 - elevation/shadow tokens for cards, flyouts and dialogs
-- Acrylic material and real Mica backdrop sampling/blur behind windows
+- Acrylic material; Mica is currently caption-only with a 3x3 wallpaper
+  sample, not a full-window material or high-quality blur
 - Fluent icon font and the full Segoe/Fluent icon set
 - connected animations, page transitions and motion tokens
 - complete DWM/theme integration across third-party app surfaces

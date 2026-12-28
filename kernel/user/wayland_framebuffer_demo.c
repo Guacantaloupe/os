@@ -4303,6 +4303,72 @@ static void window_decoration_draw_glyph(compositor_state_t *state,
     }
 }
 
+static void window_decoration_mica_caption(compositor_state_t *state,
+                                           uint32_t screen_width,
+                                           uint32_t screen_height,
+                                           int64_t x, int64_t y,
+                                           uint32_t width, uint32_t height,
+                                           uint32_t radius) {
+    if (!state || !state->scene_pixels || !state->wallpaper_cache ||
+        !screen_width || !screen_height || !width || !height ||
+        state->wallpaper_cache_width != screen_width ||
+        state->wallpaper_cache_height != screen_height)
+        return;
+    if (radius > width / 2U) radius = width / 2U;
+    if (radius > height) radius = height;
+    const uint32_t blur = 24U;
+    const uint32_t *wallpaper = state->wallpaper_cache;
+    int applied = 0;
+    for (uint32_t row = 0; row < height; ++row) {
+        uint32_t inset = 0;
+        if (row < radius) {
+            uint32_t dy = radius - row;
+            while (inset < radius) {
+                uint32_t dx = radius - inset;
+                if (dx * dx + dy * dy <= radius * radius) break;
+                ++inset;
+            }
+        }
+        int64_t dst_y = y + (int64_t)row;
+        if (dst_y < 0 || dst_y >= (int64_t)screen_height ||
+            inset >= width) continue;
+        for (uint32_t col = inset; col < width - inset; ++col) {
+            int64_t dst_x = x + (int64_t)col;
+            if (dst_x < 0 || dst_x >= (int64_t)screen_width) continue;
+            uint32_t red = 0, green = 0, blue = 0;
+            for (int32_t sample_y = -1; sample_y <= 1; ++sample_y) {
+                int64_t sy = dst_y + (int64_t)sample_y * blur;
+                if (sy < 0) sy = 0;
+                if (sy >= (int64_t)screen_height) sy = screen_height - 1U;
+                for (int32_t sample_x = -1; sample_x <= 1; ++sample_x) {
+                    int64_t sx = dst_x + (int64_t)sample_x * blur;
+                    if (sx < 0) sx = 0;
+                    if (sx >= (int64_t)screen_width)
+                        sx = screen_width - 1U;
+                    uint32_t pixel = wallpaper[(size_t)sy * screen_width +
+                                               (size_t)sx];
+                    red += (pixel >> 16) & 0xffU;
+                    green += (pixel >> 8) & 0xffU;
+                    blue += pixel & 0xffU;
+                }
+            }
+            state->scene_pixels[(size_t)dst_y * screen_width +
+                                (size_t)dst_x] =
+                0xff000000U | ((red / 9U) << 16) |
+                ((green / 9U) << 8) | (blue / 9U);
+            applied = 1;
+        }
+    }
+    if (applied) {
+        static int reported;
+        if (!reported) {
+            puts("Fluent 2 Mica caption backdrop applied");
+            fflush(stdout);
+            reported = 1;
+        }
+    }
+}
+
 static void render_window_decoration(compositor_state_t *state,
                                      surface_state_t *surface,
                                      uint32_t width, uint32_t height) {
@@ -4351,6 +4417,10 @@ static void render_window_decoration(compositor_state_t *state,
              * desktop/scene instead of filling a solid frame underneath. The
              * side and bottom border are drawn after the caption so the
              * material stays visible in the title bar. */
+            if (dwm->mica_backdrop)
+                window_decoration_mica_caption(state, width, height,
+                    visible_x, visible_y, visible_width, titlebar_height,
+                    dwm->corner_radius);
             titlebar_top = visible_y;
             titlebar_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT;
             window_decoration_fill_caption(state, width, height,
@@ -4372,6 +4442,10 @@ static void render_window_decoration(compositor_state_t *state,
                 dwm->corner_radius, border_color);
             titlebar_top = caption_top + 1;
             titlebar_height = WL_DEMO_DECORATION_TITLEBAR_HEIGHT - 1U;
+            if (dwm->mica_backdrop)
+                window_decoration_mica_caption(state, width, height,
+                    window_x, titlebar_top, (uint32_t)geometry_width,
+                    titlebar_height, 0U);
             window_decoration_fill_caption(state, width, height,
                 window_x, titlebar_top, (uint32_t)geometry_width,
                 titlebar_height, 0U, dwm->caption_gradient, caption_color,
@@ -4380,6 +4454,10 @@ static void render_window_decoration(compositor_state_t *state,
     } else {
         /* Maximized/tiled windows keep a full-width title bar with square
          * corners and no border or shadow, matching Windows work-area chrome. */
+        if (dwm->mica_backdrop)
+            window_decoration_mica_caption(state, width, height,
+                window_x, caption_top, (uint32_t)geometry_width,
+                WL_DEMO_DECORATION_TITLEBAR_HEIGHT, 0U);
         window_decoration_fill_caption(state, width, height,
             window_x, caption_top, (uint32_t)geometry_width,
             WL_DEMO_DECORATION_TITLEBAR_HEIGHT, 0U, dwm->caption_gradient,

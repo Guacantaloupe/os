@@ -3867,6 +3867,7 @@ $sdlPassed = $false
                 'Wayland double-click time changed to 750 ms') -and $text.Contains(
                 'Wayland pointer style changed to inverted') -and $text.Contains(
                 'Settings: DWM window theme changed to fluent2') -and $text.Contains(
+                'Fluent 2 Mica caption backdrop applied') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {

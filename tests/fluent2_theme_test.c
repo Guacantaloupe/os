@@ -34,10 +34,12 @@ int main(void) {
         os_desktop_dwm_style_mode(OS_DESKTOP_DWM_FLUENT2, 1);
     failures += check(light && light->titlebar_height == 32U &&
                       light->corner_radius == OS_FLUENT2_RADIUS_MEDIUM &&
-                      light->use_accent_border, "fluent2 light chrome");
+                      light->use_accent_border && light->mica_backdrop,
+                      "fluent2 light chrome");
     failures += check(dark && dark->titlebar_height == 32U &&
                       dark->corner_radius == OS_FLUENT2_RADIUS_MEDIUM &&
-                      dark->use_accent_border, "fluent2 dark chrome");
+                      dark->use_accent_border && dark->mica_backdrop,
+                      "fluent2 dark chrome");
     failures += check(OS_FLUENT2_RADIUS_SMALL == 4U &&
                       OS_FLUENT2_RADIUS_MEDIUM == 8U &&
                       OS_FLUENT2_RADIUS_LARGE == 12U, "radii tokens");

@@ -36,6 +36,7 @@ typedef struct {
     uint32_t close_pressed;
     uint32_t button_hover;
     uint32_t button_pressed;
+    int mica_backdrop;
 } os_desktop_dwm_style_t;
 
 static inline const os_desktop_dwm_style_t *os_desktop_dwm_style_mode(uint32_t id, int dark) {
@@ -106,10 +107,10 @@ static inline const os_desktop_dwm_style_t *os_desktop_dwm_style_mode(uint32_t i
             .corner_radius = OS_FLUENT2_RADIUS_MEDIUM,
             .caption_gradient = 0,
             .use_accent_border = 1,
-            .caption_active_top = 0xfff3f3f3U,
-            .caption_active_bottom = 0xfff3f3f3U,
-            .caption_inactive_top = 0xfff3f3f3U,
-            .caption_inactive_bottom = 0xfff3f3f3U,
+            .caption_active_top = 0xccf3f3f3U,
+            .caption_active_bottom = 0xccf3f3f3U,
+            .caption_inactive_top = 0xccf3f3f3U,
+            .caption_inactive_bottom = 0xccf3f3f3U,
             .border_active = OS_FLUENT2_LIGHT_STROKE,
             .border_inactive = OS_FLUENT2_LIGHT_STROKE_SUBTLE,
             .text_active = OS_FLUENT2_LIGHT_TEXT,
@@ -118,6 +119,7 @@ static inline const os_desktop_dwm_style_t *os_desktop_dwm_style_mode(uint32_t i
             .close_pressed = 0xffa02a1eU,
             .button_hover = 0xffe5e5e5U,
             .button_pressed = 0xffd9d9d9U,
+            .mica_backdrop = 1,
         },
     };
     static const os_desktop_dwm_style_t dark_styles[OS_DESKTOP_DWM_COUNT] = {
@@ -186,10 +188,10 @@ static inline const os_desktop_dwm_style_t *os_desktop_dwm_style_mode(uint32_t i
             .corner_radius = OS_FLUENT2_RADIUS_MEDIUM,
             .caption_gradient = 0,
             .use_accent_border = 1,
-            .caption_active_top = 0xff202020U,
-            .caption_active_bottom = 0xff202020U,
-            .caption_inactive_top = 0xff2a2a2aU,
-            .caption_inactive_bottom = 0xff2a2a2aU,
+            .caption_active_top = 0xcc202020U,
+            .caption_active_bottom = 0xcc202020U,
+            .caption_inactive_top = 0xcc2a2a2aU,
+            .caption_inactive_bottom = 0xcc2a2a2aU,
             .border_active = OS_FLUENT2_DARK_STROKE,
             .border_inactive = OS_FLUENT2_DARK_STROKE_SUBTLE,
             .text_active = OS_FLUENT2_DARK_TEXT,
@@ -198,6 +200,7 @@ static inline const os_desktop_dwm_style_t *os_desktop_dwm_style_mode(uint32_t i
             .close_pressed = 0xffa02a1eU,
             .button_hover = 0xff2e2e2eU,
             .button_pressed = 0xff383838U,
+            .mica_backdrop = 1,
         },
     };
     const os_desktop_dwm_style_t *table = dark ? dark_styles : styles;
