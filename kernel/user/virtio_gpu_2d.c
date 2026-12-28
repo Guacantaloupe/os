@@ -3920,7 +3920,8 @@ static int gpu_3d_resource_attach_request(ipc_msg_t *request, int gpu_ready) {
     u64 iova = syscall6(SYS_DMA_MAP_AUTO, GPU_DEVICE_CAP,
                         (u64)(u32)request->cap_handle, offset_pages,
                         needed_pages,
-                        DMA_DEVICE_READ | DMA_DEVICE_WRITE, 48U);
+                        DMA_DEVICE_READ | DMA_DEVICE_WRITE |
+                            DMA_DEVICE_SHARED, 48U);
     if (iova == UINT64_MAX) return OS_GPU_3D_STATUS_ERROR;
     gpu_resource_attach_backing_t attach = {0};
     attach.header.type = GPU_CMD_RESOURCE_ATTACH_BACKING;

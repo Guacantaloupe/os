@@ -264,7 +264,7 @@ enum {
  * full structure size. New kernels may append fields; older callers can pass
  * a smaller capacity and inspect the returned size. */
 #define KERNEL_ABI_MAJOR 1U
-#define KERNEL_ABI_MINOR 57U
+#define KERNEL_ABI_MINOR 58U
 
 enum {
     KERNEL_ABI_ARCH_X86_64 = 1,
@@ -355,6 +355,9 @@ enum {
     KERNEL_ABI_FEATURE_NETDEV_LINK_STATE = 1ULL << 52,
     KERNEL_ABI_FEATURE_CPU_INFO = 1ULL << 53,
     KERNEL_ABI_FEATURE_IRQ_MSI_INFO = 1ULL << 54,
+    /* DMA_DEVICE_SHARED accepts concurrent owner-group CPU and device
+     * mappings. Reported only on architectures whose device DMA is coherent. */
+    KERNEL_ABI_FEATURE_DMA_SHARED_MAPPING = 1ULL << 55,
 };
 
 /* SYS_AMD_PSP_MAILBOX_READ selectors. The kernel translates each selector to
@@ -617,7 +620,12 @@ enum { MEMOBJ_MAP_WRITE = 1, MEMOBJ_MAP_HUGE = 2, MEMOBJ_MAP_EXEC = 4 };
 enum { ADDRSPACE_MAP_WRITE = 1, ADDRSPACE_MAP_EXEC = 2,
        ADDRSPACE_MAP_HUGE = 4 };
 enum { MMIO_MAP_WRITE = 1 };
-enum { DMA_DEVICE_READ = 1, DMA_DEVICE_WRITE = 2 };
+/* DMA_DEVICE_SHARED opts a mapping into coherent CPU/device sharing: the
+ * object's owner group may keep writable CPU mappings while the device DMA
+ * mapping exists, and a new shared mapping may be accepted while such CPU
+ * mappings are already present. The requesting driver is responsible for
+ * cache maintenance; this bit is accepted only on coherent x86-64 today. */
+enum { DMA_DEVICE_READ = 1, DMA_DEVICE_WRITE = 2, DMA_DEVICE_SHARED = 4 };
 enum { DMA_SYNC_FOR_CPU = 0, DMA_SYNC_FOR_DEVICE = 1 };
 #define KERNEL_DMA_SYNC_MAX_BYTES (1024U * 1024U)
 /* SYS_DMA_MAP: device cap, MemoryObject cap, IOVA, object offset in pages,

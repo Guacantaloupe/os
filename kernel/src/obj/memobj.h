@@ -23,6 +23,8 @@ typedef struct memobj {
     uint32_t executable_mappings;
     uint32_t user_mappings;
     uint32_t dma_mappings;
+    /* Subset of dma_mappings that opted into coherent CPU/device sharing. */
+    uint32_t shared_dma_mappings;
     uint32_t readonly_snapshot_leases;
     uint64_t dma_owner_group_id;
     /* User mappings are reverse-indexed for system-wide revocation. The list
@@ -62,18 +64,21 @@ memobj_t *memobj_wrap_framebuffer(uint64_t phys, uint64_t pages);
 void memobj_retain(memobj_t *mo);
 void memobj_release(memobj_t *mo);
 /* User/address-space mapping leases enforce W^X. While DMA is active, CPU maps
- * are allowed only in that DMA lease's owning driver group; other groups and
- * executable aliases remain excluded. New DMA maps require all tracked user
- * mappings removed and bind the object to one group; record splits retain that
- * owner until every DMA fragment is released. */
+ * are allowed in the DMA lease's owning driver group; executable aliases remain
+ * excluded. A DMA mapping explicitly marked shared additionally allows
+ * non-executable CPU mappings from the object's other holder groups. New
+ * non-shared DMA maps require all tracked user mappings removed and bind the
+ * object to one group; a shared DMA map may coexist with user mappings and
+ * record splits retain that state until every shared fragment is released. */
 int memobj_mapping_acquire(memobj_t *mo, uint64_t group_id,
                            int writable, int executable);
 void memobj_mapping_release(memobj_t *mo, int writable, int executable);
 /* Returns 1 for a new DMA lease, 0 only when retaining a split record for an
  * existing lease, and -1 if user mappings, another DMA map, or limits block it. */
 int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
-                              int device_writes, int allow_existing);
-void memobj_dma_mapping_release(memobj_t *mo, int device_writes);
+                              int device_writes, int allow_existing,
+                              int shared);
+void memobj_dma_mapping_release(memobj_t *mo, int device_writes, int shared);
 /* Permanently seal a broker-backed MemoryObject after its owning driver group
  * has installed a DMA lease and removed every writable mapping. */
 int memobj_seal_writes(memobj_t *mo, uint64_t owner_group_id);

@@ -196,7 +196,9 @@ static inline uint32_t os_gpu_3d_capset_info_max_version(uint64_t value) {
  * data[2]=flags (0).  It carries one readable+writable MemoryObject backing.
  * The backing capability (and any authority it derives from) must remain
  * alive while the resource is in use: revoking it tears down the device DMA
- * mapping even though the host resource still exists.
+ * mapping even though the host resource still exists. On coherent x86-64 the
+ * driver maps this backing with DMA_DEVICE_SHARED, so the client may keep a
+ * writable CPU mapping of the backing while the GPU uses it.
  *
  * RESOURCE_INFO: data[0]=resource reference; data[1..2]=0.  It carries one
  * readable+writable MemoryObject of os_gpu_3d_resource_info_t bytes (the

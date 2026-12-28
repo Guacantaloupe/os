@@ -21433,7 +21433,8 @@ uint64_t syscall_dispatch(uint64_t num, uint64_t a1, uint64_t a2, uint64_t a3,
                         KERNEL_ABI_FEATURE_SEC2_UCODE_FUSE_VERSION |
                         KERNEL_ABI_FEATURE_NVIDIA_WPR_HW_STATE |
                         KERNEL_ABI_FEATURE_CPU_INFO |
-                        KERNEL_ABI_FEATURE_IRQ_MSI_INFO,
+                        KERNEL_ABI_FEATURE_IRQ_MSI_INFO |
+                        KERNEL_ABI_FEATURE_DMA_SHARED_MAPPING,
 #elif defined(__aarch64__)
             .architecture = KERNEL_ABI_ARCH_AARCH64,
             .features = KERNEL_ABI_FEATURE_CAPABILITIES |

@@ -68,10 +68,15 @@ RESOURCE_DESTROY retires the client-visible resource while retaining the host
 id and mapping until device/context teardown (`data[1]=1`). The backing
 MemoryObject capability must remain alive while the resource is used: the
 kernel's DMA mapping is authority-derived, so revoking it tears down the
-mapping. The driver detaches context resources before context teardown and the
-client now passes context and resource create/attach/info/destroy, a
-resource-backed execbuffer submission and its synchronous fence in QEMU. The
-indexed draw
+mapping. On coherent x86-64 the GPU driver maps client backing with the
+opt-in `DMA_DEVICE_SHARED` permission, so the client may keep or recreate a
+writable CPU mapping while the GPU uses the same resource; the client test
+verifies both pre-existing and remapped aliases. Kernel ABI 1.58 advertises
+`KERNEL_ABI_FEATURE_DMA_SHARED_MAPPING` on x86-64 only; AArch64 still rejects
+the shared bit pending its cache/SMMU coherence policy. The driver detaches context
+resources before context teardown and the client now passes context and
+resource create/attach/info/destroy, a resource-backed execbuffer submission
+and its synchronous fence in QEMU. The indexed draw
 path uses a 32-bit index buffer (index type 4); 16-bit indices were verified
 earlier. The driver manifest now reserves a separate GPU render endpoint role at slot 2
 (handle 4); the kernel validates the role, keeps the display endpoint handles

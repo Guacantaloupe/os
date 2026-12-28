@@ -12,6 +12,7 @@
 #define CLIENT_ENDPOINT_CAP 0U
 #define CLIENT_MEM_BROKER_CAP 1U
 #define CLIENT_BUFFER_VIRT 0x32000000ULL
+#define CLIENT_BACKING_VIRT 0x32100000ULL
 
 typedef unsigned char u8;
 typedef unsigned int u32;
@@ -274,12 +275,11 @@ static int resource_abi_test(u64 context_ref) {
     if (descriptor_mem == UINT64_MAX || descriptor_mem >= CAP_HANDLE_LIMIT ||
         backing_mem == UINT64_MAX || backing_mem >= CAP_HANDLE_LIMIT)
         return -1;
-    if (syscall3(SYS_MEMOBJ_MAP, backing_mem, CLIENT_BUFFER_VIRT,
+    if (syscall3(SYS_MEMOBJ_MAP, backing_mem, CLIENT_BACKING_VIRT,
                  MEMOBJ_MAP_WRITE) != 0U)
         return -2;
     for (u32 i = 0U; i < 4096U; ++i)
-        ((u8 *)(uintptr_t)CLIENT_BUFFER_VIRT)[i] = 0U;
-    (void)syscall2(SYS_MEMOBJ_UNMAP, backing_mem, CLIENT_BUFFER_VIRT);
+        ((u8 *)(uintptr_t)CLIENT_BACKING_VIRT)[i] = 0U;
     if (syscall3(SYS_MEMOBJ_MAP, descriptor_mem, CLIENT_BUFFER_VIRT,
                  MEMOBJ_MAP_WRITE) != 0U)
         return -2;
@@ -329,6 +329,18 @@ static int resource_abi_test(u64 context_ref) {
         message.label != OS_GPU_3D_RESOURCE_ATTACH_REPLY_LABEL ||
         os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
         return -4;
+    volatile u8 *shared = (volatile u8 *)(uintptr_t)CLIENT_BACKING_VIRT;
+    for (u32 i = 0U; i < 16U; ++i) shared[i] = (u8)(0xA0U + i);
+    for (u32 i = 0U; i < 16U; ++i)
+        if (shared[i] != (u8)(0xA0U + i)) return -9;
+    if (syscall2(SYS_MEMOBJ_UNMAP, backing_mem, CLIENT_BACKING_VIRT) != 0)
+        return -11;
+    if (syscall3(SYS_MEMOBJ_MAP, backing_mem, CLIENT_BACKING_VIRT,
+                 MEMOBJ_MAP_WRITE) != 0U)
+        return -12;
+    if (((const volatile u8 *)(uintptr_t)CLIENT_BACKING_VIRT)[0] != 0xA0U)
+        return -13;
+    pstr("virtio-gpu 3D client: shared backing mapping PASS");
 
     clear_msg(&message);
     message.label = OS_GPU_3D_RESOURCE_INFO_REQUEST_LABEL;
@@ -382,6 +394,8 @@ static int resource_abi_test(u64 context_ref) {
         os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
         message.data[1] != 1U)
         return -7;
+    if (syscall2(SYS_MEMOBJ_UNMAP, backing_mem, CLIENT_BACKING_VIRT) != 0)
+        return -10;
     /* The driver's DMA mapping is authority-derived from these caps; keep
      * them alive until the context teardown below, then let process exit
      * revoke them. */

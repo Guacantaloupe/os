@@ -148,13 +148,15 @@ static int device_dma_mapping_retain(memobj_t *object, uint64_t owner_group_id,
                                     uint8_t permissions, int split) {
     return memobj_dma_mapping_acquire(
         object, owner_group_id,
-        (permissions & DMA_DEVICE_WRITE) != 0, split);
+        (permissions & DMA_DEVICE_WRITE) != 0, split,
+        (permissions & DMA_DEVICE_SHARED) != 0);
 }
 
 static void device_dma_mapping_release(memobj_t *object,
                                        uint8_t permissions) {
     memobj_dma_mapping_release(
-        object, (permissions & DMA_DEVICE_WRITE) != 0);
+        object, (permissions & DMA_DEVICE_WRITE) != 0,
+        (permissions & DMA_DEVICE_SHARED) != 0);
 }
 
 #if defined(OS_WINDOWS_STORAHCI_QEMU_TEST)
@@ -881,8 +883,10 @@ static int device_dma_map_internal(struct thread *t, int device_handle,
     uint8_t trace_storahci = (uint8_t)(iova_out && pages == 1U &&
         (permissions == DMA_DEVICE_READ ||
          permissions == DMA_DEVICE_WRITE));
-    const uint8_t valid = DMA_DEVICE_READ | DMA_DEVICE_WRITE;
-    if (!permissions || (permissions & ~valid) != 0 || !pages) {
+    const uint8_t valid = DMA_DEVICE_READ | DMA_DEVICE_WRITE |
+                          DMA_DEVICE_SHARED;
+    if (!permissions || (permissions & ~valid) != 0 || !pages ||
+        !(permissions & (DMA_DEVICE_READ | DMA_DEVICE_WRITE))) {
         device_storahci_dma_map_failure(trace_storahci, 0, 1U, -1);
         return -1;
     }
@@ -4679,13 +4683,15 @@ static int aarch64_dma_mapping_retain(memobj_t *object,
                                       uint8_t permissions, int split) {
     return memobj_dma_mapping_acquire(
         object, owner_group_id,
-        (permissions & DMA_DEVICE_WRITE) != 0, split);
+        (permissions & DMA_DEVICE_WRITE) != 0, split,
+        (permissions & DMA_DEVICE_SHARED) != 0);
 }
 
 static void aarch64_dma_mapping_release(memobj_t *object,
                                         uint8_t permissions) {
     memobj_dma_mapping_release(
-        object, (permissions & DMA_DEVICE_WRITE) != 0);
+        object, (permissions & DMA_DEVICE_WRITE) != 0,
+        (permissions & DMA_DEVICE_SHARED) != 0);
 }
 
 static int aarch64_dma_cache_sync_mapping(

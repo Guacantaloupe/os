@@ -160,6 +160,7 @@ static memobj_t *memobj_create_internal(memobj_quota_t *quota,
     mo->executable_mappings = 0;
     mo->user_mappings = 0;
     mo->dma_mappings = 0;
+    mo->shared_dma_mappings = 0;
     mo->readonly_snapshot_leases = 0;
     mo->dma_owner_group_id = 0;
     mo->mapping_records = 0;
@@ -195,6 +196,7 @@ memobj_t *memobj_wrap_framebuffer(uint64_t phys, uint64_t pages) {
     mo->executable_mappings = 0;
     mo->user_mappings = 0;
     mo->dma_mappings = 0;
+    mo->shared_dma_mappings = 0;
     mo->readonly_snapshot_leases = 0;
     mo->dma_owner_group_id = 0;
     mo->mapping_records = 0;
@@ -287,7 +289,8 @@ void memobj_retain(memobj_t *mo) {
 
 static void memobj_release_internal(memobj_t *mo, int writable,
                                     int executable, int cpu_mapping,
-                                    int dma_mapping, int readonly_snapshot) {
+                                    int dma_mapping, int readonly_snapshot,
+                                    int shared_dma) {
     if (!mo) return;
     uint64_t flags = spin_lock_irqsave(&memobj_lock);
     if (readonly_snapshot) {
@@ -316,6 +319,11 @@ static void memobj_release_internal(memobj_t *mo, int writable,
         mo->dma_mappings--;
         if (!mo->dma_mappings) mo->dma_owner_group_id = 0;
     }
+    if (shared_dma) {
+        if (!mo->shared_dma_mappings)
+            kpanic("memobj shared DMA-mapping accounting underflow");
+        mo->shared_dma_mappings--;
+    }
     if (mo->refs == 0) kpanic("memobj reference underflow");
     int destroy = --mo->refs == 0;
     int destroy_quota = 0;
@@ -323,6 +331,7 @@ static void memobj_release_internal(memobj_t *mo, int writable,
     if (destroy) {
         if (mo->writable_mappings || mo->executable_mappings ||
             mo->user_mappings || mo->dma_mappings ||
+            mo->shared_dma_mappings ||
             mo->readonly_snapshot_leases || mo->mapping_records)
             kpanic("memobj destroyed with active mapping leases");
         if (!mo->external_pages) {
@@ -347,7 +356,7 @@ static void memobj_release_internal(memobj_t *mo, int writable,
 }
 
 void memobj_release(memobj_t *mo) {
-    memobj_release_internal(mo, 0, 0, 0, 0, 0);
+    memobj_release_internal(mo, 0, 0, 0, 0, 0, 0);
 }
 
 int memobj_mapping_acquire(memobj_t *mo, uint64_t group_id,
@@ -356,7 +365,9 @@ int memobj_mapping_acquire(memobj_t *mo, uint64_t group_id,
     uint64_t flags = spin_lock_irqsave(&memobj_lock);
     if (!mo->refs || mo->user_mappings_blocked ||
         (mo->dma_mappings &&
-         (!group_id || group_id != mo->dma_owner_group_id || executable)) ||
+         (!group_id || executable ||
+          (group_id != mo->dma_owner_group_id &&
+           !mo->shared_dma_mappings))) ||
         mo->user_mappings == UINT32_MAX ||
         (writable && (mo->writes_sealed || mo->executable_mappings ||
                       mo->readonly_snapshot_leases)) ||
@@ -376,7 +387,7 @@ int memobj_mapping_acquire(memobj_t *mo, uint64_t group_id,
 }
 
 void memobj_mapping_release(memobj_t *mo, int writable, int executable) {
-    memobj_release_internal(mo, writable, executable, 1, 0, 0);
+    memobj_release_internal(mo, writable, executable, 1, 0, 0, 0);
 }
 
 int memobj_block_user_mappings(memobj_t *mo) {
@@ -406,17 +417,21 @@ int memobj_unblock_user_mappings(memobj_t *mo) {
 }
 
 int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
-                               int device_writes, int allow_existing) {
+                               int device_writes, int allow_existing,
+                               int shared) {
     if (!mo || !owner_group_id ||
         (device_writes != 0 && device_writes != 1) ||
-        (allow_existing != 0 && allow_existing != 1)) return -1;
+        (allow_existing != 0 && allow_existing != 1) ||
+        (shared != 0 && shared != 1)) return -1;
     uint64_t flags = spin_lock_irqsave(&memobj_lock);
-    if (!mo->refs || mo->readonly_snapshot_leases || mo->user_mappings ||
+    if (!mo->refs || mo->readonly_snapshot_leases ||
+        (!shared && mo->user_mappings) ||
         (device_writes && mo->writes_sealed) ||
         (mo->dma_mappings &&
          (!allow_existing || mo->dma_owner_group_id != owner_group_id)) ||
         (device_writes && mo->executable_mappings) ||
         mo->dma_mappings == UINT32_MAX ||
+        (shared && mo->shared_dma_mappings == UINT32_MAX) ||
         (device_writes && mo->writable_mappings == UINT32_MAX) ||
         mo->refs == UINT32_MAX) {
         spin_unlock_irqrestore(&memobj_lock, flags);
@@ -426,13 +441,14 @@ int memobj_dma_mapping_acquire(memobj_t *mo, uint64_t owner_group_id,
     if (first_dma_mapping) mo->dma_owner_group_id = owner_group_id;
     mo->refs++;
     mo->dma_mappings++;
+    if (shared) mo->shared_dma_mappings++;
     if (device_writes) mo->writable_mappings++;
     spin_unlock_irqrestore(&memobj_lock, flags);
     return first_dma_mapping;
 }
 
-void memobj_dma_mapping_release(memobj_t *mo, int device_writes) {
-    memobj_release_internal(mo, device_writes, 0, 0, 1, 0);
+void memobj_dma_mapping_release(memobj_t *mo, int device_writes, int shared) {
+    memobj_release_internal(mo, device_writes, 0, 0, 1, 0, shared);
 }
 
 int memobj_seal_writes(memobj_t *mo, uint64_t owner_group_id) {
@@ -465,7 +481,7 @@ int memobj_readonly_snapshot_acquire(memobj_t *mo) {
 }
 
 void memobj_readonly_snapshot_release(memobj_t *mo) {
-    memobj_release_internal(mo, 0, 0, 0, 0, 1);
+    memobj_release_internal(mo, 0, 0, 0, 0, 1, 0);
 }
 
 void memobj_cap_acquire(uint8_t type, void *object) {

@@ -31,7 +31,10 @@ any stage below.
 > synchronous fence sequence, and detaches context resources before destroying
 > a context. The backing MemoryObject capability must stay alive while the
 > resource is in use because the device DMA mapping is authority-derived from
-> it. Query, context, resource, execbuffer and fence labels are accepted only
+> it. The GPU driver maps client backing with `DMA_DEVICE_SHARED`: on coherent
+> x86-64 the client may keep a writable CPU mapping before, during and after
+> the GPU attach and may remap it while the shared DMA lease is live. Query,
+> context, resource, execbuffer and fence labels are accepted only
 > on the render endpoint; display labels remain on the display endpoint.
 > The ABI now advertises all feature bits through FENCE_WAIT. The DRM/VirtGPU
 > node and Mesa integration described below are still open.
@@ -243,8 +246,11 @@ Memory ownership:
 
 - A resource backing is a client MemoryObject. The driver requests exact rights,
   checks size with `SYS_MEMOBJ_GET_PAGES`, maps device-side with
-  `SYS_DMA_MAP_AUTO()` (read+write) and keeps the capability until the resource
-  is destroyed. The client keeps its own mapping. `IPC_CAP_PRESENT` (not `MOVE`)
+  `SYS_DMA_MAP_AUTO()` and `DMA_DEVICE_SHARED`, and keeps the capability until
+  the resource is destroyed. On coherent x86-64 the client keeps its own
+  writable mapping concurrently; the shared lease is opt-in per mapping and
+  existing non-shared DMA mappings keep the stricter group-only rule. The
+  client may remap while the shared lease is live. `IPC_CAP_PRESENT` (not `MOVE`)
   is required for backing; transient command/capset capabilities are revoked after
   the request.
 - The driver syncs the resource ranges it will use before submission and after
