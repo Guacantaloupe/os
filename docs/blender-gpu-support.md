@@ -3,7 +3,7 @@
 Status: **not implemented, not runnable on this OS yet.**
 The first general-3D ABI descriptors (context, resource, attach, resource
 info, execbuffer and fence/session labels) are defined and host-tested. The
-driver has private 8 KiB command/4 KiB response staging and passes a 2,080-byte
+driver has private 260 KiB command/4 KiB response staging and passes a 2,080-byte
 NOP submit. Its manifest now carries a validated GPU render endpoint role at
 driver handle 4, and the kernel logs a single registered render provider. The
 in-tree boot render client now receives that endpoint plus a private memory
@@ -18,8 +18,9 @@ with a live backing. The native capability table is now 128 entries, allowing
 the GPU driver to retain backing capabilities for the full 64-resource ABI
 bound; the boot client verifies 40 simultaneous backings and a transfer on the
 first capacity resource. A hidden `/dev/dri/renderD128` now handles VERSION,
-GETPARAM, GET_CAPS, RESOURCE_CREATE/INFO, MAP+mmap and GEM_CLOSE, but context
-init, execbuffer, wait, transfer ioctls and runtime Mesa/EGL integration are
+GETPARAM, GET_CAPS, CONTEXT_INIT, RESOURCE_CREATE/INFO, MAP+mmap, EXECBUFFER,
+WAIT, TRANSFER_TO_HOST/FROM_HOST and GEM_CLOSE, verified by the Linux smoke.
+VFS/sysfs device discovery, blobs, PRIME and runtime Mesa/EGL integration are
 still missing. Mesa's opt-in virgl profile builds and links an EGL demo.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
@@ -65,20 +66,22 @@ Reference:
 1. **Userspace 3D execution is still incomplete.** The driver exposes a render
    endpoint with per-owner contexts, resources, execbuffers, fences, and
    transfers, and the trusted client verifies them. The DRM node now creates
-   resources and maps their backing, but it has no CONTEXT_INIT, EXECBUFFER,
-   WAIT, or Mesa/EGL runtime path yet.
-2. **Only a partial DRM/VirtGPU render node.** A hidden `/dev/dri/renderD128`
-   handles Linux open, `fstat` (char 226:128), `DRM_IOCTL_VERSION`,
-   `VIRTGPU_GETPARAM`, `VIRTGPU_GET_CAPS`, `RESOURCE_CREATE`, `RESOURCE_INFO`,
-   `MAP`+mmap and `GEM_CLOSE`. A Linux smoke verifies a 1408-byte capset-2
-   blob and a mapped resource readback. Context init, execbuffer, wait,
-   transfer ioctls, and VFS stat/readdir discovery are still missing, so
-   Mesa's virgl winsys cannot initialize.
+   resources, creates a capset context, submits execbuffers, transfers backing
+   data and waits; but no Mesa/EGL runtime path is running yet.
+2. **Only a partially discoverable DRM/VirtGPU render node.** A hidden
+   `/dev/dri/renderD128` handles Linux open, `fstat` (char 226:128),
+   `DRM_IOCTL_VERSION`, `VIRTGPU_GETPARAM`, `VIRTGPU_GET_CAPS`,
+   `CONTEXT_INIT`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`+mmap,
+   `EXECBUFFER`, `WAIT`, `TRANSFER_*` and `GEM_CLOSE`. A Linux smoke verifies a
+   1408-byte capset-2 blob, mapped resource readback, transfer, execbuffer and
+   wait. The node is still absent from VFS readdir/stat and the OS has no
+   DRM/PCI sysfs metadata, so libdrm's `drmGetDevices2` cannot enumerate it for
+   Mesa. Blob resources, GEM_OPEN/FLINK, PRIME and discovery remain missing.
 3. **No runtime Mesa virgl/EGL/GBM hardware path.** The opt-in `-EnableVirgl`
-   profile now builds gallium `virgl`, vendored libdrm, EGL/GLES/GBM and a
-   linkable EGL demo, but it cannot initialize without the DRM/VirtGPU render
-   node. There is still no shared buffer/PRIME path and no verified GPU-backed
-   Wayland EGL surface.
+   profile builds gallium `virgl`, vendored libdrm, EGL/GLES/GBM and a linkable
+   EGL demo, but no Mesa process has initialized against the node yet. Device
+   discovery and the GPU-backed Wayland/EGL presentation path are still
+   missing; there is no shared buffer/PRIME path either.
 4. **No Blender graphics closure.** Blender needs a full GL 4.3 implementation
    with depth/stencil, MRT, instancing, buffer textures, shader storage, image
    units, sync/fences and performance sufficient for its UI.

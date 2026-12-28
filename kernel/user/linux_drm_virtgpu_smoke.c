@@ -111,6 +111,20 @@ int main(void) {
     }
     say("DRM virtgpu smoke: getcaps PASS\n");
 
+    os_drm_virtgpu_context_set_param_t context_param;
+    context_param.param = OS_DRM_VIRTGPU_CONTEXT_PARAM_CAPSET_ID;
+    context_param.value = OS_DRM_VIRTGPU_CAPSET_VIRGL2;
+    os_drm_virtgpu_context_init_t context_init;
+    context_init.num_params = 1;
+    context_init.pad = 0;
+    context_init.ctx_set_params = (uint64_t)(uintptr_t)&context_param;
+    if (ioctl(fd, OS_DRM_IOCTL_VIRTGPU_CONTEXT_INIT, &context_init) != 0) {
+        say_errno("context init");
+        (void)close(fd);
+        return 1;
+    }
+    say("DRM virtgpu smoke: context init PASS\n");
+
     os_drm_virtgpu_resource_create_t create;
     for (size_t i = 0; i < sizeof(create); ++i)
         ((unsigned char *)&create)[i] = 0;
@@ -169,6 +183,76 @@ int main(void) {
         (void)close(fd);
         return 1;
     }
+    say("DRM virtgpu smoke: resource mmap PASS\n");
+
+    os_drm_virtgpu_3d_transfer_to_host_t to_host;
+    for (size_t i = 0; i < sizeof(to_host); ++i)
+        ((unsigned char *)&to_host)[i] = 0;
+    to_host.bo_handle = create.bo_handle;
+    to_host.box.w = 32;
+    to_host.box.h = 32;
+    to_host.box.d = 1;
+    to_host.stride = 128;
+    to_host.layer_stride = 4096;
+    if (ioctl(fd, OS_DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST, &to_host) != 0) {
+        say_errno("transfer to host");
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    for (size_t i = 0; i < 4096; ++i)
+        ((volatile unsigned char *)mapping)[i] = 0;
+    os_drm_virtgpu_3d_transfer_from_host_t from_host;
+    for (size_t i = 0; i < sizeof(from_host); ++i)
+        ((unsigned char *)&from_host)[i] = 0;
+    from_host.bo_handle = create.bo_handle;
+    from_host.box.w = 32;
+    from_host.box.h = 32;
+    from_host.box.d = 1;
+    from_host.stride = 128;
+    from_host.layer_stride = 4096;
+    if (ioctl(fd, OS_DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST,
+              &from_host) != 0) {
+        say_errno("transfer from host");
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    if (words[0] != 0x12345678U || words[1023] != 0x9ABCDEF0U) {
+        say("DRM virtgpu smoke: FAIL transfer readback\n");
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    say("DRM virtgpu smoke: transfer PASS\n");
+
+    unsigned int command[2] = {0U, 0U};
+    unsigned int bo_handle = create.bo_handle;
+    os_drm_virtgpu_execbuffer_t exec;
+    for (size_t i = 0; i < sizeof(exec); ++i)
+        ((unsigned char *)&exec)[i] = 0;
+    exec.size = sizeof(command);
+    exec.command = (uint64_t)(uintptr_t)command;
+    exec.bo_handles = (uint64_t)(uintptr_t)&bo_handle;
+    exec.num_bo_handles = 1;
+    exec.fence_fd = -1;
+    if (ioctl(fd, OS_DRM_IOCTL_VIRTGPU_EXECBUFFER, &exec) != 0) {
+        say_errno("execbuffer");
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    say("DRM virtgpu smoke: execbuffer PASS\n");
+    os_drm_virtgpu_3d_wait_t waitcmd;
+    waitcmd.handle = create.bo_handle;
+    waitcmd.flags = 0;
+    if (ioctl(fd, OS_DRM_IOCTL_VIRTGPU_WAIT, &waitcmd) != 0) {
+        say_errno("wait");
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    say("DRM virtgpu smoke: wait PASS\n");
     if (munmap(mapping, 4096) != 0) {
         say_errno("resource munmap");
         (void)close(fd);
@@ -182,7 +266,6 @@ int main(void) {
         (void)close(fd);
         return 1;
     }
-    say("DRM virtgpu smoke: resource mmap PASS\n");
 
     (void)close(fd);
     say("DRM virtgpu smoke: PASS\n");

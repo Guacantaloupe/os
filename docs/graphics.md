@@ -91,12 +91,13 @@ stable, and logs `gpu-render: provider count=1`. The in-tree boot client
 runs INFO, CAPSET_INFO and CAPSET_BLOB through the render endpoint and reports
 `virtio-gpu 3D client: query ABI PASS`. A hidden `/dev/dri/renderD128` now
 reports character device 226:128 and proxies Linux `VERSION`, `GETPARAM`,
-`GET_CAPS`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP` and `GEM_CLOSE`; the Linux
-smoke verifies the 1408-byte capset-2 blob and a mapped resource readback. The
-node is not yet stat/readdir discoverable and has no context/execbuffer/wait or
-transfer ioctls. Its resource smoke and the trusted 3D client pass separately;
-running both concurrently currently exposes a host transfer failure that still
-needs investigation.
+`GET_CAPS`, `CONTEXT_INIT`, `RESOURCE_CREATE`, `RESOURCE_INFO`, `MAP`,
+`EXECBUFFER`, `WAIT`, `TRANSFER_*` and `GEM_CLOSE`; the Linux smoke verifies
+the 1408-byte capset-2 blob, mapped resource readback, transfer, execbuffer and
+wait. The node is not yet stat/readdir discoverable and the OS has no DRM/PCI
+sysfs metadata for libdrm enumeration. Its smoke and the trusted 3D client pass
+separately; running both concurrently currently exposes a host transfer failure
+that still needs investigation.
 
 The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green

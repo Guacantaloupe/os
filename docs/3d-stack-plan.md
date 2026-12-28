@@ -12,9 +12,9 @@ any stage below.
 > CAPSET_BLOB with a startup self-test. The generic context/resource/attach/
 > execbuffer/fence/session-close ABI is now defined in `gpu_3d.h` with
 > fixed-size descriptors and host validation tests. The driver now also has a
-> driver-private 8 KiB 3D command staging region and 4 KiB response region; an
-> internal 2,080-byte NOP submit passes in QEMU alongside the existing 3D
-> markers. The manifest now reserves a GPU render private endpoint role
+> page-rounded 270,336-byte 3D command staging region (covering Mesa's
+> VIRGL_MAX_CMDBUF_DWORDS) and a 4 KiB response region; an internal
+> 2,080-byte NOP submit passes in QEMU alongside the existing 3D markers. The manifest now reserves a GPU render private endpoint role
 > (`DRIVER_ENDPOINT_PRIVATE_GPU_RENDER`, slot 2, driver handle 4); the kernel
 > validates and counts it (`gpu-render: provider count=1`) and the previous GPU
 > output handles remain unchanged. The in-tree boot client (manifest id 65070)
@@ -38,7 +38,12 @@ any stage below.
 > on the render endpoint; display labels remain on the display endpoint.
 > TRANSFER_TO_HOST/FROM_HOST use the Mesa DRM transfer shape and do not need a
 > context reference. The ABI now advertises all feature bits through TRANSFER.
-> The DRM/VirtGPU node and Mesa integration described below are still open.
+> The DRM/VirtGPU node now handles VERSION, GETPARAM, GET_CAPS, CONTEXT_INIT,
+> RESOURCE_CREATE/INFO, MAP+mmap, EXECBUFFER, WAIT, TRANSFER_* and GEM_CLOSE;
+> the Linux smoke verifies context creation, resource mapping, host transfers,
+> an execbuffer and WAIT. The node remains hidden from VFS discovery and the OS
+> has no DRM/PCI sysfs metadata, so Mesa's libdrm enumeration and runtime
+> integration described below are still open.
 
 ## 0. Short version
 
@@ -447,14 +452,20 @@ resource/execbuffer path:
   table, creates GPU resources through RESOURCE_CREATE/ATTACH/INFO, returns the
   provider host id as `res_handle`, implements RESOURCE_INFO, MAP and
   GEM_CLOSE, and supplies `vfs_backend.shared_pages` so Linux mmap maps the
-  resource backing. `scripts/build-linux-drm-virtgpu-smoke.ps1` builds the
-  mlibc Linux test; `run-wayland-qemu.ps1 -VirtioGpu -VirtioGpu3D -VirtioGpuDrmSmoke`
-  verifies version, 3D features, capset IDs, fstat, and a 1408-byte capset-2
-  blob, plus resource create/info/map/mmap read-write/unmap/GEM_CLOSE.
-  `-SkipGpu3DClient` runs that smoke without the trusted GPU client.
-  Context/execbuffer/transfer/WAIT, PRIME, and discovery remain open.
-- Remaining node work: CONTEXT_INIT, RESOURCE_CREATE_BLOB, EXECBUFFER, WAIT,
-  GEM_OPEN/FLINK, PRIME/syncobj only when a workload requires them.
+  resource backing. It also implements CONTEXT_INIT (capset-id parameter plus
+  optional ring/debug parameters), EXECBUFFER (GEM handles converted to GPU ABI
+  client handles and host ids left in the Mesa command stream), WAIT and
+  TRANSFER_TO_HOST/FROM_HOST. The GPU 3D command bound is now 260 KiB to match
+  Mesa's VIRGL_MAX_CMDBUF_DWORDS.
+  `scripts/build-linux-drm-virtgpu-smoke.ps1` builds the mlibc Linux test;
+  `run-wayland-qemu.ps1 -VirtioGpu -VirtioGpu3D -VirtioGpuDrmSmoke` verifies
+  version, 3D features, capset IDs, fstat, a 1408-byte capset-2 blob,
+  context init, resource create/info/map/mmap, transfer, execbuffer and WAIT.
+  `-SkipGpu3DClient` runs that smoke without the trusted GPU client. PRIME,
+  VFS/sysfs discovery and Mesa runtime integration remain open.
+- Remaining node work: RESOURCE_CREATE_BLOB, GEM_OPEN/FLINK, PRIME/syncobj
+  only when a workload requires them, VFS + DRM/PCI sysfs discovery, and
+  context/resource capability reclamation.
 - Known interaction: running the node resource smoke and the trusted 3D client
   concurrently currently produces a host transfer failure in the trusted
   client; each passes on its own. Multi-3D-client host-command/transfer

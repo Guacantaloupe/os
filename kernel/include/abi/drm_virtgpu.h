@@ -16,8 +16,13 @@
 #define OS_DRM_IOCTL_VIRTGPU_GETPARAM 0xC0106443ULL
 #define OS_DRM_IOCTL_VIRTGPU_GET_CAPS 0xC0186449ULL
 #define OS_DRM_IOCTL_VIRTGPU_MAP 0xC0106441ULL
+#define OS_DRM_IOCTL_VIRTGPU_EXECBUFFER 0xC0406442ULL
 #define OS_DRM_IOCTL_VIRTGPU_RESOURCE_CREATE 0xC0386444ULL
 #define OS_DRM_IOCTL_VIRTGPU_RESOURCE_INFO 0xC0106445ULL
+#define OS_DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST 0xC02C6446ULL
+#define OS_DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST 0xC02C6447ULL
+#define OS_DRM_IOCTL_VIRTGPU_WAIT 0xC0086448ULL
+#define OS_DRM_IOCTL_VIRTGPU_CONTEXT_INIT 0xC010644BULL
 
 #define OS_DRM_VIRTGPU_PARAM_3D_FEATURES 1U
 #define OS_DRM_VIRTGPU_PARAM_CAPSET_QUERY_FIX 2U
@@ -92,6 +97,71 @@ typedef struct {
     uint32_t blob_mem;
 } os_drm_virtgpu_resource_info_t;
 
+#define OS_DRM_VIRTGPU_CONTEXT_PARAM_CAPSET_ID 0x0001U
+#define OS_DRM_VIRTGPU_CONTEXT_PARAM_NUM_RINGS 0x0002U
+#define OS_DRM_VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK 0x0003U
+#define OS_DRM_VIRTGPU_CONTEXT_PARAM_DEBUG_NAME 0x0004U
+
+#define OS_DRM_VIRTGPU_WAIT_NOWAIT 0x1U
+
+typedef struct {
+    uint64_t param;
+    uint64_t value;
+} os_drm_virtgpu_context_set_param_t;
+
+typedef struct {
+    uint32_t num_params;
+    uint32_t pad;
+    uint64_t ctx_set_params;
+} os_drm_virtgpu_context_init_t;
+
+typedef struct {
+    uint32_t flags;
+    uint32_t size;
+    uint64_t command;
+    uint64_t bo_handles;
+    uint32_t num_bo_handles;
+    int32_t fence_fd;
+    uint32_t ring_idx;
+    uint32_t syncobj_stride;
+    uint32_t num_in_syncobjs;
+    uint32_t num_out_syncobjs;
+    uint64_t in_syncobjs;
+    uint64_t out_syncobjs;
+} os_drm_virtgpu_execbuffer_t;
+
+typedef struct {
+    uint32_t x;
+    uint32_t y;
+    uint32_t z;
+    uint32_t w;
+    uint32_t h;
+    uint32_t d;
+} os_drm_virtgpu_3d_box_t;
+
+typedef struct {
+    uint32_t bo_handle;
+    os_drm_virtgpu_3d_box_t box;
+    uint32_t level;
+    uint32_t offset;
+    uint32_t stride;
+    uint32_t layer_stride;
+} os_drm_virtgpu_3d_transfer_to_host_t;
+
+typedef struct {
+    uint32_t bo_handle;
+    os_drm_virtgpu_3d_box_t box;
+    uint32_t level;
+    uint32_t offset;
+    uint32_t stride;
+    uint32_t layer_stride;
+} os_drm_virtgpu_3d_transfer_from_host_t;
+
+typedef struct {
+    uint32_t handle;
+    uint32_t flags;
+} os_drm_virtgpu_3d_wait_t;
+
 _Static_assert(sizeof(os_drm_version_t) == 64U,
                "DRM version ioctl layout changed");
 _Static_assert(sizeof(os_drm_virtgpu_getparam_t) == 16U,
@@ -106,5 +176,19 @@ _Static_assert(sizeof(os_drm_virtgpu_resource_create_t) == 56U,
                "DRM resource create layout changed");
 _Static_assert(sizeof(os_drm_virtgpu_resource_info_t) == 16U,
                "DRM resource info layout changed");
+_Static_assert(sizeof(os_drm_virtgpu_context_set_param_t) == 16U,
+               "DRM context set-param layout changed");
+_Static_assert(sizeof(os_drm_virtgpu_context_init_t) == 16U,
+               "DRM context init layout changed");
+_Static_assert(sizeof(os_drm_virtgpu_execbuffer_t) == 64U,
+               "DRM execbuffer layout changed");
+_Static_assert(sizeof(os_drm_virtgpu_3d_box_t) == 24U,
+               "DRM 3D box layout changed");
+_Static_assert(sizeof(os_drm_virtgpu_3d_transfer_to_host_t) == 44U,
+               "DRM transfer-to-host layout changed");
+_Static_assert(sizeof(os_drm_virtgpu_3d_transfer_from_host_t) == 44U,
+               "DRM transfer-from-host layout changed");
+_Static_assert(sizeof(os_drm_virtgpu_3d_wait_t) == 8U,
+               "DRM wait layout changed");
 
 #endif

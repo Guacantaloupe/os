@@ -19,6 +19,7 @@
 #define VGPU_ENOMEM 12
 #define VGPU_EFAULT 14
 #define VGPU_EBUSY 16
+#define VGPU_EEXIST 17
 #define VGPU_ENODEV 19
 #define VGPU_EINVAL 22
 #define VGPU_ENOTTY 25
@@ -43,6 +44,7 @@ typedef struct {
 typedef struct {
     uint32_t flags;
     uint32_t next_gem_handle;
+    uint64_t context_ref;
     vgpu_node_resource_t resources[VGPU_NODE_MAX_RESOURCES];
 } virtgpu_node_file_t;
 
@@ -259,10 +261,15 @@ static int vgpu_node_query_param(uint64_t param, uint64_t *value) {
         *value = mask;
         return 0;
     }
+    case OS_DRM_VIRTGPU_PARAM_CONTEXT_INIT: {
+        int rc = vgpu_node_info(&features, 0);
+        if (rc != 0) return rc;
+        *value = (features & OS_GPU_3D_FEATURE_CONTEXT_CREATE) ? 1U : 0U;
+        return 0;
+    }
     case OS_DRM_VIRTGPU_PARAM_RESOURCE_BLOB:
     case OS_DRM_VIRTGPU_PARAM_HOST_VISIBLE:
     case OS_DRM_VIRTGPU_PARAM_CROSS_DEVICE:
-    case OS_DRM_VIRTGPU_PARAM_CONTEXT_INIT:
     case OS_DRM_VIRTGPU_PARAM_EXPLICIT_DEBUG_NAME:
         *value = 0U;
         return 0;
@@ -394,11 +401,12 @@ static vgpu_node_resource_t *vgpu_node_find_resource(
     return 0;
 }
 
-static int vgpu_node_temp_object(thread_t *thread, uint8_t cap_rights,
-                                 memobj_t **mo_out, int *cap_out) {
-    if (!virtgpu_node.quota || !mo_out || !cap_out)
+static int vgpu_node_temp_object_pages(thread_t *thread, uint64_t pages,
+                                       uint8_t cap_rights, memobj_t **mo_out,
+                                       int *cap_out) {
+    if (!virtgpu_node.quota || !mo_out || !cap_out || !pages)
         return -VGPU_ENODEV;
-    memobj_t *mo = memobj_create_from_broker(virtgpu_node.quota, 1U);
+    memobj_t *mo = memobj_create_from_broker(virtgpu_node.quota, pages);
     if (!mo) return -VGPU_ENOMEM;
     int cap = cap_install(thread, OBJ_MEMOBJ, mo, cap_rights);
     if (cap < 0) {
@@ -408,6 +416,12 @@ static int vgpu_node_temp_object(thread_t *thread, uint8_t cap_rights,
     *mo_out = mo;
     *cap_out = cap;
     return 0;
+}
+
+static int vgpu_node_temp_object(thread_t *thread, uint8_t cap_rights,
+                                 memobj_t **mo_out, int *cap_out) {
+    return vgpu_node_temp_object_pages(thread, 1U, cap_rights, mo_out,
+                                       cap_out);
 }
 
 static int vgpu_node_send_resource_destroy(thread_t *thread,
@@ -687,6 +701,222 @@ static int vgpu_node_ioctl_gem_close(virtgpu_node_file_t *file,
     return 0;
 }
 
+#define VGPU_NODE_MAX_CONTEXT_PARAMS 16U
+
+static int vgpu_node_ioctl_context_init(virtgpu_node_file_t *file,
+                                        thread_t *thread, uint64_t argument) {
+    os_drm_virtgpu_context_init_t init;
+    if (os_linux_copy_from_user(thread, argument, &init, sizeof(init)) != 0)
+        return -VGPU_EFAULT;
+    if (!init.num_params || init.num_params > VGPU_NODE_MAX_CONTEXT_PARAMS ||
+        !init.ctx_set_params)
+        return -VGPU_EINVAL;
+    if (file->context_ref) return -VGPU_EEXIST;
+    uint32_t capset_id = 0;
+    for (uint32_t i = 0; i < init.num_params; ++i) {
+        uint64_t address = init.ctx_set_params +
+            (uint64_t)i * (uint64_t)sizeof(os_drm_virtgpu_context_set_param_t);
+        if (address < init.ctx_set_params) return -VGPU_EFAULT;
+        os_drm_virtgpu_context_set_param_t param;
+        if (os_linux_copy_from_user(thread, address, &param,
+                                    sizeof(param)) != 0)
+            return -VGPU_EFAULT;
+        switch (param.param) {
+        case OS_DRM_VIRTGPU_CONTEXT_PARAM_CAPSET_ID:
+            if (param.value > UINT32_MAX) return -VGPU_EINVAL;
+            capset_id = (uint32_t)param.value;
+            break;
+        case OS_DRM_VIRTGPU_CONTEXT_PARAM_NUM_RINGS:
+            if (param.value != 1U) return -VGPU_EINVAL;
+            break;
+        case OS_DRM_VIRTGPU_CONTEXT_PARAM_POLL_RINGS_MASK:
+            if (param.value != 0U) return -VGPU_EINVAL;
+            break;
+        case OS_DRM_VIRTGPU_CONTEXT_PARAM_DEBUG_NAME:
+            break;
+        default:
+            return -VGPU_EINVAL;
+        }
+    }
+    if (!capset_id) return -VGPU_EINVAL;
+    uint32_t version = 0;
+    int rc = vgpu_node_capset_lookup(capset_id, 0, &version, 0);
+    if (rc != 0) return rc;
+    ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.label = OS_GPU_3D_CONTEXT_CREATE_REQUEST_LABEL;
+    msg.data[0] = os_gpu_3d_pack_capset_ref(capset_id, version);
+    rc = vgpu_node_gpu_call(&msg);
+    if (rc == 0) {
+        if (msg.label != OS_GPU_3D_CONTEXT_CREATE_REPLY_LABEL ||
+            os_gpu_3d_status_version(msg.data[0]) != OS_GPU_3D_ABI_VERSION) {
+            rc = -VGPU_EIO;
+        } else {
+            rc = vgpu_node_status_errno(
+                os_gpu_3d_status_value(msg.data[0]));
+            if (rc == 0) {
+                if (!msg.data[1]) rc = -VGPU_EIO;
+                else file->context_ref = msg.data[1];
+            }
+        }
+    }
+    return rc;
+}
+
+static int vgpu_node_ioctl_execbuffer(virtgpu_node_file_t *file,
+                                      thread_t *thread, uint64_t argument) {
+    os_drm_virtgpu_execbuffer_t eb;
+    if (os_linux_copy_from_user(thread, argument, &eb, sizeof(eb)) != 0)
+        return -VGPU_EFAULT;
+    if (!file->context_ref || eb.flags || eb.fence_fd != -1 ||
+        eb.ring_idx || eb.syncobj_stride || eb.num_in_syncobjs ||
+        eb.num_out_syncobjs || eb.in_syncobjs || eb.out_syncobjs)
+        return -VGPU_EINVAL;
+    if (!eb.command || !eb.size ||
+        eb.size > OS_GPU_3D_MAX_COMMAND_BYTES || (eb.size & 3U) ||
+        eb.num_bo_handles > OS_GPU_3D_MAX_RESOURCES ||
+        (eb.num_bo_handles && !eb.bo_handles))
+        return -VGPU_EINVAL;
+    uint32_t handles[OS_GPU_3D_MAX_RESOURCES];
+    for (uint32_t i = 0; i < OS_GPU_3D_MAX_RESOURCES; ++i) handles[i] = 0U;
+    if (eb.num_bo_handles &&
+        os_linux_copy_from_user(thread, eb.bo_handles, handles,
+                                (uint64_t)eb.num_bo_handles * sizeof(uint32_t))
+            != 0)
+        return -VGPU_EFAULT;
+    for (uint32_t i = 0; i < eb.num_bo_handles; ++i) {
+        vgpu_node_resource_t *entry =
+            vgpu_node_find_resource(file, handles[i]);
+        if (!entry) return -VGPU_ENOENT;
+        handles[i] = os_gpu_3d_object_ref_handle(entry->resource_ref);
+    }
+    os_gpu_3d_execbuffer_header_t header;
+    memset(&header, 0, sizeof(header));
+    header.size = (uint32_t)sizeof(header);
+    header.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    header.resource_count = eb.num_bo_handles;
+    header.command_offset = (uint32_t)((sizeof(header) +
+        (uint64_t)eb.num_bo_handles * sizeof(uint32_t) + 7U) & ~7ULL);
+    header.command_length = eb.size;
+    uint64_t total = (uint64_t)header.command_offset + eb.size;
+    if (total > (uint64_t)OS_GPU_3D_MAX_COMMAND_BYTES + 512U)
+        return -VGPU_EINVAL;
+    uint64_t pages = (total + 4095U) / 4096U;
+    memobj_t *mo = 0;
+    int cap = -1;
+    int rc = vgpu_node_temp_object_pages(thread, pages,
+                                         CAP_READ | CAP_GRANT, &mo, &cap);
+    if (rc != 0) return rc;
+    uint8_t *buffer = (uint8_t *)pmm_phys_to_virt(mo->phys);
+    for (uint32_t i = 0; i < total; ++i) buffer[i] = 0U;
+    for (uint32_t i = 0; i < sizeof(header); ++i)
+        buffer[i] = ((const uint8_t *)&header)[i];
+    for (uint32_t i = 0; i < eb.num_bo_handles; ++i) {
+        uint32_t offset = (uint32_t)sizeof(header) + i * 4U;
+        buffer[offset] = (uint8_t)handles[i];
+        buffer[offset + 1U] = (uint8_t)(handles[i] >> 8);
+        buffer[offset + 2U] = (uint8_t)(handles[i] >> 16);
+        buffer[offset + 3U] = (uint8_t)(handles[i] >> 24);
+    }
+    if (os_linux_copy_from_user(thread, eb.command,
+                                buffer + header.command_offset,
+                                eb.size) != 0) {
+        (void)cap_revoke(thread, cap, CAP_READ | CAP_GRANT);
+        memobj_release(mo);
+        return -VGPU_EFAULT;
+    }
+    ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.label = OS_GPU_3D_EXECBUFFER_REQUEST_LABEL;
+    msg.data[0] = file->context_ref;
+    msg.data[1] = total;
+    msg.cap_handle = cap;
+    msg.cap_rights = CAP_READ;
+    msg.cap_flags = IPC_CAP_PRESENT;
+    rc = vgpu_node_gpu_call(&msg);
+    if (rc == 0) {
+        if (msg.label != OS_GPU_3D_EXECBUFFER_REPLY_LABEL ||
+            os_gpu_3d_status_version(msg.data[0]) != OS_GPU_3D_ABI_VERSION) {
+            rc = -VGPU_EIO;
+        } else {
+            rc = vgpu_node_status_errno(
+                os_gpu_3d_status_value(msg.data[0]));
+        }
+    }
+    (void)cap_revoke(thread, cap, CAP_READ | CAP_GRANT);
+    memobj_release(mo);
+    return rc;
+}
+
+static int vgpu_node_ioctl_transfer(virtgpu_node_file_t *file,
+                                    thread_t *thread, uint64_t argument,
+                                    int from_host) {
+    os_drm_virtgpu_3d_transfer_to_host_t request;
+    if (os_linux_copy_from_user(thread, argument, &request,
+                                sizeof(request)) != 0)
+        return -VGPU_EFAULT;
+    vgpu_node_resource_t *entry =
+        vgpu_node_find_resource(file, request.bo_handle);
+    if (!entry) return -VGPU_ENOENT;
+    os_gpu_3d_transfer_t transfer;
+    memset(&transfer, 0, sizeof(transfer));
+    transfer.size = (uint32_t)sizeof(transfer);
+    transfer.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    transfer.x = request.box.x;
+    transfer.y = request.box.y;
+    transfer.z = request.box.z;
+    transfer.w = request.box.w;
+    transfer.h = request.box.h;
+    transfer.d = request.box.d;
+    transfer.level = request.level;
+    transfer.offset = request.offset;
+    transfer.stride = request.stride;
+    transfer.layer_stride = request.layer_stride;
+    if (!os_gpu_3d_transfer_valid(&transfer, (uint32_t)sizeof(transfer)))
+        return -VGPU_EINVAL;
+    memobj_t *mo = 0;
+    int cap = -1;
+    int rc = vgpu_node_temp_object(thread, CAP_READ | CAP_GRANT, &mo, &cap);
+    if (rc != 0) return rc;
+    uint8_t *buffer = (uint8_t *)pmm_phys_to_virt(mo->phys);
+    for (uint32_t i = 0; i < sizeof(transfer); ++i)
+        buffer[i] = ((const uint8_t *)&transfer)[i];
+    ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.label = from_host ? OS_GPU_3D_TRANSFER_FROM_HOST_REQUEST_LABEL
+                          : OS_GPU_3D_TRANSFER_TO_HOST_REQUEST_LABEL;
+    msg.data[0] = entry->resource_ref;
+    msg.cap_handle = cap;
+    msg.cap_rights = CAP_READ;
+    msg.cap_flags = IPC_CAP_PRESENT;
+    rc = vgpu_node_gpu_call(&msg);
+    if (rc == 0) {
+        const uint64_t expected = from_host
+            ? OS_GPU_3D_TRANSFER_FROM_HOST_REPLY_LABEL
+            : OS_GPU_3D_TRANSFER_TO_HOST_REPLY_LABEL;
+        if (msg.label != expected ||
+            os_gpu_3d_status_version(msg.data[0]) != OS_GPU_3D_ABI_VERSION) {
+            rc = -VGPU_EIO;
+        } else {
+            rc = vgpu_node_status_errno(
+                os_gpu_3d_status_value(msg.data[0]));
+        }
+    }
+    (void)cap_revoke(thread, cap, CAP_READ | CAP_GRANT);
+    memobj_release(mo);
+    return rc;
+}
+
+static int vgpu_node_ioctl_wait(virtgpu_node_file_t *file, thread_t *thread,
+                                uint64_t argument) {
+    os_drm_virtgpu_3d_wait_t wait;
+    if (os_linux_copy_from_user(thread, argument, &wait, sizeof(wait)) != 0)
+        return -VGPU_EFAULT;
+    if (wait.flags & ~OS_DRM_VIRTGPU_WAIT_NOWAIT) return -VGPU_EINVAL;
+    if (!vgpu_node_find_resource(file, wait.handle)) return -VGPU_ENOENT;
+    return 0;
+}
+
 static int vgpu_node_shared_pages(void *private_file, uint64_t offset,
                                   uint64_t pages, uint64_t *physical_pages) {
     virtgpu_node_file_t *file = private_file;
@@ -728,6 +958,16 @@ static int vgpu_node_ioctl(void *private_file, void *context,
         return vgpu_node_ioctl_map(file, thread, argument);
     case OS_DRM_IOCTL_GEM_CLOSE:
         return vgpu_node_ioctl_gem_close(file, thread, argument);
+    case OS_DRM_IOCTL_VIRTGPU_CONTEXT_INIT:
+        return vgpu_node_ioctl_context_init(file, thread, argument);
+    case OS_DRM_IOCTL_VIRTGPU_EXECBUFFER:
+        return vgpu_node_ioctl_execbuffer(file, thread, argument);
+    case OS_DRM_IOCTL_VIRTGPU_TRANSFER_TO_HOST:
+        return vgpu_node_ioctl_transfer(file, thread, argument, 0);
+    case OS_DRM_IOCTL_VIRTGPU_TRANSFER_FROM_HOST:
+        return vgpu_node_ioctl_transfer(file, thread, argument, 1);
+    case OS_DRM_IOCTL_VIRTGPU_WAIT:
+        return vgpu_node_ioctl_wait(file, thread, argument);
     default:
         return -VGPU_ENOTTY;
     }

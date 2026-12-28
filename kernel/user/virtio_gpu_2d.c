@@ -76,10 +76,11 @@ void *memset(void *destination, int value, u64 length) {
 #define GPU_3D_TEXTURE_LEVEL1_BYTES (GPU_3D_RESOURCE_WIDTH * GPU_3D_RESOURCE_HEIGHT * 4U)
 #define GPU_3D_TEXTURE_TOTAL_BYTES \
     (GPU_3D_TEXTURE_LEVEL0_BYTES + GPU_3D_TEXTURE_LEVEL1_BYTES)
-/* The control queue has a single 4 KiB command page today.  These separate
- * 3D staging regions are the first step toward bounded client streams larger
- * than 2 KiB; they are driver-private until the general 3D ABI is implemented. */
-#define GPU_3D_COMMAND_REGION_BYTES (8U * 1024U)
+/* The 3D staging command region carries the 32-byte virtio header plus a
+ * bounded client command stream. */
+#define GPU_3D_COMMAND_REGION_BYTES \
+    ((OS_GPU_3D_MAX_COMMAND_BYTES + 32ULL + GPU_PAGE_SIZE - 1ULL) & \
+     ~(GPU_PAGE_SIZE - 1ULL))
 #define GPU_3D_RESPONSE_REGION_BYTES (4U * 1024U)
 #define GPU_VIRGL_FORMAT_B8G8R8A8_UNORM 1U
 #define GPU_VIRGL_TARGET_2D 2U
@@ -539,7 +540,7 @@ typedef struct {
 #define GPU_3D_INFO_VIRT 0x33000000ULL
 #define GPU_3D_EXECBUFFER_VIRT 0x34000000ULL
 #define GPU_3D_TRANSFER_VIRT 0x35000000ULL
-#define GPU_3D_EXECBUFFER_BYTES_MAX (64U * 1024U)
+#define GPU_3D_EXECBUFFER_BYTES_MAX (OS_GPU_3D_MAX_COMMAND_BYTES + 512U)
 
 typedef struct {
     u32 used;
