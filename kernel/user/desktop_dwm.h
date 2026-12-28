@@ -4,6 +4,8 @@
 #include <stdint.h>
 #include <string.h>
 
+#include "fluent2_tokens.h"
+
 /* The OS ships a small set of DWM-style window treatments.  The values are
  * deliberately kept as explicit palettes instead of relying on a Windows
  * theme service: the compositor can draw them without an ntoskrnl/DWM. */
@@ -11,7 +13,8 @@ typedef enum {
     OS_DESKTOP_DWM_WIN11 = 0,
     OS_DESKTOP_DWM_WIN10 = 1,
     OS_DESKTOP_DWM_WIN7 = 2,
-    OS_DESKTOP_DWM_COUNT = 3
+    OS_DESKTOP_DWM_FLUENT2 = 3,
+    OS_DESKTOP_DWM_COUNT = 4
 } os_desktop_dwm_theme_t;
 
 #define OS_DESKTOP_DWM_DEFAULT OS_DESKTOP_DWM_WIN11
@@ -96,6 +99,26 @@ static inline const os_desktop_dwm_style_t *os_desktop_dwm_style_mode(uint32_t i
             .button_hover = 0x40ffffffU,
             .button_pressed = 0x20ffffffU,
         },
+        {
+            /* Fluent 2 light: neutral Mica-like caption, 8 px corners and
+             * an accent frame for the active window. */
+            .titlebar_height = 32U,
+            .corner_radius = OS_FLUENT2_RADIUS_MEDIUM,
+            .caption_gradient = 0,
+            .use_accent_border = 1,
+            .caption_active_top = 0xfff3f3f3U,
+            .caption_active_bottom = 0xfff3f3f3U,
+            .caption_inactive_top = 0xfff3f3f3U,
+            .caption_inactive_bottom = 0xfff3f3f3U,
+            .border_active = OS_FLUENT2_LIGHT_STROKE,
+            .border_inactive = OS_FLUENT2_LIGHT_STROKE_SUBTLE,
+            .text_active = OS_FLUENT2_LIGHT_TEXT,
+            .text_inactive = 0xff6e6e6eU,
+            .close_hover = 0xffc42b1cU,
+            .close_pressed = 0xffa02a1eU,
+            .button_hover = 0xffe5e5e5U,
+            .button_pressed = 0xffd9d9d9U,
+        },
     };
     static const os_desktop_dwm_style_t dark_styles[OS_DESKTOP_DWM_COUNT] = {
         {
@@ -156,6 +179,26 @@ static inline const os_desktop_dwm_style_t *os_desktop_dwm_style_mode(uint32_t i
             .button_hover = 0x40ffffffU,
             .button_pressed = 0x20ffffffU,
         },
+        {
+            /* Fluent 2 dark: neutral Mica-like caption, 8 px corners and
+             * an accent frame for the active window. */
+            .titlebar_height = 32U,
+            .corner_radius = OS_FLUENT2_RADIUS_MEDIUM,
+            .caption_gradient = 0,
+            .use_accent_border = 1,
+            .caption_active_top = 0xff202020U,
+            .caption_active_bottom = 0xff202020U,
+            .caption_inactive_top = 0xff2a2a2aU,
+            .caption_inactive_bottom = 0xff2a2a2aU,
+            .border_active = OS_FLUENT2_DARK_STROKE,
+            .border_inactive = OS_FLUENT2_DARK_STROKE_SUBTLE,
+            .text_active = OS_FLUENT2_DARK_TEXT,
+            .text_inactive = 0xffa0a0a0U,
+            .close_hover = 0xffc42b1cU,
+            .close_pressed = 0xffa02a1eU,
+            .button_hover = 0xff2e2e2eU,
+            .button_pressed = 0xff383838U,
+        },
     };
     const os_desktop_dwm_style_t *table = dark ? dark_styles : styles;
     return &table[id < OS_DESKTOP_DWM_COUNT ? id : OS_DESKTOP_DWM_DEFAULT];
@@ -179,18 +222,21 @@ static inline const char *os_desktop_dwm_name(uint32_t id) {
     switch (id) {
     case OS_DESKTOP_DWM_WIN10: return "win10";
     case OS_DESKTOP_DWM_WIN7: return "win7";
+    case OS_DESKTOP_DWM_FLUENT2: return "fluent2";
     default: return "win11";
     }
 }
 
 static inline uint32_t os_desktop_dwm_from_name(const char *name) {
     if (!name) return OS_DESKTOP_DWM_DEFAULT;
+    if (strncmp(name, "fluent2", 7) == 0) return OS_DESKTOP_DWM_FLUENT2;
     if (strncmp(name, "win10", 5) == 0) return OS_DESKTOP_DWM_WIN10;
     if (strncmp(name, "win7", 4) == 0) return OS_DESKTOP_DWM_WIN7;
     if (strncmp(name, "win11", 5) == 0) return OS_DESKTOP_DWM_WIN11;
     if (strcmp(name, "10") == 0) return OS_DESKTOP_DWM_WIN10;
     if (strcmp(name, "7") == 0) return OS_DESKTOP_DWM_WIN7;
     if (strcmp(name, "11") == 0) return OS_DESKTOP_DWM_WIN11;
+    if (strcmp(name, "2") == 0) return OS_DESKTOP_DWM_FLUENT2;
     return OS_DESKTOP_DWM_DEFAULT;
 }
 

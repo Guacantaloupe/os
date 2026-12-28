@@ -1178,7 +1178,19 @@ function Send-QmpPointerSpeedSmoke([int]$port, [int]$settingsX,
         ) "settings-pointer-extra-$settingKey"
         Start-Sleep -Milliseconds 150
     }
-    Write-Output "QMP clicked the Settings mouse controls and sent S/B/D at ($settingsX,$settingsY)."
+    # Restore the primary button to left, then exercise the Fluent 2 theme.
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'b' } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'b' } } }
+    ) 'settings-primary-restore'
+    Start-Sleep -Milliseconds 150
+    for ($i = 0; $i -lt 5; ++$i) {
+        Send-QmpObservedClick $port $serialLog ($settingsX + 40) ($settingsY + 37)
+    }
+    Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 104)
+    Send-QmpObservedClick $port $serialLog ($settingsX + 80) ($settingsY + 130)
+    Send-QmpObservedClick $port $serialLog ($settingsX + 250) ($settingsY + 84)
+    Write-Output "QMP changed pointer settings and selected the Fluent 2 window theme at ($settingsX,$settingsY)."
 }
 function Get-QmpLauncherItemPosition([int]$width, [int]$height, [int]$count, [int]$index) {
     $bar = if ($height -lt 120) { [Math]::Min($height, 28) } elseif ($height -lt 240) { 36 } else { 48 }
@@ -3854,6 +3866,7 @@ $sdlPassed = $false
                 'Wayland primary pointer button changed to right') -and $text.Contains(
                 'Wayland double-click time changed to 750 ms') -and $text.Contains(
                 'Wayland pointer style changed to inverted') -and $text.Contains(
+                'Settings: DWM window theme changed to fluent2') -and $text.Contains(
                 'Wayland cursor damage matches full composition PASS')
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {

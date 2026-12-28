@@ -195,7 +195,7 @@ static const welcome_settings_category_t g_settings_categories[] = {
     {"MULTI DISPLAY", "Arrange screens, select a primary output and handle hotplug.", SETTINGS_PAGE_UNIMPLEMENTED},
     {"RESOLUTION RATE", "Inspect and apply supported resolution and refresh choices.", SETTINGS_PAGE_DISPLAY},
     {"FONTS", "Install and select fonts, families and rendering preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"THEME", "Choose the DWM window decoration style: Windows 11, 10 or 7.", SETTINGS_PAGE_THEME},
+    {"THEME", "Choose the window style: Fluent 2, Windows 11, 10 or 7.", SETTINGS_PAGE_THEME},
     {"WALLPAPER", "Choose a built-in background; custom image import is unavailable.", SETTINGS_PAGE_WALLPAPER},
     {"COLOR", "Choose a desktop accent color. Light and dark modes are unavailable.", SETTINGS_PAGE_COLOR},
     {"WINDOW BEHAVIOR", "Switch workspaces and move windows.", SETTINGS_PAGE_DESKTOP},
@@ -7068,7 +7068,7 @@ static void welcome_file_manager_edit_draw(welcome_app_t *app, const char *text,
             ? OS_SHELL_FONT_HEIGHT : OS_UI_FONT_HEIGHT;
         if (caret >= right) return;
         for (uint32_t row = y; row < app->height && row < y + cell; ++row)
-            app->buffer->pixels[(size_t)row * app->width + caret] = 0xffe7f0f8U;
+            app->buffer->pixels[(size_t)row * app->width + caret] = OS_FLUENT2_DARK_TEXT;
     }
 }
 
@@ -7287,28 +7287,28 @@ static void welcome_paint(welcome_app_t *app) {
             uint32_t design_x = (uint32_t)(((uint64_t)x * WINDOW_WIDTH) /
                                            app->width);
             uint32_t color = design_y < 38U
-                ? 0xff24364aU : 0xff18212dU;
+                ? OS_FLUENT2_DARK_LAYER : OS_FLUENT2_DARK_CANVAS;
             if (app->notification_center_mode) {
                 if (design_x >= 20U && design_x < 100U &&
                     design_y >= 28U && design_y < 44U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (design_x >= 20U && design_x < 300U &&
                          design_y >= 48U && design_y < 160U) {
                     uint32_t row = (design_y - 48U) / 14U;
                     if (row < app->notification_record_count &&
                         row == app->notification_selected)
-                        color = 0xff2869a8U;
+                        color = OS_FLUENT2_DARK_BRAND;
                 } else if (design_y >= 160U && design_y < 176U &&
                            design_x >= 24U && design_x < 296U) {
                     color = app->notification_record_count
-                        ? (design_x < 160U ? 0xff35485cU : 0xff503d45U)
-                        : 0xff29333dU;
+                        ? (design_x < 160U ? OS_FLUENT2_DARK_CONTROL : OS_FLUENT2_DARK_DANGER_SURFACE)
+                        : OS_FLUENT2_DARK_DISABLED;
                 }
             } else if (app->settings_mode && app->settings_category_directory) {
                 if (design_y >= 30U && design_y < 45U &&
                     ((design_x >= 24U && design_x < 80U) ||
                      (design_x >= 240U && design_x < 296U)))
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (design_y >= 48U && design_y < 146U &&
                          design_x >= 24U && design_x < 296U) {
                     uint32_t row = (design_y - 48U) / 14U;
@@ -7318,145 +7318,145 @@ static void welcome_paint(welcome_app_t *app) {
                     if (row < SETTINGS_CATEGORY_VISIBLE_COUNT &&
                         visible_category ==
                             app->settings_selected_category)
-                        color = 0xff31513fU;
+                        color = OS_FLUENT2_DARK_SELECTED;
                 }
             } else if (app->settings_mode &&
                        !app->settings_category_controls) {
                 if (design_x >= 24U && design_x < 80U &&
                     design_y >= 30U && design_y < 45U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page !=
                              SETTINGS_PAGE_UNIMPLEMENTED &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 118U && design_y < 142U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
             } else if (app->settings_mode) {
                 if (design_x >= 24U && design_x < 80U &&
                     design_y >= 30U && design_y < 45U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == SETTINGS_PAGE_DEFAULT_APPS &&
                          design_x >= 24U && design_x < 296U &&
                          ((design_y >= 84U && design_y < 104U) ||
                           (design_y >= 116U && design_y < 140U)))
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == SETTINGS_PAGE_SHORTCUTS &&
                          design_x >= 24U && design_x < 296U &&
                          ((design_y >= 68U && design_y < 84U) ||
                           (design_y >= 88U && design_y < 104U) ||
                           (design_y >= 110U && design_y < 126U) ||
                           (design_y >= 132U && design_y < 148U))) {
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                     if (design_y >= 88U && design_y < 104U &&
                         (app->shortcut_modifiers &
                          (1U << ((design_x - 24U) / 68U))))
-                        color = 0xff2869a8U;
+                        color = OS_FLUENT2_DARK_BRAND;
                 }
                 else if (app->settings_page == 0 &&
                          design_x >= 24U && design_x < 112U &&
                          design_y >= 96U && design_y < 132U)
-                    color = 0xff31513fU;
+                    color = OS_FLUENT2_DARK_SELECTED;
                 else if (app->settings_page == 0 &&
                          design_x >= 112U && design_x < 204U &&
                          design_y >= 96U && design_y < 132U)
-                    color = 0xff503d45U;
+                    color = OS_FLUENT2_DARK_DANGER_SURFACE;
                 else if (app->settings_page == 0 &&
                          design_x >= 204U && design_x < 296U &&
                          design_y >= 96U && design_y < 132U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 0 &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 138U && design_y < 166U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == 1 &&
                          design_x >= 24U && design_x < 92U &&
                          design_y >= 130U && design_y < 143U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 1 &&
                          design_x >= 92U && design_x < 160U &&
                          design_y >= 130U && design_y < 143U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 1 &&
                          design_x >= 160U && design_x < 228U &&
                          design_y >= 130U && design_y < 143U)
-                    color = 0xff503d45U;
+                    color = OS_FLUENT2_DARK_DANGER_SURFACE;
                 else if (app->settings_page == 1 &&
                          design_x >= 228U && design_x < 296U &&
                          design_y >= 130U && design_y < 143U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == 2 &&
                          design_x >= 24U && design_x < 158U &&
                          design_y >= 82U && design_y < 106U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 2 &&
                          design_x >= 162U && design_x < 296U &&
                          design_y >= 82U && design_y < 106U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 2 &&
                          design_x >= 24U && design_x < 112U &&
                          design_y >= 108U && design_y < 138U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 2 &&
                          design_x >= 112U && design_x < 204U &&
                          design_y >= 108U && design_y < 138U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 2 &&
                          design_x >= 204U && design_x < 296U &&
                          design_y >= 108U && design_y < 138U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == 2 &&
                          design_x >= 24U && design_x < 158U &&
                          design_y >= 140U && design_y < 166U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == 2 &&
                          design_x >= 162U && design_x < 296U &&
                          design_y >= 140U && design_y < 166U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 2 &&
                          design_x >= 24U && design_x < 158U &&
                          design_y >= 155U && design_y < 166U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == 2 &&
                          design_x >= 24U && design_x < 158U &&
                          design_y >= 166U && design_y < 180U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == 2 &&
                          design_x >= 162U && design_x < 296U &&
                          design_y >= 166U && design_y < 180U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == 3 &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 120U && design_y < 144U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == 4 &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 126U && design_y < 144U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == SETTINGS_PAGE_DISPLAY &&
                          design_x >= 24U && design_x < 144U &&
                          design_y >= 110U && design_y < 132U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == SETTINGS_PAGE_DISPLAY &&
                          design_x >= 160U && design_x < 296U &&
                          design_y >= 110U && design_y < 132U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == SETTINGS_PAGE_DISPLAY &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 136U && design_y < 156U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
                          design_x >= 24U && design_x < 96U &&
                          design_y >= 108U && design_y < 132U)
                     color = app->audio_volume_known
-                        ? 0xff35485cU : 0xff29333dU;
+                        ? OS_FLUENT2_DARK_CONTROL : OS_FLUENT2_DARK_DISABLED;
                 else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
                          design_x >= 100U && design_x < 172U &&
                          design_y >= 108U && design_y < 132U)
                     color = app->audio_volume_known
-                        ? 0xff35485cU : 0xff29333dU;
+                        ? OS_FLUENT2_DARK_CONTROL : OS_FLUENT2_DARK_DISABLED;
                 else if (app->settings_page == SETTINGS_PAGE_AUDIO &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 136U && design_y < 156U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == SETTINGS_PAGE_WALLPAPER &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 68U && design_y < 116U) {
@@ -7465,7 +7465,7 @@ static void welcome_paint(welcome_app_t *app) {
                 } else if (app->settings_page == SETTINGS_PAGE_WALLPAPER &&
                            design_x >= 24U && design_x < 296U &&
                            design_y >= 122U && design_y < 146U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (app->settings_page == SETTINGS_PAGE_COLOR &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 72U && design_y < 104U) {
@@ -7476,70 +7476,70 @@ static void welcome_paint(welcome_app_t *app) {
                 } else if (app->settings_page == SETTINGS_PAGE_THEME &&
                            design_x >= 24U && design_x < 296U &&
                            design_y >= 72U && design_y < 104U) {
-                    uint32_t id = (design_x - 24U) / 90U;
+                    uint32_t id = (design_x - 24U) / 68U;
                     if (id >= OS_DESKTOP_DWM_COUNT) id = OS_DESKTOP_DWM_DEFAULT;
                     color = app->dwm_theme_known && app->dwm_theme == id
-                        ? 0xff2869a8U : 0xff35485cU;
+                        ? OS_FLUENT2_DARK_BRAND : OS_FLUENT2_DARK_CONTROL;
                 } else if (app->settings_page == SETTINGS_PAGE_THEME &&
                            design_x >= 24U && design_x < 296U &&
                            design_y >= 110U && design_y < 142U) {
                     int selected = design_x >= 160U ? 1 : 0;
                     color = app->dwm_dark_known && app->dwm_dark == selected
-                        ? 0xff2869a8U : 0xff35485cU;
+                        ? OS_FLUENT2_DARK_BRAND : OS_FLUENT2_DARK_CONTROL;
                 }
                 else if (app->settings_page == SETTINGS_PAGE_WINDOW_BEHAVIOR &&
                          ((design_y >= 102U && design_y < 130U) ||
                           (design_y >= 136U && design_y < 156U)) &&
                          design_x >= 24U && design_x < 296U)
-                    color = app->window_snap_known ? 0xff35485cU : 0xff29333dU;
+                    color = app->window_snap_known ? OS_FLUENT2_DARK_CONTROL : OS_FLUENT2_DARK_DISABLED;
                 else if (app->settings_page == SETTINGS_PAGE_SESSION_PASSWORD &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 108U && design_y < 140U)
                     color = app->session_lock_known &&
                             (app->session_lock_state == OS_DESKTOP_SESSION_LOCK_PERSISTENT ||
                              app->session_lock_state == OS_DESKTOP_SESSION_LOCK_TEMPORARY)
-                        ? 0xff2869a8U : 0xff29333dU;
+                        ? OS_FLUENT2_DARK_BRAND : OS_FLUENT2_DARK_DISABLED;
                 else if (app->settings_page == SETTINGS_PAGE_DOCK &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 94U && design_y < 124U)
                     color = app->dock_visibility_known
-                        ? (app->dock_visible ? 0xff31513fU : 0xff503d45U)
-                        : 0xff35485cU;
+                        ? (app->dock_visible ? OS_FLUENT2_DARK_SELECTED : OS_FLUENT2_DARK_DANGER_SURFACE)
+                        : OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == SETTINGS_PAGE_DOCK &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 126U && design_y < 150U)
                     color = app->dock_auto_hide_known
-                        ? (app->dock_auto_hide ? 0xff31513fU : 0xff35485cU)
-                        : 0xff29333dU;
+                        ? (app->dock_auto_hide ? OS_FLUENT2_DARK_SELECTED : OS_FLUENT2_DARK_CONTROL)
+                        : OS_FLUENT2_DARK_DISABLED;
                 else if (app->settings_page == SETTINGS_PAGE_DATE_TIME &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 102U && design_y < 128U)
                     color = app->time_format_known
-                        ? 0xff2869a8U : 0xff35485cU;
+                        ? OS_FLUENT2_DARK_BRAND : OS_FLUENT2_DARK_CONTROL;
                 else if (app->settings_page == SETTINGS_PAGE_SIDELOAD &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 107U && design_y < 123U)
                     color = app->sideload_confirm_pending
-                        ? 0xff805a22U : 0xff31513fU;
+                        ? 0xff805a22U : OS_FLUENT2_DARK_SELECTED;
                 else if (app->settings_page == SETTINGS_PAGE_SIDELOAD &&
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 124U && design_y < 143U)
-                    color = 0xff24364aU;
+                    color = OS_FLUENT2_DARK_LAYER;
                 else if (app->settings_page == SETTINGS_PAGE_SIDELOAD &&
                          design_y >= 145U && design_y < 163U &&
                          design_x >= 24U && design_x < 296U)
                     color = design_x < 88U ||
                             (design_x >= 88U && design_x < 152U)
-                        ? 0xff35485cU
-                        : design_x < 224U ? 0xff2869a8U : 0xff503d45U;
+                        ? OS_FLUENT2_DARK_CONTROL
+                        : design_x < 224U ? OS_FLUENT2_DARK_BRAND : OS_FLUENT2_DARK_DANGER_SURFACE;
             } else if (app->terminal_mode) {
                 if (design_y >= 144U && design_y < 166U &&
                     design_x >= 16U && design_x < 304U)
-                    color = 0xff24364aU;
+                    color = OS_FLUENT2_DARK_LAYER;
             } else if (app->task_manager_mode) {
                 if (design_y >= 30U && design_y < 47U &&
                     design_x >= 24U && design_x < 92U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (design_y >= 52U && design_y < 122U &&
                          design_x >= 24U && design_x < 296U) {
                     uint32_t row = (design_y - 52U) / 14U;
@@ -7549,30 +7549,30 @@ static void welcome_paint(welcome_app_t *app) {
                                    ? app->task_selected -
                                          TASK_MANAGER_VISIBLE_ENTRY_COUNT + 1U
                                    : 0U) == app->task_selected)
-                        color = 0xff31513fU;
+                        color = OS_FLUENT2_DARK_SELECTED;
                 } else if (design_y >= 144U && design_y < 166U &&
                            design_x >= 24U && design_x < 154U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (design_y >= 144U && design_y < 166U &&
                          design_x >= 160U && design_x < 296U)
                     color = app->task_confirm_instance_id
-                        ? 0xff7b3038U : 0xff503d45U;
+                        ? 0xff7b3038U : OS_FLUENT2_DARK_DANGER_SURFACE;
             } else if (app->file_manager_mode) {
                 if (!app->archive_mode && !app->file_manager_preview &&
                     !app->file_manager_action && app->width >= 480U && app->height >= 270U &&
                     design_y >= 3U && design_y < 20U &&
                     design_x >= 240U && design_x < 312U)
                     color = welcome_rounded_contains(design_x, design_y,
-                        240U, 3U, 312U, 20U, 5U) ? 0xff30485fU : 0xff24364aU;
+                        240U, 3U, 312U, 20U, 5U) ? 0xff30485fU : OS_FLUENT2_DARK_LAYER;
                 else if (!app->archive_mode && !app->file_manager_preview &&
                     design_y >= 22U && design_y < 38U &&
                     design_x >= 20U && design_x < 312U) {
                     if (design_x < 47U)
                         color = os_file_history_peek(&app->file_manager_history, -1)
-                            ? 0xff35485cU : 0xff26313dU;
+                            ? OS_FLUENT2_DARK_CONTROL : 0xff26313dU;
                     else if (design_x < 74U)
                         color = os_file_history_peek(&app->file_manager_history, 1)
-                            ? 0xff35485cU : 0xff26313dU;
+                            ? OS_FLUENT2_DARK_CONTROL : 0xff26313dU;
                     else color = ((app->file_location_editing && app->file_location_select_all) ||
                                   (app->file_search_editing && app->file_search_select_all))
                         ? 0xff365b80U : (app->file_location_editing || app->file_search_editing)
@@ -7587,7 +7587,7 @@ static void welcome_paint(welcome_app_t *app) {
                         ? 0xff365b80U : 0xff202c39U;
                 } else if (app->file_manager_preview && design_x >= 96U &&
                     design_x < 224U && design_y >= 144U && design_y < 164U)
-                    color = 0xff2869a8U;
+                    color = OS_FLUENT2_DARK_BRAND;
                 else if (design_y >= 38U && design_y < 58U &&
                          design_x >= 20U && design_x < 312U) {
                     uint32_t left = design_x < 76U ? 20U : design_x < 156U ? 76U :
@@ -7595,7 +7595,7 @@ static void welcome_paint(welcome_app_t *app) {
                     uint32_t right = left == 20U ? 74U : left == 76U ? 154U :
                                      left == 156U ? 210U : left == 212U ? 264U : 312U;
                     color = welcome_rounded_contains(design_x, design_y,
-                        left, 38U, right, 58U, 4U) ? 0xff304153U : 0xff18212dU;
+                        left, 38U, right, 58U, 4U) ? 0xff304153U : OS_FLUENT2_DARK_CANVAS;
                 } else if (welcome_file_manager_grid(app) &&
                            design_y >= 60U && design_y < 150U &&
                            design_x >= (file_places ? 100U : 20U) && design_x < 312U) {
@@ -7629,39 +7629,39 @@ static void welcome_paint(welcome_app_t *app) {
             } else {
                 if (design_x >= 24U && design_x < 296U &&
                     design_y >= 92U && design_y < 148U)
-                    color = app->highlighted ? 0xff34a878U : 0xff2869a8U;
+                    color = app->highlighted ? 0xff34a878U : OS_FLUENT2_DARK_BRAND;
                 else if (design_x >= 24U && design_x < 92U &&
                          design_y >= 46U && design_y < 86U)
-                    color = 0xff31513fU;
+                    color = OS_FLUENT2_DARK_SELECTED;
                 else if (design_x >= 92U && design_x < 160U &&
                          design_y >= 46U && design_y < 86U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (design_x >= 160U && design_x < 228U &&
                          design_y >= 46U && design_y < 86U)
-                    color = 0xff35485cU;
+                    color = OS_FLUENT2_DARK_CONTROL;
                 else if (design_x >= 228U && design_x < 296U &&
                          design_y >= 46U && design_y < 86U)
-                    color = 0xff503d45U;
+                    color = OS_FLUENT2_DARK_DANGER_SURFACE;
             }
             app->buffer->pixels[(size_t)y * app->width + x] = color;
         }
     }
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
         if (app->settings_category_directory) {
             uint32_t page = welcome_settings_category_list_page(app);
             uint32_t page_count = welcome_settings_category_page_count();
             uint32_t first = page * SETTINGS_CATEGORY_VISIBLE_COUNT;
             char page_label[32];
             welcome_draw_text(app, "PREV", welcome_scale_x(app, 34U),
-                              welcome_scale_y(app, 34U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 34U), OS_FLUENT2_DARK_TEXT);
             snprintf(page_label, sizeof(page_label), "PAGE %u OF %u",
                      page + 1U, page_count);
             welcome_draw_text(app, page_label, welcome_scale_x(app, 111U),
-                              welcome_scale_y(app, 34U), 0xffb8caddU);
+                              welcome_scale_y(app, 34U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, "NEXT", welcome_scale_x(app, 250U),
-                              welcome_scale_y(app, 34U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 34U), OS_FLUENT2_DARK_TEXT);
             for (uint32_t row = 0;
                  row < SETTINGS_CATEGORY_VISIBLE_COUNT; ++row) {
                 uint32_t index = first + row;
@@ -7675,7 +7675,7 @@ static void welcome_paint(welcome_app_t *app) {
                 welcome_draw_text(app, category->name,
                                   welcome_scale_x(app, 34U),
                                   welcome_scale_y(app, y),
-                                  0xfff4f8fcU);
+                                  OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, state, welcome_scale_x(app, 218U),
                                   welcome_scale_y(app, y),
                                   category->page ==
@@ -7684,7 +7684,7 @@ static void welcome_paint(welcome_app_t *app) {
             }
             welcome_draw_text(app, "UP/DOWN SELECT  ENTER OPEN",
                               welcome_scale_x(app, 31U),
-                              welcome_scale_y(app, 146U), 0xffb8caddU);
+                              welcome_scale_y(app, 146U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             return;
         }
 
@@ -7693,9 +7693,9 @@ static void welcome_paint(welcome_app_t *app) {
         const welcome_settings_category_t *category =
             &g_settings_categories[app->settings_selected_category];
         welcome_draw_text(app, "BACK", welcome_scale_x(app, 35U),
-                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 34U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, category->name, welcome_scale_x(app, 91U),
-                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 34U), OS_FLUENT2_DARK_TEXT);
         if (!app->settings_category_controls) {
             welcome_draw_text(app,
                 category->page == SETTINGS_PAGE_UNIMPLEMENTED
@@ -7705,19 +7705,19 @@ static void welcome_paint(welcome_app_t *app) {
                     ? 0xffffd28aU : 0xffa9c5b0U);
             welcome_draw_text(app, category->description,
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 72U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 72U), OS_FLUENT2_DARK_TEXT_SECONDARY);
             if (category->page == SETTINGS_PAGE_UNIMPLEMENTED) {
                 welcome_draw_text(app, "NO CONTROLS ARE AVAILABLE",
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 119U), 0xffb8caddU);
+                                  welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             } else {
                 welcome_draw_text(app, "OPEN AVAILABLE CONTROLS",
                                   welcome_scale_x(app, 64U),
-                                  welcome_scale_y(app, 126U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 126U), OS_FLUENT2_DARK_TEXT);
             }
             welcome_draw_text(app, "ESC TO RETURN TO CATEGORIES",
                               welcome_scale_x(app, 31U),
-                              welcome_scale_y(app, 146U), 0xffb8caddU);
+                              welcome_scale_y(app, 146U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             return;
         }
         if (app->settings_page == 1) {
@@ -7730,15 +7730,15 @@ static void welcome_paint(welcome_app_t *app) {
                          app->selected_app_index + 1U,
                          app->settings_app_count);
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 54U), 0xffb8caddU);
+                                  welcome_scale_y(app, 54U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 welcome_draw_text(app,
                     g_builtin_apps[app->selected_app_index].display_name,
                     welcome_scale_x(app, 24U), welcome_scale_y(app, 67U),
-                    0xfff4f8fcU);
+                    OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app,
                     g_builtin_apps[app->selected_app_index].application_id,
                     welcome_scale_x(app, 24U), welcome_scale_y(app, 79U),
-                    0xffb8caddU);
+                    OS_FLUENT2_DARK_TEXT_TERTIARY);
                 const os_builtin_app_entry_v1_t *selected_app =
                     &g_builtin_apps[app->selected_app_index];
                 if (flags & OS_APP_CAPABILITY_DRIVER_CONTROL)
@@ -7809,7 +7809,7 @@ static void welcome_paint(welcome_app_t *app) {
                     welcome_draw_text(app,
                         "NO USER GRANT HANDLER FOR THIS PERMISSION",
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 104U), 0xffb8caddU);
+                        welcome_scale_y(app, 104U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 } else if (!declared) {
                     welcome_draw_text(app, "NO APP PERMISSION REQUESTS",
                         welcome_scale_x(app, 24U),
@@ -7822,34 +7822,34 @@ static void welcome_paint(welcome_app_t *app) {
             } else {
                 welcome_draw_text(app, "APP CATALOG UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 65U), 0xfff4f8fcU);
+                                  welcome_scale_y(app, 65U), OS_FLUENT2_DARK_TEXT);
             }
             welcome_draw_text(app, "PREV", welcome_scale_x(app, 31U),
-                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "NEXT", welcome_scale_x(app, 85U),
-                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "CLEAR", welcome_scale_x(app, 133U),
-                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "TEST", welcome_scale_x(app, 193U),
-                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 242U),
-                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), OS_FLUENT2_DARK_TEXT);
             snprintf(value, sizeof(value), "CLIP:%s PRI:%s C:CLEAR T:TEST",
                      app->control_selection_available ? "SET" : "EMPTY",
                      app->control_primary_selection_available
                          ? "SET" : "EMPTY");
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 158U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 158U), OS_FLUENT2_DARK_TEXT_SECONDARY);
             welcome_draw_text(app, app->settings_last_app_summary,
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 145U), 0xffb8caddU);
+                              welcome_scale_y(app, 145U), OS_FLUENT2_DARK_TEXT_TERTIARY);
         } else if (app->settings_page == 2) {
             char value[40];
             snprintf(value, sizeof(value), "WORKSPACE %u OF %u",
                      app->active_workspace + 1U,
                      OS_DESKTOP_WORKSPACE_COUNT_V1);
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 57U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 57U), OS_FLUENT2_DARK_TEXT);
             if (app->desktop_target_window)
                 snprintf(value, sizeof(value), "W%u: %.31s",
                          app->desktop_target_workspace + 1U,
@@ -7857,28 +7857,28 @@ static void welcome_paint(welcome_app_t *app) {
             else
                 snprintf(value, sizeof(value), "WINDOW: NONE");
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 72U), 0xffb8caddU);
+                              welcome_scale_y(app, 72U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, "PREV WINDOW",
                               welcome_scale_x(app, 33U),
-                              welcome_scale_y(app, 90U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 90U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "NEXT WINDOW",
                               welcome_scale_x(app, 183U),
-                              welcome_scale_y(app, 90U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 90U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "PREV", welcome_scale_x(app, 50U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "NEXT", welcome_scale_x(app, 143U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "MOVE NEXT", welcome_scale_x(app, 218U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app,
                 app->keyboard_layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK
                     ? "KEYBOARD DVORAK (L)" : "KEYBOARD US (L)",
                 welcome_scale_x(app, 27U), welcome_scale_y(app, 149U),
-                0xffe7f0f8U);
+                OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "DESKTOP CONTROL READY",
                 welcome_scale_x(app, 164U), welcome_scale_y(app, 149U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
             if (app->keyboard_repeat_rate_hz) {
                 snprintf(value, sizeof(value), "REPEAT %u HZ / %u MS",
                          app->keyboard_repeat_rate_hz,
@@ -7888,15 +7888,15 @@ static void welcome_paint(welcome_app_t *app) {
                          app->keyboard_repeat_delay_ms);
             }
             welcome_draw_text(app, value, welcome_scale_x(app, 27U),
-                              welcome_scale_y(app, 158U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 158U), OS_FLUENT2_DARK_TEXT);
             snprintf(value, sizeof(value), "SPEED %u%% (M)",
                      app->pointer_speed_percent);
             welcome_draw_text(app, value, welcome_scale_x(app, 27U),
-                              welcome_scale_y(app, 168U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 168U), OS_FLUENT2_DARK_TEXT);
             snprintf(value, sizeof(value), "SIZE %u%% (C)",
                      app->cursor_size_percent);
             welcome_draw_text(app, value, welcome_scale_x(app, 165U),
-                              welcome_scale_y(app, 168U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 168U), OS_FLUENT2_DARK_TEXT);
         } else if (app->settings_page == 3) {
             const welcome_storage_volume_t *data =
                 &app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_DATA];
@@ -7905,13 +7905,13 @@ static void welcome_paint(welcome_app_t *app) {
             char value[64];
             welcome_draw_text(app, "DATA (PERSISTENT)",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 54U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 54U), OS_FLUENT2_DARK_TEXT);
             if (data->available) {
                 snprintf(value, sizeof(value), "FREE %llu MB / %llu MB TOTAL",
                          (unsigned long long)(data->available_bytes >> 20),
                          (unsigned long long)(data->total_bytes >> 20));
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 68U), 0xffb8caddU);
+                                  welcome_scale_y(app, 68U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             } else {
                 welcome_draw_text(app, "VOLUME NOT MOUNTED",
                                   welcome_scale_x(app, 24U),
@@ -7919,13 +7919,13 @@ static void welcome_paint(welcome_app_t *app) {
             }
             welcome_draw_text(app, "EXT (VOLATILE RAM)",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 87U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 87U), OS_FLUENT2_DARK_TEXT);
             if (ext->available) {
                 snprintf(value, sizeof(value), "FREE %llu MB / %llu MB TOTAL",
                          (unsigned long long)(ext->available_bytes >> 20),
                          (unsigned long long)(ext->total_bytes >> 20));
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 101U), 0xffb8caddU);
+                                  welcome_scale_y(app, 101U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             } else {
                 welcome_draw_text(app, "CAPACITY UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
@@ -7933,11 +7933,11 @@ static void welcome_paint(welcome_app_t *app) {
             }
             welcome_draw_text(app, "REFRESH STORAGE",
                               welcome_scale_x(app, 102U),
-                              welcome_scale_y(app, 129U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 129U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "STORAGE STATUS",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 146U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == 4) {
             char value[64];
             const char *architecture =
@@ -7948,23 +7948,23 @@ static void welcome_paint(welcome_app_t *app) {
                         ? "AARCH64" : "UNAVAILABLE";
             welcome_draw_text(app, "PRODUCT: OS",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 52U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 52U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "PRODUCT VERSION: UNSET",
                               welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 61U), 0xffffd28aU);
             snprintf(value, sizeof(value), "ARCHITECTURE: %s", architecture);
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 70U), 0xffb8caddU);
+                              welcome_scale_y(app, 70U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             if (app->system_info.abi_available) {
                 snprintf(value, sizeof(value), "KERNEL ABI %u.%u",
                          app->system_info.kernel_abi_major,
                          app->system_info.kernel_abi_minor);
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 79U), 0xffb8caddU);
+                                  welcome_scale_y(app, 79U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 snprintf(value, sizeof(value), "ONLINE CPU CORES: %u",
                          app->system_info.online_cpu_count);
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 88U), 0xffb8caddU);
+                                  welcome_scale_y(app, 88U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             } else {
                 welcome_draw_text(app, "KERNEL ABI: UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
@@ -7980,7 +7980,7 @@ static void welcome_paint(welcome_app_t *app) {
                          (unsigned long long)(
                              app->system_info.total_memory_bytes >> 20));
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 99U), 0xffb8caddU);
+                                  welcome_scale_y(app, 99U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             } else {
                 welcome_draw_text(app, "RAM CAPACITY UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
@@ -7993,7 +7993,7 @@ static void welcome_paint(welcome_app_t *app) {
                          (unsigned long long)
                              app->system_info.display_height);
                 welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 109U), 0xffb8caddU);
+                                  welcome_scale_y(app, 109U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             } else {
                 welcome_draw_text(app, "DISPLAY INFO UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
@@ -8001,14 +8001,14 @@ static void welcome_paint(welcome_app_t *app) {
             }
             welcome_draw_text(app, "CPU MODEL: NOT EXPOSED",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 119U), 0xffb8caddU);
+                              welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, "REFRESH INFO",
                               welcome_scale_x(app, 126U),
-                              welcome_scale_y(app, 132U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 132U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "SYSTEM INFO",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 146U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_DISPLAY) {
             char mode_text[64];
             if (!app->display_mode_known || !app->display_mode_count) {
@@ -8021,13 +8021,13 @@ static void welcome_paint(welcome_app_t *app) {
                          app->display_mode_count);
                 welcome_draw_text(app, mode_text,
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 51U), 0xffb8caddU);
+                                  welcome_scale_y(app, 51U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 snprintf(mode_text, sizeof(mode_text), "%ux%u",
                          app->display_mode_width,
                          app->display_mode_height);
                 welcome_draw_text(app, mode_text,
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 68U), 0xfff4f8fcU);
+                                  welcome_scale_y(app, 68U), OS_FLUENT2_DARK_TEXT);
                 if (app->display_mode_refresh_millihz) {
                     uint32_t hz_whole =
                         app->display_mode_refresh_millihz / 1000U;
@@ -8042,7 +8042,7 @@ static void welcome_paint(welcome_app_t *app) {
                 }
                 welcome_draw_text(app, mode_text,
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 84U), 0xffb8caddU);
+                                  welcome_scale_y(app, 84U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 welcome_draw_text(app,
                     app->display_selected_mode_index ==
                             app->display_current_mode_index
@@ -8051,24 +8051,24 @@ static void welcome_paint(welcome_app_t *app) {
                                OS_GPU_OUTPUT_V2_MODE_FLAG_PREFERRED)
                             ? "PREFERRED MODE" : "SUPPORTED MODE",
                     welcome_scale_x(app, 24U),
-                    welcome_scale_y(app, 98U), 0xffb8caddU);
+                    welcome_scale_y(app, 98U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 welcome_draw_text(app, "PREVIOUS",
                                   welcome_scale_x(app, 42U),
-                                  welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, "NEXT",
                                   welcome_scale_x(app, 213U),
-                                  welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, "APPLY DISPLAY MODE",
                                   welcome_scale_x(app, 82U),
-                                  welcome_scale_y(app, 143U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 143U), OS_FLUENT2_DARK_TEXT);
             }
             welcome_draw_text(app, "LEFT/RIGHT SELECT  ENTER APPLY",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 158U), 0xffb8caddU);
+                              welcome_scale_y(app, 158U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "MODE APPLIES TO THIS OUTPUT",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 173U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_DEFAULT_APPS) {
             const os_builtin_app_entry_v1_t *handler = desktop_handler_by_id(
                 g_builtin_apps, sizeof(g_builtin_apps) / sizeof(g_builtin_apps[0]),
@@ -8077,63 +8077,63 @@ static void welcome_paint(welcome_app_t *app) {
             snprintf(label, sizeof(label), "TYPE  %s", desktop_handler_mime(
                 app->handler_type) ? desktop_handler_mime(app->handler_type) : "UNKNOWN");
             welcome_draw_text(app, label, welcome_scale_x(app, 48U),
-                              welcome_scale_y(app, 54U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 54U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "<", welcome_scale_x(app, 30U),
-                              welcome_scale_y(app, 54U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 54U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, ">", welcome_scale_x(app, 278U),
-                              welcome_scale_y(app, 54U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 54U), OS_FLUENT2_DARK_TEXT);
             snprintf(label, sizeof(label), "%.42s", handler ? handler->display_name : "UNAVAILABLE");
             welcome_draw_text(app, label, welcome_scale_x(app, 48U),
-                              welcome_scale_y(app, 89U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 89U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "<", welcome_scale_x(app, 30U),
-                              welcome_scale_y(app, 89U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 89U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, ">", welcome_scale_x(app, 278U),
-                              welcome_scale_y(app, 89U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 89U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "APPLY", welcome_scale_x(app, 48U),
-                              welcome_scale_y(app, 121U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 121U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "RESTORE DEFAULT", welcome_scale_x(app, 168U),
-                              welcome_scale_y(app, 121U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 121U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "UP/DOWN TYPE  LEFT/RIGHT APP  ENTER APPLY",
                               welcome_scale_x(app, 24U), welcome_scale_y(app, 149U),
-                              0xffb8caddU);
+                              OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, app->desktop_status, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 166U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 166U), OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_SHORTCUTS) {
             char label[64], key_name[20];
             snprintf(label, sizeof(label), "%u/%u  %s", app->shortcut_slot + 1U,
                      DESKTOP_SHORTCUT_BINDING_COUNT,
                      welcome_shortcut_action_name(app->shortcut_slot));
             welcome_draw_text(app, label, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 52U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 52U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "<", welcome_scale_x(app, 35U),
-                              welcome_scale_y(app, 71U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 71U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->shortcut_known
                 ? welcome_shortcut_key_name(app->shortcut_key, key_name,
                                              sizeof(key_name))
                 : "UNAVAILABLE", welcome_scale_x(app, 120U),
-                welcome_scale_y(app, 71U), 0xfff4f8fcU);
+                welcome_scale_y(app, 71U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, ">", welcome_scale_x(app, 275U),
-                              welcome_scale_y(app, 71U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 71U), OS_FLUENT2_DARK_TEXT);
             static const char *const modifiers[4] = {"SHIFT", "CTRL", "ALT", "META"};
             for (unsigned i = 0; i < 4; ++i)
                 welcome_draw_text(app, modifiers[i],
                     welcome_scale_x(app, 32U + i * 68U),
-                    welcome_scale_y(app, 91U), 0xffe7f0f8U);
+                    welcome_scale_y(app, 91U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "PREVIOUS ACTION", welcome_scale_x(app, 35U),
-                              welcome_scale_y(app, 113U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 113U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "NEXT ACTION", welcome_scale_x(app, 177U),
-                              welcome_scale_y(app, 113U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 113U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "APPLY", welcome_scale_x(app, 34U),
-                              welcome_scale_y(app, 135U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 135U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "DISABLE", welcome_scale_x(app, 124U),
-                              welcome_scale_y(app, 135U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 135U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "RESET ALL", welcome_scale_x(app, 213U),
-                              welcome_scale_y(app, 135U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 135U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "UP/DOWN ACTION  LEFT/RIGHT KEY  1-4 MOD",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 155U), 0xffb8caddU);
+                              welcome_scale_y(app, 155U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, app->desktop_status, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 169U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 169U), OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_AUDIO) {
             char value[40];
             const uint64_t expected_format =
@@ -8146,7 +8146,7 @@ static void welcome_paint(welcome_app_t *app) {
                     : "OUTPUT DEVICE UNAVAILABLE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 53U),
                 app->audio_state_known && app->audio_output_format
-                    ? 0xfff4f8fcU : 0xffffd28aU);
+                    ? OS_FLUENT2_DARK_TEXT : 0xffffd28aU);
             welcome_draw_text(app,
                 app->audio_state_known &&
                         app->audio_output_format == expected_format
@@ -8154,13 +8154,13 @@ static void welcome_paint(welcome_app_t *app) {
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 69U),
                 app->audio_state_known &&
                         app->audio_output_format == expected_format
-                    ? 0xffb8caddU : 0xffffd28aU);
+                    ? OS_FLUENT2_DARK_TEXT_TERTIARY : 0xffffd28aU);
             if (app->audio_volume_known) {
                 snprintf(value, sizeof(value), "MASTER VOLUME %u%%",
                          app->audio_volume);
                 welcome_draw_text(app, value,
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 88U), 0xfff4f8fcU);
+                                  welcome_scale_y(app, 88U), OS_FLUENT2_DARK_TEXT);
             } else {
                 welcome_draw_text(app, "MASTER VOLUME UNAVAILABLE",
                                   welcome_scale_x(app, 24U),
@@ -8168,20 +8168,20 @@ static void welcome_paint(welcome_app_t *app) {
             }
             welcome_draw_text(app, "- 5%",
                               welcome_scale_x(app, 47U),
-                              welcome_scale_y(app, 123U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 123U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "+ 5%",
                               welcome_scale_x(app, 121U),
-                              welcome_scale_y(app, 123U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 123U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "TEST OUTPUT",
                               welcome_scale_x(app, 115U),
-                              welcome_scale_y(app, 151U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 151U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "LEFT / RIGHT VOLUME  ENTER TEST",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 165U), 0xffb8caddU);
+                              welcome_scale_y(app, 165U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "AUDIO SETTINGS",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 173U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_WALLPAPER) {
             static const char *const names[OS_DESKTOP_WALLPAPER_COUNT] = {
                 "DEFAULT", "BLUE HORIZON", "AURORA", "DUSK",
@@ -8193,7 +8193,7 @@ static void welcome_paint(welcome_app_t *app) {
                                   ? "CUSTOM WALLPAPER ACTIVE"
                                   : "BUILT-IN GRADIENT PRESET",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 53U), 0xffb8caddU);
+                              welcome_scale_y(app, 53U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app,
                               app->wallpaper_custom
                                   ? "CUSTOM BMP IMAGE" : names[id],
@@ -8204,126 +8204,126 @@ static void welcome_paint(welcome_app_t *app) {
                                   ? "CHOOSE A PRESET TO REPLACE"
                                   : "NEXT PRESET (CLICK / RIGHT)",
                               welcome_scale_x(app, 53U),
-                              welcome_scale_y(app, 130U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 130U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app,
                               app->wallpaper_custom
                                   ? "IMPORT BMP IN FILE MANAGER"
                                   : "LEFT / RIGHT TO CHANGE",
                               welcome_scale_x(app, 73U),
-                              welcome_scale_y(app, 151U), 0xffb8caddU);
+                              welcome_scale_y(app, 151U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "CUSTOM IMAGE IMPORT UNAVAILABLE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 169U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_COLOR) {
             static const char *const names[OS_DESKTOP_ACCENT_COUNT] = {
                 "BLUE", "TEAL", "VIOLET", "AMBER",
             };
             welcome_draw_text(app, "DESKTOP ACCENT COLOR", welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 53U), 0xffb8caddU);
+                              welcome_scale_y(app, 53U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             for (uint32_t i = 0; i < OS_DESKTOP_ACCENT_COUNT; ++i)
                 welcome_draw_text(app, names[i], welcome_scale_x(app, 30U + 68U * i),
-                                  welcome_scale_y(app, 84U), 0xfff4f8fcU);
+                                  welcome_scale_y(app, 84U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, !app->desktop_accent_known ? "COLOR UNAVAILABLE" :
                               "SELECT A COLOR OR USE LEFT / RIGHT",
                               welcome_scale_x(app, 24U), welcome_scale_y(app, 119U),
-                              0xffe7f0f8U);
+                              OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 169U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 169U), OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_THEME) {
             static const char *const names[OS_DESKTOP_DWM_COUNT] = {
-                "WIN 11", "WIN 10", "WIN 7",
+                "WIN 11", "WIN 10", "WIN 7", "FLUENT 2",
             };
             welcome_draw_text(app, "DWM WINDOW STYLE", welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 53U), 0xffb8caddU);
+                              welcome_scale_y(app, 53U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             for (uint32_t i = 0; i < OS_DESKTOP_DWM_COUNT; ++i)
-                welcome_draw_text(app, names[i], welcome_scale_x(app, 30U + 90U * i),
-                                  welcome_scale_y(app, 84U), 0xfff4f8fcU);
+                welcome_draw_text(app, names[i], welcome_scale_x(app, 30U + 68U * i),
+                                  welcome_scale_y(app, 84U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "LIGHT", welcome_scale_x(app, 70U),
-                              welcome_scale_y(app, 119U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "DARK", welcome_scale_x(app, 208U),
-                              welcome_scale_y(app, 119U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 169U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 169U), OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_SESSION_PASSWORD) {
             welcome_draw_text(app, "SESSION LOCK PASSWORD", welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 55U), 0xffb8caddU);
+                              welcome_scale_y(app, 55U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, !app->session_lock_known ? "SERVICE UNAVAILABLE" :
                 app->session_lock_state == OS_DESKTOP_SESSION_LOCK_PERSISTENT ? "PASSWORD SAVED TO DATA" :
                 app->session_lock_state == OS_DESKTOP_SESSION_LOCK_TEMPORARY ? "PASSWORD LASTS UNTIL RESTART" :
                 app->session_lock_state == OS_DESKTOP_SESSION_LOCK_STORAGE_ERROR ? "STORAGE ERROR" : "PRESS SUPER+L TO SET A PASSWORD",
-                welcome_scale_x(app, 24U), welcome_scale_y(app, 77U), 0xfff4f8fcU);
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 77U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "CHANGE PASSWORD", welcome_scale_x(app, 99U),
-                              welcome_scale_y(app, 119U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 119U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "VERIFY CURRENT PASSWORD TO CONTINUE", welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 151U), 0xffb8caddU);
+                              welcome_scale_y(app, 151U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, app->desktop_status, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 169U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 169U), OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_WINDOW_BEHAVIOR) {
             char value[64];
             welcome_draw_text(app, "WINDOW EDGE SNAPPING", welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 55U), 0xffb8caddU);
+                              welcome_scale_y(app, 55U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             if (!app->window_snap_known) snprintf(value, sizeof(value), "SETTINGS UNAVAILABLE");
             else if (!app->window_snap_distance) snprintf(value, sizeof(value), "SNAPPING OFF");
             else snprintf(value, sizeof(value), "CAPTURE %u PX / RELEASE %u PX",
                 app->window_snap_distance, 2U * app->window_snap_distance);
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 76U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 76U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "-  DECREASE", welcome_scale_x(app, 32U),
-                              welcome_scale_y(app, 111U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 111U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "+  INCREASE", welcome_scale_x(app, 170U),
-                              welcome_scale_y(app, 111U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 111U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "D  RESET TO DEFAULT", welcome_scale_x(app, 32U),
-                              welcome_scale_y(app, 141U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 141U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 169U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 169U), OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_DOCK) {
             welcome_draw_text(app, "TASKBAR / DOCK",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 55U), 0xffb8caddU);
+                              welcome_scale_y(app, 55U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app,
                 !app->dock_visibility_known ? "VISIBILITY UNAVAILABLE"
                 : app->dock_visible ? "DOCK IS VISIBLE" : "DOCK IS HIDDEN",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 76U),
-                app->dock_visibility_known ? 0xfff4f8fcU : 0xffffd28aU);
+                app->dock_visibility_known ? OS_FLUENT2_DARK_TEXT : 0xffffd28aU);
             welcome_draw_text(app,
                 !app->dock_visibility_known ? "REFRESH DOCK STATE"
                 : app->dock_visible ? "HIDE DOCK" : "SHOW DOCK",
                 welcome_scale_x(app, 112U), welcome_scale_y(app, 111U),
-                0xffe7f0f8U);
+                OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app,
                 !app->dock_auto_hide_known ? "A  REFRESH AUTO-HIDE"
                 : app->dock_auto_hide ? "A  DISABLE AUTO-HIDE"
                                       : "A  ENABLE AUTO-HIDE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 139U),
-                0xffe7f0f8U);
+                OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "META + SPACE OPENS APP LAUNCHER",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 169U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_DATE_TIME) {
             welcome_draw_text(app, "TIME ZONE: UTC (FIXED)",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 58U), 0xffb8caddU);
+                              welcome_scale_y(app, 58U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, "CLOCK FORMAT",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 78U), 0xffb8caddU);
+                              welcome_scale_y(app, 78U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app,
                 !app->time_format_known ? "FORMAT UNAVAILABLE"
                 : app->time_format == OS_DESKTOP_TIME_FORMAT_12_HOUR
                     ? "12 HOUR" : "24 HOUR",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 94U),
-                app->time_format_known ? 0xfff4f8fcU : 0xffffd28aU);
+                app->time_format_known ? OS_FLUENT2_DARK_TEXT : 0xffffd28aU);
             welcome_draw_text(app, "TOGGLE FORMAT (CLICK / ENTER)",
                               welcome_scale_x(app, 38U),
-                              welcome_scale_y(app, 113U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 113U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "NETWORK TIME SYNC UNAVAILABLE",
                               welcome_scale_x(app, 24U),
                               welcome_scale_y(app, 139U), 0xffffd28aU);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "SYSTEM TIME PREFERENCE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 162U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->settings_page == SETTINGS_PAGE_SIDELOAD) {
             char line[72];
             char digest[65];
@@ -8338,55 +8338,55 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app,
                 "DEV COPY TO /DATA/SYSTEM/SIDELOAD.OSBIN",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 58U),
-                0xffb8caddU);
+                OS_FLUENT2_DARK_TEXT_TERTIARY);
             snprintf(line, sizeof(line), "APP: %.34s",
                      app->sideload_application_id[0]
                          ? app->sideload_application_id : "NO VALID CAPSULE");
             welcome_draw_text(app, line, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 68U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 68U), OS_FLUENT2_DARK_TEXT);
             snprintf(line, sizeof(line), "NAME: %.34s",
                      app->sideload_display_name[0]
                          ? app->sideload_display_name : "-" );
             welcome_draw_text(app, line, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 77U), 0xffb8caddU);
+                              welcome_scale_y(app, 77U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app,
                 "PACKAGE CLAIM SHA256; MANAGER REHASHES",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 83U),
-                0xffb8caddU);
+                OS_FLUENT2_DARK_TEXT_TERTIARY);
             snprintf(line, sizeof(line), "%.32s", digest);
             welcome_draw_text(app, line, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 91U), 0xffb8caddU);
+                              welcome_scale_y(app, 91U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             snprintf(line, sizeof(line), "%.32s", digest + 32U);
             welcome_draw_text(app, line, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 99U), 0xffb8caddU);
+                              welcome_scale_y(app, 99U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app,
                 app->sideload_installed ? "ID ALREADY INSTALLED"
                 : app->sideload_confirm_pending ? "CONFIRM INSTALL (CLICK / ENTER)"
                 : "REVIEW INSTALL (CLICK / ENTER)",
                 welcome_scale_x(app, 55U), welcome_scale_y(app, 118U),
-                0xfff4f8fcU);
+                OS_FLUENT2_DARK_TEXT);
             if (app->installed_app_count) {
                 snprintf(line, sizeof(line), "INSTALLED %u OF %u",
                          app->installed_selected + 1U,
                          app->installed_app_count);
                 welcome_draw_text(app, line, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 126U), 0xffb8caddU);
+                                  welcome_scale_y(app, 126U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 snprintf(line, sizeof(line), "%.42s",
                          app->installed_application_ids[
                              app->installed_selected]);
                 welcome_draw_text(app, line, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 138U), 0xfff4f8fcU);
+                                  welcome_scale_y(app, 138U), OS_FLUENT2_DARK_TEXT);
             } else {
                 welcome_draw_text(app, "NO REGISTERED LOCAL APPS",
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 131U), 0xffb8caddU);
+                                  welcome_scale_y(app, 131U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             }
             welcome_draw_text(app, "PREV", welcome_scale_x(app, 40U),
-                              welcome_scale_y(app, 157U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 157U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "NEXT", welcome_scale_x(app, 103U),
-                              welcome_scale_y(app, 157U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 157U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "LAUNCH", welcome_scale_x(app, 165U),
-                              welcome_scale_y(app, 157U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 157U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app,
                 app->installed_remove_pending ? "CONFIRM REMOVE" : "REMOVE",
                 welcome_scale_x(app, 229U), welcome_scale_y(app, 157U),
@@ -8394,22 +8394,22 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "ARROWS SELECT; L LAUNCH; DEL REMOVE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 171U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->driver_count) {
             char value[40];
             snprintf(value, sizeof(value), "DRIVER %u OF %u",
                      app->driver_selected + 1U, app->driver_count);
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 46U), 0xffb8caddU);
+                              welcome_scale_y(app, 46U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app,
                               app->driver_names[app->driver_selected],
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 62U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 62U), OS_FLUENT2_DARK_TEXT);
             snprintf(value, sizeof(value), "ID %llu",
                      (unsigned long long)
                          app->driver_ids[app->driver_selected]);
             welcome_draw_text(app, value, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 75U), 0xffb8caddU);
+                              welcome_scale_y(app, 75U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             uint32_t flags = app->driver_state_flags[app->driver_selected];
             const char *state = (flags & OS_DRIVER_MANAGER_ENTRY_STOPPING)
                 ? "STATE STOPPING"
@@ -8418,43 +8418,43 @@ static void welcome_paint(welcome_app_t *app) {
                     : (flags & OS_DRIVER_MANAGER_ENTRY_RUNNING)
                         ? "STATE RUNNING" : "STATE STOPPED";
             welcome_draw_text(app, state, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 87U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 87U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "START", welcome_scale_x(app, 47U),
-                              welcome_scale_y(app, 110U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 110U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "STOP", welcome_scale_x(app, 143U),
                               welcome_scale_y(app, 110U), 0xfff4e5e8U);
             welcome_draw_text(app, "NEXT", welcome_scale_x(app, 235U),
-                              welcome_scale_y(app, 110U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 110U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "DRIVER CONTROL READY",
                 welcome_scale_x(app, 34U), welcome_scale_y(app, 148U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else {
             welcome_draw_text(app, "NO REGISTERED DRIVERS",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 60U), 0xfff4f8fcU);
+                              welcome_scale_y(app, 60U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "START", welcome_scale_x(app, 47U),
-                              welcome_scale_y(app, 110U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 110U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "STOP", welcome_scale_x(app, 143U),
                               welcome_scale_y(app, 110U), 0xfff4e5e8U);
             welcome_draw_text(app, "NEXT", welcome_scale_x(app, 235U),
-                              welcome_scale_y(app, 110U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 110U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "DRIVER CONTROL READY",
                 welcome_scale_x(app, 34U), welcome_scale_y(app, 148U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         }
         if (app->settings_page == 1)
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "SYSTEM CATALOG",
                 welcome_scale_x(app, 34U), welcome_scale_y(app, 153U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         return;
     }
     if (app->terminal_mode) {
         welcome_draw_text(app, "OS TERMINAL",
                           welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
         uint32_t end = app->terminal_line_count >
                 app->terminal_scroll_offset
             ? app->terminal_line_count - app->terminal_scroll_offset : 0U;
@@ -8464,12 +8464,12 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, app->terminal_lines[first + row],
                 welcome_scale_x(app, 18U),
                 welcome_scale_y(app, 32U + row * 13U),
-                0xffd2e3f2U);
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
         }
         char prompt[sizeof(app->typed) + 8U];
         snprintf(prompt, sizeof(prompt), "os> %.120s", app->typed);
         welcome_draw_text(app, prompt, welcome_scale_x(app, 22U),
-                          welcome_scale_y(app, 151U), 0xfff4f8fcU);
+                          welcome_scale_y(app, 151U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, "OS COMMANDS ONLY",
                           welcome_scale_x(app, 18U),
                           welcome_scale_y(app, 170U), 0xffa9c5b0U);
@@ -8477,7 +8477,7 @@ static void welcome_paint(welcome_app_t *app) {
     }
     if (app->task_manager_mode) {
         welcome_draw_text(app, "TASK MANAGER", welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
         char memory_summary[40];
         if (app->system_info.memory_available &&
             app->system_info.total_memory_bytes >=
@@ -8493,13 +8493,13 @@ static void welcome_paint(welcome_app_t *app) {
             snprintf(memory_summary, sizeof(memory_summary), "RAM n/a");
         }
         welcome_draw_text(app, memory_summary, welcome_scale_x(app, 140U),
-                          welcome_scale_y(app, 14U), 0xffb8caddU);
+                          welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT_TERTIARY);
         welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 34U),
-                          welcome_scale_y(app, 35U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 35U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, app->task_process_available
                 ? "PROCESSES" : "WINDOWS (NO PROC API)",
             welcome_scale_x(app, 112U), welcome_scale_y(app, 35U),
-            0xffb8caddU);
+            OS_FLUENT2_DARK_TEXT_TERTIARY);
         uint32_t first = app->task_selected >=
                 TASK_MANAGER_VISIBLE_ENTRY_COUNT
             ? app->task_selected - TASK_MANAGER_VISIBLE_ENTRY_COUNT + 1U
@@ -8519,7 +8519,7 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, label, welcome_scale_x(app, 30U),
                 welcome_scale_y(app, 55U + row * 14U),
                 index == app->task_selected
-                    ? 0xfff4f8fcU : 0xffb8caddU);
+                    ? OS_FLUENT2_DARK_TEXT : OS_FLUENT2_DARK_TEXT_TERTIARY);
         }
         if (app->task_selected < app->task_record_count) {
             const welcome_task_record_t *record =
@@ -8535,21 +8535,21 @@ static void welcome_paint(welcome_app_t *app) {
                 snprintf(id_line, sizeof(id_line), "ID %lu  WINDOW ONLY",
                          record->instance_id);
             welcome_draw_text(app, id_line, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 126U), 0xffd2e3f2U);
+                              welcome_scale_y(app, 126U), OS_FLUENT2_DARK_TEXT_SECONDARY);
             char metric_line[80];
             process_metrics_format_line(record->cpu_ticks,
                 record->thread_count, record->memory_pages,
                 record->metric_flags, app->task_cpu_tick_hz,
                 metric_line, sizeof(metric_line));
             welcome_draw_text(app, metric_line, welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 135U), 0xffb8caddU);
+                              welcome_scale_y(app, 135U), OS_FLUENT2_DARK_TEXT_TERTIARY);
         }
         welcome_draw_text(app, "ACTIVATE", welcome_scale_x(app, 56U),
-                          welcome_scale_y(app, 151U), 0xfff4f8fcU);
+                          welcome_scale_y(app, 151U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, app->task_confirm_instance_id
                 ? "CONFIRM END" : "END PROCESS",
             welcome_scale_x(app, 190U), welcome_scale_y(app, 151U),
-            0xfff4f8fcU);
+            OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "PROCESS VIEW",
             welcome_scale_x(app, 24U), welcome_scale_y(app, 168U),
@@ -8559,13 +8559,13 @@ static void welcome_paint(welcome_app_t *app) {
     if (app->notification_center_mode) {
         welcome_draw_text(app, "NOTIFICATION CENTER",
                           welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, "REFRESH", welcome_scale_x(app, 24U),
-                          welcome_scale_y(app, 34U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 34U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "ARROWS SELECT",
             welcome_scale_x(app, 108U), welcome_scale_y(app, 34U),
-            0xffd2e3f2U);
+            OS_FLUENT2_DARK_TEXT_SECONDARY);
         for (uint32_t i = 0; i < app->notification_record_count; ++i) {
             const os_desktop_notification_record_v1_t *record =
                 &app->notification_records[i];
@@ -8585,7 +8585,7 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, line, welcome_scale_x(app, 24U),
                               welcome_scale_y(app, y),
                               i == app->notification_selected
-                                  ? 0xfff4f8fcU : 0xffb8caddU);
+                                  ? OS_FLUENT2_DARK_TEXT : OS_FLUENT2_DARK_TEXT_TERTIARY);
             snprintf(line, sizeof(line), "  %.48s", record->body);
             welcome_draw_text(app, line, welcome_scale_x(app, 30U),
                               welcome_scale_y(app, y + 8U), 0xff9eb3c6U);
@@ -8593,9 +8593,9 @@ static void welcome_paint(welcome_app_t *app) {
         if (!app->notification_record_count)
             welcome_draw_text(app, "NO NOTIFICATIONS",
                               welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 66U), 0xffb8caddU);
+                              welcome_scale_y(app, 66U), OS_FLUENT2_DARK_TEXT_TERTIARY);
         welcome_draw_text(app, "DISMISS", welcome_scale_x(app, 45U),
-                          welcome_scale_y(app, 163U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 163U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, "CLEAR ALL", welcome_scale_x(app, 188U),
                           welcome_scale_y(app, 163U), 0xfff4e5e8U);
         return;
@@ -8603,26 +8603,26 @@ static void welcome_paint(welcome_app_t *app) {
     if (app->file_manager_mode) {
         welcome_draw_text(app, app->archive_mode ? "Archive Manager" : "Files",
                           welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 6U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 6U), OS_FLUENT2_DARK_TEXT);
         if (!app->archive_mode && !app->file_manager_preview &&
             !app->file_manager_action && app->width >= 480U && app->height >= 270U) {
             welcome_draw_text(app, welcome_file_manager_grid(app) ? "Icons" : "List",
-                welcome_scale_x(app, 260U), welcome_scale_y(app, 6U), 0xffe7f0f8U);
+                welcome_scale_x(app, 260U), welcome_scale_y(app, 6U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, welcome_file_manager_sort_label(app),
-                welcome_scale_x(app, 324U), welcome_scale_y(app, 6U), 0xffe7f0f8U);
+                welcome_scale_x(app, 324U), welcome_scale_y(app, 6U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, welcome_file_manager_hidden_label(app),
                 welcome_scale_x(app, 400U), welcome_scale_y(app, 6U),
-                app->file_show_hidden ? 0xffffd166U : 0xffe7f0f8U);
+                app->file_show_hidden ? 0xffffd166U : OS_FLUENT2_DARK_TEXT);
         }
         if (!app->archive_mode && !app->file_manager_preview) {
             welcome_draw_text(app, "Back", welcome_scale_x(app, 23U),
                 welcome_scale_y(app, 24U),
                 os_file_history_peek(&app->file_manager_history, -1)
-                    ? 0xffe7f0f8U : 0xff728294U);
+                    ? OS_FLUENT2_DARK_TEXT : 0xff728294U);
             welcome_draw_text(app, "Fwd", welcome_scale_x(app, 51U),
                 welcome_scale_y(app, 24U),
                 os_file_history_peek(&app->file_manager_history, 1)
-                    ? 0xffe7f0f8U : 0xff728294U);
+                    ? OS_FLUENT2_DARK_TEXT : 0xff728294U);
         }
         if (app->file_search_editing && !app->archive_mode && !app->file_manager_preview)
             welcome_file_manager_search_draw(app);
@@ -8633,29 +8633,29 @@ static void welcome_paint(welcome_app_t *app) {
             snprintf(search_text, sizeof(search_text), "Search: %s",
                      app->file_search_query);
             welcome_draw_text_line(app, search_text, welcome_scale_x(app, 80U),
-                                   welcome_scale_y(app, 24U), 0xffb8caddU);
+                                   welcome_scale_y(app, 24U), OS_FLUENT2_DARK_TEXT_TERTIARY);
         } else welcome_draw_text_line(app, app->archive_mode ? app->archive_path
                                                       : app->file_manager_path,
             welcome_scale_x(app, app->archive_mode || app->file_manager_preview
-                ? 24U : 80U), welcome_scale_y(app, 24U), 0xffb8caddU);
+                ? 24U : 80U), welcome_scale_y(app, 24U), OS_FLUENT2_DARK_TEXT_TERTIARY);
         if ((app->archive_mode || app->archive_job.create) &&
             __atomic_load_n(&app->archive_job.state, __ATOMIC_ACQUIRE)) {
             welcome_draw_text(app, app->archive_job.create ? "CREATING ARCHIVE..." :
                 "EXTRACTING ARCHIVE...",
-                welcome_scale_x(app, 24U), welcome_scale_y(app, 63U), 0xffe7f0f8U);
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 63U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "ESC: CANCEL",
-                welcome_scale_x(app, 24U), welcome_scale_y(app, 120U), 0xffb8caddU);
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 120U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             return;
         }
         if (app->archive_mode && app->archive_extract_confirm) {
             welcome_draw_text(app, "EXTRACT ALL FILES?",
-                welcome_scale_x(app, 24U), welcome_scale_y(app, 63U), 0xffe7f0f8U);
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 63U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "A NEW FOLDER WILL BE CREATED HERE",
-                welcome_scale_x(app, 24U), welcome_scale_y(app, 85U), 0xffb8caddU);
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 85U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             welcome_draw_text(app, "ENTER: EXTRACT",
-                welcome_scale_x(app, 24U), welcome_scale_y(app, 120U), 0xffe7f0f8U);
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 120U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "ESC: CANCEL",
-                welcome_scale_x(app, 168U), welcome_scale_y(app, 120U), 0xffb8caddU);
+                welcome_scale_x(app, 168U), welcome_scale_y(app, 120U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             return;
         }
         if (app->file_manager_action && !app->archive_mode) {
@@ -8669,39 +8669,39 @@ static void welcome_paint(welcome_app_t *app) {
                 for (uint32_t i = 0; i < (in_trash ? 2U : 9U); ++i)
                     welcome_draw_text(app, in_trash ? trash_items[i] : items[i],
                         welcome_scale_x(app, 24U),
-                        welcome_scale_y(app, 62U + i * 10U), 0xffe7f0f8U);
+                        welcome_scale_y(app, 62U + i * 10U), OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, "CANCEL", welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 157U), 0xffb8caddU);
+                                  welcome_scale_y(app, 157U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 welcome_draw_text(app, "P PROPERTIES", welcome_scale_x(app, 160U),
-                                  welcome_scale_y(app, 157U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 157U), OS_FLUENT2_DARK_TEXT);
             } else if (app->file_manager_action == FILE_ACTION_PROPERTIES) {
                 char line[384];
                 welcome_draw_text(app, "PROPERTIES", welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 63U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 63U), OS_FLUENT2_DARK_TEXT);
                 snprintf(line, sizeof(line), "NAME: %s", app->file_properties.name);
                 welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
-                                       welcome_scale_y(app, 84U), 0xfff4f8fcU);
+                                       welcome_scale_y(app, 84U), OS_FLUENT2_DARK_TEXT);
                 snprintf(line, sizeof(line), "LOCATION: %s",
                          app->file_properties.location);
                 welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
-                                       welcome_scale_y(app, 98U), 0xffb8caddU);
+                                       welcome_scale_y(app, 98U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 snprintf(line, sizeof(line), "TYPE: %s", app->file_properties.type);
                 welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
-                                       welcome_scale_y(app, 112U), 0xfff4f8fcU);
+                                       welcome_scale_y(app, 112U), OS_FLUENT2_DARK_TEXT);
                 snprintf(line, sizeof(line), "SIZE: %s", app->file_properties.size);
                 welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
-                                       welcome_scale_y(app, 126U), 0xfff4f8fcU);
+                                       welcome_scale_y(app, 126U), OS_FLUENT2_DARK_TEXT);
                 snprintf(line, sizeof(line), "MODIFIED: %s",
                          app->file_properties.modified);
                 welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
-                                       welcome_scale_y(app, 140U), 0xfff4f8fcU);
+                                       welcome_scale_y(app, 140U), OS_FLUENT2_DARK_TEXT);
                 snprintf(line, sizeof(line), "ATTRIBUTES: %s",
                          app->file_properties.attributes);
                 welcome_draw_text_line(app, line, welcome_scale_x(app, 24U),
-                                       welcome_scale_y(app, 154U), 0xfff4f8fcU);
+                                       welcome_scale_y(app, 154U), OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, "ENTER / ESC: CLOSE",
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 174U), 0xffb8caddU);
+                                  welcome_scale_y(app, 174U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             } else {
                 const char *title = app->file_manager_action == FILE_ACTION_NEW_FOLDER
                     ? "NEW FOLDER NAME" : app->file_manager_action == FILE_ACTION_NEW_FILE
@@ -8710,7 +8710,7 @@ static void welcome_paint(welcome_app_t *app) {
                     ? "RESTORE SELECTED ITEM?" : welcome_file_manager_in_trash(app)
                     ? "DELETE PERMANENTLY?" : "MOVE TO TRASH?";
                 welcome_draw_text(app, title, welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 63U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 63U), OS_FLUENT2_DARK_TEXT);
                 char selection_label[48];
                 uint32_t selection_count = os_file_selection_count(&app->file_selection);
                 snprintf(selection_label, sizeof(selection_label), "%u ITEMS SELECTED", selection_count);
@@ -8722,64 +8722,64 @@ static void welcome_paint(welcome_app_t *app) {
                     welcome_file_manager_selected_valid(app)
                     ? app->file_manager_entries[app->file_selection.focus].display_name
                     : app->file_manager_edit, welcome_scale_x(app, 24U),
-                    welcome_scale_y(app, 84U), 0xfff4f8fcU);
+                    welcome_scale_y(app, 84U), OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, "ENTER: CONFIRM", welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 120U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 120U), OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, "ESC: CANCEL", welcome_scale_x(app, 168U),
-                                  welcome_scale_y(app, 120U), 0xffb8caddU);
+                                  welcome_scale_y(app, 120U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             }
         } else if (app->file_manager_preview && !app->archive_mode) {
             welcome_draw_text(app, "BACK", welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, app->file_manager_preview_name,
                               welcome_scale_x(app, 82U),
-                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT);
             if (app->file_manager_bmp_bytes)
                 welcome_draw_bmp_preview(app);
             else
                 welcome_draw_text(app, app->text_viewer_document,
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 64U), 0xfff4f8fcU);
+                                  welcome_scale_y(app, 64U), OS_FLUENT2_DARK_TEXT);
             if (welcome_file_manager_is_bmp_path(app->file_manager_preview_path))
                 welcome_draw_text(app, "OPEN VIEWER (O)", welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 150U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 150U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app,
                               welcome_file_manager_is_bmp_path(
                                   app->file_manager_preview_path)
                                   ? "SET AS WALLPAPER"
                                   : "OPEN WITH TEXT VIEWER",
                               welcome_scale_x(app, 106U),
-                              welcome_scale_y(app, 150U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 150U), OS_FLUENT2_DARK_TEXT);
         } else {
             if (app->archive_mode) {
                 welcome_draw_text(app, "BACK TO FOLDER",
                                   welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT);
             } else {
                 welcome_draw_text(app, "Up", welcome_scale_x(app, 24U),
-                                  welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, "Refresh", welcome_scale_x(app, 84U),
-                                  welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT);
                 welcome_draw_text(app, "Vol", welcome_scale_x(app, 132U),
-                                  welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                                  welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT);
             }
             uint32_t page_size = welcome_file_manager_page_size(app);
             uint32_t page_count = (app->file_manager_entry_count + page_size - 1U) /
                 page_size;
             if (!page_count) page_count = 1U;
             welcome_draw_text(app, "Prev", welcome_scale_x(app, 164U),
-                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "Next", welcome_scale_x(app, 224U),
-                              welcome_scale_y(app, 47U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT);
             char page_label[32];
             snprintf(page_label, sizeof(page_label), "%u/%u",
                      app->file_manager_page + 1U, page_count);
             welcome_draw_text(app, app->archive_mode ? page_label : "Actions",
                               welcome_scale_x(app, 270U),
-                              welcome_scale_y(app, 47U), 0xffb8caddU);
+                              welcome_scale_y(app, 47U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             if (app->archive_mode)
                 welcome_draw_text(app, "EXTRACT ALL (E)", welcome_scale_x(app, 24U),
-                    welcome_scale_y(app, 154U), 0xffe7f0f8U);
+                    welcome_scale_y(app, 154U), OS_FLUENT2_DARK_TEXT);
             uint32_t first = app->file_manager_page * page_size;
             uint32_t visible = app->file_manager_entry_count > first
                 ? app->file_manager_entry_count - first : 0U;
@@ -8787,9 +8787,9 @@ static void welcome_paint(welcome_app_t *app) {
             if (file_places) {
                 static const char *const labels[4] = {"Home", "Data disk", "Local disk", "Trash"};
                 welcome_draw_text(app, "Places", welcome_scale_x(app, 23U),
-                    welcome_scale_y(app, 63U), 0xffb8caddU);
+                    welcome_scale_y(app, 63U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 welcome_draw_text(app, "Volumes", welcome_scale_x(app, 23U),
-                    welcome_scale_y(app, 113U), 0xffb8caddU);
+                    welcome_scale_y(app, 113U), OS_FLUENT2_DARK_TEXT_TERTIARY);
                 for (uint32_t place = 0; place < 4U; ++place) {
                     uint32_t row = g_file_manager_place_rows[place];
                     uint32_t icon_size = welcome_scale_y(app, 10U);
@@ -8801,7 +8801,7 @@ static void welcome_paint(welcome_app_t *app) {
                     welcome_draw_text(app, labels[place], welcome_scale_x(app, 38U),
                         welcome_scale_y(app, row + 5U),
                         welcome_file_manager_place_path(app, place)
-                            ? 0xffe7f0f8U : 0xff728294U);
+                            ? OS_FLUENT2_DARK_TEXT : 0xff728294U);
                 }
             }
             if (!visible && !app->archive_mode) {
@@ -8817,7 +8817,7 @@ static void welcome_paint(welcome_app_t *app) {
                 uint32_t text_width = os_shell_font_measure(empty);
                 welcome_draw_text(app, empty,
                     center_x > text_width / 2U ? center_x - text_width / 2U : 0U,
-                    welcome_scale_y(app, 103U), 0xffb8caddU);
+                    welcome_scale_y(app, 103U), OS_FLUENT2_DARK_TEXT_TERTIARY);
             }
             for (uint32_t row = 0; row < visible; ++row) {
                 uint32_t i = first + row;
@@ -8862,7 +8862,7 @@ static void welcome_paint(welcome_app_t *app) {
                         ? app->height : label_y + OS_SHELL_FONT_HEIGHT;
                     os_ui_font_draw(app->buffer->pixels, app->width, label_bottom,
                         label, label_x, label_y,
-                        px1, 0xfff4f8fcU, 1);
+                        px1, OS_FLUENT2_DARK_TEXT, 1);
                     continue;
                 }
                 uint32_t icon_size = welcome_scale_y(app, 10U);
@@ -8883,7 +8883,7 @@ static void welcome_paint(welcome_app_t *app) {
                     welcome_scale_x(app, file_places ? 120U : 40U),
                     welcome_scale_y(app, 63U + row * 13U),
                     entry->is_directory
-                        ? 0xffa9c5b0U : 0xfff4f8fcU);
+                        ? 0xffa9c5b0U : OS_FLUENT2_DARK_TEXT);
             }
         }
         int transfer_active = __atomic_load_n(&app->transfer_job.state,
@@ -8899,50 +8899,50 @@ static void welcome_paint(welcome_app_t *app) {
             0xffa9c5b0U);
         if (transfer_active)
             welcome_draw_text(app, "Cancel", welcome_scale_x(app, 262U),
-                              welcome_scale_y(app, 168U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 168U), OS_FLUENT2_DARK_TEXT);
         return;
     }
     if (app->image_viewer_mode) {
         welcome_draw_text(app, "IMAGE VIEWER", welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 8U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 8U), OS_FLUENT2_DARK_TEXT);
         if (app->file_manager_bmp_bytes) welcome_draw_bmp_preview(app);
         else welcome_draw_text(app, "OPEN A BMP FILE FROM FILE MANAGER",
                                welcome_scale_x(app, 24U), welcome_scale_y(app, 48U),
-                               0xffb8caddU);
+                               OS_FLUENT2_DARK_TEXT_TERTIARY);
         if (app->file_manager_bmp_bytes) {
             char zoom_label[16];
             snprintf(zoom_label, sizeof(zoom_label), "FIT %uX", app->image_viewer_zoom
                 ? app->image_viewer_zoom : 1U);
             welcome_draw_text(app, "- ZOOM", welcome_scale_x(app, 24U),
-                              welcome_scale_y(app, 159U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 159U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, zoom_label, welcome_scale_x(app, 104U),
-                              welcome_scale_y(app, 159U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 159U), OS_FLUENT2_DARK_TEXT);
             welcome_draw_text(app, "+ ZOOM", welcome_scale_x(app, 192U),
-                              welcome_scale_y(app, 159U), 0xffe7f0f8U);
+                              welcome_scale_y(app, 159U), OS_FLUENT2_DARK_TEXT);
         }
         return;
     }
     if (app->text_viewer_mode) {
         welcome_draw_text(app, "TEXT VIEWER", welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, app->text_viewer_document[0]
             ? app->text_viewer_document : "NO DOCUMENT WAS PASSED",
             welcome_scale_x(app, 24U), welcome_scale_y(app, 48U),
-            0xfff4f8fcU);
+            OS_FLUENT2_DARK_TEXT);
         return;
     }
     if (app->clock_mode) {
         welcome_draw_text(app, "Clock", welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
         uint32_t scale = app->width >= 640U && app->height >= 360U ? 3U : 2U;
         uint32_t middle = app->height / 2U;
         uint32_t time_top = middle > 15U * scale ? middle - 15U * scale : 0U;
         os_ui_font_centered(app->buffer->pixels, app->width, app->height,
             app->clock_time[0] ? app->clock_time : "--:--:--",
-            time_top, 0xfff4f8fcU, scale);
+            time_top, OS_FLUENT2_DARK_TEXT, scale);
         os_ui_font_centered(app->buffer->pixels, app->width, app->height,
             app->clock_date[0] ? app->clock_date : "Time unavailable",
-            middle + 10U * scale, 0xffb8caddU, 1U);
+            middle + 10U * scale, OS_FLUENT2_DARK_TEXT_TERTIARY, 1U);
         os_ui_font_centered(app->buffer->pixels, app->width, app->height,
             "UTC", middle + 10U * scale + 24U, 0xffffd28aU, 1U);
         return;
@@ -8950,10 +8950,10 @@ static void welcome_paint(welcome_app_t *app) {
     if (app->clipboard_provider_mode) {
         welcome_draw_text(app, "CLIPBOARD EXAMPLE",
                           welcome_scale_x(app, 16U),
-                          welcome_scale_y(app, 14U), 0xffe7f0f8U);
+                          welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, "CLICK TO SHARE SAMPLE TEXT",
                           welcome_scale_x(app, 24U),
-                          welcome_scale_y(app, 58U), 0xfff4f8fcU);
+                          welcome_scale_y(app, 58U), OS_FLUENT2_DARK_TEXT);
         welcome_draw_text(app, "POST NOTIFICATION (CLICK / N)",
                           welcome_scale_x(app, 24U),
                           welcome_scale_y(app, 82U), 0xffffd28aU);
@@ -8963,23 +8963,23 @@ static void welcome_paint(welcome_app_t *app) {
             0xffa9c5b0U);
         welcome_draw_text(app, "ORDINARY WAYLAND SELECTION",
                           welcome_scale_x(app, 24U),
-                          welcome_scale_y(app, 124U), 0xffb8caddU);
+                          welcome_scale_y(app, 124U), OS_FLUENT2_DARK_TEXT_TERTIARY);
         return;
     }
     welcome_draw_text(app, "WELCOME", welcome_scale_x(app, 16U),
-                      welcome_scale_y(app, 14U), 0xffe7f0f8U);
+                      welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
     welcome_draw_text(app, "LAUNCH", welcome_scale_x(app, 50U),
-                      welcome_scale_y(app, 51U), 0xffe7f0f8U);
+                      welcome_scale_y(app, 51U), OS_FLUENT2_DARK_TEXT);
     welcome_draw_text(app, "OPEN", welcome_scale_x(app, 112U),
-                      welcome_scale_y(app, 51U), 0xffe7f0f8U);
+                      welcome_scale_y(app, 51U), OS_FLUENT2_DARK_TEXT);
     welcome_draw_text(app, "FOCUS", welcome_scale_x(app, 171U),
-                      welcome_scale_y(app, 51U), 0xffe7f0f8U);
+                      welcome_scale_y(app, 51U), OS_FLUENT2_DARK_TEXT);
     welcome_draw_text(app, "CLOSE", welcome_scale_x(app, 237U),
                       welcome_scale_y(app, 51U), 0xfff4e5e8U);
     welcome_draw_text(app, app->desktop_status[0]
         ? app->desktop_status : "SESSION OFFLINE",
         welcome_scale_x(app, 34U), welcome_scale_y(app, 68U),
-        0xffb8caddU);
+        OS_FLUENT2_DARK_TEXT_TERTIARY);
     const char *selected_name = app->app_directory_count
         ? (app->selected_app_index < app->app_directory_count
             ? app->app_directory_names[app->selected_app_index] : "INVALID")
@@ -8987,13 +8987,13 @@ static void welcome_paint(welcome_app_t *app) {
             ? g_builtin_apps[app->selected_app_index].display_name
             : "INVALID");
     welcome_draw_text(app, "APP:", welcome_scale_x(app, 34U),
-                      welcome_scale_y(app, 100U), 0xffb8caddU);
+                      welcome_scale_y(app, 100U), OS_FLUENT2_DARK_TEXT_TERTIARY);
     welcome_draw_text(app, selected_name, welcome_scale_x(app, 70U),
-                      welcome_scale_y(app, 100U), 0xfff4f8fcU);
+                      welcome_scale_y(app, 100U), OS_FLUENT2_DARK_TEXT);
     welcome_draw_text(app,
         app->typed_length ? app->typed : "TYPE TO CHECK KEYBOARD",
         welcome_scale_x(app, 34U), welcome_scale_y(app, 124U),
-        0xfff4f8fcU);
+        OS_FLUENT2_DARK_TEXT);
     if (app->preedit[0]) {
         char preedit[sizeof(app->preedit) + 10U];
         snprintf(preedit, sizeof(preedit), "PREEDIT: %s", app->preedit);
@@ -9885,7 +9885,7 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
             welcome_accent_step(app, design_x < 160 ? -1 : 1);
         } else if (app->settings_page == SETTINGS_PAGE_THEME &&
                    design_x >= 24 && design_x < 296 && design_y >= 72 && design_y < 104) {
-            uint32_t id = (design_x - 24U) / 90U;
+            uint32_t id = (design_x - 24U) / 68U;
             if (app->dwm_theme_known && id < OS_DESKTOP_DWM_COUNT)
                 (void)welcome_dwm_theme_request(app, OS_DESKTOP_OP_SET_DWM_THEME, id);
             else

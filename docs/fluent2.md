@@ -1,0 +1,40 @@
+# Fluent 2 design foundation
+
+The OS is moving its shell and built-in apps to a small Fluent 2 token set.
+This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
+
+## Implemented
+
+- `kernel/user/fluent2_tokens.h`
+  - light and dark neutral palettes
+  - brand and danger colors
+  - radius tokens: 4, 8 and 12 px
+  - spacing tokens
+  - type scale tokens: 12, 14, 20, 28 and 40 px
+  - alpha composition helper
+- `OS_DESKTOP_DWM_FLUENT2` window theme in `kernel/user/desktop_dwm.h`
+  - 8 px window corners
+  - neutral Mica-like caption
+  - accent frame around the active window
+  - light and dark variants
+- Settings theme page now exposes `FLUENT 2` alongside Win11, Win10 and Win7.
+- Built-in app surfaces use the Fluent 2 dark neutral palette: canvas, layer,
+  control, brand, selected, disabled, danger and text colors.
+- Host test: `scripts/test-fluent2-theme-host.ps1`.
+- QEMU Settings acceptance selects the Fluent 2 window theme and requires
+  `Settings: DWM window theme changed to fluent2`.
+
+## Not yet implemented
+
+- full light-theme app rendering and a user-selectable app light/dark mode
+- Fluent 2 controls (Button, ToggleSwitch, Slider, ComboBox, TextBox,
+  NavigationView, ListView, InfoBar, ProgressRing, Tooltip, MenuFlyout)
+- focus rings and keyboard focus styling across every control
+- elevation/shadow tokens for cards, flyouts and dialogs
+- Acrylic material and real Mica backdrop sampling/blur behind windows
+- Fluent icon font and the full Segoe/Fluent icon set
+- connected animations, page transitions and motion tokens
+- complete DWM/theme integration across third-party app surfaces
+
+The current work establishes the token and palette layer that the later
+control implementations should consume.
