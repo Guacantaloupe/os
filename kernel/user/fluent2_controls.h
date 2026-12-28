@@ -69,9 +69,25 @@ enum {
     OS_FLUENT2_SLIDER_HEIGHT = 32U,
     OS_FLUENT2_SLIDER_THUMB = 20U,
     OS_FLUENT2_PROGRESS_HEIGHT = 4U,
+    OS_FLUENT2_TEXTBOX_HEIGHT = 32U,
+    OS_FLUENT2_COMBOBOX_HEIGHT = 32U,
+    OS_FLUENT2_LIST_ITEM_HEIGHT = 32U,
     OS_FLUENT2_FOCUS_RING_GAP = 2U,
     OS_FLUENT2_FOCUS_RING_WIDTH = 2U
 };
+
+/* Shared input-field flags for TextBox and ComboBox. */
+enum {
+    OS_FLUENT2_INPUT_FOCUS = 1U << 0,
+    OS_FLUENT2_INPUT_ERROR = 1U << 1
+};
+
+typedef enum {
+    OS_FLUENT2_LIST_ITEM_REST = 0,
+    OS_FLUENT2_LIST_ITEM_HOVER,
+    OS_FLUENT2_LIST_ITEM_SELECTED,
+    OS_FLUENT2_LIST_ITEM_DISABLED
+} os_fluent2_list_item_state_t;
 
 typedef struct {
     uint32_t *pixels; /* 0xAARRGGBB, row-major, `width` pixels per row */
@@ -699,6 +715,85 @@ static inline void os_fluent2_progress(os_fluent2_canvas_t *canvas,
         os_fluent2_fill_round_rect(canvas, x, y, fill, height, radius,
                                    palette->brand);
     }
+}
+
+/*
+ * Text input and combo box chrome.  Both use a 4px corner radius, a 1px
+ * outline, the shared button state enum and the OS_FLUENT2_INPUT_* flags.
+ * Focused controls get the standard focus ring; errors use the danger color.
+ * No text, caret, or popup is drawn.
+ */
+static inline void os_fluent2_textbox(os_fluent2_canvas_t *canvas,
+                                      const os_fluent2_palette_t *palette,
+                                      int32_t x, int32_t y, uint32_t width,
+                                      uint32_t height,
+                                      os_fluent2_button_state_t state,
+                                      uint32_t flags) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    uint32_t limit = width < height ? width : height;
+    uint32_t radius = OS_FLUENT2_RADIUS_SMALL;
+    if (radius > limit / 2U) radius = limit / 2U;
+    int disabled = state == OS_FLUENT2_BUTTON_DISABLED;
+    int focus = !disabled && (flags & OS_FLUENT2_INPUT_FOCUS) != 0U;
+    int error = (flags & OS_FLUENT2_INPUT_ERROR) != 0U;
+    if (focus)
+        os_fluent2_focus_ring(canvas, palette, x, y, width, height, radius);
+    uint32_t fill = palette->control;
+    if (state == OS_FLUENT2_BUTTON_HOVER) fill = palette->control_hover;
+    else if (state == OS_FLUENT2_BUTTON_PRESSED) fill = palette->control_pressed;
+    uint32_t border = disabled ? palette->stroke_subtle :
+        error ? palette->danger :
+        focus ? palette->brand : palette->stroke;
+    os_fluent2_fill_round_rect(canvas, x, y, width, height, radius, fill);
+    os_fluent2_stroke_round_rect(canvas, x, y, width, height, radius, 1U,
+                                 border);
+}
+
+static inline void os_fluent2_combobox(os_fluent2_canvas_t *canvas,
+                                       const os_fluent2_palette_t *palette,
+                                       int32_t x, int32_t y, uint32_t width,
+                                       uint32_t height,
+                                       os_fluent2_button_state_t state,
+                                       uint32_t flags) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    os_fluent2_textbox(canvas, palette, x, y, width, height, state, flags);
+    if (width < 28U || height < 12U) return;
+    int disabled = state == OS_FLUENT2_BUTTON_DISABLED;
+    uint32_t chevron = disabled ? palette->text_tertiary :
+        palette->text_secondary;
+    int32_t cx = x + (int32_t)width - 14;
+    int32_t cy = y + (int32_t)height / 2;
+    os_fluent2_draw_line(canvas, cx - 4, cy - 2, cx, cy + 2, 2U, chevron);
+    os_fluent2_draw_line(canvas, cx, cy + 2, cx + 4, cy - 2, 2U, chevron);
+}
+
+/*
+ * List item background.  Rest and disabled states draw nothing so the caller's
+ * surface remains visible; hover uses the control hover color; selected uses
+ * the selected surface and a 2px brand indicator.  Labels are caller-owned.
+ */
+static inline void os_fluent2_list_item(os_fluent2_canvas_t *canvas,
+                                        const os_fluent2_palette_t *palette,
+                                        int32_t x, int32_t y, uint32_t width,
+                                        uint32_t height,
+                                        os_fluent2_list_item_state_t state) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    if (state == OS_FLUENT2_LIST_ITEM_REST ||
+        state == OS_FLUENT2_LIST_ITEM_DISABLED)
+        return;
+    uint32_t limit = width < height ? width : height;
+    uint32_t radius = OS_FLUENT2_RADIUS_SMALL;
+    if (radius > limit / 2U) radius = limit / 2U;
+    uint32_t fill = state == OS_FLUENT2_LIST_ITEM_SELECTED ?
+        palette->selected : palette->control_hover;
+    os_fluent2_fill_round_rect(canvas, x, y, width, height, radius, fill);
+    if (state == OS_FLUENT2_LIST_ITEM_SELECTED && width >= 12U &&
+        height >= 12U)
+        os_fluent2_fill_rect(canvas, x + 4, y + 6, 2U, height - 12U,
+                             palette->brand);
 }
 
 #endif

@@ -43,6 +43,15 @@ static os_fluent2_canvas_t clear_canvas(uint32_t background) {
     return canvas;
 }
 
+static int region_has_color(const os_fluent2_canvas_t *canvas, uint32_t x0,
+                            uint32_t y0, uint32_t x1, uint32_t y1,
+                            uint32_t color) {
+    for (uint32_t y = y0; y < y1 && y < canvas->height; ++y)
+        for (uint32_t x = x0; x < x1 && x < canvas->width; ++x)
+            if (pixel_at(canvas, x, y) == color) return 1;
+    return 0;
+}
+
 static int expect_canvas_guard(const char *name) {
     size_t count = (size_t)TEST_WIDTH * TEST_HEIGHT;
     for (size_t i = count; i < count + TEST_GUARD; ++i) {
@@ -673,6 +682,156 @@ static int test_progress(const os_fluent2_palette_t *palette) {
     return failures;
 }
 
+static int test_text_input(const os_fluent2_palette_t *palette) {
+    int failures = 0;
+    uint32_t background = palette->canvas;
+
+    os_fluent2_canvas_t canvas = clear_canvas(background);
+    os_fluent2_textbox(&canvas, palette, 20, 20, 80,
+                       OS_FLUENT2_TEXTBOX_HEIGHT,
+                       OS_FLUENT2_BUTTON_REST, 0U);
+    failures += expect_pixel(&canvas, 60, 36, palette->control,
+                             "textbox rest fill");
+    failures += expect_pixel(&canvas, 60, 20, palette->stroke,
+                             "textbox rest top border");
+    failures += expect_pixel(&canvas, 60, 51, palette->stroke,
+                             "textbox rest bottom border");
+    failures += expect_pixel(&canvas, 20, 20, background,
+                             "textbox rounded corner is clipped");
+    failures += expect_pixel(&canvas, 60, 52, background,
+                             "textbox does not bleed below its bounds");
+    failures += expect_canvas_guard("textbox rest");
+
+    canvas = clear_canvas(background);
+    os_fluent2_textbox(&canvas, palette, 20, 20, 80,
+                       OS_FLUENT2_TEXTBOX_HEIGHT,
+                       OS_FLUENT2_BUTTON_HOVER, 0U);
+    failures += expect_pixel(&canvas, 60, 36, palette->control_hover,
+                             "textbox hover fill");
+
+    canvas = clear_canvas(background);
+    os_fluent2_textbox(&canvas, palette, 20, 20, 80,
+                       OS_FLUENT2_TEXTBOX_HEIGHT,
+                       OS_FLUENT2_BUTTON_REST, OS_FLUENT2_INPUT_ERROR);
+    failures += expect_pixel(&canvas, 60, 20, palette->danger,
+                             "textbox error border");
+    failures += expect_pixel(&canvas, 60, 36, palette->control,
+                             "textbox error keeps the field fill");
+
+    canvas = clear_canvas(background);
+    os_fluent2_textbox(&canvas, palette, 20, 20, 80,
+                       OS_FLUENT2_TEXTBOX_HEIGHT,
+                       OS_FLUENT2_BUTTON_REST, OS_FLUENT2_INPUT_FOCUS);
+    failures += expect_pixel(&canvas, 60, 16, palette->brand,
+                             "textbox focus ring outer top row");
+    failures += expect_pixel(&canvas, 60, 17, palette->brand,
+                             "textbox focus ring inner top row");
+    failures += expect_pixel(&canvas, 60, 18, background,
+                             "textbox focus ring top gap");
+    failures += expect_pixel(&canvas, 60, 20, palette->brand,
+                             "textbox focused border uses brand");
+    failures += expect_canvas_guard("textbox focused");
+
+    canvas = clear_canvas(background);
+    os_fluent2_textbox(&canvas, palette, 20, 20, 80,
+                       OS_FLUENT2_TEXTBOX_HEIGHT,
+                       OS_FLUENT2_BUTTON_DISABLED,
+                       OS_FLUENT2_INPUT_FOCUS | OS_FLUENT2_INPUT_ERROR);
+    failures += expect_pixel(&canvas, 60, 20, palette->stroke_subtle,
+                             "disabled textbox ignores error/focus border");
+    failures += expect_pixel(&canvas, 60, 36, palette->control,
+                             "disabled textbox fill");
+    failures += expect_pixel(&canvas, 60, 16, background,
+                             "disabled textbox draws no focus ring");
+    failures += expect_canvas_guard("textbox disabled");
+
+    canvas = clear_canvas(background);
+    os_fluent2_combobox(&canvas, palette, 20, 20, 80,
+                        OS_FLUENT2_COMBOBOX_HEIGHT,
+                        OS_FLUENT2_BUTTON_REST, 0U);
+    failures += expect_pixel(&canvas, 60, 36, palette->control,
+                             "combobox rest fill");
+    failures += expect_pixel(&canvas, 60, 20, palette->stroke,
+                             "combobox rest top border");
+    failures += expect_pixel(&canvas, 60, 51, palette->stroke,
+                             "combobox rest bottom border");
+    failures += check(region_has_color(&canvas, 78, 29, 96, 44,
+                                       palette->text_secondary),
+                      "combobox draws a chevron");
+    failures += expect_canvas_guard("combobox rest");
+
+    canvas = clear_canvas(background);
+    os_fluent2_combobox(&canvas, palette, 20, 20, 80,
+                        OS_FLUENT2_COMBOBOX_HEIGHT,
+                        OS_FLUENT2_BUTTON_REST, OS_FLUENT2_INPUT_FOCUS);
+    failures += expect_pixel(&canvas, 60, 16, palette->brand,
+                             "combobox focus ring outer top");
+    failures += expect_pixel(&canvas, 60, 20, palette->brand,
+                             "combobox focus border uses brand");
+    failures += expect_canvas_guard("combobox focused");
+
+    canvas = clear_canvas(background);
+    os_fluent2_combobox(&canvas, palette, 20, 20, 80,
+                        OS_FLUENT2_COMBOBOX_HEIGHT,
+                        OS_FLUENT2_BUTTON_DISABLED, 0U);
+    failures += expect_pixel(&canvas, 60, 20, palette->stroke_subtle,
+                             "disabled combobox border");
+    failures += check(region_has_color(&canvas, 78, 29, 96, 44,
+                                       palette->text_tertiary),
+                      "disabled combobox uses a muted chevron");
+
+    return failures;
+}
+
+static int test_list_item(const os_fluent2_palette_t *palette,
+                          const os_fluent2_palette_t *dark) {
+    int failures = 0;
+    uint32_t background = palette->canvas;
+
+    os_fluent2_canvas_t canvas = clear_canvas(background);
+    os_fluent2_list_item(&canvas, palette, 20, 20, 80, 32,
+                         OS_FLUENT2_LIST_ITEM_REST);
+    failures += expect_pixel(&canvas, 60, 36, background,
+                             "list item rest leaves the surface visible");
+
+    canvas = clear_canvas(background);
+    os_fluent2_list_item(&canvas, palette, 20, 20, 80, 32,
+                         OS_FLUENT2_LIST_ITEM_HOVER);
+    failures += expect_pixel(&canvas, 60, 36, palette->control_hover,
+                             "list item hover fill");
+    failures += expect_canvas_guard("list item hover");
+
+    canvas = clear_canvas(background);
+    os_fluent2_list_item(&canvas, palette, 20, 20, 80, 32,
+                         OS_FLUENT2_LIST_ITEM_SELECTED);
+    failures += expect_pixel(&canvas, 60, 36, palette->selected,
+                             "list item selected fill");
+    failures += expect_pixel(&canvas, 24, 36, palette->brand,
+                             "list item selected brand indicator");
+    failures += expect_pixel(&canvas, 26, 36, palette->selected,
+                             "list item selected indicator has a right edge");
+    failures += expect_pixel(&canvas, 20, 20, background,
+                             "list item selected rounded corner is clipped");
+    failures += expect_canvas_guard("list item selected");
+
+    canvas = clear_canvas(background);
+    os_fluent2_list_item(&canvas, palette, 20, 20, 80, 32,
+                         OS_FLUENT2_LIST_ITEM_DISABLED);
+    failures += expect_pixel(&canvas, 60, 36, background,
+                             "list item disabled leaves the surface visible");
+
+    canvas = clear_canvas(dark->canvas);
+    os_fluent2_list_item(&canvas, dark, 20, 20, 80, 32,
+                         OS_FLUENT2_LIST_ITEM_SELECTED);
+    failures += expect_pixel(&canvas, 60, 36, dark->selected,
+                             "dark list item selected fill");
+    failures += expect_pixel(&canvas, 24, 36, dark->brand,
+                             "dark list item selected indicator");
+    failures += expect_canvas_guard("dark list item selected");
+
+    return failures;
+}
+
 static int test_degenerate(const os_fluent2_palette_t *palette) {
     int failures = 0;
 
@@ -690,6 +849,14 @@ static int test_degenerate(const os_fluent2_palette_t *palette) {
                         OS_FLUENT2_CHECK_CHECKED, 0);
     os_fluent2_radio(&canvas, palette, 10, 10, 0, 1, 0);
     os_fluent2_progress(&canvas, palette, 10, 10, 100, 4, 0, 0);
+    os_fluent2_textbox(&canvas, NULL, 10, 10, 80, 32,
+                       OS_FLUENT2_BUTTON_REST, 0U);
+    os_fluent2_textbox(&canvas, palette, 10, 10, 0, 0,
+                       OS_FLUENT2_BUTTON_REST, 0U);
+    os_fluent2_combobox(&canvas, palette, 10, 10, 0, 0,
+                        OS_FLUENT2_BUTTON_REST, 0U);
+    os_fluent2_list_item(&canvas, palette, 10, 10, 0, 0,
+                         OS_FLUENT2_LIST_ITEM_SELECTED);
     failures += expect_pixel(&canvas, 10, 10, palette->canvas,
                              "degenerate calls leave the canvas untouched");
     failures += expect_pixel(&canvas, 20, 20, palette->canvas,
@@ -749,6 +916,8 @@ int main(void) {
     failures += test_checkbox(&light, &dark);
     failures += test_radio(&light);
     failures += test_progress(&light);
+    failures += test_text_input(&light);
+    failures += test_list_item(&light, &dark);
     failures += test_degenerate(&light);
     failures += test_clipping(&light);
 

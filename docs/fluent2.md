@@ -29,8 +29,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 - The Fluent 2 Dock and Dock launcher use scene-sampled Acrylic surfaces
   with translucent tints.
 - Host-tested control drawing library in `kernel/user/fluent2_controls.h`:
-  rounded fill/stroke, button, toggle, slider, checkbox, radio, progress bar
-  and focus ring. The Settings theme page now uses it for its four window-style
+  rounded fill/stroke, button, toggle, slider, checkbox, radio, progress bar,
+  TextBox, ComboBox, ListItem and focus ring. The Settings theme page now uses it for its four window-style
   buttons and Light/Dark buttons, and the COLOR page accent buttons use the
   same controls; selected buttons follow the desktop accent. Other pages and
   apps are still pending.
@@ -43,8 +43,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 
 - full light-theme app rendering and a user-selectable app light/dark mode
 - integration of the control library beyond the Settings theme page
-- ComboBox, TextBox, NavigationView, ListView, InfoBar, Tooltip and
-  MenuFlyout; current library covers only the basic controls
+- NavigationView, full ListView behavior, InfoBar, Tooltip and MenuFlyout;
+  TextBox/ComboBox/ListItem currently provide chrome only
 - focus rings and keyboard focus styling across every control
 - elevation/shadow tokens for cards, flyouts and dialogs
 - Acrylic currently covers desktop context/window menus, the Dock and the Dock
