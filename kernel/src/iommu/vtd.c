@@ -97,6 +97,7 @@ static int qi_enabled;
 static spinlock_t vtd_lock = SPINLOCK_INIT;
 static int vtd_ready;
 static int vtd_dma_blocked;
+static uint8_t vtd_slpt_aw = 2;
 static uint64_t iotlb_drain_flags;
 
 static uint32_t reg_read32(uint32_t off) {
@@ -468,18 +469,27 @@ int vtd_init(uint64_t hhdm) {
                 version);
         return -1;
     }
-    /* Context entries below select four-level (48-bit) second-level tables. */
+    /* Prefer four-level (48-bit) second-level tables, but tolerate older
+     * VT-d implementations that only advertise the 39-bit SAGAW encoding. */
     uint32_t sagaw = (uint32_t)((cap >> 8) & 0x1F);
-    if (!(sagaw & (1U << 2))) {
-        kprintf("vtd: refusing DMA domains (48-bit second-level paging unsupported)\n");
+    if (sagaw & (1U << 2)) {
+        vtd_slpt_aw = 2;
+    } else if (sagaw & (1U << 1)) {
+        vtd_slpt_aw = 1;
+    } else {
+        kprintf("vtd: refusing DMA domains (no supported second-level paging width)\n");
         return -1;
     }
     uint32_t mgaw = (uint32_t)((cap >> 16) & 0x3F) + 1;
-    if (mgaw < 48) {
-        kprintf("vtd: refusing DMA domains (48-bit IOVA width unsupported; MGAW %lu)\n",
-                (uint64_t)mgaw);
+    uint32_t required_mgaw = vtd_slpt_aw == 2 ? 48U : 39U;
+    if (mgaw < required_mgaw) {
+        kprintf("vtd: refusing DMA domains (required %lu-bit IOVA width; MGAW %lu)\n",
+                (uint64_t)required_mgaw, (uint64_t)mgaw);
         return -1;
     }
+    kprintf("vtd: second-level paging width = %lu-bit%s\n",
+            (uint64_t)(vtd_slpt_aw == 2 ? 48U : 39U),
+            vtd_slpt_aw == 2 ? "" : " (39-bit fallback)");
     /* Decode the hardware's actual domain-ID capacity; DID 0 remains unused. */
     uint32_t nd = (uint32_t)(cap & 0x7);
     if (nd >= 7) {
@@ -605,6 +615,7 @@ vtd_domain_t *vtd_domain_create(uint8_t bus, uint8_t dev, uint8_t fn) {
     dom->table_pages = 1;
     dom->dma_buffers = 0;
     dom->active = 0;
+    dom->aw = vtd_slpt_aw;
     dom->iova_cursor = VTD_DMA_AUTO_IOVA_BASE;
 
     uint64_t flags = spin_lock_irqsave(&vtd_lock);
@@ -631,9 +642,9 @@ vtd_domain_t *vtd_domain_create(uint8_t bus, uint8_t dev, uint8_t fn) {
     }
     vtd_table_pages_total++;
     dom->did = did;
-    /* hi: DID at bits 23:8, AW=2 at bits 2:0 (QEMU: level = 2+AW = 4,
-     * i.e. 48-bit / 4-level second-level page tables) */
-    ctx[slot * 2 + 1] = (((uint64_t)dom->did) << 8) | 2;
+    /* hi: DID at bits 23:8, AW at bits 2:0 (AW=2: 48-bit/4-level,
+     * AW=1: 39-bit/3-level second-level page tables). */
+    ctx[slot * 2 + 1] = (((uint64_t)dom->did) << 8) | dom->aw;
     /* Publish Present only after all context fields are visible to hardware. */
     __sync_synchronize();
     ctx[slot * 2] = slpt | ENTRY_PRESENT; /* TT=00: second-level translate */
@@ -655,10 +666,14 @@ int vtd_device_translation_ready(uint8_t bus, uint8_t dev, uint8_t fn) {
     return ready;
 }
 
+static int vtd_slpt_first_shift(uint8_t aw) {
+    return aw == 2 ? 39 : 30;
+}
+
 /* Map one 4K page in the domain's second-level tables. */
-static int slpt_page_mapped(uint64_t root, uint64_t iova) {
+static int slpt_page_mapped(uint64_t root, uint64_t iova, uint8_t aw) {
     uint64_t *table = table_at(root);
-    for (int shift = 39; shift >= 21; shift -= 9) {
+    for (int shift = vtd_slpt_first_shift(aw); shift >= 21; shift -= 9) {
         uint64_t e = table[(iova >> shift) & 0x1FF];
         if (!(e & ENTRY_PRESENT)) return 0;
         table = table_at(e & ENTRY_ADDR_MASK);
@@ -673,7 +688,7 @@ static int slpt_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
                     uint8_t permissions) {
     uint64_t mid = ENTRY_PRESENT | ENTRY_WRITABLE;
     uint64_t *table = table_at(dom->slpt_root);
-    for (int shift = 39; shift >= 21; shift -= 9) {
+    for (int shift = vtd_slpt_first_shift(dom->aw); shift >= 21; shift -= 9) {
         uint64_t *e = &table[(iova >> shift) & 0x1FF];
         if (!(*e & ENTRY_PRESENT)) {
             if (dom->table_pages >= VTD_DOMAIN_MAX_TABLE_PAGES ||
@@ -700,9 +715,9 @@ static int slpt_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
     return 0;
 }
 
-static int slpt_unmap(uint64_t root, uint64_t iova) {
+static int slpt_unmap(uint64_t root, uint64_t iova, uint8_t aw) {
     uint64_t *table = table_at(root);
-    for (int shift = 39; shift >= 21; shift -= 9) {
+    for (int shift = vtd_slpt_first_shift(aw); shift >= 21; shift -= 9) {
         uint64_t entry = table[(iova >> shift) & 0x1FF];
         if (!(entry & ENTRY_PRESENT)) return -1;
         table = table_at(entry & ENTRY_ADDR_MASK);
@@ -726,17 +741,19 @@ static void slpt_prune_empty_path(vtd_domain_t *dom, uint64_t iova) {
     uint64_t *tables[4];
     uint64_t frames[4];
     uint16_t indices[3];
+    uint32_t leaf_level = dom->aw == 2 ? 3U : 2U;
+    uint32_t first_shift = (uint32_t)vtd_slpt_first_shift(dom->aw);
     frames[0] = dom->slpt_root;
     tables[0] = table_at(frames[0]);
-    for (uint32_t level = 0; level < 3; ++level) {
-        uint32_t shift = 39U - level * 9U;
+    for (uint32_t level = 0; level < leaf_level; ++level) {
+        uint32_t shift = first_shift - level * 9U;
         indices[level] = (uint16_t)((iova >> shift) & 0x1FFU);
         uint64_t entry = tables[level][indices[level]];
         if (!(entry & ENTRY_PRESENT)) return;
         frames[level + 1] = entry & ENTRY_ADDR_MASK;
         tables[level + 1] = table_at(frames[level + 1]);
     }
-    for (uint32_t level = 3; level > 0; --level) {
+    for (uint32_t level = leaf_level; level > 0; --level) {
         if (!slpt_table_empty(frames[level])) return;
         uint64_t *parent = tables[level - 1];
         uint64_t entry = parent[indices[level - 1]];
@@ -755,7 +772,7 @@ static void slpt_prune_empty_path(vtd_domain_t *dom, uint64_t iova) {
 
 int vtd_dma_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
                 uint64_t pages, uint8_t permissions) {
-    const uint64_t iova_limit = 1ULL << 48;
+    const uint64_t iova_limit = dom && dom->aw == 1 ? (1ULL << 39) : (1ULL << 48);
     const uint8_t valid_permissions = VTD_DMA_READ | VTD_DMA_WRITE;
     if (!dom || !pages || !permissions ||
         (permissions & ~valid_permissions) != 0 ||
@@ -783,7 +800,8 @@ int vtd_dma_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
         return -1;
     }
     for (uint64_t i = 0; i < pages; ++i) {
-        if (slpt_page_mapped(dom->slpt_root, iova + i * PAGE_SIZE)) {
+        if (slpt_page_mapped(dom->slpt_root, iova + i * PAGE_SIZE,
+                             dom->aw)) {
             spin_unlock_irqrestore(&vtd_lock, flags);
             return -1;
         }
@@ -792,7 +810,8 @@ int vtd_dma_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
         if (slpt_map(dom, iova + i * PAGE_SIZE,
                      phys + i * PAGE_SIZE, permissions) != 0) {
             for (uint64_t j = 0; j < i; ++j)
-                (void)slpt_unmap(dom->slpt_root, iova + j * PAGE_SIZE);
+                (void)slpt_unmap(dom->slpt_root, iova + j * PAGE_SIZE,
+                                 dom->aw);
             /* A requester may have cached a partial translation while the
              * map was being built. Drain it before the caller drops its pin. */
             __sync_synchronize();
@@ -808,7 +827,7 @@ int vtd_dma_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
     if (dom->bus == 2U && dom->dev == 0U && dom->fn == 0U &&
         iova == 0x1000U && pages == 1U && storahci_pte_trace_count < 16U) {
         uint64_t *leaf_table = table_at(dom->slpt_root);
-        for (int shift = 39; shift >= 21; shift -= 9) {
+        for (int shift = vtd_slpt_first_shift(dom->aw); shift >= 21; shift -= 9) {
             uint64_t path = leaf_table[(iova >> shift) & 0x1FFU];
             if (!(path & ENTRY_PRESENT)) {
                 leaf_table = 0;
@@ -838,7 +857,7 @@ int vtd_dma_map(vtd_domain_t *dom, uint64_t iova, uint64_t phys,
 
 int vtd_dma_unmap_batch(vtd_domain_t *dom,
                         const vtd_unmap_range_t *ranges, uint32_t count) {
-    const uint64_t iova_limit = 1ULL << 48;
+    const uint64_t iova_limit = dom && dom->aw == 1 ? (1ULL << 39) : (1ULL << 48);
     if (!dom || !ranges || !count ||
         count > IOMMU_DOMAIN_MAX_MAPPING_RECORDS)
         return -1;
@@ -863,7 +882,8 @@ int vtd_dma_unmap_batch(vtd_domain_t *dom,
         }
         uint64_t end = iova + pages * PAGE_SIZE;
         for (uint64_t i = 0; i < pages; ++i) {
-            if (!slpt_page_mapped(dom->slpt_root, iova + i * PAGE_SIZE)) {
+            if (!slpt_page_mapped(dom->slpt_root, iova + i * PAGE_SIZE,
+                                  dom->aw)) {
                 spin_unlock_irqrestore(&vtd_lock, flags);
                 return -1;
             }
@@ -875,7 +895,8 @@ int vtd_dma_unmap_batch(vtd_domain_t *dom,
     for (uint32_t r = 0; r < count; ++r) {
         uint64_t iova = ranges[r].iova;
         for (uint64_t i = 0; i < ranges[r].pages; ++i)
-            (void)slpt_unmap(dom->slpt_root, iova + i * PAGE_SIZE);
+            (void)slpt_unmap(dom->slpt_root, iova + i * PAGE_SIZE,
+                             dom->aw);
     }
     /* Do not reclaim any table page until hardware has drained accesses that
      * could have used the removed translations. */
@@ -984,7 +1005,7 @@ int vtd_dma_buffer_alloc_auto(vtd_domain_t *dom, uint64_t pages,
         int occupied = 0;
         for (uint64_t page = 0; page < pages; ++page) {
             if (slpt_page_mapped(dom->slpt_root,
-                                 candidate + page * PAGE_SIZE)) {
+                                 candidate + page * PAGE_SIZE, dom->aw)) {
                 occupied = 1;
                 break;
             }
@@ -1020,7 +1041,7 @@ int vtd_dma_buffer_alloc_auto(vtd_domain_t *dom, uint64_t pages,
         occupied = 0;
         for (uint64_t page = 0; page < pages; ++page) {
             if (slpt_page_mapped(dom->slpt_root,
-                                 candidate + page * PAGE_SIZE)) {
+                                 candidate + page * PAGE_SIZE, dom->aw)) {
                 occupied = 1;
                 break;
             }
@@ -1155,7 +1176,8 @@ int vtd_domain_disable(vtd_domain_t *dom) {
         vtd_mapped_pages_total -= dom->mapped_pages;
         if (dom->table_pages > vtd_table_pages_total)
             kpanic("vtd: global page-table accounting underflow on teardown");
-        uint32_t freed_pages = slpt_free_tree(dom->slpt_root, 4);
+        uint32_t freed_pages = slpt_free_tree(dom->slpt_root,
+                                              dom->aw == 2 ? 4U : 3U);
         if (freed_pages != dom->table_pages)
             kpanic("vtd: second-level page-table count mismatch (%lu != %lu)",
                    (uint64_t)freed_pages, (uint64_t)dom->table_pages);

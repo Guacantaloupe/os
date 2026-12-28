@@ -21,6 +21,7 @@ typedef const unsigned char *(*gl_get_string_fn)(unsigned int name);
 #define GL_UNSIGNED_BYTE 0x1401u
 #define GL_RENDERER 0x1F01u
 #define GL_VERSION 0x1F02u
+#define GL_SHADING_LANGUAGE_VERSION 0x8B8Cu
 
 static int fail(const char *message)
 {
@@ -100,7 +101,19 @@ int main(void)
     pbuffer = eglCreatePbufferSurface(display, config, pbuffer_attributes);
     fprintf(stderr, "Mesa demo: pbuffer %s\n",
             pbuffer == EGL_NO_SURFACE ? "failed" : "created");
-    context = eglCreateContext(display, config, EGL_NO_CONTEXT, NULL);
+    const EGLint core_context_attributes[] = {
+        EGL_CONTEXT_MAJOR_VERSION, 4,
+        EGL_CONTEXT_MINOR_VERSION, 3,
+        EGL_CONTEXT_OPENGL_PROFILE_MASK, EGL_CONTEXT_OPENGL_CORE_PROFILE_BIT,
+        EGL_NONE
+    };
+    context = eglCreateContext(display, config, EGL_NO_CONTEXT,
+                               core_context_attributes);
+    if (context == EGL_NO_CONTEXT) {
+        fprintf(stderr, "Mesa demo: OpenGL 4.3 core unavailable (0x%x); "
+                        "trying default context\n", (unsigned)eglGetError());
+        context = eglCreateContext(display, config, EGL_NO_CONTEXT, NULL);
+    }
     fprintf(stderr, "Mesa demo: context %s\n",
             context == EGL_NO_CONTEXT ? "failed" : "created");
     fprintf(stderr, "Mesa demo: making context current\n");
@@ -129,6 +142,9 @@ int main(void)
     fprintf(stderr, "Mesa demo: renderer=%s\n", renderer_text);
     fprintf(stderr, "Mesa demo: version=%s\n",
             version ? (const char *)version : "(null)");
+    const unsigned char *glsl = get_string(GL_SHADING_LANGUAGE_VERSION);
+    fprintf(stderr, "Mesa demo: glsl=%s\n",
+            glsl ? (const char *)glsl : "(null)");
     const char *renderer_tag =
         renderer && strstr(renderer_text, "virgl") ? "virgl" : "softpipe";
     fprintf(stderr, "Mesa demo: GL entry points resolved\n");

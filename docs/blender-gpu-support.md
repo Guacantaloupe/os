@@ -25,8 +25,14 @@ registered, and a minimal synthetic `/sys` supplies the DRM/PCI metadata that
 libdrm's `drmGetDevices2` enumerates. The Mesa EGL surfaceless demo now runs
 through this node with `renderer=virgl`, reads back `20,71,184,255`, and emits
 `Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. Blobs, GEM_OPEN/FLINK,
-PRIME, GBM window buffers, Wayland EGL and GL 4.3 remain missing; the current
-QEMU ANGLE host exposes GL 2.1 to the guest.
+PRIME, GBM window buffers, Wayland EGL and GL 4.3 remain missing. The Windows
+QEMU ANGLE host exposes GL 2.1 to the guest; a Linux/WSL QEMU with Mesa D3D12
+exposes host GL 4.6 but the guest virgl path reports GL 4.2 because it exposes
+13 vertex uniform blocks (host 14, GL 4.3 needs 14). A diagnostic GL version
+override reached GL 4.3 Core with correct readback, but that is not a clean
+conformance path. The kernel also now falls back to 39-bit VT-d second-level
+paging when the host VT-d does not advertise 48-bit, allowing QEMU 8.2/WSL GPU
+runs.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
 application; it cannot be made GPU-capable by installing a Blender archive or a
@@ -88,9 +94,11 @@ Reference:
    clear-color readback, but the GBM window path needs Mesa dmabuf/PRIME
    support, the Wayland EGL platform is not integrated, and no GPU-backed
    Wayland surface has been verified.
-4. **Host GL level is only 2.1.** The current QEMU ANGLE host exposes GL 2.1
-   to the guest, while Blender 5.2 needs GL 4.3. A host VirGL/GL backend that
-   exposes the required GL 4.3 profile is still needed.
+4. **Host GL level / guest virgl caps.** The Windows QEMU ANGLE host exposes
+   GL 2.1. A Linux/WSL QEMU with Mesa D3D12 exposes host GL 4.6, but the guest
+   virgl path reports GL 4.2 because it exposes 13 vertex uniform blocks while
+   the host has 14 and GL 4.3 requires 14. A clean GL 4.3 path still needs a
+   host/virgl stack that exposes 14 or more vertex uniform blocks.
 5. **No Blender graphics closure.** Blender needs a full GL 4.3 implementation
    with depth/stencil, MRT, instancing, buffer textures, shader storage, image
    units, sync/fences and performance sufficient for its UI.
@@ -102,6 +110,24 @@ Reference:
 8. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
    Physical Intel/AMD/NVIDIA GPU support and Cycles compute stacks are separate
    large projects.
+
+## Host GL and IOMMU findings
+
+- Windows QEMU 11.1 with ANGLE: Mesa reports `renderer=virgl (ANGLE ...)`,
+  GL 2.1, GLSL 1.20, and still passes the clear-color readback.
+- WSL2 Ubuntu 24.04 with QEMU 8.2 and Mesa D3D12: the host exposes OpenGL 4.6
+  core, but the guest reports `renderer=virgl (D3D12 ...)`, GL 4.2 and GLSL
+  4.20. The capset has `glsl_level=460` and `host_feature_check_version=19`;
+  the blocking value is `GL_MAX_VERTEX_UNIFORM_BLOCKS=13` against the host's
+  14. GL 4.3's version gate requires 14.
+- A diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC` run created a GL 4.3 Core
+  context, reported GLSL 4.60 and passed the clear-color readback. This is a
+  test workaround, not a clean conformance result; the default path remains
+  GL 4.2.
+- QEMU 8.2 advertises only 39-bit VT-d second-level paging. The OS VT-d backend
+  now prefers 48-bit when advertised and falls back to 39-bit/3-level tables
+  otherwise. QEMU 11.1 continues to use the 48-bit path (observed in the
+  Windows Mesa regression).
 
 ## Implementation order
 

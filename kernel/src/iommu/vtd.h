@@ -17,6 +17,7 @@ typedef struct vtd_domain {
     uint32_t dma_buffers; /* live vtd_dma_buffer_t references */
     uint8_t bus, dev, fn;
     uint8_t active;
+    uint8_t aw; /* 1: 39-bit/3-level second-level tables, 2: 48-bit/4-level */
     uint64_t iova_cursor;
 } vtd_domain_t;
 

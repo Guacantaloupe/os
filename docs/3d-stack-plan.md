@@ -47,9 +47,15 @@ any stage below.
 > initializes through the real node, reports `renderer=virgl`, reads back the
 > expected clear pixel and emits `Mesa EGL 1.5 virgl rendered and presented`.
 > The opt-in runner profile is
-> `-MesaOnly -VirtioGpu -VirtioGpu3D -MesaVirglSmoke`. The guest currently
-> reports GL 2.1 through the QEMU ANGLE host; GBM window/PRIME, Wayland EGL,
-> GL 4.3 and Blender remain open.
+> `-MesaOnly -VirtioGpu -VirtioGpu3D -MesaVirglSmoke`. The Windows QEMU ANGLE
+> host leaves the guest at GL 2.1; a Linux/WSL QEMU with Mesa D3D12 exposes
+> host GL 4.6, but the guest virgl path reports GL 4.2 because it has only 13
+> vertex uniform blocks while the host has 14 and GL 4.3 requires 14. A
+> diagnostic GL version override reached GL 4.3 Core with correct readback but
+> is not a clean conformance path. The kernel VT-d backend now also falls back
+> to 39-bit/3-level second-level paging when the host does not advertise
+> 48-bit (QEMU 8.2/WSL), while preferring 48-bit when available. GBM
+> window/PRIME, Wayland EGL, clean GL 4.3 and Blender remain open.
 
 ## 0. Short version
 
@@ -475,6 +481,10 @@ resource/execbuffer path:
   context init, resource create/info/map/mmap, transfer, execbuffer and WAIT.
   `-SkipGpu3DClient` runs that smoke without the trusted GPU client. PRIME and
   Mesa Wayland/GBM runtime integration remain open.
+- The VT-d backend now prefers 48-bit second-level paging but falls back to
+  39-bit/3-level tables when the host advertises only 39-bit SAGAW (QEMU 8.2
+  under WSL). This lets the GPU driver obtain DMA domains on that host; QEMU
+  11.1 still uses the 48-bit path.
 - Remaining node work: RESOURCE_CREATE_BLOB, GEM_OPEN/FLINK, PRIME/syncobj
   only when a workload requires them, and context/resource capability
   reclamation.
@@ -511,8 +521,13 @@ resource/execbuffer path:
   `Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. This profile skips
   the compositor-triggered driver-internal 3D selftests; the node-only and
   trusted-client profiles retain those checks.
-- Still open: GBM window/PRIME presentation, Wayland EGL, GL 4.3 (the current
-  QEMU ANGLE host exposes GL 2.1 to the guest), and Blender.
+- Host GL findings: Windows QEMU ANGLE exposes GL 2.1; Linux/WSL QEMU with
+  Mesa D3D12 exposes host GL 4.6 but the guest virgl path reports GL 4.2
+  because it exposes 13 vertex uniform blocks (host 14; GL 4.3 requires 14).
+  A diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC` test produced GL 4.3 Core,
+  GLSL 4.60 and correct readback but is not a clean conformance path.
+- Still open: GBM window/PRIME presentation, Wayland EGL, a clean GL 4.3 host
+  path, and Blender.
 
 ### P4 - Depth/stencil, MRT, generic-shader/state conformance
 

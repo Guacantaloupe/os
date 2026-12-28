@@ -99,9 +99,12 @@ synthetic `/sys` supplies the DRM/PCI metadata needed by libdrm's
 `drmGetDevices2`. The Mesa EGL surfaceless demo now reports `renderer=virgl`,
 reads back the expected clear pixel, and emits
 `Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. GBM/PRIME, Wayland EGL
-and GL 4.3 remain open; the current QEMU ANGLE host exposes GL 2.1. The node
-smoke and trusted 3D client pass separately; running both concurrently still
-exposes a host transfer failure that needs investigation.
+and a clean GL 4.3 path remain open. The Windows QEMU ANGLE host exposes GL
+2.1; a Linux/WSL QEMU with Mesa D3D12 exposes host GL 4.6 but the guest virgl
+path reports GL 4.2 because it exposes 13 vertex uniform blocks (host 14, GL
+4.3 requires 14). A diagnostic GL version override reached GL 4.3 Core. The
+node smoke and trusted 3D client pass separately; running both concurrently
+still exposes a host transfer failure that needs investigation.
 
 The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green
