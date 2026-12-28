@@ -2896,10 +2896,13 @@ static int virtio_transfer_and_flush(u32 resource_id, u32 width, u32 height,
                        .height = height};
     gpu_ctrl_header_t response = {0};
     u32 response_bytes = 0;
-    if (frame_bytes > gpu.frame_region.length || pitch < width * 4U ||
-        gpu_dma_sync_range(gpu.frame_region.cpu_address, frame_bytes,
-                           DMA_SYNC_FOR_DEVICE) != 0)
+    if (frame_bytes > gpu.frame_region.length || pitch < width * 4U)
         return -1;
+    if (gpu_dma_sync_range(gpu.frame_region.cpu_address, frame_bytes,
+                           DMA_SYNC_FOR_DEVICE) != 0) {
+        gpu.provider_failed = 1U;
+        return -1;
+    }
     if (gpu.virgl_enabled) {
         gpu_transfer_host_3d_t transfer = {
             .header.type = GPU_CMD_TRANSFER_TO_HOST_3D,
@@ -3185,7 +3188,10 @@ static int gpu_present_request(ipc_msg_t *request) {
     int unmap_rc = (int)syscall2(SYS_MEMOBJ_UNMAP,
                                  (u64)(u32)request->cap_handle,
                                  GPU_FRAME_SOURCE_VIRT);
-    if (unmap_rc != 0) return -1;
+    if (unmap_rc != 0) {
+        gpu.provider_failed = 1U;
+        return -1;
+    }
     if (!gpu.first_present_logged)
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: present unmap passed", 0U);
     if (virtio_transfer_and_flush(gpu.current_resource_id, gpu.width,

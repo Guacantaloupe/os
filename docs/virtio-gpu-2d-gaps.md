@@ -20,7 +20,9 @@ no existing file edited, no commit.
 > advertised modes respect the final frame budget. The compositor now releases
 > and revokes its GPU frame MemoryObject when the hotplug provider suspends;
 > the hotplug test checks the frame-release marker and reallocates on resume.
-> Terminal provider failure/removal recovery remains open.
+> Source unmap and frame DMA-sync failures now mark the provider failed so the
+> driver enters its terminal shutdown path. Full provider removal/recovery
+> policy remains open.
 
 Reviewed: `kernel/user/virtio_gpu_2d.c`,
 `kernel/include/abi/gpu_output.h`,
