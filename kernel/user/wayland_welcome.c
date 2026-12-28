@@ -33,6 +33,7 @@
 #include "../include/abi/driver_manager_service.h"
 #include "../include/abi/gpu_output.h"
 #include "os_ui_font.h"
+#include "fluent2_controls.h"
 #include "os_desktop_icons.h"
 #include "desktop_file_history.h"
 #include "desktop_file_transfer.h"
@@ -7269,6 +7270,43 @@ static int welcome_text_input_start(welcome_app_t *app) {
     return 0;
 }
 
+static void welcome_draw_fluent2_theme_buttons(welcome_app_t *app) {
+    if (!app || !app->settings_mode ||
+        app->settings_page != SETTINGS_PAGE_THEME || !app->buffer ||
+        !app->buffer->pixels || !app->width || !app->height)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    for (uint32_t i = 0; i < OS_DESKTOP_DWM_COUNT; ++i) {
+        int32_t x0 = (int32_t)welcome_scale_x(app, 24U + 68U * i);
+        int32_t y0 = (int32_t)welcome_scale_y(app, 72U);
+        int32_t x1 = (int32_t)welcome_scale_x(app, 24U + 68U * i + 64U);
+        int32_t y1 = (int32_t)welcome_scale_y(app, 104U);
+        if (x1 <= x0 || y1 <= y0) continue;
+        int selected = app->dwm_theme_known && app->dwm_theme == i;
+        os_fluent2_button(&canvas, &palette, x0, y0,
+                          (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                          OS_FLUENT2_BUTTON_REST,
+                          selected ? OS_FLUENT2_BUTTON_ACCENT : 0U);
+    }
+    for (uint32_t i = 0; i < 2U; ++i) {
+        int32_t x0 = (int32_t)welcome_scale_x(app, i == 0U ? 24U : 162U);
+        int32_t y0 = (int32_t)welcome_scale_y(app, 110U);
+        int32_t x1 = (int32_t)welcome_scale_x(app, i == 0U ? 158U : 296U);
+        int32_t y1 = (int32_t)welcome_scale_y(app, 142U);
+        if (x1 <= x0 || y1 <= y0) continue;
+        int selected = app->dwm_dark_known && app->dwm_dark == (int)i;
+        os_fluent2_button(&canvas, &palette, x0, y0,
+                          (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                          OS_FLUENT2_BUTTON_REST,
+                          selected ? OS_FLUENT2_BUTTON_ACCENT : 0U);
+    }
+}
+
 static void welcome_paint(welcome_app_t *app) {
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -7646,6 +7684,7 @@ static void welcome_paint(welcome_app_t *app) {
             app->buffer->pixels[(size_t)y * app->width + x] = color;
         }
     }
+    welcome_draw_fluent2_theme_buttons(app);
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);

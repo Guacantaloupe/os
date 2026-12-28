@@ -3434,12 +3434,12 @@ static int virtio_gpu_start(void) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: display info request failed", 0U);
         return -1;
     }
-    if (gpu.connected && virtio_read_edid_modes() != 0) {
-        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: EDID mode request failed", 0U);
-        return -1;
-    }
     if (virtio_reserve_3d_test_buffers() != 0) {
         syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: 3D reservation failed", 0U);
+        return -1;
+    }
+    if (gpu.connected && virtio_read_edid_modes() != 0) {
+        syscall2(SYS_DEBUG_U64, (u64)"virtio-gpu: EDID mode request failed", 0U);
         return -1;
     }
     if (virtio_create_3d_context() != 0) {

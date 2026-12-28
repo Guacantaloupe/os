@@ -16,7 +16,9 @@ no existing file edited, no commit.
 > requests (`INVALID`) from provider/mapping/transfer failures (`ERROR`).
 > Provider initialization now keeps trying later providers after a hotplug
 > provider reports no current output, retaining the first one only as a
-> fallback. Terminal provider failure/removal recovery remains open.
+> fallback. The 3D DMA reservation now happens before EDID mode filtering, so
+> advertised modes respect the final frame budget. Terminal provider
+> failure/removal recovery remains open.
 
 Reviewed: `kernel/user/virtio_gpu_2d.c`,
 `kernel/include/abi/gpu_output.h`,
