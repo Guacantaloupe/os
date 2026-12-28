@@ -48,7 +48,9 @@ the host without breaking the provider. A GPU-presented frame is also
 verified. There is still no general draw/shader pipeline or userspace API.
 
 Both offered capsets are enumerated: VIRGL (id 1, version 1, 308 bytes) and
-VIRGL2 (id 2, version 2, 1408 bytes). The indexed draw path uses a 32-bit
+VIRGL2 (id 2, version 2, 1408 bytes). The driver now also fetches the VIRGL
+capset blob with `GPU_CMD_GET_CAPSET` and validates its response length and
+FNV-1a checksum (308 bytes in the QEMU run). The indexed draw path uses a 32-bit
 index buffer (index type 4); 16-bit indices were verified earlier. The first texture has two mip levels
 and linear min/mag filtering; a 2x minified draw selects the solid-green
 mip 1 and all sampled pixels read back green. The vertex shader also reads

@@ -503,7 +503,7 @@ $templateLines = for ($i = 0; $i -lt $configLines.Count; $i++) {
 # persistent compositor and its separate clients.
 $sessionWaylandProfile = $DesktopSession -or $DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or
     $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or
-    $PointerSpeedOnly -or $WindowMenuOnly -or $KeyboardMoveOnly
+    $PointerSpeedOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or $VirtioGpu3D
 if ($sessionWaylandProfile) {
     foreach ($module in @(
         @{ File = 'os-wayland-compositor.elf'; Id = 'user:os-wayland-compositor' },
@@ -535,7 +535,7 @@ if ($sessionWaylandProfile) {
     }
 }
 if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
-    $WindowMenuOnly) {
+    $WindowMenuOnly -or $VirtioGpu3D) {
     foreach ($module in @(
         @{ File = 'mlibc-ld.so'; Id = 'lib:ld.so' },
         @{ File = 'mlibc-libc.so'; Id = 'lib:libc.so' },
@@ -3826,7 +3826,9 @@ $sdlPassed = $false
                     'virtio-gpu: first frame presented')
                 if ($VirtioGpu3D) {
                     $virtioGpu3DPassed = $text.Contains(
-                        'virtio-gpu: 3D draw verify passed')
+                        'virtio-gpu: 3D draw verify passed') -and
+                        $text.Contains('virtio-gpu: 3D capset blob bytes') -and
+                        $text.Contains('virtio-gpu: 3D capset blob checksum')
                     $virtioGpu3DCleanupPassed = $text.Contains(
                         'virtio-gpu: 3D context cleanup passed')
                 }

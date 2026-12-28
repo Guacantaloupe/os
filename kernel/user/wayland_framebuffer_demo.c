@@ -37700,6 +37700,11 @@ int main(int argc, char **argv) {
         OS_DESKTOP_POINTER_SPEED_DEFAULT_PERCENT;
     g_compositor.cursor_size_percent =
         OS_DESKTOP_CURSOR_SIZE_DEFAULT_PERCENT;
+    g_compositor.pointer_scroll_speed_percent =
+        OS_DESKTOP_POINTER_SCROLL_DEFAULT_PERCENT;
+    g_compositor.pointer_primary_button = OS_DESKTOP_POINTER_PRIMARY_LEFT;
+    g_compositor.pointer_double_click_index = 1U;
+    g_compositor.pointer_style = OS_DESKTOP_POINTER_STYLE_DEFAULT;
     g_compositor.window_snap_distance = OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE;
     g_compositor.time_format = OS_DESKTOP_TIME_FORMAT_24_HOUR;
     g_compositor.pointer_settings_smoke_enabled = pointer_settings_smoke;
