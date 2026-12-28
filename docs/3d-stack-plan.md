@@ -443,6 +443,12 @@ resource/execbuffer path:
   capset data, creates a context/resource, submits a known triangle, maps and
   checks pixels, and closes cleanly. A failed ioctl must return an error without
   faulting the display queue. Existing profiles unchanged.
+- Capacity note: the kernel per-thread capability table is 32 entries and the
+  GPU driver currently retains one backing MemoryObject capability per resource.
+  The ABI's 64-resource bound therefore cannot be reached yet (~26 backings).
+  The production render node must own backing authorities in kernel-side state,
+  or the capability table/resource authority model must be extended, before
+  Blender-sized workloads.
 
 ### P3 - Mesa virgl/EGL
 
