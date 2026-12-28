@@ -1,6 +1,9 @@
 # Blender GPU target: Windows and Linux
 
-Status: **not implemented, not runnable on this OS yet.**
+Status: **not implemented, not runnable on this OS yet.** The official
+Blender 5.2.6 Linux archive is pinned and host-verified on WSL (headless GPU
+probe); its dependency closure is recorded in
+[linux-blender-closure.md](targets/linux-blender-closure.md).
 The first general-3D ABI descriptors (context, resource, attach, resource
 info, execbuffer and fence/session labels) are defined and host-tested. The
 driver has private 260 KiB command/4 KiB response staging and passes a 2,080-byte
@@ -42,10 +45,11 @@ stack.
 
 ## Target application
 
-- Primary target: **Blender 5.2 LTS, x86-64**.
-  - Linux: official `blender-5.2.0-linux-x64.tar.xz` (or the current 5.2 LTS
-    patch release), staged under a build directory and pinned by SHA-256.
-  - Windows: official `blender-5.2.0-windows-x64.zip`, pinned by SHA-256.
+- Primary target: **Blender 5.2.6 LTS, x86-64** (latest 5.2 patch).
+  - Linux: official `blender-5.2.6-linux-x64.tar.xz`, pinned by SHA-256
+    `cb46b4a3f2cb033e4a1813d024ca5b184bd8738194e5aca8e6d313cd8a4cde4e`.
+  - Windows: official `blender-5.2.6-windows-x64.zip`, pinned by SHA-256
+    `005457c5228eb777adadc3587a8d8eef864cac730b92001f6cffd1918c1f033e`.
 - GPU requirement from Blender's official system requirements: OpenGL 4.3 or
   newer, including `GL_ARB_shader_draw_parameters` and
   `GL_ARB_clip_control`; Vulkan 1.3 is the alternative graphics backend.
@@ -176,6 +180,11 @@ Reference:
   simple Eevee/Workbench render.
 - Acceptance markers must identify the exact archive hash, renderer string,
   window presentation and clean exit.
+- Progress: the official 5.2.6 Linux archive is pinned (SHA-256 verified),
+  extracted (1.2 GiB), and host-verified on WSL: `blender --version` reports
+  `Blender 5.2.6 LTS`, and the headless GPU probe reports `OPENGL`,
+  `D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU)`, GL 4.6. It is not yet staged
+  into the OS image or runnable there; see the dependency closure report.
 
 ### B4 - Windows Blender
 
@@ -197,8 +206,10 @@ Reference:
 
 ## Immediate next step
 
-The first implementation slice is **B0**, not Blender. It is the shortest path
-from the current fixed VIRGL tests to a Linux OpenGL/EGL application path and is
-also the prerequisite for any Windows GPU route.
+The fixed-VIRGL/EGL and host-GL slices (B0-B2) now reach a real Mesa virgl
+context. The next slice is **B3**: build a Blender image with the pinned
+archive on a real filesystem, stage the glibc/libstdc++/X11/libGL closure, and
+add a Linux launcher that execs the official Blender binary. The first gate is
+a headless renderer probe reporting `virgl`; GUI Wayland presentation follows.
 
-No Blender binary is currently staged or runnable on this OS.
+The official Linux archive is host-verified but not yet runnable on this OS.
