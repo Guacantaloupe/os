@@ -109,8 +109,9 @@ removed after the depth pass path could not be verified reliably on this
 QEMU virgl setup; no depth-test support is claimed. This is still not a
 general 3D stack: there is no general draw/shader pipeline (fixed test
 shaders/state/resources only), no MRT path, no depth/stencil path, no
-userspace 3D/DRM API, no Mesa virgl/Venus integration, and no fault-recovery
-or fuzz test. The full 2D+3D acceptance also passes against
+userspace 3D/DRM API and no runtime Mesa virgl/Venus integration; Mesa's virgl
+profile now builds with libdrm and links an EGL demo, but there is still no
+fault-recovery or fuzz test. The full 2D+3D acceptance also passes against
 the standard `build/wayland-qemu-esp` product ESP base rather than only the
 hybrid test base. A deferred lifecycle test destroys the 3D test objects and the
 virgl context after the first frame, then recreates the context; it does not

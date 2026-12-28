@@ -1,11 +1,15 @@
 param(
     [ValidateSet('x86_64', 'aarch64')]
     [string]$Architecture = 'x86_64',
-    [switch]$SkipSdlBuild
+    [switch]$SkipSdlBuild,
+    [switch]$EnableVirgl
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
+if ($EnableVirgl -and $Architecture -ne 'x86_64') {
+    throw 'The Opt-in Mesa virgl demo is currently enabled only for x86_64.'
+}
 
 $llvm = if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' }
 $clang = Join-Path $llvm 'clang.exe'
@@ -14,17 +18,17 @@ $target = if ($Architecture -eq 'aarch64') {
 } else {
     'x86_64-unknown-linux-gnu'
 }
-$mesaBuild = "build/mesa-$Architecture"
+$mesaBuild = if ($EnableVirgl) { "build/mesa-$Architecture-virgl" } else { "build/mesa-$Architecture" }
 $sdlBuild = "build/sdl3-$Architecture"
 $mlibcBuild = "build/mlibc-$Architecture-shared"
 $mlibcInclude = "build/mlibc-$Architecture-shared-stage/include"
 $sysdeps = Join-Path $mlibcBuild 'sysdeps/linux'
-$output = "build/mesa-demo-$Architecture"
+$output = if ($EnableVirgl) { "build/mesa-demo-$Architecture-virgl" } else { "build/mesa-demo-$Architecture" }
 $runtimeLib = Join-Path $output 'lib'
 $demoObject = Join-Path $output 'linux_mesa_egl_demo.o'
 $demoElf = Join-Path $output 'os-mesa-egl-demo.elf'
 
-& 'scripts/build-mesa.ps1' -Architecture $Architecture -EnableEgl
+& 'scripts/build-mesa.ps1' -Architecture $Architecture -EnableEgl -EnableVirgl:$EnableVirgl
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if (-not $SkipSdlBuild) {
     & 'scripts/build-sdl3.ps1' -Architecture $Architecture

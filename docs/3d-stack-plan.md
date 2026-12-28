@@ -126,10 +126,14 @@ header and a new label family, not in this one.
 
 ### 1.4 Mesa and Linux ABI state
 
-- `scripts/build-mesa.ps1` builds only `softpipe` in the baseline, and
-  `softpipe,iris,nouveau,radeonsi` with `-EnableHardwareDrivers`. It sets
-  `-Dvulkan-drivers=` (empty), disables LLVM, and enables EGL/GBM only in the
-  opt-in paths. `virgl` and `virtio` (Venus) are not built.
+- `scripts/build-mesa.ps1` builds only `softpipe` in the baseline,
+  `softpipe,iris,nouveau,radeonsi` with `-EnableHardwareDrivers`, and
+  `softpipe,virgl` with the opt-in `-EnableVirgl` profile. The virgl profile
+  enables EGL/GLES/GBM, builds the vendored libdrm, produces
+  `libvirgl.a`, `libvirgldrm.a` and a virgl-enabled `libgallium`/`libEGL`, and
+  `scripts/build-mesa-demo.ps1 -EnableVirgl` links the EGL demo against it.
+  `-Dvulkan-drivers=` remains empty; Venus is not built, and the virgl demo is
+  not runtime-usable until the DRM render node exists.
 - The Mesa source already contains both: `third_party/mesa-26.3.1/src/gallium/
   drivers/virgl`, `src/gallium/winsys/virgl`, and `src/virtio/vulkan` (Venus).
   `third_party/mesa-26.3.1/subprojects/libdrm-2.4.133` supplies
@@ -442,11 +446,11 @@ resource/execbuffer path:
 
 ### P3 - Mesa virgl/EGL
 
-- `scripts/build-mesa.ps1`: add an opt-in virgl configuration (gallium `virgl`,
-  EGL/GLES, vendored libdrm; keep the default and `-EnableHardwareDrivers`
-  behaviors). Add a virgl demo source/script based on
-  `kernel/user/linux_mesa_egl_demo.c` and `scripts/build-mesa-demo.ps1`, and
-  stage it in the OS image only for the opt-in profile.
+- Done for the build side: `-EnableVirgl` builds gallium `virgl`, EGL/GLES/GBM
+  and vendored libdrm; `build-mesa-demo.ps1 -EnableVirgl` links the existing
+  EGL demo. Still open: stage the virgl Mesa/demo only in the opt-in OS image
+  profile once the render node exists, and validate it at runtime instead of
+  softpipe.
 - `scripts/run-wayland-qemu.ps1`: add a profile (not a change to existing ones)
   that requires the virgl renderer plus the new ABI markers and still requires
   the 2D display markers. Assert the renderer string is virgl, not softpipe.

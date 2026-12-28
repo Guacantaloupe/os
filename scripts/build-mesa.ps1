@@ -3,12 +3,22 @@ param(
     [string]$Architecture = 'x86_64',
     [switch]$EnableEgl,
     [switch]$EnableGbm,
-    [switch]$EnableHardwareDrivers
+    [switch]$EnableHardwareDrivers,
+    [switch]$EnableVirgl
 )
 
 $ErrorActionPreference = 'Stop'
 Set-Location (Join-Path $PSScriptRoot '..')
 
+$virglEnabled = [bool]$EnableVirgl
+$eglEnabled = [bool]$EnableEgl -or $virglEnabled
+$gbmEnabled = [bool]$EnableGbm -or $virglEnabled
+if ($virglEnabled -and $Architecture -ne 'x86_64') {
+    throw 'Mesa virgl is currently enabled only for x86_64.'
+}
+if ($virglEnabled -and $EnableHardwareDrivers) {
+    throw 'The virgl profile cannot be combined with the driver-object-only hardware profile.'
+}
 if ($EnableHardwareDrivers -and $Architecture -ne 'x86_64') {
     throw 'Mesa hardware Gallium drivers are currently enabled only for x86_64.'
 }
@@ -46,6 +56,8 @@ $uapiInclude = if ($Architecture -eq 'aarch64') {
 }
 $output = if ($EnableHardwareDrivers) {
     "build/mesa-$Architecture-hardware-drivers"
+} elseif ($virglEnabled) {
+    "build/mesa-$Architecture-virgl"
 } else {
     "build/mesa-$Architecture"
 }
@@ -150,7 +162,7 @@ $nativeFileChanged = -not (Test-Path -LiteralPath $nativeFile -PathType Leaf) -o
 if ($nativeFileChanged) {
     $nativeContents | Set-Content -LiteralPath $nativeFile -Encoding ascii
 }
-if ($EnableEgl -or $EnableHardwareDrivers) {
+if ($eglEnabled -or $EnableHardwareDrivers) {
     $libdrmArchive = 'third_party/mesa-26.3.1/subprojects/packagecache/libdrm-2.4.133.tar.xz'
     if (-not (Test-Path -LiteralPath $libdrmArchive -PathType Leaf)) {
         throw "The pinned libdrm source archive is required for this Mesa profile: $libdrmArchive"
@@ -217,6 +229,8 @@ $env:PATH = $mesaPathEntries -join ';'
 
 $galliumDrivers = if ($EnableHardwareDrivers) {
     'softpipe,iris,nouveau,radeonsi'
+} elseif ($virglEnabled) {
+    'softpipe,virgl'
 } else {
     'softpipe'
 }
@@ -228,12 +242,12 @@ $mesonArgs = @(
     "-Dgallium-drivers=$galliumDrivers",
     '-Dvulkan-drivers=',
     '-Dglx=disabled',
-    "-Degl=$(if ($EnableEgl) { 'enabled' } else { 'disabled' })",
-    "-Dgbm=$(if ($EnableGbm -or $EnableHardwareDrivers) { 'enabled' } else { 'disabled' })",
+    "-Degl=$(if ($eglEnabled) { 'enabled' } else { 'disabled' })",
+    "-Dgbm=$(if ($gbmEnabled -or $EnableHardwareDrivers) { 'enabled' } else { 'disabled' })",
     '-Dllvm=disabled',
     "-Dmesa-clc=$(if ($enableIris) { 'system' } else { 'auto' })",
     '-Dgles1=disabled',
-    "-Dgles2=$(if ($EnableEgl -or $EnableHardwareDrivers) { 'enabled' } else { 'disabled' })",
+    "-Dgles2=$(if ($eglEnabled -or $EnableHardwareDrivers) { 'enabled' } else { 'disabled' })",
     "-Dopengl=$(if ($EnableHardwareDrivers) { 'false' } else { 'true' })",
     '-Dbuild-tests=false',
     '-Dlibdrm:tests=false',
@@ -249,10 +263,10 @@ $mesonArgs = @(
     '-Dbuildtype=release',
     '-Dcpp_std=c++23'
 )
-if ($EnableGbm -or $EnableHardwareDrivers) {
+if ($gbmEnabled -or $EnableHardwareDrivers) {
     $mesonArgs += '-Dgbm-backends-path=/usr/lib/gbm'
 }
-$mesonArgs += if ($EnableEgl -or $EnableHardwareDrivers) {
+$mesonArgs += if ($eglEnabled -or $EnableHardwareDrivers) {
     '-Dallow-fallback-for=libdrm'
 } else {
     # Meson preserves prior options across --reconfigure, so explicitly clear
@@ -290,18 +304,30 @@ $expectedArchives = if ($EnableHardwareDrivers) {
     }
     $archives
 } else {
-    @(
+    $archives = @(
         "$output/src/gallium/drivers/softpipe/libsoftpipe.a",
         "$output/src/mesa/glapi/shared-glapi/libglapi.a"
     )
+    if ($virglEnabled) {
+        $archives += @(
+            "$output/src/gallium/drivers/virgl/libvirgl.a",
+            "$output/src/gallium/winsys/virgl/common/libvirglcommon.a",
+            "$output/src/gallium/winsys/virgl/drm/libvirgldrm.a",
+            "$output/src/gallium/winsys/virgl/vtest/libvirglvtest.a"
+        )
+    }
+    $archives
 }
 foreach ($archive in $expectedArchives) {
     if (-not (Test-Path -LiteralPath $archive -PathType Leaf)) {
         throw "Mesa build did not produce the expected archive: $archive"
     }
 }
-$eglStatus = if ($EnableEgl) { 'EGL enabled' } else { 'EGL disabled' }
-if ($EnableHardwareDrivers) {
+$eglStatus = if ($eglEnabled) { 'EGL enabled' } else { 'EGL disabled' }
+if ($virglEnabled) {
+    Write-Output "Built opt-in Mesa $Architecture Gallium virgl and libdrm objects, plus softpipe ($eglStatus)."
+    Write-Output 'These archives are not packaged or runtime-usable yet: the OS has no DRM/VirtGPU render node.'
+} elseif ($EnableHardwareDrivers) {
     Write-Output 'Built opt-in Mesa x86-64 Gallium driver objects: Nouveau and RadeonSI, plus softpipe.'
     if ($enableIris) {
         Write-Output 'Iris was included using locally source-built mesa_clc and vtn_bindgen2 tools.'

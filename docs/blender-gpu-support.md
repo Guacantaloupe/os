@@ -14,7 +14,9 @@ TRANSFER_TO_HOST/FROM_HOST operations matching Mesa's DRM ioctl payloads. On
 coherent x86-64 the driver uses opt-in `DMA_DEVICE_SHARED` backing mappings, so
 clients can keep and remap CPU mappings while the GPU owns the resource.
 Resource destroy is deferred because QEMU's virgl RESOURCE_UNREF can stall
-with a live backing; DRM node and Mesa virgl implementation are still missing.
+with a live backing. Mesa's opt-in virgl profile now builds and links an EGL
+demo, but the DRM/VirtGPU node and runtime Mesa/EGL integration are still
+missing.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
 application; it cannot be made GPU-capable by installing a Blender archive or a
@@ -63,9 +65,11 @@ Reference:
 2. **No DRM/VirtGPU render node.** There is no `/dev/dri/renderD128`, no VirtGPU
    ioctl handling and no per-open GEM/backing state. Mesa's virgl winsys cannot
    initialize.
-3. **No Mesa virgl/EGL/GBM hardware path.** Mesa is built with `softpipe`; EGL
-   exists only for the software demo path. There is no shared buffer/PRIME path
-   and no verified GPU-backed Wayland EGL surface.
+3. **No runtime Mesa virgl/EGL/GBM hardware path.** The opt-in `-EnableVirgl`
+   profile now builds gallium `virgl`, vendored libdrm, EGL/GLES/GBM and a
+   linkable EGL demo, but it cannot initialize without the DRM/VirtGPU render
+   node. There is still no shared buffer/PRIME path and no verified GPU-backed
+   Wayland EGL surface.
 4. **No Blender graphics closure.** Blender needs a full GL 4.3 implementation
    with depth/stencil, MRT, instancing, buffer textures, shader storage, image
    units, sync/fences and performance sufficient for its UI.
