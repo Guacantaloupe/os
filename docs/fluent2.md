@@ -7,7 +7,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 
 - `kernel/user/fluent2_tokens.h`
   - light and dark neutral palettes
-  - brand and danger colors
+  - brand, danger, selected, disabled, warning and success surface roles
+    with matching foreground `on_*` colors
   - radius tokens: 4, 8 and 12 px
   - spacing tokens
   - type scale tokens: 12, 14, 20, 28 and 40 px

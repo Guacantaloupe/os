@@ -14,7 +14,9 @@ no existing file edited, no commit.
 > resource, and clears the active-resource state; the hotplug QEMU test
 > verifies disconnect, resize and restore. v2 PRESENT now separates malformed
 > requests (`INVALID`) from provider/mapping/transfer failures (`ERROR`).
-> Terminal provider failure/removal recovery remains open.
+> Provider initialization now keeps trying later providers after a hotplug
+> provider reports no current output, retaining the first one only as a
+> fallback. Terminal provider failure/removal recovery remains open.
 
 Reviewed: `kernel/user/virtio_gpu_2d.c`,
 `kernel/include/abi/gpu_output.h`,

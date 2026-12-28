@@ -7468,6 +7468,10 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
         state->screen.width > 8192U || state->screen.height > 8192U)
         return -1;
 
+    int suspended_provider_index = -1;
+    uint64_t suspended_topology_generation = 0;
+    uint32_t suspended_provider_flags = 0;
+    uint32_t suspended_abi_version = 0;
     for (uint32_t provider_index = 0;
          provider_index < state->gpu_output_provider_count;
          ++provider_index) {
@@ -7491,9 +7495,16 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
 
         int selection = compositor_gpu_output_v2_select(state);
         if (selection == 1) {
-            /* Retain the provider so a later connection can be discovered. */
-            state->gpu_output_suspended = 1;
-            return 0;
+            /* Keep trying later providers, but retain the first hotplug
+             * provider in case none of the others can provide a mode. */
+            if (suspended_provider_index < 0) {
+                suspended_provider_index = (int)provider_index;
+                suspended_topology_generation =
+                    state->gpu_output_topology_generation;
+                suspended_provider_flags = state->gpu_output_provider_flags;
+                suspended_abi_version = state->gpu_output_abi_version;
+            }
+            continue;
         }
         int abi_v2 = selection == 0;
         uint32_t target_width = abi_v2
@@ -7592,6 +7603,28 @@ static int compositor_gpu_output_init(compositor_state_t *state) {
             if (old_present != state->firmware_fallback_pixels)
                 free(old_present);
         }
+        return 0;
+    }
+    if (suspended_provider_index >= 0) {
+        const gpu_output_provider_t *provider =
+            &state->gpu_output_providers[suspended_provider_index];
+        state->gpu_output_endpoint_handle = provider->endpoint_handle;
+        state->gpu_output_broker_handle = provider->broker_handle;
+        state->gpu_output_abi_version = suspended_abi_version;
+        state->gpu_output_topology_generation = suspended_topology_generation;
+        state->gpu_output_provider_flags = suspended_provider_flags;
+        state->gpu_output_id = 0;
+        state->gpu_output_generation = 0;
+        state->gpu_output_mode_count = 0;
+        state->gpu_output_mode_index = 0;
+        state->gpu_output_mode_width = 0;
+        state->gpu_output_mode_height = 0;
+        state->gpu_output_mode_refresh_millihz = 0;
+        state->gpu_output_mode_flags = 0;
+        state->gpu_output_ready = 0;
+        state->gpu_output_suspended = 1;
+        state->gpu_output_failure_generation = 0;
+        state->gpu_output_failure_stage = 0;
         return 0;
     }
     state->gpu_output_endpoint_handle = -1;

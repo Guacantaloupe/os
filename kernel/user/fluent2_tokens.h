@@ -53,6 +53,18 @@ enum {
 #define OS_FLUENT2_LIGHT_DANGER 0xffc50f1fU
 #define OS_FLUENT2_LIGHT_DANGER_HOVER 0xffb10e1cU
 #define OS_FLUENT2_LIGHT_SHADOW 0x40000000U
+#define OS_FLUENT2_LIGHT_SELECTED 0xffe5f1fbU
+#define OS_FLUENT2_LIGHT_SELECTED_HOVER 0xffd7eaf8U
+#define OS_FLUENT2_LIGHT_SELECTED_PRESSED 0xffc7e0f6U
+#define OS_FLUENT2_LIGHT_ON_SELECTED 0xff242424U
+#define OS_FLUENT2_LIGHT_DISABLED 0xfff0f0f0U
+#define OS_FLUENT2_LIGHT_ON_DISABLED 0xffbdbdbdU
+#define OS_FLUENT2_LIGHT_DANGER_SURFACE 0xfffdf3f4U
+#define OS_FLUENT2_LIGHT_ON_DANGER 0xffc50f1fU
+#define OS_FLUENT2_LIGHT_WARNING 0xfffff4ceU
+#define OS_FLUENT2_LIGHT_ON_WARNING 0xff5c4400U
+#define OS_FLUENT2_LIGHT_SUCCESS 0xffdff6ddU
+#define OS_FLUENT2_LIGHT_ON_SUCCESS 0xff0e5c1bU
 
 /* Dark theme */
 #define OS_FLUENT2_DARK_CANVAS 0xff1f1f1fU
@@ -76,6 +88,15 @@ enum {
 #define OS_FLUENT2_DARK_DISABLED 0xff2b2b2bU
 #define OS_FLUENT2_DARK_SELECTED 0xff115ea3U
 #define OS_FLUENT2_DARK_SHADOW 0x80000000U
+#define OS_FLUENT2_DARK_SELECTED_HOVER 0xff146eb4U
+#define OS_FLUENT2_DARK_SELECTED_PRESSED 0xff0f548cU
+#define OS_FLUENT2_DARK_ON_SELECTED 0xffffffffU
+#define OS_FLUENT2_DARK_ON_DISABLED 0xff6e6e6eU
+#define OS_FLUENT2_DARK_ON_DANGER 0xffff99a4U
+#define OS_FLUENT2_DARK_WARNING 0xff4d3e14U
+#define OS_FLUENT2_DARK_ON_WARNING 0xffffd966U
+#define OS_FLUENT2_DARK_SUCCESS 0xff1e3a1eU
+#define OS_FLUENT2_DARK_ON_SUCCESS 0xffa7e3a7U
 
 typedef struct {
     uint32_t canvas;
@@ -95,6 +116,18 @@ typedef struct {
     uint32_t on_brand;
     uint32_t danger;
     uint32_t danger_hover;
+    uint32_t selected;
+    uint32_t selected_hover;
+    uint32_t selected_pressed;
+    uint32_t on_selected;
+    uint32_t disabled;
+    uint32_t on_disabled;
+    uint32_t danger_surface;
+    uint32_t on_danger;
+    uint32_t warning;
+    uint32_t on_warning;
+    uint32_t success;
+    uint32_t on_success;
     uint32_t shadow;
 } os_fluent2_palette_t;
 
@@ -117,6 +150,18 @@ static inline os_fluent2_palette_t os_fluent2_palette(int dark) {
         .on_brand = OS_FLUENT2_LIGHT_ON_BRAND,
         .danger = OS_FLUENT2_LIGHT_DANGER,
         .danger_hover = OS_FLUENT2_LIGHT_DANGER_HOVER,
+        .selected = OS_FLUENT2_LIGHT_SELECTED,
+        .selected_hover = OS_FLUENT2_LIGHT_SELECTED_HOVER,
+        .selected_pressed = OS_FLUENT2_LIGHT_SELECTED_PRESSED,
+        .on_selected = OS_FLUENT2_LIGHT_ON_SELECTED,
+        .disabled = OS_FLUENT2_LIGHT_DISABLED,
+        .on_disabled = OS_FLUENT2_LIGHT_ON_DISABLED,
+        .danger_surface = OS_FLUENT2_LIGHT_DANGER_SURFACE,
+        .on_danger = OS_FLUENT2_LIGHT_ON_DANGER,
+        .warning = OS_FLUENT2_LIGHT_WARNING,
+        .on_warning = OS_FLUENT2_LIGHT_ON_WARNING,
+        .success = OS_FLUENT2_LIGHT_SUCCESS,
+        .on_success = OS_FLUENT2_LIGHT_ON_SUCCESS,
         .shadow = OS_FLUENT2_LIGHT_SHADOW,
     };
     static const os_fluent2_palette_t dark_palette = {
@@ -137,6 +182,18 @@ static inline os_fluent2_palette_t os_fluent2_palette(int dark) {
         .on_brand = OS_FLUENT2_DARK_ON_BRAND,
         .danger = OS_FLUENT2_DARK_DANGER,
         .danger_hover = OS_FLUENT2_DARK_DANGER_HOVER,
+        .selected = OS_FLUENT2_DARK_SELECTED,
+        .selected_hover = OS_FLUENT2_DARK_SELECTED_HOVER,
+        .selected_pressed = OS_FLUENT2_DARK_SELECTED_PRESSED,
+        .on_selected = OS_FLUENT2_DARK_ON_SELECTED,
+        .disabled = OS_FLUENT2_DARK_DISABLED,
+        .on_disabled = OS_FLUENT2_DARK_ON_DISABLED,
+        .danger_surface = OS_FLUENT2_DARK_DANGER_SURFACE,
+        .on_danger = OS_FLUENT2_DARK_ON_DANGER,
+        .warning = OS_FLUENT2_DARK_WARNING,
+        .on_warning = OS_FLUENT2_DARK_ON_WARNING,
+        .success = OS_FLUENT2_DARK_SUCCESS,
+        .on_success = OS_FLUENT2_DARK_ON_SUCCESS,
         .shadow = OS_FLUENT2_DARK_SHADOW,
     };
     return dark ? dark_palette : light_palette;

@@ -63,6 +63,26 @@ int main(void) {
                       light_palette.danger == OS_FLUENT2_LIGHT_DANGER &&
                       dark_palette.danger == OS_FLUENT2_DARK_DANGER,
                       "brand and danger tokens");
+    failures += check(light_palette.selected == OS_FLUENT2_LIGHT_SELECTED &&
+                      dark_palette.selected == OS_FLUENT2_DARK_SELECTED &&
+                      light_palette.disabled == OS_FLUENT2_LIGHT_DISABLED &&
+                      dark_palette.disabled == OS_FLUENT2_DARK_DISABLED &&
+                      light_palette.danger_surface ==
+                          OS_FLUENT2_LIGHT_DANGER_SURFACE &&
+                      dark_palette.danger_surface ==
+                          OS_FLUENT2_DARK_DANGER_SURFACE &&
+                      light_palette.warning == OS_FLUENT2_LIGHT_WARNING &&
+                      dark_palette.success == OS_FLUENT2_DARK_SUCCESS,
+                      "semantic surface tokens");
+    failures += check(luma(light_palette.on_selected) + 120U <
+                          luma(light_palette.selected) &&
+                      luma(dark_palette.on_selected) >
+                          luma(dark_palette.selected) + 120U &&
+                      luma(light_palette.on_danger) + 80U <
+                          luma(light_palette.danger_surface) &&
+                      luma(dark_palette.on_danger) >
+                          luma(dark_palette.danger_surface) + 40U,
+                      "selected and danger contrast");
     failures += check(os_fluent2_composite(0xffffffffU, 0xff000000U, 255U) ==
                           0xffffffffU &&
                       os_fluent2_composite(0xffffffffU, 0xff000000U, 0U) ==

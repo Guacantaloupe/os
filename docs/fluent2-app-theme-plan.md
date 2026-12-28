@@ -1,7 +1,13 @@
 # Fluent 2 app theme propagation: audit and staged plan
 
 Audit date: 2026-12-27. Baseline: `main` at `fdff91c7` plus the uncommitted
-Fluent 2 materials/controls work in the working tree. This is a read-only
+Fluent 2 materials/controls work in the working tree.
+
+> Follow-up: the token palette now includes selected/disabled/danger_surface/
+> warning/success surfaces and matching `on_*` roles. The app has not yet been
+> switched from its static dark macros to a runtime palette.
+
+This is a read-only
 audit; it proposes changes rather than implementing them. No QEMU or host
 test was run for this audit.
 
