@@ -691,6 +691,149 @@ static int test_progress(const os_fluent2_palette_t *palette) {
     return failures;
 }
 
+static int test_progress_ring(const os_fluent2_palette_t *palette,
+                              const os_fluent2_palette_t *dark) {
+    int failures = 0;
+    uint32_t background = palette->canvas;
+    os_fluent2_canvas_t canvas;
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 20, 20, 48, 50, 100);
+    failures += expect_pixel(&canvas, 44, 44, background,
+                             "progress ring centre hole");
+    failures += expect_pixel(&canvas, 34, 44, background,
+                             "progress ring hole left of centre");
+    failures += expect_pixel(&canvas, 62, 43, palette->brand,
+                             "progress ring brand arc right of centre");
+    failures += expect_pixel(&canvas, 62, 44, palette->brand,
+                             "progress ring brand arc lower right of centre");
+    failures += expect_pixel(&canvas, 25, 43, palette->stroke_subtle,
+                             "progress ring track left of centre");
+    failures += expect_pixel(&canvas, 43, 64, palette->stroke_subtle,
+                             "progress ring track below centre");
+    failures += expect_pixel(&canvas, 19, 43, background,
+                             "progress ring does not paint outside its circle");
+    failures += expect_canvas_guard("progress ring half");
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 20, 20, 48, 10, 100);
+    failures += expect_pixel(&canvas, 45, 25, palette->brand,
+                             "progress ring small arc starts at twelve o'clock");
+    failures += expect_pixel(&canvas, 43, 25, palette->stroke_subtle,
+                             "progress ring small arc does not wrap left of top");
+    failures += expect_pixel(&canvas, 62, 43, palette->stroke_subtle,
+                             "progress ring small arc stays above the right side");
+    failures += expect_canvas_guard("progress ring small arc");
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 20, 20, 48, 25, 100);
+    failures += expect_pixel(&canvas, 62, 43, palette->brand,
+                             "progress ring quarter arc above the chord");
+    failures += expect_pixel(&canvas, 62, 44, palette->stroke_subtle,
+                             "progress ring quarter arc stops at the chord");
+    failures += expect_pixel(&canvas, 43, 64, palette->stroke_subtle,
+                             "progress ring quarter leaves the lower track");
+    failures += expect_canvas_guard("progress ring quarter");
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 20, 20, 48, 75, 100);
+    failures += expect_pixel(&canvas, 25, 43, palette->stroke_subtle,
+                             "progress ring three-quarter arc ends above the left chord");
+    failures += expect_pixel(&canvas, 25, 44, palette->brand,
+                             "progress ring three-quarter arc includes below the left chord");
+    failures += expect_pixel(&canvas, 43, 25, palette->stroke_subtle,
+                             "progress ring three-quarter arc leaves the top-left track");
+    failures += expect_pixel(&canvas, 43, 64, palette->brand,
+                             "progress ring three-quarter arc covers the bottom track");
+    failures += expect_canvas_guard("progress ring three-quarter");
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 20, 20, 48, 0, 100);
+    failures += expect_pixel(&canvas, 62, 43, palette->stroke_subtle,
+                             "progress ring zero keeps the right track");
+    failures += expect_pixel(&canvas, 25, 43, palette->stroke_subtle,
+                             "progress ring zero keeps the left track");
+    failures += expect_pixel(&canvas, 44, 44, background,
+                             "progress ring zero keeps the centre hole");
+    failures += expect_canvas_guard("progress ring zero");
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 20, 20, 48, 100, 100);
+    failures += expect_pixel(&canvas, 25, 43, palette->brand,
+                             "progress ring full covers the left track");
+    failures += expect_pixel(&canvas, 43, 64, palette->brand,
+                             "progress ring full covers the bottom track");
+    failures += expect_pixel(&canvas, 44, 44, background,
+                             "progress ring full keeps the centre hole");
+    failures += expect_canvas_guard("progress ring full");
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 20, 20, 48, 150, 100);
+    failures += expect_pixel(&canvas, 25, 43, palette->brand,
+                             "progress ring clamps value above maximum");
+    failures += expect_canvas_guard("progress ring clamp");
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 20, 20, 48, 50, 0);
+    failures += expect_pixel(&canvas, 62, 43, background,
+                             "progress ring zero maximum draws nothing");
+    failures += expect_pixel(&canvas, 25, 43, background,
+                             "progress ring zero maximum leaves the canvas");
+    failures += expect_canvas_guard("progress ring zero maximum");
+
+    canvas = clear_canvas(background);
+    os_fluent2_progress_ring(&canvas, palette, 0, 0, 20, 100, 100);
+    /* The track and the full arc each cover 10 of the 16 samples here. */
+    failures += expect_pixel(
+        &canvas, 17, 3,
+        os_fluent2_composite(
+            palette->brand,
+            os_fluent2_composite(palette->stroke_subtle, background, 159U),
+            159U),
+        "progress ring antialiased outer edge (10/16 coverage)");
+    failures += expect_pixel(&canvas, 10, 10, background,
+                             "progress ring small centre hole");
+    failures += expect_canvas_guard("progress ring antialiasing");
+
+    canvas = clear_canvas(dark->canvas);
+    os_fluent2_progress_ring(&canvas, dark, 20, 20, 48, 50, 100);
+    failures += expect_pixel(&canvas, 62, 43, dark->brand,
+                             "dark progress ring brand arc");
+    failures += expect_pixel(&canvas, 25, 43, dark->stroke_subtle,
+                             "dark progress ring track");
+    failures += expect_pixel(&canvas, 44, 44, dark->canvas,
+                             "dark progress ring centre hole");
+    failures += expect_canvas_guard("dark progress ring");
+
+    {
+        enum { WIDTH = 16, HEIGHT = 12, GUARD = 4 };
+        uint32_t buffer[WIDTH * HEIGHT + GUARD];
+        for (size_t i = 0; i < (size_t)WIDTH * HEIGHT; ++i)
+            buffer[i] = palette->canvas;
+        for (size_t i = (size_t)WIDTH * HEIGHT;
+             i < (size_t)WIDTH * HEIGHT + GUARD; ++i)
+            buffer[i] = 0xdeadbeefU;
+        os_fluent2_canvas_t clipped = {buffer, WIDTH, HEIGHT};
+        os_fluent2_progress_ring(&clipped, palette, -8, -8, 24, 25, 100);
+        failures += expect_pixel(&clipped, 13, 0, palette->brand,
+                                 "clipped progress ring paints its brand arc");
+        failures += expect_pixel(&clipped, 12, 9, palette->stroke_subtle,
+                                 "clipped progress ring paints its track");
+        failures += expect_pixel(&clipped, 4, 4, palette->canvas,
+                                 "clipped progress ring keeps its centre hole");
+        failures += expect_pixel(
+            &clipped, 15, 11, palette->canvas,
+            "clipped progress ring stays inside its circle");
+        int guard = 1;
+        for (size_t i = (size_t)WIDTH * HEIGHT;
+             i < (size_t)WIDTH * HEIGHT + GUARD; ++i)
+            if (buffer[i] != 0xdeadbeefU) guard = 0;
+        failures += check(guard, "clipped progress ring keeps the buffer guard");
+    }
+
+    return failures;
+}
+
 static int test_text_input(const os_fluent2_palette_t *palette) {
     int failures = 0;
     uint32_t background = palette->canvas;
@@ -1009,6 +1152,11 @@ static int test_degenerate(const os_fluent2_palette_t *palette) {
                         OS_FLUENT2_CHECK_CHECKED, 0);
     os_fluent2_radio(&canvas, palette, 10, 10, 0, 1, 0);
     os_fluent2_progress(&canvas, palette, 10, 10, 100, 4, 0, 0);
+    os_fluent2_progress_ring(&canvas, palette, 10, 10, 32, 50, 0);
+    os_fluent2_progress_ring(&canvas, palette, 10, 10, 0, 50, 100);
+    os_fluent2_progress_ring(&canvas, palette, 10, 10, 1, 50, 100);
+    os_fluent2_progress_ring(&canvas, NULL, 10, 10, 32, 50, 100);
+    os_fluent2_progress_ring(NULL, palette, 10, 10, 32, 50, 100);
     os_fluent2_textbox(&canvas, NULL, 10, 10, 80, 32,
                        OS_FLUENT2_BUTTON_REST, 0U);
     os_fluent2_textbox(&canvas, palette, 10, 10, 0, 0,
@@ -1085,6 +1233,7 @@ int main(void) {
     failures += test_checkbox(&light, &dark);
     failures += test_radio(&light);
     failures += test_progress(&light);
+    failures += test_progress_ring(&light, &dark);
     failures += test_text_input(&light);
     failures += test_list_item(&light, &dark);
     failures += test_tooltip(&light, &dark);

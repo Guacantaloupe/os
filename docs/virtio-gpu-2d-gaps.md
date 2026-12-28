@@ -17,7 +17,9 @@ no existing file edited, no commit.
 > Provider initialization now keeps trying later providers after a hotplug
 > provider reports no current output, retaining the first one only as a
 > fallback. The 3D DMA reservation now happens before EDID mode filtering, so
-> advertised modes respect the final frame budget. The compositor now releases
+> advertised modes respect the final frame budget, and the v1 QUERY reply now
+> reports the post-reservation `max_frame_bytes` instead of the raw pool size.
+> The compositor now releases
 > and revokes its GPU frame MemoryObject when the hotplug provider suspends;
 > the hotplug test checks the frame-release marker and reallocates on resume.
 > Source unmap and frame DMA-sync failures now mark the provider failed so the

@@ -30,7 +30,8 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   with translucent tints.
 - Host-tested control drawing library in `kernel/user/fluent2_controls.h`:
   rounded fill/stroke, button, toggle, slider, checkbox, radio, progress bar,
-  TextBox, ComboBox, ListItem, Tooltip, InfoBar, MenuFlyout, NavigationView
+  progress ring, TextBox, ComboBox, ListItem, Tooltip, InfoBar, MenuFlyout,
+  NavigationView
   and focus ring. Settings now uses it for the THEME window-style/Light-Dark
   buttons, the COLOR accent buttons, the settings directory's navigation pane,
   selected row and PREV/NEXT buttons, the Sideload warning bar and the Dock

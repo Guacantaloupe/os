@@ -3832,7 +3832,7 @@ void _start(void) {
             request.data[2] = status == 0
                 ? os_gpu_output_pack_format_limit(
                       OS_GPU_OUTPUT_PIXEL_FORMAT_XRGB8888,
-                      gpu.dma.capacity_bytes - 2U * GPU_PAGE_SIZE)
+                      gpu.max_frame_bytes)
                 : 0U;
         } else if (present_opcode) {
             request.data[1] = os_gpu_output_present_sequence(request.data[2]);

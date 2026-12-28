@@ -40,7 +40,7 @@
  *
  * Recommended size tokens:
  *   button 32px high, toggle 40x20, checkbox/radio 20x20, slider 32px high,
- *   progress 4px high.
+ *   progress 4px high, progress ring 32px diameter.
  *
  * Geometry conventions:
  *   button       radius 4, 1px border, optional 2px focus ring with 2px gap
@@ -51,12 +51,15 @@
  *   checkbox     radius = size / 5, 1px outline, check stroke = max(2, size/10)
  *   radio        outer diameter = size, 1px ring, dot diameter = size / 2
  *   progress     horizontal; indicator length = width * value / maximum
+ *   progress ring  circular; thickness = diameter / 8 (min 2px); the brand arc
+ *                starts at twelve o'clock and sweeps clockwise for
+ *                value / maximum of the circle
  *   focus ring   2px brand stroke, 2px gap outside the supplied bounds
  *
- * Limitations: horizontal controls only, no right-to-left mirroring, no
- * indeterminate progress, no high-contrast theme mapping, and the toggle
- * uses one thumb size for both the on and off states.  Anti-aliasing is an
- * approximation, not a coverage-exact Fluent renderer.
+ * Limitations: linear controls are horizontal only, no right-to-left
+ * mirroring, no indeterminate progress animation, no high-contrast theme
+ * mapping, and the toggle uses one thumb size for both the on and off states.
+ * Anti-aliasing is an approximation, not a coverage-exact Fluent renderer.
  */
 
 /* Suggested pixel sizes for the built-in Fluent 2 density. */
@@ -726,6 +729,135 @@ static inline void os_fluent2_progress(os_fluent2_canvas_t *canvas,
         if (!fill) fill = 1U;
         os_fluent2_fill_round_rect(canvas, x, y, fill, height, radius,
                                    palette->brand);
+    }
+}
+
+/*
+ * Quarter sine in fixed point for the progress-ring arc endpoint.  The input
+ * is a fraction of a quarter turn in OS_F2_SINE_ONE units; the result is
+ * sin(fraction * pi / 2) in the same units.  An eleventh-order Taylor
+ * polynomial avoids a libm dependency and keeps the endpoint error well below
+ * one 1/8-pixel sample at realistic framebuffer sizes.
+ */
+enum { OS_F2_SINE_ONE = 1 << 20 };
+
+static inline int32_t os_f2_quarter_sine(uint32_t fraction) {
+    int64_t x = ((int64_t)fraction * 1647099) >> 20; /* (pi / 2) * 2^20 */
+    int64_t x2 = (x * x) >> 20;
+    int64_t x3 = (x2 * x) >> 20;
+    int64_t x5 = (x3 * x2) >> 20;
+    int64_t x7 = (x5 * x2) >> 20;
+    int64_t x9 = (x7 * x2) >> 20;
+    int64_t x11 = (x9 * x2) >> 20;
+    return (int32_t)(x - x3 / 6 + x5 / 120 - x7 / 5040 + x9 / 362880 -
+                     x11 / 39916800);
+}
+
+/*
+ * Draw a circular determinate progress ring inscribed in the square
+ * (x, y, diameter, diameter).  A full stroke-subtle track is drawn first and
+ * a brand arc starts at twelve o'clock and sweeps clockwise for
+ * value / maximum of the circle.  `value` is clamped to `maximum`; a zero
+ * `maximum` draws nothing and a zero `value` leaves only the track.  The ring
+ * is static: there is no animation phase or global state, so callers can
+ * pass a fixed partial value for an indeterminate-looking ring.  Thickness is
+ * diameter / 8, at least 2px and at most half the diameter; diameters below
+ * 2px draw nothing.  Edges use the same 4x4 subpixel coverage as the other
+ * controls.
+ */
+static inline void os_fluent2_progress_ring(os_fluent2_canvas_t *canvas,
+                                            const os_fluent2_palette_t *palette,
+                                            int32_t x, int32_t y,
+                                            uint32_t diameter, uint32_t value,
+                                            uint32_t maximum) {
+    if (!canvas || !canvas->pixels || !palette || !maximum) return;
+    if (!os_f2_valid_rect(x, y, diameter, diameter)) return;
+    uint32_t thickness = diameter / 8U;
+    if (thickness < 2U) thickness = 2U;
+    if (thickness > diameter / 2U) thickness = diameter / 2U;
+    if (!thickness) return;
+    if (value > maximum) value = maximum;
+    int full = value == maximum;
+    int sweep_half = 0;
+    int32_t target_x = 0, target_y = 0;
+    if (value && !full) {
+        uint64_t turns = (uint64_t)value * 4U;
+        uint32_t quarter = (uint32_t)(turns / maximum);
+        uint32_t remainder = (uint32_t)(turns % maximum);
+        uint32_t fraction = (uint32_t)((uint64_t)remainder * OS_F2_SINE_ONE /
+                                       maximum);
+        int32_t sin_t = os_f2_quarter_sine(fraction);
+        int32_t cos_t = os_f2_quarter_sine(OS_F2_SINE_ONE - fraction);
+        int32_t sin_s, cos_s;
+        switch (quarter) {
+        case 0:
+            sin_s = sin_t;
+            cos_s = cos_t;
+            break;
+        case 1:
+            sin_s = cos_t;
+            cos_s = -sin_t;
+            break;
+        case 2:
+            sin_s = -sin_t;
+            cos_s = -cos_t;
+            break;
+        default:
+            sin_s = -cos_t;
+            cos_s = sin_t;
+            break;
+        }
+        target_x = sin_s;
+        target_y = -cos_s;
+        sweep_half = (uint64_t)value * 2U <= maximum;
+    }
+    int64_t left, top, right, bottom;
+    if (!os_f2_clip_bounds(canvas, x, y, diameter, diameter, &left, &top,
+                           &right, &bottom))
+        return;
+    int64_t diameter8 = (int64_t)diameter * 8;
+    int64_t center_x8 = (int64_t)x * 8 + diameter8 / 2;
+    int64_t center_y8 = (int64_t)y * 8 + diameter8 / 2;
+    int64_t outer_radius8 = diameter8 / 2;
+    int64_t inner_radius8 = outer_radius8 - (int64_t)thickness * 8;
+    int64_t outer_squared = outer_radius8 * outer_radius8;
+    int64_t inner_squared = inner_radius8 * inner_radius8;
+    for (int64_t py = top; py < bottom; ++py) {
+        for (int64_t px = left; px < right; ++px) {
+            uint32_t hits = 0, arc_hits = 0;
+            for (uint32_t sy = 0; sy < 4U; ++sy) {
+                int64_t sample_y = py * 8 + (int64_t)sy * 2 + 1;
+                int64_t dy = sample_y - center_y8;
+                for (uint32_t sx = 0; sx < 4U; ++sx) {
+                    int64_t sample_x = px * 8 + (int64_t)sx * 2 + 1;
+                    int64_t dx = sample_x - center_x8;
+                    int64_t distance_squared = dx * dx + dy * dy;
+                    if (distance_squared > outer_squared ||
+                        distance_squared <= inner_squared)
+                        continue;
+                    ++hits;
+                    if (!value) continue;
+                    if (full) {
+                        ++arc_hits;
+                        continue;
+                    }
+                    int64_t cross =
+                        (int64_t)target_x * dy - (int64_t)target_y * dx;
+                    if (sweep_half) {
+                        if (dx >= 0 && cross <= 0) ++arc_hits;
+                    } else if (dx >= 0 || cross <= 0) {
+                        ++arc_hits;
+                    }
+                }
+            }
+            if (hits)
+                os_fluent2_blend_pixel(canvas, (int32_t)px, (int32_t)py,
+                                       palette->stroke_subtle,
+                                       hits * 255U / 16U);
+            if (arc_hits)
+                os_fluent2_blend_pixel(canvas, (int32_t)px, (int32_t)py,
+                                       palette->brand, arc_hits * 255U / 16U);
+        }
     }
 }
 
