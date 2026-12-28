@@ -7408,6 +7408,29 @@ static void welcome_draw_fluent2_sideload_infobar(welcome_app_t *app) {
                        OS_FLUENT2_INFOBAR_WARNING, 0U);
 }
 
+static void welcome_draw_fluent2_filemanager_textbox(welcome_app_t *app) {
+    if (!app || !app->file_manager_mode || app->archive_mode ||
+        app->file_manager_preview || app->file_manager_action ||
+        app->width < 480U || app->height < 270U ||
+        app->file_location_editing || app->file_search_editing ||
+        !app->buffer || !app->buffer->pixels)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    int32_t x0 = (int32_t)welcome_scale_x(app, 74U);
+    int32_t x1 = (int32_t)welcome_scale_x(app, 312U);
+    int32_t y0 = (int32_t)welcome_scale_y(app, 22U);
+    int32_t y1 = (int32_t)welcome_scale_y(app, 38U);
+    if (x1 <= x0 || y1 <= y0) return;
+    os_fluent2_textbox(&canvas, &palette, x0, y0,
+                       (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                       OS_FLUENT2_BUTTON_REST, 0U);
+}
+
 static void welcome_paint(welcome_app_t *app) {
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -7789,6 +7812,7 @@ static void welcome_paint(welcome_app_t *app) {
     welcome_draw_fluent2_color_buttons(app);
     welcome_draw_fluent2_settings_directory(app);
     welcome_draw_fluent2_sideload_infobar(app);
+    welcome_draw_fluent2_filemanager_textbox(app);
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);
