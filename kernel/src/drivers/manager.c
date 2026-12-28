@@ -1501,6 +1501,37 @@ int driver_manager_gpu_render_provider_count(uint32_t *count_out) {
     return 0;
 }
 
+int driver_manager_gpu_render_provider_at(uint32_t index,
+                                          uint64_t *manifest_id_out,
+                                          uint64_t *endpoint_slot_out) {
+    if (!manifest_id_out || !endpoint_slot_out) return -1;
+    *manifest_id_out = 0;
+    *endpoint_slot_out = 0;
+    uint32_t count = 0;
+    int rc = driver_manager_gpu_render_provider_count(&count);
+    if (rc != 0) return rc;
+    if (index >= count) return -2;
+
+    uint32_t current = 0;
+    for (uint32_t i = 0; i < manifest_count; ++i) {
+        const driver_manifest_t *manifest = manifest_states[i].manifest;
+        if (!manifest) continue;
+        for (uint32_t r = 0; r < manifest->resource_count; ++r) {
+            const manifest_resource_t *resource = &manifest->resources[r];
+            if (resource->type != DRIVER_RESOURCE_ENDPOINT_PRIVATE ||
+                !(resource->arg1 & DRIVER_ENDPOINT_PRIVATE_GPU_RENDER) ||
+                (resource->rights & (CAP_READ | CAP_WRITE)) !=
+                    (CAP_READ | CAP_WRITE))
+                continue;
+            if (current++ != index) continue;
+            *manifest_id_out = manifest->id;
+            *endpoint_slot_out = resource->arg0;
+            return 0;
+        }
+    }
+    return -1;
+}
+
 endpoint_t *driver_manager_gpu_render_endpoint_acquire(void) {
     if (!manager_initialized) return 0;
     endpoint_t *found = 0;

@@ -3067,6 +3067,28 @@ void kmain(void) {
         ? wayland_session_image : wayland_demo_image;
     uint64_t wayland_image_size = wayland_session_mode
         ? wayland_session_size : wayland_demo_size;
+    if (!wayland_session_mode && wayland_demo_rc != 0) {
+        /* Headless GPU profiles have a render provider manifest but no
+         * Wayland output consumer. Start that manifest here so a DRM render
+         * node (and Blender/Mesa) can use it without a compositor. */
+        uint32_t headless_render_count = 0;
+        if (driver_manager_gpu_render_provider_count(
+                &headless_render_count) == 0 && headless_render_count) {
+            for (uint32_t i = 0; i < headless_render_count; ++i) {
+                uint64_t manifest_id = 0, endpoint_slot = 0;
+                if (driver_manager_gpu_render_provider_at(
+                        i, &manifest_id, &endpoint_slot) != 0)
+                    continue;
+                if (driver_manager_start_manifest(manifest_id) == 0)
+                    kprintf("gpu-render: started headless provider manifest=%lu slot=%lu\n",
+                            manifest_id, endpoint_slot);
+                else
+                    kprintf("gpu-render: headless provider start failed manifest=%lu slot=%lu\n",
+                            manifest_id, endpoint_slot);
+            }
+        }
+    }
+
     if (wayland_session_mode || wayland_demo_rc == 0) {
         if (!wayland_image || !wayland_image_size ||
             (uintptr_t)wayland_image > UINTPTR_MAX - wayland_image_size ||
