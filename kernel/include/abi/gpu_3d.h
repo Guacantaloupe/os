@@ -195,11 +195,14 @@ static inline uint32_t os_gpu_3d_capset_info_max_version(uint64_t value) {
  * data[2]=flags (0).  It carries one readable+writable MemoryObject backing.
  *
  * RESOURCE_INFO: data[0]=resource reference; data[1..2]=0.  It carries one
- * writable MemoryObject of os_gpu_3d_resource_info_t bytes.  Reply:
+ * readable+writable MemoryObject of os_gpu_3d_resource_info_t bytes (the
+ * driver needs CAP_READ to validate the page count).  Reply:
  * data[1]=bytes written (72).
  *
  * RESOURCE_DESTROY: data[0]=resource reference; data[1..2]=0.  Reply:
- * data[1]=1 when destruction is deferred until context teardown.
+ * data[1]=1 when destruction is deferred until the driver/device lifetime
+ * ends.  The host's virgl RESOURCE_UNREF can stall while a backing is live;
+ * v1 therefore retires the client reference without unmapping the backing.
  *
  * EXECBUFFER: data[0]=context reference; data[1]=buffer bytes; data[2]=flags
  * (0).  It carries one readable MemoryObject containing an execbuffer header,

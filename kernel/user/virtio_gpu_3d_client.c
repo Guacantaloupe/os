@@ -162,6 +162,111 @@ static int context_destroy_call(u64 reference) {
     return 0;
 }
 
+static int resource_abi_test(void) {
+    u64 descriptor_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
+                                       CLIENT_MEM_BROKER_CAP, 1U);
+    u64 backing_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
+                                    CLIENT_MEM_BROKER_CAP, 1U);
+    if (descriptor_mem == UINT64_MAX || descriptor_mem >= CAP_HANDLE_LIMIT ||
+        backing_mem == UINT64_MAX || backing_mem >= CAP_HANDLE_LIMIT)
+        return -1;
+    if (syscall3(SYS_MEMOBJ_MAP, descriptor_mem, CLIENT_BUFFER_VIRT,
+                 MEMOBJ_MAP_WRITE) != 0U)
+        return -2;
+    os_gpu_3d_resource_create_t descriptor;
+    for (u32 i = 0U; i < sizeof(descriptor); ++i)
+        ((u8 *)&descriptor)[i] = 0U;
+    descriptor.size = (u32)sizeof(descriptor);
+    descriptor.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    descriptor.target = 2U;
+    descriptor.format = 1U;
+    descriptor.bind = 2U;
+    descriptor.width = 32U;
+    descriptor.height = 32U;
+    descriptor.depth = 1U;
+    descriptor.array_size = 1U;
+    descriptor.size_bytes = 4096U;
+    descriptor.stride = 128U;
+    u8 *mapped = (u8 *)(uintptr_t)CLIENT_BUFFER_VIRT;
+    for (u32 i = 0U; i < sizeof(descriptor); ++i)
+        mapped[i] = ((u8 *)&descriptor)[i];
+    (void)syscall2(SYS_MEMOBJ_UNMAP, descriptor_mem, CLIENT_BUFFER_VIRT);
+
+    ipc_msg_t message;
+    clear_msg(&message);
+    message.label = OS_GPU_3D_RESOURCE_CREATE_REQUEST_LABEL;
+    message.data[0] = ((u64)OS_GPU_3D_DESCRIPTOR_VERSION << 32) |
+                      OS_GPU_3D_RESOURCE_CREATE_DESCRIPTOR_BYTES;
+    message.cap_handle = (int32_t)descriptor_mem;
+    message.cap_rights = CAP_READ;
+    message.cap_flags = IPC_CAP_PRESENT;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0 ||
+        message.label != OS_GPU_3D_RESOURCE_CREATE_REPLY_LABEL ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
+        !message.data[1])
+        return -3;
+    u64 resource_ref = message.data[1];
+
+    clear_msg(&message);
+    message.label = OS_GPU_3D_RESOURCE_ATTACH_REQUEST_LABEL;
+    message.data[0] = resource_ref;
+    message.cap_handle = (int32_t)backing_mem;
+    message.cap_rights = CAP_READ | CAP_WRITE;
+    message.cap_flags = IPC_CAP_PRESENT;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0 ||
+        message.label != OS_GPU_3D_RESOURCE_ATTACH_REPLY_LABEL ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
+        return -4;
+
+    clear_msg(&message);
+    message.label = OS_GPU_3D_RESOURCE_INFO_REQUEST_LABEL;
+    message.data[0] = resource_ref;
+    message.cap_handle = (int32_t)descriptor_mem;
+    message.cap_rights = CAP_READ | CAP_WRITE;
+    message.cap_flags = IPC_CAP_PRESENT;
+    if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                          (u64)(uintptr_t)&message) != 0 ||
+        message.label != OS_GPU_3D_RESOURCE_INFO_REPLY_LABEL ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
+        message.data[1] != OS_GPU_3D_RESOURCE_INFO_BYTES)
+        return -5;
+    if (syscall3(SYS_MEMOBJ_MAP, descriptor_mem, CLIENT_BUFFER_VIRT, 0U) == 0U) {
+        const os_gpu_3d_resource_info_t *info =
+            (const os_gpu_3d_resource_info_t *)(uintptr_t)CLIENT_BUFFER_VIRT;
+        if (info->target != 2U || info->format != 1U || info->width != 32U ||
+            info->height != 32U || info->size_bytes != 4096U ||
+            !info->resource_handle) {
+            (void)syscall2(SYS_MEMOBJ_UNMAP, descriptor_mem,
+                           CLIENT_BUFFER_VIRT);
+            return -6;
+        }
+        (void)syscall2(SYS_MEMOBJ_UNMAP, descriptor_mem, CLIENT_BUFFER_VIRT);
+    } else {
+        return -6;
+    }
+
+    clear_msg(&message);
+    message.label = OS_GPU_3D_RESOURCE_DESTROY_REQUEST_LABEL;
+    message.data[0] = resource_ref;
+    int64_t destroy_call = (int64_t)syscall2(
+        SYS_EP_CALL, CLIENT_ENDPOINT_CAP, (u64)(uintptr_t)&message);
+    pval("virtio-gpu 3D client destroy call", (u64)destroy_call);
+    pval("virtio-gpu 3D client destroy status",
+         (u64)os_gpu_3d_status_value(message.data[0]));
+    if (destroy_call != 0 ||
+        message.label != OS_GPU_3D_RESOURCE_DESTROY_REPLY_LABEL ||
+        os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
+        message.data[1] != 1U)
+        return -7;
+    (void)syscall2(SYS_CAP_REVOKE, descriptor_mem,
+                   CAP_READ | CAP_WRITE | CAP_GRANT);
+    (void)syscall2(SYS_CAP_REVOKE, backing_mem,
+                   CAP_READ | CAP_WRITE | CAP_GRANT);
+    return 0;
+}
+
 static int session_close_call(void) {
     ipc_msg_t message;
     clear_msg(&message);
@@ -219,6 +324,12 @@ void _start(void) {
         fail(9U);
     if (session_close_call() != 0) fail(10U);
     pstr("virtio-gpu 3D client: context ABI PASS");
+    int resource_rc = resource_abi_test();
+    if (resource_rc != 0) {
+        pval("virtio-gpu 3D client resource stage", (u64)(-resource_rc));
+        fail(11U);
+    }
+    pstr("virtio-gpu 3D client: resource ABI PASS");
 
     /* A malformed request must be rejected without poisoning the provider. */
     ipc_msg_t bad;
