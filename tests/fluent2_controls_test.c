@@ -919,6 +919,47 @@ static int test_infobar(const os_fluent2_palette_t *palette,
     return failures;
 }
 
+static int test_menu_flyout(const os_fluent2_palette_t *palette) {
+    int failures = 0;
+    uint32_t background = palette->canvas;
+
+    os_fluent2_canvas_t canvas = clear_canvas(background);
+    os_fluent2_menu_flyout(&canvas, palette, 20, 20, 100, 60);
+    failures += expect_pixel(&canvas, 70, 50, palette->layer,
+                             "menu flyout layer fill");
+    failures += expect_pixel(&canvas, 70, 20, palette->stroke_subtle,
+                             "menu flyout top outline");
+    failures += expect_pixel(&canvas, 20, 20, background,
+                             "menu flyout rounded corner is clipped");
+    failures += check(pixel_at(&canvas, 70, 80) != background,
+                      "menu flyout draws a shadow below the panel");
+    failures += expect_canvas_guard("menu flyout");
+
+    canvas = clear_canvas(background);
+    os_fluent2_menu_item(&canvas, palette, 30, 30, 80, 24,
+                         OS_FLUENT2_LIST_ITEM_REST);
+    failures += expect_pixel(&canvas, 70, 42, background,
+                             "menu item rest leaves the panel visible");
+    os_fluent2_menu_item(&canvas, palette, 30, 30, 80, 24,
+                         OS_FLUENT2_LIST_ITEM_HOVER);
+    failures += expect_pixel(&canvas, 70, 42, palette->control_hover,
+                             "menu item hover fill");
+    os_fluent2_menu_item(&canvas, palette, 30, 30, 80, 24,
+                         OS_FLUENT2_LIST_ITEM_SELECTED);
+    failures += expect_pixel(&canvas, 70, 42, palette->selected,
+                             "menu item selected fill");
+    failures += expect_canvas_guard("menu item states");
+
+    canvas = clear_canvas(background);
+    os_fluent2_menu_item(&canvas, palette, 30, 30, 80, 24,
+                         OS_FLUENT2_LIST_ITEM_DISABLED);
+    failures += expect_pixel(&canvas, 70, 42, background,
+                             "menu item disabled leaves the panel visible");
+    failures += expect_canvas_guard("menu item disabled");
+
+    return failures;
+}
+
 static int test_degenerate(const os_fluent2_palette_t *palette) {
     int failures = 0;
 
@@ -947,6 +988,9 @@ static int test_degenerate(const os_fluent2_palette_t *palette) {
     os_fluent2_tooltip(&canvas, palette, 10, 10, 0, 0);
     os_fluent2_infobar(&canvas, palette, 10, 10, 0, 0,
                        OS_FLUENT2_INFOBAR_ERROR, 0U);
+    os_fluent2_menu_flyout(&canvas, palette, 10, 10, 0, 0);
+    os_fluent2_menu_item(&canvas, palette, 10, 10, 0, 0,
+                         OS_FLUENT2_LIST_ITEM_SELECTED);
     failures += expect_pixel(&canvas, 10, 10, palette->canvas,
                              "degenerate calls leave the canvas untouched");
     failures += expect_pixel(&canvas, 20, 20, palette->canvas,
@@ -1010,6 +1054,7 @@ int main(void) {
     failures += test_list_item(&light, &dark);
     failures += test_tooltip(&light, &dark);
     failures += test_infobar(&light, &dark);
+    failures += test_menu_flyout(&light);
     failures += test_degenerate(&light);
     failures += test_clipping(&light);
 

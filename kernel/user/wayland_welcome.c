@@ -7454,6 +7454,34 @@ static void welcome_draw_fluent2_datetime_combo(welcome_app_t *app) {
                         0U);
 }
 
+static void welcome_draw_fluent2_dock_buttons(welcome_app_t *app) {
+    if (!app || !app->settings_mode ||
+        app->settings_page != SETTINGS_PAGE_DOCK || !app->buffer ||
+        !app->buffer->pixels || !app->width || !app->height)
+        return;
+    os_fluent2_canvas_t canvas = {
+        .pixels = app->buffer->pixels,
+        .width = app->width,
+        .height = app->height,
+    };
+    os_fluent2_palette_t palette = os_fluent2_palette(1);
+    for (uint32_t i = 0; i < 2U; ++i) {
+        int known = i == 0U ? app->dock_visibility_known
+                            : app->dock_auto_hide_known;
+        int selected = i == 0U ? app->dock_visible : app->dock_auto_hide;
+        int32_t x0 = (int32_t)welcome_scale_x(app, 24U);
+        int32_t x1 = (int32_t)welcome_scale_x(app, 296U);
+        int32_t y0 = (int32_t)welcome_scale_y(app, i == 0U ? 94U : 126U);
+        int32_t y1 = (int32_t)welcome_scale_y(app, i == 0U ? 124U : 150U);
+        if (x1 <= x0 || y1 <= y0) continue;
+        os_fluent2_button(&canvas, &palette, x0, y0,
+                          (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
+                          known ? OS_FLUENT2_BUTTON_REST
+                                : OS_FLUENT2_BUTTON_DISABLED,
+                          known && selected ? OS_FLUENT2_BUTTON_ACCENT : 0U);
+    }
+}
+
 static void welcome_paint(welcome_app_t *app) {
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -7837,6 +7865,7 @@ static void welcome_paint(welcome_app_t *app) {
     welcome_draw_fluent2_sideload_infobar(app);
     welcome_draw_fluent2_filemanager_textbox(app);
     welcome_draw_fluent2_datetime_combo(app);
+    welcome_draw_fluent2_dock_buttons(app);
     if (app->settings_mode) {
         welcome_draw_text(app, "SYSTEM SETTINGS", welcome_scale_x(app, 16U),
                           welcome_scale_y(app, 14U), OS_FLUENT2_DARK_TEXT);

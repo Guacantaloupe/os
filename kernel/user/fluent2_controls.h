@@ -881,4 +881,49 @@ static inline void os_fluent2_infobar(os_fluent2_canvas_t *canvas,
     }
 }
 
+/*
+ * Flyout panel chrome: rounded 8px layer surface, subtle outline and a
+ * two-pixel shadow offset.  It is the neutral base for MenuFlyout and similar
+ * panels; callers draw rows and text on top.
+ */
+static inline void os_fluent2_menu_flyout(os_fluent2_canvas_t *canvas,
+                                          const os_fluent2_palette_t *palette,
+                                          int32_t x, int32_t y, uint32_t width,
+                                          uint32_t height) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    uint32_t limit = width < height ? width : height;
+    uint32_t radius = OS_FLUENT2_RADIUS_MEDIUM;
+    if (radius > limit / 2U) radius = limit / 2U;
+    os_fluent2_fill_round_rect(canvas, x, y + 2, width, height, radius,
+                               palette->shadow);
+    os_fluent2_fill_round_rect(canvas, x, y, width, height, radius,
+                               palette->layer);
+    os_fluent2_stroke_round_rect(canvas, x, y, width, height, radius, 1U,
+                                 palette->stroke_subtle);
+}
+
+/*
+ * Flyout menu row.  Rest and disabled leave the panel visible; hover uses the
+ * control hover fill; selected uses the selected surface.  The caller owns
+ * labels and icons.
+ */
+static inline void os_fluent2_menu_item(os_fluent2_canvas_t *canvas,
+                                        const os_fluent2_palette_t *palette,
+                                        int32_t x, int32_t y, uint32_t width,
+                                        uint32_t height,
+                                        os_fluent2_list_item_state_t state) {
+    if (!canvas || !canvas->pixels || !palette) return;
+    if (!os_f2_valid_rect(x, y, width, height)) return;
+    if (state == OS_FLUENT2_LIST_ITEM_REST ||
+        state == OS_FLUENT2_LIST_ITEM_DISABLED)
+        return;
+    uint32_t limit = width < height ? width : height;
+    uint32_t radius = OS_FLUENT2_RADIUS_SMALL;
+    if (radius > limit / 2U) radius = limit / 2U;
+    uint32_t fill = state == OS_FLUENT2_LIST_ITEM_SELECTED ?
+        palette->selected : palette->control_hover;
+    os_fluent2_fill_round_rect(canvas, x, y, width, height, radius, fill);
+}
+
 #endif
