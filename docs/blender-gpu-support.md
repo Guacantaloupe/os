@@ -14,9 +14,11 @@ TRANSFER_TO_HOST/FROM_HOST operations matching Mesa's DRM ioctl payloads. On
 coherent x86-64 the driver uses opt-in `DMA_DEVICE_SHARED` backing mappings, so
 clients can keep and remap CPU mappings while the GPU owns the resource.
 Resource destroy is deferred because QEMU's virgl RESOURCE_UNREF can stall
-with a live backing. Mesa's opt-in virgl profile now builds and links an EGL
-demo, but the DRM/VirtGPU node and runtime Mesa/EGL integration are still
-missing.
+with a live backing. The native capability table is now 128 entries, allowing
+the GPU driver to retain backing capabilities for the full 64-resource ABI
+bound; the boot client verifies 40 simultaneous backings. Mesa's opt-in virgl
+profile now builds and links an EGL demo, but the DRM/VirtGPU node and runtime
+Mesa/EGL integration are still missing.
 
 This is a target plan, not a support claim. Blender is a large Win32/Linux GUI
 application; it cannot be made GPU-capable by installing a Blender archive or a

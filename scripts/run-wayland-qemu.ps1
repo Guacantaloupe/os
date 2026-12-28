@@ -1,6 +1,6 @@
 param(
     [ValidateRange(512, 4096)][int]$MemoryMiB = 1024,
-    [ValidateRange(1, 600)][int]$WaitSeconds = 240,
+    [ValidateRange(1, 1200)][int]$WaitSeconds = 240,
     [ValidateRange(0, 120)][int]$PostPassSeconds = 0,
     [string]$BaseEsp = 'esp',
     [string]$KernelImage,
@@ -101,6 +101,11 @@ param(
     [switch]$DebugFaultCpu
 )
 $ErrorActionPreference = 'Stop'
+if ($VirtioGpu3D -and -not $PSBoundParameters.ContainsKey('WaitSeconds')) {
+    # The 3D client now verifies 40 concurrent resource backings, which takes
+    # several minutes after the mandatory GPU driver selftests under TCG.
+    $WaitSeconds = 900
+}
 if ($DesktopSession) {
     $desktopParameters = @('DesktopSession', 'MemoryMiB', 'WaitSeconds', 'PostPassSeconds',
         'BaseEsp', 'KernelImage', 'CompositorImage', 'WelcomeImage', 'InputMethodImage',
@@ -3945,6 +3950,7 @@ $sdlPassed = $false
                         $text.Contains('virtio-gpu 3D client: execbuffer ABI PASS') -and
                         $text.Contains('virtio-gpu 3D client: shared backing mapping PASS') -and
                         $text.Contains('virtio-gpu 3D client: transfer ABI PASS') -and
+                        $text.Contains('virtio-gpu 3D client: resource capacity 40 PASS') -and
                         $text.Contains('virtio-gpu 3D client: query ABI PASS')
                     $virtioGpu3DCleanupPassed = $text.Contains(
                         'virtio-gpu: 3D context cleanup passed')

@@ -264,7 +264,7 @@ enum {
  * full structure size. New kernels may append fields; older callers can pass
  * a smaller capacity and inspect the returned size. */
 #define KERNEL_ABI_MAJOR 1U
-#define KERNEL_ABI_MINOR 58U
+#define KERNEL_ABI_MINOR 59U
 
 enum {
     KERNEL_ABI_ARCH_X86_64 = 1,
@@ -358,6 +358,8 @@ enum {
     /* DMA_DEVICE_SHARED accepts concurrent owner-group CPU and device
      * mappings. Reported only on architectures whose device DMA is coherent. */
     KERNEL_ABI_FEATURE_DMA_SHARED_MAPPING = 1ULL << 55,
+    /* Native capability handles: CAP_HANDLE_LIMIT is 128, not 32. */
+    KERNEL_ABI_FEATURE_LARGER_CAP_TABLE = 1ULL << 56,
 };
 
 /* SYS_AMD_PSP_MAILBOX_READ selectors. The kernel translates each selector to
@@ -644,7 +646,7 @@ enum {
     CAP_DMA = 8,
     CAP_INPUT = 16,
 };
-#define CAP_HANDLE_LIMIT 32U
+#define CAP_HANDLE_LIMIT 128U
 
 /* Capability fields carried by ipc_msg_t and exposed to user programs. */
 enum { IPC_CAP_PRESENT = 1, IPC_CAP_MOVE = 2 };

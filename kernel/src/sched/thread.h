@@ -495,7 +495,7 @@ typedef struct thread {
     struct mmio_mapping *mmio_maps[THREAD_MMIO_MAP_LIMIT];
 
     /* Handle indices reserved for no-authority manifest slots. */
-    uint32_t cap_reserved_mask;
+    uint64_t cap_reserved_mask[CAP_RESERVED_MASK_WORDS];
     cap_t caps[CAP_TABLE_SIZE];
 
     /* A user thread cannot consume another driver's entire debug-log quota. */

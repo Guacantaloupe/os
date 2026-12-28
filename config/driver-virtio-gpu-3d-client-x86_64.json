@@ -14,7 +14,7 @@
     {
       "type": "mem_broker",
       "rights": ["write", "grant"],
-      "arg0": 4
+      "arg0": 64
     }
   ]
 }

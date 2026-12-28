@@ -451,6 +451,68 @@ static int resource_abi_test(u64 context_ref) {
     return 0;
 }
 
+static int resource_capacity_test(void) {
+    u64 descriptor_mem = (u64)syscall2(SYS_MEMOBJ_CREATE,
+                                       CLIENT_MEM_BROKER_CAP, 1U);
+    if (descriptor_mem == UINT64_MAX || descriptor_mem >= CAP_HANDLE_LIMIT)
+        return -1;
+    if (syscall3(SYS_MEMOBJ_MAP, descriptor_mem, CLIENT_BUFFER_VIRT,
+                 MEMOBJ_MAP_WRITE) != 0U)
+        return -2;
+    os_gpu_3d_resource_create_t descriptor;
+    for (u32 i = 0U; i < sizeof(descriptor); ++i)
+        ((u8 *)&descriptor)[i] = 0U;
+    descriptor.size = (u32)sizeof(descriptor);
+    descriptor.version = OS_GPU_3D_DESCRIPTOR_VERSION;
+    descriptor.target = 2U;
+    descriptor.format = 1U;
+    descriptor.bind = 2U;
+    descriptor.width = 32U;
+    descriptor.height = 32U;
+    descriptor.depth = 1U;
+    descriptor.array_size = 1U;
+    descriptor.size_bytes = 4096U;
+    descriptor.stride = 128U;
+    for (u32 i = 0U; i < sizeof(descriptor); ++i)
+        ((u8 *)(uintptr_t)CLIENT_BUFFER_VIRT)[i] =
+            ((const u8 *)&descriptor)[i];
+    (void)syscall2(SYS_MEMOBJ_UNMAP, descriptor_mem, CLIENT_BUFFER_VIRT);
+    for (u32 i = 0U; i < 40U; ++i) {
+        u64 backing = (u64)syscall2(SYS_MEMOBJ_CREATE,
+                                    CLIENT_MEM_BROKER_CAP, 1U);
+        if (backing == UINT64_MAX || backing >= CAP_HANDLE_LIMIT)
+            return -3;
+        ipc_msg_t message;
+        clear_msg(&message);
+        message.label = OS_GPU_3D_RESOURCE_CREATE_REQUEST_LABEL;
+        message.data[0] = ((u64)OS_GPU_3D_DESCRIPTOR_VERSION << 32) |
+                          OS_GPU_3D_RESOURCE_CREATE_DESCRIPTOR_BYTES;
+        message.cap_handle = (int32_t)descriptor_mem;
+        message.cap_rights = CAP_READ;
+        message.cap_flags = IPC_CAP_PRESENT;
+        if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                              (u64)(uintptr_t)&message) != 0 ||
+            message.label != OS_GPU_3D_RESOURCE_CREATE_REPLY_LABEL ||
+            os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK ||
+            !message.data[1])
+            return -4;
+        u64 resource_ref = message.data[1];
+        clear_msg(&message);
+        message.label = OS_GPU_3D_RESOURCE_ATTACH_REQUEST_LABEL;
+        message.data[0] = resource_ref;
+        message.cap_handle = (int32_t)backing;
+        message.cap_rights = CAP_READ | CAP_WRITE;
+        message.cap_flags = IPC_CAP_PRESENT;
+        if ((int64_t)syscall2(SYS_EP_CALL, CLIENT_ENDPOINT_CAP,
+                              (u64)(uintptr_t)&message) != 0 ||
+            message.label != OS_GPU_3D_RESOURCE_ATTACH_REPLY_LABEL ||
+            os_gpu_3d_status_value(message.data[0]) != OS_GPU_3D_STATUS_OK)
+            return -5;
+    }
+    pstr("virtio-gpu 3D client: resource capacity 40 PASS");
+    return 0;
+}
+
 static int session_close_call(void) {
     ipc_msg_t message;
     clear_msg(&message);
@@ -531,6 +593,11 @@ void _start(void) {
 
     pstr("virtio-gpu 3D client: capset blob PASS");
     pstr("virtio-gpu 3D client: query ABI PASS");
+    int capacity_rc = resource_capacity_test();
+    if (capacity_rc != 0) {
+        pval("virtio-gpu 3D client capacity stage", (u64)(-capacity_rc));
+        fail(13U);
+    }
     (void)syscall1(SYS_THREAD_EXIT_GROUP, 0U);
     for (;;) {
     }

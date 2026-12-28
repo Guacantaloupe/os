@@ -38,6 +38,7 @@ typedef struct cap {
 } cap_t;
 
 #define CAP_TABLE_SIZE CAP_HANDLE_LIMIT
+#define CAP_RESERVED_MASK_WORDS ((CAP_TABLE_SIZE + 63U) / 64U)
 
 /* Install a capability into a thread's table. Returns handle or -1. */
 int cap_install(struct thread *t, obj_type_t type, void *obj, uint8_t rights);
