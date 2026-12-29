@@ -1,0 +1,79 @@
+{
+  "schema_version": 1,
+  "date": "2026-12-29",
+  "arch": "x86_64",
+  "host_runtime_glibc": "2.39",
+  "policy": "Official upstream Linux x86-64 packages only. This file records a pin and its public evidence; it does not mean the package, its closure or the application is staged on the OS. size_bytes is the compressed package size and installed_size_kib is Debian Installed-Size (KiB). Nothing in this file is downloaded by the repository itself.",
+  "apps": [
+    {
+      "id": "vscode",
+      "priority": 1,
+      "name": "Visual Studio Code",
+      "version": "1.151.1",
+      "commit": "5333c1dd678257d8b3d71cbd683e0923ad2d3d0d",
+      "artifact": {
+        "kind": "deb",
+        "url": "https://packages.microsoft.com/repos/code/pool/main/c/code/code_1.151.1-1797643246_amd64.deb",
+        "version": "1.151.1-1797643246",
+        "size_bytes": 263101974,
+        "sha256": "a640c30d7111d6d0bddf9e8aa3ebec9a9a541a43d2299453eb75ad77123f7d93",
+        "installed_size_kib": 978908,
+        "min_glibc": "2.28"
+      },
+      "metadata": {
+        "kind": "apt-packages",
+        "url": "https://packages.microsoft.com/repos/code/dists/stable/main/binary-amd64/Packages",
+        "package": "code"
+      },
+      "latest_check": {
+        "kind": "vscode-update-api",
+        "url": "https://update.code.visualstudio.com/api/update/linux-x64/stable/latest",
+        "tar_sha256": "c1deb877948ed2fc6245ed022871e965c75111387ca7a379006008d5386e8255",
+        "tar_size_bytes": 364382913
+      },
+      "pin_note": "The update API reports productVersion 1.151.1 and commit 5333c1dd678257d8b3d71cbd683e0923ad2d3d0d; the same release's official tar.gz is 364,382,913 bytes with SHA-256 c1deb877948ed2fc6245ed022871e965c75111387ca7a379006008d5386e8255. The .deb is pinned here because the three apps then share one Debian-package staging form."
+    },
+    {
+      "id": "chrome",
+      "priority": 2,
+      "name": "Google Chrome stable",
+      "version": "159.0.8154.112-1",
+      "artifact": {
+        "kind": "deb",
+        "url": "https://dl.google.com/linux/chrome/deb/pool/main/g/google-chrome-stable/google-chrome-stable_159.0.8154.112-1_amd64.deb",
+        "version": "159.0.8154.112-1",
+        "size_bytes": 151773312,
+        "sha256": "41145cd1d7b45a1e6138cb5dd57af3ceadd500693c011638c9befc8be8cede84",
+        "installed_size_kib": 469732,
+        "min_glibc": "2.25"
+      },
+      "metadata": {
+        "kind": "apt-packages",
+        "url": "https://dl.google.com/linux/chrome/deb/dists/stable/main/binary-amd64/Packages",
+        "package": "google-chrome-stable"
+      },
+      "pin_note": "Google Chrome stable channel. The package also requires libvulkan1, libnss3, GTK 3 or 4, and xdg-utils; see the readiness matrix for the closure."
+    },
+    {
+      "id": "obs-studio",
+      "priority": 3,
+      "name": "OBS Studio",
+      "version": "32.2.2",
+      "artifact": {
+        "kind": "deb",
+        "url": "https://github.com/obsproject/obs-studio/releases/download/32.2.2/OBS-Studio-32.2.2-Ubuntu-24.04-x86_64.deb",
+        "version": "32.2.2",
+        "size_bytes": 134324516,
+        "sha256": "b6557ca2059287210332accc94c267094050489cffffc5c832e746e3a418dab0",
+        "installed_size_kib": 333869,
+        "min_glibc": "2.38"
+      },
+      "metadata": {
+        "kind": "github-release",
+        "url": "https://api.github.com/repos/obsproject/obs-studio/releases/tags/32.2.2",
+        "asset": "OBS-Studio-32.2.2-Ubuntu-24.04-x86_64.deb"
+      },
+      "pin_note": "32.2.2 is the last release with an Ubuntu 24.04 build. The current 33.0.3 release has Ubuntu 26.04 builds only and its control file requires libc6 (>= 2.43), which the current glibc 2.39 runtime cannot satisfy. Do not update this pin to 33.x without a newer glibc runtime."
+    }
+  ]
+}
