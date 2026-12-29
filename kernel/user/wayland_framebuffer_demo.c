@@ -4256,6 +4256,18 @@ static void render_window_menu(compositor_state_t *state,
     }
 }
 
+static os_fluent2_shell_overlay_style_t
+shell_overlay_style(const compositor_state_t *state) {
+    if (state && state->dwm_theme == OS_DESKTOP_DWM_FLUENT2)
+        return os_fluent2_shell_overlay_style(state->dwm_dark,
+                                              state->desktop_accent);
+    /* Non-Fluent themes keep the previous fixed dark overlay colours. */
+    os_fluent2_shell_overlay_style_t legacy =
+        os_fluent2_shell_overlay_style(1, OS_DESKTOP_ACCENT_BLUE);
+    legacy.selection = 0xff385a78U;
+    return legacy;
+}
+
 static void render_task_switcher(compositor_state_t *state,
                                  uint32_t width, uint32_t height) {
     surface_state_t *windows[WL_DEMO_MAX_SURFACES];
@@ -4275,6 +4287,17 @@ static void render_task_switcher(compositor_state_t *state,
         return;
     count = window_cycle_collect(state, windows);
     if (!count) return;
+
+    int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    os_fluent2_shell_overlay_style_t overlay = shell_overlay_style(state);
+    if (fluent2 && !state->dwm_dark) {
+        static int task_switcher_light_reported;
+        if (!task_switcher_light_reported) {
+            puts("Fluent 2 task switcher light palette applied");
+            fflush(stdout);
+            task_switcher_light_reported = 1;
+        }
+    }
 
     panel_width = width >= 560U ? 520U : width - 24U;
     if (panel_width < 96U) panel_width = width;
@@ -4303,16 +4326,18 @@ static void render_task_switcher(compositor_state_t *state,
     uint32_t max_first = count - visible;
     if (first > max_first) first = max_first;
 
-    dock_fill_rect(state, width, height, (int64_t)x + 3,
-                   (int64_t)y + 3, panel_width, panel_height,
-                   0xff080b10U);
+    /* Keep the square legacy geometry; the light shadow is translucent while
+     * the dark/non-Fluent shadow stays opaque and produces the same pixels. */
+    dock_blend_round_rect(state, width, height, (int64_t)x + 3,
+                          (int64_t)y + 3, panel_width, panel_height, 0U,
+                          overlay.shadow);
     dock_fill_rect(state, width, height, x, y, panel_width, panel_height,
-                   0xff718196U);
+                   overlay.border);
     dock_fill_rect(state, width, height, (int64_t)x + 1,
                    (int64_t)y + 1, panel_width - 2U, panel_height - 2U,
-                   0xff1c232dU);
+                   overlay.fill);
     dock_draw_text(state, width, height, "SWITCH WINDOW", x + 12U,
-                   y + 8U, panel_width - 24U, 0xffa9c8dfU);
+                   y + 8U, panel_width - 24U, overlay.header_text);
 
     for (uint32_t row = 0; row < visible; ++row) {
         surface_state_t *window = windows[first + row];
@@ -4321,7 +4346,7 @@ static void render_task_switcher(compositor_state_t *state,
         if (active)
             dock_fill_rect(state, width, height, (int64_t)x + 4,
                            row_y, panel_width - 8U, row_height,
-                           0xff385a78U);
+                           overlay.selection);
         const os_builtin_app_entry_v1_t *application =
             desktop_app_by_entry_id(window->app_entry_id);
         const char *label = application ? application->display_name :
@@ -4331,8 +4356,9 @@ static void render_task_switcher(compositor_state_t *state,
             ? (row_height - 7U) / 2U : 0U);
         dock_draw_text(state, width, height, label, x + 12U, text_y,
                        panel_width - 24U,
-                       active ? 0xffffffffU : window->minimized
-                           ? 0xff838d99U : 0xffd1dbe6U);
+                       active ? overlay.selection_text
+                              : window->minimized ? overlay.item_muted
+                                                  : overlay.item_text);
     }
 }
 
@@ -4343,6 +4369,16 @@ static void render_keyboard_interaction_hint(compositor_state_t *state,
                    !state->wm_keyboard_resize_surface) || width < 32U ||
         height < 48U)
         return;
+    int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    os_fluent2_shell_overlay_style_t overlay = shell_overlay_style(state);
+    if (fluent2 && !state->dwm_dark) {
+        static int keyboard_hint_light_reported;
+        if (!keyboard_hint_light_reported) {
+            puts("Fluent 2 keyboard hint light palette applied");
+            fflush(stdout);
+            keyboard_hint_light_reported = 1;
+        }
+    }
     const char *hint = state->split_is_keyboard
         ? "RESIZE SPLIT  LEFT RIGHT  ENTER DONE  ESC CANCEL"
         : state->wm_keyboard_resize_surface ? "RESIZE WINDOW  ARROWS  ENTER DONE  ESC CANCEL"
@@ -4350,14 +4386,14 @@ static void render_keyboard_interaction_hint(compositor_state_t *state,
     uint32_t panel_width = width >= 384U ? 368U : width - 16U;
     uint32_t x = (width - panel_width) / 2U;
     uint32_t y = 12U;
-    dock_fill_rect(state, width, height, x + 2U, y + 2U,
-                   panel_width, 24U, 0xff080b10U);
+    dock_blend_round_rect(state, width, height, x + 2U, y + 2U,
+                          panel_width, 24U, 0U, overlay.shadow);
     dock_fill_rect(state, width, height, x, y,
-                   panel_width, 24U, 0xff718196U);
+                   panel_width, 24U, overlay.border);
     dock_fill_rect(state, width, height, x + 1U, y + 1U,
-                   panel_width - 2U, 22U, 0xff1c232dU);
+                   panel_width - 2U, 22U, overlay.fill);
     dock_draw_text(state, width, height, hint, x + 8U, y + 8U,
-                   panel_width - 16U, 0xffedf4fbU);
+                   panel_width - 16U, overlay.hint_text);
 }
 
 static int window_uses_server_decoration(const surface_state_t *surface) {

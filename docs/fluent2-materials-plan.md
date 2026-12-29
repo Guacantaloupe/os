@@ -12,8 +12,10 @@ is the code reviewed below.
 > Acrylic path. The desktop context menu and window actions menu now also
 > resolve their light/dark Acrylic tint, shadow, stroke, text and accent hover
 > rows through `kernel/user/fluent2_shell.h`, with host coverage in
-> `tests/fluent2_shell_test.c`. Low-resolution blur caching, wider material
-> tests, the window switcher/keyboard hint and the remaining flyouts remain open.
+> `tests/fluent2_shell_test.c`. The window switcher and keyboard interaction
+> hint now use the same shell resolver for light/dark overlays. Low-resolution
+> blur caching, wider material tests, the notification banner, Dock group
+> selector, window snap picker and the remaining flyouts remain open.
 
 This is a read-only audit and design document. It proposes code changes; it
 does not implement them, and no QEMU or host test was run for this audit.

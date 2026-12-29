@@ -11,6 +11,11 @@
   - `build/fluent2-shell-controls-test.log`
   - `build/fluent2-shell-build.log`
 
+> Follow-up: the shared host test now also covers the opaque shell overlays
+> (task switcher and keyboard interaction hint); see
+> [fluent2-shell-overlays-light.md](fluent2-shell-overlays-light.md). The menu
+> behavior described here is unchanged.
+
 ## Why this gap
 
 The design docs listed light mode for the compositor's desktop context menu
@@ -72,8 +77,10 @@ Built x86_64 system input method service: build/os-wayland-input-method.elf
 - The dark window actions menu hover row now follows the shell accent
   selection and on-selected text, matching the desktop context menu; this is
   an intentional unification, not a new material path.
-- Other shell overlays still use the dark shell palette: the window switcher
-  (`render_task_switcher`) and the keyboard move/resize hint
-  (`render_keyboard_interaction_hint`).
+- At the time of this slice, other shell overlays still used the dark shell
+  palette: the window switcher (`render_task_switcher`) and keyboard
+  move/resize hint (`render_keyboard_interaction_hint`). They were migrated
+  later, in
+  [fluent2-shell-overlays-light.md](fluent2-shell-overlays-light.md).
 - This does not complete Fluent 2 shell surfaces, app propagation or
   third-party app integration.
