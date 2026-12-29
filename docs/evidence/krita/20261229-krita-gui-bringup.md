@@ -103,6 +103,50 @@ Logs:
 - `build/round71-krita-gui-slow-init.log`
 - The spin-stall log from the earlier run was not archived separately.
 
+## QMP screen-capture verification
+
+Because the embedded-Python Qt timer did not fire while Krita was still
+initializing, a QMP monitor was added to the WSL runner
+(`-qmp unix:/tmp/os-krita-qmp.sock,server=on,wait=off`).  The helpers
+`tests/qmp-screendump.py` and `tests/qmp-sendkey.py` capture the guest display
+and inject keyboard input.
+
+The screendump mechanism was validated against the compositor desktop/Welcome
+window (`build/qmp-test.png`, 1280x800; also `qmp-krita-05m.png` through
+`qmp-krita-47m.png`).  During the Krita GUI runs, screenshots at 5, 10, 15, 20,
+25, 31, 37, 42 and 47 minutes all showed only the OS desktop and Welcome
+window; no Krita window had been mapped.  A `--canvasonly` run was followed to
+57 minutes with the same result (`qmp-canvasonly-05m.png` through
+`qmp-canvasonly-57m.png`).
+
+QMP HMP `sendkey alt-f4` did not close the Welcome window; the OS compositor
+did not act on that key combination, so this was not used as a window-list
+probe.
+
+## Startup-reduction experiments
+
+The following were tried to make the GUI reach its event loop inside the TCG
+budget:
+
+- `--canvasonly` (skips the normal docker/QML layout): still only reached the
+  QML initialization stage and had no window at 57 minutes.
+- `QT_QUICK_BACKEND=software` (validated on the host; the host Krita window
+  still reports `MainWindow#1`, active view and `Unnamed` 640x480): no OS
+  window appeared within the observed 21–23 minute runs; the QML stage was not
+  demonstrated to be faster.
+- `QML_DISABLE_DISK_CACHE=1` plus removing the host-generated `qmlcache`: no
+  window within 28 minutes in the no-Python run.  The host qmlcache (42 files)
+  did not appear to gain new guest entries during the runs.
+- Temporarily renaming `kritapykrita.so` to disable the GUI Python plugin
+  manager: no window within 28 minutes.  The plugin and qmlcache were restored
+  after the experiment; the headless kritarunner Python path was never
+  affected.
+
+A recurring QML message pair (`SliderSpinBoxManipulator`,
+`SliderSpinBoxContentItem`) appeared after the Python interpreter started, but
+the host shows those same warnings and proceeds to a window immediately.
+No conclusive QML error was found.
+
 ## Current status
 
 - Krita headless GPU/PNG probe: **PASS**.
@@ -111,18 +155,21 @@ Logs:
   fractional-scale fix.
 - Krita GUI OS window/input acceptance: **not yet**; initialization is too
   slow/blocked under the current TCG configuration.
-- Krita GUI resource preload and `--canvasonly`/`offscreen` variants, plus
-  QMP screenshot detection, remain next options.
+- QMP screen capture works and proves no Krita window is mapped through the
+  observed 28–57 minute runs under all tried startup variants.
+- A long run beyond the tool job budget has not been achieved; `/dev/kvm` is
+  absent and simple detached WSL/scheduled-task starts did not survive.
 
 ## Next work
 
-1. Make the OS GUI probe reachable in a practical time: try
-   `--canvasonly`, disable heavy python/plugin startup during the probe, and
-   add a watchdog thread in sitecustomize that reports/terminates.
+1. Diagnose the GUI initialization stall directly: add periodic user-RIP /
+   task-state sampling for Krita threads (or use a kernel diagnostic) and
+   symbolize the hot addresses in the Krita/Qt libraries.
 2. Determine whether the GUI is hit by the Linux process-lock stall; if it
-   recurs, use the new owner diagnostics to identify and fix the holder.
-3. Use QMP screen capture or the compositor's window catalog to verify a Krita
-   window even while the Python timer is blocked.
+   recurs, use the owner diagnostics to identify and fix the holder.
+3. Make a GUI run survive beyond one hour (scheduled/background launch with a
+   valid display path) and let QML/Qt initialization finish; this is needed to
+   distinguish extreme slowness from a permanent stall.
 4. Consider a faster virtualisation path (WHPX/KVM where available) for GUI
    acceptance; TCG startup time is currently the dominant obstacle.
 5. Add Krita to the app catalog once a real GUI window/input path is accepted.

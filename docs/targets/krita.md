@@ -158,11 +158,12 @@ caused by the missing shared-mime-info database; staging
 
 ## GUI bring-up
 
-A `-Gui` launcher mode runs `krita --nosplash --new-image RGBA,U8,800,600` and
-uses `/data/krita/probes/sitecustomize.py` to report the visible windows,
-active view/document and Krita main window from the embedded Python
-interpreter, then quit.  The host GUI probe passes with `MainWindow#1`
-1280x800, `KRITA_GUI_ACTIVE True` and `Unnamed` 640x480.
+A `-Gui` launcher mode runs
+`krita --nosplash --new-image RGBA,U8,800,600` and uses
+`/data/krita/probes/sitecustomize.py` to report the visible windows, active
+view/document and Krita main window from the embedded Python interpreter, then
+quit.  The host GUI probe passes with `MainWindow#1` 1280x800,
+`KRITA_GUI_ACTIVE True` and `Unnamed` 640x480.
 
 The first OS GUI attempt failed with a Wayland fractional-scale lifetime error:
 the compositor destroyed the `wp_fractional_scale_v1` resource inside the
@@ -173,12 +174,16 @@ it alive until the client destroy request.  After this fix the GUI connection
 no longer reports `invalid object 36`.
 
 The OS GUI still does not reach the main event loop/window report in the
-observed TCG budget: sitecustomize armed after about 25–35 minutes, but the Qt
-timer did not fire by about 45–51 minutes.  Pre-staging the host GUI resource
-tree did not make it reach the event loop within the same budget.  A
-process->lock spin stall was observed in one earlier long run; temporary
-spinlock owner diagnostics were added, but the latest run did not reproduce
-it.  Details and logs are in the
+observed TCG budget: sitecustomize armed after about 20–35 minutes, QML
+`SliderSpinBoxManipulator` messages appeared around 25 minutes in some runs,
+but no Krita window was mapped by 45–57 minutes.  A QMP monitor was added and
+validated with `tests/qmp-screendump.py`; screen dumps at 5–57 minutes only
+showed the OS desktop/Welcome window.  Pre-staging the host GUI resource tree,
+`--canvasonly`, software Qt Quick, disabling the GUI Python plugin manager,
+and disabling the host QML cache did not produce a window within the observed
+budget.  A process->lock spin stall was observed in one earlier long run;
+temporary spinlock owner diagnostics were added, but the latest runs did not
+reproduce it.  Details, logs and images are in the
 [GUI bring-up record](../evidence/krita/20261229-krita-gui-bringup.md).
 
 The remaining OS blockers are:
@@ -187,18 +192,20 @@ The remaining OS blockers are:
   app-catalog integration.  The headless and host GUI probes are not OS GUI
   acceptance.
 - **Startup time**: the complete headless probe needed about 11 minutes in the
-  latest run under TCG; the GUI has not reached its event loop within about 45
-  minutes.  The host completes the GUI probe in seconds.
+  latest run under TCG; the GUI has not shown a window within about 57 minutes.
+  The host completes the GUI probe in seconds.
 
 ## Next work
 
-1. Make OS Krita GUI startup practical: try `--canvasonly`, reduce startup
-   plugin/resource work for the probe, add a sitecustomize watchdog, and use
-   QMP screen capture to detect a window independently of the blocked Qt timer.
+1. Diagnose the GUI initialization stall directly: sample Krita thread
+   user-RIP/task state periodically and symbolize hot addresses in the
+   Krita/Qt libraries.
 2. Reproduce and fix the Linux process-lock stall if it recurs; use the new
    spinlock owner diagnostics to identify the holder.
-3. Integrate Krita with the Desktop Session app catalog and a data-disk launcher.
-4. Consider a faster virtualisation path (WHPX/KVM where available) for GUI
+3. Make a GUI run survive beyond one hour and let QML/Qt initialization finish
+   to distinguish extreme slowness from a permanent stall.
+4. Integrate Krita with the Desktop Session app catalog and a data-disk launcher.
+5. Consider a faster virtualisation path (WHPX/KVM where available) for GUI
    acceptance; TCG startup is the current dominant obstacle.
 
 Krita completion, VLC, OBS, Chrome, VS Code, Windows Blender, complete Fluent 2,
