@@ -2,13 +2,13 @@
 
 ## Status
 
-**GPU context PASS; Krita export FAIL.**  The official Krita 6.0.5 AppImage
-starts under the OS Wayland compositor, and its own OpenGL probe and Python
-probe both run.  The guest probe reports `virgl (D3D12 (NVIDIA GeForce RTX 4060
-Laptop GPU))`, desktop GL 4.2 Compatibility, GLSL 4.20, and a valid QImage PNG
-write.  Krita's own `document.exportImage()` returns False for PNG and JPEG.
-The latest record is
-[the 6.0.5 OS validation](../evidence/krita/20261229-krita-605-os-gpu.md).
+**Headless GPU context and PNG export PASS; GUI not yet.**  The official Krita
+6.0.5 AppImage starts under the OS Wayland compositor, and its kritarunner
+probe reports `virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))`, desktop GL
+4.2 Compatibility, GLSL 4.20, and a successful Krita PNG export.  The launcher
+returns `linux-krita: krita-probe PASS` with a 2326-byte PNG.  A GUI window,
+canvas/input acceptance and app-catalog integration remain open.  The latest
+record is [the 6.0.5 OS validation](../evidence/krita/20261229-krita-605-os-gpu.md).
 
 Krita 6.0.5 is the current Wayland-capable baseline.  Krita 6.0.4 was only a
 bring-up step; see [the earlier record](../evidence/krita/20261228-krita-host-probe.md).
@@ -73,6 +73,10 @@ the Blender runtime plus Krita 6.0.5:
 - `/data/fonts` — fontconfig and DejaVu fonts, with `fontconfig` pointed at
   `/data/fonts/fonts.conf`;
 - `/data/locale/C.utf8` — UTF-8 locale data for Qt;
+- `/data/krita/usr/share/mime` — shared-mime-info database copied into the
+  AppImage tree.  This is required for Krita's `exportImage`-style export
+  filters; without it the OS exported PNG/JPEG both failed while Qt
+  `QImage.save()` still worked;
 - `/data/users/krita` — home/config/cache/share/run/tmp, preseeded on the host
   with the 6.0.5 `kritarunner` resource cache (about 81 MB).  The config
   directory contains `kritarc`, `kritarunnerrc`, and `kritadisplayrc` with
@@ -108,7 +112,8 @@ No Blender GL 4.3-version override is applied to Krita.
 
 ## OS results
 
-Krita 6.0.5 reaches the kritarunner script and prints:
+Krita 6.0.5 reaches the kritarunner script, creates a virgl context, exports PNG
+and the launcher reports PASS:
 
 ```text
 KRITA_PROBE_VERSION 6.0.5 (git b765073)
@@ -120,42 +125,40 @@ KRITA_GL_GLSL 4.20
 KRITA_UID 0 0
 KRITA_WRITE_FILE True
 KRITA_QIMAGE_SAVE True
-KRITA_EXPORT False /data/users/krita/krita_probe.png
-KRITA_EXPORT_JPG False /data/users/krita/krita_probe.jpg
+KRITA_EXPORT True /data/users/krita/krita_probe.png
 KRITA_PROBE_DONE
-KRITA_PROBE_RESULT False
-linux-krita: kritarunner exit status 1
+KRITA_PROBE_RESULT True
+linux-krita: kritarunner exit status 0
+linux-krita: probe PNG bytes=2326
+linux-krita: krita-probe PASS
 ```
 
 `QEGLPlatformContext: Failed to create context: 3009` appears during a 10-bit
 format probe and is followed by a successful 8-bit desktop virgl context.  The
-GPU stack is therefore reachable from Krita.
+GPU stack is therefore reachable from Krita.  The earlier failed-export run was
+caused by the missing shared-mime-info database; staging
+`/data/krita/usr/share/mime` fixed Krita's export filters while Qt
+`QImage.save()` had already worked.
 
 The remaining OS blockers are:
 
-- **Krita export**: Krita's `document.exportImage()` fails for PNG and JPEG,
-  although `/data` is writable, the process is UID 0, ordinary file writes
-  succeed, and Qt's independent `QImage.save()` writes a PNG.  This is a Krita
-  export-path/plugin issue, not a filesystem or Qt image-codec failure.
-- **Startup time**: reaching the Python probe takes about 9 minutes and the
-  complete probe about 19 minutes under TCG.  The host completes the same probe
-  in about one minute cold / a few seconds with a preseeded cache.
+- **GUI**: no accepted Krita window, canvas rendering, input, KRA save path, or
+  app-catalog integration.  The headless probe is not a GUI acceptance.
+- **Startup time**: the complete headless probe needed about 15 minutes under
+  TCG; the host completes the same probe in about one minute cold / a few
+  seconds with a preseeded cache.
 - **gmic plugin mmap**: `/data/krita/usr/lib/kritaplugins/krita_gmic_qt.so`
   (94 MB) returns `EINVAL` from the OS VFS mmap path; Krita skips the optional
   plugin and continues.
-- No Krita GUI window, input, KRA save, or app-catalog integration has been
-  accepted yet.
 
 ## Next work
 
-1. Diagnose Krita `document.exportImage()` failure by trying `document.saveAs` to
-   KRA, a GUI document export, and Krita export plugins; do not change Qt/filesystem
-   assumptions that are already proven.
-2. Add a Krita GUI launcher and verify window creation, canvas rendering, and
-   input in the OS.
+1. Add a Krita GUI launcher and verify window creation, canvas rendering,
+   document export from the GUI, and input in the OS.
+2. Integrate Krita with the Desktop Session app catalog and a data-disk launcher.
 3. Investigate the VFS large-file mmap `EINVAL` affecting the gmic plugin.
-4. Integrate Krita with the Desktop Session app catalog and a data-disk launcher.
-5. Continue reducing the TCG startup time where practical.
+4. Improve startup/progress reporting under TCG and consider a KVM-capable host
+   if one becomes available.
 
 Krita completion, VLC, OBS, Chrome, VS Code, Windows Blender, complete Fluent 2,
 GPU resource reclamation and clean GL 4.3 remain open.
