@@ -7,6 +7,7 @@ $linker = Join-Path $llvm 'ld.lld.exe'
 $objcopy = Join-Path $llvm 'llvm-objcopy.exe'
 $archiver = Join-Path $llvm 'llvm-ar.exe'
 $aarch64CherryUsbEnabled = $env:OS_AARCH64_CHERRYUSB -ne '0'
+$aarch64VirtioInputEnabled = $env:OS_AARCH64_VIRTIO_INPUT -eq '1'
 $windowsStageWorkspaceRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 $windowsNativeStageRoot = [IO.Path]::GetFullPath(
     'build/windows-native-drivers-x86_64')
@@ -573,6 +574,10 @@ if ($LASTEXITCODE) { exit $LASTEXITCODE }
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
 & 'scripts/build-cherryusb-ring3.ps1' -Architecture 'aarch64'
 if ($LASTEXITCODE) { exit $LASTEXITCODE }
+if ($aarch64VirtioInputEnabled) {
+    & 'scripts/build-virtio-input-driver.ps1' -Architecture 'aarch64'
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+}
 
 $sources = @(
     'kernel/src/main_aarch64.c', 'kernel/src/app_manager.c',
@@ -759,6 +764,12 @@ Copy-Item 'build/cherryusb-ring3-aarch64/driver-cherryusb-host.elf' `
     'esp_aarch64/driver-cherryusb-host-aarch64.elf' -Force
 Copy-Item 'build/aarch64/driver-cherryusb-host.manifest' `
     'esp_aarch64/driver-cherryusb-host-aarch64.manifest' -Force
+if ($aarch64VirtioInputEnabled) {
+    Copy-Item 'build/virtio-input-aarch64/virtio-input-pointer.elf' `
+        'esp_aarch64/driver-virtio-input-pointer.elf' -Force
+    Copy-Item 'build/virtio-input-aarch64/virtio-input-pointer.manifest' `
+        'esp_aarch64/driver-virtio-input-pointer.manifest' -Force
+}
 $aarch64BaseLimineConfig = 'build/aarch64/limine-aarch64-osapps.conf'
 & node 'scripts/make-osapp-limine-template.js' `
     'bootloader/limine-aarch64.conf' $appSetPath $aarch64BaseLimineConfig
@@ -806,6 +817,16 @@ if ($aarch64CherryUsbEnabled) {
     }
     $configText += "`nmodule_path: boot():/driver-cherryusb-host-aarch64.elf`nmodule_string: driver:cherryusb-host-aarch64`n"
     $configText += "module_path: boot():/driver-cherryusb-host-aarch64.manifest`nmodule_string: manifest:driver:cherryusb-host-aarch64`n"
+    [IO.File]::WriteAllText($limineConfigInput, $configText,
+        [Text.UTF8Encoding]::new($false))
+}
+if ($aarch64VirtioInputEnabled) {
+    if ($limineConfigInput -eq $aarch64BaseLimineConfig) {
+        $limineConfigInput = 'build/aarch64/limine-aarch64-virtio-input.conf'
+        $configText = [IO.File]::ReadAllText($aarch64BaseLimineConfig)
+    }
+    $configText += "`nmodule_path: boot():/driver-virtio-input-pointer.elf`nmodule_string: driver:virtio-input-pointer-aarch64`n"
+    $configText += "module_path: boot():/driver-virtio-input-pointer.manifest`nmodule_string: manifest:driver:virtio-input-pointer-aarch64`n"
     [IO.File]::WriteAllText($limineConfigInput, $configText,
         [Text.UTF8Encoding]::new($false))
 }

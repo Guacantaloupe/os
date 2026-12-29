@@ -1,5 +1,6 @@
 param(
-    [switch]$VirtioSound
+    [switch]$VirtioSound,
+    [switch]$VirtioInput
 )
 
 $ErrorActionPreference = 'Stop'
@@ -146,6 +147,22 @@ if ($VirtioSound) {
 '@
     $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + `
         $virtioSoundModuleText.Trim()
+}
+if ($VirtioInput) {
+    & 'scripts/build-virtio-input-driver.ps1' -Architecture x86_64
+    if ($LASTEXITCODE) { exit $LASTEXITCODE }
+    if ($baseLimineConfig -match '(?m)^\s*module_string:\s*driver:virtio-input-pointer-x86_64\s*$' -or
+        $baseLimineConfig -match '(?m)^\s*module_string:\s*manifest:driver:virtio-input-pointer-x86_64\s*$') {
+        throw 'VirtIO-input Limine module tags are already present in the base config.'
+    }
+    $virtioInputModuleText = @'
+    module_path: boot():/driver-virtio-input-pointer.elf
+    module_string: driver:virtio-input-pointer-x86_64
+    module_path: boot():/driver-virtio-input-pointer.manifest
+    module_string: manifest:driver:virtio-input-pointer-x86_64
+'@
+    $baseLimineConfig = $baseLimineConfig.TrimEnd() + "`n" + `
+        $virtioInputModuleText.Trim()
 }
 $firmwareIds = [System.Collections.Generic.HashSet[uint32]]::new()
 foreach ($firmwareTag in [regex]::Matches(
@@ -1964,6 +1981,12 @@ if ($VirtioSound) {
         'esp/driver-virtio-sound-output.elf' -Force
     Copy-Item 'build/virtio-sound-x86_64/virtio-sound-output.manifest' `
         'esp/driver-virtio-sound-output.manifest' -Force
+}
+if ($VirtioInput) {
+    Copy-Item 'build/virtio-input-x86_64/virtio-input-pointer.elf' `
+        'esp/driver-virtio-input-pointer.elf' -Force
+    Copy-Item 'build/virtio-input-x86_64/virtio-input-pointer.manifest' `
+        'esp/driver-virtio-input-pointer.manifest' -Force
 }
 if ($i915Staging) {
     Copy-Item -LiteralPath (Join-Path $i915StageDirectory $i915Staging.runner_file) `

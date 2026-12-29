@@ -495,7 +495,10 @@ static int manifest_validate(const driver_manifest_t *manifest) {
                  resource->arg1 == DRIVER_PCI_MATCH_ANY_ID &&
                  resource->arg2 == DRIVER_PCI_MATCH_ANY_CLASS) ||
                 ((resource->rights & CAP_INPUT) &&
-                 resource->arg2 != 0x0C0320U)) return -1;
+                 !(resource->arg2 == 0x0C0320U ||
+                   (resource->arg0 == 0x1AF4U &&
+                    resource->arg1 == 0x1052U &&
+                    resource->arg2 == 0x090200U)))) return -1;
             break;
         case DRIVER_RESOURCE_PCI_MATCH_SUBSYSTEM:
             if (!(resource->rights & CAP_READ) || resource->reserved ||

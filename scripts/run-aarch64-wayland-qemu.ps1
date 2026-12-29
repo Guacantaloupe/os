@@ -486,15 +486,28 @@ function Send-Aarch64QmpUsbMouseTap([int]$port) {
         @{ type = 'rel'; data = @{ axis = 'x'; value = 96 } }
         @{ type = 'rel'; data = @{ axis = 'y'; value = -96 } }
     ) 'usb-hid-mouse-motion'
-    Start-Sleep -Milliseconds 250
-    Send-Aarch64QmpEvents $port @(
-        @{ type = 'btn'; data = @{ button = 'left'; down = $true } }
-    ) 'usb-hid-mouse-down'
-    Start-Sleep -Milliseconds 500
-    Send-Aarch64QmpEvents $port @(
-        @{ type = 'btn'; data = @{ button = 'left'; down = $false } }
-    ) 'usb-hid-mouse-up'
-    Write-Output 'QMP injected relative motion and a left click through the AArch64 USB mouse.'
+    Start-Sleep -Milliseconds 300
+    foreach ($button in @('left', 'right', 'middle', 'side', 'extra')) {
+        Send-Aarch64QmpEvents $port @(
+            @{ type = 'btn'; data = @{ button = $button; down = $true } }
+        ) "usb-hid-mouse-$button-down"
+        Start-Sleep -Milliseconds 180
+        Send-Aarch64QmpEvents $port @(
+            @{ type = 'btn'; data = @{ button = $button; down = $false } }
+        ) "usb-hid-mouse-$button-up"
+        Start-Sleep -Milliseconds 140
+    }
+    foreach ($wheel in @('wheel-up', 'wheel-down')) {
+        Send-Aarch64QmpEvents $port @(
+            @{ type = 'btn'; data = @{ button = $wheel; down = $true } }
+        ) "usb-hid-mouse-$wheel-down"
+        Start-Sleep -Milliseconds 160
+        Send-Aarch64QmpEvents $port @(
+            @{ type = 'btn'; data = @{ button = $wheel; down = $false } }
+        ) "usb-hid-mouse-$wheel-up"
+        Start-Sleep -Milliseconds 160
+    }
+    Write-Output 'QMP injected motion, left/right/middle/side/extra clicks, and wheel up/down through the AArch64 USB mouse.'
 }
 function Send-AuxSerialMouseSmoke([int]$port) {
     $client = [Net.Sockets.TcpClient]::new()
@@ -966,7 +979,9 @@ try {
         $usbHidMouseEventDelivered = $text.Contains(
             'CherryUSB HID mouse input event delivered')
         $usbHidMousePassed = $text.Contains(
-            'Wayland AArch64 USB mouse enter/motion/click PASS')
+            'Wayland AArch64 USB mouse enter/motion/click PASS') -and
+            $text.Contains(
+            'Wayland AArch64 USB mouse 5-button/vertical-wheel PASS')
         $waylandPassed = $text.Contains('Wayland compositor/client PASS:') -and
             $text.Contains('Wayland xdg_wm_base ping/pong and unresponsive timeout PASS') -and
             $text.Contains('Wayland xdg v7 constrained edges + suspended PASS') -and
@@ -1425,6 +1440,7 @@ try {
             $composeInjected = $true
         }
         if ($RequireUsbHid -and -not $usbHidMouseInjected -and
+            $usbHidMouseReady -and
             $text.Contains('Wayland AArch64 USB mouse smoke ready')) {
             Send-Aarch64QmpUsbMouseTap $qmpPort
             $usbHidMouseInjected = $true
@@ -1793,7 +1809,7 @@ try {
         throw "AArch64 acceptance failed or timed out (CPUs=$CpuCount, SMP=$smpOnlinePassed, Wayland=$waylandPassed, WelcomeResizeInjected=$welcomeResizeInjected, WelcomeResize=$welcomeResizePassed, WindowMenuInjected=$windowMenuInjected, WindowMenuMaximize=$windowMenuMaximizePassed, WindowMenuRestoreInjected=$windowMenuRestoreInjected, WindowMenuMinimizeInjected=$windowMenuMinimizeInjected, WindowMenuDockRestoreInjected=$windowMenuDockRestoreInjected, WindowMenuDockRestore=$windowMenuDockRestorePassed, WindowMenu=$windowMenuPassed, KeyboardMoveInjected=$keyboardMoveInjected, KeyboardMoveCancel=$keyboardMoveCancelPassed, KeyboardMoveCommit=$keyboardMoveCommitPassed, KeyboardMove=$keyboardMovePassed, AltF10Injected=$altF10Injected, AltF10Maximize=$altF10MaximizePassed, AltF10Restore=$altF10RestorePassed, AltF10=$altF10Passed, AltTabInjected=$altTabInjected, AltTab=$altTabPassed, AltF4SwitcherInjected=$altF4SwitcherInjected, AltF4Injected=$altF4Injected, AltF4=$altF4Passed, Mesa=$mesaPassed, LinuxSmoke=$linuxSmokePassed, AppLaunch=$appLaunchPassed, DockKeyboardInjected=$dockLauncherKeyboardInjected, DockKeyboard=$dockLauncherKeyboardPassed, DockEscapeInjected=$dockLauncherEscapeInjected, DockEscape=$dockLauncherEscapePassed, SettingsWorkspaceInjected=$settingsWorkspaceInjected, SettingsWorkspace=$settingsWorkspacePassed, SettingsKeyboardLayout=$settingsKeyboardLayoutPassed, SettingsFocusSwitchInjected=$settingsFocusSwitchInjected, ProviderInputInjected=$clipboardExampleInputInjected, ClipboardCrossClient=$clipboardExampleCrossClientPassed, DockClipboardLaunchInjected=$clipboardDockLaunchInjected, DockClipboardActivation=$clipboardDockActivationPassed, KeyboardInjected=$keyboardInjected, Keyboard=$keyboardPassed, PointerInjected=$pointerInjected, Pointer=$pointerPassed, DnD=$dragDropPassed, Activation=$activationPassed, ClipboardSourceInjected=$clipboardSourceInjected, ClipboardFocusInjected=$clipboardFocusInjected, ClipboardRestoreInjected=$clipboardRestoreInjected, Clipboard=$clipboardPassed, PrimaryFocusInjected=$primarySelectionFocusInjected, PrimaryRestoreInjected=$primarySelectionRestoreInjected, PrimarySelection=$primarySelectionPassed, UsbHidMouseInjected=$usbHidMouseInjected, UsbHidMouseEventDelivered=$usbHidMouseEventDelivered, UsbHidMouse=$usbHidMousePassed, KernelFailed=$kernelFailed); inspect $log"
     }
     if ($RequireUsbHid) {
-        Write-Output "AArch64 USB HID keyboard and mouse-to-Wayland QEMU acceptance passed; serial log: $log"
+        Write-Output "AArch64 USB HID keyboard and five-button/vertical-wheel USB mouse-to-Wayland pointer QEMU acceptance passed; serial log: $log"
     } elseif ($AltF4Only) {
         Write-Output "AArch64 Wayland Alt+F4 close/focus-restore QEMU acceptance passed; serial log: $log"
     } elseif ($AltTabOnly) {

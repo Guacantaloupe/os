@@ -3058,6 +3058,18 @@ void kmain(void) {
         &wayland_session_size);
     int wayland_demo_rc = wayland_session_rc == 0 ? -1 : boot_module_find(
         "user:os-wayland-demo", &wayland_demo_image, &wayland_demo_size);
+    const char *wayland_usb_hid_smoke_image = 0;
+    uint64_t wayland_usb_hid_smoke_size = 0;
+    int wayland_usb_hid_smoke_mode = wayland_session_rc != 0 &&
+        wayland_demo_rc == 0 && boot_module_find(
+            "user:os-wayland-usb-hid-smoke", &wayland_usb_hid_smoke_image,
+            &wayland_usb_hid_smoke_size) == 0;
+    const char *wayland_pointer_smoke_image = 0;
+    uint64_t wayland_pointer_smoke_size = 0;
+    int wayland_pointer_smoke_mode = wayland_session_rc != 0 &&
+        wayland_demo_rc == 0 && boot_module_find(
+            "user:os-wayland-pointer-smoke", &wayland_pointer_smoke_image,
+            &wayland_pointer_smoke_size) == 0;
     uint64_t wayland_demo_group = 0;
     endpoint_t *wayland_desktop_endpoint = 0;
     endpoint_t *wayland_app_manager_endpoint = 0;
@@ -3292,6 +3304,10 @@ void kmain(void) {
                 wayland_argv[wayland_argc++] = audio_output_endpoint_arg;
                 wayland_argv[wayland_argc++] = audio_memory_broker_arg;
             }
+        } else if (wayland_usb_hid_smoke_mode) {
+            wayland_argv[wayland_argc++] = "--usb-hid-smoke";
+        } else if (wayland_pointer_smoke_mode) {
+            wayland_argv[wayland_argc++] = "--pointer-smoke";
         }
         uint64_t pml4 = load_elf64_user_image_args(
             wayland_image, wayland_image_size, wayland_execfn,

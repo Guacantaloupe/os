@@ -342,7 +342,10 @@ static int manifest_resolve_devices(a64_manifest_state_t *state) {
                 pci_segment_config_read(0, bus, dev, fn, 0x2CU, 32U,
                                         &subsystem) != 0) return -1;
             if ((r->rights & CAP_INPUT) &&
-                ((class_register >> 8U) & 0xFFFFFFU) != 0x0C0320U)
+                !(((class_register >> 8U) & 0xFFFFFFU) == 0x0C0320U ||
+                  ((uint16_t)identity == 0x1AF4U &&
+                   (uint16_t)(identity >> 16) == 0x1052U &&
+                   ((class_register >> 8U) & 0xFFFFFFU) == 0x090200U)))
                 return -1;
             for (uint32_t j = 0; j < i; ++j) {
                 const driver_manifest_resource_t *previous =

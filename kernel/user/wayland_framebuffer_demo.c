@@ -1382,10 +1382,16 @@ typedef struct {
     uint32_t pointer_button_events;
     uint32_t pointer_left_press_events;
     uint32_t pointer_left_release_events;
+    uint32_t pointer_right_press_events;
+    uint32_t pointer_right_release_events;
+    uint32_t pointer_middle_press_events;
+    uint32_t pointer_middle_release_events;
     uint32_t pointer_side_press_events;
     uint32_t pointer_side_release_events;
     uint32_t pointer_extra_press_events;
     uint32_t pointer_extra_release_events;
+    uint32_t pointer_vertical_positive_events;
+    uint32_t pointer_vertical_negative_events;
     uint32_t pointer_button_serial;
     uint32_t pointer_frame_events;
     uint32_t pointer_axis_events;
@@ -29293,16 +29299,18 @@ static void pointer_button_event(void *data, struct wl_pointer *pointer,
                                  uint32_t serial, uint32_t time,
                                  uint32_t button, uint32_t state) {
     client_state_t *client = data;
-    if (button == 0x113U) {
-        if (state == WL_POINTER_BUTTON_STATE_PRESSED)
-            ++client->pointer_side_press_events;
-        else if (state == WL_POINTER_BUTTON_STATE_RELEASED)
-            ++client->pointer_side_release_events;
-    } else if (button == 0x114U) {
-        if (state == WL_POINTER_BUTTON_STATE_PRESSED)
-            ++client->pointer_extra_press_events;
-        else if (state == WL_POINTER_BUTTON_STATE_RELEASED)
-            ++client->pointer_extra_release_events;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        if (button == 0x110U) ++client->pointer_left_press_events;
+        else if (button == 0x111U) ++client->pointer_right_press_events;
+        else if (button == 0x112U) ++client->pointer_middle_press_events;
+        else if (button == 0x113U) ++client->pointer_side_press_events;
+        else if (button == 0x114U) ++client->pointer_extra_press_events;
+    } else if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+        if (button == 0x110U) ++client->pointer_left_release_events;
+        else if (button == 0x111U) ++client->pointer_right_release_events;
+        else if (button == 0x112U) ++client->pointer_middle_release_events;
+        else if (button == 0x113U) ++client->pointer_side_release_events;
+        else if (button == 0x114U) ++client->pointer_extra_release_events;
     }
     if (button == 0x110U && state == WL_POINTER_BUTTON_STATE_PRESSED) {
         ++client->pointer_button_events;
@@ -29390,6 +29398,11 @@ static void pointer_axis_value120_event(void *data, struct wl_pointer *pointer,
     if (axis == WL_POINTER_AXIS_HORIZONTAL_SCROLL) {
         ++state->pointer_horizontal_value120_events;
         state->pointer_horizontal_value120 = value120;
+    } else if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        if (value120 > 0)
+            ++state->pointer_vertical_positive_events;
+        else if (value120 < 0)
+            ++state->pointer_vertical_negative_events;
     }
     (void)pointer;
 }
@@ -30431,6 +30444,41 @@ cleanup:
     return result;
 }
 
+static int usb_mouse_smoke_complete(const client_state_t *client) {
+    return client->pointer_enter_events && client->pointer_motion_events &&
+        client->pointer_left_press_events &&
+        client->pointer_left_release_events &&
+        client->pointer_right_press_events &&
+        client->pointer_right_release_events &&
+        client->pointer_middle_press_events &&
+        client->pointer_middle_release_events &&
+        client->pointer_side_press_events &&
+        client->pointer_side_release_events &&
+        client->pointer_extra_press_events &&
+        client->pointer_extra_release_events &&
+        client->pointer_vertical_positive_events &&
+        client->pointer_vertical_negative_events;
+}
+
+/* QEMU's usb-mouse exposes a five-button HID mouse with a vertical wheel.
+ * Require the complete set so a boot-protocol-only fallback (no wheel or
+ * side buttons) cannot be mistaken for USB HID report-protocol delivery. */
+static int wait_for_usb_mouse_smoke(client_state_t *client) {
+    struct pollfd display_fd = {
+        .fd = wl_display_get_fd(client->display),
+        .events = POLLIN,
+    };
+    for (uint32_t elapsed = 0; elapsed < 15000U; elapsed += 100U) {
+        int ready = poll(&display_fd, 1, 100);
+        if (ready < 0) return -1;
+        if (ready > 0 && wl_display_dispatch(client->display) < 0)
+            return -1;
+        if (usb_mouse_smoke_complete(client))
+            return 0;
+    }
+    return -1;
+}
+
 #if defined(__x86_64__)
 static int wait_for_pointer_smoke(client_state_t *client) {
     struct pollfd display_fd = {
@@ -30977,15 +31025,24 @@ static void aarch64_pointer_button_event(
     void *data, struct wl_pointer *pointer, uint32_t serial, uint32_t time,
     uint32_t button, uint32_t state) {
     client_state_t *client = data;
+    if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        if (button == 0x110U) ++client->pointer_left_press_events;
+        else if (button == 0x111U) ++client->pointer_right_press_events;
+        else if (button == 0x112U) ++client->pointer_middle_press_events;
+        else if (button == 0x113U) ++client->pointer_side_press_events;
+        else if (button == 0x114U) ++client->pointer_extra_press_events;
+    } else if (state == WL_POINTER_BUTTON_STATE_RELEASED) {
+        if (button == 0x110U) ++client->pointer_left_release_events;
+        else if (button == 0x111U) ++client->pointer_right_release_events;
+        else if (button == 0x112U) ++client->pointer_middle_release_events;
+        else if (button == 0x113U) ++client->pointer_side_release_events;
+        else if (button == 0x114U) ++client->pointer_extra_release_events;
+    }
     if (button == 0x110U &&
         state == WL_POINTER_BUTTON_STATE_PRESSED) {
-        ++client->pointer_left_press_events;
         ++client->pointer_button_events;
         client->pointer_button_serial = serial;
     }
-    if (button == 0x110U &&
-        state == WL_POINTER_BUTTON_STATE_RELEASED)
-        ++client->pointer_left_release_events;
     (void)pointer; (void)time;
 }
 
@@ -31019,7 +31076,14 @@ static void aarch64_pointer_axis_discrete_event(
 static void aarch64_pointer_axis_value120_event(
     void *data, struct wl_pointer *pointer, uint32_t axis,
     int32_t value120) {
-    (void)data; (void)pointer; (void)axis; (void)value120;
+    client_state_t *client = data;
+    if (axis == WL_POINTER_AXIS_VERTICAL_SCROLL) {
+        if (value120 > 0)
+            ++client->pointer_vertical_positive_events;
+        else if (value120 < 0)
+            ++client->pointer_vertical_negative_events;
+    }
+    (void)pointer;
 }
 
 static const struct wl_pointer_listener aarch64_pointer_listener = {
@@ -33360,6 +33424,7 @@ static int run_client(compositor_state_t *compositor, int input_smoke,
     (void)pointer_smoke;
 #endif
 #if defined(__x86_64__)
+    if (!usb_hid_smoke) {
     printf("Wayland pointer cursor setup begin\n");
     fflush(stdout);
     cursor_surface = wl_compositor_create_surface(client.compositor);
@@ -33709,6 +33774,35 @@ static int run_client(compositor_state_t *compositor, int input_smoke,
     }
     printf("Wayland XKB lock modifiers and Num Lock/Shift keypad text PASS\n");
     fflush(stdout);
+    } else {
+        if (!(client.seat_capabilities & WL_SEAT_CAPABILITY_POINTER)) {
+            printf("Wayland x86_64 USB mouse seat has no pointer capability: capabilities=%x\n",
+                   client.seat_capabilities);
+            goto cleanup;
+        }
+        puts("Wayland x86_64 USB mouse smoke ready");
+        fflush(stdout);
+        if (wait_for_usb_mouse_smoke(&client) != 0) {
+            printf("Wayland x86_64 USB mouse delivery failed: enter=%u motion=%u left=%u/%u right=%u/%u middle=%u/%u side=%u/%u extra=%u/%u wheel-pos=%u wheel-neg=%u\n",
+                   client.pointer_enter_events,
+                   client.pointer_motion_events,
+                   client.pointer_left_press_events,
+                   client.pointer_left_release_events,
+                   client.pointer_right_press_events,
+                   client.pointer_right_release_events,
+                   client.pointer_middle_press_events,
+                   client.pointer_middle_release_events,
+                   client.pointer_side_press_events,
+                   client.pointer_side_release_events,
+                   client.pointer_extra_press_events,
+                   client.pointer_extra_release_events,
+                   client.pointer_vertical_positive_events,
+                   client.pointer_vertical_negative_events);
+            goto cleanup;
+        }
+        puts("Wayland x86_64 USB mouse enter/motion/click PASS");
+        puts("Wayland x86_64 USB mouse 5-button/vertical-wheel PASS");
+    }
 #endif
 #if defined(__aarch64__)
     if (input_smoke) {
@@ -33776,15 +33870,26 @@ static int run_client(compositor_state_t *compositor, int input_smoke,
             }
             puts("Wayland AArch64 USB mouse smoke ready");
             fflush(stdout);
-            if (wait_for_aarch64_pointer_smoke(&client) != 0) {
-                printf("Wayland AArch64 USB mouse delivery failed: enter=%u motion=%u left-press=%u left-release=%u\n",
+            if (wait_for_usb_mouse_smoke(&client) != 0) {
+                printf("Wayland AArch64 USB mouse delivery failed: enter=%u motion=%u left=%u/%u right=%u/%u middle=%u/%u side=%u/%u extra=%u/%u wheel-pos=%u wheel-neg=%u\n",
                        client.pointer_enter_events,
                        client.pointer_motion_events,
                        client.pointer_left_press_events,
-                       client.pointer_left_release_events);
+                       client.pointer_left_release_events,
+                       client.pointer_right_press_events,
+                       client.pointer_right_release_events,
+                       client.pointer_middle_press_events,
+                       client.pointer_middle_release_events,
+                       client.pointer_side_press_events,
+                       client.pointer_side_release_events,
+                       client.pointer_extra_press_events,
+                       client.pointer_extra_release_events,
+                       client.pointer_vertical_positive_events,
+                       client.pointer_vertical_negative_events);
                 goto cleanup;
             }
             puts("Wayland AArch64 USB mouse enter/motion/click PASS");
+            puts("Wayland AArch64 USB mouse 5-button/vertical-wheel PASS");
         }
         fflush(stdout);
     }
@@ -38231,6 +38336,7 @@ int main(int argc, char **argv) {
     int input_smoke = 0;
     int pointer_smoke = 0;
     int usb_hid_smoke = 0;
+    int desktop_pointer = 0;
     int pointer_settings_smoke = 0;
     int no_default_dock_pins = 0;
     int desktop_endpoint_handle = -1;
@@ -38256,6 +38362,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--usb-hid-smoke") == 0 &&
                    !usb_hid_smoke) {
             usb_hid_smoke = 1;
+        } else if (strcmp(argv[i], "--desktop-pointer") == 0 &&
+                   !desktop_pointer) {
+            desktop_pointer = 1;
         } else if (strcmp(argv[i], "--pointer-settings-smoke") == 0 &&
                    !pointer_settings_smoke) {
             pointer_settings_smoke = 1;
@@ -38329,6 +38438,8 @@ int main(int argc, char **argv) {
     }
     if ((input_smoke && pointer_smoke) ||
         (usb_hid_smoke && (input_smoke || pointer_smoke)) ||
+        (desktop_pointer &&
+         (!standalone || input_smoke || pointer_smoke || usb_hid_smoke)) ||
         (pointer_settings_smoke &&
          (!standalone || input_smoke || pointer_smoke || usb_hid_smoke)) ||
         ((desktop_endpoint_handle >= 0 || memobj_broker_handle >= 0 ||
@@ -38489,7 +38600,10 @@ int main(int argc, char **argv) {
         }
     }
     g_compositor.keyboard_available = !pointer_smoke;
-    g_compositor.pointer_available = pointer_smoke || usb_hid_smoke;
+    g_compositor.pointer_available = pointer_smoke || usb_hid_smoke ||
+        desktop_pointer;
+    if (desktop_pointer)
+        puts("Wayland compositor service: desktop pointer backend enabled");
     printf(standalone ? "Wayland compositor service: starting\n"
                       : "Wayland demo: starting\n");
     fflush(stdout);

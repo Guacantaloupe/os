@@ -40,6 +40,22 @@ _Static_assert(PCI_BAR_PRESENT == KERNEL_DEVICE_BAR_PRESENT &&
 #define AMD_NAVI31_DISCOVERY_TMR_BYTES                10240U
 #define AMD_NAVI31_DISCOVERY_TOTAL_TABLES             7U
 
+/* CAP_INPUT lets a trusted input controller inject global keyboard and
+ * pointer events. Only the exact EHCI USB HID controllers and the exact
+ * VirtIO-input relative mouse (QEMU vendor/device/class identity) qualify. */
+static int pci_identity_is_virtio_input_mouse(uint32_t identity,
+                                              uint32_t class_code) {
+    return (uint16_t)identity == 0x1AF4U &&
+           (uint16_t)(identity >> 16) == 0x1052U &&
+           ((class_code >> 8) & 0xFFFFFFU) == 0x090200U;
+}
+
+static int pci_identity_allows_input_source(uint32_t identity,
+                                            uint32_t class_code) {
+    return ((class_code >> 8) & 0xFFFFFFU) == 0x0C0320U ||
+           pci_identity_is_virtio_input_mouse(identity, class_code);
+}
+
 _Static_assert(AMD_NAVI31_IP_DISCOVERY_VERSION_BAR5_OFFSET == 0x5A800ULL &&
                AMD_NAVI31_RCC_CONFIG_MEMSIZE_BAR5_OFFSET == 0x378CULL,
                "pinned Navi 31 BAR5 observation offsets changed");
@@ -435,8 +451,8 @@ int device_install_pci_cap(struct thread *t, uint8_t bus, uint8_t dev,
     uint32_t header = pci_read32(bus, dev, fn, 0x0C);
     uint32_t subsystem = pci_read32(bus, dev, fn, 0x2C);
     if ((rights & CAP_INPUT) &&
-        ((class_code >> 8) & 0xFFFFFFU) != 0x0C0320U) {
-        kprintf("device: input authority rejected non-EHCI BDF %u:%u.%u\n",
+        !pci_identity_allows_input_source(identity, class_code)) {
+        kprintf("device: input authority rejected unapproved source BDF %u:%u.%u\n",
                 bus, dev, fn);
         return -1;
     }
@@ -656,7 +672,8 @@ int device_input_cap_authorized(struct thread *t, int device_handle) {
         t, device_handle, OBJ_DEVICE, CAP_WRITE | CAP_INPUT);
     int identity_ok = device && !device->faulted &&
         device->owner_id == (t->group_id ? t->group_id : t->id) &&
-        ((device->pci_class >> 8) & 0xFFFFFFU) == 0x0C0320U &&
+        pci_identity_allows_input_source(device->pci_identity,
+                                         device->pci_class) &&
         device_identity_matches(device);
     if (device && !device->faulted && !identity_ok)
         device_quarantine_identity_mismatch(device);
@@ -4638,6 +4655,17 @@ _Static_assert(AARCH64_PCI_BAR_PRESENT == KERNEL_DEVICE_BAR_PRESENT &&
                AARCH64_PCI_BAR_64BIT == KERNEL_DEVICE_BAR_64BIT,
                "AArch64 PCI BAR and user ABI flags diverged");
 
+/* Exact same CAP_INPUT source restriction as the x86-64 path: EHCI USB HID
+ * controllers and the VirtIO-input relative mouse only. */
+static int aarch64_pci_allows_input_source(uint32_t identity,
+                                           uint32_t class_register) {
+    uint32_t class_code = (class_register >> 8U) & 0xFFFFFFU;
+    return class_code == 0x0C0320U ||
+           ((uint16_t)identity == 0x1AF4U &&
+            (uint16_t)(identity >> 16) == 0x1052U &&
+            class_code == 0x090200U);
+}
+
 typedef struct aarch64_pci_device {
     /* Device capability lifetime helpers inspect this tag before dispatching
      * acquire/release/transfer operations; keep it at offset zero. */
@@ -5016,7 +5044,7 @@ int device_install_pci_cap_with_irq(struct thread *t, uint8_t bus,
                                 &subsystem) != 0)
         return -1;
     if ((rights & CAP_INPUT) &&
-        ((class_register >> 8U) & 0xFFFFFFU) != 0x0C0320U)
+        !aarch64_pci_allows_input_source(identity, class_register))
         return -1;
     if (irq_line != UINT32_MAX) {
         uint32_t live_irq;
@@ -5144,7 +5172,8 @@ int device_input_cap_authorized(struct thread *t, int device_handle) {
     aarch64_pci_device_t *device = aarch64_pci_for_owned(
         t, device_handle, CAP_WRITE | CAP_INPUT);
     int identity_ok = device && !device->faulted &&
-        ((device->pci_class >> 8U) & 0xFFFFFFU) == 0x0C0320U &&
+        aarch64_pci_allows_input_source(device->pci_identity,
+                                        device->pci_class) &&
         aarch64_pci_identity_matches(device);
     if (device && !device->faulted && !identity_ok)
         aarch64_pci_quarantine_owner_group(device);

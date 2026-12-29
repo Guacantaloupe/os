@@ -97,6 +97,7 @@ param(
     [switch]$MesaVirglSmoke,
     [switch]$SimulateGpuHotplug,
     [switch]$VirtioSound,
+    [switch]$VirtioInput,
     [ValidateSet('none', 'dsound', 'sdl', 'alsa', 'pa', 'pipewire', 'coreaudio')]
     [string]$AudioBackend = 'none',
     [switch]$VirtioVgaFramebuffer,
@@ -375,12 +376,12 @@ $appCatalogCount = $appCatalogBaseCount + [int]$packageCountLine.Matches[0].Grou
 if ($appCatalogCount -lt 1) {
     throw "Could not determine the built-in app count from $appCatalogHeader."
 }
-if ($DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $WaylandOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or $CherryUsbOnly -or $MesaOnly -or $SdlOnly) {
-    if (@([bool]$DockOnly, [bool]$FileManagerOnly, [bool]$AltF4Only, [bool]$AltTabOnly, [bool]$AltF10Only, [bool]$AppLaunchOnly, [bool]$TextInputOnly, [bool]$PointerSpeedOnly, [bool]$WaylandOnly, [bool]$WelcomeResizeOnly, [bool]$WindowMenuOnly, [bool]$KeyboardMoveOnly, [bool]$CherryUsbOnly, [bool]$MesaOnly, [bool]$SdlOnly).Where({ $_ }).Count -gt 1) {
-        throw '-DockOnly, -AltF4Only, -AltTabOnly, -AltF10Only, -AppLaunchOnly, -TextInputOnly, -PointerSpeedOnly, -WaylandOnly, -WelcomeResizeOnly, -WindowMenuOnly, -KeyboardMoveOnly, -CherryUsbOnly, -MesaOnly, and -SdlOnly are mutually exclusive.'
+if ($DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $WaylandOnly -or $VirtioInput -or $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or $CherryUsbOnly -or $MesaOnly -or $SdlOnly) {
+    if (@([bool]$DockOnly, [bool]$FileManagerOnly, [bool]$AltF4Only, [bool]$AltTabOnly, [bool]$AltF10Only, [bool]$AppLaunchOnly, [bool]$TextInputOnly, [bool]$PointerSpeedOnly, [bool]$WaylandOnly, [bool]$VirtioInput, [bool]$WelcomeResizeOnly, [bool]$WindowMenuOnly, [bool]$KeyboardMoveOnly, [bool]$CherryUsbOnly, [bool]$MesaOnly, [bool]$SdlOnly).Where({ $_ }).Count -gt 1) {
+        throw '-DockOnly, -AltF4Only, -AltTabOnly, -AltF10Only, -AppLaunchOnly, -TextInputOnly, -PointerSpeedOnly, -WaylandOnly, -VirtioInput, -WelcomeResizeOnly, -WindowMenuOnly, -KeyboardMoveOnly, -CherryUsbOnly, -MesaOnly, and -SdlOnly are mutually exclusive.'
     }
-    if (($DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $WaylandOnly -or $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly) -and $RequireMesa) {
-        throw '-DockOnly, -AltF4Only, -AltTabOnly, -AltF10Only, -AppLaunchOnly, -TextInputOnly, -PointerSpeedOnly, -WaylandOnly, -WelcomeResizeOnly, -WindowMenuOnly, and -KeyboardMoveOnly cannot be combined with -RequireMesa.'
+    if (($DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $AppLaunchOnly -or $TextInputOnly -or $PointerSpeedOnly -or $WaylandOnly -or $VirtioInput -or $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly) -and $RequireMesa) {
+        throw '-DockOnly, -AltF4Only, -AltTabOnly, -AltF10Only, -AppLaunchOnly, -TextInputOnly, -PointerSpeedOnly, -WaylandOnly, -VirtioInput, -WelcomeResizeOnly, -WindowMenuOnly, and -KeyboardMoveOnly cannot be combined with -RequireMesa.'
     }
     if ($SdlOnly -and $RequireMesa) {
         throw '-SdlOnly cannot be combined with -RequireMesa.'
@@ -391,7 +392,7 @@ if ($DockOnly -or $FileManagerOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Onl
     if ($CherryUsbOnly) { $RequireCherryUsbPosix = $true }
     if ($MesaOnly) { $RequireMesa = $true }
 }
-$profile = if ($DesktopSession) { 'desktop-session' } elseif ($FileManagerOnly) { 'wayland-file-manager' } elseif ($DockOnly) { 'wayland-dock' } elseif ($AltF4Only) { 'wayland-alt-f4' } elseif ($AltTabOnly) { 'wayland-alt-tab' } elseif ($AltF10Only) { 'wayland-alt-f10' } elseif ($AppLaunchOnly) { 'wayland-app-launch' } elseif ($TextInputOnly) { 'wayland-text-input' } elseif ($PointerSpeedOnly) { 'wayland-pointer-speed' } elseif ($WaylandOnly) { 'wayland-only' } elseif ($WelcomeResizeOnly) { 'wayland-welcome-resize' } elseif ($WindowMenuOnly) { 'wayland-window-menu' } elseif ($KeyboardMoveOnly) { 'wayland-keyboard-move' } elseif ($CherryUsbOnly) {
+$profile = if ($DesktopSession) { 'desktop-session' } elseif ($FileManagerOnly) { 'wayland-file-manager' } elseif ($DockOnly) { 'wayland-dock' } elseif ($AltF4Only) { 'wayland-alt-f4' } elseif ($AltTabOnly) { 'wayland-alt-tab' } elseif ($AltF10Only) { 'wayland-alt-f10' } elseif ($AppLaunchOnly) { 'wayland-app-launch' } elseif ($TextInputOnly) { 'wayland-text-input' } elseif ($PointerSpeedOnly) { 'wayland-pointer-speed' } elseif ($VirtioInput) { 'wayland-virtio-input' } elseif ($WaylandOnly) { 'wayland-only' } elseif ($WelcomeResizeOnly) { 'wayland-welcome-resize' } elseif ($WindowMenuOnly) { 'wayland-window-menu' } elseif ($KeyboardMoveOnly) { 'wayland-keyboard-move' } elseif ($CherryUsbOnly) {
     'cherryusb-only'
 } elseif ($MesaOnly) { 'mesa-only' } elseif ($SdlOnly) {
     'sdl-only'
@@ -493,7 +494,13 @@ for ($i = 0; $i -lt $configLines.Count; $i++) {
     } elseif ($WindowMenuOnly) {
         '^\s*module_string:\s*user:os-(?:wayland-demo|mesa-demo|sdl3-demo)\s*$'
     } elseif ($CherryUsbOnly) {
-        $profileModules = 'user:os-(?:wayland-demo|wayland-compositor|mesa-demo|sdl3-demo)'
+        # With -CherryUsbHid the direct Wayland demo must stay (or be added
+        # below) so the USB mouse can be observed at the Wayland pointer.
+        $profileModules = if ($CherryUsbHid) {
+            'user:os-(?:wayland-compositor|mesa-demo|sdl3-demo)'
+        } else {
+            'user:os-(?:wayland-demo|wayland-compositor|mesa-demo|sdl3-demo)'
+        }
         if (-not $RequireDpdkEal) {
             $profileModules += '|linux:dpdk-eal-smoke'
         }
@@ -554,8 +561,37 @@ if ($sessionWaylandProfile) {
         $templateLines += "module_string: $($module.Id)"
     }
 }
+if ($CherryUsbOnly -and
+    $templateLines -notcontains 'module_string: linux:cherryusb-posix-smoke') {
+    # -CherryUsbOnly sets RequireCherryUsbPosix but the base ESP may have
+    # been built without OS_CHERRYUSB_POSIX_QEMU_TEST=1. Wire the smoke
+    # module explicitly instead of silently dropping the POSIX declaration.
+    if (-not (Test-Path -LiteralPath (Join-Path $bootRoot 'cherryusb-posix-smoke.elf') `
+            -PathType Leaf)) {
+        throw 'CherryUSB-only profile requires boot module cherryusb-posix-smoke.elf; rebuild the ESP with OS_CHERRYUSB_POSIX_QEMU_TEST=1.'
+    }
+    $templateLines += 'module_path: boot():/cherryusb-posix-smoke.elf'
+    $templateLines += 'module_string: linux:cherryusb-posix-smoke'
+}
+if ($CherryUsbHid) {
+    # Keep the USB HID acceptance run headless but let the direct demo observe
+    # the injected USB mouse as a real Wayland pointer. The marker module uses
+    # the same ELF and switches the compositor into its USB HID smoke mode.
+    foreach ($module in @(
+        @{ File = 'os-wayland-framebuffer-demo.elf'; Id = 'user:os-wayland-demo' },
+        @{ File = 'os-wayland-framebuffer-demo.elf'; Id = 'user:os-wayland-usb-hid-smoke' }
+    )) {
+        if ($templateLines -contains "module_string: $($module.Id)") { continue }
+        if (-not (Test-Path -LiteralPath (Join-Path $bootRoot $module.File) `
+                -PathType Leaf)) {
+            throw "CherryUSB HID profile requires boot module $($module.File)."
+        }
+        $templateLines += "module_path: boot():/$($module.File)"
+        $templateLines += "module_string: $($module.Id)"
+    }
+}
 if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
-    $WindowMenuOnly -or $VirtioGpu3D -or $VirtioGpuDrmSmoke) {
+    $WindowMenuOnly -or $VirtioGpu3D -or $VirtioGpuDrmSmoke -or $CherryUsbHid) {
     foreach ($module in @(
         @{ File = 'mlibc-ld.so'; Id = 'lib:ld.so' },
         @{ File = 'mlibc-libc.so'; Id = 'lib:libc.so' },
@@ -780,6 +816,32 @@ if ($VirtioSound) {
         $templateLines += "module_string: $($module.Id)"
     }
 }
+if ($VirtioInput) {
+    & 'scripts/build-virtio-input-driver.ps1' -Architecture x86_64
+    if ($LASTEXITCODE) { throw 'Could not build the opt-in VirtIO-input pointer driver.' }
+    foreach ($artifact in @(
+        @{ Source = 'build/virtio-input-x86_64/virtio-input-pointer.elf'; File = 'driver-virtio-input-pointer.elf' },
+        @{ Source = 'build/virtio-input-x86_64/virtio-input-pointer.manifest'; File = 'driver-virtio-input-pointer.manifest' }
+    )) {
+        if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
+            throw "VirtIO-input build did not produce $($artifact.Source)."
+        }
+        Copy-Item -LiteralPath $artifact.Source `
+            -Destination (Join-Path $bootRoot $artifact.File) -Force
+    }
+    foreach ($module in @(
+        @{ File = 'driver-virtio-input-pointer.elf'; Id = 'driver:virtio-input-pointer-x86_64' },
+        @{ File = 'driver-virtio-input-pointer.manifest'; Id = 'manifest:driver:virtio-input-pointer-x86_64' }
+    )) {
+        if ($templateLines -contains "module_string: $($module.Id)") { continue }
+        $templateLines += "module_path: boot():/$($module.File)"
+        $templateLines += "module_string: $($module.Id)"
+    }
+    if ($templateLines -notcontains 'module_string: user:os-wayland-pointer-smoke') {
+        $templateLines += 'module_path: boot():/os-wayland-framebuffer-demo.elf'
+        $templateLines += 'module_string: user:os-wayland-pointer-smoke'
+    }
+}
 if ($DockOnly -or $AltF4Only -or $AltTabOnly -or $AltF10Only -or $KeyboardMoveOnly) {
     $templateLines += 'module_path: boot():/os-wayland-welcome.elf'
     $templateLines += 'module_string: user:os-wayland-welcome-dock-secondary'
@@ -827,6 +889,8 @@ $logName = if ($AppLaunchOnly) {
     'qemu-x86-wayland-text-input.log'
 } elseif ($PointerSpeedOnly) {
     'qemu-x86-wayland-pointer-speed.log'
+} elseif ($VirtioInput) {
+    'qemu-x86-wayland-virtio-input.log'
 } else {
     'qemu-x86-wayland.log'
 }
@@ -840,8 +904,13 @@ $portProbe.Start()
 $qmpPort = ([Net.IPEndPoint]$portProbe.LocalEndpoint).Port
 $portProbe.Stop()
 $cpuArguments = if ($RequireDpdkEal) { @('-cpu', 'Westmere') } else { @() }
+# The USB HID acceptance run removes the emulated i8042 controller. QMP
+# input-send-event selects only one mouse handler (the first unrouted one);
+# without i8042 the USB mouse is the only mouse handler, so injected pointer
+# events can only arrive over USB. A USB keyboard is bound to video0.
+$machineArgument = if ($CherryUsbHid) { 'q35,i8042=off' } else { 'q35' }
 $arguments = @(
-    '-machine', 'q35', '-m', $MemoryMiB.ToString(), '-smp', '4'
+    '-machine', $machineArgument, '-m', $MemoryMiB.ToString(), '-smp', '4'
 ) + $cpuArguments + @(
     '-device', 'intel-iommu',
     '-device', 'pcie-root-port,id=rp1,chassis=1,slot=1',
@@ -857,11 +926,14 @@ $arguments = @(
     '-no-reboot', '-no-shutdown')
 if ($CherryUsbHid) {
     $arguments += @(
+        # The display console must exist before usb-kbd is realized so its
+        # display=video0 input-routing binding resolves. Previously the VGA
+        # was added after the USB devices, leaving usb-kbd unbound.
+        '-vga', 'none', '-device', 'VGA,id=video0',
         '-device', 'pcie-root-port,id=rp5,chassis=5,slot=5',
         '-device', 'usb-ehci,id=cherryusb-ehci,bus=rp5',
         '-device', 'usb-kbd,bus=cherryusb-ehci.0,display=video0',
-        '-device', 'usb-mouse,bus=cherryusb-ehci.0',
-        '-vga', 'none', '-device', 'VGA,id=video0')
+        '-device', 'usb-mouse,bus=cherryusb-ehci.0')
 }
 if ($CherryUsbHid) {
     $usbVncDisplay = -1
@@ -916,6 +988,15 @@ if ($VirtioSound) {
         '-device', 'virtio-sound-pci,audiodev=os_audio,bus=rp4,iommu_platform=on'
     )
 }
+if ($VirtioInput) {
+    # A modern, non-transitional VirtIO-input mouse behind its own IOMMU root
+    # port. vectors=0 leaves PCI INTx as the only (disabled) interrupt path;
+    # the Ring 3 service polls the event queue instead.
+    $arguments += @(
+        '-device', 'pcie-root-port,id=rp6,chassis=6,slot=6',
+        '-device', 'virtio-mouse-pci,bus=rp6,iommu_platform=on,vectors=0,disable-legacy=on'
+    )
+}
 if ($DebugFaultCpu) {
     $arguments += @(
         '-d', 'cpu',
@@ -963,7 +1044,8 @@ function Test-VirtioGpuHotplug([string]$text) {
     }
     return $true
 }
-function Send-QmpEvents([int]$port, $events, [string]$commandId) {
+function Send-QmpEvents([int]$port, $events, [string]$commandId,
+                        [string]$device = '') {
     $client = [Net.Sockets.TcpClient]::new()
     try {
         $client.ReceiveTimeout = 4000
@@ -981,7 +1063,9 @@ function Send-QmpEvents([int]$port, $events, [string]$commandId) {
         if (-not $reply -or (ConvertFrom-Json $reply).error) {
             throw "QMP capability negotiation failed: $reply"
         }
-        $request = @{ execute = 'input-send-event'; arguments = @{ events = $events }; id = $commandId } |
+        $arguments = @{ events = $events }
+        if ($device) { $arguments.device = $device }
+        $request = @{ execute = 'input-send-event'; arguments = $arguments; id = $commandId } |
             ConvertTo-Json -Compress -Depth 8
         $writer.WriteLine($request)
         do { $reply = $reader.ReadLine() } while ($reply -and
@@ -1469,6 +1553,39 @@ function Send-QmpWheelSmoke([int]$port) {
         @{ type = 'btn'; data = @{ down = $false; button = 'wheel-up' } }
     ) 'wheel-up-release'
     Write-Output 'QMP injected a vertical wheel-up event.'
+}
+function Send-QmpUsbHidMouseSmoke([int]$port) {
+    # QEMU's usb-mouse has five buttons, a vertical wheel, and no horizontal
+    # axis. The profile boots with -machine q35,i8042=off, so the USB mouse is
+    # the only input handler of its kind and a QMP event cannot be satisfied by
+    # the PS/2 mouse. device=video0 is still passed to match the keyboard
+    # routing used by the USB keyboard.
+    Send-QmpEvents $port @(
+        @{ type = 'rel'; data = @{ axis = 'x'; value = 96 } },
+        @{ type = 'rel'; data = @{ axis = 'y'; value = -96 } }
+    ) 'usb-hid-mouse-motion' 'video0'
+    Start-Sleep -Milliseconds 300
+    foreach ($button in @('left', 'right', 'middle', 'side', 'extra')) {
+        Send-QmpEvents $port @(
+            @{ type = 'btn'; data = @{ down = $true; button = $button } }
+        ) "usb-hid-mouse-$button-down" 'video0'
+        Start-Sleep -Milliseconds 180
+        Send-QmpEvents $port @(
+            @{ type = 'btn'; data = @{ down = $false; button = $button } }
+        ) "usb-hid-mouse-$button-up" 'video0'
+        Start-Sleep -Milliseconds 140
+    }
+    foreach ($wheel in @('wheel-up', 'wheel-down')) {
+        Send-QmpEvents $port @(
+            @{ type = 'btn'; data = @{ down = $true; button = $wheel } }
+        ) "usb-hid-mouse-$wheel-down" 'video0'
+        Start-Sleep -Milliseconds 160
+        Send-QmpEvents $port @(
+            @{ type = 'btn'; data = @{ down = $false; button = $wheel } }
+        ) "usb-hid-mouse-$wheel-up" 'video0'
+        Start-Sleep -Milliseconds 160
+    }
+    Write-Output 'QMP injected motion, left/right/middle/side/extra clicks, and wheel up/down through the x86-64 USB mouse console.'
 }
 function Send-QmpExplorerSmoke([int]$port) {
     foreach ($button in @('side', 'extra')) {
@@ -3907,7 +4024,9 @@ $sdlPassed = $false
     $dpdkEalPassed = $false
     $cherryUsbPosixPassed = $false
     $cherryUsbHidPassed = $false
+    $virtioInputPassed = $false
     $cherryUsbInputInjected = $false
+    $cherryUsbMouseInjected = $false
     $pointerInjected = $false
     $pointerAxisInjected = $false
     $pointerExplorerInjected = $false
@@ -4095,6 +4214,13 @@ $sdlPassed = $false
             if ($text.Contains('KERNEL PANIC') -or
                 $text.Contains('kernel panic')) {
                 $kernelFailed = $true
+                break
+            }
+            if ($VirtioInput -and
+                ($text.Contains('virtio-input: initialization rejected') -or
+                 $text.Contains('virtio-input: DMA quiescence failed') -or
+                 $text.Contains('virtio-input: device fault; resetting') -or
+                 $text.Contains('boot launch failed for virtio-input-pointer'))) {
                 break
             }
             if ($text.Contains('USER FAULT') -and
@@ -4370,16 +4496,18 @@ $sdlPassed = $false
                 $portIoSandboxPassed = $true
             }
         if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerInjected -and
-                $text.Contains('Wayland pointer smoke ready')) {
+                $text.Contains('Wayland pointer smoke ready') -and
+                (-not $VirtioInput -or $text.Contains('virtio-input: pointer ready'))) {
                 Send-QmpPointerSmoke $qmpPort
                 $pointerInjected = $true
             }
             if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerAxisInjected -and
-                $text.Contains('Wayland pointer axis wheel smoke ready')) {
+                $text.Contains('Wayland pointer axis wheel smoke ready') -and
+                (-not $VirtioInput -or $text.Contains('virtio-input: pointer ready'))) {
                 Send-QmpWheelSmoke $qmpPort
                 $pointerAxisInjected = $true
             }
-            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $pointerExplorerInjected -and
+            if (-not $PointerSpeedOnly -and -not $MesaOnly -and -not $SdlOnly -and -not $CherryUsbOnly -and -not $VirtioInput -and -not $pointerExplorerInjected -and
                 $text.Contains('Wayland Explorer pointer smoke ready')) {
                 Send-QmpExplorerSmoke $qmpPort
                 $pointerExplorerInjected = $true
@@ -4933,28 +5061,38 @@ $sdlPassed = $false
                 $text.Contains('CherryUSB EHCI service started') -and
                 $text.Contains('CherryUSB HID keyboard interface ready') -and
                 $text.Contains('CherryUSB HID mouse interface ready')) {
+                # The USB keyboard is routed to the video0 console, so the
+                # device field is what selects it instead of the PS/2 keyboard.
                 Send-QmpEvents $qmpPort @(
                     @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'a' } } }
-                ) 'cherry-usb-key-down'
+                ) 'cherry-usb-key-down' 'video0'
                 Start-Sleep -Milliseconds 2200
                 Send-QmpEvents $qmpPort @(
                     @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'a' } } }
-                ) 'cherry-usb-key-up'
-                Send-QmpEvents $qmpPort @(
-                    @{ type = 'rel'; data = @{ axis = 'x'; value = 96 } },
-                    @{ type = 'rel'; data = @{ axis = 'y'; value = -96 } },
-                    @{ type = 'btn'; data = @{ button = 'left'; down = $true } }
-                ) 'cherry-usb-mouse-down'
-                Start-Sleep -Milliseconds 500
-                Send-QmpEvents $qmpPort @(
-                    @{ type = 'btn'; data = @{ button = 'left'; down = $false } }
-                ) 'cherry-usb-mouse-up'
+                ) 'cherry-usb-key-up' 'video0'
                 $cherryUsbInputInjected = $true
             }
+            if ($CherryUsbHid -and -not $cherryUsbMouseInjected -and
+                $text.Contains('CherryUSB HID mouse interface ready') -and
+                $text.Contains('Wayland x86_64 USB mouse smoke ready')) {
+                Send-QmpUsbHidMouseSmoke $qmpPort
+                $cherryUsbMouseInjected = $true
+            }
             if ($CherryUsbHid -and $cherryUsbInputInjected -and
+                $cherryUsbMouseInjected -and
                 $text.Contains('CherryUSB HID keyboard input event delivered') -and
-                $text.Contains('CherryUSB HID mouse input event delivered')) {
+                $text.Contains('CherryUSB HID mouse input event delivered') -and
+                $text.Contains('Wayland x86_64 USB mouse enter/motion/click PASS') -and
+                $text.Contains('Wayland x86_64 USB mouse 5-button/vertical-wheel PASS')) {
                 $cherryUsbHidPassed = $true
+            }
+            if ($VirtioInput -and
+                $text.Contains('virtio-input: pointer ready') -and
+                $text.Contains('virtio-input: pointer motion delivered') -and
+                $text.Contains('virtio-input: pointer button delivered') -and
+                $text.Contains('virtio-input: pointer wheel delivered') -and
+                $text.Contains('Wayland pointer axis wheel/value120/frame PASS')) {
+                $virtioInputPassed = $true
             }
             $profilePassed = if ($VirtioGpu) {
                 $virtioGpuInitPassed -and
@@ -4978,6 +5116,8 @@ $sdlPassed = $false
                 $desktopInputPassed
             } elseif ($PointerSpeedOnly) {
                 $settingsPointerSpeedInjected -and $settingsPointerSpeedPassed
+            } elseif ($VirtioInput) {
+                $virtioInputPassed
             } else {
                 $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
             }
@@ -4992,6 +5132,7 @@ $sdlPassed = $false
                  (-not $RequireMesa -or $mesaPassed) -and
                  (-not $RequireDpdkEal -or $dpdkEalPassed) -and
                  (-not $RequireCherryUsbPosix -or $cherryUsbPosixPassed) -and
+                 (-not $VirtioInput -or $virtioInputPassed) -and
                  (-not $CherryUsbHid -or $cherryUsbHidPassed)) { break }
             if ($VirtioGpuDrmSmoke -and
                 $text.Contains('DRM virtgpu smoke: FAIL')) { break }
@@ -5112,6 +5253,7 @@ $sdlPassed = $false
         (-not $RequireMesa -or $mesaPassed) -and
         (-not $RequireDpdkEal -or $dpdkEalPassed) -and
         (-not $RequireCherryUsbPosix -or $cherryUsbPosixPassed) -and
+        (-not $VirtioInput -or $virtioInputPassed) -and
         (-not $CherryUsbHid -or $cherryUsbHidPassed)
     if ($passed -and $PostPassSeconds -gt 0) {
         Start-Sleep -Seconds $PostPassSeconds
@@ -5127,7 +5269,7 @@ $sdlPassed = $false
     Write-Output $serial
     if (-not $passed) {
         if ($CherryUsbHid -and -not $cherryUsbHidPassed) {
-            throw "CherryUSB HID input acceptance failed (Injected=$cherryUsbInputInjected); inspect $log"
+            throw "CherryUSB HID input acceptance failed (KeyboardInjected=$cherryUsbInputInjected, MouseInjected=$cherryUsbMouseInjected, MouseWayland=$($serial.Contains('Wayland x86_64 USB mouse 5-button/vertical-wheel PASS'))); inspect $log"
         }
         if ($VirtioGpuDrmSmoke -and -not $drmSmokePassed) {
             throw "DRM VirtGPU render-node smoke failed (SmokePassed=$drmSmokePassed); inspect $log"
@@ -5242,10 +5384,12 @@ $sdlPassed = $false
         Write-Output "Wayland persistent-desktop input-method popup, preedit, UTF-8 commit, and popup dismissal acceptance passed; serial log: $log"
     } elseif ($PointerSpeedOnly) {
         Write-Output "Wayland Settings pointer-speed QEMU acceptance passed; serial log: $log"
+    } elseif ($VirtioInput) {
+        Write-Output "Wayland VirtIO-input relative-mouse QEMU acceptance passed; serial log: $log"
     } elseif ($SdlOnly) {
         Write-Output "SDL3 framebuffer QEMU acceptance passed; serial log: $log"
     } elseif ($CherryUsbHid) {
-        Write-Output "CherryUSB EHCI keyboard/mouse input and POSIX OSAL QEMU acceptance passed; serial log: $log"
+        Write-Output "CherryUSB EHCI keyboard and five-button/vertical-wheel USB mouse-to-Wayland pointer input plus POSIX OSAL QEMU acceptance passed; serial log: $log"
     } elseif ($CherryUsbOnly) {
         Write-Output "CherryUSB POSIX OSAL QEMU acceptance passed; serial log: $log"
     } elseif ($MesaOnly) {

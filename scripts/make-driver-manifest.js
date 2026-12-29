@@ -46,6 +46,15 @@ function isPciSelector(type) {
          type === "pci_match_subsystem";
 }
 
+// CAP_INPUT lets a driver inject global keyboard/pointer events. Keep the
+// authorization to the exact audited controller identities: EHCI (USB HID)
+// and the QEMU/standard VirtIO-input relative mouse (vendor 0x1AF4,
+// device 0x1052, class 0x090200).
+function isInputSourcePciMatch(vendor, device, classCode) {
+  return classCode === 0x0c0320 ||
+    (vendor === 0x1af4 && device === 0x1052 && classCode === 0x090200);
+}
+
 function unsigned(value, bits, field) {
   if (!Number.isSafeInteger(value) || value < 0 || value >= 2 ** bits) {
     fail(`${field} must be a safe unsigned ${bits}-bit integer`);
@@ -292,7 +301,8 @@ function validateResourceShape(resource, index, resources, rights,
           (arg0 !== 0xffff && arg0 > 0xffff) ||
           (arg1 !== 0xffff && arg1 > 0xffff) ||
           (arg2 !== 0xffffffff && arg2 > 0xffffff) || parent ||
-          ((rights & RIGHTS.input) && arg2 !== 0x0c0320) ||
+          ((rights & RIGHTS.input) &&
+           !isInputSourcePciMatch(arg0, arg1, arg2)) ||
           (arg0 === 0xffff && arg1 === 0xffff && arg2 === 0xffffffff)) {
         fail(`resource ${index} PCI match must select valid fields`);
       }

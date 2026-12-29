@@ -16,6 +16,61 @@ static void complete(used_ring_t *used, uint32_t head, uint32_t length) {
     ++used->index;
 }
 
+typedef struct {
+    uint16_t flags, index;
+    os_virtq_used_element_t entries[64];
+} used_ring64_t;
+
+/* The VirtIO-input event queue fills every entry with a posted event buffer.
+ * Exercise the full 64-entry ring, exhaustion, refill and both index wraps. */
+static int test_full_event_queue(void) {
+    _Alignas(16) os_virtq_desc_t descriptors[64] = {0};
+    uint16_t available[2U + 64U] = {0};
+    used_ring64_t used = {0};
+    os_virtq_t queue;
+    uint32_t id = 0, length = 0;
+    CHECK(os_virtq_init(&queue, descriptors, available, &used, 64) == 0);
+    for (uint32_t i = 0; i < 64U; ++i) {
+        descriptors[i] = (os_virtq_desc_t){
+            .address = 0x20000U + (uint64_t)i * 8U,
+            .length = 8U,
+            .flags = OS_VIRTQ_DESC_WRITE,
+            .next = 0U,
+        };
+        CHECK(os_virtq_prepare(&queue, (uint16_t)i) == 0);
+        CHECK(os_virtq_commit(&queue) == 0);
+    }
+    CHECK(queue.outstanding == 64U && available[1] == 64U);
+    CHECK(os_virtq_prepare(&queue, 0U) == -1); /* Ring is full. */
+    for (uint32_t i = 0; i < 64U; ++i) {
+        used.entries[used.index & 63U] = (os_virtq_used_element_t){i, 8U};
+        ++used.index;
+    }
+    for (uint32_t i = 0; i < 64U; ++i) {
+        CHECK(os_virtq_pop(&queue, &id, &length) == 1);
+        CHECK(id == i && length == 8U);
+    }
+    CHECK(queue.outstanding == 0U && queue.available_index == 64U &&
+          queue.used_index == 64U);
+
+    for (uint32_t i = 0; i < 64U; ++i) {
+        CHECK(os_virtq_prepare(&queue, (uint16_t)i) == 0);
+        CHECK(os_virtq_commit(&queue) == 0);
+    }
+    CHECK(queue.outstanding == 64U && available[1] == 128U);
+    for (uint32_t i = 0; i < 64U; ++i) {
+        used.entries[used.index & 63U] =
+            (os_virtq_used_element_t){63U - i, 8U};
+        ++used.index;
+    }
+    for (uint32_t i = 0; i < 64U; ++i) {
+        CHECK(os_virtq_pop(&queue, &id, &length) == 1);
+        CHECK(id == 63U - i && length == 8U);
+    }
+    CHECK(queue.outstanding == 0U && queue.used_index == 128U);
+    return 0;
+}
+
 int main(void) {
     _Alignas(16) os_virtq_desc_t descriptors[8] = {0};
     uint16_t available[10] = {0};
@@ -70,6 +125,8 @@ int main(void) {
         CHECK(os_virtq_pop(&queue, &id, &length) == 1 && id == 0 && length == 4);
     }
     CHECK(queue.available_index == queue.used_index && !queue.outstanding);
+    if (test_full_event_queue() != 0) return 1;
     puts("PASS split virtqueue ownership, validation and index wrap");
+    puts("PASS full 64-entry event queue, exhaustion, refill and wrap");
     return 0;
 }

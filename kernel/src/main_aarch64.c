@@ -1803,6 +1803,13 @@ void kmain(void) {
             uint64_t wayland_argc = 1;
             if (wayland_session_mode) {
                 wayland_argv[wayland_argc++] = "--server";
+                const char *usb_driver_manifest = 0;
+                uint64_t usb_driver_manifest_size = 0;
+                if (aux_mouse_ready ||
+                    boot_module_find("manifest:driver:cherryusb-host-aarch64",
+                                     &usb_driver_manifest,
+                                     &usb_driver_manifest_size) == 0)
+                    wayland_argv[wayland_argc++] = "--desktop-pointer";
                 const char *welcome_test = 0;
                 uint64_t welcome_test_size = 0;
                 if (boot_module_find("test:wayland-welcome-autostart", &welcome_test,
