@@ -1,0 +1,203 @@
+/*
+ * Linux-side launcher for the Krita on Wayland/QEMU compatibility gate.
+ *
+ * This static glibc ELF is booted as the linux:smoke module.  It runs the
+ * unmodified official Krita 6.0.4 AppImage tree from /data/krita and uses
+ * Krita's own kritarunner to report the Krita version, create an OpenGL
+ * offscreen context (the renderer should be the guest virtio/virgl stack) and
+ * export a small PNG through Krita's batch API.
+ *
+ * The AppImage tree and its non-baseline DSOs live on the /data image; the
+ * base glibc loader/libc remain boot modules.  The system libraries in
+ * /data/blender/lib are shared with the existing Blender runtime image.
+ */
+#define _GNU_SOURCE
+
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define KRITA_ROOT "/data/krita"
+#define KRITA_BIN KRITA_ROOT "/usr/bin/kritarunner"
+#define KRITA_LIB KRITA_ROOT "/usr/lib"
+#define SYSTEM_LIB "/data/blender/lib"
+#define PROBE "/data/users/krita/krita_probe.png"
+#define HOME_DIR "/data/users/krita"
+#define WAYLAND_SOCKET "/os-wayland-0"
+#define RESULT_MARKER "linux-krita: krita-probe"
+
+static void marker(const char *text)
+{
+    size_t length = strlen(text);
+    if (write(1, text, length) != (ssize_t)length) {
+        /* Nothing else is available if the serial fd is broken. */
+    }
+}
+
+static int make_dir(const char *path, mode_t mode)
+{
+    if (mkdir(path, mode) == 0) return 0;
+    if (errno == EEXIST) {
+        struct stat info;
+        if (stat(path, &info) == 0 && S_ISDIR(info.st_mode)) return 0;
+        return -1;
+    }
+    return -1;
+}
+
+static int wait_for_path(const char *path, unsigned attempts)
+{
+    for (unsigned i = 0; i < attempts; ++i) {
+        struct stat info;
+        if (stat(path, &info) == 0) return 0;
+        usleep(250000);
+    }
+    return -1;
+}
+
+static void set_env(const char *name, const char *value)
+{
+    if (setenv(name, value, 1) != 0) {
+        printf("linux-krita: setenv %s failed: %s\n", name, strerror(errno));
+        fflush(stdout);
+    }
+    printf("linux-krita: env %s=%s\n", name, value);
+    fflush(stdout);
+}
+
+int main(int argc, char **argv)
+{
+    pid_t child;
+    int status = 0;
+
+    (void)argc;
+    (void)argv;
+
+    marker("linux-krita: launcher start\n");
+
+    if (make_dir("/tmp", 0700) != 0 ||
+        make_dir("/data/users", 0755) != 0 ||
+        make_dir(HOME_DIR, 0755) != 0 ||
+        make_dir(HOME_DIR "/config", 0700) != 0 ||
+        make_dir(HOME_DIR "/cache", 0700) != 0 ||
+        make_dir(HOME_DIR "/share", 0700) != 0 ||
+        make_dir(HOME_DIR "/run", 0700) != 0 ||
+        make_dir(HOME_DIR "/tmp", 0700) != 0) {
+        printf("linux-krita: home setup failed: %s\n", strerror(errno));
+        marker("linux-krita: FAILED home setup\n");
+        return 2;
+    }
+    (void)chmod(HOME_DIR "/run", 0700);
+
+    set_env("HOME", HOME_DIR);
+    set_env("USER", "krita");
+    set_env("LOGNAME", "krita");
+    set_env("TMPDIR", "/tmp");
+    set_env("XDG_CONFIG_HOME", HOME_DIR "/config");
+    set_env("XDG_CACHE_HOME", HOME_DIR "/cache");
+    set_env("XDG_DATA_HOME", HOME_DIR "/share");
+    set_env("XDG_RUNTIME_DIR", HOME_DIR "/run");
+    set_env("XDG_DATA_DIRS", KRITA_ROOT "/usr/share:/data/blender/share");
+    set_env("PATH", KRITA_ROOT "/usr/bin:/data/blender/bin:/usr/bin:/bin");
+    set_env("LANG", "C.UTF-8");
+    set_env("LC_ALL", "C.UTF-8");
+    set_env("LOCPATH", "/data/locale");
+    set_env("PYTHONHOME", KRITA_ROOT "/usr");
+    set_env("PYTHONPATH", KRITA_ROOT "/probes");
+    set_env("PYTHONUNBUFFERED", "1");
+    set_env("LD_LIBRARY_PATH",
+            KRITA_LIB ":" KRITA_LIB "/x86_64-linux-gnu:" SYSTEM_LIB);
+    set_env("LIBGL_DRIVERS_PATH", SYSTEM_LIB "/dri");
+    set_env("GBM_BACKENDS_PATH", SYSTEM_LIB "/gbm");
+    set_env("MESA_LOADER_DRIVER_OVERRIDE", "virtio_gpu");
+    set_env("QT_OPENGL", "desktop");
+    set_env("__EGL_VENDOR_LIBRARY_FILENAMES",
+            "/data/blender/egl_vendor.json");
+    set_env("EGL_VENDOR_LIBRARY_FILENAMES",
+            "/data/blender/egl_vendor.json");
+    unsetenv("DISPLAY");
+    set_env("QT_QPA_PLATFORM", "wayland");
+    set_env("EGL_PLATFORM", "wayland");
+    set_env("WAYLAND_DISPLAY", WAYLAND_SOCKET);
+    set_env("XKB_CONFIG_ROOT", "/data/blender/share/xkb");
+    set_env("XKB_DEFAULT_LAYOUT", "us");
+    set_env("FONTCONFIG_FILE", "/data/fonts/fonts.conf");
+    set_env("FONTCONFIG_PATH", "/data/fonts");
+    set_env("KRITA_OPENGL_DEBUG", "1");
+
+    printf("linux-krita: waiting for %s\n", WAYLAND_SOCKET);
+    fflush(stdout);
+    if (wait_for_path(WAYLAND_SOCKET, 240) != 0) {
+        marker("linux-krita: FAILED wayland socket\n");
+        return 6;
+    }
+
+    printf("linux-krita: launching %s\n", KRITA_BIN);
+    fflush(stdout);
+    child = fork();
+    if (child < 0) {
+        printf("linux-krita: fork failed: %s\n", strerror(errno));
+        marker("linux-krita: FAILED fork\n");
+        return 3;
+    }
+    if (child == 0) {
+        char *krita_argv[] = {
+            (char *)"kritarunner",
+            (char *)"-s", (char *)"krita_probe",
+            (char *)"-f", (char *)"__main__",
+            (char *)"--",
+            (char *)"--gl",
+            (char *)"--export", (char *)PROBE,
+            NULL
+        };
+        if (chdir(HOME_DIR) != 0) {
+            printf("linux-krita: chdir home failed: %s\n", strerror(errno));
+            fflush(stdout);
+            _exit(126);
+        }
+        execv(KRITA_BIN, krita_argv);
+        printf("linux-krita: exec failed: %s\n", strerror(errno));
+        fflush(stdout);
+        _exit(127);
+    }
+    if (waitpid(child, &status, 0) != child) {
+        printf("linux-krita: waitpid failed: %s\n", strerror(errno));
+        marker("linux-krita: FAILED waitpid\n");
+        return 4;
+    }
+    if (WIFEXITED(status)) {
+        printf("linux-krita: kritarunner exit status %d\n",
+               WEXITSTATUS(status));
+        fflush(stdout);
+        if (WEXITSTATUS(status) == 0) {
+            struct stat probe_info;
+            if (stat(PROBE, &probe_info) == 0)
+                printf("linux-krita: probe PNG bytes=%llu\n",
+                       (unsigned long long)probe_info.st_size);
+            else
+                printf("linux-krita: probe PNG missing: %s\n",
+                       strerror(errno));
+            fflush(stdout);
+            marker(RESULT_MARKER " PASS\n");
+        } else {
+            marker(RESULT_MARKER " FAILED\n");
+        }
+        return WEXITSTATUS(status);
+    }
+    if (WIFSIGNALED(status)) {
+        printf("linux-krita: kritarunner killed by signal %d\n",
+               WTERMSIG(status));
+        fflush(stdout);
+        marker(RESULT_MARKER " FAILED\n");
+        return 128 + WTERMSIG(status);
+    }
+    printf("linux-krita: raw status %d\n", status);
+    marker(RESULT_MARKER " FAILED\n");
+    return 5;
+}

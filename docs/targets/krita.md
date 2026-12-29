@@ -1,0 +1,128 @@
+# Krita on the glibc Wayland GPU stack
+
+## Status
+
+**Integration started; OS probe not yet passing.**  The official Krita 6.0.4
+Linux x86-64 AppImage is pinned, its host-side version/document-export/OpenGL
+probe passes, and the extracted tree plus its system-library/font/locale
+closure is staged in the shared `/data` image.  The first OS QEMU runs reach
+Krita's Qt initialization but do not yet reach the kritarunner script; see
+[the host probe and OS bring-up record](../evidence/krita/20261228-krita-host-probe.md).
+
+## Pinned package
+
+- Krita 6.0.4 (git `57db7cd`) Linux x86-64 AppImage, 368 MB.
+- Official source: <https://download.kde.org/stable/krita/6.0.4/>.
+- Local file: `/root/krita/krita-6.0.4-x86_64.AppImage` (WSL staging; not a
+  tracked repository artifact).
+- SHA-256:
+  `4ec9a45892308134b0ff5410f30aa9e68ae58d0dae5fb122666cfd27dfd6de9f`.
+- Extracted tree: `/root/krita/squashfs-root`, 1.1 GB; staged on the OS data
+  image at `/data/krita`.
+
+The package bundles Qt 6, Krita libraries, the Qt Wayland platform and EGL
+integration plugins, Krita's Python 3.13 runtime, Python plugin resources and
+the kritarunner headless runner.  It does not bundle the host system's glibc,
+Mesa/EGL, libGLES/GLX dispatch, fonts or locale data.
+
+## Host probe
+
+On WSL Ubuntu with the host GPU unavailable, the unmodified package passes:
+
+```text
+KRITA_PROBE_VERSION 6.0.4 (git 57db7cd)
+KRITA_GL_CREATE True
+KRITA_GL_SURFACE True
+KRITA_GL_VENDOR Mesa
+KRITA_GL_RENDERER llvmpipe (LLVM 20.1.2, 256 bits)
+KRITA_EXPORT_CREATE
+KRITA_EXPORT_START /data/users/krita/krita_probe.png
+KRITA_EXPORT True /data/users/krita/krita_probe.png
+KRITA_PROBE_DONE
+```
+
+The GL result is host software rendering (llvmpipe), not a GPU claim.  The
+probe uses `kritarunner`'s embedded Python and PyQt6; PyQt6 does not expose
+`QOpenGLFunctions`, so GL strings are read from the current context through
+`eglGetProcAddress("glGetString")` with ctypes.  `document.setBatchmode(True)`
+is required for `exportImage` to complete under kritarunner.
+
+Files:
+
+- `tests/krita_probe.py`
+- `tests/linux_krita_launcher.c`
+- `scripts/build-linux-krita-launcher.ps1`
+
+## OS staging
+
+The shared data image (`/root/blender-data-gpt.img` on the WSL host) contains
+the Blender runtime plus Krita.  Staging adds:
+
+- `/data/krita` — extracted official AppImage tree;
+- `/data/krita/probes/krita_probe.py`.
+- `/data/krita/README.integration` with the pinned hash and paths;
+- `/data/blender/lib` — the existing self-built Mesa 26.3.1 / GLVND / Wayland
+  runtime plus the non-baseline DSOs missing for Krita:
+  `libasound`, `libbrotlicommon`, `libbrotlidec`, `libbz2`, `libcom_err`,
+  `libfreetype`, `libglib-2.0`, `libgmp`, `libgpg-error`, `libgraphite2`,
+  `libharfbuzz`, `libpcre2-8`, `libpng16`, `libGLESv1_CM`, `libGLESv2`, plus
+  the baseline `libresolv`/`libgcc_s`;
+- `/data/fonts` — host DejaVu/fontconfig tree with a fonts.conf that adds
+  `/data/fonts/share`; the launcher sets `FONTCONFIG_FILE` and
+  `FONTCONFIG_PATH`;
+- `/data/locale/C.utf8` and launcher `LANG`/`LC_ALL`/`LOCPATH`, so Qt finds a
+  UTF-8 locale;
+- `/data/users/krita` — home/config/cache/share/run/tmp, preseeded on the host
+  with the same absolute paths and the Krita `kritarunner` resource cache
+  (about 82 MB).
+
+The `/data` image is at 83% usage after staging (zero host-specific paths were
+found in `resourcecache.sqlite`).
+
+## OS runner configuration
+
+`wayland-only` boot profile, 4096 MiB RAM, 4 TCG vCPUs, virtio-gpu-gl-pci,
+QEMU 8.2, `-cpu Westmere`.  The launcher is static x86-64 glibc and runs
+`kritarunner -s krita_probe -f __main__ -- --gl --export
+/data/users/krita/krita_probe.png`.  It sets:
+
+- `QT_QPA_PLATFORM=wayland`, `EGL_PLATFORM=wayland`, `WAYLAND_DISPLAY=/os-wayland-0`;
+- `QT_OPENGL=desktop`;
+- `LD_LIBRARY_PATH=/data/krita/usr/lib:/data/krita/usr/lib/x86_64-linux-gnu:/data/blender/lib`;
+- `PYTHONHOME=/data/krita/usr`, `PYTHONPATH=/data/krita/probes`;
+- `MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu`, `LIBGL_DRIVERS_PATH`,
+  `GBM_BACKENDS_PATH` and the Mesa EGL vendor JSON;
+- `XKB_CONFIG_ROOT=/data/blender/share/xkb`, fontconfig and locale settings.
+
+No Blender GL 4.3-version override is applied to Krita.
+
+## Current OS failure
+
+The guest reaches `linux-krita: launching /data/krita/usr/bin/kritarunner` and
+then logs:
+
+```text
+QEGLPlatformContext: Failed to create context: 3009
+```
+
+No `KRITA_PROBE_VERSION` or later marker has appeared, including after the
+resource cache was preseeded.  The earlier locale error was fixed by the
+C.UTF-8 locale staging.  The event-queue stall must be investigated separately
+from the Krita Python probe; currently it may be a Qt Wayland EGL config mismatch
+(3009 is EGL_BAD_MATCH) or first-run resource initialization under TCG.
+
+## Next work
+
+1. Isolate the Qt Wayland EGL context failure (EGL config/desktop-GL/GLES
+   negotiation, Bundled Qt Wayland plugin vs system EGL) and make
+   `kritarunner` reach the probe.
+2. Check whether first-run resource-cache use is complete after preseed; add a
+   short serial progress marker around Qt/Krita initialization if needed.
+3. Run the OS `KRITA_GL_RENDERER` / `KRITA_EXPORT` probe and compare the guest
+   renderer with Blender's virgl/D3D12 result.
+4. Add a pinned Krita GUI launcher and runtime screenshot/window acceptance.
+5. Integrate Krita into the Desktop Session app catalog with a data-disk launcher
+   and only the resources/permissions it needs.
+
+Krita completion, VLC, OBS, Chrome, VS Code, Windows Blender and complete Fluent
+2 remain open.
