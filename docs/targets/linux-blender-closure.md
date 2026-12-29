@@ -2,12 +2,15 @@
 
 Status: **official archive pinned, staged into the OS, and Blender 5.2.6's
 headless GPU probe passes through the OS render node using glibc Mesa 26.3.1
-built from the OS-pinned Mesa source (GLVND vendor), with a diagnostic
-GL-version override.** The Ubuntu host Mesa 25.2.8 bridge, host libglvnd and
-host libdrm have been replaced by OS-source Mesa 26.3.1, self-built libglvnd
-1.7.0 and self-built libdrm 2.4.133; host system DSOs/toolchain remain, and
-this is not a clean GL 4.3 or Windows Blender result.  The Wayland GUI now
-composites a linux-dmabuf window and completes the GUI probe (see below).
+built from the OS-pinned Mesa source (GLVND vendor).** The Ubuntu host Mesa
+25.2.8 bridge, host libglvnd and host libdrm have been replaced by OS-source
+Mesa 26.3.1, self-built libglvnd 1.7.0 and self-built libdrm 2.4.133; host
+system DSOs/toolchain remain. The stock host virgl path still reports GL 4.2,
+but an alternate host virglrenderer build now passes the headless probe at GL
+4.3 Core without a guest version override
+([evidence](../evidence/linux-blender-headless/20261229-clean-gl43-ubo15.md)).
+The Wayland GUI now composites a linux-dmabuf window and completes the GUI
+probe (see below). This is not a Windows Blender result.
 
 ## Pinned archive
 
@@ -255,10 +258,15 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
   ping timeout (demo ping-timeout tests stay at 60 seconds).  Evidence:
   `build/round61-blender-wayland-gui-pass.log` and
   [the GUI PASS record](../evidence/linux-blender-headless/20261228-blender-wayland-gui-pass.md).
-- **Diagnostic GL level.** The OS-source Mesa/guest-virgl path still exposes
-  GL 4.2 (13 vertex uniform blocks vs 14 required by GL 4.3), so the current
-  launcher is built with the diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`. This
-  must not be presented as clean GL 4.3 conformance.
+- **Diagnostic GL level.** The OS-source Mesa/guest-virgl path with the stock
+  host still exposes GL 4.2 (13 vertex uniform blocks vs 14 required by GL
+  4.3), so the GUI launcher uses the diagnostic
+  `MESA_GL_VERSION_OVERRIDE=4.3FC`. A separate headless run built without the
+  override now reports `BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa 26.3.1`
+  when the host uses the alternate virglrenderer from
+  `scripts/build-host-virglrenderer-ubo15.sh`; see
+  [the clean GL 4.3 record](../evidence/linux-blender-headless/20261229-clean-gl43-ubo15.md).
+  The stock host path and the GUI run remain GL 4.2/diagnostic.
 
 ## Closure
 
@@ -353,8 +361,10 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 2. Keep regression coverage for headless render-provider startup and the
    GLVND/EGL path; remove the `EGL_BAD_MATCH` warnings and implement the
    missing root-filesystem shared-mmap semantics.
-3. Fix the capset/vertex-uniform exposure or host stack so clean GL 4.3 is
-   available without `MESA_GL_VERSION_OVERRIDE`.
+3. Keep the stock-host GL 4.2 limitation documented. The alternate host
+   virglrenderer now gives a clean GL 4.3 headless pass; repeat it for the
+   Wayland GUI run, decide whether the host helper-block reservation change is
+   acceptable for general use, and keep it out of stock-host conformance claims.
 4. Add a bounded GPU-resource reclamation/unref path (today resources are
    retired), then verify Blender viewport drawing, input and an
    Eevee/Workbench render; remove the debug launcher flags.
@@ -364,6 +374,7 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
 
 Blender's headless GPU probe and Wayland GUI probe now pass through the OS GPU
 driver with the OS-source glibc Mesa 26.3.1 vendor, self-built libglvnd 1.7.0,
-self-built libdrm 2.4.133 and the remaining host system runtime. A
-self-hosted, clean GL 4.3 pass, bounded resource reclamation and the Windows
-path are still not verified.
+self-built libdrm 2.4.133 and the remaining host system runtime. The headless
+probe now also passes at GL 4.3 Core with no guest override when the alternate
+host virglrenderer is selected. A self-hosted runtime, stock-host clean GL 4.3,
+bounded resource reclamation and the Windows path are still not verified.

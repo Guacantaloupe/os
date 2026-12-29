@@ -100,11 +100,15 @@ stat/readdir discoverable when a render provider is registered, and a minimal
 synthetic `/sys` supplies the DRM/PCI metadata needed by libdrm's
 `drmGetDevices2`. The Mesa EGL surfaceless demo now reports `renderer=virgl`,
 reads back the expected clear pixel, and emits
-`Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. GBM/PRIME, Wayland EGL
-and a clean GL 4.3 path remain open. The Windows QEMU ANGLE host exposes GL
-2.1; a Linux/WSL QEMU with Mesa D3D12 exposes host GL 4.6 but the guest virgl
-path reports GL 4.2 because it exposes 13 vertex uniform blocks (host 14, GL
-4.3 requires 14). A diagnostic GL version override reached GL 4.3 Core. The
+`Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. GBM/PRIME and Wayland
+EGL were subsequently verified through the Blender records. The Windows QEMU
+ANGLE host exposes GL 2.1; a Linux/WSL QEMU with Mesa D3D12 exposes host GL 4.6
+but the stock guest virgl path reports GL 4.2 because it exposes 13 vertex
+uniform blocks (host 14, GL 4.3 requires 14). A diagnostic GL version override
+reached GL 4.3 Core; the headless official Blender probe now also reports GL
+4.3 Core with no guest override when the alternate host virglrenderer from
+`scripts/build-host-virglrenderer-ubo15.sh` is selected
+([evidence](evidence/linux-blender-headless/20261229-clean-gl43-ubo15.md)). The
 node smoke and trusted 3D client pass separately; running both concurrently
 still exposes a host transfer failure that needs investigation.
 

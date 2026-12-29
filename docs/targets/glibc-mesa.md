@@ -251,6 +251,14 @@ blocks while GL 4.3 requires 14.  This is not a simple missing Mesa feature:
   an additional block (or a change to the helper-block reservation), not a
   guest-side override.  The current `MESA_GL_VERSION_OVERRIDE=4.3FC` remains
   diagnostic only.
+- An alternate host build now reports the ordinary slot without deducting the
+  optional helper slot (`caps->v1.max_uniform_blocks = max + 1`), selected with
+  `LD_LIBRARY_PATH` via `scripts/build-host-virglrenderer-ubo15.sh`.  With it,
+  the official headless Blender 5.2.6 probe reports GL 4.3 Core with no guest
+  override; the result and its limits are in
+  [the clean GL 4.3 record](../evidence/linux-blender-headless/20261229-clean-gl43-ubo15.md).
+  This does not make the stock host GL 4.3 and is not a general conformance
+  claim for workloads that also require the `VirglBlock` helper.
 
 ## Limits
 
