@@ -6,6 +6,53 @@
 >
 > 本页是当前状态快照；支持声明以支持矩阵为准。历史条目如与后续条目冲突，以后续条目和矩阵为准。
 
+## 2026-12-29 更新
+
+- **Linux Blender clean GL 4.3 headless pass.** The official Blender 5.2.6
+  headless probe now reports `BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa
+  26.3.1` with no `MESA_GL_VERSION_OVERRIDE`, `virgl (D3D12 (NVIDIA GeForce RTX
+  4060 Laptop GPU))`, `linux-blender: blender-headless PASS`, and exit status 0.
+  This uses a host-side alternate virglrenderer 1.0.0 build that reports
+  `max_uniform_blocks = max + 1` (removing the optional helper reservation) and
+  is selected with `LD_LIBRARY_PATH`; the stock host virgl path remains GL 4.2.
+  Evidence: [clean GL 4.3 record](evidence/linux-blender-headless/20261229-clean-gl43-ubo15.md).
+  The self-hosted runtime, GUI run without the override, resource reclamation
+  and Windows Blender remain unfinished.
+- **Fluent 2 shell menus follow light/dark and accent.** The compositor desktop
+  context menu and window actions menu now resolve their Acrylic tint, shadow,
+  stroke, text and accent selection rows through
+  `kernel/user/fluent2_shell.h`. Host tests cover light/dark tokens, contrast
+  and accent fallback; x86-64 compositor build passed. QEMU screenshot/pixel
+  acceptance is still pending. See
+  [Fluent 2 shell flyout evidence](evidence/fluent2-shell-flyout-light.md).
+- **Wine Wayland/EGL OpenGL path brought up on the host.** The pinned Wine 11.0
+  Wayland GUI package was built with OpenGL disabled. A targeted
+  `--with-opengl` rebuild of `win32u.so`, `winewayland.so` and `opengl32.so`,
+  plus a new WGL probe, creates a core-4.3 WGL context on host WSL2/Weston
+  (Mesa llvmpipe 4.5) for both x86-64 and i386; the original package fails at
+  pixel-format selection. No OS Wine OpenGL run or Windows Blender run exists.
+  See [Wine graphics target](targets/wine-graphics.md).
+- **VLC host bring-up passes, OS staging remains.** Ubuntu 24.04 `vlc
+  3.0.20-3build6` and 195 pinned `.deb` packages were assembled into a
+  glibc-2.39 host runtime; host `--version`, module-list and headless WAV
+  dummy-output probes pass. No VLC package is staged in the OS data image; the
+  shared disk has about 516 MiB free and VLC needs about 297 MiB for its
+  symlink-free tree. UID/preload, Qt Wayland, audio and GPU remain open. See
+  [VLC target](targets/vlc.md).
+- **Chrome/VS Code/OBS readiness audit and pins.** Official package versions,
+  sizes, SHA-256 values and minimum glibc requirements were pinned and checked
+  with `scripts/check-linux-app-pins.py` (25/25 checks pass). The audit
+  recommends VS Code, then Chrome, then OBS, and identifies storage, an
+  8 GiB-class data volume, a general glibc runtime tree, process sandboxing,
+  networking/TLS and audio/capture services as prerequisites. Nothing from
+  those three applications is staged yet. See
+  [readiness audit](targets/chrome-vscode-obs-readiness.md).
+- **Krita GUI remains the open blocker.** The OS headless GL 4.2/PNG export
+  still passes; the GUI under TCG still has no window. The current diagnosis
+  targets the glibc `clone3` call path and the kernel's `linux_x86_64_clone3`
+  process/thread semantics; trace instrumentation is in the working tree while
+  the longer GUI run is repeated.
+
 ## 2026-12-24 更新
 
 - W3 Wine 11.0 console 第一次 OS 内尝试：已将 Wine 11.0 console tree、x86_64 console probe、prefix、glibc runtime 与 `libgcc_s.so.1` staging 到 768 MiB ext4 `/data` 盘，并以静态 Linux launcher 通过 fork/exec 启动 `wineboot --init` 和 console probe。第一次尝试在 `wine: cannot get path to ntdll.so` 失败（当时缺 readlink/procfs）；readlink/readlinkat 和 `/proc` 代码进入工作树后第二次尝试仍未到 Wine server：ELF 栈位于 `0x7ff80000-0x80000000` 与 Wine shared user data `0x7ffe0000`/preloader reservation `0x7f000000-0x7fff0000` 冲突，mmap 不接受 `MAP_FIXED_NOREPLACE`，且 16 MiB/1.6 GiB 的 PROT_NONE/MAP_NORESERVE reservation 因 page-table 限额失败（`errno=12`），console PE 未启动，**W3 仍未通过**。详见 [w3-wine-console.md](targets/w3-wine-console.md)。`wine-wow64` 已确认 Linux Wine 11.0 的 server 目录无法通过环境变量、配置或 wineserver 选项重定向，因此仍需要 POSIX `/tmp`（或重新编译 Wine）；下一步先等 `compat32-kernel` 完成高栈/MAP_FIXED_NOREPLACE/lazy reservation 内核修复再重跑 W3。
