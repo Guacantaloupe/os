@@ -77,9 +77,9 @@ the Blender runtime plus Krita.  Staging adds:
 - `/data/users/krita` — home/config/cache/share/run/tmp, preseeded on the host
   with the same absolute paths and the Krita `kritarunner` resource cache
   (about 82 MB).  The config directory contains `kritarc`,
-  `kritarunnerrc`, and `kritadisplayrc`, with `OpenGLRenderer=opengles`,
-  `canvasState=OPENGL_SUCCESS`, and `canvasSurfaceBitDepthMode=8bit` written
-  to all three to force the GPU renderer path and 8-bit surfaces.
+  `kritarunnerrc`, and `kritadisplayrc` with
+  `OpenGLRenderer=desktop` (the `opengles` variant was also tested),
+  `canvasState=OPENGL_SUCCESS`, and `canvasSurfaceBitDepthMode=8bit`.
 
 The `/data` image is at 83% usage after staging (zero host-specific paths were
 found in `resourcecache.sqlite`).
@@ -97,9 +97,14 @@ QEMU 8.2, `-cpu Westmere`.  The launcher is static x86-64 glibc and runs
 - `PYTHONHOME=/data/krita/usr`, `PYTHONPATH=/data/krita/probes`;
 - `MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu`, `LIBGL_DRIVERS_PATH`,
   `GBM_BACKENDS_PATH` and the Mesa EGL vendor JSON;
-- `XKB_CONFIG_ROOT=/data/blender/share/xkb`, fontconfig and locale settings.
+- `XKB_CONFIG_ROOT=/data/blender/share/xkb`, fontconfig and locale settings;
+- Krita mode-prober workarounds:
+  `KRITA_DISABLE_DESKTOP_UNAWARE_PROBING_WORKAROUND=1`,
+  `KRITA_DISABLE_TEMPORARY_APP_EVENTS_PROCESSING_WORKAROUND=1`, and
+  `KRITA_NO_COMPATIBILITY_PROFILE_WORKAROUND=1`.
 
-No Blender GL 4.3-version override is applied to Krita.
+No Blender GL 4.3-version override is applied to Krita; `KRITA_OPENGL_DEBUG`
+has been removed from normal runs.
 
 ## Current OS failure
 
@@ -126,6 +131,17 @@ not eliminate the probe.  With `OpenGLRenderer=opengles` the host probe count
 falls from seven to five and still passes in one second, but the guest still
 had no script marker after 15 minutes.
 
+Round-66 experiments did not remove the guest stall.  Hiding
+`libGLESv1_CM`/`libGLESv2` dispatch libraries and setting
+`OpenGLRenderer=desktop` still produced the QEGL fallback after roughly five
+minutes with no script marker.  Running QEMU with
+`-accel tcg,thread=multi,tb-size=512` did not make a visible difference in the
+first five minutes.  The three official Krita probe workaround variables above
+reduced the host probe count from seven to five and still passed host probes,
+but the guest still showed the QEGL fallback at five minutes with no script
+marker.  The guest host has no `/dev/kvm`, so the current QEMU environment
+remains TCG-only.
+
 The earlier UTF-8 locale error was fixed by the C.UTF-8 locale staging.
 `kritarunner` uses a different application-data directory from `krita`
 (`share/kritarunner` vs `share/krita`), so the version-only
@@ -139,12 +155,14 @@ The earlier UTF-8 locale error was fixed by the C.UTF-8 locale staging.
    renderers succeed.  The debug-context variable has been removed.
 2. Add bounded serial progress markers inside the Krita launcher and prevent
    unbounded QEMU runs; try additional vCPUs and a KVM-capable host only if
-   available.
+   available (the WSL host currently has no `/dev/kvm`).
 3. Run the OS `KRITA_GL_RENDERER` / `KRITA_EXPORT` probe and compare the guest
    renderer with Blender's virgl/D3D12 result.
 4. Add a pinned Krita GUI launcher and runtime screenshot/window acceptance.
 5. Integrate Krita into the Desktop Session app catalog with a data-disk launcher
    and only the resources/permissions it needs.
+6. Keep Krita 5.3.5 or another supported build as a fallback if Krita 6.0.4's
+   mode prober/QPA startup cannot be made practical under TCG.
 
 Krita completion, VLC, OBS, Chrome, VS Code, Windows Blender and complete Fluent
 2 remain open.

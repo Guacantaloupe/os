@@ -146,6 +146,30 @@ debug contexts; the host desktop and GLES GPU probes still complete without it.
 The `QEGLPlatformContext` 3009 message remains a single 10-bit fallback in both
 desktop and opengles configurations.
 
+Round 66 tried three further routes and did not obtain a guest script marker:
+
+- Hiding the `libGLESv1_CM`/`libGLESv2` dispatch libraries and using
+  `OpenGLRenderer=desktop` still showed the QEGL fallback at about five minutes;
+  the libraries were restored afterward.
+- QEMU with `-accel tcg,thread=multi,tb-size=512` showed no visible first-five-
+  minute improvement over the previous TCG runs.
+- The official Krita probe workarounds were added to the launcher:
+  `KRITA_DISABLE_DESKTOP_UNAWARE_PROBING_WORKAROUND=1`,
+  `KRITA_DISABLE_TEMPORARY_APP_EVENTS_PROCESSING_WORKAROUND=1`, and
+  `KRITA_NO_COMPATIBILITY_PROFILE_WORKAROUND=1`.  On the host, desktop GL with
+  the no-compatibility workaround reduced the probe count to five and completed
+  the full probe/export (7 seconds in that run); the guest still showed the QEGL
+  fallback at about five minutes without a script marker.  `useOpenGL=false` did
+  not remove GL probing on the host.
+
+The WSL host exposes no `/dev/kvm`, so the guest remains TCG-only.  Retained
+logs include `build/round66-krita-no-gles-tb512.log`,
+`build/round66-krita-workaround-opengles.log`, and
+`build/round66-krita-nocompat-desktop.log`; host comparisons are in
+`build/round65-krita-host-compare.log`,
+`build/round66-krita-host-nocompat.log`, and
+`build/round66-krita-host-opengles.log`.
+
 ## Current limitations
 
 - Krita is not yet a supported desktop application in the OS.
