@@ -76,7 +76,10 @@ the Blender runtime plus Krita.  Staging adds:
   UTF-8 locale;
 - `/data/users/krita` — home/config/cache/share/run/tmp, preseeded on the host
   with the same absolute paths and the Krita `kritarunner` resource cache
-  (about 82 MB).
+  (about 82 MB).  The config directory contains `kritarc`,
+  `kritarunnerrc`, and `kritadisplayrc`, with `OpenGLRenderer=opengles`,
+  `canvasState=OPENGL_SUCCESS`, and `canvasSurfaceBitDepthMode=8bit` written
+  to all three to force the GPU renderer path and 8-bit surfaces.
 
 The `/data` image is at 83% usage after staging (zero host-specific paths were
 found in `resourcecache.sqlite`).
@@ -115,20 +118,28 @@ The 3009 error is the 10-bit compatibility format probe; Krita then finds the
 8-bit format and both GPU renderers.  The GPU stack is therefore reachable
 from Krita's own Qt/EGL code.  The unresolved problem is initialization time:
 no `KRITA_PROBE_VERSION` or later marker appears even after the preseeded
-resource cache, and a diagnostic run was still in Krita initialization after
-twenty minutes.  The earlier UTF-8 locale error was fixed by the C.UTF-8 locale
-staging.  `kritarunner` uses a different application-data directory from
-`krita` (`share/kritarunner` vs `share/krita`), so the version-only
+resource cache.  A diagnostic run had completed only six of seven format probes
+after 25 minutes; the host completes the same seven probes and the full probe
+in about three seconds.  The mode prober always enumerates renderer/bit-depth
+combinations, so setting `OpenGLRenderer=desktop` and 8-bit in the config does
+not eliminate the probe.  With `OpenGLRenderer=opengles` the host probe count
+falls from seven to five and still passes in one second, but the guest still
+had no script marker after 15 minutes.
+
+The earlier UTF-8 locale error was fixed by the C.UTF-8 locale staging.
+`kritarunner` uses a different application-data directory from `krita`
+(`share/kritarunner` vs `share/krita`), so the version-only
 `krita --version` preflight did not reuse the kritarunner resource cache.
 
 ## Next work
 
-1. Profile the Krita initialization phase (resource database, plugin loading or
-   Qt/Krita startup) and reduce or bound it; do not treat the 10-bit EGL
-   fallback warning as the primary failure now that virgl renderers succeed.
-2. Add bounded serial progress markers inside the Krita launcher and, if
-   needed, run with `KRITA_OPENGL_DEBUG` disabled to separate debug-context
-   overhead from normal startup.
+1. Profile Krita's mode-prober/QPA reinitialization and resource/plugin startup
+   under TCG, and either reduce the probes or provide a faster guest execution
+   path; the 10-bit EGL fallback is not the primary failure now that virgl
+   renderers succeed.  The debug-context variable has been removed.
+2. Add bounded serial progress markers inside the Krita launcher and prevent
+   unbounded QEMU runs; try additional vCPUs and a KVM-capable host only if
+   available.
 3. Run the OS `KRITA_GL_RENDERER` / `KRITA_EXPORT` probe and compare the guest
    renderer with Blender's virgl/D3D12 result.
 4. Add a pinned Krita GUI launcher and runtime screenshot/window acceptance.

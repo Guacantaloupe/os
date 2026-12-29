@@ -134,11 +134,8 @@ int main(int argc, char **argv)
     set_env("XKB_DEFAULT_LAYOUT", "us");
     set_env("FONTCONFIG_FILE", "/data/fonts/fonts.conf");
     set_env("FONTCONFIG_PATH", "/data/fonts");
-    set_env("KRITA_OPENGL_DEBUG", "1");
 #ifdef KRITA_DIAGNOSTICS
-    set_env("QT_LOGGING_RULES",
-            "qt.qpa.*=true;qt.qpa.wayland.*=true;krita.*=true");
-    set_env("QT_DEBUG_PLUGINS", "1");
+    set_env("QT_LOGGING_RULES", "krita.opengl=true");
 #endif
 
     printf("linux-krita: waiting for %s\n", WAYLAND_SOCKET);

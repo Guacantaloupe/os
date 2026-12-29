@@ -118,17 +118,41 @@ the application-data directory `share/krita` rather than the preseeded
 `share/kritarunner`, so it did not reuse the preseeded cache and also remained
 in initialization; its log is at `build/round64-krita-version-diag.log`.
 
-The host equivalent (fresh home, full probe) takes about 43 seconds; the same
-AppImage version returns from `kritarunner --version` in about one second with
-a fresh home.  The remaining issue is the long Krita resource/plugin
-initialization under TCG, not the basic process loader or the final GPU
-context.
+The host equivalent (fresh home, full probe) takes about 43 seconds with all
+seven format probes; with the preseeded home and same config it takes about
+three seconds.  The same AppImage version returns from `kritarunner --version`
+in about one second with a fresh home.  The remaining issue is Krita's
+mode-prober/QPA reinitialization under TCG, not the basic process loader or
+the final GPU context; the host completes all probes in seconds while the guest
+had only completed six of seven after 25 minutes.
+
+Round 65 found that Krita's renderer preference lives in `kritarc` (not only
+`kritadisplayrc`) and that the display settings use `kritadisplayrc`.  All
+three files under `/data/users/krita/config` (`kritarc`, `kritarunnerrc`,
+`kritadisplayrc`) were written with:
+
+```text
+OpenGLRenderer=opengles
+canvasState=OPENGL_SUCCESS
+canvasSurfaceBitDepthMode=8bit
+```
+
+With `OpenGLRenderer=opengles` the host probe count falls from seven to five
+and still passes in one second.  The guest full probe still had no
+`KRITA_PROBE_VERSION` marker after 15 minutes; its log is
+`build/round65-krita-probe-attempt3-opengles.log`.  The `KRITA_OPENGL_DEBUG`
+environment variable was removed from the launcher so Krita no longer requests
+debug contexts; the host desktop and GLES GPU probes still complete without it.
+The `QEGLPlatformContext` 3009 message remains a single 10-bit fallback in both
+desktop and opengles configurations.
 
 ## Current limitations
 
 - Krita is not yet a supported desktop application in the OS.
 - Krita's own probe reaches virgl desktop 4.2 and GLES 3.1 in the guest; the
-  remaining blocker is the >20 minute initialization before the Python script.
+  remaining blocker is the long mode-prober/QPA initialization before the
+  Python script (6/7 format probes after 25 minutes with desktop; no marker
+  after 15 minutes with opengles).
 - The `QEGLPlatformContext` 3009 message is a 10-bit format fallback, not a
   final GPU-context failure.
 - No Krita GUI window, Python kritarunner result, document save/export, or
@@ -139,10 +163,12 @@ context.
 
 ## Next actions
 
-1. Profile/reduce Krita initialization (resources, plugins, Qt/Krita startup)
-   and add bounded progress markers to avoid unbounded QEMU waits.
-2. Test with `KRITA_OPENGL_DEBUG` disabled and separate the `share/krita`
-   and `share/kritarunner` resource-cache behavior.
+1. Profile/reduce Krita's mode-prober/QPA reinitialization under TCG and add
+   bounded progress markers to avoid unbounded QEMU waits; consider a faster
+   KVM-capable guest host if available.
+2. Keep the `kritarc`/`kritadisplayrc` renderer settings and separate the
+   `share/krita` and `share/kritarunner` resource-cache behavior; the debug
+   context is disabled and will not be re-enabled for normal runs.
 3. Reach the kritarunner script and require the `KRITA_GL_RENDERER` and
    `KRITA_EXPORT` markers.
 4. Build the Krita GUI launcher and verify the window and input path.
