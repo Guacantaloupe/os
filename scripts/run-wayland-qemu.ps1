@@ -590,8 +590,9 @@ if ($CherryUsbHid) {
         $templateLines += "module_string: $($module.Id)"
     }
 }
-if ($sessionWaylandProfile -or $WaylandOnly -or $WelcomeResizeOnly -or
-    $WindowMenuOnly -or $VirtioGpu3D -or $VirtioGpuDrmSmoke -or $CherryUsbHid) {
+if ($sessionWaylandProfile -or $WaylandOnly -or $VirtioInput -or
+    $WelcomeResizeOnly -or $WindowMenuOnly -or $VirtioGpu3D -or
+    $VirtioGpuDrmSmoke -or $CherryUsbHid) {
     foreach ($module in @(
         @{ File = 'mlibc-ld.so'; Id = 'lib:ld.so' },
         @{ File = 'mlibc-libc.so'; Id = 'lib:libc.so' },
@@ -5238,6 +5239,8 @@ $sdlPassed = $false
         $desktopInputPassed
     } elseif ($PointerSpeedOnly) {
         $settingsPointerSpeedInjected -and $settingsPointerSpeedPassed
+    } elseif ($VirtioInput) {
+        $virtioInputPassed
     } else {
         $MesaOnly -or $SdlOnly -or $CherryUsbOnly -or $waylandPassed
     }

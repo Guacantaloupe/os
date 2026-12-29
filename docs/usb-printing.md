@@ -53,15 +53,34 @@ printed.
 
 ## EHCI keyboard and mouse validation
 
-QEMU tests on AArch64 verified keyboard and mouse delivery to Wayland. On
-x86-64, the EHCI test verified device enumeration and input delivery to the OS
-input service. The x86 test places the controller behind a PCIe root port so
-the kernel can verify DMA isolation. It requires the CherryUSB POSIX smoke
-module in the boot image, built with `OS_CHERRYUSB_POSIX_QEMU_TEST=1`.
+QEMU tests on x86-64 and AArch64 verified keyboard and five-button
+vertical-wheel mouse delivery to Wayland on 2026-12-29. On x86-64 the mouse
+test uses an isolated `q35, i8042=off` EHCI run so QMP pointer events cannot be
+consumed by the PS/2 handler first, and routes keyboard events to the USB
+console. On AArch64 the current CherryUSB driver is required; the older
+2026-12-07 base `esp_aarch64` driver fails with
+`CherryUSB OSAL child capability transfer failed` and must not be used. The x86
+test places the controller behind a PCIe root port so the kernel can verify DMA
+isolation. It requires the CherryUSB POSIX smoke module in the boot image,
+built with `OS_CHERRYUSB_POSIX_QEMU_TEST=1`.
 
 ```powershell
-.\scripts\run-wayland-qemu.ps1 -CherryUsbOnly -CherryUsbHid
+.\scripts\run-wayland-qemu.ps1 -CherryUsbOnly -CherryUsbHid -WaitSeconds 300 `
+  -StageLabel usbhidmouse `
+  -KernelImage build/isolated-x86_64-kernel/kernel.elf `
+  -CompositorImage build/usb-hid-mouse-wayland-x86_64/os-wayland-framebuffer-demo.elf
+
+.\scripts\run-aarch64-wayland-qemu.ps1 -RequireUsbHid -WaitSeconds 240 `
+  -StageLabel usbhidmouse -BaseEsp build/esp-aarch64-usbhid `
+  -KernelImage build/isolated-aarch64-kernel/kernel.elf `
+  -CompositorImage build/usb-hid-mouse-wayland-aarch64/os-wayland-framebuffer-demo.elf
 ```
+
+Evidence and exact markers are in
+[the mouse QEMU record](evidence/input/20261229-mouse-qemu.md). The default
+QEMU `usb-mouse` has five buttons and a vertical wheel but no AC Pan; horizontal
+wheel is not exercised by this USB-mouse run. Physical USB controllers, XHCI,
+hotplug and high-throughput USB storage remain unverified.
 
 On x86-64 the service polls the EHCI status registers once per scheduler tick
 when MSI is unavailable. PCI interrupt delivery is masked during device

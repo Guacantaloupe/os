@@ -8,6 +8,19 @@
 
 ## 2026-12-29 更新
 
+- **Mouse and pointer backends pass QEMU acceptance.** The x86-64 and AArch64
+  USB HID mouse runs reached Wayland with five buttons and vertical wheel
+  up/down; the x86-64 VirtIO-input run reached it with motion, button and wheel
+  delivery; the AArch64 session logs `desktop pointer backend enabled` and
+  passes Welcome resize. The AArch64 run required the current CherryUSB driver
+  (the 2026-12-07 base ESP driver failed with `CherryUSB OSAL child capability
+  transfer failed`), and the VirtIO runner needed mlibc staging plus a final
+  `VirtioInput` profile-summary branch. Remaining: AArch64 VirtIO-input runner,
+  Settings device selection, touchpad/gestures, pointer acceleration, physical
+  hardware/hotplug, and an independent AArch64 xdg-decoration suite failure
+  observed in the USB HID log. See
+  [mouse QEMU evidence](evidence/input/20261229-mouse-qemu.md) and the
+  [mouse target](targets/mouse.md).
 - **Linux Blender clean GL 4.3 headless pass.** The official Blender 5.2.6
   headless probe now reports `BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa
   26.3.1` with no `MESA_GL_VERSION_OVERRIDE`, `virgl (D3D12 (NVIDIA GeForce RTX

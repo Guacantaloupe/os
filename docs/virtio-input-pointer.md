@@ -263,22 +263,29 @@ They cover:
 
 ## Verification status
 
-Verified in this change (host-side):
+Verified (host and x86-64 QEMU, 2026-12-29):
 
 - x86-64 and AArch64 driver builds and manifest generation;
 - x86-64 and AArch64 kernel-object compilation for the modified
   `device.c`/manager authorization files, plus the modified x86-64 `main.c`;
-- host unit tests listed above.
+- host unit tests listed above;
+- x86-64 QEMU runtime: `virtio-input: pointer ready = 64`, pointer motion,
+  button and wheel delivered, and
+  `Wayland pointer axis wheel/value120/frame PASS`. The QEMU run is recorded in
+  [the mouse QEMU evidence](evidence/input/20261229-mouse-qemu.md) and
+  `build/qemu-x86-wayland-virtio-input-virtioinput.log`.
 
-Not verified in this change:
+Not verified or still limited:
 
-- No QEMU guest was started, so the `-VirtioInput` x86-64 profile and the
-  driver's runtime behavior are unverified. This was an explicit constraint
-  because another agent held QEMU for a long-running test.
 - The AArch64 full-image build integration and boot-list staging were not
-  executed here; only the AArch64 driver/manifest and the modified kernel
-  objects were compiled. The AArch64 Wayland runner has no virtio-input
-  acceptance option yet, and the AArch64 QEMU runtime is unverified.
+  executed end to end. The driver and manifest compile for AArch64, but the
+  AArch64 Wayland runner has no virtio-input acceptance option yet, so AArch64
+  QEMU runtime is unverified.
+- The x86-64 `-VirtioInput` profile initially failed to boot the compositor
+  because it did not stage the mlibc runtime modules; the profile now stages
+  them. Its final profile summary also needed a `VirtioInput` branch so a
+  successful in-loop marker set is not reported as `Wayland=False`. Both fixes
+  are in the runner and the passing log is from the corrected run.
 - The horizontal wheel mapping is host-tested only. QEMU's VirtIO-input mouse
   HID device does not emit `REL_HWHEEL`, and QMP wheel-left/right buttons are
   unmapped by QEMU, so no current QEMU profile can produce it.
