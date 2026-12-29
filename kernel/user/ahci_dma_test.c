@@ -418,9 +418,16 @@ static int issue_ata_poll(volatile u32 *hba, volatile u32 *port,
         fis[4] = (u8)lba;
         fis[5] = (u8)(lba >> 8);
         fis[6] = (u8)(lba >> 16);
-        fis[7] = 0x40U | (u8)(lba >> 24);
-        fis[8] = (u8)(lba >> 32);
-        fis[9] = (u8)(lba >> 40);
+        /* LBA48 HOB registers: LBA[31:24] in the previous sector-number
+         * register (fis[8]), LBA[39:32] and LBA[47:40] in fis[9]/fis[10].
+         * The device register only carries LBA[27:24] plus the LBA bit.
+         * The old shift-by-32/40 mapping left LBA[31:24] in the wrong
+         * register, so any read at LBA >= 2^24 sectors (8 GiB) could not
+         * fetch the backup GPT and an 8 GiB data volume failed GPT parsing. */
+        fis[7] = 0x40U | (u8)((lba >> 24) & 0x0FU);
+        fis[8] = (u8)(lba >> 24);
+        fis[9] = (u8)(lba >> 32);
+        fis[10] = (u8)(lba >> 40);
         fis[12] = (u8)sectors;
         fis[13] = (u8)(sectors >> 8);
     }
