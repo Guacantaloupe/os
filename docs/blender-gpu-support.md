@@ -2,17 +2,17 @@
 
 Status: **not complete; Linux Blender's headless GPU probe passes with an
 OS-source glibc Mesa 26.3.1 GLVND vendor, self-built libglvnd 1.7.0,
-self-built libdrm 2.4.133, a diagnostic GL-version override and a partial
-Wayland GUI bring-up.** The official Blender 5.2.6 Linux archive is
+self-built libdrm 2.4.133, a diagnostic GL-version override and a Wayland GUI
+probe PASS.** The official Blender 5.2.6 Linux archive is
 pinned and host-verified on WSL; it is staged into a 4 GiB `/data` image, and
 Blender 5.2.6 starts inside the OS through a static glibc launcher. In both the
 Wayland-only and headless MesaOnly profiles the GPU provider starts and the
 headless probe reports `virgl (D3D12 ...)`, `Mesa 26.3.1`, and exits 0. A
 self-hosted glibc Mesa/libglvnd build, clean GL 4.3 and Windows Blender remain
-incomplete.  The Wayland GUI path now connects to `/os-wayland-0`, creates an
-xdg_toplevel window, and selects the glibc Mesa virgl GPU, but UI rendering
-still fails with EGL_BAD_MATCH/GL_OUT_OF_MEMORY; no completed GUI frame is
-verified. The dependency closure and current OS
+incomplete.  The Wayland GUI path now connects to `/os-wayland-0`, creates a
+1280x720 xdg_toplevel window, presents a PRIME linux-dmabuf that the OS
+compositor composes, and completes `BLENDER_GUI_PROBE PASS` with the glibc Mesa
+virgl GPU. The dependency closure and current OS
 staging details are recorded in
 [linux-blender-closure.md](targets/linux-blender-closure.md); the Mesa and
 libglvnd builds are in [glibc-mesa.md](targets/glibc-mesa.md).
@@ -29,10 +29,10 @@ TRANSFER_TO_HOST/FROM_HOST operations matching Mesa's DRM ioctl payloads. On
 coherent x86-64 the driver uses opt-in `DMA_DEVICE_SHARED` backing mappings, so
 clients can keep and remap CPU mappings while the GPU owns the resource.
 Resource destroy is deferred because QEMU's virgl RESOURCE_UNREF can stall
-with a live backing. The native capability table is now 128 entries, allowing
-the GPU driver to retain backing capabilities for the full 64-resource ABI
-bound; the boot client verifies 40 simultaneous backings and a transfer on the
-first capacity resource. A `/dev/dri/renderD128` node now handles VERSION,
+with a live backing. The native capability table is now 2048 entries,
+allowing the GPU driver to retain backing capabilities for the 1024-resource
+GPU ABI bound; the boot client verifies 40 simultaneous backings and a transfer
+on the first capacity resource. A `/dev/dri/renderD128` node now handles VERSION,
 GETPARAM, GET_CAPS, CONTEXT_INIT, RESOURCE_CREATE/INFO, MAP+mmap, EXECBUFFER,
 WAIT, TRANSFER_TO_HOST/FROM_HOST and GEM_CLOSE, verified by the Linux smoke.
 The node is visible through VFS stat/readdir while a render provider is
@@ -116,18 +116,23 @@ Reference:
    `EXECBUFFER`, `WAIT`, `TRANSFER_*` and `GEM_CLOSE`. A Linux smoke verifies
    the 1408-byte capset-2 blob, mapped resource readback, transfer, execbuffer
    and wait. Discovery uses a gated synthetic `/sys` view; blob resources,
-   GEM_OPEN/FLINK, real PRIME, dynamic sysfs and per-device metadata remain
-   missing.
-3. **Wayland EGL window path is only partial; GBM/PRIME remains open.** The
-   opt-in `-EnableVirgl` profile builds gallium `virgl`, EGL/GLES/GBM, libdrm
-   and an EGL demo.  The offscreen EGL surfaceless path reports
-   `renderer=virgl` and verifies a clear-color readback.  glibc Mesa 26.3.1 is
-   now built with `-Dplatforms=wayland` and the glibc Wayland 1.26 runtime is
-   staged; Blender connects to `/os-wayland-0`, creates an xdg_toplevel,
-   negotiates linux-dmabuf, and selects the virgl GPU.  The UI render phase
-   still fails with EGL_BAD_MATCH/GL_OUT_OF_MEMORY and never attaches a main
-   surface buffer, so no GPU-backed Wayland frame is verified yet.  The GBM
-   window path still needs Mesa dmabuf/PRIME support.
+   GEM_OPEN/FLINK, dynamic sysfs and per-device metadata remain missing.
+   PRIME handle-to-fd export is now implemented for MemoryObject-backed render
+   resources; the Linux DRM smoke verifies the exported dmabuf shares pages
+   with the mapped resource.
+3. **Wayland EGL window path now passes; resource lifetime reuse remains
+   open.** The opt-in `-EnableVirgl` profile builds gallium `virgl`,
+   EGL/GLES/GBM, libdrm and an EGL demo.  The offscreen EGL surfaceless path
+   reports `renderer=virgl` and verifies a clear-color readback.  glibc Mesa
+   26.3.1 is built with `-Dplatforms=wayland`, the glibc Wayland 1.26 runtime
+   and the self-built Mesa DRI megadriver are staged, and the render node now
+   exports PRIME dmabufs.  Blender connects to `/os-wayland-0`, creates an
+   xdg_toplevel, presents a 1280x720 linear dmabuf that the compositor
+   composes, and completes `BLENDER_GUI_PROBE PASS` with `virgl`/D3D12/Mesa
+   26.3.1.  The old EGL_BAD_ALLOC/GL_OUT_OF_MEMORY failures were fixed by
+   PRIME export, the self-built DRI driver and expanded resource/capability
+   tables.  Provider resources are still retired rather than reclaimed, so the
+   1024-resource table is a bound rather than full lifetime reclamation.
 4. **Host GL level / guest virgl caps.** The Windows QEMU ANGLE host exposes
    GL 2.1. A Linux/WSL QEMU with Mesa D3D12 exposes host GL 4.6, but the guest
    virgl path reports GL 4.2 because it exposes 13 vertex uniform blocks while
@@ -239,17 +244,24 @@ Reference:
   `MESA_GL_VERSION_OVERRIDE=4.3FC`, and emit `EGL_BAD_MATCH` warnings.
   Wayland 1.26.0 and wayland-protocols 1.49 are now built for glibc and Mesa
   26.3.1 is built with `-Dplatforms=wayland`.  In a Wayland-only profile,
-  Blender connects to `/os-wayland-0`, creates an xdg_toplevel titled
-  `(Unsaved) - Blender 5.2.6 LTS` with app_id `blender`, and reports
-  `Using GPU "Mesa virgl (D3D12 (...)) 4.3 (Core Profile) Mesa 26.3.1"`, but
-  its UI render phase fails with `EGL_BAD_MATCH`/`GL_OUT_OF_MEMORY` and the GUI
-  probe does not complete.  Clean GL 4.3, a rendered GUI frame and Windows
-  results remain open. See the closure report, the
-  [glibc graphics report](targets/glibc-mesa.md),
+  Blender connects to `/os-wayland-0`, creates a 1280x720 xdg_toplevel titled
+  `(Unsaved) - Blender 5.2.6 LTS` with app_id `blender`, presents a linear
+  dmabuf that the compositor composes (`Wayland linux-dmabuf surface
+  composed`), and reports
+  `Using GPU "Mesa virgl (D3D12 (...)) 4.3 (Core Profile) Mesa 26.3.1"`.
+  The GUI probe completes with one 1280x720 Layout window,
+  `BLENDER_GPU_BACKEND OPENGL`, `BLENDER_GUI_PROBE PASS` and Blender exit
+  status 0.  This required PRIME handle-to-fd export, the self-built Mesa DRI
+  megadriver, a 1024-resource/2048-capability table and a 30-minute
+  persistent-server ping timeout.  Clean GL 4.3, bounded resource reclamation,
+  viewport/input acceptance and Windows results remain open. See the closure
+  report, the [glibc graphics report](targets/glibc-mesa.md),
+  `build/round61-blender-wayland-gui-pass.log`,
+  `build/round61-drm-prime-smoke.log`,
   `build/round59-blender-libdrm-selfbuild-pass.log`,
   `build/round58-blender-libglvnd-selfbuild-pass.log`,
-  `build/round56-blender-glibc-mesa-glvnd-pass.log`,
-  `build/round60-blender-wayland-gui-attempt.log`, and the earlier
+  `build/round56-blender-glibc-mesa-glvnd-pass.log`, and the earlier
+  `build/round60-blender-wayland-gui-attempt.log`,
   `build/round53-blender-headless-wayland-pass.log` and
   `build/round55-blender-headless-provider-pass.log` for retained evidence.
 

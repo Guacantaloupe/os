@@ -533,7 +533,7 @@ typedef struct {
 
 #define GPU_3D_CLIENT_CONTEXT_MAX 8U
 #define GPU_3D_CLIENT_CONTEXT_FIRST 2U
-#define GPU_3D_CLIENT_RESOURCE_MAX 64U
+#define GPU_3D_CLIENT_RESOURCE_MAX OS_GPU_3D_MAX_RESOURCES
 #define GPU_3D_CLIENT_RESOURCE_FIRST 200U
 #define GPU_3D_CLIENT_RESOURCE_BYTES_MAX (64ULL * 1024ULL * 1024ULL)
 #define GPU_3D_DESCRIPTOR_VIRT 0x32000000ULL
@@ -3849,7 +3849,12 @@ static int gpu_3d_resource_create_request(ipc_msg_t *request, int gpu_ready) {
             break;
         }
     }
-    if (!entry) return OS_GPU_3D_STATUS_LIMIT;
+    if (!entry) {
+        (void)syscall2(SYS_DEBUG_U64,
+                       (u64)"virtio-gpu: 3D resource table full",
+                       GPU_3D_CLIENT_RESOURCE_MAX);
+        return OS_GPU_3D_STATUS_LIMIT;
+    }
     u32 slot = (u32)(entry - gpu_3d_resources);
     gpu_resource_create_3d_t create = {0};
     create.header.type = GPU_CMD_RESOURCE_CREATE_3D;
@@ -4035,6 +4040,9 @@ static int gpu_3d_context_attach_resource(gpu_3d_client_context_t *context,
         if (context->attached_handles[i] == handle) return 0;
     }
     if (context->resource_count >= OS_GPU_3D_MAX_RESOURCES) {
+        (void)syscall2(SYS_DEBUG_U64,
+                       (u64)"virtio-gpu: 3D context resource limit",
+                       OS_GPU_3D_MAX_RESOURCES);
         if (status_out) *status_out = OS_GPU_3D_STATUS_LIMIT;
         return -1;
     }

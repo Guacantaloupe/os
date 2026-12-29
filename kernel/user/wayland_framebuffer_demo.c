@@ -224,7 +224,10 @@ int os_linux_dmabuf_smoke(const char *socket_path, const volatile uint64_t *chec
 #define WL_DEMO_MAX_XDG_WM_BASES 64U
 #define WL_DEMO_MAX_XDG_WM_BASES_PER_CLIENT 8U
 #define WL_DEMO_XDG_PING_INTERVAL_MS 15000U
-#define WL_DEMO_XDG_PING_TIMEOUT_MS 60000U
+/* Persistent-server clients may block for a long time while loading a large
+ * UI under TCG.  The demo self-tests keep the tighter timeout. */
+#define WL_DEMO_XDG_PING_TIMEOUT_MS 1800000U
+#define WL_DEMO_XDG_PING_TEST_TIMEOUT_MS 60000U
 #define WL_DEMO_XDG_PING_TEST_TOLERANCE_MS 1000U
 #define WL_DEMO_XDG_PING_TIMER_MS 5000U
 #define WL_DEMO_XDG_SHELL_VERSION 7U
@@ -1485,6 +1488,7 @@ typedef struct {
 } popup_smoke_state_t;
 
 static compositor_state_t g_compositor;
+static int g_persistent_server_mode;
 
 static void render_scene(compositor_state_t *state);
 static void render_pointer_update(compositor_state_t *state);
@@ -12520,6 +12524,11 @@ static int xdg_wm_base_has_mapped_surface(
     return 0;
 }
 
+static uint64_t xdg_ping_timeout_ms(void) {
+    return g_persistent_server_mode
+        ? WL_DEMO_XDG_PING_TIMEOUT_MS : WL_DEMO_XDG_PING_TEST_TIMEOUT_MS;
+}
+
 static int xdg_ping_timer_callback(void *data) {
     compositor_state_t *state = data;
     if (!state) return 0;
@@ -12549,7 +12558,7 @@ static int xdg_ping_timer_callback(void *data) {
         if (base->ping_pending) {
             if (now_ms >= base->ping_sent_ms &&
                 now_ms - base->ping_sent_ms >=
-                    WL_DEMO_XDG_PING_TIMEOUT_MS) {
+                    xdg_ping_timeout_ms()) {
                 base->ping_pending = 0;
                 wl_resource_post_error(
                     base->resource, XDG_WM_BASE_ERROR_UNRESPONSIVE,
@@ -30674,14 +30683,14 @@ static int run_xdg_wm_base_ping_timeout_smoke(client_state_t *responsive) {
                 error_interface &&
                 strcmp(error_interface->name, "xdg_wm_base") == 0;
             uint64_t minimum_unanswered_ms =
-                WL_DEMO_XDG_PING_TIMEOUT_MS >
+                WL_DEMO_XDG_PING_TEST_TIMEOUT_MS >
                     WL_DEMO_XDG_PING_TEST_TOLERANCE_MS
-                ? WL_DEMO_XDG_PING_TIMEOUT_MS -
+                ? WL_DEMO_XDG_PING_TEST_TIMEOUT_MS -
                     WL_DEMO_XDG_PING_TEST_TOLERANCE_MS
                 : 0U;
             if (expected_error && stalled.wm_ping_events == 2U &&
                 unanswered_ms >= minimum_unanswered_ms &&
-                unanswered_ms <= WL_DEMO_XDG_PING_TIMEOUT_MS +
+                unanswered_ms <= WL_DEMO_XDG_PING_TEST_TIMEOUT_MS +
                     2U * WL_DEMO_XDG_PING_TIMER_MS &&
                 responsive->wm_ping_events >= responsive_pings_before + 2U) {
                 printf("Wayland xdg_wm_base ping/pong and unresponsive timeout PASS\n");
@@ -38261,6 +38270,7 @@ int main(int argc, char **argv) {
         };
         gpu_output_provider_count = 1U;
     }
+    g_persistent_server_mode = standalone;
     os_display_info_t *screen = &g_compositor.screen;
     memset(&g_compositor, 0, sizeof(g_compositor));
     g_compositor.dwm_theme = OS_DESKTOP_DWM_DEFAULT;

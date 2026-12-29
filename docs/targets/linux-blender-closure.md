@@ -6,9 +6,8 @@ built from the OS-pinned Mesa source (GLVND vendor), with a diagnostic
 GL-version override.** The Ubuntu host Mesa 25.2.8 bridge, host libglvnd and
 host libdrm have been replaced by OS-source Mesa 26.3.1, self-built libglvnd
 1.7.0 and self-built libdrm 2.4.133; host system DSOs/toolchain remain, and
-this is not a clean GL 4.3, GUI or Windows Blender result.  The Wayland GUI
-bring-up now connects and creates an xdg_toplevel window, but UI rendering
-still fails (see below).
+this is not a clean GL 4.3 or Windows Blender result.  The Wayland GUI now
+composites a linux-dmabuf window and completes the GUI probe (see below).
 
 ## Pinned archive
 
@@ -236,7 +235,7 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
   the local build; the EGL/libGL probe and full Blender headless probe pass
   with the new libdrm (`build/round59-blender-libdrm-selfbuild-pass.log`).
   `libdrm_intel.so.1` still needs the host `libpciaccess.so.0`.
-- **Wayland GUI bring-up (partial).** Wayland 1.26 and wayland-protocols 1.49
+- **Wayland GUI bring-up (GUI probe PASS).** Wayland 1.26 and wayland-protocols 1.49
   are now built for glibc (`scripts/build-wayland-glibc.sh`), and glibc Mesa
   26.3.1 is built with `-Dplatforms=wayland` (plus surfaceless/drm).  The GUI
   launcher mode sets `WAYLAND_DISPLAY=/os-wayland-0`, `EGL_PLATFORM=wayland` and
@@ -245,12 +244,17 @@ retained 4 GiB image is `build/blender-data-gpt.img`.
   `/os-wayland-0`; Blender connects, creates an xdg_toplevel with app_id
   `"blender"` and title `"(Unsaved) - Blender 5.2.6 LTS"`, and reports
   `Using GPU "Mesa virgl (D3D12 (...)) 4.3 (Core Profile) Mesa 26.3.1"`.
-  The UI render phase still fails with `EGL_BAD_MATCH` and
-  `GL_OUT_OF_MEMORY` during buffer/texture allocation; no main buffer attach
-  or completed GUI probe was observed.  The host WSL `/dev/dri` was missing
-  during this run and QEMU's GtkGLArea reported DMABUF/EGL failures, so host
-  GPU state may contribute.  Evidence:
-  `build/round60-blender-wayland-gui-attempt.log`.
+  The compositor imports Blender's PRIME-exported linear dmabuf
+  (`Wayland linux-dmabuf surface composed`), and the GUI probe completes:
+  `BLENDER_GUI_BACKGROUND False`, one 1280x720 window in the Layout workspace,
+  `OPENGL` / `virgl (D3D12 (...))` / Mesa 26.3.1 and
+  `BLENDER_GUI_PROBE PASS`, with Blender exit status 0.  This required
+  `DRM_IOCTL_PRIME_HANDLE_TO_FD` plus a MemoryObject-backed dmabuf VFS file,
+  the self-built Mesa DRI megadriver, an expanded provider resource table
+  (1024 resources / 2048 capabilities) and a persistent-server 30-minute xdg
+  ping timeout (demo ping-timeout tests stay at 60 seconds).  Evidence:
+  `build/round61-blender-wayland-gui-pass.log` and
+  [the GUI PASS record](../evidence/linux-blender-headless/20261228-blender-wayland-gui-pass.md).
 - **Diagnostic GL level.** The OS-source Mesa/guest-virgl path still exposes
   GL 4.2 (13 vertex uniform blocks vs 14 required by GL 4.3), so the current
   launcher is built with the diagnostic `MESA_GL_VERSION_OVERRIDE=4.3FC`. This
@@ -328,13 +332,15 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
    block.  The current launcher uses the diagnostic
    `MESA_GL_VERSION_OVERRIDE=4.3FC`; the default clean path must expose a
    compliant GL 4.3 implementation before Blender can be called conformant.
-4. **GUI presentation is partial.** Blender connects to the compositor over
-   `/os-wayland-0`, creates an xdg_toplevel window, and selects the glibc Mesa
-   virgl GPU.  UI rendering still fails with `EGL_BAD_MATCH` and
-   `GL_OUT_OF_MEMORY` for buffers/textures, with no main surface buffer attach
-   or completed GUI probe.  The Wayland EGL window-surface/render path and
-   GPU resource allocation need further debugging; the host WSL `/dev/dri`
-   was missing during the latest attempt and may contribute.
+4. **GUI presentation now passes the probe, with lifetime limits.** Blender
+   connects to the compositor over `/os-wayland-0`, creates a 1280x720
+   xdg_toplevel window, presents a PRIME linux-dmabuf and completes the GUI
+   probe at 1280x720 in the Layout workspace with the glibc Mesa virgl GPU.
+   Provider resources are retired rather than reclaimed to avoid QEMU's
+   `RESOURCE_UNREF` stall with a live backing; the 1024-resource/2048-capability
+   tables are a raised bound, not full lifetime reclamation.  Long UI sessions
+   or multiple GPU apps can still exhaust them.  Viewport drawing and input
+   acceptance are not yet separately verified.
 5. **Windows Blender remains separate.** It still requires Wine/WoW64 GPU
    support or the larger native Win32 route; none of this Linux work is a
    Windows Blender result.
@@ -349,14 +355,15 @@ separate verification on the OS. The host probe used OpenGL, not Vulkan.
    missing root-filesystem shared-mmap semantics.
 3. Fix the capset/vertex-uniform exposure or host stack so clean GL 4.3 is
    available without `MESA_GL_VERSION_OVERRIDE`.
-4. Debug the Wayland EGL window-surface/GL resource failures until Blender
-   draws a frame and the GUI probe completes; remove the debug launcher flags
-   and then add an Eevee/Workbench render.
+4. Add a bounded GPU-resource reclamation/unref path (today resources are
+   retired), then verify Blender viewport drawing, input and an
+   Eevee/Workbench render; remove the debug launcher flags.
 5. Keep the pinned official archive as the only target; never substitute a
    custom Blender build for acceptance.
 6. Keep the Windows Blender/Wine path separate.
 
-Blender's headless GPU probe now passes through the OS GPU driver with the
-OS-source glibc Mesa 26.3.1 vendor, self-built libglvnd 1.7.0, self-built
-libdrm 2.4.133 and the remaining host system runtime. A self-hosted, clean
-GL 4.3 pass and the GPU window/Windows paths are still not verified.
+Blender's headless GPU probe and Wayland GUI probe now pass through the OS GPU
+driver with the OS-source glibc Mesa 26.3.1 vendor, self-built libglvnd 1.7.0,
+self-built libdrm 2.4.133 and the remaining host system runtime. A
+self-hosted, clean GL 4.3 pass, bounded resource reclamation and the Windows
+path are still not verified.

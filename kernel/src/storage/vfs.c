@@ -1,5 +1,6 @@
 #include "vfs.h"
 
+#include "../obj/memobj.h"
 #include "../mm/kmalloc.h"
 #include "../mm/pmm.h"
 #include "../string.h"
@@ -249,6 +250,7 @@ static const vfs_backend_t memfd_backend = {
 
 typedef struct {
     vfs_file_t *backing;
+    memobj_t *memobj;
     uint64_t offset, size, position, inode;
 } vfs_dmabuf_t;
 
@@ -269,18 +271,23 @@ static int dmabuf_seek(void *opaque, uint64_t offset) {
 
 static int dmabuf_copy(vfs_dmabuf_t *buffer, void *data, size_t length,
                        size_t *done, int write) {
-    if (!buffer || !done || (!data && length)) return -1;
-    vfs_memfd_t *memfd = buffer->backing->private_file;
+    if (!buffer || !done || (!data && length) ||
+        (!buffer->backing && !buffer->memobj)) return -1;
+    vfs_memfd_t *memfd = buffer->backing
+        ? buffer->backing->private_file : NULL;
     uint64_t available = buffer->size - buffer->position;
     size_t amount = available < length ? (size_t)available : length;
     size_t copied = 0;
     while (copied < amount) {
         uint64_t pos = buffer->offset + buffer->position + copied;
+        uint64_t index = pos / PAGE_SIZE;
         size_t in_page = (size_t)(pos & (PAGE_SIZE - 1));
         size_t chunk = PAGE_SIZE - in_page;
         if (chunk > amount - copied) chunk = amount - copied;
-        uint8_t *page = (uint8_t *)pmm_phys_to_virt(
-            memfd->frames[pos / PAGE_SIZE]) + in_page;
+        uint8_t *page = buffer->memobj
+            ? (uint8_t *)pmm_phys_to_virt(buffer->memobj->phys +
+                                          index * PAGE_SIZE) + in_page
+            : (uint8_t *)pmm_phys_to_virt(memfd->frames[index]) + in_page;
         if (write) memcpy(page, (uint8_t *)data + copied, chunk);
         else memcpy((uint8_t *)data + copied, page, chunk);
         copied += chunk;
@@ -302,7 +309,11 @@ static int dmabuf_write(void *opaque, const void *data, size_t length,
 static int dmabuf_close(void *opaque) {
     vfs_dmabuf_t *buffer = opaque;
     if (!buffer) return -1;
-    int rc = vfs_close(buffer->backing);
+    int rc = 0;
+    if (buffer->memobj)
+        memobj_release(buffer->memobj);
+    else
+        rc = vfs_close(buffer->backing);
     kfree(buffer);
     return rc;
 }
@@ -335,6 +346,31 @@ int vfs_create_dmabuf(vfs_file_t *memfd, uint64_t offset, uint64_t size,
     source->shared_mapped = 1;
     *buffer = (vfs_dmabuf_t){.backing = memfd, .offset = offset, .size = size,
         .inode = __atomic_add_fetch(&vfs_memfd_next_inode, 1, __ATOMIC_RELAXED)};
+    *file = (vfs_file_t){.backend = &dmabuf_backend, .private_file = buffer,
+        .flags = VFS_OPEN_READ | VFS_OPEN_WRITE, .refs = 1};
+    *out_file = file;
+    return 0;
+}
+
+int vfs_create_dmabuf_memobj(memobj_t *backing, uint64_t offset,
+                             uint64_t size, vfs_file_t **out_file) {
+    if (!out_file || !backing || !size ||
+        ((offset | size) & (PAGE_SIZE - 1))) return -1;
+    *out_file = NULL;
+    uint64_t capacity = backing->pages * PAGE_SIZE;
+    if (offset > capacity || size > capacity - offset) return -1;
+    vfs_dmabuf_t *buffer = kmalloc(sizeof(*buffer));
+    vfs_file_t *file = kmalloc(sizeof(*file));
+    if (!buffer || !file) {
+        if (buffer) kfree(buffer);
+        if (file) kfree(file);
+        return -1;
+    }
+    memobj_retain(backing);
+    *buffer = (vfs_dmabuf_t){.memobj = backing, .offset = offset,
+        .size = size,
+        .inode = __atomic_add_fetch(&vfs_memfd_next_inode, 1,
+                                    __ATOMIC_RELAXED)};
     *file = (vfs_file_t){.backend = &dmabuf_backend, .private_file = buffer,
         .flags = VFS_OPEN_READ | VFS_OPEN_WRITE, .refs = 1};
     *out_file = file;
@@ -828,6 +864,12 @@ int vfs_shared_get_pages(vfs_file_t *file, uint64_t offset, uint64_t pages,
         if (!pages || pages > buffer->size / PAGE_SIZE ||
             (offset & (PAGE_SIZE - 1)) ||
             offset > buffer->size - pages * PAGE_SIZE) return -1;
+        if (buffer->memobj) {
+            for (uint64_t i = 0; i < pages; ++i)
+                physical_pages[i] = buffer->memobj->phys +
+                    buffer->offset + offset + i * PAGE_SIZE;
+            return 0;
+        }
         return vfs_memfd_get_pages(buffer->backing, buffer->offset + offset,
                                    pages, physical_pages);
     }

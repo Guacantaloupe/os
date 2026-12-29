@@ -185,6 +185,63 @@ int main(void) {
     }
     say("DRM virtgpu smoke: resource mmap PASS\n");
 
+    os_drm_prime_handle_t prime;
+    prime.handle = create.bo_handle;
+    prime.flags = OS_DRM_PRIME_RDWR | OS_DRM_PRIME_CLOEXEC;
+    prime.fd = -1;
+    if (ioctl(fd, OS_DRM_IOCTL_PRIME_HANDLE_TO_FD, &prime) != 0 ||
+        prime.fd < 0) {
+        say_errno("prime handle to fd");
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    struct stat dmabuf_stat;
+    if (fstat(prime.fd, &dmabuf_stat) != 0 ||
+        dmabuf_stat.st_size != 4096) {
+        say_errno("prime fstat");
+        (void)close(prime.fd);
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    void *dmabuf_mapping = mmap(0, 4096, PROT_READ | PROT_WRITE, MAP_SHARED,
+                                prime.fd, 0);
+    if (dmabuf_mapping == MAP_FAILED) {
+        say_errno("prime mmap");
+        (void)close(prime.fd);
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    volatile unsigned int *dmabuf_words =
+        (volatile unsigned int *)dmabuf_mapping;
+    if (dmabuf_words[0] != 0x12345678U) {
+        say("DRM virtgpu smoke: FAIL prime shared readback\n");
+        (void)munmap(dmabuf_mapping, 4096);
+        (void)close(prime.fd);
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    dmabuf_words[0] = 0x55AA55AAU;
+    if (words[0] != 0x55AA55AAU) {
+        say("DRM virtgpu smoke: FAIL prime shared writeback\n");
+        (void)munmap(dmabuf_mapping, 4096);
+        (void)close(prime.fd);
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    words[0] = 0x12345678U;
+    if (munmap(dmabuf_mapping, 4096) != 0 || close(prime.fd) != 0) {
+        say_errno("prime cleanup");
+        (void)munmap(mapping, 4096);
+        (void)close(fd);
+        return 1;
+    }
+    say("DRM virtgpu smoke: PRIME export PASS\n");
+
     os_drm_virtgpu_3d_transfer_to_host_t to_host;
     for (size_t i = 0; i < sizeof(to_host); ++i)
         ((unsigned char *)&to_host)[i] = 0;

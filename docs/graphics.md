@@ -79,10 +79,12 @@ resource create/attach/info/destroy, a resource-backed execbuffer submission
 and its synchronous fence in QEMU. TRANSFER_TO_HOST/FROM_HOST mirror Mesa's
 DRM transfer ioctls without a context reference; the client round-trips a
 4096-byte pattern through a shared mapping while the GPU DMA lease is live.
-Kernel ABI 1.59 expands the native capability table to 128 handles and
-advertises `KERNEL_ABI_FEATURE_LARGER_CAP_TABLE` on both architectures; the
+Kernel ABI 1.59 expanded the native capability table to 128 handles and
+advertised `KERNEL_ABI_FEATURE_LARGER_CAP_TABLE` on both architectures; the
 boot client verifies 40 simultaneous GPU resource backings, beyond the old
-32-handle limit. The indexed draw
+32-handle limit. Kernel ABI 1.60 expands it further to 2048 handles so the
+render node/provider can retain one backing capability per each of the
+1024 GPU resources used by Blender's Wayland UI. The indexed draw
 path uses a 32-bit index buffer (index type 4); 16-bit indices were verified
 earlier. The driver manifest now reserves a separate GPU render endpoint role at slot 2
 (handle 4); the kernel validates the role, keeps the display endpoint handles

@@ -2,13 +2,13 @@
 
 Status: **the pinned Mesa 26.3.1, libglvnd 1.7.0, libdrm 2.4.133 and Wayland
 1.26 source trees have been built as a glibc-linked runtime.  The headless
-Blender GPU probe passes; the Wayland GUI connects, creates an xdg_toplevel
-window and selects the GPU, but UI rendering currently fails with EGL_BAD_MATCH
-and GL_OUT_OF_MEMORY.** This replaces the Ubuntu host Mesa 25.2.8 bridge and
-host libglvnd/libdrm libraries in the Blender data image.  It is not a
-self-hosted OS build yet: the compiler, glibc development environment,
-libstdc++, X11/xcb, libpciaccess/udev, libexpat/zstd, libxkbcommon and other
-system DSOs are still host Ubuntu 24.04 artifacts.
+Blender GPU probe passes, and the Wayland GUI now reaches a composited
+linux-dmabuf window with a passing GUI probe (`BLENDER_GUI_PROBE PASS`,
+1280x720, Layout workspace, `virgl` / D3D12, Mesa 26.3.1).** This replaces the
+Ubuntu host Mesa 25.2.8 bridge and host libglvnd/libdrm libraries in the Blender
+data image.  It is not a self-hosted OS build yet: the compiler, glibc
+development environment, libstdc++, X11/xcb, libpciaccess/udev, libexpat/zstd,
+libxkbcommon and other system DSOs are still host Ubuntu 24.04 artifacts.
 
 ## Build
 
@@ -123,16 +123,34 @@ former Wine GUI runtime's glibc `libxkbcommon.so.0` and XKB data from the host
 Observed result: the compositor reached
 `Wayland compositor service ready at /os-wayland-0`; Blender connected and
 created an xdg_toplevel with app_id `"blender"` and title
-`"(Unsaved) - Blender 5.2.6 LTS"`; Blender reported
+`"(Unsaved) - Blender 5.2.6 LTS"`; `Wayland linux-dmabuf surface composed`
+appeared; Blender reported
 `Using GPU "Mesa virgl (D3D12 (...)) 4.3 (Core Profile) Mesa 26.3.1"` and the
-GUI probe printed `BLENDER_GUI_PROBE start`.  The UI render phase then failed
-with repeated `EGL_BAD_MATCH` and `GL_OUT_OF_MEMORY` in `glBufferData`/
-`glTexStorage3D`; no main surface buffer attach or GUI probe completion was
-observed.  The host WSL environment also lost `/dev/dri` during this round and
-QEMU's host GtkGLArea reported `lacks DMABUF support` / `eglMakeCurrent
-failed`, so host GPU/display state may be a contributing factor.  This is a
-partial Wayland GUI bring-up, not a working composer/window result.  Evidence:
-`build/round60-blender-wayland-gui-attempt.log`.
+GUI probe completed:
+
+```text
+BLENDER_GUI_BACKGROUND False
+BLENDER_GUI_WINDOWS 1
+BLENDER_GUI_WINDOW_SIZE 1280 720
+BLENDER_GUI_WORKSPACE Layout
+BLENDER_GPU_BACKEND OPENGL
+BLENDER_GPU_RENDERER virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))
+BLENDER_GPU_VERSION 4.3 (Core Profile) Mesa 26.3.1
+BLENDER_GUI_PROBE PASS
+linux-blender: Blender exit status 0
+```
+
+This required four OS-side fixes: (1) the render node now implements
+`DRM_IOCTL_PRIME_HANDLE_TO_FD`, exporting a MemoryObject-backed dmabuf that the
+compositor imports through `zwp_linux_dmabuf_v1`; (2) the glibc Mesa build
+installs its own `libgallium-26.3.1.so` as `lib/dri/virtio_gpu_dri.so` instead
+of the old host driver; (3) GPU resources and native capabilities were raised
+from 64/128 to 1024/2048 after the UI exceeded the old table
+(`virtio-gpu: 3D resource table full = 256`); (4) the persistent compositor
+uses a 30-minute xdg ping timeout so long TCG UI startup is not treated as an
+unresponsive client (demo ping-timeout self-tests retain 60 seconds).
+Evidence: `build/round61-blender-wayland-gui-pass.log` and
+[the Wayland GUI PASS record](../evidence/linux-blender-headless/20261228-blender-wayland-gui-pass.md).
 
 ## GLVND integration finding
 
@@ -195,6 +213,9 @@ Evidence:
 - `build/round59-blender-libdrm-selfbuild-pass.log` (libdrm Blender pass)
 - `build/round60-blender-wayland-gui-attempt.log` (Wayland window attempt,
   partial)
+- `build/round61-blender-wayland-gui-pass.log` (Wayland GUI probe PASS)
+- `build/round61-drm-prime-smoke.log` (PRIME handle-to-fd export smoke)
+- `build/round61-final-abi60-prime-smoke.log` (final ABI 1.60 PRIME recheck)
 - `build/round56-glibc-mesa-egl-probe-pass.log` (direct non-GLVND diagnostic)
 - `build/round56-blender-glibc-mesa-fail.log` (direct non-GLVND failure)
 - `build/round56-glibc-mesa-libgl-mismatch.log` (glvnd libGL null proof)
@@ -249,7 +270,14 @@ blocks while GL 4.3 requires 14.  This is not a simple missing Mesa feature:
   on the ext4 data image the mapping succeeds and the probe passes without
   that message; the final Blender run likewise had no failure.  Shared
   writable file mapping on the root filesystem remains an OS capability gap.
-- No complete Blender GUI/rendered frame, Eevee/Workbench viewport render,
-  Cycles GPU backend, Windows Blender, Krita/VLC/OBS/Chrome/VS Code result is
-  implied.  The Wayland xdg_toplevel window exists, but the GUI render context
-  still fails as described above.
+- Blender's GPU resources are retired rather than reclaimed to avoid QEMU's
+  `RESOURCE_UNREF` stall with a live backing.  The 1024-resource table is a
+  raised bound, not lifetime reclamation; long UI sessions and multiple GPU
+  applications can still exhaust it.
+- The persistent compositor's unresponsive-client ping timeout is 30 minutes;
+  demo/server self-tests keep 60 seconds.  A hung persistent client is
+  therefore only detected after 30 minutes.
+- No Eevee/Workbench viewport render, Cycles GPU backend, Windows Blender,
+  Krita/VLC/OBS/Chrome/VS Code result is implied.  The Wayland GUI window,
+  dmabuf composition and GUI probe pass, but broader app compatibility and
+  clean GL 4.3 remain open.

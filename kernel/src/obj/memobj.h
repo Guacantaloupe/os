@@ -47,10 +47,10 @@ typedef struct memobj {
     uint8_t firmware_sha256[32];
 } memobj_t;
 
-#define MEMOBJ_MAX_OBJECT_PAGES 16384U /* 64 MiB per contiguous object */
-#define MEMOBJ_MAX_SYSTEM_PAGES 32768U /* 128 MiB shared broker budget */
+#define MEMOBJ_MAX_OBJECT_PAGES 32768U /* 128 MiB per contiguous object */
+#define MEMOBJ_MAX_SYSTEM_PAGES 131072U /* 512 MiB shared broker budget */
 #define MEMOBJ_DEFAULT_BROKER_PAGES 1024U
-#define MEMOBJ_MAX_BROKER_PAGES 32768U /* explicit per-broker upper bound */
+#define MEMOBJ_MAX_BROKER_PAGES 131072U /* explicit per-broker upper bound */
 #define MEMOBJ_MAX_ALIGNMENT_PAGES 512U
 
 memobj_t *memobj_create(uint64_t pages);

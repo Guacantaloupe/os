@@ -54,18 +54,19 @@ any stage below.
 > diagnostic GL version override reached GL 4.3 Core with correct readback but
 > is not a clean conformance path. The kernel VT-d backend now also falls back
 > to 39-bit/3-level second-level paging when the host does not advertise
-> 48-bit (QEMU 8.2/WSL), while preferring 48-bit when available. GBM
-> window/PRIME and clean GL 4.3 remain open. Blender 5.2.6 is now
-> staged in a GLIBC data image; its headless probe reports `virgl`/Mesa 26.3.1
-> and exits 0 using a glibc Mesa vendor built from the OS-pinned Mesa source
-> and self-built libglvnd 1.7.0/libdrm 2.4.133. Wayland 1.26.0 and
-> wayland-protocols 1.49 are built for glibc, Mesa is built with the Wayland
-> EGL platform, and Blender connects to `/os-wayland-0`, creates an
-> xdg_toplevel window and selects the virgl GPU; its UI render phase still
-> fails with EGL_BAD_MATCH/GL_OUT_OF_MEMORY and no GUI frame completes. The GL
-> override, self-hosted build, host X11/libstdc++/libpciaccess/udev/expat/zstd/
-> xkbcommon DSOs, GL 4.3 conformance, a working GUI Blender and Windows
-> Blender remain open.
+> 48-bit (QEMU 8.2/WSL), while preferring 48-bit when available. Clean GL 4.3
+> remains open. Blender 5.2.6 is staged in a GLIBC data image; its headless
+> probe reports `virgl`/Mesa 26.3.1 and exits 0 using a glibc Mesa vendor built
+> from the OS-pinned Mesa source and self-built libglvnd 1.7.0/libdrm 2.4.133.
+> Wayland 1.26.0 and wayland-protocols 1.49 are built for glibc, Mesa is built
+> with the Wayland EGL platform, and the render node exports PRIME dmabufs.
+> Blender connects to `/os-wayland-0`, creates a 1280x720 xdg_toplevel, has a
+> linear dmabuf composed, and completes `BLENDER_GUI_PROBE PASS` with
+> `virgl`/D3D12/Mesa 26.3.1.  Provider resources are still retired rather than
+> reclaimed; the 1024-resource/2048-capability tables are a raised bound.  The
+> GL override, self-hosted build, host X11/libstdc++/libpciaccess/udev/expat/
+> zstd/xkbcommon DSOs, GL 4.3 conformance, bounded resource reclamation,
+> multi-app GPU compatibility and Windows Blender remain open.
 
 ## 0. Short version
 
@@ -511,12 +512,12 @@ resource/execbuffer path:
   checks pixels, and closes cleanly. A failed ioctl must return an error without
   faulting the display queue. Existing profiles unchanged.
 - Capacity note: the native capability table was expanded from 32 to 128
-  entries (kernel ABI 1.59, `KERNEL_ABI_FEATURE_LARGER_CAP_TABLE`). The GPU
-  driver can now retain one backing MemoryObject capability for each of the 64
-  ABI resources, and the boot client verifies 40 simultaneous resource
-  backings. The production render node still needs a kernel-side resource
-  authority model before Blender-sized workloads beyond the 64-resource ABI
-  bound.
+  entries in kernel ABI 1.59 and to 2048 entries in kernel ABI 1.60
+  (`KERNEL_ABI_FEATURE_LARGER_CAP_TABLE`).  The provider's GPU resources and
+  the kernel capability table are now 1024/2048, which allows Blender's UI
+  resource set to fit.  Resources are still retired rather than reclaimed, so
+  a kernel-side reclamation authority remains open work; the old 64-resource
+  ABI bound is no longer the active limit.
 
 ### P3 - Mesa virgl/EGL
 

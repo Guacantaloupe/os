@@ -1,4 +1,5 @@
 #include "syscall.h"
+#include "linux_fd.h"
 #include "linux_file_read.h"
 #include "linux_file_write.h"
 #include "linux_user_copy.h"
@@ -2255,6 +2256,48 @@ int syscall_vfs_lock_acquire_kernel(void) {
 
 void syscall_vfs_lock_release_kernel(void) {
     linux_vfs_lock_release(0);
+}
+
+int linux_install_vfs_file(thread_t *thread, vfs_file_t *file,
+                           int open_flags, int cloexec) {
+    if (!thread || !thread->linux_process || !file ||
+        (open_flags & ~3)) return -LINUX_EINVAL;
+    thread_linux_process_t *process = thread->linux_process;
+    uint64_t flags = spin_lock_irqsave(&process->lock);
+    uint32_t fd = 3;
+    while (fd < THREAD_LINUX_FD_LIMIT && linux_fd_in_use(process, fd)) ++fd;
+    if (fd >= THREAD_LINUX_FD_LIMIT) {
+        spin_unlock_irqrestore(&process->lock, flags);
+        uint64_t vfs_flags = linux_vfs_lock_acquire();
+        (void)vfs_close(file);
+        linux_vfs_lock_release(vfs_flags);
+        return -LINUX_EMFILE;
+    }
+    process->fds[fd] = file;
+    process->fd_open_flags[fd] = (uint32_t)open_flags;
+    process->fd_flags[fd] = cloexec ? 1U : 0U;
+    spin_unlock_irqrestore(&process->lock, flags);
+    return (int)fd;
+}
+
+int linux_uninstall_vfs_file(thread_t *thread, int fd) {
+    if (!thread || !thread->linux_process || fd < 0 ||
+        fd >= (int)THREAD_LINUX_FD_LIMIT) return -LINUX_EBADF;
+    thread_linux_process_t *process = thread->linux_process;
+    uint64_t flags = spin_lock_irqsave(&process->lock);
+    vfs_file_t *file = process->fds[fd];
+    if (!file) {
+        spin_unlock_irqrestore(&process->lock, flags);
+        return -LINUX_EBADF;
+    }
+    process->fds[fd] = NULL;
+    process->fd_open_flags[fd] = 0;
+    process->fd_flags[fd] = 0;
+    spin_unlock_irqrestore(&process->lock, flags);
+    uint64_t vfs_flags = linux_vfs_lock_acquire();
+    (void)vfs_close(file);
+    linux_vfs_lock_release(vfs_flags);
+    return 0;
 }
 
 static uint64_t linux_session_credential_syscall(thread_t *thread,

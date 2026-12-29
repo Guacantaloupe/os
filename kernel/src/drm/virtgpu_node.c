@@ -1,5 +1,6 @@
 #include "virtgpu_node.h"
 
+#include "../kprintf.h"
 #include "../drivers/manager.h"
 #include "../linux_user_copy.h"
 #include "../mm/kmalloc.h"
@@ -10,6 +11,7 @@
 #include "../sched/sched.h"
 #include "../sched/thread.h"
 #include "../storage/vfs.h"
+#include "../syscall/linux_fd.h"
 #include "../string.h"
 #include "../../include/abi/drm_virtgpu.h"
 #include "../../include/abi/gpu_3d.h"
@@ -25,7 +27,7 @@
 #define VGPU_ENOTTY 25
 #define VGPU_ENOSPC 28
 
-#define VGPU_NODE_QUOTA_PAGES 16384U
+#define VGPU_NODE_QUOTA_PAGES 65536U
 #define VGPU_NODE_MAX_CAPSET_BYTES OS_GPU_3D_MAX_CAPSET_BYTES
 #define VGPU_NODE_MAX_RESOURCES OS_GPU_3D_MAX_RESOURCES
 
@@ -106,9 +108,13 @@ static int vgpu_node_seek(void *private_file, uint64_t offset) {
     return -1;
 }
 
+static int vgpu_node_send_context_destroy(uint64_t context_ref);
+
 static int vgpu_node_close(void *private_file) {
     virtgpu_node_file_t *file = private_file;
     if (!file) return -1;
+    if (file->context_ref)
+        (void)vgpu_node_send_context_destroy(file->context_ref);
     /* GPU resources may remain retired in the provider until its lifetime
      * ends, matching the provider's deferred resource lifecycle. */
     for (uint32_t i = 0; i < VGPU_NODE_MAX_RESOURCES; ++i) {
@@ -502,6 +508,18 @@ static int vgpu_node_send_resource_destroy(thread_t *thread,
     return vgpu_node_status_errno(os_gpu_3d_status_value(msg.data[0]));
 }
 
+static int vgpu_node_send_context_destroy(uint64_t context_ref) {
+    ipc_msg_t msg;
+    memset(&msg, 0, sizeof(msg));
+    msg.label = OS_GPU_3D_CONTEXT_DESTROY_REQUEST_LABEL;
+    msg.data[0] = context_ref;
+    if (vgpu_node_gpu_call(&msg) != 0) return -VGPU_EIO;
+    if (msg.label != OS_GPU_3D_CONTEXT_DESTROY_REPLY_LABEL ||
+        os_gpu_3d_status_version(msg.data[0]) != OS_GPU_3D_ABI_VERSION)
+        return -VGPU_EIO;
+    return vgpu_node_status_errno(os_gpu_3d_status_value(msg.data[0]));
+}
+
 static int vgpu_node_resource_info_call(thread_t *thread,
                                         uint64_t resource_ref,
                                         os_gpu_3d_resource_info_t *info_out) {
@@ -553,8 +571,11 @@ static int vgpu_node_ioctl_resource_create(virtgpu_node_file_t *file,
     if (!create.size || create.bo_handle)
         return -VGPU_EINVAL;
     uint64_t pages = ((uint64_t)create.size + 4095U) / 4096U;
-    if (!pages || pages > VGPU_NODE_QUOTA_PAGES)
+    if (!pages || pages > VGPU_NODE_QUOTA_PAGES) {
+        kprintf("vgpu-node: resource size quota fail pages=%lu limit=%lu\n",
+                pages, (uint64_t)VGPU_NODE_QUOTA_PAGES);
         return -VGPU_ENOMEM;
+    }
     uint32_t slot = VGPU_NODE_MAX_RESOURCES;
     for (uint32_t i = 0; i < VGPU_NODE_MAX_RESOURCES; ++i) {
         if (!file->resources[i].in_use) {
@@ -562,7 +583,11 @@ static int vgpu_node_ioctl_resource_create(virtgpu_node_file_t *file,
             break;
         }
     }
-    if (slot == VGPU_NODE_MAX_RESOURCES) return -VGPU_ENOSPC;
+    if (slot == VGPU_NODE_MAX_RESOURCES) {
+        kprintf("vgpu-node: resource table full limit=%u\n",
+                VGPU_NODE_MAX_RESOURCES);
+        return -VGPU_ENOSPC;
+    }
     uint32_t gem = 0;
     for (uint32_t attempt = 0; attempt < VGPU_NODE_MAX_RESOURCES * 2U;
          ++attempt) {
@@ -576,7 +601,10 @@ static int vgpu_node_ioctl_resource_create(virtgpu_node_file_t *file,
     if (!gem) return -VGPU_ENOSPC;
 
     memobj_t *backing = memobj_create_from_broker(virtgpu_node.quota, pages);
-    if (!backing) return -VGPU_ENOMEM;
+    if (!backing) {
+        kprintf("vgpu-node: backing allocation fail pages=%lu\n", pages);
+        return -VGPU_ENOMEM;
+    }
     memobj_t *descriptor_mo = 0;
     int descriptor_cap = -1;
     int backing_cap = -1;
@@ -981,6 +1009,35 @@ static int vgpu_node_ioctl_wait(virtgpu_node_file_t *file, thread_t *thread,
     return 0;
 }
 
+static int vgpu_node_ioctl_prime_handle_to_fd(virtgpu_node_file_t *file,
+                                              thread_t *thread,
+                                              uint64_t argument) {
+    os_drm_prime_handle_t prime;
+    if (os_linux_copy_from_user(thread, argument, &prime,
+                                sizeof(prime)) != 0)
+        return -VGPU_EFAULT;
+    if (prime.flags & ~(OS_DRM_PRIME_RDWR | OS_DRM_PRIME_CLOEXEC))
+        return -VGPU_EINVAL;
+    vgpu_node_resource_t *entry =
+        vgpu_node_find_resource(file, prime.handle);
+    if (!entry || !entry->backing) return -VGPU_ENOENT;
+    uint64_t size = entry->backing->pages * 4096ULL;
+    vfs_file_t *dmabuf = NULL;
+    if (vfs_create_dmabuf_memobj(entry->backing, 0, size, &dmabuf) != 0)
+        return -VGPU_ENOMEM;
+    int fd = linux_install_vfs_file(
+        thread, dmabuf, (prime.flags & OS_DRM_PRIME_RDWR) ? 2 : 0,
+        (prime.flags & OS_DRM_PRIME_CLOEXEC) != 0);
+    if (fd < 0) return fd;
+    prime.fd = fd;
+    if (os_linux_copy_to_user(thread, argument, &prime,
+                              sizeof(prime)) != 0) {
+        (void)linux_uninstall_vfs_file(thread, fd);
+        return -VGPU_EFAULT;
+    }
+    return 0;
+}
+
 static int vgpu_node_shared_pages(void *private_file, uint64_t offset,
                                   uint64_t pages, uint64_t *physical_pages) {
     virtgpu_node_file_t *file = private_file;
@@ -1032,6 +1089,8 @@ static int vgpu_node_ioctl(void *private_file, void *context,
         return vgpu_node_ioctl_transfer(file, thread, argument, 1);
     case OS_DRM_IOCTL_VIRTGPU_WAIT:
         return vgpu_node_ioctl_wait(file, thread, argument);
+    case OS_DRM_IOCTL_PRIME_HANDLE_TO_FD:
+        return vgpu_node_ioctl_prime_handle_to_fd(file, thread, argument);
     default:
         return -VGPU_ENOTTY;
     }

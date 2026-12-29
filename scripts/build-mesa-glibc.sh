@@ -102,6 +102,11 @@ rm -rf "$OUTPUT"
 mkdir -p "$OUTPUT/lib/gbm"
 cp -L "$BUILD/src/egl/libEGL_mesa.so.0.0.0" "$OUTPUT/lib/libEGL_mesa.so.0"
 cp -L "$BUILD/src/gallium/targets/dri/$GALLIUM" "$OUTPUT/lib/$GALLIUM"
+mkdir -p "$OUTPUT/lib/dri"
+# Mesa installs this same megadriver as each per-name DRI driver; the glibc
+# GBM/Wayland window path loads it through LIBGL_DRIVERS_PATH.
+cp -L "$BUILD/src/gallium/targets/dri/$GALLIUM" \
+      "$OUTPUT/lib/dri/virtio_gpu_dri.so"
 cp -L "$BUILD/src/gbm/libgbm.so.1.0.0" "$OUTPUT/lib/libgbm.so.1"
 if [ -f "$BUILD/src/gbm/backends/dri/dri_gbm.so" ]; then
     cp -L "$BUILD/src/gbm/backends/dri/dri_gbm.so" \
@@ -117,6 +122,7 @@ readelf -d "$OUTPUT/lib/libEGL_mesa.so.0" | grep -E 'NEEDED|RUNPATH' || true
     echo "libEGL_mesa: $(sha256sum "$OUTPUT/lib/libEGL_mesa.so.0" | awk '{print $1}')"
     echo "libgallium: $(sha256sum "$OUTPUT/lib/$GALLIUM" | awk '{print $1}')"
     echo "libgbm: $(sha256sum "$OUTPUT/lib/libgbm.so.1" | awk '{print $1}')"
+    echo "dri/virtio_gpu_dri.so: $(sha256sum "$OUTPUT/lib/dri/virtio_gpu_dri.so" | awk '{print $1}')"
     echo "Built from: $SOURCE"
     echo "Meson: $MESON_VERSION"
 } > "$OUTPUT/manifest.txt"

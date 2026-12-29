@@ -1,5 +1,9 @@
 # Validation: Blender 5.2.6 Wayland GUI bring-up (partial)
 
+> Superseded by [20261228-blender-wayland-gui-pass.md](20261228-blender-wayland-gui-pass.md):
+> PRIME export, the self-built DRI driver, expanded GPU resource/capability
+> limits and the persistent-server ping timeout now produce a GUI probe PASS.
+
 - Phase: B3 Wayland GUI bring-up
 - Result: **PARTIAL** — Wayland connection, xdg_toplevel window creation and GPU
   platform selection pass; UI rendering and the GUI probe do not complete.
@@ -75,8 +79,8 @@ a clean GPU UI frame.
   `/os-wayland-0`, runs Blender without `--background`).
 - `tests/blender_gui_probe.py`, staged at `/data/tests/blender_gui_probe.py`
   (image `/tests`), and XKB data under `/data/blender/share/xkb`.
-- `scripts/stage-linux-blender.py` now accepts `--gui-probe` and accepts the
-  glibc Mesa layout (`libgallium-*.so` or the DRI driver).
+- `scripts/stage-linux-blender.py` now accepts `--gui-probe` and requires the
+  Mesa DRI driver (`lib/dri/virtio_gpu_dri.so`) from the runtime.
 - `scripts/assemble-linux-blender-glibc-runtime.sh` now merges the Wayland
   runtime and requires Mesa, libglvnd, libdrm and Wayland inputs.
 

@@ -102,13 +102,9 @@ def main() -> int:
         if not runtime.is_dir():
             fail(f"Blender runtime directory is missing: {runtime}")
         for required in ("lib/libEGL.so.1", "lib/libEGL_mesa.so.0",
-                         "egl_vendor.json"):
+                         "lib/dri/virtio_gpu_dri.so", "egl_vendor.json"):
             if not (runtime / required).is_file():
                 fail(f"Blender runtime is missing {required}")
-        if not (runtime / "lib/dri/virtio_gpu_dri.so").is_file() and \
-                not list((runtime / "lib").glob("libgallium-*.so")):
-            fail("Blender runtime lacks a Mesa virgl driver "
-                 "(dri/virtio_gpu_dri.so or libgallium-*.so)")
         shutil.copytree(runtime, blender_root, dirs_exist_ok=True,
                         symlinks=False)
         print(f"Merged runtime closure from {runtime}", flush=True)

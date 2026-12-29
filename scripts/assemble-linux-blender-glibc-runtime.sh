@@ -40,6 +40,7 @@ done
 [ -n "$OUTPUT" ] || die "--output is required"
 [ -f "$MESA/lib/libEGL_mesa.so.0" ] || die "Mesa runtime lacks libEGL_mesa.so.0"
 [ -f "$MESA/lib/libgbm.so.1" ] || die "Mesa runtime lacks libgbm.so.1"
+[ -f "$MESA/lib/dri/virtio_gpu_dri.so" ] || die "Mesa runtime lacks the virtio_gpu DRI driver"
 [ -f "$GLVND/lib/libEGL.so.1" ] || die "GLVND runtime lacks libEGL.so.1"
 [ -f "$GLVND/lib/libGL.so.1" ] || die "GLVND runtime lacks libGL.so.1"
 if [ -n "$LIBDRM" ]; then
@@ -57,6 +58,7 @@ if [ -n "$LIBDRM" ]; then
 fi
 cp -a "$WAYLAND/lib/." "$OUTPUT/lib/"
 [ -f "$OUTPUT/lib/libEGL_mesa.so.0" ] || die "combined runtime lacks Mesa vendor"
+[ -f "$OUTPUT/lib/dri/virtio_gpu_dri.so" ] || die "combined runtime lacks the virtio_gpu DRI driver"
 [ -f "$OUTPUT/lib/libdrm.so.2" ] || die "combined runtime lacks libdrm"
 [ -f "$OUTPUT/lib/libwayland-client.so.0" ] || die "combined runtime lacks Wayland client"
 [ -f "$OUTPUT/lib/libEGL.so.1" ] || die "combined runtime lacks GLVND libEGL"

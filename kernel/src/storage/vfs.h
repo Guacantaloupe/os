@@ -12,6 +12,7 @@
  * scheduler-backed sleepable lock. Native callers must serialize VFS operations. */
 typedef struct vfs_file vfs_file_t;
 typedef struct vfs_dir vfs_dir_t;
+struct memobj;
 
 #define VFS_NAME_MAX 255U
 #define VFS_MEMFD_MAX_SIZE (64U * 1024U * 1024U)
@@ -138,6 +139,9 @@ int vfs_file_allows_shared_write(vfs_file_t *file);
 /* Export a sealed memfd range as a separately owned buffer. */
 int vfs_create_dmabuf(vfs_file_t *memfd, uint64_t offset, uint64_t size,
                       vfs_file_t **out_file);
+/* Export a page-aligned MemoryObject range as a separately owned dmabuf. */
+int vfs_create_dmabuf_memobj(struct memobj *backing, uint64_t offset,
+                             uint64_t size, vfs_file_t **out_file);
 int vfs_file_is_dmabuf(vfs_file_t *file);
 /* Return physical page frames for a page-aligned memfd range. Caller must
  * serialize this with file writes/truncation and retain the file while mapped. */
