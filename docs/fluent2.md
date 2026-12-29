@@ -24,8 +24,11 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 - Built-in app surfaces use the Fluent 2 dark neutral palette: canvas, layer,
   control, brand, selected, disabled, danger and text colors.
 - Fluent 2 desktop context and window menus use a rounded Acrylic material:
-  a snapshot of the composited scene is blurred, then an alpha-blended dark
-  tint and Fluent 2 stroke are drawn over it.
+  a snapshot of the composited scene is blurred, then an alpha-blended tint
+  and Fluent 2 stroke are drawn over it. Both menus resolve their surface,
+  border, text and accent-aware hover colours from
+  `kernel/user/fluent2_shell.h`, so light mode uses the light Acrylic tint,
+  stroke and text roles instead of the legacy dark shell colours.
 - The Fluent 2 Dock and Dock launcher use scene-sampled Acrylic surfaces
   with translucent tints.
 - Host-tested control drawing library in `kernel/user/fluent2_controls.h`:
@@ -46,8 +49,11 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   LIGHT/DARK) use pointer-anchored MenuFlyouts with hover rows. The Fluent 2
   Dock, Dock launcher, status area and tooltip select light or dark Dock tokens
   from the current DWM mode. Other pages and apps are still pending.
-- Host test: `scripts/test-fluent2-theme-host.ps1` and
-  `scripts/test-fluent2-controls-host.ps1`.
+- Host tests: `scripts/test-fluent2-theme-host.ps1`,
+  `scripts/test-fluent2-controls-host.ps1` and
+  `scripts/test-fluent2-shell-host.ps1` (shell flyout tokens, accent hover
+  rows and contrast). Shell menu light-mode evidence:
+  [fluent2-shell-flyout-light.md](evidence/fluent2-shell-flyout-light.md).
 - Built-in apps with a Desktop Session endpoint can read `GET_DWM_DARK`; SET
   remains Settings-only. Settings, File Manager, Task Manager, Terminal,
   Notification Center, Clock, Text/Image Viewer and Clipboard Example remap
@@ -58,8 +64,9 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
   `OS_APP_CAPABILITY_APPEARANCE_READ` handle (`--appearance-endpoint=`) and
   catalog generation 15. For data handlers, the data capability stays at
   handle 0 and the appearance endpoint is installed at handle 1. The Dock,
-  launcher, status area and tooltip now follow light/dark; the compositor
-  desktop context and window action flyouts still use dark shell tokens.
+  launcher, status area, tooltip, desktop context menu and window actions menu
+  now follow light/dark; the window switcher and keyboard move/resize hint
+  still use dark shell tokens.
 - QEMU Settings acceptance selects the Fluent 2 window theme and Light mode,
   requires `Settings: DWM window theme changed to fluent2`, and verifies
   `Wayland app: light palette active (Settings)`, `(File Manager)`, `(Clock)`
@@ -71,9 +78,11 @@ This is a foundation, not a complete WinUI/Fluent 2 control toolkit yet.
 
 ## Not yet implemented
 
-- light mode for the compositor desktop context and window action flyouts;
-  built-in app content, the Dock, launcher, status area and tooltip now follow
-  the selected light/dark mode
+- light mode for the window switcher and keyboard move/resize hint; built-in
+  app content, the Dock, launcher, status area, tooltip and the two shell menu
+  flyouts now follow the selected light/dark mode
+- QEMU pixel or screenshot acceptance for the light-mode shell menus; the
+  current evidence is the host style test plus the x86-64 compositor build
 - integration of the control library beyond the current Settings and File Manager controls
 - full ListView behavior and the remaining Fluent 2 control families;
   TextBox/ComboBox/ListItem/Tooltip/InfoBar/MenuFlyout/NavigationView currently

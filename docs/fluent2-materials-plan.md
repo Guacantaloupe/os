@@ -9,8 +9,11 @@ is the code reviewed below.
 > addressed after the review: menu Acrylic now snapshots the composited scene
 > and blends a non-premultiplied tint; Fluent 2 caption colors are premultiplied.
 > The Dock and Dock launcher have since been moved to the same scene-snapshot
-> Acrylic path. Low-resolution blur caching, wider material tests and the
-> remaining flyouts remain open.
+> Acrylic path. The desktop context menu and window actions menu now also
+> resolve their light/dark Acrylic tint, shadow, stroke, text and accent hover
+> rows through `kernel/user/fluent2_shell.h`, with host coverage in
+> `tests/fluent2_shell_test.c`. Low-resolution blur caching, wider material
+> tests, the window switcher/keyboard hint and the remaining flyouts remain open.
 
 This is a read-only audit and design document. It proposes code changes; it
 does not implement them, and no QEMU or host test was run for this audit.

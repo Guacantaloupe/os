@@ -111,6 +111,7 @@ _Static_assert(SESSION_LOCK_SALT_SIZE == 16 && SESSION_LOCK_DIGEST_SIZE == 32,
 #include "desktop_accent.h"
 #include "desktop_dwm.h"
 #include "fluent2_controls.h"
+#include "fluent2_shell.h"
 #include "desktop_taskbar_layout.h"
 
 _Static_assert(OS_WINDOW_SNAP_DISTANCE == OS_DESKTOP_WINDOW_SNAP_DEFAULT_DISTANCE,
@@ -4076,6 +4077,16 @@ static void render_desktop_context(compositor_state_t *state,
     uint32_t y = (uint32_t)state->desktop_context_y;
     uint32_t menu_height = desktop_context_height(state);
     int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    os_fluent2_shell_menu_style_t menu =
+        os_fluent2_shell_menu_style(state->dwm_dark, state->desktop_accent);
+    if (fluent2 && !state->dwm_dark) {
+        static int desktop_menu_light_reported;
+        if (!desktop_menu_light_reported) {
+            puts("Fluent 2 desktop menu light palette applied");
+            fflush(stdout);
+            desktop_menu_light_reported = 1;
+        }
+    }
     uint32_t acrylic_width = WL_DEMO_DESKTOP_MENU_WIDTH + 46U;
     uint32_t acrylic_height = menu_height + 46U;
     uint32_t *acrylic_capture = NULL;
@@ -4085,13 +4096,13 @@ static void render_desktop_context(compositor_state_t *state,
             menu_height - 2U, 24U);
     if (fluent2)
         dock_blend_round_rect(state, width, height, x + 3U, y + 3U,
-            WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, 0x80000000U);
+            WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, menu.shadow);
     else
         dock_fill_round_rect(state, width, height, x + 3U, y + 3U,
             WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U, 0xff080b10U);
     dock_fill_round_rect(state, width, height, x, y,
         WL_DEMO_DESKTOP_MENU_WIDTH, menu_height, 10U,
-        fluent2 ? OS_FLUENT2_DARK_STROKE : 0xff52647aU);
+        fluent2 ? menu.border : 0xff52647aU);
     if (fluent2) {
         if (acrylic_capture)
             render_acrylic_blur_from_snapshot(state, width, height,
@@ -4104,7 +4115,7 @@ static void render_desktop_context(compositor_state_t *state,
                 menu_height - 2U, 9U);
         dock_blend_round_rect(state, width, height, x + 1U, y + 1U,
             WL_DEMO_DESKTOP_MENU_WIDTH - 2U, menu_height - 2U,
-            9U, 0xcc202020U);
+            9U, menu.tint);
         free(acrylic_capture);
     } else {
         dock_fill_round_rect(state, width, height, x + 1U, y + 1U,
@@ -4121,14 +4132,19 @@ static void render_desktop_context(compositor_state_t *state,
         state->desktop_file_kinds[state->desktop_context_icon - 1U];
     for (uint32_t row = 0; row < desktop_context_rows(state); ++row) {
         uint32_t row_y = y + 4U + row * WL_DEMO_DESKTOP_MENU_ROW_HEIGHT;
-        if ((int32_t)row == state->desktop_context_hover)
+        int hovered = (int32_t)row == state->desktop_context_hover;
+        if (hovered)
             dock_fill_round_rect(state, width, height, x + 5U, row_y,
                 WL_DEMO_DESKTOP_MENU_WIDTH - 10U, WL_DEMO_DESKTOP_MENU_ROW_HEIGHT,
-                7U, os_desktop_accent_colors(state->desktop_accent).selection);
+                7U, fluent2 ? menu.row_hover
+                            : os_desktop_accent_colors(
+                                  state->desktop_accent).selection);
         os_shell_font_draw(state->scene_pixels, width, height,
             file_icon ? file_labels[row] : state->desktop_context_icon ? icon_labels[row] : labels[row],
             (int32_t)(x + 16U), (int32_t)(row_y + 9U),
-            WL_DEMO_DESKTOP_MENU_WIDTH - 32U, 0xffedf4fbU);
+            WL_DEMO_DESKTOP_MENU_WIDTH - 32U,
+            fluent2 ? (hovered ? menu.row_hover_text : menu.text_primary)
+                    : 0xffedf4fbU);
     }
 }
 
@@ -4141,6 +4157,16 @@ static void render_window_menu(compositor_state_t *state,
     int64_t x = state->window_menu_x;
     int64_t y = state->window_menu_y;
     int fluent2 = state->dwm_theme == OS_DESKTOP_DWM_FLUENT2;
+    os_fluent2_shell_menu_style_t menu =
+        os_fluent2_shell_menu_style(state->dwm_dark, state->desktop_accent);
+    if (fluent2 && !state->dwm_dark) {
+        static int window_menu_light_reported;
+        if (!window_menu_light_reported) {
+            puts("Fluent 2 window menu light palette applied");
+            fflush(stdout);
+            window_menu_light_reported = 1;
+        }
+    }
     uint32_t acrylic_width = WL_DEMO_WINDOW_MENU_WIDTH + 46U;
     uint32_t acrylic_height = WL_DEMO_WINDOW_MENU_HEIGHT + 46U;
     uint32_t *acrylic_capture = NULL;
@@ -4151,10 +4177,10 @@ static void render_window_menu(compositor_state_t *state,
     if (fluent2) {
         dock_blend_round_rect(state, width, height, x + 3, y + 3,
             WL_DEMO_WINDOW_MENU_WIDTH, WL_DEMO_WINDOW_MENU_HEIGHT, 10U,
-            0x80000000U);
+            menu.shadow);
         dock_fill_round_rect(state, width, height, x, y,
             WL_DEMO_WINDOW_MENU_WIDTH, WL_DEMO_WINDOW_MENU_HEIGHT, 10U,
-            OS_FLUENT2_DARK_STROKE);
+            menu.border);
         if (acrylic_capture)
             render_acrylic_blur_from_snapshot(state, width, height,
                 x + 1, y + 1, WL_DEMO_WINDOW_MENU_WIDTH - 2U,
@@ -4166,7 +4192,7 @@ static void render_window_menu(compositor_state_t *state,
                 WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U);
         dock_blend_round_rect(state, width, height, x + 1, y + 1,
             WL_DEMO_WINDOW_MENU_WIDTH - 2U,
-            WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U, 0xcc202020U);
+            WL_DEMO_WINDOW_MENU_HEIGHT - 2U, 9U, menu.tint);
         free(acrylic_capture);
     } else {
         dock_fill_rect(state, width, height, x + 3, y + 3,
@@ -4193,26 +4219,40 @@ static void render_window_menu(compositor_state_t *state,
     for (uint32_t row = 0; row < WL_DEMO_WINDOW_MENU_ROWS; ++row) {
         uint32_t row_y = (uint32_t)y + 4U +
             row * WL_DEMO_WINDOW_MENU_ROW_HEIGHT;
-        if ((int32_t)row == state->window_menu_hover_row ||
+        int hovered = (int32_t)row == state->window_menu_hover_row ||
             ((int32_t)row == state->window_menu_pressed_row &&
-             state->window_menu_button_down)) {
+             state->window_menu_button_down);
+        if (hovered) {
             if (fluent2)
                 dock_fill_round_rect(state, width, height, x + 3, row_y,
                     WL_DEMO_WINDOW_MENU_WIDTH - 6U,
                     WL_DEMO_WINDOW_MENU_ROW_HEIGHT, 6U,
-                    OS_FLUENT2_DARK_SELECTED);
+                    menu.row_hover);
             else
                 dock_fill_rect(state, width, height, x + 3, row_y,
                                WL_DEMO_WINDOW_MENU_WIDTH - 6U,
                                WL_DEMO_WINDOW_MENU_ROW_HEIGHT,
                                0xff385a78U);
         }
+        uint32_t label_color;
+        if (fluent2) {
+            if (hovered)
+                label_color = menu.row_hover_text;
+            else if (row == 2U || (row == 3U && surface->app_instance_id))
+                label_color = menu.text_danger;
+            else if (row == 3U)
+                label_color = menu.text_disabled;
+            else
+                label_color = menu.text_primary;
+        } else {
+            label_color = row == 2U ||
+                              (row == 3U && surface->app_instance_id)
+                              ? 0xffffc6c6U
+                              : row == 3U ? 0xff7f8b98U : 0xffedf4fbU;
+        }
         dock_draw_text(state, width, height, labels[row],
                        (uint32_t)x + 10U, row_y + 6U,
-                       WL_DEMO_WINDOW_MENU_WIDTH - 18U,
-                       row == 2U || (row == 3U && surface->app_instance_id)
-                           ? 0xffffc6c6U
-                           : row == 3U ? 0xff7f8b98U : 0xffedf4fbU);
+                       WL_DEMO_WINDOW_MENU_WIDTH - 18U, label_color);
     }
 }
 
