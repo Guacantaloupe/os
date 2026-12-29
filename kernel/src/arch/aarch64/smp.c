@@ -5,6 +5,7 @@
 #include "../../../limine.h"
 #include "../../mm/vmm.h"
 #include "../../string.h"
+#include "../../sync.h"
 
 #define SMP_AP_ONLINE_POLL_LIMIT 100000000U
 
@@ -12,6 +13,12 @@ static percpu_t cpus[MAX_CPUS];
 static struct limine_mp_response *mp_resp;
 static volatile int cpu_count = 1;
 static int guarded_stacks_ready;
+
+volatile int smp_owner_tracking;
+void *smp_current_owner_token(void) {
+    percpu_t *pc = percpu_self();
+    return pc ? pc->current : 0;
+}
 
 #define EXCEPTION_STACK_SIZE (5 * 4096ULL)
 _Static_assert(VMM_KERNEL_STACK_SLOT_COUNT >=

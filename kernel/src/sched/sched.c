@@ -1760,6 +1760,49 @@ uint32_t sched_linux_group_thread_count_locked(uint64_t tgid) {
     return count;
 }
 
+static int sched_debug_path_contains(const char *path, const char *needle) {
+    if (!path || !needle || !*needle) return 0;
+    for (; *path; ++path) {
+        const char *a = path, *b = needle;
+        while (*a && *b && *a == *b) { ++a; ++b; }
+        if (!*b) return 1;
+    }
+    return 0;
+}
+
+/* Debug-only all-thread view for the stalled Krita GUI. The per-CPU sampler
+ * only sees the thread each CPU happens to be running, so a futex-sleeping
+ * or otherwise blocked Krita thread is invisible there. This dump reports
+ * every live Krita thread (READY/RUNNING/BLOCKED), its user RIP and, when it
+ * is inside a Linux syscall, the syscall number and how long it has been in
+ * that syscall. The trace launcher invokes it through debug syscall 501. */
+void sched_debug_threads(void) {
+    uint64_t now = apic_ticks();
+    uint32_t count = 0;
+    sched_lock();
+    for (int i = 0; i < thread_count; ++i) {
+        thread_t *t = threads[i];
+        if (!t || t->state == THREAD_DEAD || !t->linux_process) continue;
+        if (!sched_debug_path_contains(t->linux_process->exec_path,
+                                       "/data/krita/"))
+            continue;
+        uint64_t age = 0;
+        uint32_t syscall_number = 0xffffffffU;
+        if (t->debug_in_syscall) {
+            syscall_number = t->debug_syscall_number;
+            age = now - t->debug_syscall_tick;
+        }
+        count++;
+        kprintf("KRITA-THREAD tid=%lu group=%lu name=%s state=%d on_cpu=%d "
+                "rip=%lx sys=%u sysage=%lu clear=%lx\n",
+                t->id, t->group_id ? t->group_id : t->id, t->name,
+                (int)t->state, t->on_cpu ? 1 : 0, t->user_rip,
+                syscall_number, age, t->linux_clear_tid_address);
+    }
+    sched_unlock();
+    kprintf("KRITA-THREAD-COUNT n=%lu ticks=%lu\n", (uint64_t)count, now);
+}
+
 thread_t *sched_linux_wake_signal_target_locked(uint64_t tgid,
                                                 uint64_t signal_bit,
                                                 int ignore_mask) {

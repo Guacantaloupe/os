@@ -244,6 +244,7 @@ int main(int argc, char **argv)
         sleep(15);
         marker("linux-krita: trace sample\n");
         (void)syscall(500);
+        (void)syscall(501);
     }
 #else
     pid_t waited = waitpid(child, &status, 0);

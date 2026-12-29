@@ -41,6 +41,10 @@ int thread_set_linux_x86_64_brk(thread_t *t, uint64_t base, uint64_t limit);
 int thread_set_linux_exec_path(thread_t *t, const char *path);
 /* Count live Linux threads in a process group; caller holds the scheduler lock. */
 uint32_t sched_linux_group_thread_count_locked(uint64_t tgid);
+/* Debug-only: print every live Krita thread, including blocked threads that
+ * a per-CPU sampler cannot observe. Called from the trace launcher's syscall
+ * 501; takes the scheduler lock for a consistent snapshot. */
+void sched_debug_threads(void);
 
 /* Read-only per-group user-thread accounting for the Task Manager. Caller
  * holds the scheduler lock. Counts user threads (user_rip != 0) whose group is

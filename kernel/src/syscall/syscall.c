@@ -4108,9 +4108,11 @@ static int linux_mmap_unmap_range(thread_t *thread, uint64_t address,
                 if (region->flags & THREAD_LINUX_MMAP_FILE_SHARED)
                     rc = vmm_unmap_user_range(thread->pml4,
                                               start + done * PAGE_SIZE, chunk);
+#if defined(__x86_64__)
                 else if (region->flags & THREAD_LINUX_MMAP_FILE_PRIVATE)
                     rc = vmm_unmap_user_file_private_pages(
                         thread->pml4, start + done * PAGE_SIZE, chunk);
+#endif
                 else
                     rc = vmm_unmap_user_owned_pages(
                         thread->pml4, start + done * PAGE_SIZE, chunk);
@@ -19289,6 +19291,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         /* Debug-only: dump per-CPU current Linux task names and user RIPs.
          * Used by the Krita trace launcher to sample a stalled GUI. */
         smp_debug_dump();
+        return 0;
+    case 501:
+        /* Debug-only: list every live Krita thread, including threads that
+         * are blocked and therefore invisible to the per-CPU sampler. */
+        sched_debug_threads();
         return 0;
     default:
         return (uint64_t)(int64_t)-LINUX_ENOSYS;
