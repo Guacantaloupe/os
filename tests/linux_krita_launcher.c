@@ -20,6 +20,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -76,6 +77,39 @@ static void set_env(const char *name, const char *value)
     fflush(stdout);
 }
 
+static void plugin_mmap_probe(void)
+{
+    const char *path =
+        "/data/krita/usr/lib/kritaplugins/krita_gmic_qt.so";
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) {
+        printf("linux-krita: plugin-mmap FAIL open %s errno=%s\n",
+               path, strerror(errno));
+        fflush(stdout);
+        return;
+    }
+    struct stat info;
+    if (fstat(fd, &info) != 0 || info.st_size <= 0) {
+        printf("linux-krita: plugin-mmap FAIL stat errno=%s\n",
+               strerror(errno));
+        fflush(stdout);
+        close(fd);
+        return;
+    }
+    void *mapping = mmap(NULL, (size_t)info.st_size, PROT_READ,
+                         MAP_SHARED, fd, 0);
+    if (mapping == MAP_FAILED) {
+        printf("linux-krita: plugin-mmap FAIL bytes=%lld errno=%s\n",
+               (long long)info.st_size, strerror(errno));
+    } else {
+        printf("linux-krita: plugin-mmap PASS bytes=%lld\n",
+               (long long)info.st_size);
+        (void)munmap(mapping, (size_t)info.st_size);
+    }
+    fflush(stdout);
+    close(fd);
+}
+
 int main(int argc, char **argv)
 {
     pid_t child;
@@ -85,6 +119,7 @@ int main(int argc, char **argv)
     (void)argv;
 
     marker("linux-krita: launcher start\n");
+    plugin_mmap_probe();
 
     if (make_dir("/tmp", 0700) != 0 ||
         make_dir("/data/users", 0755) != 0 ||

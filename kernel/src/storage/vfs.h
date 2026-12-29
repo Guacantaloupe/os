@@ -15,7 +15,9 @@ typedef struct vfs_dir vfs_dir_t;
 struct memobj;
 
 #define VFS_NAME_MAX 255U
-#define VFS_MEMFD_MAX_SIZE (64U * 1024U * 1024U)
+/* Krita's gmic plugin is a 94 MiB shared-mapped object; the previous 64 MiB
+ * cap rejected the mmap with EINVAL before the plugin could load. */
+#define VFS_MEMFD_MAX_SIZE (256U * 1024U * 1024U)
 
 enum {
     VFS_SEAL_SEAL = 0x01,

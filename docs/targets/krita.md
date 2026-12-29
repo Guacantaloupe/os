@@ -2,13 +2,14 @@
 
 ## Status
 
-**Headless GPU context and PNG export PASS; GUI not yet.**  The official Krita
-6.0.5 AppImage starts under the OS Wayland compositor, and its kritarunner
-probe reports `virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))`, desktop GL
-4.2 Compatibility, GLSL 4.20, and a successful Krita PNG export.  The launcher
-returns `linux-krita: krita-probe PASS` with a 2326-byte PNG.  A GUI window,
-canvas/input acceptance and app-catalog integration remain open.  The latest
-record is [the 6.0.5 OS validation](../evidence/krita/20261229-krita-605-os-gpu.md).
+**Headless GPU context, Krita PNG export and 94 MB gmic plugin mapping PASS;
+GUI not yet.**  The official Krita 6.0.5 AppImage starts under the OS Wayland
+compositor, and its kritarunner probe reports `virgl (D3D12 (NVIDIA GeForce RTX
+4060 Laptop GPU))`, desktop GL 4.2 Compatibility, GLSL 4.20, and a successful
+Krita PNG export.  The launcher returns `linux-krita: krita-probe PASS` with a
+2326-byte PNG.  A GUI window, canvas/input acceptance and app-catalog
+integration remain open.  The latest record is
+[the 6.0.5 OS validation](../evidence/krita/20261229-krita-605-os-gpu.md).
 
 Krita 6.0.5 is the current Wayland-capable baseline.  Krita 6.0.4 was only a
 bring-up step; see [the earlier record](../evidence/krita/20261228-krita-host-probe.md).
@@ -77,6 +78,10 @@ the Blender runtime plus Krita 6.0.5:
   AppImage tree.  This is required for Krita's `exportImage`-style export
   filters; without it the OS exported PNG/JPEG both failed while Qt
   `QImage.save()` still worked;
+- the kernel VFS shared-file mapping cap (`VFS_MEMFD_MAX_SIZE`) was raised from
+  64 MiB to 256 MiB so Krita's 94 MiB gmic plugin can be mapped; the Krita
+  launcher now preflights that mapping and prints
+  `linux-krita: plugin-mmap PASS bytes=98191744`;
 - `/data/users/krita` — home/config/cache/share/run/tmp, preseeded on the host
   with the 6.0.5 `kritarunner` resource cache (about 81 MB).  The config
   directory contains `kritarc`, `kritarunnerrc`, and `kritadisplayrc` with
@@ -113,9 +118,11 @@ No Blender GL 4.3-version override is applied to Krita.
 ## OS results
 
 Krita 6.0.5 reaches the kritarunner script, creates a virgl context, exports PNG
-and the launcher reports PASS:
+and the launcher reports PASS.  The launcher's 94 MB gmic mapping preflight is
+also checked; the gmic plugin no longer reports mmap/JSON errors:
 
 ```text
+linux-krita: plugin-mmap PASS bytes=98191744
 KRITA_PROBE_VERSION 6.0.5 (git b765073)
 KRITA_GL_CREATE True
 KRITA_GL_SURFACE True
@@ -144,20 +151,16 @@ The remaining OS blockers are:
 
 - **GUI**: no accepted Krita window, canvas rendering, input, KRA save path, or
   app-catalog integration.  The headless probe is not a GUI acceptance.
-- **Startup time**: the complete headless probe needed about 15 minutes under
-  TCG; the host completes the same probe in about one minute cold / a few
-  seconds with a preseeded cache.
-- **gmic plugin mmap**: `/data/krita/usr/lib/kritaplugins/krita_gmic_qt.so`
-  (94 MB) returns `EINVAL` from the OS VFS mmap path; Krita skips the optional
-  plugin and continues.
+- **Startup time**: the complete headless probe needed about 11 minutes in the
+  latest run under TCG; the host completes the same probe in about one minute
+  cold / a few seconds with a preseeded cache.
 
 ## Next work
 
 1. Add a Krita GUI launcher and verify window creation, canvas rendering,
    document export from the GUI, and input in the OS.
 2. Integrate Krita with the Desktop Session app catalog and a data-disk launcher.
-3. Investigate the VFS large-file mmap `EINVAL` affecting the gmic plugin.
-4. Improve startup/progress reporting under TCG and consider a KVM-capable host
+3. Improve startup/progress reporting under TCG and consider a KVM-capable host
    if one becomes available.
 
 Krita completion, VLC, OBS, Chrome, VS Code, Windows Blender, complete Fluent 2,
