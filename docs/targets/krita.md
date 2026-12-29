@@ -2,14 +2,20 @@
 
 ## Status
 
-**Headless GPU context, Krita PNG export and 94 MB gmic plugin mapping PASS;
-GUI not yet.**  The official Krita 6.0.5 AppImage starts under the OS Wayland
-compositor, and its kritarunner probe reports `virgl (D3D12 (NVIDIA GeForce RTX
-4060 Laptop GPU))`, desktop GL 4.2 Compatibility, GLSL 4.20, and a successful
-Krita PNG export.  The launcher returns `linux-krita: krita-probe PASS` with a
-2326-byte PNG.  A GUI window, canvas/input acceptance and app-catalog
-integration remain open.  The latest record is
-[the 6.0.5 OS validation](../evidence/krita/20261229-krita-605-os-gpu.md).
+**Headless GPU context, Krita PNG export and 94 MB gmic plugin mapping PASS.
+GUI host probe PASS; OS GUI Wayland lifetime fixed, OS window/input not yet.**
+The official Krita 6.0.5 AppImage starts under the OS Wayland compositor, and
+its kritarunner probe reports `virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop
+GPU))`, desktop GL 4.2 Compatibility, GLSL 4.20, and a successful Krita PNG
+export.  The launcher returns `linux-krita: krita-probe PASS` with a 2326-byte
+PNG.  The host GUI probe creates a visible `MainWindow#1` (1280x800), an active
+view and an `Unnamed` 640x480 document, then exits.  On the OS, the first GUI
+attempt failed with a Wayland fractional-scale lifetime error; that compositor
+bug is fixed and the GUI connection now stays up.  Under TCG the GUI has not
+yet reached its main event loop within about 45 minutes, so OS window/input
+acceptance remains open.  Latest records:
+[headless validation](../evidence/krita/20261229-krita-605-os-gpu.md) and
+[GUI bring-up](../evidence/krita/20261229-krita-gui-bringup.md).
 
 Krita 6.0.5 is the current Wayland-capable baseline.  Krita 6.0.4 was only a
 bring-up step; see [the earlier record](../evidence/krita/20261228-krita-host-probe.md).
@@ -83,12 +89,15 @@ the Blender runtime plus Krita 6.0.5:
   launcher now preflights that mapping and prints
   `linux-krita: plugin-mmap PASS bytes=98191744`;
 - `/data/users/krita` — home/config/cache/share/run/tmp, preseeded on the host
-  with the 6.0.5 `kritarunner` resource cache (about 81 MB).  The config
-  directory contains `kritarc`, `kritarunnerrc`, and `kritadisplayrc` with
+  with the 6.0.5 `kritarunner` cache (about 80 MB).  For GUI bring-up it also
+  contains the host-initialized Krita GUI resource tree
+  `/data/users/krita/share/krita` (about 81 MB, including a 34 MB
+  `resourcecache.sqlite`) and `cache/krita`.  The config directory contains
+  `kritarc`, `kritarunnerrc`, and `kritadisplayrc` with
   `OpenGLRenderer=desktop`, `canvasState=OPENGL_SUCCESS`, and
   `canvasSurfaceBitDepthMode=8bit`.
 
-The image is 85% used, about 600 MB free.
+The image is 87% used, about 512 MB free.
 
 ## OS runner configuration
 
@@ -147,21 +156,50 @@ caused by the missing shared-mime-info database; staging
 `/data/krita/usr/share/mime` fixed Krita's export filters while Qt
 `QImage.save()` had already worked.
 
+## GUI bring-up
+
+A `-Gui` launcher mode runs `krita --nosplash --new-image RGBA,U8,800,600` and
+uses `/data/krita/probes/sitecustomize.py` to report the visible windows,
+active view/document and Krita main window from the embedded Python
+interpreter, then quit.  The host GUI probe passes with `MainWindow#1`
+1280x800, `KRITA_GUI_ACTIVE True` and `Unnamed` 640x480.
+
+The first OS GUI attempt failed with a Wayland fractional-scale lifetime error:
+the compositor destroyed the `wp_fractional_scale_v1` resource inside the
+`wl_surface` destructor, while Qt/Krita destroys the surface first and sends
+the fractional-scale destroy request afterwards.  The compositor now detaches
+the fractional-scale object on surface destruction (as for viewport) and keeps
+it alive until the client destroy request.  After this fix the GUI connection
+no longer reports `invalid object 36`.
+
+The OS GUI still does not reach the main event loop/window report in the
+observed TCG budget: sitecustomize armed after about 25–35 minutes, but the Qt
+timer did not fire by about 45–51 minutes.  Pre-staging the host GUI resource
+tree did not make it reach the event loop within the same budget.  A
+process->lock spin stall was observed in one earlier long run; temporary
+spinlock owner diagnostics were added, but the latest run did not reproduce
+it.  Details and logs are in the
+[GUI bring-up record](../evidence/krita/20261229-krita-gui-bringup.md).
+
 The remaining OS blockers are:
 
 - **GUI**: no accepted Krita window, canvas rendering, input, KRA save path, or
-  app-catalog integration.  The headless probe is not a GUI acceptance.
+  app-catalog integration.  The headless and host GUI probes are not OS GUI
+  acceptance.
 - **Startup time**: the complete headless probe needed about 11 minutes in the
-  latest run under TCG; the host completes the same probe in about one minute
-  cold / a few seconds with a preseeded cache.
+  latest run under TCG; the GUI has not reached its event loop within about 45
+  minutes.  The host completes the GUI probe in seconds.
 
 ## Next work
 
-1. Add a Krita GUI launcher and verify window creation, canvas rendering,
-   document export from the GUI, and input in the OS.
-2. Integrate Krita with the Desktop Session app catalog and a data-disk launcher.
-3. Improve startup/progress reporting under TCG and consider a KVM-capable host
-   if one becomes available.
+1. Make OS Krita GUI startup practical: try `--canvasonly`, reduce startup
+   plugin/resource work for the probe, add a sitecustomize watchdog, and use
+   QMP screen capture to detect a window independently of the blocked Qt timer.
+2. Reproduce and fix the Linux process-lock stall if it recurs; use the new
+   spinlock owner diagnostics to identify the holder.
+3. Integrate Krita with the Desktop Session app catalog and a data-disk launcher.
+4. Consider a faster virtualisation path (WHPX/KVM where available) for GUI
+   acceptance; TCG startup is the current dominant obstacle.
 
 Krita completion, VLC, OBS, Chrome, VS Code, Windows Blender, complete Fluent 2,
 GPU resource reclamation and clean GL 4.3 remain open.

@@ -25,7 +25,10 @@
 #include <unistd.h>
 
 #define KRITA_ROOT "/data/krita"
-#ifdef KRITA_VERSION_ONLY
+#if defined(KRITA_GUI)
+#define KRITA_EXE KRITA_ROOT "/usr/bin/krita"
+#define RESULT_MARKER "linux-krita: krita-gui"
+#elif defined(KRITA_VERSION_ONLY)
 #define KRITA_EXE KRITA_ROOT "/usr/bin/krita"
 #define RESULT_MARKER "linux-krita: krita-version"
 #else
@@ -151,6 +154,9 @@ int main(int argc, char **argv)
     set_env("PYTHONHOME", KRITA_ROOT "/usr");
     set_env("PYTHONPATH", KRITA_ROOT "/probes");
     set_env("PYTHONUNBUFFERED", "1");
+#ifdef KRITA_GUI
+    set_env("KRITA_GUI_PROBE", "1");
+#endif
     set_env("LD_LIBRARY_PATH",
             KRITA_LIB ":" KRITA_LIB "/x86_64-linux-gnu:" SYSTEM_LIB);
     set_env("LIBGL_DRIVERS_PATH", SYSTEM_LIB "/dri");
@@ -192,7 +198,14 @@ int main(int argc, char **argv)
         return 3;
     }
     if (child == 0) {
-#ifdef KRITA_VERSION_ONLY
+#if defined(KRITA_GUI)
+        char *krita_argv[] = {
+            (char *)"krita",
+            (char *)"--nosplash",
+            (char *)"--new-image", (char *)"RGBA,U8,800,600",
+            NULL
+        };
+#elif defined(KRITA_VERSION_ONLY)
         char *krita_argv[] = {
             (char *)"krita",
             (char *)"--version",
@@ -225,7 +238,10 @@ int main(int argc, char **argv)
         return 4;
     }
     if (WIFEXITED(status)) {
-#ifdef KRITA_VERSION_ONLY
+#if defined(KRITA_GUI)
+        printf("linux-krita: krita GUI exit status %d\n",
+               WEXITSTATUS(status));
+#elif defined(KRITA_VERSION_ONLY)
         printf("linux-krita: krita exit status %d\n", WEXITSTATUS(status));
 #else
         printf("linux-krita: kritarunner exit status %d\n",
@@ -233,7 +249,7 @@ int main(int argc, char **argv)
 #endif
         fflush(stdout);
         if (WEXITSTATUS(status) == 0) {
-#ifndef KRITA_VERSION_ONLY
+#if !defined(KRITA_VERSION_ONLY) && !defined(KRITA_GUI)
             struct stat probe_info;
             if (stat(PROBE, &probe_info) == 0)
                 printf("linux-krita: probe PNG bytes=%llu\n",
@@ -250,7 +266,10 @@ int main(int argc, char **argv)
         return WEXITSTATUS(status);
     }
     if (WIFSIGNALED(status)) {
-#ifdef KRITA_VERSION_ONLY
+#if defined(KRITA_GUI)
+        printf("linux-krita: krita GUI killed by signal %d\n",
+               WTERMSIG(status));
+#elif defined(KRITA_VERSION_ONLY)
         printf("linux-krita: krita killed by signal %d\n", WTERMSIG(status));
 #else
         printf("linux-krita: kritarunner killed by signal %d\n",

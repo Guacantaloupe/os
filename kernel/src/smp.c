@@ -25,6 +25,12 @@ static int guarded_stacks_ready;
 static volatile uint64_t tlb_next_seq;
 static spinlock_t tlb_shootdown_lock = SPINLOCK_INIT;
 
+volatile int smp_owner_tracking;
+void *smp_current_owner_token(void) {
+    percpu_t *pc = percpu_self();
+    return pc ? pc->current : 0;
+}
+
 #define IST_STACK_SIZE (5 * 4096ULL)
 _Static_assert(VMM_KERNEL_STACK_SLOT_COUNT >=
                    THREAD_TABLE_LIMIT + MAX_CPUS * 4,
@@ -80,10 +86,14 @@ int smp_cpu_count(void) {
 
 void spin_stuck(const void *lock) {
     percpu_t *pc = percpu_self();
-    kprintf("SPIN-STUCK cpu%d lock=%p caller=%p cur=%s\n", pc ? (int)pc->cpu_index : -1,
-            lock,
+    spinlock_t *spin = (spinlock_t *)lock;
+    thread_t *owner = spin ? (thread_t *)spin->owner_task : 0;
+    kprintf("SPIN-STUCK cpu%d lock=%p caller=%p cur=%s owner=%s owner_pc=%p\n",
+            pc ? (int)pc->cpu_index : -1, lock,
             __builtin_return_address(0),
-            pc && pc->current && pc->current->name ? pc->current->name : "?");
+            pc && pc->current && pc->current->name ? pc->current->name : "?",
+            owner && owner->name ? owner->name : "?",
+            spin ? spin->owner_pc : 0);
     for (;;) {
         __asm__ volatile("hlt");
     }
@@ -133,6 +143,7 @@ void smp_early_init(void) {
     wrmsr(IA32_GS_BASE, (uint64_t)&cpus[0]);
     wrmsr(IA32_KERNEL_GS_BASE, 0);
     gdt_load_cpu(cpus[0].gdt, &cpus[0].tss);
+    smp_owner_tracking = 1;
 }
 
 void smp_reschedule_thread(thread_t *t) {

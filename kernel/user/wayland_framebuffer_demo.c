@@ -2571,9 +2571,15 @@ static void surface_resource_destroy(struct wl_resource *resource) {
         if (callback->resource) wl_resource_destroy(callback->resource);
     }
     surface->frame_callback_count = 0;
-    if (surface->fractional_scale &&
-        surface->fractional_scale->resource)
-        wl_resource_destroy(surface->fractional_scale->resource);
+    if (surface->fractional_scale) {
+        /* The fractional-scale object outlives its wl_surface: Qt/Krita
+         * destroys the surface first and then the fractional-scale object.
+         * Detach it here (as for viewport) and let the client's destroy
+         * request release the resource. */
+        if (surface->fractional_scale->surface == surface)
+            surface->fractional_scale->surface = NULL;
+        surface->fractional_scale = NULL;
+    }
     if (state && (state->drag_origin == surface ||
                   state->drag_icon == surface))
         data_drag_cancel(state, 1);

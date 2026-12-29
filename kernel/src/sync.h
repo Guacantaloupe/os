@@ -8,9 +8,15 @@
 
 typedef struct {
     volatile uint32_t locked;
+    /* Diagnostic owner tracking: filled once SMP per-CPU state exists. */
+    volatile void *owner_task;
+    volatile const void *owner_pc;
 } spinlock_t;
 
 #define SPINLOCK_INIT { 0 }
+
+extern volatile int smp_owner_tracking;
+extern void *smp_current_owner_token(void);
 
 static inline uint64_t spin_lock_irqsave(spinlock_t *l) {
     uint64_t flags = arch_irq_save();
@@ -24,10 +30,17 @@ static inline uint64_t spin_lock_irqsave(spinlock_t *l) {
             }
         }
     }
+    if (smp_owner_tracking) {
+        l->owner_task = smp_current_owner_token();
+        l->owner_pc = __builtin_extract_return_addr(
+            __builtin_return_address(0));
+    }
     return flags;
 }
 
 static inline void spin_unlock_irqrestore(spinlock_t *l, uint64_t flags) {
+    l->owner_task = 0;
+    l->owner_pc = 0;
     __sync_lock_release(&l->locked);
     arch_irq_restore(flags);
 }
@@ -35,6 +48,8 @@ static inline void spin_unlock_irqrestore(spinlock_t *l, uint64_t flags) {
 /* For the scheduler's lock-handoff across context_switch: the switched-in
  * thread releases a lock it did not acquire, always ending with IF=1. */
 static inline void spin_unlock_irq_on(spinlock_t *l) {
+    l->owner_task = 0;
+    l->owner_pc = 0;
     __sync_lock_release(&l->locked);
     interrupts_enable();
 }
