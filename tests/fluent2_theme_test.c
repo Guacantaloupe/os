@@ -1,8 +1,32 @@
+#include <math.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 
 #include "../kernel/user/desktop_dwm.h"
+#include "../kernel/user/desktop_accent.h"
+
+static double srgb_linear(uint32_t component) {
+    double value = (double)(component & 255U) / 255.0;
+    return value <= 0.04045 ? value / 12.92
+                            : pow((value + 0.055) / 1.055, 2.4);
+}
+
+static double relative_luminance(uint32_t color) {
+    return 0.2126 * srgb_linear(color >> 16) +
+           0.7152 * srgb_linear(color >> 8) +
+           0.0722 * srgb_linear(color);
+}
+
+static double contrast_ratio(uint32_t a, uint32_t b) {
+    double la = relative_luminance(a), lb = relative_luminance(b);
+    if (la < lb) {
+        double swap = la;
+        la = lb;
+        lb = swap;
+    }
+    return (la + 0.05) / (lb + 0.05);
+}
 
 static uint32_t luma(uint32_t color) {
     uint32_t red = (color >> 16) & 255U;
@@ -87,6 +111,38 @@ int main(void) {
                           0xffffffffU &&
                       os_fluent2_composite(0xffffffffU, 0xff000000U, 0U) ==
                           0xff000000U, "token alpha composition");
+
+    for (uint32_t accent = 0; accent < OS_DESKTOP_ACCENT_COUNT; ++accent) {
+        os_fluent2_accent_ramp_t ramp = os_fluent2_accent_ramp(accent);
+        failures += check(ramp.on_brand == 0xffffffffU &&
+                              ramp.on_selected == 0xffffffffU,
+                          "accent on roles");
+        failures += check(contrast_ratio(ramp.on_brand, ramp.brand) >= 4.5 &&
+                              contrast_ratio(ramp.on_selected, ramp.selected) >= 4.5,
+                          "accent fill text contrast");
+        for (int dark = 0; dark < 2; ++dark) {
+            os_fluent2_palette_t palette =
+                os_fluent2_palette_accent(dark, accent);
+            failures += check(palette.brand == ramp.brand &&
+                                  palette.brand_hover == ramp.brand_hover &&
+                                  palette.brand_pressed == ramp.brand_pressed &&
+                                  palette.selected == ramp.selected &&
+                                  palette.selected_hover == ramp.brand_hover &&
+                                  palette.selected_pressed == ramp.brand_pressed &&
+                                  palette.on_brand == ramp.on_brand &&
+                                  palette.on_selected == ramp.on_selected,
+                              "accent palette roles");
+            failures += check(contrast_ratio(ramp.brand, palette.canvas) >= 3.0,
+                              "accent brand canvas contrast");
+        }
+    }
+    os_fluent2_accent_ramp_t fallback =
+        os_fluent2_accent_ramp(OS_DESKTOP_ACCENT_COUNT + 7U);
+    os_fluent2_accent_ramp_t blue =
+        os_fluent2_accent_ramp(OS_DESKTOP_ACCENT_BLUE);
+    failures += check(fallback.brand == blue.brand &&
+                          fallback.selected == blue.selected,
+                      "accent out-of-range fallback");
 
     if (failures) return 1;
     puts("Fluent 2 design tokens and window theme PASS");

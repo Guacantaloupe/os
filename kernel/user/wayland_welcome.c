@@ -7134,8 +7134,34 @@ static uint32_t welcome_light_text_color(const welcome_app_t *app,
     return color;
 }
 
+static uint32_t welcome_accent_background(const welcome_app_t *app,
+                                          uint32_t color) {
+    uint32_t accent_id = app && app->desktop_accent_known
+        ? app->desktop_accent : OS_DESKTOP_ACCENT_BLUE;
+    if (color == OS_FLUENT2_DARK_BRAND || color == OS_FLUENT2_LIGHT_BRAND)
+        return os_fluent2_accent_ramp(accent_id).brand;
+    if (color == OS_FLUENT2_DARK_BRAND_HOVER ||
+        color == OS_FLUENT2_LIGHT_BRAND_HOVER)
+        return os_fluent2_accent_ramp(accent_id).brand_hover;
+    if (color == OS_FLUENT2_DARK_BRAND_PRESSED ||
+        color == OS_FLUENT2_LIGHT_BRAND_PRESSED)
+        return os_fluent2_accent_ramp(accent_id).brand_pressed;
+    if (color == OS_FLUENT2_DARK_SELECTED ||
+        color == OS_FLUENT2_LIGHT_SELECTED)
+        return os_fluent2_accent_ramp(accent_id).selected;
+    if (color == OS_FLUENT2_DARK_SELECTED_HOVER ||
+        color == OS_FLUENT2_LIGHT_SELECTED_HOVER)
+        return os_fluent2_accent_ramp(accent_id).brand_hover;
+    if (color == OS_FLUENT2_DARK_SELECTED_PRESSED ||
+        color == OS_FLUENT2_LIGHT_SELECTED_PRESSED)
+        return os_fluent2_accent_ramp(accent_id).brand_pressed;
+    return color;
+}
+
 static os_fluent2_palette_t welcome_ui_palette(const welcome_app_t *app) {
-    return os_fluent2_palette(welcome_light_mode(app) ? 0 : 1);
+    uint32_t accent = app && app->desktop_accent_known
+        ? app->desktop_accent : OS_DESKTOP_ACCENT_BLUE;
+    return os_fluent2_palette_accent(welcome_light_mode(app) ? 0 : 1, accent);
 }
 
 #define FILE_MENU_WIDTH 204U
@@ -7645,16 +7671,6 @@ static void welcome_draw_fluent2_theme_buttons(welcome_app_t *app) {
         .height = app->height,
     };
     os_fluent2_palette_t palette = welcome_ui_palette(app);
-    if (app->desktop_accent_known) {
-        os_desktop_accent_colors_t accent =
-            os_desktop_accent_colors(app->desktop_accent);
-        palette.brand = accent.selection;
-        palette.brand_hover = accent.border;
-        palette.brand_pressed = accent.caption;
-        palette.selected = accent.selection;
-        palette.selected_hover = accent.border;
-        palette.selected_pressed = accent.caption;
-    }
     for (uint32_t i = 0; i < OS_DESKTOP_DWM_COUNT; ++i) {
         int32_t x0 = (int32_t)welcome_scale_x(app, 24U + 68U * i);
         int32_t y0 = (int32_t)welcome_scale_y(app, 72U);
@@ -7699,13 +7715,6 @@ static void welcome_draw_fluent2_color_buttons(welcome_app_t *app) {
         if (x1 <= x0 || y1 <= y0) continue;
         os_fluent2_palette_t palette = welcome_ui_palette(app);
         int selected = app->desktop_accent_known && app->desktop_accent == i;
-        if (selected) {
-            os_desktop_accent_colors_t accent =
-                os_desktop_accent_colors(i);
-            palette.brand = accent.selection;
-            palette.brand_hover = accent.border;
-            palette.brand_pressed = accent.caption;
-        }
         os_fluent2_button(&canvas, &palette, x0, y0,
                           (uint32_t)(x1 - x0), (uint32_t)(y1 - y0),
                           OS_FLUENT2_BUTTON_REST,
@@ -7723,14 +7732,6 @@ static void welcome_draw_fluent2_settings_directory(welcome_app_t *app) {
         .height = app->height,
     };
     os_fluent2_palette_t palette = welcome_ui_palette(app);
-    if (app->desktop_accent_known) {
-        os_desktop_accent_colors_t accent =
-            os_desktop_accent_colors(app->desktop_accent);
-        palette.brand = accent.selection;
-        palette.selected = accent.selection;
-        palette.selected_hover = accent.border;
-        palette.selected_pressed = accent.caption;
-    }
     for (uint32_t i = 0; i < 2U; ++i) {
         int32_t x0 = (int32_t)welcome_scale_x(app, i == 0U ? 24U : 240U);
         int32_t y0 = (int32_t)welcome_scale_y(app, 30U);
@@ -7845,14 +7846,6 @@ static void welcome_draw_fluent2_dock_buttons(welcome_app_t *app) {
         .height = app->height,
     };
     os_fluent2_palette_t palette = welcome_ui_palette(app);
-    if (app->desktop_accent_known) {
-        os_desktop_accent_colors_t accent =
-            os_desktop_accent_colors(app->desktop_accent);
-        palette.brand = accent.selection;
-        palette.selected = accent.selection;
-        palette.selected_hover = accent.border;
-        palette.selected_pressed = accent.caption;
-    }
     for (uint32_t i = 0; i < 2U; ++i) {
         int known = i == 0U ? app->dock_visibility_known
                             : app->dock_auto_hide_known;
@@ -8113,9 +8106,10 @@ static void welcome_paint(welcome_app_t *app) {
                          design_x >= 24U && design_x < 296U &&
                          design_y >= 72U && design_y < 104U) {
                     uint32_t id = (design_x - 24U) / 68U;
-                    os_desktop_accent_colors_t accent = os_desktop_accent_colors(id);
+                    os_fluent2_accent_ramp_t accent =
+                        os_fluent2_accent_ramp(id);
                     color = app->desktop_accent_known && app->desktop_accent == id
-                        ? accent.border : accent.caption;
+                        ? accent.selected : accent.brand_pressed;
                 } else if (app->settings_page == SETTINGS_PAGE_THEME &&
                            design_x >= 24U && design_x < 296U &&
                            design_y >= 72U && design_y < 104U) {
@@ -8287,7 +8281,8 @@ static void welcome_paint(welcome_app_t *app) {
                     color = OS_FLUENT2_DARK_DANGER_SURFACE;
             }
             app->buffer->pixels[(size_t)y * app->width + x] =
-                welcome_light_background(app, color);
+                welcome_light_background(
+                    app, welcome_accent_background(app, color));
         }
     }
     welcome_draw_fluent2_theme_buttons(app);

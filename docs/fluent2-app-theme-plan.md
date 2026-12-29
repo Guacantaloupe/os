@@ -13,6 +13,16 @@ Fluent 2 materials/controls work in the working tree.
 > `OS_APP_CAPABILITY_APPEARANCE_READ` handle and catalog generation 15.
 > Text/Image Viewer keep the data capability at handle 0 and install the
 > appearance endpoint at handle 1. SET remains Settings-only.
+>
+> Accent follow-up: `os_fluent2_accent_ramp()` and
+> `os_fluent2_palette_accent()` now live in `desktop_accent.h` (the compositor
+> chrome table is unchanged).  The shared app palette derives brand/selected
+> roles from the desktop accent, the central background remap maps hardcoded
+> brand/selected tokens to the same ramp, and the Settings colour swatches use
+> the ramp.  Host tests check all four accents in both light and dark modes
+> against WCAG contrast thresholds; the x86-64 compositor/app build passes.
+> The original Slice 1 remains incomplete for non-brand roles and not every
+> hard-coded paint colour has moved to a semantic role yet.
 
 This is a read-only
 audit; it proposes changes rather than implementing them. No QEMU or host
