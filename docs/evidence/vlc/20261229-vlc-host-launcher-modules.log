@@ -1,0 +1,38 @@
+linux-vlc: launcher start
+linux-vlc: env HOME=/data/users/vlc
+linux-vlc: env USER=vlc
+linux-vlc: env LOGNAME=vlc
+linux-vlc: env TMPDIR=/tmp
+linux-vlc: env XDG_CONFIG_HOME=/data/users/vlc/config
+linux-vlc: env XDG_CACHE_HOME=/data/users/vlc/cache
+linux-vlc: env XDG_DATA_HOME=/data/users/vlc/share
+linux-vlc: env XDG_RUNTIME_DIR=/data/users/vlc/run
+linux-vlc: env XDG_DATA_DIRS=/data/vlc/usr/share:/data/blender/share
+linux-vlc: env PATH=/data/vlc/usr/bin:/data/blender/bin:/usr/bin:/bin
+linux-vlc: env LANG=C.UTF-8
+linux-vlc: env LC_ALL=C.UTF-8
+linux-vlc: env LOCPATH=/data/locale
+linux-vlc: env LD_LIBRARY_PATH=/data/vlc/usr/lib/x86_64-linux-gnu:/data/vlc/usr/lib/x86_64-linux-gnu/vlc:/data/vlc/usr/lib/x86_64-linux-gnu/pulseaudio:/data/vlc/usr/lib:/data/blender/lib
+linux-vlc: env LD_PRELOAD=/data/vlc/libvlc-nonroot.so
+linux-vlc: env VLC_PLUGIN_PATH=/data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins
+linux-vlc: env VLC_DATA_PATH=/data/vlc/usr/share/vlc
+linux-vlc: env MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
+linux-vlc: env LIBGL_DRIVERS_PATH=/data/blender/lib/dri
+linux-vlc: env GBM_BACKENDS_PATH=/data/blender/lib/gbm
+linux-vlc: env __EGL_VENDOR_LIBRARY_FILENAMES=/data/blender/egl_vendor.json
+linux-vlc: env EGL_VENDOR_LIBRARY_FILENAMES=/data/blender/egl_vendor.json
+linux-vlc: env FONTCONFIG_FILE=/data/fonts/fonts.conf
+linux-vlc: env FONTCONFIG_PATH=/data/fonts
+linux-vlc: env XKB_CONFIG_ROOT=/data/blender/share/xkb
+linux-vlc: env XKB_DEFAULT_LAYOUT=us
+linux-vlc: preflight PASS
+linux-vlc: module list exit status 0
+linux-vlc: module gl PASS
+linux-vlc: module egl_wl PASS
+linux-vlc: module wl_shm PASS
+linux-vlc: module pulse PASS
+linux-vlc: module alsa PASS
+linux-vlc: module avcodec PASS
+linux-vlc: module wav PASS
+linux-vlc: module dummy PASS
+linux-vlc: vlc-modules PASS

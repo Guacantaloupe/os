@@ -1,0 +1,1009 @@
+  vorbis                 Vorbis audio decoder
+  vorbis                 Vorbis audio encoder
+  vorbis                 Vorbis audio packetizer
+  t140                   T.140 text encoder
+  svcdsub                Philips OGT (SVCD subtitle) decoder
+  svcdsub                Philips OGT (SVCD subtitle) packetizer
+  kate                   Kate overlay decoder
+  rtpvideo               Raw video encoder for RTP
+  jpeg                   JPEG image decoder
+  jpeg                   JPEG image encoder
+  spdif                  S/PDIF pass-through decoder
+  xwd                    XWD image decoder
+  dvbsub                 DVB subtitles decoder
+  dvbsub                 DVB subtitles encoder
+  ttml                   TTML subtitles decoder
+  ttml                   TTML demuxer
+  spudec                 DVD subtitles decoder
+  spudec                 DVD subtitles packetizer
+  speex                  Speex audio decoder
+  speex                  Speex audio encoder
+  speex                  Speex audio packetizer
+  dav1d                  Dav1d video decoder
+  shine                  MP3 fixed point audio encoder
+  araw                   Raw/Log Audio decoder
+  araw                   Raw audio encoder
+  dca                    DTS Coherent Acoustics audio decoder
+  x264                   H.264/MPEG-4 Part 10/AVC encoder (x264)
+  cvdsub                 CVD subtitle decoder
+  cvdsub                 Chaoji VCD subtitle packetizer
+  edummy                 Dummy encoder
+  adpcm                  ADPCM audio decoder
+  ddummy                 Dummy decoder
+  ddummy                 Dummy decoder
+  ddummy                 Dummy decoder
+  ddummy                 Dump decoder
+  ddummy                 Dummy decoder
+  ddummy                 Dummy decoder
+  a52                    ATSC A/52 (AC-3) audio decoder
+  flac                   Flac audio decoder
+  flac                   Flac audio encoder
+  oggspots               OggSpots video decoder
+  oggspots               OggSpots video packetizer
+  libass                 Subtitle renderers using libass
+  stl                    EBU STL subtitles decoder
+  scte27                 SCTE-27 decoder
+  textst                 HDMV TextST subtitles decoder
+  mpg123                 MPEG audio decoder using mpg123
+  twolame                Libtwolame audio encoder
+  aribsub                ARIB subtitles decoder
+  x26410b                H.264/MPEG-4 Part 10/AVC encoder (x264 10-bit)
+  rawvideo               Pseudo raw video decoder
+  rawvideo               Pseudo raw video packetizer
+  zvbi                   VBI and Teletext decoder
+  avcodec                FFmpeg audio/video decoder
+  avcodec                FFmpeg audio/video encoder
+  avcodec                FFmpeg audio/video decoder
+  avcodec                FFmpeg audio/video decoder
+  avcodec                FFmpeg audio/video decoder
+  cdg                    CDG video decoder
+  subsusf                USF subtitles decoder
+  opus                   Opus audio decoder
+  opus                   Opus audio encoder
+  faad                   AAC audio decoder (using libfaad2)
+  theora                 Theora video decoder
+  theora                 Theora video encoder
+  theora                 Theora video packetizer
+  x265                   H.265/HEVC encoder (x265)
+  uleaddvaudio           Ulead DV audio decoder
+  webvtt                 WEBVTT subtitles decoder
+  webvtt                 WEBVTT subtitles parser
+  webvtt                 WEBVTT subtitles parser
+  lpcm                   Linear PCM audio decoder
+  lpcm                   Linear PCM audio encoder
+  lpcm                   Linear PCM audio packetizer
+  svgdec                 SVG video decoder
+  substx3g               tx3g subtitles decoder
+  g711                   G.711 decoder
+  g711                   G.711 encoder
+  libmpeg2               MPEG I/II video decoder (using libmpeg2)
+  scte18                 SCTE-18 decoder
+  cc                     Closed Captions decoder
+  subsdec                Text subtitle decoder
+  aes3                   AES3/SMPTE 302M audio decoder
+  aes3                   AES3/SMPTE 302M audio packetizer
+  png                    PNG video decoder
+  png                    PNG video encoder
+  copy                   Copy packetizer
+  dts                    DTS audio packetizer
+  mpegvideo              MPEG-I/II video packetizer
+  av1                    AV1 video packetizer
+  a52                    A/52 audio packetizer
+  mpeg4audio             MPEG4 audio packetizer
+  vc1                    VC-1 packetizer
+  dirac                  Dirac packetizer
+  hevc                   HEVC/H.265 video packetizer
+  flac                   Flac audio packetizer
+  mlp                    MLP/TrueHD parser
+  packetizer_avparser    avparser packetizer
+  h264                   H.264 video packetizer
+  mpeg4video             MPEG4 video packetizer
+  mpegaudio              MPEG audio layer I/II/III packetizer
+  hds                    HTTP Dynamic Streaming
+  decomp                 LZMA decompression
+  decomp                 gzip decompression
+  decomp                 Burrows-Wheeler decompression
+  cache_read             Byte stream cache
+  prefetch               Stream prefetch filter
+  record                 Internal stream record
+  cache_block            Block stream cache
+  skiptags               APE/ID3 tags-skipping filter
+  adf                    ADF stream filter
+  inflate                Zlib decompression filter
+  xml                    XML Parser (using libxml2)
+  xml                    XML Parser (using libxml2)
+  stats                  Stats encoder function
+  stats                  Stats demux function
+  stats                  Stats decoder function
+  stats                  Stats decoder function
+  stats                  Stats decoder function
+  gnutls                 GNU TLS transport layer security
+  gnutls                 GNU TLS server
+  export                 export
+  export                 HTML playlist export
+  export                 XSPF playlist export
+  export                 M3U8 playlist export
+  export                 M3U playlist export
+  fsstorage              Addons local storage installer
+  fsstorage              Addons local storage lister
+  audioscrobbler         Submission of played songs to last.fm
+  rtsp                   Legacy RTSP VoD server
+  dbus_screensaver       D-Bus screen saver inhibition
+  vorepository           addons.videolan.org addons finder
+  vorepository           single .vlp archive addons finder
+  xdg                    XDG screen saver inhibition
+  fingerprinter          Track fingerprinter (based on Acoustid)
+  logger                 File logging
+  yuy2_i422              Conversions from YUY2,YUNV,YVYU,UYVY,UYNV,Y422 to I422
+  i420_yuy2_sse2         SSE2 conversions from I420,IYUV,YV12 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV
+  i422_yuy2              Conversions from I422 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV,Y211
+  grey_yuv               Conversions from GREY to I420,YUY2
+  i420_nv12              YUV planar to semiplanar conversions
+  swscale                Video scaling filter
+  i420_rgb               I420,IYUV,YV12 to RGB2,RV15,RV16,RV24,RV32 conversions
+  i422_yuy2_sse2         SSE2 conversions from I422 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV
+  chain                  Video filtering using a chain of video filter modules
+  chain                  Video filtering using a chain of video filter modules
+  i420_yuy2_mmx          MMX conversions from I420,IYUV,YV12 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV
+  i420_rgb_sse2          SSE2 I420,IYUV,YV12 to RV15,RV16,RV24,RV32 conversions
+  i422_yuy2_mmx          MMX conversions from I422 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV
+  yuy2_i420              Conversions from YUY2,YUNV,YVYU,UYVY,UYNV,Y422 to I420
+  i422_i420              Conversions from I422,J422 to I420,IYUV,J420,YV12,YUVA
+  rv32                   RV32 conversion filter
+  i420_10_p010           YUV 10-bits planar to semiplanar 10-bits conversions
+  yuvp                   YUVP converter
+  i420_yuy2              Conversions from I420,IYUV,YV12 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV,Y211
+  i420_rgb_mmx           MMX I420,IYUV,YV12 to RV15,RV16,RV24,RV32 conversions
+  pulsesrc               PulseAudio input
+  cdda                   Audio CD input
+  cdda                   Audio CD input
+  imem_access            In-memory stream input
+  timecode               Time code subpicture elementary stream generator
+  avio                   libavformat AVIO access
+  avio                   libavformat AVIO access output
+  dc1394                 IIDC Digital Camera (FireWire) input
+  linsys_sdi             SDI Input
+  linsys_sdi             SDI Demux
+  http                   HTTP input
+  shm                    Shared memory framebuffer
+  satip                  SAT>IP Receiver Plugin
+  access_mms             Microsoft Media Server (MMS) input
+  rist                   RIST input
+  nfs                    NFS input
+  udp                    UDP input
+  ftp                    FTP input
+  ftp                    FTP upload output
+  access_mtp             MTP input
+  vdr                    VDR recordings
+  filesystem             File input
+  filesystem             File input
+  access_alsa            ALSA audio capture
+  dtv                    Digital Television and Radio
+  attachment             Attachment input
+  dvb                    DVB input with v4l2 support
+  sftp                   SFTP input
+  imem                   Memory input
+  imem                   Memory input
+  dvdnav                 DVDnav Input
+  dvdnav                 DVDnav demuxer
+  tcp                    TCP input
+  concat                 Concatenated inputs
+  access                 HTTPS input
+  rtp                    Real-Time Protocol (RTP) input
+  dv1394                 Digital Video (Firewire/ieee1394) input
+  libbluray              Blu-ray Disc support (libbluray)
+  libbluray              BluRay demuxer
+  idummy                 Dummy input
+  v4l2                   Video4Linux input
+  v4l2                   Video4Linux radio tuner
+  v4l2                   Video4Linux compressed A/V input
+  access_realrtsp        Real RTSP
+  sdp                    Session Description Protocol
+  vcd                    VCD input
+  linsys_hdsdi           HD-SDI Input
+  dvdread                DVDRead Input (no menu support)
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  ncurses                Ncurses interface
+  qt                     Qt interface
+  qt                     Qt interface
+  qt                     Dialogs provider
+  stereo_widen           Simple stereo widening effect
+  mad                    MPEG audio layer I/II/III decoder
+  karaoke                Simple Karaoke filter
+  remap                  Audio channel remapper
+  gain                   Gain control filter
+  spatialaudio           Ambisonics renderer and binauralizer
+  spatialaudio           Ambisonics renderer and binauralizer
+  scaletempo_pitch       Pitch Shifter
+  speex_resampler        Speex resampler
+  speex_resampler        Speex resampler
+  param_eq               Parametric Equalizer
+  trivial                Audio filter for trivial channel mixing
+  headphone              Headphone virtual spatialization effect
+  soxr                   soxr
+  soxr                   soxr
+  dolby                  Simple decoder for Dolby Surround encoded streams
+  samplerate             Secret Rabbit Code (libsamplerate) resampler
+  samplerate             Secret Rabbit Code (libsamplerate) resampler
+  chorus_flanger         Sound Delay
+  scaletempo             Audio tempo scaler synched with rate
+  spatializer            Audio Spatializer
+  simple_channel_mixer   Audio filter for simple channel mixing
+  audio_format           Audio filter for PCM format conversion
+  ugly                   Nearest-neighbor audio resampler
+  ugly                   Nearest-neighbor audio resampler
+  audiobargraph_a        Audio part of the BarGraph function
+  compressor             Dynamic range compressor
+  tospdif                Audio filter for A/52/DTS->S/PDIF encapsulation
+  normvol                Volume normalizer
+  mono                   Stereo to mono downmixer
+  equalizer              Equalizer with 10 bands
+  http                   HTTP stream output
+  access_output_shout    IceCAST output
+  udp                    UDP stream output
+  access_output_livehttp HTTP Live streaming output
+  dummy                  Dummy stream output
+  file                   File stream output
+  access_output_rist     RIST stream output
+  image                  Image demuxer
+  ogg                    OGG demuxer
+  rawdv                  DV (Digital Video) demuxer
+  flacsys                FLAC demuxer
+  vobsub                 Vobsub subtitles parser
+  rawaud                 Raw audio demuxer
+  demux_stl              EBU STL subtitles parser
+  h26x                   H264 video demuxer
+  h26x                   HEVC/H.265 video demuxer
+  ts                     MPEG Transport Stream demuxer
+  caf                    CAF demuxer
+  playlist               Playlist
+  playlist               WPL playlist import
+  playlist               iTunes Music Library importer
+  playlist               Dummy IFO demux
+  playlist               QuickTime Media Link importer
+  playlist               Kasenna MediaBase parser
+  playlist               ASX playlist import
+  playlist               New winamp 5.2 shoutcast import
+  playlist               XSPF playlist import
+  playlist               Podcast parser
+  playlist               DVB playlist import
+  playlist               B4S playlist import
+  playlist               PLS playlist import
+  playlist               RAM playlist import
+  playlist               M3U playlist import
+  xa                     XA demuxer
+  directory              Directory import
+  subtitle               Text subtitle parser
+  mkv                    Matroska stream demuxer
+  nsc                    Windows Media NSC metademux
+  voc                    VOC demuxer
+  es                     MPEG-I/II/4 / A52 / DTS / MLP audio
+  es                     MPEG-4 video
+  noseek                 Seek prevention demux filter
+  rawvid                 Raw video demuxer
+  avformat               Avformat demuxer
+  avformat               Avformat muxer
+  sid                    C64 sid demuxer
+  ps                     MPEG-PS demuxer
+  ps                     MPEG-PS demuxer
+  demux_chromecast       Chromecast demux wrapper
+  mpc                    MusePack demuxer
+  vc1                    VC1 video demuxer
+  tta                    TTA demuxer
+  demuxdump              File dumper
+  mpgv                   MPEG-I/II video demuxer
+  aiff                   AIFF demuxer
+  avi                    AVI demuxer
+  pva                    PVA demuxer
+  nuv                    Nuv demuxer
+  real                   Real demuxer
+  asf                    ASF/WMV demuxer
+  smf                    SMF demuxer
+  wav                    WAV demuxer
+  nsv                    NullSoft demuxer
+  au                     AU demuxer
+  adaptive               Unified adaptive streaming for DASH/HLS
+  mp4                    MP4 stream demuxer
+  demux_cdg              CDG demuxer
+  mjpeg                  M-JPEG camera demuxer
+  ty                     TY Stream audio/video demux
+  diracsys               Dirac video demuxer
+  mod                    MOD demuxer (libmodplug)
+  freetype               Freetype2 font renderer
+  tdummy                 Dummy font renderer
+  afile                  File audio output
+  pulse                  Pulseaudio audio output
+  amem                   Audio memory output
+  alsa                   ALSA audio output
+  adummy                 Dummy audio output
+  memory                 Secrets are stored in memory
+  kwallet                Secrets are stored via KWallet
+  secret                 Secrets are stored via libsecret
+  file                   Secrets are stored on a file without any encryption
+  mpjpeg                 Multipart JPEG muxer
+  avi                    AVI muxer
+  ps                     PS muxer
+  mp4                    MP4/MOV muxer
+  mp4                    Fragmented and streamable MP4 muxer
+  mux_ts                 TS muxer (libdvbpsi)
+  asf                    ASF muxer
+  dummy                  Dummy/Raw muxer
+  mux_ogg                Ogg/OGM muxer
+  wav                    WAV muxer
+  xcb_window             X11 video window (XCB)
+  xcb_window             Embedded window video
+  glx                    GLX extension for OpenGL
+  egl_x11                EGL extension for OpenGL
+  egl_x11                EGL extension for OpenGL
+  glconv_vaapi_wl        VA-API OpenGL surface converter for Wayland
+  vmem                   Video memory output
+  xdg_shell              XDG shell surface
+  glconv_vaapi_x11       VA-API OpenGL surface converter for X11
+  wl_shm                 Wayland shared memory video output
+  gles2                  OpenGL for Embedded Systems 2 video output
+  glconv_vaapi_drm       VA-API OpenGL surface converter for DRM
+  vdummy                 Dummy video output
+  vdummy                 Statistics video output
+  xcb_x11                X11 video output (XCB)
+  yuv                    YUV video output
+  glconv_vdpau           VDPAU OpenGL surface converter
+  fb                     GNU/Linux framebuffer video output
+  caca                   Color ASCII art video output
+  flaschen               Flaschen-Taschen video output
+  gl                     OpenGL video output
+  egl_wl                 EGL extension for OpenGL
+  egl_wl                 EGL extension for OpenGL
+  aa                     ASCII-art video output
+  wl_shell               Wayland shell surface
+  xcb_xv                 XVideo output (XCB)
+  vdpau_chroma           VDPAU surface conversions
+  vdpau_chroma           VDPAU surface conversions
+  vdpau_adjust           VDPAU adjust video filter
+  vdpau_sharpen          VDPAU sharpen video filter
+  vdpau_display          VDPAU output
+  vdpau_avcodec          VDPAU video decoder
+  vdpau_deinterlace      VDPAU deinterlacing filter
+  transform              Video transformation filter
+  antiflicker            antiflicker video filter
+  ball                   Ball video filter
+  gradient               Gradient video filter
+  wave                   Wave video filter
+  adjust                 Image properties filter
+  edgedetection          Edge detection video filter
+  mirror                 Mirror video filter
+  colorthres             Color threshold filter
+  puzzle                 Puzzle interactive game video filter
+  motiondetect           Motion detect video filter
+  motionblur             Motion blur filter
+  bluescreen             Bluescreen video filter
+  rotate                 Rotate video filter
+  vhs                    VHS movie effect video filter
+  sharpen                Sharpen video filter
+  scale                  Video scaling filter
+  ripple                 Ripple video filter
+  postproc               Video post processing filter
+  blendbench             Blending benchmark filter
+  extract                Extract RGB component video filter
+  freeze                 Freezing interactive video filter
+  erase                  Erase video filter
+  hqdn3d                 High Quality 3D Denoiser filter
+  alphamask              Alpha mask video filter
+  scene                  Scene video filter
+  croppadd               Video cropping filter
+  invert                 Invert video filter
+  anaglyph               Convert 3D picture to anaglyph image video filter
+  gradfun                Gradfun video filter
+  deinterlace            Deinterlacing video filter
+  blend                  Video pictures blending
+  grain                  Grain video filter
+  canvas                 Canvas video filter
+  magnify                Magnify/Zoom interactive video filter
+  psychedelic            Psychedelic video filter
+  sepia                  Sepia video filter
+  fps                    FPS conversion video filter
+  oldmovie               Old movie effect video filter
+  gaussianblur           Gaussian blur video filter
+  posterize              Posterize video filter
+  stream_out_transcode   Transcode stream output
+  gather                 Gathering stream output
+  description            Description stream output
+  smem                   Stream output to memory buffer
+  es                     Elementary stream output
+  cycle                  Cyclic stream output
+  duplicate              Duplicate stream output
+  dummy                  Dummy stream output
+  stream_out_rtp         RTP stream output
+  stream_out_rtp         RTSP VoD server
+  record                 Record stream output
+  stream_out_chromecast  Chromecast stream output
+  stream_out_chromecast  Chromecast stream output
+  stream_out_chromecast  Chromecast stream output
+  mosaic_bridge          Mosaic bridge stream output
+  stream_out_chromaprint Chromaprint stream output
+  stats                  Writes statistic info about stream
+  delay                  Delay a stream
+  autodel                Automatically add/delete input streams
+  stream_out_standard    Standard stream output
+  display                Display stream output
+  bridge                 Bridge stream output
+  bridge                 Bridge stream output
+  bridge                 Bridge stream output
+  setid                  Change the id of an elementary stream
+  setid                  Change the language of an elementary stream
+  archive                libarchive based stream directory
+  archive                libarchive based stream extractor
+  integer_mixer          Integer audio volume
+  float_mixer            Single precision audio volume
+  remoteosd              Remote-OSD over VNC
+  logo                   Logo sub source
+  logo                   Logo video filter
+  dynamicoverlay         Dynamic video overlay
+  rss                    RSS and Atom feed display
+  audiobargraph_v        Audio Bar Graph Video sub source
+  audiobargraph_v        Audio Bar Graph Video sub source
+  subsdelay              Subtitle delay
+  marq                   Marquee display
+  mosaic                 Mosaic video sub source
+  file                   File logger
+  sd_journal             SystemD journal logger
+  console                Console logger
+  syslog                 System logger (syslog)
+  lua                    Lua interpreter
+  lua                    Lua interpreter
+  lua                    Lua SD Module
+  lua                    Lua Extension
+  lua                    Fetch artwork using lua scripts
+  lua                    Lua Playlist Parser Interface
+  lua                    Read meta data using lua scripts
+  lua                    Fetch meta data using lua scripts
+  lua                    Lua Telnet
+  lua                    Command-line interface
+  lua                    Lua HTTP
+  hotkeys                Hotkeys management interface
+  lirc                   Infrared remote control interface
+  netsync                Network synchronization
+  gestures               Mouse gestures control interface
+  dbus                   D-Bus control interface
+  oldrc                  Remote control interface
+  xcb_hotkeys            Global Hotkeys interface
+  motion                 motion control interface
+  dummy                  Dummy interface
+  folder                 Folder meta data
+  taglib                 taglib
+  taglib                 taglib
+  sap                    Network streams (SAP)
+  sap                    SDP Descriptions parser
+  sap                    Network streams (SAP)
+  pulselist              Audio capture (PulseAudio)
+  pulselist              Audio capture (PulseAudio)
+  avahi                  Zeroconf services
+  avahi                  Zeroconf services
+  avahi                  Avahi Renderer Discovery
+  avahi                  Zeroconf services
+  mediadirs              My Videos
+  mediadirs              My Videos
+  mediadirs              My Pictures
+  mediadirs              My Music
+  podcast                Podcasts
+  podcast                Podcasts
+  upnp                   Universal Plug'n'Play
+  upnp                   Universal Plug'n'Play
+  upnp                   Universal Plug'n'Play
+  mtp                    MTP devices
+  mtp                    MTP devices
+  udev                   Video capture (Video4Linux)
+  udev                   Video capture (Video4Linux)
+  udev                   Discs
+  udev                   Audio capture (ALSA)
+  xcb_apps               Screen capture
+  xcb_apps               Screen capture
+  vorbis                 Vorbis audio decoder
+  vorbis                 Vorbis audio encoder
+  vorbis                 Vorbis audio packetizer
+  t140                   T.140 text encoder
+  svcdsub                Philips OGT (SVCD subtitle) decoder
+  svcdsub                Philips OGT (SVCD subtitle) packetizer
+  kate                   Kate overlay decoder
+  rtpvideo               Raw video encoder for RTP
+  jpeg                   JPEG image decoder
+  jpeg                   JPEG image encoder
+  spdif                  S/PDIF pass-through decoder
+  xwd                    XWD image decoder
+  dvbsub                 DVB subtitles decoder
+  dvbsub                 DVB subtitles encoder
+  ttml                   TTML subtitles decoder
+  ttml                   TTML demuxer
+  spudec                 DVD subtitles decoder
+  spudec                 DVD subtitles packetizer
+  speex                  Speex audio decoder
+  speex                  Speex audio encoder
+  speex                  Speex audio packetizer
+  dav1d                  Dav1d video decoder
+  shine                  MP3 fixed point audio encoder
+  araw                   Raw/Log Audio decoder
+  araw                   Raw audio encoder
+  dca                    DTS Coherent Acoustics audio decoder
+  x264                   H.264/MPEG-4 Part 10/AVC encoder (x264)
+  cvdsub                 CVD subtitle decoder
+  cvdsub                 Chaoji VCD subtitle packetizer
+  edummy                 Dummy encoder
+  adpcm                  ADPCM audio decoder
+  ddummy                 Dummy decoder
+  ddummy                 Dummy decoder
+  ddummy                 Dummy decoder
+  ddummy                 Dump decoder
+  ddummy                 Dummy decoder
+  ddummy                 Dummy decoder
+  a52                    ATSC A/52 (AC-3) audio decoder
+  flac                   Flac audio decoder
+  flac                   Flac audio encoder
+  oggspots               OggSpots video decoder
+  oggspots               OggSpots video packetizer
+  libass                 Subtitle renderers using libass
+  stl                    EBU STL subtitles decoder
+  scte27                 SCTE-27 decoder
+  textst                 HDMV TextST subtitles decoder
+  mpg123                 MPEG audio decoder using mpg123
+  twolame                Libtwolame audio encoder
+  aribsub                ARIB subtitles decoder
+  x26410b                H.264/MPEG-4 Part 10/AVC encoder (x264 10-bit)
+  rawvideo               Pseudo raw video decoder
+  rawvideo               Pseudo raw video packetizer
+  zvbi                   VBI and Teletext decoder
+  avcodec                FFmpeg audio/video decoder
+  avcodec                FFmpeg audio/video encoder
+  avcodec                FFmpeg audio/video decoder
+  avcodec                FFmpeg audio/video decoder
+  avcodec                FFmpeg audio/video decoder
+  cdg                    CDG video decoder
+  subsusf                USF subtitles decoder
+  opus                   Opus audio decoder
+  opus                   Opus audio encoder
+  faad                   AAC audio decoder (using libfaad2)
+  theora                 Theora video decoder
+  theora                 Theora video encoder
+  theora                 Theora video packetizer
+  x265                   H.265/HEVC encoder (x265)
+  uleaddvaudio           Ulead DV audio decoder
+  webvtt                 WEBVTT subtitles decoder
+  webvtt                 WEBVTT subtitles parser
+  webvtt                 WEBVTT subtitles parser
+  lpcm                   Linear PCM audio decoder
+  lpcm                   Linear PCM audio encoder
+  lpcm                   Linear PCM audio packetizer
+  svgdec                 SVG video decoder
+  substx3g               tx3g subtitles decoder
+  g711                   G.711 decoder
+  g711                   G.711 encoder
+  libmpeg2               MPEG I/II video decoder (using libmpeg2)
+  scte18                 SCTE-18 decoder
+  cc                     Closed Captions decoder
+  subsdec                Text subtitle decoder
+  aes3                   AES3/SMPTE 302M audio decoder
+  aes3                   AES3/SMPTE 302M audio packetizer
+  png                    PNG video decoder
+  png                    PNG video encoder
+  copy                   Copy packetizer
+  dts                    DTS audio packetizer
+  mpegvideo              MPEG-I/II video packetizer
+  av1                    AV1 video packetizer
+  a52                    A/52 audio packetizer
+  mpeg4audio             MPEG4 audio packetizer
+  vc1                    VC-1 packetizer
+  dirac                  Dirac packetizer
+  hevc                   HEVC/H.265 video packetizer
+  flac                   Flac audio packetizer
+  mlp                    MLP/TrueHD parser
+  packetizer_avparser    avparser packetizer
+  h264                   H.264 video packetizer
+  mpeg4video             MPEG4 video packetizer
+  mpegaudio              MPEG audio layer I/II/III packetizer
+  hds                    HTTP Dynamic Streaming
+  decomp                 LZMA decompression
+  decomp                 gzip decompression
+  decomp                 Burrows-Wheeler decompression
+  cache_read             Byte stream cache
+  prefetch               Stream prefetch filter
+  record                 Internal stream record
+  cache_block            Block stream cache
+  skiptags               APE/ID3 tags-skipping filter
+  adf                    ADF stream filter
+  inflate                Zlib decompression filter
+  xml                    XML Parser (using libxml2)
+  xml                    XML Parser (using libxml2)
+  stats                  Stats encoder function
+  stats                  Stats demux function
+  stats                  Stats decoder function
+  stats                  Stats decoder function
+  stats                  Stats decoder function
+  gnutls                 GNU TLS transport layer security
+  gnutls                 GNU TLS server
+  export                 export
+  export                 HTML playlist export
+  export                 XSPF playlist export
+  export                 M3U8 playlist export
+  export                 M3U playlist export
+  fsstorage              Addons local storage installer
+  fsstorage              Addons local storage lister
+  audioscrobbler         Submission of played songs to last.fm
+  rtsp                   Legacy RTSP VoD server
+  dbus_screensaver       D-Bus screen saver inhibition
+  vorepository           addons.videolan.org addons finder
+  vorepository           single .vlp archive addons finder
+  xdg                    XDG screen saver inhibition
+  fingerprinter          Track fingerprinter (based on Acoustid)
+  logger                 File logging
+  yuy2_i422              Conversions from YUY2,YUNV,YVYU,UYVY,UYNV,Y422 to I422
+  i420_yuy2_sse2         SSE2 conversions from I420,IYUV,YV12 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV
+  i422_yuy2              Conversions from I422 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV,Y211
+  grey_yuv               Conversions from GREY to I420,YUY2
+  i420_nv12              YUV planar to semiplanar conversions
+  swscale                Video scaling filter
+  i420_rgb               I420,IYUV,YV12 to RGB2,RV15,RV16,RV24,RV32 conversions
+  i422_yuy2_sse2         SSE2 conversions from I422 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV
+  chain                  Video filtering using a chain of video filter modules
+  chain                  Video filtering using a chain of video filter modules
+  i420_yuy2_mmx          MMX conversions from I420,IYUV,YV12 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV
+  i420_rgb_sse2          SSE2 I420,IYUV,YV12 to RV15,RV16,RV24,RV32 conversions
+  i422_yuy2_mmx          MMX conversions from I422 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV
+  yuy2_i420              Conversions from YUY2,YUNV,YVYU,UYVY,UYNV,Y422 to I420
+  i422_i420              Conversions from I422,J422 to I420,IYUV,J420,YV12,YUVA
+  rv32                   RV32 conversion filter
+  i420_10_p010           YUV 10-bits planar to semiplanar 10-bits conversions
+  yuvp                   YUVP converter
+  i420_yuy2              Conversions from I420,IYUV,YV12 to YUY2,YUNV,YVYU,UYVY,UYNV,Y422,IUYV,Y211
+  i420_rgb_mmx           MMX I420,IYUV,YV12 to RV15,RV16,RV24,RV32 conversions
+  pulsesrc               PulseAudio input
+  cdda                   Audio CD input
+  cdda                   Audio CD input
+  imem_access            In-memory stream input
+  timecode               Time code subpicture elementary stream generator
+  avio                   libavformat AVIO access
+  avio                   libavformat AVIO access output
+  dc1394                 IIDC Digital Camera (FireWire) input
+  linsys_sdi             SDI Input
+  linsys_sdi             SDI Demux
+  http                   HTTP input
+  shm                    Shared memory framebuffer
+  satip                  SAT>IP Receiver Plugin
+  access_mms             Microsoft Media Server (MMS) input
+  rist                   RIST input
+  nfs                    NFS input
+  udp                    UDP input
+  ftp                    FTP input
+  ftp                    FTP upload output
+  access_mtp             MTP input
+  vdr                    VDR recordings
+  filesystem             File input
+  filesystem             File input
+  access_alsa            ALSA audio capture
+  dtv                    Digital Television and Radio
+  attachment             Attachment input
+  dvb                    DVB input with v4l2 support
+  sftp                   SFTP input
+  imem                   Memory input
+  imem                   Memory input
+  dvdnav                 DVDnav Input
+  dvdnav                 DVDnav demuxer
+  tcp                    TCP input
+  concat                 Concatenated inputs
+  access                 HTTPS input
+  rtp                    Real-Time Protocol (RTP) input
+  dv1394                 Digital Video (Firewire/ieee1394) input
+  libbluray              Blu-ray Disc support (libbluray)
+  libbluray              BluRay demuxer
+  idummy                 Dummy input
+  v4l2                   Video4Linux input
+  v4l2                   Video4Linux radio tuner
+  v4l2                   Video4Linux compressed A/V input
+  access_realrtsp        Real RTSP
+  sdp                    Session Description Protocol
+  vcd                    VCD input
+  linsys_hdsdi           HD-SDI Input
+  dvdread                DVDRead Input (no menu support)
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  vaapi_filters          Video Accelerated API filters
+  ncurses                Ncurses interface
+  qt                     Qt interface
+  qt                     Qt interface
+  qt                     Dialogs provider
+  stereo_widen           Simple stereo widening effect
+  mad                    MPEG audio layer I/II/III decoder
+  karaoke                Simple Karaoke filter
+  remap                  Audio channel remapper
+  gain                   Gain control filter
+  spatialaudio           Ambisonics renderer and binauralizer
+  spatialaudio           Ambisonics renderer and binauralizer
+  scaletempo_pitch       Pitch Shifter
+  speex_resampler        Speex resampler
+  speex_resampler        Speex resampler
+  param_eq               Parametric Equalizer
+  trivial                Audio filter for trivial channel mixing
+  headphone              Headphone virtual spatialization effect
+  soxr                   soxr
+  soxr                   soxr
+  dolby                  Simple decoder for Dolby Surround encoded streams
+  samplerate             Secret Rabbit Code (libsamplerate) resampler
+  samplerate             Secret Rabbit Code (libsamplerate) resampler
+  chorus_flanger         Sound Delay
+  scaletempo             Audio tempo scaler synched with rate
+  spatializer            Audio Spatializer
+  simple_channel_mixer   Audio filter for simple channel mixing
+  audio_format           Audio filter for PCM format conversion
+  ugly                   Nearest-neighbor audio resampler
+  ugly                   Nearest-neighbor audio resampler
+  audiobargraph_a        Audio part of the BarGraph function
+  compressor             Dynamic range compressor
+  tospdif                Audio filter for A/52/DTS->S/PDIF encapsulation
+  normvol                Volume normalizer
+  mono                   Stereo to mono downmixer
+  equalizer              Equalizer with 10 bands
+  http                   HTTP stream output
+  access_output_shout    IceCAST output
+  udp                    UDP stream output
+  access_output_livehttp HTTP Live streaming output
+  dummy                  Dummy stream output
+  file                   File stream output
+  access_output_rist     RIST stream output
+  image                  Image demuxer
+  ogg                    OGG demuxer
+  rawdv                  DV (Digital Video) demuxer
+  flacsys                FLAC demuxer
+  vobsub                 Vobsub subtitles parser
+  rawaud                 Raw audio demuxer
+  demux_stl              EBU STL subtitles parser
+  h26x                   H264 video demuxer
+  h26x                   HEVC/H.265 video demuxer
+  ts                     MPEG Transport Stream demuxer
+  caf                    CAF demuxer
+  playlist               Playlist
+  playlist               WPL playlist import
+  playlist               iTunes Music Library importer
+  playlist               Dummy IFO demux
+  playlist               QuickTime Media Link importer
+  playlist               Kasenna MediaBase parser
+  playlist               ASX playlist import
+  playlist               New winamp 5.2 shoutcast import
+  playlist               XSPF playlist import
+  playlist               Podcast parser
+  playlist               DVB playlist import
+  playlist               B4S playlist import
+  playlist               PLS playlist import
+  playlist               RAM playlist import
+  playlist               M3U playlist import
+  xa                     XA demuxer
+  directory              Directory import
+  subtitle               Text subtitle parser
+  mkv                    Matroska stream demuxer
+  nsc                    Windows Media NSC metademux
+  voc                    VOC demuxer
+  es                     MPEG-I/II/4 / A52 / DTS / MLP audio
+  es                     MPEG-4 video
+  noseek                 Seek prevention demux filter
+  rawvid                 Raw video demuxer
+  avformat               Avformat demuxer
+  avformat               Avformat muxer
+  sid                    C64 sid demuxer
+  ps                     MPEG-PS demuxer
+  ps                     MPEG-PS demuxer
+  demux_chromecast       Chromecast demux wrapper
+  mpc                    MusePack demuxer
+  vc1                    VC1 video demuxer
+  tta                    TTA demuxer
+  demuxdump              File dumper
+  mpgv                   MPEG-I/II video demuxer
+  aiff                   AIFF demuxer
+  avi                    AVI demuxer
+  pva                    PVA demuxer
+  nuv                    Nuv demuxer
+  real                   Real demuxer
+  asf                    ASF/WMV demuxer
+  smf                    SMF demuxer
+  wav                    WAV demuxer
+  nsv                    NullSoft demuxer
+  au                     AU demuxer
+  adaptive               Unified adaptive streaming for DASH/HLS
+  mp4                    MP4 stream demuxer
+  demux_cdg              CDG demuxer
+  mjpeg                  M-JPEG camera demuxer
+  ty                     TY Stream audio/video demux
+  diracsys               Dirac video demuxer
+  mod                    MOD demuxer (libmodplug)
+  freetype               Freetype2 font renderer
+  tdummy                 Dummy font renderer
+  afile                  File audio output
+  pulse                  Pulseaudio audio output
+  amem                   Audio memory output
+  alsa                   ALSA audio output
+  adummy                 Dummy audio output
+  memory                 Secrets are stored in memory
+  kwallet                Secrets are stored via KWallet
+  secret                 Secrets are stored via libsecret
+  file                   Secrets are stored on a file without any encryption
+  mpjpeg                 Multipart JPEG muxer
+  avi                    AVI muxer
+  ps                     PS muxer
+  mp4                    MP4/MOV muxer
+  mp4                    Fragmented and streamable MP4 muxer
+  mux_ts                 TS muxer (libdvbpsi)
+  asf                    ASF muxer
+  dummy                  Dummy/Raw muxer
+  mux_ogg                Ogg/OGM muxer
+  wav                    WAV muxer
+  xcb_window             X11 video window (XCB)
+  xcb_window             Embedded window video
+  glx                    GLX extension for OpenGL
+  egl_x11                EGL extension for OpenGL
+  egl_x11                EGL extension for OpenGL
+  glconv_vaapi_wl        VA-API OpenGL surface converter for Wayland
+  vmem                   Video memory output
+  xdg_shell              XDG shell surface
+  glconv_vaapi_x11       VA-API OpenGL surface converter for X11
+  wl_shm                 Wayland shared memory video output
+  gles2                  OpenGL for Embedded Systems 2 video output
+  glconv_vaapi_drm       VA-API OpenGL surface converter for DRM
+  vdummy                 Dummy video output
+  vdummy                 Statistics video output
+  xcb_x11                X11 video output (XCB)
+  yuv                    YUV video output
+  glconv_vdpau           VDPAU OpenGL surface converter
+  fb                     GNU/Linux framebuffer video output
+  caca                   Color ASCII art video output
+  flaschen               Flaschen-Taschen video output
+  gl                     OpenGL video output
+  egl_wl                 EGL extension for OpenGL
+  egl_wl                 EGL extension for OpenGL
+  aa                     ASCII-art video output
+  wl_shell               Wayland shell surface
+  xcb_xv                 XVideo output (XCB)
+  vdpau_chroma           VDPAU surface conversions
+  vdpau_chroma           VDPAU surface conversions
+  vdpau_adjust           VDPAU adjust video filter
+  vdpau_sharpen          VDPAU sharpen video filter
+  vdpau_display          VDPAU output
+  vdpau_avcodec          VDPAU video decoder
+  vdpau_deinterlace      VDPAU deinterlacing filter
+  transform              Video transformation filter
+  antiflicker            antiflicker video filter
+  ball                   Ball video filter
+  gradient               Gradient video filter
+  wave                   Wave video filter
+  adjust                 Image properties filter
+  edgedetection          Edge detection video filter
+  mirror                 Mirror video filter
+  colorthres             Color threshold filter
+  puzzle                 Puzzle interactive game video filter
+  motiondetect           Motion detect video filter
+  motionblur             Motion blur filter
+  bluescreen             Bluescreen video filter
+  rotate                 Rotate video filter
+  vhs                    VHS movie effect video filter
+  sharpen                Sharpen video filter
+  scale                  Video scaling filter
+  ripple                 Ripple video filter
+  postproc               Video post processing filter
+  blendbench             Blending benchmark filter
+  extract                Extract RGB component video filter
+  freeze                 Freezing interactive video filter
+  erase                  Erase video filter
+  hqdn3d                 High Quality 3D Denoiser filter
+  alphamask              Alpha mask video filter
+  scene                  Scene video filter
+  croppadd               Video cropping filter
+  invert                 Invert video filter
+  anaglyph               Convert 3D picture to anaglyph image video filter
+  gradfun                Gradfun video filter
+  deinterlace            Deinterlacing video filter
+  blend                  Video pictures blending
+  grain                  Grain video filter
+  canvas                 Canvas video filter
+  magnify                Magnify/Zoom interactive video filter
+  psychedelic            Psychedelic video filter
+  sepia                  Sepia video filter
+  fps                    FPS conversion video filter
+  oldmovie               Old movie effect video filter
+  gaussianblur           Gaussian blur video filter
+  posterize              Posterize video filter
+  stream_out_transcode   Transcode stream output
+  gather                 Gathering stream output
+  description            Description stream output
+  smem                   Stream output to memory buffer
+  es                     Elementary stream output
+  cycle                  Cyclic stream output
+  duplicate              Duplicate stream output
+  dummy                  Dummy stream output
+  stream_out_rtp         RTP stream output
+  stream_out_rtp         RTSP VoD server
+  record                 Record stream output
+  stream_out_chromecast  Chromecast stream output
+  stream_out_chromecast  Chromecast stream output
+  stream_out_chromecast  Chromecast stream output
+  mosaic_bridge          Mosaic bridge stream output
+  stream_out_chromaprint Chromaprint stream output
+  stats                  Writes statistic info about stream
+  delay                  Delay a stream
+  autodel                Automatically add/delete input streams
+  stream_out_standard    Standard stream output
+  display                Display stream output
+  bridge                 Bridge stream output
+  bridge                 Bridge stream output
+  bridge                 Bridge stream output
+  setid                  Change the id of an elementary stream
+  setid                  Change the language of an elementary stream
+  archive                libarchive based stream directory
+  archive                libarchive based stream extractor
+  integer_mixer          Integer audio volume
+  float_mixer            Single precision audio volume
+  remoteosd              Remote-OSD over VNC
+  logo                   Logo sub source
+  logo                   Logo video filter
+  dynamicoverlay         Dynamic video overlay
+  rss                    RSS and Atom feed display
+  audiobargraph_v        Audio Bar Graph Video sub source
+  audiobargraph_v        Audio Bar Graph Video sub source
+  subsdelay              Subtitle delay
+  marq                   Marquee display
+  mosaic                 Mosaic video sub source
+  file                   File logger
+  sd_journal             SystemD journal logger
+  console                Console logger
+  syslog                 System logger (syslog)
+  lua                    Lua interpreter
+  lua                    Lua interpreter
+  lua                    Lua SD Module
+  lua                    Lua Extension
+  lua                    Fetch artwork using lua scripts
+  lua                    Lua Playlist Parser Interface
+  lua                    Read meta data using lua scripts
+  lua                    Fetch meta data using lua scripts
+  lua                    Lua Telnet
+  lua                    Command-line interface
+  lua                    Lua HTTP
+  hotkeys                Hotkeys management interface
+  lirc                   Infrared remote control interface
+  netsync                Network synchronization
+  gestures               Mouse gestures control interface
+  dbus                   D-Bus control interface
+  oldrc                  Remote control interface
+  xcb_hotkeys            Global Hotkeys interface
+  motion                 motion control interface
+  dummy                  Dummy interface
+  folder                 Folder meta data
+  taglib                 taglib
+  taglib                 taglib
+  sap                    Network streams (SAP)
+  sap                    SDP Descriptions parser
+  sap                    Network streams (SAP)
+  pulselist              Audio capture (PulseAudio)
+  pulselist              Audio capture (PulseAudio)
+  avahi                  Zeroconf services
+  avahi                  Zeroconf services
+  avahi                  Avahi Renderer Discovery
+  avahi                  Zeroconf services
+  mediadirs              My Videos
+  mediadirs              My Videos
+  mediadirs              My Pictures
+  mediadirs              My Music
+  podcast                Podcasts
+  podcast                Podcasts
+  upnp                   Universal Plug'n'Play
+  upnp                   Universal Plug'n'Play
+  upnp                   Universal Plug'n'Play
+  mtp                    MTP devices
+  mtp                    MTP devices
+  udev                   Video capture (Video4Linux)
+  udev                   Video capture (Video4Linux)
+  udev                   Discs
+  udev                   Audio capture (ALSA)
+  xcb_apps               Screen capture
+  xcb_apps               Screen capture
+  core                   core program

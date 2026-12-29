@@ -1,0 +1,28 @@
+VLC phase-1 host evidence (captured 2026-12-29T20:11:36Z)
+host: Ubuntu 24.04.5 LTS, kernel Linux 6.18.33.1-microsoft-standard-WSL2
+host glibc: glibc 2.39
+host /dev/dri: absent
+host GPU context created: no (headless dummy outputs only)
+
+Official AppImage check: no linux/ or AppImage entry in 24 of 25
+3.0.0-3.0.24 release directories (3.0.9 fetch failed); last/ and 3.0.24 none.
+Pinned base: Ubuntu 24.04 noble vlc 3.0.20-3build6 amd64.
+Lock: 195 debs (115 base + 80 extra)
+Extra DSO sonames: 87
+Assembled runtime: files=1281 symlinks=129 bytes=199706572
+ldd closure: unresolved=0; external beyond glibc baseline and /data/blender/lib=0
+OS-ready materialization (no symlinks/hardlinks): 311497276 bytes (~297.1 MiB), 1 dangling symlink removed
+
+Launcher SHA-256:
+d7caec9a43af117311e9d7380714492ceebc3b9e198dd9bede42355f5bd96c45  vlc-launcher.elf
+5f97559a6f31b578c4ad78005fd1b2206bea7a4a0fa68938e92d0dc09ebc2ec1  vlc-version-launcher.elf
+bccd4090c20a68b6a2f17674c786c1b93bfd9903e9ba92467a485970e95e266b  vlc-modules-launcher.elf
+3a14695820c9131015b8dc5a221ece33874bb284fb72614939d0eab6fbd96c79  libvlc-nonroot.so
+
+Data image: /root/blender-data-gpt.img, 4 GiB ext4 at offset 1048576
+Inode count:              1048576
+Block count:              4194304
+Free blocks:              528240
+Free inodes:              1025274
+/vlc entry: 0 (0 = absent)
+Image was in use by other loop attachments during this check; no image writes were made.

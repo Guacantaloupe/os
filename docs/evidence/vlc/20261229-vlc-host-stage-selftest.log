@@ -1,0 +1,22 @@
+=== stage script on throwaway 1.5 GiB ext4 ===
+Materializing /root/vlc-3.0.20/runtime ...
+OS-ready VLC tree: 304197 KiB (~297 MiB), removed 1 dangling symlink(s).
+Skipping image backup (--no-backup).
+Free space before: 1414760 KiB; reserve: 65536 KiB.
+Free space after:  1106704 KiB.
+Staged VLC runtime into /root/vlc-stage-selftest.FwwddX/test-data.img:/vlc
+stage_exit=0
+=== verify staged content ===
+vlc binary present
+gl plugin present
+uid shim present
+staged symlinks: 0
+staged hardlinked files: 0
+blender marker: existing-blender-marker
+vlc size: 301M
+=== second run must refuse to replace /vlc ===
+Materializing /root/vlc-3.0.20/runtime ...
+OS-ready VLC tree: 304197 KiB (~297 MiB), removed 1 dangling symlink(s).
+Skipping image backup (--no-backup).
+stage-linux-vlc-image: refusing to replace existing /vlc on the image
+second run refused as expected
