@@ -5,8 +5,10 @@
 **Integration started; OS probe not yet passing.**  The official Krita 6.0.4
 Linux x86-64 AppImage is pinned, its host-side version/document-export/OpenGL
 probe passes, and the extracted tree plus its system-library/font/locale
-closure is staged in the shared `/data` image.  The first OS QEMU runs reach
-Krita's Qt initialization but do not yet reach the kritarunner script; see
+closure is staged in the shared `/data` image.  In the OS, Krita's own OpenGL
+probe now finds the guest GPU (`virgl ... 4.2 (Core Profile)` and
+`virgl ... OpenGL ES 3.1`), but kritarunner has not reached the Python probe
+after more than twenty minutes of TCG initialization; see
 [the host probe and OS bring-up record](../evidence/krita/20261228-krita-host-probe.md).
 
 ## Pinned package
@@ -98,26 +100,35 @@ No Blender GL 4.3-version override is applied to Krita.
 
 ## Current OS failure
 
-The guest reaches `linux-krita: launching /data/krita/usr/bin/kritarunner` and
-then logs:
+With Qt logging enabled, the guest reaches
+`linux-krita: launching /data/krita/usr/bin/kritarunner`, loads the Qt Wayland
+plugin and Wayland-EGL integration, and reports:
 
 ```text
 QEGLPlatformContext: Failed to create context: 3009
+krita.opengl: Probe returned "virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))" "4.2 (Core Profile) Mesa 26.3.1" false
+krita.opengl: Result: "virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))" "4.2 (Core Profile) Mesa 26.3.1" true
+krita.opengl: Probe returned "virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))" "OpenGL ES 3.1 Mesa 26.3.1" true
 ```
 
-No `KRITA_PROBE_VERSION` or later marker has appeared, including after the
-resource cache was preseeded.  The earlier locale error was fixed by the
-C.UTF-8 locale staging.  The event-queue stall must be investigated separately
-from the Krita Python probe; currently it may be a Qt Wayland EGL config mismatch
-(3009 is EGL_BAD_MATCH) or first-run resource initialization under TCG.
+The 3009 error is the 10-bit compatibility format probe; Krita then finds the
+8-bit format and both GPU renderers.  The GPU stack is therefore reachable
+from Krita's own Qt/EGL code.  The unresolved problem is initialization time:
+no `KRITA_PROBE_VERSION` or later marker appears even after the preseeded
+resource cache, and a diagnostic run was still in Krita initialization after
+twenty minutes.  The earlier UTF-8 locale error was fixed by the C.UTF-8 locale
+staging.  `kritarunner` uses a different application-data directory from
+`krita` (`share/kritarunner` vs `share/krita`), so the version-only
+`krita --version` preflight did not reuse the kritarunner resource cache.
 
 ## Next work
 
-1. Isolate the Qt Wayland EGL context failure (EGL config/desktop-GL/GLES
-   negotiation, Bundled Qt Wayland plugin vs system EGL) and make
-   `kritarunner` reach the probe.
-2. Check whether first-run resource-cache use is complete after preseed; add a
-   short serial progress marker around Qt/Krita initialization if needed.
+1. Profile the Krita initialization phase (resource database, plugin loading or
+   Qt/Krita startup) and reduce or bound it; do not treat the 10-bit EGL
+   fallback warning as the primary failure now that virgl renderers succeed.
+2. Add bounded serial progress markers inside the Krita launcher and, if
+   needed, run with `KRITA_OPENGL_DEBUG` disabled to separate debug-context
+   overhead from normal startup.
 3. Run the OS `KRITA_GL_RENDERER` / `KRITA_EXPORT` probe and compare the guest
    renderer with Blender's virgl/D3D12 result.
 4. Add a pinned Krita GUI launcher and runtime screenshot/window acceptance.

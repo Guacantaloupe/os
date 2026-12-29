@@ -1,5 +1,7 @@
 param(
-    [Parameter(Mandatory = $true)][string]$OutputDirectory
+    [Parameter(Mandatory = $true)][string]$OutputDirectory,
+    [switch]$VersionOnly,
+    [switch]$Diagnostics
 )
 
 # Build the static glibc x86-64 Linux launcher used as the OS boot module
@@ -39,13 +41,17 @@ foreach ($relative in $required) {
 }
 
 $source = Join-Path $root 'tests/linux_krita_launcher.c'
-$image = Join-Path $output 'krita-launcher.elf'
-$log = Join-Path $output 'krita-launcher-build.log'
+$stem = if ($VersionOnly) { 'krita-version' } else { 'krita' }
+if ($Diagnostics) { $stem += '-diag' }
+$image = Join-Path $output "$stem-launcher.elf"
+$log = Join-Path $output "$stem-launcher-build.log"
 $compileArguments = @(
     '--target=x86_64-unknown-linux-gnu', "--sysroot=$sysroot",
-    '-static', '-fno-pie', '-fno-stack-protector', '-O2',
-    '-o', $image, $source, '-fuse-ld=lld'
+    '-static', '-fno-pie', '-fno-stack-protector', '-O2'
 )
+if ($VersionOnly) { $compileArguments += '-DKRITA_VERSION_ONLY=1' }
+if ($Diagnostics) { $compileArguments += '-DKRITA_DIAGNOSTICS=1' }
+$compileArguments += @('-o', $image, $source, '-fuse-ld=lld')
 $oldPreference = $ErrorActionPreference
 $ErrorActionPreference = 'Continue'
 & $clang @compileArguments *> $log
@@ -70,19 +76,31 @@ if ($fileHeaders -notmatch 'Type: Executable' -or
 }
 
 $hash = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash
+$mode = if ($VersionOnly) { 'krita --version preflight' } else {
+    'kritarunner __main__ with --gl --export'
+}
+$probe = if ($VersionOnly) { '(none)' } else {
+    '/data/krita/probes/krita_probe.py'
+}
+$expected = if ($VersionOnly) {
+    'Expected markers: krita 6.0.4 (git 57db7cd), linux-krita: krita-version PASS'
+} else {
+    'Expected markers: KRITA_GL_RENDERER, KRITA_EXPORT True, linux-krita: krita-probe PASS'
+}
 $manifest = @(
-    'x86-64 Linux Krita 6.0.4 kritarunner probe launcher',
+    'x86-64 Linux Krita 6.0.4 launcher',
     'Target: x86_64 Linux static ET_EXEC (no PT_INTERP)',
     'glibc baseline: libc6 2.39-0ubuntu8.14 (amd64)',
     "Launcher SHA-256: $hash",
     'Boot module: linux:smoke',
     'Krita root: /data/krita (official 6.0.4 AppImage tree)',
-    'Probe: /data/krita/probes/krita_probe.py',
-    'Mode: kritarunner __main__ with --gl --export',
+    "Probe: $probe",
+    "Mode: $mode",
     'GL43 diagnostic override: false (Krita uses the host GL 4.2 capset)',
     'UTF-8 locale: C.UTF-8 via /data/locale',
-    'Expected markers: KRITA_GL_RENDERER, KRITA_EXPORT True, linux-krita: krita-probe PASS'
+    $expected
 )
-$manifest | Set-Content -LiteralPath (Join-Path $output 'krita-launcher.manifest.txt') -Encoding ascii
+$manifestName = "$stem-launcher.manifest.txt"
+$manifest | Set-Content -LiteralPath (Join-Path $output $manifestName) -Encoding ascii
 Write-Output "Built Krita launcher: $image"
 Write-Output "Launcher SHA-256: $hash"

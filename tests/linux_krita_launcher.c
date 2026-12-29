@@ -24,13 +24,18 @@
 #include <unistd.h>
 
 #define KRITA_ROOT "/data/krita"
-#define KRITA_BIN KRITA_ROOT "/usr/bin/kritarunner"
+#ifdef KRITA_VERSION_ONLY
+#define KRITA_EXE KRITA_ROOT "/usr/bin/krita"
+#define RESULT_MARKER "linux-krita: krita-version"
+#else
+#define KRITA_EXE KRITA_ROOT "/usr/bin/kritarunner"
+#define RESULT_MARKER "linux-krita: krita-probe"
+#endif
 #define KRITA_LIB KRITA_ROOT "/usr/lib"
 #define SYSTEM_LIB "/data/blender/lib"
 #define PROBE "/data/users/krita/krita_probe.png"
 #define HOME_DIR "/data/users/krita"
 #define WAYLAND_SOCKET "/os-wayland-0"
-#define RESULT_MARKER "linux-krita: krita-probe"
 
 static void marker(const char *text)
 {
@@ -130,6 +135,11 @@ int main(int argc, char **argv)
     set_env("FONTCONFIG_FILE", "/data/fonts/fonts.conf");
     set_env("FONTCONFIG_PATH", "/data/fonts");
     set_env("KRITA_OPENGL_DEBUG", "1");
+#ifdef KRITA_DIAGNOSTICS
+    set_env("QT_LOGGING_RULES",
+            "qt.qpa.*=true;qt.qpa.wayland.*=true;krita.*=true");
+    set_env("QT_DEBUG_PLUGINS", "1");
+#endif
 
     printf("linux-krita: waiting for %s\n", WAYLAND_SOCKET);
     fflush(stdout);
@@ -138,7 +148,7 @@ int main(int argc, char **argv)
         return 6;
     }
 
-    printf("linux-krita: launching %s\n", KRITA_BIN);
+    printf("linux-krita: launching %s\n", KRITA_EXE);
     fflush(stdout);
     child = fork();
     if (child < 0) {
@@ -147,6 +157,13 @@ int main(int argc, char **argv)
         return 3;
     }
     if (child == 0) {
+#ifdef KRITA_VERSION_ONLY
+        char *krita_argv[] = {
+            (char *)"krita",
+            (char *)"--version",
+            NULL
+        };
+#else
         char *krita_argv[] = {
             (char *)"kritarunner",
             (char *)"-s", (char *)"krita_probe",
@@ -156,12 +173,13 @@ int main(int argc, char **argv)
             (char *)"--export", (char *)PROBE,
             NULL
         };
+#endif
         if (chdir(HOME_DIR) != 0) {
             printf("linux-krita: chdir home failed: %s\n", strerror(errno));
             fflush(stdout);
             _exit(126);
         }
-        execv(KRITA_BIN, krita_argv);
+        execv(KRITA_EXE, krita_argv);
         printf("linux-krita: exec failed: %s\n", strerror(errno));
         fflush(stdout);
         _exit(127);
@@ -172,10 +190,15 @@ int main(int argc, char **argv)
         return 4;
     }
     if (WIFEXITED(status)) {
+#ifdef KRITA_VERSION_ONLY
+        printf("linux-krita: krita exit status %d\n", WEXITSTATUS(status));
+#else
         printf("linux-krita: kritarunner exit status %d\n",
                WEXITSTATUS(status));
+#endif
         fflush(stdout);
         if (WEXITSTATUS(status) == 0) {
+#ifndef KRITA_VERSION_ONLY
             struct stat probe_info;
             if (stat(PROBE, &probe_info) == 0)
                 printf("linux-krita: probe PNG bytes=%llu\n",
@@ -184,6 +207,7 @@ int main(int argc, char **argv)
                 printf("linux-krita: probe PNG missing: %s\n",
                        strerror(errno));
             fflush(stdout);
+#endif
             marker(RESULT_MARKER " PASS\n");
         } else {
             marker(RESULT_MARKER " FAILED\n");
@@ -191,8 +215,12 @@ int main(int argc, char **argv)
         return WEXITSTATUS(status);
     }
     if (WIFSIGNALED(status)) {
+#ifdef KRITA_VERSION_ONLY
+        printf("linux-krita: krita killed by signal %d\n", WTERMSIG(status));
+#else
         printf("linux-krita: kritarunner killed by signal %d\n",
                WTERMSIG(status));
+#endif
         fflush(stdout);
         marker(RESULT_MARKER " FAILED\n");
         return 128 + WTERMSIG(status);

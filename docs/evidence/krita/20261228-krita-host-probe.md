@@ -95,34 +95,55 @@ was stopped and its log retained at
 A third attempt used the preseeded `/data/users/krita` cache.  It reached the
 same `QEGLPlatformContext` failure within about three minutes and still had not
 produced a probe marker when QEMU was stopped; its log is retained at
-`build/round63-krita-probe-attempt3-preseed.log`.  The preseed therefore did not
-resolve the initialization stall.  The remaining open issue is whether the
-guest stalls in Qt/Krita initialization after the EGL failure (for example a
-blocked error path or a context-retry loop) rather than in Krita's first-run
-resource handling under TCG.
+`build/round63-krita-probe-attempt3-preseed.log`.  The preseed did not resolve
+the initialization stall.
+
+A round-64 diagnostic run with `QT_LOGGING_RULES=krita.opengl=true` and
+`QT_DEBUG_PLUGINS=1` showed that the EGL error is a format-probe fallback, not
+the final failure:
+
+```text
+QEGLPlatformContext: Failed to create context: 3009
+krita.opengl: Probe returned "virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))" "4.2 (Core Profile) Mesa 26.3.1" false
+krita.opengl: Result: "virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))" "4.2 (Core Profile) Mesa 26.3.1" true
+krita.opengl: Probe returned "virgl (D3D12 (NVIDIA GeForce RTX 4060 Laptop GPU))" "OpenGL ES 3.1 Mesa 26.3.1" true
+```
+
+Krita then loads the Qt Wayland plugin, Wayland-EGL integration and generic
+platform theme; the 3009 error is the 10-bit compatibility format probe, after
+which an 8-bit format is found.  The full probe still had not entered the
+Python script after more than twenty minutes of TCG initialization; its log is
+at `build/round64-krita-diag-probe.log`.  The `krita --version` preflight uses
+the application-data directory `share/krita` rather than the preseeded
+`share/kritarunner`, so it did not reuse the preseeded cache and also remained
+in initialization; its log is at `build/round64-krita-version-diag.log`.
 
 The host equivalent (fresh home, full probe) takes about 43 seconds; the same
 AppImage version returns from `kritarunner --version` in about one second with
-a fresh home, so the 25 minute guest delay is not explained by the basic
-process loader.
+a fresh home.  The remaining issue is the long Krita resource/plugin
+initialization under TCG, not the basic process loader or the final GPU
+context.
 
 ## Current limitations
 
 - Krita is not yet a supported desktop application in the OS.
-- The guest Qt Wayland EGL context failure (`3009` = EGL_BAD_MATCH) is unresolved.
-- No Krita GUI window, GPU renderer, document save/export, or input flow has
-  been accepted in the OS.
+- Krita's own probe reaches virgl desktop 4.2 and GLES 3.1 in the guest; the
+  remaining blocker is the >20 minute initialization before the Python script.
+- The `QEGLPlatformContext` 3009 message is a 10-bit format fallback, not a
+  final GPU-context failure.
+- No Krita GUI window, Python kritarunner result, document save/export, or
+  input flow has been accepted in the OS.
 - Krita has not been added to the app catalog or data-disk launcher set.
 - Blender's `RESOURCE_UNREF` retirement and the 1024-resource bound are still
-  unchanged; Krita's resource demand has not been measured.
+  unchanged; Krita's resource demand has been measured only by its GPU probes.
 
 ## Next actions
 
-1. Isolate the OS Qt Wayland EGL failure with `QT_LOGGING_RULES` and a minimal
-   Qt/kritarunner startup; distinguish desktop-GL/EGL config mismatch from
-   Krita initialization.
-2. Add bounded serial markers around Krita startup/resource cache to locate the
-   delay and prevent indefinite QEMU runs.
-3. Re-run the `--gl` probe after the EGL fix and require a virgl renderer report.
+1. Profile/reduce Krita initialization (resources, plugins, Qt/Krita startup)
+   and add bounded progress markers to avoid unbounded QEMU waits.
+2. Test with `KRITA_OPENGL_DEBUG` disabled and separate the `share/krita`
+   and `share/kritarunner` resource-cache behavior.
+3. Reach the kritarunner script and require the `KRITA_GL_RENDERER` and
+   `KRITA_EXPORT` markers.
 4. Build the Krita GUI launcher and verify the window and input path.
 5. Integrate with the app catalog and a persistent launcher entry.
