@@ -164,9 +164,12 @@ Reference:
    `--without-opengl`, so it has no EGL support in `win32u.so`/`winewayland.so`.
    A targeted `--with-opengl` rebuild of those modules now creates a Win32
    core-4.3 WGL context (x86-64 and i386) under host WSL2/Weston with Mesa
-   llvmpipe, but **no OS Wine OpenGL run and no Windows Blender run exist**
-   (see [wine-graphics.md](targets/wine-graphics.md)). SteamSetup is not a
-   support claim either.
+   llvmpipe, and the official Windows Blender 5.2.6 archive is staged in a
+   dedicated 8 GiB volume whose launchers also print `Blender 5.2.6 LTS` on the
+   host. **No OS Wine OpenGL run and no Windows Blender window/GPU run exist**
+   (see [wine-graphics.md](targets/wine-graphics.md) and
+   [windows-blender-volume.md](targets/windows-blender-volume.md)).
+   SteamSetup is not a support claim either.
 8. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
    Physical Intel/AMD/NVIDIA GPU support and Cycles compute stacks are separate
    large projects.
@@ -295,9 +298,17 @@ Reference:
   overlay now provide the Win32 WGL/EGL path that Windows Blender needs. The
   probe `wine-gl-x86_64.exe` (and its i386 companion) creates a core-profile
   4.3 context and reports Mesa llvmpipe 4.5 in host WSL2/Weston; this is
-  host-only. The OS still needs the glibc Mesa EGL/vendor environment, a clean
-  full-profile package, a virgl GL 4.3-capable host, and the Windows Blender
-  archive staged. See [wine-graphics.md](targets/wine-graphics.md).
+  host-only. The official Windows Blender 5.2.6 archive is now staged in the
+  separate `/root/windows-blender-data-gpt.img` volume (inside the
+  `os-w6-driver-stage` WSL distro) with the pinned Wine package, the GL
+  overlay, the OS-source glibc Mesa runtime and both static Linux launchers.
+  Host-only runs of those launchers report `WINE_GL_PROBE PASS` (`GL43=1`) and
+  `Blender 5.2.6 LTS` / `WINE_BLENDER_MIN PASS`; the archive URL, size and
+  SHA-256 are pinned in the volume manifest. The OS still needs the glibc Mesa
+  EGL/vendor environment (set by the launcher), a clean full-profile package, a
+  virgl GL 4.3-capable host, and the actual QEMU run. See
+  [wine-graphics.md](targets/wine-graphics.md) and
+  [windows-blender-volume.md](targets/windows-blender-volume.md).
 
 ### B5 - Cycles GPU and real hardware
 

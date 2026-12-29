@@ -122,9 +122,15 @@ the overlay is under `build/wine-wayland-gl-overlay/`.
    Blender needs 4.3, so even a Wine GL pass at 4.2 is not Blender acceptance.
    See [blender-gpu-support.md](../blender-gpu-support.md) for the GL 4.3
    blocker.
-4. **Windows Blender itself.** The pinned Windows archive is not staged in the
-   tree yet. Once staged, the launcher and acceptance need the exact archive
-   hash, a GPU-backed WGL context under Wine, a created window and a non-software
-   renderer. Vulkan remains disabled in this profile.
+4. **Windows Blender itself.** The pinned Windows archive is now staged in a
+   separate 8 GiB volume with the wayland-gui Wine package, the GL overlay, the
+   OS-source glibc Mesa runtime and a host-prewarmed prefix. Two static Linux
+   launchers (`wine-gl-launcher.elf`, `wine-blender-launcher.elf`) were
+   host-validated: the WGL probe got a core-4.3 llvmpipe context and the
+   official `blender.exe --version` printed `Blender 5.2.6 LTS`. No OS/QEMU
+   run exists yet. See
+   [windows-blender-volume.md](windows-blender-volume.md) for the volume,
+   environment, QEMU command and expected serial markers. Vulkan remains
+   disabled in this profile.
 
 This is not a Windows Blender, Wine W3/W4, W5/W6 or SteamSetup claim.
