@@ -184,6 +184,15 @@ if [ -n "$FONTS_OUTPUT" ]; then
 fi
 
 MANIFEST="$OUTPUT/wine-gui-runtime.manifest.txt"
+# OpenGL is a dlopen dependency of win32u.so, not a DT_NEEDED edge, so it does
+# not appear in the closure above. Record it and require the launch-time
+# environment to provide the glibc Mesa libEGL/vendor instead of silently
+# copying a builder libEGL into the OS module namespace.
+OPENGL_DLOPEN=none
+if [ -f "$WINE_ROOT/lib/wine/x86_64-unix/win32u.so" ] && \
+   grep -a -q 'libEGL\.so\.1' "$WINE_ROOT/lib/wine/x86_64-unix/win32u.so"; then
+    OPENGL_DLOPEN=libEGL.so.1
+fi
 {
     echo "Wine 11.0 wayland-gui runtime closure"
     echo "status: staged-not-yet-os-verified"
@@ -194,6 +203,8 @@ MANIFEST="$OUTPUT/wine-gui-runtime.manifest.txt"
     echo "wayland-driver-sha256: $(sha256sum "$WINE_ROOT/lib/wine/x86_64-unix/winewayland.so" | awk '{print $1}')"
     echo "baseline-glibc-modules: ${BASELINE[*]}"
     echo "explicit-dlopen-roots: libfontconfig.so.1 libfreetype.so.6"
+    echo "opengl-dlopen-root: $OPENGL_DLOPEN"
+    echo "opengl-note: libEGL is a dlopen root and is deliberately not part of this DT_NEEDED closure; a Wine OpenGL launch must expose the glibc Mesa libEGL plus its EGL vendor/JSON (as the Linux Blender launcher does) through the process environment"
     echo "external-dso-count: ${#MANIFEST_ROWS[@]}"
     echo "external-dso-row-format: soname|builder-source-path|dpkg-package|sha256|bytes"
     if [ "${#MANIFEST_ROWS[@]}" -gt 0 ]; then

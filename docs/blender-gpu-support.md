@@ -2,14 +2,17 @@
 
 Status: **not complete; Linux Blender's headless GPU probe passes with an
 OS-source glibc Mesa 26.3.1 GLVND vendor, self-built libglvnd 1.7.0,
-self-built libdrm 2.4.133, a diagnostic GL-version override and a Wayland GUI
-probe PASS.** The official Blender 5.2.6 Linux archive is
-pinned and host-verified on WSL; it is staged into a 4 GiB `/data` image, and
-Blender 5.2.6 starts inside the OS through a static glibc launcher. In both the
-Wayland-only and headless MesaOnly profiles the GPU provider starts and the
-headless probe reports `virgl (D3D12 ...)`, `Mesa 26.3.1`, and exits 0. A
-self-hosted glibc Mesa/libglvnd build, clean GL 4.3 and Windows Blender remain
-incomplete.  The Wayland GUI path now connects to `/os-wayland-0`, creates a
+self-built libdrm 2.4.133, and a Wayland GUI probe PASS.** The official
+Blender 5.2.6 Linux archive is pinned and host-verified on WSL; it is staged
+into a 4 GiB `/data` image, and Blender 5.2.6 starts inside the OS through a
+static glibc launcher. In both the Wayland-only and headless MesaOnly profiles
+the GPU provider starts and the headless probe reports `virgl (D3D12 ...)`,
+`Mesa 26.3.1`, and exits 0. The stock host virgl path still reports GL 4.2, but
+a guest-clean GL 4.3 headless pass now succeeds with an alternate host
+virglrenderer build and no `MESA_GL_VERSION_OVERRIDE`
+([evidence](evidence/linux-blender-headless/20261229-clean-gl43-ubo15.md)).
+A self-hosted glibc Mesa/libglvnd build and Windows Blender remain incomplete.
+The Wayland GUI path now connects to `/os-wayland-0`, creates a
 1280x720 xdg_toplevel window, presents a PRIME linux-dmabuf that the OS
 compositor composes, and completes `BLENDER_GUI_PROBE PASS` with the glibc Mesa
 virgl GPU. The dependency closure and current OS
@@ -39,13 +42,14 @@ The node is visible through VFS stat/readdir while a render provider is
 registered, and a minimal synthetic `/sys` supplies the DRM/PCI metadata that
 libdrm's `drmGetDevices2` enumerates. The Mesa EGL surfaceless demo now runs
 through this node with `renderer=virgl`, reads back `20,71,184,255`, and emits
-`Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. Blobs, GEM_OPEN/FLINK,
-PRIME, GBM window buffers, Wayland EGL and GL 4.3 remain missing. The Windows
-QEMU ANGLE host exposes GL 2.1 to the guest; a Linux/WSL QEMU with Mesa D3D12
-exposes host GL 4.6 but the guest virgl path reports GL 4.2 because it exposes
-13 vertex uniform blocks (host 14, GL 4.3 needs 14). A diagnostic GL version
-override reached GL 4.3 Core with correct readback, but that is not a clean
-conformance path. The kernel also now falls back to 39-bit VT-d second-level
+`Mesa EGL 1.5 virgl rendered and presented 1280 x 800`. Later sections record
+PRIME, GBM/Wayland EGL and the GUI probe. The stock Windows QEMU ANGLE host
+exposes GL 2.1 to the guest; a Linux/WSL QEMU with Mesa D3D12 exposes host GL
+4.6 but the guest virgl path reports GL 4.2 because it exposes 13 vertex
+uniform blocks (host 14, GL 4.3 needs 14). An alternate host virglrenderer
+build that removes the helper-block reservation now reaches GL 4.3 Core in the
+headless Blender probe without a guest GL-version override; the stock host path
+remains GL 4.2. The kernel also now falls back to 39-bit VT-d second-level
 paging when the host VT-d does not advertise 48-bit, allowing QEMU 8.2/WSL GPU
 runs.
 
@@ -134,10 +138,13 @@ Reference:
    tables.  Provider resources are still retired rather than reclaimed, so the
    1024-resource table is a bound rather than full lifetime reclamation.
 4. **Host GL level / guest virgl caps.** The Windows QEMU ANGLE host exposes
-   GL 2.1. A Linux/WSL QEMU with Mesa D3D12 exposes host GL 4.6, but the guest
-   virgl path reports GL 4.2 because it exposes 13 vertex uniform blocks while
-   the host has 14 and GL 4.3 requires 14. A clean GL 4.3 path still needs a
-   host/virgl stack that exposes 14 or more vertex uniform blocks.
+   GL 2.1. A Linux/WSL QEMU with Mesa D3D12 exposes host GL 4.6, but the stock
+   guest virgl path reports GL 4.2 because it exposes 13 vertex uniform blocks
+   while the host has 14 and GL 4.3 requires 14. The alternate host
+   virglrenderer (`scripts/build-host-virglrenderer-ubo15.sh`) now passes the
+   headless Blender probe at GL 4.3 Core with no guest version override; this
+   is a host-side experiment that removes the helper-block reservation, not a
+   stock-host conformance result.
 5. **No Blender graphics closure.** Blender needs a full GL 4.3 implementation
    with depth/stencil, MRT, instancing, buffer textures, shader storage, image
    units, sync/fences and performance sufficient for its UI.
@@ -149,8 +156,17 @@ Reference:
    compiler/glibc toolchain and those surrounding host DSOs still need
    OS-owned/self-hosted replacements.
 7. **Windows runtime is blocked.** The native Win32 path is a limited AMD64 PE
-   subset without Win32 GUI/OpenGL. Wine 11.0 W3/W4 has not produced a console
-   pass or an observed Wine window. SteamSetup is not a support claim either.
+   subset without Win32 GUI/OpenGL. Wine 11.0's official W3/W4 launchers have
+   not produced a baseline console or GUI pass; only test-only noinf/clipboard
+   variants have produced the W5 i386 console and W6 i386 GUI markers, and no
+   Wine window or console marker exists for the unmodified baseline
+   `wayland-gui` package under the OS. That package was also built with
+   `--without-opengl`, so it has no EGL support in `win32u.so`/`winewayland.so`.
+   A targeted `--with-opengl` rebuild of those modules now creates a Win32
+   core-4.3 WGL context (x86-64 and i386) under host WSL2/Weston with Mesa
+   llvmpipe, but **no OS Wine OpenGL run and no Windows Blender run exist**
+   (see [wine-graphics.md](targets/wine-graphics.md)). SteamSetup is not a
+   support claim either.
 8. **No real vendor GPU drivers.** The VirtIO-GPU path is a virtualized target.
    Physical Intel/AMD/NVIDIA GPU support and Cycles compute stacks are separate
    large projects.
@@ -275,6 +291,13 @@ Reference:
 - Acceptance: the exact `blender.exe` hash runs under Wine (or the documented
   native path), creates a GPU-backed window, reports a GPU renderer, and
   completes a viewport render without falling back to software rendering.
+- Progress: the Wine `wayland-gui-gl` profile and a targeted three-module
+  overlay now provide the Win32 WGL/EGL path that Windows Blender needs. The
+  probe `wine-gl-x86_64.exe` (and its i386 companion) creates a core-profile
+  4.3 context and reports Mesa llvmpipe 4.5 in host WSL2/Weston; this is
+  host-only. The OS still needs the glibc Mesa EGL/vendor environment, a clean
+  full-profile package, a virgl GL 4.3-capable host, and the Windows Blender
+  archive staged. See [wine-graphics.md](targets/wine-graphics.md).
 
 ### B5 - Cycles GPU and real hardware
 

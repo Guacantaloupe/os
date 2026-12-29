@@ -3,9 +3,11 @@ param(
     [string]$LLVM = $(if ($env:LLVM) { $env:LLVM } else { 'C:\Program Files\LLVM\bin' })
 )
 
-# Build the four pinned minimal Win32 PE probes used by the Wine/WoW64 gate:
+# Build the pinned minimal Win32 PE probes used by the Wine/WoW64 gate:
 #   wine-console-x86_64.exe, wine-console-i386.exe,
-#   wine-gui-x86_64.exe,     wine-gui-i386.exe
+#   wine-gui-x86_64.exe,     wine-gui-i386.exe,
+#   wine-gl-x86_64.exe,      wine-gl-i386.exe
+# The two GL probes exercise the Wine Wayland/EGL OpenGL path (WGL/opengl32).
 #
 # The probes have no CRT and no Windows SDK dependency. LLVM's clang, lld-link
 # and llvm-dlltool are sufficient for both architectures, so building the
@@ -70,7 +72,9 @@ $architectures = @(
 
 $imports = @(
     @{ Name = 'kernel32'; Dll = 'KERNEL32.dll'; Def = 'kernel32' },
-    @{ Name = 'user32'; Dll = 'USER32.dll'; Def = 'user32' }
+    @{ Name = 'user32'; Dll = 'USER32.dll'; Def = 'user32' },
+    @{ Name = 'gdi32'; Dll = 'GDI32.dll'; Def = 'gdi32' },
+    @{ Name = 'opengl32'; Dll = 'OPENGL32.dll'; Def = 'opengl32' }
 )
 
 $importLibraries = @{}
@@ -130,6 +134,26 @@ $tests = @(
         ExpectedSubsystem = 'IMAGE_SUBSYSTEM_WINDOWS_GUI'
         ExpectedImports = @('KERNEL32.dll', 'USER32.dll')
         ExpectedSymbols = @('CreateWindowExA', 'ExitProcess', 'GetMessageA')
+    },
+    @{
+        Name = 'wine-gl-x86_64.exe'
+        Architecture = 'x64'
+        Source = 'tests/win32/wine_gl_test.c'
+        Entry = 'wine_gl_entry'
+        Subsystem = 'windows'
+        ExpectedSubsystem = 'IMAGE_SUBSYSTEM_WINDOWS_GUI'
+        ExpectedImports = @('KERNEL32.dll', 'USER32.dll', 'GDI32.dll', 'OPENGL32.dll')
+        ExpectedSymbols = @('ChoosePixelFormat', 'SetPixelFormat', 'wglCreateContext', 'wglGetProcAddress', 'glGetString')
+    },
+    @{
+        Name = 'wine-gl-i386.exe'
+        Architecture = 'x86'
+        Source = 'tests/win32/wine_gl_test.c'
+        Entry = 'wine_gl_entry'
+        Subsystem = 'windows'
+        ExpectedSubsystem = 'IMAGE_SUBSYSTEM_WINDOWS_GUI'
+        ExpectedImports = @('KERNEL32.dll', 'USER32.dll', 'GDI32.dll', 'OPENGL32.dll')
+        ExpectedSymbols = @('ChoosePixelFormat', 'SetPixelFormat', 'wglCreateContext', 'wglGetProcAddress', 'glGetString')
     }
 )
 
@@ -229,7 +253,8 @@ $manifest = [ordered]@{
     sourceFiles = @(
         [ordered]@{ path = 'tests/win32/wine_wow64_api.h'; sha256 = (Get-FileHash -LiteralPath 'tests/win32/wine_wow64_api.h' -Algorithm SHA256).Hash },
         [ordered]@{ path = 'tests/win32/wine_console_test.c'; sha256 = (Get-FileHash -LiteralPath 'tests/win32/wine_console_test.c' -Algorithm SHA256).Hash },
-        [ordered]@{ path = 'tests/win32/wine_gui_test.c'; sha256 = (Get-FileHash -LiteralPath 'tests/win32/wine_gui_test.c' -Algorithm SHA256).Hash }
+        [ordered]@{ path = 'tests/win32/wine_gui_test.c'; sha256 = (Get-FileHash -LiteralPath 'tests/win32/wine_gui_test.c' -Algorithm SHA256).Hash },
+        [ordered]@{ path = 'tests/win32/wine_gl_test.c'; sha256 = (Get-FileHash -LiteralPath 'tests/win32/wine_gl_test.c' -Algorithm SHA256).Hash }
     )
     files = $manifestFiles
 }

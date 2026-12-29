@@ -3,8 +3,10 @@ EXPORTS
 CreateWindowExA@48
 DestroyWindow@4
 DispatchMessageA@4
+GetDC@4
 GetMessageA@16
 PostQuitMessage@4
+ReleaseDC@8
 SetTimer@16
 ShowWindow@8
 TranslateMessage@4

@@ -109,6 +109,8 @@
     "notYetBuilt": [
       "xwayland-gui profile",
       "GUI probes under Wine",
+      "wayland-gui-gl full profile (targeted OpenGL module overlay only; host-validated, no OS run)",
+      "OpenGL under Wine on the OS (needs glibc Mesa EGL/vendor staging)",
       "SteamSetup"
     ]
   },
@@ -272,6 +274,53 @@
           "win32-gui-x86_64",
           "win32-gui-i386"
         ]
+      },
+      "wayland-gui-gl": {
+        "purpose": "OpenGL-capable variant of wayland-gui for the Windows Blender target: the same new-WoW64 PE set, the native Wayland driver, FreeType/fontconfig, and Win32 WGL/OpenGL routed through EGL + Wayland (Blender needs OpenGL 4.3 or Vulkan). This is a build-profile definition plus a host-tested module overlay; it is not yet an OS runtime result.",
+        "buildEnvironment": "Same as wayland-gui plus libegl-dev (EGL headers and libEGL.so) and libwayland-dev (which provides wayland-egl.h and libwayland-egl). libvulkan-dev is not required while Vulkan stays disabled.",
+        "extraConfigureArguments": [
+          "--without-x",
+          "--with-wayland",
+          "--with-fontconfig",
+          "--with-freetype",
+          "--with-opengl",
+          "--without-vulkan",
+          "--without-sdl",
+          "--without-gstreamer",
+          "--without-gnutls",
+          "--without-gssapi",
+          "--without-krb5",
+          "--without-sane",
+          "--without-cups",
+          "--without-alsa",
+          "--without-pulse",
+          "--without-oss",
+          "--without-coreaudio",
+          "--without-capi",
+          "--without-dbus",
+          "--without-udev",
+          "--without-usb",
+          "--without-v4l2",
+          "--without-pcap",
+          "--without-opencl",
+          "--without-unwind",
+          "--without-inotify"
+        ],
+        "runtimeDependencies": [
+          "the wayland-gui runtime closure (Wayland client, xkb, font, stdc++ and transitive DSOs)",
+          "libwayland-egl.so.1, now a DT_NEEDED of winewayland.so (HAVE_LIBWAYLAND_EGL)",
+          "libEGL.so.1, dlopen'd by win32u.so (SONAME_LIBEGL), plus an EGL vendor: the OS-source glibc Mesa vendor libEGL_mesa.so.0, libgallium and the virtio_gpu DRI driver, or the staged Linux Blender glibc Mesa runtime",
+          "the EGL vendor discovery file (for example the Blender launcher's egl_vendor.json) must be reachable through __EGL_VENDOR_LIBRARY_FILENAMES; the flat /lib module namespace alone does not seed that environment",
+          "no X11, XCB, Vulkan, audio, GnuTLS, GStreamer, D-Bus or udev runtime libraries for this profile"
+        ],
+        "tests": [
+          "win32-console-x86_64",
+          "win32-console-i386",
+          "win32-gui-x86_64",
+          "win32-gui-i386",
+          "win32-gl-x86_64",
+          "win32-gl-i386"
+        ]
       }
     },
     "postBuildChecks": [
@@ -279,7 +328,8 @@
       "The install tree must not contain lib/wine/i386-unix/; that directory would mean an old WoW64/32-bit Unix build.",
       "The configure summary and installed tree must prove both i386-windows and x86_64-windows PE modules were built.",
       "Record SHA-256 of the tarball, the exact clang/lld/llvm package versions, the configure command, the full build log and readelf -d closure for bin/wine, bin/wineserver and every Unix library.",
-      "The xwayland-gui profile must show that the X11 driver was compiled; a console-only build must not claim GUI support."
+      "The xwayland-gui profile must show that the X11 driver was compiled; a console-only build must not claim GUI support.",
+      "The wayland-gui-gl profile must show that winewayland.so links libwayland-egl.so.1 and that win32u.so references libEGL.so; a --without-opengl build must not claim OpenGL support."
     ],
     "installLayout": {
       "systemRoot": "/system/wine/11.0",
@@ -521,6 +571,74 @@
         "expectedWindowVisibleMs": 1500,
         "expectedExitCode": 0,
         "gate": "G5 32-bit Windows/WoW64 sub-gate (S1)"
+      },
+      {
+        "id": "win32-gl-x86_64",
+        "file": "wine-gl-x86_64.exe",
+        "architecture": "x86_64",
+        "peMachine": "IMAGE_FILE_MACHINE_AMD64",
+        "subsystem": "gui",
+        "sha256": "60CCC94162495B6F2A925A083BD30115580C494F307422E9BA971720997551C9",
+        "size": 4096,
+        "imports": [
+          "GDI32.dll:ChoosePixelFormat",
+          "GDI32.dll:SetPixelFormat",
+          "KERNEL32.dll:CloseHandle",
+          "KERNEL32.dll:CreateFileA",
+          "KERNEL32.dll:ExitProcess",
+          "KERNEL32.dll:GetModuleHandleA",
+          "KERNEL32.dll:WriteFile",
+          "OPENGL32.dll:glGetString",
+          "OPENGL32.dll:wglCreateContext",
+          "OPENGL32.dll:wglDeleteContext",
+          "OPENGL32.dll:wglGetProcAddress",
+          "OPENGL32.dll:wglMakeCurrent",
+          "USER32.dll:CreateWindowExA",
+          "USER32.dll:DestroyWindow",
+          "USER32.dll:GetDC",
+          "USER32.dll:ReleaseDC",
+          "USER32.dll:ShowWindow",
+          "USER32.dll:UpdateWindow"
+        ],
+        "run": "wine <testDir>/wine-gl-x86_64.exe",
+        "expectedMarkerFile": "wine-gl-test.marker",
+        "expectedMarkerText": "wine opengl test PASS",
+        "expectedExitCode": 0,
+        "gate": "G5 Windows Blender OpenGL prerequisite: Wine Wayland/EGL WGL context (x86-64)"
+      },
+      {
+        "id": "win32-gl-i386",
+        "file": "wine-gl-i386.exe",
+        "architecture": "x86",
+        "peMachine": "IMAGE_FILE_MACHINE_I386",
+        "subsystem": "gui",
+        "sha256": "4C446FEBBB08C9887471F72A0C481F417142D7C97F573C9C6D344E987BD6919B",
+        "size": 4608,
+        "imports": [
+          "GDI32.dll:ChoosePixelFormat",
+          "GDI32.dll:SetPixelFormat",
+          "KERNEL32.dll:CloseHandle",
+          "KERNEL32.dll:CreateFileA",
+          "KERNEL32.dll:ExitProcess",
+          "KERNEL32.dll:GetModuleHandleA",
+          "KERNEL32.dll:WriteFile",
+          "OPENGL32.dll:glGetString",
+          "OPENGL32.dll:wglCreateContext",
+          "OPENGL32.dll:wglDeleteContext",
+          "OPENGL32.dll:wglGetProcAddress",
+          "OPENGL32.dll:wglMakeCurrent",
+          "USER32.dll:CreateWindowExA",
+          "USER32.dll:DestroyWindow",
+          "USER32.dll:GetDC",
+          "USER32.dll:ReleaseDC",
+          "USER32.dll:ShowWindow",
+          "USER32.dll:UpdateWindow"
+        ],
+        "run": "wine <testDir>/wine-gl-i386.exe",
+        "expectedMarkerFile": "wine-gl-test.marker",
+        "expectedMarkerText": "wine opengl test PASS",
+        "expectedExitCode": 0,
+        "gate": "G5 Windows Blender OpenGL prerequisite: Wine Wayland/EGL WGL context (i386)"
       }
     ]
   },

@@ -67,7 +67,7 @@ done
 [ -f "$ARCHIVE" ] || die "source archive not found: $ARCHIVE"
 [ -f "$ARGS_FILE" ] || die "configure arguments file not found: $ARGS_FILE"
 case "$PROFILE" in
-    console-only|xwayland-gui|wayland-gui) ;;
+    console-only|xwayland-gui|wayland-gui|wayland-gui-gl) ;;
     *) die "unsupported profile: $PROFILE" ;;
 esac
 
@@ -206,12 +206,27 @@ if [ "$PROFILE" = "xwayland-gui" ]; then
     find "$STAGE_PREFIX/lib/wine" -type f -name 'winex11.so' -print -quit | grep -q . || \
         die "xwayland-gui profile was requested but winex11.so was not built"
 fi
-if [ "$PROFILE" = "wayland-gui" ]; then
-    find "$STAGE_PREFIX/lib/wine" -type f -name 'winewayland.so' -print -quit | grep -q . || \
-        die "wayland-gui profile was requested but winewayland.so was not built"
-    find "$STAGE_PREFIX/lib/wine" -type f -name 'winex11.so' -print -quit | grep -q . && \
-        die "wayland-gui profile unexpectedly built winex11.so; review the configure profile"
-fi
+case "$PROFILE" in
+    wayland-gui|wayland-gui-gl)
+        wayland_so=$(find "$STAGE_PREFIX/lib/wine" -type f -name 'winewayland.so' -print -quit)
+        [ -n "$wayland_so" ] || die "$PROFILE profile was requested but winewayland.so was not built"
+        find "$STAGE_PREFIX/lib/wine" -type f -name 'winex11.so' -print -quit | grep -q . && \
+            die "$PROFILE profile unexpectedly built winex11.so; review the configure profile"
+        if [ "$PROFILE" = "wayland-gui-gl" ]; then
+            # With --with-opengl the Wayland driver must link the Wayland-EGL
+            # window glue (HAVE_LIBWAYLAND_EGL is configure-gated), and the Unix
+            # win32u must carry the dlopen'd EGL soname that opengl32 uses.
+            readelf -d "$wayland_so" | grep 'libwayland-egl.so' >/dev/null || \
+                die "wayland-gui-gl profile did not build Wayland EGL support into winewayland.so"
+            win32u_so=$(find "$STAGE_PREFIX/lib/wine" -type f -name 'win32u.so' -print -quit)
+            [ -n "$win32u_so" ] || die "wayland-gui-gl profile did not build win32u.so"
+            grep -a -q 'libEGL\.so' "$win32u_so" || \
+                die "wayland-gui-gl win32u.so does not reference libEGL.so; OpenGL was not enabled"
+            [ "$(find "$STAGE_PREFIX/lib/wine" -type f -path '*-windows/opengl32.dll' -print -quit)" ] || \
+                die "wayland-gui-gl profile did not build opengl32.dll"
+        fi
+        ;;
+esac
 
 # Record the ELF dependency closure. The package verification step must
 # compare this list against the actual G3 root filesystem; do not infer

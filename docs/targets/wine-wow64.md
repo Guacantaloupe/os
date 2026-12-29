@@ -158,6 +158,14 @@ Profiles:
   built. It uses XWayland as the display path. The experimental Wayland
   driver is a separate later profile and is not required for the first GUI
   gate.
+- **wayland-gui-gl** (2026-12-29): the `wayland-gui` configure set with
+  `--with-opengl` instead of `--without-opengl` and Vulkan still disabled.
+  This is the Windows Blender OpenGL prerequisite: it builds the Wayland/EGL
+  WGL path (`winewayland.so` links `libwayland-egl.so.1`; `win32u.so` dlopens
+  `libEGL.so.1`). A targeted three-module overlay from the pinned source
+  creates a core-4.3 WGL context for both x86-64 and i386 under host
+  WSL2/Weston (Mesa llvmpipe); no OS Wine OpenGL result exists yet. See
+  [wine-graphics.md](wine-graphics.md).
 
 X11 build packages for the GUI profile: `libx11-dev`, `libxext-dev`,
 `libxrender-dev`, `libxrandr-dev`, `libxinerama-dev`, `libxcursor-dev`,
