@@ -48,10 +48,11 @@
   those three applications is staged yet. See
   [readiness audit](targets/chrome-vscode-obs-readiness.md).
 - **Krita GUI remains the open blocker.** The OS headless GL 4.2/PNG export
-  still passes; the GUI under TCG still has no window. The current diagnosis
-  targets the glibc `clone3` call path and the kernel's `linux_x86_64_clone3`
-  process/thread semantics; trace instrumentation is in the working tree while
-  the longer GUI run is repeated.
+  still passes; the GUI under TCG still has no window. Entry/exit tracing shows
+  glibc pthread `clone3` calls succeeding (flags `0x3d0f00`, result TID, 1–2
+  ticks), so the earlier `0x103523afd` hot sample was a stale user return RIP
+  rather than a kernel stall. The long GUI run is being repeated while
+  per-thread syscall/blocking state is collected.
 
 ## 2026-12-24 更新
 
