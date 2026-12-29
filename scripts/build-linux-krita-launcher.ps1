@@ -6,7 +6,7 @@ param(
 
 # Build the static glibc x86-64 Linux launcher used as the OS boot module
 # linux:smoke for the Krita on Wayland/virtio-gpu compatibility gate.  It does
-# not modify the official Krita 6.0.4 AppImage tree; it runs kritarunner with
+# not modify the official Krita 6.0.5 AppImage tree; it runs kritarunner with
 # the Krita probe script and reports the Qt/OpenGL stack and PNG batch export.
 
 $ErrorActionPreference = 'Stop'
@@ -83,17 +83,17 @@ $probe = if ($VersionOnly) { '(none)' } else {
     '/data/krita/probes/krita_probe.py'
 }
 $expected = if ($VersionOnly) {
-    'Expected markers: krita 6.0.4 (git 57db7cd), linux-krita: krita-version PASS'
+    'Expected markers: krita 6.0.5 (git b765073), linux-krita: krita-version PASS'
 } else {
     'Expected markers: KRITA_GL_RENDERER, KRITA_EXPORT True, linux-krita: krita-probe PASS'
 }
 $manifest = @(
-    'x86-64 Linux Krita 6.0.4 launcher',
+    'x86-64 Linux Krita 6.0.5 launcher',
     'Target: x86_64 Linux static ET_EXEC (no PT_INTERP)',
     'glibc baseline: libc6 2.39-0ubuntu8.14 (amd64)',
     "Launcher SHA-256: $hash",
     'Boot module: linux:smoke',
-    'Krita root: /data/krita (official 6.0.4 AppImage tree)',
+    'Krita root: /data/krita (official 6.0.5 AppImage tree)',
     "Probe: $probe",
     "Mode: $mode",
     'GL43 diagnostic override: false (Krita uses the host GL 4.2 capset)',

@@ -2,7 +2,7 @@
  * Linux-side launcher for the Krita on Wayland/QEMU compatibility gate.
  *
  * This static glibc ELF is booted as the linux:smoke module.  It runs the
- * unmodified official Krita 6.0.4 AppImage tree from /data/krita and uses
+ * unmodified official Krita 6.0.5 AppImage tree from /data/krita and uses
  * Krita's own kritarunner to report the Krita version, create an OpenGL
  * offscreen context (the renderer should be the guest virtio/virgl stack) and
  * export a small PNG through Krita's batch API.

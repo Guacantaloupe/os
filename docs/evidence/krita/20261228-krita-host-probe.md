@@ -1,5 +1,7 @@
 # Validation: Krita 6.0.4 host probe and first OS bring-up
 
+- Superseded for the current Krita baseline by
+  [the Krita 6.0.5 GPU-context record](20261229-krita-605-os-gpu.md).
 - Date: 2026-12-28
 - Package: Krita 6.0.4 (git `57db7cd`) Linux x86-64 AppImage
 - Official source: <https://download.kde.org/stable/krita/6.0.4/>

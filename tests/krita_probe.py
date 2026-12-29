@@ -71,12 +71,35 @@ def _gl_probe():
         print("KRITA_GL_ERROR", repr(exc), flush=True)
 
 
+def _write_probe():
+    import os
+    print("KRITA_UID", os.getuid(), os.getgid(), flush=True)
+    for path in ("/data/users/krita/krita_write_probe.txt",
+                 "/tmp/krita_write_probe.txt"):
+        try:
+            with open(path, "w", encoding="utf-8") as handle:
+                handle.write("krita write probe\n")
+            print("KRITA_WRITE_FILE", True, path, flush=True)
+        except Exception as exc:  # pragma: no cover
+            print("KRITA_WRITE_FILE", False, path, repr(exc), flush=True)
+    try:
+        from PyQt6.QtGui import QColor, QImage
+        image = QImage(64, 64, QImage.Format.Format_RGBA8888)
+        image.fill(QColor(220, 40, 40))
+        path = "/data/users/krita/krita_qimage_probe.png"
+        ok = image.save(path)
+        print("KRITA_QIMAGE_SAVE", bool(ok), path, flush=True)
+    except Exception as exc:  # pragma: no cover
+        print("KRITA_QIMAGE_ERROR", repr(exc), flush=True)
+
+
 def _export_probe(path):
+    import os
     try:
         from krita import InfoObject, Krita
     except Exception as exc:  # pragma: no cover
         print("KRITA_EXPORT_IMPORT_FAIL", repr(exc), flush=True)
-        return
+        return False
     try:
         app = Krita.instance()
         print("KRITA_EXPORT_CREATE", flush=True)
@@ -84,7 +107,7 @@ def _export_probe(path):
                                       "U8", "", 72.0)
         if document is None:
             print("KRITA_EXPORT_CREATE_FAIL", flush=True)
-            return
+            return False
         print("KRITA_EXPORT_DOCUMENT", flush=True)
         document.setBatchmode(True)
         document.refreshProjection()
@@ -92,28 +115,50 @@ def _export_probe(path):
         info = InfoObject()
         info.setProperty("alpha", True)
         info.setProperty("compression", 6)
+        try:
+            os.unlink(path)
+            print("KRITA_EXPORT_UNLINK", True, path, flush=True)
+        except FileNotFoundError:
+            print("KRITA_EXPORT_UNLINK", True, "absent", flush=True)
+        except Exception as exc:  # pragma: no cover
+            print("KRITA_EXPORT_UNLINK", False, repr(exc), flush=True)
         print("KRITA_EXPORT_START", path, flush=True)
         ok = document.exportImage(path, info)
         print("KRITA_EXPORT", bool(ok), path, flush=True)
+        if not ok:
+            alternate = path[:-4] + ".jpg" if path.lower().endswith(".png") else path + ".jpg"
+            try:
+                jpeg_ok = document.exportImage(alternate, info)
+                print("KRITA_EXPORT_JPG", bool(jpeg_ok), alternate, flush=True)
+            except Exception as exc:  # pragma: no cover
+                print("KRITA_EXPORT_JPG_ERROR", repr(exc), flush=True)
         document.close()
+        return bool(ok)
     except Exception as exc:  # pragma: no cover
         print("KRITA_EXPORT_ERROR", repr(exc), flush=True)
+        return False
 
 
 def __main__(args):
+    import os
     try:
         from krita import Krita
         app = Krita.instance()
         print("KRITA_PROBE_VERSION", app.version(), flush=True)
     except Exception as exc:  # pragma: no cover
         print("KRITA_PROBE_IMPORT_FAIL", repr(exc), flush=True)
-        return
+        os._exit(1)
     if "--gl" in args:
         _gl_probe()
+    export_ok = True
     if "--export" in args:
         index = args.index("--export")
         if index + 1 < len(args):
-            _export_probe(args[index + 1])
+            _write_probe()
+            export_ok = _export_probe(args[index + 1])
         else:
             print("KRITA_EXPORT_ERROR missing path", flush=True)
+            export_ok = False
     print("KRITA_PROBE_DONE", flush=True)
+    print("KRITA_PROBE_RESULT", bool(export_ok), flush=True)
+    os._exit(0 if export_ok else 1)
