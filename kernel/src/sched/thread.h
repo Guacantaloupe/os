@@ -534,6 +534,14 @@ typedef struct thread {
     uint64_t x86_tls_descriptors[GDT_TLS_ENTRY_COUNT];
     uint16_t x86_fs_selector;
 #endif
+    /* Debug-only Linux syscall visibility for the Krita stall sampler. The
+     * syscall wrapper sets these while a syscall is executing and clears
+     * debug_in_syscall before returning to user mode, so a sampler can tell
+     * a thread that is blocked inside the kernel from one whose stale
+     * user_rip merely still points at an old syscall return address. */
+    uint32_t debug_syscall_number;
+    uint32_t debug_in_syscall;
+    uint64_t debug_syscall_tick;
 } thread_t;
 
 /* Offsets consumed directly by context.S and syscall_entry.S. */

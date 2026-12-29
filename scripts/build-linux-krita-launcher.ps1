@@ -2,7 +2,8 @@ param(
     [Parameter(Mandatory = $true)][string]$OutputDirectory,
     [switch]$VersionOnly,
     [switch]$Diagnostics,
-    [switch]$Gui
+    [switch]$Gui,
+    [switch]$Trace
 )
 
 # Build the static glibc x86-64 Linux launcher used as the OS boot module
@@ -42,7 +43,7 @@ foreach ($relative in $required) {
 }
 
 $source = Join-Path $root 'tests/linux_krita_launcher.c'
-$stem = if ($Gui) { 'krita-gui' } elseif ($VersionOnly) { 'krita-version' } else { 'krita' }
+$stem = if ($Gui) { if ($Trace) { 'krita-gui-trace' } else { 'krita-gui' } } elseif ($VersionOnly) { 'krita-version' } else { 'krita' }
 if ($Diagnostics) { $stem += '-diag' }
 $image = Join-Path $output "$stem-launcher.elf"
 $log = Join-Path $output "$stem-launcher-build.log"
@@ -51,6 +52,7 @@ $compileArguments = @(
     '-static', '-fno-pie', '-fno-stack-protector', '-O2'
 )
 if ($Gui) { $compileArguments += '-DKRITA_GUI=1' }
+if ($Trace) { $compileArguments += '-DKRITA_GUI_TRACE=1' }
 if ($VersionOnly) { $compileArguments += '-DKRITA_VERSION_ONLY=1' }
 if ($Diagnostics) { $compileArguments += '-DKRITA_DIAGNOSTICS=1' }
 $compileArguments += @('-o', $image, $source, '-fuse-ld=lld')
@@ -78,7 +80,7 @@ if ($fileHeaders -notmatch 'Type: Executable' -or
 }
 
 $hash = (Get-FileHash -LiteralPath $image -Algorithm SHA256).Hash
-$mode = if ($Gui) { 'krita GUI --nosplash --new-image with sitecustomize probe' } elseif ($VersionOnly) {
+$mode = if ($Gui -and $Trace) { 'krita GUI with 15s syscall-500 thread/RIP sampling' } elseif ($Gui) { 'krita GUI --nosplash --new-image with sitecustomize probe' } elseif ($VersionOnly) {
     'krita --version preflight'
 } else {
     'kritarunner __main__ with --gl --export'
@@ -88,7 +90,9 @@ $probe = if ($Gui) { '/data/krita/probes/sitecustomize.py' } elseif ($VersionOnl
 } else {
     '/data/krita/probes/krita_probe.py'
 }
-$expected = if ($Gui) {
+$expected = if ($Trace) {
+    'Expected markers: linux-krita: trace sample, cpuN[cur=... rip=...], KRITA_GUI, krita-gui PASS'
+} elseif ($Gui) {
     'Expected markers: KRITA_GUI_MAINWINDOW, KRITA_GUI_ACTIVE True, linux-krita: krita-gui PASS'
 } elseif ($VersionOnly) {
     'Expected markers: krita 6.0.5 (git b765073), linux-krita: krita-version PASS'

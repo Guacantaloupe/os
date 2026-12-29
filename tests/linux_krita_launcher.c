@@ -232,7 +232,23 @@ int main(int argc, char **argv)
         fflush(stdout);
         _exit(127);
     }
-    if (waitpid(child, &status, 0) != child) {
+#ifdef KRITA_GUI_TRACE
+    pid_t waited;
+    for (;;) {
+        waited = waitpid(child, &status, WNOHANG);
+        if (waited == child) break;
+        if (waited < 0) {
+            if (errno == EINTR) continue;
+            break;
+        }
+        sleep(15);
+        marker("linux-krita: trace sample\n");
+        (void)syscall(500);
+    }
+#else
+    pid_t waited = waitpid(child, &status, 0);
+#endif
+    if (waited != child) {
         printf("linux-krita: waitpid failed: %s\n", strerror(errno));
         marker("linux-krita: FAILED waitpid\n");
         return 4;

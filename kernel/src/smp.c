@@ -102,12 +102,25 @@ void spin_stuck(const void *lock) {
 void smp_debug_dump(void) {
     for (int i = 0; i < cpu_count; i++) {
         percpu_t *pc = &cpus[i];
-        kprintf(" cpu%d[cur=%s sf=%s sw=%lu sc=%lu t=%lu]", i,
-                pc->current && pc->current->name ? pc->current->name : "?",
+        thread_t *cur = pc->current;
+        kprintf(" cpu%d[cur=%s rip=%lx state=%d sf=%s sw=%lu sc=%lu t=%lu",
+                i,
+                cur && cur->name ? cur->name : "?",
+                cur ? cur->user_rip : 0,
+                cur ? (int)cur->state : -1,
                 pc->switching_from && pc->switching_from->name
                     ? pc->switching_from->name
                     : "-",
                 pc->dbg_sw, pc->dbg_sc, pc->dbg_ticks);
+        /* user_rip is only refreshed on exec/signal, so it cannot say whether
+         * a thread is inside a syscall. Report the in-flight Linux syscall
+         * (number and ticks spent in it) explicitly. */
+        if (cur && cur->debug_in_syscall)
+            kprintf(" sys=%u sysage=%lu", cur->debug_syscall_number,
+                    apic_ticks() - cur->debug_syscall_tick);
+        else
+            kprintf(" sys=user");
+        kprintf("]");
     }
     kprintf("\n");
 }

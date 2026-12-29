@@ -2224,6 +2224,21 @@ static uint64_t linux_vfs_lock_acquire_common(int exit_on_poison) {
     return 0;
 }
 
+static int linux_contains(const char *haystack, const char *needle) {
+    if (!haystack || !needle || !*needle) return 0;
+    for (; *haystack; ++haystack) {
+        const char *a = haystack, *b = needle;
+        while (*a && *b && *a == *b) { ++a; ++b; }
+        if (!*b) return 1;
+    }
+    return 0;
+}
+
+static int linux_debug_krita(thread_t *t) {
+    return t && t->linux_process &&
+        linux_contains(t->linux_process->exec_path, "/data/krita/");
+}
+
 static uint64_t linux_vfs_lock_acquire(void) {
     return linux_vfs_lock_acquire_common(1);
 }
@@ -14502,6 +14517,48 @@ typedef struct {
 _Static_assert(sizeof(linux_x86_64_clone_args_t) == 88,
                "Linux x86-64 clone_args layout must be 88 bytes");
 
+/* Diagnostic-only clone3 tracing for the stalled Krita GUI.  The sampler
+ * cannot use user_rip to decide whether a thread is inside clone3: user_rip
+ * is only refreshed on exec/signal, so every clone3-created child keeps the
+ * post-syscall RIP it was created with.  These entry/exit records (and the
+ * per-thread debug_in_syscall fields filled by the syscall wrapper) instead
+ * show whether clone3 returns and how long it took.  Logging is rate limited
+ * so a user-space retry loop cannot flood the serial console. */
+static volatile uint64_t linux_krita_clone3_calls;
+
+static uint64_t linux_krita_clone3_trace_begin(
+    thread_t *t, uint64_t flags, uint64_t stack, uint64_t stack_size,
+    uint64_t parent_tid, uint64_t child_tid, uint64_t tls,
+    const thread_x86_64_syscall_frame_t *raw) {
+    if (!linux_debug_krita(t)) return 0;
+    uint64_t seq = __atomic_add_fetch(&linux_krita_clone3_calls, 1U,
+                                      __ATOMIC_RELAXED);
+    /* Log the first 1024 calls in full, then one call in 512. */
+    if (seq > 1024U && (seq & 511U) != 0U) return 0;
+    uint64_t caller_return = 0;
+    if (t->syscall_rsp)
+        (void)copy_from_user(t, t->syscall_rsp, &caller_return,
+                             sizeof(caller_return));
+    kprintf("KRITA-CLONE3 enter seq=%lu tid=%lu flags=%lx stack=%lx "
+            "size=%lx ptid=%lx ctid=%lx tls=%lx rip=%lx rsp=%lx ret=%lx "
+            "comm=%s ticks=%lu\n",
+            seq, t->id, flags, stack, stack_size, parent_tid, child_tid, tls,
+            raw ? raw->rcx : 0, t->syscall_rsp, caller_return,
+            t->linux_prctl_name_set ? t->linux_prctl_name : t->name,
+            apic_ticks());
+    return seq;
+}
+
+static void linux_krita_clone3_trace_end(thread_t *t, uint64_t seq,
+                                         uint64_t result) {
+    if (!seq || !linux_debug_krita(t)) return;
+    int64_t signed_result = (int64_t)result;
+    kprintf("KRITA-CLONE3 exit seq=%lu tid=%lu result=%ld errno=%ld "
+            "ticks=%lu\n",
+            seq, t->id, signed_result,
+            signed_result < 0 ? -signed_result : 0, apic_ticks());
+}
+
 static uint64_t linux_x86_64_clone3(
     thread_t *t, uint64_t user_args, uint64_t size,
     const thread_x86_64_syscall_frame_t *raw) {
@@ -14534,39 +14591,52 @@ static uint64_t linux_x86_64_clone3(
         return (uint64_t)(int64_t)-LINUX_EINVAL;
     }
 
+    uint64_t trace_seq = linux_krita_clone3_trace_begin(
+        t, flags, args.stack, args.stack_size, args.parent_tid, args.child_tid,
+        args.tls, raw);
+    uint64_t result;
     if (flags & LINUX_X86_64_CLONE_THREAD) {
-        if (args.exit_signal)
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
+        if (args.exit_signal) {
+            result = (uint64_t)(int64_t)-LINUX_EINVAL;
+            goto done;
+        }
         uint64_t thread_flags = flags & ~LINUX_X86_64_CLONE_CLEAR_SIGHAND;
         if (t->linux_exec_reap_process) {
             linux_retry_exec_reap(t);
-            if (t->linux_exec_reap_process)
-                return (uint64_t)(int64_t)-LINUX_EAGAIN;
+            if (t->linux_exec_reap_process) {
+                result = (uint64_t)(int64_t)-LINUX_EAGAIN;
+                goto done;
+            }
         }
         /* clone(2) with CLONE_THREAD runs under the outer process lock. The
          * clone3 syscall is excluded from that outer lock so vfork/fork can
          * block and take locks itself; restore the same protection here. */
         uint64_t lock_flags = spin_lock_irqsave(&t->linux_process->lock);
-        uint64_t result = linux_x86_64_clone(
+        result = linux_x86_64_clone(
             t, thread_flags, child_stack, args.parent_tid, args.child_tid,
             args.tls, raw);
         spin_unlock_irqrestore(&t->linux_process->lock, lock_flags);
-        return result;
-    }
-    if (flags & LINUX_X86_64_CLONE_VM) {
-        if (!(flags & LINUX_X86_64_CLONE_VFORK))
-            return (uint64_t)(int64_t)-LINUX_EINVAL;
+    } else if (flags & LINUX_X86_64_CLONE_VM) {
+        if (!(flags & LINUX_X86_64_CLONE_VFORK)) {
+            result = (uint64_t)(int64_t)-LINUX_EINVAL;
+            goto done;
+        }
         uint64_t vfork_flags = (flags & ~LINUX_X86_64_CLONE_CLEAR_SIGHAND) |
                                (args.exit_signal & 0xffULL);
-        return linux_x86_64_vfork(t, vfork_flags, child_stack, args.parent_tid,
-                                  args.child_tid, args.tls, raw);
+        result = linux_x86_64_vfork(t, vfork_flags, child_stack,
+                                    args.parent_tid, args.child_tid, args.tls,
+                                    raw);
+    } else if (flags & LINUX_X86_64_CLONE_VFORK) {
+        result = (uint64_t)(int64_t)-LINUX_EINVAL;
+    } else {
+        uint64_t fork_flags = (flags & ~LINUX_X86_64_CLONE_CLEAR_SIGHAND) |
+                              (args.exit_signal & 0xffULL);
+        result = linux_x86_64_fork(t, fork_flags, child_stack, args.parent_tid,
+                                   args.child_tid, args.tls, raw);
     }
-    if (flags & LINUX_X86_64_CLONE_VFORK)
-        return (uint64_t)(int64_t)-LINUX_EINVAL;
-    uint64_t fork_flags = (flags & ~LINUX_X86_64_CLONE_CLEAR_SIGHAND) |
-                          (args.exit_signal & 0xffULL);
-    return linux_x86_64_fork(t, fork_flags, child_stack, args.parent_tid,
-                             args.child_tid, args.tls, raw);
+done:
+    linux_krita_clone3_trace_end(t, trace_seq, result);
+    return result;
 }
 
 #endif /* x86-only Linux syscall implementation */
@@ -16994,6 +17064,10 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                 (flags & LINUX_X86_64_O_CLOEXEC)
                     ? LINUX_X86_64_FD_CLOEXEC : 0;
             spin_unlock_irqrestore(&t->linux_process->lock, fd_flags);
+            if (linux_debug_krita(t) &&
+                (linux_contains(path, ".so") ||
+                 linux_contains(path, "/data/krita/")))
+                kprintf("KRITA-OPEN fd=%u path=%s\n", fd, path);
             kfree(path);
             return fd;
         }
@@ -17799,6 +17873,10 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         const char *mmap_stage = "regions";
 #define X86_MMAP_RETURN(value) do { \
             uint64_t mmap_result = (value); \
+            if ((int64_t)mmap_result >= 0 && map_file && \
+                linux_debug_krita(t)) \
+                kprintf("KRITA-MMAP fd=%lu addr=%lx pages=%lu off=%lx\n", \
+                        a5, mmap_result, pages, a6); \
             if ((int64_t)mmap_result < 0) { \
                 uint64_t used_pages = 0, total_pages = 0; \
                 const char *mmap_status = \
@@ -18276,6 +18354,9 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         process->mmap_generation++;
         process->mmap_busy = 0;
         spin_unlock_irqrestore(&process->mmap_lock, map_flags);
+        if (!anonymous && linux_debug_krita(t))
+            kprintf("KRITA-MMAP fd=%lu addr=%lx pages=%lu off=%lx\n",
+                    a5, candidate, pages, a6);
 #undef X86_MMAP_RETURN
         return candidate;
     }
@@ -19204,6 +19285,11 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
             kprintf("dbus-send-smoke: exited with status %lu\n", a1);
         thread_exit_group_with_status((int32_t)(uint32_t)a1);
     }
+    case 500:
+        /* Debug-only: dump per-CPU current Linux task names and user RIPs.
+         * Used by the Krita trace launcher to sample a stalled GUI. */
+        smp_debug_dump();
+        return 0;
     default:
         return (uint64_t)(int64_t)-LINUX_ENOSYS;
     }
@@ -22047,6 +22133,9 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
 #if defined(__x86_64__)
     thread_t *thread = sched_current();
     if (thread && thread->syscall_personality == THREAD_SYSCALL_LINUX_X86_64) {
+        thread->debug_syscall_number = (uint32_t)num;
+        thread->debug_in_syscall = 1;
+        thread->debug_syscall_tick = apic_ticks();
         int dispatch_without_process_lock = num == OS_LINUX_SYS_SESSION_CREDENTIAL ||
             num == LINUX_X86_64_SYS_PRCTL ||
             /* modify_ldt serializes its per-mm LDT allocation/update with
@@ -22167,6 +22256,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             linux_retry_exec_reap(thread);
             linux_x86_64_signal_complete_syscall(thread, num, saved_regs,
                                                  result);
+            thread->debug_in_syscall = 0;
             return result;
         }
         thread_linux_process_t *locked_process = thread->linux_process;
@@ -22176,6 +22266,7 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
         spin_unlock_irqrestore(&locked_process->lock, lock_flags);
         linux_retry_exec_reap(thread);
         linux_x86_64_signal_complete_syscall(thread, num, saved_regs, result);
+        thread->debug_in_syscall = 0;
         return result;
     }
 #else
