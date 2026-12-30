@@ -10999,11 +10999,15 @@ static uint64_t linux_x86_64_execve(
     }
     memcpy(new_process->exec_path, path, exec_path_length + 1U);
 
-    sched_lock();
+    /* Execve runs with linux_process->lock held by the x86-64 wrapper. Preserve
+     * that caller's IRQ state across the scheduler lock: sched_unlock()
+     * intentionally enables interrupts and would otherwise allow a timer to
+     * preempt this thread while it still owns the process lock. */
+    uint64_t exec_sched_flags = sched_lock_irqsave();
     if (sched_current() != t || t->state == THREAD_DEAD ||
         t->linux_process != old_process || !old_process->refs ||
         t->address_space) {
-        sched_unlock();
+        sched_unlock_irqrestore(exec_sched_flags);
         vmm_destroy_addrspace(new_pml4);
         kfree(new_process);
         result = (uint64_t)(int64_t)-LINUX_EAGAIN;
@@ -11013,7 +11017,7 @@ static uint64_t linux_x86_64_execve(
      * can reap sibling stacks. */
     (void)sched_kill_user_group_except_locked(
         t->group_id ? t->group_id : t->id, t);
-    sched_unlock();
+    sched_unlock_irqrestore(exec_sched_flags);
 
     vfs_flags = linux_vfs_lock_acquire();
     for (uint32_t slot = 0; slot < old_process->mmap_capacity; ++slot) {
@@ -11077,7 +11081,7 @@ static uint64_t linux_x86_64_execve(
     linux_record_exec(old_process, new_process);
     linux_vfs_lock_release(vfs_flags);
 
-    sched_lock();
+    exec_sched_flags = sched_lock_irqsave();
     if (sched_current() != t || t->linux_process != old_process ||
         !old_process->refs)
         kpanic("Linux exec process changed during image replacement");
@@ -11126,7 +11130,7 @@ static uint64_t linux_x86_64_execve(
     memset(saved_regs, 0, sizeof(*saved_regs));
     saved_regs->rcx = entry;
     saved_regs->r11 = 0x202U;
-    sched_unlock();
+    sched_unlock_irqrestore(exec_sched_flags);
     result = 0;
     linux_child_mark_vfork_done(t->group_id ? t->group_id : t->id);
 
@@ -14666,11 +14670,16 @@ static uint64_t linux_x86_64_clone(thread_t *t, uint64_t flags,
     };
     uint64_t new_fs_base = (flags & LINUX_X86_64_CLONE_SETTLS)
         ? tls : t->fs_base;
-    sched_lock();
+    /* CLONE_THREAD is called with linux_process->lock held (the x86-64
+     * wrapper holds it for clone(2), and clone3 takes it explicitly). The
+     * scheduler lock must preserve that caller's IRQ state: sched_unlock()
+     * intentionally enables interrupts and would otherwise let a timer
+     * preempt this thread while it still owns the process lock. */
+    uint64_t sched_flags = sched_lock_irqsave();
     thread_t *child = thread_create_linux_clone_locked(
         t, &context, child_stack, new_fs_base);
     if (!child) {
-        sched_unlock();
+        sched_unlock_irqrestore(sched_flags);
         return (uint64_t)(int64_t)-LINUX_EAGAIN;
     }
     uint32_t tid = (uint32_t)child->id;
@@ -14683,14 +14692,14 @@ static uint64_t linux_x86_64_clone(thread_t *t, uint64_t flags,
         tid_copy_failed = 1;
     if (tid_copy_failed) {
         (void)sched_kill_user_thread_locked(child->id);
-        sched_unlock();
+        sched_unlock_irqrestore(sched_flags);
         return (uint64_t)(int64_t)-LINUX_EFAULT;
     }
     if (flags & LINUX_X86_64_CLONE_CHILD_CLEARTID)
         child->linux_clear_tid_address = child_tid;
     child->linux_signal_mask = t->linux_signal_mask;
     child->state = THREAD_READY;
-    sched_unlock();
+    sched_unlock_irqrestore(sched_flags);
     return tid;
 }
 
@@ -22457,12 +22466,21 @@ uint64_t syscall_dispatch_x86_64(uint64_t num, uint64_t a1, uint64_t a2,
             num == LINUX_X86_64_SYS_CLONE3 ||
             num == LINUX_X86_64_SYS_FORK ||
             num == LINUX_X86_64_SYS_VFORK ||
-            /* Both WAIT variants can block. Futex queue operations use the
-             * scheduler lock and must leave the process lock available to
-             * a sibling that wakes the waiter or performs VM operations. */
-            (num == LINUX_X86_64_SYS_FUTEX &&
-             ((a2 & 0x7fU) == LINUX_FUTEX_WAIT ||
-              (a2 & 0x7fU) == LINUX_FUTEX_WAIT_BITSET));
+            /* These syscalls take sched_lock internally and release it with
+             * sched_unlock(), which intentionally enables interrupts. The
+             * syscall wrapper holds linux_process->lock with interrupts
+             * disabled; if a timer preempts the thread after sched_unlock()
+             * enables interrupts, the thread becomes READY while still owning
+             * the process lock and siblings spin forever on that lock with
+             * interrupts disabled. None of these syscalls need the outer
+             * process lock, so keep that lock out of their sched_lock window.
+             * FUTEX covers every command, including FUTEX_WAKE/WAKE_BITSET,
+             * not just the blocking WAIT variants. */
+            num == LINUX_X86_64_SYS_FUTEX ||
+            num == LINUX_X86_64_SYS_CLOCK_GETTIME ||
+            num == LINUX_X86_64_SYS_CLOCK_GETRES ||
+            num == LINUX_X86_64_SYS_SET_TID_ADDRESS ||
+            num == LINUX_X86_64_SYS_GET_ROBUST_LIST;
         if (dispatch_without_process_lock) {
             uint64_t result = linux_x86_64_syscall_dispatch(
                 thread, num, a1, a2, a3, a4, a5, a6, saved_regs);
