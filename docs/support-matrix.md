@@ -112,8 +112,9 @@ This matrix is the canonical index of demonstrated support claims. See [evidence
 - Version: `current-source`
 - Architectures: `x86_64, aarch64`
 - Limitations:
-  - Only selected controls are backed by real services; most of the 49 category pages are partial or marked unimplemented.
-  - No overall Settings runtime gate.
+  - Only selected controls are backed by real services; most of the 50 category pages are partial or marked unimplemented.
+  - Default UI is the modern grouped two-pane Settings app; --compact-settings-ui and the test-only test:settings-compact-ui boot marker preserve the legacy layout for QEMU regression tests.
+  - Host-side layout, search, page-command and hit-test coverage runs under the host-desktop gate; no QEMU runtime gate yet for the modern Settings UI.
 - Doc: [system-settings.md](system-settings.md)
 
 ### Compatibility

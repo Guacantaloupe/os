@@ -141,6 +141,17 @@
             "-File",
             "scripts/test-process-metrics-host.ps1"
           ]
+        },
+        {
+          "name": "settings-modern-ui",
+          "command": [
+            "powershell",
+            "-NoProfile",
+            "-ExecutionPolicy",
+            "Bypass",
+            "-File",
+            "scripts/test-settings-modern-ui-host.ps1"
+          ]
         }
       ]
     },

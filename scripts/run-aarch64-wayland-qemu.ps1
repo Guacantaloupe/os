@@ -312,6 +312,16 @@ if (Test-Path -LiteralPath (Join-Path $bootRoot 'os-wayland-input-method.elf') `
 $templatePath = Join-Path $repoRoot 'build/aarch64-wayland-qemu-limine.template'
 $mouseMarker = Join-Path $bootRoot 'aux-pl011-mouse.marker'
 [IO.File]::WriteAllBytes($mouseMarker, [byte[]](0x41, 0x55, 0x58, 0x4D, 0x53, 0x4D, 0x31))
+# Legacy Settings acceptance (same tab/arrow/keyboard flow as x86-64) uses
+# the compact layout. Normal AArch64 images do not carry this marker.
+if (($AppLaunchOnly -or $KeyboardLayoutOnly) -and
+    $templateLines -notcontains 'module_string: test:settings-compact-ui') {
+    $settingsMarker = Join-Path $bootRoot 'settings-compact-ui.marker'
+    [IO.File]::WriteAllBytes($settingsMarker,
+        [byte[]](0x53,0x45,0x54,0x54,0x49,0x4E,0x47,0x53,0x2D,0x43,0x4F,0x4D,0x50,0x41,0x43,0x54,0x0A))
+    $templateLines += 'module_path: boot():/settings-compact-ui.marker'
+    $templateLines += 'module_string: test:settings-compact-ui'
+}
 $templateLines += @(
     'module_path: boot():/aux-pl011-mouse.marker',
     'module_string: input:aux-pl011-mouse')

@@ -38686,6 +38686,38 @@ int main(int argc, char **argv) {
         int files_status = desktop_files_load(&g_compositor);
         if (files_status < 0) puts("Desktop file layout invalid; rebuilding");
         (void)desktop_files_refresh(&g_compositor, 1);
+        /* Add the Settings shortcut to a first-run desktop after the file
+         * scan, so existing desktop files keep their slots.  When files are
+         * present, leave one empty cell after the last file so the file can
+         * still be dragged into that gap.  Seal and persist the first-run
+         * layout (with the in-memory File Manager default) so later boots do
+         * not re-add Settings or move it when desktop files change.  A saved
+         * layout is never rewritten here: users can remove the shortcut. */
+        if (icons_status <= 0 &&
+            desktop_icon_find(&g_compositor.desktop_icons,
+                              OS_APP_ENTRY_SETTINGS) < 0) {
+            desktop_icon_layout_t next = g_compositor.desktop_icons;
+            unsigned slot = 1;
+            unsigned highest_file = 0;
+            int have_file = 0;
+            for (unsigned i = 0; i < DESKTOP_ICON_SLOTS; ++i)
+                if (g_compositor.desktop_file_kinds[i]) {
+                    highest_file = i;
+                    have_file = 1;
+                }
+            if (have_file && highest_file + 2U > slot)
+                slot = highest_file + 2U;
+            while (slot < DESKTOP_ICON_SLOTS &&
+                   (next.entries[slot] ||
+                    g_compositor.desktop_file_kinds[slot]))
+                ++slot;
+            if (slot < DESKTOP_ICON_SLOTS) {
+                next.entries[slot] = OS_APP_ENTRY_SETTINGS;
+                if (desktop_icon_seal(&next) == 0 &&
+                    desktop_icons_commit(&g_compositor, &next) != 0)
+                    g_compositor.desktop_icons = next;
+            }
+        }
         int pins_status = desktop_dock_pins_load(&g_compositor);
         if (pins_status > 0) {
             (void)desktop_installed_catalog_refresh(&g_compositor);

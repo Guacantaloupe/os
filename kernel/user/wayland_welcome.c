@@ -49,6 +49,9 @@
 #include "desktop_zip.h"
 #include "os_bmp24.h"
 #include "os_image_view.h"
+#include "settings_modern_ui.h"
+
+typedef os_settings_category_t welcome_settings_category_t;
 
 #define WAYLAND_SOCKET_PATH "/os-wayland-0"
 #define WINDOW_WIDTH 320U
@@ -160,93 +163,6 @@ typedef struct {
     int display_available;
     int abi_available;
 } welcome_system_info_t;
-
-enum {
-    SETTINGS_PAGE_DRIVERS = 0,
-    SETTINGS_PAGE_APPS = 1,
-    SETTINGS_PAGE_DESKTOP = 2,
-    SETTINGS_PAGE_STORAGE = 3,
-    SETTINGS_PAGE_SYSTEM_INFO = 4,
-    SETTINGS_PAGE_WALLPAPER = 5,
-    SETTINGS_PAGE_DOCK = 6,
-    SETTINGS_PAGE_DATE_TIME = 7,
-    SETTINGS_PAGE_SIDELOAD = 8,
-    SETTINGS_PAGE_DISPLAY = 9,
-    SETTINGS_PAGE_AUDIO = 10,
-    SETTINGS_PAGE_SHORTCUTS = 11,
-    SETTINGS_PAGE_WINDOW_BEHAVIOR = 12,
-    SETTINGS_PAGE_SESSION_PASSWORD = 13,
-    SETTINGS_PAGE_DEFAULT_APPS = 14,
-    SETTINGS_PAGE_COLOR = 15,
-    SETTINGS_PAGE_THEME = 16,
-    SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
-    SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
-};
-
-typedef struct {
-    const char *name;
-    const char *description;
-    uint8_t page;
-} welcome_settings_category_t;
-
-/* Mirrors every category in docs/system-settings.md. A page mapping means
- * limited controls exist; it never claims the whole category is complete. */
-static const welcome_settings_category_t g_settings_categories[] = {
-    {"DISPLAY", "Choose a mode on the active display output.", SETTINGS_PAGE_DISPLAY},
-    {"MULTI DISPLAY", "Arrange screens, select a primary output and handle hotplug.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"RESOLUTION RATE", "Inspect and apply supported resolution and refresh choices.", SETTINGS_PAGE_DISPLAY},
-    {"FONTS", "Install and select fonts, families and rendering preferences.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"THEME", "Choose the window style: Fluent 2, Windows 11, 10 or 7.", SETTINGS_PAGE_THEME},
-    {"WALLPAPER", "Choose a built-in background; custom image import is unavailable.", SETTINGS_PAGE_WALLPAPER},
-    {"COLOR", "Choose a desktop accent color. Light and dark modes are unavailable.", SETTINGS_PAGE_COLOR},
-    {"WINDOW BEHAVIOR", "Switch workspaces and move windows.", SETTINGS_PAGE_DESKTOP},
-    {"TASKBAR", "Control dock visibility and automatic hiding.", SETTINGS_PAGE_DOCK},
-    {"NOTIFICATIONS", "Review notification history in Notification Center; app posting rights are managed under app permissions.", SETTINGS_PAGE_APPS},
-    {"CLIPBOARD", "Clear selections and check the service; history and retention are unavailable.", SETTINGS_PAGE_APPS},
-    {"AUDIO", "Set master volume and test the available output device.", SETTINGS_PAGE_AUDIO},
-    {"NETWORK", "Manage selected app network permissions; connection setup is unavailable.", SETTINGS_PAGE_APPS},
-    {"WI FI", "Scan for wireless networks, manage credentials and connect.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"ETHERNET", "View wired link, address and route settings.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"BLUETOOTH", "Pair Bluetooth devices and manage their permissions.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"VPN", "Configure VPN connections and protect stored credentials.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"PROXY", "Set system proxy endpoints and app policy.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"DNS", "Configure resolver addresses, search domains and policy.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"FIREWALL", "Review and change system traffic rules.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"ACCOUNT PERMISSIONS", "Review app permissions; user accounts and roles are unavailable.", SETTINGS_PAGE_APPS},
-    {"MOUSE", "Pointer speed (M), acceleration (A), scroll (S), primary button (B), double-click (D), style (T), cursor size (C).", SETTINGS_PAGE_DESKTOP},
-    {"KEYBOARD", "Choose US or Dvorak and key repeat; device settings are unavailable.", SETTINGS_PAGE_DESKTOP},
-    {"TOUCHPAD", "Configure touchpad gestures, speed, click and palm rejection.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"TOUCHSCREEN", "Calibrate touch input and configure orientation.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"STYLUS", "Configure pen buttons, pressure, tilt and palm rejection.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"INPUT METHOD", "Choose input methods, dictionaries and candidate behavior.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"LANGUAGE REGION", "Choose interface language, locale and regional formats.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"DATE TIME", "Choose 12 or 24 hour UTC display; time zones and clock sync are unavailable.", SETTINGS_PAGE_DATE_TIME},
-    {"ON-SCREEN KEYBOARD", "Configure the system keyboard shown on screen.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"POWER", "Choose system power policy and device power behavior.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"BATTERY", "View battery charge, capacity, health and charging state.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"SLEEP", "Configure sleep behavior, wake sources and session restore.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"STORAGE", "View /data and /ext capacity; cleanup and folder use are unavailable.", SETTINGS_PAGE_STORAGE},
-    {"PRINTER SCANNER", "Review app print permission; device setup and scanning are unavailable.", SETTINGS_PAGE_APPS},
-    {"EXTERNAL DEVICES", "View connected devices and safe-removal controls.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"DRIVERS", "View and start or stop drivers; matching and device details are unavailable.", SETTINGS_PAGE_DRIVERS},
-    {"APP INSTALL REMOVE", "Developer sideload from the fixed /data/system/sideload.osbin path. Publisher authenticity is not verified.", SETTINGS_PAGE_SIDELOAD},
-    {"DEFAULT APPS", "Choose a registered application for each supported data type.", SETTINGS_PAGE_DEFAULT_APPS},
-    {"FILE ASSOCIATIONS", "Choose the default open handler for supported file types.", SETTINGS_PAGE_DEFAULT_APPS},
-    {"STARTUP APPS", "Review and manage applications launched at sign-in.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"BACKGROUND APPS", "Review running apps and manage their background activity.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"SYSTEM UPDATES", "Review, install, verify and roll back system updates.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"ACCESSIBILITY", "Change cursor size; screen reader and display aids are unavailable.", SETTINGS_PAGE_DESKTOP},
-    {"SYSTEM BACKUP", "Choose backup targets and verify saved user data.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"SYSTEM RECOVERY", "Manage restore points and recovery after boot failure.", SETTINGS_PAGE_UNIMPLEMENTED},
-    {"SYSTEM HARDWARE INFO", "Show ABI, architecture, CPU cores, RAM and framebuffer; product release and CPU model are unavailable.", SETTINGS_PAGE_SYSTEM_INFO},
-    {"SESSION PASSWORD", "Change the session lock password through the secure lock screen.", SETTINGS_PAGE_SESSION_PASSWORD},
-    {"WINDOW SNAPPING", "Adjust window edge capture and release distance.", SETTINGS_PAGE_WINDOW_BEHAVIOR},
-    {"GLOBAL SHORTCUTS", "Configure desktop and window shortcuts. The lock shortcut is reserved.", SETTINGS_PAGE_SHORTCUTS},
-};
-
-#define SETTINGS_CATEGORY_COUNT \
-    ((uint32_t)(sizeof(g_settings_categories) / \
-                sizeof(g_settings_categories[0])))
 
 #define OS_APP_CATALOG_ENTRY(id_value, app_id_value, display_name_value, \
                              module_tag_value, image_path_value, \
@@ -421,6 +337,14 @@ struct welcome_app {
     uint32_t settings_selected_category;
     int settings_category_directory;
     int settings_category_controls;
+    int settings_compact_ui;
+    int settings_modern_ui;
+    int settings_pane;
+    int settings_search_active;
+    uint32_t settings_nav_scroll;
+    uint32_t settings_content_scroll;
+    uint32_t settings_search_selected;
+    char settings_search[64];
     uint32_t shortcut_slot;
     uint32_t handler_type;
     uint64_t handler_entry_id;
@@ -565,6 +489,7 @@ static int welcome_settings_clipboard_roundtrip_test(welcome_app_t *app);
 static int welcome_settings_receive_external_clipboard(welcome_app_t *app);
 static void welcome_present(welcome_app_t *app);
 static void welcome_text_input_send_state(welcome_app_t *app, int enabled);
+static char welcome_key_character(uint32_t key, int shifted, int caps);
 
 static int welcome_time_format_request(welcome_app_t *app,
                                        uint32_t operation,
@@ -5476,29 +5401,32 @@ static int welcome_keyboard_repeat_request(welcome_app_t *app,
     return 0;
 }
 
-static int welcome_keyboard_repeat_advance(welcome_app_t *app) {
-    uint32_t rate_hz;
-    uint32_t delay_ms;
-    if (app->keyboard_repeat_rate_hz ==
-            OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_RATE_HZ &&
-        app->keyboard_repeat_delay_ms ==
-            OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_DELAY_MS) {
-        rate_hz = 40U;
-        delay_ms = 250U;
-    } else if (app->keyboard_repeat_rate_hz == 40U &&
-               app->keyboard_repeat_delay_ms == 250U) {
-        rate_hz = 15U;
-        delay_ms = 800U;
-    } else if (app->keyboard_repeat_rate_hz == 15U &&
-               app->keyboard_repeat_delay_ms == 800U) {
-        rate_hz = 0U;
-        delay_ms = OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_DELAY_MS;
-    } else {
-        rate_hz = OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_RATE_HZ;
-        delay_ms = OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_DELAY_MS;
+static int welcome_keyboard_repeat_step(welcome_app_t *app, int direction) {
+    static const uint32_t rates[] = {
+        OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_RATE_HZ, 40U, 15U, 0U,
+    };
+    static const uint32_t delays[] = {
+        OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_DELAY_MS, 250U, 800U,
+        OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_DELAY_MS,
+    };
+    size_t count = sizeof(rates) / sizeof(rates[0]);
+    size_t selected = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (app->keyboard_repeat_rate_hz == rates[i] &&
+            app->keyboard_repeat_delay_ms == delays[i]) {
+            selected = i;
+            break;
+        }
     }
+    size_t next = direction < 0
+        ? (selected + count - 1U) % count : (selected + 1U) % count;
+    if (direction == 0) next = 0;
     return welcome_keyboard_repeat_request(
-        app, OS_DESKTOP_OP_SET_KEYBOARD_REPEAT, rate_hz, delay_ms);
+        app, OS_DESKTOP_OP_SET_KEYBOARD_REPEAT, rates[next], delays[next]);
+}
+
+static int welcome_keyboard_repeat_advance(welcome_app_t *app) {
+    return welcome_keyboard_repeat_step(app, 1);
 }
 
 static int welcome_pointer_speed_request(welcome_app_t *app,
@@ -5533,17 +5461,24 @@ static int welcome_pointer_speed_request(welcome_app_t *app,
     return 0;
 }
 
-static int welcome_pointer_speed_advance(welcome_app_t *app) {
+static int welcome_pointer_speed_step(welcome_app_t *app, int direction) {
     static const uint32_t levels[] = {50U, 75U, 100U, 125U, 150U, 200U};
-    size_t next = 0;
-    for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+    size_t count = sizeof(levels) / sizeof(levels[0]);
+    size_t selected = 0;
+    for (size_t i = 0; i < count; ++i) {
         if (app && app->pointer_speed_percent == levels[i]) {
-            next = (i + 1U) % (sizeof(levels) / sizeof(levels[0]));
+            selected = i;
             break;
         }
     }
+    size_t next = direction < 0
+        ? (selected + count - 1U) % count : (selected + 1U) % count;
     return welcome_pointer_speed_request(
         app, OS_DESKTOP_OP_SET_POINTER_SPEED, levels[next]);
+}
+
+static int welcome_pointer_speed_advance(welcome_app_t *app) {
+    return welcome_pointer_speed_step(app, 1);
 }
 
 static int welcome_cursor_size_request(welcome_app_t *app,
@@ -5578,17 +5513,24 @@ static int welcome_cursor_size_request(welcome_app_t *app,
     return 0;
 }
 
-static int welcome_cursor_size_advance(welcome_app_t *app) {
+static int welcome_cursor_size_step(welcome_app_t *app, int direction) {
     static const uint32_t levels[] = {100U, 150U, 200U, 300U};
-    size_t next = 0;
-    for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+    size_t count = sizeof(levels) / sizeof(levels[0]);
+    size_t selected = 0;
+    for (size_t i = 0; i < count; ++i) {
         if (app && app->cursor_size_percent == levels[i]) {
-            next = (i + 1U) % (sizeof(levels) / sizeof(levels[0]));
+            selected = i;
             break;
         }
     }
+    size_t next = direction < 0
+        ? (selected + count - 1U) % count : (selected + 1U) % count;
     return welcome_cursor_size_request(
         app, OS_DESKTOP_OP_SET_CURSOR_SIZE, levels[next]);
+}
+
+static int welcome_cursor_size_advance(welcome_app_t *app) {
+    return welcome_cursor_size_step(app, 1);
 }
 
 static const uint32_t welcome_pointer_double_click_levels[] = {
@@ -5705,17 +5647,24 @@ static int welcome_pointer_extra_request(welcome_app_t *app,
     return 0;
 }
 
-static int welcome_pointer_scroll_advance(welcome_app_t *app) {
+static int welcome_pointer_scroll_step(welcome_app_t *app, int direction) {
     static const uint32_t levels[] = {50U, 75U, 100U, 125U, 150U, 200U};
-    size_t next = 0;
-    for (size_t i = 0; i < sizeof(levels) / sizeof(levels[0]); ++i) {
+    size_t count = sizeof(levels) / sizeof(levels[0]);
+    size_t selected = 0;
+    for (size_t i = 0; i < count; ++i) {
         if (app && app->pointer_scroll_speed_percent == levels[i]) {
-            next = (i + 1U) % (sizeof(levels) / sizeof(levels[0]));
+            selected = i;
             break;
         }
     }
+    size_t next = direction < 0
+        ? (selected + count - 1U) % count : (selected + 1U) % count;
     return welcome_pointer_extra_request(
         app, OS_DESKTOP_OP_SET_SCROLL_SPEED, levels[next]);
+}
+
+static int welcome_pointer_scroll_advance(welcome_app_t *app) {
+    return welcome_pointer_scroll_step(app, 1);
 }
 
 static int welcome_pointer_primary_toggle(welcome_app_t *app) {
@@ -5727,29 +5676,42 @@ static int welcome_pointer_primary_toggle(welcome_app_t *app) {
         app, OS_DESKTOP_OP_SET_PRIMARY_BUTTON, next);
 }
 
-static int welcome_pointer_double_click_advance(welcome_app_t *app) {
-    size_t next = 0;
-    for (size_t i = 0; i <
-         sizeof(welcome_pointer_double_click_levels) /
-             sizeof(welcome_pointer_double_click_levels[0]); ++i) {
+static int welcome_pointer_double_click_step(welcome_app_t *app,
+                                              int direction) {
+    size_t count = sizeof(welcome_pointer_double_click_levels) /
+                   sizeof(welcome_pointer_double_click_levels[0]);
+    size_t selected = 0;
+    for (size_t i = 0; i < count; ++i) {
         if (app && app->pointer_double_click_ms ==
                     welcome_pointer_double_click_levels[i]) {
-            next = (i + 1U) %
-                (sizeof(welcome_pointer_double_click_levels) /
-                 sizeof(welcome_pointer_double_click_levels[0]));
+            selected = i;
             break;
         }
     }
+    size_t next = direction < 0
+        ? (selected + count - 1U) % count : (selected + 1U) % count;
     return welcome_pointer_extra_request(
         app, OS_DESKTOP_OP_SET_DOUBLE_CLICK_TIME,
         welcome_pointer_double_click_levels[next]);
 }
 
-static int welcome_pointer_style_advance(welcome_app_t *app) {
-    uint32_t next = app
-        ? (app->pointer_style + 1U) % OS_DESKTOP_POINTER_STYLE_COUNT : 0U;
+static int welcome_pointer_double_click_advance(welcome_app_t *app) {
+    return welcome_pointer_double_click_step(app, 1);
+}
+
+static int welcome_pointer_style_step(welcome_app_t *app, int direction) {
+    uint32_t current = app && app->pointer_style <
+        OS_DESKTOP_POINTER_STYLE_COUNT ? app->pointer_style : 0U;
+    uint32_t next = direction < 0
+        ? (current + OS_DESKTOP_POINTER_STYLE_COUNT - 1U) %
+              OS_DESKTOP_POINTER_STYLE_COUNT
+        : (current + 1U) % OS_DESKTOP_POINTER_STYLE_COUNT;
     return welcome_pointer_extra_request(
         app, OS_DESKTOP_OP_SET_POINTER_STYLE, next);
+}
+
+static int welcome_pointer_style_advance(welcome_app_t *app) {
+    return welcome_pointer_style_step(app, 1);
 }
 
 static int welcome_pointer_acceleration_toggle(welcome_app_t *app) {
@@ -6974,6 +6936,729 @@ static int welcome_settings_clear_clipboard(welcome_app_t *app) {
     return 0;
 }
 
+/* ------------------------------------------------ modern Settings shell */
+
+static void welcome_settings_modern_fill_view(welcome_app_t *app,
+                                              os_settings_modern_view_t *view) {
+    static char hash_text[65];
+    static char shortcut_key_text[24];
+    if (!app || !view) return;
+    memset(view, 0, sizeof(*view));
+    view->width = app->width;
+    view->height = app->height;
+    view->dark = (app->dwm_dark_known && !app->dwm_dark) ? 0 : 1;
+    view->accent_id = app->desktop_accent_known ? app->desktop_accent
+                                                : OS_DESKTOP_ACCENT_BLUE;
+    view->selected_category = app->settings_selected_category;
+    if (view->selected_category >= SETTINGS_CATEGORY_COUNT)
+        view->selected_category = 0;
+    view->pane = app->settings_pane;
+    view->nav_scroll = app->settings_nav_scroll;
+    view->content_scroll = app->settings_content_scroll;
+    view->search_active = app->settings_search_active;
+    view->search_query = app->settings_search;
+    view->search_selected = app->settings_search_selected;
+    view->status = app->desktop_status;
+    view->theme_known = app->dwm_theme_known;
+    view->theme = app->dwm_theme;
+    view->dwm_dark_known = app->dwm_dark_known;
+    view->dwm_dark = app->dwm_dark;
+    view->accent_known = app->desktop_accent_known;
+    view->accent = app->desktop_accent;
+    view->wallpaper_known = 1;
+    view->wallpaper = app->wallpaper_id;
+    view->wallpaper_custom = app->wallpaper_custom;
+    view->dock_visibility_known = app->dock_visibility_known;
+    view->dock_visible = app->dock_visible;
+    view->dock_auto_hide_known = app->dock_auto_hide_known;
+    view->dock_auto_hide = app->dock_auto_hide;
+    view->audio_volume_known = app->audio_volume_known;
+    view->audio_volume = app->audio_volume;
+    view->audio_state_known = app->audio_state_known &&
+        app->audio_output_format != 0;
+    view->display_known = app->display_mode_known;
+    view->display_mode_count = app->display_mode_count;
+    view->display_current_index = app->display_current_mode_index;
+    view->display_selected_index = app->display_selected_mode_index;
+    view->display_mode_width = app->display_mode_width;
+    view->display_mode_height = app->display_mode_height;
+    view->display_mode_refresh_millihz = app->display_mode_refresh_millihz;
+    view->pointer_known = 1;
+    view->pointer_acceleration_known = app->pointer_acceleration_known;
+    view->pointer_speed_percent = app->pointer_speed_percent;
+    view->pointer_scroll_speed_percent = app->pointer_scroll_speed_percent;
+    view->pointer_primary_button = app->pointer_primary_button;
+    view->pointer_double_click_ms = app->pointer_double_click_ms;
+    view->pointer_style = app->pointer_style;
+    view->pointer_acceleration = app->pointer_acceleration;
+    view->cursor_size_percent = app->cursor_size_percent;
+    view->keyboard_layout = app->keyboard_layout;
+    view->keyboard_repeat_rate_hz = app->keyboard_repeat_rate_hz;
+    view->keyboard_repeat_delay_ms = app->keyboard_repeat_delay_ms;
+    view->time_format_known = app->time_format_known;
+    view->time_format = app->time_format;
+    view->window_snap_known = app->window_snap_known;
+    view->window_snap_distance = app->window_snap_distance;
+    view->active_workspace = app->active_workspace;
+    view->workspace_count = OS_DESKTOP_WORKSPACE_COUNT_V1;
+    view->desktop_target_count = app->desktop_target_count;
+    view->desktop_selection_index = app->desktop_selection_index;
+    view->desktop_target_title = app->desktop_target_title;
+    view->desktop_target_workspace = app->desktop_target_workspace;
+    view->has_desktop_target = app->desktop_target_window != 0;
+    view->storage_data_known =
+        app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_DATA].available;
+    view->storage_data_total =
+        app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_DATA].total_bytes;
+    view->storage_data_available =
+        app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_DATA].available_bytes;
+    view->storage_ext_known =
+        app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_EXT].available;
+    view->storage_ext_total =
+        app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_EXT].total_bytes;
+    view->storage_ext_available =
+        app->storage_volumes[OS_DESKTOP_STORAGE_VOLUME_EXT].available_bytes;
+    view->info_memory_known = app->system_info.memory_available;
+    view->info_total_memory = app->system_info.total_memory_bytes;
+    view->info_available_memory = app->system_info.available_memory_bytes;
+    view->info_display_known = app->system_info.display_available;
+    view->info_display_width = app->system_info.display_width;
+    view->info_display_height = app->system_info.display_height;
+    view->info_abi_known = app->system_info.abi_available;
+    view->info_abi_major = app->system_info.kernel_abi_major;
+    view->info_abi_minor = app->system_info.kernel_abi_minor;
+    view->info_architecture = app->system_info.architecture;
+    view->info_arch_name = app->system_info.architecture ==
+            OS_LINUX_SYSTEM_ARCH_X86_64 ? "x86_64"
+        : app->system_info.architecture == OS_LINUX_SYSTEM_ARCH_AARCH64
+            ? "aarch64" : "Unavailable";
+    view->info_online_cpus = app->system_info.online_cpu_count;
+    view->session_lock_known = app->session_lock_known;
+    view->session_lock_state = app->session_lock_state;
+    uint32_t driver_count = app->driver_count;
+    if (driver_count > OS_SETTINGS_MAX_DRIVERS)
+        driver_count = OS_SETTINGS_MAX_DRIVERS;
+    view->driver_count = driver_count;
+    view->driver_selected = app->driver_selected;
+    for (uint32_t i = 0; i < driver_count; ++i) {
+        view->driver_items[i].title = app->driver_names[i];
+        view->driver_items[i].detail =
+            (app->driver_state_flags[i] & OS_DRIVER_MANAGER_ENTRY_RUNNING)
+                ? "Running" : "Stopped";
+        view->driver_items[i].selected = i == app->driver_selected;
+    }
+    uint32_t app_count = app->settings_app_count;
+    if (app_count > OS_BUILTIN_APP_COUNT) app_count = OS_BUILTIN_APP_COUNT;
+    if (app_count > OS_SETTINGS_MAX_APPS) app_count = OS_SETTINGS_MAX_APPS;
+    view->app_count = app_count;
+    view->app_selected = app->selected_app_index;
+    for (uint32_t i = 0; i < app_count; ++i) {
+        view->app_items[i].title = g_builtin_apps[i].display_name;
+        view->app_items[i].detail = g_builtin_apps[i].application_id;
+        view->app_items[i].selected = i == app->selected_app_index;
+    }
+    if (app->selected_app_index < app->settings_app_count) {
+        view->permission_declared =
+            app->settings_app_network_declared[app->selected_app_index];
+        view->permission_granted =
+            app->settings_app_network_granted[app->selected_app_index];
+    }
+    view->clipboard_ready = app->control_device != NULL;
+    view->clipboard_selection = app->control_selection_available;
+    view->clipboard_primary = app->control_primary_selection_available;
+    view->sideload_ready = app->sideload_ready;
+    view->sideload_installed = app->sideload_installed;
+    view->sideload_confirm_pending = app->sideload_confirm_pending;
+    view->sideload_remove_pending = app->installed_remove_pending;
+    view->sideload_name = app->sideload_display_name;
+    view->sideload_application_id = app->sideload_application_id;
+    view->sideload_elf_size = app->sideload_elf_size;
+    static const char hex_digits[] = "0123456789abcdef";
+    for (uint32_t i = 0; i < 32U; ++i) {
+        hash_text[i * 2U] = hex_digits[(app->sideload_elf_sha256[i] >> 4) & 15U];
+        hash_text[i * 2U + 1U] = hex_digits[app->sideload_elf_sha256[i] & 15U];
+    }
+    hash_text[64] = '\0';
+    view->sideload_sha256 = hash_text;
+    uint32_t installed_count = app->installed_app_count;
+    if (installed_count > OS_SETTINGS_MAX_INSTALLED)
+        installed_count = OS_SETTINGS_MAX_INSTALLED;
+    view->installed_count = installed_count;
+    view->installed_selected = app->installed_selected;
+    for (uint32_t i = 0; i < installed_count; ++i) {
+        view->installed_items[i].title = app->installed_application_ids[i];
+        view->installed_items[i].detail = "Installed developer application";
+        view->installed_items[i].selected = i == app->installed_selected;
+    }
+    view->handler_known = app->handler_known;
+    view->handler_type = app->handler_type;
+    const os_builtin_app_entry_v1_t *handler = desktop_handler_by_id(
+        g_builtin_apps, OS_BUILTIN_APP_COUNT, app->handler_type,
+        app->handler_entry_id, NULL);
+    view->handler_app_name = handler ? handler->display_name : "";
+    view->shortcut_known = app->shortcut_known;
+    view->shortcut_slot = app->shortcut_slot;
+    view->shortcut_key = app->shortcut_key;
+    view->shortcut_modifiers = app->shortcut_modifiers;
+    view->shortcut_locked = app->shortcut_slot == DESKTOP_SHORTCUT_LOCK_SLOT;
+    view->shortcut_action_name =
+        welcome_shortcut_action_name(app->shortcut_slot);
+    view->shortcut_key_name = welcome_shortcut_key_name(app->shortcut_key,
+        shortcut_key_text, sizeof(shortcut_key_text));
+}
+
+static void welcome_settings_modern_ensure_visible(welcome_app_t *app) {
+    if (!app || !app->settings_modern_ui) return;
+    os_settings_modern_view_t view;
+    welcome_settings_modern_fill_view(app, &view);
+    app->settings_nav_scroll = os_settings_nav_scroll_for_selection(
+        &view, app->settings_nav_scroll);
+}
+
+static void welcome_settings_modern_paint(welcome_app_t *app) {
+    if (!app || !app->settings_modern_ui || !app->buffer ||
+        !app->buffer->pixels)
+        return;
+    os_settings_modern_view_t view;
+    welcome_settings_modern_fill_view(app, &view);
+    os_settings_modern_render(&view, app->buffer->pixels);
+}
+
+static void welcome_settings_modern_show(welcome_app_t *app,
+                                         uint32_t category) {
+    if (!app || !app->settings_modern_ui) return;
+    if (category >= SETTINGS_CATEGORY_COUNT) category = 0;
+    app->settings_selected_category = category;
+    app->settings_content_scroll = 0;
+    welcome_settings_category_open(app);
+    if (app->settings_page != SETTINGS_PAGE_UNIMPLEMENTED)
+        (void)welcome_settings_page_refresh(app);
+    if (app->settings_page == SETTINGS_PAGE_WINDOW_BEHAVIOR) {
+        (void)welcome_session_refresh(app, 0);
+        (void)welcome_workspace_request(
+            app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
+    }
+    welcome_settings_modern_ensure_visible(app);
+}
+
+static void welcome_settings_modern_open(welcome_app_t *app,
+                                         uint32_t category) {
+    if (!app || !app->settings_modern_ui) return;
+    app->settings_pane = 1;
+    app->settings_search_active = 0;
+    app->settings_search[0] = '\0';
+    app->settings_search_selected = 0;
+    welcome_settings_modern_show(app, category);
+}
+
+static void welcome_settings_modern_start(welcome_app_t *app) {
+    if (!app || !app->settings_modern_ui) return;
+    app->settings_pane = 0;
+    app->settings_nav_scroll = 0;
+    app->settings_content_scroll = 0;
+    app->settings_search_active = 0;
+    app->settings_search[0] = '\0';
+    app->settings_search_selected = 0;
+    welcome_settings_modern_show(app, 0);
+}
+
+static uint32_t welcome_settings_permission_capability(int32_t permission) {
+    switch (permission) {
+    case OS_SETTINGS_PERM_NETWORK_CONNECT:
+        return OS_APP_CAPABILITY_NETWORK_CONNECT;
+    case OS_SETTINGS_PERM_NETWORK_LISTEN:
+        return OS_APP_CAPABILITY_NETWORK_LISTEN;
+    case OS_SETTINGS_PERM_PRINTER:
+        return OS_APP_CAPABILITY_PRINTER_SUBMIT;
+    case OS_SETTINGS_PERM_NOTIFICATION:
+        return OS_APP_CAPABILITY_NOTIFICATION_SEND;
+    default:
+        return 0;
+    }
+}
+
+static void welcome_settings_modern_command(welcome_app_t *app,
+                                            uint32_t command, int32_t arg) {
+    if (!app || !app->settings_modern_ui) return;
+    switch (command) {
+    case OS_SETTINGS_CMD_SELECT_CATEGORY:
+        welcome_settings_modern_open(app, (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_SEARCH_FOCUS:
+        app->settings_search_active = 1;
+        break;
+    case OS_SETTINGS_CMD_SEARCH_CLEAR:
+        app->settings_search[0] = '\0';
+        app->settings_search_selected = 0;
+        app->settings_nav_scroll = 0;
+        app->settings_search_active = 1;
+        welcome_settings_modern_ensure_visible(app);
+        break;
+    case OS_SETTINGS_CMD_BACK:
+        app->settings_pane = 0;
+        app->settings_content_scroll = 0;
+        app->settings_search_active = 0;
+        welcome_settings_modern_ensure_visible(app);
+        break;
+    case OS_SETTINGS_CMD_THEME_SET:
+        (void)welcome_dwm_theme_request(app, OS_DESKTOP_OP_SET_DWM_THEME,
+                                        (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_DARK_SET:
+        (void)welcome_dwm_dark_request(app, OS_DESKTOP_OP_SET_DWM_DARK, arg);
+        break;
+    case OS_SETTINGS_CMD_ACCENT_SET:
+        (void)welcome_accent_request(app, OS_DESKTOP_OP_SET_ACCENT,
+                                     (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_WALLPAPER_SET:
+        (void)welcome_wallpaper_request(app, OS_DESKTOP_OP_SET_WALLPAPER,
+                                        (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_DOCK_VISIBLE_SET:
+        (void)welcome_dock_visibility_request(
+            app, OS_DESKTOP_OP_SET_DOCK_VISIBILITY, (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_DOCK_AUTO_HIDE_SET:
+        (void)welcome_dock_auto_hide_request(
+            app, OS_DESKTOP_OP_SET_DOCK_AUTO_HIDE, (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_AUDIO_VOLUME_STEP:
+        (void)welcome_audio_volume_adjust(app, arg < 0 ? -1 : 1);
+        break;
+    case OS_SETTINGS_CMD_AUDIO_TEST:
+        (void)welcome_audio_test_output(app);
+        break;
+    case OS_SETTINGS_CMD_DISPLAY_STEP:
+        (void)welcome_display_mode_select(app, arg < 0 ? -1 : 1);
+        break;
+    case OS_SETTINGS_CMD_DISPLAY_APPLY:
+        (void)welcome_display_mode_apply(app);
+        break;
+    case OS_SETTINGS_CMD_POINTER_SPEED_STEP:
+        (void)welcome_pointer_speed_step(app, arg < 0 ? -1 : 1);
+        break;
+    case OS_SETTINGS_CMD_POINTER_ACCEL_SET:
+        (void)welcome_pointer_extra_request(app,
+            OS_DESKTOP_OP_SET_POINTER_ACCELERATION,
+            arg ? OS_DESKTOP_POINTER_ACCELERATION_ON
+                : OS_DESKTOP_POINTER_ACCELERATION_OFF);
+        break;
+    case OS_SETTINGS_CMD_POINTER_SCROLL_STEP:
+        (void)welcome_pointer_scroll_step(app, arg < 0 ? -1 : 1);
+        break;
+    case OS_SETTINGS_CMD_POINTER_PRIMARY_SET:
+        (void)welcome_pointer_extra_request(
+            app, OS_DESKTOP_OP_SET_PRIMARY_BUTTON,
+            arg ? OS_DESKTOP_POINTER_PRIMARY_RIGHT
+                : OS_DESKTOP_POINTER_PRIMARY_LEFT);
+        break;
+    case OS_SETTINGS_CMD_POINTER_DOUBLE_STEP:
+        (void)welcome_pointer_double_click_step(app, arg < 0 ? -1 : 1);
+        break;
+    case OS_SETTINGS_CMD_POINTER_STYLE_SET:
+        (void)welcome_pointer_extra_request(
+            app, OS_DESKTOP_OP_SET_POINTER_STYLE, (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_CURSOR_SIZE_STEP:
+        (void)welcome_cursor_size_step(app, arg < 0 ? -1 : 1);
+        break;
+    case OS_SETTINGS_CMD_KEYBOARD_LAYOUT_SET:
+        (void)welcome_keyboard_layout_request(
+            app, OS_DESKTOP_OP_SET_KEYBOARD_LAYOUT, (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_KEYBOARD_REPEAT_STEP:
+        (void)welcome_keyboard_repeat_step(app, arg < 0 ? -1 : arg > 0 ? 1 : 0);
+        break;
+    case OS_SETTINGS_CMD_TIME_FORMAT_SET:
+        (void)welcome_time_format_request(
+            app, OS_DESKTOP_OP_SET_TIME_FORMAT, (uint32_t)arg);
+        break;
+    case OS_SETTINGS_CMD_WINDOW_SNAP_STEP:
+        welcome_window_snap_step(app, arg < 0 ? -1 : arg > 0 ? 1 : 0);
+        break;
+    case OS_SETTINGS_CMD_WORKSPACE_STEP:
+        (void)welcome_workspace_request(
+            app, OS_DESKTOP_OP_SWITCH_WORKSPACE, arg < 0 ? -1 : 1, 0);
+        break;
+    case OS_SETTINGS_CMD_WINDOW_STEP:
+        if (app->desktop_target_count) {
+            uint32_t count = app->desktop_target_count;
+            app->desktop_selection_index = arg < 0
+                ? (app->desktop_selection_index + count - 1U) % count
+                : (app->desktop_selection_index + 1U) % count;
+            (void)welcome_session_refresh(app, 0);
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "WINDOW SELECTED");
+        } else {
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "NO WINDOW AVAILABLE");
+        }
+        break;
+    case OS_SETTINGS_CMD_WINDOW_MOVE:
+        if (app->desktop_target_window)
+            (void)welcome_workspace_request(app,
+                OS_DESKTOP_OP_MOVE_WINDOW_TO_NEXT_WORKSPACE, 0,
+                app->desktop_target_window);
+        else
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "NO WINDOW SELECTED");
+        break;
+    case OS_SETTINGS_CMD_STORAGE_REFRESH:
+        (void)welcome_settings_storage_refresh(app);
+        break;
+    case OS_SETTINGS_CMD_SYSTEM_INFO_REFRESH:
+        (void)welcome_settings_system_info_refresh(app);
+        break;
+    case OS_SETTINGS_CMD_DRIVER_SELECT:
+        if (app->driver_count) {
+            app->driver_selected = (uint32_t)arg % app->driver_count;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "DRIVER SELECTED");
+        }
+        break;
+    case OS_SETTINGS_CMD_DRIVER_START:
+        (void)welcome_driver_lifecycle(app, OS_DRIVER_MANAGER_OP_START);
+        break;
+    case OS_SETTINGS_CMD_DRIVER_STOP:
+        (void)welcome_driver_lifecycle(app, OS_DRIVER_MANAGER_OP_STOP);
+        break;
+    case OS_SETTINGS_CMD_DRIVER_REFRESH:
+        (void)welcome_driver_refresh(app);
+        break;
+    case OS_SETTINGS_CMD_APP_SELECT:
+        if (app->settings_app_count) {
+            app->selected_app_index = (uint32_t)arg %
+                app->settings_app_count;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "APP SELECTED");
+        }
+        break;
+    case OS_SETTINGS_CMD_PERMISSION_TOGGLE: {
+        uint32_t capability = welcome_settings_permission_capability(arg);
+        if (capability &&
+            app->selected_app_index < app->settings_app_count)
+            (void)welcome_settings_permission_toggle(app, capability);
+        break;
+    }
+    case OS_SETTINGS_CMD_APP_REFRESH:
+        (void)welcome_settings_catalog_refresh(app);
+        (void)welcome_settings_last_app_refresh(app);
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "APP LIST REFRESHED");
+        break;
+    case OS_SETTINGS_CMD_CLIPBOARD_CLEAR:
+        (void)welcome_settings_clear_clipboard(app);
+        break;
+    case OS_SETTINGS_CMD_CLIPBOARD_TEST:
+        app->control_test_requested = 1;
+        snprintf(app->desktop_status, sizeof(app->desktop_status),
+                 "CLIPBOARD TEST QUEUED");
+        break;
+    case OS_SETTINGS_CMD_SIDELOAD_INSTALL:
+        welcome_settings_sideload_install_action(app);
+        break;
+    case OS_SETTINGS_CMD_SIDELOAD_SELECT:
+        app->sideload_confirm_pending = 0;
+        app->installed_remove_pending = 0;
+        if (app->installed_app_count) {
+            app->installed_selected = (uint32_t)arg %
+                app->installed_app_count;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "INSTALLED APP SELECTED");
+        }
+        break;
+    case OS_SETTINGS_CMD_SIDELOAD_LAUNCH:
+        (void)welcome_settings_sideload_launch(app);
+        break;
+    case OS_SETTINGS_CMD_SIDELOAD_REMOVE:
+        welcome_settings_sideload_remove_action(app);
+        break;
+    case OS_SETTINGS_CMD_HANDLER_TYPE_STEP:
+        welcome_handler_control(app, arg < 0 ? 4U : 5U);
+        break;
+    case OS_SETTINGS_CMD_HANDLER_APP_STEP:
+        welcome_handler_control(app, arg < 0 ? 0U : 1U);
+        break;
+    case OS_SETTINGS_CMD_HANDLER_APPLY:
+        welcome_handler_control(app, 2U);
+        break;
+    case OS_SETTINGS_CMD_HANDLER_RESET:
+        welcome_handler_control(app, 3U);
+        break;
+    case OS_SETTINGS_CMD_SHORTCUT_SLOT_STEP:
+        welcome_shortcut_control(app, arg < 0 ? 0U : 1U);
+        break;
+    case OS_SETTINGS_CMD_SHORTCUT_KEY_STEP:
+        welcome_shortcut_control(app, arg < 0 ? 2U : 3U);
+        break;
+    case OS_SETTINGS_CMD_SHORTCUT_MODIFIER:
+        if (arg >= 0 && arg < 4)
+            welcome_shortcut_control(app, 4U + (unsigned)arg);
+        break;
+    case OS_SETTINGS_CMD_SHORTCUT_APPLY:
+        welcome_shortcut_control(app, 8U);
+        break;
+    case OS_SETTINGS_CMD_SHORTCUT_CLEAR:
+        welcome_shortcut_control(app, 9U);
+        break;
+    case OS_SETTINGS_CMD_SHORTCUT_RESET:
+        welcome_shortcut_control(app, 10U);
+        break;
+    case OS_SETTINGS_CMD_SESSION_PASSWORD:
+        if (app->session_lock_known &&
+            (app->session_lock_state == OS_DESKTOP_SESSION_LOCK_PERSISTENT ||
+             app->session_lock_state == OS_DESKTOP_SESSION_LOCK_TEMPORARY))
+            (void)welcome_session_password_request(app, 1);
+        else
+            (void)welcome_session_password_request(app, 0);
+        break;
+    default:
+        break;
+    }
+}
+
+static void welcome_settings_modern_pointer_event(welcome_app_t *app) {
+    if (!app || !app->settings_modern_ui) return;
+    os_settings_modern_view_t view;
+    welcome_settings_modern_fill_view(app, &view);
+    int32_t argument = 0;
+    os_settings_command_t command = os_settings_modern_pointer(&view,
+        app->pointer_x, app->pointer_y, &argument);
+    if (command != OS_SETTINGS_CMD_NONE)
+        welcome_settings_modern_command(app, (uint32_t)command, argument);
+}
+
+static void welcome_settings_modern_highlight(welcome_app_t *app,
+                                              uint32_t category) {
+    if (!app) return;
+    if (category >= SETTINGS_CATEGORY_COUNT) category = 0;
+    if (app->width >= 840U) {
+        welcome_settings_modern_show(app, category);
+    } else {
+        app->settings_selected_category = category;
+        app->settings_pane = 0;
+        welcome_settings_modern_ensure_visible(app);
+    }
+}
+
+static int welcome_settings_modern_key(welcome_app_t *app, uint32_t key) {
+    if (!app || !app->settings_modern_ui) return 0;
+    os_settings_modern_view_t view;
+    welcome_settings_modern_fill_view(app, &view);
+    os_settings_layout_t layout;
+    os_settings_layout(&view, &layout);
+    if (app->settings_search_active) {
+        if (key == 1U) {
+            if (app->settings_search[0]) {
+                app->settings_search[0] = '\0';
+                app->settings_search_selected = 0;
+                app->settings_nav_scroll = 0;
+                welcome_settings_modern_ensure_visible(app);
+            } else {
+                app->settings_search_active = 0;
+            }
+            return 1;
+        }
+        if (key == 14U) {
+            size_t length = strlen(app->settings_search);
+            if (length) {
+                app->settings_search[length - 1U] = '\0';
+                app->settings_search_selected = 0;
+                app->settings_nav_scroll = 0;
+                welcome_settings_modern_ensure_visible(app);
+            }
+            return 1;
+        }
+        if (key == 28U) {
+            if (app->settings_search[0]) {
+                uint8_t results[SETTINGS_CATEGORY_COUNT];
+                uint32_t count = os_settings_search(app->settings_search,
+                    results, SETTINGS_CATEGORY_COUNT);
+                if (count) {
+                    uint32_t selected = app->settings_search_selected;
+                    if (selected >= count) selected = 0;
+                    welcome_settings_modern_open(app, results[selected]);
+                }
+            } else {
+                welcome_settings_modern_open(app,
+                    app->settings_selected_category);
+            }
+            return 1;
+        }
+        if (key == 103U || key == 108U) {
+            if (app->settings_search[0]) {
+                uint8_t results[SETTINGS_CATEGORY_COUNT];
+                uint32_t count = os_settings_search(app->settings_search,
+                    results, SETTINGS_CATEGORY_COUNT);
+                if (count) {
+                    if (key == 103U)
+                        app->settings_search_selected =
+                            app->settings_search_selected
+                                ? app->settings_search_selected - 1U
+                                : count - 1U;
+                    else
+                        app->settings_search_selected =
+                            (app->settings_search_selected + 1U) % count;
+                    welcome_settings_modern_ensure_visible(app);
+                }
+            } else {
+                uint32_t position = os_settings_nav_order_position(
+                    app->settings_selected_category);
+                if (key == 103U)
+                    position = position ? position - 1U
+                                        : OS_SETTINGS_NAV_ORDER_COUNT - 1U;
+                else
+                    position = (position + 1U) % OS_SETTINGS_NAV_ORDER_COUNT;
+                welcome_settings_modern_highlight(app,
+                    g_os_settings_nav_order[position]);
+            }
+            return 1;
+        }
+        if (key == 102U || key == 107U) {
+            if (app->settings_search[0]) {
+                uint8_t results[SETTINGS_CATEGORY_COUNT];
+                uint32_t count = os_settings_search(app->settings_search,
+                    results, SETTINGS_CATEGORY_COUNT);
+                if (count) {
+                    app->settings_search_selected = key == 102U ? 0 : count - 1U;
+                    welcome_settings_modern_ensure_visible(app);
+                }
+            } else {
+                welcome_settings_modern_highlight(app,
+                    g_os_settings_nav_order[key == 102U ? 0
+                        : OS_SETTINGS_NAV_ORDER_COUNT - 1U]);
+            }
+            return 1;
+        }
+        if (!app->control_down && !app->alt_down) {
+            char ch = welcome_key_character(key, app->shift_down,
+                                            app->caps_locked);
+            if (ch >= 32 && ch < 127) {
+                size_t length = strlen(app->settings_search);
+                if (length + 1U < sizeof(app->settings_search)) {
+                    app->settings_search[length] = ch;
+                    app->settings_search[length + 1U] = '\0';
+                    app->settings_search_selected = 0;
+                    app->settings_nav_scroll = 0;
+                    welcome_settings_modern_ensure_visible(app);
+                }
+                return 1;
+            }
+        }
+        return 1;
+    }
+    if (key == 53U || (app->control_down && key == 33U)) {
+        app->settings_search_active = 1;
+        return 1;
+    }
+    if (key == 103U || key == 108U) {
+        uint32_t position = os_settings_nav_order_position(
+            app->settings_selected_category);
+        if (key == 103U)
+            position = position ? position - 1U
+                                : OS_SETTINGS_NAV_ORDER_COUNT - 1U;
+        else
+            position = (position + 1U) % OS_SETTINGS_NAV_ORDER_COUNT;
+        welcome_settings_modern_highlight(app, g_os_settings_nav_order[position]);
+        return 1;
+    }
+    if (key == 102U || key == 107U) {
+        welcome_settings_modern_highlight(app, g_os_settings_nav_order[
+            key == 102U ? 0 : OS_SETTINGS_NAV_ORDER_COUNT - 1U]);
+        return 1;
+    }
+    if (key == 28U) {
+        if (!layout.two_pane && app->settings_pane == 0)
+            welcome_settings_modern_open(app,
+                app->settings_selected_category);
+        else
+            (void)welcome_settings_page_refresh(app);
+        return 1;
+    }
+    if (key == 1U) {
+        if (!layout.two_pane && app->settings_pane == 1) {
+            app->settings_pane = 0;
+            app->settings_content_scroll = 0;
+            app->settings_search_active = 0;
+            welcome_settings_modern_ensure_visible(app);
+        }
+        return 1;
+    }
+    if (key == 104U || key == 109U) {
+        if (!layout.two_pane && app->settings_pane == 0) {
+            uint32_t maximum = os_settings_nav_scroll_max(&view);
+            uint32_t step = layout.list_h > 56 ? (uint32_t)layout.list_h - 56U
+                                               : 56U;
+            uint32_t scroll = app->settings_nav_scroll;
+            if (key == 104U)
+                scroll = scroll > step ? scroll - step : 0;
+            else
+                scroll = scroll + step < maximum ? scroll + step : maximum;
+            app->settings_nav_scroll = scroll;
+        } else if (layout.content_visible) {
+            os_settings_content_layout_t content;
+            os_settings_content_layout(&view, &layout, &content);
+            uint32_t maximum = os_settings_modern_page_scroll_max(&view);
+            uint32_t step = content.body_h > 160
+                ? (uint32_t)content.body_h / 4U : 48U;
+            uint32_t scroll = app->settings_content_scroll;
+            if (key == 104U)
+                scroll = scroll > step ? scroll - step : 0;
+            else
+                scroll = scroll + step < maximum ? scroll + step : maximum;
+            app->settings_content_scroll = scroll;
+        }
+        return 1;
+    }
+    if (!app->control_down && !app->alt_down) {
+        char ch = welcome_key_character(key, app->shift_down,
+                                        app->caps_locked);
+        if (ch >= 32 && ch < 127 && ch != ' ') {
+            app->settings_search_active = 1;
+            app->settings_search[0] = ch;
+            app->settings_search[1] = '\0';
+            app->settings_search_selected = 0;
+            app->settings_nav_scroll = 0;
+            if (!layout.two_pane && app->settings_pane == 1)
+                app->settings_pane = 0;
+            welcome_settings_modern_ensure_visible(app);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static void welcome_settings_modern_wheel(welcome_app_t *app, int direction) {
+    if (!app || !app->settings_modern_ui || direction == 0) return;
+    os_settings_modern_view_t view;
+    welcome_settings_modern_fill_view(app, &view);
+    os_settings_layout_t layout;
+    os_settings_layout(&view, &layout);
+    int32_t pointer_x = app->pointer_x;
+    int32_t pointer_y = app->pointer_y;
+    if (layout.nav_visible && pointer_x >= layout.nav_x &&
+        pointer_x < layout.nav_x + layout.nav_w &&
+        pointer_y >= layout.nav_y &&
+        pointer_y < layout.nav_y + layout.nav_h) {
+        uint32_t maximum = os_settings_nav_scroll_max(&view);
+        int64_t next = (int64_t)app->settings_nav_scroll +
+            (direction > 0 ? 56 : -56);
+        if (next < 0) next = 0;
+        if ((uint64_t)next > maximum) next = maximum;
+        app->settings_nav_scroll = (uint32_t)next;
+        return;
+    }
+    if (layout.content_visible) {
+        uint32_t maximum = os_settings_modern_page_scroll_max(&view);
+        int64_t next = (int64_t)app->settings_content_scroll +
+            (direction > 0 ? 72 : -72);
+        if (next < 0) next = 0;
+        if ((uint64_t)next > maximum) next = maximum;
+        app->settings_content_scroll = (uint32_t)next;
+    }
+}
+
 static uint32_t welcome_scale_x(const welcome_app_t *app, uint32_t x) {
     return (uint32_t)(((uint64_t)x * app->width) / WINDOW_WIDTH);
 }
@@ -7935,6 +8620,10 @@ static void welcome_paint(welcome_app_t *app) {
         printf("Wayland app: light palette active (%s)\n", mode);
         fflush(stdout);
         light_mode_reported = 1;
+    }
+    if (app->settings_mode && app->settings_modern_ui) {
+        welcome_settings_modern_paint(app);
+        return;
     }
     uint32_t settings_list_page =
         welcome_settings_category_list_page(app);
@@ -9797,12 +10486,20 @@ static uint32_t welcome_clamp_dimension(int32_t value, uint32_t fallback,
     return dimension;
 }
 
+static uint32_t welcome_min_width(const welcome_app_t *app) {
+    return app && app->settings_modern_ui ? 640U : WINDOW_MIN_WIDTH;
+}
+
+static uint32_t welcome_min_height(const welcome_app_t *app) {
+    return app && app->settings_modern_ui ? 440U : WINDOW_MIN_HEIGHT;
+}
+
 static int welcome_resize_buffer(welcome_app_t *app, uint32_t width,
                                  uint32_t height) {
     width = welcome_clamp_dimension((int32_t)width, WINDOW_WIDTH,
-                                    WINDOW_MIN_WIDTH, WINDOW_MAX_WIDTH);
+                                    welcome_min_width(app), WINDOW_MAX_WIDTH);
     height = welcome_clamp_dimension((int32_t)height, WINDOW_HEIGHT,
-                                     WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT);
+                                     welcome_min_height(app), WINDOW_MAX_HEIGHT);
     if (app->buffer && app->buffer->width == width &&
         app->buffer->height == height)
         return 0;
@@ -9863,10 +10560,10 @@ static void surface_configure(void *data, struct xdg_surface *surface,
     app->configured = 1;
     uint32_t width = welcome_clamp_dimension(app->configure_width,
         app->width ? app->width : WINDOW_WIDTH,
-        WINDOW_MIN_WIDTH, WINDOW_MAX_WIDTH);
+        welcome_min_width(app), WINDOW_MAX_WIDTH);
     uint32_t height = welcome_clamp_dimension(app->configure_height,
         app->height ? app->height : WINDOW_HEIGHT,
-        WINDOW_MIN_HEIGHT, WINDOW_MAX_HEIGHT);
+        welcome_min_height(app), WINDOW_MAX_HEIGHT);
     app->configure_width = 0;
     app->configure_height = 0;
     if (welcome_resize_buffer(app, width, height) != 0)
@@ -9979,6 +10676,14 @@ static void pointer_button(void *data, struct wl_pointer *pointer,
     int32_t design_y = app->height
         ? (int32_t)(((int64_t)app->pointer_y * WINDOW_HEIGHT) / app->height)
         : app->pointer_y;
+    if (app->settings_mode && app->settings_modern_ui) {
+        if (button == BUTTON_LEFT &&
+            state == WL_POINTER_BUTTON_STATE_PRESSED) {
+            welcome_settings_modern_pointer_event(app);
+            welcome_present(app);
+        }
+        return;
+    }
     if (app->file_manager_mode && !app->archive_mode && !app->file_manager_preview &&
         !app->file_manager_action && state == WL_POINTER_BUTTON_STATE_PRESSED) {
         if (button == BUTTON_LEFT && design_y >= 22 && design_y < 38 &&
@@ -10747,6 +11452,12 @@ static void pointer_axis(void *data, struct wl_pointer *pointer,
     (void)pointer;
     (void)time;
     welcome_app_t *app = data;
+    if (app && app->settings_mode && app->settings_modern_ui &&
+        axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value) {
+        welcome_settings_modern_wheel(app, value > 0 ? 1 : -1);
+        welcome_present(app);
+        return;
+    }
     if (app && app->image_viewer_mode && axis == WL_POINTER_AXIS_VERTICAL_SCROLL && value) {
         welcome_image_viewer_zoom(app, value < 0 ? 1 : -1);
         welcome_present(app);
@@ -11634,6 +12345,11 @@ static void keyboard_key(void *data, struct wl_keyboard *keyboard,
         return;
     }
     if (app->settings_mode) {
+        if (app->settings_modern_ui) {
+            if (welcome_settings_modern_key(app, key))
+                welcome_present(app);
+            return;
+        }
         if (welcome_settings_keyboard_action(app, key))
             welcome_present(app);
         return;
@@ -12263,8 +12979,16 @@ static int welcome_clipboard_auxiliary_connect(welcome_app_t *app) {
 }
 
 static int welcome_initialize(welcome_app_t *app) {
-    app->width = app->file_manager_mode ? 800U : WINDOW_WIDTH;
-    app->height = app->file_manager_mode ? 480U : WINDOW_HEIGHT;
+    if (app->settings_mode && app->settings_modern_ui) {
+        app->width = 960U;
+        app->height = 620U;
+    } else if (app->file_manager_mode) {
+        app->width = 800U;
+        app->height = 480U;
+    } else {
+        app->width = WINDOW_WIDTH;
+        app->height = WINDOW_HEIGHT;
+    }
     app->registry = wl_display_get_registry(app->display);
     if (!app->registry ||
         wl_registry_add_listener(app->registry, &registry_listener, app) != 0 ||
@@ -12323,8 +13047,8 @@ static int welcome_initialize(welcome_app_t *app) {
                                 : app->dock_secondary
                                     ? "org.os.system.welcome.secondary"
                                     : "org.os.system.welcome");
-    xdg_toplevel_set_min_size(app->toplevel, (int32_t)WINDOW_MIN_WIDTH,
-                              (int32_t)WINDOW_MIN_HEIGHT);
+    xdg_toplevel_set_min_size(app->toplevel, (int32_t)welcome_min_width(app),
+                              (int32_t)welcome_min_height(app));
     xdg_toplevel_set_max_size(app->toplevel, (int32_t)WINDOW_MAX_WIDTH,
                               (int32_t)WINDOW_MAX_HEIGHT);
     wl_surface_commit(app->surface);
@@ -12473,6 +13197,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--launch-settings-smoke") == 0 &&
                    !app.launch_settings_smoke) {
             app.launch_settings_smoke = 1;
+        } else if (strcmp(argv[i], "--compact-settings-ui") == 0 &&
+                   !app.settings_compact_ui) {
+            app.settings_compact_ui = 1;
         } else if (app.desktop_endpoint_handle < 0 &&
                    welcome_parse_named_handle(
                        argv[i], "--desktop-endpoint=",
@@ -12530,6 +13257,7 @@ int main(int argc, char **argv) {
             return 2;
         }
     }
+    app.settings_modern_ui = app.settings_mode && !app.settings_compact_ui;
     if (app.settings_mode && app.driver_control_endpoint_handle < 0) {
         printf("Settings: driver-control capability is missing\n");
         return 2;
@@ -12638,6 +13366,7 @@ int main(int argc, char **argv) {
         (void)welcome_workspace_request(
             &app, OS_DESKTOP_OP_GET_WORKSPACE_STATE, 0, 0);
         (void)welcome_accent_request(&app, OS_DESKTOP_OP_GET_ACCENT, 0);
+        if (app.settings_modern_ui) welcome_settings_modern_start(&app);
     } else if (app.task_manager_mode) {
         (void)welcome_task_manager_refresh(&app);
     } else if (app.notification_center_mode) {

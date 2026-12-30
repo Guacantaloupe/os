@@ -855,6 +855,28 @@ if ($PointerSpeedOnly) {
     $templateLines += 'module_path: boot():/os-wayland-welcome.elf'
     $templateLines += 'module_string: test:wayland-pointer-settings'
 }
+# Legacy Settings acceptance drives the old compact layout with window
+# coordinates and keyboard tab/arrow navigation. Boot images for those tests
+# carry a marker so App Manager appends --compact-settings-ui. Normal images
+# and normal launches keep the modern default UI.
+$legacySettingsLayout = @(
+    $AppLaunchOnly, $PointerSpeedOnly,
+    $DefaultHandlersTest, $DefaultHandlersResumeTest,
+    $DockAutoHideTest, $DockAutoHideResumeTest, $DockAutoHideOffResumeTest,
+    $InstalledCatalogTest, $InstalledCatalogRemoveTest,
+    $NotificationPostTest, $SessionPasswordTest,
+    $ShortcutEditorTest, $ShortcutEditorResumeTest,
+    $WindowSnapSettingsTest, $WindowSnapSettingsResumeTest,
+    $AccentTest, $AccentResumeTest
+).Where({ $_ }).Count -gt 0
+if ($legacySettingsLayout -and
+    $templateLines -notcontains 'module_string: test:settings-compact-ui') {
+    $settingsMarker = Join-Path $bootRoot 'settings-compact-ui.marker'
+    [IO.File]::WriteAllBytes($settingsMarker,
+        [byte[]](0x53,0x45,0x54,0x54,0x49,0x4E,0x47,0x53,0x2D,0x43,0x4F,0x4D,0x50,0x41,0x43,0x54,0x0A))
+    $templateLines += 'module_path: boot():/settings-compact-ui.marker'
+    $templateLines += 'module_string: test:settings-compact-ui'
+}
 $requiredPeSmokeModules = @(
     @{ File = 'windows-pe-smoke.exe'; Id = 'windows:pe-smoke' },
     @{ File = 'windows-pe-smoke-dll.dll'; Id = 'windows:pe-smoke-dll' },
@@ -2994,38 +3016,40 @@ function Test-QmpDesktopIcons([int]$port, [string]$path, [string]$phase) {
         foreach ($i in 1..4) { Send-QmpKeyTap $port 'down' 'desktop-icons-add-select' }
         Send-QmpKeyTap $port 'ret' 'desktop-icons-add'
         Wait-SessionLockMarker $path 'Desktop shortcut picker opened'
-        foreach ($key in @('s','e','t','t','i','n','g','s')) {
+        foreach ($key in @('n','o','t','i','f','i','c','a','t','i','o','n')) {
             Send-QmpKeyTap $port $key 'desktop-icons-search'
         }
         Send-QmpKeyTap $port 'ret' 'desktop-icons-pick'
-        Wait-SessionLockMarker $path 'Desktop shortcut added entry=3'
+        Wait-SessionLockMarker $path 'Desktop shortcut added entry=10'
+        # File Manager (slot 0) and Settings (slot 1) are first-run defaults;
+        # the picker therefore adds Notification Center at slot 2.
         Send-QmpCoordinateClick $port $script:lastQmpPointerX $script:lastQmpPointerY `
-            140 52 'desktop-icons-to-settings'
-        Wait-SessionLockMarker $path 'Desktop shortcut selected slot=1'
+            228 52 'desktop-icons-to-notification-center'
+        Wait-SessionLockMarker $path 'Desktop shortcut selected slot=2'
         Send-QmpLeftButtonDown $port 'desktop-icons-drag'
         Start-Sleep -Milliseconds 150
         Send-QmpRelativeMove $port 88 0 'desktop-icons-drag'
         Send-QmpLeftButtonUp $port 'desktop-icons-drag'
-        Wait-SessionLockMarker $path 'Desktop shortcut moved 1 to 2'
-        $script:lastQmpPointerX = 228; $script:lastQmpPointerY = 52
+        Wait-SessionLockMarker $path 'Desktop shortcut moved 2 to 3'
+        $script:lastQmpPointerX = 316; $script:lastQmpPointerY = 52
         for ($i = 0; $i -lt 2; ++$i) {
             Send-QmpLeftButtonDown $port 'desktop-icons-double'
             Start-Sleep -Milliseconds 40
             Send-QmpLeftButtonUp $port 'desktop-icons-double'
             Start-Sleep -Milliseconds 40
         }
-        Wait-SessionLockMarker $path 'Desktop shortcut opened entry=3'
-        Wait-SessionLockMarker $path 'Settings keyboard focus entered'
+        Wait-SessionLockMarker $path 'Desktop shortcut opened entry=10'
+        Wait-SessionLockMarker $path 'Notification Center: keyboard focus entered'
         Send-QmpAltF4 $port
         Start-Sleep -Milliseconds 700
     } else {
         Wait-SessionLockMarker $path 'Desktop shortcuts restored generation='
-        Send-QmpCoordinateClick $port $px $py 228 52 'desktop-icons-restored' 'right'
+        Send-QmpCoordinateClick $port $px $py 316 52 'desktop-icons-restored' 'right'
         if ($phase -eq 'remove') {
-            Wait-SessionLockMarker $path 'Desktop context opened icon=3'
+            Wait-SessionLockMarker $path 'Desktop context opened icon=4'
             foreach ($i in 1..2) { Send-QmpKeyTap $port 'down' 'desktop-icons-remove-select' }
             Send-QmpKeyTap $port 'ret' 'desktop-icons-remove'
-            Wait-SessionLockMarker $path 'Desktop shortcut removed slot=2'
+            Wait-SessionLockMarker $path 'Desktop shortcut removed slot=3'
         } else {
             Wait-SessionLockMarker $path 'Desktop context opened icon=0'
             Send-QmpKeyTap $port 'esc' 'desktop-icons-menu-close'

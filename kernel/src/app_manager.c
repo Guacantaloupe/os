@@ -1697,6 +1697,18 @@ static int app_manager_launch_entry(app_manager_state_t *state,
     uint64_t argc = 1;
     int settings_installer = app->entry_id == OS_APP_ENTRY_SETTINGS &&
         app->runtime == OS_APP_RUNTIME_LINUX_ELF;
+    /* Boot-image-only test marker: legacy QEMU coordinate/keyboard acceptance
+     * drives the compact Settings UI. Normal images do not carry this marker,
+     * so user launches keep the modern default. The marker grants no
+     * capability and only selects an alternate presentation. */
+    int settings_compact_ui_test_marker = 0;
+    if (settings_installer) {
+        const char *marker = 0;
+        uint64_t marker_size = 0;
+        settings_compact_ui_test_marker =
+            boot_module_find("test:settings-compact-ui", &marker,
+                             &marker_size) == 0;
+    }
     int data_handler = data_cap_handle >= 0;
     /* The immutable Task Manager receives the dedicated process metrics
      * endpoint; no other application can inherit it from this launch. */
@@ -1750,6 +1762,10 @@ static int app_manager_launch_entry(app_manager_state_t *state,
             return -1;
         argv[argc++] = settings_manager_arg;
         argv[argc++] = settings_broker_arg;
+    }
+    if (settings_compact_ui_test_marker) {
+        if (argc + 1U >= sizeof(argv) / sizeof(argv[0])) return -1;
+        argv[argc++] = "--compact-settings-ui";
     }
     if (task_manager_metrics && process_metrics_endpoint()) {
         /* Keep this handle assignment in the same order as the capability

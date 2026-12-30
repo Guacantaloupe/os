@@ -291,7 +291,7 @@ OS 已具备可启动的双架构内核、用户态服务、基础图形桌面�
 | 仍缺主要功能 | 文件关联、通用终端 PTY 和 shell、设置中多数硬件控制、完整任务资源监控、持久通知和截图管理、账户登录与密码恢复 |
 | 尚未实现或未集成 | 录音机、摄像机、图片查看器、VLC 播放器 |
 
-系统设置有 47 类入口，其中许多仅显示状态或待实现。文件管理器可在主目录创建、重命名、复制、移动和操作回收站。会话锁屏可在挂载 `/data` 时保存密码校验值。详见 [系统程序清单](system-apps.md)、[文件管理器](native-file-manager.md)、[设置目录](system-settings.md) 和 [会话锁屏](session-lock.md)。
+系统设置默认使用参考 Android Settings 的分组双栏现代界面，覆盖 50 个类别入口（其中许多仍明确标注为部分实现或未实现）；`--compact-settings-ui` 与仅测试镜像使用的 `test:settings-compact-ui` boot 标记保留旧 7 项分页目录回归路径。文件管理器可在主目录创建、重命名、复制、移动和操作回收站。会话锁屏可在挂载 `/data` 时保存密码校验值。详见 [系统程序清单](system-apps.md)、[文件管理器](native-file-manager.md)、[设置目录](system-settings.md) 和 [会话锁屏](session-lock.md)。
 
 ## 驱动与硬件
 
@@ -329,6 +329,12 @@ OS 已具备可启动的双架构内核、用户态服务、基础图形桌面�
 - 历史驱动运行证据见 `build/e1000-qemu-final-compat-20261221/os-qemu/serial.log` 和 `build/storahci-isolated-qemu/20261222-001550-501/serial.log`。后者另有 Linux 自测失败，StorAHCI 读写验证通过。
 - 旧版鼠标交互记录见 `build/input-ui-v6-pointer-final.log`。较新的 v7 设置窗口测试未完成注入验收。最新 v10 尚未重新运行 QEMU 交互测试。
 - 工作区有 39 个已修改的跟踪文件和多项未跟踪文件，包含启动镜像与实验代码。此次核查保留现有修改，未提交或推送。
+
+## 现代 Settings 界面（2026-12-29）
+
+- Settings 默认窗口改为 960x620（最小 640x440；宽度不足 840 时切换单栏），使用 Android Settings 风格的 11 组分栏导航、彩色圆形图标、搜索、页标题/说明/可用性标签、Fluent 2 卡片和原有全部设置操作；未实现类别显示不可用原因。目录、`org.os.system.settings` 身份、Dock/Start/Meta+I 路径保持不变，首次运行桌面增加 Settings 快捷方式（不改 File Manager 图标和桌面文件位置；已保存布局不改写）。
+- 回归兼容：默认不传 `--compact-settings-ui`；x86-64 与 AArch64 runner 为依赖旧 Settings 坐标/键盘的测试创建 `test:settings-compact-ui` boot 标记，App Manager 仅对该标记下的 Settings 追加兼容参数。普通用户启动不受影响。
+- 本轮验证：`scripts/test-settings-modern-ui-host.ps1` 通过；x86-64/AArch64 的 compositor、Settings/Welcome 和输入法目标构建通过；`app_manager.c` 双内核目标编译通过；runner 语法解析通过。因 QEMU 正被 Krita 长测占用，本轮未运行任何 QEMU，故现代 Settings 窗口映射、真实点击/滚动/触屏/键盘交互和 AArch64 运行时验收仍待下一轮；本轮也未重新链接完整内核镜像。证据见 [settings-modern-ui](evidence/settings-modern-ui/20261229-host.md)。
 
 ## 建议开发顺序
 

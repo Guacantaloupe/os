@@ -82,7 +82,7 @@
 
 Audio 页面通过不携带 capability 的 Desktop Session 操作读取输出就绪状态与持久主音量偏好，可用左右方向键或鼠标按 5% 步进调节偏好，并用 Enter、空格或按钮请求播放测试音。当前音量偏好只应用于这个测试音；普通应用音频混音和系统音量路由还未接入。页面只把匹配的 48 kHz、双声道、S16LE 输出格式显示为可用；输出未就绪或格式不匹配时显示不可用，并在状态栏显示 IPC 或服务错误。该页面和后端路径尚无运行时验收；设备选择、应用级控制与录音也未实现。
 
-Settings 现在提供覆盖本清单 49 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示和自动隐藏开关、驱动控制、应用权限与剪贴板、音频主音量和测试音、桌面/键盘/指针设置、12/24 小时 UTC 显示格式、存储空间和系统信息。壁纸支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 渐变预设；File Manager 也可把用户选择的 24 位未压缩 BMP（最大 8 MiB）交给 Desktop Session，服务校验并解码后按双槽记录持久保存，桌面以居中裁切方式渲染。非 BMP 格式、裁剪位置/适配方式选择和缩略图预览未实现；Desktop Session 只收到图片字节 MemoryObject，不接收用户文件路径。Dock 自动隐藏时，指针移至屏幕底边即可显示任务栏，最大化窗口可使用完整工作区。Dock 设置与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。桌面偏好格式 v13 保存窗口吸附距离、强调色、指针滚轮、主键、双击、样式和指针加速设置，并兼容读取 v12、v11、v10、v9、v8、v7、v6 及更早格式；UTC 时间格式单独保存在带校验和的双槽记录中。该目录和现有控制不代表 49 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
+在 `--compact-settings-ui` 兼容模式下，Settings 仍提供覆盖本清单 50 个类别的目录，每页显示 7 项，可用鼠标或键盘浏览；默认启动使用分组双栏的现代 Settings 应用（见本文末尾“现代 Settings 应用界面”）。目录按类别明确标注“部分”或“未实现”；进入未实现项会显示说明。已有功能通过对应类别进入，包括内建壁纸选择、Dock 显示和自动隐藏开关、驱动控制、应用权限与剪贴板、音频主音量和测试音、桌面/键盘/指针设置、12/24 小时 UTC 显示格式、存储空间和系统信息。壁纸支持 compositor 内建的默认、Blue Horizon、Aurora、Dusk 渐变预设；File Manager 也可把用户选择的 24 位未压缩 BMP（最大 8 MiB）交给 Desktop Session，服务校验并解码后按双槽记录持久保存，桌面以居中裁切方式渲染。非 BMP 格式、裁剪位置/适配方式选择和缩略图预览未实现；Desktop Session 只收到图片字节 MemoryObject，不接收用户文件路径。Dock 自动隐藏时，指针移至屏幕底边即可显示任务栏，最大化窗口可使用完整工作区。Dock 设置与其他桌面设置一起由 Desktop Session 校验 Settings 身份，并写入带校验和的双槽记录。桌面偏好格式 v13 保存窗口吸附距离、强调色、指针滚轮、主键、双击、样式和指针加速设置，并兼容读取 v12、v11、v10、v9、v8、v7、v6 及更早格式；UTC 时间格式单独保存在带校验和的双槽记录中。该目录和现有控制不代表 50 类系统服务或控制都已完成。Dock 隐藏时 Meta+Space 仍可打开应用菜单。
 
 “应用安装与卸载”是独立的开发者 sideload 页面，不是 `.osapp.zip` 安装器或文件选择器。开发者需从外部把由 `scripts/osapp_package.py sideload-elf` 生成的胶囊预置到固定路径 `/data/system/sideload.osbin`；Settings 会显示声明的应用 ID、名称和 capsule 声称的 ELF SHA-256，App Manager 安装时重新计算并校验该摘要、本机 ISA ELF 加载性和 OS-native ABI 标记。安装要求先 review 再单独确认；发布者身份没有经过验证。App Manager 将 ELF 与用户批准类别的 receipt 持久保存到 `/data/system/apps/<id>/`，启动前及重启恢复时都重新校验文件 hash 和可加载性。该 receipt 的校验和没有密钥，不抵御对数据卷的离线篡改。动态条目可在此页枚举、启动和卸载；已安装条目通过只读 App Manager 快照进入 Desktop Session 应用目录，并可从系统启动器启动，启动时不授予可选能力。运行时尚无验收；不支持源码包编译、签名发行、可信发布者验证、权限提升或多 ISA 执行。
 
@@ -95,3 +95,26 @@ AArch64 可用 `scripts/run-aarch64-persistent-data-qemu.ps1` 启动带 NVMe 的
 持久 `/data` 只接受带 ext4 journal 且成功完成日志恢复的文件系统；缺少 journal 或恢复失败时拒绝可写挂载，设置和壁纸回退到易失性 `/ext/system`。其他 ext4 卷仍可按各自 mount policy 只读访问。
 
 Session Password 类别可从设置发起密码修改。旧密码验证、新密码确认和凭据保存由合成器的锁屏界面处理。未配置密码时可通过 Super+L 进行首次设置。
+
+## 现代 Settings 应用界面（默认）
+
+Settings 现在默认是一个独立的现代桌面应用窗口，而不是 320x180 小窗里的旧式目录页。实现保留 Settings 在独立进程/窗口中运行，没有贸然拆分已有 13k 行的 `wayland_welcome.c`；纯 UI 模型、布局、页面/命令映射和渲染/hit-test 抽取为 `settings_ui_model.h` 与 `settings_modern_ui.h`，由应用和 host 测试共用。默认窗口为 960x620，最小 640x440；宽度至少 840 像素时使用左侧导航/右侧内容的两栏平板式布局，更窄时切换为列表页与带返回按钮的详情页。实现参考 Android Settings 的分组列表、彩色圆形图标、搜索框、层级详情页和大号点击区域，同时使用 OS 既有 Fluent 2 明暗/强调色主题、卡片、按钮、开关、单选和进度条。
+
+左侧导航按“网络和互联网、已连接设备、应用、显示和壁纸、声音、输入和辅助功能、时间与语言、隐私和安全、电源、存储、系统”分组，覆盖全部 50 个类别（保留旧类别的顺序和索引，供兼容模式使用）。搜索框对标题、旧名称、说明和分组名做不区分大小写的多词匹配，并容忍连字符、空格等分隔差异（例如输入 `wifi` 可找到“Wi-Fi”）。当前选中项会被滚入可视区域。页面顶部固定显示标题、说明和 `Partial` / `Not available` 标签；未实现类别显示诚实的不可用原因和空状态，不生成任何可点击操作。可用类别通过 Fluent 2 卡片列出真实控制项：显示模式、主题、强调色、壁纸、任务栏、音量与测试音、鼠标、键盘、辅助功能、工作区/窗口移动/吸附、日期时间、存储、系统信息、驱动、应用权限/剪贴板、侧载、默认应用、快捷键和会话密码等。所有控制命令都分发到既有 Desktop Session/驱动/App Manager 操作，不新增 capability，不改变服务端权限检查；Settings 仍只持有原有受信任能力。键盘导航目前支持输入搜索、上下选择、PageUp/PageDown 滚动和单栏返回；逐个控件的焦点遍历、屏幕阅读器、触摸输入和搜索框 IME 组合输入尚未实现或尚未验收。
+
+Settings 的目录条目、`org.os.system.settings` 应用身份、窗口标题 “System Settings”、Dock 默认固定项、Start 搜索和 Meta+I 启动路径保持不变。首次运行的桌面增加一个 Settings 桌面快捷方式：它排在已有桌面文件之后（若桌面文件占用了前几个格子则留出一个空格），不改变 File Manager 现有图标和桌面上下文菜单；已保存的桌面图标布局不会被重写，用户移除快捷方式后不会自动重新添加。此图标只影响展示，不授予任何能力。File Manager 的图标与上下文菜单回归路径仍由原有测试覆盖。
+
+### 回归兼容模式
+
+旧 QEMU 测试大量依赖 Settings 的 320x180 设计坐标、7 项分页目录、`Enter` 打开类别、Tab 返回以及 `M/A/S/B/D/T/C/L` 等直接快捷键。默认现代界面不保留这些坐标和按键路径。为了不静默破坏既有验收，提供两条兼容入口：
+
+- Settings 接受 `--compact-settings-ui` 启动参数；带此参数时使用原有 320x180 紧凑界面，窗口最小尺寸也恢复为 240x144。窗口身份、启动参数和所有后台操作路径不变。
+- 测试镜像可以带 boot module 标记 `test:settings-compact-ui`。`kernel/src/app_manager.c` 仅在启动 Settings 且发现该标记时追加 `--compact-settings-ui`；普通镜像和普通用户启动不带此标记。标记只选择展示层，不改变能力、权限或可信启动目录。QEMU runner 为依赖旧 Settings 坐标/键盘的测试自动创建这个标记文件并加入 Limine 模块：x86-64 为 `AppLaunchOnly`、`PointerSpeedOnly`、`DefaultHandlers(Resume)Test`、`DockAutoHide(Resume/OffResume)Test`、`InstalledCatalog(Remove)Test`、`NotificationPostTest`、`SessionPasswordTest`、`ShortcutEditor(Resume)Test`、`WindowSnapSettings(Resume)Test`、`Accent(Resume)Test`；AArch64 为 `AppLaunchOnly` 和 `KeyboardLayoutOnly`。不依赖 Settings 界面的启动/快捷键/桌面上下文/桌面图标测试保持使用现代界面。
+
+桌面图标测试已适配新的首次运行默认布局：File Manager 位于第 0 格、Settings 在无桌面文件时位于第 1 格，快捷方式选择器测试改用 Notification Center；有桌面文件时 Settings 放在最后一个文件之后并保留一个空位，桌面文件测试仍从第 1、2 格开始。`DesktopFiles` 测试的预期不受影响。
+
+### 验证状态与待做
+
+- 已完成：`kernel/user/settings_ui_model.h` 与 `kernel/user/settings_modern_ui.h` 提供纯 host 可测试的类别表、搜索、布局、导航行、页面行、命令映射、文本换行、图标和渲染/hit-test；`tests/settings_modern_ui_test.c` 覆盖类别/分组不变量、搜索、两栏/单栏布局、导航与搜索点击、全部页面的命令映射、主题/鼠标/显示等控件点击、禁用项、文本换行和明暗渲染检查。`scripts/test-settings-modern-ui-host.ps1` 通过（GCC `-Wall -Wextra -Werror`）。
+- 已完成：x86-64 与 AArch64 的 `os-wayland-framebuffer-demo.elf`、`os-wayland-welcome.elf`、`os-wayland-input-method.elf` 均由当前源码重新构建通过；`app_manager.c` 在两种内核目标下编译通过；修改过的 PowerShell runner 通过语法解析。
+- 未完成：本轮 QEMU 被 Krita 长测占用，没有启动 QEMU，因此现代 Settings 的真实窗口映射、输入焦点、鼠标点击、滚轮滚动、触屏/实体键盘和 AArch64 桌面交互尚无运行时验收；内核镜像也未在本轮重新链接，仅有内核对象编译证据。后续验收应先重建带新 `app_manager.c` 的内核和桌面镜像，然后在**不带** `test:settings-compact-ui` 标记的镜像上启动 Settings，确认 960x620 窗口、两栏导航、搜索、主题/强调色、鼠标、显示、Dock、应用权限等页面和桌面快捷方式；再用紧凑标记运行上述旧 Settings 回归，确认兼容路径无回归。AArch64 需按同样顺序验证 `AppLaunchOnly`/`KeyboardLayoutOnly` 仍使用紧凑界面，并另做现代界面的触屏/键盘/点击验收。宿主测试和现代界面的离线渲染图位于 `docs/evidence/settings-modern-ui/`。
