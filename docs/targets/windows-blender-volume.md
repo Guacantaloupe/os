@@ -15,9 +15,10 @@ claim.
   `os-w6-driver-stage` distro).
 - Size: 8,591,000,064 bytes; one 8192 MiB OS_DATA GPT partition at 1 MiB.
 - SHA-256 after the two 2026-12-29 OS runs, the 2026-12-30 host-GL/
-  diagnostic/fixed-kernel runs, v2 override staging and the active
-  `prewarmed-no-menubuilder-trace` profile selection:
-  `dcad2ef13a7a652b42a57c9c641ad04467ea655f1b9d6031b9cbce9f4402b13b`.
+  diagnostic/fixed-kernel runs, v2 override staging and the current
+  `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging (after the
+  profile-switch/rollback verification):
+  `754a007471f58ca750de2c546fa8ef57bef45005a87837d8e43f055d634b8267`.
 - Filesystem: ext4, 1024-byte blocks, feature set
   `has_journal dir_index filetype extent sparse_super large_file` (the same
   minimal feature set as the existing 4 GiB OS data images).

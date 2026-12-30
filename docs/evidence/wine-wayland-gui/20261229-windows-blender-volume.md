@@ -8,8 +8,9 @@ evidence, not an OS, GPU-window or Windows Blender acceptance result.
 - `/root/windows-blender-data-gpt.img` in the `os-w6-driver-stage` WSL distro.
 - 8,591,000,064 bytes; SHA-256 after the two 2026-12-29 OS runs, the
   2026-12-30 host-GL/diagnostic/fixed-kernel runs, v2 override staging and the
-  active `prewarmed-no-menubuilder-trace` profile selection:
-  `dcad2ef13a7a652b42a57c9c641ad04467ea655f1b9d6031b9cbce9f4402b13b`.
+  current `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging
+  (after the profile-switch/rollback verification):
+  `754a007471f58ca750de2c546fa8ef57bef45005a87837d8e43f055d634b8267`.
 - 8192 MiB OS_DATA GPT partition; ext4 with 1024-byte blocks and features
   `has_journal dir_index filetype extent sparse_super large_file`.
 - The shared `/root/blender-data-gpt.img` used by Krita was not modified.

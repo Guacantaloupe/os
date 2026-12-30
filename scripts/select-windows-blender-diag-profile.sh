@@ -1,27 +1,33 @@
 #!/usr/bin/env bash
-# Select the active Wine diagnostic profile in the Windows Blender data volume.
+# Select or verify the active Wine diagnostic profile in the Windows Blender
+# data volume.
 #
-# Run as root in the WSL builder. This only mounts the separate
-# /root/windows-blender-data-gpt.img read-write, copies one profile to
-# /data/tests/wine-gl-diag.conf and unmounts. It does not start QEMU. The
-# profiles differ in PREFIX (host-prewarmed vs clean) and WINEDEBUG channels.
+# Run as root in the WSL builder. This only touches the separate
+# /root/windows-blender-data-gpt.img. --list and --check mount it read-only;
+# --profile mounts it read-write and copies one profile to
+# /data/tests/wine-gl-diag.conf. It does not start QEMU. The profiles differ in
+# PREFIX (host-prewarmed vs clean), WINEDEBUG channels and WINEDLLOVERRIDES.
 
 set -euo pipefail
 
 IMAGE=/root/windows-blender-data-gpt.img
 PROFILE=
 LIST=0
+CHECK=0
 
 usage() {
     cat <<'EOF'
 Usage: scripts/select-windows-blender-diag-profile.sh \
   --image <windows-blender-data-gpt.img> \
-  (--profile <name> | --list)
+  (--profile <name> | --list | --check [--profile <name>])
 
 Profiles are /data/tests/wine-gl-diag-<name>.conf inside the volume and
-config/wine-gl-diag-<name>.conf in the repository. The selected file is copied
-to /data/tests/wine-gl-diag.conf. Existing host-prewarmed and clean prefixes
-are not modified.
+config/wine-gl-diag-<name>.conf in the repository. Selecting a profile copies
+it to /data/tests/wine-gl-diag.conf and updates the informational
+diag-config-active line in MANIFEST-WINDOWS-BLENDER.txt. --check verifies the
+active config against a named profile (or verifies the manifest against the
+active config) without writing anything. To roll back, select the previous
+profile (e.g. prewarmed-no-menubuilder-trace); all profile files remain.
 EOF
 }
 
@@ -31,6 +37,7 @@ while [ "$#" -gt 0 ]; do
         --image) [ "$#" -ge 2 ] || die "missing --image"; IMAGE=$2; shift 2 ;;
         --profile) [ "$#" -ge 2 ] || die "missing --profile"; PROFILE=$2; shift 2 ;;
         --list) LIST=1; shift ;;
+        --check) CHECK=1; shift ;;
         -h|--help) usage; exit 0 ;;
         *) die "unknown argument: $1 (use --help)" ;;
     esac
@@ -59,11 +66,22 @@ cleanup() {
     rmdir "$MNT" 2>/dev/null || true
 }
 trap cleanup EXIT
-LOOP=$(losetup -f --show -o 1048576 --sizelimit "$PART_BYTES" "$IMAGE")
-mount -t ext4 "$LOOP" "$MNT"
+
+if [ "$LIST" = 1 ] || [ "$CHECK" = 1 ]; then
+    LOOP=$(losetup -f --show -r -o 1048576 --sizelimit "$PART_BYTES" "$IMAGE")
+    mount -t ext4 -o ro "$LOOP" "$MNT"
+else
+    LOOP=$(losetup -f --show -o 1048576 --sizelimit "$PART_BYTES" "$IMAGE")
+    mount -t ext4 "$LOOP" "$MNT"
+fi
+
+ACTIVE="$MNT/tests/wine-gl-diag.conf"
+MANIFEST="$MNT/MANIFEST-WINDOWS-BLENDER.txt"
 
 if [ "$LIST" = 1 ]; then
     echo "Available profiles in $IMAGE:"
+    echo "active profile: $(sed -n 's/^LABEL=//p' "$ACTIVE" 2>/dev/null | head -1)"
+    echo "manifest active: $(sed -n 's/^diag-config-active: //p' "$MANIFEST" 2>/dev/null | head -1)"
     for profile in "$MNT"/tests/wine-gl-diag-*.conf; do
         [ -f "$profile" ] || continue
         echo "--- $(basename "$profile" .conf | sed 's/^wine-gl-diag-//')"
@@ -72,10 +90,51 @@ if [ "$LIST" = 1 ]; then
     exit 0
 fi
 
-[ -n "$PROFILE" ] || die "--profile or --list is required"
+if [ "$CHECK" = 1 ]; then
+    [ -f "$ACTIVE" ] || die "active config missing: /data/tests/wine-gl-diag.conf"
+    active_label=$(sed -n 's/^LABEL=//p' "$ACTIVE" | head -1)
+    manifest_label=$(sed -n 's/^diag-config-active: //p' "$MANIFEST" 2>/dev/null | head -1)
+    active_sha=$(sha256sum "$ACTIVE" | awk '{print $1}')
+    echo "active-label: $active_label"
+    echo "active-sha256: $active_sha"
+    echo "manifest-active: $manifest_label"
+    status=0
+    if [ -n "$PROFILE" ]; then
+        source_file="$MNT/tests/wine-gl-diag-$PROFILE.conf"
+        [ -f "$source_file" ] || die "profile not found: $PROFILE"
+        if cmp -s "$source_file" "$ACTIVE"; then
+            echo "profile-match: $PROFILE=yes"
+        else
+            echo "profile-match: $PROFILE=no"
+            status=1
+        fi
+        if [ "$manifest_label" != "$PROFILE" ]; then
+            echo "manifest-match: no (expected $PROFILE)"
+            status=1
+        else
+            echo "manifest-match: yes"
+        fi
+    else
+        if [ -n "$active_label" ] && [ "$manifest_label" = "$active_label" ]; then
+            echo "manifest-match: yes"
+        else
+            echo "manifest-match: no (manifest=$manifest_label active=$active_label)"
+            status=1
+        fi
+    fi
+    exit "$status"
+fi
+
+[ -n "$PROFILE" ] || die "--profile, --list or --check is required"
 source_file="$MNT/tests/wine-gl-diag-$PROFILE.conf"
 [ -f "$source_file" ] || die "profile not found: $PROFILE"
-cp "$source_file" "$MNT/tests/wine-gl-diag.conf"
+cp "$source_file" "$ACTIVE"
+if [ -f "$MANIFEST" ]; then
+    tmp="$MANIFEST.tmp.$$"
+    grep -v '^diag-config-active:' "$MANIFEST" > "$tmp" || true
+    printf 'diag-config-active: %s\n' "$PROFILE" >> "$tmp"
+    mv "$tmp" "$MANIFEST"
+fi
 sync
 echo "selected profile: $PROFILE"
-cat "$MNT/tests/wine-gl-diag.conf"
+cat "$ACTIVE"

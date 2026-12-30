@@ -92,21 +92,23 @@ Staged profiles (`config/wine-gl-diag-*.conf`, copied into
 | `prewarmed-wayland` | prewarmed | `+wayland,+driver,err+all` |
 | `prewarmed-server` | prewarmed | `+server,+sync,+process,err+all` |
 | `prewarmed-sampler` | prewarmed | `-all` (500 samples only) |
-| `prewarmed-threadpool` | prewarmed | `+threadpool,+server,+sync,err+all` |
-| `prewarmed-no-menubuilder` | prewarmed | `+loaddll,err+all`; `WINEDLLOVERRIDES=mscoree,mshtml=;winemenubuilder.exe=d` |
-| `prewarmed-no-menubuilder-trace` | prewarmed | `+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` |
-| `prewarmed-no-winedevice` | prewarmed | disable `winedevice.exe` |
-| `prewarmed-no-wineboot` | prewarmed | disable `wineboot.exe` |
+| `prewarmed-threadpool` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` |
+| `prewarmed-no-menubuilder` | prewarmed | `+loaddll,err+all`; disable `winemenubuilder.exe` |
+| `prewarmed-no-menubuilder-trace` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` |
+| `prewarmed-no-winedevice` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `winedevice.exe` |
+| `prewarmed-no-wineboot` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `wineboot.exe` |
 | `clean-loader` | clean | `+loaddll,err+all` |
 | `clean-module` | clean | `+module,+loaddll,err+all` |
 | `clean-wayland` | clean | `+wayland,+driver,err+all` |
 | `clean-server` | clean | `+server,+sync,+process,err+all` |
 | `clean-sampler` | clean | `-all` (500 samples only) |
 
-The active config is currently `prewarmed-no-menubuilder-trace` (the lead's
-profile switch). Select another profile without rebuilding, using the host-side
-helper (it mounts the separate Windows-Blender volume only; it refuses if that
-image is attached or used by a QEMU):
+The active config is currently `prewarmed-no-menubuilder-trace`; a selection
+now also updates the informational `diag-config-active` line in the volume
+manifest (the earlier stale `prewarmed-loader` record was repaired by the
+2026-12-30 staging). Select another profile without rebuilding, using the
+host-side helper (it mounts the separate Windows-Blender volume only; it
+refuses if that image is attached or used by a QEMU):
 
 ```bash
 scripts/select-windows-blender-diag-profile.sh \
@@ -114,8 +116,21 @@ scripts/select-windows-blender-diag-profile.sh \
   --profile prewarmed-no-menubuilder-trace
 ```
 
-`--list` prints all profiles. Booleans/seconds: `SAMPLE_SECONDS=0` disables
-sampling; values above 600 are clamped to 600 in the launcher.
+`--list` prints all profiles. `--list` and `--check` mount the volume
+read-only; for example:
+
+```bash
+scripts/select-windows-blender-diag-profile.sh \
+  --image /root/windows-blender-data-gpt.img \
+  --check --profile prewarmed-no-menubuilder-trace
+```
+
+`--check` reports the active label/SHA, the manifest's `diag-config-active`,
+the profile comparison and the manifest match, and exits nonzero on a mismatch.
+Rollback is deterministic: select the previous profile (for example
+`prewarmed-no-menubuilder-trace`); all profile files remain in the volume.
+Booleans/seconds: `SAMPLE_SECONDS=0` disables sampling; values above 600 are
+clamped to 600 in the launcher.
 
 ## Sampling used by the diagnostic launcher
 
@@ -192,6 +207,11 @@ That requires a kernel rebuild and a new ESP; it was not done here.
   sample-begin blocks). The run was stopped after the same-PC QMP confirmation;
   details are in
   [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md).
+- The active `prewarmed-no-menubuilder-trace` and the bypass profiles now add
+  `+loaddll` while retaining `+threadpool,+server,+sync,err+all` and disabling
+  `winemenubuilder.exe`; `prewarmed-no-winedevice` is the single-variable next
+  test (it additionally disables `winedevice.exe`). The volume manifest's
+  `diag-config-active` line is synchronized again.
 
 Logs and QMP samples are in
 `build/windows-blender-gl-qemu-20261230T012420Z/`; the full run summary is in
