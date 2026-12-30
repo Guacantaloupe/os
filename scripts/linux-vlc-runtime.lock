@@ -1,7 +1,8 @@
 # VLC 3.0.20-3build6 runtime closure for the OS /data/vlc tree
 # Ubuntu 24.04 (noble) amd64, glibc 2.39-0ubuntu8.14, official archive packages.
 # Format: sha256 size deb-filename package=version group (base|extra).
-# base: apt-get -s install --no-install-recommends vlc new packages.
+# base: apt-get -s install --no-install-recommends vlc packages plus the
+#       QtWayland client QPA packages (qtwayland5, libqt5waylandclient5).
 # extra: host DSO providers resolved by ldd from the base tree.
 769923cfd451ec80295a055356594ac22f673e3f38be96dc6788e9302a7ca75c 35270 liba52-0.7.4_0.7.4-20build1_amd64.deb liba52-0.7.4=0.7.4-20build1 base
 a72ed17980ef67644446b9766052afaaec6b4972d29dd50032ed0263574cad5a 383524 libarchive13t64_3.7.2-2ubuntu0.10_amd64.deb libarchive13t64=3.7.2-2ubuntu0.10 base
@@ -198,3 +199,5 @@ d07cde26c70fe92df7c327928371e495cc4570fed2d6518758a5db5715cb34c1 24774 libxcb-gl
 7d83a0668b1a693b5ea2e496206e8371fb6beda4c54a2b4b3902005915c272c5 16230 libxcb-render0_1.15-1ubuntu2_amd64.deb libxcb-render0=1.15-1ubuntu2 extra
 53bc0a58834c981fa8ce5c3ab6195387e5c8a417039d82cc7a8b49724fa53228 32302 libxcb-xkb1_1.15-1ubuntu2_amd64.deb libxcb-xkb1=1.15-1ubuntu2 extra
 3befe840ce612ddfc0998d8610c6eed295726722a78e75cd08520bbd75065a23 14536 libxkbcommon-x11-0_1.6.0-1build1_amd64.deb libxkbcommon-x11-0=1.6.0-1build1 extra
+43b114f81630a14b9906b1843c627512be6e3be434fa205e06b6cf6d0d9d1ecc 222744 qtwayland5_5.15.13-1_amd64.deb qtwayland5=5.15.13-1 base
+399bc67fb5efaf46293ff2d0b85a37cf5a3f2a52a9480b8e217448db5046949c 405284 libqt5waylandclient5_5.15.13-1_amd64.deb libqt5waylandclient5=5.15.13-1 base

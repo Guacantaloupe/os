@@ -60,6 +60,11 @@ Evidence:
 - [second OS run and playback probe](../evidence/vlc/20261230-vlc-os-second-run-playback.md)
 - [host failed-open marker log](../evidence/vlc/20261230-vlc-host-failed-open.log)
 - [host VLC plugin-load evidence](../evidence/vlc/20261230-vlc-host-plugin-load.txt)
+- [host VLC Wayland GUI validation](../evidence/vlc/20261230-vlc-gui-host-wayland.md)
+- [host VLC Wayland GUI full log](../evidence/vlc/20261230-vlc-gui-host-wayland.log)
+- [VLC GUI ESP manifest](../../build/wayland-only-vlc-gui-esp.manifest.txt)
+- [VLC GUI QMP run script](../../build/run-wsl-qemu-vlc-gui.sh)
+- [QtWayland overlay dry-run manifest](../../build/vlc-qtwayland-overlay.manifest.txt)
 - [image vs host VLC plugin hashes](../evidence/vlc/20261230-vlc-image-plugin-hashes.txt)
 - [host probe2 launcher log](../evidence/vlc/20261230-vlc-host-probe2-launcher.log)
 - [host probe2 VLC verbose log](../evidence/vlc/20261230-vlc-host-probe2-vlc.log)
@@ -112,22 +117,26 @@ Cache check before downloading: no VLC package was installed in the
 Downloads/Desktop/Documents/Temp folders.  Network access to the Ubuntu
 archive and VideoLAN worked; the pinned debs were fetched fresh.
 
-- 115 base packages from
-  `apt-get -s install --no-install-recommends vlc` (47.4 MB compressed).
+- 117 base packages: 115 from `apt-get -s install --no-install-recommends vlc`
+  (47.4 MB compressed) plus `qtwayland5 5.15.13-1` and
+  `libqt5waylandclient5 5.15.13-1` for the Qt Wayland client QPA subset.
 - 80 extra DSO-provider packages found by resolving the base tree's `ldd`
   closure (31.9 MB compressed).  Their 87 required sonames are listed in
   `scripts/linux-vlc-runtime-dsos.txt`.
 - Every `.deb` is pinned by SHA-256, size and exact package version in
-  `scripts/linux-vlc-runtime.lock` (195 entries).  The verified debs are also
-  retained in the WSL host cache under `/root/vlc-3.0.20/debs` (115) and
+  `scripts/linux-vlc-runtime.lock` (197 entries).  The verified debs are also
+  retained in the WSL host cache under `/root/vlc-3.0.20/debs` (117) and
   `/root/vlc-3.0.20/debs-extras` (80); the fetch script reuses them and only
   downloads missing files, so the runtime can be rebuilt without the network.
-- Assembled host runtime: `/root/vlc-3.0.20/runtime`, 1,281 files, 129
-  symlinks, 199,706,572 bytes (~190 MiB apparent).
-- The lwext4 `/data` filesystem is file/directory-only.  Materializing the
-  symlinks as regular files and breaking hard links gives an OS-ready tree of
-  311,497,276 bytes (~297.1 MiB apparent; one dangling `qtchooser` symlink is
-  removed).  The VLC tree + extra DSOs have no unresolved `ldd` dependencies
+- Assembled host runtime: `/root/vlc-3.0.20/runtime`, 1,294 files, 131
+  symlinks, 201,705,314 bytes (~192 MiB apparent).
+- The lwext4 `/data` filesystem is file/directory-only.  Before the QtWayland
+  overlay, materializing symlinks as regular files and breaking hard links
+  gave an OS-ready tree of 311,497,276 bytes (~297.1 MiB apparent; one dangling
+  `qtchooser` symlink was removed).  The QtWayland client overlay adds 15 files
+  totaling 4,744,536 bytes (the lib symlink names are materialized; dry-run
+  manifest under `build/`), and the current data image has not yet been
+  overlaid.  The VLC tree + extra DSOs have no unresolved `ldd` dependencies
   and no DSOs outside the glibc 2.39 boot-module baseline plus the existing
   `/data/blender/lib` tree.
 
@@ -153,25 +162,44 @@ New files:
   module` and dummy audio output lines, and dumps the log tail to serial on
   failure.  The `-VersionOnly` build runs only `vlc --version`; the `-Modules`
   build runs `vlc --list` and checks for the `gl`, `egl_wl`, `wl_shm`, `pulse`,
-  `alsa`, `avcodec`, `wav` and `dummy` module descriptions.
+  `alsa`, `avcodec`, `wav` and `dummy` module descriptions.  The `-Gui` build
+  adds the QtWayland preflight and runs `--intf qt --aout dummy --no-dbus
+  --loop --no-qt-privacy-ask --no-qt-error-dialogs`; it sets
+  `QT_PLUGIN_PATH=/data/vlc/usr/lib/x86_64-linux-gnu/qt5/plugins`,
+  `QT_QPA_PLATFORM=wayland`, `WAYLAND_DISPLAY=/os-wayland-0` and waits for the
+  Wayland socket and the `using interface module "qt"` log marker before
+  leaving VLC open for QMP screenshot/input/close.
 - `tests/linux_vlc_nonroot_shim.c` - small x86-64 ET_DYN shim for the OS's
   missing uid model (see below).
 - `scripts/build-linux-vlc-launcher.ps1` - cross-builds the launcher variants
   and the shim with the pinned glibc 2.39 sysroot; verifies the launcher is a
   static x86-64 ET_EXEC with no `PT_INTERP` and the shim is ET_DYN with no
   `NEEDED` entries.
-- `scripts/fetch-linux-vlc-runtime.sh` - downloads and verifies the 195 pinned
-  debs, assembles the runtime, and installs the shim.
-- `scripts/stage-linux-vlc-image.sh` - guarded `/data` image merge (backup by
-  default, in-use and free-space checks, `/vlc` materialization).  Used for the
-  OS staging and self-tested on a throwaway image.
+- `scripts/fetch-linux-vlc-runtime.sh` - downloads and verifies the 197 pinned
+  debs, assembles the runtime with the QtWayland client QPA subset, and installs
+  the shim.
+- `scripts/stage-linux-vlc-image.sh` - guarded full `/data` image merge (backup
+  by default, in-use and free-space checks, `/vlc` materialization).  Used for
+  the OS staging and self-tested on a throwaway image.
+- `scripts/stage-linux-vlc-qtwayland-image.sh` - prepared guarded overlay that
+  adds only the QtWayland client subset to an existing `/vlc` image tree; not
+  run yet while the QEMU/data image is owned by the Windows Blender run.
+- `build/qmp-vlc-gui-input.py` - QMP Unix-socket keyboard/relative-pointer
+  helper for the GUI acceptance (`key spc`, `key alt f4`, optional `click`).
+- `build/vlc-gui-qmp-acceptance.sh` - after the GUI QEMU starts, waits for the
+  window marker, captures screenshots, sends space to toggle play/pause, closes
+  with Alt+F4 and checks the final `vlc-gui PASS`.
+- `build/run-wsl-qemu-vlc-gui.sh` and
+  `build/wayland-only-vlc-gui-esp` - dedicated GUI ESP/run script.
 
-Launcher SHA-256 values (from `build/vlc-launcher/`):
+Launcher SHA-256 values (headless variants from `build/vlc-launcher/`; GUI from
+`build/vlc-gui-launcher/`):
 
 ```text
 vlc-launcher.elf          9782869b007b350a6fa6ad1344cdcb42db8672b9bcd7863ec7ee52ab984f4fd3
 vlc-version-launcher.elf  5f97559a6f31b578c4ad78005fd1b2206bea7a4a0fa68938e92d0dc09ebc2ec1
 vlc-modules-launcher.elf  159718f8934fcb8fe371273f6d0eabef6baefda03ae9dd60d9c8226d3512d10f
+vlc-gui-launcher.elf      33e7b553cc0a7f735aaf2736976ed24b8217c55f3250831f4e7d83328cc9777a
 libvlc-nonroot.so         3a14695820c9131015b8dc5a221ece33874bb284fb72614939d0eab6fbd96c79
 ```
 
@@ -250,6 +278,57 @@ bring-up shim, not a security boundary.  It should be removed when the OS gains
 a uid model or VLC is rebuilt with `ALLOW_RUN_AS_ROOT`.  The first OS run
 accepted this `/data` `LD_PRELOAD`: the launcher reached preflight PASS and VLC
 executed; it failed later in libnuma, not in the root check.
+
+## Wayland GUI preparation
+
+The headless acceptance binaries/ESP remain unchanged.  A dedicated `-Gui`
+launcher build and a separate GUI ESP add the Qt Wayland client path:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-linux-vlc-launcher.ps1 -OutputDirectory build\vlc-gui-launcher -Gui
+```
+
+The host runtime now includes the QtWayland client QPA subset
+(`qtwayland5 5.15.13-1` + `libqt5waylandclient5 5.15.13-1`; 197 pinned
+packages) and sets, in the GUI launcher:
+
+```text
+QT_PLUGIN_PATH=/data/vlc/usr/lib/x86_64-linux-gnu/qt5/plugins
+QT_QPA_PLATFORM=wayland
+QT_QPA_PLATFORM_PLUGIN_PATH=/data/vlc/usr/lib/x86_64-linux-gnu/qt5/plugins/platforms
+WAYLAND_DISPLAY=/os-wayland-0
+XDG_RUNTIME_DIR=/data/users/vlc/run
+```
+
+The GUI launcher runs `vlc --intf qt --aout dummy --no-dbus --loop
+--no-qt-privacy-ask --no-qt-error-dialogs` with the generated WAV, waits for
+the Wayland socket and the `using interface module "qt"` log marker, and stays
+open until the window is closed through QMP.  Host WSLg validation passed
+plugin loading (`libqwayland-generic`, `libxdg-shell`, `libbradient`,
+`libqt-plugin-wayland-egl`), Qt interface initialization and WAV playback
+through `adummy`; the host check invokes the runtime's VLC/Qt directly, while
+the static `-Gui` launcher's socket/window/QMP-close flow awaits the guest run.
+See [the host validation record](../evidence/vlc/20261230-vlc-gui-host-wayland.md).
+
+The current data image has **not** been overlaid yet.  Once the image is free,
+apply `scripts/stage-linux-vlc-qtwayland-image.sh` (dry-run manifest:
+[`build/vlc-qtwayland-overlay.manifest.txt`](../../build/vlc-qtwayland-overlay.manifest.txt)),
+then run:
+
+```bash
+bash build/run-wsl-qemu-vlc-gui.sh      # GUI ESP
+bash build/vlc-gui-qmp-acceptance.sh    # after the GUI QEMU is running
+```
+
+Expected serial markers are documented in the
+[GUI ESP manifest](../../build/wayland-only-vlc-gui-esp.manifest.txt):
+`linux-vlc: preflight PASS`, `GUI waiting for /os-wayland-0`,
+`GUI wayland socket ready`, `GUI window ready`, then after QMP Alt+F4
+`GUI exit status 0`, `GUI interface-qt/opened/demux/decoder/audio-out-dummy PASS`
+and `linux-vlc: vlc-gui PASS`.  The QMP helper can capture
+`build/vlc-gui/window.png` and `build/vlc-gui/paused.png`, send `spc` for
+play/pause, and send `alt f4` for close.  **No OS GUI window, screenshot,
+input/close or GPU context is claimed until that guest run completes.**
 
 ## OS staging and remaining work
 
@@ -478,11 +557,15 @@ Remaining OS work:
    `glibc signal probe: PASS` and the VLC playback markers are retained in
    `build/`.  AArch64 and the int80 compat ABI remain safe rejections; AArch64
    needs a separate signal-frame implementation for RT signals.
-2. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
-   its dependency closure is not in the current no-recommends set), set
-   `QT_PLUGIN_PATH`, add a GUI launcher mode, and test a real window, input and
-   video output on virtio-gpu.  The current `gl`/`egl_wl`/`wl_shm` modules only
-   prove compiled-in support.
+2. Wayland GUI: the host runtime now carries the QtWayland client QPA subset
+   (`qtwayland5 5.15.13-1` + `libqt5waylandclient5 5.15.13-1`, 197 pinned
+   packages), a dedicated `-Gui` launcher is built, and a separate GUI ESP is
+   prepared.  Host WSLg validation passed Qt plugin loading (`libqwayland-generic`,
+   `libxdg-shell`, `libbradient`, `libqt-plugin-wayland-egl`), Qt interface
+   initialization and WAV playback through `adummy`.  The QtWayland overlay
+   still has to be added to the data image, then the guest run must prove a
+   real window, QMP input and close.  `gl`/`egl_wl`/`wl_shm` modules only prove
+   compiled-in support; no OS GUI/window/GPU acceptance yet.
 3. Audio: the `pulse` and `alsa` plugins load, but the OS has no audio service
    or device path (`Recorder` is still Missing).  Headless probes use the dummy
    audio output.  Add a virtio-sound/ALSA or PulseAudio service and retest real
@@ -502,4 +585,6 @@ Remaining OS work:
 
 The VLC status is now "Partial (OS staging; `vlc --version` passes; headless
 WAV dummy-output playback passes with the real-time-signal/SIGCANCEL fix and
-the recorded `vlc-probe PASS`; no GUI/audio-device/GPU acceptance yet)".
+the recorded `vlc-probe PASS`; the QtWayland client subset, GUI launcher/ESP
+and host WSLg GUI validation are prepared; no OS GUI window, QMP screenshot,
+input/close, audio-device or GPU acceptance yet)".

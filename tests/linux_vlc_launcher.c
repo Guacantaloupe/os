@@ -49,6 +49,12 @@
 #define AOUT_DIAG_PATH HOME_DIR "/tmp/vlc-audiodiag-out.wav"
 #define MODULE_LOG HOME_DIR "/vlc-modules.txt"
 #define NONROOT_SHIM VLC_ROOT "/libvlc-nonroot.so"
+#if defined(VLC_WAYLAND_GUI)
+#define WAYLAND_SOCKET "/os-wayland-0"
+#define GUI_LOG HOME_DIR "/vlc-gui.log"
+#define QT_PLUGIN_DIR VLC_LIB "/qt5/plugins"
+#define QT_PLATFORM_DIR QT_PLUGIN_DIR "/platforms"
+#endif
 #define PROBE_RATE 44100U
 #define PROBE_SAMPLES 11025U
 #define PROBE_DATA_BYTES (PROBE_SAMPLES * 2U)
@@ -56,6 +62,8 @@
 
 #if defined(VLC_VERSION_ONLY)
 #define RESULT_MARKER "linux-vlc: vlc-version"
+#elif defined(VLC_WAYLAND_GUI)
+#define RESULT_MARKER "linux-vlc: vlc-gui"
 #elif defined(VLC_MODULE_PROBE)
 #define RESULT_MARKER "linux-vlc: vlc-modules"
 #elif defined(VLC_AUDIO_DIAG)
@@ -84,6 +92,18 @@ static int make_dir(const char *path, mode_t mode)
     }
     return -1;
 }
+
+#if defined(VLC_WAYLAND_GUI)
+static int wait_for_path(const char *path, unsigned attempts)
+{
+    for (unsigned i = 0; i < attempts; ++i) {
+        struct stat info;
+        if (stat(path, &info) == 0) return 0;
+        usleep(250000);
+    }
+    return -1;
+}
+#endif
 
 static void set_env(const char *name, const char *value)
 {
@@ -256,6 +276,31 @@ static int preflight(void)
             failed = 1;
         }
     }
+#if defined(VLC_WAYLAND_GUI)
+    const char *gui_required[] = {
+        VLC_PLUGIN_DIR "/gui/libqt_plugin.so",
+        VLC_LIB "/libQt5Core.so.5",
+        VLC_LIB "/libQt5Gui.so.5",
+        VLC_LIB "/libQt5Widgets.so.5",
+        VLC_LIB "/libQt5DBus.so.5",
+        VLC_LIB "/libQt5Svg.so.5",
+        VLC_LIB "/libQt5X11Extras.so.5",
+        VLC_LIB "/libQt5WaylandClient.so.5",
+        QT_PLATFORM_DIR "/libqwayland-generic.so",
+        QT_PLATFORM_DIR "/libqwayland-egl.so",
+        QT_PLUGIN_DIR "/wayland-shell-integration/libxdg-shell.so",
+        QT_PLUGIN_DIR "/wayland-decoration-client/libbradient.so",
+        QT_PLUGIN_DIR "/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so",
+    };
+    for (size_t i = 0; i < sizeof(gui_required) / sizeof(gui_required[0]); ++i) {
+        struct stat info;
+        if (stat(gui_required[i], &info) != 0) {
+            printf("linux-vlc: GUI preflight FAIL missing %s: %s\n",
+                   gui_required[i], strerror(errno));
+            failed = 1;
+        }
+    }
+#endif
     if (!failed) {
         printf("linux-vlc: preflight PASS\n");
         fflush(stdout);
@@ -297,6 +342,101 @@ static char *read_whole_file(const char *path)
     text[length] = '\0';
     fclose(handle);
     return text;
+}
+#endif
+
+#if defined(VLC_WAYLAND_GUI)
+/* Start VLC's Qt interface, wait for the log to prove the Wayland Qt
+ * interface actually initialized, then remain blocked until the user closes
+ * the window (normally through QMP input). */
+static int run_vlc_gui(char *const argv[], const char *capture)
+{
+    pid_t child = fork();
+    int status = 0;
+    int reaped = 0;
+    int window_seen = 0;
+
+    if (child < 0) {
+        printf("linux-vlc: fork failed: %s\n", strerror(errno));
+        fflush(stdout);
+        return -1;
+    }
+    if (child == 0) {
+        int fd = open(capture, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (fd < 0) {
+            printf("linux-vlc: cannot open GUI log %s: %s\n", capture,
+                   strerror(errno));
+            fflush(stdout);
+            _exit(125);
+        }
+        if (dup2(fd, STDOUT_FILENO) < 0 || dup2(fd, STDERR_FILENO) < 0) {
+            printf("linux-vlc: dup2 failed: %s\n", strerror(errno));
+            fflush(stdout);
+            _exit(125);
+        }
+        close(fd);
+        if (chdir(HOME_DIR) != 0) {
+            printf("linux-vlc: chdir home failed: %s\n", strerror(errno));
+            fflush(stdout);
+            _exit(126);
+        }
+        execv(VLC_EXE, argv);
+        printf("linux-vlc: exec failed: %s\n", strerror(errno));
+        fflush(stdout);
+        _exit(127);
+    }
+
+    for (unsigned i = 0; i < 240; ++i) {
+        char *text = read_whole_file(capture);
+        if (text != NULL) {
+            if (strstr(text, "using interface module \"qt\"") != NULL) {
+                window_seen = 1;
+                free(text);
+                break;
+            }
+            free(text);
+        }
+        pid_t polled = waitpid(child, &status, WNOHANG);
+        if (polled == child) {
+            reaped = 1;
+            break;
+        }
+        if (polled < 0) {
+            printf("linux-vlc: waitpid poll failed: %s\n", strerror(errno));
+            fflush(stdout);
+            break;
+        }
+        usleep(250000);
+    }
+    if (!reaped && waitpid(child, &status, 0) != child) {
+        printf("linux-vlc: waitpid failed: %s\n", strerror(errno));
+        fflush(stdout);
+        return -1;
+    }
+    if (!window_seen) {
+        char *text = read_whole_file(capture);
+        if (text != NULL) {
+            if (strstr(text, "using interface module \"qt\"") != NULL)
+                window_seen = 1;
+            free(text);
+        }
+    }
+    if (window_seen) {
+        printf("linux-vlc: GUI window ready\n");
+    } else {
+        printf("linux-vlc: GUI window marker missing\n");
+    }
+    fflush(stdout);
+
+    if (WIFEXITED(status)) return WEXITSTATUS(status);
+    if (WIFSIGNALED(status)) {
+        printf("linux-vlc: VLC killed by signal %d\n", WTERMSIG(status));
+        fflush(stdout);
+        return 128 + WTERMSIG(status);
+    }
+    printf("linux-vlc: raw child status %d\n", status);
+    fflush(stdout);
+    return -1;
 }
 #endif
 
@@ -481,7 +621,17 @@ int main(int argc, char **argv)
     set_env("XKB_CONFIG_ROOT", "/data/blender/share/xkb");
     set_env("XKB_DEFAULT_LAYOUT", "us");
     unsetenv("DISPLAY");
+#if defined(VLC_WAYLAND_GUI)
+    set_env("QT_PLUGIN_PATH", QT_PLUGIN_DIR);
+    set_env("QT_QPA_PLATFORM_PLUGIN_PATH", QT_PLATFORM_DIR);
+    set_env("QT_QPA_PLATFORM", "wayland");
+    set_env("QT_XKB_CONFIG_ROOT", "/data/blender/share/xkb");
+    set_env("WAYLAND_DISPLAY", WAYLAND_SOCKET);
+    set_env("XDG_SESSION_TYPE", "wayland");
+    set_env("EGL_PLATFORM", "wayland");
+#else
     unsetenv("WAYLAND_DISPLAY");
+#endif
 
     if (preflight() != 0) {
         marker(RESULT_MARKER " FAILED\n");
@@ -511,6 +661,115 @@ int main(int argc, char **argv)
     }
     marker(RESULT_MARKER " PASS\n");
     return 0;
+#elif defined(VLC_WAYLAND_GUI)
+    {
+        char *const version_argv[] = {
+            (char *)"vlc", (char *)"--no-color", (char *)"--version", NULL
+        };
+        char *const gui_argv[] = {
+            (char *)"vlc",
+            (char *)"--no-color",
+            (char *)"-vv",
+            (char *)"--intf", (char *)"qt",
+            (char *)"--no-dbus",
+            (char *)"--no-video-title-show",
+            (char *)"--no-media-library",
+            (char *)"--aout", (char *)"dummy",
+            (char *)"--no-qt-privacy-ask",
+            (char *)"--no-qt-error-dialogs",
+            (char *)"--loop",
+            (char *)PROBE_WAV,
+            NULL
+        };
+        const struct {
+            const char *name;
+            const char *text;
+        } gui_checks[] = {
+            { "interface-qt", "using interface module \"qt\"" },
+            { "opened", "successfully opened" },
+            { "demux", "using demux module \"wav\"" },
+            { "decoder", "using audio decoder module" },
+            { "audio-out-dummy", "using audio output module \"adummy\"" },
+        };
+        char *log_text;
+        int playback_failed = 0;
+
+        if (write_probe_wav(PROBE_WAV) != 0) {
+            marker(RESULT_MARKER " FAILED\n");
+            return 8;
+        }
+        if (check_wav_file(PROBE_WAV) == 0) {
+            printf("linux-vlc: probe-wav PASS bytes=%u path=%s\n",
+                   (unsigned)PROBE_FILE_BYTES, PROBE_WAV);
+        } else {
+            printf("linux-vlc: probe-wav FAIL path=%s\n", PROBE_WAV);
+        }
+        fflush(stdout);
+
+        status = run_vlc(version_argv, NULL);
+        printf("linux-vlc: vlc --version exit status %d\n", status);
+        fflush(stdout);
+        if (status != 0) {
+            marker(RESULT_MARKER " FAILED\n");
+            return status < 0 ? 3 : status;
+        }
+
+        printf("linux-vlc: GUI waiting for %s\n", WAYLAND_SOCKET);
+        fflush(stdout);
+        if (wait_for_path(WAYLAND_SOCKET, 240) != 0) {
+            printf("linux-vlc: GUI wayland socket not found\n");
+            fflush(stdout);
+            marker(RESULT_MARKER " FAILED\n");
+            return 10;
+        }
+        printf("linux-vlc: GUI wayland socket ready\n");
+        fflush(stdout);
+
+        status = run_vlc_gui(gui_argv, GUI_LOG);
+        exit_code = status;
+        printf("linux-vlc: GUI exit status %d\n", status);
+        fflush(stdout);
+        if (status != 0) {
+            marker(RESULT_MARKER " FAILED\n");
+            return status < 0 ? 4 : status;
+        }
+        log_text = read_whole_file(GUI_LOG);
+        if (log_text == NULL) {
+            printf("linux-vlc: cannot read %s\n", GUI_LOG);
+            fflush(stdout);
+            marker(RESULT_MARKER " FAILED\n");
+            return 9;
+        }
+        for (size_t i = 0;
+             i < sizeof(gui_checks) / sizeof(gui_checks[0]); ++i) {
+            int present = strstr(log_text, gui_checks[i].text) != NULL;
+            printf("linux-vlc: GUI %s %s\n", gui_checks[i].name,
+                   present ? "PASS" : "FAIL");
+            fflush(stdout);
+            if (!present) playback_failed = 1;
+        }
+        if (playback_failed) {
+            size_t log_length = strlen(log_text);
+            const char *log_start = log_text;
+
+            printf("linux-vlc: GUI-log path=%s bytes=%zu\n", GUI_LOG,
+                   log_length);
+            if (log_length > 256U * 1024U)
+                log_start = log_text + (log_length - 256U * 1024U);
+            fflush(stdout);
+            marker("linux-vlc: GUI-log-begin\n");
+            (void)fwrite(log_start, 1, strlen(log_start), stdout);
+            fflush(stdout);
+            marker("linux-vlc: GUI-log-end\n");
+        }
+        free(log_text);
+        if (playback_failed) {
+            marker(RESULT_MARKER " FAILED\n");
+            return 9;
+        }
+        marker(RESULT_MARKER " PASS\n");
+        return exit_code;
+    }
 #else
     {
         char *const version_argv[] = {

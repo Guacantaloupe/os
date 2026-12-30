@@ -68,7 +68,7 @@ WORK=$(mkdir -p "$WORK" && cd "$WORK" && pwd)
 mkdir -p "$WORK/debs" "$WORK/debs-extras"
 
 echo "VLC runtime work directory: $WORK"
-echo "Verifying 195 pinned .deb packages (115 base + 80 extra) ..."
+echo "Verifying 197 pinned .deb packages (117 base + 80 extra) ..."
 
 downloaded=0
 cached=0
@@ -120,6 +120,21 @@ rm -rf "$OUTPUT/usr/share/doc" "$OUTPUT/usr/share/lintian" \
        "$OUTPUT/usr/share/bug" "$OUTPUT/usr/share/apport" \
        "$OUTPUT/usr/share/man" "$OUTPUT/usr/share/zsh"
 
+# QtWayland is staged as a Qt *client* QPA subset for the VLC Qt interface.
+# The package also ships QtWayland compositor integration plugins, which need
+# libQt5WaylandCompositor + QtQml/QtQuick; VLC does not use them.  Keep the
+# client platform plugins (wayland/wayland-egl), client shell/graphics
+# integration plugins and the libbradient decoration plugin, and prune only the
+# server-side and optional XComposite/Vulkan integrations whose libraries are
+# not part of the VLC-plus-Blender runtime.
+QT_PLUGINS="$OUTPUT/usr/lib/x86_64-linux-gnu/qt5/plugins"
+rm -rf "$QT_PLUGINS/wayland-graphics-integration-server"
+rm -f "$QT_PLUGINS/platforms/libqwayland-xcomposite-egl.so" \
+      "$QT_PLUGINS/platforms/libqwayland-xcomposite-glx.so"
+rm -f "$QT_PLUGINS/wayland-graphics-integration-client/libxcomposite-egl.so" \
+      "$QT_PLUGINS/wayland-graphics-integration-client/libxcomposite-glx.so" \
+      "$QT_PLUGINS/wayland-graphics-integration-client/libvulkan-server.so"
+
 while read -r soname dir pkg; do
     [ -n "$soname" ] || continue
     if [ "$dir" = "." ]; then
@@ -157,6 +172,10 @@ for f in \
     usr/lib/x86_64-linux-gnu/vlc/plugins/audio_output/libadummy_plugin.so \
     usr/lib/x86_64-linux-gnu/vlc/plugins/demux/libwav_plugin.so \
     usr/lib/x86_64-linux-gnu/vlc/plugins/codec/libavcodec_plugin.so \
+    usr/lib/x86_64-linux-gnu/vlc/plugins/gui/libqt_plugin.so \
+    usr/lib/x86_64-linux-gnu/libQt5WaylandClient.so.5 \
+    usr/lib/x86_64-linux-gnu/qt5/plugins/platforms/libqwayland-generic.so \
+    usr/lib/x86_64-linux-gnu/qt5/plugins/platforms/libqwayland-egl.so \
     usr/share/vlc/lua; do
     [ -e "$OUTPUT/$f" ] || die "runtime is missing $f"
 done
@@ -168,7 +187,10 @@ done < "$DSOS"
 cat > "$OUTPUT/README.integration" <<EOF
 VLC 3.0.20 (Ubuntu 24.04 noble, vlc 3.0.20-3build6) runtime for the OS /data image.
 Provenance: official Ubuntu archive packages, pinned by SHA-256 in
-scripts/linux-vlc-runtime.lock (115 base packages + 80 extra DSO packages).
+scripts/linux-vlc-runtime.lock (117 base packages + 80 extra DSO packages).
+The QtWayland QPA client subset is qtwayland5 5.15.13-1 plus
+libqt5waylandclient5 5.15.13-1; its server/compositor and XComposite/Vulkan
+integrations are intentionally pruned.
 Official VideoLAN Linux AppImage: none published; the sampled 3.0.x release
 directories (3.0.7-3.0.24, except the failed 3.0.9 fetch) have no linux/ or
 AppImage entry.
@@ -185,8 +207,14 @@ Temporary UID workaround: /data/vlc/libvlc-nonroot.so (LD_PRELOAD) reports uid 1
 The OS hardcodes getuid()=0 and has no setuid; VLC refuses euid 0 unless built
 with ALLOW_RUN_AS_ROOT. Remove the shim when the OS gains a uid model or VLC is
 rebuilt with ALLOW_RUN_AS_ROOT. It is not a security boundary.
-Wayland GUI not included yet: add qtwayland5 for Qt5's Wayland platform plugin and
-set QT_PLUGIN_PATH for a future -Gui launcher.
+Qt5 Wayland GUI client subset included: qtwayland5 5.15.13-1 (client QPA
+plugins wayland/wayland-egl, client shell/graphics integration and the
+libbradient decoration) and libqt5waylandclient5 5.15.13-1.  The GUI launcher sets
+QT_PLUGIN_PATH=/data/vlc/usr/lib/x86_64-linux-gnu/qt5/plugins,
+QT_QPA_PLATFORM=wayland, WAYLAND_DISPLAY=/os-wayland-0 and XDG_RUNTIME_DIR
+under /data/users/vlc/run.  Wayland client/EGL/XKB and GL libraries are the
+existing /data/blender/lib shared closure; the compositor/QtQuick/QML server
+side of qtwayland5 is not staged because VLC uses QtWayland only as a client.
 Shim SHA-256: $SHIM_SHA
 EOF
 

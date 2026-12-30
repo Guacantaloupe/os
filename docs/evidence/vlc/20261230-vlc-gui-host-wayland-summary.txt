@@ -1,0 +1,41 @@
+Host VLC Wayland GUI validation (selected lines from 20261230-vlc-gui-host-wayland.log)
+[000059c583c01690] main audio output debug: using audio output module "adummy"
+loaded library "/root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/qt5/plugins/platforms/libqwayland-generic.so"
+loaded library "/root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/qt5/plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so"
+loaded library "/root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/qt5/plugins/wayland-shell-integration/libxdg-shell.so"
+loaded library "/root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/qt5/plugins/wayland-decoration-client/libbradient.so"
+[000059c583c4c1b0] main interface debug: using interface module "qt"
+[00007210e8001150] main demux debug: using demux module "wav"
+[00007210e8c04420] main decoder debug: using audio decoder module "araw"
+[00007210f0000c90] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c0c510] main demux debug: using demux module "wav"
+[00007210e8c1bee0] main decoder debug: using audio decoder module "araw"
+[00007210f0005eb0] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c10d30] main demux debug: using demux module "wav"
+[00007210e8c07590] main decoder debug: using audio decoder module "araw"
+[00007210f0000c90] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c125a0] main demux debug: using demux module "wav"
+[00007210e8c1dcc0] main decoder debug: using audio decoder module "araw"
+[00007210f0005eb0] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c10640] main demux debug: using demux module "wav"
+[00007210e8c1ff50] main decoder debug: using audio decoder module "araw"
+[00007210f0000c90] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8000ab0] main demux debug: using demux module "wav"
+[00007210e8c1d380] main decoder debug: using audio decoder module "araw"
+[00007210f0005eb0] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c1d4f0] main demux debug: using demux module "wav"
+[00007210e8c19080] main decoder debug: using audio decoder module "araw"
+[00007210f0000c90] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c12e50] main demux debug: using demux module "wav"
+[00007210e8c096e0] main decoder debug: using audio decoder module "araw"
+[00007210f000a0c0] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c16060] main demux debug: using demux module "wav"
+[00007210e8c0bb10] main decoder debug: using audio decoder module "araw"
+[00007210f000a0c0] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c15e80] main demux debug: using demux module "wav"
+[00007210e8c1d210] main decoder debug: using audio decoder module "araw"
+[00007210f000a0c0] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[0000721110007570] main demux debug: using demux module "wav"
+[000072111000e010] main decoder debug: using audio decoder module "araw"
+[00007210f000a0c0] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' successfully opened
+[00007210e8c035a0] main demux debug: using demux module "wav"

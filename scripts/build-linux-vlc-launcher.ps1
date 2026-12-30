@@ -3,6 +3,7 @@ param(
     [switch]$VersionOnly,
     [switch]$Modules,
     [switch]$NoAudio,
+    [switch]$Gui,
     [ValidateSet('avcodec', 'no-stretch', 'aout-file', 'resampler-ugly', 'clock-sync0')]
     [string]$AudioDiag
 )
@@ -14,9 +15,9 @@ param(
 # Ubuntu 24.04 vlc 3.0.20 binaries from /data/vlc.
 
 if (($VersionOnly -and $Modules) -or ($VersionOnly -and $NoAudio) -or
-    ($Modules -and $NoAudio) -or
-    ($AudioDiag -and ($VersionOnly -or $Modules -or $NoAudio))) {
-    throw 'Choose only one of -VersionOnly, -Modules, -NoAudio, or -AudioDiag.'
+    ($Modules -and $NoAudio) -or ($Gui -and ($VersionOnly -or $Modules -or $NoAudio)) -or
+    ($AudioDiag -and ($VersionOnly -or $Modules -or $NoAudio -or $Gui))) {
+    throw 'Choose only one of -VersionOnly, -Modules, -NoAudio, -AudioDiag, or -Gui.'
 }
 
 $ErrorActionPreference = 'Stop'
@@ -51,7 +52,7 @@ foreach ($relative in $required) {
 }
 
 $source = Join-Path $root 'tests/linux_vlc_launcher.c'
-$stem = if ($VersionOnly) { 'vlc-version' } elseif ($Modules) { 'vlc-modules' } elseif ($NoAudio) { 'vlc-noaudio' } elseif ($AudioDiag) { "vlc-audiodiag-$AudioDiag" } else { 'vlc' }
+$stem = if ($VersionOnly) { 'vlc-version' } elseif ($Modules) { 'vlc-modules' } elseif ($NoAudio) { 'vlc-noaudio' } elseif ($AudioDiag) { "vlc-audiodiag-$AudioDiag" } elseif ($Gui) { 'vlc-gui' } else { 'vlc' }
 $image = Join-Path $output "$stem-launcher.elf"
 $log = Join-Path $output "$stem-launcher-build.log"
 $compileArguments = @(
@@ -59,6 +60,7 @@ $compileArguments = @(
     '-static', '-fno-pie', '-fno-stack-protector', '-O2'
 )
 if ($VersionOnly) { $compileArguments += '-DVLC_VERSION_ONLY=1' }
+if ($Gui) { $compileArguments += '-DVLC_WAYLAND_GUI=1' }
 if ($Modules) { $compileArguments += '-DVLC_MODULE_PROBE=1' }
 if ($NoAudio) { $compileArguments += '-DVLC_NO_AUDIO_DIAG=1' }
 if ($AudioDiag) {
@@ -138,6 +140,8 @@ $mode = if ($VersionOnly) {
     'vlc --version preflight'
 } elseif ($Modules) {
     'vlc --list module probe (gl, egl_wl, wl_shm, pulse, alsa, avcodec, wav, dummy)'
+} elseif ($Gui) {
+    'Wayland Qt GUI vlc --intf qt with WAV playback and window'
 } elseif ($NoAudio) {
     'headless vlc --no-audio diagnostic (audio decoder/ES bypassed; input/exit path)'
 } elseif ($AudioDiag) {
@@ -149,6 +153,8 @@ $expected = if ($VersionOnly) {
     'Expected markers: VLC version 3.0.20 Vetinari, linux-vlc: vlc-version PASS'
 } elseif ($Modules) {
     'Expected markers: module gl/egl_wl/wl_shm/pulse/alsa/avcodec/wav/dummy PASS, linux-vlc: vlc-modules PASS'
+} elseif ($Gui) {
+    'Expected markers: VLC version 3.0.20 Vetinari, preflight PASS, GUI waiting/wayland socket ready, GUI window ready, GUI interface-qt/opened/demux/decoder/audio-out-dummy PASS, linux-vlc: vlc-gui PASS after QMP window close'
 } elseif ($NoAudio) {
     'Expected diagnostic markers: VLC version 3.0.20 Vetinari, sigtimedwait PASS, probe-wav PASS, probe-wav-child PASS, playback opened/demux/eof/playlist-end PASS, linux-vlc: vlc-noaudio PASS (diagnostic only, not acceptance)'
 } elseif ($AudioDiag) {
@@ -156,7 +162,9 @@ $expected = if ($VersionOnly) {
 } else {
     'Expected markers: VLC version 3.0.20 Vetinari, sigtimedwait PASS, probe-wav PASS, probe-wav-child PASS, playback opened/demux/decoder/audio-out-dummy PASS, linux-vlc: vlc-probe PASS'
 }
-$headlessOutputs = if ($NoAudio) {
+$headlessOutputs = if ($Gui) {
+    '--intf qt --aout dummy --no-dbus --loop; QT_QPA_PLATFORM=wayland; QT_PLUGIN_PATH=/data/vlc/usr/lib/x86_64-linux-gnu/qt5/plugins; WAYLAND_DISPLAY=/os-wayland-0'
+} elseif ($NoAudio) {
     '--intf dummy --aout dummy --vout dummy --no-dbus --no-audio'
 } elseif ($AudioDiag -eq 'aout-file') {
     '--intf dummy --aout file --vout dummy --no-dbus'
@@ -174,9 +182,9 @@ $manifest = @(
     'Boot module: linux:smoke',
     'VLC root: /data/vlc (official Ubuntu 24.04 vlc 3.0.20-3build6 packages)',
     "Probe: $mode",
-    "Headless outputs: $headlessOutputs",
+    "$(if ($Gui) { 'GUI outputs' } else { 'Headless outputs' }): $headlessOutputs",
     'Temporary uid workaround: LD_PRELOAD=/data/vlc/libvlc-nonroot.so',
-    'GPU context created: false (headless probe only)',
+    $(if ($Gui) { 'GPU context: not asserted (audio-only Wayland GUI startup)' } else { 'GPU context created: false (headless probe only)' }),
     $expected
 )
 $manifest | Set-Content -LiteralPath (Join-Path $output "$stem-launcher.manifest.txt") -Encoding ascii

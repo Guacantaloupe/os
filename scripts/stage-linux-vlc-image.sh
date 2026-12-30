@@ -63,6 +63,11 @@ fi
 if grep -qF "$IMAGE" /proc/mounts 2>/dev/null; then
     die "image path appears in /proc/mounts; refusing to modify it: $IMAGE"
 fi
+# QEMU can use a raw image directly without a loop device.
+for fd in /proc/[0-9]*/fd/*; do
+    target=$(readlink "$fd" 2>/dev/null) || continue
+    [ "$target" = "$IMAGE" ] && die "a process has the image open; refusing to modify it: $IMAGE"
+done
 
 # Build an OS-ready copy: regular files only, no symlinks, no hardlinks.
 FLAT=$(mktemp -d /tmp/vlc-stage-flat.XXXXXX)
@@ -132,6 +137,10 @@ sync
 [ -f "$MOUNT/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins/video_output/libgl_plugin.so" ] || \
     die "staged image lacks the VLC GL plugin"
 [ -f "$MOUNT/vlc/libvlc-nonroot.so" ] || die "staged image lacks the uid shim"
+[ -f "$MOUNT/vlc/usr/lib/x86_64-linux-gnu/libQt5WaylandClient.so.5" ] || \
+    die "staged image lacks libQt5WaylandClient (QtWayland client subset)"
+[ -f "$MOUNT/vlc/usr/lib/x86_64-linux-gnu/qt5/plugins/platforms/libqwayland-generic.so" ] || \
+    die "staged image lacks the QtWayland QPA platform plugin"
 AFTER_KIB=$(df -k --output=avail "$MOUNT" | tail -1 | tr -d ' ')
 echo "Free space after:  $AFTER_KIB KiB."
 umount "$MOUNT"
