@@ -1,15 +1,16 @@
 # Windows Blender 5.2.6 data volume and OS launchers
 
-Status: **volume staged; the OS WGL/GL 4.3 probe passed on 2026-12-30; the
-first real OS `blender.exe --version` attempt stalled after 104 modules, and
-the next background profile, XKB data and background/GUI probes are now
-staged.** The active profile is
-`prewarmed-no-winedevice-wgl-blender-background`; the base profile remains
-available for rollback. The pinned Windows Blender archive is staged inside a
-dedicated 8 GiB OS_DATA volume. The WGL probe and `blender.exe --version` both
-succeeded on the WSL host; the OS WGL probe passes at GL 4.3 core on virgl
-after the libzstd fix. This is **not** a successful OS Windows Blender run, a
-GPU-backed Blender window, a Wine W3/W4 pass or a Blender acceptance claim.
+Status: **volume staged; the OS WGL/GL 4.3 probe passed on 2026-12-30; both
+real OS `blender.exe --version` and background attempts stalled after 104
+modules in the same Wine raw-input `enumerate_devices` client PC.** XKB data,
+background/GUI probes and background/isolation profiles are installed; the
+active profile is `prewarmed-no-winedevice-wgl-blender-background`, with the
+base profile and WGL probe ESP selectable for rollback. The pinned Windows
+Blender archive is staged inside a dedicated 8 GiB OS_DATA volume. The WGL
+probe and `blender.exe --version` both succeeded on the WSL host; the OS WGL
+probe passes at GL 4.3 core on virgl after the libzstd fix. This is **not** a
+successful OS Windows Blender run, a GPU-backed Blender window, a Wine W3/W4
+pass or a Blender acceptance claim.
 
 ## Volume
 
@@ -20,10 +21,10 @@ GPU-backed Blender window, a Wine W3/W4 pass or a Blender acceptance claim.
   diagnostic/fixed-kernel runs, v2 override staging and the current
   `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging, after the
   no-winedevice and +wgl runs, the `prewarmed-no-winedevice-wgl` profile
-  addition, the `libzstd.so.1` runtime fix, the GL 4.3 pass, the first real
-  Blender `--version` attempt, background profile staging, XKB/probe
-  installation and the profile-switch/rollback verification:
-  `d8273e05fed851244d9acdb50115603a03bfc4dbccdbd71ca774bb355288c168`.
+  addition, the `libzstd.so.1` runtime fix, the GL 4.3 pass, the version and
+  background Blender attempts, background/isolation profile staging,
+  XKB/probe installation and the profile-switch/rollback verification:
+  `f03caacb68a202843a27f67564cc100d4f7f34253f4e876b6ee4c8e4024745ba`.
 - Filesystem: ext4, 1024-byte blocks, feature set
   `has_journal dir_index filetype extent sparse_super large_file` (the same
   minimal feature set as the existing 4 GiB OS data images).
@@ -380,12 +381,18 @@ the new ESP. Background/GUI use the new mode profiles; XKB/probes are installed.
 The background preparation details are in
 [the background-profile staging](../evidence/wine-wayland-gui/20261230-windows-blender-background-prep.md).
 
-The 2026-12-30 first attempt
+The 2026-12-30 version attempt
 (`build/windows-blender-exe-qemu-20261230T171550Z/`) loaded 104 modules, last
 `usd_ms.dll`, then mapped `OpenAL32.dll` without a loaddll completion and
-stalled in client `win32u.so` at `0x1000effa7`; no version output, no server
-spin, no WGL init. See
-[the version-stall evidence](../evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md).
+stalled in client `win32u.so` at `0x1000effa7`; the background attempt
+(`build/windows-blender-exe-qemu-20261230T181801Z/`) reached the same 104-module
+point, OpenAL32 mapping, and PC. Both lacked an explorer process, produced no
+Blender banner, no server spin and no WGL init; the PC was re-identified as
+Wine raw-input `enumerate_devices()`, not DComposition. New noopenal,
+rawinput-trace, explorer-pre-start and wineboot-pre-start profiles plus a
+prestart ESP are staged for isolation. See
+[the version-stall evidence](../evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md)
+and [the background/isolation analysis](../evidence/wine-wayland-gui/20261230-windows-blender-background-isolation.md).
 The 2026-12-30 pre-run StageOnly artifacts remain the rollback/reference set.
 
 ```bash

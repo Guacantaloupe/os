@@ -78,15 +78,16 @@ register comparison.
 ## Additional observation: client-side RIP
 
 The v2 500 samples during the quiet period repeatedly caught a client thread
-(`linux-fork`) at **`0x1000effa7`**, CPL=3, sys=user. If the `win32u.so` mapping
-is at `0x100000000`, that address falls at offset `0xeffa7`, an instruction
-boundary inside the function/symbol
-`NtDCompositionReferenceSharedResourceOnDwmChannel` at `0xeff60` (the code
-around it calls `NtGetContextThread` and `NtRaiseException`); the mapping base
-was not directly confirmed in the guest. This is a different PC from the
-previous wineserver spin and may be a separate client/exception/stub loop, not
-the server's async traversal. It was observed alongside the QMP-confirmed
-wineserver spin; the run did not produce enough evidence to attribute it.
+(`linux-fork`) at **`0x1000effa7`**, CPL=3, sys=user. **Correction
+(2026-12-30):** exact disassembly of the overlay `win32u.so` maps offset
+`0xeffa7` into the static `enumerate_devices()` raw-input helper in
+`dlls/win32u/rawinput.c` (the function copies the
+`...\Control\DeviceClasses\` registry path from `.rodata` at `0x17cd80`). The
+earlier tentative `NtDCompositionReferenceSharedResourceOnDwmChannel` symbol
+match was wrong. This is a different PC from the wineserver spin; the run did
+not produce enough evidence to attribute it, and the later Blender background
+and version runs hit the same raw-input PC. See
+[the background/isolation analysis](20261230-windows-blender-background-isolation.md).
 
 ## Conclusion
 

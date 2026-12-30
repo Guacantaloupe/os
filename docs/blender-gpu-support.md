@@ -362,15 +362,18 @@ Reference:
   The WGL/OpenGL blocker is cleared for the probe. A separate real-Blender
   diagnostic launcher/ESP (`build/windows-blender-exe-diag-esp`) and
   marker-aware runner are staged for `blender.exe --version`, background and
-  GUI modes; the XKB/GUI-probe payloads are now installed and the active
-  profile is `prewarmed-no-winedevice-wgl-blender-background` (background run
-  pending). The first OS `blender.exe --version` attempt loaded 104 modules (last
-  `usd_ms.dll`), mapped `OpenAL32.dll` without completing its load, and then
-  stalled in the client at `win32u.so` `0x1000effa7`; there was no version
-  output, no server spin and no WGL init. See
-  [the version-stall evidence](evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md).
-  The OS still needs a successful Windows Blender start, XKB data for keyboard
-  input, and a clean full-profile package. See
+  GUI modes; XKB data and background/GUI probes are installed and the active
+  profile is `prewarmed-no-winedevice-wgl-blender-background`. Both the OS
+  `--version` and background attempts loaded 104 modules (last `usd_ms.dll`),
+  mapped `OpenAL32.dll` without completing its load, and stalled in the client
+  at `win32u.so` `0x1000effa7`; there was no banner, no server spin and no WGL
+  init. Exact disassembly shows that PC is Wine raw-input `enumerate_devices()`,
+  not DComposition. Noopenal/rawinput-trace/explorer/wineboot isolation profiles
+  and a prestart ESP are staged. See
+  [the version-stall evidence](evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md)
+  and [the background/isolation analysis](evidence/wine-wayland-gui/20261230-windows-blender-background-isolation.md).
+  The OS still needs a successful Windows Blender start and a clean full-profile
+  package. See
   [the Blender real-launch preparation](evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md),
 
   [wine-graphics.md](targets/wine-graphics.md),

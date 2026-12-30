@@ -31,9 +31,10 @@ and no WGL/EGL initialization were observed.
 - 53 `sample-begin` blocks; one threadpool worker retirement; no wineserver
   spin.
 - The active sample repeatedly caught the client (`linux-fork`) at
-  **`0x1000effa7`** in `win32u.so` (the previously identified
-  `NtDCompositionReferenceSharedResourceOnDwmChannel` stub near `0xeff60`),
-  alternating with brief idle/kernel periods.
+  **`0x1000effa7`** in `win32u.so`. **Correction (later offline analysis):**
+  this is the static `enumerate_devices()` raw-input helper in
+  `dlls/win32u/rawinput.c`, not a DComposition stub. See
+  [the background/isolation analysis](20261230-windows-blender-background-isolation.md).
 - QMP `info registers -a` snapshots at ~34 min and before stopping were all
   kernel/HLT; no user-mode `0x40023be0` wineserver PC.
 - No `wgl:egl_init` trace and no `WINE_GL_PROBE` line were produced; Blender
@@ -52,19 +53,20 @@ and no WGL/EGL initialization were observed.
 The WGL/EGL blocker and the wineserver async spin did not recur: no server
 spin PC and no WGL failure appeared. The new stall is **client-side Blender
 startup after module loading**, coinciding with the OpenAL32 mapping and the
-client `win32u.so` `NtDComposition...` stub loop. It is not possible to tell
-from this run alone whether the trigger is OpenAL32 startup, Blender's GHOST/
-DComposition initialization, or a Wine win32u exception loop. The Blender
-host `--version` success remains valid, and the OS `--version` run needs a new
-diagnostic around those two points.
+client `win32u.so` raw-input `enumerate_devices()` activity. It is not possible
+to tell from this run alone whether the trigger is OpenAL32 startup,
+Blender/input initialization, or a Wine raw-input call loop. The Blender host
+`--version` success remains valid, and the OS `--version` run needs a new
+diagnostic around those points.
 
 ## Next steps (prepared but not run)
 
 1. Stage the new `prewarmed-no-winedevice-wgl-blender-background` profile (and
    the GUI profile) and try `BLENDER_MODE=background` with
    `--background --factory-startup --python /data/tests/blender_bg_probe.py`;
-   background mode may avoid GHOST/DComposition. The background probe already
-   exists in the volume.
+   background mode may avoid a GUI/input path. The background probe already
+   exists in the volume. (A later background run reached the same raw-input
+   stall; see [the background analysis](20261230-windows-blender-background-isolation.md).)
 2. Consider starting `explorer.exe`/the desktop before Blender, or testing a
    Wine boot event/wineboot path; the WGL run had explorer and passed while this
    Blender run did not create an explorer process.

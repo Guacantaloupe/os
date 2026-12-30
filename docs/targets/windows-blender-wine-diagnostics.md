@@ -28,15 +28,19 @@ ESP was needed. The post-fix retest then **passed**:
 See
 [the +wgl run](../evidence/wine-wayland-gui/20261230-windows-blender-wgl.md)
 and [the GL pass](../evidence/wine-wayland-gui/20261230-windows-blender-gl-pass.md).
-A separate real-Blender diagnostic launcher/ESP/runner was prepared; the first
-OS `--version` attempt loaded 104 modules, last `usd_ms.dll`, and stalled in a
-client `win32u.so` loop at `0x1000effa7` after mapping `OpenAL32.dll`; no
-version output, no server spin and no WGL init. Mode profiles, XKB data and
-the background/GUI probes are now staged; the active profile is the background
-one. See
+A separate real-Blender diagnostic launcher/ESP/runner was prepared. The OS
+`--version` and background attempts both loaded 104 modules, last `usd_ms.dll`,
+mapped `OpenAL32.dll` without completing its load, and stopped with the client
+at `0x1000effa7`; no Blender banner, no server spin and no WGL init. Exact
+disassembly re-identifies that PC as Wine raw-input `enumerate_devices()` (not
+DComposition). Mode profiles, XKB data and background/GUI probes are installed;
+noopenal, rawinput-trace, explorer-pre-start and wineboot-pre-start isolation
+profiles plus a prestart ESP are staged; the active profile remains the
+background one. See
 [the Windows Blender real-launch preparation](../evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md),
-[the version-stall evidence](../evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md)
-and [the background-profile staging](../evidence/wine-wayland-gui/20261230-windows-blender-background-prep.md).
+[the version-stall evidence](../evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md),
+[the background-profile staging](../evidence/wine-wayland-gui/20261230-windows-blender-background-prep.md)
+and [the background/isolation analysis](../evidence/wine-wayland-gui/20261230-windows-blender-background-isolation.md).
 See
 [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md),
 [windows-blender-volume.md](windows-blender-volume.md) and
@@ -83,6 +87,12 @@ See
   only `linux-smoke.elf` replaced). New runner:
   `scripts/run-windows-blender-exe-qemu.sh`. See
   [the real-launch preparation](../evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md).
+- Prestart diagnostic launcher/ESP (not run):
+  `tests/linux_wine_blender_prestart_diag.c`,
+  `scripts/build-linux-wine-blender-prestart-diag-launcher.ps1`,
+  `build/windows-blender-prestart-diag-esp` (adds
+  `PRESTART=explorer|wineboot`; same final markers). See
+  [the background/isolation analysis](../evidence/wine-wayland-gui/20261230-windows-blender-background-isolation.md).
 - Volume copies (now v2): `/data/tests/wine-gl-launcher-diag.elf`,
   `/data/tests/wine-gl-diag.conf` (active),
   `/data/tests/wine-gl-diag-*.conf` (profiles), and the empty
@@ -135,6 +145,12 @@ Staged profiles (`config/wine-gl-diag-*.conf`, copied into
 | `prewarmed-no-winedevice-wgl-blender-version` | prewarmed | same; `BLENDER_MODE=version`, `XKB_CONFIG_ROOT=/data/system/X11/xkb`; staged in volume |
 | `prewarmed-no-winedevice-wgl-blender-background` | prewarmed | same; `BLENDER_MODE=background`; **active** (staged in volume) |
 | `prewarmed-no-winedevice-wgl-blender-gui` | prewarmed | same; `BLENDER_MODE=gui`; staged in volume |
+| `prewarmed-no-winedevice-wgl-blender-background-noopenal` | prewarmed | same; `openal32.dll=d`; staged |
+| `prewarmed-no-winedevice-wgl-blender-version-noopenal` | prewarmed | version + `openal32.dll=d`; staged |
+| `prewarmed-no-winedevice-wgl-blender-background-rawinput` | prewarmed | background + `+rawinput`; staged |
+| `prewarmed-no-winedevice-wgl-blender-background-explorer` | prewarmed | background + `PRESTART=explorer`; needs prestart ESP |
+| `prewarmed-no-winedevice-wgl-blender-background-wineboot` | prewarmed | background + `PRESTART=wineboot`; needs prestart ESP |
+| `prewarmed-no-winedevice-wgl-blender-version-explorer` | prewarmed | version + `PRESTART=explorer`; needs prestart ESP |
 | `prewarmed-no-wineboot` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `wineboot.exe` |
 | `clean-loader` | clean | `+loaddll,err+all` |
 | `clean-module` | clean | `+module,+loaddll,err+all` |

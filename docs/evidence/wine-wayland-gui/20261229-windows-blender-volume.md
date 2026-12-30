@@ -10,10 +10,10 @@ evidence, not an OS, GPU-window or Windows Blender acceptance result.
   2026-12-30 host-GL/diagnostic/fixed-kernel runs, v2 override staging and the
   current `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging, after
   the no-winedevice and +wgl runs, the `prewarmed-no-winedevice-wgl` profile
-  addition, the `libzstd.so.1` runtime fix, the GL 4.3 pass, the first real
-  Blender `--version` attempt, background profile staging, XKB/probe
-  installation and the profile-switch/rollback verification:
-  `d8273e05fed851244d9acdb50115603a03bfc4dbccdbd71ca774bb355288c168`.
+  addition, the `libzstd.so.1` runtime fix, the GL 4.3 pass, the version and
+  background Blender attempts, background/isolation profile staging,
+  XKB/probe installation and the profile-switch/rollback verification:
+  `f03caacb68a202843a27f67564cc100d4f7f34253f4e876b6ee4c8e4024745ba`.
 - 8192 MiB OS_DATA GPT partition; ext4 with 1024-byte blocks and features
   `has_journal dir_index filetype extent sparse_super large_file`.
 - The shared `/root/blender-data-gpt.img` used by Krita was not modified.
