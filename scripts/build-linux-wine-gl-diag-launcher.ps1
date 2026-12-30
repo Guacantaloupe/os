@@ -77,7 +77,7 @@ $manifest = @(
     'Boot module: linux:smoke',
     "Launcher SHA-256: $hash",
     'Config: /data/tests/wine-gl-diag.conf',
-    'Config keys: WINEDEBUG, PREFIX, SAMPLE_SECONDS, SAMPLE_WINEBOOT, LABEL',
+    'Config keys: WINEDEBUG, WINEDLLOVERRIDES, PREFIX, SAMPLE_SECONDS, SAMPLE_WINEBOOT, LABEL',
     'Sampling: debug syscall 500 per-CPU current task state',
     'Expected final markers: linux-wine-gl: WINE_GL_PROBE PASS / FAILED'
 )

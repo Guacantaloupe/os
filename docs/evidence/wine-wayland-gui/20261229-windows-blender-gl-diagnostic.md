@@ -104,17 +104,21 @@ The final host maps (`virgl-host-maps-final.txt`) contain the alternate
 ## Artifacts after the runs
 
 - v2 diagnostic launcher: `build/x86-wine-gl-diag-launcher-v2/wine-gl-launcher-diag.elf`,
-  SHA-256 `deba1141259794d2378e2f0f7de5f2272775e8a98866a90297c1e9f5b775fb15`.
+  SHA-256 `5a6297bc65bf5e9ebd32ec3b98a669610b3f0053b4911136edf5fd3582303305`.
+  It adds configurable `WINEDLLOVERRIDES`.
 - Canonical `build/windows-blender-gl-diag-esp` is now v2; the v1 ESP used in
   this run is preserved as `build/windows-blender-gl-diag-esp-v1`.
 - Volume copy `/data/tests/wine-gl-launcher-diag.elf` is now v2; active config
   remains `prewarmed-loader`.
 - Data volume SHA-256 after these runs and staging:
-  `7fc31b065cd9e77838380b599034f268a0433fcce5fa0f0d2ee755730a507c1e`.
+  `e2a208035a1795f84015c01037c2d7a8d951fcfb6b9e7ee44b8a42d5a3d5c4b2`.
+- Host root-cause analysis:
+  [20261229-wineserver-async-analysis.md](20261229-wineserver-async-analysis.md).
 
 ## Next
 
-Run the canonical v2 diagnostic ESP with `prewarmed-loader`, collect the
+Run the canonical v2 diagnostic ESP with `prewarmed-loader` (or first with
+`prewarmed-no-menubuilder-trace` as the low-risk helper bypass), collect the
 syscall-500 `sample-begin` block and, if the spin persists, the active CPU's
 full QMP registers / Wine thread names. If the Wine thread is blocked rather
 than CPU-active, a Wine-filtered all-thread dump (e.g. debug syscall 502) is

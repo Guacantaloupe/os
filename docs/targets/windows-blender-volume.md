@@ -15,8 +15,8 @@ claim.
   `os-w6-driver-stage` distro).
 - Size: 8,591,000,064 bytes; one 8192 MiB OS_DATA GPT partition at 1 MiB.
 - SHA-256 after the two 2026-12-29 OS runs, the 2026-12-30 host-GL/
-  diagnostic runs and the v2 diagnostic launcher staging:
-  `7fc31b065cd9e77838380b599034f268a0433fcce5fa0f0d2ee755730a507c1e`.
+  diagnostic runs and the v2 diagnostic launcher/override-profile staging:
+  `e2a208035a1795f84015c01037c2d7a8d951fcfb6b9e7ee44b8a42d5a3d5c4b2`.
 - Filesystem: ext4, 1024-byte blocks, feature set
   `has_journal dir_index filetype extent sparse_super large_file` (the same
   minimal feature set as the existing 4 GiB OS data images).
@@ -141,7 +141,8 @@ Limine BLAKE2b module digest updated:
 - `build/windows-blender-gl-esp-lba48` - the GL ESP with the fixed AHCI
   LBA48 driver; use this one for the 8 GiB volume (see the OS run below).
 - `build/windows-blender-gl-diag-esp` - the fixed-AHCI ESP with the **v2**
-  diagnostic launcher (counter/usleep syscall-500 sampling); see
+  diagnostic launcher (counter/usleep syscall-500 sampling and configurable
+  `WINEDLLOVERRIDES`); see
   [windows-blender-wine-diagnostics.md](windows-blender-wine-diagnostics.md).
   The v1 diagnostic ESP used in the 2026-12-30 run is preserved as
   `build/windows-blender-gl-diag-esp-v1`.
@@ -313,6 +314,19 @@ bug; see the diagnostics document). A v2 launcher using a sleep counter and
 `build/windows-blender-gl-diag-esp` now contains it; the v1 ESP used here is
 preserved as `build/windows-blender-gl-diag-esp-v1`. The v2 run is still to be
 done. Final host maps at 20:44 confirm the alternate libvirglrenderer.
+
+The follow-up host-only root-cause analysis is in
+[20261229-wineserver-async-analysis.md](../evidence/wine-wayland-gui/20261229-wineserver-async-analysis.md).
+It maps `0x23be0` to the source loop, documents the Wine threadpool-worker
+retirement trigger (bug 60245), and records the OS signal/thread-exit
+incompatibilities. Host controls on a separate volume copy reached the native
+probe with the same prefix and with
+`WINEDLLOVERRIDES=winemenubuilder.exe=d`; the LD_PRELOAD simulation of the OS's
+parent/child-only signal policy denied 22 signals but did not by itself spin.
+The v2 diagnostic launcher now supports `WINEDLLOVERRIDES`; profiles
+`prewarmed-threadpool`, `prewarmed-no-menubuilder`,
+`prewarmed-no-menubuilder-trace`, `prewarmed-no-winedevice` and
+`prewarmed-no-wineboot` are staged.
 
 ## Files
 

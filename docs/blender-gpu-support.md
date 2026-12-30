@@ -332,8 +332,9 @@ Reference:
   clean full-profile package, the glibc Mesa EGL/vendor environment (set by
   the launcher) and a virgl GL 4.3-capable host. See
   [wine-graphics.md](targets/wine-graphics.md),
-  [windows-blender-volume.md](targets/windows-blender-volume.md) and
-  [windows-blender-wine-diagnostics.md](targets/windows-blender-wine-diagnostics.md).
+  [windows-blender-volume.md](targets/windows-blender-volume.md),
+  [windows-blender-wine-diagnostics.md](targets/windows-blender-wine-diagnostics.md)
+  and [the async-spin analysis](evidence/wine-wayland-gui/20261229-wineserver-async-analysis.md).
 
 ### B5 - Cycles GPU and real hardware
 

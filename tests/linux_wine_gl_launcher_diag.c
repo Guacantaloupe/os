@@ -52,6 +52,7 @@ static char prefix_path[256] = DEFAULT_PREFIX;
 static int sample_seconds = 15;
 static int sample_wineboot = 1;
 static char diag_label[64] = "default";
+static char dll_overrides[512] = "mscoree,mshtml=";
 
 static void marker(const char *text)
 {
@@ -226,6 +227,8 @@ static void read_config(void)
         if (!line[0] || line[0] == '#') continue;
         if (strncmp(line, "WINEDEBUG=", 10) == 0) {
             snprintf(win_debug, sizeof(win_debug), "%s", line + 10);
+        } else if (strncmp(line, "WINEDLLOVERRIDES=", 17) == 0) {
+            snprintf(dll_overrides, sizeof(dll_overrides), "%s", line + 17);
         } else if (strncmp(line, "PREFIX=", 7) == 0) {
             snprintf(prefix_path, sizeof(prefix_path), "%s", line + 7);
         } else if (strncmp(line, "SAMPLE_SECONDS=", 15) == 0) {
@@ -244,8 +247,9 @@ static void read_config(void)
     fclose(file);
     if (!prefix_path[0]) snprintf(prefix_path, sizeof(prefix_path), "%s", DEFAULT_PREFIX);
     printf("linux-wine-gl-diag: config label=%s prefix=%s WINEDEBUG=%s "
-           "SAMPLE_SECONDS=%d SAMPLE_WINEBOOT=%d\n",
-           diag_label, prefix_path, win_debug, sample_seconds, sample_wineboot);
+           "WINEDLLOVERRIDES=%s SAMPLE_SECONDS=%d SAMPLE_WINEBOOT=%d\n",
+           diag_label, prefix_path, win_debug, dll_overrides,
+           sample_seconds, sample_wineboot);
     fflush(stdout);
 }
 
@@ -292,7 +296,7 @@ int main(int argc, char **argv)
     set_env("WINESERVER", WINESERVER);
     set_env("WINEDLLPATH", WINE_ROOT "/lib/wine");
     set_env("WINEDEBUG", win_debug);
-    set_env("WINEDLLOVERRIDES", "mscoree,mshtml=");
+    set_env("WINEDLLOVERRIDES", dll_overrides);
     set_env("TMPDIR", HOME_DIR "/tmp");
     set_env("TMP", HOME_DIR "/tmp");
     set_env("TEMP", HOME_DIR "/tmp");

@@ -21,9 +21,10 @@ See [windows-blender-volume.md](windows-blender-volume.md) and
   `build/x86-wine-gl-diag-launcher/wine-gl-launcher-diag.elf`
   SHA-256 `cddf0af3d7da7e8cf41e8c4a0f2498c180eaa4ca86b6ee35c78eccaa8eef3958`.
   Its syscall-500 sampling did not fire.
-- Diagnostic launcher ELF (v2, counter/usleep sampling):
+- Diagnostic launcher ELF (v2, counter/usleep sampling and configurable
+  `WINEDLLOVERRIDES`):
   `build/x86-wine-gl-diag-launcher-v2/wine-gl-launcher-diag.elf`
-  SHA-256 `deba1141259794d2378e2f0f7de5f2272775e8a98866a90297c1e9f5b775fb15`.
+  SHA-256 `5a6297bc65bf5e9ebd32ec3b98a669610b3f0053b4911136edf5fd3582303305`.
 - Diagnostic ESP: `build/windows-blender-gl-diag-esp` (canonical, now **v2**)
   - based on `build/windows-blender-gl-esp-lba48` (the fixed AHCI driver is
     included);
@@ -57,6 +58,7 @@ lines (one per line, `#` comments allowed):
 LABEL=prewarmed-loader
 PREFIX=/data/users/w3/wineprefixes/wblender
 WINEDEBUG=+loaddll,err+all
+WINEDLLOVERRIDES=mscoree,mshtml=
 SAMPLE_SECONDS=30
 SAMPLE_WINEBOOT=1
 ```
@@ -72,29 +74,34 @@ SAMPLE_WINEBOOT=1
 Staged profiles (`config/wine-gl-diag-*.conf`, copied into
 `/data/tests/wine-gl-diag-*.conf`):
 
-| Profile | Prefix | WINEDEBUG |
+| Profile | Prefix | WINEDEBUG / overrides |
 | --- | --- | --- |
 | `prewarmed-loader` | prewarmed | `+loaddll,err+all` |
 | `prewarmed-module` | prewarmed | `+module,+loaddll,err+all` |
 | `prewarmed-wayland` | prewarmed | `+wayland,+driver,err+all` |
 | `prewarmed-server` | prewarmed | `+server,+sync,+process,err+all` |
 | `prewarmed-sampler` | prewarmed | `-all` (500 samples only) |
+| `prewarmed-threadpool` | prewarmed | `+threadpool,+server,+sync,err+all` |
+| `prewarmed-no-menubuilder` | prewarmed | `+loaddll,err+all`; `WINEDLLOVERRIDES=mscoree,mshtml=;winemenubuilder.exe=d` |
+| `prewarmed-no-menubuilder-trace` | prewarmed | `+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` |
+| `prewarmed-no-winedevice` | prewarmed | disable `winedevice.exe` |
+| `prewarmed-no-wineboot` | prewarmed | disable `wineboot.exe` |
 | `clean-loader` | clean | `+loaddll,err+all` |
 | `clean-module` | clean | `+module,+loaddll,err+all` |
 | `clean-wayland` | clean | `+wayland,+driver,err+all` |
 | `clean-server` | clean | `+server,+sync,+process,err+all` |
 | `clean-sampler` | clean | `-all` (500 samples only) |
 
-The active config is currently `prewarmed-loader` (the first diagnostic should
-reproduce the previous stall, not change the prefix). Select another profile
-without rebuilding, using the host-side helper (it mounts the separate
-Windows-Blender volume only; it refuses if that image is attached or used by a
-QEMU):
+The active config is currently `prewarmed-loader`. For the next diagnostic,
+select `prewarmed-no-menubuilder-trace` to test the low-risk helper bypass while
+keeping the threadpool/server trace. Select a profile without rebuilding, using
+the host-side helper (it mounts the separate Windows-Blender volume only; it
+refuses if that image is attached or used by a QEMU):
 
 ```bash
 scripts/select-windows-blender-diag-profile.sh \
   --image /root/windows-blender-data-gpt.img \
-  --profile prewarmed-loader
+  --profile prewarmed-no-menubuilder-trace
 ```
 
 `--list` prints all profiles. Booleans/seconds: `SAMPLE_SECONDS=0` disables
@@ -168,6 +175,19 @@ That requires a kernel rebuild and a new ESP; it was not done here.
 Logs and QMP samples are in
 `build/windows-blender-gl-qemu-20261230T012420Z/`; the full run summary is in
 [the diagnostic evidence](../evidence/wine-wayland-gui/20261229-windows-blender-gl-diagnostic.md).
+The follow-up source/OS root-cause analysis and host controls are in
+[the async-spin analysis](../evidence/wine-wayland-gui/20261229-wineserver-async-analysis.md).
+Its main findings: the loop restarts from the process async-list head after each
+cancel and is finite only for a well-formed list; the likely trigger is Wine's
+threadpool-worker retirement path (bug 60245) under slow TCG; the OS's
+parent/child-only cross-process signal permission, lack of asynchronous signal
+delivery/EINTR, and per-thread `SYS_EXIT` process-exit marking are confirmed
+Wine incompatibilities. A host LD_PRELOAD simulation of the signal restriction
+denied 22 signals but did not by itself spin, so it is a contributor rather
+than a proven sole cause. The host control with
+`WINEDLLOVERRIDES=winemenubuilder.exe=d` still loads the native probe; the v2
+launcher now supports that override and the `prewarmed-no-menubuilder-trace`
+profile.
 
 ## Recommended QEMU order after the 2026-12-30 runs
 

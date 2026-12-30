@@ -148,6 +148,9 @@ the overlay is under `build/wine-wayland-gl-overlay/`.
    environment, QEMU command, logs and expected serial markers, and
    [windows-blender-wine-diagnostics.md](windows-blender-wine-diagnostics.md)
    for the configurable-WINEDEBUG/500-sampling diagnostic launcher, clean
-   prefix control and 501 assessment. Vulkan remains disabled in this profile.
+   prefix control and 501 assessment, and
+   [the async-spin analysis](../evidence/wine-wayland-gui/20261229-wineserver-async-analysis.md)
+   for the source/OS root-cause analysis and host controls. Vulkan remains
+   disabled in this profile.
 
 This is not a Windows Blender, Wine W3/W4, W5/W6 or SteamSetup claim.

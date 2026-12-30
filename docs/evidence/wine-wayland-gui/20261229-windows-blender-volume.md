@@ -7,8 +7,8 @@ evidence, not an OS, GPU-window or Windows Blender acceptance result.
 
 - `/root/windows-blender-data-gpt.img` in the `os-w6-driver-stage` WSL distro.
 - 8,591,000,064 bytes; SHA-256 after the two 2026-12-29 OS runs, the
-  2026-12-30 host-GL/diagnostic runs and v2 diagnostic staging
-  `7fc31b065cd9e77838380b599034f268a0433fcce5fa0f0d2ee755730a507c1e`.
+  2026-12-30 host-GL/diagnostic runs and v2 diagnostic/override staging
+  `e2a208035a1795f84015c01037c2d7a8d951fcfb6b9e7ee44b8a42d5a3d5c4b2`.
 - 8192 MiB OS_DATA GPT partition; ext4 with 1024-byte blocks and features
   `has_journal dir_index filetype extent sparse_super large_file`.
 - The shared `/root/blender-data-gpt.img` used by Krita was not modified.
@@ -128,8 +128,9 @@ future OS run; the staging script does not yet install a launcher for it.
 - `build/windows-blender-exe-esp` — same as the GL ESP for the Blender launcher
   (still has the old AHCI driver; copy the fixed driver before a 8 GiB run).
 - `build/windows-blender-gl-diag-esp` — fixed-AHCI ESP with the v2 diagnostic
-  launcher (counter/usleep syscall-500 sampling); the v1 ESP used in the
-  2026-12-30 run is preserved as `build/windows-blender-gl-diag-esp-v1`; see
+  launcher (counter/usleep syscall-500 sampling and configurable
+  `WINEDLLOVERRIDES`); the v1 ESP used in the 2026-12-30 run is preserved as
+  `build/windows-blender-gl-diag-esp-v1`; see
   [windows-blender-wine-diagnostics.md](../../targets/windows-blender-wine-diagnostics.md).
 - `/root/os-ovmf-wblender-vars.fd` — fresh OVMF variables copy.
 - `/root/windows-blender-data-gpt.img` — the data disk.
