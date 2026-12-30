@@ -4,10 +4,11 @@ Status: **partially verified (2026-12-29).** The x86-64 PS/2/IntelliMouse path
 and the Wayland pointer stack are already usable. QEMU runtime acceptance now
 also covers USB HID mouse delivery on x86-64 and AArch64, the x86-64
 VirtIO-input relative pointer, and the AArch64 session pointer-backend path.
-The remaining complete-mouse work is AArch64 VirtIO-input runner/runtime
-coverage, Settings pointer-device selection, touchpad support, pointer
-acceleration QEMU acceptance (the bounded implementation and host tests are in
-place and default off), cursor themes, and physical/hotplug validation.
+The remaining complete-mouse work is AArch64 VirtIO-input runtime acceptance
+(the runner/profile is now implemented but unverified), Settings pointer-device
+selection, touchpad support, pointer acceleration QEMU acceptance (the bounded
+implementation and host tests are in place and default off), cursor themes, and
+physical/hotplug validation.
 
 Runtime evidence is retained in
 [the 2026-12-29 mouse QEMU record](../evidence/input/20261229-mouse-qemu.md).
@@ -55,9 +56,11 @@ Host/build evidence for opt-in pointer acceleration is in
 
 ## Missing or unverified
 
-- **AArch64 VirtIO-input runtime:** the driver and manifest build, and x86-64
-  uses the same `CAP_INPUT` identity policy, but the AArch64 Wayland runner has
-  no `-VirtioInput` profile. This is the main remaining QEMU backend gap.
+- **AArch64 VirtIO-input runtime:** the driver and manifest build, and the
+  AArch64 Wayland runner now has a `-VirtioInput` profile with staged modules,
+  QMP injection and vertical-wheel assertions. The full AArch64 image still has
+  to be rebuilt from the current kernel sources, and no AArch64 VirtIO-input
+  QEMU result exists yet; this is the main remaining QEMU backend gap.
 - **Settings device selection and touchpad:** there is no kernel pointer-device
   identity/registry or selector in Settings. Touchpad gestures, palm rejection,
   tap-to-click and natural scrolling are not implemented.

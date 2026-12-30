@@ -18,7 +18,8 @@
   `VirtioInput` profile-summary branch. Remaining: AArch64 VirtIO-input runner,
   Settings device selection, touchpad/gestures, pointer acceleration QEMU
   acceptance (bounded implementation and host tests are in place, default off;
-  the scroll/primary/double-click/style save-order bug was fixed), physical
+  the scroll/primary/double-click/style save-order bug was fixed), AArch64
+  VirtIO-input runtime (runner/profile now implemented but unverified), physical
   hardware/hotplug, and an independent AArch64 xdg-decoration suite failure
   observed in the USB HID log. See
   [mouse QEMU evidence](evidence/input/20261229-mouse-qemu.md) and the

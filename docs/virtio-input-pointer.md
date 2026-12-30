@@ -16,6 +16,8 @@ interrupt delivery, and hot unplug are not implemented.
 | `config/driver-virtio-input-aarch64.json` | AArch64 driver manifest |
 | `scripts/build-virtio-input-driver.ps1` | Builds the driver ELF and manifest for x86-64 or AArch64 |
 | `kernel/src/main.c` | Small x86-64 launch-path addition: recognizes the `user:os-wayland-pointer-smoke` boot tag and passes `--pointer-smoke` to the standalone Wayland demo |
+| `kernel/src/main_aarch64.c` | AArch64 launch-path addition: recognizes `user:os-wayland-virtio-input-smoke` and passes `--virtio-input-smoke` alongside `--pointer-smoke` |
+| `kernel/user/wayland_framebuffer_demo.c` | Adds the opt-in AArch64 vertical-wheel wait (`--virtio-input-smoke`) used by the AArch64 runner |
 | `tests/virtio_input_mouse_host_test.c` | Host tests for event mapping, splitting, batching, malformed events and report limits |
 | `tests/virtio_split_queue_host_test.c` | Existing split-queue tests extended to a full 64-entry event queue |
 | `scripts/test-virtio-input-host.ps1` | Compiles and runs the host tests |
@@ -210,6 +212,56 @@ links the Ring 3 service's injection to the actual Wayland input path. The
 wheel smoke because QEMU's `virtio-mouse-pci` HID emulation never emits
 `REL_HWHEEL` (its wheel-left/right buttons are unmapped).
 
+### AArch64 runner
+
+The AArch64 Wayland runner also has a `-VirtioInput` profile:
+
+```powershell
+# One-time: build a kernel containing the CAP_INPUT policy and pointer-smoke
+# launch support, and stage the AArch64 driver modules.
+$env:OS_AARCH64_VIRTIO_INPUT = '1'
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-aarch64.ps1
+
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/run-aarch64-wayland-qemu.ps1 -VirtioInput -WaitSeconds 240
+```
+
+The AArch64 profile:
+
+1. rebuilds and stages `driver-virtio-input-pointer.elf` and its manifest,
+   reusing existing module lines instead of duplicating them;
+2. adds `user:os-wayland-pointer-smoke` plus the new
+   `user:os-wayland-virtio-input-smoke` tag. `main_aarch64.c` passes
+   `--pointer-smoke --virtio-input-smoke` to the standalone demo; the second
+   flag only adds a bounded vertical-wheel wait to the AArch64 pointer smoke
+   and does not enable the serial-mouse parser;
+3. replaces the second PL011's `msmouse` backend with `null` and omits the
+   CherryUSB USB mouse/keyboard endpoints, so QEMU input-send-event cannot be
+   consumed by a competing QMP input handler;
+4. attaches the device on the SMMUv3-backed `virt` machine as
+   `virtio-mouse-pci,bus=virtioinput-pcie,iommu_platform=on,vectors=0,disable-legacy=on`;
+5. waits for `virtio-input: pointer ready` and the Wayland pointer-smoke
+   ready marker, injects relative motion plus a left click without a QMP
+   `device` field, then injects vertical wheel-up and wheel-down after the
+   compositor prints its wheel-smoke-ready marker.
+
+Expected AArch64 Wayland markers in addition to the driver markers below:
+
+```text
+Wayland AArch64 serial mouse enter/motion/click PASS
+Wayland AArch64 virtio-input vertical-wheel PASS
+```
+
+The first marker is the existing AArch64 pointer-smoke marker (the name is
+historical). The second is printed only after the client observed both
+positive and negative vertical `axis_value120` events.
+
+The default AArch64 base ESP already contains the mlibc runtime modules;
+unlike the x86-64 profile, no per-profile mlibc staging is required. The full
+AArch64 image still has to be built with the current kernel sources before the
+runtime profile can pass. When QEMU is not available, only the driver build,
+the modified AArch64 main object, and the AArch64 Wayland demo object can be
+compile-checked as done here.
+
 Failure markers to investigate:
 
 ```text
@@ -268,6 +320,8 @@ Verified (host and x86-64 QEMU, 2026-12-29):
 - x86-64 and AArch64 driver builds and manifest generation;
 - x86-64 and AArch64 kernel-object compilation for the modified
   `device.c`/manager authorization files, plus the modified x86-64 `main.c`;
+- the AArch64 `-VirtioInput` runner script parses; the modified
+  `main_aarch64.c` and the AArch64 `wayland_framebuffer_demo.c` object compile;
 - host unit tests listed above;
 - x86-64 QEMU runtime: `virtio-input: pointer ready = 64`, pointer motion,
   button and wheel delivered, and
@@ -277,10 +331,14 @@ Verified (host and x86-64 QEMU, 2026-12-29):
 
 Not verified or still limited:
 
-- The AArch64 full-image build integration and boot-list staging were not
-  executed end to end. The driver and manifest compile for AArch64, but the
-  AArch64 Wayland runner has no virtio-input acceptance option yet, so AArch64
-  QEMU runtime is unverified.
+- The AArch64 `-VirtioInput` runner profile is implemented and its PowerShell
+  parses. The modified AArch64 `main_aarch64.c` and the AArch64 Wayland demo
+  object compile, and the AArch64 driver/manifest build. No AArch64 QEMU guest
+  has been started yet (QEMU was held by another long-running test), and the
+  full AArch64 image has not been rebuilt from the current kernel sources. The
+  existing `esp_aarch64/kernel.elf` predates this work, so the runtime profile
+  requires a fresh AArch64 build. The AArch64 runtime markers and staging are
+  therefore not yet verified end to end.
 - The x86-64 `-VirtioInput` profile initially failed to boot the compositor
   because it did not stage the mlibc runtime modules; the profile now stages
   them. Its final profile summary also needed a `VirtioInput` branch so a

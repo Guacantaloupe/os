@@ -16,6 +16,7 @@ param(
     [switch]$RequireUsbHid,
     [switch]$RequireInput,
     [switch]$RequirePointer,
+    [switch]$VirtioInput,
     [switch]$AppLaunchOnly,
     [switch]$KeyboardLayoutOnly,
     [switch]$WelcomeResizeOnly,
@@ -82,6 +83,13 @@ if ($AltF4Only -and ($AppLaunchOnly -or $WelcomeResizeOnly -or
         $AltTabOnly -or $RequireInput -or $RequirePointer -or
         $RequireMesa -or $RequireLinuxSmoke)) {
     throw '-AltF4Only cannot be combined with other AArch64 Wayland smoke modes.'
+}
+if ($VirtioInput -and ($SessionLockBootTest -or $RequireMesa -or
+        $RequireLinuxSmoke -or $RequireUsbHid -or $RequireInput -or
+        $RequirePointer -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
+        $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or
+        $AltF10Only -or $AltTabOnly -or $AltF4Only)) {
+    throw '-VirtioInput cannot be combined with other AArch64 Wayland smoke modes.'
 }
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $repoRoot
@@ -165,6 +173,20 @@ if ((Test-Path -LiteralPath $builtWaylandCompositor -PathType Leaf) -and
     }
     Write-Output 'Staged current AArch64 Wayland compositor and Welcome build outputs.'
 }
+if ($VirtioInput) {
+    & 'scripts/build-virtio-input-driver.ps1' -Architecture 'aarch64'
+    if ($LASTEXITCODE) { throw 'Could not build the opt-in AArch64 VirtIO-input pointer driver.' }
+    foreach ($artifact in @(
+        @{ Source = 'build/virtio-input-aarch64/virtio-input-pointer.elf'; File = 'driver-virtio-input-pointer.elf' },
+        @{ Source = 'build/virtio-input-aarch64/virtio-input-pointer.manifest'; File = 'driver-virtio-input-pointer.manifest' }
+    )) {
+        if (-not (Test-Path -LiteralPath $artifact.Source -PathType Leaf)) {
+            throw "VirtIO-input build did not produce $($artifact.Source)."
+        }
+        Copy-Item -LiteralPath $artifact.Source `
+            -Destination (Join-Path $bootRoot $artifact.File) -Force
+    }
+}
 $aarch64CherryUsbEnabled = $RequireUsbHid -or (Select-String -LiteralPath `
     (Join-Path $bootRoot 'limine.conf') `
     -Pattern '^\s*module_string:\s*manifest:driver:cherryusb-host-aarch64\s*$' `
@@ -237,6 +259,30 @@ if ($RequirePointer) {
         'module_path: boot():/os-wayland-framebuffer-demo.elf',
         'module_string: user:os-wayland-pointer-smoke')
 }
+if ($VirtioInput) {
+    if ($templateLines -notcontains 'module_string: user:os-wayland-demo') {
+        $templateLines += 'module_path: boot():/os-wayland-framebuffer-demo.elf'
+        $templateLines += 'module_string: user:os-wayland-demo'
+    }
+    foreach ($module in @(
+        @{ Path = 'boot():/driver-virtio-input-pointer.elf'; Id = 'driver:virtio-input-pointer-aarch64' },
+        @{ Path = 'boot():/driver-virtio-input-pointer.manifest'; Id = 'manifest:driver:virtio-input-pointer-aarch64' }
+    )) {
+        if ($templateLines -notcontains "module_string: $($module.Id)") {
+            $templateLines += "module_path: $($module.Path)"
+            $templateLines += "module_string: $($module.Id)"
+        }
+    }
+    foreach ($tag in @(
+        'user:os-wayland-pointer-smoke',
+        'user:os-wayland-virtio-input-smoke'
+    )) {
+        if ($templateLines -notcontains "module_string: $tag") {
+            $templateLines += 'module_path: boot():/os-wayland-framebuffer-demo.elf'
+            $templateLines += "module_string: $tag"
+        }
+    }
+}
 if ($AppLaunchOnly -or $KeyboardLayoutOnly) {
     $templateLines += @(
         'module_path: boot():/os-wayland-welcome.elf',
@@ -294,6 +340,8 @@ $log = if ($WelcomeResizeOnly) {
     Join-Path $repoRoot 'build/qemu-aarch64-wayland-keyboard-layout.log'
 } elseif ($AltF4Only) {
     Join-Path $repoRoot 'build/qemu-aarch64-wayland-alt-f4.log'
+} elseif ($VirtioInput) {
+    Join-Path $repoRoot 'build/qemu-aarch64-wayland-virtio-input.log'
 } else {
     Join-Path $repoRoot 'build/qemu-aarch64-wayland.log'
 }
@@ -302,7 +350,7 @@ if ($StageLabel) {
     $log = Join-Path $repoRoot "build/qemu-aarch64-wayland-$StageLabel.log"
 }
 $serialPort = 0
-if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
+if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $VirtioInput -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
     $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or
     $AltF10Only -or $AltTabOnly -or $AltF4Only) {
     $portProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
@@ -312,11 +360,13 @@ if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $AppLaunchOnly -or 
 }
 $qmpPort = 0
 $usbHidVncDisplay = -1
-if ($RequireUsbHid) {
+if ($RequireUsbHid -or $VirtioInput) {
     $qmpProbe = [Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback, 0)
     $qmpProbe.Start()
     $qmpPort = ([Net.IPEndPoint]$qmpProbe.LocalEndpoint).Port
     $qmpProbe.Stop()
+}
+if ($RequireUsbHid) {
     for ($candidate = 99; $candidate -ge 0; $candidate--) {
         $vncProbe = [Net.Sockets.TcpListener]::new(
             [Net.IPAddress]::Loopback, 5900 + $candidate)
@@ -373,18 +423,27 @@ if ($RequireUsbHid) {
 if ($aarch64CherryUsbEnabled) {
     $arguments += @(
         '-device', 'pcie-root-port,id=cherryusb-pcie,bus=pcie.0,addr=0x2,chassis=2,slot=0x2',
-        '-device', 'usb-ehci,id=cherryusb-ehci,bus=cherryusb-pcie',
-        '-device', 'usb-kbd,bus=cherryusb-ehci.0,display=video0',
-        '-device', 'usb-mouse,bus=cherryusb-ehci.0')
+        '-device', 'usb-ehci,id=cherryusb-ehci,bus=cherryusb-pcie')
+    if (-not $VirtioInput) {
+        $arguments += @(
+            '-device', 'usb-kbd,bus=cherryusb-ehci.0,display=video0',
+            '-device', 'usb-mouse,bus=cherryusb-ehci.0')
+    }
 }
 if ($RequireUsbHid) {
     $arguments += @('-qmp', "tcp:127.0.0.1:$qmpPort,server=on,wait=off")
+}
+if ($VirtioInput) {
+    $arguments += @(
+        '-qmp', "tcp:127.0.0.1:$qmpPort,server=on,wait=off",
+        '-device', 'pcie-root-port,id=virtioinput-pcie,bus=pcie.0,addr=0x4,chassis=4,slot=4',
+        '-device', 'virtio-mouse-pci,bus=virtioinput-pcie,iommu_platform=on,vectors=0,disable-legacy=on')
 }
 if ($env:OS_QEMU_TRACE_EVENTS) {
     $traceFile = Join-Path $repoRoot 'build/qemu-aarch64-wayland.trace'
     $arguments += @('-trace', "events=$($env:OS_QEMU_TRACE_EVENTS),file=$traceFile")
 }
-if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
+if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $VirtioInput -or $AppLaunchOnly -or $KeyboardLayoutOnly -or
     $WelcomeResizeOnly -or $WindowMenuOnly -or $KeyboardMoveOnly -or
     $AltF10Only -or $AltTabOnly -or $AltF4Only) {
     $arguments += @(
@@ -396,6 +455,13 @@ if ($RequireInput -or $RequireUsbHid -or $RequirePointer -or $AppLaunchOnly -or 
 if ($RequirePointer -or $WindowMenuOnly -or $AppLaunchOnly) {
     $arguments += @(
         '-chardev', "socket,id=waylandmouse,host=127.0.0.1,port=$mousePort,server=on,wait=off",
+        '-serial', 'chardev:waylandmouse')
+} elseif ($VirtioInput) {
+    # Pointer events come through the VirtIO-input device and QMP; keep the
+    # second PL011 topology identical to the generated DTB without registering
+    # a competing QEMU msmouse input handler.
+    $arguments += @(
+        '-chardev', 'null,id=waylandmouse',
         '-serial', 'chardev:waylandmouse')
 } else {
     $arguments += @(
@@ -416,7 +482,8 @@ Remove-Item -LiteralPath $log -Force -ErrorAction SilentlyContinue
 $process = [Diagnostics.Process]::Start($start)
 $serialClient = $null
 $serialStream = $null
-function Send-Aarch64QmpEvents([int]$port, $events, [string]$commandId) {
+function Send-Aarch64QmpEvents([int]$port, $events, [string]$commandId,
+                               [string]$Device = 'video0') {
     $client = [Net.Sockets.TcpClient]::new()
     $reader = $null
     $writer = $null
@@ -436,10 +503,10 @@ function Send-Aarch64QmpEvents([int]$port, $events, [string]$commandId) {
         if (-not $reply -or (ConvertFrom-Json $reply).error) {
             throw "AArch64 QMP capability negotiation failed: $reply"
         }
-        $request = @{ execute = 'input-send-event'; arguments = @{
-                device = 'video0'
-                events = $events
-            }; id = $commandId } |
+        $arguments = @{ events = $events }
+        if ($Device) { $arguments.device = $Device }
+        $request = @{ execute = 'input-send-event'; arguments = $arguments;
+            id = $commandId } |
             ConvertTo-Json -Compress -Depth 8
         $writer.WriteLine($request)
         do { $reply = $reader.ReadLine() } while ($reply -and
@@ -508,6 +575,36 @@ function Send-Aarch64QmpUsbMouseTap([int]$port) {
         Start-Sleep -Milliseconds 160
     }
     Write-Output 'QMP injected motion, left/right/middle/side/extra clicks, and wheel up/down through the AArch64 USB mouse.'
+}
+function Send-Aarch64QmpVirtioMouseSmoke([int]$port) {
+    # The VirtIO-input mouse handler is unbound to a display console; omit
+    # QMP's device routing so the active handler receives the events.
+    Send-Aarch64QmpEvents $port @(
+        @{ type = 'rel'; data = @{ axis = 'x'; value = 120 } }
+        @{ type = 'rel'; data = @{ axis = 'y'; value = 90 } }
+    ) 'virtio-input-mouse-motion' ''
+    Start-Sleep -Milliseconds 300
+    Send-Aarch64QmpEvents $port @(
+        @{ type = 'btn'; data = @{ button = 'left'; down = $true } }
+    ) 'virtio-input-left-down' ''
+    Start-Sleep -Milliseconds 200
+    Send-Aarch64QmpEvents $port @(
+        @{ type = 'btn'; data = @{ button = 'left'; down = $false } }
+    ) 'virtio-input-left-up' ''
+    Write-Output 'QMP injected relative motion and a left click through the AArch64 VirtIO-input mouse.'
+}
+function Send-Aarch64QmpVirtioWheelSmoke([int]$port) {
+    foreach ($wheel in @('wheel-up', 'wheel-down')) {
+        Send-Aarch64QmpEvents $port @(
+            @{ type = 'btn'; data = @{ button = $wheel; down = $true } }
+        ) "virtio-input-$wheel-down" ''
+        Start-Sleep -Milliseconds 200
+        Send-Aarch64QmpEvents $port @(
+            @{ type = 'btn'; data = @{ button = $wheel; down = $false } }
+        ) "virtio-input-$wheel-up" ''
+        Start-Sleep -Milliseconds 200
+    }
+    Write-Output 'QMP injected vertical wheel up/down through the AArch64 VirtIO-input mouse.'
 }
 function Send-AuxSerialMouseSmoke([int]$port) {
     $client = [Net.Sockets.TcpClient]::new()
@@ -872,6 +969,9 @@ try {
     $usbHidMousePassed = $false
     $pointerInjected = $false
     $pointerPassed = $false
+    $virtioInputPassed = $false
+    $virtioInputPointerInjected = $false
+    $virtioInputWheelInjected = $false
     $relativePointerInjected = $false
     $relativePointerPassed = $false
     $pointerConstraintInjected = $false
@@ -1028,6 +1128,16 @@ try {
         if ($RequirePointer) {
             $waylandPassed = $text.Contains(
                 'Wayland AArch64 serial mouse smoke ready')
+        }
+        if ($VirtioInput) {
+            $virtioInputPassed =
+                $text.Contains('virtio-input: pointer ready') -and
+                $text.Contains('virtio-input: pointer motion delivered') -and
+                $text.Contains('virtio-input: pointer button delivered') -and
+                $text.Contains('virtio-input: pointer wheel delivered') -and
+                $text.Contains('Wayland AArch64 serial mouse enter/motion/click PASS') -and
+                $text.Contains('Wayland AArch64 virtio-input vertical-wheel PASS')
+            $waylandPassed = $virtioInputPassed
         }
         $mesaPassed = $text.Contains('Mesa EGL 1.5 softpipe rendered and presented')
         if ($text.Contains('AArch64 Mesa process requested exit_group status=0') -and
@@ -1450,6 +1560,18 @@ try {
             Send-AuxSerialMouseSmoke $mousePort
             $pointerInjected = $true
         }
+        if ($VirtioInput -and -not $virtioInputPointerInjected -and
+            $text.Contains('virtio-input: pointer ready') -and
+            $text.Contains('Wayland AArch64 serial mouse smoke ready')) {
+            Send-Aarch64QmpVirtioMouseSmoke $qmpPort
+            $virtioInputPointerInjected = $true
+        }
+        if ($VirtioInput -and -not $virtioInputWheelInjected -and
+            $text.Contains('virtio-input: pointer ready') -and
+            $text.Contains('Wayland AArch64 virtio-input wheel smoke ready')) {
+            Send-Aarch64QmpVirtioWheelSmoke $qmpPort
+            $virtioInputWheelInjected = $true
+        }
         if ($RequirePointer -and -not $relativePointerInjected -and
             $text.Contains(
                 'Wayland AArch64 relative-pointer scaling smoke ready')) {
@@ -1601,6 +1723,17 @@ try {
             $text.Contains('AArch64 EL1 sync exception') -or
             $text.Contains('!!! KERNEL PANIC')) {
             $kernelFailed = $true
+            break
+        }
+        if ($VirtioInput -and
+            ($text.Contains('virtio-input: initialization rejected') -or
+             $text.Contains('virtio-input: DMA quiescence failed') -or
+             $text.Contains('virtio-input: device fault; resetting') -or
+             $text.Contains('boot launch failed for virtio-input-pointer') -or
+             $text.Contains('Wayland AArch64 serial mouse delivery failed') -or
+             $text.Contains('Wayland AArch64 virtio-input vertical-wheel delivery failed'))) {
+            $virtioInputPassed = $false
+            $waylandPassed = $false
             break
         }
         $mesaExitGracePassed = -not $RequireMesa -or
@@ -1806,10 +1939,12 @@ try {
                 $primarySelectionRestoreInjected -and
                 $primarySelectionPassed)) -and
             (-not $RequireLinuxSmoke -or $linuxSmokePassed))) {
-        throw "AArch64 acceptance failed or timed out (CPUs=$CpuCount, SMP=$smpOnlinePassed, Wayland=$waylandPassed, WelcomeResizeInjected=$welcomeResizeInjected, WelcomeResize=$welcomeResizePassed, WindowMenuInjected=$windowMenuInjected, WindowMenuMaximize=$windowMenuMaximizePassed, WindowMenuRestoreInjected=$windowMenuRestoreInjected, WindowMenuMinimizeInjected=$windowMenuMinimizeInjected, WindowMenuDockRestoreInjected=$windowMenuDockRestoreInjected, WindowMenuDockRestore=$windowMenuDockRestorePassed, WindowMenu=$windowMenuPassed, KeyboardMoveInjected=$keyboardMoveInjected, KeyboardMoveCancel=$keyboardMoveCancelPassed, KeyboardMoveCommit=$keyboardMoveCommitPassed, KeyboardMove=$keyboardMovePassed, AltF10Injected=$altF10Injected, AltF10Maximize=$altF10MaximizePassed, AltF10Restore=$altF10RestorePassed, AltF10=$altF10Passed, AltTabInjected=$altTabInjected, AltTab=$altTabPassed, AltF4SwitcherInjected=$altF4SwitcherInjected, AltF4Injected=$altF4Injected, AltF4=$altF4Passed, Mesa=$mesaPassed, LinuxSmoke=$linuxSmokePassed, AppLaunch=$appLaunchPassed, DockKeyboardInjected=$dockLauncherKeyboardInjected, DockKeyboard=$dockLauncherKeyboardPassed, DockEscapeInjected=$dockLauncherEscapeInjected, DockEscape=$dockLauncherEscapePassed, SettingsWorkspaceInjected=$settingsWorkspaceInjected, SettingsWorkspace=$settingsWorkspacePassed, SettingsKeyboardLayout=$settingsKeyboardLayoutPassed, SettingsFocusSwitchInjected=$settingsFocusSwitchInjected, ProviderInputInjected=$clipboardExampleInputInjected, ClipboardCrossClient=$clipboardExampleCrossClientPassed, DockClipboardLaunchInjected=$clipboardDockLaunchInjected, DockClipboardActivation=$clipboardDockActivationPassed, KeyboardInjected=$keyboardInjected, Keyboard=$keyboardPassed, PointerInjected=$pointerInjected, Pointer=$pointerPassed, DnD=$dragDropPassed, Activation=$activationPassed, ClipboardSourceInjected=$clipboardSourceInjected, ClipboardFocusInjected=$clipboardFocusInjected, ClipboardRestoreInjected=$clipboardRestoreInjected, Clipboard=$clipboardPassed, PrimaryFocusInjected=$primarySelectionFocusInjected, PrimaryRestoreInjected=$primarySelectionRestoreInjected, PrimarySelection=$primarySelectionPassed, UsbHidMouseInjected=$usbHidMouseInjected, UsbHidMouseEventDelivered=$usbHidMouseEventDelivered, UsbHidMouse=$usbHidMousePassed, KernelFailed=$kernelFailed); inspect $log"
+        throw "AArch64 acceptance failed or timed out (CPUs=$CpuCount, SMP=$smpOnlinePassed, Wayland=$waylandPassed, WelcomeResizeInjected=$welcomeResizeInjected, WelcomeResize=$welcomeResizePassed, WindowMenuInjected=$windowMenuInjected, WindowMenuMaximize=$windowMenuMaximizePassed, WindowMenuRestoreInjected=$windowMenuRestoreInjected, WindowMenuMinimizeInjected=$windowMenuMinimizeInjected, WindowMenuDockRestoreInjected=$windowMenuDockRestoreInjected, WindowMenuDockRestore=$windowMenuDockRestorePassed, WindowMenu=$windowMenuPassed, KeyboardMoveInjected=$keyboardMoveInjected, KeyboardMoveCancel=$keyboardMoveCancelPassed, KeyboardMoveCommit=$keyboardMoveCommitPassed, KeyboardMove=$keyboardMovePassed, AltF10Injected=$altF10Injected, AltF10Maximize=$altF10MaximizePassed, AltF10Restore=$altF10RestorePassed, AltF10=$altF10Passed, AltTabInjected=$altTabInjected, AltTab=$altTabPassed, AltF4SwitcherInjected=$altF4SwitcherInjected, AltF4Injected=$altF4Injected, AltF4=$altF4Passed, Mesa=$mesaPassed, LinuxSmoke=$linuxSmokePassed, AppLaunch=$appLaunchPassed, DockKeyboardInjected=$dockLauncherKeyboardInjected, DockKeyboard=$dockLauncherKeyboardPassed, DockEscapeInjected=$dockLauncherEscapeInjected, DockEscape=$dockLauncherEscapePassed, SettingsWorkspaceInjected=$settingsWorkspaceInjected, SettingsWorkspace=$settingsWorkspacePassed, SettingsKeyboardLayout=$settingsKeyboardLayoutPassed, SettingsFocusSwitchInjected=$settingsFocusSwitchInjected, ProviderInputInjected=$clipboardExampleInputInjected, ClipboardCrossClient=$clipboardExampleCrossClientPassed, DockClipboardLaunchInjected=$clipboardDockLaunchInjected, DockClipboardActivation=$clipboardDockActivationPassed, KeyboardInjected=$keyboardInjected, Keyboard=$keyboardPassed, PointerInjected=$pointerInjected, Pointer=$pointerPassed, DnD=$dragDropPassed, Activation=$activationPassed, ClipboardSourceInjected=$clipboardSourceInjected, ClipboardFocusInjected=$clipboardFocusInjected, ClipboardRestoreInjected=$clipboardRestoreInjected, Clipboard=$clipboardPassed, PrimaryFocusInjected=$primarySelectionFocusInjected, PrimaryRestoreInjected=$primarySelectionRestoreInjected, PrimarySelection=$primarySelectionPassed, UsbHidMouseInjected=$usbHidMouseInjected, UsbHidMouseEventDelivered=$usbHidMouseEventDelivered, UsbHidMouse=$usbHidMousePassed, VirtioInput=$VirtioInput, VirtioInputPassed=$virtioInputPassed, KernelFailed=$kernelFailed); inspect $log"
     }
     if ($RequireUsbHid) {
         Write-Output "AArch64 USB HID keyboard and five-button/vertical-wheel USB mouse-to-Wayland pointer QEMU acceptance passed; serial log: $log"
+    } elseif ($VirtioInput) {
+        Write-Output "AArch64 Wayland VirtIO-input relative-mouse and vertical-wheel QEMU acceptance passed; serial log: $log"
     } elseif ($AltF4Only) {
         Write-Output "AArch64 Wayland Alt+F4 close/focus-restore QEMU acceptance passed; serial log: $log"
     } elseif ($AltTabOnly) {

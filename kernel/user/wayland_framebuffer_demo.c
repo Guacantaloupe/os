@@ -31532,6 +31532,23 @@ static int wait_for_aarch64_pointer_smoke(client_state_t *client) {
     }
     return -1;
 }
+
+static int wait_for_aarch64_pointer_wheel_smoke(client_state_t *client) {
+    struct pollfd display_fd = {
+        .fd = wl_display_get_fd(client->display),
+        .events = POLLIN,
+    };
+    for (uint32_t elapsed = 0; elapsed < 10000U; elapsed += 100U) {
+        int ready = poll(&display_fd, 1, 100);
+        if (ready < 0) return -1;
+        if (ready > 0 && wl_display_dispatch(client->display) < 0)
+            return -1;
+        if (client->pointer_vertical_positive_events &&
+            client->pointer_vertical_negative_events)
+            return 0;
+    }
+    return -1;
+}
 #endif
 
 static void output_geometry(void *data, struct wl_output *output,
@@ -33082,8 +33099,10 @@ static int run_xdg_window_geometry_smoke(client_state_t *client,
 }
 
 static int run_client(compositor_state_t *compositor, int input_smoke,
-                      int pointer_smoke, int usb_hid_smoke) {
+                      int pointer_smoke, int usb_hid_smoke,
+                      int virtio_input_smoke) {
     client_state_t client = {0};
+    (void)virtio_input_smoke;
 #if defined(__x86_64__)
     client_state_t legacy_client = {0};
     struct wl_seat *legacy_seat = NULL;
@@ -33518,6 +33537,18 @@ static int run_client(compositor_state_t *compositor, int input_smoke,
         }
         printf("Wayland AArch64 serial mouse enter/motion/click PASS\n");
         fflush(stdout);
+        if (virtio_input_smoke) {
+            puts("Wayland AArch64 virtio-input wheel smoke ready");
+            fflush(stdout);
+            if (wait_for_aarch64_pointer_wheel_smoke(&client) != 0) {
+                printf("Wayland AArch64 virtio-input vertical-wheel delivery failed: positive=%u negative=%u\n",
+                       client.pointer_vertical_positive_events,
+                       client.pointer_vertical_negative_events);
+                goto cleanup;
+            }
+            puts("Wayland AArch64 virtio-input vertical-wheel PASS");
+            fflush(stdout);
+        }
         if (run_aarch64_pointer_cursor_smoke(
                 &client, compositor, surface) != 0)
             goto cleanup;
@@ -38470,6 +38501,7 @@ int main(int argc, char **argv) {
     int input_smoke = 0;
     int pointer_smoke = 0;
     int usb_hid_smoke = 0;
+    int virtio_input_smoke = 0;
     int desktop_pointer = 0;
     int pointer_settings_smoke = 0;
     int no_default_dock_pins = 0;
@@ -38496,6 +38528,9 @@ int main(int argc, char **argv) {
         } else if (strcmp(argv[i], "--usb-hid-smoke") == 0 &&
                    !usb_hid_smoke) {
             usb_hid_smoke = 1;
+        } else if (strcmp(argv[i], "--virtio-input-smoke") == 0 &&
+                   !virtio_input_smoke) {
+            virtio_input_smoke = 1;
         } else if (strcmp(argv[i], "--desktop-pointer") == 0 &&
                    !desktop_pointer) {
             desktop_pointer = 1;
@@ -38835,7 +38870,7 @@ int main(int argc, char **argv) {
         result = run_xdg_ping_clients_smoke();
     if (result == 0)
         result = run_client(&g_compositor, input_smoke || usb_hid_smoke,
-                            pointer_smoke, usb_hid_smoke);
+                            pointer_smoke, usb_hid_smoke, virtio_input_smoke);
     if (result == 0)
         result = run_xdg_protocol_version_smoke(5U);
     if (result == 0)

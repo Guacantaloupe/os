@@ -112,8 +112,10 @@ previously turned the successful in-loop VirtIO marker state into a final
 QEMU's `virtio-mouse-pci` HID device does not emit `REL_HWHEEL`, and the VirtIO
 profile only sends motion, left click and a vertical wheel. The driver also
 maps side/extra buttons and horizontal wheel, and the host tests cover them, but
-they are not end-to-end QEMU evidence. The AArch64 Wayland runner still has no
-VirtIO-input profile.
+they are not end-to-end QEMU evidence. The AArch64 Wayland runner now has a
+`-VirtioInput` profile; its QEMU runtime evidence is still pending. See the
+[VirtIO-input pointer backend](../../virtio-input-pointer.md) for the AArch64
+command and marker set.
 
 ## AArch64 session desktop pointer
 

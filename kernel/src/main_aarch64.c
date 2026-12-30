@@ -1709,6 +1709,12 @@ void kmain(void) {
     int wayland_pointer_smoke_mode = boot_module_find(
         "user:os-wayland-pointer-smoke", &wayland_pointer_smoke_image,
         &wayland_pointer_smoke_size) == 0;
+    const char *wayland_virtio_input_smoke_image = 0;
+    uint64_t wayland_virtio_input_smoke_size = 0;
+    int wayland_virtio_input_smoke_mode = boot_module_find(
+        "user:os-wayland-virtio-input-smoke",
+        &wayland_virtio_input_smoke_image,
+        &wayland_virtio_input_smoke_size) == 0;
     const char *wayland_pointer_settings_smoke_image = 0;
     uint64_t wayland_pointer_settings_smoke_size = 0;
     int wayland_pointer_settings_smoke_mode = boot_module_find(
@@ -1721,7 +1727,11 @@ void kmain(void) {
         (wayland_usb_hid_smoke_mode &&
          (wayland_input_smoke_mode || wayland_pointer_smoke_mode)))
         kpanic("AArch64: Wayland input smoke profiles conflict");
-    if (wayland_pointer_smoke_mode) {
+    if (wayland_virtio_input_smoke_mode &&
+        (wayland_session_mode || !wayland_pointer_smoke_mode ||
+         wayland_input_smoke_mode || wayland_usb_hid_smoke_mode))
+        kpanic("AArch64: VirtIO-input Wayland smoke requires only non-session pointer smoke");
+    if (wayland_pointer_smoke_mode && !wayland_virtio_input_smoke_mode) {
         if (aux_mouse_ready) {
             kprintf("input: auxiliary PL011 Microsoft serial mouse smoke mode enabled\n");
         } else {
@@ -1826,8 +1836,11 @@ void kmain(void) {
                 wayland_argv[wayland_argc++] = "--usb-hid-smoke";
             else if (wayland_input_smoke_mode)
                 wayland_argv[wayland_argc++] = "--input-smoke";
-            else if (wayland_pointer_smoke_mode)
+            else if (wayland_pointer_smoke_mode) {
                 wayland_argv[wayland_argc++] = "--pointer-smoke";
+                if (wayland_virtio_input_smoke_mode)
+                    wayland_argv[wayland_argc++] = "--virtio-input-smoke";
+            }
             uint64_t pml4 = load_elf64_aarch64_image_args(
                 wayland_image, wayland_image_size, wayland_execfn,
                 wayland_argv, wayland_argc,
