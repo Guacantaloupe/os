@@ -3,11 +3,13 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <time.h>
 #include <unistd.h>
@@ -17,6 +19,10 @@
 
 #include "input-method-unstable-v2-client-header.h"
 #include "wayland_compose.h"
+#include "abi/desktop_input_language_config.h"
+#include "abi/desktop_language.h"
+#include "desktop_input_engine.h"
+#include "desktop_keyboard_input.h"
 
 #define OS_WAYLAND_SOCKET "/os-wayland-0"
 #define SURROUNDING_TEXT_CAPACITY 4096U
@@ -56,6 +62,10 @@ struct input_method_state {
     uint32_t content_purpose;
     int dvorak;
     int active;
+    uint32_t language_layout;
+    uint64_t language_generation;
+    int language_config_loaded;
+    os_desktop_ime_state_t ime;
     uint8_t compose_stage;
     char compose_first;
     int surrounding_valid;
@@ -354,6 +364,100 @@ static void input_method_send_preedit(input_method_state_t *state,
     }
 }
 
+/* Load the small shared input-language record written by the compositor.  The
+ * input-method service polls it so Settings and the quick-switch shortcut take
+ * effect without restarting either process. */
+static int input_method_language_config_read(
+        os_desktop_input_language_config_t *config) {
+    int fd = open(OS_DESKTOP_INPUT_LANGUAGE_CONFIG_PATH,
+                  O_RDONLY | O_CLOEXEC);
+    if (fd < 0 && errno == ENOENT)
+        fd = open(OS_DESKTOP_INPUT_LANGUAGE_CONFIG_FALLBACK_PATH,
+                  O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat info;
+    int status = 0;
+    if (fstat(fd, &info) == 0 && info.st_size == (off_t)sizeof(*config)) {
+        ssize_t count = read(fd, config, sizeof(*config));
+        if (count == (ssize_t)sizeof(*config) &&
+            os_desktop_input_language_config_valid(config))
+            status = 1;
+    }
+    (void)close(fd);
+    return status;
+}
+
+static void input_method_language_apply(input_method_state_t *state,
+                                        uint32_t locale_id, uint32_t layout,
+                                        uint8_t engine, uint64_t generation) {
+    if (!state || layout >= OS_DESKTOP_KEYBOARD_LAYOUT_COUNT) return;
+    state->language_layout = layout;
+    state->language_generation = generation;
+    os_desktop_ime_init(&state->ime, engine);
+    state->language_config_loaded = 1;
+    if (state->active) input_method_send_preedit(state, "", 0, 0);
+    const char *locale = locale_id < OS_DESKTOP_LANGUAGE_COUNT
+        ? g_os_desktop_languages[locale_id].locale
+        : "dvorak";
+    printf("Input method language applied: %s layout=%u engine=%u\n",
+           locale, layout, (unsigned)engine);
+    fflush(stdout);
+}
+
+static void input_method_language_apply_marker(input_method_state_t *state,
+                                               uint64_t generation,
+                                               uint32_t locale, uint32_t layout,
+                                               uint32_t engine) {
+    if (!state || layout >= OS_DESKTOP_KEYBOARD_LAYOUT_COUNT ||
+        engine >= OS_DESKTOP_IME_ENGINE_COUNT)
+        return;
+    if (generation < state->language_generation) return;
+    if (generation == state->language_generation &&
+        state->language_config_loaded &&
+        state->language_layout == layout &&
+        state->ime.engine == (uint8_t)engine)
+        return;
+    input_method_language_apply(state, locale, layout, (uint8_t)engine,
+                                generation);
+}
+
+static void input_method_language_marker(input_method_state_t *state,
+                                         const char *keymap) {
+    if (!state || !keymap) return;
+    const char *marker = strstr(keymap, "OS_INPUT_LANGUAGE");
+    if (!marker) return;
+    unsigned long long generation = 0;
+    unsigned int locale = 0, layout = 0, engine = 0;
+    if (sscanf(marker, "OS_INPUT_LANGUAGE generation=%llu locale=%u "
+               "layout=%u engine=%u", &generation, &locale, &layout,
+               &engine) == 4)
+        input_method_language_apply_marker(state, generation, locale, layout,
+                                           engine);
+}
+
+static int input_method_language_poll(input_method_state_t *state) {
+    if (!state) return 0;
+    os_desktop_input_language_config_t config;
+    int status = input_method_language_config_read(&config);
+    if (status > 0) {
+        if (!state->language_config_loaded ||
+            config.generation > state->language_generation) {
+            input_method_language_apply(state, config.locale_id, config.layout,
+                                        (uint8_t)config.ime_engine,
+                                        config.generation);
+            return 1;
+        }
+        return 0;
+    }
+    if (!state->language_config_loaded) {
+        input_method_language_apply(state, os_desktop_language_find("en-US"),
+                                    OS_DESKTOP_KEYBOARD_LAYOUT_US,
+                                    OS_DESKTOP_IME_ENGINE_NONE, 0);
+        return 1;
+    }
+    return 0;
+}
+
 static void input_method_cancel_compose(input_method_state_t *state,
                                         int notify) {
     int pending = state && state->compose_stage;
@@ -491,18 +595,124 @@ static void input_method_backspace(input_method_state_t *state) {
     input_method_send_delete(state, before, after);
 }
 
+static int input_method_shift_down(const input_method_state_t *state) {
+    return ((state->modifiers_depressed | state->modifiers_latched) & 1U) != 0;
+}
+
+static int input_method_caps_on(const input_method_state_t *state) {
+    return (state->modifiers_locked & 2U) != 0;
+}
+
+static int input_method_altgr_down(const input_method_state_t *state) {
+    return ((state->modifiers_depressed | state->modifiers_latched) & 128U) != 0;
+}
+
+static void input_method_send_codepoint(input_method_state_t *state,
+                                        uint32_t codepoint) {
+    char text[8] = "";
+    if (os_desktop_ime_append_cp(text, sizeof(text), codepoint))
+        input_method_send_commit(state, text);
+}
+
+static void input_method_ime_popup_text(input_method_state_t *state,
+                                        char *text, size_t capacity) {
+    if (!state || !text || !capacity) return;
+    text[0] = '\0';
+    if (!state->ime.candidate_count) return;
+    if (state->ime.engine == OS_DESKTOP_IME_ENGINE_PINYIN) {
+        snprintf(text, capacity, "%s %uC", state->ime.body,
+                 state->ime.candidate_count);
+    } else if (state->ime.engine == OS_DESKTOP_IME_ENGINE_ZHUYIN) {
+        snprintf(text, capacity, "ZHUYIN %uC", state->ime.candidate_count);
+    } else if (state->ime.engine == OS_DESKTOP_IME_ENGINE_JAPANESE) {
+        snprintf(text, capacity, "KANA %uC", state->ime.candidate_count);
+    }
+}
+
+static void input_method_ime_publish(input_method_state_t *state) {
+    if (!state) return;
+    char commit[OS_DESKTOP_IME_TEXT_MAX];
+    if (os_desktop_ime_take_commit(&state->ime, commit, sizeof(commit))) {
+        input_method_send_commit(state, commit);
+        return;
+    }
+    int32_t length = (int32_t)strlen(state->ime.preedit);
+    if (length > 0) {
+        input_method_send_preedit(state, state->ime.preedit, length, length);
+        char popup[24];
+        input_method_ime_popup_text(state, popup, sizeof(popup));
+        if (popup[0]) input_method_popup_show(state, popup);
+        else input_method_popup_hide(state);
+    } else {
+        input_method_send_preedit(state, "", 0, 0);
+        input_method_popup_hide(state);
+    }
+}
+
+static void input_method_ime_key(input_method_state_t *state, uint32_t key) {
+    if (!state) return;
+    uint32_t codepoint = os_desktop_keyboard_char(
+        state->language_layout, key, input_method_shift_down(state),
+        input_method_caps_on(state), input_method_altgr_down(state));
+    int handled = 0;
+    if (key == 14U) {
+        if (os_desktop_ime_backspace(&state->ime)) {
+            input_method_ime_publish(state);
+        } else {
+            input_method_backspace(state);
+        }
+        return;
+    }
+    if (key == 57U) {
+        handled = os_desktop_ime_space(&state->ime);
+    } else if (key == 28U || key == 96U) {
+        handled = os_desktop_ime_enter(&state->ime);
+    } else if (key == 1U) {
+        handled = os_desktop_ime_escape(&state->ime);
+    } else if (key == 15U) {
+        if (state->ime.preedit[0]) {
+            char text[OS_DESKTOP_IME_TEXT_MAX];
+            os_desktop_ime_copy(text, sizeof(text), state->ime.preedit);
+            os_desktop_ime_append(text, sizeof(text), "\t");
+            os_desktop_ime_set_commit(&state->ime, text);
+            handled = 1;
+        } else {
+            input_method_send_commit(state, "\t");
+            return;
+        }
+    } else if (codepoint && codepoint <= 126U) {
+        handled = os_desktop_ime_char(&state->ime, codepoint);
+    }
+    if (handled) {
+        input_method_ime_publish(state);
+    } else if (key == 28U || key == 96U) {
+        if ((state->content_hint & 0x200U) || state->content_purpose == 13U)
+            input_method_send_commit(state, "\n");
+    } else if (codepoint) {
+        input_method_send_codepoint(state, codepoint);
+    }
+}
+
+static void input_method_direct_key(input_method_state_t *state,
+                                    uint32_t key) {
+    uint32_t codepoint = os_desktop_keyboard_char(
+        state->language_layout, key, input_method_shift_down(state),
+        input_method_caps_on(state), input_method_altgr_down(state));
+    if (codepoint) input_method_send_codepoint(state, codepoint);
+}
+
 static void input_method_grab_keymap(
     void *data, struct zwp_input_method_keyboard_grab_v2 *grab,
     uint32_t format, int32_t fd, uint32_t size) {
     (void)grab;
     input_method_state_t *state = data;
     state->dvorak = 0;
-    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && fd >= 0 &&
-        size < KEYMAP_CAPACITY) {
+    if (format == WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1 && fd >= 0 && size > 0) {
         char keymap[KEYMAP_CAPACITY];
+        size_t wanted = size < KEYMAP_CAPACITY ? size : KEYMAP_CAPACITY - 1U;
         size_t used = 0;
-        while (used < size) {
-            ssize_t amount = read(fd, keymap + used, size - used);
+        while (used < wanted) {
+            ssize_t amount = read(fd, keymap + used, wanted - used);
             if (amount > 0) {
                 used += (size_t)amount;
             } else if (amount < 0 && errno == EINTR) {
@@ -511,8 +721,15 @@ static void input_method_grab_keymap(
                 break;
             }
         }
-        if (used < sizeof(keymap)) keymap[used] = '\0';
-        state->dvorak = used && strstr(keymap, "Dvorak") != NULL;
+        keymap[used] = '\0';
+        /* The compositor prefixes the input-method grab keymap with a
+         * valid XKB comment carrying the selected locale/layout/engine.
+         * This is the live, immediate control channel; the on-disk record
+         * remains the persistence and reboot fallback. */
+        input_method_language_marker(state, keymap);
+        state->dvorak = state->language_layout ==
+                OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK ||
+            (used && strstr(keymap, "Dvorak") != NULL);
     }
     if (fd >= 0) close(fd);
 }
@@ -526,6 +743,10 @@ static void input_method_grab_key(
     input_method_state_t *state = data;
     if (!state->active || key_state != WL_KEYBOARD_KEY_STATE_PRESSED)
         return;
+    /* Also apply a pending language change before this key.  This keeps the
+     * first character after a Settings or shortcut switch on the new layout
+     * even if a scheduler stall delayed the periodic 100 ms poll. */
+    (void)input_method_language_poll(state);
     /* System-wide shortcuts are handled by the compositor before this grab.
      * Keep modified key chords out of text insertion. */
     if ((state->modifiers_depressed | state->modifiers_latched |
@@ -533,7 +754,12 @@ static void input_method_grab_key(
         input_method_cancel_compose(state, 1);
         return;
     }
-    if (key == 127U) {
+    if (state->ime.engine != OS_DESKTOP_IME_ENGINE_NONE) {
+        input_method_ime_key(state, key);
+        return;
+    }
+    if (state->language_layout <= OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK &&
+        key == 127U) {
         puts("Wayland input method Compose key received");
         fflush(stdout);
         state->compose_stage = 1U;
@@ -578,8 +804,7 @@ static void input_method_grab_key(
         if ((state->content_hint & 0x200U) || state->content_purpose == 13U)
             input_method_send_commit(state, "\n");
     } else {
-        char text[2] = { input_method_ascii_key(state, key), '\0' };
-        if (text[0]) input_method_send_commit(state, text);
+        input_method_direct_key(state, key);
     }
 }
 
@@ -782,7 +1007,26 @@ static void input_method_run_connection(void) {
         wl_display_roundtrip(state.display) < 0)
         goto cleanup;
 
-    while (wl_display_dispatch(state.display) >= 0) { }
+    (void)input_method_language_poll(&state);
+    for (;;) {
+        (void)input_method_language_poll(&state);
+        if (wl_display_dispatch_pending(state.display) < 0) break;
+        if (wl_display_prepare_read(state.display) != 0) continue;
+        (void)wl_display_flush(state.display);
+        struct pollfd descriptor = {
+            .fd = wl_display_get_fd(state.display),
+            .events = POLLIN,
+        };
+        int ready = poll(&descriptor, 1, 100);
+        if (ready > 0 &&
+            (descriptor.revents & (POLLIN | POLLERR | POLLHUP))) {
+            if (wl_display_read_events(state.display) < 0) break;
+        } else {
+            wl_display_cancel_read(state.display);
+            if (ready < 0 && errno != EINTR) break;
+        }
+        if (wl_display_dispatch_pending(state.display) < 0) break;
+    }
 
 cleanup:
     input_method_popup_cleanup(&state);

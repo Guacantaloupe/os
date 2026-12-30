@@ -24,6 +24,7 @@ param(
     [switch]$WindowsKeyTest,
     [switch]$SettingsShortcutTest,
     [switch]$SettingsModernTest,
+    [switch]$InputLanguageTest,
     [switch]$SettingsCompactUi,
     [switch]$FileManagerModernTest,
     [switch]$FileManagerCompactUi,
@@ -166,6 +167,13 @@ if ($SettingsModernTest -and (-not $FileManagerOnly -or
 }
 if ($SettingsModernTest -and $SettingsCompactUi) {
     throw '-SettingsModernTest cannot be combined with -SettingsCompactUi.'
+}
+if ($InputLanguageTest -and (-not $FileManagerOnly -or
+    -not $DesktopShellBootTest -or -not $DataDisk -or
+    $SettingsModernTest -or $SettingsCompactUi -or
+    $DesktopFilesTest -or $DesktopFilesResumeTest -or $DesktopFilesRemovedTest -or
+    $DesktopIconsTest -or $DesktopIconsResumeTest -or $DesktopIconsRemovedTest)) {
+    throw '-InputLanguageTest requires -FileManagerOnly, -DesktopShellBootTest and -DataDisk, with no other Settings/desktop-file/icon phase.'
 }
 $legacyFileManagerTestModes = @(
     $FileManagerShortcutTest, $ShowDesktopTest, $TitlebarDoubleClickTest,
@@ -2194,6 +2202,44 @@ function Send-QmpShortcutChord([int]$port, [string]$key) {
         @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'meta_l' } } }
     ) 'shortcut-chord-up'
 }
+function Send-QmpCtrlTap([int]$port, [string]$key, [string]$label) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'ctrl' } } },
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = $key } } }
+    ) "$label-down"
+    Start-Sleep -Milliseconds 100
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = $key } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'ctrl' } } }
+    ) "$label-up"
+    Start-Sleep -Milliseconds 100
+}
+function Send-QmpCtrlAltSpace([int]$port) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'ctrl' } } },
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'alt' } } },
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'spc' } } }
+    ) 'input-language-switch-down'
+    Start-Sleep -Milliseconds 120
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'spc' } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'alt' } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'ctrl' } } }
+    ) 'input-language-switch-up'
+    Start-Sleep -Milliseconds 200
+}
+function Send-QmpShiftTap([int]$port, [string]$key, [string]$label) {
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'shift' } } },
+        @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = $key } } }
+    ) "$label-down"
+    Start-Sleep -Milliseconds 100
+    Send-QmpEvents $port @(
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = $key } } },
+        @{ type = 'key'; data = @{ down = $false; key = @{ type = 'qcode'; data = 'shift' } } }
+    ) "$label-up"
+    Start-Sleep -Milliseconds 100
+}
 function Send-QmpMetaTap([int]$port, [string]$name) {
     Send-QmpEvents $port @(
         @{ type = 'key'; data = @{ down = $true; key = @{ type = 'qcode'; data = 'meta_l' } } }
@@ -2426,6 +2472,161 @@ function Test-QmpSettingsModern([int]$port, [string]$path) {
 
     Write-Output "Modern Settings QMP acceptance PASS (instance $settingsInstance -> $reopenInstance); serial log: $path"
 }
+function Test-QmpInputLanguage([int]$port, [string]$path) {
+    . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
+    $serial = Read-SerialLog $path
+    $screen = [regex]::Match($serial,
+        'Wayland compositor service ready at /os-wayland-0 width=(\d+) height=(\d+)')
+    if (-not $screen.Success) {
+        throw "Input language test could not read the screen size from $path"
+    }
+    $screenWidth = [int]$screen.Groups[1].Value
+    $screenHeight = [int]$screen.Groups[2].Value
+    Wait-SessionLockRegex $path 'Input language (restored|initialized):' 1
+
+    # The real Welcome window is launched through the Windows Start menu.  The
+    # isolated test:wayland-welcome-autostart client has no Desktop Session or
+    # text-input authority and must not be used as the IME target.
+    Send-QmpMetaTap $port 'input-language-start-menu-open'
+    Wait-SessionLockMarker $path 'Windows Start menu opened page=home' 1
+    foreach ($key in @('w', 'e', 'l', 'c', 'o', 'm', 'e')) {
+        Send-QmpKeyTap $port $key 'input-language-start-menu-search'
+    }
+    Start-Sleep -Milliseconds 300
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.input-language-start-menu-launch.ppm"
+    Send-QmpKeyTap $port 'ret' 'input-language-start-menu-launch'
+    Wait-SessionLockMarker $path 'Wayland Dock launched org.os.system.welcome' 1
+    Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(Welcome to your OS\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' 1
+    $welcome = [regex]::Match((Read-SerialLog $path),
+        'Desktop Session: auto-activated instance \d+ window \d+ \(Welcome to your OS\) bounds x=(-?\d+) y=(-?\d+) width=(\d+) height=(\d+)')
+    if (-not $welcome.Success) {
+        throw "Welcome window bounds were not logged in $path"
+    }
+    $welcomeX = [int]$welcome.Groups[1].Value
+    $welcomeY = [int]$welcome.Groups[2].Value
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.input-language-desktop.ppm"
+
+    Send-QmpPointerHome $port $screenWidth $screenHeight 'input-language-home'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY ($welcomeX + 12) ($welcomeY + 12) `
+        'input-language-welcome-raise'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY ($welcomeX + 50) ($welcomeY + 124) `
+        'input-language-welcome-text-input'
+    Wait-SessionLockMarker $path 'Wayland input method service activated' 1
+    Wait-SessionLockMarker $path 'Welcome text-input v3 focus entered' 1
+    Start-Sleep -Milliseconds 300
+
+    # Reserved shortcut: Ctrl+Alt+Space cycles the catalog from en-US to en-GB.
+    Send-QmpCtrlAltSpace $port
+    $gbPoundBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Welcome text-input commit bytes=c2a3')).Count
+    Send-QmpShiftTap $port '3' 'input-language-gb-pound'
+    Wait-SessionLockMarker $path `
+        'Input method language applied: en-GB layout=10 engine=0' 1
+    Wait-SessionLockMarker $path 'Welcome text-input commit bytes=c2a3' `
+        ($gbPoundBefore + 1)
+    Write-Output 'Input language QMP: Ctrl+Alt+Space switched to en-GB and Shift+3 committed the pound sign.'
+
+    $launchBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Global shortcut Settings launched')).Count
+    $modernBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Settings modern UI ready:')).Count
+    $firstFrameBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Settings modern first frame:')).Count
+    Send-QmpShortcutChord $port 'i'
+    Wait-SessionLockMarker $path 'Global shortcut Settings launched' ($launchBefore + 1)
+    Wait-SessionLockMarker $path 'Settings modern UI ready:' ($modernBefore + 1)
+    Wait-SessionLockMarker $path 'Settings modern first frame:' ($firstFrameBefore + 1)
+    Wait-SessionLockRegex $path 'Desktop Session: auto-activated instance \d+ window \d+ \(System Settings\) bounds x=-?\d+ y=-?\d+ width=\d+ height=\d+' 1
+    $settingsBounds = Get-SettingsWindowBounds $path
+    $settingsLog = Read-SerialLog $path
+    $settingsLaunches = [regex]::Matches($settingsLog,
+        'app-manager: launched org\.os\.system\.settings instance (\d+)')
+    if (-not $settingsLaunches.Count) {
+        throw 'Input language test could not read the Settings instance id.'
+    }
+    $settingsInstance = [int]$settingsLaunches[$settingsLaunches.Count - 1].Groups[1].Value
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-language-settings-launch.ppm"
+
+    Send-QmpPointerHome $port $screenWidth $screenHeight 'input-language-settings-home'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY ($settingsBounds.X + 179) `
+        ($settingsBounds.Y + 116) 'input-language-settings-search'
+    foreach ($key in @('r', 'e', 'g', 'i', 'o', 'n')) {
+        Send-QmpKeyTap $port $key 'input-language-category-search'
+    }
+    Send-QmpKeyTap $port 'ret' 'input-language-category-open'
+    Wait-SessionLockMarker $path 'Settings category opened index=27 page=17' 1
+    Start-Sleep -Milliseconds 1200
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-language-settings-page.ppm"
+
+    # Page-local search, filtered selection and explicit Apply.
+    Send-QmpCtrlTap $port 'f' 'input-language-page-search-focus'
+    foreach ($key in @('c', 'h', 'i', 'n', 'e', 's', 'e')) {
+        Send-QmpKeyTap $port $key 'input-language-page-search'
+    }
+    Send-QmpKeyTap $port 'ret' 'input-language-page-search-done'
+    Send-QmpCtrlTap $port 'down' 'input-language-select-zh-cn'
+    Send-QmpCtrlTap $port 'ret' 'input-language-apply-zh-cn'
+    Wait-SessionLockMarker $path 'Settings language selected: zh-CN' 1
+    # Clear the page filter so the evidence screenshot shows the full 43-row
+    # catalog and the updated current selection rather than only the filter.
+    Send-QmpCtrlTap $port 'f' 'input-language-page-search-refocus'
+    Send-QmpKeyTap $port 'esc' 'input-language-page-search-clear'
+    Send-QmpKeyTap $port 'esc' 'input-language-page-filter-exit'
+    Start-Sleep -Milliseconds 1200
+    Save-QemuDisplaySnapshot -Port $port -Path `
+        "$path.input-language-settings-selected.ppm"
+
+    $focusBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Welcome text-input v3 focus entered')).Count
+    Send-QmpAltF4 $port
+    Wait-SessionLockMarker $path `
+        "Wayland app window surface resource reclaimed instance=$settingsInstance" 1
+    Start-Sleep -Milliseconds 500
+
+    Send-QmpPointerHome $port $screenWidth $screenHeight 'input-language-return-home'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY ($welcomeX + 12) ($welcomeY + 12) `
+        'input-language-welcome-raise-2'
+    Send-QmpCoordinateClick $port $script:lastQmpPointerX `
+        $script:lastQmpPointerY ($welcomeX + 50) ($welcomeY + 124) `
+        'input-language-welcome-text-input-2'
+    Wait-SessionLockMarker $path 'Welcome text-input v3 focus entered' ($focusBefore + 1)
+    Start-Sleep -Milliseconds 300
+
+    # Pinyin: type nihao and Space. The first candidate is U+4F60 U+597D.
+    $pinyinCommitBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Welcome text-input commit bytes=e4bda0e5a5bd')).Count
+    foreach ($key in @('n', 'i', 'h', 'a', 'o')) {
+        Send-QmpKeyTap $port $key 'input-language-pinyin'
+    }
+    Start-Sleep -Milliseconds 200
+    Send-QmpKeyTap $port 'spc' 'input-language-pinyin-commit'
+    Wait-SessionLockMarker $path `
+        'Input method language applied: zh-CN layout=0 engine=1' 1
+    Wait-SessionLockMarker $path `
+        'Welcome text-input commit bytes=e4bda0e5a5bd' ($pinyinCommitBefore + 1)
+    Start-Sleep -Milliseconds 1200
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.input-language-welcome-pinyin.ppm"
+
+    # The Start menu footer shows "INPUT zh-CN" after the selection.
+    $launcherBefore = ([regex]::Matches((Read-SerialLog $path),
+        'Wayland Windows key tap toggled launcher')).Count
+    Send-QmpMetaTap $port 'input-language-start-menu'
+    Wait-SessionLockMarker $path 'Wayland Windows key tap toggled launcher' `
+        ($launcherBefore + 1)
+    Start-Sleep -Milliseconds 400
+    Save-QemuDisplaySnapshot -Port $port -Path "$path.input-language-start-menu.ppm"
+    Send-QmpKeyTap $port 'esc' 'input-language-start-menu-close'
+
+    Write-Output 'Input language QMP: selected zh-CN through Settings search, typed nihao and committed UTF-8 你好, and captured the Start menu indicator.'
+    Write-Output "Input language QMP acceptance PASS; serial log: $path"
+}
+
 function Test-QmpFileManagerModern([int]$port, [string]$path) {
     . (Join-Path $PSScriptRoot 'qemu-qmp-screenshot.ps1')
     $serial = Read-SerialLog $path
@@ -4739,6 +4940,7 @@ $sdlPassed = $false
     $fileManagerLaunchInjected = $false
     $fileManagerTestPassed = $false
     $settingsModernPassed = $false
+    $inputLanguagePassed = $false
     $fileManagerModernPassed = $false
     $windowsStartMenuPassed = $false
     $sessionLockResumePassed = $false
@@ -4941,6 +5143,11 @@ $sdlPassed = $false
                         'remove'
                     } else { 'removed' }
                     Test-QmpDesktopIcons $qmpPort $log $phase
+                    $fileManagerTestPassed = $true
+                    $waylandPassed = $true
+                } elseif ($InputLanguageTest) {
+                    Test-QmpInputLanguage $qmpPort $log
+                    $inputLanguagePassed = $true
                     $fileManagerTestPassed = $true
                     $waylandPassed = $true
                 } elseif ($SettingsModernTest) {
@@ -6050,6 +6257,9 @@ $sdlPassed = $false
     } elseif ($SettingsModernTest) {
         if (-not $settingsModernPassed) { throw "Modern Settings acceptance failed; inspect $log" }
         Write-Output "Modern Settings QEMU acceptance passed; serial log: $log"
+    } elseif ($InputLanguageTest) {
+        if (-not $inputLanguagePassed) { throw "Input language QMP acceptance failed; inspect $log" }
+        Write-Output "Input language QMP acceptance passed (43-language catalog, Settings selection, Ctrl+Alt+Space switch, Welcome commits); serial log: $log"
     } elseif ($NotificationShortcutTest) {
         if (-not $fileManagerTestPassed) { throw "Notification Center shortcut acceptance failed; inspect $log" }
         Write-Output "Notification Center shortcut (Meta+A) QEMU acceptance passed; serial log: $log"

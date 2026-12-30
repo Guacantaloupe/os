@@ -139,7 +139,7 @@ static void test_categories_and_search(void) {
         assert(category->name && category->title && category->description);
         assert(category->icon < OS_SETTINGS_ICON_COUNT);
         assert(category->group < OS_SETTINGS_GROUP_COUNT);
-        assert(category->panel < OS_SETTINGS_PANEL_SESSION_PASSWORD + 1);
+        assert(category->panel < OS_SETTINGS_PANEL_INPUT_METHOD + 1);
         assert(category->status == (category->page == SETTINGS_PAGE_UNIMPLEMENTED
             ? OS_SETTINGS_STATUS_UNAVAILABLE : OS_SETTINGS_STATUS_PARTIAL));
     }
@@ -181,6 +181,8 @@ static void test_categories_and_search(void) {
     assert(os_settings_search("MOUSE", results, SETTINGS_CATEGORY_COUNT) == 1);
     assert(os_settings_search("wifi", results, SETTINGS_CATEGORY_COUNT) >= 1);
     assert(os_settings_search("onscreen", results, SETTINGS_CATEGORY_COUNT) >= 1);
+    assert(os_settings_search("region", results, SETTINGS_CATEGORY_COUNT) == 1);
+    assert(results[0] == 27);
     assert(os_settings_search("zzzz", results, SETTINGS_CATEGORY_COUNT) == 0);
     assert(os_settings_search("display mode", results,
                               SETTINGS_CATEGORY_COUNT) > 0);
@@ -480,6 +482,46 @@ static void test_pages(void) {
     assert(page_has_command(&g_page, OS_SETTINGS_CMD_HANDLER_RESET));
     os_settings_build_page(&g_page, &g_view, 47);
     assert(page_has_command(&g_page, OS_SETTINGS_CMD_SESSION_PASSWORD));
+
+    /* Language and regional pages are real pages with all 43 catalog rows. */
+    for (uint32_t category = 26; category <= 27; ++category) {
+        g_view.input_language_known = 1;
+        g_view.input_language = 10;
+        g_view.input_language_pending = 10;
+        g_view.language_query = "";
+        g_view.language_search_active = 0;
+        os_settings_build_page(&g_page, &g_view, category);
+        assert(g_settings_categories[category].panel ==
+               (category == 26 ? OS_SETTINGS_PANEL_INPUT_METHOD
+                               : OS_SETTINGS_PANEL_LANGUAGE));
+        assert(page_has_command(&g_page,
+                                OS_SETTINGS_CMD_INPUT_LANGUAGE_SELECT));
+        assert(page_has_command(&g_page, OS_SETTINGS_CMD_INPUT_LANGUAGE_APPLY));
+        assert(page_has_command(&g_page,
+                                OS_SETTINGS_CMD_LANGUAGE_SEARCH_FOCUS));
+        assert(g_page.count <= OS_SETTINGS_MAX_ROWS);
+        uint32_t selectable = 0;
+        for (uint32_t r = 0; r < g_page.count; ++r)
+            if (g_page.rows[r].kind == OS_SETTINGS_ROW_SELECTABLE)
+                ++selectable;
+        assert(selectable == OS_DESKTOP_LANGUAGE_COUNT);
+    }
+    g_view.input_language_known = 1;
+    g_view.input_language = 10;
+    g_view.input_language_pending = 10;
+    g_view.language_query = "French";
+    os_settings_build_page(&g_page, &g_view, 27);
+    {
+        uint32_t selectable = 0;
+        for (uint32_t r = 0; r < g_page.count; ++r)
+            if (g_page.rows[r].kind == OS_SETTINGS_ROW_SELECTABLE) {
+                ++selectable;
+                assert(g_page.rows[r].arg == 14 || g_page.rows[r].arg == 15);
+            }
+        assert(selectable == 2);
+    }
+    g_view.language_query = "";
+    g_view.input_language_known = 0;
 
     /* An unavailable category must never expose an action. */
     os_settings_build_page(&g_page, &g_view, 13);

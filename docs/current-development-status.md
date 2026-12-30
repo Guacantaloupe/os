@@ -51,6 +51,9 @@
   to create the DRI2 screen) and was rolled back.  Headless GPU/PNG export
   remains PASS.  The offline next-isolation design is in the
   [hardware-GL plan](evidence/krita/20261230-krita-605-hardware-gl-next-plan.md).
+  A minimal PyQt6 QWidget/QQuickView/QOpenGLWidget probe and a separate
+  hardware-Krita opt-in ESP are host-prepared; no guest run exists yet.  See the
+  [Qt probe host preparation record](evidence/krita/20261230-krita-605-qt-probe-prep.md).
 - **Krita default/persistence.** The GUI launcher now defaults to software Qt
   and auto-ensures `OpenGLRenderer=none` on every GUI launch with a one-time
   `<file>.os-raster-backup`; this covers newly created or restarted data images.
@@ -116,10 +119,19 @@
   signalfdread probe kernel fixes that.  The final guest signal probe ended
   `glibc signal probe: PASS`, and the VLC acceptance run on the RT-signal
   kernel produced `headless WAV playback exit status 0` plus `playback opened/
-  demux/decoder/audio-out-dummy PASS` and `vlc-probe PASS`.  The VLC window,
-  real audio-device test and GPU context remain pending.  See
+  demux/decoder/audio-out-dummy PASS` and `vlc-probe PASS`.  For the next GUI
+  stage, the host runtime was rebuilt with `qtwayland5 5.15.13-1` +
+  `libqt5waylandclient5 5.15.13-1` (client QPA subset, 197 pinned packages), a
+  dedicated `-Gui` launcher and GUI ESP were built, and host WSLg validation
+  loaded `libqwayland-generic`, `libxdg-shell`, `libbradient` and
+  `libqt-plugin-wayland-egl`, initialized interface module `qt` and played WAV
+  through `adummy`.  The QtWayland overlay still has to be applied to the data
+  image and the guest window/QMP screenshot/input/close acceptance run remains
+  pending.  The VLC window, real audio-device test and GPU context remain
+  pending.  See
   [VLC evidence](evidence/vlc/20261230-vlc-os-rtsignal-pass.md),
-  [pthread-cancel/SIGCANCEL fix](evidence/vlc/20261230-vlc-pthread-cancel-rt-signal-fix.md)
+  [pthread-cancel/SIGCANCEL fix](evidence/vlc/20261230-vlc-pthread-cancel-rt-signal-fix.md),
+  [VLC GUI host validation](evidence/vlc/20261230-vlc-gui-host-wayland.md)
   and [VLC target](targets/vlc.md).
 - **Windows Blender OS bring-up preconditions.** An 8 GiB OS_DATA volume with
   official Windows Blender 5.2.6, Wine 11.0 `wayland-gui`, the GL overlay and

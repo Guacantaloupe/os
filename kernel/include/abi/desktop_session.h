@@ -3,6 +3,7 @@
 
 #include "ipc.h"
 #include "os_app_catalog.h"
+#include "desktop_keyboard_layouts.h"
 #include <stdint.h>
 
 /* Desktop Session is a user-space IPC service, not a syscall interface.
@@ -103,6 +104,14 @@ enum {
     /* Pointer acceleration is opt-in; OFF preserves the legacy linear scale. */
     OS_DESKTOP_OP_GET_POINTER_ACCELERATION = 68,
     OS_DESKTOP_OP_SET_POINTER_ACCELERATION = 69,
+    /* Settings-only language/input-method selection. data[1] is a catalog
+     * index in [0, OS_DESKTOP_LANGUAGE_COUNT). GET replies with the active
+     * index; SET applies and persists layout + IME engine, then replies with
+     * the active index. Changing this state also updates the legacy keyboard
+     * layout value (OS_DESKTOP_OP_GET_KEYBOARD_LAYOUT) because they share the
+     * same persisted desktop profile. */
+    OS_DESKTOP_OP_GET_INPUT_LANGUAGE = 70,
+    OS_DESKTOP_OP_SET_INPUT_LANGUAGE = 71,
 };
 
 enum {
@@ -243,11 +252,9 @@ enum {
 #define OS_DESKTOP_LAST_APP_STATUS_MANAGER_STATUS(value) \
     ((uint32_t)((uint64_t)(value) >> 32))
 
-enum {
-    OS_DESKTOP_KEYBOARD_LAYOUT_US = 0,
-    OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK = 1,
-    OS_DESKTOP_KEYBOARD_LAYOUT_COUNT = 2,
-};
+/* OS_DESKTOP_KEYBOARD_LAYOUT_* and COUNT are defined in
+ * desktop_keyboard_layouts.h (39 direct layouts: US, legacy Dvorak, and one
+ * physical layout for each non-IME locale). */
 
 enum {
     OS_DESKTOP_KEYBOARD_REPEAT_DEFAULT_RATE_HZ = 25,
@@ -461,6 +468,13 @@ enum {
  *                                  data[2] = opaque window ID
  *   GET_KEYBOARD_LAYOUT: no remaining arguments
  *   SET_KEYBOARD_LAYOUT: data[1] = OS_DESKTOP_KEYBOARD_LAYOUT_*
+ *   GET_INPUT_LANGUAGE: data[1] = data[2] = 0. Settings only. Replies with the
+ *                       active catalog index in data[1] and the active direct
+ *                       layout in data[2].
+ *   SET_INPUT_LANGUAGE: data[1] = language catalog index, data[2] = 0.
+ *                       Settings only. Applies the locale's direct layout or
+ *                       built-in IME engine, persists it, and replies with the
+ *                       active catalog index in data[1] and layout in data[2].
  *   GET_KEYBOARD_REPEAT: no remaining arguments
  *   SET_KEYBOARD_REPEAT: data[1] = repeat rate in keys/second (0 disables
  *                        client-side repeat), data[2] = initial delay ms
@@ -533,6 +547,8 @@ enum {
  *   GET_WORKSPACE_STATE and workspace operations: data[1] = current window
  *                  catalog generation, data[2] = active zero-based workspace
  *   keyboard layout operations: data[1] = active keyboard layout ID
+ *   GET/SET_INPUT_LANGUAGE: data[1] = active 43-language catalog index,
+ *                           data[2] = active keyboard layout ID
  *   Shortcut queries and changes return the packed chord in data[1].
  *   keyboard repeat operations: data[1] = repeat rate in keys/second,
  *                               data[2] = initial delay in milliseconds

@@ -99,8 +99,11 @@ _Static_assert(SESSION_LOCK_SALT_SIZE == 16 && SESSION_LOCK_DIGEST_SIZE == 32,
 #include "../include/abi/audio_output.h"
 #include "../include/abi/app_manager.h"
 #include "../include/abi/desktop_session.h"
+#include "../include/abi/desktop_language.h"
+#include "../include/abi/desktop_input_language_config.h"
 #include "wayland_keymap.h"
 #include "wayland_keymap_dvorak.h"
+#include "desktop_xkb_keymaps.h"
 #include "wayland_compose.h"
 #include "linux_dmabuf_server.h"
 #include "wayland_buffer_limits.h"
@@ -400,6 +403,8 @@ struct input_method_state {
 static void text_input_compose_cancel(text_input_state_t *input,
                                       int notify_client);
 static void input_method_sync(compositor_state_t *state);
+static int input_method_keyboard_grab_send_keymap(
+    compositor_state_t *state, struct wl_resource *grab);
 static void input_method_keyboard_grab_resource_destroy(
     struct wl_resource *resource);
 
@@ -912,6 +917,8 @@ struct compositor_state {
     uint32_t keyboard_modifiers;
     uint32_t keyboard_locks;
     uint32_t keyboard_layout;
+    uint32_t input_language;
+    uint64_t input_language_generation;
     uint32_t keyboard_repeat_rate_hz;
     uint32_t keyboard_repeat_delay_ms;
     uint32_t pointer_speed_percent;
@@ -6327,6 +6334,27 @@ static void render_windows_start_menu(compositor_state_t *state,
     dock_fill_rect(state, screen_width, screen_height, (int64_t)x + 12,
                    (int64_t)layout.footer_y, width > 24U ? width - 24U : 0U,
                    1U, divider);
+    {
+        char input_label[32];
+        if (state->keyboard_layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK) {
+            snprintf(input_label, sizeof(input_label), "INPUT DVORAK");
+        } else {
+            uint32_t language = state->input_language <
+                    OS_DESKTOP_LANGUAGE_COUNT ? state->input_language : 0U;
+            snprintf(input_label, sizeof(input_label), "INPUT %s",
+                     g_os_desktop_languages[language].locale);
+        }
+        uint32_t input_width = os_shell_font_measure(input_label);
+        uint32_t input_x = layout.content_x +
+            (layout.content_width > input_width
+                 ? (layout.content_width - input_width) / 2U : 0U);
+        os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
+            input_label, (int32_t)input_x,
+            (int32_t)(layout.footer_y +
+                      (layout.footer_height - 20U) / 2U),
+            layout.content_width > 4U ? layout.content_width - 4U : 0U,
+            secondary);
+    }
     const char *footer_label = state->start_menu_all_apps ? "Back" : "All apps";
     if (layout.all_apps_width)
         os_shell_font_draw(state->scene_pixels, screen_width, screen_height,
@@ -14991,6 +15019,12 @@ static void input_method_activate(input_method_state_t *method,
     if (method->keyboard_grab_resource && method->compositor) {
         input_method_release_focused_keys(method->compositor);
         keyboard_send_modifiers(method->compositor, method->client);
+        /* Re-send the current language marker/keymap when a retained grab
+         * becomes active again.  The compositor may have applied a language
+         * change while the input method was deactivated (for example while
+         * Settings had keyboard focus). */
+        (void)input_method_keyboard_grab_send_keymap(
+            method->compositor, method->keyboard_grab_resource);
     }
 }
 
@@ -15536,22 +15570,46 @@ static const struct zwp_input_method_keyboard_grab_v2_interface
 static int input_method_keyboard_grab_send_keymap(
     compositor_state_t *state, struct wl_resource *grab) {
     if (!state || !grab) return -1;
-    const char *keymap = state->keyboard_layout ==
-            OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK
-        ? os_wayland_xkb_dvorak_keymap : os_wayland_xkb_keymap;
-    size_t keymap_size = state->keyboard_layout ==
-            OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK
-        ? sizeof(os_wayland_xkb_dvorak_keymap) : sizeof(os_wayland_xkb_keymap);
+    const char *keymap = NULL;
+    size_t keymap_size = 0;
+    if (state->keyboard_layout == OS_DESKTOP_KEYBOARD_LAYOUT_US) {
+        keymap = os_wayland_xkb_keymap;
+        keymap_size = sizeof(os_wayland_xkb_keymap);
+    } else if (state->keyboard_layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK) {
+        keymap = os_wayland_xkb_dvorak_keymap;
+        keymap_size = sizeof(os_wayland_xkb_dvorak_keymap);
+    } else {
+        keymap = os_desktop_xkb_keymaps[state->keyboard_layout];
+        keymap_size = os_desktop_xkb_keymap_sizes[state->keyboard_layout];
+        if (!keymap || !keymap_size) return -1;
+    }
+    uint32_t locale = state->input_language;
+    uint32_t engine = OS_DESKTOP_IME_ENGINE_NONE;
+    if (state->keyboard_layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK) {
+        locale = OS_DESKTOP_INPUT_LANGUAGE_LEGACY_LOCALE;
+    } else if (locale < OS_DESKTOP_LANGUAGE_COUNT) {
+        engine = g_os_desktop_languages[locale].ime_engine;
+    }
+    char marker[128];
+    int marker_length = snprintf(marker, sizeof(marker),
+        "// OS_INPUT_LANGUAGE generation=%llu locale=%u layout=%u engine=%u\n",
+        (unsigned long long)state->input_language_generation,
+        (unsigned)locale, state->keyboard_layout, engine);
+    if (marker_length <= 0 || (size_t)marker_length >= sizeof(marker))
+        return -1;
+    size_t total_size = keymap_size + (size_t)marker_length;
     int keymap_fd = memfd_create("os-wayland-ime-keymap", MFD_CLOEXEC);
-    if (keymap_fd < 0 || write(keymap_fd, keymap, keymap_size) !=
-                         (ssize_t)keymap_size ||
+    if (keymap_fd < 0 ||
+        write(keymap_fd, marker, (size_t)marker_length) !=
+            (ssize_t)marker_length ||
+        write(keymap_fd, keymap, keymap_size) != (ssize_t)keymap_size ||
         lseek(keymap_fd, 0, SEEK_SET) < 0) {
         if (keymap_fd >= 0) close(keymap_fd);
         return -1;
     }
     zwp_input_method_keyboard_grab_v2_send_keymap(
         grab, WL_KEYBOARD_KEYMAP_FORMAT_XKB_V1, keymap_fd,
-        (uint32_t)keymap_size);
+        (uint32_t)total_size);
     close(keymap_fd);
     return 0;
 }
@@ -17678,7 +17736,16 @@ static void keyboard_send_modifiers(compositor_state_t *state,
         switch (state->pressed_keys[i]) {
         case 42: case 54: depressed |= 1U; break; /* Shift */
         case 29: case 97: depressed |= 4U; break; /* Control */
-        case 56: case 100: depressed |= 8U; break; /* Mod1 */
+        case 56: depressed |= 8U; break; /* left Alt / Mod1 */
+        case 100:
+            /* Generated XKB layouts that use ISO_Level3_Shift on the right
+             * Alt key report Mod5.  The legacy US/Dvorak maps and layouts
+             * without a level-3 switch keep their old Mod1 mapping. */
+            depressed |= state->keyboard_layout <
+                    OS_DESKTOP_KEYBOARD_LAYOUT_COUNT &&
+                os_desktop_xkb_altgr[state->keyboard_layout]
+                ? 128U : 8U;
+            break;
          case 125: case 126: depressed |= 64U; break; /* Mod4 */
         default: break;
         }
@@ -17706,16 +17773,26 @@ static int desktop_settings_store(compositor_state_t *state,
                                   uint32_t pointer_speed_percent,
                                   uint32_t cursor_size_percent);
 
-static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
+static int keyboard_layout_apply_ex(compositor_state_t *state,
+                                    uint32_t layout, int allow_pressed) {
     if (!state || layout >= OS_DESKTOP_KEYBOARD_LAYOUT_COUNT)
         return -1;
     if (state->keyboard_layout == layout) return 0;
-    if (state->pressed_key_count) return -1;
+    if (!allow_pressed && state->pressed_key_count) return -1;
 
-    const char *keymap = layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK
-        ? os_wayland_xkb_dvorak_keymap : os_wayland_xkb_keymap;
-    size_t keymap_size = layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK
-        ? sizeof(os_wayland_xkb_dvorak_keymap) : sizeof(os_wayland_xkb_keymap);
+    const char *keymap = NULL;
+    size_t keymap_size = 0;
+    if (layout == OS_DESKTOP_KEYBOARD_LAYOUT_US) {
+        keymap = os_wayland_xkb_keymap;
+        keymap_size = sizeof(os_wayland_xkb_keymap);
+    } else if (layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK) {
+        keymap = os_wayland_xkb_dvorak_keymap;
+        keymap_size = sizeof(os_wayland_xkb_dvorak_keymap);
+    } else {
+        keymap = os_desktop_xkb_keymaps[layout];
+        keymap_size = os_desktop_xkb_keymap_sizes[layout];
+        if (!keymap || !keymap_size) return -1;
+    }
     int keymap_fds[WL_DEMO_MAX_INPUT_RESOURCES];
     for (size_t i = 0; i < WL_DEMO_MAX_INPUT_RESOURCES; ++i) keymap_fds[i] = -1;
     for (size_t i = 0; i < WL_DEMO_MAX_INPUT_RESOURCES; ++i) {
@@ -17746,12 +17823,6 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
                                 keymap_fds[i], (uint32_t)keymap_size);
         close(keymap_fds[i]);
     }
-    input_method_state_t *method = state->active_input_method;
-    if (method && method->active && method->keyboard_grab_resource &&
-        input_method_keyboard_grab_send_keymap(
-            state, method->keyboard_grab_resource) != 0) {
-        wl_resource_destroy(method->keyboard_grab_resource);
-    }
     for (size_t i = 0; i < WL_DEMO_MAX_INPUT_RESOURCES; ++i) {
         struct wl_resource *keyboard = state->keyboard_resources[i];
         if (!keyboard) continue;
@@ -17766,12 +17837,23 @@ static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
         }
         if (!already_updated) keyboard_send_modifiers(state, client);
     }
-    printf("Wayland keyboard layout changed to %s\n",
-           layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK
-               ? "English (US, Dvorak)" : "English (US)");
+    if (layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK) {
+        printf("Wayland keyboard layout changed to English (US, Dvorak)\n");
+    } else {
+        int language = os_desktop_language_for_layout(layout);
+        printf("Wayland keyboard layout changed to %s (%s)\n",
+               language >= 0 ? g_os_desktop_languages[language].keyboard_label
+                             : "Unknown",
+               language >= 0 ? g_os_desktop_languages[language].locale
+                             : "unknown");
+    }
     fflush(stdout);
     render_scene(state);
     return 0;
+}
+
+static int keyboard_layout_apply(compositor_state_t *state, uint32_t layout) {
+    return keyboard_layout_apply_ex(state, layout, 0);
 }
 
 #define WL_DEMO_DESKTOP_SETTINGS_SLOT_A_PATH \
@@ -19570,6 +19652,140 @@ static int desktop_settings_config_load(compositor_state_t *state) {
     state->desktop_settings_generation = 0;
     state->desktop_settings_active_slot = 0;
     return 3;
+}
+
+/* ------------------------------------------------------ input language */
+
+static int desktop_input_language_store(compositor_state_t *state) {
+    if (!state || state->input_language >= OS_DESKTOP_LANGUAGE_COUNT ||
+        state->input_language_generation == UINT64_MAX)
+        return -1;
+    uint32_t locale_id = state->input_language;
+    uint32_t layout = state->keyboard_layout;
+    uint32_t engine = OS_DESKTOP_IME_ENGINE_NONE;
+    if (layout != OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK) {
+        const os_desktop_language_entry_t *entry =
+            &g_os_desktop_languages[locale_id];
+        if (entry->layout != layout) return -1;
+        engine = entry->ime_engine;
+    } else {
+        locale_id = OS_DESKTOP_INPUT_LANGUAGE_LEGACY_LOCALE;
+    }
+    os_desktop_input_language_config_t config;
+    if (os_desktop_input_language_config_build(
+            &config, state->input_language_generation + 1U, locale_id, layout,
+            engine) != 0)
+        return -1;
+    const char *path = desktop_settings_storage_path(
+        OS_DESKTOP_INPUT_LANGUAGE_CONFIG_PATH,
+        OS_DESKTOP_INPUT_LANGUAGE_CONFIG_FALLBACK_PATH);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0644);
+    if (fd < 0) return -1;
+    /* The input-method service is a separate process and may run under a
+     * different identity.  This record is not secret; it must be world
+     * readable so the service can apply the selected language. */
+    if (fchmod(fd, 0644) != 0) {
+        (void)close(fd);
+        return -1;
+    }
+    ssize_t written = write(fd, &config, sizeof(config));
+    int synced = fsync(fd);
+    int closed = close(fd);
+    if (written != (ssize_t)sizeof(config) || synced != 0 || closed != 0)
+        return -1;
+    state->input_language_generation = config.generation;
+    printf("Input language config saved: generation=%llu locale=%u layout=%u engine=%u\n",
+           (unsigned long long)config.generation, config.locale_id,
+           config.layout, config.ime_engine);
+    fflush(stdout);
+    return 0;
+}
+
+static int desktop_input_language_read(
+        os_desktop_input_language_config_t *config) {
+    if (!config) return -1;
+    const char *path = desktop_settings_read_path(
+        OS_DESKTOP_INPUT_LANGUAGE_CONFIG_PATH,
+        OS_DESKTOP_INPUT_LANGUAGE_CONFIG_FALLBACK_PATH);
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return errno == ENOENT ? 0 : -1;
+    struct stat info;
+    int status = 0;
+    if (fstat(fd, &info) == 0 && info.st_size == (off_t)sizeof(*config)) {
+        ssize_t count = read(fd, config, sizeof(*config));
+        if (count == (ssize_t)sizeof(*config) &&
+            os_desktop_input_language_config_valid(config))
+            status = 1;
+    }
+    (void)close(fd);
+    return status;
+}
+
+static uint32_t desktop_input_language_for_layout_or_us(uint32_t layout) {
+    int language = os_desktop_language_for_layout(layout);
+    if (language >= 0) return (uint32_t)language;
+    int us = os_desktop_language_find("en-US");
+    return us >= 0 ? (uint32_t)us : 0U;
+}
+
+static int desktop_input_language_load(compositor_state_t *state) {
+    if (!state) return -1;
+    os_desktop_input_language_config_t config = {0};
+    int status = desktop_input_language_read(&config);
+    if (status > 0) {
+        if (config.locale_id == OS_DESKTOP_INPUT_LANGUAGE_LEGACY_LOCALE) {
+            state->keyboard_layout = config.layout;
+            state->input_language =
+                desktop_input_language_for_layout_or_us(config.layout);
+        } else {
+            state->input_language = config.locale_id;
+            state->keyboard_layout = config.layout;
+        }
+        state->input_language_generation = config.generation;
+        return 1;
+    }
+    state->input_language =
+        desktop_input_language_for_layout_or_us(state->keyboard_layout);
+    state->input_language_generation = 0;
+    if (desktop_input_language_store(state) != 0) return -1;
+    return 0;
+}
+
+static int desktop_input_language_apply(compositor_state_t *state,
+                                        uint32_t locale_id) {
+    if (!state || locale_id >= OS_DESKTOP_LANGUAGE_COUNT) return -1;
+    const os_desktop_language_entry_t *entry =
+        &g_os_desktop_languages[locale_id];
+    uint32_t previous_language = state->input_language;
+    state->input_language = locale_id;
+    if (keyboard_layout_apply_ex(state, entry->layout, 1) != 0) {
+        state->input_language = previous_language;
+        return -1;
+    }
+    if (desktop_input_language_store(state) != 0)
+        puts("Input language applied to session but could not be saved");
+    input_method_state_t *method = state->active_input_method;
+    if (method && method->active && method->keyboard_grab_resource)
+        (void)input_method_keyboard_grab_send_keymap(
+            state, method->keyboard_grab_resource);
+    render_scene(state);
+    return 0;
+}
+
+static int desktop_input_language_cycle(compositor_state_t *state,
+                                        int direction) {
+    if (!state) return -1;
+    uint32_t language = state->input_language;
+    if (language >= OS_DESKTOP_LANGUAGE_COUNT) language = 0;
+    language = direction < 0
+        ? (language + OS_DESKTOP_LANGUAGE_COUNT - 1U) %
+              OS_DESKTOP_LANGUAGE_COUNT
+        : (language + 1U) % OS_DESKTOP_LANGUAGE_COUNT;
+    if (desktop_input_language_apply(state, language) != 0) return -1;
+    printf("Wayland input language switched to %s\n",
+           g_os_desktop_languages[language].locale);
+    fflush(stdout);
+    return 0;
 }
 
 static int desktop_time_format_config_load(compositor_state_t *state) {
@@ -22714,6 +22930,10 @@ static void desktop_shortcut_execute(compositor_state_t *state,
         render_scene(state);
         break;
     }
+    case DESKTOP_SHORTCUT_INPUT_LANGUAGE:
+        (void)desktop_input_language_cycle(state, 1);
+        render_scene(state);
+        break;
     case DESKTOP_SHORTCUT_SHOW_DESKTOP:
         desktop_show_desktop_toggle(state);
         break;
@@ -23188,6 +23408,18 @@ static void keyboard_deliver(compositor_state_t *state,
                 desktop_shortcut_execute(state, reserved);
                 puts("Wayland Meta+Tab task switcher cycle");
                 fflush(stdout);
+            }
+            return;
+        }
+        if (event->value == 1U &&
+            modifiers == (DESKTOP_MOD_CTRL | DESKTOP_MOD_ALT) &&
+            code == 57U) {
+            if (desktop_shortcut_claim(&state->shortcuts, code,
+                    DESKTOP_SHORTCUT_INPUT_LANGUAGE)) {
+                puts("Wayland Ctrl+Alt+Space input language switch");
+                fflush(stdout);
+                desktop_shortcut_execute(state,
+                    DESKTOP_SHORTCUT_INPUT_LANGUAGE);
             }
             return;
         }
@@ -27259,8 +27491,51 @@ notification_post_done:     ;
                                state, (uint32_t)request.data[1]) != 0) {
                     reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
                 } else {
+                    state->input_language =
+                        desktop_input_language_for_layout_or_us(
+                            state->keyboard_layout);
+                    if (desktop_input_language_store(state) != 0)
+                        puts("Keyboard layout applied but input language could not be saved");
+                    input_method_state_t *method = state->active_input_method;
+                    if (method && method->active &&
+                        method->keyboard_grab_resource)
+                        (void)input_method_keyboard_grab_send_keymap(
+                            state, method->keyboard_grab_resource);
+                    render_scene(state);
                     reply.data[0] = OS_DESKTOP_STATUS_OK;
                     reply.data[1] = state->keyboard_layout;
+                }
+            } else if (operation == OS_DESKTOP_OP_GET_INPUT_LANGUAGE ||
+                       operation == OS_DESKTOP_OP_SET_INPUT_LANGUAGE) {
+                if (request.cap_flags != 0 || request.cap_handle >= 0 ||
+                    request.cap_rights != 0 || request.reserved != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (!desktop_requester_is_settings(
+                               state, request.sender_group_id)) {
+                    reply.data[0] = OS_DESKTOP_STATUS_NOT_AUTHORIZED;
+                } else if (operation == OS_DESKTOP_OP_GET_INPUT_LANGUAGE) {
+                    if (request.data[1] != 0 || request.data[2] != 0) {
+                        reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                    } else {
+                        reply.data[0] = OS_DESKTOP_STATUS_OK;
+                        reply.data[1] = state->input_language;
+                        reply.data[2] = state->keyboard_layout;
+                    }
+                } else if (request.data[1] >= OS_DESKTOP_LANGUAGE_COUNT ||
+                           request.data[2] != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_INVALID;
+                } else if (desktop_input_language_apply(
+                               state, (uint32_t)request.data[1]) != 0) {
+                    reply.data[0] = OS_DESKTOP_STATUS_UNAVAILABLE;
+                } else {
+                    reply.data[0] = OS_DESKTOP_STATUS_OK;
+                    reply.data[1] = state->input_language;
+                    reply.data[2] = state->keyboard_layout;
+                    printf("Input language selected: %s (%s)\n",
+                           g_os_desktop_languages[state->input_language].locale,
+                           g_os_desktop_languages[state->input_language]
+                               .keyboard_label);
+                    fflush(stdout);
                 }
             } else if (operation == OS_DESKTOP_OP_GET_KEYBOARD_REPEAT &&
                        request.data[1] == 0 && request.data[2] == 0) {
@@ -39749,6 +40024,16 @@ int main(int argc, char **argv) {
                    g_compositor.dock_auto_hide ? "enabled" : "disabled");
         } else if (config_status < 0) {
             printf("Wayland desktop settings invalid; using defaults\n");
+        }
+        int language_status = desktop_input_language_load(&g_compositor);
+        if (language_status >= 0) {
+            printf("Input language %s: %s (%s)\n",
+                   language_status > 0 ? "restored" : "initialized",
+                   g_os_desktop_languages[g_compositor.input_language].locale,
+                   g_os_desktop_languages[g_compositor.input_language]
+                       .keyboard_label);
+        } else {
+            puts("Input language preference unavailable; using keyboard layout");
         }
         int dwm_theme_status = desktop_dwm_theme_load(&g_compositor);
         if (dwm_theme_status == 0)

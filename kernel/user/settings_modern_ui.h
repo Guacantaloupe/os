@@ -27,6 +27,7 @@
 #include "desktop_dwm.h"
 #include "os_desktop_icons.h"
 #include "../include/abi/desktop_session.h"
+#include "../include/abi/desktop_language.h"
 #include "../include/abi/desktop_shortcut.h"
 #include "../include/abi/os_app_catalog.h"
 
@@ -88,6 +89,9 @@ typedef enum {
     OS_SETTINGS_CMD_SHORTCUT_CLEAR,
     OS_SETTINGS_CMD_SHORTCUT_RESET,
     OS_SETTINGS_CMD_SESSION_PASSWORD,
+    OS_SETTINGS_CMD_INPUT_LANGUAGE_SELECT, /* arg = catalog index */
+    OS_SETTINGS_CMD_INPUT_LANGUAGE_APPLY,
+    OS_SETTINGS_CMD_LANGUAGE_SEARCH_FOCUS,
     OS_SETTINGS_CMD__COUNT,
 } os_settings_command_t;
 
@@ -138,7 +142,7 @@ typedef struct {
 typedef struct {
     os_settings_row_t rows[OS_SETTINGS_MAX_ROWS];
     uint32_t count;
-    char pool[2048];
+    char pool[8192];
     uint32_t pool_used;
 } os_settings_page_t;
 
@@ -461,6 +465,86 @@ static inline void os_settings_build_apps_page(os_settings_page_t *page,
             "available.");
 }
 
+static inline void os_settings_build_language_page(
+        os_settings_page_t *page, const os_settings_modern_view_t *v,
+        int input_method_page) {
+    if (!page || !v) return;
+    uint32_t current = v->input_language_known &&
+            v->input_language < OS_DESKTOP_LANGUAGE_COUNT
+        ? v->input_language : 0U;
+    uint32_t pending = v->input_language_pending < OS_DESKTOP_LANGUAGE_COUNT
+        ? v->input_language_pending : current;
+    const char *query = v->language_query ? v->language_query : "";
+    const os_desktop_language_entry_t *current_entry =
+        &g_os_desktop_languages[current];
+    const char *current_detail =
+        v->keyboard_layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK
+            ? "English (US, Dvorak)  |  legacy layout, no catalog locale"
+            : os_settings_pool_format(page, "%s  |  %s  |  %s",
+                  current_entry->locale, current_entry->keyboard_label,
+                  current_entry->script);
+    os_settings_page_section(page,
+        input_method_page ? "Input methods" : "Languages",
+        input_method_page
+            ? "All 43 languages are listed. 38 use a direct keyboard layout; "
+              "five use a built-in basic IME engine."
+            : "All 43 languages are listed. Choosing one also chooses its "
+              "keyboard layout or input method.");
+    os_settings_page_value(page, "Current selection",
+        "The active desktop language, keyboard layout and input method.",
+        current_detail);
+    os_settings_page_action(page, "Search languages",
+        "Type a locale, language name, keyboard label or script to filter "
+        "the 43 entries.",
+        "Search", OS_SETTINGS_CMD_LANGUAGE_SEARCH_FOCUS, 0, 0);
+    os_settings_page_value(page, "Filter",
+        v->language_search_active
+            ? "Typing now edits this filter. Press Enter or Escape to finish."
+            : "Press Search to type a filter.",
+        query[0] ? query : "All 43 languages");
+    os_settings_page_action(page, "Apply selected language",
+        "Applies the selected language to the whole desktop and notifies the "
+        "input-method service immediately.",
+        "Apply", OS_SETTINGS_CMD_INPUT_LANGUAGE_APPLY, 0,
+        v->input_language_known &&
+                pending < OS_DESKTOP_LANGUAGE_COUNT
+            ? OS_SETTINGS_ROW_FLAG_ACCENT
+            : OS_SETTINGS_ROW_FLAG_DISABLED);
+    uint32_t shown = 0;
+    for (uint32_t i = 0; i < OS_DESKTOP_LANGUAGE_COUNT; ++i) {
+        const os_desktop_language_entry_t *entry = &g_os_desktop_languages[i];
+        if (!os_desktop_language_matches(entry, query)) continue;
+        os_settings_page_selectable(page, entry->english_name,
+            os_settings_pool_format(page, "%s  |  %s  |  %s",
+                entry->locale, entry->keyboard_label, entry->script),
+            i == pending, OS_SETTINGS_CMD_INPUT_LANGUAGE_SELECT, (int32_t)i);
+        ++shown;
+    }
+    if (!shown)
+        os_settings_page_info(page,
+            "No languages match the current filter. Press Escape and clear "
+            "the filter.");
+    os_settings_page_action(page, "Apply language",
+        "Applies the selected language to the whole desktop and notifies the "
+        "input-method service immediately.",
+        "Apply", OS_SETTINGS_CMD_INPUT_LANGUAGE_APPLY, 0,
+        v->input_language_known &&
+                pending < OS_DESKTOP_LANGUAGE_COUNT
+            ? OS_SETTINGS_ROW_FLAG_ACCENT
+            : OS_SETTINGS_ROW_FLAG_DISABLED);
+    if (input_method_page)
+        os_settings_page_info(page,
+            "The five IMEs are built-in basic engines (Pinyin, Zhuyin, "
+            "Japanese romaji, Korean 2-beolsik and Vietnamese Telex). They are "
+            "not Microsoft's proprietary IMEs or dictionaries, and their "
+            "tables are intentionally compact.");
+    else
+        os_settings_page_info(page,
+            "The locale selects the keyboard layout or built-in basic input "
+            "method. Interface text remains English; full UI localization is "
+            "a separate feature.");
+}
+
 static inline void os_settings_build_page(os_settings_page_t *page,
                                           const os_settings_modern_view_t *v,
                                           uint32_t category_index) {
@@ -649,13 +733,25 @@ static inline void os_settings_build_page(os_settings_page_t *page,
             "Touchpad, touchscreen and stylus settings are not available.");
         break;
     case OS_SETTINGS_PANEL_KEYBOARD: {
-        static const char *const names[OS_DESKTOP_KEYBOARD_LAYOUT_COUNT] = {
-            "US", "Dvorak",
-        };
+        static const char *const names[2] = {"US", "Dvorak"};
+        const char *current_layout = "Unavailable";
+        if (v->keyboard_layout == OS_DESKTOP_KEYBOARD_LAYOUT_DVORAK) {
+            current_layout = "English (US, Dvorak)";
+        } else {
+            int index = os_desktop_language_for_layout(v->keyboard_layout);
+            if (index >= 0)
+                current_layout = os_settings_pool_format(page, "%s  |  %s",
+                    g_os_desktop_languages[index].locale,
+                    g_os_desktop_languages[index].keyboard_label);
+        }
+        os_settings_page_value(page, "Current layout",
+            "The active physical keyboard layout.",
+            current_layout);
         os_settings_page_choice(page, "Layout",
-            "Applies to the whole desktop session.",
+            "Legacy quick choice; the Language and region page selects any "
+            "of the 39 direct layouts or a built-in basic IME.",
             OS_SETTINGS_CMD_KEYBOARD_LAYOUT_SET, v->keyboard_layout,
-            names, NULL, OS_DESKTOP_KEYBOARD_LAYOUT_COUNT, 0);
+            names, NULL, 2, 0);
         os_settings_page_stepper(page, "Key repeat",
             "Hold a key to repeat it at this rate after the delay.",
             v->keyboard_repeat_rate_hz
@@ -670,6 +766,12 @@ static inline void os_settings_build_page(os_settings_page_t *page,
             "available. Global shortcuts are configured in their own page.");
         break;
     }
+    case OS_SETTINGS_PANEL_LANGUAGE:
+        os_settings_build_language_page(page, v, 0);
+        break;
+    case OS_SETTINGS_PANEL_INPUT_METHOD:
+        os_settings_build_language_page(page, v, 1);
+        break;
     case OS_SETTINGS_PANEL_ACCESSIBILITY:
         os_settings_page_stepper(page, "Cursor size",
             "Scale the system pointer for easier targeting.",

@@ -28,6 +28,7 @@
 #include "process_metrics_format.h"
 #include "process_metrics_snapshot.h"
 #include "../include/abi/desktop_session.h"
+#include "../include/abi/desktop_language.h"
 #include "../include/abi/desktop_shortcut.h"
 #include "../include/abi/audio_output.h"
 #include "../include/abi/driver_manager_service.h"
@@ -362,6 +363,11 @@ struct welcome_app {
     uint32_t shortcut_modifiers;
     int shortcut_known;
     uint32_t keyboard_layout;
+    uint32_t input_language;
+    int input_language_known;
+    uint32_t input_language_pending;
+    char language_query[32];
+    int language_search_active;
     uint32_t keyboard_repeat_rate_hz;
     uint32_t keyboard_repeat_delay_ms;
     uint32_t pointer_speed_percent;
@@ -5383,6 +5389,47 @@ static int welcome_keyboard_layout_request(welcome_app_t *app,
     return 0;
 }
 
+static int welcome_input_language_request(welcome_app_t *app,
+                                          uint32_t operation,
+                                          uint32_t locale_id) {
+    if (!app || !app->settings_mode || app->desktop_endpoint_handle < 0 ||
+        (operation != OS_DESKTOP_OP_GET_INPUT_LANGUAGE &&
+         operation != OS_DESKTOP_OP_SET_INPUT_LANGUAGE))
+        return -1;
+    ipc_msg_t request = {0};
+    request.label = OS_DESKTOP_SESSION_REQUEST_LABEL;
+    request.data[0] = operation;
+    if (operation == OS_DESKTOP_OP_SET_INPUT_LANGUAGE)
+        request.data[1] = locale_id;
+    long rc = syscall(OS_LINUX_SYS_ENDPOINT_CALL,
+                      (uint64_t)app->desktop_endpoint_handle,
+                      (uintptr_t)&request);
+    if (rc != 0 || request.label != OS_DESKTOP_SESSION_REPLY_LABEL ||
+        request.cap_flags != 0 || request.cap_handle >= 0 ||
+        request.cap_rights != 0 || request.reserved != 0 ||
+        request.data[0] != OS_DESKTOP_STATUS_OK ||
+        request.data[1] >= OS_DESKTOP_LANGUAGE_COUNT ||
+        request.data[2] >= OS_DESKTOP_KEYBOARD_LAYOUT_COUNT) {
+        snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+                 request.data[0] == OS_DESKTOP_STATUS_UNAVAILABLE
+                     ? "LANGUAGE UPDATE FAILED" : "LANGUAGE READ FAILED");
+        return -1;
+    }
+    app->input_language = (uint32_t)request.data[1];
+    app->input_language_pending = app->input_language;
+    app->input_language_known = 1;
+    app->keyboard_layout = (uint32_t)request.data[2];
+    snprintf(app->desktop_status, sizeof(app->desktop_status), "%s",
+             operation == OS_DESKTOP_OP_SET_INPUT_LANGUAGE
+                 ? "LANGUAGE UPDATED" : "LANGUAGE READY");
+    if (operation == OS_DESKTOP_OP_SET_INPUT_LANGUAGE) {
+        printf("Settings language selected: %s\n",
+               g_os_desktop_languages[app->input_language].locale);
+        fflush(stdout);
+    }
+    return 0;
+}
+
 static int welcome_keyboard_repeat_request(welcome_app_t *app,
                                            uint32_t operation,
                                            uint32_t rate_hz,
@@ -6837,6 +6884,10 @@ static void welcome_settings_page_refresh(welcome_app_t *app) {
         welcome_shortcut_load(app);
     } else if (app->settings_page == SETTINGS_PAGE_DEFAULT_APPS) {
         welcome_handler_load(app);
+    } else if (app->settings_page == SETTINGS_PAGE_LANGUAGE ||
+               app->settings_page == SETTINGS_PAGE_INPUT_METHOD) {
+        (void)welcome_input_language_request(
+            app, OS_DESKTOP_OP_GET_INPUT_LANGUAGE, 0);
     }
 }
 
@@ -7015,6 +7066,11 @@ static void welcome_settings_modern_fill_view(welcome_app_t *app,
     view->keyboard_layout = app->keyboard_layout;
     view->keyboard_repeat_rate_hz = app->keyboard_repeat_rate_hz;
     view->keyboard_repeat_delay_ms = app->keyboard_repeat_delay_ms;
+    view->input_language_known = app->input_language_known;
+    view->input_language = app->input_language;
+    view->input_language_pending = app->input_language_pending;
+    view->language_query = app->language_query;
+    view->language_search_active = app->language_search_active;
     view->time_format_known = app->time_format_known;
     view->time_format = app->time_format;
     view->window_snap_known = app->window_snap_known;
@@ -7171,6 +7227,8 @@ static void welcome_settings_modern_open(welcome_app_t *app,
     app->settings_search_active = 0;
     app->settings_search[0] = '\0';
     app->settings_search_selected = 0;
+    app->language_search_active = 0;
+    app->language_query[0] = '\0';
     welcome_settings_modern_show(app, category);
 }
 
@@ -7182,6 +7240,11 @@ static void welcome_settings_modern_start(welcome_app_t *app) {
     app->settings_search_active = 0;
     app->settings_search[0] = '\0';
     app->settings_search_selected = 0;
+    app->language_search_active = 0;
+    app->language_query[0] = '\0';
+    app->input_language_known = 0;
+    app->input_language = 0;
+    app->input_language_pending = 0;
     welcome_settings_modern_show(app, 0);
     app->settings_modern_start_pending = 0;
 }
@@ -7222,6 +7285,8 @@ static void welcome_settings_modern_command(welcome_app_t *app,
         app->settings_pane = 0;
         app->settings_content_scroll = 0;
         app->settings_search_active = 0;
+        app->language_search_active = 0;
+        app->language_query[0] = '\0';
         welcome_settings_modern_ensure_visible(app);
         break;
     case OS_SETTINGS_CMD_THEME_SET:
@@ -7437,6 +7502,27 @@ static void welcome_settings_modern_command(welcome_app_t *app,
         else
             (void)welcome_session_password_request(app, 0);
         break;
+    case OS_SETTINGS_CMD_INPUT_LANGUAGE_SELECT:
+        if (arg >= 0 && (uint32_t)arg < OS_DESKTOP_LANGUAGE_COUNT) {
+            app->input_language_pending = (uint32_t)arg;
+            snprintf(app->desktop_status, sizeof(app->desktop_status),
+                     "LANGUAGE SELECTED: %s",
+                     g_os_desktop_languages[app->input_language_pending].locale);
+        }
+        break;
+    case OS_SETTINGS_CMD_INPUT_LANGUAGE_APPLY:
+        if (app->input_language_known)
+            (void)welcome_input_language_request(
+                app, OS_DESKTOP_OP_SET_INPUT_LANGUAGE,
+                app->input_language_pending);
+        else
+            (void)welcome_input_language_request(
+                app, OS_DESKTOP_OP_GET_INPUT_LANGUAGE, 0);
+        break;
+    case OS_SETTINGS_CMD_LANGUAGE_SEARCH_FOCUS:
+        app->language_search_active = 1;
+        app->settings_search_active = 0;
+        break;
     default:
         break;
     }
@@ -7466,12 +7552,88 @@ static void welcome_settings_modern_highlight(welcome_app_t *app,
     }
 }
 
+static int welcome_settings_is_language_page(const welcome_app_t *app) {
+    if (!app || app->settings_selected_category >= SETTINGS_CATEGORY_COUNT)
+        return 0;
+    uint8_t panel = g_settings_categories[app->settings_selected_category].panel;
+    return panel == OS_SETTINGS_PANEL_LANGUAGE ||
+           panel == OS_SETTINGS_PANEL_INPUT_METHOD;
+}
+
 static int welcome_settings_modern_key(welcome_app_t *app, uint32_t key) {
     if (!app || !app->settings_modern_ui) return 0;
     os_settings_modern_view_t view;
     welcome_settings_modern_fill_view(app, &view);
     os_settings_layout_t layout;
     os_settings_layout(&view, &layout);
+    if (app->language_search_active) {
+        if (key == 1U) {
+            if (app->language_query[0]) {
+                app->language_query[0] = '\0';
+                app->settings_content_scroll = 0;
+            } else {
+                app->language_search_active = 0;
+            }
+            return 1;
+        }
+        if (key == 14U) {
+            size_t length = strlen(app->language_query);
+            if (length) {
+                app->language_query[length - 1U] = '\0';
+                app->settings_content_scroll = 0;
+            }
+            return 1;
+        }
+        if (key == 28U || key == 96U) {
+            app->language_search_active = 0;
+            return 1;
+        }
+        if (!app->control_down && !app->alt_down) {
+            char ch = welcome_key_character(key, app->shift_down,
+                                            app->caps_locked);
+            if (ch >= 32 && ch < 127) {
+                size_t length = strlen(app->language_query);
+                if (length + 1U < sizeof(app->language_query)) {
+                    app->language_query[length] = ch;
+                    app->language_query[length + 1U] = '\0';
+                    app->settings_content_scroll = 0;
+                }
+            }
+            return 1;
+        }
+        return 1;
+    }
+    if (app->control_down && welcome_settings_is_language_page(app)) {
+        if (key == 103U || key == 108U) {
+            uint32_t selected = app->input_language_pending;
+            if (selected >= OS_DESKTOP_LANGUAGE_COUNT) selected = 0;
+            for (uint32_t attempt = 0; attempt < OS_DESKTOP_LANGUAGE_COUNT;
+                 ++attempt) {
+                selected = key == 103U
+                    ? (selected + OS_DESKTOP_LANGUAGE_COUNT - 1U) %
+                          OS_DESKTOP_LANGUAGE_COUNT
+                    : (selected + 1U) % OS_DESKTOP_LANGUAGE_COUNT;
+                if (os_desktop_language_matches(
+                        &g_os_desktop_languages[selected],
+                        app->language_query))
+                    break;
+            }
+            app->input_language_pending = selected;
+            return 1;
+        }
+        if (key == 28U || key == 96U) {
+            if (app->input_language_known)
+                (void)welcome_input_language_request(
+                    app, OS_DESKTOP_OP_SET_INPUT_LANGUAGE,
+                    app->input_language_pending);
+            return 1;
+        }
+        if (key == 33U || key == 53U) {
+            app->language_search_active = 1;
+            app->settings_search_active = 0;
+            return 1;
+        }
+    }
     if (app->settings_search_active) {
         if (key == 1U) {
             if (app->settings_search[0]) {
@@ -8772,6 +8934,13 @@ static void welcome_text_input_done(void *data,
             content_changed = 1;
         }
         committed_acute_e = strcmp(app->pending_commit, "\xc3\xa9") == 0;
+        if (app->pending_commit[0]) {
+            printf("Welcome text-input commit bytes=");
+            for (size_t i = 0; app->pending_commit[i] && i < 64U; ++i)
+                printf("%02x", (unsigned char)app->pending_commit[i]);
+            printf("\n");
+            fflush(stdout);
+        }
     }
     app->pending_commit_set = 0;
     app->pending_commit[0] = '\0';
@@ -10247,6 +10416,44 @@ static void welcome_paint(welcome_app_t *app) {
             welcome_draw_text(app, app->desktop_status[0]
                 ? app->desktop_status : "ARROWS SELECT; L LAUNCH; DEL REMOVE",
                 welcome_scale_x(app, 24U), welcome_scale_y(app, 171U),
+                OS_FLUENT2_DARK_TEXT_SECONDARY);
+        } else if (app->settings_page == SETTINGS_PAGE_LANGUAGE ||
+                   app->settings_page == SETTINGS_PAGE_INPUT_METHOD) {
+            char line[88];
+            welcome_draw_text(app,
+                app->settings_page == SETTINGS_PAGE_INPUT_METHOD
+                    ? "INPUT METHOD" : "LANGUAGE AND REGION",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 58U),
+                OS_FLUENT2_DARK_TEXT_TERTIARY);
+            if (app->input_language_known &&
+                app->input_language < OS_DESKTOP_LANGUAGE_COUNT) {
+                const os_desktop_language_entry_t *entry =
+                    &g_os_desktop_languages[app->input_language];
+                snprintf(line, sizeof(line), "CURRENT: %s  %s",
+                         entry->locale, entry->keyboard_label);
+                welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 78U),
+                                  OS_FLUENT2_DARK_TEXT);
+                snprintf(line, sizeof(line), "SCRIPT: %s", entry->script);
+                welcome_draw_text(app, line, welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 94U),
+                                  OS_FLUENT2_DARK_TEXT_TERTIARY);
+            } else {
+                welcome_draw_text(app, "LANGUAGE INFORMATION UNAVAILABLE",
+                                  welcome_scale_x(app, 24U),
+                                  welcome_scale_y(app, 78U), 0xffffd28aU);
+            }
+            welcome_draw_text(app,
+                "ALL 43 LANGUAGES: USE MODERN SETTINGS (SEARCH, SELECT, APPLY)",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 118U),
+                OS_FLUENT2_DARK_TEXT_TERTIARY);
+            welcome_draw_text(app,
+                "CTRL + ALT + SPACE CYCLES THE ACTIVE LANGUAGE",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 134U),
+                OS_FLUENT2_DARK_TEXT_TERTIARY);
+            welcome_draw_text(app, app->desktop_status[0]
+                ? app->desktop_status : "LANGUAGE PAGE READY",
+                welcome_scale_x(app, 24U), welcome_scale_y(app, 162U),
                 OS_FLUENT2_DARK_TEXT_SECONDARY);
         } else if (app->driver_count) {
             char value[40];

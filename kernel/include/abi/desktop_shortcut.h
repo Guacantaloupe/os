@@ -37,6 +37,8 @@ typedef enum {
     DESKTOP_SHORTCUT_SETTINGS,
     /* Reserved Meta+A fallback; not a configurable shortcut slot. */
     DESKTOP_SHORTCUT_NOTIFICATION_CENTER,
+    /* Reserved Ctrl+Alt+Space fallback for cycling input languages. */
+    DESKTOP_SHORTCUT_INPUT_LANGUAGE,
 } desktop_shortcut_action_t;
 
 typedef struct {
@@ -95,7 +97,9 @@ static inline int desktop_shortcut_chord_valid(uint32_t key, uint32_t mods) {
     case 97: case 99: case 100: case 125: case 126: return 0;
     default: break;
     }
-    return !(key == 38U && mods == DESKTOP_MOD_META);
+    /* Meta+L and Ctrl+Alt+Space are reserved system fallbacks. */
+    return !(key == 38U && mods == DESKTOP_MOD_META) &&
+           !(key == 57U && mods == (DESKTOP_MOD_CTRL | DESKTOP_MOD_ALT));
 }
 
 #endif

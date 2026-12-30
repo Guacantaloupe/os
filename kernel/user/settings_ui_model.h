@@ -39,6 +39,8 @@ enum {
     SETTINGS_PAGE_DEFAULT_APPS = 14,
     SETTINGS_PAGE_COLOR = 15,
     SETTINGS_PAGE_THEME = 16,
+    SETTINGS_PAGE_LANGUAGE = 17,
+    SETTINGS_PAGE_INPUT_METHOD = 18,
     SETTINGS_PAGE_UNIMPLEMENTED = 0xff,
     SETTINGS_CATEGORY_VISIBLE_COUNT = 7,
 };
@@ -70,6 +72,8 @@ typedef enum {
     OS_SETTINGS_PANEL_DEFAULT_APPS,
     OS_SETTINGS_PANEL_SHORTCUTS,
     OS_SETTINGS_PANEL_SESSION_PASSWORD,
+    OS_SETTINGS_PANEL_LANGUAGE,
+    OS_SETTINGS_PANEL_INPUT_METHOD,
 } os_settings_panel_t;
 
 /* Android-style groups, ordered from connectivity through system. */
@@ -311,7 +315,8 @@ static const os_settings_category_t g_settings_categories[] = {
         OS_SETTINGS_PANEL_MOUSE, 0, OS_SETTINGS_ICON_MOUSE,
         OS_SETTINGS_COLOR_GREEN),
     OS_SETTINGS_CATEGORY_ENTRY("KEYBOARD", "Keyboard",
-        "Choose the US or Dvorak layout and the key-repeat profile.",
+        "Choose the legacy US or Dvorak layout and the key-repeat profile; "
+        "the Language page selects all 39 layouts.",
         SETTINGS_PAGE_DESKTOP, OS_SETTINGS_GROUP_INPUT,
         OS_SETTINGS_PANEL_KEYBOARD, 0, OS_SETTINGS_ICON_KEYBOARD,
         OS_SETTINGS_COLOR_CYAN),
@@ -331,14 +336,14 @@ static const os_settings_category_t g_settings_categories[] = {
         OS_SETTINGS_PANEL_NONE, 0, OS_SETTINGS_ICON_PEN,
         OS_SETTINGS_COLOR_PURPLE),
     OS_SETTINGS_CATEGORY_ENTRY("INPUT METHOD", "Input method",
-        "Choose input methods and configure dictionaries and candidates.",
-        SETTINGS_PAGE_UNIMPLEMENTED, OS_SETTINGS_GROUP_INPUT,
-        OS_SETTINGS_PANEL_NONE, 0, OS_SETTINGS_ICON_KEYBOARD,
+        "Choose one of 43 languages and keyboards or a built-in basic IME.",
+        SETTINGS_PAGE_INPUT_METHOD, OS_SETTINGS_GROUP_INPUT,
+        OS_SETTINGS_PANEL_INPUT_METHOD, 0, OS_SETTINGS_ICON_KEYBOARD,
         OS_SETTINGS_COLOR_CYAN),
     OS_SETTINGS_CATEGORY_ENTRY("LANGUAGE REGION", "Language and region",
-        "Choose the interface language, locale and regional formats.",
-        SETTINGS_PAGE_UNIMPLEMENTED, OS_SETTINGS_GROUP_TIME,
-        OS_SETTINGS_PANEL_NONE, 0, OS_SETTINGS_ICON_LANGUAGE,
+        "Choose one of 43 languages and the keyboard or input method it uses.",
+        SETTINGS_PAGE_LANGUAGE, OS_SETTINGS_GROUP_TIME,
+        OS_SETTINGS_PANEL_LANGUAGE, 0, OS_SETTINGS_ICON_LANGUAGE,
         OS_SETTINGS_COLOR_GREEN),
     OS_SETTINGS_CATEGORY_ENTRY("DATE TIME", "Date and time",
         "Choose a 12 or 24 hour clock. Time zones and network time are "
@@ -661,6 +666,12 @@ typedef struct {
     uint32_t keyboard_layout;
     uint32_t keyboard_repeat_rate_hz;
     uint32_t keyboard_repeat_delay_ms;
+    /* language / input method */
+    int input_language_known;
+    uint32_t input_language;
+    uint32_t input_language_pending;
+    const char *language_query;
+    int language_search_active;
     /* time */
     int time_format_known;
     uint32_t time_format;
