@@ -8,6 +8,14 @@
 
 ## 2026-12-29 更新
 
+- **Linux `SYS_EXIT` thread/wait semantics fixed.** x86-64 `SYS_exit` now ends
+  only the calling thread; wait status, `SIGCHLD`, vfork completion and child
+  detachment are recorded only when the last live thread of the group exits,
+  with the decision made under the scheduler lock in the thread-exit hook.
+  `SYS_exit_group` and fatal-signal exits retain whole-group behavior. A new
+  glibc probe covers non-leader/leader/concurrent raw `SYS_exit`; it passes on
+  the host Linux reference kernel, and x86-64/AArch64 kernels build. OS QEMU
+  validation is still pending. See [Linux signals](linux-signals.md#thread-exit-and-process-wait).
 - **Mouse and pointer backends pass QEMU acceptance.** The x86-64 and AArch64
   USB HID mouse runs reached Wayland with five buttons and vertical wheel
   up/down; the x86-64 VirtIO-input run reached it with motion, button and wheel

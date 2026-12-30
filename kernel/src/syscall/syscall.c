@@ -281,6 +281,13 @@ void linux_x86_64_user_exception(linux_x86_64_exception_frame_t *frame,
 static void linux_x86_64_signal_notify_sigchld(uint64_t parent_tgid,
                                                uint64_t child_pid,
                                                int wait_status);
+/* Scheduler-lock-held variant used from the thread exit hook. */
+static void linux_x86_64_signal_notify_sigchld_locked(uint64_t parent_tgid,
+                                                      uint64_t child_pid,
+                                                      int wait_status);
+/* Complete a Linux SYS_exit: record a process exit only if this thread is the
+ * last live member of its group. Called with the scheduler lock held. */
+static void linux_x86_64_thread_exit_complete_locked(thread_t *thread);
 static void linux_x86_64_signal_complete_syscall(
     thread_t *thread, uint64_t number,
     struct thread_x86_64_syscall_frame *saved_regs, uint64_t result);
@@ -10541,6 +10548,17 @@ void syscall_thread_exit_locked(struct thread *opaque_thread) {
     if (thread->syscall_personality != THREAD_SYSCALL_LINUX_X86_64 &&
         thread->syscall_personality != THREAD_SYSCALL_LINUX_AARCH64)
         return;
+#if defined(__x86_64__)
+    /* SYS_exit ends only the calling thread; the thread group becomes a zombie
+     * only when its last member exits. This hook is reached for every Linux
+     * thread death with the scheduler lock held and with this thread still
+     * counted live. Deciding "last member" here makes that decision atomic
+     * with the caller's transition to THREAD_DEAD: concurrent exits are
+     * serialized by the scheduler lock, so exactly one thread observes count
+     * 1 and records the process exit. A thread that is not last leaves wait
+     * status and SIGCHLD untouched. */
+    linux_x86_64_thread_exit_complete_locked(thread);
+#endif
     thread_t *current = sched_current();
     /* User memory is directly accessible only in the active address space.
      * External supervisor kills must not dereference it; robust cleanup then
@@ -11668,6 +11686,11 @@ static void linux_child_detach_children(uint64_t ppid) {
     spin_unlock_irqrestore(&linux_child_lock, flags);
 }
 
+/* Mark a whole process as exited. Callers are exit_group(), fatal-signal
+ * exits, and the wait4 fallback for groups that died without recording an
+ * exit. A plain SYS_exit must not call this: it ends only the calling thread.
+ * The last-thread path below records the process exit atomically with the
+ * final thread's death instead. */
 static void linux_child_mark_exited(uint64_t pid, int wait_status) {
     uint64_t parent = 0;
     int first_exit = 0;
@@ -11689,6 +11712,150 @@ static void linux_child_mark_exited(uint64_t pid, int wait_status) {
         linux_x86_64_signal_notify_sigchld(parent, pid, wait_status);
 #endif
 }
+
+#if defined(__x86_64__)
+/* SYS_exit ends only the calling thread, but the process becomes a zombie
+ * (with a wait status and one SIGCHLD) only when the last live member of the
+ * thread group exits. The status is transported from the syscall into
+ * syscall_thread_exit_locked(), which the scheduler calls under sched_lock()
+ * with the dying thread still counted live. Everything that decides "last
+ * thread" and records the exit therefore runs in that same scheduler critical
+ * section: concurrent exits are serialized by the scheduler lock, so two
+ * threads cannot both observe a count > 1 and both skip the notification.
+ *
+ * The pending table is needed because exit_group() and fatal-signal exits do
+ * not pass a normal-exit status here; only SYS_exit records one. Capacity is
+ * the thread-table limit: an entry belongs to a thread that has called
+ * SYS_exit but has not yet reached syscall_thread_exit_locked(), so at most
+ * one entry per live thread exists, and the exit hook removes every entry when
+ * that thread dies. */
+typedef struct {
+    uint64_t tid;
+    int32_t wait_status;
+    uint8_t valid;
+} linux_thread_exit_pending_t;
+
+static linux_thread_exit_pending_t
+    linux_thread_exit_pending[THREAD_TABLE_LIMIT];
+static uint32_t linux_thread_exit_pending_count;
+static spinlock_t linux_thread_exit_pending_lock = SPINLOCK_INIT;
+
+static int linux_thread_exit_pending_set(uint64_t tid, int wait_status) {
+    if (!tid) return -1;
+    uint64_t flags = spin_lock_irqsave(&linux_thread_exit_pending_lock);
+    uint32_t free_slot = THREAD_TABLE_LIMIT;
+    for (uint32_t i = 0; i < THREAD_TABLE_LIMIT; ++i) {
+        linux_thread_exit_pending_t *entry = &linux_thread_exit_pending[i];
+        if (entry->valid) {
+            if (entry->tid == tid) {
+                entry->wait_status = wait_status;
+                spin_unlock_irqrestore(&linux_thread_exit_pending_lock, flags);
+                return 0;
+            }
+            continue;
+        }
+        if (free_slot == THREAD_TABLE_LIMIT) free_slot = i;
+    }
+    if (free_slot == THREAD_TABLE_LIMIT) {
+        spin_unlock_irqrestore(&linux_thread_exit_pending_lock, flags);
+        return -1;
+    }
+    linux_thread_exit_pending[free_slot].tid = tid;
+    linux_thread_exit_pending[free_slot].wait_status = wait_status;
+    linux_thread_exit_pending[free_slot].valid = 1;
+    ++linux_thread_exit_pending_count;
+    spin_unlock_irqrestore(&linux_thread_exit_pending_lock, flags);
+    return 0;
+}
+
+static int linux_thread_exit_pending_take(uint64_t tid, int *wait_status) {
+    if (!tid || !wait_status) return 0;
+    uint64_t flags = spin_lock_irqsave(&linux_thread_exit_pending_lock);
+    if (!linux_thread_exit_pending_count) {
+        spin_unlock_irqrestore(&linux_thread_exit_pending_lock, flags);
+        return 0;
+    }
+    for (uint32_t i = 0; i < THREAD_TABLE_LIMIT; ++i) {
+        linux_thread_exit_pending_t *entry = &linux_thread_exit_pending[i];
+        if (!entry->valid || entry->tid != tid) continue;
+        *wait_status = entry->wait_status;
+        entry->valid = 0;
+        entry->tid = 0;
+        --linux_thread_exit_pending_count;
+        spin_unlock_irqrestore(&linux_thread_exit_pending_lock, flags);
+        return 1;
+    }
+    spin_unlock_irqrestore(&linux_thread_exit_pending_lock, flags);
+    return 0;
+}
+
+/* Scheduler-lock-held counterpart of linux_child_orphan_dead_parents(). The
+ * unsuffixed version calls linux_group_alive(), which re-acquires sched_lock;
+ * that would deadlock here because this hook already holds it. */
+static void linux_child_orphan_dead_parents_locked(void) {
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        uint64_t pid = 0, ppid = 0;
+        int used = 0;
+        uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+        if (linux_child_records[i].used) {
+            pid = linux_child_records[i].pid;
+            ppid = linux_child_records[i].ppid;
+            used = 1;
+        }
+        spin_unlock_irqrestore(&linux_child_lock, flags);
+        if (!used || !ppid || !sched_user_thread_quiesced_locked(ppid))
+            continue;
+        flags = spin_lock_irqsave(&linux_child_lock);
+        linux_child_record_t *record = &linux_child_records[i];
+        if (record->used && record->pid == pid && record->ppid == ppid) {
+            if (record->exited) record->used = 0;
+            else record->ppid = 0;
+        }
+        spin_unlock_irqrestore(&linux_child_lock, flags);
+    }
+}
+
+/* Record the process exit for the last live thread of tgid. Caller holds
+ * sched_lock. An exit already recorded by exit_group() or a fatal signal wins:
+ * this function never overwrites its wait status nor sends a second SIGCHLD.
+ * Mirroring the exit_group path, children of the exiting process are detached
+ * (there is no pid 1 in this OS). */
+static void linux_x86_64_process_exit_record_locked(uint64_t tgid,
+                                                    int wait_status) {
+    uint64_t parent = 0;
+    int first_exit = 0;
+    uint64_t flags = spin_lock_irqsave(&linux_child_lock);
+    for (uint32_t i = 0; i < LINUX_CHILD_TRACK_LIMIT; ++i) {
+        linux_child_record_t *record = &linux_child_records[i];
+        if (!record->used || record->pid != tgid) continue;
+        parent = record->ppid;
+        if (!record->exited) {
+            record->wait_status = (uint32_t)wait_status;
+            record->exited = 1;
+            record->vfork_done = 1;
+            first_exit = 1;
+        }
+        break;
+    }
+    spin_unlock_irqrestore(&linux_child_lock, flags);
+    linux_child_orphan_dead_parents_locked();
+    if (first_exit && parent)
+        linux_x86_64_signal_notify_sigchld_locked(parent, tgid, wait_status);
+    linux_child_detach_children(tgid);
+}
+
+/* Called from syscall_thread_exit_locked() with the scheduler lock held for
+ * every Linux x86-64 thread death. The dying thread is still counted live
+ * here, so count == 1 is exactly "this is the last live member". */
+static void linux_x86_64_thread_exit_complete_locked(thread_t *thread) {
+    int wait_status = 0;
+    if (!thread || !thread->linux_process) return;
+    if (!linux_thread_exit_pending_take(thread->id, &wait_status)) return;
+    uint64_t tgid = linux_x86_64_tgid(thread);
+    if (sched_linux_group_thread_count_locked(tgid) != 1) return;
+    linux_x86_64_process_exit_record_locked(tgid, wait_status);
+}
+#endif /* __x86_64__ */
 
 static void linux_child_mark_vfork_done(uint64_t pid) {
     uint64_t flags = spin_lock_irqsave(&linux_child_lock);
@@ -11785,19 +11952,15 @@ static int linux_x86_64_signal_queue_local(thread_t *thread,
     return 0;
 }
 
-static int linux_x86_64_signal_queue_remote_process(uint64_t tgid,
-                                                    uint32_t signal_number,
-                                                    uint32_t sender,
-                                                    int32_t code,
-                                                    int32_t status) {
+/* Queue a process-directed signal. The *_locked form requires sched_lock; the
+ * exit hook already holds it, while ordinary signal senders call the wrapper. */
+static int linux_x86_64_signal_queue_remote_process_locked(
+    uint64_t tgid, uint32_t signal_number, uint32_t sender,
+    int32_t code, int32_t status) {
     if (!tgid || !signal_number) return -LINUX_ESRCH;
     uint64_t bit = LINUX_X86_64_SIG_BIT(signal_number);
-    sched_lock();
     thread_t *target = sched_linux_find_thread_locked(tgid, 0);
-    if (!target || !target->linux_process) {
-        sched_unlock();
-        return -LINUX_ESRCH;
-    }
+    if (!target || !target->linux_process) return -LINUX_ESRCH;
     thread_linux_process_t *process = target->linux_process;
     __atomic_store_n(&process->linux_pending_signal_sender[signal_number],
                      sender, __ATOMIC_RELAXED);
@@ -11809,8 +11972,20 @@ static int linux_x86_64_signal_queue_remote_process(uint64_t tgid,
                       __ATOMIC_RELEASE);
     (void)sched_linux_wake_signal_target_locked(
         tgid, bit, signal_number == LINUX_SIGKILL);
-    sched_unlock();
     return 0;
+}
+
+static int linux_x86_64_signal_queue_remote_process(uint64_t tgid,
+                                                    uint32_t signal_number,
+                                                    uint32_t sender,
+                                                    int32_t code,
+                                                    int32_t status) {
+    if (!tgid || !signal_number) return -LINUX_ESRCH;
+    sched_lock();
+    int result = linux_x86_64_signal_queue_remote_process_locked(
+        tgid, signal_number, sender, code, status);
+    sched_unlock();
+    return result;
 }
 
 static int linux_x86_64_signal_queue_remote_thread(uint64_t tgid,
@@ -11842,23 +12017,40 @@ static int linux_x86_64_signal_queue_remote_thread(uint64_t tgid,
     return 0;
 }
 
+static void linux_x86_64_sigchld_signal_info(int wait_status, int32_t *code,
+                                             int32_t *status) {
+    int signal_number = wait_status & 0x7f;
+    if (!signal_number) {
+        *code = LINUX_X86_64_CLD_EXITED;
+        *status = (wait_status >> 8) & 0xff;
+    } else if (wait_status & 0x80) {
+        *code = LINUX_X86_64_CLD_DUMPED;
+        *status = signal_number;
+    } else {
+        *code = LINUX_X86_64_CLD_KILLED;
+        *status = signal_number;
+    }
+}
+
+/* Scheduler-lock-held variant for the last-thread exit hook. */
+static void linux_x86_64_signal_notify_sigchld_locked(uint64_t parent_tgid,
+                                                      uint64_t child_pid,
+                                                      int wait_status) {
+    if (!parent_tgid || !child_pid) return;
+    int32_t code;
+    int32_t status;
+    linux_x86_64_sigchld_signal_info(wait_status, &code, &status);
+    (void)linux_x86_64_signal_queue_remote_process_locked(
+        parent_tgid, LINUX_SIGCHLD, (uint32_t)child_pid, code, status);
+}
+
 static void linux_x86_64_signal_notify_sigchld(uint64_t parent_tgid,
                                                uint64_t child_pid,
                                                int wait_status) {
     if (!parent_tgid || !child_pid) return;
-    int signal_number = wait_status & 0x7f;
     int32_t code;
     int32_t status;
-    if (!signal_number) {
-        code = LINUX_X86_64_CLD_EXITED;
-        status = (wait_status >> 8) & 0xff;
-    } else if (wait_status & 0x80) {
-        code = LINUX_X86_64_CLD_DUMPED;
-        status = signal_number;
-    } else {
-        code = LINUX_X86_64_CLD_KILLED;
-        status = signal_number;
-    }
+    linux_x86_64_sigchld_signal_info(wait_status, &code, &status);
     (void)linux_x86_64_signal_queue_remote_process(
         parent_tgid, LINUX_SIGCHLD, (uint32_t)child_pid, code, status);
 }
@@ -19261,8 +19453,22 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
                    ? 0 : (uint64_t)(int64_t)-LINUX_EFAULT;
     }
     case LINUX_X86_64_SYS_EXIT: {
-        linux_child_mark_exited(linux_x86_64_tgid(t),
-                                linux_wait_exit_status(a1));
+        int wait_status = linux_wait_exit_status(a1);
+        /* SYS_exit terminates only the calling thread. The status is consumed
+         * by syscall_thread_exit_locked() only if this thread is the last live
+         * member of its thread group; a non-last exit records no wait status
+         * and sends no SIGCHLD. */
+        if (linux_thread_exit_pending_set(t->id, wait_status) != 0) {
+            /* The table is sized to the thread table and every thread death
+             * consumes its entry, so this cannot fail while that invariant
+             * holds. Keep the single-live-thread case correct regardless. */
+            sched_lock();
+            if (sched_linux_group_thread_count_locked(
+                    linux_x86_64_tgid(t)) == 1)
+                linux_x86_64_process_exit_record_locked(
+                    linux_x86_64_tgid(t), wait_status);
+            sched_unlock();
+        }
         thread_exit_linux();
     }
     case LINUX_X86_64_SYS_WAIT4:

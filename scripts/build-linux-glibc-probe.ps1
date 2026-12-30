@@ -9,18 +9,19 @@ param(
     [switch]$SharedMmapProbe,
     [switch]$SocketProbe,
     [switch]$SymlinkProbe,
-    [switch]$RuntimeProbe
+    [switch]$RuntimeProbe,
+    [switch]$ThreadExitProbe
 )
 
 $ErrorActionPreference = 'Stop'
-if (($ForkProbe -or $SpawnProbe -or $SignalProbe -or $ProcProbe -or $TmpProbe -or $SharedMmapProbe -or $SocketProbe -or $SymlinkProbe -or $RuntimeProbe) -and
+if (($ForkProbe -or $SpawnProbe -or $SignalProbe -or $ProcProbe -or $TmpProbe -or $SharedMmapProbe -or $SocketProbe -or $SymlinkProbe -or $RuntimeProbe -or $ThreadExitProbe) -and
     -not $Dynamic) {
-    throw '-ForkProbe, -SpawnProbe, -SignalProbe, -ProcProbe, -TmpProbe, -SharedMmapProbe, -SocketProbe, -SymlinkProbe and -RuntimeProbe require -Dynamic.'
+    throw '-ForkProbe, -SpawnProbe, -SignalProbe, -ProcProbe, -TmpProbe, -SharedMmapProbe, -SocketProbe, -SymlinkProbe, -RuntimeProbe and -ThreadExitProbe require -Dynamic.'
 }
-$probeKinds = @($ForkProbe, $SpawnProbe, $SignalProbe, $ProcProbe, $TmpProbe, $SharedMmapProbe, $SocketProbe, $SymlinkProbe, $RuntimeProbe) |
+$probeKinds = @($ForkProbe, $SpawnProbe, $SignalProbe, $ProcProbe, $TmpProbe, $SharedMmapProbe, $SocketProbe, $SymlinkProbe, $RuntimeProbe, $ThreadExitProbe) |
     Where-Object { $_ }
 if ($probeKinds.Count -gt 1) {
-    throw 'Choose only one of -ForkProbe, -SpawnProbe, -SignalProbe, -ProcProbe, -TmpProbe, -SharedMmapProbe, -SocketProbe, -SymlinkProbe or -RuntimeProbe.'
+    throw 'Choose only one of -ForkProbe, -SpawnProbe, -SignalProbe, -ProcProbe, -TmpProbe, -SharedMmapProbe, -SocketProbe, -SymlinkProbe, -RuntimeProbe or -ThreadExitProbe.'
 }
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
 Set-Location $root
@@ -220,15 +221,20 @@ if ($Dynamic) {
         $image = Join-Path $output 'glibc-runtime-probe.elf'
         $compileLog = Join-Path $output 'glibc-runtime-probe-build.log'
     }
+    if ($ThreadExitProbe) {
+        $source = Join-Path $root 'tests/linux_glibc_thread_exit_wait_probe.c'
+        $image = Join-Path $output 'glibc-thread-exit-wait-probe.elf'
+        $compileLog = Join-Path $output 'glibc-thread-exit-wait-probe-build.log'
+    }
     $compileArguments = @(
         '--target=x86_64-unknown-linux-gnu', "--sysroot=$sysroot",
         '-fPIE', '-pie', '-fno-stack-protector', '-O2', '-static-libgcc',
         '-o', $image, $source
     )
-    if (-not ($ForkProbe -or $SpawnProbe -or $SignalProbe -or $ProcProbe -or $TmpProbe -or $SharedMmapProbe -or $SocketProbe -or $SymlinkProbe -or $RuntimeProbe)) {
+    if (-not ($ForkProbe -or $SpawnProbe -or $SignalProbe -or $ProcProbe -or $TmpProbe -or $SharedMmapProbe -or $SocketProbe -or $SymlinkProbe -or $RuntimeProbe -or $ThreadExitProbe)) {
         $compileArguments += '-lm'
     }
-    if ($SignalProbe -or $ProcProbe -or $RuntimeProbe) { $compileArguments += '-pthread' }
+    if ($SignalProbe -or $ProcProbe -or $RuntimeProbe -or $ThreadExitProbe) { $compileArguments += '-pthread' }
     $compileArguments += '-fuse-ld=lld'
 } else {
     $source = Join-Path $root 'tests/linux_glibc_probe.c'
@@ -271,7 +277,7 @@ if ($Dynamic) {
         $fileHeaders -notmatch 'Type: SharedObject' -or
         $neededLibraries -notmatch 'libc\.so\.6' -or
         (-not ($ForkProbe -or $SpawnProbe -or $SignalProbe -or $ProcProbe -or
-               $TmpProbe -or $SharedMmapProbe -or $SocketProbe -or $SymlinkProbe -or $RuntimeProbe) -and
+               $TmpProbe -or $SharedMmapProbe -or $SocketProbe -or $SymlinkProbe -or $RuntimeProbe -or $ThreadExitProbe) -and
          $neededLibraries -notmatch 'libm\.so\.6')) {
         throw 'The glibc probe is not a dynamic PIE image with PT_INTERP and shared libraries.'
     }
@@ -297,7 +303,7 @@ $manifest = @(
     "Interpreter: $interpreter"
 )
 if ($Dynamic) {
-    if ($ForkProbe -or $SpawnProbe -or $SignalProbe -or $ProcProbe -or $TmpProbe -or $SharedMmapProbe -or $SocketProbe -or $SymlinkProbe -or $RuntimeProbe) {
+    if ($ForkProbe -or $SpawnProbe -or $SignalProbe -or $ProcProbe -or $TmpProbe -or $SharedMmapProbe -or $SocketProbe -or $SymlinkProbe -or $RuntimeProbe -or $ThreadExitProbe) {
         $manifest += 'Shared libraries: libc.so.6 ld-linux-x86-64.so.2'
     } else {
         $manifest += 'Shared libraries: libc.so.6 libm.so.6 ld-linux-x86-64.so.2'
@@ -337,7 +343,7 @@ if ($Dynamic) {
     $runtimeManifest | Set-Content -LiteralPath (Join-Path $runtime 'glibc-runtime.manifest.txt') -Encoding ascii
     Write-Output "Staged dynamic glibc runtime tree: $runtime"
 }
-$manifestName = if ($ForkProbe) { 'glibc-fork-probe.manifest.txt' } elseif ($SpawnProbe) { 'glibc-spawn-probe.manifest.txt' } elseif ($SignalProbe) { 'glibc-signal-probe.manifest.txt' } elseif ($ProcProbe) { 'glibc-proc-probe.manifest.txt' } elseif ($TmpProbe) { 'glibc-tmp-probe.manifest.txt' } elseif ($SharedMmapProbe) { 'glibc-shared-mmap-probe.manifest.txt' } elseif ($SocketProbe) { 'glibc-socket-probe.manifest.txt' } elseif ($SymlinkProbe) { 'glibc-symlink-probe.manifest.txt' } elseif ($RuntimeProbe) { 'glibc-runtime-probe.manifest.txt' } elseif ($Dynamic) { 'glibc-dynamic-probe.manifest.txt' } else { 'glibc-probe.manifest.txt' }
+$manifestName = if ($ForkProbe) { 'glibc-fork-probe.manifest.txt' } elseif ($SpawnProbe) { 'glibc-spawn-probe.manifest.txt' } elseif ($SignalProbe) { 'glibc-signal-probe.manifest.txt' } elseif ($ProcProbe) { 'glibc-proc-probe.manifest.txt' } elseif ($TmpProbe) { 'glibc-tmp-probe.manifest.txt' } elseif ($SharedMmapProbe) { 'glibc-shared-mmap-probe.manifest.txt' } elseif ($SocketProbe) { 'glibc-socket-probe.manifest.txt' } elseif ($SymlinkProbe) { 'glibc-symlink-probe.manifest.txt' } elseif ($RuntimeProbe) { 'glibc-runtime-probe.manifest.txt' } elseif ($ThreadExitProbe) { 'glibc-thread-exit-wait-probe.manifest.txt' } elseif ($Dynamic) { 'glibc-dynamic-probe.manifest.txt' } else { 'glibc-probe.manifest.txt' }
 $manifest | Set-Content -LiteralPath (Join-Path $output $manifestName) -Encoding ascii
 Write-Output "Built $manifestKind glibc probe: $image"
 Write-Output "Interpreter: $interpreter"

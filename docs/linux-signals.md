@@ -55,6 +55,40 @@ updates advance readiness generations. A signal queued by another process is
 visible in the pending set and can be read, but its remote queue path does not
 advance the signalfd generation used for EPOLLET wakeups yet.
 
+## Thread exit and process wait
+
+x86-64 `SYS_exit` ends only the calling thread. The kernel records the process
+exit (wait status, one `SIGCHLD`, vfork completion, and child detachment) only
+when the last live thread of the thread group exits. The decision is made under
+the scheduler lock in the thread-exit hook (`syscall_thread_exit_locked()`) with
+the dying thread still counted live, so concurrent exits are serialized and
+exactly one thread observes the last-member condition. The status staged by
+`SYS_exit` is per-thread; an exit already recorded by `SYS_exit_group` or a
+fatal signal wins and is not overwritten. `SYS_exit_group` and fatal-signal
+exits keep their whole-group behavior.
+
+AArch64 has no child-process/wait model in this kernel (`wait4` returns
+`-ECHILD`; `clone` supports only `CLONE_THREAD`), so its `SYS_exit` continues to
+terminate only the calling thread and needs no matching change.
+
+Validation: `tests/linux_glibc_thread_exit_wait_probe.c` checks that a
+non-leader exit (and a leader exit while a worker lives) does not produce a
+premature `SIGCHLD` or wait status, that the last thread's `SYS_exit` status is
+reported, and that concurrent `SYS_exit` calls produce exactly one process exit.
+Build it with:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build-linux-glibc-probe.ps1 -OutputDirectory build\linux-exit-wait-probe -Dynamic -ThreadExitProbe
+```
+
+and run it as the Linux smoke with `-LinuxSmokeImage
+build/linux-exit-wait-probe/glibc-thread-exit-wait-probe.elf` and
+`-GlibcRuntimeDirectory build/linux-exit-wait-probe/runtime`. Required markers:
+`glibc thread-exit-wait probe: non-leader exit did not signal PASS`,
+`glibc thread-exit-wait probe: last thread exit status PASS`,
+`glibc thread-exit-wait probe: concurrent last-thread exit PASS`, and
+`glibc thread-exit-wait probe: PASS`.
+
 ## Known blockers
 
 - Blocking syscalls are not interrupted and restarted. `SA_RESTART` is stored
