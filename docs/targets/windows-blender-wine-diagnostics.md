@@ -28,9 +28,15 @@ ESP was needed. The post-fix retest then **passed**:
 See
 [the +wgl run](../evidence/wine-wayland-gui/20261230-windows-blender-wgl.md)
 and [the GL pass](../evidence/wine-wayland-gui/20261230-windows-blender-gl-pass.md).
-A separate real-Blender diagnostic launcher/ESP/runner and StageOnly mode
-profiles/XKB payload are prepared but not yet run; see
-[the Windows Blender real-launch preparation](../evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md).
+A separate real-Blender diagnostic launcher/ESP/runner was prepared; the first
+OS `--version` attempt loaded 104 modules, last `usd_ms.dll`, and stalled in a
+client `win32u.so` loop at `0x1000effa7` after mapping `OpenAL32.dll`; no
+version output, no server spin and no WGL init. Mode profiles, XKB data and
+the background/GUI probes are now staged; the active profile is the background
+one. See
+[the Windows Blender real-launch preparation](../evidence/wine-wayland-gui/20261230-windows-blender-exe-prep.md),
+[the version-stall evidence](../evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md)
+and [the background-profile staging](../evidence/wine-wayland-gui/20261230-windows-blender-background-prep.md).
 See
 [the fixed-kernel retest](../evidence/wine-wayland-gui/20261229-windows-blender-futexfix-retest.md),
 [windows-blender-volume.md](windows-blender-volume.md) and
@@ -126,9 +132,9 @@ Staged profiles (`config/wine-gl-diag-*.conf`, copied into
 | `prewarmed-no-menubuilder-trace` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` |
 | `prewarmed-no-winedevice` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `winedevice.exe` |
 | `prewarmed-no-winedevice-wgl` | prewarmed | `+wgl,+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `winedevice.exe`; default Blender mode is version for the new launcher |
-| `prewarmed-no-winedevice-wgl-blender-version` | prewarmed | same; `BLENDER_MODE=version`, `XKB_CONFIG_ROOT=/data/system/X11/xkb` (host-only, not staged) |
-| `prewarmed-no-winedevice-wgl-blender-background` | prewarmed | same; `BLENDER_MODE=background` (host-only, not staged) |
-| `prewarmed-no-winedevice-wgl-blender-gui` | prewarmed | same; `BLENDER_MODE=gui` (host-only, not staged) |
+| `prewarmed-no-winedevice-wgl-blender-version` | prewarmed | same; `BLENDER_MODE=version`, `XKB_CONFIG_ROOT=/data/system/X11/xkb`; staged in volume |
+| `prewarmed-no-winedevice-wgl-blender-background` | prewarmed | same; `BLENDER_MODE=background`; **active** (staged in volume) |
+| `prewarmed-no-winedevice-wgl-blender-gui` | prewarmed | same; `BLENDER_MODE=gui`; staged in volume |
 | `prewarmed-no-wineboot` | prewarmed | `+loaddll,+threadpool,+server,+sync,err+all`; disable `winemenubuilder.exe` + `wineboot.exe` |
 | `clean-loader` | clean | `+loaddll,err+all` |
 | `clean-module` | clean | `+module,+loaddll,err+all` |
@@ -136,7 +142,9 @@ Staged profiles (`config/wine-gl-diag-*.conf`, copied into
 | `clean-server` | clean | `+server,+sync,+process,err+all` |
 | `clean-sampler` | clean | `-all` (500 samples only) |
 
-The active config is currently `prewarmed-no-menubuilder-trace`; a selection
+The active config is currently
+`prewarmed-no-winedevice-wgl-blender-background`; the base
+`prewarmed-no-menubuilder-trace` remains selectable for rollback. A selection
 now also updates the informational `diag-config-active` line in the volume
 manifest (the earlier stale `prewarmed-loader` record was repaired by the
 2026-12-30 staging). Select another profile without rebuilding, using the
@@ -270,6 +278,17 @@ That requires a kernel rebuild and a new ESP; it was not done here.
   `WINE_GL_PROBE PASS` and `GL43=1`. The runner reported `PASS` and stopped
   QEMU. Details in
   [the GL pass](../evidence/wine-wayland-gui/20261230-windows-blender-gl-pass.md).
+- The first real Windows Blender run
+  (`build/windows-blender-exe-qemu-20261230T171550Z/`, new
+  `windows-blender-exe-diag-esp` and `run-windows-blender-exe-qemu.sh`,
+  profile `prewarmed-no-winedevice-wgl`, mode `version`) did not print a
+  version. It loaded 104 `loaddll:build_module` events (last `usd_ms.dll`),
+  mapped `OpenAL32.dll` without completing its load, and then stalled in the
+  client at `win32u.so` `0x1000effa7`; no `Blender 5.2.6 LTS`, no
+  `WINE_BLENDER_MIN PASS`, no server spin and no WGL init. The run was stopped
+  after about 40 minutes (last new module ~15 minutes earlier); runner result
+  `QEMU_EXITED`. Details in
+  [the version-stall evidence](../evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md).
 - The active `prewarmed-no-menubuilder-trace` and the bypass profiles now add
   `+loaddll` while retaining `+threadpool,+server,+sync,err+all` and disabling
   `winemenubuilder.exe`; `prewarmed-no-winedevice` is the spin-bypass profile.

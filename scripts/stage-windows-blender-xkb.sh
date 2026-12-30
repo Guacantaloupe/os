@@ -6,19 +6,22 @@
 # current StageOnly preparation. The XKB payload and probe are host-side staged
 # under build/windows-blender-xkb-stage and build/windows-blender-tests-stage.
 #
-#   --apply     install /data/system/X11/xkb and /data/tests/blender_gui_probe.py
-#   --rollback  restore the pre-install XKB tree (or remove the installed one)
-#   --check     read-only: report whether the staged and installed XKB exist
+#   --apply     install /data/system/X11/xkb and /data/tests/blender_bg_probe.py
+#               plus /data/tests/blender_gui_probe.py
+#   --rollback  restore the pre-install XKB tree/probes (or remove installed ones)
+#   --check     read-only: report whether the staged and installed files exist
 set -euo pipefail
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd)
 IMAGE=${IMAGE:-/root/windows-blender-data-gpt.img}
 PAYLOAD="$ROOT/build/windows-blender-xkb-stage/system/X11/xkb"
+BG_PROBE="$ROOT/build/windows-blender-tests-stage/blender_bg_probe.py"
 GUI_PROBE="$ROOT/build/windows-blender-tests-stage/blender_gui_probe.py"
 MODE=${1:---check}
 
 [ "$(id -u)" = 0 ] || { echo "must run as root" >&2; exit 1; }
 [ -d "$PAYLOAD" ] || { echo "missing staged XKB payload: $PAYLOAD" >&2; exit 1; }
+[ -f "$BG_PROBE" ] || { echo "missing staged BG probe: $BG_PROBE" >&2; exit 1; }
 [ -f "$GUI_PROBE" ] || { echo "missing staged GUI probe: $GUI_PROBE" >&2; exit 1; }
 [ -f "$IMAGE" ] || { echo "image not found: $IMAGE" >&2; exit 1; }
 if losetup -j "$IMAGE" 2>/dev/null | grep -q .; then
@@ -53,11 +56,15 @@ fi
 XKB="$MNT/system/X11/xkb"
 BACKUP="$MNT/system/X11/xkb.bak"
 MARKER="$MNT/system/X11/xkb.stageonly-installed"
+PROBES_MARKER="$MNT/tests/.blender-probes.stageonly-installed"
 if [ "$MODE" = "--check" ]; then
     echo "staged_xkb=$PAYLOAD"
     [ -d "$XKB" ] && echo "installed_xkb=yes" || echo "installed_xkb=no"
     [ -d "$BACKUP" ] && echo "backup_xkb=yes" || echo "backup_xkb=no"
+    [ -f "$MNT/tests/blender_bg_probe.py" ] && echo "installed_bg_probe=yes" || echo "installed_bg_probe=no"
     [ -f "$MNT/tests/blender_gui_probe.py" ] && echo "installed_gui_probe=yes" || echo "installed_gui_probe=no"
+    [ -e "$MNT/tests/blender_bg_probe.py.stageonly-bak" ] && echo "backup_bg_probe=yes" || echo "backup_bg_probe=no"
+    [ -e "$MNT/tests/blender_gui_probe.py.stageonly-bak" ] && echo "backup_gui_probe=yes" || echo "backup_gui_probe=no"
     exit 0
 fi
 if [ "$MODE" = "--apply" ]; then
@@ -69,10 +76,18 @@ if [ "$MODE" = "--apply" ]; then
     cp -a "$PAYLOAD" "$XKB"
     : > "$MARKER"
     mkdir -p "$MNT/tests"
-    cp "$GUI_PROBE" "$MNT/tests/blender_gui_probe.py"
+    for pair in "$BG_PROBE:$MNT/tests/blender_bg_probe.py" "$GUI_PROBE:$MNT/tests/blender_gui_probe.py"; do
+        src=${pair%%:*}
+        dest=${pair#*:}
+        if [ -f "$dest" ] && [ ! -e "$dest.stageonly-bak" ]; then
+            cp -p "$dest" "$dest.stageonly-bak"
+        fi
+        cp "$src" "$dest"
+    done
+    : > "$PROBES_MARKER"
     sync
     echo "installed XKB: $(find "$XKB" -type f | wc -l) files"
-    sha256sum "$XKB/rules/evdev" "$MNT/tests/blender_gui_probe.py"
+    sha256sum "$XKB/rules/evdev" "$MNT/tests/blender_bg_probe.py" "$MNT/tests/blender_gui_probe.py"
     exit 0
 fi
 if [ "$MODE" = "--rollback" ]; then
@@ -87,6 +102,16 @@ if [ "$MODE" = "--rollback" ]; then
         echo "no XKB backup/marker to roll back"
     fi
     rm -f "$MARKER"
+    for dest in "$MNT/tests/blender_bg_probe.py" "$MNT/tests/blender_gui_probe.py"; do
+        if [ -e "$dest.stageonly-bak" ]; then
+            mv "$dest.stageonly-bak" "$dest"
+            echo "restored $dest"
+        elif [ -e "$PROBES_MARKER" ]; then
+            rm -f "$dest"
+            echo "removed $dest (no previous probe existed)"
+        fi
+    done
+    rm -f "$PROBES_MARKER"
     sync
     exit 0
 fi

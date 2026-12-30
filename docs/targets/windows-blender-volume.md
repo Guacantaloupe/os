@@ -1,13 +1,15 @@
 # Windows Blender 5.2.6 data volume and OS launchers
 
-Status: **volume staged; the OS WGL/GL 4.3 probe passed on 2026-12-30; a real
-Windows Blender diagnostic launcher/ESP is built StageOnly and has not yet been
-run in the OS.** The pinned Windows Blender archive is staged inside a
+Status: **volume staged; the OS WGL/GL 4.3 probe passed on 2026-12-30; the
+first real OS `blender.exe --version` attempt stalled after 104 modules, and
+the next background profile, XKB data and background/GUI probes are now
+staged.** The active profile is
+`prewarmed-no-winedevice-wgl-blender-background`; the base profile remains
+available for rollback. The pinned Windows Blender archive is staged inside a
 dedicated 8 GiB OS_DATA volume. The WGL probe and `blender.exe --version` both
-succeeded on the WSL host; the OS WGL probe now also passes at GL 4.3 core on
-virgl after the libzstd fix. The new Blender diagnostic launcher is prepared
-for the next OS run. This is **not** an OS Windows Blender run, a GPU-backed
-Blender window, a Wine W3/W4 pass or a Blender acceptance claim.
+succeeded on the WSL host; the OS WGL probe passes at GL 4.3 core on virgl
+after the libzstd fix. This is **not** a successful OS Windows Blender run, a
+GPU-backed Blender window, a Wine W3/W4 pass or a Blender acceptance claim.
 
 ## Volume
 
@@ -18,9 +20,10 @@ Blender window, a Wine W3/W4 pass or a Blender acceptance claim.
   diagnostic/fixed-kernel runs, v2 override staging and the current
   `prewarmed-no-menubuilder-trace`/`+loaddll` profile staging, after the
   no-winedevice and +wgl runs, the `prewarmed-no-winedevice-wgl` profile
-  addition, the `libzstd.so.1` runtime fix, the GL 4.3 pass and the
-  profile-switch/rollback verification:
-  `5f27bf61a871a314731a4a594eb2421f668d98341fa86c890dbc0caea58593f0`.
+  addition, the `libzstd.so.1` runtime fix, the GL 4.3 pass, the first real
+  Blender `--version` attempt, background profile staging, XKB/probe
+  installation and the profile-switch/rollback verification:
+  `d8273e05fed851244d9acdb50115603a03bfc4dbccdbd71ca774bb355288c168`.
 - Filesystem: ext4, 1024-byte blocks, feature set
   `has_journal dir_index filetype extent sparse_super large_file` (the same
   minimal feature set as the existing 4 GiB OS data images).
@@ -359,17 +362,31 @@ See [the preparation evidence](../evidence/wine-wayland-gui/20261230-windows-ble
   `linux-wine-blender: WINE_BLENDER_MIN/BG/GUI PASS|FAILED` and writes
   `build/windows-blender-exe-qemu-<UTC>/`; the original GL runner/ESP are
   untouched as the rollback path.
-- Mode profiles in `config/` (not staged yet):
+- Mode profiles in `config/` (now staged in the volume):
   `prewarmed-no-winedevice-wgl-blender-version`,
   `-background`, `-gui`.
-- XKB payload/installer (not applied): `build/windows-blender-xkb-stage/system/X11/xkb`
-  and `scripts/stage-windows-blender-xkb.sh` (`--apply`, `--rollback`, `--check`).
-  GUI probe payload: `build/windows-blender-tests-stage/blender_gui_probe.py`.
+- XKB/probes installed: `/data/system/X11/xkb` and
+  `/data/tests/blender_bg_probe.py`/`blender_gui_probe.py` (the BG probe has a
+  `.stageonly-bak` backup; the XKB tree and GUI probe are new). Installer:
+  `scripts/stage-windows-blender-xkb.sh` (`--apply`, `--rollback`, `--check`);
+  payloads under `build/windows-blender-xkb-stage` and
+  `build/windows-blender-tests-stage`.
 
-The first run should use the existing `prewarmed-no-winedevice-wgl` profile and
-the new ESP; the launcher defaults to `--version`. Background/GUI require the
-new profiles plus the XKB/GUI-probe install first. The current active profile
-remains `prewarmed-no-menubuilder-trace`.
+The active profile is now
+`prewarmed-no-winedevice-wgl-blender-background`; the base
+`prewarmed-no-menubuilder-trace` remains available for rollback. The first
+version attempt used the existing `prewarmed-no-winedevice-wgl` profile and
+the new ESP. Background/GUI use the new mode profiles; XKB/probes are installed.
+The background preparation details are in
+[the background-profile staging](../evidence/wine-wayland-gui/20261230-windows-blender-background-prep.md).
+
+The 2026-12-30 first attempt
+(`build/windows-blender-exe-qemu-20261230T171550Z/`) loaded 104 modules, last
+`usd_ms.dll`, then mapped `OpenAL32.dll` without a loaddll completion and
+stalled in client `win32u.so` at `0x1000effa7`; no version output, no server
+spin, no WGL init. See
+[the version-stall evidence](../evidence/wine-wayland-gui/20261230-windows-blender-exe-version-stall.md).
+The 2026-12-30 pre-run StageOnly artifacts remain the rollback/reference set.
 
 ```bash
 scripts/run-windows-blender-exe-qemu.sh \
