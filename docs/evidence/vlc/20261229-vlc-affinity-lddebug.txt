@@ -1,0 +1,22 @@
+Host VLC runtime, vlc --version with LD_DEBUG=libs (Ubuntu 24.04, glibc 2.39)
+=== libnuma/libx265/libavcodec library loads ===
+9893:	find library=libavcodec.so.60 [0]; searching
+9893:	  trying file=/root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libavcodec.so.60
+9893:	find library=libx265.so.199 [0]; searching
+9893:	  trying file=/root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libx265.so.199
+9893:	find library=libnuma.so.1 [0]; searching
+9893:	  trying file=/root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libnuma.so.1
+9893:	calling init: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libnuma.so.1
+9893:	calling init: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libx265.so.199
+9893:	calling init: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libavcodec.so.60
+9893:	calling init: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/codec/libx265_plugin.so
+9893:	calling init: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/codec/libavcodec_plugin.so
+9893:	calling fini: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/codec/libavcodec_plugin.so [0]
+9893:	calling fini: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/codec/libx265_plugin.so [0]
+9893:	calling fini: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libavcodec.so.60 [0]
+9893:	calling fini: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libx265.so.199 [0]
+9893:	calling fini: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/libnuma.so.1 [0]
+=== libnuma bitmask OOM string ===
+356:Out of memory allocating bitmask
+=== libx265 NEEDED libnuma ===
+ 0x0000000000000001 (NEEDED)             Shared library: [libnuma.so.1]

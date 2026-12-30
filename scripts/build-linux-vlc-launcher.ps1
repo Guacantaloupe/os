@@ -123,14 +123,14 @@ $mode = if ($VersionOnly) {
 } elseif ($Modules) {
     'vlc --list module probe (gl, egl_wl, wl_shm, pulse, alsa, avcodec, wav, dummy)'
 } else {
-    'headless vlc --version and dummy-WAV playback'
+    'headless vlc --version and dummy-WAV playback with /data probe log'
 }
 $expected = if ($VersionOnly) {
     'Expected markers: VLC version 3.0.20 Vetinari, linux-vlc: vlc-version PASS'
 } elseif ($Modules) {
     'Expected markers: module gl/egl_wl/wl_shm/pulse/alsa/avcodec/wav/dummy PASS, linux-vlc: vlc-modules PASS'
 } else {
-    'Expected markers: VLC version 3.0.20 Vetinari, playback opened/demux-wav/decoder-araw/audio-out-dummy PASS, linux-vlc: vlc-probe PASS'
+    'Expected markers: VLC version 3.0.20 Vetinari, probe-wav PASS, probe-wav-child PASS, playback opened/demux/decoder/audio-out-dummy PASS, linux-vlc: vlc-probe PASS'
 }
 $manifest = @(
     'x86-64 Linux VLC 3.0.20 launcher',

@@ -1,0 +1,17 @@
+VLC plugin files in the OS data image vs host runtime
+Method: debugfs dump from a read-only loop attachment of the shared data image
+/root/blender-data-gpt.img versus /root/vlc-3.0.20/runtime.
+Host and image SHA-256 match for all four files.
+
+=== access/libfilesystem_plugin.so ===
+image: 18584 bytes 4cef4ce944d550768f6ef91bfc50a2d23adcd75542d194dc323811b52582add5
+host:  18584 bytes 4cef4ce944d550768f6ef91bfc50a2d23adcd75542d194dc323811b52582add5
+=== demux/libwav_plugin.so ===
+image: 26856 bytes af97abb3e031935b5ed2f15c8757a8b02dba9ec9e88ba2d37df1f3876cd5839c
+host:  26856 bytes af97abb3e031935b5ed2f15c8757a8b02dba9ec9e88ba2d37df1f3876cd5839c
+=== codec/libaraw_plugin.so ===
+image: 39064 bytes bf1171efc65816d1f5a39a912289f5a9250fe20d3f813d7fa3fa7092b4659304
+host:  39064 bytes bf1171efc65816d1f5a39a912289f5a9250fe20d3f813d7fa3fa7092b4659304
+=== audio_output/libadummy_plugin.so ===
+image: 14488 bytes 79e22913ee8a570672065789abc9f814f0a72dcb5e1715557ea58243021e4a86
+host:  14488 bytes 79e22913ee8a570672065789abc9f814f0a72dcb5e1715557ea58243021e4a86

@@ -1,0 +1,9 @@
+Host VLC --version LD_DEBUG=libs: access/demux/codec plugin loads (Ubuntu 24.04, glibc 2.39)
+9893:	calling init: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/demux/libwav_plugin.so
+9893:	calling init: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/access/libfilesystem_plugin.so
+9893:	calling init: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/codec/libaraw_plugin.so
+9893:	calling fini: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/codec/libaraw_plugin.so [0]
+9893:	calling fini: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/access/libfilesystem_plugin.so [0]
+9893:	calling fini: /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/demux/libwav_plugin.so [0]
+=== total plugin init calls in vlc --version ===
+373

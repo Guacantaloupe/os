@@ -1,0 +1,148 @@
+linux-vlc: launcher start
+linux-vlc: env HOME=/data/users/vlc
+linux-vlc: env USER=vlc
+linux-vlc: env LOGNAME=vlc
+linux-vlc: env TMPDIR=/tmp
+linux-vlc: env XDG_CONFIG_HOME=/data/users/vlc/config
+linux-vlc: env XDG_CACHE_HOME=/data/users/vlc/cache
+linux-vlc: env XDG_DATA_HOME=/data/users/vlc/share
+linux-vlc: env XDG_RUNTIME_DIR=/data/users/vlc/run
+linux-vlc: env XDG_DATA_DIRS=/data/vlc/usr/share:/data/blender/share
+linux-vlc: env PATH=/data/vlc/usr/bin:/data/blender/bin:/usr/bin:/bin
+linux-vlc: env LANG=C.UTF-8
+linux-vlc: env LC_ALL=C.UTF-8
+linux-vlc: env LOCPATH=/data/locale
+linux-vlc: env LD_LIBRARY_PATH=/data/vlc/usr/lib/x86_64-linux-gnu:/data/vlc/usr/lib/x86_64-linux-gnu/vlc:/data/vlc/usr/lib/x86_64-linux-gnu/pulseaudio:/data/vlc/usr/lib:/data/blender/lib
+linux-vlc: env LD_PRELOAD=/data/vlc/libvlc-nonroot.so
+linux-vlc: env VLC_PLUGIN_PATH=/data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins
+linux-vlc: env VLC_DATA_PATH=/data/vlc/usr/share/vlc
+linux-vlc: env MESA_LOADER_DRIVER_OVERRIDE=virtio_gpu
+linux-vlc: env LIBGL_DRIVERS_PATH=/data/blender/lib/dri
+linux-vlc: env GBM_BACKENDS_PATH=/data/blender/lib/gbm
+linux-vlc: env __EGL_VENDOR_LIBRARY_FILENAMES=/data/blender/egl_vendor.json
+linux-vlc: env EGL_VENDOR_LIBRARY_FILENAMES=/data/blender/egl_vendor.json
+linux-vlc: env FONTCONFIG_FILE=/data/fonts/fonts.conf
+linux-vlc: env FONTCONFIG_PATH=/data/fonts
+linux-vlc: env XKB_CONFIG_ROOT=/data/blender/share/xkb
+linux-vlc: env XKB_DEFAULT_LAYOUT=us
+linux-vlc: preflight PASS
+linux-vlc: probe-wav PASS bytes=22094 path=/data/users/vlc/tmp/vlc-probe.wav
+VLC version 3.0.20 Vetinari (3.0.20-0-g6f0d0ab126b)
+Compiled by Ubuntu buildd for noble on Ubuntu amd64 buildd (Apr  5 2024 06:21:45)
+Compiler: gcc version 13.2.0 (Ubuntu 13.2.0-23ubuntu3)
+This program comes with NO WARRANTY, to the extent permitted by law.
+You may redistribute it under the terms of the GNU General Public License;
+see the file named COPYING for details.
+Written by the VideoLAN team; see the AUTHORS file.
+linux-vlc: vlc --version exit status 0
+linux-vlc: probe-wav-child PASS
+linux-vlc: headless WAV playback exit status 0
+linux-vlc: playback opened FAIL
+linux-vlc: playback demux FAIL
+linux-vlc: playback decoder FAIL
+linux-vlc: playback audio-out-dummy PASS
+linux-vlc: playback-log path=/data/users/vlc/vlc-probe.log bytes=13604
+linux-vlc: playback-log-begin
+[000060f1340537f0] main libvlc debug: VLC media player - 3.0.20 Vetinari
+[000060f1340537f0] main libvlc debug: Copyright © 1996-2023 the VideoLAN team
+[000060f1340537f0] main libvlc debug: revision 3.0.20-0-g6f0d0ab126b
+[000060f1340537f0] main libvlc debug: configured with ./configure  '--build=x86_64-linux-gnu' '--prefix=/usr' '--includedir=${prefix}/include' '--mandir=${prefix}/share/man' '--infodir=${prefix}/share/info' '--sysconfdir=/etc' '--localstatedir=/var' '--disable-option-checking' '--disable-silent-rules' '--libdir=${prefix}/lib/x86_64-linux-gnu' '--runstatedir=/run' '--disable-maintainer-mode' '--disable-dependency-tracking' '--disable-debug' '--config-cache' '--disable-update-check' '--enable-fast-install' '--docdir=/usr/share/doc/vlc' '--with-binary-version=3.0.20-3build6' '--enable-a52' '--enable-aa' '--enable-aribsub' '--enable-avahi' '--enable-bluray' '--enable-caca' '--enable-chromaprint' '--enable-chromecast' '--enable-dav1d' '--enable-dbus' '--enable-dca' '--enable-dvbpsi' '--enable-dvdnav' '--enable-faad' '--enable-flac' '--enable-fluidsynth' '--enable-freetype' '--enable-fribidi' '--enable-gles2' '--enable-gnutls' '--enable-harfbuzz' '--enable-jack' '--enable-kate' '--enable-libass' '--enable-libmpeg2' '--enable-libxml2' '--enable-lirc' '--enable-mad' '--enable-matroska' '--enable-mod' '--enable-mpc' '--enable-mpg123' '--enable-mtp' '--enable-ncurses' '--enable-notify' '--enable-ogg' '--enable-opus' '--enable-pulse' '--enable-qt' '--enable-realrtsp' '--enable-samplerate' '--enable-sftp' '--enable-shine' '--enable-shout' '--enable-skins2' '--enable-soxr' '--enable-spatialaudio' '--enable-speex' '--enable-srt' '--enable-svg' '--enable-svgdec' '--enable-taglib' '--enable-theora' '--enable-twolame' '--enable-upnp' '--enable-vdpau' '--enable-vnc' '--enable-vorbis' '--enable-x264' '--enable-x265' '--enable-zvbi' '--with-kde-solid=/usr/share/solid/actions/' '--disable-aom' '--disable-crystalhd' '--disable-d3d11va' '--disable-decklink' '--disable-directx' '--disable-dsm' '--disable-dxva2' '--disable-fdkaac' '--disable-fluidlite' '--disable-freerdp' '--disable-goom' '--disable-gst-decode' '--disable-libplacebo' '--disable-libtar' '--disable-live555' '--disable-macosx' '--disable-macosx-avfoundation' '--disable-macosx-qtkit' '--disable-mfx' '--disable-microdns' '--disable-opencv' '--disable-projectm' '--disable-schroedinger' '--disable-sdl-image' '--disable-sndio' '--disable-sparkle' '--disable-telx' '--disable-vpx' '--disable-vsxu' '--disable-wasapi' '--enable-alsa' '--enable-dc1394' '--enable-dv1394' '--enable-linsys' '--enable-nfs' '--enable-udev' '--enable-v4l2' '--enable-wayland' '--enable-vcd' '--enable-smbclient' '--disable-oss' '--enable-mmx' '--enable-sse' '--disable-neon' '--disable-altivec' '--disable-omxil' 'build_alias=x86_64-linux-gnu' 'CFLAGS=-g -O2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -ffile-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=. -flto=auto -ffat-lto-objects -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fdebug-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=/usr/src/vlc-3.0.20-3build6 ' 'LDFLAGS=-Wl,-Bsymbolic-functions -flto=auto -ffat-lto-objects -Wl,-z,relro -Wl,-z,now' 'CPPFLAGS=-Wdate-time -D_FORTIFY_SOURCE=3' 'CXXFLAGS=-g -O2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -ffile-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=. -flto=auto -ffat-lto-objects -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fdebug-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=/usr/src/vlc-3.0.20-3build6 ' 'OBJCFLAGS=-g -O2 -fno-omit-frame-pointer -mno-omit-leaf-frame-pointer -ffile-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=. -flto=auto -ffat-lto-objects -fstack-protector-strong -fstack-clash-protection -Wformat -Werror=format-security -fcf-protection -fdebug-prefix-map=/build/vlc-Lpjw7w/vlc-3.0.20=/usr/src/vlc-3.0.20-3build6'
+[000060f1340537f0] main libvlc debug: searching plug-in modules
+[000060f1340537f0] main libvlc debug: loading plugins cache file /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/plugins.dat
+[000060f1340537f0] main libvlc warning: cannot read /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins/plugins.dat: No such file or directory
+[000060f1340537f0] main libvlc debug: recursively browsing `/root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/plugins'
+[000060f1340537f0] main libvlc debug: loading plugins cache file /data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins/plugins.dat
+[000060f1340537f0] main libvlc warning: cannot read /data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins/plugins.dat: No such file or directory
+[000060f1340537f0] main libvlc debug: recursively browsing `/data/vlc/usr/lib/x86_64-linux-gnu/vlc/plugins'
+[000060f1340537f0] main libvlc debug: plug-ins loaded: 1005 modules
+[000060f1340537f0] main libvlc debug: opening config file (/data/users/vlc/config/vlc/vlcrc)
+[000060f134053b40] main logger debug: looking for logger module matching "any": 8 candidates
+[000060f134053b40] main logger debug: using logger module "console"
+[000060f1340537f0] main libvlc debug: translation test: code is "C"
+[000060f1343a1dd0] main keystore debug: looking for keystore module matching "memory": 8 candidates
+[000060f1343a1dd0] main keystore debug: using keystore module "memory"
+[000060f1340537f0] main libvlc debug: CPU has capabilities MMX MMXEXT SSE SSE2 SSE3 SSSE3 SSE4.1 SSE4.2 AVX AVX2 FPU 
+[000060f134325e50] main playlist debug: creating audio output
+[000060f134352a60] main audio output debug: looking for audio output module matching "dummy": 10 candidates
+[000060f134352a60] main audio output debug: using audio output module "adummy"
+[000060f134325e50] main playlist debug: keeping audio output
+[00007d68e4000c30] main input debug: Creating an input for preparsing 'vlc-probe.wav'
+[000060f1343a0950] main interface debug: looking for interface module matching "hotkeys,none": 34 candidates
+[000060f1343a0950] main interface debug: using interface module "hotkeys"
+[000060f13439c920] main interface debug: looking for interface module matching "globalhotkeys,none": 34 candidates
+[000060f13439c920] main interface debug: no interface modules matched
+[000060f13439c920] main interface error: no suitable interface module
+[000060f1340537f0] main libvlc error: interface "globalhotkeys,none" initialization failed
+[000060f13439c920] main interface debug: looking for interface module matching "dummy": 34 candidates
+[000060f13439c920] dummy interface: using the dummy interface module...
+[000060f13439c920] main interface debug: using interface module "dummy"
+[000060f134325e50] main playlist debug: processing request item: null, node: Playlist, skip: 0
+[000060f134325e50] main playlist debug: rebuilding array of current - root Playlist
+[000060f134325e50] main playlist debug: rebuild done - 1 items, index -1
+[000060f134325e50] main playlist debug: starting playback of new item
+[000060f134325e50] main playlist debug: resyncing on vlc-probe.wav
+[000060f134325e50] main playlist debug: vlc-probe.wav is at 0
+[000060f134325e50] main playlist debug: creating new input thread
+[00007d68dc000c90] main input debug: Creating an input for 'vlc-probe.wav'
+[00007d68e4000c30] main meta fetcher debug: looking for meta fetcher module matching "any": 2 candidates
+[000060f134325e50] main playlist debug: requesting art for new input thread
+[00007d68e4000c30] lua meta fetcher debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/fetcher
+[00007d68e4000c30] lua meta fetcher debug: Trying Lua scripts in /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/fetcher
+[00007d68dc000c90] main input debug: using timeshift granularity of 50 MiB
+[00007d68dc000c90] main input debug: using default timeshift path
+[00007d68e4000c30] lua meta fetcher debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/fetcher
+[00007d68dc000c90] main input debug: `file:///data/users/vlc/tmp/vlc-probe.wav' gives access `file' demux `any' path `/data/users/vlc/tmp/vlc-probe.wav'
+[00007d68d4000fb0] main input source debug: creating demux: access='file' demux='any' location='/data/users/vlc/tmp/vlc-probe.wav' file='/data/users/vlc/tmp/vlc-probe.wav'
+[00007d68d4001150] main demux debug: looking for access_demux module matching "file": 32 candidates
+[00007d68e4000c30] lua meta fetcher debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/fetcher
+[00007d68e4000c30] lua meta fetcher debug: Trying Lua scripts in /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/fetcher
+[00007d68e4000c30] lua meta fetcher debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/fetcher
+[00007d68e4000c30] main meta fetcher debug: no meta fetcher modules matched
+[00007d68d4001150] main demux debug: no access_demux modules matched
+[00007d68e4000c30] main art finder debug: looking for art finder module matching "any": 4 candidates
+[00007d68d4001660] main stream debug: creating access: file:///data/users/vlc/tmp/vlc-probe.wav
+[00007d68d4001660] main stream debug:  (path: /data/users/vlc/tmp/vlc-probe.wav)
+[00007d68d4001660] main stream debug: looking for access module matching "file": 52 candidates
+[00007d68d4001660] main stream debug: no access modules matched
+[00007d68dc000c90] main input error: Your input can't be opened
+[00007d68dc000c90] main input error: VLC is unable to open the MRL 'file:///data/users/vlc/tmp/vlc-probe.wav'. Check the log for details.
+[00007d68e4000c30] lua art finder debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/art
+[00007d68e4000c30] lua art finder debug: Trying Lua scripts in /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art
+[000060f134325e50] main playlist debug: dead input
+[000060f134325e50] main playlist debug: changing item without a request (current 0/1)
+[000060f134325e50] main playlist debug: nothing to play
+[000060f134325e50] main playlist: end of playlist, exiting
+[000060f1340537f0] main libvlc debug: exiting
+[00007d68e4000c30] lua art finder debug: Trying Lua playlist script /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/00_musicbrainz.luac
+[000060f1340537f0] main libvlc debug: exiting
+[000060f1340537f0] main libvlc debug: removing all interfaces
+[000060f13439c920] main interface debug: removing module "dummy"
+[000060f1343a0950] main interface debug: removing module "hotkeys"
+[000060f134325e50] main playlist debug: destroying
+[000060f134325e50] main playlist debug: deactivating the playlist
+[000060f134352a60] main audio output debug: removing module "adummy"
+[000060f134325e50] main playlist debug: deleting item `vlc-probe.wav'
+[000060f134325e50] main playlist debug: deleting item `Playlist'
+[000060f1343a1dd0] main keystore debug: removing module "memory"
+[00007d68e4000c30] lua art finder debug: skipping script (unmatched scope) /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/00_musicbrainz.luac
+[00007d68e4000c30] lua art finder debug: Trying Lua playlist script /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/01_googleimage.luac
+[00007d68e4000c30] lua art finder debug: skipping script (unmatched scope) /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/01_googleimage.luac
+[00007d68e4000c30] lua art finder debug: Trying Lua playlist script /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/02_frenchtv.luac
+[00007d68e4000c30] lua art finder debug: skipping script (unmatched scope) /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/02_frenchtv.luac
+[00007d68e4000c30] lua art finder debug: Trying Lua playlist script /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/03_lastfm.luac
+[00007d68e4000c30] lua art finder debug: skipping script (unmatched scope) /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/03_lastfm.luac
+[00007d68e4000c30] lua art finder debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/art
+[00007d68e4000c30] lua art finder debug: Trying Lua scripts in /data/users/vlc/share/vlc/lua/meta/art
+[00007d68e4000c30] lua art finder debug: Trying Lua scripts in /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art
+[00007d68e4000c30] lua art finder debug: Trying Lua playlist script /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/00_musicbrainz.luac
+[00007d68e4000c30] lua art finder debug: skipping script (unmatched scope) /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/00_musicbrainz.luac
+[00007d68e4000c30] lua art finder debug: Trying Lua playlist script /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/01_googleimage.luac
+[00007d68e4000c30] lua art finder debug: skipping script (unmatched scope) /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/01_googleimage.luac
+[00007d68e4000c30] lua art finder debug: Trying Lua playlist script /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/02_frenchtv.luac
+[00007d68e4000c30] lua art finder debug: skipping script (unmatched scope) /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/02_frenchtv.luac
+[00007d68e4000c30] lua art finder debug: Trying Lua playlist script /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/03_lastfm.luac
+[00007d68e4000c30] lua art finder debug: skipping script (unmatched scope) /root/vlc-3.0.20/runtime/usr/lib/x86_64-linux-gnu/vlc/lua/meta/art/03_lastfm.luac
+[00007d68e4000c30] lua art finder debug: Trying Lua scripts in /data/vlc/usr/share/vlc/lua/meta/art
+[00007d68e4000c30] main art finder debug: no art finder modules matched
+linux-vlc: playback-log-end
+linux-vlc: vlc-probe FAILED

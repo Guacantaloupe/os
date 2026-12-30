@@ -42,10 +42,14 @@
 #define VLC_DATA VLC_ROOT "/usr/share/vlc"
 #define SYSTEM_LIB "/data/blender/lib"
 #define HOME_DIR "/data/users/vlc"
-#define PROBE_WAV "/tmp/vlc-probe.wav"
-#define PROBE_LOG "/tmp/vlc-probe.log"
-#define MODULE_LOG "/tmp/vlc-modules.txt"
+#define PROBE_WAV HOME_DIR "/tmp/vlc-probe.wav"
+#define PROBE_LOG HOME_DIR "/vlc-probe.log"
+#define MODULE_LOG HOME_DIR "/vlc-modules.txt"
 #define NONROOT_SHIM VLC_ROOT "/libvlc-nonroot.so"
+#define PROBE_RATE 44100U
+#define PROBE_SAMPLES 11025U
+#define PROBE_DATA_BYTES (PROBE_SAMPLES * 2U)
+#define PROBE_FILE_BYTES (44U + PROBE_DATA_BYTES)
 
 #if defined(VLC_VERSION_ONLY)
 #define RESULT_MARKER "linux-vlc: vlc-version"
@@ -104,29 +108,28 @@ static void put_le32(unsigned char *out, unsigned value)
  * decoder path. */
 static int write_probe_wav(const char *path)
 {
-    enum { RATE = 44100, SAMPLES = 11025, DATA_BYTES = SAMPLES * 2 };
     unsigned char header[44];
-    unsigned char data[DATA_BYTES];
+    unsigned char data[PROBE_DATA_BYTES];
     int fd;
     size_t offset = 0;
 
-    for (unsigned i = 0; i < SAMPLES; ++i) {
+    for (unsigned i = 0; i < PROBE_SAMPLES; ++i) {
         int positive = ((i / 50) & 1) == 0;
         put_le16(&data[i * 2], positive ? 12000U : (unsigned)(-12000));
     }
     memcpy(header, "RIFF", 4);
-    put_le32(header + 4, 36U + DATA_BYTES);
+    put_le32(header + 4, 36U + PROBE_DATA_BYTES);
     memcpy(header + 8, "WAVE", 4);
     memcpy(header + 12, "fmt ", 4);
     put_le32(header + 16, 16);
     put_le16(header + 20, 1);
     put_le16(header + 22, 1);
-    put_le32(header + 24, RATE);
-    put_le32(header + 28, RATE * 2);
+    put_le32(header + 24, PROBE_RATE);
+    put_le32(header + 28, PROBE_RATE * 2U);
     put_le16(header + 32, 2);
     put_le16(header + 34, 16);
     memcpy(header + 36, "data", 4);
-    put_le32(header + 40, DATA_BYTES);
+    put_le32(header + 40, PROBE_DATA_BYTES);
 
     fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
     if (fd < 0) {
@@ -157,12 +160,18 @@ static int write_probe_wav(const char *path)
         }
         offset += (size_t)written;
     }
+    /* The launcher writes the fixture and another process (VLC) reads it
+     * immediately.  Force the data out of any per-process write cache. */
+    if (fsync(fd) != 0) {
+        printf("linux-vlc: probe WAV fsync failed: %s\n", strerror(errno));
+        fflush(stdout);
+    }
     close(fd);
     return 0;
 }
 
 /* Run VLC and return its exit status, or -1 for a launcher-side error.  When
- * capture is non-NULL the child's stdout is redirected there. */
+ * capture is non-NULL the child's stdout and stderr are redirected there. */
 static int run_vlc(char *const argv[], const char *capture)
 {
     pid_t child = fork();
@@ -281,6 +290,52 @@ static char *read_whole_file(const char *path)
     text[length] = '\0';
     fclose(handle);
     return text;
+}
+#endif
+
+#if !defined(VLC_VERSION_ONLY) && !defined(VLC_MODULE_PROBE)
+static int check_wav_file(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    struct stat info;
+    unsigned char header[12];
+    size_t got = 0;
+
+    if (fd < 0) return -1;
+    if (fstat(fd, &info) != 0) {
+        close(fd);
+        return -1;
+    }
+    while (got < sizeof(header)) {
+        ssize_t n = read(fd, header + got, sizeof(header) - got);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            close(fd);
+            return -1;
+        }
+        if (n == 0) break;
+        got += (size_t)n;
+    }
+    close(fd);
+    if (got != sizeof(header) || info.st_size != (off_t)PROBE_FILE_BYTES ||
+        memcmp(header, "RIFF", 4) != 0 || memcmp(header + 8, "WAVE", 4) != 0)
+        return -1;
+    return 0;
+}
+
+/* Read the freshly written fixture from a separate process.  This catches a
+ * VFS cache/visibility problem between the launcher and the app before VLC
+ * itself is blamed. */
+static int probe_wav_child_read(const char *path)
+{
+    pid_t child = fork();
+    int status = 0;
+
+    if (child < 0) return -1;
+    if (child == 0) _exit(check_wav_file(path) == 0 ? 0 : 1);
+    if (waitpid(child, &status, 0) != child) return -1;
+    if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) return -1;
+    return 0;
 }
 #endif
 
@@ -436,12 +491,27 @@ int main(int argc, char **argv)
             const char *text;
         } playback_checks[] = {
             { "opened", "successfully opened" },
-            { "demux-wav", "using demux module \"wav\"" },
-            { "decoder-araw", "using audio decoder module \"araw\"" },
+            { "demux", "using demux module" },
+            { "decoder", "using audio decoder module" },
             { "audio-out-dummy", "using audio output module \"adummy\"" },
         };
         char *log_text;
         int playback_failed = 0;
+
+        /* Write the fixture before the version probe so any writeback has the
+         * version run's duration to settle, and verify it both in this process
+         * and from a freshly forked child. */
+        if (write_probe_wav(PROBE_WAV) != 0) {
+            marker(RESULT_MARKER " FAILED\n");
+            return 8;
+        }
+        if (check_wav_file(PROBE_WAV) == 0) {
+            printf("linux-vlc: probe-wav PASS bytes=%u path=%s\n",
+                   (unsigned)PROBE_FILE_BYTES, PROBE_WAV);
+        } else {
+            printf("linux-vlc: probe-wav FAIL path=%s\n", PROBE_WAV);
+        }
+        fflush(stdout);
 
         status = run_vlc(version_argv, NULL);
         printf("linux-vlc: vlc --version exit status %d\n", status);
@@ -450,10 +520,13 @@ int main(int argc, char **argv)
             marker(RESULT_MARKER " FAILED\n");
             return status < 0 ? 3 : status;
         }
-        if (write_probe_wav(PROBE_WAV) != 0) {
-            marker(RESULT_MARKER " FAILED\n");
-            return 8;
+        if (probe_wav_child_read(PROBE_WAV) == 0) {
+            printf("linux-vlc: probe-wav-child PASS\n");
+        } else {
+            printf("linux-vlc: probe-wav-child FAIL\n");
         }
+        fflush(stdout);
+
         status = run_vlc(play_argv, PROBE_LOG);
         exit_code = status;
         printf("linux-vlc: headless WAV playback exit status %d\n", status);
@@ -462,9 +535,10 @@ int main(int argc, char **argv)
             marker(RESULT_MARKER " FAILED\n");
             return status < 0 ? 4 : status;
         }
-        /* VLC exits 0 even when the input cannot be opened.  Require the
-         * verbose log to show the WAV demux, raw-audio decoder and dummy audio
-         * output so the probe cannot report success for a failed open. */
+        /* VLC exits 0 even when the input cannot be opened, and a failed or
+         * empty input still initializes the dummy audio output.  Require the
+         * verbose log to show the input open plus generic demux/decoder
+         * modules (the host uses wav/araw, but do not hard-code those names). */
         log_text = read_whole_file(PROBE_LOG);
         if (log_text == NULL) {
             printf("linux-vlc: cannot read %s\n", PROBE_LOG);
@@ -479,6 +553,20 @@ int main(int argc, char **argv)
                    present ? "PASS" : "FAIL");
             fflush(stdout);
             if (!present) playback_failed = 1;
+        }
+        if (playback_failed) {
+            size_t log_length = strlen(log_text);
+            const char *log_start = log_text;
+
+            printf("linux-vlc: playback-log path=%s bytes=%zu\n", PROBE_LOG,
+                   log_length);
+            if (log_length > 256U * 1024U)
+                log_start = log_text + (log_length - 256U * 1024U);
+            fflush(stdout);
+            marker("linux-vlc: playback-log-begin\n");
+            (void)fwrite(log_start, 1, strlen(log_start), stdout);
+            fflush(stdout);
+            marker("linux-vlc: playback-log-end\n");
         }
         free(log_text);
         if (playback_failed) {

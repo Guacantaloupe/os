@@ -1,0 +1,13 @@
+libEGL warning: failed to get driver name for fd -1
+
+libEGL warning: MESA-LOADER: failed to retrieve device information
+
+libEGL warning: failed to get driver name for fd -1
+
+qemu: GtkGLArea console lacks DMABUF support.
+qemu: GtkGLArea console lacks DMABUF support.
+
+(qemu:8052): Gdk-WARNING **: 23:31:17.671: eglMakeCurrent failed
+
+(qemu:8052): Gdk-WARNING **: 23:31:17.671: eglMakeCurrent failed
+qemu: terminating on signal 1

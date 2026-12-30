@@ -8180,31 +8180,25 @@ static uint64_t linux_aarch64_syscall_dispatch(thread_t *t, uint64_t number,
         sched_sleep_ticks(1);
         return 0;
     case LINUX_AARCH64_SYS_SCHED_GETAFFINITY: {
-        enum { LINUX_CPUSET_BYTES = 128 };
         int64_t pid = (int64_t)a1;
-        if (pid < INT32_MIN || pid > INT32_MAX || a2 < sizeof(uint64_t) ||
-            a2 > LINUX_CPUSET_BYTES || !a3)
+        /* See the x86-64 case: Linux accepts oversized CPU-mask buffers and
+         * returns cpumask_size() bytes.  libnuma probes with 512-byte masks. */
+        if (pid < INT32_MIN || pid > INT32_MAX || a2 < sizeof(uint64_t) || !a3)
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
         uint64_t mask = 0;
         int rc = sched_linux_get_affinity(t, (int32_t)pid, &mask);
         if (rc != 0) return (uint64_t)(int64_t)rc;
-        uint8_t output[LINUX_CPUSET_BYTES] = {0};
-        memcpy(output, &mask, sizeof(mask));
-        return copy_to_user(t, a3, output, (size_t)a2) == 0
-                   ? sizeof(mask)
-                   : (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        if (copy_to_user(t, a3, &mask, sizeof(mask)) != 0)
+            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
+        return sizeof(mask);
     }
     case LINUX_AARCH64_SYS_SCHED_SETAFFINITY: {
-        enum { LINUX_CPUSET_BYTES = 128 };
         int64_t pid = (int64_t)a1;
-        if (pid < INT32_MIN || pid > INT32_MAX || a2 < sizeof(uint64_t) ||
-            a2 > LINUX_CPUSET_BYTES || !a3)
+        if (pid < INT32_MIN || pid > INT32_MAX || a2 < sizeof(uint64_t) || !a3)
             return (uint64_t)(int64_t)-LINUX_A64_EINVAL;
-        uint8_t input[LINUX_CPUSET_BYTES] = {0};
-        if (copy_from_user(t, a3, input, (size_t)a2) != 0)
-            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
         uint64_t requested = 0;
-        memcpy(&requested, input, sizeof(requested));
+        if (copy_from_user(t, a3, &requested, sizeof(requested)) != 0)
+            return (uint64_t)(int64_t)-LINUX_A64_EFAULT;
         int rc = sched_linux_set_affinity(t, (int32_t)pid, requested);
         return rc == 0 ? 0 : (uint64_t)(int64_t)rc;
     }
@@ -19248,31 +19242,27 @@ static uint64_t linux_x86_64_syscall_dispatch(thread_t *t, uint64_t number,
         sched_yield();
         return 0;
     case LINUX_X86_64_SYS_SCHED_GETAFFINITY: {
-        enum { LINUX_CPUSET_BYTES = 128 };
         int64_t pid = (int64_t)a1;
-        if (pid < INT32_MIN || pid > INT32_MAX || a2 < sizeof(uint64_t) ||
-            a2 > LINUX_CPUSET_BYTES || !a3)
+        /* Linux accepts a CPU-mask buffer larger than cpumask_t, writes
+         * cpumask_size() bytes and returns that size.  libnuma probes with
+         * 512-byte and larger masks; rejecting those lengths makes it derive
+         * a negative CPU count and fail later with a bogus bitmask OOM. */
+        if (pid < INT32_MIN || pid > INT32_MAX || a2 < sizeof(uint64_t) || !a3)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
         uint64_t mask = 0;
         int rc = sched_linux_get_affinity(t, (int32_t)pid, &mask);
         if (rc != 0) return (uint64_t)(int64_t)rc;
-        uint8_t output[LINUX_CPUSET_BYTES] = {0};
-        memcpy(output, &mask, sizeof(mask));
-        return copy_to_user(t, a3, output, (size_t)a2) == 0
-                   ? sizeof(mask)
-                   : (uint64_t)(int64_t)-LINUX_EFAULT;
+        if (copy_to_user(t, a3, &mask, sizeof(mask)) != 0)
+            return (uint64_t)(int64_t)-LINUX_EFAULT;
+        return sizeof(mask);
     }
     case LINUX_X86_64_SYS_SCHED_SETAFFINITY: {
-        enum { LINUX_CPUSET_BYTES = 128 };
         int64_t pid = (int64_t)a1;
-        if (pid < INT32_MIN || pid > INT32_MAX || a2 < sizeof(uint64_t) ||
-            a2 > LINUX_CPUSET_BYTES || !a3)
+        if (pid < INT32_MIN || pid > INT32_MAX || a2 < sizeof(uint64_t) || !a3)
             return (uint64_t)(int64_t)-LINUX_EINVAL;
-        uint8_t input[LINUX_CPUSET_BYTES] = {0};
-        if (copy_from_user(t, a3, input, (size_t)a2) != 0)
-            return (uint64_t)(int64_t)-LINUX_EFAULT;
         uint64_t requested = 0;
-        memcpy(&requested, input, sizeof(requested));
+        if (copy_from_user(t, a3, &requested, sizeof(requested)) != 0)
+            return (uint64_t)(int64_t)-LINUX_EFAULT;
         int rc = sched_linux_set_affinity(t, (int32_t)pid, requested);
         return rc == 0 ? 0 : (uint64_t)(int64_t)rc;
     }

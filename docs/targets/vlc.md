@@ -2,12 +2,20 @@
 
 ## Status
 
-**Staged into the OS data image; no OS QEMU run yet.** The official Ubuntu
-24.04 `vlc 3.0.20-3build6` package closure is pinned, assembled, and passes host
-`--version`, module-list and headless dummy-output playback probes. The
-materialized runtime was staged into `/root/blender-data-gpt.img:/vlc` on
-2026-12-29. There is still **no OS QEMU probe, no VLC window, no audio-device
-test and no GPU context in the OS**.
+**Affinity fix verified in OS; headless playback still fails before input
+open.** The official Ubuntu 24.04 `vlc 3.0.20-3build6` package closure is
+pinned, assembled, and passes host `--version`, module-list and headless
+dummy-output playback probes. The materialized runtime was staged into
+`/root/blender-data-gpt.img:/vlc` on 2026-12-29. The first OS QEMU run reached
+`linux-vlc: preflight PASS` but `vlc --version` failed with a libnuma bitmask
+OOM caused by the kernel's `sched_getaffinity` length check. After the kernel
+fix, the second OS run printed VLC 3.0.20 and `vlc --version exit status 0`,
+but `playback opened/demux/decoder` still failed while the dummy audio output
+initialized. A failed input produces that same audio-output marker and still
+exits 0, so playback is not yet verified. The exact VLC error was in
+guest `/tmp` and was lost; probe2 persists and dumps it. There is still **no
+successful OS VLC playback marker, no VLC window, no audio-device test and no
+GPU context in the OS**.
 
 Evidence:
 
@@ -18,6 +26,15 @@ Evidence:
 - [full host module list](../evidence/vlc/20261229-vlc-host-module-list.txt)
 - [stage-script self-test on a throwaway image](../evidence/vlc/20261229-vlc-host-stage-selftest.log)
 - [OS data-image staging record](../evidence/vlc/20261229-vlc-os-staging.txt)
+- [first OS run failure and affinity-fix record](../evidence/vlc/20261229-vlc-os-first-run-affinityfix.md)
+- [host LD_DEBUG load chain for libx265/libnuma](../evidence/vlc/20261229-vlc-affinity-lddebug.txt)
+- [second OS run and playback probe](../evidence/vlc/20261230-vlc-os-second-run-playback.md)
+- [host failed-open marker log](../evidence/vlc/20261230-vlc-host-failed-open.log)
+- [host VLC plugin-load evidence](../evidence/vlc/20261230-vlc-host-plugin-load.txt)
+- [image vs host VLC plugin hashes](../evidence/vlc/20261230-vlc-image-plugin-hashes.txt)
+- [host probe2 launcher log](../evidence/vlc/20261230-vlc-host-probe2-launcher.log)
+- [host probe2 VLC verbose log](../evidence/vlc/20261230-vlc-host-probe2-vlc.log)
+- [host probe2 forced-failure log](../evidence/vlc/20261230-vlc-host-probe2-failure-log.txt)
 
 ## Package base: no official Linux AppImage
 
@@ -71,12 +88,16 @@ bring-up.
 New files:
 
 - `tests/linux_vlc_launcher.c` - static x86-64 glibc launcher, booted as
-  `linux:smoke`.  Default mode runs `vlc --version` and then a generated
-  0.25 s 44.1 kHz mono 16-bit PCM WAV through the real WAV demux/decoder with
-  `--intf dummy --aout dummy --vout dummy --no-dbus --play-and-exit`.  The
-  `-VersionOnly` build runs only `vlc --version`; the `-Modules` build runs
-  `vlc --list` and checks for the `gl`, `egl_wl`, `wl_shm`, `pulse`, `alsa`,
-  `avcodec`, `wav` and `dummy` module descriptions.
+  `linux:smoke`.  Default mode writes a generated 0.25 s 44.1 kHz mono 16-bit
+  PCM WAV to `/data/users/vlc/tmp/vlc-probe.wav`, verifies it from the launcher
+  and a forked child, runs `vlc --version`, then plays it with
+  `--intf dummy --aout dummy --vout dummy --no-dbus --play-and-exit`.  It
+  persists the `-vv` log to `/data/users/vlc/vlc-probe.log`, requires the
+  generic `successfully opened`, `using demux module`, `using audio decoder
+  module` and dummy audio output lines, and dumps the log tail to serial on
+  failure.  The `-VersionOnly` build runs only `vlc --version`; the `-Modules`
+  build runs `vlc --list` and checks for the `gl`, `egl_wl`, `wl_shm`, `pulse`,
+  `alsa`, `avcodec`, `wav` and `dummy` module descriptions.
 - `tests/linux_vlc_nonroot_shim.c` - small x86-64 ET_DYN shim for the OS's
   missing uid model (see below).
 - `scripts/build-linux-vlc-launcher.ps1` - cross-builds the launcher variants
@@ -86,14 +107,15 @@ New files:
 - `scripts/fetch-linux-vlc-runtime.sh` - downloads and verifies the 195 pinned
   debs, assembles the runtime, and installs the shim.
 - `scripts/stage-linux-vlc-image.sh` - guarded `/data` image merge (backup by
-  default, in-use and free-space checks, `/vlc` materialization).  **Not run.**
+  default, in-use and free-space checks, `/vlc` materialization).  Used for the
+  OS staging and self-tested on a throwaway image.
 
 Launcher SHA-256 values (from `build/vlc-launcher/`):
 
 ```text
-vlc-launcher.elf          d7caec9a43af117311e9d7380714492ceebc3b9e198dd9bede42355f5bd96c45
+vlc-launcher.elf          95a805059fa2879581744f75572e163044ef4a9f14d48ca5f064e6f57460dac5
 vlc-version-launcher.elf  5f97559a6f31b578c4ad78005fd1b2206bea7a4a0fa68938e92d0dc09ebc2ec1
-vlc-modules-launcher.elf  bccd4090c20a68b6a2f17674c786c1b93bfd9903e9ba92467a485970e95e266b
+vlc-modules-launcher.elf  159718f8934fcb8fe371273f6d0eabef6baefda03ae9dd60d9c8226d3512d10f
 libvlc-nonroot.so         3a14695820c9131015b8dc5a221ece33874bb284fb72614939d0eab6fbd96c79
 ```
 
@@ -111,18 +133,26 @@ linux-vlc: module avcodec PASS
 linux-vlc: module wav PASS
 linux-vlc: module dummy PASS
 linux-vlc: vlc-modules PASS
+linux-vlc: probe-wav PASS bytes=22094 path=/data/users/vlc/tmp/vlc-probe.wav
+VLC version 3.0.20 Vetinari (3.0.20-0-g6f0d0ab126b)
+linux-vlc: vlc --version exit status 0
+linux-vlc: probe-wav-child PASS
 linux-vlc: headless WAV playback exit status 0
 linux-vlc: playback opened PASS
-linux-vlc: playback demux-wav PASS
-linux-vlc: playback decoder-araw PASS
+linux-vlc: playback demux PASS
+linux-vlc: playback decoder PASS
 linux-vlc: playback audio-out-dummy PASS
 linux-vlc: vlc-probe PASS
 ```
 
-`vlc` returns 0 even when a media file cannot be opened, so the headless probe
-runs with `-vv`, captures the log, and requires the `successfully opened`,
-`using demux module "wav"`, `using audio decoder module "araw"` and
-`using audio output module "adummy"` lines before reporting PASS.
+`vlc` returns 0 even when a media file cannot be opened, and a failed or empty
+input still initializes the dummy audio output.  The current probe therefore
+runs with `-vv`, persists the log at `/data/users/vlc/vlc-probe.log`, requires
+the generic `successfully opened`, `using demux module`, `using audio decoder
+module` and dummy audio output lines, and prints the log tail on failure.  The
+older probe hard-coded the host's `wav`/`araw` module names and left the log in
+guest `/tmp`; that was too specific and lost the second OS run's exact error
+(see below).
 
 Host validation used a host-only `/data/vlc` symlink to the assembled runtime
 and a `/data/users/vlc` directory; it did not touch the OS data image.  The
@@ -160,8 +190,9 @@ with `ALLOW_RUN_AS_ROOT`; the Ubuntu package is not.  The launcher therefore
 preloads `/data/vlc/libvlc-nonroot.so`, which reports uid/euid 1000 to the
 unmodified VLC binary.  This was exercised by the host probes and is a
 bring-up shim, not a security boundary.  It should be removed when the OS gains
-a uid model or VLC is rebuilt with `ALLOW_RUN_AS_ROOT`.  OS loader acceptance
-of this `/data` `LD_PRELOAD` has not been tested in QEMU.
+a uid model or VLC is rebuilt with `ALLOW_RUN_AS_ROOT`.  The first OS run
+accepted this `/data` `LD_PRELOAD`: the launcher reached preflight PASS and VLC
+executed; it failed later in libnuma, not in the root check.
 
 ## OS staging and remaining work
 
@@ -177,19 +208,119 @@ The resulting image SHA-256 is
 The `/users/vlc` HOME tree is created by the VLC launcher, not staged by this
 script. `--no-backup` was used because host disk space is tight; there is no
 pre-VLC copy of this image. A second stage is refused because `/vlc` already
-exists.
+exists. The first OS run later created the launcher HOME tree `/users/vlc` on
+the image; the staging-time SHA above predates that run.
 
 The stage script was self-tested on a throwaway 1.5 GiB ext4 image: it staged
 the materialized tree with zero symlinks and zero hard links, preserved an
 existing `/blender` file, and refused a second run because `/vlc` already
 existed.
 
+## First OS run and affinity fix
+
+The first OS run used the futex/SYS_EXIT candidate kernel
+(`build/isolated-x86_64-kernel/kernel.elf`, SHA-256
+`a11c8245a8c21e65e0a6e3f6470eceb472d16e3688c79686e98e5d7a2a6f24ba`) and the
+VLC-staged data image.  It reached `linux-vlc: preflight PASS` and the OS
+Wayland compositor became ready, but `vlc --version` then failed with
+`Out of memory allocating bitmask: Cannot allocate memory` and exit status 1.
+
+The OOM message is from libnuma 2.0.18, not VLC and not actual memory pressure.
+VLC's `--version` path loads its codec plugin bank, including
+`libx265_plugin.so` -> `libx265.so.199` -> `libnuma.so.1`.  libnuma's
+`set_numa_max_cpu()` probes the raw `sched_getaffinity` syscall with 4096-bit
+(512-byte) masks and expects Linux to accept buffers larger than the kernel
+cpumask.  The OS rejected every length above 128 bytes with `EINVAL`; libnuma
+finished its retry loop with `cpumask_sz = -8`, called
+`numa_bitmask_alloc((unsigned)-8)`, and the resulting huge `calloc` produced
+the misleading OOM.  The QEMU stderr libEGL/GTK warnings are from the host
+display path and are unrelated.
+
+The compositor did start and became ready at `/os-wayland-0`.  The
+`linux:smoke` module starts before the compositor service is ready; the welcome
+client's `compositor connection failed (errno=111)` occurred before the
+compositor service-ready line and is a separate client startup race.  The VLC
+headless probe uses only dummy outputs and never waits for Wayland, so
+compositor/linux-smoke order is not the cause of this VLC failure.
+
+Fix: `kernel/src/syscall/syscall.c` now accepts oversized CPU-mask buffers for
+both x86-64 and AArch64, copies/reads only the 64-bit mask, and returns 8 bytes
+from `sched_getaffinity` like Linux.  Rebuilt artifacts:
+
+- kernel: `build/isolated-x86_64-kernel-affinityfix/kernel.elf`,
+  1,856,608 bytes, SHA-256
+  `5b99388b39946563542fd593a6da6182b9a23bc5c595b9229aae230ba0a9c4e8`,
+  Limine BLAKE2b-512
+  `919e5bee09cb1c8914d3c7ffd95d437726f4444fd8a81f865a0448a5d73e9793624911357f0a5eee468d3e69846ac6aaa289c94062b2983b9f81d1bc1662ab6c`;
+- ESP: `build/wayland-only-vlc-esp-affinityfix`, copied from the futexfix ESP;
+  only `kernel.elf`/`limine.conf` differ, 38 Limine paths verify, and
+  `linux-smoke.elf` (SHA-256 `d7caec...c45`) and its Limine module digest are
+  unchanged;
+- retry script: `build/run-wsl-qemu-vlc-affinityfix.sh`, with separate serial
+  log `build/qemu-wsl-vlc-affinityfix.log`.
+
+See the [first-run record](../evidence/vlc/20261229-vlc-os-first-run-affinityfix.md)
+for the log line references and full diagnosis.  The affinity retry was
+subsequently run; see the next section.
+
+## Second OS run and playback probe
+
+The affinity-fixed ESP (`build/wayland-only-vlc-esp-affinityfix`) and the
+VLC-staged data image were run again.  The version path now passes:
+
+```text
+linux-vlc: vlc --version exit status 0
+linux-vlc: headless WAV playback exit status 0
+linux-vlc: playback opened FAIL
+linux-vlc: playback demux-wav FAIL
+linux-vlc: playback decoder-araw FAIL
+linux-vlc: playback audio-out-dummy PASS
+linux-vlc: vlc-probe FAILED
+```
+
+This is a real input failure, not merely a missing log line.  The `-vv`
+capture worked (the dummy-audio debug line was present), but a host run with a
+nonexistent input also exits 0 and prints the dummy audio output while omitting
+the generic `successfully opened`/demux/decoder lines.  The OS marker pattern
+matches that failed-input pattern.  The launcher's old `wav`/`araw` names were
+over-specific and are now generic, but the generic `successfully opened` check
+failed too.  Host `--version` loads all VLC plugins including
+`filesystem`/`wav`/`araw`, and those plugin files in the image match the host
+hashes ([evidence](../evidence/vlc/20261230-vlc-image-plugin-hashes.txt)), so
+missing/corrupt plugins are not the leading cause.  The remaining
+candidates are VLC file-open/VFS visibility and input-thread setup.
+
+The old launcher kept the only useful VLC error in guest `/tmp/vlc-probe.log`
+and never printed it; that log was lost when QEMU stopped.  Probe2 changes the
+default launcher to
+
+- write the WAV to `/data/users/vlc/tmp/vlc-probe.wav` and the VLC `-vv` log to
+  `/data/users/vlc/vlc-probe.log` (persistent on the data image);
+- write and `fsync` the WAV before the version run, then verify it from the
+  launcher and from a separate forked child (`probe-wav`/`probe-wav-child`);
+- accept any demux/decoder module while still requiring
+  `successfully opened` and the dummy audio output;
+- print the playback log tail on failure and leave the full log on `/data`.
+
+Host probe2 passes.  New artifacts: ESP `build/wayland-only-vlc-esp-probe2`
+(affinity-fixed kernel unchanged; only `linux-smoke.elf` and `limine.conf`
+differ; 38 Limine paths verify), new launcher SHA-256
+`95a805059fa2879581744f75572e163044ef4a9f14d48ca5f064e6f57460dac5` and
+Limine module digest
+`9b9275c9ea9bf7bb9277b76e305e681c417163809143731a53d3dc40fe353207538f449c5f9ff4d19d63f10ff92f8a2557c5cdfa97a655ba1840d1eaac789c39`,
+and `build/run-wsl-qemu-vlc-probe2.sh` with serial log
+`build/qemu-wsl-vlc-probe2.log`.  The retry has not been run.  See the
+[second-run record](../evidence/vlc/20261230-vlc-os-second-run-playback.md).
+
 Remaining OS work:
 
-1. Boot the x86-64 Wayland-only profile with
-   `-LinuxSmokeImage build/vlc-launcher/vlc-launcher.elf` and the VLC-staged
-   data image attached as `/data`; require the version, module and headless
-   playback markers in OS serial output. This OS QEMU probe has not run yet.
+1. Retry the x86-64 Wayland-only profile with the probe2 ESP
+   (`build/wayland-only-vlc-esp-probe2`) and
+   `build/run-wsl-qemu-vlc-probe2.sh`; require the new probe-wav markers and
+   the headless playback markers in the OS serial log.  The affinity run
+   verified VLC version but the old probe still failed before input open; the
+   exact VLC error should now be in `/data/users/vlc/vlc-probe.log` and the
+   serial log tail.
 2. Wayland GUI: add Ubuntu's `qtwayland5` package (Qt5 Wayland platform plugin;
    its dependency closure is not in the current no-recommends set), set
    `QT_PLUGIN_PATH`, add a GUI launcher mode, and test a real window, input and
@@ -212,5 +343,6 @@ Remaining OS work:
 7. AArch64 is not addressed: only amd64 packages are pinned.
 8. Integrate VLC and its media handlers into the Desktop Session app catalog.
 
-The system-apps VLC row remains "Missing in the OS (host bring-up only)" until
-the OS QEMU probe produces an OS marker.
+The system-apps VLC row remains "Partial (OS staged; version passes; playback
+probe fails before input open)" until probe2 produces the headless playback
+markers.

@@ -38,7 +38,11 @@
   The image was staged with `--no-backup` and now has about 214 MiB free; its
   SHA-256 is
   `22685af3d64740fe61bebf1f32eef4447d0774125045a87c8caf69091c97c155`.
-  The OS QEMU probe, VLC window, audio and GPU context are still pending. See
+  After the kernel `sched_getaffinity` fix, the second OS run reached
+  `vlc --version exit status 0`, but the headless playback probe still failed
+  before input open.  The exact VLC error was lost in guest `/tmp`; probe2 now
+  persists the log under `/data` and adds WAV visibility checks.  The VLC
+  window, audio and GPU context remain pending.  See
   [VLC evidence](evidence/vlc/20261229-vlc-os-staging.txt) and
   [VLC target](targets/vlc.md).
 - **Windows Blender OS bring-up preconditions.** An 8 GiB OS_DATA volume with
@@ -84,13 +88,15 @@
   (Mesa llvmpipe 4.5) for both x86-64 and i386; the original package fails at
   pixel-format selection. No OS Wine OpenGL run or Windows Blender run exists.
   See [Wine graphics target](targets/wine-graphics.md).
-- **VLC host bring-up passes, OS staging remains.** Ubuntu 24.04 `vlc
-  3.0.20-3build6` and 195 pinned `.deb` packages were assembled into a
-  glibc-2.39 host runtime; host `--version`, module-list and headless WAV
-  dummy-output probes pass. No VLC package is staged in the OS data image; the
-  shared disk has about 516 MiB free and VLC needs about 297 MiB for its
-  symlink-free tree. UID/preload, Qt Wayland, audio and GPU remain open. See
-  [VLC target](targets/vlc.md).
+- **VLC host bring-up passes; OS staging and version pass, playback still
+  blocked.** Ubuntu 24.04 `vlc 3.0.20-3build6` and 195 pinned `.deb` packages
+  were assembled into a glibc-2.39 host runtime; host `--version`, module-list
+  and headless WAV dummy-output probes pass.  The runtime is staged at
+  `/data/vlc`; after the kernel affinity fix, the second OS run reached
+  `vlc --version exit status 0`, but playback still failed before input open.
+  Probe2 is prepared to persist/dump the VLC log and check WAV visibility; no
+  playback, window, audio or GPU success exists yet.  UID/preload, Qt Wayland,
+  audio and GPU remain open.  See [VLC target](targets/vlc.md).
 - **Chrome/VS Code/OBS readiness audit and pins.** Official package versions,
   sizes, SHA-256 values and minimum glibc requirements were pinned and checked
   with `scripts/check-linux-app-pins.py` (25/25 checks pass). The audit
@@ -287,9 +293,9 @@ OS 已具备可启动的双架构内核、用户态服务、基础图形桌面�
 
 | 状态 | 项目 |
 | --- | --- |
-| 部分实现 | 文件管理器、系统设置、桌面与窗口管理、程序坞、任务管理器、终端、通知中心、截图、ZIP 列表、时钟、壁纸、会话锁屏 |
+| 部分实现 | 文件管理器、系统设置、桌面与窗口管理、程序坞、任务管理器、终端、通知中心、截图、ZIP 列表、时钟、壁纸、会话锁屏、VLC 播放器 |
 | 仍缺主要功能 | 文件关联、通用终端 PTY 和 shell、设置中多数硬件控制、完整任务资源监控、持久通知和截图管理、账户登录与密码恢复 |
-| 尚未实现或未集成 | 录音机、摄像机、图片查看器、VLC 播放器 |
+| 尚未实现或未集成 | 录音机、摄像机、图片查看器 |
 
 系统设置默认使用参考 Android Settings 的分组双栏现代界面，覆盖 50 个类别入口（其中许多仍明确标注为部分实现或未实现）；`--compact-settings-ui` 与仅测试镜像使用的 `test:settings-compact-ui` boot 标记保留旧 7 项分页目录回归路径。文件管理器可在主目录创建、重命名、复制、移动和操作回收站。会话锁屏可在挂载 `/data` 时保存密码校验值。详见 [系统程序清单](system-apps.md)、[文件管理器](native-file-manager.md)、[设置目录](system-settings.md) 和 [会话锁屏](session-lock.md)。
 
@@ -346,3 +352,11 @@ OS 已具备可启动的双架构内核、用户态服务、基础图形桌面�
 3. 补齐系统设置、通知、登录锁屏、终端和持久存储的端到端流程。
 4. 按具体驱动和硬件逐项验证 `.ko`、`.sys` 与原生 GPU，保留隔离失败时的拒绝机制。
 5. 持续进行双架构、多核和长时间回归测试，建立可重复的通过记录。
+
+## 现代 File Manager 界面（2026-12-30）
+
+- 默认窗口改为 960x620（最小 640x440），使用 Android Files 风格的信息架构：顶部应用栏/搜索、Browse/Storage 侧栏（Recents、Images、Videos、Audio、Documents、Downloads、Internal storage、External storage、Trash）、彩色圆角图标、存储用量卡、文件列表/网格卡片、元数据、选中/多选、排序/隐藏/刷新/视图切换、New folder 与溢出菜单。Fluent 2 明暗/强调色与 Settings 保持一致。现有上下文菜单、操作对话框、预览/归档继续复用旧实现；打开、复制/移动、删除/回收站、重命名、新建、搜索、归档、属性、查看器、拖放、多选、历史仍可达。
+- 窗口身份、目录、桌面、Dock、Start 路径保持不变，仍由独立的 `file-manager` ELF 提供 `org.os.system.file-manager` 窗口。
+- 兼容：新增 `--compact-file-manager-ui` 与仅测试镜像使用的 `test:file-manager-compact-ui` boot 标记；App Manager 仅在启动 File Manager 时追加参数。除 `-SettingsModernTest` 与新增 `-FileManagerModernTest` 外，所有旧 `-FileManagerOnly` 运行都会带标记，以保留旧坐标、键盘和上下文菜单回归；x86-64 的 `-AppLaunchOnly`/`-TextInputOnly` 与 AArch64 的 `-AppLaunchOnly`/`-KeyboardLayoutOnly`（会启动整个 app catalog）也会带标记；普通用户仍默认现代。`-FileManagerCompactUi` 可强制紧凑 UI。
+- 验证：`scripts/test-file-manager-modern-ui-host.ps1` 通过；`host-desktop` gate 12 项通过（`build/validation/host-desktop/20261230-054728/summary.json`）；x86-64 与 AArch64 的 compositor、Welcome/Settings、input-method 目标构建通过；x86-64 与 AArch64 kernel 构建通过；StageOnly fresh `/data` ESP 已生成（`build/wayland-file-manager-file-manager-modern-20261230-054744-183-esp`，未运行 QEMU，serial 日志路径 `build/qemu-x86-wayland-file-manager-file-manager-modern-20261230-054744-183.log`）。证据与宿主渲染截图见 [file-manager-modern-ui](evidence/file-manager-modern-ui/20261230-host-and-stage.md)。
+- 尚未验证：现代 File Manager 的 QEMU 运行时、AArch64 现代运行时；缩略图、递归分类、现代化操作对话框/预览/归档仍是后续工作。
